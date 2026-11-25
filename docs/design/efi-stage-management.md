@@ -91,12 +91,11 @@ step:
   2026-11-18. No EFI application and no restart are necessary for the write.
 - The keys alone do not turn Secure Boot on. On the P6 image, `SecureBoot = 1` also needs the `SecureBootSetup`
   record. Windows cannot write that record: the write was refused on 2026-11-18. So the key step from Windows
-  ends with Secure Boot off until that record is set. The design sets the record one of two ways, and this is a
-  decision for the note:
-  1. The P6 image ships with the record set. The first state is Setup Mode with no `PK`, so `SecureBoot` is 0
-     and unsigned images start. The write of `PK` from Windows turns Secure Boot on, with no SPI write on a
-     user's unit. This fits "Secure Boot on by default". It is not measured (trial 5).
-  2. The Setup page of P6 sets it. The project requires that page. It is not built.
+  ends with Secure Boot off until that record is set. The P6 image carries the `SecureBootSetup` record from the
+  factory (project decision, 2026-11-25). The first state is then Setup Mode with no `PK`, so `SecureBoot`
+  is 0 and unsigned images start, and the write of `PK` from Windows turns Secure Boot on, with no SPI write on
+  a user's unit. This fits "Secure Boot on by default". Trial 5 confirms it on unit A. The Setup page of P6 can
+  also set the record, and the project requires that page, but it is not the route for the key step.
 
 ## Media detection and the ESP
 
@@ -212,4 +211,3 @@ Every firmware write on unit A stays with a written plan and explicit consent.
 
 - The exact ownership of the boot entry between the Installer and the Control App.
 - The rule for "the ESP that started this Windows" on a start without the stage.
-- The way the `SecureBootSetup` record is set (the two ways in layer 3).
