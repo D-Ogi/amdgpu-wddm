@@ -216,3 +216,5 @@ Every firmware write on unit A stays with a written plan and explicit consent.
 ## Open questions
 
 - The rule for "the ESP that started this Windows" on a start without the stage.
+- The flash of the P6 image from the Installer and the Control App (EU Right to Repair) is a separate,
+  safety-critical design. It is not in this note.
