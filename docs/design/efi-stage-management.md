@@ -36,7 +36,7 @@ No product component manages any of this today:
 The three layers below need different things from the firmware, so the Installer reads the firmware first. The
 stock firmware of the board (P3 and P5) has no Secure Boot. Secure Boot exists only on the P6 image. A readable
 `SetupMode` variable shows a P6 image. The read on a stock image is not measured. The stock firmware starts the
-stage without a signature, measured on unit A from 2026-11-13 to 2026-11-18.
+stage without a signature, measured on unit A before the P6 image.
 
 ## Architecture
 
@@ -94,8 +94,9 @@ step:
   ends with Secure Boot off until that record is set. The P6 image carries the `SecureBootSetup` record from the
   factory (project decision, 2026-11-25). The first state is then Setup Mode with no `PK`, so `SecureBoot`
   is 0 and unsigned images start, and the write of `PK` from Windows turns Secure Boot on, with no SPI write on
-  a user's unit. This fits "Secure Boot on by default". Trial 5 confirms it on unit A. The Setup page of P6 can
-  also set the record, and the project requires that page, but it is not the route for the key step.
+  a user's unit. This fits "Secure Boot on by default". Trial 5 confirms it on unit A. The project requires the
+  Setup page of P6 as the off-switch and the return to Setup Mode. The page can also set the record, but it is
+  not the route for the key step.
 
 ## Media detection and the ESP
 
@@ -105,7 +106,8 @@ Control App, so that the four do not each carry their own copy:
 - On a GPT disk (NVMe), the stage volume is a GPT partition. Its identity is the partition GUID.
 - On an MBR disk (USB stick), the FAT32 partition has type 12, not the type of an EFI System Partition, and it
   has no default drive letter. The library finds it by its identity, not by a letter. Its identity is the 32-bit
-  disk signature, the start offset and the partition number.
+  disk signature, the start LBA and the partition number. The firmware names the start LBA. Windows gives the
+  start offset in bytes. The library divides the offset by the sector size.
 - `Get-Disk` reports the stick as `IsSystem` true and `IsBoot` false. In the storage provider, "system" is the
   partition with the boot files.
 
@@ -121,7 +123,7 @@ the Control App do not each carry their own copy. The identity is the same on th
 | Layout | Identity | Firmware side | Windows side |
 |---|---|---|---|
 | GPT | the partition GUID (16 bytes) | hard drive node, signature type 2 | `IOCTL_DISK_GET_PARTITION_INFO_EX`, `Gpt.PartitionId` |
-| MBR | the disk signature, the start offset and the partition number | hard drive node, signature type 1 | `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` and the partition fields |
+| MBR | the disk signature, the start LBA and the partition number | hard drive node, signature type 1 | `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` and the partition fields |
 
 The files go on a short branch from main:
 
@@ -167,16 +169,20 @@ of the three, and the resume comes after a start with the new path.
 
 ## Component responsibilities
 
-- The Installer applies, updates and reverts the stage files on the volume that started Windows. It makes the
-  boot entry as a separate consented step. It runs the one-time key step with the user's consent, and it
-  suspends and resumes BitLocker around each change of the boot path.
+- The Installer applies, updates and reverts the stage files on the volume that started Windows. It offers the
+  boot entry at the end of the install, a consented step. It runs the one-time key step with the user's consent,
+  and it suspends and resumes BitLocker around each change of the boot path.
 - The Control App shows the installed stage version, the route and the Secure Boot state. It repairs and updates
-  the stage files, and it switches the route. It reads the witness of a start through the stage with one call in
+  the stage files, and it switches the route, which means it repairs or removes the boot entry. It reads the
+  witness of a start through the stage with one call in
   the library, `IOCTL_TPMSERV_GET_STATUS` on `\\.\Bc250TpmServicer`. `TPMSERV_HANDOFF_TAKEN` at this start means
   the stage ran with its TPM module. The device admits SYSTEM and administrators, so the Control App reads it
   with the rights of an administrator.
 - The TPM core reads the state files on the ESP, and it confirms a start through the handoff record. This is in
   place on main. The reader in the library is new.
+
+The boot-entry action lives in the shared library. It is one function with one consent and one log. The Installer
+calls it at the end of the install, and the Control App calls it afterward for the repair and the removal.
 
 ## The TPM state on MBR
 
@@ -209,5 +215,4 @@ Every firmware write on unit A stays with a written plan and explicit consent.
 
 ## Open questions
 
-- The exact ownership of the boot entry between the Installer and the Control App.
 - The rule for "the ESP that started this Windows" on a start without the stage.
