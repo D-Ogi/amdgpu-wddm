@@ -153,5 +153,5 @@ int sb_pkcs7_signed_by(const struct sb_pkcs7 *p7, const struct sb_cert *cert)
 	efl_sha256_update(&hash, &set_tag, 1u);
 	efl_sha256_update(&hash, p7->attributes.p + 1, p7->attributes.n - 1u);
 	efl_sha256_final(&hash, digest);
-	return sb_rsa_verify_sha256(&cert->key, p7->signature.p, p7->signature.n, digest);
+	return efl_rsa_verify_sha256(&cert->key, p7->signature.p, p7->signature.n, digest);
 }

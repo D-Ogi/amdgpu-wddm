@@ -52,7 +52,7 @@ The stage has a core, three modules and a shared library. Each directory is one 
 | `acpi-repair/` | module `acpi` | the corrected ACPI tables |
 | `secure-boot/` | module `secure-boot` | the image check |
 | `flash/` | module `flash` | the flash job: the read of the firmware image of the board, and the write test of two free sectors ([the flash page](p6-flash.md)) |
-| `lib/` | shared library | the UEFI header, the small C library, text and device paths, SMBIOS, SHA-256 |
+| `lib/` | shared library | the UEFI header, the small C library, text and device paths, SMBIOS, SHA-256, the RSA signature check |
 | `lib/acpi/` | shared ACPI table library | the root table walk, the AML name scan, the AML writer |
 
 ### The interface between the core and a module

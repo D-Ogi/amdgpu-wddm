@@ -12,7 +12,7 @@
 #define SB_X509_H
 #include <stddef.h>
 #include "sb_der.h"
-#include "sb_rsa.h"
+#include "efl_rsa.h"
 
 struct sb_cert {
 	struct sb_span whole;		/* the Certificate */
@@ -20,7 +20,7 @@ struct sb_cert {
 	struct sb_span serial;		/* the contents of the serial number */
 	struct sb_span issuer, subject;	/* each Name with its header */
 	int rsa;			/* the public key is an RSA key */
-	struct sb_rsa_key key;
+	struct efl_rsa_key key;
 	int sha256_rsa;			/* the signature algorithm is sha256WithRSAEncryption */
 	struct sb_span signature;
 	int ca;				/* basicConstraints is present with cA TRUE */
