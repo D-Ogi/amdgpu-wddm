@@ -507,6 +507,10 @@ static void flash_run(struct stage *stage)
 	struct firmware_flash *flash;
 
 	if (job == NULL) return;
+	/* The two other options of the module are understood on every board. The core counts the options that no module
+	 * understands, and must not count them when the board is not a BC-250. */
+	(void)stage_option_text(&stage->options, "flash.sector");
+	(void)stage_option_flag(&stage->options, "flash.reset", 0);
 	/* The result file: the format, the job, what the job found, and the status line at the end. */
 	result_used = 0;
 	result[0] = 0;
