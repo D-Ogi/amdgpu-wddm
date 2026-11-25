@@ -17,7 +17,9 @@ type `efibootmgr`.
 An operator places the stage by hand (see the stage README, `tools/efi/stage/README.md`):
 
 - The file `bc250-stage.efi` goes to `\EFI\BC250\` on the ESP. The files beside it are `db.esl`, `dbx.esl`,
-  `core-unlock.mark` and `bc250-stage.log`.
+  `core-unlock.mark` and `bc250-stage.log`. The directory `\EFI\BC250\tpm\` holds the pre-OS TPM state
+  (`state-a.bin`, `state-b.bin`), which the TPM core writes.
+- The file `bc250-stage.log` grows at each start. The library keeps it under a limit.
 - There are three ways, and all are manual. They are a one-time start from GRUB on the stick, a one-time start
   from a UEFI shell, and a boot entry made with `efibootmgr` from Linux. The boot entry and the change of the
   boot order are NVRAM writes.
@@ -29,6 +31,13 @@ No product component manages any of this today:
 - The Control App (`tools/win/amdgpu_wddm_control`) changes two BCD elements for the full-resolution start
   (`ScaledStart.cs`). It does not manage the stage.
 
+## The firmware
+
+The three layers below need different things from the firmware, so the Installer reads the firmware first. The
+stock firmware of the board (P3 and P5) has no Secure Boot. Secure Boot exists only on the P6 image. A readable
+`SetupMode` variable shows a P6 image. The read on a stock image is not measured. The stock firmware starts the
+stage without a signature, measured on unit A from 2026-11-13 to 2026-11-18.
+
 ## Architecture
 
 The feature has three layers. Layer 1 writes no firmware. Layer 2 and layer 3 write firmware, and each is a
@@ -37,9 +46,14 @@ separate step with the user's consent.
 ### Layer 1: the stage files on the ESP
 
 The default install writes files only. It copies the signed `bc250-stage.efi` and its database files to
-`\EFI\BC250\` on the ESP of the system disk. No boot entry loads them, so this step is reversible. The
-Installer applies, updates and reverts these files. The Control App shows the installed version and the state,
-and repairs or updates the files.
+`\EFI\BC250\` on the ESP. No boot entry starts them, so this step is reversible. The Installer applies, updates
+and reverts these files. The Control App shows the installed version and the state, and it repairs or updates
+the files.
+
+The directory `\EFI\BC250\tpm\` holds the pre-OS TPM state. The revert keeps that directory, and an update
+keeps it too. The Installer replaces the stage files and leaves `tpm\` as it is. The removal of `tpm\` is a
+separate action with a warning, because a key that is sealed to that TPM is lost with it, and a BitLocker
+protector on the TPM then asks for the recovery key at the next start.
 
 ### Layer 2: the start through the stage
 
@@ -48,75 +62,154 @@ The boot entry is a separate step with the user's consent:
 - The Installer makes a new firmware entry that is a copy of the Windows Boot Manager entry (`bcdedit`: copy,
   then set the path, then set the boot order). It does not change the path of an existing entry, because a
   Windows update can restore that path.
+- The stage entry comes before the Windows Boot Manager entry. The stage starts the Windows Boot Manager of its
+  own volume and does not return to the firmware boot order, so an entry after the Windows Boot Manager never
+  runs.
+- The Windows Boot Manager entry stays. When the firmware refuses the stage image with Secure Boot on, it shows
+  "Secure Boot Violation - Invalid signature detected" and then starts the next entry. Windows starts in each
+  case. So the Installer checks, before the first start, that the file on the ESP is the signed image and that
+  `db` trusts its certificate.
 - The first start is one-time (`bcdedit` boot sequence). The entry becomes permanent only after a start that
-  the TPM core confirms through the handoff header from the stage. The revert is the deletion of the entry.
-- On USB, the start is `\EFI\Boot\bootx64.efi` on the FAT32 partition of the stick, or the GRUB chain, as in
-  the lab today.
+  the TPM core confirms. The confirmation needs two things: the stage ran with its TPM module, and the handoff
+  record was sound. The revert is the deletion of the entry.
+- On USB, the start is the default boot loader of the medium, `\EFI\Boot\bootx64.efi`, which starts
+  `\EFI\Microsoft\Boot\bootmgfw.efi` of the same volume. There is no firmware entry and no NVRAM write for a
+  medium that the product makes. On the lab stick, GRUB stays the loader and starts the stage.
+
+Windows Setup rewrote the firmware boot entries of unit A on 2026-11-24: one entry was gone, and the Windows
+Boot Manager entries came first. The Control App reads the witness at each start and offers the repair.
 
 ### Layer 3: the keys in the firmware
 
-Secure Boot is on by default on P6, so the firmware must trust the stage. This needs the project keys in the
-firmware. The trust model section gives the decision and the one-time step.
+Layer 3 needs a firmware with Secure Boot. The stock firmware has none, so the Installer reports that the key
+step is not available there, and the stage runs without a signature. On a P6 image the Installer offers the key
+step:
+
+- The keys are written from Windows, in Setup Mode (no `PK`). The Installer writes `db`, then `KEK`, then `PK`
+  last, with the PowerShell cmdlets `Format-SecureBootUEFI` and `Set-SecureBootUEFI`, or with
+  `SetFirmwareEnvironmentVariableEx` and the same package format. This route was measured on unit A on
+  2026-11-18. No EFI application and no restart are necessary for the write.
+- The keys alone do not turn Secure Boot on. On the P6 image, `SecureBoot = 1` also needs the `SecureBootSetup`
+  record. Windows cannot write that record: the write was refused on 2026-11-18. So the key step from Windows
+  ends with Secure Boot off until that record is set. The design sets the record one of two ways, and this is a
+  decision for the note:
+  1. The P6 image ships with the record set. The first state is Setup Mode with no `PK`, so `SecureBoot` is 0
+     and unsigned images start. The write of `PK` from Windows turns Secure Boot on, with no SPI write on a
+     user's unit. This fits "Secure Boot on by default". It is not measured (trial 5).
+  2. The Setup page of P6 sets it. The project requires that page. It is not built.
 
 ## Media detection and the ESP
 
-One body of code detects the medium and finds the ESP. It serves the stage, the TPM core, the Installer and
-the Control App, so that the four do not each carry their own copy:
+One body of code detects the medium and finds the ESP. It serves the stage, the TPM core, the Installer and the
+Control App, so that the four do not each carry their own copy:
 
-- On a GPT disk (NVMe), the ESP is the partition with the EFI System partition type GUID.
-- On an MBR disk (USB stick), the ESP is the FAT partition that holds the boot loader.
+- On a GPT disk (NVMe), the stage volume is a GPT partition. Its identity is the partition GUID.
+- On an MBR disk (USB stick), the FAT32 partition has type 12, not the type of an EFI System Partition, and it
+  has no default drive letter. The library finds it by its identity, not by a letter. Its identity is the 32-bit
+  disk signature, the start offset and the partition number.
+- `Get-Disk` reports the stick as `IsSystem` true and `IsBoot` false. In the storage provider, "system" is the
+  partition with the boot files.
 
-The code reports the layout (GPT or MBR), the ESP volume and the path `\EFI\BC250\`. The first part of this
-work is the durability of the TPM state on MBR.
+For "the ESP that started this Windows", the route from the stick is a special case. Windows mounts the BCD
+store of the NVMe ESP, not the store that started the system (BD-393). The witness of the stage gives the volume
+of the stage for a start through the stage. For a start without the stage, the rule is an open question.
+
+## The shared volume code
+
+One body of code gives the volume identity and finds the ESP, so that the stage, the TPM core, the Installer and
+the Control App do not each carry their own copy. The identity is the same on the three sides:
+
+| Layout | Identity | Firmware side | Windows side |
+|---|---|---|---|
+| GPT | the partition GUID (16 bytes) | hard drive node, signature type 2 | `IOCTL_DISK_GET_PARTITION_INFO_EX`, `Gpt.PartitionId` |
+| MBR | the disk signature, the start offset and the partition number | hard drive node, signature type 1 | `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` and the partition fields |
+
+The files go on a short branch from main:
+
+- `driver/common/volume.h` and `volume.c` (new): the identity as one structure, the parser of a hard drive node,
+  the pack and unpack of the handoff record, the comparison and a text form. Pure C, host tested. The TPM core,
+  the stage and the library compile the same two files.
+- `driver/tpm/handoff.h`: one flag, `TPM_HANDOFF_VOLUME_MBR`. With the flag, the record holds the MBR identity.
+  Without it, the record is a GPT partition GUID, as before.
+- `driver/common/volume_win32.c` (new): finds the Windows volume name of an identity, and gives the identity and
+  the layout of a volume. The TPM core uses it in place of its private search. The library uses it to find the
+  ESP.
 
 ## Trust model (P6)
 
-This is the decision the feature records.
+The P6 target is Secure Boot on by default. The decision:
 
-- The stage is signed by the project image certificate. The firmware trusts it through `db`. Secure Boot is
-  on by default.
+- The stage is signed by the project image certificate. The firmware trusts it through `db`.
 - The key set is one, and it already exists. It is the project `PK` and `KEK`, and `db` with the Microsoft
-  certificates and the project image certificate. The Microsoft key is in `KEK` beside the project key, so
-  that `dbx` updates from Windows Update still pass. There is no second set.
-- On a machine with the Microsoft keys, the project certificate does not enter `db` without Setup mode (that
-  is, without a `PK`). This is a one-time step. The user clears the keys in Setup. The machine then restarts
-  to the project EFI application, which writes `KEK`, `db` and, last, `PK`. The revert is the clearing of the
-  keys in Setup.
-- If the user does not do the key step, the stage does not start with Secure Boot on. The Installer says this
-  plainly, and it does not promise the TPM.
+  certificates and the project image certificate. There is no second set. The private parts are only outside the
+  repository.
+- The Microsoft key goes in `KEK` beside the project key, so that `dbx` updates from Windows Update still pass.
+  Unit A has no Microsoft key in `KEK` today, and its Windows records that it cannot apply its Secure Boot
+  updates. This is a decision and it is not measured (trial 3).
 
-The write split follows from this:
+The Installer meets three states on a P6 image, and acts on each:
 
-- The Installer writes the stage files and the boot entry, and both are reversible.
-- The keys go to the firmware one time, with the user's consent in the Installer, with a restart and a known
-  revert.
-- The Control App shows the state, repairs the files, updates the stage and switches the route.
+1. Setup Mode (no `PK`): the Installer writes the keys (see layer 3).
+2. User Mode with the project `PK`: the Installer reads the keys and compares them. A certificate that is not in
+   `db` goes in with a KEK-signed update from Windows, measured on 2026-11-19.
+3. User Mode with other keys: the Installer reports it. The user resets to Setup Mode in the Setup page. A `PK`
+   clear signed by the project `PK`, from Windows, is a second route that is not measured (trial 4).
+
+The revert is the clearing of the keys in Setup. The clearing also changes the BitLocker measurement in PCR 7.
+If the user does not do the key step, the stage does not start with Secure Boot on. The Installer says this
+plainly, and it does not promise the TPM.
 
 ## BitLocker
 
-The firmware writes and the change of the boot path touch the measurements that BitLocker relies on. The
-Installer suspends BitLocker before the key step and resumes it after.
+Each change of the boot path changes the measurements of the TPM. The stage measures the Secure Boot variables
+into PCR 7 and the stage file into PCR 0. Three steps change the measured boot path: the key step (PCR 7), the
+first start through the stage, and each update of the stage (PCR 0). The Installer suspends BitLocker before each
+of the three, and the resume comes after a start with the new path.
 
 ## Component responsibilities
 
-- The Installer applies, updates and reverts the stage files on the ESP. It makes the boot entry as a separate
-  consented step. It runs the one-time key step with the user's consent, and it suspends and resumes BitLocker
-  around it.
-- The Control App shows the installed stage version, the route and the Secure Boot state. It repairs and
-  updates the stage files, and it switches the route.
-- The TPM core reads the state files on the ESP, and it confirms a start through the handoff header. This is
-  in place on main.
+- The Installer applies, updates and reverts the stage files on the volume that started Windows. It makes the
+  boot entry as a separate consented step. It runs the one-time key step with the user's consent, and it
+  suspends and resumes BitLocker around each change of the boot path.
+- The Control App shows the installed stage version, the route and the Secure Boot state. It repairs and updates
+  the stage files, and it switches the route. It reads the witness of a start through the stage with one call in
+  the library, `IOCTL_TPMSERV_GET_STATUS` on `\\.\Bc250TpmServicer`. `TPMSERV_HANDOFF_TAKEN` at this start means
+  the stage ran with its TPM module. The device admits SYSTEM and administrators, so the Control App reads it
+  with the rights of an administrator.
+- The TPM core reads the state files on the ESP, and it confirms a start through the handoff record. This is in
+  place on main. The reader in the library is new.
+
+## The TPM state on MBR
+
+The first part of the shared-code work is the durability of the TPM state on the MBR stick. On the stick route,
+the stage logged "no state file: a new TPM is manufactured" at each start, and the core logged "no volume has the
+partition GUID of the handoff" at each start. The cause is measured: the stage reads only a hard drive node of
+signature type 2 (GPT) and leaves the identity zero for an MBR node, and the core looks only for a GPT partition.
+The shared volume code gives both sides the MBR identity.
+
+A second difference is in the code: the stage reads its state from the `tpm` sub-directory of the directory of
+its own image, and the core writes to `\EFI\BC250\tpm`. The two agree only when the image is in `\EFI\BC250\`.
+The Installer uses that directory on both media.
+
+`STATE.md` of 2026-11-24 says that the TPM of the stick route keeps its endorsement key over a restart. The
+stage log of the same day says the opposite. The trial of two starts shows which reading holds.
 
 ## To measure on unit A before the code
 
-- The three `bcdedit` operations that make the boot entry (copy, path, boot order).
-- The one-time start (boot sequence).
-
 Every firmware write on unit A stays with a written plan and explicit consent.
+
+1. The three `bcdedit` operations (copy, path, boot order) and the one-time start (boot sequence). The return is
+   the deletion of the entry and the old order.
+2. Two starts of the stick route with the new stage: the stage log names the identity, the state files appear in
+   the `tpm` directory of the stage, and the second start continues the same TPM.
+3. The `KEK` content of unit A as a list, and a `dbx` update with the Microsoft `KEK` enrolled.
+4. A `PK` clear signed by the project `PK`, from Windows.
+5. A P6 image with the `SecureBootSetup` record set and no `PK`: unsigned images start, and the `PK` write from
+   Windows turns Secure Boot on with no SPI write.
+6. The read of `SetupMode` on a stock image.
 
 ## Open questions
 
 - The exact ownership of the boot entry between the Installer and the Control App.
-- The behaviour when the stage is present but the firmware does not trust it (Secure Boot on, keys not
-  written).
-- The order of the revert when a boot entry exists and the ESP files are removed.
+- The rule for "the ESP that started this Windows" on a start without the stage.
+- The way the `SecureBootSetup` record is set (the two ways in layer 3).
