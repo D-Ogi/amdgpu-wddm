@@ -1,0 +1,42 @@
+bc250-stage: BC-250 stage, version 4
+bc250-stage: GPU function at 0:1:0.0
+bc250-stage: board BC-250, BIOS P3.00
+bc250-stage: flash: job test, flash protocol at 0x7E213C58
+bc250-stage: flash: sha256 ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+bc250-stage: flash: base 0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+bc250-stage: flash: store cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+bc250-stage: flash: volume store: 131072 bytes, used to 0x20000
+bc250-stage: flash: volume outer: 3276800 bytes, used to 0xC23647
+bc250-stage: flash: volume outer: stream at 0xAE00B5, 1324434 compressed bytes, 4354064 plain bytes
+bc250-stage: flash: volume pei: 2097152 bytes, used to 0x1000000
+bc250-stage: flash: sector 0xD10000: free
+bc250-stage: flash: next sector 0xD11000: free
+bc250-stage: flash: time stamp counter: 3194858 ticks per millisecond
+bc250-stage: flash: test 1 open: status 0x0, 0 ms, as expected
+bc250-stage: flash: test 2 read S: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 3 erase S: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 4 read S: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 5 write S: status 0x0, 43 ms, as expected
+bc250-stage: flash: test 6 read S: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 7 erase-write S: status 0x0, 68 ms, as expected
+bc250-stage: flash: test 8 read S: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 9 write N: status 0x0, 43 ms, as expected
+bc250-stage: flash: test 10 read N: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 11 erase S: status 0x0, 24 ms, as expected
+bc250-stage: flash: test 12 read S: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 13 read N: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 14 write S header: status 0x0, 0 ms, as expected
+bc250-stage: flash: test 15 read S: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 16 erase S: status 0x0, 26 ms, as expected
+bc250-stage: flash: test 17 read S: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 18 erase N: status 0x0, 23 ms, as expected
+bc250-stage: flash: test 19 read N: status 0x0, 3 ms, as expected
+bc250-stage: flash: test 20 close: status 0x0, 0 ms, as expected
+bc250-stage: flash: test 21 read S: status 0x0, 1 ms, as expected
+bc250-stage: flash: test 22 read N: status 0x0, 1 ms, as expected
+bc250-stage: flash: sha256-after ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+bc250-stage: flash: base-after 0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+bc250-stage: flash: store-after cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+bc250-stage: flash: bytes that changed: 0 in the two sectors, 0 in the variable store, 0 elsewhere
+bc250-stage: flash: the image after the test is in the file bc250-flash.dump beside this application
+bc250-stage: flash: restarting the board

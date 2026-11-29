@@ -1,0 +1,10 @@
+# image_identity.py <image after the test> <programmer read of 2026-11-19>
+bc250-flash.dump (the image after the test, outside the repository): 16777216 bytes
+  sha256 ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+  base   0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+  store  cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+after1.bin (the programmer read of 2026-11-19T23:08Z, outside the repository): 16777216 bytes
+  sha256 73da918fd868069dcb923af98b64c706806ceb0dd979882e30b13d62b9e596cc
+  base   0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+  store  f2bf5932491a85365fe0b8d416752b31d6fa7b1cff8810768b3e933148df74a5
+  against the first image: 0 bytes differ outside the store, 43830 inside it, lengths equal

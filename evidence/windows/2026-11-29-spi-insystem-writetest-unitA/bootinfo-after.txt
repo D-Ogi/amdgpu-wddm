@@ -1,0 +1,22 @@
+# m1-bootinfo.ps1 through target.py: the Windows state after the armed start, read again for the record (the first read was at 05:19:30Z)
+utc 2026-11-29T05:45:19Z computer BC250-CKS
+windows_boot_utc=2026-11-29T05:17:33Z uptime_s=1666
+--- Kernel-General 12 (the operating system started), the last 4; the time is printed as the event log gives it and as UTC
+  2026-11-29T06:17:33 kind=Local utc=2026-11-29T05:17:33Z record=10856  The operating system started at system time ?2026?-?11?-?29T05:17:33.500000000Z.
+  2026-11-29T05:21:34 kind=Local utc=2026-11-29T04:21:34Z record=10711  The operating system started at system time ?2026?-?11?-?29T04:21:34.500000000Z.
+  2026-11-26T14:16:45 kind=Local utc=2026-11-26T13:16:45Z record=10566  The operating system started at system time ?2026?-?11?-?26T13:16:45.500000000Z.
+  2026-11-26T14:02:53 kind=Local utc=2026-11-26T13:02:53Z record=10449  The operating system started at system time ?2026?-?11?-?26T13:02:53.500000000Z.
+--- Kernel-Boot 27 (the boot type), the last 4
+  utc=2026-11-29T05:17:33Z record=10864  The boot type was 0x0.
+  utc=2026-11-29T04:21:34Z record=10719  The boot type was 0x0.
+  utc=2026-11-26T13:16:45Z record=10574  The boot type was 0x0.
+  utc=2026-11-26T13:02:53Z record=10457  The boot type was 0x0.
+--- services
+  HLKSvc : Running
+  sshd : Running
+  HlkCampaignGuard : Running
+--- Secure Boot
+  secure_boot_confirm=True
+--- the start acknowledgement mark
+  action=clear prior_try=1 utc=2026-11-29T05:18:24.7791363Z
+M1-BOOTINFO END
