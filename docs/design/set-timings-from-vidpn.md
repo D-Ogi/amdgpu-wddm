@@ -72,8 +72,8 @@ byte of the adapter type. *Binary.* The job thus reads bit 0x200 of `KMTQAITYPE_
 - The reserved bits must be 0. A violation of this rule is only logged.
 
 A violation makes dxgkrnl restore the input, force `LinkConfigurationFailed` and record 0xC0000183 for
-the source. A reported 13 records 0xC000013E. *Binary.* dxgkrnl writes no `TargetState` into the input
-before the call, so the driver fills it on every path of every call. *Binary* (the path builder).
+the source. A reported 13 records 0xC000013E. *Binary.* A scan of the path builder found no store to
+`TargetState` before the call. The driver thus fills it on every path of every call. *Inferred.*
 
 For a driver with `CommitVidPn`, dxgkrnl fills the same fields itself. *Binary* (`CommitVidPnOnAdapter`).
 
@@ -83,16 +83,24 @@ For a driver with `CommitVidPn`, dxgkrnl fills the same fields itself. *Binary* 
 
 ### The visibility after the call
 
-After the DDI, dxgkrnl reads each path that has `PreserveInherited`. If the status is not 14, or the glitch
-cause is not 255, it calls `SetVidPnSourceVisibility` with `FALSE`. *Binary.* A preserved path must thus
-report a write-free success as 14 and cause 255, and must report any write as a glitch. *Inferred.*
+After the DDI, dxgkrnl reads one byte of each target. If the byte is set and the status is not 14, or the
+glitch cause is not 255, it calls `SetVidPnSourceVisibility` with `FALSE`. The path builder copies the same
+byte into the `PreserveInherited` input flag. *Binary.* The byte is thus the preserve request.
+*Inferred.* A preserved path must thus report a write-free success as 14 and cause 255, and must report
+any write as a glitch. *Inferred.*
+
+The adapter never reports 12, `LinkConfigurationStarted`. Each request completes inside the call.
+dxgkrnl has a timeout path for a link that stays at 12 (`HandleLinkTrainingTimeout`). *Binary* for the
+path, *Inferred* for the rule.
 
 dxgkrnl still calls `DxgkDdiSetVidPnSourceVisibility` with this model. The callers include
 `VIDPN_MGR::SetTimingsFromVidPn`, `PresentCddPrimary` and `UpdateTargetLinkTrainingStatus`. *Binary.*
 
 ### Which change arrives as MODIFIED
 
-The path builder compares the old path and the new path with `IsVidPnPathModeMatch`. *Binary.*
+The path builder, `VIDPN_MGR::BuildSetTimingsPathInfoFromClientVidPn`, runs in
+`VIDPN_MGR::SetTimingsFromVidPn` before the DDI. It compares the old path and the new path with
+`IsVidPnPathModeMatch`. *Binary.*
 
 - The function compares the rotation, one more path field, the target mode and the source mode.
 - The source mode equality compares the type and the eight words of the graphics format. These words
@@ -104,12 +112,25 @@ A change of the source format alone, at the same timing, thus arrives as `MODIFI
 treats `ADDED` and `MODIFIED` the same. If the OS changes the source mode at all for an FP16 switch is not
 known. It can also flip another format through the multiplane overlay entry. *Inferred.*
 
+### What else changes with the model
+
+- **Target modes.** With the model, the target mode set keeps the whole `WireFormatAndPreference` word of
+  an offered mode. Without it, dxgkrnl keeps only the two preference bits. *Binary* (`AddModeImpl`). The
+  driver offers RGB at 8 bits a component in both offer functions. *Source* (`driver/kmd/display.c`). The
+  wire format of each path is thus RGB 8, and the adapter must not change it. *Inferred.*
+- **Primary and presentation.** The model also changes the CDD primary, the display state synchronization
+  and the creation of a physical monitor. *Binary* (`UsingDelayCreateCddAllocation`,
+  `DxgkpDelayPresentCddPrimary`, `PresentCddShadowBuffer`, `IsLegacyDisplayStateSynchronization`,
+  `_HandleCreatePhysicalMonitor`). The effect on the order of the start is not read. *Inferred.*
+
 ### The queue contract
 
 - `DxgkDdiQueryConnectionChange` copies the oldest change, by the lowest identifier. It returns
   `STATUS_SUCCESS`, or `STATUS_ALREADY_COMPLETE` (0xFF) when no change is left. *Contract.*
-- dxgkrnl calls it in a loop until 0xFF. It accepts statuses 8 and 10, the three `TargetStatus` values and
-  the three `LinkConfiguration` values. Status 9 gives 0xC000000D. *Binary* (`DxgkQueryConnectionChanges`).
+- dxgkrnl calls it again after a success, and 0xFF stops the calls. It accepts statuses 8 and 10, the three
+  `TargetStatus` values and the three `LinkConfiguration` values. Status 9 gives 0xC000000D. *Binary*
+  (`DxgkQueryConnectionChanges`) for the exit, one jump back and the statuses. *Inferred* for a loop over
+  all changes.
 - The identifier is unique on the adapter and increases with each change. *Contract.*
 - `MonitorStatusUnknown` (9) is for analog targets only. *Contract.*
 - An unchanged target state in `TargetState` is a copy of the last state, with the same identifier. A
@@ -139,11 +160,13 @@ known. It can also flip another format through the multiplane overlay entry. *In
 |---|---|---|
 | Display-only | `FullWddm` is false | Nothing. The display-only table has none of the new entries |
 | No firmware display | `BC250_DISPLAY_START_NO_POST` | No write, no arm. The child is polled and has no monitor |
-| Static inherited | `ConnectorNeedsInherited` is true | `ConnectorStartInherited` keeps the firmware tuple. No write, no HPD |
+| Static inherited | `ConnectorNeedsInherited` is true | `ConnectorStartInherited` keeps the firmware tuple and sets `InheritedFixed`. No write, no HPD |
+| Kept stream | the connector start fails and `ConnectorRefusalKeepsDisplay` is true | The refusal disarms HPD. `InheritedFixed` stays clear. The firmware stream stays on the wire (`pnp.c`) |
 | Connector | all prerequisites | `ConnectorLinkPrepare`, the HPD arm, the first snapshot. No pipe write |
 
-*Source* for the table. Unit A runs the static route today. The start log of 2026-12-07 09:17Z says
-"display: TMDS inherited 1920x1080". The sink is an HDMI capture adapter. *Measured* by the lead on unit A.
+*Source* for the table. Unit A runs a static route today. The start log of 2026-12-07 09:17Z says
+"display: TMDS inherited 1920x1080". The sink is an HDMI capture adapter. *Measured* on unit A. This line
+does not tell the static inherited route from the kept stream. *Source* (`display_timing.h`, `modeset.c`).
 
 ### What `CommitVidPn` does on each route
 
@@ -155,7 +178,9 @@ known. It can also flip another format through the multiplane overlay entry. *In
 - The connector route goes to `ConnectorVidPn` and then `ConnectorLinkCommit`
   (`driver/kmd/connector_link.c`). A commit with the timing of the active link returns success with no
   write. A new timing runs `Plan` and `Apply`. A failed `Apply` replays the previous mode.
-- On the other paths, `ModesetCommit` (`driver/kmd/modeset.c`) writes the scaler only.
+- The kept stream goes to the general branch. It accepts a source size of the mode list in an admitted
+  format. `ModesetCommit` (`driver/kmd/modeset.c`) writes the scaler only. The timing on the wire does not
+  change.
 
 ### The other display entries
 
@@ -204,7 +229,15 @@ The table carries `CommitVidPn` and the three new entries. dxgkrnl selects one m
   each start.
 - `Indicate` reads the latch. With the latch set, it queues a change and calls
   `DxgkCbIndicateConnectorChange`. With the latch clear, it calls `DxgkCbIndicateChildStatus` as today.
+- The notifier calls `DxgkCbIndicateConnectorChange` only when dxgkrnl gave that pointer. Otherwise the
+  change stays in the queue until the next `POLLALL`.
 - `CommitVidPn` and `SetTimingsFromVidPn` are two thin adapters over one commit interface.
+
+`ConnectorStart` arms HPD inside `DxgkDdiStartDevice`. dxgkrnl sends `ENABLEHPD` later in
+`DpiFdoStartAdapter`. *Source* for the arm, *Inferred* for the order. A hot plug in that window finds the
+latch clear, so `Indicate` calls `DxgkCbIndicateChildStatus` and ignores a failure status. `ENABLEHPD`
+then queues the present state from the snapshot. A change in the window is thus not lost with either
+model. *Inferred.*
 
 `WddmVersionCap 0x2100` then stays a fallback on the same files. At 2.1 dxgkrnl calls `CommitVidPn`.
 *Inferred.*
@@ -247,25 +280,29 @@ The C build has no enumerators of the new types, so `set_timings.h` defines its 
 
 ### The mapping of the path fields
 
-| Field | Connector route | Static route | No firmware display |
-|---|---|---|---|
-| `ADDED`, `MODIFIED` | request "set" with the pinned source and target modes | the inherited tuple only, else 13 | 13 |
-| `UNMODIFIED` | no request unless `Active` changed | the same | the same |
-| `REMOVED` | request "detach" | no write, source not active | no write |
-| `Active` from 1 to 0 | request "power off" | request "power off", no write | not applicable |
-| `Active` from 0 to 1 | request "power on" | request "power on", no write | not applicable |
-| `PreserveInherited` | request "keep" for the firmware timing | the normal first call | not applicable |
-| `IgnoreConnectivity` | no analog target, 13 with no sink | ignored | 13 |
-| `SyncLockGroup`, `SyncLockStyle` | ignored, one target | ignored | ignored |
-| wire format, colour space | inputs of the request | must equal the firmware output, else 13 | 13 |
+| Field | Connector route | Static route | Kept stream | No firmware display |
+|---|---|---|---|---|
+| `ADDED`, `MODIFIED` | request "set" with the pinned source and target modes | the inherited tuple only, else 13 | request "set": a size of the mode list, scaler only, the firmware timing only, else 13 | 13 |
+| `UNMODIFIED` | no request unless `Active` changed | the same | the same | the same |
+| `REMOVED` | request "detach" | no write, source not active | no write, source not active | no write |
+| `Active` from 1 to 0 | request "power off" | request "power off", no write | request "power off", no write | not applicable |
+| `Active` from 0 to 1 | request "power on" | request "power on", no write | request "power on", no write | not applicable |
+| `PreserveInherited` | request "keep" for the firmware timing | the normal first call | request "keep": no write at the firmware size, else a scaler write with a glitch | not applicable |
+| `IgnoreConnectivity` | no analog target, 13 with no sink | ignored | ignored | 13 |
+| `SyncLockGroup`, `SyncLockStyle` | ignored, one target | ignored | ignored | ignored |
+| wire format, colour space | inputs of the request | must equal the firmware output, else 13 | must equal the firmware output, else 13 | 13 |
 
 *Inferred* for the table. The power requests keep the behaviour of today: a power-off writes nothing, and
 the DP audio endpoint follows the path power (`DpAudioPathPower`). *Source.*
 
 The outputs come from the outcome record. *Inferred.*
 
-- `TargetState`. A request with a write, a refusal, a detach and the first call of a target queue a new
-  link change. The field gets a copy of it. Any other path gets a copy of the last link change.
+- `TargetState`. Each path with a request queues a new link change, also when the commit writes nothing.
+  A request is `ADDED`, `MODIFIED`, `REMOVED`, a change of `Active` or `PreserveInherited`. The field gets
+  a copy of the new change. An `UNMODIFIED` path with no change of `Active` gets a copy of the last link
+  change. *Contract* for the rule: "Any update to an active path requires that a LinkConfiguration*
+  change be reported" (`d3dkmddi.md`, `ConnectionStatusChanges`). dxgkrnl itself gives a new identifier
+  to each path of a call for a driver with `CommitVidPn`. *Binary.*
 - The glitch values. An outcome with no write gives 255, 255 and 255. An outcome with a write gives the
   values that the commit interface returns.
 - `RecheckMPO`. It is 1 only when the outcome says that the plane capabilities of the source changed.
@@ -290,11 +327,15 @@ query and the detection control run at `PASSIVE_LEVEL`. *Contract.*
 - A stop, a start and a reset do not set the counter back.
 - Monitor changes and link changes take their identifiers from the same counter.
 
+**Start.** Each start empties the ring, clears the latch and the reporting flag, and sets the last reported
+state of each target to "none". The counter keeps its value. The first `ENABLEHPD` of the new start thus
+queues the monitor again, also when the monitor did not change. *Inferred.*
+
 **What goes into the queue.**
 
 | Producer | Change | Notification |
 |---|---|---|
-| `ENABLEHPD` at the start, static route | `MonitorStatusConnected` for the firmware display | callback before the return |
+| `ENABLEHPD` at the start, static route or kept stream | `MonitorStatusConnected` for the firmware display | callback before the return |
 | `ENABLEHPD` at the start, connector route | `MonitorStatusConnected` when the snapshot has a sink | callback before the return |
 | `ENABLEHPD`, no firmware display | nothing | none |
 | hot plug, the worker | `MonitorStatusDisconnected`, then `MonitorStatusConnected` | callback after each append |
@@ -363,18 +404,20 @@ switch puts back the old behaviour, and the run must then fail.
    carries the three entries. The rule fails on the table of today.
 2. `run_connection_change.ps1`: the identifier increases over a stop and a start, the order is oldest first,
    an empty queue gives 0xFF, an equal monitor state is not queued, status 9 is never queued, and the
-   overflow rule holds. The mutation sets the counter back at the start.
+   overflow rule holds. After a stop and a start, `ENABLEHPD` queues the unchanged monitor again. The
+   mutations set the counter back at the start, and keep the last states over the start.
 3. `run_set_timings.ps1`: one case for each row of the mapping table. A target state with identifier 0, or
-   with a status outside 12 to 14, fails the case, as in dxgkrnl. `REMOVED` gives 14. The mutation
-   reports a write as glitch 255.
-4. `run_display_timing.ps1`: an inherited case for the static route. The first call with `PreserveInherited`
-   gives 14 and no `ModesetCommit` write.
+   with a status outside 12 to 14, fails the case, as in dxgkrnl. `REMOVED` gives 14. A power-off with no
+   write gets a new identifier. No case reports 12. The mutations report a write as glitch 255, and copy
+   the last identifier for a request with no write.
+4. `run_display_timing.ps1`: inherited cases for the static route and the kept stream. The first call with
+   `PreserveInherited` at the firmware size gives 14 and no `ModesetCommit` write.
 5. `run_connector_replug.ps1`: with the latch set, the worker queues two changes and calls the new
    callback. With the latch clear, it calls `DxgkCbIndicateChildStatus`.
 
 ## The build and lab run sheet, in outline
 
-1. Host tests through `scratch\host-slot\slot.py`.
+1. The host tests of the new and the changed runners.
 2. The build by `docs/build-playbook.md`: the plan first, the same output directory, `-KeepFrom`.
 3. Unit A, static route, level 2.9: the start log has the first call with `PreserveInherited`, status 14
    and cause 255. The desktop is visible.
@@ -382,10 +425,11 @@ switch puts back the old behaviour, and the run must then fail.
 5. A connector route start with an EDID: a mode change, a change back, and a replug with
    `ConnectorReplug`. The log has the queue and each query result.
 6. A monitor power-off and power-on: the `Active` requests.
-7. `WddmVersionCap 0x2100` on the same files: `CommitVidPn` as before.
+7. `WddmVersionCap 0x2100` on the same files: `CommitVidPn` as before. The traced count of
+   `DisplayDetectControl` says if dxgkrnl uses the connection model at 2.1.
 8. HLK job 600982b2, then the OS matrix 22631, 26100, 26200 and 26300.
 
-The lead runs steps 3 to 8 inside the lab rules.
+Steps 3 to 8 run on the lab unit inside the lab rules.
 
 ## The order of the steps
 
@@ -419,3 +463,11 @@ Each step leaves a driver that works.
    it.
 9. The memory of dxgkrnl for identifiers over a new instance of the driver. A disable and an enable of the
    adapter in lab step 5 close it.
+10. The static route of unit A. The start log has "connector: inherited-only child" for the static
+    inherited route, or "connector: start refused" with "keeps the firmware stream" for the kept stream.
+11. The order of the start with the model. The start logs of the first primary allocation, the first
+    `SetVidPnSourceAddress` and the first visibility `TRUE`, at 2.9 and at `0x2100` on the same files,
+    close it (lab steps 3 and 7).
+12. If dxgkrnl accepts `DxgkCbIndicateChildStatus` from a driver of the model, and if it uses the
+    connection model at 2.1. The logged status of each callback and the traced count of lab step 7
+    close it.
