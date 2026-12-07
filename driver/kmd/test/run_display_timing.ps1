@@ -31,29 +31,33 @@ foreach($signature in @('NTSTATUS Bc250IsSupportedVidPn(','NTSTATUS Bc250EnumVid
     $ddi+=$source.Substring($first,$last-$first)+"`n"
 }
 [IO.File]::WriteAllText((Join-Path $Out 'inherited_ddi_actual.inc'),$ddi)
-$first=$source.IndexOf('static NTSTATUS CommitVidPnCore(')
+$first=$source.IndexOf('static NTSTATUS DisplayPathCommitLocked(')
 $last=$source.IndexOf("`n}",$first)+3
-if($first -lt 0 -or $last -lt $first){throw 'CommitVidPnCore not found'}
+if($first -lt 0 -or $last -lt $first){throw 'DisplayPathCommitLocked not found'}
 $commit=$source.Substring($first,$last-$first)
 # BD-195 mutation control: every path power transition answers power-only again, as before 0.7.216.65. The power-on
 # over a detached link with a connected sink then never reaches the connector commit, and its case must fail.
 if($OldPowerReturn){
-    $anchor='if (Commit->Flags.PathPoweredOff || !needs) {'
+    $anchor='if (poweredOff || !needs) {'
     if(([regex]::Matches($commit,[regex]::Escape($anchor))).Count -ne 1){throw 'BD-195 power mutation anchor changed'}
-    $commit=$commit.Replace($anchor,'if (Commit->Flags.PathPoweredOff || !needs || needs) {')
+    $commit=$commit.Replace($anchor,'if (poweredOff || !needs || needs) {')
 }
 # The DDI entry itself: the commit cases enter at it (display_commit_cases.h and the inherited case files).
-$first=$source.IndexOf('NTSTATUS Bc250CommitVidPn(')
-$last=$source.IndexOf("`n}",$first)+3
-if($first -lt 0 -or $last -lt $first){throw 'Bc250CommitVidPn not found'}
-$commit+="`n"+$source.Substring($first,$last-$first)
+# Between the DDI entry and the route work is the commit of the display path, with the types of display_path.h.
+foreach($signature in @('NTSTATUS DisplayPathCommit(','NTSTATUS Bc250CommitVidPn(')){
+    $first=$source.IndexOf($signature)
+    $last=$source.IndexOf("`n}",$first)+3
+    if($first -lt 0 -or $last -lt $first){throw "Missing body: $signature"}
+    $commit+="`n"+$source.Substring($first,$last-$first)
+}
+$commit=(Get-Content (Join-Path $repo 'driver\kmd\display_path.h') -Raw)+"`n"+$commit
 # Mutation controls of the commit entry. Each one must fail a case of display_commit_cases.h: the display state
 # that ignores a power-off, the display state that ignores the connector route, and the audio endpoint that is
 # told about a failed transition.
 $commitMutations=@{
-    HealthIgnoresPowerOff=@('&& device->ModeActive && !Commit->Flags.PathPoweredOff);','&& device->ModeActive);')
-    HealthIgnoresConnector=@('(NT_SUCCESS(status) || ConnectorIsEnabled(device)) &&','NT_SUCCESS(status) &&')
-    AudioOnFailure=@('if (NT_SUCCESS(status) && Commit->Flags.PathPowerTransition)','if (Commit->Flags.PathPowerTransition)')
+    HealthIgnoresPowerOff=@('&& Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);','&& Device->ModeActive);')
+    HealthIgnoresConnector=@('(NT_SUCCESS(status) || ConnectorIsEnabled(Device)) &&','NT_SUCCESS(status) &&')
+    AudioOnFailure=@('if (NT_SUCCESS(status) && (Paths->Flags & BC250_PATH_POWER_ONLY) != 0)','if ((Paths->Flags & BC250_PATH_POWER_ONLY) != 0)')
 }
 if($CommitMutation){
     $pair=$commitMutations[$CommitMutation]

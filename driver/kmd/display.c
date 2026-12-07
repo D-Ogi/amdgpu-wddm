@@ -1936,9 +1936,11 @@ static void DisplayRetainCommitPower(_Inout_ BC250_DEVICE* Device,
     Device->CommitLastPoweredOff=(BOOLEAN)Commit->Flags.PathPoweredOff;
 }
 
-static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITVIDPN* const Commit)
+// The route work of one path commit, inside the start-health section. It reads the functional VidPN itself: the
+// power rule answers before a read, and each route reads in its own order. Owner gets the route that took the call.
+static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HVIDPN VidPnHandle,
+    _In_ const BC250_PATH_INPUT* Path, _Out_ ULONG* Owner)
 {
-    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     const DXGK_VIDPN_INTERFACE* vidpn = NULL;
     D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
     const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
@@ -1946,45 +1948,49 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
     SIZE_T paths = 0;
     BOOLEAN pinned;
     NTSTATUS status;
+    const BOOLEAN powerOnly = (Path->Flags & BC250_PATH_POWER_ONLY) != 0;
+    const BOOLEAN poweredOff = (Path->Flags & BC250_PATH_ACTIVE) == 0;
 
-    DisplayRetainCommitPower(device,Commit);
+    *Owner = BC250_PATH_OWNER_STATIC;
     if (!device->CommitSeen) { device->CommitSeen = TRUE; GuardStage(StageFirstCommitVidPn); }
-    if (Commit->Flags.PathPowerTransition) {
+    if (powerOnly) {
         // A power-on transition must program the kept path (d3dkmddi.md:31540). After a physical detach the link is
         // off, so with a connected sink the connector commit below applies the path's mode (BD-195). Power-off, an
         // active link, a suspended connector and the inherited route keep the power-only answer.
         BOOLEAN active = FALSE, connected = FALSE;
         const BOOLEAN connector = ConnectorIsEnabled(device);
         const BOOLEAN needs = connector && ConnectorLinkNeedsPowerOn(device, &active, &connected);
-        if (Commit->Flags.PathPoweredOff || !needs) {
+        if (poweredOff || !needs) {
             if (InterlockedIncrement(&device->CommitPowerOnly) <= 16)
                 GuardLog("link: CommitVidPn power-transition only powered-off %u connector %u link-active %u connected %u",
-                    Commit->Flags.PathPoweredOff, connector, active, connected);
+                    poweredOff, connector, active, connected);
+            if (connector) *Owner = BC250_PATH_OWNER_CONNECTOR;
             return STATUS_SUCCESS;                                      // no mode change, power only
         }
     }
     if (device->Modeset.InheritedFixed && !ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        return DisplayInheritedVidPn(device, Commit->hFunctionalVidPn, NULL, TRUE, &supported);
+        return DisplayInheritedVidPn(device, VidPnHandle, NULL, TRUE, &supported);
     }
 
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", (ULONG)Commit->AffectedVidPnSourceId,
-            Commit->Flags.PathPowerTransition,Commit->Flags.PathPoweredOff);
+        *Owner = BC250_PATH_OWNER_CONNECTOR;
+        GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", Path->SourceId,
+            powerOnly, poweredOff);
         // The connector owns the whole transaction and preserves the old mode
         // on admission or recovered mutation failure.
-        status = ConnectorVidPn(device, Commit->hFunctionalVidPn, NULL, TRUE, &supported);
+        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported);
         // A power-on whose kept path the new sink does not offer: the link stays off, and the transition succeeds.
         // Windows commits a full mode for the new sink after Indicate(TRUE).
-        if (Commit->Flags.PathPowerTransition && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED)
+        if (powerOnly && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED)
             status = STATUS_SUCCESS;
         return status;
     }
 
-    status = device->Dxgk.DxgkCbQueryVidPnInterface(Commit->hFunctionalVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+    status = device->Dxgk.DxgkCbQueryVidPnInterface(VidPnHandle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
     if (!NT_SUCCESS(status)) return status;
-    status = vidpn->pfnGetTopology(Commit->hFunctionalVidPn, &hTopology, &topology);
+    status = vidpn->pfnGetTopology(VidPnHandle, &hTopology, &topology);
     if (!NT_SUCCESS(status)) return status;
     status = topology->pfnGetNumPaths(hTopology, &paths);
     if (!NT_SUCCESS(status)) return status;
@@ -1994,7 +2000,7 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
     if (paths == 0) return STATUS_SUCCESS;                               // source detached: nothing to program
     if (device->Modeset.InheritedFixed && paths != 1) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
 
-    status = SourceModeIsPinned(vidpn, Commit->hFunctionalVidPn, 0, &pinned, &mode);
+    status = SourceModeIsPinned(vidpn, VidPnHandle, 0, &pinned, &mode);
     if (!NT_SUCCESS(status)) return status;
     if (!pinned) return STATUS_SUCCESS;     // a path without a pinned source mode: nothing to show, not an error
                                             // (STATUS_GRAPHICS_MODE_NOT_PINNED has success severity anyway)
@@ -2023,7 +2029,7 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
             if (device->Modeset.InheritedFixed) {
                 D3DKMDT_VIDEO_SIGNAL_INFO target;
                 BOOLEAN targetPinned = FALSE;
-                status = TargetModeIsPinned(vidpn,Commit->hFunctionalVidPn,path->VidPnTargetId,&targetPinned,&target);
+                status = TargetModeIsPinned(vidpn,VidPnHandle,path->VidPnTargetId,&targetPinned,&target);
                 if (NT_SUCCESS(status) && (!targetPinned || !DisplayInheritedModeMatches(device,&mode,path,&target)))
                     status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             }
@@ -2051,28 +2057,60 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
     return STATUS_SUCCESS;
 }
 
+// The commit of the display path (display_path.h). One call is one transaction: the start-health section, the
+// route work, the display state of the start-health record, and then the audio endpoint.
+NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
+    _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_writes_(Count) BC250_PATH_RESULT* Results)
+{
+    NTSTATUS status;
+    BOOLEAN first;
+    ULONG i;
+    for (i = 0; i < Count; ++i) {
+        Results[i].Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        Results[i].Owner = BC250_PATH_OWNER_NONE;
+    }
+    // The board has one source and one target, so one call has one path. The wire format and the output colour
+    // space have the default only. No route keeps the firmware's timing on request yet. A call outside these
+    // bounds is refused before the start-health section, and it changes nothing.
+    if (Count != 1) return STATUS_INVALID_PARAMETER;
+    if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 || Paths->OutputColorSpace != 0 ||
+        (Paths->Flags & BC250_PATH_PRESERVE_INHERITED) != 0)
+        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    first=!Device->CommitSeen;
+    StartHealthEnter(Device);
+    status=DisplayPathCommitLocked(Device,VidPnHandle,Paths,&Results->Owner);
+    // Only one inherited mode is accepted. Redundant commits of it preserve
+    // the epoch; detach, failed commit and path power-off close presentation.
+    StartHealthDisplayLocked(Device,Device->SourceVisible,
+        (NT_SUCCESS(status) || ConnectorIsEnabled(Device)) && Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);
+    StartHealthLeave(Device);
+    if (first && Device->Modeset.InheritedFixed)
+        GuardLog("display: first inherited commit status %08lX source %lux%lu pitch %u support %lX active %u power %u/%u",
+            (ULONG)status,Device->CommittedSourceWidth,Device->CommittedSourceHeight,Device->Post.Pitch,
+            Device->Modeset.InheritedSupport,(UINT)Device->ModeActive,
+            (UINT)((Paths->Flags & BC250_PATH_POWER_ONLY) != 0),(UINT)((Paths->Flags & BC250_PATH_ACTIVE) == 0));
+    // Outside the start-health mutex: the audio endpoint follows the monitor's power (DPMS off is an unplug for
+    // audio, as Linux's az_disable), and takes only its own leaf lock (dpaudio.c).
+    if (NT_SUCCESS(status) && (Paths->Flags & BC250_PATH_POWER_ONLY) != 0)
+        DpAudioPathPower(Device,(BOOLEAN)((Paths->Flags & BC250_PATH_ACTIVE) != 0));
+    Results->Status=status;
+    return status;
+}
+
+// The DDI adapter of DxgkDdiCommitVidPn. The two power flags of this entry become the flags of the path, and
+// the functional VidPN goes to the path commit as it is.
 NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITVIDPN* const Commit)
 {
     BC250_DEVICE* device=(BC250_DEVICE*)hAdapter;
-    NTSTATUS status;
-    BOOLEAN first=!device->CommitSeen;
-    StartHealthEnter(device);
-    status=CommitVidPnCore(hAdapter,Commit);
-    // Only one inherited mode is accepted. Redundant commits of it preserve
-    // the epoch; detach, failed commit and path power-off close presentation.
-    StartHealthDisplayLocked(device,device->SourceVisible,
-        (NT_SUCCESS(status) || ConnectorIsEnabled(device)) && device->ModeActive && !Commit->Flags.PathPoweredOff);
-    StartHealthLeave(device);
-    if (first && device->Modeset.InheritedFixed)
-        GuardLog("display: first inherited commit status %08lX source %lux%lu pitch %u support %lX active %u power %u/%u",
-            (ULONG)status,device->CommittedSourceWidth,device->CommittedSourceHeight,device->Post.Pitch,
-            device->Modeset.InheritedSupport,(UINT)device->ModeActive,
-            Commit->Flags.PathPowerTransition,Commit->Flags.PathPoweredOff);
-    // Outside the start-health mutex: the audio endpoint follows the monitor's power (DPMS off is an unplug for
-    // audio, as Linux's az_disable), and takes only its own leaf lock (dpaudio.c).
-    if (NT_SUCCESS(status) && Commit->Flags.PathPowerTransition)
-        DpAudioPathPower(device,(BOOLEAN)!Commit->Flags.PathPoweredOff);
-    return status;
+    BC250_PATH_INPUT path;
+    BC250_PATH_RESULT result;
+    RtlZeroMemory(&path,sizeof(path));
+    path.SourceId=(ULONG)Commit->AffectedVidPnSourceId;
+    path.TargetId=BC250_CHILD_UID;
+    path.Flags=(Commit->Flags.PathPoweredOff ? 0u : BC250_PATH_ACTIVE) |
+        (Commit->Flags.PathPowerTransition ? BC250_PATH_POWER_ONLY : 0u);
+    DisplayRetainCommitPower(device,Commit);
+    return DisplayPathCommit(device,Commit->hFunctionalVidPn,&path,1,&result);
 }
 
 NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH* const Update)

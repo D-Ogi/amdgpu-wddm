@@ -83,6 +83,7 @@
 #include "display_start.h"   // BD-341: the display-start state
 #include "modeset.h"
 #include "connector.h"
+#include "display_path.h"    // the types of the commit interface of the display path
 #include "board_memory_service.h"
 #include "gpu_capabilities.h"
 #include "blit_map_cache.h"     // BD-289: the CPU present blit's kept source and destination mappings
@@ -1625,6 +1626,9 @@ DXGKDDI_PRESENTDISPLAYONLY Bc250PresentDisplayOnly;
 DXGKDDI_SYSTEM_DISPLAY_ENABLE Bc250SystemDisplayEnable;
 DXGKDDI_SYSTEM_DISPLAY_WRITE Bc250SystemDisplayWrite;
 
+// The commit of the display path. Each DDI entry that commits a VidPN is an adapter of it (display_path.h).
+NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
+    _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_writes_(Count) BC250_PATH_RESULT* Results);
 NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE* Device);
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device);
