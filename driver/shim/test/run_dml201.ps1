@@ -71,3 +71,13 @@ $fp16Args=@('/nologo','/TC','/W4','/WX','/O2','/MT','/fp:precise','-fuse-ld=lld'
 if($LASTEXITCODE){throw 'DML 64-bit plane host compilation failed'}
 & "$Out\dml201_fp16_test.exe"
 if($LASTEXITCODE){throw 'DML 64-bit plane host assertions failed'}
+# BD-407: one pipe or two for one plane, with the two-pipe plan of amdgpu on unit A as the control.
+$policyArgs=@('/nologo','/TC','/W4','/WX','/O2','/MT','/fp:precise','-fuse-ld=lld',
+    "/I$($msvc.FullName)\include","/I$sdk\ucrt","/I$repo\driver\shim\dml201",
+    "/Fo$Out\dml201_pipe_policy_test.obj","/Fe$Out\dml201_pipe_policy_test.exe",
+    "$PSScriptRoot\dml201_pipe_policy_test.c",
+    '/link',"/LIBPATH:$($msvc.FullName)\lib\x64","/LIBPATH:$lib\ucrt\x64","/LIBPATH:$lib\um\x64")
+& $cl @policyArgs
+if($LASTEXITCODE){throw 'DML pipe policy host compilation failed'}
+& "$Out\dml201_pipe_policy_test.exe"
+if($LASTEXITCODE){throw 'DML pipe policy host assertions failed'}
