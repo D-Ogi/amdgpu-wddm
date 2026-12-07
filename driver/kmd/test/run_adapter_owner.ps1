@@ -25,7 +25,7 @@ if($mark -lt 0 -or $count -lt $mark){throw 'Start does not refuse an earlier ima
 $owner=(Get-Content -Raw "$repo/driver/kmd/adapter_owner.c").Replace('#include <ntddk.h>','')
 $actual=(FunctionBody 'Bc250AddDevice')+"`n"+(FunctionBody 'Bc250StopDevice')+"`n"+(FunctionBody 'Bc250RemoveDevice')
 switch($Mutation) {
- 'admission' {$actual=$actual.Replace('if (!AdapterOwnerClaim(PhysicalDeviceObject)) return STATUS_DEVICE_BUSY;', '(void)AdapterOwnerClaim(PhysicalDeviceObject);')}
+ 'admission' {$actual=$actual.Replace('if (!AdapterOwnerClaim(PhysicalDeviceObject)) {', 'if (!AdapterOwnerClaim(PhysicalDeviceObject) && touches < 0) {')}
  'cleanup' {$actual=$actual.Replace('if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_SUCCESS;', 'if (!device) return STATUS_SUCCESS;')}
  'poison' {$owner=$owner.Replace('uncertain ? &AdapterPoison : NULL','(uncertain && 0) ? &AdapterPoison : NULL')}
  'bootmark' {$actual=$actual.Replace('if (device->GpuStopUnconfirmed) GuardMarkStopUnconfirmed();','(void)0;')}

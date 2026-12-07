@@ -20,6 +20,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "power_phase.h"
+#include "start_record.h"      /* the start record and the AddDevice record in memory (DxgkDdiCollectDiagnosticInfo) */
 
 typedef unsigned long ULONG;
 typedef long NTSTATUS;
@@ -159,6 +160,14 @@ static ULONG GuardLogRead(ULONG From, BC250_LOG_LINE* Lines, ULONG Max, ULONG* N
 }
 static ULONG lastStage;
 static ULONG GuardLastStage(void) { return lastStage; }
+
+// The interlocked pointer calls of the AddDevice record. This test has one thread: a hook runs a reader at each
+// exchange, which is the moment a level-zero reader on another thread can come in.
+static void (*exchangeHook)(void);
+static PVOID InterlockedExchangePointer(PVOID volatile* Target, PVOID Value)
+{ PVOID old = *Target; *Target = Value; if (exchangeHook) exchangeHook(); return old; }
+static PVOID InterlockedCompareExchangePointer(PVOID volatile* Target, PVOID Exchange, PVOID Comparand)
+{ PVOID old = *Target; if (old == Comparand) *Target = Exchange; return old; }
 
 // ---- the registry model ---------------------------------------------------------------------------------------
 // Handle 1 is the Data key (OpenParameters), handle 2 is its StartRecord subkey. Every write is counted so a failure can be injected
@@ -663,7 +672,36 @@ static int RecordIs(PCWSTR result, PCWSTR step, PCWSTR sub, ULONG status, ULONG 
     if (!Dword(L"Stage", &v) || v != stage) return 0;
     if (!Dword(L"Version", &v) || v != BC250_KMD_VERSION) return 0;
     if ((s = Str(L"TimeUtc")) == NULL || wcscmp(s, L"2026-10-11T12:34:56.789Z")) return 0;
+    // The same record in memory (GuardStartRecordView, which DxgkDdiCollectDiagnosticInfo reads): the same result,
+    // step, sub-step, status and display start as the registry record.
+    {
+        BC250_START_RECORD_VIEW view;
+        char word[16];
+        GuardStartRecordView(&view);
+        Narrow(result, word, sizeof(word));
+        if (strcmp(Bc250StartResultName(view.Result), word)) return 0;
+        if (view.Step ? wcscmp(view.Step, step) != 0 : wcscmp(step, L"-") != 0) return 0;
+        if (view.SubStep ? wcscmp(view.SubStep, sub) != 0 : wcscmp(sub, L"-") != 0) return 0;
+        if ((ULONG)view.Status != status) return 0;
+        if (!Dword(L"DisplayStart", &v) || v != view.DisplayStart) return 0;
+    }
     return 1;
+}
+
+// A reader beside the AddDevice record's writer (the exchange hook): at every exchange, the record of a device
+// object is either absent or the whole newest record, never the values of one record with the identity of another.
+static int hookPdoA, hookPdoB;
+static unsigned hookReads, hookMixed;
+static void AddRecordReader(void)
+{
+    BC250_ADD_RECORD_VIEW a, b;
+    GuardAddRecordView(&hookPdoA, &a);
+    GuardAddRecordView(&hookPdoB, &b);
+    hookReads++;
+    if (a.Result != BC250_ADD_RESULT_NONE &&
+        !(a.Result == BC250_ADD_RESULT_REFUSED && a.Status == STATUS_INSUFFICIENT_RESOURCES && a.Step &&
+          !wcscmp(a.Step, L"ExAllocatePool2"))) hookMixed++;
+    if (b.Result != BC250_ADD_RESULT_NONE) hookMixed++;    // B's record is being replaced: absent, never a mix
 }
 
 int main(void)
@@ -1103,6 +1141,21 @@ int main(void)
         CHECK(Start() == STATUS_SUCCESS);
         CHECK(Find(2, L"Result") < 0 && Find(2, L"Step") < 0 && Find(2, L"Status") < 0 && Find(2, L"Log") < 0);
         CHECK(flushes == 0 && durable == 0);                    // nothing claimed to be durable
+        // The record in memory does not depend on the registry: it says "started" all the same.
+        {
+            BC250_START_RECORD_VIEW view;
+            GuardStartRecordView(&view);
+            CHECK(view.Result == BC250_START_RESULT_STARTED && view.Status == 0 && view.Step == NULL);
+        }
+        // And a failure on that hive: the step and the status are in memory, where the DDI reads them.
+        Reset(); writeStatus = STATUS_REGISTRY_IO_FAILED; fbStatus = STATUS_ACCESS_DENIED;
+        CHECK(Start() == STATUS_ACCESS_DENIED);
+        {
+            BC250_START_RECORD_VIEW view;
+            GuardStartRecordView(&view);
+            CHECK(view.Result == BC250_START_RESULT_FAILED && view.Status == STATUS_ACCESS_DENIED);
+            CHECK(view.Step != NULL && !wcscmp(view.Step, L"DisplayMapFramebuffer"));
+        }
     }
 
     // ---- requirement 4: the record can never fail or hang a start ---------------------------------------------
@@ -1151,6 +1204,42 @@ int main(void)
             if (strstr(logs[i], "start record failed DisplayMapFramebuffer - 0x") &&
                 strstr(logs[i], "12 lines, write 0x00000000")) { found++; CHECK(strlen(logs[i]) <= 159); }
         CHECK(found == 1);
+    }
+
+    // ---- the AddDevice record in memory (DxgkDdiCollectDiagnosticInfo, type DXGK_DI_ADDDEVICE) -------------------
+    {
+        BC250_ADD_RECORD_VIEW view;
+        BC250_START_RECORD_VIEW start, before;
+        GuardStartRecordView(&before);
+        CHECK(before.Result != BC250_START_RESULT_NONE);        // the starts above left a record
+        GuardRecordAddDevice(&hookPdoA, L"AdapterOwnerClaim", STATUS_DEVICE_BUSY);
+        GuardAddRecordView(&hookPdoA, &view);
+        CHECK(view.Result == BC250_ADD_RESULT_REFUSED && view.Status == STATUS_DEVICE_BUSY && view.Step != NULL &&
+              !wcscmp(view.Step, L"AdapterOwnerClaim"));
+        // A refused device object (a second adapter) leaves the owner's start record as it is.
+        GuardStartRecordView(&start);
+        CHECK(start.Result == before.Result && start.Status == before.Status && start.Step == before.Step);
+        GuardAddRecordView(&hookPdoB, &view);                   // the record of another device object
+        CHECK(view.Result == BC250_ADD_RESULT_NONE && view.Status == 0 && view.Step == NULL);
+        GuardAddRecordView(NULL, &view);
+        CHECK(view.Result == BC250_ADD_RESULT_NONE);
+        GuardRecordAddDevice(&hookPdoB, NULL, STATUS_SUCCESS);
+        GuardAddRecordView(&hookPdoB, &view);
+        CHECK(view.Result == BC250_ADD_RESULT_ADDED && view.Status == 0 && view.Step == NULL);
+        // An added device object owns the image from now on, and no start of it has run: the start record of an
+        // earlier device object of this image is not its record.
+        GuardStartRecordView(&start);
+        CHECK(start.Result == BC250_START_RESULT_NONE && start.Status == 0 && start.Step == NULL &&
+              start.SubStep == NULL);
+        GuardAddRecordView(&hookPdoA, &view);                   // only the newest AddDevice has a record
+        CHECK(view.Result == BC250_ADD_RESULT_NONE);
+        // A reader at each exchange of the next write: never a mix of two records.
+        hookReads = hookMixed = 0; exchangeHook = AddRecordReader;
+        GuardRecordAddDevice(&hookPdoA, L"ExAllocatePool2", STATUS_INSUFFICIENT_RESOURCES);
+        exchangeHook = NULL;
+        CHECK(hookReads == 2 && hookMixed == 0);
+        GuardAddRecordView(&hookPdoA, &view);
+        CHECK(view.Result == BC250_ADD_RESULT_REFUSED && view.Status == STATUS_INSUFFICIENT_RESOURCES);
     }
 
     CHECK(connectorPrepares>0 && connectorStarts>0 && connectorDirty==0);

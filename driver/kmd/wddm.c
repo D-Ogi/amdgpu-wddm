@@ -75,6 +75,7 @@ C_ASSERT(D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 == BC250_MPO3_COLOR_SRGB);
 #include "ih_fault.h"            // GCVM_L2_PROTECTION_FAULT_STATUS field decode and the gfxhub CID names
 #include <ntstrsafe.h>
 #include "wddm_level.h"          // ADR 0019 stage B4: the WDDMVersion of this start (WddmVersionCap)
+#include "diag_collect.h"        // WDDM 2.6: DxgkDdiCollectDiagnosticInfo, the black box
 
 // wddm_level.h keeps the numbers without the WDK, for its host test. They must be the numbers of the WDK.
 C_ASSERT(BC250_WDDM_LEVEL_2_0 == DXGKDDI_WDDMv2 && BC250_WDDM_LEVEL_2_1 == DXGKDDI_WDDMv2_1);
@@ -4407,6 +4408,7 @@ void WddmSummary(_In_ BC250_DEVICE* Device)
     ConnectorLinkLogOpen(Device);
     ConnectorLogChildSummary(Device);   // BD-341: what Windows was told about the child, after the ring wrapped
     DcnLogVsyncSnapshot(Device);
+    DcnLogOutputSnapshot(Device);       // BD-422: the wire timing, DIG FIFO and pipe geometry of pipe 0 now
     DpmLogSummary(Device);
     InteropLogSummary(Device);
     WddmSummaryOf(wddm);
@@ -13414,7 +13416,8 @@ static void WddmCheckReserved(_In_ const DRIVER_INITIALIZATION_DATA* Data)
             GuardLog("wddm: table member %s must be zero and is not", reserved[i].Name);
     // ADR 0019 B1/B4: every WDDM 2.1-3.1 member stays NULL except UpdateMonitorLinkInfo (a 2.1 member that dxgkrnl
     // requires from WDDMVersion 2.4, see Bc250UpdateMonitorLinkInfo) and the MPO3 trio (2.1 members that dxgkrnl
-    // calls from WDDMVersion 2.1 without testing them first: the 0x139 of BD-307). Every other member is optional
+    // calls from WDDMVersion 2.1 without testing them first: the 0x139 of BD-307), the two MPO caps of 2.2 and
+    // CollectDiagnosticInfo, a WDDM 2.6 requirement (diag_collect.c). Every other member is optional
     // only as far as the load reading and the lab runs show; a NULL member is not proof that dxgkrnl tests it.
     for (offset = BC250_WDDM_TABLE_TAIL_START; offset < sizeof(*Data); offset += sizeof(PVOID))
         if (offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiUpdateMonitorLinkInfo) &&
@@ -13423,6 +13426,7 @@ static void WddmCheckReserved(_In_ const DRIVER_INITIALIZATION_DATA* Data)
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiPostMultiPlaneOverlayPresent) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiGetMultiPlaneOverlayCaps) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiGetPostCompositionCaps) &&
+            offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiCollectDiagnosticInfo) &&
             *(PVOID const*)((const UCHAR*)Data + offset) != NULL)
             GuardLog("wddm: table member at offset %u (after the WDDM 2.0 block) must be NULL and is not", (ULONG)offset);
 }
@@ -13659,6 +13663,13 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     // unused static function does not stop the build.
     (void)Bc250WddmGetMultiplaneOverlayCaps;
     (void)Bc250WddmGetPostCompositionCaps;
+#endif
+
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2600
+    // WDDM 2.6 makes the black box a requirement (HLK job 26c574db): dxgkrnl asks it after a failed AddDevice or
+    // StartDevice and for a black screen. A level-zero DDI, valid before any start (diag_collect.c).
+    // tools/wddm_contract_check rule R54 holds it from 2.6. The one 2.6 member set; the list below is the rest.
+    Data->DxgkDdiCollectDiagnosticInfo = Bc250CollectDiagnosticInfo;
 #endif
 
     // Left NULL on purpose: Patch and Render (physical addressing only), QueryCurrentFence, RecommendVidPnTopology,

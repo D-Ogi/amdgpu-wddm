@@ -99,6 +99,19 @@ static __inline const BC250_PLANE_ENCODING* Bc250PlaneEncoding(unsigned long Pla
         &g_Bc250PlaneEncodings[PlaneFormat] : 0;
 }
 
+// The format clause of a scan-out surface: the bytes a pixel of Format when the shared table enables the row for
+// SCANOUT_PRIMARY and this header has a plane encoding of the same size, else 0. The second condition is the
+// guard against a table that gains a SCANOUT_PRIMARY row before this driver can program it.
+// Two callers, on purpose one function: the flip admission (scanout_admit.h) and the VidPN source mode list
+// (display_modes.h). A source mode gives its format to the primary that the next flip names, so a list that
+// offers a format this clause refuses offers a mode whose flip fails (BD-407).
+static __inline unsigned long Bc250PlaneScanoutBytes(unsigned long Format)
+{
+    const unsigned long bpp = WddmSurfaceFormatBpp(Format, BC250_SURFACE_SCANOUT);
+    const BC250_PLANE_ENCODING* plane = Bc250PlaneEncoding(Bc250PlaneFormatOf(Format));
+    return bpp && plane && plane->BytesPerPixel == bpp ? bpp : 0;
+}
+
 static __inline const char* Bc250PlaneFormatText(unsigned long PlaneFormat)
 {
     return PlaneFormat < BC250_PLANE_FORMATS ? g_Bc250PlaneFormatNames[PlaneFormat] : "unknown";

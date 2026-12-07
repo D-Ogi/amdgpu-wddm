@@ -2478,6 +2478,45 @@ void DcnLogVsyncSnapshot(_In_ const BC250_DEVICE* Device)
              values[0], values[1], values[2], values[3], values[4]);
 }
 
+// BD-422: the output path of pipe 0 as the hardware holds it now. A mode set that shifts the picture leaves its
+// timing, its DIG FIFO state and its pipe geometry here, so the lab reads the three against the timing the wire
+// runs with, before and after one mode set. Same caller and rules as DcnLogVsyncSnapshot: sequential reads with no
+// wait and no write, so two values can come from different lines. Every offset is on the display read table that
+// the mode set itself uses (Bc250DispReadAllowed). DIG_FIFO_STATUS is read only while the front end has its symbol
+// clock (DIG_SYMCLK_FE_ON). A value that was not read logs as 0, with its bit clear in the valid mask.
+void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device)
+{
+    enum { FeCntl = 7, FifoStatus = 8 };
+    static const ULONG offsets[] = {
+        BC250_REG_DMU_OTG0_OTG_CONTROL, BC250_REG_DMU_OTG0_OTG_H_TOTAL, BC250_REG_DMU_OTG0_OTG_V_TOTAL,
+        BC250_REG_DMU_OTG0_OTG_H_BLANK_START_END, BC250_REG_DMU_OTG0_OTG_H_SYNC_A,
+        BC250_REG_DMU_OTG0_PIXEL_RATE_CNTL, BC250_REG_DMU_DENTIST_DISPCLK_CNTL,
+        BC250_REG_DMU_DIG0_DIG_FE_CNTL, BC250_REG_DMU_DIG0_DIG_FIFO_STATUS, BC250_REG_DMU_DIG0_DIG_BE_CNTL,
+        BC250_REG_DMU_MPC_OUT0_MUX, BC250_REG_DMU_OPP_PIPE0_OPP_PIPE_CONTROL, BC250_REG_DMU_DPG0_DPG_CONTROL,
+        BC250_REG_DMU_HUBP0_DCSURF_PRI_VIEWPORT_START, BC250_REG_DMU_DSCL0_RECOUT_START,
+        BC250_REG_DMU_DSCL0_MPC_SIZE, BC250_REG_DMU_OTG0_OTG_VSTARTUP_PARAM,
+        BC250_REG_DMU_DISPCLK_FREQ_CHANGE_CNTL
+    };
+    ULONG v[RTL_NUMBER_OF(offsets)] = {0};
+    ULONG valid = 0, i;
+
+    if (!Device->VidPnFlipEnabled || Device->Mmio == NULL) return;
+    for (i = 0; i < RTL_NUMBER_OF(offsets); ++i)
+    {
+        if (i == FifoStatus && (!(valid & (1u << FeCntl)) || !(v[FeCntl] & DIG0_DIG_FE_CNTL__DIG_SYMCLK_FE_ON_MASK)))
+            continue;
+        if (!Bc250DispReadAllowed(offsets[i])) continue;
+        v[i] = READ_REGISTER_ULONG(&Device->Mmio[offsets[i] / sizeof(ULONG)]);
+        valid |= 1u << i;
+    }
+    GuardLog("output snapshot: otg %08lX htotal %08lX vtotal %08lX hblank %08lX hsync %08lX pixrate %08lX dentist %08lX",
+             v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    GuardLog("output snapshot: dig-fe %08lX dig-fifo %08lX dig-be %08lX mpc-out %08lX opp %08lX dpg %08lX",
+             v[7], v[8], v[9], v[10], v[11], v[12]);
+    GuardLog("output snapshot: viewport %08lX recout %08lX mpc-size %08lX vstartup %08lX freq-change %08lX valid %05lX",
+             v[13], v[14], v[15], v[16], v[17], valid);
+}
+
 // pnp.c's Bc250InterruptRoutine calls this on every interrupt this driver's ISR takes, the same shape as ih.c's
 // own IhInterrupt: a no-op (FALSE, nothing read) unless Device->VidPnFlipEnabled and Device->DcnVsyncArmed are
 // both true, which is what makes this inert with the gate closed or nobody listening. DIRQL: MmioDcnRead and

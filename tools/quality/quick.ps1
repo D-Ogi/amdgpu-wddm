@@ -913,6 +913,10 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='start-record-no-cold-reserve-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoColdReserveCheck');Fails=$true}
   @{n='start-record-no-child-begin';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoChildBegin');Fails=$true}
   @{n='start-record-no-start-output';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoStartOutput');Fails=$true}
+  # WDDM 2.6: the start record in memory and the AddDevice record, which DxgkDdiCollectDiagnosticInfo reads.
+  @{n='start-record-no-memory-record';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoMemoryRecord');Fails=$true}
+  @{n='start-record-add-identity-first';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-AddIdentityFirst');Fails=$true}
+  @{n='start-record-keep-start-at-add';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-KeepStartAtAdd');Fails=$true}
   @{n='guard-start-not-durable';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreDurability');Fails=$true}
   @{n='start-health';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace)}
   @{n='start-health-no-flush';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-IgnoreFlush');Fails=$true}
@@ -962,6 +966,15 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='wddm-level';s='driver\kmd\test\run_wddm_level.ps1';a=@('-Root',$Workspace)}
   @{n='wddm-level-no-clamp';s='driver\kmd\test\run_wddm_level.ps1';a=@('-Root',$Workspace,'-NoClamp');Fails=$true}
   @{n='wddm-level-with-2-3';s='driver\kmd\test\run_wddm_level.ps1';a=@('-Root',$Workspace,'-WithLevel23');Fails=$true}
+  # WDDM 2.6: the black box of DxgkDdiCollectDiagnosticInfo (diag_info.c), with a control for each rule of the box.
+  @{n='diag-info';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace)}
+  @{n='diag-info-no-filter';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-NoFilter');Fails=$true}
+  @{n='diag-info-no-stop';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-NoStop');Fails=$true}
+  @{n='diag-info-write-tail';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-WriteTail');Fails=$true}
+  @{n='diag-info-version-in-bucket';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-VersionInBucket');Fails=$true}
+  # The same DDI as the kernel runs it (diag_collect.c): who gets tier 2, the flags, BufferSizeOut, the log bound.
+  @{n='diag-collect';s='driver\kmd\test\run_diag_collect.ps1';a=@('-Root',$Workspace)}
+  @{n='diag-collect-no-owner-check';s='driver\kmd\test\run_diag_collect.ps1';a=@('-Root',$Workspace,'-NoOwnerCheck');Fails=$true}
   # BD-403: SupportContextlessPresent from 2.4, and a DxgkDdiPresent call without a context (present_contextless.h).
   @{n='present-contextless';s='driver\kmd\test\run_present_contextless.ps1';a=@('-Root',$Workspace)}
   @{n='present-contextless-every-level';s='driver\kmd\test\run_present_contextless.ps1';a=@('-Root',$Workspace,'-EveryLevel');Fails=$true}
