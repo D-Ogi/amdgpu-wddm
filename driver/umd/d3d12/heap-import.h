@@ -25,6 +25,24 @@ enum class ImportStage : uint32_t {
     Done,Request,Surface,Probe,MemoryType,PagingQueue,AllocateCallback,Map,MapReady,AddressAlignment,Import,
     Resident                                    // appended: trace values of the others stay as they were
 };
+// The name of a stage in a log line (BD-436): the enumerator in words.
+constexpr const char* import_stage_name(ImportStage stage) noexcept {
+    switch(stage){
+    case ImportStage::Done:return "done";
+    case ImportStage::Request:return "request";
+    case ImportStage::Surface:return "surface";
+    case ImportStage::Probe:return "probe";
+    case ImportStage::MemoryType:return "memory type";
+    case ImportStage::PagingQueue:return "paging queue";
+    case ImportStage::AllocateCallback:return "allocate callback";
+    case ImportStage::Map:return "map";
+    case ImportStage::MapReady:return "map ready";
+    case ImportStage::AddressAlignment:return "address alignment";
+    case ImportStage::Import:return "import";
+    case ImportStage::Resident:return "resident";
+    }
+    return "unknown";
+}
 // Where the latest free() ended, by the same rule.
 enum class FreeStage : uint32_t { Done,Request,Record,VulkanFree,Unmap,Deallocate,
     Quarantined,                                // appended: the import is held mapped (ImportReleasePolicy)
@@ -85,7 +103,20 @@ struct ImportReport {
     // which one and with which heap flags, so one lab run says what the runtime asks for on a shared heap.
     const char* refusal{};
     uint32_t unimplemented_heap_flags{};        // the heap-flag bits of the refusal that this shell has no use for
+    // BD-436: the ICD's own answer of the stage's Vulkan call (the probe or the import), which from_vk folds into
+    // E_FAIL for every code other than out of memory and device lost. VK_SUCCESS when no Vulkan call failed.
+    VkResult vk_result{VK_SUCCESS};
+    // BD-436: this call has written its one ddi_refusal line (ddi_refusal_budget can drop it). Every failed
+    // allocate() and adopt() writes exactly one: the refusal of a check (refuse, refuse_address), or else the line
+    // of the stage that failed (log_failure). kShareRequired is no failure and writes none.
+    bool line_written{};
 };
+// BD-436: the text of the line of a failed allocate() or adopt(): the call ("import" or "open"), the stage, the
+// code, the ICD's answer, the check that declined it if one did, and the shape of the request and of the memory as
+// far as the stage reached. heap and resource may be null. Returns what snprintf returns.
+int import_failure_text(char* text,size_t size,const char* call,HRESULT hr,const ImportReport& report,
+                        uint32_t request_flags,const D3D12DDIARG_CREATEHEAP_0001* heap,
+                        const D3D12DDIARG_CREATERESOURCE_0088* resource) noexcept;
 class RuntimeHeapImports final {
     struct Record;
     // Per thread: its caller reads a report right after the call that wrote it, on the same thread.
@@ -176,6 +207,13 @@ class RuntimeHeapImports final {
     // record; this writes the reason and the line.
     static HRESULT refuse_address(const char* why,HRESULT hr,uint64_t bytes,uint64_t alignment,
                                   uint64_t address) noexcept;
+    // BD-436: the line of a failure that no check above has written: the stage that failed, the code and the shape
+    // (import_failure_text). allocate() and adopt() call it once, after the work below has returned.
+    static void log_failure(const char* call,HRESULT hr,uint32_t request_flags,const D3D12DDIARG_CREATEHEAP_0001* heap,
+                            const D3D12DDIARG_CREATERESOURCE_0088* resource) noexcept;
+    // The work of allocate() and adopt(). The public calls add only the line of a failure.
+    HRESULT allocate_import(const engine_ddi::MemoryRequest*,engine_ddi::ImportedMemory*) noexcept;
+    HRESULT adopt_import(const engine_ddi::AdoptRequest*,engine_ddi::ImportedMemory*) noexcept;
     // The requirements of a buffer of bytes bytes on this device, with the usage the engine's buffers need here:
     // the memory types and the alignment of a buffer import (allocate, and adopt of a buffer). No memory exists.
     HRESULT probe_buffer(uint64_t bytes,VkMemoryRequirements* needs) const noexcept;

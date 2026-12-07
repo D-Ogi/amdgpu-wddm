@@ -193,6 +193,17 @@ for, and the resource description. A caller reads the same facts from
 `last_report()`. The line exists so that a lab log, and `tools/win/capture-share`,
 which copies the debugger channel into its cell log, carry them.
 
+A failure after admission also writes one line: `heap import failed at <stage>`, or
+`heap open failed at <stage>` for an opened shared resource. The line gives the stage
+(`ImportStage`), the code and the `VkResult` of the buffer probe or of the import.
+`from_vk` gives `E_FAIL` for each `VkResult` other than out of memory and device
+lost, so the `VkResult` is the only record of the cause that the ICD gave. The line
+also gives the check that declined the request (if there is one), the memory type,
+the size, the alignment and the address as far as the stage got, and the request and
+resource description. Each failed call writes one line, a refusal line or a failure
+line, never two. `kShareRequired` is not a failure and writes no line. These lines
+are in every flavour and use the one budget of `ddi_refusal`.
+
 ## Shared resources
 
 One texture shape works: a 2D texture of one mip level, one array slice and one sample on

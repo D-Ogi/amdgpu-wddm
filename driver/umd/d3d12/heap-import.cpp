@@ -564,7 +564,7 @@ void RuntimeHeapImports::end_owner_scope() noexcept {
 // create: which check declined, and the heap flags the runtime had asked for.
 HRESULT RuntimeHeapImports::refuse(const char* why,HRESULT hr,const engine_ddi::MemoryRequest& request,
                                    uint32_t unimplemented_heap_flags) noexcept {
-    report_.refusal=why;
+    report_.refusal=why;report_.line_written=true;
     report_.unimplemented_heap_flags=unimplemented_heap_flags;
     const auto& heap=*request.heap;
     const auto* r=request.resource;
@@ -587,12 +587,31 @@ HRESULT RuntimeHeapImports::refuse(const char* why,HRESULT hr,const engine_ddi::
 // may run only before anything was allocated, and the two must not be confused in a log.
 HRESULT RuntimeHeapImports::refuse_address(const char* why,HRESULT hr,uint64_t bytes,uint64_t alignment,
                                            uint64_t address) noexcept {
-    report_.refusal=why;
+    report_.refusal=why;report_.line_written=true;
     ddi_refusal("heap import refused (%s): %08lx; %llu bytes, alignment %llu, address %llx (off by %llu)",
                 why,static_cast<unsigned long>(hr),static_cast<unsigned long long>(bytes),
                 static_cast<unsigned long long>(alignment),static_cast<unsigned long long>(address),
                 static_cast<unsigned long long>(alignment?address&(alignment-1):0ull));
     return hr;
+}
+int import_failure_text(char* text,size_t size,const char* call,HRESULT hr,const ImportReport& report,
+                        uint32_t request_flags,const D3D12DDIARG_CREATEHEAP_0001* heap,
+                        const D3D12DDIARG_CREATERESOURCE_0088* resource) noexcept {
+    // The words of refuse() for the same fields, so that one search of a log finds both kinds of line. No heap
+    // (an open) reads as heap flags 0, pool 0, cpu page 0 after "heap none".
+    const auto* r=resource;
+    return std::snprintf(text,size,
+        "heap %s failed at %s: %08lx, vulkan %d; check %s; request flags 0x%x, heap %s, heap flags 0x%x, pool %u, "
+        "cpu page %u, memory type %d, %llu bytes, alignment %llu, address %llx; resource %s (type %u, %llux%u, "
+        "depth %u, mips %u, format %u, samples %u, layout %u, flags 0x%x)",
+        call,import_stage_name(report.stage),static_cast<unsigned long>(hr),int(report.vk_result),
+        report.refusal?report.refusal:"none",request_flags,heap?"given":"none",heap?unsigned(heap->Flags):0u,
+        heap?unsigned(heap->MemoryPool):0u,heap?unsigned(heap->CPUPageProperty):0u,
+        report.memory_type==UINT32_MAX?-1:int(report.memory_type),static_cast<unsigned long long>(report.bytes),
+        static_cast<unsigned long long>(report.alignment),static_cast<unsigned long long>(report.address),
+        r?"given":"none",r?unsigned(r->ResourceType):0u,r?static_cast<unsigned long long>(r->Width):0ull,
+        r?r->Height:0u,r?unsigned(r->DepthOrArraySize):0u,r?unsigned(r->MipLevels):0u,r?unsigned(r->Format):0u,
+        r?r->SampleDesc.Count:0u,r?unsigned(r->Layout):0u,r?unsigned(r->Flags):0u);
 }
 
 // The usage of the buffer probe: what the engine's buffers need from the memory of a buffer import.
@@ -613,13 +632,43 @@ HRESULT RuntimeHeapImports::probe_buffer(uint64_t bytes,VkMemoryRequirements* ne
     *needs={};
     VkBufferCreateInfo probe_info{};probe_info.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     probe_info.size=bytes;probe_info.usage=kBufferProbeUsage;probe_info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
-    VkBuffer probe{};const HRESULT hr=from_vk(create_buffer_(device_,&probe_info,nullptr,&probe));if(FAILED(hr))return hr;
+    VkBuffer probe{};report_.vk_result=create_buffer_(device_,&probe_info,nullptr,&probe);
+    const HRESULT hr=from_vk(report_.vk_result);if(FAILED(hr))return hr;
     if(!probe)return E_UNEXPECTED;
     requirements_(device_,probe,needs);destroy_buffer_(device_,probe,nullptr);
     return S_OK;
 }
 
+void RuntimeHeapImports::log_failure(const char* call,HRESULT hr,uint32_t request_flags,
+                                     const D3D12DDIARG_CREATEHEAP_0001* heap,
+                                     const D3D12DDIARG_CREATERESOURCE_0088* resource) noexcept {
+    report_.line_written=true;
+    char text[560];
+    import_failure_text(text,sizeof(text),call,hr,report_,request_flags,heap,resource);
+    ddi_refusal("%s",text);
+}
+// BD-436: no failed create without a reason line. A check of this module that declines writes its own line (refuse,
+// refuse_address). Every other failure gets the line of the stage where it ended, here, once: a runtime callback,
+// the buffer probe, the ICD's import, the memory type, a malformed request. Before this, such a failure reached
+// engine-ddi as a bare code (E_FAIL for most Vulkan answers, from_vk) and the create slot reported E_OUTOFMEMORY,
+// so a lab log could not say which stage had failed. kShareRequired asks engine-ddi for the surface form and is no
+// failure. The line is a refusal line: written in every flavour, under ddi_refusal_budget. The request's fields are
+// read only when its size is this module's, because a malformed request may be anything.
 HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,engine_ddi::ImportedMemory* out) noexcept {
+    const HRESULT hr=allocate_import(request,out);
+    if(FAILED(hr) && hr!=engine_ddi::kShareRequired && !report_.line_written){
+        const bool whole=request && request->size==sizeof(*request);
+        log_failure("import",hr,whole?request->flags:0u,whole?request->heap:nullptr,whole?request->resource:nullptr);
+    }
+    return hr;
+}
+HRESULT RuntimeHeapImports::adopt(const engine_ddi::AdoptRequest* request,engine_ddi::ImportedMemory* out) noexcept {
+    const HRESULT hr=adopt_import(request,out);
+    if(FAILED(hr) && !report_.line_written)
+        log_failure("open",hr,request && request->size==sizeof(*request)?request->flags:0u,nullptr,nullptr);
+    return hr;
+}
+HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* request,engine_ddi::ImportedMemory* out) noexcept {
     if(out)*out={};
     report_={};report_.stage=ImportStage::Request;
     if(!active_.load() || !domain_.entered() || !initialized_)return E_UNEXPECTED;
@@ -951,7 +1000,7 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
         VkMemoryAllocateInfo info{};info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;info.pNext=&flags;
         info.allocationSize=host.size;info.memoryTypeIndex=type;
         VkDeviceMemory imported=VK_NULL_HANDLE;
-        hr=from_vk(allocate_(device_,&info,nullptr,&imported));
+        report_.vk_result=allocate_(device_,&info,nullptr,&imported);hr=from_vk(report_.vk_result);
         if(hr==S_OK && !imported)hr=E_UNEXPECTED;
         if(hr==S_OK){
             // BD-052: the residency reference this import took goes back here, before the record is
@@ -983,7 +1032,7 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
 // device and destroys it itself. Everything after the callback is the same work allocate() does, in the same
 // order and for the same reasons (trial 153: the VA must not leave before the allocation is resident), and
 // with the same hand-back of the residency reference inside this DDI (BD-052).
-HRESULT RuntimeHeapImports::adopt(const engine_ddi::AdoptRequest* request,engine_ddi::ImportedMemory* out) noexcept {
+HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request,engine_ddi::ImportedMemory* out) noexcept {
     if(out)*out={};
     report_={};report_.stage=ImportStage::Request;
     if(!active_.load() || !domain_.entered() || !initialized_)return E_UNEXPECTED;
@@ -1080,7 +1129,7 @@ HRESULT RuntimeHeapImports::adopt(const engine_ddi::AdoptRequest* request,engine
         VkMemoryAllocateInfo info{};info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;info.pNext=&flags;
         info.allocationSize=host.size;info.memoryTypeIndex=type;
         VkDeviceMemory imported=VK_NULL_HANDLE;
-        hr=from_vk(allocate_(device_,&info,nullptr,&imported));
+        report_.vk_result=allocate_(device_,&info,nullptr,&imported);hr=from_vk(report_.vk_result);
         if(hr==S_OK && !imported)hr=E_UNEXPECTED;
         if(hr==S_OK){
             // BD-052, as in allocate(): the reference goes back before the record is published and before

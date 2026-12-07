@@ -4,6 +4,7 @@
 #include "device-state.h"
 #include "allocation-request.h"
 #include "scanout-mode.h"
+#include "ddi-trace.h"
 #include "../../contract/bc250_shared_resource_alloc.h"
 #include <bc250_host_bootstrap.h>
 #include <d3dkmthk.h>
@@ -27,7 +28,13 @@ static D3DKMT_HANDLE next_allocation=50;
 static bool pending=false,fail_free=false,fail_import=false,unlock_on_free=false,fail_deallocate=false;
 static bool resident_pending=false,fail_wait=false,fail_evict=false;
 static bool lock_on_import=false;
-static unsigned fail_deallocate_count=0;       // the next N deallocate callbacks fail, then they succeed again
+static VkResult import_failure=VK_ERROR_OUT_OF_DEVICE_MEMORY;   // the ICD's answer when fail_import is set
+// BD-436: the ddi_refusal lines written since the last mark, counted by the budget they took. The budget is
+// decremented for every line, also when it is spent, so the count stays exact over the whole suite.
+static int32_t lines_mark=0;
+static void mark_lines(){lines_mark=ddi_refusal_budget.load();}
+static int32_t lines_since_mark(){return lines_mark-ddi_refusal_budget.load();}
+static unsigned fail_deallocate_count=0;      // the next N deallocate callbacks fail, then they succeed again
 static bool fail_lock=false,fail_unlock=false;  // BD-045: the kernel refuses Lock2 or Unlock2
 static HRESULT resident_result=S_OK;
 // BD-313 edge test: free() of a record while its residency hand-back runs. The Evict callback re-enters on
@@ -309,7 +316,7 @@ static VkResult VKAPI_CALL memory_allocate(VkDevice d,const VkMemoryAllocateInfo
  assert(host->va==import_va() && host->size==held_bytes());
  // Only a CPU-visible heap asks the ICD to map it; type 0 is the GPU-only policy.
  assert(host->flags==(info->memoryTypeIndex?BC250_HOST_IMPORT_CPU_MAP:0u));
- events+='I';if(fail_import)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ events+='I';if(fail_import)return import_failure;
  if(lock_on_import){
   D3DKMT_LOCK2 lock{};lock.hAllocation=host->allocation;
   if(FAILED(imports->dispatch(BC250_HOST_Lock2,&lock)))return VK_ERROR_MEMORY_MAP_FAILED;
@@ -415,6 +422,45 @@ int main(){
   assert(!owner.last_report().refusal);
   assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
  }
+ // BD-436: the committed buffer of HLK job 4c9b092d (Debug Layer GBV, 2026-12-07): 65536 bytes with shader resource
+ // and unordered access on the same heap, WRITE_COMBINE, L0. Unit A answered E_FAIL with no refusal line. The
+ // shell reads no resource flag of a buffer on a CPU-visible heap, so the request takes the path of the buffer
+ // above and gets the same memory.
+ {
+  D3D12DDIARG_CREATERESOURCE_0088 uav=resource;
+  uav.Width=65536;uav.Height=1;uav.DepthOrArraySize=1;uav.MipLevels=1;uav.SampleDesc.Count=1;
+  uav.Layout=D3D12DDI_TL_ROW_MAJOR;
+  uav.Flags=static_cast<decltype(uav.Flags)>(D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE|
+                                             D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS);
+  assert(unsigned(uav.Flags)==0x90u);
+  req.resource=&uav;req.byte_size=65536;probe_size=65536;expected_type=1;
+  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+  mark_lines();events.clear();
+  assert(owner.allocate(&req,&memory)==S_OK && events=="AMZIE" && memory.memory_type_index==1);
+  assert(!owner.last_report().refusal && owner.last_report().stage==ImportStage::Done);
+  assert(lines_since_mark()==0 && !owner.last_report().line_written);   // a success writes no line
+  assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
+  // The diagnostic of BD-436: a failure after admission writes one line with the stage, the code and the ICD's own
+  // answer, which from_vk folds into E_FAIL. The answer here is the one RADV's hosted import gives for a handle,
+  // address or size it does not accept (radv_wddm2_bo_from_hosted).
+  fail_import=true;import_failure=VK_ERROR_INVALID_EXTERNAL_HANDLE;mark_lines();events.clear();
+  assert(owner.allocate(&req,&memory)==E_FAIL && !memory.memory && events=="AMZIEUD");
+  fail_import=false;import_failure=VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  {
+   const auto& report=owner.last_report();
+   assert(report.stage==ImportStage::Import && report.vk_result==VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   assert(report.line_written && lines_since_mark()==1);
+   char text[600];
+   assert(import_failure_text(text,sizeof(text),"import",E_FAIL,report,req.flags,&heap,&uav)>0);
+   for(const char* part:{"heap import failed at import: 80004005, vulkan -1000072003","heap flags 0xae","pool 0",
+                         "cpu page 1","memory type 1","65536 bytes","alignment 65536",
+                         "type 1, 65536x1, depth 1, mips 1, format 0, samples 1, layout 1, flags 0x90"})
+    if(!std::strstr(text,part)){std::printf("FAIL BD-436: \"%s\" lacks \"%s\"\n",text,part);return 1;}
+   assert(!std::strcmp(import_stage_name(ImportStage::MapReady),"map ready") &&
+          !std::strcmp(import_stage_name(ImportStage::AllocateCallback),"allocate callback"));
+  }
+  req.resource=&resource;req.byte_size=4096;probe_size=4096;
+ }
  heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(heap.Flags)&~unsigned(D3D12DDI_HEAP_FLAG_0115_IMPLICIT));
 #endif
  // A cached, visible type alone cannot fulfill COHERENT_SYSTEMWIDE. Nor can it
@@ -431,11 +477,12 @@ int main(){
  // Every refusal taken before a probe names the check that took it in the report (BD-075: that name and the
  // heap flags beside it are what a shared create has to be read off a lab log), and nothing is allocated.
  auto reject_before_probe=[&](const char* why,uint32_t unimplemented=0){
-  const auto old_probes=probes;const auto old_allocation=next_allocation;events.clear();
+  const auto old_probes=probes;const auto old_allocation=next_allocation;events.clear();mark_lines();
   assert(owner.allocate(&req,&memory)==E_NOTIMPL && !memory.memory && events.empty());
   assert(probes==old_probes && next_allocation==old_allocation);
   const auto& report=owner.last_report();
   assert(report.refusal && !std::strcmp(report.refusal,why) && report.unimplemented_heap_flags==unimplemented);
+  assert(report.line_written && lines_since_mark()==1);   // BD-436: the refusal's own line and no second one
  };
  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;reject_before_probe("systemwide coherency");
  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;
@@ -494,9 +541,17 @@ int main(){
  req.resource=nullptr;reject_before_probe("buffer heap");req.resource=&resource;
  heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
  req.flags=engine_ddi::kMemoryPrimary;reject_before_probe("request flags");req.flags=engine_ddi::kMemoryDedicated;
- req.memory_type_bits=2;assert(owner.allocate(&req,&memory)==E_INVALIDARG);req.memory_type_bits=0;
- gpu_address+=4096;events.clear();assert(owner.allocate(&req,&memory)==E_INVALIDARG && events=="AMZEUD" && !memory.memory);gpu_address-=4096;
- events.clear();fail_import=true;assert(owner.allocate(&req,&memory)==E_OUTOFMEMORY && !memory.memory && events=="AMZIEUD");fail_import=false;
+ // BD-436: every failure after admission writes exactly one line, also where no check of this module declined.
+ auto one_line=[&](ImportStage stage){
+  const auto& report=owner.last_report();
+  assert(report.stage==stage && report.line_written && lines_since_mark()==1);
+ };
+ mark_lines();req.memory_type_bits=2;assert(owner.allocate(&req,&memory)==E_INVALIDARG);req.memory_type_bits=0;
+ one_line(ImportStage::MemoryType);
+ mark_lines();gpu_address+=4096;events.clear();assert(owner.allocate(&req,&memory)==E_INVALIDARG && events=="AMZEUD" && !memory.memory);gpu_address-=4096;
+ one_line(ImportStage::AddressAlignment);
+ mark_lines();events.clear();fail_import=true;assert(owner.allocate(&req,&memory)==E_OUTOFMEMORY && !memory.memory && events=="AMZIEUD");fail_import=false;
+ one_line(ImportStage::Import);assert(owner.last_report().vk_result==VK_ERROR_OUT_OF_DEVICE_MEMORY);
  events.clear();assert(owner.allocate(&req,&memory)==S_OK);fail_free=true;assert(owner.free(&memory)==E_FAIL && events=="AMZIEVU");
  fail_free=false;assert(owner.close_after_engine_retirement()==S_OK && events=="AMZIEVUUDP");
  // The runtime refuses the release by handle list: the record and its allocation stay, and the later
@@ -672,15 +727,18 @@ int main(){
   }
   // The decision is independent of the runtime's historical E_INVALIDARG.
   {
-   const auto before=next_allocation;refuse_shareable_create=true;events.clear();
+   const auto before=next_allocation;refuse_shareable_create=true;events.clear();mark_lines();
    assert(owner.allocate(&s,&memory)==engine_ddi::kShareRequired && !memory.memory && events.empty() &&
           next_allocation==before);
    const auto& report=owner.last_report();
    assert(report.stage==ImportStage::Surface && report.refusal &&
           !std::strcmp(report.refusal,"shared resource needs a surface record"));
+   // BD-436: the answer that asks engine-ddi for the surface form is not a failure and writes no line.
+   assert(!report.line_written && lines_since_mark()==0);
    // A request without sharing permission still passes through the callback's status.
-   s.flags=engine_ddi::kMemoryDedicated;events.clear();
+   s.flags=engine_ddi::kMemoryDedicated;events.clear();mark_lines();
    assert(owner.allocate(&s,&memory)==E_INVALIDARG && !memory.memory && events=="A");
+   assert(report.stage==ImportStage::AllocateCallback && report.line_written && lines_since_mark()==1);
    s.flags=shareable_flags;refuse_shareable_create=false;
   }
   // 3. The surface itself: the pitch and the backing engine-ddi measured for the image, published as the
@@ -914,10 +972,12 @@ int main(){
    // An allocation smaller than a buffer of this device over it needs (the stub's buffers need 64 KiB) is refused
    // after the probe and before any map.
    probe_size=4096;open.allocation=next_allocation+1;open.byte_size=4096;
-   engine_ddi::ImportedMemory short_memory{};events.clear();
+   engine_ddi::ImportedMemory short_memory{};events.clear();mark_lines();
    assert(owner.adopt(&open,&short_memory)==E_INVALIDARG && !short_memory.memory && events.empty());
    assert(owner.last_report().refusal &&
           !std::strcmp(owner.last_report().refusal,"buffer needs more than the allocation"));
+   // BD-436: an open that fails also writes its one line.
+   assert(owner.last_report().line_written && lines_since_mark()==1);
    // The lab shape (2026-11-13, buffer-100 of tools/win/shared-interop): a 100-byte D3D11 shared buffer is one
    // page, and VidMm placed it at a 4 KiB address (100a01000, off by 4096), which the 64 KiB check refused. The
    // map now names a 64 KiB base inside a reservation of one page plus the alignment, rounded to 64 KiB. The map
@@ -1011,23 +1071,26 @@ int main(){
  assert(owner.free(&memory)==S_OK && events=="AMZWIEVUD");
  // A wait that fails hands nothing to the engine. The record keeps its reference and mapping until
  // both have completed; the later cleanup releases them in order.
- completed=10;fail_wait=true;events.clear();
+ completed=10;fail_wait=true;events.clear();mark_lines();
  assert(owner.allocate(&req,&memory)==E_FAIL && !memory.memory && events=="AMZW");fail_wait=false;
+ one_line(ImportStage::MapReady);
  completed=30;events.clear();assert(owner.close_after_engine_retirement()==S_OK && events=="EUDP");
  resident_pending=false;
  // A refused reference (over budget) takes nothing: the mapping completes and is freed, no eviction.
- completed=10;resident_result=E_OUTOFMEMORY;events.clear();
+ completed=10;resident_result=E_OUTOFMEMORY;events.clear();mark_lines();
  assert(owner.allocate(&req,&memory)==E_OUTOFMEMORY && !memory.memory && events=="AMZWUD");
+ one_line(ImportStage::Resident);
  resident_result=S_OK;pending=false;completed=20;
  // BD-052: an eviction that fails holds nothing. The hand-back of the import's own residency reference is
  // where the Evict callback is made now, so the failure happens there; the reference is dropped either way
  // (deallocation drops residency in VidMm), and the later release still frees the VA and the allocation, so
  // A refused hand-back fails creation, frees the Vulkan import and destroys the
  // owned allocation. No successful heap may retain the driver's increment.
- fail_evict=true;events.clear();
+ fail_evict=true;events.clear();mark_lines();
  assert(owner.allocate(&req,&memory)==E_FAIL && !memory.memory && !memory.cookie && events=="AMZIEVEUD");
  assert(owner.last_report().stage==ImportStage::Resident &&
         !std::strcmp(owner.last_report().refusal,"residency hand-back"));
+ one_line(ImportStage::Resident);
  assert(!owner.owns_allocation(next_allocation));fail_evict=false;
  events.clear();assert(owner.close_after_engine_retirement()==S_OK && events=="P");
  assert(owner.discard_metadata()==0 && owner.allocate(&req,&memory)==E_UNEXPECTED && !owner.owns_allocation(next_allocation));
@@ -1792,8 +1855,10 @@ int main(){
    open.rt_owner={handle<void*>(2)};open.allocation=++next_allocation;
    open.byte_size=65536;open.alignment=128;open.memory_type_bits=1;
    engine_ddi::ImportedMemory failed{};
-   fail_evict=true;fail_free=true;events.clear();
+   fail_evict=true;fail_free=true;events.clear();mark_lines();
    assert(refused.adopt(&open,&failed)==E_FAIL && !failed.memory && !failed.cookie && events=="MZIEVU");
+   assert(refused.last_report().stage==ImportStage::Resident && refused.last_report().line_written &&
+          lines_since_mark()==1);
    assert(refused.owns_allocation(open.allocation) && !refused.residency_releases());
    const auto refused_evictions=evictions;
    fail_evict=false;fail_free=false;events.clear();
