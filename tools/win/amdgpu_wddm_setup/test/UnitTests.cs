@@ -930,6 +930,25 @@ static partial class UnitTests
         foreach (var bad in new[] { "", @"\setup.exe", @"C:\setup.exe", @"..\setup.exe", @"files\..\..\x.exe",
                 @"files\\x.exe", @"files\.\x.exe", "x:y" })
             Check(!Payload.SafeRelative(bad), "single file: " + (bad.Length == 0 ? "(empty)" : bad) + " is refused");
+        // The second check, on the path that Windows opens. It knows no list of names: the full path of the file
+        // must begin with the full path of the folder and a separator.
+        Equal(@"C:\pd\amdgpu\1.2.3\files\a.inf", Payload.FullInside(@"C:\pd\amdgpu\1.2.3", @"files\a.inf"), "single file: the full path of a file of the folder");
+        Equal(@"C:\pd\amdgpu\1.2.3\setup.exe", Payload.FullInside(@"C:\pd\amdgpu\1.2.3\", "setup.exe"), "single file: a folder that is named with a separator at its end");
+        Equal(@"C:\pd\amdgpu\1.2.3\y.dll", Payload.FullInside(@"C:\pd\amdgpu\1.2.3", @"files\..\y.dll"), "single file: a path that goes up and stays inside is inside");
+        foreach (var bad in new[] { @"..\x.exe", @"files\..\..\x.exe", @"C:\x.exe", @"\x.exe",
+                @"..\1.2.3x\x.exe" })  // a folder beside ours whose name begins with the name of ours
+        {
+            bool refused = false;
+            try { Payload.FullInside(@"C:\pd\amdgpu\1.2.3", bad); } catch (InvalidDataException) { refused = true; }
+            Check(refused, "single file: a full path outside the folder is refused: " + bad);
+        }
+        foreach (var bad in new[] { @"..\x.exe", @"files\.\x.exe", "x:y" })
+        {
+            bool refused = false;
+            try { Payload.TargetInside(@"C:\pd\amdgpu\1.2.3", bad); } catch (InvalidDataException) { refused = true; }
+            Check(refused, "single file: the unpacking refuses the name " + bad);
+        }
+        Equal(@"C:\pd\amdgpu\1.2.3\files\installer\install.ps1", Payload.TargetInside(@"C:\pd\amdgpu\1.2.3", @"files\installer\install.ps1"), "single file: the unpacking gives the full path of a good name");
         // The permission list of the unpacked folder: administrators and SYSTEM may do anything, Users may read and
         // run and nothing more, nobody else is on it, and it is not inherited from %ProgramData% (where a standard
         // user may create folders). The files run elevated after the restarts of the install.
