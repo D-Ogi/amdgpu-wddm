@@ -1404,8 +1404,8 @@ static BOOLEAN ConnectorSourceMatches(const BC250_DEVICE* Device,
         Source->Format.Graphics.VisibleRegionSize.cx == Timing->HActive &&
         Source->Format.Graphics.VisibleRegionSize.cy == Timing->VActive &&
         Bc250SourceModeAdmitted(DisplaySourcePlanned(Device), Source->Format.Graphics.PixelFormat) &&
-        Source->Format.Graphics.Stride == Bc250SourceModeStride(Source->Format.Graphics.PixelFormat,
-            DcnPrimaryPitch(Timing->HActive));
+        Source->Format.Graphics.Stride == Bc250SourceModePrimaryStride(Source->Format.Graphics.PixelFormat,
+            Timing->HActive);
 }
 
 static BOOLEAN ConnectorSignalMatches(const D3DKMDT_VIDEO_SIGNAL_INFO* Signal,
@@ -1465,7 +1465,7 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTO
             mode->Format.Graphics.PrimSurfSize.cx = t->HActive;
             mode->Format.Graphics.PrimSurfSize.cy = t->VActive;
             mode->Format.Graphics.VisibleRegionSize = mode->Format.Graphics.PrimSurfSize;
-            mode->Format.Graphics.Stride = Bc250SourceModeStride(formats[j], DcnPrimaryPitch(t->HActive));
+            mode->Format.Graphics.Stride = Bc250SourceModePrimaryStride(formats[j], t->HActive);
             mode->Format.Graphics.PixelFormat = (D3DDDIFORMAT)formats[j];
             mode->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
             mode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;

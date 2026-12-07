@@ -2,6 +2,7 @@
 #define BC250_DISPLAY_MODES_H
 #include "surface_format.h"
 #include "plane_format.h"
+#include "../contract/bc250_scanout_primary.h"   // the pitch rule of a scan-out primary, by pixel size
 
 // The pixel formats of the VidPN source modes that display.c offers for the one inherited geometry. Plain
 // integers, so driver\kmd\test\display_modes_test.c compiles this without a WDK header.
@@ -120,6 +121,22 @@ static __inline unsigned long Bc250SourceModeStride(unsigned long Format, unsign
     pixels = PostPitch / 4ul;
     if (pixels > 0xfffffffful / bytes) return 0;
     return pixels * bytes;
+}
+
+// The Stride of a source mode of Format on the connector route, for a target of Width pixels: the pitch of the
+// scan-out primary of that mode. The shells and the router make each primary with bc250_scanout_primary_pitch
+// (driver/contract/bc250_scanout_primary.h), which rounds a row of the format's pixel size up to 256 bytes.
+// For a row of 4 bytes the value is the one that Bc250SourceModeStride gives for DcnPrimaryPitch(Width)
+// (dcn_translate.c), which was the stride of this route before BD-407. A row of 8 bytes does not get its pitch
+// from a scaled 4-byte pitch: at 1366 pixels the 4-byte pitch has 1408 pixels and the 8-byte pitch has 1376.
+// The size bound and the format clause are those of Bc250SourceModeStride, so the two functions give 0 for the
+// same formats. 0 also for a width that has no pitch.
+static __inline unsigned long Bc250SourceModePrimaryStride(unsigned long Format, unsigned long Width)
+{
+    const AMDGPU_WDDM_SURFACE_FORMAT* row = amdgpu_wddm_surface_format_by_d3dddi((unsigned int)Format);
+    const unsigned long bytes = Bc250PlaneScanoutBytes(Format);
+    if (!row || row->bytes_per_pixel < 4 || !bytes) return 0;
+    return bc250_scanout_primary_pitch((unsigned int)Width, (unsigned int)bytes);
 }
 
 #endif

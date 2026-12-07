@@ -4,6 +4,7 @@
 // wddm.c's C_ASSERTs on the shared table; here they only name the expected rows.
 #include <stdio.h>
 #include "../display_modes.h"
+#include "../dcn_translate.h"     // DcnPrimaryPitch: the 4-byte pitch that the stride of the connector route had
 
 static int g_failures, g_checks;
 
@@ -182,6 +183,48 @@ int main(void)
     CHECK(Bc250SourceModeStride(FMT_A8R8G8B8, 0xfffffffcul) == 0xfffffffcul);
     CHECK(Bc250SourceModeStride(FMT_A16B16G16R16F, 0xfffffffcul) == 0);
     CHECK(Bc250SourceModeStride(FMT_A16B16G16R16F, 0x7ffffffcul) == 0);
+
+    // BD-407: the stride of a source mode of the connector route is the pitch of the scan-out primary of the
+    // mode. For each 4-byte row it is the value of the rule before the change: the 4-byte pitch of the kernel
+    // driver (DcnPrimaryPitch) through Bc250SourceModeStride. The sweep has each width to 16400 pixels and the
+    // widths around the largest pitch of 32 bits.
+    {
+        static const unsigned long four[] = { FMT_A8R8G8B8, FMT_X8R8G8B8, FMT_A8B8G8R8, FMT_A2B10G10R10 };
+        static const unsigned long same[] = { 1280, 1920, 2560, 3840 }, other[] = { 800, 1366, 1440, 1680 };
+        unsigned long w, differences = 0, pitches = 0;
+        for (i = 0; i < 4; ++i) {
+            for (w = 0; w <= 16400ul; ++w)
+                differences += Bc250SourceModePrimaryStride(four[i], w) != Bc250SourceModeStride(four[i], DcnPrimaryPitch(w));
+            for (w = 0x3ffffe00ul; w <= 0x40000200ul; ++w)
+                differences += Bc250SourceModePrimaryStride(four[i], w) != Bc250SourceModeStride(four[i], DcnPrimaryPitch(w));
+            differences += Bc250SourceModePrimaryStride(four[i], 0xfffffffful) != Bc250SourceModeStride(four[i], DcnPrimaryPitch(0xfffffffful));
+        }
+        CHECK(differences == 0);
+        // The 4-byte pitch of the kernel driver is the contract's pitch at 4 bytes, at each width.
+        for (w = 0; w <= 16400ul; ++w) pitches += DcnPrimaryPitch(w) != bc250_scanout_primary_pitch((unsigned int)w, 4);
+        for (w = 0x3ffffe00ul; w <= 0x40000200ul; ++w) pitches += DcnPrimaryPitch(w) != bc250_scanout_primary_pitch((unsigned int)w, 4);
+        CHECK(pitches == 0);
+        CHECK(Bc250SourceModePrimaryStride(FMT_A8R8G8B8, 1920) == 7680);
+        CHECK(Bc250SourceModePrimaryStride(FMT_A2B10G10R10, 1366) == 5632);
+        CHECK(Bc250SourceModePrimaryStride(FMT_A8R8G8B8, 1) == 256);
+        CHECK(Bc250SourceModePrimaryStride(FMT_A8R8G8B8, 0) == 0);
+        CHECK(Bc250SourceModePrimaryStride(FMT_A8R8G8B8, 0x3fffffc0ul) == 0xffffff00ul);
+        CHECK(Bc250SourceModePrimaryStride(FMT_A8R8G8B8, 0x3fffffc1ul) == 0);
+        // The two stride functions give 0 for the same formats, so no caller gets a row size for a mode that
+        // the plane cannot show. The FP16 row has no stride on this route either.
+        for (i = 0; i < 256; ++i)
+            CHECK((Bc250SourceModePrimaryStride(i, 1920) != 0) == (Bc250SourceModeStride(i, 7680) != 0));
+        CHECK(Bc250SourceModePrimaryStride(FMT_A16B16G16R16F, 1920) == 0);
+        CHECK(Bc250SourceModePrimaryStride(FMT_A8, 1920) == 0);
+        // Why the 8-byte stride cannot be the 4-byte pitch times 2: a row is a whole number of 256-byte blocks,
+        // which is 64 pixels of 4 bytes and 32 pixels of 8 bytes. The two agree at a width that is a multiple
+        // of 64 pixels after rounding to 32, and they differ at four widths of the usual mode lists.
+        for (i = 0; i < 4; ++i) {
+            CHECK(bc250_scanout_primary_pitch((unsigned int)same[i], 8) == 2ul * DcnPrimaryPitch(same[i]));
+            CHECK(bc250_scanout_primary_pitch((unsigned int)other[i], 8) + 256ul == 2ul * DcnPrimaryPitch(other[i]));
+        }
+        CHECK(bc250_scanout_primary_pitch(1366, 8) == 11008 && 2ul * DcnPrimaryPitch(1366) == 11264);
+    }
 
     printf("display_modes_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
