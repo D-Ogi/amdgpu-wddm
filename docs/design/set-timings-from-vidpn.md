@@ -237,6 +237,10 @@ handles each path in four steps.
 3. It makes one request to the commit interface and gets an outcome record.
 4. It writes `TargetState`, the glitch values and `RecheckMPO` from the outcome record.
 
+The pinned modes are read by `SourceModeIsPinned` and `TargetModeIsPinned`, which are `static` functions of
+`display.c` today. *Source.* Step 4 of the order below makes them callable from `set_timings.c`. The same
+step changes their signature text in `run_display_timing.ps1`, which copies them. *Inferred.*
+
 The DDI returns success when the parameters are valid. A refused or failed path reports 13. *Contract.*
 The C build has no enumerators of the new types, so `set_timings.h` defines its own named values.
 *Contract* (`d3dkmddi.h` 9100-9154).
