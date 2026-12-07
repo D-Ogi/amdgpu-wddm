@@ -122,7 +122,7 @@ control finds that 3DMark needs the FP16 list before the plan is built.
 
 *Source.* `Bc250PlaneScanoutBytes` (`driver/kmd/plane_format.h`) is the format clause: a `SCANOUT_PRIMARY`
 row of the shared table with a plane encoding of the same size. `Bc250ScanoutAdmit` calls it, and
-`Bc250SourceModeFormats` and `Bc250SourceModeStride` (`driver/kmd/display_modes.h`) call it. The static
+`Bc250SourceModeFormats` and the two stride functions of `driver/kmd/display_modes.h` call it. The static
 offer, the connector offer, `IsSupportedVidPn` and `CommitVidPn` use that list. *Host.* The gate
 `scanout-admit` holds each offered format against the admission, and the gate `display-modes` holds the
 list.
@@ -147,8 +147,9 @@ pipe is not the fixed one. The rule is one function, `Bc250PlaneFormatsOpen`
   runtime mode with its surface on screen (`Bc250PlaneFormatsOffered`). A yes in each state gives the
   32-bit class. A runtime mode with no valid surface is not a steady state: the flip refuses each format
   there, the firmware's too.
-- `DxgkDdiIsSupportedVidPn` and `DxgkDdiCommitVidPn` read the answer of the list, on the static route and
-  on the connector route (`DisplaySourcePlanned`, `driver/kmd/display.c`).
+- `DxgkDdiIsSupportedVidPn` and `DxgkDdiCommitVidPn` read the answer of the list. The static route reads
+  the classes of the start (`DisplaySourcePlanned`, `driver/kmd/display.c`). The connector route reads the
+  classes of the target timing (`ConnectorTargetPlanned`).
 
 The answer for each route:
 
@@ -161,16 +162,35 @@ The answer for each route:
 
 A start that did not decode the firmware's format has `A8R8G8B8` only on each route. That start has
 `EnableScanoutPlaneFormats` 0, a firmware plane that is not ARGB8888, or no proven row of the display IP
-(the capability table of this page). A start that did not read its PCI identity has no row. No owner
-plans the 64-bit class.
-The connector commit gets it with the 64-bit plan of this page, for each target mode that has a valid
-plan. The static route does not get it: the retained pipe keeps the 32-bit plan of the firmware.
+(the capability table of this page). A start that did not read its PCI identity has no row.
+
+On the connector route a plan class is a property of one target timing. The planner can give a timing a
+valid plan for a plane of 4 bytes a pixel and no valid plan for a plane of 8 bytes. *Source.* The discovery
+of the link plans each timing of the sink (`ConnectorLinkPrepare`, `driver/kmd/connector_link.c`). It keeps
+a timing that has the 32-bit plan, and it writes the classes of the timing to the sink (`TargetPlans`,
+`driver/shim/bc250_sink.h`). On a start that plans the 64-bit class, it plans each kept timing a second
+time with the clocks of the first plan. The offers, the pivot, the check and the commit of the connector
+route read the classes of the timing. A source size gets the formats of each of its timings, and a pinned
+source mode keeps the timings that have its plan.
+
+No start plans the 64-bit class today, because the row of DCN 2.0.1 does not have it (the capability table
+of this page). The static route does not get the class: the retained pipe keeps the 32-bit plan of the
+firmware.
 
 *Host.* The gate `display-modes` holds the rule for each value of its four facts. The gate `dcn-flip` holds
 it against the flip code of `dcn.c`: a format of the list is a format that the flip programs in each state
 with a surface. The gates `display-timing` and `connector-modes` hold the list, the check and the commit of
-`display.c` on each route. The gate `connector-modes` has a mutation control: a check that reads the
-`OfferComposedSourceModes` switch alone must fail it.
+`display.c` on each route. The gate `connector-link` holds the classes of each timing, with a planner
+model that refuses the 64-bit plan of one pixel clock. The gate `connector-modes` holds the readers of the
+classes, with a model of the mode sets of dxgkrnl. The host cases use the 32-bit class for a timing with
+no plan, because no format of 8 bytes a pixel is a source mode yet. The gate `connector-modes` has five
+mutation controls, and each must fail it:
+
+- a check that reads the `OfferComposedSourceModes` switch alone
+- a reader that takes the classes of the start for each timing
+- an offer that gives a source size the classes of its first timing only
+- an offer that does not apply the pinned target mode
+- a signal check that does not compare the pixel clock
 
 Before this rule the list held `A8B8G8R8` and `A2B10G10R10` on each start of the full table, and the flip
 refused the two formats on three kinds of start: the static route by selection, a start that did not
@@ -259,11 +279,18 @@ A row of a scan-out surface is a whole number of 256-byte blocks (`bc250_scanout
 32 pixels. The RGB32 pitch stays a multiple of 64 pixels. The widths 800, 1366, 1440 and 1680 have an RGB64
 pitch that is not a multiple of 64 pixels. *Host.*
 
-*Source.* The source mode list does not have this pitch today. `Bc250SourceModeStride`
-(`driver/kmd/display_modes.h`) multiplies the 4-byte pitch, so a 64-bit source mode at 1366 pixels has a
-stride of 11264 bytes there. The scan-out primary of that mode has 11008 bytes. At those four widths the
-stride of a 64-bit source mode must come from the pitch rule of the primary. The plan input and the host
-test of the pipe policy use that rule.
+*Source.* `Bc250SourceModeStride` (`driver/kmd/display_modes.h`) multiplies the 4-byte pitch of the
+firmware. A 64-bit source mode at 1366 pixels would have a stride of 11264 bytes there, and the scan-out
+primary of that mode has 11008 bytes. The static route keeps that function, because it has no 64-bit
+class. The connector route takes the stride from the pitch rule of the primary, with the pixel size of the
+format (`Bc250SourceModePrimaryStride`). The link plan takes the pitch of its 64-bit class from the same
+rule (`PlanDisplay`, `driver/kmd/connector_link.c`). The host test of the pipe policy uses that rule too.
+*Host.* The gate `display-modes` compares the two stride functions for each 4-byte row at each width to
+16400 pixels, and they agree.
+
+The pitch of a link mode (`LINK_MODE.Pitch`) is not the pitch of the plan. It is the pitch of the bridge
+surface of the driver, which has 4 bytes a pixel in the firmware's format for each plan class. The commit
+and the recovery put that surface on the plane. *Source.*
 
 ### The comparison with Linux on unit A
 
@@ -608,8 +635,14 @@ start ignores the row.
 
 The witness of the 32-bit class on unit A is an `R8G8B8A8_UNORM` swap chain that the pipe scans out by
 independent flip: fact M844 on the inherited mode, and fact M909 also on a runtime mode. The state is for
-the plan class. The two facts are not a witness of each format of the class. The 64-bit state gets its
-reader, the planner, with the 64-bit plan.
+the plan class. The two facts are not a witness of each format of the class.
+
+The 64-bit state has its reader. The start records whether the row admits the 64-bit class
+(`DcnPrimary64`, set in `DcnCaptureFirmwareFormat`), and the discovery of the link plans the class only on
+such a start. The question is one function, `Bc250DcnCapsPrimaryPlanned`, and the lab witness is one of
+its inputs. No caller gives the witness yet. The second state thus admits nothing until the 64-bit plan
+has its lab switch. *Host.* The gate `overlay-group` holds the function for each state, and the gate
+`dcn-flip` holds the start fact for unit A and for four identities with no row.
 
 The primary path gets its other limits from the same row. The design adds these values to the row, and it
 adds no second table:
@@ -643,7 +676,7 @@ no overlay today. The static route does not use the planner, so it stays.
 
 ## The commit interface of the display path
 
-*Revision 3. Step 1 of the implementation order is built.* This section is the contract between the commit
+*Revision 3. Steps 1 to 3 of the implementation order are built.* This section is the contract between the commit
 logic of the display path and the DDI entries that call it. The design of `DxgkDdiSetTimingsFromVidPn` is
 written against this section.
 
@@ -703,7 +736,7 @@ typedef struct _BC250_PATH_INPUT {
 } BC250_PATH_INPUT;
 
 typedef enum _BC250_PATH_OUTCOME {
-    BC250_PATH_UNCHANGED,     // the call wrote nothing to the path
+    BC250_PATH_UNCHANGED,     // the timing and the plan of the path are those of before the call
     BC250_PATH_PLANE_PLAN,    // the plan of the planes changed; the timing on the wire did not
     BC250_PATH_TIMING,        // a new timing is on the wire
     BC250_PATH_OFF,           // the call set the link to off: a detach
@@ -760,11 +793,15 @@ ULONG DisplayPathSourceFormats(BC250_DEVICE* Device, ULONG TargetId,
   `BC250_PATH_PRESERVE_INHERITED`. Such a call changes nothing. *Built.*
 - **`DisplayPathCheck`** answers whether the path commit admits the paths of the VidPN. It writes no
   hardware and changes no state. `DxgkDdiIsSupportedVidPn` and `DxgkDdiEnumVidPnCofuncModality` use it.
-  *Not built: the two entries call the route functions.*
+  *Not built: the two entries call the route functions, and the commit runs the same functions. The
+  function comes with its first caller that has path inputs.*
 - **`DisplayPathSourceFormats`** gives the source formats that the owner of the pipe can plan for one
   target mode. With `Target` equal to `NULL` it gives the formats that one target mode or more can carry.
   The source mode list, the check, the commit and the scan-out capabilities for user mode read this one
-  answer. *Not built: `DisplaySourcePlanned` gives the plan classes of a start.*
+  answer. *Built as two functions of `display.c`: `DisplaySourcePlanned` gives the plan classes of a start,
+  and `ConnectorTargetPlanned` gives those of one target timing of the connector route. The function of
+  this signature comes with its first reader outside `display.c`, which is the scan-out capabilities for
+  user mode.*
 
 ### IRQL, locks and state
 
@@ -776,7 +813,7 @@ ULONG DisplayPathSourceFormats(BC250_DEVICE* Device, ULONG TargetId,
 
 *Source.* The order of the three locks is the order of today: `StartHealthEnter` in `DisplayPathCommit`,
 `ConnectorOperationAcquire` and `WddmPrimaryExclusiveBegin` in `ConnectorLinkCommit`. The planner uses
-floating point, and it saves and restores the extended processor state itself (`Plan`,
+floating point, and it saves and restores the extended processor state itself (`PlanDisplay`,
 `driver/kmd/connector_link.c`). Register groups are written in the interrupt-synchronised section of
 dxgkrnl, as today.
 
@@ -796,9 +833,10 @@ plan with the interrupt lock held.
    of another plan class gets the outcome `BC250_PATH_PLANE_PLAN`. Today such a commit does no work.
 4. **Black until the first flip.** After the outcomes `BC250_PATH_PLANE_PLAN` and `BC250_PATH_TIMING` the
    picture of the path is black until the first flip of a primary of the new source mode.
-5. **The outcome says what the wire has.** A call that fails before a write has `BC250_PATH_UNCHANGED`. A
-   change that fails has `BC250_PATH_RECOVERED` or `BC250_PATH_DARK`. A change can be complete on the wire
-   when the status is a failure. Two exits of the connector route do that (the table of the exits).
+5. **The outcome says what the wire has.** A call that fails before the change has `BC250_PATH_UNCHANGED`:
+   the timing and the plan are those of before. A change that fails has `BC250_PATH_RECOVERED` or
+   `BC250_PATH_DARK`. A change can be complete on the wire when the status is a failure. Two exits of the
+   connector route do that (the table of the exits).
 6. **The firmware timing.** With `BC250_PATH_PRESERVE_INHERITED` the commit admits only the modes of the
    firmware and writes nothing. The outcome is `BC250_PATH_INHERITED`. Step 1 refuses the flag, because
    `DxgkDdiCommitVidPn` does not set it. The flag gets its code with the set-timings entry.
@@ -829,7 +867,8 @@ of the path. The last column is the outcome of the exit. No code gives the outco
 | Static, scaler | A failed write of the shape | Failure | Not known. This route has no recovery | Off | `DARK` |
 | Connector | No snapshot, a failed read, or a VidPN that the sink does not admit | Failure | No write | As before | `UNCHANGED` |
 | Connector | No pinned source mode | Success | No write, and no link commit | As before | `UNCHANGED` |
-| Connector | The link commit refuses before a write | Failure | No write | As before | `UNCHANGED` |
+| Connector | The link commit refuses before the primary transaction | Failure | No write | As before | `UNCHANGED` |
+| Connector | The link commit refuses in the primary transaction, before the change | Failure | The timing of before. The plane had the bridge surface of the driver in the call | As before | `UNCHANGED` |
 | Connector | The committed timing again | Success | No write | On | `UNCHANGED` |
 | Connector | A new timing | Success | The new timing | On | `TIMING` |
 | Connector | No path | Success | The link is off | Off | `OFF` |
@@ -838,7 +877,14 @@ of the path. The last column is the outcome of the exit. No code gives the outco
 | Connector | A failed end of the primary transaction after a change | Failure | That of the change | That of the change | That of the change |
 | Connector | A new connector generation in the call | `STATUS_DEVICE_BUSY` | That of the route work | Off | That of the route work |
 
-Seven properties of these exits are not in the columns.
+Eight properties of these exits are not in the columns.
+
+- **Three refusals come after a write to the plane.** The link commit starts the primary transaction
+  before it changes the link. The start of that transaction moves the plane from a surface of an
+  application to the bridge surface of the driver (`WddmPrimaryExclusiveBegin`, `driver/kmd/wddm.c`). Three
+  refusals follow it: a failed capture of the surface, a failed start of the clock session, and an audio
+  stream that is not quiet. The timing and the plan are those of before, so the outcome is `UNCHANGED`.
+  The end of the transaction selects the surface of the application again.
 
 - **A power-off writes nothing.** The path commit closes the presentation in the start-health record and
   tells the audio endpoint. It does not blank the plane, and it does not set the link to off.
@@ -853,7 +899,7 @@ Seven properties of these exits are not in the columns.
 - **Two exits leave the committed source mode behind the wire.** After a failed end of the primary
   transaction and after a new generation, the wire can have the new timing. The status is a failure. At the
   first of them the committed size and format are the old ones.
-- **One refusal before a write stops the audio.** The link commit stops the audio stream before it reads
+- **One refusal before the change stops the audio.** The link commit stops the audio stream before it reads
   that the stream is quiet. If that read fails, the call ends, and it does not start the stream again.
 
 `Blanked` is true for each exit of the connector route that has an outcome other than `UNCHANGED`. The
@@ -889,18 +935,20 @@ not write it.
 
 *Source.* These parts are behind the interface, and no type of the interface has them:
 
-- `LINK_MODE` (`driver/kmd/connector_link.c`) holds a `BC250_DML201_PLAN`. `Plan` and `Apply` call
+- `LINK_MODE` (`driver/kmd/connector_link.c`) holds a `BC250_DML201_PLAN`. `PlanDisplay` and `Apply` call
   `Bc250Dml201Plan`, `Bc250Dcn201PipeApply` and `Bc250Dcn201OutputProgram`.
 - `planPipes` (`driver/shim/bc250_dml201.c`) sets the DPP count of DML to the plane count and the OTG
   count to 1. It refuses a plan that has two DPPs for a plane. The pool of the IP is not an input.
 - The pipe layer programs HUBP0 and HUBP1 only (`driver/shim/bc250_dcn201_pipe.h`), and each writer of the
   primary uses pipe 0.
-- `Plan` has three literals: the TMDS limit of 300000 kHz, the extent of 4096x2160 and the 32-bit pitch.
+- `Plan` has three literals: the TMDS limit of 300000 kHz, the extent of 4096x2160 and the 4-byte pitch of
+  the bridge surface. The pitch of the display plan is not a literal: `PlanDisplay` takes it from the plan
+  class.
 - The plane check and the flip logs read the fields of `BC250_DML201_PLAN` (`driver/kmd/dcn.c`,
   `driver/kmd/wddm.c`).
 - The plane format values of `driver/kmd/plane_format.h` are the values of the DCN 2 HUBP and DPP.
-- The row of the display IP (`driver/kmd/dcn_caps.h`) has two readers: the overlay path, and the decode
-  of the firmware's plane format at the start.
+- The row of the display IP (`driver/kmd/dcn_caps.h`) has three readers: the overlay path, the decode of
+  the firmware's plane format at the start, and the start fact of the 64-bit class.
 - The driver has one source and one target (`BC250_CHILD_UID`).
 
 The capability table of the pipe policy section is the place of the limits. The planner, the pipe layer
@@ -911,13 +959,24 @@ and the format values stay DCN 2.0.1 code behind the row of that IP.
 1. The types and `DisplayPathCommit` around the code of today, with `Bc250CommitVidPn` as its adapter.
    *Built.* No behaviour changes. The commit cases of the host gate enter at the DDI entry, and their files
    are the same bytes before and after the change (`driver/kmd/test/display_commit_cases.h`).
-2. Host cases for the commit branch of the connector route, through the DDI entry. The branch has no case
-   of its own today, and steps 3 and 4 change it.
-3. `DisplayPathCheck` and `DisplayPathSourceFormats`, with the source format as an input of the plan. One
-   function selects the route for a call. Today each entry reads the state of the connector again.
-4. The plan of a 64-bit source format in the commit (the next section). The link commit gets the source
-   format there, and it reports its outcome through the same change of its signature. The result gets
-   `Outcome`, `Blanked`, `PlanesChanged` and `PrimaryPipes` for the connector route.
+2. Host cases for the commit branch of the connector route, through the DDI entry. *Built.* The gate
+   `connector-commit` has the cases and eight mutation controls.
+3. The source format as an input of the plan. *Built.* No behaviour changes, because the row of DCN 2.0.1
+   has no 64-bit class. The step has three parts:
+   - The stride of a source mode of the connector route comes from the pitch rule of the primary.
+   - The plan class is an input of the link plan (`Plan` and `PlanDisplay`), and the discovery gives each
+     target timing the classes of its plans.
+   - The offers, the pivot, the check and the commit of the connector route read the classes of the
+     target timing.
+
+   The first design of this step had two more parts: `DisplayPathCheck`, and one function that selects the
+   route for a call. They are not built. Each entry reads the state of the connector again, as before. The
+   two parts have no reader in this step, so they come with the set-timings entry.
+4. The plan of a 64-bit source format in the commit (the next section). The link commit gets the plan
+   class of the source format there, and it reports its outcome through the same change of its signature.
+   The result gets `Outcome`, `Blanked`, `PlanesChanged` and `PrimaryPipes` for the connector route. The
+   row of DCN 2.0.1 gets the state of the lab witness for the 64-bit class, with the lab switch as the
+   witness input.
 5. The outcome of the static route, with the set-timings entry. `DxgkDdiCommitVidPn` reads no field of the
    outcome, so the set-timings adapter is its first reader.
 
@@ -930,7 +989,8 @@ found four more parts. Each of them changes an interface, so they are a refactor
    at `PASSIVE_LEVEL` when the mode list is made. `ConnectorOfferSources` offers an FP16 source mode only
    when that plan is valid. `IsSupportedVidPn` uses the same answer. `ConnectorLinkCommit` gets the format,
    and a commit that changes only the format programs the plan. A refusal at the commit is the same defect
-   class as the refusal at the flip.
+   class as the refusal at the flip. The list and the check are built for a plan class of each target
+   timing (step 3 of the order of the implementation). The commit is step 4.
 2. **The static route has no planner.** FP16 scan-out is possible on the connector route only. The static
    route offers no FP16 source mode, as each start does today. The list gets the mode back from part 1 only.
 3. **The plane state of `dcn.c` has a key that is a scaled shape.** A `NULL` shape means "the pipe of the
@@ -945,6 +1005,28 @@ found four more parts. Each of them changes an interface, so they are a refactor
    mode. The shared rule (`bc250_scanout_format_admitted`) has three readers: the D3D11 shell, the D3D12
    shell and the router. A new flag on the RGBA16F row changes all three, and the user-mode files need a
    new build.
+
+The work of step 3 found four more parts. *Source.*
+
+5. **The standard primary of the OS has a 4-byte layout.** `Bc250StdAllocDecide`
+   (`driver/kmd/gdi_admission.h`) takes the format that dxgkrnl gives for the primary. It takes the pitch
+   of a surface of 4 bytes a pixel (`DcnPrimaryPitch`), and the size for that pitch (`DcnSurfaceBytes`).
+   The shared primary of an FP16 mode would have half of its bytes. *Inferred.* The layout must come from
+   the pitch rule of the primary, with the pixel size of the format.
+6. **The flag opens three doors at one time.** A `SCANOUT_PRIMARY` flag on the RGBA16F row, with a plane
+   encoding, opens the format clause for each reader: the flip admission of each route, the source mode
+   list and the shared rule of user mode. The flip admission must read the plan class of the committed
+   plan before the row has the flag. The scan-out capabilities for user mode must have the class at the
+   same time. A row with the flag and no such readers is the defect of BD-407 on each route.
+7. **The cursor answer is one of the plan class.** The link plan asks the planner for a plan with the
+   cursor, and asks again with no cursor when that plan is not valid. The 64-bit plan of a timing can thus
+   have another cursor answer than its 32-bit plan. The commit of a class applies the cursor answer of the
+   plan of that class.
+8. **The second plans use time of the discovery.** The discovery of the link has an operation deadline of
+   2 s (`LINK_DEADLINE_US`), and a discovery that passes it ends with `STATUS_RETRY`. On a start that plans
+   the 64-bit class, each kept timing has two planner calls and not one. The discovery writes the count
+   and the time of the second plans to the log (`connector-link: class64 planned ...`). The time on unit
+   A is not measured (measurement 8).
 
 The format change itself writes the three registers of `DcnPlaneFormatRegisters`. AMD writes more at a
 format change: `dpp201_cnv_setup` also writes the fields of `CNVC_CFG0_FORMAT_CONTROL` and the input
@@ -1017,6 +1099,11 @@ switches of `driver/kmd/guard.c` do. With the switch off, the driver does not se
 admit the format and does not write the output gamma. A host test must prove that the off state is the
 state of today. The switch is not built.
 
+The switch has one place in the kernel driver. It is the witness input of `Bc250DcnCapsPrimaryPlanned`
+(`driver/kmd/dcn_caps.h`) at the start, and each other reader follows the start fact `DcnPrimary64`. The row
+of DCN 2.0.1 goes to the state of the lab witness in the same change. Before that change the row has no
+64-bit class, so the switch can admit nothing.
+
 ## The measurements
 
 No measurement of this list is done. Measurements 0a to 0c are the control of the first step. The others
@@ -1037,3 +1124,4 @@ are for FP16 scan-out.
 | 5 | Windows | `HUBP_UNDERFLOW_STATUS` of `HUBP0_DCHUBP_CNTL` in 10 minutes of FP16 full screen | No underflow |
 | 6 | Windows | The cursor, and the changes to and from FP16 full screen, with the order of commit, flip and visibility | No black frame that stays, no wrong colour after the return |
 | 7 | Windows | HLK FSPresentMS, the other DXGI full-screen jobs, 3DMark, Quake II RTX, Rise of the Tomb Raider | The four cases pass, and no other result gets worse |
+| 8 | Windows, the lab switch on | The line `connector-link: class64 planned ...` of each discovery, with each lab monitor | A record of the count and the time. No discovery ends with `STATUS_RETRY`, and the time of the second plans is a small part of the 2 s of the operation |
