@@ -259,6 +259,12 @@ A row of a scan-out surface is a whole number of 256-byte blocks (`bc250_scanout
 32 pixels. The RGB32 pitch stays a multiple of 64 pixels. The widths 800, 1366, 1440 and 1680 have an RGB64
 pitch that is not a multiple of 64 pixels. *Host.*
 
+*Source.* The source mode list does not have this pitch today. `Bc250SourceModeStride`
+(`driver/kmd/display_modes.h`) multiplies the 4-byte pitch, so a 64-bit source mode at 1366 pixels has a
+stride of 11264 bytes there. The scan-out primary of that mode has 11008 bytes. At those four widths the
+stride of a 64-bit source mode must come from the pitch rule of the primary. The plan input and the host
+test of the pipe policy use that rule.
+
 ### The comparison with Linux on unit A
 
 The visit of 2026-11-01 read the plane registers under amdgpu for an `XRGB8888` and an `XBGR16161616F`
@@ -637,53 +643,67 @@ no overlay today. The static route does not use the planner, so it stays.
 
 ## The commit interface of the display path
 
-*Draft, revision 2.* This section is the contract between the commit logic of the display path and the
-DDI entries that call it. The design of `DxgkDdiSetTimingsFromVidPn` is written against this section.
-Revision 2 has the result of the pipe policy. It changes no type and no function of revision 1.
+*Revision 3. Step 1 of the implementation order is built.* This section is the contract between the commit
+logic of the display path and the DDI entries that call it. The design of `DxgkDdiSetTimingsFromVidPn` is
+written against this section.
+
+Revision 3 changes one part of revision 2. An adapter gives the functional VidPN to the path commit, and
+the path commit reads the modes itself. Revision 2 had a decode function that the adapter called first, and
+a request type with the decoded modes.
 
 ### Why an interface
 
-*Source.* Today the commit logic is in four functions of `driver/kmd/display.c`, and each of them reads an
-argument of `DxgkDdiCommitVidPn`:
+*Source.* Before step 1 the commit logic was in four functions of `driver/kmd/display.c`, and two of them
+read an argument of `DxgkDdiCommitVidPn`:
 
-- `Bc250CommitVidPn` holds the start-health record and tells the audio endpoint about a power change.
-- `CommitVidPnCore` reads the flags of `DXGKARG_COMMITVIDPN` and selects the route.
+- `Bc250CommitVidPn` held the start-health record and told the audio endpoint about a power change.
+- `CommitVidPnCore` read the flags of `DXGKARG_COMMITVIDPN` and selected the route.
 - `ConnectorVidPn` reads the VidPN, finds the timing and calls `ConnectorLinkCommit`.
-- `DisplayInheritedVidPn` and the last part of `CommitVidPnCore` read the VidPN and call `ModesetCommit`.
+- `DisplayInheritedVidPn` and the route work of the static route read the VidPN and call `ModesetCommit`.
 
 `Bc250UpdateActiveVidPnPresentPath` selects the route one more time. The two commit functions do not get
 the format of the pinned source mode.
 
-The interface has three layers. Only the first layer knows the DDI entry.
+The interface has two layers. Only the first layer knows the DDI entry.
 
 | Layer | Work | Knows |
 |---|---|---|
 | DDI adapter | Reads the arguments of one DDI entry and writes its outputs | `DXGKARG_COMMITVIDPN`, or `DXGKARG_SETTIMINGSFROMVIDPN` |
-| VidPN decode | Makes one path request from the pinned modes of a functional VidPN | The VidPN interface of dxgkrnl |
-| Path commit | Admits, plans and programs the request, and keeps the committed state | The owner of the pipe, the planner, the link |
+| Path commit | Reads the functional VidPN, admits, plans and programs the path, and keeps the committed state | The VidPN interface of dxgkrnl, the owner of the pipe, the planner, the link |
+
+### Why the path commit reads the VidPN
+
+*Source.* Three properties of the commit code are the cause (`driver/kmd/display.c`):
+
+- The power rule answers before a read of the VidPN. A commit that changes only the power reads the VidPN in
+  one case: a power-on with the link off and a sink connected (BD-195).
+- The whole commit is one start-health section. A read by the adapter is outside that section.
+- Each route reads the VidPN in its own order, and a failed read has a different result on each route. The
+  inherited route closes the mode before the first read, and its log names the read that failed. The
+  connector route looks at its snapshot first, and it leaves the mode. The static route closes the mode after
+  it has the path count.
+
+A decoded request gives the same behaviour only when it has the values of the VidPN as dxgkrnl has them,
+and the status of each read. Each route also has one function for the check, the enumeration and the
+commit, so it has one admission. A commit on a decoded request makes a second admission. *Inferred.*
 
 ### The types
 
 ```c
-#define BC250_PATH_ACTIVE              0x1u  // the path has a picture after the call
+#define BC250_PATH_ACTIVE              0x1u  // the caller wants a picture on the path after the call
 #define BC250_PATH_POWER_ONLY          0x2u  // the modes are the committed ones; only the power changes
 #define BC250_PATH_PRESERVE_INHERITED  0x4u  // keep the timing and the content of the firmware
 
-typedef struct _BC250_PATH_REQUEST {
-    ULONG SourceId;                       // video present source
-    ULONG TargetId;                       // video present target
+typedef struct _BC250_PATH_INPUT {
+    ULONG SourceId;                       // the video present source that the caller names
+    ULONG TargetId;                       // the video present target
     ULONG Flags;                          // BC250_PATH_*
-    D3DKMDT_VIDEO_SIGNAL_INFO Target;     // the pinned target mode
-    ULONG SourceWidth, SourceHeight;      // the pinned source mode
-    ULONG SourceFormat;                   // D3DDDIFORMAT of the pinned source mode
-    ULONG Scaling;                        // BC250_SCALING_*
-    ULONG Rotation;                       // degrees
     ULONG WireFormat;                     // 0: the default of the route, RGB with 8 bits a colour
     ULONG OutputColorSpace;               // 0: SDR
-} BC250_PATH_REQUEST;
+} BC250_PATH_INPUT;
 
 typedef enum _BC250_PATH_OUTCOME {
-    BC250_PATH_UNCHANGED,     // the request is the committed state, or the call refused before a write
+    BC250_PATH_UNCHANGED,     // the path is the committed state, or the call refused before a write
     BC250_PATH_PLANE_PLAN,    // the plan of the planes changed; the timing on the wire did not
     BC250_PATH_TIMING,        // a new timing is on the wire
     BC250_PATH_OFF,           // the path has no picture: a detach or a power-off
@@ -702,8 +722,14 @@ typedef struct _BC250_PATH_RESULT {
 } BC250_PATH_RESULT;
 ```
 
+The types are in `driver/kmd/display_path.h`. Step 1 has `Status` and `Owner` of the result. The other
+fields of the result come with step 2.
+
+`BC250_PATH_ACTIVE` is the answer of the caller, not of the VidPN. A VidPN that has no path for the source
+is a detach, and the path commit finds that in the VidPN.
+
 `WireFormat` and `OutputColorSpace` have only the value 0 today, and the path commit refuses each other
-value. They are in the request because `DXGK_SET_TIMING_PATH_INFO` has them (`SelectedWireFormat`,
+value. They are in the input because `DXGK_SET_TIMING_PATH_INFO` has them (`SelectedWireFormat`,
 `OutputColorSpace`).
 
 No type has a pipe index, a planner structure or a register value. The pipe count is an output
@@ -712,39 +738,35 @@ No type has a pipe index, a planner structure or a register value. The pipe coun
 ### The functions
 
 ```c
-NTSTATUS DisplayPathFromVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPn, ULONG SourceId,
-                              BC250_PATH_REQUEST* Request, BOOLEAN* SourcePinned, BOOLEAN* TargetPinned);
-NTSTATUS DisplayPathCheck(BC250_DEVICE* Device, const BC250_PATH_REQUEST* Paths, ULONG Count,
-                          BC250_PATH_RESULT* Results);
-NTSTATUS DisplayPathCommit(BC250_DEVICE* Device, const BC250_PATH_REQUEST* Paths, ULONG Count,
-                           BC250_PATH_RESULT* Results);
+NTSTATUS DisplayPathCommit(BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPn, const BC250_PATH_INPUT* Paths,
+                           ULONG Count, BC250_PATH_RESULT* Results);
+NTSTATUS DisplayPathCheck(BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPn, const BC250_PATH_INPUT* Paths,
+                          ULONG Count, BC250_PATH_RESULT* Results);
 ULONG DisplayPathSourceFormats(BC250_DEVICE* Device, ULONG TargetId,
                                const D3DKMDT_VIDEO_SIGNAL_INFO* Target, ULONG* Formats, ULONG Max);
 ```
 
-- **`DisplayPathFromVidPn`** reads the path of one source from a functional VidPN: the pinned source mode,
-  the pinned target mode, the scaling and the rotation. It writes no hardware and keeps no state. The two
-  DDI adapters use it, because the two DDI entries give a functional VidPN.
-- **`DisplayPathCheck`** answers whether the path commit admits the requests. It writes no hardware and
-  changes no state. `DxgkDdiIsSupportedVidPn` and `DxgkDdiEnumVidPnCofuncModality` use it.
-- **`DisplayPathCommit`** makes the requests the committed state. The paths of one call are one
-  transaction. `Count` is 1 on this board, and a larger count is refused. A VidPN with no path gives a
-  request without `BC250_PATH_ACTIVE`.
+- **`DisplayPathCommit`** makes the paths of the VidPN the committed state. The paths of one call are one
+  transaction. `Count` is 1 on this board, and each other count is refused. The function also refuses a
+  target that the board does not have, a wire format or a colour space that is not 0, and
+  `BC250_PATH_PRESERVE_INHERITED`. Such a call changes nothing. *Built.*
+- **`DisplayPathCheck`** answers whether the path commit admits the paths of the VidPN. It writes no
+  hardware and changes no state. `DxgkDdiIsSupportedVidPn` and `DxgkDdiEnumVidPnCofuncModality` use it.
+  *Not built: the two entries call the route functions.*
 - **`DisplayPathSourceFormats`** gives the source formats that the owner of the pipe can plan for one
   target mode. With `Target` equal to `NULL` it gives the formats that one target mode or more can carry.
   The source mode list, the check, the commit and the scan-out capabilities for user mode read this one
-  answer.
+  answer. *Not built: `DisplaySourcePlanned` gives the plan classes of a start.*
 
 ### IRQL, locks and state
 
 | Function | IRQL | Locks that it takes | Caller must not hold |
 |---|---|---|---|
-| `DisplayPathFromVidPn` | `PASSIVE_LEVEL` | None | No rule |
 | `DisplayPathCheck` | `PASSIVE_LEVEL` | A reference to the connector snapshot | No rule |
 | `DisplayPathSourceFormats` | `PASSIVE_LEVEL` | A reference to the connector snapshot | No rule |
 | `DisplayPathCommit` | `PASSIVE_LEVEL` | Start health, then connector operation, then the exclusive primary writer | A lock of the driver |
 
-*Source.* The order of the three locks is the order of today: `StartHealthEnter` in `Bc250CommitVidPn`,
+*Source.* The order of the three locks is the order of today: `StartHealthEnter` in `DisplayPathCommit`,
 `ConnectorOperationAcquire` and `WddmPrimaryExclusiveBegin` in `ConnectorLinkCommit`. The planner uses
 floating point, and it saves and restores the extended processor state itself (`Plan`,
 `driver/kmd/connector_link.c`). Register groups are written in the interrupt-synchronised section of
@@ -757,18 +779,19 @@ plan with the interrupt lock held.
 
 ### The rules of the contract
 
-1. **One admission.** `DisplayPathCheck` and `DisplayPathCommit` call one admission function. A request
-   that the check admits is refused by the commit only for a hardware failure or a new connector
+1. **One admission.** `DisplayPathCheck` and `DisplayPathCommit` call one admission function of the route.
+   A path that the check admits is refused by the commit only for a hardware failure or a new connector
    generation.
-2. **One generation.** A request is admitted against one connector snapshot. If the sink changes in the
+2. **One generation.** A path is admitted against one connector snapshot. If the sink changes in the
    call, the status is `STATUS_DEVICE_BUSY`.
-3. **A change of the source format is a change.** A request with the committed timing and a source format
+3. **A change of the source format is a change.** A path with the committed timing and a source format
    of another plan class gets the outcome `BC250_PATH_PLANE_PLAN`. Today such a commit does no work.
 4. **Black until the first flip.** After the outcomes `BC250_PATH_PLANE_PLAN` and `BC250_PATH_TIMING` the
    picture of the path is black until the first flip of a primary of the new source mode.
 5. **A failed commit says what the wire has.** The outcome is `BC250_PATH_RECOVERED` or `BC250_PATH_DARK`.
 6. **The firmware timing.** With `BC250_PATH_PRESERVE_INHERITED` the commit admits only the modes of the
-   firmware and writes nothing. The outcome is `BC250_PATH_INHERITED`.
+   firmware and writes nothing. The outcome is `BC250_PATH_INHERITED`. Step 1 refuses the flag, because
+   `DxgkDdiCommitVidPn` does not set it. The flag gets its code with the set-timings entry.
 7. **A power change keeps the modes.** With `BC250_PATH_POWER_ONLY` the path keeps the committed modes.
    One case reads the mode fields: a power-on when the link went off after a physical detach (BD-195).
 
@@ -776,16 +799,19 @@ plan with the interrupt lock held.
 
 | Field | `DxgkDdiCommitVidPn` | `DxgkDdiSetTimingsFromVidPn` |
 |---|---|---|
-| `BC250_PATH_ACTIVE` | The VidPN has the path, and `PathPoweredOff` is 0 | `Input.Active` |
+| The VidPN | `hFunctionalVidPn` | `hFunctionalVidPn` |
+| `SourceId` | `AffectedVidPnSourceId` | The set-timings design decides |
+| `TargetId` | The one target of the board | `VidPnTargetId` |
+| `BC250_PATH_ACTIVE` | `PathPoweredOff` is 0 | `Input.Active` |
 | `BC250_PATH_POWER_ONLY` | `PathPowerTransition` | The set-timings design decides |
 | `BC250_PATH_PRESERVE_INHERITED` | Never | `Input.PreserveInherited` |
-| Modes, scaling, rotation | `DisplayPathFromVidPn` | `DisplayPathFromVidPn` |
 | `WireFormat`, `OutputColorSpace` | 0 | From `SelectedWireFormat` and `OutputColorSpace` |
 | `Status` | The return value | The return value and the status of each path |
 | `Blanked` | Not used | The glitch fields of `DXGK_SET_TIMING_PATH_INFO` |
 | `PlanesChanged` | Not used | `Output.RecheckMPO` |
 
-The second column is the behaviour of today. The third column names only what the path commit gives. The
+The second column is the adapter that is built (`Bc250CommitVidPn`). It also keeps the two power flags of
+the last call for the driver summary. The third column names only what the path commit gives. The
 set-timings design owns the mapping, the connection status of each path and the order of the paths.
 
 ### What stays outside the interface
@@ -817,10 +843,14 @@ and the format values stay DCN 2.0.1 code behind the row of that IP.
 
 ### The order of the implementation
 
-1. The types, `DisplayPathFromVidPn` and `DisplayPathCommit` around the code of today. No behaviour
-   changes, and the host tests of the VidPN path hold that.
-2. `DisplayPathCheck` and `DisplayPathSourceFormats`, with the source format as an input of the plan.
-3. The plan of a 64-bit source format in the commit (the next section).
+1. The types and `DisplayPathCommit` around the code of today, with `Bc250CommitVidPn` as its adapter.
+   *Built.* No behaviour changes. The commit cases of the host gate enter at the DDI entry, and their files
+   are the same bytes before and after the change (`driver/kmd/test/display_commit_cases.h`).
+2. The outcome report. The link commit says what the wire has after the call, and the result gets
+   `Outcome`, `Blanked`, `PlanesChanged` and `PrimaryPipes`.
+3. `DisplayPathCheck` and `DisplayPathSourceFormats`, with the source format as an input of the plan. One
+   function selects the route for a call. Today each entry reads the state of the connector again.
+4. The plan of a 64-bit source format in the commit (the next section).
 
 ## The work that the fix needs
 
