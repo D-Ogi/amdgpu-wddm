@@ -1150,6 +1150,9 @@ NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank
 // section 24: no DbgPrintEx from here on every vblank).
 NTSTATUS DcnVsyncEnable(_Inout_ BC250_DEVICE* Device, BOOLEAN On);
 void DcnLogVsyncSnapshot(_In_ const BC250_DEVICE* Device);
+// BD-422: the output path of pipe 0 as the hardware holds it now (timing, DIG FIFO, pipe geometry), three lines
+// for `log summary only`. Same caller and rules as DcnLogVsyncSnapshot: reads only, no wait, no write.
+void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device);
 BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device);
 void DcnVsyncFromVector(_Inout_ BC250_DEVICE* Device);
 

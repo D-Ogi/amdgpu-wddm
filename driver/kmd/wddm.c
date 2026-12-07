@@ -4408,6 +4408,7 @@ void WddmSummary(_In_ BC250_DEVICE* Device)
     ConnectorLinkLogOpen(Device);
     ConnectorLogChildSummary(Device);   // BD-341: what Windows was told about the child, after the ring wrapped
     DcnLogVsyncSnapshot(Device);
+    DcnLogOutputSnapshot(Device);       // BD-422: the wire timing, DIG FIFO and pipe geometry of pipe 0 now
     DpmLogSummary(Device);
     InteropLogSummary(Device);
     WddmSummaryOf(wddm);
