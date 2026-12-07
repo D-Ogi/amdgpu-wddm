@@ -310,6 +310,68 @@ class Function:
 
 NOT_RET = {"return", "else", "new", "delete", "case", "throw", "co_return", "goto"}
 
+_SPACE = re.compile(r"\s*")
+_RETURN_TYPE = re.compile(r"[\w:<>*&\s]*")   # the characters of a trailing return type; white space is one of them
+_THROW = re.compile(r"throw\s*\(\s*\)")
+
+
+def body_brace(text: str, k: int) -> int:
+    """Index of the '{' that opens a function body, when text[k:] is the qualifiers of a declarator and then the body.
+
+    k is the index after the ')' of the parameter list. The qualifiers: noexcept with or without an expression in
+    parentheses, const, override, final, throw(), and a trailing return type. Returns -1 when something else comes
+    before the brace (a declaration, a call, an initializer list).
+
+    One pass, without a choice that is taken back. It replaces one regular expression with a repeated group, whose
+    return type and white space could divide the same characters in many ways: on a text that was not a body the
+    number of tries doubled with each "->" (code scanning alert py/redos). A return type takes every character
+    that it can take. The one case in which a part of that run belongs to the next qualifier is a "(" after it:
+    then the run must end with noexcept or throw, and a return type must come before that word.
+    """
+    n = len(text)
+    i = k
+    while True:
+        i = _SPACE.match(text, i).end()
+        if i >= n:
+            return -1
+        if text[i] == "{":
+            return i
+        if text.startswith("->", i):
+            first = i + 2
+            end = _RETURN_TYPE.match(text, first).end()
+            if end < n and text[end] == "(":
+                stop = end
+                while stop > first and text[stop - 1].isspace():   # white space can come before the parenthesis
+                    stop -= 1
+                word = next((w for w in ("noexcept", "throw") if text.endswith(w, first, stop)), None)
+                if word is None or stop - len(word) == first:
+                    return -1
+                i = stop - len(word)
+            elif end == first:
+                return -1
+            else:
+                i = end
+            continue
+        if text.startswith("noexcept", i):
+            i += 8
+            j = _SPACE.match(text, i).end()
+            if j < n and text[j] == "(":
+                j = text.find(")", j)
+                if j < 0:
+                    return -1
+                i = j + 1
+            continue
+        throw = _THROW.match(text, i)
+        if throw:
+            i = throw.end()
+            continue
+        for word in ("const", "override", "final"):
+            if text.startswith(word, i):
+                i += len(word)
+                break
+        else:
+            return -1
+
 
 def find_functions(src: Source) -> dict[str, list[Function]]:
     """Every function definition: a name, a parameter list, qualifiers, then a body."""
@@ -339,12 +401,9 @@ def find_functions(src: Source) -> dict[str, list[Function]]:
         close = match_paren(text, open_)
         if close < 0:
             continue
-        k = close + 1
-        tail = re.match(r"(\s*(noexcept(\s*\([^)]*\))?|const|override|final|throw\s*\(\s*\)|->\s*[\w:<>*&\s]+?))*\s*\{",
-                        text[k:])
-        if not tail:
+        b = body_brace(text, close + 1)
+        if b < 0:
             continue
-        b = k + tail.end() - 1
         e = match_paren(text, b)
         if e < 0:
             continue
