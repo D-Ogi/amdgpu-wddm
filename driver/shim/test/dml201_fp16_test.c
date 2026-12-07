@@ -37,15 +37,26 @@ static NUMBERS numbers(const BC250_DML201_PLAN *p)
     return n;
 }
 
+/* FNV-1a over every byte of a plan: the whole plan as one number, for the values that NUMBERS does not hold. */
+static unsigned long long digest(const BC250_DML201_PLAN *p)
+{
+    const unsigned char *b=(const unsigned char*)p;
+    unsigned long long h=1469598103934665603ull;
+    size_t n;
+    for(n=0;n<sizeof(*p);++n) {h^=b[n];h*=1099511628211ull;}
+    return h;
+}
+
 static void row(const char *name,const char *format,int status,const BC250_DML201_PLAN *p)
 {
     const NUMBERS n=numbers(p);
-    printf("%s %s status=%d valid=%u {%u,%u,%u,%u,%u, %u,%u,%u,%u,%u,%u, %u,%u,%u,%u,%u, %u,%u,%u,%u,%u,%u, %u}\n",
+    printf("%s %s status=%d valid=%u {%u,%u,%u,%u,%u, %u,%u,%u,%u,%u,%u, %u,%u,%u,%u,%u, %u,%u,%u,%u,%u,%u, %u} "
+        "digest 0x%016llxull\n",
         name,format,status,p->Valid,n.Voltage,n.VStartup,n.VReady,n.VUpdateOffset,n.VUpdateWidth,
         n.DispKhz,n.DppKhz,n.DcfKhz,n.PState,n.UrgentNs,n.DramChangeNs,
         n.Chunk,n.MinChunk,n.DpteGroup,n.SwathHeight,n.PteRowLinear,
         n.LineDelivery,n.LineDeliveryPre,n.ReqDelivery,n.ReqDeliveryPre,n.MinTtuVblank,n.DstYPrefetch,
-        n.DcfDeepSleepKhz);
+        n.DcfDeepSleepKhz,digest(p));
 }
 
 typedef struct CASE {
@@ -56,6 +67,9 @@ typedef struct CASE {
      * running OTG can change neither (Bc250OptcGlobalSyncLocked), so 0 names a timing whose 64-bit plan
      * needs a full program of the pipe. */
     unsigned int SyncSame;
+    /* digest() of the whole 32-bit plan, printed by the adapter of ca95cf88e: every byte of the plan of an
+     * input that names no format is the byte that the adapter gave before it had SourceFormat. */
+    unsigned long long Rgb32Digest;
 } CASE;
 
 /* 1920x1080 at 60 Hz is the CEA timing of dml201_test.c. 1920x1200 at 60 Hz is the CVT reduced-blanking timing
@@ -71,16 +85,20 @@ typedef struct CASE {
 static const CASE g_Cases[]={
     {"1920x1080@60",1920,2200,88,44,1080,1125,4,5,148500,BC250_DML201_HDMI,
      {0,20,340,550,255, 150435,148946,1000000,1,5360,280360, 3,3,5,0,4, 620,319,20500,10219,12370,8, 10210},
-     {0,20,195,550,153, 150435,148946,1000000,1,5360,255360, 3,3,5,0,4, 620,314,10418,5193,12313,9, 20419},1},
+     {0,20,195,550,153, 150435,148946,1000000,1,5360,255360, 3,3,5,0,4, 620,314,10418,5193,12313,9, 20419},1,
+     0x52ef6f198b682848ull},
     {"1920x1200@60",1920,2080,48,32,1200,1235,3,6,154000,BC250_DML201_DP,
      {0,22,340,520,255, 156007,154462,1000000,1,5360,280360, 3,3,5,0,4, 598,308,19767,9854,12366,10, 10588},
-     {0,22,195,520,153, 156007,154462,1000000,1,5360,255360, 3,3,5,0,4, 598,303,10045,5007,12311,10, 21175},1},
+     {0,22,195,520,153, 156007,154462,1000000,1,5360,255360, 3,3,5,0,4, 598,303,10045,5007,12311,10, 21175},1,
+     0x447954d6c20b2fedull},
     {"1920x1080@75",1920,2080,48,32,1080,1119,3,5,174500,BC250_DML201_HDMI,
      {0,24,340,520,255, 176774,175024,1000000,1,5360,280360, 3,3,5,0,4, 528,272,17445,8696,12353,8, 11997},
-     {0,24,195,520,153, 176774,175024,1000000,1,5360,255360, 3,3,5,0,4, 528,267,8865,4419,12305,8, 23994},1},
+     {0,24,195,520,153, 176774,175024,1000000,1,5360,255360, 3,3,5,0,4, 528,267,8865,4419,12305,8, 23994},1,
+     0x0cae3c70ccf2dc5eull},
     {"2560x1440@60",2560,2720,48,32,1440,1481,3,5,241500,BC250_DML201_DP,
      {0,26,340,680,255, 244647,242225,1000000,1,5360,255360, 3,3,5,0,4, 508,259,12708,6335,12326,11, 16604},
-     {0,25,195,680,153, 244647,242225,1000000,1,5360,255360, 3,3,5,0,4, 508,256,6432,3206,12291,8, 33207},0},
+     {0,25,195,680,153, 244647,242225,1000000,1,5360,255360, 3,3,5,0,4, 508,256,6432,3206,12291,8, 33207},0,
+     0x8045e57487122342ull},
 };
 #define CASES (sizeof(g_Cases)/sizeof(g_Cases[0]))
 
@@ -109,7 +127,8 @@ int main(void)
         row(g_Cases[k].Name,"rgb32",status,&rgb32);
         CHECK(status==BC250_DML201_OK);CHECK(rgb32.Valid==1);CHECK(rgb32.Assertions==0);
         { const NUMBERS n=numbers(&rgb32);CHECK(!memcmp(&n,&g_Cases[k].Rgb32,sizeof(n))); }
-        /* Zero is RGB32: the input that names the format has the plan of the input that does not. */
+        CHECK(digest(&rgb32)==g_Cases[k].Rgb32Digest);
+        /* The plan does not depend on bytes that the input does not have: the same input gives it again. */
         named=i;named.SourceFormat=BC250_DML201_SOURCE_RGB32;
         CHECK(Bc250Dml201Plan(&named,workspace,size,&again)==BC250_DML201_OK);
         CHECK(!memcmp(&rgb32,&again,sizeof(rgb32)));
