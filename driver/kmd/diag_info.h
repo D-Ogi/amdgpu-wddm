@@ -50,7 +50,7 @@
 #define BC250_DIAG_IMAGE_BYTES          (4u * 4u)
 #define BC250_DIAG_ADD_BYTES            (2u * 4u + BC250_DIAG_NAME_BYTES)
 #define BC250_DIAG_START_BYTES          (4u * 4u + 2u * BC250_DIAG_NAME_BYTES)
-#define BC250_DIAG_ADAPTER_BYTES        (8u * 4u)
+#define BC250_DIAG_ADAPTER_BYTES        (7u * 4u)
 #define BC250_DIAG_DISPLAY_BYTES        (14u * 4u)
 #define BC250_DIAG_MAX_BYTES (BC250_DIAG_HEADER_BYTES + 5u * BC250_DIAG_SECTION_HEADER_BYTES + BC250_DIAG_IMAGE_BYTES + \
                               BC250_DIAG_ADD_BYTES + BC250_DIAG_START_BYTES + BC250_DIAG_ADAPTER_BYTES +              \
@@ -89,7 +89,8 @@ typedef struct BC250_DIAG_ADAPTER {
     unsigned long FullWddm;             /* wddm.c, before the first start */
     unsigned long StopUnconfirmed;      /* GpuStopUnconfirmed: the stop paths of gart.c, gfx.c, ih.c, psp.c; sticky */
     unsigned long PowerPhase;           /* power.c RetainedPowerPhase, BC250_POWER_* (power_phase.h), interlocked */
-    unsigned long DownState;            /* power.c RetainedDownState, the DEVICE_POWER_STATE of the last way down */
+    /* RetainedDownState is out: no D0 path reads it yet, and kmd_ism_controls.txt keeps that as a positive control
+       of the kmd-ism gate (audit entry 1). A read here would hide it. */
     unsigned long DownFailed;           /* power.c RetainedDownFailed, bit k-1 for a failed step k */
     unsigned long InterruptCount;       /* ih.c, pnp.c; interlocked */
 } BC250_DIAG_ADAPTER;

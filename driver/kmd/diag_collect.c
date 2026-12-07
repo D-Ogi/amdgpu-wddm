@@ -28,79 +28,60 @@ C_ASSERT(BC250_DIAG_TYPE_BLACKSCREEN == DXGK_DI_BLACKSCREEN);
 C_ASSERT(BC250_DIAG_STATUS_SUCCESS == STATUS_SUCCESS);
 C_ASSERT(BC250_DIAG_STATUS_NOT_SUPPORTED == STATUS_NOT_SUPPORTED);
 // The enum fields of the device block are read as one ULONG each.
-C_ASSERT(sizeof(DEVICE_POWER_STATE) == sizeof(ULONG) && sizeof(D3DDDIFORMAT) == sizeof(ULONG));
+C_ASSERT(sizeof(D3DDDIFORMAT) == sizeof(ULONG));
 C_ASSERT(sizeof(UINT) == sizeof(ULONG) && sizeof(LONG) == sizeof(ULONG));
 
 #define BC250_DIAG_LOG_CALLS 16     // the first calls of a load that reach the guard log
 
 static volatile LONG g_DiagCalls;   // every call of this load; the first is 1
 
-static ULONG DiagFlag(BOOLEAN const* Value)
-{
-    return ReadBooleanNoFence(Value) ? 1u : 0u;
-}
-
-static ULONG DiagLong(volatile LONG const* Value)
-{
-    return (ULONG)ReadNoFence(Value);
-}
-
-static ULONG DiagULong(ULONG const* Value)
-{
-    return ReadULongNoFence(Value);
-}
-
-// An enum or UINT field of the device block, 4 bytes (asserted above).
-static ULONG DiagWord(void const* Value)
-{
-    return ReadULongNoFence((ULONG const*)Value);
-}
-
-// Tier 2. The caller proved that Device is the block of the device object that owns this image.
+// Tier 2. The caller proved that Device is the block of the device object that owns this image. Each field is one
+// call of a WDK Read*NoFence function, with no condition, so that tools/quality/kmd_ism.py sees each access as a
+// read and nothing else (no pass by address to a driver function, no two fields in one condition). An enum or UINT
+// field is read as a ULONG (4 bytes, asserted above). RetainedDownState is out: diag_info.h says why.
 static void DiagReadDevice(BC250_DEVICE* Device, BC250_DIAG_SNAPSHOT* Snapshot)
 {
     BC250_DIAG_ADAPTER* a = &Snapshot->Adapter;
     BC250_DIAG_DISPLAY* d = &Snapshot->Display;
 
-    a->PciId = DiagULong(&Device->PciId);
-    a->WddmLevel = DiagULong(&Device->WddmLevel);
-    a->WddmLevelSource = DiagULong(&Device->WddmLevelSource);
-    a->Started = DiagFlag(&Device->Started);
-    a->StopDone = DiagFlag(&Device->StopDone);
-    a->FullWddm = DiagFlag(&Device->FullWddm);
-    a->StopUnconfirmed = DiagFlag(&Device->GpuStopUnconfirmed);
-    a->PowerPhase = DiagLong(&Device->RetainedPowerPhase);
-    a->DownState = DiagWord(&Device->RetainedDownState);
-    a->DownFailed = DiagULong(&Device->RetainedDownFailed);
-    a->InterruptCount = DiagLong(&Device->InterruptCount);
+    a->PciId = ReadULongNoFence(&Device->PciId);
+    a->WddmLevel = ReadULongNoFence(&Device->WddmLevel);
+    a->WddmLevelSource = ReadULongNoFence(&Device->WddmLevelSource);
+    a->Started = (ULONG)(ReadBooleanNoFence(&Device->Started) != FALSE);
+    a->StopDone = (ULONG)(ReadBooleanNoFence(&Device->StopDone) != FALSE);
+    a->FullWddm = (ULONG)(ReadBooleanNoFence(&Device->FullWddm) != FALSE);
+    a->StopUnconfirmed = (ULONG)(ReadBooleanNoFence(&Device->GpuStopUnconfirmed) != FALSE);
+    a->PowerPhase = (ULONG)ReadNoFence(&Device->RetainedPowerPhase);
+    a->DownFailed = ReadULongNoFence(&Device->RetainedDownFailed);
+    a->InterruptCount = (ULONG)ReadNoFence(&Device->InterruptCount);
 
-    d->DisplayStart = DiagULong(&Device->DisplayStart);
-    d->SourceVisible = DiagFlag(&Device->SourceVisible);
-    d->StartHold = DiagLong(&Device->StartVisibilityPending) != 0 ? 1u : 0u;
-    d->ModeActive = DiagFlag(&Device->ModeActive);
-    d->PresentSeen = DiagFlag(&Device->PresentSeen);
-    d->CommitSeen = DiagFlag(&Device->CommitSeen);
-    d->Blanked = DiagFlag(&Device->DcnBlanked);
-    d->Diverged = DiagFlag(&Device->DcnDiverged);
-    d->FlipEnabled = DiagFlag(&Device->VidPnFlipEnabled);
-    d->InheritedValid = DiagFlag(&Device->InheritedSignalValid);
-    d->RuntimeValid = DiagLong(&Device->RuntimePostValid) != 0 ? 1u : 0u;
-    d->RuntimeChanged = DiagLong(&Device->RuntimeDisplayChanged) != 0 ? 1u : 0u;
-    d->ConnectorEnabled = ConnectorIsEnabled(Device) ? 1u : 0u;
+    d->DisplayStart = ReadULongNoFence(&Device->DisplayStart);
+    d->SourceVisible = (ULONG)(ReadBooleanNoFence(&Device->SourceVisible) != FALSE);
+    d->StartHold = (ULONG)(ReadNoFence(&Device->StartVisibilityPending) != 0);
+    d->ModeActive = (ULONG)(ReadBooleanNoFence(&Device->ModeActive) != FALSE);
+    d->PresentSeen = (ULONG)(ReadBooleanNoFence(&Device->PresentSeen) != FALSE);
+    d->CommitSeen = (ULONG)(ReadBooleanNoFence(&Device->CommitSeen) != FALSE);
+    d->Blanked = (ULONG)(ReadBooleanNoFence(&Device->DcnBlanked) != FALSE);
+    d->Diverged = (ULONG)(ReadBooleanNoFence(&Device->DcnDiverged) != FALSE);
+    d->FlipEnabled = (ULONG)(ReadBooleanNoFence(&Device->VidPnFlipEnabled) != FALSE);
+    d->InheritedValid = (ULONG)(ReadBooleanNoFence(&Device->InheritedSignalValid) != FALSE);
+    d->RuntimeValid = (ULONG)(ReadNoFence(&Device->RuntimePostValid) != 0);
+    d->RuntimeChanged = (ULONG)(ReadNoFence(&Device->RuntimeDisplayChanged) != 0);
+    d->ConnectorEnabled = (ULONG)(ConnectorIsEnabled(Device) != FALSE);
     // The firmware mode without PhysicAddress, TargetId and AcpiId: an address is out of the box (the design,
     // "What the box leaves out").
-    d->PostWidth = DiagWord(&Device->Post.Width);
-    d->PostHeight = DiagWord(&Device->Post.Height);
-    d->PostPitch = DiagWord(&Device->Post.Pitch);
-    d->PostFormat = DiagWord(&Device->Post.ColorFormat);
-    d->CommittedFormat = DiagULong(&Device->CommittedSourceFormat);
-    d->CommittedWidth = DiagULong(&Device->CommittedSourceWidth);
-    d->CommittedHeight = DiagULong(&Device->CommittedSourceHeight);
-    d->VisibilityCalls = DiagLong(&Device->VisibilityCalls);
-    d->FlipsHardware = DiagLong(&Device->DcnFlipsHardware);
-    d->FlipRefused = DiagLong(&Device->DcnFlipRefused);
-    d->LockTimeouts = DiagLong(&Device->DcnLockTimeouts);
-    d->VsyncTicks = DiagLong(&Device->DcnVsyncTicks);
+    d->PostWidth = ReadULongNoFence((ULONG const*)&Device->Post.Width);
+    d->PostHeight = ReadULongNoFence((ULONG const*)&Device->Post.Height);
+    d->PostPitch = ReadULongNoFence((ULONG const*)&Device->Post.Pitch);
+    d->PostFormat = ReadULongNoFence((ULONG const*)&Device->Post.ColorFormat);
+    d->CommittedFormat = ReadULongNoFence(&Device->CommittedSourceFormat);
+    d->CommittedWidth = ReadULongNoFence(&Device->CommittedSourceWidth);
+    d->CommittedHeight = ReadULongNoFence(&Device->CommittedSourceHeight);
+    d->VisibilityCalls = (ULONG)ReadNoFence(&Device->VisibilityCalls);
+    d->FlipsHardware = (ULONG)ReadNoFence(&Device->DcnFlipsHardware);
+    d->FlipRefused = (ULONG)ReadNoFence(&Device->DcnFlipRefused);
+    d->LockTimeouts = (ULONG)ReadNoFence(&Device->DcnLockTimeouts);
+    d->VsyncTicks = (ULONG)ReadNoFence(&Device->DcnVsyncTicks);
 }
 
 // Tiers 1 and 2 for one call. Tier 2 needs three things: a handle, a device object that owns this image, and a

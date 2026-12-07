@@ -303,9 +303,8 @@ static void DiagPutPayload(const BC250_DIAG_SNAPSHOT* Snapshot, unsigned long Id
                            DiagBit(a->FullWddm, BC250_DIAG_ADAPTER_FULL_WDDM) |
                            DiagBit(a->StopUnconfirmed, BC250_DIAG_ADAPTER_STOP_UNCONFIRMED));
         DiagPut32(At + 16, a->PowerPhase);
-        DiagPut32(At + 20, a->DownState);
-        DiagPut32(At + 24, a->DownFailed);
-        DiagPut32(At + 28, a->InterruptCount);
+        DiagPut32(At + 20, a->DownFailed);
+        DiagPut32(At + 24, a->InterruptCount);
         break;
     default:
         DiagPut32(At, d->DisplayStart);

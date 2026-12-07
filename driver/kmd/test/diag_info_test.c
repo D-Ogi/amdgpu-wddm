@@ -64,7 +64,6 @@ static void Full(BC250_DIAG_SNAPSHOT* s)
     s->Adapter.FullWddm = 1;
     s->Adapter.StopUnconfirmed = 0;
     s->Adapter.PowerPhase = (unsigned long)BC250_POWER_ACTIVE;
-    s->Adapter.DownState = 4;
     s->Adapter.DownFailed = 0x5u;
     s->Adapter.InterruptCount = 123456u;
     s->Display.DisplayStart = BC250_DISPLAY_START_INHERITED;
@@ -114,7 +113,7 @@ static unsigned U16(const unsigned char* p) { return (unsigned)(p[0] | (p[1] << 
 static unsigned long PayloadOf(unsigned id)
 {
     switch (id) {
-    case 1: return 16; case 2: return 40; case 3: return 80; case 4: return 32; case 5: return 56;
+    case 1: return 16; case 2: return 40; case 3: return 80; case 4: return 28; case 5: return 56;
     default: return 0;
     }
 }
@@ -252,7 +251,7 @@ static void TestTypes(void)
               U32(p + 12) == BC250_DISPLAY_START_INHERITED && NameIs(p + 16, "WddmStart") && NameIs(p + 48, "gart-initialize"));
         CHECK((p = Section(&b, 4)) != NULL && U32(p) == 0x13FE1002u && U32(p + 4) == 0x2900u && U32(p + 8) == 1 &&
               U32(p + 12) == (BC250_DIAG_ADAPTER_STARTED | BC250_DIAG_ADAPTER_FULL_WDDM) && U32(p + 16) == 0 &&
-              U32(p + 20) == 4 && U32(p + 24) == 5 && U32(p + 28) == 123456u);
+              U32(p + 20) == 5 && U32(p + 24) == 123456u);
         CHECK((p = Section(&b, 5)) != NULL && U32(p) == BC250_DISPLAY_START_INHERITED &&
               U32(p + 4) == (0x001u | 0x004u | 0x008u | 0x010u | 0x040u | 0x080u | 0x100u | 0x400u | 0x800u) &&
               U32(p + 8) == 1920 && U32(p + 12) == 1080 && U32(p + 16) == 7680 && U32(p + 20) == 21 &&
