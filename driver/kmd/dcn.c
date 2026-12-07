@@ -2506,7 +2506,7 @@ void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device)
         if (i == FifoStatus && (!(valid & (1u << FeCntl)) || !(v[FeCntl] & DIG0_DIG_FE_CNTL__DIG_SYMCLK_FE_ON_MASK)))
             continue;
         if (!Bc250DispReadAllowed(offsets[i])) continue;
-        v[i] = READ_REGISTER_ULONG(Device->Mmio + offsets[i] / sizeof(ULONG));
+        v[i] = READ_REGISTER_ULONG(&Device->Mmio[offsets[i] / sizeof(ULONG)]);
         valid |= 1u << i;
     }
     GuardLog("output snapshot: otg %08lX htotal %08lX vtotal %08lX hblank %08lX hsync %08lX pixrate %08lX dentist %08lX",
