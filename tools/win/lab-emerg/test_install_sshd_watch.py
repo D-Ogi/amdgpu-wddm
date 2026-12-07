@@ -42,7 +42,10 @@ foreach ($name in 'Get-WatchProcess', 'Get-WatchCount', 'Stop-Watch') {
 $watchPattern = [regex]::Escape($Token)
 $watchDir = $Dir
 $stopFile = Join-Path $Dir 'stop'
+# The time that Stop-Watch waits for a watch that reads the stop file. A test gives its own value in the
+# environment; without it the wait is two seconds.
 $stopWaitSeconds = 2
+if ($env:BC250_WATCH_WAIT) { $stopWaitSeconds = [int]$env:BC250_WATCH_WAIT }
 $r = [ordered]@{}
 $r.bare = [string](Get-WatchProcess).Count
 $r.count_before = Get-WatchCount
@@ -69,12 +72,15 @@ class WatchCount(unittest.TestCase):
         self.addCleanup(lambda: p.poll() is None and p.kill())
         return p
 
-    def harness(self, token):
+    def harness(self, token, wait=None):
+        environment = dict(os.environ, BC250_WATCH_TOKEN=token)
+        if wait is not None:
+            environment['BC250_WATCH_WAIT'] = str(wait)
         done = subprocess.run([POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                                str(self.tmp / 'harness.ps1'), '-Install', str(INSTALL),
                                '-Dir', str(self.tmp / 'sshd-watch')],
                               capture_output=True, text=True, timeout=90,
-                              env=dict(os.environ, BC250_WATCH_TOKEN=token),
+                              env=environment,
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         lines = [line for line in done.stdout.splitlines() if line.startswith('HARNESS ')]
         self.assertTrue(lines, done.stdout + done.stderr)
@@ -93,9 +99,12 @@ class WatchCount(unittest.TestCase):
         self.assertIsNotNone(p.wait(10))
 
     def test_no_watch_returns_at_once(self):
-        r = self.harness('bc250-watch-count-none-' + uuid.uuid4().hex)
+        # The wait is 30 s here: a Stop-Watch that waits ends at 30 s or later. The process query alone takes 1.5 s to
+        # 1.8 s on the development PC (2026-11-25), so the bound is well above that time and well below the wait. The
+        # first form of the test had two seconds for both and failed twice at 2.0 s and 2.1 s.
+        r = self.harness('bc250-watch-count-none-' + uuid.uuid4().hex, wait=30)
         self.assertEqual((r['count_before'], r['count_after'], r['stop_file']), (0, 0, False))
-        self.assertLess(r['stop_seconds'], 2)
+        self.assertLess(r['stop_seconds'], 10)
 
     def test_no_bare_count_of_a_function_result(self):
         # Every count of the watch goes through Get-WatchCount (or an @() at the call).

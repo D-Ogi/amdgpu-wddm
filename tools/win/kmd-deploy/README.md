@@ -316,6 +316,8 @@ The C++ files are copies of this repository's E34 sources. `bounded-child.cpp` c
 before the separate active-console/cancel-file feature, to preserve the deployment helper's command contract.
 `select-driver.cpp` comes from `kmd171-transition` at `15616862`. The receipt-pipe fixture comes from
 `kmd168-transition` at that revision. No behavior change is part of the source build.
+One line of `bounded-child.cpp` is not as in that commit: the backslash counter of `quote` has the type `size_t`,
+the type of the lengths that it is multiplied into. The output is the same.
 
 An operator copy must match the repository's build inputs. The builder refuses a stale copy, rather than using
 unrecorded source bytes. Run from a Git worktree for development builds. Their receipt marks local edits.

@@ -33,8 +33,17 @@ typedef struct {
 } BC250_DEVICE;
 #define CHECK(x) do { InterlockedIncrement(&checks); if(!(x)){InterlockedIncrement(&failures);printf("FAIL CHECK %u\n",(unsigned)__LINE__);fflush(stdout);ExitProcess(1);} } while(0)
 static void touch(void) { InterlockedIncrement(&touches); }
-/* Device-identity validation is exercised by driver-state, not the owner mock. */
-static NTSTATUS DriverStateValidateDevice(PDEVICE_OBJECT device) { (void)device; return STATUS_SUCCESS; }
+/* Device-identity validation is exercised by driver-state, not the owner mock. Its answer is set here so that the
+   AddDevice record of a refused validation can be checked. */
+static NTSTATUS validateStatus;
+static NTSTATUS DriverStateValidateDevice(PDEVICE_OBJECT device) { (void)device; return validateStatus; }
+/* guard.c: the AddDevice record that DxgkDdiCollectDiagnosticInfo reads. It changes no device state, so it does not
+   touch: a refused AddDevice still touches nothing. */
+static void* addPdo; static const wchar_t* addStep; static LONG addStatus, addRecords;
+static void GuardRecordAddDevice(void* pdo, const wchar_t* step, LONG status)
+{ addPdo=pdo; addStep=step; addStatus=status; InterlockedIncrement(&addRecords); }
+static int AddRecordIs(void* pdo, const wchar_t* step, LONG status, LONG records)
+{ return addRecords==records && addPdo==pdo && addStatus==status && (step ? addStep && !wcscmp(addStep,step) : !addStep); }
 static void KeInitializeMutex(int* mutex,int level) { CHECK(!*mutex && !level);*mutex=1;touch(); }
 static void* allocate(size_t bytes) { InterlockedIncrement(&allocations); return failAllocation ? NULL : calloc(1,bytes); }
 static void release(void* value) { InterlockedIncrement(&frees); free(value); }
@@ -137,8 +146,13 @@ int main(void) {
  int pdoA,pdoB; void* a=NULL; void* b=(void*)1; BC250_DEVICE unknown={0}; LONG before; unsigned i;
  HANDLE threads[2], start; RACER racers[2];
  failAllocation=1; CHECK(Bc250AddDevice(&pdoA,&a)==STATUS_INSUFFICIENT_RESOURCES); CHECK(!a && !touches);
+ CHECK(AddRecordIs(&pdoA,L"ExAllocatePool2",STATUS_INSUFFICIENT_RESOURCES,1));
+ validateStatus=STATUS_DEVICE_NOT_READY; CHECK(Bc250AddDevice(&pdoA,&a)==STATUS_DEVICE_NOT_READY); CHECK(!a && !touches);
+ CHECK(AddRecordIs(&pdoA,L"DriverStateValidateDevice",STATUS_DEVICE_NOT_READY,2)); validateStatus=STATUS_SUCCESS;
  failAllocation=0; CHECK(Bc250AddDevice(&pdoA,&a)==0); before=touches;
+ CHECK(AddRecordIs(&pdoA,NULL,STATUS_SUCCESS,3));
  CHECK(Bc250AddDevice(&pdoB,&b)==STATUS_DEVICE_BUSY); CHECK(!b && touches==before);
+ CHECK(AddRecordIs(&pdoB,L"AdapterOwnerClaim",STATUS_DEVICE_BUSY,4));
  unknown.PhysicalDeviceObject=&pdoB;unknown.StartVisibilityPending=1;
  CHECK(Bc250StopDevice(&unknown)==0); CHECK(touches==before); CHECK(Bc250RemoveDevice(&unknown)==0); CHECK(touches==before);
  CHECK(unknown.StartVisibilityPending==1);

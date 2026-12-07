@@ -239,6 +239,7 @@ static void RemovalRecords(const BYTE *snapshot,UINT bytes)
     // removed.bin beside removed-v2.bin is the newer record. Keep moves only the older one.
     Reset();Put(old,snapshot,bytes);Put(cur,other,bytes);
     CHECK(!AmdgpuWindowsReadRemoval(&read,&got,FALSE));CHECK(got==bytes && !memcmp(read,snapshot,bytes));HeapFree(GetProcessHeap(),0,read);
+    read=NULL; // the next read can end before it gives a block: the freed pointer must not reach HeapFree again
     CHECK(AmdgpuWindowsReadRemoval(&read,&got,TRUE)==ERROR_UNSUPPORTED_TYPE);HeapFree(GetProcessHeap(),0,read);read=NULL;
     CHECK(!AmdgpuWindowsRetireRemoval(tx,TRUE));CHECK(Find(old)!=NULL && !Find(cur) && Find(cur_retired)!=NULL);
     Reset();Put(cur,snapshot,bytes);CHECK(!AmdgpuWindowsRetireRemoval(tx,TRUE));CHECK(Find(cur)!=NULL);

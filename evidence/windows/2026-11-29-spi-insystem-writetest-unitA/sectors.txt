@@ -1,0 +1,2 @@
+# range_check.py on the image after the test
+8192 bytes at 0xD10000: all FF

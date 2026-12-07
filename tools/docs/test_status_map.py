@@ -30,6 +30,46 @@ void Partly(Dev* d, int k) { if (k == 2) { report(d, E_NOTIMPL); return; } Engin
 '''
 
 
+class BodyBraceTests(unittest.TestCase):
+    """The qualifiers between the parameter list and the body (status_map.body_brace)."""
+
+    def brace(self, tail: str) -> int:
+        """The index of the brace in the tail alone, with text before it so that an offset is in use."""
+        prefix = "void f()"
+        found = sm.body_brace(prefix + tail, len(prefix))
+        return found - len(prefix) if found >= 0 else -1
+
+    def test_the_qualifiers_that_can_come_before_a_body(self):
+        for tail in ("{", " {", "\n{", " const {", " const noexcept {", " noexcept(true) {",
+                     " noexcept ( noexcept(x) {", " override final {", " const override {", " throw() {",
+                     " throw ( ) {", " -> int {", " -> std::vector<int>* {", " const -> const T& {",
+                     " -> unsigned long long {", " noexcept -> bool {", " -> int override {", "->int{",
+                     " ->\t\tT\t\t{", " -> int noexcept(true) {", " -> T throw() {", " -> A -> B {",
+                     " -> T noexcept (x) {", " -> T throw () {", " -> T const noexcept\t(x) {"):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.brace(tail), tail.index("{"))
+
+    def test_the_brace_inside_a_noexcept_expression_is_not_the_body(self):
+        for tail in (" noexcept(T{}) {", " -> int noexcept(T{}) {"):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.brace(tail), len(tail) - 1)
+
+    def test_what_is_not_a_body(self):
+        for tail in (";", " = 0;", " : member(0) {", " + 1 {", " constant {", "->{", " noexcept(x {", "", "   ",
+                     " -> int; {", " throw(int) {", " [[nodiscard]] {", " ->noexcept(x) {", " -> int (x) {"):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.brace(tail), -1)
+
+    def test_a_long_run_of_arrows_and_tabs_ends_in_linear_time(self):
+        # Code scanning alert py/redos: with the earlier expression each "\t\t->" doubled the number of ways to
+        # divide the white space, so this text took 2**n steps before the answer "no body".
+        import time
+        text = "void f()" + "->" + "\t\t->" * 5000 + "\t\t!"
+        start = time.perf_counter()
+        self.assertEqual(sm.body_brace(text, len("void f()")), -1)
+        self.assertLess(time.perf_counter() - start, 2.0)
+
+
 class VerdictTests(unittest.TestCase):
     def test_functions_after_long_generated_data(self):
         text = 'static const char data[] = "' + 'a' * 20000 + '";\n'

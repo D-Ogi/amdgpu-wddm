@@ -1,0 +1,10 @@
+session.log is the log of the driver of the steps on the host, from the push of the scripts at 05:04:00Z. Three
+changes were made to it.
+1. The run of m2-install.ps1 in it lost two lines: `signer of the persistent stage copy: ...` and `signer of the new
+   stage copy (staged): ...`. The lines end with the thumbprint of the certificate that signed the stage image.
+2. The three runs of m2_state.ps1 before 05:03:51Z are not in it. Their error lines held the address of the unit on
+   its network.
+3. The lines of 2026-11-25, the day of part A of the plan, are not in it.
+Nothing else was changed.
+The image after the test (bc250-flash.dump) and the frames of the monitor output are not in this directory. The
+image holds the UEFI variable store. The frames are pictures.

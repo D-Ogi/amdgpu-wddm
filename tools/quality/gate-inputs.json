@@ -1353,6 +1353,56 @@
         "host"
       ]
     },
+    "diag-info": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "diag-collect": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "diag-collect-no-owner-check": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-record-no-memory-record": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-record-add-identity-first": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-record-keep-start-at-add": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "diag-info-no-filter": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "diag-info-no-stop": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "diag-info-write-tail": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "diag-info-version-in-bucket": {
+      "inputs": [
+        "host"
+      ]
+    },
     "present-contextless": {
       "inputs": [
         "host"

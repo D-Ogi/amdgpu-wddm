@@ -1,0 +1,44 @@
+format 1
+job test
+sector 0xD10000
+sha256 ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+base 0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+store cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+volume store bytes 131072 used 0x20000
+stream store absent
+volume outer bytes 3276800 used 0xC23647
+stream outer first 0xAE00B5 compressed 1324434 plain 4354064
+volume pei bytes 2097152 used 0x1000000
+stream pei absent
+sector-place free
+next-sector-place free
+test 1 open status 0x0 ms 0 as-expected
+test 2 read S status 0x0 ms 3 as-expected
+test 3 erase S status 0x0 ms 3 as-expected
+test 4 read S status 0x0 ms 3 as-expected
+test 5 write S status 0x0 ms 43 as-expected
+test 6 read S status 0x0 ms 3 as-expected
+test 7 erase-write S status 0x0 ms 68 as-expected
+test 8 read S status 0x0 ms 3 as-expected
+test 9 write N status 0x0 ms 43 as-expected
+test 10 read N status 0x0 ms 3 as-expected
+test 11 erase S status 0x0 ms 24 as-expected
+test 12 read S status 0x0 ms 3 as-expected
+test 13 read N status 0x0 ms 3 as-expected
+test 14 write S header status 0x0 ms 0 as-expected
+test 15 read S status 0x0 ms 3 as-expected
+test 16 erase S status 0x0 ms 26 as-expected
+test 17 read S status 0x0 ms 3 as-expected
+test 18 erase N status 0x0 ms 23 as-expected
+test 19 read N status 0x0 ms 3 as-expected
+test 20 close status 0x0 ms 0 as-expected
+test 21 read S status 0x0 ms 1 as-expected
+test 22 read N status 0x0 ms 1 as-expected
+sha256-after ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+base-after 0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+store-after cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+diff-in-sectors 0
+diff-in-store 0
+diff-elsewhere 0
+dump yes
+status ok

@@ -1,0 +1,180 @@
+=== 2026-11-29T05:04:00Z push 
+pushed P:\BC-250\scratch\t39\stick-sb-kit-r9\unit to C:\BC250\tmp\p6-flash-m2
+=== 2026-11-29T05:04:02Z run m2_state.ps1
+Windows PowerShell
+Copyright (C) Microsoft Corporation. All rights reserved.
+The argument 'C:\BC250\tmp\p6-flash-m2\m2_state.ps1' to the -File parameter does not exist. Provide the path to an existing '.ps1' file as an argument to the -File parameter.
+exit 4294770688
+=== 2026-11-29T05:04:34Z run m2_state.ps1
+utc 2026-11-29T05:04:51Z computer BC250-CKS
+windows_boot_utc=2026-11-29T04:21:34Z uptime_s=2597
+--- services
+  HLKSvc : Running
+  sshd : Running
+  HlkCampaignGuard : Running
+  bc250kmd : Running
+  tpmserv : Running
+--- Secure Boot
+  secure_boot_confirm=True
+--- the device
+  Default string AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  AMD BC-250 : OK CM_PROB_NONE
+  BC-250 GPU (amdgpu-wddm) : OK CM_PROB_NONE
+--- the driver files of the package that is installed (SHA-256)
+driver directory: bc250kmd.inf_amd64_fe9466267c70d85b
+  bc250kmd.sys 1284024 0F839B2FD76E82A3C8E75686A85E4C8FE7C762CD87C8AE155C9EF65F503A7E1E
+  desktop\bc250d3d.dll 52840376 B568915201187DE1998B25EEFD551737A2B2CA3E80BB44495A2CD1FF3D343F84
+  desktop\bc250d3d_router.dll 268728 17F61099801CC315D26080E231CD884B58A1AF35B0E441E7BD52175DB5B98BF0
+  desktop\bc250d3d_zink.dll 12080056 E9F43B57A6482CE80F6F91742381446E3A77A03B8B4A0C7A9CC5671C76EE943F
+  wow64\desktop\bc250d3d_router32.dll 222648 EC3679693A92AA81FF3B831655D0850F4BCCACB4054375B6F088325B215EFA50
+  wow64\desktop\bc250d3d32.dll 45397944 1B4A1BB17D6F5175812E13E43C7767904B4A75B0FFF1F31A37710208D000EF67
+M2-STATE END
+exit 0
+=== 2026-11-29T05:04:46Z run m2-install.ps1
+utc 2026-11-29T05:05:06Z stick E: disk 2 partition 1 free GB 29.88
+stick boot\grub\bc250diag.id f6e54a7a95301727
+stick boot\grub\bc250diag.id.sig 02df6f26a87103c3
+stick efi\bc250\wcks-bootmgfw.efi 4bb32c300df0815d
+stick efi\wcks\bc250-stage.efi 93e5b3628ad3d894
+menu now: grub.cfg 28e344c7e3adcafd8493cef9e68893f1d2cbe51c774382d2691bf76e96b8a8fb, grub.cfg.sig b0e7c21c510ea58d4c732459649d4dea742ed66d11e30aaae0ddf821aa4845a5
+menu r8:  grub.cfg e44156f886a031f19792c740c2e418266a7d693ea6745e9bff06aa1d31cab9e2, grub.cfg.sig 9f3a227dce2416382eddb73d916266e8f373406a81728d301dfe454f56a222af
+menu r9:  grub.cfg 28e344c7e3adcafd8493cef9e68893f1d2cbe51c774382d2691bf76e96b8a8fb, grub.cfg.sig b0e7c21c510ea58d4c732459649d4dea742ed66d11e30aaae0ddf821aa4845a5
+stage copy in \efi\wckft: r9
+file bc250-stage.log in \efi\wckft: absent
+file bc250-flash.result in \efi\wckft: absent
+file bc250-flash.dump in \efi\wckft: absent
+M2-INSTALL PLAN (menu r9, stage copy r9); nothing written
+exit 0
+=== 2026-11-29T05:04:51Z run m2-collect.ps1
+utc 2026-11-29T05:05:10Z computer BC250-CKS
+grubenv: bc250_stage_always=tpm bc250_tool_always=wcks
+M2-FILE bc250-stage.efi 2356200 bytes, written 2026-11-25T21:02:18Z, sha256 43571392b6a402b17f952ae96035ed8a2f8f6981a459451ae03d7853a2d15740
+M2-FILE bc250-stage.efi.sig 438 bytes, written 2026-11-25T21:02:20Z, sha256 b8efd301fb3bc08c141c5f316f334cb89810f7e0ecd4813aa642e2f3b4b6cfd9
+M2-FILE bc250-stage.log ABSENT
+M2-FILE bc250-flash.result ABSENT
+M2-FILE bc250-flash.dump ABSENT
+M2-COLLECT END (copies in C:\BC250\tmp\p6-flash-m2; the image file is E:\efi\wckft\bc250-flash.dump)
+exit 0
+=== 2026-11-29T05:06:08Z run m2-arm.ps1
+utc 2026-11-29T05:06:27Z grubenv: bc250_stage_left=1 bc250_stage_set=tpmft bc250_stage_always=tpm bc250_tool_left=1 bc250_tool=wckft bc250_tool_always=wcks
+M2-ARM PASS
+exit 0
+=== 2026-11-29T05:18:21Z run m2-collect.ps1
+utc 2026-11-29T05:18:39Z computer BC250-CKS
+grubenv: bc250_stage_left=0 bc250_stage_set=tpmft bc250_stage_always=tpm bc250_tool_left=0 bc250_tool=wckft bc250_tool_always=wcks
+M2-FILE bc250-stage.efi 2356200 bytes, written 2026-11-25T21:02:18Z, sha256 43571392b6a402b17f952ae96035ed8a2f8f6981a459451ae03d7853a2d15740
+M2-FILE bc250-stage.efi.sig 438 bytes, written 2026-11-25T21:02:20Z, sha256 b8efd301fb3bc08c141c5f316f334cb89810f7e0ecd4813aa642e2f3b4b6cfd9
+M2-FILE bc250-stage.log 2897 bytes, written 2026-11-29T05:17:08Z, sha256 39bea1263fbfa689d99a7ce12dbf4b2b275648023c1515c190e6dde2c7d5a8e2
+M2-FILE bc250-flash.result 1769 bytes, written 2026-11-29T05:17:08Z, sha256 2e11c59a4f41772397ca9cdd0904bc362808f4495bced0b071c6bccc759a84c6
+M2-FILE bc250-flash.dump 16777216 bytes, written 2026-11-29T05:17:08Z, sha256 ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+--- bc250-flash.result
+  format 1
+  job test
+  sector 0xD10000
+  sha256 ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+  base 0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+  store cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+  volume store bytes 131072 used 0x20000
+  stream store absent
+  volume outer bytes 3276800 used 0xC23647
+  stream outer first 0xAE00B5 compressed 1324434 plain 4354064
+  volume pei bytes 2097152 used 0x1000000
+  stream pei absent
+  sector-place free
+  next-sector-place free
+  test 1 open status 0x0 ms 0 as-expected
+  test 2 read S status 0x0 ms 3 as-expected
+  test 3 erase S status 0x0 ms 3 as-expected
+  test 4 read S status 0x0 ms 3 as-expected
+  test 5 write S status 0x0 ms 43 as-expected
+  test 6 read S status 0x0 ms 3 as-expected
+  test 7 erase-write S status 0x0 ms 68 as-expected
+  test 8 read S status 0x0 ms 3 as-expected
+  test 9 write N status 0x0 ms 43 as-expected
+  test 10 read N status 0x0 ms 3 as-expected
+  test 11 erase S status 0x0 ms 24 as-expected
+  test 12 read S status 0x0 ms 3 as-expected
+  test 13 read N status 0x0 ms 3 as-expected
+  test 14 write S header status 0x0 ms 0 as-expected
+  test 15 read S status 0x0 ms 3 as-expected
+  test 16 erase S status 0x0 ms 26 as-expected
+  test 17 read S status 0x0 ms 3 as-expected
+  test 18 erase N status 0x0 ms 23 as-expected
+  test 19 read N status 0x0 ms 3 as-expected
+  test 20 close status 0x0 ms 0 as-expected
+  test 21 read S status 0x0 ms 1 as-expected
+  test 22 read N status 0x0 ms 1 as-expected
+  sha256-after ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+  base-after 0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+  store-after cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+  diff-in-sectors 0
+  diff-in-store 0
+  diff-elsewhere 0
+  dump yes
+  status ok
+--- bc250-stage.log, lines of the last start: 42 (shown: the last 42)
+  bc250-stage: BC-250 stage, version 4
+  bc250-stage: GPU function at 0:1:0.0
+  bc250-stage: board BC-250, BIOS P3.00
+  bc250-stage: flash: job test, flash protocol at 0x7E213C58
+  bc250-stage: flash: sha256 ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+  bc250-stage: flash: base 0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+  bc250-stage: flash: store cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+  bc250-stage: flash: volume store: 131072 bytes, used to 0x20000
+  bc250-stage: flash: volume outer: 3276800 bytes, used to 0xC23647
+  bc250-stage: flash: volume outer: stream at 0xAE00B5, 1324434 compressed bytes, 4354064 plain bytes
+  bc250-stage: flash: volume pei: 2097152 bytes, used to 0x1000000
+  bc250-stage: flash: sector 0xD10000: free
+  bc250-stage: flash: next sector 0xD11000: free
+  bc250-stage: flash: time stamp counter: 3194858 ticks per millisecond
+  bc250-stage: flash: test 1 open: status 0x0, 0 ms, as expected
+  bc250-stage: flash: test 2 read S: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 3 erase S: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 4 read S: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 5 write S: status 0x0, 43 ms, as expected
+  bc250-stage: flash: test 6 read S: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 7 erase-write S: status 0x0, 68 ms, as expected
+  bc250-stage: flash: test 8 read S: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 9 write N: status 0x0, 43 ms, as expected
+  bc250-stage: flash: test 10 read N: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 11 erase S: status 0x0, 24 ms, as expected
+  bc250-stage: flash: test 12 read S: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 13 read N: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 14 write S header: status 0x0, 0 ms, as expected
+  bc250-stage: flash: test 15 read S: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 16 erase S: status 0x0, 26 ms, as expected
+  bc250-stage: flash: test 17 read S: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 18 erase N: status 0x0, 23 ms, as expected
+  bc250-stage: flash: test 19 read N: status 0x0, 3 ms, as expected
+  bc250-stage: flash: test 20 close: status 0x0, 0 ms, as expected
+  bc250-stage: flash: test 21 read S: status 0x0, 1 ms, as expected
+  bc250-stage: flash: test 22 read N: status 0x0, 1 ms, as expected
+  bc250-stage: flash: sha256-after ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e
+  bc250-stage: flash: base-after 0817b85481ef1aa3e8d1971e1d6a33152bf637867f8619e5a01ae5c5a276a28e
+  bc250-stage: flash: store-after cc34f61f45752b3082b9dfe5fa82f8df8606437564c10affdf9b925a212f5bd9
+  bc250-stage: flash: bytes that changed: 0 in the two sectors, 0 in the variable store, 0 elsewhere
+  bc250-stage: flash: the image after the test is in the file bc250-flash.dump beside this application
+  bc250-stage: flash: restarting the board
+M2-COLLECT END (copies in C:\BC250\tmp\p6-flash-m2; the image file is E:\efi\wckft\bc250-flash.dump)
+exit 0
+=== 2026-11-29T05:19:15Z run m2-arm.ps1 -Clear
+utc 2026-11-29T05:19:33Z grubenv: bc250_stage_always=tpm bc250_tool_always=wcks
+M2-ARM CLEARED
+exit 0
+=== 2026-11-29T05:19:27Z pull C:\BC250\tmp\p6-flash-m2\bc250-flash.result bc250-flash.result
+2e11c59a4f41772397ca9cdd0904bc362808f4495bced0b071c6bccc759a84c6 1769 P:\BC-250\scratch\t39\p6-flash\lab\m2\bc250-flash.result
+=== 2026-11-29T05:19:28Z pull C:\BC250\tmp\p6-flash-m2\bc250-stage-wckft.log bc250-stage-wckft.log
+39bea1263fbfa689d99a7ce12dbf4b2b275648023c1515c190e6dde2c7d5a8e2 2897 P:\BC-250\scratch\t39\p6-flash\lab\m2\bc250-stage-wckft.log
+=== 2026-11-29T05:19:28Z pull E:\efi\wckft\bc250-flash.dump bc250-flash.dump
+ee9e3c4ebc7370310d11261c9821687c29d3f6b790cb83c9fd13978ee73d6d7e 16777216 P:\BC-250\scratch\t39\p6-flash\lab\m2\bc250-flash.dump

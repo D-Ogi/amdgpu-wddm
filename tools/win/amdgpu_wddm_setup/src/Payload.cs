@@ -211,6 +211,28 @@ namespace AmdgpuWddmSetup
             return true;
         }
 
+        // The second check of a path, on what Windows opens: the full path of the file, as Windows makes it from the
+        // folder and the relative path, must begin with the full path of the folder and a separator. It knows no
+        // list of bad names, so a name that SafeRelative does not know and that Windows reads in another way (a
+        // segment that the path rules of Windows shorten) ends here. Returns the full path. The file system is not
+        // touched.
+        public static string FullInside(string dir, string rel)
+        {
+            // With the separator: without it a folder beside ours whose name begins with the name of ours passes.
+            var root = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+            var target = Path.GetFullPath(Path.Combine(root, rel));
+            if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("the package holds a path outside the folder: " + rel);
+            return target;
+        }
+
+        // Where the unpacking writes one file of the package: both checks, the names first.
+        public static string TargetInside(string dir, string rel)
+        {
+            if (!SafeRelative(rel)) throw new InvalidDataException("the package holds a path outside the folder: " + rel);
+            return FullInside(dir, rel);
+        }
+
         // Unpacks this exe's payload and returns the package root inside it (the files\ folder), ready for the
         // engine. Throws with a sentence a person can read when anything does not match.
         public static string Extract() { return Extract(Root, true); }
@@ -378,9 +400,7 @@ namespace AmdgpuWddmSetup
                     foreach (var e in zip.Entries)
                     {
                         if (e.FullName.EndsWith("/")) continue;
-                        var rel = e.FullName.Replace('/', '\\');
-                        if (!SafeRelative(rel)) throw new InvalidDataException("the package holds a path outside the folder: " + e.FullName);
-                        var target = Path.Combine(dir, rel);
+                        var target = TargetInside(dir, e.FullName.Replace('/', '\\'));
                         Directory.CreateDirectory(Path.GetDirectoryName(target));
                         using (var from = e.Open())
                         using (var to = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))

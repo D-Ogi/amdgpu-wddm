@@ -1047,6 +1047,24 @@ facts:
     evidence: "[GRBM window read](../evidence/linux/2026-11-26-grbm-window/README.md)"
     edges:
       - {"type": "uses", "to": "M4"}
+  - id: M978
+    status: MEASURED
+    date: "2026-11-29"
+    claim: "On unit A, the write functions of the flash protocol did what their code says on two free sectors of the outer volume"
+    status_text: "MEASURED (one start, 22 steps as expected, n = 1 unit)"
+    detail: "The functions were `Open`, `Erase`, `Write`, `EraseWrite` and `Close`. The sectors were 0xD10000 and 0xD11000, behind the last file of the outer volume. A read in the session after each write showed the bytes that the write left. An erase of one sector left the next sector. A write of 4 bytes at 0x28 of an erased sector left those 4 bytes and no other byte. At the end both sectors read FF. The three digests of the image were the same before and after the test, so the test changed no byte of the image. Secure Boot was on in the Windows before and after the start. The first sector of a volume was not written"
+    evidence: "[Write test](../evidence/windows/2026-11-29-spi-insystem-writetest-unitA/RESULT.md)"
+    edges:
+      - {"type": "uses", "to": "M973"}
+  - id: M979
+    status: MEASURED
+    date: "2026-11-29"
+    claim: "On unit A, one 4096-byte sector of the SPI flash takes 68 ms to erase and write, and 3 ms to read"
+    status_text: "MEASURED (one start, through the flash protocol)"
+    detail: "The time stamp counter of the processor gave the time. `Read` of 4096 bytes: 3 ms in the session, 1 ms outside. `Erase`: 23 ms to 26 ms for a sector with data, 3 ms for a sector that was erased already. `Write` of 4096 bytes: 43 ms. `EraseWrite` of 4096 bytes: 68 ms. `Write` of 4 bytes: below 1 ms. One block for the job `apply` costs about 71 ms with its read: the 324 blocks of P6 L1 take about 23 s, and the 800 blocks of the outer volume about 57 s"
+    evidence: "[Write test](../evidence/windows/2026-11-29-spi-insystem-writetest-unitA/RESULT.md)"
+    edges:
+      - {"type": "uses", "to": "M978"}
   - id: S1
     status: HYPOTHESIS
     date: "2026-09-21"

@@ -67,7 +67,9 @@ The stock image P3.00 has these modules for the flash. In DXE: `FlashDriver`, `S
 
 The six functions come from the code of the stock module, read by one reader. On unit A, the protocol was there
 when the stage ran, and `Read` gave the whole image: outside the variable store, each byte equals the programmer
-read of the same unit ([M973](../facts/hardware.md#m973)). `Erase`, `Write` and `EraseWrite` are not measured.
+read of the same unit ([M973](../facts/hardware.md#m973)). `Open`, `Erase`, `Write`, `EraseWrite` and `Close` did
+what the code says on two free sectors ([M978](../facts/hardware.md#m978)). One sector of 4096 bytes takes 68 ms
+for an erase with a write ([M979](../facts/hardware.md#m979)). The first sector of a volume was not written.
 
 ### The image
 
@@ -191,6 +193,11 @@ The job ends with `status ok` when each step was as expected, no byte outside th
 store changed, and the name of the base is the same before and after the test. The image after the test goes into
 the image file.
 
+Measured on unit A (2026-11-29, one armed start, Secure Boot on in the Windows before and after): the 22 steps
+were as expected on the sectors 0xD10000 and 0xD11000. The image was the same before and after the test
+([M978](../facts/hardware.md#m978)). The time of each call is in [M979](../facts/hardware.md#m979): 3 ms for a
+read, about 24 ms for an erase, 43 ms for a write and 68 ms for an erase with a write, for one sector.
+
 ### Job apply (the design)
 
 The job does not exist in the code. These are the steps that the measurements must make safe.
@@ -235,18 +242,23 @@ whose EFI system partition has no room or takes no write.
 | Step | What | State | Writes to the flash |
 |---|---|---|---|
 | M1 | the job `read`. The dump is compared with a read through the programmer | MEASURED 2026-11-25: 0 bytes differ outside the variable store ([M973](../facts/hardware.md#m973)) | none |
-| M2 | the job `test` on one sector of the free space of the outer volume | the job is built. Not measured | one sector |
+| M2 | the job `test` on two sectors of the free space of the outer volume | MEASURED 2026-11-29: the 22 steps were as expected, and the image is the same before and after the test ([M978](../facts/hardware.md#m978), [M979](../facts/hardware.md#m979)) | two sectors, erased at the end |
 | M3 | the P6 image through the job `apply` on a unit with the stock firmware. The result is compared with the image | not measured | the blocks of P6 L1 |
 
-Each step needs a written plan, a backup through the programmer and one operator.
+Each step needs a written plan, a backup through the programmer and one operator. The backup is a read through
+the programmer before the first write of a line of work. A read of a later date takes its place when the job
+`read` shows that the image of the unit has the same name of the base.
 
 ## Open questions
 
-1. Does the protocol write when Secure Boot is on? `Read` works with Secure Boot on in the starts before and after.
+1. Does the protocol write when Secure Boot is on? `Read` and the write functions of the job `test` worked with
+   Secure Boot on in the Windows before and after the start ([M973](../facts/hardware.md#m973),
+   [M978](../facts/hardware.md#m978)). Secure Boot in the start itself is not read.
 2. Does the recovery path of the stock firmware (`Recovery`) restore an image from a USB stick? A unit with a
    half-written outer volume would then need no programmer.
 3. Has another unit bytes of its own outside the variable store? Measured on one unit only.
 4. How does the Installer start the job? A boot entry can carry no load option that the Installer writes.
-5. The time of the write. The estimate is one minute for the 324 blocks of P6 L1.
+5. The time of a whole run of the job `apply`. One block takes about 71 ms ([M979](../facts/hardware.md#m979)),
+   so the 324 blocks of P6 L1 take about 23 s. The read of the image before and after the write is not in that.
 6. Which volumes does the protocol know on a unit? The `_FVH` bookkeeping of "The signature of a volume" comes
    from the code. Step M3 measures it on the outer volume.

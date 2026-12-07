@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * RSA signature verification (sb_rsa.h). The modular exponentiation is a square-and-multiply over Montgomery
+ * RSA signature verification (efl_rsa.h). The modular exponentiation is a square-and-multiply over Montgomery
  * multiplication with 32-bit limbs. The values here are public (a signature, a public key), so the code does not
  * need a constant running time.
  */
 #include <stddef.h>
 #include <string.h>
-#include "sb_rsa.h"
+#include "efl_rsa.h"
 
-#define LIMBS		(SB_RSA_MAX_BYTES / 4u)
+#define LIMBS		(EFL_RSA_MAX_BYTES / 4u)
 #define DIGEST_BYTES	32u
 
 typedef unsigned int u32;
@@ -95,11 +95,11 @@ static void power_of_two(u32 *r, const u32 *m, unsigned n, unsigned doublings)
 	}
 }
 
-int sb_rsa_verify_sha256(const struct sb_rsa_key *key, const unsigned char *signature, size_t signature_bytes,
+int efl_rsa_verify_sha256(const struct efl_rsa_key *key, const unsigned char *signature, size_t signature_bytes,
 			 const unsigned char digest[32])
 {
 	u32 m[LIMBS], s[LIMBS], rr[LIMBS], one[LIMBS], base[LIMBS], acc[LIMBS];
-	unsigned char em[SB_RSA_MAX_BYTES], want[SB_RSA_MAX_BYTES];
+	unsigned char em[EFL_RSA_MAX_BYTES], want[EFL_RSA_MAX_BYTES];
 	const unsigned char *modulus = key->modulus, *exponent = key->exponent;
 	size_t k = key->modulus_bytes, e_bytes = key->exponent_bytes, i, pad;
 	u32 e = 0, m0_inverse, x;
@@ -109,7 +109,7 @@ int sb_rsa_verify_sha256(const struct sb_rsa_key *key, const unsigned char *sign
 	if (modulus == NULL || exponent == NULL || signature == NULL) return 0;
 	while (k > 0 && modulus[0] == 0) { modulus++; k--; }
 	while (e_bytes > 0 && exponent[0] == 0) { exponent++; e_bytes--; }
-	if (k < SB_RSA_MIN_BYTES || k > SB_RSA_MAX_BYTES || !(modulus[k - 1u] & 1u)) return 0;
+	if (k < EFL_RSA_MIN_BYTES || k > EFL_RSA_MAX_BYTES || !(modulus[k - 1u] & 1u)) return 0;
 	if (e_bytes == 0 || e_bytes > 4u || signature_bytes != k) return 0;
 	for (i = 0; i < e_bytes; i++) e = (e << 8) | exponent[i];
 	if (e < 3u || !(e & 1u)) return 0;

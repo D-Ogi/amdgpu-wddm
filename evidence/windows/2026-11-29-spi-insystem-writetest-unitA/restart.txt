@@ -1,0 +1,47 @@
+# The shutdown and the cycles of the plug for the start: the console text of the host, as it was read
+# target.py ps scratch\t39\p6-l1-uefi\unit_shutdown.ps1 -Reason "M2: clean shutdown before the armed start of the write test"
+WINDOWS_BOOT_UTC=2026-11-29T04:21:34Z uptime_s=2704
+CLEAN_SHUTDOWN_REQUEST_UTC=2026-11-29T05:06:38Z
+CLEAN_SHUTDOWN_SCHEDULED
+# python -B scratch\t39\pico-h-serprog\wait_standby.py 150
+2026-11-29T05:06:49Z relay_on=True power_w=89.1
+2026-11-29T05:07:02Z relay_on=True power_w=91.9
+2026-11-29T05:07:15Z relay_on=True power_w=91.4
+2026-11-29T05:07:27Z relay_on=True power_w=12.8
+2026-11-29T05:07:40Z relay_on=True power_w=12.6
+STANDBY: two samples in a row under 20 W (12.6 W)
+
+# Three cycles of the plug: the plug off, 5 s, the plug on. Each time the board stayed off:
+# the power was the power of the standby, and the monitor output had no signal.
+# A KVMpad was on a USB port of the unit, and its UART cable was on the development computer.
+# The first cycle
+off at about 2026-11-29T05:07:59Z, on at about 2026-11-29T05:08:09Z
+2026-11-29T05:08:41Z power_w=12.6
+2026-11-29T05:09:18Z power_w=12.7
+# The second cycle
+2026-11-29T05:10:14Z power_w=12.4
+off at about 2026-11-29T05:10:15Z, on at about 2026-11-29T05:10:22Z
+2026-11-29T05:10:33Z power_w=12.6
+2026-11-29T05:10:48Z power_w=12.4
+2026-11-29T05:11:03Z power_w=12.3
+# The third cycle. The development console of the KVMpad was open from 05:11:57Z to 05:12:42Z and said nothing
+off at about 2026-11-29T05:12:17Z, on at about 2026-11-29T05:12:24Z
+2026-11-29T05:12:35Z power_w=12.6
+2026-11-29T05:12:50Z power_w=12.4
+2026-11-29T05:13:04Z power_w=12.4
+
+# A person at the bench unplugged the UART cable of the KVMpad (before 05:14:36Z) and cycled the wall socket.
+# The board started.
+2026-11-29T05:16:12Z power_w=95.9
+# A fourth cycle of the plug by the operator of the lab began 2 s after that reading. It cut the power of the
+# board that the cycle at the bench had started. The board was in its first POST: see RESULT.md, "The cut".
+off at about 2026-11-29T05:16:13Z, on at about 2026-11-29T05:16:20Z
+2026-11-29T05:16:29Z power_w=99.3
+2026-11-29T05:16:40Z power_w=113.6
+2026-11-29T05:16:52Z power_w=112.3
+2026-11-29T05:17:05Z power_w=115.0
+2026-11-29T05:17:17Z power_w=114.3
+# the output of the boot wait (python scratch\t35\wt-main\tools\win\target.py boot --os windows --after-now --bound 360)
+# The first two boot waits ended when it was clear that the board did not start.
+boot-wait 136s: windows up, boot 2026-11-29T05:17:33Z
+BOOT UP windows boot 2026-11-29T05:17:33Z after 136s

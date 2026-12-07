@@ -15,23 +15,25 @@ static void DisplayLogRefusedTiming(_In_ const BC250_DEVICE* Device, NTSTATUS Re
         if (NT_SUCCESS(read) && !NT_SUCCESS(MmioDcnRead(Device, BC250_REG_DMU_OTG1_OTG_CONTROL, &otg1)))
             otg1 = 0xFFFFFFFFu;
     }
+    // The format types: an NTSTATUS and a register value are 32 bits of the type long (%08lX, the status as ULONG);
+    // the fields of DXGK_DISPLAY_INFORMATION are UINT (%u).
     if (!NT_SUCCESS(read)) {
-        GuardLog("display: inherited timing refused 0x%08X, post %ux%u, registers not read 0x%08X", Refusal,
-                 Device->Post.Width, Device->Post.Height, read);
-        GuardStartDetail(L"timing 0x%08X post %ux%u registers not read 0x%08X", Refusal, Device->Post.Width,
-                         Device->Post.Height, read);
+        GuardLog("display: inherited timing refused 0x%08lX, post %ux%u, registers not read 0x%08lX", (ULONG)Refusal,
+                 Device->Post.Width, Device->Post.Height, (ULONG)read);
+        GuardStartDetail(L"timing 0x%08lX post %ux%u registers not read 0x%08lX", (ULONG)Refusal, Device->Post.Width,
+                         Device->Post.Height, (ULONG)read);
         return;
     }
-    GuardLog("display: inherited timing refused 0x%08X, post %ux%u pitch %u", Refusal, Device->Post.Width,
+    GuardLog("display: inherited timing refused 0x%08lX, post %ux%u pitch %u", (ULONG)Refusal, Device->Post.Width,
              Device->Post.Height, Device->Post.Pitch);
-    GuardLog("display: otg0 control %08X htotal %08X vtotal %08X hblank %08X vblank %08X il %08X vtc %08X",
+    GuardLog("display: otg0 control %08lX htotal %08lX vtotal %08lX hblank %08lX vblank %08lX il %08lX vtc %08lX",
              v[TimingControl], v[TimingHTotal], v[TimingVTotal], v[TimingHBlank], v[TimingVBlank], v[TimingInterlace],
              v[TimingVTotalControl]);
-    GuardLog("display: pixel rate control %08X dto phase %08X modulo %08X reference %08X, otg1 control %08X",
+    GuardLog("display: pixel rate control %08lX dto phase %08lX modulo %08lX reference %08lX, otg1 control %08lX",
              v[TimingPixelControl], v[TimingPhase], v[TimingModulo], v[TimingReference], otg1);
-    GuardStartDetail(L"timing 0x%08X post %ux%u pitch %u otg0 ctl %08X ht %08X vt %08X hb %08X vb %08X il %08X "
-                     L"vtc %08X prc %08X dto %08X/%08X ref %08X otg1 ctl %08X",
-                     Refusal, Device->Post.Width, Device->Post.Height, Device->Post.Pitch, v[TimingControl],
+    GuardStartDetail(L"timing 0x%08lX post %ux%u pitch %u otg0 ctl %08lX ht %08lX vt %08lX hb %08lX vb %08lX il %08lX "
+                     L"vtc %08lX prc %08lX dto %08lX/%08lX ref %08lX otg1 ctl %08lX",
+                     (ULONG)Refusal, Device->Post.Width, Device->Post.Height, Device->Post.Pitch, v[TimingControl],
                      v[TimingHTotal], v[TimingVTotal], v[TimingHBlank], v[TimingVBlank], v[TimingInterlace],
                      v[TimingVTotalControl], v[TimingPixelControl], v[TimingPhase], v[TimingModulo],
                      v[TimingReference], otg1);

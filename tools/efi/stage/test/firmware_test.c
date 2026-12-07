@@ -2500,6 +2500,19 @@ static void test_flash(const char *acpi_dir, const char *fixtures)
 	CHECK(run_stage("unlock=0 acpi=0 sb=0 flash=test flash.sector=0xAE3000", &reset) == EFI_SUCCESS && fw.starts == starts + 1);
 	CHECK(said("has not all the functions of a write") && fw_flash_reads == 0 && fw_flash_writes == 0);
 	CHECK(file_has(FLASH_RESULT, "error no write functions\n") && file_ends_with(FLASH_RESULT, "status failed"));
+
+	/* Not a BC-250: no job. The options of the module are understood there too: the core does not count them. */
+	fw.pci[2] = 0xFF;
+	fw_flash_reads = fw_flash_writes = 0;
+	starts = fw.starts;
+	CHECK(run_stage("unlock=0 acpi=0 sb=0 flash=test flash.sector=0xAE3000 flash.reset=1", &reset) == EFI_SUCCESS &&
+	      fw.starts == starts + 1 && reset == 0);
+	CHECK(said("flash: not a BC-250: no flash job") && fw_flash_reads == 0 && fw_flash_writes == 0 && !said("not understood"));
+	CHECK(file_has(FLASH_RESULT, "error not a BC-250\n") && file_ends_with(FLASH_RESULT, "status failed"));
+	/* A value that is not 0 or 1 is not understood on any board. */
+	CHECK(run_stage("unlock=0 acpi=0 sb=0 flash=test flash.sector=0xAE3000 flash.reset=yes", &reset) == EFI_SUCCESS);
+	CHECK(said("1 load option(s) not understood and ignored"));
+	fw.pci[2] = 0xFE;
 out:
 	free(copy);
 }

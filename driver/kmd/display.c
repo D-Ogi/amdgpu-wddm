@@ -1177,8 +1177,8 @@ static NTSTATUS OfferSourceMode(_In_ const BC250_DEVICE* Device, _In_ const DXGK
     const ULONG filter = ScalingPinned(PathScaling) ? ScalingFromPath(PathScaling) : BC250_SCALING_COUNT;
     ULONG size, offered = 0;
 
-    // One mode per pixel format of display_modes.h: the scan-out format first, then (full table only) the formats
-    // the UMDs compose, so that DXGI lists modes for them too.
+    // One mode per pixel format of display_modes.h: the firmware's format first, then (full table only) the other
+    // formats that the flip admission takes, so that DXGI lists modes for them too.
     count = Bc250SourceModeFormats(Device->ComposedSourceModes, formats, BC250_SOURCE_MODE_MAX);
     if (count == 0 || count > BC250_SOURCE_MODE_MAX) return STATUS_GRAPHICS_INVALID_PIXELFORMAT;
     status = VidPn->pfnCreateNewSourceModeSet(hVidPn, SourceId, &hSet, &set);
@@ -1988,8 +1988,8 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
 
     // The timing on the wire never changes. The source mode is one of this start's sizes (modeset.c: the native
     // one, or a smaller one that pipe 0's scaler puts on the native timing), in a format that display_modes.h
-    // offers. A composed format leaves the plane as it is (8-bit, the firmware's): the UMDs compose such buffers,
-    // and SetVidPnSourceAddress refuses them. Each change of the committed format or size is logged once.
+    // offers. Each of those formats passes the format clause of the flip admission (BD-407), and the flip programs
+    // the plane's pixel format (plane_format.h). Each change of the committed format or size is logged once.
     if (mode.Type != D3DKMDT_RMT_GRAPHICS ||
         ModesetScalingSupport(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
                               (ULONG)mode.Format.Graphics.PrimSurfSize.cy) == 0 ||

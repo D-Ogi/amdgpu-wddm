@@ -57,12 +57,12 @@ function Invoke-Tool([string]$exe, [string[]]$argv) {
 function Sources([string]$directory, [string[]]$names) { $names | ForEach-Object { Join-Path $efiRoot "$directory\$_" } }
 
 # The pure code of each part: it builds for the firmware and for the host tests.
-$libPure = Sources 'lib' @('efl_sha256.c', 'efl_pe.c', 'efl_smbios.c', 'efl_text.c', 'acpi\efl_acpi.c', 'acpi\efl_aml.c',
+$libPure = Sources 'lib' @('efl_sha256.c', 'efl_rsa.c', 'efl_pe.c', 'efl_smbios.c', 'efl_text.c', 'acpi\efl_acpi.c', 'acpi\efl_aml.c',
     'acpi\efl_amlw.c')
 $corePure = Sources 'stage\src' @('stage_options.c', 'stage_bar.c')
 $unlockPure = Sources 'core-unlock\src' @('cu_decide.c', 'cu_run.c', 'cu_smu.c', 'cu_msr.c', 'cu_report.c', 'cu_options.c')
 $repairPure = Sources 'acpi-repair\src' @('ar_plan.c')
-$securePure = Sources 'secure-boot\src' @('sb_der.c', 'sb_rsa.c', 'sb_x509.c', 'sb_pkcs7.c', 'sb_siglist.c',
+$securePure = Sources 'secure-boot\src' @('sb_der.c', 'sb_x509.c', 'sb_pkcs7.c', 'sb_siglist.c',
     'sb_verify.c', 'sb_policy.c', 'sb_crc32.c')
 $tpmPure = @(Sources 'tpm\src' @('tl_log.c', 'tl_tpm2.c', 'tl_measure.c', 'tl_tcg2.c')) +
     @((Join-Path $repo 'driver\tpm\handoff.c'), (Join-Path $repo 'driver\tpm\statefile.c'))

@@ -110,5 +110,5 @@ int sb_cert_signed_by(const struct sb_cert *cert, const struct sb_cert *issuer)
 	unsigned char digest[EFL_SHA256_BYTES];
 	if (!cert->sha256_rsa || !issuer->rsa || !sb_span_equal(&cert->issuer, &issuer->subject)) return 0;
 	efl_sha256(cert->tbs.p, cert->tbs.n, digest);
-	return sb_rsa_verify_sha256(&issuer->key, cert->signature.p, cert->signature.n, digest);
+	return efl_rsa_verify_sha256(&issuer->key, cert->signature.p, cert->signature.n, digest);
 }
