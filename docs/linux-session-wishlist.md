@@ -29,6 +29,11 @@ Record boot history and independent thermal readings for the SPI SMU stock contr
 Do not access the denied UVD/VCN window. See experiments/E60-spi-smu/README.md.
 
 
+At the next normal Linux boot, supplement the PCI measurement in L13 with the kernel release, the
+driver currently bound to `01:00.2`, and `fused_part` if that function exposes it in sysfs. Record
+an absent attribute as unavailable. The Linux CCP ABI defines this field as the CPU/APU anti-tamper
+fuse. The OEM Platform Secure Boot state and test result require separate evidence. (2026-11-19)
+
 | # | What to capture | Why we want it | Noticed |
 |---|---|---|---|
 | L50 | The LG FHD monitor behind the passive DP-to-HDMI adapter under amdgpu. Its EDID preferred mode is 1920x1080 at 100 Hz: 228.8 MHz, total 2080x1100, 20 lines of vertical blanking. Record the connector modes that `modetest -c` lists. Set the 100 Hz mode and record the result. For that mode, read `OTG0_OTG_V_TOTAL` and `OTG0_OTG_VSTARTUP_PARAM`. Record any underflow or black screen | BD-177: up to tester.35 our display plan refused this mode with an input check that upstream does not have. The check used `min_vblank_lines` (30) as a limit. Without it, the DCN 2.0.1 plan admits the mode with VSTARTUP 13 in the host test. The Linux reading is the positive control on the same monitor | 2026-11-01 |
