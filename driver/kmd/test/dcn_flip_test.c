@@ -64,7 +64,8 @@ typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     volatile LONG DcnFormatRefused, DcnFlipRefused, DcnFormatChanges, DcnFlipsHardware, DcnSurfaceSequence;
     ULONG DcnFirmwareSurfaceConfig, DcnFirmwareHubpretControl, DcnFirmwareCnvcFormat;
     BOOLEAN DcnPlaneFormats; ULONG DcnPlaneFormat;
-    ULONG PciId;                 /* BD-407: configuration dword 0, the key of the display IP row (dcn_caps.h) */
+    BOOLEAN DcnPrimary64;        /* BD-407: the 64-bit plan class of the start, from the display IP row */
+    ULONG PciId;                /* BD-407: configuration dword 0, the key of the display IP row (dcn_caps.h) */
     BOOLEAN DcnPipeConnector; ULONG DcnPipeDetPlane1;   /* BD-197: the connector commit's DET plane-1 base */
     volatile LONG DcnImmediateFlips, DcnImmediateSameFrame;
     volatile LONG DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_OUTCOMES];
@@ -1216,6 +1217,10 @@ int main(void)
         CHECK(fmt.DcnPlaneFormats && fmt.DcnPlaneFormat == BC250_PLANE_FORMAT_ARGB8888);
         CHECK(fmt.DcnFirmwareSurfaceConfig == fwConfig && fmt.DcnFirmwareHubpretControl == fwCrossbar &&
               fmt.DcnFirmwareCnvcFormat == fwCnvc);
+        /* BD-407: the row of unit A has no 64-bit plan class, so the start that decodes plans a 32-bit primary
+         * only. The answer is that of the row function for the id of the start, with no witness. */
+        CHECK(!fmt.DcnPrimary64);
+        CHECK(fmt.DcnPrimary64 == (BOOLEAN)Bc250DcnCapsPrimaryPlanned(Bc250DcnCapsForPciId(UNIT_A_PCI_ID), 8u, 0));
         DcnCaptureFirmwareFormat(&fmt);                      /* once per start */
         CHECK(model.capture_reads == 6);
         /* ARGB8888 is the firmware's value itself, bit for bit: restoring is a flip to it. */
@@ -1289,6 +1294,7 @@ int main(void)
                 CHECK(Bc250DcnCapsForPciId(noRow[i]) == NULL);
                 DcnCaptureFirmwareFormat(&other);
                 CHECK(!other.DcnPlaneFormats && other.DcnPlaneFormat == BC250_PLANE_FORMAT_NONE);
+                CHECK(!other.DcnPrimary64);
                 CHECK(model.capture_reads == 0 && model.writes == 0);
                 CHECK(!DcnPlaneFormatRegisters(&other, BC250_PLANE_FORMAT_ABGR8888, &regs));
                 CHECK(!DcnPlaneFormatsOpen(&other));

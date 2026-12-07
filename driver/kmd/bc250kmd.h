@@ -361,6 +361,11 @@ typedef struct _BC250_DEVICE {
     // plane was last programmed with, published with the address and pitch under DcnSurfaceSequence.
     ULONG DcnFirmwareSurfaceConfig, DcnFirmwareHubpretControl, DcnFirmwareCnvcFormat;
     BOOLEAN DcnPlaneFormats;
+    // BD-407: TRUE when the owner of the pipe plans a primary of 8 bytes a pixel on this start: DcnPlaneFormats,
+    // and the row of the display IP has the 64-bit plan class (dcn_caps.h Bc250DcnCapsPrimaryPlanned). The
+    // connector link then plans the class for each target of a sink (connector_link.c). No row has the class
+    // yet, so no start sets it.
+    BOOLEAN DcnPrimary64;
     ULONG DcnPlaneFormat;
     volatile LONG DcnFormatChanges, DcnFormatRefused;
     // BD-197: HUBPRET0_HUBPRET_CONTROL.DET_BUF_PLANE1_BASE_ADDRESS as the pipe's current owner programmed it. Of the

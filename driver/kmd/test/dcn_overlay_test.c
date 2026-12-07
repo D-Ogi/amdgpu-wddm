@@ -194,6 +194,20 @@ int main(void)
         row.Primary32=BC250_DCN_PRIMARY_NONE; CHECK(!Bc250DcnCapsPrimary(&row,4));
         row.Primary64=BC250_DCN_PRIMARY_WITNESS; CHECK(!Bc250DcnCapsPrimary(&row,8));
         row.Primary64=BC250_DCN_PRIMARY_PROVEN; CHECK(Bc250DcnCapsPrimary(&row,8) && !Bc250DcnCapsPrimary(&row,4));
+        // BD-407: what a start plans. The witness state answers yes only for a start of the witness. A proven
+        // state answers yes for each start, and the state none answers no for each. The row of DCN 2.0.1 has no
+        // 64-bit state, so the witness changes nothing for it.
+        CHECK(Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,4,0) && Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,4,1));
+        CHECK(!Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,8,0) && !Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,8,1));
+        CHECK(!Bc250DcnCapsPrimaryPlanned(NULL,8,1) && !Bc250DcnCapsPrimaryPlanned(NULL,4,1));
+        CHECK(!Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,0,1) && !Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,16,1));
+        row=Bc250DcnCaps201; row.Primary64=BC250_DCN_PRIMARY_WITNESS;
+        CHECK(!Bc250DcnCapsPrimaryPlanned(&row,8,0) && Bc250DcnCapsPrimaryPlanned(&row,8,1) && Bc250DcnCapsPrimaryPlanned(&row,8,7));
+        CHECK(Bc250DcnCapsPrimaryPlanned(&row,4,0));
+        row.Primary64=BC250_DCN_PRIMARY_PROVEN;
+        CHECK(Bc250DcnCapsPrimaryPlanned(&row,8,0) && Bc250DcnCapsPrimaryPlanned(&row,8,1));
+        row.Primary64=BC250_DCN_PRIMARY_NONE; row.Primary32=BC250_DCN_PRIMARY_WITNESS;
+        CHECK(!Bc250DcnCapsPrimaryPlanned(&row,4,0) && Bc250DcnCapsPrimaryPlanned(&row,4,1) && !Bc250DcnCapsPrimaryPlanned(&row,8,1));
         // The device holds configuration dword 0: vendor low, device high. A failed read is 0.
         CHECK(Bc250DcnCapsForPciId(0x13FE1002ul)==&Bc250DcnCaps201 && Bc250DcnCapsForPciId(0x13DB1002ul)==&Bc250DcnCaps201);
         CHECK(Bc250DcnCapsForPciId(0)==NULL && Bc250DcnCapsForPciId(0x15BF1002ul)==NULL &&

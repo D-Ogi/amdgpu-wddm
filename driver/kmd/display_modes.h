@@ -51,6 +51,12 @@
 #define BC250_SOURCE_PLAN_32 1ul    // a plane of 4 bytes a pixel in a format other than the firmware's
 #define BC250_SOURCE_PLAN_64 2ul    // a plane of 8 bytes a pixel
 
+// The pixel size of the planes of one plan class, 0 for a value that is not one class.
+static __inline unsigned long Bc250SourcePlanBytes(unsigned long Class)
+{
+    return Class == BC250_SOURCE_PLAN_32 ? 4ul : Class == BC250_SOURCE_PLAN_64 ? 8ul : 0ul;
+}
+
 // Nonzero when Planned has the plan class of a row of BytesPerPixel. A pixel size with no class has no plan.
 static __inline int Bc250SourcePlanHas(unsigned long Planned, unsigned long BytesPerPixel)
 {

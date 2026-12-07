@@ -35,7 +35,7 @@ enum BC250_DCN_NV12 {
 // those of plane_format.h. BD-407.
 enum BC250_DCN_PRIMARY {
     BC250_DCN_PRIMARY_NONE = 0,   // no owner of the pipe plans it
-    BC250_DCN_PRIMARY_WITNESS,    // for the lab witness only; no reader admits this state yet
+    BC250_DCN_PRIMARY_WITNESS,    // for the lab witness only (Bc250DcnCapsPrimaryPlanned); no start is one yet
     BC250_DCN_PRIMARY_PROVEN,     // a passed hardware witness: the start may program it and offer its modes
 };
 
@@ -94,13 +94,25 @@ static inline const BC250_DCN_CAPS* Bc250DcnCapsForPciId(unsigned long PciId)
     return Bc250DcnCapsForPci((unsigned)(PciId & 0xFFFFul), (unsigned)((PciId >> 16) & 0xFFFFul));
 }
 
+// Nonzero when a start plans a primary plane of BytesPerPixel in a format
+// other than the firmware's: the row proves the plan class, or the row admits
+// the class for the lab witness and the start is one of the witness (Witness
+// is not 0). A device with no row has none, and so does a pixel size with no
+// state. Witness is the lab switch of docs/design/fp16-scanout.md. The release
+// flavour has no such switch, so it reads a proven class only.
+static inline int Bc250DcnCapsPrimaryPlanned(const BC250_DCN_CAPS* Caps, unsigned BytesPerPixel, int Witness)
+{
+    unsigned state;
+    if (!Caps) return 0;
+    if (BytesPerPixel == 4u) state = Caps->Primary32;
+    else if (BytesPerPixel == 8u) state = Caps->Primary64;
+    else return 0;
+    return state == BC250_DCN_PRIMARY_PROVEN || (state == BC250_DCN_PRIMARY_WITNESS && Witness);
+}
+
 // Nonzero when the row proves a primary plane of BytesPerPixel in a format
-// other than the firmware's. A device with no row has none, and so does a
-// pixel size with no state.
+// other than the firmware's: the answer of each start, with no witness.
 static inline int Bc250DcnCapsPrimary(const BC250_DCN_CAPS* Caps, unsigned BytesPerPixel)
 {
-    if (!Caps) return 0;
-    if (BytesPerPixel == 4u) return Caps->Primary32 == BC250_DCN_PRIMARY_PROVEN;
-    if (BytesPerPixel == 8u) return Caps->Primary64 == BC250_DCN_PRIMARY_PROVEN;
-    return 0;
+    return Bc250DcnCapsPrimaryPlanned(Caps, BytesPerPixel, 0);
 }

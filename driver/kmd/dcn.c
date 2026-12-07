@@ -524,6 +524,10 @@ void DcnCaptureFirmwareFormat(_Inout_ BC250_DEVICE* Device)
     Device->DcnFirmwareCnvcFormat = cnvc;
     Device->DcnPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
     Device->DcnPlaneFormats = TRUE;
+    // BD-407: the 64-bit plan class of this start, from the same row. It needs the decoded format too: a format
+    // of 8 bytes a pixel restores to the firmware's values as each other format does. The third input is the lab
+    // switch of the witness (docs/design/fp16-scanout.md). The switch is not built, so no start is a witness.
+    Device->DcnPrimary64 = (BOOLEAN)Bc250DcnCapsPrimaryPlanned(Bc250DcnCapsForPciId(Device->PciId), 8u, 0);
 }
 
 // M87's single-pipe flip, shared by the escape and the high-IRQL WDDM DDI.
