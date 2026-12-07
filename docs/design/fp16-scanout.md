@@ -179,6 +179,10 @@ the totals and the clock of the second lab monitor.
 | DRAM clock change watermark (ns) | 280360, 255360 | 280360, 255360 | 280360, 255360 | 255360, 255360 |
 | Lines of prefetch | 8, 9 | 10, 10 | 8, 8 | 11, 8 |
 
+The table has the DCHUB reference of the test fixture, 48000 kHz. Unit A has 50000 kHz under amdgpu. The
+request delivery is a count of reference cycles, so it is higher on unit A. The four sync values of the
+table do not depend on the reference.
+
 These values are the same for the two formats at each timing: the plan is valid, the voltage level is 0,
 DISPCLK, DPPCLK and DCFCLK, the support of a memory clock change, the request sizes, the line delivery time
 and the urgent watermark.
@@ -222,11 +226,12 @@ different between the two dumps:
 the two dumps, and `MPCC_OGAM0_MPCC_OGAM_MODE` is 0. The address registers, the status registers and
 `OTG0_PIXEL_RATE_CNTL` are also different, and this page does not use them.
 
-The direction agrees with the host plan: the request delivery time is half, `VREADY` and the `VUPDATE` width
-go down, and `VSTARTUP` and the `VUPDATE` offset stay. The values do not agree one to one. amdgpu had the
-plane on two pipes with a viewport of 960 pixels each, and the planner of this driver makes a plan for one
-pipe. The dump does not have pipe 3, the watermark registers or the clock registers. A dump with one pipe
-is row L59 of `docs/linux-session-wishlist.md`.
+The direction agrees with the one-pipe plan of the host: the request delivery time is half, `VREADY` and
+the `VUPDATE` width go down, and `VSTARTUP` and the `VUPDATE` offset stay. The values are not those of the
+one-pipe plan, because amdgpu had the plane on two pipes with a viewport of 960 pixels each. The two-pipe
+plan of the host is equal to them in each compared value (the section of the pipe policy). The dump does
+not have pipe 3, the watermark registers or the clock registers. A dump with one pipe is row L59 of
+`docs/linux-session-wishlist.md`.
 
 The clock line of the DTN logs of that visit agrees with the host plan where the split permits a
 comparison:
@@ -280,7 +285,8 @@ width on a running OTG. It refuses a change of `VSTARTUP` or of the `VUPDATE` of
 (`driver/shim/bc250_optc.h`). *Source.*
 
 At the three timings of the lab monitors, the 64-bit plan keeps `VSTARTUP` and the `VUPDATE` offset. At
-2560x1440 at 60 Hz, `VSTARTUP` goes from 26 to 25. *Host.*
+2560x1440 at 60 Hz, `VSTARTUP` goes from 26 to 25. The table of the pipe policy section has 19 timings,
+and `VSTARTUP` moves at 3 of them. *Host.*
 
 A fix that changes the plan only at the flip is thus sufficient for some timings and not for others. The
 owner of the 64-bit plan must be the connector commit: `Apply` gets the source format as an input and
@@ -293,11 +299,261 @@ generator in the same update when the global sync changes (`dcn20_program_pipe`,
 from the commit to the first flip of the new primary. The order of the commit, the first flip and the
 visibility call for a format-only change is a measurement of the Windows run. *Inferred.*
 
+## One pipe or two for one plane
+
+On unit A, amdgpu had each plane of the 2026-11-01 visit on two pipes. This driver plans one pipe for each
+plane. This section gives the cause of the two pipes of amdgpu and the pipe policy of this driver.
+
+### Why amdgpu had two pipes
+
+*Source.* Five steps of amdgpu decide the pipe count of a plane.
+
+1. **The pool.** `dcn201_resource_construct` gives DML the pipe count 4 as `max_num_dpp` and the count 2
+   as `max_num_otg` (`dc/resource/dcn201/dcn201_resource.c:1194-1195`).
+2. **The need.** The mode-support pass makes two variants for each voltage level
+   (`dml20_ModeSupportAndSystemConfigurationFull`, `display_mode_vba_20.c:3909-3919`). Variant 0 gives a
+   plane two DPPs for three causes only. The DPPCLK of one DPP is above the limit of the level, the swath
+   is wider than the maximum swath, or ODM is on.
+3. **The spare pipes.** Variant 1 gives a free DPP to the unsplit plane of the highest bandwidth, while a
+   DPP is free (lines 3932-3951). No limit is an input of that step.
+4. **The selection.** The pass selects variant 1 when the two variants are supported and the input
+   `WhenToDoMPCCombine` is `dm_mpc_always_when_possible` (lines 5073-5095). No file of `dc/` writes that
+   input. Its zero value is `dm_mpc_always_when_possible` (`display_mode_enums.h:149-154`).
+5. **The veto.** `dcn20_validate_apply_pipe_split_flags` (`dc/resource/dcn20/dcn20_resource.c:1815-2000`)
+   can refuse the split. The policy of DCN 2.0.1 is `MPC_SPLIT_DYNAMIC`, and
+   `force_single_disp_pipe_split` is false (`dcn201_resource.c:600-611`). With one stream and one plane,
+   this policy does not refuse the split and does not force it. The function splits the pipe because DML
+   has two DPPs for the plane.
+
+The module parameter `amdgpu.dcdebugmask=0x1` sets the policy `MPC_SPLIT_AVOID`
+(`amdgpu_dm/amdgpu_dm.c:2085`). The function then uses the lowest level at which variant 0 has one DPP.
+
+*Host.* `driver/shim/test/dml201_pipe_policy_test.c` (gate `dml201`) runs steps 1 to 4 with the pipe input
+of this driver at 1920x1200 at 60 Hz. The two variants are supported at level 0. The swath is 1920 pixels,
+and the maximum swath is 8192 pixels. The DPPCLK of one DPP is 154462 kHz, and the limit of level 0 is
+300000 kHz. DML selects variant 1. The result is the same for the 32-bit and the 64-bit plane.
+
+The two pipes of that visit were thus the default of DML. No limit asked for them, and the FP16 format did
+not ask for them.
+
+### The control
+
+*Host, against the values of fact M955.* The same test makes the two-pipe plan with the steps of amdgpu:
+`dcn20_split_stream_for_mpc`, `dcn20_calculate_wm` and `dcn20_calculate_dlg_params`. For the two
+framebuffer formats of the visit, these values are equal to the values of unit A:
+
+- the four watermark sets, in cycles of the DCHUB reference clock
+- DISPCLK, DPPCLK, DCFCLK, the deep-sleep DCFCLK, FCLK and SOCCLK
+- `VSTARTUP`, `VREADY`, the `VUPDATE` offset and the `VUPDATE` width
+- the request fields that `hubp201_program_requestor` writes
+- each field of the DLG row and of the TTU row of the DTN log
+
+The one-pipe plan of the driver for the same input has other values. `VSTARTUP` is 22 and not 23, `VREADY`
+and the `VUPDATE` width are different, and DPPCLK is 154462 kHz and not 77231 kHz. The test checks that
+difference, so the control can fail. Three changed inputs make the test fail: a reference of 48000 kHz,
+two pipes that are not one split group, and a pool of one DPP.
+
+The DCHUB reference of unit A under amdgpu is 50000 kHz. The DLG row gives it: `refcyc_per_htotal` is
+`0x2A353`, which is 256 x 2080 x 50000 / 154000. The other host tests use 48000 kHz, which is a value of
+their fixture. The validity, the voltage level and the global sync of the plans are the same at the two
+values.
+
+The result of the control: the planner input of this driver for the 64-bit source format gives the plan
+of amdgpu. It is not a control of the one-pipe plan on hardware. Row L59 of
+`docs/linux-session-wishlist.md` is that measurement.
+
+### The plans of the modes
+
+*Host.* The same test has the one-pipe plan and the split plan for 19 timings and the two pixel sizes. The
+reference is 50000 kHz, and the cursor is 256 pixels wide. The first 18 timings are CEA-861 timings and
+the timings of the host test of the admission (`driver/kmd/test/mode_admit_test.c`). The last timing is
+the corner of the admission of `Plan`: the extent 4096x2160 at the DP pixel clock limit.
+
+Each plan of the table is valid for the two pixel sizes. A `VSTARTUP` cell with two numbers gives the
+32-bit plan, then the 64-bit plan. The split plan has one `VSTARTUP` for the two pixel sizes.
+
+| Timing | Pixel clock (kHz) | One pipe valid | Split valid | Level | `VSTARTUP`, one pipe | `VSTARTUP`, split | Chosen | Why |
+|---|---|---|---|---|---|---|---|---|
+| 1280x720 at 60 Hz, TMDS | 74250 | Yes | Yes | 0 | 15, 14 | 15 | One pipe | P, V |
+| 1920x1080 at 60 Hz, TMDS | 148500 | Yes | Yes | 0 | 20, 20 | 21 | One pipe | P |
+| 1920x1200 at 60 Hz, DP | 154000 | Yes | Yes | 0 | 22, 22 | 23 | One pipe | P |
+| 1920x1080 at 75 Hz, TMDS | 174500 | Yes | Yes | 0 | 24, 24 | 25 | One pipe | P |
+| 1920x1080 at 100 Hz, TMDS | 228800 | Yes | Yes | 0 | 13, 13 | 13 | One pipe | P, M |
+| 2560x1440 at 60 Hz, DP | 241500 | Yes | Yes | 0 | 26, 25 | 26 | One pipe | P, V |
+| 3840x2160 at 30 Hz, TMDS | 297000 | Yes | Yes | 1 | 20, 20 | 21 | One pipe | P |
+| 4096x2160 at 30 Hz, TMDS | 297000 | Yes | Yes | 1 | 20, 20 | 21 | One pipe | P |
+| 2560x1440 at 75 Hz, DP | 304250 | Yes | Yes | 1 | 31, 31 | 32 | One pipe | P |
+| 2560x1440 at 120 Hz, DP | 497750 | Yes | Yes | 1 | 50, 49 | 50 | One pipe | P, V |
+| 3840x2160 at 60 Hz, reduced blanking, DP | 533250 | Yes | Yes | 1 | 37, 37 | 37 | One pipe | P |
+| 2560x1440 at 144 Hz, DP | 586600 | Yes | Yes | 1 | 59, 59 | 60 | One pipe | P |
+| 3840x2160 at 60 Hz, DP | 594000 | Yes | Yes | 1 | 37, 37 | 38 | One pipe | P |
+| 4096x2160 at 60 Hz, DP | 594000 | Yes | Yes | 1 | 37, 37 | 38 | One pipe | P |
+| 2560x1440 at 165 Hz, DP | 645100 | Yes | Yes | 1 | 13, 13 | 13 | One pipe | P, M |
+| 2560x1440 at 180 Hz, DP | 708048 | Yes | Yes | 1 | 13, 13 | 13 | One pipe | P, M |
+| 1920x1080 at 360 Hz, DP | 799920 | Yes | Yes | 1 | 13, 13 | 13 | One pipe | P, M |
+| 2560x1440 at 240 Hz, DP | 966240 | Yes | Yes | 1 | 13, 13 | 13 | One pipe | P, M |
+| 4096x2160 at the DP limit | 1080000 | Yes | Yes | 1 | 13, 13 | 13 | One pipe | P, M |
+
+The letters of the last column:
+
+- **P**: one pipe is valid, and the second pipe stays free for an overlay plane. This is the cause of the
+  selection in each row.
+- **V**: with one pipe, `VSTARTUP` is one line less for the 64-bit plan. The split plan does not have this
+  difference.
+- **M**: the one-pipe plan has no support of a memory clock change, for the two pixel sizes. The split
+  plan has the support.
+
+The table is a result of the AMD code on the host. It does not close the hardware question. No lab run
+has a 64-bit plane on one pipe, under Windows or under Linux. Rows L59 and L62 of
+`docs/linux-session-wishlist.md` are the measurements, and the first Windows run of the fix is one more.
+
+### The four criteria
+
+**1. Valid at each offered mode.** The source format list asks the planner for each target mode (part 1
+of the work that the fix needs). A mode with no valid 64-bit plan thus gets no FP16 source mode. In the
+table, the 64-bit one-pipe plan is valid at each timing at which the 32-bit plan is valid. *Host.*
+
+The swath does not limit a 64-bit plane on this IP. The scan-out surface is linear, and the maximum swath
+of a linear surface is 8192 pixels for the two pixel sizes. The DET buffer holds 20992 pixels of 4 bytes
+or 10496 pixels of 8 bytes, and the line buffer holds 16448 pixels. The widest mode of the admission has
+4096 pixels. *Host*, and `display_mode_vba_20.c:3811-3869`.
+
+**2. The second pipe.** The pool has four pipes. The pipe layer of the driver programs HUBP0 and HUBP1
+only (`driver/shim/bc250_dcn201_pipe.h`), and the overlay plane of the MPO path uses pipe 1
+(`driver/kmd/dcn_overlay.h`). A split
+primary uses the two pipes. The overlay then has two options, and each is a cost:
+
+- The driver programs pipes 2 and 3 also. That is new work in the pipe layer and in the overlay planner.
+- The primary goes back to one pipe when an overlay starts. That is a change of the primary plan at each
+  start and each end of an overlay. It moves `VSTARTUP` at 9 of the 19 timings.
+
+*Source.*
+
+**3. Clocks and voltage level.** The level is the same for one pipe and for the split at each timing.
+*Host.* The cause is in the source. For a plane with no scaling, DISPCLK is the pixel clock with the
+down-spread and the ramp margin, and the DPPCLK of one DPP is the pixel clock with the down-spread only
+(`display_mode_vba_20.c:3682-3692`, `3883-3884` and `3913-3914`). The limits of the two clocks are equal
+in each state of `dcn201_soc`. DISPCLK thus sets the level, and a split does not change DISPCLK.
+
+The level is 0 up to 241500 kHz and 1 from 297000 kHz, where DISPCLK is above 300000 kHz. The clock
+manager of DCN 2.0.1 programs DISPCLK and DPPCLK with the dividers of the DENTIST. It sends no voltage
+request and no SMU message (`dc/clk_mgr/dcn201/dcn201_clk_mgr.c`). The level is thus an index of the
+bounding box on this part, not a rail voltage. *Source.*
+
+A split makes DPPCLK half on two DPPs: 77231 kHz and not 154462 kHz at 1920x1200 at 60 Hz, 297890 kHz
+and not 595782 kHz at 3840x2160 at 60 Hz. The power of two DPPs at half the clock against one DPP is not
+measured. Row L62 is that measurement.
+
+The support of a memory clock change is the second difference (the letter M). It has no relation to the
+pixel size. The 32-bit plan of today has the same value at those timings. The flag changes the wait time
+of the DLG calculation (`display_rq_dlg_calc_20.c:1078-1086`). The clock manager of DCN 2.0.1 keeps the
+flag and sends no request (`dcn201_clk_mgr.c:134-137`). *Source.* No reading on record has a change of
+the memory clock on unit A (fact M833). The missing support thus has no known cost on this board.
+*Inferred.*
+
+**4. The change between the 32-bit and the 64-bit plan.** DML finds `VSTARTUP` with a search up from 13
+lines. It takes the first value that has a valid prefetch schedule (`display_mode_vba_20.c:2021`,
+`2157-2159` and `2330-2334`). The value thus depends on the planes of the plan. The input
+`use_maximum_vstartup` does not change it, because no code writes `VTotal_Max` (line 2702). *Source.*
+
+| Policy | Timings of the 19 at which the change moves `VSTARTUP` |
+|---|---|
+| One pipe for the two pixel sizes | 3: 1280x720 at 60 Hz, 2560x1440 at 60 Hz and at 120 Hz |
+| A split for the 64-bit plane only | 9 |
+| A split for the two pixel sizes | 0 |
+
+*Host.* The first implementation of the format change is the full `Apply`. It programs the VTG with the
+timing generator stopped, so each policy has the same blank period there. The locked update of a later
+step can use `Bc250OptcGlobalSyncLocked` as it is at 16 timings with one pipe. At the other 3 timings it
+needs the VTG write on the running timing generator, or the full `Apply`. The result field `Blanked` tells
+the caller which of the two the commit used.
+
+A third way is one `VSTARTUP` for the two pixel sizes of a timing. DML has no input for that value, so
+this way is a change of imported AMD code. This design does not use it.
+
+### The decision
+
+The primary plane has one pipe at each mode, for the two pixel sizes. The causes, in the order of the
+criteria:
+
+1. One pipe is valid at each timing of the table, and the source format list keeps that true for each
+   offered mode.
+2. One pipe keeps the second pipe for the overlay plane. A split takes it, or it makes each overlay start
+   a change of the primary plan.
+3. A split does not lower the voltage level. It makes DPPCLK half, and the power effect of that is not
+   measured.
+4. A split for the 64-bit plane only is the worst policy for the format change. A split for the two
+   pixel sizes is the best one, but it has the cost of criterion 2 at each moment.
+
+The split has three advantages, and this design does not use them: half the DPPCLK, the support of a
+memory clock change at the timings with a short blank, and one `VSTARTUP` for the two pixel sizes. A lab
+result can change the decision. An underflow of one pipe with an 8-byte pixel is such a result. The pipe
+count is thus an output of the planner and not a constant (`PrimaryPipes`).
+
+### What a two-pipe plan costs
+
+*Source.* The planner part is small. `planPipes` (`driver/shim/bc250_dml201.c`) gives DML one pipe for
+each plane, sets `max_num_dpp` to the plane count and refuses a plan with two DPPs for a plane. In the
+host test, the AMD code gives the two-pipe plan when it gets two pipes of one split group. The work
+is a second pipe entry with half the viewport, and a pipe budget that is an input.
+
+The pipe part is the cost. In amdgpu a split pipe is a full second pipe:
+
+- its own HUBP, DPP and MPCC (`dcn20_split_stream_for_mpc`, `dcn20_resource.c:1533`), with half the
+  viewport
+- a DPPCLK DTO for each DPP (`dcn20_update_dchubp_dpp`, `dc/hwss/dcn20/dcn20_hwseq.c:1696`)
+- the two MPCCs in one blend tree (`dcn201_update_mpcc`)
+- one lock of the timing generator for the pipes of a flip (`dcn201_pipe_control_lock`), and the surface
+  address in each HUBP (`dcn201_update_plane_addr`)
+- the cursor on each pipe that it touches (`dcn10_set_cursor_position`)
+
+The driver has none of these for a second pipe of one plane. The flip is the path with the most calls, and
+it would write two HUBPs in each call. This design does not build the two-pipe plan. The comparison of
+this section did not need it, because the host test makes the plan with the AMD code.
+
+### The capability table of the display IP
+
+The driver has a table of the display IP: `BC250_DCN_CAPS` in `driver/kmd/dcn_caps.h`. The key is the DC
+version that Linux derives from the PCI device ID, and a device with no row gets no overlay. The row of
+DCN 2.0.1 has the pipe count 4, the count of timing generators 2 and the scaling limits of the 32-bit and
+the NV12 plane. Only the overlay path reads it (`driver/kmd/dcn_overlay.c`). *Source.*
+
+The primary path gets its limits from the same row. The design adds these values to the row, and it adds
+no second table:
+
+| Value | DCN 2.0.1 | Source |
+|---|---|---|
+| The pipes that the pipe layer of the driver programs | 2 | `driver/shim/bc250_dcn201_pipe.h` |
+| The most pipes of one plane that the pipe layer programs | 1 | This section |
+| The IP can split one plane in the MPC | Yes | `dcn20_split_stream_for_mpc` |
+| The IP can combine two pipes in the ODM | No | `dcn201_ip` has no `odm_capable` |
+| The scan-out formats of a primary, each with its pixel size and its state | The 32-bit formats of today, and RGBA16F with 8 bytes | `plane_cap` of `dcn201_resource.c` |
+| The scaling limits of an FP16 plane | No upscale, downscale to 1/4 | `plane_cap`, and `amdgpu_dm/amdgpu_dm_plane.c:1077` |
+| The largest mode of the admission | 4096x2160 | The literal of `Plan` today |
+| The planner of the IP | `Bc250Dml201Plan` | `driver/shim/bc250_dml201.c` |
+
+The state of a format has the three values that the `Nv12` field of the row has today: none, admitted for
+the lab witness only, and proven by a passed hardware witness. The release flavour offers a proven format
+only. FP16 scan-out is in the second state until the lab run of the fix passes.
+
+The maximum swath at each pixel size is not a number of the row. The planner of the IP computes it from
+the imported IP parameters of AMD (`dcn201_ip`), and a second copy in the row can disagree with them. The
+host test holds the values of DCN 2.0.1: 8192 pixels for a linear surface at 4 and at 8 bytes.
+
+The planner contract has no DCN 2.0.1 name. The inputs are the timing, the planes with their format rows,
+and the pipe budget of the row. The outputs are the validity, the pipe count of each plane, the clocks
+and the global sync. The planner uses a split only when one pipe is not valid, which is the rule of
+`MPC_SPLIT_AVOID`. The path commit refuses a plan that needs more pipes for a plane than the pipe layer
+programs. The source format list uses the same answer, so that mode is not offered.
+
+No other IP is implemented. With this design, a device with no row gets no connector route, as it gets
+no overlay today. The static route does not use the planner, so it stays.
+
 ## The commit interface of the display path
 
-*Draft, revision 1.* This section is the contract between the commit logic of the display path and the
-DDI entries that call it. The design of `DxgkDdiSetTimingsFromVidPn` is written against this section. A
-part that the pipe policy can still change has the mark *open*.
+*Draft, revision 2.* This section is the contract between the commit logic of the display path and the
+DDI entries that call it. The design of `DxgkDdiSetTimingsFromVidPn` is written against this section.
+Revision 2 has the result of the pipe policy. It changes no type and no function of revision 1.
 
 ### Why an interface
 
@@ -356,7 +612,7 @@ typedef struct _BC250_PATH_RESULT {
     ULONG Owner;              // BC250_PATH_OWNER_CONNECTOR, _STATIC or _NONE
     BOOLEAN Blanked;          // the timing generator stopped in the call: a blank period on the wire
     BOOLEAN PlanesChanged;    // the planes have a new plan: the OS must check its planes again
-    ULONG PrimaryPipes;       // open: the pipes of the primary plane in the committed plan
+    ULONG PrimaryPipes;       // the pipes of the primary plane in the committed plan; 1 on DCN 2.0.1
 } BC250_PATH_RESULT;
 ```
 
@@ -458,11 +714,19 @@ not write it.
 
 - `LINK_MODE` (`driver/kmd/connector_link.c`) holds a `BC250_DML201_PLAN`. `Plan` and `Apply` call
   `Bc250Dml201Plan`, `Bc250Dcn201PipeApply` and `Bc250Dcn201OutputProgram`.
-- The plan has one pipe, and each writer of the plane uses pipe 0.
+- `planPipes` (`driver/shim/bc250_dml201.c`) sets the DPP count of DML to the plane count and the OTG
+  count to 1. It refuses a plan that has two DPPs for a plane. The pool of the IP is not an input.
+- The pipe layer programs HUBP0 and HUBP1 only (`driver/shim/bc250_dcn201_pipe.h`), and each writer of the
+  primary uses pipe 0.
 - `Plan` has three literals: the TMDS limit of 300000 kHz, the extent of 4096x2160 and the 32-bit pitch.
+- The plane check and the flip logs read the fields of `BC250_DML201_PLAN` (`driver/kmd/dcn.c`,
+  `driver/kmd/wddm.c`).
+- The plane format values of `driver/kmd/plane_format.h` are the values of the DCN 2 HUBP and DPP.
+- The row of the display IP (`driver/kmd/dcn_caps.h`) has only the overlay path as a reader.
 - The driver has one source and one target (`BC250_CHILD_UID`).
 
-The section of the pipe policy moves these parts behind a capability table of the display IP. *Open.*
+The capability table of the pipe policy section is the place of the limits. The planner, the pipe layer
+and the format values stay DCN 2.0.1 code behind the row of that IP.
 
 ### The order of the implementation
 
