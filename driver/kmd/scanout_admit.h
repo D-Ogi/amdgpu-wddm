@@ -71,7 +71,6 @@ static __inline int Bc250ScanoutAdmit(const BC250_SCANOUT_CANDIDATE* Candidate,
 {
     unsigned long long bytes;
     unsigned long bpp;
-    const BC250_PLANE_ENCODING* plane;
     if (!Candidate || !Pitch || !Bytes) return BC250_SCANOUT_NO_ALLOCATION;
     if (Candidate->UmdAlloc && !Candidate->ScanoutRequested) return BC250_SCANOUT_NOT_REQUESTED;
     // Since 0.7.216.20 the flip programs the plane's pixel format as well as its address and pitch (dcn.c,
@@ -81,9 +80,10 @@ static __inline int Bc250ScanoutAdmit(const BC250_SCANOUT_CANDIDATE* Candidate,
     // any register is touched, and scanout_admit_test.c fails the build until both agree. Whether this
     // start may change the plane's format at all (the firmware's registers decoded at start) is dcn.c's
     // question, asked again at the flip; this rule is about the surface only.
-    bpp = WddmSurfaceFormatBpp(Candidate->Format, BC250_SURFACE_SCANOUT);
-    plane = Bc250PlaneEncoding(Bc250PlaneFormatOf(Candidate->Format));
-    if (!bpp || !plane || plane->BytesPerPixel != bpp) return BC250_SCANOUT_FORMAT;
+    // The clause is Bc250PlaneScanoutBytes (plane_format.h), which the source mode list of display_modes.h
+    // calls too: display.c offers no source mode in a format that this line refuses (BD-407).
+    bpp = Bc250PlaneScanoutBytes(Candidate->Format);
+    if (!bpp) return BC250_SCANOUT_FORMAT;
     // One VidPN source mode exists, the inherited POST one (display.c), so a surface of any other
     // geometry would be scanned out at the wrong stride or past the end of the buffer.
     if (Candidate->Width != PostWidth || Candidate->Height != PostHeight) return BC250_SCANOUT_GEOMETRY;

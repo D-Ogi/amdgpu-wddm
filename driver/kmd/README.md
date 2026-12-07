@@ -368,14 +368,25 @@ The miniport offers one geometry for the one source: the mode that the firmware 
 geometry in more than one pixel format. `display_modes.h` gives the list. The list comes from the shared
 surface format table (`driver/contract/amdgpu_wddm_surface_format.h`):
 
-1. `A8R8G8B8`. This is the scan-out format, and it is always first.
-2. With the full table only: `A8B8G8R8`, `A2B10G10R10` and `A16B16G16R16F`. These are the composed rows that
-   DXGI can name (`R8G8B8A8_UNORM`, `R10G10B10A2_UNORM`, `R16G16B16A16_FLOAT`).
+1. `A8R8G8B8`. This is the format of the firmware's plane, and it is always first.
+2. With the full table only: `A8B8G8R8` and `A2B10G10R10`. These are the composed rows that DXGI can name
+   (`R8G8B8A8_UNORM`, `R10G10B10A2_UNORM`) and that the flip admission takes.
 
-A mode of step 2 does not change the scan-out. The display keeps the 8-bit plane.
-`SetVidPnSourceAddress` refuses an allocation without the `SCANOUT_PRIMARY` bit. The UMDs present buffers of
-these formats through composition. `CommitVidPn` and `IsSupportedVidPn` accept a pinned source mode only in
-a format of the list. `CommitVidPn` writes one log line when the committed format changes:
+Each format of the list passes the format clause of the flip admission (`Bc250PlaneScanoutBytes`,
+`plane_format.h`). The list and `Bc250ScanoutAdmit` call the same function. A committed source mode gives
+its format to the primary of the source, and the first flip of that primary goes through the admission.
+A mode in a format that the clause refuses is thus a mode whose flip fails (BD-407).
+
+`A16B16G16R16F` (`R16G16B16A16_FLOAT`) has no source mode. From 0.7.201 until the fix of BD-407 the list
+held it, and a full-screen swap chain of that format failed in `SetFullscreenState`. The UMDs present a
+buffer of that format through composition, as before. The plan that gives the format a source mode again
+is `docs/design/fp16-scanout.md`.
+
+The clause does not ask if this start programs a plane format (`DcnPlaneFormatsOpen`, `dcn.c`). That part
+of the rule is an open point of the same design page.
+
+`CommitVidPn` and `IsSupportedVidPn` accept a pinned source mode only in a format of the list.
+`CommitVidPn` writes one log line when the committed format changes:
 `display: CommitVidPn source WxH format F stride S`.
 
 Up to 0.7.200.1 the list held `A8R8G8B8` only. 3DMark Steel Nomad then stopped with "Display mode list not

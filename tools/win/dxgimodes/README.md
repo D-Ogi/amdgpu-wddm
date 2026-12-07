@@ -11,6 +11,10 @@ workload stops. Up to KMD 0.7.200.1 the miniport offered VidPN source modes in `
 KMD 0.7.201.1 also offers `A8B8G8R8`, `A2B10G10R10` and `A16B16G16R16F` (`driver/kmd/display_modes.h`).
 This tool reports the result of that change.
 
+The fix of BD-407 removes `A16B16G16R16F` from the list, because the flip admission refuses that format.
+The record of the Steel Nomad stop does not name the format that the workload asks for. This tool and a
+Steel Nomad start are thus the control of that fix.
+
 ## Output
 
 The tool writes one fact on each line. The first word names the layer:
@@ -49,14 +53,16 @@ pwsh tools\win\dxgimodes\build.ps1 -Kits P:\BC-250\toolchain\nuget -Out P:\BC-25
 
 ## Expected result on unit A
 
-| Line | KMD 0.7.200.1 | KMD 0.7.201.1 |
-|---|---|---|
-| `KMT ... format=21(A8R8G8B8)` | 1 or more modes | 1 or more modes |
-| `KMT ... format=32`, `31`, `113` | no line | 1 or more modes each |
-| `DXGI ... B8G8R8A8_UNORM` | modes > 0 | modes > 0 |
-| `DXGI ... R8G8B8A8_UNORM`, `R10G10B10A2_UNORM`, `R16G16B16A16_FLOAT` | expected 0 | expected > 0 |
-| `CCD source ... pixelformat` | 4 | 4 |
+| Line | KMD 0.7.200.1 | KMD 0.7.201.1 | With the fix of BD-407 |
+|---|---|---|---|
+| `KMT ... format=21(A8R8G8B8)` | 1 or more modes | 1 or more modes | 1 or more modes |
+| `KMT ... format=32`, `31` | no line | 1 or more modes each | 1 or more modes each |
+| `KMT ... format=113` | no line | 1 or more modes | no line |
+| `DXGI ... B8G8R8A8_UNORM` | modes > 0 | modes > 0 | modes > 0 |
+| `DXGI ... R8G8B8A8_UNORM`, `R10G10B10A2_UNORM` | expected 0 | expected > 0 | expected > 0 |
+| `DXGI ... R16G16B16A16_FLOAT` | expected 0 | expected > 0 | expected 0 |
+| `CCD source ... pixelformat` | 4 | 4 | 4 |
 
-The DXGI rows for 0.7.201.1 are an expectation, not a measurement. If a DXGI count stays 0 while the KMT line
-for its `D3DDDIFORMAT` reports modes, DXGI does not map the formats as `display_modes.h` expects. Record that
-result before you change the KMD again.
+The DXGI rows for 0.7.201.1 and for the fix are an expectation, not a measurement. If a DXGI count stays 0
+while the KMT line for its `D3DDDIFORMAT` reports modes, DXGI does not map the formats as `display_modes.h`
+expects. Record that result before you change the KMD again.
