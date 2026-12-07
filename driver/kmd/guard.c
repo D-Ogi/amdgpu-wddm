@@ -1595,8 +1595,17 @@ NTSTATUS GuardRecordWaveSnapshot(const BC250_WAVE_HEADER* Header)
 // The step names. Written by the PnP start thread only (one start at a time, serialized by dxgkrnl) and read by
 // the record writer on that same thread, so no lock and no interlocked access: a pointer to a string literal of
 // this image, which the record writer cannot outlive. Safe at any IRQL - they are two stores.
+// DxgkDdiCollectDiagnosticInfo reads them too, on any thread (GuardStartRecordView below): an aligned pointer is
+// read whole, and a literal of this image lives as long as the code that reads it.
 static PCWSTR volatile g_StartStep;
 static PCWSTR volatile g_StartSubStep;
+
+// The Result and the Status of the newest record, in memory (start_record.h). Each recorder sets them before its
+// registry write, so they do not depend on the registry: a hive that refuses every write still leaves them right.
+// Read by DxgkDdiCollectDiagnosticInfo (diag_collect.c) with no lock, beside the step names: each value is a whole
+// value of some record, and not one atomic view of all of them (docs/design/collect-diagnostic-info.md).
+static ULONG volatile g_StartResult;        // BC250_START_RESULT_*, NONE until the first start of this image
+static NTSTATUS volatile g_StartStatus;
 
 void GuardStartStep(_In_opt_z_ PCWSTR Step)
 {
@@ -1841,6 +1850,8 @@ void GuardRecordStartAttempt(void)
     g_StartDisplay = BC250_DISPLAY_START_UNKNOWN;
     g_StartLogMark = 0;
     g_StartLogMarked = FALSE;
+    g_StartStatus = STATUS_SUCCESS;
+    g_StartResult = BC250_START_RESULT_ATTEMPT;
     StartRecordWrite(L"attempt", FALSE, STATUS_SUCCESS);
 }
 
@@ -1848,6 +1859,8 @@ void GuardRecordStartAttempt(void)
 // confirmed; BC250_MAX_UNCONFIRMED_STARTS is the limit it reached.
 void GuardRecordStartRefused(NTSTATUS Status)
 {
+    g_StartStatus = Status;
+    g_StartResult = BC250_START_RESULT_GUARD;
     StartRecordWrite(L"guard", TRUE, Status);
 }
 
@@ -1856,6 +1869,8 @@ void GuardRecordStartRefused(NTSTATUS Status)
 // failure and not through the unwind, because the failure path marked that point (GuardStartFailureMark).
 void GuardRecordStartFailed(NTSTATUS Status)
 {
+    g_StartStatus = Status;
+    g_StartResult = BC250_START_RESULT_FAILED;
     StartRecordWrite(L"failed", TRUE, Status);
 }
 
@@ -1863,7 +1878,57 @@ void GuardRecordStartFailed(NTSTATUS Status)
 void GuardRecordStartStarted(void)
 {
     GuardStartStep(NULL);
+    g_StartStatus = STATUS_SUCCESS;
+    g_StartResult = BC250_START_RESULT_STARTED;
     StartRecordWrite(L"started", FALSE, STATUS_SUCCESS);
+}
+
+// The start record in memory, for DxgkDdiCollectDiagnosticInfo (diag_collect.c). No lock, any IRQL, any thread:
+// five aligned reads, each one an independent sample (see the statics above).
+void GuardStartRecordView(_Out_ BC250_START_RECORD_VIEW* View)
+{
+    View->Result = g_StartResult;
+    View->Status = g_StartStatus;
+    View->DisplayStart = g_StartDisplay;
+    View->Step = g_StartStep;
+    View->SubStep = g_StartSubStep;
+}
+
+// The AddDevice record: why dxgkrnl got no device from Bc250AddDevice, for DxgkDdiCollectDiagnosticInfo of type
+// DXGK_DI_ADDDEVICE. It is only in memory: an AddDevice that fails leaves no device, so no escape can read it, and
+// dxgkrnl asks for it at once through that DDI. One record, for the newest AddDevice of this image.
+//
+// AddDevice runs at level three, so one writer at a time; a level-zero reader can run beside it. The writer clears
+// the device object first and sets it last, both interlocked. The reader reads the device object before and after
+// the values and takes them only when both reads name the caller's device object: a write of another device object
+// between the two reads changes the second read. The device object is compared and never dereferenced.
+static PVOID volatile g_AddDevice;
+static ULONG volatile g_AddResult;          // BC250_ADD_RESULT_ADDED or _REFUSED
+static NTSTATUS volatile g_AddStatus;
+static PCWSTR volatile g_AddStep;           // a literal of this image, NULL for an added device
+
+void GuardRecordAddDevice(_In_opt_ PVOID PhysicalDeviceObject, _In_opt_z_ PCWSTR Step, NTSTATUS Status)
+{
+    (void)InterlockedExchangePointer(&g_AddDevice, NULL);
+    g_AddResult = NT_SUCCESS(Status) ? BC250_ADD_RESULT_ADDED : BC250_ADD_RESULT_REFUSED;
+    g_AddStatus = Status;
+    g_AddStep = Step;
+    (void)InterlockedExchangePointer(&g_AddDevice, PhysicalDeviceObject);
+}
+
+void GuardAddRecordView(_In_opt_ PVOID PhysicalDeviceObject, _Out_ BC250_ADD_RECORD_VIEW* View)
+{
+    PVOID before = InterlockedCompareExchangePointer(&g_AddDevice, NULL, NULL);
+
+    View->Result = g_AddResult;
+    View->Status = g_AddStatus;
+    View->Step = g_AddStep;
+    if (PhysicalDeviceObject == NULL || before != PhysicalDeviceObject ||
+        InterlockedCompareExchangePointer(&g_AddDevice, NULL, NULL) != before) {
+        View->Result = BC250_ADD_RESULT_NONE;
+        View->Status = STATUS_SUCCESS;
+        View->Step = NULL;
+    }
 }
 
 // ---- BD-090: a runtime restart in a confirmed boot -----------------------------------------------------------

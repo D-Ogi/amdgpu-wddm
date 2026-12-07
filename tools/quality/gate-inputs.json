@@ -1336,6 +1336,16 @@
         "host"
       ]
     },
+    "start-record-no-memory-record": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-record-add-identity-first": {
+      "inputs": [
+        "host"
+      ]
+    },
     "diag-info-no-filter": {
       "inputs": [
         "host"

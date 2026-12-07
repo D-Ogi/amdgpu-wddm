@@ -12,12 +12,21 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     NTSTATUS stateStatus;
 
     *MiniportDeviceContext = NULL;
+    // Each exit leaves the AddDevice record (guard.c), which DxgkDdiCollectDiagnosticInfo gives to dxgkrnl when the
+    // add failed: the call that refused this device object, and the status. The record changes no device state.
     stateStatus=DriverStateValidateDevice(PhysicalDeviceObject);
-    if(!NT_SUCCESS(stateStatus))return stateStatus;
-    if (!AdapterOwnerClaim(PhysicalDeviceObject)) return STATUS_DEVICE_BUSY;
+    if(!NT_SUCCESS(stateStatus)) {
+        GuardRecordAddDevice(PhysicalDeviceObject, L"DriverStateValidateDevice", stateStatus);
+        return stateStatus;
+    }
+    if (!AdapterOwnerClaim(PhysicalDeviceObject)) {
+        GuardRecordAddDevice(PhysicalDeviceObject, L"AdapterOwnerClaim", STATUS_DEVICE_BUSY);
+        return STATUS_DEVICE_BUSY;
+    }
     device = (BC250_DEVICE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*device), BC250_TAG);
     if (device == NULL) {
         AdapterOwnerRelease(PhysicalDeviceObject, 0);
+        GuardRecordAddDevice(PhysicalDeviceObject, L"ExAllocatePool2", STATUS_INSUFFICIENT_RESOURCES);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     GuardStage(StageAddDevice);
@@ -50,6 +59,7 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     KeInitializeEvent(&device->GfxRetireEvent, NotificationEvent, FALSE);
     device->GfxAccessClosed = TRUE;
     *MiniportDeviceContext = device;
+    GuardRecordAddDevice(PhysicalDeviceObject, NULL, STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 

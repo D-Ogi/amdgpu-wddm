@@ -81,6 +81,7 @@
 #include "interop.h"
 #include "dpaudio.h"
 #include "display_start.h"   // BD-341: the display-start state
+#include "start_record.h"    // the start record and the AddDevice record in memory (DxgkDdiCollectDiagnosticInfo)
 #include "modeset.h"
 #include "connector.h"
 #include "board_memory_service.h"
@@ -851,6 +852,12 @@ void GuardRecordStartFailed(NTSTATUS Status);
 void GuardRecordStartStarted(void);
 // BD-341: the display-start state of this start (display_start.h), written into every start record as DisplayStart.
 void GuardStartDisplay(ULONG State);
+// WDDM 2.6, DxgkDdiCollectDiagnosticInfo (diag_collect.c): the start record in memory, and the AddDevice record that
+// Bc250AddDevice writes at each exit. The views take no lock and are safe at any IRQL; the AddDevice view names
+// a record only when the record is of PhysicalDeviceObject (start_record.h).
+void GuardStartRecordView(_Out_ BC250_START_RECORD_VIEW* View);
+void GuardRecordAddDevice(_In_opt_ PVOID PhysicalDeviceObject, _In_opt_z_ PCWSTR Step, NTSTATUS Status);
+void GuardAddRecordView(_In_opt_ PVOID PhysicalDeviceObject, _Out_ BC250_ADD_RECORD_VIEW* View);
 void GuardRecordStopBegin(BC250_DEVICE* Device);
 void GuardRecordStopDone(void);
 // M15.12: one ResetEngine verdict (hang_recovery.h) into the HangRecovery state records, counters and Last*, flushed
