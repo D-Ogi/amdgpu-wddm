@@ -10,7 +10,7 @@ struct Handle {
 };
 static long long now(){LARGE_INTEGER v;QueryPerformanceCounter(&v);return v.QuadPart;}
 static std::wstring quote(const wchar_t* arg){
-    std::wstring out=L"\"";unsigned slash=0;
+    std::wstring out=L"\"";size_t slash=0; // a count of characters: the type of the lengths it is multiplied into
     for(const wchar_t* p=arg;*p;++p){
         if(*p==L'\\'){++slash;continue;}
         out.append(slash*(*p==L'"'?2:1),L'\\');slash=0;
