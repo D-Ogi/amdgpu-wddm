@@ -1,0 +1,10 @@
+# CodeQL configuration of amdgpu-wddm, read by .github/workflows/codeql.yml.
+#
+# The analysis reads the source of the driver, of the tools and of their tests. It does not read evidence/.
+# A record there is never edited (CLAUDE.md, hard rule 6), and many records hold copies of source files as they
+# were at the time of a measurement. A finding in such a copy cannot be fixed in the copy, and the source that is
+# in use is analysed in its own place.
+name: amdgpu-wddm
+
+paths-ignore:
+  - evidence
