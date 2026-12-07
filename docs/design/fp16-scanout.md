@@ -145,7 +145,8 @@ pipe is not the fixed one. The rule is one function, `Bc250PlaneFormatsOpen`
   (`DcnPlaneFormatsOpen`, `driver/kmd/dcn.c`).
 - The source mode list reads it for each steady state of the start: the inherited mode on screen, and a
   runtime mode with its surface on screen (`Bc250PlaneFormatsOffered`). A yes in each state gives the
-  32-bit class.
+  32-bit class. A runtime mode with no valid surface is not a steady state: the flip refuses each format
+  there, the firmware's too.
 - `DxgkDdiIsSupportedVidPn` and `DxgkDdiCommitVidPn` read the answer of the list, on the static route and
   on the connector route (`DisplaySourcePlanned`, `driver/kmd/display.c`).
 
@@ -182,9 +183,13 @@ not decode the format, and `EnableDisplayModes` 0 gives the static route by sele
 measurements 0c and 0d of this page.
 
 The fix of the cause is a later step. *Source.* The static route by selection sets the fixed pipe for
-each of its reasons, and only one reason is a scaled firmware mode. For the other reasons the pipe is the
-identity pipe that takes the formats after a refused connector start. A flip that programs the 4-byte
-formats on that pipe opens the rule for those starts. That change of the flip needs a lab run.
+each of its conditions (`ConnectorNeedsInherited`, `driver/kmd/connector.c`). These conditions leave a
+firmware pipe with no scaler and with a flip path: `EnableDisplayModes` 0, an EDID that is not valid, and
+an adapter with no identification and no DPCD. The static route after a refused connector start has the
+same kind of pipe, and the flip programs the 4-byte formats on it. *Inferred.* A flip that programs the
+formats on the pipe of those conditions opens the rule for those starts. That change of the flip needs a
+lab run. A scaled firmware mode keeps the list of one format. A start with no register access or no DCN
+write has no flip.
 
 ## What the driver has today
 
