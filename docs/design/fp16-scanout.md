@@ -203,11 +203,22 @@ found four more parts. Each of them changes an interface, so they are a refactor
    shell and the router. A new flag on the RGBA16F row changes all three, and the user-mode files need a
    new build.
 
-The format change itself is also more than the three registers that `DcnPlaneFormatRegisters` writes today.
-`dpp201_cnv_setup` writes the fields of `CNVC_CFG0_FORMAT_CONTROL` and the input colour-space conversion
-for each format. The DCN 2.0.1 function table has no bias and scale function
-(`dcn201_dpp.c:282`), so `CNVC_CFG0_FCNV_FP_BIAS_R` and `CNVC_CFG0_FCNV_FP_SCALE_R` keep their values.
-On unit A they are 0 and `0x0001F000` for the two formats. *Source.*
+The format change itself writes the three registers of `DcnPlaneFormatRegisters`. AMD writes more at a
+format change: `dpp201_cnv_setup` also writes the fields of `CNVC_CFG0_FORMAT_CONTROL` and the input
+colour-space conversion. *Source.* On unit A the values of those registers are the same for the 8-bit and
+the FP16 framebuffer: `CNVC_CFG0_FORMAT_CONTROL` is `0x02000101`, and no conversion register is different
+between the two dumps of 2026-11-01. The three registers are thus sufficient for the two formats of that
+visit. The DCN 2.0.1 function table has no bias and scale function (`dcn201_dpp.c:282`), so
+`CNVC_CFG0_FCNV_FP_BIAS_R` and `CNVC_CFG0_FCNV_FP_SCALE_R` keep their values. On unit A they are 0 and
+`0x0001F000` for the two formats.
+
+A commit that changes only the format has two possible weights. The first is the full `Apply` of today,
+which stops the timing generator and programs the pipe as for a new timing. It uses code that exists, and
+it gives one blank period at the change to and from FP16 full screen. The second is a locked update on the
+running timing generator, as `dcn20_program_pipe` does: the global sync with `VSTARTUP`, the `VTG0_FP2`
+field, the request registers and the watermarks, with the plane blank. That is new code, because the writer
+of today refuses a `VSTARTUP` change. The first implementation uses the full `Apply`. The locked update is
+a later step that needs lab evidence. *Inferred.*
 
 One cause is not measured. It is not known which allocation the refused flip names. It can be the FP16
 shared primary of the OS, or a primary of the shell that is a composed allocation. The kernel driver refuses
@@ -268,8 +279,9 @@ No measurement of this list is done.
 | # | System | Measurement | Pass rule |
 |---|---|---|---|
 | 0 | Windows, today's files | Which allocation the refused FP16 flip names, and the route of the connector start | A record, no rule |
-| 1 | Linux | The registers of one pipe for 8-bit and FP16 at each lab timing (rows L59 and L60) | The planner's values agree with the dump for the two formats |
-| 2 | Linux | The OTG CRC of one pattern as 8-bit and as FP16 (row L61) | The CRC values are equal in the bypass |
+| 1 | Linux | The registers of one pipe for 8-bit and FP16 at each lab timing (row L59) | The planner's values agree with the dump for the two formats |
+| 2 | Linux | The OTG CRC of one pattern as 8-bit and as FP16, output gamma in bypass (row L60) | The CRC values are equal |
+| 2b | Linux | The output gamma registers of amdgpu for an sRGB curve, and the result of values below 0 and above 1 (row L61) | A record. It is the control for the generated table and the answer for the clamp |
 | 3 | Host | The planner against the dump of measurement 1 | Each RQ, DLG, TTU and sync value agrees |
 | 4 | Windows | The OTG CRC (`OTG0_OTG_CRC_CNTL`, `OTG0_OTG_CRC0_DATA_RG`, `OTG0_OTG_CRC0_DATA_B`) of one pattern as linear FP16 and as 8-bit sRGB | Equal, or a difference of one code that the curve explains |
 | 5 | Windows | `HUBP_UNDERFLOW_STATUS` of `HUBP0_DCHUBP_CNTL` in 10 minutes of FP16 full screen | No underflow |
