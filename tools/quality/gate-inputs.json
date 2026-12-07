@@ -1383,6 +1383,21 @@
         "host"
       ]
     },
+    "connection-change": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "connection-change-counter-reset": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "connection-change-keep-last-states": {
+      "inputs": [
+        "host"
+      ]
+    },
     "hang-recovery": {
       "inputs": [
         "host"
