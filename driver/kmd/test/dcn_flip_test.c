@@ -7,6 +7,7 @@
 #include "regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "plane_format.h"
+#include "dcn_caps.h"            /* BD-407: the display IP row that opens the plane formats of a start */
 #include "dcn_translate.h"
 #include "dcn_scale.h"           /* BD-223: BC250_SCALER_PLAN */
 typedef unsigned long ULONG;
@@ -24,6 +25,7 @@ typedef struct { ULONGLONG Physical; ULONG Pitch; LONGLONG ProgramEndQpc; BOOLEA
 /* BD-195: DcnLinkSurfaceAdopt's values (d3dukmdt.h, bc250kmd.h). */
 #define D3DDDIFMT_A8R8G8B8 21
 #define BC250_CHILD_UID 0x250001
+#define UNIT_A_PCI_ID 0x13FE1002ul      /* configuration dword 0 of unit A: device 13FE, vendor 1002 */
 typedef struct { NTSTATUS Status; ULONG InterruptBefore, InterruptCleared, PendingBefore, PendingAfter; BOOLEAN Fresh; } BC250_DCN_WITNESS_ARM;
 typedef struct { ULONG Interrupt, Low1, High1, High2, Low2; ULONGLONG Earliest1, Earliest2; BOOLEAN Event; } BC250_DCN_WITNESS_READ;
 #define FIELD_OFFSET(type, field) offsetof(type, field)
@@ -62,6 +64,7 @@ typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     volatile LONG DcnFormatRefused, DcnFlipRefused, DcnFormatChanges, DcnFlipsHardware, DcnSurfaceSequence;
     ULONG DcnFirmwareSurfaceConfig, DcnFirmwareHubpretControl, DcnFirmwareCnvcFormat;
     BOOLEAN DcnPlaneFormats; ULONG DcnPlaneFormat;
+    ULONG PciId;                 /* BD-407: configuration dword 0, the key of the display IP row (dcn_caps.h) */
     BOOLEAN DcnPipeConnector; ULONG DcnPipeDetPlane1;   /* BD-197: the connector commit's DET plane-1 base */
     volatile LONG DcnImmediateFlips, DcnImmediateSameFrame;
     volatile LONG DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_OUTCOMES];
@@ -1204,7 +1207,7 @@ int main(void)
         BC250_DEVICE fmt = {0};
         BC250_PLANE_REGISTERS regs;
         ULONG f;
-        fmt.Mmio = &model;
+        fmt.Mmio = &model; fmt.PciId = UNIT_A_PCI_ID;
         memset(&model,0,sizeof(model));
         model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
         CHECK(!DcnPlaneFormatRegisters(&fmt, BC250_PLANE_FORMAT_ARGB8888, &regs));   /* nothing captured yet */
@@ -1252,7 +1255,7 @@ int main(void)
             unsigned i;
             for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
                 BC250_DEVICE other = {0};
-                other.Mmio = &model;
+                other.Mmio = &model; other.PciId = UNIT_A_PCI_ID;
                 memset(&model,0,sizeof(model));
                 model.config = bad[i][0]; model.crossbar = bad[i][1]; model.cnvc = bad[i][2];
                 DcnCaptureFirmwareFormat(&other);
@@ -1265,9 +1268,45 @@ int main(void)
         /* No BAR5: no read at all. */
         {
             BC250_DEVICE none = {0};
+            none.PciId = UNIT_A_PCI_ID;
             memset(&model,0,sizeof(model));
             DcnCaptureFirmwareFormat(&none);
             CHECK(!none.DcnPlaneFormats && model.capture_reads == 0);
+        }
+        /* BD-407: the format fields and their values are those of one display IP. A device whose row of
+         * dcn_caps.h does not prove a 32-bit primary in another format keeps the firmware's format: the start
+         * reads no format register and decodes nothing, so the flip, the caps trailer and the source mode list
+         * all answer no (plane_format.h Bc250PlaneFormatsOpen). The firmware's plane here is unit A's, which
+         * decodes on unit A's id above. A failed read of the identity is id 0. */
+        {
+            static const ULONG noRow[] = { 0ul, 0x15BF1002ul, 0x13FE1022ul, 0x100213FEul };
+            unsigned i;
+            for (i = 0; i < sizeof(noRow) / sizeof(noRow[0]); i++) {
+                BC250_DEVICE other = {0};
+                other.Mmio = &model; other.PciId = noRow[i];
+                memset(&model,0,sizeof(model));
+                model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
+                CHECK(Bc250DcnCapsForPciId(noRow[i]) == NULL);
+                DcnCaptureFirmwareFormat(&other);
+                CHECK(!other.DcnPlaneFormats && other.DcnPlaneFormat == BC250_PLANE_FORMAT_NONE);
+                CHECK(model.capture_reads == 0 && model.writes == 0);
+                CHECK(!DcnPlaneFormatRegisters(&other, BC250_PLANE_FORMAT_ABGR8888, &regs));
+                CHECK(!DcnPlaneFormatsOpen(&other));
+                CHECK(!Bc250PlaneFormatsOffered(other.DcnPlaneFormats, 0));
+            }
+            /* The positive control of the same loop: each id of the DCN 2.0.1 row decodes. */
+            {
+                static const ULONG row201[] = { 0x13FE1002ul, 0x143F1002ul, 0x13DB1002ul };
+                for (i = 0; i < sizeof(row201) / sizeof(row201[0]); i++) {
+                    BC250_DEVICE other = {0};
+                    other.Mmio = &model; other.PciId = row201[i];
+                    memset(&model,0,sizeof(model));
+                    model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
+                    DcnCaptureFirmwareFormat(&other);
+                    CHECK(other.DcnPlaneFormats && model.capture_reads == 6 && model.writes == 0);
+                    CHECK(DcnPlaneFormatsOpen(&other));
+                }
+            }
         }
     }
     {

@@ -381,7 +381,10 @@ Step 2 has three conditions, and the list reads them through one function (`Disp
 `display.c`):
 
 - The full table, with `OfferComposedSourceModes` not 0.
-- The start decoded the firmware's plane format (`wddm: plane formats on` in the log).
+- The start decoded the firmware's plane format (`wddm: plane formats on` in the log). It decodes the
+  format only when the row of the display IP proves a 32-bit primary in another format (`dcn_caps.h`).
+  A device with no row does not decode it, and a start that did not read its PCI identity has no row.
+  The log then has `dcnflip: plane format: no display IP row ...` before `wddm: plane formats off`.
 - The inherited pipe is not the fixed one. The static route by selection has the fixed pipe
   (`connector: inherited-only child` in the log, and `fixed 1` in the `inherited:` line of a scaled
   firmware mode).
