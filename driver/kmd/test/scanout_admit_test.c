@@ -13,6 +13,7 @@
 #include <string.h>
 #include "dcn_translate.h"
 #include "scanout_admit.h"
+#include "display_modes.h"      /* BD-407: the source mode list must follow the format clause */
 #include "dcn_plane.h"          /* BD-223: the plane limits that the user-mode MPO caps copy */
 #include "../../contract/bc250_scanout_caps.h"   /* M15.14: the caps flag that publishes the new rows */
 #include "../../contract/bc250_scanout_primary.h"   /* BD-223: the shells' rule for a primary below the mode */
@@ -476,6 +477,46 @@ int main(void)
         c.Size = (unsigned long long)POST_PITCH * 1080ull;
         CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_GEOMETRY);
         CHECK(Bc250ScanoutAdmit(&c, c.Width, c.Height, FLIP_SEGMENT, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);
+    }
+
+    // BD-407: the source mode list follows the format clause. A committed source mode gives its format to
+    // dxgkrnl's shared primary and to the primary of a full-screen swap chain, and the first flip of that
+    // primary comes here. So each format that display.c offers (display_modes.h), as the primary that asks for
+    // nothing at the mode's own stride, must pass. A list with A16B16G16R16F gave a full-screen swap chain of
+    // that format a mode and then a refused flip (HLK FSPresentMS, four cases).
+    {
+        int composed;
+        for (composed = 0; composed <= 1; composed++) {
+            unsigned long formats[BC250_SOURCE_MODE_MAX];
+            const unsigned long count = Bc250SourceModeFormats(composed, formats, BC250_SOURCE_MODE_MAX);
+            CHECK(count >= 1 && count <= BC250_SOURCE_MODE_MAX);
+            for (i = 0; i < count && i < BC250_SOURCE_MODE_MAX; i++) {
+                Inherited(&c);
+                c.Format = formats[i];
+                c.Pitch = Bc250SourceModeStride(formats[i], POST_PITCH);
+                c.Size = (unsigned long long)c.Pitch * POST_HEIGHT;
+                CHECK(c.Pitch != 0);
+                pitch = 0; bytes = 0;
+                CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);
+                CHECK(pitch == c.Pitch && bytes == c.Size);
+            }
+        }
+        // The same for every format number, in both directions the list can go wrong: no source mode in a format
+        // that the clause refuses, and the commit check (Bc250SourceModeAdmitted) gives the answer of the list.
+        for (i = 0; i < 256; i++) {
+            const AMDGPU_WDDM_SURFACE_FORMAT* row = amdgpu_wddm_surface_format_by_d3dddi((unsigned int)i);
+            Inherited(&c);
+            c.Format = i;
+            if (row) { c.Pitch = POST_WIDTH * row->bytes_per_pixel; c.Size = (unsigned long long)c.Pitch * POST_HEIGHT; }
+            if (Bc250SourceModeAdmitted(1, i)) CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);
+            if (Admit(&c, &pitch, &bytes) == BC250_SCANOUT_FORMAT) {
+                CHECK(!Bc250SourceModeAdmitted(0, i) && !Bc250SourceModeAdmitted(1, i));
+                CHECK(Bc250SourceModeStride(i, POST_PITCH) == 0);
+            }
+            // The clause is one function for both sides (plane_format.h): it answers as the admission does.
+            CHECK((Bc250PlaneScanoutBytes(i) != 0) == (Admit(&c, &pitch, &bytes) != BC250_SCANOUT_FORMAT));
+            if (row && Bc250PlaneScanoutBytes(i)) CHECK(Bc250PlaneScanoutBytes(i) == row->bytes_per_pixel);
+        }
     }
 
     printf("scanout admission: %u checks, %u failures\n", checks, failures);
