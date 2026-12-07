@@ -402,7 +402,7 @@ int main(){
   resource.Width=0;expected_type=3;
  }
  // Both CPU-visible L0 policies accept the explicit coherent flag, including
- // heaps allowing every resource category. Actual non-buffer resources still fail.
+ // heaps allowing every resource category. A texture on such a heap is the BD-430 case below.
  heap.Flags=D3D12DDI_HEAP_FLAGS(D3D12DDI_HEAP_FLAG_BUFFERS|D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|
      D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE);
  heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;
@@ -498,8 +498,13 @@ int main(){
  for(const uint32_t bit:{0x1u,0x40u}){
   heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(coherent_flags)|bit);reject_before_probe("heap flags",bit);
  }
- resource.ResourceType=D3D12DDI_RT_TEXTURE2D;heap.Flags=coherent_flags;
- reject_before_probe("texture on this heap");resource.ResourceType=D3D12DDI_RT_BUFFER;
+ // BD-430: a texture on a CPU-visible heap needs L0 and a heap that allows buffers. The admitted case is the
+ // committed texture above.
+ resource.ResourceType=D3D12DDI_RT_TEXTURE2D;
+ heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES)|unsigned(D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE));
+ reject_before_probe("texture on this heap");
+ heap.Flags=coherent_flags;heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;reject_before_probe("texture on this heap");
+ heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;resource.ResourceType=D3D12DDI_RT_BUFFER;
  heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
  assert(creates==1 && makes_resident && makes_resident==evictions);
  expected_type=0;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
@@ -526,11 +531,13 @@ int main(){
  assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
 #endif
  resource.ResourceType=D3D12DDI_RT_TEXTURE2D;
- // System-wide coherence alone refuses an otherwise admitted texture.
+ // System-wide coherence alone refuses an otherwise admitted texture on a heap without CPU access, as it refuses
+ // a buffer there.
  heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES)|unsigned(D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE));
- reject_before_probe("texture on this heap");
+ reject_before_probe("systemwide coherency");
  // Refused before any probe or allocation: a texture that is not the heap's one resource, a texture on a
- // CPU-visible heap, an unknown resource type, and a heap for buffers that does not allow buffers.
+ // CPU-visible heap that does not allow buffers, an unknown resource type, and a heap for buffers that does not
+ // allow buffers.
  heap.Flags=D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES;
  req.flags=0;reject_before_probe("texture on this heap");req.flags=engine_ddi::kMemoryDedicated;
  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;reject_before_probe("texture on this heap");

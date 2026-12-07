@@ -839,9 +839,13 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
            request->surface_layout_size>request->byte_size)
             return refuse(primary?"primary layout":"shared surface layout",E_INVALIDARG,*request);
     }
-    // The allocation is raw memory; the engine places the buffer or image in it. A texture is admitted
-    // only as the one resource of a heap without CPU access: CPU-visible texture layouts, primaries and
-    // texture-only heaps for later placement each need their own contract.
+    // The allocation is raw memory; the engine places the buffer or image in it. A texture is admitted only as
+    // the one resource of a heap (a committed resource): primaries and texture-only heaps for later placement
+    // each need their own contract. BD-430: on a CPU-visible heap the engine places the texture in the heap's
+    // memory, with the tiling it has on every heap, and describes that tiling to the runtime (engine ABI V16).
+    // Such a heap must be in L0 and allow buffers, because the engine accepts a CPU-visible heap only when it
+    // allows buffers (V10). The memory type follows the rules of a buffer on the same heap, systemwide coherency
+    // included (below); the engine checks the texture's own memory types when it places the texture.
     bool texture=false;
     if(request->resource)switch(request->resource->ResourceType){
     case D3D12DDI_RT_BUFFER:break;
@@ -850,9 +854,9 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     }
     constexpr unsigned textures=D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES;
     if(texture){
+        const bool cpu_visible=heap.CPUPageProperty!=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
         if(!(request->flags&engine_ddi::kMemoryDedicated) || !(unsigned(heap.Flags)&(textures|D3D12DDI_HEAP_FLAG_BUFFERS)) ||
-           heap.CPUPageProperty!=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE ||
-           (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE))
+           (cpu_visible && (heap.MemoryPool!=D3D12DDI_MEMORY_POOL_L0 || !(heap.Flags&D3D12DDI_HEAP_FLAG_BUFFERS))))
             return refuse("texture on this heap",E_NOTIMPL,*request);
     } else if(!(heap.Flags&D3D12DDI_HEAP_FLAG_BUFFERS))return refuse("buffer heap",E_NOTIMPL,*request);
     // BD-217: select the supported sharing representation before allocating.
