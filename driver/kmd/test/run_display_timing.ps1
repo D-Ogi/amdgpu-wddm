@@ -1,5 +1,5 @@
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\bd018",[switch]$AssumePhaseHz,[switch]$OldDescribe60,[switch]$OldDescribeIdentity,[switch]$OldDescribeSurfaceOnly,[switch]$OldPixelRateFixed,[switch]$OldPowerReturn,
-    [ValidateSet('','HealthIgnoresPowerOff','HealthIgnoresConnector','AudioOnFailure')][string]$CommitMutation='')
+    [ValidateSet('','HealthIgnoresPowerOff','HealthIgnoresConnector','AudioOnFailure','PathAdmitsAnyTarget','OwnerAlwaysStatic')][string]$CommitMutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -58,6 +58,10 @@ $commitMutations=@{
     HealthIgnoresPowerOff=@('&& Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);','&& Device->ModeActive);')
     HealthIgnoresConnector=@('(NT_SUCCESS(status) || ConnectorIsEnabled(Device)) &&','NT_SUCCESS(status) &&')
     AudioOnFailure=@('if (NT_SUCCESS(status) && (Paths->Flags & BC250_PATH_POWER_ONLY) != 0)','if ((Paths->Flags & BC250_PATH_POWER_ONLY) != 0)')
+    # The entry of the path commit: a call for a target that the board does not have, and a result with no owner
+    # of the connector route.
+    PathAdmitsAnyTarget=@('else if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 ||','else if (Paths->WireFormat != 0 ||')
+    OwnerAlwaysStatic=@("        *Owner = BC250_PATH_OWNER_CONNECTOR;",'')
 }
 if($CommitMutation){
     $pair=$commitMutations[$CommitMutation]

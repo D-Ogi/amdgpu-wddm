@@ -92,3 +92,73 @@ static void DisplayCommitCases(void)
     CHECK(!strcmp(lastGuard,
         "display: first inherited commit status 00000000 source 0x0 pitch 0 support 0 active 1 power 1/1"));
 }
+
+// The entry of the path commit itself (display_path.h): the bounds of a call, the owner and the status that
+// each result gets, and the source that the adapter of the DDI entry names.
+static void DisplayPathEntryCases(void)
+{
+    BC250_DEVICE d;
+    BC250_PATH_INPUT good,q[2];
+    BC250_PATH_RESULT r[2];
+    DXGKARG_COMMITVIDPN c={0};
+    static int handle;
+    unsigned k;
+    memset(&d,0,sizeof(d));memset(&good,0,sizeof(good));
+    good.TargetId=BC250_CHILD_UID;good.Flags=BC250_PATH_ACTIVE;
+    testConnectorEnabled=TRUE;testSinkConnected=TRUE;testLinkActive=TRUE;testConnectorCommitStatus=STATUS_SUCCESS;
+    d.ModeActive=TRUE;
+
+    /* A call outside the bounds changes nothing: no health section, no route work and no first-commit mark.
+     * Each result has the status of the call and no owner. */
+    for(k=0;k<6;k++) {
+        ULONG count=1;
+        NTSTATUS want=STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        q[0]=q[1]=good;
+        switch(k) {
+        case 0: count=0;want=STATUS_INVALID_PARAMETER;break;
+        case 1: count=2;want=STATUS_INVALID_PARAMETER;break;
+        case 2: q[0].TargetId=BC250_CHILD_UID+1;break;
+        case 3: q[0].WireFormat=1;break;
+        case 4: q[0].OutputColorSpace=1;break;
+        default: q[0].Flags|=BC250_PATH_PRESERVE_INHERITED;break;
+        }
+        memset(r,0x5a,sizeof(r));testConnectorCommits=0;CommitSeamsReset();
+        CHECK(DisplayPathCommit(&d,&handle,q,count,r)==want);
+        CHECK(!healthEnters && !healthDisplays && !audioCalls && !testConnectorCommits && !d.CommitSeen && d.ModeActive);
+        CHECK(!count || (r[0].Status==want && r[0].Owner==BC250_PATH_OWNER_NONE));
+        CHECK(count!=2 || (r[1].Status==want && r[1].Owner==BC250_PATH_OWNER_NONE));
+    }
+
+    /* The connector route owns a full commit and a power transition, with a good and with a refused commit. */
+    q[0]=good;memset(r,0x5a,sizeof(r));testConnectorCommits=0;
+    CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_SUCCESS && testConnectorCommits==1 && d.CommitSeen);
+    CHECK(r[0].Status==STATUS_SUCCESS && r[0].Owner==BC250_PATH_OWNER_CONNECTOR);
+    testConnectorCommitStatus=STATUS_DEVICE_BUSY;memset(r,0x5a,sizeof(r));
+    CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_DEVICE_BUSY);
+    CHECK(r[0].Status==STATUS_DEVICE_BUSY && r[0].Owner==BC250_PATH_OWNER_CONNECTOR);
+    testConnectorCommitStatus=STATUS_SUCCESS;q[0].Flags=BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY;memset(r,0x5a,sizeof(r));
+    CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_SUCCESS && testConnectorCommits==2);
+    CHECK(r[0].Status==STATUS_SUCCESS && r[0].Owner==BC250_PATH_OWNER_CONNECTOR);
+    /* A power-off is a path with no ACTIVE flag: power only, and the audio endpoint told "off". */
+    q[0].Flags=BC250_PATH_POWER_ONLY;d.CommitPowerOnly=0;CommitSeamsReset();
+    CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_SUCCESS && d.CommitPowerOnly==1 && testConnectorCommits==2);
+    CHECK(!healthOpen && audioCalls==1 && !audioOn && r[0].Owner==BC250_PATH_OWNER_CONNECTOR);
+
+    /* The adapter of the DDI entry names the source of the call, and the connector route has it in its line. */
+    c.hFunctionalVidPn=&c;c.AffectedVidPnSourceId=7;
+    CHECK(Bc250CommitVidPn(&d,&c)==STATUS_SUCCESS);
+    CHECK(!strcmp(lastGuard,"link: CommitVidPn affected-source 7 power-transition 0 powered-off 0"));
+    testConnectorEnabled=FALSE;testSinkConnected=FALSE;testLinkActive=FALSE;
+
+    /* The firmware's pipe owns each call when the connector is off: the scaler route, the fixed pipe, and a
+     * power transition. */
+    memset(&d,0,sizeof(d));q[0]=good;memset(r,0x5a,sizeof(r));
+    d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryRefused;
+    CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_ACCESS_DENIED);
+    CHECK(r[0].Status==STATUS_ACCESS_DENIED && r[0].Owner==BC250_PATH_OWNER_STATIC);
+    d.Modeset.InheritedFixed=TRUE;memset(r,0x5a,sizeof(r));
+    CHECK(DisplayPathCommit(&d,NULL,q,1,r)==STATUS_SUCCESS && !d.ModeActive);
+    CHECK(r[0].Status==STATUS_SUCCESS && r[0].Owner==BC250_PATH_OWNER_STATIC);
+    q[0].Flags=BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY;memset(r,0x5a,sizeof(r));
+    CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_SUCCESS && r[0].Owner==BC250_PATH_OWNER_STATIC);
+}

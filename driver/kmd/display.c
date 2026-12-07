@@ -2062,20 +2062,21 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
 NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
     _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_writes_(Count) BC250_PATH_RESULT* Results)
 {
-    NTSTATUS status;
+    NTSTATUS status = STATUS_SUCCESS;
     BOOLEAN first;
     ULONG i;
-    for (i = 0; i < Count; ++i) {
-        Results[i].Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-        Results[i].Owner = BC250_PATH_OWNER_NONE;
-    }
     // The board has one source and one target, so one call has one path. The wire format and the output colour
     // space have the default only. No route keeps the firmware's timing on request yet. A call outside these
-    // bounds is refused before the start-health section, and it changes nothing.
-    if (Count != 1) return STATUS_INVALID_PARAMETER;
-    if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 || Paths->OutputColorSpace != 0 ||
+    // bounds is refused before the start-health section, and it changes nothing. Each result has the status.
+    if (Count != 1) status = STATUS_INVALID_PARAMETER;
+    else if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 || Paths->OutputColorSpace != 0 ||
         (Paths->Flags & BC250_PATH_PRESERVE_INHERITED) != 0)
-        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    for (i = 0; i < Count; ++i) {
+        Results[i].Status = status;
+        Results[i].Owner = BC250_PATH_OWNER_NONE;
+    }
+    if (!NT_SUCCESS(status)) return status;
     first=!Device->CommitSeen;
     StartHealthEnter(Device);
     status=DisplayPathCommitLocked(Device,VidPnHandle,Paths,&Results->Owner);

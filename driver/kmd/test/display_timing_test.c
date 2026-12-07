@@ -266,6 +266,7 @@ int main(int argc,char** argv)
     NegotiationCases();refusedLogs=0;
     Bd169Cases();refusedLogs=0;
     DisplayCommitCases();
+    DisplayPathEntryCases();
     Mode(&d,1920,1200,2080,1235,154000000);
     CHECK(TestFillSignalInfo(&d,&s)==STATUS_SUCCESS && reads==2*TimingCount && refusedLogs==0);
     CHECK(s.TotalSize.cx==2080 && s.TotalSize.cy==1235 && s.ActiveSize.cx==1920 && s.ActiveSize.cy==1200);
