@@ -199,6 +199,23 @@ void free_castable(DXGI_FORMAT* formats) noexcept {
     delete[] formats;
 }
 
+// BD-101. The code the create slot reports to the runtime is clamped to E_OUTOFMEMORY (admitted_create_failure), so
+// this line must not mislead: it says whether the refusal was an argument refusal (two lab sessions read
+// "0x8007000e, out of memory" for a 4 MiB alignment refusal with 8 GB free). BD-430: it prints the request that
+// the shell received, with the DDI heap flags, and not the engine's heap description: the engine form of the DDI
+// flags 0xae is 0x0 (no DENY flag), so the line printed 0x0 beside the shell's 0xae for one call.
+int memory_refusal_text(char* out, size_t size, HRESULT hr, const MemoryRequest& request) noexcept {
+    const bool argument = hr == E_INVALIDARG || hr == E_NOTIMPL;
+    return std::snprintf(out, size,
+                         "heap: the shell refused the memory request: %08lx%s; it is reported as %08lx, the only code "
+                         "this slot may report (%llu bytes, alignment %llu, request flags 0x%x, DDI heap flags 0x%x)",
+                         static_cast<unsigned long>(hr), argument ? " - an argument refusal, not a memory shortage" : "",
+                         static_cast<unsigned long>(admitted_create_failure(hr)),
+                         static_cast<unsigned long long>(request.byte_size),
+                         static_cast<unsigned long long>(request.alignment), static_cast<unsigned>(request.flags),
+                         request.heap ? static_cast<unsigned>(request.heap->Flags) : 0u);
+}
+
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
 void harness_fail_next_castable_copy() noexcept { fail_next_castable_copy.store(true); }
 uint64_t harness_legacy_sizing_calls() noexcept { return legacy_sizing_calls.load(); }
@@ -771,7 +788,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             }
             return request;
         };
-        hr = import_memory(c, build_request(shareable), &memory);
+        MemoryRequest request = build_request(shareable);
+        hr = import_memory(c, request, &memory);
         if (hr == kShareRequired) {
             // BD-075, BD-217: the shell requests a shared-capable surface before
             // allocating. Obtain the actual linear layout before the retry.
@@ -805,7 +823,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             hr = heap_desc_of(sized, hd);
             if (FAILED(hr)) return hr;
             narrow_heap_to_image(hd);
-            hr = import_memory(c, build_request(true), &memory);
+            request = build_request(true);
+            hr = import_memory(c, request, &memory);
         }
         if (FAILED(hr)) {
             // BD-101. The code this slot reports to the runtime is clamped to E_OUTOFMEMORY, because a create
@@ -814,18 +833,12 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             // removed reason to DXGI_ERROR_DRIVER_INTERNAL_ERROR (windows-driver-docs display
             // handling-errors.md; measured on this slot in BD-075, where E_NOTIMPL cost the device in all 13
             // shared-resource cells). Passing an argument refusal through as E_INVALIDARG would therefore turn
-            // a failed create into a lost device, which is worse than the wrong code. So the line is the place
-            // that must not mislead, and it says which of the two this was: two lab sessions read
-            // "0x8007000e, out of memory" for a 4 MiB alignment refusal with 8 GB free. The shell's own
-            // "heap import refused" line of the same call names the stage that declined.
-            const bool argument = hr == E_INVALIDARG || hr == E_NOTIMPL;
-            log_refusal("heap: the shell refused the memory request: %08lx%s; it is reported as %08lx, the only "
-                        "code this slot may report (%llu bytes, alignment %llu, heap flags 0x%x)",
-                        static_cast<unsigned long>(hr),
-                        argument ? " - an argument refusal, not a memory shortage" : "",
-                        static_cast<unsigned long>(admitted_create_failure(hr)),
-                        static_cast<unsigned long long>(hd.SizeInBytes),
-                        static_cast<unsigned long long>(hd.Alignment), static_cast<unsigned>(hd.Flags));
+            // a failed create into a lost device, which is worse than the wrong code. The line says which of the
+            // two this was (memory_refusal_text), for the request the shell refused; the shell's own "heap import
+            // refused" line of the same call names the stage that declined.
+            char text[400];
+            memory_refusal_text(text, sizeof(text), hr, request);
+            log_refusal("%s", text);
             return hr;
         }
         hr = engine_heap_from_memory(c, hd, memory, &heap);

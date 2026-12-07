@@ -18,6 +18,10 @@ namespace engine_ddi {
 void log_line(const char* format, ...) noexcept;
 // A refusal: the same line, also on the debugger's output. A game's stderr goes nowhere, and refusals are rare.
 void log_refusal(const char* format, ...) noexcept;
+// The refusal line of create_heap_and_resource when the shell refused its memory request with hr (BD-101). It prints
+// the request as the shell received it (byte size, alignment, request flags and the DDI heap flags), so that it
+// agrees with the shell's "heap import refused" line of the same call (BD-430). Returns what snprintf returns.
+int memory_refusal_text(char* out, size_t size, HRESULT hr, const MemoryRequest& request) noexcept;
 
 // Diagnostic lines written once a process, through log_refusal. first() is true for its first caller only; once
 // it was, done() and first() cost one relaxed load. Constant-initialized: a namespace-scope instance needs no guard.

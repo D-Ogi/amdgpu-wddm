@@ -132,6 +132,27 @@ int main() {
               admitted_create_failure(E_FAIL) == E_OUTOFMEMORY,
           "admitted failure: every other failure becomes E_OUTOFMEMORY");
 
+    // BD-430: the line of a refused memory request prints the request as the shell received it, so that it agrees
+    // with the shell's "heap import refused" line of the same call. The measured request of BD-430: a committed
+    // texture with DDI heap flags 0xae, 65536 bytes, alignment 65536. The engine form of 0xae is 0x0 (no DENY
+    // flag), and the line printed that before.
+    {
+        D3D12DDIARG_CREATEHEAP_0001 heap{};
+        heap.Flags = static_cast<D3D12DDI_HEAP_FLAGS>(0xae);
+        heap.ByteSize = 65536;
+        engine_ddi::MemoryRequest request{};
+        request.size = sizeof(request);
+        request.flags = engine_ddi::kMemoryDedicated;
+        request.heap = &heap;
+        request.byte_size = 65536;
+        request.alignment = 65536;
+        char text[512] = {};
+        engine_ddi::memory_refusal_text(text, sizeof(text), E_NOTIMPL, request);
+        check(std::strstr(text, "80004001 - an argument refusal") && std::strstr(text, "reported as 8007000e") &&
+                  std::strstr(text, "65536 bytes, alignment 65536, request flags 0x1, DDI heap flags 0xae"),
+              "memory refusal line: the request's size, alignment, request flags and DDI heap flags (%s)", text);
+    }
+
     // D64 and D65 are this module's slots now, not fail-safes. The device handle resolves to nothing here, so
     // the open refuses at its first argument check; a fail-safe would answer E_NOTIMPL and remove the device.
     const D3D12DDI_HDEVICE no_device{};
