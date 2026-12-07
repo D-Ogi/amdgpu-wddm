@@ -1,4 +1,5 @@
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\bd018",[switch]$AssumePhaseHz,[switch]$OldDescribe60,[switch]$OldDescribeIdentity,[switch]$OldDescribeSurfaceOnly,[switch]$OldPixelRateFixed,[switch]$OldPowerReturn)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\bd018",[switch]$AssumePhaseHz,[switch]$OldDescribe60,[switch]$OldDescribeIdentity,[switch]$OldDescribeSurfaceOnly,[switch]$OldPixelRateFixed,[switch]$OldPowerReturn,
+    [ValidateSet('','HealthIgnoresPowerOff','HealthIgnoresConnector','AudioOnFailure')][string]$CommitMutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -40,6 +41,24 @@ if($OldPowerReturn){
     $anchor='if (Commit->Flags.PathPoweredOff || !needs) {'
     if(([regex]::Matches($commit,[regex]::Escape($anchor))).Count -ne 1){throw 'BD-195 power mutation anchor changed'}
     $commit=$commit.Replace($anchor,'if (Commit->Flags.PathPoweredOff || !needs || needs) {')
+}
+# The DDI entry itself: the commit cases enter at it (display_commit_cases.h and the inherited case files).
+$first=$source.IndexOf('NTSTATUS Bc250CommitVidPn(')
+$last=$source.IndexOf("`n}",$first)+3
+if($first -lt 0 -or $last -lt $first){throw 'Bc250CommitVidPn not found'}
+$commit+="`n"+$source.Substring($first,$last-$first)
+# Mutation controls of the commit entry. Each one must fail a case of display_commit_cases.h: the display state
+# that ignores a power-off, the display state that ignores the connector route, and the audio endpoint that is
+# told about a failed transition.
+$commitMutations=@{
+    HealthIgnoresPowerOff=@('&& device->ModeActive && !Commit->Flags.PathPoweredOff);','&& device->ModeActive);')
+    HealthIgnoresConnector=@('(NT_SUCCESS(status) || ConnectorIsEnabled(device)) &&','NT_SUCCESS(status) &&')
+    AudioOnFailure=@('if (NT_SUCCESS(status) && Commit->Flags.PathPowerTransition)','if (Commit->Flags.PathPowerTransition)')
+}
+if($CommitMutation){
+    $pair=$commitMutations[$CommitMutation]
+    if(([regex]::Matches($commit,[regex]::Escape($pair[0]))).Count -ne 1){throw "Commit mutation anchor changed: $CommitMutation"}
+    $commit=$commit.Replace($pair[0],$pair[1])
 }
 [IO.File]::WriteAllText((Join-Path $Out 'inherited_vidpn_commit_actual.inc'),$commit)
 $modeset=Get-Content (Join-Path $repo 'driver\kmd\modeset.c') -Raw

@@ -87,7 +87,7 @@ static void NegotiationCases(void)
         sourceIsPinned=targetIsPinned=TRUE;commitPath.ContentTransformation.Rotation=D3DKMDT_VPPR_IDENTITY;
         CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && supported.IsVidPnSupported);
         commit.hFunctionalVidPn=&d;
-        CHECK(CommitVidPnCore(&d,&commit)==0 && d.ModeActive && d.CommitSeen);
+        CHECK(Bc250CommitVidPn(&d,&commit)==0 && d.ModeActive && d.CommitSeen);
         CHECK(d.CommittedSourceWidth==d.Post.Width && d.CommittedSourceHeight==d.Post.Height);
         CHECK(d.Modeset.Scaling==(ULONG)(custom?BC250_SCALING_CUSTOM:BC250_SCALING_STRETCHED));
         CHECK(!memcmp(&saved,&d.Modeset.InheritedPipe,sizeof(saved)) && !pipeWrites && !commitPrograms && !commitTransactions);
@@ -95,7 +95,7 @@ static void NegotiationCases(void)
         // BD-247: the same commit with portrait pinned keeps the pipe and records the rotation.
         commitPath.ContentTransformation.Rotation=2;
         CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && supported.IsVidPnSupported);
-        CHECK(CommitVidPnCore(&d,&commit)==0 && d.ModeActive && d.Rotation==2);
+        CHECK(Bc250CommitVidPn(&d,&commit)==0 && d.ModeActive && d.Rotation==2);
         CHECK(!memcmp(&saved,&d.Modeset.InheritedPipe,sizeof(saved)) && !pipeWrites && !commitPrograms && !commitTransactions);
     }
     for(pivot=D3DKMDT_EPT_VIDPNSOURCE;pivot<=D3DKMDT_EPT_ROTATION;pivot++) {

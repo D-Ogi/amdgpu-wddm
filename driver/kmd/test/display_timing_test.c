@@ -65,7 +65,7 @@ typedef struct {BC250_INHERITED_PIPE InheritedPipe;NTSTATUS InheritedPipeStatus;
     BC250_SCALER_PLAN Plan;BC250_SCALER_RESULT LastResult;} BC250_MODESET;
 typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled;struct {ULONG Width,Height,Pitch;} Post;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;BOOLEAN InheritedSignalValid,InheritedTmds;BC250_MODESET Modeset;
-    BOOLEAN ModeActive,CommitSeen; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
+    BOOLEAN ModeActive,CommitSeen,SourceVisible; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
     ULONG Rotation;                     /* BD-247: the committed path rotation value */
     BOOLEAN DcnPlaneFormats;            /* BD-407: the start decoded the firmware's plane format (plane_format.h) */
     volatile long CommitPowerOnly;      /* BD-195: power transitions answered without programming */
@@ -88,8 +88,19 @@ static NTSTATUS ConnectorLinkCurrentSignal(BC250_DEVICE* d,D3DKMDT_VIDEO_SIGNAL_
 static BOOLEAN testLinkActive,testSinkConnected;
 static unsigned testPowerQueries,testConnectorCommits;
 static NTSTATUS testConnectorCommitStatus;
+/* The seams below the commit entry of the DDI (Bc250CommitVidPn): the start-health section and the audio endpoint.
+ * Each stub keeps its arguments, the depth of the section at the call and the order of the calls. */
+static int healthDepth,healthDisplayDepth,audioDepth,powerQueryDepth,connectorCommitDepth;
+static unsigned healthEnters,healthLeaves,healthDisplays,audioCalls,commitSequence,healthDisplayAt,healthLeaveAt,audioAt;
+static BOOLEAN healthVisible,healthOpen,audioOn;
+static void StartHealthEnter(BC250_DEVICE* d){(void)d;healthEnters++;healthDepth++;}
+static void StartHealthLeave(BC250_DEVICE* d){(void)d;healthLeaves++;healthDepth--;healthLeaveAt=++commitSequence;}
+static void StartHealthDisplayLocked(BC250_DEVICE* d,BOOLEAN visible,BOOLEAN open)
+{(void)d;healthDisplays++;healthVisible=visible;healthOpen=open;healthDisplayDepth=healthDepth;healthDisplayAt=++commitSequence;}
+static void DpAudioPathPower(BC250_DEVICE* d,BOOLEAN on)
+{(void)d;audioCalls++;audioOn=on;audioDepth=healthDepth;audioAt=++commitSequence;}
 static BOOLEAN ConnectorLinkNeedsPowerOn(BC250_DEVICE* d,BOOLEAN* active,BOOLEAN* connected)
-{(void)d;if(!testConnectorEnabled)UnexpectedConnector();testPowerQueries++;*active=testLinkActive;
+{(void)d;if(!testConnectorEnabled)UnexpectedConnector();testPowerQueries++;powerQueryDepth=healthDepth;*active=testLinkActive;
  *connected=testSinkConnected;return testSinkConnected && !testLinkActive;}
 typedef UINT D3DDDIFORMAT;
 typedef UINT D3DDDI_ROTATION;
@@ -226,6 +237,7 @@ static void Adapter(BC250_DEVICE* d)
 #include "inherited_start_cases.h"
 #include "inherited_negotiation_cases.h"
 #include "inherited_bd169_cases.h"
+#include "display_commit_cases.h"
 int main(int argc,char** argv)
 {
     BC250_DEVICE d={0};D3DKMDT_VIDEO_SIGNAL_INFO s;unsigned before;
@@ -253,6 +265,7 @@ int main(int argc,char** argv)
     InheritedStartCases();refusedLogs=0;
     NegotiationCases();refusedLogs=0;
     Bd169Cases();refusedLogs=0;
+    DisplayCommitCases();
     Mode(&d,1920,1200,2080,1235,154000000);
     CHECK(TestFillSignalInfo(&d,&s)==STATUS_SUCCESS && reads==2*TimingCount && refusedLogs==0);
     CHECK(s.TotalSize.cx==2080 && s.TotalSize.cy==1235 && s.ActiveSize.cx==1920 && s.ActiveSize.cy==1200);
@@ -472,29 +485,29 @@ int main(int argc,char** argv)
         DXGKARG_COMMITVIDPN power={0};
         power.hFunctionalVidPn=&power;power.Flags.PathPowerTransition=1;power.Flags.PathPoweredOff=0;
         d.CommitPowerOnly=0;testPowerQueries=testConnectorCommits=0;testConnectorCommitStatus=STATUS_SUCCESS;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==1 && !testPowerQueries);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==1 && !testPowerQueries);
         CHECK(!strcmp(lastGuard,"link: CommitVidPn power-transition only powered-off 0 connector 0 link-active 0 connected 0"));
         testConnectorEnabled=TRUE;testSinkConnected=TRUE;testLinkActive=FALSE;power.Flags.PathPoweredOff=1;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==2 && !testConnectorCommits);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==2 && !testConnectorCommits);
         CHECK(!strcmp(lastGuard,"link: CommitVidPn power-transition only powered-off 1 connector 1 link-active 0 connected 1"));
         power.Flags.PathPoweredOff=0;testLinkActive=TRUE;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==3 && !testConnectorCommits);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==3 && !testConnectorCommits);
         CHECK(!strcmp(lastGuard,"link: CommitVidPn power-transition only powered-off 0 connector 1 link-active 1 connected 1"));
         testLinkActive=FALSE;testSinkConnected=FALSE;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==4 && !testConnectorCommits);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==4 && !testConnectorCommits);
         testSinkConnected=TRUE;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==4 && testConnectorCommits==1);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==4 && testConnectorCommits==1);
         CHECK(!strcmp(lastGuard,"link: CommitVidPn affected-source 0 power-transition 1 powered-off 0"));
         testConnectorCommitStatus=STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_SUCCESS && testConnectorCommits==2);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && testConnectorCommits==2);
         testConnectorCommitStatus=STATUS_DEVICE_BUSY;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_DEVICE_BUSY && testConnectorCommits==3);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_DEVICE_BUSY && testConnectorCommits==3);
         /* A full commit keeps its refusal; only the power-on maps the missing mode to success. */
         power.Flags.PathPowerTransition=0;testConnectorCommitStatus=STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && testConnectorCommits==4);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && testConnectorCommits==4);
         /* Counted past the first 16 lines, never logged past them. */
         power.Flags.PathPowerTransition=1;power.Flags.PathPoweredOff=1;d.CommitPowerOnly=16;before=guardLines;
-        CHECK(CommitVidPnCore(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==17 && guardLines==before);
+        CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==17 && guardLines==before);
         testConnectorEnabled=FALSE;testSinkConnected=FALSE;testConnectorCommitStatus=STATUS_SUCCESS;
     }
     {
