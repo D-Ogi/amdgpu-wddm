@@ -1,0 +1,417 @@
+# SetTimingsFromVidPn and the connection change queue
+
+Status: design, 2026-12-07. Branch `t39/set-timings-from-vidpn`. No code changes yet.
+
+The marks after a statement give its source:
+
+- *Source.* Read in this tree.
+- *Contract.* Read in a WDK 10.0.26100 header or in a Microsoft page under `ref/`.
+- *Binary.* Read in `dxgkrnl.sys` 26100.9974 of the development PC. This is not the file of unit A.
+- *Inferred.* A conclusion from the other marks, not read and not measured.
+
+## Why
+
+HLK job 600982b2, "Check Driver SetTimings Support", says that the DDI is optional for WDDM 2.2 and
+required from WDDM 2.3. *Contract.* The default level of the driver is 2.9 (`wddm_level.h`). The table of
+`WddmBuildTable` has no `DxgkDdiSetTimingsFromVidPn`. *Source.* The job thus fails on the release
+candidate of today. *Inferred.*
+
+## The contract in short
+
+### The entries that belong together
+
+| Entry | Kind | IRQL | Threading class |
+|---|---|---|---|
+| `DxgkDdiSetTimingsFromVidPn` | driver DDI, replaces `DxgkDdiCommitVidPn` | `PASSIVE_LEVEL` | Level Two |
+| `DxgkDdiDisplayDetectControl` | driver DDI | `PASSIVE_LEVEL` | Level One, child I/O |
+| `DxgkDdiQueryConnectionChange` | driver DDI | `PASSIVE_LEVEL` | Level One, child I/O |
+| `DxgkCbIndicateConnectorChange` | callback of `DXGKRNL_INTERFACE` | at most `DISPATCH_LEVEL` | not applicable |
+
+*Contract* for the four rows: `d3dkmddi.h` 8322, 9221-9418, and the two threading pages. The callback
+replaces `DxgkCbIndicateChildStatus` for the report of a connection. `DxgkDdiQueryChildStatus` stays, because
+the boot sequence still calls it for each child (`automatic-display-switch.md`, step 11). *Contract.*
+
+dxgkrnl uses the two connection entries as a pair. If one of them is `NULL`, dxgkrnl turns off its
+connection change model, logs code point 0x3d82 and continues the start. Without that model it needs
+`DxgkDdiQueryChildStatus`, or the start fails with 0xC0000059. *Binary* (`DpiFdoStartAdapter`).
+
+### How dxgkrnl selects the model
+
+There is no capability bit. `DXGADAPTER::DriverSupportSetTimingsFromVidPn` is true when all of these hold.
+*Binary.*
+
+- The reported WDDM level is 0x2200 or higher.
+- `DRIVER_INITIALIZATION_DATA.Version` is 0x7007 or higher.
+- The `DxgkDdiSetTimingsFromVidPn` pointer is not `NULL`.
+- The adapter renders, or the `DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3` pointer is not `NULL`.
+
+`UsingSetTimingsFromVidPn` adds one flag of unknown source. When the result is true,
+`VIDPN_MGR::SetTimingsFromVidPn` calls the new DDI. Otherwise it calls `CommitVidPnOnAdapter`, which calls
+`DxgkDdiCommitVidPn`. `VIDPN_MGR::CommitVidPn` has no other caller. *Binary.* With the new DDI,
+`CommitVidPn` may be `NULL` (`CreateDisplayCore`). *Binary.*
+
+The selection is a decision of each start, because the level is a decision of each start
+(`WddmVersionCap`, `wddm_level.h`). The table is fixed at `DriverEntry`. *Source.* The driver thus carries
+both entries, and the start decides which one dxgkrnl calls. *Inferred.*
+
+### What the HLK job reads
+
+The job page names no interface. `D3DKMT_ADAPTERTYPE.SupportSetTimingsFromVidPn` is the public flag of
+WDDM 2.3. *Contract.* `DXGADAPTER::Initialize` stores the result of `DriverSupportSetTimingsFromVidPn` in a
+byte of the adapter type. *Binary.* The job thus reads bit 0x200 of `KMTQAITYPE_ADAPTERTYPE`. *Inferred.*
+
+### What dxgkrnl checks after each call
+
+`VIDPN_MGR::CheckDdiSetTimingsViolationOnPathInfo` reads each path after a successful return. *Binary.*
+
+- The target, the colour space, the wire format and the input flags must be unchanged.
+- The output flags must be 0 or 1. Only `RecheckMPO` is defined.
+- `TargetState.ConnectionChangeId` must not be 0.
+- The status must be 12, 13 or 14, which are the three `LinkConfiguration` values.
+- A path with `DXGK_PATH_UPDATE_REMOVED` must report 14, `LinkConfigurationSucceeded`.
+- The reserved bits must be 0. A violation of this rule is only logged.
+
+A violation makes dxgkrnl restore the input, force `LinkConfigurationFailed` and record 0xC0000183 for
+the source. A reported 13 records 0xC000013E. *Binary.* dxgkrnl writes no `TargetState` into the input
+before the call, so the driver fills it on every path of every call. *Binary* (the path builder).
+
+For a driver with `CommitVidPn`, dxgkrnl fills the same fields itself. *Binary* (`CommitVidPnOnAdapter`).
+
+- Each path gets a new identifier from a global counter. A path that succeeded gets status 14.
+- A changed path gets `TIMING_CHANGE`, `SYNC_LOSS` and `MULTI_FRAME`.
+- An unchanged path gets the three `NONE` values (255).
+
+### The visibility after the call
+
+After the DDI, dxgkrnl reads each path that has `PreserveInherited`. If the status is not 14, or the glitch
+cause is not 255, it calls `SetVidPnSourceVisibility` with `FALSE`. *Binary.* A preserved path must thus
+report a write-free success as 14 and cause 255, and must report any write as a glitch. *Inferred.*
+
+dxgkrnl still calls `DxgkDdiSetVidPnSourceVisibility` with this model. The callers include
+`VIDPN_MGR::SetTimingsFromVidPn`, `PresentCddPrimary` and `UpdateTargetLinkTrainingStatus`. *Binary.*
+
+### Which change arrives as MODIFIED
+
+The path builder compares the old path and the new path with `IsVidPnPathModeMatch`. *Binary.*
+
+- The function compares the rotation, one more path field, the target mode and the source mode.
+- The source mode equality compares the type and the eight words of the graphics format. These words
+  include the stride and `PixelFormat`.
+- A difference writes `DXGK_PATH_UPDATE_MODIFIED`. The value is `ADDED` when a status that dxgkrnl keeps
+  for the target is 13.
+
+A change of the source format alone, at the same timing, thus arrives as `MODIFIED`. *Binary.* The adapter
+treats `ADDED` and `MODIFIED` the same. If the OS changes the source mode at all for an FP16 switch is not
+known. It can also flip another format through the multiplane overlay entry. *Inferred.*
+
+### The queue contract
+
+- `DxgkDdiQueryConnectionChange` copies the oldest change, by the lowest identifier. It returns
+  `STATUS_SUCCESS`, or `STATUS_ALREADY_COMPLETE` (0xFF) when no change is left. *Contract.*
+- dxgkrnl calls it in a loop until 0xFF. It accepts statuses 8 and 10, the three `TargetStatus` values and
+  the three `LinkConfiguration` values. Status 9 gives 0xC000000D. *Binary* (`DxgkQueryConnectionChanges`).
+- The identifier is unique on the adapter and increases with each change. *Contract.*
+- `MonitorStatusUnknown` (9) is for analog targets only. *Contract.*
+- An unchanged target state in `TargetState` is a copy of the last state, with the same identifier. A
+  changed state is a copy of the queued change. *Contract.*
+- `ConnectionStatusChanges` is set for `TargetStatus` and `MonitorStatus` changes. It is not set for
+  `LinkConfiguration` changes. *Contract.*
+- The DDI returns success unless a parameter is wrong or the request cannot be processed. A path that the
+  driver cannot set gets its status in the output fields. *Contract.*
+
+### Detection control
+
+- `DXGK_DDCT_ENABLEHPD` enables reports and indicates the pending ones before the call returns. On the
+  POST adapter, the firmware display must be in that set. *Contract.*
+- `DXGK_DDCT_DISABLEHPD` stops new reports. A report already in progress can still arrive. *Contract.*
+- `DXGK_DDCT_POLLONE` and `DXGK_DDCT_POLLALL` start a poll and return without a wait. With HPD off, the
+  driver can fail them with `STATUS_INVALID_PARAMETER`. *Contract.*
+- dxgkrnl calls `ENABLEHPD` for all targets in `DpiFdoStartAdapter`. It also calls the entry from the stop
+  and from the two child invalidation paths. *Binary.*
+
+## The display path of today
+
+### The start and its routes
+
+`Bc250StartDevice` calls `ConnectorStart` (`driver/kmd/pnp.c`, `driver/kmd/connector.c`). *Source.*
+
+| Route | Condition | What the start does |
+|---|---|---|
+| Display-only | `FullWddm` is false | Nothing. The display-only table has none of the new entries |
+| No firmware display | `BC250_DISPLAY_START_NO_POST` | No write, no arm. The child is polled and has no monitor |
+| Static inherited | `ConnectorNeedsInherited` is true | `ConnectorStartInherited` keeps the firmware tuple. No write, no HPD |
+| Connector | all prerequisites | `ConnectorLinkPrepare`, the HPD arm, the first snapshot. No pipe write |
+
+*Source* for the table. Unit A runs the static route today. The start log of 2026-12-07 09:17Z says
+"display: TMDS inherited 1920x1080". The sink is an HDMI capture adapter. *Measured* by the lead on unit A.
+
+### What `CommitVidPn` does on each route
+
+`Bc250CommitVidPn` (`driver/kmd/display.c`) calls `CommitVidPnCore`. *Source.*
+
+- A power transition without a link to power on returns success with no write. A power-on with a
+  connected sink and the link off goes on to the connector commit (BD-195).
+- The static route goes to `DisplayInheritedVidPn`. It accepts only the inherited tuple.
+- The connector route goes to `ConnectorVidPn` and then `ConnectorLinkCommit`
+  (`driver/kmd/connector_link.c`). A commit with the timing of the active link returns success with no
+  write. A new timing runs `Plan` and `Apply`. A failed `Apply` replays the previous mode.
+- On the other paths, `ModesetCommit` (`driver/kmd/modeset.c`) writes the scaler only.
+
+### The other display entries
+
+- `Bc250SetVidPnSourceVisibility` takes `Connector.Operation` and calls `DcnSetSourceVisibility`. An OS
+  `TRUE` is the only release of the start hold (BD-179). *Source.*
+- `Bc250UpdateActiveVidPnPresentPath` accepts identity scaling and a rotation on the connector route. On
+  the static route it calls `ModesetCommit` for a pinned scaling. *Source.*
+- `Bc250QueryChildRelations` reports one child, `BC250_CHILD_UID`. The HPD awareness comes from
+  `Bc250ChildHpd`. *Source.*
+- `Bc250QueryChildStatus` answers `ConnectorChildConnected`. *Source.*
+
+### How a hot plug reaches dxgkrnl
+
+*Source* for each step, all in `driver/kmd/connector.c`:
+
+1. The interrupt sets `Pending` and queues the DPC.
+2. `ConnectorDpc` queues `ConnectorWorker` as a work item.
+3. The worker waits for the debounce, then disables the link with `ConnectorLinkDisable`.
+4. The worker publishes an empty snapshot and calls `Indicate` with `FALSE`.
+5. With HPD high, the worker runs the sink discovery and `ConnectorLinkPrepare`.
+6. The worker publishes the new snapshot and calls `Indicate` with `TRUE`.
+7. `Indicate` calls `DxgkCbIndicateChildStatus` without a lock.
+
+### The host tests of this path
+
+| Runner in `driver/kmd/test` | What it holds |
+|---|---|
+| `run_display_timing.ps1` | `CommitVidPnCore`, the inherited route, `ModesetCommit`, `ConnectorNeedsInherited` |
+| `run_display_visibility.ps1` | `SetVisibilityCore` and the DCN visibility functions |
+| `run_connector_link.ps1` | `ConnectorLinkCommit`, `Plan`, `Apply`, the rollback |
+| `run_connector_replug.ps1` | `ConnectorDpc`, `ConnectorReplug`, the disable decision |
+| `run_connector_resume.ps1`, `run_start_record.ps1`, `run_start_health.ps1` | the start and the resume |
+| `run_wddm_level.ps1` | the level of the start |
+
+*Source.* The runners copy function bodies by their signature text. A renamed function breaks the runner.
+*Source.*
+
+## The design
+
+### Two models on one binary
+
+The table carries `CommitVidPn` and the three new entries. dxgkrnl selects one model for each start.
+*Inferred.*
+
+- The driver latches the model of the start when the first `ENABLEHPD` arrives. The latch is clear at
+  each start.
+- `Indicate` reads the latch. With the latch set, it queues a change and calls
+  `DxgkCbIndicateConnectorChange`. With the latch clear, it calls `DxgkCbIndicateChildStatus` as today.
+- `CommitVidPn` and `SetTimingsFromVidPn` are two thin adapters over one commit interface.
+
+`WddmVersionCap 0x2100` then stays a fallback on the same files. At 2.1 dxgkrnl calls `CommitVidPn`.
+*Inferred.*
+
+### Module layout
+
+| File | Content | Kernel calls |
+|---|---|---|
+| `driver/kmd/connection_change.h` | the queue: ring, identifier, duplicate rule, overflow rule, last state of each target | none |
+| `driver/kmd/connection_change.c` | the lock, the model latch, the notifier, the detection control and query entries | yes |
+| `driver/kmd/set_timings.h` | the decision of one path: request, target state, glitch values, output flags | none |
+| `driver/kmd/set_timings.c` | the DDI adapter: the path walk, the VidPN reads, the call to the commit interface | yes |
+| `driver/kmd/wddm.c` | three table members, the traced wrappers, the reserved-member exemptions | yes |
+| `driver/kmd/connector.c` | `Indicate` calls the notifier | yes |
+| `driver/kmd/pnp.c` | the identifier seed in `AddDevice`, the latch reset in the start | yes |
+
+The two headers take target identifiers and statuses as data. They have no BC-250 constant and no DCN
+constant. The one target of the BC-250 stays in `connector.c`, behind the board identification of today.
+*Inferred.*
+
+### The DDI adapter
+
+The adapter reads `pResultsFlags` and the `PathCount` structures of `pSetTimingPathInfo`. The header says
+"array of pointers" in a comment, but the type is an array of structures. *Contract.* The adapter
+handles each path in four steps.
+
+1. It refuses a target that the driver did not report, with `STATUS_INVALID_PARAMETER`.
+2. It reads the pinned modes only for `ADDED` and `MODIFIED`. For `UNMODIFIED` it uses the state of the
+   last call.
+3. It makes one request to the commit interface and gets an outcome record.
+4. It writes `TargetState`, the glitch values and `RecheckMPO` from the outcome record.
+
+The DDI returns success when the parameters are valid. A refused or failed path reports 13. *Contract.*
+The C build has no enumerators of the new types, so `set_timings.h` defines its own named values.
+*Contract* (`d3dkmddi.h` 9100-9154).
+
+### The mapping of the path fields
+
+| Field | Connector route | Static route | No firmware display |
+|---|---|---|---|
+| `ADDED`, `MODIFIED` | request "set" with the pinned source and target modes | the inherited tuple only, else 13 | 13 |
+| `UNMODIFIED` | no request unless `Active` changed | the same | the same |
+| `REMOVED` | request "detach" | no write, source not active | no write |
+| `Active` from 1 to 0 | request "power off" | request "power off", no write | not applicable |
+| `Active` from 0 to 1 | request "power on" | request "power on", no write | not applicable |
+| `PreserveInherited` | request "keep" for the firmware timing | the normal first call | not applicable |
+| `IgnoreConnectivity` | no analog target, 13 with no sink | ignored | 13 |
+| `SyncLockGroup`, `SyncLockStyle` | ignored, one target | ignored | ignored |
+| wire format, colour space | inputs of the request | must equal the firmware output, else 13 | 13 |
+
+*Inferred* for the table. The power requests keep the behaviour of today: a power-off writes nothing, and
+the DP audio endpoint follows the path power (`DpAudioPathPower`). *Source.*
+
+The outputs come from the outcome record. *Inferred.*
+
+- `TargetState`. A request with a write, a refusal, a detach and the first call of a target queue a new
+  link change. The field gets a copy of it. Any other path gets a copy of the last link change.
+- The glitch values. An outcome with no write gives 255, 255 and 255. An outcome with a write gives the
+  values that the commit interface returns.
+- `RecheckMPO`. It is 1 only when the outcome says that the plane capabilities of the source changed.
+- `ConnectionStatusChanges`. It is 1 only when the commit saw a sink change and queued a monitor change.
+
+### The connection change queue
+
+**Owner.** Each adapter owns one queue in `BC250_DEVICE`. The queue is generic. It holds no hardware state.
+
+**Lock.** One `KSPIN_LOCK` protects the ring, the counter and the last states. It is a leaf lock. The code
+takes it after `StartHealth` and after `Connector.Operation`, and never holds it across a callback.
+`DxgkCbIndicateConnectorChange` runs after the release, as `Indicate` does today. *Inferred.*
+
+**IRQL.** An append runs at `DISPATCH_LEVEL` or lower, so that a later DPC can be a producer. The
+query and the detection control run at `PASSIVE_LEVEL`. *Contract.*
+
+**Identifier.** One 64-bit counter of the adapter gives each change its identifier, under the lock.
+*Inferred.*
+
+- `AddDevice` seeds the counter from `KeQueryInterruptTime`. A second instance of the driver in the same
+  boot thus starts above the identifiers of the first one.
+- A stop, a start and a reset do not set the counter back.
+- Monitor changes and link changes take their identifiers from the same counter.
+
+**What goes into the queue.**
+
+| Producer | Change | Notification |
+|---|---|---|
+| `ENABLEHPD` at the start, static route | `MonitorStatusConnected` for the firmware display | callback before the return |
+| `ENABLEHPD` at the start, connector route | `MonitorStatusConnected` when the snapshot has a sink | callback before the return |
+| `ENABLEHPD`, no firmware display | nothing | none |
+| hot plug, the worker | `MonitorStatusDisconnected`, then `MonitorStatusConnected` | callback after each append |
+| `SetTimingsFromVidPn` | `LinkConfigurationSucceeded` or `LinkConfigurationFailed` | none |
+
+*Inferred* for the table, from the contract rows above. A monitor change that equals the last reported
+monitor state of the target is not queued. The queue never holds status 9 and holds no `TargetStatus`
+value, because the BC-250 has one fixed target. `MonitorConnect.LinkTargetType` comes from the sink kind
+of the snapshot. *Inferred.*
+
+**The query.** It copies the oldest change and removes it, or it returns 0xFF. *Contract.*
+
+**Overflow.** The ring has 16 entries. When it is full, the oldest link change that `TargetState` already
+returned is removed first. If no such change is in the ring, the new monitor change is refused and counted.
+The next `ENABLEHPD` or `POLLALL` then queues the current state again. *Inferred.*
+
+### Detection control
+
+- `ENABLEHPD` sets the latch and the reporting flag. It queues the state of each target as in the table
+  above. It does not arm the HPD hardware, because `ConnectorStart` arms it today.
+- `DISABLEHPD` clears the reporting flag. The worker continues to disable the link at an unplug. Changes
+  go into the queue, but no callback runs.
+- `POLLONE` and `POLLALL` return `STATUS_INVALID_PARAMETER` with the reporting flag clear. On the connector
+  route they read the HPD sense with no write. A sense that differs from the snapshot sets `Pending` and
+  queues the DPC. On the other routes they do nothing.
+
+*Inferred* for the list.
+
+### What happens to `CommitVidPn` and the child entries
+
+- `DxgkDdiCommitVidPn` stays in the table for levels 2.0 and 2.1. It becomes a thin adapter over the
+  commit interface. It maps the outcome record to the status codes of today.
+- `DxgkDdiQueryChildRelations` and `DxgkDdiQueryChildStatus` do not change. They read
+  `ConnectorChildConnected`, which is also the source of the monitor changes.
+- `DxgkCbIndicateChildStatus` runs only with the latch clear.
+- `DxgkDdiSetVidPnSourceVisibility` and `DxgkDdiUpdateActiveVidPnPresentPath` do not change.
+
+*Inferred* for the list.
+
+### What the adapter needs from the commit interface
+
+The lane `t39/fp16-scanout` owns the commit interface. Its design page has no interface section yet.
+*Source.* The adapter needs these items. *Inferred.*
+
+1. **Input.** One request a path: the target, the source, the kind ("set", "keep", "detach", "power on",
+   "power off"), the source mode with size, stride and format, the target timing, the scaling, the
+   rotation, the wire format and the colour space.
+2. **Output.** An outcome record, not only an `NTSTATUS`. The record says if the hardware changed, if the
+   request was refused with no change, and if a failure recovered the old mode or left the link off. It
+   gives the three glitch values, the change of the plane capabilities and the change of the sink
+   generation.
+3. **IRQL.** `PASSIVE_LEVEL`. The call can block.
+4. **Locks.** The adapter holds no lock at the call. The commit takes `StartHealth` and then
+   `Connector.Operation`, in the order of today. The queue lock is below the two.
+5. **Keep.** The kind "keep" writes nothing when the timing and the format are those of the firmware, on the
+   two routes. Otherwise it reports the write.
+6. **Format.** The source format is an input of the connector commit (item R1 of that lane). A change of
+   the format alone thus reaches the owner of the hardware.
+
+## Host tests that must fail first
+
+Each new runner gets a mutation switch, in the form of `-OldPowerReturn` in `run_display_timing.ps1`. The
+switch puts back the old behaviour, and the run must then fail.
+
+1. `tools/wddm_contract_check`: a rule in the form of R46 and R49. At a level of 0x2200 or higher, the table
+   carries the three entries. The rule fails on the table of today.
+2. `run_connection_change.ps1`: the identifier increases over a stop and a start, the order is oldest first,
+   an empty queue gives 0xFF, an equal monitor state is not queued, status 9 is never queued, and the
+   overflow rule holds. The mutation sets the counter back at the start.
+3. `run_set_timings.ps1`: one case for each row of the mapping table. A target state with identifier 0, or
+   with a status outside 12 to 14, fails the case, as in dxgkrnl. `REMOVED` gives 14. The mutation
+   reports a write as glitch 255.
+4. `run_display_timing.ps1`: an inherited case for the static route. The first call with `PreserveInherited`
+   gives 14 and no `ModesetCommit` write.
+5. `run_connector_replug.ps1`: with the latch set, the worker queues two changes and calls the new
+   callback. With the latch clear, it calls `DxgkCbIndicateChildStatus`.
+
+## The build and lab run sheet, in outline
+
+1. Host tests through `scratch\host-slot\slot.py`.
+2. The build by `docs/build-playbook.md`: the plan first, the same output directory, `-KeepFrom`.
+3. Unit A, static route, level 2.9: the start log has the first call with `PreserveInherited`, status 14
+   and cause 255. The desktop is visible.
+4. Unit A: `redirblt-probe` prints bit 0x200 of `ADAPTERTYPE`. The positive control is a vendor driver.
+5. A connector route start with an EDID: a mode change, a change back, and a replug with
+   `ConnectorReplug`. The log has the queue and each query result.
+6. A monitor power-off and power-on: the `Active` requests.
+7. `WddmVersionCap 0x2100` on the same files: `CommitVidPn` as before.
+8. HLK job 600982b2, then the OS matrix 22631, 26100, 26200 and 26300.
+
+The lead runs steps 3 to 8 inside the lab rules.
+
+## The order of the steps
+
+Each step leaves a driver that works.
+
+1. `connection_change.h` with its host test. No caller.
+2. `set_timings.h` with its host test. No caller.
+3. The commit interface with its outcome record, from the fp16 lane, or an agreed first form of it. The
+   behaviour of `CommitVidPn` does not change.
+4. `connection_change.c`, `set_timings.c` and the latch in `Indicate`. The table has no new pointer, so no
+   new code runs.
+5. The three table members, the traced wrappers, the exemptions of `WddmCheckReserved`, the contract rule
+   and the regenerated status pages. Then lab steps 3 to 7.
+6. The HLK job and the OS matrix.
+
+## What the design does not know
+
+1. The dxgkrnl of unit A. The reading used 26100.9974 of the development PC. A read of the same functions
+   in the files of the OS matrix closes it.
+2. What job 600982b2 reads. Lab step 4 and the job log close it.
+3. If the OS changes the source mode for an FP16 switch. A trace of a full-screen switch closes it.
+4. If dxgkrnl also reads a link change that `TargetState` returned. A log of each query answer in lab
+   step 5 closes it.
+5. If the visibility `TRUE` arrives at the start with this model, which the start hold needs. Lab step 3
+   closes it.
+6. If dxgkrnl still calls `UpdateActiveVidPnPresentPath` with this model. The traced counts of lab step 5
+   close it.
+7. The flag of unknown source in `UsingSetTimingsFromVidPn`. If the log of lab step 3 has `CommitVidPn` at 2.9,
+   the flag is set.
+8. The value of `LinkTargetType` for the static route and for HDMI behind the DP port. Lab step 3 closes
+   it.
+9. The memory of dxgkrnl for identifiers over a new instance of the driver. A disable and an enable of the
+   adapter in lab step 5 close it.
