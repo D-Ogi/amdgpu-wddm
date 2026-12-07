@@ -729,8 +729,11 @@ static void PlaneFormatsOpenAgrees(void)
     BOOLEAN wrote, open, posted;
     ULONGLONG physical;
     NTSTATUS status;
-    unsigned state, opened = 0;
+    unsigned state, opened = 0, offered = 0;
     for (state = 0; state < 16; state++) {
+        /* BD-407: the source mode list of the start (display_modes.h) reads the same rule through
+           Bc250PlaneFormatsOffered, from the two facts that the start sets. */
+        const int listed = Bc250PlaneFormatsOffered(!(state & 1), (state & 2) != 0);
         if ((state & 8) && !(state & 4)) continue;
         posted = !(state & 8);
         PlaneFormatsStates(&d, state);
@@ -739,12 +742,23 @@ static void PlaneFormatsOpenAgrees(void)
         PlaneFormatsStates(&d, state);
         open = DcnPlaneFormatsOpen(&d);
         CHECK(open == (!(state & 1) && ((state & 4) ? posted : !(state & 2))));
+        CHECK(open == (BOOLEAN)Bc250PlaneFormatsOpen(!(state & 1), (state & 2) != 0, (state & 4) != 0, posted));
         opened += open ? 1 : 0;
         status = DcnFlipSourceAddress(&d, 0x101000, 256, BC250_PLANE_FORMAT_ABGR8888, 4096, FALSE, &physical, &wrote);
         CHECK(open ? (status == STATUS_SUCCESS && wrote && d.DcnFormatChanges == 1) :
                      (status == STATUS_NOT_SUPPORTED && !wrote && model.writes == 0));
+        /* A format of the list is one that the actual flip programs in each state with a surface: the inherited
+           mode, and a posted runtime mode. A state without a surface takes no flip of the firmware's format
+           either (above), so it is no state of the list. */
+        if (listed && posted) CHECK(status == STATUS_SUCCESS && wrote && d.DcnFormatChanges == 1);
+        /* And a start that is not listed has a state with a surface where the flip refuses the format: its
+           inherited mode. So the list takes no format from a start that shows it in each state. */
+        if (!listed && !(state & 4)) CHECK(status == STATUS_NOT_SUPPORTED && !wrote);
+        offered += listed ? 1 : 0;
     }
     CHECK(opened == 3);   /* the free inherited pipe, and a posted runtime mode over either inherited pipe */
+    CHECK(offered == 3);  /* the decoded format on the free inherited pipe: its inherited mode and its runtime mode,
+                             with and without a surface */
 }
 static void WitnessQualification(void)
 {

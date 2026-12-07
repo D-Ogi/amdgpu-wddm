@@ -5,7 +5,7 @@ $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
 $source=Get-Content "$repo/driver/kmd/display.c" -Raw
 $code=''
-foreach($name in @('ScalingPinned','ConnectorSignal','ConnectorPathValid','ConnectorSourceMatches','ConnectorSignalMatches','ConnectorFindTiming')) {
+foreach($name in @('ScalingPinned','ConnectorSignal','ConnectorPathValid','DisplaySourcePlanned','ConnectorSourceMatches','ConnectorSignalMatches','ConnectorFindTiming')) {
     $match=[regex]::Match($source,'(?m)^static [^\r\n]*\b'+$name+'\(')
     if (!$match.Success) { throw "Missing actual helper $name" }
     $end=$source.IndexOf("`n}",$match.Index)
@@ -21,7 +21,12 @@ $variants=@{current=$code}
 $anchor='Signal->PixelRate == actual.PixelRate && '
 if (($code.Split(@($anchor),[StringSplitOptions]::None)).Count -ne 2) { throw 'Mutation anchor not unique' }
 $variants['wrong-clock']=$code.Replace($anchor,'')
-foreach($name in @('current','wrong-clock')) {
+# BD-407 mutation control: the source format check reads the OfferComposedSourceModes switch alone, as it did
+# before the plane format rule. A start that did not decode the firmware's format then admits A8B8G8R8.
+$formatAnchor='Bc250SourceModeAdmitted(DisplaySourcePlanned(Device), Source->Format.Graphics.PixelFormat)'
+if (($code.Split(@($formatAnchor),[StringSplitOptions]::None)).Count -ne 2) { throw 'Format mutation anchor not unique' }
+$variants['format-by-switch']=$code.Replace($formatAnchor,'Bc250SourceModeAdmitted(Device->ComposedSourceModes, Source->Format.Graphics.PixelFormat)')
+foreach($name in @('current','wrong-clock','format-by-switch')) {
     $dir=Join-Path $Out $name
     New-Item -ItemType Directory -Force $dir | Out-Null
     [IO.File]::WriteAllText("$dir/connector_modes_actual.inc",$variants[$name])

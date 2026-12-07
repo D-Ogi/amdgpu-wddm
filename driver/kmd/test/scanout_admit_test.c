@@ -485,10 +485,11 @@ int main(void)
     // nothing at the mode's own stride, must pass. A list with A16B16G16R16F gave a full-screen swap chain of
     // that format a mode and then a refused flip (HLK FSPresentMS, four cases).
     {
-        int composed;
-        for (composed = 0; composed <= 1; composed++) {
+        // Each set of plan classes that a start can have (display_modes.h), and the two that no start has yet.
+        unsigned long planned;
+        for (planned = 0; planned <= (BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64); planned++) {
             unsigned long formats[BC250_SOURCE_MODE_MAX];
-            const unsigned long count = Bc250SourceModeFormats(composed, formats, BC250_SOURCE_MODE_MAX);
+            const unsigned long count = Bc250SourceModeFormats(planned, formats, BC250_SOURCE_MODE_MAX);
             CHECK(count >= 1 && count <= BC250_SOURCE_MODE_MAX);
             for (i = 0; i < count && i < BC250_SOURCE_MODE_MAX; i++) {
                 Inherited(&c);
@@ -508,11 +509,11 @@ int main(void)
             Inherited(&c);
             c.Format = i;
             if (row) { c.Pitch = POST_WIDTH * row->bytes_per_pixel; c.Size = (unsigned long long)c.Pitch * POST_HEIGHT; }
-            if (Bc250SourceModeAdmitted(1, i)) CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);
-            if (Admit(&c, &pitch, &bytes) == BC250_SCANOUT_FORMAT) {
-                CHECK(!Bc250SourceModeAdmitted(0, i) && !Bc250SourceModeAdmitted(1, i));
-                CHECK(Bc250SourceModeStride(i, POST_PITCH) == 0);
+            for (planned = 0; planned <= (BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64); planned++) {
+                if (Bc250SourceModeAdmitted(planned, i)) CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);
+                if (Admit(&c, &pitch, &bytes) == BC250_SCANOUT_FORMAT) CHECK(!Bc250SourceModeAdmitted(planned, i));
             }
+            if (Admit(&c, &pitch, &bytes) == BC250_SCANOUT_FORMAT) CHECK(Bc250SourceModeStride(i, POST_PITCH) == 0);
             // The clause is one function for both sides (plane_format.h): it answers as the admission does.
             CHECK((Bc250PlaneScanoutBytes(i) != 0) == (Admit(&c, &pitch, &bytes) != BC250_SCANOUT_FORMAT));
             if (row && Bc250PlaneScanoutBytes(i)) CHECK(Bc250PlaneScanoutBytes(i) == row->bytes_per_pixel);

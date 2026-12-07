@@ -94,6 +94,35 @@ static void InheritedStartCases(void)
         d.Modeset.EdidValid=TRUE;d.Modeset.DpcdValid=TRUE;d.DcnWriteEnabled=TRUE;
         d.Dxgk.DxgkCbSynchronizeExecution=&d;d.Dxgk.DxgkCbQueueDpc=&d;d.Dxgk.DxgkCbIndicateChildStatus=&d;
         CHECK(!ConnectorNeedsInherited(&d));
+        d.Modeset.Modes.Count=1;
+        d.Modeset.Modes.Modes[0].Width=1920;d.Modeset.Modes.Modes[0].Height=1080;
+        {
+            // BD-407: the free inherited pipe of the static route (the state after a refused connector start).
+            // The check admits an A8B8G8R8 mode (32) only on a start whose flip programs that format: the full
+            // table and the decoded firmware format. The firmware's format (21) passes on each start.
+            DXGKARG_ISSUPPORTEDVIDPN supported={&d,FALSE};
+            unsigned composed,decoded;
+            memset(&commitSource,0,sizeof(commitSource));memset(&commitPath,0,sizeof(commitPath));
+            commitSource.Type=D3DKMDT_RMT_GRAPHICS;
+            commitSource.Format.Graphics.PrimSurfSize.cx=1920;commitSource.Format.Graphics.PrimSurfSize.cy=1080;
+            commitSource.Format.Graphics.VisibleRegionSize=commitSource.Format.Graphics.PrimSurfSize;
+            commitSource.Format.Graphics.Stride=d.Post.Pitch;
+            commitPath.VidPnTargetId=BC250_CHILD_UID;
+            commitPath.ContentTransformation.Rotation=D3DKMDT_VPPR_IDENTITY;
+            commitPath.ContentTransformation.Scaling=D3DKMDT_VPPS_IDENTITY;commitTarget=signal;
+            d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryInterface;
+            sourceIsPinned=targetIsPinned=TRUE;commitPaths=1;
+            for(composed=0;composed<=1;composed++)for(decoded=0;decoded<=1;decoded++) {
+                d.ComposedSourceModes=(int)composed;d.DcnPlaneFormats=(BOOLEAN)decoded;
+                commitSource.Format.Graphics.PixelFormat=21;
+                CHECK(Bc250IsSupportedVidPn(&d,&supported)==STATUS_SUCCESS && supported.IsVidPnSupported);
+                commitSource.Format.Graphics.PixelFormat=32;
+                CHECK(Bc250IsSupportedVidPn(&d,&supported)==STATUS_SUCCESS &&
+                    supported.IsVidPnSupported==(BOOLEAN)(composed && decoded));
+            }
+            CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs);
+            d.ComposedSourceModes=TRUE;d.DcnPlaneFormats=TRUE;
+        }
         // An earlier source list can contain additional modes. None may escape
         // the inherited-only route once connector programming is unavailable.
         d.Modeset.Modes.Count=2;
@@ -124,6 +153,13 @@ static void InheritedStartCases(void)
         commitPath.ContentTransformation.Rotation=D3DKMDT_VPPR_IDENTITY;
         commitPath.ContentTransformation.Scaling=D3DKMDT_VPPS_IDENTITY;commitTarget=signal;
         d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryInterface;args.hFunctionalVidPn=&d;
+        CHECK(CommitVidPnCore(&d,&args)==STATUS_SUCCESS && d.ModeActive);
+        // BD-407: the static route by selection has the fixed pipe for each of the nine reasons, so the commit
+        // refuses A8B8G8R8 at the stride of the mode, with the full table and the decoded firmware format.
+        CHECK(d.ComposedSourceModes && d.DcnPlaneFormats);
+        commitSource.Format.Graphics.PixelFormat=32;
+        CHECK(CommitVidPnCore(&d,&args)<0);
+        commitSource.Format.Graphics.PixelFormat=21;
         CHECK(CommitVidPnCore(&d,&args)==STATUS_SUCCESS && d.ModeActive);
         CHECK(!memcmp(&saved,&d.Modeset.InheritedPipe,sizeof(saved)) && d.Modeset.InheritedSupport==support);
         CHECK(pipeWrites==0 && commitPrograms==0 && commitTransactions==0);

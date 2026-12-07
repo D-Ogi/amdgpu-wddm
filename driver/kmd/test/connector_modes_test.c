@@ -39,7 +39,9 @@ typedef struct {
     UINT Type;
     struct { struct { REGION PrimSurfSize,VisibleRegionSize; ULONG PixelFormat,Stride; } Graphics; } Format;
 } D3DKMDT_VIDPN_SOURCE_MODE;
-typedef struct { int ComposedSourceModes; int FullWddm; } BC250_DEVICE;
+/* DcnPlaneFormats and Modeset.InheritedFixed: the two start facts of the plane format rule (plane_format.h). */
+typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats;
+    struct { int InheritedFixed; } Modeset; } BC250_DEVICE;
 #include "edid.h"
 #include "display_modes.h"
 #include "dcn_translate.h"
@@ -116,6 +118,34 @@ int main(void)
     path.ContentTransformation.Scaling = 2; CHECK(!ConnectorPathValid(&device,&path));
     path.ContentTransformation.Scaling = D3DKMDT_VPPS_UNPINNED; CHECK(ConnectorPathValid(&device,&path));
     path.VisibleFromActiveBROffset.cx = 1; CHECK(!ConnectorPathValid(&device,&path));
+    /* BD-407: the connector route admits a source format only when the flip of this start programs it. The
+       firmware's format (21) passes on each start. A8B8G8R8 (32) and A2B10G10R10 (31) need the composed list
+       and the decoded firmware format. A16B16G16R16F (113) has no stride, so it has no mode on any start. */
+    {
+        static const ULONG other[] = { 32, 31 };
+        unsigned composed, decoded, k;
+        snapshot.Sink.Kind = 1; snapshot.Sink.TargetCount = 2;
+        for (composed = 0; composed <= 1; composed++) for (decoded = 0; decoded <= 1; decoded++) {
+            device.ComposedSourceModes = (int)composed; device.DcnPlaneFormats = (int)decoded;
+            source.Format.Graphics.PixelFormat = 21; source.Format.Graphics.Stride = 7680;
+            CHECK(DisplaySourcePlanned(&device) == Bc250SourcePlanClasses((int)composed,(int)decoded,0));
+            CHECK(ConnectorSourceMatches(&device,&source,t));
+            for (k = 0; k < 2; k++) {
+                source.Format.Graphics.PixelFormat = other[k];
+                CHECK(ConnectorSourceMatches(&device,&source,t) == (BOOLEAN)(composed && decoded));
+                CHECK((ConnectorFindTiming(&device,&snapshot,&source,&signal) == t) == (composed && decoded));
+            }
+            source.Format.Graphics.PixelFormat = 113; source.Format.Graphics.Stride = 15360;
+            CHECK(!ConnectorSourceMatches(&device,&source,t));
+        }
+        /* The fixed inherited pipe closes the rule too. No start of the connector route has it (connector.c
+           ConnectorNeedsInherited), so this row holds the helper to the rule and not to the route. */
+        device.ComposedSourceModes = 1; device.DcnPlaneFormats = 1; device.Modeset.InheritedFixed = 1;
+        source.Format.Graphics.PixelFormat = 32; source.Format.Graphics.Stride = 7680;
+        CHECK(DisplaySourcePlanned(&device) == 0 && !ConnectorSourceMatches(&device,&source,t));
+        device.Modeset.InheritedFixed = 0;
+        CHECK(DisplaySourcePlanned(&device) == BC250_SOURCE_PLAN_32 && ConnectorSourceMatches(&device,&source,t));
+    }
     printf("connector modes: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;
 }

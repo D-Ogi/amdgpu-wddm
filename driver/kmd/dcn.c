@@ -2023,12 +2023,14 @@ NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device)
 // detach has no valid runtime surface, the flip path refuses every format, so the answer is no. The trailer of
 // 0.7.216.62 to 0.7.216.103 refused the other formats for every enabled connector, so on a DP screen an RGBA8
 // chain was never a scan-out primary and DWM composed it.
+// BD-407: the rule itself is Bc250PlaneFormatsOpen (plane_format.h), and this function gives it the four facts of
+// the device at this moment. The source mode list reads the same rule for each steady state of the start
+// (display.c DisplaySourcePlanned), so it has no format that this answer refuses when the mode is on screen.
 BOOLEAN DcnPlaneFormatsOpen(_In_ BC250_DEVICE* Device)
 {
-    if (!Device->DcnPlaneFormats) return FALSE;
-    if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0))
-        return InterlockedCompareExchange(&Device->RuntimePostValid, 0, 0) != 0;
-    return !Device->Modeset.InheritedFixed;
+    const BOOLEAN runtime = (BOOLEAN)(InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0) != 0);
+    const BOOLEAN surface = (BOOLEAN)(runtime && InterlockedCompareExchange(&Device->RuntimePostValid, 0, 0) != 0);
+    return (BOOLEAN)Bc250PlaneFormatsOpen(Device->DcnPlaneFormats, Device->Modeset.InheritedFixed, runtime, surface);
 }
 
 void DcnPipeConnectorPlan(_Inout_ BC250_DEVICE* Device, ULONG DetPlane1)

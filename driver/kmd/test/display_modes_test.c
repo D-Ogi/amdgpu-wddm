@@ -1,7 +1,7 @@
 // Host test of display_modes.h (0.7.201): the pixel formats of the VidPN source modes display.c offers, the set
-// CommitVidPn and IsSupportedVidPn accept, and the stride of each mode. Built with no WDK header by
-// run_display_modes.ps1. The D3DDDIFORMAT numbers below are checked against d3dukmdt.h by wddm.c's C_ASSERTs on
-// the shared table; here they only name the expected rows.
+// CommitVidPn and IsSupportedVidPn accept, the plan classes of a start, and the stride of each mode. Built with
+// no WDK header by run_display_modes.ps1. The D3DDDIFORMAT numbers below are checked against d3dukmdt.h by
+// wddm.c's C_ASSERTs on the shared table; here they only name the expected rows.
 #include <stdio.h>
 #include "../display_modes.h"
 
@@ -24,17 +24,18 @@ int main(void)
     unsigned long f[BC250_SOURCE_MODE_MAX];
     unsigned long n, i, j;
 
-    // Display-only table (and the OfferComposedSourceModes switch at 0): the one mode of 0.7.200.1.
+    // No plan class (the display-only table, the OfferComposedSourceModes switch at 0, and a start whose flip
+    // keeps the firmware's format): the one mode of 0.7.200.1.
     n = Bc250SourceModeFormats(0, f, BC250_SOURCE_MODE_MAX);
     CHECK(n == 1);
     CHECK(f[0] == FMT_A8R8G8B8);
 
-    // Full table: the scan-out format first (the desktop takes the first GDI format), then the composed formats
-    // that DXGI names and that a flip can show: R8G8B8A8 and R10G10B10A2. X8R8G8B8 has no DXGI display format
-    // and stays out. A8 is COMPOSED and DXGI names it (A8_UNORM), but one byte is not a displayable pixel, so it
-    // stays out too. R16G16B16A16_FLOAT is COMPOSED and DXGI names it, but the flip admission refuses it
-    // (scanout_admit.h), so it has no source mode (BD-407).
-    n = Bc250SourceModeFormats(1, f, BC250_SOURCE_MODE_MAX);
+    // The 32-bit plan class: the scan-out format first (the desktop takes the first GDI format), then the
+    // composed formats that DXGI names and that a flip can show: R8G8B8A8 and R10G10B10A2. X8R8G8B8 has no DXGI
+    // display format and stays out. A8 is COMPOSED and DXGI names it (A8_UNORM), but one byte is not a
+    // displayable pixel, so it stays out too. R16G16B16A16_FLOAT is COMPOSED and DXGI names it, but the flip
+    // admission refuses it (scanout_admit.h), so it has no source mode (BD-407).
+    n = Bc250SourceModeFormats(BC250_SOURCE_PLAN_32, f, BC250_SOURCE_MODE_MAX);
     CHECK(n == 3);
     CHECK(f[0] == FMT_A8R8G8B8);
     CHECK(f[1] == FMT_A8B8G8R8);
@@ -52,7 +53,7 @@ int main(void)
     // A short caller buffer: the count is the full count, nothing is written past Max.
     {
         unsigned long two[3] = {0, 0, 0xdeadbeeful};
-        CHECK(Bc250SourceModeFormats(1, two, 2) == 3);
+        CHECK(Bc250SourceModeFormats(BC250_SOURCE_PLAN_32, two, 2) == 3);
         CHECK(two[0] == FMT_A8R8G8B8 && two[1] == FMT_A8B8G8R8 && two[2] == 0xdeadbeeful);
     }
 
@@ -60,23 +61,88 @@ int main(void)
     CHECK(WddmSurfaceFormatBpp(FMT_A16B16G16R16F, BC250_SURFACE_COMPOSED) == 8);
     CHECK(WddmSurfaceFormatBpp(FMT_A16B16G16R16F, BC250_SURFACE_SCANOUT) == 0);
 
+    // The 64-bit plan class alone gives no format of 4 bytes: a class is the pixel size of the plan, and RGBA8
+    // and RGB10A2 need the 32-bit class. It gives no FP16 mode either while the format clause refuses the row,
+    // so the class and the clause are two conditions and neither replaces the other.
+    n = Bc250SourceModeFormats(BC250_SOURCE_PLAN_64, f, BC250_SOURCE_MODE_MAX);
+    CHECK(n == 1 && f[0] == FMT_A8R8G8B8);
+    n = Bc250SourceModeFormats(BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64, f, BC250_SOURCE_MODE_MAX);
+    CHECK(n == 3 && f[0] == FMT_A8R8G8B8 && f[1] == FMT_A8B8G8R8 && f[2] == FMT_A2B10G10R10);
+    CHECK(Bc250SourcePlanHas(BC250_SOURCE_PLAN_32, 4) && !Bc250SourcePlanHas(BC250_SOURCE_PLAN_32, 8));
+    CHECK(Bc250SourcePlanHas(BC250_SOURCE_PLAN_64, 8) && !Bc250SourcePlanHas(BC250_SOURCE_PLAN_64, 4));
+    for (i = 0; i <= 32; ++i) {
+        // Only 4 and 8 bytes have a class. 12 and 16 bytes (the 96-bit and 128-bit formats) have none.
+        if (i != 4 && i != 8) CHECK(!Bc250SourcePlanHas(BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64, i));
+        CHECK(!Bc250SourcePlanHas(0, i));
+    }
+
+    // The plan classes of a start follow the plane format rule of the flip (plane_format.h), for each value of
+    // its four facts: the firmware's format decoded, the fixed inherited pipe, a runtime mode on screen, and
+    // the surface of that mode. The list is asked once and the flips come later, so the invariant is over each
+    // steady state of the start (a state with a surface): a format that the list has is a format that the flip
+    // programs. The two transitions of a start, the first runtime commit and the restore of the inherited
+    // mode, change only the third fact, which the list does not read.
+    {
+        int decoded, fixed, runtime, composed;
+        unsigned open_starts = 0;
+        for (composed = 0; composed <= 1; ++composed)
+        for (decoded = 0; decoded <= 1; ++decoded)
+        for (fixed = 0; fixed <= 1; ++fixed) {
+            const unsigned long planned = Bc250SourcePlanClasses(composed, decoded, fixed);
+            const int offered = Bc250PlaneFormatsOffered(decoded, fixed);
+            n = Bc250SourceModeFormats(planned, f, BC250_SOURCE_MODE_MAX);
+            CHECK(planned == (composed && decoded && !fixed ? BC250_SOURCE_PLAN_32 : 0ul));
+            CHECK(offered == (decoded && !fixed));
+            CHECK(n == (planned ? 3ul : 1ul) && f[0] == FMT_A8R8G8B8);
+            for (runtime = 0; runtime <= 1; ++runtime) {
+                // The steady states: the inherited mode (no runtime mode; the surface fact is not read), and a
+                // runtime mode with its surface.
+                const int open = Bc250PlaneFormatsOpen(decoded, fixed, runtime, 1);
+                CHECK(open == Bc250PlaneFormatsOpen(decoded, fixed, runtime, runtime ? 1 : 0));
+                for (i = 1; i < n && i < BC250_SOURCE_MODE_MAX; ++i) CHECK(open);
+                if (offered) CHECK(open);
+                // A runtime mode without a surface takes no flip, in each format.
+                if (runtime) CHECK(!Bc250PlaneFormatsOpen(decoded, fixed, 1, 0));
+            }
+            // The rule is exact for the starts that exist: a start that is not offered has a steady state where
+            // the flip refuses the format (the inherited mode), so nothing that works is taken from the list.
+            if (!offered) CHECK(!Bc250PlaneFormatsOpen(decoded, fixed, 0, 1));
+            open_starts += planned ? 1u : 0u;
+        }
+        CHECK(open_starts == 1);
+        // Unit A, and each start of the connector route: the firmware's format decoded, no fixed pipe. The three
+        // formats by name, which is the list that Steel Nomad ran with (0.7.201 and later).
+        n = Bc250SourceModeFormats(Bc250SourcePlanClasses(1, 1, 0), f, BC250_SOURCE_MODE_MAX);
+        CHECK(n == 3 && f[0] == FMT_A8R8G8B8 && f[1] == FMT_A8B8G8R8 && f[2] == FMT_A2B10G10R10);
+        // The static route by selection (ConnectorStartInherited sets the fixed pipe), and a start with
+        // EnableScanoutPlaneFormats 0 or a firmware format that did not decode.
+        n = Bc250SourceModeFormats(Bc250SourcePlanClasses(1, 1, 1), f, BC250_SOURCE_MODE_MAX);
+        CHECK(n == 1 && f[0] == FMT_A8R8G8B8);
+        n = Bc250SourceModeFormats(Bc250SourcePlanClasses(1, 0, 0), f, BC250_SOURCE_MODE_MAX);
+        CHECK(n == 1 && f[0] == FMT_A8R8G8B8);
+        CHECK(!Bc250SourceModeAdmitted(Bc250SourcePlanClasses(1, 1, 1), FMT_A8B8G8R8));
+        CHECK(!Bc250SourceModeAdmitted(Bc250SourcePlanClasses(1, 0, 0), FMT_A2B10G10R10));
+        CHECK(Bc250SourceModeAdmitted(Bc250SourcePlanClasses(1, 1, 0), FMT_A8B8G8R8));
+        CHECK(Bc250SourceModeAdmitted(Bc250SourcePlanClasses(1, 1, 0), FMT_A2B10G10R10));
+    }
+
     // What CommitVidPn and IsSupportedVidPn accept follows the offer exactly.
     CHECK(Bc250SourceModeAdmitted(0, FMT_A8R8G8B8));
     CHECK(!Bc250SourceModeAdmitted(0, FMT_A8B8G8R8));
     CHECK(!Bc250SourceModeAdmitted(0, FMT_A2B10G10R10));
     CHECK(!Bc250SourceModeAdmitted(0, FMT_A16B16G16R16F));
-    CHECK(Bc250SourceModeAdmitted(1, FMT_A8R8G8B8));
-    CHECK(Bc250SourceModeAdmitted(1, FMT_A8B8G8R8));
-    CHECK(Bc250SourceModeAdmitted(1, FMT_A2B10G10R10));
-    CHECK(!Bc250SourceModeAdmitted(1, FMT_A16B16G16R16F));
-    CHECK(!Bc250SourceModeAdmitted(1, FMT_X8R8G8B8));
-    CHECK(!Bc250SourceModeAdmitted(1, FMT_X8B8G8R8));
-    CHECK(!Bc250SourceModeAdmitted(1, FMT_A2R10G10B10));
-    CHECK(!Bc250SourceModeAdmitted(1, 0));
+    CHECK(Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_A8R8G8B8));
+    CHECK(Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_A8B8G8R8));
+    CHECK(Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_A2B10G10R10));
+    CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_A16B16G16R16F));
+    CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_X8R8G8B8));
+    CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_X8B8G8R8));
+    CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_A2R10G10B10));
+    CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,0));
     // The 1-byte composed row (A8, the DirectComposition atlases of 0.7.207) is a shared surface and never a
     // source mode, with the composed table and without it. Its bytes are still 1 at the composed stage.
     CHECK(!Bc250SourceModeAdmitted(0, FMT_A8));
-    CHECK(!Bc250SourceModeAdmitted(1, FMT_A8));
+    CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_A8));
     CHECK(WddmSurfaceFormatBpp(FMT_A8, BC250_SURFACE_COMPOSED) == 1);
     CHECK(WddmSurfaceFormatBpp(FMT_A8, BC250_SURFACE_SCANOUT) == 0);
     {
@@ -110,7 +176,7 @@ int main(void)
         // The stride and the flip admission agree for every number: a stride only for a scan-out row, and a
         // stride for every offered format.
         CHECK((Bc250SourceModeStride(i, 7680) != 0) == (WddmSurfaceFormatBpp(i, BC250_SURFACE_SCANOUT) != 0));
-        if (Bc250SourceModeAdmitted(1, i)) CHECK(Bc250SourceModeStride(i, 7680) != 0);
+        if (Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,i)) CHECK(Bc250SourceModeStride(i, 7680) != 0);
     }
     // The largest pitch of 4-byte pixels keeps its value; the product cannot pass 32 bits at 4 bytes a pixel.
     CHECK(Bc250SourceModeStride(FMT_A8R8G8B8, 0xfffffffcul) == 0xfffffffcul);

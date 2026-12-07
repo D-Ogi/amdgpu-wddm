@@ -67,6 +67,7 @@ typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled;stru
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;BOOLEAN InheritedSignalValid,InheritedTmds;BC250_MODESET Modeset;
     BOOLEAN ModeActive,CommitSeen; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
     ULONG Rotation;                     /* BD-247: the committed path rotation value */
+    BOOLEAN DcnPlaneFormats;            /* BD-407: the start decoded the firmware's plane format (plane_format.h) */
     volatile long CommitPowerOnly;      /* BD-195: power transitions answered without programming */
     struct {ULONG StartAccepted,StartPreserved;} Connector;
     struct {NTSTATUS (*DxgkCbQueryVidPnInterface)(void*,unsigned,const struct TEST_VIDPN_INTERFACE**);
@@ -127,6 +128,7 @@ static unsigned cursorRefreshes;static ULONG cursorRefreshRotation;
 static void DcnCursorRefresh(BC250_DEVICE* d){cursorRefreshes++;cursorRefreshRotation=d->Rotation;}
 #include "inherited_timing_fixture.h"
 #include "inherited_commit_fixture.h"
+#include "display_modes.h"          /* BD-407: DisplaySourcePlanned of display.c reads the plan classes */
 #include "inherited_actual.inc"
 #include "display_timing_actual.inc"
 #include "../cross_adapter.h"

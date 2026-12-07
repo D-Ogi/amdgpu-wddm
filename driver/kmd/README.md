@@ -369,28 +369,41 @@ geometry in more than one pixel format. `display_modes.h` gives the list. The li
 surface format table (`driver/contract/amdgpu_wddm_surface_format.h`):
 
 1. `A8R8G8B8`. This is the format of the firmware's plane, and it is always first.
-2. With the full table only: `A8B8G8R8` and `A2B10G10R10`. These are the composed rows that DXGI can name
-   (`R8G8B8A8_UNORM`, `R10G10B10A2_UNORM`) and that the flip admission takes.
+2. `A8B8G8R8` and `A2B10G10R10`, when the flip of this start programs them. These are the composed rows
+   that DXGI can name (`R8G8B8A8_UNORM`, `R10G10B10A2_UNORM`) and that the flip admission takes.
 
 Each format of the list passes the format clause of the flip admission (`Bc250PlaneScanoutBytes`,
 `plane_format.h`). The list and `Bc250ScanoutAdmit` call the same function. A committed source mode gives
 its format to the primary of the source, and the first flip of that primary goes through the admission.
-A mode in a format that the clause refuses is thus a mode whose flip fails (BD-407).
+A mode in a format that the flip refuses is thus a mode whose flip fails (BD-407).
+
+Step 2 has three conditions, and the list reads them through one function (`DisplaySourcePlanned`,
+`display.c`):
+
+- The full table, with `OfferComposedSourceModes` not 0.
+- The start decoded the firmware's plane format (`wddm: plane formats on` in the log).
+- The inherited pipe is not the fixed one. The static route by selection has the fixed pipe
+  (`connector: inherited-only child` in the log, and `fixed 1` in the `inherited:` line of a scaled
+  firmware mode).
+
+The last two are the start inputs of the plane format rule of the flip (`Bc250PlaneFormatsOpen`,
+`plane_format.h`). The flip and the scan-out caps trailer read that rule at the moment of the flip
+(`DcnPlaneFormatsOpen`, `dcn.c`). The list reads it for each steady state of the start
+(`Bc250PlaneFormatsOffered`). On a start that fails a condition, the list holds `A8R8G8B8` only. Before
+this rule such a start offered the two other formats, and the flip refused them.
 
 `A16B16G16R16F` (`R16G16B16A16_FLOAT`) has no source mode. From 0.7.201 until the fix of BD-407 the list
 held it, and a full-screen swap chain of that format failed in `SetFullscreenState`. The UMDs present a
 buffer of that format through composition, as before. The plan that gives the format a source mode again
 is `docs/design/fp16-scanout.md`.
 
-The clause does not ask if this start programs a plane format (`DcnPlaneFormatsOpen`, `dcn.c`). That part
-of the rule is an open point of the same design page.
-
 `CommitVidPn` and `IsSupportedVidPn` accept a pinned source mode only in a format of the list.
 `CommitVidPn` writes one log line when the committed format changes:
 `display: CommitVidPn source WxH format F stride S`.
 
 Up to 0.7.200.1 the list held `A8R8G8B8` only. 3DMark Steel Nomad then stopped with "Display mode list not
-found for given format" (lab session native-caps349). `tools/win/dxgimodes` lists the KMT and DXGI mode
+found for given format" (lab session native-caps349). A start that fails a condition of step 2 has that
+list again. `tools/win/dxgimodes` lists the KMT and DXGI mode
 lists for each format. Use it to measure the change. To turn step 2 off, set the REG_DWORD
 `OfferComposedSourceModes` to 0 under the service's `Parameters` key and restart the adapter. The INF does
 not write this value, and the default is 1.

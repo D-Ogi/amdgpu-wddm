@@ -1161,6 +1161,19 @@ static NTSTATUS FillSignalInfo(_In_ const BC250_DEVICE* Device, _Out_ D3DKMDT_VI
     return STATUS_SUCCESS;
 }
 
+// BD-407: the plan classes that the owner of the pipe can plan for a source mode of this start in a format other
+// than the firmware's (display_modes.h). The source mode list of each route, IsSupportedVidPn and CommitVidPn
+// read this one answer, so the list holds no mode that the check or the commit refuses for its format. The
+// answer comes from the plane format rule of the flip (plane_format.h): the flip admission and the scan-out
+// capabilities read that rule at the moment of the flip (dcn.c DcnPlaneFormatsOpen), and this function reads it
+// for each steady state of the start. It is the body of DisplayPathSourceFormats of
+// docs/design/fp16-scanout.md; the target mode becomes an input with the 64-bit plan of the connector commit.
+static ULONG DisplaySourcePlanned(const BC250_DEVICE* Device)
+{
+    return Bc250SourcePlanClasses(Device->ComposedSourceModes, Device->DcnPlaneFormats,
+                                  Device->Modeset.InheritedFixed);
+}
+
 // Display modes (modeset.c): every size of this start's mode list, each in every pixel format of display_modes.h.
 // The native size keeps the firmware's pitch; a smaller size gets the pitch its primary allocation will have
 // (DcnPrimaryPitch, gdi_admission.h). With a scaling pinned on the path, only the sizes that scaling admits.
@@ -1177,9 +1190,9 @@ static NTSTATUS OfferSourceMode(_In_ const BC250_DEVICE* Device, _In_ const DXGK
     const ULONG filter = ScalingPinned(PathScaling) ? ScalingFromPath(PathScaling) : BC250_SCALING_COUNT;
     ULONG size, offered = 0;
 
-    // One mode per pixel format of display_modes.h: the firmware's format first, then (full table only) the other
-    // formats that the flip admission takes, so that DXGI lists modes for them too.
-    count = Bc250SourceModeFormats(Device->ComposedSourceModes, formats, BC250_SOURCE_MODE_MAX);
+    // One mode per pixel format of display_modes.h: the firmware's format first, then the other formats that the
+    // flip of this start programs (DisplaySourcePlanned), so that DXGI lists modes for them too.
+    count = Bc250SourceModeFormats(DisplaySourcePlanned(Device), formats, BC250_SOURCE_MODE_MAX);
     if (count == 0 || count > BC250_SOURCE_MODE_MAX) return STATUS_GRAPHICS_INVALID_PIXELFORMAT;
     status = VidPn->pfnCreateNewSourceModeSet(hVidPn, SourceId, &hSet, &set);
     if (!NT_SUCCESS(status)) return status;
@@ -1330,7 +1343,7 @@ static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
         Mode->Format.Graphics.PrimSurfSize.cy != Device->Post.Height) return "source-size";
     if (Mode->Format.Graphics.VisibleRegionSize.cx != Device->Post.Width ||
         Mode->Format.Graphics.VisibleRegionSize.cy != Device->Post.Height) return "source-visible";
-    if (!Bc250SourceModeAdmitted(Device->ComposedSourceModes,(ULONG)Mode->Format.Graphics.PixelFormat)) return "source-format";
+    if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(Device),(ULONG)Mode->Format.Graphics.PixelFormat)) return "source-format";
     if (Mode->Format.Graphics.Stride != Bc250SourceModeStride((ULONG)Mode->Format.Graphics.PixelFormat,Device->Post.Pitch)) return "source-stride";
     if (Target->ActiveSize.cx != actual->ActiveSize.cx || Target->ActiveSize.cy != actual->ActiveSize.cy) return "target-active";
     if (Target->TotalSize.cx != actual->TotalSize.cx || Target->TotalSize.cy != actual->TotalSize.cy) return "target-total";
@@ -1390,7 +1403,7 @@ static BOOLEAN ConnectorSourceMatches(const BC250_DEVICE* Device,
         Source->Format.Graphics.PrimSurfSize.cy == Timing->VActive &&
         Source->Format.Graphics.VisibleRegionSize.cx == Timing->HActive &&
         Source->Format.Graphics.VisibleRegionSize.cy == Timing->VActive &&
-        Bc250SourceModeAdmitted(Device->ComposedSourceModes, Source->Format.Graphics.PixelFormat) &&
+        Bc250SourceModeAdmitted(DisplaySourcePlanned(Device), Source->Format.Graphics.PixelFormat) &&
         Source->Format.Graphics.Stride == Bc250SourceModeStride(Source->Format.Graphics.PixelFormat,
             DcnPrimaryPitch(Timing->HActive));
 }
@@ -1434,7 +1447,7 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTO
     ULONG formats[BC250_SOURCE_MODE_MAX], count, i, j, n, offered = 0;
     NTSTATUS status = VidPn->pfnCreateNewSourceModeSet(VidPnHandle, 0, &handle, &set);
     if (!NT_SUCCESS(status)) return status;
-    count = Bc250SourceModeFormats(Device->ComposedSourceModes, formats, BC250_SOURCE_MODE_MAX);
+    count = Bc250SourceModeFormats(DisplaySourcePlanned(Device), formats, BC250_SOURCE_MODE_MAX);
     for (i = 0; i < Snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
         const BC250_TARGET_TIMING* t = &Snapshot->Sink.Targets[i];
         if (!(Eligible & (1ull << i))) continue;
@@ -1691,7 +1704,7 @@ NTSTATUS Bc250IsSupportedVidPn(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_ISSUP
             const ULONG height = (ULONG)mode.Format.Graphics.PrimSurfSize.cy;
             const ULONG support = ModesetScalingSupport(device, width, height);
             const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
-            if (!Bc250SourceModeAdmitted(device->ComposedSourceModes, (unsigned long)mode.Format.Graphics.PixelFormat) ||
+            if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(device), (unsigned long)mode.Format.Graphics.PixelFormat) ||
                 support == 0)
                 IsSupportedVidPn->IsVidPnSupported = FALSE;
             else if (NT_SUCCESS(topology->pfnAcquireFirstPathInfo(hTopology, &path)) && path != NULL)
@@ -1988,12 +2001,13 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
 
     // The timing on the wire never changes. The source mode is one of this start's sizes (modeset.c: the native
     // one, or a smaller one that pipe 0's scaler puts on the native timing), in a format that display_modes.h
-    // offers. Each of those formats passes the format clause of the flip admission (BD-407), and the flip programs
-    // the plane's pixel format (plane_format.h). Each change of the committed format or size is logged once.
+    // offers. Each of those formats passes the format clause of the flip admission (BD-407), and the flip of this
+    // start programs the plane's pixel format (DisplaySourcePlanned, plane_format.h). Each change of the
+    // committed format or size is logged once.
     if (mode.Type != D3DKMDT_RMT_GRAPHICS ||
         ModesetScalingSupport(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
                               (ULONG)mode.Format.Graphics.PrimSurfSize.cy) == 0 ||
-        !Bc250SourceModeAdmitted(device->ComposedSourceModes, (unsigned long)mode.Format.Graphics.PixelFormat))
+        !Bc250SourceModeAdmitted(DisplaySourcePlanned(device), (unsigned long)mode.Format.Graphics.PixelFormat))
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
     {
         const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
