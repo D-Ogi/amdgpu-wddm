@@ -2,8 +2,9 @@
 
 BD-407. This page is a design. FP16 scan-out is not implemented, and no part of it is measured on a lab
 unit. Two parts have code. The display planner accepts a 64-bit source format
-(`driver/shim/bc250_dml201.h`), and no caller sets it. The source mode list follows the format clause of
-the flip admission (`driver/kmd/display_modes.h`), so the driver offers no FP16 source mode.
+(`driver/shim/bc250_dml201.h`), and no caller sets it. The source mode list follows the format clause and
+the plane format rule of the flip (`driver/kmd/display_modes.h`), so the driver offers no FP16 source mode
+and no mode in a format that the flip of the start refuses.
 
 Each statement of this page has one of four origins. *Source* is a statement that was read in the source
 at the named revision. *Host* is a result of a host test on the development PC. *Record* is a statement of
@@ -126,16 +127,64 @@ offer, the connector offer, `IsSupportedVidPn` and `CommitVidPn` use that list. 
 `scanout-admit` holds each offered format against the admission, and the gate `display-modes` holds the
 list.
 
-The clause is necessary for a source mode. It is not the full rule. When the RGBA16F row gets the
-`SCANOUT_PRIMARY` flag and a plane encoding, the offer still needs a valid 64-bit plan for the target.
+The clause is necessary for a source mode. It is not the full rule. The second part is the plan class.
 
-One part of the rule is open. *Source.* The flip programs a plane format other than the firmware's only
-when the start decoded the firmware's format and `InheritedFixed` is clear (`DcnPlaneFormatsOpen`). On
-each other start the flip refuses an `A8B8G8R8` and an `A2B10G10R10` primary, and the list still has the
-two formats. That is the same defect class. This work does not change it. On such a start the list would
-hold `A8R8G8B8` only, which is the list of 0.7.200.1 where Steel Nomad stopped. *Inferred.* What a
-full-screen swap chain of `R8G8B8A8_UNORM` does on such a start today is not measured. A start with
-`EnableScanoutPlaneFormats` 0 gives that state on unit A, and it is measurement 0c of this page.
+### The one rule of the source formats
+
+A source mode is offered and admitted only in a format that the owner of the pipe can plan. The display
+plan depends on the pixel size of the plane and not on the format, so the rule has two plan classes: the
+32-bit class and the 64-bit class (`BC250_SOURCE_PLAN_32`, `BC250_SOURCE_PLAN_64`,
+`driver/kmd/display_modes.h`). The firmware's format needs no class, because each owner scans it out.
+
+*Source.* The flip has a plane format rule: it programs a format other than the firmware's when the
+start decoded the firmware's format, and a runtime mode with its surface is on screen or the inherited
+pipe is not the fixed one. The rule is one function, `Bc250PlaneFormatsOpen`
+(`driver/kmd/plane_format.h`). Three readers use it:
+
+- The flip admission and the scan-out capabilities for user mode read it at the moment of the flip
+  (`DcnPlaneFormatsOpen`, `driver/kmd/dcn.c`).
+- The source mode list reads it for each steady state of the start: the inherited mode on screen, and a
+  runtime mode with its surface on screen (`Bc250PlaneFormatsOffered`). A yes in each state gives the
+  32-bit class.
+- `DxgkDdiIsSupportedVidPn` and `DxgkDdiCommitVidPn` read the answer of the list, on the static route and
+  on the connector route (`DisplaySourcePlanned`, `driver/kmd/display.c`).
+
+The answer for each route:
+
+| Start | Fixed inherited pipe | List, with the firmware's format decoded |
+|---|---|---|
+| Connector route | Never | `A8R8G8B8`, `A8B8G8R8`, `A2B10G10R10` |
+| Static route after a refused connector start | No | `A8R8G8B8`, `A8B8G8R8`, `A2B10G10R10` |
+| Static route by selection | Yes | `A8R8G8B8` |
+| Display-only table, or `OfferComposedSourceModes` 0 | Not read | `A8R8G8B8` |
+
+A start that did not decode the firmware's format has `A8R8G8B8` only on each route. That start has
+`EnableScanoutPlaneFormats` 0 or a firmware plane that is not ARGB8888. No owner plans the 64-bit class.
+The connector commit gets it with the 64-bit plan of this page, for each target mode that has a valid
+plan. The static route does not get it: the retained pipe keeps the 32-bit plan of the firmware.
+
+*Host.* The gate `display-modes` holds the rule for each value of its four facts. The gate `dcn-flip` holds
+it against the flip code of `dcn.c`: a format of the list is a format that the flip programs in each state
+with a surface. The gates `display-timing` and `connector-modes` hold the list, the check and the commit of
+`display.c` on each route. The gate `connector-modes` has a mutation control: a check that reads the
+`OfferComposedSourceModes` switch alone must fail it.
+
+Before this rule the list held `A8B8G8R8` and `A2B10G10R10` on each start of the full table, and the flip
+refused the two formats on three kinds of start: the static route by selection, a start that did not
+decode the firmware's format, and a start with `EnableScanoutPlaneFormats` 0. That was the defect class of
+BD-407 in two other formats.
+
+The rule has one cost. On those three kinds of start the list is now the list of 0.7.200.1, where Steel
+Nomad stopped. *Inferred.* Steel Nomad stops on such a start. Before the rule it got the list there, and a
+full-screen swap chain of `R8G8B8A8_UNORM` then met the refused flip. Neither behaviour has a measurement
+on such a start. Unit A can make two of the states: `EnableScanoutPlaneFormats` 0 gives a start that does
+not decode the format, and `EnableDisplayModes` 0 gives the static route by selection. They are
+measurements 0c and 0d of this page.
+
+The fix of the cause is a later step. *Source.* The static route by selection sets the fixed pipe for
+each of its reasons, and only one reason is a scaled firmware mode. For the other reasons the pipe is the
+identity pipe that takes the formats after a refused connector start. A flip that programs the 4-byte
+formats on that pipe opens the rule for those starts. That change of the flip needs a lab run.
 
 ## What the driver has today
 
@@ -851,7 +900,8 @@ are for FP16 scan-out.
 | 0 | Windows, the files before the first step | Which allocation the refused FP16 flip names, and the route of the connector start | A record, no rule |
 | 0a | Windows, the first step | `tools/win/dxgimodes` and a 3DMark Steel Nomad start, before each other test | The DXGI list of `R16G16B16A16_FLOAT` is empty, the three other lists keep their counts, and Steel Nomad starts. A stop with "Display mode list not found for given format" means that 3DMark needs the FP16 list: the step is then not the answer |
 | 0b | Windows, the first step | HLK FSPresentMS, the 64-bit job and the WoW64 job | No failed case, and the count of format refusals in the `wddm summary` line of the guard log does not go up in the job |
-| 0c | Windows, a start with `EnableScanoutPlaneFormats` 0 | `tools/win/dxgimodes`, the `R8G8B8A8_UNORM` cases of HLK FSPresentMS and a Steel Nomad start | A record, no rule. It decides the open part of the rule |
+| 0c | Windows, a start with `EnableScanoutPlaneFormats` 0, before and after the rule of the source formats | `tools/win/dxgimodes`, HLK FSPresentMS and a Steel Nomad start | A record. Expected before: three formats in the list, and failed cases in the two formats that are not the firmware's. Expected after: one format and no failed case. The Steel Nomad result is a record on each side |
+| 0d | Windows, a start with `EnableDisplayModes` 0 (the static route by selection), before and after the rule | As 0c | As 0c. This record decides the step that lets the fixed identity pipe take the 4-byte formats |
 | 1 | Linux | The registers of one pipe for 8-bit and FP16 at each lab timing (row L59) | The planner's values agree with the dump for the two formats |
 | 2 | Linux | The OTG CRC of one pattern as 8-bit and as FP16, output gamma in bypass (row L60) | The CRC values are equal |
 | 2b | Linux | The output gamma registers of amdgpu for an sRGB curve, and the result of values below 0 and above 1 (row L61) | A record. It is the control for the generated table and the answer for the clamp |

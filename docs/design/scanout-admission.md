@@ -82,6 +82,12 @@ admission calls it, and the VidPN source mode list calls it (`driver/kmd/display
 offers no source mode in a format that this clause refuses (BD-407). The same host test holds each offered
 format against the admission.
 
+The clause is about the format alone. Whether a start programs a format other than the firmware's is the
+plane format rule, `Bc250PlaneFormatsOpen` in the same header. The flip and the capability flag read the
+rule at the moment of the flip (`DcnPlaneFormatsOpen`). The source mode list reads it for each steady
+state of the start (`Bc250PlaneFormatsOffered`, through `DisplaySourcePlanned` in `driver/kmd/display.c`).
+A start whose flip keeps the firmware's format thus has that format alone in its list.
+
 | Table row | DXGI swap chain format | HUBP `SURFACE_PIXEL_FORMAT` | CNVC `CNVC_SURFACE_PIXEL_FORMAT` | Crossbar `CB_B`, `CR_R` |
 | --- | --- | --- | --- | --- |
 | BGRA8 | `B8G8R8A8_UNORM` (87), `_SRGB` (91) | 8 (ARGB8888) | 8 | 2, 3 |
