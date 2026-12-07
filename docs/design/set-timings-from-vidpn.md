@@ -164,9 +164,21 @@ known. It can also flip another format through the multiplane overlay entry. *In
 | Kept stream | the connector start fails and `ConnectorRefusalKeepsDisplay` is true | The refusal disarms HPD. `InheritedFixed` stays clear. The firmware stream stays on the wire (`pnp.c`) |
 | Connector | all prerequisites | `ConnectorLinkPrepare`, the HPD arm, the first snapshot. No pipe write |
 
-*Source* for the table. Unit A runs a static route today. The start log of 2026-12-07 09:17Z says
-"display: TMDS inherited 1920x1080". The sink is an HDMI capture adapter. *Measured* on unit A. This line
-does not tell the static inherited route from the kept stream. *Source* (`display_timing.h`, `modeset.c`).
+*Source* for the table.
+
+Unit A runs the connector route. The start summary of 2026-12-07 09:36Z has "display-start inherited
+enabled 1" and "hpd ... armed 1". The sink is an HDMI capture adapter at 1920x1080 behind a type 2 HDMI
+adapter. *Measured* on unit A.
+
+On this route the connector owns the pipe from the start. *Source* (`driver/kmd/connector_link.c`):
+
+- `ConnectorLinkPrepare` reads the live OTG timing. It checks it against the start signal and the POST
+  surface, and makes a complete plan for it.
+- It then marks the link active, with the firmware timing as the current timing. It writes no pipe
+  register, so the firmware stream stays on the wire.
+- The start then holds the source invisible (`StartDisplayBlankConfirm` in `driver/kmd/pnp.c`).
+
+The first commit thus changes a link that the connector already owns. *Inferred.*
 
 ### What `CommitVidPn` does on each route
 
@@ -178,6 +190,10 @@ does not tell the static inherited route from the kept stream. *Source* (`displa
 - The connector route goes to `ConnectorVidPn` and then `ConnectorLinkCommit`
   (`driver/kmd/connector_link.c`). A commit with the timing of the active link returns success with no
   write. A new timing runs `Plan` and `Apply`. A failed `Apply` replays the previous mode.
+- That test compares every timing field exactly (`Bc250TargetTimingEqual`). The offered list gets the
+  firmware timing only when no EDID timing has the same geometry and a pixel clock within 0.5 % of the
+  firmware pixel clock (`InheritedTarget`). The firmware timing has the measured pixel clock. *Source.* A first commit of the
+  EDID timing can thus run `Apply` on the timing that is already on the wire. *Inferred.*
 - The kept stream goes to the general branch. It accepts a source size of the mode list in an admitted
   format. `ModesetCommit` (`driver/kmd/modeset.c`) writes the scaler only. The timing on the wire does not
   change.
@@ -287,7 +303,7 @@ The C build has no enumerators of the new types, so `set_timings.h` defines its 
 | `REMOVED` | request "detach" | no write, source not active | no write, source not active | no write |
 | `Active` from 1 to 0 | request "power off" | request "power off", no write | request "power off", no write | not applicable |
 | `Active` from 0 to 1 | request "power on" | request "power on", no write | request "power on", no write | not applicable |
-| `PreserveInherited` | request "keep" for the firmware timing | the normal first call | request "keep": no write at the firmware size, else a scaler write with a glitch | not applicable |
+| `PreserveInherited` | request "keep" for the adopted firmware timing | the normal first call | request "keep": no write at the firmware size, else a scaler write with a glitch | not applicable |
 | `IgnoreConnectivity` | no analog target, 13 with no sink | ignored | ignored | 13 |
 | `SyncLockGroup`, `SyncLockStyle` | ignored, one target | ignored | ignored | ignored |
 | wire format, colour space | inputs of the request | must equal the firmware output, else 13 | must equal the firmware output, else 13 | 13 |
@@ -390,8 +406,10 @@ The lane `t39/fp16-scanout` owns the commit interface. Its design page has no in
 3. **IRQL.** `PASSIVE_LEVEL`. The call can block.
 4. **Locks.** The adapter holds no lock at the call. The commit takes `StartHealth` and then
    `Connector.Operation`, in the order of today. The queue lock is below the two.
-5. **Keep.** The kind "keep" writes nothing when the timing and the format are those of the firmware, on the
-   two routes. Otherwise it reports the write.
+5. **Keep.** The kind "keep" writes nothing when the timing and the format are those of the firmware, on
+   all routes. Otherwise it reports the write. On the connector route, "keep" compares the pinned target
+   with the adopted timing by the rule of `InheritedTarget`, not by the exact compare. With the exact
+   compare, the first call can write when the OS pins the EDID timing.
 6. **Format.** The source format is an input of the connector commit (item R1 of that lane). A change of
    the format alone thus reaches the owner of the hardware.
 
@@ -419,8 +437,9 @@ switch puts back the old behaviour, and the run must then fail.
 
 1. The host tests of the new and the changed runners.
 2. The build by `docs/build-playbook.md`: the plan first, the same output directory, `-KeepFrom`.
-3. Unit A, static route, level 2.9: the start log has the first call with `PreserveInherited`, status 14
-   and cause 255. The desktop is visible.
+3. Unit A, connector route, level 2.9: the start log has the first call with `PreserveInherited`, status
+   14 and cause 255. The desktop is visible. Then the same with the setting `EnableDisplayModes` at the
+   value of `BC250_DISPLAY_MODES_OFF`, which selects the static inherited route.
 4. Unit A: `redirblt-probe` prints bit 0x200 of `ADAPTERTYPE`. The positive control is a vendor driver.
 5. A connector route start with an EDID: a mode change, a change back, and a replug with
    `ConnectorReplug`. The log has the queue and each query result.
@@ -463,8 +482,8 @@ Each step leaves a driver that works.
    it.
 9. The memory of dxgkrnl for identifiers over a new instance of the driver. A disable and an enable of the
    adapter in lab step 5 close it.
-10. The static route of unit A. The start log has "connector: inherited-only child" for the static
-    inherited route, or "connector: start refused" with "keeps the firmware stream" for the kept stream.
+10. If the first commit on unit A writes today. The log of the first commit says if `ConnectorLinkCommit`
+    returned at its equal-timing test or ran `Plan` and `Apply`.
 11. The order of the start with the model. The start logs of the first primary allocation, the first
     `SetVidPnSourceAddress` and the first visibility `TRUE`, at 2.9 and at `0x2100` on the same files,
     close it (lab steps 3 and 7).
