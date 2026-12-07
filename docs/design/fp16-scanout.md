@@ -293,9 +293,10 @@ owner of the 64-bit plan must be the connector commit: `Apply` gets the source f
 programs the plan of that format, `VSTARTUP` included. The flip then writes only the format registers, as
 it does for the 10-bit format today. *Inferred.*
 
-amdgpu changes the plan and the format in one locked update of the pipe, and it programs the timing
-generator in the same update when the global sync changes (`dcn20_program_pipe`,
-`dc/hwss/dcn20/dcn20_hwseq.c:1945-1947`). *Source.* The driver gets the same result if the plane is blank
+amdgpu changes the plan and the format in one locked update of the pipe. For DCN 2.0.1 the pipe function
+of that update is `dcn10_program_pipe` (`dc/hwss/dcn201/dcn201_init.c:101`, called from
+`dcn20_program_front_end_for_ctx`). It programs the global sync and the VTG of the top pipe in each call
+(`dc/hwss/dcn10/dcn10_hwseq.c:3208-3220`). *Source.* The driver gets the same result if the plane is blank
 from the commit to the first flip of the new primary. The order of the commit, the first flip and the
 visibility call for a format-only change is a measurement of the Windows run. *Inferred.*
 
@@ -403,6 +404,14 @@ The letters of the last column:
 - **M**: the one-pipe plan has no support of a memory clock change, for the two pixel sizes. The split
   plan has the support.
 
+Each row is a full-size plane with no scaling. That is each plan of the connector route: its path admits
+identity scaling only (`ConnectorPathValid`, `driver/kmd/display.c`), and `Plan` plans the scaler at
+identity. An FP16 source mode is thus offered at the size of its target mode only.
+
+The table has no timing below 1280x720 and no width with a pitch that is wider than the width. Those
+cases are host tests of the source format list, which is part 1 of the work that the fix needs. They are
+not written yet.
+
 The table is a result of the AMD code on the host. It does not close the hardware question. No lab run
 has a 64-bit plane on one pipe, under Windows or under Linux. Rows L59 and L62 of
 `docs/linux-session-wishlist.md` are the measurements, and the first Windows run of the fix is one more.
@@ -501,7 +510,7 @@ The pipe part is the cost. In amdgpu a split pipe is a full second pipe:
 
 - its own HUBP, DPP and MPCC (`dcn20_split_stream_for_mpc`, `dcn20_resource.c:1533`), with half the
   viewport
-- a DPPCLK DTO for each DPP (`dcn20_update_dchubp_dpp`, `dc/hwss/dcn20/dcn20_hwseq.c:1696`)
+- a DPPCLK DTO for each DPP (`dcn10_update_dchubp_dpp`, `dc/hwss/dcn10/dcn10_hwseq.c:3035`)
 - the two MPCCs in one blend tree (`dcn201_update_mpcc`)
 - one lock of the timing generator for the pipes of a flip (`dcn201_pipe_control_lock`), and the surface
   address in each HUBP (`dcn201_update_plane_addr`)
@@ -538,7 +547,8 @@ only. FP16 scan-out is in the second state until the lab run of the fix passes.
 
 The maximum swath at each pixel size is not a number of the row. The planner of the IP computes it from
 the imported IP parameters of AMD (`dcn201_ip`), and a second copy in the row can disagree with them. The
-host test holds the values of DCN 2.0.1: 8192 pixels for a linear surface at 4 and at 8 bytes.
+planner gives the value as an output, so the admission and the diagnostics can read it. The host test
+holds the values of DCN 2.0.1: 8192 pixels for a linear surface at 4 and at 8 bytes.
 
 The planner contract has no DCN 2.0.1 name. The inputs are the timing, the planes with their format rows,
 and the pipe budget of the row. The outputs are the validity, the pipe count of each plane, the clocks
@@ -772,7 +782,7 @@ visit. The DCN 2.0.1 function table has no bias and scale function (`dcn201_dpp.
 A commit that changes only the format has two possible weights. The first is the full `Apply` of today,
 which stops the timing generator and programs the pipe as for a new timing. It uses code that exists, and
 it gives one blank period at the change to and from FP16 full screen. The second is a locked update on the
-running timing generator, as `dcn20_program_pipe` does: the global sync with `VSTARTUP`, the `VTG0_FP2`
+running timing generator, as `dcn10_program_pipe` does: the global sync with `VSTARTUP`, the `VTG0_FP2`
 field, the request registers and the watermarks, with the plane blank. That is new code, because the writer
 of today refuses a `VSTARTUP` change. The first implementation uses the full `Apply`. The locked update is
 a later step that needs lab evidence. *Inferred.*
