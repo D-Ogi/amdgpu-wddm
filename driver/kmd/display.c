@@ -1161,6 +1161,19 @@ static NTSTATUS FillSignalInfo(_In_ const BC250_DEVICE* Device, _Out_ D3DKMDT_VI
     return STATUS_SUCCESS;
 }
 
+// BD-407: the plan classes that the owner of the pipe can plan for a source mode of this start in a format other
+// than the firmware's (display_modes.h). The source mode list of each route, IsSupportedVidPn and CommitVidPn
+// read this one answer, so the list holds no mode that the check or the commit refuses for its format. The
+// answer comes from the plane format rule of the flip (plane_format.h): the flip admission and the scan-out
+// capabilities read that rule at the moment of the flip (dcn.c DcnPlaneFormatsOpen), and this function reads it
+// for each steady state of the start. It is the body of DisplayPathSourceFormats of
+// docs/design/fp16-scanout.md. On the connector route the target timing is an input too: ConnectorTargetPlanned.
+static ULONG DisplaySourcePlanned(const BC250_DEVICE* Device)
+{
+    return Bc250SourcePlanClasses(Device->ComposedSourceModes, Device->DcnPlaneFormats,
+                                  Device->Modeset.InheritedFixed);
+}
+
 // Display modes (modeset.c): every size of this start's mode list, each in every pixel format of display_modes.h.
 // The native size keeps the firmware's pitch; a smaller size gets the pitch its primary allocation will have
 // (DcnPrimaryPitch, gdi_admission.h). With a scaling pinned on the path, only the sizes that scaling admits.
@@ -1177,9 +1190,9 @@ static NTSTATUS OfferSourceMode(_In_ const BC250_DEVICE* Device, _In_ const DXGK
     const ULONG filter = ScalingPinned(PathScaling) ? ScalingFromPath(PathScaling) : BC250_SCALING_COUNT;
     ULONG size, offered = 0;
 
-    // One mode per pixel format of display_modes.h: the firmware's format first, then (full table only) the other
-    // formats that the flip admission takes, so that DXGI lists modes for them too.
-    count = Bc250SourceModeFormats(Device->ComposedSourceModes, formats, BC250_SOURCE_MODE_MAX);
+    // One mode per pixel format of display_modes.h: the firmware's format first, then the other formats that the
+    // flip of this start programs (DisplaySourcePlanned), so that DXGI lists modes for them too.
+    count = Bc250SourceModeFormats(DisplaySourcePlanned(Device), formats, BC250_SOURCE_MODE_MAX);
     if (count == 0 || count > BC250_SOURCE_MODE_MAX) return STATUS_GRAPHICS_INVALID_PIXELFORMAT;
     status = VidPn->pfnCreateNewSourceModeSet(hVidPn, SourceId, &hSet, &set);
     if (!NT_SUCCESS(status)) return status;
@@ -1330,7 +1343,7 @@ static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
         Mode->Format.Graphics.PrimSurfSize.cy != Device->Post.Height) return "source-size";
     if (Mode->Format.Graphics.VisibleRegionSize.cx != Device->Post.Width ||
         Mode->Format.Graphics.VisibleRegionSize.cy != Device->Post.Height) return "source-visible";
-    if (!Bc250SourceModeAdmitted(Device->ComposedSourceModes,(ULONG)Mode->Format.Graphics.PixelFormat)) return "source-format";
+    if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(Device),(ULONG)Mode->Format.Graphics.PixelFormat)) return "source-format";
     if (Mode->Format.Graphics.Stride != Bc250SourceModeStride((ULONG)Mode->Format.Graphics.PixelFormat,Device->Post.Pitch)) return "source-stride";
     if (Target->ActiveSize.cx != actual->ActiveSize.cx || Target->ActiveSize.cy != actual->ActiveSize.cy) return "target-active";
     if (Target->TotalSize.cx != actual->TotalSize.cx || Target->TotalSize.cy != actual->TotalSize.cy) return "target-total";
@@ -1382,17 +1395,29 @@ static BOOLEAN ConnectorPathValid(const BC250_DEVICE* Device, const D3DKMDT_VIDP
         !Path->VisibleFromActiveBROffset.cx && !Path->VisibleFromActiveBROffset.cy;
 }
 
-static BOOLEAN ConnectorSourceMatches(const BC250_DEVICE* Device,
-    const D3DKMDT_VIDPN_SOURCE_MODE* Source, const BC250_TARGET_TIMING* Timing)
+// BD-407: the plan classes of the source modes of target Index of the snapshot. The start gives the classes that
+// the flip programs (DisplaySourcePlanned), and the discovery gave each target the classes of its display plans
+// (connector_link.c ConnectorLinkPrepare). The offer of the source modes, the offer of the target modes, the
+// pivot, IsSupportedVidPn and the commit read this one answer.
+static ULONG ConnectorTargetPlanned(const BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot, ULONG Index)
 {
+    return Bc250SourceTargetClasses(DisplaySourcePlanned(Device), Snapshot->Sink.TargetPlans[Index]);
+}
+
+// Source is a source mode of target Index of the snapshot: the size of the timing, a format that the plane
+// shows with a plan of that target, and the stride of the primary of that format.
+static BOOLEAN ConnectorSourceMatches(const BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
+    ULONG Index, const D3DKMDT_VIDPN_SOURCE_MODE* Source)
+{
+    const BC250_TARGET_TIMING* Timing = &Snapshot->Sink.Targets[Index];
     return Source->Type == D3DKMDT_RMT_GRAPHICS &&
         Source->Format.Graphics.PrimSurfSize.cx == Timing->HActive &&
         Source->Format.Graphics.PrimSurfSize.cy == Timing->VActive &&
         Source->Format.Graphics.VisibleRegionSize.cx == Timing->HActive &&
         Source->Format.Graphics.VisibleRegionSize.cy == Timing->VActive &&
-        Bc250SourceModeAdmitted(Device->ComposedSourceModes, Source->Format.Graphics.PixelFormat) &&
-        Source->Format.Graphics.Stride == Bc250SourceModeStride(Source->Format.Graphics.PixelFormat,
-            DcnPrimaryPitch(Timing->HActive));
+        Bc250SourceModeAdmitted(ConnectorTargetPlanned(Device, Snapshot, Index), Source->Format.Graphics.PixelFormat) &&
+        Source->Format.Graphics.Stride == Bc250SourceModePrimaryStride(Source->Format.Graphics.PixelFormat,
+            Timing->HActive);
 }
 
 static BOOLEAN ConnectorSignalMatches(const D3DKMDT_VIDEO_SIGNAL_INFO* Signal,
@@ -1419,10 +1444,32 @@ static const BC250_TARGET_TIMING* ConnectorFindTiming(const BC250_DEVICE* Device
         Snapshot->Sink.TargetCount > BC250_EDID_MAX_MODES) return NULL;
     for (i = 0; i < Snapshot->Sink.TargetCount; ++i) {
         const BC250_TARGET_TIMING* t = &Snapshot->Sink.Targets[i];
-        if ((!Source || ConnectorSourceMatches(Device, Source, t)) &&
+        if ((!Source || ConnectorSourceMatches(Device, Snapshot, i, Source)) &&
             (!Signal || ConnectorSignalMatches(Signal, t))) return t;
     }
     return NULL;
+}
+
+// The targets of one source size in an offer of source modes: each target of the size of target Index that the
+// offer has (eligible, and the pinned target mode when there is one). Refresh alternatives share one source
+// size. First gets the index of the first of them, or the target count when the offer has none.
+// BD-407: the answer is the plan classes of the source modes of the size, which are those of each such target.
+// A size has a source mode of a class when one of its targets has a plan of the class. The offer of the target
+// modes and the check then keep, for a source mode of that class, the targets that have the plan.
+static ULONG ConnectorSizePlanned(const BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot, ULONG Index,
+    const D3DKMDT_VIDEO_SIGNAL_INFO* PinnedTarget, ULONGLONG Eligible, ULONG* First)
+{
+    const BC250_TARGET_TIMING* size = &Snapshot->Sink.Targets[Index];
+    ULONG n, classes = 0;
+    *First = Snapshot->Sink.TargetCount;
+    for (n = 0; n < Snapshot->Sink.TargetCount; ++n) {
+        const BC250_TARGET_TIMING* t = &Snapshot->Sink.Targets[n];
+        if (!(Eligible & (1ull << n)) || t->HActive != size->HActive || t->VActive != size->VActive) continue;
+        if (PinnedTarget && !ConnectorSignalMatches(PinnedTarget, t)) continue;
+        if (*First == Snapshot->Sink.TargetCount) *First = n;
+        classes |= ConnectorTargetPlanned(Device, Snapshot, n);
+    }
+    return classes;
 }
 
 static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
@@ -1431,19 +1478,15 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTO
 {
     D3DKMDT_HVIDPNSOURCEMODESET handle = NULL;
     const DXGK_VIDPNSOURCEMODESET_INTERFACE* set = NULL;
-    ULONG formats[BC250_SOURCE_MODE_MAX], count, i, j, n, offered = 0;
+    ULONG formats[BC250_SOURCE_MODE_MAX], count, i, j, first, offered = 0;
     NTSTATUS status = VidPn->pfnCreateNewSourceModeSet(VidPnHandle, 0, &handle, &set);
     if (!NT_SUCCESS(status)) return status;
-    count = Bc250SourceModeFormats(Device->ComposedSourceModes, formats, BC250_SOURCE_MODE_MAX);
     for (i = 0; i < Snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
         const BC250_TARGET_TIMING* t = &Snapshot->Sink.Targets[i];
-        if (!(Eligible & (1ull << i))) continue;
-        if (PinnedTarget && !ConnectorSignalMatches(PinnedTarget, t)) continue;
-        // Refresh alternatives share one source size, not duplicate source modes.
-        for (n = 0; n < i; ++n)
-            if ((Eligible & (1ull << n)) && Snapshot->Sink.Targets[n].HActive == t->HActive && Snapshot->Sink.Targets[n].VActive == t->VActive &&
-                (!PinnedTarget || ConnectorSignalMatches(PinnedTarget, &Snapshot->Sink.Targets[n]))) break;
-        if (n < i) continue;
+        const ULONG planned = ConnectorSizePlanned(Device, Snapshot, i, PinnedTarget, Eligible, &first);
+        // One set of source modes for a size: the first target of the size gives it.
+        if (first != i) continue;
+        count = Bc250SourceModeFormats(planned, formats, BC250_SOURCE_MODE_MAX);
         for (j = 0; j < count && NT_SUCCESS(status); ++j) {
             D3DKMDT_VIDPN_SOURCE_MODE* mode = NULL;
             status = set->pfnCreateNewModeInfo(handle, &mode);
@@ -1452,7 +1495,7 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTO
             mode->Format.Graphics.PrimSurfSize.cx = t->HActive;
             mode->Format.Graphics.PrimSurfSize.cy = t->VActive;
             mode->Format.Graphics.VisibleRegionSize = mode->Format.Graphics.PrimSurfSize;
-            mode->Format.Graphics.Stride = Bc250SourceModeStride(formats[j], DcnPrimaryPitch(t->HActive));
+            mode->Format.Graphics.Stride = Bc250SourceModePrimaryStride(formats[j], t->HActive);
             mode->Format.Graphics.PixelFormat = (D3DDDIFORMAT)formats[j];
             mode->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
             mode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
@@ -1479,7 +1522,7 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
     for (i = 0; i < Snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
         D3DKMDT_VIDPN_TARGET_MODE* mode = NULL;
         if (!(Eligible & (1ull << i))) continue;
-        if (PinnedSource && !ConnectorSourceMatches(Device, PinnedSource, &Snapshot->Sink.Targets[i])) continue;
+        if (PinnedSource && !ConnectorSourceMatches(Device, Snapshot, i, PinnedSource)) continue;
         status = set->pfnCreateNewModeInfo(handle, &mode);
         if (!NT_SUCCESS(status)) break;
         ConnectorSignal(&Snapshot->Sink.Targets[i], &mode->VideoSignalInfo);
@@ -1518,7 +1561,7 @@ static NTSTATUS ConnectorPivotModes(BC250_DEVICE* Device, const BC250_CONNECTOR_
         while (NT_SUCCESS(status) && mode) {
             const D3DKMDT_VIDPN_SOURCE_MODE* next = NULL;
             for (i = 0; i < Snapshot->Sink.TargetCount; ++i)
-                if (ConnectorSourceMatches(Device, mode, &Snapshot->Sink.Targets[i])) *Eligible |= 1ull << i;
+                if (ConnectorSourceMatches(Device, Snapshot, i, mode)) *Eligible |= 1ull << i;
             status = set->pfnAcquireNextModeInfo(handle, mode, &next);
             set->pfnReleaseModeInfo(handle, mode);
             mode = next;
@@ -1691,7 +1734,7 @@ NTSTATUS Bc250IsSupportedVidPn(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_ISSUP
             const ULONG height = (ULONG)mode.Format.Graphics.PrimSurfSize.cy;
             const ULONG support = ModesetScalingSupport(device, width, height);
             const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
-            if (!Bc250SourceModeAdmitted(device->ComposedSourceModes, (unsigned long)mode.Format.Graphics.PixelFormat) ||
+            if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(device), (unsigned long)mode.Format.Graphics.PixelFormat) ||
                 support == 0)
                 IsSupportedVidPn->IsVidPnSupported = FALSE;
             else if (NT_SUCCESS(topology->pfnAcquireFirstPathInfo(hTopology, &path)) && path != NULL)
@@ -1923,9 +1966,11 @@ static void DisplayRetainCommitPower(_Inout_ BC250_DEVICE* Device,
     Device->CommitLastPoweredOff=(BOOLEAN)Commit->Flags.PathPoweredOff;
 }
 
-static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITVIDPN* const Commit)
+// The route work of one path commit, inside the start-health section. It reads the functional VidPN itself: the
+// power rule answers before a read, and each route reads in its own order. Owner gets the route that took the call.
+static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HVIDPN VidPnHandle,
+    _In_ const BC250_PATH_INPUT* Path, _Out_ ULONG* Owner)
 {
-    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     const DXGK_VIDPN_INTERFACE* vidpn = NULL;
     D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
     const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
@@ -1933,45 +1978,49 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
     SIZE_T paths = 0;
     BOOLEAN pinned;
     NTSTATUS status;
+    const BOOLEAN powerOnly = (Path->Flags & BC250_PATH_POWER_ONLY) != 0;
+    const BOOLEAN poweredOff = (Path->Flags & BC250_PATH_ACTIVE) == 0;
 
-    DisplayRetainCommitPower(device,Commit);
+    *Owner = BC250_PATH_OWNER_STATIC;
     if (!device->CommitSeen) { device->CommitSeen = TRUE; GuardStage(StageFirstCommitVidPn); }
-    if (Commit->Flags.PathPowerTransition) {
+    if (powerOnly) {
         // A power-on transition must program the kept path (d3dkmddi.md:31540). After a physical detach the link is
         // off, so with a connected sink the connector commit below applies the path's mode (BD-195). Power-off, an
         // active link, a suspended connector and the inherited route keep the power-only answer.
         BOOLEAN active = FALSE, connected = FALSE;
         const BOOLEAN connector = ConnectorIsEnabled(device);
         const BOOLEAN needs = connector && ConnectorLinkNeedsPowerOn(device, &active, &connected);
-        if (Commit->Flags.PathPoweredOff || !needs) {
+        if (poweredOff || !needs) {
             if (InterlockedIncrement(&device->CommitPowerOnly) <= 16)
                 GuardLog("link: CommitVidPn power-transition only powered-off %u connector %u link-active %u connected %u",
-                    Commit->Flags.PathPoweredOff, connector, active, connected);
+                    poweredOff, connector, active, connected);
+            if (connector) *Owner = BC250_PATH_OWNER_CONNECTOR;
             return STATUS_SUCCESS;                                      // no mode change, power only
         }
     }
     if (device->Modeset.InheritedFixed && !ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        return DisplayInheritedVidPn(device, Commit->hFunctionalVidPn, NULL, TRUE, &supported);
+        return DisplayInheritedVidPn(device, VidPnHandle, NULL, TRUE, &supported);
     }
 
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", (ULONG)Commit->AffectedVidPnSourceId,
-            Commit->Flags.PathPowerTransition,Commit->Flags.PathPoweredOff);
+        *Owner = BC250_PATH_OWNER_CONNECTOR;
+        GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", Path->SourceId,
+            powerOnly, poweredOff);
         // The connector owns the whole transaction and preserves the old mode
         // on admission or recovered mutation failure.
-        status = ConnectorVidPn(device, Commit->hFunctionalVidPn, NULL, TRUE, &supported);
+        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported);
         // A power-on whose kept path the new sink does not offer: the link stays off, and the transition succeeds.
         // Windows commits a full mode for the new sink after Indicate(TRUE).
-        if (Commit->Flags.PathPowerTransition && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED)
+        if (powerOnly && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED)
             status = STATUS_SUCCESS;
         return status;
     }
 
-    status = device->Dxgk.DxgkCbQueryVidPnInterface(Commit->hFunctionalVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+    status = device->Dxgk.DxgkCbQueryVidPnInterface(VidPnHandle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
     if (!NT_SUCCESS(status)) return status;
-    status = vidpn->pfnGetTopology(Commit->hFunctionalVidPn, &hTopology, &topology);
+    status = vidpn->pfnGetTopology(VidPnHandle, &hTopology, &topology);
     if (!NT_SUCCESS(status)) return status;
     status = topology->pfnGetNumPaths(hTopology, &paths);
     if (!NT_SUCCESS(status)) return status;
@@ -1981,19 +2030,20 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
     if (paths == 0) return STATUS_SUCCESS;                               // source detached: nothing to program
     if (device->Modeset.InheritedFixed && paths != 1) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
 
-    status = SourceModeIsPinned(vidpn, Commit->hFunctionalVidPn, 0, &pinned, &mode);
+    status = SourceModeIsPinned(vidpn, VidPnHandle, 0, &pinned, &mode);
     if (!NT_SUCCESS(status)) return status;
     if (!pinned) return STATUS_SUCCESS;     // a path without a pinned source mode: nothing to show, not an error
                                             // (STATUS_GRAPHICS_MODE_NOT_PINNED has success severity anyway)
 
     // The timing on the wire never changes. The source mode is one of this start's sizes (modeset.c: the native
     // one, or a smaller one that pipe 0's scaler puts on the native timing), in a format that display_modes.h
-    // offers. Each of those formats passes the format clause of the flip admission (BD-407), and the flip programs
-    // the plane's pixel format (plane_format.h). Each change of the committed format or size is logged once.
+    // offers. Each of those formats passes the format clause of the flip admission (BD-407), and the flip of this
+    // start programs the plane's pixel format (DisplaySourcePlanned, plane_format.h). Each change of the
+    // committed format or size is logged once.
     if (mode.Type != D3DKMDT_RMT_GRAPHICS ||
         ModesetScalingSupport(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
                               (ULONG)mode.Format.Graphics.PrimSurfSize.cy) == 0 ||
-        !Bc250SourceModeAdmitted(device->ComposedSourceModes, (unsigned long)mode.Format.Graphics.PixelFormat))
+        !Bc250SourceModeAdmitted(DisplaySourcePlanned(device), (unsigned long)mode.Format.Graphics.PixelFormat))
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
     {
         const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
@@ -2009,7 +2059,7 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
             if (device->Modeset.InheritedFixed) {
                 D3DKMDT_VIDEO_SIGNAL_INFO target;
                 BOOLEAN targetPinned = FALSE;
-                status = TargetModeIsPinned(vidpn,Commit->hFunctionalVidPn,path->VidPnTargetId,&targetPinned,&target);
+                status = TargetModeIsPinned(vidpn,VidPnHandle,path->VidPnTargetId,&targetPinned,&target);
                 if (NT_SUCCESS(status) && (!targetPinned || !DisplayInheritedModeMatches(device,&mode,path,&target)))
                     status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             }
@@ -2037,28 +2087,61 @@ static NTSTATUS CommitVidPnCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_C
     return STATUS_SUCCESS;
 }
 
+// The commit of the display path (display_path.h). One call is one transaction: the start-health section, the
+// route work, the display state of the start-health record, and then the audio endpoint.
+NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
+    _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_writes_(Count) BC250_PATH_RESULT* Results)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    BOOLEAN first;
+    ULONG i;
+    // The board has one source and one target, so one call has one path. The wire format and the output colour
+    // space have the default only. No route keeps the firmware's timing on request yet. A call outside these
+    // bounds is refused before the start-health section, and it changes nothing. Each result has the status.
+    if (Count != 1) status = STATUS_INVALID_PARAMETER;
+    else if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 || Paths->OutputColorSpace != 0 ||
+        (Paths->Flags & BC250_PATH_PRESERVE_INHERITED) != 0)
+        status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    for (i = 0; i < Count; ++i) {
+        Results[i].Status = status;
+        Results[i].Owner = BC250_PATH_OWNER_NONE;
+    }
+    if (!NT_SUCCESS(status)) return status;
+    first=!Device->CommitSeen;
+    StartHealthEnter(Device);
+    status=DisplayPathCommitLocked(Device,VidPnHandle,Paths,&Results->Owner);
+    // Only one inherited mode is accepted. Redundant commits of it preserve
+    // the epoch; detach, failed commit and path power-off close presentation.
+    StartHealthDisplayLocked(Device,Device->SourceVisible,
+        (NT_SUCCESS(status) || ConnectorIsEnabled(Device)) && Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);
+    StartHealthLeave(Device);
+    if (first && Device->Modeset.InheritedFixed)
+        GuardLog("display: first inherited commit status %08lX source %lux%lu pitch %u support %lX active %u power %u/%u",
+            (ULONG)status,Device->CommittedSourceWidth,Device->CommittedSourceHeight,Device->Post.Pitch,
+            Device->Modeset.InheritedSupport,(UINT)Device->ModeActive,
+            (UINT)((Paths->Flags & BC250_PATH_POWER_ONLY) != 0),(UINT)((Paths->Flags & BC250_PATH_ACTIVE) == 0));
+    // Outside the start-health mutex: the audio endpoint follows the monitor's power (DPMS off is an unplug for
+    // audio, as Linux's az_disable), and takes only its own leaf lock (dpaudio.c).
+    if (NT_SUCCESS(status) && (Paths->Flags & BC250_PATH_POWER_ONLY) != 0)
+        DpAudioPathPower(Device,(BOOLEAN)((Paths->Flags & BC250_PATH_ACTIVE) != 0));
+    Results->Status=status;
+    return status;
+}
+
+// The DDI adapter of DxgkDdiCommitVidPn. The two power flags of this entry become the flags of the path, and
+// the functional VidPN goes to the path commit as it is.
 NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITVIDPN* const Commit)
 {
     BC250_DEVICE* device=(BC250_DEVICE*)hAdapter;
-    NTSTATUS status;
-    BOOLEAN first=!device->CommitSeen;
-    StartHealthEnter(device);
-    status=CommitVidPnCore(hAdapter,Commit);
-    // Only one inherited mode is accepted. Redundant commits of it preserve
-    // the epoch; detach, failed commit and path power-off close presentation.
-    StartHealthDisplayLocked(device,device->SourceVisible,
-        (NT_SUCCESS(status) || ConnectorIsEnabled(device)) && device->ModeActive && !Commit->Flags.PathPoweredOff);
-    StartHealthLeave(device);
-    if (first && device->Modeset.InheritedFixed)
-        GuardLog("display: first inherited commit status %08lX source %lux%lu pitch %u support %lX active %u power %u/%u",
-            (ULONG)status,device->CommittedSourceWidth,device->CommittedSourceHeight,device->Post.Pitch,
-            device->Modeset.InheritedSupport,(UINT)device->ModeActive,
-            Commit->Flags.PathPowerTransition,Commit->Flags.PathPoweredOff);
-    // Outside the start-health mutex: the audio endpoint follows the monitor's power (DPMS off is an unplug for
-    // audio, as Linux's az_disable), and takes only its own leaf lock (dpaudio.c).
-    if (NT_SUCCESS(status) && Commit->Flags.PathPowerTransition)
-        DpAudioPathPower(device,(BOOLEAN)!Commit->Flags.PathPoweredOff);
-    return status;
+    BC250_PATH_INPUT path;
+    BC250_PATH_RESULT result;
+    RtlZeroMemory(&path,sizeof(path));
+    path.SourceId=(ULONG)Commit->AffectedVidPnSourceId;
+    path.TargetId=BC250_CHILD_UID;
+    path.Flags=(Commit->Flags.PathPoweredOff ? 0u : BC250_PATH_ACTIVE) |
+        (Commit->Flags.PathPowerTransition ? BC250_PATH_POWER_ONLY : 0u);
+    DisplayRetainCommitPower(device,Commit);
+    return DisplayPathCommit(device,Commit->hFunctionalVidPn,&path,1,&result);
 }
 
 NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH* const Update)

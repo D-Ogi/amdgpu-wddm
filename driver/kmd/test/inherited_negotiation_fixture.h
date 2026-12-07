@@ -120,5 +120,5 @@ static void GuardStage(unsigned stage){(void)stage;}
 // Only the BD-195 power transition cases enable the connector; they count its commits and choose the answer.
 static NTSTATUS ConnectorVidPn(BC250_DEVICE* d,void* h,const void* e,BOOLEAN commit,BOOLEAN* supported)
 {(void)d;(void)h;(void)e;(void)supported;if(!testConnectorEnabled || !commit){UnexpectedConnector();return STATUS_NOT_SUPPORTED;}
-    testConnectorCommits++;return testConnectorCommitStatus;}
+    testConnectorCommits++;connectorCommitDepth=healthDepth;return testConnectorCommitStatus;}
 static ULONG DcnPrimaryPitch(ULONG width){return (width*4+255)&~255ul;}

@@ -773,6 +773,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='connector-replug-busy-only';s='driver\kmd\test\run_connector_replug.ps1';a=@('-Kits',$Kits,'-BusyOnly');Fails=$true}
   @{n='lab-gate';s='driver\kmd\test\run_lab_gate.ps1';a=@('-Kits',$Kits)}
   @{n='connector-modes';s='driver\kmd\test\run_connector_modes.ps1';a=@('-Root',$Workspace)}
+  @{n='connector-commit';s='driver\kmd\test\run_connector_commit.ps1';a=@('-Root',$Workspace)}
   @{n='connector-link';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits)}
   @{n='connector-link-stale-generation';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitGeneration','-ExpectFailure')}
   @{n='connector-link-open-cleanup';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitOpenCleanup','-ExpectFailure')}
@@ -791,6 +792,10 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='connector-link-dto-check';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitDtoCheck','-ExpectFailure')}
   @{n='connector-link-inherited-target';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitInheritedTarget','-ExpectFailure')}
   @{n='connector-link-disable-generation';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-KeepDisableGeneration','-ExpectFailure')}
+  @{n='connector-link-class-start';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-PlanClassMutation','IgnoresStart','-ExpectFailure')}
+  @{n='connector-link-class-index';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-PlanClassMutation','IndexUncompacted','-ExpectFailure')}
+  @{n='connector-link-class-pitch';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-PlanClassMutation','PitchScaled','-ExpectFailure')}
+  @{n='connector-link-class-inherited';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-PlanClassMutation','InheritedInCurrent','-ExpectFailure')}
   @{n='dml201';s='driver\shim\test\run_dml201.ps1';a=@('-Kits',$Kits)}
   @{n='dcn201-pipe';s='driver\shim\test\run_dcn201_pipe.ps1';a=@('-Kits',$Kits)}
   @{n='dpaudio-start-debt';s='driver\kmd\test\run_dpaudio_debt.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
@@ -829,6 +834,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dcn-flip-retire-frame';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','BridgeRetireOneFrame');Fails=$true}
   @{n='dcn-flip-bridge-adopt';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','BridgeAdoptIgnored');Fails=$true}
   @{n='dcn-flip-cursor-plane';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','CursorPlaneLost');Fails=$true}
+  @{n='dcn-flip-ip-row';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','IpRowIgnored');Fails=$true}
 @{n='dcn-plane-state';s='driver\kmd\test\run_dcn_plane_state.ps1';a=@('-Root',$Workspace)}
 @{n='dcn-plane-state-save-every-flip';s='driver\kmd\test\run_dcn_plane_state.ps1';a=@('-Root',$Workspace,'-Mutation','SaveEveryFlip');Fails=$true}
 @{n='dcn-plane-state-stamp';s='driver\kmd\test\run_dcn_plane_state.ps1';a=@('-Root',$Workspace,'-Mutation','StampIgnored');Fails=$true}
@@ -862,6 +868,11 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='display-timing-old-describe-surface-only';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-OldDescribeSurfaceOnly');Fails=$true}
   @{n='display-timing-phase-hz';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-AssumePhaseHz');Fails=$true}
   @{n='display-timing-old-power-return';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-OldPowerReturn');Fails=$true}
+  @{n='display-timing-commit-health-power-off';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','HealthIgnoresPowerOff');Fails=$true}
+  @{n='display-timing-commit-health-connector';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','HealthIgnoresConnector');Fails=$true}
+  @{n='display-timing-commit-audio-failure';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','AudioOnFailure');Fails=$true}
+  @{n='display-timing-path-any-target';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','PathAdmitsAnyTarget');Fails=$true}
+  @{n='display-timing-path-owner-static';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','OwnerAlwaysStatic');Fails=$true}
   @{n='gart-retained';s='driver\kmd\test\run_gart_retained.ps1';a=@('-Root',$Workspace)}
   @{n='gfx-retained';s='driver\kmd\test\run_gfx_retained.ps1';a=@('-Root',$Workspace)}
   @{n='ih-retained';s='driver\kmd\test\run_ih_retained.ps1';a=@('-Root',$Workspace)}

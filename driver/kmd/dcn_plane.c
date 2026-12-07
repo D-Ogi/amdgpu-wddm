@@ -128,8 +128,10 @@ unsigned long Bc250PlaneSyncVerdict(const BC250_PLANE_PLAN* Plan, unsigned long 
     if (!Plan) return BC250_PLANE_ARGS;
     if (Plan->Identity) return BC250_PLANE_OK;
     // dcn10_program_pipe (the program_pipe of dcn201_init.c) follows a new VSTARTUP with set_vtg_params, which moves
-    // VTG0_FP2 with it; the flip does not program the VTG. DCN 2.0.1 plans VSTARTUP at its maximum for the timing (use_maximum_vstartup), so a plane on
-    // the committed timing gets the committed VSTARTUP. The VUPDATE offset is the flip's latch point.
+    // VTG0_FP2 with it; the flip does not program the VTG. DML 2.0 finds VSTARTUP by a search up from 13 lines, and it
+    // takes the first value that has a valid prefetch schedule (display_mode_vba_20.c). The value thus depends on the
+    // planes of the plan, not only on the timing. The input use_maximum_vstartup does not change it: no code writes
+    // VTotal_Max, which the maximum rule compares with VTotal. The VUPDATE offset is the flip's latch point.
     if (!PlanVStartup || PlanVStartup != OtgVStartup || PlanVUpdateOffset != OtgVUpdateOffset)
         return BC250_PLANE_GLOBAL_SYNC;
     return BC250_PLANE_OK;

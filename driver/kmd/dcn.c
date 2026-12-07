@@ -16,6 +16,7 @@
 #include "dcn_2_0_1_sh_mask.h"       // field masks for the decoded summary only; every offset comes from regcalc
 #include "dcn_translate.h"           // ADR 0011 point 3 step 3: the WDDM flip's host-testable address conversion
 #include "plane_format.h"            // M15.14: the plane's pixel format per flip
+#include "dcn_caps.h"                // BD-407: the display IP row that opens the plane formats of a start
 #include "flip_state.h"              // BD-170 r6: the DRAINED fact (Bc250FlipDrained)
 #include "../shim/bc250_dcn201_pipe.h"
 #include "../shim/bc250_optc.h"      // BD-223 stage S2: the global sync of a plane
@@ -484,11 +485,22 @@ static ULONG DcnPlaneFormatDecodeRegisters(ULONG SurfaceConfig, ULONG HubpretCon
 // this start at the firmware's format, as before 0.7.216.20. Reads only; the blend mode, FORMAT_CONTROL (ALPHA_EN,
 // CNVC_UPDATE_PENDING) and the 2-bit alpha table are logged because they decide whether a surface's alpha reaches
 // the output (dcn20_update_mpcc, dpp201_cnv_setup), and nothing in this driver writes them.
+// BD-407: the format fields and their values are those of one display IP (plane_format.h), so the start reads
+// them only when the row of this device proves a 32-bit primary in another format (dcn_caps.h). A device with
+// no row keeps the firmware's format, and so does a start that could not read its identity (PciId 0, pnp.c).
+// This is the first fact of the plane format rule (plane_format.h Bc250PlaneFormatsOpen), so the flip, the caps
+// trailer and the source mode list follow it.
 void DcnCaptureFirmwareFormat(_Inout_ BC250_DEVICE* Device)
 {
     ULONG config = 0, crossbar = 0, cnvc = 0, control = 0, mpcc = 0, lut = 0, decoded;
     NTSTATUS status;
     if (Device->Mmio == NULL || Device->DcnPlaneFormats) return;
+    if (!Bc250DcnCapsPrimary(Bc250DcnCapsForPciId(Device->PciId), 4u))
+    {
+        GuardLog("dcnflip: plane format: no display IP row with a proven 32-bit primary for PCI %04lX:%04lX, BGRA8 only",
+                 Device->PciId & 0xFFFFul, Device->PciId >> 16);
+        return;
+    }
     status = MmioDcnRead(Device, BC250_REG_DMU_HUBP0_DCSURF_SURFACE_CONFIG, &config);
     if (NT_SUCCESS(status)) status = MmioDcnRead(Device, BC250_REG_DMU_HUBPRET0_HUBPRET_CONTROL, &crossbar);
     if (NT_SUCCESS(status)) status = MmioDcnRead(Device, BC250_REG_DMU_CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT, &cnvc);
@@ -512,6 +524,10 @@ void DcnCaptureFirmwareFormat(_Inout_ BC250_DEVICE* Device)
     Device->DcnFirmwareCnvcFormat = cnvc;
     Device->DcnPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
     Device->DcnPlaneFormats = TRUE;
+    // BD-407: the 64-bit plan class of this start, from the same row. It needs the decoded format too: a format
+    // of 8 bytes a pixel restores to the firmware's values as each other format does. The third input is the lab
+    // switch of the witness (docs/design/fp16-scanout.md). The switch is not built, so no start is a witness.
+    Device->DcnPrimary64 = (BOOLEAN)Bc250DcnCapsPrimaryPlanned(Bc250DcnCapsForPciId(Device->PciId), 8u, 0);
 }
 
 // M87's single-pipe flip, shared by the escape and the high-IRQL WDDM DDI.
@@ -2023,12 +2039,14 @@ NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device)
 // detach has no valid runtime surface, the flip path refuses every format, so the answer is no. The trailer of
 // 0.7.216.62 to 0.7.216.103 refused the other formats for every enabled connector, so on a DP screen an RGBA8
 // chain was never a scan-out primary and DWM composed it.
+// BD-407: the rule itself is Bc250PlaneFormatsOpen (plane_format.h), and this function gives it the four facts of
+// the device at this moment. The source mode list reads the same rule for each steady state of the start
+// (display.c DisplaySourcePlanned), so it has no format that this answer refuses when the mode is on screen.
 BOOLEAN DcnPlaneFormatsOpen(_In_ BC250_DEVICE* Device)
 {
-    if (!Device->DcnPlaneFormats) return FALSE;
-    if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0))
-        return InterlockedCompareExchange(&Device->RuntimePostValid, 0, 0) != 0;
-    return !Device->Modeset.InheritedFixed;
+    const BOOLEAN runtime = (BOOLEAN)(InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0) != 0);
+    const BOOLEAN surface = (BOOLEAN)(runtime && InterlockedCompareExchange(&Device->RuntimePostValid, 0, 0) != 0);
+    return (BOOLEAN)Bc250PlaneFormatsOpen(Device->DcnPlaneFormats, Device->Modeset.InheritedFixed, runtime, surface);
 }
 
 void DcnPipeConnectorPlan(_Inout_ BC250_DEVICE* Device, ULONG DetPlane1)

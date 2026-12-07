@@ -131,6 +131,10 @@ int main(void)
     refused(&t,p,2,NULL,size); refused(&t,p,2,w,size-1);
     refused(&t,p,2,(char*)w+1,size);
     other=t; other.VTotal=1201; refused(&other,p,2,w,size);
+    /* BD-407: the format of the single pipe is not an input of a group. Each plane names its own storage,
+     * and that storage is 32 bits (StorageBits 64 below). */
+    other=t; other.SourceFormat=BC250_DML201_SOURCE_RGB64; refused(&other,p,2,w,size);
+    other=t; other.SourceFormat=BC250_DML201_SOURCE_RGB64; refused(&other,p,1,w,size);
 #define BAD(field,value) do { memcpy(bad,p,sizeof(p)); bad[1].field=(value); \
     refused(&t,bad,2,w,size); } while(0)
     BAD(Scaler,NULL); BAD(StorageBits,64); BAD(PitchPixels,1279);

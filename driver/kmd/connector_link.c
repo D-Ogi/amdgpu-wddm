@@ -7,6 +7,7 @@
 #include "dcn_translate.h"
 #include "connector_surface.h"
 #include "plane_format.h"
+#include "display_modes.h"      // BD-407: the plan classes of a source mode, and the pitch rule of a primary
 #include "dpaux.h"
 #include "../shim/bc250_link_atom.h"
 #include "../shim/bc250_link_regs.h"
@@ -52,6 +53,7 @@ enum link_plan_check {
 #define LINK_SITE_TARGET    0u      // a target of the monitor's own list
 #define LINK_SITE_INHERITED 1u      // the timing the firmware left running
 #define LINK_SITE_COMMIT    2u      // a timing the operating system asked to commit
+#define LINK_SITE_CLASS64   3u      // BD-407: a target with a 32-bit plan, in the 64-bit plan class
 typedef struct LINK_PLAN_REFUSAL {
     ULONG Check;                // enum link_plan_check
     ULONG Optc;                 // enum bc250_optc_reason, 0 unless Check is LINK_PLAN_OPTC
@@ -63,10 +65,19 @@ typedef struct LINK_MODE {
     BC250_DML201_PLAN Dml;
     BC250_SCALER_PLAN Scaler;
     BC250_DCN201_CLOCKS Clocks;
+    // Pitch is the byte pitch of the surface that the commit itself puts on the plane: the bridge surface of the
+    // driver, 4 bytes a pixel in the firmware's format, for each plan class. The recovery replays it.
     ULONG Protocol, Pitch, Lanes, Rate;
     ULONG CursorWidth;          // the cursor the DML plan budgeted (dcn_cursor.c): 256, or 0 for no hardware pointer
+    ULONG Class;                // BD-407: the plan class of Dml, BC250_SOURCE_PLAN_32 or _64 (display_modes.h)
     BOOLEAN Valid, Inherited;
 } LINK_MODE;
+
+// BD-407: what one discovery planned in the 64-bit class, for its one log line.
+typedef struct LINK_CLASS_COUNT {
+    ULONG Tried, Valid;         // targets with a 32-bit plan, and those of them with a 64-bit plan too
+    ULONGLONG Us;               // the time of the 64-bit plans
+} LINK_CLASS_COUNT;
 
 typedef struct CONNECTOR_LINK {
     BC250_DEVICE* Device;
@@ -395,13 +406,63 @@ static BOOLEAN LinkSettingsValid(ULONG Rate,ULONG Lanes)
         (Lanes==1 || Lanes==2 || Lanes==4);
 }
 
-// BD-177: Refusal is optional and says which check refused, so one log line can name it. Nothing else about the
-// admission changes: every check, its order and its status are the ones this function already answered.
-static NTSTATUS Plan(CONNECTOR_LINK* c,const BC250_SINK* Sink,const BC250_TARGET_TIMING* t,LINK_MODE* m,
-    LINK_PLAN_REFUSAL* Refusal)
+// BD-407: the display plan of one plan class for a mode that Plan admitted. m has the timing, the protocol, the
+// lanes, the pitch of the bridge surface and the clocks of that admission. The clocks are read one time for the
+// classes of a target. The function writes the plan, its cursor, the scaler plan and the class to m.
+// The pitch of the plan is the pitch of the surface that the plane reads in the class. In the 32-bit class that
+// is the bridge surface and each primary of 4 bytes a pixel, which have one pitch. In the 64-bit class it is a
+// primary of 8 bytes a pixel, with the pitch rule of the primary at that size (bc250_scanout_primary.h).
+static NTSTATUS PlanDisplay(CONNECTOR_LINK* c,ULONG Class,LINK_MODE* m,LINK_PLAN_REFUSAL* Refusal)
 {
     BC250_DML201_INPUT input={0};XSTATE_SAVE state;NTSTATUS status;int result;
-    BC250_OPTC_SYNC sync;LINK_PLAN_REFUSAL local;ULONG protocol;UCHAR caps[16];
+    BC250_OPTC_SYNC sync;const BC250_TARGET_TIMING* t=&m->Timing;
+    const ULONG bytes=Bc250SourcePlanBytes(Class);
+    const ULONG pitch=Class==BC250_SOURCE_PLAN_32?m->Pitch:bytes?bc250_scanout_primary_pitch(t->HActive,bytes):0;
+    m->Valid=FALSE;m->Class=Class;
+    if(!bytes || !pitch) {Refusal->Check=LINK_PLAN_PITCH;return STATUS_GRAPHICS_INVALID_STRIDE;}
+    input.HActive=t->HActive;input.HTotal=t->HActive+t->HBlank;
+    input.HFrontPorch=t->HSyncOffset;input.HSyncWidth=t->HSyncWidth;
+    input.VActive=t->VActive;input.VTotal=t->VActive+t->VBlank;
+    input.VFrontPorch=t->VSyncOffset;input.VSyncWidth=t->VSyncWidth;
+    input.PixelClockKhz=t->PixelClockKhz;input.PitchPixels=pitch/bytes;
+    input.SourceFormat=Class==BC250_SOURCE_PLAN_64?BC250_DML201_SOURCE_RGB64:BC250_DML201_SOURCE_RGB32;
+    input.Output=m->Protocol==BC250_LINK_DP?BC250_DML201_DP:BC250_DML201_HDMI;
+    // The hardware pointer (dcn_cursor.c): AMD's display manager plans every RGB pipe with a 256-wide 32-bit cursor.
+    // A timing that DML refuses with that cursor is planned again without one: the mode stays offered and has no
+    // hardware pointer (dxgkrnl's pointer then). Without the pointer the width is 0 and the plan is the old one.
+    input.DpLanes=m->Lanes;input.CursorWidth=DcnCursorPlanWidth(c->Device);
+    input.AudioSampleRateKhz=192; // maximum admitted endpoint rate, not a guessed active stream.
+    input.DchubRefClockKhz=m->Clocks.DchubRefClockKhz;input.DentistVcoKhz=m->Clocks.DentistVcoKhz;
+    status=KeSaveExtendedProcessorState(XSTATE_MASK_LEGACY,&state);
+    if(!NT_SUCCESS(status)) {Refusal->Check=LINK_PLAN_XSTATE;return status;}
+    result=Bc250Dml201Plan(&input,c->DmlWorkspace,Bc250Dml201WorkspaceSize(),&m->Dml);
+    if((result || !m->Dml.Valid) && input.CursorWidth) {
+        input.CursorWidth=0;
+        result=Bc250Dml201Plan(&input,c->DmlWorkspace,Bc250Dml201WorkspaceSize(),&m->Dml);
+    }
+    KeRestoreExtendedProcessorState(&state);
+    m->CursorWidth=input.CursorWidth;
+    if(result) {Refusal->Check=LINK_PLAN_DML_CALL;return STATUS_NOT_SUPPORTED;}
+    if(!m->Dml.Valid) {Refusal->Check=LINK_PLAN_DML_INVALID;return STATUS_NOT_SUPPORTED;}
+    sync.VReady=m->Dml.VReady;sync.VStartup=m->Dml.VStartup;
+    sync.VUpdateOffset=m->Dml.VUpdateOffset;sync.VUpdateWidth=m->Dml.VUpdateWidth;
+    Refusal->VStartup=sync.VStartup;
+    result=Bc250OptcTimingReason(t,&sync);
+    if(result!=BC250_OPTC_REASON_OK) {
+        Refusal->Check=LINK_PLAN_OPTC;Refusal->Optc=(ULONG)result;return STATUS_NOT_SUPPORTED;
+    }
+    status=Bc250ScalerPlan(t->HActive,t->VActive,t->HActive,t->VActive,BC250_SCALING_IDENTITY,&m->Scaler);
+    if(!NT_SUCCESS(status)) {Refusal->Check=LINK_PLAN_SCALER;return status;}
+    m->Valid=TRUE;return status;
+}
+
+// BD-177: Refusal is optional and says which check refused, so one log line can name it. Nothing else about the
+// admission changes: every check, its order and its status are the ones this function already answered.
+// BD-407: Class is the plan class of the display plan (PlanDisplay). The checks before it do not read the class.
+static NTSTATUS Plan(CONNECTOR_LINK* c,const BC250_SINK* Sink,const BC250_TARGET_TIMING* t,ULONG Class,LINK_MODE* m,
+    LINK_PLAN_REFUSAL* Refusal)
+{
+    NTSTATUS status;LINK_PLAN_REFUSAL local;ULONG protocol;UCHAR caps[16];
     if(!Refusal)Refusal=&local;
     RtlZeroMemory(Refusal,sizeof(*Refusal));
     RtlZeroMemory(m,sizeof(*m));
@@ -437,45 +498,13 @@ static NTSTATUS Plan(CONNECTOR_LINK* c,const BC250_SINK* Sink,const BC250_TARGET
        BC250_REFRESH_MEASURE_MAX_HZ) {
         Refusal->Check=LINK_PLAN_DTO_WINDOW;return STATUS_NOT_SUPPORTED;
     }
-    input.HActive=t->HActive;input.HTotal=t->HActive+t->HBlank;
-    input.HFrontPorch=t->HSyncOffset;input.HSyncWidth=t->HSyncWidth;
-    input.VActive=t->VActive;input.VTotal=t->VActive+t->VBlank;
-    input.VFrontPorch=t->VSyncOffset;input.VSyncWidth=t->VSyncWidth;
-    input.PixelClockKhz=t->PixelClockKhz;input.PitchPixels=m->Pitch/4u;
-    input.Output=m->Protocol==BC250_LINK_DP?BC250_DML201_DP:BC250_DML201_HDMI;
-    // The hardware pointer (dcn_cursor.c): AMD's display manager plans every RGB pipe with a 256-wide 32-bit cursor.
-    // A timing that DML refuses with that cursor is planned again without one: the mode stays offered and has no
-    // hardware pointer (dxgkrnl's pointer then). Without the pointer the width is 0 and the plan is the old one.
-    input.DpLanes=m->Lanes;input.CursorWidth=DcnCursorPlanWidth(c->Device);
-    input.AudioSampleRateKhz=192; // maximum admitted endpoint rate, not a guessed active stream.
-    input.DchubRefClockKhz=m->Clocks.DchubRefClockKhz;input.DentistVcoKhz=m->Clocks.DentistVcoKhz;
-    status=KeSaveExtendedProcessorState(XSTATE_MASK_LEGACY,&state);
-    if(!NT_SUCCESS(status)) {Refusal->Check=LINK_PLAN_XSTATE;return status;}
-    result=Bc250Dml201Plan(&input,c->DmlWorkspace,Bc250Dml201WorkspaceSize(),&m->Dml);
-    if((result || !m->Dml.Valid) && input.CursorWidth) {
-        input.CursorWidth=0;
-        result=Bc250Dml201Plan(&input,c->DmlWorkspace,Bc250Dml201WorkspaceSize(),&m->Dml);
-    }
-    KeRestoreExtendedProcessorState(&state);
-    m->CursorWidth=input.CursorWidth;
-    if(result) {Refusal->Check=LINK_PLAN_DML_CALL;return STATUS_NOT_SUPPORTED;}
-    if(!m->Dml.Valid) {Refusal->Check=LINK_PLAN_DML_INVALID;return STATUS_NOT_SUPPORTED;}
-    sync.VReady=m->Dml.VReady;sync.VStartup=m->Dml.VStartup;
-    sync.VUpdateOffset=m->Dml.VUpdateOffset;sync.VUpdateWidth=m->Dml.VUpdateWidth;
-    Refusal->VStartup=sync.VStartup;
-    result=Bc250OptcTimingReason(t,&sync);
-    if(result!=BC250_OPTC_REASON_OK) {
-        Refusal->Check=LINK_PLAN_OPTC;Refusal->Optc=(ULONG)result;return STATUS_NOT_SUPPORTED;
-    }
-    status=Bc250ScalerPlan(t->HActive,t->VActive,t->HActive,t->VActive,BC250_SCALING_IDENTITY,&m->Scaler);
-    if(!NT_SUCCESS(status)) {Refusal->Check=LINK_PLAN_SCALER;return status;}
-    m->Valid=TRUE;return status;
+    return PlanDisplay(c,Class,m,Refusal);
 }
 // The refusal in one greppable line. Every field is always present: the check that refused (the OPTC gate
 // names its own term, so "check optc-vstartup-blank" is the whole reason), the status the caller sees, the
 // prefetch the display plan asked for (0 when none was produced) and the target's own vertical blanking.
 // The site is a literal of the format and not a %s, because a %s costs this line 32 characters of the ring's
-// 159 and three of them do not fit (tools/quality/guardlog_width.py). Keep all three formats the same shape.
+// 159 and three of them do not fit (tools/quality/guardlog_width.py). Keep the four formats the same shape.
 static void LogPlanRefusal(ULONG Site,const BC250_TARGET_TIMING* t,NTSTATUS Status,const LINK_PLAN_REFUSAL* r)
 {
     static const char* const planChecks[]={"none","timing","clock-floor","clock-sink","clock-ceiling","extent",
@@ -489,10 +518,30 @@ static void LogPlanRefusal(ULONG Site,const BC250_TARGET_TIMING* t,NTSTATUS Stat
     case LINK_SITE_COMMIT:
         GuardLog("connector-link: commit %lux%lu %lu kHz refused %08lX check %s vstartup %lu vblank %lu",
             t->HActive,t->VActive,t->PixelClockKhz,(ULONG)Status,check,r->VStartup,r->VBlank);break;
+    case LINK_SITE_CLASS64:
+        GuardLog("connector-link: class64 %lux%lu %lu kHz refused %08lX check %s vstartup %lu vblank %lu",
+            t->HActive,t->VActive,t->PixelClockKhz,(ULONG)Status,check,r->VStartup,r->VBlank);break;
     default:
         GuardLog("connector-link: target %lux%lu %lu kHz refused %08lX check %s vstartup %lu vblank %lu",
             t->HActive,t->VActive,t->PixelClockKhz,(ULONG)Status,check,r->VStartup,r->VBlank);break;
     }
+}
+
+// BD-407: the plan classes of a mode that has its 32-bit plan in m. The start says whether the owner of the pipe
+// plans the 64-bit class (DcnPrimary64, from the row of the display IP). After the call m has the plan of the
+// last class that the function planned, so a caller that needs the 32-bit plan of m gives a copy. The first
+// refusal of a discovery gets one log line, and the count line of the discovery has the total.
+static ULONG PlanClasses(CONNECTOR_LINK* c,LINK_MODE* m,LINK_CLASS_COUNT* Count)
+{
+    LINK_PLAN_REFUSAL refusal;NTSTATUS status;ULONGLONG start;
+    if(!c->Device->DcnPrimary64)return BC250_SOURCE_PLAN_32;
+    RtlZeroMemory(&refusal,sizeof(refusal));refusal.VBlank=m->Timing.VBlank;
+    start=LinkNow();
+    status=PlanDisplay(c,BC250_SOURCE_PLAN_64,m,&refusal);
+    Count->Us+=LinkNow()-start;++Count->Tried;
+    if(NT_SUCCESS(status)) {++Count->Valid;return BC250_SOURCE_PLAN_32|BC250_SOURCE_PLAN_64;}
+    if(Count->Tried==Count->Valid+1)LogPlanRefusal(LINK_SITE_CLASS64,&m->Timing,status,&refusal);
+    return BC250_SOURCE_PLAN_32;
 }
 
 static void LogOpenDiagnostic(const BC250_CONNECTOR_OPEN_DIAG* d,const char* When)
@@ -623,9 +672,11 @@ static void InheritedTarget(BC250_SINK* Sink,const BC250_TARGET_TIMING* t)
 NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Generation)
 {
     CONNECTOR_LINK* c=Device->ConnectorLink;NTSTATUS status=STATUS_SUCCESS;ULONG i,count=0,fastest=0;
-    BOOLEAN created=c==NULL;
+    BOOLEAN created=c==NULL;LINK_CLASS_COUNT class64={0};
     if(!Sink || Sink->Kind==BC250_SINK_NONE || Sink->TargetCount>BC250_EDID_MAX_MODES)
         return STATUS_INVALID_PARAMETER;
+    // BD-407: the classes are those of this call. A target that the call does not keep has none.
+    RtlZeroMemory(Sink->TargetPlans,sizeof(Sink->TargetPlans));
     // This attempt owns the terminal-cleanup result from here on: no earlier
     // attempt's restore failure, and no absence of one, is left to be read as
     // this attempt's (BD-169).
@@ -649,7 +700,7 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
     if(c->Aux.Open) {status=CloseAux(c);if(!NT_SUCCESS(status))goto done;}
     for(i=0;i<Sink->TargetCount;++i) {
         LINK_PLAN_REFUSAL refusal;
-        status=Plan(c,Sink,&Sink->Targets[i],&c->Next,&refusal);
+        status=Plan(c,Sink,&Sink->Targets[i],BC250_SOURCE_PLAN_32,&c->Next,&refusal);
         if(NT_SUCCESS(status)) {
             const BC250_TARGET_TIMING* t=&Sink->Targets[i];
             // BD-139: each timing above the old 300 MHz ceiling says what it was offered with, the others only
@@ -658,6 +709,9 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
                 GuardLog("connector-link: target %lux%lu %lu kHz offered rate %lu lanes %lu",t->HActive,t->VActive,
                     t->PixelClockKhz,(ULONG)Bc250DpFirstRate(Sink->Dpcd,t->PixelClockKhz),c->Next.Lanes);
             if(!count || t->PixelClockKhz>Sink->Targets[fastest].PixelClockKhz)fastest=count;
+            // BD-407: the classes have the index of the target in the list that this loop keeps. The plan of
+            // each class is that of the commit, which runs the same two functions for the class of its source.
+            Sink->TargetPlans[count]=(UCHAR)PlanClasses(c,&c->Next,&class64);
             Sink->Targets[count++]=*t;
         }
         else LogPlanRefusal(LINK_SITE_TARGET,&Sink->Targets[i],status,&refusal);
@@ -697,10 +751,18 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
         // says which check refused it. One line, written only when it refuses.
         {
             LINK_PLAN_REFUSAL refusal;
-            status=Plan(c,Sink,&inherited,&c->Current,&refusal);
+            status=Plan(c,Sink,&inherited,BC250_SOURCE_PLAN_32,&c->Current,&refusal);
             if(!NT_SUCCESS(status)) {LogPlanRefusal(LINK_SITE_INHERITED,&inherited,status,&refusal);goto done;}
         }
+        i=Sink->TargetCount;
         InheritedTarget(Sink,&inherited);count=Sink->TargetCount;
+        // BD-407: a target that the call above added has the classes of its own plans. Its 32-bit plan stays
+        // in c->Current, so a start that plans more classes plans them in a copy. A timing that the list had
+        // already keeps the classes of the listed target.
+        if(count>i) {
+            Sink->TargetPlans[i]=(UCHAR)BC250_SOURCE_PLAN_32;
+            if(Device->DcnPrimary64) {c->Next=c->Current;Sink->TargetPlans[i]=(UCHAR)PlanClasses(c,&c->Next,&class64);}
+        }
         c->Current.Inherited=TRUE;
         c->Protocol=Protocol(Sink);c->PixelKhz=(ULONG)(Device->InheritedSignal.PixelRate/1000);
         c->Lanes=4;c->Signal=Device->InheritedSignal;
@@ -727,6 +789,11 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
     }
     status=STATUS_SUCCESS;
 done:
+    // BD-407: one line for the 64-bit class of a discovery, also when the discovery fails: the time of the
+    // second plans is part of the operation deadline. A start that does not plan the class writes no line.
+    if(class64.Tried)
+        GuardLog("connector-link: class64 planned %lu of %lu targets in %lu us",class64.Valid,class64.Tried,
+            (ULONG)class64.Us);
     GuardLog("connector-link: prepare generation %lu targets %lu status %08lX",Generation,count,(ULONG)status);
     End(c);
     // A retry must re-run cold admission. A half-prepared context must not
@@ -1077,7 +1144,7 @@ NTSTATUS ConnectorLinkCommit(BC250_DEVICE* Device,const BC250_CONNECTOR_SNAPSHOT
         LinkStep(c,BC250_LINK_PLAN,FALSE);
         {
             LINK_PLAN_REFUSAL refusal;
-            status=Plan(c,&Snapshot->Sink,Timing,&c->Next,&refusal);
+            status=Plan(c,&Snapshot->Sink,Timing,BC250_SOURCE_PLAN_32,&c->Next,&refusal);
             if(!NT_SUCCESS(status)) {LogPlanRefusal(LINK_SITE_COMMIT,Timing,status,&refusal);goto done;}
         }
     }

@@ -84,6 +84,7 @@
 #include "start_record.h"    // the start record and the AddDevice record in memory (DxgkDdiCollectDiagnosticInfo)
 #include "modeset.h"
 #include "connector.h"
+#include "display_path.h"    // the types of the commit interface of the display path
 #include "board_memory_service.h"
 #include "gpu_capabilities.h"
 #include "blit_map_cache.h"     // BD-289: the CPU present blit's kept source and destination mappings
@@ -361,6 +362,11 @@ typedef struct _BC250_DEVICE {
     // plane was last programmed with, published with the address and pitch under DcnSurfaceSequence.
     ULONG DcnFirmwareSurfaceConfig, DcnFirmwareHubpretControl, DcnFirmwareCnvcFormat;
     BOOLEAN DcnPlaneFormats;
+    // BD-407: TRUE when the owner of the pipe plans a primary of 8 bytes a pixel on this start: DcnPlaneFormats,
+    // and the row of the display IP has the 64-bit plan class (dcn_caps.h Bc250DcnCapsPrimaryPlanned). The
+    // connector link then plans the class for each target of a sink (connector_link.c). No row has the class
+    // yet, so no start sets it.
+    BOOLEAN DcnPrimary64;
     ULONG DcnPlaneFormat;
     volatile LONG DcnFormatChanges, DcnFormatRefused;
     // BD-197: HUBPRET0_HUBPRET_CONTROL.DET_BUF_PLANE1_BASE_ADDRESS as the pipe's current owner programmed it. Of the
@@ -1635,6 +1641,9 @@ DXGKDDI_PRESENTDISPLAYONLY Bc250PresentDisplayOnly;
 DXGKDDI_SYSTEM_DISPLAY_ENABLE Bc250SystemDisplayEnable;
 DXGKDDI_SYSTEM_DISPLAY_WRITE Bc250SystemDisplayWrite;
 
+// The commit of the display path. Each DDI entry that commits a VidPN is an adapter of it (display_path.h).
+NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
+    _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_writes_(Count) BC250_PATH_RESULT* Results);
 NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE* Device);
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device);

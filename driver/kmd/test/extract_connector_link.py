@@ -25,12 +25,16 @@ def main():
     p.add_argument("--omit-dto-check", action="store_true")
     p.add_argument("--omit-inherited-target", action="store_true")
     p.add_argument("--keep-disable-generation", action="store_true")
+    p.add_argument("--class-ignores-start", action="store_true")
+    p.add_argument("--class-index-uncompacted", action="store_true")
+    p.add_argument("--class-pitch-scaled", action="store_true")
+    p.add_argument("--inherited-class-in-current", action="store_true")
     args = p.parse_args()
     source = Path(__file__).resolve().parents[1] / "connector_link.c"
     data = source.read_text(encoding="utf-8")
     types = data[data.index("#define LINK_TAG"):data.index("static ULONGLONG LinkNow")]
     names = (
-        "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall Protocol SignalFor LinkCaps LowerRate LinkSettingsValid Plan LogPlanRefusal CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext InheritedTarget ConnectorLinkPrepare "
+        "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext InheritedTarget ConnectorLinkPrepare "
         "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable "
         "CursorPipe DisableOwned ConnectorLinkDisable TrainingResult MeasureDto Apply ConnectorLinkCommit "
         "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkSuspend ConnectorLinkResume ConnectorLinkResumeChanged "
@@ -81,7 +85,7 @@ def main():
             body = body.replace(needle, "(void)0;")
         # BD-177: a refusal line that keeps the check but loses the term of the OPTC gate is the mutant that
         # proves the term is read from the gate and not invented by the log.
-        if args.drop_optc_term and name == "Plan":
+        if args.drop_optc_term and name == "PlanDisplay":
             needle = "Refusal->Check=LINK_PLAN_OPTC;Refusal->Optc=(ULONG)result;"
             if body.count(needle) != 1:
                 raise SystemExit("OPTC term mutation anchor changed")
@@ -104,6 +108,30 @@ def main():
             if body.count(needle) != 1:
                 raise SystemExit("Inherited target mutation anchor changed")
             body = body.replace(needle, "(void)0;")
+        # BD-407: the four guards of the plan classes of a target. Without the start fact each discovery plans
+        # the 64-bit class. With the index of the list before the loop, the classes of a kept target are those
+        # of another one. With a scaled 4-byte pitch, the plan of 1366 pixels has 1408 pixels and not the 1376
+        # of the primary. With the plan in the current mode, the mode of the firmware loses its 32-bit plan.
+        if args.class_ignores_start and name == "PlanClasses":
+            needle = "if(!c->Device->DcnPrimary64)return BC250_SOURCE_PLAN_32;"
+            if body.count(needle) != 1:
+                raise SystemExit("Plan class start mutation anchor changed")
+            body = body.replace(needle, "(void)0;")
+        if args.class_index_uncompacted and name == "ConnectorLinkPrepare":
+            needle = "Sink->TargetPlans[count]=(UCHAR)PlanClasses(c,&c->Next,&class64);"
+            if body.count(needle) != 1:
+                raise SystemExit("Plan class index mutation anchor changed")
+            body = body.replace(needle, "Sink->TargetPlans[i]=(UCHAR)PlanClasses(c,&c->Next,&class64);")
+        if args.class_pitch_scaled and name == "PlanDisplay":
+            needle = "bc250_scanout_primary_pitch(t->HActive,bytes)"
+            if body.count(needle) != 1:
+                raise SystemExit("Plan class pitch mutation anchor changed")
+            body = body.replace(needle, "m->Pitch/4u*bytes")
+        if args.inherited_class_in_current and name == "ConnectorLinkPrepare":
+            needle = "c->Next=c->Current;Sink->TargetPlans[i]=(UCHAR)PlanClasses(c,&c->Next,&class64);"
+            if body.count(needle) != 1:
+                raise SystemExit("Inherited plan class mutation anchor changed")
+            body = body.replace(needle, "Sink->TargetPlans[i]=(UCHAR)PlanClasses(c,&c->Current,&class64);")
         if args.write_requested_value and name == "AtomWrite":
             needle = "WRITE_REGISTER_ULONG(c->Device->Mmio+Dword,effective)"
             if body.count(needle) != 1:

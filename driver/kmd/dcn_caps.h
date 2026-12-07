@@ -6,7 +6,9 @@
 // board literals. The key is the DC version that Linux derives from the PCI
 // device ID (resource_parse_asic_id, dc/core/dc_resource.c of ref/linux-src
 // v6.18 7d0a66e4bb90). A device without a row has no overlay capability: the
-// caller answers one plane and refuses every overlay group.
+// caller answers one plane and refuses every overlay group. It also keeps the
+// firmware's plane format: the start decodes no format and the flip programs
+// none (dcn.c DcnCaptureFirmwareFormat, BD-407).
 //
 // The values of a row are imported from that version's resource file. A value
 // that our lab measurement has not shown is marked so in the row; the release
@@ -27,6 +29,16 @@ enum BC250_DCN_NV12 {
     BC250_DCN_NV12_PROVEN,     // a passed hardware witness: release may answer it
 };
 
+// A primary plane in a format other than the firmware's, by the plan class of its pixel size
+// (display_modes.h). The state is for the class and not for one format: AMD's bandwidth model has one
+// source format for each pixel size (dm_444_32, dm_444_64), and the field values of each format are
+// those of plane_format.h. BD-407.
+enum BC250_DCN_PRIMARY {
+    BC250_DCN_PRIMARY_NONE = 0,   // no owner of the pipe plans it
+    BC250_DCN_PRIMARY_WITNESS,    // for the lab witness only (Bc250DcnCapsPrimaryPlanned); no start is one yet
+    BC250_DCN_PRIMARY_PROVEN,     // a passed hardware witness: the start may program it and offer its modes
+};
+
 typedef struct BC250_DCN_CAPS {
     unsigned Version;          // enum BC250_DCN_VERSION
     unsigned Pipes;            // pool->base.pipe_count
@@ -39,17 +51,25 @@ typedef struct BC250_DCN_CAPS {
     unsigned MaxDownscaleArgb, MaxDownscaleNv12;    // 1/1000 units, 250 = 4x
     unsigned MaxDownscaleSourceWidth;               // debug max_downscale_src_width
     unsigned Nv12;             // enum BC250_DCN_NV12
+    unsigned Primary32;        // enum BC250_DCN_PRIMARY: a primary of 4 bytes a pixel
+    unsigned Primary64;        // enum BC250_DCN_PRIMARY: a primary of 8 bytes a pixel
 } BC250_DCN_CAPS;
 
 // dcn201_resource.c: res_cap_dnc201, plane_cap, debug_defaults_drv and
 // dcn201_resource_construct (pipe_count 4, max_slave_*_planes 1). Surface and
 // pitch limits are the DCN2 HUBP register field widths that the shared
 // contracts already use (bc250_nv12_layout.h, dcn_overlay.c).
+// Primary32: the flip programs the 4-byte formats on the firmware's pipe and on
+// the pipe of a connector commit (plane_format.h). The witness of the class on
+// unit A is an R8G8B8A8 swap chain that the pipe scans out by independent flip:
+// docs/facts M844 on the inherited mode, M909 also on a runtime mode.
+// Primary64: none. No owner plans a 64-bit plane (docs/design/fp16-scanout.md).
 static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_2_01, 4u, 2u, 1u, 1u, 1u,
     64u, 16383u, 16383u, 256u, 65536u,
     16000u, 16000u, 250u, 250u, 3840u,
     BC250_DCN_NV12_WITNESS,
+    BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
 };
 
 // PCI vendor/device to the DC version, as resource_parse_asic_id does for
@@ -64,4 +84,35 @@ static inline const BC250_DCN_CAPS* Bc250DcnCapsForPci(unsigned VendorId, unsign
     default:
         return 0;
     }
+}
+
+// The row of PCI configuration dword 0 (vendor in the low word, device in the
+// high word), the form in which the device holds its identity. A failed read
+// of the identity is 0, and 0 has no row.
+static inline const BC250_DCN_CAPS* Bc250DcnCapsForPciId(unsigned long PciId)
+{
+    return Bc250DcnCapsForPci((unsigned)(PciId & 0xFFFFul), (unsigned)((PciId >> 16) & 0xFFFFul));
+}
+
+// Nonzero when a start plans a primary plane of BytesPerPixel in a format
+// other than the firmware's: the row proves the plan class, or the row admits
+// the class for the lab witness and the start is one of the witness (Witness
+// is not 0). A device with no row has none, and so does a pixel size with no
+// state. Witness is the lab switch of docs/design/fp16-scanout.md. The release
+// flavour has no such switch, so it reads a proven class only.
+static inline int Bc250DcnCapsPrimaryPlanned(const BC250_DCN_CAPS* Caps, unsigned BytesPerPixel, int Witness)
+{
+    unsigned state;
+    if (!Caps) return 0;
+    if (BytesPerPixel == 4u) state = Caps->Primary32;
+    else if (BytesPerPixel == 8u) state = Caps->Primary64;
+    else return 0;
+    return state == BC250_DCN_PRIMARY_PROVEN || (state == BC250_DCN_PRIMARY_WITNESS && Witness);
+}
+
+// Nonzero when the row proves a primary plane of BytesPerPixel in a format
+// other than the firmware's: the answer of each start, with no witness.
+static inline int Bc250DcnCapsPrimary(const BC250_DCN_CAPS* Caps, unsigned BytesPerPixel)
+{
+    return Bc250DcnCapsPrimaryPlanned(Caps, BytesPerPixel, 0);
 }

@@ -5,7 +5,7 @@ $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
 $source=Get-Content "$repo/driver/kmd/display.c" -Raw
 $code=''
-foreach($name in @('ScalingPinned','ConnectorSignal','ConnectorPathValid','ConnectorSourceMatches','ConnectorSignalMatches','ConnectorFindTiming')) {
+foreach($name in @('ScalingPinned','ConnectorSignal','ConnectorPathValid','DisplaySourcePlanned','ConnectorTargetPlanned','ConnectorSourceMatches','ConnectorSignalMatches','ConnectorFindTiming','ConnectorSizePlanned','ConnectorOfferSources','ConnectorOfferTargets','ConnectorPivotModes')) {
     $match=[regex]::Match($source,'(?m)^static [^\r\n]*\b'+$name+'\(')
     if (!$match.Success) { throw "Missing actual helper $name" }
     $end=$source.IndexOf("`n}",$match.Index)
@@ -21,7 +21,30 @@ $variants=@{current=$code}
 $anchor='Signal->PixelRate == actual.PixelRate && '
 if (($code.Split(@($anchor),[StringSplitOptions]::None)).Count -ne 2) { throw 'Mutation anchor not unique' }
 $variants['wrong-clock']=$code.Replace($anchor,'')
-foreach($name in @('current','wrong-clock')) {
+# BD-407 mutation control: the source format check reads the OfferComposedSourceModes switch alone, as it did
+# before the plane format rule. A start that did not decode the firmware's format then admits A8B8G8R8.
+$formatAnchor='Bc250SourceModeAdmitted(ConnectorTargetPlanned(Device, Snapshot, Index), Source->Format.Graphics.PixelFormat)'
+if (($code.Split(@($formatAnchor),[StringSplitOptions]::None)).Count -ne 2) { throw 'Format mutation anchor not unique' }
+$variants['format-by-switch']=$code.Replace($formatAnchor,'Bc250SourceModeAdmitted(Device->ComposedSourceModes, Source->Format.Graphics.PixelFormat)')
+# BD-407 mutation controls of the plan classes of a target. Each is the text of today and the text that
+# replaces it; the text of today must be there one time.
+#   target-classes-ignored: each reader takes the classes of the start, so a target with no plan of a class
+#     has the source modes of that class.
+#   offer-first-target-only: a source size gets the classes of its first target and not of each of its targets.
+#   offer-classes-any-refresh: a pinned target mode does not select the targets of an offer of source modes.
+$classMutations=@(
+    @('target-classes-ignored','Bc250SourceTargetClasses(DisplaySourcePlanned(Device), Snapshot->Sink.TargetPlans[Index])','((void)Snapshot, (void)Index, DisplaySourcePlanned(Device))'),
+    @('offer-first-target-only','        classes |= ConnectorTargetPlanned(Device, Snapshot, n);','        if (*First == n) classes |= ConnectorTargetPlanned(Device, Snapshot, n);'),
+    @('offer-classes-any-refresh','        if (PinnedTarget && !ConnectorSignalMatches(PinnedTarget, t)) continue;
+        if (*First','        (void)PinnedTarget;
+        if (*First')
+)
+foreach($m in $classMutations) {
+    $old=$m[1].Replace("`r`n","`n");$text=$code.Replace("`r`n","`n")
+    if (($text.Split(@($old),[StringSplitOptions]::None)).Count -ne 2) { throw "Mutation anchor not unique: $($m[0])" }
+    $variants[$m[0]]=$text.Replace($old,$m[2].Replace("`r`n","`n"))
+}
+foreach($name in @('current','wrong-clock','format-by-switch','target-classes-ignored','offer-first-target-only','offer-classes-any-refresh')) {
     $dir=Join-Path $Out $name
     New-Item -ItemType Directory -Force $dir | Out-Null
     [IO.File]::WriteAllText("$dir/connector_modes_actual.inc",$variants[$name])

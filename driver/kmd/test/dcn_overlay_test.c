@@ -11,7 +11,8 @@ static BC250_OVERLAY_REQUEST Request(void)
 {
     BC250_OVERLAY_REQUEST r = {0};
     r.Count=2; r.Caps=&Bc250DcnCaps201; r.McBase=0x10000000000ull; r.VramPhysical=0x300000000ull; r.VramLength=0x10000000ull;
-    r.Timing=(BC250_DML201_INPUT){1920,2080,48,32,1200,1235,3,6,154000,0,BC250_DML201_DP,4,256,0,48000,3000000,0,0,0,0,0,0};
+    r.Timing=(BC250_DML201_INPUT){1920,2080,48,32,1200,1235,3,6,154000,0,BC250_DML201_DP,4,256,0,48000,3000000,0,0,0,0,0,0,
+        BC250_DML201_SOURCE_RGB32};
     r.Plane[0]=(BC250_OVERLAY_INPUT){1,BC250_LINEAR_BGRA8,BC250_INPUT_RGB_FULL,BC250_OVERLAY_FILTER_AMD,0,
         1920,1200,7680,0,r.McBase+0x1000000,0x1000000,0,0,
         {0,0,1920,1200},{0,0,1920,1200},{0,0,1920,1200}};
@@ -182,6 +183,35 @@ int main(void)
         CHECK(Bc250DcnCapsForPci(0x1002,0x13FE)==&Bc250DcnCaps201 && Bc250DcnCapsForPci(0x1002,0x13DB)==&Bc250DcnCaps201);
         CHECK(Bc250DcnCapsForPci(0x1002,0x15BF)==NULL && Bc250DcnCapsForPci(0x1022,0x13FE)==NULL);
         CHECK(Bc250DcnCaps201.Version==BC250_DCN_2_01 && Bc250DcnCaps201.Pipes==4 && Bc250DcnCaps201.Nv12==BC250_DCN_NV12_WITNESS);
+        // BD-407: the state of a primary in a format other than the firmware's, for each plan class. Only a
+        // proven state answers yes; a device with no row and a pixel size with no state answer no.
+        CHECK(Bc250DcnCaps201.Primary32==BC250_DCN_PRIMARY_PROVEN && Bc250DcnCaps201.Primary64==BC250_DCN_PRIMARY_NONE);
+        CHECK(Bc250DcnCapsPrimary(&Bc250DcnCaps201,4) && !Bc250DcnCapsPrimary(&Bc250DcnCaps201,8));
+        CHECK(!Bc250DcnCapsPrimary(NULL,4) && !Bc250DcnCapsPrimary(NULL,8));
+        CHECK(!Bc250DcnCapsPrimary(&Bc250DcnCaps201,0) && !Bc250DcnCapsPrimary(&Bc250DcnCaps201,3) &&
+              !Bc250DcnCapsPrimary(&Bc250DcnCaps201,12) && !Bc250DcnCapsPrimary(&Bc250DcnCaps201,16));
+        row=Bc250DcnCaps201; row.Primary32=BC250_DCN_PRIMARY_WITNESS; CHECK(!Bc250DcnCapsPrimary(&row,4));
+        row.Primary32=BC250_DCN_PRIMARY_NONE; CHECK(!Bc250DcnCapsPrimary(&row,4));
+        row.Primary64=BC250_DCN_PRIMARY_WITNESS; CHECK(!Bc250DcnCapsPrimary(&row,8));
+        row.Primary64=BC250_DCN_PRIMARY_PROVEN; CHECK(Bc250DcnCapsPrimary(&row,8) && !Bc250DcnCapsPrimary(&row,4));
+        // BD-407: what a start plans. The witness state answers yes only for a start of the witness. A proven
+        // state answers yes for each start, and the state none answers no for each. The row of DCN 2.0.1 has no
+        // 64-bit state, so the witness changes nothing for it.
+        CHECK(Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,4,0) && Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,4,1));
+        CHECK(!Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,8,0) && !Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,8,1));
+        CHECK(!Bc250DcnCapsPrimaryPlanned(NULL,8,1) && !Bc250DcnCapsPrimaryPlanned(NULL,4,1));
+        CHECK(!Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,0,1) && !Bc250DcnCapsPrimaryPlanned(&Bc250DcnCaps201,16,1));
+        row=Bc250DcnCaps201; row.Primary64=BC250_DCN_PRIMARY_WITNESS;
+        CHECK(!Bc250DcnCapsPrimaryPlanned(&row,8,0) && Bc250DcnCapsPrimaryPlanned(&row,8,1) && Bc250DcnCapsPrimaryPlanned(&row,8,7));
+        CHECK(Bc250DcnCapsPrimaryPlanned(&row,4,0));
+        row.Primary64=BC250_DCN_PRIMARY_PROVEN;
+        CHECK(Bc250DcnCapsPrimaryPlanned(&row,8,0) && Bc250DcnCapsPrimaryPlanned(&row,8,1));
+        row.Primary64=BC250_DCN_PRIMARY_NONE; row.Primary32=BC250_DCN_PRIMARY_WITNESS;
+        CHECK(!Bc250DcnCapsPrimaryPlanned(&row,4,0) && Bc250DcnCapsPrimaryPlanned(&row,4,1) && !Bc250DcnCapsPrimaryPlanned(&row,8,1));
+        // The device holds configuration dword 0: vendor low, device high. A failed read is 0.
+        CHECK(Bc250DcnCapsForPciId(0x13FE1002ul)==&Bc250DcnCaps201 && Bc250DcnCapsForPciId(0x13DB1002ul)==&Bc250DcnCaps201);
+        CHECK(Bc250DcnCapsForPciId(0)==NULL && Bc250DcnCapsForPciId(0x15BF1002ul)==NULL &&
+              Bc250DcnCapsForPciId(0x13FE1022ul)==NULL && Bc250DcnCapsForPciId(0x100213FEul)==NULL);
         bad=r; bad.Caps=NULL; Refused(&bad,w,bytes,q,BC250_OVERLAY_ARGUMENT);
         row=Bc250DcnCaps201; row.Pipes=1; bad=r; bad.Caps=&row; Refused(&bad,w,bytes,q,BC250_OVERLAY_TOPOLOGY);
         row=Bc250DcnCaps201; row.MaxSlavePlanes=0; bad=r; bad.Caps=&row; Refused(&bad,w,bytes,q,BC250_OVERLAY_TOPOLOGY);

@@ -9,6 +9,11 @@
 enum { BC250_DML201_OK = 0, BC250_DML201_INVALID = -1,
        BC250_DML201_UNSUPPORTED = -2, BC250_DML201_ASSERTION = -3 };
 enum { BC250_DML201_HDMI = 0, BC250_DML201_DP = 1 };
+/* The storage of the surface that the single pipe reads. RGB32 is 4 bytes a
+ * pixel (dm_444_32) and is zero, so an input that does not name a format has
+ * the plan it always had. RGB64 is 8 bytes a pixel, fixed or floating point
+ * (dm_444_64: dcn20_populate_dml_pipes_from_context, dcn20_fpu.c). */
+enum { BC250_DML201_SOURCE_RGB32 = 0, BC250_DML201_SOURCE_RGB64 = 1 };
 typedef struct BC250_DML201_INPUT {
     unsigned int HActive, HTotal, HFrontPorch, HSyncWidth;
     unsigned int VActive, VTotal, VFrontPorch, VSyncWidth;
@@ -23,6 +28,11 @@ typedef struct BC250_DML201_INPUT {
      * viewport width, not the active width. */
     unsigned int ViewportWidth, ViewportHeight, RecoutWidth, RecoutHeight;
     unsigned int HTaps, VTaps;
+    /* BD-407: BC250_DML201_SOURCE_*. PitchPixels counts pixels of this
+     * format, and a row is a whole number of 256-byte blocks: a multiple of 64
+     * pixels for RGB32, of 32 pixels for RGB64. The output stays 8-bpc RGB.
+     * PlanGroup refuses RGB64: each of its planes names its own storage. */
+    unsigned int SourceFormat;
 } BC250_DML201_INPUT;
 typedef struct BC250_DML201_WATERMARKS {
     unsigned int UrgentNs, StutterEnterExitNs, StutterExitNs;
@@ -43,8 +53,9 @@ typedef struct BC250_DML201_PLAN {
 size_t Bc250Dml201WorkspaceSize(void);
 /* Workspace must be naturally aligned, private to this call, and at least the
  * returned size. All output is zero/invalid on failure except diagnostic fields.
- * One progressive linear RGB8 pipe, physical addressing, no DCC: full size,
- * or the scaled plane of the six BD-223 fields (validScale says which sets).
+ * One progressive linear RGB pipe of SourceFormat, physical addressing, no
+ * DCC: full size, or the scaled plane of the six BD-223 fields (validScale
+ * says which sets). Whether the hardware scales a format is not asked here.
  * BboxDefaults=1 identifies the pinned AMD DCN201 SoC/IP model, not measurement.
  * Success is a computed plan, not a hardware admission or application result. */
 int Bc250Dml201Plan(const BC250_DML201_INPUT *input, void *workspace,
@@ -82,7 +93,8 @@ typedef struct BC250_DML201_GROUP_PLAN {
  * fetch geometry and no cursor on that pipe, as in the AMD video path. The
  * caller must establish that those exclusions match the surface transaction.
  * Count is 1 or 2; an all-disabled output uses the owner's blank/drain path.
- * timing.PitchPixels is ignored; each plane supplies its own pitch. Output
+ * timing.PitchPixels is ignored; each plane supplies its own pitch, and its
+ * own storage: timing.SourceFormat must be RGB32 (zero). Output
  * timing remains 8-bpc RGB. Inputs, workspace and output must not overlap.
  * Failure clears the group
  * except assertion diagnostics. No capability or hardware admission implied. */

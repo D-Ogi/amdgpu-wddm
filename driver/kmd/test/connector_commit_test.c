@@ -1,0 +1,481 @@
+// The commit of the display path on the connector route, through the DDI entry. The functions of display.c
+// are the actual text (run_connector_commit.ps1 extracts them). The stubs are below the two seams of the
+// route: the VidPN interface of dxgkrnl and the link commit.
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <stddef.h>
+typedef unsigned long ULONG;
+typedef long LONG;
+typedef unsigned int UINT;
+typedef unsigned long long ULONGLONG;
+typedef size_t SIZE_T;
+typedef unsigned char BOOLEAN;
+typedef long NTSTATUS;
+typedef void* HANDLE;
+typedef void* D3DKMDT_HVIDPN;
+typedef void* D3DKMDT_HVIDPNTOPOLOGY;
+typedef void* D3DKMDT_HVIDPNSOURCEMODESET;
+typedef void* D3DKMDT_HVIDPNTARGETMODESET;
+typedef unsigned long D3DDDI_VIDEO_PRESENT_SOURCE_ID;
+typedef unsigned long D3DDDI_VIDEO_PRESENT_TARGET_ID;
+typedef unsigned int D3DKMDT_VIDPN_PRESENT_PATH_SCALING;
+#define TRUE 1
+#define FALSE 0
+#define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
+#define RtlZeroMemory(p,n) memset((p),0,(n))
+#define InterlockedIncrement(p) (++*(p))
+/* The values of the status names are not the values of ntstatus.h. Only the sign has a meaning here. */
+#define STATUS_SUCCESS 0L
+#define STATUS_GRAPHICS_MODE_NOT_PINNED 1L
+#define STATUS_INVALID_PARAMETER (-2L)
+#define STATUS_ACCESS_DENIED (-3L)
+#define STATUS_DEVICE_BUSY (-4L)
+#define STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED (-5L)
+#define STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE (-6L)
+#define STATUS_GRAPHICS_INVALID_VIDPN (-7L)
+#define STATUS_UNSUCCESSFUL (-8L)
+/* d3dkmdt.h and d3dukmdt.h of the kit 10.0.26100.0. */
+#define D3DKMDT_VSS_OTHER 255u
+#define D3DDDI_VSSLO_PROGRESSIVE 1u
+#define D3DKMDT_VPPR_IDENTITY 1u
+#define D3DKMDT_VPPR_ROTATE90 2u
+#define D3DKMDT_VPPR_UNPINNED 254u
+#define D3DKMDT_VPPS_UNINITIALIZED 0u
+#define D3DKMDT_VPPS_IDENTITY 1u
+#define D3DKMDT_VPPS_CENTERED 2u
+#define D3DKMDT_VPPS_STRETCHED 3u
+#define D3DKMDT_VPPS_ASPECTRATIOCENTEREDMAX 4u
+#define D3DKMDT_VPPS_CUSTOM 5u
+#define D3DKMDT_VPPS_UNPINNED 254u
+#define D3DKMDT_VPPS_NOTSPECIFIED 255u
+#define D3DKMDT_RMT_GRAPHICS 1u
+#define D3DKMDT_EPT_VIDPNSOURCE 1u
+#define D3DKMDT_EPT_VIDPNTARGET 2u
+#define D3DKMDT_EPT_SCALING 3u
+#define D3DKMDT_EPT_ROTATION 4u
+#define D3DDDI_ID_ALL ((UINT)(~2))
+#define DXGK_VIDPN_INTERFACE_VERSION_V1 1
+#define StageFirstCommitVidPn 1
+#define BC250_CHILD_UID 0x250001u
+#define BC250_SINK_NONE 0u
+typedef struct { UINT cx,cy; } REGION;
+typedef struct { UINT Numerator,Denominator; } RATIONAL;
+typedef struct {
+    UINT VideoStandard;
+    REGION TotalSize,ActiveSize;
+    RATIONAL VSyncFreq,HSyncFreq;
+    SIZE_T PixelRate;
+    UINT ScanLineOrdering;
+} D3DKMDT_VIDEO_SIGNAL_INFO;
+typedef struct { UINT Identity,Centered,Stretched,AspectRatioCenteredMax,Custom; } SCALING_SUPPORT;
+typedef struct { UINT Identity,Rotate90,Rotate180,Rotate270,Offset0,Offset90,Offset180,Offset270; } ROTATION_SUPPORT;
+typedef struct {
+    UINT VidPnSourceId,VidPnTargetId;
+    struct { UINT Scaling; SCALING_SUPPORT ScalingSupport; UINT Rotation; ROTATION_SUPPORT RotationSupport; }
+        ContentTransformation;
+    REGION VisibleFromActiveTLOffset,VisibleFromActiveBROffset;
+} D3DKMDT_VIDPN_PRESENT_PATH;
+typedef struct {
+    UINT Type;
+    struct { struct { REGION PrimSurfSize,VisibleRegionSize; ULONG PixelFormat,Stride; } Graphics; } Format;
+} D3DKMDT_VIDPN_SOURCE_MODE;
+typedef struct { D3DKMDT_VIDEO_SIGNAL_INFO VideoSignalInfo; } D3DKMDT_VIDPN_TARGET_MODE;
+typedef struct { D3DKMDT_HVIDPN hConstrainingVidPn; UINT EnumPivotType;
+    struct { ULONG VidPnSourceId,VidPnTargetId; } EnumPivot; } DXGKARG_ENUMVIDPNCOFUNCMODALITY;
+typedef struct { D3DKMDT_HVIDPN hFunctionalVidPn; ULONG AffectedVidPnSourceId;
+    struct { unsigned PathPowerTransition,PathPoweredOff; } Flags; } DXGKARG_COMMITVIDPN;
+typedef struct {
+    NTSTATUS (*pfnAcquirePinnedModeInfo)(void*,const D3DKMDT_VIDPN_SOURCE_MODE**);
+    NTSTATUS (*pfnReleaseModeInfo)(void*,const D3DKMDT_VIDPN_SOURCE_MODE*);
+} DXGK_VIDPNSOURCEMODESET_INTERFACE;
+typedef struct {
+    NTSTATUS (*pfnAcquirePinnedModeInfo)(void*,const D3DKMDT_VIDPN_TARGET_MODE**);
+    NTSTATUS (*pfnReleaseModeInfo)(void*,const D3DKMDT_VIDPN_TARGET_MODE*);
+} DXGK_VIDPNTARGETMODESET_INTERFACE;
+typedef struct {
+    NTSTATUS (*pfnGetNumPaths)(void*,SIZE_T*);
+    NTSTATUS (*pfnAcquireFirstPathInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH**);
+    NTSTATUS (*pfnReleasePathInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH*);
+    NTSTATUS (*pfnUpdatePathSupportInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH*);
+} DXGK_VIDPNTOPOLOGY_INTERFACE;
+typedef struct {
+    NTSTATUS (*pfnGetTopology)(void*,void**,const DXGK_VIDPNTOPOLOGY_INTERFACE**);
+    NTSTATUS (*pfnAcquireSourceModeSet)(void*,ULONG,void**,const DXGK_VIDPNSOURCEMODESET_INTERFACE**);
+    NTSTATUS (*pfnReleaseSourceModeSet)(void*,void*);
+    NTSTATUS (*pfnAcquireTargetModeSet)(void*,ULONG,void**,const DXGK_VIDPNTARGETMODESET_INTERFACE**);
+    NTSTATUS (*pfnReleaseTargetModeSet)(void*,void*);
+} DXGK_VIDPN_INTERFACE;
+/* The fields of the device that the commit of the connector route reads or writes. */
+typedef struct _BC250_DEVICE {
+    struct { NTSTATUS (*DxgkCbQueryVidPnInterface)(D3DKMDT_HVIDPN,unsigned,const DXGK_VIDPN_INTERFACE**); } Dxgk;
+    int ComposedSourceModes,FullWddm,DcnPlaneFormats;
+    struct { int InheritedFixed; ULONG InheritedSupport; } Modeset;
+    struct { ULONG Pitch; } Post;
+    BOOLEAN CommitSeen,ModeActive,SourceVisible,CommitLastPowerTransition,CommitLastPoweredOff;
+    LONG CommitPowerOnly,CommitPowerCalls;
+    ULONG CommittedSourceFormat,CommittedSourceWidth,CommittedSourceHeight,Rotation;
+} BC250_DEVICE;
+#include "edid.h"
+#include "dcn_scale.h"
+#include "display_modes.h"
+#include "dcn_translate.h"
+#include "display_rotation.h"
+#include "display_path.h"
+/* TargetPlans: the plan classes of each target, as the discovery of the link leaves them (bc250_sink.h). */
+typedef struct {
+    ULONG Generation;
+    struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
+        unsigned char TargetPlans[BC250_EDID_MAX_MODES]; } Sink;
+} BC250_CONNECTOR_SNAPSHOT;
+
+static unsigned checks,failures,unexpected;
+#define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL CHECK line %u: %s\n",__LINE__,#x); } } while (0)
+
+/* The log: the last line, and the count of the lines of the connector route. */
+static char lastGuard[512];
+static unsigned linkLines,rotationLines;
+static void GuardLog(const char* format,...)
+{
+    va_list a;
+    va_start(a,format);vsnprintf(lastGuard,sizeof(lastGuard),format,a);va_end(a);
+    if(!strncmp(lastGuard,"link: CommitVidPn affected-source",33))linkLines++;
+    if(!strncmp(lastGuard,"display: rotation",17))rotationLines++;
+}
+static void GuardStage(unsigned stage){(void)stage;}
+static void DcnCursorRefresh(BC250_DEVICE* dv){(void)dv;}
+
+/* The start-health section and the audio endpoint: the depth of the section at each call of a seam. */
+static int healthDepth,linkHealthDepth,queryHealthDepth;
+static unsigned healthDisplays,audioCalls;
+static BOOLEAN healthOpen,audioOn;
+static void StartHealthEnter(BC250_DEVICE* dv){(void)dv;healthDepth++;}
+static void StartHealthLeave(BC250_DEVICE* dv){(void)dv;healthDepth--;}
+static void StartHealthDisplayLocked(BC250_DEVICE* dv,BOOLEAN visible,BOOLEAN open)
+{(void)dv;(void)visible;healthDisplays++;healthOpen=open;}
+static void DpAudioPathPower(BC250_DEVICE* dv,BOOLEAN on){(void)dv;audioCalls++;audioOn=on;}
+
+/* The connector: its snapshot, its generation, and the state of the link for the power rule. */
+static BC250_CONNECTOR_SNAPSHOT sink;
+static BOOLEAN connectorEnabled,haveSnapshot,generationCurrent,linkActive,sinkConnected;
+static int snapshotRefs;
+static unsigned snapshotAcquires,generationAsks;
+static ULONG generationAsked;
+static BOOLEAN ConnectorIsEnabled(BC250_DEVICE* dv){(void)dv;return connectorEnabled;}
+static BOOLEAN ConnectorLinkNeedsPowerOn(BC250_DEVICE* dv,BOOLEAN* active,BOOLEAN* connected)
+{(void)dv;*active=linkActive;*connected=sinkConnected;return (BOOLEAN)(sinkConnected && !linkActive);}
+static BC250_CONNECTOR_SNAPSHOT* ConnectorSnapshotAcquire(BC250_DEVICE* dv)
+{(void)dv;snapshotAcquires++;if(!haveSnapshot)return NULL;snapshotRefs++;return &sink;}
+static void ConnectorSnapshotRelease(BC250_CONNECTOR_SNAPSHOT* s){if(s)snapshotRefs--;}
+static BOOLEAN ConnectorGenerationCurrent(BC250_DEVICE* dv,ULONG generation)
+{(void)dv;generationAsks++;generationAsked=generation;return generationCurrent;}
+
+/* The link commit: its arguments, its answer, and two effects that the link has (connector_link.c). */
+static unsigned linkCalls;
+static const BC250_CONNECTOR_SNAPSHOT* linkSnapshot;
+static const BC250_TARGET_TIMING* linkTiming;
+static ULONG linkWidth,linkHeight;
+static UINT linkScaling;
+static NTSTATUS linkStatus;
+static BOOLEAN linkEndsGeneration;      /* the sink changes in the call */
+static int linkModeActive;              /* -1: the link leaves the flag; 0 or 1: the link writes it */
+static NTSTATUS ConnectorLinkCommit(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const BC250_TARGET_TIMING* t,
+    ULONG width,ULONG height,D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling)
+{
+    linkCalls++;linkSnapshot=s;linkTiming=t;linkWidth=width;linkHeight=height;linkScaling=scaling;
+    linkHealthDepth=healthDepth;
+    if(linkEndsGeneration)generationCurrent=FALSE;
+    if(linkModeActive>=0)dv->ModeActive=(BOOLEAN)linkModeActive;
+    return linkStatus;
+}
+
+/* The other routes and the enumeration: no case of this file reaches them. */
+static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* dv,D3DKMDT_HVIDPN h,const DXGKARG_ENUMVIDPNCOFUNCMODALITY* e,
+    BOOLEAN commit,BOOLEAN* supported)
+{(void)dv;(void)h;(void)e;(void)commit;*supported=FALSE;unexpected++;return STATUS_UNSUCCESSFUL;}
+static ULONG ModesetScalingSupport(BC250_DEVICE* dv,ULONG width,ULONG height)
+{(void)dv;(void)width;(void)height;unexpected++;return 0;}
+static NTSTATUS ModesetCommit(BC250_DEVICE* dv,ULONG width,ULONG height,ULONG scaling)
+{(void)dv;(void)width;(void)height;(void)scaling;unexpected++;return STATUS_UNSUCCESSFUL;}
+static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* dv,const D3DKMDT_VIDPN_SOURCE_MODE* m,
+    const D3DKMDT_VIDPN_PRESENT_PATH* p,const D3DKMDT_VIDEO_SIGNAL_INFO* t)
+{(void)dv;(void)m;(void)p;(void)t;unexpected++;return FALSE;}
+static NTSTATUS ConnectorPivotModes(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const DXGK_VIDPN_INTERFACE* v,
+    D3DKMDT_HVIDPN h,BOOLEAN source,ULONGLONG* eligible)
+{(void)dv;(void)s;(void)v;(void)h;(void)source;(void)eligible;unexpected++;return STATUS_UNSUCCESSFUL;}
+static NTSTATUS ConnectorOfferSources(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const DXGK_VIDPN_INTERFACE* v,
+    D3DKMDT_HVIDPN h,const D3DKMDT_VIDEO_SIGNAL_INFO* target,ULONGLONG eligible)
+{(void)dv;(void)s;(void)v;(void)h;(void)target;(void)eligible;unexpected++;return STATUS_UNSUCCESSFUL;}
+static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const DXGK_VIDPN_INTERFACE* v,
+    D3DKMDT_HVIDPN h,const D3DKMDT_VIDPN_SOURCE_MODE* source,ULONGLONG eligible)
+{(void)dv;(void)s;(void)v;(void)h;(void)source;(void)eligible;unexpected++;return STATUS_UNSUCCESSFUL;}
+
+/* The functional VidPN: its paths, its pinned modes, one injected failure, and the count of each borrowed
+ * object. vpFail: 1 the interface, 2 the topology, 3 the path count, 4 the path, 5 the source mode set,
+ * 6 the target mode set. */
+static SIZE_T vpPaths;
+static D3DKMDT_VIDPN_PRESENT_PATH vpPath,vpBorrowed;
+static D3DKMDT_VIDPN_SOURCE_MODE vpSource;
+static D3DKMDT_VIDPN_TARGET_MODE vpTarget;
+static BOOLEAN vpSourcePinned,vpTargetPinned,vpNoPath;
+static unsigned vpFail,vpQueries,vpSourceSets,vpTargetSets;
+static int vpPathRefs,vpSourceSetRefs,vpTargetSetRefs,vpSourceInfoRefs,vpTargetInfoRefs;
+static ULONG vpSourceAsked,vpTargetAsked;
+static NTSTATUS VpNumPaths(void* h,SIZE_T* count){(void)h;*count=vpPaths;return vpFail==3?STATUS_ACCESS_DENIED:0;}
+static NTSTATUS VpFirstPath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH** p)
+{(void)h;*p=NULL;if(vpFail==4)return STATUS_ACCESS_DENIED;if(vpNoPath)return 0;
+    vpBorrowed=vpPath;*p=&vpBorrowed;vpPathRefs++;return 0;}
+static NTSTATUS VpReleasePath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* p){(void)h;(void)p;vpPathRefs--;return 0;}
+static NTSTATUS VpUpdatePath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* p){(void)h;(void)p;unexpected++;return 0;}
+static const DXGK_VIDPNTOPOLOGY_INTERFACE vpTopology={VpNumPaths,VpFirstPath,VpReleasePath,VpUpdatePath};
+static NTSTATUS VpPinnedSource(void* h,const D3DKMDT_VIDPN_SOURCE_MODE** m)
+{(void)h;*m=vpSourcePinned?&vpSource:NULL;if(*m)vpSourceInfoRefs++;return vpSourcePinned?0:STATUS_GRAPHICS_MODE_NOT_PINNED;}
+static NTSTATUS VpReleaseSourceInfo(void* h,const D3DKMDT_VIDPN_SOURCE_MODE* m){(void)h;(void)m;vpSourceInfoRefs--;return 0;}
+static const DXGK_VIDPNSOURCEMODESET_INTERFACE vpSourceSet={VpPinnedSource,VpReleaseSourceInfo};
+static NTSTATUS VpPinnedTarget(void* h,const D3DKMDT_VIDPN_TARGET_MODE** m)
+{(void)h;*m=vpTargetPinned?&vpTarget:NULL;if(*m)vpTargetInfoRefs++;return vpTargetPinned?0:STATUS_GRAPHICS_MODE_NOT_PINNED;}
+static NTSTATUS VpReleaseTargetInfo(void* h,const D3DKMDT_VIDPN_TARGET_MODE* m){(void)h;(void)m;vpTargetInfoRefs--;return 0;}
+static const DXGK_VIDPNTARGETMODESET_INTERFACE vpTargetSet={VpPinnedTarget,VpReleaseTargetInfo};
+static NTSTATUS VpTopology(void* h,void** topology,const DXGK_VIDPNTOPOLOGY_INTERFACE** iface)
+{*topology=h;*iface=&vpTopology;return vpFail==2?STATUS_ACCESS_DENIED:0;}
+static NTSTATUS VpAcquireSource(void* h,ULONG id,void** set,const DXGK_VIDPNSOURCEMODESET_INTERFACE** iface)
+{(void)h;vpSourceSets++;vpSourceAsked=id;if(vpFail==5)return STATUS_ACCESS_DENIED;
+    *set=&vpSource;*iface=&vpSourceSet;vpSourceSetRefs++;return 0;}
+static NTSTATUS VpReleaseSource(void* h,void* set){(void)h;(void)set;vpSourceSetRefs--;return 0;}
+static NTSTATUS VpAcquireTarget(void* h,ULONG id,void** set,const DXGK_VIDPNTARGETMODESET_INTERFACE** iface)
+{(void)h;vpTargetSets++;vpTargetAsked=id;if(vpFail==6)return STATUS_ACCESS_DENIED;
+    *set=&vpTarget;*iface=&vpTargetSet;vpTargetSetRefs++;return 0;}
+static NTSTATUS VpReleaseTarget(void* h,void* set){(void)h;(void)set;vpTargetSetRefs--;return 0;}
+static const DXGK_VIDPN_INTERFACE vpInterface={VpTopology,VpAcquireSource,VpReleaseSource,VpAcquireTarget,VpReleaseTarget};
+static NTSTATUS VpQuery(D3DKMDT_HVIDPN h,unsigned version,const DXGK_VIDPN_INTERFACE** iface)
+{(void)h;(void)version;vpQueries++;queryHealthDepth=healthDepth;*iface=&vpInterface;return vpFail==1?STATUS_ACCESS_DENIED:0;}
+
+#include "connector_commit_actual.inc"
+
+static BC250_DEVICE d;
+static DXGKARG_COMMITVIDPN call;
+static int vidpnHandle;
+
+/* The source mode of the VidPN: the size of a timing in a format, with the stride of the list. */
+static void SourceOf(const BC250_TARGET_TIMING* t,ULONG format)
+{
+    memset(&vpSource,0,sizeof(vpSource));
+    vpSource.Type=D3DKMDT_RMT_GRAPHICS;
+    vpSource.Format.Graphics.PrimSurfSize.cx=t->HActive;vpSource.Format.Graphics.PrimSurfSize.cy=t->VActive;
+    vpSource.Format.Graphics.VisibleRegionSize=vpSource.Format.Graphics.PrimSurfSize;
+    vpSource.Format.Graphics.PixelFormat=format;
+    vpSource.Format.Graphics.Stride=Bc250SourceModeStride(format,DcnPrimaryPitch(t->HActive));
+}
+
+/* A connector route with a sink of two timings, a link that is active, and a VidPN with one path that pins
+ * the first timing in the firmware's format. The device has a committed mode of another size. Each timing has
+ * the 32-bit plan class, which the discovery gives to each target that it keeps. */
+static void Reset(void)
+{
+    BC250_TARGET_TIMING* t=&sink.Sink.Targets[0];
+    memset(&d,0,sizeof(d));memset(&call,0,sizeof(call));memset(&sink,0,sizeof(sink));
+    d.Dxgk.DxgkCbQueryVidPnInterface=VpQuery;d.FullWddm=1;d.ComposedSourceModes=1;d.DcnPlaneFormats=1;
+    d.CommittedSourceFormat=21;d.CommittedSourceWidth=640;d.CommittedSourceHeight=480;d.Rotation=D3DKMDT_VPPR_IDENTITY;
+    call.hFunctionalVidPn=&vidpnHandle;
+    sink.Generation=7;sink.Sink.Kind=1;sink.Sink.TargetCount=2;
+    t[0].PixelClockKhz=148500;t[0].HActive=1920;t[0].HBlank=280;t[0].VActive=1080;t[0].VBlank=45;
+    t[1].PixelClockKhz=74250;t[1].HActive=1280;t[1].HBlank=370;t[1].VActive=720;t[1].VBlank=30;
+    sink.Sink.TargetPlans[0]=sink.Sink.TargetPlans[1]=BC250_SOURCE_PLAN_32;
+    connectorEnabled=TRUE;haveSnapshot=TRUE;generationCurrent=TRUE;linkActive=TRUE;sinkConnected=TRUE;
+    snapshotRefs=0;snapshotAcquires=0;generationAsks=0;generationAsked=0;
+    linkCalls=0;linkSnapshot=NULL;linkTiming=NULL;linkWidth=linkHeight=0;linkScaling=0;linkStatus=STATUS_SUCCESS;
+    linkEndsGeneration=FALSE;linkModeActive=-1;linkHealthDepth=-1;queryHealthDepth=-1;
+    healthDepth=0;healthDisplays=0;audioCalls=0;healthOpen=FALSE;audioOn=FALSE;linkLines=0;rotationLines=0;lastGuard[0]=0;
+    vpPaths=1;vpSourcePinned=TRUE;vpTargetPinned=TRUE;vpNoPath=FALSE;vpFail=0;vpQueries=0;vpSourceSets=0;vpTargetSets=0;
+    vpPathRefs=vpSourceSetRefs=vpTargetSetRefs=vpSourceInfoRefs=vpTargetInfoRefs=0;vpSourceAsked=99;vpTargetAsked=99;
+    memset(&vpPath,0,sizeof(vpPath));
+    vpPath.VidPnTargetId=BC250_CHILD_UID;
+    vpPath.ContentTransformation.Scaling=D3DKMDT_VPPS_IDENTITY;
+    vpPath.ContentTransformation.Rotation=D3DKMDT_VPPR_IDENTITY;
+    SourceOf(&t[0],21);
+    ConnectorSignal(&t[0],&vpTarget.VideoSignalInfo);
+}
+
+/* Each call gives back each borrowed object, leaves the start-health section, and reaches no other route. */
+static NTSTATUS Commit(void)
+{
+    const NTSTATUS status=Bc250CommitVidPn(&d,&call);
+    CHECK(!vpPathRefs && !vpSourceSetRefs && !vpTargetSetRefs && !vpSourceInfoRefs && !vpTargetInfoRefs);
+    CHECK(!snapshotRefs && !healthDepth && !unexpected);
+    return status;
+}
+/* The committed source mode and the count of the link commits. */
+static BOOLEAN Committed(ULONG width,ULONG height,ULONG format,unsigned links)
+{
+    return (BOOLEAN)(d.CommittedSourceWidth==width && d.CommittedSourceHeight==height &&
+        d.CommittedSourceFormat==format && linkCalls==links);
+}
+
+int main(void)
+{
+    const BC250_TARGET_TIMING* t=&sink.Sink.Targets[0];
+    unsigned k;
+
+    /* A full commit of a pinned source and a pinned target: one link commit, in the start-health section,
+     * with the timing of the snapshot, the size of the source and the identity. The route then has the
+     * committed source mode, and the mode is active. */
+    Reset();
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1920,1080,21,1) && d.ModeActive && d.CommitSeen);
+    CHECK(linkSnapshot==&sink && linkTiming==&t[0] && linkWidth==1920 && linkHeight==1080);
+    CHECK(linkScaling==D3DKMDT_VPPS_IDENTITY && linkHealthDepth==1 && queryHealthDepth==1);
+    CHECK(vpQueries==1 && snapshotAcquires==1 && vpSourceAsked==0 && vpTargetAsked==BC250_CHILD_UID);
+    CHECK(generationAsks==1 && generationAsked==7 && linkLines==1 && healthDisplays==1 && healthOpen && !audioCalls);
+    /* The same commit a second time does the same work: the route has no "same mode" exit of its own. */
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1920,1080,21,2) && d.ModeActive);
+
+    /* The target mode selects the timing, and the source mode has its size. */
+    Reset();SourceOf(&t[1],21);ConnectorSignal(&t[1],&vpTarget.VideoSignalInfo);
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1280,720,21,1) && linkTiming==&t[1] && linkWidth==1280 && linkHeight==720);
+
+    /* The format of the source mode is the committed format. The link commit does not get it. */
+    Reset();SourceOf(&t[0],32);
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1920,1080,32,1) && linkTiming==&t[0]);
+    /* A start that does not program the format does not admit it. */
+    Reset();SourceOf(&t[0],32);d.DcnPlaneFormats=0;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+    /* BD-407: the plan of the format is that of the target timing. A timing with no plan class has the
+     * firmware's format alone, and the class of the other timing of the sink does not count. */
+    Reset();SourceOf(&t[0],32);sink.Sink.TargetPlans[0]=0;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+    Reset();sink.Sink.TargetPlans[0]=0;
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1920,1080,21,1) && linkTiming==&t[0]);
+    Reset();SourceOf(&t[1],32);ConnectorSignal(&t[1],&vpTarget.VideoSignalInfo);sink.Sink.TargetPlans[0]=0;
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1280,720,32,1) && linkTiming==&t[1]);
+    Reset();SourceOf(&t[1],32);ConnectorSignal(&t[1],&vpTarget.VideoSignalInfo);sink.Sink.TargetPlans[1]=0;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls);
+
+    /* The source id of the DDI entry selects nothing: the route reads source 0 for each value. */
+    Reset();call.AffectedVidPnSourceId=D3DDDI_ID_ALL;
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1920,1080,21,1) && vpSourceAsked==0);
+    CHECK(!strcmp(lastGuard,"link: CommitVidPn affected-source 4294967293 power-transition 0 powered-off 0"));
+
+    /* The rotation of the path is recorded after a good link commit, and not after a refused one. */
+    Reset();vpPath.ContentTransformation.Rotation=D3DKMDT_VPPR_ROTATE90;
+    CHECK(Commit()==STATUS_SUCCESS && d.Rotation==D3DKMDT_VPPR_ROTATE90 && rotationLines==1);
+    CHECK(!strcmp(lastGuard,"display: rotation 0 -> 90 degrees (connector commit)"));
+    Reset();vpPath.ContentTransformation.Rotation=D3DKMDT_VPPR_ROTATE90;linkStatus=STATUS_GRAPHICS_INVALID_VIDPN;
+    CHECK(Commit()==STATUS_GRAPHICS_INVALID_VIDPN && d.Rotation==D3DKMDT_VPPR_IDENTITY && !rotationLines);
+
+    /* A VidPN with no path is a detach: a link commit with no timing. The route reads no mode, records no
+     * source mode, and does not write the mode-active flag: the link does that. */
+    Reset();vpPaths=0;d.ModeActive=TRUE;linkModeActive=0;
+    CHECK(Commit()==STATUS_SUCCESS && Committed(640,480,21,1) && !d.ModeActive);
+    CHECK(linkSnapshot==&sink && !linkTiming && !linkWidth && !linkHeight && linkScaling==D3DKMDT_VPPS_IDENTITY);
+    CHECK(!vpSourceSets && !vpTargetSets && generationAsks==1 && !healthOpen);
+    Reset();vpPaths=0;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_SUCCESS && linkCalls==1 && d.ModeActive);
+    /* The detach of a sink that is gone, and a detach that the link refuses. */
+    Reset();vpPaths=0;sink.Sink.Kind=BC250_SINK_NONE;
+    CHECK(Commit()==STATUS_SUCCESS && linkCalls==1 && !linkTiming);
+    Reset();vpPaths=0;linkStatus=STATUS_DEVICE_BUSY;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_DEVICE_BUSY && linkCalls==1 && d.ModeActive && healthOpen);
+
+    /* The snapshot comes first. With no snapshot, or with a target count over the limit, the route reads
+     * nothing of the VidPN. */
+    Reset();haveSnapshot=FALSE;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+    CHECK(snapshotAcquires==1 && !vpQueries && !generationAsks);
+    Reset();sink.Sink.TargetCount=BC250_EDID_MAX_MODES+1;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls && !vpQueries && generationAsks==1);
+
+    /* A failed read gives its status. The route does no link commit, and it leaves the committed source
+     * mode and the mode-active flag. */
+    for(k=1;k<=6;k++) {
+        Reset();vpFail=k;d.ModeActive=TRUE;
+        CHECK(Commit()==STATUS_ACCESS_DENIED && Committed(640,480,21,0) && d.ModeActive && healthOpen);
+        Reset();vpFail=k;
+        CHECK(Commit()==STATUS_ACCESS_DENIED && Committed(640,480,21,0) && !d.ModeActive && !healthOpen);
+    }
+
+    /* A VidPN that the route does not admit: two paths, a sink that is gone, no path object, a path of
+     * another target, a scaling, an offset, and a rotation that the display-only table does not have. The
+     * route reads no mode of such a VidPN. */
+    for(k=0;k<7;k++) {
+        Reset();d.ModeActive=TRUE;
+        switch(k) {
+        case 0: vpPaths=2;break;
+        case 1: sink.Sink.Kind=BC250_SINK_NONE;break;
+        case 2: vpNoPath=TRUE;break;
+        case 3: vpPath.VidPnTargetId=BC250_CHILD_UID+1;break;
+        case 4: vpPath.ContentTransformation.Scaling=D3DKMDT_VPPS_STRETCHED;break;
+        case 5: vpPath.VisibleFromActiveBROffset.cx=1;break;
+        default: vpPath.ContentTransformation.Rotation=D3DKMDT_VPPR_ROTATE90;d.FullWddm=0;break;
+        }
+        CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+        CHECK(!vpSourceSets && !vpTargetSets);
+    }
+
+    /* The timing search comes before the pin checks. */
+    /* No pinned source mode and a target mode of the sink: a success with no link commit. The route leaves
+     * the committed source mode and the mode-active flag. */
+    for(k=0;k<2;k++) {
+        Reset();vpSourcePinned=FALSE;d.ModeActive=(BOOLEAN)k;
+        CHECK(Commit()==STATUS_SUCCESS && Committed(640,480,21,0) && d.ModeActive==(BOOLEAN)k);
+    }
+    /* No pinned source mode and a target mode that the sink does not have: not a success. */
+    Reset();vpSourcePinned=FALSE;vpTarget.VideoSignalInfo.PixelRate++;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls);
+    /* No pinned mode: a success when the sink has a timing, and not a success when it has none. */
+    Reset();vpSourcePinned=FALSE;vpTargetPinned=FALSE;
+    CHECK(Commit()==STATUS_SUCCESS && !linkCalls);
+    Reset();vpSourcePinned=FALSE;vpTargetPinned=FALSE;sink.Sink.TargetCount=0;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls);
+    /* A pinned source mode needs a pinned target mode. */
+    Reset();vpTargetPinned=FALSE;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+    /* A source mode that is not the mode of the target timing: its size, its stride, its type. */
+    Reset();SourceOf(&t[1],21);
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls);
+    Reset();vpSource.Format.Graphics.Stride++;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls);
+    Reset();vpSource.Type=2;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls);
+
+    /* A link commit that fails gives its status. The route records no source mode and does not write the
+     * mode-active flag. */
+    for(k=0;k<2;k++) {
+        Reset();linkStatus=STATUS_GRAPHICS_INVALID_VIDPN;d.ModeActive=(BOOLEAN)k;
+        CHECK(Commit()==STATUS_GRAPHICS_INVALID_VIDPN && Committed(640,480,21,1) && d.ModeActive==(BOOLEAN)k);
+    }
+
+    /* A new connector generation in the call: the status is "busy" and the mode is not active. After a
+     * good link commit the source mode is the committed one all the same. */
+    Reset();linkEndsGeneration=TRUE;
+    CHECK(Commit()==STATUS_DEVICE_BUSY && Committed(1920,1080,21,1) && !d.ModeActive && !healthOpen);
+    Reset();linkEndsGeneration=TRUE;linkStatus=STATUS_GRAPHICS_INVALID_VIDPN;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_DEVICE_BUSY && Committed(640,480,21,1) && !d.ModeActive);
+    Reset();generationCurrent=FALSE;vpPaths=2;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_DEVICE_BUSY && !linkCalls && !d.ModeActive);
+    Reset();generationCurrent=FALSE;vpSourcePinned=FALSE;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_DEVICE_BUSY && !linkCalls && !d.ModeActive);
+    Reset();generationCurrent=FALSE;vpFail=1;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_DEVICE_BUSY && !d.ModeActive);
+
+    /* A power-on with the link off and a sink: the same route work, and the audio endpoint gets "on". */
+    Reset();call.Flags.PathPowerTransition=1;linkActive=FALSE;
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1920,1080,21,1) && linkTiming==&t[0] && d.ModeActive);
+    CHECK(audioCalls==1 && audioOn && healthOpen && !d.CommitPowerOnly);
+    CHECK(d.CommitLastPowerTransition==1 && d.CommitLastPoweredOff==0 && d.CommitPowerCalls==1);
+    /* The new sink does not have the kept mode: a success, with the link off. */
+    Reset();call.Flags.PathPowerTransition=1;linkActive=FALSE;vpTarget.VideoSignalInfo.PixelRate++;
+    CHECK(Commit()==STATUS_SUCCESS && Committed(640,480,21,0) && !d.ModeActive && audioCalls==1 && audioOn);
+    /* Each other status of that power-on stays. */
+    Reset();call.Flags.PathPowerTransition=1;linkActive=FALSE;linkStatus=STATUS_DEVICE_BUSY;
+    CHECK(Commit()==STATUS_DEVICE_BUSY && linkCalls==1 && !audioCalls);
+    /* A power-on with an active link and a power-off read no snapshot and no VidPN. */
+    Reset();call.Flags.PathPowerTransition=1;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_SUCCESS && !linkCalls && !snapshotAcquires && !vpQueries && d.CommitPowerOnly==1);
+    CHECK(audioCalls==1 && audioOn && healthOpen && !linkLines);
+    Reset();call.Flags.PathPowerTransition=1;call.Flags.PathPoweredOff=1;linkActive=FALSE;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_SUCCESS && !linkCalls && !snapshotAcquires && !vpQueries && d.ModeActive);
+    CHECK(audioCalls==1 && !audioOn && !healthOpen);
+    CHECK(d.CommitLastPowerTransition==1 && d.CommitLastPoweredOff==1 && d.CommitPowerCalls==1);
+
+    printf("connector commit: %u checks, %u failures\n",checks,failures);
+    return failures ? 1 : 0;
+}
