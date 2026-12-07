@@ -2,7 +2,10 @@
 // connector_link.c's Plan: the EDID gate (edid.c), the DP rate ladder (bc250_dp_train.c), the DCN 2.0.1 display plan
 // with the input Plan builds (bc250_dml201.c) and the OPTC gate (bc250_optc.c). connector_link_test.c fakes the last
 // three; here they run as the miniport compiles them, so each timing either passes or names the term that refuses it.
-// The clocks are unit A's (DCHUB reference 48 MHz, DENTIST VCO 3 GHz, as dcn201_pipe_test.c reads them back).
+// The clocks are those of the fixture of dcn201_pipe_test.c: DCHUB reference 48 MHz, DENTIST VCO 3 GHz. Under amdgpu
+// the DCHUB reference of unit A is 50 MHz (the DLG rows of evidence/linux/2026-11-01-L1031-visit, fact M955). The
+// reference changes the DLG and TTU values of a plan. It does not change the result of this admission, and
+// driver/shim/test/dml201_pipe_policy_test.c has the plans of these timings at 50 MHz.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
