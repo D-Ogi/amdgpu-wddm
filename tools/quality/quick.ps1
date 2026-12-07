@@ -938,6 +938,12 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='wddm-level';s='driver\kmd\test\run_wddm_level.ps1';a=@('-Root',$Workspace)}
   @{n='wddm-level-no-clamp';s='driver\kmd\test\run_wddm_level.ps1';a=@('-Root',$Workspace,'-NoClamp');Fails=$true}
   @{n='wddm-level-with-2-3';s='driver\kmd\test\run_wddm_level.ps1';a=@('-Root',$Workspace,'-WithLevel23');Fails=$true}
+  # WDDM 2.6: the black box of DxgkDdiCollectDiagnosticInfo (diag_info.c), with a control for each rule of the box.
+  @{n='diag-info';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace)}
+  @{n='diag-info-no-filter';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-NoFilter');Fails=$true}
+  @{n='diag-info-no-stop';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-NoStop');Fails=$true}
+  @{n='diag-info-write-tail';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-WriteTail');Fails=$true}
+  @{n='diag-info-version-in-bucket';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-VersionInBucket');Fails=$true}
   # BD-403: SupportContextlessPresent from 2.4, and a DxgkDdiPresent call without a context (present_contextless.h).
   @{n='present-contextless';s='driver\kmd\test\run_present_contextless.ps1';a=@('-Root',$Workspace)}
   @{n='present-contextless-every-level';s='driver\kmd\test\run_present_contextless.ps1';a=@('-Root',$Workspace,'-EveryLevel');Fails=$true}
