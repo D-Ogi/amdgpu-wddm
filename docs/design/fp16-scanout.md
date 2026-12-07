@@ -703,11 +703,11 @@ typedef struct _BC250_PATH_INPUT {
 } BC250_PATH_INPUT;
 
 typedef enum _BC250_PATH_OUTCOME {
-    BC250_PATH_UNCHANGED,     // the path is the committed state, or the call refused before a write
+    BC250_PATH_UNCHANGED,     // the call wrote nothing to the path
     BC250_PATH_PLANE_PLAN,    // the plan of the planes changed; the timing on the wire did not
     BC250_PATH_TIMING,        // a new timing is on the wire
-    BC250_PATH_OFF,           // the path has no picture: a detach or a power-off
-    BC250_PATH_INHERITED,     // the timing of the firmware stays
+    BC250_PATH_OFF,           // the call set the link to off: a detach
+    BC250_PATH_INHERITED,     // the answer to BC250_PATH_PRESERVE_INHERITED: the timing of the firmware stays
     BC250_PATH_RECOVERED,     // the change failed, and the previous mode is back
     BC250_PATH_DARK           // the change failed, and the previous mode is not back
 } BC250_PATH_OUTCOME;
@@ -722,11 +722,19 @@ typedef struct _BC250_PATH_RESULT {
 } BC250_PATH_RESULT;
 ```
 
-The types are in `driver/kmd/display_path.h`. Step 1 has `Status` and `Owner` of the result. The other
-fields of the result come with step 2.
+The types are in `driver/kmd/display_path.h`. Step 1 has `Status` and `Owner` of the result. Each other
+field of the result comes with its first reader (the order of the implementation).
+
+The outcome says what the call did to the wire. It does not depend on the status, and the table of the
+exits has each pair that the code can give.
 
 `BC250_PATH_ACTIVE` is the answer of the caller, not of the VidPN. A VidPN that has no path for the source
 is a detach, and the path commit finds that in the VidPN.
+
+`SourceId` is the source that the DDI entry names. `DXGKARG_COMMITVIDPN` can also name `D3DDDI_ID_ALL`
+there (the DDI reference of Microsoft, revision 7515063 of `windows-driver-docs-ddi`). The board has one
+source, so the two values name the same path. The path commit reads source 0 of the VidPN. It writes
+`SourceId` to its log, and it refuses no value of it.
 
 `WireFormat` and `OutputColorSpace` have only the value 0 today, and the path commit refuses each other
 value. They are in the input because `DXGK_SET_TIMING_PATH_INFO` has them (`SelectedWireFormat`,
@@ -788,12 +796,69 @@ plan with the interrupt lock held.
    of another plan class gets the outcome `BC250_PATH_PLANE_PLAN`. Today such a commit does no work.
 4. **Black until the first flip.** After the outcomes `BC250_PATH_PLANE_PLAN` and `BC250_PATH_TIMING` the
    picture of the path is black until the first flip of a primary of the new source mode.
-5. **A failed commit says what the wire has.** The outcome is `BC250_PATH_RECOVERED` or `BC250_PATH_DARK`.
+5. **The outcome says what the wire has.** A call that fails before a write has `BC250_PATH_UNCHANGED`. A
+   change that fails has `BC250_PATH_RECOVERED` or `BC250_PATH_DARK`. A change can be complete on the wire
+   when the status is a failure. Two exits of the connector route do that (the table of the exits).
 6. **The firmware timing.** With `BC250_PATH_PRESERVE_INHERITED` the commit admits only the modes of the
    firmware and writes nothing. The outcome is `BC250_PATH_INHERITED`. Step 1 refuses the flag, because
    `DxgkDdiCommitVidPn` does not set it. The flag gets its code with the set-timings entry.
 7. **A power change keeps the modes.** With `BC250_PATH_POWER_ONLY` the path keeps the committed modes.
    One case reads the mode fields: a power-on when the link went off after a physical detach (BD-195).
+
+### The exits of the commit
+
+*Source.* The table has each exit of the commit code of today (`driver/kmd/display.c`,
+`driver/kmd/connector_link.c`, `driver/kmd/modeset.c`). "No write" means that the call wrote no register
+of the path. The last column is the outcome of the exit. No code gives the outcome today.
+
+| Route | Exit | Status | The wire after the call | Mode-active flag | Outcome |
+|---|---|---|---|---|---|
+| Entry | A call outside the bounds | Failure | No write | As before | `UNCHANGED` |
+| Power rule | A power-off | Success | No write | As before | `UNCHANGED` |
+| Power rule | A power-on with an active link, with no sink, in D3, or on the static route | Success | No write | As before | `UNCHANGED` |
+| Power rule | A power-on with the link off and a sink | As the connector route | As the connector route | As the connector route | As the connector route |
+| Static, fixed pipe | No VidPN handle, or no path | Success | No write | Off | `UNCHANGED` |
+| Static, fixed pipe | A failed read, or a mode that is not the mode of the firmware | Failure | No write | Off | `UNCHANGED` |
+| Static, fixed pipe | The mode of the firmware | Success | No write | On | `UNCHANGED` |
+| Static, scaler | A failed read of the interface, the topology or the path count | Failure | No write | As before | `UNCHANGED` |
+| Static, scaler | No path, or no pinned source mode | Success | No write | Off | `UNCHANGED` |
+| Static, scaler | A failed read of a mode, a refused mode, a refused path, or a busy primary | Failure | No write | Off | `UNCHANGED` |
+| Static, scaler | The committed shape again | Success | No write | On | `UNCHANGED` |
+| Static, scaler | A new shape in D3 | Success | No write. D0 programs the shape | On | `UNCHANGED` |
+| Static, scaler | A new shape | Success | The new shape, on the timing of the firmware | On | `PLANE_PLAN` |
+| Static, scaler | A failed write of the shape | Failure | Not known. This route has no recovery | Off | `DARK` |
+| Connector | No snapshot, a failed read, or a VidPN that the sink does not admit | Failure | No write | As before | `UNCHANGED` |
+| Connector | No pinned source mode | Success | No write, and no link commit | As before | `UNCHANGED` |
+| Connector | The link commit refuses before a write | Failure | No write | As before | `UNCHANGED` |
+| Connector | The committed timing again | Success | No write | On | `UNCHANGED` |
+| Connector | A new timing | Success | The new timing | On | `TIMING` |
+| Connector | No path | Success | The link is off | Off | `OFF` |
+| Connector | A failed change, and the previous mode is applied again | Failure | The previous timing | As before | `RECOVERED` |
+| Connector | A failed change, with no previous mode or with a failed recovery | Failure | The link is off, and the plane is blank | Off | `DARK` |
+| Connector | A failed end of the primary transaction after a change | Failure | That of the change | That of the change | That of the change |
+| Connector | A new connector generation in the call | `STATUS_DEVICE_BUSY` | That of the route work | Off | That of the route work |
+
+Seven properties of these exits are not in the columns.
+
+- **A power-off writes nothing.** The path commit closes the presentation in the start-health record and
+  tells the audio endpoint. It does not blank the plane, and it does not set the link to off.
+- **A power-on that the sink does not admit is a success.** The status "modality not supported" of the
+  connector route becomes a success, and the link stays off (BD-195).
+- **The static route keeps the wire at a detach.** A VidPN with no path closes the presentation, and the
+  pipe of the firmware scans on.
+- **A refused commit closes the presentation on the static route.** The connector route keeps the mode-active
+  flag at a refusal.
+- **The same timing with a new source format writes nothing.** The connector route records the new format
+  as the committed format, and the link commit returns before the plan (rule 3).
+- **Two exits leave the committed source mode behind the wire.** After a failed end of the primary
+  transaction and after a new generation, the wire can have the new timing. The status is a failure. At the
+  first of them the committed size and format are the old ones.
+- **One refusal before a write stops the audio.** The link commit stops the audio stream before it reads
+  that the stream is quiet. If that read fails, the call ends, and it does not start the stream again.
+
+`Blanked` is true for each exit of the connector route that has an outcome other than `UNCHANGED`. The
+link commit blanks the plane and sets the transmitter to off before it applies a timing. A new shape of the
+static route does not blank: the plane has a surface of the driver in the change.
 
 ### What each DDI adapter gives and gets
 
@@ -846,11 +911,15 @@ and the format values stay DCN 2.0.1 code behind the row of that IP.
 1. The types and `DisplayPathCommit` around the code of today, with `Bc250CommitVidPn` as its adapter.
    *Built.* No behaviour changes. The commit cases of the host gate enter at the DDI entry, and their files
    are the same bytes before and after the change (`driver/kmd/test/display_commit_cases.h`).
-2. The outcome report. The link commit says what the wire has after the call, and the result gets
-   `Outcome`, `Blanked`, `PlanesChanged` and `PrimaryPipes`.
+2. Host cases for the commit branch of the connector route, through the DDI entry. The branch has no case
+   of its own today, and steps 3 and 4 change it.
 3. `DisplayPathCheck` and `DisplayPathSourceFormats`, with the source format as an input of the plan. One
    function selects the route for a call. Today each entry reads the state of the connector again.
-4. The plan of a 64-bit source format in the commit (the next section).
+4. The plan of a 64-bit source format in the commit (the next section). The link commit gets the source
+   format there, and it reports its outcome through the same change of its signature. The result gets
+   `Outcome`, `Blanked`, `PlanesChanged` and `PrimaryPipes` for the connector route.
+5. The outcome of the static route, with the set-timings entry. `DxgkDdiCommitVidPn` reads no field of the
+   outcome, so the set-timings adapter is its first reader.
 
 ## The work that the fix needs
 
