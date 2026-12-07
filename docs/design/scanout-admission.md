@@ -77,6 +77,11 @@ From 0.7.216.20 the driver programs the plane's pixel format at each flip. The s
 still the single source of truth. A row with `SCANOUT_PRIMARY` must have an encoding in
 `driver/kmd/plane_format.h`, and the `scanout-admit` host test holds the two together.
 
+The format clause is one function, `Bc250PlaneScanoutBytes` (`driver/kmd/plane_format.h`). The flip
+admission calls it, and the VidPN source mode list calls it (`driver/kmd/display_modes.h`). The driver thus
+offers no source mode in a format that this clause refuses (BD-407). The same host test holds each offered
+format against the admission.
+
 | Table row | DXGI swap chain format | HUBP `SURFACE_PIXEL_FORMAT` | CNVC `CNVC_SURFACE_PIXEL_FORMAT` | Crossbar `CB_B`, `CR_R` |
 | --- | --- | --- | --- | --- |
 | BGRA8 | `B8G8R8A8_UNORM` (87), `_SRGB` (91) | 8 (ARGB8888) | 8 | 2, 3 |

@@ -1,12 +1,14 @@
 # FP16 scan-out: the plan for a 64-bit primary
 
 BD-407. This page is a design. FP16 scan-out is not implemented, and no part of it is measured on a lab
-unit. One part has code: the display planner accepts a 64-bit source format (`driver/shim/bc250_dml201.h`),
-and no caller sets it.
+unit. Two parts have code. The display planner accepts a 64-bit source format
+(`driver/shim/bc250_dml201.h`), and no caller sets it. The source mode list follows the format clause of
+the flip admission (`driver/kmd/display_modes.h`), so the driver offers no FP16 source mode.
 
-Each statement of this page has one of three origins. *Source* is a statement that was read in the source
-at the named revision. *Host* is a result of a host test on the development PC. *Inferred* is a conclusion
-that no test and no source line confirms yet.
+Each statement of this page has one of four origins. *Source* is a statement that was read in the source
+at the named revision. *Host* is a result of a host test on the development PC. *Record* is a statement of
+a commit message, a defect record or a log of an earlier lab run. *Inferred* is a conclusion that no test
+and no source line confirms yet.
 
 - Driver source: `main` at `ca95cf88e`.
 - AMD Display Core: Linux revision `7d0a66e4bb9081d75c82ec4957c50034cb0ea449`, paths under
@@ -17,15 +19,123 @@ that no test and no source line confirms yet.
 ## The defect
 
 The HLK job FSPresentMS fails in four cases on unit A. All four cases use a full-screen swap chain with the
-format `R16G16B16A16_FLOAT`. The kernel driver offers `A16B16G16R16F` source modes, because 3DMark needs
-them in the mode list. The flip admission then refuses the 64-bit primary, and DXGI fails
+format `R16G16B16A16_FLOAT`. From 0.7.201 the kernel driver offered `A16B16G16R16F` source modes, so that
+DXGI has a mode list for the format. The flip admission then refuses the 64-bit primary, and DXGI fails
 `SetFullscreenState` with `0x80004005`.
 
 `DxgkDdiSetVidPnSourceAddress` gets only primaries that agree with the committed VidPN. A source mode that
 the driver offers and a flip that the driver refuses for that mode are a contradiction in the driver.
 BD-170 and BD-339 are defects of the same class.
 
-The decided fix is scan-out of the FP16 primary. The removal of the source modes is not a fix.
+The answer has two steps. The first step is built: the driver offers a source mode only in a format that
+the flip admission takes, so it offers no FP16 source mode. The section "The answer until FP16 scan-out
+exists" gives the reasons and the open risk for 3DMark. The second step is scan-out of the FP16 primary on
+the connector route. It gives the FP16 source mode back, and the other sections of this page are its plan.
+
+## The answer until FP16 scan-out exists
+
+### Why a start runs the static route
+
+*Source.* `ConnectorStart` (`driver/kmd/connector.c`) selects the owner of the display one time for each
+start. The connector route needs a full WDDM start with a firmware display. It needs `EnableDisplayModes`
+not 0, the register block and the display writes, and a valid EDID. It needs a known link: a DPCD answer,
+or a TMDS sink behind an identified dual-mode adapter. It needs three dxgkrnl callbacks and a firmware
+tuple whose surface size is the active size of the signal. `ConnectorLinkPrepare` must then accept one
+target or more, and the hot-plug interrupt must arm.
+
+An HDMI sink is not a reason for the static route. The connector route has the sink kind HDMI, with a
+TMDS limit of 300 MHz and the limit of the adapter.
+
+The static route has two forms.
+
+- **By selection.** One condition of the list above is absent (`ConnectorNeedsInherited`). The start
+  offers one mode and sets `InheritedFixed`. The flip then takes the firmware's plane format only
+  (`DcnFlipSourceAddressShaped`, `driver/kmd/dcn.c`). The log has the line `connector: inherited-only child`.
+- **After a refused connector start.** The plan or the arm failed, and the firmware stream is intact
+  (`ConnectorRefusalKeepsDisplay`). `InheritedFixed` stays clear. The log has the line `connector: start
+  refused` with the text `the static inherited path keeps the firmware stream`.
+
+The line `connector: start armed generation` and `enabled 1` in the line `connector: child summary` are
+the signs of the connector route. Three lines are not a sign of a route, because each TMDS start writes them before
+`ConnectorStart`: `inherited: source`, `display modes: EDID HDMI` and `hdmilink: inherited DW`.
+
+### What 3DMark needs
+
+*Record.* The commit of 0.7.201 says that 3DMark Steel Nomad stopped with "Display mode list not found for
+given format". At that time the source mode set held `A8R8G8B8` only. A capability record of 2026-10-02
+(`evidence/windows/2026-10-02-E50-native-d3d12-system-runtime/caps-system-309.json`) has the DXGI lists of
+that state: one mode for `B8G8R8A8_UNORM`, and no mode for `R8G8B8A8_UNORM`, `R8G8B8A8_UNORM_SRGB`,
+`R10G10B10A2_UNORM` and `R16G16B16A16_FLOAT`.
+
+Steel Nomad thus needs modes in the list of one of those four formats. No record names the format. Steel
+Nomad does not need FP16 scan-out: the change of 0.7.201 did not change the scan-out, and the workload ran
+after it. BD-339 (3DMark Speed Way, a D3D12 swap chain of `R10G10B10A2_UNORM`) and BD-170 (Direct3D 11
+exclusive full screen) do not name an FP16 mode list.
+
+*Inferred.* If the format of Steel Nomad is `R16G16B16A16_FLOAT`, the first step brings the stop back on
+each start. The lab control of this step is thus a Steel Nomad start before each other test.
+
+### What the HLK job does
+
+*Record.* The HLK result of 2026-11-26 on unit A has 16 cases: four formats, two modes and two sample
+counts. The formats are `R16G16B16A16_FLOAT`, `R10G10B10A2_UNORM`, `R8G8B8A8_UNORM` and
+`R8G8B8A8_UNORM_SRGB`. The modes are 1280x720 at 60.00 Hz and 1920x1200 at 59.95 Hz. Twelve cases pass.
+The four FP16 cases fail with the text "SetFullscreenState on multisampled swap chain failed with error
+0x80004005". Three mode groups have the message "ModeListTransform returned 0 modes", and the total does
+not count them. The log does not name those groups.
+
+*Inferred.* The two modes of that result have two different target timings, so that run used the connector
+route. The job makes its cases from the modes that the output lists for each format. With no FP16 mode in
+the list, the job has no FP16 case, and the expected total on that monitor is 12. The log does not prove
+this: it does not name the condition that gives a group of 0 modes. The other possible result is that DXGI
+gives the closest mode of a different format and the four cases run through a copy.
+
+### The choices
+
+**(a) No FP16 source mode.** *Source.* The flip admission refuses the FP16 format on each start
+(`Bc250ScanoutAdmit`, the format clause). The refusal does not depend on the route. So the removal is not
+a rule of the static route: it is the rule "a mode only in a format that the admission takes". The HLK
+job then has no FP16 case, or DXGI gives it a mode that the plane can read. 3DMark keeps its list if its
+format is one of the three others. This choice changes the kernel driver only.
+
+**(b) The FP16 source mode stays, and the present needs no FP16 scan-out.** *Source.* The DXGI DDI lets a
+driver present by copy. `DXGI_DDI_PRIMARY_OPTIONAL` lets the driver prevent the flip "from optional primary
+to regular primary". `DXGI_DDI_PRIMARY_DRIVER_FLAG_NO_SCANOUT` tells the runtime to use no flip. But the
+committed source mode names the format of the regular primary, and the flip of that primary comes to
+`DxgkDdiSetVidPnSourceAddress`. The plane must read that surface, or the driver must refuse it. The driver
+can only pass with a private 32-bit surface in the place of the FP16 primary. Each present then converts
+linear values to sRGB, and each read of the front buffer converts back. That is a user-mode feature with
+three readers of the shared rule and colour tests of its own. It is not contained, and it tells an
+application that the output has an FP16 mode when it does not.
+
+**(c) The connector route as the owner for an HDMI sink.** *Source.* This is the state of today for a sink
+behind an identified adapter. It does not make an FP16 flip pass. The connector commit has no source
+format input, and the result of 2026-11-26 failed the four cases on that route. A sink behind an adapter
+that the driver cannot identify stays on the static route. The driver has the TMDS limit of an adapter only
+when it identifies the adapter (`bc250_ddc_decode_adapter`, `driver/shim/bc250_dual_mode.c`).
+
+The decision is (a) now, and the plan of this page for (c). Choice (b) stays possible if the Steel Nomad
+control finds that 3DMark needs the FP16 list before the plan is built.
+
+### What is built, and what is open
+
+*Source.* `Bc250PlaneScanoutBytes` (`driver/kmd/plane_format.h`) is the format clause: a `SCANOUT_PRIMARY`
+row of the shared table with a plane encoding of the same size. `Bc250ScanoutAdmit` calls it, and
+`Bc250SourceModeFormats` and `Bc250SourceModeStride` (`driver/kmd/display_modes.h`) call it. The static
+offer, the connector offer, `IsSupportedVidPn` and `CommitVidPn` use that list. *Host.* The gate
+`scanout-admit` holds each offered format against the admission, and the gate `display-modes` holds the
+list.
+
+The clause is necessary for a source mode. It is not the full rule. When the RGBA16F row gets the
+`SCANOUT_PRIMARY` flag and a plane encoding, the offer still needs a valid 64-bit plan for the target.
+
+One part of the rule is open. *Source.* The flip programs a plane format other than the firmware's only
+when the start decoded the firmware's format and `InheritedFixed` is clear (`DcnPlaneFormatsOpen`). On
+each other start the flip refuses an `A8B8G8R8` and an `A2B10G10R10` primary, and the list still has the
+two formats. That is the same defect class. This work does not change it. On such a start the list would
+hold `A8R8G8B8` only, which is the list of 0.7.200.1 where Steel Nomad stopped. *Inferred.* What a
+full-screen swap chain of `R8G8B8A8_UNORM` does on such a start today is not measured. A start with
+`EnableScanoutPlaneFormats` 0 gives that state on unit A, and it is measurement 0c of this page.
 
 ## What the driver has today
 
@@ -152,9 +262,9 @@ The flip has two entries. `DxgkDdiSetVidPnSourceAddress` has no colour space and
 it for plane 0 with or without a check call, and its plane attributes have a colour space. A full-size
 plane gets no planner step in the two entries.
 
-The route of unit A in the failed HLK run is not known from a log. The 26200 system of unit A ran at
-1920x1200 at 59.95 Hz on 2026-11-24, which is the connector route or the firmware mode. The first read of
-the Windows run must be the connector start line of the guard log.
+No connector line of the failed HLK run is on record. The modes of that run have two target timings, which
+only the connector route offers. *Inferred.* The first read of each Windows run must be the connector
+start lines of the guard log, as the section "Why a start runs the static route" names them.
 
 ### The consequence for the plan of the fix
 
@@ -187,9 +297,8 @@ found four more parts. Each of them changes an interface, so they are a refactor
    when that plan is valid. `IsSupportedVidPn` uses the same answer. `ConnectorLinkCommit` gets the format,
    and a commit that changes only the format programs the plan. A refusal at the commit is the same defect
    class as the refusal at the flip.
-2. **The static route has no planner.** FP16 scan-out is possible on the connector route only. On the
-   static route the driver keeps the FP16 source modes as they are today, or it removes them. That decision
-   is open, because 3DMark needs the list.
+2. **The static route has no planner.** FP16 scan-out is possible on the connector route only. The static
+   route offers no FP16 source mode, as each start does today. The list gets the mode back from part 1 only.
 3. **The plane state of `dcn.c` has a key that is a scaled shape.** A `NULL` shape means "the pipe of the
    mode". A full-size FP16 plane is not a scaled shape and is not the 32-bit pipe of the mode. If a later
    design moves a 64-bit plan at the flip, the key must become a plane configuration: the shape or full
@@ -274,11 +383,15 @@ state of today. The switch is not built.
 
 ## The measurements
 
-No measurement of this list is done.
+No measurement of this list is done. Measurements 0a to 0c are the control of the first step. The others
+are for FP16 scan-out.
 
 | # | System | Measurement | Pass rule |
 |---|---|---|---|
-| 0 | Windows, today's files | Which allocation the refused FP16 flip names, and the route of the connector start | A record, no rule |
+| 0 | Windows, the files before the first step | Which allocation the refused FP16 flip names, and the route of the connector start | A record, no rule |
+| 0a | Windows, the first step | `tools/win/dxgimodes` and a 3DMark Steel Nomad start, before each other test | The DXGI list of `R16G16B16A16_FLOAT` is empty, the three other lists keep their counts, and Steel Nomad starts. A stop with "Display mode list not found for given format" means that 3DMark needs the FP16 list: the step is then not the answer |
+| 0b | Windows, the first step | HLK FSPresentMS, the 64-bit job and the WoW64 job | No failed case, and the count of format refusals in the `wddm summary` line of the guard log does not go up in the job |
+| 0c | Windows, a start with `EnableScanoutPlaneFormats` 0 | `tools/win/dxgimodes`, the `R8G8B8A8_UNORM` cases of HLK FSPresentMS and a Steel Nomad start | A record, no rule. It decides the open part of the rule |
 | 1 | Linux | The registers of one pipe for 8-bit and FP16 at each lab timing (row L59) | The planner's values agree with the dump for the two formats |
 | 2 | Linux | The OTG CRC of one pattern as 8-bit and as FP16, output gamma in bypass (row L60) | The CRC values are equal |
 | 2b | Linux | The output gamma registers of amdgpu for an sRGB curve, and the result of values below 0 and above 1 (row L61) | A record. It is the control for the generated table and the answer for the clamp |
