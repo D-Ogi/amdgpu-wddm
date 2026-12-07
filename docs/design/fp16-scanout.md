@@ -160,7 +160,9 @@ The answer for each route:
 | Display-only table, or `OfferComposedSourceModes` 0 | Not read | `A8R8G8B8` |
 
 A start that did not decode the firmware's format has `A8R8G8B8` only on each route. That start has
-`EnableScanoutPlaneFormats` 0 or a firmware plane that is not ARGB8888. No owner plans the 64-bit class.
+`EnableScanoutPlaneFormats` 0, a firmware plane that is not ARGB8888, or no proven row of the display IP
+(the capability table of this page). A start that did not read its PCI identity has no row. No owner
+plans the 64-bit class.
 The connector commit gets it with the 64-bit plan of this page, for each target mode that has a valid
 plan. The static route does not get it: the retained pipe keeps the 32-bit plan of the firmware.
 
@@ -579,10 +581,28 @@ this section did not need it, because the host test makes the plan with the AMD 
 The driver has a table of the display IP: `BC250_DCN_CAPS` in `driver/kmd/dcn_caps.h`. The key is the DC
 version that Linux derives from the PCI device ID, and a device with no row gets no overlay. The row of
 DCN 2.0.1 has the pipe count 4, the count of timing generators 2 and the scaling limits of the 32-bit and
-the NV12 plane. Only the overlay path reads it (`driver/kmd/dcn_overlay.c`). *Source.*
+the NV12 plane. The overlay path reads it (`driver/kmd/dcn_overlay.c`). *Source.*
 
-The primary path gets its limits from the same row. The design adds these values to the row, and it adds
-no second table:
+The row also has the state of a primary plane in a format other than the firmware's, one state for each
+plan class: `Primary32` and `Primary64`. A state has the three values that the `Nv12` field has: none,
+admitted for the lab witness only, and proven by a passed hardware witness. *Source.* The row of
+DCN 2.0.1 has the 32-bit class as proven and the 64-bit class as none.
+
+The first fact of the plane format rule reads the 32-bit state. The start decodes the firmware's format
+only when the row of the device proves the 32-bit class (`DcnCaptureFirmwareFormat`, `driver/kmd/dcn.c`).
+A device with no row keeps the firmware's format, and so does a start that did not read its PCI identity.
+The flip, the scan-out capabilities for user mode and the source mode list follow, because they read the
+one rule. The log line of such a start is `dcnflip: plane format: no display IP row ...`. *Host.* The gate
+`dcn-flip` holds this for four identities with no row, and its control `dcn-flip-ip-row` fails when the
+start ignores the row.
+
+The witness of the 32-bit class on unit A is an `R8G8B8A8_UNORM` swap chain that the pipe scans out by
+independent flip: fact M844 on the inherited mode, and fact M909 also on a runtime mode. The state is for
+the plan class. The two facts are not a witness of each format of the class. The 64-bit state gets its
+reader, the planner, with the 64-bit plan.
+
+The primary path gets its other limits from the same row. The design adds these values to the row, and it
+adds no second table:
 
 | Value | DCN 2.0.1 | Source |
 |---|---|---|
@@ -590,14 +610,12 @@ no second table:
 | The most pipes of one plane that the pipe layer programs | 1 | This section |
 | The IP can split one plane in the MPC | Yes | `dcn20_split_stream_for_mpc` |
 | The IP can combine two pipes in the ODM | No | `dcn201_ip` has no `odm_capable` |
-| The scan-out formats of a primary, each with its pixel size and its state | The 32-bit formats of today, and RGBA16F with 8 bytes | `plane_cap` of `dcn201_resource.c` |
-| The scaling limits of an FP16 plane | No upscale, downscale to 1/4 | `plane_cap`, and `amdgpu_dm/amdgpu_dm_plane.c:1077` |
+| The scaling limits of an FP16 plane, with the 64-bit state | No upscale, downscale to 1/4 | `plane_cap` of `dcn201_resource.c`, and `amdgpu_dm/amdgpu_dm_plane.c:1077` |
 | The largest mode of the admission | 4096x2160 | The literal of `Plan` today |
 | The planner of the IP | `Bc250Dml201Plan` | `driver/shim/bc250_dml201.c` |
 
-The state of a format has the three values that the `Nv12` field of the row has today: none, admitted for
-the lab witness only, and proven by a passed hardware witness. The release flavour offers a proven format
-only. FP16 scan-out is in the second state until the lab run of the fix passes.
+The release flavour offers a proven plan class only. The 64-bit class goes to the second state, the lab
+witness, with the 64-bit plan, and it stays there until the lab run of the fix passes.
 
 The maximum swath at each pixel size is not a number of the row. The planner of the IP computes it from
 the imported IP parameters of AMD (`dcn201_ip`), and a second copy in the row can disagree with them. The
@@ -786,7 +804,8 @@ not write it.
 - The plane check and the flip logs read the fields of `BC250_DML201_PLAN` (`driver/kmd/dcn.c`,
   `driver/kmd/wddm.c`).
 - The plane format values of `driver/kmd/plane_format.h` are the values of the DCN 2 HUBP and DPP.
-- The row of the display IP (`driver/kmd/dcn_caps.h`) has only the overlay path as a reader.
+- The row of the display IP (`driver/kmd/dcn_caps.h`) has two readers: the overlay path, and the decode
+  of the firmware's plane format at the start.
 - The driver has one source and one target (`BC250_CHILD_UID`).
 
 The capability table of the pipe policy section is the place of the limits. The planner, the pipe layer
