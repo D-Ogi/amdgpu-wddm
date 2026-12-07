@@ -641,8 +641,10 @@ The 64-bit state has its reader. The start records whether the row admits the 64
 (`DcnPrimary64`, set in `DcnCaptureFirmwareFormat`), and the discovery of the link plans the class only on
 such a start. The question is one function, `Bc250DcnCapsPrimaryPlanned`, and the lab witness is one of
 its inputs. No caller gives the witness yet. The second state thus admits nothing until the 64-bit plan
-has its lab switch. *Host.* The gate `overlay-group` holds the function for each state, and the gate
-`dcn-flip` holds the start fact for unit A and for four identities with no row.
+has its lab switch. *Host.* The gate `overlay-group` holds the function for each state. The gate
+`dcn-flip` holds that the start fact is clear for unit A and for four identities with no row. No host case
+holds a set fact through the start, because the real row gives none. That case, with a control that must
+fail, comes with the state of the lab witness.
 
 The primary path gets its other limits from the same row. The design adds these values to the row, and it
 adds no second table:
@@ -860,7 +862,8 @@ of the path. The last column is the outcome of the exit. No code gives the outco
 | Static, fixed pipe | The mode of the firmware | Success | No write | On | `UNCHANGED` |
 | Static, scaler | A failed read of the interface, the topology or the path count | Failure | No write | As before | `UNCHANGED` |
 | Static, scaler | No path, or no pinned source mode | Success | No write | Off | `UNCHANGED` |
-| Static, scaler | A failed read of a mode, a refused mode, a refused path, or a busy primary | Failure | No write | Off | `UNCHANGED` |
+| Static, scaler | A failed read of a mode, a refused mode, or a refused path | Failure | No write | Off | `UNCHANGED` |
+| Static, scaler | A refused start of the primary transaction | Failure | The timing and the shape of before. A write to the plane is possible | Off | `UNCHANGED` |
 | Static, scaler | The committed shape again | Success | No write | On | `UNCHANGED` |
 | Static, scaler | A new shape in D3 | Success | No write. D0 programs the shape | On | `UNCHANGED` |
 | Static, scaler | A new shape | Success | The new shape, on the timing of the firmware | On | `PLANE_PLAN` |
@@ -868,7 +871,8 @@ of the path. The last column is the outcome of the exit. No code gives the outco
 | Connector | No snapshot, a failed read, or a VidPN that the sink does not admit | Failure | No write | As before | `UNCHANGED` |
 | Connector | No pinned source mode | Success | No write, and no link commit | As before | `UNCHANGED` |
 | Connector | The link commit refuses before the primary transaction | Failure | No write | As before | `UNCHANGED` |
-| Connector | The link commit refuses in the primary transaction, before the change | Failure | The timing of before. The plane had the bridge surface of the driver in the call | As before | `UNCHANGED` |
+| Connector | A refused start of the primary transaction | Failure | The timing of before. A write to the plane is possible | As before | `UNCHANGED` |
+| Connector | The link commit refuses in the primary transaction, before the change | Failure | The timing of before. A write to the plane is possible | As before | `UNCHANGED` |
 | Connector | The committed timing again | Success | No write | On | `UNCHANGED` |
 | Connector | A new timing | Success | The new timing | On | `TIMING` |
 | Connector | No path | Success | The link is off | Off | `OFF` |
@@ -879,12 +883,15 @@ of the path. The last column is the outcome of the exit. No code gives the outco
 
 Eight properties of these exits are not in the columns.
 
-- **Three refusals come after a write to the plane.** The link commit starts the primary transaction
-  before it changes the link. The start of that transaction moves the plane from a surface of an
-  application to the bridge surface of the driver (`WddmPrimaryExclusiveBegin`, `driver/kmd/wddm.c`). Three
-  refusals follow it: a failed capture of the surface, a failed start of the clock session, and an audio
-  stream that is not quiet. The timing and the plan are those of before, so the outcome is `UNCHANGED`.
-  The end of the transaction selects the surface of the application again.
+- **A refusal can come after a write to the plane.** Each route starts the primary transaction before it
+  changes the pipe (`WddmPrimaryExclusiveBegin`, `driver/kmd/wddm.c`). The start of the transaction moves
+  the plane to the bridge surface of the driver. It does that only with flips enabled and with a surface
+  of an application on the plane. Two kinds of refusal can come after that write. The first is a refused
+  start: the bridge write failed, or the plane did not retire the surface of the application. The driver
+  records a flip fault for it. The second is a refusal of the link commit in the transaction, before the
+  change: a failed capture of the surface, a failed start of the clock session, or an audio stream that is
+  not quiet. The end of the transaction selects the surface of the application again there. In each case
+  the timing and the plan are those of before, so the outcome is `UNCHANGED`.
 
 - **A power-off writes nothing.** The path commit closes the presentation in the start-health record and
   tells the audio endpoint. It does not blank the plane, and it does not set the link to off.
