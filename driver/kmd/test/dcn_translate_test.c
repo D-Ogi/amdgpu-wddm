@@ -201,7 +201,7 @@ static void SurfaceFormats(void)
      * where the KMD answered 0 before. Since 0.7.207 a composed surface also reaches the hardware at that size:
      * DcnLinearSurfaceBytes takes 1, 4 and 8 bytes a pixel, so a type-0 A8 blob is admitted when its pitch holds
      * a byte a pixel and the allocation covers the rows (M14.1, DirectComposition's shared atlases). The VidPN
-     * source mode list is the one place that still refuses A8, and on its size alone (display_modes.h). */
+     * source mode list still refuses A8: on its size, and because it is no scan-out row (display_modes.h). */
     CHECK(WddmSurfaceFormatBpp(28,BC250_SURFACE_COMPOSED)==1);
     CHECK(WddmSurfaceFormatBpp(28,BC250_SURFACE_GDI)==1 && !WddmSurfaceFormatBpp(28,BC250_SURFACE_SCANOUT));
     CHECK(DcnLinearSurfaceBytes(1920,1080,1920,1,&bytes) && bytes==1920ull*1080u);
