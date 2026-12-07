@@ -1209,10 +1209,16 @@ int main(void)
     // ---- the AddDevice record in memory (DxgkDdiCollectDiagnosticInfo, type DXGK_DI_ADDDEVICE) -------------------
     {
         BC250_ADD_RECORD_VIEW view;
+        BC250_START_RECORD_VIEW start, before;
+        GuardStartRecordView(&before);
+        CHECK(before.Result != BC250_START_RESULT_NONE);        // the starts above left a record
         GuardRecordAddDevice(&hookPdoA, L"AdapterOwnerClaim", STATUS_DEVICE_BUSY);
         GuardAddRecordView(&hookPdoA, &view);
         CHECK(view.Result == BC250_ADD_RESULT_REFUSED && view.Status == STATUS_DEVICE_BUSY && view.Step != NULL &&
               !wcscmp(view.Step, L"AdapterOwnerClaim"));
+        // A refused device object (a second adapter) leaves the owner's start record as it is.
+        GuardStartRecordView(&start);
+        CHECK(start.Result == before.Result && start.Status == before.Status && start.Step == before.Step);
         GuardAddRecordView(&hookPdoB, &view);                   // the record of another device object
         CHECK(view.Result == BC250_ADD_RESULT_NONE && view.Status == 0 && view.Step == NULL);
         GuardAddRecordView(NULL, &view);
@@ -1220,6 +1226,11 @@ int main(void)
         GuardRecordAddDevice(&hookPdoB, NULL, STATUS_SUCCESS);
         GuardAddRecordView(&hookPdoB, &view);
         CHECK(view.Result == BC250_ADD_RESULT_ADDED && view.Status == 0 && view.Step == NULL);
+        // An added device object owns the image from now on, and no start of it has run: the start record of an
+        // earlier device object of this image is not its record.
+        GuardStartRecordView(&start);
+        CHECK(start.Result == BC250_START_RESULT_NONE && start.Status == 0 && start.Step == NULL &&
+              start.SubStep == NULL);
         GuardAddRecordView(&hookPdoA, &view);                   // only the newest AddDevice has a record
         CHECK(view.Result == BC250_ADD_RESULT_NONE);
         // A reader at each exchange of the next write: never a mix of two records.

@@ -1346,6 +1346,11 @@
         "host"
       ]
     },
+    "start-record-keep-start-at-add": {
+      "inputs": [
+        "host"
+      ]
+    },
     "diag-info-no-filter": {
       "inputs": [
         "host"

@@ -29,13 +29,15 @@
 #                      attempt and not the failure: the in-memory record cases must fail.
 #   -AddIdentityFirst  WDDM 2.6: the AddDevice record names the new device object before its values are in, so a
 #                      reader beside the writer pairs that object with the values of the record before: must fail.
+#   -KeepStartAtAdd    WDDM 2.6: an added device object keeps the start record in memory of an earlier device
+#                      object of the image, so the black box gives it a start that is not its own: must fail.
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
       [string]$Out="$Root\scratch\build\startrecord",
       [string]$Repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path,
       [switch]$GateOnKeepLog,[switch]$NoAttemptRecord,[switch]$RecordBeforeCleanup,[switch]$RecordAtAnyIrql,
       [switch]$LogAfterCleanup,[switch]$NoInitialBlank,[switch]$NoFinalBlank,
       [switch]$KeepStopVisibilityHold,[switch]$NoColdReserveCheck,[switch]$NoChildBegin,[switch]$NoStartOutput,
-      [switch]$NoMemoryRecord,[switch]$AddIdentityFirst)
+      [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd)
 $ErrorActionPreference='Stop'
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
@@ -88,6 +90,11 @@ void GuardAddRecordView(PVOID Pdo, BC250_ADD_RECORD_VIEW* View){(void)Pdo;memset
         $clear='    (void)InterlockedExchangePointer(&g_AddDevice, NULL);'
         if (!$code.Contains($clear)) { throw 'guard.c does not clear the AddDevice identity first' }
         $code=$code.Replace($clear,'    (void)InterlockedExchangePointer(&g_AddDevice, PhysicalDeviceObject);')
+    }
+    if ($KeepStartAtAdd) {
+        $reset='        g_StartResult = BC250_START_RESULT_NONE;'
+        if (!$code.Contains($reset)) { throw 'guard.c does not clear the start record at an added device object' }
+        $code=$code.Replace($reset,'')
     }
 }
 [IO.File]::WriteAllText((Join-Path $Out 'record_actual.inc'),$code)

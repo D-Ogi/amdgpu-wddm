@@ -1909,6 +1909,15 @@ static PCWSTR volatile g_AddStep;           // a literal of this image, NULL for
 
 void GuardRecordAddDevice(_In_opt_ PVOID PhysicalDeviceObject, _In_opt_z_ PCWSTR Step, NTSTATUS Status)
 {
+    // An added device object owns the image now (adapter_owner.c), and none of its starts has run: the start record
+    // in memory of an earlier device object is not its record. A refused one leaves the owner's record alone. The
+    // registry record stays; the next start writes over it.
+    if (NT_SUCCESS(Status)) {
+        g_StartResult = BC250_START_RESULT_NONE;
+        g_StartStatus = STATUS_SUCCESS;
+        GuardStartStep(NULL);
+        g_StartDisplay = BC250_DISPLAY_START_UNKNOWN;
+    }
     (void)InterlockedExchangePointer(&g_AddDevice, NULL);
     g_AddResult = NT_SUCCESS(Status) ? BC250_ADD_RESULT_ADDED : BC250_ADD_RESULT_REFUSED;
     g_AddStatus = Status;
