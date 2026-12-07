@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $source=Get-Content "$repo/driver/kmd/display.c" -Raw
 $code=''
 $names=@('ScalingFromPath','ScalingPinned','DisplaySourcePlanned','SourceModeIsPinned','TargetModeIsPinned',
-    'DisplayRecordRotation','ConnectorSignal','ConnectorPathValid','ConnectorSourceMatches','ConnectorSignalMatches',
+    'DisplayRecordRotation','ConnectorSignal','ConnectorPathValid','ConnectorTargetPlanned','ConnectorSourceMatches','ConnectorSignalMatches',
     'ConnectorFindTiming','ConnectorVidPn','DisplayRetainCommitPower','DisplayPathCommitLocked','DisplayPathCommit',
     'Bc250CommitVidPn')
 foreach($name in $names) {
@@ -33,7 +33,9 @@ $mutations=@(
     @('generation-keeps-mode','        if (Commit) Device->ModeActive = FALSE;',''),
     @('format-not-committed','Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;',''),
     @('link-failure-commits','        if (!NT_SUCCESS(status)) goto done;
-        Device->CommittedSourceFormat','        Device->CommittedSourceFormat')
+        Device->CommittedSourceFormat','        Device->CommittedSourceFormat'),
+    # BD-407: the commit takes the plan classes of the start and not those of the target timing.
+    @('target-classes-ignored','Bc250SourceTargetClasses(DisplaySourcePlanned(Device), Snapshot->Sink.TargetPlans[Index])','((void)Snapshot, (void)Index, DisplaySourcePlanned(Device))')
 )
 $variants=[ordered]@{current=$code}
 foreach($m in $mutations) {

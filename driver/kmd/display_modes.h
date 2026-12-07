@@ -68,12 +68,23 @@ static __inline int Bc250SourcePlanHas(unsigned long Planned, unsigned long Byte
 // The plan classes of the source modes of a start. Composed is the full table with the OfferComposedSourceModes
 // switch on; it is FALSE for the display-only table, which copies 4-byte BGRA pixels by CPU (display.c
 // CopyRect). Decoded and FixedPipe are the two start inputs of the plane format rule (plane_format.h). The
-// 64-bit class is not in the answer: the retained pipe keeps the firmware's 32-bit plan, and the connector
-// commit plans a 32-bit plane only (connector_link.c Plan).
+// 64-bit class is not in the answer: the retained pipe keeps the firmware's 32-bit plan, and on the connector
+// route the class is one of a target timing (Bc250SourceTargetClasses below), which no start gives yet.
 static __inline unsigned long Bc250SourcePlanClasses(int Composed, int Decoded, int FixedPipe)
 {
     if (!Composed) return 0;
     return Bc250PlaneFormatsOffered(Decoded, FixedPipe) ? BC250_SOURCE_PLAN_32 : 0ul;
+}
+
+// The plan classes of the source modes of one target timing of the connector route. Start is the answer of
+// Bc250SourcePlanClasses for the start, and Target is the classes of the display plans of the target
+// (BC250_SINK.TargetPlans, connector_link.c ConnectorLinkPrepare). A start with no class keeps the firmware's
+// format on the plane, so a target has no class there. On another start the target decides: a target can have a
+// valid plan for a plane of 4 bytes a pixel and none for a plane of 8 bytes. The static route has one plan,
+// that of the retained pipe, so it reads the classes of the start alone.
+static __inline unsigned long Bc250SourceTargetClasses(unsigned long Start, unsigned long Target)
+{
+    return Start ? (Target & (BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64)) : 0ul;
 }
 
 static __inline unsigned long Bc250SourceModeFormats(unsigned long Planned, unsigned long* Formats,

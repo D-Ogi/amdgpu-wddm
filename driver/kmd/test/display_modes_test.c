@@ -76,6 +76,28 @@ int main(void)
         if (i != 4 && i != 8) CHECK(!Bc250SourcePlanHas(BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64, i));
         CHECK(!Bc250SourcePlanHas(0, i));
     }
+    // The pixel size of one class, and the class of that size. A value that is not one class has no size.
+    CHECK(Bc250SourcePlanBytes(BC250_SOURCE_PLAN_32) == 4 && Bc250SourcePlanBytes(BC250_SOURCE_PLAN_64) == 8);
+    CHECK(Bc250SourcePlanBytes(0) == 0 && Bc250SourcePlanBytes(BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64) == 0);
+    CHECK(Bc250SourcePlanBytes(4) == 0 && Bc250SourcePlanBytes(8) == 0);
+    CHECK(Bc250SourcePlanHas(BC250_SOURCE_PLAN_32, Bc250SourcePlanBytes(BC250_SOURCE_PLAN_32)));
+    CHECK(Bc250SourcePlanHas(BC250_SOURCE_PLAN_64, Bc250SourcePlanBytes(BC250_SOURCE_PLAN_64)));
+    // The plan classes of the source modes of one target of the connector route: those of the plans of the
+    // target, on a start that has a class. A start with no class keeps the firmware's format for each target.
+    // The class of a start (32-bit) does not give a target a class that its plans do not have, and a target
+    // can have the 64-bit class when the start has the 32-bit class alone. A bit that is not a class is not
+    // in the answer.
+    for (i = 0; i <= 0xff; ++i) {
+        const unsigned long both = BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64;
+        CHECK(Bc250SourceTargetClasses(0, i) == 0);
+        CHECK(Bc250SourceTargetClasses(BC250_SOURCE_PLAN_32, i) == (i & both));
+        CHECK(Bc250SourceTargetClasses(both, i) == (i & both));
+    }
+    CHECK(Bc250SourceTargetClasses(Bc250SourcePlanClasses(1, 1, 0), BC250_SOURCE_PLAN_32) == BC250_SOURCE_PLAN_32);
+    CHECK(Bc250SourceTargetClasses(Bc250SourcePlanClasses(1, 1, 0), 0) == 0);
+    CHECK(Bc250SourceTargetClasses(Bc250SourcePlanClasses(1, 1, 1), BC250_SOURCE_PLAN_32) == 0);
+    CHECK(Bc250SourceTargetClasses(Bc250SourcePlanClasses(1, 0, 0), BC250_SOURCE_PLAN_32 | BC250_SOURCE_PLAN_64) == 0);
+    CHECK(Bc250SourceTargetClasses(Bc250SourcePlanClasses(0, 1, 0), BC250_SOURCE_PLAN_32) == 0);
 
     // The plan classes of a start follow the plane format rule of the flip (plane_format.h), for each value of
     // its four facts: the firmware's format decoded, the fixed inherited pipe, a runtime mode on screen, and

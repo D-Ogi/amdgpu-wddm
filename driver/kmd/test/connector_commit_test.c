@@ -122,9 +122,11 @@ typedef struct _BC250_DEVICE {
 #include "dcn_translate.h"
 #include "display_rotation.h"
 #include "display_path.h"
+/* TargetPlans: the plan classes of each target, as the discovery of the link leaves them (bc250_sink.h). */
 typedef struct {
     ULONG Generation;
-    struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES]; } Sink;
+    struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
+        unsigned char TargetPlans[BC250_EDID_MAX_MODES]; } Sink;
 } BC250_CONNECTOR_SNAPSHOT;
 
 static unsigned checks,failures,unexpected;
@@ -266,7 +268,8 @@ static void SourceOf(const BC250_TARGET_TIMING* t,ULONG format)
 }
 
 /* A connector route with a sink of two timings, a link that is active, and a VidPN with one path that pins
- * the first timing in the firmware's format. The device has a committed mode of another size. */
+ * the first timing in the firmware's format. The device has a committed mode of another size. Each timing has
+ * the 32-bit plan class, which the discovery gives to each target that it keeps. */
 static void Reset(void)
 {
     BC250_TARGET_TIMING* t=&sink.Sink.Targets[0];
@@ -277,6 +280,7 @@ static void Reset(void)
     sink.Generation=7;sink.Sink.Kind=1;sink.Sink.TargetCount=2;
     t[0].PixelClockKhz=148500;t[0].HActive=1920;t[0].HBlank=280;t[0].VActive=1080;t[0].VBlank=45;
     t[1].PixelClockKhz=74250;t[1].HActive=1280;t[1].HBlank=370;t[1].VActive=720;t[1].VBlank=30;
+    sink.Sink.TargetPlans[0]=sink.Sink.TargetPlans[1]=BC250_SOURCE_PLAN_32;
     connectorEnabled=TRUE;haveSnapshot=TRUE;generationCurrent=TRUE;linkActive=TRUE;sinkConnected=TRUE;
     snapshotRefs=0;snapshotAcquires=0;generationAsks=0;generationAsked=0;
     linkCalls=0;linkSnapshot=NULL;linkTiming=NULL;linkWidth=linkHeight=0;linkScaling=0;linkStatus=STATUS_SUCCESS;
@@ -334,6 +338,16 @@ int main(void)
     /* A start that does not program the format does not admit it. */
     Reset();SourceOf(&t[0],32);d.DcnPlaneFormats=0;d.ModeActive=TRUE;
     CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+    /* BD-407: the plan of the format is that of the target timing. A timing with no plan class has the
+     * firmware's format alone, and the class of the other timing of the sink does not count. */
+    Reset();SourceOf(&t[0],32);sink.Sink.TargetPlans[0]=0;d.ModeActive=TRUE;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+    Reset();sink.Sink.TargetPlans[0]=0;
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1920,1080,21,1) && linkTiming==&t[0]);
+    Reset();SourceOf(&t[1],32);ConnectorSignal(&t[1],&vpTarget.VideoSignalInfo);sink.Sink.TargetPlans[0]=0;
+    CHECK(Commit()==STATUS_SUCCESS && Committed(1280,720,32,1) && linkTiming==&t[1]);
+    Reset();SourceOf(&t[1],32);ConnectorSignal(&t[1],&vpTarget.VideoSignalInfo);sink.Sink.TargetPlans[1]=0;
+    CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls);
 
     /* The source id of the DDI entry selects nothing: the route reads source 0 for each value. */
     Reset();call.AffectedVidPnSourceId=D3DDDI_ID_ALL;

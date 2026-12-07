@@ -1167,7 +1167,7 @@ static NTSTATUS FillSignalInfo(_In_ const BC250_DEVICE* Device, _Out_ D3DKMDT_VI
 // answer comes from the plane format rule of the flip (plane_format.h): the flip admission and the scan-out
 // capabilities read that rule at the moment of the flip (dcn.c DcnPlaneFormatsOpen), and this function reads it
 // for each steady state of the start. It is the body of DisplayPathSourceFormats of
-// docs/design/fp16-scanout.md; the target mode becomes an input with the 64-bit plan of the connector commit.
+// docs/design/fp16-scanout.md. On the connector route the target timing is an input too: ConnectorTargetPlanned.
 static ULONG DisplaySourcePlanned(const BC250_DEVICE* Device)
 {
     return Bc250SourcePlanClasses(Device->ComposedSourceModes, Device->DcnPlaneFormats,
@@ -1395,15 +1395,27 @@ static BOOLEAN ConnectorPathValid(const BC250_DEVICE* Device, const D3DKMDT_VIDP
         !Path->VisibleFromActiveBROffset.cx && !Path->VisibleFromActiveBROffset.cy;
 }
 
-static BOOLEAN ConnectorSourceMatches(const BC250_DEVICE* Device,
-    const D3DKMDT_VIDPN_SOURCE_MODE* Source, const BC250_TARGET_TIMING* Timing)
+// BD-407: the plan classes of the source modes of target Index of the snapshot. The start gives the classes that
+// the flip programs (DisplaySourcePlanned), and the discovery gave each target the classes of its display plans
+// (connector_link.c ConnectorLinkPrepare). The offer of the source modes, the offer of the target modes, the
+// pivot, IsSupportedVidPn and the commit read this one answer.
+static ULONG ConnectorTargetPlanned(const BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot, ULONG Index)
 {
+    return Bc250SourceTargetClasses(DisplaySourcePlanned(Device), Snapshot->Sink.TargetPlans[Index]);
+}
+
+// Source is a source mode of target Index of the snapshot: the size of the timing, a format that the plane
+// shows with a plan of that target, and the stride of the primary of that format.
+static BOOLEAN ConnectorSourceMatches(const BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
+    ULONG Index, const D3DKMDT_VIDPN_SOURCE_MODE* Source)
+{
+    const BC250_TARGET_TIMING* Timing = &Snapshot->Sink.Targets[Index];
     return Source->Type == D3DKMDT_RMT_GRAPHICS &&
         Source->Format.Graphics.PrimSurfSize.cx == Timing->HActive &&
         Source->Format.Graphics.PrimSurfSize.cy == Timing->VActive &&
         Source->Format.Graphics.VisibleRegionSize.cx == Timing->HActive &&
         Source->Format.Graphics.VisibleRegionSize.cy == Timing->VActive &&
-        Bc250SourceModeAdmitted(DisplaySourcePlanned(Device), Source->Format.Graphics.PixelFormat) &&
+        Bc250SourceModeAdmitted(ConnectorTargetPlanned(Device, Snapshot, Index), Source->Format.Graphics.PixelFormat) &&
         Source->Format.Graphics.Stride == Bc250SourceModePrimaryStride(Source->Format.Graphics.PixelFormat,
             Timing->HActive);
 }
@@ -1432,10 +1444,32 @@ static const BC250_TARGET_TIMING* ConnectorFindTiming(const BC250_DEVICE* Device
         Snapshot->Sink.TargetCount > BC250_EDID_MAX_MODES) return NULL;
     for (i = 0; i < Snapshot->Sink.TargetCount; ++i) {
         const BC250_TARGET_TIMING* t = &Snapshot->Sink.Targets[i];
-        if ((!Source || ConnectorSourceMatches(Device, Source, t)) &&
+        if ((!Source || ConnectorSourceMatches(Device, Snapshot, i, Source)) &&
             (!Signal || ConnectorSignalMatches(Signal, t))) return t;
     }
     return NULL;
+}
+
+// The targets of one source size in an offer of source modes: each target of the size of target Index that the
+// offer has (eligible, and the pinned target mode when there is one). Refresh alternatives share one source
+// size. First gets the index of the first of them, or the target count when the offer has none.
+// BD-407: the answer is the plan classes of the source modes of the size, which are those of each such target.
+// A size has a source mode of a class when one of its targets has a plan of the class. The offer of the target
+// modes and the check then keep, for a source mode of that class, the targets that have the plan.
+static ULONG ConnectorSizePlanned(const BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot, ULONG Index,
+    const D3DKMDT_VIDEO_SIGNAL_INFO* PinnedTarget, ULONGLONG Eligible, ULONG* First)
+{
+    const BC250_TARGET_TIMING* size = &Snapshot->Sink.Targets[Index];
+    ULONG n, classes = 0;
+    *First = Snapshot->Sink.TargetCount;
+    for (n = 0; n < Snapshot->Sink.TargetCount; ++n) {
+        const BC250_TARGET_TIMING* t = &Snapshot->Sink.Targets[n];
+        if (!(Eligible & (1ull << n)) || t->HActive != size->HActive || t->VActive != size->VActive) continue;
+        if (PinnedTarget && !ConnectorSignalMatches(PinnedTarget, t)) continue;
+        if (*First == Snapshot->Sink.TargetCount) *First = n;
+        classes |= ConnectorTargetPlanned(Device, Snapshot, n);
+    }
+    return classes;
 }
 
 static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
@@ -1444,19 +1478,15 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTO
 {
     D3DKMDT_HVIDPNSOURCEMODESET handle = NULL;
     const DXGK_VIDPNSOURCEMODESET_INTERFACE* set = NULL;
-    ULONG formats[BC250_SOURCE_MODE_MAX], count, i, j, n, offered = 0;
+    ULONG formats[BC250_SOURCE_MODE_MAX], count, i, j, first, offered = 0;
     NTSTATUS status = VidPn->pfnCreateNewSourceModeSet(VidPnHandle, 0, &handle, &set);
     if (!NT_SUCCESS(status)) return status;
-    count = Bc250SourceModeFormats(DisplaySourcePlanned(Device), formats, BC250_SOURCE_MODE_MAX);
     for (i = 0; i < Snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
         const BC250_TARGET_TIMING* t = &Snapshot->Sink.Targets[i];
-        if (!(Eligible & (1ull << i))) continue;
-        if (PinnedTarget && !ConnectorSignalMatches(PinnedTarget, t)) continue;
-        // Refresh alternatives share one source size, not duplicate source modes.
-        for (n = 0; n < i; ++n)
-            if ((Eligible & (1ull << n)) && Snapshot->Sink.Targets[n].HActive == t->HActive && Snapshot->Sink.Targets[n].VActive == t->VActive &&
-                (!PinnedTarget || ConnectorSignalMatches(PinnedTarget, &Snapshot->Sink.Targets[n]))) break;
-        if (n < i) continue;
+        const ULONG planned = ConnectorSizePlanned(Device, Snapshot, i, PinnedTarget, Eligible, &first);
+        // One set of source modes for a size: the first target of the size gives it.
+        if (first != i) continue;
+        count = Bc250SourceModeFormats(planned, formats, BC250_SOURCE_MODE_MAX);
         for (j = 0; j < count && NT_SUCCESS(status); ++j) {
             D3DKMDT_VIDPN_SOURCE_MODE* mode = NULL;
             status = set->pfnCreateNewModeInfo(handle, &mode);
@@ -1492,7 +1522,7 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
     for (i = 0; i < Snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
         D3DKMDT_VIDPN_TARGET_MODE* mode = NULL;
         if (!(Eligible & (1ull << i))) continue;
-        if (PinnedSource && !ConnectorSourceMatches(Device, PinnedSource, &Snapshot->Sink.Targets[i])) continue;
+        if (PinnedSource && !ConnectorSourceMatches(Device, Snapshot, i, PinnedSource)) continue;
         status = set->pfnCreateNewModeInfo(handle, &mode);
         if (!NT_SUCCESS(status)) break;
         ConnectorSignal(&Snapshot->Sink.Targets[i], &mode->VideoSignalInfo);
@@ -1531,7 +1561,7 @@ static NTSTATUS ConnectorPivotModes(BC250_DEVICE* Device, const BC250_CONNECTOR_
         while (NT_SUCCESS(status) && mode) {
             const D3DKMDT_VIDPN_SOURCE_MODE* next = NULL;
             for (i = 0; i < Snapshot->Sink.TargetCount; ++i)
-                if (ConnectorSourceMatches(Device, mode, &Snapshot->Sink.Targets[i])) *Eligible |= 1ull << i;
+                if (ConnectorSourceMatches(Device, Snapshot, i, mode)) *Eligible |= 1ull << i;
             status = set->pfnAcquireNextModeInfo(handle, mode, &next);
             set->pfnReleaseModeInfo(handle, mode);
             mode = next;
