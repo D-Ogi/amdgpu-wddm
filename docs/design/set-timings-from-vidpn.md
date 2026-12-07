@@ -1,12 +1,14 @@
 # SetTimingsFromVidPn and the connection change queue
 
-Status: design, 2026-12-07. Branch `t39/set-timings-from-vidpn`. No code changes yet.
+Status: design, 2026-12-07. Branch `t39/set-timings-from-vidpn`. Steps 1 and 2 of the order below are in the
+tree: `driver/kmd/connection_change.h`, `driver/kmd/set_timings.h` and their host tests. No driver code calls
+them yet.
 
 The marks after a statement give its source:
 
 - *Source.* Read in this tree.
 - *Contract.* Read in a WDK 10.0.26100 header or in a Microsoft page under `ref/`.
-- *Binary.* Read in `dxgkrnl.sys` 26100.9974 of the development PC. This is not the file of unit A.
+- *Binary.* Read in `dxgkrnl.sys` 26100.9974 of the development PC. This is not the file of the lab unit.
 - *Inferred.* A conclusion from the other marks, not read and not measured.
 
 ## Why
@@ -53,6 +55,15 @@ There is no capability bit. `DXGADAPTER::DriverSupportSetTimingsFromVidPn` is tr
 The selection is a decision of each start, because the level is a decision of each start
 (`WddmVersionCap`, `wddm_level.h`). The table is fixed at `DriverEntry`. *Source.* The driver thus carries
 both entries, and the start decides which one dxgkrnl calls. *Inferred.*
+
+The model needs none of the other target entries of WDDM 2.2. *Binary.*
+
+- `CreateDisplayCore` puts a function that returns `STATUS_NOT_SUPPORTED` in place of a `NULL`
+  `DxgkDdiSetTargetGamma`, `DxgkDdiSetTargetContentType` or `DxgkDdiSetTargetAnalogCopyProtection`.
+- The wrapper of `DxgkDdiSetTargetAdjustedColorimetry` returns `STATUS_NOT_SUPPORTED` when the pointer is
+  `NULL`.
+- The only check that names them with `DxgkDdiSetTimingsFromVidPn` is for an adapter without display:
+  there, every display entry must be `NULL`, or the start fails with 0xC0000059.
 
 ### What the HLK job reads
 
@@ -166,11 +177,7 @@ known. It can also flip another format through the multiplane overlay entry. *In
 
 *Source* for the table.
 
-Unit A runs the connector route. The start summary of 2026-12-07 09:36Z has "display-start inherited
-enabled 1" and "hpd ... armed 1". The sink is an HDMI capture adapter at 1920x1080 behind a type 2 HDMI
-adapter. *Measured* on unit A.
-
-On this route the connector owns the pipe from the start. *Source* (`driver/kmd/connector_link.c`):
+On the connector route the connector owns the pipe from the start. *Source* (`driver/kmd/connector_link.c`):
 
 - `ConnectorLinkPrepare` reads the live OTG timing. It checks it against the start signal and the POST
   surface, and makes a complete plan for it.
@@ -320,7 +327,10 @@ The outputs come from the outcome record. *Inferred.*
   change be reported" (`d3dkmddi.md`, `ConnectionStatusChanges`). dxgkrnl itself gives a new identifier
   to each path of a call for a driver with `CommitVidPn`. *Binary.*
 - The glitch values. An outcome with no write gives 255, 255 and 255. An outcome with a write gives the
-  values that the commit interface returns.
+  values that the commit interface returns. If it returns none, the path gets `TIMING_CHANGE`,
+  `SYNC_LOSS` and `MULTI_FRAME`, which dxgkrnl itself gives a changed path of a `CommitVidPn` driver
+  (*Binary*). A detach or a power-off with a write gets `BLACK_CONTENT` and `INDEFINITE`. A failed write
+  gets `DRIVER_ERROR`.
 - `RecheckMPO`. It is 1 only when the outcome says that the plane capabilities of the source changed.
 - `ConnectionStatusChanges`. It is 1 only when the commit saw a sink change and queued a monitor change.
 
@@ -358,15 +368,19 @@ queues the monitor again, also when the monitor did not change. *Inferred.*
 | `SetTimingsFromVidPn` | `LinkConfigurationSucceeded` or `LinkConfigurationFailed` | none |
 
 *Inferred* for the table, from the contract rows above. A monitor change that equals the last reported
-monitor state of the target is not queued. The queue never holds status 9 and holds no `TargetStatus`
-value, because the BC-250 has one fixed target. `MonitorConnect.LinkTargetType` comes from the sink kind
-of the snapshot. *Inferred.*
+monitor state of the target is not queued. Two disconnected states are equal for all link types. The queue
+never holds status 9. It has no producer of `TargetStatus` values, because the driver reports fixed
+targets. A display core with targets that come and go adds that producer. `MonitorConnect.LinkTargetType`
+comes from the sink kind of the snapshot. *Inferred.*
 
 **The query.** It copies the oldest change and removes it, or it returns 0xFF. *Contract.*
 
-**Overflow.** The ring has 16 entries. When it is full, the oldest link change that `TargetState` already
-returned is removed first. If no such change is in the ring, the new monitor change is refused and counted.
-The next `ENABLEHPD` or `POLLALL` then queues the current state again. *Inferred.*
+**Overflow.** The table has 16 targets, and the ring has two entries for each target. When the ring is full,
+the oldest link change is removed first, because `TargetState` already returned it. If no link change is in
+the ring, the new monitor change is refused and counted, and the queue forgets the last monitor state of
+that target. The next `ENABLEHPD`, `POLLALL` or hot plug report then queues the current state again. A new
+link change with no room keeps its identifier as the last link change of the target, for `TargetState`.
+*Inferred.*
 
 ### Detection control
 
@@ -421,13 +435,17 @@ switch puts back the old behaviour, and the run must then fail.
 1. `tools/wddm_contract_check`: a rule in the form of R46 and R49. At a level of 0x2200 or higher, the table
    carries the three entries. The rule fails on the table of today.
 2. `run_connection_change.ps1`: the identifier increases over a stop and a start, the order is oldest first,
-   an empty queue gives 0xFF, an equal monitor state is not queued, status 9 is never queued, and the
-   overflow rule holds. After a stop and a start, `ENABLEHPD` queues the unchanged monitor again. The
-   mutations set the counter back at the start, and keep the last states over the start.
+   an empty queue gives nothing (0xFF in the DDI), an equal monitor state is not queued, status 9 is never
+   queued, and the overflow rule holds. After a stop and a start, `ENABLEHPD` queues the unchanged monitor
+   again. The mutations set the counter back at the start (`-CounterReset`), and keep the last states over
+   the start (`-KeepLastStates`).
 3. `run_set_timings.ps1`: one case for each row of the mapping table. A target state with identifier 0, or
    with a status outside 12 to 14, fails the case, as in dxgkrnl. `REMOVED` gives 14. A power-off with no
-   write gets a new identifier. No case reports 12. The mutations report a write as glitch 255, and copy
-   the last identifier for a request with no write.
+   write gets a new identifier. No case reports 12. The mutations report a write as glitch 255
+   (`-WriteSeamless`), and copy the last identifier for a request with no write (`-CopyOnNoWrite`).
+
+Tests 2 and 3 are in the tree, with the gates `connection-change` and `set-timings` and one gate for each
+mutation.
 4. `run_display_timing.ps1`: inherited cases for the static route and the kept stream. The first call with
    `PreserveInherited` at the firmware size gives 14 and no `ModesetCommit` write.
 5. `run_connector_replug.ps1`: with the latch set, the worker queues two changes and calls the new
@@ -437,10 +455,10 @@ switch puts back the old behaviour, and the run must then fail.
 
 1. The host tests of the new and the changed runners.
 2. The build by `docs/build-playbook.md`: the plan first, the same output directory, `-KeepFrom`.
-3. Unit A, connector route, level 2.9: the start log has the first call with `PreserveInherited`, status
+3. A connector route start at level 2.9: the start log has the first call with `PreserveInherited`, status
    14 and cause 255. The desktop is visible. Then the same with the setting `EnableDisplayModes` at the
    value of `BC250_DISPLAY_MODES_OFF`, which selects the static inherited route.
-4. Unit A: `redirblt-probe` prints bit 0x200 of `ADAPTERTYPE`. The positive control is a vendor driver.
+4. `redirblt-probe` prints bit 0x200 of `ADAPTERTYPE`. The positive control is a vendor driver.
 5. A connector route start with an EDID: a mode change, a change back, and a replug with
    `ConnectorReplug`. The log has the queue and each query result.
 6. A monitor power-off and power-on: the `Active` requests.
@@ -466,7 +484,7 @@ Each step leaves a driver that works.
 
 ## What the design does not know
 
-1. The dxgkrnl of unit A. The reading used 26100.9974 of the development PC. A read of the same functions
+1. The dxgkrnl of the lab unit. The reading used 26100.9974 of the development PC. A read of the same functions
    in the files of the OS matrix closes it.
 2. What job 600982b2 reads. Lab step 4 and the job log close it.
 3. If the OS changes the source mode for an FP16 switch. A trace of a full-screen switch closes it.
@@ -482,7 +500,7 @@ Each step leaves a driver that works.
    it.
 9. The memory of dxgkrnl for identifiers over a new instance of the driver. A disable and an enable of the
    adapter in lab step 5 close it.
-10. If the first commit on unit A writes today. The log of the first commit says if `ConnectorLinkCommit`
+10. If the first commit on the connector route writes today. The log of the first commit says if `ConnectorLinkCommit`
     returned at its equal-timing test or ran `Plan` and `Apply`.
 11. The order of the start with the model. The start logs of the first primary allocation, the first
     `SetVidPnSourceAddress` and the first visibility `TRUE`, at 2.9 and at `0x2100` on the same files,
