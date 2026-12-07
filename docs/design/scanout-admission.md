@@ -194,13 +194,15 @@ The plane has FP16 surface formats: `SURFACE_PIXEL_FORMAT` 24 (both FP16 orders,
 
 1. **Request and deadline settings.** A 64-bit surface is `dm_444_64` in DML (`dcn20_fpu.c:1703`). It
    needs other DLG/TTU values, request sizes and watermarks than the 32-bit surface that the firmware
-   programmed (`dm_444_32`, `dcn20_fpu.c:1716`, `dcn20_hubbub.c:148-151`). This driver does not run DML.
-   With the firmware's 32-bit values the plane gets twice the bytes a line, and an underflow is possible.
+   programmed (`dm_444_32`, `dcn20_fpu.c:1716`, `dcn20_hubbub.c:148-151`). The driver runs DML for a
+   timing change (BD-197) and for a scaled plane (BD-223), but each caller asks for a 32-bit plane, and
+   the static route does not run DML. With 32-bit values the plane gets twice the bytes a line, and an
+   underflow is possible. The planner accepts a 64-bit source format since BD-407, and no caller sets it.
 2. **The transfer function.** scRGB values are linear and can be outside 0 to 1. The plane needs a
    regamma to sRGB in `MPCC_OGAM` and a clamp. The driver does not program the output gamma.
 
 The RGBA16F row gets `SCANOUT_PRIMARY` only when `plane_format.h` gets its encoding together with these two
-parts.
+parts. [FP16 scan-out](fp16-scanout.md) is the design of that work, with the plan values of a 64-bit plane.
 
 ### Colour space
 
@@ -406,11 +408,12 @@ masks - the WDK header's trailing comments give `0x00000010` twice and are shift
   input, so the runtime sets this mode after the create. The D3D11 shell therefore compares the chain
   with that mode and does not read the list (`mode=WxH` in its line). No lab run has measured a flip at a
   committed mode that is not the POST mode yet.
-- **FP16 and HDR scan-out.** See [Why FP16 is not admitted](#why-fp16-is-not-admitted) and
-  [Colour space](#colour-space).
-- **Multi-plane overlay.** There is no `DxgkDdiCheckMultiPlaneOverlaySupport` and no plane path, so the
+- **FP16 and HDR scan-out.** See [Why FP16 is not admitted](#why-fp16-is-not-admitted),
+  [Colour space](#colour-space) and the [FP16 scan-out design](fp16-scanout.md).
+- **Multi-plane overlay.** At M15.14 there was no `DxgkDdiCheckMultiPlaneOverlaySupport` and no plane path, so the
   "DWM composes again when a window overlaps" half of M15.14 is handled by the OS falling back to
-  composition, not by a driver plane.
+  composition, not by a driver plane. The plane path is later work (BD-223, BD-307): see the
+  [MPO requirements](multiplane-overlay-requirements.md).
 - **The desktop UMD's answer.** DWM's own user-mode driver is `bc250d3d_zink.dll`, the hosted Mesa
   `d3d10umd` frontend at the D3D10.0 DDI, and `pfnCheckDirectFlipSupport` is absent from that table. The
   answer is therefore not FALSE. The operating system has no entry to call, and the D3D11 shell's own
