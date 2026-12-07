@@ -306,9 +306,14 @@ int main(void)
      * 16, 95, 97, 100, 102). The others are the fixtures of driver/kmd/test/mode_admit_test.c and of
      * dml201_fp16_test.c. The last row is no timing of a monitor: it is the corner of the admission of Plan
      * (connector_link.c), the extent 4096x2160 at BC250_DP_MAX_PIXEL_KHZ.
+     * Two rows are from drm_dmt_modes of the same file. 640x480@60 is the lowest timing over the clock floor
+     * of Plan (25000 kHz). 1366x768@60 has a width that is no whole number of 256-byte blocks, so the pitch is
+     * wider than the width: 1408 pixels at 4 bytes and 1376 at 8 (main checks the two values).
      * The six numbers at the end of a row are the output of the AMD code, kept here so that a change is seen. */
     static const TIMING t[] = {
+        {"640x480@60",      25175,  640, 160,  16, 96,  480,  45, 10, 2, 0,  0, 13, 13, 1, 13, 1},
         {"1280x720@60",     74250, 1280, 370, 110, 40,  720,  30, 5,  5, 0,  0, 15, 14, 1, 15, 1},
+        {"1366x768@60",     85500, 1366, 426,  70, 143, 768,  30, 3,  3, 0,  0, 15, 15, 1, 16, 1},
         {"1920x1080@60",   148500, 1920, 280,  88, 44, 1080,  45, 4,  5, 0,  0, 20, 20, 1, 21, 1},
         {"1920x1200@60",   154000, 1920, 160,  48, 32, 1200,  35, 3,  6, 1,  0, 22, 22, 1, 23, 1},
         {"1920x1080@75",   174500, 1920, 160,  48, 32, 1080,  39, 3,  5, 0,  0, 24, 24, 1, 25, 1},
@@ -335,6 +340,13 @@ int main(void)
     if (!w || !workspace) return 1;
     control(w, workspace, &xr24);
     control(w, workspace, &xb4h);
+    /* The row with a pitch wider than the width, and a row with a pitch equal to it. The planner gets the pitch
+     * in pixels; the swath of the plan is the viewport, which policy() holds to the width. */
+    CHECK(inputOf(&t[2], BC250_DML201_SOURCE_RGB32).PitchPixels == 1408 &&
+          inputOf(&t[2], BC250_DML201_SOURCE_RGB64).PitchPixels == 1376 && t[2].HActive == 1366);
+    CHECK(inputOf(&t[1], BC250_DML201_SOURCE_RGB32).PitchPixels == 1280 &&
+          inputOf(&t[1], BC250_DML201_SOURCE_RGB64).PitchPixels == 1280);
+    CHECK(t[0].Clock >= 25000 && t[0].Clock < t[1].Clock);
     for (k = 0; k < sizeof(t) / sizeof(t[0]); ++k) {
         policy(w, workspace, &t[k], BC250_DML201_SOURCE_RGB32);
         policy(w, workspace, &t[k], BC250_DML201_SOURCE_RGB64);

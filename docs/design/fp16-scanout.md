@@ -341,7 +341,7 @@ width on a running OTG. It refuses a change of `VSTARTUP` or of the `VUPDATE` of
 (`driver/shim/bc250_optc.h`). *Source.*
 
 At the three timings of the lab monitors, the 64-bit plan keeps `VSTARTUP` and the `VUPDATE` offset. At
-2560x1440 at 60 Hz, `VSTARTUP` goes from 26 to 25. The table of the pipe policy section has 19 timings,
+2560x1440 at 60 Hz, `VSTARTUP` goes from 26 to 25. The table of the pipe policy section has 21 timings,
 and `VSTARTUP` moves at 3 of them. *Host.*
 
 A fix that changes the plan only at the flip is thus sufficient for some timings and not for others. The
@@ -421,17 +421,22 @@ of amdgpu. It is not a control of the one-pipe plan on hardware. Row L59 of
 
 ### The plans of the modes
 
-*Host.* The same test has the one-pipe plan and the split plan for 19 timings and the two pixel sizes. The
-reference is 50000 kHz, and the cursor is 256 pixels wide. The first 18 timings are CEA-861 timings and
-the timings of the host test of the admission (`driver/kmd/test/mode_admit_test.c`). The last timing is
-the corner of the admission of `Plan`: the extent 4096x2160 at the DP pixel clock limit.
+*Host.* The same test has the one-pipe plan and the split plan for 21 timings and the two pixel sizes. The
+reference is 50000 kHz, and the cursor is 256 pixels wide. Most timings are CEA-861 timings and the
+timings of the host test of the admission (`driver/kmd/test/mode_admit_test.c`). Two timings are from
+`drm_dmt_modes` of `drm_edid.c`. 640x480 at 60 Hz is the lowest timing over the clock floor of `Plan`,
+which is 25000 kHz. 1366x768 at 60 Hz has a pitch that is wider than the width: 1408 pixels at 4 bytes and
+1376 pixels at 8 bytes. The last timing is the corner of the admission of `Plan`: the extent 4096x2160 at
+the DP pixel clock limit.
 
 Each plan of the table is valid for the two pixel sizes. A `VSTARTUP` cell with two numbers gives the
 32-bit plan, then the 64-bit plan. The split plan has one `VSTARTUP` for the two pixel sizes.
 
 | Timing | Pixel clock (kHz) | One pipe valid | Split valid | Level | `VSTARTUP`, one pipe | `VSTARTUP`, split | Chosen | Why |
 |---|---|---|---|---|---|---|---|---|
+| 640x480 at 60 Hz, TMDS | 25175 | Yes | Yes | 0 | 13, 13 | 13 | One pipe | P |
 | 1280x720 at 60 Hz, TMDS | 74250 | Yes | Yes | 0 | 15, 14 | 15 | One pipe | P, V |
+| 1366x768 at 60 Hz, TMDS | 85500 | Yes | Yes | 0 | 15, 15 | 16 | One pipe | P |
 | 1920x1080 at 60 Hz, TMDS | 148500 | Yes | Yes | 0 | 20, 20 | 21 | One pipe | P |
 | 1920x1200 at 60 Hz, DP | 154000 | Yes | Yes | 0 | 22, 22 | 23 | One pipe | P |
 | 1920x1080 at 75 Hz, TMDS | 174500 | Yes | Yes | 0 | 24, 24 | 25 | One pipe | P |
@@ -464,9 +469,8 @@ Each row is a full-size plane with no scaling. That is each plan of the connecto
 identity scaling only (`ConnectorPathValid`, `driver/kmd/display.c`), and `Plan` plans the scaler at
 identity. An FP16 source mode is thus offered at the size of its target mode only.
 
-The table has no timing below 1280x720 and no width with a pitch that is wider than the width. Those
-cases are host tests of the source format list, which is part 1 of the work that the fix needs. They are
-not written yet.
+The plan of the row with the wider pitch has the width as its swath, not the pitch. The planner gets the
+pitch in pixels, and the viewport is the source of the swath.
 
 The table is a result of the AMD code on the host. It does not close the hardware question. No lab run
 has a 64-bit plane on one pipe, under Windows or under Linux. Rows L59 and L62 of
@@ -490,7 +494,7 @@ primary uses the two pipes. The overlay then has two options, and each is a cost
 
 - The driver programs pipes 2 and 3 also. That is new work in the pipe layer and in the overlay planner.
 - The primary goes back to one pipe when an overlay starts. That is a change of the primary plan at each
-  start and each end of an overlay. It moves `VSTARTUP` at 9 of the 19 timings.
+  start and each end of an overlay. It moves `VSTARTUP` at 10 of the 21 timings.
 
 *Source.*
 
@@ -521,15 +525,15 @@ lines. It takes the first value that has a valid prefetch schedule (`display_mod
 `2157-2159` and `2330-2334`). The value thus depends on the planes of the plan. The input
 `use_maximum_vstartup` does not change it, because no code writes `VTotal_Max` (line 2702). *Source.*
 
-| Policy | Timings of the 19 at which the change moves `VSTARTUP` |
+| Policy | Timings of the 21 at which the change moves `VSTARTUP` |
 |---|---|
 | One pipe for the two pixel sizes | 3: 1280x720 at 60 Hz, 2560x1440 at 60 Hz and at 120 Hz |
-| A split for the 64-bit plane only | 9 |
+| A split for the 64-bit plane only | 10 |
 | A split for the two pixel sizes | 0 |
 
 *Host.* The first implementation of the format change is the full `Apply`. It programs the VTG with the
 timing generator stopped, so each policy has the same blank period there. The locked update of a later
-step can use `Bc250OptcGlobalSyncLocked` as it is at 16 timings with one pipe. At the other 3 timings it
+step can use `Bc250OptcGlobalSyncLocked` as it is at 18 timings with one pipe. At the other 3 timings it
 needs the VTG write on the running timing generator, or the full `Apply`. The result field `Blanked` tells
 the caller which of the two the commit used.
 
