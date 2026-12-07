@@ -64,6 +64,10 @@ The model needs none of the other target entries of WDDM 2.2. *Binary.*
   `NULL`.
 - The only check that names them with `DxgkDdiSetTimingsFromVidPn` is for an adapter without display:
   there, every display entry must be `NULL`, or the start fails with 0xC0000059.
+- `DXGADAPTER::Initialize` turns on the target path properties when `DxgkDdiSetTargetGamma` is present
+  or `DxgkDdiUpdateActiveVidPnPresentPath` is `NULL`. The table keeps
+  `DxgkDdiUpdateActiveVidPnPresentPath` (*Source*), so without `DxgkDdiSetTargetGamma` these properties
+  keep the route of today. *Inferred.*
 
 ### What the HLK job reads
 

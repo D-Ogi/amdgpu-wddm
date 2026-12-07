@@ -105,7 +105,7 @@ int main(void)
     WddmConnectionInit(&q, 20);
     for (i = 0; i < WDDM_CONNECTION_RING; i++)
         CHECK(WddmConnectionAppendMonitor(&q, 3, (i & 1) ? 0 : 1, TECH_HDMI, &d) == WDDM_CONNECTION_QUEUED);
-    /* The last queued state is "disconnected" (i = 15). The next change, "connected", has no room. */
+    /* The last i is odd, so the last queued state is "disconnected". The next change, "connected", has no room. */
     CHECK(WddmConnectionAppendMonitor(&q, 3, 1, TECH_HDMI, &d) == WDDM_CONNECTION_REFUSED);
     CHECK(q.Refused == 1);
     CHECK(WddmConnectionPop(&q, &d));
@@ -121,7 +121,7 @@ int main(void)
     for (i = 1; i < WDDM_CONNECTION_RING; i++)
         CHECK(WddmConnectionAppendMonitor(&q, 4, (i & 1) ? 1 : 0, TECH_HDMI, &d) == WDDM_CONNECTION_QUEUED);
     before = d.Id;
-    /* The last queued state is "connected" (i = 15), so the next change is "disconnected". */
+    /* The last i is odd, so the last queued state is "connected", and the next change is "disconnected". */
     CHECK(WddmConnectionAppendMonitor(&q, 4, 0, TECH_HDMI, &c) == WDDM_CONNECTION_QUEUED);
     CHECK(c.Id > before && q.Dropped == 1 && q.Refused == 0);
     CHECK(WddmConnectionPop(&q, &d) && d.Id != link.Id && d.Status != WDDM_CONNECTION_LINK_SUCCEEDED);
