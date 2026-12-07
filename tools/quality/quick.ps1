@@ -970,11 +970,14 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='cross-adapter';s='driver\kmd\test\run_cross_adapter.ps1';a=@('-Root',$Workspace)}
   @{n='cross-adapter-every-level';s='driver\kmd\test\run_cross_adapter.ps1';a=@('-Root',$Workspace,'-EveryLevel');Fails=$true}
   @{n='cross-adapter-truncate';s='driver\kmd\test\run_cross_adapter.ps1';a=@('-Root',$Workspace,'-Truncate');Fails=$true}
-  # The WDDM 2.2 connection change model: the queue of DxgkDdiQueryConnectionChange (connection_change.h),
-  # docs/design/set-timings-from-vidpn.md.
+  # The WDDM 2.2 connection change model: the queue of DxgkDdiQueryConnectionChange (connection_change.h) and the decision
+  # of one path of DxgkDdiSetTimingsFromVidPn (set_timings.h), docs/design/set-timings-from-vidpn.md.
   @{n='connection-change';s='driver\kmd\test\run_connection_change.ps1';a=@('-Root',$Workspace)}
   @{n='connection-change-counter-reset';s='driver\kmd\test\run_connection_change.ps1';a=@('-Root',$Workspace,'-CounterReset');Fails=$true}
   @{n='connection-change-keep-last-states';s='driver\kmd\test\run_connection_change.ps1';a=@('-Root',$Workspace,'-KeepLastStates');Fails=$true}
+  @{n='set-timings';s='driver\kmd\test\run_set_timings.ps1';a=@('-Root',$Workspace)}
+  @{n='set-timings-write-seamless';s='driver\kmd\test\run_set_timings.ps1';a=@('-Root',$Workspace,'-WriteSeamless');Fails=$true}
+  @{n='set-timings-copy-on-no-write';s='driver\kmd\test\run_set_timings.ps1';a=@('-Root',$Workspace,'-CopyOnNoWrite');Fails=$true}
   @{n='hang-recovery';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace)}
   @{n='hang-recovery-no-fence-guard';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-IgnoreFenceGuard');Fails=$true}
   @{n='hang-recovery-any-vmid';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-IgnoreVmidGuard');Fails=$true}

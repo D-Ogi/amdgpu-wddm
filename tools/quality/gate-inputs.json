@@ -1398,6 +1398,21 @@
         "host"
       ]
     },
+    "set-timings": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "set-timings-write-seamless": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "set-timings-copy-on-no-write": {
+      "inputs": [
+        "host"
+      ]
+    },
     "hang-recovery": {
       "inputs": [
         "host"
