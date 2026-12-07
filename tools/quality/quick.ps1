@@ -948,6 +948,9 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='diag-info-no-stop';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-NoStop');Fails=$true}
   @{n='diag-info-write-tail';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-WriteTail');Fails=$true}
   @{n='diag-info-version-in-bucket';s='driver\kmd\test\run_diag_info.ps1';a=@('-Root',$Workspace,'-VersionInBucket');Fails=$true}
+  # The same DDI as the kernel runs it (diag_collect.c): who gets tier 2, the flags, BufferSizeOut, the log bound.
+  @{n='diag-collect';s='driver\kmd\test\run_diag_collect.ps1';a=@('-Root',$Workspace)}
+  @{n='diag-collect-no-owner-check';s='driver\kmd\test\run_diag_collect.ps1';a=@('-Root',$Workspace,'-NoOwnerCheck');Fails=$true}
   # BD-403: SupportContextlessPresent from 2.4, and a DxgkDdiPresent call without a context (present_contextless.h).
   @{n='present-contextless';s='driver\kmd\test\run_present_contextless.ps1';a=@('-Root',$Workspace)}
   @{n='present-contextless-every-level';s='driver\kmd\test\run_present_contextless.ps1';a=@('-Root',$Workspace,'-EveryLevel');Fails=$true}

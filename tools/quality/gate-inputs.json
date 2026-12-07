@@ -1336,6 +1336,16 @@
         "host"
       ]
     },
+    "diag-collect": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "diag-collect-no-owner-check": {
+      "inputs": [
+        "host"
+      ]
+    },
     "start-record-no-memory-record": {
       "inputs": [
         "host"
