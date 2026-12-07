@@ -61,3 +61,13 @@ $cursorArgs=@('/nologo','/TC','/W4','/WX','/O2','/MT','/fp:precise','-fuse-ld=ll
 if($LASTEXITCODE){throw 'DML cursor plane host compilation failed'}
 & "$Out\dml201_cursor_plane_test.exe"
 if($LASTEXITCODE){throw 'DML cursor plane host assertions failed'}
+# BD-407: the plan of a 64-bit plane next to the 32-bit plan of the same timing.
+$fp16Args=@('/nologo','/TC','/W4','/WX','/O2','/MT','/fp:precise','-fuse-ld=lld',
+    "/I$($msvc.FullName)\include","/I$sdk\ucrt","/I$repo\driver\shim\dml201",
+    "/Fo$Out\","/Fe$Out\dml201_fp16_test.exe","$PSScriptRoot\dml201_fp16_test.c",
+    "$repo\driver\shim\bc250_dml201.c",
+    '/link',"/LIBPATH:$($msvc.FullName)\lib\x64","/LIBPATH:$lib\ucrt\x64","/LIBPATH:$lib\um\x64")
+& $cl @fp16Args
+if($LASTEXITCODE){throw 'DML 64-bit plane host compilation failed'}
+& "$Out\dml201_fp16_test.exe"
+if($LASTEXITCODE){throw 'DML 64-bit plane host assertions failed'}
