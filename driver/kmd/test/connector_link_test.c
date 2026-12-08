@@ -52,6 +52,7 @@ typedef struct _BC250_DEVICE {
     ULONG* Mmio;
     BOOLEAN DcnWriteEnabled, SourceVisible, ModeActive, InheritedSignalValid;
     volatile LONG StartVisibilityPending;
+    volatile LONG CommitBlankPending;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;
     void* ConnectorLink;
     NTSTATUS ConnectorLinkCleanup;
@@ -2126,6 +2127,41 @@ static void preserve_inherited_compare(void)
         D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && primary_enters==before);balanced();
 }
+static void blank_until_plane(void)
+{
+    BC250_PATH_RESULT r;
+    const BC250_TARGET_TIMING* t;
+    unsigned before;
+    /* Full Apply with BLANK_UNTIL_PLANE: OTG blanked, HUBP unblanked, CommitBlankPending=1, SourceVisible=TRUE. */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);
+    CHECK(otg_blank && !plane_blank && device.CommitBlankPending==1 && device.SourceVisible);balanced();
+    /* Same timing with BLANK_UNTIL_PLANE: blanks OTG under primary lock without rewriting timing -> PLANE_PLAN/DRIVER. */
+    otg_blank=0;device.CommitBlankPending=0;before=apply_count;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_PLANE_PLAN && r.Picture==BC250_PATH_PICTURE_DRIVER && r.PrimaryPipes==1);
+    CHECK(otg_blank && device.CommitBlankPending==1 && apply_count==before);balanced();
+    /* Ordinary commit without BLANK_UNTIL_PLANE on new timing: OTG not blanked, CommitBlankPending=0. */
+    snapshot.Sink.Targets[0].PixelClockKhz=148510;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(!otg_blank && !device.CommitBlankPending);balanced();
+    /* PRESERVE_INHERITED|BLANK_UNTIL_PLANE matching firmware timing: INHERITED, no blank! */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    link.Active=TRUE;link.Current.Valid=TRUE;link.Current.Inherited=TRUE;link.Current.Timing=*t;
+    otg_blank=0;device.CommitBlankPending=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_INHERITED && r.Picture==BC250_PATH_PICTURE_KEPT);
+    CHECK(!otg_blank && !device.CommitBlankPending);balanced();
+    /* Detach clears CommitBlankPending. */
+    device.CommitBlankPending=1;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_OFF && !device.CommitBlankPending);balanced();
+}
 int main(void)
 {
     end_failure_propagation();
@@ -2163,6 +2199,7 @@ int main(void)
     plan_classes();
     commit_result_outcomes();
     preserve_inherited_compare();
+    blank_until_plane();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }

@@ -68,6 +68,7 @@ typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled;stru
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;BOOLEAN InheritedSignalValid,InheritedTmds;BC250_MODESET Modeset;
     ULONG DisplayStart;
     BOOLEAN ModeActive,CommitSeen,SourceVisible; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
+    volatile long CommitBlankPending;
     ULONG Rotation;                     /* BD-247: the committed path rotation value */
     BOOLEAN DcnPlaneFormats;            /* BD-407: the start decoded the firmware's plane format (plane_format.h) */
     volatile long CommitPowerOnly;      /* BD-195: power transitions answered without programming */
@@ -90,6 +91,7 @@ static NTSTATUS ConnectorLinkCurrentSignal(BC250_DEVICE* d,D3DKMDT_VIDEO_SIGNAL_
 static BOOLEAN testLinkActive,testSinkConnected;
 static unsigned testPowerQueries,testConnectorCommits;
 static NTSTATUS testConnectorCommitStatus;
+static NTSTATUS DcnSetVisibility(BC250_DEVICE* d,BOOLEAN visible){(void)d;(void)visible;return STATUS_SUCCESS;}
 /* The seams below the commit entry of the DDI (Bc250CommitVidPn): the start-health section and the audio endpoint.
  * Each stub keeps its arguments, the depth of the section at the call and the order of the calls. */
 static int healthDepth,healthDisplayDepth,audioDepth,powerQueryDepth,connectorCommitDepth;

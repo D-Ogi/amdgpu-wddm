@@ -8,7 +8,7 @@ static ULONG DisplaySourceWidth(const BC250_DEVICE* d){return d->Modeset.SourceW
 static ULONG DisplaySourceHeight(const BC250_DEVICE* d){return d->Modeset.SourceHeight?(ULONG)d->Modeset.SourceHeight:d->Post.Height;}
 static void ExAcquireFastMutex(int* lock){++*lock;}
 static void ExReleaseFastMutex(int* lock){--*lock;}
-static LONG InterlockedExchange(LONG* value,LONG next){LONG old=*value;*value=next;return old;}
+static LONG InterlockedExchange(volatile LONG* value,LONG next){LONG old=*value;*value=next;return old;}
 static LONG InterlockedIncrement(volatile LONG* value){return ++*value;}
 static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG kind,ULONG* gen)
 {(void)d;(void)kind;*gen=0;commitTransactions++;return TRUE;}

@@ -260,6 +260,9 @@ typedef struct _BC250_DEVICE {
     // StartDevice owns black output until the OS explicitly requests visible.
     // Internal surface/mode restoration must not lift this startup hold.
     volatile LONG StartVisibilityPending;
+    // Set by a commit with BC250_PATH_BLANK_UNTIL_PLANE: OTG stays blank until
+    // the OS flips a plane (DcnFlipSourceAddressShaped) or sets source visibility.
+    volatile LONG CommitBlankPending;
     BOOLEAN ModeActive;         // a commit has validated that the source surface is exactly the firmware's mode
     BOOLEAN PresentSeen;
     BOOLEAN CommitSeen;

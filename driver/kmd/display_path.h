@@ -17,6 +17,7 @@
 #define BC250_PATH_ACTIVE              0x1u  // the caller wants a picture on the path after the call
 #define BC250_PATH_POWER_ONLY          0x2u  // only the power of the path changes; the modes are the committed ones
 #define BC250_PATH_PRESERVE_INHERITED  0x4u  // keep the timing and the content of the firmware when the request matches it
+#define BC250_PATH_BLANK_UNTIL_PLANE   0x8u  // send black after the commit until the OS flips a plane (no pixel writes)
 
 // A VidPN that has no path for the source is a detach. The path commit finds that in the VidPN.
 typedef struct _BC250_PATH_INPUT {

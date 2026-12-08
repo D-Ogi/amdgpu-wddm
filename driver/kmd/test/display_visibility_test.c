@@ -27,6 +27,7 @@ typedef struct {
     void *Mmio,*Framebuffer;size_t FramebufferLength;
     BOOLEAN DcnWriteEnabled,DcnBlanked,SourceVisible,VidPnFlipEnabled;
     volatile LONG StartVisibilityPending;
+    volatile LONG CommitBlankPending;
     unsigned long DisplayStart;
     volatile LONG RuntimeDisplayChanged;
     volatile LONG VisibilityCalls,CommitPowerCalls,VisibilityLinkOff;
@@ -446,6 +447,11 @@ int main(void)
         CHECK(DcnSetVisibility(&d,FALSE)==STATUS_IO_TIMEOUT);
         CHECK(model.stalls==BC250_DCN_VISIBILITY_POLL_MAX_US/BC250_DCNFLIP_POLL_STEP_US);
         color_model.freeze_frame=0;
+        // Commit (d): DcnSetSourceVisibility clears CommitBlankPending on both TRUE and FALSE.
+        d.CommitBlankPending=1;
+        CHECK(DcnSetSourceVisibility(&d,TRUE)==STATUS_SUCCESS && !d.CommitBlankPending);
+        d.CommitBlankPending=1;
+        CHECK(DcnSetSourceVisibility(&d,FALSE)==STATUS_SUCCESS && !d.CommitBlankPending);
     }
     printf("display visibility/sync: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -2037,7 +2037,24 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
     }
     if (device->Modeset.InheritedFixed && !ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        return DisplayInheritedVidPn(device, VidPnHandle, NULL, TRUE, &supported, Path->Flags, Result);
+        status = DisplayInheritedVidPn(device, VidPnHandle, NULL, TRUE, &supported, Path->Flags, Result);
+        if (NT_SUCCESS(status) && (Path->Flags & BC250_PATH_BLANK_UNTIL_PLANE) != 0 &&
+            Result->Outcome != BC250_PATH_INHERITED && device->ModeActive && device->DcnWriteEnabled) {
+            status = DcnSetVisibility(device, FALSE);
+            if (NT_SUCCESS(status)) {
+                InterlockedExchange(&device->CommitBlankPending, 1);
+                if (Result->Outcome == BC250_PATH_UNCHANGED) {
+                    Result->Outcome = BC250_PATH_PLANE_PLAN;
+                    Result->Picture = BC250_PATH_PICTURE_DRIVER;
+                }
+            } else {
+                device->ModeActive = FALSE;
+                Result->Outcome = BC250_PATH_REFUSED;
+                Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
+                Result->Status = status;
+            }
+        }
+        return status;
     }
 
     if (ConnectorIsEnabled(device)) {
@@ -2124,6 +2141,20 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
             (ULONG)mode.Format.Graphics.PrimSurfSize.cy == device->Post.Height &&
             mode.Format.Graphics.PixelFormat == D3DDDIFMT_A8R8G8B8) {
             Result->Outcome = BC250_PATH_INHERITED;
+        }
+        if ((Path->Flags & BC250_PATH_BLANK_UNTIL_PLANE) != 0 &&
+            Result->Outcome != BC250_PATH_INHERITED && device->DcnWriteEnabled) {
+            status = DcnSetVisibility(device, FALSE);
+            if (!NT_SUCCESS(status)) {
+                Result->Outcome = BC250_PATH_REFUSED;
+                Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
+                return status;
+            }
+            InterlockedExchange(&device->CommitBlankPending, 1);
+            if (Result->Outcome == BC250_PATH_UNCHANGED) {
+                Result->Outcome = BC250_PATH_PLANE_PLAN;
+                Result->Picture = BC250_PATH_PICTURE_DRIVER;
+            }
         }
         DisplayRecordRotation(device, angle, "commit");
     }
@@ -2403,6 +2434,7 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     // BD-179: the system display is a distinct owner. A bugcheck during StartDevice
     // must be able to show its validated handoff surface without an OS TRUE.
     InterlockedExchange(&device->StartVisibilityPending,0);
+    InterlockedExchange(&device->CommitBlankPending,0);
     DcnCursorOffQuiet(device);      // no pointer over the bugcheck screen
     // The serialized restore entry stays as on main: this callback is one of the OS's
     // serialized bugcheck/reset entries and must not take the normal writer protocol.

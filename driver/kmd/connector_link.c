@@ -114,6 +114,7 @@ typedef struct CONNECTOR_LINK {
     LINK_MODE Detached;
     ULONG DetachedGeneration;
     BOOLEAN HasAdoptedTiming;
+    BOOLEAN BlankUntilPlane;
     BC250_TARGET_TIMING AdoptedTiming;
     D3DKMDT_VIDEO_SIGNAL_INFO Signal;
     UCHAR Caps[16];
@@ -140,6 +141,7 @@ static int LinkOwned(void* Context)
 static void Begin(CONNECTOR_LINK* c,ULONG Generation,BOOLEAN Cleanup)
 {
     c->Owner=KeGetCurrentThread();c->Generation=Generation;c->Cleanup=Cleanup;
+    c->BlankUntilPlane=FALSE;
     c->Deadline=LinkNow()+(Cleanup?LINK_CLEANUP_US:LINK_DEADLINE_US);
     c->Io.StalledUs=0;c->Io.BudgetUs=(ULONG)(Cleanup?LINK_CLEANUP_US:LINK_DEADLINE_US);
     c->Keep=GuardKeepActive();c->KeptSteps=0;
@@ -938,7 +940,8 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     // must never receive the previous monitor's timing as error recovery.
     c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;c->HasAdoptedTiming=FALSE;
     InterlockedExchange(&Device->RuntimeDisplayChanged,1);
-    InterlockedExchange(&Device->RuntimePostValid,0);Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
+    InterlockedExchange(&Device->RuntimePostValid,0);
+    InterlockedExchange(&Device->CommitBlankPending,0);Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
     KeAcquireSpinLock(&Device->DpAudio.Lock,&irql);
     Device->DpAudio.PortId=0;Device->DpAudio.OsManufacturer=0;Device->DpAudio.OsProduct=0;
     KeReleaseSpinLock(&Device->DpAudio.Lock,irql);
@@ -1097,7 +1100,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     InterlockedExchange(&d->RuntimeDisplayChanged,Restore && m->Inherited?0:1);
     if(Restore) {
         LINK_CALL(c,BC250_LINK_SURFACE_APPLY,DcnLinkSurfaceRestore(d,Restore));
-    } else {LINK_CALL(c,BC250_LINK_SURFACE_APPLY,DcnRuntimeSurface(d,TRUE));}
+    } else {LINK_CALL(c,BC250_LINK_SURFACE_APPLY,DcnRuntimeSurface(d,!c->BlankUntilPlane));}
     if(m->Protocol==BC250_LINK_DP) {
         LINK_CALL(c,BC250_LINK_UNBLANK,Bc250DpStreamUnblank(&c->Io,m->Timing.PixelClockKhz,m->Rate));
     }
@@ -1112,6 +1115,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     InterlockedExchange(&d->Modeset.SourceWidth,(LONG)m->Timing.HActive);
     InterlockedExchange(&d->Modeset.SourceHeight,(LONG)m->Timing.VActive);
     d->Modeset.Scaling=BC250_SCALING_IDENTITY;
+    InterlockedExchange(&d->CommitBlankPending,(!Restore && c->BlankUntilPlane)?1:0);
     d->SourceVisible=InterlockedCompareExchange(&d->StartVisibilityPending,0,0)?FALSE:
         (Restore?c->RecoveryVisible:TRUE);
     d->ModeActive=Restore?c->RecoveryModeActive:TRUE;
@@ -1164,6 +1168,22 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
             }
             if(Bc250TargetTimingEqual(Timing,&c->Current.Timing) ||
                (c->HasAdoptedTiming && Bc250TargetTimingEqual(Timing,&c->AdoptedTiming))) {
+                if(PathFlags & BC250_PATH_BLANK_UNTIL_PLANE) {
+                    if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary)) {
+                        out->Picture=BC250_PATH_PICTURE_UNKNOWN;
+                        status=STATUS_DEVICE_BUSY;goto done;
+                    }
+                    exclusive=TRUE;
+                    LinkStep(c,BC250_LINK_VISIBILITY,FALSE);
+                    status=DcnSetVisibility(Device,FALSE);
+                    if(!NT_SUCCESS(status)) {
+                        out->Outcome=BC250_PATH_REFUSED;out->Picture=BC250_PATH_PICTURE_UNKNOWN;
+                        goto done;
+                    }
+                    InterlockedExchange(&Device->CommitBlankPending,1);
+                    out->Outcome=BC250_PATH_PLANE_PLAN;out->Picture=BC250_PATH_PICTURE_DRIVER;out->PrimaryPipes=1;
+                    status=STATUS_SUCCESS;goto done;
+                }
                 out->Outcome=BC250_PATH_UNCHANGED;out->Picture=BC250_PATH_PICTURE_KEPT;out->PrimaryPipes=1;
                 status=STATUS_SUCCESS;goto done;
             }
@@ -1216,6 +1236,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
     if(NT_SUCCESS(status) && Timing) {
         UCHAR caps[16];
         // BD-139: Plan admitted this timing under the same ceiling, so a training never tries a rate it refused.
+        c->BlankUntilPlane=(PathFlags & BC250_PATH_BLANK_UNTIL_PLANE)!=0;
         LinkCaps(c,Snapshot->Sink.Dpcd,caps);status=Apply(c,&c->Next,caps,NULL);
         if(NT_SUCCESS(status)) {
             out->Outcome=BC250_PATH_TIMING;out->Picture=BC250_PATH_PICTURE_SYNC_LOST;out->PrimaryPipes=1;
@@ -1228,6 +1249,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         // The same sink is still there: the post-display release may need this mode (BD-090).
         if(c->Previous.Valid) {c->Detached=c->Previous;c->DetachedGeneration=Snapshot->Generation;}
         c->Current.Valid=FALSE;c->Previous.Valid=FALSE;
+        InterlockedExchange(&Device->CommitBlankPending,0);
         Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
         KeAcquireSpinLock(&Device->DpAudio.Lock,&irql);
         Device->DpAudio.PortId=0;Device->DpAudio.OsManufacturer=0;Device->DpAudio.OsProduct=0;
@@ -1263,6 +1285,7 @@ recover:
         if(!NT_SUCCESS(rollback)) {
             Begin(c,Snapshot->Generation,TRUE);(void)Bc250Dcn201PlaneBlank(&c->Io,1);
             InterlockedExchange(&Device->RuntimePostValid,0);
+            InterlockedExchange(&Device->CommitBlankPending,0);
             Device->SourceVisible=FALSE;Device->ModeActive=FALSE;c->Active=FALSE;
             out->Outcome=BC250_PATH_DARK;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
         } else {

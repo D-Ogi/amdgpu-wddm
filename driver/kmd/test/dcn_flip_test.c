@@ -51,7 +51,8 @@ typedef struct {
 typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     struct { BOOLEAN PipeChanged, InheritedFixed; ULONG InheritedSupport; } Modeset;
     void *Mmio;
-    BOOLEAN DcnWriteEnabled, VramEnabled, DcnFirmwareKnown, DcnDiverged;
+    BOOLEAN DcnWriteEnabled, VramEnabled, DcnFirmwareKnown, DcnDiverged, DcnBlanked, SourceVisible;
+    volatile LONG StartVisibilityPending, CommitBlankPending;
     ULONG SourceWidth, SourceHeight;
     struct { ULONG Width, Height, Pitch, ColorFormat, TargetId; LARGE_INTEGER PhysicAddress; } Post, RuntimePost;
     void *Framebuffer, *RuntimeFramebuffer;
@@ -121,7 +122,7 @@ static void TestGuardLog(const char *format, ...)
 static struct {
     unsigned ack_after, stalls, reads, writes, address_writes, triggers, format_writes, capture_reads;
     int locked, acknowledged, quiet;
-    ULONG flip, surface, pitch, high;
+    ULONG flip, surface, pitch, high, blank;
     ULONG config, crossbar, cnvc, control, mpcc, lut;   /* M15.14: the plane format registers */
     ULONGLONG latched;
     /* BD-170, the observation after an immediate flip: QPC at 10 MHz, moved 1 us by each stall; the pending bit
@@ -252,6 +253,11 @@ static NTSTATUS MmioDcnRead(const BC250_DEVICE *d, ULONG reg, ULONG *value)
         else { CHECK(reg == BC250_REG_DMU_OTG0_OTG_STATUS_POSITION); *value = model.position; }
         return STATUS_SUCCESS;
     }
+    if (reg == BC250_REG_DMU_OTG0_OTG_BLANK_CONTROL) {
+        CHECK(!model.locked);
+        *value = model.blank;
+        return STATUS_SUCCESS;
+    }
     if (reg == BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK) {
         CHECK(model.locked);
         model.reads++;
@@ -309,6 +315,11 @@ static NTSTATUS MmioDcnWriteEx(const BC250_DEVICE *d, ULONG reg, ULONG value, BO
     CHECK(quiet == model.quiet);
     CHECK(!model.observing);
     model.writes++;
+    if (reg == BC250_REG_DMU_OTG0_OTG_BLANK_CONTROL) {
+        CHECK(!model.locked && quiet);
+        model.blank = value;
+        return STATUS_SUCCESS;
+    }
     if (reg == BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK) {
         CHECK(value == 0 || value == 1);
         model.locked = value != 0;
@@ -1345,6 +1356,48 @@ int main(void)
     WriterBridge();
     WriterBridgeAfterDetach();
     RuntimeModeFormats();
+    /* Commit (d): first OS plane flip lifts CommitBlankPending by clearing OTG blank bits, never bypassing
+     * StartVisibilityPending or SourceVisible=FALSE, and never on a driver bridge flip. */
+    {
+        BC250_DEVICE dev = {0};
+        ULONGLONG phys = 0;
+        BOOLEAN wrote = FALSE;
+        const ULONGLONG appCard = UINT64_C(0x80001000000);
+        const ULONGLONG bridgeCard = UINT64_C(0x80000000000);
+        static unsigned char fakeRt[4];
+        dev.Mmio = &model; dev.VidPnFlipEnabled = 1; dev.DcnWriteEnabled = 1; dev.VramEnabled = 1;
+        dev.VramPhysical.QuadPart = 0x100000000ll; dev.VramMcBase = UINT64_C(0x80000000000);
+        dev.VramLength = 0x100000000ull; dev.SourceWidth = 1920; dev.SourceHeight = 1080;
+        dev.Post.Width = 1920; dev.Post.Height = 1080; dev.Post.Pitch = 7680;
+        dev.DcnFirmwareKnown = 1; dev.DcnFirmwareAddress = 0x100800000ull; dev.DcnFirmwarePitch = 7680;
+        dev.RuntimeFramebuffer = fakeRt; dev.RuntimeFramebufferPhysical.QuadPart = 0x100000000ll;
+        /* Case 1: OS flip lifts CommitBlankPending when StartVisibilityPending=0 and SourceVisible=TRUE. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = 0x40000000u | OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
+                      OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        CHECK(wrote && !dev.CommitBlankPending && !dev.DcnBlanked);
+        CHECK(model.blank == 0x40000000u);
+        /* Case 2: StartVisibilityPending=1 keeps OTG blank. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 1; dev.CommitBlankPending = 1;
+        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        CHECK(!dev.CommitBlankPending && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+        /* Case 3: SourceVisible=FALSE keeps OTG blank. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = FALSE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        CHECK(!dev.CommitBlankPending && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+        /* Case 4: Bridge flip to RuntimeFramebufferPhysical does NOT lift CommitBlankPending or OTG blank. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        CHECK(DcnFlipSourceAddress(&dev, bridgeCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        CHECK(dev.CommitBlankPending == 1 && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+    }
     printf("dcn flip: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

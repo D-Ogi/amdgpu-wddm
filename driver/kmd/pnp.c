@@ -168,6 +168,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     device->StopDone=FALSE; // Only an admitted start may require hardware unwind.
     device->SourceVisible=FALSE;
     InterlockedExchange(&device->StartVisibilityPending,1);
+    InterlockedExchange(&device->CommitBlankPending,0);
     device->DisplayReservationEnd=0;
     device->RuntimeFramebufferLength=0;
     device->RuntimePostValid=0;
@@ -438,6 +439,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     }
     // The next display owner needs a visible handoff. This also unwinds a failed start before the first OS TRUE.
     InterlockedExchange(&device->StartVisibilityPending,0);
+    InterlockedExchange(&device->CommitBlankPending,0);
     DcnCursorStop(device);  // the hardware pointer off before any owner below changes the pipe (dcn_cursor.c)
     wasStarted=device->Started;
     HangDetectorStop();     // first: a stop may legitimately wait, and the detector must not judge it
@@ -528,6 +530,7 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
              InterlockedCompareExchange(&device->RuntimePostValid,0,0));
     // The next owner needs a visible handoff: the startup hold (BD-179) ends here, before the target below.
     InterlockedExchange(&device->StartVisibilityPending,0);
+    InterlockedExchange(&device->CommitBlankPending,0);
     // The next owner gets no hardware pointer of ours, and the link the handoff may enable below does not bring it back.
     DcnCursorStop(device);
     // dispmprt.md, required steps 2, 5 and 6 (connector_link.c, ConnectorLinkHandoff): a target with no display
