@@ -1534,6 +1534,17 @@ int main() {
         xaOpen.pPrivateDriverData=&xaReq.texture;
         if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
             decDesc.Format!=DXGI_FORMAT_B5G6R5_UNORM) fail(__LINE__);
+        // R10G10B10_XR_BIAS_A2_UNORM cross-adapter create + open decode + bare GDI Type 7 open.
+        xaDesc.Format=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
+        if (convert_runtime_resource(xaDesc,&rotateIdentity[0],xaReq,xaTex)!=S_OK ||
+            xaReq.surface.Format!=BC250_FORMAT_A2B10G10R10_XR_BIAS || xaReq.surface.Pitch!=128u ||
+            xaTex.Format!=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM) fail(__LINE__);
+        xaAllocInfo.pPrivateDriverData=&xaReq.surface;
+        xaOpen.pPrivateDriverData=&xaReq.texture;
+        decXa=false;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+            decMeta.Format!=BC250_FORMAT_A2B10G10R10_XR_BIAS ||
+            decDesc.Format!=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM) fail(__LINE__);
         // Bare 48-byte GDI1 Type 7 and Type 8 cross-adapter textures open cleanly; Format=0 (ExistingHeap) is refused.
         BC250_GDI_PRIVATE gdiXa{};
         gdiXa.Surface={BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,32,32,128,AMDGPU_WDDM_D3DDDI_A8R8G8B8,4096};
@@ -1545,6 +1556,11 @@ int main() {
             if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
                 decMeta.Pitch!=128u || decDesc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM || decDesc.BindFlags) fail(__LINE__);
         }
+        gdiXa.Type=BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+        gdiXa.Surface.Format=BC250_FORMAT_A2B10G10R10_XR_BIAS; decXa=false;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+            decMeta.Format!=BC250_FORMAT_A2B10G10R10_XR_BIAS ||
+            decDesc.Format!=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM || decDesc.BindFlags) fail(__LINE__);
         gdiXa.Surface.Format=0; gdiXa.Surface.Height=1;
         if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=E_INVALIDARG) fail(__LINE__);
         // X8B8G8R8 opens cleanly as R8G8B8A8_UNORM and matches 2-arg runtime_cross_adapter_format; A2R10G10B10 is refused.

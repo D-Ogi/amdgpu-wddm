@@ -170,11 +170,12 @@ static void SurfaceFormats(void)
         for(f=0;f<256;f++) {
             s.Format=f;
             /* The table's changes are type 0 only: A2B10G10R10 (DXGI
-             * R10G10B10A2) at 4 bytes a pixel, admitted wherever A8B8G8R8 is,
-             * A16B16G16R16F (DXGI R16G16B16A16_FLOAT) at 8, R5G6B5 (DXGI
-             * B5G6R5_UNORM, BD-453 type-0 cross-adapter) at 2, and A8 (DXGI
+             * R10G10B10A2) and A2B10G10R10_XR_BIAS (DXGI R10G10B10_XR_BIAS_A2_UNORM,
+             * BD-453 type-0 cross-adapter) at 4 bytes a pixel, admitted wherever
+             * A8B8G8R8 is, A16B16G16R16F (DXGI R16G16B16A16_FLOAT) at 8, R5G6B5
+             * (DXGI B5G6R5_UNORM, BD-453 type-0 cross-adapter) at 2, and A8 (DXGI
              * A8_UNORM) at the 1 byte it always had at the GDI types. */
-            bpp=f==113 && !t ? 8 : (f==23 && !t ? 2 : PixelBytesBeforeTable(f==31 && !t ? 32 : f));
+            bpp=f==113 && !t ? 8 : (f==23 && !t ? 2 : PixelBytesBeforeTable((f==31 || f==119) && !t ? 32 : f));
             CHECK(WddmSurfaceAdmitted(&s,t)==WddmSurfaceGeometry(&s,t,bpp));
             if (WddmSurfaceAdmitted(&s,t)) accepted++; else refused++;
         }
@@ -228,6 +229,8 @@ static void SurfaceFormats(void)
     CHECK(DcnLinearSurfaceBytes(256,64,1024,4,&bytes) && bytes==65536ull);
     CHECK(WddmSurfaceFormatBpp(23,BC250_SURFACE_COMPOSED)==2);
     CHECK(!WddmSurfaceFormatBpp(23,BC250_SURFACE_GDI) && !WddmSurfaceFormatBpp(23,BC250_SURFACE_SCANOUT));
+    CHECK(WddmSurfaceFormatBpp(119,BC250_SURFACE_COMPOSED)==4 && WddmSurfaceFormatBpp(119,BC250_SURFACE_CROSS_ADAPTER)==4);
+    CHECK(!WddmSurfaceFormatBpp(119,BC250_SURFACE_GDI) && !WddmSurfaceFormatBpp(119,BC250_SURFACE_SCANOUT));
     CHECK(DcnLinearSurfaceBytes(256,64,2048,2,&bytes) && bytes==2048ull*64u);
     CHECK(DcnLinearSurfaceBytes(256,64,512,2,&bytes) && bytes==512ull*64u);
     CHECK(!DcnLinearSurfaceBytes(256,64,510,2,&bytes) && !bytes);
@@ -239,20 +242,20 @@ static void SurfaceFormats(void)
     CHECK(DcnLinearSurfaceBytes(255,3,257,1,&bytes) && bytes==771ull);
     CHECK(!DcnLinearSurfaceBytes(257,64,256,1,&bytes) && !bytes);
     CHECK(DcnSurfaceBytes(256,64,1024,&bytes) && bytes==65536ull && !DcnSurfaceBytes(256,64,1020,&bytes));
-    /* One 1080p DXGI shared surface: the 4-byte formats and A8 in, the unknown
-     * ones (A2R10G10B10, A2B10G10R10_XR_BIAS, UNKNOWN) out, and A16B16G16R16F
-     * out at a 4-byte pitch. At an 8-byte pitch only A16B16G16R16F is new. */
+    /* One 1080p DXGI shared surface: the 4-byte formats (including A2B10G10R10_XR_BIAS
+     * for BD-453 cross-adapter) and A8 in, the unknown ones (A2R10G10B10, UNKNOWN) out,
+     * and A16B16G16R16F out at a 4-byte pitch. At an 8-byte pitch only A16B16G16R16F is new. */
     s.Width=1920;s.Height=1080;s.Pitch=7680;s.Size=7680ull*1080u;
     for(f=0;f<256;f++) {
         s.Format=f;
-        if (f==21 || f==22 || f==23 || f==28 || f==31 || f==32 || f==33) CHECK(WddmSurfaceAdmitted(&s,0));
-        if (f==0 || f==35 || f==113 || f==119) CHECK(!WddmSurfaceAdmitted(&s,0));
+        if (f==21 || f==22 || f==23 || f==28 || f==31 || f==32 || f==33 || f==119) CHECK(WddmSurfaceAdmitted(&s,0));
+        if (f==0 || f==35 || f==113) CHECK(!WddmSurfaceAdmitted(&s,0));
     }
     s.Pitch=15360;s.Size=15360ull*1080u;
     for(f=0;f<256;f++) {
         s.Format=f;
-        if (f==21 || f==22 || f==23 || f==28 || f==31 || f==32 || f==33 || f==113) CHECK(WddmSurfaceAdmitted(&s,0));
-        if (f==0 || f==35 || f==119) CHECK(!WddmSurfaceAdmitted(&s,0));
+        if (f==21 || f==22 || f==23 || f==28 || f==31 || f==32 || f==33 || f==113 || f==119) CHECK(WddmSurfaceAdmitted(&s,0));
+        if (f==0 || f==35) CHECK(!WddmSurfaceAdmitted(&s,0));
     }
     s.Format=113;s.Size=15360ull*1080u-1u;CHECK(!WddmSurfaceAdmitted(&s,0));
     s.Size=15360ull*1080u;CHECK(!WddmSurfaceAdmitted(&s,1) && !WddmSurfaceAdmitted(&s,2));

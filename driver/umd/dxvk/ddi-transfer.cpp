@@ -120,15 +120,23 @@ void APIENTRY region(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE dst,UINT dstSub,UINT 
 void APIENTRY update(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE dst,UINT sub,const D3D10_DDI_BOX *box,
     const void *data,UINT rowPitch,UINT depthPitch,UINT flags) {
     enter_context(h,[&](ID3D11DeviceContext4 &c) {
-        auto *d=resource(dst);
+        auto *dr=ddi_resource(dst);
+        auto *d=dr ? dr->object : nullptr;
         D3D11_BOX converted{}; bool empty=false; UINT copyFlags=0;
         HRESULT hr=convert_copy_box(box,converted,empty);
         if (SUCCEEDED(hr)) hr=convert_copy_flags(flags,copyFlags);
         if (FAILED(hr) || !d || (!empty && !data)) { report_ddi_error(owner(h),FAILED(hr) ? hr : D3DDDIERR_DEVICEREMOVED); return; }
         if (!empty) {
+            const bool dstBridge=dr->runtime_surface && dr->runtime_surface->cpu_bridge;
+            if (dstBridge && box &&
+                !cross_adapter_region_covers_full_2d(*dr->runtime_surface,converted.left,converted.top,converted.front,
+                                                     0,&converted,nullptr,nullptr))
+                sync_from_cross_adapter_bridge(owner(h),c,*dr->runtime_surface);
             hr=owner(h).take_deferred_error();
             if (FAILED(hr)) { report_ddi_error(owner(h),hr); return; }
             c.UpdateSubresource1(d,sub,box ? &converted : nullptr,data,rowPitch,depthPitch,copyFlags);
+            if (dstBridge)
+                sync_to_cross_adapter_bridge(owner(h),c,*dr->runtime_surface);
             hr=owner(h).take_deferred_error();
             if (FAILED(hr)) report_ddi_error(owner(h),hr);
         }

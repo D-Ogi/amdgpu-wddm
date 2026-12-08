@@ -93,6 +93,8 @@ inline bool runtime_cross_adapter_format(DXGI_FORMAT format,CrossAdapterSurfaceF
     case DXGI_FORMAT_R10G10B10A2_UNORM:
     case DXGI_FORMAT_R10G10B10A2_TYPELESS:
         out={UINT(format),AMDGPU_WDDM_D3DDDI_A2B10G10R10,4}; return true;
+    case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
+        out={UINT(format),BC250_FORMAT_A2B10G10R10_XR_BIAS,4}; return true;
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
     case DXGI_FORMAT_R16G16B16A16_TYPELESS:
         out={UINT(format),AMDGPU_WDDM_D3DDDI_A16B16G16R16F,8}; return true;
@@ -124,6 +126,8 @@ inline bool runtime_cross_adapter_format_by_d3dddi(UINT d3dddi,CrossAdapterSurfa
         out={DXGI_FORMAT_R8G8B8A8_UNORM,d3dddi,4}; return true;
     case AMDGPU_WDDM_D3DDDI_A2B10G10R10:
         out={DXGI_FORMAT_R10G10B10A2_UNORM,d3dddi,4}; return true;
+    case BC250_FORMAT_A2B10G10R10_XR_BIAS:
+        out={DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM,d3dddi,4}; return true;
     case AMDGPU_WDDM_D3DDDI_A16B16G16R16F:
         out={DXGI_FORMAT_R16G16B16A16_FLOAT,d3dddi,8}; return true;
     default:

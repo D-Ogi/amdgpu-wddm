@@ -406,6 +406,32 @@ static void CrossAdapterOpen(void)
         CHECK(o && o->GdiType == 0 && o->Allocation.Format == BC250_FORMAT_R5G6B5 && o->Allocation.Pitch == 128);
         CloseAll(1);
     }
+    /* Type-0 32-byte LB7A and GDI type 7 48-byte blob with A2B10G10R10_XR_BIAS (4 bpp) succeed; scanout stays refused. */
+    {
+        BC250_WDDM_ALLOCATION_PRIVATE xr;
+        BC250_GDI_PRIVATE gdiXr;
+        memset(&xr, 0, sizeof(xr));
+        xr.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; xr.Version = 1;
+        xr.Width = 64; xr.Height = 64; xr.Format = BC250_FORMAT_A2B10G10R10_XR_BIAS;
+        CHECK(WddmCrossAdapterTextureLayout(64, 64, 4, &xr.Pitch, &xr.Size));
+        CHECK(xr.Pitch == 256 && xr.Size == 16384);
+        CHECK(WddmSurfaceFormatBpp(BC250_FORMAT_A2B10G10R10_XR_BIAS, BC250_SURFACE_SCANOUT) == 0);
+        call = Call(kinds, 1);
+        g_info[0].pPrivateDriverData = &xr; g_info[0].PrivateDriverDataSize = sizeof(xr);
+        CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_SUCCESS);
+        o = WddmObject(g_info[0].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+        CHECK(o && o->GdiType == 0 && o->Allocation.Format == BC250_FORMAT_A2B10G10R10_XR_BIAS && o->Allocation.Pitch == 256);
+        CloseAll(1);
+        memset(&gdiXr, 0, sizeof(gdiXr));
+        gdiXr.Surface = xr; gdiXr.Magic = BC250_GDI_PRIVATE_MAGIC; gdiXr.Type = BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+        call = Call(kinds, 1);
+        g_info[0].pPrivateDriverData = &gdiXr; g_info[0].PrivateDriverDataSize = sizeof(gdiXr);
+        CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_SUCCESS);
+        o = WddmObject(g_info[0].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+        CHECK(o && o->GdiType == BC250_GDISURFACE_TEXTURE_CROSSADAPTER &&
+              o->Allocation.Format == BC250_FORMAT_A2B10G10R10_XR_BIAS && o->Allocation.Pitch == 256);
+        CloseAll(1);
+    }
     Teardown();
 }
 

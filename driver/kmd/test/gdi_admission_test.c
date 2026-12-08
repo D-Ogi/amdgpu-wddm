@@ -874,6 +874,7 @@ static void CrossAdapterGdi(void)
         { BC250_FORMAT_X8B8G8R8, 4 },
         { AMDGPU_WDDM_D3DDDI_A2B10G10R10, 4 },
         { BC250_FORMAT_A2R10G10B10, 4 },
+        { BC250_FORMAT_A2B10G10R10_XR_BIAS, 4 },
         { AMDGPU_WDDM_D3DDDI_A16B16G16R16F, 8 },
     };
     unsigned long type, i, fill;
@@ -917,7 +918,7 @@ static void CrossAdapterGdi(void)
             blob.Surface.Pitch = 0; blob.Surface.Size = 8192;
             CHECK(Bc250Lb7aAdmit(&blob, sizeof(blob), 0, 0, 1, &gotType, &p) == BC250_LB7A_REFUSED);
         }
-        /* 2D Cross-Adapter Texture: all 9 formats, WDDM 1.3 128B pitch / 4-row height / 4 KiB size. */
+        /* 2D Cross-Adapter Texture: all 10 formats, WDDM 1.3 128B pitch / 4-row height / 4 KiB size. */
         for (i = 0; i < sizeof(xaFormats) / sizeof(xaFormats[0]); i++) {
             static const unsigned long dims[][2] = { { 1, 1 }, { 32, 32 }, { 33, 5 }, { 1920, 1080 }, { 16384, 4 } };
             unsigned long d;
@@ -1019,6 +1020,29 @@ static void CrossAdapterGdi(void)
         }
         badGdi.Type = 9;
         CHECK(Bc250Lb7aAdmit(&badGdi, sizeof(badGdi), 0, 0, 1, &gotType, &p) == BC250_LB7A_UNREAD);
+    }
+    /* Type-0 LB7A with BC250_FORMAT_A2B10G10R10_XR_BIAS (4 bpp) for UMD-created cross-adapter texture. */
+    {
+        BC250_WDDM_ALLOCATION_PRIVATE xr;
+        BC250_GDI_PRIVATE badGdi;
+        BC250_GDI_ALLOCATION_POLICY p;
+        unsigned long gotType = 99;
+        memset(&xr, 0, sizeof(xr));
+        xr.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; xr.Version = 1;
+        xr.Width = 64; xr.Height = 64; xr.Format = BC250_FORMAT_A2B10G10R10_XR_BIAS;
+        CHECK(WddmCrossAdapterTextureLayout(64, 64, 4, &xr.Pitch, &xr.Size));
+        CHECK(xr.Pitch == 256 && xr.Size == 16384);
+        CHECK(Bc250Lb7aAdmit(&xr, sizeof(xr), 1, 0, 1, &gotType, &p) == BC250_LB7A_ADMITTED && gotType == 0 &&
+              p.Aperture == 1 && p.CpuVisible == 1 && p.Cached == 0 && !p.AccessedPhysically);
+        CHECK(Bc250Lb7aAdmit(&xr, sizeof(xr), 0, 0, 1, &gotType, &p) == BC250_LB7A_ADMITTED && gotType == 0);
+        CHECK(WddmSurfaceFormatBpp(BC250_FORMAT_A2B10G10R10_XR_BIAS, BC250_SURFACE_SCANOUT) == 0);
+        CHECK(WddmSurfaceFormatBpp(BC250_FORMAT_A2B10G10R10_XR_BIAS, BC250_SURFACE_GDI) == 0);
+        memset(&badGdi, 0, sizeof(badGdi));
+        badGdi.Surface = xr; badGdi.Magic = BC250_GDI_PRIVATE_MAGIC;
+        for (type = 1; type <= 6; type++) {
+            badGdi.Type = type;
+            CHECK(Bc250Lb7aAdmit(&badGdi, sizeof(badGdi), 0, 0, 1, &gotType, &p) == BC250_LB7A_REFUSED);
+        }
     }
 }
 

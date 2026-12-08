@@ -25,11 +25,12 @@
 #define BC250_SURFACE_CROSS_ADAPTER 0x8ul
 
 // Formats the KMD admits at a stage the shared table does not describe. A8 has a COMPOSED row in the table,
-// but no GDI stage, so the KMD's own pre-table answer for the GDI types stands. R5G6B5 and A2R10G10B10 are
-// cross-adapter displayable formats (BD-453, checked against D3DDDIFORMAT in wddm.c).
+// but no GDI stage, so the KMD's own pre-table answer for the GDI types stands. R5G6B5, A2R10G10B10, and
+// A2B10G10R10_XR_BIAS are cross-adapter displayable formats (BD-453, checked against D3DDDIFORMAT in wddm.c).
 #define BC250_FORMAT_R5G6B5 23ul
 #define BC250_FORMAT_X8B8G8R8 33ul
 #define BC250_FORMAT_A2R10G10B10 35ul
+#define BC250_FORMAT_A2B10G10R10_XR_BIAS 119ul
 
 // Bytes per pixel of Format at Stage, or 0 when the format is unknown or not admitted there.
 static __inline unsigned long WddmSurfaceFormatBpp(unsigned long Format,unsigned long Stage)
@@ -40,7 +41,10 @@ static __inline unsigned long WddmSurfaceFormatBpp(unsigned long Format,unsigned
     case BC250_SURFACE_COMPOSED:
         admitted=amdgpu_wddm_surface_admit(row,AMDGPU_WDDM_SURFACE_COMPOSED);
         if (!admitted) admitted=amdgpu_wddm_surface_admit(row,AMDGPU_WDDM_SURFACE_SCANOUT_PRIMARY);
-        if (!admitted) return Format==BC250_FORMAT_X8B8G8R8 ? 4 : (Format==BC250_FORMAT_R5G6B5 ? 2 : 0);
+        if (!admitted) {
+            if (Format==BC250_FORMAT_X8B8G8R8 || Format==BC250_FORMAT_A2B10G10R10_XR_BIAS) return 4;
+            return Format==BC250_FORMAT_R5G6B5 ? 2 : 0;
+        }
         break;
     case BC250_SURFACE_GDI:
         if (Format==AMDGPU_WDDM_D3DDDI_A8) return 1;
@@ -54,7 +58,8 @@ static __inline unsigned long WddmSurfaceFormatBpp(unsigned long Format,unsigned
         if (Format==BC250_FORMAT_R5G6B5) return 2;
         if (Format==AMDGPU_WDDM_D3DDDI_A8R8G8B8 || Format==AMDGPU_WDDM_D3DDDI_X8R8G8B8 ||
             Format==AMDGPU_WDDM_D3DDDI_A8B8G8R8 || Format==BC250_FORMAT_X8B8G8R8 ||
-            Format==AMDGPU_WDDM_D3DDDI_A2B10G10R10 || Format==BC250_FORMAT_A2R10G10B10) return 4;
+            Format==AMDGPU_WDDM_D3DDDI_A2B10G10R10 || Format==BC250_FORMAT_A2R10G10B10 ||
+            Format==BC250_FORMAT_A2B10G10R10_XR_BIAS) return 4;
         if (Format==AMDGPU_WDDM_D3DDDI_A16B16G16R16F) return 8;
         return 0;
     }

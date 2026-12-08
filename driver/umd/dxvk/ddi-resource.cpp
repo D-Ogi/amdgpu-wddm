@@ -616,6 +616,13 @@ void create_multisampled_present_buffer(DeviceOwner &owner,const D3D11DDIARG_CRE
     s.blt_model_buffer=true; s.resolve_on_present=true;
     track_engine_memory(owner,s,true);
 }
+// DXVK leaves DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM unmapped (VK_FORMAT_UNDEFINED), while FL 11.0+
+// mandates TEXTURE2D / CPU_LOCKABLE / DISPLAY / CAST_WITHIN_BIT_LAYOUT copy-only support (no SRV/RTV/UAV/DSV).
+// Back its raw 32-bit storage with R10G10B10A2_UNORM so CreateTexture2D, UpdateSubresource, CopyResource,
+// Map/Unmap, and cross-adapter shadow/staging bridges preserve all 32 bits losslessly.
+DXGI_FORMAT engine_texture_format(DXGI_FORMAT format) {
+    return format==DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM ? DXGI_FORMAT_R10G10B10A2_UNORM : format;
+}
 // BD-453: creates DXVK shadow + staging textures for a non-256B-pitch or non-COMPOSED cross-adapter surface.
 HRESULT setup_cross_adapter_bridge(DeviceOwner &owner,RuntimeSurface &surface) {
     if (!surface.cpu_bridge) return S_OK;
@@ -624,7 +631,7 @@ HRESULT setup_cross_adapter_bridge(DeviceOwner &owner,RuntimeSurface &surface) {
     shadowDesc.Height=surface.desc.Height;
     shadowDesc.MipLevels=1;
     shadowDesc.ArraySize=1;
-    shadowDesc.Format=surface.desc.Format;
+    shadowDesc.Format=engine_texture_format(surface.desc.Format);
     shadowDesc.SampleDesc={1,0};
     shadowDesc.Usage=D3D11_USAGE_DEFAULT;
     shadowDesc.BindFlags=surface.desc.BindFlags;
@@ -739,7 +746,9 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
             ID3D11Texture1D *p=nullptr; hr=owner.device()->CreateTexture1D(&d.texture1d,initial,&p); s->object=p; break;
         }
         case D3D10DDIRESOURCE_TEXTURE2D: case D3D10DDIRESOURCE_TEXTURECUBE: {
-            ID3D11Texture2D *p=nullptr; hr=owner.device()->CreateTexture2D(&d.texture2d,initial,&p); s->object=p; break;
+            auto td=d.texture2d;
+            td.Format=engine_texture_format(td.Format);
+            ID3D11Texture2D *p=nullptr; hr=owner.device()->CreateTexture2D(&td,initial,&p); s->object=p; break;
         }
         case D3D10DDIRESOURCE_TEXTURE3D: {
             ID3D11Texture3D *p=nullptr; hr=owner.device()->CreateTexture3D(&d.texture3d,initial,&p); s->object=p; break;
