@@ -47,9 +47,11 @@ typedef struct {
 } TEST_POST;
 #include "../connector_diag.h"
 #include "../dcn_cursor_shape.h"
+#include "../device_profile.h"
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 typedef struct _BC250_DEVICE {
     ULONG* Mmio;
+    const BC250_DEVICE_PROFILE* Profile;
     BOOLEAN DcnWriteEnabled, VidPnFlipEnabled, SourceVisible, ModeActive, InheritedSignalValid;
     volatile LONG StartVisibilityPending;
     volatile LONG CommitBlankPending;
@@ -596,7 +598,8 @@ static void reset(unsigned kind)
     memset(diag_snapshot,0,sizeof(diag_snapshot));memset(log_ring,0,sizeof(log_ring));log_next=diag_locks=0;
     memset(&inherited_hdmi,0,sizeof(inherited_hdmi));
     inherited_restores=inherited_frees=nested_primary=hdmi_fail_once=0;
-    device.Mmio=&fake_mmio;device.DcnWriteEnabled=1;device.VidPnFlipEnabled=1;device.ConnectorLink=&link;
+    device.Mmio=&fake_mmio;device.Profile=Bc250DeviceProfileFor(0x1002u,0x13FEu);
+    device.DcnWriteEnabled=1;device.VidPnFlipEnabled=1;device.ConnectorLink=&link;
     device.RuntimeFramebuffer=framebuffer;device.RuntimeFramebufferLength=sizeof(framebuffer);
     device.RuntimeFramebufferPhysical.QuadPart=0x100000;device.Post.Width=1920;device.Post.Height=1080;device.Post.Pitch=7680;
     device.SourceVisible=1;device.ModeActive=1;device.RuntimePostValid=1;
@@ -978,6 +981,14 @@ static void cold_prepare(void)
         CHECK(!cold_allocations && !cold_live_writes);
         CHECK(device.Connector.FirstOpen.Step==fault);
     }
+    reset(BC250_SINK_HDMI);device.ConnectorLink=NULL;
+    device.Profile=Bc250DeviceProfileFor(0x1002u,0x13FCu);
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_NOT_SUPPORTED);
+    CHECK(pool_frees==3u && !cold_live_writes && !device.ConnectorLink && device.Connector.FirstOpen.Step==BC250_OPEN_IDENTITY);
+    reset(BC250_SINK_HDMI);device.ConnectorLink=NULL;
+    device.Profile=NULL;
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_NOT_SUPPORTED);
+    CHECK(pool_frees==3u && !cold_live_writes && !device.ConnectorLink && device.Connector.FirstOpen.Step==BC250_OPEN_IDENTITY);
     reset(BC250_SINK_HDMI);device.ConnectorLink=NULL;
     snapshot.Sink.Targets[1]=snapshot.Sink.Targets[0];snapshot.Sink.TargetCount=2;
     snapshot.Sink.Targets[0].PixelClockKhz=400000;

@@ -116,18 +116,19 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
         0u, 0x8000ul
     },
-    /* Sony PS5 Pro (Viola, 60 CU): external HDMI bridge, UMA unified budget, CU unlocker strictly disabled. */
+    /* Sony PS5 Pro (Viola, 60 CU): external HDMI bridge, UMA unified budget, CU unlocker strictly disabled.
+     * IP versions and firmware prefix stay unverified (0/NULL) until measured on Viola hardware. */
     {
-        BC250_PCI_VENDOR_AMD, 0x13DAu, "Viola", "cyan_skillfish2",
-        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        BC250_PCI_VENDOR_AMD, 0x13DAu, "Viola", NULL,
+        0u, 0u, BC250_DCN_NONE,
         2u, 2u, 8u, 60u, 64u,
         BC250_PLATFORM_PS5_VIOLA, BC250_DISPLAY_EXTERNAL_BRIDGE,
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE,
         0u, 0x8000ul
     },
     {
-        BC250_PCI_VENDOR_AMD, 0x13DCu, "Viola", "cyan_skillfish2",
-        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        BC250_PCI_VENDOR_AMD, 0x13DCu, "Viola", NULL,
+        0u, 0u, BC250_DCN_NONE,
         2u, 2u, 8u, 60u, 64u,
         BC250_PLATFORM_PS5_VIOLA, BC250_DISPLAY_EXTERNAL_BRIDGE,
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE,

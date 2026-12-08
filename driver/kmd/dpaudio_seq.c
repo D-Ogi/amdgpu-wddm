@@ -781,7 +781,7 @@ long Bc250DpAudioStreamEnableEx(BC250_AZ_IO* Io, unsigned long Stream, unsigned 
 
     ClearStream(Result);
     if (Stream >= BC250_DPAUDIO_STREAMS || Endpoint >= BC250_DPAUDIO_ENDPOINTS ||
-        (AudN & ~DP0_DP_SEC_AUD_N__DP_SEC_AUD_N_MASK) != 0ul) {
+        (AudN & ~(unsigned long)DP0_DP_SEC_AUD_N__DP_SEC_AUD_N_MASK) != 0ul) {
         Io->Refusals++;
         Result->Status = BC250_AZ_STATUS_INVALID_PARAMETER;
         return Result->Status;

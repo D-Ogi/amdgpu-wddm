@@ -314,15 +314,17 @@ static void StartCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Resume)
     // The container ID of a boot's first start is not known yet: the operating system calls
     // DxgkDdiGetChildContainerId only after DxgkDdiStartDevice returns, and DpAudioContainerId then refreshes the
     // ELD. Every later start (a resume, the monitor's path power coming back) has it and writes it at once.
+    ULONG audN = BC250_DPAUDIO_AUD_N_DEFAULT;
     KeAcquireSpinLock(&audio->Lock, &irql);
     if (containerSwitch == 1) { portId = audio->PortId; osManufacturer = audio->OsManufacturer; osProduct = audio->OsProduct; }
+    audN = audio->AudN;
     KeReleaseSpinLock(&audio->Lock, irql);
     identityDiffers = (ULONG)Bc250DpAudioSinkContainer(&start->Sink, portId, osManufacturer, osProduct);
     start->Seq.Sink = &start->Sink;
     start->Seq.AudN = (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
                        Device->DisplayBridgeOps->DpAudioN != NULL)
                           ? Device->DisplayBridgeOps->DpAudioN(Device, Device->DisplayBridgeContext)
-                          : audio->AudN;
+                          : audN;
     start->Gate = Bc250DpAudioGate(Device->Mmio != NULL, enable, endpointSwitch, streamSwitch);
     if (start->Gate == BC250_DPAUDIO_REASON_OK && (!linkReady || (tmds && (!hdmiSink || !hdmiClock))))
         start->Gate = BC250_DPAUDIO_REASON_NO_STREAM;

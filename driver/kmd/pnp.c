@@ -2,6 +2,7 @@
 #include "bc250kmd.h"
 #include "adapter_owner.h"
 #include "atom_firmware.h"
+#include "dpaudio_seq.h"
 #include "hdmi_link.h"
 #include "power_loss.h"
 #include "state_kernel.h"
@@ -103,8 +104,9 @@ static void PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
                                                        sizeof(pci), &bytes);
     Device->PciId = NT_SUCCESS(read) && bytes == sizeof(pci) ? pci : 0;
     Device->Profile = Bc250DeviceProfileForPciId(Device->PciId);
-    if (Device->Profile != NULL && Device->Profile->DefaultDpAudioN != 0ul)
-        Device->DpAudio.AudN = Device->Profile->DefaultDpAudioN;
+    Device->DpAudio.AudN = (Device->Profile != NULL && Device->Profile->DefaultDpAudioN != 0ul)
+                               ? Device->Profile->DefaultDpAudioN
+                               : BC250_DPAUDIO_AUD_N_DEFAULT;
     Device->PowerWitness = Bc250PowerWitnessOfDevice(Device->PciId);
     Device->PowerWitnessArmed = FALSE;
     GuardLog("start: PCI %04lX:%04lX, profile %s (platform %lu display %lu cu %lu budget %lu), power-loss witness %lu",
@@ -206,6 +208,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     status = device->Dxgk.DxgkCbGetDeviceInformation(device->Dxgk.DeviceHandle, &device->DeviceInfo);
     if (!NT_SUCCESS(status)) goto failed;
     GuardStage(StageStartDeviceInfo);
+    PnpReadIdentity(device);
     BoardMemoryIdentityCapture(device);
     BoardProviderBind(device);
 
