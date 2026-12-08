@@ -18,6 +18,14 @@ typedef enum _BC250_BRIDGE_KIND {
     BC250_BRIDGE_PS5_VERDE = 3      /* Slim/late bridge, DP_SEC_AUD_N = 0x8000 */
 } BC250_BRIDGE_KIND;
 
+typedef struct _BC250_BRIDGE_AUDIO_CONFIG {
+    ULONG Channels;         /* 2..8 LPCM channels */
+    ULONG SampleRateHz;     /* 32000, 44100, 48000, 88200, 96000, 176400, 192000 */
+    ULONG BitsPerSample;    /* 16, 20, or 24 */
+    ULONG PixelClockKhz;    /* Active video pixel clock in kHz for ACR N/CTS */
+    BOOLEAN Muted;          /* TRUE = mute bridge audio output; FALSE = configure & unmute */
+} BC250_BRIDGE_AUDIO_CONFIG;
+
 typedef struct _BC250_DISPLAY_BRIDGE_OPS {
     /* PASSIVE_LEVEL, StartDevice: allocate per-device bridge context, query platform/UEFI vars,
      * detect active DIG instance (0 or 1), configure Device->DpAudio.AudN. */
@@ -44,4 +52,11 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
 
     /* Returns bridge-specific DP_SEC_AUD_N (0x80000 for FLAVA3, 0x8000 otherwise). */
     ULONG (*DpAudioN)(struct _BC250_DEVICE* Device, _In_ PVOID Context);
+
+    /* PASSIVE_LEVEL: mute/unmute external HDMI bridge video output (safe teardown / blanking). */
+    NTSTATUS (*BlankOutput)(struct _BC250_DEVICE* Device, _In_ PVOID Context, BOOLEAN Blank);
+
+    /* PASSIVE_LEVEL (never under audio spinlock): configure or mute bridge HDMI audio + InfoFrame. */
+    NTSTATUS (*ConfigureAudio)(struct _BC250_DEVICE* Device, _In_ PVOID Context,
+                               _In_ const BC250_BRIDGE_AUDIO_CONFIG* Config);
 } BC250_DISPLAY_BRIDGE_OPS;
