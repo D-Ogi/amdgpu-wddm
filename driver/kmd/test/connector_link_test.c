@@ -50,7 +50,7 @@ typedef struct {
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 typedef struct _BC250_DEVICE {
     ULONG* Mmio;
-    BOOLEAN DcnWriteEnabled, SourceVisible, ModeActive, InheritedSignalValid;
+    BOOLEAN DcnWriteEnabled, VidPnFlipEnabled, SourceVisible, ModeActive, InheritedSignalValid;
     volatile LONG StartVisibilityPending;
     volatile LONG CommitBlankPending;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;
@@ -596,7 +596,7 @@ static void reset(unsigned kind)
     memset(diag_snapshot,0,sizeof(diag_snapshot));memset(log_ring,0,sizeof(log_ring));log_next=diag_locks=0;
     memset(&inherited_hdmi,0,sizeof(inherited_hdmi));
     inherited_restores=inherited_frees=nested_primary=hdmi_fail_once=0;
-    device.Mmio=&fake_mmio;device.DcnWriteEnabled=1;device.ConnectorLink=&link;
+    device.Mmio=&fake_mmio;device.DcnWriteEnabled=1;device.VidPnFlipEnabled=1;device.ConnectorLink=&link;
     device.RuntimeFramebuffer=framebuffer;device.RuntimeFramebufferLength=sizeof(framebuffer);
     device.RuntimeFramebufferPhysical.QuadPart=0x100000;device.Post.Width=1920;device.Post.Height=1080;device.Post.Pitch=7680;
     device.SourceVisible=1;device.ModeActive=1;device.RuntimePostValid=1;
@@ -2144,12 +2144,21 @@ static void blank_until_plane(void)
         BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);
     CHECK(otg_blank && !plane_blank && device.CommitBlankPending==1 && device.SourceVisible);balanced();
-    /* Same timing with BLANK_UNTIL_PLANE: blanks OTG under primary lock without rewriting timing -> PLANE_PLAN/DRIVER. */
-    otg_blank=0;device.CommitBlankPending=0;before=apply_count;
+    /* Same timing with BLANK_UNTIL_PLANE: blanks OTG under primary lock without rewriting timing -> PLANE_PLAN/DRIVER,
+     * and invalidates the old primary so WddmWriterEndLocked cannot re-flip and lift CommitBlankPending. */
+    otg_blank=0;device.CommitBlankPending=0;before=apply_count;last_invalidate=0;
+    {unsigned starts_before=audio_starts;
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
         BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_PLANE_PLAN && r.Picture==BC250_PATH_PICTURE_DRIVER && r.PrimaryPipes==1);
-    CHECK(otg_blank && device.CommitBlankPending==1 && apply_count==before);balanced();
+    CHECK(otg_blank && device.CommitBlankPending==1 && apply_count==before && last_invalidate==1);
+    CHECK(audio_starts==starts_before);balanced();}
+    /* Same timing with BLANK_UNTIL_PLANE when WddmPrimaryExclusiveEnd fails after blanking -> BC250_PATH_INCOMPLETE. */
+    otg_blank=0;device.CommitBlankPending=0;primary_end_fail=1;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_IO_DEVICE_ERROR);
+    CHECK(r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_DRIVER && otg_blank);
+    primary_end_fail=0;primary_locks=0;primary_exits=primary_enters;
     /* Ordinary commit without BLANK_UNTIL_PLANE on new timing: OTG not blanked, CommitBlankPending=0. */
     snapshot.Sink.Targets[0].PixelClockKhz=148510;
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
@@ -2167,6 +2176,37 @@ static void blank_until_plane(void)
     device.CommitBlankPending=1;
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_OFF && !device.CommitBlankPending);balanced();
+    /* !VidPnFlipEnabled must not hold CommitBlankPending or blank OTG on full Apply or same-timing path. */
+    reset(BC250_SINK_HDMI);device.VidPnFlipEnabled=0;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(!otg_blank && !device.CommitBlankPending);balanced();
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && !otg_blank && !device.CommitBlankPending);
+    balanced();
+    /* Apply with BLANK_UNTIL_PLANE must preserve prior OS SourceVisible=FALSE (StartVisibilityPending=0). */
+    reset(BC250_SINK_HDMI);device.StartVisibilityPending=0;device.SourceVisible=FALSE;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(otg_blank && !device.SourceVisible);balanced();
+    /* Rollback when a second modeset fails while CommitBlankPending==1 must keep CommitBlankPending==1,
+     * OTG blanked, DPG off (!output_black), and SourceVisible==TRUE so the next OS flip can unblank. */
+    {
+        BC250_TARGET_TIMING modeB={148510,1920,280,88,44,1080,45,4,5,0};
+        reset(BC250_SINK_HDMI);
+        snapshot.Sink.TargetCount=2;snapshot.Sink.Targets[1]=modeB;
+        t=&snapshot.Sink.Targets[0];
+        CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+            BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+        CHECK(otg_blank && !output_black && device.CommitBlankPending==1 && device.SourceVisible);balanced();
+        fail_step=boundary_steps+12; /* fail inside Apply of modeB after DisableOwned so rollback replays modeA */
+        CHECK(ConnectorLinkCommitResult(&device,&snapshot,&modeB,modeB.HActive,modeB.VActive,D3DKMDT_VPPS_IDENTITY,
+            BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)!=STATUS_SUCCESS);
+        fail_step=0;
+        CHECK(r.Outcome==BC250_PATH_RECOVERED);
+        CHECK(otg_blank && !output_black && device.SourceVisible && device.CommitBlankPending==1);balanced();
+    }
 }
 int main(void)
 {

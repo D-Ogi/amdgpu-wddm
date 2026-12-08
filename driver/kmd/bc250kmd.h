@@ -1041,6 +1041,8 @@ NTSTATUS DcnFlipSourceAddress(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddres
 NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddress, ULONG Pitch,
     ULONG PlaneFormat, ULONGLONG AllocationBytes, BOOLEAN Immediate, _In_opt_ const BC250_SCALER_PLAN* Shape,
     _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote);
+// Lift a commit-time blank (BC250_PATH_BLANK_UNTIL_PLANE) from inside L after an OS plane flip succeeds.
+void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device);
 // BD-223: the pitch a full-size flip must have on the pipe as it is committed (DcnFlipSourceAddress's own rule).
 ULONG DcnPlanePitch(_In_ BC250_DEVICE* Device);
 // BD-223 stage S2: what Check's DML step answered, for its log line. Status is ConnectorLinkPlaneDml's; the rest is
@@ -1728,6 +1730,8 @@ NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG Generation, BOOLEAN Fai
 #endif
 // pnp.c's Bc250SetPowerState at the start of D3: dxgmms2 flushed the flip queue, so nothing is owed any more.
 void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device);
+// Clear CommitBlankPending inside L before PASSIVE_LEVEL source-visibility writes to OTG_BLANK_CONTROL.
+void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device);
 // pnp.c's Bc250DpcRoutine: E5's notification (DMA_PAGE_FAULTED) and drain record, a no-op unless E5 queued it.
 void WddmFlipFaultDpc(_Inout_ BC250_DEVICE* Device);
 // PASSIVE/Level Three, software-owner retention only. Not wired to power DDIs

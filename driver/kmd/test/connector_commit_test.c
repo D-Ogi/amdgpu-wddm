@@ -112,7 +112,7 @@ typedef struct {
 /* The fields of the device that the commit of the connector route reads or writes. */
 typedef struct _BC250_DEVICE {
     struct { NTSTATUS (*DxgkCbQueryVidPnInterface)(D3DKMDT_HVIDPN,unsigned,const DXGK_VIDPN_INTERFACE**); } Dxgk;
-    int ComposedSourceModes,FullWddm,DcnPlaneFormats,DcnWriteEnabled;
+    int ComposedSourceModes,FullWddm,DcnPlaneFormats,DcnWriteEnabled,VidPnFlipEnabled;
     struct { int InheritedFixed; ULONG InheritedSupport; BOOLEAN PipeChanged; } Modeset;
     struct { ULONG Width,Height,Pitch; } Post;
     ULONG DisplayStart;
@@ -127,6 +127,7 @@ typedef struct _BC250_DEVICE {
 #include "dcn_translate.h"
 #include "display_rotation.h"
 #include "display_path.h"
+#include "flip_state.h"
 /* TargetPlans: the plan classes of each target, as the discovery of the link leaves them (bc250_sink.h). */
 typedef struct {
     ULONG Generation;
@@ -150,10 +151,30 @@ static void GuardLog(const char* format,...)
 static void GuardStage(unsigned stage){(void)stage;}
 static void DcnCursorRefresh(BC250_DEVICE* dv){(void)dv;}
 static unsigned visCalls;
+static int visPrimaryDepth;
 static BOOLEAN visLast;
 static NTSTATUS visStatus;
+static int primaryDepth;
+static unsigned primaryBegins,primaryEnds;
+static BOOLEAN primaryBeginFail,primaryLastInvalidate;
+static NTSTATUS primaryEndStatus;
+static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* dv,ULONG kind,ULONG* gen)
+{
+    (void)dv;
+    CHECK(kind==BC250_WRITER_MODESET_COMMIT && !primaryDepth);
+    primaryBegins++;
+    if(primaryBeginFail)return FALSE;
+    primaryDepth++;*gen=41u;return TRUE;
+}
+static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* dv,ULONG gen,BOOLEAN invalidate)
+{
+    (void)dv;
+    CHECK(primaryDepth==1 && gen==41u);
+    primaryEnds++;primaryLastInvalidate=invalidate;primaryDepth--;
+    return primaryEndStatus;
+}
 static NTSTATUS DcnSetVisibility(BC250_DEVICE* dv,BOOLEAN visible)
-{(void)dv;visCalls++;visLast=visible;return visStatus;}
+{(void)dv;visCalls++;visLast=visible;visPrimaryDepth=primaryDepth;return visStatus;}
 
 /* The start-health section and the audio endpoint: the depth of the section at each call of a seam. */
 static int healthDepth,linkHealthDepth,queryHealthDepth;
@@ -326,7 +347,7 @@ static void Reset(void)
 {
     BC250_TARGET_TIMING* t=&sink.Sink.Targets[0];
     memset(&d,0,sizeof(d));memset(&call,0,sizeof(call));memset(&sink,0,sizeof(sink));
-    d.Dxgk.DxgkCbQueryVidPnInterface=VpQuery;d.FullWddm=1;d.ComposedSourceModes=1;d.DcnPlaneFormats=1;
+    d.Dxgk.DxgkCbQueryVidPnInterface=VpQuery;d.FullWddm=1;d.ComposedSourceModes=1;d.DcnPlaneFormats=1;d.VidPnFlipEnabled=1;
     d.CommittedSourceFormat=21;d.CommittedSourceWidth=640;d.CommittedSourceHeight=480;d.Rotation=D3DKMDT_VPPR_IDENTITY;
     call.hFunctionalVidPn=&vidpnHandle;
     sink.Generation=7;sink.Sink.Kind=1;sink.Sink.TargetCount=2;
@@ -345,7 +366,8 @@ static void Reset(void)
     staticInheritedPicture=BC250_PATH_PICTURE_KEPT;staticModesetPicture=BC250_PATH_PICTURE_DRIVER;
     staticInheritedPipes=1;staticModesetPipes=1;staticScalingSupport=BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
     staticInheritedModeMatch=TRUE;
-    visCalls=0;visLast=TRUE;visStatus=STATUS_SUCCESS;
+    visCalls=0;visLast=TRUE;visStatus=STATUS_SUCCESS;visPrimaryDepth=-1;
+    primaryDepth=0;primaryBegins=0;primaryEnds=0;primaryBeginFail=FALSE;primaryLastInvalidate=FALSE;primaryEndStatus=STATUS_SUCCESS;
     healthDepth=0;healthDisplays=0;audioCalls=0;healthOpen=FALSE;audioOn=FALSE;linkLines=0;rotationLines=0;lastGuard[0]=0;
     vpPaths=1;vpSourcePinned=TRUE;vpTargetPinned=TRUE;vpNoPath=FALSE;vpFail=0;vpQueries=0;vpSourceSets=0;vpTargetSets=0;
     vpPathRefs=vpSourceSetRefs=vpTargetSetRefs=vpSourceInfoRefs=vpTargetInfoRefs=0;vpSourceAsked=99;vpTargetAsked=99;
@@ -731,33 +753,59 @@ int main(void)
         Reset();
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
         CHECK((linkPathFlags & BC250_PATH_BLANK_UNTIL_PLANE)!=0);
-        /* Static scaler with BLANK_UNTIL_PLANE and DcnWriteEnabled: blanks OTG, sets CommitBlankPending,
-         * promotes UNCHANGED -> PLANE_PLAN/DRIVER. */
+        /* Static scaler with BLANK_UNTIL_PLANE and DcnWriteEnabled: blanks OTG under primary exclusive lock
+         * (Invalidate=TRUE), sets CommitBlankPending, promotes UNCHANGED -> PLANE_PLAN/DRIVER. */
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;
         staticModesetOutcome=BC250_PATH_UNCHANGED;staticModesetPicture=BC250_PATH_PICTURE_KEPT;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
         CHECK(visCalls==1 && !visLast && d.CommitBlankPending==1);
+        CHECK(primaryBegins==1 && primaryEnds==1 && !primaryDepth && visPrimaryDepth==1 && primaryLastInvalidate);
         CHECK(r.Outcome==BC250_PATH_PLANE_PLAN && r.Picture==BC250_PATH_PICTURE_DRIVER);
         /* Static scaler with PRESERVE_INHERITED|BLANK_UNTIL_PLANE at firmware size: INHERITED, no blank! */
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.Post.Width=1920;d.Post.Height=1080;
         staticModesetOutcome=BC250_PATH_UNCHANGED;staticModesetPicture=BC250_PATH_PICTURE_KEPT;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
-        CHECK(!visCalls && !d.CommitBlankPending);
+        CHECK(!visCalls && !d.CommitBlankPending && !primaryBegins);
         CHECK(r.Outcome==BC250_PATH_INHERITED && r.Picture==BC250_PATH_PICTURE_KEPT);
-        /* Static fixed pipe with BLANK_UNTIL_PLANE: blanks OTG unless INHERITED. */
+        /* Static fixed pipe with BLANK_UNTIL_PLANE: blanks OTG under primary exclusive lock unless INHERITED. */
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.Modeset.InheritedFixed=1;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
         CHECK(visCalls==1 && !visLast && d.CommitBlankPending==1);
+        CHECK(primaryBegins==1 && primaryEnds==1 && !primaryDepth && visPrimaryDepth==1 && primaryLastInvalidate);
         CHECK(r.Outcome==BC250_PATH_PLANE_PLAN && r.Picture==BC250_PATH_PICTURE_DRIVER);
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.Modeset.InheritedFixed=1;
         staticInheritedOutcome=BC250_PATH_INHERITED;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
-        CHECK(!visCalls && !d.CommitBlankPending && r.Outcome==BC250_PATH_INHERITED);
-        /* Static route when DcnSetVisibility fails: propagates failure, ModeActive FALSE, CommitBlankPending 0. */
+        CHECK(!visCalls && !d.CommitBlankPending && !primaryBegins && r.Outcome==BC250_PATH_INHERITED);
+        /* Static route when DcnSetVisibility fails with no scaler mutation: REFUSED/UNKNOWN. */
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;visStatus=STATUS_UNSUCCESSFUL;
         staticModesetOutcome=BC250_PATH_UNCHANGED;staticModesetPicture=BC250_PATH_PICTURE_KEPT;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_UNSUCCESSFUL);
         CHECK(!d.ModeActive && !d.CommitBlankPending && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_UNKNOWN);
+        CHECK(primaryBegins==1 && primaryEnds==1 && !primaryDepth);
+        /* Static scaler mutated (PLANE_PLAN) then DcnSetVisibility fails: must report INCOMPLETE, not REFUSED. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;visStatus=STATUS_UNSUCCESSFUL;
+        staticModesetOutcome=BC250_PATH_PLANE_PLAN;staticModesetPicture=BC250_PATH_PICTURE_DRIVER;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_UNSUCCESSFUL);
+        CHECK(!d.ModeActive && !d.CommitBlankPending && r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_UNKNOWN);
+        CHECK(primaryBegins==1 && primaryEnds==1 && !primaryDepth);
+        /* Static routes when !VidPnFlipEnabled: BLANK_UNTIL_PLANE does not blank or hold CommitBlankPending. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.VidPnFlipEnabled=0;
+        staticModesetOutcome=BC250_PATH_UNCHANGED;staticModesetPicture=BC250_PATH_PICTURE_KEPT;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+        CHECK(!visCalls && !d.CommitBlankPending && !primaryBegins && r.Outcome==BC250_PATH_UNCHANGED);
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.VidPnFlipEnabled=0;d.Modeset.InheritedFixed=1;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+        CHECK(!visCalls && !d.CommitBlankPending && !primaryBegins && r.Outcome==BC250_PATH_UNCHANGED);
+        /* Static route when WddmPrimaryExclusiveBegin fails or End fails after blanking. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;primaryBeginFail=TRUE;
+        staticModesetOutcome=BC250_PATH_PLANE_PLAN;staticModesetPicture=BC250_PATH_PICTURE_DRIVER;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_DEVICE_BUSY);
+        CHECK(!d.ModeActive && !visCalls && r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_UNKNOWN);
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;primaryEndStatus=STATUS_UNSUCCESSFUL;
+        staticModesetOutcome=BC250_PATH_UNCHANGED;staticModesetPicture=BC250_PATH_PICTURE_KEPT;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_UNSUCCESSFUL);
+        CHECK(!d.ModeActive && r.Outcome==BC250_PATH_INCOMPLETE);
     }
 
     /* Commit (e): Active 0 on an added or modified path (no POWER_ONLY) records the modes and drives no signal. */
@@ -790,6 +838,30 @@ int main(void)
         staticInheritedOutcome=BC250_PATH_UNCHANGED;staticInheritedPicture=BC250_PATH_PICTURE_OFF;staticInheritedPipes=0;
         CHECK(PathCommit(0u,&r)==STATUS_SUCCESS && staticInheritedCalls==1 && !visCalls && !d.ModeActive && !healthOpen);
         CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);
+        /* Static scaler: Active 0 followed by POWER_ON (UNMODIFIED + Active 1) must commit and reopen presentation. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.ModeActive=TRUE;
+        CHECK(PathCommit(0u,&r)==STATUS_SUCCESS && !staticModesetCalls && !d.ModeActive && !healthOpen);
+        staticModesetOutcome=BC250_PATH_PLANE_PLAN;staticModesetPicture=BC250_PATH_PICTURE_DRIVER;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY,&r)==STATUS_SUCCESS);
+        CHECK(staticModesetCalls==1 && d.ModeActive && healthOpen && audioCalls==1 && audioOn);
+        /* Static fixed pipe: Active 0 followed by POWER_ON must invoke DisplayInheritedVidPn and reopen presentation. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.Modeset.InheritedFixed=1;d.ModeActive=TRUE;
+        staticInheritedOutcome=BC250_PATH_UNCHANGED;staticInheritedPicture=BC250_PATH_PICTURE_OFF;staticInheritedPipes=0;
+        CHECK(PathCommit(0u,&r)==STATUS_SUCCESS && staticInheritedCalls==1 && !d.ModeActive && !healthOpen);
+        staticInheritedOutcome=BC250_PATH_UNCHANGED;staticInheritedPicture=BC250_PATH_PICTURE_KEPT;staticInheritedPipes=1;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY,&r)==STATUS_SUCCESS);
+        CHECK(staticInheritedCalls==2 && d.ModeActive && healthOpen && audioCalls==1 && audioOn);
+        /* Empty-path detach with NULL VidPn handle must not call DxgkCbQueryVidPnInterface on connector or static scaler. */
+        {
+            BC250_PATH_INPUT in={0};
+            in.TargetId=BC250_CHILD_UID;
+            Reset();d.ModeActive=TRUE;linkOutcome=BC250_PATH_OFF;linkPicture=BC250_PATH_PICTURE_OFF;linkPrimaryPipes=0;
+            CHECK(DisplayPathCommit(&d,NULL,&in,1,&r)==STATUS_SUCCESS);
+            CHECK(vpQueries==0 && linkCalls==1 && linkTiming==NULL && r.Outcome==BC250_PATH_OFF);
+            Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.ModeActive=TRUE;
+            CHECK(DisplayPathCommit(&d,NULL,&in,1,&r)==STATUS_SUCCESS);
+            CHECK(vpQueries==0 && !d.ModeActive && r.Outcome==BC250_PATH_UNCHANGED);
+        }
     }
 
     printf("connector commit: %u checks, %u failures\n",checks,failures);

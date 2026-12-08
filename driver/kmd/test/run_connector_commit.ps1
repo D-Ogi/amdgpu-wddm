@@ -42,7 +42,7 @@ $mutations=@(
         Device->CommittedSourceFormat','        Device->CommittedSourceFormat'),
     # BD-407: the commit takes the plan classes of the start and not those of the target timing.
     @('target-classes-ignored','Bc250SourceTargetClasses(DisplaySourcePlanned(Device), Snapshot->Sink.TargetPlans[Index])','((void)Snapshot, (void)Index, DisplaySourcePlanned(Device))'),
-    @('generation-not-incomplete','Result->Outcome = BC250_PATH_INCOMPLETE;','Result->Outcome = BC250_PATH_TIMING;')
+    @('generation-not-incomplete',"Result->Outcome == BC250_PATH_PLANE_PLAN)`n                Result->Outcome = BC250_PATH_INCOMPLETE;","Result->Outcome == BC250_PATH_PLANE_PLAN)`n                Result->Outcome = BC250_PATH_TIMING;")
 )
 $variants=[ordered]@{current=$code}
 foreach($m in $mutations) {

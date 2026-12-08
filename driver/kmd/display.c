@@ -1613,12 +1613,16 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
         Result->Picture = BC250_PATH_PICTURE_KEPT;
     }
     if (!snapshot || snapshot->Sink.TargetCount > BC250_EDID_MAX_MODES) goto done;
-    status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
-    if (!NT_SUCCESS(status)) goto done;
-    status = vidpn->pfnGetTopology(Handle, &topologyHandle, &topology);
-    if (!NT_SUCCESS(status)) goto done;
-    status = topology->pfnGetNumPaths(topologyHandle, &count);
-    if (!NT_SUCCESS(status)) goto done;
+    if (Handle) {
+        status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+        if (!NT_SUCCESS(status)) goto done;
+        status = vidpn->pfnGetTopology(Handle, &topologyHandle, &topology);
+        if (!NT_SUCCESS(status)) goto done;
+        status = topology->pfnGetNumPaths(topologyHandle, &count);
+        if (!NT_SUCCESS(status)) goto done;
+    } else {
+        status = STATUS_SUCCESS;
+    }
     if (count == 0) {
         if (Commit) status = ConnectorLinkCommitResult(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
         *Supported = NT_SUCCESS(status);
@@ -2026,7 +2030,8 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
         // active link, a suspended connector and the inherited route keep the power-only answer.
         BOOLEAN active = FALSE, connected = FALSE;
         const BOOLEAN connector = ConnectorIsEnabled(device);
-        const BOOLEAN needs = connector && ConnectorLinkNeedsPowerOn(device, &active, &connected);
+        const BOOLEAN needs = connector ? ConnectorLinkNeedsPowerOn(device, &active, &connected) :
+            (!device->ModeActive && !wireOff);
         if (poweredOff || !needs) {
             if (InterlockedIncrement(&device->CommitPowerOnly) <= 16)
                 GuardLog("link: CommitVidPn power-transition only powered-off %u connector %u link-active %u connected %u",
@@ -2044,17 +2049,37 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
         BOOLEAN supported;
         status = DisplayInheritedVidPn(device, VidPnHandle, NULL, TRUE, &supported, Path->Flags, Result);
         if (NT_SUCCESS(status) && (Path->Flags & BC250_PATH_BLANK_UNTIL_PLANE) != 0 &&
-            Result->Outcome != BC250_PATH_INHERITED && device->ModeActive && device->DcnWriteEnabled) {
+            Result->Outcome != BC250_PATH_INHERITED && device->ModeActive &&
+            device->DcnWriteEnabled && device->VidPnFlipEnabled) {
+            const BOOLEAN mutated = Result->Outcome == BC250_PATH_PLANE_PLAN;
+            ULONG primary = 0;
+            if (!WddmPrimaryExclusiveBegin(device, BC250_WRITER_MODESET_COMMIT, &primary)) {
+                status = STATUS_DEVICE_BUSY;
+                device->ModeActive = FALSE;
+                Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
+                Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
+                Result->Status = status;
+                return status;
+            }
             status = DcnSetVisibility(device, FALSE);
             if (NT_SUCCESS(status)) {
+                NTSTATUS finish;
                 InterlockedExchange(&device->CommitBlankPending, 1);
                 if (Result->Outcome == BC250_PATH_UNCHANGED) {
                     Result->Outcome = BC250_PATH_PLANE_PLAN;
                     Result->Picture = BC250_PATH_PICTURE_DRIVER;
                 }
+                finish = WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                if (!NT_SUCCESS(finish)) {
+                    status = finish;
+                    device->ModeActive = FALSE;
+                    Result->Outcome = BC250_PATH_INCOMPLETE;
+                    Result->Status = status;
+                }
             } else {
+                (void)WddmPrimaryExclusiveEnd(device, primary, TRUE);
                 device->ModeActive = FALSE;
-                Result->Outcome = BC250_PATH_REFUSED;
+                Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                 Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
                 Result->Status = status;
             }
@@ -2079,12 +2104,14 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
         return status;
     }
 
-    status = device->Dxgk.DxgkCbQueryVidPnInterface(VidPnHandle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
-    if (!NT_SUCCESS(status)) return status;
-    status = vidpn->pfnGetTopology(VidPnHandle, &hTopology, &topology);
-    if (!NT_SUCCESS(status)) return status;
-    status = topology->pfnGetNumPaths(hTopology, &paths);
-    if (!NT_SUCCESS(status)) return status;
+    if (VidPnHandle) {
+        status = device->Dxgk.DxgkCbQueryVidPnInterface(VidPnHandle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+        if (!NT_SUCCESS(status)) return status;
+        status = vidpn->pfnGetTopology(VidPnHandle, &hTopology, &topology);
+        if (!NT_SUCCESS(status)) return status;
+        status = topology->pfnGetNumPaths(hTopology, &paths);
+        if (!NT_SUCCESS(status)) return status;
+    }
     // From here on the source counts as unusable until this commit has validated its mode: presents are
     // dropped while ModeActive is clear, so a surface of another size can never be copied from.
     device->ModeActive = FALSE;
@@ -2152,10 +2179,19 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                 Result->Outcome = BC250_PATH_INHERITED;
             }
             if ((Path->Flags & BC250_PATH_BLANK_UNTIL_PLANE) != 0 &&
-                Result->Outcome != BC250_PATH_INHERITED && device->DcnWriteEnabled) {
+                Result->Outcome != BC250_PATH_INHERITED &&
+                device->DcnWriteEnabled && device->VidPnFlipEnabled) {
+                const BOOLEAN mutated = Result->Outcome == BC250_PATH_PLANE_PLAN;
+                ULONG primary = 0;
+                if (!WddmPrimaryExclusiveBegin(device, BC250_WRITER_MODESET_COMMIT, &primary)) {
+                    Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
+                    Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
+                    return STATUS_DEVICE_BUSY;
+                }
                 status = DcnSetVisibility(device, FALSE);
                 if (!NT_SUCCESS(status)) {
-                    Result->Outcome = BC250_PATH_REFUSED;
+                    (void)WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                    Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                     Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
                     return status;
                 }
@@ -2163,6 +2199,11 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                 if (Result->Outcome == BC250_PATH_UNCHANGED) {
                     Result->Outcome = BC250_PATH_PLANE_PLAN;
                     Result->Picture = BC250_PATH_PICTURE_DRIVER;
+                }
+                status = WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                if (!NT_SUCCESS(status)) {
+                    Result->Outcome = BC250_PATH_INCOMPLETE;
+                    return status;
                 }
             }
         }

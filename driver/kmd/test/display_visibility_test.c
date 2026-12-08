@@ -70,7 +70,7 @@ static unsigned checks,failures;
 static struct {ULONG sync,blank,dbuf,last_sync;unsigned irq,sync_calls,queues,arms,writes,stalls,hold_blank,ddi_calls;NTSTATUS sync_status;} model;
 static LONGLONG TestQpc;
 static LONG64 TestInterruptTime;
-static int TestReadFail, TestWriteFail;
+static int TestReadFail, TestWriteFail, race_flip_on_blank_write;
 static int ConnectorHeld;
 static struct {
     ULONG mode,format,coefficient_format,words[2][6],black,otg0,otg1,frame,update_lock;
@@ -87,6 +87,10 @@ static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER*frequency)
     if(frequency)frequency->QuadPart=10000000;
     value.QuadPart=++TestQpc;return value;
 }
+typedef BOOLEAN (*PKSYNCHRONIZE_ROUTINE)(PVOID);
+#define DISPATCH_LEVEL 2
+#define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184u)
+static KIRQL KeGetCurrentIrql(void){return model.irq?3:0;}
 static NTSTATUS DcnVsyncEnable(BC250_DEVICE*,BOOLEAN);
 static long InterlockedExchange(volatile long*p,long v){long old=*p;*p=v;return old;}
 static long InterlockedCompareExchange(volatile long*p,long v,long expected){long old=*p;if(old==expected)*p=v;return old;}
@@ -150,6 +154,12 @@ static NTSTATUS MmioDcnWriteEx(const BC250_DEVICE*d,ULONG reg,ULONG value,BOOLEA
             model.blank|=OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK;
         if(model.hold_blank)model.blank|=OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK;
         if(color_model.refuse_blank)model.blank&=~OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK;
+        if(race_flip_on_blank_write && d->CommitBlankPending && d->SourceVisible){
+            /* Simulate a concurrent DIRQL flip lifting CommitBlankPending while DcnSetVisibilityCore(FALSE) runs. */
+            model.blank&=~(OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK|
+                           OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK|
+                           OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK);
+        }
     } else if(reg==BC250_REG_DMU_OTG0_OTG_DOUBLE_BUFFER_CONTROL)model.dbuf=value;
     else if(reg==BC250_REG_DMU_OTG0_OTG_BLACK_COLOR)color_model.black=value;
     else {CHECK(0);return STATUS_INVALID_PARAMETER;}
@@ -452,6 +462,16 @@ int main(void)
         CHECK(DcnSetSourceVisibility(&d,TRUE)==STATUS_SUCCESS && !d.CommitBlankPending);
         d.CommitBlankPending=1;
         CHECK(DcnSetSourceVisibility(&d,FALSE)==STATUS_SUCCESS && !d.CommitBlankPending);
+        // Concurrent DIRQL flip must not unblank underneath DcnSetSourceVisibility(FALSE):
+        // CommitBlankPending must be cleared under interrupt synchronization before writing OTG_BLANK_CONTROL.
+        d.Wddm=&w;d.Dxgk.DxgkCbSynchronizeExecution=MockSync;model.sync_status=STATUS_SUCCESS;
+        d.SourceVisible=TRUE;d.CommitBlankPending=1;model.blank=0;model.stalls=0;
+        {unsigned syncs_before=model.sync_calls;
+        race_flip_on_blank_write=1;
+        CHECK(DcnSetSourceVisibility(&d,FALSE)==STATUS_SUCCESS);
+        race_flip_on_blank_write=0;
+        CHECK(model.sync_calls>syncs_before && !d.CommitBlankPending && d.DcnBlanked);
+        CHECK((model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK)!=0);}
     }
     printf("display visibility/sync: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

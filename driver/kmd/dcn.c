@@ -1201,19 +1201,20 @@ NTSTATUS DcnBeginStartVisibility(_Inout_ BC250_DEVICE* Device, _Out_ BOOLEAN* To
 NTSTATUS DcnSetSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
 {
     NTSTATUS status;
+    // Clear any pending commit-time blank under the interrupt lock before touching OTG_BLANK_CONTROL
+    // so a concurrent DIRQL flip cannot unblank underneath a PASSIVE_LEVEL visibility transition.
+    WddmCommitBlankClear(Device);
     // BD-341: a start without a firmware display has no pipe of its own until a runtime mode exists. The OS request
     // then has nothing to show or hide, and it touches no register: a pipe that the firmware lit at a D0 stays black
     // (power.c PowerHoldFirmwarePipe), and a pipe that nobody lit stays as it is.
     if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST &&
         !InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0)) {
         if (Visible) InterlockedExchange(&Device->StartVisibilityPending,0);
-        InterlockedExchange(&Device->CommitBlankPending,0);
         return STATUS_SUCCESS;
     }
     status=DcnSetVisibilityCore(Device,Visible,TRUE,NULL);
     if (NT_SUCCESS(status)) {
         if (Visible) InterlockedExchange(&Device->StartVisibilityPending,0);
-        InterlockedExchange(&Device->CommitBlankPending,0);
     }
     return status;
 }
@@ -2158,26 +2159,6 @@ NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG Card
         }
         Device->DcnDiverged=(physical!=Device->DcnFirmwareAddress || Pitch!=Device->DcnFirmwarePitch ||
                              PlaneFormat!=BC250_PLANE_FORMAT_ARGB8888);
-        // Lift a commit-time blank (BC250_PATH_BLANK_UNTIL_PLANE) on the first OS plane flip, never on a
-        // driver bridge flip and never bypassing StartVisibilityPending or an explicit OS Visible=FALSE.
-        if (InterlockedCompareExchange(&Device->CommitBlankPending,0,0)!=0 &&
-            (!Device->RuntimeFramebuffer || physical!=(ULONGLONG)Device->RuntimeFramebufferPhysical.QuadPart) &&
-            (!Device->DcnFirmwareKnown || physical!=Device->DcnFirmwareAddress))
-        {
-            if (!InterlockedCompareExchange(&Device->StartVisibilityPending,0,0) && Device->SourceVisible)
-            {
-                ULONG blank=0;
-                if (NT_SUCCESS(MmioDcnRead(Device,BC250_REG_DMU_OTG0_OTG_BLANK_CONTROL,&blank)) &&
-                    NT_SUCCESS(MmioDcnWriteEx(Device,BC250_REG_DMU_OTG0_OTG_BLANK_CONTROL,
-                        blank & ~(OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
-                                  OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK),TRUE)))
-                {
-                    Device->DcnBlanked=FALSE;
-                    InterlockedExchange(&Device->CommitBlankPending,0);
-                }
-            }
-            else InterlockedExchange(&Device->CommitBlankPending,0);
-        }
         InterlockedIncrement(&Device->DcnFlipsHardware);
     }
     else InterlockedIncrement(&Device->DcnFlipRefused);
@@ -2193,6 +2174,27 @@ NTSTATUS DcnFlipSourceAddress(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddres
 {
     return DcnFlipSourceAddressShaped(Device,CardAddress,Pitch,PlaneFormat,AllocationBytes,Immediate,NULL,PhysicalOut,
                                       Wrote);
+}
+
+// Lift a commit-time blank (BC250_PATH_BLANK_UNTIL_PLANE) only on an OS plane flip inside L, never on an
+// internal restore or bridge flip and never bypassing StartVisibilityPending or an explicit OS Visible=FALSE.
+void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device)
+{
+    if (InterlockedCompareExchange(&Device->CommitBlankPending,0,0)==0) return;
+    if (!InterlockedCompareExchange(&Device->StartVisibilityPending,0,0) &&
+        Device->SourceVisible && Device->DcnWriteEnabled)
+    {
+        ULONG blank=0;
+        if (NT_SUCCESS(MmioDcnRead(Device,BC250_REG_DMU_OTG0_OTG_BLANK_CONTROL,&blank)) &&
+            NT_SUCCESS(MmioDcnWriteEx(Device,BC250_REG_DMU_OTG0_OTG_BLANK_CONTROL,
+                blank & ~(OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
+                          OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK),TRUE)))
+        {
+            Device->DcnBlanked=FALSE;
+            InterlockedExchange(&Device->CommitBlankPending,0);
+        }
+    }
+    else InterlockedExchange(&Device->CommitBlankPending,0);
 }
 
 static BOOLEAN DcnWriterBridgeCurrent(_In_ const BC250_DEVICE* Device, ULONGLONG Physical, ULONG Pitch)

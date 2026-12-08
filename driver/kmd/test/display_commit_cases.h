@@ -165,8 +165,12 @@ static void DisplayPathEntryCases(void)
     CHECK(r[0].Status==STATUS_SUCCESS && r[0].Owner==BC250_PATH_OWNER_STATIC);
     CHECK(r[0].Outcome==BC250_PATH_UNCHANGED && r[0].Picture==BC250_PATH_PICTURE_KEPT);
     q[0].Flags=BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY;memset(r,0x5a,sizeof(r));
+    d.ModeActive=TRUE;
     CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_SUCCESS && r[0].Owner==BC250_PATH_OWNER_STATIC);
     CHECK(r[0].Outcome==BC250_PATH_UNCHANGED && r[0].Picture==BC250_PATH_PICTURE_KEPT);
+    /* Static POWER_ON when !ModeActive falls through to DisplayInheritedVidPn instead of returning early. */
+    d.ModeActive=FALSE;memset(r,0x5a,sizeof(r));
+    CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_ACCESS_DENIED && r[0].Owner==BC250_PATH_OWNER_STATIC);
     /* Real ModesetCommitResult outcomes: fixed pipe UNCHANGED, same shape UNCHANGED, D3 UNCHANGED,
      * failed ProgramLocked DARK/UNKNOWN, unsupported size REFUSED/KEPT. */
     memset(&d,0,sizeof(d));d.Post.Width=1920;d.Post.Height=1080;

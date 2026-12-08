@@ -12013,6 +12013,20 @@ void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device)
     if (!NT_SUCCESS(WddmSection(Device, WddmFlipFlushedLocked, &w))) InterlockedIncrement(&wddm->WriterSyncFailed);
 }
 
+static BOOLEAN WddmCommitBlankClearLocked(_In_ PVOID Context)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)Context;
+    InterlockedExchange(&device->CommitBlankPending, 0);
+    return TRUE;
+}
+
+void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device)
+{
+    if (InterlockedCompareExchange(&Device->CommitBlankPending, 0, 0) == 0) return;
+    if (WddmOf(Device) == NULL || !NT_SUCCESS(WddmSection(Device, WddmCommitBlankClearLocked, Device)))
+        InterlockedExchange(&Device->CommitBlankPending, 0);
+}
+
 // A live writer owns only reserved storage. Its Desired may be invalidated
 // under L without waiting for the PASSIVE operation. Otherwise Begin first
 // retires the scanned application buffer to the reserved bridge.
@@ -12286,6 +12300,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
         wddm->PrimaryNeedsRestore = FALSE;
         wddm->DesiredOwed = immediate ? FALSE : TRUE;
+        DcnCommitBlankLift(device);
         if (changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->ScanoutObject, 0); }
         flip->Result = STATUS_SUCCESS;
     }
@@ -12380,6 +12395,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
             }
             else
             {
+                DcnCommitBlankLift(device);
                 wddm->DesiredOwed = immediate ? FALSE : TRUE;
                 flip->Result = STATUS_SUCCESS;
             }

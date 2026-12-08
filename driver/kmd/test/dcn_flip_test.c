@@ -1371,25 +1371,25 @@ int main(void)
         dev.Post.Width = 1920; dev.Post.Height = 1080; dev.Post.Pitch = 7680;
         dev.DcnFirmwareKnown = 1; dev.DcnFirmwareAddress = 0x100800000ull; dev.DcnFirmwarePitch = 7680;
         dev.RuntimeFramebuffer = fakeRt; dev.RuntimeFramebufferPhysical.QuadPart = 0x100000000ll;
-        /* Case 1: OS flip lifts CommitBlankPending when StartVisibilityPending=0 and SourceVisible=TRUE. */
+        /* Case 1: DcnCommitBlankLift lifts CommitBlankPending when StartVisibilityPending=0 and SourceVisible=TRUE. */
         memset(&model, 0, sizeof(model)); model.quiet = 1;
         model.blank = 0x40000000u | OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
                       OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK;
         dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
-        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
-        CHECK(wrote && !dev.CommitBlankPending && !dev.DcnBlanked);
+        DcnCommitBlankLift(&dev);
+        CHECK(!dev.CommitBlankPending && !dev.DcnBlanked);
         CHECK(model.blank == 0x40000000u);
         /* Case 2: StartVisibilityPending=1 keeps OTG blank. */
         memset(&model, 0, sizeof(model)); model.quiet = 1;
         model.blank = OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK;
         dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 1; dev.CommitBlankPending = 1;
-        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        DcnCommitBlankLift(&dev);
         CHECK(!dev.CommitBlankPending && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
         /* Case 3: SourceVisible=FALSE keeps OTG blank. */
         memset(&model, 0, sizeof(model)); model.quiet = 1;
         model.blank = OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK;
         dev.DcnBlanked = TRUE; dev.SourceVisible = FALSE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
-        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        DcnCommitBlankLift(&dev);
         CHECK(!dev.CommitBlankPending && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
         /* Case 4: Bridge flip to RuntimeFramebufferPhysical does NOT lift CommitBlankPending or OTG blank. */
         memset(&model, 0, sizeof(model)); model.quiet = 1;
@@ -1397,6 +1397,13 @@ int main(void)
         dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
         CHECK(DcnFlipSourceAddress(&dev, bridgeCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
         CHECK(dev.CommitBlankPending == 1 && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+        /* Case 5: DcnFlipSourceAddress itself must NOT lift CommitBlankPending (internal restore flips use it). */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = 0x40000000u | OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
+                      OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        CHECK(wrote && dev.CommitBlankPending == 1 && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
     }
     printf("dcn flip: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

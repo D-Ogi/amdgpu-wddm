@@ -1103,7 +1103,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
         LINK_CALL(c,BC250_LINK_UNBLANK,Bc250DpStreamUnblank(&c->Io,m->Timing.PixelClockKhz,m->Rate));
     }
     LINK_CALL(c,BC250_LINK_UNBLANK,Bc250Dcn201OutputBlank(&c->Io,m->Timing.HActive,m->Timing.VActive,
-        Restore && !Restore->Visible && !InterlockedCompareExchange(&d->StartVisibilityPending,0,0)));
+        Restore && !Restore->Visible && !BlankUntilPlane && !InterlockedCompareExchange(&d->StartVisibilityPending,0,0)));
     if(m->Protocol==BC250_LINK_HDMI) {
         LINK_CALL(c,BC250_LINK_HDMI_MUTE,Bc250HdmiStreamMute(&c->Hdmi,0)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
     }
@@ -1113,9 +1113,9 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     InterlockedExchange(&d->Modeset.SourceWidth,(LONG)m->Timing.HActive);
     InterlockedExchange(&d->Modeset.SourceHeight,(LONG)m->Timing.VActive);
     d->Modeset.Scaling=BC250_SCALING_IDENTITY;
-    InterlockedExchange(&d->CommitBlankPending,(!Restore && BlankUntilPlane)?1:0);
+    InterlockedExchange(&d->CommitBlankPending,BlankUntilPlane?1:0);
     d->SourceVisible=InterlockedCompareExchange(&d->StartVisibilityPending,0,0)?FALSE:
-        (Restore?c->RecoveryVisible:TRUE);
+        ((Restore || BlankUntilPlane)?c->RecoveryVisible:TRUE);
     d->ModeActive=Restore?c->RecoveryModeActive:TRUE;
     CursorPipe(c,m,FALSE);      // Bc250Dcn201PipeApply wrote the plan's cursor TTU with the rest of the requestor
     GuardLog("connector-link: enabled generation %lu protocol %lu %lux%lu pitch %lu pixel %lu kHz lanes %lu rate %lu",
@@ -1129,7 +1129,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
     D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling,ULONG PathFlags,BC250_PATH_RESULT* Result)
 {
     CONNECTOR_LINK* c;ULONG i,primary=0;NTSTATUS status,finish=STATUS_SUCCESS,rollback=STATUS_NOT_SUPPORTED;KIRQL irql;
-    BOOLEAN exclusive=FALSE,changed=FALSE;
+    BOOLEAN exclusive=FALSE,changed=FALSE,blanked=FALSE,previousCommitBlank=FALSE;
     BC250_LINK_SURFACE previousSurface={0};
     BC250_CONNECTOR_FAILURE_DIAG originalFailure={0};
     BC250_CONNECTOR_TARGET_DIAG previousTarget={0};BOOLEAN replayAttempted=FALSE;
@@ -1167,7 +1167,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
             if(Bc250TargetTimingEqual(Timing,&c->Current.Timing) ||
                (c->Current.Inherited && c->AdoptedTiming.HActive!=0 &&
                 Bc250TargetTimingEqual(Timing,&c->AdoptedTiming))) {
-                if(PathFlags & BC250_PATH_BLANK_UNTIL_PLANE) {
+                if((PathFlags & BC250_PATH_BLANK_UNTIL_PLANE) && Device->VidPnFlipEnabled) {
                     if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary)) {
                         out->Picture=BC250_PATH_PICTURE_UNKNOWN;
                         status=STATUS_DEVICE_BUSY;goto done;
@@ -1180,6 +1180,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
                         goto done;
                     }
                     InterlockedExchange(&Device->CommitBlankPending,1);
+                    blanked=TRUE;
                     out->Outcome=BC250_PATH_PLANE_PLAN;out->Picture=BC250_PATH_PICTURE_DRIVER;out->PrimaryPipes=1;
                     status=STATUS_SUCCESS;goto done;
                 }
@@ -1210,6 +1211,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
     exclusive=TRUE;DcnLinkSurfaceAdopt(Device);
     c->Previous=c->Current;c->Previous.Valid=c->Active && c->Current.Valid;
     c->RecoveryVisible=Device->SourceVisible;c->RecoveryModeActive=Device->ModeActive;
+    previousCommitBlank=InterlockedCompareExchange(&Device->CommitBlankPending,0,0)!=0;
     if(c->Previous.Valid) {
         BC250_LINK_SURFACE bridge={0};
         // Begin already retired the application's surface onto the reserved
@@ -1242,7 +1244,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         UCHAR caps[16];
         // BD-139: Plan admitted this timing under the same ceiling, so a training never tries a rate it refused.
         LinkCaps(c,Snapshot->Sink.Dpcd,caps);
-        status=Apply(c,&c->Next,caps,NULL,(PathFlags & BC250_PATH_BLANK_UNTIL_PLANE)!=0);
+        status=Apply(c,&c->Next,caps,NULL,(PathFlags & BC250_PATH_BLANK_UNTIL_PLANE)!=0 && Device->VidPnFlipEnabled);
         if(NT_SUCCESS(status)) {
             out->Outcome=BC250_PATH_TIMING;out->Picture=BC250_PATH_PICTURE_SYNC_LOST;out->PrimaryPipes=1;
         }
@@ -1280,7 +1282,7 @@ recover:
             // The original failure retains the failed requested mode. Label
             // callbacks below with the actual prior plan passed to Apply.
             c->Target=previousTarget;replayAttempted=TRUE;
-            Begin(c,Snapshot->Generation,FALSE);rollback=Apply(c,&c->Previous,c->Caps,&previousSurface,FALSE);
+            Begin(c,Snapshot->Generation,FALSE);rollback=Apply(c,&c->Previous,c->Caps,&previousSurface,previousCommitBlank && !previousSurface.Visible);
         } else if(NT_SUCCESS(rollback)) {
             GuardLog("link: recovery unavailable attempt %lu previous %u generation-current %u",
                 c->Attempts,c->Previous.Valid,ConnectorGenerationCurrent(Device,Snapshot->Generation));
@@ -1310,10 +1312,10 @@ done:
     // application surface, under the interrupt lock that also accepts deposits.
     ClockSessionLeave(c);
     if(exclusive) {
-        finish=WddmPrimaryExclusiveEnd(Device,primary,changed && !NT_SUCCESS(rollback));
+        finish=WddmPrimaryExclusiveEnd(Device,primary,(changed && !NT_SUCCESS(rollback)) || blanked);
         if(!NT_SUCCESS(finish)) {
-            if(changed && NT_SUCCESS(status)) out->Outcome=BC250_PATH_INCOMPLETE;
-            else if(!changed) { out->Outcome=BC250_PATH_REFUSED; out->Picture=BC250_PATH_PICTURE_UNKNOWN; }
+            if((changed || blanked) && NT_SUCCESS(status)) out->Outcome=BC250_PATH_INCOMPLETE;
+            else if(!changed && !blanked) { out->Outcome=BC250_PATH_REFUSED; out->Picture=BC250_PATH_PICTURE_UNKNOWN; }
             status=finish;
         }
     }

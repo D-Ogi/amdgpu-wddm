@@ -64,7 +64,7 @@ typedef struct {BC250_INHERITED_PIPE InheritedPipe;NTSTATUS InheritedPipeStatus;
     NTSTATUS LastStatus;BOOLEAN Suspended,PipeChanged;int Lock;
     long SourceWidth,SourceHeight;BC250_MODE_LIST Modes;
     BC250_SCALER_PLAN Plan;BC250_SCALER_RESULT LastResult;} BC250_MODESET;
-typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled;struct {ULONG Width,Height,Pitch;} Post;
+typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled,VidPnFlipEnabled;struct {ULONG Width,Height,Pitch;} Post;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;BOOLEAN InheritedSignalValid,InheritedTmds;BC250_MODESET Modeset;
     ULONG DisplayStart;
     BOOLEAN ModeActive,CommitSeen,SourceVisible; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
@@ -490,7 +490,7 @@ int main(int argc,char** argv)
          * that the new sink does not offer is still a successful transition, and other failures stay failures. */
         DXGKARG_COMMITVIDPN power={0};
         power.hFunctionalVidPn=&power;power.Flags.PathPowerTransition=1;power.Flags.PathPoweredOff=0;
-        d.CommitPowerOnly=0;testPowerQueries=testConnectorCommits=0;testConnectorCommitStatus=STATUS_SUCCESS;
+        d.ModeActive=TRUE;d.CommitPowerOnly=0;testPowerQueries=testConnectorCommits=0;testConnectorCommitStatus=STATUS_SUCCESS;
         CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==1 && !testPowerQueries);
         CHECK(!strcmp(lastGuard,"link: CommitVidPn power-transition only powered-off 0 connector 0 link-active 0 connected 0"));
         testConnectorEnabled=TRUE;testSinkConnected=TRUE;testLinkActive=FALSE;power.Flags.PathPoweredOff=1;
