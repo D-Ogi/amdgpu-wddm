@@ -181,6 +181,32 @@ int main(void)
     CHECK(glitch_is(a.Glitch, WDDM_GLITCH_CAUSE_DRIVER_ERROR, WDDM_GLITCH_EFFECT_BLACK_CONTENT,
                     WDDM_GLITCH_DURATION_INDEFINITE));
     last = a.State.Id;
+    /* Incomplete commit (change is on the wire, committed state not settled): status 13, glitch of the change
+     * when HasGlitch is set, DRIVER_ERROR otherwise; REMOVED still reports 14. */
+    {
+        WDDM_TIMING_OUTCOME o = outcome(WDDM_TIMING_INCOMPLETE);
+        o.HasGlitch = 1;
+        o.GlitchCause = WDDM_GLITCH_CAUSE_TIMING_CHANGE;
+        o.GlitchEffect = WDDM_GLITCH_EFFECT_SYNC_LOSS;
+        o.GlitchDuration = WDDM_GLITCH_DURATION_MULTI_FRAME;
+        a = path(&q, WDDM_PATH_UPDATE_MODIFIED, 1, 1, 0, o);
+        CHECK(a.State.Status == WDDM_CONNECTION_LINK_FAILED && a.State.Id > last);
+        CHECK(glitch_is(a.Glitch, WDDM_GLITCH_CAUSE_TIMING_CHANGE, WDDM_GLITCH_EFFECT_SYNC_LOSS,
+                        WDDM_GLITCH_DURATION_MULTI_FRAME));
+        last = a.State.Id;
+        a = path(&q, WDDM_PATH_UPDATE_MODIFIED, 1, 1, 0, outcome(WDDM_TIMING_INCOMPLETE));
+        CHECK(a.State.Status == WDDM_CONNECTION_LINK_FAILED && a.State.Id > last);
+        CHECK(glitch_is(a.Glitch, WDDM_GLITCH_CAUSE_DRIVER_ERROR, WDDM_GLITCH_EFFECT_BLACK_CONTENT,
+                        WDDM_GLITCH_DURATION_INDEFINITE));
+        last = a.State.Id;
+        o.GlitchEffect = WDDM_GLITCH_EFFECT_BLACK_CONTENT;
+        o.GlitchDuration = WDDM_GLITCH_DURATION_INDEFINITE;
+        a = path(&q, WDDM_PATH_UPDATE_REMOVED, 0, 1, 0, o);
+        CHECK(a.State.Status == WDDM_CONNECTION_LINK_SUCCEEDED && a.State.Id > last);
+        CHECK(glitch_is(a.Glitch, WDDM_GLITCH_CAUSE_TIMING_CHANGE, WDDM_GLITCH_EFFECT_BLACK_CONTENT,
+                        WDDM_GLITCH_DURATION_INDEFINITE));
+        last = a.State.Id;
+    }
     /* A removed path reports 14, also when the detach failed. */
     a = path(&q, WDDM_PATH_UPDATE_REMOVED, 0, 1, 0, outcome(WDDM_TIMING_WRITTEN));
     CHECK(a.Request == WDDM_TIMING_REQUEST_DETACH && a.State.Status == WDDM_CONNECTION_LINK_SUCCEEDED);

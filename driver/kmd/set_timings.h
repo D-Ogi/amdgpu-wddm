@@ -77,6 +77,7 @@
 #define WDDM_TIMING_REFUSED          2ul  /* the request cannot be done; the hardware did not change */
 #define WDDM_TIMING_FAILED_RECOVERED 3ul  /* the write failed and the previous mode is back */
 #define WDDM_TIMING_FAILED_OFF       4ul  /* the write failed and the link is off */
+#define WDDM_TIMING_INCOMPLETE       5ul  /* the change is on the wire, and the committed state is not settled */
 
 typedef struct _WDDM_TIMING_OUTCOME {
     unsigned long Result;             /* WDDM_TIMING_* result */
@@ -147,6 +148,12 @@ static __inline WDDM_TIMING_GLITCH WddmTimingGlitch(unsigned long Request, const
             g.Effect = WDDM_GLITCH_EFFECT_SYNC_LOSS;
             g.Duration = WDDM_GLITCH_DURATION_MULTI_FRAME;
         }
+        return g;
+    }
+    if (Outcome->Result == WDDM_TIMING_INCOMPLETE && Outcome->HasGlitch) {
+        g.Cause = Outcome->GlitchCause;
+        g.Effect = Outcome->GlitchEffect;
+        g.Duration = Outcome->GlitchDuration;
         return g;
     }
     g.Cause = WDDM_GLITCH_CAUSE_DRIVER_ERROR;
