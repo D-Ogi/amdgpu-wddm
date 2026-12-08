@@ -5,8 +5,9 @@
 #ifndef BC250_QUEUE_RESET_H
 #define BC250_QUEUE_RESET_H
 
+#include "hang_recovery.h"
 #include "wave_snapshot.h"
-#include "gc_10_1_0_sh_mask.h"      /* SQ_WAVE_HW_ID2__VM_ID: AMD's field, not a typed mask */
+#include "gc_10_1_0_sh_mask.h"      /* SQ_WAVE_HW_ID2__VM_ID, GRBM_STATUS__* */
 
 /* The two steps of the KMD half that follow the shim's steps (enum bc250_qreset_step ends at
  * BC250_QRESET_STEP_DONE, 8). They go into LastSeq of the hang record with verdict QUEUE_RESET_FAILED. */
@@ -35,7 +36,8 @@ static __inline unsigned Bc250QueueResetWaveProof(const BC250_WAVE_HEADER* Heade
  * the engines (GpuStopUnconfirmed, section 7). The values are enum bc250_qreset_step of bc250_gfx.h. */
 static __inline int Bc250QueueResetKiqStep(unsigned Step)
 {
-    return Step == 2u /* UNMAP */ || Step == 4u /* VMID_RESET */ || Step == 6u /* MAP */;
+    return Step == 2u /* UNMAP */ || Step == 4u /* VMID_RESET */ || Step == 6u /* MAP */ ||
+           Step == 11u /* KIQ_DEAD */;
 }
 
 /* The SDMA0 queue reset of DxgkDdiResetFromTimeout (queue-reset.md section 13, node 1). Its steps go into the same
@@ -56,6 +58,32 @@ static __inline int Bc250SdmaQueueResetUnconfirmed(unsigned Step)
 {
     return Step > BC250_SDMA_QRESET_STEP_BASE && Step != BC250_SDMA_QRESET_STEP_ARGS &&
            Step != BC250_SDMA_QRESET_STEP_DONE;
+}
+
+/* Strictly-3D fixed-function GRBM_STATUS busy bits (PA|SC|BCI|SX|DB|CB|GE|GE_NO_DMA, excluding
+ * SPI/TA/GDS which compute queues on MEC can also occupy). After a GFX ring drains to empty,
+ * any of these staying set means the 3D pipe is silently wedged (BD-449, Run 3506). */
+#define BC250_GRBM_STATUS_3D_WEDGE_MASK \
+    (GRBM_STATUS__PA_BUSY_MASK | GRBM_STATUS__SC_BUSY_MASK | \
+     GRBM_STATUS__BCI_BUSY_MASK | GRBM_STATUS__SX_BUSY_MASK | \
+     GRBM_STATUS__DB_BUSY_MASK | GRBM_STATUS__CB_BUSY_MASK | \
+     GRBM_STATUS__GE_BUSY_MASK | GRBM_STATUS__GE_BUSY_NO_DMA_MASK)
+
+static __inline int Bc250Gfx3dPipeWedged(unsigned GrbmStatus)
+{
+    return (GrbmStatus & BC250_GRBM_STATUS_3D_WEDGE_MASK) != 0u;
+}
+
+/* Post-drain soft-recovery check (BD-449): if stage-1 GFX wave kills retired the ring (DRAINED)
+ * while strictly-3D fixed-function blocks remained wedged, downgrade to NOT_DRAINED so
+ * ResetEngine escalates to Stage 2 queue reset + Phase 3 GFX-only soft reset rather than
+ * reopening a silently wedged 3D pipe. Compute ring and non-DRAINED verdicts are untouched. */
+static __inline unsigned Bc250GfxSoftRecoverPostDrainVerdict(int Compute, unsigned Verdict,
+                                                             unsigned GrbmStatus)
+{
+    if (!Compute && Verdict == BC250_HANG_VERDICT_DRAINED && Bc250Gfx3dPipeWedged(GrbmStatus))
+        return BC250_HANG_VERDICT_NOT_DRAINED;
+    return Verdict;
 }
 
 #endif

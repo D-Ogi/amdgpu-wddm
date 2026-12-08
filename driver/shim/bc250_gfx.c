@@ -2136,29 +2136,283 @@ int bc250_gfx_reset_kcq(struct amdgpu_ring *ring, struct bc250_qreset_result *re
 }
 
 /* Under the caller's queue select: microseconds until CP_GFX_HQD_ACTIVE bit 0 reads 0 and
- * CP_VMID_RESET reads 0, or adev->usec_timeout when either stays non-zero. Records the last
- * sampled values in *active_out and *vmid_reset_out. */
-static u32 bc250_gfx_hqd_poll_inactive(struct amdgpu_device *adev, u32 *active_out,
-				       u32 *vmid_reset_out)
+ * CP_VMID_RESET reads 0, or budget_us when either stays non-zero. Records the last sampled values
+ * in *active_out and *vmid_reset_out. */
+static u32 bc250_gfx_hqd_poll_inactive_us(struct amdgpu_device *adev, u32 budget_us,
+					  u32 *active_out, u32 *vmid_reset_out)
 {
 	u32 i;
 	u32 active = 0;
 	u32 vmid_reset = 0;
 
-	for (i = 0; i < adev->usec_timeout; i++) {
+	for (i = 0; i < budget_us; i++) {
 		active = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_ACTIVE);
 		vmid_reset = RREG32_SOC15(GC, 0, mmCP_VMID_RESET);
 		if (!(active & 1u) && vmid_reset == 0u)
 			break;
 		bc250_shim_udelay(1);
 	}
-	if (adev->usec_timeout == 0u) {
+	if (budget_us == 0u) {
 		active = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_ACTIVE);
 		vmid_reset = RREG32_SOC15(GC, 0, mmCP_VMID_RESET);
 	}
 	*active_out = active;
 	*vmid_reset_out = vmid_reset;
 	return i;
+}
+
+static u32 bc250_gfx_hqd_poll_inactive(struct amdgpu_device *adev, u32 *active_out,
+				       u32 *vmid_reset_out)
+{
+	return bc250_gfx_hqd_poll_inactive_us(adev, adev->usec_timeout, active_out,
+					      vmid_reset_out);
+}
+
+/* GC 10.x 3D graphics pipeline busy mask from upstream gfx_v10_0_soft_reset()
+ * (gfx_v10_0.c:7616-7620). */
+#define BC250_GRBM_STATUS_GFX_PIPE_BUSY_MASK \
+	(GRBM_STATUS__PA_BUSY_MASK | GRBM_STATUS__SC_BUSY_MASK | \
+	 GRBM_STATUS__BCI_BUSY_MASK | GRBM_STATUS__SX_BUSY_MASK | \
+	 GRBM_STATUS__TA_BUSY_MASK | GRBM_STATUS__DB_BUSY_MASK | \
+	 GRBM_STATUS__CB_BUSY_MASK | GRBM_STATUS__GDS_BUSY_MASK | \
+	 GRBM_STATUS__SPI_BUSY_MASK | GRBM_STATUS__GE_BUSY_NO_DMA_MASK)
+
+/* Strictly-3D fixed-function GRBM_STATUS busy bits (excluding SPI/TA/GDS which compute queues
+ * on MEC can also occupy). After a GFX ring drains or CP_VMID_RESET clears, any of these bits
+ * staying set proves a silently wedged 3D pipe (BD-449, Run 3506). */
+#define BC250_GRBM_STATUS_3D_WEDGE_MASK \
+	(GRBM_STATUS__PA_BUSY_MASK | GRBM_STATUS__SC_BUSY_MASK | \
+	 GRBM_STATUS__BCI_BUSY_MASK | GRBM_STATUS__SX_BUSY_MASK | \
+	 GRBM_STATUS__DB_BUSY_MASK | GRBM_STATUS__CB_BUSY_MASK | \
+	 GRBM_STATUS__GE_BUSY_MASK | GRBM_STATUS__GE_BUSY_NO_DMA_MASK)
+
+/* Under the caller's queue select: poll until CP_GFX_HQD_ACTIVE bit 0 == 0, CP_VMID_RESET == 0,
+ * and strictly-3D fixed-function wedge bits in GRBM_STATUS == 0, or budget_us expires. */
+static u32 bc250_gfx_sreset_poll_settled_us(struct amdgpu_device *adev, u32 budget_us,
+					    u32 *active_out, u32 *vmid_reset_out,
+					    u32 *grbm_status_out)
+{
+	u32 i;
+	u32 active = 0;
+	u32 vmid_reset = 0;
+	u32 grbm_status = 0;
+
+	for (i = 0; i < budget_us; i++) {
+		active = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_ACTIVE);
+		vmid_reset = RREG32_SOC15(GC, 0, mmCP_VMID_RESET);
+		grbm_status = RREG32_SOC15(GC, 0, mmGRBM_STATUS);
+		if (!(active & 1u) && vmid_reset == 0u &&
+		    (grbm_status & BC250_GRBM_STATUS_3D_WEDGE_MASK) == 0u)
+			break;
+		bc250_shim_udelay(1);
+	}
+	if (budget_us == 0u) {
+		active = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_ACTIVE);
+		vmid_reset = RREG32_SOC15(GC, 0, mmCP_VMID_RESET);
+		grbm_status = RREG32_SOC15(GC, 0, mmGRBM_STATUS);
+	}
+	*active_out = active;
+	*vmid_reset_out = vmid_reset;
+	*grbm_status_out = grbm_status;
+	return i;
+}
+
+/* Allowed and strictly forbidden GRBM_SOFT_RESET bits for GFX-only soft reset on GC 10.x.
+ * NEVER touch CP (resets both GFX and Compute/KIQ), RLC (breaks M44/M53), CPC (kills KIQ/compute),
+ * CPF (shared GFX+CMP fetcher: CP_CPF_STATUS carries CPF_CMP_BUSY/CPC_CPF_BUSY), or SDMA0/1. */
+#define BC250_GRBM_SOFT_RESET_GFX_ALLOWED_MASK \
+	(GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK | GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK)
+#define BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK \
+	(GRBM_SOFT_RESET__SOFT_RESET_CP_MASK | GRBM_SOFT_RESET__SOFT_RESET_RLC_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_CPC_MASK | GRBM_SOFT_RESET__SOFT_RESET_CPF_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_SDMA0_MASK | GRBM_SOFT_RESET__SOFT_RESET_SDMA1_MASK)
+
+#define BC250_GFX_SRESET_POLL_US	50000u
+
+/* Caller holds RLC safe mode and leaves GRBM_GFX_CNTL at 0 on entry; restored to 0 on exit. */
+static void bc250_gfx_sreset_witness_read(struct amdgpu_device *adev,
+					  const struct amdgpu_ring *ring,
+					  struct bc250_gfx_sreset_witness *w)
+{
+	w->grbm_status = RREG32_SOC15(GC, 0, mmGRBM_STATUS);
+	w->grbm_status2 = RREG32_SOC15(GC, 0, mmGRBM_STATUS2);
+	w->cp_stat = RREG32_SOC15(GC, 0, mmCP_STAT);
+	w->cp_cpc_status = RREG32_SOC15(GC, 0, mmCP_CPC_STATUS);
+	w->cp_me_cntl = RREG32_SOC15(GC, 0, mmCP_ME_CNTL);
+	w->cp_vmid_reset = RREG32_SOC15(GC, 0, mmCP_VMID_RESET);
+	nv_grbm_select(adev, ring->me, ring->pipe, ring->queue, 0);
+	w->hqd_active = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_ACTIVE);
+	w->hqd_dequeue_request = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_DEQUEUE_REQUEST);
+	w->hqd_status0 = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_HQ_STATUS0);
+	nv_grbm_select(adev, 0, 0, 0, 0);
+}
+
+/* One isolated GFX-only soft reset pulse on GC 10.x (caller holds RLC safe mode, GRBM_GFX_CNTL 0).
+ * Halts GFX CP without polling CP_STAT (which is hung), isolates CP reset via
+ * CP_SOFT_RESET_CNTL.GFX_ONLY_SOFT_RESET, pulses only allowed GFX bits of GRBM_SOFT_RESET,
+ * restores CPG registers if SOFT_RESET_CPG was pulsed, and unhalts GFX CP. */
+static int bc250_gfx10_pulse_gfx_soft_reset(struct amdgpu_device *adev, u32 reset_mask)
+{
+	const u32 me_halt = CP_ME_CNTL__ME_HALT_MASK | CP_ME_CNTL__PFP_HALT_MASK |
+			    CP_ME_CNTL__CE_HALT_MASK;
+	u32 me_cntl_saved, sreset_cntl_saved, sr;
+	u32 cp_max_context = 0, cp_device_id = 0;
+	bool cpg_reset;
+
+	if (reset_mask == 0u || (reset_mask & ~BC250_GRBM_SOFT_RESET_GFX_ALLOWED_MASK) != 0u)
+		return BC250_EINVAL;
+
+	cpg_reset = (reset_mask & GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK) != 0u;
+	if (cpg_reset) {
+		cp_max_context = RREG32_SOC15(GC, 0, mmCP_MAX_CONTEXT);
+		cp_device_id = RREG32_SOC15(GC, 0, mmCP_DEVICE_ID);
+	}
+
+	me_cntl_saved = RREG32_SOC15(GC, 0, mmCP_ME_CNTL);
+	WREG32_SOC15(GC, 0, mmCP_ME_CNTL, me_cntl_saved | me_halt);
+
+	sreset_cntl_saved = RREG32_SOC15(GC, 0, mmCP_SOFT_RESET_CNTL);
+	WREG32_SOC15(GC, 0, mmCP_SOFT_RESET_CNTL,
+		     sreset_cntl_saved | CP_SOFT_RESET_CNTL__GFX_ONLY_SOFT_RESET_MASK);
+
+	sr = RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
+	sr = (sr & ~BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) | reset_mask;
+	WREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET, sr);
+	(void)RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
+	bc250_shim_udelay(50);
+
+	sr &= ~reset_mask;
+	WREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET, sr);
+	(void)RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
+	bc250_shim_udelay(50);
+
+	WREG32_SOC15(GC, 0, mmCP_SOFT_RESET_CNTL,
+		     sreset_cntl_saved & ~CP_SOFT_RESET_CNTL__GFX_ONLY_SOFT_RESET_MASK);
+
+	if (cpg_reset) {
+		WREG32_SOC15(GC, 0, mmCP_MAX_CONTEXT, cp_max_context);
+		WREG32_SOC15(GC, 0, mmCP_DEVICE_ID, cp_device_id);
+	}
+
+	WREG32_SOC15(GC, 0, mmCP_ME_CNTL, me_cntl_saved & ~me_halt);
+	return 0;
+}
+
+/* Phase 3 GFX-only soft reset fallback for GC 10.x (BD-449).
+ * Stage 1 pulses SOFT_RESET_GFX alone (0x00010000) to break a 3D pipe deadlock (GE|SPI|SX|PA) while
+ * preserving PFP/ME/CE ucode and CPG state. Only if CP_GFX_HQD_ACTIVE or CP_VMID_RESET remains
+ * stuck after 50 ms (and CPC is still idle) does Stage 2 escalate to SOFT_RESET_GFX | SOFT_RESET_CPG
+ * (0x00090000) while preserving CP_MAX_CONTEXT and CP_DEVICE_ID. Never touches RLC, CPC, CPF, CP,
+ * or SDMA. Verifies KIQ health outside RLC safe mode before reporting success. */
+static int bc250_gfx10_soft_reset_gfx_only(struct amdgpu_ring *ring,
+					   struct bc250_qreset_result *res)
+{
+	struct amdgpu_device *adev = ring->adev;
+	struct amdgpu_ring *kiq_ring = &adev->gfx.kiq[0].ring;
+	u32 poll_budget, active = 0, vmid_reset = 0, grbm_status = 0;
+	bool safe = false;
+	int r;
+
+	r = bc250_gfx_rlc_safe_enter(adev, &safe);
+	if (r) {
+		bc250_gfx_rlc_safe_exit(adev, safe);
+		res->soft_reset = BC250_QRESET_SRESET_SKIPPED;
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_HQD, r);
+	}
+
+	bc250_gfx_sreset_witness_read(adev, ring, &res->sreset_before);
+
+	/* Eligible only when 3D pipe is busy AND CPC/KIQ is idle. */
+	if ((res->sreset_before.grbm_status & BC250_GRBM_STATUS_GFX_PIPE_BUSY_MASK) == 0u ||
+	    res->sreset_before.cp_cpc_status != 0u ||
+	    (kiq_ring->rptr_cpu_addr != NULL &&
+	     (((u32)kiq_ring->wptr - *kiq_ring->rptr_cpu_addr) & kiq_ring->buf_mask) != 0u)) {
+		bc250_gfx_rlc_safe_exit(adev, safe);
+		res->soft_reset = BC250_QRESET_SRESET_SKIPPED;
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_HQD, BC250_ETIME);
+	}
+
+	poll_budget = adev->usec_timeout < BC250_GFX_SRESET_POLL_US ?
+		      adev->usec_timeout : BC250_GFX_SRESET_POLL_US;
+
+	/* Stage 1: SOFT_RESET_GFX only (preserves PFP/ME/CE ucode and CPG registers). */
+	r = bc250_gfx10_pulse_gfx_soft_reset(adev, GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK);
+	if (r) {
+		bc250_gfx_rlc_safe_exit(adev, safe);
+		res->soft_reset = BC250_QRESET_SRESET_SKIPPED;
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_HQD, r);
+	}
+	res->soft_reset_mask = GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK;
+
+	nv_grbm_select(adev, ring->me, ring->pipe, ring->queue, 0);
+	res->soft_reset_poll_us = bc250_gfx_sreset_poll_settled_us(adev, poll_budget, &active,
+								   &vmid_reset, &grbm_status);
+	nv_grbm_select(adev, 0, 0, 0, 0);
+
+	/* Stage 2: escalate to SOFT_RESET_GFX | SOFT_RESET_CPG only if HQD, CP_VMID_RESET, or
+	 * strictly-3D wedge bits stayed latched and CPC is still idle. */
+	if (((active & 1u) != 0u || vmid_reset != 0u ||
+	     (grbm_status & BC250_GRBM_STATUS_3D_WEDGE_MASK) != 0u) &&
+	    RREG32_SOC15(GC, 0, mmCP_CPC_STATUS) == 0u) {
+		const u32 stage2_mask = GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK |
+					GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK;
+		r = bc250_gfx10_pulse_gfx_soft_reset(adev, stage2_mask);
+		if (!r) {
+			res->soft_reset_mask |= stage2_mask;
+			nv_grbm_select(adev, ring->me, ring->pipe, ring->queue, 0);
+			res->soft_reset_poll_us += bc250_gfx_sreset_poll_settled_us(adev, poll_budget,
+										    &active,
+										    &vmid_reset,
+										    &grbm_status);
+			nv_grbm_select(adev, 0, 0, 0, 0);
+		}
+	}
+
+	bc250_gfx_sreset_witness_read(adev, ring, &res->sreset_after);
+	res->hqd_active_after = res->sreset_after.hqd_active;
+	res->vmid_reset_after = res->sreset_after.cp_vmid_reset;
+	bc250_gfx_rlc_safe_exit(adev, safe);
+
+	/* Verify KIQ stayed alive outside RLC safe mode and with GRBM_GFX_CNTL at 0. */
+	r = bc250_gfx_ring_test(kiq_ring);
+	if (r) {
+		res->soft_reset = BC250_QRESET_SRESET_KIQ_DEAD;
+		dev_err(adev->dev, "kiq unresponsive after gfx-only soft reset (%d)\n", r);
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_KIQ_DEAD, r);
+	}
+
+	if ((res->hqd_active_after & 1u) != 0u || res->vmid_reset_after != 0u ||
+	    (res->sreset_after.grbm_status & BC250_GRBM_STATUS_3D_WEDGE_MASK) != 0u) {
+		res->soft_reset = BC250_QRESET_SRESET_ACTIVE;
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_HQD, BC250_ETIME);
+	}
+
+	res->soft_reset = BC250_QRESET_SRESET_IDLE;
+	return 0;
+}
+
+int bc250_gfx_soft_reset_gfx_only(struct amdgpu_ring *ring, struct bc250_qreset_result *res)
+{
+	struct amdgpu_device *adev;
+
+	if (res == NULL)
+		return BC250_EINVAL;
+	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL ||
+	    ring->funcs->type != AMDGPU_RING_TYPE_GFX || ring->pipe > 1 || ring->queue >= 8) {
+		res->soft_reset = BC250_QRESET_SRESET_SKIPPED;
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_ARGS, BC250_EINVAL);
+	}
+	adev = ring->adev;
+
+	/* IP-version dispatch: only GC 10.x implements this sequence; newer GC generations plug
+	 * into their own case here cleanly. */
+	switch ((amdgpu_ip_version(adev, GC_HWIP, 0) >> 24) & 0xFFu) {
+	case 10u:
+		return bc250_gfx10_soft_reset_gfx_only(ring, res);
+	default:
+		res->soft_reset = BC250_QRESET_SRESET_SKIPPED;
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_HQD, BC250_EINVAL);
+	}
 }
 
 int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_result *res)
@@ -2205,9 +2459,11 @@ int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_
 
 	/* Step 3: CPU-poll CP_GFX_HQD_ACTIVE and CP_VMID_RESET under RLC safe mode and the queue
 	 * select. If still active or non-zero after usec_timeout, fall back to upstream's GC 10.x
-	 * direct-MMIO sequence (gfx_v10_0_kiq_reset_hw_queue): full-broadcast GRBM_GFX_INDEX and
-	 * direct MMIO CP_VMID_RESET, then poll again. Restore GRBM_GFX_INDEX (when written),
-	 * GRBM_GFX_CNTL, and RLC_SAFE_MODE on every exit path. */
+	 * direct-MMIO sequence (gfx_v10_0_kiq_reset_hw_queue): SE_BROADCAST_WRITES (0x80000000) in
+	 * GRBM_GFX_INDEX and direct MMIO CP_VMID_RESET, then poll again. Restore GRBM_GFX_INDEX to
+	 * full broadcast (0xE0000000, when written), GRBM_GFX_CNTL, and RLC_SAFE_MODE on every exit
+	 * path. If still stuck with 3D pipe wedged and CPC/KIQ idle, escalate to the Phase 3
+	 * GFX-only soft reset fallback. */
 	r = bc250_gfx_rlc_safe_enter(adev, &safe);
 	if (r) {
 		bc250_gfx_rlc_safe_exit(adev, safe);
@@ -2217,7 +2473,8 @@ int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_
 	res->hqd_poll_us = bc250_gfx_hqd_poll_inactive(adev, &res->hqd_active_after,
 						       &res->vmid_reset_after);
 	if (res->hqd_poll_us >= adev->usec_timeout) {
-		bc250_select_se_sh(adev, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+		WREG32_SOC15(GC, 0, mmGRBM_GFX_INDEX,
+			     (u32)(1u << GRBM_GFX_INDEX__SE_BROADCAST_WRITES__SHIFT));
 		gfx_index_written = true;
 		WREG32_SOC15(GC, 0, mmCP_VMID_RESET, vmid_reset);
 		res->fallback_poll_us = bc250_gfx_hqd_poll_inactive(adev, &res->hqd_active_after,
@@ -2230,9 +2487,19 @@ int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_
 		bc250_select_se_sh(adev, 0xffffffffu, 0xffffffffu, 0xffffffffu);
 	nv_grbm_select(adev, 0, 0, 0, 0);
 	bc250_gfx_rlc_safe_exit(adev, safe);
-	if (res->hqd_poll_us >= adev->usec_timeout && res->fallback != BC250_QRESET_FALLBACK_IDLE) {
-		dev_err(adev->dev, "failed to wait on gfx hqd deactivate\n");
-		return bc250_qreset_fail(res, BC250_QRESET_STEP_HQD, BC250_ETIME);
+	{
+		bool hqd_stuck = (res->hqd_poll_us >= adev->usec_timeout &&
+				  res->fallback != BC250_QRESET_FALLBACK_IDLE);
+		bool pipe_wedged = (!hqd_stuck &&
+				    (RREG32_SOC15(GC, 0, mmGRBM_STATUS) &
+				     BC250_GRBM_STATUS_3D_WEDGE_MASK) != 0u);
+		if (hqd_stuck || pipe_wedged) {
+			r = bc250_gfx_soft_reset_gfx_only(ring, res);
+			if (r) {
+				dev_err(adev->dev, "failed to wait on gfx hqd deactivate\n");
+				return r;
+			}
+		}
 	}
 
 	/* Step 4: the reset arm of kgq_init_queue: the doorbell range of ring 0 again (inside

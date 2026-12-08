@@ -16,7 +16,9 @@ param(
     [string]$KitVersion = '10.0.26100.0',
     [switch]$Verbose250,
     [switch]$NoRptrZero,
-    [switch]$KiqWrConfirm
+    [switch]$KiqWrConfirm,
+    [switch]$ForbiddenResetBit,
+    [switch]$IgnoreWedgedPipe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,6 +60,16 @@ if ($KiqWrConfirm) {
     $live = 'cmd = WR_ONE_ADDR;'
     if (-not $source.Contains($live)) { throw 'negative control: the KIQ WR_ONE_ADDR line moved' }
     $source = $source.Replace($live, 'cmd = WR_CONFIRM;')
+}
+if ($ForbiddenResetBit) {
+    $live = 'sr = (sr & ~BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) | reset_mask;'
+    if (-not $source.Contains($live)) { throw 'negative control: the GRBM_SOFT_RESET mask line moved' }
+    $source = $source.Replace($live, 'sr = (sr & ~BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) | reset_mask | GRBM_SOFT_RESET__SOFT_RESET_RLC_MASK;')
+}
+if ($IgnoreWedgedPipe) {
+    $live = 'if (hqd_stuck || pipe_wedged) {'
+    if (-not $source.Contains($live)) { throw 'negative control: the pipe_wedged escalation line moved' }
+    $source = $source.Replace($live, '(void)pipe_wedged; if (hqd_stuck) {')
 }
 [IO.File]::WriteAllText($underTest, $source)
 

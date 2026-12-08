@@ -111,6 +111,14 @@ SEQUENCES = [
       # to direct-MMIO CP_VMID_RESET (upstream gfx_v10_0_kiq_reset_hw_queue) when the KIQ write does not clear
       # CP_GFX_HQD_ACTIVE within usec_timeout.
       ("GC", "mmCP_VMID_RESET", "not traced: GFX queue reset poll and direct-MMIO fallback, gfx_v10_0_kiq_reset_hw_queue"),
+      # BD-449 Phase 3: GFX-only soft reset fallback when Step 3 CP_VMID_RESET times out with 3D pipe wedged
+      # (GE|SPI|SX|PA) and CPC/KIQ idle. GRBM_STATUS, CP_CPC_STATUS, CP_GFX_HQD_DEQUEUE_REQUEST and
+      # CP_GFX_HQD_HQ_STATUS0 are read-only witnesses; CP_SOFT_RESET_CNTL gates GFX_ONLY_SOFT_RESET.
+      ("GC", "mmGRBM_STATUS", "not traced: BD-449 GFX-only soft reset 3D busy witness, read only"),
+      ("GC", "mmCP_CPC_STATUS", "not traced: BD-449 GFX-only soft reset CPC idle guard, read only"),
+      ("GC", "mmCP_SOFT_RESET_CNTL", "not traced: BD-449 GFX-only soft reset isolation (GFX_ONLY_SOFT_RESET)"),
+      ("GC", "mmCP_GFX_HQD_DEQUEUE_REQUEST", "not traced: BD-449 GFX queue reset HQD witness, read only"),
+      ("GC", "mmCP_GFX_HQD_HQ_STATUS0", "not traced: BD-449 GFX queue reset HQD witness, read only"),
       # The compute HQD witnesses of 5.1 that bring-up never touches: where the CP is inside an indirect buffer, and
       # the state of a dequeue that the KIQ or the fallback of 5.3 requested (lab Q2, 2026-11-04). Read only.
       ("GC", "mmCP_HQD_IB_BASE_ADDR", "not traced: queue reset witness, read only"),
@@ -154,8 +162,9 @@ NAMED = [("NBIO", "mmRCC_DEV0_EPF0_RCC_CONFIG_MEMSIZE"), ("GC", "mmSCRATCH_REG0"
          ("GC", "mmGRBM_GFX_CNTL"),
          # test/hang_recovery_test.c: the M15.12 wave kill's register, to check which sequence table holds it
          ("GC", "mmSQ_CMD"),
-         # test/queue_reset_test.c: GFX queue reset register, to check which sequence table holds it
-         ("GC", "mmCP_VMID_RESET"),
+         # test/queue_reset_test.c: GFX queue reset and Phase 3 soft-reset registers, to check table membership
+         ("GC", "mmCP_VMID_RESET"), ("GC", "mmCP_SOFT_RESET_CNTL"),
+         ("GC", "mmCP_GFX_HQD_DEQUEUE_REQUEST"), ("GC", "mmCP_GFX_HQD_HQ_STATUS0"),
          # The bounded live wave reader and its unconditional selector cleanup.
          ("GC", "mmGRBM_GFX_INDEX"), ("GC", "mmSQ_IND_INDEX"), ("GC", "mmSQ_IND_DATA"),
          # gfx.c: the one write that passes a stopped sequence (gpumem.c flushes the TLB after its binds)

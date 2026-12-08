@@ -70,6 +70,21 @@ static struct amdgpu_ring *g_kiq, *g_kcq, *g_kgq;
 	(GRBM_GFX_INDEX__INSTANCE_BROADCAST_WRITES_MASK | \
 	 GRBM_GFX_INDEX__SA_BROADCAST_WRITES_MASK | \
 	 GRBM_GFX_INDEX__SE_BROADCAST_WRITES_MASK)
+#define GRBM_GFX_INDEX_SE_BROADCAST \
+	(1u << GRBM_GFX_INDEX__SE_BROADCAST_WRITES__SHIFT)
+#define GRBM_SOFT_RESET_FORBIDDEN_MASK \
+	(GRBM_SOFT_RESET__SOFT_RESET_CP_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_RLC_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_CPC_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_CPF_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_SDMA0_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_SDMA1_MASK)
+#define CP_ME_CNTL_HALT_ALL \
+	(CP_ME_CNTL__ME_HALT_MASK | CP_ME_CNTL__PFP_HALT_MASK | CP_ME_CNTL__CE_HALT_MASK)
+
+#define WLOG_MAX 64u
+static u32 g_wlog_reg[WLOG_MAX], g_wlog_val[WLOG_MAX], g_wlog_n;
+static u32 g_kiq_rptr_wb;
 
 static u32 g_scratch, g_grbm_cntl, g_grbm_select_writes, g_hqd_polls_until_idle, g_hqd_selected_reads;
 static u32 g_gfx_hqd_polls_until_idle, g_gfx_hqd_selected_reads;
@@ -78,6 +93,11 @@ static u32 g_vmid_reset_mmio_writes, g_vmid_reset_mmio_last, g_vmid_reset_mmio_s
 static u32 g_gfx_fallback_frees;
 static u32 g_grbm_gfx_index_writes, g_grbm_gfx_index_last;
 static u32 g_rlc_safe_enter_writes, g_rlc_safe_exit_writes, g_rlc_safe_active;
+static u32 g_grbm_soft_reset_writes, g_grbm_soft_reset_last, g_grbm_soft_reset_ever_bits;
+static u32 g_cp_soft_reset_cntl_writes, g_cp_soft_reset_cntl_last;
+static u32 g_cp_me_cntl_writes, g_cp_me_cntl_last;
+static u32 g_sreset_frees_stage, g_sreset_asserted_mask;
+static u32 g_sreset_kiq_test_saw_clean_state;
 static unsigned int g_ring_tests, g_silent_test;	/* 1-based index of the ring test that fails */
 static int g_select_left_set;
 static u32 g_dequeue_writes, g_dequeue_last, g_fallback_frees;	/* the compute fallback of 5.3 */
@@ -129,8 +149,11 @@ void bc250_shim_wreg(struct amdgpu_device *adev, unsigned int i, unsigned int v)
 {
 	adev = &g_adev;
 	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmSCRATCH_REG0)) {
-		if (v == 0xCAFEDEADu)
+		if (v == 0xCAFEDEADu) {
 			g_ring_tests++;
+			if (g_grbm_soft_reset_writes > 0 && g_grbm_cntl == 0 && g_rlc_safe_active == 0)
+				g_sreset_kiq_test_saw_clean_state = 1;
+		}
 		g_scratch = v;
 		return;
 	}
@@ -154,6 +177,53 @@ void bc250_shim_wreg(struct amdgpu_device *adev, unsigned int i, unsigned int v)
 		g_regs[i] = v & ~RLC_SAFE_MODE__CMD_MASK;
 		return;
 	}
+	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_ME_CNTL)) {
+		g_cp_me_cntl_writes++;
+		g_cp_me_cntl_last = v;
+		if (g_wlog_n < WLOG_MAX) {
+			g_wlog_reg[g_wlog_n] = i;
+			g_wlog_val[g_wlog_n++] = v;
+		}
+	}
+	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_SOFT_RESET_CNTL)) {
+		g_cp_soft_reset_cntl_writes++;
+		g_cp_soft_reset_cntl_last = v;
+		if (g_wlog_n < WLOG_MAX) {
+			g_wlog_reg[g_wlog_n] = i;
+			g_wlog_val[g_wlog_n++] = v;
+		}
+	}
+	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmGRBM_SOFT_RESET)) {
+		u32 prev = g_regs[i];
+		g_grbm_soft_reset_writes++;
+		g_grbm_soft_reset_last = v;
+		g_grbm_soft_reset_ever_bits |= v;
+		if (g_wlog_n < WLOG_MAX) {
+			g_wlog_reg[g_wlog_n] = i;
+			g_wlog_val[g_wlog_n++] = v;
+		}
+		if (v != 0 && (g_cp_me_cntl_last & CP_ME_CNTL_HALT_ALL) == CP_ME_CNTL_HALT_ALL &&
+		    (g_cp_soft_reset_cntl_last & CP_SOFT_RESET_CNTL__GFX_ONLY_SOFT_RESET_MASK) != 0 &&
+		    g_grbm_cntl == 0) {
+			g_sreset_asserted_mask = v;
+		}
+		if (prev != 0 && v == 0) {
+			if (prev & GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK) {
+				/* Simulate CPG soft reset resetting CP_MAX_CONTEXT and CP_DEVICE_ID. */
+				g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_MAX_CONTEXT)] = 0;
+				g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_DEVICE_ID)] = 0;
+			}
+			if ((g_sreset_frees_stage == 1u &&
+			     (g_sreset_asserted_mask & GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK) != 0) ||
+			    (g_sreset_frees_stage == 2u &&
+			     (g_sreset_asserted_mask & GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK) != 0)) {
+				g_gfx_hqd_polls_until_idle = 2;
+				g_vmid_reset_polls_until_clear = 1;
+				g_regs[SOC15_REG_OFFSET(GC, 0, mmGRBM_STATUS)] = 0x00003028u;
+				g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_STAT)] = 0u;
+			}
+		}
+	}
 	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_HQD_DEQUEUE_REQUEST)) {
 		g_dequeue_writes++;
 		g_dequeue_last = v;
@@ -166,7 +236,7 @@ void bc250_shim_wreg(struct amdgpu_device *adev, unsigned int i, unsigned int v)
 		g_vmid_reset_mmio_last = v;
 		if (g_grbm_select_writes > 0 && g_grbm_cntl == expected_grbm_cntl(g_kgq) &&
 		    g_rlc_safe_active != 0 &&
-		    (g_grbm_gfx_index_last & GRBM_GFX_INDEX_FULL_BROADCAST) == GRBM_GFX_INDEX_FULL_BROADCAST)
+		    g_grbm_gfx_index_last == GRBM_GFX_INDEX_SE_BROADCAST)
 			g_vmid_reset_mmio_saw_broadcast = 1;
 		if (v != 0 && g_gfx_fallback_frees && g_vmid_reset_mmio_saw_broadcast) {
 			g_gfx_hqd_polls_until_idle = 2;
@@ -286,6 +356,18 @@ static void model_reset(void)
 	g_rlc_safe_enter_writes = 0;
 	g_rlc_safe_exit_writes = 0;
 	g_rlc_safe_active = 0;
+	g_grbm_soft_reset_writes = 0;
+	g_grbm_soft_reset_last = 0;
+	g_grbm_soft_reset_ever_bits = 0;
+	g_cp_soft_reset_cntl_writes = 0;
+	g_cp_soft_reset_cntl_last = 0;
+	g_cp_me_cntl_writes = 0;
+	g_cp_me_cntl_last = 0;
+	g_sreset_frees_stage = 0;
+	g_sreset_asserted_mask = 0;
+	g_sreset_kiq_test_saw_clean_state = 0;
+	g_wlog_n = 0;
+	g_kiq_rptr_wb = 0;
 	g_ring_tests = 0;
 	g_silent_test = 0;
 	g_dequeue_writes = 0;
@@ -295,6 +377,8 @@ static void model_reset(void)
 		struct amdgpu_device *adev = &g_adev;
 		g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_HQD_PQ_BASE)] = 0x05000000u;
 		g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_HQD_IB_RPTR)] = 0x123u;
+		g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_MAX_CONTEXT)] = 7u;
+		g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_DEVICE_ID)] = 1u;
 	}
 	(void)g_select_left_set;
 }
@@ -464,6 +548,11 @@ static void case_kgq_success(void)
 	check(res.hqd_poll_us == 2, "hqd_poll_us records CPU poll iterations before idle");
 	check(res.fallback == BC250_QRESET_FALLBACK_NONE && g_vmid_reset_mmio_writes == 0,
 	      "no direct MMIO fallback when KIQ write deactivated the HQD");
+	check(res.soft_reset == BC250_QRESET_SRESET_NONE && g_grbm_soft_reset_writes == 0 &&
+	      g_cp_soft_reset_cntl_writes == 0 && g_cp_me_cntl_writes == 0,
+	      "no GFX-only soft reset fallback when CP_VMID_RESET succeeded");
+	check((g_grbm_soft_reset_ever_bits & GRBM_SOFT_RESET_FORBIDDEN_MASK) == 0,
+	      "forbidden GRBM_SOFT_RESET bits never written");
 	check(g_grbm_cntl == 0, "the queue select is back at 0");
 	check(g_rlc_safe_enter_writes == 1 && g_rlc_safe_exit_writes == 1 && g_rlc_safe_active == 0,
 	      "RLC_SAFE_MODE entered and exited cleanly");
@@ -502,17 +591,20 @@ static void case_kgq_fallback(int frees, int stuck_vmid_reset, u32 pipe)
 	check(g_vmid_reset_mmio_writes == 1 && g_vmid_reset_mmio_last == want_vmid_reset,
 	      "direct MMIO fallback writes CP_VMID_RESET once with expected value");
 	check(g_vmid_reset_mmio_saw_broadcast == 1,
-	      "direct MMIO CP_VMID_RESET runs under RLC_SAFE_MODE, queue select and broadcast GRBM_GFX_INDEX");
+	      "direct MMIO CP_VMID_RESET runs under RLC_SAFE_MODE, queue select and SE_BROADCAST GRBM_GFX_INDEX (0x80000000)");
 	check(g_grbm_gfx_index_writes >= 2 && g_grbm_gfx_index_last == GRBM_GFX_INDEX_FULL_BROADCAST,
-	      "GRBM_GFX_INDEX is set to broadcast before fallback and restored to broadcast on exit");
+	      "GRBM_GFX_INDEX is set to SE_BROADCAST before fallback and restored to 0xE0000000 on exit");
 	check(g_grbm_cntl == 0, "the queue select is back at 0 after gfx fallback");
-	check(g_rlc_safe_enter_writes == 1 && g_rlc_safe_exit_writes == 1 && g_rlc_safe_active == 0,
-	      "RLC_SAFE_MODE is exited cleanly after gfx fallback");
+	check(g_rlc_safe_enter_writes >= 1 && g_rlc_safe_enter_writes == g_rlc_safe_exit_writes &&
+	      g_rlc_safe_active == 0,
+	      "RLC_SAFE_MODE is balanced and exited cleanly after gfx fallback");
 	check(res.hqd_poll_us == g_adev.usec_timeout, "first CPU poll reached usec_timeout before fallback");
 
 	if (frees) {
 		check(r == 0 && res.step == BC250_QRESET_STEP_DONE && res.fallback == BC250_QRESET_FALLBACK_IDLE,
 		      "a direct MMIO fallback that clears the HQD completes to DONE");
+		check(res.soft_reset == BC250_QRESET_SRESET_NONE && g_grbm_soft_reset_writes == 0,
+		      "no GFX-only soft reset when direct-MMIO CP_VMID_RESET succeeded");
 		check(res.fallback_poll_us < g_adev.usec_timeout && res.hqd_active_after == 0 &&
 		      res.vmid_reset_after == 0,
 		      "fallback poll witnesses idle HQD and cleared CP_VMID_RESET");
@@ -575,6 +667,209 @@ static void case_kgq_rlc_safe_fail(void)
 	      "KIQ remains healthy after RLC safe-mode failure");
 }
 
+/* Phase 3: GFX-only soft reset fallback when Step 3 CP_VMID_RESET times out with 3D pipe wedged
+ * (Run 3502 / Run 3382 hang #2: GRBM_STATUS = 0xA2713028, CP_STAT = 0x81068E00, CP_CPC_STATUS = 0). */
+static void case_kgq_soft_reset(u32 frees_stage, unsigned int silent_kiq, u32 cpc_status, int lag_kiq_rptr)
+{
+	struct bc250_qreset_result res;
+	struct amdgpu_device *adev = &g_adev;
+	u32 vmid = 6;
+	u32 want_vmid_reset;
+	int r;
+
+	model_reset();
+	want_vmid_reset = (1u << vmid) | (1u << CP_VMID_RESET__PIPE0_QUEUES__SHIFT);
+	g_gfx_hqd_polls_until_idle = 0xFFFFFFFFu;
+	g_vmid_reset_polls_until_clear = 0xFFFFFFFFu;
+	g_vmid_reset_sticky_value = want_vmid_reset;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmGRBM_STATUS)] = 0xA2713028u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmGRBM_STATUS2)] = 0x50000008u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_STAT)] = 0x81068E00u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_CPC_STATUS)] = cpc_status;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_GFX_HQD_DEQUEUE_REQUEST)] = 0x00000400u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_GFX_HQD_HQ_STATUS0)] = 0x00000000u;
+	g_sreset_frees_stage = frees_stage;
+	g_silent_test = silent_kiq;
+	if (lag_kiq_rptr) {
+		g_kiq_rptr_wb = 0;
+		g_kiq->rptr_cpu_addr = &g_kiq_rptr_wb;
+	}
+
+	r = bc250_gfx_reset_kgq(g_kgq, vmid, &res);
+
+	check((g_grbm_soft_reset_ever_bits & GRBM_SOFT_RESET_FORBIDDEN_MASK) == 0,
+	      "forbidden GRBM_SOFT_RESET bits (CP/RLC/CPC/CPF/SDMA) never written");
+	check(g_grbm_cntl == 0, "queue select restored to 0 after Phase 3");
+	check(g_rlc_safe_active == 0 && g_rlc_safe_enter_writes == g_rlc_safe_exit_writes,
+	      "RLC_SAFE_MODE balanced and exited after Phase 3");
+
+	if (cpc_status != 0 || lag_kiq_rptr) {
+		check(r == BC250_ETIME && res.step == BC250_QRESET_STEP_HQD &&
+		      res.soft_reset == BC250_QRESET_SRESET_SKIPPED,
+		      "CPC busy or lagging KIQ skips GFX-only soft reset and fails at HQD");
+		check(g_grbm_soft_reset_writes == 0 && g_cp_soft_reset_cntl_writes == 0 &&
+		      g_cp_me_cntl_writes == 0,
+		      "skipped Phase 3 touches none of GRBM_SOFT_RESET, CP_SOFT_RESET_CNTL, CP_ME_CNTL");
+		check(res.sreset_before.grbm_status == 0xA2713028u &&
+		      res.sreset_before.cp_cpc_status == cpc_status,
+		      "pre-reset witnesses captured even when skipped");
+		check(g_kiq_mem[8] == 0xCCCCCCCCu && g_kgq->wptr == 0x80,
+		      "no MAP_QUEUES and gfx ring untouched when Phase 3 skipped");
+		return;
+	}
+
+	/* Verify exact register write order of Stage 1 pulse:
+	 * CP_ME_CNTL halt -> CP_SOFT_RESET_CNTL assert -> GRBM_SOFT_RESET assert ->
+	 * GRBM_SOFT_RESET deassert -> CP_SOFT_RESET_CNTL clear -> CP_ME_CNTL unhalt. */
+	check(g_wlog_n >= 6, "Stage 1 emitted all 6 ordered soft-reset register writes");
+	if (g_wlog_n >= 6) {
+		check(g_wlog_reg[0] == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_ME_CNTL) &&
+		      (g_wlog_val[0] & CP_ME_CNTL_HALT_ALL) == CP_ME_CNTL_HALT_ALL,
+		      "write 0: CP_ME_CNTL halts ME|PFP|CE");
+		check(g_wlog_reg[1] == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_SOFT_RESET_CNTL) &&
+		      (g_wlog_val[1] & CP_SOFT_RESET_CNTL__GFX_ONLY_SOFT_RESET_MASK) != 0,
+		      "write 1: CP_SOFT_RESET_CNTL sets GFX_ONLY_SOFT_RESET");
+		check(g_wlog_reg[2] == (u32)SOC15_REG_OFFSET(GC, 0, mmGRBM_SOFT_RESET) &&
+		      g_wlog_val[2] == GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK,
+		      "write 2: GRBM_SOFT_RESET asserts SOFT_RESET_GFX only");
+		check(g_wlog_reg[3] == (u32)SOC15_REG_OFFSET(GC, 0, mmGRBM_SOFT_RESET) &&
+		      g_wlog_val[3] == 0u,
+		      "write 3: GRBM_SOFT_RESET clears back to 0");
+		check(g_wlog_reg[4] == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_SOFT_RESET_CNTL) &&
+		      (g_wlog_val[4] & CP_SOFT_RESET_CNTL__GFX_ONLY_SOFT_RESET_MASK) == 0,
+		      "write 4: CP_SOFT_RESET_CNTL clears GFX_ONLY_SOFT_RESET");
+		check(g_wlog_reg[5] == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_ME_CNTL) &&
+		      (g_wlog_val[5] & CP_ME_CNTL_HALT_ALL) == 0,
+		      "write 5: CP_ME_CNTL unhalts ME|PFP|CE");
+	}
+	check(g_sreset_kiq_test_saw_clean_state == 1,
+	      "KIQ health ring test ran after RLC_SAFE_MODE exit and GRBM_GFX_CNTL restore");
+	check(res.sreset_before.grbm_status == 0xA2713028u &&
+	      res.sreset_before.cp_stat == 0x81068E00u &&
+	      res.sreset_before.cp_cpc_status == 0u &&
+	      res.sreset_before.hqd_active == 1u &&
+	      res.sreset_before.hqd_dequeue_request == 0x00000400u,
+	      "pre-reset witnesses captured Run 3502 state");
+
+	if (silent_kiq != 0) {
+		check(r == BC250_ETIME && res.step == BC250_QRESET_STEP_KIQ_DEAD &&
+		      res.soft_reset == BC250_QRESET_SRESET_KIQ_DEAD,
+		      "dead KIQ after soft reset returns BC250_QRESET_STEP_KIQ_DEAD");
+		check(g_kgq->wptr == 0x80, "gfx ring untouched when KIQ died after soft reset");
+		return;
+	}
+
+	if (frees_stage == 1u) {
+		check(r == 0 && res.step == BC250_QRESET_STEP_DONE &&
+		      res.soft_reset == BC250_QRESET_SRESET_IDLE,
+		      "Stage 1 SOFT_RESET_GFX clears HQD and completes to DONE");
+		check(res.soft_reset_mask == GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK &&
+		      g_grbm_soft_reset_writes == 2u,
+		      "Stage 1 clears without escalating to SOFT_RESET_CPG");
+		check(res.sreset_after.grbm_status == 0x00003028u && res.sreset_after.cp_stat == 0u &&
+		      res.sreset_after.hqd_active == 0u && res.sreset_after.cp_vmid_reset == 0u,
+		      "post-reset witnesses record cleared 3D pipe, CP_STAT, HQD and CP_VMID_RESET");
+		check(ring_test_at(g_kiq_mem + 8), "post-soft-reset KIQ health ring test ran");
+		check(map_at(g_kiq_mem + 11, g_kgq, 4), "MAP_QUEUES eng_sel 4 follows KIQ health test");
+		check(ring_test_at(g_kiq_mem + 18) && g_kiq_mem[21] == 0xCCCCCCCCu,
+		      "final KIQ ring test follows MAP_QUEUES");
+		check(ring_test_at(g_kgq_mem) && g_kgq->wptr == RING_TEST_WORDS,
+		      "gfx ring restarts cleanly at 0 after Stage 1 soft reset");
+		check(g_kgq_mqd.cp_gfx_hqd_rptr == 0, "MQD read pointer is 0 after Stage 1 soft reset");
+	} else if (frees_stage == 2u) {
+		check(r == 0 && res.step == BC250_QRESET_STEP_DONE &&
+		      res.soft_reset == BC250_QRESET_SRESET_IDLE,
+		      "Stage 2 escalation (SOFT_RESET_GFX|CPG) clears HQD and completes to DONE");
+		check(res.soft_reset_mask ==
+		      (GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK | GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK) &&
+		      g_grbm_soft_reset_writes == 4u,
+		      "Stage 2 pulsed SOFT_RESET_GFX first then escalated to SOFT_RESET_GFX|CPG");
+		check(g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_MAX_CONTEXT)] == 7u &&
+		      g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_DEVICE_ID)] == 1u,
+		      "Stage 2 preserved/restored CP_MAX_CONTEXT and CP_DEVICE_ID across CPG reset");
+		check(ring_test_at(g_kgq_mem) && g_kgq->wptr == RING_TEST_WORDS,
+		      "gfx ring restarts cleanly at 0 after Stage 2 soft reset");
+	} else {
+		check(r == BC250_ETIME && res.step == BC250_QRESET_STEP_HQD &&
+		      res.soft_reset == BC250_QRESET_SRESET_ACTIVE,
+		      "stuck HQD after both soft-reset stages with KIQ alive returns STEP_HQD (not KIQ_DEAD)");
+		check(g_kgq->wptr == 0x80, "gfx ring untouched when soft reset did not clear HQD");
+		check(bc250_gfx_ring_test(g_kiq) == 0, "KIQ stays alive after failed soft-reset fallback");
+	}
+}
+
+static void case_kgq_wedged_pipe_after_idle_hqd(u32 frees_stage, u32 grbm_status)
+{
+	struct bc250_qreset_result res;
+	struct amdgpu_device *adev = &g_adev;
+	int r;
+
+	model_reset();
+	/* HQD and CP_VMID_RESET clear normally via KIQ (dump-3506 scenario: seq retired),
+	 * while GRBM_STATUS still shows a wedged 3D pipe (or compute-only SPI|TA bits). */
+	g_gfx_hqd_polls_until_idle = 2;
+	g_vmid_reset_polls_until_clear = 0;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmGRBM_STATUS)] = grbm_status;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_STAT)] = 0u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_CPC_STATUS)] = 0u;
+	g_sreset_frees_stage = frees_stage;
+
+	r = bc250_gfx_reset_kgq(g_kgq, 5, &res);
+	check((g_grbm_soft_reset_ever_bits & GRBM_SOFT_RESET_FORBIDDEN_MASK) == 0,
+	      "forbidden GRBM_SOFT_RESET bits never written on wedged-pipe escalation");
+	check(g_grbm_cntl == 0 && g_rlc_safe_active == 0 &&
+	      g_rlc_safe_enter_writes == g_rlc_safe_exit_writes,
+	      "selectors and RLC_SAFE_MODE clean after wedged-pipe check");
+
+	if ((grbm_status & (GRBM_STATUS__PA_BUSY_MASK | GRBM_STATUS__SC_BUSY_MASK |
+			    GRBM_STATUS__BCI_BUSY_MASK | GRBM_STATUS__SX_BUSY_MASK |
+			    GRBM_STATUS__DB_BUSY_MASK | GRBM_STATUS__CB_BUSY_MASK |
+			    GRBM_STATUS__GE_BUSY_MASK | GRBM_STATUS__GE_BUSY_NO_DMA_MASK)) == 0u) {
+		check(r == 0 && res.step == BC250_QRESET_STEP_DONE &&
+		      res.soft_reset == BC250_QRESET_SRESET_NONE &&
+		      g_grbm_soft_reset_writes == 0u,
+		      "compute-only SPI|TA busy does not false-trigger GFX-only soft reset");
+		return;
+	}
+
+	check(g_grbm_soft_reset_writes >= 2u,
+	      "wedged 3D pipe after idle HQD escalates to GFX-only soft reset");
+	if (frees_stage == 1u) {
+		check(r == 0 && res.step == BC250_QRESET_STEP_DONE &&
+		      res.soft_reset == BC250_QRESET_SRESET_IDLE &&
+		      res.soft_reset_mask == GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK,
+		      "Stage 1 SOFT_RESET_GFX clears silently wedged 3D pipe and completes to DONE");
+		check(res.sreset_after.grbm_status == 0x00003028u,
+		      "post-reset GRBM_STATUS records unwedged 3D pipe");
+	} else {
+		check(r == BC250_ETIME && res.step == BC250_QRESET_STEP_HQD &&
+		      res.soft_reset == BC250_QRESET_SRESET_ACTIVE,
+		      "unrecovered 3D pipe wedge refuses at STEP_HQD instead of reopening wedged pipe");
+		check(g_kgq->wptr == 0x80, "gfx ring untouched when wedged 3D pipe did not clear");
+	}
+}
+
+static void case_soft_reset_non_gc10(void)
+{
+	struct bc250_qreset_result res;
+	struct amdgpu_device *adev = &g_adev;
+	int r;
+
+	printf("\ngfx: Phase 3 negative control (non-GC10 IP version skips cleanly)\n");
+	model_reset();
+	memset(&res, 0, sizeof(res));
+	g_adev.ip_versions[GC_HWIP][0] = IP_VERSION(11, 0, 0);
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmGRBM_STATUS)] = 0xA2713028u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_CPC_STATUS)] = 0u;
+	r = bc250_gfx_soft_reset_gfx_only(g_kgq, &res);
+	check(r == BC250_EINVAL && res.step == BC250_QRESET_STEP_HQD &&
+	      res.soft_reset == BC250_QRESET_SRESET_SKIPPED,
+	      "non-GC10 IP version skips GC10 GFX-only soft reset cleanly");
+	check(g_grbm_soft_reset_writes == 0 && g_cp_soft_reset_cntl_writes == 0 &&
+	      g_cp_me_cntl_writes == 0 && g_rlc_safe_enter_writes == 0,
+	      "non-GC10 helper writes zero reset registers");
+}
+
 static void case_args(void)
 {
 	struct bc250_qreset_result res;
@@ -623,6 +918,17 @@ int main(int argc, char **argv)
 	case_kgq_fallback(1, 1, 0);
 	case_kgq_fallback(0, 0, 0);
 	case_kgq_fallback(0, 0, 1);	/* pipe 1 has non-zero GRBM_GFX_CNTL: proves restore to 0 */
+	printf("\ngfx: Phase 3 GFX-only soft reset fallback\n");
+	case_kgq_soft_reset(1u, 0u, 0u, 0);	/* Stage 1 SOFT_RESET_GFX clears */
+	case_kgq_soft_reset(2u, 0u, 0u, 0);	/* Stage 2 SOFT_RESET_GFX|CPG escalation clears */
+	case_kgq_soft_reset(0u, 0u, 0u, 0);	/* Still stuck, KIQ alive -> STEP_HQD */
+	case_kgq_soft_reset(1u, 2u, 0u, 0);	/* KIQ dies on health ring test -> STEP_KIQ_DEAD */
+	case_kgq_soft_reset(1u, 0u, 0x1u, 0);	/* Negative control: CP_CPC_STATUS != 0 skips */
+	case_kgq_soft_reset(1u, 0u, 0u, 1);	/* Negative control: KIQ rptr != wptr skips */
+	case_kgq_wedged_pipe_after_idle_hqd(1u, 0xA2713028u);	/* dump-3506: idle HQD + wedged 3D pipe -> SOFT_RESET_GFX clears */
+	case_kgq_wedged_pipe_after_idle_hqd(0u, 0xA2713028u);	/* dump-3506: wedged 3D pipe stays stuck -> STEP_HQD refusal */
+	case_kgq_wedged_pipe_after_idle_hqd(1u, GRBM_STATUS__SPI_BUSY_MASK | GRBM_STATUS__TA_BUSY_MASK); /* compute-only bits -> no soft reset */
+	case_soft_reset_non_gc10();		/* Negative control: non-GC10 IP skips */
 	printf("\ngfx: each step fails in turn\n");
 	case_kgq_fail(1, BC250_QRESET_STEP_VMID_RESET, "a silent KIQ after the VMID reset fails at VMID_RESET");
 	case_kgq_rlc_safe_fail();
