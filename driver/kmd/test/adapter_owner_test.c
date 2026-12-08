@@ -28,6 +28,7 @@ typedef struct {
  BOOLEAN StopDone,GpuStopUnconfirmed,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted;
  LONG PostDisplayStopStatus;
  volatile LONG StartVisibilityPending;
+ volatile LONG CommitBlankPending;
  int ModeActive,SourceVisible,CommitSeen,PresentSeen,FullWddm;
  int ConnectorInitialized,ConnectorDrained,ConnectorBufferFreed,ConnectorDestroyed;
 } BC250_DEVICE;
@@ -63,6 +64,7 @@ static void release(void* value) { InterlockedIncrement(&frees); free(value); }
 #define FanInitialize(...) touch()
 #define DpAudioInitialize(...) touch()
 #define ModesetInitialize(...) touch()
+#define ConnectionChangeInitialize(...) touch()
 #define ExInitializeFastMutex(...) touch()
 #define ExInitializePushLock(...) touch()
 #define KeInitializeSpinLock(...) touch()

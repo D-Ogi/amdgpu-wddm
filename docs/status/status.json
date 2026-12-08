@@ -756,7 +756,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250SystemDisplayEnable",
-       "source": "driver/kmd/display.c:2420",
+       "source": "driver/kmd/display.c:2421",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -771,7 +771,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250SystemDisplayWrite",
-       "source": "driver/kmd/display.c:2461",
+       "source": "driver/kmd/display.c:2462",
        "done": true,
        "reason": "does work",
        "applicability": {

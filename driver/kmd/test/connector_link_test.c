@@ -924,7 +924,7 @@ static void retained_aux_journal(void)
     CHECK(!link.Active && !device.RuntimePostValid && !device.SourceVisible);
     CHECK(event_total("aux-open")==0 && event_total("pipe")==0);
     Begin(&link,7,FALSE);old_steps=boundary_steps;
-    CHECK(Apply(&link,&link.Current,link.Caps,NULL)==STATUS_INVALID_DEVICE_STATE && boundary_steps==old_steps);
+    CHECK(Apply(&link,&link.Current,link.Caps,NULL,FALSE)==STATUS_INVALID_DEVICE_STATE && boundary_steps==old_steps);
     End(&link);
     /* PnP release is terminal. It reports restoration failure, frees the owner
      * and cannot claim to have restored the failed controller state. */
@@ -2099,7 +2099,7 @@ static void preserve_inherited_compare(void)
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
         D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_INHERITED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
-    CHECK(primary_enters==before && link.HasAdoptedTiming && link.Current.Inherited);balanced();
+    CHECK(primary_enters==before && link.AdoptedTiming.HActive==edidNear.HActive && link.Current.Inherited);balanced();
     /* Subsequent ordinary commit with the adopted EDID timing: UNCHANGED, KEPT, zero writes. */
     before=primary_enters;
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
@@ -2111,7 +2111,7 @@ static void preserve_inherited_compare(void)
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidBlank,edidBlank.HActive,edidBlank.VActive,
         D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);
-    CHECK(primary_enters==before+1 && !link.HasAdoptedTiming && !link.Current.Inherited);balanced();
+    CHECK(primary_enters==before+1 && !link.Current.Inherited);balanced();
     /* Re-arm inherited state and test outside 0.5% -> full commit, clears inherited. */
     reset(BC250_SINK_HDMI);
     snapshot.Sink.TargetCount=3;
@@ -2121,7 +2121,7 @@ static void preserve_inherited_compare(void)
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidFar,edidFar.HActive,edidFar.VActive,
         D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && primary_enters==before+1);
-    CHECK(!link.Current.Inherited && !link.HasAdoptedTiming);balanced();
+    CHECK(!link.Current.Inherited);balanced();
     /* Once driver-owned (!Current.Inherited), PRESERVE_INHERITED with a near timing is NOT inherited. */
     before=primary_enters;
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,

@@ -2014,6 +2014,9 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
     const BOOLEAN wireOff = device->DisplayStart == BC250_DISPLAY_START_NO_POST;
 
     Result->Owner = BC250_PATH_OWNER_STATIC;
+    if (ConnectorIsEnabled(device)) {
+        Result->Owner = BC250_PATH_OWNER_CONNECTOR;
+    }
     Result->Outcome = BC250_PATH_REFUSED;
     Result->Picture = BC250_PATH_PICTURE_KEPT;
     if (!device->CommitSeen) { device->CommitSeen = TRUE; GuardStage(StageFirstCommitVidPn); }
@@ -2029,7 +2032,6 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                 GuardLog("link: CommitVidPn power-transition only powered-off %u connector %u link-active %u connected %u",
                     poweredOff, connector, active, connected);
             if (connector) {
-                Result->Owner = BC250_PATH_OWNER_CONNECTOR;
                 Result->Picture = active ? BC250_PATH_PICTURE_KEPT : BC250_PATH_PICTURE_OFF;
             } else {
                 Result->Picture = wireOff ? BC250_PATH_PICTURE_OFF : BC250_PATH_PICTURE_KEPT;
@@ -2062,7 +2064,6 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
 
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        Result->Owner = BC250_PATH_OWNER_CONNECTOR;
         GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", Path->SourceId,
             powerOnly, poweredOff);
         // The connector owns the whole transaction and preserves the old mode

@@ -12232,8 +12232,8 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // The format is part of what the plane shows: the same address in another format is a change.
     // BD-223: so is the same address in another pipe shape.
     changed = wddm->PrimaryNeedsRestore || wddm->PrimaryAddress.QuadPart != address || pitch != wddm->PrimaryPitch ||
-              planeFormat != wddm->PrimaryPlaneFormat || !DcnPlaneShapeIs(device, shape) ||
-              InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0;
+              planeFormat != wddm->PrimaryPlaneFormat ||
+              InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 || !DcnPlaneShapeIs(device, shape);
 
     switch (edge)
     {

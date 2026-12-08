@@ -35,8 +35,7 @@ void ConnectionChangeStartReset(_Inout_ BC250_DEVICE* Device)
     KeAcquireSpinLock(&s->Lock, &irql);
     WddmConnectionStartReset(&s->Queue);
     s->Reporting = FALSE;
-    s->PathActiveKnown = FALSE;
-    s->PathActive = FALSE;
+    s->PathState = 0;
     KeReleaseSpinLock(&s->Lock, irql);
     InterlockedExchange(&s->ModelActive, 0);
     InterlockedExchange(&s->FirstSetTimingsLogged, 0);
@@ -116,7 +115,7 @@ BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device)
     KIRQL irql;
     BOOLEAN active;
     KeAcquireSpinLock(&s->Lock, &irql);
-    active = s->PathActiveKnown ? s->PathActive : FALSE;
+    active = (s->PathState == 2u) ? TRUE : FALSE;
     KeReleaseSpinLock(&s->Lock, irql);
     return active;
 }
@@ -126,8 +125,7 @@ void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active)
     BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
     KIRQL irql;
     KeAcquireSpinLock(&s->Lock, &irql);
-    s->PathActiveKnown = TRUE;
-    s->PathActive = Active ? TRUE : FALSE;
+    s->PathState = Active ? 2u : 1u;
     KeReleaseSpinLock(&s->Lock, irql);
 }
 
@@ -136,8 +134,7 @@ void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device)
     BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
     KIRQL irql;
     KeAcquireSpinLock(&s->Lock, &irql);
-    s->PathActiveKnown = FALSE;
-    s->PathActive = FALSE;
+    s->PathState = 0u;
     KeReleaseSpinLock(&s->Lock, irql);
 }
 

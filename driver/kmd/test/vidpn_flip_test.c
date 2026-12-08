@@ -372,6 +372,7 @@ typedef struct {
     struct {ULONG Width,Height,Pitch;} Post,RuntimePost;
     BOOLEAN RuntimePostValid;
     volatile LONG RuntimeDisplayChanged;    /* BD-223: a runtime mode change committed (WddmPlaneRequestOf) */
+    volatile LONG CommitBlankPending;
     BC250_WDDM *Wddm;
     // M15.14: the two bases the card address is translated through. The scan-out clause refuses a
     // candidate when either is not page aligned, because the predicate's 4 KiB test is on the card

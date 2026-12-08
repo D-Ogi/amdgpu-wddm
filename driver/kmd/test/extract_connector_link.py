@@ -55,10 +55,10 @@ def main():
             end += 1
         body = data[start:end]
         if args.wrong_recovery_target and name == "ConnectorLinkCommitResult":
-            needle = "Apply(c,&c->Previous,c->Caps,&previousSurface)"
+            needle = "Apply(c,&c->Previous,c->Caps,&previousSurface,FALSE)"
             if body.count(needle) != 1:
                 raise SystemExit("Expected one previous-plan recovery")
-            body = body.replace(needle, "Apply(c,&c->Next,c->Caps,&previousSurface)")
+            body = body.replace(needle, "Apply(c,&c->Next,c->Caps,&previousSurface,FALSE)")
         if args.keep_resume_suspended and name == "ConnectorLinkResumeChanged":
             # BD-188: 31v3's changed-sink resume, which left the link suspended.
             needle = "if(c)c->Suspended=FALSE;"

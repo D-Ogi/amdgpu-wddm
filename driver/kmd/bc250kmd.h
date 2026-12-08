@@ -203,6 +203,18 @@ typedef struct _BC250_DCN_IMMEDIATE_RECORD {
     LONG EndUs;                 // the last sample
 } BC250_DCN_IMMEDIATE_RECORD;
 
+typedef struct _BC250_CONNECTION_CHANGE_STATE {
+    KSPIN_LOCK Lock;               // leaf lock: protects Queue, Reporting and PathState
+    volatile LONG ModelActive;     // latched 1 by first ENABLEHPD of this start; cleared at start
+    BOOLEAN Reporting;             // 1 between ENABLEHPD and DISABLEHPD
+    ULONG PathState;               // 0 unknown, 1 inactive, 2 active (last settled SetTimingsFromVidPn)
+    volatile LONG FirstSetTimingsLogged;
+    volatile LONG CallsSetTimings;
+    volatile LONG CallsDetectControl;
+    volatile LONG CallsQueryChange;
+    WDDM_CONNECTION_QUEUE Queue;
+} BC250_CONNECTION_CHANGE_STATE;
+
 #define BC250_VISIBILITY_HISTORY_COUNT 16u
 typedef struct _BC250_VISIBILITY_EVENT {
     ULONG Call, Source, Requested;
@@ -210,19 +222,6 @@ typedef struct _BC250_VISIBILITY_EVENT {
     ULONG SourceVisible, Blanked;
     LONGLONG BeginQpc, EndQpc;
 } BC250_VISIBILITY_EVENT;
-
-typedef struct _BC250_CONNECTION_CHANGE_STATE {
-    KSPIN_LOCK Lock;               // leaf lock: protects Queue, Reporting and PathActive
-    volatile LONG ModelActive;     // latched 1 by first ENABLEHPD of this start; cleared at start
-    BOOLEAN Reporting;             // 1 between ENABLEHPD and DISABLEHPD
-    BOOLEAN PathActiveKnown;       // 1 after a settled SetTimingsFromVidPn call on the one path
-    BOOLEAN PathActive;            // Active bit of the last settled SetTimingsFromVidPn call
-    volatile LONG FirstSetTimingsLogged;
-    volatile LONG CallsSetTimings;
-    volatile LONG CallsDetectControl;
-    volatile LONG CallsQueryChange;
-    WDDM_CONNECTION_QUEUE Queue;
-} BC250_CONNECTION_CHANGE_STATE;
 
 typedef struct _BC250_DEVICE {
     BC250_START_HEALTH_STATE StartHealth;

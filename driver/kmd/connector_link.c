@@ -113,8 +113,6 @@ typedef struct CONNECTOR_LINK {
     // belonged to. The post-display release enables it again (ConnectorLinkHandoff); a physical detach forgets it.
     LINK_MODE Detached;
     ULONG DetachedGeneration;
-    BOOLEAN HasAdoptedTiming;
-    BOOLEAN BlankUntilPlane;
     BC250_TARGET_TIMING AdoptedTiming;
     D3DKMDT_VIDEO_SIGNAL_INFO Signal;
     UCHAR Caps[16];
@@ -141,7 +139,6 @@ static int LinkOwned(void* Context)
 static void Begin(CONNECTOR_LINK* c,ULONG Generation,BOOLEAN Cleanup)
 {
     c->Owner=KeGetCurrentThread();c->Generation=Generation;c->Cleanup=Cleanup;
-    c->BlankUntilPlane=FALSE;
     c->Deadline=LinkNow()+(Cleanup?LINK_CLEANUP_US:LINK_DEADLINE_US);
     c->Io.StalledUs=0;c->Io.BudgetUs=(ULONG)(Cleanup?LINK_CLEANUP_US:LINK_DEADLINE_US);
     c->Keep=GuardKeepActive();c->KeptSteps=0;
@@ -706,7 +703,7 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
     if(!c) {status=OpenContext(Device,Generation,&c);if(!NT_SUCCESS(status))return status;Device->ConnectorLink=c;}
     Begin(c,Generation,FALSE);
     // BD-139: a new discovery is a new attachment; what a failed training or measurement left does not carry over.
-    c->RateLimit=0;c->PixelLimitKhz=0;c->HasAdoptedTiming=FALSE;
+    c->RateLimit=0;c->PixelLimitKhz=0;RtlZeroMemory(&c->AdoptedTiming,sizeof(c->AdoptedTiming));
     if(c->Aux.Open) {status=CloseAux(c);if(!NT_SUCCESS(status))goto done;}
     for(i=0;i<Sink->TargetCount;++i) {
         LINK_PLAN_REFUSAL refusal;
@@ -912,7 +909,7 @@ static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
             c->Protocol==BC250_LINK_DP?c->Rate*27000u:c->PixelKhz,c->Lanes,0,0));
         c->NeedsDisable=FALSE;
     }
-    c->Active=FALSE;c->HasAdoptedTiming=FALSE;return STATUS_SUCCESS;
+    c->Active=FALSE;return STATUS_SUCCESS;
 }
 
 NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
@@ -938,7 +935,7 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     if(c->Active)c->Generation=sinkGeneration;
     // A detach ends the rollback scope. A later sink, even with the same mode,
     // must never receive the previous monitor's timing as error recovery.
-    c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;c->HasAdoptedTiming=FALSE;
+    c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;
     InterlockedExchange(&Device->RuntimeDisplayChanged,1);
     InterlockedExchange(&Device->RuntimePostValid,0);
     InterlockedExchange(&Device->CommitBlankPending,0);Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
@@ -1024,7 +1021,8 @@ static NTSTATUS MeasureDto(CONNECTOR_LINK* c,const LINK_MODE* m)
     return status;
 }
 
-static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC250_LINK_SURFACE* Restore)
+static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC250_LINK_SURFACE* Restore,
+    BOOLEAN BlankUntilPlane)
 {
     NTSTATUS status,close;BC250_OPTC_SYNC sync;
     BC250_DCN201_CLOCKS clocks;
@@ -1100,7 +1098,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     InterlockedExchange(&d->RuntimeDisplayChanged,Restore && m->Inherited?0:1);
     if(Restore) {
         LINK_CALL(c,BC250_LINK_SURFACE_APPLY,DcnLinkSurfaceRestore(d,Restore));
-    } else {LINK_CALL(c,BC250_LINK_SURFACE_APPLY,DcnRuntimeSurface(d,!c->BlankUntilPlane));}
+    } else {LINK_CALL(c,BC250_LINK_SURFACE_APPLY,DcnRuntimeSurface(d,!BlankUntilPlane));}
     if(m->Protocol==BC250_LINK_DP) {
         LINK_CALL(c,BC250_LINK_UNBLANK,Bc250DpStreamUnblank(&c->Io,m->Timing.PixelClockKhz,m->Rate));
     }
@@ -1110,12 +1108,12 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
         LINK_CALL(c,BC250_LINK_HDMI_MUTE,Bc250HdmiStreamMute(&c->Hdmi,0)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
     }
     LINK_CALL(c,BC250_LINK_GENERATION,LinkOwned(c)?STATUS_SUCCESS:STATUS_RETRY);
-    c->Phase=6;c->Active=TRUE;c->Inherited=m->Inherited;c->Current=*m;c->HasAdoptedTiming=FALSE;
+    c->Phase=6;c->Active=TRUE;c->Inherited=m->Inherited;c->Current=*m;
     RtlCopyMemory(c->Caps,Caps,sizeof(c->Caps));SignalFor(&m->Timing,&c->Signal);
     InterlockedExchange(&d->Modeset.SourceWidth,(LONG)m->Timing.HActive);
     InterlockedExchange(&d->Modeset.SourceHeight,(LONG)m->Timing.VActive);
     d->Modeset.Scaling=BC250_SCALING_IDENTITY;
-    InterlockedExchange(&d->CommitBlankPending,(!Restore && c->BlankUntilPlane)?1:0);
+    InterlockedExchange(&d->CommitBlankPending,(!Restore && BlankUntilPlane)?1:0);
     d->SourceVisible=InterlockedCompareExchange(&d->StartVisibilityPending,0,0)?FALSE:
         (Restore?c->RecoveryVisible:TRUE);
     d->ModeActive=Restore?c->RecoveryModeActive:TRUE;
@@ -1162,12 +1160,13 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         if(c->Active && c->Current.Valid) {
             if((PathFlags & BC250_PATH_PRESERVE_INHERITED) && c->Current.Inherited &&
                TimingMatchesInherited(Timing,&c->Current.Timing)) {
-                c->AdoptedTiming=*Timing;c->HasAdoptedTiming=TRUE;
+                c->AdoptedTiming=*Timing;
                 out->Outcome=BC250_PATH_INHERITED;out->Picture=BC250_PATH_PICTURE_KEPT;out->PrimaryPipes=1;
                 status=STATUS_SUCCESS;goto done;
             }
             if(Bc250TargetTimingEqual(Timing,&c->Current.Timing) ||
-               (c->HasAdoptedTiming && Bc250TargetTimingEqual(Timing,&c->AdoptedTiming))) {
+               (c->Current.Inherited && c->AdoptedTiming.HActive!=0 &&
+                Bc250TargetTimingEqual(Timing,&c->AdoptedTiming))) {
                 if(PathFlags & BC250_PATH_BLANK_UNTIL_PLANE) {
                     if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary)) {
                         out->Picture=BC250_PATH_PICTURE_UNKNOWN;
@@ -1242,8 +1241,8 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
     if(NT_SUCCESS(status) && Timing) {
         UCHAR caps[16];
         // BD-139: Plan admitted this timing under the same ceiling, so a training never tries a rate it refused.
-        c->BlankUntilPlane=(PathFlags & BC250_PATH_BLANK_UNTIL_PLANE)!=0;
-        LinkCaps(c,Snapshot->Sink.Dpcd,caps);status=Apply(c,&c->Next,caps,NULL);
+        LinkCaps(c,Snapshot->Sink.Dpcd,caps);
+        status=Apply(c,&c->Next,caps,NULL,(PathFlags & BC250_PATH_BLANK_UNTIL_PLANE)!=0);
         if(NT_SUCCESS(status)) {
             out->Outcome=BC250_PATH_TIMING;out->Picture=BC250_PATH_PICTURE_SYNC_LOST;out->PrimaryPipes=1;
         }
@@ -1281,7 +1280,7 @@ recover:
             // The original failure retains the failed requested mode. Label
             // callbacks below with the actual prior plan passed to Apply.
             c->Target=previousTarget;replayAttempted=TRUE;
-            Begin(c,Snapshot->Generation,FALSE);rollback=Apply(c,&c->Previous,c->Caps,&previousSurface);
+            Begin(c,Snapshot->Generation,FALSE);rollback=Apply(c,&c->Previous,c->Caps,&previousSurface,FALSE);
         } else if(NT_SUCCESS(rollback)) {
             GuardLog("link: recovery unavailable attempt %lu previous %u generation-current %u",
                 c->Attempts,c->Previous.Valid,ConnectorGenerationCurrent(Device,Snapshot->Generation));
@@ -1484,7 +1483,7 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
         return NT_SUCCESS(finish)?status:finish;
     }
     InterlockedExchange(&Device->RuntimePostValid,0);
-    status=DisableOwned(c);if(NT_SUCCESS(status))status=Apply(c,&c->Next,c->Caps,NULL);
+    status=DisableOwned(c);if(NT_SUCCESS(status))status=Apply(c,&c->Next,c->Caps,NULL,FALSE);
     if(NT_SUCCESS(status)) {
         // WddmResumeRetained requires a blank output. Windows restores source
         // visibility after the engines and callbacks become available again.
