@@ -74,7 +74,7 @@ $first=$modeset.IndexOf('NTSTATUS ModesetPrepareInherited(')
 $last=$modeset.IndexOf('static ULONG InheritedScalingDefault(',$first)
 if($first -lt 0 -or $last -lt $first){throw 'inherited pipe admission not found'}
 $inherited=$modeset.Substring($first,$last-$first)
-foreach($signature in @('static ULONG InheritedScalingDefault(','NTSTATUS ModesetValidateInherited(','ULONG ModesetScalingSupport(','NTSTATUS ModesetCommit(')){
+foreach($signature in @('static ULONG InheritedScalingDefault(','NTSTATUS ModesetValidateInherited(','ULONG ModesetScalingSupport(','NTSTATUS ModesetCommitResult(','NTSTATUS ModesetCommit(')){
     $first=$modeset.IndexOf($signature)
     $last=$modeset.IndexOf("`n}",$first)+3
     if($first -lt 0 -or $last -lt $first){throw "Missing body: $signature"}

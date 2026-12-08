@@ -156,9 +156,31 @@ static void DisplayPathEntryCases(void)
     d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryRefused;
     CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_ACCESS_DENIED);
     CHECK(r[0].Status==STATUS_ACCESS_DENIED && r[0].Owner==BC250_PATH_OWNER_STATIC);
+    CHECK(r[0].Outcome==BC250_PATH_REFUSED && r[0].Picture==BC250_PATH_PICTURE_KEPT);
     d.Modeset.InheritedFixed=TRUE;memset(r,0x5a,sizeof(r));
     CHECK(DisplayPathCommit(&d,NULL,q,1,r)==STATUS_SUCCESS && !d.ModeActive);
     CHECK(r[0].Status==STATUS_SUCCESS && r[0].Owner==BC250_PATH_OWNER_STATIC);
+    CHECK(r[0].Outcome==BC250_PATH_UNCHANGED && r[0].Picture==BC250_PATH_PICTURE_KEPT);
     q[0].Flags=BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY;memset(r,0x5a,sizeof(r));
     CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_SUCCESS && r[0].Owner==BC250_PATH_OWNER_STATIC);
+    CHECK(r[0].Outcome==BC250_PATH_UNCHANGED && r[0].Picture==BC250_PATH_PICTURE_KEPT);
+    /* Real ModesetCommitResult outcomes: fixed pipe UNCHANGED, same shape UNCHANGED, D3 UNCHANGED,
+     * failed ProgramLocked DARK/UNKNOWN, unsupported size REFUSED/KEPT. */
+    memset(&d,0,sizeof(d));d.Post.Width=1920;d.Post.Height=1080;
+    d.Modeset.InheritedFixed=TRUE;d.Modeset.InheritedSupport=BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
+    CHECK(ModesetCommitResult(&d,1920,1080,BC250_SCALING_IDENTITY,&r[0])==STATUS_SUCCESS);
+    CHECK(r[0].Outcome==BC250_PATH_UNCHANGED && r[0].Picture==BC250_PATH_PICTURE_KEPT && r[0].PrimaryPipes==1);
+    memset(&d,0,sizeof(d));d.Post.Width=1920;d.Post.Height=1080;d.Modeset.Level=BC250_DISPLAY_MODES_SCALED;
+    d.Modeset.Modes.Count=1;d.Modeset.Modes.Modes[0].Width=1280;d.Modeset.Modes.Modes[0].Height=720;
+    d.Modeset.SourceWidth=1920;d.Modeset.SourceHeight=1080;d.Modeset.Scaling=BC250_SCALING_IDENTITY;
+    CHECK(ModesetCommitResult(&d,1920,1080,BC250_SCALING_IDENTITY,&r[0])==STATUS_SUCCESS);
+    CHECK(r[0].Outcome==BC250_PATH_UNCHANGED && r[0].Picture==BC250_PATH_PICTURE_KEPT && r[0].PrimaryPipes==1);
+    d.Modeset.Suspended=TRUE;
+    CHECK(ModesetCommitResult(&d,1280,720,BC250_SCALING_ASPECT,&r[0])==STATUS_SUCCESS);
+    CHECK(r[0].Outcome==BC250_PATH_UNCHANGED && r[0].Picture==BC250_PATH_PICTURE_KEPT && r[0].PrimaryPipes==1);
+    d.Modeset.Suspended=FALSE;
+    CHECK(ModesetCommitResult(&d,1920,1080,BC250_SCALING_IDENTITY,&r[0])==STATUS_NOT_SUPPORTED);
+    CHECK(r[0].Outcome==BC250_PATH_DARK && r[0].Picture==BC250_PATH_PICTURE_UNKNOWN && !r[0].PrimaryPipes);
+    CHECK(ModesetCommitResult(&d,640,480,BC250_SCALING_IDENTITY,&r[0])==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE);
+    CHECK(r[0].Outcome==BC250_PATH_REFUSED && r[0].Picture==BC250_PATH_PICTURE_KEPT && !r[0].PrimaryPipes);
 }

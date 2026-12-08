@@ -1721,7 +1721,7 @@ NTSTATUS Bc250IsSupportedVidPn(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_ISSUP
     IsSupportedVidPn->IsVidPnSupported = FALSE;
     if (device->Modeset.InheritedFixed && !ConnectorIsEnabled(device)) {
         status = DisplayInheritedVidPn(device, IsSupportedVidPn->hDesiredVidPn, NULL, FALSE,
-            &IsSupportedVidPn->IsVidPnSupported);
+            &IsSupportedVidPn->IsVidPnSupported, 0u, NULL);
         return status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED ? STATUS_SUCCESS : status;
     }
     if (IsSupportedVidPn->hDesiredVidPn == NULL)        // the empty VidPN is always supported
@@ -1809,7 +1809,7 @@ NTSTATUS Bc250EnumVidPnCofuncModality(_In_ const HANDLE hAdapter, _In_ const DXG
     }
     if (device->Modeset.InheritedFixed) {
         BOOLEAN supported;
-        return DisplayInheritedVidPn(device, Enum->hConstrainingVidPn, Enum, FALSE, &supported);
+        return DisplayInheritedVidPn(device, Enum->hConstrainingVidPn, Enum, FALSE, &supported, 0u, NULL);
     }
     status = device->Dxgk.DxgkCbQueryVidPnInterface(Enum->hConstrainingVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
     if (!NT_SUCCESS(status)) return status;
@@ -2003,6 +2003,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
     NTSTATUS status;
     const BOOLEAN powerOnly = (Path->Flags & BC250_PATH_POWER_ONLY) != 0;
     const BOOLEAN poweredOff = (Path->Flags & BC250_PATH_ACTIVE) == 0;
+    const BOOLEAN wireOff = device->DisplayStart == BC250_DISPLAY_START_NO_POST;
 
     Result->Owner = BC250_PATH_OWNER_STATIC;
     Result->Outcome = BC250_PATH_REFUSED;
@@ -2022,6 +2023,8 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
             if (connector) {
                 Result->Owner = BC250_PATH_OWNER_CONNECTOR;
                 Result->Picture = active ? BC250_PATH_PICTURE_KEPT : BC250_PATH_PICTURE_OFF;
+            } else {
+                Result->Picture = wireOff ? BC250_PATH_PICTURE_OFF : BC250_PATH_PICTURE_KEPT;
             }
             Result->Outcome = BC250_PATH_UNCHANGED;
             return STATUS_SUCCESS;                                      // no mode change, power only
@@ -2029,7 +2032,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
     }
     if (device->Modeset.InheritedFixed && !ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        return DisplayInheritedVidPn(device, VidPnHandle, NULL, TRUE, &supported);
+        return DisplayInheritedVidPn(device, VidPnHandle, NULL, TRUE, &supported, Path->Flags, Result);
     }
 
     if (ConnectorIsEnabled(device)) {
@@ -2059,13 +2062,20 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
     // From here on the source counts as unusable until this commit has validated its mode: presents are
     // dropped while ModeActive is clear, so a surface of another size can never be copied from.
     device->ModeActive = FALSE;
-    if (paths == 0) return STATUS_SUCCESS;                               // source detached: nothing to program
+    if (paths == 0) {
+        Result->Outcome = BC250_PATH_UNCHANGED;
+        Result->Picture = wireOff ? BC250_PATH_PICTURE_OFF : BC250_PATH_PICTURE_KEPT;
+        return STATUS_SUCCESS;                               // source detached: nothing to program
+    }
     if (device->Modeset.InheritedFixed && paths != 1) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
 
     status = SourceModeIsPinned(vidpn, VidPnHandle, 0, &pinned, &mode);
     if (!NT_SUCCESS(status)) return status;
-    if (!pinned) return STATUS_SUCCESS;     // a path without a pinned source mode: nothing to show, not an error
-                                            // (STATUS_GRAPHICS_MODE_NOT_PINNED has success severity anyway)
+    if (!pinned) {
+        Result->Outcome = BC250_PATH_UNCHANGED;
+        Result->Picture = wireOff ? BC250_PATH_PICTURE_OFF : BC250_PATH_PICTURE_KEPT;
+        return STATUS_SUCCESS;     // a path without a pinned source mode: nothing to show, not an error
+    }                              // (STATUS_GRAPHICS_MODE_NOT_PINNED has success severity anyway)
 
     // The timing on the wire never changes. The source mode is one of this start's sizes (modeset.c: the native
     // one, or a smaller one that pipe 0's scaler puts on the native timing), in a format that display_modes.h
@@ -2099,8 +2109,8 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
             topology->pfnReleasePathInfo(hTopology, path);
             if (!NT_SUCCESS(status)) return status;
         }
-        status = ModesetCommit(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
-                               (ULONG)mode.Format.Graphics.PrimSurfSize.cy, scaling);
+        status = ModesetCommitResult(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
+                                     (ULONG)mode.Format.Graphics.PrimSurfSize.cy, scaling, Result);
         if (!NT_SUCCESS(status)) return status;
         DisplayRecordRotation(device, angle, "commit");
     }

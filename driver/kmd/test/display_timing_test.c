@@ -22,6 +22,7 @@ typedef struct {long long QuadPart;} LARGE_INTEGER;
 #define D3DDDI_ROTATION_IDENTITY 1u
 #define BC250_WDDM_MAGIC_ALLOCATION 1u
 #define BC250_CHILD_UID 0x250001ul
+#define BC250_DISPLAY_START_NO_POST 1u
 #define WddmDdiDescribeAllocation 1u
 static unsigned guardLines;
 static char lastGuard[512];
@@ -65,6 +66,7 @@ typedef struct {BC250_INHERITED_PIPE InheritedPipe;NTSTATUS InheritedPipeStatus;
     BC250_SCALER_PLAN Plan;BC250_SCALER_RESULT LastResult;} BC250_MODESET;
 typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled;struct {ULONG Width,Height,Pitch;} Post;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;BOOLEAN InheritedSignalValid,InheritedTmds;BC250_MODESET Modeset;
+    ULONG DisplayStart;
     BOOLEAN ModeActive,CommitSeen,SourceVisible; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
     ULONG Rotation;                     /* BD-247: the committed path rotation value */
     BOOLEAN DcnPlaneFormats;            /* BD-407: the start decoded the firmware's plane format (plane_format.h) */
