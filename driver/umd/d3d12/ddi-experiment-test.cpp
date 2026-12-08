@@ -247,6 +247,21 @@ int main() {
     assert(!native12::switch_row(native12::kD3D12Switches, "scanout-flip-"));
     assert(!native12::switch_row(native12::kD3D12Switches, nullptr));
 
+    // Phase 3 (Profile G): subtractive DX12 Ultimate bisect switches are SwitchClass::Feature (honoured in both
+    // release and lab builds via registry; env ignored in release) and NO additive/fake capability switch exists.
+    for (const char* name : {"feature-level-12-2-off", "vrs-tier-off", "sampler-feedback-off"}) {
+        const native12::SwitchRow* row = native12::switch_row(native12::kD3D12Switches, name);
+        assert(row && row->cls == native12::SwitchClass::Feature && !row->parameter);
+        assert(admit(name, false).kept == name && admit(name, false).dropped.empty());
+        assert(admit(name, true).kept == name && admit(name, true).dropped.empty());
+    }
+    for (const native12::SwitchRow& row : native12::kD3D12Switches) {
+        assert(!std::strstr(row.name, "emulate"));
+        assert(!std::strstr(row.name, "-force"));
+        assert(std::strcmp(row.name, "vrs-emulate-on") != 0);
+        assert(std::strcmp(row.name, "feature-level-12-2-force") != 0);
+    }
+
     // Without the variable: this image has no profile and the build machine has no machine-wide value.
     assert(SetEnvironmentVariableA(kVariable, nullptr));
     v = detail::resolve_experiment();

@@ -73,8 +73,10 @@ struct Answers {
     BC250_VKD3D_VIEW_INSTANCING_CONTRACT view_contract;
     D3D12_FEATURE_DATA_D3D12_OPTIONS4 options4;
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS6 options6;
     D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7;
     D3D12_FEATURE_DATA_D3D12_OPTIONS9 options9;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS10 options10;
     D3D12_FEATURE_DATA_D3D12_OPTIONS11 options11;
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12;
     D3D12_FEATURE_DATA_D3D12_OPTIONS13 options13;
@@ -86,6 +88,8 @@ struct Answers {
     D3D12_FEATURE_DATA_D3D12_OPTIONS21 options21;
     D3D12_FEATURE_DATA_SERIALIZATION serialization;
     D3D12_FEATURE_DATA_SHADER_CACHE shader_cache;   // zero: an engine whose process has no disk cache
+    BC250_VKD3D_VRS_CONTRACT vrs_contract;
+    bool vrs_contract_unsupported;                  // simulates an older ABI 1.12 engine
     const BC250_VKD3D_SURFACE_EQUATION* surface_equations;
     UINT32 surface_equation_count;
     HRESULT surface_equations_hr;
@@ -179,6 +183,10 @@ HRESULT APIENTRY stub_query(const BC250_VKD3D_DEVICE_CREATE_INFO* info, UINT32 c
             if (a.view_contract.Revision) answer(q, a.view_contract);
             continue;
         }
+        if (q.Feature == BC250_VKD3D_FEATURE_VRS_CONTRACT) {
+            if (!a.vrs_contract_unsupported && a.vrs_contract.Revision) answer(q, a.vrs_contract);
+            continue;
+        }
         if (q.Feature == BC250_VKD3D_FEATURE_SURFACE_EQUATIONS) {
             auto* d = static_cast<BC250_VKD3D_SURFACE_EQUATIONS*>(q.pData);
             if (!d || q.DataSize != sizeof(*d) || d->Revision != BC250_VKD3D_SURFACE_REVISION || d->Reserved ||
@@ -227,8 +235,10 @@ HRESULT APIENTRY stub_query(const BC250_VKD3D_DEVICE_CREATE_INFO* info, UINT32 c
         case D3D12_FEATURE_D3D12_OPTIONS3: answer(q, a.options3); break;
         case D3D12_FEATURE_D3D12_OPTIONS4: answer(q, a.options4); break;
         case D3D12_FEATURE_D3D12_OPTIONS5: answer(q, a.options5); break;
+        case D3D12_FEATURE_D3D12_OPTIONS6: answer(q, a.options6); break;
         case D3D12_FEATURE_D3D12_OPTIONS7: answer(q, a.options7); break;
         case D3D12_FEATURE_D3D12_OPTIONS9: answer(q, a.options9); break;
+        case D3D12_FEATURE_D3D12_OPTIONS10: answer(q, a.options10); break;
         case D3D12_FEATURE_D3D12_OPTIONS11: answer(q, a.options11); break;
         case D3D12_FEATURE_D3D12_OPTIONS12: answer(q, a.options12); break;
         case D3D12_FEATURE_D3D12_OPTIONS13: answer(q, a.options13); break;
@@ -402,10 +412,10 @@ void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     engine_ddi::AdapterCaps* caps = query_stub(a12_0, info, "FL12_0 engine");
     if (!caps) return;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
-    check(g_queries == 23, "one batch of 23 features including tight alignment, OPTIONS19 and surface equations (%u)",
+    check(g_queries == 26, "one batch of 26 features including OPTIONS6, OPTIONS10, VRS contract, tight alignment, OPTIONS19 and surface equations (%u)",
           g_queries);
 #else
-    check(g_queries == 21, "one batch of 21 features including the optional view contract and surface equations (%u)",
+    check(g_queries == 24, "one batch of 24 features including OPTIONS6, OPTIONS10, VRS contract, view contract and surface equations (%u)",
           g_queries);
 #endif
     check(g_model_asked == D3D_SHADER_MODEL_6_9, "SHADER_MODEL is asked with 6_9 as the highest model (%x)",
@@ -1936,9 +1946,12 @@ int test_engine(const wchar_t* path, const wchar_t* adapter) {
     const D3D12DDI_3DPIPELINELEVEL level = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
     D3D12DDI_3DPIPELINELEVEL l1007 = static_cast<D3D12DDI_3DPIPELINELEVEL>(0);
     const HRESULT hr7 = get(caps, D3D12DDICAPS_TYPE_3DPIPELINESUPPORT, l1007);
+    const D3D12DDI_3DPIPELINELEVEL expected_1007 =
+        level > D3D12DDI_3DPIPELINELEVEL_12_1 ? D3D12DDI_3DPIPELINELEVEL_12_1 : level;
     check(hr4 == S_OK && hr7 == S_OK && level >= D3D12DDI_3DPIPELINELEVEL_11_0 &&
-              level <= D3D12DDI_3DPIPELINELEVEL_12_1 && l1007 == level,
-          "1074 (8 bytes, runtime highest 12_2) and 1007 (4 bytes) agree: level %d", static_cast<int>(level));
+              level <= D3D12DDI_3DPIPELINELEVEL_12_2 && l1007 == expected_1007,
+          "1074 (8 bytes, runtime highest 12_2) = %d, 1007 (4 bytes) = %d (expected %d)",
+          static_cast<int>(level), static_cast<int>(l1007), static_cast<int>(expected_1007));
     UINT n = 0;
     D3D12DDI_D3D12_SHADER_MODELS_DATA_0011 sm{&n, nullptr};
     hr = get(caps, D3D12DDICAPS_TYPE_0011_SHADER_MODELS, sm);
@@ -2056,6 +2069,541 @@ void test_surface_layouts(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     engine_ddi::free_adapter_caps(caps_many);
 }
 
+// Phase 3: Dynamic DX12 Ultimate capability plumbing (Profiles A through F2).
+void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
+    // Helper: Full DX12 Ultimate baseline (Profile C1).
+    auto profile_c1 = []() {
+        Answers a = fl12_0();
+        a.max_level = D3D_FEATURE_LEVEL_12_2;
+        a.max_model = D3D_SHADER_MODEL_6_8;
+        a.options.ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_3;
+        a.options.TiledResourcesTier = D3D12_TILED_RESOURCES_TIER_4;
+        a.options.ResourceHeapTier = D3D12_RESOURCE_HEAP_TIER_2;
+        a.options.ConservativeRasterizationTier = D3D12_CONSERVATIVE_RASTERIZATION_TIER_3;
+        a.options.ROVsSupported = TRUE;
+        a.options.TypedUAVLoadAdditionalFormats = TRUE;
+        a.options.OutputMergerLogicOp = TRUE;
+        a.options.VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation = TRUE;
+        a.options1.WaveOps = TRUE;
+        a.options1.Int64ShaderOps = TRUE;
+        a.options2.DepthBoundsTestSupported = TRUE;
+        a.options3.CopyQueueTimestampQueriesSupported = TRUE;
+        a.options3.CastingFullyTypedFormatSupported = TRUE;
+        a.options5.RaytracingTier = D3D12_RAYTRACING_TIER_1_1;
+        a.options6.AdditionalShadingRatesSupported = TRUE;
+        a.options6.PerPrimitiveShadingRateSupportedWithViewportIndexing = TRUE;
+        a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_2;
+        a.options6.ShadingRateImageTileSize = 8;
+        a.options6.BackgroundProcessingSupported = FALSE;
+        a.options7.MeshShaderTier = D3D12_MESH_SHADER_TIER_1;
+        a.options7.SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_0_9;
+        a.options10.VariableRateShadingSumCombinerSupported = TRUE;
+        a.options10.MeshShaderPerPrimitiveShadingRateSupported = TRUE;
+        a.vrs_contract = {BC250_VKD3D_VRS_CONTRACT_REVISION, 1, 1, 1, 1, 8, 0, 0};
+        return a;
+    };
+
+    auto query_1070 = [](const engine_ddi::AdapterCaps* caps, D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073& d,
+                         void* pinfo = nullptr, UINT size = sizeof(D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073)) {
+        return get(caps, D3D12DDICAPS_TYPE_SAMPLER_FEEDBACK_0073, d, pinfo, size);
+    };
+
+    // Null-caps validation on subtractive setters and caps_type_reads_engine(1070).
+    check(engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_SAMPLER_FEEDBACK_0073),
+          "Phase3: caps_type_reads_engine(1070 SAMPLER_FEEDBACK_0073) is true");
+    check(engine_ddi::set_vrs_reporting(nullptr, false) == E_INVALIDARG &&
+              engine_ddi::set_sampler_feedback_reporting(nullptr, false) == E_INVALIDARG &&
+              engine_ddi::set_feature_level_12_2_reporting(nullptr, false) == E_INVALIDARG,
+          "Phase3: subtractive setters refuse null caps with E_INVALIDARG");
+
+    // ---- Profile A: BC-250 (GFX1013 Stock Regression Pin) ----
+    {
+        // A1: Strict Baseline No-RT / No-VRS / No-Mesh Mock
+        Answers a = profile_c1();
+        a.max_level = D3D_FEATURE_LEVEL_12_1;
+        a.options5.RaytracingTier = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
+        a.options7.MeshShaderTier = D3D12_MESH_SHADER_TIER_NOT_SUPPORTED;
+        a.options7.SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+        a.options6 = {};
+        a.options10 = {};
+        a.vrs_contract = {BC250_VKD3D_VRS_CONTRACT_REVISION, 0, 0, 0, 0, 0, 0, 0};
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "Profile A1 (BC-250 baseline)");
+        if (caps) {
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_3DPIPELINELEVEL l7{};
+            const HRESULT hr7 = get(caps, D3D12DDICAPS_TYPE_3DPIPELINESUPPORT, l7);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 sf;
+            std::memset(&sf, 0xEE, sizeof(sf));
+            const HRESULT hrsf = query_1070(caps, sf);
+            check(hr4 == S_OK && l4 == D3D12DDI_3DPIPELINELEVEL_12_1 && hr7 == S_OK &&
+                      l7 == D3D12DDI_3DPIPELINELEVEL_12_1 && hro == S_OK &&
+                      o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED &&
+                      o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
+                      o.ShadingRateImageTileSize == 0 && !o.AdditionalShadingRatesSupported &&
+                      !o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                      !o.VariableRateShadingSumCombinerSupported &&
+                      !o.MeshShaderPerPrimitiveShadingRateSupported &&
+                      o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED &&
+                      o.TiledResourcesTier == D3D12DDI_TILED_RESOURCES_TIER_3 &&
+                      o.ResourceBindingTier == D3D12DDI_RESOURCE_BINDING_TIER_3 &&
+                      o.ConservativeRasterizationTier == D3D12DDI_CONSERVATIVE_RASTERIZATION_TIER_3 &&
+                      hrsf == E_NOTIMPL && untouched(&sf, sizeof(sf)),
+                  "Profile A1 (BC-250 baseline): 1074=12_1, 1007=12_1, no RT/Mesh/VRS/SF, 1070=E_NOTIMPL untouched");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    {
+        // A2: Live BC-250 RADV Feature Snapshot (RT 1.1 + Mesh 1 + SF 0.9 + NO VRS)
+        Answers a = profile_c1();
+        a.max_level = D3D_FEATURE_LEVEL_12_1;
+        a.options6 = {};
+        a.options10 = {};
+        a.vrs_contract = {BC250_VKD3D_VRS_CONTRACT_REVISION, 0, 0, 0, 0, 0, 0, 0};
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "Profile A2 (BC-250 live snapshot)");
+        if (caps) {
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_3DPIPELINELEVEL l7{};
+            const HRESULT hr7 = get(caps, D3D12DDICAPS_TYPE_3DPIPELINESUPPORT, l7);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 sf{};
+            sf.Desc.Type = D3D12DDI_SHADING_RATE_COMBINER_0073_MINLOD;
+            sf.Desc.LODRegion = {16, 16};
+            sf.TargetedResource = {1920, 1080, 1, 1};
+            const HRESULT hrsf = query_1070(caps, sf);
+            check(hr4 == S_OK && l4 == D3D12DDI_3DPIPELINELEVEL_12_1 && hr7 == S_OK &&
+                      l7 == D3D12DDI_3DPIPELINELEVEL_12_1 && hro == S_OK &&
+                      o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_1_1 &&
+                      o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_1 &&
+                      o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_0_9 &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
+                      o.ShadingRateImageTileSize == 0 && !o.MeshShaderPerPrimitiveShadingRateSupported &&
+                      hrsf == S_OK && sf.FeedbackMapSize.Width == 120 && sf.FeedbackMapSize.Height == 68,
+                  "Profile A2 (BC-250 live RADV snapshot): 1074=12_1 (no false 12_2), RT=1.1, Mesh=1, SF=0.9, VRS=0, 1070=S_OK");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+
+    // ---- Profile B: PlayStation 5 Oberon ----
+    {
+        // B1: RT 1.1 Only, No VRS / No Mesh / No SamplerFeedback
+        Answers a = profile_c1();
+        a.max_level = D3D_FEATURE_LEVEL_12_1;
+        a.options5.RaytracingTier = D3D12_RAYTRACING_TIER_1_1;
+        a.options7.MeshShaderTier = D3D12_MESH_SHADER_TIER_NOT_SUPPORTED;
+        a.options7.SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+        a.options6 = {};
+        a.options10 = {};
+        a.vrs_contract = {BC250_VKD3D_VRS_CONTRACT_REVISION, 0, 0, 0, 0, 0, 0, 0};
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "Profile B1 (Oberon RT 1.1)");
+        if (caps) {
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_3DPIPELINELEVEL l7{};
+            const HRESULT hr7 = get(caps, D3D12DDICAPS_TYPE_3DPIPELINESUPPORT, l7);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hr4 == S_OK && l4 == D3D12DDI_3DPIPELINELEVEL_12_1 && hr7 == S_OK &&
+                      l7 == D3D12DDI_3DPIPELINELEVEL_12_1 && hro == S_OK &&
+                      o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_1_1 &&
+                      o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
+                      o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED,
+                  "Profile B1 (Oberon RT 1.1 only): RT=1.1, Mesh/VRS/SF=0, 1074=12_1, 1007=12_1");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    {
+        // B2: Oberon RT 1.2 + SM 6.9 at DDI >= 94, still no VRS
+        Answers a = profile_c1();
+        a.max_level = D3D_FEATURE_LEVEL_12_1;
+        a.max_model = D3D_SHADER_MODEL_6_9;
+        a.options1.WaveOps = TRUE;
+        a.options1.Int64ShaderOps = TRUE;
+        a.options4.Native16BitShaderOpsSupported = TRUE;
+        a.options5.RaytracingTier = static_cast<D3D12_RAYTRACING_TIER>(engine_ddi::rt12::kTier);
+        a.options7.MeshShaderTier = D3D12_MESH_SHADER_TIER_NOT_SUPPORTED;
+        a.options7.SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+        a.options6 = {};
+        a.options10 = {};
+        a.vrs_contract = {BC250_VKD3D_VRS_CONTRACT_REVISION, 0, 0, 0, 0, 0, 0, 0};
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "Profile B2 (Oberon RT 1.2)");
+        if (caps) {
+            const HRESULT hrt = engine_ddi::set_raytracing_tier12_reporting(caps, true);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o94{}, o92{};
+            D3D12DDIARG_GETCAPS r94{D3D12DDICAPS_TYPE_D3D12_OPTIONS, nullptr, &o94, sizeof(o94)};
+            D3D12DDIARG_GETCAPS r92{D3D12DDICAPS_TYPE_D3D12_OPTIONS, nullptr, &o92, sizeof(o92)};
+            const HRESULT hr94 = engine_ddi::build_caps(caps, 94, &r94);
+            const HRESULT hr92 = engine_ddi::build_caps(caps, 92, &r92);
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            check(hrt == S_OK && hr94 == S_OK && hr92 == S_OK && hr4 == S_OK &&
+                      static_cast<UINT>(o94.RaytracingTier) == engine_ddi::rt12::kTier &&
+                      o92.RaytracingTier == D3D12DDI_RAYTRACING_TIER_1_1 &&
+                      l4 == D3D12DDI_3DPIPELINELEVEL_12_1,
+                  "Profile B2 (Oberon RT 1.2 + SM 6.9, no VRS): RT=1.2@94, RT=1.1@92, 1074 stays 12_1");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+
+    // ---- Profile C: Full DX12 Ultimate GPU ----
+    {
+        // C1: Standard Full DX12 Ultimate (SM 6.8, RT 1.1, Mesh 1, VRS Tier 2 tile=8, SF 0.9)
+        const Answers a = profile_c1();
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "Profile C1 (Full DX12 Ultimate)");
+        if (caps) {
+            HRESULT hr4 = E_FAIL, hr4_121 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            const D3D12DDI_3DPIPELINELEVEL l4_121 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_1, hr4_121);
+            D3D12DDI_3DPIPELINELEVEL l7{};
+            const HRESULT hr7 = get(caps, D3D12DDICAPS_TYPE_3DPIPELINESUPPORT, l7);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            const ModelList ml = model_list(caps);
+            D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 sf{};
+            sf.Desc.Type = D3D12DDI_SHADING_RATE_COMBINER_0073_MINLOD;
+            sf.Desc.LODRegion = {16, 16};
+            sf.TargetedResource = {1920, 1080, 1, 1};
+            const HRESULT hrsf = query_1070(caps, sf);
+            check(hr4 == S_OK && l4 == D3D12DDI_3DPIPELINELEVEL_12_2 &&
+                      hr4_121 == S_OK && l4_121 == D3D12DDI_3DPIPELINELEVEL_12_1 &&
+                      hr7 == S_OK && l7 == D3D12DDI_3DPIPELINELEVEL_12_1 &&
+                      hro == S_OK &&
+                      o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_1_1 &&
+                      o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_1 &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                      o.ShadingRateImageTileSize == 8 &&
+                      o.AdditionalShadingRatesSupported == TRUE &&
+                      o.PerPrimitiveShadingRateSupportedWithViewportIndexing == TRUE &&
+                      o.VariableRateShadingSumCombinerSupported == TRUE &&
+                      o.MeshShaderPerPrimitiveShadingRateSupported == TRUE &&
+                      o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_0_9 &&
+                      o.TiledResourcesTier == D3D12DDI_TILED_RESOURCES_TIER_3 &&
+                      o.ResourceBindingTier == D3D12DDI_RESOURCE_BINDING_TIER_3 &&
+                      o.ResourceHeapTier == D3D12DDI_RESOURCE_HEAP_TIER_2 &&
+                      o.ConservativeRasterizationTier == D3D12DDI_CONSERVATIVE_RASTERIZATION_TIER_3 &&
+                      ml.hr == S_OK && ml.count == 10 && ml.models[ml.count - 1] == D3D12DDI_SHADER_MODEL_6_8_RELEASE_0108 &&
+                      hrsf == S_OK && sf.FeedbackMapSize.Width == 120 && sf.FeedbackMapSize.Height == 68,
+                  "Profile C1 (Full DX12 Ultimate): 1074=12_2 (clamps 12_1), 1007=12_1, all 4 pillars + 1012 + 1070");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    {
+        // C2: Full DX12 Ultimate + RT 1.2 + SM 6.9 + SF 1.0 + Tile Size 16 and 32
+        for (UINT tile : {16u, 32u}) {
+            Answers a = profile_c1();
+            a.max_model = D3D_SHADER_MODEL_6_9;
+            a.options4.Native16BitShaderOpsSupported = TRUE;
+            a.options5.RaytracingTier = static_cast<D3D12_RAYTRACING_TIER>(engine_ddi::rt12::kTier);
+            a.options6.ShadingRateImageTileSize = tile;
+            a.vrs_contract.ShadingRateImageTileSize = tile;
+            a.options7.SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_1_0;
+            engine_ddi::AdapterCaps* caps = query_stub(a, info, "Profile C2");
+            if (caps) {
+                const HRESULT hrt = engine_ddi::set_raytracing_tier12_reporting(caps, true);
+                HRESULT hr4 = E_FAIL;
+                const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+                D3D12DDI_3DPIPELINELEVEL l7{};
+                const HRESULT hr7 = get(caps, D3D12DDICAPS_TYPE_3DPIPELINESUPPORT, l7);
+                D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+                const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+                check(hrt == S_OK && hr4 == S_OK && l4 == D3D12DDI_3DPIPELINELEVEL_12_2 &&
+                          hr7 == S_OK && l7 == D3D12DDI_3DPIPELINELEVEL_12_1 && hro == S_OK &&
+                          static_cast<UINT>(o.RaytracingTier) == engine_ddi::rt12::kTier &&
+                          o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                          o.ShadingRateImageTileSize == tile &&
+                          o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_1_0,
+                      "Profile C2 (RT 1.2 + SM 6.9 + SF 1.0 + tile=%u): 1074=12_2, 1007=12_1", tile);
+                engine_ddi::free_adapter_caps(caps);
+            }
+        }
+    }
+
+    // ---- Profile D: Partial DX12 Ultimate Negative Controls (D1..D14) ----
+    auto run_d = [&](const char* name, auto mutate_ans, auto mutate_caps, auto extra_check) {
+        Answers a = profile_c1();
+        mutate_ans(a);
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, name);
+        if (!caps) return;
+        const HRESULT hrm = mutate_caps(caps);
+        HRESULT hr4 = E_FAIL;
+        const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+        D3D12DDI_3DPIPELINELEVEL l7{};
+        const HRESULT hr7 = get(caps, D3D12DDICAPS_TYPE_3DPIPELINESUPPORT, l7);
+        D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+        const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+        const bool extra = extra_check(caps, o);
+        check(hrm == S_OK && hr4 == S_OK && l4 == D3D12DDI_3DPIPELINELEVEL_12_1 &&
+                  hr7 == S_OK && l7 == D3D12DDI_3DPIPELINELEVEL_12_1 && hro == S_OK && extra,
+              "Profile %s: 1074 drops to 12_1 (got %d), 1007=12_1, extra=%d",
+              name, static_cast<int>(l4), static_cast<int>(extra));
+        engine_ddi::free_adapter_caps(caps);
+    };
+    auto noop_ans = [](Answers&) {};
+    auto noop_caps = [](engine_ddi::AdapterCaps*) { return S_OK; };
+    auto noop_extra = [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089&) { return true; };
+
+    run_d("D1a (no RT)", [](Answers& a) { a.options5.RaytracingTier = D3D12_RAYTRACING_TIER_NOT_SUPPORTED; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED;
+          });
+    run_d("D1b (RT 1.0)", [](Answers& a) { a.options5.RaytracingTier = D3D12_RAYTRACING_TIER_1_0; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED;
+          });
+    run_d("D1c (RT reporting off)", noop_ans,
+          [](engine_ddi::AdapterCaps* c) { return engine_ddi::set_raytracing_tier_reporting(c, false); },
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED;
+          });
+    run_d("D2 (no Mesh)", [](Answers& a) { a.options7.MeshShaderTier = D3D12_MESH_SHADER_TIER_NOT_SUPPORTED; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED &&
+                     !o.MeshShaderPerPrimitiveShadingRateSupported;
+          });
+    run_d("D3a (VRS Tier 1)",
+          [](Answers& a) {
+              a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_1;
+              a.options6.ShadingRateImageTileSize = 0;
+          },
+          noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 &&
+                     o.ShadingRateImageTileSize == 0 && !o.PerPrimitiveShadingRateSupportedWithViewportIndexing;
+          });
+    run_d("D3b (VRS off)",
+          [](Answers& a) { a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED; },
+          noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
+                     o.ShadingRateImageTileSize == 0 && !o.AdditionalShadingRatesSupported &&
+                     !o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                     !o.VariableRateShadingSumCombinerSupported && !o.MeshShaderPerPrimitiveShadingRateSupported;
+          });
+    run_d("D3c (vrs-tier-off)", noop_ans,
+          [](engine_ddi::AdapterCaps* c) { return engine_ddi::set_vrs_reporting(c, false); },
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
+                     o.ShadingRateImageTileSize == 0 && !o.AdditionalShadingRatesSupported &&
+                     !o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                     !o.VariableRateShadingSumCombinerSupported && !o.MeshShaderPerPrimitiveShadingRateSupported;
+          });
+    run_d("D4a (no SamplerFeedback)",
+          [](Answers& a) { a.options7.SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED; }, noop_caps,
+          [&](const engine_ddi::AdapterCaps* c, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 sf{};
+              return o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED &&
+                     query_1070(c, sf) == E_NOTIMPL;
+          });
+    run_d("D4b (sampler-feedback-off)", noop_ans,
+          [](engine_ddi::AdapterCaps* c) { return engine_ddi::set_sampler_feedback_reporting(c, false); },
+          [&](const engine_ddi::AdapterCaps* c, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 sf{};
+              return o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED &&
+                     query_1070(c, sf) == E_NOTIMPL;
+          });
+    run_d("D5 (Binding Tier 2)",
+          [](Answers& a) { a.options.ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_2; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.ResourceBindingTier == D3D12DDI_RESOURCE_BINDING_TIER_2;
+          });
+    run_d("D6 (Tiled Tier 2)",
+          [](Answers& a) { a.options.TiledResourcesTier = D3D12_TILED_RESOURCES_TIER_2; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.TiledResourcesTier == D3D12DDI_TILED_RESOURCES_TIER_2;
+          });
+    run_d("D7 (Heap Tier 1)",
+          [](Answers& a) { a.options.ResourceHeapTier = D3D12_RESOURCE_HEAP_TIER_1; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.ResourceHeapTier == D3D12DDI_RESOURCE_HEAP_TIER_1;
+          });
+    run_d("D8 (ConservativeRaster Tier 2)",
+          [](Answers& a) { a.options.ConservativeRasterizationTier = D3D12_CONSERVATIVE_RASTERIZATION_TIER_2; },
+          noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.ConservativeRasterizationTier == D3D12DDI_CONSERVATIVE_RASTERIZATION_TIER_2;
+          });
+    run_d("D9a (SM 6.4)", [](Answers& a) { a.max_model = D3D_SHADER_MODEL_6_4; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED &&
+                     o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+          });
+    run_d("D9b (SM ceiling 6.4)", noop_ans,
+          [](engine_ddi::AdapterCaps* c) { return engine_ddi::set_shader_model_ceiling(c, D3D_SHADER_MODEL_6_4); },
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED &&
+                     o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+          });
+    run_d("D10 (no DepthBounds)", [](Answers& a) { a.options2.DepthBoundsTestSupported = FALSE; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.DepthBoundsTestSupported == FALSE;
+          });
+    run_d("D11 (no CopyQueueTimestamp)",
+          [](Answers& a) { a.options3.CopyQueueTimestampQueriesSupported = FALSE; }, noop_caps,
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.CopyQueueTimestampQueriesSupported == FALSE;
+          });
+    run_d("D12 (no CastingFullyTypedFormat)",
+          [](Answers& a) { a.options3.CastingFullyTypedFormatSupported = FALSE; }, noop_caps, noop_extra);
+    run_d("D13a (no VPAndRTArrayIndex)",
+          [](Answers& a) {
+              a.options.VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation = FALSE;
+          },
+          noop_caps, noop_extra);
+    run_d("D13b (no WaveOps)", [](Answers& a) { a.options1.WaveOps = FALSE; }, noop_caps, noop_extra);
+    run_d("D13c (no Int64ShaderOps)", [](Answers& a) { a.options1.Int64ShaderOps = FALSE; }, noop_caps, noop_extra);
+    run_d("D14 (feature-level-12-2-off)", noop_ans,
+          [](engine_ddi::AdapterCaps* c) { return engine_ddi::set_feature_level_12_2_reporting(c, false); },
+          [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
+              return o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_1_1 &&
+                     o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_1 &&
+                     o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                     o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_0_9;
+          });
+
+    // ---- Profile E: Fact M922 VRS Emulation Guard Matrix (E1..E6) ----
+    auto run_e = [&](const char* name, auto mutate, D3D12DDI_VARIABLE_SHADING_RATE_TIER want_tier, UINT want_tile) {
+        Answers a = profile_c1();
+        mutate(a);
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, name);
+        if (!caps) return;
+        HRESULT hr4 = E_FAIL;
+        const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+        D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+        const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+        const bool tier_ok = o.VariableShadingRateTier == want_tier && o.ShadingRateImageTileSize == want_tile;
+        const bool companion_ok =
+            want_tier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED
+                ? (!o.AdditionalShadingRatesSupported && !o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                   !o.VariableRateShadingSumCombinerSupported && !o.MeshShaderPerPrimitiveShadingRateSupported)
+                : (!o.PerPrimitiveShadingRateSupportedWithViewportIndexing);
+        check(hr4 == S_OK && hro == S_OK && tier_ok && companion_ok && l4 == D3D12DDI_3DPIPELINELEVEL_12_1,
+              "Profile %s: VRS tier=%d (want %d), tile=%u (want %u), 1074=%d",
+              name, static_cast<int>(o.VariableShadingRateTier), static_cast<int>(want_tier),
+              o.ShadingRateImageTileSize, want_tile, static_cast<int>(l4));
+        engine_ddi::free_adapter_caps(caps);
+    };
+
+    run_e("E1 (no NativePipeline)", [](Answers& a) { a.vrs_contract.NativePipelineShadingRate = 0; },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E2 (EmulatedVrs=1)", [](Answers& a) { a.vrs_contract.EmulatedVrs = 1; },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E3 (ABI 1.12 engine without VRS contract)", [](Answers& a) { a.vrs_contract_unsupported = true; },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E4a-native (Tier 2 tile=0, native pipe=1)",
+          [](Answers& a) {
+              a.options6.ShadingRateImageTileSize = 0;
+              a.vrs_contract.ShadingRateImageTileSize = 0;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E4a-nonative (Tier 2 tile=0, native pipe=0)",
+          [](Answers& a) {
+              a.options6.ShadingRateImageTileSize = 0;
+              a.vrs_contract.NativePipelineShadingRate = 0;
+              a.vrs_contract.ShadingRateImageTileSize = 0;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E4b-tile4 (invalid tile=4)",
+          [](Answers& a) {
+              a.options6.ShadingRateImageTileSize = 4;
+              a.vrs_contract.ShadingRateImageTileSize = 4;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E4b-tile64 (invalid tile=64)",
+          [](Answers& a) {
+              a.options6.ShadingRateImageTileSize = 64;
+              a.vrs_contract.ShadingRateImageTileSize = 64;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E4b-mismatch (tile mismatch 8 vs 16)",
+          [](Answers& a) {
+              a.options6.ShadingRateImageTileSize = 8;
+              a.vrs_contract.ShadingRateImageTileSize = 16;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E5a (NativeAttachment=0)", [](Answers& a) { a.vrs_contract.NativeAttachmentShadingRate = 0; },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E5b (NativePrimitive=0)", [](Answers& a) { a.vrs_contract.NativePrimitiveShadingRate = 0; },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E5c (NonTrivialCombinerOps=0)", [](Answers& a) { a.vrs_contract.NonTrivialCombinerOps = 0; },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E6 (unanswered OPTIONS6)", [](Answers& a) { a.unsupported = D3D12_FEATURE_D3D12_OPTIONS6; },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+
+    // ---- Profile F1 & F2: GetCaps(1070) Sampler Feedback ----
+    {
+        // F1: disabled -> E_NOTIMPL and caller buffer sentinel untouched
+        Answers a = profile_c1();
+        a.options7.SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "Profile F1 (1070 disabled)");
+        if (caps) {
+            D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 sf;
+            std::memset(&sf, 0xEE, sizeof(sf));
+            const HRESULT hr = query_1070(caps, sf);
+            check(hr == E_NOTIMPL && untouched(&sf, sizeof(sf)),
+                  "Profile F1: GetCaps(1070) when SF disabled -> E_NOTIMPL, sentinel untouched (hr %08lx)",
+                  static_cast<unsigned long>(hr));
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    {
+        // F2: enabled -> exact math and strict input validation
+        const Answers a = profile_c1();
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "Profile F2 (1070 enabled)");
+        if (caps) {
+            D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 sf{};
+            sf.Desc.Type = D3D12DDI_SHADING_RATE_COMBINER_0073_MINLOD;
+            sf.Desc.LODRegion = {16, 16};
+            sf.TargetedResource = {1920, 1080, 1, 1};
+            HRESULT hr = query_1070(caps, sf);
+            check(hr == S_OK && sf.FeedbackMapSize.Width == 120 && sf.FeedbackMapSize.Height == 68,
+                  "Profile F2a: MINLOD 1920x1080/{16,16} -> {120,68} (hr %08lx, got {%llu,%llu})",
+                  static_cast<unsigned long>(hr), static_cast<unsigned long long>(sf.FeedbackMapSize.Width),
+                  static_cast<unsigned long long>(sf.FeedbackMapSize.Height));
+
+            sf = {};
+            sf.Desc.Type = D3D12DDI_SHADING_RATE_COMBINER_0073_TILED;
+            sf.Desc.LODRegion = {4, 8};
+            sf.TargetedResource = {1000, 1000, 2, 4};
+            hr = query_1070(caps, sf);
+            check(hr == S_OK && sf.FeedbackMapSize.Width == 250 && sf.FeedbackMapSize.Height == 125,
+                  "Profile F2b: TILED 1000x1000/{4,8} -> {250,125} (hr %08lx, got {%llu,%llu})",
+                  static_cast<unsigned long>(hr), static_cast<unsigned long long>(sf.FeedbackMapSize.Width),
+                  static_cast<unsigned long long>(sf.FeedbackMapSize.Height));
+
+            auto bad_1070 = [&](D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 req) {
+                req.FeedbackMapSize = {0xDEAD, 0xBEEF};
+                const HRESULT r = query_1070(caps, req);
+                return r == E_INVALIDARG && req.FeedbackMapSize.Width == 0xDEAD && req.FeedbackMapSize.Height == 0xBEEF;
+            };
+            D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073 valid{};
+            valid.Desc.Type = D3D12DDI_SHADING_RATE_COMBINER_0073_MINLOD;
+            valid.Desc.LODRegion = {16, 16};
+            valid.TargetedResource = {256, 256, 1, 1};
+            bool all_refused = true;
+            { auto b = valid; b.Desc.LODRegion = {6, 6}; all_refused &= bad_1070(b); }
+            { auto b = valid; b.Desc.LODRegion = {2, 4}; all_refused &= bad_1070(b); }
+            { auto b = valid; b.Desc.LODRegion = {512, 16}; all_refused &= bad_1070(b); }
+            { auto b = valid; b.TargetedResource.Width = 0; all_refused &= bad_1070(b); }
+            { auto b = valid; b.TargetedResource.Height = 0; all_refused &= bad_1070(b); }
+            { auto b = valid; b.TargetedResource.DepthOrArraySize = 0; all_refused &= bad_1070(b); }
+            { auto b = valid; b.TargetedResource.MipLevels = 0; all_refused &= bad_1070(b); }
+            { auto b = valid; b.Desc.Type = static_cast<D3D12DDI_SAMPLER_FEEDBACK_TYPE_0073>(2); all_refused &= bad_1070(b); }
+            UINT dummy_info = 0;
+            all_refused &= (query_1070(caps, valid, &dummy_info) == E_INVALIDARG);
+            all_refused &= (query_1070(caps, valid, nullptr, sizeof(valid) - 4) == E_INVALIDARG);
+            check(all_refused,
+                  "Profile F2c: 1070 rejects non-pow2/{<4,>256}/zero dims/bad Type/pInfo/DataSize with E_INVALIDARG");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
     // engine-ddi's log sink is stderr here (log_line, AMDGPU_WDDM_LOG=stderr). The refusals this test provokes log
     // there by design; they are expected output, not failures, so they go to stdout in order with the ok/FAIL lines.
@@ -2096,6 +2644,7 @@ int wmain(int argc, wchar_t** argv) {
         test_shader_model(info);
         test_raytracing_tier12(info);
         test_surface_layouts(info);
+        test_dx12_ultimate_profiles(info);
 #if defined(D3D12DDI_BUILD_VERSION_0119)
         test_ladder_caps(info);
         test_partial_caps(info);

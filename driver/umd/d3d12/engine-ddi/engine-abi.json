@@ -1,36 +1,36 @@
 {
   "schema": 2,
   "description": "The engine ABI engine-ddi builds against. tools/build/build-engine-ddi.ps1 refuses a header whose SHA-256 differs, and an engine DLL that is not the one its -Flavour pins. The release and the lab flavour (BD-167) are two builds of one source line, so each pins its own DLL; tools/build/engine_abi.py selects one, with the semantics of tools/release/release_flavour.py. Each flavour also pins the 32-bit (WoW64) engine DLL of the same commit in its 'x86' object, which build-engine-ddi.ps1 -Arch x86 selects (engine_abi.py --arch).",
-  "abi_version": "1.12",
-  "header_revision": "Textures on CPU-visible heaps and surface description queries (V16, r10-draft), ABI 1.12",
+  "abi_version": "1.13",
+  "header_revision": "Native Vulkan VRS provenance contract (V17, r11-draft), ABI 1.13",
   "repository": "vkd3d-proton fork of this project",
-  "branch": "t39/fixpkg3-land",
-  "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+  "branch": "t39/multi-gpu-p3-dx12-ultimate",
+  "commit": "b80d470bbd8241fd26299870c08b326f67df129c",
   "source_checkout": "scratch/forksync/vkd3d-proton",
   "header_path": "libs/ddi/bc250_vkd3d_engine.h",
-  "header_sha256": "12347e4e97f002f599dacbd9ddc5389eac97880bf7ec29cf92f3f1dd3b227e9d",
+  "header_sha256": "1dde1822603c1c7f31e32ed92a0f5e6dd645de43d6ead46ed3f206a40e79c0d9",
   "vulkan_headers_path": "khronos/Vulkan-Headers/include",
   "vulkan_headers_commit": "ee2ec5fd83dafce291024683b50dc89219333076",
   "engine_dll": "amdgpu_wddm_vkd3d.dll",
   "flavours": {
     "release": {
-      "engine_dll_dir": "scratch/t39/fixpkg3-land/engine-pins/release-x64/o/libs/ddi",
-      "engine_dll_sha256": "379c75f838b176cfc97d891cf173a77f5d1cd0b3e73417813971bc8b0a921d32",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Version 0.7.216.113-tester.39; t39/fixpkg3-land 1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+      "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/release-x64/o/libs/ddi",
+      "engine_dll_sha256": "pending",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl; t39/multi-gpu-p3-dx12-ultimate b80d470bbd8241fd26299870c08b326f67df129c",
       "x86": {
-        "engine_dll_dir": "scratch/t39/fixpkg3-land/engine-pins/release-x86/o/libs/ddi",
-        "engine_dll_sha256": "b36953fc60ccef9ea3a4afa722ac0070c3b6fe4f7297339f8f96af78ac749896",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86 -Version 0.7.216.113-tester.39; t39/fixpkg3-land 1f9068f4a94a54047f19bb12c6b01b47f88f3b49"
+        "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/release-x86/o/libs/ddi",
+        "engine_dll_sha256": "pending",
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86; t39/multi-gpu-p3-dx12-ultimate b80d470bbd8241fd26299870c08b326f67df129c"
       }
     },
     "lab": {
-      "engine_dll_dir": "scratch/t39/fixpkg3-land/engine-pins/lab-x64/o/libs/ddi",
-      "engine_dll_sha256": "b0a648ffd1fbee57abd3d6fb0dae635cca06382cf907157b19e40fe8f0580cfd",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Version 0.7.216.113-tester.39; t39/fixpkg3-land 1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+      "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/lab-x64/o/libs/ddi",
+      "engine_dll_sha256": "pending",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab; t39/multi-gpu-p3-dx12-ultimate b80d470bbd8241fd26299870c08b326f67df129c",
       "x86": {
-        "engine_dll_dir": "scratch/t39/fixpkg3-land/engine-pins/lab-x86/o/libs/ddi",
-        "engine_dll_sha256": "40166546acb45cf84fa7a98d20976c5b2e06aa1f92df565ff8bf9c2918f99286",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86 -Version 0.7.216.113-tester.39; t39/fixpkg3-land 1f9068f4a94a54047f19bb12c6b01b47f88f3b49"
+        "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/lab-x86/o/libs/ddi",
+        "engine_dll_sha256": "pending",
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86; t39/multi-gpu-p3-dx12-ultimate b80d470bbd8241fd26299870c08b326f67df129c"
       }
     }
   }

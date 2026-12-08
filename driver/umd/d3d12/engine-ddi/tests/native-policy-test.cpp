@@ -241,8 +241,8 @@ int main() {
     g_reported = S_OK;
     core.pfnCreateSamplerFeedbackUnorderedAccessView(device, no_resource, no_resource,
                                                      D3D12DDI_CPU_DESCRIPTOR_HANDLE{});
-    check(g_reported == E_OUTOFMEMORY,
-          "D117 CreateSamplerFeedbackUnorderedAccessView: a void create reports E_OUTOFMEMORY (reported %08lx)",
+    check(g_reported == E_INVALIDARG,
+          "D117 CreateSamplerFeedbackUnorderedAccessView: implemented slot refuses zero dest with E_INVALIDARG (reported %08lx)",
           static_cast<unsigned long>(g_reported));
 
     // D83 RetrieveShaderComment: the empty comment, which is one character, the terminator alone. Not a creation

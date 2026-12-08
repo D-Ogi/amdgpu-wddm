@@ -33,6 +33,7 @@ static_assert(sizeof(D3D12DDI_OPTIONS_DATA_0090) == 4, "1077: H:11127-11131");
 static_assert(sizeof(D3D12DDI_OPTIONS_DATA_0091) == 16, "1078: H:11143-11150");
 static_assert(sizeof(D3D12DDI_OPTIONS_DATA_0093) == 8, "1079: H:11254-11259");
 static_assert(sizeof(D3D12DDI_SHADER_MODEL_6_8_OPTIONS_0110) == 8, "1091: H:13671-13679");
+static_assert(sizeof(D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073) == 56, "1070: sampler feedback caps");
 
 // ---- Enums passed through by value ------------------------------------------------------------------------------------
 static_assert(D3D12DDI_RESOURCE_BINDING_TIER_1 == static_cast<int>(D3D12_RESOURCE_BINDING_TIER_1) &&
@@ -55,6 +56,16 @@ static_assert(D3D12DDI_SHADER_MIN_PRECISION_10_BIT == static_cast<int>(D3D12_SHA
 // Tier 1 is the only mesh shader tier at 0092 (H:9353-9357), and the DDI and API values are equal.
 static_assert(D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED == static_cast<int>(D3D12_MESH_SHADER_TIER_NOT_SUPPORTED) &&
               D3D12DDI_MESH_SHADER_TIER_1 == static_cast<int>(D3D12_MESH_SHADER_TIER_1), "mesh shader tier");
+static_assert(D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED ==
+                  static_cast<int>(D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED) &&
+              D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 == static_cast<int>(D3D12_VARIABLE_SHADING_RATE_TIER_1) &&
+              D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 == static_cast<int>(D3D12_VARIABLE_SHADING_RATE_TIER_2),
+              "variable shading rate tier");
+static_assert(D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED ==
+                  static_cast<int>(D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED) &&
+              D3D12DDI_SAMPLER_FEEDBACK_TIER_0_9 == static_cast<int>(D3D12_SAMPLER_FEEDBACK_TIER_0_9) &&
+              D3D12DDI_SAMPLER_FEEDBACK_TIER_1_0 == static_cast<int>(D3D12_SAMPLER_FEEDBACK_TIER_1_0),
+              "sampler feedback tier");
 // The view instancing tiers at 0092 are NOT_SUPPORTED to 3 (H:6370-6376), the same four values as the API's.
 static_assert(D3D12DDI_VIEW_INSTANCING_TIER_NOT_SUPPORTED ==
                   static_cast<int>(D3D12_VIEW_INSTANCING_TIER_NOT_SUPPORTED) &&
@@ -89,8 +100,11 @@ public:
     BC250_VKD3D_VIEW_INSTANCING_CONTRACT view_contract;
     D3D12_FEATURE_DATA_D3D12_OPTIONS4 options4;
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS6 options6;   // VariableShadingRateTier, TileSize, AdditionalShadingRates
     D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7;   // MeshShaderTier, SamplerFeedbackTier
     D3D12_FEATURE_DATA_D3D12_OPTIONS9 options9;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS10 options10; // SumCombiner, MeshShaderPerPrimitiveShadingRate
+    BC250_VKD3D_VRS_CONTRACT vrs_contract;        // ABI 1.13 V17 M922 native VRS provenance contract
     D3D12_FEATURE_DATA_D3D12_OPTIONS11 options11;
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12;
     D3D12_FEATURE_DATA_D3D12_OPTIONS13 options13;
@@ -106,6 +120,9 @@ public:
     MemoryArchitecturePolicy memory_policy;     // all Default until set_memory_architecture_policy
     bool partial_graphics_programs{};
     bool report_raytracing_tier{true};          // the driver's default; set_raytracing_tier_reporting takes it back
+    bool report_vrs{true};                      // subtractive bisect control (vrs-tier-off)
+    bool report_sampler_feedback{true};         // subtractive bisect control (sampler-feedback-off)
+    bool report_feature_level_12_2{true};       // subtractive bisect control (feature-level-12-2-off)
     // Tier 1.2 and shader model 6.9: off in the library, set_raytracing_tier12_reporting turns them on (the shell
     // does; only a lab-flavour shell has an off switch, the experiment raytracing-tier12-off). Off, the answers are
     // 6_8 and 1_1 at most.
@@ -216,11 +233,65 @@ bool mesh_shaders(const AdapterCaps& c) noexcept {
            reported_shader_model(c) >= D3D_SHADER_MODEL_6_5;
 }
 
-// Feature level 12_2 needs raytracing tier 1.1, mesh shaders, VRS tier 2 and sampler feedback (DirectX-Specs
-// D3D12_FeatureLevel12_2.md). build_caps reports no VRS and no sampler feedback while their DDI slots are
-// fail-safes (SLOTS.md), so its ceiling is 12_1 whatever the mesh shader tier says; 3DPIPELINESUPPORT has the
-// same ceiling by contract (H:10368-10373).
-constexpr D3D12DDI_3DPIPELINELEVEL kLevelCeiling = D3D12DDI_3DPIPELINELEVEL_12_1;
+bool valid_vrs_tile_size(UINT s) noexcept { return s == 8u || s == 16u || s == 32u; }
+
+// M922-guarded native VRS tier derivation (zero PCI-ID checks). Fails closed on older ABI 1.12 engines
+// (zeroed vrs_contract) and whenever EmulatedVrs != 0 or NativePipelineShadingRate == 0.
+D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noexcept {
+    if (!c.report_vrs) return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    if (c.vrs_contract.Revision != BC250_VKD3D_VRS_CONTRACT_REVISION)
+        return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    if (c.vrs_contract.EmulatedVrs != 0u || c.vrs_contract.NativePipelineShadingRate == 0u)
+        return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    if (c.options6.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_1)
+        return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    if (c.options6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 &&
+        c.vrs_contract.NativePrimitiveShadingRate != 0u &&
+        c.vrs_contract.NativeAttachmentShadingRate != 0u &&
+        c.vrs_contract.NonTrivialCombinerOps != 0u &&
+        valid_vrs_tile_size(c.options6.ShadingRateImageTileSize) &&
+        c.vrs_contract.ShadingRateImageTileSize == c.options6.ShadingRateImageTileSize) {
+        return D3D12DDI_VARIABLE_SHADING_RATE_TIER_2;
+    }
+    return D3D12DDI_VARIABLE_SHADING_RATE_TIER_1;
+}
+
+D3D12DDI_SAMPLER_FEEDBACK_TIER effective_sampler_feedback_tier(const AdapterCaps& c) noexcept {
+    if (!c.report_sampler_feedback) return D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+    if (reported_shader_model(c) < D3D_SHADER_MODEL_6_5) return D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+    if (c.options7.SamplerFeedbackTier >= D3D12_SAMPLER_FEEDBACK_TIER_1_0)
+        return D3D12DDI_SAMPLER_FEEDBACK_TIER_1_0;
+    if (c.options7.SamplerFeedbackTier >= D3D12_SAMPLER_FEEDBACK_TIER_0_9)
+        return D3D12DDI_SAMPLER_FEEDBACK_TIER_0_9;
+    return D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+}
+
+// DirectX-Specs D3D12_FeatureLevel12_2.md full admission check evaluated over effective reported caps.
+bool fl12_2_admitted(const AdapterCaps& c) noexcept {
+    if (!c.report_feature_level_12_2) return false;
+    if (c.levels.MaxSupportedFeatureLevel < D3D_FEATURE_LEVEL_12_2) return false;
+    // The 4 DX12 Ultimate pillars (all evaluated after M922/contract/switch gates):
+    if (!(c.report_raytracing_tier && c.options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)) return false;
+    if (!mesh_shaders(c)) return false;
+    if (effective_vrs_tier(c) < D3D12DDI_VARIABLE_SHADING_RATE_TIER_2) return false;
+    if (effective_sampler_feedback_tier(c) < D3D12DDI_SAMPLER_FEEDBACK_TIER_0_9) return false;
+    // DirectX-Specs D3D12_FeatureLevel12_2.md mandatory baseline tiers and features:
+    if (reported_shader_model(c) < D3D_SHADER_MODEL_6_5) return false;
+    if (c.options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3) return false;
+    if (c.options.TiledResourcesTier < D3D12_TILED_RESOURCES_TIER_3) return false;
+    if (c.options.ResourceHeapTier < D3D12_RESOURCE_HEAP_TIER_2) return false;
+    if (c.options.ConservativeRasterizationTier < D3D12_CONSERVATIVE_RASTERIZATION_TIER_3) return false;
+    if (!c.options.VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation) return false;
+    if (!c.options.OutputMergerLogicOp) return false;
+    if (!c.options.TypedUAVLoadAdditionalFormats) return false;
+    if (!c.options.ROVsSupported) return false;
+    if (!c.options1.WaveOps || !c.options1.Int64ShaderOps) return false;
+    if (!c.options2.DepthBoundsTestSupported) return false;
+    if (!c.options3.CopyQueueTimestampQueriesSupported || !c.options3.CastingFullyTypedFormatSupported) return false;
+    return true;
+}
+
+constexpr D3D12DDI_3DPIPELINELEVEL kLevelCeiling = D3D12DDI_3DPIPELINELEVEL_12_2;
 
 D3D12DDI_3DPIPELINELEVEL pipeline_level(D3D_FEATURE_LEVEL level) noexcept {
     switch (level) {
@@ -254,7 +325,10 @@ constexpr UINT32 kMaxSurfaceEquations = 4096u;
 D3D12DDI_3DPIPELINELEVEL lower(D3D12DDI_3DPIPELINELEVEL a, D3D12DDI_3DPIPELINELEVEL b) noexcept { return a < b ? a : b; }
 
 D3D12DDI_3DPIPELINELEVEL driver_level(const AdapterCaps& c) noexcept {
-    return lower(pipeline_level(c.levels.MaxSupportedFeatureLevel), kLevelCeiling);
+    const D3D12DDI_3DPIPELINELEVEL engine_level = lower(pipeline_level(c.levels.MaxSupportedFeatureLevel), kLevelCeiling);
+    if (engine_level >= D3D12DDI_3DPIPELINELEVEL_12_2)
+        return fl12_2_admitted(c) ? D3D12DDI_3DPIPELINELEVEL_12_2 : D3D12DDI_3DPIPELINELEVEL_12_1;
+    return engine_level;
 }
 
 // Node-indexed types: *pInfo is the node index (H:152-155, H:250-253). A null pInfo is taken as node 0
@@ -264,6 +338,7 @@ bool node_zero(const D3D12DDIARG_GETCAPS& r) noexcept { return !r.pInfo || *stat
 const char* feature_name(D3D12_FEATURE f) noexcept {
     if (static_cast<UINT32>(f) == BC250_VKD3D_FEATURE_VIEW_INSTANCING_CONTRACT) return "VIEW_INSTANCING_CONTRACT";
     if (static_cast<UINT32>(f) == BC250_VKD3D_FEATURE_SURFACE_EQUATIONS) return "SURFACE_EQUATIONS";
+    if (static_cast<UINT32>(f) == BC250_VKD3D_FEATURE_VRS_CONTRACT) return "VRS_CONTRACT";
     switch (f) {
     case D3D12_FEATURE_FEATURE_LEVELS: return "FEATURE_LEVELS";
     case D3D12_FEATURE_SHADER_MODEL: return "SHADER_MODEL";
@@ -275,8 +350,10 @@ const char* feature_name(D3D12_FEATURE f) noexcept {
     case D3D12_FEATURE_D3D12_OPTIONS3: return "D3D12_OPTIONS3";
     case D3D12_FEATURE_D3D12_OPTIONS4: return "D3D12_OPTIONS4";
     case D3D12_FEATURE_D3D12_OPTIONS5: return "D3D12_OPTIONS5";
+    case D3D12_FEATURE_D3D12_OPTIONS6: return "D3D12_OPTIONS6";
     case D3D12_FEATURE_D3D12_OPTIONS7: return "D3D12_OPTIONS7";
     case D3D12_FEATURE_D3D12_OPTIONS9: return "D3D12_OPTIONS9";
+    case D3D12_FEATURE_D3D12_OPTIONS10: return "D3D12_OPTIONS10";
     case D3D12_FEATURE_D3D12_OPTIONS11: return "D3D12_OPTIONS11";
     case D3D12_FEATURE_D3D12_OPTIONS12: return "D3D12_OPTIONS12";
     case D3D12_FEATURE_D3D12_OPTIONS13: return "D3D12_OPTIONS13";
@@ -369,7 +446,21 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
                            ? D3D12DDI_RAYTRACING_TIER_1_1
                            : D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED;
     if (tier12_reported(c, ddi_version)) o.RaytracingTier = static_cast<D3D12DDI_RAYTRACING_TIER>(rt12::kTier);
-    o.VariableShadingRateTier = D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    o.VariableShadingRateTier = effective_vrs_tier(c);
+    o.AdditionalShadingRatesSupported =
+        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 && c.options6.AdditionalShadingRatesSupported)
+            ? TRUE : FALSE;
+    o.ShadingRateImageTileSize =
+        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_2) ? c.options6.ShadingRateImageTileSize : 0u;
+    o.PerPrimitiveShadingRateSupportedWithViewportIndexing =
+        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+         c.options6.PerPrimitiveShadingRateSupportedWithViewportIndexing) ? TRUE : FALSE;
+    o.VariableRateShadingSumCombinerSupported =
+        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 &&
+         c.options10.VariableRateShadingSumCombinerSupported) ? TRUE : FALSE;
+    o.MeshShaderPerPrimitiveShadingRateSupported =
+        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 && mesh_shaders(c) &&
+         c.options10.MeshShaderPerPrimitiveShadingRateSupported) ? TRUE : FALSE;
     // Mesh shaders: the engine's own tier, which it derives from VK_EXT_mesh_shader and the two features it needs
     // (vkd3d-proton device.c, d3d12_device_determine_mesh_shader_tier: meshShader and taskShader both VK_TRUE, else
     // NOT_SUPPORTED). The only tier at 0092 is 1 (H:9353-9357), so a higher answer of a later engine is reported as
@@ -381,7 +472,7 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
     // no engine answer at all (no D3D12_FEATURE field carries it) and stays FALSE.
     o.MeshShaderSupportsFullRangeRenderTargetArrayIndex =
         mesh_shaders(c) && c.options9.MeshShaderSupportsFullRangeRenderTargetArrayIndex;
-    o.SamplerFeedbackTier = D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+    o.SamplerFeedbackTier = effective_sampler_feedback_tier(c);
     o.ProgrammableSamplePositionsTier = D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED;
     // Older engines report a tier despite rejecting valid repeated-layer PSOs.
     // Require the optional full-domain contract as well as this adapter's OPTIONS3.
@@ -556,8 +647,12 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
             sizeof(c->view_contract), false},
         {D3D12_FEATURE_D3D12_OPTIONS4, &c->options4, sizeof(c->options4), false},
         {D3D12_FEATURE_D3D12_OPTIONS5, &c->options5, sizeof(c->options5), false},
+        {D3D12_FEATURE_D3D12_OPTIONS6, &c->options6, sizeof(c->options6), false},
         {D3D12_FEATURE_D3D12_OPTIONS7, &c->options7, sizeof(c->options7), false},
         {D3D12_FEATURE_D3D12_OPTIONS9, &c->options9, sizeof(c->options9), false},
+        {D3D12_FEATURE_D3D12_OPTIONS10, &c->options10, sizeof(c->options10), false},
+        {static_cast<D3D12_FEATURE>(BC250_VKD3D_FEATURE_VRS_CONTRACT), &c->vrs_contract,
+            sizeof(c->vrs_contract), false},
         {D3D12_FEATURE_D3D12_OPTIONS11, &c->options11, sizeof(c->options11), false},
         {D3D12_FEATURE_D3D12_OPTIONS12, &c->options12, sizeof(c->options12), false},
         {D3D12_FEATURE_D3D12_OPTIONS13, &c->options13, sizeof(c->options13), false},
@@ -652,6 +747,12 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
              static_cast<unsigned>(c->shader_model.HighestShaderModel), c->options14.AdvancedTextureOpsSupported,
              c->options14.WriteableMSAATexturesSupported, c->options21.SampleCmpGradientAndBiasSupported,
              c->options21.ExtendedCommandInfoSupported);
+    log_line("QueryAdapterCaps: DX12U FL=%x(1074=%d) RT=%d Mesh=%d VRS=%d(rev=%u,pipe=%u,emu=%u,tile=%u) SF=%d",
+             static_cast<unsigned>(c->levels.MaxSupportedFeatureLevel), static_cast<int>(driver_level(*c)),
+             static_cast<int>(c->options5.RaytracingTier), mesh_shaders(*c) ? 1 : 0,
+             static_cast<int>(effective_vrs_tier(*c)), c->vrs_contract.Revision,
+             c->vrs_contract.NativePipelineShadingRate, c->vrs_contract.EmulatedVrs,
+             c->vrs_contract.ShadingRateImageTileSize, static_cast<int>(effective_sampler_feedback_tier(*c)));
     *out = c;
     return S_OK;
 }
@@ -693,6 +794,30 @@ HRESULT set_shader_model_ceiling(AdapterCaps* caps, D3D_SHADER_MODEL ceiling) no
     log_line("shader model ceiling %x (engine %x): reported %x", static_cast<unsigned>(ceiling),
              static_cast<unsigned>(caps->shader_model.HighestShaderModel),
              static_cast<unsigned>(reported_shader_model(*caps)));
+    return S_OK;
+}
+
+HRESULT set_vrs_reporting(AdapterCaps* caps, bool report) noexcept {
+    if (!caps) return E_INVALIDARG;
+    caps->report_vrs = report;
+    log_line("vrs tier reporting %s (effective tier %d)", report ? "on" : "off",
+             static_cast<int>(effective_vrs_tier(*caps)));
+    return S_OK;
+}
+
+HRESULT set_sampler_feedback_reporting(AdapterCaps* caps, bool report) noexcept {
+    if (!caps) return E_INVALIDARG;
+    caps->report_sampler_feedback = report;
+    log_line("sampler feedback reporting %s (effective tier %d)", report ? "on" : "off",
+             static_cast<int>(effective_sampler_feedback_tier(*caps)));
+    return S_OK;
+}
+
+HRESULT set_feature_level_12_2_reporting(AdapterCaps* caps, bool report) noexcept {
+    if (!caps) return E_INVALIDARG;
+    caps->report_feature_level_12_2 = report;
+    log_line("feature level 12_2 reporting %s (driver level %d)", report ? "on" : "off",
+             static_cast<int>(driver_level(*caps)));
     return S_OK;
 }
 
@@ -747,6 +872,7 @@ bool caps_type_reads_engine(UINT type) noexcept {
     case D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN:
     case D3D12DDICAPS_TYPE_OPTIONS_0090:
     case D3D12DDICAPS_TYPE_OPTIONS_0091:
+    case D3D12DDICAPS_TYPE_SAMPLER_FEEDBACK_0073:
 #if defined(D3D12DDI_BUILD_VERSION_0119)
     case D3D12DDICAPS_TYPE_OPTIONS_0102:
     case D3D12DDICAPS_TYPE_OPTIONS1_0103:
@@ -882,6 +1008,23 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
         d->UnrestrictedVertexElementAlignmentSupported = c.options13.UnrestrictedVertexElementAlignmentSupported;
         d->InvertedViewportHeightFlipsYSupported = c.options13.InvertedViewportHeightFlipsYSupported;
         d->InvertedViewportDepthFlipsZSupported = c.options13.InvertedViewportDepthFlipsZSupported;
+        return S_OK;
+    }
+    case D3D12DDICAPS_TYPE_SAMPLER_FEEDBACK_0073: {
+        if (effective_sampler_feedback_tier(c) == D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED) return E_NOTIMPL;
+        if (r.pInfo) return E_INVALIDARG;
+        auto* d = payload<D3D12DDICAPS_SAMPLER_FEEDBACK_CAPS_0073>(r);
+        if (!d) return E_INVALIDARG;
+        if (d->Desc.Type != D3D12DDI_SHADING_RATE_COMBINER_0073_MINLOD &&
+            d->Desc.Type != D3D12DDI_SHADING_RATE_COMBINER_0073_TILED)
+            return E_INVALIDARG;
+        auto valid_region = [](UINT v) noexcept { return v >= 4u && v <= 256u && (v & (v - 1u)) == 0u; };
+        if (!valid_region(d->Desc.LODRegion.Width) || !valid_region(d->Desc.LODRegion.Height)) return E_INVALIDARG;
+        if (d->TargetedResource.Width < 1u || d->TargetedResource.Height < 1u ||
+            d->TargetedResource.DepthOrArraySize < 1u || d->TargetedResource.MipLevels < 1u)
+            return E_INVALIDARG;
+        d->FeedbackMapSize.Width = (d->TargetedResource.Width - 1u) / d->Desc.LODRegion.Width + 1u;
+        d->FeedbackMapSize.Height = (d->TargetedResource.Height - 1u) / d->Desc.LODRegion.Height + 1u;
         return S_OK;
     }
 #if defined(D3D12DDI_BUILD_VERSION_0119)

@@ -908,6 +908,12 @@ HRESULT set_raytracing_tier12_reporting(AdapterCaps* caps, bool report) noexcept
 // rule as set_memory_architecture_policy.
 HRESULT set_shader_model_ceiling(AdapterCaps* caps, D3D_SHADER_MODEL ceiling) noexcept;
 
+// Subtractive DX12 Ultimate bisect controls (all default ON; reporting still requires genuine engine/hardware support).
+// Same calling rule as set_memory_architecture_policy. E_INVALIDARG for a null caps.
+HRESULT set_vrs_reporting(AdapterCaps* caps, bool report) noexcept;
+HRESULT set_sampler_feedback_reporting(AdapterCaps* caps, bool report) noexcept;
+HRESULT set_feature_level_12_2_reporting(AdapterCaps* caps, bool report) noexcept;
+
 // Copies the adapter's device-dependent surface layout table (built by query_adapter_caps from
 // BC250_VKD3D_FEATURE_SURFACE_EQUATIONS, engine ABI 1.12, V16, BD-430) into context so that
 // CheckResourceAllocationInfo and CheckSubresourceInfo answer with the layouts and swizzle patterns reported by

@@ -841,8 +841,13 @@ private:
 // query and the three ID3D12Device5 entries of raytracing tier 1.2 (prebuild, driver matching identifier, state
 // object). Anything else counts as unexpected.
 class FakeWorkGraph;
-class FakeDevice final : public Object<ID3D12Device5> {
+class FakeDevice final : public Object<ID3D12Device8> {
 public:
+    // CreateSamplerFeedbackUnorderedAccessView (Profile F3)
+    std::atomic<uint32_t> sf_uav_calls{0};
+    ID3D12Resource* sf_uav_target = nullptr;
+    ID3D12Resource* sf_uav_feedback = nullptr;
+    D3D12_CPU_DESCRIPTOR_HANDLE sf_uav_dest{};
     bool fail_heaps = false;
     // OPTIONS5: answered only with options5 set, with options5_hr and options5_tier; every query counted.
     bool options5 = false;
@@ -1125,6 +1130,48 @@ public:
         identifier_type = type;
         identifier = *given;
         return identifier_answer;
+    }
+    // ID3D12Device6
+    HRESULT STDMETHODCALLTYPE SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE, D3D12_MEASUREMENTS_ACTION,
+                                                          HANDLE, BOOL*) override {
+        return odd(E_NOTIMPL);
+    }
+    // ID3D12Device7
+    HRESULT STDMETHODCALLTYPE AddToStateObject(const D3D12_STATE_OBJECT_DESC*, ID3D12StateObject*, REFIID,
+                                               void** out) override {
+        return none(out);
+    }
+    HRESULT STDMETHODCALLTYPE CreateProtectedResourceSession1(const D3D12_PROTECTED_RESOURCE_SESSION_DESC1*, REFIID,
+                                                              void** out) override {
+        return none(out);
+    }
+    // ID3D12Device8
+    D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo2(
+        UINT, UINT, const D3D12_RESOURCE_DESC1*, D3D12_RESOURCE_ALLOCATION_INFO1*) override {
+        return odd(D3D12_RESOURCE_ALLOCATION_INFO{});
+    }
+    HRESULT STDMETHODCALLTYPE CreateCommittedResource2(const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS,
+                                                       const D3D12_RESOURCE_DESC1*, D3D12_RESOURCE_STATES,
+                                                       const D3D12_CLEAR_VALUE*, ID3D12ProtectedResourceSession*,
+                                                       REFIID, void** out) override {
+        return none(out);
+    }
+    HRESULT STDMETHODCALLTYPE CreatePlacedResource1(ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC1*,
+                                                    D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID,
+                                                    void** out) override {
+        return none(out);
+    }
+    void STDMETHODCALLTYPE CreateSamplerFeedbackUnorderedAccessView(ID3D12Resource* targeted, ID3D12Resource* feedback,
+                                                                    D3D12_CPU_DESCRIPTOR_HANDLE dest) override {
+        ++sf_uav_calls;
+        sf_uav_target = targeted;
+        sf_uav_feedback = feedback;
+        sf_uav_dest = dest;
+    }
+    void STDMETHODCALLTYPE GetCopyableFootprints1(const D3D12_RESOURCE_DESC1*, UINT, UINT, UINT64,
+                                                  D3D12_PLACED_SUBRESOURCE_FOOTPRINT*, UINT*, UINT64*,
+                                                  UINT64*) override {
+        odd(0);
     }
 };
 
@@ -4001,6 +4048,133 @@ int main() {
               "work graphs: no unexpected device or engine method");
     }
 #endif
+
+    // ---- 15. Phase 3 Profiles F3 (D117) and F4 (L54 sampler feedback resolve modes) ----
+    {
+        Fixture f;
+        f.context.device8 = static_cast<ID3D12Device8*>(&f.device);
+        Objects o(&f.context);
+        DeviceContext other_ctx{};
+        ResourceRecord foreign{};
+        foreign.h = {Tag::Resource, 0, o.texture.h.engine, &other_ctx};
+        ResourceRecord poisoned{};
+        poisoned.h = {Tag::Poisoned, 0, nullptr, nullptr};
+
+        auto res = [](ResourceRecord& r) { return D3D12DDI_HRESOURCE{&r}; };
+        const D3D12DDI_HRESOURCE null_res{};
+        const D3D12DDI_CPU_DESCRIPTOR_HANDLE dest{0x12345600u};
+        const D3D12DDI_CPU_DESCRIPTOR_HANDLE null_dest{0};
+
+        // F3a: Valid (target, feedback, dest) forwards exact ID3D12Resource* and handle.
+        const uint32_t err0 = f.shell.device_errors.load();
+        f.device.sf_uav_calls = 0;
+        g_core.pfnCreateSamplerFeedbackUnorderedAccessView(f.hdevice, res(o.texture), res(o.texture2), dest);
+        check(f.device.sf_uav_calls == 1 && f.shell.device_errors == err0 &&
+                  f.device.sf_uav_target == static_cast<ID3D12Resource*>(o.texture.h.engine) &&
+                  f.device.sf_uav_feedback == static_cast<ID3D12Resource*>(o.texture2.h.engine) &&
+                  f.device.sf_uav_dest.ptr == dest.ptr,
+              "Profile F3a (D117): valid (target, feedback, dest) forwarded to ID3D12Device8");
+
+        // F3b: NULL targeted_resource + valid feedback_resource forwards (nullptr, feedback, dest).
+        g_core.pfnCreateSamplerFeedbackUnorderedAccessView(f.hdevice, null_res, res(o.texture2), dest);
+        check(f.device.sf_uav_calls == 2 && f.shell.device_errors == err0 &&
+                  f.device.sf_uav_target == nullptr &&
+                  f.device.sf_uav_feedback == static_cast<ID3D12Resource*>(o.texture2.h.engine) &&
+                  f.device.sf_uav_dest.ptr == dest.ptr,
+              "Profile F3b (D117): NULL targeted_resource + valid feedback_resource forwarded cleanly");
+
+        // F3c: Zero dest.ptr, poisoned handle, foreign handle -> E_INVALIDARG without calling engine.
+        const uint32_t calls_before = f.device.sf_uav_calls.load();
+        f.shell.device_error = S_OK;
+        g_core.pfnCreateSamplerFeedbackUnorderedAccessView(f.hdevice, res(o.texture), res(o.texture2), null_dest);
+        const HRESULT hr_zero_dest = f.shell.device_error;
+        f.shell.device_error = S_OK;
+        g_core.pfnCreateSamplerFeedbackUnorderedAccessView(f.hdevice, res(poisoned), res(o.texture2), dest);
+        const HRESULT hr_poisoned_t = f.shell.device_error;
+        f.shell.device_error = S_OK;
+        g_core.pfnCreateSamplerFeedbackUnorderedAccessView(f.hdevice, res(o.texture), res(poisoned), dest);
+        const HRESULT hr_poisoned_f = f.shell.device_error;
+        f.shell.device_error = S_OK;
+        g_core.pfnCreateSamplerFeedbackUnorderedAccessView(f.hdevice, res(foreign), res(o.texture2), dest);
+        const HRESULT hr_foreign_t = f.shell.device_error;
+        f.shell.device_error = S_OK;
+        g_core.pfnCreateSamplerFeedbackUnorderedAccessView(f.hdevice, res(o.texture), res(foreign), dest);
+        const HRESULT hr_foreign_f = f.shell.device_error;
+        check(f.device.sf_uav_calls == calls_before && f.shell.device_errors == err0 + 5 &&
+                  hr_zero_dest == E_INVALIDARG && hr_poisoned_t == E_INVALIDARG && hr_poisoned_f == E_INVALIDARG &&
+                  hr_foreign_t == E_INVALIDARG && hr_foreign_f == E_INVALIDARG,
+              "Profile F3c (D117): zero dest / poisoned / foreign handles report E_INVALIDARG, no engine call");
+
+        // F4: L54 pfnResourceResolveSubresourceRegion encode/decode modes (4 and 5) and invalid mode 6.
+        D3D12DDI_RECT rect{1, 2, 16, 16};
+        // F4a: sampler_feedback_supported = false -> modes 4 and 5 report E_NOTIMPL, no engine call.
+        f.context.sampler_feedback_supported = false;
+        {
+            ListBox& l = f.list();
+            f.reset(l);
+            const uint32_t lerr0 = f.shell.list_errors.load();
+            const uint64_t lcalls0 = l.engine.calls.load();
+            f.shell.list_error = S_OK;
+            g_list.pfnResourceResolveSubresourceRegion(l.h, res(o.texture2), 0, 0, 0, res(o.texture), 0, &rect,
+                                                       DXGI_FORMAT_R8_UINT,
+                                                       D3D12DDI_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK_0073);
+            const HRESULT hr4 = f.shell.list_error;
+            f.shell.list_error = S_OK;
+            g_list.pfnResourceResolveSubresourceRegion(l.h, res(o.texture2), 0, 0, 0, res(o.texture), 0, &rect,
+                                                       DXGI_FORMAT_R8_UINT,
+                                                       D3D12DDI_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK_0073);
+            const HRESULT hr5 = f.shell.list_error;
+            check(hr4 == E_NOTIMPL && hr5 == E_NOTIMPL && f.shell.list_errors == lerr0 + 2 &&
+                      l.engine.calls.load() == lcalls0,
+                  "Profile F4a (L54): encode/decode modes report E_NOTIMPL when sampler_feedback_supported is false");
+            f.close(l);
+        }
+        // F4b: sampler_feedback_supported = true -> modes 4 and 5 forward on both direct and deferred-replay paths;
+        // mode 6 always reports E_NOTIMPL.
+        f.context.sampler_feedback_supported = true;
+        auto record_sf_resolve = [&](ListBox& l) {
+            f.reset(l);
+            D3D12DDI_RECT r1{2, 3, 18, 20};
+            g_list.pfnResourceResolveSubresourceRegion(l.h, res(o.texture2), 0, 4, 5, res(o.texture), 1, &r1,
+                                                       DXGI_FORMAT_R8_UINT,
+                                                       D3D12DDI_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK_0073);
+            r1 = {99, 99, 99, 99};  // verify deferred replay deep-copied rect
+            g_list.pfnResourceResolveSubresourceRegion(l.h, res(o.texture2), 1, 0, 0, res(o.texture), 0, nullptr,
+                                                       DXGI_FORMAT_R8_UINT,
+                                                       D3D12DDI_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK_0073);
+            f.close(l);
+            const std::string log = l.engine.log;
+            const size_t pos = log.rfind("Close(");
+            return pos == std::string::npos ? log : log.substr(0, pos);
+        };
+        const uint32_t lerr_before = f.shell.list_errors.load();
+        ListBox& direct = f.list();
+        const std::string direct_log = record_sf_resolve(direct);
+        check(f.on(), "Profile F4b (L54): deferred replay policy on");
+        ListBox& deferred = f.list();
+        const std::string deferred_log = record_sf_resolve(deferred);
+        check(f.off(), "Profile F4b (L54): deferred replay policy off");
+        check(f.shell.list_errors == lerr_before &&
+                  direct_log.find("ResolveSubresourceRegion(") != std::string::npos &&
+                  direct_log == deferred_log && direct.engine.calls >= 3,
+              "Profile F4b (L54): encode (4) & decode (5) forward identically on direct and deferred replay");
+
+        // F4c: mode 6 always reports E_NOTIMPL even when sampler_feedback_supported is true.
+        {
+            ListBox& l = f.list();
+            f.reset(l);
+            const uint32_t lerr0 = f.shell.list_errors.load();
+            const uint64_t lcalls0 = l.engine.calls.load();
+            f.shell.list_error = S_OK;
+            g_list.pfnResourceResolveSubresourceRegion(l.h, res(o.texture2), 0, 0, 0, res(o.texture), 0, nullptr,
+                                                       DXGI_FORMAT_R8_UINT, static_cast<D3D12DDI_RESOLVE_MODE>(6));
+            check(f.shell.list_error == E_NOTIMPL && f.shell.list_errors == lerr0 + 1 &&
+                      l.engine.calls.load() == lcalls0,
+                  "Profile F4c (L54): mode 6 always reports E_NOTIMPL without engine call");
+            f.close(l);
+        }
+        check(!f.device.unexpected, "Profile F3/F4: no unexpected FakeDevice calls");
+    }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;

@@ -669,11 +669,21 @@ void APIENTRY resolve_subresource_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_H
                   D3D12DDI_RESOLVE_MODE_MAX == static_cast<int>(D3D12_RESOLVE_MODE_MAX) &&
                   D3D12DDI_RESOLVE_MODE_AVERAGE == static_cast<int>(D3D12_RESOLVE_MODE_AVERAGE),
                   "resolve modes");
+    static_assert(D3D12DDI_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK_0073 ==
+                      static_cast<int>(D3D12_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK) &&
+                  D3D12DDI_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK_0073 ==
+                      static_cast<int>(D3D12_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK),
+                  "sampler feedback resolve modes");
     static_assert(sizeof(D3D12DDI_RECT) == sizeof(D3D12_RECT), "rectangle");
     CommandListRecord* l = list_of(hlist, "ResourceResolveSubresourceRegion");
     if (!l || reject_in_compute_table(l)) return;
     DeviceContext* c = l->h.device;
-    if (mode > D3D12DDI_RESOLVE_MODE_AVERAGE) return c->report_list(l->rt, E_NOTIMPL);     // sampler feedback
+    if (mode == D3D12DDI_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK_0073 ||
+        mode == D3D12DDI_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK_0073) {
+        if (!c->sampler_feedback_supported) return c->report_list(l->rt, E_NOTIMPL);
+    } else if (mode > D3D12DDI_RESOLVE_MODE_AVERAGE) {
+        return c->report_list(l->rt, E_NOTIMPL);
+    }
     auto* d = record_of<ResourceRecord>(dst.pDrvPrivate, Tag::Resource, c);
     auto* s = record_of<ResourceRecord>(src.pDrvPrivate, Tag::Resource, c);
     if (!d || !s) return c->report_list(l->rt, E_INVALIDARG);

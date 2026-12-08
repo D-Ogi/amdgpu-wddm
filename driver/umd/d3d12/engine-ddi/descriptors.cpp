@@ -194,6 +194,31 @@ void APIENTRY create_uav(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_UNORD
                                          D3D12_CPU_DESCRIPTOR_HANDLE{dest.ptr});
 }
 
+void APIENTRY create_sampler_feedback_uav(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE targeted_resource,
+                                          D3D12DDI_HRESOURCE feedback_resource,
+                                          D3D12DDI_CPU_DESCRIPTOR_HANDLE dest) {
+    DeviceContext* c = resolve(device);
+    if (!c) return;
+    if (!dest.ptr) {
+        c->report(E_INVALIDARG);
+        return;
+    }
+    if (!c->device8) {
+        c->report(E_NOTIMPL);
+        return;
+    }
+    ResourceRecord* targeted = view_resource(c, targeted_resource);
+    ResourceRecord* feedback = view_resource(c, feedback_resource);
+    if ((targeted_resource.pDrvPrivate && !targeted) || (feedback_resource.pDrvPrivate && !feedback)) {
+        c->report(E_INVALIDARG);
+        return;
+    }
+    auto* target_eng = targeted ? static_cast<ID3D12Resource*>(targeted->h.engine) : nullptr;
+    auto* feedback_eng = feedback ? static_cast<ID3D12Resource*>(feedback->h.engine) : nullptr;
+    c->device8->CreateSamplerFeedbackUnorderedAccessView(target_eng, feedback_eng,
+                                                         D3D12_CPU_DESCRIPTOR_HANDLE{dest.ptr});
+}
+
 void APIENTRY create_rtv(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002* args,
                          D3D12DDI_CPU_DESCRIPTOR_HANDLE dest) {
     DeviceContext* c = resolve(device);
@@ -585,6 +610,7 @@ void fill_core_descriptors(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {
     t->pfnGetCPUDescriptorHandleForHeapStart = cpu_start;
     t->pfnGetGPUDescriptorHandleForHeapStart = gpu_start;
     t->pfnCreateUnorderedAccessView = create_uav;
+    t->pfnCreateSamplerFeedbackUnorderedAccessView = create_sampler_feedback_uav;
     t->pfnCreateRenderTargetView = create_rtv;
     t->pfnCreateShaderResourceView = create_srv;
     t->pfnCreateDepthStencilView = create_dsv;

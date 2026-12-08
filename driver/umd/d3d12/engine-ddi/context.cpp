@@ -541,8 +541,10 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
     // Engine ABI 1.2 V10: MapHeap and UnmapHeap in both modes, CreateHeapFromMemory for runtime memory.
     // 1.3 V13: the linear image entries, which only runtime memory uses.
     // 1.12 V16: QueryImageSurface for device-dependent surface layouts.
+    // 1.13 V17 adds optional QueryAdapterCaps VRS provenance only (unchanged function table), so 1.12 stays valid.
+    constexpr uint32_t kAbiMin = (1u << 16) | 12u;
     const BC250_VKD3D_ENGINE_FUNCS& f = *info->engine_funcs;
-    if (f.AbiVersion < BC250_VKD3D_ENGINE_ABI_VERSION || !f.MapHeap || !f.UnmapHeap ||
+    if (f.AbiVersion < kAbiMin || !f.MapHeap || !f.UnmapHeap ||
         (info->memory_mode == MemoryMode::RuntimeBacked &&
          (!f.CreateHeapFromMemory || !f.QueryLinearImage || !f.CreateLinearPlacedResource ||
           !f.QueryImageSurface)))
@@ -580,6 +582,10 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
                                                               sizeof(options21))) &&
                      options21.WorkGraphsTier >= D3D12_WORK_GRAPHS_TIER_1_0;
     if (c->work_graphs) log_line("work graphs: engine tier %d", static_cast<int>(options21.WorkGraphsTier));
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{};
+    c->sampler_feedback_supported = SUCCEEDED(c->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &options7,
+                                                                             sizeof(options7))) &&
+                                    options7.SamplerFeedbackTier >= D3D12_SAMPLER_FEEDBACK_TIER_0_9;
     for (UINT t = 0; t < D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES; ++t)
         c->increments[t] = c->device->GetDescriptorHandleIncrementSize(static_cast<D3D12_DESCRIPTOR_HEAP_TYPE>(t));
     *out = c;

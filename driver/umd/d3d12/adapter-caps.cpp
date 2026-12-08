@@ -133,7 +133,8 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         return contract_hr;
     }
     BC250_VKD3D_ENGINE_FUNCS funcs{};funcs.Size=sizeof(funcs);
-    constexpr UINT32 abi=BC250_VKD3D_ENGINE_ABI_VERSION;
+    // ABI 1.12 minimum; ABI 1.13 adds optional QueryAdapterCaps VRS provenance only (1.12 engines fail closed).
+    constexpr UINT32 abi=(1u<<16)|12u;
     HRESULT hr=getter(abi,&funcs);if(FAILED(hr))return hr;
     if(funcs.Size<sizeof(funcs) || (funcs.AbiVersion>>16)!=1 || funcs.AbiVersion<abi || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
     hr=resolve_instance_policy(adapter,owner);if(FAILED(hr))return hr;
@@ -176,6 +177,21 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
             amdgpu_wddm_log::print("d3d12-caps experiment %s result=%08lx\n",name,static_cast<unsigned long>(hr));
             amdgpu_wddm_log::flush();
         }
+    }
+    if(SUCCEEDED(hr) && ddi_experiment_off("vrs-tier")){
+        hr=engine_ddi::set_vrs_reporting(owner.caps,false);
+        amdgpu_wddm_log::print("d3d12-caps experiment vrs-tier-off result=%08lx\n",static_cast<unsigned long>(hr));
+        amdgpu_wddm_log::flush();
+    }
+    if(SUCCEEDED(hr) && ddi_experiment_off("sampler-feedback")){
+        hr=engine_ddi::set_sampler_feedback_reporting(owner.caps,false);
+        amdgpu_wddm_log::print("d3d12-caps experiment sampler-feedback-off result=%08lx\n",static_cast<unsigned long>(hr));
+        amdgpu_wddm_log::flush();
+    }
+    if(SUCCEEDED(hr) && ddi_experiment_off("feature-level-12-2")){
+        hr=engine_ddi::set_feature_level_12_2_reporting(owner.caps,false);
+        amdgpu_wddm_log::print("d3d12-caps experiment feature-level-12-2-off result=%08lx\n",static_cast<unsigned long>(hr));
+        amdgpu_wddm_log::flush();
     }
     if(SUCCEEDED(hr))owner.access={funcs,get,owner.caps};
     return hr;

@@ -90,6 +90,9 @@ namespace AmdgpuWddmControl
         {
             "scanout-flip-off",   // a display route for a lab comparison, with no use for one game
             "engine-layout-buffers-off", // a diagnosis of a shared-buffer open, with no use for one game
+            "feature-level-12-2-off", // DX12 Ultimate feature-level bisect switch, not a routine game toggle
+            "vrs-tier-off", // DX12 Ultimate VRS bisect switch, not a routine game toggle
+            "sampler-feedback-off", // DX12 Ultimate sampler feedback bisect switch, not a routine game toggle
         };
 
         static readonly Regex Syntax = new Regex("^[a-z0-9,-]*$", RegexOptions.CultureInvariant);

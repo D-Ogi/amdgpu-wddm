@@ -288,6 +288,8 @@ public:
     // d3d12_device_supports_workgraphs): the caps answer forwards it and the state object slot admits a work graph
     // (work-graphs.cpp). Set at the context's creation.
     bool work_graphs = false;
+    // The engine device reports sampler feedback tier 0.9 or higher (OPTIONS7): gates L54 encode/decode resolve modes.
+    bool sampler_feedback_supported = false;
     UINT increments[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES]{};
     std::atomic<uint32_t> live{0};              // records holding references, plus pending releases
     std::atomic<uint32_t> pending{0};           // pending releases only
