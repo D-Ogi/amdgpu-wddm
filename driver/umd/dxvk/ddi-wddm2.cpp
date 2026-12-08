@@ -10,6 +10,7 @@
 #include "ddi-uav.h"
 #include "ddi-query.h"
 #include "ddi-fixed-state.h"
+#include "ddi-format.h"
 #include <cstddef>
 #include <cstring>
 #include <type_traits>
@@ -21,7 +22,8 @@ static_assert(sizeof(D3DWDDM2_0DDI_DEVICEFUNCS)==sizeof(D3D11_1DDI_DEVICEFUNCS)+
 #define SAME_OFFSET(field) static_assert(offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,field)==offsetof(D3D11_1DDI_DEVICEFUNCS,field))
 SAME_OFFSET(pfnDefaultConstantBufferUpdateSubresourceUP); SAME_OFFSET(pfnFlush); SAME_OFFSET(pfnRelocateDeviceFuncs);
 SAME_OFFSET(pfnCreateShaderResourceView); SAME_OFFSET(pfnCreateRenderTargetView); SAME_OFFSET(pfnCreateRasterizerState);
-SAME_OFFSET(pfnCreateQuery); SAME_OFFSET(pfnCreateUnorderedAccessView); SAME_OFFSET(pfnCheckMultisampleQualityLevels);
+SAME_OFFSET(pfnCreateQuery); SAME_OFFSET(pfnCreateUnorderedAccessView);
+SAME_OFFSET(pfnCheckFormatSupport); SAME_OFFSET(pfnCheckMultisampleQualityLevels);
 SAME_OFFSET(pfnCheckDirectFlipSupport); SAME_OFFSET(pfnClearView);
 #undef SAME_OFFSET
 // The tiled DDI structures are the D3D11 API structures, field for field.
@@ -367,6 +369,7 @@ D3DWDDM2_0DDI_DEVICEFUNCS make_wddm2_0_device_table() {
     t.pfnCalcPrivateUnorderedAccessViewSize=uav_size; t.pfnCreateUnorderedAccessView=uav_create;
     t.pfnCalcPrivateQuerySize=query_size; t.pfnCreateQuery=query_create;
     install_fixed_state_wddm2_0_ddi(t);
+    install_format_wddm2_0_ddi(t);
     t.pfnCheckMultisampleQualityLevels=samples;
     t.pfnUpdateTileMappings=update_tile_mappings; t.pfnCopyTileMappings=copy_tile_mappings;
     t.pfnCopyTiles=copy_tiles; t.pfnUpdateTiles=update_tiles; t.pfnTiledResourceBarrier=tiled_barrier;

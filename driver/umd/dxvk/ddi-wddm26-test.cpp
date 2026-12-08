@@ -4,6 +4,8 @@
 // 2.9 interface, which takes that table. No GPU: the owner has no engine, and no entry under test reaches it.
 #include "ddi-wddm26.h"
 #include "ddi-wddm22.h"
+#include "ddi-wddm2.h"
+#include "ddi-table.h"
 #include "ddi-negotiation.h"
 #include "ddi-experiment.h"
 #include <cstddef>
@@ -33,6 +35,9 @@ void device_table() {
         else CHECK(slots[i]==baseSlots[i]);
     }
     CHECK(changed==1 && appended==2);
+    CHECK(t.pfnCheckFormatSupport==b.pfnCheckFormatSupport &&
+          t.pfnCheckFormatSupport==make_wddm2_0_device_table().pfnCheckFormatSupport &&
+          t.pfnCheckFormatSupport!=make_render_device_table().pfnCheckFormatSupport);
     static_assert(offsetof(D3DWDDM2_6DDI_DEVICEFUNCS,pfnQueryScanoutCaps)==sizeof(D3DWDDM2_2DDI_DEVICEFUNCS) &&
         offsetof(D3DWDDM2_6DDI_DEVICEFUNCS,pfnPrepareScanoutTransformation)+sizeof(void *)==sizeof(D3DWDDM2_6DDI_DEVICEFUNCS));
 

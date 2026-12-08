@@ -187,6 +187,8 @@ void device_table() {
         else CHECK(slots[i]==baseSlots[i]);
     }
     CHECK(changed==1 && appended==6);
+    CHECK(t.pfnCheckFormatSupport==b.pfnCheckFormatSupport &&
+          t.pfnCheckFormatSupport!=make_render_device_table().pfnCheckFormatSupport);
     // The six appended entries are the two sync tokens and the four shader-cache sessions, in that order.
     static_assert(offsetof(D3DWDDM2_2DDI_DEVICEFUNCS,pfnAcquireResource)==sizeof(D3DWDDM2_0DDI_DEVICEFUNCS) &&
         offsetof(D3DWDDM2_2DDI_DEVICEFUNCS,pfnSetShaderCacheSession)+sizeof(void *)==sizeof(D3DWDDM2_2DDI_DEVICEFUNCS));

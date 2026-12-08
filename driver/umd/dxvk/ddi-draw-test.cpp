@@ -903,6 +903,26 @@ int main() {
     if (fs!=expectedSupport || convert_format_support(0,0)) fail(__LINE__);
     // No optional display/video support merely because the engine reports it.
     if (convert_format_support(D3D11_FORMAT_SUPPORT_DISPLAY,0)) fail(__LINE__);
+    // BD-450: D3D11.1 CheckFormatSupport must never leak WDDM 2.0 UAV_READS (0x20000);
+    // WDDM 2.0+ CheckFormatSupport sets UAV_READS iff DXVK reports UAV_TYPED_LOAD.
+    static_assert(D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS==0x00020000u);
+    if (convert_format_support(0,D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD)) fail(__LINE__);
+    if (convert_format_support(0,D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD|D3D11_FORMAT_SUPPORT2_TILED)) fail(__LINE__);
+    if (convert_format_support(D3D11_FORMAT_SUPPORT_RENDER_TARGET|D3D11_FORMAT_SUPPORT_BLENDABLE|
+            D3D11_FORMAT_SUPPORT_SHADER_SAMPLE|D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER|D3D11_FORMAT_SUPPORT_BUFFER,
+            D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE|D3D11_FORMAT_SUPPORT2_OUTPUT_MERGER_LOGIC_OP|
+            D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD|D3D11_FORMAT_SUPPORT2_TILED)!=expectedSupport) fail(__LINE__);
+    if (convert_format_support_wddm2_0(0,D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD)!=D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS) fail(__LINE__);
+    if (convert_format_support_wddm2_0(D3D11_FORMAT_SUPPORT_RENDER_TARGET|D3D11_FORMAT_SUPPORT_BLENDABLE|
+            D3D11_FORMAT_SUPPORT_SHADER_SAMPLE|D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER|D3D11_FORMAT_SUPPORT_BUFFER,
+            D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE|D3D11_FORMAT_SUPPORT2_OUTPUT_MERGER_LOGIC_OP|
+            D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD)!=(expectedSupport|D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS)) fail(__LINE__);
+    if (convert_format_support_wddm2_0(0,0) || convert_format_support_wddm2_0(0,D3D11_FORMAT_SUPPORT2_TILED)) fail(__LINE__);
+    if (convert_format_support_wddm2_0(D3D11_FORMAT_SUPPORT_RENDER_TARGET|D3D11_FORMAT_SUPPORT_BLENDABLE|
+            D3D11_FORMAT_SUPPORT_SHADER_SAMPLE|D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER|D3D11_FORMAT_SUPPORT_BUFFER,
+            D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE|D3D11_FORMAT_SUPPORT2_OUTPUT_MERGER_LOGIC_OP)!=expectedSupport) fail(__LINE__);
+    if (constrain_format_support(DXGI_FORMAT_R8G8B8A8_UNORM,D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS)!=
+            D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS) fail(__LINE__);
     UINT supportOutput=UINT_MAX;
     // The two check-type answers: CheckFormatSupport allows E_FAIL and E_INVALIDARG,
     // CheckMultisampleQualityLevels allows E_INVALIDARG alone. Neither may report device removal.
