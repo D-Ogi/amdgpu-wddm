@@ -260,48 +260,46 @@ void test_present_batches(){
         static RriEngine rriEngine;
         rriEngine.refs=1;
 
-        auto vkMemProps=[](VkPhysicalDevice,VkPhysicalDeviceMemoryProperties *p) {
-            *p={}; p->memoryTypeCount=1; p->memoryTypes[0].propertyFlags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        struct RriVk {
+            static void VKAPI_PTR memProps(VkPhysicalDevice,VkPhysicalDeviceMemoryProperties *p) {
+                *p={}; p->memoryTypeCount=1; p->memoryTypes[0].propertyFlags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            }
+            static VkResult VKAPI_PTR createImg(VkDevice,const VkImageCreateInfo *,const VkAllocationCallbacks *,VkImage *out) {
+                *out=(VkImage)(++rriNextVk); ++rriLiveImages; return VK_SUCCESS;
+            }
+            static void VKAPI_PTR destroyImg(VkDevice,VkImage img,const VkAllocationCallbacks *) {
+                if (img) { REQUIRE(rriLiveImages>0); --rriLiveImages; }
+            }
+            static void VKAPI_PTR layout(VkDevice,VkImage,const VkImageSubresource *,VkSubresourceLayout *out) {
+                *out={0,4096,256,0,0};
+            }
+            static void VKAPI_PTR reqs(VkDevice,VkImage,VkMemoryRequirements *out) {
+                *out={4096,256,1};
+            }
+            static VkResult VKAPI_PTR alloc(VkDevice,const VkMemoryAllocateInfo *,const VkAllocationCallbacks *,VkDeviceMemory *out) {
+                *out=(VkDeviceMemory)(++rriNextVk); ++rriLiveMemories; return VK_SUCCESS;
+            }
+            static VkResult VKAPI_PTR bind(VkDevice,VkImage,VkDeviceMemory,VkDeviceSize) { return VK_SUCCESS; }
+            static void VKAPI_PTR freeMem(VkDevice,VkDeviceMemory mem,const VkAllocationCallbacks *) {
+                if (mem) { REQUIRE(rriLiveMemories>0); --rriLiveMemories; }
+            }
+            static PFN_vkVoidFunction VKAPI_PTR gdpa(VkDevice,const char *name) {
+                if (!std::strcmp(name,"vkCreateImage")) return reinterpret_cast<PFN_vkVoidFunction>(createImg);
+                if (!std::strcmp(name,"vkDestroyImage")) return reinterpret_cast<PFN_vkVoidFunction>(destroyImg);
+                if (!std::strcmp(name,"vkGetImageSubresourceLayout")) return reinterpret_cast<PFN_vkVoidFunction>(layout);
+                if (!std::strcmp(name,"vkGetImageMemoryRequirements")) return reinterpret_cast<PFN_vkVoidFunction>(reqs);
+                if (!std::strcmp(name,"vkAllocateMemory")) return reinterpret_cast<PFN_vkVoidFunction>(alloc);
+                if (!std::strcmp(name,"vkBindImageMemory")) return reinterpret_cast<PFN_vkVoidFunction>(bind);
+                if (!std::strcmp(name,"vkFreeMemory")) return reinterpret_cast<PFN_vkVoidFunction>(freeMem);
+                return nullptr;
+            }
+            static PFN_vkVoidFunction VKAPI_PTR gipa(VkInstance,const char *name) {
+                if (!std::strcmp(name,"vkGetDeviceProcAddr")) return reinterpret_cast<PFN_vkVoidFunction>(gdpa);
+                if (!std::strcmp(name,"vkGetPhysicalDeviceMemoryProperties")) return reinterpret_cast<PFN_vkVoidFunction>(memProps);
+                return get(nullptr,name);
+            }
         };
-        auto vkCreateImg=[](VkDevice,const VkImageCreateInfo *,const VkAllocationCallbacks *,VkImage *out) -> VkResult {
-            *out=(VkImage)(++rriNextVk); ++rriLiveImages; return VK_SUCCESS;
-        };
-        auto vkDestroyImg=[](VkDevice,VkImage img,const VkAllocationCallbacks *) {
-            if (img) { REQUIRE(rriLiveImages>0); --rriLiveImages; }
-        };
-        auto vkLayout=[](VkDevice,VkImage,const VkImageSubresource *,VkSubresourceLayout *out) {
-            *out={0,4096,256,0,0};
-        };
-        auto vkReqs=[](VkDevice,VkImage,VkMemoryRequirements *out) {
-            *out={4096,256,1};
-        };
-        auto vkAlloc=[](VkDevice,const VkMemoryAllocateInfo *,const VkAllocationCallbacks *,VkDeviceMemory *out) -> VkResult {
-            *out=(VkDeviceMemory)(++rriNextVk); ++rriLiveMemories; return VK_SUCCESS;
-        };
-        auto vkBind=[](VkDevice,VkImage,VkDeviceMemory,VkDeviceSize) -> VkResult { return VK_SUCCESS; };
-        auto vkFree=[](VkDevice,VkDeviceMemory mem,const VkAllocationCallbacks *) {
-            if (mem) { REQUIRE(rriLiveMemories>0); --rriLiveMemories; }
-        };
-        static auto sVkCreateImg=vkCreateImg; static auto sVkDestroyImg=vkDestroyImg;
-        static auto sVkLayout=vkLayout; static auto sVkReqs=vkReqs;
-        static auto sVkAlloc=vkAlloc; static auto sVkBind=vkBind; static auto sVkFree=vkFree;
-        static auto sVkMemProps=vkMemProps;
-        auto gdpa=[](VkDevice,const char *name) -> PFN_vkVoidFunction {
-            if (!std::strcmp(name,"vkCreateImage")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkCreateImg);
-            if (!std::strcmp(name,"vkDestroyImage")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkDestroyImg);
-            if (!std::strcmp(name,"vkGetImageSubresourceLayout")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkLayout);
-            if (!std::strcmp(name,"vkGetImageMemoryRequirements")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkReqs);
-            if (!std::strcmp(name,"vkAllocateMemory")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkAlloc);
-            if (!std::strcmp(name,"vkBindImageMemory")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkBind);
-            if (!std::strcmp(name,"vkFreeMemory")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkFree);
-            return nullptr;
-        };
-        static auto sGdpa=gdpa;
-        auto gipa=[](VkInstance,const char *name) -> PFN_vkVoidFunction {
-            if (!std::strcmp(name,"vkGetDeviceProcAddr")) return reinterpret_cast<PFN_vkVoidFunction>(+sGdpa);
-            if (!std::strcmp(name,"vkGetPhysicalDeviceMemoryProperties")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkMemProps);
-            return get(nullptr,name);
-        };
+        const PFN_vkGetInstanceProcAddr gipa=RriVk::gipa;
 
         auto rriCreateEngine=[](const BC250_DXVK_DEVICE_CREATE_INFO *,IBc250DxvkDevice **out) -> HRESULT {
             rriEngine.refs=1; *out=&rriEngine; return S_OK;
