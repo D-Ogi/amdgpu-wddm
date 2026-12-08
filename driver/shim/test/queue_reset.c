@@ -523,9 +523,9 @@ static void case_kgq_fallback(int frees, int stuck_vmid_reset, u32 pipe)
 		      "gfx ring restarts at 0 after fallback");
 		check(g_kgq_mqd.cp_gfx_hqd_rptr == 0, "MQD read pointer is 0 after fallback");
 	} else {
-		check(r == BC250_ETIME && res.step == BC250_QRESET_STEP_VMID_RESET &&
+		check(r == BC250_ETIME && res.step == BC250_QRESET_STEP_HQD &&
 		      res.fallback == BC250_QRESET_FALLBACK_ACTIVE,
-		      "timed-out fallback fails at VMID_RESET with BC250_ETIME");
+		      "timed-out fallback fails at HQD with BC250_ETIME");
 		check(res.fallback_poll_us == g_adev.usec_timeout,
 		      "fallback_poll_us records full timeout");
 		check(stuck_vmid_reset ? (res.vmid_reset_after == want_vmid_reset) : (res.hqd_active_after == 1),
@@ -556,6 +556,25 @@ static void case_kgq_fail(unsigned int silent, u32 want_step, const char *what)
 	check(g_rlc_safe_active == 0, "RLC_SAFE_MODE is not left active after the failure");
 }
 
+static void case_kgq_rlc_safe_fail(void)
+{
+	struct bc250_qreset_result res;
+	struct amdgpu_device *adev = &g_adev;
+	int r;
+
+	model_reset();
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmRLC_CNTL)] = 0;
+	r = bc250_gfx_reset_kgq(g_kgq, 5, &res);
+	check(r != 0 && res.step == BC250_QRESET_STEP_HQD,
+	      "RLC safe-mode entry failure in Step 3 fails at HQD (not VMID_RESET)");
+	check(g_kiq_mem[8] == 0xCCCCCCCCu && g_kgq->wptr == 0x80,
+	      "no MAP_QUEUES and gfx ring untouched after RLC safe-mode failure");
+	check(g_grbm_cntl == 0 && g_rlc_safe_active == 0,
+	      "queue select and RLC_SAFE_MODE clean after RLC safe-mode failure");
+	check(bc250_gfx_ring_test(g_kiq) == 0,
+	      "KIQ remains healthy after RLC safe-mode failure");
+}
+
 static void case_args(void)
 {
 	struct bc250_qreset_result res;
@@ -570,6 +589,14 @@ static void case_args(void)
 	      "VMID 0 is refused");
 	check(bc250_gfx_reset_kgq(g_kgq, 16, &res) != 0 && res.step == BC250_QRESET_STEP_ARGS,
 	      "VMID 16 is refused");
+	g_kgq->pipe = 2;
+	check(bc250_gfx_reset_kgq(g_kgq, 1, &res) == BC250_EINVAL && res.step == BC250_QRESET_STEP_ARGS,
+	      "pipe > 1 is refused before touching KIQ or MMIO");
+	g_kgq->pipe = 0;
+	g_kgq->queue = 8;
+	check(bc250_gfx_reset_kgq(g_kgq, 1, &res) == BC250_EINVAL && res.step == BC250_QRESET_STEP_ARGS,
+	      "queue >= 8 is refused before touching KIQ or MMIO");
+	g_kgq->queue = 0;
 	g_adev.ip_versions[GC_HWIP][0] = IP_VERSION(11, 0, 0);
 	check(bc250_gfx_reset_kgq(g_kgq, 1, &res) == BC250_EINVAL && res.step == BC250_QRESET_STEP_ARGS,
 	      "non-GC10 IP version is refused before touching KIQ or MMIO");
@@ -598,6 +625,7 @@ int main(int argc, char **argv)
 	case_kgq_fallback(0, 0, 1);	/* pipe 1 has non-zero GRBM_GFX_CNTL: proves restore to 0 */
 	printf("\ngfx: each step fails in turn\n");
 	case_kgq_fail(1, BC250_QRESET_STEP_VMID_RESET, "a silent KIQ after the VMID reset fails at VMID_RESET");
+	case_kgq_rlc_safe_fail();
 	case_kgq_fail(2, BC250_QRESET_STEP_MAP, "a silent KIQ after the map fails at MAP");
 	case_kgq_fail(3, BC250_QRESET_STEP_RING_TEST, "a silent queue fails at RING_TEST");
 	case_args();

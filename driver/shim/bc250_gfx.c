@@ -2175,7 +2175,7 @@ int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_
 	memset(res, 0, sizeof(*res));
 	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL ||
 	    ring->funcs->type != AMDGPU_RING_TYPE_GFX || ring->mqd_ptr == NULL ||
-	    vmid == 0 || vmid >= AMDGPU_NUM_VMID || ring->pipe > 1)
+	    vmid == 0 || vmid >= AMDGPU_NUM_VMID || ring->pipe > 1 || ring->queue >= 8)
 		return bc250_qreset_fail(res, BC250_QRESET_STEP_ARGS, BC250_EINVAL);
 	adev = ring->adev;
 	if (((amdgpu_ip_version(adev, GC_HWIP, 0) >> 24) & 0xFFu) != 10u)
@@ -2211,7 +2211,7 @@ int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_
 	r = bc250_gfx_rlc_safe_enter(adev, &safe);
 	if (r) {
 		bc250_gfx_rlc_safe_exit(adev, safe);
-		return bc250_qreset_fail(res, BC250_QRESET_STEP_VMID_RESET, r);
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_HQD, r);
 	}
 	nv_grbm_select(adev, ring->me, ring->pipe, ring->queue, 0);
 	res->hqd_poll_us = bc250_gfx_hqd_poll_inactive(adev, &res->hqd_active_after,
@@ -2232,7 +2232,7 @@ int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_
 	bc250_gfx_rlc_safe_exit(adev, safe);
 	if (res->hqd_poll_us >= adev->usec_timeout && res->fallback != BC250_QRESET_FALLBACK_IDLE) {
 		dev_err(adev->dev, "failed to wait on gfx hqd deactivate\n");
-		return bc250_qreset_fail(res, BC250_QRESET_STEP_VMID_RESET, BC250_ETIME);
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_HQD, BC250_ETIME);
 	}
 
 	/* Step 4: the reset arm of kgq_init_queue: the doorbell range of ring 0 again (inside

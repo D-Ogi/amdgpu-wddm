@@ -164,7 +164,9 @@ static int test_record(void)
     CHECK(Bc250HangVerdictRecovered(BC250_HANG_VERDICT_QUEUE_RESET));
     CHECK(!Bc250HangVerdictRecovered(BC250_HANG_VERDICT_QUEUE_RESET_FAILED));
     CHECK(Bc250QueueResetKiqStep(2) && Bc250QueueResetKiqStep(4) && Bc250QueueResetKiqStep(6));
-    CHECK(!Bc250QueueResetKiqStep(3) && !Bc250QueueResetKiqStep(7) && !Bc250QueueResetKiqStep(BC250_QRESET_STEP_WAVES));
+    /* Step 3 (BC250_QRESET_STEP_HQD, compute and gfx CPU poll/fallback) leaves KIQ confirmed healthy. */
+    CHECK(!Bc250QueueResetKiqStep(3) && !Bc250QueueResetKiqStep(5) && !Bc250QueueResetKiqStep(7) &&
+          !Bc250QueueResetKiqStep(BC250_QRESET_STEP_WAVES));
     return 0;
 }
 

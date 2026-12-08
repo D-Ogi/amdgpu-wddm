@@ -342,8 +342,8 @@ enum bc250_qreset_step {
 	BC250_QRESET_STEP_NONE = 0,
 	BC250_QRESET_STEP_ARGS,
 	BC250_QRESET_STEP_UNMAP,	/* compute: UNMAP_QUEUES RESET_QUEUES + KIQ ring test */
-	BC250_QRESET_STEP_HQD,		/* compute: CP_HQD_ACTIVE did not clear in usec_timeout */
-	BC250_QRESET_STEP_VMID_RESET,	/* gfx: KIQ CP_VMID_RESET + CPU poll (+ direct-MMIO fallback) */
+	BC250_QRESET_STEP_HQD,		/* compute/gfx step 3: RLC safe mode or HQD poll (+ direct-MMIO fallback) */
+	BC250_QRESET_STEP_VMID_RESET,	/* gfx step 2: KIQ WRITE_DATA CP_VMID_RESET + KIQ ring test */
 	BC250_QRESET_STEP_MQD,
 	BC250_QRESET_STEP_MAP,		/* MAP_QUEUES + KIQ ring test */
 	BC250_QRESET_STEP_RING_TEST,	/* ring test on the reset queue */
