@@ -2072,6 +2072,60 @@ static void commit_result_outcomes(void)
     CHECK(primary_locks==1 && primary_enters==primary_exits+1 && !operation_locks && !spin_locks && !fp_saved);
     reset(BC250_SINK_HDMI);
 }
+static void preserve_inherited_compare(void)
+{
+    BC250_PATH_RESULT r;
+    BC250_TARGET_TIMING fw,edidNear,edidFar,edidBlank;
+    unsigned before;
+    reset(BC250_SINK_HDMI);
+    fw=snapshot.Sink.Targets[0]; /* 1920x1080, 148500 kHz */
+    edidNear=fw;edidNear.PixelClockKhz=fw.PixelClockKhz+742; /* 742*200=148400 <= 148500 (within 0.5%) */
+    edidFar=fw;edidFar.PixelClockKhz=fw.PixelClockKhz+743;   /* 743*200=148600 > 148500 (outside 0.5%) */
+    edidBlank=fw;edidBlank.HBlank+=8;
+    snapshot.Sink.TargetCount=4;
+    snapshot.Sink.Targets[0]=fw;snapshot.Sink.Targets[1]=edidNear;
+    snapshot.Sink.Targets[2]=edidFar;snapshot.Sink.Targets[3]=edidBlank;
+    /* Mark link as active on the firmware's inherited timing. */
+    link.Active=TRUE;link.Current.Valid=TRUE;link.Current.Inherited=TRUE;link.Current.Timing=fw;
+    /* PRESERVE_INHERITED within 0.5%: INHERITED, KEPT, PrimaryPipes 1, zero writes. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_INHERITED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
+    CHECK(primary_enters==before && link.HasAdoptedTiming && link.Current.Inherited);balanced();
+    /* Subsequent ordinary commit with the adopted EDID timing: UNCHANGED, KEPT, zero writes. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
+    CHECK(primary_enters==before);balanced();
+    /* Different blanking with PRESERVE_INHERITED: not inherited, full commit. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidBlank,edidBlank.HActive,edidBlank.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);
+    CHECK(primary_enters==before+1 && !link.HasAdoptedTiming && !link.Current.Inherited);balanced();
+    /* Re-arm inherited state and test outside 0.5% -> full commit, clears inherited. */
+    reset(BC250_SINK_HDMI);
+    snapshot.Sink.TargetCount=3;
+    snapshot.Sink.Targets[0]=fw;snapshot.Sink.Targets[1]=edidNear;snapshot.Sink.Targets[2]=edidFar;
+    link.Active=TRUE;link.Current.Valid=TRUE;link.Current.Inherited=TRUE;link.Current.Timing=fw;
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidFar,edidFar.HActive,edidFar.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && primary_enters==before+1);
+    CHECK(!link.Current.Inherited && !link.HasAdoptedTiming);balanced();
+    /* Once driver-owned (!Current.Inherited), PRESERVE_INHERITED with a near timing is NOT inherited. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && primary_enters==before+1);balanced();
+    /* Exact match when driver-owned returns UNCHANGED, not INHERITED. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && primary_enters==before);balanced();
+}
 int main(void)
 {
     end_failure_propagation();
@@ -2108,6 +2162,7 @@ int main(void)
     field_dp_monitors();
     plan_classes();
     commit_result_outcomes();
+    preserve_inherited_compare();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }

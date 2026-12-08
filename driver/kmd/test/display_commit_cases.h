@@ -110,7 +110,7 @@ static void DisplayPathEntryCases(void)
 
     /* A call outside the bounds changes nothing: no health section, no route work and no first-commit mark.
      * Each result has the status of the call and no owner. */
-    for(k=0;k<6;k++) {
+    for(k=0;k<5;k++) {
         ULONG count=1;
         NTSTATUS want=STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
         q[0]=q[1]=good;
@@ -119,8 +119,7 @@ static void DisplayPathEntryCases(void)
         case 1: count=2;want=STATUS_INVALID_PARAMETER;break;
         case 2: q[0].TargetId=BC250_CHILD_UID+1;break;
         case 3: q[0].WireFormat=1;break;
-        case 4: q[0].OutputColorSpace=1;break;
-        default: q[0].Flags|=BC250_PATH_PRESERVE_INHERITED;break;
+        default: q[0].OutputColorSpace=1;break;
         }
         memset(r,0x5a,sizeof(r));testConnectorCommits=0;CommitSeamsReset();
         CHECK(DisplayPathCommit(&d,&handle,q,count,r)==want);
@@ -128,6 +127,10 @@ static void DisplayPathEntryCases(void)
         CHECK(!count || (r[0].Status==want && r[0].Owner==BC250_PATH_OWNER_NONE));
         CHECK(count!=2 || (r[1].Status==want && r[1].Owner==BC250_PATH_OWNER_NONE));
     }
+    /* PRESERVE_INHERITED is admitted and passed to the route. */
+    q[0]=good;q[0].Flags|=BC250_PATH_PRESERVE_INHERITED;memset(r,0x5a,sizeof(r));testConnectorCommits=0;
+    CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_SUCCESS && testConnectorCommits==1);
+    CHECK(r[0].Owner==BC250_PATH_OWNER_CONNECTOR);
 
     /* The connector route owns a full commit and a power transition, with a good and with a refused commit. */
     q[0]=good;memset(r,0x5a,sizeof(r));testConnectorCommits=0;

@@ -1642,8 +1642,13 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
             status = STATUS_SUCCESS; goto done;
         }
         if (!targetPinned) goto unsupported;
-        status = ConnectorLinkCommitResult(Device, snapshot, timing, source.Format.Graphics.PrimSurfSize.cx,
-            source.Format.Graphics.PrimSurfSize.cy, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
+        {
+            ULONG linkFlags = PathFlags;
+            if (source.Format.Graphics.PixelFormat != D3DDDIFMT_A8R8G8B8)
+                linkFlags &= ~BC250_PATH_PRESERVE_INHERITED;
+            status = ConnectorLinkCommitResult(Device, snapshot, timing, source.Format.Graphics.PrimSurfSize.cx,
+                source.Format.Graphics.PrimSurfSize.cy, D3DKMDT_VPPS_IDENTITY, linkFlags, Result);
+        }
         if (!NT_SUCCESS(status)) goto done;
         Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;
         Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
@@ -2112,6 +2117,14 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
         status = ModesetCommitResult(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
                                      (ULONG)mode.Format.Graphics.PrimSurfSize.cy, scaling, Result);
         if (!NT_SUCCESS(status)) return status;
+        if ((Path->Flags & BC250_PATH_PRESERVE_INHERITED) != 0 &&
+            Result->Outcome == BC250_PATH_UNCHANGED &&
+            !device->Modeset.PipeChanged &&
+            (ULONG)mode.Format.Graphics.PrimSurfSize.cx == device->Post.Width &&
+            (ULONG)mode.Format.Graphics.PrimSurfSize.cy == device->Post.Height &&
+            mode.Format.Graphics.PixelFormat == D3DDDIFMT_A8R8G8B8) {
+            Result->Outcome = BC250_PATH_INHERITED;
+        }
         DisplayRecordRotation(device, angle, "commit");
     }
     if (device->CommittedSourceFormat != (ULONG)mode.Format.Graphics.PixelFormat ||
@@ -2138,11 +2151,10 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
     BOOLEAN first;
     ULONG i;
     // The board has one source and one target, so one call has one path. The wire format and the output colour
-    // space have the default only. No route keeps the firmware's timing on request yet. A call outside these
-    // bounds is refused before the start-health section, and it changes nothing. Each result has the status.
+    // space have the default only. A call outside these bounds is refused before the start-health section, and
+    // it changes nothing. Each result has the status.
     if (Count != 1) status = STATUS_INVALID_PARAMETER;
-    else if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 || Paths->OutputColorSpace != 0 ||
-        (Paths->Flags & BC250_PATH_PRESERVE_INHERITED) != 0)
+    else if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 || Paths->OutputColorSpace != 0)
         status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     for (i = 0; i < Count; ++i) {
         RtlZeroMemory(&Results[i], sizeof(Results[i]));

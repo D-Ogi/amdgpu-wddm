@@ -24,7 +24,6 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     const ULONG support = Device->Modeset.InheritedSupport;
 
     *Supported = FALSE;
-    (void)PathFlags;
     if (Result) {
         RtlZeroMemory(Result, sizeof(*Result));
         Result->Owner = BC250_PATH_OWNER_STATIC;
@@ -90,6 +89,8 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
         status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
             source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);
         if (!NT_SUCCESS(status)) goto done;
+        if (Result && (PathFlags & BC250_PATH_PRESERVE_INHERITED) != 0 && Result->Outcome == BC250_PATH_UNCHANGED)
+            Result->Outcome = BC250_PATH_INHERITED;
         Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
         Device->CommittedSourceHeight = source.Format.Graphics.PrimSurfSize.cy;
         Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;

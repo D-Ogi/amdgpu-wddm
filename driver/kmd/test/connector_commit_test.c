@@ -60,6 +60,7 @@ typedef unsigned int D3DKMDT_VIDPN_PRESENT_PATH_SCALING;
 #define BC250_CHILD_UID 0x250001u
 #define BC250_SINK_NONE 0u
 #define BC250_DISPLAY_START_NO_POST 1u
+#define D3DDDIFMT_A8R8G8B8 21u
 typedef struct { UINT cx,cy; } REGION;
 typedef struct { UINT Numerator,Denominator; } RATIONAL;
 typedef struct {
@@ -111,7 +112,7 @@ typedef struct {
 typedef struct _BC250_DEVICE {
     struct { NTSTATUS (*DxgkCbQueryVidPnInterface)(D3DKMDT_HVIDPN,unsigned,const DXGK_VIDPN_INTERFACE**); } Dxgk;
     int ComposedSourceModes,FullWddm,DcnPlaneFormats;
-    struct { int InheritedFixed; ULONG InheritedSupport; } Modeset;
+    struct { int InheritedFixed; ULONG InheritedSupport; BOOLEAN PipeChanged; } Modeset;
     struct { ULONG Width,Height,Pitch; } Post;
     ULONG DisplayStart;
     BOOLEAN CommitSeen,ModeActive,SourceVisible,CommitLastPowerTransition,CommitLastPoweredOff;
@@ -678,6 +679,38 @@ int main(void)
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DisplayStart=BC250_DISPLAY_START_NO_POST;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY,&r)==STATUS_SUCCESS);
         CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF);
+    }
+
+    /* Commit (c): PRESERVE_INHERITED admitted, passed to link on firmware format only, and INHERITED on static
+     * scaler at firmware size+format (ordinary write at another size). */
+    {
+        BC250_PATH_RESULT r;
+        /* Connector route: firmware format (ARGB8888=21) passes PRESERVE_INHERITED to ConnectorLinkCommitResult. */
+        Reset();linkOutcome=BC250_PATH_INHERITED;linkPicture=BC250_PATH_PICTURE_KEPT;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+        CHECK((linkPathFlags & BC250_PATH_PRESERVE_INHERITED)!=0);
+        CHECK(r.Outcome==BC250_PATH_INHERITED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
+        /* Connector route: non-firmware format (32) strips PRESERVE_INHERITED so it runs as an ordinary commit. */
+        Reset();SourceOf(&t[0],32);
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+        CHECK((linkPathFlags & BC250_PATH_PRESERVE_INHERITED)==0);
+        CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST);
+        /* Static scaler: firmware size+format with !PipeChanged and UNCHANGED from ModesetCommitResult -> INHERITED. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.Post.Width=1920;d.Post.Height=1080;
+        staticModesetOutcome=BC250_PATH_UNCHANGED;staticModesetPicture=BC250_PATH_PICTURE_KEPT;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_INHERITED && r.Picture==BC250_PATH_PICTURE_KEPT);
+        /* Static scaler: different size with PRESERVE_INHERITED -> ordinary scaler write (PLANE_PLAN/DRIVER). */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.Post.Width=1920;d.Post.Height=1080;
+        SourceOf(&t[1],21);
+        staticModesetOutcome=BC250_PATH_PLANE_PLAN;staticModesetPicture=BC250_PATH_PICTURE_DRIVER;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_PLANE_PLAN && r.Picture==BC250_PATH_PICTURE_DRIVER);
+        /* Static scaler: PipeChanged already set -> stays UNCHANGED, not INHERITED. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.Post.Width=1920;d.Post.Height=1080;d.Modeset.PipeChanged=TRUE;
+        staticModesetOutcome=BC250_PATH_UNCHANGED;staticModesetPicture=BC250_PATH_PICTURE_KEPT;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT);
     }
 
     printf("connector commit: %u checks, %u failures\n",checks,failures);

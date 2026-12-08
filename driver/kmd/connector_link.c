@@ -113,6 +113,8 @@ typedef struct CONNECTOR_LINK {
     // belonged to. The post-display release enables it again (ConnectorLinkHandoff); a physical detach forgets it.
     LINK_MODE Detached;
     ULONG DetachedGeneration;
+    BOOLEAN HasAdoptedTiming;
+    BC250_TARGET_TIMING AdoptedTiming;
     D3DKMDT_VIDEO_SIGNAL_INFO Signal;
     UCHAR Caps[16];
     void *AtomWorkspace, *DmlWorkspace;
@@ -650,14 +652,20 @@ failed:
 // BD-122 and BD-139: the timing the firmware left running stays on the offered list once this driver owns the link,
 // also when the EDID does not state it in the same form (a block this parser does not read, or a pixel clock that
 // differs by its rounding). An EDID timing of the same sizes within 0.5% of its pixel clock is that timing already.
+static BOOLEAN TimingMatchesInherited(const BC250_TARGET_TIMING* Request,const BC250_TARGET_TIMING* Firmware)
+{
+    ULONGLONG difference;
+    if(Request->HActive!=Firmware->HActive || Request->VActive!=Firmware->VActive ||
+       Request->HBlank!=Firmware->HBlank || Request->VBlank!=Firmware->VBlank)return FALSE;
+    difference=Request->PixelClockKhz>Firmware->PixelClockKhz?
+        Request->PixelClockKhz-Firmware->PixelClockKhz:Firmware->PixelClockKhz-Request->PixelClockKhz;
+    return difference*200u<=Firmware->PixelClockKhz;
+}
 static void InheritedTarget(BC250_SINK* Sink,const BC250_TARGET_TIMING* t)
 {
-    ULONG i;ULONGLONG difference;
+    ULONG i;
     for(i=0;i<Sink->TargetCount;++i) {
-        const BC250_TARGET_TIMING* s=&Sink->Targets[i];
-        if(s->HActive!=t->HActive || s->VActive!=t->VActive || s->HBlank!=t->HBlank || s->VBlank!=t->VBlank)continue;
-        difference=s->PixelClockKhz>t->PixelClockKhz?s->PixelClockKhz-t->PixelClockKhz:t->PixelClockKhz-s->PixelClockKhz;
-        if(difference*200u<=t->PixelClockKhz)return;
+        if(TimingMatchesInherited(&Sink->Targets[i],t))return;
     }
     if(Sink->TargetCount>=BC250_EDID_MAX_MODES) {
         GuardLog("connector-link: inherited %lux%lu %lu kHz not offered, the target list is full",
@@ -696,7 +704,7 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
     if(!c) {status=OpenContext(Device,Generation,&c);if(!NT_SUCCESS(status))return status;Device->ConnectorLink=c;}
     Begin(c,Generation,FALSE);
     // BD-139: a new discovery is a new attachment; what a failed training or measurement left does not carry over.
-    c->RateLimit=0;c->PixelLimitKhz=0;
+    c->RateLimit=0;c->PixelLimitKhz=0;c->HasAdoptedTiming=FALSE;
     if(c->Aux.Open) {status=CloseAux(c);if(!NT_SUCCESS(status))goto done;}
     for(i=0;i<Sink->TargetCount;++i) {
         LINK_PLAN_REFUSAL refusal;
@@ -902,7 +910,7 @@ static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
             c->Protocol==BC250_LINK_DP?c->Rate*27000u:c->PixelKhz,c->Lanes,0,0));
         c->NeedsDisable=FALSE;
     }
-    c->Active=FALSE;return STATUS_SUCCESS;
+    c->Active=FALSE;c->HasAdoptedTiming=FALSE;return STATUS_SUCCESS;
 }
 
 NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
@@ -928,7 +936,7 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     if(c->Active)c->Generation=sinkGeneration;
     // A detach ends the rollback scope. A later sink, even with the same mode,
     // must never receive the previous monitor's timing as error recovery.
-    c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;
+    c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;c->HasAdoptedTiming=FALSE;
     InterlockedExchange(&Device->RuntimeDisplayChanged,1);
     InterlockedExchange(&Device->RuntimePostValid,0);Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
     KeAcquireSpinLock(&Device->DpAudio.Lock,&irql);
@@ -1099,7 +1107,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
         LINK_CALL(c,BC250_LINK_HDMI_MUTE,Bc250HdmiStreamMute(&c->Hdmi,0)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
     }
     LINK_CALL(c,BC250_LINK_GENERATION,LinkOwned(c)?STATUS_SUCCESS:STATUS_RETRY);
-    c->Phase=6;c->Active=TRUE;c->Inherited=m->Inherited;c->Current=*m;
+    c->Phase=6;c->Active=TRUE;c->Inherited=m->Inherited;c->Current=*m;c->HasAdoptedTiming=FALSE;
     RtlCopyMemory(c->Caps,Caps,sizeof(c->Caps));SignalFor(&m->Timing,&c->Signal);
     InterlockedExchange(&d->Modeset.SourceWidth,(LONG)m->Timing.HActive);
     InterlockedExchange(&d->Modeset.SourceHeight,(LONG)m->Timing.VActive);
@@ -1125,7 +1133,6 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
     BC250_CONNECTOR_TARGET_DIAG previousTarget={0};BOOLEAN replayAttempted=FALSE;
     BC250_PATH_RESULT local;
     BC250_PATH_RESULT* out=Result?Result:&local;
-    (void)PathFlags;
     RtlZeroMemory(out,sizeof(*out));
     out->Owner=BC250_PATH_OWNER_CONNECTOR;
     out->Outcome=BC250_PATH_REFUSED;
@@ -1148,9 +1155,18 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         }
         for(i=0;i<Snapshot->Sink.TargetCount;++i)if(Bc250TargetTimingEqual(Timing,&Snapshot->Sink.Targets[i]))break;
         if(i==Snapshot->Sink.TargetCount) {status=STATUS_GRAPHICS_INVALID_VIDPN;goto done;}
-        if(c->Active && c->Current.Valid && Bc250TargetTimingEqual(Timing,&c->Current.Timing)) {
-            out->Outcome=BC250_PATH_UNCHANGED;out->Picture=BC250_PATH_PICTURE_KEPT;out->PrimaryPipes=1;
-            status=STATUS_SUCCESS;goto done;
+        if(c->Active && c->Current.Valid) {
+            if((PathFlags & BC250_PATH_PRESERVE_INHERITED) && c->Current.Inherited &&
+               TimingMatchesInherited(Timing,&c->Current.Timing)) {
+                c->AdoptedTiming=*Timing;c->HasAdoptedTiming=TRUE;
+                out->Outcome=BC250_PATH_INHERITED;out->Picture=BC250_PATH_PICTURE_KEPT;out->PrimaryPipes=1;
+                status=STATUS_SUCCESS;goto done;
+            }
+            if(Bc250TargetTimingEqual(Timing,&c->Current.Timing) ||
+               (c->HasAdoptedTiming && Bc250TargetTimingEqual(Timing,&c->AdoptedTiming))) {
+                out->Outcome=BC250_PATH_UNCHANGED;out->Picture=BC250_PATH_PICTURE_KEPT;out->PrimaryPipes=1;
+                status=STATUS_SUCCESS;goto done;
+            }
         }
         LinkStep(c,BC250_LINK_PLAN,FALSE);
         {
