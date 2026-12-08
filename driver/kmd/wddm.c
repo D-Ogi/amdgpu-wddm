@@ -7510,8 +7510,9 @@ static NTSTATUS WddmBuildNativePagingCopies(BC250_DEVICE* Device, ULONGLONG Root
     while(Build->MultipassOffset<Build->CopyPageTableEntries.NumRanges) {
         const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* range=&Build->CopyPageTableEntries.pRanges[Build->MultipassOffset];
         PAGING_NATIVE_RESULT built;
-        ULONGLONG source,destination,sourcePhysical=0,destinationPhysical=0;
+        ULONGLONG source,destination,srcTable=0,dstTable=0,srcOffset,dstOffset;
         BOOLEAN sourceSystem=FALSE,destinationSystem=FALSE;
+        ULONG slots=1u,tableEntries,hwEntries;
         ULONG* record=(ULONG*)Build->pDmaBufferPrivateData;
         if(!range->NumPageTableEntries || range->SrcStartPteIndex>=512 || range->DstStartPteIndex>=512 ||
            range->NumPageTableEntries>512-range->SrcStartPteIndex ||
@@ -7521,27 +7522,47 @@ static NTSTATUS WddmBuildNativePagingCopies(BC250_DEVICE* Device, ULONGLONG Root
            range->DstPageTableAddress>0xffffffffffffull-4095) {
             status=STATUS_INVALID_PARAMETER;break;
         }
-        source=range->SrcPageTableAddress+(ULONGLONG)range->SrcStartPteIndex*8u;
-        destination=range->DstPageTableAddress+(ULONGLONG)range->DstStartPteIndex*8u;
         if(!record || Build->DmaBufferPrivateDataSize<PAGING_PRIVATE_NATIVE_BYTES+PAGING_PRIVATE_JOB_BYTES) {
             status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;break;
         }
         record[0]=0;
-        // Translation is used only for the pinned construction mirror, never
-        // for the GPU operands. Untracked privileged tables need no CPU walk.
-        if(tracked && (!VidMmTranslatePaging(Root,source,&sourcePhysical,&sourceSystem) ||
-                       !VidMmTranslatePaging(Root,destination,&destinationPhysical,&destinationSystem) ||
-                       sourceSystem || destinationSystem)) {
+        // Translation is used for the pinned construction mirror and, when 64 KiB host pages are enabled,
+        // to detect 64 KiB leaf tables (16 hardware slots per logical entry). Untracked privileged tables
+        // need no CPU walk when 64 KiB host pages are off.
+        if(tracked) {
+            if(!VidMmTranslatePaging(Root,range->SrcPageTableAddress,&srcTable,&sourceSystem) ||
+               !VidMmTranslatePaging(Root,range->DstPageTableAddress,&dstTable,&destinationSystem) ||
+               sourceSystem || destinationSystem ||
+               !VidMmCopyPageTableSlots(srcTable,dstTable,&slots)) {
+                status=STATUS_INVALID_PARAMETER;break;
+            }
+        } else if(Device->SystemPages64K &&
+                  VidMmTranslate(Root,range->SrcPageTableAddress,&srcTable,&sourceSystem) &&
+                  VidMmTranslate(Root,range->DstPageTableAddress,&dstTable,&destinationSystem) &&
+                  !sourceSystem && !destinationSystem) {
+            if(!VidMmCopyPageTableSlots(srcTable,dstTable,&slots)) {
+                status=STATUS_INVALID_PARAMETER;break;
+            }
+        }
+        tableEntries=512u/slots;
+        if(range->SrcStartPteIndex>=tableEntries || range->DstStartPteIndex>=tableEntries ||
+           range->NumPageTableEntries>tableEntries-range->SrcStartPteIndex ||
+           range->NumPageTableEntries>tableEntries-range->DstStartPteIndex) {
             status=STATUS_INVALID_PARAMETER;break;
         }
-        status=GfxPagingBuildVirtualPtes(Device,source,destination,range->NumPageTableEntries,
+        hwEntries=range->NumPageTableEntries*slots;
+        srcOffset=(ULONGLONG)range->SrcStartPteIndex*slots*8u;
+        dstOffset=(ULONGLONG)range->DstStartPteIndex*slots*8u;
+        source=range->SrcPageTableAddress+srcOffset;
+        destination=range->DstPageTableAddress+dstOffset;
+        status=GfxPagingBuildVirtualPtes(Device,source,destination,hwEntries,
             Build->pDmaBuffer,Build->DmaBufferGpuVirtualAddress,Build->DmaBufferWriteOffset,Build->DmaSize,&built);
         if(!NT_SUCCESS(status))break;
         if(!PagingPrivateQueuedNativeHeader((unsigned*)record,Build->DmaBufferPrivateDataSize,
             Build->DmaBufferWriteOffset,Build->DmaBufferGpuVirtualAddress,built.Bytes,Root,
             built.IbOffset,built.IbDwords,built.CsaOffset)) {status=STATUS_INVALID_PARAMETER;break;}
         if(tracked) {
-            status=VidMmCommitPagingCopy(sourcePhysical,destinationPhysical,range->NumPageTableEntries);
+            status=VidMmCommitPagingCopy(srcTable+srcOffset,dstTable+dstOffset,hwEntries);
             if(!NT_SUCCESS(status)){record[0]=0;break;}
         }
         Build->pDmaBuffer=(UCHAR*)Build->pDmaBuffer+built.Bytes;Build->DmaSize-=built.Bytes;
@@ -7569,7 +7590,7 @@ static NTSTATUS WddmBuildPagingCopies(_Inout_ BC250_DEVICE* Device, ULONGLONG Ro
     while (Build->MultipassOffset<Build->CopyPageTableEntries.NumRanges) {
         const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* range=
             &Build->CopyPageTableEntries.pRanges[Build->MultipassOffset];
-        ULONG written=0,freeBytes=Build->DmaSize;
+        ULONG written=0,freeBytes=Build->DmaSize,copySlots=1u;
         ULONGLONG source=0,destination=0;
         BC250_WDDM_PAGING_UNSUPPORTED unsupported;
         ULONG* record=(ULONG*)Build->pDmaBufferPrivateData;
@@ -7582,8 +7603,12 @@ static NTSTATUS WddmBuildPagingCopies(_Inout_ BC250_DEVICE* Device, ULONGLONG Ro
         status=GfxPagingBuildCopyRange(Device,Root,range,(PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,
             Build->DmaBufferWriteOffset,freeBytes,&written,&source,&destination,&unsupported);
         if (!NT_SUCCESS(status)) break;
+        if (!VidMmCopyPageTableSlots(source & ~(ULONGLONG)(PAGE_SIZE-1),
+                destination & ~(ULONGLONG)(PAGE_SIZE-1),&copySlots)) {
+            status=STATUS_INVALID_PARAMETER;break;
+        }
         status=WddmPublishPagingRecordEx(Build,written,FALSE,0,0,
-            source,destination,range->NumPageTableEntries);
+            source,destination,range->NumPageTableEntries*copySlots);
         if (!NT_SUCCESS(status)) break;
         Build->MultipassOffset++;
         Build->DmaBufferWriteOffset+=written*4u;

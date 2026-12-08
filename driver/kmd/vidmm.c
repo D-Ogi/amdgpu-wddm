@@ -100,13 +100,14 @@ typedef struct _BC250_VIDMM {
     //   Asked64K          encode calls with Use64KBPages, on any start and before any check: each pass of a
     //                     multipass GPU update is one. Far above Updates64K: updates that are built again and
     //                     again and never published
-    //   Copies64KRefused  CopyPageTableEntries ranges refused because a table page is marked
+    //   Copies64K         CopyPageTableEntries ranges committed between two 64 KiB tables (16 hardware slots/entry)
+    //   Copies64KRefused  CopyPageTableEntries ranges refused (mismatched 64 KiB/4 KB tables or unaligned 64 KiB copy)
     volatile LONG64 Updates64K, Pages64KFragment, Pages64KPlain, Pages64KZero, Pages64KInvalid;
     volatile LONG64 Tables64K, Tables64KSplit, Tables64KReused;
-    volatile LONG64 Level1Tables64K, Refused64K, Copies64KRefused, Asked64K;
+    volatile LONG64 Level1Tables64K, Refused64K, Copies64K, Copies64KRefused, Asked64K;
     // One bit for each page of the table segment: the page holds entries of a 64 KiB update. Set and cleared
     // under the exclusive CpuUpdateLock. NULL unless Pte.system_64k and Write. It feeds the counters above and
-    // the one refusal of VidMmCommitPagingCopy; no translation depends on it.
+    // the 64 KiB CopyPageTableEntries slot stride (VidMmCopyPageTableSlots, VidMmCommitPagingCopy).
     RTL_BITMAP Table64K;
     PULONG Table64KBits;
 } BC250_VIDMM;
@@ -521,9 +522,13 @@ static void VidMmNotePublished(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPD
         for (i=0;i<Count;i++) {
             const DXGK_PTE* pte=Update->pPageTableEntries+(Update->Flags.Repeat?0:Start+i);
             const ULONGLONG first=Entries[(SIZE_T)i*Slots];
+            struct bc250_pte_fields fields;
+            // Read the fragment field through the shim's decoder, the single reader of the entry format that
+            // the walker uses too, rather than shifting and masking bit positions here.
+            bc250_pte_decode(first,BC250_PTE_LEAF,&fields);
             if (pte->Flags&BC250_DXGK_PTE_ZERO) zero++;
             else if (!(pte->Flags&BC250_DXGK_PTE_VALID)) invalid++;
-            else if (((first>>7)&0x1f)==BC250_PTE_LARGE_PAGE_FRAG) {
+            else if (fields.fragment==BC250_PTE_LARGE_PAGE_FRAG) {
                 if (fragment++==0 && InterlockedCompareExchange64(&vm->Pages64KFragment,0,0)==0)
                     GuardLog("vidmm: first 64 KiB host page flags 0x%llX address 0x%llX entries 0x%llX .. 0x%llX",
                              pte->Flags,pte->PageAddress,first,Entries[(SIZE_T)i*Slots+Slots-1]);
@@ -756,33 +761,68 @@ static BOOLEAN VidMmTable64KMarked(BC250_VIDMM* Vm, ULONGLONG Physical)
     return (BOOLEAN)(RtlCheckBit(&Vm->Table64K,(ULONG)((Physical-Vm->SegmentPhysical)/PAGE_SIZE)) != 0);
 }
 
+// Hardware slot stride (1 for 4 KB tables, 16 for 64 KiB tables) for CopyPageTableEntries between two
+// 4 KiB-aligned physical table pages. Neither marked -> 1; both marked -> 16; mismatched (one 64 KiB,
+// one 4 KB) -> FALSE (DXGK_BUILDPAGINGBUFFER_COPY_RANGE has one NumPageTableEntries for both tables).
+BOOLEAN VidMmCopyPageTableSlots(ULONGLONG SourceTable, ULONGLONG DestinationTable, _Out_ ULONG* Slots)
+{
+    BC250_VIDMM* vm=&g_VidMm;
+    BOOLEAN src64k, dst64k;
+    *Slots=1u;
+    if ((SourceTable | DestinationTable) & (PAGE_SIZE - 1)) return FALSE;
+    if (!vm->Pte.system_64k) return TRUE;
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    src64k=VidMmTable64KMarked(vm,SourceTable);
+    dst64k=VidMmTable64KMarked(vm,DestinationTable);
+    ExReleasePushLockShared(&vm->CpuUpdateLock);
+    KeLeaveCriticalRegion();
+    if (!src64k && !dst64k) return TRUE;
+    if (src64k && dst64k) { *Slots=BC250_VIDMM_PAGE_64K_SLOTS; return TRUE; }
+    if (InterlockedIncrement64(&vm->Copies64KRefused) <= BC250_VIDMM_LOG_REFUSALS &&
+        KeGetCurrentIrql() <= DISPATCH_LEVEL)
+        GuardLog("vidmm: copy refused: mixed 64 KiB (%u) and 4 KB (%u) tables 0x%llX -> 0x%llX",
+                 src64k ? 1u : 0u, dst64k ? 1u : 0u, SourceTable, DestinationTable);
+    return FALSE;
+}
+
 // Physical entry identities come from a capacity-accepted copy range. Only
 // registered pinned paging tables participate; no allocation or GPU write here.
+// Count is in 8-byte hardware slots (NumPageTableEntries * slots: 1 per entry for
+// 4 KB tables, 16 per entry for 64 KiB tables).
 NTSTATUS VidMmCommitPagingCopy(ULONGLONG Source, ULONGLONG Destination, ULONG Count)
 {
     BC250_VIDMM* vm=&g_VidMm;
     NTSTATUS status=STATUS_SUCCESS;
+    BOOLEAN src64k, dst64k;
     int result;
     if (((Source|Destination)&7ull)!=0) return STATUS_INVALID_PARAMETER;
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
     if (!vm->Ready || !vm->Write || vm->Shadow.Slots==NULL) status=STATUS_DEVICE_NOT_READY;
-    else if (VidMmTable64KMarked(vm,Source) || VidMmTable64KMarked(vm,Destination)) {
-        // The indexes of a copy count entries of the table, and a 64 KiB table has 32 of 16 slots. How VidMm
-        // counts a copy that involves one was not read, so it is refused and not copied on a guess. The caller
-        // clears its record and gives the failure to the OS.
-        if (InterlockedIncrement64(&vm->Copies64KRefused) <= BC250_VIDMM_LOG_REFUSALS)
-            GuardLog("vidmm: copy of %lu entries refused: 0x%llX or 0x%llX is in a 64 KiB page table",
-                     Count,Source,Destination);
-        status=STATUS_INVALID_PARAMETER;
-    }
     else {
-        result=PagingPtShadowCopy(&vm->Shadow,Source & ~(ULONGLONG)(PAGE_SIZE-1),
-            (unsigned)((Source & (PAGE_SIZE-1))/8u),Destination & ~(ULONGLONG)(PAGE_SIZE-1),
-            (unsigned)((Destination & (PAGE_SIZE-1))/8u),Count);
-        // An ordinary application's destination has no construction-state mirror.
-        // An unknown source copying into a registered table clears Known bits.
-        if (result!=PAGING_PT_OK && result!=PAGING_PT_MISSING) status=STATUS_INVALID_PARAMETER;
+        src64k=VidMmTable64KMarked(vm,Source);
+        dst64k=VidMmTable64KMarked(vm,Destination);
+        if (src64k != dst64k) {
+            if (InterlockedIncrement64(&vm->Copies64KRefused) <= BC250_VIDMM_LOG_REFUSALS)
+                GuardLog("vidmm: copy of %lu slots refused: mixed 64 KiB/4 KB tables 0x%llX -> 0x%llX",
+                         Count,Source,Destination);
+            status=STATUS_INVALID_PARAMETER;
+        } else if (src64k && (((Source|Destination)&(BC250_VIDMM_PAGE_64K_SLOTS*sizeof(ULONGLONG)-1))!=0 ||
+                   Count==0 || (Count%BC250_VIDMM_PAGE_64K_SLOTS)!=0)) {
+            if (InterlockedIncrement64(&vm->Copies64KRefused) <= BC250_VIDMM_LOG_REFUSALS)
+                GuardLog("vidmm: copy of %lu slots refused: unaligned 64 KiB copy 0x%llX -> 0x%llX",
+                         Count,Source,Destination);
+            status=STATUS_INVALID_PARAMETER;
+        } else {
+            result=PagingPtShadowCopy(&vm->Shadow,Source & ~(ULONGLONG)(PAGE_SIZE-1),
+                (unsigned)((Source & (PAGE_SIZE-1))/8u),Destination & ~(ULONGLONG)(PAGE_SIZE-1),
+                (unsigned)((Destination & (PAGE_SIZE-1))/8u),Count);
+            // An ordinary application's destination has no construction-state mirror.
+            // An unknown source copying into a registered table clears Known bits.
+            if (result!=PAGING_PT_OK && result!=PAGING_PT_MISSING) status=STATUS_INVALID_PARAMETER;
+            else if (src64k) InterlockedIncrement64(&vm->Copies64K);
+        }
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
@@ -1142,8 +1182,8 @@ void VidMmSummary(void)
             GuardLog("vidmm summary: 64 KiB entries: zero %lld, invalid %lld",vm->Pages64KZero,vm->Pages64KInvalid);
             GuardLog("vidmm summary: 64 KiB tables: %lld updates, %lld tables, %lld converted to 4 KB, %lld reused",
                      vm->Updates64K,vm->Tables64K,vm->Tables64KSplit,vm->Tables64KReused);
-            GuardLog("vidmm summary: 64 KiB tables: %lld level 1 entries, %lld copies refused",
-                     vm->Level1Tables64K,vm->Copies64KRefused);
+            GuardLog("vidmm summary: 64 KiB tables: %lld level 1 entries, %lld copies, %lld copies refused",
+                     vm->Level1Tables64K,vm->Copies64K,vm->Copies64KRefused);
             GuardLog("vidmm summary: 64 KiB updates: %lld encode calls (all passes, before any check)",vm->Asked64K);
         } else if (refused64k)
             GuardLog("vidmm summary: 64 KiB updates refused %lld", refused64k);

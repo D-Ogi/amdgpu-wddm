@@ -401,14 +401,30 @@ static void BothOn(void)
     CHECK(Walk(VA(1, 4 * 0x10000 + 3), &system) == 0x453A40003ull && !system);
     CHECK(vm->EncodedLarge[1] == 4 && vm->RefusedLarge[1] == 0);
     // The table page that lost its level 1 entry keeps its mark until VidMm writes it again: a level 1 update names
-    // no leaf table. The mark is exact only for updates and fills (vidmm.c). While it stands, a copy of page table
-    // entries on that page is refused; a fill clears it, and the copy is then what it was.
-    CHECK(VidMmTable64KMarked(vm, TABLE_BASE + T_C));
-    CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_B, TABLE_BASE + T_C, 4) == STATUS_INVALID_PARAMETER && vm->Copies64KRefused == 1);
-    CHECK(VidMmCommitPagingFill(TABLE_BASE + T_C, 4096, 0) == STATUS_SUCCESS);
-    CHECK(!VidMmTable64KMarked(vm, TABLE_BASE + T_C) && vm->Tables64KReused == 1 && vm->Tables64KSplit == 0);
-    CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_B, TABLE_BASE + T_C, 4) == STATUS_SUCCESS && vm->Copies64KRefused == 1);
-    CHECK(VidMmTable64KMarked(vm, TABLE_BASE + T_A));                                       // the other table is not touched
+    // no leaf table. While both T_A and T_C hold 64 KiB marks, a copy between them translates at 16 slots per
+    // logical entry (128-byte stride) and returns STATUS_SUCCESS. A mixed copy (4 KB T_B -> 64 KiB T_C) or an
+    // unaligned 64 KiB copy is refused; after a fill clears T_C's mark, T_B -> T_C is a normal 4 KB copy.
+    {
+        ULONG copySlots = 0;
+        CHECK(VidMmTable64KMarked(vm, TABLE_BASE + T_C));
+        CHECK(VidMmCopyPageTableSlots(TABLE_BASE + T_A, TABLE_BASE + T_C, &copySlots) && copySlots == 16u);
+        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_A, TABLE_BASE + T_C + 16 * 8, 16) == STATUS_SUCCESS &&
+              vm->Copies64K == 1 && vm->Copies64KRefused == 0);
+        // Unaligned 64 KiB copy (offset or slot count not a multiple of 16 slots) is refused.
+        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_A + 8, TABLE_BASE + T_C, 16) == STATUS_INVALID_PARAMETER &&
+              vm->Copies64KRefused == 1);
+        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_A, TABLE_BASE + T_C, 4) == STATUS_INVALID_PARAMETER &&
+              vm->Copies64KRefused == 2);
+        // Mixed 4 KB -> 64 KiB copy is refused by both the slot query and the commit.
+        CHECK(!VidMmCopyPageTableSlots(TABLE_BASE + T_B, TABLE_BASE + T_C, &copySlots) && vm->Copies64KRefused == 3);
+        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_B, TABLE_BASE + T_C, 4) == STATUS_INVALID_PARAMETER &&
+              vm->Copies64KRefused == 4);
+        CHECK(VidMmCommitPagingFill(TABLE_BASE + T_C, 4096, 0) == STATUS_SUCCESS);
+        CHECK(!VidMmTable64KMarked(vm, TABLE_BASE + T_C) && vm->Tables64KReused == 1 && vm->Tables64KSplit == 0);
+        CHECK(VidMmCopyPageTableSlots(TABLE_BASE + T_B, TABLE_BASE + T_C, &copySlots) && copySlots == 1u);
+        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_B, TABLE_BASE + T_C, 4) == STATUS_SUCCESS && vm->Copies64KRefused == 4);
+        CHECK(VidMmTable64KMarked(vm, TABLE_BASE + T_A));                                       // the other table is not touched
+    }
 
     // 6. VidMm converts the 64 KiB table of entry 2 to a 4 KB table: 4 KB updates for all 512 entries (a valid 64 KiB
     // entry is 16 entries with consecutive page frame numbers, an invalid one 16 empty entries), then the level 1
@@ -491,7 +507,7 @@ static void BothOn(void)
     CHECK(Logged("vidmm summary: 64 KiB entries: fragment 4 3, no fragment 1, refused 3"));
     CHECK(Logged("vidmm summary: 64 KiB entries: zero 0, invalid 31"));
     CHECK(Logged("vidmm summary: 64 KiB tables: 8 updates, 2 tables, 1 converted to 4 KB, 1 reused"));
-    CHECK(Logged("vidmm summary: 64 KiB tables: 4 level 1 entries, 1 copies refused"));
+    CHECK(Logged("vidmm summary: 64 KiB tables: 4 level 1 entries, 1 copies, 4 copies refused"));
     snprintf(line, sizeof(line), "vidmm summary: %ld cpu-virtual calls, %ld gpu-physical calls, %ld gpu-physical refusals", 0L, 0L, 13L);
     CHECK(Logged(line));
     CHECK(Logged("vidmm summary: segment 1 named by") && Logged("vidmm summary: segment 0 named by"));

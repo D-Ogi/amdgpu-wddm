@@ -80,6 +80,7 @@ vidmm_functions = [
     'BOOLEAN VidMmEncodePageTable(',
     'NTSTATUS VidMmCommitPagingUpdate(',
     'static BOOLEAN VidMmTable64KMarked(',
+    'BOOLEAN VidMmCopyPageTableSlots(',
     'NTSTATUS VidMmCommitPagingCopy(',
     'NTSTATUS VidMmCommitPagingFill(',
     'static BOOLEAN VidMmLocalPageAllowed(',

@@ -1743,6 +1743,7 @@ void WddmGpuFenceCompute(_Inout_ BC250_DEVICE* Device);  // node 2's WddmGpuFenc
 #define BC250_VIDMM_PAGE_64K_BYTES (64ull*1024)
 #define BC250_VIDMM_PAGE_64K_SLOTS 16u
 ULONG VidMmPageTableEntrySlots(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update);
+BOOLEAN VidMmCopyPageTableSlots(ULONGLONG SourceTable, ULONGLONG DestinationTable, _Out_ ULONG* Slots);
 NTSTATUS VidMmStartLayout(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId,
                           ULONGLONG TableOffset, ULONGLONG TableLength, ULONG TableSegmentId);
 NTSTATUS VidMmStart(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId);
