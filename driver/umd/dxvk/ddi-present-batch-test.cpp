@@ -6,6 +6,7 @@
 #include "ddi-resource.h"
 #include "ddi-transfer.h"
 #include "engine-abi.h"
+#include "../../contract/bc250_hosted_va.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -322,7 +323,7 @@ void test_present_batches(){
             return S_OK;
         };
         auto rriMapGpuVa=[](HANDLE,D3DDDI_MAPGPUVIRTUALADDRESS *m) -> HRESULT {
-            m->VirtualAddress=0x200000+UINT64(m->hAllocation)*0x10000;
+            m->VirtualAddress=BC250_HOSTED_VA_MIN+UINT64(m->hAllocation)*0x10000;
             m->PagingFenceValue=rriPagingCpu;
             return S_OK;
         };
