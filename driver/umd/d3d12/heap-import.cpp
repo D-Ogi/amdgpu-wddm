@@ -943,9 +943,12 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
     hr=record->allocation.open(allocation.args);
     {Exclusive held(lock_);record->busy=false;if(hr==S_OK)record->handle=record->allocation.handle();}
     // BD-101: the mapping carries the request's alignment, so a heap that asks for more than the address the
-    // runtime picks by itself (the 4 MiB MSAA placement alignment) is mapped inside a reservation at an
-    // aligned offset instead of being refused below.
-    if(hr==S_OK){report_.stage=ImportStage::Map;hr=paging_.map(record->allocation.handle(),allocation.held,record->mapping,alignment);}
+    // runtime picks by itself (the 4 MiB MSAA placement alignment, or a 64 KiB heap over a 4 KiB-aligned LB7A
+    // cross-adapter surface allocation) is mapped inside a reservation at an aligned offset instead of being
+    // refused below.
+    const UINT64 placed=(cross_adapter_res && allocation.surface.magic==kLb7aMagic)
+        ?PagingDomain::kPage:PagingDomain::kMapGranularity;
+    if(hr==S_OK){report_.stage=ImportStage::Map;hr=paging_.map(record->allocation.handle(),allocation.held,record->mapping,alignment,placed);}
     // The runtime makes a new heap resident only after this DDI returns, on its own paging queue,
     // and makes only its queues' contexts wait for that. The engine also submits on contexts the
     // runtime never sees, so its VA must not leave here before the allocation is resident and its

@@ -1879,15 +1879,18 @@ int main(){
    assert(xa.allocate(&xr,&xm)==S_OK && events=="AMZIE");
    events.clear();assert(xa.free(&xm)==S_OK && events=="VUD");
 
-   // Committed cross-adapter ROW_MAJOR 2D texture (displayable format -> LB7A+E26R, non-displayable -> BC2A).
+   // Committed cross-adapter ROW_MAJOR 2D texture (displayable format -> LB7A+E26R with 64 KiB VA reservation
+   // because KMD aligns LB7A to 4 KiB; non-displayable -> BC2A with native 64 KiB placement).
    D3D12DDIARG_CREATERESOURCE_0088 xres{};
    xres.ResourceType=D3D12DDI_RT_TEXTURE2D;xres.Width=64;xres.Height=64;xres.DepthOrArraySize=1;xres.MipLevels=1;
    xres.Format=DXGI_FORMAT_B8G8R8A8_UNORM;xres.SampleDesc={1,0};xres.Layout=D3D12DDI_TL_ROW_MAJOR;
    xres.Flags=D3D12DDI_RESOURCE_FLAG_0003_CROSS_ADAPTER;
    xr.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryCrossAdapter;
    xr.resource=&xres;xr.surface_row_pitch=256;xr.surface_layout_size=65536;
-   events.clear();assert(xa.allocate(&xr,&xm)==S_OK && events=="AMZIE");
+   msaa_alignment=65536;
+   events.clear();assert(xa.allocate(&xr,&xm)==S_OK && events=="ASMZIE");
    events.clear();assert(xa.free(&xm)==S_OK && events=="VUD");
+   msaa_alignment=0;
    xres.Format=DXGI_FORMAT_R32_FLOAT;
    events.clear();assert(xa.allocate(&xr,&xm)==S_OK && events=="AMZIE");
    events.clear();assert(xa.free(&xm)==S_OK && events=="VUD");
