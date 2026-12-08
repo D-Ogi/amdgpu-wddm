@@ -440,6 +440,49 @@ void test_present_batches(){
             REQUIRE(rriLiveImages==0 && rriLiveMemories==0);
         }
 
+        // BD-447 CoreTest scenario: CreateSurfaceInternal with RESTRICT_SHARED_RESOURCE_DRIVER
+        // on Resource B (both IsPrimaryB=false and IsPrimaryB=true) rotated against plain Resource A.
+        for (int isPrimaryB=0; isPrimaryB<2; ++isPrimaryB) {
+            int rtTokens[2]{};
+            DdiResource slots[2]{};
+            D3D10DDI_MIPINFO mip{16,16,1,16,16,1};
+            D3D11DDIARG_CREATERESOURCE argA{};
+            argA.pMipInfoList=&mip; argA.MipLevels=1; argA.ArraySize=1;
+            argA.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D; argA.SampleDesc={1,0};
+            argA.Usage=D3D10_DDI_USAGE_DEFAULT; argA.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            argA.BindFlags=D3D10_DDI_BIND_PRESENT|D3D10_DDI_BIND_RENDER_TARGET;
+            devFuncs.pfnCreateResource(hDev,&argA,D3D10DDI_HRESOURCE{&slots[0]},D3D10DDI_HRTRESOURCE{&rtTokens[0]});
+            REQUIRE(slots[0].object && slots[0].runtime_surface && slots[0].present_allocation && slots[0].runtime_resource==&rtTokens[0]);
+
+            DXGI_DDI_PRIMARY_DESC primB{}; primB.VidPnSourceId=0;
+            D3D11DDIARG_CREATERESOURCE argB=argA;
+            argB.BindFlags=D3D10_DDI_BIND_PRESENT|D3D10_DDI_BIND_RENDER_TARGET|D3D11_DDI_BIND_UNORDERED_ACCESS;
+            argB.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER|
+                (isPrimaryB ? D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE : 0u);
+            argB.pPrimaryDesc=isPrimaryB ? &primB : nullptr;
+            devFuncs.pfnCreateResource(hDev,&argB,D3D10DDI_HRESOURCE{&slots[1]},D3D10DDI_HRTRESOURCE{&rtTokens[1]});
+            REQUIRE(slots[1].object && slots[1].runtime_surface && slots[1].present_allocation && slots[1].runtime_resource==&rtTokens[1]);
+            REQUIRE(slots[1].runtime_surface->primary==(isPrimaryB!=0));
+
+            const D3DKMT_HANDLE allocA=slots[0].present_allocation;
+            const D3DKMT_HANDLE allocB=slots[1].present_allocation;
+            DXGI_DDI_HRESOURCE pair[2]={reinterpret_cast<DXGI_DDI_HRESOURCE>(&slots[0]),reinterpret_cast<DXGI_DDI_HRESOURCE>(&slots[1])};
+            DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES rarg{};
+            rarg.hDevice=reinterpret_cast<DXGI_DDI_HDEVICE>(&devHandle);
+            rarg.pResources=pair; rarg.Resources=2;
+            REQUIRE(dxgiTable.pfnRotateResourceIdentities(&rarg)==S_OK);
+            REQUIRE(slots[0].present_allocation==allocB && slots[1].present_allocation==allocA);
+            REQUIRE(slots[0].runtime_resource==&rtTokens[0] && slots[1].runtime_resource==&rtTokens[1]);
+            REQUIRE(slots[0].runtime_surface->allocation.runtime_resource==&rtTokens[0]);
+            REQUIRE(slots[1].runtime_surface->allocation.runtime_resource==&rtTokens[1]);
+
+            rriDeallocated.clear();
+            devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[0]});
+            devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[1]});
+            REQUIRE(rriDeallocated.size()==2 && rriDeallocated[0]==&rtTokens[0] && rriDeallocated[1]==&rtTokens[1]);
+            REQUIRE(owner2.surface_count()==0 && rriLiveImages==0 && rriLiveMemories==0);
+        }
+
         {RuntimeDomain::Scope scope(owner2.runtime().domain);REQUIRE(owner2.close()==S_OK);}
         REQUIRE(rriEngine.refs==0 && !owner2.has_live_objects());
         ctx->Release(); dev->Release(); FreeLibrary(d3dMod);

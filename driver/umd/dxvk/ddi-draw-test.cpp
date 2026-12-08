@@ -1423,10 +1423,63 @@ int main() {
         windowRequest.texture.Access || windowTexture.MiscFlags ||
         windowTexture.BindFlags!=(D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE) ||
         convert_resource(windowDesc,privateTexture)!=E_NOTIMPL) fail(__LINE__);
-    // A misc flag outside this driver's set, here the restriction of a shared resource to one
-    // driver, is an unsupported request: CreateResource may say so, and E_NOTIMPL costs the device.
-    windowDesc.MiscFlags|=D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER;
-    if (convert_runtime_resource(windowDesc,&rotateIdentity[0],windowRequest,windowTexture)!=DXGI_DDI_ERR_UNSUPPORTED) fail(__LINE__);
+    // BD-447: RESTRICT_SHARED_RESOURCE_DRIVER limits openers to this driver, which is already the
+    // only reader of LB7A/E26R records (same rule as convert_engine_resource in BD-373). Both
+    // non-primary and primary runtime surfaces with this flag must be admitted with MiscFlags 0.
+    {
+        auto restricted=windowDesc;
+        restricted.MiscFlags|=D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER;
+        RuntimeSurfaceRequest rr{}; D3D11_TEXTURE2D_DESC1 rt{};
+        if (convert_runtime_resource(restricted,&rotateIdentity[0],rr,rt)!=S_OK ||
+            rr.primary || !rr.displayable || !rr.shared || rt.MiscFlags || rr.texture.MiscFlags ||
+            rr.texture.Shared!=1) fail(__LINE__);
+        // Non-primary CreateSurfaceInternal with BIND_PRESENT + SHARED|RESTRICT_SHARED_RESOURCE_DRIVER
+        // (and without SHARED, and with BIND_PRESENT alone / UAV).
+        auto presentRestricted=windowDesc;
+        presentRestricted.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER;
+        presentRestricted.BindFlags=D3D10_DDI_BIND_PRESENT|D3D11_DDI_BIND_UNORDERED_ACCESS;
+        if (convert_runtime_resource(presentRestricted,&rotateIdentity[0],rr,rt)!=S_OK ||
+            rr.primary || !rr.shared || rt.MiscFlags || rt.BindFlags!=D3D11_BIND_UNORDERED_ACCESS) fail(__LINE__);
+        presentRestricted.MiscFlags=D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER;
+        presentRestricted.BindFlags=D3D10_DDI_BIND_PRESENT;
+        if (convert_runtime_resource(presentRestricted,&rotateIdentity[0],rr,rt)!=S_OK ||
+            rr.primary || rr.shared || rt.MiscFlags || rt.BindFlags!=0) fail(__LINE__);
+        // Primary with BIND_PRESENT + SHARED|DISPLAYABLE|RESTRICT_SHARED_RESOURCE_DRIVER.
+        DXGI_DDI_PRIMARY_DESC restrictedPrimary{}; restrictedPrimary.VidPnSourceId=0;
+        presentRestricted.pPrimaryDesc=&restrictedPrimary;
+        presentRestricted.BindFlags=D3D10_DDI_BIND_PRESENT|D3D10_DDI_BIND_RENDER_TARGET|D3D11_DDI_BIND_UNORDERED_ACCESS;
+        presentRestricted.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE|
+            D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER;
+        if (convert_runtime_resource(presentRestricted,&rotateIdentity[0],rr,rt)!=S_OK ||
+            !rr.primary || !rr.shared || !rr.displayable || rt.MiscFlags || rr.texture.MiscFlags) fail(__LINE__);
+        // Linear shared texture (no PRESENT, no primary) also matches convert_engine_resource.
+        auto sharedLinear=windowDesc;
+        sharedLinear.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE|D3D10_DDI_BIND_RENDER_TARGET;
+        sharedLinear.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER;
+        if (engine_layout_resource(sharedLinear) ||
+            convert_runtime_resource(sharedLinear,&rotateIdentity[0],rr,rt)!=S_OK ||
+            !rr.shared || rt.MiscFlags || rr.texture.MiscFlags) fail(__LINE__);
+        // Private non-runtime resources still refuse RESTRICT_SHARED_RESOURCE_DRIVER.
+        auto privateRestricted=windowDesc;
+        privateRestricted.BindFlags=D3D10_DDI_BIND_RENDER_TARGET;
+        privateRestricted.MiscFlags=D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER;
+        if (convert_resource(privateRestricted,privateTexture)!=DXGI_DDI_ERR_UNSUPPORTED) fail(__LINE__);
+    }
+    // A misc flag truly outside this driver's set (protected content, cross-adapter texture) stays
+    // an unsupported request: CreateResource may say so, and E_NOTIMPL costs the device.
+    for (const UINT unsupportedMisc:{
+            UINT(D3D11_1DDI_RESOURCE_MISC_RESTRICTED_CONTENT),
+            UINT(D3DWDDM2_0DDI_RESOURCE_MISC_HW_PROTECTED),
+            UINT(D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER)}) {
+        auto badDesc=windowDesc;
+        badDesc.MiscFlags|=unsupportedMisc;
+        if (convert_runtime_resource(badDesc,&rotateIdentity[0],windowRequest,windowTexture)!=DXGI_DDI_ERR_UNSUPPORTED ||
+            create_refusal(badDesc,DXGI_DDI_ERR_UNSUPPORTED)!=E_OUTOFMEMORY) fail(__LINE__);
+        DXGI_DDI_PRIMARY_DESC badPrimary{};
+        badDesc.pPrimaryDesc=&badPrimary;
+        if (convert_runtime_resource(badDesc,&rotateIdentity[0],windowRequest,windowTexture)!=DXGI_DDI_ERR_UNSUPPORTED ||
+            create_refusal(badDesc,DXGI_DDI_ERR_UNSUPPORTED)!=DXGI_DDI_ERR_UNSUPPORTED) fail(__LINE__);
+    }
     windowDesc.MiscFlags=D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE;
     windowDesc.BindFlags=D3D10_DDI_BIND_RENDER_TARGET;
     if (convert_resource(windowDesc,privateTexture)!=E_NOTIMPL ||

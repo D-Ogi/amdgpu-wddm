@@ -251,7 +251,11 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE 
     // DISPLAYABLE is runtime allocation intent, not a COM texture misc flag.
     // LB7A runtime surfaces already use linear, 256-byte-pitch scanout storage.
     // A window buffer with no primary descriptor is not a VidPn primary.
+    // RESTRICT_SHARED_RESOURCE_DRIVER limits openers to this driver, which is already the
+    // only reader of LB7A/E26R records (matching convert_engine_resource in BD-373).
+    // Protected-content and cross-adapter flags stay untouched and are refused by convert_resource.
     ordinary.MiscFlags&=~UINT(D3D10_DDI_RESOURCE_MISC_SHARED|D3D10_DDI_RESOURCE_MISC_DISCARD_ON_PRESENT|
+        D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER|
         D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE);
     ResourceDescription converted;
     HRESULT hr=convert_resource(ordinary,converted);
