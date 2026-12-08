@@ -704,6 +704,16 @@ struct CommandPoolRecord {
     // Replay on, by ring: where the last Close entry of a list of this pool ends. The engine Close reaches the
     // allocator, so a reset of the pool and a Reset of a list into it wait until the worker has passed it.
     std::atomic<uint64_t> closing[kMaxReplayRings]{};
+    // BD-453: pool-owned scratch buffers for cross-adapter 64KB standard-swizzle copies. Owned by the pool rather
+    // than the command list so GPU-referenced scratch buffers stay alive across ResetCommandList / DestroyCommandList
+    // and are reclaimed only on ResetCommandPool / DestroyCommandPool (when D3D12 guarantees GPU work has finished).
+    struct XaScratchNode {
+        ID3D12Resource* resource;
+        XaScratchNode* next;
+    };
+    ID3D12Resource* xa_scratch = nullptr;
+    uint64_t xa_scratch_size = 0;
+    XaScratchNode* xa_scratch_retired = nullptr;
 };
 
 struct CommandRecorderRecord {
@@ -734,15 +744,8 @@ struct CommandListRecord {
     // The program identifier of the last work graph SetProgram on this list (work-graphs.cpp): DispatchGraph reads
     // the record sizes of its entry points from it. Recording thread only.
     UINT64 work_graph[4]{};
-    // BD-453: per-command-list scratch buffer for cross-adapter 64KB standard-swizzle copies (created lazily on
-    // demand, released in destroy_list after drain_list) and last bound PSO for state restore after internal dispatch.
-    struct XaScratchNode {
-        ID3D12Resource* resource;
-        XaScratchNode* next;
-    };
-    ID3D12Resource* xa_scratch = nullptr;
-    uint64_t xa_scratch_size = 0;
-    XaScratchNode* xa_scratch_retired = nullptr;
+    // BD-453: last bound graphics/compute PSO for state restore after internal cross-adapter swizzle dispatch.
+    // Cleared on Reset, Destroy, SetPipelineState1, and SetProgram so a state object is never clobbered.
     ID3D12PipelineState* current_pso = nullptr;
     ID3D12GraphicsCommandList* list() const noexcept { return static_cast<ID3D12GraphicsCommandList*>(h.engine); }
 };

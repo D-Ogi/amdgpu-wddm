@@ -1462,6 +1462,7 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
 }
 
 // BD-454 / BD-453: helpers for opening ExistingHeapFrom*, cross-adapter heaps, and cross-adapter textures.
+// D3DDDIFMT_A2R10G10B10 (BGRA1010102) has no DXGI equivalent and is refused rather than channel-swapped.
 bool xa_dxgi_from_d3dddi(uint32_t d3dddi, DXGI_FORMAT* dxgi, uint32_t* bpp) noexcept {
     switch (d3dddi) {
     case AMDGPU_WDDM_D3DDDI_A8:
@@ -1476,13 +1477,48 @@ bool xa_dxgi_from_d3dddi(uint32_t d3dddi, DXGI_FORMAT* dxgi, uint32_t* bpp) noex
     case BC250_FORMAT_X8B8G8R8:
         *dxgi = DXGI_FORMAT_R8G8B8A8_UNORM; *bpp = 4; return true;
     case AMDGPU_WDDM_D3DDDI_A2B10G10R10:
-    case BC250_FORMAT_A2R10G10B10:
         *dxgi = DXGI_FORMAT_R10G10B10A2_UNORM; *bpp = 4; return true;
     case AMDGPU_WDDM_D3DDDI_A16B16G16R16F:
         *dxgi = DXGI_FORMAT_R16G16B16A16_FLOAT; *bpp = 8; return true;
     default:
         return false;
     }
+}
+
+bool xa_format_matches(uint32_t d3dddi, DXGI_FORMAT dxgi, uint32_t* bpp) noexcept {
+    uint32_t expected_d3dddi = 0;
+    uint32_t expected_bpp = 0;
+    switch (dxgi) {
+    case DXGI_FORMAT_A8_UNORM:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A8; expected_bpp = 1; break;
+    case DXGI_FORMAT_B5G6R5_UNORM:
+        expected_d3dddi = BC250_FORMAT_R5G6B5; expected_bpp = 2; break;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A8R8G8B8; expected_bpp = 4; break;
+    case DXGI_FORMAT_B8G8R8X8_UNORM:
+    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_X8R8G8B8; expected_bpp = 4; break;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A8B8G8R8; expected_bpp = 4; break;
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A2B10G10R10; expected_bpp = 4; break;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A16B16G16R16F; expected_bpp = 8; break;
+    default:
+        return false;
+    }
+    if (d3dddi != expected_d3dddi &&
+        !(d3dddi == BC250_FORMAT_X8B8G8R8 && dxgi == DXGI_FORMAT_R8G8B8A8_UNORM))
+        return false;
+    if (bpp) *bpp = expected_bpp;
+    return true;
 }
 
 bool is_cross_adapter_gdi_blob(const D3DDDI_OPENALLOCATIONINFO* first, BC250_GDI_PRIVATE* out) noexcept {
@@ -1679,7 +1715,15 @@ HRESULT open_cross_adapter_texture(DeviceContext* c, const D3D12DDIARG_OPENHEAP_
         *why = "cross-adapter texture format";
         return E_NOTIMPL;
     }
-    if (explicit_dxgi != DXGI_FORMAT_UNKNOWN) dxgi = explicit_dxgi;
+    if (explicit_dxgi != DXGI_FORMAT_UNKNOWN) {
+        uint32_t explicit_bpp = 0;
+        if (!xa_format_matches(surf.Format, explicit_dxgi, &explicit_bpp) || explicit_bpp != bpp ||
+            cross_adapter::format_info(explicit_dxgi).bpb != bpp) {
+            *why = "cross-adapter record format";
+            return E_INVALIDARG;
+        }
+        dxgi = explicit_dxgi;
+    }
     if (!surf.Width || surf.Width > BC250_CROSS_ADAPTER_MAX_EXTENT || !surf.Height ||
         surf.Height > BC250_CROSS_ADAPTER_MAX_EXTENT || !surf.Pitch || (surf.Pitch % bpp) != 0 ||
         uint64_t{surf.Width} * bpp > surf.Pitch || !surf.Size || (surf.Size & 4095ull) != 0 ||
@@ -1815,8 +1859,15 @@ HRESULT APIENTRY open_heap_and_resource(D3D12DDI_HDEVICE device, const D3D12DDIA
                    first->PrivateDriverDataSize == sizeof(BC250_WDDM_ALLOCATION_PRIVATE)) {
             BC250_WDDM_ALLOCATION_PRIVATE surf{};
             std::memcpy(&surf, first->pPrivateDriverData, sizeof(surf));
-            if (surf.Magic == BC250_WDDM_ALLOCATION_PRIVATE_MAGIC && surf.Version == 1 &&
-                surf.Width == e26r.Width && surf.Height == e26r.Height) {
+            int shared = 0, cached = 0;
+            if (Bc250SurfaceResourcePolicy(&e26r, sizeof(e26r), &shared, &cached) && shared &&
+                surf.Magic == BC250_WDDM_ALLOCATION_PRIVATE_MAGIC && surf.Version == 1 &&
+                surf.Width == e26r.Width && surf.Height == e26r.Height &&
+                e26r.MipLevels == 1 && e26r.ArraySize == 1 && e26r.SampleCount == 1 && !e26r.SampleQuality &&
+                e26r.Usage == BC250_SHARED_USAGE_DEFAULT && !e26r.CpuAccessFlags &&
+                e26r.TextureLayout == BC250_SHARED_LAYOUT_UNDEFINED &&
+                (e26r.BindFlags & ~BC250_SHARED_BIND_MASK) == 0 && (e26r.MiscFlags & ~BC250_SHARED_MISC_MASK) == 0 &&
+                e26r.Format != DXGI_FORMAT_UNKNOWN) {
                 hr = open_cross_adapter_texture(c, args, hheap, rt, hres, surf, static_cast<DXGI_FORMAT>(e26r.Format),
                                                 false, &why);
             } else {
@@ -2651,11 +2702,17 @@ HRESULT ensure_xa_swizzle_pipeline(DeviceContext* c) noexcept {
     return hr;
 }
 
-HRESULT ensure_xa_scratch(CommandListRecord* l, uint64_t bytes) noexcept {
+HRESULT ensure_xa_scratch(CommandListRecord* l, uint64_t bytes, ID3D12Resource** out) noexcept {
+    *out = nullptr;
     if (!bytes) return S_OK;
+    auto* pool = record_of<CommandPoolRecord>(l->pool, Tag::CommandPool, l->h.device);
+    if (!pool) return E_INVALIDARG;
     if (bytes > UINT64_MAX - 65535ull) return E_OUTOFMEMORY;
     const uint64_t need = (bytes + 65535ull) & ~65535ull;
-    if (l->xa_scratch && l->xa_scratch_size >= need) return S_OK;
+    if (pool->xa_scratch && pool->xa_scratch_size >= need) {
+        *out = pool->xa_scratch;
+        return S_OK;
+    }
     D3D12_HEAP_PROPERTIES hp{};
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC rd{};
@@ -2674,16 +2731,17 @@ HRESULT ensure_xa_scratch(CommandListRecord* l, uint64_t bytes) noexcept {
         &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource),
         reinterpret_cast<void**>(&buf));
     if (FAILED(hr) || !buf) return FAILED(hr) ? hr : E_UNEXPECTED;
-    if (l->xa_scratch) {
-        auto* node = make_new<CommandListRecord::XaScratchNode>(l->xa_scratch, l->xa_scratch_retired);
+    if (pool->xa_scratch) {
+        auto* node = make_new<CommandPoolRecord::XaScratchNode>(pool->xa_scratch, pool->xa_scratch_retired);
         if (!node) {
             buf->Release();
             return E_OUTOFMEMORY;
         }
-        l->xa_scratch_retired = node;
+        pool->xa_scratch_retired = node;
     }
-    l->xa_scratch = buf;
-    l->xa_scratch_size = need;
+    pool->xa_scratch = buf;
+    pool->xa_scratch_size = need;
+    *out = buf;
     return S_OK;
 }
 
@@ -2801,17 +2859,20 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                               : D3D12_BOX{0, 0, 0, s_fp.PlacedFootprint.Footprint.Width,
                                           s_fp.PlacedFootprint.Footprint.Height, s_fp.PlacedFootprint.Footprint.Depth};
         if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
-        const uint32_t copy_bx = (b.right - b.left + fi.block_w - 1u) / fi.block_w;
-        const uint32_t copy_by = (b.bottom - b.top + fi.block_h - 1u) / fi.block_h;
+        const uint64_t copy_bx64 = (uint64_t{b.right} - b.left + fi.block_w - 1ull) / fi.block_w;
+        const uint64_t copy_by64 = (uint64_t{b.bottom} - b.top + fi.block_h - 1ull) / fi.block_h;
         const uint32_t copy_d = b.back - b.front;
+        if (copy_bx64 > 0xFFFFFFFFull / fi.bpb || copy_by64 > 0xFFFFFFFFull) return E_INVALIDARG;
+        const uint32_t copy_bx = static_cast<uint32_t>(copy_bx64);
+        const uint32_t copy_by = static_cast<uint32_t>(copy_by64);
         const uint32_t dst_bx0 = x / fi.block_w, dst_by0 = y / fi.block_h;
         const uint32_t src_bx0 = b.left / fi.block_w, src_by0 = b.top / fi.block_h;
         const uint64_t d_row = d_fp.PlacedFootprint.Footprint.RowPitch;
         const uint64_t s_row = s_fp.PlacedFootprint.Footprint.RowPitch;
         const uint64_t d_slice =
-            dpitch ? dpitch : d_row * ((d_fp.PlacedFootprint.Footprint.Height + fi.block_h - 1u) / fi.block_h);
+            dpitch ? dpitch : d_row * ((uint64_t{d_fp.PlacedFootprint.Footprint.Height} + fi.block_h - 1ull) / fi.block_h);
         const uint64_t s_slice =
-            spitch ? spitch : s_row * ((s_fp.PlacedFootprint.Footprint.Height + fi.block_h - 1u) / fi.block_h);
+            spitch ? spitch : s_row * ((uint64_t{s_fp.PlacedFootprint.Footprint.Height} + fi.block_h - 1ull) / fi.block_h);
         const uint64_t dst_base =
             d_fp.PlacedFootprint.Offset + uint64_t(z) * d_slice + uint64_t(dst_by0) * d_row + uint64_t(dst_bx0) * fi.bpb;
         const uint64_t src_base = s_fp.PlacedFootprint.Offset + uint64_t(b.front) * s_slice +
@@ -2827,7 +2888,6 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
     }
 
     // Case 2: StdSwizzle64KB on dst, src, or both.
-    const ResourceRecord* ref_swz = dst_swz ? dst_rec : src_rec;
     cross_adapter::SwizzleSpec dst_spec{}, src_spec{};
     cross_adapter::SwizzleSubresource dst_sub{}, src_sub{};
     if (dst_swz) {
@@ -2842,9 +2902,46 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
             !cross_adapter::std_swizzle_layout(src_rec->desc, s_in.SubresourceIndex, &src_sub, nullptr))
             return E_INVALIDARG;
     }
-    const cross_adapter::SwizzleSpec& ref_spec = dst_swz ? dst_spec : src_spec;
 
-    // Resolve source copy box (in texels/slices).
+    // Resolve source and destination format block dimensions independently so BC <-> uncompressed copies of equal
+    // bytes-per-element/block convert src box coordinates with src_fi and dst origin with dst_fi.
+    DXGI_FORMAT src_fmt = DXGI_FORMAT_UNKNOWN;
+    cross_adapter::FormatInfo src_fi{};
+    if (src_swz) {
+        src_fmt = src_rec->desc.Format;
+        src_fi = {src_spec.bpe, src_spec.block_w, src_spec.block_h};
+    } else if (src_rm) {
+        src_fmt = src_rec->desc.Format;
+        src_fi = cross_adapter::format_info(src_fmt);
+    } else if (s_in.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
+        src_fmt = s_in.PlacedFootprint.Footprint.Format;
+        src_fi = cross_adapter::format_info(src_fmt);
+    } else {
+        if (!src_rec) return E_INVALIDARG;
+        src_fmt = src_rec->desc.Format;
+        src_fi = cross_adapter::format_info(src_fmt);
+    }
+    if (!src_fi.bpb) return E_INVALIDARG;
+
+    DXGI_FORMAT dst_fmt = DXGI_FORMAT_UNKNOWN;
+    cross_adapter::FormatInfo dst_fi{};
+    if (dst_swz) {
+        dst_fmt = dst_rec->desc.Format;
+        dst_fi = {dst_spec.bpe, dst_spec.block_w, dst_spec.block_h};
+    } else if (dst_rm) {
+        dst_fmt = dst_rec->desc.Format;
+        dst_fi = cross_adapter::format_info(dst_fmt);
+    } else if (d_in.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
+        dst_fmt = d_in.PlacedFootprint.Footprint.Format;
+        dst_fi = cross_adapter::format_info(dst_fmt);
+    } else {
+        if (!dst_rec) return E_INVALIDARG;
+        dst_fmt = dst_rec->desc.Format;
+        dst_fi = cross_adapter::format_info(dst_fmt);
+    }
+    if (!dst_fi.bpb || dst_fi.bpb != src_fi.bpb) return E_INVALIDARG;
+
+    // Resolve source copy box (in source texels/slices).
     D3D12_BOX box = box_in;
     if (!has_box) {
         if (src_swz) {
@@ -2866,16 +2963,50 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
     }
     if (box.right <= box.left || box.bottom <= box.top || box.back <= box.front) return S_OK;
 
-    const uint32_t copy_w_px = box.right - box.left;
-    const uint32_t copy_h_px = box.bottom - box.top;
-    const uint32_t copy_bx = (copy_w_px + ref_spec.block_w - 1u) / ref_spec.block_w;
-    const uint32_t copy_by = (copy_h_px + ref_spec.block_h - 1u) / ref_spec.block_h;
-    const uint32_t copy_d = box.back - box.front;
-    const uint32_t row_bytes = copy_bx * ref_spec.bpe;
-    const uint32_t scratch_row_pitch = (row_bytes + 255u) & ~255u;
-    const uint64_t scratch_slice_pitch = uint64_t(scratch_row_pitch) * copy_by;
+    const uint64_t copy_w_px = uint64_t{box.right} - box.left;
+    const uint64_t copy_h_px = uint64_t{box.bottom} - box.top;
+    const uint64_t copy_bx64 = (copy_w_px + src_fi.block_w - 1ull) / src_fi.block_w;
+    const uint64_t copy_by64 = (copy_h_px + src_fi.block_h - 1ull) / src_fi.block_h;
+    const uint64_t copy_d64 = uint64_t{box.back} - box.front;
+    if (!copy_bx64 || !copy_by64 || !copy_d64 || copy_bx64 > 0xFFFFu || copy_by64 > 0xFFFFu || copy_d64 > 0xFFFFu)
+        return E_INVALIDARG;
+    const uint32_t copy_bx = static_cast<uint32_t>(copy_bx64);
+    const uint32_t copy_by = static_cast<uint32_t>(copy_by64);
+    const uint32_t copy_d = static_cast<uint32_t>(copy_d64);
+
+    // Overflow-checked bounds validation against emulated standard-swizzle subresource extents.
+    uint32_t src_ox = 0, src_oy = 0, src_oz = 0;
+    if (src_swz) {
+        if ((box.left % src_spec.block_w) != 0 || (box.top % src_spec.block_h) != 0) return E_INVALIDARG;
+        src_ox = box.left / src_spec.block_w;
+        src_oy = box.top / src_spec.block_h;
+        src_oz = box.front;
+        if (uint64_t{src_ox} + copy_bx > src_sub.blocks_x ||
+            uint64_t{src_oy} + copy_by > src_sub.blocks_y ||
+            uint64_t{src_oz} + copy_d > src_sub.mip_d)
+            return E_INVALIDARG;
+    }
+    uint32_t dst_ox = 0, dst_oy = 0, dst_oz = 0;
+    if (dst_swz) {
+        if ((x % dst_spec.block_w) != 0 || (y % dst_spec.block_h) != 0) return E_INVALIDARG;
+        dst_ox = x / dst_spec.block_w;
+        dst_oy = y / dst_spec.block_h;
+        dst_oz = z;
+        if (uint64_t{dst_ox} + copy_bx > dst_sub.blocks_x ||
+            uint64_t{dst_oy} + copy_by > dst_sub.blocks_y ||
+            uint64_t{dst_oz} + copy_d > dst_sub.mip_d)
+            return E_INVALIDARG;
+    }
+
+    const uint64_t row_bytes64 = uint64_t{copy_bx} * src_fi.bpb;
+    const uint64_t scratch_row_pitch64 = (row_bytes64 + 255ull) & ~255ull;
+    const uint64_t scratch_slice_pitch = scratch_row_pitch64 * copy_by;
     const uint64_t scratch_bytes = scratch_slice_pitch * copy_d;
-    if (!scratch_bytes || scratch_bytes > 0xffffffffull) return E_OUTOFMEMORY;
+    if (!scratch_bytes || scratch_row_pitch64 > 0xffffffffull || scratch_slice_pitch > 0xffffffffull ||
+        scratch_bytes > 0xffffffffull)
+        return E_OUTOFMEMORY;
+    const uint32_t row_bytes = static_cast<uint32_t>(row_bytes64);
+    const uint32_t scratch_row_pitch = static_cast<uint32_t>(scratch_row_pitch64);
 
     const bool use_compute =
         l->type == D3D12_COMMAND_LIST_TYPE_DIRECT || l->type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
@@ -2883,10 +3014,10 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
         const HRESULT hr = ensure_xa_swizzle_pipeline(l->h.device);
         if (FAILED(hr)) return hr;
     }
-    const HRESULT hr_scratch = ensure_xa_scratch(l, scratch_bytes);
+    ID3D12Resource* scratch = nullptr;
+    const HRESULT hr_scratch = ensure_xa_scratch(l, scratch_bytes, &scratch);
     if (FAILED(hr_scratch)) return hr_scratch;
 
-    ID3D12Resource* scratch = l->xa_scratch;
     ID3D12RootSignature* swz_rs = use_compute ? l->h.device->xa_swizzle_rs : nullptr;
     ID3D12PipelineState* swz_pso = use_compute ? l->h.device->xa_swizzle_pso : nullptr;
     ID3D12RootSignature* prev_rs = nullptr;
@@ -2896,15 +3027,20 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
     }
     ID3D12PipelineState* prev_pso = use_compute ? l->current_pso : nullptr;
 
-    D3D12_TEXTURE_COPY_LOCATION scratch_loc{};
-    scratch_loc.pResource = scratch;
-    scratch_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    scratch_loc.PlacedFootprint.Offset = 0;
-    scratch_loc.PlacedFootprint.Footprint.Format = ref_swz->desc.Format;
-    scratch_loc.PlacedFootprint.Footprint.Width = copy_bx * ref_spec.block_w;
-    scratch_loc.PlacedFootprint.Footprint.Height = copy_by * ref_spec.block_h;
-    scratch_loc.PlacedFootprint.Footprint.Depth = copy_d;
-    scratch_loc.PlacedFootprint.Footprint.RowPitch = scratch_row_pitch;
+    D3D12_TEXTURE_COPY_LOCATION scratch_loc_src{};
+    scratch_loc_src.pResource = scratch;
+    scratch_loc_src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    scratch_loc_src.PlacedFootprint.Offset = 0;
+    scratch_loc_src.PlacedFootprint.Footprint.Format = src_fmt;
+    scratch_loc_src.PlacedFootprint.Footprint.Width = copy_bx * src_fi.block_w;
+    scratch_loc_src.PlacedFootprint.Footprint.Height = copy_by * src_fi.block_h;
+    scratch_loc_src.PlacedFootprint.Footprint.Depth = copy_d;
+    scratch_loc_src.PlacedFootprint.Footprint.RowPitch = scratch_row_pitch;
+
+    D3D12_TEXTURE_COPY_LOCATION scratch_loc_dst = scratch_loc_src;
+    scratch_loc_dst.PlacedFootprint.Footprint.Format = dst_fmt;
+    scratch_loc_dst.PlacedFootprint.Footprint.Width = copy_bx * dst_fi.block_w;
+    scratch_loc_dst.PlacedFootprint.Footprint.Height = copy_by * dst_fi.block_h;
 
     // Precompute source linear location if src is RowMajor2D or PLACED_FOOTPRINT.
     const bool src_is_linear = src_rm || s_in.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -2912,11 +3048,11 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
     const uint64_t s_row = src_is_linear ? s_fp.PlacedFootprint.Footprint.RowPitch : 0;
     const uint64_t s_slice =
         src_is_linear
-            ? (spitch ? spitch : s_row * ((s_fp.PlacedFootprint.Footprint.Height + ref_spec.block_h - 1u) / ref_spec.block_h))
+            ? (spitch ? spitch : s_row * ((uint64_t{s_fp.PlacedFootprint.Footprint.Height} + src_fi.block_h - 1ull) / src_fi.block_h))
             : 0;
     const uint64_t s_base =
         src_is_linear ? (s_fp.PlacedFootprint.Offset + uint64_t(box.front) * s_slice +
-                         uint64_t(box.top / ref_spec.block_h) * s_row + uint64_t(box.left / ref_spec.block_w) * ref_spec.bpe)
+                         uint64_t(box.top / src_fi.block_h) * s_row + uint64_t(box.left / src_fi.block_w) * src_fi.bpb)
                       : 0;
 
     // Precompute destination linear location if dst is RowMajor2D or PLACED_FOOTPRINT.
@@ -2925,11 +3061,11 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
     const uint64_t d_row = dst_is_linear ? d_fp.PlacedFootprint.Footprint.RowPitch : 0;
     const uint64_t d_slice =
         dst_is_linear
-            ? (dpitch ? dpitch : d_row * ((d_fp.PlacedFootprint.Footprint.Height + ref_spec.block_h - 1u) / ref_spec.block_h))
+            ? (dpitch ? dpitch : d_row * ((uint64_t{d_fp.PlacedFootprint.Footprint.Height} + dst_fi.block_h - 1ull) / dst_fi.block_h))
             : 0;
     const uint64_t d_base =
         dst_is_linear ? (d_fp.PlacedFootprint.Offset + uint64_t(z) * d_slice +
-                         uint64_t(y / ref_spec.block_h) * d_row + uint64_t(x / ref_spec.block_w) * ref_spec.bpe)
+                         uint64_t(y / dst_fi.block_h) * d_row + uint64_t(x / dst_fi.block_w) * dst_fi.bpb)
                       : 0;
 
     ID3D12Resource* src_res = src_rec ? static_cast<ID3D12Resource*>(src_rec->h.engine) : s_in.pResource;
@@ -2971,8 +3107,8 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                 p.xMask = src_spec.x_mask;
                 p.yMask = src_spec.y_mask;
                 p.zMask = src_spec.z_mask;
-                p.swzOriginXY = ((box.left / src_spec.block_w) & 0xFFFFu) | ((box.top / src_spec.block_h) << 16);
-                p.swzOriginZDir = (box.front & 0xFFFFu); // encode = 0
+                p.swzOriginXY = (src_ox & 0xFFFFu) | (src_oy << 16);
+                p.swzOriginZDir = (src_oz & 0xFFFFu); // encode = 0
                 e->SetComputeRootSignature(swz_rs);
                 e->SetPipelineState(swz_pso);
                 e->SetComputeRootShaderResourceView(0, src_res->GetGPUVirtualAddress() + src_sub.offset);
@@ -2983,9 +3119,8 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                 scratch_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
                 touched_compute = true;
             } else {
-                xa_emit_swizzle_copy_queue(e, src_res, src_spec, src_sub, box.left / src_spec.block_w,
-                                           box.top / src_spec.block_h, box.front, scratch, 0, scratch_row_pitch,
-                                           scratch_slice_pitch, copy_bx, copy_by, copy_d, false);
+                xa_emit_swizzle_copy_queue(e, src_res, src_spec, src_sub, src_ox, src_oy, src_oz, scratch, 0,
+                                           scratch_row_pitch, scratch_slice_pitch, copy_bx, copy_by, copy_d, false);
                 scratch_state = D3D12_RESOURCE_STATE_COPY_DEST;
             }
         } else if (src_is_linear) {
@@ -2993,10 +3128,10 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                                 s_slice, row_bytes, copy_by, copy_d);
             scratch_state = D3D12_RESOURCE_STATE_COPY_DEST;
         } else {
-            D3D12_TEXTURE_COPY_LOCATION dloc = scratch_loc;
+            D3D12_TEXTURE_COPY_LOCATION dloc = scratch_loc_src;
             D3D12_TEXTURE_COPY_LOCATION sloc = s_in;
             D3D12_BOX sb = box;
-            e->CopyTextureRegion(&dloc, 0, 0, 0, &sloc, &sb);
+            e->CopyTextureRegion(&dloc, 0, 0, 0, &sloc, has_box ? &sb : nullptr);
             scratch_state = D3D12_RESOURCE_STATE_COPY_DEST;
         }
 
@@ -3022,8 +3157,8 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                 p.xMask = dst_spec.x_mask;
                 p.yMask = dst_spec.y_mask;
                 p.zMask = dst_spec.z_mask;
-                p.swzOriginXY = ((x / dst_spec.block_w) & 0xFFFFu) | ((y / dst_spec.block_h) << 16);
-                p.swzOriginZDir = (z & 0xFFFFu) | (1u << 16); // encode = 1
+                p.swzOriginXY = (dst_ox & 0xFFFFu) | (dst_oy << 16);
+                p.swzOriginZDir = (dst_oz & 0xFFFFu) | (1u << 16); // encode = 1
                 e->SetComputeRootSignature(swz_rs);
                 e->SetPipelineState(swz_pso);
                 e->SetComputeRootShaderResourceView(0, scratch->GetGPUVirtualAddress());
@@ -3036,9 +3171,8 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
             } else {
                 if (scratch_state != D3D12_RESOURCE_STATE_COPY_SOURCE)
                     transition(e, scratch, scratch_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                xa_emit_swizzle_copy_queue(e, dst_res, dst_spec, dst_sub, x / dst_spec.block_w, y / dst_spec.block_h,
-                                           z, scratch, 0, scratch_row_pitch, scratch_slice_pitch, copy_bx, copy_by,
-                                           copy_d, true);
+                xa_emit_swizzle_copy_queue(e, dst_res, dst_spec, dst_sub, dst_ox, dst_oy, dst_oz, scratch, 0,
+                                           scratch_row_pitch, scratch_slice_pitch, copy_bx, copy_by, copy_d, true);
                 transition(e, scratch, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
             }
         } else if (dst_is_linear) {
@@ -3051,7 +3185,7 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
             if (scratch_state != D3D12_RESOURCE_STATE_COPY_SOURCE)
                 transition(e, scratch, scratch_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
             D3D12_TEXTURE_COPY_LOCATION dloc = d_in;
-            D3D12_TEXTURE_COPY_LOCATION sloc = scratch_loc;
+            D3D12_TEXTURE_COPY_LOCATION sloc = scratch_loc_dst;
             e->CopyTextureRegion(&dloc, x, y, z, &sloc, nullptr);
             transition(e, scratch, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
         }
