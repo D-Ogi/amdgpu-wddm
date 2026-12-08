@@ -59,11 +59,23 @@ void test_format_walk(Env& env, Device& device) {
             checkf(false, "format walk: CheckFormatSupport(%u) left its output unwritten", f);
             continue;
         }
-        // NOT_SUPPORTED is the one answer outside the format list (d3d12umddi.h); the format that may carry it is
-        // checked against the engine after the walk.
+        // NOT_SUPPORTED is the one answer outside the format list (PFND3D10DDI_CHECKFORMATSUPPORT remarks:
+        // R10G10B10_XR_BIAS_A2_UNORM plus the 12 FL11_1 optional video formats); each allowed format is checked
+        // against the engine after the walk.
+        auto may_not_support = [](DXGI_FORMAT fmt) noexcept {
+            switch (fmt) {
+            case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
+            case DXGI_FORMAT_AYUV: case DXGI_FORMAT_Y410: case DXGI_FORMAT_Y416:
+            case DXGI_FORMAT_P010: case DXGI_FORMAT_P016: case DXGI_FORMAT_Y210:
+            case DXGI_FORMAT_Y216: case DXGI_FORMAT_NV11: case DXGI_FORMAT_AI44:
+            case DXGI_FORMAT_IA44: case DXGI_FORMAT_P8:   case DXGI_FORMAT_A8P8:
+                return true;
+            default:
+                return false;
+            }
+        };
         if (bits & D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED) {
-            if ((format != DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM || bits != D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED) &&
-                !bad_unsupported++)
+            if ((!may_not_support(format) || bits != D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED) && !bad_unsupported++)
                 checkf(false, "format walk: format %u: support %#x carries NOT_SUPPORTED", f, bits);
             bits &= ~static_cast<UINT>(D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED);
         }
@@ -123,17 +135,20 @@ void test_format_walk(Env& env, Device& device) {
            "x4/x8, %u wrong x0/x1/x33 answers, %u bits outside the format list, %u misplaced NOT_SUPPORTED, %u "
            "misplaced UAV_READS",
            formats, supported, msaa_rt, bad_levels, bad_required, bad_edges, bad_allowed, bad_unsupported, bad_reads);
-    // R10G10B10_XR_BIAS_A2_UNORM: answered 0, the runtime still offered it as a display format (266).
-    {
-        D3D12_FEATURE_DATA_FORMAT_SUPPORT s{DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM};
+    // Optional formats that accept NOT_SUPPORTED (PFND3D10DDI_CHECKFORMATSUPPORT remarks; XR_BIAS 266, BD-445 NV11):
+    // when neither the engine nor stored_format supplies a 2D texture, CheckFormatSupport must return NOT_SUPPORTED
+    // alone so the runtime does not add FL11_1 baseline texture bits and fail later in CreateResource.
+    for (DXGI_FORMAT fmt : {DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM, DXGI_FORMAT_NV11, DXGI_FORMAT_AI44,
+                            DXGI_FORMAT_IA44, DXGI_FORMAT_P8, DXGI_FORMAT_A8P8}) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT s{fmt};
         const bool texture = SUCCEEDED(env.engine->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &s, sizeof(s))) &&
                              (s.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D);
         UINT support = 0xCDCDCDCDu;
-        env.core.pfnCheckFormatSupport(device.h(), DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM, &support);
+        env.core.pfnCheckFormatSupport(device.h(), fmt, &support);
         checkf(texture ? !(support & D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED)
                        : support == D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED,
-               "format walk: R10G10B10_XR_BIAS_A2_UNORM: support %#x while the engine makes %s 2D texture of it",
-               support, texture ? "a" : "no");
+               "format walk: format %u: support %#x while the engine makes %s 2D texture of it",
+               static_cast<unsigned>(fmt), support, texture ? "a" : "no");
     }
     for (DXGI_FORMAT f : {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_SINT}) {
         UINT support = 0;

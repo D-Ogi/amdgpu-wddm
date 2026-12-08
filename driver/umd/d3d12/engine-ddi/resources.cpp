@@ -1974,11 +1974,34 @@ D3DKMT_HANDLE APIENTRY check_resource_allocation_handle(D3D12DDI_HDEVICE device,
 // engine answer. Once per format, so at most 257 lines a process.
 FormatSet g_format_answers;
 
-// The engine's answer (engine_format_support), with one exception. The runtime does not take 0 as "no such format"
-// for R10G10B10_XR_BIAS_A2_UNORM: answered 0 while the engine had no such format, it offered the application a
-// displayable 2D texture format with TEXTURE2D, DISPLAY, BACK_BUFFER_CAST and TILED (266), and a texture of it would
-// then be refused by the engine. NOT_SUPPORTED says "not supported at all"; d3d12umddi.h defines it for this format
-// only and as its only bit, so it is the answer while the engine makes no 2D texture of the format.
+// The 13 optional formats for which the D3D10/D3D12 DDI accepts D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED
+// (PFND3D10DDI_CHECKFORMATSUPPORT remarks: R10G10B10_XR_BIAS_A2_UNORM plus the 12 FL11_1 optional video
+// formats). Answered 0 when the engine makes no 2D texture of one of these formats, the runtime still applies
+// FL11_1 baseline texture/display bits (266 for XR_BIAS; BD-445 for NV11 in e86becaa WGF11 Resource Formats)
+// and hands callers a format whose resource creation then fails with E_OUTOFMEMORY. Returning NOT_SUPPORTED
+// (as its only bit) tells the runtime the format is unsupported on this device while still advertising it
+// automatically if a future engine/GPU exposes 2D texture support for it.
+bool may_report_not_supported(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
+    case DXGI_FORMAT_AYUV:
+    case DXGI_FORMAT_Y410:
+    case DXGI_FORMAT_Y416:
+    case DXGI_FORMAT_P010:
+    case DXGI_FORMAT_P016:
+    case DXGI_FORMAT_Y210:
+    case DXGI_FORMAT_Y216:
+    case DXGI_FORMAT_NV11:
+    case DXGI_FORMAT_AI44:
+    case DXGI_FORMAT_IA44:
+    case DXGI_FORMAT_P8:
+    case DXGI_FORMAT_A8P8:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void APIENTRY check_format_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, UINT* out) {
     DeviceContext* c = resolve(device);
     if (!c) return;
@@ -1993,7 +2016,7 @@ void APIENTRY check_format_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, 
     D3D12_FEATURE_DATA_FORMAT_SUPPORT s = engine_format(c, stored ? stored->view : format, &hr);
     s.Format = format;
     *out = ddi_format_support(c, s);
-    if (format == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM && !(s.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D))
+    if (may_report_not_supported(format) && !(s.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D))
         *out = D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
     // BD-223 R1: the multiplane-overlay bit is the shell's (set_overlay_format_hook), outside the format list, and
     // only on an answer that already has support bits.
