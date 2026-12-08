@@ -1209,6 +1209,59 @@ static void Hdmi(void)
     g_Run.Sink = NULL;
 }
 
+static void AudNParameterized(void)
+{
+    BC250_AZ_IO io;
+    BC250_DPAUDIO_STREAM_RESULT res;
+
+    /* 1. Default AUD_N (0x8000) when Run.AudN == 0. */
+    memset(&g_Run, 0, sizeof(g_Run));
+    UnitA(&g_Fake);
+    Io(&io, &g_Fake);
+    CHECK(Bc250DpAudioRun(&io, &g_Run) == BC250_DPAUDIO_REASON_OK);
+    CHECK(g_Run.Stream.AudN == BC250_DPAUDIO_AUD_N_DEFAULT);
+    CHECK(Get(&g_Fake, g_S[0].AudN) == 0x00008000ul);
+
+    /* 2. FLAVA3 AUD_N (0x80000) on both DP0 and DP1 streams. */
+    memset(&g_Run, 0, sizeof(g_Run));
+    g_Run.AudN = BC250_DPAUDIO_AUD_N_FLAVA3;
+    UnitA(&g_Fake);
+    Io(&io, &g_Fake);
+    CHECK(Bc250DpAudioRun(&io, &g_Run) == BC250_DPAUDIO_REASON_OK);
+    CHECK(g_Run.Stream.AudN == 0x00080000ul);
+    CHECK(Get(&g_Fake, g_S[0].AudN) == 0x00080000ul);
+
+    memset(&g_Run, 0, sizeof(g_Run));
+    g_Run.AudN = BC250_DPAUDIO_AUD_N_FLAVA3;
+    StreamOne(&g_Fake);
+    Io(&io, &g_Fake);
+    CHECK(Bc250DpAudioRun(&io, &g_Run) == BC250_DPAUDIO_REASON_OK);
+    CHECK(g_Run.Stream.AudN == 0x00080000ul);
+    CHECK(Get(&g_Fake, g_S[1].AudN) == 0x00080000ul);
+
+    /* 3. Stuck-bit mismatch detection on 0x80000 triggers STREAM_MISMATCH at STEP_AUD_N and undo stop. */
+    memset(&g_Run, 0, sizeof(g_Run));
+    g_Run.AudN = BC250_DPAUDIO_AUD_N_FLAVA3;
+    UnitA(&g_Fake);
+    g_Fake.StuckOffset = g_S[0].AudN;
+    g_Fake.StuckMask = 0x00080000ul;
+    Io(&io, &g_Fake);
+    CHECK(Bc250DpAudioRun(&io, &g_Run) == BC250_DPAUDIO_REASON_STREAM_MISMATCH);
+    CHECK(g_Run.Stream.Step == BC250_DPAUDIO_STEP_AUD_N);
+    CHECK(g_Run.Stream.MismatchExpected == 0x00080000ul);
+    CHECK(g_Run.Stream.MismatchActual == 0x00000000ul);
+    CHECK(Silent(&g_Fake, 0));
+
+    /* 4. Out-of-range AUD_N (outside DCN 2.01 24-bit DP_SEC_AUD_N_MASK = 0xFFFFFF) refused with 0 writes. */
+    UnitA(&g_Fake);
+    Io(&io, &g_Fake);
+    CHECK(Bc250DpAudioStreamEnableEx(&io, 0, 0, 600000ul,
+          (unsigned long)DP0_DP_SEC_AUD_N__DP_SEC_AUD_N_MASK + 1ul, &res) == BC250_AZ_STATUS_INVALID_PARAMETER);
+    CHECK(io.Refusals == 1ul);
+    CHECK(res.Writes == 0ul);
+    CHECK(g_Fake.Writes == 0ul);
+}
+
 int main(void)
 {
     Gate();
@@ -1226,6 +1279,7 @@ int main(void)
     StepFour();
     ContainerId();
     Hdmi();
+    AudNParameterized();
     printf("dpaudio: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

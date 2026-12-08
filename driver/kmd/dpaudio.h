@@ -30,6 +30,7 @@ typedef struct _BC250_DPAUDIO {
     ULONG ContainerCalls, PortIdWrites, PortIdSkips, PortIdCycles;
     LONG PortIdStatus;
     ULONG SinkFromEdid;
+    ULONG AudN;                             // per-device DP_SEC_AUD_N (default 0x8000; 0x80000 on FLAVA3)
     BOOLEAN Written;                        // this start wrote the endpoint: the stop path must clear AUDIO_ENABLED
     BOOLEAN StreamWritten;                  // the stream is on: the stop path must turn it off first
     BOOLEAN TmdsMode;                        // protocol of the owed stop, not the next sink's protocol

@@ -172,6 +172,11 @@ typedef struct _BC250_DPAUDIO_STREAM_RESULT {
     unsigned long DtoSource, DtoModule, DtoPhase, AfmtCntl, SrcControl, PacketControl, PacketControl2, SecCntl;
     unsigned long AudN, Timestamp;
 } BC250_DPAUDIO_STREAM_RESULT;
+#define BC250_DPAUDIO_AUD_N_DEFAULT 0x8000ul
+#define BC250_DPAUDIO_AUD_N_FLAVA3  0x80000ul
+
+long Bc250DpAudioStreamEnableEx(BC250_AZ_IO* Io, unsigned long Stream, unsigned long Endpoint, unsigned long DtoModule,
+                                unsigned long AudN, BC250_DPAUDIO_STREAM_RESULT* Result);
 long Bc250DpAudioStreamEnable(BC250_AZ_IO* Io, unsigned long Stream, unsigned long Endpoint, unsigned long DtoModule,
                               BC250_DPAUDIO_STREAM_RESULT* Result);
 long Bc250DpAudioStreamDisable(BC250_AZ_IO* Io, unsigned long Stream, BC250_DPAUDIO_STREAM_RESULT* Result);
@@ -203,6 +208,7 @@ typedef struct _BC250_DPAUDIO_RUN {
     unsigned long StreamWrote;              // the stream group began
     long Status, UndoStatus;                // the failing write's status; the stop sequence's status
     const BC250_DPAUDIO_SINK* Sink;         // in: step 4's sink for the configure group; NULL = the fixed set
+    unsigned long AudN;                     // in: DP_SEC_AUD_N override (0 = BC250_DPAUDIO_AUD_N_DEFAULT)
 } BC250_DPAUDIO_RUN;
 unsigned long Bc250DpAudioRun(BC250_AZ_IO* Io, BC250_DPAUDIO_RUN* Run);
 unsigned long Bc250HdmiAudioRun(BC250_AZ_IO* Io, BC250_DPAUDIO_RUN* Run, unsigned long PixelClock100Hz);

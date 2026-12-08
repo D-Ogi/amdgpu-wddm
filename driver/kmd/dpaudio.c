@@ -106,6 +106,7 @@ void DpAudioInitialize(_Inout_ BC250_DEVICE* Device)
     audio->SwitchContainerId = BC250_DPAUDIO_NO_SWITCH;
     audio->StreamState = BC250_DPAUDIO_STREAM_OFF;
     audio->StreamStep = BC250_DPAUDIO_STEP_NONE;
+    audio->AudN = BC250_DPAUDIO_AUD_N_DEFAULT;
 }
 
 // Under the lock: what a stream sequence left behind, into the record. The step and the mismatch are the first
@@ -318,6 +319,7 @@ static void StartCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Resume)
     KeReleaseSpinLock(&audio->Lock, irql);
     identityDiffers = (ULONG)Bc250DpAudioSinkContainer(&start->Sink, portId, osManufacturer, osProduct);
     start->Seq.Sink = &start->Sink;
+    start->Seq.AudN = audio->AudN;
     start->Gate = Bc250DpAudioGate(Device->Mmio != NULL, enable, endpointSwitch, streamSwitch);
     if (start->Gate == BC250_DPAUDIO_REASON_OK && (!linkReady || (tmds && (!hdmiSink || !hdmiClock))))
         start->Gate = BC250_DPAUDIO_REASON_NO_STREAM;

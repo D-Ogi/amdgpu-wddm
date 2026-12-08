@@ -689,7 +689,6 @@ SAME(DIG0_AFMT_60958_0, DIG1_AFMT_60958_0, AFMT_60958_CS_CLOCK_ACCURACY);
 
 // Linux's values (dcn10_stream_encoder.c:1055-1056, enc1_se_setup_dp_audio): the default Maud/N of the ATP, and the
 // timestamp mode in which the encoder computes the audio timestamps itself.
-#define AUD_N_DEFAULT 0x8000ul
 #define TIMESTAMP_AUTO_CALC 1ul
 // speakers_to_channels (dcn10_stream_encoder.c:1129-1161) for the fixed FL/FR allocation of step 1: FL and FR, the
 // two lowest channel bits.
@@ -773,18 +772,21 @@ static long Rmw(BC250_AZ_IO* Io, BC250_DPAUDIO_STREAM_RESULT* Result, unsigned l
 //   6. enc1_se_audio_mute_control(false): AFMT_AUDIO_SAMPLE_SEND 1.
 // Linux runs 1 at the context apply, 3 at the stream's setup, 2, 4, 5, 6 at enable_audio_packet; the order of the
 // writes inside each function is Linux's, and 1 comes before everything as there.
-long Bc250DpAudioStreamEnable(BC250_AZ_IO* Io, unsigned long Stream, unsigned long Endpoint, unsigned long DtoModule,
-                              BC250_DPAUDIO_STREAM_RESULT* Result)
+long Bc250DpAudioStreamEnableEx(BC250_AZ_IO* Io, unsigned long Stream, unsigned long Endpoint, unsigned long DtoModule,
+                                unsigned long AudN, BC250_DPAUDIO_STREAM_RESULT* Result)
 {
     const STREAM_REGS* r;
+    unsigned long audN;
     long status;
 
     ClearStream(Result);
-    if (Stream >= BC250_DPAUDIO_STREAMS || Endpoint >= BC250_DPAUDIO_ENDPOINTS) {
+    if (Stream >= BC250_DPAUDIO_STREAMS || Endpoint >= BC250_DPAUDIO_ENDPOINTS ||
+        (AudN & ~DP0_DP_SEC_AUD_N__DP_SEC_AUD_N_MASK) != 0ul) {
         Io->Refusals++;
         Result->Status = BC250_AZ_STATUS_INVALID_PARAMETER;
         return Result->Status;
     }
+    audN = AudN != 0ul ? AudN : BC250_DPAUDIO_AUD_N_DEFAULT;
     r = &g_StreamRegs[Stream];
     STEP(AFMT_MEM_POWER, BC250_REG_DMU_DIO_MEM_PWR_CTRL, ALL, 0,
          DIO_MEM_PWR_CTRL__HDMI0_MEM_PWR_FORCE_MASK | DIO_MEM_PWR_CTRL__HDMI1_MEM_PWR_FORCE_MASK, 0);
@@ -799,7 +801,7 @@ long Bc250DpAudioStreamEnable(BC250_AZ_IO* Io, unsigned long Stream, unsigned lo
          DIG0_AFMT_AUDIO_SRC_CONTROL__AFMT_AUDIO_SRC_SELECT_MASK, &Result->SrcControl);
     STEP(CHANNEL_ENABLE, r->Packet2, PKT2_CHANNELS, FIELD(DIG0_AFMT_AUDIO_PACKET_CONTROL2, AFMT_AUDIO_CHANNEL_ENABLE,
          CHANNELS_FL_FR), PKT2_CHANNELS, &Result->PacketControl2);
-    STEP(AUD_N, r->AudN, DP0_DP_SEC_AUD_N__DP_SEC_AUD_N_MASK, FIELD(DP0_DP_SEC_AUD_N, DP_SEC_AUD_N, AUD_N_DEFAULT),
+    STEP(AUD_N, r->AudN, DP0_DP_SEC_AUD_N__DP_SEC_AUD_N_MASK, FIELD(DP0_DP_SEC_AUD_N, DP_SEC_AUD_N, audN),
          DP0_DP_SEC_AUD_N__DP_SEC_AUD_N_MASK, &Result->AudN);
     STEP(TIMESTAMP, r->Timestamp, DP0_DP_SEC_TIMESTAMP__DP_SEC_TIMESTAMP_MODE_MASK,
          FIELD(DP0_DP_SEC_TIMESTAMP, DP_SEC_TIMESTAMP_MODE, TIMESTAMP_AUTO_CALC),
@@ -816,6 +818,12 @@ long Bc250DpAudioStreamEnable(BC250_AZ_IO* Io, unsigned long Stream, unsigned lo
     STEP(SEC_STREAM_ON, r->SecCntl, SEC_STREAM, SEC_STREAM, SEC_AUDIO, &Result->SecCntl);
     STEP(SAMPLE_SEND_ON, r->Packet, PKT_SAMPLE_SEND, PKT_SAMPLE_SEND, PKT_SAMPLE_SEND, &Result->PacketControl);
     return BC250_AZ_STATUS_SUCCESS;
+}
+
+long Bc250DpAudioStreamEnable(BC250_AZ_IO* Io, unsigned long Stream, unsigned long Endpoint, unsigned long DtoModule,
+                              BC250_DPAUDIO_STREAM_RESULT* Result)
+{
+    return Bc250DpAudioStreamEnableEx(Io, Stream, Endpoint, DtoModule, BC250_DPAUDIO_AUD_N_DEFAULT, Result);
 }
 #undef STEP
 
@@ -950,7 +958,8 @@ static unsigned long AudioRun(BC250_AZ_IO* Io, BC250_DPAUDIO_RUN* Run, unsigned 
         Run->Groups = 2;
         Run->StreamWrote = 1;
         status = HdmiClock ? bc250_hdmi_audio_enable(Io, Run->Plan.Stream, HdmiClock, &Run->Stream) :
-            Bc250DpAudioStreamEnable(Io, Run->Plan.Stream, Run->Plan.Endpoint, Run->Plan.DtoModule, &Run->Stream);
+            Bc250DpAudioStreamEnableEx(Io, Run->Plan.Stream, Run->Plan.Endpoint, Run->Plan.DtoModule,
+                                       Run->AudN, &Run->Stream);
     }
     if (status >= 0) { Run->Groups = 3; status = Bc250DpAudioSetEnabled(Io, Run->Plan.Endpoint, 1, &Run->Enable); }
     if (status >= 0) { Run->Groups = 4; return BC250_DPAUDIO_REASON_OK; }
