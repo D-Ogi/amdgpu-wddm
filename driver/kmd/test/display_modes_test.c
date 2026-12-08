@@ -160,6 +160,14 @@ int main(void)
     CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_A16B16G16R16F));
     CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_X8R8G8B8));
     CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_X8B8G8R8));
+    CHECK(!Bc250SourceModeAdmitted(0, FMT_X8B8G8R8));
+    {
+        const AMDGPU_WDDM_SURFACE_FORMAT* x8b = amdgpu_wddm_surface_format_by_d3dddi(FMT_X8B8G8R8);
+        CHECK(x8b != 0 && x8b->dxgi == 0 && x8b->dxgi_srgb == 0 && x8b->bytes_per_pixel == 4 && x8b->policy == 0);
+        CHECK(WddmSurfaceFormatBpp(FMT_X8B8G8R8, BC250_SURFACE_SCANOUT) == 0);
+        CHECK(WddmSurfaceFormatBpp(FMT_X8B8G8R8, BC250_SURFACE_COMPOSED) == 4);
+        CHECK(WddmSurfaceFormatBpp(FMT_X8B8G8R8, BC250_SURFACE_GDI) == 4);
+    }
     CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,FMT_A2R10G10B10));
     CHECK(!Bc250SourceModeAdmitted(BC250_SOURCE_PLAN_32,0));
     // The 1-byte composed row (A8, the DirectComposition atlases of 0.7.207) is a shared surface and never a

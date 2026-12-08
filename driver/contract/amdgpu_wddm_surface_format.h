@@ -89,6 +89,7 @@ extern "C" {
 #define AMDGPU_WDDM_D3DDDI_A8            28u
 #define AMDGPU_WDDM_D3DDDI_A2B10G10R10   31u
 #define AMDGPU_WDDM_D3DDDI_A8B8G8R8      32u
+#define AMDGPU_WDDM_D3DDDI_X8B8G8R8      33u
 #define AMDGPU_WDDM_D3DDDI_A16B16G16R16F 113u
 
 typedef struct AMDGPU_WDDM_SURFACE_FORMAT {
@@ -115,6 +116,7 @@ static inline const AMDGPU_WDDM_SURFACE_FORMAT *amdgpu_wddm_surface_formats(unsi
         {AMDGPU_WDDM_DXGI_A8_UNORM, 0, AMDGPU_WDDM_D3DDDI_A8, 1, AMDGPU_WDDM_SURFACE_COMPOSED, "A8"},
         {0, 0, AMDGPU_WDDM_D3DDDI_X8R8G8B8, 4,
          AMDGPU_WDDM_SURFACE_SCANOUT_PRIMARY | AMDGPU_WDDM_SURFACE_FIRMWARE_PLANE, "X8"},
+        {0, 0, AMDGPU_WDDM_D3DDDI_X8B8G8R8, 4, 0, "X8B"},
     };
     *count = (unsigned int)(sizeof(rows) / sizeof(rows[0]));
     return rows;

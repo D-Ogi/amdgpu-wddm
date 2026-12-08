@@ -113,6 +113,11 @@ int main(void)
             if (row) { c.Pitch = POST_WIDTH * row->bytes_per_pixel; c.Size = (unsigned long long)c.Pitch * POST_HEIGHT; }
             CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_FORMAT);
         }
+        {
+            const AMDGPU_WDDM_SURFACE_FORMAT* x8b = amdgpu_wddm_surface_format_by_d3dddi(AMDGPU_WDDM_D3DDDI_X8B8G8R8);
+            CHECK(x8b != NULL && x8b->dxgi == 0u && x8b->dxgi_srgb == 0u &&
+                  x8b->bytes_per_pixel == 4u && x8b->policy == 0u);
+        }
         for (i = 0; i < sizeof(admitted) / sizeof(admitted[0]); i++) {
             Requested(&c); c.Format = admitted[i]; pitch = 0; bytes = 0;
             CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);
