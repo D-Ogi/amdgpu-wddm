@@ -12,6 +12,7 @@
 #include "ddi-rtv.h"
 #include "ddi-uav.h"
 #include "ddi-query.h"
+#include "ddi-format.h"
 #include "ddi-direct-flip.h"
 #include "ddi-resource.h"
 #include "scanout-primary.h"
@@ -354,6 +355,7 @@ void device_table() {
         offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCalcPrivateRasterizerStateSize),offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCreateRasterizerState),
         offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCalcPrivateQuerySize),offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCreateQuery),
         offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCalcPrivateUnorderedAccessViewSize),offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCreateUnorderedAccessView),
+        offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCheckFormatSupport),
         offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCheckMultisampleQualityLevels)};
     void *slots[sizeof(t)/sizeof(void *)]; std::memcpy(slots,&t,sizeof(t));
     void *baseSlots[sizeof(b)/sizeof(void *)]; std::memcpy(baseSlots,&b,sizeof(b));
@@ -365,7 +367,8 @@ void device_table() {
         else if (isRetyped) { CHECK(slots[i] && slots[i]!=baseSlots[i]); ++changed; }
         else CHECK(slots[i]==baseSlots[i]);
     }
-    CHECK(changed==13 && appended==13);
+    CHECK(changed==14 && appended==13);
+    CHECK(t.pfnCheckFormatSupport && t.pfnCheckFormatSupport!=b.pfnCheckFormatSupport);
     // Every entry the D3D11.1 table fills is filled here too, and the WDDM 2.0 relocation rebuilds this table.
     D3DWDDM2_0DDI_DEVICEFUNCS moved{}; std::memset(&moved,0xA5,sizeof(moved));
     DeviceOwner owner; owner.runtime().UMCallbacks.pfnSetErrorCb=count_error;
@@ -410,12 +413,15 @@ void device_table() {
     CHECK(!quality && reported==12 && lastReported==E_INVALIDARG);
     quality=9; t.pfnCheckMultisampleQualityLevels(h,DXGI_FORMAT_R8G8B8A8_UNORM,1,0,&quality);
     CHECK(quality==1 && reported==12);
+    UINT formatSupport=UINT_MAX;
+    t.pfnCheckFormatSupport(h,DXGI_FORMAT_R8G8B8A8_UNORM,&formatSupport);
+    CHECK(!formatSupport && reported==13 && lastReported==E_FAIL && !owner.runtime().domain.entered());
     t.pfnSetMarker(h); t.pfnSetMarkerMode(h,D3DWDDM1_3DDI_MARKER_TYPE_NONE,0);
-    CHECK(reported==12);
+    CHECK(reported==13);
     t.pfnSetHardwareProtection(h,none,TRUE);
-    CHECK(reported==13 && t.pfnRetrieveShaderComment(h,{},nullptr,nullptr)==E_NOTIMPL);
+    CHECK(reported==14 && t.pfnRetrieveShaderComment(h,{},nullptr,nullptr)==E_NOTIMPL);
     DdiDeviceHandle empty{}; D3D10DDI_HDEVICE emptyHandle{}; emptyHandle.pDrvPrivate=&empty;
-    CHECK(!t.pfnFlush(emptyHandle,0,D3DWDDM1_3DDI_TRIM_MEMORY) && reported==13);
+    CHECK(!t.pfnFlush(emptyHandle,0,D3DWDDM1_3DDI_TRIM_MEMORY) && reported==14);
 }
 void dxgi_table() {
     const auto t=make_dxgi1_4_device_table();

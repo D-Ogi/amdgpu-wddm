@@ -10,5 +10,7 @@ HRESULT classify_format_support2_result(HRESULT,UINT flags);
 bool depth_stencil_component_view(DXGI_FORMAT);
 UINT constrain_format_support(DXGI_FORMAT,UINT support);
 UINT convert_format_support(UINT support,UINT support2);
+UINT convert_format_support_wddm2_0(UINT support,UINT support2);
 void install_format_ddi(D3D11_1DDI_DEVICEFUNCS &table);
+void install_format_wddm2_0_ddi(D3DWDDM2_0DDI_DEVICEFUNCS &table);
 }

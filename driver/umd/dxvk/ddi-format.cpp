@@ -71,8 +71,17 @@ UINT convert_format_support(UINT s,UINT s2) {
     // bits must not leak through a D3D11.1 capability query.
     return result;
 }
+UINT convert_format_support_wddm2_0(UINT s,UINT s2) {
+    UINT result=convert_format_support(s,s2);
+    // BD-450: WDDM 2.0+ CheckFormatSupport exposes D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS
+    // (0x00020000) when DXVK reports D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD, so the runtime
+    // surfaces typed UAV load support for all additional formats. D3D11.1 tables stay on
+    // convert_format_support and never emit WDDM 2.0+ bits.
+    if (s2&D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) result|=D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
+    return result;
+}
 namespace {
-void APIENTRY format(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT *out) {
+void check_format_support(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT *out,bool wddm2_0) {
     if (out) *out=0;
     enter_context(h,[&](ID3D11DeviceContext4 &) {
         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
@@ -86,9 +95,17 @@ void APIENTRY format(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT *out) {
         hr=owner.device()->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2,&extra,sizeof(extra));
         hr=classify_format_support2_result(hr,extra.OutFormatSupport2);
         if (FAILED(hr)) { report_ddi_error(owner,hr,DdiErrorClass::check_fail_or_invalid_arg); return; }
-        *out=constrain_format_support(value,convert_format_support(support,extra.OutFormatSupport2))|
+        const UINT converted=wddm2_0 ? convert_format_support_wddm2_0(support,extra.OutFormatSupport2)
+                                     : convert_format_support(support,extra.OutFormatSupport2);
+        *out=constrain_format_support(value,converted)|
              video_format_support_bits_masked(value,support)|video_upload_resource_support(value,support);
     },DdiErrorClass::check_fail_or_invalid_arg);
+}
+void APIENTRY format(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT *out) {
+    check_format_support(h,value,out,false);
+}
+void APIENTRY format_wddm2_0(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT *out) {
+    check_format_support(h,value,out,true);
 }
 void APIENTRY samples(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT count,UINT *out) {
     if (out) *out=0;
@@ -108,5 +125,8 @@ void APIENTRY samples(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT count,UINT *out)
 }
 void install_format_ddi(D3D11_1DDI_DEVICEFUNCS &t) {
     t.pfnCheckFormatSupport=format; t.pfnCheckMultisampleQualityLevels=samples;
+}
+void install_format_wddm2_0_ddi(D3DWDDM2_0DDI_DEVICEFUNCS &t) {
+    t.pfnCheckFormatSupport=format_wddm2_0;
 }
 }
