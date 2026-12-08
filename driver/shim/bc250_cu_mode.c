@@ -141,13 +141,16 @@ unsigned int bc250_cu_active_wgps_spi(unsigned int spi, unsigned int wgps_per_sa
 	return ((spi & SPI_WGP_MASK) >> SPI_WGP_SHIFT) & wgp_mask(wgps_per_sa);
 }
 
-unsigned int bc250_cu_targets(unsigned int mode, unsigned int disable_sa, unsigned int wgps_per_sa,
-			      unsigned int stock_cc, unsigned int stock_spi,
-			      unsigned int *cc, unsigned int *spi)
+unsigned int bc250_cu_targets_ex(unsigned int mode, unsigned int disable_sa, unsigned int wgps_per_sa,
+				 unsigned int spi_policy, unsigned int stock_cc, unsigned int stock_spi,
+				 unsigned int *cc, unsigned int *spi)
 {
 	unsigned int wgps = wgp_mask(wgps_per_sa);
 	unsigned int active_cc = bc250_cu_active_wgps_cc(stock_cc, 0, wgps_per_sa);
 	unsigned int spi_field = (stock_spi & SPI_WGP_MASK) >> SPI_WGP_SHIFT;
+	unsigned int hi_mask = (SPI_WGP_MASK >> SPI_WGP_SHIFT) & ~wgps;
+	unsigned int hi_bits = spi_field & hi_mask;
+	int hi_ok;
 	unsigned int active;
 
 	*cc = stock_cc;
@@ -158,10 +161,16 @@ unsigned int bc250_cu_targets(unsigned int mode, unsigned int disable_sa, unsign
 		return BC250_CU_REASON_INVALID_SETTING;
 	if (wgps_per_sa == 0 || wgps_per_sa > BC250_CU_WGP_MAX)
 		return BC250_CU_REASON_TOPOLOGY;
+	if (spi_policy == BC250_CU_SPI_ZERO_HI)
+		hi_ok = (hi_bits == 0u);
+	else if (spi_policy == BC250_CU_SPI_RESET_HI)
+		hi_ok = (hi_bits == 0u || hi_bits == hi_mask);
+	else
+		hi_ok = 0;
 	/* What the reference measured on its boards and fact M5 on unit A: the SPI dispatches to exactly
-	 * the WGPs the harvest mask leaves active, and to none past the SA's last WGP. Anything else is
-	 * a firmware state nobody has measured, and no place to start unlocking from. */
-	if ((spi_field & ~wgps) != 0 || active_cc == 0 || (spi_field & wgps) != active_cc)
+	 * the WGPs the harvest mask leaves active, and unused upper bits follow the device's SPI policy
+	 * (all-0 on BC-250, all-0 or all-1 on PS5 Oberon). Anything else is an unmeasured firmware state. */
+	if (!hi_ok || active_cc == 0 || (spi_field & wgps) != active_cc)
 		return BC250_CU_REASON_STOCK_UNEXPECTED;
 	/* Only a WGP the firmware left inactive may stay masked: 40 never ends below stock. */
 	if ((disable_sa & ~wgps) != 0 || (disable_sa & active_cc) != 0)
@@ -170,6 +179,14 @@ unsigned int bc250_cu_targets(unsigned int mode, unsigned int disable_sa, unsign
 	*cc = (stock_cc & ~(wgps << CC_INACTIVE_SHIFT)) | ((disable_sa << CC_INACTIVE_SHIFT) & CC_INACTIVE_MASK);
 	*spi = (stock_spi & ~(wgps << SPI_WGP_SHIFT)) | ((active << SPI_WGP_SHIFT) & SPI_WGP_MASK);
 	return BC250_CU_REASON_NONE;
+}
+
+unsigned int bc250_cu_targets(unsigned int mode, unsigned int disable_sa, unsigned int wgps_per_sa,
+			      unsigned int stock_cc, unsigned int stock_spi,
+			      unsigned int *cc, unsigned int *spi)
+{
+	return bc250_cu_targets_ex(mode, disable_sa, wgps_per_sa, BC250_CU_SPI_ZERO_HI,
+				   stock_cc, stock_spi, cc, spi);
 }
 
 /* gfx_v10_0_get_cu_info() and gfx_v10_0_get_cu_active_bitmap_per_sh() (gfx_v10_0.c:10078-10170 in
@@ -330,9 +347,9 @@ void bc250_cu_mode_apply(struct amdgpu_device *adev, void *ctx, bc250_cu_select_
 	if (mode == BC250_CU_MODE_FULL && (bc250_cu_pg_enables(hw->rlc_pg_cntl) & ~RLC_PG_ENTRY_ALLOWED) != 0)
 		reason = BC250_CU_REASON_POWER_GATING;
 	for (k = 0; k < hw->sa_count && reason == BC250_CU_REASON_NONE; k++)
-		reason = bc250_cu_targets(mode, (hw->disable >> (k * BC250_CU_WGP_MAX)) & wgp_mask(BC250_CU_WGP_MAX),
-					  hw->wgps_per_sa, hw->stock_cc[k], hw->stock_spi[k],
-					  &hw->target_cc[k], &hw->target_spi[k]);
+		reason = bc250_cu_targets_ex(mode, (hw->disable >> (k * BC250_CU_WGP_MAX)) & wgp_mask(BC250_CU_WGP_MAX),
+					     hw->wgps_per_sa, hw->spi_policy, hw->stock_cc[k], hw->stock_spi[k],
+					     &hw->target_cc[k], &hw->target_spi[k]);
 	if (reason != BC250_CU_REASON_NONE) {
 		mode = BC250_CU_MODE_STOCK;
 		stock_targets(hw);

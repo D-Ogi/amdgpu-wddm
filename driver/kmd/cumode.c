@@ -215,6 +215,7 @@ void CuModePrepare(BC250_DEVICE* Device)
     BC250_CU_MODE_STATE* s = &Device->CuMode;
     struct bc250_cu_request* r = &s->Request;
     struct bc250_cu_decision* d = &s->Decision;
+    const BC250_DEVICE_PROFILE* profile;
     struct amdgpu_device* adev = NULL;
     BOOLEAN enabled = FALSE;
     ULONG pci = 0, bytes = 0, requested;
@@ -226,20 +227,26 @@ void CuModePrepare(BC250_DEVICE* Device)
     RtlZeroMemory(d, sizeof(*d));
     RtlZeroMemory(&s->Hw, sizeof(s->Hw));
     s->Installed = FALSE;
-    s->Hw.max_cu_per_sh = BC250_MAX_CU_PER_SH;
 
     r->mode_present = QueryPresent(CU_SETTING_MODE, &r->mode);
     requested = r->mode_present ? r->mode : 0;
     status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &pci, 0,
                                                 sizeof(pci), &bytes);
     s->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
-    if (s->PciId != BC250_PCI_ID) {
-        // Not the part the register values were measured on: no hook, the static caps, nothing written.
+    profile = Device->Profile != NULL ? Device->Profile : Bc250DeviceProfileForPciId(s->PciId);
+    if (profile == NULL || profile->CuUnlockPolicy == BC250_CU_UNLOCK_NONE) {
+        // Profile does not admit the GFX10.1.3 WGP unlocker (e.g., Viola 60 CU or unknown GPU).
         d->mode = BC250_CU_MODE_STOCK;
         d->reason = BC250_CU_REASON_NOT_THIS_DEVICE;
-        GuardLog("cumode: PCI id 0x%08X is not 1002:13FE, CU mode left alone", s->PciId);
+        GuardLog("cumode: PCI id 0x%08X (profile %s, policy %u) does not admit CU unlock, left alone",
+                 s->PciId, profile ? profile->ChipName : "unknown",
+                 profile ? (ULONG)profile->CuUnlockPolicy : 0ul);
         goto Out;
     }
+    s->Hw.max_cu_per_sh = profile->WgpsPerSa * 2u;
+    s->Hw.spi_policy = profile->CuUnlockPolicy == BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI
+                           ? BC250_CU_SPI_RESET_HI
+                           : BC250_CU_SPI_ZERO_HI;
 
     r->disable_present = QueryPresent(CU_SETTING_DISABLE, &r->disable);
     (void)QueryPresent(CU_SETTING_PENDING, &r->pending);
@@ -253,8 +260,8 @@ void CuModePrepare(BC250_DEVICE* Device)
         // start. Refuse the request without consuming its safety records.
         goto InstallStock;
     }
-    r->sa_count = BC250_SHADER_ENGINES * BC250_SH_PER_SE;
-    r->wgps_per_sa = BC250_MAX_CU_PER_SH / 2;
+    r->sa_count = profile->ShaderEngines * profile->ShPerSe;
+    r->wgps_per_sa = profile->WgpsPerSa;
     bc250_cu_decide(r, d);
 
     if (d->force_stock) {

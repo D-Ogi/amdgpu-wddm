@@ -660,6 +660,122 @@ static void test_apply(void)
 	CHECK(!hw.ran); CHECK_EQ(hw.reason, BC250_CU_REASON_TOPOLOGY); CHECK_EQ(m.banked_writes, 0);
 }
 
+static void test_targets_spi_zero_hi_strict(void)
+{
+	unsigned int cc = 0, spi = 0;
+
+	/* BC-250 stock (0x0007) succeeds under ZERO_HI -> 0xFFE00000 / 0x001F. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, 0xFFF80000u, 0x0007u, &cc, &spi),
+		 BC250_CU_REASON_NONE);
+	CHECK_EQ(cc, 0xFFE00000u); CHECK_EQ(spi, 0x001Fu);
+
+	/* Oberon reset-high upper bits MUST fail under ZERO_HI and return unmodified stock. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, 0xFFF80000u, 0xFFE7u, &cc, &spi),
+		 BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(cc, 0xFFF80000u); CHECK_EQ(spi, 0xFFE7u);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, 0xFFF00000u, 0xFFEFu, &cc, &spi),
+		 BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(cc, 0xFFF00000u); CHECK_EQ(spi, 0xFFEFu);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, 0xFFE00000u, 0xFFFFu, &cc, &spi),
+		 BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(cc, 0xFFE00000u); CHECK_EQ(spi, 0xFFFFu);
+
+	/* Legacy bc250_cu_targets() enforces ZERO_HI. */
+	CHECK_EQ(bc250_cu_targets(40, 0, 5, 0xFFF00000u, 0xFFEFu, &cc, &spi),
+		 BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(cc, 0xFFF00000u); CHECK_EQ(spi, 0xFFEFu);
+}
+
+static void test_targets_spi_reset_hi_oberon(void)
+{
+	unsigned int cc = 0, spi = 0;
+
+	/* Harvested Oberon SA (4 active WGPs 0x0F, stock_spi 0xFFEF) -> 0xFFE00000 / 0xFFFF. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_RESET_HI, 0xFFF00000u, 0xFFEFu, &cc, &spi),
+		 BC250_CU_REASON_NONE);
+	CHECK_EQ(cc, 0xFFE00000u); CHECK_EQ(spi, 0xFFFFu);
+
+	/* Already-full Oberon SA (5 active WGPs 0x1F, stock_spi 0xFFFF) -> no-op target. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_RESET_HI, 0xFFE00000u, 0xFFFFu, &cc, &spi),
+		 BC250_CU_REASON_NONE);
+	CHECK_EQ(cc, 0xFFE00000u); CHECK_EQ(spi, 0xFFFFu);
+
+	/* Zero-high stock is also accepted under RESET_HI and preserves zero upper bits. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_RESET_HI, 0xFFF00000u, 0x000Fu, &cc, &spi),
+		 BC250_CU_REASON_NONE);
+	CHECK_EQ(cc, 0xFFE00000u); CHECK_EQ(spi, 0x001Fu);
+
+	/* Partial / corrupt upper bits MUST fail even under RESET_HI. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_RESET_HI, 0xFFF00000u, 0x002Fu, &cc, &spi),
+		 BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_RESET_HI, 0xFFF00000u, 0xFFCFu, &cc, &spi),
+		 BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_RESET_HI, 0xFFF00000u, 0x7FEFu, &cc, &spi),
+		 BC250_CU_REASON_STOCK_UNEXPECTED);
+
+	/* Disabling a stock-active WGP fails; disabling the harvested WGP succeeds. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0x01u, 5, BC250_CU_SPI_RESET_HI, 0xFFF00000u, 0xFFEFu, &cc, &spi),
+		 BC250_CU_REASON_INVALID_DISABLE);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0x10u, 5, BC250_CU_SPI_RESET_HI, 0xFFF00000u, 0xFFEFu, &cc, &spi),
+		 BC250_CU_REASON_NONE);
+	CHECK_EQ(cc, 0xFFF00000u); CHECK_EQ(spi, 0xFFEFu);
+}
+
+static void test_apply_oberon_36_to_40_and_restore(void)
+{
+	const unsigned int oberon_cc[SA] = { 0xFFE00000u, 0xFFE00000u, 0xFFF00000u, 0xFFF00000u };
+	const unsigned int oberon_spi[SA] = { 0xFFFFu, 0xFFFFu, 0xFFEFu, 0xFFEFu };
+	struct bc250_cu_mode_hw hw;
+	struct bc250_cu_info info;
+	unsigned int k;
+
+	/* Cold unlock: 36 -> 40, writing only SA2 and SA3 (4 banked writes total). */
+	model_reset(0, 0);
+	for (k = 0; k < SA; k++) { m.cc[k] = oberon_cc[k]; m.spi[k] = oberon_spi[k]; }
+	memset(&hw, 0, sizeof(hw));
+	hw.mode = 40;
+	hw.spi_policy = BC250_CU_SPI_RESET_HI;
+	hw.max_cu_per_sh = 10;
+	bc250_cu_mode_apply(g_adev, &hw, select_se_sh);
+	CHECK_EQ(hw.applied, 40); CHECK_EQ(hw.reason, BC250_CU_REASON_NONE);
+	CHECK(hw.consistent); CHECK(hw.wrote); CHECK_EQ(m.banked_writes, 4);
+	check_registers(0xFFE00000u, 0xFFFFu);
+	bc250_cu_info_from_wgps(hw.active_wgps, hw.se_count, hw.sh_per_se, hw.max_cu_per_sh, &info);
+	CHECK_EQ(info.active, 40);
+	check_broadcast_left();
+
+	/* Warm restart back to stock (mode 24, have_stock = 1): restores exact 0xFFEF on SA2/SA3, leaves SA0/SA1 at 0xFFFF -> 36 CUs. */
+	m.banked_writes = 0;
+	memset(&hw, 0, sizeof(hw));
+	hw.mode = 24;
+	hw.spi_policy = BC250_CU_SPI_RESET_HI;
+	hw.max_cu_per_sh = 10;
+	hw.have_stock = 1;
+	for (k = 0; k < SA; k++) { hw.stock_cc[k] = oberon_cc[k]; hw.stock_spi[k] = oberon_spi[k]; }
+	bc250_cu_mode_apply(g_adev, &hw, select_se_sh);
+	CHECK_EQ(hw.applied, 24); CHECK_EQ(hw.reason, BC250_CU_REASON_NONE);
+	CHECK(hw.consistent); CHECK(hw.wrote); CHECK_EQ(m.banked_writes, 4);
+	for (k = 0; k < SA; k++) { CHECK_EQ(m.cc[k], oberon_cc[k]); CHECK_EQ(m.spi[k], oberon_spi[k]); }
+	bc250_cu_info_from_wgps(hw.active_wgps, hw.se_count, hw.sh_per_se, hw.max_cu_per_sh, &info);
+	CHECK_EQ(info.active, 36);
+	check_broadcast_left();
+
+	/* Stuck SPI readback failure on SA3 restores SA2 back to 0xFFF00000 / 0xFFEF -> applied 24, READBACK. */
+	model_reset(0, 0);
+	for (k = 0; k < SA; k++) { m.cc[k] = oberon_cc[k]; m.spi[k] = oberon_spi[k]; }
+	m.stuck_spi_sa = 4; /* SA3 */
+	memset(&hw, 0, sizeof(hw));
+	hw.mode = 40;
+	hw.spi_policy = BC250_CU_SPI_RESET_HI;
+	hw.max_cu_per_sh = 10;
+	bc250_cu_mode_apply(g_adev, &hw, select_se_sh);
+	CHECK_EQ(hw.applied, 24); CHECK_EQ(hw.reason, BC250_CU_REASON_READBACK); CHECK(hw.consistent);
+	for (k = 0; k < SA; k++) { CHECK_EQ(m.cc[k], oberon_cc[k]); CHECK_EQ(m.spi[k], oberon_spi[k]); }
+	bc250_cu_info_from_wgps(hw.active_wgps, hw.se_count, hw.sh_per_se, hw.max_cu_per_sh, &info);
+	CHECK_EQ(info.active, 36);
+	check_broadcast_left();
+}
+
 int main(void)
 {
 	g_adev = (struct amdgpu_device *)calloc(1, sizeof(*g_adev));
@@ -689,8 +805,11 @@ int main(void)
 	test_decide();
 	test_confirmed_survives_headless_starts();
 	test_targets();
+	test_targets_spi_zero_hi_strict();
+	test_targets_spi_reset_hi_oberon();
 	test_info();
 	test_apply();
+	test_apply_oberon_36_to_40_and_restore();
 	free(g_adev);
 	if (g_failures == 0) {
 		printf("cu_mode_test: all %d checks passed\n", g_checks);

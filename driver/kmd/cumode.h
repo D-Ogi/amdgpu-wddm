@@ -3,12 +3,10 @@
 #pragma once
 #include "bc250_cu_mode.h"
 
-// amdgpu's kernel log on unit A (E03 dmesg): "SE 2, SH per SE 2, CU per SH 10". gfx.c hands the same
-// three numbers to the shim; CU per SH is what makes 40 reachable at all (5 WGPs per shader array).
+// BC-250 default shader topology constants (used for static asserts and fallback when Profile is absent).
 #define BC250_SHADER_ENGINES 2u
 #define BC250_SH_PER_SE 2u
 #define BC250_MAX_CU_PER_SH 10u
-#define BC250_PCI_ID 0x13FE1002u    // configuration dword 0: device 13FE, vendor 1002
 
 typedef struct _BC250_CU_MODE_STATE {
     KMUTEX Lock;                        // Prepare/Finish/Confirm: PASSIVE_LEVEL registry transitions

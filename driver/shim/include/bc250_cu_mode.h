@@ -38,7 +38,7 @@ enum bc250_cu_reason {
 	BC250_CU_REASON_INVALID_DISABLE = 2,	/* CuDisableWgp names bits outside the topology */
 	BC250_CU_REASON_PENDING_UNCONFIRMED = 3,/* an earlier start applied 40 and never confirmed it */
 	BC250_CU_REASON_REGISTRY = 4,		/* the pending mark could not be made durable */
-	BC250_CU_REASON_NOT_THIS_DEVICE = 5,	/* PCI id is not 1002:13FE */
+	BC250_CU_REASON_NOT_THIS_DEVICE = 5,	/* device profile does not admit GFX10.1.3 CU unlock */
 	BC250_CU_REASON_POWER_GATING = 6,	/* RLC power gating on: an enable other than the PSP load's static
 						 * one at the constants stage, or any after the RLC stage */
 	BC250_CU_REASON_STOCK_UNEXPECTED = 7,	/* stock CC and SPI disagree, or SPI names absent WGPs */
@@ -115,10 +115,18 @@ unsigned int bc250_cu_active_wgps_cc(unsigned int cc, unsigned int user, unsigne
 /* The WGPs of one SA the SPI dispatches to. */
 unsigned int bc250_cu_active_wgps_spi(unsigned int spi, unsigned int wgps_per_sa);
 
+enum bc250_cu_spi_policy {
+	BC250_CU_SPI_ZERO_HI  = 0,	/* Unused upper WGP_MASK bits must be 0 (BC-250 default) */
+	BC250_CU_SPI_RESET_HI = 1	/* Unused upper WGP_MASK bits may be all-0 or all-1 (PS5 Oberon) */
+};
+
 /* Target values for one SA. Mode 24 is the stock pair. Mode 40 clears INACTIVE_WGPS and sets the
  * SPI mask for every WGP of the SA except the disabled ones; a disable bit may only name a WGP the
  * firmware left inactive, so the result is never below stock. Returns a reason (NONE on success),
  * in which case *cc and *spi are the stock pair. */
+unsigned int bc250_cu_targets_ex(unsigned int mode, unsigned int disable_sa, unsigned int wgps_per_sa,
+				 unsigned int spi_policy, unsigned int stock_cc, unsigned int stock_spi,
+				 unsigned int *cc, unsigned int *spi);
 unsigned int bc250_cu_targets(unsigned int mode, unsigned int disable_sa, unsigned int wgps_per_sa,
 			      unsigned int stock_cc, unsigned int stock_spi,
 			      unsigned int *cc, unsigned int *spi);
@@ -143,6 +151,7 @@ struct bc250_cu_mode_hw {
 	/* in */
 	unsigned int	mode;			/* 24 or 40, from bc250_cu_decide() */
 	unsigned int	disable;
+	unsigned int	spi_policy;		/* enum bc250_cu_spi_policy (0 = ZERO_HI BC-250 invariant) */
 	int		have_stock;		/* stock_* below come from this boot's record */
 	unsigned int	stock_cc[BC250_CU_SA_MAX], stock_spi[BC250_CU_SA_MAX];
 	/* out */
