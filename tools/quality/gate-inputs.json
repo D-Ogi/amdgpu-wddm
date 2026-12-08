@@ -842,6 +842,11 @@
         "host"
       ]
     },
+    "gpu-present": {
+      "inputs": [
+        "host"
+      ]
+    },
     "blob-abi": {
       "inputs": [
         "host",

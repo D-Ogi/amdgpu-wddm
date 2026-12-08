@@ -10118,12 +10118,6 @@ static NTSTATUS Bc250WddmFormatHistoryBuffer(_In_ const HANDLE hContext, _In_ DX
 // The gate's scope (review 16): reading the list entry, looking the handle up and translating the source run for
 // every Blt present under the full table with EnableGpuVa, gate or no gate, so that a run with the gate closed
 // measures the translation; EnablePresentBlit guards only the mapping and the copy.
-static BOOLEAN WddmLinearColorFormat(ULONG Format)
-{
-    return Format == D3DDDIFMT_A8R8G8B8 || Format == D3DDDIFMT_X8R8G8B8 ||
-           Format == D3DDDIFMT_A8B8G8R8 || Format == D3DDDIFMT_X8B8G8R8;
-}
-
 static BOOLEAN WddmRedFirst(ULONG Format)
 {
     return Format == D3DDDIFMT_A8B8G8R8 || Format == D3DDDIFMT_X8B8G8R8;
@@ -10259,7 +10253,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
     else
     {
         alloc = &object->Allocation;
-        if (!WddmLinearColorFormat(alloc->Format)) why = "source format";
+        if (WddmSurfaceFormatBpp(alloc->Format, BC250_SURFACE_GDI) != 4) why = "source format";
         else if (alloc->Width == 0 || alloc->Height == 0 || alloc->Pitch < alloc->Width * 4ull ||
                  alloc->Size < (ULONGLONG)alloc->Pitch * alloc->Height || alloc->Size > 0x10000000ull) why = "source geometry";
         else if (va > MAXULONGLONG - alloc->Size) why = "source VA overflow";
@@ -10339,7 +10333,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
         const BC250_WDDM_ALLOCATION_PRIVATE* d = destination ? &destination->Allocation : NULL;
         if (d == NULL || d->Width == 0 || d->Height == 0 || d->Pitch < d->Width * 4ull ||
             d->Size < (ULONGLONG)d->Pitch * d->Height || d->Size > 0x10000000ull ||
-            !WddmLinearColorFormat(d->Format) ||
+            WddmSurfaceFormatBpp(d->Format, BC250_SURFACE_GDI) != 4 ||
             raw[9] > MAXULONGLONG - d->Size ||
             !Bc250PresentVramRange(Context,WddmPresentTranslate,raw[9],d->Size,&dstFirst,&dstLast) ||
             (dstFirst < last + 1 && first < dstLast + 1))
@@ -10670,9 +10664,11 @@ static NTSTATUS WddmBuildGpuPresent(BC250_WDDM_OBJECT* Context, DXGKARG_PRESENT*
         const DXGK_PRESENTALLOCATIONINFO* info=Present->pAllocationInfo+
             (i ? DXGK_PRESENT_DESTINATION_INDEX : DXGK_PRESENT_SOURCE_INDEX);
         const BC250_WDDM_ALLOCATION_PRIVATE* a=&allocations[i];
-        if (!WddmLinearColorFormat(a->Format)) return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
+        const AMDGPU_WDDM_SURFACE_FORMAT* row=amdgpu_wddm_surface_format_by_d3dddi(a->Format);
+        if (!row || !Bc250BlitPixelBytesSupported(row->bytes_per_pixel))
+            return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
         surface[i].Width=a->Width;surface[i].Height=a->Height;surface[i].Pitch=a->Pitch;
-        surface[i].Bytes=a->Size;surface[i].BytesPerPixel=4u;
+        surface[i].Bytes=a->Size;surface[i].BytesPerPixel=row->bytes_per_pixel;
         va[i]=info->AllocationVirtualAddress;
         if (!va[i] || (va[i]&(PAGE_SIZE-1)) || !a->Size || va[i]>MAXULONGLONG-(a->Size-1))
             BC250_REFUSE(Bc250GpuPresentVirtualAddress,i+1,va,allocations);

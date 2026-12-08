@@ -717,6 +717,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
  Check 'flip-rule-names' { & python "$repo\tools\quality\flip_rule_names.py" --router "$repo\driver\umd\router\front-direct-flip.h" --log "$repo\driver\umd\router\front-flip-log.h" --document "$repo\docs\design\direct-flip-handshake.md" }
  Check 'gfx-copy' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_gfx_copy.ps1" -Root $Workspace -Out "$Out\gfx-copy" -Kits "$Kits" }
  Check 'gfx-blt' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_gfx_blt.ps1" -Root $Workspace -Out "$Out\gfx-blt" -Kits "$Kits" }
+ Check 'gpu-present' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_gpu_present.ps1" -Root $Workspace -Out "$Out\gpu-present" -Kits "$Kits" }
  # The blob reader has two halves. The contract half needs nothing outside the repository. The producer half
  # extracts the ICD's own field writes from the ICD source tree, whose input went with the ICD trees on
  # 2026-10-10 (scratch\m12\REMOVED-2026-10-10.txt) and took the whole gate down with it, the same way
