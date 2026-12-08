@@ -2,6 +2,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d12umddi.h>
+#include "../../contract/bc250_hosted_va.h"
 #include <atomic>
 #include <cstdint>
 namespace native12 {
@@ -184,25 +185,31 @@ public:
             if(!reserve_ || !free_) return E_UNEXPECTED;
             if(bytes>UINT64_MAX-alignment-kMapGranularity) return E_INVALIDARG;
             const UINT64 span=(bytes+alignment+kMapGranularity-1)&~(kMapGranularity-1);
-            D3DDDI_RESERVEGPUVIRTUALADDRESS args{};args.Size=span;
+            if(span>BC250_HOSTED_VA_MAX-BC250_HOSTED_VA_MIN) return E_INVALIDARG;
+            // BD-436: bound reservations to the hosted-import VA window [BC250_HOSTED_VA_MIN, BC250_HOSTED_VA_MAX)
+            // so VidMm keeps mappings above RADV's 32-bit aperture and below bit 46 (RADV_WDDM2_PRT_CONTROL_MASK).
+            D3DDDI_RESERVEGPUVIRTUALADDRESS args{};
+            args.MinimumAddress=BC250_HOSTED_VA_MIN;args.MaximumAddress=BC250_HOSTED_VA_MAX;args.Size=span;
             HRESULT hr=reserve_(device_,&args);
             if(FAILED(hr)) return hr;
             ++reservations_;
             reservation=args.VirtualAddress;reserved_bytes=span;
             base=reservation?(reservation+alignment-1)&~(alignment-1):0;
-            // An acceptance that is not S_OK, an address this driver may not name, or a range that does not
+            // An acceptance that is not S_OK, an address outside the requested window, or a range that does not
             // hold the aligned window: whatever the call did take goes back here. The window itself always
             // fits, because the offset to the next aligned address is below the alignment and the span is
             // bytes plus the alignment; the check is the guard of that arithmetic, not a condition on the
             // base the runtime chose. Only the 4 KiB alignment that the free requires is asked of that base.
-            if(hr!=S_OK || !reservation || (reservation&4095) || reservation>UINT64_MAX-span ||
+            if(hr!=S_OK || !bc250_hosted_va_in_window(reservation,span,BC250_HOSTED_VA_MIN,BC250_HOSTED_VA_MAX) ||
                base-reservation>span-bytes){
                 release_reservation(reservation,span);
                 return E_UNEXPECTED;
             }
-        }
+        } else if(bytes>BC250_HOSTED_VA_MAX-BC250_HOSTED_VA_MIN) return E_INVALIDARG;
         D3DDDI_MAPGPUVIRTUALADDRESS args{};args.hPagingQueue=queue_;args.hAllocation=allocation;
-        args.BaseAddress=base;args.SizeInPages=bytes/4096;args.Protection.Write=1;
+        args.BaseAddress=base;
+        if(!base){args.MinimumAddress=BC250_HOSTED_VA_MIN;args.MaximumAddress=BC250_HOSTED_VA_MAX;}
+        args.SizeInPages=bytes/4096;args.Protection.Write=1;
         HRESULT hr=map_(device_,&args);
         if(FAILED(hr) && hr!=E_PENDING){release_reservation(reservation,reserved_bytes);return hr;}
         out.owner_=this;out.address_=args.VirtualAddress;out.bytes_=bytes;out.allocation_=allocation;
@@ -210,10 +217,11 @@ public:
         // The output fence is only meaningful for the asynchronous result.
         out.fence_=hr==E_PENDING?args.PagingFenceValue:0;
         // A base this domain asked for is a base the mapping must have: the reservation was taken for that one
-        // address, and an answer anywhere else is not the mapping that was asked for. Whether an address
+        // address, and an answer anywhere else is not the mapping that was asked for. Without a fixed base, the
+        // returned range must lie inside [BC250_HOSTED_VA_MIN, BC250_HOSTED_VA_MAX) (BD-436). Whether an address
         // satisfies the caller's alignment is the caller's judgement and stays there (heap-import.cpp,
         // ImportStage::AddressAlignment), so that one stage names every such refusal, reserved or not.
-        out.valid_=out.address_ && !(out.address_&4095) && out.address_<=UINT64_MAX-bytes &&
+        out.valid_=bc250_hosted_va_in_window(out.address_,bytes,BC250_HOSTED_VA_MIN,BC250_HOSTED_VA_MAX) &&
             (!base || out.address_==base) &&
             (hr!=E_PENDING || (out.fence_ && out.fence_!=UINT64_MAX));
         if(!out.valid_ && reservation){

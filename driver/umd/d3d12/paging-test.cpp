@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "paging.h"
+#include "../../contract/bc250_hosted_va.h"
 #include <cassert>
 #include <cstdio>
 static UINT64 completed;
@@ -17,6 +18,7 @@ static HRESULT APIENTRY destroy(HANDLE d,const D3DDDI_DESTROYPAGINGQUEUE* a){
 }
 static HRESULT APIENTRY map(HANDLE d,D3DDDI_MAPGPUVIRTUALADDRESS* a){
     assert(d==owner && a->hPagingQueue==5 && a->hAllocation==9 && a->SizeInPages==16 && a->Protection.Write);
+    assert(!a->BaseAddress && a->MinimumAddress==BC250_HOSTED_VA_MIN && a->MaximumAddress==BC250_HOSTED_VA_MAX);
     ++maps;a->VirtualAddress=0x200010000ull;a->PagingFenceValue=7;
     return asynchronous?E_PENDING:S_OK;
 }
@@ -57,9 +59,10 @@ static HRESULT reserve_result=S_OK,aligned_map_result=S_OK;
 static UINT64 map_answers_address;              // 0: the mock answers the base it was given
 static bool reserve_gives_nothing;              // an acceptance that places no range
 static HRESULT APIENTRY reserve_a(HANDLE d,D3DDDI_RESERVEGPUVIRTUALADDRESS* a){
-    // Nothing of the reservation is pinned: no base, no window, and a size that is a whole number of 64 KiB
-    // pages, as D3DDDI_RESERVEGPUVIRTUALADDRESS requires.
-    assert(d==owner && !a->BaseAddress && !a->MinimumAddress && !a->MaximumAddress);
+    // BD-436: reservations stay inside the hosted-import VA window [BC250_HOSTED_VA_MIN, BC250_HOSTED_VA_MAX)
+    // so VidMm cannot place them in RADV's 32-bit aperture or at bit 46 (RADV_WDDM2_PRT_CONTROL_MASK).
+    assert(d==owner && !a->BaseAddress &&
+           a->MinimumAddress==BC250_HOSTED_VA_MIN && a->MaximumAddress==BC250_HOSTED_VA_MAX);
     assert(a->Size && !(a->Size&(65536-1)));
     ++reserves;reserved_size=a->Size;
     if(FAILED(reserve_result)) return reserve_result;
@@ -68,6 +71,10 @@ static HRESULT APIENTRY reserve_a(HANDLE d,D3DDDI_RESERVEGPUVIRTUALADDRESS* a){
 }
 static HRESULT APIENTRY map_a(HANDLE d,D3DDDI_MAPGPUVIRTUALADDRESS* a){
     assert(d==owner && a->hPagingQueue==5 && a->hAllocation==9 && a->Protection.Write);
+    if(!a->BaseAddress)
+        assert(a->MinimumAddress==BC250_HOSTED_VA_MIN && a->MaximumAddress==BC250_HOSTED_VA_MAX);
+    else
+        assert(!a->MinimumAddress && !a->MaximumAddress);
     ++aligned_maps;mapped_base=a->BaseAddress;
     if(FAILED(aligned_map_result)) return aligned_map_result;
     a->VirtualAddress=map_answers_address?map_answers_address:
@@ -180,6 +187,29 @@ static void alignment_cases(){
         // The same domain still maps a 64 KiB request.
         completed=0;assert(nr.map(9,k64,n,k64)==S_OK && aligned_maps==1);
         assert(nr.unmap_after_gpu_retirement(n)==S_OK && nr.close()==S_OK);
+        // BD-436: an out-of-window reservation (including bit 46, the measured 0x40020b600000 address from
+        // result 3134, straddling the upper limit, or below the lower limit) is freed and refused before any map.
+        const UINT64 bad_bases[]={UINT64_C(0x40020b600000),BC250_HOSTED_VA_MAX-k64,BC250_HOSTED_VA_MIN-k64};
+        for(const UINT64 bad_base:bad_bases){
+            const UINT64 saved=reserve_base;reserve_base=bad_base;
+            reserves=0;aligned_maps=0;aligned_frees=0;freed_base=0;freed_size=0;
+            native12::GpuMapping bad;
+            assert(d.map(9,bytes,bad,k4M)==E_UNEXPECTED && reserves==1 && !aligned_maps && aligned_frees==1);
+            assert(freed_base==bad_base && freed_size==bytes+k4M);
+            assert(d.ready(bad,&address)==E_INVALIDARG && !address);
+            reserve_base=saved;
+        }
+        // BD-436: a direct map whose returned VA falls outside [BC250_HOSTED_VA_MIN, BC250_HOSTED_VA_MAX)
+        // (including bit 46 = 0x40020b600000) is marked invalid and refused with E_UNEXPECTED.
+        const UINT64 bad_vas[]={UINT64_C(0x40020b600000),BC250_HOSTED_VA_MAX-4096,BC250_HOSTED_VA_MIN-k64};
+        for(const UINT64 bad_va:bad_vas){
+            native12::PagingDomain bad_domain({owner},cb);assert(bad_domain.open()==S_OK);
+            map_answers_address=bad_va;aligned_maps=0;
+            native12::GpuMapping bad;
+            assert(bad_domain.map(9,k64,bad,k64)==E_UNEXPECTED && aligned_maps==1);
+            assert(bad_domain.ready(bad,&address)==E_INVALIDARG && !address);
+            map_answers_address=0;
+        }
     }
     assert(d.close()==S_OK);
 }

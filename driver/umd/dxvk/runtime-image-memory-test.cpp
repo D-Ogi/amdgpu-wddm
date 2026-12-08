@@ -3,6 +3,7 @@
 #include "runtime-texture.h"
 #include "runtime-surface.h"
 #include "runtime-surface-allocation.h"
+#include "../../contract/bc250_hosted_va.h"
 #include "runtime-surface-format.h"
 #include "../../contract/bc250_nv12_layout.h"
 #include "../../kmd/dcn_translate.h"
@@ -27,7 +28,7 @@ VkResult VKAPI_CALL allocate(VkDevice,const VkMemoryAllocateInfo *a,const VkAllo
     // BD-412: the hosted winsys (radv_wddm2_bo_from_hosted, mesa-wddm2-runtime-queues 0007) refuses an import
     // whose VA or size is not whole pages.
     if ((i->va&4095) || (i->size&4095)) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-    check(i->identity==hostIdentity && i->allocation==31 && i->va==65536 && i->size==8192 && d->image);
+    check(i->identity==hostIdentity && i->allocation==31 && i->va==BC250_HOSTED_VA_MIN && i->size==8192 && d->image);
     check(d->sType==VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO && a->allocationSize==(nv12Prepare ? nv12Memory.size : 4096) && a->memoryTypeIndex==1);
     if (allocationResult==VK_SUCCESS) *m=memory; return allocationResult;
 }
@@ -103,14 +104,15 @@ HRESULT APIENTRY surface_deallocate(HANDLE,const D3DDDICB_DEALLOCATE2 *a) {
 }
 HRESULT APIENTRY surface_map(HANDLE,D3DDDI_MAPGPUVIRTUALADDRESS *m) {
     check(m->hAllocation==31 && m->SizeInPages==2);
-    m->VirtualAddress=65536; m->PagingFenceValue=5; return E_PENDING;
+    check(!m->BaseAddress && m->MinimumAddress==BC250_HOSTED_VA_MIN && m->MaximumAddress==BC250_HOSTED_VA_MAX);
+    m->VirtualAddress=BC250_HOSTED_VA_MIN; m->PagingFenceValue=5; return E_PENDING;
 }
 HRESULT APIENTRY surface_resident(HANDLE,D3DDDI_MAKERESIDENT *r) {
     if (failSurfaceResident) return E_OUTOFMEMORY;
     r->PagingFenceValue=9; return E_PENDING;
 }
 HRESULT APIENTRY surface_unmap(HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS *m) {
-    check(m->BaseAddress==65536 && m->Size==8192);
+    check(m->BaseAddress==BC250_HOSTED_VA_MIN && m->Size==8192);
     check(closingSurface && !closingSurface->texture.texture && !closingSurface->texture.image.image && !closingSurface->texture.image.memory);
     ++surfaceUnmaps;
     std::abort(); // Surface close must never release VA separately from allocation.
@@ -165,7 +167,7 @@ int main() {
     ImageMemoryDispatch dispatch{requirements,allocate,bind,release};
     VkPhysicalDeviceMemoryProperties properties{}; properties.memoryTypeCount=2; properties.memoryTypes[1].propertyFlags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     bc250_host_import imported{}; imported.sType=BC250_HOST_IMPORT_STYPE; imported.identity=hostIdentity;
-    imported.allocation=31; imported.va=65536; imported.size=8192;
+    imported.allocation=31; imported.va=BC250_HOSTED_VA_MIN; imported.size=8192;
     VkDeviceMemory out=VK_NULL_HANDLE;
     auto run=[&]() { return import_runtime_image_memory(runtime,device,image,dispatch,properties,imported,out); };
     check(run()==E_INVALIDARG && !allocations);

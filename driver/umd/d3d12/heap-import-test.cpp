@@ -6,6 +6,7 @@
 #include "scanout-mode.h"
 #include "ddi-trace.h"
 #include "../../contract/bc250_shared_resource_alloc.h"
+#include "../../contract/bc250_hosted_va.h"
 #include <bc250_host_bootstrap.h>
 #include <d3dkmthk.h>
 #include <cassert>
@@ -23,7 +24,7 @@ using namespace native12;
 template<class T> T handle(uintptr_t n){if constexpr(std::is_pointer_v<T>) return reinterpret_cast<T>(n); else return static_cast<T>(n);}
 static std::string events;
 static UINT64 completed=10;
-static UINT64 gpu_address=UINT64_C(0x100000000);
+static UINT64 gpu_address=BC250_HOSTED_VA_MIN;
 static D3DKMT_HANDLE next_allocation=50;
 static bool pending=false,fail_free=false,fail_import=false,unlock_on_free=false,fail_deallocate=false;
 static bool resident_pending=false,fail_wait=false,fail_evict=false;
@@ -104,7 +105,7 @@ static char mapped[65536];
 // whose expectations below are unchanged. Set, the mocks expect the documented reservation route: a reservation
 // of held + alignment, the map at the first aligned address inside it, and one free of the whole reservation.
 static UINT64 msaa_alignment=0;
-static UINT64 reserve_base=UINT64_C(0x180040000);   // 64 KiB aligned and deliberately not 4 MiB aligned
+static UINT64 reserve_base=UINT64_C(0x280040000);   // 64 KiB aligned, inside hosted VA window, not 4 MiB aligned
 static UINT64 reserved_span=0,aligned_va=0;
 static unsigned reserves=0;
 static HRESULT reserve_result=S_OK;
@@ -228,7 +229,8 @@ static HRESULT APIENTRY paging_create(HANDLE d,D3DDDICB_CREATEPAGINGQUEUE* a){as
 static HRESULT APIENTRY paging_destroy(HANDLE,const D3DDDI_DESTROYPAGINGQUEUE*){events+='P';return S_OK;}
 // S: the GPU virtual address reservation an alignment above the runtime's own granularity needs (BD-101).
 static HRESULT APIENTRY reserve_cb(HANDLE d,D3DDDI_RESERVEGPUVIRTUALADDRESS* a){
- assert(d==handle<void*>(1) && !a->BaseAddress && !a->MinimumAddress && !a->MaximumAddress);
+ assert(d==handle<void*>(1) && !a->BaseAddress &&
+        a->MinimumAddress==BC250_HOSTED_VA_MIN && a->MaximumAddress==BC250_HOSTED_VA_MAX);
  assert(a->Size && !(a->Size&UINT64_C(65535)));
  ++reserves;reserved_span=a->Size;events+='S';
  if(FAILED(reserve_result))return reserve_result;
@@ -242,6 +244,8 @@ static UINT64 import_va(){return map_answer?map_answer:msaa_alignment?aligned_va
 static HRESULT APIENTRY map_cb(HANDLE d,D3DDDI_MAPGPUVIRTUALADDRESS* a){
  assert(d==handle<void*>(1) && a->SizeInPages==held_bytes()/4096);
  assert(a->BaseAddress==(msaa_alignment?aligned_va:UINT64_C(0)));
+ if(!a->BaseAddress)assert(a->MinimumAddress==BC250_HOSTED_VA_MIN && a->MaximumAddress==BC250_HOSTED_VA_MAX);
+ else assert(!a->MinimumAddress && !a->MaximumAddress);
  events+='M';a->VirtualAddress=import_va();a->PagingFenceValue=20;return pending?E_PENDING:S_OK;}
 static UINT64 memory_va_bias=0;
 static HRESULT APIENTRY unmap_cb(HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS* a){
@@ -1064,7 +1068,7 @@ int main(){
    // map now names a 64 KiB base inside a reservation of one page plus the alignment, rounded to 64 KiB. The map
    // mock asserts that the base it is given is that aligned base, never 0 (the runtime's own pick).
    {
-    const UINT64 saved_base=reserve_base;reserve_base=UINT64_C(0x100a10000);
+    const UINT64 saved_base=reserve_base;reserve_base=UINT64_C(0x200a10000);
     probe_size=4096;probe_need=4096;held_override=4096;
     engine_ddi::AdoptRequest page=open;page.allocation=++next_allocation;page.byte_size=4096;
     engine_ddi::ImportedMemory one_page{};events.clear();reserves=0;
@@ -1644,6 +1648,35 @@ int main(){
   assert(odd.last_report().address==gpu_address+4096 && odd.last_report().alignment==65536);
   map_answer=0;memory_va_bias=0;
   assert(odd.close_after_engine_retirement()==S_OK && odd.discard_metadata()==0);
+  // BD-436: if VidMm answers the measured bit-46 address (0x40020b600000) despite the requested
+  // [BC250_HOSTED_VA_MIN, BC250_HOSTED_VA_MAX) bounds, PagingDomain refuses it at ImportStage::Map before
+  // vkAllocateMemory is called.
+  {
+   RuntimeHeapImports high(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,
+                           identity,ImportReleasePolicy::off());
+   assert(high.initialize()==S_OK);
+   map_answer=UINT64_C(0x40020b600000);mark_lines();events.clear();
+   engine_ddi::ImportedMemory bad_va{};
+   assert(high.allocate(&req,&bad_va)==E_UNEXPECTED && !bad_va.memory && events=="AM");
+   assert(high.last_report().stage==ImportStage::Map && high.last_report().line_written && lines_since_mark()==1);
+   map_answer=0;
+   // Retained: the open paging queue and the allocation whose malformed direct mapping cannot be unmapped safely.
+   assert(high.discard_metadata()==2);
+  }
+  // On the reservation route (alignment > 64 KiB), an out-of-window reservation (bit 46 set) is freed and
+  // the allocation is deallocated cleanly with nothing retained.
+  {
+   RuntimeHeapImports high(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,
+                           identity,ImportReleasePolicy::off());
+   assert(high.initialize()==S_OK);
+   const UINT64 saved_base=reserve_base;reserve_base=UINT64_C(0x40020b600000);
+   msaa_alignment=m.alignment;mark_lines();events.clear();reserves=0;
+   engine_ddi::ImportedMemory bad_va{};
+   assert(high.allocate(&m,&bad_va)==E_UNEXPECTED && !bad_va.memory && reserves==1 && events=="ASUD");
+   assert(high.last_report().stage==ImportStage::Map && high.last_report().line_written && lines_since_mark()==1);
+   msaa_alignment=0;reserve_base=saved_base;
+   assert(high.close_after_engine_retirement()==S_OK && high.discard_metadata()==0);
+  }
  }
  // ---- BD-052: the residency of an imported heap belongs to the runtime ---------------------------------------
  // The import takes the paging domain's residency reference for the window the mapping is not committed in

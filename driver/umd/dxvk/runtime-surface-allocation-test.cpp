@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "runtime-surface-allocation.h"
+#include "../../contract/bc250_hosted_va.h"
 #include "../../kmd/surface_resource_private.h"
 #include <cstdlib>
 #include <iostream>
@@ -27,12 +28,13 @@ HRESULT APIENTRY deallocate(HANDLE h,const D3DDDICB_DEALLOCATE2 *a) {
 }
 }
 namespace {
-UINT64 pagingCpu=0; unsigned unmaps=0; bool rejectResident=false,rejectUnmap=false,immediateResident=false;
+UINT64 pagingCpu=0,mapVaAnswer=BC250_HOSTED_VA_MIN; unsigned unmaps=0; bool rejectResident=false,rejectUnmap=false,immediateResident=false;
 HRESULT APIENTRY createQueue(HANDLE,D3DDDICB_CREATEPAGINGQUEUE *q) { q->hPagingQueue=7; q->hSyncObject=8; q->FenceValueCPUVirtualAddress=&pagingCpu; return S_OK; }
 HRESULT APIENTRY destroyQueue(HANDLE,const D3DDDI_DESTROYPAGINGQUEUE *q) { check(q->hPagingQueue==7); return S_OK; }
 HRESULT APIENTRY mapVa(HANDLE,D3DDDI_MAPGPUVIRTUALADDRESS *m) {
     check(m->hPagingQueue==7 && m->hAllocation==41 && m->SizeInPages==2 && m->Protection.Write);
-    m->VirtualAddress=65536; m->PagingFenceValue=5; return E_PENDING;
+    check(!m->BaseAddress && m->MinimumAddress==BC250_HOSTED_VA_MIN && m->MaximumAddress==BC250_HOSTED_VA_MAX);
+    m->VirtualAddress=mapVaAnswer; m->PagingFenceValue=5; return E_PENDING;
 }
 HRESULT APIENTRY resident(HANDLE,D3DDDI_MAKERESIDENT *r) {
     check(r->hPagingQueue==7 && r->NumAllocations==1 && *r->AllocationList==41);
@@ -41,7 +43,7 @@ HRESULT APIENTRY resident(HANDLE,D3DDDI_MAKERESIDENT *r) {
     r->PagingFenceValue=9; return E_PENDING;
 }
 HRESULT APIENTRY freeVa(HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS *f) {
-    ++unmaps; check(f->BaseAddress==65536 && f->Size==8192); return rejectUnmap ? E_FAIL : S_OK;
+    ++unmaps; check(f->BaseAddress==BC250_HOSTED_VA_MIN && f->Size==8192); return rejectUnmap ? E_FAIL : S_OK;
 }
 }
 namespace {
@@ -116,15 +118,21 @@ int main() {
     pagingCpu=5; waitMode=5;
     check(wait_surface_paging(device,queue,mapping,0)==D3DDDIERR_DEVICEREMOVED && cpuWaits==6);
     pagingCpu=9; rejectUnmap=true;
-    check(unmap_runtime_surface(device,queue,mapping)==E_FAIL && mapping.address==65536);
+    check(unmap_runtime_surface(device,queue,mapping)==E_FAIL && mapping.address==BC250_HOSTED_VA_MIN);
     rejectUnmap=false; check(unmap_runtime_surface(device,queue,mapping)==S_OK && !mapping.address);
     rejectResident=true; pagingCpu=0;
-    check(map_runtime_surface(device,queue,41,4097,mapping)==E_OUTOFMEMORY && mapping.address==65536 && !mapping.resident && mapping.fence==5);
+    check(map_runtime_surface(device,queue,41,4097,mapping)==E_OUTOFMEMORY && mapping.address==BC250_HOSTED_VA_MIN && !mapping.resident && mapping.fence==5);
     pagingCpu=UINT64_MAX; check(surface_paging_status(queue,mapping)==D3DDDIERR_DEVICEREMOVED);
     pagingCpu=5; check(unmap_runtime_surface(device,queue,mapping)==S_OK);
     rejectResident=false; immediateResident=true;
     check(map_runtime_surface(device,queue,41,4097,mapping)==S_OK && mapping.fence==5 && mapping.resident);
     check(unmap_runtime_surface(device,queue,mapping)==S_OK);
+    // BD-436: out-of-window VAs (including bit 46 = 0x40020b600000, above max, or below min) are rejected before residency.
+    for (UINT64 badVa:{UINT64_C(0x40020b600000),BC250_HOSTED_VA_MAX-4096,BC250_HOSTED_VA_MIN-65536}) {
+        mapVaAnswer=badVa; SurfaceGpuMapping bad{};
+        check(map_runtime_surface(device,queue,41,4097,bad)==E_FAIL && !bad.resident);
+    }
+    mapVaAnswer=BC250_HOSTED_VA_MIN;
     check(destroy_surface_paging_queue(device,queue)==S_OK && !queue.queue && !queue.cpu);
     extendedPrivate=true;
     request.texture={BC250_SURFACE_RESOURCE_MAGIC,3,1,2,64,16,1,1,87,1,0,0,40,0,0,0};

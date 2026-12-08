@@ -1025,6 +1025,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         // no line said which stage declined; it now answers through the module's refusal, like every other one.
         if(address&(alignment-1))
             hr=refuse_address("address alignment",E_INVALIDARG,allocation.held,alignment,address);
+        else if(!bc250_hosted_va_importable(address,allocation.held))
+            hr=refuse_address("address range",E_INVALIDARG,allocation.held,alignment,address);
     }
     if(hr==S_OK){
         report_.stage=ImportStage::Import;
@@ -1156,6 +1158,8 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
         report_.stage=ImportStage::AddressAlignment;report_.address=address;
         if(address&(alignment-1))
             hr=refuse_address("address alignment",E_INVALIDARG,request->byte_size,alignment,address);
+        else if(!bc250_hosted_va_importable(address,request->byte_size))
+            hr=refuse_address("address range",E_INVALIDARG,request->byte_size,alignment,address);
     }
     if(hr==S_OK){
         report_.stage=ImportStage::Import;

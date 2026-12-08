@@ -11,6 +11,7 @@
 #include "device-state.h"
 #include "heap-import.h"
 #include "ddi-entry.h"
+#include "../../contract/bc250_hosted_va.h"
 #include "engine-ddi/internal.h"
 #include <bc250_host_bootstrap.h>
 #include <d3dkmthk.h>
@@ -29,7 +30,7 @@ constexpr ULONGLONG kDeadlineMs=5000;
 template<class T> T handle(uintptr_t n){if constexpr(std::is_pointer_v<T>) return reinterpret_cast<T>(n); else return static_cast<T>(n);}
 std::atomic<unsigned> next_allocation{100},next_sync{1},next_context{1},next_memory{1};
 std::atomic<unsigned> errors{},allocations{},deallocations{},paging_creates{},paging_destroys{},failures{};
-std::atomic<UINT64> next_va{UINT64_C(0x100000000)};
+std::atomic<UINT64> next_va{BC250_HOSTED_VA_MIN};
 UINT64 paging_fence=0;                          // never UINT64_MAX: nothing is lost
 UINT64 fences[4096]{};                          // the CPU values of the monitored fences
 char mapped[4096];
