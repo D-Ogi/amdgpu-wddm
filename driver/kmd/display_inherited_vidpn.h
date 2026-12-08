@@ -85,6 +85,19 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     if (Commit) {
         reason = "commit-pins";
         if (!sourcePinned || !targetPinned) { status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED; goto done; }
+        if ((PathFlags & BC250_PATH_ACTIVE) == 0) {
+            if (Result) {
+                Result->Outcome = BC250_PATH_UNCHANGED;
+                Result->Picture = BC250_PATH_PICTURE_OFF;
+                Result->PrimaryPipes = 0;
+            }
+            Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
+            Device->CommittedSourceHeight = source.Format.Graphics.PrimSurfSize.cy;
+            Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;
+            Device->ModeActive = FALSE;
+            DisplayRecordRotation(Device, Bc250RotationAngle(rotation, Device->FullWddm), "inherited commit");
+            *Supported = TRUE; reason = "ok"; goto done;
+        }
         reason = "commit-mode";
         status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
             source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);

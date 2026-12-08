@@ -760,6 +760,38 @@ int main(void)
         CHECK(!d.ModeActive && !d.CommitBlankPending && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_UNKNOWN);
     }
 
+    /* Commit (e): Active 0 on an added or modified path (no POWER_ONLY) records the modes and drives no signal. */
+    {
+        BC250_PATH_RESULT r;
+        /* Connector route: Active 0 validates modes, calls link with Timing=NULL, records CommittedSource*,
+         * ModeActive=FALSE, healthOpen=FALSE. */
+        Reset();d.ModeActive=TRUE;linkOutcome=BC250_PATH_OFF;linkPicture=BC250_PATH_PICTURE_OFF;linkPrimaryPipes=0;
+        CHECK(PathCommit(0u,&r)==STATUS_SUCCESS);
+        CHECK(linkCalls==1 && linkTiming==NULL && !linkWidth && !linkHeight);
+        CHECK(d.CommittedSourceWidth==1920 && d.CommittedSourceHeight==1080 && d.CommittedSourceFormat==21);
+        CHECK(!d.ModeActive && !healthOpen && r.Outcome==BC250_PATH_OFF && r.Picture==BC250_PATH_PICTURE_OFF);
+        /* Connector route: Active 0 with invalid timing still refuses and leaves CommittedSource* untouched. */
+        Reset();vpTarget.VideoSignalInfo.PixelRate++;
+        CHECK(PathCommit(0u,&r)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+        CHECK(!linkCalls && d.CommittedSourceWidth==640 && d.CommittedSourceHeight==480);
+        /* Static scaler: Active 0 validates modes, records CommittedSource*, skips ModesetCommitResult,
+         * ModeActive=FALSE, UNCHANGED/PICTURE_OFF. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.ModeActive=TRUE;
+        CHECK(PathCommit(0u,&r)==STATUS_SUCCESS);
+        CHECK(!staticModesetCalls && !visCalls && !d.ModeActive && !healthOpen);
+        CHECK(d.CommittedSourceWidth==1920 && d.CommittedSourceHeight==1080 && d.CommittedSourceFormat==21);
+        CHECK(r.Owner==BC250_PATH_OWNER_STATIC && r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);
+        /* Static scaler: Active 0 with unsupported mode still refuses. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;staticScalingSupport=0;
+        CHECK(PathCommit(0u,&r)==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE);
+        CHECK(!staticModesetCalls && d.CommittedSourceWidth==640 && d.CommittedSourceHeight==480);
+        /* Static fixed pipe: Active 0 passes PathFlags without ACTIVE, leaves ModeActive=FALSE and no blank. */
+        Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.Modeset.InheritedFixed=1;
+        staticInheritedOutcome=BC250_PATH_UNCHANGED;staticInheritedPicture=BC250_PATH_PICTURE_OFF;staticInheritedPipes=0;
+        CHECK(PathCommit(0u,&r)==STATUS_SUCCESS && staticInheritedCalls==1 && !visCalls && !d.ModeActive && !healthOpen);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);
+    }
+
     printf("connector commit: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;
 }

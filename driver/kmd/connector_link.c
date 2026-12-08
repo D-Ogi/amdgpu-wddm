@@ -1194,6 +1194,12 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
             status=Plan(c,&Snapshot->Sink,Timing,BC250_SOURCE_PLAN_32,&c->Next,&refusal);
             if(!NT_SUCCESS(status)) {LogPlanRefusal(LINK_SITE_COMMIT,Timing,status,&refusal);goto done;}
         }
+    } else if(!c->Active && !c->NeedsDisable) {
+        c->Current.Valid=FALSE;c->Previous.Valid=FALSE;
+        InterlockedExchange(&Device->CommitBlankPending,0);
+        Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
+        out->Outcome=BC250_PATH_UNCHANGED;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
+        status=STATUS_SUCCESS;goto done;
     }
     // An active old link must have a complete recovery plan before mutating it.
     if(c->Active && !c->Current.Valid) {status=STATUS_NOT_SUPPORTED;goto done;}

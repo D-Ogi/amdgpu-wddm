@@ -1643,17 +1643,20 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
         }
         if (!targetPinned) goto unsupported;
         {
+            const BOOLEAN active = (PathFlags & BC250_PATH_ACTIVE) != 0;
             ULONG linkFlags = PathFlags;
             if (source.Format.Graphics.PixelFormat != D3DDDIFMT_A8R8G8B8)
                 linkFlags &= ~BC250_PATH_PRESERVE_INHERITED;
-            status = ConnectorLinkCommitResult(Device, snapshot, timing, source.Format.Graphics.PrimSurfSize.cx,
-                source.Format.Graphics.PrimSurfSize.cy, D3DKMDT_VPPS_IDENTITY, linkFlags, Result);
+            status = ConnectorLinkCommitResult(Device, snapshot, active ? timing : NULL,
+                active ? source.Format.Graphics.PrimSurfSize.cx : 0u,
+                active ? source.Format.Graphics.PrimSurfSize.cy : 0u,
+                D3DKMDT_VPPS_IDENTITY, linkFlags, Result);
         }
         if (!NT_SUCCESS(status)) goto done;
         Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;
         Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
         Device->CommittedSourceHeight = source.Format.Graphics.PrimSurfSize.cy;
-        Device->ModeActive = TRUE;
+        Device->ModeActive = (PathFlags & BC250_PATH_ACTIVE) != 0;
         DisplayRecordRotation(Device, Bc250RotationAngle((ULONG)path->ContentTransformation.Rotation, Device->FullWddm),
             "connector commit");
     } else if (Enum) {
@@ -2131,29 +2134,35 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
             topology->pfnReleasePathInfo(hTopology, path);
             if (!NT_SUCCESS(status)) return status;
         }
-        status = ModesetCommitResult(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
-                                     (ULONG)mode.Format.Graphics.PrimSurfSize.cy, scaling, Result);
-        if (!NT_SUCCESS(status)) return status;
-        if ((Path->Flags & BC250_PATH_PRESERVE_INHERITED) != 0 &&
-            Result->Outcome == BC250_PATH_UNCHANGED &&
-            !device->Modeset.PipeChanged &&
-            (ULONG)mode.Format.Graphics.PrimSurfSize.cx == device->Post.Width &&
-            (ULONG)mode.Format.Graphics.PrimSurfSize.cy == device->Post.Height &&
-            mode.Format.Graphics.PixelFormat == D3DDDIFMT_A8R8G8B8) {
-            Result->Outcome = BC250_PATH_INHERITED;
-        }
-        if ((Path->Flags & BC250_PATH_BLANK_UNTIL_PLANE) != 0 &&
-            Result->Outcome != BC250_PATH_INHERITED && device->DcnWriteEnabled) {
-            status = DcnSetVisibility(device, FALSE);
-            if (!NT_SUCCESS(status)) {
-                Result->Outcome = BC250_PATH_REFUSED;
-                Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
-                return status;
+        if (poweredOff) {
+            Result->Outcome = BC250_PATH_UNCHANGED;
+            Result->Picture = BC250_PATH_PICTURE_OFF;
+            Result->PrimaryPipes = 0;
+        } else {
+            status = ModesetCommitResult(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
+                                         (ULONG)mode.Format.Graphics.PrimSurfSize.cy, scaling, Result);
+            if (!NT_SUCCESS(status)) return status;
+            if ((Path->Flags & BC250_PATH_PRESERVE_INHERITED) != 0 &&
+                Result->Outcome == BC250_PATH_UNCHANGED &&
+                !device->Modeset.PipeChanged &&
+                (ULONG)mode.Format.Graphics.PrimSurfSize.cx == device->Post.Width &&
+                (ULONG)mode.Format.Graphics.PrimSurfSize.cy == device->Post.Height &&
+                mode.Format.Graphics.PixelFormat == D3DDDIFMT_A8R8G8B8) {
+                Result->Outcome = BC250_PATH_INHERITED;
             }
-            InterlockedExchange(&device->CommitBlankPending, 1);
-            if (Result->Outcome == BC250_PATH_UNCHANGED) {
-                Result->Outcome = BC250_PATH_PLANE_PLAN;
-                Result->Picture = BC250_PATH_PICTURE_DRIVER;
+            if ((Path->Flags & BC250_PATH_BLANK_UNTIL_PLANE) != 0 &&
+                Result->Outcome != BC250_PATH_INHERITED && device->DcnWriteEnabled) {
+                status = DcnSetVisibility(device, FALSE);
+                if (!NT_SUCCESS(status)) {
+                    Result->Outcome = BC250_PATH_REFUSED;
+                    Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
+                    return status;
+                }
+                InterlockedExchange(&device->CommitBlankPending, 1);
+                if (Result->Outcome == BC250_PATH_UNCHANGED) {
+                    Result->Outcome = BC250_PATH_PLANE_PLAN;
+                    Result->Picture = BC250_PATH_PICTURE_DRIVER;
+                }
             }
         }
         DisplayRecordRotation(device, angle, "commit");
@@ -2169,7 +2178,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                  (UINT)mode.Format.Graphics.PrimSurfSize.cx, (UINT)mode.Format.Graphics.PrimSurfSize.cy,
                  (UINT)mode.Format.Graphics.PixelFormat, (UINT)mode.Format.Graphics.Stride);
     }
-    device->ModeActive = TRUE;
+    device->ModeActive = !poweredOff;
     return STATUS_SUCCESS;
 }
 

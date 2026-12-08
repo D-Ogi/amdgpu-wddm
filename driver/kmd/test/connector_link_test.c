@@ -2040,9 +2040,15 @@ static void commit_result_outcomes(void)
     CHECK(r.Picture==BC250_PATH_PICTURE_SYNC_LOST && !r.SinkChanged && r.PrimaryPipes==1);balanced();
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);balanced();
-    /* Detach -> OFF, PICTURE_OFF, PrimaryPipes 0. */
+    /* Detach -> OFF, PICTURE_OFF, PrimaryPipes 0; second detach while already off -> UNCHANGED, PICTURE_OFF, no write. */
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
     CHECK(r.Outcome==BC250_PATH_OFF && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);balanced();
+    {
+        unsigned before=primary_enters;
+        CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);
+        CHECK(primary_enters==before);balanced();
+    }
     /* Refusal before primary transaction -> REFUSED, KEPT. */
     reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,1000,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_GRAPHICS_INVALID_VIDPN);
