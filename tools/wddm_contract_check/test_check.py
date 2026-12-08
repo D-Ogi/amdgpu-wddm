@@ -549,7 +549,8 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
 """
 
     @staticmethod
-    def wddm29(answer_type16=True, link_info=True, mpo3=True, contextless=True, cross_adapter=True):
+    def wddm29(answer_type16=True, link_info=True, mpo3=True, contextless=True, cross_adapter=True,
+               diag_info=True, set_timings=True):
         """The stage B4 shape (BD-307): interface 0xE003, table WDDM2_9, WDDMVersion 2.9, type 16 answered,
         UpdateMonitorLinkInfo and the MPO3 trio in the table, with the MPO3 report and flip, and (BD-403)
         SupportContextlessPresent reported, and tier 1 of the cross-adapter resources with DescribeAllocation."""
@@ -591,6 +592,16 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
                                 "    Data->DxgkDdiGetMultiPlaneOverlayCaps = Bc250WddmGetMultiplaneOverlayCaps;\n"
                                 "    Data->DxgkDdiGetPostCompositionCaps = Bc250WddmGetPostCompositionCaps;")
             wddm += NegativeFixtures.MPO3_SOURCE
+        if diag_info:
+            wddm = wddm.replace("    Data->DxgkDdiQueryAdapterInfo = Bc250WddmQueryAdapterInfo;",
+                                "    Data->DxgkDdiQueryAdapterInfo = Bc250WddmQueryAdapterInfo;\n"
+                                "    Data->DxgkDdiCollectDiagnosticInfo = Bc250CollectDiagnosticInfo;")
+        if set_timings:
+            wddm = wddm.replace("    Data->DxgkDdiQueryAdapterInfo = Bc250WddmQueryAdapterInfo;",
+                                "    Data->DxgkDdiQueryAdapterInfo = Bc250WddmQueryAdapterInfo;\n"
+                                "    Data->DxgkDdiSetTimingsFromVidPn = Bc250WddmTracedSetTimingsFromVidPn;\n"
+                                "    Data->DxgkDdiDisplayDetectControl = Bc250WddmTracedDisplayDetectControl;\n"
+                                "    Data->DxgkDdiQueryConnectionChange = Bc250WddmTracedQueryConnectionChange;")
         return wddm
 
     def test_wddm29_shape_passes(self):
@@ -602,9 +613,36 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
                         "R44-WDDMVERSION-ABOVE-2-5-INTERFACE", "R45-QAI-16-ANSWERED-FROM-2-2",
                         "R46-UPDATEMONITORLINKINFO-FROM-2-4", "R47-MPO3-TRIO-FROM-2-1",
                         "R48-MPO3-FLIP-RETIRED-BY-PRESENTID", "R49-MPO-CAPS-DDIS-FROM-2-2",
-                        "R50-CONTEXTLESS-PRESENT-FROM-2-4", "R53-CROSS-ADAPTER-TIER1-FROM-2-4"):
+                        "R50-CONTEXTLESS-PRESENT-FROM-2-4", "R53-CROSS-ADAPTER-TIER1-FROM-2-4",
+                        "R54-COLLECTDIAGNOSTICINFO-FROM-2-6", "R55-SETTIMINGS-FROM-2-2"):
             self.assertEqual(check.OK, result[rule_id], rule_id)
         self.assertIn(16, facts.qai_handled)
+
+    def test_wddm29_without_collect_diagnostic_info(self):
+        """R54: WDDM 2.6+ requires DxgkDdiCollectDiagnosticInfo."""
+        result, _ = statuses(wddm=self.wddm29(diag_info=False))
+        self.assertOnlyViolation(result, "R54-COLLECTDIAGNOSTICINFO-FROM-2-6")
+
+    def test_wddm25_needs_no_collect_diagnostic_info(self):
+        """Below 2.6 DxgkDdiCollectDiagnosticInfo is not required."""
+        wddm = self.wddm29(diag_info=False).replace("caps->WDDMVersion = DXGKDDI_WDDMv2_9;",
+                                                    "caps->WDDMVersion = DXGKDDI_WDDMv2_5;")
+        result, _ = statuses(wddm=wddm)
+        self.assertEqual(check.NA, result["R54-COLLECTDIAGNOSTICINFO-FROM-2-6"])
+
+    def test_wddm29_without_set_timings_trio(self):
+        """R55: from 2.2 the table carries SetTimingsFromVidPn, DisplayDetectControl and QueryConnectionChange."""
+        for needle in ("Data->DxgkDdiSetTimingsFromVidPn", "Data->DxgkDdiDisplayDetectControl",
+                       "Data->DxgkDdiQueryConnectionChange"):
+            result, _ = statuses(wddm=drop(self.wddm29(), needle))
+            self.assertOnlyViolation(result, "R55-SETTIMINGS-FROM-2-2")
+
+    def test_wddm21_needs_no_set_timings_trio(self):
+        """Below 2.2 the SetTimingsFromVidPn trio is not required."""
+        wddm = self.wddm29(set_timings=False).replace("caps->WDDMVersion = DXGKDDI_WDDMv2_9;",
+                                                      "caps->WDDMVersion = DXGKDDI_WDDMv2_1;")
+        result, _ = statuses(wddm=wddm)
+        self.assertEqual(check.NA, result["R55-SETTIMINGS-FROM-2-2"])
 
     def test_wddm29_without_contextless_present(self):
         """BD-403: the HLK job 'WDDM2.4 Mandatory Caps' fails a 2.4 or later driver without the bit."""

@@ -187,6 +187,9 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // compiled at the newest layout: copy what was given, not what we could hold.
     RtlZeroMemory(&device->Dxgk, sizeof(device->Dxgk));
     RtlCopyMemory(&device->Dxgk, DxgkInterface, min((SIZE_T)DxgkInterface->Size, sizeof(device->Dxgk)));
+    // Read PCI identity before WddmLevelStart so the display IP row can cap the WDDM level when its SetTimings
+    // state is NONE.
+    PnpReadIdentity(device);
     // The DXGK_DRIVERCAPS.WDDMVersion of this start (ADR 0019 stage B4): fixed before dxgkrnl first asks for it.
     WddmLevelStart(device);
 
@@ -319,7 +322,6 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     GpuMemStart(device);    // same rule
     GfxStart(device);       // same rule
     IhStart(device);        // same rule
-    PnpReadIdentity(device);
     // WddmStart and GpuStartupInitialize name their own sub-steps inside this one (GuardStartSubStep).
     GuardStartStep(L"WddmStart");
     status = WddmStart(device);

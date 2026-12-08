@@ -558,6 +558,24 @@
       "when": [{"wddm_version_at_least": "0x2400"}],
       "require": [{"cap_true": "MemoryManagementCaps.CrossAdapterResource"},
                   {"ddi_set": "DxgkDdiDescribeAllocation"}]
+    },
+    {
+      "id": "R54-COLLECTDIAGNOSTICINFO-FROM-2-6",
+      "declaration": "DXGK_DRIVERCAPS.WDDMVersion >= 2.6",
+      "requires_text": "the table carries DxgkDdiCollectDiagnosticInfo. WDDM 2.6 requires the driver black-box callback (HLK job 26c574db), which dxgkrnl invokes after a failed AddDevice or StartDevice and on a black-screen report",
+      "source": "LEARN ref/windows-driver-docs/windows-driver-docs-pr/display/collect-diagnostic-information.md (WDDM 2.6 requirement for DxgkDdiCollectDiagnosticInfo); WDK km/dispmprt.h 10.0.26100 DxgkDdiCollectDiagnosticInfo inside the WDDM2_6 block; HLK job 26c574db",
+      "when": [{"wddm_version_at_least": "0x2600"}],
+      "require": [{"ddi_set": "DxgkDdiCollectDiagnosticInfo"}]
+    },
+    {
+      "id": "R55-SETTIMINGS-FROM-2-2",
+      "declaration": "DXGK_DRIVERCAPS.WDDMVersion >= 2.2",
+      "requires_text": "the table carries DxgkDdiSetTimingsFromVidPn, DxgkDdiDisplayDetectControl and DxgkDdiQueryConnectionChange together. WDDM 2.2 introduces the new timing and connection-change model, and HLK job 600982b2 requires it for WDDM 2.2+ display drivers",
+      "source": "LEARN ref/ddi-display/d3dkmddi.md (DxgkDdiSetTimingsFromVidPn, DxgkDdiDisplayDetectControl, DxgkDdiQueryConnectionChange); WDK km/dispmprt.h 10.0.26100 lines 2922, 2929, 2930 inside the WDDM2_2 block; DXGKRNL 26100.9974 static reading (docs/design/set-timings-from-vidpn.md)",
+      "when": [{"wddm_version_at_least": "0x2200"}],
+      "require": [{"ddi_set": "DxgkDdiSetTimingsFromVidPn"},
+                  {"ddi_set": "DxgkDdiDisplayDetectControl"},
+                  {"ddi_set": "DxgkDdiQueryConnectionChange"}]
     }
   ]
 }

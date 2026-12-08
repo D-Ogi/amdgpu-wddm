@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "wddm_level.h"
+#include "dcn_caps.h"
 
 #define CHECK(x) do { checks++; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 
@@ -110,6 +111,37 @@ int main(int argc, char** argv)
     CHECK(Bc250WddmLevelSourceName(BC250_WDDM_LEVEL_FROM_STATE)[0] == 's');
     CHECK(Bc250WddmLevelSourceName(BC250_WDDM_LEVEL_FROM_CLAMP)[0] == 'c');
     CHECK(Bc250WddmLevelClampName(BC250_WDDM_CLAMP_OS)[0] == 'o');
+    CHECK(Bc250WddmLevelClampName(BC250_WDDM_CLAMP_DISPLAY_IP)[0] == 'd');
+
+    /* ---- display IP row SetTimings cap (Ruling 2) ---------------------------------------------------------- */
+    {
+        BC250_DCN_CAPS rowNone = Bc250DcnCaps201;
+        BC250_DCN_CAPS rowWitness = Bc250DcnCaps201;
+        BC250_DCN_CAPS rowProven = Bc250DcnCaps201;
+        rowNone.SetTimings = BC250_DCN_SET_TIMINGS_NONE;
+        rowWitness.SetTimings = BC250_DCN_SET_TIMINGS_WITNESS;
+        rowProven.SetTimings = BC250_DCN_SET_TIMINGS_PROVEN;
+        CHECK(Bc250DcnCaps201.SetTimings == BC250_DCN_SET_TIMINGS_WITNESS);
+        /* A start with no display IP row (NULL) is NOT capped. */
+        CHECK(!Bc250DcnCapsSetTimingsCap21(NULL));
+        /* A row that says NONE caps at WDDM 2.1; WITNESS and PROVEN do not cap. */
+        CHECK(Bc250DcnCapsSetTimingsCap21(&rowNone));
+        CHECK(!Bc250DcnCapsSetTimingsCap21(&rowWitness));
+        CHECK(!Bc250DcnCapsSetTimingsCap21(&rowProven));
+        /* Bc250WddmLevelCap lowers a level above 2.1 with clamp display-ip, and leaves 2.0/2.1 untouched. */
+        r = Bc250WddmLevelResolve(0, 0, BC250_WDDM_LEVEL_DEFAULT, IFACE_29, OS_22631);
+        Bc250WddmLevelCap(&r, BC250_WDDM_LEVEL_2_1, BC250_WDDM_CLAMP_DISPLAY_IP);
+        CHECK(r.Level == BC250_WDDM_LEVEL_2_1 && r.Ceiling == BC250_WDDM_LEVEL_2_1);
+        CHECK(r.Source == BC250_WDDM_LEVEL_FROM_CLAMP && r.Clamp == BC250_WDDM_CLAMP_DISPLAY_IP);
+        r = Bc250WddmLevelResolve(1, BC250_WDDM_LEVEL_2_0, BC250_WDDM_LEVEL_DEFAULT, IFACE_29, OS_22631);
+        Bc250WddmLevelCap(&r, BC250_WDDM_LEVEL_2_1, BC250_WDDM_CLAMP_DISPLAY_IP);
+        CHECK(r.Level == BC250_WDDM_LEVEL_2_0 && r.Source == BC250_WDDM_LEVEL_FROM_STATE &&
+              r.Clamp == BC250_WDDM_CLAMP_NONE);
+        r = Bc250WddmLevelResolve(1, BC250_WDDM_LEVEL_2_1, BC250_WDDM_LEVEL_DEFAULT, IFACE_29, OS_22631);
+        Bc250WddmLevelCap(&r, BC250_WDDM_LEVEL_2_1, BC250_WDDM_CLAMP_DISPLAY_IP);
+        CHECK(r.Level == BC250_WDDM_LEVEL_2_1 && r.Source == BC250_WDDM_LEVEL_FROM_STATE &&
+              r.Clamp == BC250_WDDM_CLAMP_NONE);
+    }
 
     /* ---- whatever the inputs, the level is a member of the set ---------------------------------------------- */
     {

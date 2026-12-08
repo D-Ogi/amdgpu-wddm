@@ -39,6 +39,20 @@ enum BC250_DCN_PRIMARY {
     BC250_DCN_PRIMARY_PROVEN,     // a passed hardware witness: the start may program it and offer its modes
 };
 
+// WDDM 2.2 SetTimingsFromVidPn and its connection-change pair (docs/design/set-timings-from-vidpn.md).
+// NONE caps a start of that display IP row at WDDM 2.1; WITNESS wires the three DDIs in the lab flavour only;
+// PROVEN wires them in both flavours. A device with no display IP row (NULL) is not capped.
+enum BC250_DCN_SET_TIMINGS {
+    BC250_DCN_SET_TIMINGS_NONE = 0,
+    BC250_DCN_SET_TIMINGS_WITNESS,
+    BC250_DCN_SET_TIMINGS_PROVEN,
+};
+
+// Compile-time summary across the rows of this table for WddmBuildTable (which runs before any device starts).
+// Update these two macros whenever any row's SetTimings field moves between NONE, WITNESS and PROVEN.
+#define BC250_DCN_SET_TIMINGS_ANY_PROVEN  0
+#define BC250_DCN_SET_TIMINGS_ANY_WITNESS 1
+
 typedef struct BC250_DCN_CAPS {
     unsigned Version;          // enum BC250_DCN_VERSION
     unsigned Pipes;            // pool->base.pipe_count
@@ -53,6 +67,7 @@ typedef struct BC250_DCN_CAPS {
     unsigned Nv12;             // enum BC250_DCN_NV12
     unsigned Primary32;        // enum BC250_DCN_PRIMARY: a primary of 4 bytes a pixel
     unsigned Primary64;        // enum BC250_DCN_PRIMARY: a primary of 8 bytes a pixel
+    unsigned SetTimings;       // enum BC250_DCN_SET_TIMINGS: WDDM 2.2 SetTimingsFromVidPn trio
 } BC250_DCN_CAPS;
 
 // dcn201_resource.c: res_cap_dnc201, plane_cap, debug_defaults_drv and
@@ -64,12 +79,14 @@ typedef struct BC250_DCN_CAPS {
 // unit A is an R8G8B8A8 swap chain that the pipe scans out by independent flip:
 // docs/facts M844 on the inherited mode, M909 also on a runtime mode.
 // Primary64: none. No owner plans a 64-bit plane (docs/design/fp16-scanout.md).
+// SetTimings: witness only until a lab run proves the WDDM 2.2 path on unit A.
 static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_2_01, 4u, 2u, 1u, 1u, 1u,
     64u, 16383u, 16383u, 256u, 65536u,
     16000u, 16000u, 250u, 250u, 3840u,
     BC250_DCN_NV12_WITNESS,
     BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
+    BC250_DCN_SET_TIMINGS_WITNESS,
 };
 
 // PCI vendor/device to the DC version, as resource_parse_asic_id does for
@@ -115,4 +132,12 @@ static inline int Bc250DcnCapsPrimaryPlanned(const BC250_DCN_CAPS* Caps, unsigne
 static inline int Bc250DcnCapsPrimary(const BC250_DCN_CAPS* Caps, unsigned BytesPerPixel)
 {
     return Bc250DcnCapsPrimaryPlanned(Caps, BytesPerPixel, 0);
+}
+
+// Nonzero when the display IP row explicitly marks SetTimingsFromVidPn NONE and
+// therefore caps the start's reported WDDM level at 2.1. A start with no display
+// IP row (NULL) is not capped.
+static inline int Bc250DcnCapsSetTimingsCap21(const BC250_DCN_CAPS* Caps)
+{
+    return Caps != 0 && Caps->SetTimings == BC250_DCN_SET_TIMINGS_NONE;
 }
