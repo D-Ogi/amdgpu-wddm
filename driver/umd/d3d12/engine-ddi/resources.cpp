@@ -834,10 +834,15 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     HRESULT hr = heap_desc_of(sized, hd);
     if (FAILED(hr)) return hr;
     if (linear) narrow_heap_to_image(hd);
-    if (xa_emulated || (!res_desc && (sized.Flags & D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE))) {
-        // Cross-adapter emulated textures are backed by placed BUFFERs on this heap even when the runtime's
-        // heap flags only advertised NON_RT_DS_TEXTURES.
-        hd.Flags &= ~D3D12_HEAP_FLAG_DENY_BUFFERS;
+    if (xa_emulated) {
+        // Dedicated cross-adapter emulated textures are backed by a single placed BUFFER on this heap.
+        hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+    } else if (!res_desc && (sized.Flags & D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE) &&
+               (hd.Flags & D3D12_HEAP_FLAG_DENY_BUFFERS)) {
+        // Standalone cross-adapter heaps must allow placed BUFFERs even when the runtime advertised
+        // NON_RT_DS_TEXTURES; clear all three deny bits rather than leaving a single invalid deny bit.
+        hd.Flags &= ~(D3D12_HEAP_FLAG_DENY_BUFFERS | D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES |
+                      D3D12_HEAP_FLAG_DENY_NON_RT_DS_TEXTURES);
     }
 
     ID3D12Heap* heap = nullptr;
@@ -1478,6 +1483,8 @@ bool xa_dxgi_from_d3dddi(uint32_t d3dddi, DXGI_FORMAT* dxgi, uint32_t* bpp) noex
         *dxgi = DXGI_FORMAT_R8G8B8A8_UNORM; *bpp = 4; return true;
     case AMDGPU_WDDM_D3DDDI_A2B10G10R10:
         *dxgi = DXGI_FORMAT_R10G10B10A2_UNORM; *bpp = 4; return true;
+    case BC250_FORMAT_A2B10G10R10_XR_BIAS:
+        *dxgi = DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM; *bpp = 4; return true;
     case AMDGPU_WDDM_D3DDDI_A16B16G16R16F:
         *dxgi = DXGI_FORMAT_R16G16B16A16_FLOAT; *bpp = 8; return true;
     default:
@@ -1508,6 +1515,8 @@ bool xa_format_matches(uint32_t d3dddi, DXGI_FORMAT dxgi, uint32_t* bpp) noexcep
     case DXGI_FORMAT_R10G10B10A2_UNORM:
     case DXGI_FORMAT_R10G10B10A2_TYPELESS:
         expected_d3dddi = AMDGPU_WDDM_D3DDDI_A2B10G10R10; expected_bpp = 4; break;
+    case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
+        expected_d3dddi = BC250_FORMAT_A2B10G10R10_XR_BIAS; expected_bpp = 4; break;
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
     case DXGI_FORMAT_R16G16B16A16_TYPELESS:
         expected_d3dddi = AMDGPU_WDDM_D3DDDI_A16B16G16R16F; expected_bpp = 8; break;
@@ -2837,6 +2846,32 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
             D3D12_TEXTURE_COPY_LOCATION d = xa_row_major_footprint(dst_rec);
             D3D12_TEXTURE_COPY_LOCATION s = s_in;
             D3D12_BOX b = box_in;
+            const cross_adapter::FormatInfo fi = cross_adapter::format_info(dst_rec->desc.Format);
+            if (fi.bpb == 12 && (d.PlacedFootprint.Footprint.RowPitch % 12u) != 0) {
+                // Vulkan bufferRowLength is in texels, so a 12-bpp RowPitch not divisible by 12 drifts between rows.
+                // Emit 1-row copies with explicit byte offsets so every row lands at its exact 256-byte-aligned offset.
+                if (!has_box) {
+                    if (!src_rec) return E_INVALIDARG;
+                    const UINT mips = src_rec->desc.MipLevels ? src_rec->desc.MipLevels : 1u;
+                    const UINT mip = s_in.SubresourceIndex % mips;
+                    b = {0, 0, 0, static_cast<UINT>(std::max<UINT64>(1, src_rec->desc.Width >> mip)),
+                         std::max(1u, src_rec->desc.Height >> mip), 1};
+                }
+                if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
+                const UINT copy_h = b.bottom - b.top;
+                const UINT64 pitch = d.PlacedFootprint.Footprint.RowPitch;
+                const UINT64 base_off = d.PlacedFootprint.Offset;
+                record(l, [=](ID3D12GraphicsCommandList* e) {
+                    for (UINT row = 0; row < copy_h; ++row) {
+                        D3D12_TEXTURE_COPY_LOCATION dr = d;
+                        dr.PlacedFootprint.Offset = base_off + UINT64(y + row) * pitch;
+                        dr.PlacedFootprint.Footprint.Height = 1;
+                        D3D12_BOX rb{b.left, b.top + row, b.front, b.right, b.top + row + 1, b.front + 1};
+                        e->CopyTextureRegion(&dr, x, 0, 0, &s, &rb);
+                    }
+                });
+                return S_OK;
+            }
             record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyTextureRegion(&d, x, y, z, &s, has_box ? &b : nullptr); });
             return S_OK;
         }
@@ -2844,6 +2879,25 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
             D3D12_TEXTURE_COPY_LOCATION d = d_in;
             D3D12_TEXTURE_COPY_LOCATION s = xa_row_major_footprint(src_rec);
             D3D12_BOX b = box_in;
+            const cross_adapter::FormatInfo fi = cross_adapter::format_info(src_rec->desc.Format);
+            if (fi.bpb == 12 && (s.PlacedFootprint.Footprint.RowPitch % 12u) != 0) {
+                if (!has_box)
+                    b = {0, 0, 0, static_cast<UINT>(src_rec->desc.Width), src_rec->desc.Height, 1};
+                if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
+                const UINT copy_h = b.bottom - b.top;
+                const UINT64 pitch = s.PlacedFootprint.Footprint.RowPitch;
+                const UINT64 base_off = s.PlacedFootprint.Offset;
+                record(l, [=](ID3D12GraphicsCommandList* e) {
+                    for (UINT row = 0; row < copy_h; ++row) {
+                        D3D12_TEXTURE_COPY_LOCATION sr = s;
+                        sr.PlacedFootprint.Offset = base_off + UINT64(b.top + row) * pitch;
+                        sr.PlacedFootprint.Footprint.Height = 1;
+                        D3D12_BOX rb{b.left, 0, 0, b.right, 1, 1};
+                        e->CopyTextureRegion(&d, x, y + row, z, &sr, &rb);
+                    }
+                });
+                return S_OK;
+            }
             record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyTextureRegion(&d, x, y, z, &s, has_box ? &b : nullptr); });
             return S_OK;
         }

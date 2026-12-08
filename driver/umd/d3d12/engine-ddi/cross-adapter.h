@@ -62,6 +62,7 @@ constexpr FormatInfo format_info(DXGI_FORMAT format) noexcept {
     case DXGI_FORMAT_R8G8_SINT:
     case DXGI_FORMAT_R16_TYPELESS:
     case DXGI_FORMAT_R16_FLOAT:
+    case DXGI_FORMAT_D16_UNORM:
     case DXGI_FORMAT_R16_UNORM:
     case DXGI_FORMAT_R16_UINT:
     case DXGI_FORMAT_R16_SNORM:
@@ -88,6 +89,7 @@ constexpr FormatInfo format_info(DXGI_FORMAT format) noexcept {
     case DXGI_FORMAT_R16G16_SNORM:
     case DXGI_FORMAT_R16G16_SINT:
     case DXGI_FORMAT_R32_TYPELESS:
+    case DXGI_FORMAT_D32_FLOAT:
     case DXGI_FORMAT_R32_FLOAT:
     case DXGI_FORMAT_R32_UINT:
     case DXGI_FORMAT_R32_SINT:
@@ -100,6 +102,10 @@ constexpr FormatInfo format_info(DXGI_FORMAT format) noexcept {
     case DXGI_FORMAT_B8G8R8X8_TYPELESS:
     case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
         return {4, 1, 1};
+    // 4 bytes per 2x1 macropixel
+    case DXGI_FORMAT_R8G8_B8G8_UNORM:
+    case DXGI_FORMAT_G8R8_G8B8_UNORM:
+        return {4, 2, 1};
     // 8 bytes per pixel
     case DXGI_FORMAT_R16G16B16A16_TYPELESS:
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
@@ -112,6 +118,12 @@ constexpr FormatInfo format_info(DXGI_FORMAT format) noexcept {
     case DXGI_FORMAT_R32G32_UINT:
     case DXGI_FORMAT_R32G32_SINT:
         return {8, 1, 1};
+    // 12 bytes per pixel (ROW_MAJOR only; not supported for 64KB_STANDARD_SWIZZLE)
+    case DXGI_FORMAT_R32G32B32_TYPELESS:
+    case DXGI_FORMAT_R32G32B32_FLOAT:
+    case DXGI_FORMAT_R32G32B32_UINT:
+    case DXGI_FORMAT_R32G32B32_SINT:
+        return {12, 1, 1};
     // 16 bytes per pixel
     case DXGI_FORMAT_R32G32B32A32_TYPELESS:
     case DXGI_FORMAT_R32G32B32A32_FLOAT:
@@ -201,7 +213,9 @@ constexpr bool compute_row_major_2d(const D3D12_RESOURCE_DESC1& desc,
     const uint64_t min_row = bx * fi.bpb;
     uint64_t pitch = 0;
     if (custom && custom->RowPitch) {
-        if (custom->RowPitch < min_row || (custom->RowPitch % fi.bpb) != 0 || (custom->RowPitch & 15u) != 0)
+        // 16-byte alignment implies divisibility by every power-of-2 bpb (1,2,4,8,16) and 4-byte component alignment
+        // for 12-bpp R32G32B32_* whose 256-byte D3D12 row pitch is not generally divisible by 12.
+        if (custom->RowPitch < min_row || (custom->RowPitch & 15u) != 0)
             return false;
         pitch = custom->RowPitch;
     } else {

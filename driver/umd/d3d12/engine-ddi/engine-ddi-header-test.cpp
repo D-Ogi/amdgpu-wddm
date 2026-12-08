@@ -279,6 +279,45 @@ constexpr bool check_std_swizzle_invariants() noexcept {
     if (sub0.offset != 0 || sub0.byte_size != 262144 || sub1.offset != 262144 || sub1.byte_size != 65536 ||
         total != 327680)
         return false;
+    // R32G32B32_* (12 bpp): admitted for ROW_MAJOR 2D (including 256B row pitch not divisible by 12), refused for
+    // 64KB_STANDARD_SWIZZLE.
+    {
+        D3D12_RESOURCE_DESC1 d12{};
+        d12.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d12.Width = 36; d12.Height = 20; d12.DepthOrArraySize = 1; d12.MipLevels = 1;
+        d12.Format = DXGI_FORMAT_R32G32B32_FLOAT; d12.SampleDesc = {1, 0};
+        d12.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        d12.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+        xa::RowMajorLayout rm{};
+        if (!xa::compute_row_major_2d(d12, nullptr, &rm) || rm.row_pitch != 512 || rm.alloc_size != 65536)
+            return false;
+        D3D12DDIARG_ROW_MAJOR_RESOURCE_LAYOUT custom{512, 0};
+        if (!xa::compute_row_major_2d(d12, &custom, &rm) || rm.row_pitch != 512)
+            return false;
+        xa::SwizzleSpec badSwz{};
+        if (xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32G32B32_FLOAT, &badSwz))
+            return false;
+    }
+    // D32_FLOAT, D16_UNORM, and 2x1 macropixel formats (R8G8_B8G8_UNORM / G8R8_G8B8_UNORM): match WARP 3D tile count.
+    {
+        xa::SwizzleSpec s{};
+        if (!xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_D32_FLOAT, &s) || s.bpe != 4)
+            return false;
+        if (!xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_D16_UNORM, &s) || s.bpe != 2)
+            return false;
+        D3D12_RESOURCE_DESC1 d3{};
+        d3.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        d3.Width = 64; d3.Height = 64; d3.DepthOrArraySize = 8; d3.MipLevels = 1;
+        d3.Format = DXGI_FORMAT_R8G8_B8G8_UNORM; d3.SampleDesc = {1, 0};
+        d3.Layout = D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE;
+        d3.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+        uint64_t t3 = 0;
+        if (!xa::std_swizzle_layout(d3, 0, nullptr, &t3) || t3 != 131072)
+            return false;
+        d3.Format = DXGI_FORMAT_G8R8_G8B8_UNORM;
+        if (!xa::std_swizzle_layout(d3, 0, nullptr, &t3) || t3 != 131072)
+            return false;
+    }
     return true;
 }
 static_assert(check_std_swizzle_invariants(), "64KB standard-swizzle tile partition and multi-mip layout invariants");

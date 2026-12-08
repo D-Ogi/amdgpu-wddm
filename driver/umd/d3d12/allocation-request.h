@@ -377,6 +377,8 @@ struct AllocationRequest final {
         case DXGI_FORMAT_R10G10B10A2_UNORM:
         case DXGI_FORMAT_R10G10B10A2_TYPELESS:
             *d3dddi=AMDGPU_WDDM_D3DDDI_A2B10G10R10;*bpp=4;return true;
+        case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
+            *d3dddi=BC250_FORMAT_A2B10G10R10_XR_BIAS;*bpp=4;return true;
         case DXGI_FORMAT_R16G16B16A16_FLOAT:
         case DXGI_FORMAT_R16G16B16A16_TYPELESS:
             *d3dddi=AMDGPU_WDDM_D3DDDI_A16B16G16R16F;*bpp=8;return true;

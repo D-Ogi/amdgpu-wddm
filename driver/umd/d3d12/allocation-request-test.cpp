@@ -835,6 +835,9 @@ int main() {
         CHECK(Bc250SurfaceResourcePolicy(&xa.texture,sizeof(xa.texture),&sh,&ca)==1 && sh==1 && ca==0);
         CHECK(xa.prepare_cross_adapter_surface(64,64,128,DXGI_FORMAT_B5G6R5_UNORM,8192,owner)==S_OK &&
               xa.surface.format==BC250_FORMAT_R5G6B5);
+        CHECK(xa.prepare_cross_adapter_surface(64,64,256,DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM,16384,owner)==S_OK &&
+              xa.surface.format==BC250_FORMAT_A2B10G10R10_XR_BIAS &&
+              xa.texture.Format==DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM);
         // Refusals: non-128B pitch, non-displayable format, size below 4-row aligned height.
         CHECK(xa.prepare_cross_adapter_surface(32,32,64,DXGI_FORMAT_B8G8R8A8_UNORM,4096,owner)==E_INVALIDARG);
         CHECK(xa.prepare_cross_adapter_surface(32,32,128,DXGI_FORMAT_R32_FLOAT,4096,owner)==E_NOTIMPL);
