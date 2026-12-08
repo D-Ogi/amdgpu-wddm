@@ -1079,6 +1079,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='gfx-vm-flush-wrong-ack';s='driver\shim\test\run_gfx_vm_flush.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-WrongAckMask');Fails=$true}
   @{n='queue-reset';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   @{n='queue-reset-no-rptr-zero';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-NoRptrZero');Fails=$true}
+  @{n='queue-reset-kiq-wr-confirm';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-KiqWrConfirm');Fails=$true}
   @{n='shim-ih';s='driver\shim\test\run_ih.ps1';a=@('-Kits',$Kits)}
   @{n='shim-psp';s='driver\shim\test\run_psp.ps1';a=@('-Kits',$Kits,'-Firmware',$firmware)}
   @{n='shim-pte';s='driver\shim\test\run_pte.ps1';a=@('-Kits',$Kits)}

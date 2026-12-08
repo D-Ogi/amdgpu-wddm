@@ -17,6 +17,9 @@
 #include "hang_recovery.h"
 #include "queue_reset.h"
 #include "vmid_pool.h"
+typedef struct _BC250_DCN_REG_INFO { const char* Name; unsigned long Offset; } BC250_DCN_REG_INFO;
+#define BC250_REGS_WITH_TABLES
+#include "regs.generated.h"
 
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
@@ -188,9 +191,28 @@ static int test_vmid(void)
     return 0;
 }
 
+static int in_table(const unsigned long* table, unsigned count, unsigned long offset)
+{
+    unsigned i;
+    for (i = 0; i < count; i++)
+        if (table[i] == offset) return 1;
+    return 0;
+}
+
+static int test_regs(void)
+{
+    /* BD-449: CP_VMID_RESET (0x0C2CC) belongs to g_MmioGfxAllow for CPU polling and direct-MMIO
+     * fallback (gfx_v10_0_kiq_reset_hw_queue), not to g_MmioGartAllow or the escape write table. */
+    CHECK(in_table(g_MmioGfxAllow, BC250_MMIO_GFX_ALLOW_COUNT, BC250_REG_GC_CP_VMID_RESET));
+    CHECK(!in_table(g_MmioGartAllow, BC250_MMIO_GART_ALLOW_COUNT, BC250_REG_GC_CP_VMID_RESET));
+    CHECK(!in_table(g_MmioWriteAllow, BC250_MMIO_WRITE_ALLOW_COUNT, BC250_REG_GC_CP_VMID_RESET));
+    return 0;
+}
+
 int main(void)
 {
-    if (test_wanted() || test_caps() || test_sdma_steps() || test_wave_proof() || test_record() || test_vmid())
+    if (test_wanted() || test_caps() || test_sdma_steps() || test_wave_proof() || test_record() || test_vmid() ||
+        test_regs())
         return 1;
     printf("queue_reset_test: all checks passed\n");
     return 0;

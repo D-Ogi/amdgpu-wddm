@@ -1350,7 +1350,7 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
     BOOLEAN gartEnabled = FALSE;
     void* previousBackend;
     NTSTATUS status, fault;
-    ULONG faultOffset, ringSeq, slot, proof;
+    ULONG faultOffset, ringSeq, slot, proof, kiqRptr = 0, kiqWptr = 0;
     ULONGLONG start;
     KIRQL irql;
     int r;
@@ -1407,6 +1407,8 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
     r = Compute ? bc250_gfx_reset_kcq(ring, &res) : bc250_gfx_reset_kgq(ring, Vmid, &res);
     fault = gfx->Sequence.Fault;
     faultOffset = gfx->Sequence.FaultOffset;
+    if (adev->gfx.kiq[0].ring.rptr_cpu_addr != NULL) kiqRptr = *adev->gfx.kiq[0].ring.rptr_cpu_addr;
+    kiqWptr = (ULONG)adev->gfx.kiq[0].ring.wptr;
     // Step 9's first half: the ring restarts empty, so its fence slot takes the newest sequence it held. Only after
     // a proven reset: a failed one leaves the slot as the hardware wrote it, which is what S1 reads next.
     if (r == 0 && NT_SUCCESS(fault)) (void)bc250_gfx_fence_write(adev, slot, ringSeq);
@@ -1440,6 +1442,13 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
                      w[i]->ib_control, w[i]->dequeue_request, w[i]->dequeue_status);
         }
         GuardLog("gfx: queue reset compute fallback %lu (0 not run, 1 idle, 2 still active), poll %lu us",
+                 res.fallback, res.fallback_poll_us);
+    }
+    else
+    {
+        GuardLog("gfx: queue reset gfx after: hqd active 0x%lX vmid_reset 0x%lX->0x%lX, kiq rptr 0x%lX wptr 0x%lX",
+                 res.hqd_active_after, res.vmid_reset_before, res.vmid_reset_after, kiqRptr, kiqWptr);
+        GuardLog("gfx: queue reset gfx fallback %lu (0 not run, 1 idle, 2 still active), poll %lu us",
                  res.fallback, res.fallback_poll_us);
     }
     if (!NT_SUCCESS(fault))

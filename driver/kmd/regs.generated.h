@@ -17,6 +17,7 @@
 #define BC250_REG_GC_SDMA1_F32_CNTL 0x06228ul
 #define BC250_REG_GC_GRBM_GFX_CNTL 0x08088ul
 #define BC250_REG_GC_SQ_CMD 0x08DECul
+#define BC250_REG_GC_CP_VMID_RESET 0x0C2CCul
 #define BC250_REG_GC_GRBM_GFX_INDEX 0x30800ul
 #define BC250_REG_GC_SQ_IND_INDEX 0x08DE0ul
 #define BC250_REG_GC_SQ_IND_DATA 0x08DE4ul
@@ -1711,7 +1712,7 @@ static const unsigned long g_MmioPspAllow[BC250_MMIO_PSP_ALLOW_COUNT] = {
 
 // E11: what amdgpu wrote on unit A in this step (E03 trace, 0.0375 to 0.0385 s, 0.2495 to 0.2528 s, 0.5496 to 0.551 s, 1.56 to 1.562 s, names matching
 // ^(GC\.(?!GCVM_|GCMC_)|GC\.GCVM_INVALIDATE_ENG17_(REQ|ACK)$|GC\.GCMC_VM_CACHEABLE_DRAM_ADDRESS_END$|MMHUB\.MMVM_INVALIDATE_ENG17_(REQ|ACK|SEM)$|NBIO\.(RCC_DEV0_EPF0_RCC_DOORBELL_APER_EN|BIF_SDMA[01]_DOORBELL_RANGE|BIF_BX_DEV0_EPF0_VF0_DOORBELL_SELFRING_GPA_APER_(BASE_LOW|BASE_HIGH|CNTL))$)), plus the registers it only polled. For the kernel command alone.
-#define BC250_MMIO_GFX_ALLOW_COUNT 300
+#define BC250_MMIO_GFX_ALLOW_COUNT 301
 static const unsigned long g_MmioGfxAllow[BC250_MMIO_GFX_ALLOW_COUNT] = {
     0x03780ul,   // NBIO.RCC_DEV0_EPF0_RCC_DOORBELL_APER_EN
     0x0384Cul,   // NBIO.BIF_BX_DEV0_EPF0_VF0_DOORBELL_SELFRING_GPA_APER_BASE_HIGH
@@ -1876,6 +1877,7 @@ static const unsigned long g_MmioGfxAllow[BC250_MMIO_GFX_ALLOW_COUNT] = {
     0x0C228ul,   // GC.CP_ME2_PIPE1_INT_CNTL
     0x0C2B8ul,   // GC.CP_MAX_CONTEXT
     0x0C2C0ul,   // GC.CP_IQ_WAIT_TIME2
+    0x0C2CCul,   // GC.CP_VMID_RESET (not traced: GFX queue reset poll and direct-MMIO fallback, gfx_v10_0_kiq_reset_hw_queue)
     0x0C2D0ul,   // GC.CPC_INT_CNTL
     0x0C2E0ul,   // GC.CP_PQ_STATUS
     0x0C380ul,   // GC.CP_GFX_HQD_ACTIVE (not traced: queue reset witness, read only)

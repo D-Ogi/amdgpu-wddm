@@ -343,7 +343,7 @@ enum bc250_qreset_step {
 	BC250_QRESET_STEP_ARGS,
 	BC250_QRESET_STEP_UNMAP,	/* compute: UNMAP_QUEUES RESET_QUEUES + KIQ ring test */
 	BC250_QRESET_STEP_HQD,		/* compute: CP_HQD_ACTIVE did not clear in usec_timeout */
-	BC250_QRESET_STEP_VMID_RESET,	/* gfx: CP_VMID_RESET + both waits + KIQ ring test */
+	BC250_QRESET_STEP_VMID_RESET,	/* gfx: KIQ CP_VMID_RESET + CPU poll (+ direct-MMIO fallback) */
 	BC250_QRESET_STEP_MQD,
 	BC250_QRESET_STEP_MAP,		/* MAP_QUEUES + KIQ ring test */
 	BC250_QRESET_STEP_RING_TEST,	/* ring test on the reset queue */
@@ -362,8 +362,8 @@ struct bc250_hqd_witness {
 	    dequeue_status;
 };
 
-/* What the fallback of queue-reset.md 5.3 did: not run (the unmap alone made the HQD inactive),
- * ran and the HQD went inactive, ran and the HQD stayed active. */
+/* What the direct-MMIO fallback did (compute 5.3 DEQUEUE_REQUEST or gfx CP_VMID_RESET): not run
+ * (KIQ alone made the HQD inactive), ran and the HQD went inactive, ran and the HQD stayed active. */
 #define BC250_QRESET_FALLBACK_NONE	0u
 #define BC250_QRESET_FALLBACK_IDLE	1u
 #define BC250_QRESET_FALLBACK_ACTIVE	2u
@@ -374,16 +374,20 @@ struct bc250_qreset_result {
 	u32 hqd_active_before;	/* CP_HQD_ACTIVE or CP_GFX_HQD_ACTIVE, under the queue select */
 	u32 rptr_before;
 	u32 wptr_before;
-	u32 hqd_poll_us;	/* compute only */
-	u32 fallback;		/* BC250_QRESET_FALLBACK_*, compute only */
+	u32 vmid_reset_before;	/* gfx only: CP_VMID_RESET before step 2 */
+	u32 hqd_active_after;	/* gfx only: CP_GFX_HQD_ACTIVE after the last poll */
+	u32 vmid_reset_after;	/* gfx only: CP_VMID_RESET after the last poll */
+	u32 hqd_poll_us;	/* first CPU poll (compute unmap or gfx KIQ CP_VMID_RESET write) */
+	u32 fallback;		/* BC250_QRESET_FALLBACK_* (compute and gfx) */
 	u32 fallback_poll_us;
 	struct bc250_hqd_witness before;	/* compute only: step 1 */
 	struct bc250_hqd_witness after;	/* compute only: after the poll of step 3, before the fallback */
 };
 
-/* The KIQ submission of reset_kgq: WRITE_DATA (5), WAIT_REG_MEM on memory (7), WAIT_REG_MEM on
- * CP_VMID_RESET (7). */
-#define BC250_KGQ_RESET_DWORDS	(5u + 7u + 7u)
+/* The KIQ submission of reset_kgq: WRITE_DATA CP_VMID_RESET (5 dwords, WR_ONE_ADDR, no
+ * WR_CONFIRM). Deactivation and CP_VMID_RESET completion are polled by the CPU under RLC safe mode
+ * and queue select so that a stuck GFX HQD cannot wedge the KIQ behind a blocking WAIT_REG_MEM. */
+#define BC250_KGQ_RESET_DWORDS	5u
 
 u32 bc250_gfx_vmid_reset_value(const struct amdgpu_ring *ring, u32 vmid);
 int bc250_gfx_reset_kcq(struct amdgpu_ring *ring, struct bc250_qreset_result *res);

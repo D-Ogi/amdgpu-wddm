@@ -107,6 +107,10 @@ SEQUENCES = [
       # its reset, read under the queue select. amdgpu does not read them in gfx_v10_0_reset_kgq; they are read only.
       ("GC", "mmCP_GFX_HQD_ACTIVE", "not traced: queue reset witness, read only"),
       ("GC", "mmCP_GFX_HQD_WPTR", "not traced: queue reset witness, read only"),
+      # BD-449: GFX queue reset (bc250_gfx_reset_kgq) polls CP_VMID_RESET after the KIQ WRITE_DATA and falls back
+      # to direct-MMIO CP_VMID_RESET (upstream gfx_v10_0_kiq_reset_hw_queue) when the KIQ write does not clear
+      # CP_GFX_HQD_ACTIVE within usec_timeout.
+      ("GC", "mmCP_VMID_RESET", "not traced: GFX queue reset poll and direct-MMIO fallback, gfx_v10_0_kiq_reset_hw_queue"),
       # The compute HQD witnesses of 5.1 that bring-up never touches: where the CP is inside an indirect buffer, and
       # the state of a dequeue that the KIQ or the fallback of 5.3 requested (lab Q2, 2026-11-04). Read only.
       ("GC", "mmCP_HQD_IB_BASE_ADDR", "not traced: queue reset witness, read only"),
@@ -150,6 +154,8 @@ NAMED = [("NBIO", "mmRCC_DEV0_EPF0_RCC_CONFIG_MEMSIZE"), ("GC", "mmSCRATCH_REG0"
          ("GC", "mmGRBM_GFX_CNTL"),
          # test/hang_recovery_test.c: the M15.12 wave kill's register, to check which sequence table holds it
          ("GC", "mmSQ_CMD"),
+         # test/queue_reset_test.c: GFX queue reset register, to check which sequence table holds it
+         ("GC", "mmCP_VMID_RESET"),
          # The bounded live wave reader and its unconditional selector cleanup.
          ("GC", "mmGRBM_GFX_INDEX"), ("GC", "mmSQ_IND_INDEX"), ("GC", "mmSQ_IND_DATA"),
          # gfx.c: the one write that passes a stopped sequence (gpumem.c flushes the TLB after its binds)

@@ -1886,13 +1886,26 @@ int bc250_gfx_submit_ib(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u
  * so a register offset above this does not fit the packet and is refused. */
 #define BC250_GFX_MMREG_FIELD_MAX	0x3FFFFu
 
-/* gfx_v10_0_ring_emit_wreg(): the AMDGPU_RING_TYPE_GFX arm of its switch writes through the PFP
- * (engine select 1), the default arm, which is the compute rings', has no PFP and writes through
- * the ME (engine select 0). The callers below admit no other ring type. */
+/* gfx_v10_0_ring_emit_wreg(): GFX writes through the PFP with confirm (engine select 1), KIQ
+ * writes with WR_ONE_ADDR (1 << 16, no inc addr) and no WR_CONFIRM (upstream GC 8/9/10/11/12),
+ * and the default arm (compute rings) writes through the ME with confirm. */
 static void bc250_gfx_vm_wreg(struct amdgpu_ring *ring, u32 reg, u32 value)
 {
-	u32 cmd = (ring->funcs->type == AMDGPU_RING_TYPE_GFX) ? (WRITE_DATA_ENGINE_SEL(1) | WR_CONFIRM) :
-								 WR_CONFIRM;
+	u32 cmd;
+
+	switch (ring->funcs->type) {
+	case AMDGPU_RING_TYPE_GFX:
+		cmd = WRITE_DATA_ENGINE_SEL(1) | WR_CONFIRM;
+		break;
+	case AMDGPU_RING_TYPE_KIQ:
+		cmd = WR_ONE_ADDR;
+		break;
+	case AMDGPU_RING_TYPE_COMPUTE:
+	case AMDGPU_RING_TYPE_SDMA:
+	default:
+		cmd = WR_CONFIRM;
+		break;
+	}
 
 	amdgpu_ring_write(ring, PACKET3(PACKET3_WRITE_DATA, 3));
 	amdgpu_ring_write(ring, cmd);
@@ -1973,20 +1986,6 @@ static void bc250_qreset_ring_positions(struct amdgpu_ring *ring)
 	if (ring->wptr_cpu_addr != NULL)
 		*(volatile u64 *)ring->wptr_cpu_addr = 0;
 	amdgpu_ring_clear_ring(ring);
-}
-
-/* gfx_v10_0_wait_reg_mem(ring, 0, 1, 0, lo, hi, ref, mask, 0x20): memory space, operation
- * wait_reg_mem, function equal, engine ME, poll interval 0x20. */
-static void bc250_kiq_wait_mem(struct amdgpu_ring *ring, u64 addr, u32 value, u32 mask)
-{
-	amdgpu_ring_write(ring, PACKET3(PACKET3_WAIT_REG_MEM, 5));
-	amdgpu_ring_write(ring, WAIT_REG_MEM_MEM_SPACE(1) | WAIT_REG_MEM_OPERATION(0) |
-				WAIT_REG_MEM_FUNCTION(3) | WAIT_REG_MEM_ENGINE(0));
-	amdgpu_ring_write(ring, lower_32_bits(addr));
-	amdgpu_ring_write(ring, upper_32_bits(addr));
-	amdgpu_ring_write(ring, value);
-	amdgpu_ring_write(ring, mask);
-	amdgpu_ring_write(ring, 0x20);
 }
 
 static int bc250_qreset_fail(struct bc250_qreset_result *res, u32 step, int r)
@@ -2136,11 +2135,39 @@ int bc250_gfx_reset_kcq(struct amdgpu_ring *ring, struct bc250_qreset_result *re
 	return 0;
 }
 
+/* Under the caller's queue select: microseconds until CP_GFX_HQD_ACTIVE bit 0 reads 0 and
+ * CP_VMID_RESET reads 0, or adev->usec_timeout when either stays non-zero. Records the last
+ * sampled values in *active_out and *vmid_reset_out. */
+static u32 bc250_gfx_hqd_poll_inactive(struct amdgpu_device *adev, u32 *active_out,
+				       u32 *vmid_reset_out)
+{
+	u32 i;
+	u32 active = 0;
+	u32 vmid_reset = 0;
+
+	for (i = 0; i < adev->usec_timeout; i++) {
+		active = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_ACTIVE);
+		vmid_reset = RREG32_SOC15(GC, 0, mmCP_VMID_RESET);
+		if (!(active & 1u) && vmid_reset == 0u)
+			break;
+		bc250_shim_udelay(1);
+	}
+	if (adev->usec_timeout == 0u) {
+		active = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_ACTIVE);
+		vmid_reset = RREG32_SOC15(GC, 0, mmCP_VMID_RESET);
+	}
+	*active_out = active;
+	*vmid_reset_out = vmid_reset;
+	return i;
+}
+
 int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_result *res)
 {
 	struct amdgpu_device *adev;
 	struct amdgpu_ring *kiq_ring;
-	u64 addr;
+	u32 vmid_reset;
+	bool safe = false;
+	bool gfx_index_written = false;
 	int r;
 
 	if (res == NULL)
@@ -2151,31 +2178,64 @@ int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_
 	    vmid == 0 || vmid >= AMDGPU_NUM_VMID || ring->pipe > 1)
 		return bc250_qreset_fail(res, BC250_QRESET_STEP_ARGS, BC250_EINVAL);
 	adev = ring->adev;
+	if (((amdgpu_ip_version(adev, GC_HWIP, 0) >> 24) & 0xFFu) != 10u)
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_ARGS, BC250_EINVAL);
 	kiq_ring = &adev->gfx.kiq[0].ring;
+	vmid_reset = bc250_gfx_vmid_reset_value(ring, vmid);
 
 	/* Step 1: the witnesses before, under the queue select. */
 	nv_grbm_select(adev, ring->me, ring->pipe, ring->queue, 0);
 	res->hqd_active_before = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_ACTIVE);
 	res->rptr_before = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_RPTR);
 	res->wptr_before = RREG32_SOC15(GC, 0, mmCP_GFX_HQD_WPTR);
+	res->vmid_reset_before = RREG32_SOC15(GC, 0, mmCP_VMID_RESET);
 	nv_grbm_select(adev, 0, 0, 0, 0);
 
-	/* Step 2: one KIQ submission of 5 + 7 + 7 dwords, then the KIQ ring test, which retires only
-	 * after both waits passed. */
+	/* Step 2: submit ONLY WRITE_DATA CP_VMID_RESET (5 dwords, WR_ONE_ADDR, no WR_CONFIRM) on
+	 * the KIQ without blocking WAIT_REG_MEM, then run the KIQ ring test. Avoiding WAIT_REG_MEM
+	 * on KIQ prevents a stuck GFX HQD from wedging KIQ for later reset or stop attempts. */
 	r = amdgpu_ring_alloc(kiq_ring, BC250_KGQ_RESET_DWORDS);
 	if (r)
 		return bc250_qreset_fail(res, BC250_QRESET_STEP_VMID_RESET, r);
-	addr = ring->mqd_gpu_addr + offsetof(struct v10_gfx_mqd, cp_gfx_hqd_active);
-	bc250_gfx_vm_wreg(kiq_ring, SOC15_REG_OFFSET(GC, 0, mmCP_VMID_RESET),
-			  bc250_gfx_vmid_reset_value(ring, vmid));
-	bc250_kiq_wait_mem(kiq_ring, addr, 0, 1);
-	bc250_gfx_vm_reg_wait(kiq_ring, SOC15_REG_OFFSET(GC, 0, mmCP_VMID_RESET), 0, 0xffffffffu);
+	bc250_gfx_vm_wreg(kiq_ring, SOC15_REG_OFFSET(GC, 0, mmCP_VMID_RESET), vmid_reset);
 	amdgpu_ring_commit(kiq_ring);
 	r = bc250_gfx_ring_test(kiq_ring);
 	if (r)
 		return bc250_qreset_fail(res, BC250_QRESET_STEP_VMID_RESET, r);
 
-	/* Step 3: the reset arm of kgq_init_queue: the doorbell range of ring 0 again (inside
+	/* Step 3: CPU-poll CP_GFX_HQD_ACTIVE and CP_VMID_RESET under RLC safe mode and the queue
+	 * select. If still active or non-zero after usec_timeout, fall back to upstream's GC 10.x
+	 * direct-MMIO sequence (gfx_v10_0_kiq_reset_hw_queue): full-broadcast GRBM_GFX_INDEX and
+	 * direct MMIO CP_VMID_RESET, then poll again. Restore GRBM_GFX_INDEX (when written),
+	 * GRBM_GFX_CNTL, and RLC_SAFE_MODE on every exit path. */
+	r = bc250_gfx_rlc_safe_enter(adev, &safe);
+	if (r) {
+		bc250_gfx_rlc_safe_exit(adev, safe);
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_VMID_RESET, r);
+	}
+	nv_grbm_select(adev, ring->me, ring->pipe, ring->queue, 0);
+	res->hqd_poll_us = bc250_gfx_hqd_poll_inactive(adev, &res->hqd_active_after,
+						       &res->vmid_reset_after);
+	if (res->hqd_poll_us >= adev->usec_timeout) {
+		bc250_select_se_sh(adev, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+		gfx_index_written = true;
+		WREG32_SOC15(GC, 0, mmCP_VMID_RESET, vmid_reset);
+		res->fallback_poll_us = bc250_gfx_hqd_poll_inactive(adev, &res->hqd_active_after,
+								    &res->vmid_reset_after);
+		res->fallback = res->fallback_poll_us >= adev->usec_timeout ?
+					BC250_QRESET_FALLBACK_ACTIVE :
+					BC250_QRESET_FALLBACK_IDLE;
+	}
+	if (gfx_index_written)
+		bc250_select_se_sh(adev, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+	nv_grbm_select(adev, 0, 0, 0, 0);
+	bc250_gfx_rlc_safe_exit(adev, safe);
+	if (res->hqd_poll_us >= adev->usec_timeout && res->fallback != BC250_QRESET_FALLBACK_IDLE) {
+		dev_err(adev->dev, "failed to wait on gfx hqd deactivate\n");
+		return bc250_qreset_fail(res, BC250_QRESET_STEP_VMID_RESET, BC250_ETIME);
+	}
+
+	/* Step 4: the reset arm of kgq_init_queue: the doorbell range of ring 0 again (inside
 	 * bc250_kgq_init_queue), the MQD built again, the ring at 0. */
 	bc250_qreset_ring_positions(ring);
 	r = bc250_kgq_init_queue(ring, adev->gfx.async_gfx_ring);
@@ -2183,12 +2243,12 @@ int bc250_gfx_reset_kgq(struct amdgpu_ring *ring, u32 vmid, struct bc250_qreset_
 		return bc250_qreset_fail(res, BC250_QRESET_STEP_MQD, r);
 	((struct v10_gfx_mqd *)ring->mqd_ptr)->cp_gfx_hqd_rptr = 0;
 
-	/* Step 4: MAP_QUEUES with engine select 4, then the KIQ ring test. */
+	/* Step 5: MAP_QUEUES with engine select 4, then the KIQ ring test. */
 	r = bc250_qreset_map(kiq_ring, ring);
 	if (r)
 		return bc250_qreset_fail(res, BC250_QRESET_STEP_MAP, r);
 
-	/* Step 5: the proof on the queue itself. */
+	/* Step 6: the proof on the queue itself. */
 	r = bc250_gfx_ring_test(ring);
 	if (r)
 		return bc250_qreset_fail(res, BC250_QRESET_STEP_RING_TEST, r);
