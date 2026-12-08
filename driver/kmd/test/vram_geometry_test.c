@@ -237,7 +237,7 @@ static void small_carveout_cases(void)
 {
  BC250_DEVICE d;ULONGLONG off,len,table,tablelen;struct bc250_pte_context pte;
  const ULONGLONG limit=UNIT_BYTES-BC250_VRAM_TOP_RESERVED;
- CHECK(UNIT_RESERVED_END==0x3050000ull);
+ {const ULONGLONG reserved=UNIT_RESERVED_END;CHECK(reserved==0x3050000ull);} /* not a constant expression: C4127 */
  /* Positive control: the plain layout of these numbers is the one the unit logged. */
  unit(&d);CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
  CHECK(UNIT_BASE+off==0x453050000ull && len==0x1A240000ull);
