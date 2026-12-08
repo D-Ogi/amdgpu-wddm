@@ -247,7 +247,7 @@ static UINT64 memory_va_bias=0;
 static HRESULT APIENTRY unmap_cb(HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS* a){
  // One free of the whole reservation when there was one; otherwise the mapped range alone, as before.
  if(msaa_alignment)assert(a->BaseAddress==reserve_base && a->Size==reserved_span);
- else assert(a->BaseAddress==gpu_address+memory_va_bias && a->Size==65536);
+ else assert(a->BaseAddress==gpu_address+memory_va_bias && a->Size==held_bytes());
  events+='U';return fail_free?E_FAIL:S_OK;}
 // Z: the import's own residency reference, on its paging queue, for the allocation it just mapped.
 // E: that reference released before the VA. W: the CPU wait for the largest pending value.
@@ -836,6 +836,80 @@ int main(){
    const auto before=next_allocation;s.surface_row_pitch=1020;events.clear();
    assert(owner.allocate(&s,&memory)==E_INVALIDARG && events.empty() && next_allocation==before);
    s.surface_row_pitch=1024;
+  }
+  // BD-435: ENGINE LAYOUT 2D texture (kMemoryDedicated | kMemoryEngineLayout), reproducing the exact HLK 5e82cf1e
+  // WGF11PixelShader shape (R32_UINT/R32_SINT, 120x1/30x1, heap flags 0xa6, pool L1, CPU page NOT_AVAILABLE).
+  // Publishes the 240-byte S26R record + 192-byte BC2A shared blob, does not set record->surface, and releases by
+  // handle (D) rather than owner (R).
+  {
+   D3D12DDIARG_CREATEHEAP_0001 el_heap{};
+   el_heap.ByteSize=4096;el_heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+   el_heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;
+   el_heap.Flags=static_cast<D3D12DDI_HEAP_FLAGS>(
+       D3D12DDI_HEAP_FLAG_BUFFERS|D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+       |D3D12DDI_HEAP_FLAG_0115_IMPLICIT
+#endif
+   );
+   el_heap.CreationNodeMask=el_heap.VisibleNodeMask=1;
+   D3D12DDIARG_CREATERESOURCE_0088 el_res{};
+   el_res.ResourceType=D3D12DDI_RT_TEXTURE2D;el_res.Width=120;el_res.Height=1;
+   el_res.DepthOrArraySize=1;el_res.MipLevels=1;el_res.Format=DXGI_FORMAT_R32_SINT;
+   el_res.SampleDesc={1,0};
+   el_res.Flags=static_cast<decltype(el_res.Flags)>(
+       D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE|D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS|
+       D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS);
+   BC250_SHARED_RESOURCE trec{};
+   trec.Magic=BC250_SHARED_RESOURCE_MAGIC;trec.Version=BC250_SHARED_RESOURCE_VERSION;
+   trec.Bytes=BC250_SHARED_RESOURCE_BYTES;trec.Dimension=BC250_SHARED_RESOURCE_TEXTURE2D;
+   trec.Width=120;trec.Height=1;trec.MipLevels=1;trec.ArraySize=1;
+   trec.Format=DXGI_FORMAT_R32_SINT;trec.SampleCount=1;trec.Usage=BC250_SR_USAGE_DEFAULT;
+   trec.BindFlags=BC250_SR_BIND_SHADER_RESOURCE|BC250_SR_BIND_UNORDERED_ACCESS;
+   trec.CreateUsage=0x13u;trec.SharingMode=BC250_SR_VK_SHARING_EXCLUSIVE;
+   trec.ImageType=BC250_SR_VK_IMAGE_TYPE_2D;trec.VkFormat=99u;
+   trec.ExtentWidth=120;trec.ExtentHeight=1;trec.ExtentDepth=1;
+   trec.VkMipLevels=1;trec.VkArrayLayers=1;trec.VkSamples=BC250_SR_VK_SAMPLE_COUNT_1;
+   trec.Tiling=BC250_SR_VK_TILING_LINEAR;trec.InitialLayout=BC250_SR_VK_LAYOUT_UNDEFINED;
+   trec.MemorySize=512;trec.MemoryAlignment=256;trec.MemoryTypeBits=1;
+   trec.CreatorApi=BC250_SR_CREATOR_D3D12;
+   trec.LayoutHash=Bc250SharedResourceLayoutAdd(BC250_SR_FNV_BASIS,0,512,0,0);
+   for(unsigned i=0;i<16;++i){trec.DeviceUuid[i]=uint8_t(0x43+i);trec.DriverUuid[i]=uint8_t(0x80+i);}
+
+   engine_ddi::MemoryRequest el{};el.size=sizeof(el);
+   el.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryEngineLayout;
+   el.rt_owner={handle<void*>(2)};el.heap=&el_heap;el.resource=&el_res;
+   el.byte_size=4096;el.alignment=4096;el.memory_type_bits=1;
+   el.engine_layout_record=&trec;el.engine_layout_bytes=sizeof(trec);
+
+   held_override=4096;expected_type=0;
+   const unsigned before_el=engine_layout_buffers;events.clear();
+   assert(owner.allocate(&el,&memory)==S_OK && events=="AMZIE" && engine_layout_buffers==before_el+1 &&
+          memory.byte_size==4096 && memory.memory_type_index==0);
+   assert(engine_layout_record.Dimension==BC250_SHARED_RESOURCE_TEXTURE2D && engine_layout_record.Width==120 &&
+          engine_layout_record.Format==DXGI_FORMAT_R32_SINT);
+   assert(owner.free(&memory)==S_OK && events=="AMZIEVUD" && !owner.last_free_report().surface &&
+          !owner.last_free_report().adopted);
+
+   auto el_refused=[&](HRESULT want,const char* why){
+    const auto alloc_before=next_allocation;events.clear();
+    assert(owner.allocate(&el,&memory)==want && events.empty() && next_allocation==alloc_before &&
+           owner.last_report().refusal && !std::strcmp(owner.last_report().refusal,why));
+   };
+   el.reserved3=1;el_refused(E_INVALIDARG,"malformed request");el.reserved3=0;
+   el.flags=engine_ddi::kMemoryEngineLayout;el_refused(E_NOTIMPL,"request flags");
+   el.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryEngineLayout|engine_ddi::kMemoryShareable;
+   el_refused(E_NOTIMPL,"request flags");
+   el.flags=engine_ddi::kMemoryDedicated;el_refused(E_INVALIDARG,"engine layout record without flag");
+   el.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryEngineLayout;
+   el.engine_layout_bytes=BC250_SHARED_RESOURCE_BYTES-1;el_refused(E_INVALIDARG,"engine layout texture");
+   el.engine_layout_bytes=sizeof(trec);
+   el_heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;el_refused(E_INVALIDARG,"engine layout texture");
+   el_heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;
+   el_res.Width=30;el_refused(E_INVALIDARG,"engine layout texture match");el_res.Width=120;
+   el.memory_type_bits=2;el_refused(E_INVALIDARG,"engine layout texture match");el.memory_type_bits=1;
+   BC250_SHARED_RESOURCE broken=trec;broken.Magic=0;el.engine_layout_record=&broken;
+   el_refused(E_INVALIDARG,"engine layout texture record");el.engine_layout_record=&trec;
+   held_override=0;
   }
   // BD-133: the Present copy's own surface. engine-ddi asks for this same shared linear surface with no
   // runtime resource of its own (resources.cpp, make_present_copy leaves rt_owner empty), because no resource

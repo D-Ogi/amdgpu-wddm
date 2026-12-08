@@ -675,7 +675,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // A retirement point before the memory is asked for, as engine-ddi's resource DDIs are: an application
     // that destroys and then creates at its budget gets the quarantined addresses back first.
     drain(false);
-    if(!request || !out || request->size!=sizeof(*request) || !request->heap || request->reserved || request->reserved2 ||
+    if(!request || !out || request->size!=sizeof(*request) || !request->heap || request->reserved ||
+       request->reserved2 || request->reserved3 ||
        !request->byte_size || !request->alignment || (request->alignment&(request->alignment-1))){
         report_.refusal="malformed request";return E_INVALIDARG;
     }
@@ -683,11 +684,14 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // A linear surface is the one request with the linear flag: the primary's three flags on a heap that says
     // PRIMARY, or (BD-075) the shared surface's three on an ordinary GPU-only heap. A primary or a shared
     // resource that engine-ddi could not make linear has no surface here.
+    // BD-435: kMemoryDedicated | kMemoryEngineLayout is a linear 2D texture in the ENGINE LAYOUT form (S26R + BC2A).
     constexpr uint32_t primary_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryPrimary|engine_ddi::kMemoryLinearSurface;
     constexpr uint32_t shared_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable|engine_ddi::kMemoryLinearSurface;
+    constexpr uint32_t engine_layout_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryEngineLayout;
     const bool primary=request->flags==primary_flags;
     const bool shared_surface=request->flags==shared_flags;
     const bool surface=primary||shared_surface;
+    const bool engine_layout_texture=request->flags==engine_layout_flags;
     // BD-133: a surface request that names no runtime resource is one the driver asked for itself (engine-ddi
     // resources.cpp, make_present_copy). Two things follow: its release names no owner (release_owned), and it
     // is never scanned out, whichever form it took - see the scan-out clause below.
@@ -709,7 +713,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // a question a lab run has to settle once: which heap flags the D3D12 runtime adds for a shared heap. The
     // DDI defines no SHARED bit (d3d12umddi.h, D3D12DDI_HEAP_FLAGS, where 0x1 is the one gap), so the shell
     // cannot name the bit in advance; it names the bits it has no use for and declines (BD-075).
-    if(!surface && (request->flags&~(engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable)))
+    if(!surface && !engine_layout_texture && (request->flags&~(engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable)))
         return refuse("request flags",E_NOTIMPL,*request);
     // A shared surface is one resource's memory: the shareable flag without a dedicated resource would be a
     // heap to place shared resources in later, which needs its own contract (BD-075, S2).
@@ -720,6 +724,29 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     if(heap.CreationNodeMask>1 || heap.VisibleNodeMask>1)return refuse("node mask",E_NOTIMPL,*request);
     if(!surface && (request->surface_row_pitch || request->surface_layout_size))
         return refuse("surface fields without a surface",E_INVALIDARG,*request);
+    if(!engine_layout_texture && (request->engine_layout_record || request->engine_layout_bytes))
+        return refuse("engine layout record without flag",E_INVALIDARG,*request);
+    BC250_SHARED_RESOURCE engine_texture_record{};
+    if(engine_layout_texture){
+        const auto* r=request->resource;
+        if((heap.Flags&(D3D12DDI_HEAP_FLAG_PRIMARY|D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)) ||
+           heap.CPUPageProperty!=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE ||
+           heap.MemoryPool!=D3D12DDI_MEMORY_POOL_L1 || !r || r->ResourceType!=D3D12DDI_RT_TEXTURE2D ||
+           !request->memory_type_bits || request->alignment>BC250_SHARED_RESOURCE_MAX_ALIGNMENT ||
+           (request->byte_size&4095) || !request->engine_layout_record ||
+           request->engine_layout_bytes!=BC250_SHARED_RESOURCE_BYTES)
+            return refuse("engine layout texture",E_INVALIDARG,*request);
+        if(!Bc250SharedResourceWhyOk(Bc250SharedResourceDecodeWhy(request->engine_layout_record,
+                                                                  request->engine_layout_bytes,&engine_texture_record)))
+            return refuse("engine layout texture record",E_INVALIDARG,*request);
+        if(engine_texture_record.Dimension!=BC250_SHARED_RESOURCE_TEXTURE2D ||
+           engine_texture_record.Width!=r->Width || engine_texture_record.Height!=r->Height ||
+           engine_texture_record.MipLevels!=r->MipLevels || engine_texture_record.ArraySize!=r->DepthOrArraySize ||
+           engine_texture_record.Format!=unsigned(r->Format) ||
+           engine_texture_record.MemoryTypeBits!=request->memory_type_bits ||
+           request->byte_size<engine_texture_record.MemorySize)
+            return refuse("engine layout texture match",E_INVALIDARG,*request);
+    }
     D3DDDIFORMAT surface_format=D3DDDIFMT_UNKNOWN;
     // BD-133: the row of the driver's own Present copy surface of a B8G8R8X8 source, when that is the row (below).
     const AMDGPU_WDDM_SURFACE_FORMAT* own=nullptr;
@@ -908,6 +935,12 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
                 request->surface_row_pitch,surface_format,request->byte_size,request->rt_owner.handle,
                 ddi_experiment("present-cached"),!ddi_experiment("present-noprimary"),surface_scanout,
                 driver_surface);
+        if(FAILED(hr))return hr;
+    } else if(engine_layout_texture){
+        report_.stage=ImportStage::Surface;
+        bits=request->memory_type_bits;alignment=std::max<uint64_t>(4096,request->alignment);
+        hr=allocation.prepare_engine_layout_texture(engine_texture_record,request->byte_size,alignment,
+                                                    request->rt_owner.handle);
         if(FAILED(hr))return hr;
     } else {
     report_.stage=ImportStage::Probe;

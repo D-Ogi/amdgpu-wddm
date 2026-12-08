@@ -817,6 +817,54 @@ int main() {
         // Every other form leaves the record zero.
         CHECK(req.prepare(4096,4096,AllocationAccess::GpuOnly)==S_OK && !req.engine_record.Magic && !req.args.pPrivateDriverData);
     }
+    // BD-435: ENGINE LAYOUT 2D texture (S26R v2 + BC2A v2 with BC250_UMD_A_SHARED).
+    {
+        BC250_SHARED_RESOURCE trec{};
+        trec.Magic=BC250_SHARED_RESOURCE_MAGIC;trec.Version=BC250_SHARED_RESOURCE_VERSION;
+        trec.Bytes=BC250_SHARED_RESOURCE_BYTES;trec.Dimension=BC250_SHARED_RESOURCE_TEXTURE2D;
+        trec.Width=120;trec.Height=1;trec.MipLevels=1;trec.ArraySize=1;
+        trec.Format=DXGI_FORMAT_R32_SINT;trec.SampleCount=1;trec.Usage=BC250_SR_USAGE_DEFAULT;
+        trec.BindFlags=BC250_SR_BIND_SHADER_RESOURCE|BC250_SR_BIND_UNORDERED_ACCESS;
+        trec.CreateUsage=0x13u;trec.SharingMode=BC250_SR_VK_SHARING_EXCLUSIVE;
+        trec.ImageType=BC250_SR_VK_IMAGE_TYPE_2D;trec.VkFormat=99u; // VK_FORMAT_R32_SINT
+        trec.ExtentWidth=120;trec.ExtentHeight=1;trec.ExtentDepth=1;
+        trec.VkMipLevels=1;trec.VkArrayLayers=1;trec.VkSamples=BC250_SR_VK_SAMPLE_COUNT_1;
+        trec.Tiling=BC250_SR_VK_TILING_LINEAR;trec.InitialLayout=BC250_SR_VK_LAYOUT_UNDEFINED;
+        trec.MemorySize=512;trec.MemoryAlignment=256;trec.MemoryTypeBits=0x7;
+        trec.CreatorApi=BC250_SR_CREATOR_D3D12;
+        trec.LayoutHash=Bc250SharedResourceLayoutAdd(BC250_SR_FNV_BASIS,0,512,0,0);
+        for(unsigned i=0;i<16;++i){trec.DeviceUuid[i]=uint8_t(0x43+i);trec.DriverUuid[i]=uint8_t(0x80+i);}
+        CHECK(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&trec)));
+
+        AllocationRequest req;
+        CHECK(req.prepare_engine_layout_texture(trec,4096,4096,reinterpret_cast<HANDLE>(uintptr_t(0x78)))==S_OK);
+        CHECK(req.args.pPrivateDriverData==&req.engine_record && req.args.PrivateDriverDataSize==BC250_SHARED_RESOURCE_BYTES);
+        CHECK(req.args.hResource==reinterpret_cast<HANDLE>(uintptr_t(0x78)) && req.args.NumAllocations==1 && req.held==4096);
+        CHECK(req.info.pPrivateDriverData==&req.blob && req.info.PrivateDriverDataSize==sizeof(req.blob));
+        CHECK(req.blob.flags==BC250_UMD_A_SHARED && req.blob.alloc_size==4096 && req.blob.va_size==4096 &&
+              req.blob.phys_alignment==4096 && req.blob.preferred_heap==AMDGPU_GEM_DOMAIN_VRAM &&
+              req.blob.gem_flags==AMDGPU_GEM_CREATE_NO_CPU_ACCESS);
+        BC250_SHARED_RESOURCE received{};
+        CHECK(Bc250SharedResourceWhyOk(Bc250SharedResourceDecodeWhy(req.args.pPrivateDriverData,
+                                                                    req.args.PrivateDriverDataSize,&received)));
+        unsigned long long allocation=0;
+        CHECK(Bc250SharedResourceWhyOk(Bc250SharedResourceAllocWhy(req.info.pPrivateDriverData,
+                                                                   req.info.PrivateDriverDataSize,&received,&allocation)) &&
+              allocation==4096);
+        BC250_SHARED_RESOURCE mine=received;
+        mine.CreatorApi=BC250_SR_CREATOR_D3D11;mine.CreateUsage=0xffu;
+        CHECK(Bc250SharedResourceWhyOk(Bc250SharedResourceMatchWhy(&received,&mine,allocation)));
+        // Refusals: buffer record, invalid magic, alignment > 64 KiB, alignment < record's, size < record's.
+        BC250_SHARED_RESOURCE bad=trec;bad.Dimension=BC250_SHARED_RESOURCE_BUFFER;
+        CHECK(req.prepare_engine_layout_texture(bad,4096,4096,nullptr)==E_INVALIDARG && !req.held && !req.args.pPrivateDriverData);
+        bad=trec;bad.Magic=0;
+        CHECK(req.prepare_engine_layout_texture(bad,4096,4096,nullptr)==E_INVALIDARG && !req.held);
+        CHECK(req.prepare_engine_layout_texture(trec,4096,131072,nullptr)==E_INVALIDARG && !req.held);
+        bad=trec;bad.MemoryAlignment=65536;
+        CHECK(req.prepare_engine_layout_texture(bad,65536,4096,nullptr)==E_INVALIDARG && !req.held);
+        bad=trec;bad.MemorySize=8192;
+        CHECK(req.prepare_engine_layout_texture(bad,4096,4096,nullptr)==E_INVALIDARG && !req.held);
+    }
     std::printf("native allocation request: %u checks, 0 failures\n",checks);
     std::puts("KMD parser, cache/rounding/refusal gates, shared surface records, scan-out v3 record, pitch pin, "
               "stand-down table, the adapter scan-out trailer, the desktop-route record and the ENGINE LAYOUT buffer passed");
