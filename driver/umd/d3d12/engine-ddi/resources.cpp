@@ -2843,6 +2843,145 @@ struct XaSwizzleDispatchParams {
 };
 static_assert(sizeof(XaSwizzleDispatchParams) == 18 * sizeof(uint32_t));
 
+// Stages a 12-bpp (R32G32B32_*) CopyTextureRegion between a PLACED_FOOTPRINT whose RowPitch is not a multiple of 12
+// and a SUBRESOURCE_INDEX texture through xa_scratch at LCM(256, 12) = 768-byte pitch so Vulkan's bufferRowLength
+// (RowPitch / 12) is exact. Handles both emulated RowMajor2D cross-adapter footprints and ordinary UPLOAD/READBACK
+// footprints on any command list type.
+HRESULT copy_12bpp_unaligned_footprint(CommandListRecord* l, const ResourceRecord* dst_rec,
+                                       const D3D12_TEXTURE_COPY_LOCATION& d, UINT64 dpitch, UINT x, UINT y, UINT z,
+                                       const ResourceRecord* src_rec, const D3D12_TEXTURE_COPY_LOCATION& s,
+                                       UINT64 spitch, bool has_box, const D3D12_BOX& box_in) noexcept {
+    const bool to_fp = d.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT &&
+                       s.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    const bool from_fp = d.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
+                         s.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    if (!to_fp && !from_fp) return E_INVALIDARG;
+
+    const D3D12_TEXTURE_COPY_LOCATION& fp_loc = to_fp ? d : s;
+    const D3D12_SUBRESOURCE_FOOTPRINT& fp = fp_loc.PlacedFootprint.Footprint;
+    const uint64_t pitch = fp.RowPitch;
+    const uint64_t base_off = fp_loc.PlacedFootprint.Offset;
+    if (!pitch || !fp.Width || !fp.Height || !fp.Depth) return E_INVALIDARG;
+    const uint64_t split_pitch = to_fp ? dpitch : spitch;
+    if (!split_pitch && fp.Height > UINT64_MAX / pitch) return E_INVALIDARG;
+    const uint64_t slice_pitch = split_pitch ? split_pitch : pitch * uint64_t{fp.Height};
+
+    D3D12_BOX b = box_in;
+    if (!has_box) {
+        if (to_fp) {
+            if (!src_rec) return E_INVALIDARG;
+            const UINT mips = src_rec->desc.MipLevels ? src_rec->desc.MipLevels : 1u;
+            const UINT mip = s.SubresourceIndex % mips;
+            const UINT depth = src_rec->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                                   ? src_rec->desc.DepthOrArraySize
+                                   : 1u;
+            b = {0, 0, 0, static_cast<UINT>(std::max<UINT64>(1, src_rec->desc.Width >> mip)),
+                 std::max(1u, src_rec->desc.Height >> mip), std::max(1u, depth >> mip)};
+        } else {
+            b = {0, 0, 0, fp.Width, fp.Height, fp.Depth};
+        }
+    }
+    if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
+    const uint64_t copy_w = uint64_t{b.right} - b.left;
+    const uint64_t copy_h = uint64_t{b.bottom} - b.top;
+    const uint64_t copy_d = uint64_t{b.back} - b.front;
+
+    const uint64_t fp_x = to_fp ? uint64_t{x} : uint64_t{b.left};
+    const uint64_t fp_y = to_fp ? uint64_t{y} : uint64_t{b.top};
+    const uint64_t fp_z = to_fp ? uint64_t{z} : uint64_t{b.front};
+    if (fp_x + copy_w > fp.Width || fp_y + copy_h > fp.Height || fp_z + copy_d > fp.Depth) return E_INVALIDARG;
+    if (from_fp && dst_rec) {
+        const UINT dmips = dst_rec->desc.MipLevels ? dst_rec->desc.MipLevels : 1u;
+        const UINT dmip = d.SubresourceIndex % dmips;
+        const uint64_t dst_w = std::max<uint64_t>(1, dst_rec->desc.Width >> dmip);
+        const uint64_t dst_h = std::max<uint64_t>(1, dst_rec->desc.Height >> dmip);
+        const uint64_t dst_d = dst_rec->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                                   ? std::max<uint64_t>(1, dst_rec->desc.DepthOrArraySize >> dmip)
+                                   : 1ull;
+        if (uint64_t{x} + copy_w > dst_w || uint64_t{y} + copy_h > dst_h || uint64_t{z} + copy_d > dst_d)
+            return E_INVALIDARG;
+    }
+
+    const ResourceRecord* fp_rec = to_fp ? dst_rec : src_rec;
+    const uint64_t fp_limit =
+        fp_rec ? (fp_rec->xa_emulation ? fp_rec->xa_alloc_size : fp_rec->desc.Width) : UINT64_MAX;
+    const uint64_t last_slice = fp_z + copy_d - 1ull;
+    const uint64_t last_row = fp_y + copy_h - 1ull;
+    const uint64_t last_row_bytes = (fp_x + copy_w) * 12ull;
+    if ((last_slice && last_slice > (UINT64_MAX - base_off) / slice_pitch) ||
+        base_off + last_slice * slice_pitch > fp_limit)
+        return E_INVALIDARG;
+    const uint64_t last_slice_off = base_off + last_slice * slice_pitch;
+    if ((last_row && last_row > (UINT64_MAX - last_slice_off) / pitch) ||
+        last_slice_off + last_row * pitch > fp_limit ||
+        last_row_bytes > fp_limit - (last_slice_off + last_row * pitch))
+        return E_INVALIDARG;
+
+    if (copy_w > 0xFFFFFFFFull / 12ull) return E_OUTOFMEMORY;
+    const uint64_t row_bytes64 = copy_w * 12ull;
+    const uint64_t scratch_pitch64 = ((row_bytes64 + 767ull) / 768ull) * 768ull;
+    if (scratch_pitch64 > 0xFFFFFFFFull || copy_h > 0xFFFFFFFFull / scratch_pitch64) return E_OUTOFMEMORY;
+    const uint64_t scratch_slice64 = scratch_pitch64 * copy_h;
+    if (copy_d > 0xFFFFFFFFull / scratch_slice64) return E_OUTOFMEMORY;
+    const uint64_t scratch_bytes = scratch_slice64 * copy_d;
+    ID3D12Resource* scratch = nullptr;
+    const HRESULT hr_sc = ensure_xa_scratch(l, scratch_bytes, &scratch);
+    if (FAILED(hr_sc)) return hr_sc;
+
+    D3D12_TEXTURE_COPY_LOCATION sc_loc{};
+    sc_loc.pResource = scratch;
+    sc_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    sc_loc.PlacedFootprint.Offset = 0;
+    sc_loc.PlacedFootprint.Footprint.Format = fp.Format;
+    sc_loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(copy_w);
+    sc_loc.PlacedFootprint.Footprint.Height = static_cast<UINT>(copy_h);
+    sc_loc.PlacedFootprint.Footprint.Depth = static_cast<UINT>(copy_d);
+    sc_loc.PlacedFootprint.Footprint.RowPitch = static_cast<UINT>(scratch_pitch64);
+
+    const uint64_t fp_base = base_off + fp_z * slice_pitch + fp_y * pitch + fp_x * 12ull;
+    const uint32_t row_bytes = static_cast<uint32_t>(row_bytes64);
+    const uint32_t copy_h_u32 = static_cast<uint32_t>(copy_h);
+    const uint32_t copy_d_u32 = static_cast<uint32_t>(copy_d);
+    ID3D12Resource* fp_buf = fp_loc.pResource;
+    const bool use_compute_barriers =
+        l->type == D3D12_COMMAND_LIST_TYPE_DIRECT || l->type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    const D3D12_RESOURCE_STATES scratch_read_all =
+        use_compute_barriers
+            ? (D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+            : D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+    record(l, [=](ID3D12GraphicsCommandList* e) {
+        const auto tr = [](ID3D12GraphicsCommandList* cl, ID3D12Resource* res, D3D12_RESOURCE_STATES before,
+                           D3D12_RESOURCE_STATES after) noexcept {
+            D3D12_RESOURCE_BARRIER rb{};
+            rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            rb.Transition.pResource = res;
+            rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            rb.Transition.StateBefore = before;
+            rb.Transition.StateAfter = after;
+            cl->ResourceBarrier(1, &rb);
+        };
+        tr(e, scratch, scratch_read_all, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (to_fp) {
+            D3D12_TEXTURE_COPY_LOCATION dloc = sc_loc;
+            D3D12_TEXTURE_COPY_LOCATION sloc = s;
+            D3D12_BOX sb = b;
+            e->CopyTextureRegion(&dloc, 0, 0, 0, &sloc, has_box ? &sb : nullptr);
+            tr(e, scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            xa_emit_buffer_rows(e, fp_buf, fp_base, pitch, slice_pitch, scratch, 0, scratch_pitch64, scratch_slice64,
+                                row_bytes, copy_h_u32, copy_d_u32);
+        } else {
+            xa_emit_buffer_rows(e, scratch, 0, scratch_pitch64, scratch_slice64, fp_buf, fp_base, pitch, slice_pitch,
+                                row_bytes, copy_h_u32, copy_d_u32);
+            tr(e, scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION dloc = d;
+            D3D12_TEXTURE_COPY_LOCATION sloc = sc_loc;
+            e->CopyTextureRegion(&dloc, x, y, z, &sloc, nullptr);
+        }
+    });
+    return S_OK;
+}
+
 // Emulates CopyTextureRegion when dst_rec and/or src_rec uses cross-adapter emulation (RowMajor2D or StdSwizzle64KB).
 HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_rec,
                                const D3D12_TEXTURE_COPY_LOCATION& d_in, UINT64 dpitch, UINT x, UINT y, UINT z,
@@ -2893,66 +3032,8 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                 }
             }
             const cross_adapter::FormatInfo fi = cross_adapter::format_info(dst_rec->desc.Format);
-            if (fi.bpb == 12 && (d.PlacedFootprint.Footprint.RowPitch % 12u) != 0) {
-                // Vulkan bufferOffset and bufferRowLength must be multiples of texel size (12 bytes), so a 256-byte
-                // RowPitch not divisible by 12 cannot be copied directly to/from a VkImage without byte drift.
-                // Stage through xa_scratch at a pitch aligned to LCM(256, 12) = 768 bytes, then CopyBufferRegion rows.
-                if (!has_box) {
-                    if (!src_rec) return E_INVALIDARG;
-                    const UINT mips = src_rec->desc.MipLevels ? src_rec->desc.MipLevels : 1u;
-                    const UINT mip = s_in.SubresourceIndex % mips;
-                    b = {0, 0, 0, static_cast<UINT>(std::max<UINT64>(1, src_rec->desc.Width >> mip)),
-                         std::max(1u, src_rec->desc.Height >> mip), 1};
-                }
-                if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
-                const uint64_t copy_w = uint64_t{b.right} - b.left;
-                const uint64_t copy_h = uint64_t{b.bottom} - b.top;
-                const uint64_t copy_d = uint64_t{b.back} - b.front;
-                const uint64_t pitch = d.PlacedFootprint.Footprint.RowPitch;
-                const uint64_t base_off = d.PlacedFootprint.Offset;
-                if (z != 0 || copy_d != 1 || !pitch || uint64_t{dst_x} + copy_w > dst_rec->desc.Width ||
-                    uint64_t{y} + copy_h > dst_rec->desc.Height)
-                    return E_INVALIDARG;
-                const uint64_t last_row = uint64_t{y} + copy_h - 1ull;
-                const uint64_t last_row_bytes = (uint64_t{dst_x} + copy_w) * 12ull;
-                if (last_row > (UINT64_MAX - base_off) / pitch ||
-                    base_off + last_row * pitch > dst_rec->xa_alloc_size ||
-                    last_row_bytes > dst_rec->xa_alloc_size - (base_off + last_row * pitch))
-                    return E_INVALIDARG;
-                const uint64_t row_bytes64 = copy_w * 12ull;
-                const uint64_t scratch_pitch64 = ((row_bytes64 + 767ull) / 768ull) * 768ull;
-                if (row_bytes64 > 0xFFFFFFFFull || scratch_pitch64 > 0xFFFFFFFFull ||
-                    copy_h > 0xFFFFFFFFull / scratch_pitch64)
-                    return E_OUTOFMEMORY;
-                const uint64_t scratch_bytes = scratch_pitch64 * copy_h;
-                ID3D12Resource* scratch = nullptr;
-                const HRESULT hr_sc = ensure_xa_scratch(l, scratch_bytes, &scratch);
-                if (FAILED(hr_sc)) return hr_sc;
-                D3D12_TEXTURE_COPY_LOCATION sc_loc{};
-                sc_loc.pResource = scratch;
-                sc_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                sc_loc.PlacedFootprint.Offset = 0;
-                sc_loc.PlacedFootprint.Footprint.Format = d.PlacedFootprint.Footprint.Format;
-                sc_loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(copy_w);
-                sc_loc.PlacedFootprint.Footprint.Height = static_cast<UINT>(copy_h);
-                sc_loc.PlacedFootprint.Footprint.Depth = 1;
-                sc_loc.PlacedFootprint.Footprint.RowPitch = static_cast<UINT>(scratch_pitch64);
-                const uint64_t dst_base = base_off + uint64_t{y} * pitch + uint64_t{dst_x} * 12ull;
-                const uint32_t row_bytes = static_cast<uint32_t>(row_bytes64);
-                const uint32_t copy_h_u32 = static_cast<uint32_t>(copy_h);
-                ID3D12Resource* dst_buf = d.pResource;
-                record(l, [=](ID3D12GraphicsCommandList* e) {
-                    transition(e, scratch, scratch_read_all, D3D12_RESOURCE_STATE_COPY_DEST);
-                    D3D12_TEXTURE_COPY_LOCATION dloc = sc_loc;
-                    D3D12_TEXTURE_COPY_LOCATION sloc = s;
-                    D3D12_BOX sb = b;
-                    e->CopyTextureRegion(&dloc, 0, 0, 0, &sloc, has_box ? &sb : nullptr);
-                    transition(e, scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                    xa_emit_buffer_rows(e, dst_buf, dst_base, pitch, scratch_bytes, scratch, 0, scratch_pitch64,
-                                        scratch_bytes, row_bytes, copy_h_u32, 1);
-                });
-                return S_OK;
-            }
+            if (fi.bpb == 12 && (d.PlacedFootprint.Footprint.RowPitch % 12u) != 0)
+                return copy_12bpp_unaligned_footprint(l, dst_rec, d, dpitch, dst_x, y, z, src_rec, s, spitch, has_box, b);
             record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyTextureRegion(&d, dst_x, y, z, &s, has_box ? &b : nullptr); });
             return S_OK;
         }
@@ -2973,64 +3054,8 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                 }
             }
             const cross_adapter::FormatInfo fi = cross_adapter::format_info(src_rec->desc.Format);
-            if (fi.bpb == 12 && (s.PlacedFootprint.Footprint.RowPitch % 12u) != 0) {
-                if (!has_box)
-                    b = {0, 0, 0, static_cast<UINT>(src_rec->desc.Width), src_rec->desc.Height, 1};
-                if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
-                const uint64_t copy_w = uint64_t{b.right} - b.left;
-                const uint64_t copy_h = uint64_t{b.bottom} - b.top;
-                const uint64_t pitch = s.PlacedFootprint.Footprint.RowPitch;
-                const uint64_t base_off = s.PlacedFootprint.Offset;
-                if (b.front != 0 || b.back != 1 || !pitch || b.right > src_rec->desc.Width ||
-                    b.bottom > src_rec->desc.Height)
-                    return E_INVALIDARG;
-                if (dst_rec) {
-                    const UINT dmips = dst_rec->desc.MipLevels ? dst_rec->desc.MipLevels : 1u;
-                    const UINT dmip = d_in.SubresourceIndex % dmips;
-                    const uint64_t dst_w = std::max<uint64_t>(1, dst_rec->desc.Width >> dmip);
-                    const uint64_t dst_h = std::max<uint64_t>(1, dst_rec->desc.Height >> dmip);
-                    if (uint64_t{dst_x} + copy_w > dst_w || uint64_t{y} + copy_h > dst_h)
-                        return E_INVALIDARG;
-                }
-                const uint64_t last_row = uint64_t{b.top} + copy_h - 1ull;
-                const uint64_t last_row_bytes = uint64_t{b.right} * 12ull;
-                if (last_row > (UINT64_MAX - base_off) / pitch ||
-                    base_off + last_row * pitch > src_rec->xa_alloc_size ||
-                    last_row_bytes > src_rec->xa_alloc_size - (base_off + last_row * pitch))
-                    return E_INVALIDARG;
-                const uint64_t row_bytes64 = copy_w * 12ull;
-                const uint64_t scratch_pitch64 = ((row_bytes64 + 767ull) / 768ull) * 768ull;
-                if (row_bytes64 > 0xFFFFFFFFull || scratch_pitch64 > 0xFFFFFFFFull ||
-                    copy_h > 0xFFFFFFFFull / scratch_pitch64)
-                    return E_OUTOFMEMORY;
-                const uint64_t scratch_bytes = scratch_pitch64 * copy_h;
-                ID3D12Resource* scratch = nullptr;
-                const HRESULT hr_sc = ensure_xa_scratch(l, scratch_bytes, &scratch);
-                if (FAILED(hr_sc)) return hr_sc;
-                D3D12_TEXTURE_COPY_LOCATION sc_loc{};
-                sc_loc.pResource = scratch;
-                sc_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                sc_loc.PlacedFootprint.Offset = 0;
-                sc_loc.PlacedFootprint.Footprint.Format = s.PlacedFootprint.Footprint.Format;
-                sc_loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(copy_w);
-                sc_loc.PlacedFootprint.Footprint.Height = static_cast<UINT>(copy_h);
-                sc_loc.PlacedFootprint.Footprint.Depth = 1;
-                sc_loc.PlacedFootprint.Footprint.RowPitch = static_cast<UINT>(scratch_pitch64);
-                const uint64_t src_base = base_off + uint64_t{b.top} * pitch + uint64_t{b.left} * 12ull;
-                const uint32_t row_bytes = static_cast<uint32_t>(row_bytes64);
-                const uint32_t copy_h_u32 = static_cast<uint32_t>(copy_h);
-                ID3D12Resource* src_buf = s.pResource;
-                record(l, [=](ID3D12GraphicsCommandList* e) {
-                    transition(e, scratch, scratch_read_all, D3D12_RESOURCE_STATE_COPY_DEST);
-                    xa_emit_buffer_rows(e, scratch, 0, scratch_pitch64, scratch_bytes, src_buf, src_base, pitch,
-                                        scratch_bytes, row_bytes, copy_h_u32, 1);
-                    transition(e, scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                    D3D12_TEXTURE_COPY_LOCATION dloc = d;
-                    D3D12_TEXTURE_COPY_LOCATION sloc = sc_loc;
-                    e->CopyTextureRegion(&dloc, dst_x, y, z, &sloc, nullptr);
-                });
-                return S_OK;
-            }
+            if (fi.bpb == 12 && (s.PlacedFootprint.Footprint.RowPitch % 12u) != 0)
+                return copy_12bpp_unaligned_footprint(l, dst_rec, d, dpitch, dst_x, y, z, src_rec, s, spitch, has_box, b);
             record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyTextureRegion(&d, dst_x, y, z, &s, has_box ? &b : nullptr); });
             return S_OK;
         }
@@ -3431,6 +3456,21 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
     x /= dst_pixels;
     b.left /= src_pixels;
     b.right = (b.right + src_pixels - 1) / src_pixels;
+    // A 12-bpp (R32G32B32_*) footprint whose D3D12 256-byte RowPitch is not divisible by 12 cannot be handed straight
+    // to Vulkan (bufferRowLength = RowPitch / 12 truncates); stage through xa_scratch at 768-byte pitch.
+    const bool dst_12_unaligned =
+        d.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT && s.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
+        cross_adapter::format_info(d.PlacedFootprint.Footprint.Format).bpb == 12 &&
+        (d.PlacedFootprint.Footprint.RowPitch % 12u) != 0;
+    const bool src_12_unaligned =
+        s.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT && d.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
+        cross_adapter::format_info(s.PlacedFootprint.Footprint.Format).bpb == 12 &&
+        (s.PlacedFootprint.Footprint.RowPitch % 12u) != 0;
+    if (dst_12_unaligned || src_12_unaligned) {
+        hr = copy_12bpp_unaligned_footprint(l, dr, d, dpitch, x, y, z, sr, s, spitch, has_box, b);
+        if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
+        return;
+    }
     if (dpitch || spitch) {
         hr = copy_slices(l, d, dpitch, x, y, z, s, spitch, sr, has_box, b);
         if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
