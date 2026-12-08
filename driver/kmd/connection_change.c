@@ -55,8 +55,8 @@ static NTSTATUS ConnectionChangeNotify(_In_ BC250_DEVICE* Device)
     return Device->Dxgk.DxgkCbIndicateConnectorChange(Device->Dxgk.DeviceHandle);
 }
 
-NTSTATUS ConnectionChangeReportMonitor(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Connected,
-                                       ULONG LinkTargetType)
+static NTSTATUS ConnectionChangeReportMonitorInternal(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Connected,
+                                                      ULONG LinkTargetType, _Out_opt_ BOOLEAN* Notified)
 {
     BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
     WDDM_CONNECTION_CHANGE change;
@@ -66,6 +66,7 @@ NTSTATUS ConnectionChangeReportMonitor(_Inout_ BC250_DEVICE* Device, ULONG Targe
     ULONG refused = 0;
     NTSTATUS status = STATUS_SUCCESS;
 
+    if (Notified != NULL) *Notified = FALSE;
     KeAcquireSpinLock(&s->Lock, &irql);
     result = WddmConnectionAppendMonitor(&s->Queue, TargetId, Connected ? 1 : 0, LinkTargetType, &change);
     notify = (result == WDDM_CONNECTION_QUEUED) && s->Reporting;
@@ -77,12 +78,19 @@ NTSTATUS ConnectionChangeReportMonitor(_Inout_ BC250_DEVICE* Device, ULONG Targe
     }
     if (notify) {
         status = ConnectionChangeNotify(Device);
+        if (Notified != NULL) *Notified = TRUE;
         if (!NT_SUCCESS(status) || change.Id <= s->Queue.Seed + 16ull) {
             GuardLog("connchange: indicate id %llu target %lu conn %u tech %lu st %08lX",
                      change.Id, TargetId, (UINT)Connected, LinkTargetType, (ULONG)status);
         }
     }
     return status;
+}
+
+NTSTATUS ConnectionChangeReportMonitor(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Connected,
+                                       ULONG LinkTargetType)
+{
+    return ConnectionChangeReportMonitorInternal(Device, TargetId, Connected, LinkTargetType, NULL);
 }
 
 ULONG ConnectionChangeMonitorCount(_In_ BC250_DEVICE* Device)
@@ -155,7 +163,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
     switch (Control->Type) {
     case WDDM_DDCT_ENABLEHPD:
     {
-        BOOLEAN connected;
+        BOOLEAN connected, notified = FALSE, pending = FALSE;
         ULONG tech = (ULONG)D3DKMDT_VOT_OTHER;
         NTSTATUS indStatus = STATUS_SUCCESS;
         KeAcquireSpinLock(&s->Lock, &irql);
@@ -165,7 +173,13 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         connected = ConnectorChildConnected(device);
         if (connected) {
             tech = ConnectorSnapshotLinkType(device);
-            indStatus = ConnectionChangeReportMonitor(device, BC250_CHILD_UID, TRUE, tech);
+            indStatus = ConnectionChangeReportMonitorInternal(device, BC250_CHILD_UID, TRUE, tech, &notified);
+        }
+        if (!notified) {
+            KeAcquireSpinLock(&s->Lock, &irql);
+            pending = s->Reporting && s->Queue.Count > 0;
+            KeReleaseSpinLock(&s->Lock, irql);
+            if (pending) indStatus = ConnectionChangeNotify(device);
         }
         GuardLog("connchange: detect %ld ENABLEHPD target %lX conn %u tech %lu st %08lX",
                  call, (ULONG)Control->TargetId, (UINT)connected, tech, (ULONG)indStatus);

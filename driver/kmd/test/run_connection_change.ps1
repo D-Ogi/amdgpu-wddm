@@ -21,6 +21,11 @@ if($KeepLastStates){
     $h=$h.Replace($live,'    (void)i;')
 }
 [IO.File]::WriteAllText((Join-Path $Out 'connection_change.h'),$h)
+Copy-Item "$repo\driver\kmd\set_timings.h" (Join-Path $Out 'set_timings.h') -Force
+$src=(Get-Content "$repo\driver\kmd\connection_change.c" -Raw)
+$start=$src.IndexOf('#define WDDM_DDCT_UNINITIALIZED')
+if($start -lt 0){throw 'connection_change.c anchor moved'}
+[IO.File]::WriteAllText((Join-Path $Out 'connection_change_actual.inc'),$src.Substring($start))
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
 $sdk=Join-Path $Root 'toolchain\nuget\microsoft.windows.sdk.cpp\c';$libs=Join-Path $Root 'toolchain\nuget\microsoft.windows.sdk.cpp.x64\c'

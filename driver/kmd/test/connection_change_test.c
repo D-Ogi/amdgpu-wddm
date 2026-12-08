@@ -10,7 +10,10 @@
  * target; a link change keeps its identifier for TargetState when the ring has no room; a start reset empties the
  * ring and forgets the last states of each target. */
 #include <stdio.h>
+#include <string.h>
+#include <stdint.h>
 #include "connection_change.h"
+#include "set_timings.h"
 
 #define CHECK(x) do { checks++; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 
@@ -19,6 +22,149 @@
 #define TECH_DP_EXTERNAL 10ul
 
 static unsigned long checks, failures;
+
+/* ---- host harness for actual connection_change.c DDIs --------------------------------------------------- */
+typedef unsigned long ULONG;
+typedef long LONG, NTSTATUS;
+typedef unsigned int UINT;
+typedef unsigned char BOOLEAN, KIRQL;
+typedef unsigned long long ULONGLONG;
+typedef void* HANDLE;
+typedef ULONG D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY;
+typedef ULONG DXGK_CONNECTION_STATUS;
+#define TRUE 1
+#define FALSE 0
+#define PASSIVE_LEVEL 0
+#ifndef _In_
+#define _In_
+#endif
+#ifndef _Inout_
+#define _Inout_
+#endif
+#ifndef _Out_
+#define _Out_
+#endif
+#ifndef _Out_opt_
+#define _Out_opt_
+#endif
+#define CONST const
+#define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
+#define STATUS_SUCCESS ((NTSTATUS)0)
+#define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
+#define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184L)
+#define STATUS_ALREADY_COMPLETE ((NTSTATUS)0x000000FFL)
+#define D3DKMDT_VOT_OTHER 0ul
+#define BC250_CHILD_UID 0x250001ul
+#define RtlZeroMemory(p, n) memset((p), 0, (n))
+#define GuardLog(...) ((void)0)
+
+typedef struct { ULONG Type; ULONG TargetId; } DXGKARG_DISPLAYDETECTCONTROL;
+typedef struct {
+    ULONGLONG ConnectionChangeId;
+    ULONG TargetId;
+    DXGK_CONNECTION_STATUS ConnectionStatus;
+    struct { D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY LinkTargetType; } MonitorConnect;
+} DXGK_CONNECTION_CHANGE;
+typedef struct { DXGK_CONNECTION_CHANGE ConnectionChange; } DXGKARG_QUERYCONNECTIONCHANGE;
+typedef struct {
+    int Lock;
+    WDDM_CONNECTION_QUEUE Queue;
+    BOOLEAN Reporting;
+    ULONG PathState;
+    volatile LONG ModelActive;
+    volatile LONG FirstSetTimingsLogged;
+    volatile LONG CallsSetTimings;
+    volatile LONG CallsDetectControl;
+    volatile LONG CallsQueryChange;
+} BC250_CONNECTION_CHANGE_STATE;
+typedef struct _BC250_DEVICE {
+    BC250_CONNECTION_CHANGE_STATE ConnectionChange;
+    struct {
+        HANDLE DeviceHandle;
+        NTSTATUS (*DxgkCbIndicateConnectorChange)(HANDLE);
+    } Dxgk;
+} BC250_DEVICE;
+
+static int cc_lock_held, cc_irql;
+static unsigned cc_notifies, cc_polls;
+static BOOLEAN cc_connected;
+static ULONG cc_link_type;
+static ULONGLONG cc_time = 10000ull;
+
+static void KeInitializeSpinLock(int* l) { *l = 0; }
+static void KeAcquireSpinLock(int* l, KIRQL* old) { CHECK(!cc_lock_held); *l = 1; cc_lock_held = 1; *old = (KIRQL)cc_irql; }
+static void KeReleaseSpinLock(int* l, KIRQL old) { CHECK(cc_lock_held && *l == 1); *l = 0; cc_lock_held = 0; cc_irql = old; }
+static KIRQL KeGetCurrentIrql(void) { return (KIRQL)cc_irql; }
+static ULONGLONG KeQueryInterruptTime(void) { return cc_time; }
+static LONG InterlockedIncrement(volatile LONG* p) { return ++*p; }
+static LONG InterlockedExchange(volatile LONG* p, LONG v) { LONG old = *p; *p = v; return old; }
+static LONG InterlockedCompareExchange(volatile LONG* p, LONG v, LONG e) { LONG old = *p; if (old == e) *p = v; return old; }
+static BOOLEAN ConnectorChildConnected(BC250_DEVICE* d) { (void)d; CHECK(!cc_lock_held); return cc_connected; }
+static ULONG ConnectorSnapshotLinkType(BC250_DEVICE* d) { (void)d; CHECK(!cc_lock_held); return cc_link_type; }
+static NTSTATUS ConnectorPollHpd(BC250_DEVICE* d) { (void)d; CHECK(!cc_lock_held); cc_polls++; return STATUS_SUCCESS; }
+static NTSTATUS MockIndicateConnectorChange(HANDLE h) { (void)h; CHECK(!cc_lock_held); cc_notifies++; return STATUS_SUCCESS; }
+
+#include "connection_change_actual.inc"
+
+static void test_detect_control_enablehpd(void)
+{
+    static BC250_DEVICE dev;
+    DXGKARG_DISPLAYDETECTCONTROL ctrl;
+    DXGKARG_QUERYCONNECTIONCHANGE q;
+
+    memset(&dev, 0, sizeof(dev));
+    dev.Dxgk.DeviceHandle = &dev;
+    dev.Dxgk.DxgkCbIndicateConnectorChange = MockIndicateConnectorChange;
+    ConnectionChangeInitialize(&dev);
+    ConnectionChangeStartReset(&dev);
+
+    /* Normal boot with no monitor and empty queue: ENABLEHPD notifies 0 times. */
+    cc_notifies = 0; cc_connected = FALSE; cc_link_type = TECH_HDMI;
+    memset(&ctrl, 0, sizeof(ctrl));
+    ctrl.Type = WDDM_DDCT_ENABLEHPD; ctrl.TargetId = BC250_CHILD_UID;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS);
+    CHECK(cc_notifies == 0 && ConnectionChangeModelActive(&dev));
+
+    /* Normal boot with connected monitor and empty queue: ENABLEHPD queues Connected and notifies ONCE. */
+    ConnectionChangeStartReset(&dev);
+    cc_notifies = 0; cc_connected = TRUE; cc_link_type = TECH_HDMI;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS);
+    CHECK(cc_notifies == 1);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_SUCCESS &&
+          q.ConnectionChange.ConnectionStatus == WDDM_CONNECTION_MONITOR_CONNECTED);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_ALREADY_COMPLETE);
+
+    /* DISABLEHPD -> unplug queued while Reporting==FALSE -> ENABLEHPD with connected==FALSE
+     * must notify so the queued disconnect is not stranded! */
+    ctrl.Type = WDDM_DDCT_DISABLEHPD;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS);
+    cc_notifies = 0;
+    CHECK(ConnectionChangeReportMonitor(&dev, BC250_CHILD_UID, FALSE, 0) == STATUS_SUCCESS);
+    CHECK(cc_notifies == 0 && dev.ConnectionChange.Queue.Count == 1);
+    cc_connected = FALSE;
+    ctrl.Type = WDDM_DDCT_ENABLEHPD;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS);
+    CHECK(cc_notifies == 1);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_SUCCESS &&
+          q.ConnectionChange.ConnectionStatus == WDDM_CONNECTION_MONITOR_DISCONNECTED);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_ALREADY_COMPLETE);
+
+    /* DISABLEHPD -> connect queued while Reporting==FALSE -> ENABLEHPD with connected==TRUE
+     * (WDDM_CONNECTION_EQUAL) must still notify so the queued connect is not stranded! */
+    ctrl.Type = WDDM_DDCT_DISABLEHPD;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS);
+    cc_notifies = 0;
+    CHECK(ConnectionChangeReportMonitor(&dev, BC250_CHILD_UID, TRUE, TECH_DP_EXTERNAL) == STATUS_SUCCESS);
+    CHECK(cc_notifies == 0 && dev.ConnectionChange.Queue.Count == 1);
+    cc_connected = TRUE; cc_link_type = TECH_DP_EXTERNAL;
+    ctrl.Type = WDDM_DDCT_ENABLEHPD;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS);
+    CHECK(cc_notifies == 1);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_SUCCESS &&
+          q.ConnectionChange.ConnectionStatus == WDDM_CONNECTION_MONITOR_CONNECTED &&
+          q.ConnectionChange.MonitorConnect.LinkTargetType == TECH_DP_EXTERNAL);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_ALREADY_COMPLETE);
+}
 
 static int all_rising(WDDM_CONNECTION_QUEUE* q, unsigned long long* last, unsigned long* popped)
 {
@@ -156,6 +302,7 @@ int main(void)
     last = link.Id;
     CHECK(all_rising(&q, &last, &popped) && popped == 2);
 
+    test_detect_control_enablehpd();
     printf("connection_change: %lu checks, %lu failures\n", checks, failures);
     return failures ? 1 : 0;
 }
