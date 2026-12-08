@@ -180,11 +180,17 @@ prevents callbacks through the expired runtime queue handle.
 ## Heap imports and residency
 
 `RuntimeHeapImports` supplies the engine's `allocate_memory` and `free_memory`
-hooks for ordinary buffers. `AllocationRequest` builds a BC2A v2 allocation for
-GPU-only VRAM, write-combined GTT or cached GTT, preserving the supplied runtime
-resource or heap owner. Size rounding and alignment are checked. Primary,
-shared/coherent-systemwide and texture requests outside this buffer path are
-refused.
+hooks. `AllocationRequest` builds a BC2A v2 allocation for GPU-only VRAM,
+write-combined GTT or cached GTT, preserving the supplied runtime resource or
+heap owner. Size rounding, alignment and the hosted-import GPU VA window
+`[BC250_HOSTED_VA_MIN, BC250_HOSTED_VA_MAX)` (`[8 GiB, 32 TiB)`,
+`driver/contract/bc250_hosted_va.h`, BD-436) are checked. A texture is admitted
+only as the one resource of a heap (a committed resource). On a CPU-visible heap
+it must be in L0 on a heap that allows buffers: engine ABI 1.12 (V16, BD-430)
+places it in the heap's memory. System-wide coherency is admitted only on a
+CPU-visible L0 heap. Simultaneous-access 2D textures outside the COMPOSED surface
+format table carry `kMemoryDedicated | kMemoryEngineLayout` and publish an S26R
+v2 resource record beside a BC2A v2 shared VRAM allocation (BD-435).
 
 Every refusal taken before anything is allocated names its admission check in
 `ImportReport::refusal` and writes one line through `ddi_refusal` (`ddi-trace.h`),
@@ -192,6 +198,17 @@ with the request flags, the heap flags, the bits of them this shell has no use
 for, and the resource description. A caller reads the same facts from
 `last_report()`. The line exists so that a lab log, and `tools/win/capture-share`,
 which copies the debugger channel into its cell log, carry them.
+
+A failure after admission also writes one line: `heap import failed at <stage>`, or
+`heap open failed at <stage>` for an opened shared resource. The line gives the stage
+(`ImportStage`), the code and the `VkResult` of the buffer probe or of the import.
+`from_vk` gives `E_FAIL` for each `VkResult` other than out of memory and device
+lost, so the `VkResult` is the only record of the cause that the ICD gave. The line
+also gives the check that declined the request (if there is one), the memory type,
+the size, the alignment and the address as far as the stage got, and the request and
+resource description. Each failed call writes one line, a refusal line or a failure
+line, never two. `kShareRequired` is not a failure and writes no line. These lines
+are in every flavour and use the one budget of `ddi_refusal`.
 
 ## Shared resources
 
@@ -228,15 +245,17 @@ The D3D11 runtime refuses `OpenSharedResource1` of a D3D12 buffer with `E_INVALI
 before the driver sees the call. It does this on this driver and on another vendor's
 driver, so a buffer that D3D12 created opens only in D3D12.
 
-A D3D12 create of a texture outside the LINEAR SURFACE form still fails, and so does
-every other shape: mip chains, arrays, 3D textures, MSAA,
-block-compressed and typeless formats, depth-stencil, cross-adapter surfaces,
-CPU-visible shared heaps, a shared heap with no resource and a placed resource on
-one. They fail with `E_OUTOFMEMORY`, one of the two failures a creation DDI may
-report (the other is `D3DDDIERR_DEVICEREMOVED`), so the application loses the
-resource and keeps its device - at every layer that can refuse the call, the thunk
-included (BD-075, `engine_ddi::admitted_create_failure`,
-`native12::ddi_admitted_create_failure`).
+A D3D12 create of a simultaneous-access 2D texture on a GPU-only L1 heap outside
+the COMPOSED surface format table (such as `R32_UINT` and `R32_SINT`) uses the
+ENGINE LAYOUT linear texture path and publishes S26R v2 and BC2A v2 records
+(BD-435). Other shapes outside the LINEAR SURFACE and ENGINE LAYOUT contracts
+still fail: mip chains, arrays, 3D textures, MSAA, block-compressed and typeless
+formats, depth-stencil, cross-adapter surfaces, CPU-visible shared heaps, a
+shared heap with no resource and a placed resource on one. They fail with
+`E_OUTOFMEMORY`, one of the two failures a creation DDI may report (the other is
+`D3DDDIERR_DEVICEREMOVED`), so the application loses the resource and keeps its
+device - at every layer that can refuse the call, the thunk included (BD-075,
+`engine_ddi::admitted_create_failure`, `native12::ddi_admitted_create_failure`).
 
 Shared fences work in every direction, because the D3D12 DDI has no fence sharing
 in it: the kernel object is the runtime's and the driver only consumes two GPU

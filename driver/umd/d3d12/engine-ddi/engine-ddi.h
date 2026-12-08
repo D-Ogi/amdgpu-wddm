@@ -181,6 +181,13 @@ enum MemoryRequestFlags : uint32_t {
     // same representation. The retry adds kMemoryLinearSurface and its layout.
     // Set only together with kMemoryDedicated, and never with kMemoryPrimary: a primary is not shared by handle.
     kMemoryShareable = 0x8,
+    // BD-435: dedicated linear texture of the ENGINE LAYOUT form (S26R + BC2A, bc250_shared_resource.h).
+    // Selected for a simultaneous-access 2D texture outside the LB7A shared surface envelope when the engine has a
+    // linear image for it (ABI 1.11 V15) and the device identity is known. Set only together with kMemoryDedicated,
+    // never with kMemoryPrimary, kMemoryLinearSurface or kMemoryShareable: engine_layout_record holds the validated
+    // 240-byte S26R record for the call's duration, memory_type_bits and alignment are the linear image's, and
+    // byte_size is page-rounded to at least MemorySize.
+    kMemoryEngineLayout = 0x10,
 };
 
 // The shell's answer to an allocate_memory that carried kMemoryShareable:
@@ -215,6 +222,11 @@ struct MemoryRequest {
     uint32_t surface_row_pitch;                 // bytes, VkSubresourceLayout::rowPitch; a multiple of 16
     uint32_t reserved2;                         // 0
     uint64_t surface_layout_size;               // VkSubresourceLayout::size
+    // kMemoryEngineLayout only, otherwise null and 0. Points to a validated BC250_SHARED_RESOURCE ("S26R", 240 bytes)
+    // record for the call's duration.
+    const void* engine_layout_record;
+    uint32_t engine_layout_bytes;
+    uint32_t reserved3;                         // 0
 };
 
 // BD-075, the open half: an allocation the runtime opened for us (D3D12DDIARG_OPENHEAP_0003), which the shell
@@ -891,6 +903,13 @@ HRESULT set_raytracing_tier12_reporting(AdapterCaps* caps, bool report) noexcept
 // never raised. E_INVALIDARG for a null caps or a ceiling that is not a release model from 5_1 to 6_9. Same calling
 // rule as set_memory_architecture_policy.
 HRESULT set_shader_model_ceiling(AdapterCaps* caps, D3D_SHADER_MODEL ceiling) noexcept;
+
+// Copies the adapter's device-dependent surface layout table (built by query_adapter_caps from
+// BC250_VKD3D_FEATURE_SURFACE_EQUATIONS, engine ABI 1.12, V16, BD-430) into context so that
+// CheckResourceAllocationInfo and CheckSubresourceInfo answer with the layouts and swizzle patterns reported by
+// GetCaps 1060 and 1061. Call after create_device_context and before the first resource DDI. S_OK when caps has
+// no equations (the table stays empty); E_INVALIDARG for a null context or caps; E_OUTOFMEMORY on allocation failure.
+HRESULT set_surface_layouts(DeviceContext* context, const AdapterCaps* caps) noexcept;
 
 // ---- Private storage records ------------------------------------------------------------------------------------
 // Every engine-ddi object starts with this header, constructed in the runtime-owned storage. Destroy releases

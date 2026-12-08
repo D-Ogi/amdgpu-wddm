@@ -4,6 +4,7 @@
 #include <d3d12umddi.h>
 #include <vulkan/vulkan_core.h>
 #include "bc250_vkd3d_engine.h"
+namespace engine_ddi { class AdapterCaps; }
 namespace native12 {
 struct Adapter;
 struct AdapterCapsOwner;
@@ -13,6 +14,7 @@ struct AdapterCapsOwner;
 struct AdapterEngineAccess {
     BC250_VKD3D_ENGINE_FUNCS functions{};
     PFN_vkGetInstanceProcAddr driver_entry{};
+    const engine_ddi::AdapterCaps* caps{};
 };
 HRESULT get_adapter_engine(Adapter& adapter, AdapterEngineAccess* access) noexcept;
 HRESULT get_adapter_caps(Adapter& adapter,const D3D12DDIARG_GETCAPS* request) noexcept;

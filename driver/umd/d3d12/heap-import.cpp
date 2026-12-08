@@ -564,7 +564,7 @@ void RuntimeHeapImports::end_owner_scope() noexcept {
 // create: which check declined, and the heap flags the runtime had asked for.
 HRESULT RuntimeHeapImports::refuse(const char* why,HRESULT hr,const engine_ddi::MemoryRequest& request,
                                    uint32_t unimplemented_heap_flags) noexcept {
-    report_.refusal=why;
+    report_.refusal=why;report_.line_written=true;
     report_.unimplemented_heap_flags=unimplemented_heap_flags;
     const auto& heap=*request.heap;
     const auto* r=request.resource;
@@ -587,12 +587,31 @@ HRESULT RuntimeHeapImports::refuse(const char* why,HRESULT hr,const engine_ddi::
 // may run only before anything was allocated, and the two must not be confused in a log.
 HRESULT RuntimeHeapImports::refuse_address(const char* why,HRESULT hr,uint64_t bytes,uint64_t alignment,
                                            uint64_t address) noexcept {
-    report_.refusal=why;
+    report_.refusal=why;report_.line_written=true;
     ddi_refusal("heap import refused (%s): %08lx; %llu bytes, alignment %llu, address %llx (off by %llu)",
                 why,static_cast<unsigned long>(hr),static_cast<unsigned long long>(bytes),
                 static_cast<unsigned long long>(alignment),static_cast<unsigned long long>(address),
                 static_cast<unsigned long long>(alignment?address&(alignment-1):0ull));
     return hr;
+}
+int import_failure_text(char* text,size_t size,const char* call,HRESULT hr,const ImportReport& report,
+                        uint32_t request_flags,const D3D12DDIARG_CREATEHEAP_0001* heap,
+                        const D3D12DDIARG_CREATERESOURCE_0088* resource) noexcept {
+    // The words of refuse() for the same fields, so that one search of a log finds both kinds of line. No heap
+    // (an open) reads as heap flags 0, pool 0, cpu page 0 after "heap none".
+    const auto* r=resource;
+    return std::snprintf(text,size,
+        "heap %s failed at %s: %08lx, vulkan %d; check %s; request flags 0x%x, heap %s, heap flags 0x%x, pool %u, "
+        "cpu page %u, memory type %d, %llu bytes, alignment %llu, address %llx; resource %s (type %u, %llux%u, "
+        "depth %u, mips %u, format %u, samples %u, layout %u, flags 0x%x)",
+        call,import_stage_name(report.stage),static_cast<unsigned long>(hr),int(report.vk_result),
+        report.refusal?report.refusal:"none",request_flags,heap?"given":"none",heap?unsigned(heap->Flags):0u,
+        heap?unsigned(heap->MemoryPool):0u,heap?unsigned(heap->CPUPageProperty):0u,
+        report.memory_type==UINT32_MAX?-1:int(report.memory_type),static_cast<unsigned long long>(report.bytes),
+        static_cast<unsigned long long>(report.alignment),static_cast<unsigned long long>(report.address),
+        r?"given":"none",r?unsigned(r->ResourceType):0u,r?static_cast<unsigned long long>(r->Width):0ull,
+        r?r->Height:0u,r?unsigned(r->DepthOrArraySize):0u,r?unsigned(r->MipLevels):0u,r?unsigned(r->Format):0u,
+        r?r->SampleDesc.Count:0u,r?unsigned(r->Layout):0u,r?unsigned(r->Flags):0u);
 }
 
 // The usage of the buffer probe: what the engine's buffers need from the memory of a buffer import.
@@ -613,20 +632,51 @@ HRESULT RuntimeHeapImports::probe_buffer(uint64_t bytes,VkMemoryRequirements* ne
     *needs={};
     VkBufferCreateInfo probe_info{};probe_info.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     probe_info.size=bytes;probe_info.usage=kBufferProbeUsage;probe_info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
-    VkBuffer probe{};const HRESULT hr=from_vk(create_buffer_(device_,&probe_info,nullptr,&probe));if(FAILED(hr))return hr;
+    VkBuffer probe{};report_.vk_result=create_buffer_(device_,&probe_info,nullptr,&probe);
+    const HRESULT hr=from_vk(report_.vk_result);if(FAILED(hr))return hr;
     if(!probe)return E_UNEXPECTED;
     requirements_(device_,probe,needs);destroy_buffer_(device_,probe,nullptr);
     return S_OK;
 }
 
+void RuntimeHeapImports::log_failure(const char* call,HRESULT hr,uint32_t request_flags,
+                                     const D3D12DDIARG_CREATEHEAP_0001* heap,
+                                     const D3D12DDIARG_CREATERESOURCE_0088* resource) noexcept {
+    report_.line_written=true;
+    char text[560];
+    import_failure_text(text,sizeof(text),call,hr,report_,request_flags,heap,resource);
+    ddi_refusal("%s",text);
+}
+// BD-436: no failed create without a reason line. A check of this module that declines writes its own line (refuse,
+// refuse_address). Every other failure gets the line of the stage where it ended, here, once: a runtime callback,
+// the buffer probe, the ICD's import, the memory type, a malformed request. Before this, such a failure reached
+// engine-ddi as a bare code (E_FAIL for most Vulkan answers, from_vk) and the create slot reported E_OUTOFMEMORY,
+// so a lab log could not say which stage had failed. kShareRequired asks engine-ddi for the surface form and is no
+// failure. The line is a refusal line: written in every flavour, under ddi_refusal_budget. The request's fields are
+// read only when its size is this module's, because a malformed request may be anything.
 HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,engine_ddi::ImportedMemory* out) noexcept {
+    const HRESULT hr=allocate_import(request,out);
+    if(FAILED(hr) && hr!=engine_ddi::kShareRequired && !report_.line_written){
+        const bool whole=request && request->size==sizeof(*request);
+        log_failure("import",hr,whole?request->flags:0u,whole?request->heap:nullptr,whole?request->resource:nullptr);
+    }
+    return hr;
+}
+HRESULT RuntimeHeapImports::adopt(const engine_ddi::AdoptRequest* request,engine_ddi::ImportedMemory* out) noexcept {
+    const HRESULT hr=adopt_import(request,out);
+    if(FAILED(hr) && !report_.line_written)
+        log_failure("open",hr,request && request->size==sizeof(*request)?request->flags:0u,nullptr,nullptr);
+    return hr;
+}
+HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* request,engine_ddi::ImportedMemory* out) noexcept {
     if(out)*out={};
     report_={};report_.stage=ImportStage::Request;
     if(!active_.load() || !domain_.entered() || !initialized_)return E_UNEXPECTED;
     // A retirement point before the memory is asked for, as engine-ddi's resource DDIs are: an application
     // that destroys and then creates at its budget gets the quarantined addresses back first.
     drain(false);
-    if(!request || !out || request->size!=sizeof(*request) || !request->heap || request->reserved || request->reserved2 ||
+    if(!request || !out || request->size!=sizeof(*request) || !request->heap || request->reserved ||
+       request->reserved2 || request->reserved3 ||
        !request->byte_size || !request->alignment || (request->alignment&(request->alignment-1))){
         report_.refusal="malformed request";return E_INVALIDARG;
     }
@@ -634,11 +684,14 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
     // A linear surface is the one request with the linear flag: the primary's three flags on a heap that says
     // PRIMARY, or (BD-075) the shared surface's three on an ordinary GPU-only heap. A primary or a shared
     // resource that engine-ddi could not make linear has no surface here.
+    // BD-435: kMemoryDedicated | kMemoryEngineLayout is a linear 2D texture in the ENGINE LAYOUT form (S26R + BC2A).
     constexpr uint32_t primary_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryPrimary|engine_ddi::kMemoryLinearSurface;
     constexpr uint32_t shared_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable|engine_ddi::kMemoryLinearSurface;
+    constexpr uint32_t engine_layout_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryEngineLayout;
     const bool primary=request->flags==primary_flags;
     const bool shared_surface=request->flags==shared_flags;
     const bool surface=primary||shared_surface;
+    const bool engine_layout_texture=request->flags==engine_layout_flags;
     // BD-133: a surface request that names no runtime resource is one the driver asked for itself (engine-ddi
     // resources.cpp, make_present_copy). Two things follow: its release names no owner (release_owned), and it
     // is never scanned out, whichever form it took - see the scan-out clause below.
@@ -660,7 +713,7 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
     // a question a lab run has to settle once: which heap flags the D3D12 runtime adds for a shared heap. The
     // DDI defines no SHARED bit (d3d12umddi.h, D3D12DDI_HEAP_FLAGS, where 0x1 is the one gap), so the shell
     // cannot name the bit in advance; it names the bits it has no use for and declines (BD-075).
-    if(!surface && (request->flags&~(engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable)))
+    if(!surface && !engine_layout_texture && (request->flags&~(engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable)))
         return refuse("request flags",E_NOTIMPL,*request);
     // A shared surface is one resource's memory: the shareable flag without a dedicated resource would be a
     // heap to place shared resources in later, which needs its own contract (BD-075, S2).
@@ -671,6 +724,29 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
     if(heap.CreationNodeMask>1 || heap.VisibleNodeMask>1)return refuse("node mask",E_NOTIMPL,*request);
     if(!surface && (request->surface_row_pitch || request->surface_layout_size))
         return refuse("surface fields without a surface",E_INVALIDARG,*request);
+    if(!engine_layout_texture && (request->engine_layout_record || request->engine_layout_bytes))
+        return refuse("engine layout record without flag",E_INVALIDARG,*request);
+    BC250_SHARED_RESOURCE engine_texture_record{};
+    if(engine_layout_texture){
+        const auto* r=request->resource;
+        if((heap.Flags&(D3D12DDI_HEAP_FLAG_PRIMARY|D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)) ||
+           heap.CPUPageProperty!=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE ||
+           heap.MemoryPool!=D3D12DDI_MEMORY_POOL_L1 || !r || r->ResourceType!=D3D12DDI_RT_TEXTURE2D ||
+           !request->memory_type_bits || request->alignment>BC250_SHARED_RESOURCE_MAX_ALIGNMENT ||
+           (request->byte_size&4095) || !request->engine_layout_record ||
+           request->engine_layout_bytes!=BC250_SHARED_RESOURCE_BYTES)
+            return refuse("engine layout texture",E_INVALIDARG,*request);
+        if(!Bc250SharedResourceWhyOk(Bc250SharedResourceDecodeWhy(request->engine_layout_record,
+                                                                  request->engine_layout_bytes,&engine_texture_record)))
+            return refuse("engine layout texture record",E_INVALIDARG,*request);
+        if(engine_texture_record.Dimension!=BC250_SHARED_RESOURCE_TEXTURE2D ||
+           engine_texture_record.Width!=r->Width || engine_texture_record.Height!=r->Height ||
+           engine_texture_record.MipLevels!=r->MipLevels || engine_texture_record.ArraySize!=r->DepthOrArraySize ||
+           engine_texture_record.Format!=unsigned(r->Format) ||
+           engine_texture_record.MemoryTypeBits!=request->memory_type_bits ||
+           request->byte_size<engine_texture_record.MemorySize)
+            return refuse("engine layout texture match",E_INVALIDARG,*request);
+    }
     D3DDDIFORMAT surface_format=D3DDDIFMT_UNKNOWN;
     // BD-133: the row of the driver's own Present copy surface of a B8G8R8X8 source, when that is the row (below).
     const AMDGPU_WDDM_SURFACE_FORMAT* own=nullptr;
@@ -790,9 +866,13 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
            request->surface_layout_size>request->byte_size)
             return refuse(primary?"primary layout":"shared surface layout",E_INVALIDARG,*request);
     }
-    // The allocation is raw memory; the engine places the buffer or image in it. A texture is admitted
-    // only as the one resource of a heap without CPU access: CPU-visible texture layouts, primaries and
-    // texture-only heaps for later placement each need their own contract.
+    // The allocation is raw memory; the engine places the buffer or image in it. A texture is admitted only as
+    // the one resource of a heap (a committed resource): primaries and texture-only heaps for later placement
+    // each need their own contract. BD-430: on a CPU-visible heap the engine places the texture in the heap's
+    // memory, with the tiling it has on every heap, and describes that tiling to the runtime (engine ABI V16).
+    // Such a heap must be in L0 and allow buffers, because the engine accepts a CPU-visible heap only when it
+    // allows buffers (V10). The memory type follows the rules of a buffer on the same heap, systemwide coherency
+    // included (below); the engine checks the texture's own memory types when it places the texture.
     bool texture=false;
     if(request->resource)switch(request->resource->ResourceType){
     case D3D12DDI_RT_BUFFER:break;
@@ -801,9 +881,9 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
     }
     constexpr unsigned textures=D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES;
     if(texture){
+        const bool cpu_visible=heap.CPUPageProperty!=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
         if(!(request->flags&engine_ddi::kMemoryDedicated) || !(unsigned(heap.Flags)&(textures|D3D12DDI_HEAP_FLAG_BUFFERS)) ||
-           heap.CPUPageProperty!=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE ||
-           (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE))
+           (cpu_visible && (heap.MemoryPool!=D3D12DDI_MEMORY_POOL_L0 || !(heap.Flags&D3D12DDI_HEAP_FLAG_BUFFERS))))
             return refuse("texture on this heap",E_NOTIMPL,*request);
     } else if(!(heap.Flags&D3D12DDI_HEAP_FLAG_BUFFERS))return refuse("buffer heap",E_NOTIMPL,*request);
     // BD-217: select the supported sharing representation before allocating.
@@ -855,6 +935,12 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
                 request->surface_row_pitch,surface_format,request->byte_size,request->rt_owner.handle,
                 ddi_experiment("present-cached"),!ddi_experiment("present-noprimary"),surface_scanout,
                 driver_surface);
+        if(FAILED(hr))return hr;
+    } else if(engine_layout_texture){
+        report_.stage=ImportStage::Surface;
+        bits=request->memory_type_bits;alignment=std::max<uint64_t>(4096,request->alignment);
+        hr=allocation.prepare_engine_layout_texture(engine_texture_record,request->byte_size,alignment,
+                                                    request->rt_owner.handle);
         if(FAILED(hr))return hr;
     } else {
     report_.stage=ImportStage::Probe;
@@ -939,6 +1025,8 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
         // no line said which stage declined; it now answers through the module's refusal, like every other one.
         if(address&(alignment-1))
             hr=refuse_address("address alignment",E_INVALIDARG,allocation.held,alignment,address);
+        else if(!bc250_hosted_va_importable(address,allocation.held))
+            hr=refuse_address("address range",E_INVALIDARG,allocation.held,alignment,address);
     }
     if(hr==S_OK){
         report_.stage=ImportStage::Import;
@@ -951,7 +1039,7 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
         VkMemoryAllocateInfo info{};info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;info.pNext=&flags;
         info.allocationSize=host.size;info.memoryTypeIndex=type;
         VkDeviceMemory imported=VK_NULL_HANDLE;
-        hr=from_vk(allocate_(device_,&info,nullptr,&imported));
+        report_.vk_result=allocate_(device_,&info,nullptr,&imported);hr=from_vk(report_.vk_result);
         if(hr==S_OK && !imported)hr=E_UNEXPECTED;
         if(hr==S_OK){
             // BD-052: the residency reference this import took goes back here, before the record is
@@ -983,7 +1071,7 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
 // device and destroys it itself. Everything after the callback is the same work allocate() does, in the same
 // order and for the same reasons (trial 153: the VA must not leave before the allocation is resident), and
 // with the same hand-back of the residency reference inside this DDI (BD-052).
-HRESULT RuntimeHeapImports::adopt(const engine_ddi::AdoptRequest* request,engine_ddi::ImportedMemory* out) noexcept {
+HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request,engine_ddi::ImportedMemory* out) noexcept {
     if(out)*out={};
     report_={};report_.stage=ImportStage::Request;
     if(!active_.load() || !domain_.entered() || !initialized_)return E_UNEXPECTED;
@@ -1070,6 +1158,8 @@ HRESULT RuntimeHeapImports::adopt(const engine_ddi::AdoptRequest* request,engine
         report_.stage=ImportStage::AddressAlignment;report_.address=address;
         if(address&(alignment-1))
             hr=refuse_address("address alignment",E_INVALIDARG,request->byte_size,alignment,address);
+        else if(!bc250_hosted_va_importable(address,request->byte_size))
+            hr=refuse_address("address range",E_INVALIDARG,request->byte_size,alignment,address);
     }
     if(hr==S_OK){
         report_.stage=ImportStage::Import;
@@ -1080,7 +1170,7 @@ HRESULT RuntimeHeapImports::adopt(const engine_ddi::AdoptRequest* request,engine
         VkMemoryAllocateInfo info{};info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;info.pNext=&flags;
         info.allocationSize=host.size;info.memoryTypeIndex=type;
         VkDeviceMemory imported=VK_NULL_HANDLE;
-        hr=from_vk(allocate_(device_,&info,nullptr,&imported));
+        report_.vk_result=allocate_(device_,&info,nullptr,&imported);hr=from_vk(report_.vk_result);
         if(hr==S_OK && !imported)hr=E_UNEXPECTED;
         if(hr==S_OK){
             // BD-052, as in allocate(): the reference goes back before the record is published and before

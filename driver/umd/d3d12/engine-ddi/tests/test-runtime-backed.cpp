@@ -53,6 +53,10 @@ HRESULT APIENTRY stub_allocate(void* shell, const engine_ddi::MemoryRequest* req
     m.last_alignment = request->alignment;
     m.last_row_pitch = request->surface_row_pitch;
     m.last_layout_size = request->surface_layout_size;
+    m.last_engine_layout_bytes = request->engine_layout_bytes;
+    m.last_engine_layout_record = BC250_SHARED_RESOURCE{};
+    if (request->engine_layout_record && request->engine_layout_bytes == sizeof(BC250_SHARED_RESOURCE))
+        std::memcpy(&m.last_engine_layout_record, request->engine_layout_record, sizeof(BC250_SHARED_RESOURCE));
     m.dedicated += (request->flags & engine_ddi::kMemoryDedicated) ? 1u : 0u;
     VkBufferCreateInfo probe_info{};
     probe_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;

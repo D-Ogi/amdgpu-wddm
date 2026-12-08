@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "memory-registry.h"
+#include "../../contract/bc250_hosted_va.h"
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -34,6 +35,7 @@ static HRESULT APIENTRY destroy_queue(HANDLE d,const D3DDDI_DESTROYPAGINGQUEUE* 
 }
 static HRESULT APIENTRY map(HANDLE d,D3DDDI_MAPGPUVIRTUALADDRESS* a){
     assert(d==device && a->hPagingQueue==5 && a->hAllocation>100 && a->SizeInPages==16);
+    assert(!a->BaseAddress && a->MinimumAddress==BC250_HOSTED_VA_MIN && a->MaximumAddress==BC250_HOSTED_VA_MAX);
     callback('M');a->VirtualAddress=mapped_address;a->PagingFenceValue=7;return map_result;
 }
 static HRESULT APIENTRY free_va(HANDLE d,const D3DDDICB_FREEGPUVIRTUALADDRESS* a){

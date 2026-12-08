@@ -226,6 +226,8 @@ try {
         Write-Host 'native engine-ddi.lib: no harness_ symbols'
         Invoke-Step 'native policy test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:native-policy-test.exe (Join-Path $src 'tests\native-policy-test.cpp') engine-ddi.lib }
         Invoke-Step 'native policy test' { & .\native-policy-test.exe }
+        Invoke-Step 'surface layout test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:surface-layout-test.exe (Join-Path $src 'tests\surface-layout-test.cpp') }
+        Invoke-Step 'surface layout test' { & .\surface-layout-test.exe }
         # The ENGINE LAYOUT adapter (shared-resource.h) has no engine call, so its host test needs no engine.
         Invoke-Step 'shared resource adapter test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:shared-resource-test.exe (Join-Path $src 'tests\shared-resource-test.cpp') engine-ddi.lib }
         Invoke-Step 'shared resource adapter test' { & .\shared-resource-test.exe }

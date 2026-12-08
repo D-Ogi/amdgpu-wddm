@@ -390,6 +390,10 @@ public:
                        adopt};
         result=engine_ddi::create_device_context(&context,&context_);stage("DeviceContext",result);
         if(result!=S_OK)return result;
+        if(access_.caps){
+            result=engine_ddi::set_surface_layouts(context_,access_.caps);stage("SurfaceLayouts",result);
+            if(result!=S_OK)return result;
+        }
         // BD-373: the device identity of the ENGINE LAYOUT open, from the engine's own physical device. Without it
         // the open of such a shared resource is refused by name and the device is otherwise unchanged, so a query
         // that gives no UUID is a stage line, not a failed device.

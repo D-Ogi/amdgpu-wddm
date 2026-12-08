@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "runtime-surface-allocation.h"
 #include "runtime-surface-format.h"
+#include "../../contract/bc250_hosted_va.h"
 #include "../../contract/bc250_shared_resource_alloc.h"
 #include <cstring>
 namespace bc250::umd {
@@ -147,12 +148,17 @@ HRESULT map_runtime_surface(RuntimeDevice &device,const SurfacePagingQueue &queu
         !device.KTCallbacks.pfnMapGpuVirtualAddressCb || !device.KTCallbacks.pfnMakeResidentCb) return E_INVALIDARG;
     if (*queue.cpu==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
     const UINT64 rounded=runtime_surface_mapped_bytes(bytes);
+    if (rounded>BC250_HOSTED_VA_MAX-BC250_HOSTED_VA_MIN) return E_INVALIDARG;
+    // BD-436: bound the mapping to the hosted-import VA window [BC250_HOSTED_VA_MIN, BC250_HOSTED_VA_MAX)
+    // so VidMm keeps imported surfaces below bit 46 (RADV_WDDM2_PRT_CONTROL_MASK).
     D3DDDI_MAPGPUVIRTUALADDRESS map{}; map.hPagingQueue=queue.queue; map.hAllocation=allocation;
+    map.MinimumAddress=BC250_HOSTED_VA_MIN; map.MaximumAddress=BC250_HOSTED_VA_MAX;
     map.SizeInPages=rounded/4096; map.Protection.Write=1;
     HRESULT hr=device.KTCallbacks.pfnMapGpuVirtualAddressCb(device.hDevice,&map);
     if (FAILED(hr) && hr!=E_PENDING) return hr;
     out.address=map.VirtualAddress; out.bytes=rounded; out.fence=map.PagingFenceValue;
-    if (!out.address || out.address>UINT64_MAX-rounded || (hr==E_PENDING && !out.fence)) return E_FAIL;
+    if (!bc250_hosted_va_in_window(out.address,rounded,BC250_HOSTED_VA_MIN,BC250_HOSTED_VA_MAX) ||
+        (hr==E_PENDING && !out.fence)) return E_FAIL;
     D3DDDI_MAKERESIDENT resident{}; resident.hPagingQueue=queue.queue;
     resident.NumAllocations=1; resident.AllocationList=&allocation;
     hr=device.KTCallbacks.pfnMakeResidentCb(device.hDevice,&resident);

@@ -64,7 +64,16 @@ constexpr uint32_t kCategoryMask =
 HRESULT to_api_desc(DeviceContext* c, const D3D12DDIARG_CREATERESOURCE_0088& in, D3D12_RESOURCE_DESC1& out) noexcept {
     out = D3D12_RESOURCE_DESC1{};
     if (in.ResourceType < D3D12DDI_RT_BUFFER || in.ResourceType > D3D12DDI_RT_TEXTURE3D) return E_INVALIDARG;
-    if (in.Layout > D3D12DDI_TL_64KB_TILE_STANDARD_SWIZZLE) return E_INVALIDARG;
+    D3D12_TEXTURE_LAYOUT api_layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    if (in.Layout <= D3D12DDI_TL_64KB_TILE_STANDARD_SWIZZLE) {
+        api_layout = static_cast<D3D12_TEXTURE_LAYOUT>(in.Layout);
+    } else if (in.ResourceType != D3D12DDI_RT_BUFFER && c && c->surface_layouts.has_layout(in.Layout)) {
+        // Device-dependent layout returned by CheckResourceAllocationInfo (V16): the engine chooses the same
+        // optimal tiling under D3D12_TEXTURE_LAYOUT_UNKNOWN.
+        api_layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    } else {
+        return E_INVALIDARG;
+    }
     if (in.pRowMajorLayout) {                           // a custom row-major layout has no API form
         // The pointee is not read: it is refused unread, whatever Layout says about its meaning.
         log_line("resource description: row-major layout given (type %d, layout %d): E_NOTIMPL",
@@ -78,7 +87,7 @@ HRESULT to_api_desc(DeviceContext* c, const D3D12DDIARG_CREATERESOURCE_0088& in,
     out.MipLevels = in.MipLevels;
     out.Format = in.Format;
     out.SampleDesc = in.SampleDesc;
-    out.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(in.Layout);
+    out.Layout = api_layout;
     // A packed video format is its storage (internal.h, StoredFormat): a 2D texture of one sample, and of one mip level
     // for a 4:2:2 format, whose mip widths in pixels and in elements part ways (6 pixels are 3 elements, the next
     // level 3 pixels, 2 elements, while the image's next level is 1 element). Sizing and creation both come here.
@@ -197,6 +206,23 @@ void free_castable(DXGI_FORMAT* formats) noexcept {
     live_castable_copies.fetch_sub(1);
 #endif
     delete[] formats;
+}
+
+// BD-101. The code the create slot reports to the runtime is clamped to E_OUTOFMEMORY (admitted_create_failure), so
+// this line must not mislead: it says whether the refusal was an argument refusal (two lab sessions read
+// "0x8007000e, out of memory" for a 4 MiB alignment refusal with 8 GB free). BD-430: it prints the request that
+// the shell received, with the DDI heap flags, and not the engine's heap description: the engine form of the DDI
+// flags 0xae is 0x0 (no DENY flag), so the line printed 0x0 beside the shell's 0xae for one call.
+int memory_refusal_text(char* out, size_t size, HRESULT hr, const MemoryRequest& request) noexcept {
+    const bool argument = hr == E_INVALIDARG || hr == E_NOTIMPL;
+    return std::snprintf(out, size,
+                         "heap: the shell refused the memory request: %08lx%s; it is reported as %08lx, the only code "
+                         "this slot may report (%llu bytes, alignment %llu, request flags 0x%x, DDI heap flags 0x%x)",
+                         static_cast<unsigned long>(hr), argument ? " - an argument refusal, not a memory shortage" : "",
+                         static_cast<unsigned long>(admitted_create_failure(hr)),
+                         static_cast<unsigned long long>(request.byte_size),
+                         static_cast<unsigned long long>(request.alignment), static_cast<unsigned>(request.flags),
+                         request.heap ? static_cast<unsigned>(request.heap->Flags) : 0u);
 }
 
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
@@ -487,6 +513,140 @@ HRESULT place_linear(DeviceContext* c, Backing* b, const D3D12_RESOURCE_DESC1& d
     return place_linear_at(c, b, desc, state, clear, surface, out);
 }
 
+// BD-373 step 4 / BD-435: the engine's LINEAR image of a texture description, its layouts and its create facts, before
+// any memory exists (engine ABI 1.11 QueryLinearImageLayouts). The layouts are in the engine's order, layer-major then
+// mip, the order of the contract's LayoutHash.
+struct EngineLayoutImage {
+    BC250_VKD3D_LINEAR_IMAGE_INFO info;
+    BC250_VKD3D_LINEAR_IMAGE_CREATE create;
+    BC250_VKD3D_SUBRESOURCE_LAYOUT* layouts = nullptr;
+    uint32_t count = 0;
+    EngineLayoutImage() noexcept : info{}, create{} {}
+    EngineLayoutImage(const EngineLayoutImage&) = delete;
+    EngineLayoutImage& operator=(const EngineLayoutImage&) = delete;
+    ~EngineLayoutImage() { delete[] layouts; }
+};
+
+HRESULT query_engine_layout_image(DeviceContext* c, const D3D12_RESOURCE_DESC1& desc, EngineLayoutImage* out,
+                                  EngineLinearImage* image) noexcept {
+    *image = EngineLinearImage{};
+    if (!c->funcs.QueryLinearImageLayouts || !c->funcs.CreateLinearPlacedResource2) return E_NOTIMPL;
+    const uint32_t count = uint32_t{desc.MipLevels} * desc.DepthOrArraySize;
+    delete[] out->layouts;
+    out->layouts = new (std::nothrow) BC250_VKD3D_SUBRESOURCE_LAYOUT[count]();
+    if (!out->layouts) {
+        out->count = 0;
+        return E_OUTOFMEMORY;
+    }
+    out->count = count;
+    out->info.Size = sizeof(out->info);
+    out->create.Size = sizeof(out->create);
+    const HRESULT hr = c->funcs.QueryLinearImageLayouts(c->device, &desc, &out->info, &out->create, count, out->layouts);
+    if (FAILED(hr)) {
+        log_line("engine layout: the engine has no linear image for format %d, %llux%u, %u mips, %u layers: %08lx",
+                 static_cast<int>(desc.Format), static_cast<unsigned long long>(desc.Width), desc.Height,
+                 unsigned{desc.MipLevels}, unsigned{desc.DepthOrArraySize}, static_cast<unsigned long>(hr));
+        return hr;
+    }
+    uint64_t hash = BC250_SR_FNV_BASIS;
+    for (uint32_t i = 0; i < count; ++i) {
+        const BC250_VKD3D_SUBRESOURCE_LAYOUT& l = out->layouts[i];
+        hash = Bc250SharedResourceLayoutAdd(hash, l.Offset, l.RowPitch, l.ArrayPitch, l.DepthPitch);
+    }
+    image->vk_format = out->create.VkFormat;
+    image->create_flags = out->create.CreateFlags;
+    image->create_usage = out->create.CreateUsage;
+    image->memory_type_bits = out->info.MemoryTypeBits;
+    image->memory_size = out->info.MemorySize;
+    image->memory_alignment = out->info.MemoryAlignment;
+    image->layout_hash = hash;
+    return S_OK;
+}
+
+// The engine's LINEAR image at offset 0 of the backing. The bound image must be the one the query described: the
+// record and the allocation were built from that answer.
+HRESULT place_engine_layout_image(DeviceContext* c, Backing* b, const D3D12_RESOURCE_DESC1& desc,
+                                  D3D12_RESOURCE_STATES state, const EngineLayoutImage& queried,
+                                  ID3D12Resource** out, const D3D12_CLEAR_VALUE* clear = nullptr) noexcept {
+    *out = nullptr;
+    EngineLayoutImage bound;
+    bound.layouts = new (std::nothrow) BC250_VKD3D_SUBRESOURCE_LAYOUT[queried.count]();
+    if (!bound.layouts) return E_OUTOFMEMORY;
+    bound.count = queried.count;
+    bound.info.Size = sizeof(bound.info);
+    bound.create.Size = sizeof(bound.create);
+    ID3D12Resource* engine = nullptr;
+    HRESULT hr = c->funcs.CreateLinearPlacedResource2(c->device, b->heap, 0, &desc, static_cast<UINT32>(state), clear,
+                                                      __uuidof(ID3D12Resource), reinterpret_cast<void**>(&engine),
+                                                      &bound.info, &bound.create, bound.count, bound.layouts);
+    if (SUCCEEDED(hr) && !engine) hr = E_UNEXPECTED;
+    if (FAILED(hr)) {
+        log_line("engine layout: the engine refused the linear image on the backing: %08lx",
+                 static_cast<unsigned long>(hr));
+        return hr;
+    }
+    if (std::memcmp(&bound.info, &queried.info, sizeof(bound.info)) ||
+        std::memcmp(&bound.create, &queried.create, sizeof(bound.create)) ||
+        std::memcmp(bound.layouts, queried.layouts, sizeof(*bound.layouts) * bound.count)) {
+        log_line("engine layout: the bound linear image differs from the query (memory %llu/%llu, VkFormat %u/%u)",
+                 static_cast<unsigned long long>(bound.info.MemorySize),
+                 static_cast<unsigned long long>(queried.info.MemorySize), bound.create.VkFormat,
+                 queried.create.VkFormat);
+        engine->Release();
+        return E_FAIL;
+    }
+    *out = engine;
+    return S_OK;
+}
+
+HRESULT place_engine_layout_image_initial(DeviceContext* c, Backing* b, const D3D12_RESOURCE_DESC1& desc,
+                                          D3D12DDI_BARRIER_LAYOUT layout, const D3D12DDI_CLEAR_VALUES* clear,
+                                          const EngineLayoutImage& queried, ID3D12Resource** out) noexcept {
+    *out = nullptr;
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+    const HRESULT legacy = initial_layout(desc, &layout, &state);
+    if (FAILED(legacy)) return legacy;
+    return place_engine_layout_image(c, b, desc, state, queried, out, clear_value(desc, clear));
+}
+
+// BD-435: D3D11 bind flags carried by an S26R texture record, mapped positively from the DDI resource flags.
+uint32_t engine_layout_texture_binds(UINT flags) noexcept {
+    uint32_t bind = 0;
+    if (flags & D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE) bind |= BC250_SR_BIND_SHADER_RESOURCE;
+    if (flags & D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET) bind |= BC250_SR_BIND_RENDER_TARGET;
+    if (flags & D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS) bind |= BC250_SR_BIND_UNORDERED_ACCESS;
+    return bind;
+}
+
+// BD-435: committed 2D textures with simultaneous access outside the LB7A shared surface envelope that may use the
+// ENGINE LAYOUT form (S26R + BC2A, bc250_shared_resource.h). Ordinary private textures (without simultaneous access)
+// stay outside this path so games keep OPTIMAL tiling and compression.
+bool engine_layout_texture_shape(const DeviceContext* c, const D3D12DDIARG_CREATEHEAP_0001& heap,
+                                 const D3D12_RESOURCE_DESC1& desc,
+                                 const D3D12DDIARG_CREATERESOURCE_0088& in) noexcept {
+    if (!c->identity.known || !c->funcs.QueryLinearImageLayouts || !c->funcs.CreateLinearPlacedResource2) return false;
+    if (heap.Flags & (D3D12DDI_HEAP_FLAG_PRIMARY | D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)) return false;
+    if (heap.CPUPageProperty != D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE) return false;
+    if (heap.MemoryPool != D3D12DDI_MEMORY_POOL_L1) return false;
+    if (!(heap.Flags & category_of(desc))) return false;
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return false;
+    if (!(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS)) return false;
+    if (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER |
+                      D3D12_RESOURCE_FLAG_VIDEO_DECODE_REFERENCE_ONLY |
+                      D3D12_RESOURCE_FLAG_VIDEO_ENCODE_REFERENCE_ONLY |
+                      D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE))
+        return false;
+    if (!desc.Width || desc.Width > BC250_SR_MAX_EDGE || !desc.Height || desc.Height > BC250_SR_MAX_EDGE) return false;
+    if (!desc.MipLevels || desc.MipLevels > BC250_SR_MAX_MIPS || !desc.DepthOrArraySize ||
+        desc.DepthOrArraySize > BC250_SR_MAX_LAYERS)
+        return false;
+    if (desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality) return false;
+    if (desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN && desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR) return false;
+    if (desc.Format == DXGI_FORMAT_UNKNOWN || desc.Format != in.Format) return false;
+    if (in.NumCastableFormats) return false;
+    return true;
+}
+
 // The engine's reserved (tiled) resource: no memory until UpdateTileMappings maps heap tiles into it (tiles.cpp).
 // The engine refuses a reserved texture when its tiled resources tier is 0; a format it cannot make sparse becomes
 // its committed fallback, on which tile mappings are ignored (vkd3d-proton d3d12_resource_create_reserved).
@@ -618,7 +778,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             return S_OK;
         }
         if (!base->backing) return E_INVALIDARG;        // a reserved resource names no heap memory
-        if (base->backing->linear) {
+        if (base->backing->linear || base->backing->engine_layout) {
             log_line("placed: the base is a linear surface, its memory holds that image alone");
             return E_INVALIDARG;
         }
@@ -645,6 +805,9 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     heap_desc = &sized;
     uint64_t need = 0, align = 0;
     LinearSurface surface{};
+    EngineLayoutImage engine_queried;
+    BC250_SHARED_RESOURCE engine_record{};
+    bool engine_layout = false;
     // The linear primary: a failure of the query fails the create, no other tiling takes its place.
     bool linear = res_desc && c->mode == MemoryMode::RuntimeBacked &&
                   (sized.Flags & D3D12DDI_HEAP_FLAG_PRIMARY) &&
@@ -654,13 +817,36 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     // envelope. The first request has no linear layout; kShareRequired asks for it.
     const bool shareable = res_desc && !linear && c->mode == MemoryMode::RuntimeBacked &&
                            shared_surface_shape(sized, desc, *res_desc);
-    // BD-408: the DDI does not say that a create is shared, so a shared texture outside the envelope gets an
+    // BD-435: a simultaneous-access 2D texture outside the LB7A shared surface envelope uses the ENGINE LAYOUT form
+    // (S26R + BC2A, BD-373) when the engine has a linear image for it (ABI 1.11 V15) and the device identity is known.
+    // A shape the engine cannot make linear (for example a block-compressed format) falls back to the ordinary
+    // OPTIMAL create and logs the hint line below.
+    if (res_desc && !linear && !shareable && c->mode == MemoryMode::RuntimeBacked && sized.ByteSize &&
+        engine_layout_texture_shape(c, sized, desc, *res_desc)) {
+        const D3D12_RESOURCE_DESC1 d = linear_desc(desc);
+        EngineLinearImage image{};
+        if (SUCCEEDED(query_engine_layout_image(c, d, &engine_queried, &image)) &&
+            creator_texture_record(d, engine_layout_texture_binds(res_desc->Flags), c->identity, image,
+                                   &engine_record)) {
+            const uint64_t el_align = std::max<uint64_t>(kLinearPage, engine_queried.info.MemoryAlignment);
+            if (el_align <= BC250_SHARED_RESOURCE_MAX_ALIGNMENT &&
+                engine_queried.info.MemorySize <= BC250_SR_MEMORY_MAX) {
+                const uint64_t el_need = (engine_queried.info.MemorySize + el_align - 1) & ~(el_align - 1);
+                if (el_need >= engine_queried.info.MemorySize && el_need <= BC250_SR_MEMORY_MAX) {
+                    engine_layout = true;
+                    need = el_need;
+                    align = el_align;
+                }
+            }
+        }
+    }
+    // BD-408: the DDI does not say that a create is shared, so a shared texture outside both envelopes gets an
     // ordinary allocation with no record, and only its open fails, in this process or in another one. The closest
     // signal the DDI gives is simultaneous access: the D3D12 translation layer (D3D9On12, D3D11On12) asks for it on
     // every shared resource it creates (D3D12TranslationLayer Resource.cpp, the compatibility create). Such a
-    // texture outside the envelope gets one line, under the refusal budget, so that the next shape like format 88
-    // is visible at its create. The line is a hint, not a refusal: the create continues unchanged.
-    if (res_desc && !linear && !shareable && c->mode == MemoryMode::RuntimeBacked &&
+    // texture outside both envelopes gets one line, under the refusal budget, so that the next unshareable shape is
+    // visible at its create. The line is a hint, not a refusal: the create continues unchanged.
+    if (res_desc && !linear && !shareable && !engine_layout && c->mode == MemoryMode::RuntimeBacked &&
         desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
         (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))
         log_refusal("shared surface: a texture with simultaneous access is outside the shared surface envelope; if it "
@@ -680,6 +866,11 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             if (sized.ByteSize != kSizeOfResource && sized.ByteSize < need)
                 log_line("linear surface: the heap has %llu bytes, the surface needs %llu",
                          static_cast<unsigned long long>(sized.ByteSize), static_cast<unsigned long long>(need));
+        } else if (engine_layout) {
+            // The runtime sized the heap from the tiled query, so the heap becomes this linear image's backing,
+            // exactly as a shared surface retry does.
+            sized.ByteSize = need;
+            sized.Alignment = 0;
         } else {
             // A heap alignment below the default is the small placement alignment the resource was granted: its
             // size is the one for that alignment (a 16 KB texture in a 16 KB heap), and place() picks it again.
@@ -742,7 +933,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     D3D12_HEAP_DESC hd{};
     HRESULT hr = heap_desc_of(sized, hd);
     if (FAILED(hr)) return hr;
-    if (linear) narrow_heap_to_image(hd);
+    if (linear || engine_layout) narrow_heap_to_image(hd);
 
     ID3D12Heap* heap = nullptr;
     ImportedMemory memory{};
@@ -768,10 +959,17 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
                 request.memory_type_bits = surface.info.MemoryTypeBits;
                 request.surface_row_pitch = static_cast<uint32_t>(surface.info.RowPitch);
                 request.surface_layout_size = surface.info.LayoutSize;
+            } else if (engine_layout) {
+                request.flags = kMemoryDedicated | kMemoryEngineLayout;
+                request.alignment = align;
+                request.memory_type_bits = engine_queried.info.MemoryTypeBits;
+                request.engine_layout_record = &engine_record;
+                request.engine_layout_bytes = sizeof(engine_record);
             }
             return request;
         };
-        hr = import_memory(c, build_request(shareable), &memory);
+        MemoryRequest request = build_request(shareable);
+        hr = import_memory(c, request, &memory);
         if (hr == kShareRequired) {
             // BD-075, BD-217: the shell requests a shared-capable surface before
             // allocating. Obtain the actual linear layout before the retry.
@@ -805,7 +1003,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             hr = heap_desc_of(sized, hd);
             if (FAILED(hr)) return hr;
             narrow_heap_to_image(hd);
-            hr = import_memory(c, build_request(true), &memory);
+            request = build_request(true);
+            hr = import_memory(c, request, &memory);
         }
         if (FAILED(hr)) {
             // BD-101. The code this slot reports to the runtime is clamped to E_OUTOFMEMORY, because a create
@@ -814,18 +1013,12 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             // removed reason to DXGI_ERROR_DRIVER_INTERNAL_ERROR (windows-driver-docs display
             // handling-errors.md; measured on this slot in BD-075, where E_NOTIMPL cost the device in all 13
             // shared-resource cells). Passing an argument refusal through as E_INVALIDARG would therefore turn
-            // a failed create into a lost device, which is worse than the wrong code. So the line is the place
-            // that must not mislead, and it says which of the two this was: two lab sessions read
-            // "0x8007000e, out of memory" for a 4 MiB alignment refusal with 8 GB free. The shell's own
-            // "heap import refused" line of the same call names the stage that declined.
-            const bool argument = hr == E_INVALIDARG || hr == E_NOTIMPL;
-            log_refusal("heap: the shell refused the memory request: %08lx%s; it is reported as %08lx, the only "
-                        "code this slot may report (%llu bytes, alignment %llu, heap flags 0x%x)",
-                        static_cast<unsigned long>(hr),
-                        argument ? " - an argument refusal, not a memory shortage" : "",
-                        static_cast<unsigned long>(admitted_create_failure(hr)),
-                        static_cast<unsigned long long>(hd.SizeInBytes),
-                        static_cast<unsigned long long>(hd.Alignment), static_cast<unsigned>(hd.Flags));
+            // a failed create into a lost device, which is worse than the wrong code. The line says which of the
+            // two this was (memory_refusal_text), for the request the shell refused; the shell's own "heap import
+            // refused" line of the same call names the stage that declined.
+            char text[400];
+            memory_refusal_text(text, sizeof(text), hr, request);
+            log_refusal("%s", text);
             return hr;
         }
         hr = engine_heap_from_memory(c, hd, memory, &heap);
@@ -857,12 +1050,16 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     b->memory = memory;
     b->dedicated = res_desc != nullptr;
     b->linear = linear;
+    b->engine_layout = engine_layout;
 
     ID3D12Resource* engine = nullptr;
     if (res_desc) {
         hr = linear ? place_linear(c, b, desc, res_desc->InitialBarrierLayout, clear, surface, &engine)
-                    : place(c, b, 0, desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
-                            res_desc->pCastableFormats, &engine);
+             : engine_layout
+                 ? place_engine_layout_image_initial(c, b, linear_desc(desc), res_desc->InitialBarrierLayout, clear,
+                                                     engine_queried, &engine)
+                 : place(c, b, 0, desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
+                         res_desc->pCastableFormats, &engine);
         if (FAILED(hr)) {
             backing_release(b);
             return hr;
@@ -1143,90 +1340,6 @@ HRESULT open_shared_surface(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* a
     return S_OK;
 }
 
-// BD-373 step 4: the engine's LINEAR image of a texture plan, its layouts and its create facts, before any memory
-// exists (engine ABI 1.11 QueryLinearImageLayouts). The layouts are the engine's order, layer-major then mip, the
-// order of the contract's LayoutHash.
-struct EngineLayoutImage {
-    BC250_VKD3D_LINEAR_IMAGE_INFO info;
-    BC250_VKD3D_LINEAR_IMAGE_CREATE create;
-    BC250_VKD3D_SUBRESOURCE_LAYOUT* layouts = nullptr;
-    uint32_t count = 0;
-    EngineLayoutImage() noexcept : info{}, create{} {}
-    EngineLayoutImage(const EngineLayoutImage&) = delete;
-    EngineLayoutImage& operator=(const EngineLayoutImage&) = delete;
-    ~EngineLayoutImage() { delete[] layouts; }
-};
-
-HRESULT query_engine_layout_image(DeviceContext* c, const D3D12_RESOURCE_DESC1& desc, EngineLayoutImage* out,
-                                  EngineLinearImage* image) noexcept {
-    *image = EngineLinearImage{};
-    if (!c->funcs.QueryLinearImageLayouts || !c->funcs.CreateLinearPlacedResource2) return E_NOTIMPL;
-    const uint32_t count = uint32_t{desc.MipLevels} * desc.DepthOrArraySize;
-    out->layouts = new (std::nothrow) BC250_VKD3D_SUBRESOURCE_LAYOUT[count]();
-    if (!out->layouts) return E_OUTOFMEMORY;
-    out->count = count;
-    out->info.Size = sizeof(out->info);
-    out->create.Size = sizeof(out->create);
-    const HRESULT hr = c->funcs.QueryLinearImageLayouts(c->device, &desc, &out->info, &out->create, count, out->layouts);
-    if (FAILED(hr)) {
-        log_line("engine layout open: the engine has no linear image for format %d, %llux%u, %u mips, %u layers: "
-                 "%08lx",
-                 static_cast<int>(desc.Format), static_cast<unsigned long long>(desc.Width), desc.Height,
-                 unsigned{desc.MipLevels}, unsigned{desc.DepthOrArraySize}, static_cast<unsigned long>(hr));
-        return hr;
-    }
-    uint64_t hash = BC250_SR_FNV_BASIS;
-    for (uint32_t i = 0; i < count; ++i) {
-        const BC250_VKD3D_SUBRESOURCE_LAYOUT& l = out->layouts[i];
-        hash = Bc250SharedResourceLayoutAdd(hash, l.Offset, l.RowPitch, l.ArrayPitch, l.DepthPitch);
-    }
-    image->vk_format = out->create.VkFormat;
-    image->create_flags = out->create.CreateFlags;
-    image->create_usage = out->create.CreateUsage;
-    image->memory_type_bits = out->info.MemoryTypeBits;
-    image->memory_size = out->info.MemorySize;
-    image->memory_alignment = out->info.MemoryAlignment;
-    image->layout_hash = hash;
-    return S_OK;
-}
-
-// The engine's LINEAR image at offset 0 of the backing. The bound image must be the one the query described: the
-// match rule proved that one, and the memory was adopted for it.
-HRESULT place_engine_layout_image(DeviceContext* c, Backing* b, const D3D12_RESOURCE_DESC1& desc,
-                                  D3D12_RESOURCE_STATES state, const EngineLayoutImage& queried,
-                                  ID3D12Resource** out) noexcept {
-    *out = nullptr;
-    EngineLayoutImage bound;
-    bound.layouts = new (std::nothrow) BC250_VKD3D_SUBRESOURCE_LAYOUT[queried.count]();
-    if (!bound.layouts) return E_OUTOFMEMORY;
-    bound.count = queried.count;
-    bound.info.Size = sizeof(bound.info);
-    bound.create.Size = sizeof(bound.create);
-    ID3D12Resource* engine = nullptr;
-    HRESULT hr = c->funcs.CreateLinearPlacedResource2(c->device, b->heap, 0, &desc, static_cast<UINT32>(state), nullptr,
-                                                      __uuidof(ID3D12Resource), reinterpret_cast<void**>(&engine),
-                                                      &bound.info, &bound.create, bound.count, bound.layouts);
-    if (SUCCEEDED(hr) && !engine) hr = E_UNEXPECTED;
-    if (FAILED(hr)) {
-        log_line("engine layout open: the engine refused the linear image on the adopted memory: %08lx",
-                 static_cast<unsigned long>(hr));
-        return hr;
-    }
-    if (std::memcmp(&bound.info, &queried.info, sizeof(bound.info)) ||
-        std::memcmp(&bound.create, &queried.create, sizeof(bound.create)) ||
-        std::memcmp(bound.layouts, queried.layouts, sizeof(*bound.layouts) * bound.count)) {
-        log_line("engine layout open: the bound linear image differs from the query (memory %llu/%llu, VkFormat "
-                 "%u/%u)",
-                 static_cast<unsigned long long>(bound.info.MemorySize),
-                 static_cast<unsigned long long>(queried.info.MemorySize), bound.create.VkFormat,
-                 queried.create.VkFormat);
-        engine->Release();
-        return E_FAIL;
-    }
-    *out = engine;
-    return S_OK;
-}
-
 // BD-373: the open of the ENGINE LAYOUT form (S26R + BC2A). The adapter (shared-resource.h) decides with the
 // contract's rule whether this engine can bind the record's resource on the allocation, and says what to bind; the
 // steps here are the engine's, in the order and with the release rules of open_shared_surface. A buffer is an
@@ -1481,17 +1594,36 @@ void no_additional_data(D3D12DDI_RESOURCE_ALLOCATION_INFO_0022* out) noexcept {
 }
 
 // The engine's size and alignment for desc and its castable formats, with desc.Alignment first and 0 if the engine
-// refuses that (a small-alignment request).
+// refuses that (a small-alignment request). For a single-sample colour texture with an unresolved layout when the
+// adapter exposes surface equations (V16, ABI 1.12), resolves the device-dependent layout from QueryImageSurface.
 HRESULT allocation_info(DeviceContext* c, D3D12_RESOURCE_DESC1 desc, D3D12DDI_RESOURCE_ALLOCATION_INFO_0022* out,
-                        UINT castable_count = 0, const DXGI_FORMAT* castable = nullptr) noexcept {
+                        UINT castable_count = 0, const DXGI_FORMAT* castable = nullptr, bool stored = false) noexcept {
     D3D12_RESOURCE_ALLOCATION_INFO info = engine_allocation_info(c, desc, desc.Alignment, castable_count, castable);
-    if (info.SizeInBytes == UINT64_MAX && desc.Alignment && !tight::enabled(desc))
+    if (info.SizeInBytes == UINT64_MAX && desc.Alignment && !tight::enabled(desc)) {
+        desc.Alignment = 0;
         info = engine_allocation_info(c, desc, 0, castable_count, castable);
+    }
     if (info.SizeInBytes == UINT64_MAX || info.Alignment > UINT32_MAX) return E_INVALIDARG;
     out->ResourceDataSize = info.SizeInBytes;
     out->ResourceDataAlignment = static_cast<UINT32>(info.Alignment);
-    out->Layout = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? D3D12DDI_TL_ROW_MAJOR
-                                                                    : static_cast<D3D12DDI_TEXTURE_LAYOUT>(desc.Layout);
+    if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+        out->Layout = D3D12DDI_TL_ROW_MAJOR;
+    } else {
+        out->Layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(desc.Layout);
+        if (!stored && !castable_count && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && desc.SampleDesc.Count <= 1 &&
+            c->funcs.QueryImageSurface && !c->surface_layouts.empty()) {
+            BC250_VKD3D_IMAGE_SURFACE surf{};
+            surf.Size = sizeof(surf);
+            surf.Revision = BC250_VKD3D_SURFACE_REVISION;
+            D3D12DDI_TEXTURE_LAYOUT resolved = D3D12DDI_TL_UNDEFINED;
+            if (SUCCEEDED(c->funcs.QueryImageSurface(c->device, &desc, &surf)) &&
+                c->surface_layouts.resolve_layout(surf, &resolved)) {
+                out->Layout = resolved;
+                std::memset(out->MipLevelSwizzleTransition, UINT8_MAX, sizeof(out->MipLevelSwizzleTransition));
+                std::memset(out->PlaneSliceSwizzleTransition, UINT8_MAX, sizeof(out->PlaneSliceSwizzleTransition));
+            }
+        }
+    }
     no_additional_data(out);
     return S_OK;
 }
@@ -1551,7 +1683,8 @@ void APIENTRY check_resource_allocation_info(D3D12DDI_HDEVICE device, const D3D1
             hr = linear_allocation_info(c, desc, out);
         } else {
             desc.Alignment = alignment_restriction;
-            hr = allocation_info(c, desc, out, in->NumCastableFormats, in->pCastableFormats);
+            hr = allocation_info(c, desc, out, in->NumCastableFormats, in->pCastableFormats,
+                                 stored_format(in->Format) != nullptr);
         }
     }
     if (FAILED(hr)) {
@@ -1601,24 +1734,38 @@ void APIENTRY check_subresource_info(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE
     if (!r || !out) return c->report(E_INVALIDARG);
     const bool buffer = r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
     const bool linear = !buffer && r->linear_row_pitch != 0;
-    if (!buffer && !linear) {
-        if (g_subresource_info_refusals.insert(static_cast<uint32_t>(r->desc.Format)))
-            log_refusal("CheckSubresourceInfo: the zeroed answer for the first image of format %u with no known "
-                        "layout: dimension %u, %llu x %u, depth or array %u, mips %u, samples %u, layout %u",
-                        static_cast<unsigned>(r->desc.Format), static_cast<unsigned>(r->desc.Dimension),
-                        static_cast<unsigned long long>(r->desc.Width), r->desc.Height,
-                        static_cast<unsigned>(r->desc.DepthOrArraySize), static_cast<unsigned>(r->desc.MipLevels),
-                        r->desc.SampleDesc.Count, static_cast<unsigned>(r->desc.Layout));
-        return;
-    }
-    if (subresource != 0) return c->report(E_INVALIDARG);
     if (buffer) {
+        if (subresource != 0) return c->report(E_INVALIDARG);
         out->RowStride = r->desc.Width;
         out->DepthStride = r->desc.Width;
         return;
     }
-    out->RowStride = r->linear_row_pitch;
-    out->DepthStride = uint64_t{r->linear_row_pitch} * r->desc.Height;
+    if (linear) {
+        if (subresource != 0) return c->report(E_INVALIDARG);
+        out->RowStride = r->linear_row_pitch;
+        out->DepthStride = uint64_t{r->linear_row_pitch} * r->desc.Height;
+        return;
+    }
+    if (!r->castable_count && r->stored_from == DXGI_FORMAT_UNKNOWN && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+        r->desc.SampleDesc.Count <= 1 && c->funcs.QueryImageSurface && !c->surface_layouts.empty()) {
+        BC250_VKD3D_IMAGE_SURFACE surf{};
+        surf.Size = sizeof(surf);
+        surf.Revision = BC250_VKD3D_SURFACE_REVISION;
+        if (SUCCEEDED(c->funcs.QueryImageSurface(c->device, &r->desc, &surf))) {
+            const uint32_t mips = surf.LevelCount;
+            const uint32_t slices = surf.ResourceType == 2u ? 1u : surf.SliceCount;
+            if (mips && slices && uint64_t{subresource} >= uint64_t{mips} * slices)
+                return c->report(E_INVALIDARG);
+            if (c->surface_layouts.subresource_info(surf, subresource, out)) return;
+        }
+    }
+    if (g_subresource_info_refusals.insert(static_cast<uint32_t>(r->desc.Format)))
+        log_refusal("CheckSubresourceInfo: the zeroed answer for the first image of format %u with no known "
+                    "layout: dimension %u, %llu x %u, depth or array %u, mips %u, samples %u, layout %u",
+                    static_cast<unsigned>(r->desc.Format), static_cast<unsigned>(r->desc.Dimension),
+                    static_cast<unsigned long long>(r->desc.Width), r->desc.Height,
+                    static_cast<unsigned>(r->desc.DepthOrArraySize), static_cast<unsigned>(r->desc.MipLevels),
+                    r->desc.SampleDesc.Count, static_cast<unsigned>(r->desc.Layout));
 }
 
 // The same answer for a resource that exists, from the description it was created with (the record's desc,
@@ -1631,8 +1778,10 @@ void APIENTRY check_existing_resource_allocation_info(D3D12DDI_HDEVICE device, D
     if (!c) return;
     auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
     const HRESULT hr = !(r && out) ? E_INVALIDARG
-                       : r->linear_row_pitch ? linear_allocation_info(c, r->desc, out)
-                                             : allocation_info(c, r->desc, out, r->castable_count, r->castable);
+                       : r->linear_row_pitch
+                             ? linear_allocation_info(c, r->desc, out)
+                             : allocation_info(c, r->desc, out, r->castable_count, r->castable,
+                                               r->stored_from != DXGI_FORMAT_UNKNOWN);
     if (FAILED(hr)) {
         if (out) *out = D3D12DDI_RESOURCE_ALLOCATION_INFO_0022{};
         c->report(hr);
@@ -1825,11 +1974,34 @@ D3DKMT_HANDLE APIENTRY check_resource_allocation_handle(D3D12DDI_HDEVICE device,
 // engine answer. Once per format, so at most 257 lines a process.
 FormatSet g_format_answers;
 
-// The engine's answer (engine_format_support), with one exception. The runtime does not take 0 as "no such format"
-// for R10G10B10_XR_BIAS_A2_UNORM: answered 0 while the engine had no such format, it offered the application a
-// displayable 2D texture format with TEXTURE2D, DISPLAY, BACK_BUFFER_CAST and TILED (266), and a texture of it would
-// then be refused by the engine. NOT_SUPPORTED says "not supported at all"; d3d12umddi.h defines it for this format
-// only and as its only bit, so it is the answer while the engine makes no 2D texture of the format.
+// The 13 optional formats for which the D3D10/D3D12 DDI accepts D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED
+// (PFND3D10DDI_CHECKFORMATSUPPORT remarks: R10G10B10_XR_BIAS_A2_UNORM plus the 12 FL11_1 optional video
+// formats). Answered 0 when the engine makes no 2D texture of one of these formats, the runtime still applies
+// FL11_1 baseline texture/display bits (266 for XR_BIAS; BD-445 for NV11 in e86becaa WGF11 Resource Formats)
+// and hands callers a format whose resource creation then fails with E_OUTOFMEMORY. Returning NOT_SUPPORTED
+// (as its only bit) tells the runtime the format is unsupported on this device while still advertising it
+// automatically if a future engine/GPU exposes 2D texture support for it.
+bool may_report_not_supported(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
+    case DXGI_FORMAT_AYUV:
+    case DXGI_FORMAT_Y410:
+    case DXGI_FORMAT_Y416:
+    case DXGI_FORMAT_P010:
+    case DXGI_FORMAT_P016:
+    case DXGI_FORMAT_Y210:
+    case DXGI_FORMAT_Y216:
+    case DXGI_FORMAT_NV11:
+    case DXGI_FORMAT_AI44:
+    case DXGI_FORMAT_IA44:
+    case DXGI_FORMAT_P8:
+    case DXGI_FORMAT_A8P8:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void APIENTRY check_format_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, UINT* out) {
     DeviceContext* c = resolve(device);
     if (!c) return;
@@ -1844,7 +2016,7 @@ void APIENTRY check_format_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, 
     D3D12_FEATURE_DATA_FORMAT_SUPPORT s = engine_format(c, stored ? stored->view : format, &hr);
     s.Format = format;
     *out = ddi_format_support(c, s);
-    if (format == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM && !(s.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D))
+    if (may_report_not_supported(format) && !(s.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D))
         *out = D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
     // BD-223 R1: the multiplane-overlay bit is the shell's (set_overlay_format_hook), outside the format list, and
     // only on an answer that already has support bits.

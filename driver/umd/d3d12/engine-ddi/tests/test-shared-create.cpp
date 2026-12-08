@@ -8,6 +8,7 @@
 // texel, and that every description outside the envelope still asks once for ordinary memory.
 #include "harness.h"
 
+#include "../../../../contract/bc250_shared_resource_alloc.h"
 #include "../../../../contract/bc250_shared_surface.h"
 
 #include <algorithm>
@@ -358,6 +359,252 @@ void test_shared_create(Env& env) {
            "shared create: destroy_device_context S_OK with no live object and no error (hr %08lx, %u live, %u device "
            "errors)",
            static_cast<unsigned long>(hr), live, device.shell.device_errors);
+
+    // BD-435: shared UAV textures with simultaneous access outside the LB7A COMPOSED envelope (HLK 5e82cf1e
+    // WGF11PixelShader: R32_UINT / R32_SINT, 120x1 and 30x1, heap flags 0xa6). On a device with a known identity,
+    // the create must take the ENGINE LAYOUT form (linear image + S26R record + BC2A shared blob) instead of
+    // leaving the texture outside the envelope with a bare BC2A allocation that pfnOpenHeapAndResource refuses.
+    {
+        StubMemory em;
+        if (!load_stub(env, em) || !em.address) return;
+        Device edev;
+        edev.shell.memory = &em;
+        HRESULT ehr = open_device(env, edev, stub_allocate, stub_free, nullptr, stub_adopt);
+        checkf(ehr == S_OK && edev.context, "bd435: device context in RuntimeBacked mode (hr %08lx)",
+               static_cast<unsigned long>(ehr));
+        if (ehr != S_OK) return;
+        engine_ddi::DeviceIdentity id{};
+        id.size = sizeof(id);
+        for (uint8_t i = 0; i < 16; ++i) {
+            id.device_uuid[i] = static_cast<uint8_t>(0x43u + i);
+            id.driver_uuid[i] = static_cast<uint8_t>(0x80u + i);
+        }
+        check(engine_ddi::set_device_identity(edev.context, &id) == S_OK, "bd435: set_device_identity");
+        BC250_VKD3D_COMMAND_QUEUE_DESC eqdesc{sizeof(eqdesc), D3D12_COMMAND_LIST_TYPE_DIRECT, 0, 0, 0};
+        engine_ddi::EngineQueue* equeue = nullptr;
+        ehr = engine_ddi::create_engine_queue(edev.context, &eqdesc, &equeue, &equeue);
+        checkf(ehr == S_OK && equeue, "bd435: create_engine_queue DIRECT (hr %08lx)", static_cast<unsigned long>(ehr));
+        if (ehr != S_OK) return;
+
+        struct Bd435Case {
+            DXGI_FORMAT format;
+            UINT width;
+            UINT height;
+            UINT flags;
+            const char* label;
+        };
+        const UINT kSrvUavSim = D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE |
+                                D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS |
+                                D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS;
+        const UINT kUavOnlySim =
+            D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS | D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS;
+        const Bd435Case bd435_cases[] = {
+            {DXGI_FORMAT_R32_UINT, 120, 1, kSrvUavSim, "R32_UINT 120x1 SRV+UAV+SIM"},
+            {DXGI_FORMAT_R32_UINT, 30, 1, kSrvUavSim, "R32_UINT 30x1 SRV+UAV+SIM"},
+            {DXGI_FORMAT_R32_SINT, 120, 1, kSrvUavSim, "R32_SINT 120x1 SRV+UAV+SIM"},
+            {DXGI_FORMAT_R32_SINT, 30, 1, kSrvUavSim, "R32_SINT 30x1 SRV+UAV+SIM"},
+            {DXGI_FORMAT_R32_UINT, 30, 1, kUavOnlySim, "R32_UINT 30x1 UAV+SIM"},
+        };
+        const char* const hint_prefix = "shared surface: a texture with simultaneous access is outside";
+        const D3D12DDI_HEAP_FLAGS kHeapFlagsA6 = static_cast<D3D12DDI_HEAP_FLAGS>(
+            D3D12DDI_HEAP_FLAG_BUFFERS | D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES | D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+            | D3D12DDI_HEAP_FLAG_0115_IMPLICIT
+#endif
+        );
+        for (const Bd435Case& tc : bd435_cases) {
+            D3D12DDIARG_CREATERESOURCE_0088 res{};
+            res.ResourceType = D3D12DDI_RT_TEXTURE2D;
+            res.Width = tc.width;
+            res.Height = tc.height;
+            res.DepthOrArraySize = 1;
+            res.MipLevels = 1;
+            res.Format = tc.format;
+            res.SampleDesc = {1, 0};
+            res.Layout = D3D12DDI_TL_UNDEFINED;
+            res.Flags = static_cast<D3D12DDI_RESOURCE_FLAGS_0003>(tc.flags);
+            res.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_COMMON;
+
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 info{};
+            env.core.pfnCheckResourceAllocationInfo(edev.h(), &res, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1,
+                                                    &info);
+            D3D12DDIARG_CREATEHEAP_0001 heap{};
+            heap.ByteSize = info.ResourceDataSize;
+            heap.Alignment = 0;
+            heap.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+            heap.MemoryPool = D3D12DDI_MEMORY_POOL_L1;
+            heap.Flags = kHeapFlagsA6;
+            heap.CreationNodeMask = 1;
+            heap.VisibleNodeMask = 1;
+
+            const D3D12DDI_HEAP_AND_RESOURCE_SIZES sizes = env.core.pfnCalcPrivateHeapAndResourceSizes(
+                edev.h(), &heap, &res, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{});
+            Buffer created;
+            created.heap = env.storage.alloc(sizes.Heap);
+            created.resource = env.storage.alloc(sizes.Resource);
+            const size_t hints_before = refusal_lines(hint_prefix).size();
+            ehr = env.core.pfnCreateHeapAndResource(edev.h(), &heap, created.hheap(),
+                                                    D3D12DDI_HRTRESOURCE{&created.rt}, &res, nullptr,
+                                                    D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, created.hres());
+            const size_t hints_after = refusal_lines(hint_prefix).size();
+            const BC250_SHARED_RESOURCE rec = em.last_engine_layout_record;
+            const uint32_t want_flags = engine_ddi::kMemoryDedicated | engine_ddi::kMemoryEngineLayout;
+            checkf(ehr == S_OK && hints_after == hints_before && em.last_flags == want_flags &&
+                       em.last_type_bits != 0 && em.last_engine_layout_bytes == BC250_SHARED_RESOURCE_BYTES &&
+                       Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&rec)) &&
+                       rec.Dimension == BC250_SHARED_RESOURCE_TEXTURE2D && rec.Width == tc.width &&
+                       rec.Height == tc.height && rec.Format == static_cast<uint32_t>(tc.format) &&
+                       rec.CreatorApi == BC250_SR_CREATOR_D3D12 && rec.Tiling == BC250_SR_VK_TILING_LINEAR &&
+                       std::memcmp(rec.DeviceUuid, id.device_uuid, 16) == 0,
+                   "bd435 %s: created as ENGINE LAYOUT linear texture without outside-envelope hint (hr %08lx, hints "
+                   "+%zu, flags 0x%x, types 0x%x, rec bytes %u)",
+                   tc.label, static_cast<unsigned long>(ehr), hints_after - hints_before, em.last_flags,
+                   em.last_type_bits, em.last_engine_layout_bytes);
+
+            if (ehr == S_OK) {
+                // No placed resource may share an ENGINE LAYOUT texture's dedicated linear heap.
+                Buffer beside;
+                const HRESULT placed = create_placed_buffer(env, edev, created, 0, 4096, beside);
+                checkf(placed == E_OUTOFMEMORY, "bd435 %s: placed resource on engine-layout texture refused (hr %08lx)",
+                       tc.label, static_cast<unsigned long>(placed));
+                if (SUCCEEDED(placed)) destroy_buffer(env, edev, beside);
+
+                // Copy pattern into the created linear texture and read it back word for word.
+                const UINT pitch = align_up(tc.width * 4u, 256u);
+                const UINT64 buf_bytes = UINT64{pitch} * tc.height;
+                Buffer upload, readback;
+                const HRESULT hr_up = create_buffer(env, edev, HeapKind::Upload, buf_bytes, false, upload);
+                const HRESULT hr_rb = create_buffer(env, edev, HeapKind::Readback, buf_bytes, false, readback);
+                void* cpu = nullptr;
+                HRESULT hr_map = hr_up == S_OK ? env.core.pfnMapHeap(edev.h(), upload.hheap(), &cpu) : E_ABORT;
+                if (hr_map == S_OK && cpu) {
+                    auto* words = static_cast<UINT32*>(cpu);
+                    for (UINT x = 0; x < tc.width; ++x) words[x] = 0x43500000u ^ (x * 1664525u + tc.width);
+                    env.core.pfnUnmapHeap(edev.h(), upload.hheap());
+                }
+                Recording rec_list;
+                const HRESULT hr_rec = hr_up == S_OK && hr_rb == S_OK && hr_map == S_OK
+                                           ? open_recording(env, edev, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec_list)
+                                           : E_ABORT;
+                UINT bad = tc.width;
+                HRESULT hr_run = E_ABORT;
+                if (hr_rec == S_OK) {
+                    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[rec_list.table];
+                    const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT footprint{
+                        tc.format, tc.width, tc.height, 1, pitch, pitch * tc.height};
+                    D3D12DDIARG_BUFFER_PLACEMENT p_up{}, p_tex{}, p_rb{};
+                    p_up.BaseAddress.UMD = {upload.hres(), 0};
+                    p_tex.BaseAddress.UMD = {created.hres(), 0};
+                    p_rb.BaseAddress.UMD = {readback.hres(), 0};
+                    const D3D12DDIARG_RESOURCE_BARRIER_0022 to_dst =
+                        transition(created, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST);
+                    t.pfnResourceBarrier(rec_list.hlist(), 1, &to_dst);
+                    t.pfnCopyTextureRegion(rec_list.hlist(), &p_tex, {D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr}, 0, 0, 0,
+                                           &p_up, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &footprint},
+                                           nullptr);
+                    const D3D12DDIARG_RESOURCE_BARRIER_0022 to_src =
+                        transition(created, D3D12DDI_RESOURCE_STATE_COPY_DEST, D3D12DDI_RESOURCE_STATE_COPY_SOURCE);
+                    t.pfnResourceBarrier(rec_list.hlist(), 1, &to_src);
+                    t.pfnCopyTextureRegion(rec_list.hlist(), &p_rb,
+                                           {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &footprint}, 0, 0, 0,
+                                           &p_tex, {D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr}, nullptr);
+                    t.pfnCloseCommandList(rec_list.hlist());
+                    const D3D12DDI_HCOMMANDLIST lists[] = {rec_list.hlist()};
+                    hr_run = engine_ddi::execute_command_lists(equeue, 1, lists);
+                    wait_queue_idle(env, equeue, "bd435 copy");
+                    cpu = nullptr;
+                    hr_map = env.core.pfnMapHeap(edev.h(), readback.hheap(), &cpu);
+                    if (hr_map == S_OK && cpu) {
+                        bad = 0;
+                        const auto* words = static_cast<const UINT32*>(cpu);
+                        for (UINT x = 0; x < tc.width; ++x)
+                            bad += words[x] != (0x43500000u ^ (x * 1664525u + tc.width)) ? 1u : 0u;
+                        env.core.pfnUnmapHeap(edev.h(), readback.hheap());
+                    }
+                }
+                checkf(hr_run == S_OK && hr_map == S_OK && !bad && !edev.shell.list_errors,
+                       "bd435 %s: linear texture upload and readback match (%u of %u texels differ)", tc.label, bad,
+                       tc.width);
+                destroy_recording(env, edev, rec_list);
+                if (readback.resource) destroy_buffer(env, edev, readback);
+                if (upload.resource) destroy_buffer(env, edev, upload);
+
+                // Round-trip open: pass the creator's exact S26R record and its BC2A shared blob to OpenHeapAndResource.
+                bc250_umd_alloc_private shared_blob{};
+                check(Bc250SharedResourceAllocInit(&shared_blob, &rec) == 1,
+                      "bd435: creator's S26R record builds a valid BC2A shared blob");
+                D3DDDI_OPENALLOCATIONINFO open_info{};
+                open_info.hAllocation = 0x50000435u;
+                open_info.pPrivateDriverData = &shared_blob;
+                open_info.PrivateDriverDataSize = sizeof(shared_blob);
+                D3D12DDIARG_OPENHEAP_0003 open_args{};
+                open_args.NumAllocations = 1;
+                open_args.pOpenAllocationInfo = &open_info;
+                open_args.pPrivateDriverData = const_cast<BC250_SHARED_RESOURCE*>(&rec);
+                open_args.PrivateDriverDataSize = sizeof(rec);
+                open_args.InitialResourceState = D3D12DDI_RESOURCE_STATE_COMMON;
+                const D3D12DDI_HEAP_AND_RESOURCE_SIZES open_sizes = env.core.pfnCalcPrivateOpenedHeapAndResourceSizes(
+                    edev.h(), &open_args, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{});
+                Buffer opened;
+                opened.heap = env.storage.alloc(open_sizes.Heap);
+                opened.resource = env.storage.alloc(open_sizes.Resource);
+                const uint32_t adopts_before = em.adoptions, allocs_before = em.allocations;
+                const HRESULT ohr = env.core.pfnOpenHeapAndResource(
+                    edev.h(), &open_args, opened.hheap(), D3D12DDI_HRTRESOURCE{&opened.rt},
+                    D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, opened.hres());
+                checkf(ohr == S_OK && em.adoptions == adopts_before + 1 && em.allocations == allocs_before,
+                       "bd435 %s: OpenHeapAndResource round-trip adopts creator's S26R+BC2A (hr %08lx, +%u adopts)",
+                       tc.label, static_cast<unsigned long>(ohr), em.adoptions - adopts_before);
+                if (ohr == S_OK) destroy_buffer(env, edev, opened);
+                destroy_buffer(env, edev, created);
+            }
+        }
+
+        // Control 1: an ordinary R32_UINT UAV texture WITHOUT simultaneous access stays on the ordinary OPTIMAL path.
+        {
+            Shape priv{120, 1, DXGI_FORMAT_R32_UINT};
+            priv.flags = D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE | D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS;
+            Buffer plain;
+            const uint32_t allocs_before = em.allocations;
+            ehr = create_shared(env, edev, priv, plain);
+            checkf(ehr == S_OK && em.allocations == allocs_before + 1 && em.last_flags == engine_ddi::kMemoryDedicated &&
+                       em.last_engine_layout_bytes == 0,
+                   "bd435 control: R32_UINT without simultaneous access stays ordinary OPTIMAL (hr %08lx, flags 0x%x, "
+                   "rec bytes %u)",
+                   static_cast<unsigned long>(ehr), em.last_flags, em.last_engine_layout_bytes);
+            if (ehr == S_OK) destroy_buffer(env, edev, plain);
+        }
+
+        // Control 2: a simultaneous-access texture outside both envelopes (castable format list) still falls back to
+        // ordinary creation and writes the BD-408 hint line.
+        {
+            static const DXGI_FORMAT cast_list[] = {DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_SINT};
+            Shape unshareable{30, 1, DXGI_FORMAT_R32_TYPELESS};
+            unshareable.flags = kSrvUavSim;
+            unshareable.castable = cast_list;
+            unshareable.castables = 2;
+            const size_t hints_before = refusal_lines(hint_prefix).size();
+            Buffer plain;
+            ehr = create_shared(env, edev, unshareable, plain);
+            const size_t hints_after = refusal_lines(hint_prefix).size();
+            checkf(ehr == S_OK && em.last_flags == engine_ddi::kMemoryDedicated && em.last_engine_layout_bytes == 0 &&
+                       hints_after == hints_before + 1,
+                   "bd435 control: simultaneous-access texture with castable formats falls back and logs hint (hr "
+                   "%08lx, flags 0x%x, hints +%zu)",
+                   static_cast<unsigned long>(ehr), em.last_flags, hints_after - hints_before);
+            if (ehr == S_OK) destroy_buffer(env, edev, plain);
+        }
+
+        checkf(em.frees == em.allocations + em.adoptions,
+               "bd435: every allocation and adopt returned through free_memory (%u frees, %u allocs, %u adopts)",
+               em.frees, em.allocations, em.adoptions);
+        check(engine_ddi::destroy_engine_queue(equeue) == engine_ddi::QueueClose::Retired,
+              "bd435: destroy_engine_queue reports Retired");
+        uint32_t elive = UINT32_MAX;
+        ehr = engine_ddi::destroy_device_context(edev.context, &elive);
+        checkf(ehr == S_OK && elive == 0 && !edev.shell.device_errors && !edev.shell.list_errors,
+               "bd435: destroy_device_context S_OK (hr %08lx, %u live)", static_cast<unsigned long>(ehr), elive);
+    }
 }
 
 } // namespace harness

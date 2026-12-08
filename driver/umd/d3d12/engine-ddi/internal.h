@@ -3,6 +3,7 @@
 #pragma once
 #include "engine-ddi.h"
 #include "shared-resource.h"
+#include "surface-layout.h"
 #include "../present-copy-sync.h"
 #include <atomic>
 #include <cstddef>
@@ -18,6 +19,12 @@ namespace engine_ddi {
 void log_line(const char* format, ...) noexcept;
 // A refusal: the same line, also on the debugger's output. A game's stderr goes nowhere, and refusals are rare.
 void log_refusal(const char* format, ...) noexcept;
+// The refusal line of create_heap_and_resource when the shell refused its memory request with hr (BD-101). It prints
+// the request as the shell received it (byte size, alignment, request flags and the DDI heap flags), so that it
+// agrees with the shell's "heap import refused" line of the same call (BD-430). Returns what snprintf returns.
+int memory_refusal_text(char* out, size_t size, HRESULT hr, const MemoryRequest& request) noexcept;
+// The adapter's device-dependent surface layout table (caps.cpp, engine ABI 1.12, V16).
+const SurfaceLayoutTable* adapter_surface_layouts(const AdapterCaps* caps) noexcept;
 
 // Diagnostic lines written once a process, through log_refusal. first() is true for its first caller only; once
 // it was, done() and first() cost one relaxed load. Constant-initialized: a namespace-scope instance needs no guard.
@@ -354,6 +361,9 @@ public:
     SRWLOCK pending_stores = SRWLOCK_INIT;
     // The direct entry (set_direct_entry): the shell admits this context; read by every direct entry.
     std::atomic<bool> direct{false};
+    // Device-dependent surface layouts copied from AdapterCaps (set_surface_layouts, engine ABI 1.12, V16).
+    // Written once before any resource DDI runs; read only after.
+    SurfaceLayoutTable surface_layouts;
 
     // Every report is logged with thread and time, so it can be placed between the begin and end records
     // of the entry that made it. A reported error can surface to the application at a later call.
@@ -428,6 +438,7 @@ struct Backing {
     bool imported;
     bool dedicated;
     bool linear;                                // the memory of one linear surface: nothing else is placed on it
+    bool engine_layout;                         // BD-435: ENGINE LAYOUT linear texture (BC2A + S26R): holds that image alone
     bool adopted;                               // BD-075: the allocation was opened by the runtime, not allocated
                                                 //   here. The release frees the import and the address mapping and
                                                 //   makes no deallocation callback (heap-import.h).

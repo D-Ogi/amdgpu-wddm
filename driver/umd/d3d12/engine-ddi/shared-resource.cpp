@@ -104,6 +104,59 @@ BC250_SHARED_RESOURCE opener_texture_record(const BC250_SHARED_RESOURCE& receive
     return mine;
 }
 
+bool creator_texture_record(const D3D12_RESOURCE_DESC1& desc, uint32_t d3d11_bind, const OpenerIdentity& identity,
+                            const EngineLinearImage& image, BC250_SHARED_RESOURCE* out) noexcept {
+    if (!out) return false;
+    *out = BC250_SHARED_RESOURCE{};
+    if (!identity.known) return false;
+    bool has_uuid = false;
+    for (const uint8_t b : identity.device_uuid) has_uuid = has_uuid || b != 0;
+    if (!has_uuid) return false;
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || !desc.Width || desc.Width > BC250_SR_MAX_EDGE ||
+        !desc.Height || desc.Height > BC250_SR_MAX_EDGE || !desc.MipLevels || desc.MipLevels > BC250_SR_MAX_MIPS ||
+        !desc.DepthOrArraySize || desc.DepthOrArraySize > BC250_SR_MAX_LAYERS || desc.SampleDesc.Count != 1 ||
+        desc.SampleDesc.Quality || desc.Format == DXGI_FORMAT_UNKNOWN)
+        return false;
+    if (d3d11_bind & ~BC250_SR_TEXTURE_BIND_MASK) return false;
+
+    BC250_SHARED_RESOURCE r{};
+    r.Magic = BC250_SHARED_RESOURCE_MAGIC;
+    r.Version = BC250_SHARED_RESOURCE_VERSION;
+    r.Bytes = BC250_SHARED_RESOURCE_BYTES;
+    r.Dimension = BC250_SHARED_RESOURCE_TEXTURE2D;
+    r.Width = static_cast<uint32_t>(desc.Width);
+    r.Height = desc.Height;
+    r.MipLevels = desc.MipLevels;
+    r.ArraySize = desc.DepthOrArraySize;
+    r.Format = static_cast<uint32_t>(desc.Format);
+    r.SampleCount = 1;
+    r.Usage = BC250_SR_USAGE_DEFAULT;
+    r.BindFlags = d3d11_bind;
+    r.CreateFlags = image.create_flags;
+    r.CreateUsage = image.create_usage;
+    r.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+    r.ImageType = BC250_SR_VK_IMAGE_TYPE_2D;
+    r.VkFormat = image.vk_format;
+    r.ExtentWidth = r.Width;
+    r.ExtentHeight = r.Height;
+    r.ExtentDepth = 1;
+    r.VkMipLevels = r.MipLevels;
+    r.VkArrayLayers = r.ArraySize;
+    r.VkSamples = BC250_SR_VK_SAMPLE_COUNT_1;
+    r.Tiling = BC250_SR_VK_TILING_LINEAR;
+    r.InitialLayout = BC250_SR_VK_LAYOUT_UNDEFINED;
+    r.MemorySize = image.memory_size;
+    r.MemoryAlignment = image.memory_alignment;
+    r.MemoryTypeBits = image.memory_type_bits;
+    r.CreatorApi = BC250_SR_CREATOR_D3D12;
+    r.LayoutHash = image.layout_hash;
+    std::memcpy(r.DriverUuid, identity.driver_uuid, sizeof(r.DriverUuid));
+    std::memcpy(r.DeviceUuid, identity.device_uuid, sizeof(r.DeviceUuid));
+    if (!Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&r))) return false;
+    *out = r;
+    return true;
+}
+
 D3D12_RESOURCE_DESC1 opened_texture_desc(const BC250_SHARED_RESOURCE& received) noexcept {
     D3D12_RESOURCE_DESC1 desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;

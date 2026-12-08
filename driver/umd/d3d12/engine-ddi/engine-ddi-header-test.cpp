@@ -39,15 +39,21 @@ static_assert(std::is_standard_layout_v<engine_ddi::MemoryRequest>, "MemoryReque
 static_assert(std::is_standard_layout_v<engine_ddi::ImportedMemory>, "ImportedMemory layout");
 static_assert(std::is_standard_layout_v<engine_ddi::ShellHooks>, "ShellHooks layout");
 #ifdef _WIN64
-static_assert(sizeof(engine_ddi::MemoryRequest) == 72 &&
+static_assert(sizeof(engine_ddi::MemoryRequest) == 88 &&
                   offsetof(engine_ddi::MemoryRequest, surface_row_pitch) == 56 &&
-                  offsetof(engine_ddi::MemoryRequest, surface_layout_size) == 64,
-              "MemoryRequest size (r4: the linear surface)");
+                  offsetof(engine_ddi::MemoryRequest, surface_layout_size) == 64 &&
+                  offsetof(engine_ddi::MemoryRequest, engine_layout_record) == 72 &&
+                  offsetof(engine_ddi::MemoryRequest, engine_layout_bytes) == 80 &&
+                  offsetof(engine_ddi::MemoryRequest, reserved3) == 84,
+              "MemoryRequest size (r5: linear surface + engine-layout record)");
 #else
-static_assert(sizeof(engine_ddi::MemoryRequest) == 64 &&
+static_assert(sizeof(engine_ddi::MemoryRequest) == 80 &&
                   offsetof(engine_ddi::MemoryRequest, surface_row_pitch) == 48 &&
-                  offsetof(engine_ddi::MemoryRequest, surface_layout_size) == 56,
-              "MemoryRequest x86 size (r4: the linear surface)");
+                  offsetof(engine_ddi::MemoryRequest, surface_layout_size) == 56 &&
+                  offsetof(engine_ddi::MemoryRequest, engine_layout_record) == 64 &&
+                  offsetof(engine_ddi::MemoryRequest, engine_layout_bytes) == 68 &&
+                  offsetof(engine_ddi::MemoryRequest, reserved3) == 72,
+              "MemoryRequest x86 size (r5: linear surface + engine-layout record)");
 #endif
 static_assert(offsetof(engine_ddi::ImportedMemory, gpu_va) == 32, "ImportedMemory.gpu_va offset");
 static_assert(sizeof(engine_ddi::ImportedMemory) == 48, "ImportedMemory size");
@@ -177,27 +183,32 @@ static_assert(std::is_same_v<PFND3D12DDI_COPYTILEMAPPINGS,
                                               const D3D12DDI_TILED_RESOURCE_COORDINATE*,
                                               const D3D12DDI_TILE_REGION_SIZE*, D3D12DDI_TILE_MAPPING_FLAGS)>,
               "Q4 slot the shell forwards");
-// The engine header this revision is built against is ABI 1.11 (linear mip chains and arrays, V15: two entries after
-// the 1.10 table; the 1.3 prefix and the 1.10 size are retained).
-static_assert(BC250_VKD3D_ENGINE_ABI_VERSION == ((1u << 16) | 11u), "engine ABI 1.11 linear mip chains and arrays");
+// The engine header this revision is built against is ABI 1.12 (textures on CPU-visible heaps and surface
+// description queries, V16: one entry after the 1.11 table; the 1.3, 1.10 and 1.11 sizes are retained).
+static_assert(BC250_VKD3D_ENGINE_ABI_VERSION == ((1u << 16) | 12u), "engine ABI 1.12 surface description queries");
 static_assert(sizeof(BC250_VKD3D_SUBRESOURCE_LAYOUT) == 40 && sizeof(BC250_VKD3D_LINEAR_IMAGE_CREATE) == 16,
               "ABI 1.11 V15 structures");
+static_assert(sizeof(BC250_VKD3D_SURFACE_EQUATION) == 408 && sizeof(BC250_VKD3D_IMAGE_SURFACE) == 88 + 17 * 48,
+              "ABI 1.12 V16 structures");
+static_assert(std::is_same_v<decltype(&engine_ddi::set_surface_layouts),
+                             HRESULT (*)(engine_ddi::DeviceContext*, const engine_ddi::AdapterCaps*) noexcept>,
+              "set_surface_layouts");
 #ifdef _WIN64
-static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 24 && sizeof(BC250_VKD3D_ENGINE_FUNCS) == 128 &&
-                  BC250_VKD3D_ENGINE_FUNCS_SIZE_1_10 == 112 && BC250_VKD3D_ENGINE_FUNCS_SIZE_1_3 == 80 &&
-                  sizeof(BC250_VKD3D_LINEAR_IMAGE_INFO) == 48,
-              "ABI 1.11 x64 sizes, 1.10 and 1.3 prefixes");
+static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 24 && sizeof(BC250_VKD3D_ENGINE_FUNCS) == 136 &&
+                  BC250_VKD3D_ENGINE_FUNCS_SIZE_1_11 == 128 && BC250_VKD3D_ENGINE_FUNCS_SIZE_1_10 == 112 &&
+                  BC250_VKD3D_ENGINE_FUNCS_SIZE_1_3 == 80 && sizeof(BC250_VKD3D_LINEAR_IMAGE_INFO) == 48,
+              "ABI 1.12 x64 sizes, 1.11, 1.10 and 1.3 prefixes");
 // r4 (V12): the create info carries InstanceMode, which engine-ddi's callers set to PRIVATE.
 static_assert(sizeof(BC250_VKD3D_DEVICE_CREATE_INFO) == 48 &&
                   offsetof(BC250_VKD3D_DEVICE_CREATE_INFO, InstanceMode) == 40 && BC250_VKD3D_INSTANCE_MODE_PRIVATE == 1u,
               "ABI 1.2 r4 create info");
 #else
 // The x86 engine (WoW64) is built from the same header, which pins its sizes only for x64. The function table is
-// two UINT32 and fifteen pointers.
-static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 20 && sizeof(BC250_VKD3D_ENGINE_FUNCS) == 68 &&
-                  BC250_VKD3D_ENGINE_FUNCS_SIZE_1_10 == 60 && BC250_VKD3D_ENGINE_FUNCS_SIZE_1_3 == 44 &&
-                  sizeof(BC250_VKD3D_LINEAR_IMAGE_INFO) == 48,
-              "ABI 1.11 x86 sizes, 1.10 and 1.3 prefixes");
+// two UINT32 and sixteen pointers.
+static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 20 && sizeof(BC250_VKD3D_ENGINE_FUNCS) == 72 &&
+                  BC250_VKD3D_ENGINE_FUNCS_SIZE_1_11 == 68 && BC250_VKD3D_ENGINE_FUNCS_SIZE_1_10 == 60 &&
+                  BC250_VKD3D_ENGINE_FUNCS_SIZE_1_3 == 44 && sizeof(BC250_VKD3D_LINEAR_IMAGE_INFO) == 48,
+              "ABI 1.12 x86 sizes, 1.11, 1.10 and 1.3 prefixes");
 static_assert(sizeof(BC250_VKD3D_DEVICE_CREATE_INFO) == 36 &&
                   offsetof(BC250_VKD3D_DEVICE_CREATE_INFO, InstanceMode) == 32 && BC250_VKD3D_INSTANCE_MODE_PRIVATE == 1u,
               "ABI 1.2 r4 create info, x86");

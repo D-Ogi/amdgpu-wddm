@@ -4,7 +4,9 @@
 #include "device-state.h"
 #include "allocation-request.h"
 #include "scanout-mode.h"
+#include "ddi-trace.h"
 #include "../../contract/bc250_shared_resource_alloc.h"
+#include "../../contract/bc250_hosted_va.h"
 #include <bc250_host_bootstrap.h>
 #include <d3dkmthk.h>
 #include <cassert>
@@ -22,12 +24,18 @@ using namespace native12;
 template<class T> T handle(uintptr_t n){if constexpr(std::is_pointer_v<T>) return reinterpret_cast<T>(n); else return static_cast<T>(n);}
 static std::string events;
 static UINT64 completed=10;
-static UINT64 gpu_address=UINT64_C(0x100000000);
+static UINT64 gpu_address=BC250_HOSTED_VA_MIN;
 static D3DKMT_HANDLE next_allocation=50;
 static bool pending=false,fail_free=false,fail_import=false,unlock_on_free=false,fail_deallocate=false;
 static bool resident_pending=false,fail_wait=false,fail_evict=false;
 static bool lock_on_import=false;
-static unsigned fail_deallocate_count=0;       // the next N deallocate callbacks fail, then they succeed again
+static VkResult import_failure=VK_ERROR_OUT_OF_DEVICE_MEMORY;   // the ICD's answer when fail_import is set
+// BD-436: the ddi_refusal lines written since the last mark, counted by the budget they took. The budget is
+// decremented for every line, also when it is spent, so the count stays exact over the whole suite.
+static int32_t lines_mark=0;
+static void mark_lines(){lines_mark=ddi_refusal_budget.load();}
+static int32_t lines_since_mark(){return lines_mark-ddi_refusal_budget.load();}
+static unsigned fail_deallocate_count=0;      // the next N deallocate callbacks fail, then they succeed again
 static bool fail_lock=false,fail_unlock=false;  // BD-045: the kernel refuses Lock2 or Unlock2
 static HRESULT resident_result=S_OK;
 // BD-313 edge test: free() of a record while its residency hand-back runs. The Evict callback re-enters on
@@ -97,7 +105,7 @@ static char mapped[65536];
 // whose expectations below are unchanged. Set, the mocks expect the documented reservation route: a reservation
 // of held + alignment, the map at the first aligned address inside it, and one free of the whole reservation.
 static UINT64 msaa_alignment=0;
-static UINT64 reserve_base=UINT64_C(0x180040000);   // 64 KiB aligned and deliberately not 4 MiB aligned
+static UINT64 reserve_base=UINT64_C(0x280040000);   // 64 KiB aligned, inside hosted VA window, not 4 MiB aligned
 static UINT64 reserved_span=0,aligned_va=0;
 static unsigned reserves=0;
 static HRESULT reserve_result=S_OK;
@@ -221,7 +229,8 @@ static HRESULT APIENTRY paging_create(HANDLE d,D3DDDICB_CREATEPAGINGQUEUE* a){as
 static HRESULT APIENTRY paging_destroy(HANDLE,const D3DDDI_DESTROYPAGINGQUEUE*){events+='P';return S_OK;}
 // S: the GPU virtual address reservation an alignment above the runtime's own granularity needs (BD-101).
 static HRESULT APIENTRY reserve_cb(HANDLE d,D3DDDI_RESERVEGPUVIRTUALADDRESS* a){
- assert(d==handle<void*>(1) && !a->BaseAddress && !a->MinimumAddress && !a->MaximumAddress);
+ assert(d==handle<void*>(1) && !a->BaseAddress &&
+        a->MinimumAddress==BC250_HOSTED_VA_MIN && a->MaximumAddress==BC250_HOSTED_VA_MAX);
  assert(a->Size && !(a->Size&UINT64_C(65535)));
  ++reserves;reserved_span=a->Size;events+='S';
  if(FAILED(reserve_result))return reserve_result;
@@ -235,12 +244,14 @@ static UINT64 import_va(){return map_answer?map_answer:msaa_alignment?aligned_va
 static HRESULT APIENTRY map_cb(HANDLE d,D3DDDI_MAPGPUVIRTUALADDRESS* a){
  assert(d==handle<void*>(1) && a->SizeInPages==held_bytes()/4096);
  assert(a->BaseAddress==(msaa_alignment?aligned_va:UINT64_C(0)));
+ if(!a->BaseAddress)assert(a->MinimumAddress==BC250_HOSTED_VA_MIN && a->MaximumAddress==BC250_HOSTED_VA_MAX);
+ else assert(!a->MinimumAddress && !a->MaximumAddress);
  events+='M';a->VirtualAddress=import_va();a->PagingFenceValue=20;return pending?E_PENDING:S_OK;}
 static UINT64 memory_va_bias=0;
 static HRESULT APIENTRY unmap_cb(HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS* a){
  // One free of the whole reservation when there was one; otherwise the mapped range alone, as before.
  if(msaa_alignment)assert(a->BaseAddress==reserve_base && a->Size==reserved_span);
- else assert(a->BaseAddress==gpu_address+memory_va_bias && a->Size==65536);
+ else assert(a->BaseAddress==gpu_address+memory_va_bias && a->Size==held_bytes());
  events+='U';return fail_free?E_FAIL:S_OK;}
 // Z: the import's own residency reference, on its paging queue, for the allocation it just mapped.
 // E: that reference released before the VA. W: the CPU wait for the largest pending value.
@@ -309,7 +320,7 @@ static VkResult VKAPI_CALL memory_allocate(VkDevice d,const VkMemoryAllocateInfo
  assert(host->va==import_va() && host->size==held_bytes());
  // Only a CPU-visible heap asks the ICD to map it; type 0 is the GPU-only policy.
  assert(host->flags==(info->memoryTypeIndex?BC250_HOST_IMPORT_CPU_MAP:0u));
- events+='I';if(fail_import)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ events+='I';if(fail_import)return import_failure;
  if(lock_on_import){
   D3DKMT_LOCK2 lock{};lock.hAllocation=host->allocation;
   if(FAILED(imports->dispatch(BC250_HOST_Lock2,&lock)))return VK_ERROR_MEMORY_MAP_FAILED;
@@ -395,7 +406,7 @@ int main(){
   resource.Width=0;expected_type=3;
  }
  // Both CPU-visible L0 policies accept the explicit coherent flag, including
- // heaps allowing every resource category. Actual non-buffer resources still fail.
+ // heaps allowing every resource category. A texture on such a heap is the BD-430 case below.
  heap.Flags=D3D12DDI_HEAP_FLAGS(D3D12DDI_HEAP_FLAG_BUFFERS|D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|
      D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE);
  heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;
@@ -415,6 +426,45 @@ int main(){
   assert(!owner.last_report().refusal);
   assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
  }
+ // BD-436: the committed buffer of HLK job 4c9b092d (Debug Layer GBV, 2026-12-07): 65536 bytes with shader resource
+ // and unordered access on the same heap, WRITE_COMBINE, L0. Unit A answered E_FAIL with no refusal line. The
+ // shell reads no resource flag of a buffer on a CPU-visible heap, so the request takes the path of the buffer
+ // above and gets the same memory.
+ {
+  D3D12DDIARG_CREATERESOURCE_0088 uav=resource;
+  uav.Width=65536;uav.Height=1;uav.DepthOrArraySize=1;uav.MipLevels=1;uav.SampleDesc.Count=1;
+  uav.Layout=D3D12DDI_TL_ROW_MAJOR;
+  uav.Flags=static_cast<decltype(uav.Flags)>(D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE|
+                                             D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS);
+  assert(unsigned(uav.Flags)==0x90u);
+  req.resource=&uav;req.byte_size=65536;probe_size=65536;expected_type=1;
+  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+  mark_lines();events.clear();
+  assert(owner.allocate(&req,&memory)==S_OK && events=="AMZIE" && memory.memory_type_index==1);
+  assert(!owner.last_report().refusal && owner.last_report().stage==ImportStage::Done);
+  assert(lines_since_mark()==0 && !owner.last_report().line_written);   // a success writes no line
+  assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
+  // The diagnostic of BD-436: a failure after admission writes one line with the stage, the code and the ICD's own
+  // answer, which from_vk folds into E_FAIL. The answer here is the one RADV's hosted import gives for a handle,
+  // address or size it does not accept (radv_wddm2_bo_from_hosted).
+  fail_import=true;import_failure=VK_ERROR_INVALID_EXTERNAL_HANDLE;mark_lines();events.clear();
+  assert(owner.allocate(&req,&memory)==E_FAIL && !memory.memory && events=="AMZIEUD");
+  fail_import=false;import_failure=VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  {
+   const auto& report=owner.last_report();
+   assert(report.stage==ImportStage::Import && report.vk_result==VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   assert(report.line_written && lines_since_mark()==1);
+   char text[600];
+   assert(import_failure_text(text,sizeof(text),"import",E_FAIL,report,req.flags,&heap,&uav)>0);
+   for(const char* part:{"heap import failed at import: 80004005, vulkan -1000072003","heap flags 0xae","pool 0",
+                         "cpu page 1","memory type 1","65536 bytes","alignment 65536",
+                         "type 1, 65536x1, depth 1, mips 1, format 0, samples 1, layout 1, flags 0x90"})
+    if(!std::strstr(text,part)){std::printf("FAIL BD-436: \"%s\" lacks \"%s\"\n",text,part);return 1;}
+   assert(!std::strcmp(import_stage_name(ImportStage::MapReady),"map ready") &&
+          !std::strcmp(import_stage_name(ImportStage::AllocateCallback),"allocate callback"));
+  }
+  req.resource=&resource;req.byte_size=4096;probe_size=4096;
+ }
  heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(heap.Flags)&~unsigned(D3D12DDI_HEAP_FLAG_0115_IMPLICIT));
 #endif
  // A cached, visible type alone cannot fulfill COHERENT_SYSTEMWIDE. Nor can it
@@ -431,11 +481,12 @@ int main(){
  // Every refusal taken before a probe names the check that took it in the report (BD-075: that name and the
  // heap flags beside it are what a shared create has to be read off a lab log), and nothing is allocated.
  auto reject_before_probe=[&](const char* why,uint32_t unimplemented=0){
-  const auto old_probes=probes;const auto old_allocation=next_allocation;events.clear();
+  const auto old_probes=probes;const auto old_allocation=next_allocation;events.clear();mark_lines();
   assert(owner.allocate(&req,&memory)==E_NOTIMPL && !memory.memory && events.empty());
   assert(probes==old_probes && next_allocation==old_allocation);
   const auto& report=owner.last_report();
   assert(report.refusal && !std::strcmp(report.refusal,why) && report.unimplemented_heap_flags==unimplemented);
+  assert(report.line_written && lines_since_mark()==1);   // BD-436: the refusal's own line and no second one
  };
  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;reject_before_probe("systemwide coherency");
  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;
@@ -451,8 +502,13 @@ int main(){
  for(const uint32_t bit:{0x1u,0x40u}){
   heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(coherent_flags)|bit);reject_before_probe("heap flags",bit);
  }
- resource.ResourceType=D3D12DDI_RT_TEXTURE2D;heap.Flags=coherent_flags;
- reject_before_probe("texture on this heap");resource.ResourceType=D3D12DDI_RT_BUFFER;
+ // BD-430: a texture on a CPU-visible heap needs L0 and a heap that allows buffers. The admitted case is the
+ // committed texture above.
+ resource.ResourceType=D3D12DDI_RT_TEXTURE2D;
+ heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES)|unsigned(D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE));
+ reject_before_probe("texture on this heap");
+ heap.Flags=coherent_flags;heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;reject_before_probe("texture on this heap");
+ heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;resource.ResourceType=D3D12DDI_RT_BUFFER;
  heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
  assert(creates==1 && makes_resident && makes_resident==evictions);
  expected_type=0;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
@@ -479,11 +535,13 @@ int main(){
  assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
 #endif
  resource.ResourceType=D3D12DDI_RT_TEXTURE2D;
- // System-wide coherence alone refuses an otherwise admitted texture.
+ // System-wide coherence alone refuses an otherwise admitted texture on a heap without CPU access, as it refuses
+ // a buffer there.
  heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES)|unsigned(D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE));
- reject_before_probe("texture on this heap");
+ reject_before_probe("systemwide coherency");
  // Refused before any probe or allocation: a texture that is not the heap's one resource, a texture on a
- // CPU-visible heap, an unknown resource type, and a heap for buffers that does not allow buffers.
+ // CPU-visible heap that does not allow buffers, an unknown resource type, and a heap for buffers that does not
+ // allow buffers.
  heap.Flags=D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES;
  req.flags=0;reject_before_probe("texture on this heap");req.flags=engine_ddi::kMemoryDedicated;
  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;reject_before_probe("texture on this heap");
@@ -494,9 +552,17 @@ int main(){
  req.resource=nullptr;reject_before_probe("buffer heap");req.resource=&resource;
  heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
  req.flags=engine_ddi::kMemoryPrimary;reject_before_probe("request flags");req.flags=engine_ddi::kMemoryDedicated;
- req.memory_type_bits=2;assert(owner.allocate(&req,&memory)==E_INVALIDARG);req.memory_type_bits=0;
- gpu_address+=4096;events.clear();assert(owner.allocate(&req,&memory)==E_INVALIDARG && events=="AMZEUD" && !memory.memory);gpu_address-=4096;
- events.clear();fail_import=true;assert(owner.allocate(&req,&memory)==E_OUTOFMEMORY && !memory.memory && events=="AMZIEUD");fail_import=false;
+ // BD-436: every failure after admission writes exactly one line, also where no check of this module declined.
+ auto one_line=[&](ImportStage stage){
+  const auto& report=owner.last_report();
+  assert(report.stage==stage && report.line_written && lines_since_mark()==1);
+ };
+ mark_lines();req.memory_type_bits=2;assert(owner.allocate(&req,&memory)==E_INVALIDARG);req.memory_type_bits=0;
+ one_line(ImportStage::MemoryType);
+ mark_lines();gpu_address+=4096;events.clear();assert(owner.allocate(&req,&memory)==E_INVALIDARG && events=="AMZEUD" && !memory.memory);gpu_address-=4096;
+ one_line(ImportStage::AddressAlignment);
+ mark_lines();events.clear();fail_import=true;assert(owner.allocate(&req,&memory)==E_OUTOFMEMORY && !memory.memory && events=="AMZIEUD");fail_import=false;
+ one_line(ImportStage::Import);assert(owner.last_report().vk_result==VK_ERROR_OUT_OF_DEVICE_MEMORY);
  events.clear();assert(owner.allocate(&req,&memory)==S_OK);fail_free=true;assert(owner.free(&memory)==E_FAIL && events=="AMZIEVU");
  fail_free=false;assert(owner.close_after_engine_retirement()==S_OK && events=="AMZIEVUUDP");
  // The runtime refuses the release by handle list: the record and its allocation stay, and the later
@@ -672,15 +738,18 @@ int main(){
   }
   // The decision is independent of the runtime's historical E_INVALIDARG.
   {
-   const auto before=next_allocation;refuse_shareable_create=true;events.clear();
+   const auto before=next_allocation;refuse_shareable_create=true;events.clear();mark_lines();
    assert(owner.allocate(&s,&memory)==engine_ddi::kShareRequired && !memory.memory && events.empty() &&
           next_allocation==before);
    const auto& report=owner.last_report();
    assert(report.stage==ImportStage::Surface && report.refusal &&
           !std::strcmp(report.refusal,"shared resource needs a surface record"));
+   // BD-436: the answer that asks engine-ddi for the surface form is not a failure and writes no line.
+   assert(!report.line_written && lines_since_mark()==0);
    // A request without sharing permission still passes through the callback's status.
-   s.flags=engine_ddi::kMemoryDedicated;events.clear();
+   s.flags=engine_ddi::kMemoryDedicated;events.clear();mark_lines();
    assert(owner.allocate(&s,&memory)==E_INVALIDARG && !memory.memory && events=="A");
+   assert(report.stage==ImportStage::AllocateCallback && report.line_written && lines_since_mark()==1);
    s.flags=shareable_flags;refuse_shareable_create=false;
   }
   // 3. The surface itself: the pitch and the backing engine-ddi measured for the image, published as the
@@ -771,6 +840,80 @@ int main(){
    const auto before=next_allocation;s.surface_row_pitch=1020;events.clear();
    assert(owner.allocate(&s,&memory)==E_INVALIDARG && events.empty() && next_allocation==before);
    s.surface_row_pitch=1024;
+  }
+  // BD-435: ENGINE LAYOUT 2D texture (kMemoryDedicated | kMemoryEngineLayout), reproducing the exact HLK 5e82cf1e
+  // WGF11PixelShader shape (R32_UINT/R32_SINT, 120x1/30x1, heap flags 0xa6, pool L1, CPU page NOT_AVAILABLE).
+  // Publishes the 240-byte S26R record + 192-byte BC2A shared blob, does not set record->surface, and releases by
+  // handle (D) rather than owner (R).
+  {
+   D3D12DDIARG_CREATEHEAP_0001 el_heap{};
+   el_heap.ByteSize=4096;el_heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+   el_heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;
+   el_heap.Flags=static_cast<D3D12DDI_HEAP_FLAGS>(
+       D3D12DDI_HEAP_FLAG_BUFFERS|D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+       |D3D12DDI_HEAP_FLAG_0115_IMPLICIT
+#endif
+   );
+   el_heap.CreationNodeMask=el_heap.VisibleNodeMask=1;
+   D3D12DDIARG_CREATERESOURCE_0088 el_res{};
+   el_res.ResourceType=D3D12DDI_RT_TEXTURE2D;el_res.Width=120;el_res.Height=1;
+   el_res.DepthOrArraySize=1;el_res.MipLevels=1;el_res.Format=DXGI_FORMAT_R32_SINT;
+   el_res.SampleDesc={1,0};
+   el_res.Flags=static_cast<decltype(el_res.Flags)>(
+       D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE|D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS|
+       D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS);
+   BC250_SHARED_RESOURCE trec{};
+   trec.Magic=BC250_SHARED_RESOURCE_MAGIC;trec.Version=BC250_SHARED_RESOURCE_VERSION;
+   trec.Bytes=BC250_SHARED_RESOURCE_BYTES;trec.Dimension=BC250_SHARED_RESOURCE_TEXTURE2D;
+   trec.Width=120;trec.Height=1;trec.MipLevels=1;trec.ArraySize=1;
+   trec.Format=DXGI_FORMAT_R32_SINT;trec.SampleCount=1;trec.Usage=BC250_SR_USAGE_DEFAULT;
+   trec.BindFlags=BC250_SR_BIND_SHADER_RESOURCE|BC250_SR_BIND_UNORDERED_ACCESS;
+   trec.CreateUsage=0x13u;trec.SharingMode=BC250_SR_VK_SHARING_EXCLUSIVE;
+   trec.ImageType=BC250_SR_VK_IMAGE_TYPE_2D;trec.VkFormat=99u;
+   trec.ExtentWidth=120;trec.ExtentHeight=1;trec.ExtentDepth=1;
+   trec.VkMipLevels=1;trec.VkArrayLayers=1;trec.VkSamples=BC250_SR_VK_SAMPLE_COUNT_1;
+   trec.Tiling=BC250_SR_VK_TILING_LINEAR;trec.InitialLayout=BC250_SR_VK_LAYOUT_UNDEFINED;
+   trec.MemorySize=512;trec.MemoryAlignment=256;trec.MemoryTypeBits=1;
+   trec.CreatorApi=BC250_SR_CREATOR_D3D12;
+   trec.LayoutHash=Bc250SharedResourceLayoutAdd(BC250_SR_FNV_BASIS,0,512,0,0);
+   for(unsigned i=0;i<16;++i){trec.DeviceUuid[i]=uint8_t(0x43+i);trec.DriverUuid[i]=uint8_t(0x80+i);}
+
+   engine_ddi::MemoryRequest el{};el.size=sizeof(el);
+   el.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryEngineLayout;
+   el.rt_owner={handle<void*>(2)};el.heap=&el_heap;el.resource=&el_res;
+   el.byte_size=4096;el.alignment=4096;el.memory_type_bits=1;
+   el.engine_layout_record=&trec;el.engine_layout_bytes=sizeof(trec);
+
+   held_override=4096;expected_type=0;
+   const unsigned before_el=engine_layout_buffers;events.clear();
+   assert(owner.allocate(&el,&memory)==S_OK && events=="AMZIE" && engine_layout_buffers==before_el+1 &&
+          memory.byte_size==4096 && memory.memory_type_index==0);
+   assert(engine_layout_record.Dimension==BC250_SHARED_RESOURCE_TEXTURE2D && engine_layout_record.Width==120 &&
+          engine_layout_record.Format==DXGI_FORMAT_R32_SINT);
+   assert(owner.free(&memory)==S_OK && events=="AMZIEVUD" && !owner.last_free_report().surface &&
+          !owner.last_free_report().adopted);
+
+   auto el_refused=[&](HRESULT want,const char* why){
+    const auto alloc_before=next_allocation;events.clear();
+    assert(owner.allocate(&el,&memory)==want && events.empty() && next_allocation==alloc_before &&
+           owner.last_report().refusal && !std::strcmp(owner.last_report().refusal,why));
+   };
+   el.reserved3=1;el_refused(E_INVALIDARG,"malformed request");el.reserved3=0;
+   el.flags=engine_ddi::kMemoryEngineLayout;el_refused(E_NOTIMPL,"request flags");
+   el.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryEngineLayout|engine_ddi::kMemoryShareable;
+   el_refused(E_NOTIMPL,"request flags");
+   el.flags=engine_ddi::kMemoryDedicated;el_refused(E_INVALIDARG,"engine layout record without flag");
+   el.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryEngineLayout;
+   el.engine_layout_bytes=BC250_SHARED_RESOURCE_BYTES-1;el_refused(E_INVALIDARG,"engine layout texture");
+   el.engine_layout_bytes=sizeof(trec);
+   el_heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;el_refused(E_INVALIDARG,"engine layout texture");
+   el_heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;
+   el_res.Width=30;el_refused(E_INVALIDARG,"engine layout texture match");el_res.Width=120;
+   el.memory_type_bits=2;el_refused(E_INVALIDARG,"engine layout texture match");el.memory_type_bits=1;
+   BC250_SHARED_RESOURCE broken=trec;broken.Magic=0;el.engine_layout_record=&broken;
+   el_refused(E_INVALIDARG,"engine layout texture record");el.engine_layout_record=&trec;
+   held_override=0;
   }
   // BD-133: the Present copy's own surface. engine-ddi asks for this same shared linear surface with no
   // runtime resource of its own (resources.cpp, make_present_copy leaves rt_owner empty), because no resource
@@ -914,16 +1057,18 @@ int main(){
    // An allocation smaller than a buffer of this device over it needs (the stub's buffers need 64 KiB) is refused
    // after the probe and before any map.
    probe_size=4096;open.allocation=next_allocation+1;open.byte_size=4096;
-   engine_ddi::ImportedMemory short_memory{};events.clear();
+   engine_ddi::ImportedMemory short_memory{};events.clear();mark_lines();
    assert(owner.adopt(&open,&short_memory)==E_INVALIDARG && !short_memory.memory && events.empty());
    assert(owner.last_report().refusal &&
           !std::strcmp(owner.last_report().refusal,"buffer needs more than the allocation"));
+   // BD-436: an open that fails also writes its one line.
+   assert(owner.last_report().line_written && lines_since_mark()==1);
    // The lab shape (2026-11-13, buffer-100 of tools/win/shared-interop): a 100-byte D3D11 shared buffer is one
    // page, and VidMm placed it at a 4 KiB address (100a01000, off by 4096), which the 64 KiB check refused. The
    // map now names a 64 KiB base inside a reservation of one page plus the alignment, rounded to 64 KiB. The map
    // mock asserts that the base it is given is that aligned base, never 0 (the runtime's own pick).
    {
-    const UINT64 saved_base=reserve_base;reserve_base=UINT64_C(0x100a10000);
+    const UINT64 saved_base=reserve_base;reserve_base=UINT64_C(0x200a10000);
     probe_size=4096;probe_need=4096;held_override=4096;
     engine_ddi::AdoptRequest page=open;page.allocation=++next_allocation;page.byte_size=4096;
     engine_ddi::ImportedMemory one_page{};events.clear();reserves=0;
@@ -1011,23 +1156,26 @@ int main(){
  assert(owner.free(&memory)==S_OK && events=="AMZWIEVUD");
  // A wait that fails hands nothing to the engine. The record keeps its reference and mapping until
  // both have completed; the later cleanup releases them in order.
- completed=10;fail_wait=true;events.clear();
+ completed=10;fail_wait=true;events.clear();mark_lines();
  assert(owner.allocate(&req,&memory)==E_FAIL && !memory.memory && events=="AMZW");fail_wait=false;
+ one_line(ImportStage::MapReady);
  completed=30;events.clear();assert(owner.close_after_engine_retirement()==S_OK && events=="EUDP");
  resident_pending=false;
  // A refused reference (over budget) takes nothing: the mapping completes and is freed, no eviction.
- completed=10;resident_result=E_OUTOFMEMORY;events.clear();
+ completed=10;resident_result=E_OUTOFMEMORY;events.clear();mark_lines();
  assert(owner.allocate(&req,&memory)==E_OUTOFMEMORY && !memory.memory && events=="AMZWUD");
+ one_line(ImportStage::Resident);
  resident_result=S_OK;pending=false;completed=20;
  // BD-052: an eviction that fails holds nothing. The hand-back of the import's own residency reference is
  // where the Evict callback is made now, so the failure happens there; the reference is dropped either way
  // (deallocation drops residency in VidMm), and the later release still frees the VA and the allocation, so
  // A refused hand-back fails creation, frees the Vulkan import and destroys the
  // owned allocation. No successful heap may retain the driver's increment.
- fail_evict=true;events.clear();
+ fail_evict=true;events.clear();mark_lines();
  assert(owner.allocate(&req,&memory)==E_FAIL && !memory.memory && !memory.cookie && events=="AMZIEVEUD");
  assert(owner.last_report().stage==ImportStage::Resident &&
         !std::strcmp(owner.last_report().refusal,"residency hand-back"));
+ one_line(ImportStage::Resident);
  assert(!owner.owns_allocation(next_allocation));fail_evict=false;
  events.clear();assert(owner.close_after_engine_retirement()==S_OK && events=="P");
  assert(owner.discard_metadata()==0 && owner.allocate(&req,&memory)==E_UNEXPECTED && !owner.owns_allocation(next_allocation));
@@ -1500,6 +1648,35 @@ int main(){
   assert(odd.last_report().address==gpu_address+4096 && odd.last_report().alignment==65536);
   map_answer=0;memory_va_bias=0;
   assert(odd.close_after_engine_retirement()==S_OK && odd.discard_metadata()==0);
+  // BD-436: if VidMm answers the measured bit-46 address (0x40020b600000) despite the requested
+  // [BC250_HOSTED_VA_MIN, BC250_HOSTED_VA_MAX) bounds, PagingDomain refuses it at ImportStage::Map before
+  // vkAllocateMemory is called.
+  {
+   RuntimeHeapImports high(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,
+                           identity,ImportReleasePolicy::off());
+   assert(high.initialize()==S_OK);
+   map_answer=UINT64_C(0x40020b600000);mark_lines();events.clear();
+   engine_ddi::ImportedMemory bad_va{};
+   assert(high.allocate(&req,&bad_va)==E_UNEXPECTED && !bad_va.memory && events=="AM");
+   assert(high.last_report().stage==ImportStage::Map && high.last_report().line_written && lines_since_mark()==1);
+   map_answer=0;
+   // Retained: the open paging queue and the allocation whose malformed direct mapping cannot be unmapped safely.
+   assert(high.discard_metadata()==2);
+  }
+  // On the reservation route (alignment > 64 KiB), an out-of-window reservation (bit 46 set) is freed and
+  // the allocation is deallocated cleanly with nothing retained.
+  {
+   RuntimeHeapImports high(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,
+                           identity,ImportReleasePolicy::off());
+   assert(high.initialize()==S_OK);
+   const UINT64 saved_base=reserve_base;reserve_base=UINT64_C(0x40020b600000);
+   msaa_alignment=m.alignment;mark_lines();events.clear();reserves=0;
+   engine_ddi::ImportedMemory bad_va{};
+   assert(high.allocate(&m,&bad_va)==E_UNEXPECTED && !bad_va.memory && reserves==1 && events=="ASUD");
+   assert(high.last_report().stage==ImportStage::Map && high.last_report().line_written && lines_since_mark()==1);
+   msaa_alignment=0;reserve_base=saved_base;
+   assert(high.close_after_engine_retirement()==S_OK && high.discard_metadata()==0);
+  }
  }
  // ---- BD-052: the residency of an imported heap belongs to the runtime ---------------------------------------
  // The import takes the paging domain's residency reference for the window the mapping is not committed in
@@ -1792,8 +1969,10 @@ int main(){
    open.rt_owner={handle<void*>(2)};open.allocation=++next_allocation;
    open.byte_size=65536;open.alignment=128;open.memory_type_bits=1;
    engine_ddi::ImportedMemory failed{};
-   fail_evict=true;fail_free=true;events.clear();
+   fail_evict=true;fail_free=true;events.clear();mark_lines();
    assert(refused.adopt(&open,&failed)==E_FAIL && !failed.memory && !failed.cookie && events=="MZIEVU");
+   assert(refused.last_report().stage==ImportStage::Resident && refused.last_report().line_written &&
+          lines_since_mark()==1);
    assert(refused.owns_allocation(open.allocation) && !refused.residency_releases());
    const auto refused_evictions=evictions;
    fail_evict=false;fail_free=false;events.clear();
