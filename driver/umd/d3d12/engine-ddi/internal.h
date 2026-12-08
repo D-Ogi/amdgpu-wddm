@@ -438,6 +438,7 @@ struct Backing {
     bool imported;
     bool dedicated;
     bool linear;                                // the memory of one linear surface: nothing else is placed on it
+    bool engine_layout;                         // BD-435: ENGINE LAYOUT linear texture (BC2A + S26R): holds that image alone
     bool adopted;                               // BD-075: the allocation was opened by the runtime, not allocated
                                                 //   here. The release frees the import and the address mapping and
                                                 //   makes no deallocation callback (heap-import.h).

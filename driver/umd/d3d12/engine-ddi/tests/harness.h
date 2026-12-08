@@ -6,6 +6,7 @@
 // AMDGPU_WDDM_ENGINE_DDI_HARNESS.
 #pragma once
 #include "internal.h"                   // engine-ddi.h and the harness-only entry points
+#include "../../../../contract/bc250_shared_resource.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -187,6 +188,8 @@ struct StubMemory {
     uint64_t last_alignment = 0;
     uint32_t last_row_pitch = 0;
     uint64_t last_layout_size = 0;
+    uint32_t last_engine_layout_bytes = 0;
+    BC250_SHARED_RESOURCE last_engine_layout_record{};
     uint32_t frees = 0;
     D3DKMT_HANDLE next_allocation = 0x40000000u;
     // BD-075. refuse_shareable plays the D3D12 runtime's refusal of a shared resource's ordinary allocation shape:

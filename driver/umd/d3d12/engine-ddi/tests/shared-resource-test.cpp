@@ -408,6 +408,84 @@ int main() {
               "opener texture record: D3D12, the engine's create info and memory, LINEAR, the identity");
     }
 
+    // BD-435: the creator's own texture record (D3D12 -> S26R v2), for the HLK WGF11PixelShader shapes
+    // (R32_UINT / R32_SINT, 120x1 and 30x1, UAV + SRV) and refusals.
+    {
+        D3D12_RESOURCE_DESC1 desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = 120;
+        desc.Height = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.Format = DXGI_FORMAT_R32_SINT;
+        desc.SampleDesc = {1, 0};
+        desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+
+        engine_ddi::EngineLinearImage image{};
+        image.vk_format = VK_FORMAT_R32_SINT;
+        image.create_flags = 0x408;
+        image.create_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        image.memory_type_bits = 0x7;
+        image.memory_size = 512;
+        image.memory_alignment = 256;
+        image.layout_hash = Bc250SharedResourceLayoutAdd(BC250_SR_FNV_BASIS, 0, 512, 0, 0);
+
+        BC250_SHARED_RESOURCE created{};
+        const uint32_t bind = BC250_SR_BIND_SHADER_RESOURCE | BC250_SR_BIND_UNORDERED_ACCESS;
+        check(engine_ddi::creator_texture_record(desc, bind, identity, image, &created),
+              "creator texture record: R32_SINT 120x1 accepted");
+        check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&created)) &&
+                  created.Dimension == BC250_SHARED_RESOURCE_TEXTURE2D && created.Width == 120 &&
+                  created.Height == 1 && created.MipLevels == 1 && created.ArraySize == 1 &&
+                  created.Format == static_cast<uint32_t>(DXGI_FORMAT_R32_SINT) && created.BindFlags == bind &&
+                  created.VkFormat == VK_FORMAT_R32_SINT && created.Tiling == BC250_SR_VK_TILING_LINEAR &&
+                  created.MemorySize == 512 && created.MemoryAlignment == 256 && created.MemoryTypeBits == 0x7 &&
+                  created.LayoutHash == image.layout_hash && created.CreatorApi == BC250_SR_CREATOR_D3D12 &&
+                  std::memcmp(created.DeviceUuid, kDevice, 16) == 0 && std::memcmp(created.DriverUuid, kDriver, 16) == 0,
+              "creator texture record: every wire field set");
+        const bc250_umd_alloc_private cblob = blob_of(created);
+        const Result opened = plan(created, cblob, identity);
+        check(opened.hr == S_OK && opened.plan.texture && opened.plan.desc.Format == DXGI_FORMAT_R32_SINT &&
+                  opened.plan.desc.Width == 120 && opened.plan.desc.Height == 1 &&
+                  opened.plan.desc.Flags == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+              "creator texture record: round-trip through plan_engine_layout_open");
+        engine_ddi::EngineLayoutOpen matched = opened.plan;
+        const char* why = nullptr;
+        check(engine_ddi::match_engine_layout_texture(&matched, identity, image, &why) == S_OK &&
+                  same(why, BC250_SR_WHY_OK),
+              "creator texture record: round-trip through match_engine_layout_texture");
+
+        BC250_SHARED_RESOURCE rejected{};
+        auto bad_create = [&](const D3D12_RESOURCE_DESC1& d, uint32_t b, const engine_ddi::OpenerIdentity& id,
+                              const engine_ddi::EngineLinearImage& img, const char* what) {
+            rejected.Magic = 1;
+            const bool ok = engine_ddi::creator_texture_record(d, b, id, img, &rejected);
+            const BC250_SHARED_RESOURCE zero{};
+            check(!ok && std::memcmp(&rejected, &zero, sizeof(zero)) == 0, "creator texture record: %s refused", what);
+        };
+        check(!engine_ddi::creator_texture_record(desc, bind, identity, image, nullptr),
+              "creator texture record: null output refused");
+        bad_create(desc, bind, engine_ddi::OpenerIdentity{}, image, "unknown identity");
+        engine_ddi::OpenerIdentity zero_id = identity;
+        std::memset(zero_id.device_uuid, 0, sizeof(zero_id.device_uuid));
+        bad_create(desc, bind, zero_id, image, "zero device UUID");
+        D3D12_RESOURCE_DESC1 bd = desc;
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bad_create(bd, bind, identity, image, "buffer dimension");
+        bd = desc;
+        bd.SampleDesc.Count = 4;
+        bad_create(bd, bind, identity, image, "MSAA");
+        bd = desc;
+        bd.Format = DXGI_FORMAT_UNKNOWN;
+        bad_create(bd, bind, identity, image, "unknown format");
+        bad_create(desc, BC250_SR_BIND_DEPTH_STENCIL, identity, image, "depth-stencil bind");
+        engine_ddi::EngineLinearImage bi = image;
+        bi.memory_alignment = 131072;
+        bad_create(desc, bind, identity, bi, "alignment above 64 KiB");
+    }
+
     // The opener's own record passes the shape rule, and it is what the match compares.
     {
         const BC250_SHARED_RESOURCE r = d3d11_buffer(100, 256);

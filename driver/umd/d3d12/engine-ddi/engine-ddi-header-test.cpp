@@ -39,15 +39,21 @@ static_assert(std::is_standard_layout_v<engine_ddi::MemoryRequest>, "MemoryReque
 static_assert(std::is_standard_layout_v<engine_ddi::ImportedMemory>, "ImportedMemory layout");
 static_assert(std::is_standard_layout_v<engine_ddi::ShellHooks>, "ShellHooks layout");
 #ifdef _WIN64
-static_assert(sizeof(engine_ddi::MemoryRequest) == 72 &&
+static_assert(sizeof(engine_ddi::MemoryRequest) == 88 &&
                   offsetof(engine_ddi::MemoryRequest, surface_row_pitch) == 56 &&
-                  offsetof(engine_ddi::MemoryRequest, surface_layout_size) == 64,
-              "MemoryRequest size (r4: the linear surface)");
+                  offsetof(engine_ddi::MemoryRequest, surface_layout_size) == 64 &&
+                  offsetof(engine_ddi::MemoryRequest, engine_layout_record) == 72 &&
+                  offsetof(engine_ddi::MemoryRequest, engine_layout_bytes) == 80 &&
+                  offsetof(engine_ddi::MemoryRequest, reserved3) == 84,
+              "MemoryRequest size (r5: linear surface + engine-layout record)");
 #else
-static_assert(sizeof(engine_ddi::MemoryRequest) == 64 &&
+static_assert(sizeof(engine_ddi::MemoryRequest) == 80 &&
                   offsetof(engine_ddi::MemoryRequest, surface_row_pitch) == 48 &&
-                  offsetof(engine_ddi::MemoryRequest, surface_layout_size) == 56,
-              "MemoryRequest x86 size (r4: the linear surface)");
+                  offsetof(engine_ddi::MemoryRequest, surface_layout_size) == 56 &&
+                  offsetof(engine_ddi::MemoryRequest, engine_layout_record) == 64 &&
+                  offsetof(engine_ddi::MemoryRequest, engine_layout_bytes) == 68 &&
+                  offsetof(engine_ddi::MemoryRequest, reserved3) == 72,
+              "MemoryRequest x86 size (r5: linear surface + engine-layout record)");
 #endif
 static_assert(offsetof(engine_ddi::ImportedMemory, gpu_va) == 32, "ImportedMemory.gpu_va offset");
 static_assert(sizeof(engine_ddi::ImportedMemory) == 48, "ImportedMemory size");

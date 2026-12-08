@@ -115,6 +115,13 @@ BC250_SHARED_RESOURCE opener_buffer_record(const BC250_SHARED_RESOURCE& received
 BC250_SHARED_RESOURCE opener_texture_record(const BC250_SHARED_RESOURCE& received, const OpenerIdentity& identity,
                                             const EngineLinearImage& image) noexcept;
 
+// BD-435: the creator's record of a D3D12 LINEAR 2D texture in the ENGINE LAYOUT form (S26R v2, CreatorApi D3D12),
+// from its D3D12 description, its D3D11 bind flags (BC250_SR_BIND_*), the device identity and the engine's LINEAR
+// image (QueryLinearImageLayouts). Returns true and writes a record validated by Bc250SharedResourceRecordWhy, or
+// returns false and zeroes *out.
+bool creator_texture_record(const D3D12_RESOURCE_DESC1& desc, uint32_t d3d11_bind, const OpenerIdentity& identity,
+                            const EngineLinearImage& image, BC250_SHARED_RESOURCE* out) noexcept;
+
 // The plan of one ENGINE LAYOUT open, before anything is adopted. resource_data is the resource private data of the
 // open, allocation_data the private data of its one allocation. In order:
 //   1. Bc250SharedResourceDecodeWhy: the record's length, header and shape. Refused: E_INVALIDARG, *why is the
