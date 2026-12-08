@@ -1,8 +1,9 @@
 # SetTimingsFromVidPn and the connection change queue
 
-Status: design, 2026-12-07. Branch `t39/set-timings-from-vidpn`. Steps 1 and 2 of the order below are in the
-tree: `driver/kmd/connection_change.h`, `driver/kmd/set_timings.h` and their host tests. No driver code calls
-them yet.
+Status: implemented for lab witness, 2026-12-08. Branch `t39/set-timings-from-vidpn`. Steps 1 to 5 of the
+order below are in the tree and pass their host tests. No lab run has happened yet. The DCN 2.01 display IP
+row marks `SetTimings` as `WITNESS` (`driver/kmd/dcn_caps.h`), so the three table entries are wired in the lab
+flavour only until a lab run promotes the row to `PROVEN`.
 
 The marks after a statement give its source:
 
@@ -14,9 +15,9 @@ The marks after a statement give its source:
 ## Why
 
 HLK job 600982b2, "Check Driver SetTimings Support", says that the DDI is optional for WDDM 2.2 and
-required from WDDM 2.3. *Contract.* The default level of the driver is 2.9 (`wddm_level.h`). The table of
-`WddmBuildTable` has no `DxgkDdiSetTimingsFromVidPn`. *Source.* The job thus fails on the release
-candidate of today. *Inferred.*
+required from WDDM 2.3. *Contract.* The default level of the driver is 2.9 (`wddm_level.h`). The release
+table of `WddmBuildTable` has no `DxgkDdiSetTimingsFromVidPn` while the DCN 2.01 row is `WITNESS`. *Source.*
+The job thus fails on the release candidate of today. *Inferred.*
 
 ## The contract in short
 
@@ -249,16 +250,23 @@ The first commit thus changes a link that the connector already owns. *Inferred.
 
 ### Two models on one binary
 
-The table carries `CommitVidPn` and the three new entries. dxgkrnl selects one model for each start.
-*Inferred.*
+The table carries `CommitVidPn` and, when enabled by the display IP row and reported level, the three new
+entries. dxgkrnl selects one model for each start. *Inferred.*
 
-- The driver latches the model of the start when the first `ENABLEHPD` arrives. The latch is clear at
-  each start.
+- `dcn_caps.h` carries a `SetTimings` state on each display IP row: `NONE`, `WITNESS` or `PROVEN`. *Source.*
+- `WddmBuildTable` fills the three entries at reported level 2.2 or higher when a row is `PROVEN`, or in the
+  lab flavour only while a row is `WITNESS`. *Source.*
+- `Bc250StartDevice` reads the PCI identity before `WddmLevelStart`. A start whose display IP row is `NONE`
+  caps its reported WDDM level at 2.1 (`BC250_WDDM_CLAMP_DISPLAY_IP`). A start with no display IP row (`NULL`)
+  is not capped. *Source.*
+- The driver latches the model of the start when the first `ENABLEHPD` or `QueryConnectionChange` arrives. The
+  latch is clear at each start. *Source.*
 - `Indicate` reads the latch. With the latch set, it queues a change and calls
   `DxgkCbIndicateConnectorChange`. With the latch clear, it calls `DxgkCbIndicateChildStatus` as today.
 - The notifier calls `DxgkCbIndicateConnectorChange` only when dxgkrnl gave that pointer. Otherwise the
   change stays in the queue until the next `POLLALL`.
-- `CommitVidPn` and `SetTimingsFromVidPn` are two thin adapters over one commit interface.
+- `CommitVidPn` stays unchanged for levels 2.0 and 2.1. `SetTimingsFromVidPn` adapts the same
+  `DisplayPathCommit` interface (`driver/kmd/display_path.h`). *Source.*
 
 `ConnectorStart` arms HPD inside `DxgkDdiStartDevice`. dxgkrnl sends `ENABLEHPD` later in
 `DpiFdoStartAdapter`. *Source* for the arm, *Inferred* for the order. A hot plug in that window finds the
@@ -277,9 +285,11 @@ model. *Inferred.*
 | `driver/kmd/connection_change.c` | the lock, the model latch, the notifier, the detection control and query entries | yes |
 | `driver/kmd/set_timings.h` | the decision of one path: request, target state, glitch values, output flags | none |
 | `driver/kmd/set_timings.c` | the DDI adapter: the path walk, the VidPN reads, the call to the commit interface | yes |
-| `driver/kmd/wddm.c` | three table members, the traced wrappers, the reserved-member exemptions | yes |
-| `driver/kmd/connector.c` | `Indicate` calls the notifier | yes |
-| `driver/kmd/pnp.c` | the identifier seed in `AddDevice`, the latch reset in the start | yes |
+| `driver/kmd/wddm.c` | three table members (by display IP row and flavour), traced wrappers, reserved-member exemptions, display-IP cap in `WddmLevelStart` | yes |
+| `driver/kmd/dcn_caps.h` | `BC250_DCN_SET_TIMINGS` (`NONE`/`WITNESS`/`PROVEN`) on each display IP row | none |
+| `driver/kmd/wddm_level.h` | `BC250_WDDM_CLAMP_DISPLAY_IP` and `Bc250WddmLevelCap` | none |
+| `driver/kmd/connector.c` | `Indicate` calls the notifier, plus `ConnectorPollHpd` and `ConnectorSnapshotLinkType` | yes |
+| `driver/kmd/pnp.c` | the identifier seed in `AddDevice`, the latch reset in the start, PCI identity read before `WddmLevelStart` | yes |
 
 The two headers take target identifiers and statuses as data. They have no BC-250 constant and no DCN
 constant. The one target of the BC-250 stays in `connector.c`, behind the board identification of today.
@@ -292,14 +302,19 @@ The adapter reads `pResultsFlags` and the `PathCount` structures of `pSetTimingP
 handles each path in four steps.
 
 1. It refuses a target that the driver did not report, with `STATUS_INVALID_PARAMETER`.
-2. It reads the pinned modes only for `ADDED` and `MODIFIED`. For `UNMODIFIED` it uses the state of the
-   last call.
-3. It makes one request to the commit interface and gets an outcome record.
-4. It writes `TargetState`, the glitch values and `RecheckMPO` from the outcome record.
-
-The pinned modes are read by `SourceModeIsPinned` and `TargetModeIsPinned`, which are `static` functions of
-`display.c` today. *Source.* Step 4 of the order below makes them callable from `set_timings.c`. The same
-step changes their signature text in `run_display_timing.ps1`, which copies them. *Inferred.*
+2. It maps the path flags, wire format and colour space into one `BC250_PATH_INPUT` record and passes the
+   functional VidPN handle (`hFunctionalVidPn`) to `DisplayPathCommit`. The adapter decodes no mode itself.
+   `DisplayPathCommit` reads the pinned modes of the VidPN handle. *Source.*
+3. It maps the `BC250_PATH_RESULT` (`Outcome`, `Picture`, `PlanesChanged`, `SinkChanged`) into a
+   `WDDM_TIMING_OUTCOME` record:
+   - `BC250_PATH_INCOMPLETE` maps to status 13 (`LinkConfigurationFailed`) with the glitch of the change, and
+     the adapter forgets its cached active state for the path so the next call does not rely on stale state.
+   - `BC250_PATH_UNCHANGED` with `BC250_PICTURE_OFF` on an active path request maps to refused (status 13).
+   - An added or modified path with `Active 1` sets `BC250_PATH_BLANK_UNTIL_PLANE` so the display stays black
+     until the OS associates a plane. An added or modified path with `Active 0` records the modes and drives
+     no signal (`BC250_PICTURE_OFF`).
+4. It writes `TargetState`, the glitch values, `RecheckMPO` and `ConnectionStatusChanges` from the outcome
+   record.
 
 The DDI returns success when the parameters are valid. A refused or failed path reports 13. *Contract.*
 The C build has no enumerators of the new types, so `set_timings.h` defines its own named values.
@@ -436,24 +451,27 @@ The lane `t39/fp16-scanout` owns the commit interface. Its design page has no in
 Each new runner gets a mutation switch, in the form of `-OldPowerReturn` in `run_display_timing.ps1`. The
 switch puts back the old behaviour, and the run must then fail.
 
-1. `tools/wddm_contract_check`: a rule in the form of R46 and R49. At a level of 0x2200 or higher, the table
-   carries the three entries. The rule fails on the table of today.
+1. `tools/wddm_contract_check`: rule R55 (`R55-SETTIMINGS-FROM-2-2`) in the form of R46 and R49. At a level
+   of 0x2200 or higher, the table carries the three entries. Rule R54 (`R54-COLLECTDIAGNOSTICINFO-FROM-2-6`)
+   holds `DxgkDdiCollectDiagnosticInfo` from 2.6, matching the comment in `wddm.c`. *Source.*
 2. `run_connection_change.ps1`: the identifier increases over a stop and a start, the order is oldest first,
    an empty queue gives nothing (0xFF in the DDI), an equal monitor state is not queued, status 9 is never
    queued, and the overflow rule holds. After a stop and a start, `ENABLEHPD` queues the unchanged monitor
    again. The mutations set the counter back at the start (`-CounterReset`), and keep the last states over
    the start (`-KeepLastStates`).
-3. `run_set_timings.ps1`: one case for each row of the mapping table. A target state with identifier 0, or
-   with a status outside 12 to 14, fails the case, as in dxgkrnl. `REMOVED` gives 14. A power-off with no
-   write gets a new identifier. No case reports 12. The mutations report a write as glitch 255
-   (`-WriteSeamless`), and copy the last identifier for a request with no write (`-CopyOnNoWrite`).
-
-Tests 2 and 3 are in the tree, with the gates `connection-change` and `set-timings` and one gate for each
-mutation.
-4. `run_display_timing.ps1`: inherited cases for the static route and the kept stream. The first call with
-   `PreserveInherited` at the firmware size gives 14 and no `ModesetCommit` write.
+3. `run_set_timings.ps1`: one case for each row of the mapping table, including `WDDM_TIMING_INCOMPLETE`. A
+   target state with identifier 0, or with a status outside 12 to 14, fails the case, as in dxgkrnl. `REMOVED`
+   gives 14. A power-off with no write gets a new identifier. No case reports 12. The mutations report a write
+   as glitch 255 (`-WriteSeamless`), and copy the last identifier for a request with no write
+   (`-CopyOnNoWrite`).
+4. `run_connector_commit.ps1`: outcome and `Picture` on connector and static routes, `PRESERVE_INHERITED` with
+   the `InheritedTarget` compare, `BLANK_UNTIL_PLANE`, and `Active 0` recording modes with no signal.
 5. `run_connector_replug.ps1`: with the latch set, the worker queues two changes and calls the new
    callback. With the latch clear, it calls `DxgkCbIndicateChildStatus`.
+6. `run_wddm_level.ps1`: the `NONE` / `WITNESS` / `PROVEN` display IP row state, `Bc250DcnCapsSetTimingsCap21`
+   (including `NULL` not capped), and `Bc250WddmLevelCap`.
+
+Tests 1 to 6 are in the tree and pass on the host. *Source.*
 
 ## The build and lab run sheet, in outline
 
@@ -476,15 +494,15 @@ Steps 3 to 8 run on the lab unit inside the lab rules.
 
 Each step leaves a driver that works.
 
-1. `connection_change.h` with its host test. No caller.
-2. `set_timings.h` with its host test. No caller.
-3. The commit interface with its outcome record, from the fp16 lane, or an agreed first form of it. The
-   behaviour of `CommitVidPn` does not change.
-4. `connection_change.c`, `set_timings.c` and the latch in `Indicate`. The table has no new pointer, so no
-   new code runs.
-5. The three table members, the traced wrappers, the exemptions of `WddmCheckReserved`, the contract rule
-   and the regenerated status pages. Then lab steps 3 to 7.
-6. The HLK job and the OS matrix.
+1. `connection_change.h` with its host test. Done.
+2. `set_timings.h` with its host test. Done.
+3. The commit interface with its outcome record, `PRESERVE_INHERITED`, `BLANK_UNTIL_PLANE` and `Active 0`
+   support in `DisplayPathCommit`, leaving `DxgkDdiCommitVidPn` unchanged. Done.
+4. `connection_change.c`, `set_timings.c` and the latch in `Indicate`. Done.
+5. The three table members (by display IP row and flavour), the traced wrappers, the exemptions of
+   `WddmCheckReserved`, the display IP cap in `WddmLevelStart`, contract rules R54 and R55, and the
+   regenerated status pages. Done on the host. Lab steps 3 to 7 remain.
+6. The HLK job and the OS matrix. Remains.
 
 ## What the design does not know
 
