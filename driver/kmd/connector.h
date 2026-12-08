@@ -117,9 +117,13 @@ NTSTATUS ConnectorLinkDisable(struct _BC250_DEVICE* Device, ULONG Generation);
 NTSTATUS ConnectorLinkRelease(struct _BC250_DEVICE* Device);
 // STATUS_RETRY requests discovery; success consumes a healthy short HPDRX pulse.
 NTSTATUS ConnectorLinkCheck(struct _BC250_DEVICE* Device, const BC250_SINK* Sink, ULONG Generation);
+struct _BC250_PATH_RESULT;
 NTSTATUS ConnectorLinkCommit(struct _BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
     const BC250_TARGET_TIMING* Timing, ULONG SourceWidth, ULONG SourceHeight,
     D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling);
+NTSTATUS ConnectorLinkCommitResult(struct _BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
+    const BC250_TARGET_TIMING* Timing, ULONG SourceWidth, ULONG SourceHeight,
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling, ULONG PathFlags, struct _BC250_PATH_RESULT* Result);
 NTSTATUS ConnectorLinkCurrentSignal(struct _BC250_DEVICE* Device, D3DKMDT_VIDEO_SIGNAL_INFO* Signal);
 // BD-223: the scaled plane 0 of a multiplane-overlay check, in the units of BC250_DML201_INPUT (dcn_plane.h
 // gives the values). PASSIVE, Connector.Operation not held. STATUS_DEVICE_NOT_READY with no active link of the

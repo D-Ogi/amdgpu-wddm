@@ -1114,24 +1114,34 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     return STATUS_SUCCESS;
 }
 
-NTSTATUS ConnectorLinkCommit(BC250_DEVICE* Device,const BC250_CONNECTOR_SNAPSHOT* Snapshot,
+NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SNAPSHOT* Snapshot,
     const BC250_TARGET_TIMING* Timing,ULONG SourceWidth,ULONG SourceHeight,
-    D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling)
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling,ULONG PathFlags,BC250_PATH_RESULT* Result)
 {
     CONNECTOR_LINK* c;ULONG i,primary=0;NTSTATUS status,finish=STATUS_SUCCESS,rollback=STATUS_NOT_SUPPORTED;KIRQL irql;
     BOOLEAN exclusive=FALSE,changed=FALSE;
     BC250_LINK_SURFACE previousSurface={0};
     BC250_CONNECTOR_FAILURE_DIAG originalFailure={0};
     BC250_CONNECTOR_TARGET_DIAG previousTarget={0};BOOLEAN replayAttempted=FALSE;
-    if(!Snapshot || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
+    BC250_PATH_RESULT local;
+    BC250_PATH_RESULT* out=Result?Result:&local;
+    (void)PathFlags;
+    RtlZeroMemory(out,sizeof(*out));
+    out->Owner=BC250_PATH_OWNER_CONNECTOR;
+    out->Outcome=BC250_PATH_REFUSED;
+    out->Picture=BC250_PATH_PICTURE_KEPT;
+    if(!Snapshot || KeGetCurrentIrql()!=PASSIVE_LEVEL) {out->Status=STATUS_INVALID_PARAMETER;return out->Status;}
     ConnectorOperationAcquire(Device);c=Device->ConnectorLink;
-    if(!c) {ConnectorOperationRelease(Device);return STATUS_DEVICE_NOT_READY;}
+    if(!c) {ConnectorOperationRelease(Device);out->Status=STATUS_DEVICE_NOT_READY;return out->Status;}
     Begin(c,Snapshot->Generation,FALSE);++c->Attempts;c->Phase=0;
     RtlZeroMemory(&c->Failure,sizeof(c->Failure));RtlZeroMemory(&c->ScalerResult,sizeof(c->ScalerResult));
     RtlZeroMemory(&c->TrainingCleanup,sizeof(c->TrainingCleanup));
     TargetRecord(c,Snapshot,Timing,SourceWidth,SourceHeight,(ULONG)Scaling);
     LinkStep(c,BC250_LINK_GENERATION,FALSE);
-    if(!LinkOwned(c)) {status=STATUS_RETRY;goto done;}
+    if(!LinkOwned(c)) {
+        out->SinkChanged=!ConnectorGenerationCurrent(Device,Snapshot->Generation);
+        status=STATUS_RETRY;goto done;
+    }
     if(Timing) {
         if(SourceWidth!=Timing->HActive || SourceHeight!=Timing->VActive || Scaling!=D3DKMDT_VPPS_IDENTITY) {
             status=STATUS_GRAPHICS_INVALID_VIDPN;goto done;
@@ -1139,6 +1149,7 @@ NTSTATUS ConnectorLinkCommit(BC250_DEVICE* Device,const BC250_CONNECTOR_SNAPSHOT
         for(i=0;i<Snapshot->Sink.TargetCount;++i)if(Bc250TargetTimingEqual(Timing,&Snapshot->Sink.Targets[i]))break;
         if(i==Snapshot->Sink.TargetCount) {status=STATUS_GRAPHICS_INVALID_VIDPN;goto done;}
         if(c->Active && c->Current.Valid && Bc250TargetTimingEqual(Timing,&c->Current.Timing)) {
+            out->Outcome=BC250_PATH_UNCHANGED;out->Picture=BC250_PATH_PICTURE_KEPT;out->PrimaryPipes=1;
             status=STATUS_SUCCESS;goto done;
         }
         LinkStep(c,BC250_LINK_PLAN,FALSE);
@@ -1150,7 +1161,10 @@ NTSTATUS ConnectorLinkCommit(BC250_DEVICE* Device,const BC250_CONNECTOR_SNAPSHOT
     }
     // An active old link must have a complete recovery plan before mutating it.
     if(c->Active && !c->Current.Valid) {status=STATUS_NOT_SUPPORTED;goto done;}
-    if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary)) {status=STATUS_DEVICE_BUSY;goto done;}
+    if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary)) {
+        out->Picture=BC250_PATH_PICTURE_UNKNOWN;
+        status=STATUS_DEVICE_BUSY;goto done;
+    }
     // I3 for the OS detach and a failed recovery, which leave RuntimeDisplayChanged set without an Apply.
     exclusive=TRUE;DcnLinkSurfaceAdopt(Device);
     c->Previous=c->Current;c->Previous.Valid=c->Active && c->Current.Valid;
@@ -1187,6 +1201,9 @@ NTSTATUS ConnectorLinkCommit(BC250_DEVICE* Device,const BC250_CONNECTOR_SNAPSHOT
         UCHAR caps[16];
         // BD-139: Plan admitted this timing under the same ceiling, so a training never tries a rate it refused.
         LinkCaps(c,Snapshot->Sink.Dpcd,caps);status=Apply(c,&c->Next,caps,NULL);
+        if(NT_SUCCESS(status)) {
+            out->Outcome=BC250_PATH_TIMING;out->Picture=BC250_PATH_PICTURE_SYNC_LOST;out->PrimaryPipes=1;
+        }
     }
     else if(NT_SUCCESS(status)) {
         // An OS detach is a fallible transaction too. Do not discard its old
@@ -1199,6 +1216,7 @@ NTSTATUS ConnectorLinkCommit(BC250_DEVICE* Device,const BC250_CONNECTOR_SNAPSHOT
         KeAcquireSpinLock(&Device->DpAudio.Lock,&irql);
         Device->DpAudio.PortId=0;Device->DpAudio.OsManufacturer=0;Device->DpAudio.OsProduct=0;
         KeReleaseSpinLock(&Device->DpAudio.Lock,irql);
+        out->Outcome=BC250_PATH_OFF;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
     }
 recover:
     if(!NT_SUCCESS(status)) {
@@ -1230,6 +1248,9 @@ recover:
             Begin(c,Snapshot->Generation,TRUE);(void)Bc250Dcn201PlaneBlank(&c->Io,1);
             InterlockedExchange(&Device->RuntimePostValid,0);
             Device->SourceVisible=FALSE;Device->ModeActive=FALSE;c->Active=FALSE;
+            out->Outcome=BC250_PATH_DARK;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
+        } else {
+            out->Outcome=BC250_PATH_RECOVERED;out->Picture=BC250_PATH_PICTURE_SYNC_LOST;out->PrimaryPipes=1;
         }
         RetainRecovery(c,&originalFailure,&previousTarget,replayAttempted,rollback);
         GuardLog("link: attempt %lu original %08lX recovery %08lX active %u",
@@ -1246,14 +1267,28 @@ done:
     ClockSessionLeave(c);
     if(exclusive) {
         finish=WddmPrimaryExclusiveEnd(Device,primary,changed && !NT_SUCCESS(rollback));
-        if(!NT_SUCCESS(finish))status=finish;
+        if(!NT_SUCCESS(finish)) {
+            if(changed && NT_SUCCESS(status)) out->Outcome=BC250_PATH_INCOMPLETE;
+            else if(!changed) { out->Outcome=BC250_PATH_REFUSED; out->Picture=BC250_PATH_PICTURE_UNKNOWN; }
+            status=finish;
+        }
     }
     if(NT_SUCCESS(status))++c->Completed;else ++c->Refused;
     GuardLog("connector-link: commit generation %lu attempts %lu completed %lu refused %lu active %u status %08lX",
         Snapshot->Generation,c->Attempts,c->Completed,c->Refused,c->Active,(ULONG)status);
     End(c);
     if(NT_SUCCESS(finish) && changed && c->Active && (NT_SUCCESS(status)||NT_SUCCESS(rollback)))DpAudioStart(Device);
-    ConnectorOperationRelease(Device);return status;
+    ConnectorOperationRelease(Device);
+    out->Status=status;
+    return status;
+}
+
+NTSTATUS ConnectorLinkCommit(BC250_DEVICE* Device,const BC250_CONNECTOR_SNAPSHOT* Snapshot,
+    const BC250_TARGET_TIMING* Timing,ULONG SourceWidth,ULONG SourceHeight,
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling)
+{
+    BC250_PATH_RESULT result;
+    return ConnectorLinkCommitResult(Device,Snapshot,Timing,SourceWidth,SourceHeight,Scaling,0u,&result);
 }
 
 NTSTATUS ConnectorLinkCurrentSignal(BC250_DEVICE* Device,D3DKMDT_VIDEO_SIGNAL_INFO* Signal)

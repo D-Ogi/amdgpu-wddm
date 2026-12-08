@@ -36,7 +36,7 @@ def main():
     names = (
         "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext InheritedTarget ConnectorLinkPrepare "
         "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable "
-        "CursorPipe DisableOwned ConnectorLinkDisable TrainingResult MeasureDto Apply ConnectorLinkCommit "
+        "CursorPipe DisableOwned ConnectorLinkDisable TrainingResult MeasureDto Apply ConnectorLinkCommitResult ConnectorLinkCommit "
         "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkSuspend ConnectorLinkResume ConnectorLinkResumeChanged "
         "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease"
     ).split()
@@ -54,7 +54,7 @@ def main():
             depth += (data[end] == "{") - (data[end] == "}")
             end += 1
         body = data[start:end]
-        if args.wrong_recovery_target and name == "ConnectorLinkCommit":
+        if args.wrong_recovery_target and name == "ConnectorLinkCommitResult":
             needle = "Apply(c,&c->Previous,c->Caps,&previousSurface)"
             if body.count(needle) != 1:
                 raise SystemExit("Expected one previous-plan recovery")
@@ -77,7 +77,7 @@ def main():
             if body.count(needle) != 1:
                 raise SystemExit("Surface adoption mutation anchor changed")
             body = body.replace(needle, "(void)0;")
-        if args.omit_detached_mode and name == "ConnectorLinkCommit":
+        if args.omit_detached_mode and name == "ConnectorLinkCommitResult":
             # BD-090: an OS detach that forgets the mode it took down, so the release falls back to the first target.
             needle = "if(c->Previous.Valid) {c->Detached=c->Previous;c->DetachedGeneration=Snapshot->Generation;}"
             if body.count(needle) != 1:
@@ -139,7 +139,7 @@ def main():
             body = body.replace(needle, "WRITE_REGISTER_ULONG(c->Device->Mmio+Dword,Value)")
         if args.omit_diagnostic_replay and name == "ConnectorLinkLogOpen":
             body = body[:body.index("{")] + "{ (void)Device; }"
-        if args.nested_hdmi_stop and name == "ConnectorLinkCommit":
+        if args.nested_hdmi_stop and name == "ConnectorLinkCommitResult":
             needle = "HdmiLinkStopOwned(Device)"
             if body.count(needle) != 2:
                 raise SystemExit("Nested HDMI stop mutation anchor changed")
@@ -159,12 +159,12 @@ def main():
             if body.count(needle) != 1:
                 raise SystemExit("Open cleanup mutation anchor changed")
             body = body.replace(needle, "(void)c->AtomWorkspace;")
-        if args.omit_cold_recovery and name == "ConnectorLinkCommit":
+        if args.omit_cold_recovery and name == "ConnectorLinkCommitResult":
             needle = "c->Previous.Valid=c->Active && c->Current.Valid;"
             if body.count(needle) != 1:
                 raise SystemExit("Cold recovery mutation anchor changed")
             body = body.replace(needle, "c->Previous.Valid=c->Active && c->Current.Valid && !c->Current.Inherited;")
-        if args.omit_first_failure and name == "ConnectorLinkCommit":
+        if args.omit_first_failure and name == "ConnectorLinkCommitResult":
             needle = "RetainFailure(Device,&c->Failure);"
             if body.count(needle) != 2:
                 raise SystemExit("Original failure mutation anchors changed")

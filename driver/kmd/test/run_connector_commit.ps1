@@ -26,16 +26,23 @@ $libs="$Root/toolchain/nuget/microsoft.windows.sdk.cpp.x64/c"
 $env:TEMP="$Root/scratch/tmp"; $env:TMP=$env:TEMP
 # Each mutation: a name, the text of today, and the text that replaces it. The text of today must be there one time.
 $mutations=@(
-    @('unpinned-source-refused','if (!sourcePinned) { status = STATUS_SUCCESS; goto done; }','if (!sourcePinned) goto unsupported;'),
+    @('unpinned-source-refused','if (!sourcePinned) {
+            if (Result) {
+                Result->Outcome = BC250_PATH_UNCHANGED;
+                Result->Picture = Device->ModeActive ? BC250_PATH_PICTURE_KEPT : BC250_PATH_PICTURE_OFF;
+            }
+            status = STATUS_SUCCESS; goto done;
+        }','if (!sourcePinned) goto unsupported;'),
     @('unpinned-target-committed','        if (!targetPinned) goto unsupported;',''),
     @('no-timing-admitted','    if (!timing) goto unsupported;',''),
-    @('detach-without-link','if (Commit) status = ConnectorLinkCommit(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY);',''),
+    @('detach-without-link','if (Commit) status = ConnectorLinkCommitResult(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);',''),
     @('generation-keeps-mode','        if (Commit) Device->ModeActive = FALSE;',''),
     @('format-not-committed','Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;',''),
     @('link-failure-commits','        if (!NT_SUCCESS(status)) goto done;
         Device->CommittedSourceFormat','        Device->CommittedSourceFormat'),
     # BD-407: the commit takes the plan classes of the start and not those of the target timing.
-    @('target-classes-ignored','Bc250SourceTargetClasses(DisplaySourcePlanned(Device), Snapshot->Sink.TargetPlans[Index])','((void)Snapshot, (void)Index, DisplaySourcePlanned(Device))')
+    @('target-classes-ignored','Bc250SourceTargetClasses(DisplaySourcePlanned(Device), Snapshot->Sink.TargetPlans[Index])','((void)Snapshot, (void)Index, DisplaySourcePlanned(Device))'),
+    @('generation-not-incomplete','Result->Outcome = BC250_PATH_INCOMPLETE;','Result->Outcome = BC250_PATH_TIMING;')
 )
 $variants=[ordered]@{current=$code}
 foreach($m in $mutations) {

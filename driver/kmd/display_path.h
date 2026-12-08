@@ -32,9 +32,37 @@ typedef struct _BC250_PATH_INPUT {
 #define BC250_PATH_OWNER_STATIC     1u  // the firmware's pipe: the fixed pipe, or the scaler of the static route
 #define BC250_PATH_OWNER_CONNECTOR  2u  // the connector route: the planner and the link
 
+// The outcome of one path commit (docs/design/fp16-scanout.md, revision 4). The first five have a success status;
+// the last four have a failure status. An adapter selects its own answer from the outcome and Picture.
+typedef enum _BC250_PATH_OUTCOME {
+    BC250_PATH_UNCHANGED,     // a success with no change; the timing and the plan are those of before the call
+    BC250_PATH_PLANE_PLAN,    // the plan of the planes changed; the timing on the wire did not
+    BC250_PATH_TIMING,        // a new timing is on the wire
+    BC250_PATH_OFF,           // the call set the link to off: a detach
+    BC250_PATH_INHERITED,     // the answer to BC250_PATH_PRESERVE_INHERITED: the state of the firmware stays
+    BC250_PATH_REFUSED,       // the request is refused; the timing and the plan are those of before the call
+    BC250_PATH_RECOVERED,     // the change failed, and the previous mode is back
+    BC250_PATH_DARK,          // the change failed, and the previous mode is not back
+    BC250_PATH_INCOMPLETE     // the change is on the wire, and the committed state is not that of the request
+} BC250_PATH_OUTCOME;
+
+// The state of the wire after the call. A success that leaves the link off has BC250_PATH_PICTURE_OFF.
+typedef enum _BC250_PATH_PICTURE {
+    BC250_PATH_PICTURE_KEPT,      // the timing ran on; the plane has the surface that it had before the call
+    BC250_PATH_PICTURE_DRIVER,    // the timing ran on; the plane has the surface of the driver (or a commit blank)
+    BC250_PATH_PICTURE_SYNC_LOST, // the timing generator stopped in the call; the plane has the surface of the driver
+    BC250_PATH_PICTURE_OFF,       // the link is off
+    BC250_PATH_PICTURE_UNKNOWN    // a write failed, and the route cannot say what the wire has
+} BC250_PATH_PICTURE;
+
 typedef struct _BC250_PATH_RESULT {
     NTSTATUS Status;
+    BC250_PATH_OUTCOME Outcome;
     ULONG Owner;                // BC250_PATH_OWNER_*
+    BC250_PATH_PICTURE Picture;
+    BOOLEAN PlanesChanged;      // the planes have a new plan: the OS must check its planes again
+    BOOLEAN SinkChanged;        // the connector got a new generation in the call: a hot-plug report follows
+    ULONG PrimaryPipes;         // the pipes of the primary plane in the committed plan; 1 on DCN 2.0.1
 } BC250_PATH_RESULT;
 
 #endif

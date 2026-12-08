@@ -177,15 +177,29 @@ static const BC250_TARGET_TIMING* linkTiming;
 static ULONG linkWidth,linkHeight;
 static UINT linkScaling;
 static NTSTATUS linkStatus;
+static BC250_PATH_OUTCOME linkOutcome;
+static BC250_PATH_PICTURE linkPicture;
+static BOOLEAN linkPlanesChanged,linkSinkChanged;
+static ULONG linkPrimaryPipes,linkPathFlags;
 static BOOLEAN linkEndsGeneration;      /* the sink changes in the call */
 static int linkModeActive;              /* -1: the link leaves the flag; 0 or 1: the link writes it */
-static NTSTATUS ConnectorLinkCommit(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const BC250_TARGET_TIMING* t,
-    ULONG width,ULONG height,D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling)
+static NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const BC250_TARGET_TIMING* t,
+    ULONG width,ULONG height,D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling,ULONG pathFlags,BC250_PATH_RESULT* result)
 {
     linkCalls++;linkSnapshot=s;linkTiming=t;linkWidth=width;linkHeight=height;linkScaling=scaling;
+    linkPathFlags=pathFlags;
     linkHealthDepth=healthDepth;
     if(linkEndsGeneration)generationCurrent=FALSE;
     if(linkModeActive>=0)dv->ModeActive=(BOOLEAN)linkModeActive;
+    if(result) {
+        result->Status=linkStatus;
+        result->Outcome=linkOutcome;
+        result->Owner=BC250_PATH_OWNER_CONNECTOR;
+        result->Picture=linkPicture;
+        result->PlanesChanged=linkPlanesChanged;
+        result->SinkChanged=linkSinkChanged;
+        result->PrimaryPipes=linkPrimaryPipes;
+    }
     return linkStatus;
 }
 
@@ -284,6 +298,8 @@ static void Reset(void)
     connectorEnabled=TRUE;haveSnapshot=TRUE;generationCurrent=TRUE;linkActive=TRUE;sinkConnected=TRUE;
     snapshotRefs=0;snapshotAcquires=0;generationAsks=0;generationAsked=0;
     linkCalls=0;linkSnapshot=NULL;linkTiming=NULL;linkWidth=linkHeight=0;linkScaling=0;linkStatus=STATUS_SUCCESS;
+    linkOutcome=BC250_PATH_TIMING;linkPicture=BC250_PATH_PICTURE_SYNC_LOST;linkPlanesChanged=FALSE;
+    linkSinkChanged=FALSE;linkPrimaryPipes=1;linkPathFlags=0;
     linkEndsGeneration=FALSE;linkModeActive=-1;linkHealthDepth=-1;queryHealthDepth=-1;
     healthDepth=0;healthDisplays=0;audioCalls=0;healthOpen=FALSE;audioOn=FALSE;linkLines=0;rotationLines=0;lastGuard[0]=0;
     vpPaths=1;vpSourcePinned=TRUE;vpTargetPinned=TRUE;vpNoPath=FALSE;vpFail=0;vpQueries=0;vpSourceSets=0;vpTargetSets=0;
@@ -300,6 +316,18 @@ static void Reset(void)
 static NTSTATUS Commit(void)
 {
     const NTSTATUS status=Bc250CommitVidPn(&d,&call);
+    CHECK(!vpPathRefs && !vpSourceSetRefs && !vpTargetSetRefs && !vpSourceInfoRefs && !vpTargetInfoRefs);
+    CHECK(!snapshotRefs && !healthDepth && !unexpected);
+    return status;
+}
+static NTSTATUS PathCommit(ULONG flags,BC250_PATH_RESULT* result)
+{
+    BC250_PATH_INPUT in;
+    NTSTATUS status;
+    memset(&in,0,sizeof(in));
+    in.SourceId=0;in.TargetId=BC250_CHILD_UID;in.Flags=flags;
+    memset(result,0x5a,sizeof(*result));
+    status=DisplayPathCommit(&d,call.hFunctionalVidPn,&in,1,result);
     CHECK(!vpPathRefs && !vpSourceSetRefs && !vpTargetSetRefs && !vpSourceInfoRefs && !vpTargetInfoRefs);
     CHECK(!snapshotRefs && !healthDepth && !unexpected);
     return status;
@@ -475,6 +503,93 @@ int main(void)
     CHECK(Commit()==STATUS_SUCCESS && !linkCalls && !snapshotAcquires && !vpQueries && d.ModeActive);
     CHECK(audioCalls==1 && !audioOn && !healthOpen);
     CHECK(d.CommitLastPowerTransition==1 && d.CommitLastPoweredOff==1 && d.CommitPowerCalls==1);
+
+    /* Commit (a): outcome, Picture, SinkChanged and PrimaryPipes on the connector route through
+     * ConnectorLinkCommitResult. */
+    {
+        BC250_PATH_RESULT r;
+        /* Full timing change. */
+        Reset();
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+        CHECK(r.Status==STATUS_SUCCESS && r.Owner==BC250_PATH_OWNER_CONNECTOR);
+        CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST);
+        CHECK(!r.PlanesChanged && !r.SinkChanged && r.PrimaryPipes==1);
+        /* Committed timing again (no write). */
+        Reset();linkOutcome=BC250_PATH_UNCHANGED;linkPicture=BC250_PATH_PICTURE_KEPT;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
+        /* Detach (0 paths). */
+        Reset();vpPaths=0;linkOutcome=BC250_PATH_OFF;linkPicture=BC250_PATH_PICTURE_OFF;linkPrimaryPipes=0;
+        CHECK(PathCommit(0,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_OFF && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);
+        /* No pinned source mode: UNCHANGED, Picture KEPT when ModeActive, OFF when link off. */
+        Reset();vpSourcePinned=FALSE;d.ModeActive=TRUE;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && !r.SinkChanged);
+        Reset();vpSourcePinned=FALSE;d.ModeActive=FALSE;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && !r.SinkChanged);
+        /* Refusal before link commit. */
+        Reset();haveSnapshot=FALSE;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+        CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT && !r.SinkChanged);
+        /* Failure outcomes from ConnectorLinkCommitResult propagate unchanged. */
+        Reset();linkStatus=STATUS_DEVICE_BUSY;linkOutcome=BC250_PATH_REFUSED;linkPicture=BC250_PATH_PICTURE_UNKNOWN;linkPrimaryPipes=0;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+        CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_UNKNOWN);
+        Reset();linkStatus=STATUS_UNSUCCESSFUL;linkOutcome=BC250_PATH_RECOVERED;linkPicture=BC250_PATH_PICTURE_SYNC_LOST;linkPrimaryPipes=1;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_UNSUCCESSFUL);
+        CHECK(r.Outcome==BC250_PATH_RECOVERED && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);
+        Reset();linkStatus=STATUS_UNSUCCESSFUL;linkOutcome=BC250_PATH_DARK;linkPicture=BC250_PATH_PICTURE_OFF;linkPrimaryPipes=0;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_UNSUCCESSFUL);
+        CHECK(r.Outcome==BC250_PATH_DARK && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);
+        Reset();linkStatus=STATUS_DEVICE_BUSY;linkOutcome=BC250_PATH_INCOMPLETE;linkPicture=BC250_PATH_PICTURE_SYNC_LOST;linkPrimaryPipes=1;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+        CHECK(r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_SYNC_LOST);
+        /* Generation change during call: SinkChanged=TRUE, complete change -> INCOMPLETE, recovery/dark kept,
+         * unchanged/refused -> REFUSED. */
+        Reset();linkEndsGeneration=TRUE;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+        CHECK(r.SinkChanged && r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_SYNC_LOST);
+        Reset();vpPaths=0;linkEndsGeneration=TRUE;linkOutcome=BC250_PATH_OFF;linkPicture=BC250_PATH_PICTURE_OFF;linkPrimaryPipes=0;
+        CHECK(PathCommit(0,&r)==STATUS_DEVICE_BUSY);
+        CHECK(r.SinkChanged && r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_OFF);
+        Reset();linkEndsGeneration=TRUE;linkStatus=STATUS_UNSUCCESSFUL;linkOutcome=BC250_PATH_RECOVERED;linkPicture=BC250_PATH_PICTURE_SYNC_LOST;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+        CHECK(r.SinkChanged && r.Outcome==BC250_PATH_RECOVERED && r.Picture==BC250_PATH_PICTURE_SYNC_LOST);
+        Reset();linkEndsGeneration=TRUE;linkStatus=STATUS_UNSUCCESSFUL;linkOutcome=BC250_PATH_DARK;linkPicture=BC250_PATH_PICTURE_OFF;linkPrimaryPipes=0;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+        CHECK(r.SinkChanged && r.Outcome==BC250_PATH_DARK && r.Picture==BC250_PATH_PICTURE_OFF);
+        Reset();linkEndsGeneration=TRUE;linkOutcome=BC250_PATH_UNCHANGED;linkPicture=BC250_PATH_PICTURE_KEPT;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+        CHECK(r.SinkChanged && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);
+        Reset();generationCurrent=FALSE;vpPaths=2;
+        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+        CHECK(r.SinkChanged && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);
+        /* Power-only transitions: Picture reflects wire state (KEPT when link active, OFF when link off). */
+        Reset();linkActive=TRUE;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && r.Owner==BC250_PATH_OWNER_CONNECTOR);
+        Reset();linkActive=FALSE;sinkConnected=FALSE;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && r.Owner==BC250_PATH_OWNER_CONNECTOR);
+        Reset();linkActive=FALSE;sinkConnected=TRUE;
+        CHECK(PathCommit(BC250_PATH_POWER_ONLY,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && r.Owner==BC250_PATH_OWNER_CONNECTOR);
+        /* BD-195 power-on when new sink does not admit kept mode: SUCCESS, UNCHANGED, Picture OFF. */
+        Reset();linkActive=FALSE;sinkConnected=TRUE;vpTarget.VideoSignalInfo.PixelRate++;
+        CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_POWER_ONLY,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && !r.SinkChanged);
+        /* Out-of-bounds call: REFUSED, KEPT, OWNER_NONE. */
+        {
+            BC250_PATH_INPUT bad;
+            memset(&bad,0,sizeof(bad));bad.TargetId=BC250_CHILD_UID+1;bad.Flags=BC250_PATH_ACTIVE;
+            memset(&r,0x5a,sizeof(r));
+            CHECK(DisplayPathCommit(&d,call.hFunctionalVidPn,&bad,1,&r)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+            CHECK(r.Owner==BC250_PATH_OWNER_NONE && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);
+            CHECK(!r.PlanesChanged && !r.SinkChanged && !r.PrimaryPipes);
+        }
+    }
 
     printf("connector commit: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;

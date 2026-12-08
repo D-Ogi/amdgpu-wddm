@@ -61,7 +61,7 @@ $commitMutations=@{
     # The entry of the path commit: a call for a target that the board does not have, and a result with no owner
     # of the connector route.
     PathAdmitsAnyTarget=@('else if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 ||','else if (Paths->WireFormat != 0 ||')
-    OwnerAlwaysStatic=@("        *Owner = BC250_PATH_OWNER_CONNECTOR;",'')
+    OwnerAlwaysStatic=@("        Result->Owner = BC250_PATH_OWNER_CONNECTOR;",'')
 }
 if($CommitMutation){
     $pair=$commitMutations[$CommitMutation]

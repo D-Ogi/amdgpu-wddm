@@ -137,6 +137,7 @@ NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE*);
 /* dcn_cursor.c: a change of rotation places the hardware pointer again (dcn_cursor_test.c tests the turn). */
 static unsigned cursorRefreshes;static ULONG cursorRefreshRotation;
 static void DcnCursorRefresh(BC250_DEVICE* d){cursorRefreshes++;cursorRefreshRotation=d->Rotation;}
+#include "../display_path.h"
 #include "inherited_timing_fixture.h"
 #include "inherited_commit_fixture.h"
 #include "display_modes.h"          /* BD-407: DisplaySourcePlanned of display.c reads the plan classes */

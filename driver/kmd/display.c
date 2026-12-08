@@ -1590,7 +1590,8 @@ static NTSTATUS ConnectorPivotModes(BC250_DEVICE* Device, const BC250_CONNECTOR_
 }
 
 static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
-    const DXGKARG_ENUMVIDPNCOFUNCMODALITY* Enum, BOOLEAN Commit, BOOLEAN* Supported)
+    const DXGKARG_ENUMVIDPNCOFUNCMODALITY* Enum, BOOLEAN Commit, BOOLEAN* Supported,
+    ULONG PathFlags, BC250_PATH_RESULT* Result)
 {
     BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(Device);
     const DXGK_VIDPN_INTERFACE* vidpn = NULL;
@@ -1605,6 +1606,12 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     ULONGLONG eligible = ~0ull;
     NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     *Supported = FALSE;
+    if (Result) {
+        RtlZeroMemory(Result, sizeof(*Result));
+        Result->Owner = BC250_PATH_OWNER_CONNECTOR;
+        Result->Outcome = BC250_PATH_REFUSED;
+        Result->Picture = BC250_PATH_PICTURE_KEPT;
+    }
     if (!snapshot || snapshot->Sink.TargetCount > BC250_EDID_MAX_MODES) goto done;
     status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
     if (!NT_SUCCESS(status)) goto done;
@@ -1613,7 +1620,7 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     status = topology->pfnGetNumPaths(topologyHandle, &count);
     if (!NT_SUCCESS(status)) goto done;
     if (count == 0) {
-        if (Commit) status = ConnectorLinkCommit(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY);
+        if (Commit) status = ConnectorLinkCommitResult(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
         *Supported = NT_SUCCESS(status);
         goto done;
     }
@@ -1627,10 +1634,16 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     timing = ConnectorFindTiming(Device, snapshot, sourcePinned ? &source : NULL, targetPinned ? &target : NULL);
     if (!timing) goto unsupported;
     if (Commit) {
-        if (!sourcePinned) { status = STATUS_SUCCESS; goto done; }
+        if (!sourcePinned) {
+            if (Result) {
+                Result->Outcome = BC250_PATH_UNCHANGED;
+                Result->Picture = Device->ModeActive ? BC250_PATH_PICTURE_KEPT : BC250_PATH_PICTURE_OFF;
+            }
+            status = STATUS_SUCCESS; goto done;
+        }
         if (!targetPinned) goto unsupported;
-        status = ConnectorLinkCommit(Device, snapshot, timing, source.Format.Graphics.PrimSurfSize.cx,
-            source.Format.Graphics.PrimSurfSize.cy, D3DKMDT_VPPS_IDENTITY);
+        status = ConnectorLinkCommitResult(Device, snapshot, timing, source.Format.Graphics.PrimSurfSize.cx,
+            source.Format.Graphics.PrimSurfSize.cy, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
         if (!NT_SUCCESS(status)) goto done;
         Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;
         Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
@@ -1679,7 +1692,17 @@ done:
         *Supported = FALSE;
         status = STATUS_DEVICE_BUSY;
         if (Commit) Device->ModeActive = FALSE;
+        if (Result) {
+            Result->SinkChanged = TRUE;
+            if (Result->Outcome == BC250_PATH_TIMING || Result->Outcome == BC250_PATH_OFF ||
+                Result->Outcome == BC250_PATH_PLANE_PLAN)
+                Result->Outcome = BC250_PATH_INCOMPLETE;
+            else if (Result->Outcome != BC250_PATH_RECOVERED && Result->Outcome != BC250_PATH_DARK &&
+                     Result->Outcome != BC250_PATH_INCOMPLETE)
+                Result->Outcome = BC250_PATH_REFUSED;
+        }
     }
+    if (Result) Result->Status = status;
     ConnectorSnapshotRelease(snapshot);
     return status;
 }
@@ -1708,7 +1731,7 @@ NTSTATUS Bc250IsSupportedVidPn(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_ISSUP
     }
     if (ConnectorIsEnabled(device)) {
         status = ConnectorVidPn(device, IsSupportedVidPn->hDesiredVidPn, NULL, FALSE,
-            &IsSupportedVidPn->IsVidPnSupported);
+            &IsSupportedVidPn->IsVidPnSupported, 0u, NULL);
         return status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED ? STATUS_SUCCESS : status;
     }
     status = device->Dxgk.DxgkCbQueryVidPnInterface(IsSupportedVidPn->hDesiredVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
@@ -1782,7 +1805,7 @@ NTSTATUS Bc250EnumVidPnCofuncModality(_In_ const HANDLE hAdapter, _In_ const DXG
 
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        return ConnectorVidPn(device, Enum->hConstrainingVidPn, Enum, FALSE, &supported);
+        return ConnectorVidPn(device, Enum->hConstrainingVidPn, Enum, FALSE, &supported, 0u, NULL);
     }
     if (device->Modeset.InheritedFixed) {
         BOOLEAN supported;
@@ -1967,9 +1990,9 @@ static void DisplayRetainCommitPower(_Inout_ BC250_DEVICE* Device,
 }
 
 // The route work of one path commit, inside the start-health section. It reads the functional VidPN itself: the
-// power rule answers before a read, and each route reads in its own order. Owner gets the route that took the call.
+// power rule answers before a read, and each route reads in its own order. Result gets the route outcome and wire state.
 static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HVIDPN VidPnHandle,
-    _In_ const BC250_PATH_INPUT* Path, _Out_ ULONG* Owner)
+    _In_ const BC250_PATH_INPUT* Path, _Inout_ BC250_PATH_RESULT* Result)
 {
     const DXGK_VIDPN_INTERFACE* vidpn = NULL;
     D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
@@ -1981,7 +2004,9 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
     const BOOLEAN powerOnly = (Path->Flags & BC250_PATH_POWER_ONLY) != 0;
     const BOOLEAN poweredOff = (Path->Flags & BC250_PATH_ACTIVE) == 0;
 
-    *Owner = BC250_PATH_OWNER_STATIC;
+    Result->Owner = BC250_PATH_OWNER_STATIC;
+    Result->Outcome = BC250_PATH_REFUSED;
+    Result->Picture = BC250_PATH_PICTURE_KEPT;
     if (!device->CommitSeen) { device->CommitSeen = TRUE; GuardStage(StageFirstCommitVidPn); }
     if (powerOnly) {
         // A power-on transition must program the kept path (d3dkmddi.md:31540). After a physical detach the link is
@@ -1994,7 +2019,11 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
             if (InterlockedIncrement(&device->CommitPowerOnly) <= 16)
                 GuardLog("link: CommitVidPn power-transition only powered-off %u connector %u link-active %u connected %u",
                     poweredOff, connector, active, connected);
-            if (connector) *Owner = BC250_PATH_OWNER_CONNECTOR;
+            if (connector) {
+                Result->Owner = BC250_PATH_OWNER_CONNECTOR;
+                Result->Picture = active ? BC250_PATH_PICTURE_KEPT : BC250_PATH_PICTURE_OFF;
+            }
+            Result->Outcome = BC250_PATH_UNCHANGED;
             return STATUS_SUCCESS;                                      // no mode change, power only
         }
     }
@@ -2005,16 +2034,19 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
 
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        *Owner = BC250_PATH_OWNER_CONNECTOR;
+        Result->Owner = BC250_PATH_OWNER_CONNECTOR;
         GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", Path->SourceId,
             powerOnly, poweredOff);
         // The connector owns the whole transaction and preserves the old mode
         // on admission or recovered mutation failure.
-        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported);
+        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported, Path->Flags, Result);
         // A power-on whose kept path the new sink does not offer: the link stays off, and the transition succeeds.
         // Windows commits a full mode for the new sink after Indicate(TRUE).
-        if (powerOnly && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED)
+        if (powerOnly && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED) {
             status = STATUS_SUCCESS;
+            Result->Outcome = BC250_PATH_UNCHANGED;
+            Result->Picture = BC250_PATH_PICTURE_OFF;
+        }
         return status;
     }
 
@@ -2103,13 +2135,16 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
         (Paths->Flags & BC250_PATH_PRESERVE_INHERITED) != 0)
         status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     for (i = 0; i < Count; ++i) {
+        RtlZeroMemory(&Results[i], sizeof(Results[i]));
         Results[i].Status = status;
+        Results[i].Outcome = BC250_PATH_REFUSED;
         Results[i].Owner = BC250_PATH_OWNER_NONE;
+        Results[i].Picture = BC250_PATH_PICTURE_KEPT;
     }
     if (!NT_SUCCESS(status)) return status;
     first=!Device->CommitSeen;
     StartHealthEnter(Device);
-    status=DisplayPathCommitLocked(Device,VidPnHandle,Paths,&Results->Owner);
+    status=DisplayPathCommitLocked(Device,VidPnHandle,Paths,Results);
     // Only one inherited mode is accepted. Redundant commits of it preserve
     // the epoch; detach, failed commit and path power-off close presentation.
     StartHealthDisplayLocked(Device,Device->SourceVisible,

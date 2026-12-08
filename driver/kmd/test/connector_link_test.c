@@ -72,6 +72,7 @@ typedef struct _BC250_DEVICE {
 } BC250_DEVICE;
 #include "../connector_surface.h"
 #include "../connector_handoff.h"
+#include "../display_path.h"
 typedef struct { volatile LONG References; ULONG Generation; BC250_SINK Sink; } BC250_CONNECTOR_SNAPSHOT;
 #define TRUE 1
 #define FALSE 0
@@ -2027,6 +2028,50 @@ static void plan_classes(void)
     CHECK(commit()==STATUS_SUCCESS && !plan64_calls && link.Current.Class==BC250_SOURCE_PLAN_32);balanced();
     printf("plan classes: %u checks, %u failures\n",checks-begin,failures-bad);
 }
+static void commit_result_outcomes(void)
+{
+    BC250_PATH_RESULT r;
+    const BC250_TARGET_TIMING* t;
+    /* New timing -> TIMING, SYNC_LOST, PrimaryPipes 1; repeated -> UNCHANGED, KEPT, PrimaryPipes 1. */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(r.Status==STATUS_SUCCESS && r.Owner==BC250_PATH_OWNER_CONNECTOR && r.Outcome==BC250_PATH_TIMING);
+    CHECK(r.Picture==BC250_PATH_PICTURE_SYNC_LOST && !r.SinkChanged && r.PrimaryPipes==1);balanced();
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);balanced();
+    /* Detach -> OFF, PICTURE_OFF, PrimaryPipes 0. */
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_OFF && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);balanced();
+    /* Refusal before primary transaction -> REFUSED, KEPT. */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,1000,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_GRAPHICS_INVALID_VIDPN);
+    CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT && !r.PrimaryPipes);balanced();
+    /* Refusal at WddmPrimaryExclusiveBegin -> REFUSED, UNKNOWN. */
+    reset(BC250_SINK_HDMI);acquire_fail=1;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+    CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_UNKNOWN);balanced();
+    /* Refusal inside transaction before change (audio debt) -> REFUSED, KEPT. */
+    reset(BC250_SINK_HDMI);audio_debt=1;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_NOT_READY);
+    CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);balanced();
+    /* Failed Apply with previous mode -> RECOVERED, SYNC_LOST, PrimaryPipes 1. */
+    reset(BC250_SINK_HDMI);CHECK(commit()==STATUS_SUCCESS);
+    snapshot.Sink.Targets[0].PixelClockKhz=148510;t=&snapshot.Sink.Targets[0];
+    boundary_steps=0;fail_step=8;fault_triggered=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)<0);
+    CHECK(fault_triggered && r.Outcome==BC250_PATH_RECOVERED && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);balanced();
+    /* Failed Apply with no previous mode -> DARK, PICTURE_OFF, PrimaryPipes 0. */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    boundary_steps=0;fail_step=8;fault_triggered=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)<0);
+    CHECK(fault_triggered && r.Outcome==BC250_PATH_DARK && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);balanced();
+    /* Failed WddmPrimaryExclusiveEnd after complete change -> INCOMPLETE, SYNC_LOST. */
+    reset(BC250_SINK_HDMI);primary_end_fail=1;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_IO_DEVICE_ERROR);
+    CHECK(r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_SYNC_LOST);
+    CHECK(primary_locks==1 && primary_enters==primary_exits+1 && !operation_locks && !spin_locks && !fp_saved);
+    reset(BC250_SINK_HDMI);
+}
 int main(void)
 {
     end_failure_propagation();
@@ -2062,6 +2107,7 @@ int main(void)
     philips_hbr2();
     field_dp_monitors();
     plan_classes();
+    commit_result_outcomes();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }
