@@ -73,6 +73,7 @@ typedef struct _MOCK_BUS {
     unsigned long SegmentWriteCalls;
     int I2cFailChunkIndex;      /* -1 = disabled; 0-based read chunk index on slave 0x50 */
     int I2cFailRemaining;       /* number of consecutive NACKs on that chunk (-1 = always) */
+    int I2cFailSegRemaining;    /* number of consecutive NACKs on segment pointer 0x30 write */
     int I2cFailAllReads;
 
     /* HPD sequence */
@@ -200,6 +201,10 @@ static long mock_i2c_xfer(void* ctx, unsigned char slave, const unsigned char* w
 
     if (slave == BC250_PS5_DDC_SEGMENT_ADDR) {
         b->SegmentWriteCalls++;
+        if (b->I2cFailSegRemaining > 0 && wbuf && wlen >= 1 && wbuf[0] > 0u) {
+            b->I2cFailSegRemaining--;
+            return BC250_DISP_STATUS_DEVICE;
+        }
         if (wbuf && wlen >= 1) {
             b->CurrentSegment = wbuf[0];
         }
@@ -630,6 +635,20 @@ static void test_edid_single_block_and_multiblock_segment(void)
     CHECK(sawSeg1 == 1);
     CHECK(sawOff00InSeg1 == 1);
     CHECK(sawOff80InSeg1 == 1);
+    CHECK(bus.CurrentSegment == 0u);
+
+    /* (c) Small 128-byte OutBuf still reads all blocks into Core so CTA HF-VSDB caps stay intact,
+     *     and transient segment pointer NACK retries cleanly. */
+    bus.I2cFailSegRemaining = 1;
+    mock_reset_trace(&bus);
+    CHECK(Bc250Ps5BridgeReadEdid(core, out, 128ul, &outLen) == BC250_DISP_STATUS_SUCCESS);
+    CHECK(outLen == 128ul);
+    CHECK(core->EdidLength == 512ul);
+    CHECK(core->SinkScdcScrambling == 1);
+    CHECK(core->SinkMaxFrlRate == 4u);
+    CHECK(core->SinkSupports422 == 1);
+    CHECK(core->EdidRetries >= 1ul);
+    CHECK(bus.CurrentSegment == 0u);
 
     free(core);
 }
@@ -866,6 +885,19 @@ static void test_mode_flava3_tmds_standard_and_scrambling(void)
     CHECK(Bc250Ps5BridgePrepareMode(core, &t4k, &plan) == BC250_DISP_STATUS_NOT_SUPPORTED);
     CHECK(bus.RegWriteCount == 0ul);
 
+    /* (e) ApplyMode validates Plan fields against PrepareMode checkPlan */
+    CHECK(Bc250Ps5BridgePrepareMode(core, &t1080, &plan) == BC250_DISP_STATUS_SUCCESS);
+    plan.Scrambling = 1;
+    mock_reset_trace(&bus);
+    CHECK(Bc250Ps5BridgeApplyMode(core, &plan) == BC250_DISP_STATUS_INVALID);
+    CHECK(bus.RegWriteCount == 0ul);
+
+    CHECK(Bc250Ps5BridgePrepareMode(core, &t1080, &plan) == BC250_DISP_STATUS_SUCCESS);
+    plan.BridgeSelector = 0x99u;
+    mock_reset_trace(&bus);
+    CHECK(Bc250Ps5BridgeApplyMode(core, &plan) == BC250_DISP_STATUS_INVALID);
+    CHECK(bus.RegWriteCount == 0ul);
+
     free(core);
 }
 
@@ -1098,7 +1130,7 @@ static void test_blank_and_audio_acr_and_dp_aud_n(void)
     CHECK(Bc250Ps5BridgeComputeAudioAcr(core, 1, 48000, 16, 148500, &acr) == BC250_DISP_STATUS_INVALID);
     CHECK(Bc250Ps5BridgeComputeAudioAcr(core, 9, 48000, 16, 148500, &acr) == BC250_DISP_STATUS_INVALID);
 
-    /* (c) ConfigureAudio unmute & mute trace on FLAVA3 */
+    /* (c) ConfigureAudio unmute & mute trace on FLAVA3 (including IEC 60958 rate & word length) */
     memset(&cfg, 0, sizeof(cfg));
     cfg.Channels = 6;
     cfg.SampleRateHz = 48000;
@@ -1107,16 +1139,60 @@ static void test_blank_and_audio_acr_and_dp_aud_n(void)
     cfg.Muted = 0;
     mock_reset_trace(&bus);
     CHECK(Bc250Ps5BridgeConfigureAudio(core, &cfg) == BC250_DISP_STATUS_SUCCESS);
+    CHECK(trace_has_reg_write_byte(&bus, 0x70B3u, 0x02u));
+    CHECK(trace_has_reg_mask(&bus, 0x70B4u, 0x02u, 0x0Fu));
     CHECK(trace_has_reg_mask(&bus, 0x7267u, 0x0Bu, 0xFFu));
     CHECK(trace_has_reg_write_byte(&bus, 0x7204u, 0x10u));
     CHECK(trace_has_reg_write_byte(&bus, 0x70A8u, 0xC0u));
     CHECK(core->AudioConfigured == 1 && core->AudioMuted == 0);
+
+    /* 44.1 kHz / 24-bit -> 0x70B3 = 0x00, 0x70B4 = 0x0B */
+    cfg.SampleRateHz = 44100;
+    cfg.BitsPerSample = 24;
+    mock_reset_trace(&bus);
+    CHECK(Bc250Ps5BridgeConfigureAudio(core, &cfg) == BC250_DISP_STATUS_SUCCESS);
+    CHECK(trace_has_reg_write_byte(&bus, 0x70B3u, 0x00u));
+    CHECK(trace_has_reg_mask(&bus, 0x70B4u, 0x0Bu, 0x0Fu));
+
+    /* 96 kHz / 20-bit -> 0x70B3 = 0x0A, 0x70B4 = 0x0A */
+    cfg.SampleRateHz = 96000;
+    cfg.BitsPerSample = 20;
+    mock_reset_trace(&bus);
+    CHECK(Bc250Ps5BridgeConfigureAudio(core, &cfg) == BC250_DISP_STATUS_SUCCESS);
+    CHECK(trace_has_reg_write_byte(&bus, 0x70B3u, 0x0Au));
+    CHECK(trace_has_reg_mask(&bus, 0x70B4u, 0x0Au, 0x0Fu));
 
     cfg.Muted = 1;
     mock_reset_trace(&bus);
     CHECK(Bc250Ps5BridgeConfigureAudio(core, &cfg) == BC250_DISP_STATUS_SUCCESS);
     CHECK(trace_has_reg_mask(&bus, 0x70A8u, 0x04u, 0x04u));
     CHECK(core->AudioMuted == 1);
+
+    /* (d) UEFI-only (no bus callbacks) short-circuits cleanly without incrementing BusErrors */
+    mock_init_bus(&bus, BC250_PS5_BRIDGE_TYPE_FLAVA3, 0u);
+    memset(&io, 0, sizeof(io));
+    io.Context = &bus;
+    io.QueryCaps = mock_query_caps;
+    CHECK(Bc250Ps5BridgeInit(core, &io, NULL) == BC250_DISP_STATUS_SUCCESS);
+    CHECK(Bc250Ps5BridgeBlankOutput(core, 1) == BC250_DISP_STATUS_NOT_SUPPORTED);
+    cfg.Muted = 1;
+    CHECK(Bc250Ps5BridgeConfigureAudio(core, &cfg) == BC250_DISP_STATUS_NOT_SUPPORTED);
+    cfg.Muted = 0;
+    CHECK(Bc250Ps5BridgeConfigureAudio(core, &cfg) == BC250_DISP_STATUS_NOT_SUPPORTED);
+    CHECK(core->BusErrors == 0ul);
+
+    /* (e) Reinit preserves Generation, telemetry counters, and Connected state */
+    mock_init_bus(&bus, BC250_PS5_BRIDGE_TYPE_FLAVA3, 0u);
+    mock_make_io(&bus, &io);
+    CHECK(Bc250Ps5BridgeInit(core, &io, NULL) == BC250_DISP_STATUS_SUCCESS);
+    core->Connected = 1;
+    core->Generation = 7ul;
+    core->BusErrors = 3ul;
+    core->Rollbacks = 2ul;
+    core->EdidRetries = 4ul;
+    CHECK(Bc250Ps5BridgeReinit(core) == BC250_DISP_STATUS_SUCCESS);
+    CHECK(core->Connected == 1 && core->Generation == 7ul);
+    CHECK(core->BusErrors == 3ul && core->Rollbacks == 2ul && core->EdidRetries == 4ul);
 
     /* BlankOutput and DpAudioN on VERDE */
     mock_init_bus(&bus, BC250_PS5_BRIDGE_TYPE_VERDE, 1u);

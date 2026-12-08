@@ -38,6 +38,7 @@ $env:INCLUDE = ''; $env:LIB = ''
     "/Fo$obj\", "/Fe$Out\ps5_platform_test.exe",
     (Join-Path $here 'ps5_platform_test.c'),
     (Join-Path $kmd 'ps5_bridge.c'),
+    (Join-Path $kmd 'display_io.c'),
     (Join-Path $kmd 'edid.c'),
     '/link', "/LIBPATH:$($msvc.FullName)\lib\x64", "/LIBPATH:$sdklib\ucrt\x64", "/LIBPATH:$sdklib\um\x64")
 if ($LASTEXITCODE -ne 0) { throw 'ps5_platform_test host build failed' }

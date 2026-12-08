@@ -805,6 +805,7 @@ NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_
             ULONG edidLen = 0;
             NTSTATUS status = device->DisplayBridgeOps->GetEdid(
                 device, device->DisplayBridgeContext, edidBuf, BC250_EDID_MAX_BYTES, &edidLen);
+            if (edidLen > BC250_EDID_MAX_BYTES) edidLen = BC250_EDID_MAX_BYTES;
             if (NT_SUCCESS(status) && edidLen >= BC250_EDID_BLOCK) {
                 ULONG offset = DeviceDescriptor->DescriptorOffset;
                 ULONG length = DeviceDescriptor->DescriptorLength;

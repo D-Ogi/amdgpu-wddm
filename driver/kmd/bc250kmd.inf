@@ -1,5 +1,5 @@
-; bc250kmd: full WDDM miniport for the ASRock BC-250 GPU.
-; Test-signed lab driver. Matches exactly one device; everything else keeps its own driver.
+; bc250kmd: full WDDM miniport for the ASRock BC-250 and AMD Oberon (PS5) GPUs.
+; Test-signed lab driver. Matches only the supported BC-250 and PS5 Oberon PCI IDs; everything else keeps its own driver.
 
 [Version]
 Signature   = "$Windows NT$"

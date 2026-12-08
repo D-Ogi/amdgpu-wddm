@@ -27,7 +27,7 @@ typedef void* PVOID;
 typedef struct { ULONG Data1; USHORT Data2; USHORT Data3; UCHAR Data4[8]; } GUID, *LPGUID;
 typedef struct { USHORT Length; USHORT MaximumLength; WCHAR* Buffer; } UNICODE_STRING, *PUNICODE_STRING;
 typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
-typedef unsigned long FAST_MUTEX;
+typedef unsigned long KMUTEX;
 typedef unsigned long KSPIN_LOCK;
 typedef struct {
     ULONGLONG PixelRate;
@@ -39,11 +39,13 @@ typedef struct {
 #define TRUE 1
 #define FALSE 0
 #define PASSIVE_LEVEL 0
+#define Executive 0
 #define KernelMode 0
 #define POOL_FLAG_NON_PAGED 0x40ULL
 #define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
 #define STATUS_SUCCESS                   ((NTSTATUS)0x00000000L)
 #define STATUS_INVALID_PARAMETER         ((NTSTATUS)0xC000000DL)
+#define STATUS_ACCESS_DENIED             ((NTSTATUS)0xC0000022L)
 #define STATUS_INSUFFICIENT_RESOURCES    ((NTSTATUS)0xC000009AL)
 #define STATUS_DEVICE_DATA_ERROR         ((NTSTATUS)0xC000009CL)
 #define STATUS_DEVICE_NOT_READY          ((NTSTATUS)0xC00000A3L)
@@ -83,6 +85,11 @@ static struct {
     unsigned long ActiveAllocs;
     unsigned long DcnWrites;
     unsigned long DcnReads;
+    unsigned long MutexAcquires;
+    unsigned long MutexReleases;
+    unsigned long UefiIrqlViolations;
+    KIRQL         CurrentIrql;
+    uintptr_t     MmioBase;
     ULONG RegDp0;
     ULONG RegDp1;
     ULONG RegDig0;
@@ -98,6 +105,7 @@ static struct {
     BC250_PS5_BRIDGE_IO MockIo;
     unsigned long MockRegWrites;
     unsigned long MockBlankCalls;
+    unsigned char MockLastBlankVal;
     int   MockHpdConnected;
     long  MockProbeStatus;
     BC250_PS5_BRIDGE_TYPE MockBridgeType;
@@ -135,13 +143,26 @@ static void RtlInitUnicodeString(PUNICODE_STRING Dst, PCWSTR Src)
     Dst->MaximumLength = (USHORT)((len + 1) * sizeof(WCHAR));
     Dst->Buffer = (WCHAR*)Src;
 }
-static void ExInitializeFastMutex(FAST_MUTEX* M) { *M = 0; }
-static void ExAcquireFastMutex(FAST_MUTEX* M) { *M = 1; }
-static void ExReleaseFastMutex(FAST_MUTEX* M) { *M = 0; }
+static void KeInitializeMutex(KMUTEX* M, ULONG Level) { (void)Level; *M = 0; }
+static NTSTATUS KeWaitForSingleObject(KMUTEX* M, int Reason, int Mode, BOOLEAN Alertable, LARGE_INTEGER* Timeout)
+{
+    (void)Reason; (void)Mode; (void)Alertable; (void)Timeout;
+    *M = 1;
+    g_host.MutexAcquires++;
+    /* KMUTEX keeps IRQL at PASSIVE_LEVEL (0). */
+    return STATUS_SUCCESS;
+}
+static LONG KeReleaseMutex(KMUTEX* M, BOOLEAN Wait)
+{
+    (void)Wait;
+    *M = 0;
+    g_host.MutexReleases++;
+    return 0;
+}
 static void KeInitializeSpinLock(KSPIN_LOCK* L) { *L = 0; }
-static void KeAcquireSpinLock(KSPIN_LOCK* L, KIRQL* Old) { *L = 1; *Old = 0; }
-static void KeReleaseSpinLock(KSPIN_LOCK* L, KIRQL Old) { (void)Old; *L = 0; }
-static KIRQL KeGetCurrentIrql(void) { return PASSIVE_LEVEL; }
+static void KeAcquireSpinLock(KSPIN_LOCK* L, KIRQL* Old) { *L = 1; *Old = g_host.CurrentIrql; }
+static void KeReleaseSpinLock(KSPIN_LOCK* L, KIRQL Old) { g_host.CurrentIrql = Old; *L = 0; }
+static KIRQL KeGetCurrentIrql(void) { return g_host.CurrentIrql; }
 static LONG InterlockedExchange(volatile LONG* Target, LONG Val)
 {
     LONG prev = *Target;
@@ -175,16 +196,16 @@ static void GuardLog(const char* Fmt, ...)
     (void)Fmt;
 }
 
-static NTSTATUS MmioDcnRead(const BC250_DEVICE* Device, ULONG Offset, ULONG* Value)
+static ULONG READ_REGISTER_ULONG(volatile ULONG* Reg)
 {
-    (void)Device;
+    ULONG offset = (ULONG)((uintptr_t)Reg - g_host.MmioBase);
     g_host.DcnReads++;
-    switch (Offset) {
-    case BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL: *Value = g_host.RegDp0; return STATUS_SUCCESS;
-    case BC250_REG_DMU_DP1_DP_VID_STREAM_CNTL: *Value = g_host.RegDp1; return STATUS_SUCCESS;
-    case BC250_REG_DMU_DIG0_DIG_BE_CNTL:       *Value = g_host.RegDig0; return STATUS_SUCCESS;
-    case BC250_REG_DMU_DIG1_DIG_BE_CNTL:       *Value = g_host.RegDig1; return STATUS_SUCCESS;
-    default: *Value = 0; return STATUS_NOT_SUPPORTED;
+    switch (offset) {
+    case BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL: return g_host.RegDp0;
+    case BC250_REG_DMU_DP1_DP_VID_STREAM_CNTL: return g_host.RegDp1;
+    case BC250_REG_DMU_DIG0_DIG_BE_CNTL:       return g_host.RegDig0;
+    case BC250_REG_DMU_DIG1_DIG_BE_CNTL:       return g_host.RegDig1;
+    default: return 0ul;
     }
 }
 
@@ -193,6 +214,10 @@ static NTSTATUS ExGetFirmwareEnvironmentVariable(
 {
     (void)VendorGuid;
     if (Attributes) *Attributes = 0;
+    if (g_host.CurrentIrql != PASSIVE_LEVEL) {
+        g_host.UefiIrqlViolations++;
+        return STATUS_INVALID_DEVICE_STATE;
+    }
     if (!VariableName || !VariableName->Buffer || !ValueLength) return STATUS_INVALID_PARAMETER;
     /* BridgeType variable */
     if (VariableName->Buffer[0] == L'P' && VariableName->Buffer[3] == L'B') {
@@ -282,7 +307,10 @@ static long mock_plat_reg_write(void* ctx, unsigned short reg, const unsigned ch
 {
     (void)ctx; (void)len;
     g_host.MockRegWrites++;
-    if (reg == 0x705Fu && data && data[0] == 0x80u) g_host.MockBlankCalls++;
+    if (reg == 0x705Fu && data) {
+        g_host.MockLastBlankVal = data[0];
+        if (data[0] == 0x80u) g_host.MockBlankCalls++;
+    }
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -315,6 +343,8 @@ static long mock_plat_query_hpd(void* ctx, int* outConnected)
 static void reset_host(void)
 {
     memset(&g_host, 0, sizeof(g_host));
+    g_host.CurrentIrql = PASSIVE_LEVEL;
+    g_host.MmioBase = (uintptr_t)0x10000000u;
     g_host.SettingEnablePs5Bridge = 1ul;
     g_host.SettingEnablePs5Frl = 0ul;
     g_host.SettingEnablePs5VerdeModeset = 0ul;
@@ -324,6 +354,44 @@ static void reset_host(void)
     g_host.MockProbeStatus = BC250_DISP_STATUS_SUCCESS;
     g_host.MockBridgeType = BC250_PS5_BRIDGE_TYPE_FLAVA3;
     g_host.MockHpdConnected = 1;
+}
+
+static void test_dcn_read_cb_allowlist(void)
+{
+    BC250_DEVICE dev;
+    BC250_PS5_PLATFORM_CONTEXT ctx;
+    unsigned long val = 0xDEADBEEFul;
+
+    reset_host();
+    memset(&dev, 0, sizeof(dev));
+    memset(&ctx, 0, sizeof(ctx));
+    dev.Mmio = (volatile ULONG*)g_host.MmioBase;
+    ctx.Device = &dev;
+    g_host.RegDp0 = 0x11ul;
+    g_host.RegDp1 = 0x22ul;
+    g_host.RegDig0 = 0x33ul;
+    g_host.RegDig1 = 0x44ul;
+
+    /* All 4 DIG/DP probe offsets must be in g_MmioDisplayAllow and read cleanly. */
+    CHECK(Bc250DispReadAllowed(BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL) == 1);
+    CHECK(Bc250DispReadAllowed(BC250_REG_DMU_DP1_DP_VID_STREAM_CNTL) == 1);
+    CHECK(Bc250DispReadAllowed(BC250_REG_DMU_DIG0_DIG_BE_CNTL) == 1);
+    CHECK(Bc250DispReadAllowed(BC250_REG_DMU_DIG1_DIG_BE_CNTL) == 1);
+    CHECK(Ps5DcnReadCb(&ctx, BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL, &val) == BC250_DISP_STATUS_SUCCESS && val == 0x11ul);
+    CHECK(Ps5DcnReadCb(&ctx, BC250_REG_DMU_DP1_DP_VID_STREAM_CNTL, &val) == BC250_DISP_STATUS_SUCCESS && val == 0x22ul);
+    CHECK(Ps5DcnReadCb(&ctx, BC250_REG_DMU_DIG0_DIG_BE_CNTL, &val) == BC250_DISP_STATUS_SUCCESS && val == 0x33ul);
+    CHECK(Ps5DcnReadCb(&ctx, BC250_REG_DMU_DIG1_DIG_BE_CNTL, &val) == BC250_DISP_STATUS_SUCCESS && val == 0x44ul);
+    CHECK(g_host.DcnReads == 4ul);
+
+    /* Unallowed / unaligned offsets must fail with STATUS_ACCESS_DENIED without touching BAR5. */
+    CHECK(Bc250DispReadAllowed(0x00000ul) == 0);
+    CHECK(Bc250DispReadAllowed(0x12340ul) == 0);
+    CHECK(Bc250DispReadAllowed(0x28000ul) == 0);
+    CHECK(Ps5DcnReadCb(&ctx, 0x00000ul, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+    CHECK(Ps5DcnReadCb(&ctx, 0x12340ul, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+    CHECK(Ps5DcnReadCb(&ctx, 0x28000ul, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+    CHECK(Ps5DcnReadCb(&ctx, BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL + 1ul, &val) == STATUS_ACCESS_DENIED);
+    CHECK(g_host.DcnReads == 4ul);
 }
 
 static void test_dig_instance_detection(void)
@@ -392,8 +460,8 @@ static void test_platform_bind_isolation(void)
 static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
 {
     BC250_DEVICE dev;
-    ULONG dummyMmio = 0;
     PVOID ctx = NULL;
+    BC250_PS5_PLATFORM_CONTEXT* pctx = NULL;
     UCHAR edidOut[BC250_EDID_MAX_BYTES];
     ULONG edidWritten = 0;
     D3DKMDT_VIDEO_SIGNAL_INFO sig;
@@ -407,7 +475,7 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
     g_host.MockProbeStatus = BC250_DISP_STATUS_DEVICE;
     memset(&dev, 0, sizeof(dev));
     dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13FCu);
-    dev.Mmio = &dummyMmio;
+    dev.Mmio = (volatile ULONG*)g_host.MmioBase;
     dev.DisplayStart = BC250_DISPLAY_START_INHERITED;
     CHECK(Ps5PlatformBind(&dev) == TRUE);
     if (!dev.DisplayBridgeOps) return;
@@ -435,7 +503,7 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
 
     memset(&dev, 0, sizeof(dev));
     dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13FCu);
-    dev.Mmio = &dummyMmio;
+    dev.Mmio = (volatile ULONG*)g_host.MmioBase;
     dev.DisplayStart = BC250_DISPLAY_START_INHERITED;
     CHECK(Ps5PlatformBind(&dev) == TRUE);
     if (!dev.DisplayBridgeOps) return;
@@ -443,6 +511,7 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
     st = dev.DisplayBridgeOps->Start(&dev, &ctx);
     CHECK(st == STATUS_SUCCESS);
     CHECK(ctx != NULL);
+    pctx = (BC250_PS5_PLATFORM_CONTEXT*)ctx;
     dev.DisplayBridgeContext = ctx;
     CHECK(g_host.ActiveAllocs == 1ul);
     CHECK(dev.DpAudio.AudN == BC250_DPAUDIO_AUD_N_FLAVA3);
@@ -453,6 +522,13 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
     st = dev.DisplayBridgeOps->GetEdid(&dev, ctx, edidOut, sizeof(edidOut), &edidWritten);
     CHECK(st == STATUS_SUCCESS && edidWritten == 128ul);
 
+    /* Overflowing PixelRate must be rejected cleanly before narrowing to ULONG */
+    memset(&sig, 0, sizeof(sig));
+    sig.PixelRate = (ULONGLONG)BC250_PS5_MAX_PIXEL_KHZ * 1000ULL + 501ULL;
+    sig.ActiveSize.cx = 1920; sig.ActiveSize.cy = 1080;
+    sig.TotalSize.cx = 2200;  sig.TotalSize.cy = 1125;
+    CHECK(dev.DisplayBridgeOps->CommitMode(&dev, ctx, &sig) == STATUS_INVALID_PARAMETER);
+
     /* CommitMode 1080p60 */
     memset(&sig, 0, sizeof(sig));
     sig.PixelRate = 148500000ULL;
@@ -460,22 +536,51 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
     sig.TotalSize.cx = 2200;  sig.TotalSize.cy = 1125;
     st = dev.DisplayBridgeOps->CommitMode(&dev, ctx, &sig);
     CHECK(st == STATUS_SUCCESS);
+    CHECK(g_host.MockLastBlankVal == 0x00u);
 
     /* ConfigureAudio unmute then mute */
     memset(&acfg, 0, sizeof(acfg));
     acfg.Channels = 2; acfg.SampleRateHz = 48000; acfg.BitsPerSample = 16; acfg.PixelClockKhz = 148500;
     CHECK(dev.DisplayBridgeOps->ConfigureAudio(&dev, ctx, &acfg) == STATUS_SUCCESS);
 
-    /* Suspend -> Resume (same sink stays connected, output held blank) */
+    /* Seed monotonic Generation & telemetry counters before Suspend -> Resume */
+    pctx->Core.Generation = 5ul;
+    pctx->Core.BusErrors = 2ul;
+    pctx->Core.Rollbacks = 1ul;
+    pctx->Core.EdidRetries = 3ul;
+
+    /* Suspend blanks bridge cleanly; same-sink Resume restores active unblanked bridge,
+     * preserves monotonic Generation and counters, and keeps IRQL == PASSIVE_LEVEL for UEFI reads. */
+    CHECK(dev.DisplayBridgeOps->Suspend(&dev, ctx) == STATUS_SUCCESS);
+    CHECK(g_host.MockLastBlankVal == 0x80u);
+    CHECK(dev.DisplayBridgeOps->Resume(&dev, ctx) == STATUS_SUCCESS);
+    CHECK(dev.DisplayBridgeOps->IsConnected(&dev, ctx) == TRUE);
+    CHECK(pctx->Core.State == BC250_PS5_BRIDGE_ACTIVE);
+    CHECK(g_host.MockLastBlankVal == 0x00u);
+    CHECK(pctx->Core.Generation == 5ul);
+    CHECK(pctx->Core.BusErrors == 2ul);
+    CHECK(pctx->Core.Rollbacks == 1ul);
+    CHECK(pctx->Core.EdidRetries == 3ul);
+    CHECK(g_host.UefiIrqlViolations == 0ul);
+
+    /* Same-sink Resume when QueryHpd == NULL preserves prior Connected == 1 and stays unblanked */
+    pctx->Core.Io.QueryHpd = NULL;
     CHECK(dev.DisplayBridgeOps->Suspend(&dev, ctx) == STATUS_SUCCESS);
     CHECK(dev.DisplayBridgeOps->Resume(&dev, ctx) == STATUS_SUCCESS);
     CHECK(dev.DisplayBridgeOps->IsConnected(&dev, ctx) == TRUE);
+    CHECK(pctx->Core.State == BC250_PS5_BRIDGE_ACTIVE);
+    CHECK(g_host.MockLastBlankVal == 0x00u);
+    CHECK(pctx->Core.Generation == 5ul);
+    CHECK(pctx->Core.BusErrors == 2ul);
+    pctx->Core.Io.QueryHpd = mock_plat_query_hpd;
 
-    /* Suspend -> Resume with disconnected sink -> IsConnected becomes FALSE */
+    /* Suspend -> Resume with disconnected sink -> IsConnected becomes FALSE, Generation increments */
     g_host.MockHpdConnected = 0;
     CHECK(dev.DisplayBridgeOps->Suspend(&dev, ctx) == STATUS_SUCCESS);
     CHECK(dev.DisplayBridgeOps->Resume(&dev, ctx) == STATUS_SUCCESS);
     CHECK(dev.DisplayBridgeOps->IsConnected(&dev, ctx) == FALSE);
+    CHECK(pctx->Core.Generation == 6ul);
+    CHECK(g_host.MockLastBlankVal == 0x80u);
 
     /* Stop frees context cleanly; idempotent second Stop is safe no-op */
     dev.DisplayBridgeOps->Stop(&dev, dev.DisplayBridgeContext);
@@ -484,11 +589,42 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
     dev.DisplayBridgeOps->Stop(&dev, dev.DisplayBridgeContext);
     CHECK(g_host.ActiveAllocs == 0ul);
     CHECK(g_host.DcnWrites == 0ul);
+    CHECK(g_host.MutexAcquires == g_host.MutexReleases);
+    CHECK(g_host.UefiIrqlViolations == 0ul);
+
+    /* 3. UEFI-only mode (!BusPresent): BlankOutput and ConfigureAudio short-circuit without BusErrors */
+    reset_host();
+    g_host.UefiBridgeType = (int)BC250_PS5_BRIDGE_TYPE_FLAVA3;
+    build_valid_edid(g_host.UefiEdid);
+    g_host.UefiEdidLen = 128ul;
+    memset(&dev, 0, sizeof(dev));
+    dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13FCu);
+    dev.Mmio = (volatile ULONG*)g_host.MmioBase;
+    dev.DisplayStart = BC250_DISPLAY_START_INHERITED;
+    CHECK(Ps5PlatformBind(&dev) == TRUE);
+    ctx = NULL;
+    CHECK(dev.DisplayBridgeOps->Start(&dev, &ctx) == STATUS_SUCCESS && ctx != NULL);
+    pctx = (BC250_PS5_PLATFORM_CONTEXT*)ctx;
+    dev.DisplayBridgeContext = ctx;
+    CHECK(pctx->BusPresent == FALSE);
+    CHECK(dev.DisplayBridgeOps->BlankOutput(&dev, ctx, TRUE) == STATUS_NOT_SUPPORTED);
+    memset(&acfg, 0, sizeof(acfg));
+    acfg.Muted = TRUE;
+    CHECK(dev.DisplayBridgeOps->ConfigureAudio(&dev, ctx, &acfg) == STATUS_NOT_SUPPORTED);
+    acfg.Muted = FALSE;
+    acfg.Channels = 2; acfg.SampleRateHz = 48000; acfg.BitsPerSample = 16; acfg.PixelClockKhz = 148500;
+    CHECK(dev.DisplayBridgeOps->ConfigureAudio(&dev, ctx, &acfg) == STATUS_NOT_SUPPORTED);
+    CHECK(pctx->Core.BusErrors == 0ul);
+    dev.DisplayBridgeOps->Stop(&dev, dev.DisplayBridgeContext);
+    CHECK(g_host.ActiveAllocs == 0ul);
+    CHECK(g_host.MutexAcquires == g_host.MutexReleases);
+    CHECK(g_host.UefiIrqlViolations == 0ul);
 }
 
 int main(void)
 {
     test_dig_instance_detection();
+    test_dcn_read_cb_allowlist();
     test_platform_bind_isolation();
     test_lifecycle_start_suspend_resume_stop_and_probe_unwind();
     printf("ps5_platform_test: %u checks, %u failures\n", g_checks, g_failures);

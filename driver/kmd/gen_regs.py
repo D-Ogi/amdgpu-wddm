@@ -520,6 +520,9 @@ DISPLAY_LATCH_PRIVATE_READS = ['mmHUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE',
                                'mmOTG0_OTG_STATUS_FRAME_COUNT']
 DISPLAY_PIPE_READS += DISPLAY_LATCH_PRIVATE_READS
 DISPLAY_PIPE_READS += [f'mmHUBPREQ{p}_DCSURF_FLIP_CONTROL2' for p in (0, 1)]
+# PS5 Oberon external bridge DIG0/DIG1 instance detection (ps5_platform.c). Read only; DIG0/DP0 are already
+# admitted via DISPLAY_DP_STREAM / DISPLAY_DCN201_PIPE.
+DISPLAY_PIPE_READS += ['mmDIG1_DIG_BE_CNTL', 'mmDP1_DP_VID_STREAM_CNTL']
 DISPLAY_PIPE_READS = [r for r in DISPLAY_PIPE_READS if r not in DISPLAY_PIPE_WRITES]
 # Exact DCN201 timing entry points, extracted from AMD DC. The clock-control
 # register is only polled by optc1_disable_crtc; no clock write is granted here.

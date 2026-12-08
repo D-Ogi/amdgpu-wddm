@@ -11,7 +11,7 @@
 
 typedef struct _BC250_PS5_PLATFORM_CONTEXT {
     struct _BC250_DEVICE* Device;
-    FAST_MUTEX            Lock;            /* PASSIVE_LEVEL serialization */
+    KMUTEX                Lock;            /* PASSIVE_LEVEL serialization (keeps IRQL == 0) */
     KSPIN_LOCK            StatusLock;      /* Protects Connected / AudN snapshots */
     BC250_DISP_IO         DcnIo;           /* Read-only allow-listed BAR5 accessor */
     BC250_PS5_BRIDGE_CORE Core;            /* Pure-logic bridge core (EDID, mode, audio) */
@@ -50,15 +50,24 @@ int Bc250Ps5DetectDigInstance(unsigned long Dp0VidStreamCntl, unsigned long Dp1V
     return -1;
 }
 
+static void Ps5PlatformLock(BC250_PS5_PLATFORM_CONTEXT* Ctx)
+{
+    (void)KeWaitForSingleObject(&Ctx->Lock, Executive, KernelMode, FALSE, NULL);
+}
+
+static void Ps5PlatformUnlock(BC250_PS5_PLATFORM_CONTEXT* Ctx)
+{
+    (void)KeReleaseMutex(&Ctx->Lock, FALSE);
+}
+
 static long Ps5DcnReadCb(void* Context, unsigned long Offset, unsigned long* Value)
 {
     BC250_PS5_PLATFORM_CONTEXT* ctx = (BC250_PS5_PLATFORM_CONTEXT*)Context;
-    ULONG v = 0;
-    NTSTATUS st;
+    if (Value) *Value = 0ul;
     if (!ctx || !ctx->Device || !Value) return BC250_DISP_STATUS_INVALID;
-    st = MmioDcnRead(ctx->Device, (ULONG)Offset, &v);
-    if (!NT_SUCCESS(st)) return (long)st;
-    *Value = (unsigned long)v;
+    if (!ctx->Device->Mmio) return STATUS_DEVICE_NOT_READY;
+    if ((Offset & 3ul) != 0ul || !Bc250DispReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    *Value = (unsigned long)READ_REGISTER_ULONG(ctx->Device->Mmio + Offset / sizeof(ULONG));
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -132,7 +141,7 @@ static NTSTATUS Ps5BridgeStart(struct _BC250_DEVICE* Device, _Outptr_ PVOID* Out
     BC250_PS5_PLATFORM_CONTEXT* ctx;
     BC250_PS5_BRIDGE_POLICY policy;
     BC250_PS5_BRIDGE_IO io;
-    ULONG dp0 = 0, dp1 = 0, dig0 = 0, dig1 = 0;
+    unsigned long dp0 = 0, dp1 = 0, dig0 = 0, dig1 = 0;
     int dig;
     long st;
 
@@ -162,7 +171,7 @@ static NTSTATUS Ps5BridgeStart(struct _BC250_DEVICE* Device, _Outptr_ PVOID* Out
     if (!ctx) return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(ctx, sizeof(*ctx));
     ctx->Device = Device;
-    ExInitializeFastMutex(&ctx->Lock);
+    KeInitializeMutex(&ctx->Lock, 0);
     KeInitializeSpinLock(&ctx->StatusLock);
 
     /* Read-only allow-listed DCN BAR5 accessor (zero direct-DCN writes from bridge adapter). */
@@ -172,18 +181,21 @@ static NTSTATUS Ps5BridgeStart(struct _BC250_DEVICE* Device, _Outptr_ PVOID* Out
     ctx->DcnIo.Stall = NULL;
 
     /* Step 1: Read-only active DIG detection (DIG0 Fat vs DIG1 Slim). */
-    (void)MmioDcnRead(Device, BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL, &dp0);
-    (void)MmioDcnRead(Device, BC250_REG_DMU_DP1_DP_VID_STREAM_CNTL, &dp1);
-    (void)MmioDcnRead(Device, BC250_REG_DMU_DIG0_DIG_BE_CNTL, &dig0);
-    (void)MmioDcnRead(Device, BC250_REG_DMU_DIG1_DIG_BE_CNTL, &dig1);
-    dig = Bc250Ps5DetectDigInstance((unsigned long)dp0, (unsigned long)dp1,
-                                    (unsigned long)dig0, (unsigned long)dig1);
+    if (Ps5DcnReadCb(ctx, BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL, &dp0) != BC250_DISP_STATUS_SUCCESS ||
+        Ps5DcnReadCb(ctx, BC250_REG_DMU_DP1_DP_VID_STREAM_CNTL, &dp1) != BC250_DISP_STATUS_SUCCESS ||
+        Ps5DcnReadCb(ctx, BC250_REG_DMU_DIG0_DIG_BE_CNTL, &dig0) != BC250_DISP_STATUS_SUCCESS ||
+        Ps5DcnReadCb(ctx, BC250_REG_DMU_DIG1_DIG_BE_CNTL, &dig1) != BC250_DISP_STATUS_SUCCESS) {
+        GuardLog("ps5-bridge: DIG probe read refused; keeping inherited");
+        ExFreePoolWithTag(ctx, BC250_PS5_BRIDGE_TAG);
+        return STATUS_ACCESS_DENIED;
+    }
+    dig = Bc250Ps5DetectDigInstance(dp0, dp1, dig0, dig1);
     if (dig < 0) {
         if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
             dig = 0;
         } else {
             GuardLog("ps5-bridge: ambiguous DIG dp=%lX/%lX dig=%lX/%lX; keeping inherited",
-                     dp0, dp1, dig0, dig1);
+                     (ULONG)dp0, (ULONG)dp1, (ULONG)dig0, (ULONG)dig1);
             ExFreePoolWithTag(ctx, BC250_PS5_BRIDGE_TAG);
             return STATUS_NOT_SUPPORTED;
         }
@@ -245,14 +257,14 @@ static void Ps5BridgeStop(struct _BC250_DEVICE* Device, _In_opt_ PVOID Context)
     BC250_PS5_PLATFORM_CONTEXT* ctx = (BC250_PS5_PLATFORM_CONTEXT*)Context;
     if (!ctx) return;
 
-    ExAcquireFastMutex(&ctx->Lock);
+    Ps5PlatformLock(ctx);
     GuardLog("ps5-bridge: stop st %u bus %u err %lu rb %lu rty %lu prev %d acr %lu",
              (ULONG)ctx->Started, (ULONG)ctx->BusPresent, ctx->Core.BusErrors,
              ctx->Core.Rollbacks, ctx->Core.EdidRetries, ctx->Core.HasPreviousMode,
              ctx->Core.LastAudio.AcrN);
     Bc250Ps5BridgeCleanup(&ctx->Core);
     ctx->Started = FALSE;
-    ExReleaseFastMutex(&ctx->Lock);
+    Ps5PlatformUnlock(ctx);
 
     if (Device && Device->DisplayBridgeContext == Context) {
         Device->DisplayBridgeContext = NULL;
@@ -266,7 +278,7 @@ static NTSTATUS Ps5BridgeSuspend(struct _BC250_DEVICE* Device, _In_ PVOID Contex
     UNREFERENCED_PARAMETER(Device);
     if (!ctx) return STATUS_INVALID_PARAMETER;
 
-    ExAcquireFastMutex(&ctx->Lock);
+    Ps5PlatformLock(ctx);
     if (ctx->Core.State == BC250_PS5_BRIDGE_ACTIVE) {
         if (ctx->Core.AudioConfigured && !ctx->Core.AudioMuted) {
             BC250_PS5_AUDIO_CONFIG muteCfg;
@@ -279,15 +291,13 @@ static NTSTATUS Ps5BridgeSuspend(struct _BC250_DEVICE* Device, _In_ PVOID Contex
         }
     }
     ctx->Core.State = BC250_PS5_BRIDGE_SUSPENDED;
-    ExReleaseFastMutex(&ctx->Lock);
+    Ps5PlatformUnlock(ctx);
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS Ps5BridgeResume(struct _BC250_DEVICE* Device, _In_ PVOID Context)
 {
     BC250_PS5_PLATFORM_CONTEXT* ctx = (BC250_PS5_PLATFORM_CONTEXT*)Context;
-    BC250_PS5_BRIDGE_IO savedIo;
-    BC250_PS5_BRIDGE_POLICY savedPolicy;
     BC250_PS5_MODE_PLAN savedMode;
     int hadActive;
     int sameSink = 0;
@@ -296,9 +306,7 @@ static NTSTATUS Ps5BridgeResume(struct _BC250_DEVICE* Device, _In_ PVOID Context
 
     if (!ctx) return STATUS_INVALID_PARAMETER;
 
-    ExAcquireFastMutex(&ctx->Lock);
-    savedIo = ctx->Core.Io;
-    savedPolicy = ctx->Core.Policy;
+    Ps5PlatformLock(ctx);
     hadActive = ctx->Core.HasActiveMode;
     savedMode = ctx->Core.ActiveMode;
 
@@ -310,7 +318,7 @@ static NTSTATUS Ps5BridgeResume(struct _BC250_DEVICE* Device, _In_ PVOID Context
     }
 
     if (ctx->BusPresent) {
-        if (Bc250Ps5BridgeInit(&ctx->Core, &savedIo, &savedPolicy) < 0) {
+        if (Bc250Ps5BridgeReinit(&ctx->Core) < 0) {
             probeOk = 0;
         }
     } else {
@@ -339,25 +347,36 @@ static NTSTATUS Ps5BridgeResume(struct _BC250_DEVICE* Device, _In_ PVOID Context
                 sameSink = 1;
             }
             if (sameSink && hadActive && ctx->BusPresent) {
-                if (Bc250Ps5BridgeApplyMode(&ctx->Core, &savedMode) == BC250_DISP_STATUS_SUCCESS) {
-                    (void)Bc250Ps5BridgeBlankOutput(&ctx->Core, 1);
-                } else {
-                    ctx->Core.Connected = 0;
+                /* PowerRestoreDisplay holds DCN blank via DcnSetVisibility(FALSE) until OS unblanks;
+                 * leave the external bridge active so SetVidPnSourceVisibility(TRUE) lights the display. */
+                if (Bc250Ps5BridgeApplyMode(&ctx->Core, &savedMode) != BC250_DISP_STATUS_SUCCESS) {
+                    if (ctx->Core.Connected) {
+                        ctx->Core.Connected = 0;
+                        ctx->Core.Generation++;
+                    }
                 }
             } else if (!sameSink) {
-                ctx->Core.Connected = 0;
+                if (ctx->Core.Connected) {
+                    ctx->Core.Connected = 0;
+                    ctx->Core.Generation++;
+                }
+                ctx->Core.HasActiveMode = 0;
+                ctx->Core.HasPreviousMode = 0;
+                ctx->Core.RejectedCount = 0ul;
+                ctx->Core.AudioConfigured = 0;
                 if (ctx->BusPresent) (void)Bc250Ps5BridgeBlankOutput(&ctx->Core, 1);
             }
         } else {
-            ctx->Core.Connected = 0;
+            if (ctx->Core.Connected) {
+                ctx->Core.Connected = 0;
+                ctx->Core.Generation++;
+            }
             if (ctx->BusPresent) (void)Bc250Ps5BridgeBlankOutput(&ctx->Core, 1);
         }
-    } else {
-        ctx->Core.Connected = 0;
     }
 
     Ps5PublishStatus(ctx);
-    ExReleaseFastMutex(&ctx->Lock);
+    Ps5PlatformUnlock(ctx);
     /* Always return STATUS_SUCCESS on resume so GPU engines still recover cleanly (BD-188). */
     return STATUS_SUCCESS;
 }
@@ -392,15 +411,15 @@ static NTSTATUS Ps5BridgeGetEdid(struct _BC250_DEVICE* Device, _In_ PVOID Contex
     *BytesWritten = 0ul;
     if (!ctx || !Buffer || Capacity == 0ul) return STATUS_INVALID_PARAMETER;
 
-    ExAcquireFastMutex(&ctx->Lock);
+    Ps5PlatformLock(ctx);
     if (!ctx->Core.EdidValid || ctx->Core.EdidLength == 0ul) {
-        ExReleaseFastMutex(&ctx->Lock);
+        Ps5PlatformUnlock(ctx);
         return STATUS_DEVICE_NOT_READY;
     }
     copyLen = (Capacity < ctx->Core.EdidLength) ? Capacity : ctx->Core.EdidLength;
     RtlCopyMemory(Buffer, ctx->Core.EdidRaw, copyLen);
     *BytesWritten = copyLen;
-    ExReleaseFastMutex(&ctx->Lock);
+    Ps5PlatformUnlock(ctx);
     return STATUS_SUCCESS;
 }
 
@@ -415,7 +434,10 @@ static int Ps5TimingFromSignal(const BC250_PS5_BRIDGE_CORE* Core,
     hTotal = Signal->TotalSize.cx;
     vTotal = Signal->TotalSize.cy;
     if (hActive == 0ul || vActive == 0ul || hTotal <= hActive || vTotal <= vActive) return 0;
-    if (Signal->PixelRate == 0ULL) return 0;
+    if (Signal->PixelRate == 0ULL ||
+        Signal->PixelRate > (ULONGLONG)BC250_PS5_MAX_PIXEL_KHZ * 1000ULL + 500ULL) {
+        return 0;
+    }
     pclkKhz = (ULONG)((Signal->PixelRate + 500ULL) / 1000ULL);
     hBlank = hTotal - hActive;
     vBlank = vTotal - vActive;
@@ -462,9 +484,9 @@ static NTSTATUS Ps5BridgeCommitMode(struct _BC250_DEVICE* Device, _In_ PVOID Con
 
     if (!ctx || !Signal) return STATUS_INVALID_PARAMETER;
 
-    ExAcquireFastMutex(&ctx->Lock);
+    Ps5PlatformLock(ctx);
     if (!Ps5TimingFromSignal(&ctx->Core, Signal, &timing)) {
-        ExReleaseFastMutex(&ctx->Lock);
+        Ps5PlatformUnlock(ctx);
         return STATUS_INVALID_PARAMETER;
     }
     st = Bc250Ps5BridgePrepareMode(&ctx->Core, &timing, &plan);
@@ -472,7 +494,7 @@ static NTSTATUS Ps5BridgeCommitMode(struct _BC250_DEVICE* Device, _In_ PVOID Con
         st = Bc250Ps5BridgeApplyMode(&ctx->Core, &plan);
     }
     Ps5PublishStatus(ctx);
-    ExReleaseFastMutex(&ctx->Lock);
+    Ps5PlatformUnlock(ctx);
     return (NTSTATUS)st;
 }
 
@@ -483,9 +505,13 @@ static NTSTATUS Ps5BridgeBlankOutput(struct _BC250_DEVICE* Device, _In_ PVOID Co
     UNREFERENCED_PARAMETER(Device);
     if (!ctx) return STATUS_INVALID_PARAMETER;
 
-    ExAcquireFastMutex(&ctx->Lock);
+    Ps5PlatformLock(ctx);
+    if (!ctx->BusPresent) {
+        Ps5PlatformUnlock(ctx);
+        return STATUS_NOT_SUPPORTED;
+    }
     st = Bc250Ps5BridgeBlankOutput(&ctx->Core, Blank ? 1 : 0);
-    ExReleaseFastMutex(&ctx->Lock);
+    Ps5PlatformUnlock(ctx);
     return (NTSTATUS)st;
 }
 
@@ -505,9 +531,13 @@ static NTSTATUS Ps5BridgeConfigureAudio(struct _BC250_DEVICE* Device, _In_ PVOID
     coreCfg.PixelClockKhz = Config->PixelClockKhz;
     coreCfg.Muted = Config->Muted ? 1 : 0;
 
-    ExAcquireFastMutex(&ctx->Lock);
+    Ps5PlatformLock(ctx);
+    if (!ctx->BusPresent) {
+        Ps5PlatformUnlock(ctx);
+        return STATUS_NOT_SUPPORTED;
+    }
     st = Bc250Ps5BridgeConfigureAudio(&ctx->Core, &coreCfg);
-    ExReleaseFastMutex(&ctx->Lock);
+    Ps5PlatformUnlock(ctx);
     return (NTSTATUS)st;
 }
 

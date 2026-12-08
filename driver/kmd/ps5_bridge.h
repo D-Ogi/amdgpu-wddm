@@ -193,6 +193,7 @@ typedef struct _BC250_PS5_BRIDGE_CORE {
 /* Lifecycle */
 long Bc250Ps5BridgeInit(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_BRIDGE_IO* Io,
                         const BC250_PS5_BRIDGE_POLICY* Policy);
+long Bc250Ps5BridgeReinit(BC250_PS5_BRIDGE_CORE* Core);
 void Bc250Ps5BridgeCleanup(BC250_PS5_BRIDGE_CORE* Core);
 
 /* EDID read & validation */

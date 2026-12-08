@@ -317,6 +317,45 @@ long Bc250Ps5BridgeInit(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_BRIDGE_IO* 
     return BC250_DISP_STATUS_SUCCESS;
 }
 
+long Bc250Ps5BridgeReinit(BC250_PS5_BRIDGE_CORE* Core)
+{
+    BC250_PS5_BRIDGE_IO savedIo;
+    BC250_PS5_BRIDGE_POLICY savedPolicy;
+    int savedConnected;
+    unsigned long savedGeneration;
+    unsigned long savedBusErrors;
+    unsigned long savedRollbacks;
+    unsigned long savedEdidRetries;
+    long savedLastError;
+    long st;
+
+    if (!Core) return BC250_DISP_STATUS_INVALID;
+    savedIo = Core->Io;
+    savedPolicy = Core->Policy;
+    savedConnected = Core->Connected;
+    savedGeneration = Core->Generation;
+    savedBusErrors = Core->BusErrors;
+    savedRollbacks = Core->Rollbacks;
+    savedEdidRetries = Core->EdidRetries;
+    savedLastError = Core->LastError;
+
+    st = Bc250Ps5BridgeInit(Core, &savedIo, &savedPolicy);
+    Core->Generation = savedGeneration;
+    Core->BusErrors += savedBusErrors;
+    Core->Rollbacks += savedRollbacks;
+    Core->EdidRetries += savedEdidRetries;
+    if (st >= 0) {
+        Core->Connected = savedConnected;
+        Core->LastError = savedLastError;
+    } else {
+        Core->Connected = 0;
+        if (savedConnected) {
+            Core->Generation++;
+        }
+    }
+    return st;
+}
+
 void Bc250Ps5BridgeCleanup(BC250_PS5_BRIDGE_CORE* Core)
 {
     if (!Core) return;
@@ -473,39 +512,63 @@ static long Ps5ReadEdidBlock(BC250_PS5_BRIDGE_CORE* Core, unsigned long BlockInd
     unsigned long chunk;
     long st;
 
-    if (BlockIndex >= 2ul) {
-        st = Core->Io.I2cTransfer(Core->Io.Context, BC250_PS5_DDC_SEGMENT_ADDR,
-                                  &segment, 1ul, NULL, 0ul);
-        if (st < 0) return st;
-    }
-
     for (chunk = 0ul; chunk < 8ul; chunk++) {
         unsigned char offset = (unsigned char)(baseOffset + chunk * 16ul);
         unsigned long attempt;
         st = BC250_DISP_STATUS_DEVICE;
         for (attempt = 0ul; attempt < 3ul; attempt++) {
+            if (segment > 0u) {
+                st = Core->Io.I2cTransfer(Core->Io.Context, BC250_PS5_DDC_SEGMENT_ADDR,
+                                          &segment, 1ul, NULL, 0ul);
+                if (st != BC250_DISP_STATUS_SUCCESS) {
+                    if (st != BC250_DISP_STATUS_DEVICE && st != BC250_DISP_STATUS_TIMEOUT) {
+                        goto out;
+                    }
+                    if (attempt + 1ul < 3ul) {
+                        long dst;
+                        Core->EdidRetries++;
+                        dst = Ps5DelayMs(Core, 5ul);
+                        if (dst < 0) {
+                            st = dst;
+                            goto out;
+                        }
+                    }
+                    continue;
+                }
+            }
             st = Core->Io.I2cTransfer(Core->Io.Context, BC250_PS5_DDC_EDID_ADDR,
                                       &offset, 1ul, Dst128 + chunk * 16ul, 16ul);
             if (st == BC250_DISP_STATUS_SUCCESS) break;
             if (st != BC250_DISP_STATUS_DEVICE && st != BC250_DISP_STATUS_TIMEOUT) {
-                return st;
+                goto out;
             }
             if (attempt + 1ul < 3ul) {
                 long dst;
                 Core->EdidRetries++;
                 dst = Ps5DelayMs(Core, 5ul);
-                if (dst < 0) return dst;
+                if (dst < 0) {
+                    st = dst;
+                    goto out;
+                }
             }
         }
-        if (st < 0) return st;
+        if (st < 0) goto out;
     }
-    return BC250_DISP_STATUS_SUCCESS;
+    st = BC250_DISP_STATUS_SUCCESS;
+
+out:
+    if (segment > 0u) {
+        unsigned char zeroSeg = 0u;
+        (void)Core->Io.I2cTransfer(Core->Io.Context, BC250_PS5_DDC_SEGMENT_ADDR,
+                                   &zeroSeg, 1ul, NULL, 0ul);
+    }
+    return st;
 }
 
 long Bc250Ps5BridgeReadEdid(BC250_PS5_BRIDGE_CORE* Core, unsigned char* OutBuf,
                             unsigned long Capacity, unsigned long* OutBytes)
 {
-    unsigned long totalBlocks, maxCapBlocks, b;
+    unsigned long totalBlocks, b;
     long st;
 
     if (!Core) return BC250_DISP_STATUS_INVALID;
@@ -526,10 +589,6 @@ long Bc250Ps5BridgeReadEdid(BC250_PS5_BRIDGE_CORE* Core, unsigned char* OutBuf,
     totalBlocks = 1ul + (unsigned long)Core->EdidScratch[126];
     if (totalBlocks > BC250_EDID_MAX_BLOCKS) {
         totalBlocks = BC250_EDID_MAX_BLOCKS;
-    }
-    if (OutBuf) {
-        maxCapBlocks = Capacity / BC250_EDID_BLOCK;
-        if (totalBlocks > maxCapBlocks) totalBlocks = maxCapBlocks;
     }
 
     for (b = 1ul; b < totalBlocks; b++) {
@@ -1063,6 +1122,13 @@ long Bc250Ps5BridgeApplyMode(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE_P
 
     st = Bc250Ps5BridgePrepareMode(Core, &Plan->Timing, &checkPlan);
     if (st < 0) return st;
+    if (Plan->Transport != checkPlan.Transport ||
+        Plan->Scrambling != checkPlan.Scrambling ||
+        Plan->ManualTiming != checkPlan.ManualTiming ||
+        Plan->BridgeSelector != checkPlan.BridgeSelector ||
+        Plan->CtaVic != checkPlan.CtaVic) {
+        return BC250_DISP_STATUS_INVALID;
+    }
 
     hadActive = Core->HasActiveMode;
     st = Ps5ApplyPlanOnce(Core, Plan);
@@ -1112,9 +1178,11 @@ long Bc250Ps5BridgeBlankOutput(BC250_PS5_BRIDGE_CORE* Core, int Blank)
     if (!Core) return BC250_DISP_STATUS_INVALID;
     switch (Core->Hw.BridgeType) {
     case BC250_PS5_BRIDGE_TYPE_FLAVA3:
+        if (!Core->Io.RegWrite) return BC250_DISP_STATUS_NOT_SUPPORTED;
         st = Ps5WriteByte(Core, 0x705Fu, Blank ? 0x80u : 0x00u);
         break;
     case BC250_PS5_BRIDGE_TYPE_VERDE:
+        if (!Core->Io.RegMask) return BC250_DISP_STATUS_NOT_SUPPORTED;
         st = Ps5MaskByte(Core, 0x0105u, Blank ? 0x00u : 0x01u, 0x03u);
         break;
     case BC250_PS5_BRIDGE_TYPE_NONE:
@@ -1194,6 +1262,30 @@ static int Ps5BitsSupported(unsigned long Bits)
     return Bits == 16ul || Bits == 20ul || Bits == 24ul;
 }
 
+static unsigned char Ps5Iec60958SampleRateCode(unsigned long SampleRateHz)
+{
+    switch (SampleRateHz) {
+    case 44100ul:  return 0x00u;
+    case 48000ul:  return 0x02u;
+    case 32000ul:  return 0x03u;
+    case 88200ul:  return 0x08u;
+    case 96000ul:  return 0x0Au;
+    case 176400ul: return 0x0Cu;
+    case 192000ul: return 0x0Eu;
+    default:       return 0x02u;
+    }
+}
+
+static unsigned char Ps5Iec60958WordLengthCode(unsigned long BitsPerSample)
+{
+    switch (BitsPerSample) {
+    case 16ul: return 0x02u; /* IEC 60958-3: 16-bit sample (20-bit max) */
+    case 20ul: return 0x0Au; /* IEC 60958-3: 20-bit sample (20-bit max) */
+    case 24ul: return 0x0Bu; /* IEC 60958-3: 24-bit sample (24-bit max) */
+    default:   return 0x02u;
+    }
+}
+
 long Bc250Ps5BridgeComputeAudioAcr(const BC250_PS5_BRIDGE_CORE* Core, unsigned long Channels,
                                    unsigned long SampleRateHz, unsigned long BitsPerSample,
                                    unsigned long PixelClockKhz, BC250_PS5_AUDIO_ACR* OutAcr)
@@ -1239,6 +1331,8 @@ long Bc250Ps5BridgeComputeAudioAcr(const BC250_PS5_BRIDGE_CORE* Core, unsigned l
 long Bc250Ps5BridgeConfigureAudio(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_AUDIO_CONFIG* Cfg)
 {
     BC250_PS5_AUDIO_ACR acr;
+    unsigned char srCode;
+    unsigned char wlCode;
     long st;
 
     if (!Core || !Cfg) return BC250_DISP_STATUS_INVALID;
@@ -1247,9 +1341,11 @@ long Bc250Ps5BridgeConfigureAudio(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_A
     if (Cfg->Muted) {
         switch (Core->Hw.BridgeType) {
         case BC250_PS5_BRIDGE_TYPE_FLAVA3:
+            if (!Core->Io.RegMask) return BC250_DISP_STATUS_NOT_SUPPORTED;
             st = Ps5MaskByte(Core, 0x70A8u, 0x04u, 0x04u);
             break;
         case BC250_PS5_BRIDGE_TYPE_VERDE:
+            if (!Core->Io.RegWrite && !Core->Io.CtrlCmd) return BC250_DISP_STATUS_NOT_SUPPORTED;
             st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_AUDIO_MUTE, 0x01u);
             break;
         case BC250_PS5_BRIDGE_TYPE_NONE:
@@ -1268,6 +1364,11 @@ long Bc250Ps5BridgeConfigureAudio(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_A
     st = Bc250Ps5BridgeComputeAudioAcr(Core, Cfg->Channels, Cfg->SampleRateHz,
                                        Cfg->BitsPerSample, Cfg->PixelClockKhz, &acr);
     if (st < 0) return st;
+    if (!Core->Io.RegWrite || !Core->Io.RegMask || !Core->Io.RegWait) {
+        return BC250_DISP_STATUS_NOT_SUPPORTED;
+    }
+    srCode = Ps5Iec60958SampleRateCode(Cfg->SampleRateHz);
+    wlCode = Ps5Iec60958WordLengthCode(Cfg->BitsPerSample);
 
     switch (Core->Hw.BridgeType) {
     case BC250_PS5_BRIDGE_TYPE_FLAVA3:
@@ -1282,7 +1383,7 @@ long Bc250Ps5BridgeConfigureAudio(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_A
         if ((st = Ps5WriteByte(Core, 0x70AFu, 0x07u)) < 0) goto fail;
         if ((st = Ps5WriteByte(Core, 0x70A9u, 0x5Eu)) < 0) goto fail;
         if ((st = Ps5MaskByte(Core, 0x70AFu, 0x06u, 0x06u)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70B3u, 0x02u, 0x0Fu)) < 0) goto fail;
+        if ((st = Ps5MaskByte(Core, 0x70B3u, srCode, 0x0Fu)) < 0) goto fail;
         if ((st = Ps5MaskByte(Core, 0x70AEu, 0x80u, 0xE0u)) < 0) goto fail;
         if ((st = Ps5MaskByte(Core, 0x70AEu, (unsigned char)(Cfg->Channels - 1ul), 0x07u)) < 0) goto fail;
         if ((st = Ps5MaskByte(Core, 0x70ACu, 0x01u, 0x21u)) < 0) goto fail;
@@ -1292,8 +1393,8 @@ long Bc250Ps5BridgeConfigureAudio(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_A
         /* IEC 60958 and Audio InfoFrame */
         if ((st = Ps5WriteByte(Core, 0x70B0u, 0x00u)) < 0) goto fail;
         if ((st = Ps5WriteByte(Core, 0x70B1u, 0x79u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70B3u, 0x02u)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70B4u, 0x0Bu, 0x0Fu)) < 0) goto fail;
+        if ((st = Ps5WriteByte(Core, 0x70B3u, srCode)) < 0) goto fail;
+        if ((st = Ps5MaskByte(Core, 0x70B4u, wlCode, 0x0Fu)) < 0) goto fail;
         if ((st = Ps5WriteByte(Core, 0x70B5u, 0x00u)) < 0) goto fail;
         if ((st = Ps5WriteByte(Core, 0x70B6u, 0x00u)) < 0) goto fail;
         if ((st = Ps5WriteByte(Core, 0x10E7u, 0xFFu)) < 0) goto fail;
