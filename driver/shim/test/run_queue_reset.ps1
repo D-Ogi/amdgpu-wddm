@@ -3,16 +3,22 @@
 #
 #   pwsh driver\shim\test\run_queue_reset.ps1
 #   pwsh driver\shim\test\run_queue_reset.ps1 -NoRptrZero   # the negative control: must fail
+#   pwsh driver\shim\test\run_queue_reset.ps1 -KiqWrConfirm # the negative control: must fail
 #
 # -NoRptrZero compiles a copy of bc250_gfx.c in which the compute reset keeps the sampled read
-# pointer in the MQD. The check must catch it. Everything is written under -Out.
+# pointer in the MQD. -KiqWrConfirm compiles a copy in which the KIQ WRITE_DATA arm emits
+# WR_CONFIRM (0x00100000) instead of WR_ONE_ADDR (0x00010000). Both checks must catch it.
+# Everything is written under -Out.
 param(
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
     [string]$Out = "$Root\scratch\build\queue-reset",
     [string]$Kits = "$Root\toolchain\nuget",
     [string]$KitVersion = '10.0.26100.0',
     [switch]$Verbose250,
-    [switch]$NoRptrZero
+    [switch]$NoRptrZero,
+    [switch]$KiqWrConfirm,
+    [switch]$ForbiddenResetBit,
+    [switch]$IgnoreWedgedPipe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +55,21 @@ if ($NoRptrZero) {
     $live = '((struct v10_compute_mqd *)ring->mqd_ptr)->cp_hqd_pq_rptr = 0;'
     if (-not $source.Contains($live)) { throw 'negative control: the read pointer line moved' }
     $source = $source.Replace($live, '')
+}
+if ($KiqWrConfirm) {
+    $live = 'cmd = WR_ONE_ADDR;'
+    if (-not $source.Contains($live)) { throw 'negative control: the KIQ WR_ONE_ADDR line moved' }
+    $source = $source.Replace($live, 'cmd = WR_CONFIRM;')
+}
+if ($ForbiddenResetBit) {
+    $live = 'sr = reset_mask & ~(u32)BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK;'
+    if (-not $source.Contains($live)) { throw 'negative control: the GRBM_SOFT_RESET mask line moved' }
+    $source = $source.Replace($live, 'sr = (reset_mask & ~(u32)BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) | GRBM_SOFT_RESET__SOFT_RESET_RLC_MASK;')
+}
+if ($IgnoreWedgedPipe) {
+    $live = 'if (hqd_stuck || pipe_wedged) {'
+    if (-not $source.Contains($live)) { throw 'negative control: the pipe_wedged escalation line moved' }
+    $source = $source.Replace($live, '(void)pipe_wedged; if (hqd_stuck) {')
 }
 [IO.File]::WriteAllText($underTest, $source)
 

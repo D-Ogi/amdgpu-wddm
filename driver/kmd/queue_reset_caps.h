@@ -19,7 +19,9 @@
  *
  * The compute fallback (queue-reset.md 5.3, CP_HQD_DEQUEUE_REQUEST after a KIQ unmap that left the HQD active) is
  * kfd's own handshake for every GC 10 part (amdgpu_amdkfd_gfx_v10.c kgd_hqd_destroy), so it is not board-specific;
- * M959 measured it on unit A. */
+ * M959 measured it on unit A. The GFX direct-MMIO fallback (GRBM_GFX_INDEX broadcast + CP_VMID_RESET after a KIQ
+ * WRITE_DATA that left CP_GFX_HQD_ACTIVE set or CP_VMID_RESET non-zero) is upstream's GC 10.x path
+ * (gfx_v10_0.c gfx_v10_0_kiq_reset_hw_queue), so it is likewise GC 10.x gated rather than board-specific. */
 #ifndef BC250_QUEUE_RESET_CAPS_H
 #define BC250_QUEUE_RESET_CAPS_H
 

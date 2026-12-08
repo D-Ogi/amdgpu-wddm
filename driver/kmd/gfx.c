@@ -1238,6 +1238,7 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     GFX_KILL_CONTEXT kill;
     NTSTATUS status, fault;
     ULONG faultOffset;
+    ULONG wedgedGrbmStatus = 0;
     ULONGLONG start;
     unsigned kills = 0;
     int refused = 0;
@@ -1291,6 +1292,25 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     adev->backend = &gfx->Sequence;
     SequenceBegin(&gfx->Sequence, Device, FALSE, NULL, 0);
     verdict = Bc250HangKillLoop(&g_GfxKillOps, &kill, &kills, &refused);
+    if (!Compute && verdict == BC250_HANG_VERDICT_DRAINED)
+    {
+        ULONG grbmStatus = 0;
+        ULONG poll;
+        for (poll = 0; poll < 10u; poll++)
+        {
+            if (!NT_SUCCESS(MmioGfxRead(Device, BC250_REG_GC_GRBM_STATUS, &grbmStatus)))
+            {
+                grbmStatus = 0;
+                break;
+            }
+            if (!Bc250Gfx3dPipeWedged(grbmStatus))
+                break;
+            KeStallExecutionProcessor(100);
+        }
+        verdict = Bc250GfxSoftRecoverPostDrainVerdict(Compute, verdict, grbmStatus);
+        if (verdict == BC250_HANG_VERDICT_NOT_DRAINED)
+            wedgedGrbmStatus = grbmStatus;
+    }
     fault = gfx->Sequence.Fault;
     faultOffset = gfx->Sequence.FaultOffset;
     adev->backend = previousBackend;
@@ -1306,6 +1326,9 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     if (refused)
         GuardLog("gfx: soft recovery kill refused: register 0x%05lX (0x%08lX) after %lu kill(s) of VMID %lu",
                  faultOffset, (ULONG)fault, *Kills, Vmid);
+    if (wedgedGrbmStatus != 0)
+        GuardLog("gfx: soft recovery gfx seq %lu retired after %lu kill(s) of VMID %lu, but 3D pipe stayed wedged (GRBM_STATUS 0x%08lX); escalating",
+                 *Seq, *Kills, Vmid, wedgedGrbmStatus);
     if (verdict != BC250_HANG_VERDICT_NOT_DRAINED)
         GuardLog("gfx: soft recovery %s: seq %lu retired after %lu kill(s) of VMID %lu in %lu us; awaiting commit",
                  ringName, *Seq, *Kills, Vmid, *Micros);
@@ -1336,6 +1359,8 @@ ULONG GfxComputeSoftRecover(_Inout_ BC250_DEVICE* Device, ULONG Vmid, _Out_ ULON
 // opens them under the WDDM lock, as after a stage-1 drain.
 C_ASSERT(BC250_QRESET_STEP_UNMAP == 2 && BC250_QRESET_STEP_VMID_RESET == 4 && BC250_QRESET_STEP_MAP == 6);
 C_ASSERT(BC250_QRESET_STEP_DONE == 8 && BC250_QRESET_STEP_WAVES > BC250_QRESET_STEP_DONE);
+C_ASSERT(BC250_QRESET_STEP_KIQ_DEAD == 11 && BC250_QRESET_STEP_KIQ_DEAD > BC250_QRESET_STEP_SEQUENCE &&
+         BC250_QRESET_STEP_KIQ_DEAD < BC250_SDMA_QRESET_STEP_BASE);
 
 ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _Out_ ULONG* Step,
                     _Out_ ULONG* Micros)
@@ -1350,7 +1375,7 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
     BOOLEAN gartEnabled = FALSE;
     void* previousBackend;
     NTSTATUS status, fault;
-    ULONG faultOffset, ringSeq, slot, proof;
+    ULONG faultOffset, ringSeq, slot, proof, kiqRptr = 0, kiqWptr = 0;
     ULONGLONG start;
     KIRQL irql;
     int r;
@@ -1407,6 +1432,8 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
     r = Compute ? bc250_gfx_reset_kcq(ring, &res) : bc250_gfx_reset_kgq(ring, Vmid, &res);
     fault = gfx->Sequence.Fault;
     faultOffset = gfx->Sequence.FaultOffset;
+    if (adev->gfx.kiq[0].ring.rptr_cpu_addr != NULL) kiqRptr = *adev->gfx.kiq[0].ring.rptr_cpu_addr;
+    kiqWptr = (ULONG)adev->gfx.kiq[0].ring.wptr;
     // Step 9's first half: the ring restarts empty, so its fence slot takes the newest sequence it held. Only after
     // a proven reset: a failed one leaves the slot as the hardware wrote it, which is what S1 reads next.
     if (r == 0 && NT_SUCCESS(fault)) (void)bc250_gfx_fence_write(adev, slot, ringSeq);
@@ -1441,6 +1468,29 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
         }
         GuardLog("gfx: queue reset compute fallback %lu (0 not run, 1 idle, 2 still active), poll %lu us",
                  res.fallback, res.fallback_poll_us);
+    }
+    else
+    {
+        GuardLog("gfx: queue reset gfx after: hqd active 0x%lX vmid_reset 0x%lX->0x%lX, kiq rptr 0x%lX wptr 0x%lX",
+                 res.hqd_active_after, res.vmid_reset_before, res.vmid_reset_after, kiqRptr, kiqWptr);
+        GuardLog("gfx: queue reset gfx fallback %lu (0 not run, 1 idle, 2 still active), poll %lu us",
+                 res.fallback, res.fallback_poll_us);
+        if (res.soft_reset != BC250_QRESET_SRESET_NONE)
+        {
+            GuardLog("gfx: queue reset gfx soft_reset %lu (1 skipped, 2 idle, 3 active, 4 kiq_dead) mask 0x%lX poll %lu us",
+                     res.soft_reset, res.soft_reset_mask, res.soft_reset_poll_us);
+            GuardLog("gfx: queue reset gfx sreset before: GRBM 0x%08lX/%08lX CP 0x%08lX CPC 0x%08lX ME 0x%08lX VMID 0x%lX HQD 0x%lX/%lX/%lX",
+                     res.sreset_before.grbm_status, res.sreset_before.grbm_status2, res.sreset_before.cp_stat,
+                     res.sreset_before.cp_cpc_status, res.sreset_before.cp_me_cntl, res.sreset_before.cp_vmid_reset,
+                     res.sreset_before.hqd_active, res.sreset_before.hqd_dequeue_request, res.sreset_before.hqd_status0);
+            if (res.soft_reset != BC250_QRESET_SRESET_SKIPPED)
+            {
+                GuardLog("gfx: queue reset gfx sreset after:  GRBM 0x%08lX/%08lX CP 0x%08lX CPC 0x%08lX ME 0x%08lX VMID 0x%lX HQD 0x%lX/%lX/%lX",
+                         res.sreset_after.grbm_status, res.sreset_after.grbm_status2, res.sreset_after.cp_stat,
+                         res.sreset_after.cp_cpc_status, res.sreset_after.cp_me_cntl, res.sreset_after.cp_vmid_reset,
+                         res.sreset_after.hqd_active, res.sreset_after.hqd_dequeue_request, res.sreset_after.hqd_status0);
+            }
+        }
     }
     if (!NT_SUCCESS(fault))
     {

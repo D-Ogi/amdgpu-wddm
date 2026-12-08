@@ -17,6 +17,9 @@
 #include "hang_recovery.h"
 #include "queue_reset.h"
 #include "vmid_pool.h"
+typedef struct _BC250_DCN_REG_INFO { const char* Name; unsigned long Offset; } BC250_DCN_REG_INFO;
+#define BC250_REGS_WITH_TABLES
+#include "regs.generated.h"
 
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
@@ -160,8 +163,11 @@ static int test_record(void)
     CHECK(bad == BC250_HANG_COUNT_NOT_DRAINED);
     CHECK(Bc250HangVerdictRecovered(BC250_HANG_VERDICT_QUEUE_RESET));
     CHECK(!Bc250HangVerdictRecovered(BC250_HANG_VERDICT_QUEUE_RESET_FAILED));
-    CHECK(Bc250QueueResetKiqStep(2) && Bc250QueueResetKiqStep(4) && Bc250QueueResetKiqStep(6));
-    CHECK(!Bc250QueueResetKiqStep(3) && !Bc250QueueResetKiqStep(7) && !Bc250QueueResetKiqStep(BC250_QRESET_STEP_WAVES));
+    CHECK(Bc250QueueResetKiqStep(2) && Bc250QueueResetKiqStep(4) && Bc250QueueResetKiqStep(6) &&
+          Bc250QueueResetKiqStep(11));
+    /* Step 3 (BC250_QRESET_STEP_HQD, compute and gfx CPU poll/fallback) leaves KIQ confirmed healthy. */
+    CHECK(!Bc250QueueResetKiqStep(3) && !Bc250QueueResetKiqStep(5) && !Bc250QueueResetKiqStep(7) &&
+          !Bc250QueueResetKiqStep(BC250_QRESET_STEP_WAVES) && !Bc250QueueResetKiqStep(BC250_QRESET_STEP_SEQUENCE));
     return 0;
 }
 
@@ -188,9 +194,63 @@ static int test_vmid(void)
     return 0;
 }
 
+static int in_table(const unsigned long* table, unsigned count, unsigned long offset)
+{
+    unsigned i;
+    for (i = 0; i < count; i++)
+        if (table[i] == offset) return 1;
+    return 0;
+}
+
+static int test_regs(void)
+{
+    /* BD-449: CP_VMID_RESET (0x0C2CC) and the Phase 3 GFX-only soft reset registers belong to
+     * g_MmioGfxAllow, never to g_MmioGartAllow or the escape write table. */
+    static const unsigned long gfx_only[] = {
+        BC250_REG_GC_CP_VMID_RESET,
+        BC250_REG_GC_GRBM_STATUS,
+        BC250_REG_GC_CP_CPC_STATUS,
+        BC250_REG_GC_CP_SOFT_RESET_CNTL,
+        BC250_REG_GC_CP_GFX_HQD_DEQUEUE_REQUEST,
+        BC250_REG_GC_CP_GFX_HQD_HQ_STATUS0,
+    };
+    unsigned i;
+
+    for (i = 0; i < (unsigned)(sizeof(gfx_only) / sizeof(gfx_only[0])); i++) {
+        CHECK(in_table(g_MmioGfxAllow, BC250_MMIO_GFX_ALLOW_COUNT, gfx_only[i]));
+        CHECK(!in_table(g_MmioGartAllow, BC250_MMIO_GART_ALLOW_COUNT, gfx_only[i]));
+        CHECK(!in_table(g_MmioWriteAllow, BC250_MMIO_WRITE_ALLOW_COUNT, gfx_only[i]));
+    }
+    return 0;
+}
+
+static int test_post_drain_wedge(void)
+{
+    /* BD-449 (Run 3506): killing NGG/GS waves can retire the GFX fence while leaving PA|GE|SX
+     * silently wedged (GRBM_STATUS 0xA2713028). Only strictly-3D fixed-function bits trigger
+     * escalation (not compute-shared SPI/TA/GDS), and only on GFX DRAINED verdicts. */
+    CHECK(Bc250Gfx3dPipeWedged(0xA2713028u));
+    CHECK(!Bc250Gfx3dPipeWedged(0x00003028u));
+    CHECK(!Bc250Gfx3dPipeWedged(GRBM_STATUS__SPI_BUSY_MASK | GRBM_STATUS__TA_BUSY_MASK |
+                                GRBM_STATUS__GDS_BUSY_MASK));
+    CHECK(Bc250GfxSoftRecoverPostDrainVerdict(0, BC250_HANG_VERDICT_DRAINED, 0xA2713028u) ==
+          BC250_HANG_VERDICT_NOT_DRAINED);
+    CHECK(Bc250GfxSoftRecoverPostDrainVerdict(0, BC250_HANG_VERDICT_DRAINED, 0x00003028u) ==
+          BC250_HANG_VERDICT_DRAINED);
+    CHECK(Bc250GfxSoftRecoverPostDrainVerdict(0, BC250_HANG_VERDICT_DRAINED,
+                                              GRBM_STATUS__SPI_BUSY_MASK | GRBM_STATUS__TA_BUSY_MASK) ==
+          BC250_HANG_VERDICT_DRAINED);
+    CHECK(Bc250GfxSoftRecoverPostDrainVerdict(1, BC250_HANG_VERDICT_DRAINED, 0xA2713028u) ==
+          BC250_HANG_VERDICT_DRAINED);
+    CHECK(Bc250GfxSoftRecoverPostDrainVerdict(0, BC250_HANG_VERDICT_ALREADY_RETIRED, 0xA2713028u) ==
+          BC250_HANG_VERDICT_ALREADY_RETIRED);
+    return 0;
+}
+
 int main(void)
 {
-    if (test_wanted() || test_caps() || test_sdma_steps() || test_wave_proof() || test_record() || test_vmid())
+    if (test_wanted() || test_caps() || test_sdma_steps() || test_wave_proof() || test_record() || test_vmid() ||
+        test_regs() || test_post_drain_wedge())
         return 1;
     printf("queue_reset_test: all checks passed\n");
     return 0;
