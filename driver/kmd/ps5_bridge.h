@@ -6,7 +6,6 @@
 #define BC250_PS5_BRIDGE_H
 
 #include <stddef.h>
-#include <stdint.h>
 #include "display_io.h"
 #include "edid.h"
 #include "dpaudio_seq.h"

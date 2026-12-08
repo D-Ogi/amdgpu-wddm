@@ -280,6 +280,7 @@ static void StartCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Resume)
     ULONG osManufacturer = 0, osProduct = 0, identityDiffers = 0;
     ULONG hdmiClock = 0;
     BOOLEAN hdmiSink = FALSE;
+    BOOLEAN bridgeAudioEnable = FALSE;
     BOOLEAN tmds=Device->InheritedTmds, dynamic=ConnectorIsEnabled(Device);
     BOOLEAN linkReady=TRUE;
     BC250_CONNECTOR_SNAPSHOT* snapshot=NULL;
@@ -369,6 +370,7 @@ static void StartCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Resume)
             audio->Refusals++;
         } else if (start->Reason == BC250_DPAUDIO_REASON_OK) {
             audio->State = BC250_DPAUDIO_STATE_ENABLED;
+            bridgeAudioEnable = TRUE;
             audio->StreamState = BC250_DPAUDIO_STREAM_ON;
             audio->StreamWritten = TRUE;
             audio->StreamOn++;
@@ -394,6 +396,22 @@ static void StartCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Resume)
     }
     IoClose(audio, &io);
     KeReleaseSpinLock(&audio->Lock, irql);
+    if (bridgeAudioEnable && Device->DisplayBridgeOps != NULL &&
+        Device->DisplayBridgeContext != NULL &&
+        Device->DisplayBridgeOps->ConfigureAudio != NULL) {
+        BC250_BRIDGE_AUDIO_CONFIG bcfg;
+        ULONG ch = start->Sink.LpcmChannels;
+        ULONG pclkKhz = signal.PixelRate > 0 ? (ULONG)((signal.PixelRate + 500ULL) / 1000ULL) : 148500ul;
+        if (ch < 2ul) ch = 2ul;
+        if (ch > 8ul) ch = 8ul;
+        RtlZeroMemory(&bcfg, sizeof(bcfg));
+        bcfg.Channels = ch;
+        bcfg.SampleRateHz = 48000ul;
+        bcfg.BitsPerSample = 16ul;
+        bcfg.PixelClockKhz = pclkKhz;
+        bcfg.Muted = FALSE;
+        (void)Device->DisplayBridgeOps->ConfigureAudio(Device, Device->DisplayBridgeContext, &bcfg);
+    }
     LogStart(start, Resume ? "resume" : "start", tmds,
              tmds ? HdmiStartReason(start, hdmiSink, hdmiClock) :
              Bc250DpAudioReasonText(start->Gate != BC250_DPAUDIO_REASON_OK ? start->Gate : start->Reason));
@@ -488,6 +506,14 @@ void DpAudioStop(_Inout_ BC250_DEVICE* Device)
                      &endpointWritten);
     IoClose(audio, &io);
     KeReleaseSpinLock(&audio->Lock, irql);
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL && Device->DisplayBridgeOps != NULL &&
+        Device->DisplayBridgeContext != NULL &&
+        Device->DisplayBridgeOps->ConfigureAudio != NULL) {
+        BC250_BRIDGE_AUDIO_CONFIG muteCfg;
+        RtlZeroMemory(&muteCfg, sizeof(muteCfg));
+        muteCfg.Muted = TRUE;
+        (void)Device->DisplayBridgeOps->ConfigureAudio(Device, Device->DisplayBridgeContext, &muteCfg);
+    }
     if (ran) LogStopSequence("stop", stream, endpoint, &stop, streamWritten, endpointWritten);
     else if (state != BC250_DPAUDIO_STATE_IDLE)
         GuardLog("dpaudio: stop: nothing to clear (state %lu, this start left nothing on)", state);
@@ -517,6 +543,14 @@ void DpAudioPathPower(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
     }
     IoClose(audio, &io);
     KeReleaseSpinLock(&audio->Lock, irql);
+    if (!On && KeGetCurrentIrql() == PASSIVE_LEVEL && Device->DisplayBridgeOps != NULL &&
+        Device->DisplayBridgeContext != NULL &&
+        Device->DisplayBridgeOps->ConfigureAudio != NULL) {
+        BC250_BRIDGE_AUDIO_CONFIG muteCfg;
+        RtlZeroMemory(&muteCfg, sizeof(muteCfg));
+        muteCfg.Muted = TRUE;
+        (void)Device->DisplayBridgeOps->ConfigureAudio(Device, Device->DisplayBridgeContext, &muteCfg);
+    }
     if (ran) LogStopSequence("path power off", stream, endpoint, &stop, streamWritten, endpointWritten);
     // The monitor is back: the whole start again, preconditions and all, counted as a resume. The same for a start
     // or resume that found no DP stream (the monitor was off, or D0 came back before the stream did).

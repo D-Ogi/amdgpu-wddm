@@ -598,6 +598,8 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'blit-map-cache' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_blit_map_cache.ps1" -Root $Workspace -Out "$Out\blit-map-cache" }
  Check 'blit-map-cache-per-present-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_blit_map_cache.ps1" -Root $Workspace -Out "$Out\blit-map-cache-per-present-control" -Mutation per-present }
  Check 'dpaudio' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_dpaudio.ps1" -Root $Workspace -Out "$Out\dpaudio" -Kits "$Kits" }
+ Check 'ps5-bridge' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_ps5_bridge.ps1" -Root $Workspace -Out "$Out\ps5-bridge" -Kits "$Kits" }
+ Check 'ps5-platform' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_ps5_platform.ps1" -Root $Workspace -Out "$Out\ps5-platform" -Kits "$Kits" }
  Check 'modeset' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_modeset.ps1" -Root $Workspace -Out "$Out\modeset" -Kits "$Kits" }
  # BD-223: the scaler, MPC, surface and colour helpers, the DC types and the latch probe are gates of their own. Inside
  # modeset they made it run past its 180 s deadline.

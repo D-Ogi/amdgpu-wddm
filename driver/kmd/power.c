@@ -87,6 +87,22 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
     NTSTATUS status;
     RtlZeroMemory(&post,sizeof(post));
     status=Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle,&post);
+    if (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
+        Device->DisplayBridgeOps->Resume != NULL) {
+        NTSTATUS bridgeStatus = Device->DisplayBridgeOps->Resume(Device, Device->DisplayBridgeContext);
+        if (!NT_SUCCESS(bridgeStatus)) {
+            GuardLog("power: external display bridge resume 0x%08X", (ULONG)bridgeStatus);
+        }
+        if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
+            PowerHoldFirmwarePipe(Device, status, &post);
+            Device->SourceVisible = FALSE;
+            return STATUS_SUCCESS;
+        }
+        status = DcnSetVisibility(Device, FALSE);
+        if (!NT_SUCCESS(status)) return status;
+        Device->SourceVisible = FALSE;
+        return STATUS_SUCCESS;
+    }
     if (ConnectorIsEnabled(Device)) {
         // The cold path reinitializes a positively identified sink using its
         // private reserved surface, never the OS-returned address. POST may
@@ -309,5 +325,12 @@ NTSTATUS PowerAdapterDown(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POWER_
     if (!NT_SUCCESS(display))
         GuardLog("power: display suspend for action %u failed 0x%08X; the engines are saved all the same",
             (ULONG)Action,(ULONG)display);
+    if (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
+        Device->DisplayBridgeOps->Suspend != NULL) {
+        NTSTATUS bridgeStatus = Device->DisplayBridgeOps->Suspend(Device, Device->DisplayBridgeContext);
+        if (!NT_SUCCESS(bridgeStatus)) {
+            GuardLog("power: external display bridge suspend 0x%08X", (ULONG)bridgeStatus);
+        }
+    }
     return GpuSetPowerRetained(Device,State,Action);
 }

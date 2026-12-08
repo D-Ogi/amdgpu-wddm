@@ -146,6 +146,10 @@ ULONG ConnectorChildHpd(BC250_DEVICE* Device)
 
 BOOLEAN ConnectorChildConnected(BC250_DEVICE* Device)
 {
+    if (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
+        Device->DisplayBridgeOps->IsConnected != NULL) {
+        return Device->DisplayBridgeOps->IsConnected(Device, Device->DisplayBridgeContext);
+    }
     if (ConnectorIsEnabled(Device)) return ConnectorIsConnected(Device);
     return (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) ? FALSE : TRUE;
 }
@@ -742,6 +746,34 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
         // Display-only does not own a hardware connector.
         c->StartPreserved=1;
         return c->LastStatus=c->StartStatus=STATUS_SUCCESS;
+    }
+    if (Device->Profile != NULL && Device->Profile->DisplayRoute == BC250_DISPLAY_EXTERNAL_BRIDGE) {
+        // External bridge owns HPD and link programming; never arm direct DCN HPD0 or open CONNECTOR_LINK.
+        c->StartPreserved = 1;
+        if (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
+            Device->DisplayBridgeOps->GetEdid != NULL) {
+            ULONG bytes = 0;
+            generation = (ULONG)InterlockedIncrement(&c->Generation);
+            snapshot = AllocateSnapshot(generation);
+            if (snapshot != NULL) {
+                status = Device->DisplayBridgeOps->GetEdid(
+                    Device, Device->DisplayBridgeContext, snapshot->Sink.Edid,
+                    sizeof(snapshot->Sink.Edid), &bytes);
+                if (NT_SUCCESS(status) && bytes >= BC250_EDID_BLOCK) {
+                    ULONG reason = Bc250EdidParse(snapshot->Sink.Edid, bytes, &snapshot->Sink.Info);
+                    if (reason == BC250_EDID_OK || reason == BC250_EDID_EXTENSION_DROPPED) {
+                        snapshot->Sink.Kind = BC250_SINK_HDMI;
+                        snapshot->Sink.EdidLength = bytes;
+                        snapshot->Sink.MaxPixelClockKhz = snapshot->Sink.Info.MaxTmdsClockKhz
+                                                              ? snapshot->Sink.Info.MaxTmdsClockKhz
+                                                              : 600000ul;
+                    }
+                }
+                if (!Publish(Device, snapshot)) ConnectorSnapshotRelease(snapshot);
+            }
+        }
+        GuardLog("connector: external bridge route; direct HPD0 and CONNECTOR_LINK skipped");
+        return c->LastStatus = c->StartStatus = STATUS_SUCCESS;
     }
     if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
         // BD-341: no firmware display, so no inherited pipe to keep, no timing to plan from and nothing on the wire.

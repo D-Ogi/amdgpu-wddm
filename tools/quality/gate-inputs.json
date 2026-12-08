@@ -728,6 +728,16 @@
         "host"
       ]
     },
+    "ps5-bridge": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "ps5-platform": {
+      "inputs": [
+        "host"
+      ]
+    },
     "modeset": {
       "inputs": [
         "host"

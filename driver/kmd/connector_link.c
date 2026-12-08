@@ -917,6 +917,19 @@ static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
 NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
 {
     CONNECTOR_LINK* c=Device->ConnectorLink;ULONG primary,sinkGeneration;NTSTATUS status,finish;KIRQL irql;
+    if(Device->DisplayBridgeOps!=NULL && Device->DisplayBridgeContext!=NULL) {
+        NTSTATUS bridgeStatus=STATUS_SUCCESS;
+        DcnCursorPipeGone(Device);
+        DpAudioStop(Device);
+        if(!DpAudioQuiesced(Device))return STATUS_DEVICE_NOT_READY;
+        if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_DISABLE,&primary))return STATUS_DEVICE_BUSY;
+        if(Device->DisplayBridgeOps->BlankOutput!=NULL)
+            bridgeStatus=Device->DisplayBridgeOps->BlankOutput(Device,Device->DisplayBridgeContext,TRUE);
+        Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
+        finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
+        if(!NT_SUCCESS(finish))bridgeStatus=finish;
+        return bridgeStatus;
+    }
     if(!c)return STATUS_DEVICE_NOT_READY;
     DcnCursorPipeGone(Device);  // before the early returns: the link is going away, whatever they answer
     DpAudioStop(Device);
@@ -1142,7 +1155,44 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
     out->Outcome=BC250_PATH_REFUSED;
     out->Picture=BC250_PATH_PICTURE_KEPT;
     if(!Snapshot || KeGetCurrentIrql()!=PASSIVE_LEVEL) {out->Status=STATUS_INVALID_PARAMETER;return out->Status;}
-    ConnectorOperationAcquire(Device);c=Device->ConnectorLink;
+    ConnectorOperationAcquire(Device);
+    if(Device->DisplayBridgeOps!=NULL && Device->DisplayBridgeContext!=NULL) {
+        if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary)) {
+            ConnectorOperationRelease(Device);out->Status=STATUS_DEVICE_BUSY;return out->Status;
+        }
+        if(Timing!=NULL) {
+            D3DKMDT_VIDEO_SIGNAL_INFO sig;
+            SignalFor(Timing,&sig);
+            status=Device->DisplayBridgeOps->CommitMode!=NULL ?
+                Device->DisplayBridgeOps->CommitMode(Device,Device->DisplayBridgeContext,&sig) : STATUS_NOT_SUPPORTED;
+            if(NT_SUCCESS(status)) {
+                InterlockedExchange(&Device->Modeset.SourceWidth,(LONG)SourceWidth);
+                InterlockedExchange(&Device->Modeset.SourceHeight,(LONG)SourceHeight);
+                Device->Modeset.Scaling=(ULONG)Scaling;
+                Device->ModeActive=TRUE;
+                out->Outcome=BC250_PATH_TIMING;out->Picture=BC250_PATH_PICTURE_DRIVER;out->PrimaryPipes=1;
+            }
+        } else {
+            status=Device->DisplayBridgeOps->BlankOutput!=NULL ?
+                Device->DisplayBridgeOps->BlankOutput(Device,Device->DisplayBridgeContext,TRUE) : STATUS_SUCCESS;
+            Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
+            if(NT_SUCCESS(status)) {
+                out->Outcome=BC250_PATH_OFF;out->Picture=BC250_PATH_PICTURE_OFF;
+            } else {
+                out->Outcome=BC250_PATH_DARK;out->Picture=BC250_PATH_PICTURE_UNKNOWN;
+            }
+        }
+        finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
+        if(!NT_SUCCESS(finish)) {
+            if(NT_SUCCESS(status)) out->Outcome=BC250_PATH_INCOMPLETE;
+            else { out->Outcome=BC250_PATH_REFUSED; out->Picture=BC250_PATH_PICTURE_UNKNOWN; }
+            status=finish;
+        }
+        out->Status=status;
+        ConnectorOperationRelease(Device);
+        return status;
+    }
+    c=Device->ConnectorLink;
     if(!c) {ConnectorOperationRelease(Device);out->Status=STATUS_DEVICE_NOT_READY;return out->Status;}
     Begin(c,Snapshot->Generation,FALSE);++c->Attempts;c->Phase=0;
     RtlZeroMemory(&c->Failure,sizeof(c->Failure));RtlZeroMemory(&c->ScalerResult,sizeof(c->ScalerResult));

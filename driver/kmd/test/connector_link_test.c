@@ -48,10 +48,15 @@ typedef struct {
 #include "../connector_diag.h"
 #include "../dcn_cursor_shape.h"
 #include "../device_profile.h"
+#define _NTDDK_ 1
+typedef void* PVOID;
+#include "../display_bridge.h"
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 typedef struct _BC250_DEVICE {
     ULONG* Mmio;
     const BC250_DEVICE_PROFILE* Profile;
+    const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
+    PVOID DisplayBridgeContext;
     BOOLEAN DcnWriteEnabled, VidPnFlipEnabled, SourceVisible, ModeActive, InheritedSignalValid;
     volatile LONG StartVisibilityPending;
     volatile LONG CommitBlankPending;

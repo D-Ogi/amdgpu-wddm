@@ -114,7 +114,9 @@ void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
     NT_ASSERT(KeGetCurrentIrql()==PASSIVE_LEVEL);
     // Scope: the ASIC whose DCN201 tables and powered DIG0 route are covered by
     // this shim, no audio switch override and no inherited DP or non-HDMI sink.
-    if (KeGetCurrentIrql()!=PASSIVE_LEVEL || !Device->InheritedTmds || !Device->InheritedSignalValid ||
+    if (KeGetCurrentIrql()!=PASSIVE_LEVEL || Device->Profile==NULL ||
+        Device->Profile->DisplayRoute!=BC250_DISPLAY_DIRECT_DCN ||
+        !Device->InheritedTmds || !Device->InheritedSignalValid ||
         !Device->Mmio || !Device->DcnWriteEnabled || Device->HdmiLinkContext ||
         GuardReadSetting(L"EnableHdmiTakeover",1)!=1 || GuardReadSetting(L"EnableDpAudio",1)!=1 ||
         GuardReadSetting(L"EnableDpAudioEndpoint",1)!=1 || GuardReadSetting(L"EnableDpAudioStream",1)!=1) {

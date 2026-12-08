@@ -90,6 +90,7 @@
 #include "gpu_capabilities.h"
 #include "device_profile.h"
 #include "display_bridge.h"
+#include "ps5_platform.h"
 #include "blit_map_cache.h"     // BD-289: the CPU present blit's kept source and destination mappings
 #include "opm.h"                // BD-410: the OPM interface and the DxgkDdiQueryInterface log
 

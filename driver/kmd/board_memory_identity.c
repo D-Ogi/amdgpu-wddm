@@ -27,6 +27,7 @@ void BoardMemoryIdentityCapture(BC250_DEVICE* Device)
     boardClass = BoardIdentityClassify(pci, bytes, NULL, 0, &classReason);
     if (boardClass != BC250_BOARD_UNKNOWN) {
         Device->BoardClass = (ULONG)boardClass;
+        GuardLog("board: class %lu reason %u", Device->BoardClass, classReason);
         return;
     }
     /* Avoid firmware calls for a foreign PCI function. */

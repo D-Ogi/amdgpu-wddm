@@ -377,8 +377,22 @@ void ModesetStart(_Inout_ BC250_DEVICE* Device)
         BC250_PIPE_SHAPE shape;
         long status;
 
-        if (Device->InheritedTmds) ReadTmdsMonitor(Device);
-        else ReadMonitor(Device);
+        if (Device->Profile != NULL && Device->Profile->DisplayRoute == BC250_DISPLAY_EXTERNAL_BRIDGE) {
+            if (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
+                Device->DisplayBridgeOps->GetEdid != NULL) {
+                ULONG bytes = 0;
+                NTSTATUS edidStatus = Device->DisplayBridgeOps->GetEdid(
+                    Device, Device->DisplayBridgeContext, m->Edid, sizeof(m->Edid), &bytes);
+                if (NT_SUCCESS(edidStatus) && bytes >= BC250_EDID_BLOCK) {
+                    m->EdidLength = bytes;
+                    m->AuxStatus = STATUS_SUCCESS;
+                }
+            }
+        } else if (Device->InheritedTmds) {
+            ReadTmdsMonitor(Device);
+        } else {
+            ReadMonitor(Device);
+        }
         if (m->EdidLength >= BC250_EDID_BLOCK)
         {
             m->EdidReason = Bc250EdidParse(m->Edid, m->EdidLength, &m->Info);
@@ -399,7 +413,8 @@ void ModesetStart(_Inout_ BC250_DEVICE* Device)
                      Device->Post.Width, Device->Post.Height);
         m->DescriptorServed = m->EdidValid;
 
-        if (Device->InheritedTmds || m->InheritedFixed) {
+        if (Device->InheritedTmds || m->InheritedFixed ||
+            (Device->Profile != NULL && Device->Profile->DisplayRoute == BC250_DISPLAY_EXTERNAL_BRIDGE)) {
             GuardLog("display modes: EDID HDMI %u max sink TMDS %lu kHz; inherited output timing and transform retained",
                 (UINT)m->Info.Hdmi, m->Info.MaxTmdsClockKhz);
             // The PLL/PHY and any firmware scaler still belong to the inherited mode. Do not claim

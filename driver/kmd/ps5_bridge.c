@@ -71,7 +71,7 @@ static int Ps5DpChSwapValid(unsigned char Swap)
 static int Ps5TimingStructValid(const BC250_TARGET_TIMING* t)
 {
     unsigned long htotal, vtotal, hsyncStart;
-    uint64_t framePixels, vsyncPixels;
+    unsigned long long framePixels, vsyncPixels;
     if (!t) return 0;
     if (t->PixelClockKhz < 25000ul || t->PixelClockKhz > BC250_PS5_MAX_PIXEL_KHZ) return 0;
     if (t->HActive < 640ul || t->HActive > 3840ul) return 0;
@@ -89,8 +89,8 @@ static int Ps5TimingStructValid(const BC250_TARGET_TIMING* t)
     hsyncStart = t->HActive + t->HSyncOffset;
     if (htotal > 65535ul || vtotal > 65535ul) return 0;
     if (htotal - hsyncStart < 2ul) return 0;
-    framePixels = (uint64_t)htotal * (uint64_t)vtotal;
-    vsyncPixels = (uint64_t)htotal * (uint64_t)t->VSyncWidth;
+    framePixels = (unsigned long long)htotal * (unsigned long long)vtotal;
+    vsyncPixels = (unsigned long long)htotal * (unsigned long long)t->VSyncWidth;
     if (framePixels > 0x100000000ULL || vsyncPixels > 0x1000000ULL) return 0;
     return 1;
 }
@@ -697,9 +697,9 @@ long Bc250Ps5BridgePrepareMode(const BC250_PS5_BRIDGE_CORE* Core, const BC250_TA
             return BC250_DISP_STATUS_NOT_SUPPORTED;
         }
         /* Internal DP HBR3 x4 payload ceiling: 25.92 Gbps = 25,920,000 kbit/s. */
-        if ((uint64_t)Timing->PixelClockKhz * 10ULL * 2ULL <= 25920000ULL) {
+        if ((unsigned long long)Timing->PixelClockKhz * 10ULL * 2ULL <= 25920000ULL) {
             bpc = 10ul;
-        } else if ((uint64_t)Timing->PixelClockKhz * 8ULL * 2ULL <= 25920000ULL) {
+        } else if ((unsigned long long)Timing->PixelClockKhz * 8ULL * 2ULL <= 25920000ULL) {
             bpc = 8ul;
         } else {
             return BC250_DISP_STATUS_NOT_SUPPORTED;
@@ -881,8 +881,8 @@ static long Ps5ApplyFlava3Tmds(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE
         unsigned long height = Plan->Timing.VActive - 1ul;
         unsigned long htotalM1 = htotal - 1ul;
         unsigned long hsyncM1 = Plan->Timing.HSyncWidth - 1ul;
-        uint32_t frameM1 = (uint32_t)((uint64_t)htotal * (uint64_t)vtotal - 1ULL);
-        uint32_t vsyncM1 = (uint32_t)((uint64_t)htotal * (uint64_t)Plan->Timing.VSyncWidth - 1ULL);
+        unsigned long frameM1 = (unsigned long)((unsigned long long)htotal * (unsigned long long)vtotal - 1ULL);
+        unsigned long vsyncM1 = (unsigned long)((unsigned long long)htotal * (unsigned long long)Plan->Timing.VSyncWidth - 1ULL);
         unsigned long clockMhz = Plan->Timing.PixelClockKhz / 1000ul;
         unsigned char r7042[8];
         unsigned char r7063[11];
@@ -1227,9 +1227,9 @@ long Bc250Ps5BridgeComputeAudioAcr(const BC250_PS5_BRIDGE_CORE* Core, unsigned l
     }
 
     if (!found) {
-        uint64_t denom = 128ULL * (uint64_t)SampleRateHz;
-        uint64_t n = denom / 1000ULL;
-        uint64_t cts = ((uint64_t)PixelClockKhz * 1000ULL * n + (denom / 2ULL)) / denom;
+        unsigned long long denom = 128ULL * (unsigned long long)SampleRateHz;
+        unsigned long long n = denom / 1000ULL;
+        unsigned long long cts = ((unsigned long long)PixelClockKhz * 1000ULL * n + (denom / 2ULL)) / denom;
         OutAcr->AcrN = (unsigned long)n;
         OutAcr->AcrCts = (unsigned long)cts;
     }

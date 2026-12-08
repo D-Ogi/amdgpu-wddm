@@ -165,7 +165,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250AddDevice",
-       "source": "driver/kmd/pnp.c:9",
+       "source": "driver/kmd/pnp.c:10",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -179,7 +179,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250StartDevice",
-       "source": "driver/kmd/pnp.c:111",
+       "source": "driver/kmd/pnp.c:123",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -193,7 +193,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250StopDevice",
-       "source": "driver/kmd/pnp.c:427",
+       "source": "driver/kmd/pnp.c:454",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -207,7 +207,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250RemoveDevice",
-       "source": "driver/kmd/pnp.c:67",
+       "source": "driver/kmd/pnp.c:68",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -221,7 +221,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250DispatchIoRequest",
-       "source": "driver/kmd/pnp.c:606",
+       "source": "driver/kmd/pnp.c:638",
        "done": false,
        "reason": "every return is a failure constant",
        "applicability": {
@@ -235,7 +235,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250SetPowerState",
-       "source": "driver/kmd/pnp.c:789",
+       "source": "driver/kmd/pnp.c:845",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -263,7 +263,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250ResetDevice",
-       "source": "driver/kmd/pnp.c:588",
+       "source": "driver/kmd/pnp.c:620",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -277,7 +277,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250Unload",
-       "source": "driver/kmd/pnp.c:851",
+       "source": "driver/kmd/pnp.c:907",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -320,7 +320,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmQueryAdapterInfo",
-       "source": "driver/kmd/wddm.c:6035",
+       "source": "driver/kmd/wddm.c:6048",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -363,7 +363,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250StopDeviceAndReleasePostDisplayOwnership",
-       "source": "driver/kmd/pnp.c:517",
+       "source": "driver/kmd/pnp.c:549",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -420,7 +420,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmSetStablePowerState",
-       "source": "driver/kmd/wddm.c:9989",
+       "source": "driver/kmd/wddm.c:10002",
        "done": true,
        "reason": "forwards to DpmSetStable: does work",
        "applicability": {
@@ -439,7 +439,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250InterruptRoutine",
-       "source": "driver/kmd/pnp.c:644",
+       "source": "driver/kmd/pnp.c:676",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -453,7 +453,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250DpcRoutine",
-       "source": "driver/kmd/pnp.c:660",
+       "source": "driver/kmd/pnp.c:692",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -467,7 +467,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmControlInterrupt",
-       "source": "driver/kmd/wddm.c:13399",
+       "source": "driver/kmd/wddm.c:13412",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -529,7 +529,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmQueryChildRelations",
-       "source": "driver/kmd/wddm.c:13748",
+       "source": "driver/kmd/wddm.c:13761",
        "done": true,
        "reason": "forwards to Bc250QueryChildRelations: does work",
        "applicability": {
@@ -543,7 +543,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmQueryChildStatus",
-       "source": "driver/kmd/wddm.c:13755",
+       "source": "driver/kmd/wddm.c:13768",
        "done": true,
        "reason": "forwards to Bc250QueryChildStatus: does work",
        "partial": true,
@@ -558,7 +558,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmQueryDeviceDescriptor",
-       "source": "driver/kmd/wddm.c:13763",
+       "source": "driver/kmd/wddm.c:13776",
        "done": true,
        "reason": "forwards to Bc250QueryDeviceDescriptor: does work",
        "applicability": {
@@ -615,7 +615,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedIsSupportedVidPn",
-       "source": "driver/kmd/wddm.c:13783",
+       "source": "driver/kmd/wddm.c:13796",
        "done": true,
        "reason": "forwards to Bc250IsSupportedVidPn: does work",
        "applicability": {
@@ -629,7 +629,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedRecommendFunctionalVidPn",
-       "source": "driver/kmd/wddm.c:13784",
+       "source": "driver/kmd/wddm.c:13797",
        "done": false,
        "reason": "forwards to Bc250RecommendFunctionalVidPn: every return is a failure constant",
        "applicability": {
@@ -643,7 +643,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedEnumVidPnCofuncModality",
-       "source": "driver/kmd/wddm.c:13785",
+       "source": "driver/kmd/wddm.c:13798",
        "done": true,
        "reason": "forwards to Bc250EnumVidPnCofuncModality: does work",
        "applicability": {
@@ -657,7 +657,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedSetVidPnSourceVisibility",
-       "source": "driver/kmd/wddm.c:13786",
+       "source": "driver/kmd/wddm.c:13799",
        "done": true,
        "reason": "forwards to Bc250SetVidPnSourceVisibility: does work",
        "applicability": {
@@ -671,7 +671,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedCommitVidPn",
-       "source": "driver/kmd/wddm.c:13787",
+       "source": "driver/kmd/wddm.c:13800",
        "done": true,
        "reason": "forwards to Bc250CommitVidPn: does work",
        "applicability": {
@@ -685,7 +685,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedRecommendMonitorModes",
-       "source": "driver/kmd/wddm.c:13789",
+       "source": "driver/kmd/wddm.c:13802",
        "done": true,
        "reason": "forwards to Bc250RecommendMonitorModes: does work",
        "applicability": {
@@ -713,7 +713,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmGetScanLine",
-       "source": "driver/kmd/wddm.c:13434",
+       "source": "driver/kmd/wddm.c:13447",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -742,7 +742,7 @@
        "since": "WIN7",
        "targeted": true,
        "function": "Bc250WddmTracedQueryVidPnHWCapability",
-       "source": "driver/kmd/wddm.c:13790",
+       "source": "driver/kmd/wddm.c:13803",
        "done": true,
        "reason": "forwards to Bc250QueryVidPnHWCapability: does work",
        "applicability": {
@@ -785,7 +785,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250WddmGetChildContainerId",
-       "source": "driver/kmd/wddm.c:13769",
+       "source": "driver/kmd/wddm.c:13782",
        "done": false,
        "reason": "forwards to Bc250GetChildContainerId: every return is a failure constant",
        "applicability": {
@@ -813,7 +813,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmTracedUpdateMonitorLinkInfo",
-       "source": "driver/kmd/wddm.c:13815",
+       "source": "driver/kmd/wddm.c:13828",
        "done": false,
        "reason": "forwards to Bc250UpdateMonitorLinkInfo: only logs, counts, reads or writes zeros",
        "applicability": {
@@ -827,7 +827,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedSetTimingsFromVidPn",
-       "source": "driver/kmd/wddm.c:13816",
+       "source": "driver/kmd/wddm.c:13829",
        "done": true,
        "reason": "forwards to Bc250SetTimingsFromVidPn: does work",
        "applicability": {
@@ -883,7 +883,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedDisplayDetectControl",
-       "source": "driver/kmd/wddm.c:13817",
+       "source": "driver/kmd/wddm.c:13830",
        "done": true,
        "reason": "forwards to Bc250DisplayDetectControl: does work",
        "applicability": {
@@ -897,7 +897,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedQueryConnectionChange",
-       "source": "driver/kmd/wddm.c:13818",
+       "source": "driver/kmd/wddm.c:13831",
        "done": true,
        "reason": "forwards to Bc250QueryConnectionChange: does work",
        "applicability": {
@@ -944,7 +944,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCreateDevice",
-       "source": "driver/kmd/wddm.c:6265",
+       "source": "driver/kmd/wddm.c:6278",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -958,7 +958,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmSubmitCommand",
-       "source": "driver/kmd/wddm.c:8626",
+       "source": "driver/kmd/wddm.c:8639",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -972,7 +972,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmPreemptCommand",
-       "source": "driver/kmd/wddm.c:9196",
+       "source": "driver/kmd/wddm.c:9209",
        "done": true,
        "reason": "forwards to WddmPreemptFence: does work",
        "applicability": {
@@ -1000,7 +1000,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmDestroyDevice",
-       "source": "driver/kmd/wddm.c:6281",
+       "source": "driver/kmd/wddm.c:6294",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1028,7 +1028,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCreateContext",
-       "source": "driver/kmd/wddm.c:6294",
+       "source": "driver/kmd/wddm.c:6307",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1042,7 +1042,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmDestroyContext",
-       "source": "driver/kmd/wddm.c:6463",
+       "source": "driver/kmd/wddm.c:6476",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1070,7 +1070,7 @@
        "since": "WIN7",
        "targeted": true,
        "function": "Bc250WddmRenderKm",
-       "source": "driver/kmd/wddm.c:11483",
+       "source": "driver/kmd/wddm.c:11496",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -1084,7 +1084,7 @@
        "since": "WDDM1_3",
        "targeted": true,
        "function": "Bc250WddmGetNodeMetadata",
-       "source": "driver/kmd/wddm.c:6217",
+       "source": "driver/kmd/wddm.c:6230",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1098,7 +1098,7 @@
        "since": "WDDM1_3",
        "targeted": true,
        "function": "Bc250WddmCalibrateGpuClock",
-       "source": "driver/kmd/wddm.c:10022",
+       "source": "driver/kmd/wddm.c:10035",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1112,7 +1112,7 @@
        "since": "WDDM1_3",
        "targeted": true,
        "function": "Bc250WddmFormatHistoryBuffer",
-       "source": "driver/kmd/wddm.c:10061",
+       "source": "driver/kmd/wddm.c:10074",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -1126,7 +1126,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmRenderGdi",
-       "source": "driver/kmd/wddm.c:11029",
+       "source": "driver/kmd/wddm.c:11042",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1140,7 +1140,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmSubmitCommandVirtual",
-       "source": "driver/kmd/wddm.c:9148",
+       "source": "driver/kmd/wddm.c:9161",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1154,7 +1154,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmCreateProcess",
-       "source": "driver/kmd/wddm.c:6489",
+       "source": "driver/kmd/wddm.c:6502",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1168,7 +1168,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmDestroyProcess",
-       "source": "driver/kmd/wddm.c:6503",
+       "source": "driver/kmd/wddm.c:6516",
        "done": true,
        "reason": "forwards to WddmFreeObject: does work",
        "applicability": {
@@ -1621,7 +1621,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCreateAllocation",
-       "source": "driver/kmd/wddm.c:7100",
+       "source": "driver/kmd/wddm.c:7113",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1635,7 +1635,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmDestroyAllocation",
-       "source": "driver/kmd/wddm.c:7150",
+       "source": "driver/kmd/wddm.c:7163",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1649,7 +1649,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmDescribeAllocation",
-       "source": "driver/kmd/wddm.c:7254",
+       "source": "driver/kmd/wddm.c:7267",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1663,7 +1663,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmGetStandardAllocationDriverData",
-       "source": "driver/kmd/wddm.c:6576",
+       "source": "driver/kmd/wddm.c:6589",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1719,7 +1719,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmBuildPagingBuffer",
-       "source": "driver/kmd/wddm.c:8495",
+       "source": "driver/kmd/wddm.c:8508",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1733,7 +1733,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmOpenAllocation",
-       "source": "driver/kmd/wddm.c:7301",
+       "source": "driver/kmd/wddm.c:7314",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1747,7 +1747,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCloseAllocation",
-       "source": "driver/kmd/wddm.c:7412",
+       "source": "driver/kmd/wddm.c:7425",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1761,7 +1761,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmSetRootPageTable",
-       "source": "driver/kmd/wddm.c:6530",
+       "source": "driver/kmd/wddm.c:6543",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1775,7 +1775,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmGetRootPageTableSize",
-       "source": "driver/kmd/wddm.c:6516",
+       "source": "driver/kmd/wddm.c:6529",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -1878,7 +1878,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmResetFromTimeout",
-       "source": "driver/kmd/wddm.c:9521",
+       "source": "driver/kmd/wddm.c:9534",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1892,7 +1892,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmRestartFromTimeout",
-       "source": "driver/kmd/wddm.c:9598",
+       "source": "driver/kmd/wddm.c:9611",
        "done": true,
        "reason": "forwards to WddmAdapterRestart: does work",
        "applicability": {
@@ -1906,7 +1906,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCollectDbgInfo",
-       "source": "driver/kmd/wddm.c:9972",
+       "source": "driver/kmd/wddm.c:9985",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -1920,7 +1920,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250WddmQueryDependentEngineGroup",
-       "source": "driver/kmd/wddm.c:9616",
+       "source": "driver/kmd/wddm.c:9629",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1934,7 +1934,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250WddmQueryEngineStatus",
-       "source": "driver/kmd/wddm.c:9634",
+       "source": "driver/kmd/wddm.c:9647",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1948,7 +1948,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250WddmResetEngine",
-       "source": "driver/kmd/wddm.c:9693",
+       "source": "driver/kmd/wddm.c:9706",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -2094,7 +2094,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmSetVidPnSourceAddress",
-       "source": "driver/kmd/wddm.c:12751",
+       "source": "driver/kmd/wddm.c:12764",
        "done": true,
        "reason": "forwards to WddmFlipEntry: does work",
        "applicability": {
@@ -2108,7 +2108,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedUpdateActiveVidPnPresentPath",
-       "source": "driver/kmd/wddm.c:13788",
+       "source": "driver/kmd/wddm.c:13801",
        "done": true,
        "reason": "forwards to Bc250UpdateActiveVidPnPresentPath: does work",
        "applicability": {
@@ -2136,7 +2136,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmPresent",
-       "source": "driver/kmd/wddm.c:11498",
+       "source": "driver/kmd/wddm.c:11511",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2234,7 +2234,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmCheckMultiPlaneOverlaySupport2",
-       "source": "driver/kmd/wddm.c:13504",
+       "source": "driver/kmd/wddm.c:13517",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2248,7 +2248,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2",
-       "source": "driver/kmd/wddm.c:13562",
+       "source": "driver/kmd/wddm.c:13575",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2262,7 +2262,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmCheckMultiPlaneOverlaySupport3",
-       "source": "driver/kmd/wddm.c:13171",
+       "source": "driver/kmd/wddm.c:13184",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2276,7 +2276,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3",
-       "source": "driver/kmd/wddm.c:13272",
+       "source": "driver/kmd/wddm.c:13285",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2290,7 +2290,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmPostMultiPlaneOverlayPresent",
-       "source": "driver/kmd/wddm.c:13377",
+       "source": "driver/kmd/wddm.c:13390",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -2332,7 +2332,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmGetMultiplaneOverlayCaps",
-       "source": "driver/kmd/wddm.c:12906",
+       "source": "driver/kmd/wddm.c:12919",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2346,7 +2346,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmGetPostCompositionCaps",
-       "source": "driver/kmd/wddm.c:12946",
+       "source": "driver/kmd/wddm.c:12959",
        "done": true,
        "reason": "forwards to WddmMpoCapsFactor: does work",
        "applicability": {

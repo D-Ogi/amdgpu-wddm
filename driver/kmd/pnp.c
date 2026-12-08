@@ -104,12 +104,13 @@ static void PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
                                                        sizeof(pci), &bytes);
     Device->PciId = NT_SUCCESS(read) && bytes == sizeof(pci) ? pci : 0;
     Device->Profile = Bc250DeviceProfileForPciId(Device->PciId);
+    (void)Ps5PlatformBind(Device);
     Device->DpAudio.AudN = (Device->Profile != NULL && Device->Profile->DefaultDpAudioN != 0ul)
                                ? Device->Profile->DefaultDpAudioN
                                : BC250_DPAUDIO_AUD_N_DEFAULT;
     Device->PowerWitness = Bc250PowerWitnessOfDevice(Device->PciId);
     Device->PowerWitnessArmed = FALSE;
-    GuardLog("start: PCI %04lX:%04lX, profile %s (platform %lu display %lu cu %lu budget %lu), power-loss witness %lu",
+    GuardLog("start: PCI %04lX:%04lX profile %s p=%lu d=%lu cu=%lu b=%lu w=%lu",
              Device->PciId & 0xFFFFu, Device->PciId >> 16,
              Device->Profile ? Device->Profile->ChipName : "unknown",
              Device->Profile ? (ULONG)Device->Profile->PlatformKind : 0ul,
@@ -356,6 +357,14 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
             GuardStartFailureMark();        // BD-122: before the teardown of a GPU that started, as above
             goto failed;
         }
+        if (device->DisplayBridgeOps != NULL && device->DisplayBridgeOps->Start != NULL) {
+            NTSTATUS bridgeStatus = device->DisplayBridgeOps->Start(device, &device->DisplayBridgeContext);
+            if (!NT_SUCCESS(bridgeStatus)) {
+                GuardLog("start: external display bridge start 0x%08lX; keeping inherited display",
+                         (ULONG)bridgeStatus);
+                device->DisplayBridgeContext = NULL;
+            }
+        }
         // Display modes (modeset.c): the EDID over DP AUX, the monitor descriptor, the source mode list. After the
         // inherited timing, which is the native size, and before DP audio, which programs the EDID's audio data.
         // Never fails the start: without an EDID the driver offers the one inherited mode, as before.
@@ -363,6 +372,12 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         // The seamless-boot point: the firmware's DP stream is now ours, and Linux adds audio to such a stream here
         // (link_dpms.c). Never fails the start; refuses and writes nothing unless its preconditions hold (dpaudio.c).
         HdmiLinkStartAudio(device,FALSE);
+    } else if (device->DisplayBridgeOps != NULL && device->DisplayBridgeOps->Start != NULL) {
+        NTSTATUS bridgeStatus = device->DisplayBridgeOps->Start(device, &device->DisplayBridgeContext);
+        if (!NT_SUCCESS(bridgeStatus)) {
+            GuardLog("start: external display bridge start (no-post) 0x%08lX", (ULONG)bridgeStatus);
+            device->DisplayBridgeContext = NULL;
+        }
     }
     GuardStage(StageStartMmioDone);
 
@@ -472,6 +487,11 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     FanStop(device, BC250_FAN_REASON_STOP);    // after DpmStop (no step runs), before HwmonStop: the fan to the board
     HwmonStop(&device->Hwmon);  // after DpmStop: the governor thread is the one that samples it
     DpAudioStop(device);        // before WddmStop/DcnStop, with BAR5 mapped: the next owner inherits AUDIO_ENABLED 0
+    if (device->DisplayBridgeOps != NULL && device->DisplayBridgeOps->Stop != NULL) {
+        device->DisplayBridgeOps->Stop(device, device->DisplayBridgeContext);
+    }
+    device->DisplayBridgeContext = NULL;
+    device->DisplayBridgeOps = NULL;
     HdmiLinkStop(device);       // restore the inherited DVI encoder before BAR5 or power goes away
     SmuOwnerStop(&device->Smu); // join clients before any engine/translation teardown
     BoardProviderUnbind(device); // Only after fan hand-back and the final mailbox client.
@@ -777,6 +797,30 @@ NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_
         }
         ConnectorSnapshotRelease(snapshot);
         return status;
+    }
+    if (!ConnectorIsEnabled(device) && device->DisplayBridgeOps != NULL &&
+        device->DisplayBridgeContext != NULL && device->DisplayBridgeOps->GetEdid != NULL) {
+        PUCHAR edidBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, BC250_EDID_MAX_BYTES, BC250_PS5_BRIDGE_TAG);
+        if (edidBuf != NULL) {
+            ULONG edidLen = 0;
+            NTSTATUS status = device->DisplayBridgeOps->GetEdid(
+                device, device->DisplayBridgeContext, edidBuf, BC250_EDID_MAX_BYTES, &edidLen);
+            if (NT_SUCCESS(status) && edidLen >= BC250_EDID_BLOCK) {
+                ULONG offset = DeviceDescriptor->DescriptorOffset;
+                ULONG length = DeviceDescriptor->DescriptorLength;
+                if (!DeviceDescriptor->DescriptorBuffer || !length) status = STATUS_INVALID_PARAMETER;
+                else if (offset >= edidLen) status = STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
+                else {
+                    ULONG copy = min(length, edidLen - offset);
+                    RtlCopyMemory(DeviceDescriptor->DescriptorBuffer, edidBuf + offset, copy);
+                    if (copy < length) RtlZeroMemory((PUCHAR)DeviceDescriptor->DescriptorBuffer + copy, length - copy);
+                    status = STATUS_SUCCESS;
+                }
+                ExFreePoolWithTag(edidBuf, BC250_PS5_BRIDGE_TAG);
+                return status;
+            }
+            ExFreePoolWithTag(edidBuf, BC250_PS5_BRIDGE_TAG);
+        }
     }
     return ModesetQueryDescriptor((BC250_DEVICE*)MiniportDeviceContext, DeviceDescriptor);
 }
