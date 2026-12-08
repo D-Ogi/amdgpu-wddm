@@ -36,6 +36,7 @@
 #define BC250_CPU_VIEW_LB7A_CPU_READ 3ul
 #define BC250_CPU_VIEW_LB7A_DISPLAY 4ul
 #define BC250_CPU_VIEW_GPU_ONLY 5ul
+#define BC250_CPU_VIEW_LB7A_CROSS_ADAPTER 6ul
 
 // 1 when an allocation of this class, CPU-visible, with this supported segment set, gets its CPU view on demand.
 // ApertureSet is the set bit of the aperture segment (1 << (id - 1)); 0 means the driver offers no aperture.
@@ -54,6 +55,7 @@ static __inline unsigned long Bc250CpuViewClassOfRecord(const void* Record, unsi
     if (!Bc250SurfaceResourceIntent(Record, Bytes, &version, &access)) return BC250_CPU_VIEW_LEGACY;
     if (Bc250SurfaceResourceNoCpuAccess(Record, Bytes)) return BC250_CPU_VIEW_GPU_ONLY;
     if (version != 2ul && version != BC250_SURFACE_RESOURCE_TEXTURE_VERSION) return BC250_CPU_VIEW_LEGACY;
+    if (access & BC250_SURFACE_RESOURCE_CROSS_ADAPTER) return BC250_CPU_VIEW_LB7A_CROSS_ADAPTER;
     if (access & BC250_SURFACE_RESOURCE_CPU_READ) return BC250_CPU_VIEW_LB7A_CPU_READ;
     if (access & (BC250_SURFACE_RESOURCE_PRIMARY | BC250_SURFACE_RESOURCE_SCANOUT | BC250_SURFACE_RESOURCE_DISPLAYABLE))
         return BC250_CPU_VIEW_LB7A_DISPLAY;

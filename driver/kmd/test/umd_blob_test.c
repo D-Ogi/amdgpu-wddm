@@ -186,6 +186,15 @@ int main(void)
         CHECK(!UmdBlobAllocCpuCached(NULL));
         CHECK(UmdBlobAllocCpuVisible(NULL));
         CHECK(!UmdBlobAllocCpuVisibleOnDemand(NULL,0x2ul,0x2ul) && UmdBlobCpuViewClass(NULL)==BC250_CPU_VIEW_LEGACY);
+        /* Shared/cross-adapter BC2A aperture heap keeps CpuVisibleOnDemand == 0 (BD-453). */
+        CHECK(UMD_BLOB_A_SHARED == BC250_UMD_A_SHARED);
+        FillAlloc(&alloc, AMDGPU_GEM_DOMAIN_GTT);
+        alloc.version = BC250_UMD_ALLOC_VERSION_CACHE_POLICY;
+        alloc.flags = BC250_UMD_A_SHARED;
+        alloc.gem_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
+        CHECK(UmdBlobParseAlloc(&alloc, sizeof(alloc), &av) == UMD_BLOB_OK);
+        CHECK(UmdBlobAllocCpuVisible(&av) && UmdBlobCpuViewClass(&av) == BC250_CPU_VIEW_LEGACY);
+        CHECK(!UmdBlobAllocCpuVisibleOnDemand(&av, 0x2ul, 0x2ul));
         printf("cache policy:4096 heap/flag/alignment cases passed if final verdict passes\n");
     }
 

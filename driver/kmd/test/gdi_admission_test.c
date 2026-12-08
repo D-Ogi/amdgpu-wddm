@@ -69,6 +69,7 @@ static void SameAsBefore(void)
         unsigned long long size = 0;
         int old, now;
         if (kind != 4 && (type || flags)) continue;
+        if (kind == 4 && WddmGdiCrossAdapterType(type)) continue;
         if (!fill && bytes) continue;
         memset(&r, 0, sizeof(r));
         r.Kind = kind; r.Described = 1; r.Width = widths[w]; r.Height = heights[h]; r.Format = formats[f];
@@ -90,8 +91,10 @@ static void SameAsBefore(void)
 // Review 900/901: a refused type is counted at entry and as a refusal, never as a success.
 static void RefusalsCounted(void)
 {
-    unsigned long type;
-    for (type = 5; type <= 9; type++) {
+    static const unsigned long refusedTypes[] = { 5, 6, 9 };
+    unsigned long ti;
+    for (ti = 0; ti < sizeof(refusedTypes) / sizeof(refusedTypes[0]); ti++) {
+        unsigned long type = refusedTypes[ti];
         BC250_STDALLOC_COUNTERS c;
         BC250_STDALLOC_ANSWER a;
         BC250_STDALLOC_REQUEST r = Gdi(type, 64, 4, FMT_A8R8G8B8, 0);
@@ -179,6 +182,7 @@ static void ReceivedBlobs(void)
     for (layout = 0; layout < 3; layout++) for (bytes = 0; bytes < 2; bytes++)
     for (shared = 0; shared < 2; shared++) for (cached = 0; cached < 2; cached++) for (aperture = 0; aperture < 2; aperture++) {
         int old, now;
+        if (bytes && WddmGdiCrossAdapterType(type)) continue;
         memset(&b, 0, sizeof(b));
         b.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; b.Surface.Version = 1;
         b.Surface.Width = widths[w]; b.Surface.Height = heights[h]; b.Surface.Format = formats[f];
@@ -191,7 +195,7 @@ static void ReceivedBlobs(void)
         compared++;
         CHECK(old == (now == BC250_LB7A_ADMITTED));
         if (old) { CHECK(gotType == oldType && !memcmp(&p, &oldP, sizeof(p))); admitted++; }
-        if (gotType >= 5 && gotType <= 8) CHECK(now == BC250_LB7A_REFUSED);
+        if (gotType == 5 || gotType == 6) CHECK(now == BC250_LB7A_REFUSED);
     }
     CHECK(admitted > 0);
     printf("received blobs: %lu combinations compared, %lu admitted\n", compared, admitted);
@@ -680,7 +684,7 @@ static void RecordDerivation(void)
           access == (BC250_SURFACE_RESOURCE_SCANOUT | BC250_SURFACE_RESOURCE_DISPLAYABLE));
     CHECK(OldRecordPolicy(w, bytes, &old) && !memcmp(&p, &old, sizeof(p)));
     {
-        typedef char access_mask[BC250_SURFACE_RESOURCE_ACCESS_MASK == 0x17ul ? 1 : -1];
+        typedef char access_mask[BC250_SURFACE_RESOURCE_ACCESS_MASK == 0x37ul ? 1 : -1];
         (void)sizeof(access_mask);
     }
     // DISPLAYABLE says why a surface without PRIMARY may ask, so it is valid only next to SCANOUT, never next
@@ -857,6 +861,131 @@ static void PrivateGpuOnlyPolicy(void)
     CHECK(WddmGdiAllocationPolicy(2,0,0,&p) && p.CpuVisible && p.Cached && p.Aperture);
 }
 
+// BD-453, BD-454: GDI cross-adapter types 7 and 8 (buffer/ExistingHeap and 2D texture) and type-0 CROSS_ADAPTER record.
+static void CrossAdapterGdi(void)
+{
+    static const unsigned long bufSizes[] = { 1ul, 4096ul, 12345ul, 65536ul, 0xFFFFFFFFul };
+    static const struct { unsigned long fmt, bpp; } xaFormats[] = {
+        { AMDGPU_WDDM_D3DDDI_A8, 1 },
+        { BC250_FORMAT_R5G6B5, 2 },
+        { AMDGPU_WDDM_D3DDDI_A8R8G8B8, 4 },
+        { AMDGPU_WDDM_D3DDDI_X8R8G8B8, 4 },
+        { AMDGPU_WDDM_D3DDDI_A8B8G8R8, 4 },
+        { BC250_FORMAT_X8B8G8R8, 4 },
+        { AMDGPU_WDDM_D3DDDI_A2B10G10R10, 4 },
+        { BC250_FORMAT_A2R10G10B10, 4 },
+        { AMDGPU_WDDM_D3DDDI_A16B16G16R16F, 8 },
+    };
+    unsigned long type, i, fill;
+    for (type = 7; type <= 8; type++) {
+        /* Buffer / ExistingHeap: Format == 0, Height == 1, Width >= 1. */
+        for (i = 0; i < sizeof(bufSizes) / sizeof(bufSizes[0]); i++) {
+            for (fill = 0; fill < 2; fill++) {
+                BC250_STDALLOC_REQUEST r = Gdi(type, bufSizes[i], 1, 0, (int)fill);
+                BC250_STDALLOC_ANSWER a;
+                BC250_GDI_PRIVATE blob;
+                BC250_GDI_ALLOCATION_POLICY p;
+                unsigned long gotType = 0;
+                CHECK(Bc250StdAllocDecide(&r, &a) == BC250_STDALLOC_OK);
+                CHECK(a.PrivateBytes == sizeof(BC250_GDI_PRIVATE) && a.ResourceBytes == 0 && !a.PublishPitch);
+                CHECK(a.Surface.Width == bufSizes[i] && a.Surface.Height == 1 && a.Surface.Format == 0);
+                CHECK(a.Surface.Pitch == 0 && a.Surface.Size == (unsigned long long)bufSizes[i]);
+                memset(&blob, 0, sizeof(blob));
+                blob.Surface = a.Surface; blob.Magic = BC250_GDI_PRIVATE_MAGIC; blob.Type = type;
+                CHECK(Bc250Lb7aAdmit(&blob, sizeof(blob), 0, 0, 1, &gotType, &p) == BC250_LB7A_ADMITTED);
+                CHECK(gotType == type && p.CpuVisible == 1 && p.Aperture == 1 && p.Cached == 1 && !p.AccessedPhysically);
+                CHECK(Bc250Lb7aAdmit(&blob, sizeof(blob), 0, 0, 0, &gotType, &p) == BC250_LB7A_REFUSED);
+            }
+        }
+        /* Buffer negative geometry: Width == 0, Height != 1, non-zero Pitch, mismatched Size, GdiFlags != 0. */
+        {
+            BC250_STDALLOC_ANSWER a;
+            BC250_STDALLOC_REQUEST r = Gdi(type, 0, 1, 0, 0);
+            CHECK(Bc250StdAllocDecide(&r, &a) == BC250_STDALLOC_GEOMETRY);
+            r = Gdi(type, 4096, 2, 0, 0);
+            CHECK(Bc250StdAllocDecide(&r, &a) == BC250_STDALLOC_GEOMETRY);
+            r = Gdi(type, 4096, 1, 0, 0); r.GdiFlags = 1;
+            CHECK(Bc250StdAllocDecide(&r, &a) == BC250_STDALLOC_FLAGS);
+            BC250_GDI_PRIVATE blob;
+            BC250_GDI_ALLOCATION_POLICY p;
+            unsigned long gotType = 0;
+            memset(&blob, 0, sizeof(blob));
+            blob.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; blob.Surface.Version = 1;
+            blob.Surface.Width = 4096; blob.Surface.Height = 1; blob.Surface.Pitch = 128; blob.Surface.Size = 4096;
+            blob.Magic = BC250_GDI_PRIVATE_MAGIC; blob.Type = type;
+            CHECK(Bc250Lb7aAdmit(&blob, sizeof(blob), 0, 0, 1, &gotType, &p) == BC250_LB7A_REFUSED);
+            blob.Surface.Pitch = 0; blob.Surface.Size = 8192;
+            CHECK(Bc250Lb7aAdmit(&blob, sizeof(blob), 0, 0, 1, &gotType, &p) == BC250_LB7A_REFUSED);
+        }
+        /* 2D Cross-Adapter Texture: all 9 formats, WDDM 1.3 128B pitch / 4-row height / 4 KiB size. */
+        for (i = 0; i < sizeof(xaFormats) / sizeof(xaFormats[0]); i++) {
+            static const unsigned long dims[][2] = { { 1, 1 }, { 32, 32 }, { 33, 5 }, { 1920, 1080 }, { 16384, 4 } };
+            unsigned long d;
+            for (d = 0; d < sizeof(dims) / sizeof(dims[0]); d++) {
+                const unsigned long w = dims[d][0], h = dims[d][1];
+                const unsigned long expPitch = (w * xaFormats[i].bpp + 127ul) & ~127ul;
+                const unsigned long expH = (h + 3ul) & ~3ul;
+                const unsigned long long expSize = ((unsigned long long)expPitch * expH + 4095ull) & ~4095ull;
+                for (fill = 0; fill < 2; fill++) {
+                    BC250_STDALLOC_REQUEST r = Gdi(type, w, h, xaFormats[i].fmt, (int)fill);
+                    BC250_STDALLOC_ANSWER a;
+                    BC250_GDI_PRIVATE blob;
+                    BC250_GDI_ALLOCATION_POLICY p;
+                    unsigned long gotType = 0;
+                    CHECK(Bc250StdAllocDecide(&r, &a) == BC250_STDALLOC_OK);
+                    CHECK(a.PrivateBytes == sizeof(BC250_GDI_PRIVATE) && a.ResourceBytes == 0);
+                    CHECK(a.PublishPitch == (int)fill);
+                    CHECK(a.Surface.Pitch == expPitch && a.Surface.Size == expSize);
+                    memset(&blob, 0, sizeof(blob));
+                    blob.Surface = a.Surface; blob.Magic = BC250_GDI_PRIVATE_MAGIC; blob.Type = type;
+                    CHECK(Bc250Lb7aAdmit(&blob, sizeof(blob), 0, 0, 1, &gotType, &p) == BC250_LB7A_ADMITTED);
+                    CHECK(gotType == type && p.CpuVisible == 1 && p.Aperture == 1 &&
+                          p.Cached == (type == 8) && !p.AccessedPhysically);
+                    CHECK(Bc250Lb7aAdmit(&blob, sizeof(blob), 0, 0, 0, &gotType, &p) == BC250_LB7A_REFUSED);
+                }
+            }
+        }
+        /* 2D negative: extent > 16384, unsupported format. */
+        {
+            BC250_STDALLOC_ANSWER a;
+            BC250_STDALLOC_REQUEST r = Gdi(type, 16385, 4, FMT_A8R8G8B8, 0);
+            CHECK(Bc250StdAllocDecide(&r, &a) == BC250_STDALLOC_GEOMETRY);
+            r = Gdi(type, 4, 16385, FMT_A8R8G8B8, 0);
+            CHECK(Bc250StdAllocDecide(&r, &a) == BC250_STDALLOC_GEOMETRY);
+            r = Gdi(type, 64, 64, 999, 0);
+            CHECK(Bc250StdAllocDecide(&r, &a) == BC250_STDALLOC_GEOMETRY);
+        }
+    }
+    /* Type-0 LB7A CROSS_ADAPTER resource record in v2 and v3. */
+    {
+        unsigned long w[16];
+        BC250_GDI_ALLOCATION_POLICY p;
+        unsigned long ver = 0, acc = 0;
+        memset(w, 0, sizeof(w));
+        w[0] = BC250_SURFACE_RESOURCE_MAGIC; w[1] = 2; w[2] = 1; w[3] = BC250_SURFACE_RESOURCE_CROSS_ADAPTER;
+        CHECK(WddmGdiRecordPolicy(w, 16, &p));
+        CHECK(p.CpuVisible == 1 && p.Aperture == 1 && p.Cached == 0 && p.AccessedPhysically == 0);
+        CHECK(Bc250SurfaceResourceCrossAdapter(w, 16) && !Bc250SurfaceResourceScanout(w, 16) && !WddmGdiScannable(&p));
+        CHECK(Bc250SurfaceResourceIntent(w, 16, &ver, &acc) && ver == 2 && acc == BC250_SURFACE_RESOURCE_CROSS_ADAPTER);
+        w[1] = BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
+        CHECK(WddmGdiRecordPolicy(w, 64, &p) && Bc250SurfaceResourceCrossAdapter(w, 64));
+        CHECK(!WddmGdiCreatedScannable(w, 64) && !WddmGdiRecordScannable(w, 64));
+        /* Refused when Shared == 0 or combined with any other bit or outside mask. */
+        w[2] = 0;
+        CHECK(!WddmGdiRecordPolicy(w, 64, &p) && !Bc250SurfaceResourceCrossAdapter(w, 64));
+        w[2] = 1; w[3] = BC250_SURFACE_RESOURCE_CROSS_ADAPTER | BC250_SURFACE_RESOURCE_CPU_READ;
+        CHECK(!WddmGdiRecordPolicy(w, 64, &p));
+        w[3] = BC250_SURFACE_RESOURCE_CROSS_ADAPTER | BC250_SURFACE_RESOURCE_PRIMARY;
+        CHECK(!WddmGdiRecordPolicy(w, 64, &p));
+        w[3] = BC250_SURFACE_RESOURCE_CROSS_ADAPTER | BC250_SURFACE_RESOURCE_SCANOUT;
+        CHECK(!WddmGdiRecordPolicy(w, 64, &p));
+        w[3] = BC250_SURFACE_RESOURCE_CROSS_ADAPTER | BC250_SURFACE_RESOURCE_DISPLAYABLE;
+        CHECK(!WddmGdiRecordPolicy(w, 64, &p));
+        w[3] = 0x40ul;
+        CHECK(!WddmGdiRecordPolicy(w, 64, &p));
+    }
+}
+
 int main(int argc, char** argv)
 {
     {
@@ -887,6 +1016,7 @@ int main(int argc, char** argv)
         return g_failures ? 1 : 0;
     }
     ShadowBacking(0);
+    CrossAdapterGdi();
     SameAsBefore();
     ScanoutPlacement();
     RecordDerivation();

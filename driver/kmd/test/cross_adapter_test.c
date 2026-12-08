@@ -46,6 +46,25 @@ int main(void)
     CHECK(Bc250DescribeRoute(0, 0, 8294400ull) == BC250_DESCRIBE_SURFACE);
     CHECK(Bc250DescribeRoute(1, 1, 8294400ull) == BC250_DESCRIBE_SURFACE);
 
+    /* ---- full describe route: GDI Type 7/8 and cross-adapter LB7A Type 0 (signal-free) ---------------------- */
+    /* Normal LB7A (non-cross-adapter): stays BC250_DESCRIBE_SURFACE regardless of format/size. */
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 0, 21, 8294400ull) == BC250_DESCRIBE_SURFACE);
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 0, 0, 65536ull) == BC250_DESCRIBE_SURFACE);
+    /* Cross-adapter LB7A buffer (Format == 0, e.g. ExistingHeap / WARP cross-adapter heap). */
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 1, 0, 1ull) == BC250_DESCRIBE_BUFFER);
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 1, 0, 65536ull) == BC250_DESCRIBE_BUFFER);
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 1, 0, 0xFFFFFFFFull) == BC250_DESCRIBE_BUFFER);
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 1, 0, 0ull) == BC250_DESCRIBE_REFUSED);
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 1, 0, 0x100000000ull) == BC250_DESCRIBE_REFUSED);
+    /* Cross-adapter LB7A 2D texture (Format != 0): 2D describe, never queries display signal. */
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 1, 21, 4096ull) == BC250_DESCRIBE_CROSS_ADAPTER_2D);
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 1, 113, 65536ull) == BC250_DESCRIBE_CROSS_ADAPTER_2D);
+    CHECK(Bc250DescribeAllocationRoute(0, 0, 1, 23, 4096ull) == BC250_DESCRIBE_CROSS_ADAPTER_2D);
+    /* BC2A delegates to Bc250DescribeRoute unchanged. */
+    CHECK(Bc250DescribeAllocationRoute(1, 0, 0, 0, 65536ull) == BC250_DESCRIBE_BUFFER);
+    CHECK(Bc250DescribeAllocationRoute(1, 1, 0, 21, 8294400ull) == BC250_DESCRIBE_SURFACE);
+    CHECK(Bc250DescribeAllocationRoute(1, 0, 0, 0, 0x100000000ull) == BC250_DESCRIBE_REFUSED);
+
     printf("cross_adapter: %lu checks, %lu failures\n", checks, failures);
     return failures ? 1 : 0;
 }

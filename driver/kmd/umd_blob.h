@@ -50,6 +50,7 @@
 #define UMD_BLOB_A_EXACT_VA     0x00000001u
 #define UMD_BLOB_A_SPARSE       0x00000002u
 #define UMD_BLOB_A_USERPTR      0x00000004u
+#define UMD_BLOB_A_SHARED       0x00000008u
 #define UMD_BLOB_A_SCANOUT      0x00000010u
 
 // bc250_umd_context_private::flags. BD-127: a compute runtime says so here, because GFX1013 has no compute

@@ -42,7 +42,12 @@ static __inline int Bc250SurfaceGpuOnlyRecordInit(BC250_SURFACE_GPU_ONLY_RECORD*
 // NO_CPU_ACCESS. A kernel driver before this bit refuses such a record, so a shell writes it only while the scan-out
 // caps trailer carries BC250_SCANOUT_CAPS_DISPLAYABLE (driver/contract/bc250_scanout_caps.h).
 #define BC250_SURFACE_RESOURCE_DISPLAYABLE 0x10ul
-#define BC250_SURFACE_RESOURCE_ACCESS_MASK 0x17ul
+// BD-453: UMD-created cross-adapter type-0 LB7A resource (D3D11/D3D12 copy-only cross-adapter texture).
+// Always Shared=1, never combined with display or CPU_READ intent: KMD places it in the aperture alone,
+// page-aligned, CpuVisible=1, CpuVisibleOnDemand=0, Cached=0, AccessedPhysically=0, and describes it
+// without querying a display signal.
+#define BC250_SURFACE_RESOURCE_CROSS_ADAPTER 0x20ul
+#define BC250_SURFACE_RESOURCE_ACCESS_MASK 0x37ul
 // The only video present source display.c offers and the only one SetVidPnSourceAddress accepts
 // (wddm.c). Every flip-eligible primary names it. A mode list is the change that must come first if
 // this ever stops being 0, and the DirectFlip rule refuses anything else until then
@@ -76,6 +81,13 @@ static __inline int Bc250SurfaceResourcePolicy(const void* Data, unsigned int By
     if (!((words[1]==2 && Bytes==4*sizeof(unsigned long)) ||
         (words[1]==BC250_SURFACE_RESOURCE_TEXTURE_VERSION && Bytes==sizeof(BC250_SURFACE_RESOURCE_PRIVATE)))) return 0;
     if (words[3]&~BC250_SURFACE_RESOURCE_ACCESS_MASK) return 0;
+    // CROSS_ADAPTER (BD-453): always Shared=1, exclusive of display and CPU_READ intent.
+    if (words[3]&BC250_SURFACE_RESOURCE_CROSS_ADAPTER) {
+        if (!words[2] || (words[3]&~BC250_SURFACE_RESOURCE_CROSS_ADAPTER)!=0) return 0;
+        *SharedCpu=1;
+        *CachedCpu=0;
+        return 1;
+    }
     // DISPLAYABLE (R3) is a v3 bit, and it means only "a scan-out surface with no video present source": with
     // PRIMARY it would say both, and without SCANOUT it asks for nothing.
     if ((words[3]&BC250_SURFACE_RESOURCE_DISPLAYABLE) &&
@@ -114,6 +126,15 @@ static __inline int Bc250SurfaceResourceScanout(const void* Data, unsigned int B
     if (!Bc250SurfaceResourcePolicy(Data,Bytes,&shared,&cached)) return 0;
     if (!Data || Bytes<4*sizeof(unsigned long) || words[0]!=BC250_SURFACE_RESOURCE_MAGIC) return 0;
     return (words[3]&BC250_SURFACE_RESOURCE_SCANOUT)!=0;
+}
+
+static __inline int Bc250SurfaceResourceCrossAdapter(const void* Data, unsigned int Bytes)
+{
+    const unsigned long* words=(const unsigned long*)Data;
+    int shared=0,cached=0;
+    if (!Bc250SurfaceResourcePolicy(Data,Bytes,&shared,&cached)) return 0;
+    if (!Data || Bytes<4*sizeof(unsigned long) || words[0]!=BC250_SURFACE_RESOURCE_MAGIC) return 0;
+    return (words[3]&BC250_SURFACE_RESOURCE_CROSS_ADAPTER)!=0;
 }
 
 // M15.14 increment 2: the record's own version and access words, for a driver that logs what the

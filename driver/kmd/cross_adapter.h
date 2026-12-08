@@ -36,8 +36,9 @@
 
 enum bc250_describe_route {
     BC250_DESCRIBE_SURFACE = 0,         /* LB7A or a BC2A scan-out request: the primary's answer, as before */
-    BC250_DESCRIBE_BUFFER = 1,          /* BC2A, no scan-out: Width = bytes, Height 1, Format UNKNOWN */
-    BC250_DESCRIBE_REFUSED = 2,         /* BC2A, no scan-out, but no 32-bit Width: STATUS_INVALID_PARAMETER */
+    BC250_DESCRIBE_BUFFER = 1,          /* BC2A (no scan-out) or cross-adapter buffer: Width = bytes, Height 1, Format UNKNOWN */
+    BC250_DESCRIBE_REFUSED = 2,         /* cross-adapter buffer with no 32-bit Width: STATUS_INVALID_PARAMETER */
+    BC250_DESCRIBE_CROSS_ADAPTER_2D = 3,/* cross-adapter 2D texture (Type 7/8 or LB7A cross-adapter), no display signal */
 };
 
 #define BC250_CROSS_ADAPTER_MAX_WIDTH 0xFFFFFFFFull
@@ -57,4 +58,19 @@ static __inline enum bc250_describe_route Bc250DescribeRoute(int UmdAlloc, int S
     if (!UmdAlloc || ScanoutRequested) return BC250_DESCRIBE_SURFACE;
     if (Bytes == 0 || Bytes > BC250_CROSS_ADAPTER_MAX_WIDTH) return BC250_DESCRIBE_REFUSED;
     return BC250_DESCRIBE_BUFFER;
+}
+
+/* Full DescribeAllocation routing including GDI Type 7/8 and cross-adapter LB7A Type 0 (BD-453, BD-454).
+ * Never queries a display signal for any cross-adapter allocation: Format 0 describes as a buffer
+ * (Width = Bytes, Height = 1, Format = 0), nonzero Format describes as a 2D cross-adapter texture. */
+static __inline enum bc250_describe_route Bc250DescribeAllocationRoute(
+    int UmdAlloc, int ScanoutRequested, int CrossAdapterLb7a, unsigned long Format, unsigned long long Bytes)
+{
+    if (UmdAlloc) return Bc250DescribeRoute(1, ScanoutRequested, Bytes);
+    if (!CrossAdapterLb7a) return BC250_DESCRIBE_SURFACE;
+    if (Format == 0) {
+        if (Bytes == 0 || Bytes > BC250_CROSS_ADAPTER_MAX_WIDTH) return BC250_DESCRIBE_REFUSED;
+        return BC250_DESCRIBE_BUFFER;
+    }
+    return BC250_DESCRIBE_CROSS_ADAPTER_2D;
 }

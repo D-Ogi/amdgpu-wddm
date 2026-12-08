@@ -50,9 +50,23 @@ typedef struct _BC250_GDI_PRIVATE {
     unsigned long Magic, Type, Flags, Reserved;
 } BC250_GDI_PRIVATE;
 
-// Allocation admission is narrower than layout arithmetic. Existing-system
-// memory and cross-adapter ownership are not implemented; reserved types are
-// not admitted merely because their dimensions can be described.
+#define BC250_GDISURFACE_TEXTURE_CROSSADAPTER 7ul
+#define BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER 8ul
+#define BC250_CROSS_ADAPTER_MAX_EXTENT 16384ul
+#define BC250_CROSS_ADAPTER_PITCH_ALIGN 128ul
+#define BC250_CROSS_ADAPTER_HEIGHT_ALIGN 4ul
+#define BC250_CROSS_ADAPTER_PAGE_SIZE 4096ull
+
+static __inline int WddmGdiCrossAdapterType(unsigned long Type)
+{
+    return Type == BC250_GDISURFACE_TEXTURE_CROSSADAPTER ||
+           Type == BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER;
+}
+
+// Allocation admission is narrower than layout arithmetic. Types 5 and 6 (existing
+// system memory and redirection bitmaps) and reserved types > 8 stay refused.
+// Types 7 and 8 (cross-adapter texture / CPU-visible cross-adapter) live in the
+// aperture segment with CpuVisible = 1, AccessedPhysically = 0.
 typedef struct _BC250_GDI_ALLOCATION_POLICY {
     int CpuVisible, Aperture, Cached, AccessedPhysically;
 } BC250_GDI_ALLOCATION_POLICY;
@@ -60,7 +74,16 @@ static __inline int WddmGdiAllocationPolicy(unsigned long Type,int SharedCpu,int
     BC250_GDI_ALLOCATION_POLICY* Policy)
 {
     BC250_GDI_ALLOCATION_POLICY result;
-    if (!Policy || Type>4) return 0;
+    if (!Policy) return 0;
+    if (WddmGdiCrossAdapterType(Type)) {
+        result.CpuVisible=1;
+        result.Aperture=1;
+        result.Cached=(Type==BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER);
+        result.AccessedPhysically=0;
+        *Policy=result;
+        return 1;
+    }
+    if (Type>4) return 0;
     result.CpuVisible=!Type || Type==2;
     result.Aperture=Type ? Type==2 : SharedCpu!=0;
     result.Cached=Type ? Type==2 : (CachedCpu && result.Aperture);
@@ -195,11 +218,33 @@ static __inline int WddmGdiPrivate(const void* Data, unsigned int Bytes, unsigne
     return 1;
 }
 
+/* WDDM 1.3 cross-adapter 2D texture layout: 128-byte pitch alignment, 4-row height alignment, 4 KiB page size. */
+static __inline int WddmCrossAdapterTextureLayout(unsigned long Width, unsigned long Height,
+    unsigned long Bpp, unsigned long* Pitch, unsigned long long* Size)
+{
+    unsigned long pitch, alignedH;
+    unsigned long long bytes;
+    if (!Pitch || !Size) return 0;
+    *Pitch = 0; *Size = 0;
+    if (!Width || Width > BC250_CROSS_ADAPTER_MAX_EXTENT ||
+        !Height || Height > BC250_CROSS_ADAPTER_MAX_EXTENT) return 0;
+    if (Bpp != 1 && Bpp != 2 && Bpp != 4 && Bpp != 8) return 0;
+    pitch = (Width * Bpp + (BC250_CROSS_ADAPTER_PITCH_ALIGN - 1ul)) & ~(BC250_CROSS_ADAPTER_PITCH_ALIGN - 1ul);
+    alignedH = (Height + (BC250_CROSS_ADAPTER_HEIGHT_ALIGN - 1ul)) & ~(BC250_CROSS_ADAPTER_HEIGHT_ALIGN - 1ul);
+    bytes = (unsigned long long)pitch * (unsigned long long)alignedH;
+    bytes = (bytes + (BC250_CROSS_ADAPTER_PAGE_SIZE - 1ull)) & ~(BC250_CROSS_ADAPTER_PAGE_SIZE - 1ull);
+    *Pitch = pitch;
+    *Size = bytes;
+    return 1;
+}
+
 /* Type values are the WDK GDISURFACETYPE ABI (checked by the kernel caller).
  * A tag describes requested policy, never OS provenance or backing identity. */
 static __inline int WddmGdiLayout(unsigned long Width,unsigned long Height,
     unsigned long Type,unsigned long Bpp,unsigned long* Pitch,unsigned long long* Size)
 {
+    if (WddmGdiCrossAdapterType(Type))
+        return WddmCrossAdapterTextureLayout(Width, Height, Bpp, Pitch, Size);
     if (Bpp!=1 && Bpp!=4) return 0;
     if (Type==4) return Bpp==1 && DcnStagingLayout(Width,Height,1,Pitch,Size);
     if (Type==2 || Type==3) return DcnStagingLayout(Width,Height,Bpp,Pitch,Size);
@@ -228,11 +273,23 @@ static __inline int WddmSurfaceGeometry(const BC250_WDDM_ALLOCATION_PRIVATE* Sur
 }
 
 /* The one admission of a received LB7A blob: type 0 is a UMD-described
- * (composed) surface, 1..8 a standard GDI one; the format's row says whether
- * that stage takes it and at how many bytes a pixel. */
+ * (composed) surface, 1..4 a standard GDI one, 7..8 a cross-adapter buffer
+ * (Format == 0, Height == 1, Pitch == 0, Size == Width) or 2D texture. */
 static __inline int WddmSurfaceAdmitted(const BC250_WDDM_ALLOCATION_PRIVATE* Surface,unsigned long Type)
 {
-    return Surface && WddmSurfaceGeometry(Surface,Type,
+    if (!Surface) return 0;
+    if (WddmGdiCrossAdapterType(Type)) {
+        if (Surface->Magic != BC250_WDDM_ALLOCATION_PRIVATE_MAGIC ||
+            Surface->Version != 1 || Surface->Size > ~0ull - 4095ull) return 0;
+        if (Surface->Format == 0) {
+            return Surface->Width >= 1ul && Surface->Width <= 0xFFFFFFFFul &&
+                   Surface->Height == 1ul && Surface->Pitch == 0ul &&
+                   Surface->Size == (unsigned long long)Surface->Width;
+        }
+        return WddmSurfaceGeometry(Surface, Type,
+            WddmSurfaceFormatBpp(Surface->Format, BC250_SURFACE_CROSS_ADAPTER));
+    }
+    return WddmSurfaceGeometry(Surface,Type,
         WddmSurfaceFormatBpp(Surface->Format,Type ? BC250_SURFACE_GDI : BC250_SURFACE_COMPOSED));
 }
 #endif

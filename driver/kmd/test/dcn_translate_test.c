@@ -107,7 +107,8 @@ static void GdiAllocationPolicies(void)
         {0,0,0,1,0,0,1},{0,0,1,1,0,0,1},
         {0,1,0,1,1,0,0},{0,1,1,1,1,1,0},
         {1,1,1,0,0,0,0},{2,0,0,1,1,1,0},
-        {3,1,1,0,0,0,0},{4,1,1,0,0,0,0}
+        {3,1,1,0,0,0,0},{4,1,1,0,0,0,0},
+        {7,0,0,1,1,0,0},{7,1,1,1,1,0,0},{8,0,0,1,1,1,0},{8,1,1,1,1,1,0}
     };
     unsigned int i;
     BC250_GDI_ALLOCATION_POLICY p;
@@ -117,6 +118,7 @@ static void GdiAllocationPolicies(void)
             p.Cached==rows[i][5] && p.AccessedPhysically==rows[i][6]);
     }
     for(i=5;i<10;i++) {
+        if (i==7 || i==8) continue;
         p.CpuVisible=p.Aperture=p.Cached=p.AccessedPhysically=7;
         CHECK(!WddmGdiAllocationPolicy(i,1,1,&p));
         CHECK(p.CpuVisible==7 && p.Aperture==7 && p.Cached==7 && p.AccessedPhysically==7);
@@ -155,7 +157,7 @@ static void SurfaceFormats(void)
      * 1- and 4-byte layouts, and a pitch one pixel short. Each type and format
      * against the old answer. */
     for(i=0;i<sizeof(widths)/sizeof(widths[0]);i++)for(j=0;j<sizeof(heights)/sizeof(heights[0]);j++)
-    for(t=0;t<=8;t++)for(rule=0;rule<5;rule++) {
+    for(t=0;t<=6;t++)for(rule=0;rule<5;rule++) {
         s.Width=widths[i];s.Height=heights[j];
         if (!rule || rule==4) {
             s.Pitch=(s.Width*(rule ? 8u : 4u)+255u)&~255ul;

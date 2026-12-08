@@ -92,6 +92,12 @@ int main(void)
     // Even on an aperture-only set the display class would keep its view.
     CHECK(!Bc250CpuViewOnDemandAllowed(Bc250CpuViewClassOfRecord(&r, bytes), 1, APERTURE_SET, APERTURE_SET));
 
+    // LB7A_CROSS_ADAPTER (BD-453): aperture-only cross-adapter surface must keep its create-time view (CpuVisibleOnDemand = 0).
+    bytes = V2(w, 1, BC250_SURFACE_RESOURCE_CROSS_ADAPTER);
+    CHECK(Decide(w, bytes, &cls) == 0 && cls == BC250_CPU_VIEW_LB7A_CROSS_ADAPTER);
+    bytes = V3(&r, 1, BC250_SURFACE_RESOURCE_CROSS_ADAPTER);
+    CHECK(Decide(&r, bytes, &cls) == 0 && cls == BC250_CPU_VIEW_LB7A_CROSS_ADAPTER);
+
     // GPU_ONLY: the v4 private group (BD-210), shared or not: no view at all, so nothing to defer.
     CHECK(Bc250SurfaceGpuOnlyRecordInit(&g, 1));
     CHECK(Decide(&g, (unsigned int)sizeof(g), &cls) == 0 && cls == BC250_CPU_VIEW_GPU_ONLY);

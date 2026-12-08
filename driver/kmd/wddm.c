@@ -379,6 +379,7 @@ typedef struct _BC250_WDDM_OBJECT {
     // no LB7A description of its own; an LB7A one keeps describing itself in Allocation above and these
     // stay zero. ExAllocatePool2 zeroes them, so an allocation that asked for nothing asks for nothing.
     BOOLEAN ScanoutRequested;
+    BOOLEAN CrossAdapter;
     ULONG ScanoutWidth, ScanoutHeight, ScanoutPitch, ScanoutFormat;
     unsigned long UmdBlobVersion;       // allocations: the BC2A version word (0 = not a UMD allocation)
     ULONGLONG UmdGemFlags;              // allocations: the BC2A gem_flags
@@ -6552,6 +6553,7 @@ static void WddmCpuVisibleAllocationFlags(DXGK_ALLOCATIONINFOFLAGS_WDDM2_0* Flag
     Flags->AccessedPhysically = 0;
     Flags->ExplicitResidencyNotification = 0;
     Flags->HardwareProtected = 0;
+    Flags->CpuVisibleOnDemand = 0;
 }
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -6576,12 +6578,14 @@ static void WddmLabAllocLine(const char* Kind, const DXGK_ALLOCATIONINFO* Info, 
 // DXGK_ALLOCATIONINFOFLAGS_WDDM2_0; never infer it from reserved OS flags.
 // MS Cached: readable CPU backing may be cached, but primaries must not be.
 static NTSTATUS WddmSurfaceResourcePolicy(const void* Data, UINT Bytes,
-                                         BOOLEAN* SharedCpu, BOOLEAN* CachedCpu, BOOLEAN* Scanout)
+                                         BOOLEAN* SharedCpu, BOOLEAN* CachedCpu, BOOLEAN* Scanout,
+                                         BOOLEAN* CrossAdapter)
 {
     int shared=0,cached=0;
     int valid=Bc250SurfaceResourcePolicy(Data,Bytes,&shared,&cached);
     *SharedCpu=(BOOLEAN)shared; *CachedCpu=(BOOLEAN)cached;
     *Scanout=(BOOLEAN)(valid && Bc250SurfaceResourceScanout(Data,Bytes));
+    *CrossAdapter=(BOOLEAN)(valid && Bc250SurfaceResourceCrossAdapter(Data,Bytes));
     return valid ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
 
@@ -6592,7 +6596,7 @@ typedef struct _BC250_CREATE_CALL {
     BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
     DXGKARG_CREATEALLOCATION* Args;
-    BOOLEAN SharedCpu, CachedCpu, Scanout;
+    BOOLEAN SharedCpu, CachedCpu, Scanout, CrossAdapter;
     // The type-0 placement this call's resource record earns, derived once per call by the function the
     // compositor's user-mode driver calls as well (WddmGdiRecordPolicy), before the loop builds anything.
     // The record is resource-level: deriving it inside the per-allocation loop parsed the same bytes three
@@ -6669,6 +6673,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         // gets 64 bytes for a scan-out surface too, and the flip of it is refused after the OS has taken
         // SharedPrimaryTransition: a blank output, not a fallback to composition.
         align = (UINT)Bc250ScanoutBlobAlignment(view.scanout ? 1 : 0, view.alignment);
+        if ((view.flags & UMD_BLOB_A_SHARED) != 0 && align < PAGE_SIZE) align = PAGE_SIZE;
         info->hAllocation = object;
         info->Size = (SIZE_T)ROUND_TO_PAGES((SIZE_T)view.bytes);
         // With the large page layout, a VRAM allocation of 2 MiB or more starts on a 2 MiB segment offset, so that
@@ -6774,16 +6779,23 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     // the description, so nothing is copied; the flag says the creator meant this surface to reach the
     // display pipeline, which is what moves it out of the shared aperture below.
     object->ScanoutRequested = (BOOLEAN)(!gdiType && call->Scanout);
+    object->CrossAdapter = (BOOLEAN)(WddmGdiCrossAdapterType(gdiType) || (!gdiType && call->CrossAdapter));
     // WDK26100: standard texture/staging/lookup surfaces are GPU-only;
-    // CPU staging uses coherent aperture. Legacy type0 keeps its policy.
+    // CPU staging and cross-adapter surfaces use coherent aperture. Legacy type0 keeps its policy.
     info->hAllocation = object;
-    info->Size = (SIZE_T)ROUND_TO_PAGES(private->Size);
+    // BD-454: for EXISTINGHEAP / cross-adapter buffer (Type 7/8, Format == 0), dxgkrnl enforces
+    // info->Size == ExistingHeapData.Size (exact bytes, no page rounding).
+    info->Size = (WddmGdiCrossAdapterType(gdiType) && private->Format == 0)
+                     ? (SIZE_T)private->Size
+                     : (SIZE_T)ROUND_TO_PAGES(private->Size);
     // DXGK_ALLOCATIONINFO is an OUT array that nobody promised to zero: every member is written, as both
     // reference drivers do (Alignment 64 is theirs too). A surface that asked for scan-out asks for the
     // page alignment its own flip clause demands instead (Bc250ScanoutCreateAlignment): the clause refuses
     // any other base, and that refusal arrives after the OS has taken SharedPrimaryTransition, which it
-    // does not fall back from. Nothing else moves - 64 bytes for every other allocation, as before.
-    info->Alignment = Bc250ScanoutCreateAlignment(object->ScanoutRequested ? 1 : 0);
+    // does not fall back from. Cross-adapter allocations require PAGE_SIZE alignment (WDDM 1.3 contract).
+    // Nothing else moves - 64 bytes for every other allocation, as before.
+    info->Alignment = object->CrossAdapter ? PAGE_SIZE
+                                           : Bc250ScanoutCreateAlignment(object->ScanoutRequested ? 1 : 0);
     if (object->Nv12.Alignment>info->Alignment) info->Alignment=object->Nv12.Alignment;
     info->HintedBank.Value = 0;
     info->MaximumRenamingListLength = 0;
@@ -6913,9 +6925,9 @@ static NTSTATUS Bc250WddmCreateAllocation(_In_ const HANDLE hAdapter, _Inout_ DX
 {
     BC250_CREATE_CALL call;
     BC250_WDDM* wddm = WddmOf(hAdapter);
-    BOOLEAN sharedCpu = FALSE, cachedCpu = FALSE, scanout = FALSE;
+    BOOLEAN sharedCpu = FALSE, cachedCpu = FALSE, scanout = FALSE, crossAdapter = FALSE;
     NTSTATUS resourceStatus=WddmSurfaceResourcePolicy(pCreateAllocation->pPrivateDriverData,
-        pCreateAllocation->PrivateDriverDataSize,&sharedCpu,&cachedCpu,&scanout);
+        pCreateAllocation->PrivateDriverDataSize,&sharedCpu,&cachedCpu,&scanout,&crossAdapter);
     int outcome;
 
     if (!NT_SUCCESS(resourceStatus)) {
@@ -6928,6 +6940,7 @@ static NTSTATUS Bc250WddmCreateAllocation(_In_ const HANDLE hAdapter, _Inout_ DX
     call.SharedCpu = sharedCpu;
     call.CachedCpu = cachedCpu;
     call.Scanout = scanout;
+    call.CrossAdapter = crossAdapter;
     // M15.14 increment 2: the record is resource-level, so it is read once here, before the loop builds
     // anything, and not per allocation. Both calls can only fail on a record WddmSurfaceResourcePolicy
     // has already refused above - WddmGdiAllocationPolicy admits type 0 unconditionally - so this is
@@ -7011,9 +7024,13 @@ static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
 static BOOLEAN WddmDescribeCrossAdapter(_In_ const HANDLE hAdapter, _In_ const BC250_WDDM_OBJECT* object,
                                         _Inout_ DXGKARG_DESCRIBEALLOCATION* pDescribeAllocation, _Out_ NTSTATUS* Status)
 {
-    switch (Bc250DescribeRoute(object->UmdAlloc ? 1 : 0, object->ScanoutRequested ? 1 : 0, object->UmdBytes)) {
+    const int crossLb7a = (!object->UmdAlloc && (object->CrossAdapter || WddmGdiCrossAdapterType(object->GdiType))) ? 1 : 0;
+    const unsigned long fmt = object->UmdAlloc ? 0ul : object->Allocation.Format;
+    const unsigned long long bytes = object->UmdAlloc ? object->UmdBytes : object->Allocation.Size;
+    switch (Bc250DescribeAllocationRoute(object->UmdAlloc ? 1 : 0, object->ScanoutRequested ? 1 : 0,
+                                         crossLb7a, fmt, bytes)) {
     case BC250_DESCRIBE_BUFFER:
-        pDescribeAllocation->Width = (UINT)object->UmdBytes;
+        pDescribeAllocation->Width = (UINT)bytes;
         pDescribeAllocation->Height = 1;
         pDescribeAllocation->Format = D3DDDIFMT_UNKNOWN;
         pDescribeAllocation->MultisampleMethod.NumSamples = 0;
@@ -7027,10 +7044,26 @@ static BOOLEAN WddmDescribeCrossAdapter(_In_ const HANDLE hAdapter, _In_ const B
             GuardLog("wddm: DescribeAllocation cross-adapter buffer %u bytes", pDescribeAllocation->Width);
         *Status = STATUS_SUCCESS;
         return TRUE;
+    case BC250_DESCRIBE_CROSS_ADAPTER_2D:
+        pDescribeAllocation->Width = object->Allocation.Width;
+        pDescribeAllocation->Height = object->Allocation.Height;
+        pDescribeAllocation->Format = (D3DDDIFORMAT)object->Allocation.Format;
+        pDescribeAllocation->MultisampleMethod.NumSamples = 0;
+        pDescribeAllocation->MultisampleMethod.NumQualityLevels = 0;
+        pDescribeAllocation->RefreshRate.Numerator = 0;
+        pDescribeAllocation->RefreshRate.Denominator = 0;
+        pDescribeAllocation->PrivateDriverFormatAttribute = 0;
+        pDescribeAllocation->Rotation = D3DDDI_ROTATION_IDENTITY;
+        if (WddmOf(hAdapter) != NULL &&
+            InterlockedIncrement(&WddmOf(hAdapter)->DescribeBuffer) <= BC250_WDDM_LOG_CALLS)
+            GuardLog("wddm: DescribeAllocation cross-adapter 2D %ux%u fmt %u",
+                     pDescribeAllocation->Width, pDescribeAllocation->Height, (ULONG)pDescribeAllocation->Format);
+        *Status = STATUS_SUCCESS;
+        return TRUE;
     case BC250_DESCRIBE_REFUSED:
         if (WddmOf(hAdapter) != NULL &&
             InterlockedIncrement(&WddmOf(hAdapter)->DescribeRefused) <= BC250_WDDM_LOG_CALLS)
-            GuardLog("wddm: DescribeAllocation refused, a buffer of %llu bytes has no 32-bit width", object->UmdBytes);
+            GuardLog("wddm: DescribeAllocation refused, a buffer of %llu bytes has no 32-bit width", bytes);
         *Status = STATUS_INVALID_PARAMETER;
         return TRUE;
     case BC250_DESCRIBE_SURFACE:
@@ -10573,6 +10606,11 @@ C_ASSERT(BC250_GDISURFACE_TEXTURE == D3DKMDT_GDISURFACE_TEXTURE);
 C_ASSERT(BC250_GDISURFACE_STAGING_CPUVISIBLE == D3DKMDT_GDISURFACE_STAGING_CPUVISIBLE);
 C_ASSERT(BC250_GDISURFACE_STAGING == D3DKMDT_GDISURFACE_STAGING);
 C_ASSERT(BC250_GDISURFACE_LOOKUPTABLE == D3DKMDT_GDISURFACE_LOOKUPTABLE);
+C_ASSERT(BC250_GDISURFACE_TEXTURE_CROSSADAPTER == D3DKMDT_GDISURFACE_TEXTURE_CROSSADAPTER);
+C_ASSERT(BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER == D3DKMDT_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER);
+C_ASSERT(BC250_FORMAT_R5G6B5 == D3DDDIFMT_R5G6B5);
+C_ASSERT(BC250_FORMAT_X8B8G8R8 == D3DDDIFMT_X8B8G8R8);
+C_ASSERT(BC250_FORMAT_A2R10G10B10 == D3DDDIFMT_A2R10G10B10);
 // MaxTextureWidthShift 2 with DXGK_TEXTURE_SIZE_SHIFT 11 is 8192, which is the extent gdi_render.c
 // refuses above (its GDI_MAX_EXTENT). The caps answer and the admission come from the same number.
 C_ASSERT((1u << (2u + DXGK_TEXTURE_SIZE_SHIFT)) == 8192u);
@@ -10604,7 +10642,7 @@ static int WddmGdiSurfaceAt(BC250_WDDM* Wddm, const BC250_WDDM_OBJECT* Context,
         BC250_WDDM_OBJECT* opened = (BC250_WDDM_OBJECT*)Bc250ObjectIndexFind(&Wddm->ObjectIndex,
             List[Index].hDeviceSpecificAllocation);
         if (opened != NULL && opened->Magic == BC250_WDDM_MAGIC_OPENED && !opened->UmdAlloc &&
-            opened->OwnerDevice == Context->OwnerDevice)
+            !WddmGdiCrossAdapterType(opened->GdiType) && opened->OwnerDevice == Context->OwnerDevice)
         {
             BC250_WDDM_OBJECT* backing = WddmBackingAllocationLocked(Wddm, opened);
             if (backing != NULL && !backing->UmdAlloc &&

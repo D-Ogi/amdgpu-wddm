@@ -347,6 +347,52 @@ static void Nv12Open(void)
     Teardown();
 }
 
+static void CrossAdapterOpen(void)
+{
+    static const int kinds[] = { K_LB7A, K_LB7A, K_LB7A, K_LB7A };
+    BC250_GDI_PRIVATE buf7, buf8, tex7, tex8, bad6;
+    DXGKARG_OPENALLOCATION call;
+    BC250_WDDM_OBJECT* o;
+    SNAPSHOT after;
+    memset(&buf7, 0, sizeof(buf7));
+    buf7.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; buf7.Surface.Version = 1;
+    buf7.Surface.Width = 65536; buf7.Surface.Height = 1; buf7.Surface.Pitch = 0;
+    buf7.Surface.Format = 0; buf7.Surface.Size = 65536;
+    buf7.Magic = BC250_GDI_PRIVATE_MAGIC; buf7.Type = BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+    buf8 = buf7; buf8.Type = BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER;
+    memset(&tex7, 0, sizeof(tex7));
+    tex7.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; tex7.Surface.Version = 1;
+    tex7.Surface.Width = 32; tex7.Surface.Height = 32; tex7.Surface.Format = 21;
+    CHECK(WddmCrossAdapterTextureLayout(32, 32, 4, &tex7.Surface.Pitch, &tex7.Surface.Size));
+    CHECK(tex7.Surface.Pitch == 128 && tex7.Surface.Size == 4096);
+    tex7.Magic = BC250_GDI_PRIVATE_MAGIC; tex7.Type = BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+    tex8 = tex7; tex8.Type = BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER;
+    Setup();
+    call = Call(kinds, 4);
+    g_info[0].pPrivateDriverData = &buf7; g_info[0].PrivateDriverDataSize = sizeof(buf7);
+    g_info[1].pPrivateDriverData = &buf8; g_info[1].PrivateDriverDataSize = sizeof(buf8);
+    g_info[2].pPrivateDriverData = &tex7; g_info[2].PrivateDriverDataSize = sizeof(tex7);
+    g_info[3].pPrivateDriverData = &tex8; g_info[3].PrivateDriverDataSize = sizeof(tex8);
+    CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_SUCCESS);
+    o = WddmObject(g_info[0].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+    CHECK(o && o->GdiType == 7 && o->Allocation.Format == 0 && o->Allocation.Size == 65536);
+    o = WddmObject(g_info[1].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+    CHECK(o && o->GdiType == 8 && o->Allocation.Format == 0 && o->Allocation.Size == 65536);
+    o = WddmObject(g_info[2].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+    CHECK(o && o->GdiType == 7 && o->Allocation.Format == 21 && o->Allocation.Pitch == 128);
+    o = WddmObject(g_info[3].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+    CHECK(o && o->GdiType == 8 && o->Allocation.Format == 21 && o->Allocation.Pitch == 128);
+    after = Snap();
+    CHECK(after.Counters.GdiOpened[7][0] == 2 && after.Counters.GdiOpened[8][0] == 2);
+    CloseAll(4);
+    /* Type 6 stays strictly refused. */
+    bad6 = tex7; bad6.Type = 6;
+    call = Call(kinds, 1);
+    g_info[0].pPrivateDriverData = &bad6; g_info[0].PrivateDriverDataSize = sizeof(bad6);
+    CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_INVALID_PARAMETER && !g_info[0].hDeviceSpecificAllocation);
+    Teardown();
+}
+
 // True when every entry of Kinds is a blob the driver admits.
 static int AllAdmitted(const int* Kinds, unsigned Count)
 {
@@ -442,6 +488,7 @@ int main(void)
     Blobs();
     Success();
     Nv12Open();
+    CrossAdapterOpen();
     NoMemory(five, 5, 0, 0);            // the first allocation of the call
     NoMemory(five, 5, 2, 2);            // a middle one, after an LB7A and a BC2A object
     NoMemory(five, 5, 4, 4);            // the last one, after four objects
