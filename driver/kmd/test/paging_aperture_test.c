@@ -92,6 +92,52 @@ int main(void)
     CHECK(PagingApertureBytesForSetting(0, &clamped) == 256 * MIB && clamped == 1);
     CHECK(PagingApertureBytesForSetting(0xFFFFFFFFul, &clamped) == 447 * MIB && clamped == 1);
     CHECK(PagingApertureBytesForSetting(300, NULL) == 300 * MIB);
+    // ApertureSegmentMegabytes is strictly a size in MiB clamped to [256, 447]. High-bit values are never
+    // overloaded as switches; SystemPages64K and SystemSizes64K live in their own Parameters DWORDs (guard.c).
+    CHECK(PagingApertureBytesForSetting(0x40000180ul, &clamped) == 447 * MIB && clamped == 1);
+    CHECK(PagingApertureBytesForSetting(0x80000000ul, &clamped) == 447 * MIB && clamped == 1);
+    CHECK(PagingApertureBytesForSetting(0x80000180ul, &clamped) == 447 * MIB && clamped == 1);
+    CHECK(PagingApertureBytesForSetting(0xC0000000ul, &clamped) == 447 * MIB && clamped == 1);
+    CHECK(PagingApertureBytesForSetting(0xC0000180ul, &clamped) == 447 * MIB && clamped == 1);
+    // The sizes of stage 2 (SystemSizes64K). Below 64 KiB nothing changes; from 64 KiB the size is a multiple of
+    // 64 KiB and the alignment at least 64 KiB; a larger alignment stays.
+    {
+        unsigned long long size;
+        unsigned long alignment;
+        size = 0x1000; alignment = 0x1000;
+        CHECK(PagingHostPage64KSize(&size, &alignment) == 0 && size == 0x1000 && alignment == 0x1000);
+        size = 0xF000; alignment = 0x1000;
+        CHECK(PagingHostPage64KSize(&size, &alignment) == 0 && size == 0xF000 && alignment == 0x1000);
+        size = 0x10000; alignment = 0x1000;
+        CHECK(PagingHostPage64KSize(&size, &alignment) == PAGING_HOST_64K_ALIGNED && size == 0x10000 && alignment == 0x10000);
+        size = 0x10000; alignment = 0x10000;
+        CHECK(PagingHostPage64KSize(&size, &alignment) == 0 && size == 0x10000 && alignment == 0x10000);
+        size = 0x11000; alignment = 0x1000;
+        CHECK(PagingHostPage64KSize(&size, &alignment) == (PAGING_HOST_64K_GREW | PAGING_HOST_64K_ALIGNED) &&
+              size == 0x20000 && alignment == 0x10000);
+        size = 0x1F000; alignment = 0x200000;
+        CHECK(PagingHostPage64KSize(&size, &alignment) == PAGING_HOST_64K_GREW && size == 0x20000 && alignment == 0x200000);
+        size = 0xE10000; alignment = 0;                                    // 14745600 bytes, the heaps of Time Spy
+        CHECK(PagingHostPage64KSize(&size, &alignment) == PAGING_HOST_64K_ALIGNED && size == 0xE10000 && alignment == 0x10000);
+        size = 0xFFFFFFFFFFFF0001ull; alignment = 0x1000;                  // cannot be rounded: not changed
+        CHECK(PagingHostPage64KSize(&size, &alignment) == 0 && size == 0xFFFFFFFFFFFF0001ull && alignment == 0x1000);
+        size = 0x20000; alignment = 0x1000;
+        CHECK(PagingHostPage64KSize(NULL, &alignment) == 0 && PagingHostPage64KSize(&size, NULL) == 0 && alignment == 0x1000);
+        // The grown size is what the bound of a fill must be (PagingRangeInAllocation below).
+        size = 0x11000; alignment = 0x1000;
+        (void)PagingHostPage64KSize(&size, &alignment);
+        CHECK(PagingRangeInAllocation(size, 0, size) && !PagingRangeInAllocation(0x11000, 0, size));
+    }
+    // The bound of a native fill or transfer is the size VidMm was given. A 68 KiB request that was sized for
+    // 64 KiB host pages is a 128 KiB allocation to VidMm, which fills all of it in one operation. Measured against
+    // the requested 68 KiB that fill is outside the allocation and would fall back to the per-page path.
+    CHECK(PagingRangeInAllocation(0x20000, 0, 0x20000));
+    CHECK(!PagingRangeInAllocation(0x11000, 0, 0x20000));              // the old bound: the control
+    CHECK(PagingRangeInAllocation(0x20000, 0x1F000, 0x1000) && !PagingRangeInAllocation(0x20000, 0x1F000, 0x1001));
+    CHECK(PagingRangeInAllocation(0x20000, 0x10000, 0x10000) && !PagingRangeInAllocation(0x20000, 0x20000, 1));
+    CHECK(!PagingRangeInAllocation(0x20000, 0, 0) && !PagingRangeInAllocation(0, 0, 1));
+    CHECK(!PagingRangeInAllocation(0x20000, 0xFFFFFFFFFFFFF000ull, 0x2000));   // no wrap
+    CHECK(PagingRangeInAllocation(0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFFFFFFFFFEull, 1));
     CHECK(PagingApertureBytesValid(256 * MIB) && PagingApertureBytesValid(447 * MIB) && PagingApertureBytesValid(384 * MIB));
     CHECK(!PagingApertureBytesValid(0) && !PagingApertureBytesValid(255 * MIB) && !PagingApertureBytesValid(448 * MIB));
     CHECK(!PagingApertureBytesValid(384 * MIB + 4096));                // whole MiB only

@@ -218,6 +218,16 @@ int main() {
         assert(old && old->cls == native12::SwitchClass::Accepted);
         assert(admit("engine-layout-buffers", false).kept == "engine-layout-buffers");
     }
+    // private-tiled relies on a measured runtime probe rather than a DDI contract, so it starts in class Lab
+    // until measured on the supported OS builds: a release build drops it and a lab build honours it.
+    {
+        const native12::SwitchRow* row = native12::switch_row(native12::kD3D12Switches, "private-tiled");
+        assert(row && row->cls == native12::SwitchClass::Lab && !row->parameter);
+        assert(admit("private-tiled", false).kept.empty() && admit("private-tiled", false).dropped == "private-tiled");
+        assert(admit("private-tiled", true).kept == "private-tiled" && admit("private-tiled", true).dropped.empty());
+        v = detail::combine_experiment(1, "private-tiled", 0, "");
+        assert(v.source == DdiExperimentSource::Profile && native12::ddi_experiment_listed(v.text, "private-tiled"));
+    }
     // A mixed list keeps its order. A name with no row is dropped in each flavour, and so is a name that only
     // starts as a row does.
     Admitted mixed = admit("present-cached,import-quarantine-off,x-future,deferred-replay-off,scanout-flip-1280x720", false);

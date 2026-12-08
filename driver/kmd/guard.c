@@ -303,6 +303,81 @@ int GuardDesktopKillSwitch(void)
     return g_DesktopKillSwitch;
 }
 
+// The second half of the LargePages gate, both flavours: LargePagesSmallCarveout (REG_DWORD under Parameters, read
+// only in DriverEntry). The catalog setting LargePages stays the master gate with its values 0, 1 and 2. This value
+// says what a start with LargePages 1 or 2 does when the carve-out holds no 1 GiB physical boundary: 0, absent,
+// unreadable, another type or any other number keeps the answer of every earlier driver (large pages off, the plain
+// layout); 1 lets the start use the layout with the segment base on 2 MiB (wddm.c WddmSettleLargePageLayout). Not a
+// catalog setting: the allowed set of LargePages is {0, 1, 2} in driver/state/catalog.json, so a new value of it is
+// refused at the write and at the read, and a change of the set is a new CatalogId, on which an image that replaces
+// the installed one does not start (tools/state/kmd_swap_catalog.py). A later catalog entry can replace this value.
+// An administrator sets it with reg.exe; it takes effect at the next load of the driver.
+static ULONG g_LargePagesSmallCarveout;
+
+void GuardReadLargePagesSmallCarveout(_In_ PDRIVER_OBJECT DriverObject)
+{
+    HANDLE key;
+    NTSTATUS status;
+    ULONG value = 0;
+
+    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
+    if (NT_SUCCESS(status)) {
+        status = ParameterDword(key, L"LargePagesSmallCarveout", &value);
+        ZwClose(key);
+    }
+    g_LargePagesSmallCarveout = (NT_SUCCESS(status) && value == 1) ? 1 : 0;
+    GuardLog("wddm: setting LargePagesSmallCarveout %lu (Parameters, read only, value %lu, 0x%08X)",
+             g_LargePagesSmallCarveout, value, status);
+}
+
+ULONG GuardLargePagesSmallCarveout(void)
+{
+    return g_LargePagesSmallCarveout;
+}
+
+// Opt-in 64 KiB host page table switches, both flavours: SystemPages64K and SystemSizes64K (REG_DWORD under
+// Parameters, read only in DriverEntry). Absent, 0, unreadable, another type or any value other than 1 stays 0.
+// SystemPages64K = 1 reports SysMem64KBPageSupported and LeafPageTableSizeFor64KPagesInBytes and translates
+// 64 KiB leaf page table updates (vidmm.c). SystemSizes64K = 1 (honoured only when SystemPages64K == 1) also
+// sizes and aligns eligible aperture allocations to 64 KiB (wddm.c WddmCreateAdmit). Kept outside the state
+// catalog for the same reason as LargePagesSmallCarveout: an administrator sets them with reg.exe and they
+// take effect on the next driver load without changing CatalogId.
+static ULONG g_SystemPages64K;
+static ULONG g_SystemSizes64K;
+
+void GuardReadSystemPages64K(_In_ PDRIVER_OBJECT DriverObject)
+{
+    HANDLE key;
+    NTSTATUS openStatus, pagesStatus, sizesStatus;
+    ULONG pagesValue = 0, sizesValue = 0;
+
+    openStatus = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
+    if (NT_SUCCESS(openStatus)) {
+        pagesStatus = ParameterDword(key, L"SystemPages64K", &pagesValue);
+        sizesStatus = ParameterDword(key, L"SystemSizes64K", &sizesValue);
+        ZwClose(key);
+    } else {
+        pagesStatus = openStatus;
+        sizesStatus = openStatus;
+    }
+    g_SystemPages64K = (NT_SUCCESS(pagesStatus) && pagesValue == 1) ? 1 : 0;
+    g_SystemSizes64K = (g_SystemPages64K && NT_SUCCESS(sizesStatus) && sizesValue == 1) ? 1 : 0;
+    GuardLog("wddm: setting SystemPages64K %lu (Parameters, read only, value %lu, 0x%08X)",
+             g_SystemPages64K, pagesValue, pagesStatus);
+    GuardLog("wddm: setting SystemSizes64K %lu (Parameters, read only, value %lu, 0x%08X)",
+             g_SystemSizes64K, sizesValue, sizesStatus);
+}
+
+ULONG GuardSystemPages64K(void)
+{
+    return g_SystemPages64K;
+}
+
+ULONG GuardSystemSizes64K(void)
+{
+    return g_SystemSizes64K;
+}
+
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 // BD-235 lab experiment, lab flavour only, not a catalog setting: the paging ring's start pointer.
 // The seed is PagingRingStartBytes (REG_QWORD) with PagingRingStartNonce (REG_QWORD, nonzero), both in the driver's

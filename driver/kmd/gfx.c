@@ -4734,7 +4734,7 @@ NTSTATUS GfxPagingBuildUpdate(_Inout_ BC250_DEVICE* Device,
 {
     BC250_GFX* gfx;
     ULONGLONG entries[480], physical, mc; // keep fixed kernel frame below4096bytes
-    unsigned budget, count, written = 0;
+    unsigned budget, count, slots, written = 0;
     u64 scratch;
     int result;
     NTSTATUS status = STATUS_SUCCESS;
@@ -4762,18 +4762,22 @@ NTSTATUS GfxPagingBuildUpdate(_Inout_ BC250_DEVICE* Device,
                                   gfx->PagingRing->max_dw,gfx->PagingRing->funcs->align_mask,
                                   bc250_sdma_fence_size(gfx->PagingRing,AMDGPU_FENCE_FLAG_INT));
     budget &= ~gfx->PagingRing->funcs->align_mask;
-    if (budget < 16) { status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; goto Done; }
+    // One entry of the update is `slots` hardware entries: 1, or 16 for a 64 KiB page table (vidmm.c). count and
+    // the multipass position stay in entries of the update, so a slice never ends inside a 64 KiB entry.
+    slots = VidMmPageTableEntrySlots(Update);
+    if (budget < 14u + 2u * slots) { status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; goto Done; }
     count = (budget - 14u) / 2u;
     if (count > RTL_NUMBER_OF(entries)) count = RTL_NUMBER_OF(entries);
+    count /= slots;
     if (count > Update->NumPageTableEntries - StartEntry) count = Update->NumPageTableEntries - StartEntry;
     if (!VidMmEncodePageTable(Update,StartEntry,count,&physical,entries) ||
-        !PagingPhysicalToMc(physical,count*8u,(ULONGLONG)Device->VramPhysical.QuadPart,
+        !PagingPhysicalToMc(physical,count*slots*8u,(ULONGLONG)Device->VramPhysical.QuadPart,
                             Device->VramMcBase,Device->VramLength,&mc)) {
         status = STATUS_INVALID_PARAMETER; goto Done;
     }
     scratch = bc250_sdma_fence_addr(gfx->PagingDevicePtr,BC250_PAGING_MARKER_SLOT);
     result = bc250_sdma_paging_update_ptes(gfx->PagingDevicePtr,(u32*)DmaBuffer,budget,mc,
-                                          entries,count,scratch,1u+3u*(DmaBufferOffset/4u),&written);
+                                          entries,count*slots,scratch,1u+3u*(DmaBufferOffset/4u),&written);
     if (result == BC250_SDMA_PAGING_OK) {
         *DwordsWritten = written; *NextEntry = StartEntry + count;
         if (*NextEntry != Update->NumPageTableEntries) status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
@@ -4794,8 +4798,9 @@ NTSTATUS GfxPagingBuildCopyRange(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
     _Out_ BC250_WDDM_PAGING_UNSUPPORTED* Unsupported)
 {
     BC250_GFX* gfx;
-    ULONGLONG source,destination,srcMc,dstMc;
+    ULONGLONG srcTable,dstTable,source,destination,srcMc,dstMc;
     BOOLEAN sourceSystem,destinationSystem;
+    ULONG slots=1u,tableEntries,hwEntries;
     unsigned budget,written=0,bytes;
     int result;
     NTSTATUS status=STATUS_SUCCESS;
@@ -4809,7 +4814,6 @@ NTSTATUS GfxPagingBuildCopyRange(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
         Range->DstPageTableAddress>0xffffffffffffull-4095 ||
         (DmaBufferOffset&3u)!=0 || DmaBufferOffset>BC250_GFX_PAGING_BUFFER_BYTES)
         return STATUS_INVALID_PARAMETER;
-    bytes=Range->NumPageTableEntries*8u;
     KeEnterCriticalRegion();
     ExAcquirePushLockShared(&Device->GfxPagingLock);
     gfx=(BC250_GFX*)Device->Gfx;
@@ -4817,13 +4821,26 @@ NTSTATUS GfxPagingBuildCopyRange(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
         gfx->PagingRing==NULL || gfx->PagingCopyStaging.size<PAGE_SIZE) {
         *Unsupported=BC250PagingNotReady;status=STATUS_DEVICE_NOT_READY;goto Done;
     }
-    if (!VidMmTranslatePaging(Root,Range->SrcPageTableAddress+(ULONGLONG)Range->SrcStartPteIndex*8u,&source,&sourceSystem) ||
-        !VidMmTranslatePaging(Root,Range->DstPageTableAddress+(ULONGLONG)Range->DstStartPteIndex*8u,&destination,&destinationSystem)) {
+    if (!VidMmTranslatePaging(Root,Range->SrcPageTableAddress,&srcTable,&sourceSystem) ||
+        !VidMmTranslatePaging(Root,Range->DstPageTableAddress,&dstTable,&destinationSystem)) {
         *Unsupported=BC250PagingNoTranslation;status=STATUS_INVALID_PARAMETER;goto Done;
     }
     if (sourceSystem || destinationSystem) {
         *Unsupported=BC250PagingSystemMemory;status=STATUS_INVALID_PARAMETER;goto Done;
     }
+    if (!VidMmCopyPageTableSlots(srcTable,dstTable,&slots)) {
+        *Unsupported=BC250PagingNoTranslation;status=STATUS_INVALID_PARAMETER;goto Done;
+    }
+    tableEntries=512u/slots;
+    if (Range->SrcStartPteIndex>=tableEntries || Range->DstStartPteIndex>=tableEntries ||
+        Range->NumPageTableEntries>tableEntries-Range->SrcStartPteIndex ||
+        Range->NumPageTableEntries>tableEntries-Range->DstStartPteIndex) {
+        status=STATUS_INVALID_PARAMETER;goto Done;
+    }
+    hwEntries=Range->NumPageTableEntries*slots;
+    source=srcTable+(ULONGLONG)Range->SrcStartPteIndex*slots*8u;
+    destination=dstTable+(ULONGLONG)Range->DstStartPteIndex*slots*8u;
+    bytes=hwEntries*8u;
     if (!PagingPhysicalToMc(source,bytes,(ULONGLONG)Device->VramPhysical.QuadPart,Device->VramMcBase,Device->VramLength,&srcMc) ||
         !PagingPhysicalToMc(destination,bytes,(ULONGLONG)Device->VramPhysical.QuadPart,Device->VramMcBase,Device->VramLength,&dstMc)) {
         *Unsupported=BC250PagingNoTranslation;status=STATUS_INVALID_PARAMETER;goto Done;
@@ -4832,7 +4849,7 @@ NTSTATUS GfxPagingBuildCopyRange(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
         gfx->PagingRing->max_dw,gfx->PagingRing->funcs->align_mask,
         bc250_sdma_fence_size(gfx->PagingRing,AMDGPU_FENCE_FLAG_INT));
     result=bc250_sdma_paging_copy_ptes(gfx->PagingDevicePtr,(u32*)DmaBuffer,budget,srcMc,dstMc,
-        Range->NumPageTableEntries,gfx->PagingCopyStaging.mc,
+        hwEntries,gfx->PagingCopyStaging.mc,
         bc250_sdma_fence_addr(gfx->PagingDevicePtr,BC250_PAGING_MARKER_SLOT),
         1u+3u*(DmaBufferOffset/4u),&written);
     if (result==BC250_SDMA_PAGING_OK) {

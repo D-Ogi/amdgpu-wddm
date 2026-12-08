@@ -320,7 +320,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmQueryAdapterInfo",
-       "source": "driver/kmd/wddm.c:5891",
+       "source": "driver/kmd/wddm.c:6035",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -420,7 +420,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmSetStablePowerState",
-       "source": "driver/kmd/wddm.c:9744",
+       "source": "driver/kmd/wddm.c:9989",
        "done": true,
        "reason": "forwards to DpmSetStable: does work",
        "applicability": {
@@ -467,7 +467,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmControlInterrupt",
-       "source": "driver/kmd/wddm.c:13148",
+       "source": "driver/kmd/wddm.c:13399",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -529,7 +529,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmQueryChildRelations",
-       "source": "driver/kmd/wddm.c:13497",
+       "source": "driver/kmd/wddm.c:13748",
        "done": true,
        "reason": "forwards to Bc250QueryChildRelations: does work",
        "applicability": {
@@ -543,7 +543,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmQueryChildStatus",
-       "source": "driver/kmd/wddm.c:13504",
+       "source": "driver/kmd/wddm.c:13755",
        "done": true,
        "reason": "forwards to Bc250QueryChildStatus: does work",
        "partial": true,
@@ -558,7 +558,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmQueryDeviceDescriptor",
-       "source": "driver/kmd/wddm.c:13512",
+       "source": "driver/kmd/wddm.c:13763",
        "done": true,
        "reason": "forwards to Bc250QueryDeviceDescriptor: does work",
        "applicability": {
@@ -615,7 +615,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedIsSupportedVidPn",
-       "source": "driver/kmd/wddm.c:13532",
+       "source": "driver/kmd/wddm.c:13783",
        "done": true,
        "reason": "forwards to Bc250IsSupportedVidPn: does work",
        "applicability": {
@@ -629,7 +629,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedRecommendFunctionalVidPn",
-       "source": "driver/kmd/wddm.c:13533",
+       "source": "driver/kmd/wddm.c:13784",
        "done": false,
        "reason": "forwards to Bc250RecommendFunctionalVidPn: every return is a failure constant",
        "applicability": {
@@ -643,7 +643,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedEnumVidPnCofuncModality",
-       "source": "driver/kmd/wddm.c:13534",
+       "source": "driver/kmd/wddm.c:13785",
        "done": true,
        "reason": "forwards to Bc250EnumVidPnCofuncModality: does work",
        "applicability": {
@@ -657,7 +657,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedSetVidPnSourceVisibility",
-       "source": "driver/kmd/wddm.c:13535",
+       "source": "driver/kmd/wddm.c:13786",
        "done": true,
        "reason": "forwards to Bc250SetVidPnSourceVisibility: does work",
        "applicability": {
@@ -671,7 +671,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedCommitVidPn",
-       "source": "driver/kmd/wddm.c:13536",
+       "source": "driver/kmd/wddm.c:13787",
        "done": true,
        "reason": "forwards to Bc250CommitVidPn: does work",
        "applicability": {
@@ -685,7 +685,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedRecommendMonitorModes",
-       "source": "driver/kmd/wddm.c:13538",
+       "source": "driver/kmd/wddm.c:13789",
        "done": true,
        "reason": "forwards to Bc250RecommendMonitorModes: does work",
        "applicability": {
@@ -713,7 +713,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmGetScanLine",
-       "source": "driver/kmd/wddm.c:13183",
+       "source": "driver/kmd/wddm.c:13434",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -742,7 +742,7 @@
        "since": "WIN7",
        "targeted": true,
        "function": "Bc250WddmTracedQueryVidPnHWCapability",
-       "source": "driver/kmd/wddm.c:13539",
+       "source": "driver/kmd/wddm.c:13790",
        "done": true,
        "reason": "forwards to Bc250QueryVidPnHWCapability: does work",
        "applicability": {
@@ -785,7 +785,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250WddmGetChildContainerId",
-       "source": "driver/kmd/wddm.c:13518",
+       "source": "driver/kmd/wddm.c:13769",
        "done": false,
        "reason": "forwards to Bc250GetChildContainerId: every return is a failure constant",
        "applicability": {
@@ -813,7 +813,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmTracedUpdateMonitorLinkInfo",
-       "source": "driver/kmd/wddm.c:13564",
+       "source": "driver/kmd/wddm.c:13815",
        "done": false,
        "reason": "forwards to Bc250UpdateMonitorLinkInfo: only logs, counts, reads or writes zeros",
        "applicability": {
@@ -827,7 +827,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedSetTimingsFromVidPn",
-       "source": "driver/kmd/wddm.c:13565",
+       "source": "driver/kmd/wddm.c:13816",
        "done": true,
        "reason": "forwards to Bc250SetTimingsFromVidPn: does work",
        "applicability": {
@@ -883,7 +883,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedDisplayDetectControl",
-       "source": "driver/kmd/wddm.c:13566",
+       "source": "driver/kmd/wddm.c:13817",
        "done": true,
        "reason": "forwards to Bc250DisplayDetectControl: does work",
        "applicability": {
@@ -897,7 +897,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedQueryConnectionChange",
-       "source": "driver/kmd/wddm.c:13567",
+       "source": "driver/kmd/wddm.c:13818",
        "done": true,
        "reason": "forwards to Bc250QueryConnectionChange: does work",
        "applicability": {
@@ -944,7 +944,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCreateDevice",
-       "source": "driver/kmd/wddm.c:6121",
+       "source": "driver/kmd/wddm.c:6265",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -958,7 +958,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmSubmitCommand",
-       "source": "driver/kmd/wddm.c:8381",
+       "source": "driver/kmd/wddm.c:8626",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -972,7 +972,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmPreemptCommand",
-       "source": "driver/kmd/wddm.c:8951",
+       "source": "driver/kmd/wddm.c:9196",
        "done": true,
        "reason": "forwards to WddmPreemptFence: does work",
        "applicability": {
@@ -1000,7 +1000,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmDestroyDevice",
-       "source": "driver/kmd/wddm.c:6137",
+       "source": "driver/kmd/wddm.c:6281",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1028,7 +1028,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCreateContext",
-       "source": "driver/kmd/wddm.c:6150",
+       "source": "driver/kmd/wddm.c:6294",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1042,7 +1042,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmDestroyContext",
-       "source": "driver/kmd/wddm.c:6319",
+       "source": "driver/kmd/wddm.c:6463",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1070,7 +1070,7 @@
        "since": "WIN7",
        "targeted": true,
        "function": "Bc250WddmRenderKm",
-       "source": "driver/kmd/wddm.c:11232",
+       "source": "driver/kmd/wddm.c:11483",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -1084,7 +1084,7 @@
        "since": "WDDM1_3",
        "targeted": true,
        "function": "Bc250WddmGetNodeMetadata",
-       "source": "driver/kmd/wddm.c:6073",
+       "source": "driver/kmd/wddm.c:6217",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1098,7 +1098,7 @@
        "since": "WDDM1_3",
        "targeted": true,
        "function": "Bc250WddmCalibrateGpuClock",
-       "source": "driver/kmd/wddm.c:9777",
+       "source": "driver/kmd/wddm.c:10022",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1112,7 +1112,7 @@
        "since": "WDDM1_3",
        "targeted": true,
        "function": "Bc250WddmFormatHistoryBuffer",
-       "source": "driver/kmd/wddm.c:9816",
+       "source": "driver/kmd/wddm.c:10061",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -1126,7 +1126,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmRenderGdi",
-       "source": "driver/kmd/wddm.c:10778",
+       "source": "driver/kmd/wddm.c:11029",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1140,7 +1140,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmSubmitCommandVirtual",
-       "source": "driver/kmd/wddm.c:8903",
+       "source": "driver/kmd/wddm.c:9148",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1154,7 +1154,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmCreateProcess",
-       "source": "driver/kmd/wddm.c:6345",
+       "source": "driver/kmd/wddm.c:6489",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1168,7 +1168,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmDestroyProcess",
-       "source": "driver/kmd/wddm.c:6359",
+       "source": "driver/kmd/wddm.c:6503",
        "done": true,
        "reason": "forwards to WddmFreeObject: does work",
        "applicability": {
@@ -1621,7 +1621,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCreateAllocation",
-       "source": "driver/kmd/wddm.c:6917",
+       "source": "driver/kmd/wddm.c:7100",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1635,7 +1635,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmDestroyAllocation",
-       "source": "driver/kmd/wddm.c:6966",
+       "source": "driver/kmd/wddm.c:7150",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1649,7 +1649,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmDescribeAllocation",
-       "source": "driver/kmd/wddm.c:7050",
+       "source": "driver/kmd/wddm.c:7254",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1663,7 +1663,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmGetStandardAllocationDriverData",
-       "source": "driver/kmd/wddm.c:6432",
+       "source": "driver/kmd/wddm.c:6576",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1719,7 +1719,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmBuildPagingBuffer",
-       "source": "driver/kmd/wddm.c:8250",
+       "source": "driver/kmd/wddm.c:8495",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1733,7 +1733,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmOpenAllocation",
-       "source": "driver/kmd/wddm.c:7097",
+       "source": "driver/kmd/wddm.c:7301",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1747,7 +1747,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCloseAllocation",
-       "source": "driver/kmd/wddm.c:7208",
+       "source": "driver/kmd/wddm.c:7412",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1761,7 +1761,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmSetRootPageTable",
-       "source": "driver/kmd/wddm.c:6386",
+       "source": "driver/kmd/wddm.c:6530",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1775,7 +1775,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmGetRootPageTableSize",
-       "source": "driver/kmd/wddm.c:6372",
+       "source": "driver/kmd/wddm.c:6516",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -1878,7 +1878,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmResetFromTimeout",
-       "source": "driver/kmd/wddm.c:9276",
+       "source": "driver/kmd/wddm.c:9521",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1892,7 +1892,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmRestartFromTimeout",
-       "source": "driver/kmd/wddm.c:9353",
+       "source": "driver/kmd/wddm.c:9598",
        "done": true,
        "reason": "forwards to WddmAdapterRestart: does work",
        "applicability": {
@@ -1906,7 +1906,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmCollectDbgInfo",
-       "source": "driver/kmd/wddm.c:9727",
+       "source": "driver/kmd/wddm.c:9972",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -1920,7 +1920,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250WddmQueryDependentEngineGroup",
-       "source": "driver/kmd/wddm.c:9371",
+       "source": "driver/kmd/wddm.c:9616",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1934,7 +1934,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250WddmQueryEngineStatus",
-       "source": "driver/kmd/wddm.c:9389",
+       "source": "driver/kmd/wddm.c:9634",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -1948,7 +1948,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250WddmResetEngine",
-       "source": "driver/kmd/wddm.c:9448",
+       "source": "driver/kmd/wddm.c:9693",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -2094,7 +2094,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmSetVidPnSourceAddress",
-       "source": "driver/kmd/wddm.c:12500",
+       "source": "driver/kmd/wddm.c:12751",
        "done": true,
        "reason": "forwards to WddmFlipEntry: does work",
        "applicability": {
@@ -2108,7 +2108,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmTracedUpdateActiveVidPnPresentPath",
-       "source": "driver/kmd/wddm.c:13537",
+       "source": "driver/kmd/wddm.c:13788",
        "done": true,
        "reason": "forwards to Bc250UpdateActiveVidPnPresentPath: does work",
        "applicability": {
@@ -2136,7 +2136,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250WddmPresent",
-       "source": "driver/kmd/wddm.c:11247",
+       "source": "driver/kmd/wddm.c:11498",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2234,7 +2234,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmCheckMultiPlaneOverlaySupport2",
-       "source": "driver/kmd/wddm.c:13253",
+       "source": "driver/kmd/wddm.c:13504",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2248,7 +2248,7 @@
        "since": "WDDM2_0",
        "targeted": true,
        "function": "Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2",
-       "source": "driver/kmd/wddm.c:13311",
+       "source": "driver/kmd/wddm.c:13562",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2262,7 +2262,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmCheckMultiPlaneOverlaySupport3",
-       "source": "driver/kmd/wddm.c:12920",
+       "source": "driver/kmd/wddm.c:13171",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2276,7 +2276,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3",
-       "source": "driver/kmd/wddm.c:13021",
+       "source": "driver/kmd/wddm.c:13272",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2290,7 +2290,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmPostMultiPlaneOverlayPresent",
-       "source": "driver/kmd/wddm.c:13126",
+       "source": "driver/kmd/wddm.c:13377",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -2332,7 +2332,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmGetMultiplaneOverlayCaps",
-       "source": "driver/kmd/wddm.c:12655",
+       "source": "driver/kmd/wddm.c:12906",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2346,7 +2346,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmGetPostCompositionCaps",
-       "source": "driver/kmd/wddm.c:12695",
+       "source": "driver/kmd/wddm.c:12946",
        "done": true,
        "reason": "forwards to WddmMpoCapsFactor: does work",
        "applicability": {
@@ -3556,7 +3556,7 @@
       {
        "name": "pfnCheckFormatSupport",
        "function": "check_format_support",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2005",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2593",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -3568,7 +3568,7 @@
       {
        "name": "pfnCheckMultisampleQualityLevels",
        "function": "check_multisample_quality_levels",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1941",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2529",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -3928,7 +3928,7 @@
       {
        "name": "pfnDestroyCommandPool",
        "function": "destroy_pool",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:51",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:64",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -3940,7 +3940,7 @@
       {
        "name": "pfnResetCommandPool",
        "function": "reset_pool",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:68",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:82",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -3988,7 +3988,7 @@
       {
        "name": "pfnCalcPrivateCommandListSize",
        "function": "calc_list",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:139",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:154",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4000,7 +4000,7 @@
       {
        "name": "pfnCreateCommandList",
        "function": "create_list",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:143",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:158",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -4013,7 +4013,7 @@
       {
        "name": "pfnDestroyCommandList",
        "function": "destroy_list",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:176",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:191",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4242,7 +4242,7 @@
       {
        "name": "pfnMapHeap",
        "function": "map_heap",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1548",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2080",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4254,7 +4254,7 @@
       {
        "name": "pfnUnmapHeap",
        "function": "unmap_heap",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1562",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2094",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4266,7 +4266,7 @@
       {
        "name": "pfnCalcPrivateHeapAndResourceSizes",
        "function": "calc_heap_and_resource",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:724",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:744",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4326,7 +4326,7 @@
       {
        "name": "pfnCalcPrivateOpenedHeapAndResourceSizes",
        "function": "calc_opened_heap_and_resource",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1154",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1283",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4411,7 +4411,7 @@
       {
        "name": "pfnCalcPrivateCommandSignatureSize",
        "function": "calc_command_signature",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:508",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:525",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4423,7 +4423,7 @@
       {
        "name": "pfnCreateCommandSignature",
        "function": "create_command_signature",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:523",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:540",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4435,7 +4435,7 @@
       {
        "name": "pfnDestroyCommandSignature",
        "function": "destroy_command_signature",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:596",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:613",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4447,7 +4447,7 @@
       {
        "name": "pfnCheckResourceVirtualAddress",
        "function": "check_resource_virtual_address",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1570",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2102",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4459,7 +4459,7 @@
       {
        "name": "pfnCheckResourceAllocationInfo",
        "function": "check_resource_allocation_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1667",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2199",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4471,7 +4471,7 @@
       {
        "name": "pfnCheckSubresourceInfo",
        "function": "check_subresource_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1728",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2283",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4483,7 +4483,7 @@
       {
        "name": "pfnCheckExistingResourceAllocationInfo",
        "function": "check_existing_resource_allocation_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1774",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2346",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4567,7 +4567,7 @@
       {
        "name": "pfnCheckResourceAllocationHandle",
        "function": "check_resource_allocation_handle",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1962",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2550",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4664,7 +4664,7 @@
       {
        "name": "pfnCalcPrivateCommandRecorderSize",
        "function": "calc_recorder",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:89",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:104",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4676,7 +4676,7 @@
       {
        "name": "pfnCreateCommandRecorder",
        "function": "create_recorder",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:93",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:108",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -4689,7 +4689,7 @@
       {
        "name": "pfnDestroyCommandRecorder",
        "function": "destroy_recorder",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:106",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:121",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4701,7 +4701,7 @@
       {
        "name": "pfnCommandRecorderSetCommandPoolAsTarget",
        "function": "set_pool_as_target",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:117",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:132",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4749,7 +4749,7 @@
       {
        "name": "pfnEnumerateMetaCommands",
        "function": "enumerate_no_meta_commands",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:758",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:760",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -4763,7 +4763,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:798",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:800",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4775,7 +4775,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:798",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:800",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4787,7 +4787,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:798",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:800",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4799,7 +4799,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:798",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:800",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4811,7 +4811,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:798",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:800",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4857,7 +4857,7 @@
       {
        "name": "pfnGetRaytracingAccelerationStructurePrebuildInfo",
        "function": "get_prebuild_info",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:922",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:939",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4967,7 +4967,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:798",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:800",
        "applicability": {
         "class": "optional",
         "reason": "Sampler feedback: an optional tier. The BC-250 (gfx1013) reports none.",
@@ -5013,7 +5013,7 @@
       {
        "name": "pfnImplicitShaderCacheControl",
        "function": "implicit_shader_cache_control",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:780",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:782",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5383,7 +5383,7 @@
       {
        "name": "pfnCloseCommandList",
        "function": "close_list",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:201",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:217",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5395,7 +5395,7 @@
       {
        "name": "pfnResetCommandList",
        "function": "reset_list",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:228",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:244",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5431,7 +5431,7 @@
       {
        "name": "pfnDispatch",
        "function": "dispatch",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1196",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1197",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5491,7 +5491,7 @@
       {
        "name": "pfnDiscardResource",
        "function": "discard_resource",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2323",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3691",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5503,7 +5503,7 @@
       {
        "name": "pfnCopyTextureRegion",
        "function": "copy_texture_region",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2267",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3588",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5515,7 +5515,7 @@
       {
        "name": "pfnResourceCopy",
        "function": "resource_copy",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2310",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3654",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5539,7 +5539,7 @@
       {
        "name": "pfnCopyBufferRegion",
        "function": "copy_buffer_region",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2041",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2630",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5551,7 +5551,7 @@
       {
        "name": "pfnResourceResolveSubresource",
        "function": "resolve_subresource",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:632",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:649",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5563,7 +5563,7 @@
       {
        "name": "pfnExecuteBundle",
        "function": "execute_bundle",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:372",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:389",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5575,7 +5575,7 @@
       {
        "name": "pfnExecuteIndirect",
        "function": "execute_indirect",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:611",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:628",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5587,7 +5587,7 @@
       {
        "name": "pfnResourceBarrier",
        "function": "resource_barrier",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2345",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3738",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5601,7 +5601,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:857",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:859",
        "applicability": {
         "class": "applicable",
         "reason": "The DXGI Blt was ported to D3D12 command lists.",
@@ -5659,7 +5659,7 @@
       {
        "name": "pfnSetPredication",
        "function": "set_predication",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:277",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:294",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5755,7 +5755,7 @@
       {
        "name": "pfnSetComputeRootSignature",
        "function": "set_compute_root_signature",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1144",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1145",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5779,7 +5779,7 @@
       {
        "name": "pfnSetComputeRootDescriptorTable",
        "function": "set_compute_root_table",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1157",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1158",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5803,7 +5803,7 @@
       {
        "name": "pfnSetComputeRoot32BitConstant",
        "function": "set_compute_root_constant",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1164",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1165",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5827,7 +5827,7 @@
       {
        "name": "pfnSetComputeRoot32BitConstants",
        "function": "set_compute_root_constants",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1169",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1170",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5851,7 +5851,7 @@
       {
        "name": "pfnSetComputeRootConstantBufferView",
        "function": "set_compute_root_cbv",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1181",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1182",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5875,7 +5875,7 @@
       {
        "name": "pfnSetComputeRootShaderResourceView",
        "function": "set_compute_root_srv",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1186",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1187",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5899,7 +5899,7 @@
       {
        "name": "pfnSetComputeRootUnorderedAccessView",
        "function": "set_compute_root_uav",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1191",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1192",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5971,7 +5971,7 @@
       {
        "name": "pfnSetMarker",
        "function": "set_marker",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:395",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:412",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -5983,7 +5983,7 @@
       {
        "name": "pfnClearRootArguments",
        "function": "clear_root_arguments",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:403",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:420",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5997,7 +5997,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:857",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:859",
        "applicability": {
         "class": "applicable",
         "reason": "AtomicCopyBufferUINT and AtomicCopyBufferUINT64 of the command list.",
@@ -6007,7 +6007,7 @@
       {
        "name": "pfnOMSetDepthBounds",
        "function": "om_set_depth_bounds",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:291",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:308",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6019,7 +6019,7 @@
       {
        "name": "pfnSetSamplePositions",
        "function": "set_sample_positions",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:302",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:319",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6031,7 +6031,7 @@
       {
        "name": "pfnResourceResolveSubresourceRegion",
        "function": "resolve_subresource_region",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:647",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:664",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -6044,7 +6044,7 @@
       {
        "name": "pfnSetProtectedResourceSession",
        "function": "set_protected_session",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:450",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:467",
        "done": false,
        "reason": "refuses every call",
        "applicability": {
@@ -6056,7 +6056,7 @@
       {
        "name": "pfnWriteBufferImmediate",
        "function": "write_buffer_immediate",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:351",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:368",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6068,7 +6068,7 @@
       {
        "name": "pfnSetViewInstanceMask",
        "function": "set_view_instance_mask",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:317",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:334",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6082,7 +6082,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:857",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:859",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -6094,7 +6094,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:857",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:859",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -6104,7 +6104,7 @@
       {
        "name": "pfnBuildRaytracingAccelerationStructure",
        "function": "build_acceleration_structure",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:935",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:952",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6116,7 +6116,7 @@
       {
        "name": "pfnEmitRaytracingAccelerationStructurePostbuildInfo",
        "function": "emit_postbuild_info",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:994",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1011",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6128,7 +6128,7 @@
       {
        "name": "pfnCopyRaytracingAccelerationStructure",
        "function": "copy_acceleration_structure",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1022",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1039",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -6141,7 +6141,7 @@
       {
        "name": "pfnSetPipelineState1",
        "function": "set_pipeline_state1",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1053",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1070",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6153,7 +6153,7 @@
       {
        "name": "pfnDispatchRays",
        "function": "dispatch_rays",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1070",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1088",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6165,7 +6165,7 @@
       {
        "name": "pfnRSSetShadingRate",
        "function": "rs_set_shading_rate",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:455",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:472",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6177,7 +6177,7 @@
       {
        "name": "pfnRSSetShadingRateImage",
        "function": "rs_set_shading_rate_image",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:470",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:487",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6189,7 +6189,7 @@
       {
        "name": "pfnDispatchMesh",
        "function": "dispatch_mesh",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1088",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1106",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6201,7 +6201,7 @@
       {
        "name": "pfnBarrier",
        "function": "barrier",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2858",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4288",
        "done": true,
        "reason": "forwards to barrier_of: does work",
        "applicability": {
@@ -6213,7 +6213,7 @@
       {
        "name": "pfnOmSetAlphaBlendFactor",
        "function": "om_set_alpha_blend_factor",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:447",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:464",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -6346,7 +6346,7 @@
       {
        "name": "pfnBeginRenderPass",
        "function": "begin_render_pass",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1256",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1274",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6358,7 +6358,7 @@
       {
        "name": "pfnEndRenderPass",
        "function": "end_render_pass",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1336",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1354",
        "done": true,
        "reason": "does work",
        "applicability": {

@@ -31,6 +31,22 @@ unsigned long long PagingApertureBytesForSetting(unsigned long megabytes, int* c
     return bytes;
 }
 
+int PagingHostPage64KSize(unsigned long long* size, unsigned long* alignment)
+{
+    int changed=0;
+    unsigned long long rounded;
+    if (!size || !alignment || *size<PAGING_HOST_PAGE_64K || *size>~0ull-(PAGING_HOST_PAGE_64K-1)) return 0;
+    rounded=(*size+(PAGING_HOST_PAGE_64K-1))&~(PAGING_HOST_PAGE_64K-1);
+    if (rounded!=*size) { *size=rounded; changed|=PAGING_HOST_64K_GREW; }
+    if (*alignment<PAGING_HOST_PAGE_64K) { *alignment=(unsigned long)PAGING_HOST_PAGE_64K; changed|=PAGING_HOST_64K_ALIGNED; }
+    return changed;
+}
+
+int PagingRangeInAllocation(unsigned long long size, unsigned long long offset, unsigned long long bytes)
+{
+    return bytes!=0 && offset<size && bytes<=size-offset;
+}
+
 // Reserve OS aperture entries after both private GART consumers. Validate the
 // complete range once; callers never obtain a partially usable advertised extent.
 // Bytes is the size this start asked for (PagingApertureBytesForSetting): the
