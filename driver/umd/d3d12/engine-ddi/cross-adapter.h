@@ -70,6 +70,7 @@ constexpr FormatInfo format_info(DXGI_FORMAT format) noexcept {
     case DXGI_FORMAT_B5G6R5_UNORM:
     case DXGI_FORMAT_B5G5R5A1_UNORM:
     case DXGI_FORMAT_B4G4R4A4_UNORM:
+    case DXGI_FORMAT_A4B4G4R4_UNORM:
         return {2, 1, 1};
     // 4 bytes per pixel
     case DXGI_FORMAT_R10G10B10A2_TYPELESS:

@@ -305,6 +305,8 @@ constexpr bool check_std_swizzle_invariants() noexcept {
             return false;
         if (!xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_D16_UNORM, &s) || s.bpe != 2)
             return false;
+        if (!xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_A4B4G4R4_UNORM, &s) || s.bpe != 2)
+            return false;
         D3D12_RESOURCE_DESC1 d3{};
         d3.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
         d3.Width = 64; d3.Height = 64; d3.DepthOrArraySize = 8; d3.MipLevels = 1;
