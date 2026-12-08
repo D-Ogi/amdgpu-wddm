@@ -2759,7 +2759,10 @@ D3D12_TEXTURE_COPY_LOCATION xa_row_major_footprint(const ResourceRecord* r) noex
     loc.pResource = static_cast<ID3D12Resource*>(r->h.engine);
     loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     loc.PlacedFootprint.Offset = 0;
-    loc.PlacedFootprint.Footprint.Format = r->desc.Format;
+    // vkd3d-proton has no vkd3d_formats[] entry for R10G10B10_XR_BIAS_A2_UNORM; remap to bit-compatible 32-bit
+    // R10G10B10A2_UNORM so RowMajor2D <-> SUBRESOURCE_INDEX copies preserve all 32 bits losslessly.
+    loc.PlacedFootprint.Footprint.Format =
+        r->desc.Format == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM ? DXGI_FORMAT_R10G10B10A2_UNORM : r->desc.Format;
     loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(r->desc.Width);
     loc.PlacedFootprint.Footprint.Height = r->desc.Height;
     loc.PlacedFootprint.Footprint.Depth = 1;
@@ -2858,15 +2861,28 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                          std::max(1u, src_rec->desc.Height >> mip), 1};
                 }
                 if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
-                const UINT copy_h = b.bottom - b.top;
-                const UINT64 pitch = d.PlacedFootprint.Footprint.RowPitch;
-                const UINT64 base_off = d.PlacedFootprint.Offset;
+                const uint64_t copy_w = uint64_t{b.right} - b.left;
+                const uint64_t copy_h = uint64_t{b.bottom} - b.top;
+                const uint64_t copy_d = uint64_t{b.back} - b.front;
+                const uint64_t pitch = d.PlacedFootprint.Footprint.RowPitch;
+                const uint64_t base_off = d.PlacedFootprint.Offset;
+                if (z != 0 || copy_d != 1 || !pitch || uint64_t{x} + copy_w > dst_rec->desc.Width ||
+                    uint64_t{y} + copy_h > dst_rec->desc.Height)
+                    return E_INVALIDARG;
+                const uint64_t last_row = uint64_t{y} + copy_h - 1ull;
+                const uint64_t last_row_bytes = (uint64_t{x} + copy_w) * 12ull;
+                if (last_row > (UINT64_MAX - base_off) / pitch ||
+                    base_off + last_row * pitch > dst_rec->xa_alloc_size ||
+                    last_row_bytes > dst_rec->xa_alloc_size - (base_off + last_row * pitch))
+                    return E_INVALIDARG;
+                const UINT copy_h_u32 = static_cast<UINT>(copy_h);
                 record(l, [=](ID3D12GraphicsCommandList* e) {
-                    for (UINT row = 0; row < copy_h; ++row) {
+                    for (UINT row = 0; row < copy_h_u32; ++row) {
                         D3D12_TEXTURE_COPY_LOCATION dr = d;
-                        dr.PlacedFootprint.Offset = base_off + UINT64(y + row) * pitch;
+                        dr.PlacedFootprint.Offset = base_off + (uint64_t{y} + row) * pitch;
                         dr.PlacedFootprint.Footprint.Height = 1;
-                        D3D12_BOX rb{b.left, b.top + row, b.front, b.right, b.top + row + 1, b.front + 1};
+                        const UINT src_y = static_cast<UINT>(uint64_t{b.top} + row);
+                        D3D12_BOX rb{b.left, src_y, b.front, b.right, src_y + 1u, b.front + 1u};
                         e->CopyTextureRegion(&dr, x, 0, 0, &s, &rb);
                     }
                 });
@@ -2884,16 +2900,35 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
                 if (!has_box)
                     b = {0, 0, 0, static_cast<UINT>(src_rec->desc.Width), src_rec->desc.Height, 1};
                 if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
-                const UINT copy_h = b.bottom - b.top;
-                const UINT64 pitch = s.PlacedFootprint.Footprint.RowPitch;
-                const UINT64 base_off = s.PlacedFootprint.Offset;
+                const uint64_t copy_w = uint64_t{b.right} - b.left;
+                const uint64_t copy_h = uint64_t{b.bottom} - b.top;
+                const uint64_t pitch = s.PlacedFootprint.Footprint.RowPitch;
+                const uint64_t base_off = s.PlacedFootprint.Offset;
+                if (b.front != 0 || b.back != 1 || !pitch || b.right > src_rec->desc.Width ||
+                    b.bottom > src_rec->desc.Height)
+                    return E_INVALIDARG;
+                if (dst_rec) {
+                    const UINT dmips = dst_rec->desc.MipLevels ? dst_rec->desc.MipLevels : 1u;
+                    const UINT dmip = d_in.SubresourceIndex % dmips;
+                    const uint64_t dst_w = std::max<uint64_t>(1, dst_rec->desc.Width >> dmip);
+                    const uint64_t dst_h = std::max<uint64_t>(1, dst_rec->desc.Height >> dmip);
+                    if (uint64_t{x} + copy_w > dst_w || uint64_t{y} + copy_h > dst_h)
+                        return E_INVALIDARG;
+                }
+                const uint64_t last_row = uint64_t{b.top} + copy_h - 1ull;
+                const uint64_t last_row_bytes = uint64_t{b.right} * 12ull;
+                if (last_row > (UINT64_MAX - base_off) / pitch ||
+                    base_off + last_row * pitch > src_rec->xa_alloc_size ||
+                    last_row_bytes > src_rec->xa_alloc_size - (base_off + last_row * pitch))
+                    return E_INVALIDARG;
+                const UINT copy_h_u32 = static_cast<UINT>(copy_h);
                 record(l, [=](ID3D12GraphicsCommandList* e) {
-                    for (UINT row = 0; row < copy_h; ++row) {
+                    for (UINT row = 0; row < copy_h_u32; ++row) {
                         D3D12_TEXTURE_COPY_LOCATION sr = s;
-                        sr.PlacedFootprint.Offset = base_off + UINT64(b.top + row) * pitch;
+                        sr.PlacedFootprint.Offset = base_off + (uint64_t{b.top} + row) * pitch;
                         sr.PlacedFootprint.Footprint.Height = 1;
                         D3D12_BOX rb{b.left, 0, 0, b.right, 1, 1};
-                        e->CopyTextureRegion(&d, x, y + row, z, &sr, &rb);
+                        e->CopyTextureRegion(&d, x, static_cast<UINT>(uint64_t{y} + row), z, &sr, &rb);
                     }
                 });
                 return S_OK;
