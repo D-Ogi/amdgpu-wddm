@@ -23,6 +23,28 @@ HRESULT convert_copy_flags(UINT flags,UINT &out) {
     // is not a tiled-resource copy command. Use the normal full operation.
     out=converted; return S_OK;
 }
+bool cross_adapter_region_covers_full_2d(const RuntimeSurface &dst,UINT x,UINT y,UINT z,UINT srcSub,
+    const D3D11_BOX *box,ID3D11Resource *src,const RuntimeSurface *srcSurface) {
+    if (x || y || z) return false;
+    if (box)
+        return (box->right-box->left)>=dst.desc.Width && (box->bottom-box->top)>=dst.desc.Height;
+    if (srcSurface)
+        return !srcSub && srcSurface->desc.Width>=dst.desc.Width && srcSurface->desc.Height>=dst.desc.Height;
+    if (src) {
+        ID3D11Texture2D *tex=nullptr;
+        if (SUCCEEDED(src->QueryInterface(__uuidof(ID3D11Texture2D),reinterpret_cast<void **>(&tex))) && tex) {
+            D3D11_TEXTURE2D_DESC td{};
+            tex->GetDesc(&td);
+            tex->Release();
+            const UINT mips=td.MipLevels ? td.MipLevels : 1u;
+            const UINT mip=srcSub%mips;
+            const UINT mw=(td.Width>>mip) ? (td.Width>>mip) : 1u;
+            const UINT mh=(td.Height>>mip) ? (td.Height>>mip) : 1u;
+            return mw>=dst.desc.Width && mh>=dst.desc.Height;
+        }
+    }
+    return false;
+}
 namespace {
 DeviceOwner &owner(D3D10DDI_HDEVICE h) { return *static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner; }
 DdiResource *ddi_resource(D3D10DDI_HRESOURCE h) { return static_cast<DdiResource *>(h.pDrvPrivate); }
@@ -82,10 +104,15 @@ void APIENTRY region(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE dst,UINT dstSub,UINT 
         if (SUCCEEDED(hr)) hr=convert_copy_flags(flags,copyFlags);
         if (FAILED(hr) || !d || !s) { report_ddi_error(owner(h),FAILED(hr) ? hr : D3DDDIERR_DEVICEREMOVED); return; }
         if (!empty) {
-            if (sr->runtime_surface && sr->runtime_surface->cpu_bridge)
+            const bool srcBridge=sr->runtime_surface && sr->runtime_surface->cpu_bridge;
+            const bool dstBridge=dr->runtime_surface && dr->runtime_surface->cpu_bridge;
+            if (srcBridge)
                 sync_from_cross_adapter_bridge(owner(h),c,*sr->runtime_surface);
+            if (dstBridge && (!srcBridge || dr->runtime_surface!=sr->runtime_surface) &&
+                !cross_adapter_region_covers_full_2d(*dr->runtime_surface,x,y,z,srcSub,box ? &converted : nullptr,s,sr->runtime_surface))
+                sync_from_cross_adapter_bridge(owner(h),c,*dr->runtime_surface);
             c.CopySubresourceRegion1(d,dstSub,x,y,z,s,srcSub,box ? &converted : nullptr,copyFlags);
-            if (dr->runtime_surface && dr->runtime_surface->cpu_bridge)
+            if (dstBridge)
                 sync_to_cross_adapter_bridge(owner(h),c,*dr->runtime_surface);
         }
     });

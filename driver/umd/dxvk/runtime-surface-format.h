@@ -101,7 +101,13 @@ inline bool runtime_cross_adapter_format(DXGI_FORMAT format,CrossAdapterSurfaceF
     }
 }
 inline bool runtime_cross_adapter_format(UINT d3dddi,DXGI_FORMAT format,CrossAdapterSurfaceFormat &out) {
-    return runtime_cross_adapter_format(format,out) && out.d3dddi==d3dddi;
+    if (!runtime_cross_adapter_format(format,out)) return false;
+    if (out.d3dddi==d3dddi) return true;
+    if (d3dddi==BC250_FORMAT_X8B8G8R8 && format==DXGI_FORMAT_R8G8B8A8_UNORM) {
+        out.d3dddi=d3dddi;
+        return true;
+    }
+    return false;
 }
 inline bool runtime_cross_adapter_format_by_d3dddi(UINT d3dddi,CrossAdapterSurfaceFormat &out) {
     switch (d3dddi) {
@@ -117,7 +123,6 @@ inline bool runtime_cross_adapter_format_by_d3dddi(UINT d3dddi,CrossAdapterSurfa
     case BC250_FORMAT_X8B8G8R8:
         out={DXGI_FORMAT_R8G8B8A8_UNORM,d3dddi,4}; return true;
     case AMDGPU_WDDM_D3DDDI_A2B10G10R10:
-    case BC250_FORMAT_A2R10G10B10:
         out={DXGI_FORMAT_R10G10B10A2_UNORM,d3dddi,4}; return true;
     case AMDGPU_WDDM_D3DDDI_A16B16G16R16F:
         out={DXGI_FORMAT_R16G16B16A16_FLOAT,d3dddi,8}; return true;

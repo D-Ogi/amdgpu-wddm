@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "runtime-surface-allocation.h"
+#include "runtime-surface-format.h"
 #include "../../kmd/surface_resource_private.h"
 #include <cstdlib>
 #include <iostream>
@@ -209,6 +210,15 @@ int main() {
         check(allocate_runtime_surface(device,xa,surface)==S_OK && deallocate_runtime_surface(device,surface)==S_OK);
         xa.surface.Format=BC250_FORMAT_R5G6B5; xa.texture.Format=DXGI_FORMAT_B5G6R5_UNORM;
         check(allocate_runtime_surface(device,xa,surface)==S_OK && deallocate_runtime_surface(device,surface)==S_OK);
+        // X8B8G8R8 pairs cleanly with R8G8B8A8_UNORM; A2R10G10B10 (BGRA1010102) is refused cleanly.
+        CrossAdapterSurfaceFormat caFmt{};
+        check(runtime_cross_adapter_format_by_d3dddi(BC250_FORMAT_X8B8G8R8,caFmt) &&
+              caFmt.dxgi==DXGI_FORMAT_R8G8B8A8_UNORM && caFmt.d3dddi==BC250_FORMAT_X8B8G8R8 && caFmt.bytes_per_pixel==4);
+        check(runtime_cross_adapter_format(BC250_FORMAT_X8B8G8R8,DXGI_FORMAT_R8G8B8A8_UNORM,caFmt) &&
+              caFmt.d3dddi==BC250_FORMAT_X8B8G8R8 && caFmt.bytes_per_pixel==4);
+        check(!runtime_cross_adapter_format(BC250_FORMAT_X8B8G8R8,DXGI_FORMAT_B8G8R8A8_UNORM,caFmt));
+        check(!runtime_cross_adapter_format_by_d3dddi(BC250_FORMAT_A2R10G10B10,caFmt));
+        check(!runtime_cross_adapter_format(BC250_FORMAT_A2R10G10B10,DXGI_FORMAT_R10G10B10A2_UNORM,caFmt));
         const unsigned beforeXaBad=allocates;
         xa.surface.Pitch=64; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
         xa.surface.Pitch=128; xa.shared=false; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);

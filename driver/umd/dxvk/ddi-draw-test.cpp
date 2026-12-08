@@ -1547,6 +1547,31 @@ int main() {
         }
         gdiXa.Surface.Format=0; gdiXa.Surface.Height=1;
         if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=E_INVALIDARG) fail(__LINE__);
+        // X8B8G8R8 opens cleanly as R8G8B8A8_UNORM and matches 2-arg runtime_cross_adapter_format; A2R10G10B10 is refused.
+        gdiXa.Surface.Height=32; gdiXa.Surface.Format=BC250_FORMAT_X8B8G8R8;
+        gdiXa.Type=BC250_GDISURFACE_TEXTURE_CROSSADAPTER; decXa=false;
+        CrossAdapterSurfaceFormat caCheck{};
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+            decMeta.Format!=BC250_FORMAT_X8B8G8R8 || decDesc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM ||
+            !runtime_cross_adapter_format(decMeta.Format,decDesc.Format,caCheck) ||
+            caCheck.d3dddi!=BC250_FORMAT_X8B8G8R8 || caCheck.bytes_per_pixel!=4) fail(__LINE__);
+        gdiXa.Surface.Format=BC250_FORMAT_A2R10G10B10; decXa=false;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=E_NOTIMPL || decXa) fail(__LINE__);
+        // Partial CopySubresourceRegion pre-sync predicate on cpu_bridge destination.
+        {
+            RuntimeSurface dstSurf{}, srcSurf{};
+            dstSurf.desc.Width=32; dstSurf.desc.Height=32;
+            srcSurf.desc.Width=32; srcSurf.desc.Height=32;
+            D3D11_BOX fullBox{0,0,0,32,32,1};
+            D3D11_BOX partBox{0,0,0,16,32,1};
+            if (!cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,&fullBox,nullptr,&srcSurf)) fail(__LINE__);
+            if (cross_adapter_region_covers_full_2d(dstSurf,1,0,0,0,&fullBox,nullptr,&srcSurf)) fail(__LINE__);
+            if (cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,&partBox,nullptr,&srcSurf)) fail(__LINE__);
+            if (!cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,nullptr,nullptr,&srcSurf)) fail(__LINE__);
+            srcSurf.desc.Width=16;
+            if (cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,nullptr,nullptr,&srcSurf)) fail(__LINE__);
+            if (cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,nullptr,nullptr,nullptr)) fail(__LINE__);
+        }
         // Refusals: unshared cross-adapter, primary cross-adapter, non-displayable format.
         auto badXa=xaDesc; badXa.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
         badXa.MiscFlags=D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER;
