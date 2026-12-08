@@ -132,7 +132,7 @@ is answered: 1091 (0110), because a runtime asks it of a 0092 driver ("Shader mo
 | 1058 | 0030_CRYPTO_SESSION_SUPPORT | E_NOTIMPL | deprecated, moved to the video caps (H:112) |
 | 1059 | 0022_CPU_PAGE_TABLE_FALSE_POSITIVES | answered | "1059 value" below |
 | 1060 | 0022_TEXTURE_LAYOUT | answered | table below |
-| 1061 | 0022_SWIZZLE_PATTERN | answered: E_INVALIDARG | table below |
+| 1061 | 0022_SWIZZLE_PATTERN | answered | table below |
 | 1062 | 0023_UMD_BASED_COMMAND_QUEUE_PRIORITY | answered | table below |
 | 1063, 1064, 1065 | 0030_CONTENT_PROTECTION_SYSTEM_COUNT, _SUPPORT, 0030_CRYPTO_SESSION_TRANSFORM_SUPPORT | E_NOTIMPL | deprecated, moved to the video caps (H:120-122) |
 | 1066 | 0033_ADAPTER_COMPUTE_ONLY | E_NOTIMPL | H names no payload for it and DDI-ref says only "Adapter compute only". This is a 3D adapter, whose level 1007 and 1074 report (cosumd12 states compute-only through 1007 `1_0_CORE` alone) |
@@ -148,7 +148,7 @@ is answered: 1091 (0110), because a runtime asks it of a 0092 driver ("Shader mo
 | 1079 | OPTIONS_0093 | answered | table below and "Shader model" |
 | 1091 | SHADER_MODEL_6_8_OPTIONS_0110 | answered | later than 0093, table below and "Shader model" |
 
-Answered: 20 of the 32 values at 0093, 1061 as a refusal by contract. The 12 left E_NOTIMPL are the deprecated
+Answered: 20 of the 32 values at 0093. The 12 left E_NOTIMPL are the deprecated
 1000, 1001, 1010, 1058, 1063, 1064 and 1065, the undocumented 1066, and 1068, 1070, 1072 and 1073, which
 the runtime reaches only through a capability engine-ddi reports as absent.
 
@@ -204,9 +204,9 @@ which this revision reports as unsupported (fail-safe slots in SLOTS.md).
 | 1002 | | ResourceSerializationTier | the policy's explicit value. With Default or no policy 0 | no engine answer. Overridden by the policy (tier 0: see "Open points" below) |
 | 1009 GPUVA_CAPS | `D3D12DDI_GPUVA_CAPS_0004`, 4, H:250-257. pInfo NULL or node 0 | MaxGPUVirtualAddressBitsPerResource | same value | GPU_VIRTUAL_ADDRESS_SUPPORT |
 | 1060 TEXTURE_LAYOUT | `D3D12DDI_TEXTURE_LAYOUT_CAPS_0026`, 20, H:5525-5536. pInfo NULL, else E_INVALIDARG (no swizzle patterns) | Supports64KStandardSwizzle | StandardSwizzle64KBSupported | OPTIONS |
-| 1060 | | DeviceDependentLayoutCount, DeviceDependentSwizzleCount, SupportsRowMajorTexture, IndexableSwizzlePatterns | 0, 0, FALSE, FALSE | no device-dependent layouts. The pinned engine creates no ROW_MAJOR texture (vkd3d-proton fork `libs/vkd3d/resource.c`, `vkd3d_get_image_create_info` refuses the layout with E_NOTIMPL) and answers OPTIONS.CrossAdapterRowMajorTextureSupported FALSE (`libs/vkd3d/device.c`, `d3d12_device_caps_init_feature_options`) |
+| 1060 | | DeviceDependentLayoutCount, DeviceDependentSwizzleCount, SupportsRowMajorTexture, IndexableSwizzlePatterns | layout and swizzle counts from the adapter's surface equation table (0 when absent), FALSE, TRUE when counts are non-zero | device-dependent texture layouts are built at adapter open from `BC250_VKD3D_FEATURE_SURFACE_EQUATIONS` (engine ABI 1.12, BD-430). The pinned engine creates no ROW_MAJOR texture (vkd3d-proton fork `libs/vkd3d/resource.c`, `vkd3d_get_image_create_info` refuses the layout with E_NOTIMPL) and answers OPTIONS.CrossAdapterRowMajorTextureSupported FALSE (`libs/vkd3d/device.c`, `d3d12_device_caps_init_feature_options`) |
 | 1003 TEXTURE_LAYOUT_SETS | `D3D12DDI_ROW_MAJOR_LAYOUT_CAPS`, 20, H:280-292 (`SubCaps[2]` of `D3D12DDI_ROW_MAJOR_LAYOUT_SUB_CAPS`, four UINT16 each: MaxElementSize, BaseOffsetAlignment, PitchAlignment, DepthPitchAlignment. Then `D3D12DDI_ROW_MAJOR_LAYOUT_FLAGS` Flags, H:272-278). `*pInfo` is `UINT[2]` {`D3D12DDI_TL_ROW_MAJOR`, `D3D12DDI_FUNCTIONAL_UNIT`} (H:268-271) | the whole struct, for each of COMBINED, COPY_SRC, COPY_DST (H:259-266) | SubCaps[0] MaxElementSize 0xFFFF, BaseOffsetAlignment, PitchAlignment and DepthPitchAlignment 1. SubCaps[1] zero. Flags NONE. The same on every unit. pInfo NULL, a layout other than ROW_MAJOR (1, H:193) or a unit above COPY_DST: E_INVALIDARG | the values of cosumd12 for COMBINED (CosUmd12Adapter.cpp:345-367), independent of 1060 SupportsRowMajorTexture. "1003 values" below |
-| 1061 0022_SWIZZLE_PATTERN | `D3D12DDI_SWIZZLE_PATTERN_DESC_0022`, 232, H:4752-4767. `*pInfo` an index 0 through DeviceDependentSwizzleCount - 1 | - | E_INVALIDARG for every request, nothing written | 1060 DeviceDependentSwizzleCount 0: no index exists (constant `kDeviceDependentSwizzleCount`, shared with 1060) |
+| 1061 0022_SWIZZLE_PATTERN | `D3D12DDI_SWIZZLE_PATTERN_DESC_0022`, 232, H:4752-4767. `*pInfo` an index 0 through DeviceDependentSwizzleCount - 1 | the deduplicated swizzle pattern at `*pInfo` | pattern entry for valid indices, E_INVALIDARG out of range or when `DeviceDependentSwizzleCount` is 0 | populated from `BC250_VKD3D_FEATURE_SURFACE_EQUATIONS` (engine ABI 1.12, BD-430) |
 | 1057 0030_PROTECTED_RESOURCE_SESSION_SUPPORT | `D3D12DDI_PROTECTED_RESOURCE_SESSION_SUPPORT_DATA_0030`, 8, H:13697-13701. NodeIndex (input) 0, else E_INVALIDARG | Support | NONE | engine-ddi refuses protected resource sessions: pfnSetProtectedResourceSession is a fail-safe and resource creation refuses a session handle (resources.cpp) |
 | 1069 EXECUTECOMMANDLISTS_PARALLELISM | BOOL, 4, H:128 | the BOOL | FALSE | not claimed: ExecuteCommandLists is a slot of the shell's queue table |
 | 1071 0073_SUPPORT_BATCHED_MARKERS | BOOL, 4, H:131 | the BOOL | FALSE | "Indicates whether UMD supports batched markers" (DDI-ref). pfnSetMarker accepts and drops the legacy marker |
@@ -437,8 +437,9 @@ allocated is host-visible) reaches this path in one place: `d3d12_device_validat
 (`libs/vkd3d/heap.c`) refuses pool L1 on a device it considers UMA. Per override:
 
 - UMA TRUE over an engine answer FALSE: the runtime asks for L0 only. The engine takes every L0 heap. Accurate.
-  Applications may put more textures in CPU-visible CUSTOM heaps (win32-docs direct3d12/default-texture-mapping.md:30),
-  which the engine accepts on any device. A performance question, not a correctness one.
+  Applications may put more textures in CPU-visible CUSTOM heaps (win32-docs direct3d12/default-texture-mapping.md:30).
+  The shell admits committed textures on a CPU-visible L0 heap that allows buffers, and engine ABI 1.12 (V16, BD-430)
+  places them in the heap's memory and reports their tiling through `QueryImageSurface`.
 - UMA FALSE over an engine answer TRUE: the runtime asks for DEFAULT heaps in L1 and the engine refuses every one
   with E_INVALIDARG. A loud failure, not silent corruption, but it breaks the device: not a usable combination
   without the engine change below.
@@ -543,7 +544,7 @@ engine-ddi does not resolve yet. A placeholder is not completed integration.
 
 | Slot | Answer | Status |
 |---|---|---|
-| CheckFormatSupport | the engine's FORMAT_SUPPORT, mapped bit by bit. 0 when the engine refuses the format. The exception is NOT_SUPPORTED for R10G10B10_XR_BIAS_A2_UNORM without an engine 2D texture (the runtime offers that format as a display format over a 0, 266). A packed video format engine-ddi stores gets its view format's answer within the bits the format list allows it ("Packed video formats" below) | engine answer |
+| CheckFormatSupport | the engine's FORMAT_SUPPORT, mapped bit by bit. 0 when the engine refuses the format. The exception (`may_report_not_supported`, BD-445) returns `D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED` for `R10G10B10_XR_BIAS_A2_UNORM` and 12 FL11_1 optional video formats when the engine makes no 2D texture of them. Those 12 formats are `AYUV`, `Y410`, `Y416`, `P010`, `P016`, `Y210`, `Y216`, `NV11`, `AI44`, `IA44`, `P8` and `A8P8`. Otherwise the runtime adds FL11_1 baseline texture or display bits over a 0. A packed video format engine-ddi stores gets its view format's answer within the bits the format list allows it ("Packed video formats" below) | engine answer |
 | CheckMultisampleQualityLevels, Flags NONE | the engine's MULTISAMPLE_QUALITY_LEVELS. 0 when the engine refuses | engine answer |
 | CheckMultisampleQualityLevels, Flags TILED_RESOURCE | the engine's MULTISAMPLE_QUALITY_LEVELS with the TILED_RESOURCE flag. 0 when the engine refuses | engine answer |
 | GetDescriptorSizeInBytes | the engine's descriptor increment | engine answer |
@@ -552,7 +553,7 @@ engine-ddi does not resolve yet. A placeholder is not completed integration.
 | CheckDriverMatchingIdentifier | UNRECOGNIZED. With tier 1.2 in the slots, the engine's answer ("Raytracing tier 1.2"). The shell answers type 1, the application-specific driver state, before this slot (docs/design/app-specific-driver-state.md) | exact: without tier 1.2, engine-ddi serializes nothing |
 | ImplicitShaderCacheControl | engine | hints, as the DDI defines them. The slot calls `ID3D12Device9::ShaderCacheControl` of the engine with the kind IMPLICIT_DRIVER_MANAGED and the same flag bits. DISABLE stops lookups and stores of the disk cache until ENABLE. CLEAR removes the archive files of the program and stops both for the rest of the process. Hosted RADV's cache of binaries, shared by all processes, is not cleared. A refusal is logged once. The pipeline libraries of D85 to D90 are never touched |
 | RetrieveShaderComment | the empty comment: a character count of 1 and the terminator alone | exact: engine-ddi puts no comment in a pipeline. A count without a buffer is the size query. A buffer with no room for the terminator is E_INVALIDARG with the needed count left in place |
-| CheckSubresourceInfo | a buffer answers the resource width as both strides. A linear primary answers its surface row pitch and a plane of Height rows. Any other image gets zeroes and no error code at all. The slot reports only when it has no answer to give, and the reference documents no error category for it. One log line names the format once. A malformed call has no answer and keeps E_INVALIDARG: an unknown handle, no out structure, or a subresource index the resource does not have | the layouts engine-ddi itself knows |
+| CheckSubresourceInfo | a buffer answers the resource width as both strides. A linear primary answers its surface row pitch and a plane of Height rows. When the adapter exposes surface equations (engine ABI 1.12, BD-430), tiled, array, 3D, mip-tail and linear textures answer from `QueryImageSurface`. Any other image gets zeroes and no error code at all, with one log line naming the format once. A malformed call keeps E_INVALIDARG: an unknown handle, no out structure, or a subresource index the resource does not have | engine answer (ABI 1.12) and known layouts |
 
 Every other engine-ddi slot is implemented (SLOTS.md) or a fail-safe. A void fail-safe whose non-const pointers
 are all `_Out_` zeroes them before it reports E_NOTIMPL, and this one is a placeholder: returns 0 (the
@@ -591,7 +592,7 @@ Known gaps, refused (UINT64_MAX, E_INVALIDARG) while the runtime still offers th
 
 - R8G8_B8G8_UNORM and G8R8_G8B8_UNORM: a sampled view reconstructs the shared channel per pixel, which no store as a
   typeless element gives.
-- NV11: planar, two planes.
+- NV11: planar, two planes. `CheckFormatSupport` returns `D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED` (`may_report_not_supported`, BD-445) so the runtime does not advertise unsupported FL11_1 support over a 0 answer.
 - A mip chain of a 4:2:2 format. YUY2's legacy R8G8_B8G8_UNORM view at twice the width reaches the engine as given and
   is refused there.
 - A reserved (tiled) texture of a stored format is created, with the storage's tile shape and coordinates. Untested.
@@ -701,6 +702,14 @@ The match rule compares the creator's DeviceUuid with the opener's. engine-ddi h
 the shell calls `set_device_identity` once after `create_device_context` with `VkPhysicalDeviceIDProperties` of the
 engine's physical device. Until it does, every ENGINE LAYOUT open is refused with `engine layout device identity`.
 A failure of the setter does not fail the device. Only these opens are lost.
+
+The ENGINE LAYOUT create for simultaneous-access textures (BD-435). A committed single-sample 2D texture on a
+GPU-only L1 heap with `D3D12DDI_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS` outside the COMPOSED surface format table
+(such as `R32_UINT` and `R32_SINT` UAV textures from D3D11On12) queries `QueryLinearImageLayouts`. It builds a
+CreatorApi D3D12 S26R v2 record (`creator_texture_record`) and asks for memory with
+`kMemoryDedicated | kMemoryEngineLayout`. The shell checks the record and publishes the 240-byte S26R v2 record
+beside a 192-byte BC2A v2 VRAM allocation carrying `BC250_UMD_A_SHARED`. Placed aliasing and tile mappings on that
+backing are refused.
 
 Heap size left to the resource. H and DDI-ref give `D3D12DDIARG_CREATEHEAP_0001::ByteSize` as "Size of the heap,
 in bytes" (H:319-328) and define no special value. engine-ddi treats a ByteSize of UINT64_MAX as "no size given":
