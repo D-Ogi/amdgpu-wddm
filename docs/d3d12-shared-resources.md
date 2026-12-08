@@ -226,7 +226,8 @@ pass that statement to the driver. A resource that was not created shared cannot
 no private texture becomes shared after its create. The open question is only how the driver learns the
 statement.
 
-The experiment `private-tiled` (`ddi-trace.h`, class Feature, off by default) goes back to the measured signal.
+The experiment `private-tiled` (`ddi-trace.h`, class Lab, off by default) goes back to the measured signal.
+Release builds drop it until the runtime probe answer is measured on OS builds 22631, 26100, 26200 and 26300.
 `RuntimeHeapImports::allocate` has three policies for a request inside the envelope (`EnvelopeCreate`,
 `heap-import.h`):
 

@@ -209,7 +209,7 @@ with `D3D12_HEAP_FLAG_SHARED`, `ID3D12CompatibilityDevice::CreateSharedResource`
 (keyed mutex, whose mutex is the runtime's own object) and
 `ID3D12Device::OpenSharedHandle` of a resource all take that path.
 
-The opt-in experiment `private-tiled` lets a private texture in this envelope
+The opt-in lab experiment `private-tiled` (class Lab, ignored by release builds) lets a private texture in this envelope
 keep its tiled layout. The shell first asks for an ordinary allocation with a
 CPU view. If the runtime refuses it with `E_INVALIDARG`, the shell retries with
 a linear surface. See [D3D12 shared resources](../../../docs/d3d12-shared-resources.md)

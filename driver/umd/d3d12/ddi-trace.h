@@ -189,7 +189,7 @@ inline constexpr SwitchRow kD3D12Switches[]={
     {"scanout-flip-off",SwitchClass::Feature},
     {"present-cached",SwitchClass::Feature},
     {"present-noprimary",SwitchClass::Feature},
-    {"private-tiled",SwitchClass::Feature},
+    {"private-tiled",SwitchClass::Lab},
     {"replay-log",SwitchClass::Feature},
     {"release-two-phase-off",SwitchClass::Lab},
     {"import-progress-gate-off",SwitchClass::Lab},
