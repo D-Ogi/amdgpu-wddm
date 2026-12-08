@@ -28,6 +28,12 @@ typedef struct _BC250_ASIC_IP {
 
 static const BC250_ASIC_IP g_Bc250AsicIp[] = {
     { 0x13FEu, BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_QRESET_CAP_SDMA /* M943 */ },
+    /* PS5 Oberon (Cyan Skillfish): GC 10.1.3 / SDMA 5.0.1; SDMA queue reset waits for Oberon measurement. */
+    { 0x13FCu, BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), 0u },
+    { 0x13DBu, BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), 0u },
+    { 0x13F9u, BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), 0u },
+    { 0x13FAu, BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), 0u },
+    { 0x13FBu, BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), 0u },
 };
 
 /* The PCI id as configuration dword 0 holds it: vendor in the low half, device in the high half. */

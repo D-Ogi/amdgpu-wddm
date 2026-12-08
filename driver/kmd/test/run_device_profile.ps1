@@ -1,0 +1,33 @@
+param(
+    [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
+    [string]$Out = "$Root\scratch\build\device-profile",
+    [string]$Kits = "$Root\toolchain\nuget",
+    [string]$KitVersion = '10.0.26100.0'
+)
+
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$kmd = Split-Path -Parent $here
+$sdk = Join-Path $Kits 'microsoft.windows.sdk.cpp\c'
+$sdklib = Join-Path $Kits 'microsoft.windows.sdk.cpp.x64\c'
+
+$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+$msvc = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Directory | Sort-Object Name | Select-Object -Last 1
+$cl = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
+
+$obj = Join-Path $Out 'obj'
+New-Item -ItemType Directory -Force $Out, $obj | Out-Null
+Remove-Item "$obj\*.obj" -Force -ErrorAction SilentlyContinue
+$env:TEMP = Join-Path $Root 'scratch\tmp'; $env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+$env:INCLUDE = ''; $env:LIB = ''
+
+& $cl @('/nologo', '/TC', '/W4', '/WX', '/O2', '/MT',
+    "/I$kmd", "/I$($msvc.FullName)\include", "/I$sdk\Include\$KitVersion\ucrt",
+    "/Fo$obj\", "/Fe$Out\device_profile_test.exe",
+    (Join-Path $here 'device_profile_test.c'),
+    '/link', "/LIBPATH:$($msvc.FullName)\lib\x64", "/LIBPATH:$sdklib\ucrt\x64", "/LIBPATH:$sdklib\um\x64")
+if ($LASTEXITCODE -ne 0) { throw 'device_profile_test host build failed' }
+
+. "$PSScriptRoot\host_native.ps1"
+Exit-NativeTest "$Out\device_profile_test.exe"

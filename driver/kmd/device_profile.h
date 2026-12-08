@@ -1,0 +1,184 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Unified per-device profile table keyed by PCI (VendorId, DeviceId). Pure C, WDK-free so both
+ * KMD and host unit tests compile the exact same table and lookup helpers. */
+#ifndef BC250_DEVICE_PROFILE_H
+#define BC250_DEVICE_PROFILE_H
+
+#include "asic_ip.h"      /* BC250_IP_VERSION, BC250_PCI_VENDOR, BC250_PCI_DEVICE, BC250_QRESET_CAP_* */
+#include "dcn_caps.h"     /* enum BC250_DCN_VERSION */
+
+#define BC250_PCI_VENDOR_AMD 0x1002u
+
+/* High-level platform classification. Extensible for future desktop/APU GPUs without #ifdefs. */
+typedef enum _BC250_PLATFORM_KIND {
+    BC250_PLATFORM_UNKNOWN = 0,
+    BC250_PLATFORM_BC250 = 1,          /* ASRock BC-250 (Cyan Skillfish 2, 1002:13FE) */
+    BC250_PLATFORM_PS5_OBERON = 2,     /* Sony PS5 Fat/Slim (Oberon / Cyan Skillfish) */
+    BC250_PLATFORM_PS5_VIOLA = 3,      /* Sony PS5 Pro (Viola, RDNA3-hybrid 60 CU) */
+    BC250_PLATFORM_GENERIC_AMD = 4     /* Reserved for future RDNA2/3/4 desktop/APU rows */
+} BC250_PLATFORM_KIND;
+
+/* Display output ownership route. */
+typedef enum _BC250_DISPLAY_ROUTE {
+    BC250_DISPLAY_NONE = 0,            /* No display programming admitted */
+    BC250_DISPLAY_DIRECT_DCN = 1,      /* Direct DCN/ATOM DP & HDMI (connector_link.c / hdmi_link.c) */
+    BC250_DISPLAY_EXTERNAL_BRIDGE = 2  /* External HDMI bridge (FLAVA3 / VERDE via DISPLAY_BRIDGE_OPS) */
+} BC250_DISPLAY_ROUTE;
+
+/* VidMm aperture NonLocalBudgetGroup default policy. */
+typedef enum _BC250_MEMORY_BUDGET_POLICY {
+    BC250_BUDGET_DISCRETE_SPLIT = 0,   /* Aperture NonLocalBudgetGroup = 1 (BC-250 default, K48 / trial 211) */
+    BC250_BUDGET_UMA_UNIFIED = 1       /* Aperture NonLocalBudgetGroup = 0 (PS5 unified local budget) */
+} BC250_MEMORY_BUDGET_POLICY;
+
+/* CU unlock mechanism policy for cumode.c and bc250_cu_mode.c. */
+typedef enum _BC250_CU_UNLOCK_POLICY {
+    BC250_CU_UNLOCK_NONE = 0,               /* Never run GFX10.1.3 WGP unlocker (e.g., Viola 60 CU, RDNA3/4) */
+    BC250_CU_UNLOCK_GFX1013_SPI_ZERO_HI = 1,/* BC-250: unused SPI WGP_MASK bits [15:wgps] must be 0 */
+    BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI = 2/* PS5 Oberon: unused SPI WGP_MASK bits [15:wgps] may be all-1 (0xFFE0) */
+} BC250_CU_UNLOCK_POLICY;
+
+typedef struct _BC250_DEVICE_PROFILE {
+    unsigned short PciVendor;          /* 0x1002 */
+    unsigned short PciDevice;          /* PCI device ID */
+    const char*    ChipName;           /* ASCII fallback name for logs / HardwareInfo */
+    const char*    FirmwarePrefix;     /* e.g. "cyan_skillfish2", "viola" (NULL if discovery-driven) */
+
+    /* Silicon / IP versions (BC250_IP_VERSION(maj, min, rev), 0 if unverified/not applicable) */
+    unsigned GcVersion;
+    unsigned SdmaVersion;
+    unsigned DcnVersion;               /* enum BC250_DCN_VERSION */
+
+    /* Shader topology bounds */
+    unsigned ShaderEngines;            /* max_shader_engines */
+    unsigned ShPerSe;                  /* max_sh_per_se */
+    unsigned WgpsPerSa;                /* WGPs per shader array (max_cu_per_sh / 2) */
+    unsigned StockCus;                 /* Expected stock active CUs (informational / logging) */
+    unsigned MaxCus;                   /* Physical maximum CUs (ShaderEngines * ShPerSe * WgpsPerSa * 2) */
+
+    /* Per-device policy selectors */
+    BC250_PLATFORM_KIND        PlatformKind;
+    BC250_DISPLAY_ROUTE        DisplayRoute;
+    BC250_MEMORY_BUDGET_POLICY BudgetPolicy;
+    BC250_CU_UNLOCK_POLICY     CuUnlockPolicy;
+    unsigned                   QueueResetMeasuredCaps; /* BC250_QRESET_CAP_* proven on this exact PCI ID */
+    unsigned long              DefaultDpAudioN;        /* Default DP_SEC_AUD_N (0x8000ul) */
+} BC250_DEVICE_PROFILE;
+
+static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
+    /* ASRock BC-250 (Cyan Skillfish 2): direct DCN201, discrete split budget, SPI_ZERO_HI CU unlock, M943 SDMA reset. */
+    {
+        BC250_PCI_VENDOR_AMD, 0x13FEu, "Cyan Skillfish", "cyan_skillfish2",
+        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        2u, 2u, 5u, 24u, 40u,
+        BC250_PLATFORM_BC250, BC250_DISPLAY_DIRECT_DCN,
+        BC250_BUDGET_DISCRETE_SPLIT, BC250_CU_UNLOCK_GFX1013_SPI_ZERO_HI,
+        BC250_QRESET_CAP_SDMA, 0x8000ul
+    },
+    /* Sony PS5 Fat/Slim (Oberon / Cyan Skillfish): external HDMI bridge, UMA unified budget, SPI_RESET_HI CU unlock. */
+    {
+        BC250_PCI_VENDOR_AMD, 0x13FCu, "Oberon", "cyan_skillfish2",
+        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        2u, 2u, 5u, 36u, 40u,
+        BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
+        0u, 0x8000ul
+    },
+    {
+        BC250_PCI_VENDOR_AMD, 0x13DBu, "Oberon", "cyan_skillfish2",
+        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        2u, 2u, 5u, 36u, 40u,
+        BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
+        0u, 0x8000ul
+    },
+    {
+        BC250_PCI_VENDOR_AMD, 0x13F9u, "Oberon", "cyan_skillfish2",
+        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        2u, 2u, 5u, 36u, 40u,
+        BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
+        0u, 0x8000ul
+    },
+    {
+        BC250_PCI_VENDOR_AMD, 0x13FAu, "Oberon", "cyan_skillfish2",
+        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        2u, 2u, 5u, 36u, 40u,
+        BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
+        0u, 0x8000ul
+    },
+    {
+        BC250_PCI_VENDOR_AMD, 0x13FBu, "Oberon", "cyan_skillfish2",
+        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        2u, 2u, 5u, 36u, 40u,
+        BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
+        0u, 0x8000ul
+    },
+    /* Sony PS5 Pro (Viola, 60 CU): external HDMI bridge, UMA unified budget, CU unlocker strictly disabled. */
+    {
+        BC250_PCI_VENDOR_AMD, 0x13DAu, "Viola", "cyan_skillfish2",
+        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        2u, 2u, 8u, 60u, 64u,
+        BC250_PLATFORM_PS5_VIOLA, BC250_DISPLAY_EXTERNAL_BRIDGE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE,
+        0u, 0x8000ul
+    },
+    {
+        BC250_PCI_VENDOR_AMD, 0x13DCu, "Viola", "cyan_skillfish2",
+        BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+        2u, 2u, 8u, 60u, 64u,
+        BC250_PLATFORM_PS5_VIOLA, BC250_DISPLAY_EXTERNAL_BRIDGE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE,
+        0u, 0x8000ul
+    },
+};
+
+static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileLookup(
+    const BC250_DEVICE_PROFILE* rows, unsigned count,
+    unsigned vendor, unsigned device)
+{
+    unsigned i;
+    if (!rows || vendor > 0xFFFFu || device > 0xFFFFu) return 0;
+    for (i = 0; i < count; i++) {
+        if ((unsigned)rows[i].PciVendor == vendor && (unsigned)rows[i].PciDevice == device)
+            return &rows[i];
+    }
+    return 0;
+}
+
+static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileFor(
+    unsigned vendor, unsigned device)
+{
+    return Bc250DeviceProfileLookup(
+        g_Bc250DeviceProfiles,
+        (unsigned)(sizeof(g_Bc250DeviceProfiles) / sizeof(g_Bc250DeviceProfiles[0])),
+        vendor, device);
+}
+
+static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileForPciId(
+    unsigned pciId)
+{
+    if (pciId == 0u) return 0;
+    return Bc250DeviceProfileFor(BC250_PCI_VENDOR(pciId), BC250_PCI_DEVICE(pciId));
+}
+
+/* Pure VidMm aperture budget decision (wddm.c QUERYSEGMENT4).
+ * Returns 1 (NonLocalBudgetGroup = 1, split) or 0 (NonLocalBudgetGroup = 0, unified UMA).
+ *   umaOverridePresent == 0: follow profile->BudgetPolicy (NULL profile -> 1, conservative split).
+ *   umaOverridePresent != 0: umaOverrideValue == 0 forces split (1); nonzero forces unified (0).
+ *   On BC-250 with no override: always returns 1 (bit-for-bit invariant). */
+static __inline unsigned Bc250ApertureNonLocalBudgetGroup(
+    const BC250_DEVICE_PROFILE* profile,
+    int umaOverridePresent,
+    unsigned umaOverrideValue)
+{
+    if (umaOverridePresent != 0)
+        return umaOverrideValue == 0u ? 1u : 0u;
+    if (!profile)
+        return 1u;
+    return profile->BudgetPolicy == BC250_BUDGET_UMA_UNIFIED ? 0u : 1u;
+}
+
+#endif

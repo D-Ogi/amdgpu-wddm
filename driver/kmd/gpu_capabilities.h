@@ -51,6 +51,15 @@ typedef struct _BC250_GPU_CAPABILITY {
  * claim (scratch/fsr4-t34 kit8). */
 static const BC250_GPU_CAPABILITY g_Bc250GpuCapabilities[] = {
     { 0x1002u, 0x13FEu, 0x8Fu, 0x84u, BC250_FSR4_CLAIM_INT8_NAVI2, 0x32u, BC250_DOT_SOFTWARE, 1u, 32u, 64u, 0u, 0u },
+    /* PS5 Oberon (Cyan Skillfish): conservative CLAIM_NONE until FSR 4 path is measured on hardware. */
+    { 0x1002u, 0x13FCu, 0x8Fu, 0x82u, BC250_FSR4_CLAIM_NONE, 0u, BC250_DOT_SOFTWARE, 1u, 32u, 64u, 0u, 0u },
+    { 0x1002u, 0x13DBu, 0x8Fu, 0x82u, BC250_FSR4_CLAIM_NONE, 0u, BC250_DOT_SOFTWARE, 1u, 32u, 64u, 0u, 0u },
+    { 0x1002u, 0x13F9u, 0x8Fu, 0x82u, BC250_FSR4_CLAIM_NONE, 0u, BC250_DOT_SOFTWARE, 1u, 32u, 64u, 0u, 0u },
+    { 0x1002u, 0x13FAu, 0x8Fu, 0x82u, BC250_FSR4_CLAIM_NONE, 0u, BC250_DOT_SOFTWARE, 1u, 32u, 64u, 0u, 0u },
+    { 0x1002u, 0x13FBu, 0x8Fu, 0x82u, BC250_FSR4_CLAIM_NONE, 0u, BC250_DOT_SOFTWARE, 1u, 32u, 64u, 0u, 0u },
+    /* PS5 Pro Viola: conservative CLAIM_NONE until measured on hardware. */
+    { 0x1002u, 0x13DAu, 0x8Fu, 0x82u, BC250_FSR4_CLAIM_NONE, 0u, BC250_DOT_SOFTWARE, 1u, 32u, 64u, 0u, 0u },
+    { 0x1002u, 0x13DCu, 0x8Fu, 0x82u, BC250_FSR4_CLAIM_NONE, 0u, BC250_DOT_SOFTWARE, 1u, 32u, 64u, 0u, 0u },
 };
 
 /* 1 and the row of one table when (vendor, device) is in it, 0 otherwise. The row's own PciVendor decides: a vendor
