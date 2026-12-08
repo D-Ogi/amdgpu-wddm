@@ -4,8 +4,8 @@
   "abi_version": "1.12",
   "header_revision": "Textures on CPU-visible heaps and surface description queries (V16, r10-draft), ABI 1.12",
   "repository": "vkd3d-proton fork of this project",
-  "branch": "amdgpu-wddm/cpu-visible-textures-v16",
-  "commit": "589a7a1017c865ed96a27f9c0d21d410a8b2feba",
+  "branch": "t39/fixpkg3-land",
+  "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
   "source_checkout": "scratch/forksync/vkd3d-proton",
   "header_path": "libs/ddi/bc250_vkd3d_engine.h",
   "header_sha256": "a7d4266817604b30d8d42afe77a7b12d2fc35876231c94d4e99c5b76bef9f49d",
@@ -14,23 +14,23 @@
   "engine_dll": "amdgpu_wddm_vkd3d.dll",
   "flavours": {
     "release": {
-      "engine_dll_dir": "scratch/t39/bd430-11on12-oom/fast/v16/engine112-x64-rel/o/libs/ddi",
-      "engine_dll_sha256": "pending",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Version 0.7.216.113-tester.39; amdgpu-wddm/cpu-visible-textures-v16 589a7a1017c865ed96a27f9c0d21d410a8b2feba",
+      "engine_dll_dir": "scratch/t39/fixpkg3-land/engine-pins/release-x64/o/libs/ddi",
+      "engine_dll_sha256": "379c75f838b176cfc97d891cf173a77f5d1cd0b3e73417813971bc8b0a921d32",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Version 0.7.216.113-tester.39; t39/fixpkg3-land 1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
       "x86": {
-        "engine_dll_dir": "scratch/t39/bd430-11on12-oom/fast/v16/engine112-x86-rel/o/libs/ddi",
-        "engine_dll_sha256": "pending",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86 -Version 0.7.216.113-tester.39; amdgpu-wddm/cpu-visible-textures-v16 589a7a1017c865ed96a27f9c0d21d410a8b2feba"
+        "engine_dll_dir": "scratch/t39/fixpkg3-land/engine-pins/release-x86/o/libs/ddi",
+        "engine_dll_sha256": "b36953fc60ccef9ea3a4afa722ac0070c3b6fe4f7297339f8f96af78ac749896",
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86 -Version 0.7.216.113-tester.39; t39/fixpkg3-land 1f9068f4a94a54047f19bb12c6b01b47f88f3b49"
       }
     },
     "lab": {
-      "engine_dll_dir": "scratch/t39/bd430-11on12-oom/fast/v16/engine112-x64-lab/o/libs/ddi",
-      "engine_dll_sha256": "pending",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Version 0.7.216.113-tester.39; amdgpu-wddm/cpu-visible-textures-v16 589a7a1017c865ed96a27f9c0d21d410a8b2feba",
+      "engine_dll_dir": "scratch/t39/fixpkg3-land/engine-pins/lab-x64/o/libs/ddi",
+      "engine_dll_sha256": "b0a648ffd1fbee57abd3d6fb0dae635cca06382cf907157b19e40fe8f0580cfd",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Version 0.7.216.113-tester.39; t39/fixpkg3-land 1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
       "x86": {
-        "engine_dll_dir": "scratch/t39/bd430-11on12-oom/fast/v16/engine112-x86-lab/o/libs/ddi",
-        "engine_dll_sha256": "pending",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86 -Version 0.7.216.113-tester.39; amdgpu-wddm/cpu-visible-textures-v16 589a7a1017c865ed96a27f9c0d21d410a8b2feba"
+        "engine_dll_dir": "scratch/t39/fixpkg3-land/engine-pins/lab-x86/o/libs/ddi",
+        "engine_dll_sha256": "40166546acb45cf84fa7a98d20976c5b2e06aa1f92df565ff8bf9c2918f99286",
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86 -Version 0.7.216.113-tester.39; t39/fixpkg3-land 1f9068f4a94a54047f19bb12c6b01b47f88f3b49"
       }
     }
   }
