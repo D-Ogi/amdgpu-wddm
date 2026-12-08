@@ -102,9 +102,18 @@ static void PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
     NTSTATUS read = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &pci, 0,
                                                        sizeof(pci), &bytes);
     Device->PciId = NT_SUCCESS(read) && bytes == sizeof(pci) ? pci : 0;
+    Device->Profile = Bc250DeviceProfileForPciId(Device->PciId);
+    if (Device->Profile != NULL && Device->Profile->DefaultDpAudioN != 0ul)
+        Device->DpAudio.AudN = Device->Profile->DefaultDpAudioN;
     Device->PowerWitness = Bc250PowerWitnessOfDevice(Device->PciId);
     Device->PowerWitnessArmed = FALSE;
-    GuardLog("start: PCI %04lX:%04lX, power-loss witness %lu", Device->PciId & 0xFFFFu, Device->PciId >> 16,
+    GuardLog("start: PCI %04lX:%04lX, profile %s (platform %lu display %lu cu %lu budget %lu), power-loss witness %lu",
+             Device->PciId & 0xFFFFu, Device->PciId >> 16,
+             Device->Profile ? Device->Profile->ChipName : "unknown",
+             Device->Profile ? (ULONG)Device->Profile->PlatformKind : 0ul,
+             Device->Profile ? (ULONG)Device->Profile->DisplayRoute : 0ul,
+             Device->Profile ? (ULONG)Device->Profile->CuUnlockPolicy : 0ul,
+             Device->Profile ? (ULONG)Device->Profile->BudgetPolicy : 0ul,
              Device->PowerWitness);
 }
 

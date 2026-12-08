@@ -651,6 +651,7 @@ typedef struct _BC250_WDDM {
     // The per-queue resets this device has (queue_reset_caps.h, BC250_QRESET_CAP_*), from its PCI id at WDDM start.
     // 0 for a device the table does not know: stage 2 and the queue resets of ResetFromTimeout do not run there.
     ULONG QueueResetCaps;
+    ULONG ApertureNonLocalBudgetGroup; // 1 = split (BC-250 default), 0 = unified UMA (PS5 default)
     volatile LONG SoftRecoveries;      // ResetEngine soft recoveries that drained the ring (reported as aborted)
     // TDR recovery S1 (docs/design/tdr-recovery-s1.md, adapter_reset.h). AdapterRecovery is BC250_ADAPTER_RECOVERY_*,
     // start-latched from AdapterRecoveryMode. AdapterResetWindow is 1 from a successful DxgkDdiResetFromTimeout to
@@ -4813,6 +4814,16 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
              Device->GpuCapabilityValid ? (unsigned long)Device->GpuCapability.RevisionOwn : 0ul,
              !Device->GpuCapabilityValid ? "unknown"
              : Device->GpuCapability.DotClass == BC250_DOT_SOFTWARE ? "software" : "hardware");
+    {
+        ULONG umaOverride = 0;
+        NTSTATUS umaStatus = GuardQuerySetting(L"UmaUnifiedBudget", &umaOverride);
+        wddm->ApertureNonLocalBudgetGroup = Bc250ApertureNonLocalBudgetGroup(
+            Device->Profile, NT_SUCCESS(umaStatus) ? 1 : 0, umaOverride);
+        GuardLog("wddm: aperture NonLocalBudgetGroup %lu (profile budget %lu, override %s)",
+                 wddm->ApertureNonLocalBudgetGroup,
+                 Device->Profile ? (ULONG)Device->Profile->BudgetPolicy : 0ul,
+                 NT_SUCCESS(umaStatus) ? "present" : "absent");
+    }
     KeInitializeDpc(&wddm->PagingSubmitDpc, WddmPagingSubmitDpcRoutine, Device);
     KeInitializeTimer(&wddm->PagingSubmitTimer);
     KeInitializeDpc(&wddm->PagingDrainDpc, WddmPagingDrainDpcRoutine, Device);
@@ -5586,12 +5597,14 @@ static NTSTATUS WddmQuerySegment4(_In_ const BC250_DEVICE* Device, _In_ const DX
         descriptor->Flags.Aperture = 1;
         descriptor->Flags.CacheCoherent = 1;
         descriptor->Flags.CpuVisible = 1;
-        // Revision 183: system memory reached through the aperture counts against the NON-local budget group
-        // (d3dkmddi.h DXGK_SEGMENTFLAGS). With no segment in that group dxgkrnl reported a UMA-style budget:
-        // local 11339 MiB = segments 1 + 3 + SharedSystemMemory - 768 MiB, non-local 0. A budget-sized client
-        // then overflowed segment 1 by up to 3.4 GiB, and VidMm evicted into the RAM the OS runs on (trial 211,
-        // K48). Placement is unchanged: segment ids, segment sets and the paging buffer segment stay as they were.
-        descriptor->Flags.NonLocalBudgetGroup = 1;
+        // Revision 183 / Phase 2.1: aperture NonLocalBudgetGroup comes from Device->Profile and optional
+        // UmaUnifiedBudget setting (1 = split on BC-250 invariant; 0 = unified UMA on PS5).
+        {
+            const BC250_WDDM* wddm = (const BC250_WDDM*)Device->Wddm;
+            descriptor->Flags.NonLocalBudgetGroup =
+                wddm != NULL ? wddm->ApertureNonLocalBudgetGroup
+                             : Bc250ApertureNonLocalBudgetGroup(Device->Profile, 0, 0u);
+        }
         descriptor->BaseAddress.QuadPart = (LONGLONG)Device->WddmAperture.mc;
         descriptor->CpuTranslatedAddress.QuadPart = (LONGLONG)0xFFFFFFFE00000000ull;
         descriptor->Size = (SIZE_T)Device->WddmAperture.bytes;

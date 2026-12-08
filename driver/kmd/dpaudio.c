@@ -319,7 +319,10 @@ static void StartCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Resume)
     KeReleaseSpinLock(&audio->Lock, irql);
     identityDiffers = (ULONG)Bc250DpAudioSinkContainer(&start->Sink, portId, osManufacturer, osProduct);
     start->Seq.Sink = &start->Sink;
-    start->Seq.AudN = audio->AudN;
+    start->Seq.AudN = (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
+                       Device->DisplayBridgeOps->DpAudioN != NULL)
+                          ? Device->DisplayBridgeOps->DpAudioN(Device, Device->DisplayBridgeContext)
+                          : audio->AudN;
     start->Gate = Bc250DpAudioGate(Device->Mmio != NULL, enable, endpointSwitch, streamSwitch);
     if (start->Gate == BC250_DPAUDIO_REASON_OK && (!linkReady || (tmds && (!hdmiSink || !hdmiClock))))
         start->Gate = BC250_DPAUDIO_REASON_NO_STREAM;

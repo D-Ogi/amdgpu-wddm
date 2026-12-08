@@ -89,6 +89,7 @@
 #include "board_memory_service.h"
 #include "gpu_capabilities.h"
 #include "device_profile.h"
+#include "display_bridge.h"
 #include "blit_map_cache.h"     // BD-289: the CPU present blit's kept source and destination mappings
 #include "opm.h"                // BD-410: the OPM interface and the DxgkDdiQueryInterface log
 
@@ -253,6 +254,8 @@ typedef struct _BC250_DEVICE {
     ULONG RetainedDownFailed;
     ULONG PciId;
     const BC250_DEVICE_PROFILE* Profile; // resolved once in PnpReadIdentity() from PciId
+    const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps; // NULL on BC250_DISPLAY_DIRECT_DCN (BC-250)
+    PVOID DisplayBridgeContext;         // per-device non-paged bridge context (NULL when unused)
     ULONG PowerWitness;                 // BC250_POWER_WITNESS_*, from the per-IP data of PciId
     BOOLEAN PowerWitnessArmed;          // the last way down wrote the pattern and read it back
     // BD-404: the VBIOS part number of this start (hwinfo.c), terminated, empty when the image has none. Written once

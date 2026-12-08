@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include "device_profile.h"
 typedef unsigned long ULONG;
 typedef unsigned long long ULONGLONG;
 typedef long NTSTATUS;
@@ -92,6 +93,7 @@ static void GuardLog(const char* fmt, ...) { (void)fmt; }
 typedef struct {
     PDEVICE_OBJECT PhysicalDeviceObject;
     FAKE_DXGK Dxgk;
+    const BC250_DEVICE_PROFILE* Profile;
     ULONGLONG VramLength;
     wchar_t VbiosPartNumber[32];
 } BC250_DEVICE;
@@ -268,6 +270,17 @@ int main(void)
     }
     s = FindStringValue(L"HardwareInformation.BiosString");
     CHECK(s && !wcscmp(s, L"AMDGPU-WDDM"));
+
+    // Case 10: Device absent from chip_table_gen.h (PS5 Pro Viola 0x13DA) falls back to Profile->ChipName.
+    ResetReg();
+    pciDeviceId = 0x13DA;
+    dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13DAu);
+    HardwareInfoWrite(&dev, NULL, 0);
+    s = FindStringValue(L"HardwareInformation.AdapterString");
+    CHECK(s && !wcscmp(s, L"AMD Viola"));
+    s = FindStringValue(L"HardwareInformation.ChipType");
+    CHECK(s && !wcscmp(s, L"Viola"));
+    dev.Profile = NULL;
 
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

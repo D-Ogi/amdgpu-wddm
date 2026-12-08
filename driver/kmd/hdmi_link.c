@@ -128,7 +128,10 @@ void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
         Audio(Device,Resume);return;
     }
     status=AtomFirmwareCapture(Device,&firmware,&reason);
-    if (!NT_SUCCESS(status) || firmware.Identity.VendorId!=0x1002 || firmware.Identity.DeviceId!=0x13fe) {
+    if (!NT_SUCCESS(status) || Device->Profile==NULL ||
+        Device->Profile->DisplayRoute!=BC250_DISPLAY_DIRECT_DCN ||
+        firmware.Identity.VendorId!=Device->Profile->PciVendor ||
+        firmware.Identity.DeviceId!=Device->Profile->PciDevice) {
         GuardLog("hdmilink: refused: VFCT identity/layout status 0x%08lX reason %u",status,(unsigned)reason);
         goto done;
     }

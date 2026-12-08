@@ -43,6 +43,7 @@ void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG Vbio
     ULONG memorySize;
     ULONGLONG qwMemorySize;
     WCHAR adapter[64];
+    WCHAR profileChip[32];
     WCHAR biosStr[128];
     PCWSTR chip;
     PCWSTR bios;
@@ -75,6 +76,13 @@ void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG Vbio
     }
 
     chip = ChipTableLookup(deviceId);
+    if (!chip && Device->Profile != NULL && Device->Profile->ChipName != NULL &&
+        Device->Profile->ChipName[0] != '\0') {
+        for (i = 0; Device->Profile->ChipName[i] != '\0' && i < RTL_NUMBER_OF(profileChip) - 1; i++)
+            profileChip[i] = (UCHAR)Device->Profile->ChipName[i];
+        profileChip[i] = L'\0';
+        chip = profileChip;
+    }
     if (chip)
         RtlStringCchPrintfW(adapter, RTL_NUMBER_OF(adapter), L"AMD %s", chip);
     else if (deviceId)
