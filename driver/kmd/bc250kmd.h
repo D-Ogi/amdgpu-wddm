@@ -500,13 +500,13 @@ typedef struct _BC250_DEVICE {
     // layout only, 1 GiB at level 2 (LargePages 1 only, which needs a layout).
     UCHAR LargePageLayout;
     BOOLEAN LargePages;
-    // Bit 31 of ApertureSegmentMegabytes (paging_window.h), latched by WddmStart with the aperture size and not
-    // changed until stop. The GpuMmu caps report SysMem64KBPageSupported and a 64 KiB leaf table size, and
-    // vidmm.c maps an entry of a 64 KiB page table as 16 leaf entries with fragment 4. It does not use the
-    // large page layout, and alone it changes no allocation.
+    // SystemPages64K (REG_DWORD under Parameters, guard.c), latched by WddmStart and not changed until stop.
+    // The GpuMmu caps report SysMem64KBPageSupported and a 64 KiB leaf table size, and vidmm.c maps an entry
+    // of a 64 KiB page table as 16 leaf entries with fragment 4. It does not use the large page layout, and
+    // alone it changes no allocation.
     BOOLEAN SystemPages64K;
-    // Bit 30 next to bit 31: an allocation that may live in the aperture segment is also sized and aligned to
-    // 64 KiB (wddm.c WddmCreateAdmit). Never TRUE without SystemPages64K.
+    // SystemSizes64K (REG_DWORD under Parameters, guard.c): an allocation that may live in the aperture
+    // segment is also sized and aligned to 64 KiB (wddm.c WddmCreateAdmit). Never TRUE without SystemPages64K.
     BOOLEAN SystemSizes64K;
     PVOID Wddm;                         // wddm.c, NULL unless FullWddm
     BOOLEAN MmioIhEnabled;
@@ -779,6 +779,11 @@ int GuardDesktopKillSwitch(void);
 // WddmSettleLargePageLayout). Every other value is 0. Not a catalog setting (guard.c says why).
 void GuardReadLargePagesSmallCarveout(_In_ PDRIVER_OBJECT DriverObject);
 ULONG GuardLargePagesSmallCarveout(void);
+// SystemPages64K and SystemSizes64K (REG_DWORD under Parameters, read only in DriverEntry, both flavours,
+// absent = 0): only value 1 enables, and SystemSizes64K is honoured only when SystemPages64K == 1.
+void GuardReadSystemPages64K(_In_ PDRIVER_OBJECT DriverObject);
+ULONG GuardSystemPages64K(void);
+ULONG GuardSystemSizes64K(void);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 // BD-235 lab experiment, lab flavour only: PagingRingStartBytes and PagingRingStartNonce (REG_QWORDs under the
 // driver's Parameters key) and PagingBoundaryMode (REG_DWORD), read only in DriverEntry (PASSIVE_LEVEL); the seed is

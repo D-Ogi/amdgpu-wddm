@@ -31,19 +31,6 @@ unsigned long long PagingApertureBytesForSetting(unsigned long megabytes, int* c
     return bytes;
 }
 
-unsigned long PagingApertureSettingMegabytes(unsigned long stored, int* pages64k, int* sizes64k)
-{
-    const int flag=(stored&PAGING_APERTURE_SETTING_PAGES_64K)!=0;
-    // Bit 30 is a flag only next to bit 31: without it the value is the size it always was.
-    const int sizes=flag && (stored&PAGING_APERTURE_SETTING_SIZES_64K)!=0;
-    unsigned long megabytes=stored;
-    if (flag) megabytes&=~(PAGING_APERTURE_SETTING_PAGES_64K|PAGING_APERTURE_SETTING_SIZES_64K);
-    if (flag && megabytes==0) megabytes=(unsigned long)(PAGING_APERTURE_DEFAULT_BYTES/PAGING_APERTURE_MIB);
-    if (pages64k) *pages64k=flag;
-    if (sizes64k) *sizes64k=sizes;
-    return megabytes;
-}
-
 int PagingHostPage64KSize(unsigned long long* size, unsigned long* alignment)
 {
     int changed=0;

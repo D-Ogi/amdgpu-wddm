@@ -377,10 +377,10 @@ int main(void)
             CHECK(journal_notes == 1 && journal_failure == 0);
         }
     }
-    /* Which path a virtual fill or transfer took is counted (hardware result 2026-11-25: fills that the native
-     * path did not admit went page by page, and no counter said so). Admitted and built natively: the page by page
-     * builder is not called and its counters stay 0. Not admitted (a range outside the bound of the allocation),
-     * or admitted and declined by the native builder: one call and its bytes are counted. */
+    /* Which path a virtual fill or transfer took is counted so fills declined by the native path are visible
+     * in the summary. Admitted and built natively: the page by page builder is not called and its counters stay 0.
+     * Not admitted (a range outside the bound of the allocation), or admitted and declined by the native builder:
+     * one call and its bytes are counted. */
     {
         static const DXGK_BUILDPAGINGBUFFER_OPERATION ops[] = { DXGK_OPERATION_VIRTUAL_FILL, DXGK_OPERATION_VIRTUAL_TRANSFER };
         unsigned i;

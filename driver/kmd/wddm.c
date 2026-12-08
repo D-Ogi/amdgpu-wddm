@@ -4849,31 +4849,34 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     // The aperture's Size and CommitLimit follow the size (WddmQuerySegment4); the shared pool does not, because
     // dxgkrnl's implicit system-memory segment already has no commit limit (calculating-graphics-memory.md).
     {
-        int clamped=0,pages64k=0,sizes64k=0;
-        const ULONG stored=GuardReadSetting(L"ApertureSegmentMegabytes",
-                                            (ULONG)(PAGING_APERTURE_DEFAULT_BYTES/PAGING_APERTURE_MIB));
-        // Bit 31 of the stored value is the 64 KiB host page switch, bit 30 next to it the 64 KiB sizes
-        // (paging_window.h says why they live here). Without bit 31, asked is the stored value and everything
-        // below is as it was.
-        const ULONG asked=PagingApertureSettingMegabytes(stored,&pages64k,&sizes64k);
+        int clamped=0;
+        const ULONG asked=GuardReadSetting(L"ApertureSegmentMegabytes",
+                                           (ULONG)(PAGING_APERTURE_DEFAULT_BYTES/PAGING_APERTURE_MIB));
         Device->WddmApertureRequest=PagingApertureBytesForSetting(asked,&clamped);
         GuardLog("wddm: OS aperture asked %lu MiB, using %llu MiB%s (only MAP_APERTURE_SEGMENT uses it)",asked,
                  Device->WddmApertureRequest/PAGING_APERTURE_MIB,clamped?" (clamped to 256..447)":"");
+    }
+    {
         // 64 KiB pages in host memory, as amdgpu maps them (16 leaf entries with fragment 4, evidence E17 k64).
-        // VidMm owns the contiguity: it backs an allocation with 64 KiB pages and says so in each page table
-        // update (Use64KBPages). Read here, before VidMmStartLayout and before dxgkrnl asks for the GpuMmu caps,
-        // because the caps, the allocation sizes and the translation must agree for the whole start. It does not
-        // depend on LargePages or on the large page layout: a host page arrives as its own physical address.
-        // dxgmms2 uses the cap only with its own switch on: Use64KPages (REG_DWORD 1) under
-        // HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MemoryManager, read when dxgmms2 loads.
-        // Two stages. Bit 31 alone: the caps and the translation, no allocation changes. With bit 30: the
-        // allocations that may live in the aperture are also sized and aligned to 64 KiB (WddmCreateAdmit).
+        // VidMm owns the contiguity and sets Use64KBPages on each 64 KiB leaf page table update
+        // (windows-driver-docs display/support-for-64kb-pages.md; WDK 10.0.26100 d3dkmddi.h DXGK_GPUMMUCAPS).
+        // Latched here before VidMmStartLayout and before dxgkrnl queries GpuMmu caps, so the caps, allocation
+        // sizing and page table translation agree for the whole start. Independent of LargePages.
+        // Inference (PR #49 report; Use64KPages is not documented in WDK 10.0.26100 headers): dxgmms2 may also
+        // require HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MemoryManager\Use64KPages = 1 (REG_DWORD)
+        // at boot to emit 64 KiB host page tables.
+        // Two Parameters DWORD switches (guard.c, only value 1 enables): SystemPages64K enables the caps and
+        // translation without changing allocation sizes; SystemSizes64K (honoured only when SystemPages64K == 1)
+        // also sizes and aligns eligible aperture allocations to 64 KiB (WddmCreateAdmit).
+        const ULONG pages64k=GuardSystemPages64K();
+        const ULONG sizes64k=GuardSystemSizes64K();
         Device->SystemPages64K=(BOOLEAN)(pages64k!=0);
         Device->SystemSizes64K=(BOOLEAN)(pages64k!=0 && sizes64k!=0);
         if (pages64k) {
-            GuardLog("wddm: ApertureSegmentMegabytes 0x%08lX: bit 31, 64 KiB host pages asked (needs Use64KPages)",stored);
-            GuardLog("wddm: 64 KiB sizes %s",sizes64k ? "on (bit 30): aperture allocations sized and aligned to 64 KiB" :
-                                                        "off (bit 30 clear): no allocation changes");
+            GuardLog("wddm: SystemPages64K 1: 64 KiB host pages reported (Parameters)");
+            GuardLog("wddm: SystemSizes64K %lu: %s",sizes64k,
+                     sizes64k ? "aperture allocations sized and aligned to 64 KiB" :
+                                "no allocation changes");
         }
     }
     GuardStartSubStep(L"os-aperture");
@@ -5959,11 +5962,13 @@ static NTSTATUS WddmGpuMmuCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // one level. vidmm.c maps level 1 there and refuses level 2. A level 2 page needs an allocation of 1 GiB at a
     // 1 GiB offset, and WddmMemoryLayout gives that layout only to a segment below 1 GiB.
     caps->LargePageSupported = Device->LargePages ? 1 : 0;
-    // 64 KiB pages in host memory (bit 31 of ApertureSegmentMegabytes, WddmStart). Single PTE mode: DualPteSupported
+    // 64 KiB pages in host memory (SystemPages64K under Parameters, guard.c). Single PTE mode: DualPteSupported
     // stays 0, so a level 1 entry points at one leaf table whose type is its PageTablePageSize, and an update of a
-    // 64 KiB table has Use64KBPages and counts its 32 entries (vidmm.c). dxgmms2 treats any non-zero leaf size as
-    // "64 KiB tables exist". The size is that of a 4 KB table: on gfx10 both types are the same table page, and
-    // VidMm converts a 64 KiB table to a 4 KB one in place. No segment reports Use64KBPages.
+    // 64 KiB table has Use64KBPages and counts its 32 entries (vidmm.c; windows-driver-docs
+    // display/support-for-64kb-pages.md). WDK 10.0.26100 d3dkmddi.h (ns-d3dkmddi-_dxgk_gpummucaps.md):
+    // LeafPageTableSizeFor64KPagesInBytes defines the 64 KB leaf table size as a multiple of 4096 bytes. On GFX10
+    // both 4 KB and 64 KB leaf tables occupy one 4096-byte page, and VidMm converts 64 KB tables to 4 KB in place
+    // (support-for-64kb-pages.md). No VRAM segment reports Use64KBPages.
     if (Device->SystemPages64K) {
         caps->SysMem64KBPageSupported = 1;
         caps->LeafPageTableSizeFor64KPagesInBytes = BC250_WDDM_PAGE_TABLE_BYTES;
@@ -7399,9 +7404,9 @@ static BOOLEAN WddmNativeAllocation(BC250_DEVICE* Device, BC250_WDDM_OBJECT* Con
     if(!Context || !Context->SystemContext || !Context->RootPhysical || Context->Device!=Device ||
        !Build->DmaBufferGpuVirtualAddress || Build->MultipassOffset>=0x40000000u ||
        !allocation || allocation->Device!=Device)return FALSE;
-    // UmdVidMmBytes, not UmdBytes: VidMm fills a new allocation in one operation of its own size. With UmdBytes
-    // here, every allocation that WddmCreateAdmit had grown to a multiple of 64 KiB left the native path for the
-    // page by page one (hardware result 2026-11-25: the first 64 KiB build).
+    // UmdVidMmBytes, not UmdBytes: VidMm fills a new allocation in one operation of its reported
+    // DXGK_ALLOCATIONINFO::Size. Comparing against UmdBytes would reject every allocation that WddmCreateAdmit
+    // grew to a multiple of 64 KiB onto the per-page fallback path (observed in PR #49 testing).
     size=allocation->UmdAlloc ? allocation->UmdVidMmBytes : allocation->Allocation.Size;
     if(!PagingRangeInAllocation(size,offset,bytes)) {
         BC250_WDDM* wddm=(BC250_WDDM*)Device->Wddm;

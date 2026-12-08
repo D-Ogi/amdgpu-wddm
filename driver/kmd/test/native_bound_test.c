@@ -3,9 +3,9 @@
 // check (paging_window.c, linked).
 //
 // What it holds: an allocation that was sized for 64 KiB host pages is filled by VidMm in the size VidMm was
-// given, and that fill must be admitted to the native path. The first 64 KiB build compared it with the size
-// the user-mode driver had asked for, and every grown allocation went to the page by page path (hardware result
-// 2026-11-25). The negative control (-Mutation blob-size) puts that comparison back; the test must then fail.
+// given, and that fill must be admitted to the native path. Comparing against the unrounded UMD request size
+// would reject every grown allocation onto the per-page fallback path. The negative control (-Mutation blob-size)
+// puts that comparison back; the test must then fail.
 #include <stdio.h>
 #include <string.h>
 

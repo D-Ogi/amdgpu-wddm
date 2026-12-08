@@ -1,5 +1,5 @@
 // Host test of the two large page features on one start: 2 MiB VRAM pages on a carve-out with no 1 GiB boundary
-// (LargePages with LargePagesSmallCarveout) and 64 KiB host pages (bits 31 and 30 of ApertureSegmentMegabytes).
+// (LargePages with LargePagesSmallCarveout) and 64 KiB host pages (SystemPages64K and SystemSizes64K under Parameters).
 // Each has its own host test (vram_geometry_test.c, vidmm_64k_test.c, native_bound_test.c, replay_pte.c). This one
 // holds what neither of them can: both on, and the three other arms, through the production text of both.
 //
@@ -195,8 +195,8 @@ static const ULONGLONG g_k64[16] = {
 static BC250_DEVICE g_Device;
 static ULONGLONG g_SegmentOffset, g_SegmentLength, g_TableOffset, g_TableLength;
 
-// One start. The request is what WddmStart leaves for LargePages 0, 1 and 2 and for the two bits of
-// ApertureSegmentMegabytes; the choice, the layout and the translation context are the production text.
+// One start. The request is what WddmStart leaves for LargePages 0, 1 and 2 and for SystemPages64K and
+// SystemSizes64K; the choice, the layout and the translation context are the production text.
 static NTSTATUS Start(ULONG LargePages, ULONG SmallCarveout, int Pages64K, int Sizes64K)
 {
     BC250_DEVICE* d = &g_Device;
