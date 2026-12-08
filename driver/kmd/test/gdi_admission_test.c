@@ -984,6 +984,42 @@ static void CrossAdapterGdi(void)
         w[3] = 0x40ul;
         CHECK(!WddmGdiRecordPolicy(w, 64, &p));
     }
+    /* Type-0 LB7A with BC250_FORMAT_R5G6B5 (2 bpp) for UMD-created cross-adapter texture (CreateAllocation +
+     * OpenAllocation without E26R), while staying refused for primary scanout and for GDI types 1..6 and >8. */
+    {
+        BC250_WDDM_ALLOCATION_PRIVATE r565;
+        BC250_GDI_PRIVATE badGdi;
+        BC250_GDI_ALLOCATION_POLICY p;
+        unsigned long gotType = 99;
+        memset(&r565, 0, sizeof(r565));
+        r565.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; r565.Version = 1;
+        r565.Width = 32; r565.Height = 32; r565.Format = BC250_FORMAT_R5G6B5;
+        CHECK(WddmCrossAdapterTextureLayout(32, 32, 2, &r565.Pitch, &r565.Size));
+        CHECK(r565.Pitch == 128 && r565.Size == 4096);
+        /* CreateAllocation (SharedCpu=1) and OpenAllocation (SharedCpu=0, no E26R). */
+        CHECK(Bc250Lb7aAdmit(&r565, sizeof(r565), 1, 0, 1, &gotType, &p) == BC250_LB7A_ADMITTED && gotType == 0 &&
+              p.Aperture == 1 && p.CpuVisible == 1 && p.Cached == 0 && !p.AccessedPhysically);
+        CHECK(Bc250Lb7aAdmit(&r565, sizeof(r565), 0, 0, 1, &gotType, &p) == BC250_LB7A_ADMITTED && gotType == 0);
+        /* Odd pitch or undersized pitch/allocation is refused. */
+        r565.Pitch = 65;
+        CHECK(Bc250Lb7aAdmit(&r565, sizeof(r565), 1, 0, 1, &gotType, &p) == BC250_LB7A_REFUSED);
+        r565.Pitch = 62;
+        CHECK(Bc250Lb7aAdmit(&r565, sizeof(r565), 1, 0, 1, &gotType, &p) == BC250_LB7A_REFUSED);
+        r565.Pitch = 128; r565.Size = 128ull * 32ull - 1ull;
+        CHECK(Bc250Lb7aAdmit(&r565, sizeof(r565), 1, 0, 1, &gotType, &p) == BC250_LB7A_REFUSED);
+        r565.Size = 4096;
+        /* Refused for primary scanout and for GDI types 1..6 and 9. */
+        CHECK(WddmSurfaceFormatBpp(BC250_FORMAT_R5G6B5, BC250_SURFACE_SCANOUT) == 0);
+        CHECK(WddmSurfaceFormatBpp(BC250_FORMAT_R5G6B5, BC250_SURFACE_GDI) == 0);
+        memset(&badGdi, 0, sizeof(badGdi));
+        badGdi.Surface = r565; badGdi.Magic = BC250_GDI_PRIVATE_MAGIC;
+        for (type = 1; type <= 6; type++) {
+            badGdi.Type = type;
+            CHECK(Bc250Lb7aAdmit(&badGdi, sizeof(badGdi), 0, 0, 1, &gotType, &p) == BC250_LB7A_REFUSED);
+        }
+        badGdi.Type = 9;
+        CHECK(Bc250Lb7aAdmit(&badGdi, sizeof(badGdi), 0, 0, 1, &gotType, &p) == BC250_LB7A_UNREAD);
+    }
 }
 
 int main(int argc, char** argv)

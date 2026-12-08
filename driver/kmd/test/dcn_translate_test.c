@@ -171,9 +171,10 @@ static void SurfaceFormats(void)
             s.Format=f;
             /* The table's changes are type 0 only: A2B10G10R10 (DXGI
              * R10G10B10A2) at 4 bytes a pixel, admitted wherever A8B8G8R8 is,
-             * A16B16G16R16F (DXGI R16G16B16A16_FLOAT) at 8, and A8 (DXGI
+             * A16B16G16R16F (DXGI R16G16B16A16_FLOAT) at 8, R5G6B5 (DXGI
+             * B5G6R5_UNORM, BD-453 type-0 cross-adapter) at 2, and A8 (DXGI
              * A8_UNORM) at the 1 byte it always had at the GDI types. */
-            bpp=f==113 && !t ? 8 : PixelBytesBeforeTable(f==31 && !t ? 32 : f);
+            bpp=f==113 && !t ? 8 : (f==23 && !t ? 2 : PixelBytesBeforeTable(f==31 && !t ? 32 : f));
             CHECK(WddmSurfaceAdmitted(&s,t)==WddmSurfaceGeometry(&s,t,bpp));
             if (WddmSurfaceAdmitted(&s,t)) accepted++; else refused++;
         }
@@ -225,7 +226,13 @@ static void SurfaceFormats(void)
     CHECK(!DcnLinearSurfaceBytes(256,64,2052,8,&bytes) && !bytes);
     CHECK(DcnLinearSurfaceBytes(256,64,2056,8,&bytes) && bytes==2056ull*64u);
     CHECK(DcnLinearSurfaceBytes(256,64,1024,4,&bytes) && bytes==65536ull);
-    CHECK(!DcnLinearSurfaceBytes(256,64,2048,2,&bytes) && !DcnLinearSurfaceBytes(256,64,2048,16,&bytes));
+    CHECK(WddmSurfaceFormatBpp(23,BC250_SURFACE_COMPOSED)==2);
+    CHECK(!WddmSurfaceFormatBpp(23,BC250_SURFACE_GDI) && !WddmSurfaceFormatBpp(23,BC250_SURFACE_SCANOUT));
+    CHECK(DcnLinearSurfaceBytes(256,64,2048,2,&bytes) && bytes==2048ull*64u);
+    CHECK(DcnLinearSurfaceBytes(256,64,512,2,&bytes) && bytes==512ull*64u);
+    CHECK(!DcnLinearSurfaceBytes(256,64,510,2,&bytes) && !bytes);
+    CHECK(!DcnLinearSurfaceBytes(256,64,513,2,&bytes) && !bytes);
+    CHECK(!DcnLinearSurfaceBytes(256,64,2048,3,&bytes) && !DcnLinearSurfaceBytes(256,64,2048,16,&bytes));
     /* The 1-byte geometry (A8): the row inside the pitch. Task Manager's 32x32 atlas has pitch 256. */
     CHECK(DcnLinearSurfaceBytes(32,32,256,1,&bytes) && bytes==8192ull);
     CHECK(DcnLinearSurfaceBytes(256,64,256,1,&bytes) && bytes==16384ull);
@@ -238,13 +245,13 @@ static void SurfaceFormats(void)
     s.Width=1920;s.Height=1080;s.Pitch=7680;s.Size=7680ull*1080u;
     for(f=0;f<256;f++) {
         s.Format=f;
-        if (f==21 || f==22 || f==28 || f==31 || f==32 || f==33) CHECK(WddmSurfaceAdmitted(&s,0));
+        if (f==21 || f==22 || f==23 || f==28 || f==31 || f==32 || f==33) CHECK(WddmSurfaceAdmitted(&s,0));
         if (f==0 || f==35 || f==113 || f==119) CHECK(!WddmSurfaceAdmitted(&s,0));
     }
     s.Pitch=15360;s.Size=15360ull*1080u;
     for(f=0;f<256;f++) {
         s.Format=f;
-        if (f==21 || f==22 || f==28 || f==31 || f==32 || f==33 || f==113) CHECK(WddmSurfaceAdmitted(&s,0));
+        if (f==21 || f==22 || f==23 || f==28 || f==31 || f==32 || f==33 || f==113) CHECK(WddmSurfaceAdmitted(&s,0));
         if (f==0 || f==35 || f==119) CHECK(!WddmSurfaceAdmitted(&s,0));
     }
     s.Format=113;s.Size=15360ull*1080u-1u;CHECK(!WddmSurfaceAdmitted(&s,0));
@@ -307,7 +314,8 @@ int main(void)
     gdi.Surface.Pitch=256;gdi.Surface.Size=1024;
     CHECK(WddmSurfaceGeometry(&gdi.Surface,0,4)); /* legacy padded UMD */
     CHECK(WddmSurfaceGeometry(&gdi.Surface,0,1)); /* a composed A8 surface, the same layout */
-    CHECK(!WddmSurfaceGeometry(&gdi.Surface,0,2)); /* no 2-byte composed row */
+    CHECK(WddmSurfaceGeometry(&gdi.Surface,0,2)); /* a type-0 R5G6B5 cross-adapter surface */
+    CHECK(!WddmSurfaceGeometry(&gdi.Surface,0,3) && !WddmSurfaceGeometry(&gdi.Surface,0,16)); /* unsupported bpp */
     gdi.Surface.Size=767;CHECK(!WddmSurfaceGeometry(&gdi.Surface,0,4));
     gdi.Surface.Size=~0ull;CHECK(!WddmSurfaceGeometry(&gdi.Surface,0,4));
     gdi.Surface.Size=1024;gdi.Surface.Version=2;

@@ -40,7 +40,7 @@ static __inline unsigned long WddmSurfaceFormatBpp(unsigned long Format,unsigned
     case BC250_SURFACE_COMPOSED:
         admitted=amdgpu_wddm_surface_admit(row,AMDGPU_WDDM_SURFACE_COMPOSED);
         if (!admitted) admitted=amdgpu_wddm_surface_admit(row,AMDGPU_WDDM_SURFACE_SCANOUT_PRIMARY);
-        if (!admitted) return Format==BC250_FORMAT_X8B8G8R8 ? 4 : 0;
+        if (!admitted) return Format==BC250_FORMAT_X8B8G8R8 ? 4 : (Format==BC250_FORMAT_R5G6B5 ? 2 : 0);
         break;
     case BC250_SURFACE_GDI:
         if (Format==AMDGPU_WDDM_D3DDDI_A8) return 1;

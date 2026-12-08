@@ -390,6 +390,22 @@ static void CrossAdapterOpen(void)
     call = Call(kinds, 1);
     g_info[0].pPrivateDriverData = &bad6; g_info[0].PrivateDriverDataSize = sizeof(bad6);
     CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_INVALID_PARAMETER && !g_info[0].hDeviceSpecificAllocation);
+    /* Type-0 32-byte LB7A with R5G6B5 (2 bpp, no E26R present at OpenAllocation) succeeds, while scanout stays refused. */
+    {
+        BC250_WDDM_ALLOCATION_PRIVATE r565;
+        memset(&r565, 0, sizeof(r565));
+        r565.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; r565.Version = 1;
+        r565.Width = 32; r565.Height = 32; r565.Format = BC250_FORMAT_R5G6B5;
+        CHECK(WddmCrossAdapterTextureLayout(32, 32, 2, &r565.Pitch, &r565.Size));
+        CHECK(r565.Pitch == 128 && r565.Size == 4096);
+        CHECK(WddmSurfaceFormatBpp(BC250_FORMAT_R5G6B5, BC250_SURFACE_SCANOUT) == 0);
+        call = Call(kinds, 1);
+        g_info[0].pPrivateDriverData = &r565; g_info[0].PrivateDriverDataSize = sizeof(r565);
+        CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_SUCCESS);
+        o = WddmObject(g_info[0].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+        CHECK(o && o->GdiType == 0 && o->Allocation.Format == BC250_FORMAT_R5G6B5 && o->Allocation.Pitch == 128);
+        CloseAll(1);
+    }
     Teardown();
 }
 
