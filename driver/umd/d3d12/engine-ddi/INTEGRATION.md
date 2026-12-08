@@ -139,7 +139,7 @@ is answered: 1091 (0110), because a runtime asks it of a 0092 driver ("Shader mo
 | 1067 | 0050_HARDWARE_SCHEDULING_CAPS | answered | table below |
 | 1068 | QUERY_META_COMMAND_CAPS_0061 | E_NOTIMPL | the payload names a CommandId (H:17859-17866) from EnumerateMetaCommands, which reports none ("Query slots around CreateDevice" below) |
 | 1069 | EXECUTECOMMANDLISTS_PARALLELISM | answered | table below |
-| 1070 | SAMPLER_FEEDBACK_0073 | E_NOTIMPL | a per-resource query of the feedback map size (H:9428-9437). 1006 reports SamplerFeedbackTier NOT_SUPPORTED |
+| 1070 | SAMPLER_FEEDBACK_0073 | conditional | answers when `SamplerFeedbackTier >= 0.9` (per-resource feedback map size, H:9428-9437); `E_NOTIMPL` when `SamplerFeedbackTier` is `NOT_SUPPORTED` |
 | 1071 | 0073_SUPPORT_BATCHED_MARKERS | answered | table below |
 | 1072, 1073 | 0074_PROTECTED_RESOURCE_SESSION_TYPE_COUNT, _TYPES | E_NOTIMPL | asked only when 1057 reports SUPPORTED (DDI-ref ne-d3d12umddi-d3d12ddicaps_type.md:159, :163). 1057 reports NONE |
 | 1074 | 0081_3DPIPELINESUPPORT1 | answered | table below |

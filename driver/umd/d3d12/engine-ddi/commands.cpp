@@ -681,7 +681,7 @@ void APIENTRY resolve_subresource_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_H
     if (mode == D3D12DDI_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK_0073 ||
         mode == D3D12DDI_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK_0073) {
         if (!c->sampler_feedback_supported) return c->report_list(l->rt, E_NOTIMPL);
-    } else if (mode > D3D12DDI_RESOLVE_MODE_AVERAGE) {
+    } else if (static_cast<UINT>(mode) > static_cast<UINT>(D3D12DDI_RESOLVE_MODE_AVERAGE)) {
         return c->report_list(l->rt, E_NOTIMPL);
     }
     auto* d = record_of<ResourceRecord>(dst.pDrvPrivate, Tag::Resource, c);

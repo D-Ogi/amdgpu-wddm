@@ -422,9 +422,9 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
     //   ProgrammableSamplePositionsTier (pfnSetSamplePositions forwards, but the engine behind it is a stub),
     //   RaytracingTier (restricted collection imports
     //   refuse, indirect DispatchRays needs the
-    //   fork's engine fix; the state object description is unmeasured, INTEGRATION.md "Ray tracing state objects"), the VRS fields
-    //   (pfnRSSetShadingRate, pfnRSSetShadingRateImage), SamplerFeedbackTier
-    //   (pfnCreateSamplerFeedbackUnorderedAccessView).
+    //   fork's engine fix; the state object description is unmeasured, INTEGRATION.md "Ray tracing state objects").
+    //   VRS (L65/L66) and SamplerFeedbackTier (D117/L54/GetCaps 1070) are wired dynamically below and gated by
+    //   M922 native provenance / engine options / subtractive bisect switches.
     //   BackgroundProcessingSupported: the engine answers FALSE itself and its SetBackgroundProcessingMode is a
     //   stub that returns E_NOTIMPL (vkd3d-proton device.c, d3d12_device_SetBackgroundProcessingMode and
     //   d3d12_device_caps_init_feature_options6), so there is no mode to apply; D114 is the shell's slot and
@@ -456,10 +456,10 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
         (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
          c.options6.PerPrimitiveShadingRateSupportedWithViewportIndexing) ? TRUE : FALSE;
     o.VariableRateShadingSumCombinerSupported =
-        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 &&
+        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
          c.options10.VariableRateShadingSumCombinerSupported) ? TRUE : FALSE;
     o.MeshShaderPerPrimitiveShadingRateSupported =
-        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 && mesh_shaders(c) &&
+        (o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 && mesh_shaders(c) &&
          c.options10.MeshShaderPerPrimitiveShadingRateSupported) ? TRUE : FALSE;
     // Mesh shaders: the engine's own tier, which it derives from VK_EXT_mesh_shader and the two features it needs
     // (vkd3d-proton device.c, d3d12_device_determine_mesh_shader_tier: meshShader and taskShader both VK_TRUE, else

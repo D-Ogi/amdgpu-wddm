@@ -2374,7 +2374,8 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
           noop_caps,
           [](const engine_ddi::AdapterCaps*, const D3D12DDI_D3D12_OPTIONS_DATA_0089& o) {
               return o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 &&
-                     o.ShadingRateImageTileSize == 0 && !o.PerPrimitiveShadingRateSupportedWithViewportIndexing;
+                     o.ShadingRateImageTileSize == 0 && !o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                     !o.VariableRateShadingSumCombinerSupported && !o.MeshShaderPerPrimitiveShadingRateSupported;
           });
     run_d("D3b (VRS off)",
           [](Answers& a) { a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED; },
@@ -2481,7 +2482,8 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
             want_tier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED
                 ? (!o.AdditionalShadingRatesSupported && !o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
                    !o.VariableRateShadingSumCombinerSupported && !o.MeshShaderPerPrimitiveShadingRateSupported)
-                : (!o.PerPrimitiveShadingRateSupportedWithViewportIndexing);
+                : (!o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                   !o.VariableRateShadingSumCombinerSupported && !o.MeshShaderPerPrimitiveShadingRateSupported);
         check(hr4 == S_OK && hro == S_OK && tier_ok && companion_ok && l4 == D3D12DDI_3DPIPELINELEVEL_12_1,
               "Profile %s: VRS tier=%d (want %d), tile=%u (want %u), 1074=%d",
               name, static_cast<int>(o.VariableShadingRateTier), static_cast<int>(want_tier),
