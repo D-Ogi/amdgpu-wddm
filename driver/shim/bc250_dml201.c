@@ -80,7 +80,10 @@ static int validInput(const BC250_DML201_INPUT *i, int single)
         i->DentistVcoKhz < 1000000 || i->DentistVcoKhz > 6000000 ||
         i->Output > BC250_DML201_DP ||
         (i->Output == BC250_DML201_DP && i->DpLanes != 1 && i->DpLanes != 2 && i->DpLanes != 4) ||
-        i->CursorWidth > 256 || i->AudioSampleRateKhz > 192)
+        i->CursorWidth > 256 || i->AudioSampleRateKhz > 192 ||
+        i->OutputFormat > BC250_DML201_OUT_YCBCR420 ||
+        (i->OutputBpc != 0 && i->OutputBpc != 8 && i->OutputBpc != 10) ||
+        i->ZeroDownspread > 1)
         return 0;
     return 1;
 }
@@ -141,8 +144,21 @@ static void pipeInput(const BC250_DML201_INPUT *i, display_e2e_pipe_params_st *p
     }
     p->clks_cfg.refclk_mhz = i->DchubRefClockKhz / 1000.0;
     p->dout.output_type = i->Output == BC250_DML201_DP ? dm_dp : dm_hdmi;
-    p->dout.output_format = dm_444; p->dout.output_bpp = 24;
-    p->dout.output_bpc = 8; p->dout.dp_lanes = (int)i->DpLanes;
+    {
+        unsigned int bpc = (i->OutputBpc == 10u) ? 10u : 8u;
+        p->dout.output_bpc = (int)bpc;
+        if (i->OutputFormat == BC250_DML201_OUT_YCBCR422) {
+            p->dout.output_format = dm_n422;
+            p->dout.output_bpp = (double)(bpc * 2u);
+        } else if (i->OutputFormat == BC250_DML201_OUT_YCBCR420) {
+            p->dout.output_format = dm_420;
+            p->dout.output_bpp = (double)((bpc * 3u) / 2u);
+        } else {
+            p->dout.output_format = dm_444;
+            p->dout.output_bpp = (double)(bpc * 3u);
+        }
+    }
+    p->dout.dp_lanes = (int)i->DpLanes;
     p->dout.dp_rate = dm_dp_rate_na; p->dout.dsc_input_bpc = 12;
     p->dout.max_audio_sample_rate = (int)i->AudioSampleRateKhz;
 }
@@ -260,6 +276,25 @@ static int groupPipeInput(const BC250_DML201_INPUT *timing,
     return 1;
 }
 
+static unsigned int dentistDidFromClock(unsigned int vcoKhz, unsigned int clockKhz)
+{
+    unsigned long long divider;
+    unsigned int did;
+    if (!vcoKhz || !clockKhz) return 0u;
+    divider = (4ULL * (unsigned long long)vcoKhz) / (unsigned long long)clockKhz;
+    if (divider < 64ULL) {
+        did = (divider < 8ULL) ? 0x08u : (0x08u + (unsigned int)(divider - 8ULL));
+    } else if (divider < 128ULL) {
+        did = 0x40u + (unsigned int)((divider - 64ULL) / 2ULL);
+    } else if (divider < 248ULL) {
+        did = 0x60u + (unsigned int)((divider - 128ULL) / 4ULL);
+    } else {
+        unsigned long long step = (divider - 248ULL) / 264ULL;
+        did = (step >= 1ULL) ? 0x7Fu : 0x7Eu;
+    }
+    return did > 0x7Fu ? 0x7Fu : did;
+}
+
 static int planPipes(const BC250_DML201_INPUT *input,
                      const BC250_DML201_PLANE_INPUT *planes, unsigned int count,
                      void *workspace, size_t bytes, BC250_DML201_PLAN *plan)
@@ -277,6 +312,10 @@ static int planPipes(const BC250_DML201_INPUT *input,
     memset(w,0,sizeof(*w));
     lib=&w->Lib; p=w->Pipe; o=w->Plan;
     lib->logger=&w->Logger; lib->ip=dcn201_ip; lib->soc=dcn201_soc;
+    if (input->ZeroDownspread == 1u) {
+        lib->soc.downspread_percent = 0.0;
+        lib->soc.dcn_downspread_percent = 0.0;
+    }
     lib->project=DML_PROJECT_DCN201;
     /* One physical DPP per supplied plane, one shared OTG. No hidden split. */
     lib->ip.max_num_dpp=count; lib->ip.max_num_otg=1;
@@ -344,6 +383,13 @@ static int planPipes(const BC250_DML201_INPUT *input,
             !o[n].VUpdateWidth || !o[n].DispClockKhz || !o[n].DppClockKhz) goto done;
         o[n].Destination=p[n].pipe.dest;
         if (n) memcpy(o[n].Watermarks,o[0].Watermarks,sizeof(o[n].Watermarks));
+        o[n].DispClkDid = dentistDidFromClock(input->DentistVcoKhz, o[n].DispClockKhz);
+        o[n].DppClkDid = dentistDidFromClock(input->DentistVcoKhz, o[n].DppClockKhz);
+        for (k = 0u; k < 4u; ++k) {
+            unsigned long long ns = (unsigned long long)o[n].Watermarks[k].DramClockChangeNs;
+            unsigned long long refKhz = (unsigned long long)input->DchubRefClockKhz;
+            o[n].WmDramRefCycles[k] = (unsigned int)((ns * refKhz + 999999ULL) / 1000000ULL);
+        }
     }
     result=BC250_DML201_OK;
 done:

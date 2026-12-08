@@ -14,6 +14,11 @@ enum { BC250_DML201_HDMI = 0, BC250_DML201_DP = 1 };
  * the plan it always had. RGB64 is 8 bytes a pixel, fixed or floating point
  * (dm_444_64: dcn20_populate_dml_pipes_from_context, dcn20_fpu.c). */
 enum { BC250_DML201_SOURCE_RGB32 = 0, BC250_DML201_SOURCE_RGB64 = 1 };
+enum {
+    BC250_DML201_OUT_RGB444   = 0, /* Default (zero-init): 8 bpc RGB 4:4:4 (24 bpp) */
+    BC250_DML201_OUT_YCBCR422 = 1, /* Native YCbCr 4:2:2 (16 bpp @ 8 bpc, 20 bpp @ 10 bpc) */
+    BC250_DML201_OUT_YCBCR420 = 2  /* YCbCr 4:2:0 (12 bpp @ 8 bpc, 15 bpp @ 10 bpc) */
+};
 typedef struct BC250_DML201_INPUT {
     unsigned int HActive, HTotal, HFrontPorch, HSyncWidth;
     unsigned int VActive, VTotal, VFrontPorch, VSyncWidth;
@@ -30,9 +35,14 @@ typedef struct BC250_DML201_INPUT {
     unsigned int HTaps, VTaps;
     /* BD-407: BC250_DML201_SOURCE_*. PitchPixels counts pixels of this
      * format, and a row is a whole number of 256-byte blocks: a multiple of 64
-     * pixels for RGB32, of 32 pixels for RGB64. The output stays 8-bpc RGB.
-     * PlanGroup refuses RGB64: each of its planes names its own storage. */
+     * pixels for RGB32, of 32 pixels for RGB64. The output stays 8-bpc RGB
+     * unless OutputFormat/OutputBpc are specified. PlanGroup refuses RGB64:
+     * each of its planes names its own storage. */
     unsigned int SourceFormat;
+    /* Generic output-format and downspread extensions (zero-init preserves BC-250 defaults). */
+    unsigned int OutputFormat;    /* BC250_DML201_OUT_*; 0 = RGB444 */
+    unsigned int OutputBpc;       /* 0 or 8 = 8 bpc; 10 = 10 bpc */
+    unsigned int ZeroDownspread;  /* 0 = bbox default 0.3%; 1 = 0.0% */
 } BC250_DML201_INPUT;
 typedef struct BC250_DML201_WATERMARKS {
     unsigned int UrgentNs, StutterEnterExitNs, StutterExitNs;
@@ -49,6 +59,10 @@ typedef struct BC250_DML201_PLAN {
     display_ttu_regs_st Ttu;
     display_pipe_dest_params_st Destination;
     BC250_DML201_WATERMARKS Watermarks[4];
+    /* Diagnostic DCN201 clock divider IDs and DRAM clock-change refclk cycles. */
+    unsigned int DispClkDid;          /* DCN201 DENTIST divider ID for DispClockKhz (0 if uncomputed) */
+    unsigned int DppClkDid;           /* DCN201 DENTIST divider ID for DppClockKhz (0 if uncomputed) */
+    unsigned int WmDramRefCycles[4];  /* Ceiling(DramClockChangeNs * DchubRefClockKhz / 1e6) per state A..D */
 } BC250_DML201_PLAN;
 size_t Bc250Dml201WorkspaceSize(void);
 /* Workspace must be naturally aligned, private to this call, and at least the

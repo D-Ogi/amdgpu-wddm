@@ -119,5 +119,75 @@ int main(void)
         s=lab;s.ViewportWidth=1280;s.ViewportHeight=720;s.RecoutWidth=1920;s.RecoutHeight=1080;s.HTaps=s.VTaps=4;
         s.PitchPixels=1216;CHECK(Bc250Dml201Plan(&s,workspace,size,&again)==BC250_DML201_INVALID);
     }
+    {
+        /* Phase 2.2 generic DML201 extensions:
+         * 1. Zero-init BC-250 modes (1080p60, 1440p144, 4K60) stay bit-identical to explicit RGB444 8bpc defaults. */
+        BC250_DML201_INPUT m1440, m4k, explicitDef;
+        BC250_DML201_PLAN p1080a, p1080b, p1440a, p1440b, p4ka, p4kb;
+        memset(&m1440, 0, sizeof(m1440));
+        m1440.HActive=2560; m1440.HTotal=2720; m1440.HFrontPorch=48; m1440.HSyncWidth=32;
+        m1440.VActive=1440; m1440.VTotal=1525; m1440.VFrontPorch=3; m1440.VSyncWidth=5;
+        m1440.PixelClockKhz=597000; m1440.PitchPixels=2560; m1440.Output=BC250_DML201_DP;
+        m1440.DpLanes=4; m1440.DchubRefClockKhz=48000; m1440.DentistVcoKhz=3000000;
+        memset(&m4k, 0, sizeof(m4k));
+        m4k.HActive=3840; m4k.HTotal=4400; m4k.HFrontPorch=176; m4k.HSyncWidth=88;
+        m4k.VActive=2160; m4k.VTotal=2250; m4k.VFrontPorch=8; m4k.VSyncWidth=10;
+        m4k.PixelClockKhz=594000; m4k.PitchPixels=3840; m4k.Output=BC250_DML201_DP;
+        m4k.DpLanes=4; m4k.DchubRefClockKhz=48000; m4k.DentistVcoKhz=3000000;
+
+        CHECK(Bc250Dml201Plan(&i, workspace, size, &p1080a) == BC250_DML201_OK);
+        explicitDef = i; explicitDef.OutputFormat = BC250_DML201_OUT_RGB444; explicitDef.OutputBpc = 8; explicitDef.ZeroDownspread = 0;
+        CHECK(Bc250Dml201Plan(&explicitDef, workspace, size, &p1080b) == BC250_DML201_OK);
+        CHECK(memcmp(&p1080a, &p1080b, sizeof(p1080a)) == 0);
+        /* Golden 1080p60 BC-250 values: clocks=150435/148946, VStartup=20, VReady=340, VUpdateOffset=550, VUpdateWidth=255 */
+        CHECK(p1080a.DispClockKhz == 150435 && p1080a.DppClockKhz == 148946);
+        CHECK(p1080a.VStartup == 20 && p1080a.VReady == 340 && p1080a.VUpdateOffset == 550 && p1080a.VUpdateWidth == 255);
+        CHECK(p1080a.DispClkDid >= 0x08u && p1080a.DispClkDid <= 0x7Fu);
+        CHECK(p1080a.DppClkDid >= 0x08u && p1080a.DppClkDid <= 0x7Fu);
+        CHECK(p1080a.WmDramRefCycles[0] > 0u);
+
+        CHECK(Bc250Dml201Plan(&m1440, workspace, size, &p1440a) == BC250_DML201_OK);
+        explicitDef = m1440; explicitDef.OutputFormat = BC250_DML201_OUT_RGB444; explicitDef.OutputBpc = 8;
+        CHECK(Bc250Dml201Plan(&explicitDef, workspace, size, &p1440b) == BC250_DML201_OK);
+        CHECK(memcmp(&p1440a, &p1440b, sizeof(p1440a)) == 0);
+
+        CHECK(Bc250Dml201Plan(&m4k, workspace, size, &p4ka) == BC250_DML201_OK);
+        explicitDef = m4k; explicitDef.OutputFormat = BC250_DML201_OUT_RGB444; explicitDef.OutputBpc = 8;
+        CHECK(Bc250Dml201Plan(&explicitDef, workspace, size, &p4kb) == BC250_DML201_OK);
+        CHECK(memcmp(&p4ka, &p4kb, sizeof(p4ka)) == 0);
+
+        /* 2. YCbCr 4:2:2 + ZeroDownspread=1 at 4K@120 (1188 MHz) over 4-lane DP */
+        {
+            BC250_DML201_INPUT frl;
+            BC250_DML201_PLAN frlPlan;
+            memset(&frl, 0, sizeof(frl));
+            frl.HActive=3840; frl.HTotal=4400; frl.HFrontPorch=176; frl.HSyncWidth=88;
+            frl.VActive=2160; frl.VTotal=2250; frl.VFrontPorch=8; frl.VSyncWidth=10;
+            frl.PixelClockKhz=1188000; frl.PitchPixels=3840;
+            frl.Output=BC250_DML201_DP; frl.DpLanes=4;
+            frl.DchubRefClockKhz=48000; frl.DentistVcoKhz=3000000;
+            frl.OutputFormat=BC250_DML201_OUT_YCBCR422; frl.OutputBpc=8; frl.ZeroDownspread=1;
+            status = Bc250Dml201Plan(&frl, workspace, size, &frlPlan);
+            printf("4k120 ycbcr422 status=%d valid=%u disp=%u(did=%u) dpp=%u(did=%u) wm0=%u\n",
+                status, frlPlan.Valid, frlPlan.DispClockKhz, frlPlan.DispClkDid,
+                frlPlan.DppClockKhz, frlPlan.DppClkDid, frlPlan.WmDramRefCycles[0]);
+            CHECK(status == BC250_DML201_OK);
+            CHECK(frlPlan.Valid == 1);
+            CHECK(frlPlan.DispClkDid >= 0x08u && frlPlan.DispClkDid <= 0x7Fu);
+            CHECK(frlPlan.DppClkDid >= 0x08u && frlPlan.DppClkDid <= 0x7Fu);
+            CHECK(frlPlan.WmDramRefCycles[0] > 0u);
+        }
+
+        /* 3. Invalid OutputFormat / OutputBpc / ZeroDownspread rejected cleanly */
+        bad = i; bad.OutputFormat = 3u;
+        CHECK(Bc250Dml201Plan(&bad, workspace, size, &again) == BC250_DML201_INVALID);
+        CHECK(again.Valid == 0);
+        bad = i; bad.OutputBpc = 12u;
+        CHECK(Bc250Dml201Plan(&bad, workspace, size, &again) == BC250_DML201_INVALID);
+        CHECK(again.Valid == 0);
+        bad = i; bad.ZeroDownspread = 2u;
+        CHECK(Bc250Dml201Plan(&bad, workspace, size, &again) == BC250_DML201_INVALID);
+        CHECK(again.Valid == 0);
+    }
     free(workspace);printf("dml201: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }
