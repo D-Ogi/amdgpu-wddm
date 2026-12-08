@@ -50,7 +50,8 @@ public:
     // S_FALSE means paging/import are pending; only finish_surface S_OK is publishable.
     HRESULT begin_surface(const RuntimeSurfaceRequest &,const D3D11_TEXTURE2D_DESC1 &,RuntimeSurface *&out);
     HRESULT adopt_surface(RuntimeSurfaceAllocation &,const BC250_WDDM_ALLOCATION_PRIVATE &,
-        const D3D11_TEXTURE2D_DESC1 &,RuntimeSurface *&out,const BC250_WDDM_NV12_PRIVATE *nv12=nullptr);
+        const D3D11_TEXTURE2D_DESC1 &,RuntimeSurface *&out,const BC250_WDDM_NV12_PRIVATE *nv12=nullptr,
+        bool crossAdapter=false);
     // BD-373 step 3: a shared resource of the ENGINE LAYOUT form (runtime-engine-resource.h), created or opened. Same
     // ownership rule as begin_surface; *why names a refusal for the DDI's refusal line.
     HRESULT begin_engine_surface(HANDLE runtime_resource,const EngineResourceDesc &,RuntimeSurface *&out,const char **why);

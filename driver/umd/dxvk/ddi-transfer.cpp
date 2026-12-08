@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ddi-transfer.h"
+#include <cstring>
 namespace bc250::umd {
 HRESULT convert_copy_box(const D3D10_DDI_BOX *s,D3D11_BOX &out,bool &empty) {
     empty=false;
@@ -24,25 +25,69 @@ HRESULT convert_copy_flags(UINT flags,UINT &out) {
 }
 namespace {
 DeviceOwner &owner(D3D10DDI_HDEVICE h) { return *static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner; }
+DdiResource *ddi_resource(D3D10DDI_HRESOURCE h) { return static_cast<DdiResource *>(h.pDrvPrivate); }
 ID3D11Resource *resource(D3D10DDI_HRESOURCE h) {
-    auto *s=static_cast<DdiResource *>(h.pDrvPrivate); return s ? s->object : nullptr;
+    auto *s=ddi_resource(h); return s ? s->object : nullptr;
+}
+// BD-453: sync a non-256B-pitch or non-COMPOSED cross-adapter surface between its aperture allocation and its
+// private DXVK shadow texture via Lock2/Unlock2.
+void sync_from_cross_adapter_bridge(DeviceOwner &dev,ID3D11DeviceContext4 &c,RuntimeSurface &surface) {
+    if (!surface.cpu_bridge || !surface.shadow_texture || !surface.allocation.allocation) return;
+    auto &rt=dev.runtime();
+    if (!rt.KTCallbacks.pfnLock2Cb || !rt.KTCallbacks.pfnUnlock2Cb) return;
+    D3DDDICB_LOCK2 lk{}; lk.hAllocation=surface.allocation.allocation;
+    if (FAILED(rt.KTCallbacks.pfnLock2Cb(rt.hDevice,&lk)) || !lk.pData) return;
+    c.UpdateSubresource1(surface.shadow_texture,0,nullptr,lk.pData,surface.pitch,0,0);
+    D3DDDICB_UNLOCK2 ulk{}; ulk.hAllocation=surface.allocation.allocation;
+    (void)rt.KTCallbacks.pfnUnlock2Cb(rt.hDevice,&ulk);
+}
+void sync_to_cross_adapter_bridge(DeviceOwner &dev,ID3D11DeviceContext4 &c,RuntimeSurface &surface) {
+    if (!surface.cpu_bridge || !surface.shadow_texture || !surface.staging_texture || !surface.allocation.allocation) return;
+    auto &rt=dev.runtime();
+    if (!rt.KTCallbacks.pfnLock2Cb || !rt.KTCallbacks.pfnUnlock2Cb) return;
+    c.CopyResource(surface.staging_texture,surface.shadow_texture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(c.Map(surface.staging_texture,0,D3D11_MAP_READ,0,&mapped)) || !mapped.pData) return;
+    D3DDDICB_LOCK2 lk{}; lk.hAllocation=surface.allocation.allocation;
+    if (SUCCEEDED(rt.KTCallbacks.pfnLock2Cb(rt.hDevice,&lk)) && lk.pData) {
+        const UINT rowBytes=surface.desc.Width*surface.bpp;
+        const auto *srcBytes=static_cast<const unsigned char *>(mapped.pData);
+        auto *dstBytes=static_cast<unsigned char *>(lk.pData);
+        for (UINT row=0;row<surface.desc.Height;++row)
+            std::memcpy(dstBytes+size_t(row)*surface.pitch,srcBytes+size_t(row)*mapped.RowPitch,rowBytes);
+        D3DDDICB_UNLOCK2 ulk{}; ulk.hAllocation=surface.allocation.allocation;
+        (void)rt.KTCallbacks.pfnUnlock2Cb(rt.hDevice,&ulk);
+    }
+    c.Unmap(surface.staging_texture,0);
 }
 void APIENTRY copy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE dst,D3D10DDI_HRESOURCE src) {
     enter_context(h,[&](ID3D11DeviceContext4 &c) {
-        auto *d=resource(dst); auto *s=resource(src);
+        auto *dr=ddi_resource(dst); auto *sr=ddi_resource(src);
+        auto *d=dr ? dr->object : nullptr; auto *s=sr ? sr->object : nullptr;
         if (!d || !s) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
+        if (sr->runtime_surface && sr->runtime_surface->cpu_bridge)
+            sync_from_cross_adapter_bridge(owner(h),c,*sr->runtime_surface);
         c.CopyResource(d,s);
+        if (dr->runtime_surface && dr->runtime_surface->cpu_bridge)
+            sync_to_cross_adapter_bridge(owner(h),c,*dr->runtime_surface);
     });
 }
 void APIENTRY region(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE dst,UINT dstSub,UINT x,UINT y,UINT z,
     D3D10DDI_HRESOURCE src,UINT srcSub,const D3D10_DDI_BOX *box,UINT flags) {
     enter_context(h,[&](ID3D11DeviceContext4 &c) {
-        auto *d=resource(dst); auto *s=resource(src);
+        auto *dr=ddi_resource(dst); auto *sr=ddi_resource(src);
+        auto *d=dr ? dr->object : nullptr; auto *s=sr ? sr->object : nullptr;
         D3D11_BOX converted{}; bool empty=false; UINT copyFlags=0;
         HRESULT hr=convert_copy_box(box,converted,empty);
         if (SUCCEEDED(hr)) hr=convert_copy_flags(flags,copyFlags);
         if (FAILED(hr) || !d || !s) { report_ddi_error(owner(h),FAILED(hr) ? hr : D3DDDIERR_DEVICEREMOVED); return; }
-        if (!empty) c.CopySubresourceRegion1(d,dstSub,x,y,z,s,srcSub,box ? &converted : nullptr,copyFlags);
+        if (!empty) {
+            if (sr->runtime_surface && sr->runtime_surface->cpu_bridge)
+                sync_from_cross_adapter_bridge(owner(h),c,*sr->runtime_surface);
+            c.CopySubresourceRegion1(d,dstSub,x,y,z,s,srcSub,box ? &converted : nullptr,copyFlags);
+            if (dr->runtime_surface && dr->runtime_surface->cpu_bridge)
+                sync_to_cross_adapter_bridge(owner(h),c,*dr->runtime_surface);
+        }
     });
 }
 void APIENTRY update(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE dst,UINT sub,const D3D10_DDI_BOX *box,

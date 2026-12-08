@@ -32,14 +32,22 @@ HRESULT begin_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &q
     const RuntimeSurfacePreparation *prepare) {
     if (out.phase!=SurfacePhase::empty || out.owner) return E_UNEXPECTED;
     const bool planar=desc.Format==DXGI_FORMAT_NV12;
+    CrossAdapterSurfaceFormat ca{};
+    const bool validFormat=planar ? (request.surface.Format==BC250_NV12_D3DDDI_FORMAT && preparation_valid(prepare))
+        : (request.cross_adapter ? runtime_cross_adapter_format(request.surface.Format,desc.Format,ca)
+                                 : runtime_surface_format(request.surface.Format,desc.Format)!=nullptr);
     if (!runtime.domain.entered() || !queue.queue || !queue.sync || !queue.cpu ||
         desc.Width!=request.surface.Width || desc.Height!=request.surface.Height ||
         desc.MipLevels!=1 || desc.ArraySize!=1 || desc.SampleDesc.Count!=1 || desc.SampleDesc.Quality ||
-        !(planar ? request.surface.Format==BC250_NV12_D3DDDI_FORMAT && preparation_valid(prepare) :
-          runtime_surface_format(request.surface.Format,desc.Format)!=nullptr)) return E_INVALIDARG;
+        !validFormat) return E_INVALIDARG;
     out.owner=&runtime; out.queue=queue; out.desc=desc;
     out.primary=request.primary; out.vidpn_source=request.vidpn_source;
     out.scanout=(request.texture.Access&BC250_SURFACE_RESOURCE_SCANOUT)!=0;
+    out.cross_adapter=request.cross_adapter;
+    if (request.cross_adapter) {
+        out.bpp=ca.bytes_per_pixel;
+        out.cpu_bridge=(request.surface.Pitch%256u)!=0 || runtime_surface_format(desc.Format)==nullptr;
+    }
     out.phase=SurfacePhase::failed;
     RuntimeSurfaceRequest actual=request;
     HRESULT hr=S_OK;
@@ -69,15 +77,18 @@ HRESULT begin_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &q
 HRESULT adopt_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &queue,
     RuntimeSurfaceAllocation &allocation,const BC250_WDDM_ALLOCATION_PRIVATE &metadata,
     const D3D11_TEXTURE2D_DESC1 &desc,RuntimeSurface &out,const BC250_WDDM_NV12_PRIVATE *nv12,
-    const RuntimeSurfacePreparation *prepare) {
+    const RuntimeSurfacePreparation *prepare,bool crossAdapter) {
     if (out.phase!=SurfacePhase::empty || out.owner) return E_UNEXPECTED;
     const auto *row=runtime_surface_format(metadata.Format,desc.Format);
+    CrossAdapterSurfaceFormat ca{};
+    const bool caMatch=crossAdapter && runtime_cross_adapter_format(metadata.Format,desc.Format,ca);
     const bool planar=desc.Format==DXGI_FORMAT_NV12;
+    const UINT bpp=caMatch ? ca.bytes_per_pixel : (row ? row->bytes_per_pixel : 0u);
     if (!runtime.domain.entered() || !runtime.hDevice || !queue.queue || !queue.sync || !queue.cpu ||
         !allocation.allocation || !allocation.runtime_resource ||
         !(planar ? nv12 && Bc250Nv12PrivateValid(nv12,sizeof(*nv12)) && preparation_valid(prepare) &&
                     !std::memcmp(&nv12->Surface,&metadata,sizeof(metadata)) :
-                  row && runtime_surface_geometry(metadata,row->bytes_per_pixel)) ||
+                  bpp && runtime_surface_geometry(metadata,bpp)) ||
         desc.Width!=metadata.Width || desc.Height!=metadata.Height || desc.MipLevels!=1 || desc.ArraySize!=1 ||
         desc.SampleDesc.Count!=1 || desc.SampleDesc.Quality)
         return E_INVALIDARG;
@@ -93,6 +104,11 @@ HRESULT adopt_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &q
         out.texture=prepared; out.nv12=*nv12;
     }
     out.owner=&runtime; out.queue=queue; out.desc=desc;
+    out.cross_adapter=crossAdapter;
+    if (crossAdapter) {
+        out.bpp=bpp;
+        out.cpu_bridge=(metadata.Pitch%256u)!=0 || !row;
+    }
     out.pitch=metadata.Pitch; out.bytes=metadata.Size;
     out.allocation=allocation; allocation={};
     out.phase=SurfacePhase::failed;
@@ -176,6 +192,12 @@ HRESULT finish_runtime_surface(VkDevice device,const RuntimeImageDispatch &vk,
         surface.phase=SurfacePhase::ready;
         return S_OK;
     }
+    if (surface.cpu_bridge) {
+        // Non-256B-pitch or non-COMPOSED cross-adapter surface: backed by private DXVK shadow + staging textures
+        // created by the DDI caller and synced to the aperture allocation through Lock2/Unlock2.
+        surface.phase=SurfacePhase::ready;
+        return S_OK;
+    }
     hr=surface.nv12.Surface.Version==BC250_WDDM_NV12_VERSION
         ? bind_runtime_nv12(*surface.owner,device,vk,engine,properties,surface.desc,imported,surface.texture)
         : create_runtime_texture(*surface.owner,device,vk,engine,properties,surface.desc,
@@ -196,8 +218,28 @@ HRESULT close_runtime_surface(HostBridge &bridge,VkDevice device,const RuntimeIm
     if (bridge.device!=surface.owner) return E_INVALIDARG;
     if (surface.form==SurfaceForm::engine_layout && !resource) return E_INVALIDARG;
     surface.phase=SurfacePhase::closing;
-    HRESULT hr=surface.form==SurfaceForm::engine_layout ? close_engine_resource(bridge,device,*resource,surface.engine) :
-        close_runtime_texture(bridge,device,vk,engine,surface.texture);
+    HRESULT hr=S_OK;
+    if (surface.cpu_bridge) {
+        const auto ended=[&](HRESULT status) { return device_lost_status(status) && settle_device_work(bridge,0); };
+        if (surface.shadow_texture) {
+            if (engine.wait) {
+                hr=engine.wait(engine.engine,surface.shadow_texture);
+                if (FAILED(hr) && !ended(hr)) return hr;
+            }
+            surface.shadow_texture->Release(); surface.shadow_texture=nullptr;
+        }
+        if (surface.staging_texture) {
+            if (engine.wait) {
+                hr=engine.wait(engine.engine,surface.staging_texture);
+                if (FAILED(hr) && !ended(hr)) return hr;
+            }
+            surface.staging_texture->Release(); surface.staging_texture=nullptr;
+        }
+        hr=S_OK;
+    } else {
+        hr=surface.form==SurfaceForm::engine_layout ? close_engine_resource(bridge,device,*resource,surface.engine) :
+            close_runtime_texture(bridge,device,vk,engine,surface.texture);
+    }
     if (hr!=S_OK) return hr;
     // Deallocate2 with flags zero owns VA retirement and defers allocation
     // destruction behind queued work. Explicit FreeGpuVirtualAddress here could
@@ -211,6 +253,7 @@ HRESULT close_runtime_surface(HostBridge &bridge,VkDevice device,const RuntimeIm
     }
     surface.mapping={};
     surface.owner=nullptr; surface.queue={}; surface.desc={}; surface.pitch=0; surface.bytes=0;
+    surface.cross_adapter=false; surface.cpu_bridge=false; surface.bpp=0;
     surface.nv12={}; surface.texture.preparedInfo={}; surface.texture.preparedLayout={};
     surface.engine={}; surface.form=SurfaceForm::linear;
     surface.phase=SurfacePhase::empty;

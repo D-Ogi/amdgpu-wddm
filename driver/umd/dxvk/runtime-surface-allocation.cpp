@@ -17,6 +17,22 @@ HRESULT allocate_runtime_surface(RuntimeDevice &device,const RuntimeSurfaceReque
     // DISPLAYABLE in place of PRIMARY (driver/kmd/surface_resource_private.h).
     const bool displayableScanout=request.scanout && !request.primary;
     const bool nv12=request.surface.Format==BC250_NV12_D3DDDI_FORMAT;
+    auto texture=request.texture;
+    const bool extended=texture.Magic!=0;
+    if (request.cross_adapter) {
+        if (!request.shared || request.primary || request.cpu_read || request.scanout || request.displayable ||
+            request.no_cpu_access || nv12 || !extended) return E_INVALIDARG;
+        CrossAdapterSurfaceFormat ca{};
+        if (!runtime_cross_adapter_format_by_d3dddi(request.surface.Format,ca)) return E_NOTIMPL;
+        if ((request.surface.Pitch&(BC250_CROSS_ADAPTER_PITCH_ALIGN-1)) ||
+            !runtime_surface_geometry(request.surface,ca.bytes_per_pixel)) return E_INVALIDARG;
+        CrossAdapterSurfaceFormat texCa{};
+        if (texture.Magic!=BC250_SURFACE_RESOURCE_MAGIC ||
+            texture.Version!=BC250_SURFACE_RESOURCE_TEXTURE_VERSION || texture.Shared!=1u ||
+            texture.Access!=BC250_SURFACE_RESOURCE_CROSS_ADAPTER ||
+            texture.Width!=request.surface.Width || texture.Height!=request.surface.Height ||
+            !runtime_cross_adapter_format(request.surface.Format,DXGI_FORMAT(texture.Format),texCa)) return E_INVALIDARG;
+    } else {
     // The kernel driver's type-0 admission, by the same table: the composed rows and the scan-out
     // rows a primary may have (X8R8G8B8). The row sizes the pixel: 1 byte for A8, 8 for RGBA16F.
     const auto *row=amdgpu_wddm_surface_format_by_d3dddi(request.surface.Format);
@@ -27,8 +43,6 @@ HRESULT allocate_runtime_surface(RuntimeDevice &device,const RuntimeSurfaceReque
             std::memcmp(&request.surface,&request.nv12.Surface,sizeof(request.surface)) ||
             request.cpu_read || request.no_cpu_access || request.scanout) return E_INVALIDARG;
     } else if (!runtime_surface_geometry(request.surface,row->bytes_per_pixel)) return E_INVALIDARG;
-    auto texture=request.texture;
-    const bool extended=texture.Magic!=0;
     if (request.no_cpu_access && (request.runtime_resource || request.primary || request.shared ||
         request.cpu_read || request.displayable || request.scanout || !extended || texture.CpuAccessFlags))
         return E_INVALIDARG;
@@ -45,6 +59,7 @@ HRESULT allocate_runtime_surface(RuntimeDevice &device,const RuntimeSurfaceReque
         !(nv12 ? texture.Format==BC250_NV12_DXGI_FORMAT :
           runtime_surface_format(request.surface.Format,DXGI_FORMAT(texture.Format))!=nullptr))) return E_INVALIDARG;
     if (nv12 && !extended) return E_INVALIDARG;
+    }
     static_assert(sizeof(texture)==64);
     auto surface=request.surface;
     auto planar=request.nv12;

@@ -21,6 +21,8 @@ struct RuntimeSurfaceRequest {
     bool primary=false,shared=false,cpu_read=false,displayable=false,scanout=false;
     // BD-210: device-owned Present shadow only, never an application or displayable surface.
     bool no_cpu_access=false;
+    // BD-453: WDDM 1.3 cross-adapter row-major 2D texture (128-byte pitch, aperture-only, E26R CROSS_ADAPTER).
+    bool cross_adapter=false;
 };
 HRESULT allocate_runtime_surface(RuntimeDevice &,const RuntimeSurfaceRequest &,RuntimeSurfaceAllocation &);
 // BD-373: the one allocation of a shared resource in the ENGINE LAYOUT form, for the runtime resource: the BC2A blob

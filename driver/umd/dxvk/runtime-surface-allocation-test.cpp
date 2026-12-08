@@ -197,5 +197,24 @@ int main() {
     // A scan-out request that is neither a primary nor displayable is still refused.
     request.cpu_read=false; request.displayable=false; request.texture.Access=expectAccess;
     check(allocate_runtime_surface(device,request,surface)==E_INVALIDARG && allocates==beforeDisplayable);
+    // BD-453: cross-adapter surface allocation (128-byte pitch, Access CROSS_ADAPTER, R5G6B5 + BGRA8, refusals).
+    {
+        RuntimeSurfaceRequest xa{};
+        xa.runtime_resource=&resourceIdentity; xa.shared=true; xa.cross_adapter=true;
+        xa.surface={BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,32,32,128,D3DDDIFMT_A8R8G8B8,4096};
+        xa.texture={BC250_SURFACE_RESOURCE_MAGIC,3,1,BC250_SURFACE_RESOURCE_CROSS_ADAPTER,32,32,1,1,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,1,0,0,0,0,0,0};
+        extendedPrivate=true; expectPrimary=false; expectAccess=BC250_SURFACE_RESOURCE_CROSS_ADAPTER;
+        expectPitch=128; expectSize=4096;
+        check(allocate_runtime_surface(device,xa,surface)==S_OK && deallocate_runtime_surface(device,surface)==S_OK);
+        xa.surface.Format=BC250_FORMAT_R5G6B5; xa.texture.Format=DXGI_FORMAT_B5G6R5_UNORM;
+        check(allocate_runtime_surface(device,xa,surface)==S_OK && deallocate_runtime_surface(device,surface)==S_OK);
+        const unsigned beforeXaBad=allocates;
+        xa.surface.Pitch=64; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
+        xa.surface.Pitch=128; xa.shared=false; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
+        xa.shared=true; xa.primary=true; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
+        xa.primary=false; xa.texture.Access=0; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
+        check(allocates==beforeXaBad);
+    }
     std::cout << "PASS runtime surface allocation ABI, domain, failure retention, resource-handle close and the scan-out record\n";
 }

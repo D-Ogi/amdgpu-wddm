@@ -64,6 +64,67 @@ inline const AMDGPU_WDDM_SURFACE_FORMAT *runtime_scanout_format(DXGI_FORMAT form
 // The pitch of the engine's linear image (RADV on GFX10: a row rounded up to 256 bytes, for
 // every pixel size the table has). Width is at most 16384, so the product fits.
 inline UINT runtime_surface_pitch(UINT width,UINT bytesPerPixel) { return (width*bytesPerPixel+255)&~255u; }
+// BD-453: WDDM 1.3 cross-adapter row-major pitch alignment (128 bytes).
+inline UINT runtime_cross_adapter_pitch(UINT width,UINT bytesPerPixel) { return (width*bytesPerPixel+127u)&~127u; }
+struct CrossAdapterSurfaceFormat {
+    UINT dxgi;
+    UINT d3dddi;
+    UINT bytes_per_pixel;
+};
+// Cross-adapter displayable formats matching KMD WddmSurfaceFormatBpp(..., BC250_SURFACE_CROSS_ADAPTER).
+inline bool runtime_cross_adapter_format(DXGI_FORMAT format,CrossAdapterSurfaceFormat &out) {
+    switch (format) {
+    case DXGI_FORMAT_A8_UNORM:
+        out={UINT(format),AMDGPU_WDDM_D3DDDI_A8,1}; return true;
+    case DXGI_FORMAT_B5G6R5_UNORM:
+        out={UINT(format),BC250_FORMAT_R5G6B5,2}; return true;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        out={UINT(format),AMDGPU_WDDM_D3DDDI_A8R8G8B8,4}; return true;
+    case DXGI_FORMAT_B8G8R8X8_UNORM:
+    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+        out={UINT(format),AMDGPU_WDDM_D3DDDI_X8R8G8B8,4}; return true;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        out={UINT(format),AMDGPU_WDDM_D3DDDI_A8B8G8R8,4}; return true;
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        out={UINT(format),AMDGPU_WDDM_D3DDDI_A2B10G10R10,4}; return true;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+        out={UINT(format),AMDGPU_WDDM_D3DDDI_A16B16G16R16F,8}; return true;
+    default:
+        return false;
+    }
+}
+inline bool runtime_cross_adapter_format(UINT d3dddi,DXGI_FORMAT format,CrossAdapterSurfaceFormat &out) {
+    return runtime_cross_adapter_format(format,out) && out.d3dddi==d3dddi;
+}
+inline bool runtime_cross_adapter_format_by_d3dddi(UINT d3dddi,CrossAdapterSurfaceFormat &out) {
+    switch (d3dddi) {
+    case AMDGPU_WDDM_D3DDDI_A8:
+        out={DXGI_FORMAT_A8_UNORM,d3dddi,1}; return true;
+    case BC250_FORMAT_R5G6B5:
+        out={DXGI_FORMAT_B5G6R5_UNORM,d3dddi,2}; return true;
+    case AMDGPU_WDDM_D3DDDI_A8R8G8B8:
+        out={DXGI_FORMAT_B8G8R8A8_UNORM,d3dddi,4}; return true;
+    case AMDGPU_WDDM_D3DDDI_X8R8G8B8:
+        out={DXGI_FORMAT_B8G8R8X8_UNORM,d3dddi,4}; return true;
+    case AMDGPU_WDDM_D3DDDI_A8B8G8R8:
+    case BC250_FORMAT_X8B8G8R8:
+        out={DXGI_FORMAT_R8G8B8A8_UNORM,d3dddi,4}; return true;
+    case AMDGPU_WDDM_D3DDDI_A2B10G10R10:
+    case BC250_FORMAT_A2R10G10B10:
+        out={DXGI_FORMAT_R10G10B10A2_UNORM,d3dddi,4}; return true;
+    case AMDGPU_WDDM_D3DDDI_A16B16G16R16F:
+        out={DXGI_FORMAT_R16G16B16A16_FLOAT,d3dddi,8}; return true;
+    default:
+        return false;
+    }
+}
 // A received LB7A v1 description at the row's bytes a pixel, bounded as the kernel driver's type-0
 // admission bounds it: whole pixels a row, the row fits the pitch, the size covers every row. A
 // producer may pad the pitch and the size. At 4 bytes this is WddmSurfaceGeometry(s,0,4). The rule
