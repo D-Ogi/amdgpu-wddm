@@ -9,19 +9,33 @@ HRESULT status(VkResult result) {
     if (result==VK_ERROR_DEVICE_LOST) return D3DDDIERR_DEVICEREMOVED;
     return E_FAIL;
 }
-// Bytes of one texel of the engine's image for each composed row of the surface format table.
+// Bytes of one texel of the engine's image for each composed row of the surface format table
+// (1-byte A8, 4-byte RGBA8/BGRA8/RGB10A2, 8-byte RGBA16F) and their bit-compatible castable
+// siblings (for heterogeneous RRI re-aliasing on linear runtime surfaces).
 // DXVK stores A8_UNORM as A8_UNORM_KHR, or as R8_UNORM with a swizzle where the device lacks it.
 VkDeviceSize texel_bytes(VkFormat format) {
     switch (format) {
-    case VK_FORMAT_R8_UNORM: case VK_FORMAT_A8_UNORM_KHR: return 1;
-    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT:
+    case VK_FORMAT_A8_UNORM_KHR:
+        return 1;
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_R8G8B8A8_UINT:
+    case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R8G8B8A8_SRGB:
     case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
-    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return 4;
-    case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:
+    case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_UINT:
+    case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32_SFLOAT:
+        return 4;
+    case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SNORM: case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32_SFLOAT:
+        return 8;
     default: return 0;
     }
 }
 }
+VkDeviceSize linear_image_texel_bytes(VkFormat format) { return texel_bytes(format); }
 HRESULT prepare_linear_runtime_image(RuntimeDevice &runtime,VkDevice device,const RuntimeImageDispatch &vk,
     const VkImageCreateInfo &info,RuntimeImage &out,RuntimeImageLayout &layout) {
     if (out.image || out.memory) return E_UNEXPECTED;

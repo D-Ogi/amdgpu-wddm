@@ -25,6 +25,10 @@ struct RuntimeImageLayout {
     VkSubresourceLayout plane[2]{};
     VkMemoryRequirements memory{};
 };
+// Bytes of one texel for single-plane uncompressed color formats usable with
+// linear runtime images and heterogeneous RotateResourceIdentities re-aliasing.
+// Returns 0 for unsupported or multi-plane formats.
+VkDeviceSize linear_image_texel_bytes(VkFormat format);
 // No memory allocation or binding. The create flags/usage/view-list are the
 // engine's exact description, with LINEAR selected by the caller. Supports the
 // current packed formats and one non-disjoint NV12 image. NV12 success describes

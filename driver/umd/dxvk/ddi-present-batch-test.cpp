@@ -183,4 +183,309 @@ void test_present_batches(){
     REQUIRE(engine.refs==0 && !owner.has_live_objects());
     comContext->Release();comDevice->Release();FreeLibrary(module);
     std::puts("PASS Present1 batches: both tables, 1/2/3 real resources, LAST allocation/subresource, one global submit, two NEW context fences, one callback, first-source retirement and failure retention");
+
+    // BD-447: End-to-end heterogeneous RotateResourceIdentities -> Present -> DestroyResource
+    // in both destruction orders, including linear RuntimeSurface re-aliasing across BindFlags/Format.
+    {
+        const HMODULE d3dMod=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);REQUIRE(d3dMod);
+        const auto createD3D=reinterpret_cast<decltype(&D3D11CreateDevice)>(GetProcAddress(d3dMod,"D3D11CreateDevice"));REQUIRE(createD3D);
+        ID3D11Device *dev=nullptr; ID3D11DeviceContext *ctx=nullptr;
+        REQUIRE(SUCCEEDED(createD3D(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx)));
+
+        static ID3D11Device *rriDev=nullptr;
+        static ID3D11DeviceContext *rriCtx=nullptr;
+        static UINT rriNextAlloc=201;
+        static UINT64 rriPagingCpu=10;
+        static UINT64 rriPresentCpu=0;
+        static D3DKMT_HANDLE rriPresentedAlloc=0;
+        static unsigned rriPresentCallbacks=0;
+        static std::vector<HANDLE> rriDeallocated;
+        static unsigned rriLiveImages=0, rriLiveMemories=0;
+        static uintptr_t rriNextVk=0x1000;
+        static unsigned rriRotateCalls=0, rriLastRotateCount=0;
+        static int rriIdentity=0, rriPresentCtx=0, rriOpaque=0;
+        rriDev=dev; rriCtx=ctx; rriNextAlloc=201; rriPagingCpu=10; rriPresentCpu=0;
+        rriPresentedAlloc=0; rriPresentCallbacks=0; rriDeallocated.clear();
+        rriLiveImages=0; rriLiveMemories=0; rriNextVk=0x1000; rriRotateCalls=0; rriLastRotateCount=0;
+
+        struct RriEngine final : IBc250DxvkDevice4 {
+            ULONG refs=1;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+                if (id!=__uuidof(IUnknown) && id!=__uuidof(IBc250DxvkDevice) &&
+                    id!=__uuidof(IBc250DxvkDevice2) && id!=__uuidof(IBc250DxvkDevice3) &&
+                    id!=__uuidof(IBc250DxvkDevice4)) { *out=nullptr; return E_NOINTERFACE; }
+                *out=static_cast<IBc250DxvkDevice4 *>(this); AddRef(); return S_OK;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override {return ++refs;}
+            ULONG STDMETHODCALLTYPE Release() override {return --refs;}
+            HRESULT STDMETHODCALLTYPE GetD3D11Device(REFIID id,void **out) override {return rriDev->QueryInterface(id,out);}
+            HRESULT STDMETHODCALLTYPE GetImmediateContext(REFIID id,void **out) override {return rriCtx->QueryInterface(id,out);}
+            HRESULT STDMETHODCALLTYPE CreateShader(const BC250_DXVK_SHADER_DESC *,REFIID,void **) override {return E_NOTIMPL;}
+            HRESULT STDMETHODCALLTYPE CreateInputLayout(const BC250_DXVK_INPUT_LAYOUT *,ID3D11InputLayout **) override {return E_NOTIMPL;}
+            HRESULT STDMETHODCALLTYPE GetVertexFormat(DXGI_FORMAT,VkFormat *,UINT *) override {return E_NOTIMPL;}
+            HRESULT STDMETHODCALLTYPE GetImageCreateInfo(const D3D11_TEXTURE2D_DESC1 *d,VkImageCreateInfo *out) override {
+                if (!d || !out) return E_INVALIDARG;
+                *out={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+                out->imageType=VK_IMAGE_TYPE_2D;
+                out->format=(d->Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+                out->extent={d->Width,d->Height,1};
+                out->mipLevels=d->MipLevels; out->arrayLayers=d->ArraySize;
+                out->samples=VK_SAMPLE_COUNT_1_BIT; out->tiling=VK_IMAGE_TILING_OPTIMAL;
+                out->usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
+                if (d->BindFlags&D3D11_BIND_RENDER_TARGET) out->usage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+                if (d->BindFlags&D3D11_BIND_UNORDERED_ACCESS) out->usage|=VK_IMAGE_USAGE_STORAGE_BIT;
+                if (d->Format==DXGI_FORMAT_R8G8B8A8_TYPELESS) out->flags|=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+                return S_OK;
+            }
+            HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage(const D3D11_TEXTURE2D_DESC1 *,VkImage,ID3D11Texture2D **) override {return E_NOTIMPL;}
+            HRESULT STDMETHODCALLTYPE WaitForResourceIdle(ID3D11Resource *) override {return S_OK;}
+            HRESULT STDMETHODCALLTYPE IsResourceBusy(ID3D11Resource *,UINT) override {return S_OK;}
+            HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override {rriCtx->Flush(); return S_OK;}
+            HRESULT STDMETHODCALLTYPE RotateResourceIdentities(ID3D11Resource *const *,UINT count) override {
+                ++rriRotateCalls; rriLastRotateCount=count; return S_OK;
+            }
+            HRESULT STDMETHODCALLTYPE Blt(const BC250_DXVK_BLT *) override {return E_NOTIMPL;}
+            HRESULT STDMETHODCALLTYPE Blt1(const BC250_DXVK_BLT1 *) override {return E_NOTIMPL;}
+            HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage2(const D3D11_TEXTURE2D_DESC1 *d,const VkImageCreateInfo *,VkImage,ID3D11Texture2D **out) override {
+                D3D11_TEXTURE2D_DESC td{d->Width,d->Height,d->MipLevels,d->ArraySize,d->Format,d->SampleDesc,
+                    d->Usage,d->BindFlags,d->CPUAccessFlags,d->MiscFlags};
+                return rriDev->CreateTexture2D(&td,nullptr,out);
+            }
+            HRESULT STDMETHODCALLTYPE CheckFeatureSupportAtLevel(D3D_FEATURE_LEVEL,D3D11_FEATURE,void *,UINT) override {return E_NOTIMPL;}
+            HRESULT STDMETHODCALLTYPE TrimMemory() override {return S_OK;}
+            HRESULT STDMETHODCALLTYPE TakeDeferredError() override {return S_OK;}
+        };
+        static RriEngine rriEngine;
+        rriEngine.refs=1;
+
+        auto vkMemProps=[](VkPhysicalDevice,VkPhysicalDeviceMemoryProperties *p) {
+            *p={}; p->memoryTypeCount=1; p->memoryTypes[0].propertyFlags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        };
+        auto vkCreateImg=[](VkDevice,const VkImageCreateInfo *,const VkAllocationCallbacks *,VkImage *out) -> VkResult {
+            *out=(VkImage)(++rriNextVk); ++rriLiveImages; return VK_SUCCESS;
+        };
+        auto vkDestroyImg=[](VkDevice,VkImage img,const VkAllocationCallbacks *) {
+            if (img) { REQUIRE(rriLiveImages>0); --rriLiveImages; }
+        };
+        auto vkLayout=[](VkDevice,VkImage,const VkImageSubresource *,VkSubresourceLayout *out) {
+            *out={0,4096,256,0,0};
+        };
+        auto vkReqs=[](VkDevice,VkImage,VkMemoryRequirements *out) {
+            *out={4096,256,1};
+        };
+        auto vkAlloc=[](VkDevice,const VkMemoryAllocateInfo *,const VkAllocationCallbacks *,VkDeviceMemory *out) -> VkResult {
+            *out=(VkDeviceMemory)(++rriNextVk); ++rriLiveMemories; return VK_SUCCESS;
+        };
+        auto vkBind=[](VkDevice,VkImage,VkDeviceMemory,VkDeviceSize) -> VkResult { return VK_SUCCESS; };
+        auto vkFree=[](VkDevice,VkDeviceMemory mem,const VkAllocationCallbacks *) {
+            if (mem) { REQUIRE(rriLiveMemories>0); --rriLiveMemories; }
+        };
+        static auto sVkCreateImg=vkCreateImg; static auto sVkDestroyImg=vkDestroyImg;
+        static auto sVkLayout=vkLayout; static auto sVkReqs=vkReqs;
+        static auto sVkAlloc=vkAlloc; static auto sVkBind=vkBind; static auto sVkFree=vkFree;
+        static auto sVkMemProps=vkMemProps;
+        auto gdpa=[](VkDevice,const char *name) -> PFN_vkVoidFunction {
+            if (!std::strcmp(name,"vkCreateImage")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkCreateImg);
+            if (!std::strcmp(name,"vkDestroyImage")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkDestroyImg);
+            if (!std::strcmp(name,"vkGetImageSubresourceLayout")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkLayout);
+            if (!std::strcmp(name,"vkGetImageMemoryRequirements")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkReqs);
+            if (!std::strcmp(name,"vkAllocateMemory")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkAlloc);
+            if (!std::strcmp(name,"vkBindImageMemory")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkBind);
+            if (!std::strcmp(name,"vkFreeMemory")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkFree);
+            return nullptr;
+        };
+        static auto sGdpa=gdpa;
+        auto gipa=[](VkInstance,const char *name) -> PFN_vkVoidFunction {
+            if (!std::strcmp(name,"vkGetDeviceProcAddr")) return reinterpret_cast<PFN_vkVoidFunction>(+sGdpa);
+            if (!std::strcmp(name,"vkGetPhysicalDeviceMemoryProperties")) return reinterpret_cast<PFN_vkVoidFunction>(+sVkMemProps);
+            return get(nullptr,name);
+        };
+
+        auto rriCreateEngine=[](const BC250_DXVK_DEVICE_CREATE_INFO *,IBc250DxvkDevice **out) -> HRESULT {
+            rriEngine.refs=1; *out=&rriEngine; return S_OK;
+        };
+        auto rriCreateCtx=[](HANDLE,D3DDDICB_CREATECONTEXTVIRTUAL *out) -> HRESULT { out->hContext=&rriPresentCtx; return S_OK; };
+        auto rriCreatePaging=[](HANDLE,D3DDDICB_CREATEPAGINGQUEUE *out) -> HRESULT {
+            out->hPagingQueue=71; out->hSyncObject=72; out->FenceValueCPUVirtualAddress=&rriPagingCpu; return S_OK;
+        };
+        auto rriDestroyPaging=[](HANDLE,const D3DDDI_DESTROYPAGINGQUEUE *) -> HRESULT { return S_OK; };
+        auto rriAllocate=[](HANDLE,D3DDDICB_ALLOCATE *a) -> HRESULT {
+            REQUIRE(a->NumAllocations==1 && a->pAllocationInfo2);
+            a->pAllocationInfo2[0].hAllocation=rriNextAlloc++;
+            a->hKMResource=a->pAllocationInfo2[0].hAllocation+1000;
+            return S_OK;
+        };
+        auto rriDeallocate2=[](HANDLE,const D3DDDICB_DEALLOCATE2 *d) -> HRESULT {
+            REQUIRE(d && d->hResource && !d->NumAllocations);
+            rriDeallocated.push_back(d->hResource);
+            return S_OK;
+        };
+        auto rriMapGpuVa=[](HANDLE,D3DDDI_MAPGPUVIRTUALADDRESS *m) -> HRESULT {
+            m->VirtualAddress=0x200000+UINT64(m->hAllocation)*0x10000;
+            m->PagingFenceValue=rriPagingCpu;
+            return S_OK;
+        };
+        auto rriFreeGpuVa=[](HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS *) -> HRESULT { return S_OK; };
+        auto rriMakeResident=[](HANDLE,D3DDDI_MAKERESIDENT *m) -> HRESULT { m->PagingFenceValue=rriPagingCpu; return S_OK; };
+        auto rriEvict=[](HANDLE,D3DDDICB_EVICT *) -> HRESULT { return S_OK; };
+        auto rriCreateSync=[](HANDLE,D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 *out) -> HRESULT {
+            out->hSyncObject=73; out->Info.MonitoredFence.FenceValueCPUVirtualAddress=&rriPresentCpu; return S_OK;
+        };
+        auto rriWaitGpu=[](HANDLE,const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *) -> HRESULT { return S_OK; };
+        auto rriSignalGpu=[](HANDLE,const D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *in) -> HRESULT {
+            rriPresentCpu=in->MonitoredFenceValueArray[0]; return S_OK;
+        };
+        auto rriWaitCpu=[](HANDLE,const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU *in) -> HRESULT {
+            rriPresentCpu=in->FenceValueArray[0]; REQUIRE(SetEvent(in->hAsyncEvent)); return S_OK;
+        };
+        auto rriPresentCb=[](HANDLE,DXGIDDICB_PRESENT *in) -> HRESULT {
+            rriPresentedAlloc=in->hSrcAllocation; ++rriPresentCallbacks; return S_OK;
+        };
+
+        DeviceOwner owner2; DdiDeviceHandle devHandle{&owner2};
+        D3DDDI_DEVICECALLBACKS kt2{};
+        kt2.pfnCreateContextVirtualCb=rriCreateCtx; kt2.pfnDestroyContextCb=destroyContext;
+        kt2.pfnDestroySynchronizationObjectCb=destroySync; kt2.pfnCreateSynchronizationObject2Cb=rriCreateSync;
+        kt2.pfnWaitForSynchronizationObjectFromGpuCb=rriWaitGpu; kt2.pfnSignalSynchronizationObjectFromGpu2Cb=rriSignalGpu;
+        kt2.pfnWaitForSynchronizationObjectFromCpuCb=rriWaitCpu;
+        kt2.pfnCreatePagingQueueCb=rriCreatePaging; kt2.pfnDestroyPagingQueueCb=rriDestroyPaging;
+        kt2.pfnAllocateCb=rriAllocate; kt2.pfnDeallocate2Cb=rriDeallocate2;
+        kt2.pfnMapGpuVirtualAddressCb=rriMapGpuVa; kt2.pfnFreeGpuVirtualAddressCb=rriFreeGpuVa;
+        kt2.pfnMakeResidentCb=rriMakeResident; kt2.pfnEvictCb=rriEvict;
+        auto rriSetError=[](D3D10DDI_HRTCORELAYER,HRESULT hr) {
+            std::printf("FAIL rriSetError hr=%08X\n",unsigned(hr)); std::fflush(stdout); std::abort();
+        };
+        D3D10DDI_CORELAYER_DEVICECALLBACKS um2{}; um2.pfnSetErrorCb=rriSetError;
+        DXGI_DDI_BASE_CALLBACKS dxgi2{}; dxgi2.pfnPresentCb=rriPresentCb;
+        D3D10DDIARG_CREATEDEVICE cargs{}; cargs.hRTDevice.handle=&rriIdentity;
+        cargs.pKTCallbacks=&kt2; cargs.pUMCallbacks=&um2; cargs.DXGIBaseDDI.pDXGIBaseCallbacks=&dxgi2;
+        BC250_DXVK_ENGINE_FUNCS funcs2{sizeof(funcs2),kRequiredEngineAbi,requirements,freeRequirements,adapter,rriCreateEngine};
+        BC250_DXVK_SHELL_SERVICES svc2{}; svc2.Size=sizeof(svc2);
+        {RuntimeDomain::Scope scope(owner2.runtime().domain);REQUIRE(owner2.initialize(cargs,1,gipa,funcs2,D3D_FEATURE_LEVEL_11_0,svc2)==S_OK);}
+
+        D3D11_1DDI_DEVICEFUNCS devFuncs{};
+        install_resource_ddi(devFuncs);
+        const auto dxgiTable=make_dxgi1_4_device_table();
+        const D3D10DDI_HDEVICE hDev{&devHandle};
+
+        for (int pass=0; pass<2; ++pass) {
+            // pass 0: compatible BindFlags/Format (no alias), destroy slot 0 (ordinary) then slot 1 (surface).
+            // pass 1: heterogeneous Format/BindFlags (triggers alias_surface_image), destroy slot 1 (surface) then slot 0 (ordinary).
+            int rtTokens[2]{};
+            DdiResource slots[2]{};
+            D3D11DDIARG_CREATERESOURCE surfArg{};
+            D3D10DDI_MIPINFO mip{16,16,1,16,16,1};
+            surfArg.pMipInfoList=&mip; surfArg.MipLevels=1; surfArg.ArraySize=1;
+            surfArg.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D; surfArg.SampleDesc={1,0};
+            surfArg.Usage=D3D10_DDI_USAGE_DEFAULT; surfArg.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            surfArg.BindFlags=D3D10_DDI_BIND_PRESENT|D3D10_DDI_BIND_RENDER_TARGET|D3D10_DDI_BIND_SHADER_RESOURCE;
+            surfArg.MiscFlags=D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE;
+            devFuncs.pfnCreateResource(hDev,&surfArg,D3D10DDI_HRESOURCE{&slots[0]},D3D10DDI_HRTRESOURCE{&rtTokens[0]});
+            REQUIRE(slots[0].object && slots[0].runtime_surface && slots[0].present_allocation && slots[0].runtime_resource==&rtTokens[0]);
+            const D3DKMT_HANDLE origAlloc=slots[0].present_allocation;
+            const VkImage origVkImage=slots[0].runtime_surface->texture.image.image;
+
+            D3D11DDIARG_CREATERESOURCE ordArg{};
+            ordArg.pMipInfoList=&mip; ordArg.MipLevels=1; ordArg.ArraySize=1;
+            ordArg.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D; ordArg.SampleDesc={1,0};
+            ordArg.Usage=D3D10_DDI_USAGE_DEFAULT;
+            ordArg.Format=(pass==0) ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8G8B8A8_TYPELESS;
+            ordArg.BindFlags=(pass==0) ? D3D10_DDI_BIND_SHADER_RESOURCE :
+                (D3D10_DDI_BIND_RENDER_TARGET|D3D10_DDI_BIND_SHADER_RESOURCE|D3D11_DDI_BIND_UNORDERED_ACCESS);
+            devFuncs.pfnCreateResource(hDev,&ordArg,D3D10DDI_HRESOURCE{&slots[1]},D3D10DDI_HRTRESOURCE{&rtTokens[1]});
+            REQUIRE(slots[1].object && !slots[1].runtime_surface && !slots[1].present_allocation && slots[1].runtime_resource==&rtTokens[1]);
+
+            DXGI_DDI_HRESOURCE pair[2]={reinterpret_cast<DXGI_DDI_HRESOURCE>(&slots[0]),reinterpret_cast<DXGI_DDI_HRESOURCE>(&slots[1])};
+            DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES rarg{};
+            rarg.hDevice=reinterpret_cast<DXGI_DDI_HDEVICE>(&devHandle);
+            rarg.pResources=pair; rarg.Resources=2;
+            rriLastRotateCount=0;
+            REQUIRE(dxgiTable.pfnRotateResourceIdentities(&rarg)==S_OK && rriRotateCalls==unsigned(pass+1));
+            REQUIRE(!slots[0].runtime_surface && !slots[0].present_allocation && slots[0].runtime_resource==&rtTokens[0]);
+            REQUIRE(slots[1].runtime_surface && slots[1].present_allocation==origAlloc && slots[1].runtime_resource==&rtTokens[1]);
+            REQUIRE(slots[1].runtime_surface->allocation.runtime_resource==&rtTokens[1]);
+            if (pass==0) {
+                REQUIRE(rriLastRotateCount==2 && slots[1].runtime_surface->texture.image.image==origVkImage);
+            } else {
+                REQUIRE(rriLastRotateCount==3 && slots[1].runtime_surface->texture.image.image!=origVkImage);
+                REQUIRE(slots[1].runtime_surface->desc.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS);
+                REQUIRE(slots[1].runtime_surface->desc.BindFlags==(D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS));
+                REQUIRE(rriLiveImages==1 && rriLiveMemories==1);
+            }
+
+            // Present on slot 1 (which received the RuntimeSurface) must succeed and present origAlloc.
+            rriPresentedAlloc=0; rriPresentCallbacks=0;
+            DXGI_DDI_ARG_PRESENT parg{};
+            parg.hDevice=reinterpret_cast<DXGI_DDI_HDEVICE>(&devHandle);
+            parg.hSurfaceToPresent=pair[1]; parg.pDXGIContext=&rriOpaque; parg.Flags.Flip=1;
+            REQUIRE(dxgiTable.pfnPresent(&parg)==S_OK && rriPresentCallbacks==1 && rriPresentedAlloc==origAlloc);
+
+            // Present on slot 0 (which lost the RuntimeSurface) must be rejected without calling pfnPresentCb.
+            parg.hSurfaceToPresent=pair[0];
+            REQUIRE(dxgiTable.pfnPresent(&parg)==D3DDDIERR_DEVICEREMOVED && rriPresentCallbacks==1);
+
+            // Destroy in both orders: pass 0 destroys slot 0 then slot 1; pass 1 destroys slot 1 then slot 0.
+            rriDeallocated.clear();
+            if (pass==0) {
+                devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[0]});
+                REQUIRE(rriDeallocated.empty() && owner2.surface_count()==1);
+                devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[1]});
+                REQUIRE(rriDeallocated.size()==1 && rriDeallocated[0]==&rtTokens[1] && owner2.surface_count()==0);
+            } else {
+                devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[1]});
+                REQUIRE(rriDeallocated.size()==1 && rriDeallocated[0]==&rtTokens[1] && owner2.surface_count()==0);
+                devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[0]});
+                REQUIRE(rriDeallocated.size()==1 && owner2.surface_count()==0);
+            }
+            REQUIRE(rriLiveImages==0 && rriLiveMemories==0);
+        }
+
+        // BD-447 CoreTest scenario: CreateSurfaceInternal with RESTRICT_SHARED_RESOURCE_DRIVER
+        // on Resource B (both IsPrimaryB=false and IsPrimaryB=true) rotated against plain Resource A.
+        for (int isPrimaryB=0; isPrimaryB<2; ++isPrimaryB) {
+            int rtTokens[2]{};
+            DdiResource slots[2]{};
+            D3D10DDI_MIPINFO mip{16,16,1,16,16,1};
+            D3D11DDIARG_CREATERESOURCE argA{};
+            argA.pMipInfoList=&mip; argA.MipLevels=1; argA.ArraySize=1;
+            argA.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D; argA.SampleDesc={1,0};
+            argA.Usage=D3D10_DDI_USAGE_DEFAULT; argA.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            argA.BindFlags=D3D10_DDI_BIND_PRESENT|D3D10_DDI_BIND_RENDER_TARGET;
+            devFuncs.pfnCreateResource(hDev,&argA,D3D10DDI_HRESOURCE{&slots[0]},D3D10DDI_HRTRESOURCE{&rtTokens[0]});
+            REQUIRE(slots[0].object && slots[0].runtime_surface && slots[0].present_allocation && slots[0].runtime_resource==&rtTokens[0]);
+
+            DXGI_DDI_PRIMARY_DESC primB{}; primB.VidPnSourceId=0;
+            D3D11DDIARG_CREATERESOURCE argB=argA;
+            argB.BindFlags=D3D10_DDI_BIND_PRESENT|D3D10_DDI_BIND_RENDER_TARGET|D3D11_DDI_BIND_UNORDERED_ACCESS;
+            argB.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER|
+                (isPrimaryB ? D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE : 0u);
+            argB.pPrimaryDesc=isPrimaryB ? &primB : nullptr;
+            devFuncs.pfnCreateResource(hDev,&argB,D3D10DDI_HRESOURCE{&slots[1]},D3D10DDI_HRTRESOURCE{&rtTokens[1]});
+            REQUIRE(slots[1].object && slots[1].runtime_surface && slots[1].present_allocation && slots[1].runtime_resource==&rtTokens[1]);
+            REQUIRE(slots[1].runtime_surface->primary==(isPrimaryB!=0));
+
+            const D3DKMT_HANDLE allocA=slots[0].present_allocation;
+            const D3DKMT_HANDLE allocB=slots[1].present_allocation;
+            DXGI_DDI_HRESOURCE pair[2]={reinterpret_cast<DXGI_DDI_HRESOURCE>(&slots[0]),reinterpret_cast<DXGI_DDI_HRESOURCE>(&slots[1])};
+            DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES rarg{};
+            rarg.hDevice=reinterpret_cast<DXGI_DDI_HDEVICE>(&devHandle);
+            rarg.pResources=pair; rarg.Resources=2;
+            REQUIRE(dxgiTable.pfnRotateResourceIdentities(&rarg)==S_OK);
+            REQUIRE(slots[0].present_allocation==allocB && slots[1].present_allocation==allocA);
+            REQUIRE(slots[0].runtime_resource==&rtTokens[0] && slots[1].runtime_resource==&rtTokens[1]);
+            REQUIRE(slots[0].runtime_surface->allocation.runtime_resource==&rtTokens[0]);
+            REQUIRE(slots[1].runtime_surface->allocation.runtime_resource==&rtTokens[1]);
+
+            rriDeallocated.clear();
+            devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[0]});
+            devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[1]});
+            REQUIRE(rriDeallocated.size()==2 && rriDeallocated[0]==&rtTokens[0] && rriDeallocated[1]==&rtTokens[1]);
+            REQUIRE(owner2.surface_count()==0 && rriLiveImages==0 && rriLiveMemories==0);
+        }
+
+        {RuntimeDomain::Scope scope(owner2.runtime().domain);REQUIRE(owner2.close()==S_OK);}
+        REQUIRE(rriEngine.refs==0 && !owner2.has_live_objects());
+        ctx->Release(); dev->Release(); FreeLibrary(d3dMod);
+        std::puts("PASS BD-447 heterogeneous RRI lifecycle: mixed RuntimeSurface/ordinary rotation, alias re-bind, Present after rotation, DestroyResource in both orders");
+    }
 }

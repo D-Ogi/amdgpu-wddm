@@ -62,6 +62,13 @@ public:
     // Final callback opportunity before Create/Open failure or Destroy returns.
     // Failed cleanup is quarantined; its soon-invalid runtime handle is never reused.
     HRESULT release_surface_handle(RuntimeSurface &);
+    // BD-447: creates a LINEAR VkImage + imported VkDeviceMemory + temporary DXVK texture wrapper
+    // aliasing an existing RuntimeSurface's WDDM allocation at the same GPU VA and pitch using
+    // targetDesc's format/bind/misc flags. Used by heterogeneous RotateResourceIdentities when a
+    // RuntimeSurface rotates into a logical D3D11 slot whose VkImageCreateInfo differs.
+    HRESULT alias_surface_image(const RuntimeSurface &,const D3D11_TEXTURE2D_DESC1 &,RuntimeImage &outImage,
+        ID3D11Texture2D *&outTexture);
+    void destroy_surface_image(RuntimeImage &);
     size_t surface_count() const { return surfaces_.size(); }
     // The paging queue of the surfaces (prepare_surface_import creates it). The close tests set it.
     SurfacePagingQueue &surface_queue() { return surface_queue_; }

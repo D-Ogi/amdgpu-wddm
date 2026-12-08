@@ -3,61 +3,68 @@
 #include "ddi-resource.h"
 namespace bc250::umd {
 // Prepare all storage before engine mutation. On failure, shell identity stays
-// unchanged; after success the commit consists only of non-throwing scalar moves.
+// unchanged; after success the commit consists only of non-throwing scalar/pointer moves.
+// Supports WDDM 2.4 eFSE heterogeneous rotation across mixed RuntimeSurface (linear and
+// engine_layout textures) and ordinary non-RuntimeSurface slots: backing ownership moves
+// with storage while each logical slot keeps its own hRTResource and COM object identity.
 template<typename Rotate> HRESULT rotate_present_resources(const DXGI_DDI_HRESOURCE *handles,UINT count,Rotate &&rotate,RuntimeDevice *expectedOwner=nullptr) {
     if (!count || !handles) return E_INVALIDARG;
     std::vector<DdiResource *> resources(count);
     std::vector<ID3D11Resource *> objects(count);
-    struct Backing {
-        D3DKMT_HANDLE allocation,kernel_resource;
-        SurfaceGpuMapping mapping;
-        RuntimeImage image;
-        UINT pitch;
-        UINT64 bytes;
+    std::vector<HANDLE> slotRuntime(count,nullptr);
+    struct SlotBacking {
+        D3DKMT_HANDLE present_allocation;
+        UINT present_subresource;
+        bool blt_model_buffer;
+        bool resolve_on_present;
+        RuntimeSurface *runtime_surface;
     };
-    std::vector<Backing> backing(count);
+    std::vector<SlotBacking> orig(count);
+    const RuntimeSurface *firstSurface=nullptr;
     for (UINT i=0;i<count;++i) {
         auto *r=reinterpret_cast<DdiResource *>(handles[i]);
-        if (!r || !r->object) return E_INVALIDARG;
-        for (UINT j=0;j<i;++j) if (objects[j]==r->object) return E_INVALIDARG;
+        if (!r || !r->object || r->engine_offered_count || r->engine_decommitted) return E_INVALIDARG;
+        for (UINT j=0;j<i;++j) if (resources[j]==r || objects[j]==r->object) return E_INVALIDARG;
         resources[i]=r; objects[i]=r->object;
         auto *surface=r->runtime_surface;
-        if (bool(surface)!=bool(resources[0]->runtime_surface)) return E_INVALIDARG;
+        slotRuntime[i]=r->runtime_resource ? r->runtime_resource :
+            (surface ? surface->allocation.runtime_resource : nullptr);
         if (surface) {
-            auto *first=resources[0]->runtime_surface;
-            if (surface->phase!=SurfacePhase::ready || surface->texture.retained ||
-                !surface->owner || surface->owner!=first->owner ||
+            if (!firstSurface) firstSurface=surface;
+            if (surface->phase!=SurfacePhase::ready || surface->retained() ||
+                !surface->owner || surface->owner!=firstSurface->owner ||
                 (expectedOwner && surface->owner!=expectedOwner) ||
-                surface->queue.queue!=first->queue.queue || surface->queue.sync!=first->queue.sync ||
+                surface->queue.queue!=firstSurface->queue.queue || surface->queue.sync!=firstSurface->queue.sync ||
                 !surface->mapping.resident || !surface->mapping.address ||
-                !surface->texture.image.image || !surface->texture.image.memory ||
-                surface->texture.texture!=r->object || r->present_subresource ||
-                !surface->allocation.allocation || surface->allocation.allocation!=r->present_allocation)
+                !surface->allocation.allocation || surface->resource()!=r->object || r->present_subresource)
                 return E_INVALIDARG;
+            if (surface->form==SurfaceForm::engine_layout) {
+                if (!surface->engine.image || !surface->engine.memory || r->present_allocation) return E_INVALIDARG;
+            } else {
+                if (!surface->texture.image.image || !surface->texture.image.memory ||
+                    surface->allocation.allocation!=r->present_allocation)
+                    return E_INVALIDARG;
+            }
             for (UINT j=0;j<i;++j) if (resources[j]->runtime_surface==surface) return E_INVALIDARG;
-            backing[i]={surface->allocation.allocation,surface->allocation.kernel_resource,
-                surface->mapping,surface->texture.image,surface->pitch,surface->bytes};
         }
+        orig[i]={r->present_allocation,r->present_subresource,r->blt_model_buffer,r->resolve_on_present,surface};
     }
     HRESULT hr=rotate(objects.data(),count);
     if (hr!=S_OK) return hr;
-    const D3DKMT_HANDLE firstAllocation=resources[0]->present_allocation;
-    const UINT firstSubresource=resources[0]->present_subresource;
-    for (UINT i=0;i+1<count;++i) {
-        resources[i]->present_allocation=resources[i+1]->present_allocation;
-        resources[i]->present_subresource=resources[i+1]->present_subresource;
-    }
-    resources[count-1]->present_allocation=firstAllocation;
-    resources[count-1]->present_subresource=firstSubresource;
     for (UINT i=0;i<count;++i) {
-        if (auto *surface=resources[i]->runtime_surface) {
-            const auto &next=backing[(i+1)%count];
-            // Runtime resource handle and COM identity belong to this logical
-            // slot. Only backing storage follows the engine's image rotation.
-            surface->allocation.allocation=next.allocation;
-            surface->allocation.kernel_resource=next.kernel_resource;
-            surface->mapping=next.mapping; surface->texture.image=next.image;
-            surface->pitch=next.pitch; surface->bytes=next.bytes;
+        const auto &next=orig[(i+1)%count];
+        auto *r=resources[i];
+        r->present_allocation=next.present_allocation;
+        r->present_subresource=next.present_subresource;
+        r->blt_model_buffer=next.blt_model_buffer;
+        r->resolve_on_present=next.resolve_on_present;
+        r->runtime_surface=next.runtime_surface;
+        if (auto *surface=r->runtime_surface) {
+            // Runtime resource handle (hRTResource) and COM object identity belong to this
+            // logical slot; backing allocation and Vulkan image move with the rotated surface.
+            surface->allocation.runtime_resource=slotRuntime[i];
+            if (surface->form==SurfaceForm::engine_layout) surface->engine.object=r->object;
+            else surface->texture.texture=static_cast<ID3D11Texture2D *>(r->object);
         }
     }
     return S_OK;
