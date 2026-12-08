@@ -84,6 +84,7 @@
 #include "start_record.h"    // the start record and the AddDevice record in memory (DxgkDdiCollectDiagnosticInfo)
 #include "modeset.h"
 #include "connector.h"
+#include "connection_change.h"
 #include "display_path.h"    // the types of the commit interface of the display path
 #include "board_memory_service.h"
 #include "gpu_capabilities.h"
@@ -210,6 +211,19 @@ typedef struct _BC250_VISIBILITY_EVENT {
     LONGLONG BeginQpc, EndQpc;
 } BC250_VISIBILITY_EVENT;
 
+typedef struct _BC250_CONNECTION_CHANGE_STATE {
+    KSPIN_LOCK Lock;               // leaf lock: protects Queue, Reporting and PathActive
+    volatile LONG ModelActive;     // latched 1 by first ENABLEHPD of this start; cleared at start
+    BOOLEAN Reporting;             // 1 between ENABLEHPD and DISABLEHPD
+    BOOLEAN PathActiveKnown;       // 1 after a settled SetTimingsFromVidPn call on the one path
+    BOOLEAN PathActive;            // Active bit of the last settled SetTimingsFromVidPn call
+    volatile LONG FirstSetTimingsLogged;
+    volatile LONG CallsSetTimings;
+    volatile LONG CallsDetectControl;
+    volatile LONG CallsQueryChange;
+    WDDM_CONNECTION_QUEUE Queue;
+} BC250_CONNECTION_CHANGE_STATE;
+
 typedef struct _BC250_DEVICE {
     BC250_START_HEALTH_STATE StartHealth;
     BC250_CU_MODE_STATE CuMode;        // cumode.c: 24 or 40 CUs, the boot guard, what the caps report
@@ -222,6 +236,7 @@ typedef struct _BC250_DEVICE {
     BC250_DPAUDIO DpAudio;             // dpaudio.c: the DP stream's Azalia endpoint, its switches and record
     BC250_MODESET Modeset;             // modeset.c: the EDID, the source modes, pipe 0's scaler and viewport
     BC250_CONNECTOR Connector;         // ISR/DPC/passive owner of the single physical connector
+    BC250_CONNECTION_CHANGE_STATE ConnectionChange; // connection_change.c: WDDM 2.2 queue and latch
     PVOID ConnectorLink;               // PASSIVE-only clock/PHY/timing transaction, connector_link.c
     PVOID Cursor;                      // dcn_cursor.c, NULL unless this start reserved the hardware pointer
     // BD-169: the result of a terminal release that connector_link.c performed itself, which nobody else can
@@ -1647,6 +1662,26 @@ DXGKDDI_SYSTEM_DISPLAY_WRITE Bc250SystemDisplayWrite;
 // The commit of the display path. Each DDI entry that commits a VidPN is an adapter of it (display_path.h).
 NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
     _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_writes_(Count) BC250_PATH_RESULT* Results);
+// WDDM 2.2 connection change queue and SetTimingsFromVidPn adapter (connection_change.c, set_timings.c).
+struct _WDDM_TIMING_OUTCOME;
+void ConnectionChangeInitialize(_Inout_ BC250_DEVICE* Device);
+void ConnectionChangeStartReset(_Inout_ BC250_DEVICE* Device);
+BOOLEAN ConnectionChangeModelActive(_In_ const BC250_DEVICE* Device);
+NTSTATUS ConnectionChangeReportMonitor(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Connected,
+                                       ULONG LinkTargetType);
+ULONG ConnectionChangeMonitorCount(_In_ BC250_DEVICE* Device);
+int ConnectionChangeApplyTargetState(_Inout_ BC250_DEVICE* Device, ULONG TargetId, ULONG Request,
+                                     _In_ const struct _WDDM_TIMING_OUTCOME* Outcome,
+                                     _Out_ WDDM_CONNECTION_CHANGE* State);
+BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device);
+void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active);
+void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device);
+NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
+                                   _In_ CONST DXGKARG_DISPLAYDETECTCONTROL* Control);
+NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
+                                    _Inout_ DXGKARG_QUERYCONNECTIONCHANGE* Query);
+NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
+                                   _Inout_ DXGKARG_SETTIMINGSFROMVIDPN* SetTimings);
 NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE* Device);
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device);

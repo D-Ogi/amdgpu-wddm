@@ -47,6 +47,7 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     DpAudioInitialize(device);
     ModesetInitialize(device);
     ConnectorInitialize(device);
+    ConnectionChangeInitialize(device);
     OpmInitialize(device);                // BD-410: the OPM interface's lock
     QueryInterfaceInitialize(device);     // and the DxgkDdiQueryInterface log's
     ExInitializeFastMutex(&device->GartLock);
@@ -177,6 +178,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     device->ColdScanoutBytes=0;
     device->FirmwarePipesHeld=0;
     ConnectorChildBegin(device);   // BD-341: before dxgkrnl can ask for the child relations of this start
+    ConnectionChangeStartReset(device);
 
     StartHealthBegin(device,WddmFullTableSelected());
     CuModeBegin(device);

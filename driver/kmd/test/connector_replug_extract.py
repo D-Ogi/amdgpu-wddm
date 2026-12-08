@@ -54,7 +54,7 @@ def main():
         decision = decision.replace(needle, needle + "\n    if (Status != STATUS_DEVICE_BUSY) return CONNECTOR_DISABLE_STOPPED;")
     actual = "\n\n".join([bound[0], kinds[0]] + [body(connector, name) for name in ("ReadAtomic",)] + [decision] +
                          [body(connector, name) for name in
-                          ("ConnectorDiscoveryRetryable", "ConnectorDpc", "ConnectorReplug")])
+                          ("ConnectorDiscoveryRetryable", "Indicate", "ConnectorDpc", "ConnectorReplug")])
     actual += "\n\n" + body(display, "ConnectorReplugEscape")
     template = (here / "connector_replug_test.c").read_text(encoding="utf-8")
     if template.count("/* ACTUAL_SOURCE */") != 1:

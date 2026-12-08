@@ -25,6 +25,14 @@ typedef unsigned char KIRQL;
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 #define DelayedWorkQueue 1
 #define LabEscapeConnectorReplug 11
+#define BC250_CHILD_UID 0x250001u
+#define BC250_CHILD_EVENT_INDICATE 2u
+#define StatusConnection 1u
+#define D3DKMDT_VOT_DISPLAYPORT_EXTERNAL 10u
+typedef struct {
+    ULONG Type, ChildUid;
+    struct { BOOLEAN Connected; } HotPlug;
+} DXGK_CHILD_STATUS;
 #pragma warning(push)
 #pragma warning(disable:4201) // Same anonymous bitfield overlay as D3DDDI_ESCAPEFLAGS.
 typedef union {
@@ -39,11 +47,12 @@ typedef struct {
     LONG Queued;
     void* WorkItem;
     ULONG DisableGeneration, DisableRearms;   /* BD-195: ConnectorDisableNext */
-    volatile LONG DisableSpent;
+    volatile LONG DisableSpent, Notifications, NotifyFailures;
 } BC250_CONNECTOR;
 typedef struct {
     BC250_CONNECTOR Connector;
     BOOLEAN FullWddm;
+    ULONG DisplayStart;
     /* The dispatcher fixture includes this helper fixture and uses these fields. */
     void* Mmio;
     BOOLEAN MmioWriteEnabled,VramEnabled,VramWriteEnabled,MmioGartEnabled,MmioPspEnabled;
@@ -51,9 +60,16 @@ typedef struct {
     int Smu;
     struct { ULONG Width,Height,Pitch,ColorFormat; } Post;
     volatile LONG RetainedPowerPhase;
-    struct { BOOLEAN (*DxgkCbQueueDpc)(void*); void* DeviceHandle; } Dxgk;
+    struct {
+        BOOLEAN (*DxgkCbQueueDpc)(void*);
+        NTSTATUS (*DxgkCbIndicateChildStatus)(void*,DXGK_CHILD_STATUS*);
+        void* DeviceHandle;
+    } Dxgk;
 } BC250_DEVICE;
 static unsigned Checks, Failures, Queues, WorkQueues, Markers, LabChecks;
+static unsigned ChildStatusCalls, ConnChangeCalls, ChildEventCalls, HealthOutCalls;
+static BOOLEAN ModelLatch, LastChildConnected, LastConnConnected, LastHealthConnected;
+static ULONG LastConnTarget, LastConnTech, SnapshotTech;
 static KIRQL Irql;
 static BOOLEAN Admin, LabEnabled, QueueResult;
 static BC250_DEVICE* DeviceSeen;
@@ -84,6 +100,19 @@ static BOOLEAN WaveCallerIsAdmin(void) { return Admin; }
 static BOOLEAN LabDiagnosticsAllowed(void) { ++LabChecks;return LabEnabled; }
 static void LabEscapeAdmitted(int family,const char* marker)
 { CHECK(family==LabEscapeConnectorReplug && !strcmp(marker,"lab:connector-replug"));++Markers; }
+static BOOLEAN ConnectorGenerationCurrent(BC250_DEVICE* d,ULONG gen)
+{ return (ULONG)d->Connector.Generation==gen; }
+static NTSTATUS MockIndicateChildStatus(void* h,DXGK_CHILD_STATUS* child)
+{ CHECK(h==DeviceSeen && child->Type==StatusConnection && child->ChildUid==BC250_CHILD_UID);
+  ++ChildStatusCalls; LastChildConnected=child->HotPlug.Connected; return STATUS_SUCCESS; }
+static void ConnectorChildRecord(BC250_DEVICE* d,ULONG kind,BOOLEAN connected,LONG sense,NTSTATUS status)
+{ (void)d;(void)kind;(void)connected;(void)sense;(void)status;++ChildEventCalls; }
+static void StartHealthOutput(BC250_DEVICE* d,ULONG start,BOOLEAN connected)
+{ (void)d;(void)start;++HealthOutCalls;LastHealthConnected=connected; }
+static BOOLEAN ConnectionChangeModelActive(BC250_DEVICE* d) { (void)d; return ModelLatch; }
+static ULONG ConnectorSnapshotLinkType(BC250_DEVICE* d) { (void)d; return SnapshotTech; }
+static NTSTATUS ConnectionChangeReportMonitor(BC250_DEVICE* d,ULONG targetId,BOOLEAN connected,ULONG linkTargetType)
+{ (void)d;++ConnChangeCalls;LastConnTarget=targetId;LastConnConnected=connected;LastConnTech=linkTargetType;return STATUS_SUCCESS; }
 #define GuardLog(...) ((void)0)
 
 /* ACTUAL_SOURCE */
@@ -93,10 +122,13 @@ static void Reset(BC250_DEVICE* d,BC250_ESCAPE_CONNECTOR_REPLUG_DATA* p)
     memset(d,0,sizeof(*d));memset(p,0,sizeof(*p));
     d->FullWddm=TRUE;d->Connector.Running=d->Connector.Enabled=1;
     d->Connector.Generation=19;d->Connector.WorkItem=d;d->Connector.Idle=1;
-    d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbQueueDpc=Queue;
+    d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbQueueDpc=Queue;d->Dxgk.DxgkCbIndicateChildStatus=MockIndicateChildStatus;
     p->Magic=BC250_ESCAPE_MAGIC;p->Command=BC250_ESCAPE_CONNECTOR_REPLUG;
     p->AbiVersion=BC250_CONNECTOR_REPLUG_ABI;
     Admin=LabEnabled=QueueResult=TRUE;Irql=0;Queues=WorkQueues=Markers=LabChecks=0;DeviceSeen=d;
+    ChildStatusCalls=ConnChangeCalls=ChildEventCalls=HealthOutCalls=0;
+    ModelLatch=FALSE;LastChildConnected=LastConnConnected=LastHealthConnected=FALSE;
+    LastConnTarget=LastConnTech=0;SnapshotTech=D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
 }
 static void Refused(BC250_DEVICE* d,BC250_ESCAPE_CONNECTOR_REPLUG_DATA* p,ULONG flags,NTSTATUS want)
 {
@@ -196,6 +228,20 @@ int main(void)
     CHECK(!ConnectorDiscoveryRetryable(BC250_DISP_STATUS_NOT_SUPPORTED,0));
     CHECK(!ConnectorDiscoveryRetryable(BC250_DISP_STATUS_MISMATCH,0));
     CHECK(!ConnectorDiscoveryRetryable(BC250_DISP_STATUS_INVALID,0));
+    /* S4 Indicate latch: latch clear calls DxgkCbIndicateChildStatus; latch set calls ConnectionChangeReportMonitor
+     * (never DxgkCbIndicateChildStatus) for both disconnect and connect with snapshot LinkTargetType. */
+    Reset(&d,&p);ModelLatch=FALSE;
+    Indicate(&d,TRUE,19);
+    CHECK(ChildStatusCalls==1 && LastChildConnected && !ConnChangeCalls && HealthOutCalls==1 && LastHealthConnected);
+    Reset(&d,&p);ModelLatch=TRUE;SnapshotTech=5u;
+    Indicate(&d,FALSE,19);
+    CHECK(!ChildStatusCalls && ConnChangeCalls==1 && LastConnTarget==BC250_CHILD_UID && !LastConnConnected);
+    Indicate(&d,TRUE,19);
+    CHECK(!ChildStatusCalls && ConnChangeCalls==2 && LastConnTarget==BC250_CHILD_UID && LastConnConnected && LastConnTech==5u);
+    CHECK(HealthOutCalls==2 && LastHealthConnected && ChildEventCalls==2);
+    /* Stale generation does nothing under either model. */
+    Indicate(&d,FALSE,18);
+    CHECK(ConnChangeCalls==2 && !ChildStatusCalls);
     printf("connector replug: %u checks, %u failures\n",Checks,Failures);
     return Failures ? 1 : 0;
 }
