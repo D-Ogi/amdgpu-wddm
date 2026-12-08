@@ -892,6 +892,13 @@ HRESULT set_raytracing_tier12_reporting(AdapterCaps* caps, bool report) noexcept
 // rule as set_memory_architecture_policy.
 HRESULT set_shader_model_ceiling(AdapterCaps* caps, D3D_SHADER_MODEL ceiling) noexcept;
 
+// Copies the adapter's device-dependent surface layout table (built by query_adapter_caps from
+// BC250_VKD3D_FEATURE_SURFACE_EQUATIONS, engine ABI 1.12, V16, BD-430) into context so that
+// CheckResourceAllocationInfo and CheckSubresourceInfo answer with the layouts and swizzle patterns reported by
+// GetCaps 1060 and 1061. Call after create_device_context and before the first resource DDI. S_OK when caps has
+// no equations (the table stays empty); E_INVALIDARG for a null context or caps; E_OUTOFMEMORY on allocation failure.
+HRESULT set_surface_layouts(DeviceContext* context, const AdapterCaps* caps) noexcept;
+
 // ---- Private storage records ------------------------------------------------------------------------------------
 // Every engine-ddi object starts with this header, constructed in the runtime-owned storage. Destroy releases
 // what the record holds (or hands heap memory to the release sequence) and sets `tag` to Poisoned. The storage

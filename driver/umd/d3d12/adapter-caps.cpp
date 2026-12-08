@@ -177,7 +177,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
             amdgpu_wddm_log::flush();
         }
     }
-    if(SUCCEEDED(hr))owner.access={funcs,get};
+    if(SUCCEEDED(hr))owner.access={funcs,get,owner.caps};
     return hr;
 }
 HRESULT ensure_caps(Adapter& adapter, AdapterCapsOwner** out) noexcept {

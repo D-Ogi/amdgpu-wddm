@@ -28,6 +28,36 @@ void APIENTRY list_error(void*, D3D12DDI_HRTCOMMANDLIST, HRESULT) {}
 BOOL APIENTRY device_lost(void*) { return FALSE; }
 HRESULT APIENTRY bind_table(void*, D3D12DDI_HRTCOMMANDLIST, uint32_t) { return S_OK; }
 HRESULT APIENTRY create_queue(void*, const BC250_VKD3D_COMMAND_QUEUE_DESC*, void*, REFIID, void**) { return E_FAIL; }
+HRESULT g_stub_surface_hr = S_OK;
+UINT32 g_stub_tile_swizzle = 0;
+HRESULT APIENTRY stub_query_image_surface(void*, const D3D12_RESOURCE_DESC1*, BC250_VKD3D_IMAGE_SURFACE* out) {
+    if (FAILED(g_stub_surface_hr)) return g_stub_surface_hr;
+    out->SwizzleMode = 27;
+    out->ResourceType = 1;
+    out->ElementBytes = 4;
+    out->EquationIndex = 0;
+    out->TileSwizzle = g_stub_tile_swizzle;
+    out->BlockWidth = 128;
+    out->BlockHeight = 128;
+    out->BlockSlices = 1;
+    out->FirstMipInTail = 1;
+    out->LevelCount = 2;
+    out->SliceCount = 3;
+    out->SliceSize = 0x50000;
+    out->Levels[0].MacroBlockOffset = 0;
+    out->Levels[0].Pitch = 256;
+    out->Levels[0].Height = 256;
+    out->Levels[0].Depth = 1;
+    out->Levels[1].MacroBlockOffset = 0x40000;
+    out->Levels[1].Pitch = 128;
+    out->Levels[1].Height = 128;
+    out->Levels[1].Depth = 1;
+    out->Levels[1].MipTailOffset = 0x1000;
+    out->Levels[1].MipTailX = 16;
+    out->Levels[1].MipTailY = 8;
+    out->Levels[1].MipTailZ = 0;
+    return S_OK;
+}
 
 // A context the fail-safe checks can report through. The checks that want an unresolvable device pass a handle
 // with a null pDrvPrivate, which engine_ddi::resolve answers without asking the resolver at all; everything else
@@ -375,6 +405,159 @@ int main() {
           "retire policy: the age bound makes a submission run the sequence");
     check(!retire_defers(true, 5, 256, 1000, 0, 250), "retire policy: before any resource DDI's pass it never defers");
     check(!retire_defers(true, 5, 256, 990, 1000, 250), "retire policy: a tick ahead of now does not defer");
+
+    // V16 (BD-430): CheckResourceAllocationInfo and CheckSubresourceInfo with a populated SurfaceLayoutTable
+    // and QueryImageSurface.
+    {
+        check(engine_ddi::set_surface_layouts(nullptr, nullptr) == E_INVALIDARG,
+              "V16 set_surface_layouts: null context and caps refused");
+
+        // Build a 1-equation + LINEAR layout table in g_context.
+        BC250_VKD3D_SURFACE_EQUATION eq{};
+        eq.NumBits = 16;
+        for (UINT32 b = 0; b < 16; ++b)
+            eq.Terms[0][b] = {1, static_cast<UINT8>(b < 8 ? 0 : 1), static_cast<UINT8>(b < 8 ? b : b - 8), 0};
+        check(g_context.surface_layouts.build(&eq, 1) && g_context.surface_layouts.layout_count() == 2,
+              "V16 surface layouts: test table built (2 layouts: tiled 0 + LINEAR 1)");
+
+        struct StubAllocDevice final : ID3D12Device {
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+            ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+            ULONG STDMETHODCALLTYPE Release() override { return 1; }
+            HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return E_NOTIMPL; }
+            UINT STDMETHODCALLTYPE GetNodeCount() override { return 1; }
+            HRESULT STDMETHODCALLTYPE CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckFeatureSupport(D3D12_FEATURE, void*, UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+            UINT STDMETHODCALLTYPE GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE) override { return 0; }
+            HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID, void**) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+            void STDMETHODCALLTYPE CreateShaderResourceView(ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+            void STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+            void STDMETHODCALLTYPE CreateRenderTargetView(ID3D12Resource*, const D3D12_RENDER_TARGET_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+            void STDMETHODCALLTYPE CreateDepthStencilView(ID3D12Resource*, const D3D12_DEPTH_STENCIL_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+            void STDMETHODCALLTYPE CreateSampler(const D3D12_SAMPLER_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+            void STDMETHODCALLTYPE CopyDescriptors(UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, D3D12_DESCRIPTOR_HEAP_TYPE) override {}
+            void STDMETHODCALLTYPE CopyDescriptorsSimple(UINT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE) override {}
+            D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC*) override {
+                return {65536, 65536};
+            }
+            D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override { return {}; }
+            HRESULT STDMETHODCALLTYPE CreateCommittedResource(const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateHeap(const D3D12_HEAP_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreatePlacedResource(ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateReservedResource(const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateSharedHandle(ID3D12DeviceChild*, const SECURITY_ATTRIBUTES*, DWORD, LPCWSTR, HANDLE*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE OpenSharedHandle(HANDLE, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE OpenSharedHandleByName(LPCWSTR, DWORD, HANDLE*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE MakeResident(UINT, ID3D12Pageable* const*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Evict(UINT, ID3D12Pageable* const*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateFence(UINT64, D3D12_FENCE_FLAGS, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { return S_OK; }
+            void STDMETHODCALLTYPE GetCopyableFootprints(const D3D12_RESOURCE_DESC*, UINT, UINT, UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT*, UINT*, UINT64*, UINT64*) override {}
+            HRESULT STDMETHODCALLTYPE CreateQueryHeap(const D3D12_QUERY_HEAP_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetStablePowerState(BOOL) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC*, ID3D12RootSignature*, REFIID, void**) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE GetResourceTiling(ID3D12Resource*, UINT*, D3D12_PACKED_MIP_INFO*, D3D12_TILE_SHAPE*, UINT*, UINT, D3D12_SUBRESOURCE_TILING*) override {}
+            LUID STDMETHODCALLTYPE GetAdapterLuid() override { return {}; }
+        } stub_dev;
+
+        auto& s_query_hr = g_stub_surface_hr;
+        auto& s_tile_swizzle = g_stub_tile_swizzle;
+
+        g_context.device = &stub_dev;
+        g_context.funcs.QueryImageSurface = stub_query_image_surface;
+
+        D3D12DDIARG_CREATERESOURCE_0088 res{};
+        res.ResourceType = D3D12DDI_RT_TEXTURE2D;
+        res.Width = 256;
+        res.Height = 256;
+        res.DepthOrArraySize = 3;
+        res.MipLevels = 2;
+        res.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        res.SampleDesc = {1, 0};
+        res.Layout = D3D12DDI_TL_UNDEFINED;
+        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 alloc{};
+        s_query_hr = S_OK;
+        s_tile_swizzle = 0;
+        core.pfnCheckResourceAllocationInfo(device, &res, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &alloc);
+        bool transitions_max = true;
+        for (UINT8 t : alloc.MipLevelSwizzleTransition)
+            if (t != UINT8_MAX) transitions_max = false;
+        for (UINT8 t : alloc.PlaneSliceSwizzleTransition)
+            if (t != UINT8_MAX) transitions_max = false;
+        check(alloc.ResourceDataSize == 65536 && alloc.Layout == D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 &&
+                  transitions_max,
+              "V16 CheckResourceAllocationInfo: resolves UNDEFINED to 0x100 with UINT8_MAX transitions (layout 0x%x)",
+              static_cast<unsigned>(alloc.Layout));
+
+        // Passing the resolved device-dependent layout back is accepted.
+        res.Layout = D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0;
+        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 alloc2{};
+        core.pfnCheckResourceAllocationInfo(device, &res, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &alloc2);
+        check(alloc2.ResourceDataSize == 65536 && alloc2.Layout == D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0,
+              "V16 CheckResourceAllocationInfo: device-dependent layout 0x100 accepted (size %llu, layout 0x%x)",
+              static_cast<unsigned long long>(alloc2.ResourceDataSize), static_cast<unsigned>(alloc2.Layout));
+
+        // Unknown device-dependent layout is refused (UINT64_MAX).
+        res.Layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + 99);
+        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 alloc_bad{};
+        core.pfnCheckResourceAllocationInfo(device, &res, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &alloc_bad);
+        check(alloc_bad.ResourceDataSize == UINT64_MAX,
+              "V16 CheckResourceAllocationInfo: unknown device-dependent layout refused");
+
+        // Non-zero TileSwizzle falls back to UNDEFINED.
+        res.Layout = D3D12DDI_TL_UNDEFINED;
+        s_tile_swizzle = 3;
+        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 alloc_xor{};
+        core.pfnCheckResourceAllocationInfo(device, &res, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &alloc_xor);
+        check(alloc_xor.ResourceDataSize == 65536 && alloc_xor.Layout == D3D12DDI_TL_UNDEFINED,
+              "V16 CheckResourceAllocationInfo: non-zero TileSwizzle keeps UNDEFINED (layout 0x%x)",
+              static_cast<unsigned>(alloc_xor.Layout));
+
+        // CheckSubresourceInfo: tiled 2D array layer 2 mip 1 (subresource 5)
+        s_tile_swizzle = 0;
+        ResourceRecord tiled{};
+        tiled.h = buffer.h;
+        tiled.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        tiled.desc.Width = 256;
+        tiled.desc.Height = 256;
+        tiled.desc.DepthOrArraySize = 3;
+        tiled.desc.MipLevels = 2;
+        tiled.desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        tiled.desc.SampleDesc = {1, 0};
+        tiled.desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        const D3D12DDI_SUBRESOURCE_INFO sub5 = subresource_info(&tiled, 5);
+        check(g_reported == S_OK && sub5.Offset == 2ull * 0x50000ull + 0x40000ull &&
+                  sub5.RowStride == 65536ull && sub5.DepthStride == 0 &&
+                  sub5.RowBytePreSwizzleOffset == 64 && sub5.ColumnPreSwizzleOffset == 8 &&
+                  sub5.DepthPreSwizzleOffset == 2,
+              "V16 CheckSubresourceInfo: tiled 2D array mip tail returns real offset/strides/pre-swizzle "
+              "(off %llx, row %llu, pre %u/%u/%u, hr %08lx)",
+              static_cast<unsigned long long>(sub5.Offset), static_cast<unsigned long long>(sub5.RowStride),
+              sub5.RowBytePreSwizzleOffset, sub5.ColumnPreSwizzleOffset, sub5.DepthPreSwizzleOffset,
+              static_cast<unsigned long>(g_reported));
+        const D3D12DDI_SUBRESOURCE_INFO sub_oob = subresource_info(&tiled, 6);
+        check(g_reported == E_INVALIDARG && sub_oob.Offset == 0 && sub_oob.RowStride == 0,
+              "V16 CheckSubresourceInfo: out-of-range subresource 6 reports E_INVALIDARG (hr %08lx)",
+              static_cast<unsigned long>(g_reported));
+        s_query_hr = E_NOTIMPL;
+        const D3D12DDI_SUBRESOURCE_INFO sub_none = subresource_info(&tiled, 0);
+        check(g_reported == S_OK && sub_none.Offset == 0 && sub_none.RowStride == 0,
+              "V16 CheckSubresourceInfo: E_NOTIMPL from QueryImageSurface falls back to zeros with no error");
+
+        g_context.device = nullptr;
+        g_context.funcs.QueryImageSurface = nullptr;
+        g_context.surface_layouts.clear();
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;
 }

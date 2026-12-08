@@ -15,6 +15,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 #include <cwchar>
 #include <io.h>
 #include <iterator>
@@ -85,6 +86,9 @@ struct Answers {
     D3D12_FEATURE_DATA_D3D12_OPTIONS21 options21;
     D3D12_FEATURE_DATA_SERIALIZATION serialization;
     D3D12_FEATURE_DATA_SHADER_CACHE shader_cache;   // zero: an engine whose process has no disk cache
+    const BC250_VKD3D_SURFACE_EQUATION* surface_equations;
+    UINT32 surface_equation_count;
+    HRESULT surface_equations_hr;
     UINT raw_model;                            // non-zero: SHADER_MODEL answers this whatever was asked
     int unsupported;                            // a D3D12_FEATURE answered DXGI_ERROR_UNSUPPORTED; -1 for none
 };
@@ -99,6 +103,7 @@ struct Answers {
 Answers fl12_0() {
     Answers a{};
     a.unsupported = -1;
+    a.surface_equations_hr = E_NOTIMPL;
     a.max_level = D3D_FEATURE_LEVEL_12_0;
     a.max_model = D3D_SHADER_MODEL_6_6;
     a.architecture = {0, FALSE, TRUE, FALSE, TRUE};
@@ -172,6 +177,25 @@ HRESULT APIENTRY stub_query(const BC250_VKD3D_DEVICE_CREATE_INFO* info, UINT32 c
 #endif
         if (q.Feature == BC250_VKD3D_FEATURE_VIEW_INSTANCING_CONTRACT) {
             if (a.view_contract.Revision) answer(q, a.view_contract);
+            continue;
+        }
+        if (q.Feature == BC250_VKD3D_FEATURE_SURFACE_EQUATIONS) {
+            auto* d = static_cast<BC250_VKD3D_SURFACE_EQUATIONS*>(q.pData);
+            if (!d || q.DataSize != sizeof(*d) || d->Revision != BC250_VKD3D_SURFACE_REVISION || d->Reserved ||
+                (d->Capacity && !d->Equations)) {
+                q.Result = E_INVALIDARG;
+                continue;
+            }
+            if (FAILED(a.surface_equations_hr)) {
+                d->Count = 0;
+                q.Result = a.surface_equations_hr;
+                continue;
+            }
+            const UINT32 copy = a.surface_equation_count < d->Capacity ? a.surface_equation_count : d->Capacity;
+            if (copy && a.surface_equations)
+                std::memcpy(d->Equations, a.surface_equations, size_t{copy} * sizeof(BC250_VKD3D_SURFACE_EQUATION));
+            d->Count = a.surface_equation_count;
+            q.Result = a.surface_equation_count > d->Capacity ? S_FALSE : S_OK;
             continue;
         }
         switch (feature) {
@@ -378,9 +402,11 @@ void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     engine_ddi::AdapterCaps* caps = query_stub(a12_0, info, "FL12_0 engine");
     if (!caps) return;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
-    check(g_queries == 22, "one batch of 22 features including tight alignment and OPTIONS19 (%u)", g_queries);
+    check(g_queries == 23, "one batch of 23 features including tight alignment, OPTIONS19 and surface equations (%u)",
+          g_queries);
 #else
-    check(g_queries == 20, "one batch of 20 features including the optional view contract (%u)", g_queries);
+    check(g_queries == 21, "one batch of 21 features including the optional view contract and surface equations (%u)",
+          g_queries);
 #endif
     check(g_model_asked == D3D_SHADER_MODEL_6_9, "SHADER_MODEL is asked with 6_9 as the highest model (%x)",
           static_cast<unsigned>(g_model_asked));
@@ -1475,6 +1501,7 @@ void test_ladder_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         engine_ddi::free_adapter_caps(trial);
     }
     a.unsupported = -1;
+    a.surface_equations_hr = E_NOTIMPL;
     struct Row { D3D12DDICAPS_TYPE type; UINT size; UINT first; };
     const Row rows[] = {
         {D3D12DDICAPS_TYPE_OPTIONS_0098, sizeof(D3D12DDI_OPTIONS_DATA_0098), 98},
@@ -1936,6 +1963,99 @@ int test_engine(const wchar_t* path, const wchar_t* adapter) {
 }
 } // namespace
 
+// V16 (BD-430): device-dependent texture layouts and DESC_0022 swizzle patterns built from
+// BC250_VKD3D_FEATURE_SURFACE_EQUATIONS (engine ABI 1.12).
+void test_surface_layouts(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
+    check(engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN),
+          "surface layouts: caps_type_reads_engine(1061) is true");
+    {
+        UINT idx = 0;
+        D3D12DDI_SWIZZLE_PATTERN_DESC_0022 pat;
+        std::memset(&pat, 0xEE, sizeof(pat));
+        const HRESULT hr = get(nullptr, D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN, pat, &idx);
+        check(hr == E_INVALIDARG && untouched(&pat, sizeof(pat)),
+              "surface layouts: 1061 without caps is E_INVALIDARG, nothing written (hr %08lx)",
+              static_cast<unsigned long>(hr));
+    }
+    auto make_eq = [](UINT32 bits, UINT8 xor_ch, UINT8 xor_idx) {
+        BC250_VKD3D_SURFACE_EQUATION eq{};
+        eq.NumBits = bits;
+        for (UINT32 b = 0; b < bits; ++b) {
+            eq.Terms[0][b] = {1, static_cast<UINT8>(b & 1u), static_cast<UINT8>(b >> 1u), 0};
+        }
+        if (xor_ch <= 2) eq.Terms[1][bits - 1] = {1, xor_ch, xor_idx, 0};
+        return eq;
+    };
+    // 3 equations: eq 0 and eq 1 identical, eq 2 distinct -> 2 tiled + 1 LINEAR = 3 layouts/patterns.
+    BC250_VKD3D_SURFACE_EQUATION eqs[3] = {make_eq(12, 2, 0), make_eq(12, 2, 0), make_eq(16, 2, 1)};
+    Answers a = fl12_0();
+    a.surface_equations = eqs;
+    a.surface_equation_count = 3;
+    a.surface_equations_hr = S_OK;
+    engine_ddi::AdapterCaps* caps = query_stub(a, info, "surface layouts (3 equations)");
+    if (caps) {
+        D3D12DDI_TEXTURE_LAYOUT_CAPS_0026 lc{};
+        std::memset(&lc, 0xEE, sizeof(lc));
+        const HRESULT hr = get(caps, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, lc);
+        check(hr == S_OK && lc.DeviceDependentLayoutCount == 3 && lc.DeviceDependentSwizzleCount == 3 &&
+                  !lc.IndexableSwizzlePatterns && !lc.SupportsRowMajorTexture,
+              "surface layouts: 1060 reports 3 layouts and 3 patterns, IndexableSwizzlePatterns FALSE "
+              "(hr %08lx, layouts %u, swizzles %u)",
+              static_cast<unsigned long>(hr), lc.DeviceDependentLayoutCount, lc.DeviceDependentSwizzleCount);
+        for (UINT i = 0; i < 3; ++i) {
+            D3D12DDI_SWIZZLE_PATTERN sp[18]{};
+            std::memset(sp, 0xEE, sizeof(sp));
+            const HRESULT hrl = get(caps, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, sp, &i);
+            bool sp_ok = hrl == S_OK;
+            for (const auto p : sp)
+                if (p != static_cast<D3D12DDI_SWIZZLE_PATTERN>(D3D12DDI_SP_DEVICE_DEPENDENT_0 + i)) sp_ok = false;
+            check(sp_ok, "surface layouts: 1060 pInfo=%u fills 18 entries with 0x%x (hr %08lx)", i,
+                  static_cast<unsigned>(D3D12DDI_SP_DEVICE_DEPENDENT_0 + i), static_cast<unsigned long>(hrl));
+
+            D3D12DDI_SWIZZLE_PATTERN_DESC_0022 desc{};
+            std::memset(&desc, 0xEE, sizeof(desc));
+            const HRESULT hrp = get(caps, D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN, desc, &i);
+            check(hrp == S_OK && desc.InterleavePatternSourceBits[0].Valid == 1 &&
+                      desc.Flags == D3D12DDI_SWIZZLE_PATTERN_FLAGS_NONE,
+                  "surface layouts: 1061 pInfo=%u returns valid DESC_0022 (hr %08lx)", i,
+                  static_cast<unsigned long>(hrp));
+        }
+        UINT bad = 3;
+        D3D12DDI_SWIZZLE_PATTERN sp[18]{};
+        std::memset(sp, 0xEE, sizeof(sp));
+        check(get(caps, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, sp, &bad) == E_INVALIDARG && untouched(sp, sizeof(sp)),
+              "surface layouts: 1060 out-of-range index refused untouched");
+        D3D12DDI_SWIZZLE_PATTERN_DESC_0022 desc{};
+        std::memset(&desc, 0xEE, sizeof(desc));
+        check(get(caps, D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN, desc, &bad) == E_INVALIDARG &&
+                  untouched(&desc, sizeof(desc)) &&
+                  get(caps, D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN, desc, nullptr) == E_INVALIDARG &&
+                  untouched(&desc, sizeof(desc)),
+              "surface layouts: 1061 out-of-range and null pInfo refused untouched");
+        engine_ddi::free_adapter_caps(caps);
+    }
+
+    // Overflow retry: 260 equations (> 256 initial capacity) triggers S_FALSE retry and succeeds in 2 calls.
+    std::vector<BC250_VKD3D_SURFACE_EQUATION> many(260, make_eq(12, 2, 0));
+    many[259] = make_eq(16, 2, 2);
+    Answers a_many = fl12_0();
+    a_many.surface_equations = many.data();
+    a_many.surface_equation_count = 260;
+    a_many.surface_equations_hr = S_OK;
+    g_answers = &a_many;
+    g_calls = 0;
+    const BC250_VKD3D_ENGINE_FUNCS funcs = stub_funcs();
+    engine_ddi::AdapterCaps* caps_many = nullptr;
+    const HRESULT hr_many = engine_ddi::query_adapter_caps(&funcs, &info, &caps_many);
+    D3D12DDI_TEXTURE_LAYOUT_CAPS_0026 lc_many{};
+    const HRESULT hr_lc = caps_many ? get(caps_many, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, lc_many) : E_FAIL;
+    check(hr_many == S_OK && caps_many && g_calls == 2 && hr_lc == S_OK &&
+              lc_many.DeviceDependentLayoutCount == 3 && lc_many.DeviceDependentSwizzleCount == 3,
+          "surface layouts: >256 equations retries once after S_FALSE and captures equation 259 (hr %08lx, calls %d, layouts %u)",
+          static_cast<unsigned long>(hr_many), g_calls, lc_many.DeviceDependentLayoutCount);
+    engine_ddi::free_adapter_caps(caps_many);
+}
+
 int wmain(int argc, wchar_t** argv) {
     // engine-ddi's log sink is stderr here (log_line, AMDGPU_WDDM_LOG=stderr). The refusals this test provokes log
     // there by design; they are expected output, not failures, so they go to stdout in order with the ok/FAIL lines.
@@ -1975,6 +2095,7 @@ int wmain(int argc, wchar_t** argv) {
         test_enhanced_barriers(info);
         test_shader_model(info);
         test_raytracing_tier12(info);
+        test_surface_layouts(info);
 #if defined(D3D12DDI_BUILD_VERSION_0119)
         test_ladder_caps(info);
         test_partial_caps(info);

@@ -480,6 +480,18 @@ HRESULT set_overlay_format_hook(DeviceContext* context, OverlayFormatHook hook) 
     return S_OK;
 }
 
+HRESULT set_surface_layouts(DeviceContext* context, const AdapterCaps* caps) noexcept {
+    const SurfaceLayoutTable* table = adapter_surface_layouts(caps);
+    if (!context || !table) {
+        log_refusal("set_surface_layouts: refused (%s)", !context ? "no context" : "no caps");
+        return E_INVALIDARG;
+    }
+    if (!context->surface_layouts.copy_from(*table)) return E_OUTOFMEMORY;
+    log_line("surface layouts: %u layouts (%u patterns)", context->surface_layouts.layout_count(),
+             context->surface_layouts.swizzle_count());
+    return S_OK;
+}
+
 // ---- Context --------------------------------------------------------------------------------------------------
 namespace {
 template <class T> void release_ref(T*& p) noexcept {
@@ -526,10 +538,12 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
 #endif
     // Engine ABI 1.2 V10: MapHeap and UnmapHeap in both modes, CreateHeapFromMemory for runtime memory.
     // 1.3 V13: the linear image entries, which only runtime memory uses.
+    // 1.12 V16: QueryImageSurface for device-dependent surface layouts.
     const BC250_VKD3D_ENGINE_FUNCS& f = *info->engine_funcs;
     if (f.AbiVersion < BC250_VKD3D_ENGINE_ABI_VERSION || !f.MapHeap || !f.UnmapHeap ||
         (info->memory_mode == MemoryMode::RuntimeBacked &&
-         (!f.CreateHeapFromMemory || !f.QueryLinearImage || !f.CreateLinearPlacedResource)))
+         (!f.CreateHeapFromMemory || !f.QueryLinearImage || !f.CreateLinearPlacedResource ||
+          !f.QueryImageSurface)))
         return E_INVALIDARG;
     if (!hooks_valid(info->hooks, info->memory_mode)) return E_INVALIDARG;
 

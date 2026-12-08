@@ -64,7 +64,16 @@ constexpr uint32_t kCategoryMask =
 HRESULT to_api_desc(DeviceContext* c, const D3D12DDIARG_CREATERESOURCE_0088& in, D3D12_RESOURCE_DESC1& out) noexcept {
     out = D3D12_RESOURCE_DESC1{};
     if (in.ResourceType < D3D12DDI_RT_BUFFER || in.ResourceType > D3D12DDI_RT_TEXTURE3D) return E_INVALIDARG;
-    if (in.Layout > D3D12DDI_TL_64KB_TILE_STANDARD_SWIZZLE) return E_INVALIDARG;
+    D3D12_TEXTURE_LAYOUT api_layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    if (in.Layout <= D3D12DDI_TL_64KB_TILE_STANDARD_SWIZZLE) {
+        api_layout = static_cast<D3D12_TEXTURE_LAYOUT>(in.Layout);
+    } else if (in.ResourceType != D3D12DDI_RT_BUFFER && c && c->surface_layouts.has_layout(in.Layout)) {
+        // Device-dependent layout returned by CheckResourceAllocationInfo (V16): the engine chooses the same
+        // optimal tiling under D3D12_TEXTURE_LAYOUT_UNKNOWN.
+        api_layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    } else {
+        return E_INVALIDARG;
+    }
     if (in.pRowMajorLayout) {                           // a custom row-major layout has no API form
         // The pointee is not read: it is refused unread, whatever Layout says about its meaning.
         log_line("resource description: row-major layout given (type %d, layout %d): E_NOTIMPL",
@@ -78,7 +87,7 @@ HRESULT to_api_desc(DeviceContext* c, const D3D12DDIARG_CREATERESOURCE_0088& in,
     out.MipLevels = in.MipLevels;
     out.Format = in.Format;
     out.SampleDesc = in.SampleDesc;
-    out.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(in.Layout);
+    out.Layout = api_layout;
     // A packed video format is its storage (internal.h, StoredFormat): a 2D texture of one sample, and of one mip level
     // for a 4:2:2 format, whose mip widths in pixels and in elements part ways (6 pixels are 3 elements, the next
     // level 3 pixels, 2 elements, while the image's next level is 1 element). Sizing and creation both come here.
@@ -1494,17 +1503,36 @@ void no_additional_data(D3D12DDI_RESOURCE_ALLOCATION_INFO_0022* out) noexcept {
 }
 
 // The engine's size and alignment for desc and its castable formats, with desc.Alignment first and 0 if the engine
-// refuses that (a small-alignment request).
+// refuses that (a small-alignment request). For a single-sample colour texture with an unresolved layout when the
+// adapter exposes surface equations (V16, ABI 1.12), resolves the device-dependent layout from QueryImageSurface.
 HRESULT allocation_info(DeviceContext* c, D3D12_RESOURCE_DESC1 desc, D3D12DDI_RESOURCE_ALLOCATION_INFO_0022* out,
-                        UINT castable_count = 0, const DXGI_FORMAT* castable = nullptr) noexcept {
+                        UINT castable_count = 0, const DXGI_FORMAT* castable = nullptr, bool stored = false) noexcept {
     D3D12_RESOURCE_ALLOCATION_INFO info = engine_allocation_info(c, desc, desc.Alignment, castable_count, castable);
-    if (info.SizeInBytes == UINT64_MAX && desc.Alignment && !tight::enabled(desc))
+    if (info.SizeInBytes == UINT64_MAX && desc.Alignment && !tight::enabled(desc)) {
+        desc.Alignment = 0;
         info = engine_allocation_info(c, desc, 0, castable_count, castable);
+    }
     if (info.SizeInBytes == UINT64_MAX || info.Alignment > UINT32_MAX) return E_INVALIDARG;
     out->ResourceDataSize = info.SizeInBytes;
     out->ResourceDataAlignment = static_cast<UINT32>(info.Alignment);
-    out->Layout = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? D3D12DDI_TL_ROW_MAJOR
-                                                                    : static_cast<D3D12DDI_TEXTURE_LAYOUT>(desc.Layout);
+    if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+        out->Layout = D3D12DDI_TL_ROW_MAJOR;
+    } else {
+        out->Layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(desc.Layout);
+        if (!stored && !castable_count && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && desc.SampleDesc.Count <= 1 &&
+            c->funcs.QueryImageSurface && !c->surface_layouts.empty()) {
+            BC250_VKD3D_IMAGE_SURFACE surf{};
+            surf.Size = sizeof(surf);
+            surf.Revision = BC250_VKD3D_SURFACE_REVISION;
+            D3D12DDI_TEXTURE_LAYOUT resolved = D3D12DDI_TL_UNDEFINED;
+            if (SUCCEEDED(c->funcs.QueryImageSurface(c->device, &desc, &surf)) &&
+                c->surface_layouts.resolve_layout(surf, &resolved)) {
+                out->Layout = resolved;
+                std::memset(out->MipLevelSwizzleTransition, UINT8_MAX, sizeof(out->MipLevelSwizzleTransition));
+                std::memset(out->PlaneSliceSwizzleTransition, UINT8_MAX, sizeof(out->PlaneSliceSwizzleTransition));
+            }
+        }
+    }
     no_additional_data(out);
     return S_OK;
 }
@@ -1564,7 +1592,8 @@ void APIENTRY check_resource_allocation_info(D3D12DDI_HDEVICE device, const D3D1
             hr = linear_allocation_info(c, desc, out);
         } else {
             desc.Alignment = alignment_restriction;
-            hr = allocation_info(c, desc, out, in->NumCastableFormats, in->pCastableFormats);
+            hr = allocation_info(c, desc, out, in->NumCastableFormats, in->pCastableFormats,
+                                 stored_format(in->Format) != nullptr);
         }
     }
     if (FAILED(hr)) {
@@ -1614,24 +1643,38 @@ void APIENTRY check_subresource_info(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE
     if (!r || !out) return c->report(E_INVALIDARG);
     const bool buffer = r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
     const bool linear = !buffer && r->linear_row_pitch != 0;
-    if (!buffer && !linear) {
-        if (g_subresource_info_refusals.insert(static_cast<uint32_t>(r->desc.Format)))
-            log_refusal("CheckSubresourceInfo: the zeroed answer for the first image of format %u with no known "
-                        "layout: dimension %u, %llu x %u, depth or array %u, mips %u, samples %u, layout %u",
-                        static_cast<unsigned>(r->desc.Format), static_cast<unsigned>(r->desc.Dimension),
-                        static_cast<unsigned long long>(r->desc.Width), r->desc.Height,
-                        static_cast<unsigned>(r->desc.DepthOrArraySize), static_cast<unsigned>(r->desc.MipLevels),
-                        r->desc.SampleDesc.Count, static_cast<unsigned>(r->desc.Layout));
-        return;
-    }
-    if (subresource != 0) return c->report(E_INVALIDARG);
     if (buffer) {
+        if (subresource != 0) return c->report(E_INVALIDARG);
         out->RowStride = r->desc.Width;
         out->DepthStride = r->desc.Width;
         return;
     }
-    out->RowStride = r->linear_row_pitch;
-    out->DepthStride = uint64_t{r->linear_row_pitch} * r->desc.Height;
+    if (linear) {
+        if (subresource != 0) return c->report(E_INVALIDARG);
+        out->RowStride = r->linear_row_pitch;
+        out->DepthStride = uint64_t{r->linear_row_pitch} * r->desc.Height;
+        return;
+    }
+    if (!r->castable_count && r->stored_from == DXGI_FORMAT_UNKNOWN && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+        r->desc.SampleDesc.Count <= 1 && c->funcs.QueryImageSurface && !c->surface_layouts.empty()) {
+        BC250_VKD3D_IMAGE_SURFACE surf{};
+        surf.Size = sizeof(surf);
+        surf.Revision = BC250_VKD3D_SURFACE_REVISION;
+        if (SUCCEEDED(c->funcs.QueryImageSurface(c->device, &r->desc, &surf))) {
+            const uint32_t mips = surf.LevelCount;
+            const uint32_t slices = surf.ResourceType == 2u ? 1u : surf.SliceCount;
+            if (mips && slices && uint64_t{subresource} >= uint64_t{mips} * slices)
+                return c->report(E_INVALIDARG);
+            if (c->surface_layouts.subresource_info(surf, subresource, out)) return;
+        }
+    }
+    if (g_subresource_info_refusals.insert(static_cast<uint32_t>(r->desc.Format)))
+        log_refusal("CheckSubresourceInfo: the zeroed answer for the first image of format %u with no known "
+                    "layout: dimension %u, %llu x %u, depth or array %u, mips %u, samples %u, layout %u",
+                    static_cast<unsigned>(r->desc.Format), static_cast<unsigned>(r->desc.Dimension),
+                    static_cast<unsigned long long>(r->desc.Width), r->desc.Height,
+                    static_cast<unsigned>(r->desc.DepthOrArraySize), static_cast<unsigned>(r->desc.MipLevels),
+                    r->desc.SampleDesc.Count, static_cast<unsigned>(r->desc.Layout));
 }
 
 // The same answer for a resource that exists, from the description it was created with (the record's desc,
@@ -1644,8 +1687,10 @@ void APIENTRY check_existing_resource_allocation_info(D3D12DDI_HDEVICE device, D
     if (!c) return;
     auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
     const HRESULT hr = !(r && out) ? E_INVALIDARG
-                       : r->linear_row_pitch ? linear_allocation_info(c, r->desc, out)
-                                             : allocation_info(c, r->desc, out, r->castable_count, r->castable);
+                       : r->linear_row_pitch
+                             ? linear_allocation_info(c, r->desc, out)
+                             : allocation_info(c, r->desc, out, r->castable_count, r->castable,
+                                               r->stored_from != DXGI_FORMAT_UNKNOWN);
     if (FAILED(hr)) {
         if (out) *out = D3D12DDI_RESOURCE_ALLOCATION_INFO_0022{};
         c->report(hr);

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include <memory>
 
 namespace engine_ddi {
 
@@ -110,6 +111,9 @@ public:
     // 6_8 and 1_1 at most.
     bool report_raytracing_tier12{false};
     D3D_SHADER_MODEL shader_model_ceiling{D3D_SHADER_MODEL_6_9};   // set_shader_model_ceiling lowers it
+    // V16 (BD-430): device-dependent texture layouts and DESC_0022 swizzle patterns built from
+    // BC250_VKD3D_FEATURE_SURFACE_EQUATIONS (engine ABI 1.12). Empty when the ICD exposes no equations.
+    SurfaceLayoutTable surface_layouts;
 };
 
 namespace {
@@ -242,8 +246,10 @@ constexpr UINT16 kRowMajorAlignment = 1;
 constexpr D3D12DDI_COMMAND_QUEUE_FLAGS kEngineQueueFlags = static_cast<D3D12DDI_COMMAND_QUEUE_FLAGS>(
     D3D12DDI_COMMAND_QUEUE_FLAG_3D | D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE | D3D12DDI_COMMAND_QUEUE_FLAG_COPY);
 
-// 1060 DeviceDependentSwizzleCount: the valid indices of 1061 are 0 through this count - 1 (H:4752-4755).
-constexpr UINT kDeviceDependentSwizzleCount = 0;
+// Initial equation buffer capacity for BC250_VKD3D_FEATURE_SURFACE_EQUATIONS (gfx1013 has 110; addrlib caps at 256).
+// If an adapter reports more (S_FALSE), query_adapter_caps retries once up to kMaxSurfaceEquations.
+constexpr UINT32 kInitialSurfaceEquations = 256u;
+constexpr UINT32 kMaxSurfaceEquations = 4096u;
 
 D3D12DDI_3DPIPELINELEVEL lower(D3D12DDI_3DPIPELINELEVEL a, D3D12DDI_3DPIPELINELEVEL b) noexcept { return a < b ? a : b; }
 
@@ -256,6 +262,8 @@ D3D12DDI_3DPIPELINELEVEL driver_level(const AdapterCaps& c) noexcept {
 bool node_zero(const D3D12DDIARG_GETCAPS& r) noexcept { return !r.pInfo || *static_cast<const UINT*>(r.pInfo) == 0; }
 
 const char* feature_name(D3D12_FEATURE f) noexcept {
+    if (static_cast<UINT32>(f) == BC250_VKD3D_FEATURE_VIEW_INSTANCING_CONTRACT) return "VIEW_INSTANCING_CONTRACT";
+    if (static_cast<UINT32>(f) == BC250_VKD3D_FEATURE_SURFACE_EQUATIONS) return "SURFACE_EQUATIONS";
     switch (f) {
     case D3D12_FEATURE_FEATURE_LEVELS: return "FEATURE_LEVELS";
     case D3D12_FEATURE_SHADER_MODEL: return "SHADER_MODEL";
@@ -524,6 +532,16 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
     c->levels.NumFeatureLevels = static_cast<UINT>(std::size(kLevels));
     c->levels.pFeatureLevelsRequested = kLevels;
     c->shader_model.HighestShaderModel = kHighestShaderModel;
+    std::unique_ptr<BC250_VKD3D_SURFACE_EQUATION[]> equations(
+        new (std::nothrow) BC250_VKD3D_SURFACE_EQUATION[kInitialSurfaceEquations]{});
+    if (!equations) {
+        delete c;
+        return E_OUTOFMEMORY;
+    }
+    BC250_VKD3D_SURFACE_EQUATIONS surface_eq{};
+    surface_eq.Revision = BC250_VKD3D_SURFACE_REVISION;
+    surface_eq.Capacity = kInitialSurfaceEquations;
+    surface_eq.Equations = equations.get();
     struct Entry { D3D12_FEATURE feature; void* data; UINT size; bool required; };
     const Entry entries[] = {
         {D3D12_FEATURE_FEATURE_LEVELS, &c->levels, sizeof(c->levels), true},
@@ -551,6 +569,7 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
         {D3D12_FEATURE_D3D12_OPTIONS21, &c->options21, sizeof(c->options21), false},
         {D3D12_FEATURE_SERIALIZATION, &c->serialization, sizeof(c->serialization), false},
         {D3D12_FEATURE_SHADER_CACHE, &c->shader_cache, sizeof(c->shader_cache), false},
+        {static_cast<D3D12_FEATURE>(BC250_VKD3D_FEATURE_SURFACE_EQUATIONS), &surface_eq, sizeof(surface_eq), false},
     };
     constexpr size_t kCount = std::size(entries);
     BC250_VKD3D_FEATURE_QUERY queries[kCount]{};
@@ -562,11 +581,14 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
         delete c;
         return hr;
     }
+    HRESULT eq_hr = E_NOTIMPL;
     for (size_t i = 0; i < kCount; ++i) {
 #if defined(D3D12DDI_BUILD_VERSION_0119)
         if (entries[i].feature == D3D12_FEATURE_D3D12_OPTIONS19)
             c->options19_answered = SUCCEEDED(queries[i].Result);
 #endif
+        if (entries[i].feature == static_cast<D3D12_FEATURE>(BC250_VKD3D_FEATURE_SURFACE_EQUATIONS))
+            eq_hr = queries[i].Result;
         if (SUCCEEDED(queries[i].Result)) continue;
         log_line("QueryAdapterCaps: feature %u (%s) answered %08lx%s", static_cast<unsigned>(entries[i].feature),
                  feature_name(entries[i].feature), static_cast<unsigned long>(queries[i].Result),
@@ -577,6 +599,40 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
             return hr;
         }
         std::memset(entries[i].data, 0, entries[i].size);   // the engine leaves *pData alone on failure (V11)
+    }
+    // If the adapter reports more equations than kInitialSurfaceEquations (S_FALSE), retry once with exact room.
+    if (eq_hr == S_FALSE && surface_eq.Count > kInitialSurfaceEquations && surface_eq.Count <= kMaxSurfaceEquations) {
+        const UINT32 need = surface_eq.Count;
+        std::unique_ptr<BC250_VKD3D_SURFACE_EQUATION[]> grown(
+            new (std::nothrow) BC250_VKD3D_SURFACE_EQUATION[need]{});
+        if (!grown) {
+            delete c;
+            return E_OUTOFMEMORY;
+        }
+        BC250_VKD3D_SURFACE_EQUATIONS retry_eq{};
+        retry_eq.Revision = BC250_VKD3D_SURFACE_REVISION;
+        retry_eq.Capacity = need;
+        retry_eq.Equations = grown.get();
+        BC250_VKD3D_FEATURE_QUERY retry_q = {BC250_VKD3D_FEATURE_SURFACE_EQUATIONS, sizeof(retry_eq), &retry_eq,
+                                             E_FAIL, 0};
+        const HRESULT retry_batch = funcs->QueryAdapterCaps(info, 1, &retry_q);
+        if (SUCCEEDED(retry_batch) && retry_q.Result == S_OK && retry_eq.Count <= need) {
+            equations = std::move(grown);
+            surface_eq = retry_eq;
+            eq_hr = S_OK;
+        } else {
+            eq_hr = FAILED(retry_batch) ? retry_batch : retry_q.Result;
+            surface_eq.Count = 0;
+        }
+    }
+    if (eq_hr == S_OK && surface_eq.Count > 0) {
+        if (!c->surface_layouts.build(equations.get(), surface_eq.Count)) {
+            delete c;
+            return E_OUTOFMEMORY;
+        }
+        log_line("QueryAdapterCaps: %u surface layouts (%u patterns, linear %u) from %u adapter equations",
+                 c->surface_layouts.layout_count(), c->surface_layouts.swizzle_count(),
+                 c->surface_layouts.linear_layout(), c->surface_layouts.raw_equation_count());
     }
     // The level list and model ceiling were engine-ddi's input; anything else is not an answer to them. A model
     // between two table rows (no such D3D_SHADER_MODEL exists today) is not an answer either.
@@ -601,6 +657,10 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
 }
 
 void free_adapter_caps(AdapterCaps* caps) noexcept { delete caps; }
+
+const SurfaceLayoutTable* adapter_surface_layouts(const AdapterCaps* caps) noexcept {
+    return caps ? &caps->surface_layouts : nullptr;
+}
 
 bool render_pass_supported(const AdapterCaps* caps) noexcept {
     return caps && render_pass_tier(*caps) != D3D12DDI_RENDER_PASS_TIER_NOT_SUPPORTED;
@@ -684,6 +744,7 @@ bool caps_type_reads_engine(UINT type) noexcept {
     case D3D12DDICAPS_TYPE_MEMORY_ARCHITECTURE:
     case D3D12DDICAPS_TYPE_GPUVA_CAPS:
     case D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT:
+    case D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN:
     case D3D12DDICAPS_TYPE_OPTIONS_0090:
     case D3D12DDICAPS_TYPE_OPTIONS_0091:
 #if defined(D3D12DDI_BUILD_VERSION_0119)
@@ -773,16 +834,39 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
         return S_OK;
     }
     case D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT: {
-        // pInfo NULL: the caps; pInfo set: a swizzle pattern index, of which this driver has none (H:5525-5528).
-        auto* d = payload<D3D12DDI_TEXTURE_LAYOUT_CAPS_0026>(r);
-        if (!d || r.pInfo) return E_INVALIDARG;
-        D3D12DDI_TEXTURE_LAYOUT_CAPS_0026 t{};
-        t.DeviceDependentLayoutCount = 0;
-        t.DeviceDependentSwizzleCount = kDeviceDependentSwizzleCount;
-        t.Supports64KStandardSwizzle = c.options.StandardSwizzle64KBSupported;
-        t.SupportsRowMajorTexture = kRowMajorTexture;
-        t.IndexableSwizzlePatterns = FALSE;
-        *d = t;
+        // pInfo NULL: D3D12DDI_TEXTURE_LAYOUT_CAPS_0026 (H:5546-5557).
+        // pInfo set: 0-based layout index -> 18 D3D12DDI_SWIZZLE_PATTERN entries (H:4766-4769).
+        if (!r.pInfo) {
+            auto* d = payload<D3D12DDI_TEXTURE_LAYOUT_CAPS_0026>(r);
+            if (!d) return E_INVALIDARG;
+            D3D12DDI_TEXTURE_LAYOUT_CAPS_0026 t{};
+            t.DeviceDependentLayoutCount = c.surface_layouts.layout_count();
+            t.DeviceDependentSwizzleCount = c.surface_layouts.swizzle_count();
+            t.Supports64KStandardSwizzle = c.options.StandardSwizzle64KBSupported;
+            t.SupportsRowMajorTexture = kRowMajorTexture;
+            t.IndexableSwizzlePatterns = FALSE;
+            *d = t;
+            return S_OK;
+        }
+        if (!r.pData || r.DataSize != sizeof(D3D12DDI_SWIZZLE_PATTERN) * 18) return E_INVALIDARG;
+        const UINT index = *static_cast<const UINT*>(r.pInfo);
+        D3D12DDI_SWIZZLE_PATTERN patterns[18]{};
+        if (!c.surface_layouts.fill_layout_patterns(index, patterns)) return E_INVALIDARG;
+        std::memcpy(r.pData, patterns, sizeof(patterns));
+        return S_OK;
+    }
+    case D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN: {
+        // *pInfo is an index below 1060's DeviceDependentSwizzleCount (H:4771-4786).
+        auto* d = payload<D3D12DDI_SWIZZLE_PATTERN_DESC_0022>(r);
+        if (!d || !r.pInfo) return E_INVALIDARG;
+        const UINT index = *static_cast<const UINT*>(r.pInfo);
+        const D3D12DDI_SWIZZLE_PATTERN_DESC_0022* pattern = c.surface_layouts.pattern(index);
+        if (!pattern) {
+            log_line("GetCaps SWIZZLE_PATTERN (index %u): 1060 reports %u patterns", index,
+                     c.surface_layouts.swizzle_count());
+            return E_INVALIDARG;
+        }
+        *d = *pattern;
         return S_OK;
     }
     case D3D12DDICAPS_TYPE_OPTIONS_0090: {
@@ -906,12 +990,6 @@ static HRESULT build_shell_caps(uint32_t ddi_version, const D3D12DDIARG_GETCAPS&
                  static_cast<unsigned>(kRowMajorAlignment));
         return S_OK;
     }
-    case D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN:
-        // *pInfo is an index below 1060's DeviceDependentSwizzleCount (H:4752-4755), which is 0: no index exists.
-        static_assert(kDeviceDependentSwizzleCount == 0, "1061 answers no swizzle pattern");
-        log_line("GetCaps SWIZZLE_PATTERN (DataSize %u, pInfo %s): 1060 reports no device-dependent swizzle pattern",
-                 r.DataSize, r.pInfo ? "set" : "null");
-        return E_INVALIDARG;
     case D3D12DDICAPS_TYPE_0022_CPU_PAGE_TABLE_FALSE_POSITIVES: {
         // *pInfo is a NodeIndex, pData a D3D12DDI_COMMAND_QUEUE_FLAGS (H:1431-1434). No source says what a set flag
         // means. cosumd12 answers with the queue type it has (COMPUTE, CosUmd12Adapter.cpp:369-376); engine-ddi
