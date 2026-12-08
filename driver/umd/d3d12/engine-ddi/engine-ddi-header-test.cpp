@@ -230,6 +230,58 @@ static_assert(xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE1D, kXaBuffer),
 static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_BUFFER, kXaBuffer), "a cross-adapter buffer is tier 1");
 static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
               "an ordinary texture is not refused");
+// BD-453: 3-arg cross-adapter admission (copy-only ROW_MAJOR 2D and 64KB_STANDARD_SWIZZLE 2D/3D) and exact WARP-verified
+// standard-swizzle math.
+static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                  D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+              "copy-only ROW_MAJOR 2D cross-adapter texture admitted");
+static_assert(xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                 D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+              "RT cross-adapter texture refused (tier 2)");
+static_assert(xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                 D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+              "UAV cross-adapter texture refused (tier 2)");
+static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE,
+                                  D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+              "copy-only 64KB_STANDARD_SWIZZLE 2D cross-adapter texture admitted");
+static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE3D, D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE,
+                                  D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+              "copy-only 64KB_STANDARD_SWIZZLE 3D cross-adapter texture admitted");
+static_assert(xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                 D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+              "UNKNOWN layout cross-adapter texture refused");
+static_assert(xa::pdep16(0x5u, 0xAA0Fu) == 0x5u && xa::pdep16(0x1u, 0x55F0u) == 0x10u, "pdep16 basic bits");
+constexpr bool check_std_swizzle_invariants() noexcept {
+    const DXGI_FORMAT fmts[] = {DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC7_UNORM};
+    const D3D12_RESOURCE_DIMENSION dims[] = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_DIMENSION_TEXTURE3D};
+    for (D3D12_RESOURCE_DIMENSION dim : dims) {
+        for (DXGI_FORMAT f : fmts) {
+            xa::SwizzleSpec s{};
+            if (!xa::std_swizzle_spec(dim, f, &s)) return false;
+            if ((s.x_mask & 0xFu) != 0xFu) return false;
+            if ((s.x_mask & s.y_mask) || (s.x_mask & s.z_mask) || (s.y_mask & s.z_mask)) return false;
+            if ((s.x_mask | s.y_mask | s.z_mask) != 0xFFFFu) return false;
+            if (uint64_t(s.tile_w) * s.tile_h * s.tile_d * s.bpe != 65536ull) return false;
+        }
+    }
+    D3D12_RESOURCE_DESC1 d2{};
+    d2.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    d2.Width = 256; d2.Height = 256; d2.DepthOrArraySize = 1; d2.MipLevels = 2;
+    d2.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d2.SampleDesc = {1, 0};
+    d2.Layout = D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE;
+    d2.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+    xa::SwizzleSubresource sub0{}, sub1{};
+    uint64_t total = 0;
+    if (!xa::std_swizzle_layout(d2, 0, &sub0, &total)) return false;
+    if (!xa::std_swizzle_layout(d2, 1, &sub1, nullptr)) return false;
+    if (sub0.offset != 0 || sub0.byte_size != 262144 || sub1.offset != 262144 || sub1.byte_size != 65536 ||
+        total != 327680)
+        return false;
+    return true;
+}
+static_assert(check_std_swizzle_invariants(), "64KB standard-swizzle tile partition and multi-mip layout invariants");
 } // namespace
 
 int main() {

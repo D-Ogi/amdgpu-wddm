@@ -186,6 +186,17 @@ void APIENTRY destroy_list(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDLIST h) {
     // BD-133: a destroyed list carries no Present copy. One that still carries an unexecuted ticket removes the
     // device here and keeps its copy surface (present-copy-sync.h, rule D): its present waits for that copy.
     l->present_copy.release();
+    if (l->xa_scratch) {
+        l->xa_scratch->Release();
+        l->xa_scratch = nullptr;
+        l->xa_scratch_size = 0;
+    }
+    while (CommandListRecord::XaScratchNode* n = l->xa_scratch_retired) {
+        l->xa_scratch_retired = n->next;
+        if (n->resource) n->resource->Release();
+        delete n;
+    }
+    l->current_pso = nullptr;
     release_engine(l->h);
     poison(l->h);
     c->live.fetch_sub(1);
@@ -259,6 +270,7 @@ void APIENTRY reset_list(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_RESETCOMMAND
     }
     if (l->pool) leave_pool(l);                 // a Reset without a Close: the list leaves its earlier pool
     l->root_signatures[0] = l->root_signatures[1] = nullptr;   // the engine's Reset unbound them
+    l->current_pso = nullptr;
     // BD-133: the engine's Reset dropped the list's commands, a Present copy among them, so the list carries no ticket
     // any more. A ticket that was never executed removes the device here (present-copy-sync.h, rule D). A Reset that
     // failed above keeps the ticket: the old commands are still there.

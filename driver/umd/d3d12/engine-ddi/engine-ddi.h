@@ -181,6 +181,10 @@ enum MemoryRequestFlags : uint32_t {
     // same representation. The retry adds kMemoryLinearSurface and its layout.
     // Set only together with kMemoryDedicated, and never with kMemoryPrimary: a primary is not shared by handle.
     kMemoryShareable = 0x8,
+    // BD-454, BD-453: CPU-visible adopted heap (OpenExistingHeapFrom* or CPU-visible cross-adapter heap).
+    kMemoryCpuVisible = 0x10,
+    // BD-453: committed cross-adapter resource backed by an aperture allocation (LB7A+E26R or shared GTT BC2A).
+    kMemoryCrossAdapter = 0x20,
 };
 
 // The shell's answer to an allocate_memory that carried kMemoryShareable:

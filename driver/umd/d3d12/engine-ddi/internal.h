@@ -313,6 +313,12 @@ public:
     SRWLOCK empty_local_lock = SRWLOCK_INIT;
     ID3D12RootSignature* empty_local = nullptr;
 
+    // Cross-adapter 64KB standard-swizzle internal compute pipeline (resources.cpp): lazily compiled on first
+    // StdSwizzle64KB copy on DIRECT/COMPUTE lists, released with the context. Guarded by xa_lock.
+    SRWLOCK xa_lock = SRWLOCK_INIT;
+    ID3D12RootSignature* xa_swizzle_rs = nullptr;
+    ID3D12PipelineState* xa_swizzle_pso = nullptr;
+
     uint32_t in_ddi_bound_ms = 2000;            // ReleasePayload::in_ddi; changed by the harness only
     ReleaseObserver observer = nullptr;         // harness only
     void* observer_user = nullptr;
@@ -431,6 +437,7 @@ struct Backing {
     bool adopted;                               // BD-075: the allocation was opened by the runtime, not allocated
                                                 //   here. The release frees the import and the address mapping and
                                                 //   makes no deallocation callback (heap-import.h).
+    bool placeable = false;                     // BD-454/BD-453: adopted heap that admits CreatePlacedResource.
     ImportedMemory memory;
     uint64_t id;
     PendingRelease* release_node;               // allocated with the backing, handed to the release sequence
@@ -516,6 +523,11 @@ struct ResourceRecord {
     // with free_castable. Null and 0 for a resource without castable formats.
     uint32_t castable_count;
     DXGI_FORMAT* castable;
+    // BD-453: cross-adapter texture emulation (cross-adapter.h). When xa_emulation != 0, h.engine is a backing
+    // ID3D12Resource buffer while desc holds the API TEXTURE2D/TEXTURE3D description.
+    uint32_t xa_emulation = 0;                  // static_cast<uint32_t>(cross_adapter::Emulation)
+    uint32_t xa_row_pitch = 0;                  // RowMajor2D byte pitch per row of elements/blocks
+    uint64_t xa_alloc_size = 0;                 // total backing buffer size in bytes
 };
 
 // The record's copy of a create's castable formats: S_OK with *out null for none, E_INVALIDARG for a count without a
@@ -722,6 +734,16 @@ struct CommandListRecord {
     // The program identifier of the last work graph SetProgram on this list (work-graphs.cpp): DispatchGraph reads
     // the record sizes of its entry points from it. Recording thread only.
     UINT64 work_graph[4]{};
+    // BD-453: per-command-list scratch buffer for cross-adapter 64KB standard-swizzle copies (created lazily on
+    // demand, released in destroy_list after drain_list) and last bound PSO for state restore after internal dispatch.
+    struct XaScratchNode {
+        ID3D12Resource* resource;
+        XaScratchNode* next;
+    };
+    ID3D12Resource* xa_scratch = nullptr;
+    uint64_t xa_scratch_size = 0;
+    XaScratchNode* xa_scratch_retired = nullptr;
+    ID3D12PipelineState* current_pso = nullptr;
     ID3D12GraphicsCommandList* list() const noexcept { return static_cast<ID3D12GraphicsCommandList*>(h.engine); }
 };
 

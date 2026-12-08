@@ -133,16 +133,19 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
   ++scanout_surfaces;events+='A';a->pAllocationInfo->hAllocation=++next_allocation;return S_OK;
  }
  if(a->pAllocationInfo->PrivateDriverDataSize==32 && a->PrivateDriverDataSize==64){
-  // BD-075, the shared surface: the same 32-byte LB7A v1 description, but an ordinary allocation (no
-  // PRIMARY intent, video present source 0) under the 64-byte E26R v3 record. Read as the words on the
-  // wire: Shared 1, Access 0, then the serialized D3D11_TEXTURE2D_DESC1 an opener rebuilds from.
+  // BD-075 shared surface (Access 0) or BD-453 committed cross-adapter surface (Access CROSS_ADAPTER).
   assert(a->pPrivateDriverData);
   assert(a->pAllocationInfo->Flags==D3D12DDI_ALLOCATION_INFO_FLAGS_0022_NONE);
   assert(!a->pAllocationInfo->VidPnSourceId);
+  uint32_t r[16];std::memcpy(r,a->pPrivateDriverData,sizeof(r));
+  if(r[0]==0x52363245u && r[1]==3 && r[2]==1 && r[3]==BC250_SURFACE_RESOURCE_CROSS_ADAPTER){
+   uint32_t w[8];std::memcpy(w,a->pAllocationInfo->pPrivateDriverData,sizeof(w));
+   assert(w[0]==0x4137424Cu && w[1]==1 && w[2]==r[4] && w[3]==r[5] && w[4]>=w[2] && (w[4]&127u)==0);
+   events+='A';a->pAllocationInfo->hAllocation=++next_allocation;return S_OK;
+  }
   uint32_t w[8];std::memcpy(w,a->pAllocationInfo->pPrivateDriverData,sizeof(w));
   assert(w[0]==0x4137424Cu && w[1]==1 && w[2]==shared_width && w[3]==shared_height && w[4]==shared_pitch);
   assert(w[5]==surface_format && w[6]==uint32_t(shared_size) && !w[7]);
-  uint32_t r[16];std::memcpy(r,a->pPrivateDriverData,sizeof(r));
   assert(r[0]==0x52363245u && r[1]==3 && r[2]==1 && !r[3]);
   assert(r[4]==shared_width && r[5]==shared_height && r[6]==1 && r[7]==1 && r[8]==shared_dxgi);
   assert(r[9]==1 && !r[10] && !r[11] && r[12]==shared_bind && !r[13] && !r[14] && !r[15]);
@@ -194,10 +197,17 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
  assert(a->pAllocationInfo->PrivateDriverDataSize==sizeof(bc250_umd_alloc_private));
  auto blob=static_cast<const bc250_umd_alloc_private*>(a->pAllocationInfo->pPrivateDriverData);
  assert(blob->alloc_size==held_bytes() && blob->phys_alignment==held_bytes());
- assert(blob->preferred_heap==uint32_t(expected_type?AMDGPU_GEM_DOMAIN_GTT:AMDGPU_GEM_DOMAIN_VRAM));
- assert(blob->gem_flags==(expected_type==0?uint64_t(AMDGPU_GEM_CREATE_NO_CPU_ACCESS):
-     expected_type==1?uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED|AMDGPU_GEM_CREATE_CPU_GTT_USWC):
-     uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED)));
+ if(blob->flags==BC250_UMD_A_SHARED){
+  assert(blob->preferred_heap==uint32_t(AMDGPU_GEM_DOMAIN_GTT));
+  assert(blob->gem_flags==(expected_type==1
+      ?uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED|AMDGPU_GEM_CREATE_CPU_GTT_USWC)
+      :uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED)));
+ } else {
+  assert(blob->preferred_heap==uint32_t(expected_type?AMDGPU_GEM_DOMAIN_GTT:AMDGPU_GEM_DOMAIN_VRAM));
+  assert(blob->gem_flags==(expected_type==0?uint64_t(AMDGPU_GEM_CREATE_NO_CPU_ACCESS):
+      expected_type==1?uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED|AMDGPU_GEM_CREATE_CPU_GTT_USWC):
+      uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED)));
+ }
  events+='A';
  // BD-075: the runtime's measured answer to the allocate callback of a shared resource whose allocation
  // carries no resource-level private data (lab-20261005T172552Z, ddi.log line 50860).
@@ -437,7 +447,11 @@ int main(){
   const auto& report=owner.last_report();
   assert(report.refusal && !std::strcmp(report.refusal,why) && report.unimplemented_heap_flags==unimplemented);
  };
- heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;reject_before_probe("systemwide coherency");
+ // BD-453: L0 COHERENT_SYSTEMWIDE with NOT_AVAILABLE is admitted as a cross-adapter heap (DEVICE_LOCAL
+ // Vulkan type on GTT aperture BC2A), while L1 and unknown pools remain refused as "systemwide coherency".
+ expected_type=0;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;events.clear();
+ assert(owner.allocate(&req,&memory)==S_OK && events=="AMZIE" && memory.memory_type_index==0);
+ assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;
  heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;reject_before_probe("systemwide coherency");
  heap.MemoryPool=static_cast<D3D12DDI_MEMORY_POOL>(2);reject_before_probe("systemwide coherency");
@@ -962,9 +976,13 @@ int main(){
    assert(owner.adopt(nullptr,&out)==E_INVALIDARG && owner.adopt(&adopt,nullptr)==E_INVALIDARG);
    auto bad_request=[&](auto change){engine_ddi::AdoptRequest r=adopt;r.allocation=next_allocation+1;change(r);bad(r);};
    bad_request([](engine_ddi::AdoptRequest& r){r.size=sizeof(r)-4;});
-   // The buffer form names no memory types (BD-373): with the surface's type mask it is malformed.
+   // The buffer and cross-adapter heap forms name no memory types (BD-373, BD-453, BD-454): with the surface's
+   // type mask, or with kMemoryCpuVisible alone / kMemoryCrossAdapter on adopt, they are malformed.
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=shareable_flags;});
-   bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryShareable;r.memory_type_bits=0;});
+   bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryShareable;});
+   bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryShareable|engine_ddi::kMemoryCpuVisible;});
+   bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryCpuVisible;r.memory_type_bits=0;});
+   bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryCrossAdapter;r.memory_type_bits=0;});
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryDedicated;r.memory_type_bits=0;});
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=shared_flags|engine_ddi::kMemoryPrimary;});
    bad_request([](engine_ddi::AdoptRequest& r){r.allocation=0;});
@@ -1814,6 +1832,68 @@ int main(){
    events.clear();assert(kept.free(&old)==S_OK && events=="VEUD" && evictions==before+1);
    assert(!kept.residency_releases());          // the unmap's Evict is not a hand-back
    assert(kept.close_after_engine_retirement()==S_OK && kept.discard_metadata()==0);
+  }
+  // BD-454 / BD-453: adopt CPU-visible ExistingHeap / cross-adapter heap (kMemoryShareable|kMemoryCpuVisible)
+  // and GPU-only cross-adapter heap (kMemoryShareable), plus cross-adapter texture-only heap and committed
+  // cross-adapter ROW_MAJOR 2D texture (displayable LB7A+E26R and non-displayable BC2A).
+  {
+   RuntimeHeapImports xa(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,
+                         identity,ImportReleasePolicy::off());
+   assert(xa.initialize()==S_OK);
+   const auto saved_probe_size=probe_size,saved_probe_need=probe_need,saved_held=held_override;
+   const auto saved_expected=expected_type;
+   const auto saved_msaa=msaa_alignment;
+   probe_size=4096;probe_need=4096;held_override=4096;msaa_alignment=65536;
+   engine_ddi::AdoptRequest open_cpu{};open_cpu.size=sizeof(open_cpu);
+   open_cpu.flags=engine_ddi::kMemoryShareable|engine_ddi::kMemoryCpuVisible;
+   open_cpu.rt_owner={handle<void*>(2)};open_cpu.allocation=++next_allocation;
+   open_cpu.byte_size=4096;open_cpu.alignment=65536;
+   engine_ddi::ImportedMemory mem_cpu{};
+   expected_type=2;events.clear();
+   assert(xa.adopt(&open_cpu,&mem_cpu)==S_OK && mem_cpu.memory_type_index==2 && mem_cpu.byte_size==4096 &&
+          events=="SMZIE");
+   events.clear();assert(xa.free(&mem_cpu)==S_OK && events=="VU");
+
+   probe_size=65536;probe_need=65536;held_override=65536;msaa_alignment=65536;
+   engine_ddi::AdoptRequest open_gpu{};open_gpu.size=sizeof(open_gpu);
+   open_gpu.flags=engine_ddi::kMemoryShareable;
+   open_gpu.rt_owner={handle<void*>(2)};open_gpu.allocation=++next_allocation;
+   open_gpu.byte_size=65536;open_gpu.alignment=65536;
+   engine_ddi::ImportedMemory mem_gpu{};
+   expected_type=0;events.clear();
+   assert(xa.adopt(&open_gpu,&mem_gpu)==S_OK && mem_gpu.memory_type_index==0 && mem_gpu.byte_size==65536 &&
+          events=="SMZIE");
+   events.clear();assert(xa.free(&mem_gpu)==S_OK && events=="VU");
+
+   // Cross-adapter texture-only heap (COHERENT_SYSTEMWIDE + NON_RT_DS_TEXTURES, no resource).
+   msaa_alignment=0;probe_size=65536;probe_need=65536;held_override=65536;
+   D3D12DDIARG_CREATEHEAP_0001 xh{};
+   xh.ByteSize=65536;xh.Alignment=65536;
+   xh.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+   xh.MemoryPool=D3D12DDI_MEMORY_POOL_L0;
+   xh.Flags=D3D12DDI_HEAP_FLAGS(D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE);
+   engine_ddi::MemoryRequest xr{};xr.size=sizeof(xr);xr.flags=0;xr.rt_owner={handle<void*>(2)};
+   xr.heap=&xh;xr.byte_size=65536;xr.alignment=65536;
+   engine_ddi::ImportedMemory xm{};
+   expected_type=0;events.clear();
+   assert(xa.allocate(&xr,&xm)==S_OK && events=="AMZIE");
+   events.clear();assert(xa.free(&xm)==S_OK && events=="VUD");
+
+   // Committed cross-adapter ROW_MAJOR 2D texture (displayable format -> LB7A+E26R, non-displayable -> BC2A).
+   D3D12DDIARG_CREATERESOURCE_0088 xres{};
+   xres.ResourceType=D3D12DDI_RT_TEXTURE2D;xres.Width=64;xres.Height=64;xres.DepthOrArraySize=1;xres.MipLevels=1;
+   xres.Format=DXGI_FORMAT_B8G8R8A8_UNORM;xres.SampleDesc={1,0};xres.Layout=D3D12DDI_TL_ROW_MAJOR;
+   xres.Flags=D3D12DDI_RESOURCE_FLAG_0003_CROSS_ADAPTER;
+   xr.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryCrossAdapter;
+   xr.resource=&xres;xr.surface_row_pitch=256;xr.surface_layout_size=65536;
+   events.clear();assert(xa.allocate(&xr,&xm)==S_OK && events=="AMZIE");
+   events.clear();assert(xa.free(&xm)==S_OK && events=="VUD");
+   xres.Format=DXGI_FORMAT_R32_FLOAT;
+   events.clear();assert(xa.allocate(&xr,&xm)==S_OK && events=="AMZIE");
+   events.clear();assert(xa.free(&xm)==S_OK && events=="VUD");
+   probe_size=saved_probe_size;probe_need=saved_probe_need;held_override=saved_held;expected_type=saved_expected;
+   msaa_alignment=saved_msaa;
+   assert(xa.close_after_engine_retirement()==S_OK && xa.discard_metadata()==0);
   }
   // A device whose imports never opened a paging queue has no paging work to order against.
   RuntimeHeapImports idle(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,

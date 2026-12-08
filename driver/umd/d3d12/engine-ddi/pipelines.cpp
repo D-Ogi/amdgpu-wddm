@@ -1138,6 +1138,7 @@ void APIENTRY set_pipeline_state(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HPIPELINE
             return;
         }
     }
+    l->current_pso = pso;
     record(l, [=](List* e) { e->SetPipelineState(pso); });
 }
 

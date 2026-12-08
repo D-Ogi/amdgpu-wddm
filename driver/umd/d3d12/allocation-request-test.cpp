@@ -817,6 +817,29 @@ int main() {
         // Every other form leaves the record zero.
         CHECK(req.prepare(4096,4096,AllocationAccess::GpuOnly)==S_OK && !req.engine_record.Magic && !req.args.pPrivateDriverData);
     }
+    // BD-453: cross-adapter heap (BC2A in GTT aperture with BC250_UMD_A_SHARED) and committed cross-adapter
+    // ROW_MAJOR 2D surface (LB7A v1 + E26R v3 with Access = BC250_SURFACE_RESOURCE_CROSS_ADAPTER).
+    {
+        AllocationRequest xa;
+        CHECK(xa.prepare_cross_adapter_heap(65536,65536,AllocationAccess::GpuOnly,owner)==S_OK);
+        CHECK(xa.blob.magic==BC250_UMD_ALLOC_MAGIC && xa.blob.flags==BC250_UMD_A_SHARED &&
+              xa.blob.preferred_heap==AMDGPU_GEM_DOMAIN_GTT &&
+              xa.blob.gem_flags==AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED && xa.held==65536);
+        CHECK(xa.prepare_cross_adapter_heap(65536,65536,AllocationAccess::CpuWriteCombined,owner)==S_OK);
+        CHECK(xa.blob.gem_flags==(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED|AMDGPU_GEM_CREATE_CPU_GTT_USWC));
+        CHECK(xa.prepare_cross_adapter_surface(32,32,128,DXGI_FORMAT_B8G8R8A8_UNORM,4096,owner)==S_OK);
+        CHECK(xa.surface.magic==kLb7aMagic && xa.surface.pitch==128 && xa.surface.format==AMDGPU_WDDM_D3DDDI_A8R8G8B8 &&
+              xa.texture.Magic==BC250_SURFACE_RESOURCE_MAGIC && xa.texture.Shared==1 &&
+              xa.texture.Access==BC250_SURFACE_RESOURCE_CROSS_ADAPTER && xa.held==4096);
+        int sh=0,ca=0;
+        CHECK(Bc250SurfaceResourcePolicy(&xa.texture,sizeof(xa.texture),&sh,&ca)==1 && sh==1 && ca==0);
+        CHECK(xa.prepare_cross_adapter_surface(64,64,128,DXGI_FORMAT_B5G6R5_UNORM,8192,owner)==S_OK &&
+              xa.surface.format==BC250_FORMAT_R5G6B5);
+        // Refusals: non-128B pitch, non-displayable format, size below 4-row aligned height.
+        CHECK(xa.prepare_cross_adapter_surface(32,32,64,DXGI_FORMAT_B8G8R8A8_UNORM,4096,owner)==E_INVALIDARG);
+        CHECK(xa.prepare_cross_adapter_surface(32,32,128,DXGI_FORMAT_R32_FLOAT,4096,owner)==E_NOTIMPL);
+        CHECK(xa.prepare_cross_adapter_surface(32,5,128,DXGI_FORMAT_B8G8R8A8_UNORM,512,owner)==E_INVALIDARG);
+    }
     std::printf("native allocation request: %u checks, 0 failures\n",checks);
     std::puts("KMD parser, cache/rounding/refusal gates, shared surface records, scan-out v3 record, pitch pin, "
               "stand-down table, the adapter scan-out trailer, the desktop-route record and the ENGINE LAYOUT buffer passed");
