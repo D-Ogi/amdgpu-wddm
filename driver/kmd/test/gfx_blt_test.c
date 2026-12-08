@@ -29,8 +29,9 @@ static void PresentCase(const BC250_BLIT_SURFACE* s, const BC250_BLIT_SURFACE* d
             double fx=((double)x-dr->Left+0.5)*(sr->Right-sr->Left)/(double)(dr->Right-dr->Left);
             double fy=((double)y-dr->Top+0.5)*(sr->Bottom-sr->Top)/(double)(dr->Bottom-dr->Top);
             unsigned int sx=(unsigned int)(sr->Left+(int)fx),sy=(unsigned int)(sr->Top+(int)fy);
-            CHECK(sx<s->Width && sy<s->Height);
-            memcpy(expected+y*d->Pitch+x*4u,source+sy*s->Pitch+sx*4u,4);
+            unsigned int bpp=s->BytesPerPixel;
+            CHECK(sx<s->Width && sy<s->Height && bpp==d->BytesPerPixel);
+            memcpy(expected+(size_t)y*d->Pitch+(size_t)x*bpp,source+(size_t)sy*s->Pitch+(size_t)sx*bpp,bpp);
         }
     }
     for(capacity=16;capacity<=64;capacity+=8) {
@@ -58,7 +59,7 @@ static void PresentCase(const BC250_BLIT_SURFACE* s, const BC250_BLIT_SURFACE* d
 
 int main(void)
 {
-    BC250_BLIT_SURFACE s={8,7,40,280,Bc250BltBgra8},d={11,9,48,432,Bc250BltBgra8};
+    BC250_BLIT_SURFACE s={8,7,40,280,4u},d={11,9,48,432,4u};
     BC250_BLIT_RECT sr={2,1,7,6},dr={4,3,9,8};
     BC250_BLIT_PLAN plan,wide,bad;
     BC250_BLIT_CURSOR cursor,next;
@@ -215,7 +216,7 @@ int main(void)
             5,&offset,0,0,&written)==Bc250GfxBltDone && !written && offset==5);
     }
     {
-        BC250_BLIT_SURFACE huge={0,2,0,0,Bc250BltBgra8};
+        BC250_BLIT_SURFACE huge={0,2,0,0,4u};
         BC250_BLIT_RECT full;
         unsigned int offset=0;
         huge.Width=(maximum+64u)/4u;huge.Pitch=maximum+80u;
@@ -294,9 +295,10 @@ int main(void)
         }
     }
     {
-        /* Present geometry: DestinationRect past the surface and of another size. */
-        BC250_BLIT_SURFACE ps={6,5,24,120,Bc250BltBgra8},pd={6,5,28,140,Bc250BltBgra8},
-            big={13,9,56,504,Bc250BltBgra8};
+        /* Present geometry: DestinationRect past the surface and of another size, 4-byte and 8-byte pixels. */
+        BC250_BLIT_SURFACE ps={6,5,24,120,4u},pd={6,5,28,140,4u},
+            big={13,9,56,504,4u},
+            ps8={6,5,56,280,8u},pd8={6,5,64,320,8u},big8={13,9,112,1008,8u};
         BC250_BLIT_RECT psr={0,0,6,5},gog={0,-1,6,5},corner={-1,-1,6,5},sub={0,0,6,5},
             part[2]={{0,0,3,2},{2,3,6,5}},small={1,1,4,3},twice={0,0,6,4},shrink={1,0,4,9},
             same={0,0,6,5},inverted={0,5,6,4},outside={0,0,7,5};
@@ -310,6 +312,12 @@ int main(void)
         PresentCase(&ps,&pd,&small,&twice,0,0);      /* 2x up in both axes */
         PresentCase(&ps,&big,&psr,&shrink,0,0);      /* down in x, up in y */
         PresentCase(&ps,&pd,&psr,&same,part,2);      /* equal sizes: one run per sub-rectangle */
+        PresentCase(&ps8,&pd8,&psr,&gog,&sub,1);     /* 8-byte pixels: clipped and stretched */
+        PresentCase(&ps8,&pd8,&psr,&corner,part,2);
+        PresentCase(&ps8,&big8,&psr,&shrink,0,0);
+        PresentCase(&ps8,&pd8,&psr,&same,part,2);
+        CHECK(Bc250EmitGfxPresentBltList(&ps,&pd8,&psr,&same,&sub,1,sourceBase,destinationBase,
+            0,&offset,buffer,64,&written)==Bc250GfxBltInvalid && !written && !offset);
         memset(&run,0,sizeof(run));runs=0;
         while(Bc250PlanPresentRun(&ps,&pd,&psr,&gog,&sub,&run,&p)==Bc250BltCopy)runs++;
         CHECK(runs==2);                              /* 6 rows from 5: one row repeats */

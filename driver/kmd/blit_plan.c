@@ -3,9 +3,12 @@
 
 static int SurfaceValid(const BC250_BLIT_SURFACE* s)
 {
-    return s && s->Width && s->Height && s->Width <= (~0u / 4u) &&
-        s->Pitch >= s->Width * 4u && (s->Pitch & 3u) == 0 &&
-        (s->Format == Bc250BltBgra8 || s->Format == Bc250BltRgba8) &&
+    unsigned int bpp;
+    if (!s || !s->Width || !s->Height) return 0;
+    bpp = s->BytesPerPixel;
+    if (!Bc250BlitPixelBytesSupported(bpp)) return 0;
+    return s->Width <= (~0u / bpp) &&
+        s->Pitch >= s->Width * bpp && (s->Pitch & (bpp - 1u)) == 0 &&
         (unsigned long long)s->Pitch * s->Height <= s->Bytes;
 }
 
@@ -22,15 +25,16 @@ BC250_BLIT_RESULT Bc250PlanBlt(const BC250_BLIT_SURFACE* source,
     BC250_BLIT_PLAN* plan)
 {
     BC250_BLIT_RECT clipped;
-    unsigned int sourceX, sourceY, rows, rowBytes;
+    unsigned int sourceX, sourceY, rows, rowBytes, bpp;
     unsigned long long sourceOffset, destinationOffset;
     if (!plan) return Bc250BltInvalid;
     plan->SourceOffset = plan->DestinationOffset = 0;
     plan->SourcePitch = plan->DestinationPitch = plan->RowBytes = plan->Rows = 0;
     if (!SurfaceValid(source) || !SurfaceValid(destination) ||
-        source->Format != destination->Format ||
+        source->BytesPerPixel != destination->BytesPerPixel ||
         !RectValid(sourceRect, source) || !RectValid(destinationRect, destination))
         return Bc250BltInvalid;
+    bpp = source->BytesPerPixel;
     /* After RectValid, all differences fit in a positive signed int. */
     if (sourceRect->Right - sourceRect->Left != destinationRect->Right - destinationRect->Left ||
         sourceRect->Bottom - sourceRect->Top != destinationRect->Bottom - destinationRect->Top)
@@ -44,11 +48,11 @@ BC250_BLIT_RESULT Bc250PlanBlt(const BC250_BLIT_SURFACE* source,
     if (clipped.Right <= clipped.Left || clipped.Bottom <= clipped.Top) return Bc250BltEmpty;
     sourceX = (unsigned int)sourceRect->Left + (unsigned int)(clipped.Left - destinationRect->Left);
     sourceY = (unsigned int)sourceRect->Top + (unsigned int)(clipped.Top - destinationRect->Top);
-    rowBytes = (unsigned int)(clipped.Right - clipped.Left) * 4u;
+    rowBytes = (unsigned int)(clipped.Right - clipped.Left) * bpp;
     rows = (unsigned int)(clipped.Bottom - clipped.Top);
-    sourceOffset = (unsigned long long)sourceY * source->Pitch + (unsigned long long)sourceX * 4u;
+    sourceOffset = (unsigned long long)sourceY * source->Pitch + (unsigned long long)sourceX * bpp;
     destinationOffset = (unsigned long long)(unsigned int)clipped.Top * destination->Pitch +
-        (unsigned long long)(unsigned int)clipped.Left * 4u;
+        (unsigned long long)(unsigned int)clipped.Left * bpp;
     /* Subtraction form protects the last row, even with large pitched extents. */
     if (sourceOffset > source->Bytes || rowBytes > source->Bytes - sourceOffset ||
         (unsigned long long)(rows - 1u) * source->Pitch > source->Bytes - sourceOffset - rowBytes ||
@@ -100,7 +104,7 @@ BC250_BLIT_RESULT Bc250PlanPresentRun(const BC250_BLIT_SURFACE* source,
     plan->SourceOffset = plan->DestinationOffset = 0;
     plan->SourcePitch = plan->DestinationPitch = plan->RowBytes = plan->Rows = 0;
     if (!run || !SurfaceValid(source) || !SurfaceValid(destination) ||
-        source->Format != destination->Format || !destinationRect ||
+        source->BytesPerPixel != destination->BytesPerPixel || !destinationRect ||
         !RectValid(sourceRect, source) ||
         destinationRect->Right < destinationRect->Left || destinationRect->Bottom < destinationRect->Top)
         return Bc250BltInvalid;

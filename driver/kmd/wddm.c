@@ -10578,9 +10578,9 @@ static NTSTATUS WddmGpuPresentRefuse(BC250_WDDM* Wddm, const BC250_WDDM_OBJECT* 
 
 // For the refusal line only: the first rule of the Present geometry (blit_plan.c Bc250PlanPresentRun, gfx_blt.c)
 // that the Present breaks. 1 the source rectangle is not inside the source, 2 the destination rectangle is
-// inverted, 4 a sub-rectangle is not inside the destination, 5 the two allocations overlap, 6 the two formats
-// differ, 0 none of these (a surface rule or a span rule). Rule 3 (a size difference) is not a refusal any more:
-// DstRect and SrcRect give the stretch factor, and DstRect may leave the destination surface.
+// inverted, 4 a sub-rectangle is not inside the destination, 5 the two allocations overlap, 6 the two pixel
+// sizes differ, 0 none of these (a surface rule or a span rule). Rule 3 (a size difference) is not a refusal
+// any more: DstRect and SrcRect give the stretch factor, and DstRect may leave the destination surface.
 static int WddmGpuPresentRectInside(const BC250_BLIT_RECT* Rect, const BC250_BLIT_SURFACE* Surface)
 {
     return Rect->Left>=0 && Rect->Top>=0 && Rect->Right>=Rect->Left && Rect->Bottom>=Rect->Top &&
@@ -10595,7 +10595,7 @@ static UINT WddmGpuPresentEmitterRule(const BC250_BLIT_SURFACE* Surface, const B
     for (i=0;Dirty && i<Count;i++)
         if (!WddmGpuPresentRectInside(Dirty+i,Surface+1)) return 4;
     if (Va[0]<=Va[1] ? Va[1]-Va[0]<Surface[0].Bytes : Va[0]-Va[1]<Surface[1].Bytes) return 5;
-    if (Surface[0].Format!=Surface[1].Format) return 6;
+    if (Surface[0].BytesPerPixel!=Surface[1].BytesPerPixel) return 6;
     return 0;
 }
 
@@ -10672,7 +10672,7 @@ static NTSTATUS WddmBuildGpuPresent(BC250_WDDM_OBJECT* Context, DXGKARG_PRESENT*
         const BC250_WDDM_ALLOCATION_PRIVATE* a=&allocations[i];
         if (!WddmLinearColorFormat(a->Format)) return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
         surface[i].Width=a->Width;surface[i].Height=a->Height;surface[i].Pitch=a->Pitch;
-        surface[i].Bytes=a->Size;surface[i].Format=WddmRedFirst(a->Format)?Bc250BltRgba8:Bc250BltBgra8;
+        surface[i].Bytes=a->Size;surface[i].BytesPerPixel=4u;
         va[i]=info->AllocationVirtualAddress;
         if (!va[i] || (va[i]&(PAGE_SIZE-1)) || !a->Size || va[i]>MAXULONGLONG-(a->Size-1))
             BC250_REFUSE(Bc250GpuPresentVirtualAddress,i+1,va,allocations);

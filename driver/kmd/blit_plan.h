@@ -5,15 +5,16 @@
  * allocation lifetime and non-overlap of the actual backing stores. These offsets
  * are relative to allocations; they are neither GPU VAs nor CPU physical addresses.
  * No caller is wired to the engine until its submission/fence path is validated. */
-typedef enum BC250_BLIT_FORMAT {
-    Bc250BltBgra8 = 1,
-    Bc250BltRgba8 = 2
-} BC250_BLIT_FORMAT;
+/* Pixel byte widths the byte-copy planner accepts (4: 32-bit RGB/10-bit; 8: 64-bit half-float). */
+static __inline int Bc250BlitPixelBytesSupported(unsigned int BytesPerPixel)
+{
+    return BytesPerPixel == 4u || BytesPerPixel == 8u;
+}
 
 typedef struct BC250_BLIT_SURFACE {
     unsigned int Width, Height, Pitch;
     unsigned long long Bytes;
-    BC250_BLIT_FORMAT Format;
+    unsigned int BytesPerPixel;
 } BC250_BLIT_SURFACE;
 
 typedef struct BC250_BLIT_RECT {
