@@ -79,6 +79,34 @@ unsigned BoardIdentitySelect(const unsigned char* pci, size_t pciBytes,
     return smbios_select(rsmb, rsmbBytes, reason);
 }
 
+BC250_BOARD_CLASS BoardIdentityClassify(const unsigned char* pci, size_t pciBytes,
+                                        const unsigned char* rsmb, size_t rsmbBytes,
+                                        unsigned* reason)
+{
+    unsigned localReason = 2;
+    unsigned dev;
+
+    if (!pci || pciBytes != 64 || read16(pci) != 0x1002u || (pci[14] & 0x7fu) != 0u) {
+        if (reason) *reason = 2;
+        return BC250_BOARD_UNKNOWN;
+    }
+    dev = read16(pci + 2);
+    if (dev == 0x13FCu || dev == 0x13DBu || dev == 0x13F9u || dev == 0x13FAu || dev == 0x13FBu) {
+        if (reason) *reason = 0;
+        return BC250_BOARD_PS5_OBERON;
+    }
+    if (dev == 0x13DAu || dev == 0x13DCu) {
+        if (reason) *reason = 0;
+        return BC250_BOARD_PS5_VIOLA;
+    }
+    if (BoardIdentitySelect(pci, pciBytes, rsmb, rsmbBytes, &localReason) == 1u) {
+        if (reason) *reason = 0;
+        return BC250_BOARD_ASROCK_BC250;
+    }
+    if (reason) *reason = localReason;
+    return BC250_BOARD_UNKNOWN;
+}
+
 unsigned BoardIdentitySelectSmbios(const unsigned char* rsmb, size_t rsmbBytes, unsigned* reason)
 {
     *reason = 3;

@@ -473,6 +473,7 @@ typedef struct _BC250_DEVICE {
     PHYSICAL_ADDRESS VramPhysical;      // system physical address of VRAM byte 0
     ULONGLONG VramLength;
     volatile LONG BoardMemoryProviderId; // immutable after start capture until stop
+    ULONG BoardClass;                   // BC250_BOARD_CLASS, captured by BoardMemoryIdentityCapture
     ULONG BoardMemoryReason;
     volatile LONG64 UmaActiveBytes; // atomic software view; zero outside a successful VRAM start
     UCHAR BoardMemoryMachineId[16];

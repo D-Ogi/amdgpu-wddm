@@ -33,6 +33,7 @@ typedef struct {
     volatile LONG64 UmaActiveBytes;
     volatile LONG RetainedPowerPhase;
     volatile LONG BoardMemoryProviderId;
+    ULONG BoardClass;
     ULONG BoardMemoryReason;
     ULONG BoardMemoryBiosId;
     unsigned char BoardMemoryMachineId[16];
@@ -225,6 +226,89 @@ int main(void)
      for(i=0;i+10<firmwareSize;++i){if(!memcmp(firmwareImage+i,"AMD BC-250",10)){firmwareImage[i+4]='X';break;}}
      reason=0;CHECK(BoardIdentitySelectSmbios(firmwareImage,firmwareSize,&reason)==0);
      reasonFull=0;CHECK(BoardIdentitySelect(pciImage,pciCount,firmwareImage,firmwareSize,&reasonFull)==0);
+    }
+    /* Phase 2.1C: BoardIdentityClassify() and BoardClass capture on BC250_DEVICE. */
+    {
+        static const unsigned short oberonIds[] = { 0x13FCu, 0x13DBu, 0x13F9u, 0x13FAu, 0x13FBu };
+        static const unsigned short violaIds[] = { 0x13DAu, 0x13DCu };
+        unsigned reason = 99, selectReason = 99;
+        d.Dxgk.DxgkCbReadDeviceSpace = read_pci;
+
+        /* 1. ASRock BC-250 full match. */
+        fixture("P3.00", "12/09/2021");
+        CHECK(BoardIdentityClassify(pciImage, 64, firmwareImage, firmwareSize, &reason) == BC250_BOARD_ASROCK_BC250);
+        CHECK(reason == 0);
+        CHECK(BoardIdentitySelect(pciImage, 64, firmwareImage, firmwareSize, &selectReason) == 1);
+        capture_check(&d, 1);
+        CHECK(d.BoardClass == BC250_BOARD_ASROCK_BC250);
+
+        /* 2. BC-250 PCI with unknown BIOS (reason 3) or wrong baseboard (reason 2). */
+        fixture("P9.00", "12/09/2021");
+        reason = 99;
+        CHECK(BoardIdentityClassify(pciImage, 64, firmwareImage, firmwareSize, &reason) == BC250_BOARD_UNKNOWN);
+        CHECK(reason == 3);
+        CHECK(BoardIdentitySelect(pciImage, 64, firmwareImage, firmwareSize, &selectReason) == 0);
+
+        fixture("P3.00", "12/09/2021");
+        for (i = 0; i + 10 < firmwareSize; ++i) {
+            if (!memcmp(firmwareImage + i, "AMD BC-250", 10)) { firmwareImage[i + 4] = 'X'; break; }
+        }
+        reason = 99;
+        CHECK(BoardIdentityClassify(pciImage, 64, firmwareImage, firmwareSize, &reason) == BC250_BOARD_UNKNOWN);
+        CHECK(reason == 2);
+        CHECK(BoardIdentitySelect(pciImage, 64, firmwareImage, firmwareSize, &selectReason) == 0);
+
+        /* 3. PS5 Oberon PCI (all 5 IDs, header type 0x00 and 0x80, NULL or non-ASRock SMBIOS). */
+        for (i = 0; i < sizeof(oberonIds) / sizeof(oberonIds[0]); ++i) {
+            unsigned hdr;
+            for (hdr = 0; hdr < 2; ++hdr) {
+                fixture("P3.00", "12/09/2021");
+                pciImage[2] = (unsigned char)(oberonIds[i] & 0xFFu);
+                pciImage[3] = (unsigned char)((oberonIds[i] >> 8) & 0xFFu);
+                pciImage[14] = hdr ? 0x80u : 0x00u;
+                pciImage[44] = 0x4Du; pciImage[45] = 0x10u; /* Sony / arbitrary subsystem */
+                reason = 99;
+                CHECK(BoardIdentityClassify(pciImage, 64, NULL, 0, &reason) == BC250_BOARD_PS5_OBERON);
+                CHECK(reason == 0);
+                CHECK(BoardIdentityClassify(pciImage, 64, firmwareImage, firmwareSize, NULL) == BC250_BOARD_PS5_OBERON);
+                CHECK(BoardIdentitySelect(pciImage, 64, firmwareImage, firmwareSize, &selectReason) == 0);
+                capture_check(&d, 0);
+                CHECK(d.BoardClass == BC250_BOARD_PS5_OBERON);
+                CHECK(auxCalls == 0);
+            }
+        }
+
+        /* 4. PS5 Pro Viola PCI (both IDs, NULL or arbitrary SMBIOS). */
+        for (i = 0; i < sizeof(violaIds) / sizeof(violaIds[0]); ++i) {
+            fixture("P3.00", "12/09/2021");
+            pciImage[2] = (unsigned char)(violaIds[i] & 0xFFu);
+            pciImage[3] = (unsigned char)((violaIds[i] >> 8) & 0xFFu);
+            pciImage[14] = 0x80u;
+            reason = 99;
+            CHECK(BoardIdentityClassify(pciImage, 64, NULL, 0, &reason) == BC250_BOARD_PS5_VIOLA);
+            CHECK(reason == 0);
+            CHECK(BoardIdentitySelect(pciImage, 64, firmwareImage, firmwareSize, &selectReason) == 0);
+            capture_check(&d, 0);
+            CHECK(d.BoardClass == BC250_BOARD_PS5_VIOLA);
+            CHECK(auxCalls == 0);
+        }
+
+        /* 5. Malformed / foreign PCI -> BC250_BOARD_UNKNOWN, reason 2. */
+        fixture("P3.00", "12/09/2021");
+        pciImage[2] = 0xFCu; pciImage[3] = 0x13u;
+        reason = 99;
+        CHECK(BoardIdentityClassify(NULL, 64, NULL, 0, &reason) == BC250_BOARD_UNKNOWN && reason == 2);
+        reason = 99;
+        CHECK(BoardIdentityClassify(pciImage, 63, NULL, 0, &reason) == BC250_BOARD_UNKNOWN && reason == 2);
+        pciImage[14] = 0x01u; /* PCI-to-PCI bridge header type 1 */
+        reason = 99;
+        CHECK(BoardIdentityClassify(pciImage, 64, NULL, 0, &reason) == BC250_BOARD_UNKNOWN && reason == 2);
+        pciImage[14] = 0x00u; pciImage[0] = 0x22u; pciImage[1] = 0x10u; /* foreign vendor 0x1022 */
+        reason = 99;
+        CHECK(BoardIdentityClassify(pciImage, 64, NULL, 0, &reason) == BC250_BOARD_UNKNOWN && reason == 2);
+        pciImage[0] = 0x02u; pciImage[1] = 0x10u; pciImage[2] = 0xBFu; pciImage[3] = 0x73u; /* unknown AMD 73BF */
+        reason = 99;
+        CHECK(BoardIdentityClassify(pciImage, 64, NULL, 0, &reason) == BC250_BOARD_UNKNOWN && reason == 2);
     }
     printf("Board provider: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }
