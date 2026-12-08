@@ -320,6 +320,12 @@ public:
     SRWLOCK empty_local_lock = SRWLOCK_INIT;
     ID3D12RootSignature* empty_local = nullptr;
 
+    // Cross-adapter 64KB standard-swizzle internal compute pipeline (resources.cpp): lazily compiled on first
+    // StdSwizzle64KB copy on DIRECT/COMPUTE lists, released with the context. Guarded by xa_lock.
+    SRWLOCK xa_lock = SRWLOCK_INIT;
+    ID3D12RootSignature* xa_swizzle_rs = nullptr;
+    ID3D12PipelineState* xa_swizzle_pso = nullptr;
+
     uint32_t in_ddi_bound_ms = 2000;            // ReleasePayload::in_ddi; changed by the harness only
     ReleaseObserver observer = nullptr;         // harness only
     void* observer_user = nullptr;
@@ -442,6 +448,7 @@ struct Backing {
     bool adopted;                               // BD-075: the allocation was opened by the runtime, not allocated
                                                 //   here. The release frees the import and the address mapping and
                                                 //   makes no deallocation callback (heap-import.h).
+    bool placeable = false;                     // BD-454/BD-453: adopted heap that admits CreatePlacedResource.
     ImportedMemory memory;
     uint64_t id;
     PendingRelease* release_node;               // allocated with the backing, handed to the release sequence
@@ -527,6 +534,11 @@ struct ResourceRecord {
     // with free_castable. Null and 0 for a resource without castable formats.
     uint32_t castable_count;
     DXGI_FORMAT* castable;
+    // BD-453: cross-adapter texture emulation (cross-adapter.h). When xa_emulation != 0, h.engine is a backing
+    // ID3D12Resource buffer while desc holds the API TEXTURE2D/TEXTURE3D description.
+    uint32_t xa_emulation = 0;                  // static_cast<uint32_t>(cross_adapter::Emulation)
+    uint32_t xa_row_pitch = 0;                  // RowMajor2D byte pitch per row of elements/blocks
+    uint64_t xa_alloc_size = 0;                 // total backing buffer size in bytes
 };
 
 // The record's copy of a create's castable formats: S_OK with *out null for none, E_INVALIDARG for a count without a
@@ -560,10 +572,20 @@ inline const StoredFormat* stored_format(DXGI_FORMAT f) noexcept {
         {DXGI_FORMAT_YUY2, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
         {DXGI_FORMAT_Y210, DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_UNORM, 2},
         {DXGI_FORMAT_Y216, DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_UNORM, 2},
+        {DXGI_FORMAT_R8G8_B8G8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
+        {DXGI_FORMAT_G8R8_G8B8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
+        {DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM, DXGI_FORMAT_R10G10B10A2_TYPELESS, DXGI_FORMAT_R10G10B10A2_UNORM, 1},
     };
     for (const StoredFormat& s : kStored)
         if (s.format == f) return &s;
     return nullptr;
+}
+
+// Formats backed by bit-compatible storage solely for mandatory FL11+ copy/staging textures without altering their
+// CheckFormatSupport advertisement (XR_BIAS stays NOT_SUPPORTED, 4:2:2 RGB keeps engine_format's answer).
+inline constexpr bool is_copy_stored_format(DXGI_FORMAT f) noexcept {
+    return f == DXGI_FORMAT_R8G8_B8G8_UNORM || f == DXGI_FORMAT_G8R8_G8B8_UNORM ||
+           f == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
 }
 
 // The format a view of r is created with: the view format of a stored video format named by the view, or by the
@@ -703,6 +725,16 @@ struct CommandPoolRecord {
     // Replay on, by ring: where the last Close entry of a list of this pool ends. The engine Close reaches the
     // allocator, so a reset of the pool and a Reset of a list into it wait until the worker has passed it.
     std::atomic<uint64_t> closing[kMaxReplayRings]{};
+    // BD-453: pool-owned scratch buffers for cross-adapter 64KB standard-swizzle copies. Owned by the pool rather
+    // than the command list so GPU-referenced scratch buffers stay alive across ResetCommandList / DestroyCommandList
+    // and are reclaimed only on ResetCommandPool / DestroyCommandPool (when D3D12 guarantees GPU work has finished).
+    struct XaScratchNode {
+        ID3D12Resource* resource;
+        XaScratchNode* next;
+    };
+    ID3D12Resource* xa_scratch = nullptr;
+    uint64_t xa_scratch_size = 0;
+    XaScratchNode* xa_scratch_retired = nullptr;
 };
 
 struct CommandRecorderRecord {
@@ -733,6 +765,9 @@ struct CommandListRecord {
     // The program identifier of the last work graph SetProgram on this list (work-graphs.cpp): DispatchGraph reads
     // the record sizes of its entry points from it. Recording thread only.
     UINT64 work_graph[4]{};
+    // BD-453: last bound graphics/compute PSO for state restore after internal cross-adapter swizzle dispatch.
+    // Cleared on Reset, Destroy, SetPipelineState1, and SetProgram so a state object is never clobbered.
+    ID3D12PipelineState* current_pso = nullptr;
     ID3D12GraphicsCommandList* list() const noexcept { return static_cast<ID3D12GraphicsCommandList*>(h.engine); }
 };
 

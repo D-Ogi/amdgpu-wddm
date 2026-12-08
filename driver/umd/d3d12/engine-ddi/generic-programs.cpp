@@ -1163,6 +1163,7 @@ void APIENTRY generic_set_program(D3D12DDI_HCOMMANDLIST handle, const D3D12DDI_S
     // retains partial-linked PSOs until its normal post-fence reset.
     // The pending replay owns a COM reference independently of registry/parent/child record lifetimes.
     pipeline->AddRef();
+    list->current_pso = nullptr;
     record(list, [pipeline](ID3D12GraphicsCommandList* engine) { engine->SetPipelineState(pipeline); pipeline->Release(); });
 }
 }

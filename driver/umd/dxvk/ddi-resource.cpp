@@ -164,7 +164,9 @@ HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription
 // which refuses what it cannot make: DWM and the display path read them.
 bool engine_layout_resource(const D3D11DDIARG_CREATERESOURCE &s) {
     if (s.pPrimaryDesc || (s.BindFlags&D3D10_DDI_BIND_PRESENT) ||
-        (s.MiscFlags&D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE) || !(s.MiscFlags&D3D10_DDI_RESOURCE_MISC_SHARED))
+        (s.MiscFlags&D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE) ||
+        (s.MiscFlags&D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER) ||
+        !(s.MiscFlags&D3D10_DDI_RESOURCE_MISC_SHARED))
         return false;
     const bool linear=s.ResourceDimension==D3D10DDIRESOURCE_TEXTURE2D && s.MipLevels==1 && s.ArraySize==1 &&
         s.SampleDesc.Count==1 && !s.SampleDesc.Quality && s.Usage==D3D10_DDI_USAGE_DEFAULT && !s.MapFlags &&
@@ -246,6 +248,9 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE 
     if (!runtimeHandle || input.ResourceDimension!=D3D10DDIRESOURCE_TEXTURE2D ||
         input.MipLevels!=1 || input.ArraySize!=1 || input.SampleDesc.Count!=1 || input.SampleDesc.Quality ||
         input.Usage!=D3D10_DDI_USAGE_DEFAULT || input.MapFlags) return E_NOTIMPL;
+    const bool crossAdapter=(input.MiscFlags&D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER)!=0;
+    if (crossAdapter && (input.pPrimaryDesc || !(input.MiscFlags&D3D10_DDI_RESOURCE_MISC_SHARED)))
+        return DXGI_DDI_ERR_UNSUPPORTED;
     auto ordinary=input; ordinary.pPrimaryDesc=nullptr;
     ordinary.BindFlags&=~UINT(D3D10_DDI_BIND_PRESENT);
     // DISPLAYABLE is runtime allocation intent, not a COM texture misc flag.
@@ -253,15 +258,34 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE 
     // A window buffer with no primary descriptor is not a VidPn primary.
     // RESTRICT_SHARED_RESOURCE_DRIVER limits openers to this driver, which is already the
     // only reader of LB7A/E26R records (matching convert_engine_resource in BD-373).
-    // Protected-content and cross-adapter flags stay untouched and are refused by convert_resource.
+    // BD-453: CROSS_ADAPTER is WDDM 1.3 shared aperture allocation intent, stripped before convert_resource.
+    // Protected-content flags stay untouched and are refused by convert_resource.
     ordinary.MiscFlags&=~UINT(D3D10_DDI_RESOURCE_MISC_SHARED|D3D10_DDI_RESOURCE_MISC_DISCARD_ON_PRESENT|
         D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER|
-        D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE);
+        D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE|
+        (crossAdapter ? UINT(D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER) : 0u));
     ResourceDescription converted;
     HRESULT hr=convert_resource(ordinary,converted);
     if (FAILED(hr)) return hr;
     const auto &d=converted.texture2d;
     if (d.Width>16384 || d.Height>16384) return E_INVALIDARG;
+    if (crossAdapter) {
+        CrossAdapterSurfaceFormat ca{};
+        if (!runtime_cross_adapter_format(d.Format,ca)) return E_NOTIMPL;
+        RuntimeSurfaceRequest r{};
+        r.runtime_resource=runtimeHandle;
+        r.shared=true;
+        r.cross_adapter=true;
+        const UINT pitch=runtime_cross_adapter_pitch(d.Width,ca.bytes_per_pixel);
+        const UINT64 bytes=(UINT64(pitch)*((d.Height+3u)&~3u)+4095ull)&~UINT64(4095);
+        r.surface={BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1ul,d.Width,d.Height,pitch,ca.d3dddi,bytes};
+        D3D11_TEXTURE2D_DESC1 result{d.Width,d.Height,d.MipLevels,d.ArraySize,d.Format,d.SampleDesc,
+            d.Usage,d.BindFlags,d.CPUAccessFlags,d.MiscFlags,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+        if (Bc250SharedSurfaceResourceEncode(UINT(result.Format),result.Width,result.Height,result.BindFlags,
+            result.MiscFlags,1ul,BC250_SURFACE_RESOURCE_CROSS_ADAPTER,&r.texture)!=BC250_SHARED_SURFACE_OK)
+            return E_INVALIDARG;
+        request=r; desc=result; return S_OK;
+    }
     // The storage formats the kernel driver and the compositor's UMD admit by the same table: BGRA8
     // and RGBA8 with their sRGB views, RGB10A2, RGBA16F, and A8 for the atlases DirectComposition
     // shares (M14.1: Task Manager's 32x32 A8 render target). A primary is the buffer of a flip-model
@@ -343,19 +367,33 @@ static_assert(BC250_SHARED_LAYOUT_UNDEFINED==D3D11_TEXTURE_LAYOUT_UNDEFINED);
 // (D3DKMDT_GDISURFACE_TEXTURE, 1) is a GPU texture; the staging and lookup-table types are refused. The
 // geometry rule is the one of every other opened surface (Bc250SharedSurfaceGeometry).
 static HRESULT decode_bare_allocation(const D3DDDI_OPENALLOCATIONINFO2 &a,BC250_WDDM_ALLOCATION_PRIVATE &metadata,
-    D3D11_TEXTURE2D_DESC1 &desc) {
+    D3D11_TEXTURE2D_DESC1 &desc,bool *crossAdapter) {
     constexpr unsigned long gdi_texture=1; // D3DKMDT_GDISURFACE_TEXTURE (d3dkmdt.h)
     BC250_GDI_PRIVATE blob{};
+    bool xa=false;
     if (!a.pPrivateDriverData) return E_INVALIDARG;
     if (a.PrivateDriverDataSize==sizeof(BC250_GDI_PRIVATE)) {
         std::memcpy(&blob,a.pPrivateDriverData,sizeof(blob));
-        if (blob.Magic!=BC250_GDI_PRIVATE_MAGIC || blob.Type!=gdi_texture || blob.Flags || blob.Reserved)
-            return E_INVALIDARG;
+        if (blob.Magic!=BC250_GDI_PRIVATE_MAGIC || blob.Flags || blob.Reserved) return E_INVALIDARG;
+        if (WddmGdiCrossAdapterType(blob.Type)) xa=true;
+        else if (blob.Type!=gdi_texture) return E_INVALIDARG;
     } else if (a.PrivateDriverDataSize==sizeof(BC250_WDDM_ALLOCATION_PRIVATE)) {
         std::memcpy(&blob.Surface,a.pPrivateDriverData,sizeof(blob.Surface));
     } else return E_INVALIDARG;
     const auto &s=blob.Surface;
     if (s.Magic!=BC250_WDDM_ALLOCATION_PRIVATE_MAGIC || s.Version!=1) return E_INVALIDARG;
+    if (xa) {
+        if (!s.Format) return E_INVALIDARG; // ExistingHeap buffer (Format 0), not a 2D texture
+        CrossAdapterSurfaceFormat ca{};
+        if (!runtime_cross_adapter_format_by_d3dddi(unsigned(s.Format),ca)) return E_NOTIMPL;
+        if (!s.Width || !s.Height || s.Width>BC250_SHARED_MAX_EDGE || s.Height>BC250_SHARED_MAX_EDGE ||
+            !Bc250SharedSurfaceGeometry(&s,ca.bytes_per_pixel)) return E_INVALIDARG;
+        metadata=s;
+        desc=D3D11_TEXTURE2D_DESC1{UINT(s.Width),UINT(s.Height),1,1,DXGI_FORMAT(ca.dxgi),{1,0},D3D11_USAGE_DEFAULT,
+            0,0,0,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+        if (crossAdapter) *crossAdapter=true;
+        return S_OK;
+    }
     const auto *row=amdgpu_wddm_surface_admit(amdgpu_wddm_surface_format_by_d3dddi(unsigned(s.Format)),
         AMDGPU_WDDM_SURFACE_COMPOSED);
     if (!row || !row->dxgi) return E_NOTIMPL;
@@ -367,8 +405,9 @@ static HRESULT decode_bare_allocation(const D3DDDI_OPENALLOCATIONINFO2 &a,BC250_
     return S_OK;
 }
 HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_ALLOCATION_PRIVATE &metadata,
-    D3D11_TEXTURE2D_DESC1 &desc,BC250_WDDM_NV12_PRIVATE *nv12) {
+    D3D11_TEXTURE2D_DESC1 &desc,BC250_WDDM_NV12_PRIVATE *nv12,bool *crossAdapter) {
     if (nv12) *nv12={};
+    if (crossAdapter) *crossAdapter=false;
     if (input.NumAllocations!=1 || !input.pOpenAllocationInfo2) return E_NOTIMPL;
     const auto &a=input.pOpenAllocationInfo2[0];
     if (!a.hAllocation) return E_INVALIDARG;
@@ -389,7 +428,33 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
         desc={r.Width,r.Height,1,1,DXGI_FORMAT_NV12,{1,0},D3D11_USAGE_DEFAULT,r.BindFlags,0,r.MiscFlags,D3D11_TEXTURE_LAYOUT_UNDEFINED};
         return S_OK;
     }
-    if (!input.PrivateDriverDataSize) return decode_bare_allocation(a,metadata,desc);
+    if (!input.PrivateDriverDataSize) return decode_bare_allocation(a,metadata,desc,crossAdapter);
+    if (input.PrivateDriverDataSize==sizeof(BC250_SURFACE_RESOURCE_PRIVATE) &&
+        a.PrivateDriverDataSize==sizeof(BC250_WDDM_ALLOCATION_PRIVATE) &&
+        input.pPrivateDriverData && a.pPrivateDriverData) {
+        BC250_SURFACE_RESOURCE_PRIVATE r{}; BC250_WDDM_ALLOCATION_PRIVATE s{};
+        std::memcpy(&r,input.pPrivateDriverData,sizeof(r)); std::memcpy(&s,a.pPrivateDriverData,sizeof(s));
+        if (r.Magic==BC250_SURFACE_RESOURCE_MAGIC && r.Version==BC250_SURFACE_RESOURCE_TEXTURE_VERSION &&
+            r.Access==BC250_SURFACE_RESOURCE_CROSS_ADAPTER) {
+            int shared=0,cached=0;
+            CrossAdapterSurfaceFormat ca{};
+            if (!Bc250SurfaceResourcePolicy(&r,sizeof(r),&shared,&cached) || !shared ||
+                s.Magic!=BC250_WDDM_ALLOCATION_PRIVATE_MAGIC || s.Version!=1 ||
+                r.Width!=s.Width || r.Height!=s.Height || !r.Width || !r.Height ||
+                r.Width>BC250_SHARED_MAX_EDGE || r.Height>BC250_SHARED_MAX_EDGE ||
+                r.MipLevels!=1 || r.ArraySize!=1 || r.SampleCount!=1 || r.SampleQuality ||
+                r.Usage!=D3D11_USAGE_DEFAULT || r.CpuAccessFlags || r.TextureLayout!=D3D11_TEXTURE_LAYOUT_UNDEFINED ||
+                (r.BindFlags&~BC250_SHARED_BIND_MASK) || (r.MiscFlags&~BC250_SHARED_MISC_MASK))
+                return E_INVALIDARG;
+            if (!runtime_cross_adapter_format(unsigned(s.Format),DXGI_FORMAT(r.Format),ca)) return E_NOTIMPL;
+            if (!Bc250SharedSurfaceGeometry(&s,ca.bytes_per_pixel)) return E_INVALIDARG;
+            metadata=s;
+            desc=D3D11_TEXTURE2D_DESC1{r.Width,r.Height,1,1,DXGI_FORMAT(r.Format),{1,0},D3D11_USAGE_DEFAULT,
+                r.BindFlags,0,r.MiscFlags,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+            if (crossAdapter) *crossAdapter=true;
+            return S_OK;
+        }
+    }
     BC250_SHARED_SURFACE_ADMIT admit{};
     admit.RequireShared=0;
     admit.AccessMask=BC250_SURFACE_RESOURCE_ACCESS_MASK;
@@ -551,6 +616,40 @@ void create_multisampled_present_buffer(DeviceOwner &owner,const D3D11DDIARG_CRE
     s.blt_model_buffer=true; s.resolve_on_present=true;
     track_engine_memory(owner,s,true);
 }
+// DXVK leaves DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM unmapped (VK_FORMAT_UNDEFINED), while FL 11.0+
+// mandates TEXTURE2D / CPU_LOCKABLE / DISPLAY / CAST_WITHIN_BIT_LAYOUT copy-only support (no SRV/RTV/UAV/DSV).
+// Back its raw 32-bit storage with R10G10B10A2_UNORM so CreateTexture2D, UpdateSubresource, CopyResource,
+// Map/Unmap, and cross-adapter shadow/staging bridges preserve all 32 bits losslessly.
+DXGI_FORMAT engine_texture_format(DXGI_FORMAT format) {
+    return format==DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM ? DXGI_FORMAT_R10G10B10A2_UNORM : format;
+}
+// BD-453: creates DXVK shadow + staging textures for a non-256B-pitch or non-COMPOSED cross-adapter surface.
+HRESULT setup_cross_adapter_bridge(DeviceOwner &owner,RuntimeSurface &surface) {
+    if (!surface.cpu_bridge) return S_OK;
+    D3D11_TEXTURE2D_DESC shadowDesc{};
+    shadowDesc.Width=surface.desc.Width;
+    shadowDesc.Height=surface.desc.Height;
+    shadowDesc.MipLevels=1;
+    shadowDesc.ArraySize=1;
+    shadowDesc.Format=engine_texture_format(surface.desc.Format);
+    shadowDesc.SampleDesc={1,0};
+    shadowDesc.Usage=D3D11_USAGE_DEFAULT;
+    shadowDesc.BindFlags=surface.desc.BindFlags;
+    shadowDesc.CPUAccessFlags=0;
+    shadowDesc.MiscFlags=0;
+    HRESULT hr=owner.device()->CreateTexture2D(&shadowDesc,nullptr,&surface.shadow_texture);
+    if (FAILED(hr) || !surface.shadow_texture) return FAILED(hr) ? hr : E_OUTOFMEMORY;
+    D3D11_TEXTURE2D_DESC stageDesc=shadowDesc;
+    stageDesc.Usage=D3D11_USAGE_STAGING;
+    stageDesc.BindFlags=0;
+    stageDesc.CPUAccessFlags=D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE;
+    hr=owner.device()->CreateTexture2D(&stageDesc,nullptr,&surface.staging_texture);
+    if (FAILED(hr) || !surface.staging_texture) {
+        surface.shadow_texture->Release(); surface.shadow_texture=nullptr;
+        return FAILED(hr) ? hr : E_OUTOFMEMORY;
+    }
+    return S_OK;
+}
 SIZE_T APIENTRY size(D3D10DDI_HDEVICE,const D3D11DDIARG_CREATERESOURCE *) { return sizeof(DdiResource); }
 void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
     D3D10DDI_HRESOURCE handle,D3D10DDI_HRTRESOURCE runtimeHandle) {
@@ -564,7 +663,8 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
         }
         if (multisampled_present_buffer(*desc)) { create_multisampled_present_buffer(owner,*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),*s); return; }
         if (desc->pPrimaryDesc || (desc->BindFlags&D3D10_DDI_BIND_PRESENT) ||
-            (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) {
+            (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE|
+                              D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER))) {
             RuntimeSurfaceRequest request{}; D3D11_TEXTURE2D_DESC1 texture{};
             HRESULT hr=convert_runtime_resource(*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),request,texture,
                 &owner.scanout());
@@ -592,6 +692,7 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
             const char *failedStep="begin";
             hr=owner.begin_surface(request,texture,surface);
             if (SUCCEEDED(hr)) { failedStep="wait"; hr=owner.wait_surface(*surface); }
+            if (hr==S_OK && surface->cpu_bridge) { failedStep="bridge"; hr=setup_cross_adapter_bridge(owner,*surface); }
             if (hr!=S_OK) {
                 surface_failed_note(failedStep,hr,request,surface,owner.runtime().hDevice);
                 if (surface) owner.release_surface_handle(*surface);
@@ -607,7 +708,7 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
                 unsigned(texture.Format),texture.Width,texture.Height,desc->BindFlags,desc->MiscFlags,
                 unsigned(surface->allocation.allocation),(unsigned long)GetCurrentThreadId());
 #endif
-            s->runtime_surface=surface; s->object=surface->texture.texture;
+            s->runtime_surface=surface; s->object=surface->resource();
             s->dimension=D3D10DDIRESOURCE_TEXTURE2D; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
             s->present_allocation=surface->allocation.allocation; s->present_subresource=0;
             s->blt_model_buffer=(desc->BindFlags&D3D10_DDI_BIND_PRESENT) && !request.primary && !request.shared &&
@@ -615,6 +716,18 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
             if (desc->pInitialDataUP) {
                 const auto &initial=desc->pInitialDataUP[0];
                 owner.context()->UpdateSubresource(s->object,0,nullptr,initial.pSysMem,initial.SysMemPitch,initial.SysMemSlicePitch);
+                if (surface->cpu_bridge && owner.runtime().KTCallbacks.pfnLock2Cb && owner.runtime().KTCallbacks.pfnUnlock2Cb) {
+                    D3DDDICB_LOCK2 lk{}; lk.hAllocation=surface->allocation.allocation;
+                    if (SUCCEEDED(owner.runtime().KTCallbacks.pfnLock2Cb(owner.runtime().hDevice,&lk)) && lk.pData) {
+                        const UINT rowBytes=surface->desc.Width*surface->bpp;
+                        const auto *srcBytes=static_cast<const unsigned char *>(initial.pSysMem);
+                        auto *dstBytes=static_cast<unsigned char *>(lk.pData);
+                        for (UINT row=0;row<surface->desc.Height;++row)
+                            std::memcpy(dstBytes+size_t(row)*surface->pitch,srcBytes+size_t(row)*initial.SysMemPitch,rowBytes);
+                        D3DDDICB_UNLOCK2 ulk{}; ulk.hAllocation=surface->allocation.allocation;
+                        (void)owner.runtime().KTCallbacks.pfnUnlock2Cb(owner.runtime().hDevice,&ulk);
+                    }
+                }
             }
             // UMD logging (umd-etw.h): the resource holds its whole allocation. A table without memory for the entry
             // writes no event, and the resource is still complete: the mapping is only missing from the trace.
@@ -633,7 +746,9 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
             ID3D11Texture1D *p=nullptr; hr=owner.device()->CreateTexture1D(&d.texture1d,initial,&p); s->object=p; break;
         }
         case D3D10DDIRESOURCE_TEXTURE2D: case D3D10DDIRESOURCE_TEXTURECUBE: {
-            ID3D11Texture2D *p=nullptr; hr=owner.device()->CreateTexture2D(&d.texture2d,initial,&p); s->object=p; break;
+            auto td=d.texture2d;
+            td.Format=engine_texture_format(td.Format);
+            ID3D11Texture2D *p=nullptr; hr=owner.device()->CreateTexture2D(&td,initial,&p); s->object=p; break;
         }
         case D3D10DDIRESOURCE_TEXTURE3D: {
             ID3D11Texture3D *p=nullptr; hr=owner.device()->CreateTexture3D(&d.texture3d,initial,&p); s->object=p; break;
@@ -661,7 +776,8 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
             open_engine_layout(owner,*args,reinterpret_cast<HANDLE>(runtimeHandle.handle),*s); return;
         }
         BC250_WDDM_ALLOCATION_PRIVATE metadata{}; BC250_WDDM_NV12_PRIVATE nv12{}; D3D11_TEXTURE2D_DESC1 desc{};
-        HRESULT hr=decode_open_resource(*args,metadata,desc,&nv12);
+        bool crossAdapter=false;
+        HRESULT hr=decode_open_resource(*args,metadata,desc,&nv12,&crossAdapter);
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
         // BD-253, lab flavour: each OpenResource of this device that succeeds, at most 32 lines per process for opens
         // with a resource record and 16 for opens without one (window redirection surfaces; Chromium's texture pool
@@ -692,10 +808,11 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
         }
         RuntimeSurfaceAllocation allocation{reinterpret_cast<HANDLE>(runtimeHandle.handle),args->pOpenAllocationInfo2[0].hAllocation,args->hKMResource.handle};
         RuntimeSurface *surface=nullptr;
-        hr=owner.adopt_surface(allocation,metadata,desc,surface,nv12.Surface.Version ? &nv12 : nullptr);
+        hr=owner.adopt_surface(allocation,metadata,desc,surface,nv12.Surface.Version ? &nv12 : nullptr,crossAdapter);
         if (FAILED(hr)) open_refused_note(*args,owner.runtime().hDevice,"adopt",hr);
         if (SUCCEEDED(hr)) {
             hr=owner.wait_surface(*surface);
+            if (hr==S_OK && surface->cpu_bridge) hr=setup_cross_adapter_bridge(owner,*surface);
             if (hr!=S_OK) open_refused_note(*args,owner.runtime().hDevice,"wait",FAILED(hr) ? hr : D3DDDIERR_DEVICEREMOVED);
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
             else opened("done",hr);
@@ -705,7 +822,7 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
             if (surface) owner.release_surface_handle(*surface);
             report_ddi_error(owner,FAILED(hr) ? unopenable_resource(hr) : D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); return;
         }
-        s->runtime_surface=surface; s->object=surface->texture.texture;
+        s->runtime_surface=surface; s->object=surface->resource();
         s->dimension=D3D10DDIRESOURCE_TEXTURE2D; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
         s->present_allocation=surface->allocation.allocation;
         // UMD logging: the opened resource holds the whole allocation it opened, as a created one does.

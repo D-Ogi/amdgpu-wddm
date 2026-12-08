@@ -190,7 +190,9 @@ int UmdBlobAllocCpuVisible(const struct umd_alloc_view* allocation)
 unsigned long UmdBlobCpuViewClass(const struct umd_alloc_view* allocation)
 {
     if (allocation == 0 || !allocation->cache_policy_valid || allocation->scanout) return BC250_CPU_VIEW_LEGACY;
-    return UmdBlobAllocCpuVisible(allocation) ? BC250_CPU_VIEW_UMD_MAPPABLE : BC250_CPU_VIEW_GPU_ONLY;
+    if (!UmdBlobAllocCpuVisible(allocation)) return BC250_CPU_VIEW_GPU_ONLY;
+    if ((allocation->flags & UMD_BLOB_A_SHARED) != 0) return BC250_CPU_VIEW_LEGACY;
+    return BC250_CPU_VIEW_UMD_MAPPABLE;
 }
 
 // The shared rule with this blob's class and its placement. Only a GTT-heap blob is placed in the aperture alone

@@ -4,6 +4,7 @@
 #include "ddi-wddm2.h"
 #include "ddi-wddm22.h"
 #include "ddi-resource.h"
+#include "ddi-transfer.h"
 #include "engine-abi.h"
 #include <cstdio>
 #include <cstdlib>
@@ -342,6 +343,15 @@ void test_present_batches(){
             rriPresentedAlloc=in->hSrcAllocation; ++rriPresentCallbacks; return S_OK;
         };
 
+        static std::vector<unsigned char> xaAperture(4096, 0);
+        static unsigned xaLock2Calls=0, xaUnlock2Calls=0;
+        xaLock2Calls=0; xaUnlock2Calls=0;
+        auto rriLock2=[](HANDLE,D3DDDICB_LOCK2 *l) -> HRESULT {
+            ++xaLock2Calls; l->pData=xaAperture.data(); return S_OK;
+        };
+        auto rriUnlock2=[](HANDLE,const D3DDDICB_UNLOCK2 *) -> HRESULT {
+            ++xaUnlock2Calls; return S_OK;
+        };
         DeviceOwner owner2; DdiDeviceHandle devHandle{&owner2};
         D3DDDI_DEVICECALLBACKS kt2{};
         kt2.pfnCreateContextVirtualCb=rriCreateCtx; kt2.pfnDestroyContextCb=destroyContext;
@@ -352,6 +362,7 @@ void test_present_batches(){
         kt2.pfnAllocateCb=rriAllocate; kt2.pfnDeallocate2Cb=rriDeallocate2;
         kt2.pfnMapGpuVirtualAddressCb=rriMapGpuVa; kt2.pfnFreeGpuVirtualAddressCb=rriFreeGpuVa;
         kt2.pfnMakeResidentCb=rriMakeResident; kt2.pfnEvictCb=rriEvict;
+        kt2.pfnLock2Cb=rriLock2; kt2.pfnUnlock2Cb=rriUnlock2;
         auto rriSetError=[](D3D10DDI_HRTCORELAYER,HRESULT hr) {
             std::printf("FAIL rriSetError hr=%08X\n",unsigned(hr)); std::fflush(stdout); std::abort();
         };
@@ -365,6 +376,7 @@ void test_present_batches(){
 
         D3D11_1DDI_DEVICEFUNCS devFuncs{};
         install_resource_ddi(devFuncs);
+        install_transfer_ddi(devFuncs);
         const auto dxgiTable=make_dxgi1_4_device_table();
         const D3D10DDI_HDEVICE hDev{&devHandle};
 
@@ -481,6 +493,128 @@ void test_present_batches(){
             devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&slots[1]});
             REQUIRE(rriDeallocated.size()==2 && rriDeallocated[0]==&rtTokens[0] && rriDeallocated[1]==&rtTokens[1]);
             REQUIRE(owner2.surface_count()==0 && rriLiveImages==0 && rriLiveMemories==0);
+        }
+
+        // BD-453 review fixes: bare GDI Type 7 X8B8G8R8 cross-adapter open via adopt_runtime_surface + cpu_bridge,
+        // and partial CopySubresourceRegion preserving pixels outside the target box via aperture pre-sync.
+        {
+            int rtXaToken{};
+            DdiResource xaSlot{}, srcSlot{};
+            BC250_GDI_PRIVATE gdiX8{};
+            gdiX8.Surface={BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,32,32,128,BC250_FORMAT_X8B8G8R8,4096};
+            gdiX8.Magic=BC250_GDI_PRIVATE_MAGIC;
+            gdiX8.Type=BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+            D3DDDI_OPENALLOCATIONINFO2 openAlloc{};
+            openAlloc.hAllocation=777;
+            openAlloc.pPrivateDriverData=&gdiX8;
+            openAlloc.PrivateDriverDataSize=sizeof(gdiX8);
+            D3D10DDIARG_OPENRESOURCE openArgs{};
+            openArgs.NumAllocations=1;
+            openArgs.pOpenAllocationInfo2=&openAlloc;
+            devFuncs.pfnOpenResource(hDev,&openArgs,D3D10DDI_HRESOURCE{&xaSlot},D3D10DDI_HRTRESOURCE{&rtXaToken});
+            REQUIRE(xaSlot.object && xaSlot.runtime_surface && xaSlot.runtime_surface->cross_adapter &&
+                    xaSlot.runtime_surface->cpu_bridge &&
+                    xaSlot.runtime_surface->desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM);
+
+            // Create a 32x32 RGBA8 source texture filled with 0x55446677.
+            std::vector<uint32_t> srcPixels(32*32, 0x55446677u);
+            D3D11_TEXTURE2D_DESC sd{};
+            sd.Width=32; sd.Height=32; sd.MipLevels=1; sd.ArraySize=1;
+            sd.Format=DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc={1,0};
+            sd.Usage=D3D11_USAGE_DEFAULT; sd.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA init{srcPixels.data(), 32*4, 0};
+            ID3D11Texture2D *srcTex=nullptr;
+            REQUIRE(SUCCEEDED(dev->CreateTexture2D(&sd,&init,&srcTex)) && srcTex);
+            srcSlot.object=srcTex;
+
+            // Pre-fill aperture buffer with sentinel 0xAA112233.
+            auto *apWords=reinterpret_cast<uint32_t *>(xaAperture.data());
+            for (size_t i=0;i<xaAperture.size()/4;++i) apWords[i]=0xAA112233u;
+            xaLock2Calls=0; xaUnlock2Calls=0;
+
+            // Partial CopySubresourceRegion into [4..12) x [4..12) must pre-sync aperture -> shadow first.
+            D3D10_DDI_BOX partBox{0,0,0,8,8,1};
+            devFuncs.pfnResourceCopyRegion(hDev,D3D10DDI_HRESOURCE{&xaSlot},0,4,4,0,
+                                           D3D10DDI_HRESOURCE{&srcSlot},0,&partBox,0);
+            REQUIRE(xaLock2Calls==2 && xaUnlock2Calls==2);
+            for (UINT py=0;py<32;++py) {
+                for (UINT px=0;px<32;++px) {
+                    const bool inside=(px>=4 && px<12 && py>=4 && py<12);
+                    const uint32_t got=apWords[py*32+px];
+                    REQUIRE(got==(inside ? 0x55446677u : 0xAA112233u));
+                }
+            }
+
+            // Full 2D CopySubresourceRegion at (0,0,0) covering 32x32 skips redundant pre-sync.
+            xaLock2Calls=0; xaUnlock2Calls=0;
+            D3D10_DDI_BOX fullBox{0,0,0,32,32,1};
+            devFuncs.pfnResourceCopyRegion(hDev,D3D10DDI_HRESOURCE{&xaSlot},0,0,0,0,
+                                           D3D10DDI_HRESOURCE{&srcSlot},0,&fullBox,0);
+            REQUIRE(xaLock2Calls==1 && xaUnlock2Calls==1);
+            for (UINT py=0;py<32;++py)
+                for (UINT px=0;px<32;++px)
+                    REQUIRE(apWords[py*32+px]==0x55446677u);
+
+            srcTex->Release(); srcSlot={};
+            rriDeallocated.clear();
+            devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&xaSlot});
+            REQUIRE(rriDeallocated.size()==1 && rriDeallocated[0]==&rtXaToken);
+            REQUIRE(owner2.surface_count()==0);
+        }
+
+        // BD-453 XR_BIAS end-to-end: ordinary CreateResource(R10G10B10_XR_BIAS_A2_UNORM) backed by R10G10B10A2_UNORM,
+        // bare GDI Type 7 A2B10G10R10_XR_BIAS open + cpu_bridge shadow/staging, and bit-exact CopyResource to aperture.
+        {
+            int rtXrSrcToken{}, rtXrXaToken{};
+            DdiResource xrSrcSlot{}, xrXaSlot{};
+            std::vector<uint32_t> xrPixels(32*32, 0x3FD55444u);
+            D3D10DDI_MIPINFO xrMip{32,32,1,32,32,1};
+            D3D10_DDIARG_SUBRESOURCE_UP xrInit{xrPixels.data(), 32*4, 0};
+            D3D11DDIARG_CREATERESOURCE xrDesc{};
+            xrDesc.pMipInfoList=&xrMip;
+            xrDesc.pInitialDataUP=&xrInit;
+            xrDesc.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D;
+            xrDesc.Usage=D3D10_DDI_USAGE_DEFAULT;
+            xrDesc.Format=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
+            xrDesc.SampleDesc={1,0}; xrDesc.MipLevels=1; xrDesc.ArraySize=1;
+            devFuncs.pfnCreateResource(hDev,&xrDesc,D3D10DDI_HRESOURCE{&xrSrcSlot},D3D10DDI_HRTRESOURCE{&rtXrSrcToken});
+            REQUIRE(xrSrcSlot.object);
+            ID3D11Texture2D *xrSrcTex=nullptr;
+            REQUIRE(SUCCEEDED(xrSrcSlot.object->QueryInterface(__uuidof(ID3D11Texture2D),
+                reinterpret_cast<void **>(&xrSrcTex))) && xrSrcTex);
+            D3D11_TEXTURE2D_DESC gotSrcDesc{};
+            xrSrcTex->GetDesc(&gotSrcDesc);
+            xrSrcTex->Release();
+            REQUIRE(gotSrcDesc.Format==DXGI_FORMAT_R10G10B10A2_UNORM);
+
+            BC250_GDI_PRIVATE gdiXr{};
+            gdiXr.Surface={BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,32,32,128,BC250_FORMAT_A2B10G10R10_XR_BIAS,4096};
+            gdiXr.Magic=BC250_GDI_PRIVATE_MAGIC;
+            gdiXr.Type=BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+            D3DDDI_OPENALLOCATIONINFO2 openXr{};
+            openXr.hAllocation=778;
+            openXr.pPrivateDriverData=&gdiXr;
+            openXr.PrivateDriverDataSize=sizeof(gdiXr);
+            D3D10DDIARG_OPENRESOURCE openXrArgs{};
+            openXrArgs.NumAllocations=1;
+            openXrArgs.pOpenAllocationInfo2=&openXr;
+            devFuncs.pfnOpenResource(hDev,&openXrArgs,D3D10DDI_HRESOURCE{&xrXaSlot},D3D10DDI_HRTRESOURCE{&rtXrXaToken});
+            REQUIRE(xrXaSlot.object && xrXaSlot.runtime_surface && xrXaSlot.runtime_surface->cross_adapter &&
+                    xrXaSlot.runtime_surface->cpu_bridge &&
+                    xrXaSlot.runtime_surface->desc.Format==DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM);
+
+            auto *apWords=reinterpret_cast<uint32_t *>(xaAperture.data());
+            for (size_t i=0;i<xaAperture.size()/4;++i) apWords[i]=0u;
+            devFuncs.pfnResourceCopy(hDev,D3D10DDI_HRESOURCE{&xrXaSlot},D3D10DDI_HRESOURCE{&xrSrcSlot});
+            for (UINT py=0;py<32;++py)
+                for (UINT px=0;px<32;++px)
+                    REQUIRE(apWords[py*32+px]==0x3FD55444u);
+
+            devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&xrSrcSlot});
+            rriDeallocated.clear();
+            devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&xrXaSlot});
+            REQUIRE(rriDeallocated.size()==1 && rriDeallocated[0]==&rtXrXaToken);
+            REQUIRE(owner2.surface_count()==0);
         }
 
         {RuntimeDomain::Scope scope(owner2.runtime().domain);REQUIRE(owner2.close()==S_OK);}

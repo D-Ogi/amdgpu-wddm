@@ -36,6 +36,11 @@ static_assert(alignof(engine_ddi::RecordHeader) == alignof(void*), "record heade
 // padding before their first uint64_t there; engine-ddi is linked into the shell, so both sides of these structs are
 // always one compiler's view of them.
 static_assert(std::is_standard_layout_v<engine_ddi::MemoryRequest>, "MemoryRequest layout");
+static_assert(engine_ddi::kMemoryDedicated == 0x1u && engine_ddi::kMemoryPrimary == 0x2u &&
+                  engine_ddi::kMemoryLinearSurface == 0x4u && engine_ddi::kMemoryShareable == 0x8u &&
+                  engine_ddi::kMemoryEngineLayout == 0x10u && engine_ddi::kMemoryCpuVisible == 0x20u &&
+                  engine_ddi::kMemoryCrossAdapter == 0x40u,
+              "MemoryRequestFlags bits must be distinct");
 static_assert(std::is_standard_layout_v<engine_ddi::ImportedMemory>, "ImportedMemory layout");
 static_assert(std::is_standard_layout_v<engine_ddi::ShellHooks>, "ShellHooks layout");
 #ifdef _WIN64
@@ -241,6 +246,99 @@ static_assert(xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE1D, kXaBuffer),
 static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_BUFFER, kXaBuffer), "a cross-adapter buffer is tier 1");
 static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
               "an ordinary texture is not refused");
+// BD-453: 3-arg cross-adapter admission (copy-only ROW_MAJOR 2D and 64KB_STANDARD_SWIZZLE 2D/3D) and exact WARP-verified
+// standard-swizzle math.
+static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                  D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+              "copy-only ROW_MAJOR 2D cross-adapter texture admitted");
+static_assert(xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                 D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+              "RT cross-adapter texture refused (tier 2)");
+static_assert(xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                 D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+              "UAV cross-adapter texture refused (tier 2)");
+static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE,
+                                  D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+              "copy-only 64KB_STANDARD_SWIZZLE 2D cross-adapter texture admitted");
+static_assert(!xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE3D, D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE,
+                                  D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+              "copy-only 64KB_STANDARD_SWIZZLE 3D cross-adapter texture admitted");
+static_assert(xa::create_refused(D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                 D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+              "UNKNOWN layout cross-adapter texture refused");
+static_assert(xa::pdep16(0x5u, 0xAA0Fu) == 0x5u && xa::pdep16(0x1u, 0x55F0u) == 0x10u, "pdep16 basic bits");
+constexpr bool check_std_swizzle_invariants() noexcept {
+    const DXGI_FORMAT fmts[] = {DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC7_UNORM};
+    const D3D12_RESOURCE_DIMENSION dims[] = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_DIMENSION_TEXTURE3D};
+    for (D3D12_RESOURCE_DIMENSION dim : dims) {
+        for (DXGI_FORMAT f : fmts) {
+            xa::SwizzleSpec s{};
+            if (!xa::std_swizzle_spec(dim, f, &s)) return false;
+            if ((s.x_mask & 0xFu) != 0xFu) return false;
+            if ((s.x_mask & s.y_mask) || (s.x_mask & s.z_mask) || (s.y_mask & s.z_mask)) return false;
+            if ((s.x_mask | s.y_mask | s.z_mask) != 0xFFFFu) return false;
+            if (uint64_t(s.tile_w) * s.tile_h * s.tile_d * s.bpe != 65536ull) return false;
+        }
+    }
+    D3D12_RESOURCE_DESC1 d2{};
+    d2.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    d2.Width = 256; d2.Height = 256; d2.DepthOrArraySize = 1; d2.MipLevels = 2;
+    d2.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d2.SampleDesc = {1, 0};
+    d2.Layout = D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE;
+    d2.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+    xa::SwizzleSubresource sub0{}, sub1{};
+    uint64_t total = 0;
+    if (!xa::std_swizzle_layout(d2, 0, &sub0, &total)) return false;
+    if (!xa::std_swizzle_layout(d2, 1, &sub1, nullptr)) return false;
+    if (sub0.offset != 0 || sub0.byte_size != 262144 || sub1.offset != 262144 || sub1.byte_size != 65536 ||
+        total != 327680)
+        return false;
+    // R32G32B32_* (12 bpp): admitted for ROW_MAJOR 2D (including 256B row pitch not divisible by 12), refused for
+    // 64KB_STANDARD_SWIZZLE.
+    {
+        D3D12_RESOURCE_DESC1 d12{};
+        d12.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d12.Width = 36; d12.Height = 20; d12.DepthOrArraySize = 1; d12.MipLevels = 1;
+        d12.Format = DXGI_FORMAT_R32G32B32_FLOAT; d12.SampleDesc = {1, 0};
+        d12.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        d12.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+        xa::RowMajorLayout rm{};
+        if (!xa::compute_row_major_2d(d12, nullptr, &rm) || rm.row_pitch != 512 || rm.alloc_size != 65536)
+            return false;
+        D3D12DDIARG_ROW_MAJOR_RESOURCE_LAYOUT custom{512, 0};
+        if (!xa::compute_row_major_2d(d12, &custom, &rm) || rm.row_pitch != 512)
+            return false;
+        xa::SwizzleSpec badSwz{};
+        if (xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32G32B32_FLOAT, &badSwz))
+            return false;
+    }
+    // D32_FLOAT, D16_UNORM, and 2x1 macropixel formats (R8G8_B8G8_UNORM / G8R8_G8B8_UNORM): match WARP 3D tile count.
+    {
+        xa::SwizzleSpec s{};
+        if (!xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_D32_FLOAT, &s) || s.bpe != 4)
+            return false;
+        if (!xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_D16_UNORM, &s) || s.bpe != 2)
+            return false;
+        if (!xa::std_swizzle_spec(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_A4B4G4R4_UNORM, &s) || s.bpe != 2)
+            return false;
+        D3D12_RESOURCE_DESC1 d3{};
+        d3.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        d3.Width = 64; d3.Height = 64; d3.DepthOrArraySize = 8; d3.MipLevels = 1;
+        d3.Format = DXGI_FORMAT_R8G8_B8G8_UNORM; d3.SampleDesc = {1, 0};
+        d3.Layout = D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE;
+        d3.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+        uint64_t t3 = 0;
+        if (!xa::std_swizzle_layout(d3, 0, nullptr, &t3) || t3 != 131072)
+            return false;
+        d3.Format = DXGI_FORMAT_G8R8_G8B8_UNORM;
+        if (!xa::std_swizzle_layout(d3, 0, nullptr, &t3) || t3 != 131072)
+            return false;
+    }
+    return true;
+}
+static_assert(check_std_swizzle_invariants(), "64KB standard-swizzle tile partition and multi-mip layout invariants");
 } // namespace
 
 int main() {

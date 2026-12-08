@@ -347,6 +347,94 @@ static void Nv12Open(void)
     Teardown();
 }
 
+static void CrossAdapterOpen(void)
+{
+    static const int kinds[] = { K_LB7A, K_LB7A, K_LB7A, K_LB7A };
+    BC250_GDI_PRIVATE buf7, buf8, tex7, tex8, bad6;
+    DXGKARG_OPENALLOCATION call;
+    BC250_WDDM_OBJECT* o;
+    SNAPSHOT after;
+    memset(&buf7, 0, sizeof(buf7));
+    buf7.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; buf7.Surface.Version = 1;
+    buf7.Surface.Width = 65536; buf7.Surface.Height = 1; buf7.Surface.Pitch = 0;
+    buf7.Surface.Format = 0; buf7.Surface.Size = 65536;
+    buf7.Magic = BC250_GDI_PRIVATE_MAGIC; buf7.Type = BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+    buf8 = buf7; buf8.Type = BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER;
+    memset(&tex7, 0, sizeof(tex7));
+    tex7.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; tex7.Surface.Version = 1;
+    tex7.Surface.Width = 32; tex7.Surface.Height = 32; tex7.Surface.Format = 21;
+    CHECK(WddmCrossAdapterTextureLayout(32, 32, 4, &tex7.Surface.Pitch, &tex7.Surface.Size));
+    CHECK(tex7.Surface.Pitch == 128 && tex7.Surface.Size == 4096);
+    tex7.Magic = BC250_GDI_PRIVATE_MAGIC; tex7.Type = BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+    tex8 = tex7; tex8.Type = BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER;
+    Setup();
+    call = Call(kinds, 4);
+    g_info[0].pPrivateDriverData = &buf7; g_info[0].PrivateDriverDataSize = sizeof(buf7);
+    g_info[1].pPrivateDriverData = &buf8; g_info[1].PrivateDriverDataSize = sizeof(buf8);
+    g_info[2].pPrivateDriverData = &tex7; g_info[2].PrivateDriverDataSize = sizeof(tex7);
+    g_info[3].pPrivateDriverData = &tex8; g_info[3].PrivateDriverDataSize = sizeof(tex8);
+    CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_SUCCESS);
+    o = WddmObject(g_info[0].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+    CHECK(o && o->GdiType == 7 && o->Allocation.Format == 0 && o->Allocation.Size == 65536);
+    o = WddmObject(g_info[1].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+    CHECK(o && o->GdiType == 8 && o->Allocation.Format == 0 && o->Allocation.Size == 65536);
+    o = WddmObject(g_info[2].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+    CHECK(o && o->GdiType == 7 && o->Allocation.Format == 21 && o->Allocation.Pitch == 128);
+    o = WddmObject(g_info[3].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+    CHECK(o && o->GdiType == 8 && o->Allocation.Format == 21 && o->Allocation.Pitch == 128);
+    after = Snap();
+    CHECK(after.Counters.GdiOpened[7][0] == 2 && after.Counters.GdiOpened[8][0] == 2);
+    CloseAll(4);
+    /* Type 6 stays strictly refused. */
+    bad6 = tex7; bad6.Type = 6;
+    call = Call(kinds, 1);
+    g_info[0].pPrivateDriverData = &bad6; g_info[0].PrivateDriverDataSize = sizeof(bad6);
+    CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_INVALID_PARAMETER && !g_info[0].hDeviceSpecificAllocation);
+    /* Type-0 32-byte LB7A with R5G6B5 (2 bpp, no E26R present at OpenAllocation) succeeds, while scanout stays refused. */
+    {
+        BC250_WDDM_ALLOCATION_PRIVATE r565;
+        memset(&r565, 0, sizeof(r565));
+        r565.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; r565.Version = 1;
+        r565.Width = 32; r565.Height = 32; r565.Format = BC250_FORMAT_R5G6B5;
+        CHECK(WddmCrossAdapterTextureLayout(32, 32, 2, &r565.Pitch, &r565.Size));
+        CHECK(r565.Pitch == 128 && r565.Size == 4096);
+        CHECK(WddmSurfaceFormatBpp(BC250_FORMAT_R5G6B5, BC250_SURFACE_SCANOUT) == 0);
+        call = Call(kinds, 1);
+        g_info[0].pPrivateDriverData = &r565; g_info[0].PrivateDriverDataSize = sizeof(r565);
+        CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_SUCCESS);
+        o = WddmObject(g_info[0].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+        CHECK(o && o->GdiType == 0 && o->Allocation.Format == BC250_FORMAT_R5G6B5 && o->Allocation.Pitch == 128);
+        CloseAll(1);
+    }
+    /* Type-0 32-byte LB7A and GDI type 7 48-byte blob with A2B10G10R10_XR_BIAS (4 bpp) succeed; scanout stays refused. */
+    {
+        BC250_WDDM_ALLOCATION_PRIVATE xr;
+        BC250_GDI_PRIVATE gdiXr;
+        memset(&xr, 0, sizeof(xr));
+        xr.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC; xr.Version = 1;
+        xr.Width = 64; xr.Height = 64; xr.Format = BC250_FORMAT_A2B10G10R10_XR_BIAS;
+        CHECK(WddmCrossAdapterTextureLayout(64, 64, 4, &xr.Pitch, &xr.Size));
+        CHECK(xr.Pitch == 256 && xr.Size == 16384);
+        CHECK(WddmSurfaceFormatBpp(BC250_FORMAT_A2B10G10R10_XR_BIAS, BC250_SURFACE_SCANOUT) == 0);
+        call = Call(kinds, 1);
+        g_info[0].pPrivateDriverData = &xr; g_info[0].PrivateDriverDataSize = sizeof(xr);
+        CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_SUCCESS);
+        o = WddmObject(g_info[0].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+        CHECK(o && o->GdiType == 0 && o->Allocation.Format == BC250_FORMAT_A2B10G10R10_XR_BIAS && o->Allocation.Pitch == 256);
+        CloseAll(1);
+        memset(&gdiXr, 0, sizeof(gdiXr));
+        gdiXr.Surface = xr; gdiXr.Magic = BC250_GDI_PRIVATE_MAGIC; gdiXr.Type = BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+        call = Call(kinds, 1);
+        g_info[0].pPrivateDriverData = &gdiXr; g_info[0].PrivateDriverDataSize = sizeof(gdiXr);
+        CHECK(Bc250WddmOpenAllocation(g_parent, &call) == STATUS_SUCCESS);
+        o = WddmObject(g_info[0].hDeviceSpecificAllocation, BC250_WDDM_MAGIC_OPENED);
+        CHECK(o && o->GdiType == BC250_GDISURFACE_TEXTURE_CROSSADAPTER &&
+              o->Allocation.Format == BC250_FORMAT_A2B10G10R10_XR_BIAS && o->Allocation.Pitch == 256);
+        CloseAll(1);
+    }
+    Teardown();
+}
+
 // True when every entry of Kinds is a blob the driver admits.
 static int AllAdmitted(const int* Kinds, unsigned Count)
 {
@@ -442,6 +530,7 @@ int main(void)
     Blobs();
     Success();
     Nv12Open();
+    CrossAdapterOpen();
     NoMemory(five, 5, 0, 0);            // the first allocation of the call
     NoMemory(five, 5, 2, 2);            // a middle one, after an LB7A and a BC2A object
     NoMemory(five, 5, 4, 4);            // the last one, after four objects

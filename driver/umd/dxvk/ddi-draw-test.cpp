@@ -1485,12 +1485,11 @@ int main() {
         privateRestricted.MiscFlags=D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER;
         if (convert_resource(privateRestricted,privateTexture)!=DXGI_DDI_ERR_UNSUPPORTED) fail(__LINE__);
     }
-    // A misc flag truly outside this driver's set (protected content, cross-adapter texture) stays
+    // A misc flag truly outside this driver's set (protected content) stays
     // an unsupported request: CreateResource may say so, and E_NOTIMPL costs the device.
     for (const UINT unsupportedMisc:{
             UINT(D3D11_1DDI_RESOURCE_MISC_RESTRICTED_CONTENT),
-            UINT(D3DWDDM2_0DDI_RESOURCE_MISC_HW_PROTECTED),
-            UINT(D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER)}) {
+            UINT(D3DWDDM2_0DDI_RESOURCE_MISC_HW_PROTECTED)}) {
         auto badDesc=windowDesc;
         badDesc.MiscFlags|=unsupportedMisc;
         if (convert_runtime_resource(badDesc,&rotateIdentity[0],windowRequest,windowTexture)!=DXGI_DDI_ERR_UNSUPPORTED ||
@@ -1499,6 +1498,105 @@ int main() {
         badDesc.pPrimaryDesc=&badPrimary;
         if (convert_runtime_resource(badDesc,&rotateIdentity[0],windowRequest,windowTexture)!=DXGI_DDI_ERR_UNSUPPORTED ||
             create_refusal(badDesc,DXGI_DDI_ERR_UNSUPPORTED)!=DXGI_DDI_ERR_UNSUPPORTED) fail(__LINE__);
+    }
+    // BD-453: WDDM 1.3 cross-adapter Texture2D admission, 128-byte pitch layout, E26R CROSS_ADAPTER record,
+    // bare GDI 7/8 open decode, and refusals (unshared, primary, non-displayable format, ExistingHeap Format 0).
+    {
+        auto xaDesc=windowDesc;
+        xaDesc.BindFlags=0;
+        xaDesc.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER;
+        D3D10DDI_MIPINFO xaMip{32,32,1,32,32,1};
+        xaDesc.pMipInfoList=&xaMip;
+        xaDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        RuntimeSurfaceRequest xaReq{}; D3D11_TEXTURE2D_DESC1 xaTex{};
+        if (engine_layout_resource(xaDesc)) fail(__LINE__);
+        if (convert_runtime_resource(xaDesc,&rotateIdentity[0],xaReq,xaTex)!=S_OK ||
+            !xaReq.cross_adapter || !xaReq.shared || xaReq.primary || xaReq.scanout ||
+            xaReq.surface.Pitch!=128u || xaReq.surface.Size!=4096ull ||
+            xaReq.texture.Access!=BC250_SURFACE_RESOURCE_CROSS_ADAPTER || xaTex.MiscFlags) fail(__LINE__);
+        // Round-trip open decode of LB7A + E26R(CROSS_ADAPTER).
+        D3DDDI_OPENALLOCATIONINFO2 xaAllocInfo{};
+        xaAllocInfo.hAllocation=77;
+        xaAllocInfo.pPrivateDriverData=&xaReq.surface;
+        xaAllocInfo.PrivateDriverDataSize=sizeof(xaReq.surface);
+        D3D10DDIARG_OPENRESOURCE xaOpen{};
+        xaOpen.NumAllocations=1; xaOpen.pOpenAllocationInfo2=&xaAllocInfo;
+        xaOpen.pPrivateDriverData=&xaReq.texture; xaOpen.PrivateDriverDataSize=sizeof(xaReq.texture);
+        BC250_WDDM_ALLOCATION_PRIVATE decMeta{}; D3D11_TEXTURE2D_DESC1 decDesc{}; bool decXa=false;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+            decMeta.Pitch!=128u || decDesc.Width!=32u || decDesc.Height!=32u ||
+            decDesc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM) fail(__LINE__);
+        // B5G6R5_UNORM cross-adapter create + open decode.
+        xaDesc.Format=DXGI_FORMAT_B5G6R5_UNORM;
+        if (convert_runtime_resource(xaDesc,&rotateIdentity[0],xaReq,xaTex)!=S_OK ||
+            xaReq.surface.Format!=BC250_FORMAT_R5G6B5 || xaReq.surface.Pitch!=128u) fail(__LINE__);
+        xaAllocInfo.pPrivateDriverData=&xaReq.surface;
+        xaOpen.pPrivateDriverData=&xaReq.texture;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+            decDesc.Format!=DXGI_FORMAT_B5G6R5_UNORM) fail(__LINE__);
+        // R10G10B10_XR_BIAS_A2_UNORM cross-adapter create + open decode + bare GDI Type 7 open.
+        xaDesc.Format=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
+        if (convert_runtime_resource(xaDesc,&rotateIdentity[0],xaReq,xaTex)!=S_OK ||
+            xaReq.surface.Format!=BC250_FORMAT_A2B10G10R10_XR_BIAS || xaReq.surface.Pitch!=128u ||
+            xaTex.Format!=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM) fail(__LINE__);
+        xaAllocInfo.pPrivateDriverData=&xaReq.surface;
+        xaOpen.pPrivateDriverData=&xaReq.texture;
+        decXa=false;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+            decMeta.Format!=BC250_FORMAT_A2B10G10R10_XR_BIAS ||
+            decDesc.Format!=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM) fail(__LINE__);
+        // Bare 48-byte GDI1 Type 7 and Type 8 cross-adapter textures open cleanly; Format=0 (ExistingHeap) is refused.
+        BC250_GDI_PRIVATE gdiXa{};
+        gdiXa.Surface={BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,32,32,128,AMDGPU_WDDM_D3DDDI_A8R8G8B8,4096};
+        gdiXa.Magic=BC250_GDI_PRIVATE_MAGIC;
+        xaAllocInfo.pPrivateDriverData=&gdiXa; xaAllocInfo.PrivateDriverDataSize=sizeof(gdiXa);
+        xaOpen.pPrivateDriverData=nullptr; xaOpen.PrivateDriverDataSize=0;
+        for (unsigned long t:{BC250_GDISURFACE_TEXTURE_CROSSADAPTER,BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER}) {
+            gdiXa.Type=t; decXa=false;
+            if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+                decMeta.Pitch!=128u || decDesc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM || decDesc.BindFlags) fail(__LINE__);
+        }
+        gdiXa.Type=BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+        gdiXa.Surface.Format=BC250_FORMAT_A2B10G10R10_XR_BIAS; decXa=false;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+            decMeta.Format!=BC250_FORMAT_A2B10G10R10_XR_BIAS ||
+            decDesc.Format!=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM || decDesc.BindFlags) fail(__LINE__);
+        gdiXa.Surface.Format=0; gdiXa.Surface.Height=1;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=E_INVALIDARG) fail(__LINE__);
+        // X8B8G8R8 opens cleanly as R8G8B8A8_UNORM and matches 2-arg runtime_cross_adapter_format; A2R10G10B10 is refused.
+        gdiXa.Surface.Height=32; gdiXa.Surface.Format=BC250_FORMAT_X8B8G8R8;
+        gdiXa.Type=BC250_GDISURFACE_TEXTURE_CROSSADAPTER; decXa=false;
+        CrossAdapterSurfaceFormat caCheck{};
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=S_OK || !decXa ||
+            decMeta.Format!=BC250_FORMAT_X8B8G8R8 || decDesc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM ||
+            !runtime_cross_adapter_format(decMeta.Format,decDesc.Format,caCheck) ||
+            caCheck.d3dddi!=BC250_FORMAT_X8B8G8R8 || caCheck.bytes_per_pixel!=4) fail(__LINE__);
+        gdiXa.Surface.Format=BC250_FORMAT_A2R10G10B10; decXa=false;
+        if (decode_open_resource(xaOpen,decMeta,decDesc,nullptr,&decXa)!=E_NOTIMPL || decXa) fail(__LINE__);
+        // Partial CopySubresourceRegion pre-sync predicate on cpu_bridge destination.
+        {
+            RuntimeSurface dstSurf{}, srcSurf{};
+            dstSurf.desc.Width=32; dstSurf.desc.Height=32;
+            srcSurf.desc.Width=32; srcSurf.desc.Height=32;
+            D3D11_BOX fullBox{0,0,0,32,32,1};
+            D3D11_BOX partBox{0,0,0,16,32,1};
+            if (!cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,&fullBox,nullptr,&srcSurf)) fail(__LINE__);
+            if (cross_adapter_region_covers_full_2d(dstSurf,1,0,0,0,&fullBox,nullptr,&srcSurf)) fail(__LINE__);
+            if (cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,&partBox,nullptr,&srcSurf)) fail(__LINE__);
+            if (!cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,nullptr,nullptr,&srcSurf)) fail(__LINE__);
+            srcSurf.desc.Width=16;
+            if (cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,nullptr,nullptr,&srcSurf)) fail(__LINE__);
+            if (cross_adapter_region_covers_full_2d(dstSurf,0,0,0,0,nullptr,nullptr,nullptr)) fail(__LINE__);
+        }
+        // Refusals: unshared cross-adapter, primary cross-adapter, non-displayable format.
+        auto badXa=xaDesc; badXa.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        badXa.MiscFlags=D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER;
+        if (convert_runtime_resource(badXa,&rotateIdentity[0],xaReq,xaTex)!=DXGI_DDI_ERR_UNSUPPORTED) fail(__LINE__);
+        badXa.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER;
+        DXGI_DDI_PRIMARY_DESC badPrimary{}; badXa.pPrimaryDesc=&badPrimary;
+        if (convert_runtime_resource(badXa,&rotateIdentity[0],xaReq,xaTex)!=DXGI_DDI_ERR_UNSUPPORTED) fail(__LINE__);
+        badXa.pPrimaryDesc=nullptr; badXa.Format=DXGI_FORMAT_R32_FLOAT;
+        if (convert_runtime_resource(badXa,&rotateIdentity[0],xaReq,xaTex)!=E_NOTIMPL) fail(__LINE__);
     }
     windowDesc.MiscFlags=D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE;
     windowDesc.BindFlags=D3D10_DDI_BIND_RENDER_TARGET;

@@ -7,8 +7,10 @@
 #include "format-list.h"
 #include "tight-alignment.h"
 #include "cross-adapter.h"
+#include "std-swizzle-cs.h"
 #include "../../../contract/amdgpu_wddm_surface_format.h"
 #include "../../../contract/bc250_shared_surface.h"
+#include "../../../contract/bc250_umd_submit.h"
 #include "../present-copy.h"
 #include "shared-resource.h"
 #include <algorithm>
@@ -75,10 +77,15 @@ HRESULT to_api_desc(DeviceContext* c, const D3D12DDIARG_CREATERESOURCE_0088& in,
         return E_INVALIDARG;
     }
     if (in.pRowMajorLayout) {                           // a custom row-major layout has no API form
-        // The pointee is not read: it is refused unread, whatever Layout says about its meaning.
-        log_line("resource description: row-major layout given (type %d, layout %d): E_NOTIMPL",
-                 static_cast<int>(in.ResourceType), static_cast<int>(in.Layout));
-        return E_NOTIMPL;
+        const bool xa_row_major = in.ResourceType == D3D12DDI_RT_TEXTURE2D &&
+                                  in.Layout == D3D12DDI_TL_ROW_MAJOR &&
+                                  (in.Flags & D3D12DDI_RESOURCE_FLAG_0003_CROSS_ADAPTER) != 0;
+        if (!xa_row_major) {
+            // The pointee is not read: it is refused unread, whatever Layout says about its meaning.
+            log_line("resource description: row-major layout given (type %d, layout %d): E_NOTIMPL",
+                     static_cast<int>(in.ResourceType), static_cast<int>(in.Layout));
+            return E_NOTIMPL;
+        }
     }
     out.Dimension = static_cast<D3D12_RESOURCE_DIMENSION>(in.ResourceType);
     out.Width = in.Width;
@@ -91,12 +98,25 @@ HRESULT to_api_desc(DeviceContext* c, const D3D12DDIARG_CREATERESOURCE_0088& in,
     // A packed video format is its storage (internal.h, StoredFormat): a 2D texture of one sample, and of one mip level
     // for a 4:2:2 format, whose mip widths in pixels and in elements part ways (6 pixels are 3 elements, the next
     // level 3 pixels, 2 elements, while the image's next level is 1 element). Sizing and creation both come here.
-    if (const StoredFormat* s = stored_format(in.Format)) {
-        if (in.ResourceType != D3D12DDI_RT_TEXTURE2D || in.SampleDesc.Count > 1 ||
-            (s->pixels > 1 && (in.MipLevels != 1 || in.Width % s->pixels)))
-            return E_INVALIDARG;
-        out.Format = s->storage;
-        out.Width = in.Width / s->pixels;
+    // Emulated cross-adapter textures keep their original format and pixel width for cross_adapter::* layout math.
+    const bool xa_emu_desc = (in.Flags & D3D12DDI_RESOURCE_FLAG_0003_CROSS_ADAPTER) != 0 &&
+                             ((in.ResourceType == D3D12DDI_RT_TEXTURE2D && in.Layout == D3D12DDI_TL_ROW_MAJOR) ||
+                              ((in.ResourceType == D3D12DDI_RT_TEXTURE2D || in.ResourceType == D3D12DDI_RT_TEXTURE3D) &&
+                               in.Layout == D3D12DDI_TL_64KB_TILE_STANDARD_SWIZZLE));
+    if (!xa_emu_desc) {
+        if (const StoredFormat* s = stored_format(in.Format)) {
+            if (is_copy_stored_format(in.Format)) {
+                if ((in.ResourceType != D3D12DDI_RT_TEXTURE2D && in.ResourceType != D3D12DDI_RT_TEXTURE3D) ||
+                    in.SampleDesc.Count > 1 || (s->pixels > 1 && (!in.Width || (in.Width % s->pixels) != 0)))
+                    return E_INVALIDARG;
+            } else {
+                if (in.ResourceType != D3D12DDI_RT_TEXTURE2D || in.SampleDesc.Count > 1 ||
+                    (s->pixels > 1 && (in.MipLevels != 1 || in.Width % s->pixels)))
+                    return E_INVALIDARG;
+            }
+            out.Format = s->storage;
+            out.Width = in.Width / s->pixels;
+        }
     }
     const UINT f = in.Flags;
     D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE;
@@ -738,14 +758,36 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         HRESULT hr = to_api_desc(c, *res_desc, desc);
         if (FAILED(hr)) return hr;
         if (res_desc->NumCastableFormats && !res_desc->pCastableFormats) return E_INVALIDARG;
-        if (cross_adapter::create_refused(desc.Dimension, desc.Flags)) {
-            log_refusal("cross-adapter: a texture with CROSS_ADAPTER (type %u, %llux%u, mips %u, format %u) is tier 2, "
-                        "which this driver does not offer; create refused",
+        if (cross_adapter::create_refused(desc.Dimension, desc.Layout, desc.Flags)) {
+            log_refusal("cross-adapter: a texture with CROSS_ADAPTER (type %u, %llux%u, mips %u, format %u, layout %u, "
+                        "flags 0x%x) is tier 2, which this driver does not offer; create refused",
                         static_cast<unsigned>(res_desc->ResourceType), static_cast<unsigned long long>(res_desc->Width),
-                        res_desc->Height, static_cast<unsigned>(res_desc->MipLevels), static_cast<unsigned>(res_desc->Format));
+                        res_desc->Height, static_cast<unsigned>(res_desc->MipLevels),
+                        static_cast<unsigned>(res_desc->Format), static_cast<unsigned>(res_desc->Layout),
+                        static_cast<unsigned>(res_desc->Flags));
             return E_INVALIDARG;
         }
     }
+    const bool xa_row_major = res_desc && cross_adapter::is_row_major_2d(desc.Dimension, desc.Layout, desc.Flags);
+    const bool xa_std_swz = res_desc && cross_adapter::is_std_swizzle(desc.Dimension, desc.Layout, desc.Flags);
+    const auto place_xa_buffer = [&](Backing* b, uint64_t off, uint64_t bytes, bool allow_uav,
+                                     ID3D12Resource** out) noexcept -> HRESULT {
+        *out = nullptr;
+        D3D12_RESOURCE_DESC1 buf{};
+        buf.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buf.Alignment = 0;
+        buf.Width = bytes;
+        buf.Height = 1;
+        buf.DepthOrArraySize = 1;
+        buf.MipLevels = 1;
+        buf.Format = DXGI_FORMAT_UNKNOWN;
+        buf.SampleDesc = {1, 0};
+        buf.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        buf.Flags = allow_uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+        const HRESULT hr = c->device8->CreatePlacedResource1(b->heap, off, &buf, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                             __uuidof(ID3D12Resource), reinterpret_cast<void**>(out));
+        return SUCCEEDED(hr) && !*out ? E_UNEXPECTED : hr;
+    };
     // The record's copy of the castable formats, made first: a failed copy fails the create before any engine object
     // or backing reference exists. The guard frees it on every return that does not hand it to construct_resource.
     struct CastableCopy {
@@ -782,15 +824,68 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             log_line("placed: the base is a linear surface, its memory holds that image alone");
             return E_INVALIDARG;
         }
-        // An opened resource's memory is borrowed and holds the creator's resource alone (BD-373: an opened buffer
-        // is not linear, so the line above does not see it).
-        if (base->backing->adopted) {
+        // An opened resource's memory is borrowed and holds the creator's resource alone unless the opened heap
+        // explicitly admits placed resources (ExistingHeap or cross-adapter heap).
+        if (base->backing->adopted && !base->backing->placeable) {
             log_line("placed: the base is an opened shared resource, its memory holds that resource alone");
             return E_INVALIDARG;
         }
         const uint64_t offset = base->offset + res_desc->ReuseBufferGPUVA.BaseAddress.UMD.Offset;
         if (offset < base->offset) return E_INVALIDARG;
         ID3D12Resource* engine = nullptr;
+        if (xa_row_major) {
+            cross_adapter::RowMajorLayout rm{};
+            if (!cross_adapter::compute_row_major_2d(desc, res_desc->pRowMajorLayout, &rm)) return E_INVALIDARG;
+            if (!(base->backing->desc.Flags & category_of(desc))) return E_INVALIDARG;
+            if ((offset % D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT) != 0 || offset > base->backing->desc.ByteSize ||
+                rm.alloc_size > base->backing->desc.ByteSize - offset)
+                return E_INVALIDARG;
+            const HRESULT hr = place_xa_buffer(base->backing, offset, rm.alloc_size, false, &engine);
+            if (FAILED(hr)) return hr;
+            auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
+            construct_resource(record, c, engine, base->backing, offset, desc, rt, ResourceKind::Placed,
+                               res_desc->Format, res_desc->NumCastableFormats, owned.take());
+            record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::RowMajor2D);
+            record->xa_row_pitch = rm.row_pitch;
+            record->xa_alloc_size = rm.alloc_size;
+            return S_OK;
+        }
+        if (xa_std_swz) {
+            uint64_t total_size = 0;
+            if (!cross_adapter::std_swizzle_layout(desc, 0, nullptr, &total_size)) return E_INVALIDARG;
+            if (!(base->backing->desc.Flags & category_of(desc))) return E_INVALIDARG;
+            if ((offset % D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT) != 0 || offset > base->backing->desc.ByteSize ||
+                total_size > base->backing->desc.ByteSize - offset)
+                return E_INVALIDARG;
+            const HRESULT hr = place_xa_buffer(base->backing, offset, total_size, true, &engine);
+            if (FAILED(hr)) return hr;
+            auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
+            construct_resource(record, c, engine, base->backing, offset, desc, rt, ResourceKind::Placed,
+                               res_desc->Format, res_desc->NumCastableFormats, owned.take());
+            record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::StdSwizzle64KB);
+            record->xa_alloc_size = total_size;
+            return S_OK;
+        }
+        if (base->backing->adopted && base->backing->placeable && desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+            if (!(base->backing->desc.Flags & D3D12DDI_HEAP_FLAG_BUFFERS)) return E_INVALIDARG;
+            const uint64_t req_align =
+                tight::enabled(desc) ? std::max<uint64_t>(desc.Alignment, 4096)
+                                     : uint64_t{D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
+            if (!desc.Width || (offset % req_align) != 0 || offset > base->backing->desc.ByteSize ||
+                desc.Width > base->backing->desc.ByteSize - offset)
+                return E_INVALIDARG;
+            D3D12_RESOURCE_DESC1 engine_desc = desc;
+            engine_desc.Alignment = 0;
+            engine_desc.Flags = cross_adapter::engine_create_flags(desc.Dimension, desc.Flags);
+            const HRESULT hr = c->device8->CreatePlacedResource1(
+                base->backing->heap, offset, &engine_desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                __uuidof(ID3D12Resource), reinterpret_cast<void**>(&engine));
+            if (FAILED(hr)) return hr;
+            if (!engine) return E_UNEXPECTED;
+            construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, base->backing, offset, desc,
+                               rt, ResourceKind::Placed, res_desc->Format, res_desc->NumCastableFormats, owned.take());
+            return S_OK;
+        }
         HRESULT hr = place(c, base->backing, offset, desc, res_desc->InitialBarrierLayout, clear,
                            res_desc->NumCastableFormats, res_desc->pCastableFormats, &engine);
         if (FAILED(hr)) return hr;
@@ -808,20 +903,22 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     EngineLayoutImage engine_queried;
     BC250_SHARED_RESOURCE engine_record{};
     bool engine_layout = false;
+    cross_adapter::RowMajorLayout xa_rm{};
+    const bool xa_emulated = xa_row_major || xa_std_swz;
     // The linear primary: a failure of the query fails the create, no other tiling takes its place.
-    bool linear = res_desc && c->mode == MemoryMode::RuntimeBacked &&
+    bool linear = res_desc && !xa_emulated && c->mode == MemoryMode::RuntimeBacked &&
                   (sized.Flags & D3D12DDI_HEAP_FLAG_PRIMARY) &&
                   sized.CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
                   linear_surface_shape(desc, *res_desc, composed_format(desc.Format));
     // BD-075, BD-217: allow the shell to select shared-capable storage for this
     // envelope. The first request has no linear layout; kShareRequired asks for it.
-    const bool shareable = res_desc && !linear && c->mode == MemoryMode::RuntimeBacked &&
+    const bool shareable = res_desc && !linear && !xa_emulated && c->mode == MemoryMode::RuntimeBacked &&
                            shared_surface_shape(sized, desc, *res_desc);
     // BD-435: a simultaneous-access 2D texture outside the LB7A shared surface envelope uses the ENGINE LAYOUT form
     // (S26R + BC2A, BD-373) when the engine has a linear image for it (ABI 1.11 V15) and the device identity is known.
     // A shape the engine cannot make linear (for example a block-compressed format) falls back to the ordinary
     // OPTIMAL create and logs the hint line below.
-    if (res_desc && !linear && !shareable && c->mode == MemoryMode::RuntimeBacked && sized.ByteSize &&
+    if (res_desc && !linear && !shareable && !xa_emulated && c->mode == MemoryMode::RuntimeBacked && sized.ByteSize &&
         engine_layout_texture_shape(c, sized, desc, *res_desc)) {
         const D3D12_RESOURCE_DESC1 d = linear_desc(desc);
         EngineLinearImage image{};
@@ -846,7 +943,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     // every shared resource it creates (D3D12TranslationLayer Resource.cpp, the compatibility create). Such a
     // texture outside both envelopes gets one line, under the refusal budget, so that the next unshareable shape is
     // visible at its create. The line is a hint, not a refusal: the create continues unchanged.
-    if (res_desc && !linear && !shareable && !engine_layout && c->mode == MemoryMode::RuntimeBacked &&
+    if (res_desc && !linear && !shareable && !engine_layout && !xa_emulated && c->mode == MemoryMode::RuntimeBacked &&
         desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
         (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))
         log_refusal("shared surface: a texture with simultaneous access is outside the shared surface envelope; if it "
@@ -858,7 +955,14 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
                     static_cast<unsigned>(sized.CPUPageProperty), static_cast<unsigned>(sized.Flags));
     if (res_desc) {
         if (!(sized.Flags & category_of(desc))) return E_INVALIDARG;
-        if (linear) {
+        if (xa_row_major) {
+            if (!cross_adapter::compute_row_major_2d(desc, res_desc->pRowMajorLayout, &xa_rm)) return E_INVALIDARG;
+            need = xa_rm.alloc_size;
+            align = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        } else if (xa_std_swz) {
+            if (!cross_adapter::std_swizzle_layout(desc, 0, nullptr, &need)) return E_INVALIDARG;
+            align = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        } else if (linear) {
             const HRESULT query = query_linear_surface(c, desc, &surface);
             if (FAILED(query)) return query;
             need = surface.backing_size;
@@ -934,6 +1038,16 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     HRESULT hr = heap_desc_of(sized, hd);
     if (FAILED(hr)) return hr;
     if (linear || engine_layout) narrow_heap_to_image(hd);
+    if (xa_emulated) {
+        // Dedicated cross-adapter emulated textures are backed by a single placed BUFFER on this heap.
+        hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+    } else if (!res_desc && (sized.Flags & D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE) &&
+               (hd.Flags & D3D12_HEAP_FLAG_DENY_BUFFERS)) {
+        // Standalone cross-adapter heaps must allow placed BUFFERs even when the runtime advertised
+        // NON_RT_DS_TEXTURES; clear all three deny bits rather than leaving a single invalid deny bit.
+        hd.Flags &= ~(D3D12_HEAP_FLAG_DENY_BUFFERS | D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES |
+                      D3D12_HEAP_FLAG_DENY_NON_RT_DS_TEXTURES);
+    }
 
     ID3D12Heap* heap = nullptr;
     ImportedMemory memory{};
@@ -946,7 +1060,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             request.size = sizeof(MemoryRequest);
             request.flags = (res_desc ? kMemoryDedicated : 0u) |
                             ((sized.Flags & D3D12DDI_HEAP_FLAG_PRIMARY) ? kMemoryPrimary : 0u) |
-                            (share ? kMemoryShareable : 0u);
+                            (share ? kMemoryShareable : 0u) |
+                            (xa_emulated ? kMemoryCrossAdapter : 0u);
             request.rt_owner = rt;
             request.heap = heap_desc;
             request.resource = res_desc;
@@ -965,6 +1080,9 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
                 request.memory_type_bits = engine_queried.info.MemoryTypeBits;
                 request.engine_layout_record = &engine_record;
                 request.engine_layout_bytes = sizeof(engine_record);
+            } else if (xa_emulated) {
+                request.surface_row_pitch = xa_row_major ? xa_rm.row_pitch : 0u;
+                request.surface_layout_size = need;
             }
             return request;
         };
@@ -1054,12 +1172,16 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
 
     ID3D12Resource* engine = nullptr;
     if (res_desc) {
-        hr = linear ? place_linear(c, b, desc, res_desc->InitialBarrierLayout, clear, surface, &engine)
-             : engine_layout
-                 ? place_engine_layout_image_initial(c, b, linear_desc(desc), res_desc->InitialBarrierLayout, clear,
-                                                     engine_queried, &engine)
-                 : place(c, b, 0, desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
-                         res_desc->pCastableFormats, &engine);
+        if (xa_emulated) {
+            hr = place_xa_buffer(b, 0, need, xa_std_swz, &engine);
+        } else {
+            hr = linear ? place_linear(c, b, desc, res_desc->InitialBarrierLayout, clear, surface, &engine)
+                 : engine_layout
+                     ? place_engine_layout_image_initial(c, b, linear_desc(desc), res_desc->InitialBarrierLayout, clear,
+                                                         engine_queried, &engine)
+                     : place(c, b, 0, desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
+                             res_desc->pCastableFormats, &engine);
+        }
         if (FAILED(hr)) {
             backing_release(b);
             return hr;
@@ -1075,10 +1197,17 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         if (linear) {
             record->linear_row_pitch = static_cast<uint32_t>(surface.info.RowPitch);
             record->linear_size = surface.backing_size;
+        } else if (xa_row_major) {
+            record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::RowMajor2D);
+            record->xa_row_pitch = xa_rm.row_pitch;
+            record->xa_alloc_size = xa_rm.alloc_size;
+        } else if (xa_std_swz) {
+            record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::StdSwizzle64KB);
+            record->xa_alloc_size = need;
         }
         // A committed render target or depth-stencil texture starts in VK_IMAGE_LAYOUT_UNDEFINED: engine-ddi
         // discards it before any work of the device runs (queue.cpp, INTEGRATION.md "Committed render targets").
-        if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
+        if (!xa_emulated && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
             (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
             queue_initialization(c, record);
     }
@@ -1463,6 +1592,376 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
     return S_OK;
 }
 
+// BD-454 / BD-453: helpers for opening ExistingHeapFrom*, cross-adapter heaps, and cross-adapter textures.
+// D3DDDIFMT_A2R10G10B10 (BGRA1010102) has no DXGI equivalent and is refused rather than channel-swapped.
+bool xa_dxgi_from_d3dddi(uint32_t d3dddi, DXGI_FORMAT* dxgi, uint32_t* bpp) noexcept {
+    switch (d3dddi) {
+    case AMDGPU_WDDM_D3DDDI_A8:
+        *dxgi = DXGI_FORMAT_A8_UNORM; *bpp = 1; return true;
+    case BC250_FORMAT_R5G6B5:
+        *dxgi = DXGI_FORMAT_B5G6R5_UNORM; *bpp = 2; return true;
+    case AMDGPU_WDDM_D3DDDI_A8R8G8B8:
+        *dxgi = DXGI_FORMAT_B8G8R8A8_UNORM; *bpp = 4; return true;
+    case AMDGPU_WDDM_D3DDDI_X8R8G8B8:
+        *dxgi = DXGI_FORMAT_B8G8R8X8_UNORM; *bpp = 4; return true;
+    case AMDGPU_WDDM_D3DDDI_A8B8G8R8:
+    case BC250_FORMAT_X8B8G8R8:
+        *dxgi = DXGI_FORMAT_R8G8B8A8_UNORM; *bpp = 4; return true;
+    case AMDGPU_WDDM_D3DDDI_A2B10G10R10:
+        *dxgi = DXGI_FORMAT_R10G10B10A2_UNORM; *bpp = 4; return true;
+    case BC250_FORMAT_A2B10G10R10_XR_BIAS:
+        *dxgi = DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM; *bpp = 4; return true;
+    case AMDGPU_WDDM_D3DDDI_A16B16G16R16F:
+        *dxgi = DXGI_FORMAT_R16G16B16A16_FLOAT; *bpp = 8; return true;
+    default:
+        return false;
+    }
+}
+
+bool xa_format_matches(uint32_t d3dddi, DXGI_FORMAT dxgi, uint32_t* bpp) noexcept {
+    uint32_t expected_d3dddi = 0;
+    uint32_t expected_bpp = 0;
+    switch (dxgi) {
+    case DXGI_FORMAT_A8_UNORM:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A8; expected_bpp = 1; break;
+    case DXGI_FORMAT_B5G6R5_UNORM:
+        expected_d3dddi = BC250_FORMAT_R5G6B5; expected_bpp = 2; break;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A8R8G8B8; expected_bpp = 4; break;
+    case DXGI_FORMAT_B8G8R8X8_UNORM:
+    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_X8R8G8B8; expected_bpp = 4; break;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A8B8G8R8; expected_bpp = 4; break;
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A2B10G10R10; expected_bpp = 4; break;
+    case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
+        expected_d3dddi = BC250_FORMAT_A2B10G10R10_XR_BIAS; expected_bpp = 4; break;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+        expected_d3dddi = AMDGPU_WDDM_D3DDDI_A16B16G16R16F; expected_bpp = 8; break;
+    default:
+        return false;
+    }
+    if (d3dddi != expected_d3dddi &&
+        !(d3dddi == BC250_FORMAT_X8B8G8R8 && dxgi == DXGI_FORMAT_R8G8B8A8_UNORM))
+        return false;
+    if (bpp) *bpp = expected_bpp;
+    return true;
+}
+
+bool is_cross_adapter_gdi_blob(const D3DDDI_OPENALLOCATIONINFO* first, BC250_GDI_PRIVATE* out) noexcept {
+    if (!first || !first->pPrivateDriverData || first->PrivateDriverDataSize != sizeof(BC250_GDI_PRIVATE))
+        return false;
+    BC250_GDI_PRIVATE gdi{};
+    std::memcpy(&gdi, first->pPrivateDriverData, sizeof(gdi));
+    if (gdi.Surface.Magic != BC250_WDDM_ALLOCATION_PRIVATE_MAGIC || gdi.Surface.Version != 1 ||
+        gdi.Magic != BC250_GDI_PRIVATE_MAGIC || !WddmGdiCrossAdapterType(gdi.Type) || gdi.Flags || gdi.Reserved)
+        return false;
+    if (out) *out = gdi;
+    return true;
+}
+
+bool is_cross_adapter_bc2a_blob(const D3DDDI_OPENALLOCATIONINFO* first, bc250_umd_alloc_private* out) noexcept {
+    if (!first || !first->pPrivateDriverData || first->PrivateDriverDataSize != sizeof(bc250_umd_alloc_private))
+        return false;
+    bc250_umd_alloc_private alloc{};
+    std::memcpy(&alloc, first->pPrivateDriverData, sizeof(alloc));
+    if (alloc.magic != BC250_UMD_ALLOC_MAGIC || alloc.size != sizeof(alloc)) return false;
+    if (out) *out = alloc;
+    return true;
+}
+
+bool is_cross_adapter_e26r_record(const D3D12DDIARG_OPENHEAP_0003* args, BC250_SURFACE_RESOURCE_PRIVATE* out) noexcept {
+    if (!args || !args->pPrivateDriverData || args->PrivateDriverDataSize != sizeof(BC250_SURFACE_RESOURCE_PRIVATE))
+        return false;
+    BC250_SURFACE_RESOURCE_PRIVATE r{};
+    std::memcpy(&r, args->pPrivateDriverData, sizeof(r));
+    if (r.Magic != BC250_SURFACE_RESOURCE_MAGIC || r.Version != BC250_SURFACE_RESOURCE_TEXTURE_VERSION ||
+        r.Access != BC250_SURFACE_RESOURCE_CROSS_ADAPTER)
+        return false;
+    if (out) *out = r;
+    return true;
+}
+
+HRESULT open_heap_arguments(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* args, D3D12DDI_HHEAP hheap,
+                            const D3DDDI_OPENALLOCATIONINFO** first) noexcept {
+    *first = nullptr;
+    if (!c || !args || !hheap.pDrvPrivate) return E_INVALIDARG;
+    if (c->mode != MemoryMode::RuntimeBacked) return E_NOTIMPL;
+    if (args->NumAllocations != 1 || !args->pOpenAllocationInfo) return E_INVALIDARG;
+    if (!args->pOpenAllocationInfo[0].hAllocation) return E_INVALIDARG;
+    if (c->lost()) return DXGI_ERROR_DEVICE_REMOVED;
+    *first = &args->pOpenAllocationInfo[0];
+    return S_OK;
+}
+
+// Opens a placeable CPU-visible or cross-adapter heap (ExistingHeapFromAddress/FromFileMapping, WARP-created
+// cross-adapter heap via GDI1 Type 7/8 Format=0, or same-adapter BC2A cross-adapter heap).
+// Supports both heap-only (hres null) and heap+implicit-buffer (hres non-null).
+HRESULT open_placeable_heap(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* args, D3D12DDI_HHEAP hheap,
+                            D3D12DDI_HRTRESOURCE rt, D3D12DDI_HRESOURCE hres, uint64_t byte_size, bool cpu_visible,
+                            D3D12DDI_CPU_PAGE_PROPERTY cpu_page, const char** why) noexcept {
+    *why = "arguments";
+    const D3DDDI_OPENALLOCATIONINFO* allocation = nullptr;
+    HRESULT hr = open_heap_arguments(c, args, hheap, &allocation);
+    if (FAILED(hr)) return hr;
+    if (!byte_size || byte_size > 0xfffffffffffff000ull) {
+        *why = "heap size";
+        return E_INVALIDARG;
+    }
+    const uint64_t alloc_bytes = (byte_size + 4095ull) & ~4095ull;
+
+    *why = "adopt";
+    AdoptRequest request{};
+    request.size = sizeof(request);
+    request.flags = cpu_visible ? (kMemoryShareable | kMemoryCpuVisible) : kMemoryShareable;
+    request.rt_owner = rt;
+    request.allocation = allocation->hAllocation;
+    request.memory_type_bits = 0;
+    request.byte_size = alloc_bytes;
+    request.alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    ImportedMemory memory{};
+    hr = adopt_memory(c, request, &memory);
+    if (FAILED(hr)) return hr;
+
+    D3D12DDIARG_CREATEHEAP_0001 heap_desc{};
+    heap_desc.ByteSize = alloc_bytes;
+    heap_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    heap_desc.CPUPageProperty = cpu_page;
+    heap_desc.MemoryPool = D3D12DDI_MEMORY_POOL_L0;
+    heap_desc.Flags = static_cast<D3D12DDI_HEAP_FLAGS>(
+        D3D12DDI_HEAP_FLAG_BUFFERS | D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES | D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES |
+        D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE);
+    D3D12_HEAP_DESC hd{};
+    hr = heap_desc_of(heap_desc, hd);
+    if (FAILED(hr)) {
+        ReleasePayload payload{{nullptr, nullptr}, true, memory, 0};
+        run_release(c->hooks, payload);
+        return hr;
+    }
+    hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+
+    *why = "engine heap";
+    ID3D12Heap* heap = nullptr;
+    hr = engine_heap_from_memory(c, hd, memory, &heap);
+    if (FAILED(hr)) {
+        ReleasePayload payload{{nullptr, nullptr}, true, memory, 0};
+        run_release(c->hooks, payload);
+        return hr;
+    }
+
+    Backing* b = new_backing(c, heap_desc, heap);
+    if (!b) {
+        ReleasePayload payload{{heap, nullptr}, true, memory, 0};
+        run_release(c->hooks, payload);
+        return E_OUTOFMEMORY;
+    }
+    b->imported = true;
+    b->memory = memory;
+    b->dedicated = hres.pDrvPrivate != nullptr;
+    b->adopted = true;
+    b->placeable = true;
+
+    if (hres.pDrvPrivate) {
+        *why = "engine buffer placement";
+        D3D12_RESOURCE_DESC1 buf{};
+        buf.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buf.Alignment = 0;
+        buf.Width = byte_size;
+        buf.Height = 1;
+        buf.DepthOrArraySize = 1;
+        buf.MipLevels = 1;
+        buf.Format = DXGI_FORMAT_UNKNOWN;
+        buf.SampleDesc = {1, 0};
+        buf.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        buf.Flags = D3D12_RESOURCE_FLAG_NONE;
+        ID3D12Resource* engine = nullptr;
+        hr = c->device8->CreatePlacedResource1(heap, 0, &buf, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                               __uuidof(ID3D12Resource), reinterpret_cast<void**>(&engine));
+        if (SUCCEEDED(hr) && !engine) hr = E_UNEXPECTED;
+        if (FAILED(hr)) {
+            backing_release(b);
+            return hr;
+        }
+        heap->AddRef();
+        new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
+        c->live.fetch_add(1);
+        construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, b, 0, buf, rt,
+                           ResourceKind::Opened, DXGI_FORMAT_UNKNOWN);
+        *why = "";
+        return S_OK;
+    }
+
+    heap->AddRef();
+    new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
+    c->live.fetch_add(1);
+    *why = "";
+    return S_OK;
+}
+
+HRESULT open_existing_heap(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* args, D3D12DDI_HHEAP hheap,
+                           D3D12DDI_HRTRESOURCE rt, D3D12DDI_HRESOURCE hres, const BC250_GDI_PRIVATE& gdi,
+                           const char** why) noexcept {
+    if (gdi.Surface.Format != 0 || gdi.Surface.Height != 1 || !gdi.Surface.Size) {
+        *why = "existing heap layout";
+        return E_INVALIDARG;
+    }
+    return open_placeable_heap(c, args, hheap, rt, hres, gdi.Surface.Size, true, D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK,
+                               why);
+}
+
+HRESULT open_cross_adapter_heap(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* args, D3D12DDI_HHEAP hheap,
+                                D3D12DDI_HRTRESOURCE rt, D3D12DDI_HRESOURCE hres, const bc250_umd_alloc_private& alloc,
+                                const char** why) noexcept {
+    if (!(alloc.flags & BC250_UMD_A_SHARED) || !alloc.alloc_size || (alloc.alloc_size & 4095ull) != 0) {
+        *why = "cross-adapter heap blob";
+        return E_INVALIDARG;
+    }
+    const bool cpu_vis = alloc.preferred_heap == AMDGPU_GEM_DOMAIN_GTT &&
+                         (alloc.gem_flags & AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED) != 0;
+    const D3D12DDI_CPU_PAGE_PROPERTY cpu_page =
+        !cpu_vis ? D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE
+                 : ((alloc.gem_flags & AMDGPU_GEM_CREATE_CPU_GTT_USWC) ? D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE
+                                                                       : D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK);
+    return open_placeable_heap(c, args, hheap, rt, hres, alloc.alloc_size, cpu_vis, cpu_page, why);
+}
+
+// Opens a cross-adapter 2D row-major texture (either bare GDI1 Type 7/8 with Format != 0, or LB7A + E26R with
+// Access = BC250_SURFACE_RESOURCE_CROSS_ADAPTER) as a RowMajor2D emulated texture backed by an adopted buffer heap.
+HRESULT open_cross_adapter_texture(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* args, D3D12DDI_HHEAP hheap,
+                                   D3D12DDI_HRTRESOURCE rt, D3D12DDI_HRESOURCE hres,
+                                   const BC250_WDDM_ALLOCATION_PRIVATE& surf, DXGI_FORMAT explicit_dxgi,
+                                   bool cpu_visible, const char** why) noexcept {
+    *why = "arguments";
+    const D3DDDI_OPENALLOCATIONINFO* allocation = nullptr;
+    HRESULT hr = open_arguments(c, args, hheap, hres, &allocation);
+    if (FAILED(hr)) return hr;
+
+    DXGI_FORMAT dxgi = DXGI_FORMAT_UNKNOWN;
+    uint32_t bpp = 0;
+    if (!xa_dxgi_from_d3dddi(surf.Format, &dxgi, &bpp)) {
+        *why = "cross-adapter texture format";
+        return E_NOTIMPL;
+    }
+    if (explicit_dxgi != DXGI_FORMAT_UNKNOWN) {
+        uint32_t explicit_bpp = 0;
+        if (!xa_format_matches(surf.Format, explicit_dxgi, &explicit_bpp) || explicit_bpp != bpp ||
+            cross_adapter::format_info(explicit_dxgi).bpb != bpp) {
+            *why = "cross-adapter record format";
+            return E_INVALIDARG;
+        }
+        dxgi = explicit_dxgi;
+    }
+    if (!surf.Width || surf.Width > BC250_CROSS_ADAPTER_MAX_EXTENT || !surf.Height ||
+        surf.Height > BC250_CROSS_ADAPTER_MAX_EXTENT || !surf.Pitch || (surf.Pitch % bpp) != 0 ||
+        uint64_t{surf.Width} * bpp > surf.Pitch || !surf.Size || (surf.Size & 4095ull) != 0 ||
+        surf.Size < uint64_t{surf.Pitch} * surf.Height) {
+        *why = "cross-adapter texture geometry";
+        return E_INVALIDARG;
+    }
+
+    *why = "adopt";
+    AdoptRequest request{};
+    request.size = sizeof(request);
+    request.flags = cpu_visible ? (kMemoryShareable | kMemoryCpuVisible) : kMemoryShareable;
+    request.rt_owner = rt;
+    request.allocation = allocation->hAllocation;
+    request.memory_type_bits = 0;
+    request.byte_size = surf.Size;
+    request.alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    ImportedMemory memory{};
+    hr = adopt_memory(c, request, &memory);
+    if (FAILED(hr)) return hr;
+
+    D3D12DDIARG_CREATEHEAP_0001 heap_desc{};
+    heap_desc.ByteSize = surf.Size;
+    heap_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    heap_desc.CPUPageProperty =
+        cpu_visible ? D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK : D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    heap_desc.MemoryPool = D3D12DDI_MEMORY_POOL_L0;
+    heap_desc.Flags = static_cast<D3D12DDI_HEAP_FLAGS>(
+        D3D12DDI_HEAP_FLAG_BUFFERS | D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES | D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE);
+    D3D12_HEAP_DESC hd{};
+    hr = heap_desc_of(heap_desc, hd);
+    if (FAILED(hr)) {
+        ReleasePayload payload{{nullptr, nullptr}, true, memory, 0};
+        run_release(c->hooks, payload);
+        return hr;
+    }
+    hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+
+    *why = "engine heap";
+    ID3D12Heap* heap = nullptr;
+    hr = engine_heap_from_memory(c, hd, memory, &heap);
+    if (FAILED(hr)) {
+        ReleasePayload payload{{nullptr, nullptr}, true, memory, 0};
+        run_release(c->hooks, payload);
+        return hr;
+    }
+
+    Backing* b = new_backing(c, heap_desc, heap);
+    if (!b) {
+        ReleasePayload payload{{heap, nullptr}, true, memory, 0};
+        run_release(c->hooks, payload);
+        return E_OUTOFMEMORY;
+    }
+    b->imported = true;
+    b->memory = memory;
+    b->dedicated = true;
+    b->adopted = true;
+
+    *why = "engine buffer placement";
+    D3D12_RESOURCE_DESC1 buf{};
+    buf.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buf.Alignment = 0;
+    buf.Width = surf.Size;
+    buf.Height = 1;
+    buf.DepthOrArraySize = 1;
+    buf.MipLevels = 1;
+    buf.Format = DXGI_FORMAT_UNKNOWN;
+    buf.SampleDesc = {1, 0};
+    buf.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    buf.Flags = D3D12_RESOURCE_FLAG_NONE;
+    ID3D12Resource* engine = nullptr;
+    hr = c->device8->CreatePlacedResource1(heap, 0, &buf, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                           __uuidof(ID3D12Resource), reinterpret_cast<void**>(&engine));
+    if (SUCCEEDED(hr) && !engine) hr = E_UNEXPECTED;
+    if (FAILED(hr)) {
+        backing_release(b);
+        return hr;
+    }
+
+    D3D12_RESOURCE_DESC1 tex_desc{};
+    tex_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    tex_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    tex_desc.Width = surf.Width;
+    tex_desc.Height = surf.Height;
+    tex_desc.DepthOrArraySize = 1;
+    tex_desc.MipLevels = 1;
+    tex_desc.Format = dxgi;
+    tex_desc.SampleDesc = {1, 0};
+    tex_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    tex_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+
+    heap->AddRef();
+    new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
+    c->live.fetch_add(1);
+    auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
+    construct_resource(record, c, engine, b, 0, tex_desc, rt, ResourceKind::Opened, dxgi);
+    record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::RowMajor2D);
+    record->xa_row_pitch = surf.Pitch;
+    record->xa_alloc_size = surf.Size;
+    *why = "";
+    return S_OK;
+}
+
 HRESULT APIENTRY open_heap_and_resource(D3D12DDI_HDEVICE device, const D3D12DDIARG_OPENHEAP_0003* args,
                                         D3D12DDI_HHEAP hheap, D3D12DDI_HRTRESOURCE rt,
                                         D3D12DDI_HPROTECTEDRESOURCESESSION_0030 session, D3D12DDI_HRESOURCE hres) {
@@ -1475,11 +1974,44 @@ HRESULT APIENTRY open_heap_and_resource(D3D12DDI_HDEVICE device, const D3D12DDIA
     }
     if (SUCCEEDED(hr)) {
         c->retire_at_resource();
-        // By the magic of the resource record, before any decoder: the two forms have different readers, and an
-        // S26R record never reaches the LINEAR SURFACE decoder (the D3D11 shell routes the same way).
-        hr = args && is_engine_layout_record(args->pPrivateDriverData, args->PrivateDriverDataSize)
-                 ? open_engine_layout(c, args, hheap, rt, hres, &why)
-                 : open_shared_surface(c, args, hheap, rt, hres, &why);
+        const D3DDDI_OPENALLOCATIONINFO* first =
+            args && args->NumAllocations == 1 && args->pOpenAllocationInfo ? &args->pOpenAllocationInfo[0] : nullptr;
+        BC250_GDI_PRIVATE gdi{};
+        bc250_umd_alloc_private bc2a{};
+        BC250_SURFACE_RESOURCE_PRIVATE e26r{};
+        // By the magic of the resource/allocation record, before any decoder: ENGINE LAYOUT (S26R), ExistingHeap /
+        // cross-adapter GDI 7/8, bare BC2A cross-adapter heap, E26R cross-adapter surface, then LINEAR SURFACE.
+        if (args && is_engine_layout_record(args->pPrivateDriverData, args->PrivateDriverDataSize)) {
+            hr = open_engine_layout(c, args, hheap, rt, hres, &why);
+        } else if (args && args->PrivateDriverDataSize == 0 && is_cross_adapter_gdi_blob(first, &gdi)) {
+            hr = (gdi.Surface.Format == 0 && gdi.Surface.Height == 1)
+                     ? open_existing_heap(c, args, hheap, rt, hres, gdi, &why)
+                     : open_cross_adapter_texture(c, args, hheap, rt, hres, gdi.Surface, DXGI_FORMAT_UNKNOWN,
+                                                  gdi.Type == BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER, &why);
+        } else if (args && args->PrivateDriverDataSize == 0 && is_cross_adapter_bc2a_blob(first, &bc2a)) {
+            hr = open_cross_adapter_heap(c, args, hheap, rt, hres, bc2a, &why);
+        } else if (is_cross_adapter_e26r_record(args, &e26r) && first && first->pPrivateDriverData &&
+                   first->PrivateDriverDataSize == sizeof(BC250_WDDM_ALLOCATION_PRIVATE)) {
+            BC250_WDDM_ALLOCATION_PRIVATE surf{};
+            std::memcpy(&surf, first->pPrivateDriverData, sizeof(surf));
+            int shared = 0, cached = 0;
+            if (Bc250SurfaceResourcePolicy(&e26r, sizeof(e26r), &shared, &cached) && shared &&
+                surf.Magic == BC250_WDDM_ALLOCATION_PRIVATE_MAGIC && surf.Version == 1 &&
+                surf.Width == e26r.Width && surf.Height == e26r.Height &&
+                e26r.MipLevels == 1 && e26r.ArraySize == 1 && e26r.SampleCount == 1 && !e26r.SampleQuality &&
+                e26r.Usage == BC250_SHARED_USAGE_DEFAULT && !e26r.CpuAccessFlags &&
+                e26r.TextureLayout == BC250_SHARED_LAYOUT_UNDEFINED &&
+                (e26r.BindFlags & ~BC250_SHARED_BIND_MASK) == 0 && (e26r.MiscFlags & ~BC250_SHARED_MISC_MASK) == 0 &&
+                e26r.Format != DXGI_FORMAT_UNKNOWN) {
+                hr = open_cross_adapter_texture(c, args, hheap, rt, hres, surf, static_cast<DXGI_FORMAT>(e26r.Format),
+                                                false, &why);
+            } else {
+                why = "cross-adapter record";
+                hr = E_INVALIDARG;
+            }
+        } else {
+            hr = open_shared_surface(c, args, hheap, rt, hres, &why);
+        }
     }
     if (SUCCEEDED(hr)) return hr;
     // Same rule as the create slot: the open of a shared handle fails, the device lives (BD-075).
@@ -1678,8 +2210,31 @@ void APIENTRY check_resource_allocation_info(D3D12DDI_HDEVICE device, const D3D1
     D3D12_RESOURCE_DESC1 desc{};
     HRESULT hr = to_api_desc(c, *in, desc);
     if (SUCCEEDED(hr)) {
-        if (c->mode == MemoryMode::RuntimeBacked && (optimization & D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_PRIMARY) &&
-            linear_surface_shape(desc, *in, composed_format(desc.Format))) {
+        if (cross_adapter::is_row_major_2d(desc.Dimension, desc.Layout, desc.Flags)) {
+            cross_adapter::RowMajorLayout rm{};
+            if (cross_adapter::compute_row_major_2d(desc, in->pRowMajorLayout, &rm)) {
+                out->ResourceDataSize = rm.alloc_size;
+                out->ResourceDataAlignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+                out->Layout = D3D12DDI_TL_ROW_MAJOR;
+                no_additional_data(out);
+                hr = S_OK;
+            } else {
+                hr = E_INVALIDARG;
+            }
+        } else if (cross_adapter::is_std_swizzle(desc.Dimension, desc.Layout, desc.Flags)) {
+            uint64_t total_size = 0;
+            if (cross_adapter::std_swizzle_layout(desc, 0, nullptr, &total_size)) {
+                out->ResourceDataSize = total_size;
+                out->ResourceDataAlignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+                out->Layout = D3D12DDI_TL_64KB_TILE_STANDARD_SWIZZLE;
+                no_additional_data(out);
+                hr = S_OK;
+            } else {
+                hr = E_INVALIDARG;
+            }
+        } else if (c->mode == MemoryMode::RuntimeBacked &&
+                   (optimization & D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_PRIMARY) &&
+                   linear_surface_shape(desc, *in, composed_format(desc.Format))) {
             hr = linear_allocation_info(c, desc, out);
         } else {
             desc.Alignment = alignment_restriction;
@@ -1732,6 +2287,23 @@ void APIENTRY check_subresource_info(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE
     if (!c) return;
     auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
     if (!r || !out) return c->report(E_INVALIDARG);
+    if (r->xa_emulation == static_cast<uint32_t>(cross_adapter::Emulation::RowMajor2D)) {
+        if (subresource != 0) return c->report(E_INVALIDARG);
+        const cross_adapter::FormatInfo fi = cross_adapter::format_info(r->desc.Format);
+        const uint64_t by = fi.block_h ? (r->desc.Height + fi.block_h - 1u) / fi.block_h : r->desc.Height;
+        out->Offset = 0;
+        out->RowStride = r->xa_row_pitch;
+        out->DepthStride = uint64_t{r->xa_row_pitch} * by;
+        return;
+    }
+    if (r->xa_emulation == static_cast<uint32_t>(cross_adapter::Emulation::StdSwizzle64KB)) {
+        cross_adapter::SwizzleSubresource sub{};
+        if (!cross_adapter::std_swizzle_layout(r->desc, subresource, &sub, nullptr)) return c->report(E_INVALIDARG);
+        out->Offset = sub.offset;
+        out->RowStride = 0;
+        out->DepthStride = 0;
+        return;
+    }
     const bool buffer = r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
     const bool linear = !buffer && r->linear_row_pitch != 0;
     if (buffer) {
@@ -1777,11 +2349,27 @@ void APIENTRY check_existing_resource_allocation_info(D3D12DDI_HDEVICE device, D
     DeviceContext* c = resolve(device);
     if (!c) return;
     auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
-    const HRESULT hr = !(r && out) ? E_INVALIDARG
-                       : r->linear_row_pitch
-                             ? linear_allocation_info(c, r->desc, out)
-                             : allocation_info(c, r->desc, out, r->castable_count, r->castable,
-                                               r->stored_from != DXGI_FORMAT_UNKNOWN);
+    HRESULT hr = E_INVALIDARG;
+    if (r && out) {
+        if (r->xa_emulation == static_cast<uint32_t>(cross_adapter::Emulation::RowMajor2D)) {
+            out->ResourceDataSize = r->xa_alloc_size;
+            out->ResourceDataAlignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+            out->Layout = D3D12DDI_TL_ROW_MAJOR;
+            no_additional_data(out);
+            hr = S_OK;
+        } else if (r->xa_emulation == static_cast<uint32_t>(cross_adapter::Emulation::StdSwizzle64KB)) {
+            out->ResourceDataSize = r->xa_alloc_size;
+            out->ResourceDataAlignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+            out->Layout = D3D12DDI_TL_64KB_TILE_STANDARD_SWIZZLE;
+            no_additional_data(out);
+            hr = S_OK;
+        } else {
+            hr = r->linear_row_pitch
+                     ? linear_allocation_info(c, r->desc, out)
+                     : allocation_info(c, r->desc, out, r->castable_count, r->castable,
+                                       r->stored_from != DXGI_FORMAT_UNKNOWN);
+        }
+    }
     if (FAILED(hr)) {
         if (out) *out = D3D12DDI_RESOURCE_ALLOCATION_INFO_0022{};
         c->report(hr);
@@ -2011,8 +2599,9 @@ void APIENTRY check_format_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, 
     }
     HRESULT hr = S_OK;
     // A stored video format is answered from its view format (internal.h, StoredFormat), limited to the bits the list
-    // allows the video format; neither allows a multisample target.
-    const StoredFormat* stored = stored_format(format);
+    // allows the video format; neither allows a multisample target. Copy-only stored formats (XR_BIAS, R8G8_B8G8,
+    // G8R8_G8B8) keep their original CheckFormatSupport advertisement.
+    const StoredFormat* stored = is_copy_stored_format(format) ? nullptr : stored_format(format);
     D3D12_FEATURE_DATA_FORMAT_SUPPORT s = engine_format(c, stored ? stored->view : format, &hr);
     s.Format = format;
     *out = ddi_format_support(c, s);
@@ -2264,6 +2853,738 @@ UINT stored_side(CommandListRecord* l, const D3D12DDIARG_BUFFER_PLACEMENT* p,
     return s ? s->pixels : 1;
 }
 
+// ---- BD-453: cross-adapter emulated texture copy & barrier helpers ----------------------------------------------
+HRESULT ensure_xa_swizzle_pipeline(DeviceContext* c) noexcept {
+    AcquireSRWLockExclusive(&c->xa_lock);
+    if (c->xa_swizzle_rs && c->xa_swizzle_pso) {
+        ReleaseSRWLockExclusive(&c->xa_lock);
+        return S_OK;
+    }
+    D3D12DDI_ROOT_PARAMETER_0013 params[3]{};
+    params[0].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_SRV;
+    params[0].ShaderVisibility = D3D12DDI_SHADER_VISIBILITY_ALL;
+    params[0].Descriptor = {0, 0, D3D12DDI_ROOT_DESCRIPTOR_FLAG_0013_DATA_VOLATILE};
+    params[1].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_UAV;
+    params[1].ShaderVisibility = D3D12DDI_SHADER_VISIBILITY_ALL;
+    params[1].Descriptor = {0, 0, D3D12DDI_ROOT_DESCRIPTOR_FLAG_0013_DATA_VOLATILE};
+    params[2].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[2].ShaderVisibility = D3D12DDI_SHADER_VISIBILITY_ALL;
+    params[2].Constants = {0, 0, 18};
+    const D3D12DDI_ROOT_SIGNATURE_0013 rs_desc{3, params, 0, nullptr, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE};
+    std::vector<uint8_t> blob;
+    HRESULT hr = serialize_root_signature(&rs_desc, blob);
+    ID3D12RootSignature* rs = nullptr;
+    ID3D12PipelineState* pso = nullptr;
+    if (SUCCEEDED(hr))
+        hr = c->device->CreateRootSignature(0, blob.data(), blob.size(), __uuidof(ID3D12RootSignature),
+                                            reinterpret_cast<void**>(&rs));
+    if (SUCCEEDED(hr)) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pso_desc{};
+        pso_desc.pRootSignature = rs;
+        pso_desc.CS = {cross_adapter::g_std_swizzle_cs, sizeof(cross_adapter::g_std_swizzle_cs)};
+        hr = c->device->CreateComputePipelineState(&pso_desc, __uuidof(ID3D12PipelineState),
+                                                   reinterpret_cast<void**>(&pso));
+    }
+    if (SUCCEEDED(hr) && rs && pso) {
+        c->xa_swizzle_rs = rs;
+        c->xa_swizzle_pso = pso;
+    } else {
+        if (pso) pso->Release();
+        if (rs) rs->Release();
+        if (SUCCEEDED(hr)) hr = E_UNEXPECTED;
+    }
+    ReleaseSRWLockExclusive(&c->xa_lock);
+    return hr;
+}
+
+HRESULT ensure_xa_scratch(CommandListRecord* l, uint64_t bytes, ID3D12Resource** out) noexcept {
+    *out = nullptr;
+    if (!bytes) return S_OK;
+    auto* pool = record_of<CommandPoolRecord>(l->pool, Tag::CommandPool, l->h.device);
+    if (!pool) return E_INVALIDARG;
+    if (bytes > UINT64_MAX - 65535ull) return E_OUTOFMEMORY;
+    const uint64_t need = (bytes + 65535ull) & ~65535ull;
+    if (pool->xa_scratch && pool->xa_scratch_size >= need) {
+        *out = pool->xa_scratch;
+        return S_OK;
+    }
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Alignment = 0;
+    rd.Width = need;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_UNKNOWN;
+    rd.SampleDesc = {1, 0};
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ID3D12Resource* buf = nullptr;
+    HRESULT hr = l->h.device->device->CreateCommittedResource(
+        &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource),
+        reinterpret_cast<void**>(&buf));
+    if (FAILED(hr) || !buf) return FAILED(hr) ? hr : E_UNEXPECTED;
+    if (pool->xa_scratch) {
+        auto* node = make_new<CommandPoolRecord::XaScratchNode>(pool->xa_scratch, pool->xa_scratch_retired);
+        if (!node) {
+            buf->Release();
+            return E_OUTOFMEMORY;
+        }
+        pool->xa_scratch_retired = node;
+    }
+    pool->xa_scratch = buf;
+    pool->xa_scratch_size = need;
+    *out = buf;
+    return S_OK;
+}
+
+D3D12_TEXTURE_COPY_LOCATION xa_row_major_footprint(const ResourceRecord* r) noexcept {
+    D3D12_TEXTURE_COPY_LOCATION loc{};
+    loc.pResource = static_cast<ID3D12Resource*>(r->h.engine);
+    loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    loc.PlacedFootprint.Offset = 0;
+    // vkd3d-proton has no vkd3d_formats[] entry for R10G10B10_XR_BIAS_A2_UNORM; remap to bit-compatible 32-bit
+    // R10G10B10A2_UNORM so RowMajor2D <-> SUBRESOURCE_INDEX copies preserve all 32 bits losslessly.
+    loc.PlacedFootprint.Footprint.Format =
+        r->desc.Format == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM ? DXGI_FORMAT_R10G10B10A2_UNORM : r->desc.Format;
+    loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(r->desc.Width);
+    loc.PlacedFootprint.Footprint.Height = r->desc.Height;
+    loc.PlacedFootprint.Footprint.Depth = 1;
+    loc.PlacedFootprint.Footprint.RowPitch = r->xa_row_pitch;
+    return loc;
+}
+
+void xa_emit_buffer_rows(ID3D12GraphicsCommandList* e, ID3D12Resource* dst_buf, uint64_t dst_base, uint64_t dst_row_pitch,
+                         uint64_t dst_slice_pitch, ID3D12Resource* src_buf, uint64_t src_base, uint64_t src_row_pitch,
+                         uint64_t src_slice_pitch, uint32_t row_bytes, uint32_t rows, uint32_t slices) noexcept {
+    for (uint32_t dz = 0; dz < slices; ++dz) {
+        for (uint32_t dy = 0; dy < rows; ++dy) {
+            e->CopyBufferRegion(dst_buf, dst_base + uint64_t(dz) * dst_slice_pitch + uint64_t(dy) * dst_row_pitch,
+                                src_buf, src_base + uint64_t(dz) * src_slice_pitch + uint64_t(dy) * src_row_pitch,
+                                row_bytes);
+        }
+    }
+}
+
+void xa_emit_swizzle_copy_queue(ID3D12GraphicsCommandList* e, ID3D12Resource* swz_buf,
+                                const cross_adapter::SwizzleSpec& spec, const cross_adapter::SwizzleSubresource& sub,
+                                uint32_t swz_ox, uint32_t swz_oy, uint32_t swz_oz, ID3D12Resource* lin_buf,
+                                uint64_t lin_base, uint64_t lin_row_pitch, uint64_t lin_slice_pitch, uint32_t copy_bx,
+                                uint32_t copy_by, uint32_t copy_d, bool encode) noexcept {
+    // In every 2D and 3D standard-swizzle pattern, x_mask & 0xF == 0xF, so each 16-byte aligned span along X
+    // inside a tile is contiguous.
+    const uint32_t span_elems = 16u / spec.bpe;
+    for (uint32_t dz = 0; dz < copy_d; ++dz) {
+        const uint32_t sz = swz_oz + dz;
+        const uint32_t tz = sz / spec.tile_d;
+        const uint32_t lz = sz & (spec.tile_d - 1u);
+        for (uint32_t dy = 0; dy < copy_by; ++dy) {
+            const uint32_t sy = swz_oy + dy;
+            const uint32_t ty = sy / spec.tile_h;
+            const uint32_t ly = sy & (spec.tile_h - 1u);
+            const uint64_t lin_row = lin_base + uint64_t(dz) * lin_slice_pitch + uint64_t(dy) * lin_row_pitch;
+            for (uint32_t dx = 0; dx < copy_bx;) {
+                const uint32_t sx = swz_ox + dx;
+                const uint32_t tx = sx / spec.tile_w;
+                const uint32_t lx = sx & (spec.tile_w - 1u);
+                const uint32_t to_16b = span_elems - (lx & (span_elems - 1u));
+                const uint32_t to_end = copy_bx - dx;
+                const uint32_t run = to_16b < to_end ? to_16b : to_end;
+                const uint64_t tile_idx = (uint64_t(tz) * sub.tiles_y + ty) * sub.tiles_x + tx;
+                const uint64_t swz_addr =
+                    sub.offset + (tile_idx << 16) + cross_adapter::swizzle_tile_offset(lx, ly, lz, spec);
+                const uint64_t lin_addr = lin_row + uint64_t(dx) * spec.bpe;
+                const uint64_t bytes = uint64_t(run) * spec.bpe;
+                if (encode) e->CopyBufferRegion(swz_buf, swz_addr, lin_buf, lin_addr, bytes);
+                else e->CopyBufferRegion(lin_buf, lin_addr, swz_buf, swz_addr, bytes);
+                dx += run;
+            }
+        }
+    }
+}
+
+struct XaSwizzleDispatchParams {
+    uint32_t copyW, copyH, copyD, bpe;
+    uint32_t linBase, linRowPitch, linSlicePitch;
+    uint32_t swzBase, swzTilesX, swzTilesY;
+    uint32_t tileW, tileH, tileD;
+    uint32_t xMask, yMask, zMask;
+    uint32_t swzOriginXY, swzOriginZDir;
+};
+static_assert(sizeof(XaSwizzleDispatchParams) == 18 * sizeof(uint32_t));
+
+// Stages a 12-bpp (R32G32B32_*) CopyTextureRegion between a PLACED_FOOTPRINT whose RowPitch is not a multiple of 12
+// and a SUBRESOURCE_INDEX texture through xa_scratch at LCM(256, 12) = 768-byte pitch so Vulkan's bufferRowLength
+// (RowPitch / 12) is exact. Handles both emulated RowMajor2D cross-adapter footprints and ordinary UPLOAD/READBACK
+// footprints on any command list type.
+HRESULT copy_12bpp_unaligned_footprint(CommandListRecord* l, const ResourceRecord* dst_rec,
+                                       const D3D12_TEXTURE_COPY_LOCATION& d, UINT64 dpitch, UINT x, UINT y, UINT z,
+                                       const ResourceRecord* src_rec, const D3D12_TEXTURE_COPY_LOCATION& s,
+                                       UINT64 spitch, bool has_box, const D3D12_BOX& box_in) noexcept {
+    const bool to_fp = d.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT &&
+                       s.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    const bool from_fp = d.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
+                         s.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    if (!to_fp && !from_fp) return E_INVALIDARG;
+
+    const D3D12_TEXTURE_COPY_LOCATION& fp_loc = to_fp ? d : s;
+    const D3D12_SUBRESOURCE_FOOTPRINT& fp = fp_loc.PlacedFootprint.Footprint;
+    const uint64_t pitch = fp.RowPitch;
+    const uint64_t base_off = fp_loc.PlacedFootprint.Offset;
+    if (!pitch || !fp.Width || !fp.Height || !fp.Depth) return E_INVALIDARG;
+    const uint64_t split_pitch = to_fp ? dpitch : spitch;
+    if (!split_pitch && fp.Height > UINT64_MAX / pitch) return E_INVALIDARG;
+    const uint64_t slice_pitch = split_pitch ? split_pitch : pitch * uint64_t{fp.Height};
+
+    D3D12_BOX b = box_in;
+    if (!has_box) {
+        if (to_fp) {
+            if (!src_rec) return E_INVALIDARG;
+            const UINT mips = src_rec->desc.MipLevels ? src_rec->desc.MipLevels : 1u;
+            const UINT mip = s.SubresourceIndex % mips;
+            const UINT depth = src_rec->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                                   ? src_rec->desc.DepthOrArraySize
+                                   : 1u;
+            b = {0, 0, 0, static_cast<UINT>(std::max<UINT64>(1, src_rec->desc.Width >> mip)),
+                 std::max(1u, src_rec->desc.Height >> mip), std::max(1u, depth >> mip)};
+        } else {
+            b = {0, 0, 0, fp.Width, fp.Height, fp.Depth};
+        }
+    }
+    if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
+    const uint64_t copy_w = uint64_t{b.right} - b.left;
+    const uint64_t copy_h = uint64_t{b.bottom} - b.top;
+    const uint64_t copy_d = uint64_t{b.back} - b.front;
+
+    const uint64_t fp_x = to_fp ? uint64_t{x} : uint64_t{b.left};
+    const uint64_t fp_y = to_fp ? uint64_t{y} : uint64_t{b.top};
+    const uint64_t fp_z = to_fp ? uint64_t{z} : uint64_t{b.front};
+    if (fp_x + copy_w > fp.Width || fp_y + copy_h > fp.Height || fp_z + copy_d > fp.Depth) return E_INVALIDARG;
+    if (from_fp && dst_rec) {
+        const UINT dmips = dst_rec->desc.MipLevels ? dst_rec->desc.MipLevels : 1u;
+        const UINT dmip = d.SubresourceIndex % dmips;
+        const uint64_t dst_w = std::max<uint64_t>(1, dst_rec->desc.Width >> dmip);
+        const uint64_t dst_h = std::max<uint64_t>(1, dst_rec->desc.Height >> dmip);
+        const uint64_t dst_d = dst_rec->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                                   ? std::max<uint64_t>(1, dst_rec->desc.DepthOrArraySize >> dmip)
+                                   : 1ull;
+        if (uint64_t{x} + copy_w > dst_w || uint64_t{y} + copy_h > dst_h || uint64_t{z} + copy_d > dst_d)
+            return E_INVALIDARG;
+    }
+
+    const ResourceRecord* fp_rec = to_fp ? dst_rec : src_rec;
+    const uint64_t fp_limit =
+        fp_rec ? (fp_rec->xa_emulation ? fp_rec->xa_alloc_size : fp_rec->desc.Width) : UINT64_MAX;
+    const uint64_t last_slice = fp_z + copy_d - 1ull;
+    const uint64_t last_row = fp_y + copy_h - 1ull;
+    const uint64_t last_row_bytes = (fp_x + copy_w) * 12ull;
+    if ((last_slice && last_slice > (UINT64_MAX - base_off) / slice_pitch) ||
+        base_off + last_slice * slice_pitch > fp_limit)
+        return E_INVALIDARG;
+    const uint64_t last_slice_off = base_off + last_slice * slice_pitch;
+    if ((last_row && last_row > (UINT64_MAX - last_slice_off) / pitch) ||
+        last_slice_off + last_row * pitch > fp_limit ||
+        last_row_bytes > fp_limit - (last_slice_off + last_row * pitch))
+        return E_INVALIDARG;
+
+    if (copy_w > 0xFFFFFFFFull / 12ull) return E_OUTOFMEMORY;
+    const uint64_t row_bytes64 = copy_w * 12ull;
+    const uint64_t scratch_pitch64 = ((row_bytes64 + 767ull) / 768ull) * 768ull;
+    if (scratch_pitch64 > 0xFFFFFFFFull || copy_h > 0xFFFFFFFFull / scratch_pitch64) return E_OUTOFMEMORY;
+    const uint64_t scratch_slice64 = scratch_pitch64 * copy_h;
+    if (copy_d > 0xFFFFFFFFull / scratch_slice64) return E_OUTOFMEMORY;
+    const uint64_t scratch_bytes = scratch_slice64 * copy_d;
+    ID3D12Resource* scratch = nullptr;
+    const HRESULT hr_sc = ensure_xa_scratch(l, scratch_bytes, &scratch);
+    if (FAILED(hr_sc)) return hr_sc;
+
+    D3D12_TEXTURE_COPY_LOCATION sc_loc{};
+    sc_loc.pResource = scratch;
+    sc_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    sc_loc.PlacedFootprint.Offset = 0;
+    sc_loc.PlacedFootprint.Footprint.Format = fp.Format;
+    sc_loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(copy_w);
+    sc_loc.PlacedFootprint.Footprint.Height = static_cast<UINT>(copy_h);
+    sc_loc.PlacedFootprint.Footprint.Depth = static_cast<UINT>(copy_d);
+    sc_loc.PlacedFootprint.Footprint.RowPitch = static_cast<UINT>(scratch_pitch64);
+
+    const uint64_t fp_base = base_off + fp_z * slice_pitch + fp_y * pitch + fp_x * 12ull;
+    const uint32_t row_bytes = static_cast<uint32_t>(row_bytes64);
+    const uint32_t copy_h_u32 = static_cast<uint32_t>(copy_h);
+    const uint32_t copy_d_u32 = static_cast<uint32_t>(copy_d);
+    ID3D12Resource* fp_buf = fp_loc.pResource;
+    const bool use_compute_barriers =
+        l->type == D3D12_COMMAND_LIST_TYPE_DIRECT || l->type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    const D3D12_RESOURCE_STATES scratch_read_all =
+        use_compute_barriers
+            ? (D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+            : D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+    record(l, [=](ID3D12GraphicsCommandList* e) {
+        const auto tr = [](ID3D12GraphicsCommandList* cl, ID3D12Resource* res, D3D12_RESOURCE_STATES before,
+                           D3D12_RESOURCE_STATES after) noexcept {
+            D3D12_RESOURCE_BARRIER rb{};
+            rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            rb.Transition.pResource = res;
+            rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            rb.Transition.StateBefore = before;
+            rb.Transition.StateAfter = after;
+            cl->ResourceBarrier(1, &rb);
+        };
+        tr(e, scratch, scratch_read_all, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (to_fp) {
+            D3D12_TEXTURE_COPY_LOCATION dloc = sc_loc;
+            D3D12_TEXTURE_COPY_LOCATION sloc = s;
+            D3D12_BOX sb = b;
+            e->CopyTextureRegion(&dloc, 0, 0, 0, &sloc, has_box ? &sb : nullptr);
+            tr(e, scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            xa_emit_buffer_rows(e, fp_buf, fp_base, pitch, slice_pitch, scratch, 0, scratch_pitch64, scratch_slice64,
+                                row_bytes, copy_h_u32, copy_d_u32);
+        } else {
+            xa_emit_buffer_rows(e, scratch, 0, scratch_pitch64, scratch_slice64, fp_buf, fp_base, pitch, slice_pitch,
+                                row_bytes, copy_h_u32, copy_d_u32);
+            tr(e, scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION dloc = d;
+            D3D12_TEXTURE_COPY_LOCATION sloc = sc_loc;
+            e->CopyTextureRegion(&dloc, x, y, z, &sloc, nullptr);
+        }
+    });
+    return S_OK;
+}
+
+// Emulates CopyTextureRegion when dst_rec and/or src_rec uses cross-adapter emulation (RowMajor2D or StdSwizzle64KB).
+HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_rec,
+                               const D3D12_TEXTURE_COPY_LOCATION& d_in, UINT64 dpitch, UINT x, UINT y, UINT z,
+                               const ResourceRecord* src_rec, const D3D12_TEXTURE_COPY_LOCATION& s_in, UINT64 spitch,
+                               bool has_box, const D3D12_BOX& box_in) noexcept {
+    const auto dst_emu = dst_rec ? static_cast<cross_adapter::Emulation>(dst_rec->xa_emulation)
+                                 : cross_adapter::Emulation::None;
+    const auto src_emu = src_rec ? static_cast<cross_adapter::Emulation>(src_rec->xa_emulation)
+                                 : cross_adapter::Emulation::None;
+    const bool dst_rm = dst_emu == cross_adapter::Emulation::RowMajor2D;
+    const bool src_rm = src_emu == cross_adapter::Emulation::RowMajor2D;
+    const bool dst_swz = dst_emu == cross_adapter::Emulation::StdSwizzle64KB;
+    const bool src_swz = src_emu == cross_adapter::Emulation::StdSwizzle64KB;
+
+    const auto transition = [](ID3D12GraphicsCommandList* e, ID3D12Resource* res, D3D12_RESOURCE_STATES before,
+                               D3D12_RESOURCE_STATES after) noexcept {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = res;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.StateBefore = before;
+        b.Transition.StateAfter = after;
+        e->ResourceBarrier(1, &b);
+    };
+    const bool xa_use_compute_barriers =
+        l->type == D3D12_COMMAND_LIST_TYPE_DIRECT || l->type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    const D3D12_RESOURCE_STATES scratch_read_all =
+        xa_use_compute_barriers
+            ? (D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+            : D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+    // Case 1: RowMajor2D <-> normal SUBRESOURCE_INDEX texture (single native CopyTextureRegion with PLACED_FOOTPRINT).
+    if (!dst_swz && !src_swz) {
+        if (dst_rm && !src_rm && s_in.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) {
+            D3D12_TEXTURE_COPY_LOCATION d = xa_row_major_footprint(dst_rec);
+            D3D12_TEXTURE_COPY_LOCATION s = s_in;
+            D3D12_BOX b = box_in;
+            UINT dst_x = x;
+            if (const StoredFormat* sf = src_rec ? stored_format(src_rec->stored_from) : nullptr) {
+                d.PlacedFootprint.Footprint.Format = sf->view;
+                if (sf->pixels > 1) {
+                    d.PlacedFootprint.Footprint.Width = (d.PlacedFootprint.Footprint.Width + sf->pixels - 1u) / sf->pixels;
+                    dst_x /= sf->pixels;
+                    if (has_box) {
+                        b.left /= sf->pixels;
+                        b.right = (b.right + sf->pixels - 1u) / sf->pixels;
+                    }
+                }
+            }
+            const cross_adapter::FormatInfo fi = cross_adapter::format_info(dst_rec->desc.Format);
+            if (fi.bpb == 12 && (d.PlacedFootprint.Footprint.RowPitch % 12u) != 0)
+                return copy_12bpp_unaligned_footprint(l, dst_rec, d, dpitch, dst_x, y, z, src_rec, s, spitch, has_box, b);
+            record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyTextureRegion(&d, dst_x, y, z, &s, has_box ? &b : nullptr); });
+            return S_OK;
+        }
+        if (src_rm && !dst_rm && d_in.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) {
+            D3D12_TEXTURE_COPY_LOCATION d = d_in;
+            D3D12_TEXTURE_COPY_LOCATION s = xa_row_major_footprint(src_rec);
+            D3D12_BOX b = box_in;
+            UINT dst_x = x;
+            if (const StoredFormat* sf = dst_rec ? stored_format(dst_rec->stored_from) : nullptr) {
+                s.PlacedFootprint.Footprint.Format = sf->view;
+                if (sf->pixels > 1) {
+                    s.PlacedFootprint.Footprint.Width = (s.PlacedFootprint.Footprint.Width + sf->pixels - 1u) / sf->pixels;
+                    dst_x /= sf->pixels;
+                    if (has_box) {
+                        b.left /= sf->pixels;
+                        b.right = (b.right + sf->pixels - 1u) / sf->pixels;
+                    }
+                }
+            }
+            const cross_adapter::FormatInfo fi = cross_adapter::format_info(src_rec->desc.Format);
+            if (fi.bpb == 12 && (s.PlacedFootprint.Footprint.RowPitch % 12u) != 0)
+                return copy_12bpp_unaligned_footprint(l, dst_rec, d, dpitch, dst_x, y, z, src_rec, s, spitch, has_box, b);
+            record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyTextureRegion(&d, dst_x, y, z, &s, has_box ? &b : nullptr); });
+            return S_OK;
+        }
+        // RowMajor2D <-> PLACED_FOOTPRINT or RowMajor2D: both sides are linear buffers.
+        const D3D12_TEXTURE_COPY_LOCATION d_fp = dst_rm ? xa_row_major_footprint(dst_rec) : d_in;
+        const D3D12_TEXTURE_COPY_LOCATION s_fp = src_rm ? xa_row_major_footprint(src_rec) : s_in;
+        if (d_fp.Type != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT ||
+            s_fp.Type != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT)
+            return E_INVALIDARG;
+        const cross_adapter::FormatInfo fi = cross_adapter::format_info(s_fp.PlacedFootprint.Footprint.Format);
+        if (!fi.bpb) return E_INVALIDARG;
+        D3D12_BOX b = has_box ? box_in
+                              : D3D12_BOX{0, 0, 0, s_fp.PlacedFootprint.Footprint.Width,
+                                          s_fp.PlacedFootprint.Footprint.Height, s_fp.PlacedFootprint.Footprint.Depth};
+        if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return S_OK;
+        const uint64_t copy_bx64 = (uint64_t{b.right} - b.left + fi.block_w - 1ull) / fi.block_w;
+        const uint64_t copy_by64 = (uint64_t{b.bottom} - b.top + fi.block_h - 1ull) / fi.block_h;
+        const uint32_t copy_d = b.back - b.front;
+        if (copy_bx64 > 0xFFFFFFFFull / fi.bpb || copy_by64 > 0xFFFFFFFFull) return E_INVALIDARG;
+        const uint32_t copy_bx = static_cast<uint32_t>(copy_bx64);
+        const uint32_t copy_by = static_cast<uint32_t>(copy_by64);
+        const uint32_t dst_bx0 = x / fi.block_w, dst_by0 = y / fi.block_h;
+        const uint32_t src_bx0 = b.left / fi.block_w, src_by0 = b.top / fi.block_h;
+        const uint64_t d_row = d_fp.PlacedFootprint.Footprint.RowPitch;
+        const uint64_t s_row = s_fp.PlacedFootprint.Footprint.RowPitch;
+        const uint64_t d_slice =
+            dpitch ? dpitch : d_row * ((uint64_t{d_fp.PlacedFootprint.Footprint.Height} + fi.block_h - 1ull) / fi.block_h);
+        const uint64_t s_slice =
+            spitch ? spitch : s_row * ((uint64_t{s_fp.PlacedFootprint.Footprint.Height} + fi.block_h - 1ull) / fi.block_h);
+        const uint64_t dst_base =
+            d_fp.PlacedFootprint.Offset + uint64_t(z) * d_slice + uint64_t(dst_by0) * d_row + uint64_t(dst_bx0) * fi.bpb;
+        const uint64_t src_base = s_fp.PlacedFootprint.Offset + uint64_t(b.front) * s_slice +
+                                  uint64_t(src_by0) * s_row + uint64_t(src_bx0) * fi.bpb;
+        const uint32_t row_bytes = copy_bx * fi.bpb;
+        ID3D12Resource* db = d_fp.pResource;
+        ID3D12Resource* sb = s_fp.pResource;
+        record(l, [=](ID3D12GraphicsCommandList* e) {
+            xa_emit_buffer_rows(e, db, dst_base, d_row, d_slice, sb, src_base, s_row, s_slice, row_bytes, copy_by,
+                                copy_d);
+        });
+        return S_OK;
+    }
+
+    // Case 2: StdSwizzle64KB on dst, src, or both.
+    cross_adapter::SwizzleSpec dst_spec{}, src_spec{};
+    cross_adapter::SwizzleSubresource dst_sub{}, src_sub{};
+    if (dst_swz) {
+        if (d_in.Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX ||
+            !cross_adapter::std_swizzle_spec(dst_rec->desc.Dimension, dst_rec->desc.Format, &dst_spec) ||
+            !cross_adapter::std_swizzle_layout(dst_rec->desc, d_in.SubresourceIndex, &dst_sub, nullptr))
+            return E_INVALIDARG;
+    }
+    if (src_swz) {
+        if (s_in.Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX ||
+            !cross_adapter::std_swizzle_spec(src_rec->desc.Dimension, src_rec->desc.Format, &src_spec) ||
+            !cross_adapter::std_swizzle_layout(src_rec->desc, s_in.SubresourceIndex, &src_sub, nullptr))
+            return E_INVALIDARG;
+    }
+
+    // Resolve source and destination format block dimensions independently so BC <-> uncompressed copies of equal
+    // bytes-per-element/block convert src box coordinates with src_fi and dst origin with dst_fi.
+    DXGI_FORMAT src_fmt = DXGI_FORMAT_UNKNOWN;
+    cross_adapter::FormatInfo src_fi{};
+    if (src_swz) {
+        src_fmt = src_rec->desc.Format;
+        src_fi = {src_spec.bpe, src_spec.block_w, src_spec.block_h};
+    } else if (src_rm) {
+        src_fmt = src_rec->desc.Format;
+        src_fi = cross_adapter::format_info(src_fmt);
+    } else if (s_in.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
+        src_fmt = s_in.PlacedFootprint.Footprint.Format;
+        src_fi = cross_adapter::format_info(src_fmt);
+    } else {
+        if (!src_rec) return E_INVALIDARG;
+        src_fmt = src_rec->desc.Format;
+        src_fi = cross_adapter::format_info(src_fmt);
+    }
+    if (!src_fi.bpb) return E_INVALIDARG;
+
+    DXGI_FORMAT dst_fmt = DXGI_FORMAT_UNKNOWN;
+    cross_adapter::FormatInfo dst_fi{};
+    if (dst_swz) {
+        dst_fmt = dst_rec->desc.Format;
+        dst_fi = {dst_spec.bpe, dst_spec.block_w, dst_spec.block_h};
+    } else if (dst_rm) {
+        dst_fmt = dst_rec->desc.Format;
+        dst_fi = cross_adapter::format_info(dst_fmt);
+    } else if (d_in.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
+        dst_fmt = d_in.PlacedFootprint.Footprint.Format;
+        dst_fi = cross_adapter::format_info(dst_fmt);
+    } else {
+        if (!dst_rec) return E_INVALIDARG;
+        dst_fmt = dst_rec->desc.Format;
+        dst_fi = cross_adapter::format_info(dst_fmt);
+    }
+    if (!dst_fi.bpb || dst_fi.bpb != src_fi.bpb) return E_INVALIDARG;
+
+    // Resolve source copy box (in source texels/slices; for a non-emulated 2x1 stored format, in stored elements).
+    const StoredFormat* src_stored =
+        (!src_swz && !src_rm && s_in.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && src_rec)
+            ? stored_format(src_rec->stored_from)
+            : nullptr;
+    const StoredFormat* dst_stored =
+        (!dst_swz && !dst_rm && d_in.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && dst_rec)
+            ? stored_format(dst_rec->stored_from)
+            : nullptr;
+    D3D12_BOX box = box_in;
+    if (has_box && src_stored && src_stored->pixels > 1) {
+        box.left /= src_stored->pixels;
+        box.right = (box.right + src_stored->pixels - 1u) / src_stored->pixels;
+    }
+    const UINT dst_copy_x = (dst_stored && dst_stored->pixels > 1) ? (x / dst_stored->pixels) : x;
+    if (!has_box) {
+        if (src_swz) {
+            box = {0, 0, 0, src_sub.mip_w, src_sub.mip_h, src_sub.mip_d};
+        } else if (src_rm) {
+            box = {0, 0, 0, static_cast<UINT>(src_rec->desc.Width), src_rec->desc.Height, 1};
+        } else if (s_in.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
+            const auto& f = s_in.PlacedFootprint.Footprint;
+            box = {0, 0, 0, f.Width, f.Height, f.Depth};
+        } else {
+            if (!src_rec) return E_INVALIDARG;
+            const UINT mips = src_rec->desc.MipLevels ? src_rec->desc.MipLevels : 1;
+            const UINT mip = s_in.SubresourceIndex % mips;
+            const UINT depth =
+                src_rec->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? src_rec->desc.DepthOrArraySize : 1;
+            box = {0, 0, 0, static_cast<UINT>(std::max<UINT64>(1, src_rec->desc.Width >> mip)),
+                   std::max(1u, src_rec->desc.Height >> mip), std::max(1u, depth >> mip)};
+        }
+    }
+    if (box.right <= box.left || box.bottom <= box.top || box.back <= box.front) return S_OK;
+
+    const uint64_t copy_w_px = uint64_t{box.right} - box.left;
+    const uint64_t copy_h_px = uint64_t{box.bottom} - box.top;
+    const uint64_t copy_bx64 = (copy_w_px + src_fi.block_w - 1ull) / src_fi.block_w;
+    const uint64_t copy_by64 = (copy_h_px + src_fi.block_h - 1ull) / src_fi.block_h;
+    const uint64_t copy_d64 = uint64_t{box.back} - box.front;
+    if (!copy_bx64 || !copy_by64 || !copy_d64 || copy_bx64 > 0xFFFFu || copy_by64 > 0xFFFFu || copy_d64 > 0xFFFFu)
+        return E_INVALIDARG;
+    const uint32_t copy_bx = static_cast<uint32_t>(copy_bx64);
+    const uint32_t copy_by = static_cast<uint32_t>(copy_by64);
+    const uint32_t copy_d = static_cast<uint32_t>(copy_d64);
+
+    // Overflow-checked bounds validation against emulated standard-swizzle subresource extents.
+    uint32_t src_ox = 0, src_oy = 0, src_oz = 0;
+    if (src_swz) {
+        if ((box.left % src_spec.block_w) != 0 || (box.top % src_spec.block_h) != 0) return E_INVALIDARG;
+        src_ox = box.left / src_spec.block_w;
+        src_oy = box.top / src_spec.block_h;
+        src_oz = box.front;
+        if (uint64_t{src_ox} + copy_bx > src_sub.blocks_x ||
+            uint64_t{src_oy} + copy_by > src_sub.blocks_y ||
+            uint64_t{src_oz} + copy_d > src_sub.mip_d)
+            return E_INVALIDARG;
+    }
+    uint32_t dst_ox = 0, dst_oy = 0, dst_oz = 0;
+    if (dst_swz) {
+        if ((x % dst_spec.block_w) != 0 || (y % dst_spec.block_h) != 0) return E_INVALIDARG;
+        dst_ox = x / dst_spec.block_w;
+        dst_oy = y / dst_spec.block_h;
+        dst_oz = z;
+        if (uint64_t{dst_ox} + copy_bx > dst_sub.blocks_x ||
+            uint64_t{dst_oy} + copy_by > dst_sub.blocks_y ||
+            uint64_t{dst_oz} + copy_d > dst_sub.mip_d)
+            return E_INVALIDARG;
+    }
+
+    const uint64_t row_bytes64 = uint64_t{copy_bx} * src_fi.bpb;
+    const uint64_t scratch_row_pitch64 = (row_bytes64 + 255ull) & ~255ull;
+    const uint64_t scratch_slice_pitch = scratch_row_pitch64 * copy_by;
+    const uint64_t scratch_bytes = scratch_slice_pitch * copy_d;
+    if (!scratch_bytes || scratch_row_pitch64 > 0xffffffffull || scratch_slice_pitch > 0xffffffffull ||
+        scratch_bytes > 0xffffffffull)
+        return E_OUTOFMEMORY;
+    const uint32_t row_bytes = static_cast<uint32_t>(row_bytes64);
+    const uint32_t scratch_row_pitch = static_cast<uint32_t>(scratch_row_pitch64);
+
+    const bool use_compute =
+        l->type == D3D12_COMMAND_LIST_TYPE_DIRECT || l->type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    if (use_compute) {
+        const HRESULT hr = ensure_xa_swizzle_pipeline(l->h.device);
+        if (FAILED(hr)) return hr;
+    }
+    ID3D12Resource* scratch = nullptr;
+    const HRESULT hr_scratch = ensure_xa_scratch(l, scratch_bytes, &scratch);
+    if (FAILED(hr_scratch)) return hr_scratch;
+
+    ID3D12RootSignature* swz_rs = use_compute ? l->h.device->xa_swizzle_rs : nullptr;
+    ID3D12PipelineState* swz_pso = use_compute ? l->h.device->xa_swizzle_pso : nullptr;
+    ID3D12RootSignature* prev_rs = nullptr;
+    if (use_compute && l->root_signatures[0]) {
+        if (auto* rsr = record_of<RootSignatureRecord>(l->root_signatures[0], Tag::RootSignature, l->h.device))
+            prev_rs = static_cast<ID3D12RootSignature*>(rsr->h.engine);
+    }
+    ID3D12PipelineState* prev_pso = use_compute ? l->current_pso : nullptr;
+
+    D3D12_TEXTURE_COPY_LOCATION scratch_loc_src{};
+    scratch_loc_src.pResource = scratch;
+    scratch_loc_src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    scratch_loc_src.PlacedFootprint.Offset = 0;
+    scratch_loc_src.PlacedFootprint.Footprint.Format = src_stored ? src_stored->view : src_fmt;
+    scratch_loc_src.PlacedFootprint.Footprint.Width = copy_bx * src_fi.block_w;
+    scratch_loc_src.PlacedFootprint.Footprint.Height = copy_by * src_fi.block_h;
+    scratch_loc_src.PlacedFootprint.Footprint.Depth = copy_d;
+    scratch_loc_src.PlacedFootprint.Footprint.RowPitch = scratch_row_pitch;
+
+    D3D12_TEXTURE_COPY_LOCATION scratch_loc_dst = scratch_loc_src;
+    scratch_loc_dst.PlacedFootprint.Footprint.Format = dst_stored ? dst_stored->view : dst_fmt;
+    scratch_loc_dst.PlacedFootprint.Footprint.Width = copy_bx * dst_fi.block_w;
+    scratch_loc_dst.PlacedFootprint.Footprint.Height = copy_by * dst_fi.block_h;
+
+    // Precompute source linear location if src is RowMajor2D or PLACED_FOOTPRINT.
+    const bool src_is_linear = src_rm || s_in.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    const D3D12_TEXTURE_COPY_LOCATION s_fp = src_rm ? xa_row_major_footprint(src_rec) : s_in;
+    const uint64_t s_row = src_is_linear ? s_fp.PlacedFootprint.Footprint.RowPitch : 0;
+    const uint64_t s_slice =
+        src_is_linear
+            ? (spitch ? spitch : s_row * ((uint64_t{s_fp.PlacedFootprint.Footprint.Height} + src_fi.block_h - 1ull) / src_fi.block_h))
+            : 0;
+    const uint64_t s_base =
+        src_is_linear ? (s_fp.PlacedFootprint.Offset + uint64_t(box.front) * s_slice +
+                         uint64_t(box.top / src_fi.block_h) * s_row + uint64_t(box.left / src_fi.block_w) * src_fi.bpb)
+                      : 0;
+
+    // Precompute destination linear location if dst is RowMajor2D or PLACED_FOOTPRINT.
+    const bool dst_is_linear = dst_rm || d_in.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    const D3D12_TEXTURE_COPY_LOCATION d_fp = dst_rm ? xa_row_major_footprint(dst_rec) : d_in;
+    const uint64_t d_row = dst_is_linear ? d_fp.PlacedFootprint.Footprint.RowPitch : 0;
+    const uint64_t d_slice =
+        dst_is_linear
+            ? (dpitch ? dpitch : d_row * ((uint64_t{d_fp.PlacedFootprint.Footprint.Height} + dst_fi.block_h - 1ull) / dst_fi.block_h))
+            : 0;
+    const uint64_t d_base =
+        dst_is_linear ? (d_fp.PlacedFootprint.Offset + uint64_t(z) * d_slice +
+                         uint64_t(y / dst_fi.block_h) * d_row + uint64_t(x / dst_fi.block_w) * dst_fi.bpb)
+                      : 0;
+
+    ID3D12Resource* src_res = src_rec ? static_cast<ID3D12Resource*>(src_rec->h.engine) : s_in.pResource;
+    ID3D12Resource* dst_res = dst_rec ? static_cast<ID3D12Resource*>(dst_rec->h.engine) : d_in.pResource;
+
+    record(l, [=](ID3D12GraphicsCommandList* e) {
+        bool touched_compute = false;
+        // Step 1: Populate linear xa_scratch from src (leaves xa_scratch in scratch_state).
+        // Always emit a real write-after-read barrier before overwriting xa_scratch so consecutive subresource
+        // copies on the same command list (e.g. CopyResource) cannot overlap on the shared staging buffer.
+        D3D12_RESOURCE_STATES scratch_state = D3D12_RESOURCE_STATE_COPY_DEST;
+        if (src_swz) {
+            if (use_compute) {
+                transition(e, src_res, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                transition(e, scratch, scratch_read_all, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                XaSwizzleDispatchParams p{};
+                p.copyW = copy_bx;
+                p.copyH = copy_by;
+                p.copyD = copy_d;
+                p.bpe = src_spec.bpe;
+                p.linBase = 0;
+                p.linRowPitch = scratch_row_pitch;
+                p.linSlicePitch = static_cast<uint32_t>(scratch_slice_pitch);
+                p.swzBase = 0;
+                p.swzTilesX = src_sub.tiles_x;
+                p.swzTilesY = src_sub.tiles_y;
+                p.tileW = src_spec.tile_w;
+                p.tileH = src_spec.tile_h;
+                p.tileD = src_spec.tile_d;
+                p.xMask = src_spec.x_mask;
+                p.yMask = src_spec.y_mask;
+                p.zMask = src_spec.z_mask;
+                p.swzOriginXY = (src_ox & 0xFFFFu) | (src_oy << 16);
+                p.swzOriginZDir = (src_oz & 0xFFFFu); // encode = 0
+                e->SetComputeRootSignature(swz_rs);
+                e->SetPipelineState(swz_pso);
+                e->SetComputeRootShaderResourceView(0, src_res->GetGPUVirtualAddress() + src_sub.offset);
+                e->SetComputeRootUnorderedAccessView(1, scratch->GetGPUVirtualAddress());
+                e->SetComputeRoot32BitConstants(2, 18, &p, 0);
+                e->Dispatch((copy_bx + 7u) / 8u, (copy_by + 7u) / 8u, copy_d);
+                transition(e, src_res, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                scratch_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                touched_compute = true;
+            } else {
+                transition(e, scratch, scratch_read_all, D3D12_RESOURCE_STATE_COPY_DEST);
+                xa_emit_swizzle_copy_queue(e, src_res, src_spec, src_sub, src_ox, src_oy, src_oz, scratch, 0,
+                                           scratch_row_pitch, scratch_slice_pitch, copy_bx, copy_by, copy_d, false);
+                scratch_state = D3D12_RESOURCE_STATE_COPY_DEST;
+            }
+        } else if (src_is_linear) {
+            transition(e, scratch, scratch_read_all, D3D12_RESOURCE_STATE_COPY_DEST);
+            xa_emit_buffer_rows(e, scratch, 0, scratch_row_pitch, scratch_slice_pitch, s_fp.pResource, s_base, s_row,
+                                s_slice, row_bytes, copy_by, copy_d);
+            scratch_state = D3D12_RESOURCE_STATE_COPY_DEST;
+        } else {
+            transition(e, scratch, scratch_read_all, D3D12_RESOURCE_STATE_COPY_DEST);
+            D3D12_TEXTURE_COPY_LOCATION dloc = scratch_loc_src;
+            D3D12_TEXTURE_COPY_LOCATION sloc = s_in;
+            D3D12_BOX sb = box;
+            e->CopyTextureRegion(&dloc, 0, 0, 0, &sloc, has_box ? &sb : nullptr);
+            scratch_state = D3D12_RESOURCE_STATE_COPY_DEST;
+        }
+
+        // Step 2: Drain linear xa_scratch into dst (leaves xa_scratch in a read state covered by scratch_read_all).
+        if (dst_swz) {
+            if (use_compute) {
+                transition(e, scratch, scratch_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                transition(e, dst_res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                XaSwizzleDispatchParams p{};
+                p.copyW = copy_bx;
+                p.copyH = copy_by;
+                p.copyD = copy_d;
+                p.bpe = dst_spec.bpe;
+                p.linBase = 0;
+                p.linRowPitch = scratch_row_pitch;
+                p.linSlicePitch = static_cast<uint32_t>(scratch_slice_pitch);
+                p.swzBase = 0;
+                p.swzTilesX = dst_sub.tiles_x;
+                p.swzTilesY = dst_sub.tiles_y;
+                p.tileW = dst_spec.tile_w;
+                p.tileH = dst_spec.tile_h;
+                p.tileD = dst_spec.tile_d;
+                p.xMask = dst_spec.x_mask;
+                p.yMask = dst_spec.y_mask;
+                p.zMask = dst_spec.z_mask;
+                p.swzOriginXY = (dst_ox & 0xFFFFu) | (dst_oy << 16);
+                p.swzOriginZDir = (dst_oz & 0xFFFFu) | (1u << 16); // encode = 1
+                e->SetComputeRootSignature(swz_rs);
+                e->SetPipelineState(swz_pso);
+                e->SetComputeRootShaderResourceView(0, scratch->GetGPUVirtualAddress());
+                e->SetComputeRootUnorderedAccessView(1, dst_res->GetGPUVirtualAddress() + dst_sub.offset);
+                e->SetComputeRoot32BitConstants(2, 18, &p, 0);
+                e->Dispatch((copy_bx + 7u) / 8u, (copy_by + 7u) / 8u, copy_d);
+                transition(e, dst_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+                touched_compute = true;
+            } else {
+                if (scratch_state != D3D12_RESOURCE_STATE_COPY_SOURCE)
+                    transition(e, scratch, scratch_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                xa_emit_swizzle_copy_queue(e, dst_res, dst_spec, dst_sub, dst_ox, dst_oy, dst_oz, scratch, 0,
+                                           scratch_row_pitch, scratch_slice_pitch, copy_bx, copy_by, copy_d, true);
+            }
+        } else if (dst_is_linear) {
+            if (scratch_state != D3D12_RESOURCE_STATE_COPY_SOURCE)
+                transition(e, scratch, scratch_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            xa_emit_buffer_rows(e, d_fp.pResource, d_base, d_row, d_slice, scratch, 0, scratch_row_pitch,
+                                scratch_slice_pitch, row_bytes, copy_by, copy_d);
+        } else {
+            if (scratch_state != D3D12_RESOURCE_STATE_COPY_SOURCE)
+                transition(e, scratch, scratch_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION dloc = d_in;
+            D3D12_TEXTURE_COPY_LOCATION sloc = scratch_loc_dst;
+            e->CopyTextureRegion(&dloc, dst_copy_x, y, z, &sloc, nullptr);
+        }
+
+        if (touched_compute) {
+            if (prev_rs) e->SetComputeRootSignature(prev_rs);
+            if (prev_pso) e->SetPipelineState(prev_pso);
+        }
+    });
+    return S_OK;
+}
+
 void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG_BUFFER_PLACEMENT* pdst,
                                   D3D12DDIARG_PLACED_RESOURCE dst, UINT x, UINT y, UINT z,
                                   const D3D12DDIARG_BUFFER_PLACEMENT* psrc, D3D12DDIARG_PLACED_RESOURCE src,
@@ -2292,14 +3613,37 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
         b = {static_cast<UINT>(box->Left), static_cast<UINT>(box->Top), static_cast<UINT>(box->Front),
              static_cast<UINT>(box->Right), static_cast<UINT>(box->Bottom), static_cast<UINT>(box->Back)};
     const bool has_box = box != nullptr;
+    const auto* dr =
+        record_of<ResourceRecord>(pdst->BaseAddress.UMD.hResource.pDrvPrivate, Tag::Resource, l->h.device);
+    const auto* sr =
+        record_of<ResourceRecord>(psrc->BaseAddress.UMD.hResource.pDrvPrivate, Tag::Resource, l->h.device);
+    if ((dr && dr->xa_emulation) || (sr && sr->xa_emulation)) {
+        hr = xa_copy_texture_region(l, dr, d, dpitch, x, y, z, sr, s, spitch, has_box, b);
+        if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
+        return;
+    }
     // A 4:2:2 copy starts on an even pixel (the format's 2 x 1 block); a source box ending on an odd one, at the
     // edge of an odd-width footprint, takes its last element whole.
     const UINT dst_pixels = stored_side(l, pdst, d), src_pixels = stored_side(l, psrc, s);
     x /= dst_pixels;
     b.left /= src_pixels;
     b.right = (b.right + src_pixels - 1) / src_pixels;
+    // A 12-bpp (R32G32B32_*) footprint whose D3D12 256-byte RowPitch is not divisible by 12 cannot be handed straight
+    // to Vulkan (bufferRowLength = RowPitch / 12 truncates); stage through xa_scratch at 768-byte pitch.
+    const bool dst_12_unaligned =
+        d.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT && s.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
+        cross_adapter::format_info(d.PlacedFootprint.Footprint.Format).bpb == 12 &&
+        (d.PlacedFootprint.Footprint.RowPitch % 12u) != 0;
+    const bool src_12_unaligned =
+        s.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT && d.Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
+        cross_adapter::format_info(s.PlacedFootprint.Footprint.Format).bpb == 12 &&
+        (s.PlacedFootprint.Footprint.RowPitch % 12u) != 0;
+    if (dst_12_unaligned || src_12_unaligned) {
+        hr = copy_12bpp_unaligned_footprint(l, dr, d, dpitch, x, y, z, sr, s, spitch, has_box, b);
+        if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
+        return;
+    }
     if (dpitch || spitch) {
-        const auto* sr = record_of<ResourceRecord>(psrc->BaseAddress.UMD.hResource.pDrvPrivate, Tag::Resource, l->h.device);
         hr = copy_slices(l, d, dpitch, x, y, z, s, spitch, sr, has_box, b);
         if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
         return;
@@ -2310,10 +3654,34 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
 void APIENTRY resource_copy(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE dst, D3D12DDI_HRESOURCE src) {
     CommandListRecord* l = list_of(hlist, "ResourceCopy");
     if (!l) return;
-    ID3D12Resource* d = engine_resource(l, dst);
-    ID3D12Resource* s = engine_resource(l, src);
+    auto* dr = record_of<ResourceRecord>(dst.pDrvPrivate, Tag::Resource, l->h.device);
+    auto* sr = record_of<ResourceRecord>(src.pDrvPrivate, Tag::Resource, l->h.device);
+    ID3D12Resource* d = dr ? static_cast<ID3D12Resource*>(dr->h.engine) : nullptr;
+    ID3D12Resource* s = sr ? static_cast<ID3D12Resource*>(sr->h.engine) : nullptr;
     if (!d || !s) {
         l->h.device->report_list(l->rt, E_INVALIDARG);
+        return;
+    }
+    if (dr->xa_emulation || sr->xa_emulation) {
+        const D3D12_RESOURCE_DESC1& ref = dr->xa_emulation ? dr->desc : sr->desc;
+        const UINT mips = ref.MipLevels ? ref.MipLevels : 1u;
+        const UINT slices = ref.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1u : std::max<UINT>(1u, ref.DepthOrArraySize);
+        const UINT total_subs = mips * slices;
+        for (UINT sub = 0; sub < total_subs; ++sub) {
+            D3D12_TEXTURE_COPY_LOCATION dl{};
+            dl.pResource = d;
+            dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dl.SubresourceIndex = sub;
+            D3D12_TEXTURE_COPY_LOCATION sl{};
+            sl.pResource = s;
+            sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            sl.SubresourceIndex = sub;
+            const HRESULT hr = xa_copy_texture_region(l, dr, dl, 0, 0, 0, 0, sr, sl, 0, false, {});
+            if (FAILED(hr)) {
+                l->h.device->report_list(l->rt, hr);
+                return;
+            }
+        }
         return;
     }
     record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyResource(d, s); });
@@ -2342,6 +3710,31 @@ void APIENTRY discard_resource(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE r
            in(args->pRects, rects));
 }
 
+constexpr D3D12_RESOURCE_STATES sanitize_xa_buffer_state(D3D12_RESOURCE_STATES s) noexcept {
+    constexpr UINT buffer_valid = static_cast<UINT>(D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_INDEX_BUFFER) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_UNORDERED_ACCESS) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_STREAM_OUT) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_COPY_DEST) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_COPY_SOURCE) |
+                                  static_cast<UINT>(D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    return static_cast<D3D12_RESOURCE_STATES>(static_cast<UINT>(s) & buffer_valid);
+}
+
+constexpr D3D12_BARRIER_ACCESS sanitize_xa_barrier_access(D3D12_BARRIER_ACCESS a) noexcept {
+    if (a == D3D12_BARRIER_ACCESS_NO_ACCESS) return a;
+    constexpr UINT texture_only = static_cast<UINT>(D3D12_BARRIER_ACCESS_RENDER_TARGET) |
+                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE) |
+                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ) |
+                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_RESOLVE_DEST) |
+                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_RESOLVE_SOURCE) |
+                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_SHADING_RATE_SOURCE);
+    return static_cast<D3D12_BARRIER_ACCESS>(static_cast<UINT>(a) & ~texture_only);
+}
+
 void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3D12DDIARG_RESOURCE_BARRIER_0022* ddi) {
     CommandListRecord* l = list_of(hlist, "ResourceBarrier");
     if (!l) return;
@@ -2354,15 +3747,17 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
         l->h.device->report_list(l->rt, E_OUTOFMEMORY);
         return;
     }
+    UINT out_count = 0;
     for (UINT i = 0; i < count; ++i) {
         const D3D12DDIARG_RESOURCE_BARRIER_0022& b = ddi[i];
         D3D12_RESOURCE_BARRIER a{};
         a.Flags = static_cast<D3D12_RESOURCE_BARRIER_FLAGS>(
             b.Flags & (D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY | D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY));
         switch (b.Type) {
-        case D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION:
+        case D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION: {
+            auto* rec = record_of<ResourceRecord>(b.Transition.hResource.pDrvPrivate, Tag::Resource, l->h.device);
             a.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            a.Transition.pResource = engine_resource(l, b.Transition.hResource);
+            a.Transition.pResource = rec ? static_cast<ID3D12Resource*>(rec->h.engine) : nullptr;
             a.Transition.Subresource = b.Transition.Subresource;
             a.Transition.StateBefore = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateBefore);
             a.Transition.StateAfter = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateAfter);
@@ -2370,7 +3765,14 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
                 l->h.device->report_list(l->rt, E_INVALIDARG);
                 return;
             }
+            if (rec->xa_emulation) {
+                a.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                a.Transition.StateBefore = sanitize_xa_buffer_state(a.Transition.StateBefore);
+                a.Transition.StateAfter = sanitize_xa_buffer_state(a.Transition.StateAfter);
+                if (a.Transition.StateBefore == a.Transition.StateAfter) continue;
+            }
             break;
+        }
         case D3D12DDI_RESOURCE_BARRIER_TYPE_UAV:
             a.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
             a.UAV.pResource = b.UAV.hResource.pDrvPrivate ? engine_resource(l, b.UAV.hResource) : nullptr;
@@ -2402,11 +3804,11 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
             l->h.device->report_list(l->rt, E_INVALIDARG);
             return;
         }
-        out.data()[i] = a;
+        out.data()[out_count++] = a;
     }
-    if (count)
-        record(l, [=](ID3D12GraphicsCommandList* e, const D3D12_RESOURCE_BARRIER* b) { e->ResourceBarrier(count, b); },
-               in(out.data(), count));
+    if (out_count)
+        record(l, [=](ID3D12GraphicsCommandList* e, const D3D12_RESOURCE_BARRIER* b) { e->ResourceBarrier(out_count, b); },
+               in(out.data(), out_count));
 }
 
 // ---- L68 pfnBarrier: enhanced barriers --------------------------------------------------------------------------
@@ -2716,6 +4118,11 @@ template <class Arg> void barrier_of(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, 
             l->h.device->report_list(l->rt, E_INVALIDARG);
             return;
         }
+        if (type == D3D12_BARRIER_TYPE_TEXTURE) {
+            auto* rec = record_of<ResourceRecord>(ddi[i].TextureBarrier.hResource.pDrvPrivate, Tag::Resource,
+                                                  l->h.device);
+            if (rec && rec->xa_emulation) type = D3D12_BARRIER_TYPE_BUFFER;
+        }
         ++per_type[static_cast<size_t>(type)];
         if (static_cast<int>(type) != last) ++runs;
         last = static_cast<int>(type);
@@ -2743,6 +4150,14 @@ template <class Arg> void barrier_of(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, 
         const Arg& b = ddi[i];
         D3D12_BARRIER_TYPE type{};
         api_barrier_type(b.Type, &type);                // checked in the first pass
+        bool xa_tex_as_buf = false;
+        if (type == D3D12_BARRIER_TYPE_TEXTURE) {
+            auto* rec = record_of<ResourceRecord>(b.TextureBarrier.hResource.pDrvPrivate, Tag::Resource, l->h.device);
+            if (rec && rec->xa_emulation) {
+                type = D3D12_BARRIER_TYPE_BUFFER;
+                xa_tex_as_buf = true;
+            }
+        }
         const auto kind = static_cast<size_t>(type);
         if (!groups || run[groups - 1].type != type) {
             run[groups] = BarrierRun{type, filled[kind], 0};
@@ -2806,8 +4221,23 @@ template <class Arg> void barrier_of(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, 
             break;
         }
         default: {
-            const D3D12DDI_BUFFER_BARRIER_0088& f = b.BufferBarrier;
             D3D12_BUFFER_BARRIER& out = *buffer++;
+            if (xa_tex_as_buf) {
+                const D3D12DDI_TEXTURE_BARRIER_0088& t = b.TextureBarrier;
+                out.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(t.SyncBefore);
+                out.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(t.SyncAfter);
+                out.AccessBefore = sanitize_xa_barrier_access(static_cast<D3D12_BARRIER_ACCESS>(t.AccessBefore));
+                out.AccessAfter = sanitize_xa_barrier_access(static_cast<D3D12_BARRIER_ACCESS>(t.AccessAfter));
+                out.pResource = engine_resource(l, t.hResource);
+                out.Offset = 0;
+                out.Size = UINT64_MAX;
+                if (!out.pResource) {
+                    l->h.device->report_list(l->rt, E_INVALIDARG);
+                    return;
+                }
+                break;
+            }
+            const D3D12DDI_BUFFER_BARRIER_0088& f = b.BufferBarrier;
             out.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(f.SyncBefore);
             out.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(f.SyncAfter);
             out.AccessBefore = static_cast<D3D12_BARRIER_ACCESS>(f.AccessBefore);

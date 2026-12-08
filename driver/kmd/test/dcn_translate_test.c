@@ -107,7 +107,8 @@ static void GdiAllocationPolicies(void)
         {0,0,0,1,0,0,1},{0,0,1,1,0,0,1},
         {0,1,0,1,1,0,0},{0,1,1,1,1,1,0},
         {1,1,1,0,0,0,0},{2,0,0,1,1,1,0},
-        {3,1,1,0,0,0,0},{4,1,1,0,0,0,0}
+        {3,1,1,0,0,0,0},{4,1,1,0,0,0,0},
+        {7,0,0,1,1,0,0},{7,1,1,1,1,0,0},{8,0,0,1,1,1,0},{8,1,1,1,1,1,0}
     };
     unsigned int i;
     BC250_GDI_ALLOCATION_POLICY p;
@@ -117,6 +118,7 @@ static void GdiAllocationPolicies(void)
             p.Cached==rows[i][5] && p.AccessedPhysically==rows[i][6]);
     }
     for(i=5;i<10;i++) {
+        if (i==7 || i==8) continue;
         p.CpuVisible=p.Aperture=p.Cached=p.AccessedPhysically=7;
         CHECK(!WddmGdiAllocationPolicy(i,1,1,&p));
         CHECK(p.CpuVisible==7 && p.Aperture==7 && p.Cached==7 && p.AccessedPhysically==7);
@@ -155,7 +157,7 @@ static void SurfaceFormats(void)
      * 1- and 4-byte layouts, and a pitch one pixel short. Each type and format
      * against the old answer. */
     for(i=0;i<sizeof(widths)/sizeof(widths[0]);i++)for(j=0;j<sizeof(heights)/sizeof(heights[0]);j++)
-    for(t=0;t<=8;t++)for(rule=0;rule<5;rule++) {
+    for(t=0;t<=6;t++)for(rule=0;rule<5;rule++) {
         s.Width=widths[i];s.Height=heights[j];
         if (!rule || rule==4) {
             s.Pitch=(s.Width*(rule ? 8u : 4u)+255u)&~255ul;
@@ -168,10 +170,12 @@ static void SurfaceFormats(void)
         for(f=0;f<256;f++) {
             s.Format=f;
             /* The table's changes are type 0 only: A2B10G10R10 (DXGI
-             * R10G10B10A2) at 4 bytes a pixel, admitted wherever A8B8G8R8 is,
-             * A16B16G16R16F (DXGI R16G16B16A16_FLOAT) at 8, and A8 (DXGI
+             * R10G10B10A2) and A2B10G10R10_XR_BIAS (DXGI R10G10B10_XR_BIAS_A2_UNORM,
+             * BD-453 type-0 cross-adapter) at 4 bytes a pixel, admitted wherever
+             * A8B8G8R8 is, A16B16G16R16F (DXGI R16G16B16A16_FLOAT) at 8, R5G6B5
+             * (DXGI B5G6R5_UNORM, BD-453 type-0 cross-adapter) at 2, and A8 (DXGI
              * A8_UNORM) at the 1 byte it always had at the GDI types. */
-            bpp=f==113 && !t ? 8 : PixelBytesBeforeTable(f==31 && !t ? 32 : f);
+            bpp=f==113 && !t ? 8 : (f==23 && !t ? 2 : PixelBytesBeforeTable((f==31 || f==119) && !t ? 32 : f));
             CHECK(WddmSurfaceAdmitted(&s,t)==WddmSurfaceGeometry(&s,t,bpp));
             if (WddmSurfaceAdmitted(&s,t)) accepted++; else refused++;
         }
@@ -223,27 +227,35 @@ static void SurfaceFormats(void)
     CHECK(!DcnLinearSurfaceBytes(256,64,2052,8,&bytes) && !bytes);
     CHECK(DcnLinearSurfaceBytes(256,64,2056,8,&bytes) && bytes==2056ull*64u);
     CHECK(DcnLinearSurfaceBytes(256,64,1024,4,&bytes) && bytes==65536ull);
-    CHECK(!DcnLinearSurfaceBytes(256,64,2048,2,&bytes) && !DcnLinearSurfaceBytes(256,64,2048,16,&bytes));
+    CHECK(WddmSurfaceFormatBpp(23,BC250_SURFACE_COMPOSED)==2);
+    CHECK(!WddmSurfaceFormatBpp(23,BC250_SURFACE_GDI) && !WddmSurfaceFormatBpp(23,BC250_SURFACE_SCANOUT));
+    CHECK(WddmSurfaceFormatBpp(119,BC250_SURFACE_COMPOSED)==4 && WddmSurfaceFormatBpp(119,BC250_SURFACE_CROSS_ADAPTER)==4);
+    CHECK(!WddmSurfaceFormatBpp(119,BC250_SURFACE_GDI) && !WddmSurfaceFormatBpp(119,BC250_SURFACE_SCANOUT));
+    CHECK(DcnLinearSurfaceBytes(256,64,2048,2,&bytes) && bytes==2048ull*64u);
+    CHECK(DcnLinearSurfaceBytes(256,64,512,2,&bytes) && bytes==512ull*64u);
+    CHECK(!DcnLinearSurfaceBytes(256,64,510,2,&bytes) && !bytes);
+    CHECK(!DcnLinearSurfaceBytes(256,64,513,2,&bytes) && !bytes);
+    CHECK(!DcnLinearSurfaceBytes(256,64,2048,3,&bytes) && !DcnLinearSurfaceBytes(256,64,2048,16,&bytes));
     /* The 1-byte geometry (A8): the row inside the pitch. Task Manager's 32x32 atlas has pitch 256. */
     CHECK(DcnLinearSurfaceBytes(32,32,256,1,&bytes) && bytes==8192ull);
     CHECK(DcnLinearSurfaceBytes(256,64,256,1,&bytes) && bytes==16384ull);
     CHECK(DcnLinearSurfaceBytes(255,3,257,1,&bytes) && bytes==771ull);
     CHECK(!DcnLinearSurfaceBytes(257,64,256,1,&bytes) && !bytes);
     CHECK(DcnSurfaceBytes(256,64,1024,&bytes) && bytes==65536ull && !DcnSurfaceBytes(256,64,1020,&bytes));
-    /* One 1080p DXGI shared surface: the 4-byte formats and A8 in, the unknown
-     * ones (A2R10G10B10, A2B10G10R10_XR_BIAS, UNKNOWN) out, and A16B16G16R16F
-     * out at a 4-byte pitch. At an 8-byte pitch only A16B16G16R16F is new. */
+    /* One 1080p DXGI shared surface: the 4-byte formats (including A2B10G10R10_XR_BIAS
+     * for BD-453 cross-adapter) and A8 in, the unknown ones (A2R10G10B10, UNKNOWN) out,
+     * and A16B16G16R16F out at a 4-byte pitch. At an 8-byte pitch only A16B16G16R16F is new. */
     s.Width=1920;s.Height=1080;s.Pitch=7680;s.Size=7680ull*1080u;
     for(f=0;f<256;f++) {
         s.Format=f;
-        if (f==21 || f==22 || f==28 || f==31 || f==32 || f==33) CHECK(WddmSurfaceAdmitted(&s,0));
-        if (f==0 || f==35 || f==113 || f==119) CHECK(!WddmSurfaceAdmitted(&s,0));
+        if (f==21 || f==22 || f==23 || f==28 || f==31 || f==32 || f==33 || f==119) CHECK(WddmSurfaceAdmitted(&s,0));
+        if (f==0 || f==35 || f==113) CHECK(!WddmSurfaceAdmitted(&s,0));
     }
     s.Pitch=15360;s.Size=15360ull*1080u;
     for(f=0;f<256;f++) {
         s.Format=f;
-        if (f==21 || f==22 || f==28 || f==31 || f==32 || f==33 || f==113) CHECK(WddmSurfaceAdmitted(&s,0));
-        if (f==0 || f==35 || f==119) CHECK(!WddmSurfaceAdmitted(&s,0));
+        if (f==21 || f==22 || f==23 || f==28 || f==31 || f==32 || f==33 || f==113 || f==119) CHECK(WddmSurfaceAdmitted(&s,0));
+        if (f==0 || f==35) CHECK(!WddmSurfaceAdmitted(&s,0));
     }
     s.Format=113;s.Size=15360ull*1080u-1u;CHECK(!WddmSurfaceAdmitted(&s,0));
     s.Size=15360ull*1080u;CHECK(!WddmSurfaceAdmitted(&s,1) && !WddmSurfaceAdmitted(&s,2));
@@ -305,7 +317,8 @@ int main(void)
     gdi.Surface.Pitch=256;gdi.Surface.Size=1024;
     CHECK(WddmSurfaceGeometry(&gdi.Surface,0,4)); /* legacy padded UMD */
     CHECK(WddmSurfaceGeometry(&gdi.Surface,0,1)); /* a composed A8 surface, the same layout */
-    CHECK(!WddmSurfaceGeometry(&gdi.Surface,0,2)); /* no 2-byte composed row */
+    CHECK(WddmSurfaceGeometry(&gdi.Surface,0,2)); /* a type-0 R5G6B5 cross-adapter surface */
+    CHECK(!WddmSurfaceGeometry(&gdi.Surface,0,3) && !WddmSurfaceGeometry(&gdi.Surface,0,16)); /* unsupported bpp */
     gdi.Surface.Size=767;CHECK(!WddmSurfaceGeometry(&gdi.Surface,0,4));
     gdi.Surface.Size=~0ull;CHECK(!WddmSurfaceGeometry(&gdi.Surface,0,4));
     gdi.Surface.Size=1024;gdi.Surface.Version=2;

@@ -100,12 +100,28 @@ static __inline int Bc250StdAllocDecide(const BC250_STDALLOC_REQUEST* R, BC250_S
         if (R->GdiFlags) return BC250_STDALLOC_FLAGS;
         if (!R->GdiType || !WddmGdiAllocationPolicy(R->GdiType, 0, 0, &policy)) return BC250_STDALLOC_TYPE;
         A->PrivateBytes = sizeof(BC250_GDI_PRIVATE);
-        // Standard GDI textures are opened by the DWM UMD. Its LB7A OpenResource contract needs pitch alignment
-        // and a four-row-padded allocation, like the UMD-created shared textures; staging uses its format size
-        // and the advertised four-byte row alignment. Logical Width/Height stay unchanged.
-        if (!WddmGdiLayout(s->Width, s->Height, R->GdiType, WddmSurfaceFormatBpp(s->Format, BC250_SURFACE_GDI),
-                           &s->Pitch, &s->Size))
-            return BC250_STDALLOC_GEOMETRY;
+        if (WddmGdiCrossAdapterType(R->GdiType)) {
+            if (s->Format == 0) {
+                // Buffer / ExistingHeap (OpenExistingHeapFromAddress / FromFileMapping / cross-adapter heap).
+                // Size is exact Width; ResourceBytes stays 0 because dxgkrnl passes NULL on pass 2 for EXISTINGHEAP.
+                if (s->Height != 1ul || !s->Width || s->Width > 0xFFFFFFFFul) return BC250_STDALLOC_GEOMETRY;
+                s->Pitch = 0;
+                s->Size = (unsigned long long)s->Width;
+            } else {
+                // 2D Cross-Adapter Texture: WDDM 1.3 layout (128B pitch, 4-row height, 4 KiB page rounded).
+                if (!WddmCrossAdapterTextureLayout(s->Width, s->Height,
+                                                   WddmSurfaceFormatBpp(s->Format, BC250_SURFACE_CROSS_ADAPTER),
+                                                   &s->Pitch, &s->Size))
+                    return BC250_STDALLOC_GEOMETRY;
+            }
+        } else {
+            // Standard GDI textures are opened by the DWM UMD. Its LB7A OpenResource contract needs pitch alignment
+            // and a four-row-padded allocation, like the UMD-created shared textures; staging uses its format size
+            // and the advertised four-byte row alignment. Logical Width/Height stay unchanged.
+            if (!WddmGdiLayout(s->Width, s->Height, R->GdiType, WddmSurfaceFormatBpp(s->Format, BC250_SURFACE_GDI),
+                               &s->Pitch, &s->Size))
+                return BC250_STDALLOC_GEOMETRY;
+        }
     } else {
         if (!s->Width || s->Width > 0xfffffffful / 4ul) return BC250_STDALLOC_GEOMETRY;
         s->Pitch = R->Kind == BC250_STDALLOC_PRIMARY ? DcnPrimaryPitch(s->Width) : s->Width * 4ul;
@@ -114,7 +130,8 @@ static __inline int Bc250StdAllocDecide(const BC250_STDALLOC_REQUEST* R, BC250_S
     if (R->Fill && R->Bytes < A->PrivateBytes) return BC250_STDALLOC_BUFFER;
     if (R->Fill && A->ResourceBytes && (!R->ResourceFill || R->ResourceBytes < A->ResourceBytes))
         return BC250_STDALLOC_BUFFER;
-    A->PublishPitch = R->Fill && R->Kind != BC250_STDALLOC_PRIMARY;
+    A->PublishPitch = R->Fill && R->Kind != BC250_STDALLOC_PRIMARY &&
+                      !(R->Kind == BC250_STDALLOC_GDI && WddmGdiCrossAdapterType(R->GdiType) && s->Format == 0);
     return BC250_STDALLOC_OK;
 }
 
@@ -135,9 +152,11 @@ static __inline int Bc250Lb7aAdmit(const void* Data, unsigned int Bytes, int Sha
     if (s->Version==BC250_WDDM_NV12_VERSION)
         return Bc250Nv12PrivateValid(Data,Bytes) && WddmGdiAllocationPolicy(0,SharedCpu,CachedCpu,Policy)
             ? BC250_LB7A_ADMITTED : BC250_LB7A_REFUSED;
-    // A standard type the policy puts in the aperture (type 2) needs the segment; legacy type 0 keeps its rule.
+    // A standard type the policy puts in the aperture (types 2, 7, 8) needs the segment; legacy type 0 keeps its rule.
     if (!WddmSurfaceAdmitted(s, *Type) || !WddmGdiAllocationPolicy(*Type, SharedCpu, CachedCpu, Policy) ||
         (*Type && Policy->Aperture && !ApertureOffered)) return BC250_LB7A_REFUSED;
+    // Buffer / ExistingHeap (Type 7 or 8 with Format == 0) starts Cached = 1; dxgkrnl overwrites from real VAD/Section.
+    if (WddmGdiCrossAdapterType(*Type) && s->Format == 0) Policy->Cached = 1;
     return BC250_LB7A_ADMITTED;
 }
 

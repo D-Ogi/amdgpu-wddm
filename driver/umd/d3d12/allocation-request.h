@@ -339,5 +339,96 @@ struct AllocationRequest final {
         held=size;
         return S_OK;
     }
+    // BD-453: cross-adapter heap (BC2A in GTT aperture, CPU-accessible, BC250_UMD_A_SHARED).
+    // Even for NOT_AVAILABLE (GpuOnly) cross-adapter heaps, KMD must place the allocation in the shared aperture
+    // segment with CpuVisible=1, CpuVisibleOnDemand=0, Alignment>=4096 so cross-adapter opens and WARP can map it.
+    HRESULT prepare_cross_adapter_heap(uint64_t bytes,uint64_t alignment,AllocationAccess access,
+                                       HANDLE runtimeOwner=nullptr) noexcept {
+        blob={};surface={};resource={};texture={};engine_record={};info={};args={};held=0;
+        constexpr uint64_t page=4096;
+        if(!bytes || alignment<page || (alignment&(alignment-1)) ||
+           bytes>std::numeric_limits<uint64_t>::max()-(alignment-1))return E_INVALIDARG;
+        const uint64_t rounded=(bytes+alignment-1)&~(alignment-1);
+        if(rounded>0xfffffffffffff000ull)return E_INVALIDARG;
+        uint64_t gem_flags=AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
+        switch(access){
+        case AllocationAccess::GpuOnly:
+        case AllocationAccess::CpuCached:
+            break;
+        case AllocationAccess::CpuWriteCombined:
+            gem_flags|=AMDGPU_GEM_CREATE_CPU_GTT_USWC;
+            break;
+        default:return E_INVALIDARG;
+        }
+        blob.magic=BC250_UMD_ALLOC_MAGIC;
+        blob.version=BC250_UMD_ALLOC_VERSION_CACHE_POLICY;blob.size=sizeof(blob);
+        blob.flags=BC250_UMD_A_SHARED;
+        blob.alloc_size=rounded;blob.phys_alignment=alignment;
+        blob.preferred_heap=AMDGPU_GEM_DOMAIN_GTT;blob.gem_flags=gem_flags;blob.va_size=rounded;
+        info.pPrivateDriverData=&blob;info.PrivateDriverDataSize=sizeof(blob);
+        args.hResource=runtimeOwner;args.NumAllocations=1;args.pAllocationInfo=&info;
+        held=rounded;
+        return S_OK;
+    }
+    // BD-453: committed cross-adapter ROW_MAJOR 2D texture with a cross-adapter displayable format.
+    // Writes 32-byte LB7A v1 + 64-byte E26R v3 with Shared=1 and Access=BC250_SURFACE_RESOURCE_CROSS_ADAPTER
+    // so KMD places it aperture-only with CpuVisible=1, CpuVisibleOnDemand=0, AccessedPhysically=0.
+    static bool cross_adapter_d3dddi_format(uint32_t dxgiFormat,uint32_t* d3dddi,uint32_t* bpp) noexcept {
+        switch(dxgiFormat){
+        case DXGI_FORMAT_A8_UNORM:
+            *d3dddi=AMDGPU_WDDM_D3DDDI_A8;*bpp=1;return true;
+        case DXGI_FORMAT_B5G6R5_UNORM:
+            *d3dddi=BC250_FORMAT_R5G6B5;*bpp=2;return true;
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+            *d3dddi=AMDGPU_WDDM_D3DDDI_A8R8G8B8;*bpp=4;return true;
+        case DXGI_FORMAT_B8G8R8X8_UNORM:
+        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+            *d3dddi=AMDGPU_WDDM_D3DDDI_X8R8G8B8;*bpp=4;return true;
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+            *d3dddi=AMDGPU_WDDM_D3DDDI_A8B8G8R8;*bpp=4;return true;
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+            *d3dddi=AMDGPU_WDDM_D3DDDI_A2B10G10R10;*bpp=4;return true;
+        case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
+            *d3dddi=BC250_FORMAT_A2B10G10R10_XR_BIAS;*bpp=4;return true;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+            *d3dddi=AMDGPU_WDDM_D3DDDI_A16B16G16R16F;*bpp=8;return true;
+        default:
+            return false;
+        }
+    }
+    HRESULT prepare_cross_adapter_surface(uint32_t width,uint32_t height,uint32_t pitch,uint32_t dxgiFormat,
+                                          uint64_t size,HANDLE runtimeOwner=nullptr) noexcept {
+        blob={};surface={};resource={};texture={};engine_record={};info={};args={};held=0;
+        uint32_t d3dddi=0,bpp=0;
+        if(!cross_adapter_d3dddi_format(dxgiFormat,&d3dddi,&bpp))return E_NOTIMPL;
+        if(!width || width>BC250_CROSS_ADAPTER_MAX_EXTENT || !height || height>BC250_CROSS_ADAPTER_MAX_EXTENT)
+            return E_INVALIDARG;
+        if(!pitch || (pitch&(BC250_CROSS_ADAPTER_PITCH_ALIGN-1)) || (pitch%bpp))return E_INVALIDARG;
+        if(uint64_t(width)*bpp>pitch)return E_INVALIDARG;
+        const uint64_t h4=(uint64_t(height)+(BC250_CROSS_ADAPTER_HEIGHT_ALIGN-1))&~uint64_t(BC250_CROSS_ADAPTER_HEIGHT_ALIGN-1);
+        if(!size || (size&4095) || size>0xfffff000ull || size<uint64_t(pitch)*h4)return E_INVALIDARG;
+        BC250_SURFACE_RESOURCE_PRIVATE r{};
+        if(Bc250SharedSurfaceResourceEncode(dxgiFormat,width,height,0,0,1,
+                                            BC250_SURFACE_RESOURCE_CROSS_ADAPTER,&r)!=BC250_SHARED_SURFACE_OK)
+            return E_INVALIDARG;
+        surface.magic=kLb7aMagic;surface.version=1;
+        surface.width=width;surface.height=height;surface.pitch=pitch;
+        surface.format=d3dddi;surface.size=size;
+        texture=r;
+        info.pPrivateDriverData=&surface;info.PrivateDriverDataSize=sizeof(surface);
+        info.Flags=D3D12DDI_ALLOCATION_INFO_FLAGS_0022_NONE;
+        info.VidPnSourceId=0;
+        args.pPrivateDriverData=&texture;args.PrivateDriverDataSize=sizeof(texture);
+        args.hResource=runtimeOwner;args.NumAllocations=1;args.pAllocationInfo=&info;
+        held=size;
+        return S_OK;
+    }
 };
 }

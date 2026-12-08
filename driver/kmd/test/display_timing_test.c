@@ -108,8 +108,9 @@ static BOOLEAN ConnectorLinkNeedsPowerOn(BC250_DEVICE* d,BOOLEAN* active,BOOLEAN
  *connected=testSinkConnected;return testSinkConnected && !testLinkActive;}
 typedef UINT D3DDDIFORMAT;
 typedef UINT D3DDDI_ROTATION;
-/* UmdAlloc, ScanoutRequested and UmdBytes are the fields that the cross-adapter route of wddm.c reads. */
-typedef struct {struct {UINT Width,Height,Format;} Allocation;BOOLEAN UmdAlloc,ScanoutRequested;ULONGLONG UmdBytes;} BC250_WDDM_OBJECT;
+/* UmdAlloc, ScanoutRequested, UmdBytes, CrossAdapter and GdiType are the fields that the cross-adapter route of wddm.c reads. */
+typedef struct {struct {UINT Width,Height,Format;ULONGLONG Size;} Allocation;BOOLEAN UmdAlloc,ScanoutRequested;ULONGLONG UmdBytes;BOOLEAN CrossAdapter;ULONG GdiType;} BC250_WDDM_OBJECT;
+static __inline int WddmGdiCrossAdapterType(unsigned long Type){return Type==7ul || Type==8ul;}
 typedef struct {HANDLE hAllocation;UINT Width,Height;D3DDDIFORMAT Format;
     struct {UINT NumSamples,NumQualityLevels;} MultisampleMethod;RATIONAL RefreshRate;
     UINT PrivateDriverFormatAttribute,Rotation;} DXGKARG_DESCRIBEALLOCATION;

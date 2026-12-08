@@ -503,6 +503,8 @@ void destroy(DeviceContext* c) noexcept {
     replay_off(c);                              // the workers first: their pending calls name the engine device
     pso_off(c);                                 // then the compile pool: every pipeline of this device is gone
     release_initialization(c);
+    release_ref(c->xa_swizzle_pso);
+    release_ref(c->xa_swizzle_rs);
     release_ref(c->empty_local);
     release_ref(c->device12);
     release_ref(c->device10);

@@ -90,6 +90,10 @@
         {
           "file": "driver/contract/bc250_shared_surface.h",
           "function": "Bc250SharedSurfaceResourceEncode"
+        },
+        {
+          "file": "driver/umd/d3d12/allocation-request.h",
+          "function": "prepare_cross_adapter_surface"
         }
       ]
     },
@@ -114,6 +118,10 @@
         {
           "file": "driver/umd/d3d12/allocation-request.h",
           "function": "prepare"
+        },
+        {
+          "file": "driver/umd/d3d12/allocation-request.h",
+          "function": "prepare_cross_adapter_heap"
         }
       ]
     },

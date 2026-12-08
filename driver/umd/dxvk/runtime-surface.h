@@ -34,12 +34,23 @@ struct RuntimeSurface {
     // without the bit is aperture-resident: the display core cannot read it, and telling the runtime a
     // flip of it is supported would skip a copy the OS can no longer put back (M15.14).
     bool scanout=false;
+    // BD-453: cross-adapter surface; cpu_bridge is true when GFX10 linear VkImage cannot match the 128-byte
+    // cross-adapter pitch (pitch % 256 != 0) or format (e.g. B5G6R5, X8), using shadow_texture + staging_texture
+    // synced through Lock2/Unlock2 on CopyResource / CopySubresourceRegion.
+    bool cross_adapter=false;
+    bool cpu_bridge=false;
+    UINT bpp=0;
+    ID3D11Texture2D *shadow_texture=nullptr;
+    ID3D11Texture2D *staging_texture=nullptr;
     UINT vidpn_source=0;
     UINT pitch=0;
     UINT64 bytes=0;
     SurfacePhase phase=SurfacePhase::empty;
     // The engine object of the surface, of either form (borrowed), and whether its last Release found another owner.
-    ID3D11Resource *resource() const { return form==SurfaceForm::engine_layout ? engine.object : texture.texture; }
+    ID3D11Resource *resource() const {
+        if (cpu_bridge) return shadow_texture;
+        return form==SurfaceForm::engine_layout ? engine.object : texture.texture;
+    }
     bool retained() const { return form==SurfaceForm::engine_layout ? engine.retained : texture.retained; }
 };
 struct RuntimeSurfacePreparation {
@@ -60,7 +71,7 @@ HRESULT begin_runtime_surface(RuntimeDevice &,const SurfacePagingQueue &,
 HRESULT adopt_runtime_surface(RuntimeDevice &,const SurfacePagingQueue &,
     RuntimeSurfaceAllocation &,const BC250_WDDM_ALLOCATION_PRIVATE &,
     const D3D11_TEXTURE2D_DESC1 &,RuntimeSurface &,const BC250_WDDM_NV12_PRIVATE *nv12=nullptr,
-    const RuntimeSurfacePreparation *prepare=nullptr);
+    const RuntimeSurfacePreparation *prepare=nullptr,bool crossAdapter=false);
 // BD-373 step 3, creator: the engine's buffer or LINEAR image for desc (prepare.resource), one runtime allocation of
 // the ENGINE LAYOUT form (allocate_engine_surface) and its mapping. S_FALSE: accepted, finish must be polled. *why
 // names a refusal of the description or of the engine (BC250_SR_WHY_* or a reason of runtime-engine-resource).

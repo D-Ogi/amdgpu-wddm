@@ -443,6 +443,7 @@ void work_graph_set_program(CommandListRecord* l, const D3D12DDI_SET_WORK_GRAPH_
     ID3D12StateObject* object = nullptr;
     if (!find(key, l->h.device, nullptr, &object)) return report(l, kSlot, E_INVALIDARG);
     std::memcpy(l->work_graph, key.data(), sizeof(l->work_graph));
+    l->current_pso = nullptr;
     D3D12_SET_PROGRAM_DESC api{};
     api.Type = D3D12_PROGRAM_TYPE_WORK_GRAPH;
     std::memcpy(&api.WorkGraph.ProgramIdentifier, &desc.ProgramIdentifier, sizeof(api.WorkGraph.ProgramIdentifier));

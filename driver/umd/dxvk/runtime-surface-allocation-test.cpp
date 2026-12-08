@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "runtime-surface-allocation.h"
 #include "../../contract/bc250_hosted_va.h"
+#include "runtime-surface-format.h"
 #include "../../kmd/surface_resource_private.h"
 #include <cstdlib>
 #include <iostream>
@@ -205,5 +206,40 @@ int main() {
     // A scan-out request that is neither a primary nor displayable is still refused.
     request.cpu_read=false; request.displayable=false; request.texture.Access=expectAccess;
     check(allocate_runtime_surface(device,request,surface)==E_INVALIDARG && allocates==beforeDisplayable);
+    // BD-453: cross-adapter surface allocation (128-byte pitch, Access CROSS_ADAPTER, R5G6B5 + BGRA8, refusals).
+    {
+        RuntimeSurfaceRequest xa{};
+        xa.runtime_resource=&resourceIdentity; xa.shared=true; xa.cross_adapter=true;
+        xa.surface={BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,32,32,128,D3DDDIFMT_A8R8G8B8,4096};
+        xa.texture={BC250_SURFACE_RESOURCE_MAGIC,3,1,BC250_SURFACE_RESOURCE_CROSS_ADAPTER,32,32,1,1,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,1,0,0,0,0,0,0};
+        extendedPrivate=true; expectPrimary=false; expectAccess=BC250_SURFACE_RESOURCE_CROSS_ADAPTER;
+        expectPitch=128; expectSize=4096;
+        check(allocate_runtime_surface(device,xa,surface)==S_OK && deallocate_runtime_surface(device,surface)==S_OK);
+        xa.surface.Format=BC250_FORMAT_R5G6B5; xa.texture.Format=DXGI_FORMAT_B5G6R5_UNORM;
+        check(allocate_runtime_surface(device,xa,surface)==S_OK && deallocate_runtime_surface(device,surface)==S_OK);
+        xa.surface.Format=BC250_FORMAT_A2B10G10R10_XR_BIAS; xa.texture.Format=DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
+        check(allocate_runtime_surface(device,xa,surface)==S_OK && deallocate_runtime_surface(device,surface)==S_OK);
+        // X8B8G8R8 pairs cleanly with R8G8B8A8_UNORM; A2B10G10R10_XR_BIAS pairs with XR_BIAS; A2R10G10B10 is refused.
+        CrossAdapterSurfaceFormat caFmt{};
+        check(runtime_cross_adapter_format_by_d3dddi(BC250_FORMAT_A2B10G10R10_XR_BIAS,caFmt) &&
+              caFmt.dxgi==DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM &&
+              caFmt.d3dddi==BC250_FORMAT_A2B10G10R10_XR_BIAS && caFmt.bytes_per_pixel==4);
+        check(runtime_cross_adapter_format(BC250_FORMAT_A2B10G10R10_XR_BIAS,DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM,caFmt) &&
+              caFmt.d3dddi==BC250_FORMAT_A2B10G10R10_XR_BIAS && caFmt.bytes_per_pixel==4);
+        check(runtime_cross_adapter_format_by_d3dddi(BC250_FORMAT_X8B8G8R8,caFmt) &&
+              caFmt.dxgi==DXGI_FORMAT_R8G8B8A8_UNORM && caFmt.d3dddi==BC250_FORMAT_X8B8G8R8 && caFmt.bytes_per_pixel==4);
+        check(runtime_cross_adapter_format(BC250_FORMAT_X8B8G8R8,DXGI_FORMAT_R8G8B8A8_UNORM,caFmt) &&
+              caFmt.d3dddi==BC250_FORMAT_X8B8G8R8 && caFmt.bytes_per_pixel==4);
+        check(!runtime_cross_adapter_format(BC250_FORMAT_X8B8G8R8,DXGI_FORMAT_B8G8R8A8_UNORM,caFmt));
+        check(!runtime_cross_adapter_format_by_d3dddi(BC250_FORMAT_A2R10G10B10,caFmt));
+        check(!runtime_cross_adapter_format(BC250_FORMAT_A2R10G10B10,DXGI_FORMAT_R10G10B10A2_UNORM,caFmt));
+        const unsigned beforeXaBad=allocates;
+        xa.surface.Pitch=64; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
+        xa.surface.Pitch=128; xa.shared=false; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
+        xa.shared=true; xa.primary=true; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
+        xa.primary=false; xa.texture.Access=0; check(allocate_runtime_surface(device,xa,surface)==E_INVALIDARG);
+        check(allocates==beforeXaBad);
+    }
     std::cout << "PASS runtime surface allocation ABI, domain, failure retention, resource-handle close and the scan-out record\n";
 }
