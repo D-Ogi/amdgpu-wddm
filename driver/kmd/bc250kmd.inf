@@ -36,7 +36,12 @@ cyan_skillfish2_sdma1.bin = 1
 %Provider% = Models,NTamd64.10.0...22631
 
 [Models.NTamd64.10.0...22631]
-%DeviceName% = Bc250_Install, PCI\VEN_1002&DEV_13FE
+%DeviceName%       = Bc250_Install, PCI\VEN_1002&DEV_13FE
+%DeviceNameOberon% = Bc250_Install, PCI\VEN_1002&DEV_13FC
+%DeviceNameOberon% = Bc250_Install, PCI\VEN_1002&DEV_13DB
+%DeviceNameOberon% = Bc250_Install, PCI\VEN_1002&DEV_13F9
+%DeviceNameOberon% = Bc250_Install, PCI\VEN_1002&DEV_13FA
+%DeviceNameOberon% = Bc250_Install, PCI\VEN_1002&DEV_13FB
 
 [Bc250_Install]
 FeatureScore = F8
@@ -188,4 +193,5 @@ PackageProductVersion = "0.7.216.65"
 Provider    = "amdgpu-wddm"
 DiskName    = "bc250kmd installation media"
 DeviceName  = "BC-250 GPU (amdgpu-wddm)"
+DeviceNameOberon = "AMD Oberon GPU (amdgpu-wddm)"
 ServiceName = "amdgpu-wddm kernel-mode driver"
