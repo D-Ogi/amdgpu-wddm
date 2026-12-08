@@ -48,11 +48,28 @@ void log_rotated_mappings(const DXGI_DDI_HRESOURCE *handles,UINT count) noexcept
         for (UINT i=0;i<count;++i) {
             const auto *r=reinterpret_cast<const DdiResource *>(handles[i]);
             if (r->runtime_surface) moved[n++]=runtime_surface_mapping(*r);
+            else (void)log->unmap_resource(umd_etw_resource(*r));
         }
-        (void)log->replace(moved,n);
+        if (n) (void)log->replace(moved,n);
     } catch (const std::bad_alloc &) {}
 }
 namespace {
+struct RotationAlias {
+    RuntimeImage image{};
+    ID3D11Texture2D *texture=nullptr;
+    D3D11_TEXTURE2D_DESC1 desc{};
+    UINT sourceSlot=0;
+};
+bool surface_matches_target(const RuntimeSurface &surface,const D3D11_TEXTURE2D_DESC &dst) {
+    constexpr UINT sharingFlags=D3D11_RESOURCE_MISC_SHARED|D3D11_RESOURCE_MISC_SHARED_NTHANDLE|
+        D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    const UINT surfaceBind=surface.desc.BindFlags|(surface.form==SurfaceForm::linear ? D3D11_BIND_SHADER_RESOURCE : 0u);
+    const UINT dstMisc=dst.MiscFlags&~sharingFlags;
+    const UINT surfaceMisc=surface.desc.MiscFlags&~sharingFlags;
+    return surface.desc.Format==dst.Format &&
+        (surfaceBind&dst.BindFlags)==dst.BindFlags &&
+        (surfaceMisc&dstMisc)==dstMisc;
+}
 HRESULT rotate_work(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *args) {
     if (!args) return E_INVALIDARG;
     auto *storage=reinterpret_cast<DdiDeviceHandle *>(args->hDevice);
@@ -61,10 +78,120 @@ HRESULT rotate_work(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *args) {
     RuntimeDomain::Scope scope(owner.runtime().domain);
     try {
         if (!owner.engine()) return E_FAIL;
-        const HRESULT hr=rotate_present_resources(args->pResources,args->Resources,[&](ID3D11Resource *const *resources,UINT count) {
-            return owner.engine()->RotateResourceIdentities(resources,count);
+        std::vector<bool> hadSurface;
+        if (args->pResources && args->Resources) {
+            hadSurface.resize(args->Resources,false);
+            for (UINT i=0;i<args->Resources;++i) {
+                const auto *r=reinterpret_cast<const DdiResource *>(args->pResources[i]);
+                hadSurface[i]=r && r->runtime_surface!=nullptr;
+            }
+        }
+        std::vector<RotationAlias> aliases;
+        bool anyAlias=false;
+        auto cleanupAliases=[&](bool waitEngine) {
+            for (auto &a:aliases) {
+                if (a.texture) {
+                    if (waitEngine) (void)owner.engine()->WaitForResourceIdle(a.texture);
+                    a.texture->Release();
+                    a.texture=nullptr;
+                }
+                owner.destroy_surface_image(a.image);
+            }
+        };
+        const HRESULT hr=rotate_present_resources(args->pResources,args->Resources,[&](ID3D11Resource *const *resources,UINT count) -> HRESULT {
+            if (count<=1) return owner.engine()->RotateResourceIdentities(resources,count);
+            aliases.assign(count,{});
+            for (UINT i=0;i<count;++i) {
+                const UINT src=(i+1)%count;
+                const auto *dstRes=reinterpret_cast<const DdiResource *>(args->pResources[i]);
+                const auto *srcRes=reinterpret_cast<const DdiResource *>(args->pResources[src]);
+                if (!srcRes->runtime_surface) continue;
+                const RuntimeSurface &surface=*srcRes->runtime_surface;
+                if (dstRes->dimension!=D3D10DDIRESOURCE_TEXTURE2D) { cleanupAliases(false); return E_INVALIDARG; }
+                D3D11_TEXTURE2D_DESC dstDesc{};
+                static_cast<ID3D11Texture2D *>(dstRes->object)->GetDesc(&dstDesc);
+                if (dstDesc.Width!=surface.desc.Width || dstDesc.Height!=surface.desc.Height ||
+                    dstDesc.MipLevels!=surface.desc.MipLevels || dstDesc.ArraySize!=surface.desc.ArraySize ||
+                    dstDesc.SampleDesc.Count!=surface.desc.SampleDesc.Count ||
+                    dstDesc.SampleDesc.Quality!=surface.desc.SampleDesc.Quality) {
+                    cleanupAliases(false);
+                    return E_INVALIDARG;
+                }
+                if (surface_matches_target(surface,dstDesc)) continue;
+                constexpr UINT sharingFlags=D3D11_RESOURCE_MISC_SHARED|D3D11_RESOURCE_MISC_SHARED_NTHANDLE|
+                    D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+                if ((dstDesc.Usage!=D3D11_USAGE_DEFAULT && dstDesc.Usage!=D3D11_USAGE_IMMUTABLE) || dstDesc.CPUAccessFlags) {
+                    cleanupAliases(false);
+                    return E_INVALIDARG;
+                }
+                D3D11_TEXTURE2D_DESC1 targetDesc{dstDesc.Width,dstDesc.Height,dstDesc.MipLevels,dstDesc.ArraySize,
+                    dstDesc.Format,dstDesc.SampleDesc,D3D11_USAGE_DEFAULT,dstDesc.BindFlags,0u,
+                    dstDesc.MiscFlags&~sharingFlags,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+                HRESULT aliasHr=owner.alias_surface_image(surface,targetDesc,aliases[i].image,aliases[i].texture);
+                if (FAILED(aliasHr)) { cleanupAliases(false); return aliasHr; }
+                aliases[i].desc=targetDesc; aliases[i].sourceSlot=src;
+                anyAlias=true;
+            }
+            if (!anyAlias) return owner.engine()->RotateResourceIdentities(resources,count);
+            HRESULT waitHr=wait_present_idle(owner.bridge());
+            if (FAILED(waitHr)) { cleanupAliases(false); return waitHr; }
+            for (UINT i=0;i<count;++i) {
+                if (!aliases[i].texture) continue;
+                waitHr=owner.engine()->WaitForResourceIdle(resources[aliases[i].sourceSlot]);
+                if (FAILED(waitHr)) { cleanupAliases(false); return waitHr; }
+            }
+            std::vector<ID3D11Resource *> expanded;
+            expanded.reserve(size_t(count)*2);
+            for (UINT i=0;i<count;++i) {
+                expanded.push_back(resources[i]);
+                if (aliases[i].texture) expanded.push_back(aliases[i].texture);
+            }
+            const HRESULT rotHr=owner.engine()->RotateResourceIdentities(expanded.data(),UINT(expanded.size()));
+            if (rotHr!=S_OK) { cleanupAliases(true); return rotHr; }
+            return S_OK;
         },&owner.runtime());
-        if (hr==S_OK) log_rotated_mappings(args->pResources,args->Resources);
+        if (hr==S_OK) {
+            if (anyAlias) {
+                // Swap aliased VkImage/VkDeviceMemory into each rotated RuntimeSurface, then
+                // retire the temporary alias wrappers (which now hold the old VkImages) and destroy old images.
+                std::vector<RuntimeImage> retired;
+                retired.reserve(aliases.size());
+                for (UINT i=0;i<args->Resources;++i) {
+                    if (!aliases[i].texture) continue;
+                    auto *r=reinterpret_cast<DdiResource *>(args->pResources[i]);
+                    RuntimeSurface *surface=r->runtime_surface;
+                    if (surface) {
+                        if (surface->form==SurfaceForm::engine_layout) {
+                            retired.push_back({surface->engine.image,surface->engine.memory});
+                            surface->engine.image=aliases[i].image.image;
+                            surface->engine.memory=aliases[i].image.memory;
+                        } else {
+                            retired.push_back(surface->texture.image);
+                            surface->texture.image=aliases[i].image;
+                        }
+                        surface->desc=aliases[i].desc;
+                    }
+                    aliases[i].image={};
+                }
+                for (auto &a:aliases) {
+                    if (a.texture) {
+                        (void)owner.engine()->WaitForResourceIdle(a.texture);
+                        a.texture->Release();
+                        a.texture=nullptr;
+                    }
+                }
+                for (auto &oldImage:retired) owner.destroy_surface_image(oldImage);
+            }
+#if BC250_DXVK_ENGINE_ABI_MINOR>=8
+            for (UINT i=0;i<args->Resources;++i) {
+                const auto *r=reinterpret_cast<const DdiResource *>(args->pResources[i]);
+                const bool hasSurface=r->runtime_surface!=nullptr;
+                if (hadSurface[i]!=hasSurface && r->object)
+                    (void)owner.memory_log().track(r->object,hasSurface ? 0 : umd_etw_resource(*r));
+            }
+#endif
+            log_rotated_mappings(args->pResources,args->Resources);
+        }
         return ddi_device_status(hr);
     } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
     catch (...) { return E_FAIL; }

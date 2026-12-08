@@ -281,6 +281,76 @@ HRESULT DeviceOwner::release_surface_handle(RuntimeSurface &surface) {
     }
     return hr;
 }
+HRESULT DeviceOwner::alias_surface_image(const RuntimeSurface &surface,const D3D11_TEXTURE2D_DESC1 &targetDesc,
+    RuntimeImage &outImage,ID3D11Texture2D *&outTexture) {
+    outImage={}; outTexture=nullptr;
+    if (!runtime_.domain.entered() || closing_ || !initialized_ || !session_.device() || !engine() ||
+        !owns_surface(surface)) return E_INVALIDARG;
+    if (surface.phase!=SurfacePhase::ready || surface.retained() || !surface.mapping.resident ||
+        !surface.mapping.address || !surface.allocation.allocation) return E_INVALIDARG;
+    bc250_host_import imported{};
+    imported.sType=BC250_HOST_IMPORT_STYPE; imported.identity=runtime_.host_identity();
+    imported.allocation=surface.allocation.allocation; imported.va=surface.mapping.address;
+    imported.size=surface.mapping.bytes;
+    if (surface.form==SurfaceForm::engine_layout) {
+        if (!surface.engine.image) return E_INVALIDARG;
+        const auto dispatch=resource_dispatch();
+        EngineResourceDesc desc{}; desc.buffer=false; desc.texture=targetDesc;
+        RuntimeEngineResource prepared{}; const char *why=nullptr;
+        HRESULT hr=prepare_engine_resource(runtime_,session_.device(),dispatch,desc,prepared,&why);
+        if (FAILED(hr)) return hr;
+        if (prepared.record.LayoutHash!=surface.engine.record.LayoutHash ||
+            prepared.requirements.size>surface.mapping.bytes ||
+            !prepared.requirements.alignment || surface.mapping.address%prepared.requirements.alignment) {
+            destroy_engine_resource(session_.device(),dispatch,prepared);
+            return E_INVALIDARG;
+        }
+        hr=bind_engine_resource(runtime_,session_.device(),dispatch,surface_memory_,imported,prepared);
+        if (FAILED(hr)) return hr;
+        outImage={prepared.image,prepared.memory};
+        outTexture=static_cast<ID3D11Texture2D *>(prepared.object);
+        return S_OK;
+    }
+    const auto importer=texture_import_dispatch(*engine());
+    if (surface.nv12.Surface.Version==BC250_WDDM_NV12_VERSION) {
+        if (targetDesc.Format!=DXGI_FORMAT_NV12) return E_INVALIDARG;
+        RuntimeTexture prepared{}; BC250_WDDM_NV12_PRIVATE measured{};
+        HRESULT hr=prepare_runtime_nv12(runtime_,session_.device(),surface_vk_,importer,targetDesc,prepared);
+        if (FAILED(hr)) return hr;
+        hr=runtime_nv12_record(prepared.preparedLayout,measured);
+        if (FAILED(hr) || std::memcmp(&measured,&surface.nv12,sizeof(measured))) {
+            destroy_runtime_image(session_.device(),surface_vk_,prepared.image);
+            return E_INVALIDARG;
+        }
+        hr=bind_runtime_nv12(runtime_,session_.device(),surface_vk_,importer,surface_memory_,targetDesc,imported,prepared);
+        if (FAILED(hr)) return hr;
+        outImage=prepared.image; outTexture=prepared.texture;
+        return S_OK;
+    }
+    VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    HRESULT hr=importer.describe(importer.engine,&targetDesc,&imageInfo);
+    if (FAILED(hr)) return hr;
+    const VkDeviceSize texel=linear_image_texel_bytes(imageInfo.format);
+    if (!texel) return E_NOTIMPL;
+    imageInfo.tiling=VK_IMAGE_TILING_LINEAR;
+    RuntimeImage created{};
+    hr=create_linear_runtime_image(runtime_,session_.device(),surface_vk_,surface_memory_,imageInfo,imported,
+        surface.pitch,VkDeviceSize(targetDesc.Width)*texel,created);
+    if (FAILED(hr)) return hr;
+    ID3D11Texture2D *wrapped=nullptr;
+    hr=importer.wrap(importer.engine,&targetDesc,&imageInfo,created.image,&wrapped);
+    if (FAILED(hr) || !wrapped) {
+        if (wrapped) importer.release(wrapped);
+        destroy_runtime_image(session_.device(),surface_vk_,created);
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+    outImage=created; outTexture=wrapped;
+    return S_OK;
+}
+void DeviceOwner::destroy_surface_image(RuntimeImage &image) {
+    if (session_.device() && surface_vk_.destroy && surface_vk_.memory.free)
+        destroy_runtime_image(session_.device(),surface_vk_,image);
+}
 HRESULT DeviceOwner::close() {
     if (!runtime_.domain.entered()) return E_UNEXPECTED;
     closing_=true;

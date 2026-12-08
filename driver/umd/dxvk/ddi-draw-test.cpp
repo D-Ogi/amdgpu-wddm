@@ -1202,21 +1202,115 @@ int main() {
     if (umdLog->live()!=liveBeforeRotation) fail(__LINE__);
     for (UINT i=0;i<3;++i) {
         UINT next=(i+1)%3;
-        if (backing[i].allocation.runtime_resource!=&rotateIdentity[i] || backing[i].allocation.allocation!=31+next ||
-            backing[i].allocation.kernel_resource!=51+next || rotating[i].present_allocation!=31+next ||
-            backing[i].mapping.address!=65536*(UINT64(next)+1) ||
-            backing[i].texture.image.image!=(VkImage)(uintptr_t(21+next)) ||
-            backing[i].texture.image.memory!=(VkDeviceMemory)(uintptr_t(41+next)) ||
-            backing[i].texture.texture!=rotating[i].object || rotating[i].runtime_surface!=&backing[i]) fail(__LINE__);
+        RuntimeSurface *moved=rotating[i].runtime_surface;
+        if (moved!=&backing[next] || moved->allocation.runtime_resource!=&rotateIdentity[i] ||
+            moved->allocation.allocation!=31+next || moved->allocation.kernel_resource!=51+next ||
+            rotating[i].present_allocation!=31+next ||
+            moved->mapping.address!=65536*(UINT64(next)+1) ||
+            moved->texture.image.image!=(VkImage)(uintptr_t(21+next)) ||
+            moved->texture.image.memory!=(VkDeviceMemory)(uintptr_t(41+next)) ||
+            moved->texture.texture!=rotating[i].object) fail(__LINE__);
     }
     const unsigned beforeInvalidRotation=rotations;
     RuntimeDevice foreignRuntime;
     if (rotate_present_resources(rotatingHandles,3,successfulRotate,&foreignRuntime)!=E_INVALIDARG ||
         rotations!=beforeInvalidRotation) fail(__LINE__);
-    backing[1].phase=SurfacePhase::closing;
+    rotating[1].runtime_surface->phase=SurfacePhase::closing;
     if (rotate_present_resources(rotatingHandles,3,successfulRotate)!=E_INVALIDARG || rotations!=beforeInvalidRotation) fail(__LINE__);
-    backing[1].phase=SurfacePhase::ready; rotating[1].runtime_surface=nullptr;
-    if (rotate_present_resources(rotatingHandles,3,successfulRotate)!=E_INVALIDARG || rotations!=beforeInvalidRotation) fail(__LINE__);
+    rotating[1].runtime_surface->phase=SurfacePhase::ready;
+    // BD-447: Heterogeneous RotateResourceIdentities (WDDM 2.4 eFSE): mixed RuntimeSurface
+    // (PRESENT/SHARED/DISPLAYABLE linear or engine_layout) + ordinary non-RuntimeSurface slots.
+    {
+        int hetRt[3]{};
+        int hetObj[3]{};
+        DdiResource het[3]{};
+        DXGI_DDI_HRESOURCE hetHandles[3]{};
+        RuntimeSurface hetLinear;
+        RuntimeSurface hetEngine;
+        for (UINT i=0;i<3;++i) {
+            het[i].object=reinterpret_cast<ID3D11Resource *>(&hetObj[i]);
+            het[i].dimension=D3D10DDIRESOURCE_TEXTURE2D;
+            het[i].runtime_resource=&hetRt[i];
+            hetHandles[i]=reinterpret_cast<DXGI_DDI_HRESOURCE>(&het[i]);
+        }
+        // Slot 0: linear RuntimeSurface (PRESENT/DISPLAYABLE blt-model buffer).
+        hetLinear.owner=&owner.runtime(); hetLinear.phase=SurfacePhase::ready;
+        hetLinear.queue.queue=7; hetLinear.queue.sync=8;
+        hetLinear.allocation={&hetRt[0],71,91};
+        hetLinear.mapping={0x100000,8192,1,true};
+        hetLinear.texture.texture=reinterpret_cast<ID3D11Texture2D *>(het[0].object);
+        hetLinear.texture.image={(VkImage)(uintptr_t(101)),(VkDeviceMemory)(uintptr_t(201))};
+        hetLinear.pitch=256; hetLinear.bytes=8192;
+        hetLinear.primary=true; hetLinear.scanout=true;
+        het[0].runtime_surface=&hetLinear; het[0].present_allocation=71; het[0].blt_model_buffer=true;
+        // Slot 1: ordinary engine-owned texture (no RuntimeSurface, no kernel allocation).
+        // Slot 2: engine_layout shared texture RuntimeSurface (present_allocation == 0).
+        hetEngine.owner=&owner.runtime(); hetEngine.phase=SurfacePhase::ready;
+        hetEngine.form=SurfaceForm::engine_layout;
+        hetEngine.queue.queue=7; hetEngine.queue.sync=8;
+        hetEngine.allocation={&hetRt[2],73,93};
+        hetEngine.mapping={0x200000,16384,2,true};
+        hetEngine.engine.object=het[2].object;
+        hetEngine.engine.image=(VkImage)(uintptr_t(103));
+        hetEngine.engine.memory=(VkDeviceMemory)(uintptr_t(203));
+        hetEngine.bytes=16384;
+        het[2].runtime_surface=&hetEngine;
+        if (umdLog->map(runtime_surface_mapping(het[0]))!=S_OK ||
+            umdLog->map(runtime_surface_mapping(het[2]))!=S_OK) fail(__LINE__);
+        // Offered or decommitted ordinary slot must be rejected without invoking rotate.
+        const unsigned beforeOffered=rotations;
+        het[1].engine_offered_count=1; het[1].engine_offered[0]=88;
+        if (rotate_present_resources(hetHandles,3,successfulRotate,&owner.runtime())!=E_INVALIDARG ||
+            rotations!=beforeOffered) fail(__LINE__);
+        het[1].engine_offered_count=0; het[1].engine_decommitted=true;
+        if (rotate_present_resources(hetHandles,3,successfulRotate,&owner.runtime())!=E_INVALIDARG ||
+            rotations!=beforeOffered) fail(__LINE__);
+        het[1].engine_decommitted=false;
+        // Buffer engine_layout RuntimeSurface (no VkImage) must be rejected.
+        hetEngine.engine.image=VK_NULL_HANDLE; hetEngine.engine.buffer=(VkBuffer)(uintptr_t(303));
+        if (rotate_present_resources(hetHandles,3,successfulRotate,&owner.runtime())!=E_INVALIDARG ||
+            rotations!=beforeOffered) fail(__LINE__);
+        hetEngine.engine.image=(VkImage)(uintptr_t(103)); hetEngine.engine.buffer=VK_NULL_HANDLE;
+        // Now rotate [0: linear, 1: ordinary, 2: engine_layout]:
+        //   slot 0 <- old slot 1 (ordinary: runtime_surface=nullptr, present_allocation=0, blt_model=false)
+        //   slot 1 <- old slot 2 (hetEngine: allocation 73, runtime_resource=&hetRt[1], engine.object=het[1].object)
+        //   slot 2 <- old slot 0 (hetLinear: allocation 71, present_allocation=71, blt_model=true, runtime_resource=&hetRt[2], texture.texture=het[2].object)
+        if (rotate_present_resources(hetHandles,3,successfulRotate,&owner.runtime())!=S_OK) fail(__LINE__);
+        log_rotated_mappings(hetHandles,3);
+        if (het[0].runtime_surface!=nullptr || het[0].present_allocation!=0 || het[0].blt_model_buffer ||
+            het[0].runtime_resource!=&hetRt[0] || het[0].object!=reinterpret_cast<ID3D11Resource *>(&hetObj[0]))
+            fail(__LINE__);
+        if (het[1].runtime_surface!=&hetEngine || het[1].present_allocation!=0 || het[1].blt_model_buffer ||
+            hetEngine.allocation.runtime_resource!=&hetRt[1] || hetEngine.allocation.allocation!=73 ||
+            hetEngine.engine.object!=het[1].object) fail(__LINE__);
+        if (het[2].runtime_surface!=&hetLinear || het[2].present_allocation!=71 || !het[2].blt_model_buffer ||
+            !hetLinear.primary || !hetLinear.scanout ||
+            hetLinear.allocation.runtime_resource!=&hetRt[2] || hetLinear.allocation.allocation!=71 ||
+            hetLinear.texture.texture!=het[2].object) fail(__LINE__);
+        // Verify ETW allocation log: slot 0 unmapped, slot 1 -> 73, slot 2 -> 71.
+        etw::AllocationMapping m{};
+        if (umdLog->mappings_of(umd_etw_resource(het[0]),&m,1)!=0) fail(__LINE__);
+        if (umdLog->mappings_of(umd_etw_resource(het[1]),&m,1)!=1 || m.dxg_allocation!=73) fail(__LINE__);
+        if (umdLog->mappings_of(umd_etw_resource(het[2]),&m,1)!=1 || m.dxg_allocation!=71) fail(__LINE__);
+        if (umdLog->unmap_resource(umd_etw_resource(het[1]))!=1 ||
+            umdLog->unmap_resource(umd_etw_resource(het[2]))!=1) fail(__LINE__);
+        if (umdLog->live()!=liveBeforeRotation) fail(__LINE__);
+        // Verify deallocate_runtime_surface on rotated slot uses the slot's own logical hRTResource (&hetRt[2], NOT &hetRt[0]).
+        RuntimeDevice rtCheck; rtCheck.hDevice=&hetObj[0];
+        static HANDLE lastDeallocHandle=nullptr;
+        lastDeallocHandle=nullptr;
+        rtCheck.KTCallbacks.pfnDeallocate2Cb=[](HANDLE,const D3DDDICB_DEALLOCATE2 *d) -> HRESULT {
+            if (!d || !d->hResource || d->NumAllocations) return E_INVALIDARG;
+            lastDeallocHandle=d->hResource; return S_OK;
+        };
+        {
+            RuntimeDomain::Scope checkScope(rtCheck.domain);
+            if (deallocate_runtime_surface(rtCheck,hetLinear.allocation)!=S_OK || lastDeallocHandle!=&hetRt[2])
+                fail(__LINE__);
+            if (deallocate_runtime_surface(rtCheck,hetEngine.allocation)!=S_OK || lastDeallocHandle!=&hetRt[1])
+                fail(__LINE__);
+        }
+    }
     for (auto &r:rotating) r.runtime_surface=nullptr;
     DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES rotateArgs{};
     rotateArgs.hDevice=reinterpret_cast<DXGI_DDI_HDEVICE>(&storage);

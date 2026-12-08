@@ -13,6 +13,10 @@ constexpr UINT ddi_plane_from_view_format=~0u;
 struct DdiResource {
     ID3D11Resource *object;
     D3D10DDIRESOURCE_TYPE dimension;
+    // Runtime resource handle (hRTResource) owned by this logical DDI slot.
+    // Never rotated: RotateResourceIdentities moves backing allocations while
+    // keeping each logical slot's hRTResource fixed (dxgiddi.md).
+    HANDLE runtime_resource=nullptr;
     // Borrowed identity supplied by the runtime-allocation owner/importer.
     // Zero for ordinary engine-owned resources. Rotation must move this pair
     // with image storage.

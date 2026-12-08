@@ -487,6 +487,7 @@ void create_engine_layout(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &d
         refuse(step,why,hr); return;
     }
     s.runtime_surface=surface; s.object=surface->resource(); s.dimension=desc.ResourceDimension;
+    s.runtime_resource=runtime;
     // The initial content of a DEFAULT resource, one subresource after another in the runtime's order (mip first).
     for (UINT i=0;i<UINT(converted.initial.size());++i) {
         const auto &initial=converted.initial[i];
@@ -519,12 +520,13 @@ void open_engine_layout(DeviceOwner &owner,const D3D10DDIARG_OPENRESOURCE &args,
     }
     s.runtime_surface=surface; s.object=surface->resource();
     s.dimension=record.Dimension==BC250_SHARED_RESOURCE_BUFFER ? D3D11DDIRESOURCE_BUFFEREX : D3D10DDIRESOURCE_TEXTURE2D;
+    s.runtime_resource=runtime;
     if (auto *log=etw::process_allocation_log()) (void)log->map(runtime_surface_mapping(s));
 }
 // BD-407: a multisampled blt-model buffer is an engine texture. The shell keeps no allocation for it; each Present
 // resolves it into a shadow (ddi-present.cpp). An optional primary descriptor gets NO_SCANOUT, so that DXGI does
 // not flip the buffer. A refusal reports through create_refusal, as every other CreateResource does.
-void create_multisampled_present_buffer(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &desc,DdiResource &s) {
+void create_multisampled_present_buffer(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &desc,HANDLE runtime,DdiResource &s) {
     ResourceDescription d;
     HRESULT hr=convert_multisampled_present_buffer(desc,d);
     ID3D11Texture2D *texture=nullptr;
@@ -541,7 +543,7 @@ void create_multisampled_present_buffer(DeviceOwner &owner,const D3D11DDIARG_CRE
         return;
     }
     (void)opt_out_multisampled_scanout(desc);
-    s.object=texture; s.dimension=D3D10DDIRESOURCE_TEXTURE2D;
+    s.object=texture; s.dimension=D3D10DDIRESOURCE_TEXTURE2D; s.runtime_resource=runtime;
     s.blt_model_buffer=true; s.resolve_on_present=true;
     track_engine_memory(owner,s,true);
 }
@@ -556,7 +558,7 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
         if (engine_layout_resource(*desc)) {
             create_engine_layout(owner,*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),*s); return;
         }
-        if (multisampled_present_buffer(*desc)) { create_multisampled_present_buffer(owner,*desc,*s); return; }
+        if (multisampled_present_buffer(*desc)) { create_multisampled_present_buffer(owner,*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),*s); return; }
         if (desc->pPrimaryDesc || (desc->BindFlags&D3D10_DDI_BIND_PRESENT) ||
             (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) {
             RuntimeSurfaceRequest request{}; D3D11_TEXTURE2D_DESC1 texture{};
@@ -602,7 +604,7 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
                 unsigned(surface->allocation.allocation),(unsigned long)GetCurrentThreadId());
 #endif
             s->runtime_surface=surface; s->object=surface->texture.texture;
-            s->dimension=D3D10DDIRESOURCE_TEXTURE2D;
+            s->dimension=D3D10DDIRESOURCE_TEXTURE2D; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
             s->present_allocation=surface->allocation.allocation; s->present_subresource=0;
             s->blt_model_buffer=(desc->BindFlags&D3D10_DDI_BIND_PRESENT) && !request.primary && !request.shared &&
                 !request.displayable;
@@ -639,7 +641,7 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
             // The engine refuses a format or a flag combination it cannot build with E_INVALIDARG (BD-330).
             report_ddi_error(owner,create_refusal(*desc,hr),DdiErrorClass::unsupported);
         } else if (!s->object) report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported);
-        else { s->dimension=d.dimension; track_engine_memory(owner,*s,true); }
+        else { s->dimension=d.dimension; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle); track_engine_memory(owner,*s,true); }
     },DdiErrorClass::unsupported);
 }
 SIZE_T APIENTRY opened_size(D3D10DDI_HDEVICE,const D3D10DDIARG_OPENRESOURCE *) { return sizeof(DdiResource); }
@@ -700,7 +702,8 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
             report_ddi_error(owner,FAILED(hr) ? unopenable_resource(hr) : D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); return;
         }
         s->runtime_surface=surface; s->object=surface->texture.texture;
-        s->dimension=D3D10DDIRESOURCE_TEXTURE2D; s->present_allocation=surface->allocation.allocation;
+        s->dimension=D3D10DDIRESOURCE_TEXTURE2D; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
+        s->present_allocation=surface->allocation.allocation;
         // UMD logging: the opened resource holds the whole allocation it opened, as a created one does.
         if (auto *log=etw::process_allocation_log()) (void)log->map(runtime_surface_mapping(*s));
     },DdiErrorClass::out_of_memory);
