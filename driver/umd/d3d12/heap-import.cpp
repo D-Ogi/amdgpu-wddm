@@ -920,7 +920,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     } else if(texture){
         const bool cpu_visible=heap.CPUPageProperty!=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
         if(!(request->flags&engine_ddi::kMemoryDedicated) || !(unsigned(heap.Flags)&(textures|D3D12DDI_HEAP_FLAG_BUFFERS)) ||
-           (cpu_visible && (heap.MemoryPool!=D3D12DDI_MEMORY_POOL_L0 || !(heap.Flags&D3D12DDI_HEAP_FLAG_BUFFERS))))
+           (cpu_visible && (heap.MemoryPool!=D3D12DDI_MEMORY_POOL_L0 || !(heap.Flags&D3D12DDI_HEAP_FLAG_BUFFERS))) ||
+           (!cpu_visible && (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)))
             return refuse("texture on this heap",E_NOTIMPL,*request);
     } else if(!(heap.Flags&D3D12DDI_HEAP_FLAG_BUFFERS) &&
               !(cross_adapter_heap && !request->resource && (unsigned(heap.Flags)&textures)))

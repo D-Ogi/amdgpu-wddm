@@ -552,10 +552,9 @@ int main(){
  assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
 #endif
  resource.ResourceType=D3D12DDI_RT_TEXTURE2D;
- // System-wide coherence alone refuses an otherwise admitted texture on a heap without CPU access, as it refuses
- // a buffer there.
+ // System-wide coherence alone refuses a non-cross-adapter texture on a heap without CPU access.
  heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES)|unsigned(D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE));
- reject_before_probe("systemwide coherency");
+ reject_before_probe("texture on this heap");
  // Refused before any probe or allocation: a texture that is not the heap's one resource, a texture on a
  // CPU-visible heap that does not allow buffers, an unknown resource type, and a heap for buffers that does not
  // allow buffers.
