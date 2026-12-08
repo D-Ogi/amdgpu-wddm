@@ -2,7 +2,7 @@
 
 ## Hypothesis
 
-On BC-250 unit A, the optimized RC5 package increases the mean frame rate in both Time Spy graphics tests at 1,000 MHz. Each optimized pass must exceed all three stock passes for the same test.
+The board is the BC-250 of the contributor of this experiment, not unit A of this project. On it, the optimized RC5 package increases the mean frame rate in both Time Spy graphics tests at 1,000 MHz. Each optimized pass must exceed all three stock passes for the same test.
 
 ## Procedure
 
@@ -12,4 +12,4 @@ Verify the installed driver images before each test. Set the GPU to 1,000 MHz wi
 
 ## Result
 
-The optimized package passed the criterion in both graphics tests. See the [results and traces](../../evidence/windows/2026-11-26-E82-rc5-stock-comparison/RESULT.md) and [fact M980](../../docs/facts/games.md#m980).
+The optimized package passed the criterion in both graphics tests on that board. The package comparison includes DXVK and Vulkan ICD changes outside the three settings. The comparison on one package changed the three settings together. See the [results and traces](../../evidence/windows/2026-11-26-E82-rc5-stock-comparison/RESULT.md) and [fact M980](../../docs/facts/games.md#m980).
