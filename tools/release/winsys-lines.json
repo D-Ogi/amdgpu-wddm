@@ -69,6 +69,8 @@
     { "marker": "BD-309", "on": "hosted", "missing": "system", "kind": "line-only",
       "reason": "bc250GetMemoryAllocation is a private contract between our shells and the hosted ICD (the D3D11 shell names the kernel allocation of a VkDeviceMemory through it; the D3D12 shell does not call it); vulkan_radeon.dll serves Vulkan applications, which have no caller of it." },
     { "marker": "BD-315", "on": "hosted", "missing": "system", "kind": "line-only",
-      "reason": "The D3D12 and D3D11 shells pin the hosted ICD for the process, so its winsys cache lives as long as the process. The Vulkan loader can unload the system ICD: the system line's half of BD-315 is c6c3c0c1 (u_queue and the WDDM2 runtime delete their global locks when the ICD unloads)." }
+      "reason": "The D3D12 and D3D11 shells pin the hosted ICD for the process, so its winsys cache lives as long as the process. The Vulkan loader can unload the system ICD: the system line's half of BD-315 is c6c3c0c1 (u_queue and the WDDM2 runtime delete their global locks when the ICD unloads)." },
+    { "marker": "BD-430", "on": "hosted", "missing": "system", "kind": "line-only",
+      "reason": "bc250GetSurfaceEquations and bc250GetImageSurface (radv_bc250_surface.c) are a private contract between the D3D12 shell's vkd3d-proton engine and the hosted ICD for CPU-visible texture layouts; vulkan_radeon.dll serves Vulkan applications, which have no caller of them." }
   ]
 }
