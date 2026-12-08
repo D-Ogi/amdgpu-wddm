@@ -19,7 +19,8 @@ The caller must program clocks, watermarks, RQ/DLG/TTU and OTG sync before unbla
 ## Inputs and their origin
 
 - Timing, pixel clock and output type come from the selected target mode and detected link.
-- Pitch is the scanout allocation's pitch in pixels, not bytes. The plane uses 32 storage bits per pixel.
+- Pitch is the scanout allocation's pitch in pixels, not bytes. The plane uses 32 storage bits per pixel,
+  or 64 bits with the 64-bit source format (see below).
 - DCHUB reference clock comes from the firmware crystal, `REFCLK_CNTL` and
   `DCHUBBUB_GLOBAL_TIMER_CNTL`. AMD accepts an enabled global timer and a 40-60 MHz result.
 - Dentist VCO comes from `CLK4_CLK_PLL_REQ.FbMult_int`, multiplied by 100000 kHz.
@@ -82,6 +83,15 @@ the public group entry with real scaler preparation. It does not establish
 NV12 surface addresses, chroma siting, CSC correctness or hardware admission.
 See the [MPO requirements](../../../docs/design/multiplane-overlay-requirements.md)
 for results and the remaining integration work.
+
+The single-pipe entry `Bc250Dml201Plan` has a source format input. Zero is the 32-bit format (`dm_444_32`),
+which is the only format the entry had before. The 64-bit format (`dm_444_64`) is the mapping of
+`dcn20_fpu.c:1699-1704` for the four 16-bit-per-channel surface formats, fixed and floating point.
+The pitch of a 64-bit row is a multiple of 32 pixels, which is one 256-byte block.
+The group entry refuses the 64-bit format, because each of its planes names its own storage.
+`dml201_fp16_test.c` compares the two plans at four timings and holds their values.
+It does not establish a 64-bit surface format, a colour pipeline or a hardware admission.
+See the [FP16 scan-out design](../../../docs/design/fp16-scanout.md) for the use of this input.
 
 ## Hardware application
 

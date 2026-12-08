@@ -97,6 +97,8 @@ BOOLEAN ConnectorIsConnected(struct _BC250_DEVICE* Device);
 // (stage A cannot light a pipe). Otherwise the static inherited path shows the firmware's display, always there. PASSIVE.
 ULONG ConnectorChildHpd(struct _BC250_DEVICE* Device);      // BC250_CHILD_HPD_* (display_start.h Bc250ChildHpd)
 BOOLEAN ConnectorChildConnected(struct _BC250_DEVICE* Device);
+ULONG ConnectorSnapshotLinkType(struct _BC250_DEVICE* Device);
+NTSTATUS ConnectorPollHpd(struct _BC250_DEVICE* Device);
 // BD-341: clear the child events and set their epoch, at the top of each start. PASSIVE.
 void ConnectorChildBegin(struct _BC250_DEVICE* Device);
 // BD-341: keep and log one child event (BC250_CHILD_EVENT_*). Sense is -1 when the caller read none. PASSIVE.
@@ -117,9 +119,13 @@ NTSTATUS ConnectorLinkDisable(struct _BC250_DEVICE* Device, ULONG Generation);
 NTSTATUS ConnectorLinkRelease(struct _BC250_DEVICE* Device);
 // STATUS_RETRY requests discovery; success consumes a healthy short HPDRX pulse.
 NTSTATUS ConnectorLinkCheck(struct _BC250_DEVICE* Device, const BC250_SINK* Sink, ULONG Generation);
+struct _BC250_PATH_RESULT;
 NTSTATUS ConnectorLinkCommit(struct _BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
     const BC250_TARGET_TIMING* Timing, ULONG SourceWidth, ULONG SourceHeight,
     D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling);
+NTSTATUS ConnectorLinkCommitResult(struct _BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
+    const BC250_TARGET_TIMING* Timing, ULONG SourceWidth, ULONG SourceHeight,
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling, ULONG PathFlags, struct _BC250_PATH_RESULT* Result);
 NTSTATUS ConnectorLinkCurrentSignal(struct _BC250_DEVICE* Device, D3DKMDT_VIDEO_SIGNAL_INFO* Signal);
 // BD-223: the scaled plane 0 of a multiplane-overlay check, in the units of BC250_DML201_INPUT (dcn_plane.h
 // gives the values). PASSIVE, Connector.Operation not held. STATUS_DEVICE_NOT_READY with no active link of the

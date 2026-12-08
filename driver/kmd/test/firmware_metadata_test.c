@@ -10,6 +10,8 @@
 #include "../../contract/bc250_scanout_caps.h"
 // BD-247: the trailer closes DirectFlip while the path is rotated.
 #include "../display_rotation.h"
+// BD-407: dcn.c's DcnPlaneFormatsOpen, extracted below, reads the plane format rule of this header.
+#include "../plane_format.h"
 // BD-223 step R3: the record parser's version answer rides along with every DirectFlip flag, in both flavours.
 #define FLIP_SHOWN (BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_DISPLAYABLE)
 typedef long NTSTATUS;

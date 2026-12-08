@@ -21,6 +21,10 @@ typedef struct BC250_SINK {
     BC250_DUAL_MODE_ADAPTER Adapter;
     BC250_EDID_INFO Info;
     BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
+    // BD-407: the plan classes of each target, BC250_SOURCE_PLAN_* of driver/kmd/display_modes.h, with the index
+    // of Targets. The discovery sets none. The owner of the pipe sets them when it keeps the targets that it can
+    // plan (connector_link.c ConnectorLinkPrepare), before the sink is published.
+    unsigned char TargetPlans[BC250_EDID_MAX_MODES];
 } BC250_SINK;
 
 typedef struct BC250_SINK_GUARD {

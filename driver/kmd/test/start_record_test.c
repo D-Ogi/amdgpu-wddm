@@ -326,6 +326,7 @@ typedef struct {
     BOOLEAN VramEnabled;
     unsigned long long VramLength;
     LONG StartVisibilityPending;
+    LONG CommitBlankPending;
     NTSTATUS PostDisplayStopStatus;
 } BC250_DEVICE;
 #define PDXGK_START_INFO ULONG*
@@ -392,6 +393,7 @@ static void CuModeBegin(BC250_DEVICE* d) { (void)d; }
 /* BD-341: the child-event ring of the start (connector.c). Its place in the start is what this test checks. */
 static unsigned childBegins;
 static void ConnectorChildBegin(BC250_DEVICE* d) { (void)d; childBegins++; StartEvent(EVENT_CHILD_BEGIN); }
+static void ConnectionChangeStartReset(BC250_DEVICE* d) { (void)d; }
 /* BD-343: the output state of the start-health witness, which the start sets once, before StartHealthReady, from its
    display-start state and the child connection the connector reports (start_health.c StartHealthOutput). */
 static unsigned outputCalls, readyAtOutput;

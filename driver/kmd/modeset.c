@@ -471,7 +471,8 @@ static long ProgramLocked(_Inout_ BC250_DEVICE* Device, _In_ const BC250_SCALER_
     return status;
 }
 
-NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, ULONG Scaling)
+NTSTATUS ModesetCommitResult(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, ULONG Scaling,
+    _Out_opt_ BC250_PATH_RESULT* Result)
 {
     BC250_MODESET* m = &Device->Modeset;
     const ULONG postWidth = Device->Post.Width, postHeight = Device->Post.Height;
@@ -479,14 +480,22 @@ NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, 
     ULONG generation, support;
     BOOLEAN native = (Width == postWidth && Height == postHeight), invalidate = FALSE, grow;
     long status;
+    BC250_PATH_RESULT local;
+    BC250_PATH_RESULT* out = Result ? Result : &local;
+
+    RtlZeroMemory(out, sizeof(*out));
+    out->Owner = BC250_PATH_OWNER_STATIC;
+    out->Outcome = BC250_PATH_REFUSED;
+    out->Picture = BC250_PATH_PICTURE_KEPT;
 
     support = ModesetScalingSupport(Device, Width, Height);
-    if (support == 0) { m->Refusals++; return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE; }
+    if (support == 0) { m->Refusals++; out->Status = STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE; return out->Status; }
     if (m->InheritedFixed) {
         if (Scaling == BC250_SCALING_COUNT) Scaling = InheritedScalingDefault(support);
         if (Scaling >= BC250_SCALING_COUNT || !(support & BC250_SCALING_BIT(Scaling))) {
             m->Refusals++;
-            return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+            out->Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+            return out->Status;
         }
         // This is an equivalent name for the existing transform, never a new
         // scaler plan. No register, pipe size or restore obligation changes.
@@ -494,6 +503,10 @@ NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, 
         m->Scaling = Scaling;
         m->Commits++;
         ExReleaseFastMutex(&m->Lock);
+        out->Outcome = BC250_PATH_UNCHANGED;
+        out->Picture = BC250_PATH_PICTURE_KEPT;
+        out->PrimaryPipes = 1;
+        out->Status = STATUS_SUCCESS;
         return STATUS_SUCCESS;
     }
     // At the native size every scaling is the 1:1 shape.
@@ -506,6 +519,10 @@ NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, 
     if (DisplaySourceWidth(Device) == Width && DisplaySourceHeight(Device) == Height && m->Scaling == Scaling)
     {
         ExReleaseFastMutex(&m->Lock);
+        out->Outcome = BC250_PATH_UNCHANGED;
+        out->Picture = BC250_PATH_PICTURE_KEPT;
+        out->PrimaryPipes = 1;
+        out->Status = STATUS_SUCCESS;
         return STATUS_SUCCESS;          // the shape pipe 0 has: a redundant commit writes nothing
     }
     status = Bc250ScalerPlan(Width, Height, postWidth, postHeight, Scaling, &plan);
@@ -515,7 +532,8 @@ NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, 
         ExReleaseFastMutex(&m->Lock);
         GuardLog("display modes: commit %lux%lu %s refused: plan 0x%08X level %lu", Width, Height,
                  Bc250ScalingName(Scaling), (ULONG)status, m->Level);
-        return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+        out->Status = STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+        return out->Status;
     }
     if (m->Suspended)
     {
@@ -525,6 +543,10 @@ NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, 
         m->Scaling = Scaling;
         m->Plan = plan;
         ExReleaseFastMutex(&m->Lock);
+        out->Outcome = BC250_PATH_UNCHANGED;
+        out->Picture = BC250_PATH_PICTURE_KEPT;
+        out->PrimaryPipes = 1;
+        out->Status = STATUS_SUCCESS;
         return STATUS_SUCCESS;
     }
     if (!WddmPrimaryExclusiveBegin(Device, BC250_WRITER_MODESET_COMMIT, &generation))
@@ -532,6 +554,8 @@ NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, 
         m->Busy++;
         ExReleaseFastMutex(&m->Lock);
         GuardLog("display modes: commit %lux%lu refused: a flip held the primary transaction for 2 ms", Width, Height);
+        out->Picture = BC250_PATH_PICTURE_UNKNOWN;
+        out->Status = STATUS_DEVICE_BUSY;
         return STATUS_DEVICE_BUSY;
     }
     grow = Width > DisplaySourceWidth(Device) || Height > DisplaySourceHeight(Device);
@@ -545,10 +569,21 @@ NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, 
         m->Plan = plan;
         m->PipeChanged = !native;
         m->Changes++;
+        out->Outcome = BC250_PATH_PLANE_PLAN;
+        out->Picture = BC250_PATH_PICTURE_DRIVER;
+        out->PrimaryPipes = 1;
+    }
+    else
+    {
+        out->Outcome = BC250_PATH_DARK;
+        out->Picture = BC250_PATH_PICTURE_UNKNOWN;
     }
     {
         const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, generation, invalidate);
-        if (!NT_SUCCESS(finish)) status=finish;
+        if (!NT_SUCCESS(finish)) {
+            if (status >= 0) out->Outcome = BC250_PATH_INCOMPLETE;
+            status = finish;
+        }
         m->LastStatus=status;
     }
     ExReleaseFastMutex(&m->Lock);
@@ -562,7 +597,14 @@ NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, 
              plan.TapsH, plan.TapsV, plan.DsclMode, plan.LbConfig);
     GuardLog("display modes: lock %lu us, %lu coefficients, scl 0x%08X -> 0x%08X, hubp 0x%08X", m->LastResult.LockWaitUs,
              m->LastResult.CoefWrites, m->LastResult.SclModeBefore, m->LastResult.SclModeAfter, m->LastResult.HubpCntlAfter);
-    return status >= 0 ? STATUS_SUCCESS : (NTSTATUS)status;
+    out->Status = status >= 0 ? STATUS_SUCCESS : (NTSTATUS)status;
+    return out->Status;
+}
+
+NTSTATUS ModesetCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, ULONG Scaling)
+{
+    BC250_PATH_RESULT result;
+    return ModesetCommitResult(Device, Width, Height, Scaling, &result);
 }
 
 // ---- restore ----------------------------------------------------------------------------------------------

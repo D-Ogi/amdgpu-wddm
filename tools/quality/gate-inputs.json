@@ -1433,6 +1433,36 @@
         "host"
       ]
     },
+    "connection-change": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "connection-change-counter-reset": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "connection-change-keep-last-states": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "set-timings": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "set-timings-write-seamless": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "set-timings-copy-on-no-write": {
+      "inputs": [
+        "host"
+      ]
+    },
     "hang-recovery": {
       "inputs": [
         "host"

@@ -7,7 +7,27 @@ typedef unsigned int UINT;
 typedef unsigned long long ULONGLONG;
 typedef size_t SIZE_T;
 typedef unsigned char BOOLEAN;
+typedef long NTSTATUS;
+typedef void* D3DKMDT_HVIDPN;
+typedef void* D3DKMDT_HVIDPNSOURCEMODESET;
+typedef void* D3DKMDT_HVIDPNTARGETMODESET;
+typedef unsigned long D3DDDIFORMAT;
 typedef unsigned int D3DKMDT_VIDPN_PRESENT_PATH_SCALING;
+#define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
+/* The values of the status names are not the values of ntstatus.h. Each has the sign that it has there: the
+   two answers of an empty or finished mode set are not errors. */
+#define STATUS_SUCCESS 0L
+#define STATUS_GRAPHICS_DATASET_IS_EMPTY 1L
+#define STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET 2L
+#define STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE (-2L)
+#define STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE (-3L)
+#define STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET (-4L)
+/* d3dkmdt.h of the kit 10.0.26100.0. */
+#define D3DKMDT_PVAM_DIRECT 1u
+#define D3DKMDT_CB_SCRGB 3u
+#define D3DKMDT_MP_PREFERRED 1u
+#define D3DKMDT_MP_NOTPREFERRED 2u
+#define D3DKMDT_BITS_PER_COMPONENT_08 0x02u
 #define RtlZeroMemory(p,n) memset((p),0,(n))
 #define D3DKMDT_VSS_OTHER 255u
 #define D3DDDI_VSSLO_PROGRESSIVE 1u
@@ -37,19 +57,276 @@ typedef struct {
 } D3DKMDT_VIDPN_PRESENT_PATH;
 typedef struct {
     UINT Type;
-    struct { struct { REGION PrimSurfSize,VisibleRegionSize; ULONG PixelFormat,Stride; } Graphics; } Format;
+    struct { struct { REGION PrimSurfSize,VisibleRegionSize; ULONG PixelFormat,Stride;
+        UINT ColorBasis,PixelValueAccessMode; } Graphics; } Format;
 } D3DKMDT_VIDPN_SOURCE_MODE;
-typedef struct { int ComposedSourceModes; int FullWddm; } BC250_DEVICE;
+typedef struct {
+    D3DKMDT_VIDEO_SIGNAL_INFO VideoSignalInfo;
+    struct { UINT Value,Preference,Rgb; } WireFormatAndPreference;
+} D3DKMDT_VIDPN_TARGET_MODE;
+/* The mode set interfaces of dxgkrnl: the entries that the offers and the pivot of the connector route call. */
+typedef struct {
+    NTSTATUS (*pfnCreateNewModeInfo)(void*,D3DKMDT_VIDPN_SOURCE_MODE**);
+    NTSTATUS (*pfnAddMode)(void*,D3DKMDT_VIDPN_SOURCE_MODE*);
+    NTSTATUS (*pfnReleaseModeInfo)(void*,const D3DKMDT_VIDPN_SOURCE_MODE*);
+    NTSTATUS (*pfnAcquireFirstModeInfo)(void*,const D3DKMDT_VIDPN_SOURCE_MODE**);
+    NTSTATUS (*pfnAcquireNextModeInfo)(void*,const D3DKMDT_VIDPN_SOURCE_MODE*,const D3DKMDT_VIDPN_SOURCE_MODE**);
+} DXGK_VIDPNSOURCEMODESET_INTERFACE;
+typedef struct {
+    NTSTATUS (*pfnCreateNewModeInfo)(void*,D3DKMDT_VIDPN_TARGET_MODE**);
+    NTSTATUS (*pfnAddMode)(void*,D3DKMDT_VIDPN_TARGET_MODE*);
+    NTSTATUS (*pfnReleaseModeInfo)(void*,const D3DKMDT_VIDPN_TARGET_MODE*);
+    NTSTATUS (*pfnAcquireFirstModeInfo)(void*,const D3DKMDT_VIDPN_TARGET_MODE**);
+    NTSTATUS (*pfnAcquireNextModeInfo)(void*,const D3DKMDT_VIDPN_TARGET_MODE*,const D3DKMDT_VIDPN_TARGET_MODE**);
+} DXGK_VIDPNTARGETMODESET_INTERFACE;
+typedef struct {
+    NTSTATUS (*pfnCreateNewSourceModeSet)(void*,ULONG,void**,const DXGK_VIDPNSOURCEMODESET_INTERFACE**);
+    NTSTATUS (*pfnAssignSourceModeSet)(void*,ULONG,void*);
+    NTSTATUS (*pfnAcquireSourceModeSet)(void*,ULONG,void**,const DXGK_VIDPNSOURCEMODESET_INTERFACE**);
+    NTSTATUS (*pfnReleaseSourceModeSet)(void*,void*);
+    NTSTATUS (*pfnCreateNewTargetModeSet)(void*,ULONG,void**,const DXGK_VIDPNTARGETMODESET_INTERFACE**);
+    NTSTATUS (*pfnAssignTargetModeSet)(void*,ULONG,void*);
+    NTSTATUS (*pfnAcquireTargetModeSet)(void*,ULONG,void**,const DXGK_VIDPNTARGETMODESET_INTERFACE**);
+    NTSTATUS (*pfnReleaseTargetModeSet)(void*,void*);
+} DXGK_VIDPN_INTERFACE;
+/* DcnPlaneFormats and Modeset.InheritedFixed: the two start facts of the plane format rule (plane_format.h). */
+typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats;
+    struct { int InheritedFixed; } Modeset; } BC250_DEVICE;
 #include "edid.h"
 #include "display_modes.h"
 #include "dcn_translate.h"
 #include "display_rotation.h"
+/* TargetPlans: the plan classes of each target, as the discovery of the link leaves them (bc250_sink.h). */
 typedef struct {
-    struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES]; } Sink;
+    struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
+        unsigned char TargetPlans[BC250_EDID_MAX_MODES]; } Sink;
 } BC250_CONNECTOR_SNAPSHOT;
 #include "connector_modes_actual.inc"
 static unsigned checks,failures;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL CHECK line %u: %s\n",__LINE__,#x); } } while (0)
+
+/* The mode sets of the VidPN. An offer makes a set and adds its modes to it. A pivot reads the set that the
+   test filled. The counts say that each borrowed mode and each set went back or to the VidPN. */
+#define SET_MAX 64u
+static D3DKMDT_VIDPN_SOURCE_MODE srcNew[SET_MAX],srcSet[SET_MAX];
+static D3DKMDT_VIDPN_TARGET_MODE tgtNew[SET_MAX],tgtSet[SET_MAX];
+static unsigned srcCreated,srcCount,srcAssigned,tgtCreated,tgtCount,tgtAssigned;
+static int srcInfoRefs,srcSetRefs,tgtInfoRefs,tgtSetRefs,setToken;
+static ULONG srcSetId,tgtSetId;
+static NTSTATUS SrcCreate(void* h,D3DKMDT_VIDPN_SOURCE_MODE** m)
+{(void)h;memset(&srcNew[srcCreated],0,sizeof(srcNew[0]));*m=&srcNew[srcCreated++];srcInfoRefs++;return STATUS_SUCCESS;}
+static NTSTATUS SrcAdd(void* h,D3DKMDT_VIDPN_SOURCE_MODE* m){(void)h;srcSet[srcCount++]=*m;srcInfoRefs--;return STATUS_SUCCESS;}
+static NTSTATUS SrcRelease(void* h,const D3DKMDT_VIDPN_SOURCE_MODE* m){(void)h;(void)m;srcInfoRefs--;return STATUS_SUCCESS;}
+static NTSTATUS SrcFirst(void* h,const D3DKMDT_VIDPN_SOURCE_MODE** m)
+{(void)h;*m=srcCount?&srcSet[0]:NULL;if(*m)srcInfoRefs++;return *m?STATUS_SUCCESS:STATUS_GRAPHICS_DATASET_IS_EMPTY;}
+static NTSTATUS SrcNext(void* h,const D3DKMDT_VIDPN_SOURCE_MODE* m,const D3DKMDT_VIDPN_SOURCE_MODE** next)
+{
+    const unsigned i=(unsigned)(m-srcSet)+1u;
+    (void)h;*next=i<srcCount?&srcSet[i]:NULL;if(*next)srcInfoRefs++;
+    return *next?STATUS_SUCCESS:STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET;
+}
+static const DXGK_VIDPNSOURCEMODESET_INTERFACE srcIface={SrcCreate,SrcAdd,SrcRelease,SrcFirst,SrcNext};
+static NTSTATUS TgtCreate(void* h,D3DKMDT_VIDPN_TARGET_MODE** m)
+{(void)h;memset(&tgtNew[tgtCreated],0,sizeof(tgtNew[0]));*m=&tgtNew[tgtCreated++];tgtInfoRefs++;return STATUS_SUCCESS;}
+static NTSTATUS TgtAdd(void* h,D3DKMDT_VIDPN_TARGET_MODE* m){(void)h;tgtSet[tgtCount++]=*m;tgtInfoRefs--;return STATUS_SUCCESS;}
+static NTSTATUS TgtRelease(void* h,const D3DKMDT_VIDPN_TARGET_MODE* m){(void)h;(void)m;tgtInfoRefs--;return STATUS_SUCCESS;}
+static NTSTATUS TgtFirst(void* h,const D3DKMDT_VIDPN_TARGET_MODE** m)
+{(void)h;*m=tgtCount?&tgtSet[0]:NULL;if(*m)tgtInfoRefs++;return *m?STATUS_SUCCESS:STATUS_GRAPHICS_DATASET_IS_EMPTY;}
+static NTSTATUS TgtNext(void* h,const D3DKMDT_VIDPN_TARGET_MODE* m,const D3DKMDT_VIDPN_TARGET_MODE** next)
+{
+    const unsigned i=(unsigned)(m-tgtSet)+1u;
+    (void)h;*next=i<tgtCount?&tgtSet[i]:NULL;if(*next)tgtInfoRefs++;
+    return *next?STATUS_SUCCESS:STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET;
+}
+static const DXGK_VIDPNTARGETMODESET_INTERFACE tgtIface={TgtCreate,TgtAdd,TgtRelease,TgtFirst,TgtNext};
+static NTSTATUS VpNewSource(void* h,ULONG id,void** set,const DXGK_VIDPNSOURCEMODESET_INTERFACE** iface)
+{(void)h;srcSetId=id;srcCreated=srcCount=0;*set=&setToken;*iface=&srcIface;srcSetRefs++;return STATUS_SUCCESS;}
+static NTSTATUS VpAssignSource(void* h,ULONG id,void* set){(void)h;(void)set;srcSetId=id;srcAssigned++;srcSetRefs--;return STATUS_SUCCESS;}
+static NTSTATUS VpAcquireSource(void* h,ULONG id,void** set,const DXGK_VIDPNSOURCEMODESET_INTERFACE** iface)
+{(void)h;srcSetId=id;*set=&setToken;*iface=&srcIface;srcSetRefs++;return STATUS_SUCCESS;}
+static NTSTATUS VpReleaseSource(void* h,void* set){(void)h;(void)set;srcSetRefs--;return STATUS_SUCCESS;}
+static NTSTATUS VpNewTarget(void* h,ULONG id,void** set,const DXGK_VIDPNTARGETMODESET_INTERFACE** iface)
+{(void)h;tgtSetId=id;tgtCreated=tgtCount=0;*set=&setToken;*iface=&tgtIface;tgtSetRefs++;return STATUS_SUCCESS;}
+static NTSTATUS VpAssignTarget(void* h,ULONG id,void* set){(void)h;(void)set;tgtSetId=id;tgtAssigned++;tgtSetRefs--;return STATUS_SUCCESS;}
+static NTSTATUS VpAcquireTarget(void* h,ULONG id,void** set,const DXGK_VIDPNTARGETMODESET_INTERFACE** iface)
+{(void)h;tgtSetId=id;*set=&setToken;*iface=&tgtIface;tgtSetRefs++;return STATUS_SUCCESS;}
+static NTSTATUS VpReleaseTarget(void* h,void* set){(void)h;(void)set;tgtSetRefs--;return STATUS_SUCCESS;}
+static const DXGK_VIDPN_INTERFACE vidpn={VpNewSource,VpAssignSource,VpAcquireSource,VpReleaseSource,
+    VpNewTarget,VpAssignTarget,VpAcquireTarget,VpReleaseTarget};
+static int Balanced(void){return !srcInfoRefs && !srcSetRefs && !tgtInfoRefs && !tgtSetRefs;}
+
+/* A source mode of a size in a format, with the stride of the primary of that format. */
+static void SourceOf(D3DKMDT_VIDPN_SOURCE_MODE* m,const BC250_TARGET_TIMING* t,ULONG format)
+{
+    memset(m,0,sizeof(*m));
+    m->Type=D3DKMDT_RMT_GRAPHICS;
+    m->Format.Graphics.PrimSurfSize.cx=t->HActive;m->Format.Graphics.PrimSurfSize.cy=t->VActive;
+    m->Format.Graphics.VisibleRegionSize=m->Format.Graphics.PrimSurfSize;
+    m->Format.Graphics.PixelFormat=format;
+    m->Format.Graphics.Stride=Bc250SourceModePrimaryStride(format,t->HActive);
+}
+/* The count of the source modes of a size in the set of the last offer. Each of them must be complete. */
+static unsigned OfferedOfSize(const BC250_TARGET_TIMING* t)
+{
+    unsigned i,n=0;
+    for(i=0;i<srcCount;i++) {
+        const D3DKMDT_VIDPN_SOURCE_MODE* m=&srcSet[i];
+        if(m->Format.Graphics.PrimSurfSize.cx!=t->HActive || m->Format.Graphics.PrimSurfSize.cy!=t->VActive)continue;
+        CHECK(m->Type==D3DKMDT_RMT_GRAPHICS && m->Format.Graphics.VisibleRegionSize.cx==t->HActive &&
+              m->Format.Graphics.VisibleRegionSize.cy==t->VActive &&
+              m->Format.Graphics.Stride==Bc250SourceModePrimaryStride(m->Format.Graphics.PixelFormat,t->HActive) &&
+              m->Format.Graphics.Stride && m->Format.Graphics.ColorBasis==D3DKMDT_CB_SCRGB &&
+              m->Format.Graphics.PixelValueAccessMode==D3DKMDT_PVAM_DIRECT);
+        n++;
+    }
+    return n;
+}
+static int OfferedFormat(const BC250_TARGET_TIMING* t,ULONG format)
+{
+    unsigned i;
+    for(i=0;i<srcCount;i++)
+        if(srcSet[i].Format.Graphics.PrimSurfSize.cx==t->HActive && srcSet[i].Format.Graphics.PrimSurfSize.cy==t->VActive &&
+           srcSet[i].Format.Graphics.PixelFormat==format)return 1;
+    return 0;
+}
+/* Nonzero when the target set of the last offer has the signal of a timing. */
+static int OfferedTarget(const BC250_TARGET_TIMING* t)
+{
+    unsigned i;
+    for(i=0;i<tgtCount;i++)if(ConnectorSignalMatches(&tgtSet[i].VideoSignalInfo,t))return 1;
+    return 0;
+}
+
+/* BD-407: the plan classes of each target of the sink. A source mode in a format other than the firmware's needs
+   a plan of its class for the target, and not only for the start. The 32-bit class stands for each class here:
+   no format of 8 bytes a pixel is a source mode yet, so the 64-bit class has no format to give. The discovery
+   of today gives the 32-bit class to each target that it keeps; a target with no class is the model of a target
+   with no plan of the class of the format. */
+static void target_classes(void)
+{
+    static const struct { ULONG khz,w,hblank,h,vblank; unsigned char plans; } rows[]={
+        {148500,1920,280,1080,45,BC250_SOURCE_PLAN_32},     /* 0: 1920x1080 */
+        { 74250,1920,280,1080,45,0},                        /* 1: the same size at half the rate, no class */
+        { 74250,1280,370, 720,30,0},                        /* 2: 1280x720, no class */
+        { 61875,1280,370, 720,30,BC250_SOURCE_PLAN_32},     /* 3: the same size at another rate */
+        {241500,2560,160,1440,41,BC250_SOURCE_PLAN_32}      /* 4: 2560x1440 */
+    };
+    const ULONG ROWS=(ULONG)(sizeof(rows)/sizeof(rows[0]));
+    BC250_DEVICE device={0};
+    BC250_CONNECTOR_SNAPSHOT s={0};
+    const BC250_TARGET_TIMING* t=s.Sink.Targets;
+    D3DKMDT_VIDPN_SOURCE_MODE source;
+    D3DKMDT_VIDEO_SIGNAL_INFO signal;
+    ULONG formats[BC250_SOURCE_MODE_MAX],n0,n32,i;
+    ULONGLONG eligible;
+    const unsigned begin=checks,bad=failures;
+    device.ComposedSourceModes=1;device.DcnPlaneFormats=1;device.FullWddm=1;
+    s.Sink.Kind=1;s.Sink.TargetCount=ROWS;
+    for(i=0;i<ROWS;i++) {
+        BC250_TARGET_TIMING* w=&s.Sink.Targets[i];
+        w->PixelClockKhz=rows[i].khz;w->HActive=rows[i].w;w->HBlank=rows[i].hblank;
+        w->VActive=rows[i].h;w->VBlank=rows[i].vblank;s.Sink.TargetPlans[i]=rows[i].plans;
+    }
+    n0=Bc250SourceModeFormats(0,formats,BC250_SOURCE_MODE_MAX);
+    n32=Bc250SourceModeFormats(BC250_SOURCE_PLAN_32,formats,BC250_SOURCE_MODE_MAX);
+    CHECK(n0==1 && n32==3 && formats[0]==21);
+
+    /* The classes of a target are those of its plans on a start that programs the format, and none on a
+       start that keeps the firmware's format. */
+    for(i=0;i<ROWS;i++) {
+        CHECK(ConnectorTargetPlanned(&device,&s,i)==rows[i].plans);
+        device.DcnPlaneFormats=0;CHECK(ConnectorTargetPlanned(&device,&s,i)==0);device.DcnPlaneFormats=1;
+        /* The firmware's format is a source mode of each target. Another format needs the class of the target. */
+        SourceOf(&source,&t[i],21);CHECK(ConnectorSourceMatches(&device,&s,i,&source));
+        SourceOf(&source,&t[i],32);CHECK(ConnectorSourceMatches(&device,&s,i,&source)==(BOOLEAN)(rows[i].plans!=0));
+        SourceOf(&source,&t[i],31);CHECK(ConnectorSourceMatches(&device,&s,i,&source)==(BOOLEAN)(rows[i].plans!=0));
+    }
+    /* The class of another target of the same size does not count. */
+    SourceOf(&source,&t[1],32);
+    CHECK(ConnectorSourceMatches(&device,&s,0,&source) && !ConnectorSourceMatches(&device,&s,1,&source));
+
+    /* The check and the commit (ConnectorFindTiming): a source mode and a target mode that the target has no
+       plan for are not a pair. With no target mode, the search goes to the first target that has the plan. */
+    SourceOf(&source,&t[0],32);
+    ConnectorSignal(&t[1],&signal);CHECK(!ConnectorFindTiming(&device,&s,&source,&signal));
+    ConnectorSignal(&t[0],&signal);CHECK(ConnectorFindTiming(&device,&s,&source,&signal)==&t[0]);
+    SourceOf(&source,&t[1],21);
+    ConnectorSignal(&t[1],&signal);CHECK(ConnectorFindTiming(&device,&s,&source,&signal)==&t[1]);
+    SourceOf(&source,&t[2],32);CHECK(ConnectorFindTiming(&device,&s,&source,NULL)==&t[3]);
+    SourceOf(&source,&t[2],21);CHECK(ConnectorFindTiming(&device,&s,&source,NULL)==&t[2]);
+
+    /* The offer of the source modes. A size has the formats of the classes of each of its targets: the size
+       of targets 2 and 3 has each format, because target 3 has the plan. One set of modes for one size. */
+    CHECK(ConnectorOfferSources(&device,&s,&vidpn,&setToken,NULL,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(srcAssigned==1 && srcSetId==0 && srcCount==3*n32);
+    CHECK(OfferedOfSize(&t[0])==n32 && OfferedOfSize(&t[2])==n32 && OfferedOfSize(&t[4])==n32);
+    CHECK(OfferedFormat(&t[0],21) && OfferedFormat(&t[0],32) && OfferedFormat(&t[0],31));
+    /* A pinned target mode gives the classes of that target alone. */
+    ConnectorSignal(&t[1],&signal);
+    CHECK(ConnectorOfferSources(&device,&s,&vidpn,&setToken,&signal,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(srcCount==n0 && OfferedOfSize(&t[1])==n0 && OfferedFormat(&t[1],21) && !OfferedFormat(&t[1],32));
+    ConnectorSignal(&t[3],&signal);
+    CHECK(ConnectorOfferSources(&device,&s,&vidpn,&setToken,&signal,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(srcCount==n32 && OfferedOfSize(&t[3])==n32 && OfferedFormat(&t[3],32));
+    /* The eligible targets of a pivot give the classes: two targets with no class, then a size whose first
+       target has no class and whose second target has one, then a size with one target of each kind. */
+    CHECK(ConnectorOfferSources(&device,&s,&vidpn,&setToken,NULL,(1ull<<1)|(1ull<<2))==STATUS_SUCCESS && Balanced());
+    CHECK(srcCount==2*n0 && OfferedOfSize(&t[1])==n0 && OfferedOfSize(&t[2])==n0 && !OfferedFormat(&t[2],32));
+    CHECK(ConnectorOfferSources(&device,&s,&vidpn,&setToken,NULL,(1ull<<2)|(1ull<<3))==STATUS_SUCCESS && Balanced());
+    CHECK(srcCount==n32 && OfferedOfSize(&t[2])==n32 && OfferedFormat(&t[2],32));
+    CHECK(ConnectorOfferSources(&device,&s,&vidpn,&setToken,NULL,(1ull<<0)|(1ull<<1))==STATUS_SUCCESS && Balanced());
+    CHECK(srcCount==n32 && OfferedOfSize(&t[0])==n32);
+    /* No eligible target: no set for the VidPN. */
+    srcAssigned=0;
+    CHECK(ConnectorOfferSources(&device,&s,&vidpn,&setToken,NULL,0)==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE);
+    CHECK(Balanced() && !srcAssigned && !srcCount);
+    /* A start that keeps the firmware's format: that format alone for each size. */
+    device.DcnPlaneFormats=0;
+    CHECK(ConnectorOfferSources(&device,&s,&vidpn,&setToken,NULL,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(srcCount==3*n0 && OfferedOfSize(&t[0])==n0 && OfferedOfSize(&t[2])==n0 && OfferedOfSize(&t[4])==n0);
+    device.DcnPlaneFormats=1;
+
+    /* The offer of the target modes for a pinned source mode: the targets of its size that have the plan of
+       its format. The first target of the sink is the preferred one. */
+    tgtAssigned=0;
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,NULL,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(tgtAssigned==1 && tgtSetId==BC250_CHILD_UID && tgtCount==ROWS);
+    CHECK(tgtSet[0].WireFormatAndPreference.Preference==D3DKMDT_MP_PREFERRED &&
+          tgtSet[1].WireFormatAndPreference.Preference==D3DKMDT_MP_NOTPREFERRED &&
+          tgtSet[0].WireFormatAndPreference.Rgb==D3DKMDT_BITS_PER_COMPONENT_08);
+    SourceOf(&source,&t[0],32);
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(tgtCount==1 && OfferedTarget(&t[0]) && !OfferedTarget(&t[1]));
+    SourceOf(&source,&t[0],21);
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(tgtCount==2 && OfferedTarget(&t[0]) && OfferedTarget(&t[1]));
+    SourceOf(&source,&t[2],32);
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(tgtCount==1 && OfferedTarget(&t[3]) && !OfferedTarget(&t[2]) &&
+          tgtSet[0].WireFormatAndPreference.Preference==D3DKMDT_MP_NOTPREFERRED);
+    /* The one eligible target has no plan for the pinned source mode: no set for the VidPN. */
+    tgtAssigned=0;
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,1ull<<2)==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE);
+    CHECK(Balanced() && !tgtAssigned && !tgtCount);
+
+    /* The pivot on the source: the eligible targets of the source modes of the set. */
+    srcCount=1;SourceOf(&srcSet[0],&t[0],32);eligible=~0ull;
+    CHECK(ConnectorPivotModes(&device,&s,&vidpn,&setToken,1,&eligible)==STATUS_SUCCESS && Balanced() && eligible==1ull);
+    SourceOf(&srcSet[0],&t[0],21);
+    CHECK(ConnectorPivotModes(&device,&s,&vidpn,&setToken,1,&eligible)==STATUS_SUCCESS && Balanced() && eligible==3ull);
+    srcCount=2;SourceOf(&srcSet[0],&t[2],32);SourceOf(&srcSet[1],&t[4],21);
+    CHECK(ConnectorPivotModes(&device,&s,&vidpn,&setToken,1,&eligible)==STATUS_SUCCESS && Balanced());
+    CHECK(eligible==((1ull<<3)|(1ull<<4)) && srcSetId==0);
+    srcCount=0;
+    CHECK(ConnectorPivotModes(&device,&s,&vidpn,&setToken,1,&eligible)==STATUS_SUCCESS && Balanced() && !eligible);
+    /* The pivot on the target reads no class: the eligible targets are those of the signals of the set. */
+    tgtCount=2;memset(tgtSet,0,2*sizeof(tgtSet[0]));
+    ConnectorSignal(&t[1],&tgtSet[0].VideoSignalInfo);ConnectorSignal(&t[4],&tgtSet[1].VideoSignalInfo);
+    CHECK(ConnectorPivotModes(&device,&s,&vidpn,&setToken,0,&eligible)==STATUS_SUCCESS && Balanced());
+    CHECK(eligible==((1ull<<1)|(1ull<<4)) && tgtSetId==BC250_CHILD_UID);
+    printf("target classes: %u checks, %u failures\n",checks-begin,failures-bad);
+}
+
 int main(void)
 {
     BC250_DEVICE device = {0};
@@ -64,6 +341,8 @@ int main(void)
     t->VActive = 1080; t->VBlank = 45;
     snapshot.Sink.Targets[1] = *t;
     snapshot.Sink.Targets[1].PixelClockKhz = 74250;
+    /* The discovery gives the 32-bit class to each target that it keeps (connector_link.c ConnectorLinkPrepare). */
+    snapshot.Sink.TargetPlans[0] = snapshot.Sink.TargetPlans[1] = BC250_SOURCE_PLAN_32;
     ConnectorSignal(t,&signal);
     CHECK(signal.PixelRate == 148500000 && signal.TotalSize.cx == 2200 && signal.TotalSize.cy == 1125);
     CHECK(ConnectorSignalMatches(&signal,t));
@@ -80,14 +359,14 @@ int main(void)
     source.Format.Graphics.VisibleRegionSize = signal.ActiveSize;
     source.Format.Graphics.PixelFormat = formats[0];
     source.Format.Graphics.Stride = 7680;
-    CHECK(ConnectorSourceMatches(&device,&source,t));
-    source.Format.Graphics.PrimSurfSize.cx--; CHECK(!ConnectorSourceMatches(&device,&source,t));
+    CHECK(ConnectorSourceMatches(&device,&snapshot,0,&source));
+    source.Format.Graphics.PrimSurfSize.cx--; CHECK(!ConnectorSourceMatches(&device,&snapshot,0,&source));
     source.Format.Graphics.PrimSurfSize.cx++;
-    source.Format.Graphics.VisibleRegionSize.cy--; CHECK(!ConnectorSourceMatches(&device,&source,t));
+    source.Format.Graphics.VisibleRegionSize.cy--; CHECK(!ConnectorSourceMatches(&device,&snapshot,0,&source));
     source.Format.Graphics.VisibleRegionSize.cy++;
-    source.Format.Graphics.Stride++; CHECK(!ConnectorSourceMatches(&device,&source,t));
+    source.Format.Graphics.Stride++; CHECK(!ConnectorSourceMatches(&device,&snapshot,0,&source));
     source.Format.Graphics.Stride--;
-    source.Format.Graphics.PixelFormat = 0; CHECK(!ConnectorSourceMatches(&device,&source,t));
+    source.Format.Graphics.PixelFormat = 0; CHECK(!ConnectorSourceMatches(&device,&snapshot,0,&source));
     source.Format.Graphics.PixelFormat = formats[0];
     CHECK(ConnectorFindTiming(&device,&snapshot,&source,&signal) == t);
     ConnectorSignal(&snapshot.Sink.Targets[1],&bad);
@@ -116,6 +395,35 @@ int main(void)
     path.ContentTransformation.Scaling = 2; CHECK(!ConnectorPathValid(&device,&path));
     path.ContentTransformation.Scaling = D3DKMDT_VPPS_UNPINNED; CHECK(ConnectorPathValid(&device,&path));
     path.VisibleFromActiveBROffset.cx = 1; CHECK(!ConnectorPathValid(&device,&path));
+    /* BD-407: the connector route admits a source format only when the flip of this start programs it. The
+       firmware's format (21) passes on each start. A8B8G8R8 (32) and A2B10G10R10 (31) need the composed list
+       and the decoded firmware format. A16B16G16R16F (113) has no stride, so it has no mode on any start. */
+    {
+        static const ULONG other[] = { 32, 31 };
+        unsigned composed, decoded, k;
+        snapshot.Sink.Kind = 1; snapshot.Sink.TargetCount = 2;
+        for (composed = 0; composed <= 1; composed++) for (decoded = 0; decoded <= 1; decoded++) {
+            device.ComposedSourceModes = (int)composed; device.DcnPlaneFormats = (int)decoded;
+            source.Format.Graphics.PixelFormat = 21; source.Format.Graphics.Stride = 7680;
+            CHECK(DisplaySourcePlanned(&device) == Bc250SourcePlanClasses((int)composed,(int)decoded,0));
+            CHECK(ConnectorSourceMatches(&device,&snapshot,0,&source));
+            for (k = 0; k < 2; k++) {
+                source.Format.Graphics.PixelFormat = other[k];
+                CHECK(ConnectorSourceMatches(&device,&snapshot,0,&source) == (BOOLEAN)(composed && decoded));
+                CHECK((ConnectorFindTiming(&device,&snapshot,&source,&signal) == t) == (composed && decoded));
+            }
+            source.Format.Graphics.PixelFormat = 113; source.Format.Graphics.Stride = 15360;
+            CHECK(!ConnectorSourceMatches(&device,&snapshot,0,&source));
+        }
+        /* The fixed inherited pipe closes the rule too. No start of the connector route has it (connector.c
+           ConnectorNeedsInherited), so this row holds the helper to the rule and not to the route. */
+        device.ComposedSourceModes = 1; device.DcnPlaneFormats = 1; device.Modeset.InheritedFixed = 1;
+        source.Format.Graphics.PixelFormat = 32; source.Format.Graphics.Stride = 7680;
+        CHECK(DisplaySourcePlanned(&device) == 0 && !ConnectorSourceMatches(&device,&snapshot,0,&source));
+        device.Modeset.InheritedFixed = 0;
+        CHECK(DisplaySourcePlanned(&device) == BC250_SOURCE_PLAN_32 && ConnectorSourceMatches(&device,&snapshot,0,&source));
+    }
+    target_classes();
     printf("connector modes: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;
 }

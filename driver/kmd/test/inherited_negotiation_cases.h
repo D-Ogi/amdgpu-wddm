@@ -19,7 +19,8 @@ static void NegotiationResetShape(BC250_DEVICE* d,ULONG width,ULONG height,ULONG
     CHECK(TestFillSignalInfo(d,&signal)==0);
     CHECK(d->Modeset.InheritedSupport==BC250_SCALING_BIT(custom?BC250_SCALING_CUSTOM:BC250_SCALING_STRETCHED));
     CHECK(ConnectorStartInherited(d)==0);
-    d->ComposedSourceModes=TRUE;d->Dxgk.DxgkCbQueryVidPnInterface=CommitQueryInterface;
+    // BD-407: the full table, and the firmware's plane format decoded. The fixed pipe alone closes the list.
+    d->ComposedSourceModes=TRUE;d->DcnPlaneFormats=TRUE;d->Dxgk.DxgkCbQueryVidPnInterface=CommitQueryInterface;
     memset(&commitPath,0,sizeof(commitPath));memset(&commitSource,0,sizeof(commitSource));
     memset(&commitTarget,0,sizeof(commitTarget));
     commitPath.VidPnTargetId=BC250_CHILD_UID;
@@ -50,6 +51,9 @@ static void NegotiationCases(void)
         CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && supported.IsVidPnSupported);
         CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==0);
         CHECK(sourceCount>0 && sourceCount<=BC250_SOURCE_MODE_MAX && targetCount==1 && sourceAssigned==1 && targetAssigned==1);
+        // BD-407: a flip on the fixed inherited pipe keeps the firmware's format (dcn.c
+        // DcnFlipSourceAddressShaped), so the list of this start has that format alone (A8R8G8B8, 21).
+        CHECK(sourceCount==1 && offeredSources[0].Format.Graphics.PixelFormat==21);
         CHECK(commitPath.ContentTransformation.Scaling==(custom?D3DKMDT_VPPS_CUSTOM:unpinned[initial]));
         CHECK((ULONG)commitPath.ContentTransformation.ScalingSupport.Custom==custom &&
             (ULONG)commitPath.ContentTransformation.ScalingSupport.Stretched==(ULONG)!custom &&
@@ -83,7 +87,7 @@ static void NegotiationCases(void)
         sourceIsPinned=targetIsPinned=TRUE;commitPath.ContentTransformation.Rotation=D3DKMDT_VPPR_IDENTITY;
         CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && supported.IsVidPnSupported);
         commit.hFunctionalVidPn=&d;
-        CHECK(CommitVidPnCore(&d,&commit)==0 && d.ModeActive && d.CommitSeen);
+        CHECK(Bc250CommitVidPn(&d,&commit)==0 && d.ModeActive && d.CommitSeen);
         CHECK(d.CommittedSourceWidth==d.Post.Width && d.CommittedSourceHeight==d.Post.Height);
         CHECK(d.Modeset.Scaling==(ULONG)(custom?BC250_SCALING_CUSTOM:BC250_SCALING_STRETCHED));
         CHECK(!memcmp(&saved,&d.Modeset.InheritedPipe,sizeof(saved)) && !pipeWrites && !commitPrograms && !commitTransactions);
@@ -91,7 +95,7 @@ static void NegotiationCases(void)
         // BD-247: the same commit with portrait pinned keeps the pipe and records the rotation.
         commitPath.ContentTransformation.Rotation=2;
         CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && supported.IsVidPnSupported);
-        CHECK(CommitVidPnCore(&d,&commit)==0 && d.ModeActive && d.Rotation==2);
+        CHECK(Bc250CommitVidPn(&d,&commit)==0 && d.ModeActive && d.Rotation==2);
         CHECK(!memcmp(&saved,&d.Modeset.InheritedPipe,sizeof(saved)) && !pipeWrites && !commitPrograms && !commitTransactions);
     }
     for(pivot=D3DKMDT_EPT_VIDPNSOURCE;pivot<=D3DKMDT_EPT_ROTATION;pivot++) {
@@ -107,7 +111,7 @@ static void NegotiationCases(void)
         cofunc.EnumPivotType=D3DKMDT_EPT_NOPIVOT;
         CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==0 && sourceCount && targetCount);
     }
-    for(n=0;n<12;n++) {
+    for(n=0;n<13;n++) {
         DXGKARG_ISSUPPORTEDVIDPN supported={&d,TRUE};
         DXGKARG_ENUMVIDPNCOFUNCMODALITY cofunc={&d,D3DKMDT_EPT_NOPIVOT,{0,BC250_CHILD_UID}};
         NegotiationReset(&d,1024,768,4096);
@@ -125,6 +129,8 @@ static void NegotiationCases(void)
         if(n==9)commitPath.ContentTransformation.Rotation=6;    /* BD-247: an offset; 3 (180) is admitted */
         if(n==10)commitPath.VisibleFromActiveBROffset.cx=1;
         if(n==11)commitPaths=2;
+        // BD-407: A8B8G8R8 at the stride of the mode. The table has the row and the fixed pipe does not show it.
+        if(n==12)commitSource.Format.Graphics.PixelFormat=32;
         CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && !supported.IsVidPnSupported);
         CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
         CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs);

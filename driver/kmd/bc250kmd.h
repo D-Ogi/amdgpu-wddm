@@ -84,6 +84,8 @@
 #include "start_record.h"    // the start record and the AddDevice record in memory (DxgkDdiCollectDiagnosticInfo)
 #include "modeset.h"
 #include "connector.h"
+#include "connection_change.h"
+#include "display_path.h"    // the types of the commit interface of the display path
 #include "board_memory_service.h"
 #include "gpu_capabilities.h"
 #include "blit_map_cache.h"     // BD-289: the CPU present blit's kept source and destination mappings
@@ -201,6 +203,18 @@ typedef struct _BC250_DCN_IMMEDIATE_RECORD {
     LONG EndUs;                 // the last sample
 } BC250_DCN_IMMEDIATE_RECORD;
 
+typedef struct _BC250_CONNECTION_CHANGE_STATE {
+    KSPIN_LOCK Lock;               // leaf lock: protects Queue, Reporting and PathState
+    volatile LONG ModelActive;     // latched 1 by first ENABLEHPD of this start; cleared at start
+    BOOLEAN Reporting;             // 1 between ENABLEHPD and DISABLEHPD
+    ULONG PathState;               // 0 unknown, 1 inactive, 2 active (last settled SetTimingsFromVidPn)
+    volatile LONG FirstSetTimingsLogged;
+    volatile LONG CallsSetTimings;
+    volatile LONG CallsDetectControl;
+    volatile LONG CallsQueryChange;
+    WDDM_CONNECTION_QUEUE Queue;
+} BC250_CONNECTION_CHANGE_STATE;
+
 #define BC250_VISIBILITY_HISTORY_COUNT 16u
 typedef struct _BC250_VISIBILITY_EVENT {
     ULONG Call, Source, Requested;
@@ -221,6 +235,7 @@ typedef struct _BC250_DEVICE {
     BC250_DPAUDIO DpAudio;             // dpaudio.c: the DP stream's Azalia endpoint, its switches and record
     BC250_MODESET Modeset;             // modeset.c: the EDID, the source modes, pipe 0's scaler and viewport
     BC250_CONNECTOR Connector;         // ISR/DPC/passive owner of the single physical connector
+    BC250_CONNECTION_CHANGE_STATE ConnectionChange; // connection_change.c: WDDM 2.2 queue and latch
     PVOID ConnectorLink;               // PASSIVE-only clock/PHY/timing transaction, connector_link.c
     PVOID Cursor;                      // dcn_cursor.c, NULL unless this start reserved the hardware pointer
     // BD-169: the result of a terminal release that connector_link.c performed itself, which nobody else can
@@ -259,6 +274,9 @@ typedef struct _BC250_DEVICE {
     // StartDevice owns black output until the OS explicitly requests visible.
     // Internal surface/mode restoration must not lift this startup hold.
     volatile LONG StartVisibilityPending;
+    // Set by a commit with BC250_PATH_BLANK_UNTIL_PLANE: OTG stays blank until
+    // the OS flips a plane (DcnFlipSourceAddressShaped) or sets source visibility.
+    volatile LONG CommitBlankPending;
     BOOLEAN ModeActive;         // a commit has validated that the source surface is exactly the firmware's mode
     BOOLEAN PresentSeen;
     BOOLEAN CommitSeen;
@@ -361,6 +379,11 @@ typedef struct _BC250_DEVICE {
     // plane was last programmed with, published with the address and pitch under DcnSurfaceSequence.
     ULONG DcnFirmwareSurfaceConfig, DcnFirmwareHubpretControl, DcnFirmwareCnvcFormat;
     BOOLEAN DcnPlaneFormats;
+    // BD-407: TRUE when the owner of the pipe plans a primary of 8 bytes a pixel on this start: DcnPlaneFormats,
+    // and the row of the display IP has the 64-bit plan class (dcn_caps.h Bc250DcnCapsPrimaryPlanned). The
+    // connector link then plans the class for each target of a sink (connector_link.c). No row has the class
+    // yet, so no start sets it.
+    BOOLEAN DcnPrimary64;
     ULONG DcnPlaneFormat;
     volatile LONG DcnFormatChanges, DcnFormatRefused;
     // BD-197: HUBPRET0_HUBPRET_CONTROL.DET_BUF_PLANE1_BASE_ADDRESS as the pipe's current owner programmed it. Of the
@@ -1018,6 +1041,8 @@ NTSTATUS DcnFlipSourceAddress(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddres
 NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddress, ULONG Pitch,
     ULONG PlaneFormat, ULONGLONG AllocationBytes, BOOLEAN Immediate, _In_opt_ const BC250_SCALER_PLAN* Shape,
     _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote);
+// Lift a commit-time blank (BC250_PATH_BLANK_UNTIL_PLANE) from inside L after an OS plane flip succeeds.
+void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device);
 // BD-223: the pitch a full-size flip must have on the pipe as it is committed (DcnFlipSourceAddress's own rule).
 ULONG DcnPlanePitch(_In_ BC250_DEVICE* Device);
 // BD-223 stage S2: what Check's DML step answered, for its log line. Status is ConnectorLinkPlaneDml's; the rest is
@@ -1635,6 +1660,29 @@ DXGKDDI_PRESENTDISPLAYONLY Bc250PresentDisplayOnly;
 DXGKDDI_SYSTEM_DISPLAY_ENABLE Bc250SystemDisplayEnable;
 DXGKDDI_SYSTEM_DISPLAY_WRITE Bc250SystemDisplayWrite;
 
+// The commit of the display path. Each DDI entry that commits a VidPN is an adapter of it (display_path.h).
+NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
+    _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_writes_(Count) BC250_PATH_RESULT* Results);
+// WDDM 2.2 connection change queue and SetTimingsFromVidPn adapter (connection_change.c, set_timings.c).
+struct _WDDM_TIMING_OUTCOME;
+void ConnectionChangeInitialize(_Inout_ BC250_DEVICE* Device);
+void ConnectionChangeStartReset(_Inout_ BC250_DEVICE* Device);
+BOOLEAN ConnectionChangeModelActive(_In_ const BC250_DEVICE* Device);
+NTSTATUS ConnectionChangeReportMonitor(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Connected,
+                                       ULONG LinkTargetType);
+ULONG ConnectionChangeMonitorCount(_In_ BC250_DEVICE* Device);
+int ConnectionChangeApplyTargetState(_Inout_ BC250_DEVICE* Device, ULONG TargetId, ULONG Request,
+                                     _In_ const struct _WDDM_TIMING_OUTCOME* Outcome,
+                                     _Out_ WDDM_CONNECTION_CHANGE* State);
+BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device);
+void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active);
+void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device);
+NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
+                                   _In_ CONST DXGKARG_DISPLAYDETECTCONTROL* Control);
+NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
+                                    _Inout_ DXGKARG_QUERYCONNECTIONCHANGE* Query);
+NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
+                                   _Inout_ DXGKARG_SETTIMINGSFROMVIDPN* SetTimings);
 NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE* Device);
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device);
@@ -1682,6 +1730,8 @@ NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG Generation, BOOLEAN Fai
 #endif
 // pnp.c's Bc250SetPowerState at the start of D3: dxgmms2 flushed the flip queue, so nothing is owed any more.
 void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device);
+// Clear CommitBlankPending inside L before PASSIVE_LEVEL source-visibility writes to OTG_BLANK_CONTROL.
+void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device);
 // pnp.c's Bc250DpcRoutine: E5's notification (DMA_PAGE_FAULTED) and drain record, a no-op unless E5 queued it.
 void WddmFlipFaultDpc(_Inout_ BC250_DEVICE* Device);
 // PASSIVE/Level Three, software-owner retention only. Not wired to power DDIs

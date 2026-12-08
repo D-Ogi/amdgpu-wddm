@@ -75,6 +75,7 @@ C_ASSERT(D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 == BC250_MPO3_COLOR_SRGB);
 #include "ih_fault.h"            // GCVM_L2_PROTECTION_FAULT_STATUS field decode and the gfxhub CID names
 #include <ntstrsafe.h>
 #include "wddm_level.h"          // ADR 0019 stage B4: the WDDMVersion of this start (WddmVersionCap)
+#include "dcn_caps.h"            // display IP row: SetTimings state caps WDDM level at 2.1 when NONE
 #include "diag_collect.h"        // WDDM 2.6: DxgkDdiCollectDiagnosticInfo, the black box
 
 // wddm_level.h keeps the numbers without the WDK, for its host test. They must be the numbers of the WDK.
@@ -5531,6 +5532,10 @@ void WddmLevelStart(_Inout_ BC250_DEVICE* Device)
     level = Bc250WddmLevelResolve(NT_SUCCESS(status), stored,
                                   NT_SUCCESS(status) ? stored : GuardReadSetting(BC250_WDDM_LEVEL_SETTING, BC250_WDDM_LEVEL_DEFAULT),
                                   Device->Dxgk.Version, os.dwBuildNumber);
+    // A start whose display IP row marks SetTimingsFromVidPn NONE is capped at WDDM 2.1; a start with no row
+    // (NULL) or with WITNESS/PROVEN is not capped.
+    if (Bc250DcnCapsSetTimingsCap21(Bc250DcnCapsForPciId(Device->PciId)))
+        Bc250WddmLevelCap(&level, BC250_WDDM_LEVEL_2_1, BC250_WDDM_CLAMP_DISPLAY_IP);
     Device->WddmLevel = level.Level;
     Device->WddmLevelSource = level.Source;
     GuardLog("wddm: level 0x%lX %s req 0x%lX ceil 0x%lX clamp %s if 0x%X os %lu",
@@ -12008,6 +12013,20 @@ void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device)
     if (!NT_SUCCESS(WddmSection(Device, WddmFlipFlushedLocked, &w))) InterlockedIncrement(&wddm->WriterSyncFailed);
 }
 
+static BOOLEAN WddmCommitBlankClearLocked(_In_ PVOID Context)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)Context;
+    InterlockedExchange(&device->CommitBlankPending, 0);
+    return TRUE;
+}
+
+void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device)
+{
+    if (InterlockedCompareExchange(&Device->CommitBlankPending, 0, 0) == 0) return;
+    if (WddmOf(Device) == NULL || !NT_SUCCESS(WddmSection(Device, WddmCommitBlankClearLocked, Device)))
+        InterlockedExchange(&Device->CommitBlankPending, 0);
+}
+
 // A live writer owns only reserved storage. Its Desired may be invalidated
 // under L without waiting for the PASSIVE operation. Otherwise Begin first
 // retires the scanned application buffer to the reserved bridge.
@@ -12227,7 +12246,8 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // The format is part of what the plane shows: the same address in another format is a change.
     // BD-223: so is the same address in another pipe shape.
     changed = wddm->PrimaryNeedsRestore || wddm->PrimaryAddress.QuadPart != address || pitch != wddm->PrimaryPitch ||
-              planeFormat != wddm->PrimaryPlaneFormat || !DcnPlaneShapeIs(device, shape);
+              planeFormat != wddm->PrimaryPlaneFormat ||
+              InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 || !DcnPlaneShapeIs(device, shape);
 
     switch (edge)
     {
@@ -12280,6 +12300,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
         wddm->PrimaryNeedsRestore = FALSE;
         wddm->DesiredOwed = immediate ? FALSE : TRUE;
+        DcnCommitBlankLift(device);
         if (changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->ScanoutObject, 0); }
         flip->Result = STATUS_SUCCESS;
     }
@@ -12374,6 +12395,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
             }
             else
             {
+                DcnCommitBlankLift(device);
                 wddm->DesiredOwed = immediate ? FALSE : TRUE;
                 flip->Result = STATUS_SUCCESS;
             }
@@ -13415,10 +13437,12 @@ static void WddmCheckReserved(_In_ const DRIVER_INITIALIZATION_DATA* Data)
         if (*(PVOID* const*)((const UCHAR*)Data + reserved[i].Offset) != NULL)
             GuardLog("wddm: table member %s must be zero and is not", reserved[i].Name);
     // ADR 0019 B1/B4: every WDDM 2.1-3.1 member stays NULL except UpdateMonitorLinkInfo (a 2.1 member that dxgkrnl
-    // requires from WDDMVersion 2.4, see Bc250UpdateMonitorLinkInfo) and the MPO3 trio (2.1 members that dxgkrnl
-    // calls from WDDMVersion 2.1 without testing them first: the 0x139 of BD-307), the two MPO caps of 2.2 and
-    // CollectDiagnosticInfo, a WDDM 2.6 requirement (diag_collect.c). Every other member is optional
-    // only as far as the load reading and the lab runs show; a NULL member is not proof that dxgkrnl tests it.
+    // requires from WDDMVersion 2.4, see Bc250UpdateMonitorLinkInfo), the MPO3 trio (2.1 members that dxgkrnl
+    // calls from WDDMVersion 2.1 without testing them first: the 0x139 of BD-307), the two MPO caps of 2.2,
+    // the SetTimingsFromVidPn / DisplayDetectControl / QueryConnectionChange trio of 2.2 (lab flavour while
+    // WITNESS, both flavours once PROVEN), and CollectDiagnosticInfo, a WDDM 2.6 requirement (diag_collect.c).
+    // Every other member is optional only as far as the load reading and the lab runs show; a NULL member is
+    // not proof that dxgkrnl tests it.
     for (offset = BC250_WDDM_TABLE_TAIL_START; offset < sizeof(*Data); offset += sizeof(PVOID))
         if (offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiUpdateMonitorLinkInfo) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiCheckMultiPlaneOverlaySupport3) &&
@@ -13426,6 +13450,9 @@ static void WddmCheckReserved(_In_ const DRIVER_INITIALIZATION_DATA* Data)
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiPostMultiPlaneOverlayPresent) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiGetMultiPlaneOverlayCaps) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiGetPostCompositionCaps) &&
+            offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetTimingsFromVidPn) &&
+            offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiDisplayDetectControl) &&
+            offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiQueryConnectionChange) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiCollectDiagnosticInfo) &&
             *(PVOID const*)((const UCHAR*)Data + offset) != NULL)
             GuardLog("wddm: table member at offset %u (after the WDDM 2.0 block) must be NULL and is not", (ULONG)offset);
@@ -13443,7 +13470,9 @@ typedef enum _BC250_WDDM_TRACED {
     TracedIsSupportedVidPn,
     TracedRecommendFunctionalVidPn, TracedEnumVidPnCofuncModality, TracedSetVidPnSourceVisibility, TracedCommitVidPn,
     TracedUpdateActiveVidPnPresentPath, TracedRecommendMonitorModes, TracedQueryVidPnHWCapability,
-    TracedUpdateMonitorLinkInfo, TracedCount
+    TracedUpdateMonitorLinkInfo,
+    TracedSetTimingsFromVidPn, TracedDisplayDetectControl, TracedQueryConnectionChange,
+    TracedCount
 } BC250_WDDM_TRACED;
 
 static volatile LONG g_TracedCalls[TracedCount];
@@ -13533,6 +13562,9 @@ static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ D
 }
 
 BC250_WDDM_TRACED_DDI(DXGKDDI_UPDATEMONITORLINKINFO, UpdateMonitorLinkInfo, DXGKARG_UPDATEMONITORLINKINFO*)
+BC250_WDDM_TRACED_DDI(DXGKDDI_SETTIMINGSFROMVIDPN, SetTimingsFromVidPn, DXGKARG_SETTIMINGSFROMVIDPN*)
+BC250_WDDM_TRACED_DDI(DXGKDDI_DISPLAYDETECTCONTROL, DisplayDetectControl, const DXGKARG_DISPLAYDETECTCONTROL*)
+BC250_WDDM_TRACED_DDI(DXGKDDI_QUERYCONNECTIONCHANGE, QueryConnectionChange, DXGKARG_QUERYCONNECTIONCHANGE*)
 
 void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
 {
@@ -13663,6 +13695,20 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     // unused static function does not stop the build.
     (void)Bc250WddmGetMultiplaneOverlayCaps;
     (void)Bc250WddmGetPostCompositionCaps;
+#endif
+
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2200 && \
+    (BC250_DCN_SET_TIMINGS_ANY_PROVEN || (BC250_DCN_SET_TIMINGS_ANY_WITNESS && defined(AMDGPU_WDDM_LAB_FLAVOUR)))
+    // WDDM 2.2 path-commit and connection-change DDIs (docs/design/set-timings-from-vidpn.md). Lab flavour only
+    // while the display IP row is WITNESS (dcn_caps.h); both flavours once a lab run promotes the row to PROVEN.
+    // tools/wddm_contract_check rule R55 holds all three together from 2.2.
+    Data->DxgkDdiSetTimingsFromVidPn = Bc250WddmTracedSetTimingsFromVidPn;
+    Data->DxgkDdiDisplayDetectControl = Bc250WddmTracedDisplayDetectControl;
+    Data->DxgkDdiQueryConnectionChange = Bc250WddmTracedQueryConnectionChange;
+#else
+    (void)Bc250WddmTracedSetTimingsFromVidPn;
+    (void)Bc250WddmTracedDisplayDetectControl;
+    (void)Bc250WddmTracedQueryConnectionChange;
 #endif
 
 #if BC250_WDDM_REPORTED_LEVEL >= 0x2600

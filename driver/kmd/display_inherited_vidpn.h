@@ -1,7 +1,8 @@
 // Included by display.c after the mode-set helpers. The inherited route offers
 // one immutable tuple. Enumerating it never programs the display engine.
 static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
-    const DXGKARG_ENUMVIDPNCOFUNCMODALITY* Enum, BOOLEAN Commit, BOOLEAN* Supported)
+    const DXGKARG_ENUMVIDPNCOFUNCMODALITY* Enum, BOOLEAN Commit, BOOLEAN* Supported,
+    ULONG PathFlags, BC250_PATH_RESULT* Result)
 {
     const DXGK_VIDPN_INTERFACE* vidpn = NULL;
     const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
@@ -23,8 +24,18 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     const ULONG support = Device->Modeset.InheritedSupport;
 
     *Supported = FALSE;
+    if (Result) {
+        RtlZeroMemory(Result, sizeof(*Result));
+        Result->Owner = BC250_PATH_OWNER_STATIC;
+        Result->Outcome = BC250_PATH_REFUSED;
+        Result->Picture = BC250_PATH_PICTURE_KEPT;
+    }
     if (Commit) Device->ModeActive = FALSE;
-    if (!Handle) { *Supported = TRUE; goto done; }
+    if (!Handle) {
+        *Supported = TRUE;
+        if (Result) Result->Outcome = BC250_PATH_UNCHANGED;
+        goto done;
+    }
     reason = "query-interface";
     status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
     if (!NT_SUCCESS(status)) goto done;
@@ -34,7 +45,11 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     reason = "path-count";
     status = topology->pfnGetNumPaths(hTopology, &paths);
     if (!NT_SUCCESS(status)) goto done;
-    if (!paths) { *Supported = TRUE; reason = "empty"; goto done; }
+    if (!paths) {
+        *Supported = TRUE; reason = "empty";
+        if (Result) Result->Outcome = BC250_PATH_UNCHANGED;
+        goto done;
+    }
     if (paths != 1) { status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED; goto done; }
     reason = "acquire-path";
     status = topology->pfnAcquireFirstPathInfo(hTopology, &path);
@@ -70,10 +85,25 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     if (Commit) {
         reason = "commit-pins";
         if (!sourcePinned || !targetPinned) { status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED; goto done; }
+        if ((PathFlags & BC250_PATH_ACTIVE) == 0) {
+            if (Result) {
+                Result->Outcome = BC250_PATH_UNCHANGED;
+                Result->Picture = BC250_PATH_PICTURE_OFF;
+                Result->PrimaryPipes = 0;
+            }
+            Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
+            Device->CommittedSourceHeight = source.Format.Graphics.PrimSurfSize.cy;
+            Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;
+            Device->ModeActive = FALSE;
+            DisplayRecordRotation(Device, Bc250RotationAngle(rotation, Device->FullWddm), "inherited commit");
+            *Supported = TRUE; reason = "ok"; goto done;
+        }
         reason = "commit-mode";
-        status = ModesetCommit(Device, source.Format.Graphics.PrimSurfSize.cx,
-            source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling));
+        status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
+            source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);
         if (!NT_SUCCESS(status)) goto done;
+        if (Result && (PathFlags & BC250_PATH_PRESERVE_INHERITED) != 0 && Result->Outcome == BC250_PATH_UNCHANGED)
+            Result->Outcome = BC250_PATH_INHERITED;
         Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
         Device->CommittedSourceHeight = source.Format.Graphics.PrimSurfSize.cy;
         Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;
@@ -152,5 +182,6 @@ done:
         }
     }
     if (path) topology->pfnReleasePathInfo(hTopology, path);
+    if (Result) Result->Status = status;
     return status;
 }

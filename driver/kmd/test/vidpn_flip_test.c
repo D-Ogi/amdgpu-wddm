@@ -372,6 +372,7 @@ typedef struct {
     struct {ULONG Width,Height,Pitch;} Post,RuntimePost;
     BOOLEAN RuntimePostValid;
     volatile LONG RuntimeDisplayChanged;    /* BD-223: a runtime mode change committed (WddmPlaneRequestOf) */
+    volatile LONG CommitBlankPending;
     BC250_WDDM *Wddm;
     // M15.14: the two bases the card address is translated through. The scan-out clause refuses a
     // candidate when either is not page aligned, because the predicate's 4 KiB test is on the card
@@ -661,6 +662,12 @@ static NTSTATUS DcnFlipSourceAddressShaped(BC250_DEVICE *d,ULONGLONG address,ULO
     d->Post.Width=width;d->Post.Height=height;
     if(NT_SUCCESS(status)){shape_on=1;shape_now=*shape;++shaped_writes;}
     return status;
+}
+static unsigned commit_blank_lifts;
+static void DcnCommitBlankLift(BC250_DEVICE *d)
+{
+    CHECK(in_lock);
+    if(d->CommitBlankPending){++commit_blank_lifts;d->CommitBlankPending=0;}
 }
 /* The report's call (wddm.c WddmNotifyCall): the shipping flavour passes the data on as it is. */
 static void WddmNotifyCall(BC250_DEVICE *d,DXGKARGCB_NOTIFY_INTERRUPT_DATA *data)
@@ -3147,6 +3154,56 @@ static void Mpo3GroupDescribe(void)
     CHECK(WddmMpo3GroupDescribe(&d,&c,&post,s,&g)==STATUS_SUCCESS && g.PostCompositionChanged);
 }
 #endif
+static void CommitBlankInteraction(int level)
+{
+    BC250_WDDM w;BC250_DEVICE d;
+    DXGKARG_SETVIDPNSOURCEADDRESS request={0};
+    BC250_WDDM_OBJECT surf[2];
+    ULONG generation=0;
+    unsigned hw;
+    memset(surf,0,sizeof(surf));
+    surf[0].Magic=BC250_WDDM_MAGIC_ALLOCATION;surf[0].Serial=0x6001;surf[0].UmdAlloc=1;surf[0].ScanoutRequested=1;
+    surf[0].ScanoutWidth=1366;surf[0].ScanoutHeight=768;surf[0].ScanoutPitch=5632;surf[0].UmdBytes=5632ull*768;
+    surf[0].ScanoutFormat=D3DDDIFMT_A8B8G8R8;
+    surf[1]=surf[0];surf[1].Serial=0x6002;
+    request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
+    /* Invalidate=TRUE End does not re-flip old primary and keeps CommitBlankPending=1 until an OS flip arrives. */
+    Setup(&d,&w,level);
+    request.hAllocation=&surf[0];request.PrimaryAddress.QuadPart=0x30000;
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+    displayed=0x30000;Vblank(&d);
+    CHECK(Begin(&d,&generation));
+    d.CommitBlankPending=1;commit_blank_lifts=0;hw=hardware;
+    CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS);
+    CHECK(hardware==hw && d.CommitBlankPending==1 && commit_blank_lifts==0);
+    /* OS flip lifts CommitBlankPending cleanly inside L. */
+    request.hAllocation=&surf[1];request.PrimaryAddress.QuadPart=0x40000;
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+    CHECK(d.CommitBlankPending==0 && commit_blank_lifts==1);
+    displayed=0x40000;Vblank(&d);
+    /* Internal restore flip in WddmWriterEndLocked (Invalidate=FALSE) must NEVER lift CommitBlankPending. */
+    CHECK(Begin(&d,&generation));
+    d.CommitBlankPending=1;commit_blank_lifts=0;hw=hardware;
+    CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS);
+    CHECK(hardware==hw+1 && d.CommitBlankPending==1 && commit_blank_lifts==0);
+    /* Next OS flip (even to the same address!) sees CommitBlankPending!=0 as changed and lifts it. */
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+    CHECK(d.CommitBlankPending==0 && commit_blank_lifts==1);
+    /* Software flip path (!VidPnFlipEnabled) also lifts CommitBlankPending so the screen cannot stay black. */
+    Setup(&d,&w,level);d.VidPnFlipEnabled=FALSE;d.CommitBlankPending=1;commit_blank_lifts=0;
+    request.hAllocation=&surf[0];request.PrimaryAddress.QuadPart=0x30000;
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+    CHECK(d.CommitBlankPending==0 && commit_blank_lifts==1);
+    /* WddmCommitBlankClear clears CommitBlankPending inside WddmSection at PASSIVE_LEVEL. */
+    if(!level){
+        unsigned before_syncs=syncs;
+        d.CommitBlankPending=1;
+        WddmCommitBlankClear(&d);
+        CHECK(d.CommitBlankPending==0 && syncs==before_syncs+1);
+        WddmCommitBlankClear(&d);
+        CHECK(syncs==before_syncs+1);
+    }
+}
 int main(void)
 {
     int level;
@@ -3157,6 +3214,7 @@ int main(void)
         FaultProgram(level);
         Overlap(level);
         Writers(level);
+        CommitBlankInteraction(level);
         OwedAcrossDetach(level);
         WriterRetirement(level);
         WriterRecovery(level);

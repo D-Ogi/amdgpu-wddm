@@ -56,8 +56,15 @@ static int validScale(const BC250_DML201_INPUT *i)
  * which Bc250OptcTimingReason checks. The plan itself refuses a blank that the prefetch does not fit in. */
 static int validInput(const BC250_DML201_INPUT *i, int single)
 {
-    unsigned int width;
+    unsigned int width, block;
     if (!i || !validScale(i)) return 0;
+    /* BD-407. A group has no format of its own: each plane names its storage (groupPipeInput), so a
+     * timing that asks for RGB64 there is an error and not a plan for another surface. */
+    if (i->SourceFormat > BC250_DML201_SOURCE_RGB64 ||
+        (!single && i->SourceFormat != BC250_DML201_SOURCE_RGB32)) return 0;
+    /* The pixels of one 256-byte request, which is DML's unit of a linear row (get_blk256_size,
+     * display_rq_dlg_calc_20.c): 64 at 4 bytes a pixel, 32 at 8. */
+    block = i->SourceFormat == BC250_DML201_SOURCE_RGB64 ? 32u : 64u;
     width = scaled(i) ? i->ViewportWidth : i->HActive;
     if (!i->HActive || !i->VActive || i->HTotal > 8192 || i->VTotal > 8192 ||
         i->HActive >= i->HTotal || i->VActive >= i->VTotal ||
@@ -66,7 +73,7 @@ static int validInput(const BC250_DML201_INPUT *i, int single)
         i->HSyncWidth > i->HTotal - i->HActive - i->HFrontPorch ||
         i->VFrontPorch >= i->VTotal - i->VActive ||
         i->VSyncWidth > i->VTotal - i->VActive - i->VFrontPorch ||
-        (single && (i->PitchPixels < width || i->PitchPixels > 16384 || (i->PitchPixels & 63))) ||
+        (single && (i->PitchPixels < width || i->PitchPixels > 16384 || (i->PitchPixels & (block - 1u)))) ||
         i->PixelClockKhz < 10000 || i->PixelClockKhz > 1200000 ||
         i->DchubRefClockKhz < 40000 || i->DchubRefClockKhz > 60000 ||
         i->DchubRefClockKhz >= i->PixelClockKhz * 4u ||
@@ -82,8 +89,11 @@ static void pipeInput(const BC250_DML201_INPUT *i, display_e2e_pipe_params_st *p
 {
     display_pipe_source_params_st *s = &p->pipe.src;
     display_pipe_dest_params_st *d = &p->pipe.dest;
-    /* dcn20_populate_dml_pipes_from_context, DCN201 progressive RGB8 branch. */
-    s->source_format = dm_444_32; s->source_scan = dm_horz;
+    /* dcn20_populate_dml_pipes_from_context, DCN201 progressive RGB branch: dm_444_32 for the 32-bit formats
+     * (its default case), dm_444_64 for the four 64-bit ones (ARGB16161616, ABGR16161616 and their float
+     * forms). Every other source parameter of that function is the same for both. */
+    s->source_format = i->SourceFormat == BC250_DML201_SOURCE_RGB64 ? dm_444_64 : dm_444_32;
+    s->source_scan = dm_horz;
     s->source_rotation = dm_rotation_0; s->sw_mode = dm_sw_linear;
     s->macro_tile_size = dm_64k_tile; s->dcc_rate = 1;
     s->viewport_width = s->viewport_width_max = s->surface_width_y = i->HActive;

@@ -100,6 +100,7 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
     // M15.14 (0.7.216.20): the plane format state, same reset rule; DcnCaptureFirmwareFormat fills it at WddmStart.
     Device->DcnFirmwareSurfaceConfig = Device->DcnFirmwareHubpretControl = Device->DcnFirmwareCnvcFormat = 0;
     Device->DcnPlaneFormats = FALSE;
+    Device->DcnPrimary64 = FALSE;
     Device->DcnPlaneFormat = 0;
     Device->DcnFormatChanges = Device->DcnFormatRefused = 0;
     Device->DcnPipeConnector = FALSE;

@@ -118,7 +118,13 @@ static NTSTATUS CommitQueryInterface(void* h,unsigned version,const DXGK_VIDPN_I
 static void DisplayRetainCommitPower(BC250_DEVICE* d,const DXGKARG_COMMITVIDPN* args){(void)d;(void)args;}
 static void GuardStage(unsigned stage){(void)stage;}
 // Only the BD-195 power transition cases enable the connector; they count its commits and choose the answer.
-static NTSTATUS ConnectorVidPn(BC250_DEVICE* d,void* h,const void* e,BOOLEAN commit,BOOLEAN* supported)
-{(void)d;(void)h;(void)e;(void)supported;if(!testConnectorEnabled || !commit){UnexpectedConnector();return STATUS_NOT_SUPPORTED;}
-    testConnectorCommits++;return testConnectorCommitStatus;}
+static NTSTATUS ConnectorVidPn(BC250_DEVICE* d,void* h,const void* e,BOOLEAN commit,BOOLEAN* supported,
+    ULONG pathFlags,BC250_PATH_RESULT* result)
+{(void)d;(void)h;(void)e;(void)supported;(void)pathFlags;if(!testConnectorEnabled || !commit){UnexpectedConnector();return STATUS_NOT_SUPPORTED;}
+    testConnectorCommits++;connectorCommitDepth=healthDepth;
+    if(result){RtlZeroMemory(result,sizeof(*result));result->Owner=BC250_PATH_OWNER_CONNECTOR;
+        result->Status=testConnectorCommitStatus;
+        result->Outcome=NT_SUCCESS(testConnectorCommitStatus)?BC250_PATH_TIMING:BC250_PATH_REFUSED;
+        result->Picture=NT_SUCCESS(testConnectorCommitStatus)?BC250_PATH_PICTURE_SYNC_LOST:BC250_PATH_PICTURE_KEPT;}
+    return testConnectorCommitStatus;}
 static ULONG DcnPrimaryPitch(ULONG width){return (width*4+255)&~255ul;}

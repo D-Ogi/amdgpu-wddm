@@ -41,7 +41,7 @@ $incUser = @("/I$kmd", "/I$sdk\Include\$KitVersion\ucrt", "/I$sdk\Include\$KitVe
 Write-Host 'compile and link (host, no WDK header)'
 Invoke-Tool (Join-Path $bin 'cl.exe') (@('/nologo', '/TC', '/W4', '/WX', '/Od', '/Zi') + $incUser +
     @("/Fo$obj\", "/Fd$obj\cl.pdb", "/Fe$Out\display_modes_test.exe") +
-    @((Join-Path $here 'display_modes_test.c')) +
+    @((Join-Path $here 'display_modes_test.c'), (Join-Path $kmd 'dcn_translate.c')) +
     @("/link", "/LIBPATH:$sdklib\ucrt\x64", "/LIBPATH:$sdklib\um\x64", "/LIBPATH:$($msvc.FullName)\lib\x64"))
 
 Write-Host 'run'

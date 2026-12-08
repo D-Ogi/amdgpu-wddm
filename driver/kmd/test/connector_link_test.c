@@ -10,6 +10,7 @@
 #include "../dcn_scale.h"
 #include "../flip_state.h"
 #include "../plane_format.h"
+#include "../display_modes.h"    /* BD-407: the plan classes, and the pitch rule of a primary by pixel size */
 #include "../dpaux.h"
 #include "../../shim/bc250_sink.h"
 #include "../../shim/bc250_atom_firmware.h"
@@ -49,8 +50,9 @@ typedef struct {
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 typedef struct _BC250_DEVICE {
     ULONG* Mmio;
-    BOOLEAN DcnWriteEnabled, SourceVisible, ModeActive, InheritedSignalValid;
+    BOOLEAN DcnWriteEnabled, VidPnFlipEnabled, SourceVisible, ModeActive, InheritedSignalValid;
     volatile LONG StartVisibilityPending;
+    volatile LONG CommitBlankPending;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;
     void* ConnectorLink;
     NTSTATUS ConnectorLinkCleanup;
@@ -58,6 +60,7 @@ typedef struct _BC250_DEVICE {
     void* Psp;
     unsigned PspSessionLock;
     BOOLEAN MmioPspEnabled,GpuStopUnconfirmed;
+    BOOLEAN DcnPrimary64;       /* BD-407: the start plans the 64-bit class (dcn.c DcnCaptureFirmwareFormat) */
     unsigned char* RuntimeFramebuffer;
     ULONGLONG RuntimeFramebufferLength;
     LARGE_INTEGER RuntimeFramebufferPhysical;
@@ -70,6 +73,7 @@ typedef struct _BC250_DEVICE {
 } BC250_DEVICE;
 #include "../connector_surface.h"
 #include "../connector_handoff.h"
+#include "../display_path.h"
 typedef struct { volatile LONG References; ULONG Generation; BC250_SINK Sink; } BC250_CONNECTOR_SNAPSHOT;
 #define TRUE 1
 #define FALSE 0
@@ -115,6 +119,7 @@ static char log_ring[64][512];
 static unsigned log_next,diag_locks;
 static unsigned char diag_snapshot[sizeof(((BC250_DEVICE*)0)->Connector)];
 static unsigned test_irql, acquire_fail, hdmi_stop_fail, save_fail, plan_fail, bad_clocks, clock_reads;
+static unsigned plan64_calls, plan64_refuse_khz, plan_last_pitch;   /* BD-407: the 64-bit plan class */
 /* BD-177: a display plan that returns no valid plan, and the term the OPTC gate answers with. */
 static unsigned plan_invalid, optc_reason;
 static unsigned apply_count, tx_enabled, plane_blank, otg_blank, crtc_enabled, output_black, aux_open;
@@ -402,14 +407,24 @@ int Bc250TargetTimingEqual(const BC250_TARGET_TIMING* a,const BC250_TARGET_TIMIN
 size_t Bc250Dml201WorkspaceSize(void) { return sizeof(workspace); }
 int Bc250Dml201Plan(const BC250_DML201_INPUT* in,void* w,size_t size,BC250_DML201_PLAN* p)
 {
+    const int wide=in->SourceFormat==BC250_DML201_SOURCE_RGB64;
     ++plan_calls;CHECK(fp_saved==1 && w==workspace && size==sizeof(workspace));
-    CHECK((in->HActive==1920 || in->HActive==2560 || in->HActive==3840) && in->PitchPixels==in->HActive);
+    /* BD-407: the source format is one of the two plan classes, and the pitch is that of the surface of the
+     * class: the 4-byte pitch of the kernel driver, or the pitch of a primary of 8 bytes a pixel. The two are
+     * the width at 1920, 2560 and 3840 pixels. At 1366 pixels they are 1408 and 1376 pixels. */
+    CHECK((in->HActive==1920 || in->HActive==2560 || in->HActive==3840 || in->HActive==1366) &&
+          (wide || in->SourceFormat==BC250_DML201_SOURCE_RGB32) &&
+          in->PitchPixels==(wide?bc250_scanout_primary_pitch(in->HActive,8)/8u:((in->HActive+63u)&~63u)) &&
+          (in->HActive==1366 || in->PitchPixels==in->HActive));
+    if(wide)++plan64_calls;
+    plan_last_pitch=in->PitchPixels;
     CHECK(in->DchubRefClockKhz==48000 && in->DentistVcoKhz==3000000);
     CHECK((in->CursorWidth==0 || in->CursorWidth==cursor_width) && in->AudioSampleRateKhz==192);
     CHECK(in->Output==(unsigned)(snapshot.Sink.Kind==BC250_SINK_DP?BC250_DML201_DP:BC250_DML201_HDMI));
     memset(p,0,sizeof(*p));if(plan_fail || (plan_fail_cursor && in->CursorWidth))return -1;
     if(plan_invalid)return 0;        /* BD-177: a plan that returns without a valid one is its own refusal. */
-    p->Valid=1;p->VReady=340;p->VStartup=20;p->VUpdateOffset=550;p->VUpdateWidth=255;
+    if(wide && plan64_refuse_khz==in->PixelClockKhz)return 0;   /* BD-407: no valid 64-bit plan for one timing */
+    p->Valid=1;p->VReady=wide?195:340;p->VStartup=20;p->VUpdateOffset=550;p->VUpdateWidth=wide?153:255;
     if(in->CursorWidth) {p->Ttu.refcyc_per_req_delivery_cur0=77;p->Ttu.refcyc_per_req_delivery_pre_cur0=66;}
     p->Rq.plane1_base_address=0x2A5;   /* BD-197: what the pipe step programs and the surface writes keep */
     return 0;
@@ -581,7 +596,7 @@ static void reset(unsigned kind)
     memset(diag_snapshot,0,sizeof(diag_snapshot));memset(log_ring,0,sizeof(log_ring));log_next=diag_locks=0;
     memset(&inherited_hdmi,0,sizeof(inherited_hdmi));
     inherited_restores=inherited_frees=nested_primary=hdmi_fail_once=0;
-    device.Mmio=&fake_mmio;device.DcnWriteEnabled=1;device.ConnectorLink=&link;
+    device.Mmio=&fake_mmio;device.DcnWriteEnabled=1;device.VidPnFlipEnabled=1;device.ConnectorLink=&link;
     device.RuntimeFramebuffer=framebuffer;device.RuntimeFramebufferLength=sizeof(framebuffer);
     device.RuntimeFramebufferPhysical.QuadPart=0x100000;device.Post.Width=1920;device.Post.Height=1080;device.Post.Pitch=7680;
     device.SourceVisible=1;device.ModeActive=1;device.RuntimePostValid=1;
@@ -609,6 +624,7 @@ static void reset(unsigned kind)
     primary_enters=primary_exits=audio_starts=audio_stops=plan_calls=logs=0;
     primary_end_fail=0;
     test_irql=acquire_fail=hdmi_stop_fail=save_fail=plan_fail=bad_clocks=clock_reads=0;
+    plan64_calls=plan64_refuse_khz=plan_last_pitch=0;
     plan_invalid=optc_reason=0;
     cursor_width=plan_fail_cursor=cursor_gone=cursor_ready=cursor_ready_ttu=cursor_gone_programs=0;
     memset(&cursor_pipe,0,sizeof(cursor_pipe));
@@ -908,7 +924,7 @@ static void retained_aux_journal(void)
     CHECK(!link.Active && !device.RuntimePostValid && !device.SourceVisible);
     CHECK(event_total("aux-open")==0 && event_total("pipe")==0);
     Begin(&link,7,FALSE);old_steps=boundary_steps;
-    CHECK(Apply(&link,&link.Current,link.Caps,NULL)==STATUS_INVALID_DEVICE_STATE && boundary_steps==old_steps);
+    CHECK(Apply(&link,&link.Current,link.Caps,NULL,FALSE)==STATUS_INVALID_DEVICE_STATE && boundary_steps==old_steps);
     End(&link);
     /* PnP release is terminal. It reports restoration failure, frees the owner
      * and cannot claim to have restored the failed controller state. */
@@ -1311,19 +1327,19 @@ static void programmed_clock_bound(void)
     reset(BC250_SINK_HDMI);snapshot.Sink.MaxPixelClockKhz=600000;
     Begin(&link,snapshot.Generation,FALSE);
     timing=snapshot.Sink.Targets[0];timing.PixelClockKhz=304250;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
     CHECK(!mode.Valid && !plan_calls && !clock_reads);
     // BD-177: the bound of this driver, not of the sink, and the line says which of the two refused.
     CHECK(refusal.Check==LINK_PLAN_CLOCK_CEILING && refusal.Optc==0);
     timing.PixelClockKhz=300001;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
     CHECK(!mode.Valid && !plan_calls && !clock_reads);
     CHECK(refusal.Check==LINK_PLAN_CLOCK_CEILING);
     timing.PixelClockKhz=300000;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
     CHECK(refusal.Check==LINK_PLAN_OK);
     // A plan with no refusal record at all is still admitted the same way.
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,NULL)==STATUS_SUCCESS && mode.Valid);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,NULL)==STATUS_SUCCESS && mode.Valid);
     End(&link);balanced();
 }
 // BD-177: every check of the plan that answers STATUS_NOT_SUPPORTED names itself, the OPTC term is carried
@@ -1343,26 +1359,26 @@ static void plan_refusal_named(void)
     for(i=0;i<RTL_NUMBER_OF(cases);++i) {
         timing=snapshot.Sink.Targets[0];
         timing.PixelClockKhz=cases[i].clock;timing.HActive=cases[i].width;timing.VActive=cases[i].height;
-        CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+        CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
         CHECK(refusal.Check==cases[i].check && !mode.Valid && !plan_calls);
     }
     // A descriptor the EDID gate itself refuses, before any clock term.
     timing=snapshot.Sink.Targets[0];timing.VSyncWidth=0;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
     CHECK(refusal.Check==LINK_PLAN_TIMING && refusal.VBlank==snapshot.Sink.Targets[0].VBlank);
     // The two display-plan refusals are told apart.
     snapshot.Sink.MaxPixelClockKhz=300000;timing=snapshot.Sink.Targets[0];
     plan_fail=1;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
     CHECK(refusal.Check==LINK_PLAN_DML_CALL && refusal.VStartup==0);
     plan_fail=0;plan_invalid=1;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
     CHECK(refusal.Check==LINK_PLAN_DML_INVALID && refusal.VStartup==0);
     plan_invalid=0;
     // The OPTC gate: the term and the two numbers it compared travel to the line.
     optc_reason=BC250_OPTC_REASON_VSTARTUP_BLANK;
     timing.VBlank=20;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
     CHECK(refusal.Check==LINK_PLAN_OPTC && refusal.Optc==BC250_OPTC_REASON_VSTARTUP_BLANK);
     CHECK(refusal.VStartup==20 && refusal.VBlank==20);
     memset(log_ring,0,sizeof(log_ring));
@@ -1529,27 +1545,27 @@ static void hbr2_admission(void)
     CHECK(BC250_TARGET_MAX_PIXEL_KHZ==BC250_DP_MAX_PIXEL_KHZ);
     hbr2_sink(BC250_SINK_DP);Begin(&link,snapshot.Generation,FALSE);
     for(i=0;i<4;++i) {
-        CHECK(Plan(&link,&snapshot.Sink,&hpx32[i],&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
+        CHECK(Plan(&link,&snapshot.Sink,&hpx32[i],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
         CHECK(refusal.Check==LINK_PLAN_OK && mode.Lanes==4 && mode.Protocol==BC250_LINK_DP);
         CHECK(Bc250DpFirstRate(snapshot.Sink.Dpcd,hpx32[i].PixelClockKhz)==rates[i]);
     }
     /* An HBR x4 sink (the Lenovo's caps) keeps 360 MHz: 75 Hz fits, 120 Hz and up are the sink's own refusal. */
     snapshot.Sink.Dpcd[DP_MAX_LINK_RATE]=10;snapshot.Sink.MaxPixelClockKhz=360000;
-    CHECK(Plan(&link,&snapshot.Sink,&hpx32[0],&mode,&refusal)==STATUS_SUCCESS);
+    CHECK(Plan(&link,&snapshot.Sink,&hpx32[0],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS);
     for(i=1;i<4;++i)
-        CHECK(Plan(&link,&snapshot.Sink,&hpx32[i],&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_SINK);
+        CHECK(Plan(&link,&snapshot.Sink,&hpx32[i],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_SINK);
     /* The DP ceiling is HBR3 x4 at RGB8, whatever a sink claims. */
     snapshot.Sink.Dpcd[DP_MAX_LINK_RATE]=0x1e;snapshot.Sink.MaxPixelClockKhz=1200000;timing=hpx32[3];
     timing.PixelClockKhz=1080001;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
     timing.PixelClockKhz=1080000;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
     End(&link);balanced();
     /* TMDS keeps the 300 MHz of its route, also when an adapter claims more (the LG behind the passive adapter). */
     for(kind=BC250_SINK_HDMI;kind<=BC250_SINK_DVI;++kind) {
         hbr2_sink(kind);snapshot.Sink.MaxPixelClockKhz=720000;Begin(&link,snapshot.Generation,FALSE);
         for(i=0;i<4;++i)
-            CHECK(Plan(&link,&snapshot.Sink,&hpx32[i],&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
+            CHECK(Plan(&link,&snapshot.Sink,&hpx32[i],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
         End(&link);balanced();
     }
     /* A discovery of all four names each timing above 300 MHz with its rate, and the fastest. */
@@ -1658,7 +1674,7 @@ static void dto_window(void)
     hbr2_sink(BC250_SINK_DP);snapshot.Sink.Dpcd[DP_MAX_LINK_RATE]=0x1e;snapshot.Sink.MaxPixelClockKhz=1080000;
     device.RuntimeFramebufferLength=10240ull*1440u;
     Begin(&link,snapshot.Generation,FALSE);
-    CHECK(Plan(&link,&snapshot.Sink,&high_refresh[3],&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(Plan(&link,&snapshot.Sink,&high_refresh[3],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
     CHECK(refusal.Check==LINK_PLAN_DTO_WINDOW);
     End(&link);balanced();
     CHECK(commit()==STATUS_SUCCESS);previous=link.Current.Timing;
@@ -1758,20 +1774,20 @@ static void philips_hbr2(void)
     /* The same sink behind TMDS keeps the 300 MHz route: 4K30 plans, 4K60 is refused at the ceiling. */
     reset(BC250_SINK_HDMI);snapshot.Sink.MaxPixelClockKhz=300000;device.RuntimeFramebufferLength=15360ull*2160u;
     Begin(&link,snapshot.Generation,FALSE);
-    CHECK(Plan(&link,&snapshot.Sink,&philips[0],&mode,&refusal)==STATUS_SUCCESS);
-    CHECK(Plan(&link,&snapshot.Sink,&philips[1],&mode,&refusal)==STATUS_SUCCESS);
-    CHECK(Plan(&link,&snapshot.Sink,&philips[2],&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_SINK);
+    CHECK(Plan(&link,&snapshot.Sink,&philips[0],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS);
+    CHECK(Plan(&link,&snapshot.Sink,&philips[1],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS);
+    CHECK(Plan(&link,&snapshot.Sink,&philips[2],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_SINK);
     snapshot.Sink.MaxPixelClockKhz=600000;   /* an adapter that claims HDMI 2.0: the route still ends at 300 MHz */
-    CHECK(Plan(&link,&snapshot.Sink,&philips[2],&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
-    CHECK(Plan(&link,&snapshot.Sink,&philips[3],&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
+    CHECK(Plan(&link,&snapshot.Sink,&philips[2],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
+    CHECK(Plan(&link,&snapshot.Sink,&philips[3],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
     End(&link);balanced();
     /* An HBR x4 sink (the Lenovo's caps): 4K30 plans at HBR, 4K60 is the sink's own refusal. */
     reset(BC250_SINK_DP);snapshot.Sink.MaxPixelClockKhz=360000;device.RuntimeFramebufferLength=15360ull*2160u;
     Begin(&link,snapshot.Generation,FALSE);
-    CHECK(Plan(&link,&snapshot.Sink,&philips[1],&mode,&refusal)==STATUS_SUCCESS);
-    CHECK(Plan(&link,&snapshot.Sink,&philips[2],&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_SINK);
+    CHECK(Plan(&link,&snapshot.Sink,&philips[1],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS);
+    CHECK(Plan(&link,&snapshot.Sink,&philips[2],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_SINK);
     snapshot.Sink.MaxPixelClockKhz=720000;   /* a wrong ceiling still meets the sink's own rate */
-    CHECK(Plan(&link,&snapshot.Sink,&philips[2],&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_LINK_RATE);
+    CHECK(Plan(&link,&snapshot.Sink,&philips[2],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_LINK_RATE);
     End(&link);balanced();
     /* Each refusal of the firmware's link names its check (tester.32 logged none of them). */
     philips_cold(4);inherited_timing_fail=1;
@@ -1910,6 +1926,288 @@ static void field_dp_monitors(void)
     printf("Field DP monitors: %u checks, %u failures; Acer KG271U N3 inherited 120 Hz on HBR2, 144/180 Hz, HP X32 on HBR\n",
         checks-begin,failures-bad);
 }
+/* BD-407: the plan classes of each target of a sink. The 32-bit class is the admission of a target, as it was.
+ * The start says whether the owner of the pipe plans the 64-bit class too (DcnPrimary64). This fixture refuses
+ * the 64-bit plan of one pixel clock, so a target can have a valid plan at 4 bytes a pixel and none at 8. */
+static unsigned log_lines(const char* needle)
+{
+    unsigned i,n=0;for(i=0;i<64;++i)if(strstr(log_ring[i],needle))++n;return n;
+}
+static void plan_classes(void)
+{
+    static const BC250_TARGET_TIMING narrow={85500,1366,426,70,143,768,30,3,3,0};
+    const unsigned both=BC250_SOURCE_PLAN_32|BC250_SOURCE_PLAN_64;
+    BC250_TARGET_TIMING base;unsigned i,begin=checks,bad=failures;LINK_MODE mode;LINK_PLAN_REFUSAL refusal;
+    /* A start that does not plan the class: one plan and one clock read for each target, no line, and each
+     * target of the list has the 32-bit class. The classes of an earlier discovery do not stay. */
+    reset(BC250_SINK_HDMI);base=snapshot.Sink.Targets[0];
+    snapshot.Sink.Targets[1]=base;snapshot.Sink.Targets[1].PixelClockKhz=74250;
+    snapshot.Sink.Targets[2]=narrow;snapshot.Sink.TargetCount=3;
+    memset(snapshot.Sink.TargetPlans,0xff,sizeof(snapshot.Sink.TargetPlans));
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_SUCCESS && snapshot.Sink.TargetCount==3);balanced();
+    CHECK(plan_calls==3 && !plan64_calls && clock_reads==3 && !logged("class64"));
+    for(i=0;i<BC250_EDID_MAX_MODES;++i)CHECK(snapshot.Sink.TargetPlans[i]==(i<3?BC250_SOURCE_PLAN_32:0));
+    CHECK(link.Next.Class==BC250_SOURCE_PLAN_32 && link.Next.Valid && plan_last_pitch==1408);
+    /* The start plans the class: a second plan for each target that has the first, with the clocks of the
+     * first. The target that the planner refuses at 8 bytes keeps its place in the list with the 32-bit class. */
+    reset(BC250_SINK_HDMI);device.DcnPrimary64=1;
+    snapshot.Sink.Targets[1]=base;snapshot.Sink.Targets[1].PixelClockKhz=74250;
+    snapshot.Sink.Targets[2]=narrow;snapshot.Sink.TargetCount=3;plan64_refuse_khz=74250;
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_SUCCESS && snapshot.Sink.TargetCount==3);balanced();
+    CHECK(plan_calls==6 && plan64_calls==3 && clock_reads==3);
+    CHECK(snapshot.Sink.TargetPlans[0]==both && snapshot.Sink.TargetPlans[1]==BC250_SOURCE_PLAN_32);
+    CHECK(snapshot.Sink.TargetPlans[2]==both && !snapshot.Sink.TargetPlans[3]);
+    /* The last plan is the 64-bit one of the 1366-pixel target. Its pitch is that of a primary of 8 bytes a
+     * pixel, 1376 pixels, and the bridge surface of the mode keeps the 4-byte pitch of 5632 bytes. */
+    CHECK(plan_last_pitch==1376 && link.Next.Class==BC250_SOURCE_PLAN_64 && link.Next.Valid && link.Next.Pitch==5632);
+    CHECK(logged("connector-link: class64 1920x1080 74250 kHz refused C00000BB check dml-invalid vstartup 0 vblank 45"));
+    CHECK(logged("connector-link: class64 planned 2 of 3 targets in "));
+    CHECK(logged("connector-link: prepare generation 7 targets 3 status 00000000"));
+    /* The classes have the index of the list that the discovery keeps. The first target has no 32-bit plan
+     * (above the sink's clock), so it reads no clock, gets no second plan and leaves the list. Two targets
+     * have no 64-bit plan, and the first of them alone gets a line. */
+    reset(BC250_SINK_HDMI);device.DcnPrimary64=1;
+    snapshot.Sink.Targets[1]=base;snapshot.Sink.Targets[2]=base;snapshot.Sink.Targets[2].PixelClockKhz=74250;
+    snapshot.Sink.Targets[3]=snapshot.Sink.Targets[2];snapshot.Sink.Targets[3].VBlank=46;
+    snapshot.Sink.Targets[0].PixelClockKhz=400000;snapshot.Sink.TargetCount=4;plan64_refuse_khz=74250;
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_SUCCESS && snapshot.Sink.TargetCount==3);balanced();
+    CHECK(snapshot.Sink.Targets[0].PixelClockKhz==148500 && snapshot.Sink.Targets[1].PixelClockKhz==74250 &&
+          snapshot.Sink.Targets[2].VBlank==46);
+    CHECK(snapshot.Sink.TargetPlans[0]==both && snapshot.Sink.TargetPlans[1]==BC250_SOURCE_PLAN_32 &&
+          snapshot.Sink.TargetPlans[2]==BC250_SOURCE_PLAN_32 && !snapshot.Sink.TargetPlans[3]);
+    CHECK(plan_calls==6 && plan64_calls==3 && clock_reads==3);
+    CHECK(log_lines("connector-link: class64 1920x1080 74250 kHz refused")==1);
+    CHECK(logged("connector-link: class64 planned 1 of 3 targets in "));
+    /* The same sink in a discovery of a start that does not plan the class: the class goes. */
+    device.DcnPrimary64=0;plan_calls=plan64_calls=0;
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_SUCCESS && snapshot.Sink.TargetCount==3);balanced();
+    CHECK(plan_calls==3 && !plan64_calls);
+    for(i=0;i<4;++i)CHECK(snapshot.Sink.TargetPlans[i]==(i<3?BC250_SOURCE_PLAN_32:0));
+    /* The timing of the firmware that the EDID does not list (the Acer case of field_dp_monitors). The cold
+     * discovery adds it after the listed targets, and it gets the classes of its own plans: here it is the one
+     * target with no 64-bit plan. Its 32-bit plan stays the current mode of the link. */
+    acer_cold();device.DcnPrimary64=1;plan64_refuse_khz=483400;
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_SUCCESS);balanced();
+    CHECK(snapshot.Sink.TargetCount==4 && Bc250TargetTimingEqual(&snapshot.Sink.Targets[3],&kg271u[1]));
+    CHECK(snapshot.Sink.TargetPlans[0]==both && snapshot.Sink.TargetPlans[1]==both && snapshot.Sink.TargetPlans[2]==both);
+    CHECK(snapshot.Sink.TargetPlans[3]==BC250_SOURCE_PLAN_32 && !snapshot.Sink.TargetPlans[4]);
+    CHECK(plan_calls==8 && plan64_calls==4 && clock_reads==4);
+    CHECK(link.Current.Valid && link.Current.Inherited && link.Current.Class==BC250_SOURCE_PLAN_32);
+    CHECK(Bc250TargetTimingEqual(&link.Current.Timing,&kg271u[1]));
+    CHECK(logged("connector-link: class64 2560x1440 483400 kHz refused C00000BB check dml-invalid vstartup 0 vblank 41"));
+    CHECK(logged("connector-link: class64 planned 3 of 4 targets in "));
+    CHECK(ConnectorLinkRelease(&device)==STATUS_SUCCESS);balanced();
+    /* The other way: a listed target has no 64-bit plan, and the added timing of the firmware has one. */
+    acer_cold();device.DcnPrimary64=1;plan64_refuse_khz=580080;
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_SUCCESS && snapshot.Sink.TargetCount==4);balanced();
+    CHECK(snapshot.Sink.TargetPlans[0]==both && snapshot.Sink.TargetPlans[1]==BC250_SOURCE_PLAN_32 &&
+          snapshot.Sink.TargetPlans[2]==both && snapshot.Sink.TargetPlans[3]==both);
+    CHECK(link.Current.Valid && link.Current.Class==BC250_SOURCE_PLAN_32 && link.Current.Dml.VReady==340);
+    CHECK(ConnectorLinkRelease(&device)==STATUS_SUCCESS);balanced();
+    /* The same cold discovery on a start that does not plan the class: the plans and the clock reads of today. */
+    acer_cold();
+    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_SUCCESS && snapshot.Sink.TargetCount==4);balanced();
+    CHECK(plan_calls==4 && !plan64_calls && clock_reads==4 && !logged("class64"));
+    for(i=0;i<5;++i)CHECK(snapshot.Sink.TargetPlans[i]==(i<4?BC250_SOURCE_PLAN_32:0));
+    CHECK(ConnectorLinkRelease(&device)==STATUS_SUCCESS);balanced();
+    /* The plan function: the class is an input, the result has it, and the pitch of the plan follows it. A
+     * value that is not one class has no plan, and the planner does not run for it. */
+    reset(BC250_SINK_HDMI);Begin(&link,snapshot.Generation,FALSE);
+    CHECK(Plan(&link,&snapshot.Sink,&narrow,BC250_SOURCE_PLAN_64,&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
+    CHECK(mode.Class==BC250_SOURCE_PLAN_64 && mode.Pitch==5632 && plan_last_pitch==1376 && plan64_calls==1);
+    CHECK(mode.Dml.VReady==195 && mode.Dml.VUpdateWidth==153);
+    CHECK(Plan(&link,&snapshot.Sink,&narrow,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
+    CHECK(mode.Class==BC250_SOURCE_PLAN_32 && mode.Pitch==5632 && plan_last_pitch==1408 && plan64_calls==1);
+    CHECK(mode.Dml.VReady==340 && mode.Dml.VUpdateWidth==255);
+    plan_calls=0;
+    CHECK(Plan(&link,&snapshot.Sink,&narrow,both,&mode,&refusal)==STATUS_GRAPHICS_INVALID_STRIDE);
+    CHECK(!mode.Valid && refusal.Check==LINK_PLAN_PITCH && !plan_calls);
+    CHECK(Plan(&link,&snapshot.Sink,&narrow,0,&mode,&refusal)==STATUS_GRAPHICS_INVALID_STRIDE && !mode.Valid && !plan_calls);
+    End(&link);balanced();
+    /* The commit plans the 32-bit class, as it did: the 64-bit plan is not part of a commit yet. */
+    reset(BC250_SINK_HDMI);device.DcnPrimary64=1;
+    CHECK(commit()==STATUS_SUCCESS && !plan64_calls && link.Current.Class==BC250_SOURCE_PLAN_32);balanced();
+    printf("plan classes: %u checks, %u failures\n",checks-begin,failures-bad);
+}
+static void commit_result_outcomes(void)
+{
+    BC250_PATH_RESULT r;
+    const BC250_TARGET_TIMING* t;
+    /* New timing -> TIMING, SYNC_LOST, PrimaryPipes 1; repeated -> UNCHANGED, KEPT, PrimaryPipes 1. */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(r.Status==STATUS_SUCCESS && r.Owner==BC250_PATH_OWNER_CONNECTOR && r.Outcome==BC250_PATH_TIMING);
+    CHECK(r.Picture==BC250_PATH_PICTURE_SYNC_LOST && !r.SinkChanged && r.PrimaryPipes==1);balanced();
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);balanced();
+    /* Detach -> OFF, PICTURE_OFF, PrimaryPipes 0; second detach while already off -> UNCHANGED, PICTURE_OFF, no write. */
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_OFF && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);balanced();
+    {
+        unsigned before=primary_enters;
+        CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+        CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);
+        CHECK(primary_enters==before);balanced();
+    }
+    /* Refusal before primary transaction -> REFUSED, KEPT. */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,1000,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_GRAPHICS_INVALID_VIDPN);
+    CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT && !r.PrimaryPipes);balanced();
+    /* Refusal at WddmPrimaryExclusiveBegin -> REFUSED, UNKNOWN. */
+    reset(BC250_SINK_HDMI);acquire_fail=1;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_BUSY);
+    CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_UNKNOWN);balanced();
+    /* Refusal inside transaction before change (audio debt) -> REFUSED, KEPT. */
+    reset(BC250_SINK_HDMI);audio_debt=1;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_NOT_READY);
+    CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);balanced();
+    /* Failed Apply with previous mode -> RECOVERED, SYNC_LOST, PrimaryPipes 1. */
+    reset(BC250_SINK_HDMI);CHECK(commit()==STATUS_SUCCESS);
+    snapshot.Sink.Targets[0].PixelClockKhz=148510;t=&snapshot.Sink.Targets[0];
+    boundary_steps=0;fail_step=8;fault_triggered=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)<0);
+    CHECK(fault_triggered && r.Outcome==BC250_PATH_RECOVERED && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);balanced();
+    /* Failed Apply with no previous mode -> DARK, PICTURE_OFF, PrimaryPipes 0. */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    boundary_steps=0;fail_step=8;fault_triggered=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)<0);
+    CHECK(fault_triggered && r.Outcome==BC250_PATH_DARK && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);balanced();
+    /* Failed WddmPrimaryExclusiveEnd after complete change -> INCOMPLETE, SYNC_LOST. */
+    reset(BC250_SINK_HDMI);primary_end_fail=1;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_IO_DEVICE_ERROR);
+    CHECK(r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_SYNC_LOST);
+    CHECK(primary_locks==1 && primary_enters==primary_exits+1 && !operation_locks && !spin_locks && !fp_saved);
+    reset(BC250_SINK_HDMI);
+}
+static void preserve_inherited_compare(void)
+{
+    BC250_PATH_RESULT r;
+    BC250_TARGET_TIMING fw,edidNear,edidFar,edidBlank;
+    unsigned before;
+    reset(BC250_SINK_HDMI);
+    fw=snapshot.Sink.Targets[0]; /* 1920x1080, 148500 kHz */
+    edidNear=fw;edidNear.PixelClockKhz=fw.PixelClockKhz+742; /* 742*200=148400 <= 148500 (within 0.5%) */
+    edidFar=fw;edidFar.PixelClockKhz=fw.PixelClockKhz+743;   /* 743*200=148600 > 148500 (outside 0.5%) */
+    edidBlank=fw;edidBlank.HBlank+=8;
+    snapshot.Sink.TargetCount=4;
+    snapshot.Sink.Targets[0]=fw;snapshot.Sink.Targets[1]=edidNear;
+    snapshot.Sink.Targets[2]=edidFar;snapshot.Sink.Targets[3]=edidBlank;
+    /* Mark link as active on the firmware's inherited timing. */
+    link.Active=TRUE;link.Current.Valid=TRUE;link.Current.Inherited=TRUE;link.Current.Timing=fw;
+    /* PRESERVE_INHERITED within 0.5%: INHERITED, KEPT, PrimaryPipes 1, zero writes. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_INHERITED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
+    CHECK(primary_enters==before && link.AdoptedTiming.HActive==edidNear.HActive && link.Current.Inherited);balanced();
+    /* Subsequent ordinary commit with the adopted EDID timing: UNCHANGED, KEPT, zero writes. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
+    CHECK(primary_enters==before);balanced();
+    /* Different blanking with PRESERVE_INHERITED: not inherited, full commit. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidBlank,edidBlank.HActive,edidBlank.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);
+    CHECK(primary_enters==before+1 && !link.Current.Inherited);balanced();
+    /* Re-arm inherited state and test outside 0.5% -> full commit, clears inherited. */
+    reset(BC250_SINK_HDMI);
+    snapshot.Sink.TargetCount=3;
+    snapshot.Sink.Targets[0]=fw;snapshot.Sink.Targets[1]=edidNear;snapshot.Sink.Targets[2]=edidFar;
+    link.Active=TRUE;link.Current.Valid=TRUE;link.Current.Inherited=TRUE;link.Current.Timing=fw;
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidFar,edidFar.HActive,edidFar.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && primary_enters==before+1);
+    CHECK(!link.Current.Inherited);balanced();
+    /* Once driver-owned (!Current.Inherited), PRESERVE_INHERITED with a near timing is NOT inherited. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && primary_enters==before+1);balanced();
+    /* Exact match when driver-owned returns UNCHANGED, not INHERITED. */
+    before=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&edidNear,edidNear.HActive,edidNear.VActive,
+        D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && primary_enters==before);balanced();
+}
+static void blank_until_plane(void)
+{
+    BC250_PATH_RESULT r;
+    const BC250_TARGET_TIMING* t;
+    unsigned before;
+    /* Full Apply with BLANK_UNTIL_PLANE: OTG blanked, HUBP unblanked, CommitBlankPending=1, SourceVisible=TRUE. */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1);
+    CHECK(otg_blank && !plane_blank && device.CommitBlankPending==1 && device.SourceVisible);balanced();
+    /* Same timing with BLANK_UNTIL_PLANE: blanks OTG under primary lock without rewriting timing -> PLANE_PLAN/DRIVER,
+     * and invalidates the old primary so WddmWriterEndLocked cannot re-flip and lift CommitBlankPending. */
+    otg_blank=0;device.CommitBlankPending=0;before=apply_count;last_invalidate=0;
+    {unsigned starts_before=audio_starts;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_PLANE_PLAN && r.Picture==BC250_PATH_PICTURE_DRIVER && r.PrimaryPipes==1);
+    CHECK(otg_blank && device.CommitBlankPending==1 && apply_count==before && last_invalidate==1);
+    CHECK(audio_starts==starts_before);balanced();}
+    /* Same timing with BLANK_UNTIL_PLANE when WddmPrimaryExclusiveEnd fails after blanking -> BC250_PATH_INCOMPLETE. */
+    otg_blank=0;device.CommitBlankPending=0;primary_end_fail=1;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_IO_DEVICE_ERROR);
+    CHECK(r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_DRIVER && otg_blank);
+    primary_end_fail=0;primary_locks=0;primary_exits=primary_enters;
+    /* Ordinary commit without BLANK_UNTIL_PLANE on new timing: OTG not blanked, CommitBlankPending=0. */
+    snapshot.Sink.Targets[0].PixelClockKhz=148510;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(!otg_blank && !device.CommitBlankPending);balanced();
+    /* PRESERVE_INHERITED|BLANK_UNTIL_PLANE matching firmware timing: INHERITED, no blank! */
+    reset(BC250_SINK_HDMI);t=&snapshot.Sink.Targets[0];
+    link.Active=TRUE;link.Current.Valid=TRUE;link.Current.Inherited=TRUE;link.Current.Timing=*t;
+    otg_blank=0;device.CommitBlankPending=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_INHERITED && r.Picture==BC250_PATH_PICTURE_KEPT);
+    CHECK(!otg_blank && !device.CommitBlankPending);balanced();
+    /* Detach clears CommitBlankPending. */
+    device.CommitBlankPending=1;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_OFF && !device.CommitBlankPending);balanced();
+    /* !VidPnFlipEnabled must not hold CommitBlankPending or blank OTG on full Apply or same-timing path. */
+    reset(BC250_SINK_HDMI);device.VidPnFlipEnabled=0;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(!otg_blank && !device.CommitBlankPending);balanced();
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT && !otg_blank && !device.CommitBlankPending);
+    balanced();
+    /* Apply with BLANK_UNTIL_PLANE must preserve prior OS SourceVisible=FALSE (StartVisibilityPending=0). */
+    reset(BC250_SINK_HDMI);device.StartVisibilityPending=0;device.SourceVisible=FALSE;t=&snapshot.Sink.Targets[0];
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+        BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+    CHECK(otg_blank && !device.SourceVisible);balanced();
+    /* Rollback when a second modeset fails while CommitBlankPending==1 must keep CommitBlankPending==1,
+     * OTG blanked, DPG off (!output_black), and SourceVisible==TRUE so the next OS flip can unblank. */
+    {
+        BC250_TARGET_TIMING modeB={148510,1920,280,88,44,1080,45,4,5,0};
+        reset(BC250_SINK_HDMI);
+        snapshot.Sink.TargetCount=2;snapshot.Sink.Targets[1]=modeB;
+        t=&snapshot.Sink.Targets[0];
+        CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
+            BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
+        CHECK(otg_blank && !output_black && device.CommitBlankPending==1 && device.SourceVisible);balanced();
+        fail_step=boundary_steps+12; /* fail inside Apply of modeB after DisableOwned so rollback replays modeA */
+        CHECK(ConnectorLinkCommitResult(&device,&snapshot,&modeB,modeB.HActive,modeB.VActive,D3DKMDT_VPPS_IDENTITY,
+            BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)!=STATUS_SUCCESS);
+        fail_step=0;
+        CHECK(r.Outcome==BC250_PATH_RECOVERED);
+        CHECK(otg_blank && !output_black && device.SourceVisible && device.CommitBlankPending==1);balanced();
+    }
+}
 int main(void)
 {
     end_failure_propagation();
@@ -1944,6 +2242,10 @@ int main(void)
     hbr2_admission();hbr2_commit();hbr2_training_fallback();dto_check();dto_window();inherited_hbr2();
     philips_hbr2();
     field_dp_monitors();
+    plan_classes();
+    commit_result_outcomes();
+    preserve_inherited_compare();
+    blank_until_plane();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }

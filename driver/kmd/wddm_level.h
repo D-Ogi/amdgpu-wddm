@@ -85,6 +85,7 @@ enum bc250_wddm_level_clamp {
     BC250_WDDM_CLAMP_INVALID = 1,
     BC250_WDDM_CLAMP_INTERFACE = 2,
     BC250_WDDM_CLAMP_OS = 3,
+    BC250_WDDM_CLAMP_DISPLAY_IP = 4,
 };
 
 typedef struct BC250_WDDM_LEVEL_ANSWER {
@@ -103,7 +104,7 @@ static __inline const char* Bc250WddmLevelSourceName(unsigned long Source)
 static __inline const char* Bc250WddmLevelClampName(unsigned long Clamp)
 {
     return Clamp == BC250_WDDM_CLAMP_INVALID ? "invalid" : Clamp == BC250_WDDM_CLAMP_INTERFACE ? "interface"
-         : Clamp == BC250_WDDM_CLAMP_OS ? "os" : "none";
+         : Clamp == BC250_WDDM_CLAMP_OS ? "os" : Clamp == BC250_WDDM_CLAMP_DISPLAY_IP ? "display-ip" : "none";
 }
 
 static __inline int Bc250WddmLevelKnown(unsigned long Level)
@@ -168,4 +169,21 @@ static __inline BC250_WDDM_LEVEL_ANSWER Bc250WddmLevelResolve(int Present, unsig
         r.Clamp = clampWhy;
     }
     return r;
+}
+
+/* Lower an already-resolved answer when a hardware row caps the WDDM level (for example, a display IP row with
+ * SetTimings == NONE caps at WDDM 2.1). Never lowers below BC250_WDDM_LEVEL_FLOOR and leaves answers already at
+ * or below Cap untouched. */
+static __inline void Bc250WddmLevelCap(BC250_WDDM_LEVEL_ANSWER* Answer, unsigned long Cap, unsigned long ClampWhy)
+{
+    unsigned long i;
+    if (Cap < BC250_WDDM_LEVEL_FLOOR) Cap = BC250_WDDM_LEVEL_FLOOR;
+    if (Cap < Answer->Ceiling) Answer->Ceiling = Cap;
+    if (Answer->Level > Cap) {
+        Answer->Level = BC250_WDDM_LEVEL_FLOOR;
+        for (i = 0; i < BC250_WDDM_LEVEL_SET_COUNT; i++)
+            if (Bc250WddmLevels[i] <= Cap) Answer->Level = Bc250WddmLevels[i];
+        Answer->Source = BC250_WDDM_LEVEL_FROM_CLAMP;
+        Answer->Clamp = ClampWhy;
+    }
 }

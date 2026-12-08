@@ -54,6 +54,7 @@ typedef struct _BC250_DEVICE {
     int Started,ModeActive,SourceVisible,CommitSeen,PresentSeen,FullWddm,SystemDisplayReady;
     volatile long DcnVsyncArmed;
     volatile long StartVisibilityPending;
+    volatile long CommitBlankPending;
     BOOLEAN InheritedSignalValid;
     BOOLEAN PostDisplayStopAttempted;
     NTSTATUS PostDisplayStopStatus;

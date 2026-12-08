@@ -7,6 +7,7 @@
 #include "regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "plane_format.h"
+#include "dcn_caps.h"            /* BD-407: the display IP row that opens the plane formats of a start */
 #include "dcn_translate.h"
 #include "dcn_scale.h"           /* BD-223: BC250_SCALER_PLAN */
 typedef unsigned long ULONG;
@@ -24,6 +25,7 @@ typedef struct { ULONGLONG Physical; ULONG Pitch; LONGLONG ProgramEndQpc; BOOLEA
 /* BD-195: DcnLinkSurfaceAdopt's values (d3dukmdt.h, bc250kmd.h). */
 #define D3DDDIFMT_A8R8G8B8 21
 #define BC250_CHILD_UID 0x250001
+#define UNIT_A_PCI_ID 0x13FE1002ul      /* configuration dword 0 of unit A: device 13FE, vendor 1002 */
 typedef struct { NTSTATUS Status; ULONG InterruptBefore, InterruptCleared, PendingBefore, PendingAfter; BOOLEAN Fresh; } BC250_DCN_WITNESS_ARM;
 typedef struct { ULONG Interrupt, Low1, High1, High2, Low2; ULONGLONG Earliest1, Earliest2; BOOLEAN Event; } BC250_DCN_WITNESS_READ;
 #define FIELD_OFFSET(type, field) offsetof(type, field)
@@ -49,7 +51,8 @@ typedef struct {
 typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     struct { BOOLEAN PipeChanged, InheritedFixed; ULONG InheritedSupport; } Modeset;
     void *Mmio;
-    BOOLEAN DcnWriteEnabled, VramEnabled, DcnFirmwareKnown, DcnDiverged;
+    BOOLEAN DcnWriteEnabled, VramEnabled, DcnFirmwareKnown, DcnDiverged, DcnBlanked, SourceVisible;
+    volatile LONG StartVisibilityPending, CommitBlankPending;
     ULONG SourceWidth, SourceHeight;
     struct { ULONG Width, Height, Pitch, ColorFormat, TargetId; LARGE_INTEGER PhysicAddress; } Post, RuntimePost;
     void *Framebuffer, *RuntimeFramebuffer;
@@ -62,6 +65,8 @@ typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     volatile LONG DcnFormatRefused, DcnFlipRefused, DcnFormatChanges, DcnFlipsHardware, DcnSurfaceSequence;
     ULONG DcnFirmwareSurfaceConfig, DcnFirmwareHubpretControl, DcnFirmwareCnvcFormat;
     BOOLEAN DcnPlaneFormats; ULONG DcnPlaneFormat;
+    BOOLEAN DcnPrimary64;        /* BD-407: the 64-bit plan class of the start, from the display IP row */
+    ULONG PciId;                /* BD-407: configuration dword 0, the key of the display IP row (dcn_caps.h) */
     BOOLEAN DcnPipeConnector; ULONG DcnPipeDetPlane1;   /* BD-197: the connector commit's DET plane-1 base */
     volatile LONG DcnImmediateFlips, DcnImmediateSameFrame;
     volatile LONG DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_OUTCOMES];
@@ -117,7 +122,7 @@ static void TestGuardLog(const char *format, ...)
 static struct {
     unsigned ack_after, stalls, reads, writes, address_writes, triggers, format_writes, capture_reads;
     int locked, acknowledged, quiet;
-    ULONG flip, surface, pitch, high;
+    ULONG flip, surface, pitch, high, blank;
     ULONG config, crossbar, cnvc, control, mpcc, lut;   /* M15.14: the plane format registers */
     ULONGLONG latched;
     /* BD-170, the observation after an immediate flip: QPC at 10 MHz, moved 1 us by each stall; the pending bit
@@ -248,6 +253,11 @@ static NTSTATUS MmioDcnRead(const BC250_DEVICE *d, ULONG reg, ULONG *value)
         else { CHECK(reg == BC250_REG_DMU_OTG0_OTG_STATUS_POSITION); *value = model.position; }
         return STATUS_SUCCESS;
     }
+    if (reg == BC250_REG_DMU_OTG0_OTG_BLANK_CONTROL) {
+        CHECK(!model.locked);
+        *value = model.blank;
+        return STATUS_SUCCESS;
+    }
     if (reg == BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK) {
         CHECK(model.locked);
         model.reads++;
@@ -305,6 +315,11 @@ static NTSTATUS MmioDcnWriteEx(const BC250_DEVICE *d, ULONG reg, ULONG value, BO
     CHECK(quiet == model.quiet);
     CHECK(!model.observing);
     model.writes++;
+    if (reg == BC250_REG_DMU_OTG0_OTG_BLANK_CONTROL) {
+        CHECK(!model.locked && quiet);
+        model.blank = value;
+        return STATUS_SUCCESS;
+    }
     if (reg == BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK) {
         CHECK(value == 0 || value == 1);
         model.locked = value != 0;
@@ -729,8 +744,11 @@ static void PlaneFormatsOpenAgrees(void)
     BOOLEAN wrote, open, posted;
     ULONGLONG physical;
     NTSTATUS status;
-    unsigned state, opened = 0;
+    unsigned state, opened = 0, offered = 0;
     for (state = 0; state < 16; state++) {
+        /* BD-407: the source mode list of the start (display_modes.h) reads the same rule through
+           Bc250PlaneFormatsOffered, from the two facts that the start sets. */
+        const int listed = Bc250PlaneFormatsOffered(!(state & 1), (state & 2) != 0);
         if ((state & 8) && !(state & 4)) continue;
         posted = !(state & 8);
         PlaneFormatsStates(&d, state);
@@ -739,12 +757,23 @@ static void PlaneFormatsOpenAgrees(void)
         PlaneFormatsStates(&d, state);
         open = DcnPlaneFormatsOpen(&d);
         CHECK(open == (!(state & 1) && ((state & 4) ? posted : !(state & 2))));
+        CHECK(open == (BOOLEAN)Bc250PlaneFormatsOpen(!(state & 1), (state & 2) != 0, (state & 4) != 0, posted));
         opened += open ? 1 : 0;
         status = DcnFlipSourceAddress(&d, 0x101000, 256, BC250_PLANE_FORMAT_ABGR8888, 4096, FALSE, &physical, &wrote);
         CHECK(open ? (status == STATUS_SUCCESS && wrote && d.DcnFormatChanges == 1) :
                      (status == STATUS_NOT_SUPPORTED && !wrote && model.writes == 0));
+        /* A format of the list is one that the actual flip programs in each state with a surface: the inherited
+           mode, and a posted runtime mode. A state without a surface takes no flip of the firmware's format
+           either (above), so it is no state of the list. */
+        if (listed && posted) CHECK(status == STATUS_SUCCESS && wrote && d.DcnFormatChanges == 1);
+        /* And a start that is not listed has a state with a surface where the flip refuses the format: its
+           inherited mode. So the list takes no format from a start that shows it in each state. */
+        if (!listed && !(state & 4)) CHECK(status == STATUS_NOT_SUPPORTED && !wrote);
+        offered += listed ? 1 : 0;
     }
     CHECK(opened == 3);   /* the free inherited pipe, and a posted runtime mode over either inherited pipe */
+    CHECK(offered == 3);  /* the decoded format on the free inherited pipe: its inherited mode and its runtime mode,
+                             with and without a surface */
 }
 static void WitnessQualification(void)
 {
@@ -1190,7 +1219,7 @@ int main(void)
         BC250_DEVICE fmt = {0};
         BC250_PLANE_REGISTERS regs;
         ULONG f;
-        fmt.Mmio = &model;
+        fmt.Mmio = &model; fmt.PciId = UNIT_A_PCI_ID;
         memset(&model,0,sizeof(model));
         model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
         CHECK(!DcnPlaneFormatRegisters(&fmt, BC250_PLANE_FORMAT_ARGB8888, &regs));   /* nothing captured yet */
@@ -1199,6 +1228,10 @@ int main(void)
         CHECK(fmt.DcnPlaneFormats && fmt.DcnPlaneFormat == BC250_PLANE_FORMAT_ARGB8888);
         CHECK(fmt.DcnFirmwareSurfaceConfig == fwConfig && fmt.DcnFirmwareHubpretControl == fwCrossbar &&
               fmt.DcnFirmwareCnvcFormat == fwCnvc);
+        /* BD-407: the row of unit A has no 64-bit plan class, so the start that decodes plans a 32-bit primary
+         * only. The answer is that of the row function for the id of the start, with no witness. */
+        CHECK(!fmt.DcnPrimary64);
+        CHECK(fmt.DcnPrimary64 == (BOOLEAN)Bc250DcnCapsPrimaryPlanned(Bc250DcnCapsForPciId(UNIT_A_PCI_ID), 8u, 0));
         DcnCaptureFirmwareFormat(&fmt);                      /* once per start */
         CHECK(model.capture_reads == 6);
         /* ARGB8888 is the firmware's value itself, bit for bit: restoring is a flip to it. */
@@ -1238,7 +1271,7 @@ int main(void)
             unsigned i;
             for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
                 BC250_DEVICE other = {0};
-                other.Mmio = &model;
+                other.Mmio = &model; other.PciId = UNIT_A_PCI_ID;
                 memset(&model,0,sizeof(model));
                 model.config = bad[i][0]; model.crossbar = bad[i][1]; model.cnvc = bad[i][2];
                 DcnCaptureFirmwareFormat(&other);
@@ -1251,9 +1284,46 @@ int main(void)
         /* No BAR5: no read at all. */
         {
             BC250_DEVICE none = {0};
+            none.PciId = UNIT_A_PCI_ID;
             memset(&model,0,sizeof(model));
             DcnCaptureFirmwareFormat(&none);
             CHECK(!none.DcnPlaneFormats && model.capture_reads == 0);
+        }
+        /* BD-407: the format fields and their values are those of one display IP. A device whose row of
+         * dcn_caps.h does not prove a 32-bit primary in another format keeps the firmware's format: the start
+         * reads no format register and decodes nothing, so the flip, the caps trailer and the source mode list
+         * all answer no (plane_format.h Bc250PlaneFormatsOpen). The firmware's plane here is unit A's, which
+         * decodes on unit A's id above. A failed read of the identity is id 0. */
+        {
+            static const ULONG noRow[] = { 0ul, 0x15BF1002ul, 0x13FE1022ul, 0x100213FEul };
+            unsigned i;
+            for (i = 0; i < sizeof(noRow) / sizeof(noRow[0]); i++) {
+                BC250_DEVICE other = {0};
+                other.Mmio = &model; other.PciId = noRow[i];
+                memset(&model,0,sizeof(model));
+                model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
+                CHECK(Bc250DcnCapsForPciId(noRow[i]) == NULL);
+                DcnCaptureFirmwareFormat(&other);
+                CHECK(!other.DcnPlaneFormats && other.DcnPlaneFormat == BC250_PLANE_FORMAT_NONE);
+                CHECK(!other.DcnPrimary64);
+                CHECK(model.capture_reads == 0 && model.writes == 0);
+                CHECK(!DcnPlaneFormatRegisters(&other, BC250_PLANE_FORMAT_ABGR8888, &regs));
+                CHECK(!DcnPlaneFormatsOpen(&other));
+                CHECK(!Bc250PlaneFormatsOffered(other.DcnPlaneFormats, 0));
+            }
+            /* The positive control of the same loop: each id of the DCN 2.0.1 row decodes. */
+            {
+                static const ULONG row201[] = { 0x13FE1002ul, 0x143F1002ul, 0x13DB1002ul };
+                for (i = 0; i < sizeof(row201) / sizeof(row201[0]); i++) {
+                    BC250_DEVICE other = {0};
+                    other.Mmio = &model; other.PciId = row201[i];
+                    memset(&model,0,sizeof(model));
+                    model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
+                    DcnCaptureFirmwareFormat(&other);
+                    CHECK(other.DcnPlaneFormats && model.capture_reads == 6 && model.writes == 0);
+                    CHECK(DcnPlaneFormatsOpen(&other));
+                }
+            }
         }
     }
     {
@@ -1286,6 +1356,55 @@ int main(void)
     WriterBridge();
     WriterBridgeAfterDetach();
     RuntimeModeFormats();
+    /* Commit (d): first OS plane flip lifts CommitBlankPending by clearing OTG blank bits, never bypassing
+     * StartVisibilityPending or SourceVisible=FALSE, and never on a driver bridge flip. */
+    {
+        BC250_DEVICE dev = {0};
+        ULONGLONG phys = 0;
+        BOOLEAN wrote = FALSE;
+        const ULONGLONG appCard = UINT64_C(0x80001000000);
+        const ULONGLONG bridgeCard = UINT64_C(0x80000000000);
+        static unsigned char fakeRt[4];
+        dev.Mmio = &model; dev.VidPnFlipEnabled = 1; dev.DcnWriteEnabled = 1; dev.VramEnabled = 1;
+        dev.VramPhysical.QuadPart = 0x100000000ll; dev.VramMcBase = UINT64_C(0x80000000000);
+        dev.VramLength = 0x100000000ull; dev.SourceWidth = 1920; dev.SourceHeight = 1080;
+        dev.Post.Width = 1920; dev.Post.Height = 1080; dev.Post.Pitch = 7680;
+        dev.DcnFirmwareKnown = 1; dev.DcnFirmwareAddress = 0x100800000ull; dev.DcnFirmwarePitch = 7680;
+        dev.RuntimeFramebuffer = fakeRt; dev.RuntimeFramebufferPhysical.QuadPart = 0x100000000ll;
+        /* Case 1: DcnCommitBlankLift lifts CommitBlankPending when StartVisibilityPending=0 and SourceVisible=TRUE. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = 0x40000000u | OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
+                      OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        DcnCommitBlankLift(&dev);
+        CHECK(!dev.CommitBlankPending && !dev.DcnBlanked);
+        CHECK(model.blank == 0x40000000u);
+        /* Case 2: StartVisibilityPending=1 keeps OTG blank. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 1; dev.CommitBlankPending = 1;
+        DcnCommitBlankLift(&dev);
+        CHECK(!dev.CommitBlankPending && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+        /* Case 3: SourceVisible=FALSE keeps OTG blank. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = FALSE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        DcnCommitBlankLift(&dev);
+        CHECK(!dev.CommitBlankPending && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+        /* Case 4: Bridge flip to RuntimeFramebufferPhysical does NOT lift CommitBlankPending or OTG blank. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        CHECK(DcnFlipSourceAddress(&dev, bridgeCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        CHECK(dev.CommitBlankPending == 1 && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+        /* Case 5: DcnFlipSourceAddress itself must NOT lift CommitBlankPending (internal restore flips use it). */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = 0x40000000u | OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
+                      OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
+        CHECK(wrote && dev.CommitBlankPending == 1 && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+    }
     printf("dcn flip: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -42,6 +42,7 @@ typedef struct _BC250_DEVICE {
     PHYSICAL_ADDRESS RuntimeFramebufferPhysical;
     volatile long RuntimeDisplayChanged,RuntimePostValid;
     volatile long StartVisibilityPending;
+    volatile long CommitBlankPending;
     BOOLEAN DcnWriteEnabled,DcnFirmwareKnown,DcnDiverged,SystemDisplayReady,DcnBlanked;
     ULONG DcnFirmwarePitch,DcnCurrentPitch;
     ULONGLONG DcnFirmwareAddress,DcnCurrentAddress;

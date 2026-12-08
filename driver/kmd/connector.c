@@ -150,6 +150,21 @@ BOOLEAN ConnectorChildConnected(BC250_DEVICE* Device)
     return (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) ? FALSE : TRUE;
 }
 
+ULONG ConnectorSnapshotLinkType(BC250_DEVICE* Device)
+{
+    BC250_CONNECTOR_SNAPSHOT* s;
+    ULONG tech = (ULONG)D3DKMDT_VOT_OTHER;
+    if (!ConnectorIsEnabled(Device)) return tech;
+    tech = (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
+    s = ConnectorSnapshotAcquire(Device);
+    if (s) {
+        if (s->Sink.Kind == BC250_SINK_HDMI) tech = (ULONG)D3DKMDT_VOT_HDMI;
+        else if (s->Sink.Kind == BC250_SINK_DVI) tech = (ULONG)D3DKMDT_VOT_DVI;
+        ConnectorSnapshotRelease(s);
+    }
+    return tech;
+}
+
 // BD-341: HPD0 as it is, read only. The sense is DC_HPD_SENSE_DELAYED through the shim's own reader, and the control
 // register says whether sensing is enabled at all (DC_HPD_EN). Nothing is armed or acknowledged. A copy of the I/O
 // block, so that its counters stay the hotplug owner's.
@@ -265,6 +280,30 @@ BOOLEAN ConnectorIsConnected(BC250_DEVICE* Device)
     return connected;
 }
 
+NTSTATUS ConnectorPollHpd(BC250_DEVICE* Device)
+{
+    BC250_CONNECTOR* c = &Device->Connector;
+    unsigned long control = 0;
+    int sense = 0;
+    NTSTATUS status;
+    BOOLEAN connected;
+    KIRQL irql;
+    if (!ConnectorIsEnabled(Device) || ReadAtomic(&c->Suspended)) return STATUS_SUCCESS;
+    status = ConnectorHpdProbe(Device, &sense, &control);
+    if (!NT_SUCCESS(status)) return STATUS_SUCCESS;
+    connected = ConnectorIsConnected(Device);
+    if ((sense != 0) == connected) return STATUS_SUCCESS;
+    KeAcquireSpinLock(&c->Lock, &irql);
+    if (c->Running && c->Enabled && !c->Suspended && c->WorkItem &&
+        !ReadAtomic(&Device->RetainedPowerPhase) && Device->Dxgk.DxgkCbQueueDpc) {
+        InterlockedIncrement(&c->Generation);
+        InterlockedExchange(&c->Pending, 1);
+        (void)Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
+    }
+    KeReleaseSpinLock(&c->Lock, irql);
+    return STATUS_SUCCESS;
+}
+
 static BC250_CONNECTOR_SNAPSHOT* AllocateSnapshot(ULONG Generation)
 {
     BC250_CONNECTOR_SNAPSHOT* s = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*s), CONNECTOR_TAG);
@@ -299,6 +338,17 @@ static void Indicate(BC250_DEVICE* Device, BOOLEAN Connected, ULONG Generation)
     DXGK_CHILD_STATUS child = {0};
     NTSTATUS status;
     if (!ConnectorGenerationCurrent(Device, Generation)) return;
+    if (ConnectionChangeModelActive(Device)) {
+        ULONG tech = Connected ? ConnectorSnapshotLinkType(Device) : (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
+        status = ConnectionChangeReportMonitor(Device, BC250_CHILD_UID, Connected, tech);
+        InterlockedIncrement(&Device->Connector.Notifications);
+        if (!NT_SUCCESS(status)) InterlockedIncrement(&Device->Connector.NotifyFailures);
+        GuardLog("connector: indicate-change generation %lu connected %u tech %lu status %08lX",
+            Generation, Connected, tech, (ULONG)status);
+        ConnectorChildRecord(Device, BC250_CHILD_EVENT_INDICATE, Connected, -1, status);
+        StartHealthOutput(Device, Device->DisplayStart, Connected);
+        return;
+    }
     child.Type = StatusConnection;
     child.ChildUid = BC250_CHILD_UID;
     child.HotPlug.Connected = Connected;

@@ -104,12 +104,38 @@ static __inline const BC250_PLANE_ENCODING* Bc250PlaneEncoding(unsigned long Pla
 // guard against a table that gains a SCANOUT_PRIMARY row before this driver can program it.
 // Two callers, on purpose one function: the flip admission (scanout_admit.h) and the VidPN source mode list
 // (display_modes.h). A source mode gives its format to the primary that the next flip names, so a list that
-// offers a format this clause refuses offers a mode whose flip fails (BD-407).
+// offers a format this clause refuses offers a mode whose flip fails (BD-407). The clause is about the format
+// alone. Whether this start programs another format than the firmware's is the rule below it.
 static __inline unsigned long Bc250PlaneScanoutBytes(unsigned long Format)
 {
     const unsigned long bpp = WddmSurfaceFormatBpp(Format, BC250_SURFACE_SCANOUT);
     const BC250_PLANE_ENCODING* plane = Bc250PlaneEncoding(Bc250PlaneFormatOf(Format));
     return bpp && plane && plane->BytesPerPixel == bpp ? bpp : 0;
+}
+
+// The plane format rule of a start (BD-197, BD-407): whether a flip programs a plane format other than the
+// firmware's. Plain integers, so the host tests hold the one rule that dcn.c and display.c read.
+//   Decoded         the start read the firmware's format registers and found the encoding that it restores to
+//                   (dcn.c DcnCaptureFirmwareFormat).
+//   FixedPipe       the inherited pipe is the fixed one of the static route by selection (connector.c
+//                   ConnectorStartInherited). A flip keeps its surface layout and its format.
+//   RuntimeMode     a runtime mode of the connector commit is on screen. Its pipe is the commit's own, and its
+//                   display plan is for each format of the same pixel size (the same-size rule above).
+//   RuntimeSurface  that mode has a valid surface. While a commit or a detach has none, no flip is taken.
+static __inline int Bc250PlaneFormatsOpen(int Decoded, int FixedPipe, int RuntimeMode, int RuntimeSurface)
+{
+    if (!Decoded) return 0;
+    return RuntimeMode ? RuntimeSurface != 0 : !FixedPipe;
+}
+
+// Whether the source mode list of a start can hold a format other than the firmware's (display_modes.h). A
+// source mode gives its format to a primary, and the flip of that primary asks Bc250PlaneFormatsOpen at that
+// moment. So the answer is yes only when the rule is open in each steady state of the start: with the inherited
+// mode on screen, and with a runtime mode and its surface on screen. The start sets the two inputs (WddmStart,
+// ConnectorStart), so the list does not change under an application that read it.
+static __inline int Bc250PlaneFormatsOffered(int Decoded, int FixedPipe)
+{
+    return Bc250PlaneFormatsOpen(Decoded, FixedPipe, 0, 0) && Bc250PlaneFormatsOpen(Decoded, FixedPipe, 1, 1);
 }
 
 static __inline const char* Bc250PlaneFormatText(unsigned long PlaneFormat)

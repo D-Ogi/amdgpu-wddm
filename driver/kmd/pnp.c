@@ -47,6 +47,7 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     DpAudioInitialize(device);
     ModesetInitialize(device);
     ConnectorInitialize(device);
+    ConnectionChangeInitialize(device);
     OpmInitialize(device);                // BD-410: the OPM interface's lock
     QueryInterfaceInitialize(device);     // and the DxgkDdiQueryInterface log's
     ExInitializeFastMutex(&device->GartLock);
@@ -168,6 +169,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     device->StopDone=FALSE; // Only an admitted start may require hardware unwind.
     device->SourceVisible=FALSE;
     InterlockedExchange(&device->StartVisibilityPending,1);
+    InterlockedExchange(&device->CommitBlankPending,0);
     device->DisplayReservationEnd=0;
     device->RuntimeFramebufferLength=0;
     device->RuntimePostValid=0;
@@ -176,6 +178,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     device->ColdScanoutBytes=0;
     device->FirmwarePipesHeld=0;
     ConnectorChildBegin(device);   // BD-341: before dxgkrnl can ask for the child relations of this start
+    ConnectionChangeStartReset(device);
 
     StartHealthBegin(device,WddmFullTableSelected());
     CuModeBegin(device);
@@ -184,6 +187,9 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // compiled at the newest layout: copy what was given, not what we could hold.
     RtlZeroMemory(&device->Dxgk, sizeof(device->Dxgk));
     RtlCopyMemory(&device->Dxgk, DxgkInterface, min((SIZE_T)DxgkInterface->Size, sizeof(device->Dxgk)));
+    // Read PCI identity before WddmLevelStart so the display IP row can cap the WDDM level when its SetTimings
+    // state is NONE.
+    PnpReadIdentity(device);
     // The DXGK_DRIVERCAPS.WDDMVersion of this start (ADR 0019 stage B4): fixed before dxgkrnl first asks for it.
     WddmLevelStart(device);
 
@@ -316,7 +322,6 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     GpuMemStart(device);    // same rule
     GfxStart(device);       // same rule
     IhStart(device);        // same rule
-    PnpReadIdentity(device);
     // WddmStart and GpuStartupInitialize name their own sub-steps inside this one (GuardStartSubStep).
     GuardStartStep(L"WddmStart");
     status = WddmStart(device);
@@ -438,6 +443,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     }
     // The next display owner needs a visible handoff. This also unwinds a failed start before the first OS TRUE.
     InterlockedExchange(&device->StartVisibilityPending,0);
+    InterlockedExchange(&device->CommitBlankPending,0);
     DcnCursorStop(device);  // the hardware pointer off before any owner below changes the pipe (dcn_cursor.c)
     wasStarted=device->Started;
     HangDetectorStop();     // first: a stop may legitimately wait, and the detector must not judge it
@@ -528,6 +534,7 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
              InterlockedCompareExchange(&device->RuntimePostValid,0,0));
     // The next owner needs a visible handoff: the startup hold (BD-179) ends here, before the target below.
     InterlockedExchange(&device->StartVisibilityPending,0);
+    InterlockedExchange(&device->CommitBlankPending,0);
     // The next owner gets no hardware pointer of ours, and the link the handoff may enable below does not bring it back.
     DcnCursorStop(device);
     // dispmprt.md, required steps 2, 5 and 6 (connector_link.c, ConnectorLinkHandoff): a target with no display
