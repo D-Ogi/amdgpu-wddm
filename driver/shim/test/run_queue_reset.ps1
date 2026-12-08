@@ -62,9 +62,9 @@ if ($KiqWrConfirm) {
     $source = $source.Replace($live, 'cmd = WR_CONFIRM;')
 }
 if ($ForbiddenResetBit) {
-    $live = 'sr = (sr & ~BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) | reset_mask;'
+    $live = 'sr = reset_mask & ~(u32)BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK;'
     if (-not $source.Contains($live)) { throw 'negative control: the GRBM_SOFT_RESET mask line moved' }
-    $source = $source.Replace($live, 'sr = (sr & ~BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) | reset_mask | GRBM_SOFT_RESET__SOFT_RESET_RLC_MASK;')
+    $source = $source.Replace($live, 'sr = (reset_mask & ~(u32)BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) | GRBM_SOFT_RESET__SOFT_RESET_RLC_MASK;')
 }
 if ($IgnoreWedgedPipe) {
     $live = 'if (hqd_stuck || pipe_wedged) {'

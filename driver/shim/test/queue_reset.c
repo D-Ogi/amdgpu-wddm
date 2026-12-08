@@ -77,6 +77,9 @@ static struct amdgpu_ring *g_kiq, *g_kcq, *g_kgq;
 	 GRBM_SOFT_RESET__SOFT_RESET_RLC_MASK | \
 	 GRBM_SOFT_RESET__SOFT_RESET_CPC_MASK | \
 	 GRBM_SOFT_RESET__SOFT_RESET_CPF_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_CAC_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_CPAXI_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_EA_MASK | \
 	 GRBM_SOFT_RESET__SOFT_RESET_SDMA0_MASK | \
 	 GRBM_SOFT_RESET__SOFT_RESET_SDMA1_MASK)
 #define CP_ME_CNTL_HALT_ALL \
@@ -98,6 +101,7 @@ static u32 g_cp_soft_reset_cntl_writes, g_cp_soft_reset_cntl_last;
 static u32 g_cp_me_cntl_writes, g_cp_me_cntl_last;
 static u32 g_sreset_frees_stage, g_sreset_asserted_mask;
 static u32 g_sreset_kiq_test_saw_clean_state;
+static u32 g_cpc_busy_reads, g_cpc_busy_value, g_cpc_status_reads, g_udelay_us;
 static unsigned int g_ring_tests, g_silent_test;	/* 1-based index of the ring test that fails */
 static int g_select_left_set;
 static u32 g_dequeue_writes, g_dequeue_last, g_fallback_frees;	/* the compute fallback of 5.3 */
@@ -141,6 +145,15 @@ unsigned int bc250_shim_rreg(struct amdgpu_device *adev, unsigned int i)
 		if (g_vmid_reset_polls_until_clear != 0xFFFFFFFFu)
 			g_vmid_reset_polls_until_clear--;
 		return g_vmid_reset_sticky_value;
+	}
+	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_CPC_STATUS)) {
+		g_cpc_status_reads++;
+		if (g_cpc_busy_reads > 0) {
+			if (g_cpc_busy_reads != 0xFFFFFFFFu)
+				g_cpc_busy_reads--;
+			return g_cpc_busy_value;
+		}
+		return g_regs[i];
 	}
 	return i < 0x40000u ? g_regs[i] : 0;
 }
@@ -270,7 +283,7 @@ int bc250_shim_mem_alloc(struct amdgpu_device *adev, enum bc250_mem_domain domai
 void bc250_shim_mem_free(struct amdgpu_device *adev, struct bc250_mem *m)
 { (void)adev; if (m) memset(m, 0, sizeof(*m)); }
 
-void bc250_shim_udelay(unsigned int usec) { (void)usec; }
+void bc250_shim_udelay(unsigned int usec) { g_udelay_us += usec; }
 
 void bc250_shim_log(int level, void *dev, const char *fmt, ...)
 {
@@ -366,6 +379,10 @@ static void model_reset(void)
 	g_sreset_frees_stage = 0;
 	g_sreset_asserted_mask = 0;
 	g_sreset_kiq_test_saw_clean_state = 0;
+	g_cpc_busy_reads = 0;
+	g_cpc_busy_value = 0;
+	g_cpc_status_reads = 0;
+	g_udelay_us = 0;
 	g_wlog_n = 0;
 	g_kiq_rptr_wb = 0;
 	g_ring_tests = 0;
@@ -713,6 +730,9 @@ static void case_kgq_soft_reset(u32 frees_stage, unsigned int silent_kiq, u32 cp
 		check(res.sreset_before.grbm_status == 0xA2713028u &&
 		      res.sreset_before.cp_cpc_status == cpc_status,
 		      "pre-reset witnesses captured even when skipped");
+		if (cpc_status != 0)
+			check(g_cpc_status_reads > 1u,
+			      "persistent CPC busy was polled across the settle window before skipping");
 		check(g_kiq_mem[8] == 0xCCCCCCCCu && g_kgq->wptr == 0x80,
 		      "no MAP_QUEUES and gfx ring untouched when Phase 3 skipped");
 		return;
@@ -849,6 +869,51 @@ static void case_kgq_wedged_pipe_after_idle_hqd(u32 frees_stage, u32 grbm_status
 	}
 }
 
+/* Run 3518 scenario: CP_GFX_HQD_ACTIVE and CP_VMID_RESET clear via KIQ while 3D pipe stays
+ * wedged (GRBM_STATUS = 0xA2713028), and CP_CPC_STATUS is transiently 0xA0000002 right after KIQ
+ * finishes WRITE_DATA before settling to 0x00000000 on read 4. Also seeds GRBM_SOFT_RESET with
+ * 0xFFFFFFFF to prove clean write (no RMW of forbidden/stray bits) and clean 0 deassert. */
+static void case_kgq_transient_cpc_busy(void)
+{
+	struct bc250_qreset_result res;
+	struct amdgpu_device *adev = &g_adev;
+	int r;
+
+	printf("\ngfx: Phase 3b Run 3518 transient CP_CPC_STATUS=0xA0000002 settles to 0 on read 4\n");
+	model_reset();
+	g_gfx_hqd_polls_until_idle = 1;	/* step 1 reads 1; step 3 poll reads 0 immediately */
+	g_vmid_reset_polls_until_clear = 0;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmGRBM_STATUS)] = 0xA2713028u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_STAT)] = 0u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmCP_CPC_STATUS)] = 0u;
+	g_regs[SOC15_REG_OFFSET(GC, 0, mmGRBM_SOFT_RESET)] = 0xFFFFFFFFu;
+	g_cpc_busy_reads = 3;
+	g_cpc_busy_value = 0xA0000002u;
+	g_sreset_frees_stage = 1u;
+
+	r = bc250_gfx_reset_kgq(g_kgq, 5, &res);
+	check(r == 0 && res.step == BC250_QRESET_STEP_DONE,
+	      "transient CP_CPC_STATUS settles and reset completes to DONE");
+	check(res.soft_reset == BC250_QRESET_SRESET_IDLE &&
+	      res.soft_reset_mask == GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK,
+	      "Stage 1 SOFT_RESET_GFX ran and cleared the wedged 3D pipe");
+	check(res.sreset_before.cp_cpc_status == 0u && g_cpc_status_reads >= 4u,
+	      "CP_CPC_STATUS was polled past 3 transient busy reads and recorded settled 0");
+	check(g_grbm_soft_reset_writes == 2u &&
+	      g_grbm_soft_reset_ever_bits == GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK &&
+	      g_grbm_soft_reset_last == 0u,
+	      "GRBM_SOFT_RESET wrote SOFT_RESET_GFX cleanly and deasserted to 0 (no 0xFFFFFFFF RMW)");
+	check((g_grbm_soft_reset_ever_bits & GRBM_SOFT_RESET_FORBIDDEN_MASK) == 0u,
+	      "forbidden GRBM_SOFT_RESET bits (incl. CAC/CPAXI/EA) never written");
+	check(res.sreset_after.grbm_status == 0x00003028u,
+	      "post-reset GRBM_STATUS records unwedged 3D pipe");
+	check(ring_test_at(g_kgq_mem) && g_kgq->wptr == RING_TEST_WORDS,
+	      "gfx ring passes Steps 4-6 and restarts at 0");
+	check(g_grbm_cntl == 0 && g_rlc_safe_active == 0 &&
+	      g_rlc_safe_enter_writes == g_rlc_safe_exit_writes,
+	      "selectors and RLC_SAFE_MODE clean after Phase 3b recovery");
+}
+
 static void case_soft_reset_non_gc10(void)
 {
 	struct bc250_qreset_result res;
@@ -926,8 +991,10 @@ int main(int argc, char **argv)
 	case_kgq_soft_reset(1u, 0u, 0x1u, 0);	/* Negative control: CP_CPC_STATUS != 0 skips */
 	case_kgq_soft_reset(1u, 0u, 0u, 1);	/* Negative control: KIQ rptr != wptr skips */
 	case_kgq_wedged_pipe_after_idle_hqd(1u, 0xA2713028u);	/* dump-3506: idle HQD + wedged 3D pipe -> SOFT_RESET_GFX clears */
+	case_kgq_wedged_pipe_after_idle_hqd(1u, GRBM_STATUS__GE_BUSY_MASK);	/* GE_BUSY alone triggers soft reset */
 	case_kgq_wedged_pipe_after_idle_hqd(0u, 0xA2713028u);	/* dump-3506: wedged 3D pipe stays stuck -> STEP_HQD refusal */
 	case_kgq_wedged_pipe_after_idle_hqd(1u, GRBM_STATUS__SPI_BUSY_MASK | GRBM_STATUS__TA_BUSY_MASK); /* compute-only bits -> no soft reset */
+	case_kgq_transient_cpc_busy();		/* Run 3518: transient CP_CPC_STATUS=0xA0000002 settles on read 4 */
 	case_soft_reset_non_gc10();		/* Negative control: non-GC10 IP skips */
 	printf("\ngfx: each step fails in turn\n");
 	case_kgq_fail(1, BC250_QRESET_STEP_VMID_RESET, "a silent KIQ after the VMID reset fails at VMID_RESET");

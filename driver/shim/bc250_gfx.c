@@ -2175,7 +2175,8 @@ static u32 bc250_gfx_hqd_poll_inactive(struct amdgpu_device *adev, u32 *active_o
 	 GRBM_STATUS__BCI_BUSY_MASK | GRBM_STATUS__SX_BUSY_MASK | \
 	 GRBM_STATUS__TA_BUSY_MASK | GRBM_STATUS__DB_BUSY_MASK | \
 	 GRBM_STATUS__CB_BUSY_MASK | GRBM_STATUS__GDS_BUSY_MASK | \
-	 GRBM_STATUS__SPI_BUSY_MASK | GRBM_STATUS__GE_BUSY_NO_DMA_MASK)
+	 GRBM_STATUS__SPI_BUSY_MASK | GRBM_STATUS__GE_BUSY_MASK | \
+	 GRBM_STATUS__GE_BUSY_NO_DMA_MASK)
 
 /* Strictly-3D fixed-function GRBM_STATUS busy bits (excluding SPI/TA/GDS which compute queues
  * on MEC can also occupy). After a GFX ring drains or CP_VMID_RESET clears, any of these bits
@@ -2219,15 +2220,38 @@ static u32 bc250_gfx_sreset_poll_settled_us(struct amdgpu_device *adev, u32 budg
 
 /* Allowed and strictly forbidden GRBM_SOFT_RESET bits for GFX-only soft reset on GC 10.x.
  * NEVER touch CP (resets both GFX and Compute/KIQ), RLC (breaks M44/M53), CPC (kills KIQ/compute),
- * CPF (shared GFX+CMP fetcher: CP_CPF_STATUS carries CPF_CMP_BUSY/CPC_CPF_BUSY), or SDMA0/1. */
+ * CPF (shared GFX+CMP fetcher: CP_CPF_STATUS carries CPF_CMP_BUSY/CPC_CPF_BUSY), CAC, CPAXI, EA,
+ * or SDMA0/1. */
 #define BC250_GRBM_SOFT_RESET_GFX_ALLOWED_MASK \
 	(GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK | GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK)
 #define BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK \
 	(GRBM_SOFT_RESET__SOFT_RESET_CP_MASK | GRBM_SOFT_RESET__SOFT_RESET_RLC_MASK | \
 	 GRBM_SOFT_RESET__SOFT_RESET_CPC_MASK | GRBM_SOFT_RESET__SOFT_RESET_CPF_MASK | \
-	 GRBM_SOFT_RESET__SOFT_RESET_SDMA0_MASK | GRBM_SOFT_RESET__SOFT_RESET_SDMA1_MASK)
+	 GRBM_SOFT_RESET__SOFT_RESET_CAC_MASK | GRBM_SOFT_RESET__SOFT_RESET_CPAXI_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_EA_MASK | GRBM_SOFT_RESET__SOFT_RESET_SDMA0_MASK | \
+	 GRBM_SOFT_RESET__SOFT_RESET_SDMA1_MASK)
 
-#define BC250_GFX_SRESET_POLL_US	50000u
+#define BC250_GFX_SRESET_POLL_US		50000u
+#define BC250_GFX_SRESET_CPC_IDLE_US		5000u
+#define BC250_GFX_SRESET_CPC_POLL_STEP_US	100u
+
+/* Poll CP_CPC_STATUS until 0 or budget_us expires in 100 us steps. Run 3518 showed CPC can stay
+ * transiently 0xA0000002 right after KIQ finishes WRITE_DATA and settle to 0 shortly after. */
+static u32 bc250_gfx_cpc_poll_idle_us(struct amdgpu_device *adev, u32 budget_us, u32 initial)
+{
+	u32 waited = 0u;
+	u32 cpc_status = initial;
+
+	while (cpc_status != 0u && waited < budget_us) {
+		u32 step = budget_us - waited;
+		if (step > BC250_GFX_SRESET_CPC_POLL_STEP_US)
+			step = BC250_GFX_SRESET_CPC_POLL_STEP_US;
+		bc250_shim_udelay(step);
+		waited += step;
+		cpc_status = RREG32_SOC15(GC, 0, mmCP_CPC_STATUS);
+	}
+	return cpc_status;
+}
 
 /* Caller holds RLC safe mode and leaves GRBM_GFX_CNTL at 0 on entry; restored to 0 on exit. */
 static void bc250_gfx_sreset_witness_read(struct amdgpu_device *adev,
@@ -2259,7 +2283,8 @@ static int bc250_gfx10_pulse_gfx_soft_reset(struct amdgpu_device *adev, u32 rese
 	u32 cp_max_context = 0, cp_device_id = 0;
 	bool cpg_reset;
 
-	if (reset_mask == 0u || (reset_mask & ~BC250_GRBM_SOFT_RESET_GFX_ALLOWED_MASK) != 0u)
+	if (reset_mask == 0u || (reset_mask & ~BC250_GRBM_SOFT_RESET_GFX_ALLOWED_MASK) != 0u ||
+	    (reset_mask & BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) != 0u)
 		return BC250_EINVAL;
 
 	cpg_reset = (reset_mask & GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK) != 0u;
@@ -2275,14 +2300,12 @@ static int bc250_gfx10_pulse_gfx_soft_reset(struct amdgpu_device *adev, u32 rese
 	WREG32_SOC15(GC, 0, mmCP_SOFT_RESET_CNTL,
 		     sreset_cntl_saved | CP_SOFT_RESET_CNTL__GFX_ONLY_SOFT_RESET_MASK);
 
-	sr = RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
-	sr = (sr & ~BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK) | reset_mask;
+	sr = reset_mask & ~(u32)BC250_GRBM_SOFT_RESET_FORBIDDEN_MASK;
 	WREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET, sr);
 	(void)RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
 	bc250_shim_udelay(50);
 
-	sr &= ~reset_mask;
-	WREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET, sr);
+	WREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET, 0u);
 	(void)RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
 	bc250_shim_udelay(50);
 
@@ -2321,6 +2344,14 @@ static int bc250_gfx10_soft_reset_gfx_only(struct amdgpu_ring *ring,
 	}
 
 	bc250_gfx_sreset_witness_read(adev, ring, &res->sreset_before);
+	if ((res->sreset_before.grbm_status & BC250_GRBM_STATUS_GFX_PIPE_BUSY_MASK) != 0u &&
+	    res->sreset_before.cp_cpc_status != 0u) {
+		u32 cpc_budget = adev->usec_timeout < BC250_GFX_SRESET_CPC_IDLE_US ?
+				 adev->usec_timeout : BC250_GFX_SRESET_CPC_IDLE_US;
+		res->sreset_before.cp_cpc_status =
+			bc250_gfx_cpc_poll_idle_us(adev, cpc_budget,
+						   res->sreset_before.cp_cpc_status);
+	}
 
 	/* Eligible only when 3D pipe is busy AND CPC/KIQ is idle. */
 	if ((res->sreset_before.grbm_status & BC250_GRBM_STATUS_GFX_PIPE_BUSY_MASK) == 0u ||
