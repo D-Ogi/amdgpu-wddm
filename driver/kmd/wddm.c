@@ -318,6 +318,7 @@ C_ASSERT(sizeof(BC250_GDI_PRIVATE)==48);
 typedef struct _BC250_PRESENT_PACKET {
     ULONG Magic;
     ULONG RectCount;
+    ULONGLONG Cookie;
     DXGK_PRESENTALLOCATIONINFO Allocations[3];
     RECT SrcRect, DstRect;
     RECT Rects[BC250_PRESENT_PACKET_RECTS];
@@ -904,6 +905,7 @@ typedef struct _BC250_WDDM {
     BC250_STDALLOC_COUNTERS StdAlloc;          // BD-060: standard allocation requests/answers, LB7A create/open
     ULONG OsBuildNumber;                     // BD-135: standard-shadow placement on 24H2 and later
     BOOLEAN BlitGate;
+    ULONGLONG PresentPacketCookie;           // per-adapter kernel cookie authenticating driver-built E26P packets
     BOOLEAN HandleIdentityProbe;
     volatile LONG HandleIdentityProbeCalls[2]; // at most16 non-BC2A and16 BC2A opens per start
     BOOLEAN GpuPresentGate; // EnableGpuPresentBlit: producer/consumer gate, no interop cap implied (interop.c)
@@ -4570,6 +4572,15 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     // 0.7.181; closed for this start after an unclean boot, an invalid value or a registry failure (interop.c).
     InteropStart(Device, &wddm->GpuPresentGate, &wddm->CddDwmInterop);
     wddm->BlitGate = (GuardReadSetting(L"EnablePresentBlit", 0) == 1);   // E20: the diagnostic CPU blit (ADR 0011)
+    {
+        ULONGLONG seed = (ULONGLONG)KeQueryPerformanceCounter(NULL).QuadPart ^
+                         ((ULONGLONG)(ULONG_PTR)wddm * 0x9E3779B97F4A7C15ull) ^
+                         ((ULONGLONG)(ULONG_PTR)Device * 0xBF58476D1CE4E5B9ull);
+        seed = (seed ^ (seed >> 30)) * 0xBF58476D1CE4E5B9ull;
+        seed = (seed ^ (seed >> 27)) * 0x94D049BB133111EBull;
+        seed = seed ^ (seed >> 31);
+        wddm->PresentPacketCookie = seed ? seed : 0x45323650434F4F4Bull;
+    }
     // M15.14, read once for this start: with the value at 0 no application surface is scanned out and the
     // driver answers SetVidPnSourceAddress as 0.7.205.1 did. Absent = on, like OfferComposedSourceModes; the
     // INF writes neither. Logged, because a lab run that sees no scan-out flip must be able to tell a closed
@@ -9104,17 +9115,19 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
     // device residency list, not the Present allocation list. CDD/system callers
     // must retain both surfaces there through completion. Complete the fence only
     // after all copied rows are visible.
-    // BD-167 (V2): the software Present packet is built by this driver's own Present DDI for the CDD/DWM, so it
-    // is admitted only from the context classes dxgkrnl builds those on (SystemContext or GdiContext), not from
-    // any non-UMD context. The BC250_PRESENT_PACKET_MAGIC below still validates the record itself.
-    if (context != NULL && !context->UmdContext && (context->SystemContext || context->GdiContext) &&
+    // BD-167 (V2): authenticate driver-built E26P packets via per-adapter kernel PresentPacketCookie
+    // (never exposed to user mode) so user-mode BLT-model non-UMD Present contexts work alongside
+    // SystemContext/GdiContext without allowing user-mode forgery.
+    if (wddm != NULL && context != NULL && !context->UmdContext &&
         pSubmitCommand->Flags.Present &&
         pSubmitCommand->DmaBufferUmdPrivateDataSize == 0 &&
         pSubmitCommand->pDmaBufferPrivateData != NULL &&
         pSubmitCommand->DmaBufferPrivateDataSize >= sizeof(BC250_PRESENT_PACKET))
     {
         const BC250_PRESENT_PACKET* packet = (const BC250_PRESENT_PACKET*)pSubmitCommand->pDmaBufferPrivateData;
-        if (packet->Magic == BC250_PRESENT_PACKET_MAGIC && packet->RectCount != 0 && packet->RectCount <= BC250_PRESENT_PACKET_RECTS)
+        if (packet->Magic == BC250_PRESENT_PACKET_MAGIC &&
+            packet->Cookie != 0 && packet->Cookie == wddm->PresentPacketCookie &&
+            packet->RectCount != 0 && packet->RectCount <= BC250_PRESENT_PACKET_RECTS)
         {
             DXGKARG_PRESENT present;
             RtlZeroMemory(&present, sizeof(present));
@@ -9132,8 +9145,15 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
     }
 
     // E26 packets are CPU commands, never GFX IBs, even if malformed.
+    // An empty inert Present (e.g. non-Blt Present, or Blt Present when GpuPresentGate and BlitGate are both closed
+    // after an unclean boot) has nothing to execute and completes in software rather than killing the device.
     if (pSubmitCommand->Flags.Present)
     {
+        if (pSubmitCommand->DmaBufferSize == 0 && pSubmitCommand->DmaBufferUmdPrivateDataSize == 0)
+        {
+            WddmCompleteSoftware(device, pSubmitCommand->SubmissionFenceId, node);
+            return STATUS_SUCCESS;
+        }
         GuardLog("wddm: malformed virtual present rejected");
         return STATUS_INVALID_PARAMETER;
     }
@@ -11650,6 +11670,7 @@ static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRE
             RtlCopyMemory(packet->Rects, pPresent->pDstSubRects + start, count * sizeof(RECT));
         else packet->Rects[0] = pPresent->DstRect;
         packet->Magic = BC250_PRESENT_PACKET_MAGIC;
+        packet->Cookie = ((BC250_WDDM*)context->Device->Wddm)->PresentPacketCookie;
         // Consume this DMA buffer in full: its one private packet must not be
         // overwritten by another Present appended to the same DMA buffer.
         // These bytes are intercepted above and are never submitted to GFX.
@@ -12168,6 +12189,7 @@ static void WddmPrimaryInvalidate(_Inout_ BC250_WDDM* Wddm)
     Wddm->PrimaryPitch = 0;
     Wddm->PrimaryPlaneFormat = 0;
     InterlockedExchange64(&Wddm->ScanoutObject, 0);
+    Bc250Mpo3Invalidate(&Wddm->Mpo3);
 }
 
 // End chooses the latest Desired while holding L. The long writer used only
@@ -12261,6 +12283,7 @@ static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     w->Wddm->DesiredOwed = FALSE;
     w->Wddm->RetireOwed = FALSE;
+    Bc250Mpo3Invalidate(&w->Wddm->Mpo3);
     InterlockedIncrement(&w->Wddm->FlipFlushes);
     return TRUE;
 }
@@ -12793,13 +12816,20 @@ typedef struct _BC250_WDDM_MPO3_KEEP {
     BC250_WDDM* Wddm;
     BOOLEAN Plane;                      // FALSE: PlaneCount 0, no PresentId to report
     ULONGLONG PresentId;
+    NTSTATUS Status;
 } BC250_WDDM_MPO3_KEEP;
 
 static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
 {
     BC250_WDDM_MPO3_KEEP* keep = (BC250_WDDM_MPO3_KEEP*)Context;
+    if (keep->Wddm->WriterActive) {
+        InterlockedIncrement(&keep->Wddm->WriterBusy);
+        keep->Status = STATUS_RETRY;
+        return TRUE;
+    }
     if (keep->Plane) Bc250Mpo3Kept(&keep->Wddm->Mpo3, keep->PresentId);
     else Bc250Mpo3Enter(&keep->Wddm->Mpo3);
+    keep->Status = STATUS_SUCCESS;
     return TRUE;
 }
 
@@ -12814,10 +12844,16 @@ static NTSTATUS WddmMpo3Keep(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, B
     keep.Wddm = Wddm;
     keep.Plane = Plane;
     keep.PresentId = PresentId;
-    if (KeGetCurrentIrql() > DISPATCH_LEVEL) { (void)WddmMpo3KeepLocked(&keep); return STATUS_SUCCESS; }
+    keep.Status = STATUS_SUCCESS;
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL) {
+        (void)WddmMpo3KeepLocked(&keep);
+        if (keep.Status == STATUS_RETRY) InterlockedIncrement(&Wddm->Mpo3Retries);
+        return keep.Status;
+    }
     section = WddmSection(Device, WddmMpo3KeepLocked, &keep);
-    if (!NT_SUCCESS(section)) InterlockedIncrement(&Wddm->LowSyncFailed);
-    return section;
+    if (!NT_SUCCESS(section)) { InterlockedIncrement(&Wddm->LowSyncFailed); return section; }
+    if (keep.Status == STATUS_RETRY) InterlockedIncrement(&Wddm->Mpo3Retries);
+    return keep.Status;
 }
 
 static void WddmMpo3Rect(_In_ const RECT* From, _Out_ BC250_MPO3_RECT* To)
@@ -13303,19 +13339,25 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     if (pSet->PlaneCount != 0 && pSet->ppPlanes == NULL) { InterlockedIncrement(&wddm->Mpo3Refused); return STATUS_INVALID_PARAMETER; }
     // Plane 0 is layer 0. A plane of another layer was never approved: a disabled one asks for nothing and is
     // complete on return, an enabled one is data this adapter cannot show (STATUS_INVALID_PARAMETER, the contract's
-    // answer for a request the driver cannot process).
+    // answer for a request the driver cannot process). OutputFlags are mutated only after the request succeeds.
     for (i = 0; i < pSet->PlaneCount; i++) {
         DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
         if (p == NULL) { InterlockedIncrement(&wddm->Mpo3Refused); return STATUS_INVALID_PARAMETER; }
         p->OutputFlags.Value = 0;
         if (p->LayerIndex == 0 && plane == NULL) { plane = p; continue; }
         if (p->InputFlags.Enabled) { InterlockedIncrement(&wddm->Mpo3Refused); return STATUS_INVALID_PARAMETER; }
-        if (!p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
     }
     if (plane == NULL) {
         // No plane 0 in the request: the plane keeps its surface, and there is no PresentId to report.
         InterlockedIncrement(&wddm->Mpo3Empty);
-        return WddmMpo3Keep(device, wddm, FALSE, 0);
+        status = WddmMpo3Keep(device, wddm, FALSE, 0);
+        if (NT_SUCCESS(status)) {
+            for (i = 0; i < pSet->PlaneCount; i++) {
+                DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
+                if (!p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
+            }
+        } else InterlockedIncrement(&wddm->Mpo3Failed);
+        return status;
     }
     if (!plane->InputFlags.Enabled || plane->ContextCount == 0 || plane->ppContextData == NULL ||
         plane->ppContextData[0] == NULL)
@@ -13324,8 +13366,14 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         // shows, so the request is complete now; a next-VSync one is answered as converted to immediate
         // (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS), and the reports name its PresentId from now on.
         InterlockedIncrement(&wddm->Mpo3Kept);
+        status = WddmMpo3Keep(device, wddm, TRUE, plane->PresentId);
+        if (!NT_SUCCESS(status)) { InterlockedIncrement(&wddm->Mpo3Failed); return status; }
         if (!plane->InputFlags.FlipImmediate) { plane->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-        return WddmMpo3Keep(device, wddm, TRUE, plane->PresentId);
+        for (i = 0; i < pSet->PlaneCount; i++) {
+            DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
+            if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
+        }
+        return status;
     }
     // An approved scaled plane uses the shape that Check3 fitted to this mode. Otherwise retain the full-surface
     // transaction: this can be the OS desktop flip without a preceding Check. The transaction still admits the
@@ -13382,7 +13430,12 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     // STATUS_INVALID_PARAMETER, STATUS_RETRY). STATUS_RETRY is its answer for a request that the driver could not
     // queue because of pending work. PrePresentNeeded stays clear: a later call at the same IRQL can take the flip.
     if (status == STATUS_DEVICE_BUSY) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }
-    if (!NT_SUCCESS(status)) InterlockedIncrement(&wddm->Mpo3Failed);
+    if (NT_SUCCESS(status)) {
+        for (i = 0; i < pSet->PlaneCount; i++) {
+            DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
+            if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
+        }
+    } else InterlockedIncrement(&wddm->Mpo3Failed);
     return status;
 }
 

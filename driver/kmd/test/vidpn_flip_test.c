@@ -2669,6 +2669,20 @@ static void Mpo3Flips(int level)
         CHECK(Flip3(&d,&set)==STATUS_SUCCESS && w.Mpo3Retries==1);
         displayed=0x28000;Vblank(&d);
         CHECK(mpo_id==201);
+
+        /* A kept disable-planes request during an active writer also returns STATUS_RETRY without advancing Mpo3
+         * or mutating FlipConvertedToImmediate; an invalidating End drops the stale PresentId across modeset. */
+        CHECK(Begin(&d,&generation));
+        plane.InputFlags.Enabled=0;plane.InputFlags.FlipImmediate=0;plane.PresentId=202;
+        CHECK(Flip3(&d,&set)==STATUS_RETRY && plane.OutputFlags.Value==0 && w.Mpo3Retries==2 && w.Mpo3.CurrentId==201);
+        CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS);
+        before=mpo_empty;written=mpo_reports;Vblank(&d);
+        CHECK(mpo_empty==before+1 && mpo_reports==written && w.Mpo3.Active && !w.Mpo3.CurrentValid && !w.Mpo3.PendingValid);
+        /* A new lower PresentId after modeset reports cleanly. */
+        plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;plane.PresentId=12;data.SegmentAddress.QuadPart=0x30000;
+        CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+        displayed=0x30000;Vblank(&d);
+        CHECK(mpo_id==12);
     }
 }
 /* BD-307, PASSIVE_LEVEL: Check3 approves the full-size plane 0 that SetVidPnSourceAddress programs and nothing else,

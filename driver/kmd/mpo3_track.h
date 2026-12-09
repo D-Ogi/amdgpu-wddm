@@ -79,6 +79,15 @@ static __inline void Bc250Mpo3Legacy(BC250_MPO3_TRACK* T)
     T->CurrentValid = 0u;
 }
 
+/* The plane left its application surface (modeset invalidation, D3 flush, or backing destruction): drop any
+ * pending or current PresentId so later VSync reports cannot name a stale PresentId from before the transition,
+ * while staying in MPO3 report mode if active. */
+static __inline void Bc250Mpo3Invalidate(BC250_MPO3_TRACK* T)
+{
+    T->PendingValid = 0u;
+    T->CurrentValid = 0u;
+}
+
 /* The report of one VSync. Shown is the address the CRTC_VSYNC report would carry (wddm.c WddmReadCompletedPrimary).
  * Returns 0: report CRTC_VSYNC as before. Returns 1: report CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 with *Count planes
  * (0 or 1); for 1, layer 0 with *PresentId. A pending request whose surface is shown becomes current. A report never

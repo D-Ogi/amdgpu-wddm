@@ -90,6 +90,16 @@ static void Track(void)
     /* and a later MPO3 request starts clean: no stale pending or current id. */
     Bc250Mpo3Enter(&t);
     Expect(&t, A2, 1u, 0u, 0u);
+
+    /* Invalidation drops stale pending and current PresentIds (modeset/D3 flush) while keeping MPO3 mode. */
+    memset(&t, 0, sizeof(t));
+    Bc250Mpo3Flipped(&t, A1, 50u, 1u);
+    Bc250Mpo3Flipped(&t, A2, 51u, 0u);
+    Bc250Mpo3Invalidate(&t);
+    Expect(&t, A2, 1u, 0u, 0u);
+    /* A new lower PresentId after modeset starts clean without reporting the stale 50/51. */
+    Bc250Mpo3Flipped(&t, A1, 10u, 1u);
+    Expect(&t, A1, 1u, 1u, 10u);
 }
 
 static BC250_MPO3_PLANE Plane(void)
