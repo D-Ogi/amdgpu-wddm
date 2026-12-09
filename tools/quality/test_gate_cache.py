@@ -369,6 +369,42 @@ class CacheTests(unittest.TestCase):
         self.assertIn("$qualityOut $repo 'Full'", source)
         manifest = json.loads((repo / 'tools/quality/gate-inputs.json').read_bytes())
         self.assertTrue({'ledger', 'status-map', 'release-provenance'} <= set(manifest['release_only']))
+        self.assertTrue({'kmd-compile', 'release-flavour-bytes', 'release-flavour'} <= set(manifest.get('never_cache', [])))
+
+    def test_flavour_specific_and_kmd_compile_never_cache_while_host_suite_hits_across_flavours(self):
+        self.plan['jobs'] = [
+            {'name': 'sample', 'action': '& "$repo/check.ps1"'},
+            {'name': 'kmd-compile', 'action': '& "$repo/check.ps1"'},
+            {'name': 'release-flavour-bytes', 'action': '& "$repo/check.ps1"'},
+            {'name': 'custom-nocache', 'action': '& "$repo/check.ps1"'},
+        ]
+        self.manifest['checks'] = {
+            'sample': {'inputs': ['sample']},
+            'kmd-compile': {'inputs': ['sample']},
+            'release-flavour-bytes': {'inputs': ['sample']},
+            'custom-nocache': {'inputs': ['sample'], 'cache': False},
+        }
+        # First KMD flavour (e.g. kmd-rel) populates the shared cache for flavour-independent checks only.
+        with patch.dict(os.environ, {'MESON_PACKAGE_CACHE_DIR': str(self.base / 'bt-kmd-rel/pc')}):
+            first = self.run_gate()
+        self.assertEqual(first['status'], 'PASS')
+        self.assertEqual(first['cache_hits'], 0)
+        self.assertEqual(len(self.calls), 4)
+        # Second KMD flavour (e.g. kmd-lab) uses a fresh Out and its own MESON_PACKAGE_CACHE_DIR.
+        self.out = self.base / 'out-kmd-lab'
+        self.out.mkdir()
+        self.plan['variables']['Out'] = str(self.out)
+        with patch.dict(os.environ, {'MESON_PACKAGE_CACHE_DIR': str(self.base / 'bt-kmd-lab/pc')}):
+            second = self.run_gate()
+        self.assertEqual(second['status'], 'PASS')
+        self.assertEqual(second['cache_hits'], 1)
+        by_name = {r['name']: r for r in second['checks']}
+        self.assertTrue(by_name['sample']['cached'])
+        for uncached_name in ('kmd-compile', 'release-flavour-bytes', 'custom-nocache'):
+            self.assertFalse(by_name[uncached_name]['cached'])
+            self.assertIn(uncached_name, second['uncacheable'])
+        # 4 calls on first run + 3 re-executed uncacheable gates on second run = 7 total.
+        self.assertEqual(len(self.calls), 7)
 
 
 if __name__ == '__main__':

@@ -166,4 +166,77 @@ class ScopeTests(unittest.TestCase):
         with patch.object(c.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='c'*40+'\n'+'e'*40+'\n')):
             self.assertFalse(self.capture()['complete'])
 
+    def test_adding_unrelated_row_with_new_toolchain_preserves_existing_row_scope(self):
+        before = self.capture()
+        self.assertTrue(before['complete'])
+        self.assertIn('a', before['rows'])
+        row_a_before = before['rows']['a']['fingerprint']
+        self.write(self.root / 'toolchain/llvm-mingw/bin/clang.exe', b'mingw')
+        self.write(self.root / 'toolchain/iasl/iasl.exe', b'iasl')
+        efi_row = {'id': 'efi-stage', 'repo': 'recipes', 'commit': 'a' * 40, 'recipe': 'efi.ps1', 'args': []}
+        self.manifest['rows'].append(efi_row)
+        self.decl['recipes'].append({
+            'recipe': 'efi.ps1', 'commit': 'a' * 40,
+            'inputs': [
+                {'path': '{root}/toolchain/llvm-mingw'},
+                {'path': '{root}/toolchain/iasl/iasl.exe'},
+            ],
+        })
+        after = self.capture()
+        self.assertTrue(after['complete'])
+        self.assertNotEqual(before['fingerprint'], after['fingerprint'])
+        self.assertEqual(after['rows']['a']['fingerprint'], row_a_before)
+        self.assertIn(str((self.root / 'toolchain/llvm-mingw').absolute()), after['rows']['efi-stage']['paths'])
+        self.assertNotIn(str((self.root / 'toolchain/llvm-mingw').absolute()), after['rows']['a']['paths'])
+
+    def test_modifying_tool_invalidates_owner_and_downstream_consumer_only(self):
+        self.write(self.root / 'toolchain/tool_b/b.exe', b'b1')
+        self.write(self.root / 'toolchain/tool_c/c.exe', b'c1')
+        self.row['flavour'] = 'release'
+        self.row['outputs'] = [{'file': 'a.bin', 'path': 'payload/a.bin'}]
+        consumer = {
+            'id': 'b', 'repo': 'recipes', 'commit': 'a' * 40, 'recipe': 'b.ps1',
+            'flavour': 'release', 'args': ['-Payload', '{payload:payload/a.bin}'],
+            'outputs': [{'file': 'b.bin', 'path': 'payload/b.bin'}],
+        }
+        unrelated = {
+            'id': 'c', 'repo': 'recipes', 'commit': 'a' * 40, 'recipe': 'c.ps1',
+            'flavour': 'release', 'args': [],
+            'outputs': [{'file': 'c.bin', 'path': 'payload/c.bin'}],
+        }
+        self.manifest['rows'] = [self.row, consumer, unrelated]
+        self.decl['recipes'].extend([
+            {'recipe': 'b.ps1', 'commit': 'a' * 40, 'inputs': [{'path': '{root}/toolchain/tool_b'}]},
+            {'recipe': 'c.ps1', 'commit': 'a' * 40, 'inputs': [{'path': '{root}/toolchain/tool_c'}]},
+        ])
+        first = self.capture()
+        self.assertTrue(first['complete'])
+        self.assertEqual(first['rows']['b']['upstream_rows'], ['a'])
+        self.assertEqual(first['rows']['c']['upstream_rows'], [])
+        # Changing row a's compiler invalidates a and downstream b, but not unrelated c.
+        self.write(self.root / 'toolchain/selected/cc.exe', b'compiler-v2')
+        second = self.capture()
+        self.assertNotEqual(second['rows']['a']['fingerprint'], first['rows']['a']['fingerprint'])
+        self.assertNotEqual(second['rows']['b']['fingerprint'], first['rows']['b']['fingerprint'])
+        self.assertEqual(second['rows']['c']['fingerprint'], first['rows']['c']['fingerprint'])
+        # Changing row c's tool invalidates only c.
+        self.write(self.root / 'toolchain/tool_c/c.exe', b'c2')
+        third = self.capture()
+        self.assertEqual(third['rows']['a']['fingerprint'], second['rows']['a']['fingerprint'])
+        self.assertEqual(third['rows']['b']['fingerprint'], second['rows']['b']['fingerprint'])
+        self.assertNotEqual(third['rows']['c']['fingerprint'], second['rows']['c']['fingerprint'])
+
+    def test_derive_row_context_from_legacy_receipt_matches_scoped_fingerprint(self):
+        first = self.capture()
+        legacy_receipt = {k: v for k, v in first.items() if k != 'rows'}
+        self.write(self.root / 'toolchain/llvm-mingw/bin/clang.exe', b'mingw')
+        self.manifest['rows'].append({'id': 'efi-stage', 'repo': 'recipes', 'commit': 'a' * 40, 'recipe': 'efi.ps1', 'args': []})
+        self.decl['recipes'].append({'recipe': 'efi.ps1', 'commit': 'a' * 40, 'inputs': [{'path': '{root}/toolchain/llvm-mingw'}]})
+        second = self.capture()
+        rc = second['rows']['a']
+        derived = c.derive_row_context_from_receipt(legacy_receipt, 'a', rc['paths'], rc['used_tools'], rc['upstream_rows'])
+        self.assertIsNotNone(derived)
+        self.assertTrue(derived['complete'])
+        self.assertEqual(derived['fingerprint'], rc['fingerprint'])
+
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -105,6 +105,10 @@ param(
     # A release-sources.json for the {payload:} inputs that no row of this release set builds.
     [Parameter(ParameterSetName = 'Set')][string]$Sources,
     [Parameter(ParameterSetName = 'Set')][string[]]$Only,
+    # Restrict a development build to one flavour ('all' builds both flavours; -Register and -Package require 'all').
+    [Parameter(ParameterSetName = 'Set')][ValidateSet('all', 'release', 'lab')][string]$Flavour = 'all',
+    # Strictly offline opt-in compiler cache (sccache/ccache via BC250_SCCACHE) for clang-cl Meson recipes.
+    [Parameter(ParameterSetName = 'Set')][switch]$CompilerCache,
     # Automatic reuse is the default. Force all rows only for a clean comparison or build diagnosis.
     [Parameter(ParameterSetName = 'Set')][switch]$Rebuild,
     [Parameter(ParameterSetName = 'Set')][switch]$Plan,
@@ -139,9 +143,9 @@ param(
     # A notes-only repack of the packages of -From (BD-265, repack-notes.ps1): the notes of this tree's
     # docs\testing\release-notes, every other file byte for byte, then the flavour gate and the installer dry run.
     [Parameter(ParameterSetName = 'Repack', Mandatory)][switch]$RepackNotes,
-    # The user-mode driver tree that the release gates of build-release.ps1 read (BC250_UMD_SOURCE, BC250_UMD_BUILD).
-    [Parameter(ParameterSetName = 'Package', Mandatory)][string]$UmdSource,
-    [Parameter(ParameterSetName = 'Package', Mandatory)][string]$UmdBuild,
+    # The user-mode driver tree that the release gates of build-release.ps1 (and KMD quality gates) read (BC250_UMD_SOURCE, BC250_UMD_BUILD).
+    [Parameter(ParameterSetName = 'Package', Mandatory)][Parameter(ParameterSetName = 'Set')][string]$UmdSource,
+    [Parameter(ParameterSetName = 'Package', Mandatory)][Parameter(ParameterSetName = 'Set')][string]$UmdBuild,
     # The folder of the PFX, its password file and the test certificate that -RepackNotes signs with (BD-294);
     # default <PackageRoot>\secrets\release, as build-release.ps1 reads them. A host test gives a folder of its own.
     [Parameter(ParameterSetName = 'Repack')][string]$SigningSecrets,
@@ -338,7 +342,16 @@ function Invoke-SetJob([string]$SpecPath) {
         # An old recipe runs its 32-bit host tests without this; Windows installer detection then asks for elevation
         # for an executable whose name contains "patch", and the build waits for a UAC prompt (rebuild-check.ps1).
         $env:__COMPAT_LAYER = 'RunAsInvoker'
-        $env:BC250_GATE_NOCACHE = '1'
+        if ($spec.quality_cache) {
+            $env:BC250_GATE_CACHE = $spec.quality_cache
+            $env:BC250_GATE_NOCACHE = '0'
+        } else {
+            $env:BC250_GATE_NOCACHE = '1'
+        }
+        if ($spec.compiler_cache) {
+            $env:BC250_SCCACHE = '1'
+            if (-not $env:SCCACHE_DIR) { $env:SCCACHE_DIR = Join-Path $spec.root 'scratch\sccache' }
+        }
         $env:PYTHONDONTWRITEBYTECODE = '1'
         $env:TEMP = $d.tmp; $env:TMP = $d.tmp
         # Each build gets its own copy of the shared Meson package cache. Two Meson runs that download the same
@@ -515,6 +528,9 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     $pr.recipe_commit = $head
     $setReport = Read-Json (Join-Path $From 'release-report.json')
     if ($setReport.status -ne 'ok') { Stop-Package "the release set in $From did not end well (status $($setReport.status))" }
+    if ($setReport.flavour_filter -and $setReport.flavour_filter -ne 'all') {
+        Stop-Package "the release set in $From was built with -Flavour $($setReport.flavour_filter) (partial flavour set); official packaging requires a full -Flavour all build"
+    }
     $setVersion = $setReport.version
     $pr.version = $setVersion
     # Every output of an earlier round that a step of this round refuses, in one message before the first step
@@ -740,6 +756,40 @@ if (-not $PackageCache) { $PackageCache = Join-Path $Root 'scratch\repro-builds\
 if (-not $SizeGuard) { $SizeGuard = Join-Path $Root 'scratch\cleanup-250\size-guard.py' }
 $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+if ($Flavour -ne 'all' -and $Register) {
+    throw "-Flavour $Flavour selects a partial flavour set and cannot be combined with -Register. Build with -Flavour all to register a release set."
+}
+if ($UmdSource) { $env:BC250_UMD_SOURCE = [IO.Path]::GetFullPath($UmdSource) }
+if ($UmdBuild) { $env:BC250_UMD_BUILD = [IO.Path]::GetFullPath($UmdBuild) }
+# Fail fast on umd-gate before hashing toolchains or running multi-minute preflight gates when a selected KMD row needs it.
+if (Test-Path -LiteralPath $Manifest) {
+    $rawManifest = Read-Json $Manifest
+    $candidateRows = @($rawManifest.rows)
+    if ($Flavour -ne 'all') {
+        $candidateRows = @($candidateRows | Where-Object { $_.flavour -in @($Flavour, 'shared') })
+    }
+    if ($Only.Count) {
+        $candidateRows = @($candidateRows | Where-Object {
+            $rid = $_.id
+            @($Only | Where-Object { $rid -like $_ }).Count -gt 0
+        })
+    }
+    $kmdPreRows = @($candidateRows | Where-Object { $_.recipe -eq 'driver/kmd/build.ps1' -or $_.recipe -eq 'driver\kmd\build.ps1' })
+    if ($kmdPreRows.Count) {
+        $preUmdErrors = [Collections.Generic.List[string]]::new()
+        foreach ($n in 'BC250_UMD_SOURCE', 'BC250_UMD_BUILD') {
+            $v = [Environment]::GetEnvironmentVariable($n)
+            if (-not $v) { $preUmdErrors.Add("$n is not set: set it (or pass -UmdSource / -UmdBuild) to the umd-gate tree of the release (Mesa at the zink-umd row commit, and its configured build)") }
+            elseif (-not (Test-Path -LiteralPath $v -PathType Container)) { $preUmdErrors.Add("$n=$v is not a folder") }
+        }
+        if ($preUmdErrors.Count) {
+            'gate umd-gate: FAIL (fail-fast precheck before context hashing and preflight gates)'
+            foreach ($line in $preUmdErrors) { "  $line" }
+            'build-release-set: umd-gate failed fast, so nothing is built'
+            exit 1
+        }
+    }
+}
 $tools = @{ kits = (Join-Path $Root 'toolchain\nuget') }
 foreach ($t in @($Tool | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
     $k, $v = $t -split '=', 2
@@ -758,7 +808,7 @@ $rowsFile = Join-Path $Out 'release-sources.rows.json'
 
 "$(Get-Utc) build-release-set: $Manifest"
 $contextFile = Join-Path $Out 'build-context.json'
-$contextArgs = @('-B', (Join-Path $PSScriptRoot 'build_context.py'), '--root', $Root, '--repo', $repo, '--manifest', $Manifest, '--declarations', $ContextInputs, '--write', $contextFile)
+$contextArgs = @('-B', (Join-Path $PSScriptRoot 'build_context.py'), '--root', $Root, '--repo', $repo, '--manifest', $Manifest, '--declarations', $ContextInputs, '--flavour', $Flavour, '--write', $contextFile)
 foreach ($t in @($Tool | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) { $contextArgs += @('--tool', $t) }
 'Checking build tool content and environment for safe reuse. This reads tool files without starting a build.'
 & $python @contextArgs
@@ -768,7 +818,7 @@ if (-not $capturedContext.complete) {
     throw 'BUILD REFUSED before planning or preflight: required input identity is incomplete. See build-context.json incomplete_inputs. Fix or audit the named input, then repeat the same command.'
 }
 $planArgs = @($buildReleaseSet, 'plan', '--manifest', $Manifest, '--root', $Root, '--repo', $repo, '--out', $Out, '--work', $Work,
-    '--max-parallel', $MaxParallel, '--jobs', $Jobs, '--write', $planFile, '--context', $contextFile)
+    '--max-parallel', $MaxParallel, '--jobs', $Jobs, '--flavour', $Flavour, '--write', $planFile, '--context', $contextFile)
 if ($Sources) { $planArgs += @('--sources', [IO.Path]::GetFullPath($Sources)) }
 if ($Only.Count) { $planArgs += @('--only', ($Only -join ',')) }
 if ($Rebuild) { $planArgs += '--rebuild' }
@@ -787,7 +837,12 @@ if ($Rebuild) {
     'BUILD PATH: manual selection. You must name all changed producers and consumers; a partial set can remain incomplete.'
     'RECOMMENDED: omit -Only to select changed rows and dependent builds automatically, with reasons in plan.json.'
     foreach ($row in $planData.kept) {
-        if ($row.definition.reuse_context.fingerprint -ne $planData.reuse_context.fingerprint) {
+        $expectedFp = if ($planData.reuse_context.rows -and $planData.reuse_context.rows.ContainsKey($row.id)) {
+            $planData.reuse_context.rows[$row.id].fingerprint
+        } else {
+            $planData.reuse_context.fingerprint
+        }
+        if ($row.definition.reuse_context.fingerprint -ne $expectedFp) {
             "WARNING: manual reuse of $($row.id) retains a different or missing tool context. Omit -Only to rebuild rows whose inputs changed."
         }
     }
@@ -961,7 +1016,7 @@ foreach ($b in $planData.builds) {
 foreach ($s in $planData.shared_trees) { "  shared tree $($s.repo) $($s.commit.Substring(0, 8)) at $($s.path), read by $($s.rows -join ', ')" }
 
 $report = [ordered]@{ tool = 'build-release-set'; schema = 1; worker_guard_schema = 1; release = $planData.release; version = $planData.version; manifest = $Manifest
-    manifest_sha256 = $planData.manifest_sha256; root = $Root; out = $Out; work = $Work; only = $Only; plan = [bool]$Plan
+    manifest_sha256 = $planData.manifest_sha256; root = $Root; out = $Out; work = $Work; only = $Only; flavour_filter = $planData.flavour_filter; plan = [bool]$Plan
     started_utc = $started.ToString('yyyy-MM-ddTHH:mm:ssZ'); finished_utc = $null; seconds = 0; status = $null
     host = [ordered]@{ logical_processors = $planData.logical_processors; max_parallel = $MaxParallel; jobs_per_slot = $planData.jobs_per_slot }
     gates = $gateList; ledger_debt_reason = $(if (@($gateList | Where-Object { $_.status -eq 'DEBT' }).Count) { $LedgerDebtReason.Trim() } else { $null })
@@ -994,6 +1049,12 @@ if (@($planData.kept | Where-Object { $_.imported_from }).Count) {
     "$(Get-Utc) imported $(@($planData.kept | Where-Object { $_.imported_from }).Count) kept builds from $($planData.keep_from)"
 }
 
+# Shared per-set quality gate cache inside -Out so sequential KMD flavours (kmd-rel -> kmd-lab) reuse verified
+# flavour-independent host suites while flavour-specific and compile gates always re-run.
+$qualityCache = Join-Path $Out 'quality-cache'
+if ($Rebuild -and (Test-Path -LiteralPath $qualityCache)) {
+    Remove-Item -LiteralPath $qualityCache -Recurse -Force
+}
 # ---------------------------------------------------------------------------------------------------------------
 # The scheduler.
 $results = @{}            # id -> report entry of a build that ended (this run)
@@ -1146,7 +1207,8 @@ try {
             if (Test-Path -LiteralPath $b.artifact) { Remove-Item -LiteralPath $b.artifact -Recurse -Force }
             $jobFile = Join-Path $logDir 'job.json'
             Write-Json $jobFile ([ordered]@{ build = $b; manifest = $Manifest; root = $Root; repo = $repo; lock = $lock; tools = $tools
-                    payload = $ctx.SourceOf; version = $planData.version; package_cache = $PackageCache; python = $python
+                    payload = $ctx.SourceOf; version = $planData.version; package_cache = $PackageCache; quality_cache = $qualityCache
+                    compiler_cache = [bool]$CompilerCache; python = $python
                     build_release_set = $buildReleaseSet; recipe_repository = $planData.recipe_repository; keep = [bool]$Keep; log_dir = $logDir
                     parent_pid = $PID; parent_start_ticks = $schedulerStartTicks })
             $argLine = "-NoProfile -File `"$PSCommandPath`" -Job `"$jobFile`""

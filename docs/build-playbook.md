@@ -124,6 +124,9 @@ before retrying.
 | Start a new directory from an earlier set | `-KeepFrom <previous-output>` | Imports eligible results and builds the rest. |
 | Rebuild every component | `-Rebuild` | Ignores reusable results and takes the full build time. Cannot be combined with `-Only` or `-KeepFrom`. |
 | Select rows manually for diagnosis | `-Only <row-id>` | Advanced selection. Inspect dependency errors and include required producers. Automatic selection is preferred for a complete set. |
+| Restrict a dev build to one flavour | `-Flavour release` or `-Flavour lab` | Builds only one flavour and its upstream dependencies. Refuses `-Register` and official `-Package` runs. |
+| Supply UMD gate trees explicitly | `-UmdSource <dir> -UmdBuild <dir>` | Sets `BC250_UMD_SOURCE` and `BC250_UMD_BUILD` for KMD quality gates. Missing trees fail fast before context hashing. |
+| Enable offline compiler cache | `-CompilerCache` or `BC250_SCCACHE=1` | Wraps `clang-cl` in Mesa, DXVK and vkd3d recipes with local-disk `sccache` (`SCCACHE_DIR=<root>\scratch\sccache`, zero network). Place `sccache.exe` at `<root>\toolchain\sccache\sccache.exe` or on `PATH`. Falls back transparently when absent. |
 | Reduce concurrent work | `-MaxParallel 1` | Reduces concurrent resource use. The complete set may take longer. |
 | Continue independent rows after a failure | `-KeepGoing` | Builds unaffected rows while preserving the failure. The set still fails. |
 
