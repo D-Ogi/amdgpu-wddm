@@ -11,7 +11,8 @@
 # that were downloaded are the user's own data and stay: -RemoveModels deletes them too.
 [CmdletBinding()]
 param([switch]$DryRun, [switch]$Yes, [switch]$DisableTestSigning, [switch]$KeepTestSigning, [switch]$NoReboot, [switch]$Force,
-    [switch]$RestoreSystemTuning, [switch]$KeepSystemTuning, [switch]$RemoveModels)
+    [switch]$RestoreSystemTuning, [switch]$KeepSystemTuning, [switch]$RemoveModels,
+    [switch]$RemoveEfiStage, [switch]$RemoveEfiTpmState)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $package = Split-Path -Parent $here
@@ -22,6 +23,7 @@ if ($RestoreSystemTuning -and $KeepSystemTuning) { throw 'Choose either -Restore
 . (Join-Path $here 'components.ps1')
 . (Join-Path $here 'state-lifecycle.ps1')
 . (Join-Path $here 'rocm-venvs.ps1')
+. (Join-Path $here 'efi-stage.ps1')
 $script:DryRunMode = [bool]$DryRun
 # Host tests only: a dry run can read its installer state from a test folder (as install.ps1).
 if ($DryRun -and $env:AMDGPU_WDDM_TEST_STATE_DIR) {
@@ -395,6 +397,26 @@ if ($state -and $state.firmware_delivery -ceq 'driver-store-v1') {
 
 Write-Step 'Downloaded models'
 Remove-ComponentModels $state ([bool]$RemoveModels)
+
+$hasEfiState = [bool]($RemoveEfiStage -or ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage))
+if ($hasEfiState) {
+    Write-Step 'EFI stage'
+    $efiRevertDesc = "revert EFI stage boot entry and \\EFI\\BC250 stage files ($(if ($RemoveEfiTpmState) { 'removing \\EFI\\BC250\\tpm as requested' } else { 'preserving \\EFI\\BC250\\tpm state' }))"
+    $efiRevert = $null
+    if ($DryRun) {
+        [void](Invoke-Change $efiRevertDesc { })
+        $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -DryRun $true
+    } else {
+        $efiRevert = Invoke-Change $efiRevertDesc {
+            Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -DryRun $false
+        }
+    }
+    if ($efiRevert -and $efiRevert.ok) {
+        Write-Info "EFI stage reverted on $($efiRevert.media_route); $(if ($RemoveEfiTpmState) { 'pre-OS TPM state removed' } else { '\\EFI\\BC250\\tpm preserved' })"
+    } elseif ($efiRevert) {
+        Write-Warn2 "EFI stage revert reported: $($efiRevert.refusal)"
+    }
+}
 
 Write-Step 'Certificate'
 $thumb = $null

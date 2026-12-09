@@ -1,0 +1,2088 @@
+// Shared EFI stage management library for the Installer and the Control App (docs/design/efi-stage-management.md).
+//
+// Manages the signed bc250-stage.efi binary, its Secure Boot databases, its load options, the pre-OS TPM state
+// preservation invariant (\EFI\BC250\tpm), GPT NVMe and MBR USB ESP identity resolution, Layer 2 firmware boot
+// entries (one-time first start promoted only after a confirmed TPM witness), Layer 3 P6 Secure Boot key enrollment
+// (db -> KEK -> PK), and BitLocker suspension decisions around PCR-0 / PCR-7 / first-boot transitions.
+//
+// Compiled with Add-Type by Windows PowerShell 5.1 (C# 5) and directly by the Control App build (/warnaserror+).
+// Pure ASCII and C# 5 syntax only. All OS, filesystem, firmware variable, BCD, BitLocker and TPM device calls are
+// behind interfaces so host tests run offline with deterministic fixtures.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
+
+namespace AmdgpuWddm
+{
+    // Matches driver/common/volume.h (BC250_VOLUME_*).
+    public enum EfiVolumeKind
+    {
+        None = 0,
+        Gpt = 1,
+        Mbr = 2
+    }
+
+    // Matches driver/tpm/tpmserv_ioctl.h (TPMSERV_HANDOFF_*).
+    public enum TpmHandoffState : uint
+    {
+        Pending = 0u,
+        None = 1u,
+        Ready = 2u,
+        Taken = 3u,
+        Bad = 4u
+    }
+
+    public enum FirmwareSecureBootKind
+    {
+        Unknown = 0,
+        LegacyBios = 1,
+        StockNoSecureBoot = 2,
+        P6SetupMode = 3,
+        P6UserModeProjectPk = 4,
+        P6UserModeOtherPk = 5
+    }
+
+    public enum EfiBitLockerChangeKind
+    {
+        Layer1NoBootEntry = 0,
+        KeyEnrollmentPcr7 = 1,
+        FirstBootThroughStage = 2,
+        StageUpdatePcr0 = 3
+    }
+
+    // Volume identity shared between GPT (partition GUID) and MBR (32-bit disk signature, start LBA, partition number).
+    public sealed class EfiVolumeIdentity : IEquatable<EfiVolumeIdentity>
+    {
+        public EfiVolumeKind Kind { get; set; }
+        public Guid PartitionGuid { get; set; }
+        public uint MbrDiskSignature { get; set; }
+        public ulong MbrStartLba { get; set; }
+        public uint MbrPartitionNumber { get; set; }
+
+        public bool IsValid
+        {
+            get
+            {
+                if (Kind == EfiVolumeKind.Gpt) return PartitionGuid != Guid.Empty;
+                if (Kind == EfiVolumeKind.Mbr) return MbrPartitionNumber > 0u && MbrStartLba > 0UL;
+                return false;
+            }
+        }
+
+        public static EfiVolumeIdentity FromGpt(Guid partitionGuid)
+        {
+            if (partitionGuid == Guid.Empty) throw new ArgumentException("GPT partition GUID must not be empty");
+            return new EfiVolumeIdentity { Kind = EfiVolumeKind.Gpt, PartitionGuid = partitionGuid };
+        }
+
+        public static EfiVolumeIdentity FromMbr(uint diskSignature, ulong startLba, uint partitionNumber)
+        {
+            if (partitionNumber == 0u) throw new ArgumentException("MBR partition number must start at 1");
+            if (startLba == 0UL) throw new ArgumentException("MBR start LBA must be positive");
+            return new EfiVolumeIdentity
+            {
+                Kind = EfiVolumeKind.Mbr,
+                MbrDiskSignature = diskSignature,
+                MbrStartLba = startLba,
+                MbrPartitionNumber = partitionNumber
+            };
+        }
+
+        // Converts Windows byte offset + sector size into MBR start LBA (docs/design/efi-stage-management.md).
+        public static EfiVolumeIdentity FromMbrByteOffset(uint diskSignature, ulong startOffsetBytes, uint sectorSize, uint partitionNumber)
+        {
+            if (sectorSize == 0u || (sectorSize & (sectorSize - 1u)) != 0u)
+                throw new ArgumentException("sector size must be a power of two");
+            if (startOffsetBytes == 0UL || (startOffsetBytes % sectorSize) != 0UL)
+                throw new ArgumentException("MBR start offset is not aligned to sector size");
+            return FromMbr(diskSignature, startOffsetBytes / sectorSize, partitionNumber);
+        }
+
+        public bool Equals(EfiVolumeIdentity other)
+        {
+            if (ReferenceEquals(other, null)) return false;
+            if (Kind != other.Kind) return false;
+            if (Kind == EfiVolumeKind.Gpt) return PartitionGuid == other.PartitionGuid;
+            if (Kind == EfiVolumeKind.Mbr)
+                return MbrDiskSignature == other.MbrDiskSignature &&
+                       MbrStartLba == other.MbrStartLba &&
+                       MbrPartitionNumber == other.MbrPartitionNumber;
+            return true;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return Equals(obj as EfiVolumeIdentity);
+        }
+
+        public override int GetHashCode()
+        {
+            if (Kind == EfiVolumeKind.Gpt) return PartitionGuid.GetHashCode();
+            if (Kind == EfiVolumeKind.Mbr)
+                return unchecked((int)(MbrDiskSignature ^ (uint)(MbrStartLba & 0xFFFFFFFFUL) ^ (MbrPartitionNumber * 397u)));
+            return 0;
+        }
+
+        public string Format()
+        {
+            if (Kind == EfiVolumeKind.Gpt)
+                return "GPT:" + PartitionGuid.ToString("B").ToUpperInvariant();
+            if (Kind == EfiVolumeKind.Mbr)
+                return string.Format(CultureInfo.InvariantCulture, "MBR:{0:X8}:lba={1}:part={2}",
+                    MbrDiskSignature, MbrStartLba, MbrPartitionNumber);
+            return "NONE";
+        }
+
+        public override string ToString()
+        {
+            return Format();
+        }
+    }
+
+    public sealed class EspCandidate
+    {
+        public string VolumeRoot { get; set; }
+        public EfiVolumeIdentity Identity { get; set; }
+        public string PartitionStyle { get; set; }         // "GPT" or "MBR"
+        public Guid PartitionTypeGuid { get; set; }        // GPT: C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+        public byte MbrPartitionType { get; set; }         // MBR: 0x0C (12) FAT32 LBA, 0x0B (11), 0xEF
+        public string FileSystem { get; set; }             // "FAT32"
+        public string BusType { get; set; }                // "NVMe", "USB", etc.
+        public bool IsSystem { get; set; }                 // Get-Disk IsSystem
+        public bool IsBoot { get; set; }                   // Get-Disk IsBoot
+        public bool HasWindowsBootManager { get; set; }
+        public bool HasStage { get; set; }
+    }
+
+    public sealed class EspResolution
+    {
+        public bool Ok { get; set; }
+        public EspCandidate Selected { get; set; }
+        public string MediaRoute { get; set; }             // "gpt-nvme", "mbr-usb", or "unknown"
+        public string Reason { get; set; }
+        public bool Ambiguous { get; set; }
+        public bool MatchedByWitness { get; set; }
+    }
+
+    // Matches struct tpmserv_status in driver/tpm/tpmserv_ioctl.h (version 3, 64 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TpmServicerStatusRaw
+    {
+        public uint Version;
+        public uint Attached;
+        public ulong Page;
+        public uint Commands;
+        public uint BadSize;
+        public uint StartWhileIdle;
+        public uint Cancels;
+        public uint Ready;
+        public uint Idle;
+        public uint LocalityRequests;
+        public uint LocalityRelinquish;
+        public uint Redelivered;
+        public uint Failed;
+        public uint Handoff;
+        public uint HandoffBytes;
+    }
+
+    public sealed class TpmWitnessReading
+    {
+        public bool Available { get; set; }
+        public int Win32Error { get; set; }
+        public string Error { get; set; }
+        public uint Version { get; set; }
+        public bool Attached { get; set; }
+        public TpmHandoffState Handoff { get; set; }
+        public uint HandoffBytes { get; set; }
+        public EfiVolumeIdentity WitnessVolume { get; set; }
+
+        // Confirmed start through the stage: status version matches, filter attached, handoff TAKEN, sound frame size.
+        public bool StageBootConfirmed
+        {
+            get
+            {
+                return Available &&
+                       Version == EfiStageConstants.TpmServStatusVersion &&
+                       Attached &&
+                       Handoff == TpmHandoffState.Taken &&
+                       HandoffBytes >= EfiStageConstants.TpmHandoffHeaderBytes &&
+                       HandoffBytes <= EfiStageConstants.TpmHandoffMaxBytes;
+            }
+        }
+    }
+
+    public sealed class FirmwareVariableResult
+    {
+        public byte[] Bytes { get; set; }
+        public int Win32Error { get; set; }
+        public int PrivilegeError { get; set; }
+    }
+
+    public sealed class FirmwareSecureBootReading
+    {
+        public FirmwareSecureBootKind Kind { get; set; }
+        public bool? SecureBootOn { get; set; }
+        public bool? SetupModeOn { get; set; }
+        public bool PkPresent { get; set; }
+        public string PkSha256 { get; set; }
+        public bool KekHasProjectKey { get; set; }
+        public bool KekHasMicrosoftKey { get; set; }
+        public bool DbTrustsStageCert { get; set; }
+        public string Detail { get; set; }
+        public int Win32Error { get; set; }
+    }
+
+    public sealed class StageSignatureCheck
+    {
+        public bool Signed { get; set; }
+        public bool TrustedByDb { get; set; }
+        public string SignerSha256 { get; set; }
+        public string Detail { get; set; }
+    }
+
+    public sealed class EfiBcdRun
+    {
+        public int ExitCode { get; set; }
+        public string Output { get; set; }
+    }
+
+    public sealed class EfiStageOptions
+    {
+        public bool CoreUnlock { get; set; }
+        public bool Acpi { get; set; }
+        public bool PreOsTpm { get; set; }
+        public string SbMode { get; set; }         // "audit", "enforce", "off"
+        public string SbWindows { get; set; }      // "0", "1", "off"
+        public string ResetMethod { get; set; }    // "warm", "fadt", "none"
+        public string LogMode { get; set; }        // "1", "0", "line"
+
+        public EfiStageOptions()
+        {
+            CoreUnlock = true;
+            Acpi = true;
+            PreOsTpm = true;
+            SbMode = "audit";
+            SbWindows = "0";
+            ResetMethod = "warm";
+            LogMode = "1";
+        }
+
+        public EfiStageOptions Clone()
+        {
+            return new EfiStageOptions
+            {
+                CoreUnlock = CoreUnlock,
+                Acpi = Acpi,
+                PreOsTpm = PreOsTpm,
+                SbMode = SbMode,
+                SbWindows = SbWindows,
+                ResetMethod = ResetMethod,
+                LogMode = LogMode
+            };
+        }
+
+        // Validates invariants from docs/design/efi-resident-stage.md. Returns null when valid, else refusal reason.
+        public string Validate(bool hasDbEsl, bool hasDbxEsl)
+        {
+            if (SbMode != "audit" && SbMode != "enforce" && SbMode != "off")
+                return "sb.mode must be audit, enforce or off";
+            if (SbWindows != "0" && SbWindows != "1" && SbWindows != "off")
+                return "sb.windows must be 0, 1 or off";
+            if (ResetMethod != "warm" && ResetMethod != "fadt" && ResetMethod != "none")
+                return "reset must be warm, fadt or none";
+            if (LogMode != "1" && LogMode != "0" && LogMode != "line")
+                return "log must be 1, 0 or line";
+            if (SbWindows == "1")
+            {
+                if (SbMode != "enforce")
+                    return "sb.windows=1 requires sb.mode=enforce";
+                if (!hasDbEsl || !hasDbxEsl)
+                    return "sb.windows=1 with sb.mode=enforce requires both db.esl and dbx.esl";
+            }
+            if (SbMode == "enforce" && SbWindows != "off" && (!hasDbEsl || !hasDbxEsl))
+                return "sb.mode=enforce requires both db.esl and dbx.esl beside the stage";
+            return null;
+        }
+
+        // Canonical load options string understood by tools/efi/stage/src/stage_options.c (ASCII name=value tokens).
+        public string ToLoadOptions()
+        {
+            var tokens = new List<string>();
+            if (!CoreUnlock) tokens.Add("unlock=0");
+            else if (ResetMethod != "warm") tokens.Add("reset=" + ResetMethod);
+            if (!Acpi) tokens.Add("acpi=0");
+            if (!PreOsTpm) tokens.Add("tpm=0");
+            else tokens.Add("acpi.ssdt.tpm=1");
+            if (SbWindows == "off")
+            {
+                // Per efi-resident-stage.md: sb.windows=off reports SecureBoot=0 and does not read sb.mode.
+                tokens.Add("sb.windows=off");
+            }
+            else if (SbMode == "off")
+            {
+                tokens.Add("sb=0");
+            }
+            else
+            {
+                if (SbMode == "enforce") tokens.Add("sb.mode=enforce");
+                if (SbWindows == "1") tokens.Add("sb.windows=1");
+            }
+            if (LogMode != "1") tokens.Add("log=" + LogMode);
+            return string.Join(" ", tokens.ToArray());
+        }
+
+        public static EfiStageOptions ParseLoadOptions(string text)
+        {
+            var o = new EfiStageOptions();
+            if (string.IsNullOrWhiteSpace(text)) return o;
+            var parts = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var raw in parts)
+            {
+                int eq = raw.IndexOf('=');
+                if (eq <= 0 || eq >= raw.Length - 1) continue;
+                string k = raw.Substring(0, eq);
+                string v = raw.Substring(eq + 1);
+                if (k == "unlock") o.CoreUnlock = (v != "0");
+                else if (k == "acpi") o.Acpi = (v != "0");
+                else if (k == "tpm") o.PreOsTpm = (v != "0");
+                else if (k == "acpi.ssdt.tpm" && v == "1") o.PreOsTpm = true;
+                else if (k == "sb" && v == "0") o.SbMode = "off";
+                else if (k == "sb.mode" && (v == "audit" || v == "enforce")) o.SbMode = v;
+                else if (k == "sb.windows" && (v == "0" || v == "1" || v == "off")) o.SbWindows = v;
+                else if (k == "reset" && (v == "warm" || v == "fadt" || v == "none")) o.ResetMethod = v;
+                else if (k == "log" && (v == "0" || v == "1" || v == "line")) o.LogMode = v;
+            }
+            return o;
+        }
+    }
+
+    public sealed class EfiStageFileState
+    {
+        public string EspRoot { get; set; }
+        public string StageDir { get; set; }
+        public bool StagePresent { get; set; }
+        public string StageSha256 { get; set; }
+        public bool DbEslPresent { get; set; }
+        public string DbEslSha256 { get; set; }
+        public bool DbxEslPresent { get; set; }
+        public string DbxEslSha256 { get; set; }
+        public bool MetadataPresent { get; set; }
+        public string InstalledVersion { get; set; }
+        public string RecordedStageSha256 { get; set; }
+        public string RecordedMediaRoute { get; set; }
+        public EfiStageOptions RecordedOptions { get; set; }
+        public bool TpmDirPresent { get; set; }
+        public bool TpmStateAPresent { get; set; }
+        public bool TpmStateBPresent { get; set; }
+        public bool CoreUnlockMarkPresent { get; set; }
+        public bool StageLogPresent { get; set; }
+        public long StageLogBytes { get; set; }
+        public bool HashMismatch { get; set; }
+
+        public bool FilesHealthy
+        {
+            get { return StagePresent && !HashMismatch; }
+        }
+    }
+
+    public sealed class EfiBootEntryInfo
+    {
+        public string Guid { get; set; }
+        public string Description { get; set; }
+        public string Path { get; set; }
+        public string LoadOptions { get; set; }
+    }
+
+    public sealed class EfiFirmwareBootState
+    {
+        public bool Readable { get; set; }
+        public string Error { get; set; }
+        public string BootMgrGuid { get; set; }
+        public string BootMgrPath { get; set; }
+        public EfiBootEntryInfo StageEntry { get; set; }
+        public List<string> DisplayOrder { get; set; }
+        public List<string> BootSequence { get; set; }
+
+        public EfiFirmwareBootState()
+        {
+            DisplayOrder = new List<string>();
+            BootSequence = new List<string>();
+        }
+
+        public bool StageIsFirstInDisplayOrder
+        {
+            get
+            {
+                return StageEntry != null && DisplayOrder.Count > 0 &&
+                       string.Equals(DisplayOrder[0], StageEntry.Guid, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public bool StageInBootSequence
+        {
+            get
+            {
+                if (StageEntry == null) return false;
+                for (int i = 0; i < BootSequence.Count; i++)
+                    if (string.Equals(BootSequence[i], StageEntry.Guid, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                return false;
+            }
+        }
+
+        public bool BootMgrInDisplayOrder
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(BootMgrGuid)) return false;
+                for (int i = 0; i < DisplayOrder.Count; i++)
+                    if (string.Equals(DisplayOrder[i], BootMgrGuid, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                return false;
+            }
+        }
+    }
+
+    public sealed class EfiActionResult
+    {
+        public bool Ok { get; set; }
+        public bool DryRun { get; set; }
+        public bool Mutated { get; set; }
+        public string Action { get; set; }
+        public string StageGuid { get; set; }
+        public string Refusal { get; set; }
+        public List<string> Steps { get; set; }
+        public List<string> Commands { get; set; }
+
+        public EfiActionResult()
+        {
+            Steps = new List<string>();
+            Commands = new List<string>();
+        }
+    }
+
+    public sealed class EfiBitLockerDecision
+    {
+        public bool SuspendRequired { get; set; }
+        public string Action { get; set; }       // "none", "suspend", "have-key", "unknown"
+        public int RebootCount { get; set; }
+        public string Reason { get; set; }
+    }
+
+    public sealed class EfiKeyEnrollmentPlan
+    {
+        public bool Allowed { get; set; }
+        public string Mode { get; set; }         // "none", "setup-full", "kek-db-append", "already-enrolled", "refused"
+        public string Refusal { get; set; }
+        public bool RequiresBitLockerSuspend { get; set; }
+        public List<string> WriteOrder { get; set; }  // e.g. ["db", "KEK", "PK"]
+        public List<string> Notes { get; set; }
+
+        public EfiKeyEnrollmentPlan()
+        {
+            WriteOrder = new List<string>();
+            Notes = new List<string>();
+        }
+    }
+
+    public sealed class EfiStagePayload
+    {
+        public string Version { get; set; }
+        public string StageFilePath { get; set; }
+        public string StageSha256 { get; set; }
+        public string DbEslPath { get; set; }
+        public string DbEslSha256 { get; set; }
+        public string DbxEslPath { get; set; }
+        public string DbxEslSha256 { get; set; }
+    }
+
+    // Injectable interfaces for 100% offline host testing.
+    public interface IEfiBcdRunner
+    {
+        EfiBcdRun Run(string arguments);
+    }
+
+    public interface IFirmwareVariableProvider
+    {
+        FirmwareVariableResult Read(string name, string namespaceGuid);
+    }
+
+    public interface ITpmWitnessProvider
+    {
+        TpmWitnessReading Read();
+    }
+
+    public interface IStageSignatureVerifier
+    {
+        StageSignatureCheck Verify(string stageFilePath, FirmwareSecureBootReading firmware);
+    }
+
+    public interface ISecureBootKeyWriter
+    {
+        bool WriteVariable(string variableName, byte[] signedPayload, out string error);
+    }
+
+    public interface IBitLockerSuspender
+    {
+        string ReadState();
+        bool Suspend(int rebootCount, out string error);
+    }
+
+    public static class EfiStageConstants
+    {
+        public const string StageRelDir = @"EFI\BC250";
+        public const string TpmRelDir = @"EFI\BC250\tpm";
+        public const string StageFileName = "bc250-stage.efi";
+        public const string StageEfiPath = @"\EFI\BC250\bc250-stage.efi";
+        public const string WindowsBootMgrEfiPath = @"\EFI\Microsoft\Boot\bootmgfw.efi";
+        public const string UsbDefaultBootEfiPath = @"\EFI\Boot\bootx64.efi";
+        public const string DbEslFileName = "db.esl";
+        public const string DbxEslFileName = "dbx.esl";
+        public const string MetadataFileName = "bc250-stage.json";
+        public const string CoreUnlockMarkFileName = "core-unlock.mark";
+        public const string StageLogFileName = "bc250-stage.log";
+        public const string TpmStateAFileName = "state-a.bin";
+        public const string TpmStateBFileName = "state-b.bin";
+        public const string BootEntryDescription = "BC-250 EFI Stage";
+        public const long StageLogMaxBytes = 256L * 1024L;
+
+        public const string EfiGlobalVariableGuid = "{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}";
+        public const string EfiImageSecurityDatabaseGuid = "{D719B2CB-3D3A-4596-A3BC-DAD00E67656F}";
+        public static readonly Guid GptEspPartitionTypeGuid = new Guid("C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
+        public const byte MbrFat32LbaType = 0x0C;
+        public const byte MbrFat32ChsType = 0x0B;
+        public const byte MbrEspType = 0xEF;
+
+        // Matches driver/tpm/tpmserv_ioctl.h and driver/tpm/handoff.h.
+        public const string TpmServUserPath = @"\\.\Bc250TpmServicer";
+        // CTL_CODE(0x8BC2, 0x803, METHOD_BUFFERED=0, FILE_READ_ACCESS=1) = (0x8BC2<<16)|(1<<14)|(0x803<<2)|0
+        public const uint IoctlTpmServGetStatus = 0x8BC2600Cu;
+        public const uint TpmServStatusVersion = 3u;
+        public const int TpmServStatusBytes = 64;
+        public const uint TpmHandoffHeaderBytes = 80u;
+        public const uint TpmHandoffMaxBytes = 1024u * 1024u;
+    }
+
+    public static class EfiStage
+    {
+        static readonly Regex GuidRegex = new Regex(@"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}");
+
+        public static string Sha256File(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToUpperInvariant();
+            }
+        }
+
+        public static string Sha256Bytes(byte[] bytes)
+        {
+            if (bytes == null) return null;
+            using (var sha = SHA256.Create())
+            {
+                return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToUpperInvariant();
+            }
+        }
+
+        // ---- Media & ESP detection -----------------------------------------------------------------------------------
+
+        public static bool IsEligibleEspCandidate(EspCandidate c)
+        {
+            if (c == null || string.IsNullOrEmpty(c.VolumeRoot) || c.Identity == null || !c.Identity.IsValid)
+                return false;
+            if (!string.Equals(c.FileSystem, "FAT32", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (c.Identity.Kind == EfiVolumeKind.Gpt)
+                return c.PartitionTypeGuid == EfiStageConstants.GptEspPartitionTypeGuid;
+            if (c.Identity.Kind == EfiVolumeKind.Mbr)
+                return c.MbrPartitionType == EfiStageConstants.MbrFat32LbaType ||
+                       c.MbrPartitionType == EfiStageConstants.MbrFat32ChsType ||
+                       c.MbrPartitionType == EfiStageConstants.MbrEspType;
+            return false;
+        }
+
+        public static string ClassifyMediaRoute(EspCandidate c)
+        {
+            if (c == null || c.Identity == null) return "unknown";
+            if (c.Identity.Kind == EfiVolumeKind.Mbr) return "mbr-usb";
+            if (c.Identity.Kind == EfiVolumeKind.Gpt)
+            {
+                if (string.Equals(c.BusType, "USB", StringComparison.OrdinalIgnoreCase)) return "gpt-usb";
+                return "gpt-nvme";
+            }
+            return "unknown";
+        }
+
+        // Resolves the target ESP (docs/design/efi-stage-management.md, "Media detection and the ESP").
+        // When the stage witness reports a volume identity, that exact volume wins (solves BD-393 where Windows mounts
+        // the NVMe ESP even after booting from the MBR USB stick). Without a witness, selects the unique eligible
+        // system FAT32 partition; refuses when none exist or when multiple system ESPs are ambiguous.
+        public static EspResolution SelectTargetEsp(IList<EspCandidate> candidates, EfiVolumeIdentity witnessVolume)
+        {
+            var r = new EspResolution { MediaRoute = "unknown" };
+            var eligible = new List<EspCandidate>();
+            if (candidates != null)
+            {
+                for (int i = 0; i < candidates.Count; i++)
+                    if (IsEligibleEspCandidate(candidates[i])) eligible.Add(candidates[i]);
+            }
+            if (eligible.Count == 0)
+            {
+                r.Reason = "no eligible FAT32 EFI System Partition or MBR boot partition found";
+                return r;
+            }
+            if (witnessVolume != null && witnessVolume.IsValid)
+            {
+                var matched = new List<EspCandidate>();
+                for (int i = 0; i < eligible.Count; i++)
+                    if (witnessVolume.Equals(eligible[i].Identity)) matched.Add(eligible[i]);
+                if (matched.Count == 1)
+                {
+                    r.Ok = true;
+                    r.Selected = matched[0];
+                    r.MediaRoute = ClassifyMediaRoute(matched[0]);
+                    r.MatchedByWitness = true;
+                    r.Reason = "matched stage witness volume " + witnessVolume.Format();
+                    return r;
+                }
+                if (matched.Count > 1)
+                {
+                    r.Ambiguous = true;
+                    r.Reason = "multiple volumes matched witness identity " + witnessVolume.Format();
+                    return r;
+                }
+                r.Reason = "no eligible volume matched stage witness identity " + witnessVolume.Format();
+                return r;
+            }
+            // No stage witness yet: look at IsSystem candidates first (on the lab USB stick Get-Disk reports
+            // IsSystem=true and IsBoot=false).
+            var systemMatches = new List<EspCandidate>();
+            for (int i = 0; i < eligible.Count; i++)
+                if (eligible[i].IsSystem) systemMatches.Add(eligible[i]);
+            if (systemMatches.Count == 1)
+            {
+                r.Ok = true;
+                r.Selected = systemMatches[0];
+                r.MediaRoute = ClassifyMediaRoute(systemMatches[0]);
+                r.Reason = "selected unique system partition (" + r.MediaRoute + ", " + systemMatches[0].Identity.Format() + ")";
+                return r;
+            }
+            if (systemMatches.Count > 1)
+            {
+                // Narrow by Windows Boot Manager presence only if unique.
+                var withBootMgr = new List<EspCandidate>();
+                for (int i = 0; i < systemMatches.Count; i++)
+                    if (systemMatches[i].HasWindowsBootManager) withBootMgr.Add(systemMatches[i]);
+                if (withBootMgr.Count == 1)
+                {
+                    r.Ok = true;
+                    r.Selected = withBootMgr[0];
+                    r.MediaRoute = ClassifyMediaRoute(withBootMgr[0]);
+                    r.Reason = "selected unique system partition with Windows Boot Manager (" + r.MediaRoute + ")";
+                    return r;
+                }
+                r.Ambiguous = true;
+                r.Reason = "multiple system EFI partitions found without a stage witness; refusing to guess";
+                return r;
+            }
+            if (eligible.Count == 1)
+            {
+                r.Ok = true;
+                r.Selected = eligible[0];
+                r.MediaRoute = ClassifyMediaRoute(eligible[0]);
+                r.Reason = "selected single eligible partition (" + r.MediaRoute + ", " + eligible[0].Identity.Format() + ")";
+                return r;
+            }
+            r.Ambiguous = true;
+            r.Reason = "multiple eligible partitions and none marked as system; refusing to guess";
+            return r;
+        }
+
+        // ---- TPM Witness Reader --------------------------------------------------------------------------------------
+
+        public static TpmWitnessReading ParseTpmServicerStatus(byte[] buffer)
+        {
+            if (buffer == null || buffer.Length < EfiStageConstants.TpmServStatusBytes)
+                return new TpmWitnessReading { Available = false, Error = "tpmserv_status buffer too short" };
+            uint version = BitConverter.ToUInt32(buffer, 0);
+            uint attached = BitConverter.ToUInt32(buffer, 4);
+            uint handoff = BitConverter.ToUInt32(buffer, 56);
+            uint handoffBytes = BitConverter.ToUInt32(buffer, 60);
+            if (version != EfiStageConstants.TpmServStatusVersion)
+                return new TpmWitnessReading
+                {
+                    Available = false,
+                    Version = version,
+                    Error = "unexpected tpmserv_status version " + version.ToString(CultureInfo.InvariantCulture)
+                };
+            return new TpmWitnessReading
+            {
+                Available = true,
+                Version = version,
+                Attached = attached != 0u,
+                Handoff = (TpmHandoffState)handoff,
+                HandoffBytes = handoffBytes
+            };
+        }
+
+        public static TpmWitnessReading ReadTpmWitness(ITpmWitnessProvider provider)
+        {
+            if (provider == null) provider = new NativeTpmWitnessProvider();
+            return provider.Read();
+        }
+
+        // ---- Firmware & Secure Boot Inspection -----------------------------------------------------------------------
+
+        public static bool BytesContainPattern(byte[] haystack, byte[] needle)
+        {
+            if (haystack == null || needle == null || needle.Length == 0 || haystack.Length < needle.Length)
+                return false;
+            int limit = haystack.Length - needle.Length;
+            for (int i = 0; i <= limit; i++)
+            {
+                bool match = true;
+                for (int j = 0; j < needle.Length; j++)
+                {
+                    if (haystack[i + j] != needle[j]) { match = false; break; }
+                }
+                if (match) return true;
+            }
+            return false;
+        }
+
+        public static FirmwareSecureBootReading InspectFirmware(
+            IFirmwareVariableProvider provider,
+            string expectedProjectPkSha256,
+            byte[] projectKekCertDer,
+            byte[] microsoftKekCertDer,
+            byte[] stageSignerCertDer)
+        {
+            var r = new FirmwareSecureBootReading { Kind = FirmwareSecureBootKind.Unknown };
+            if (provider == null)
+            {
+                r.Detail = "no firmware variable provider";
+                return r;
+            }
+            var setup = provider.Read("SetupMode", EfiStageConstants.EfiGlobalVariableGuid);
+            if (setup == null)
+            {
+                r.Detail = "SetupMode read returned null";
+                return r;
+            }
+            if (setup.Bytes == null)
+            {
+                r.Win32Error = setup.Win32Error;
+                if (setup.Win32Error == 1)
+                {
+                    r.Kind = FirmwareSecureBootKind.LegacyBios;
+                    r.SecureBootOn = false;
+                    r.Detail = "legacy BIOS (no UEFI variables, Win32 error 1)";
+                    return r;
+                }
+                if (setup.Win32Error == 203)
+                {
+                    // Stock BC-250 firmware (P3/P5) does not define SetupMode or SecureBoot.
+                    r.Kind = FirmwareSecureBootKind.StockNoSecureBoot;
+                    r.SecureBootOn = false;
+                    r.SetupModeOn = null;
+                    r.Detail = "stock firmware without Secure Boot (SetupMode absent, Win32 error 203)";
+                    return r;
+                }
+                r.Detail = "SetupMode read failed (Win32 error " + setup.Win32Error.ToString(CultureInfo.InvariantCulture) + ")";
+                return r;
+            }
+            if (setup.Bytes.Length != 1)
+            {
+                r.Detail = "unexpected SetupMode length " + setup.Bytes.Length.ToString(CultureInfo.InvariantCulture);
+                return r;
+            }
+            bool setupMode = setup.Bytes[0] == 1;
+            r.SetupModeOn = setupMode;
+
+            var sb = provider.Read("SecureBoot", EfiStageConstants.EfiGlobalVariableGuid);
+            if (sb != null && sb.Bytes != null && sb.Bytes.Length == 1)
+                r.SecureBootOn = (sb.Bytes[0] == 1);
+            else if (setupMode)
+                r.SecureBootOn = false;
+
+            var pk = provider.Read("PK", EfiStageConstants.EfiGlobalVariableGuid);
+            r.PkPresent = (pk != null && pk.Bytes != null && pk.Bytes.Length > 0);
+            if (r.PkPresent) r.PkSha256 = Sha256Bytes(pk.Bytes);
+
+            var kek = provider.Read("KEK", EfiStageConstants.EfiGlobalVariableGuid);
+            if (kek != null && kek.Bytes != null && kek.Bytes.Length > 0)
+            {
+                if (projectKekCertDer != null && projectKekCertDer.Length > 0)
+                    r.KekHasProjectKey = BytesContainPattern(kek.Bytes, projectKekCertDer);
+                if (microsoftKekCertDer != null && microsoftKekCertDer.Length > 0)
+                    r.KekHasMicrosoftKey = BytesContainPattern(kek.Bytes, microsoftKekCertDer);
+            }
+
+            var db = provider.Read("db", EfiStageConstants.EfiImageSecurityDatabaseGuid);
+            if (db != null && db.Bytes != null && db.Bytes.Length > 0 && stageSignerCertDer != null && stageSignerCertDer.Length > 0)
+                r.DbTrustsStageCert = BytesContainPattern(db.Bytes, stageSignerCertDer);
+
+            if (setupMode || !r.PkPresent)
+            {
+                r.Kind = FirmwareSecureBootKind.P6SetupMode;
+                r.Detail = "P6 firmware in Setup Mode (no PK enrolled; SecureBoot=" + (r.SecureBootOn == true ? "1" : "0") + ")";
+                return r;
+            }
+            if (!string.IsNullOrEmpty(expectedProjectPkSha256) &&
+                string.Equals(r.PkSha256, expectedProjectPkSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                r.Kind = FirmwareSecureBootKind.P6UserModeProjectPk;
+                r.Detail = "P6 firmware in User Mode with project PK (SecureBoot=" + (r.SecureBootOn == true ? "1" : "0") +
+                           ", db trusts stage=" + (r.DbTrustsStageCert ? "yes" : "no") + ")";
+                return r;
+            }
+            r.Kind = FirmwareSecureBootKind.P6UserModeOtherPk;
+            r.Detail = "P6 firmware in User Mode with non-project PK (SecureBoot=" + (r.SecureBootOn == true ? "1" : "0") + ")";
+            return r;
+        }
+
+        // ---- BitLocker Suspension Policy (docs/design/efi-stage-management.md, "BitLocker") --------------------------
+
+        public static EfiBitLockerDecision PlanBitLocker(string bitLockerState, string requestedMode, EfiBitLockerChangeKind changeKind)
+        {
+            var d = new EfiBitLockerDecision();
+            if (changeKind == EfiBitLockerChangeKind.Layer1NoBootEntry)
+            {
+                d.Action = "none";
+                d.Reason = "Layer 1 file copy without an active boot entry does not alter the measured boot path";
+                return d;
+            }
+            if (string.Equals(bitLockerState, "off", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(bitLockerState, "suspended", StringComparison.OrdinalIgnoreCase))
+            {
+                d.Action = "none";
+                d.Reason = "BitLocker protection is " + bitLockerState;
+                return d;
+            }
+            if (string.Equals(requestedMode, "HaveKey", StringComparison.OrdinalIgnoreCase))
+            {
+                d.Action = "have-key";
+                d.Reason = "BitLocker kept active because HaveKey was requested";
+                return d;
+            }
+            if (string.Equals(bitLockerState, "on", StringComparison.OrdinalIgnoreCase))
+            {
+                d.SuspendRequired = true;
+                d.Action = "suspend";
+                d.RebootCount = 1;
+                string why = changeKind == EfiBitLockerChangeKind.KeyEnrollmentPcr7 ? "Secure Boot key enrollment changes PCR 7"
+                    : changeKind == EfiBitLockerChangeKind.StageUpdatePcr0 ? "stage binary update changes PCR 0"
+                    : "first start through the stage changes the measured boot path";
+                d.Reason = "BitLocker is on and must be suspended for 1 restart because " + why;
+                return d;
+            }
+            d.Action = "unknown";
+            d.Reason = "BitLocker state is unknown; keep the recovery key available before restarting";
+            return d;
+        }
+
+        // ---- Layer 1: ESP Stage Files (ALWAYS preserves \EFI\BC250\tpm) ----------------------------------------------
+
+        public static string CombineEspPath(string espRoot, string relativePath)
+        {
+            if (string.IsNullOrEmpty(espRoot)) throw new ArgumentException("espRoot is required");
+            return Path.Combine(espRoot.TrimEnd('\\') + "\\", relativePath.TrimStart('\\'));
+        }
+
+        public static EfiStageFileState InspectEspFiles(string espRoot)
+        {
+            var st = new EfiStageFileState
+            {
+                EspRoot = espRoot,
+                StageDir = CombineEspPath(espRoot, EfiStageConstants.StageRelDir),
+                RecordedOptions = new EfiStageOptions()
+            };
+            string stagePath = Path.Combine(st.StageDir, EfiStageConstants.StageFileName);
+            string dbPath = Path.Combine(st.StageDir, EfiStageConstants.DbEslFileName);
+            string dbxPath = Path.Combine(st.StageDir, EfiStageConstants.DbxEslFileName);
+            string metaPath = Path.Combine(st.StageDir, EfiStageConstants.MetadataFileName);
+            string markPath = Path.Combine(st.StageDir, EfiStageConstants.CoreUnlockMarkFileName);
+            string logPath = Path.Combine(st.StageDir, EfiStageConstants.StageLogFileName);
+            string tpmDir = CombineEspPath(espRoot, EfiStageConstants.TpmRelDir);
+
+            if (File.Exists(stagePath))
+            {
+                st.StagePresent = true;
+                st.StageSha256 = Sha256File(stagePath);
+            }
+            if (File.Exists(dbPath))
+            {
+                st.DbEslPresent = true;
+                st.DbEslSha256 = Sha256File(dbPath);
+            }
+            if (File.Exists(dbxPath))
+            {
+                st.DbxEslPresent = true;
+                st.DbxEslSha256 = Sha256File(dbxPath);
+            }
+            st.CoreUnlockMarkPresent = File.Exists(markPath);
+            if (File.Exists(logPath))
+            {
+                st.StageLogPresent = true;
+                st.StageLogBytes = new FileInfo(logPath).Length;
+            }
+            st.TpmDirPresent = Directory.Exists(tpmDir);
+            if (st.TpmDirPresent)
+            {
+                st.TpmStateAPresent = File.Exists(Path.Combine(tpmDir, EfiStageConstants.TpmStateAFileName));
+                st.TpmStateBPresent = File.Exists(Path.Combine(tpmDir, EfiStageConstants.TpmStateBFileName));
+            }
+            if (File.Exists(metaPath))
+            {
+                st.MetadataPresent = true;
+                ParseMetadataText(File.ReadAllText(metaPath, Encoding.UTF8), st);
+                if (st.StagePresent && !string.IsNullOrEmpty(st.RecordedStageSha256) &&
+                    !string.Equals(st.StageSha256, st.RecordedStageSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    st.HashMismatch = true;
+                }
+            }
+            return st;
+        }
+
+        static string JsonEscape(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", "");
+        }
+
+        static string ReadJsonStringField(string json, string field)
+        {
+            var m = Regex.Match(json ?? "", "\"" + Regex.Escape(field) + "\"\\s*:\\s*\"(?<v>(?:\\\\.|[^\"\\\\])*)\"");
+            if (!m.Success) return null;
+            return m.Groups["v"].Value.Replace("\\\"", "\"").Replace("\\\\", "\\");
+        }
+
+        static void ParseMetadataText(string json, EfiStageFileState st)
+        {
+            st.InstalledVersion = ReadJsonStringField(json, "version");
+            st.RecordedStageSha256 = ReadJsonStringField(json, "stage_sha256");
+            st.RecordedMediaRoute = ReadJsonStringField(json, "media_route");
+            string loadOpts = ReadJsonStringField(json, "load_options");
+            if (loadOpts != null) st.RecordedOptions = EfiStageOptions.ParseLoadOptions(loadOpts);
+        }
+
+        public static string BuildMetadataJson(string version, string stageSha256, string dbSha256, string dbxSha256, string mediaRoute, EfiStageOptions options)
+        {
+            string opts = options != null ? options.ToLoadOptions() : "";
+            var sb = new StringBuilder();
+            sb.AppendLine("{");
+            sb.AppendLine("  \"schema\": 1,");
+            sb.AppendLine("  \"version\": \"" + JsonEscape(version ?? "unknown") + "\",");
+            sb.AppendLine("  \"stage_sha256\": \"" + JsonEscape(stageSha256 ?? "") + "\",");
+            sb.AppendLine("  \"db_sha256\": \"" + JsonEscape(dbSha256 ?? "") + "\",");
+            sb.AppendLine("  \"dbx_sha256\": \"" + JsonEscape(dbxSha256 ?? "") + "\",");
+            sb.AppendLine("  \"media_route\": \"" + JsonEscape(mediaRoute ?? "unknown") + "\",");
+            sb.AppendLine("  \"load_options\": \"" + JsonEscape(opts) + "\",");
+            sb.AppendLine("  \"updated_utc\": \"" + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) + "\"");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        static void CopyFileVerifiedAtomic(string sourcePath, string destPath, string expectedSha256)
+        {
+            string dir = Path.GetDirectoryName(destPath);
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string tmp = destPath + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.Copy(sourcePath, tmp, true);
+                string actual = Sha256File(tmp);
+                if (!string.IsNullOrEmpty(expectedSha256) &&
+                    !string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("SHA-256 mismatch staging " + Path.GetFileName(destPath) +
+                        ": expected " + expectedSha256 + ", got " + actual);
+                }
+                if (File.Exists(destPath)) File.Replace(tmp, destPath, null);
+                else File.Move(tmp, destPath);
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
+
+        // Layer 1: Stages, updates, or repairs bc250-stage.efi, db.esl, dbx.esl, and bc250-stage.json on the ESP.
+        // Preserves \EFI\BC250\tpm\ unconditionally and rolls back previous stage files if verification fails.
+        public static EfiActionResult ApplyLayer1Files(
+            string espRoot,
+            EfiStagePayload payload,
+            EfiStageOptions options,
+            string mediaRoute,
+            bool dryRun,
+            bool isUpdateWithActiveBootEntry,
+            IBitLockerSuspender bitLocker,
+            string bitLockerRequestedMode)
+        {
+            var res = new EfiActionResult { Action = "layer1-apply", DryRun = dryRun };
+            if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot))
+            {
+                res.Refusal = "ESP root directory is missing or inaccessible";
+                return res;
+            }
+            if (payload == null || string.IsNullOrEmpty(payload.StageFilePath) || !File.Exists(payload.StageFilePath))
+            {
+                res.Refusal = "stage binary bc250-stage.efi is missing from the package payload";
+                return res;
+            }
+            bool hasDb = !string.IsNullOrEmpty(payload.DbEslPath) && File.Exists(payload.DbEslPath);
+            bool hasDbx = !string.IsNullOrEmpty(payload.DbxEslPath) && File.Exists(payload.DbxEslPath);
+            if (options == null) options = new EfiStageOptions();
+            string optErr = options.Validate(hasDb, hasDbx);
+            if (optErr != null)
+            {
+                res.Refusal = "invalid EFI stage configuration: " + optErr;
+                return res;
+            }
+
+            string sourceStageSha = Sha256File(payload.StageFilePath);
+            if (!string.IsNullOrEmpty(payload.StageSha256) &&
+                !string.Equals(sourceStageSha, payload.StageSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                res.Refusal = "source bc250-stage.efi SHA-256 does not match manifest";
+                return res;
+            }
+            string sourceDbSha = hasDb ? Sha256File(payload.DbEslPath) : null;
+            if (hasDb && !string.IsNullOrEmpty(payload.DbEslSha256) &&
+                !string.Equals(sourceDbSha, payload.DbEslSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                res.Refusal = "source db.esl SHA-256 does not match manifest";
+                return res;
+            }
+            string sourceDbxSha = hasDbx ? Sha256File(payload.DbxEslPath) : null;
+            if (hasDbx && !string.IsNullOrEmpty(payload.DbxEslSha256) &&
+                !string.Equals(sourceDbxSha, payload.DbxEslSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                res.Refusal = "source dbx.esl SHA-256 does not match manifest";
+                return res;
+            }
+
+            // If replacing an active stage binary, PCR 0 changes on the next boot -> suspend BitLocker first.
+            if (isUpdateWithActiveBootEntry && bitLocker != null)
+            {
+                var bl = PlanBitLocker(bitLocker.ReadState(), bitLockerRequestedMode, EfiBitLockerChangeKind.StageUpdatePcr0);
+                if (bl.SuspendRequired)
+                {
+                    res.Steps.Add("suspend BitLocker for 1 restart before updating bc250-stage.efi (PCR 0)");
+                    if (!dryRun)
+                    {
+                        string blErr;
+                        if (!bitLocker.Suspend(bl.RebootCount, out blErr))
+                        {
+                            res.Refusal = "failed to suspend BitLocker before stage update: " + blErr;
+                            return res;
+                        }
+                    }
+                }
+            }
+
+            string stageDir = CombineEspPath(espRoot, EfiStageConstants.StageRelDir);
+            string destStage = Path.Combine(stageDir, EfiStageConstants.StageFileName);
+            string destDb = Path.Combine(stageDir, EfiStageConstants.DbEslFileName);
+            string destDbx = Path.Combine(stageDir, EfiStageConstants.DbxEslFileName);
+            string destMeta = Path.Combine(stageDir, EfiStageConstants.MetadataFileName);
+
+            res.Steps.Add("stage " + destStage + " (SHA256 " + sourceStageSha.Substring(0, 12) + ")");
+            if (hasDb) res.Steps.Add("stage " + destDb);
+            if (hasDbx) res.Steps.Add("stage " + destDbx);
+            res.Steps.Add("write " + destMeta + " (preserve \\EFI\\BC250\\tpm)");
+
+            if (dryRun)
+            {
+                res.Ok = true;
+                return res;
+            }
+
+            // Capture backups of previous files for atomic rollback if any copy fails.
+            var backups = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            var createdFiles = new List<string>();
+            string[] managedPaths = { destStage, destDb, destDbx, destMeta };
+            foreach (var p in managedPaths)
+            {
+                if (File.Exists(p)) backups[p] = File.ReadAllBytes(p);
+            }
+
+            try
+            {
+                if (!Directory.Exists(stageDir)) Directory.CreateDirectory(stageDir);
+                if (!File.Exists(destStage)) createdFiles.Add(destStage);
+                CopyFileVerifiedAtomic(payload.StageFilePath, destStage, sourceStageSha);
+                if (hasDb)
+                {
+                    if (!File.Exists(destDb)) createdFiles.Add(destDb);
+                    CopyFileVerifiedAtomic(payload.DbEslPath, destDb, sourceDbSha);
+                }
+                if (hasDbx)
+                {
+                    if (!File.Exists(destDbx)) createdFiles.Add(destDbx);
+                    CopyFileVerifiedAtomic(payload.DbxEslPath, destDbx, sourceDbxSha);
+                }
+                string metaJson = BuildMetadataJson(payload.Version, sourceStageSha, sourceDbSha, sourceDbxSha, mediaRoute, options);
+                string metaTmp = destMeta + ".tmp-" + Guid.NewGuid().ToString("N");
+                File.WriteAllText(metaTmp, metaJson, new UTF8Encoding(false));
+                if (File.Exists(destMeta)) File.Replace(metaTmp, destMeta, null);
+                else { createdFiles.Add(destMeta); File.Move(metaTmp, destMeta); }
+
+                TrimStageLogIfNeeded(stageDir);
+                res.Ok = true;
+                res.Mutated = true;
+                return res;
+            }
+            catch (Exception ex)
+            {
+                // Roll back to pre-update files while never touching \EFI\BC250\tpm.
+                foreach (var kv in backups)
+                {
+                    try { File.WriteAllBytes(kv.Key, kv.Value); } catch { }
+                }
+                foreach (var c in createdFiles)
+                {
+                    try { if (!backups.ContainsKey(c) && File.Exists(c)) File.Delete(c); } catch { }
+                }
+                res.Refusal = "Layer 1 staging failed and rolled back: " + ex.Message;
+                return res;
+            }
+        }
+
+        // Keeps bc250-stage.log under 256 KiB (docs/design/efi-stage-management.md & efi-resident-stage.md).
+        public static bool TrimStageLogIfNeeded(string stageDir)
+        {
+            string logPath = Path.Combine(stageDir, EfiStageConstants.StageLogFileName);
+            if (!File.Exists(logPath)) return false;
+            var fi = new FileInfo(logPath);
+            if (fi.Length <= EfiStageConstants.StageLogMaxBytes) return false;
+            byte[] all = File.ReadAllBytes(logPath);
+            int keep = (int)(EfiStageConstants.StageLogMaxBytes / 2);
+            int start = all.Length - keep;
+            while (start < all.Length && all[start] != (byte)'\n') start++;
+            if (start < all.Length) start++;
+            int len = all.Length - start;
+            if (len < 0) len = 0;
+            byte[] trimmed = new byte[len];
+            Array.Copy(all, start, trimmed, 0, len);
+            File.WriteAllBytes(logPath, trimmed);
+            return true;
+        }
+
+        // Layer 1 revert: removes stage files and metadata, ALWAYS keeps \EFI\BC250\tpm\ intact.
+        public static EfiActionResult RevertLayer1Files(string espRoot, bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "layer1-revert", DryRun = dryRun };
+            if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot))
+            {
+                res.Refusal = "ESP root directory is missing or inaccessible";
+                return res;
+            }
+            string stageDir = CombineEspPath(espRoot, EfiStageConstants.StageRelDir);
+            if (!Directory.Exists(stageDir))
+            {
+                res.Steps.Add("no \\EFI\\BC250 directory present; nothing to remove");
+                res.Ok = true;
+                return res;
+            }
+            string[] names =
+            {
+                EfiStageConstants.StageFileName,
+                EfiStageConstants.DbEslFileName,
+                EfiStageConstants.DbxEslFileName,
+                EfiStageConstants.MetadataFileName,
+                EfiStageConstants.CoreUnlockMarkFileName,
+                EfiStageConstants.StageLogFileName
+            };
+            foreach (var name in names)
+            {
+                string path = Path.Combine(stageDir, name);
+                if (!File.Exists(path)) continue;
+                res.Steps.Add("remove " + path);
+                if (!dryRun)
+                {
+                    File.Delete(path);
+                    res.Mutated = true;
+                }
+            }
+            string tpmDir = CombineEspPath(espRoot, EfiStageConstants.TpmRelDir);
+            if (Directory.Exists(tpmDir))
+            {
+                res.Steps.Add("preserve " + tpmDir + " (pre-OS TPM state kept across stage revert)");
+            }
+            else if (!dryRun && Directory.GetFileSystemEntries(stageDir).Length == 0)
+            {
+                res.Steps.Add("remove empty " + stageDir);
+                Directory.Delete(stageDir, false);
+                res.Mutated = true;
+            }
+            res.Ok = true;
+            return res;
+        }
+
+        // Separate explicit action with warning (docs/design/efi-stage-management.md lines 57-59):
+        // removing \EFI\BC250\tpm destroys keys sealed to that TPM and makes BitLocker ask for its recovery key.
+        public static EfiActionResult RemoveTpmState(string espRoot, bool confirmTpmStateRemoval, bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "remove-tpm-state", DryRun = dryRun };
+            if (!confirmTpmStateRemoval)
+            {
+                res.Refusal = "explicit confirmation is required to remove \\EFI\\BC250\\tpm: keys sealed to this TPM will be lost and BitLocker will ask for its recovery key at the next start";
+                return res;
+            }
+            if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot))
+            {
+                res.Refusal = "ESP root directory is missing or inaccessible";
+                return res;
+            }
+            string tpmDir = CombineEspPath(espRoot, EfiStageConstants.TpmRelDir);
+            if (!Directory.Exists(tpmDir))
+            {
+                res.Steps.Add("no \\EFI\\BC250\\tpm directory present");
+                res.Ok = true;
+                return res;
+            }
+            res.Steps.Add("remove " + tpmDir + " (state-a.bin, state-b.bin)");
+            if (!dryRun)
+            {
+                Directory.Delete(tpmDir, true);
+                res.Mutated = true;
+                string stageDir = CombineEspPath(espRoot, EfiStageConstants.StageRelDir);
+                if (Directory.Exists(stageDir) && Directory.GetFileSystemEntries(stageDir).Length == 0)
+                    Directory.Delete(stageDir, false);
+            }
+            res.Ok = true;
+            return res;
+        }
+
+        // ---- Layer 2: Firmware Boot Entry (shared between Installer and Control App) ---------------------------------
+
+        static List<string> ExtractGuids(string text)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrEmpty(text)) return list;
+            foreach (Match m in GuidRegex.Matches(text))
+                list.Add(m.Value.ToLowerInvariant());
+            return list;
+        }
+
+        static bool IsReservedBcdId(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return true;
+            string low = id.Trim().ToLowerInvariant();
+            return low == "{bootmgr}" || low == "{fwbootmgr}" || low == "{current}" || low == "{default}" ||
+                   low == "{9dea862c-5cdd-4e70-acc1-f32b344d4795}" || // GUID_WINDOWS_BOOTMGR
+                   low == "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}";   // GUID_FIRMWARE_BOOTMGR
+        }
+
+        // Locale-independent parser of `bcdedit /enum firmware` (property names and GUIDs/paths are not translated).
+        public static EfiFirmwareBootState ParseBcdFirmwareEnum(string output)
+        {
+            var st = new EfiFirmwareBootState { Readable = true };
+            var blocks = new List<Dictionary<string, List<string>>>();
+            Dictionary<string, List<string>> cur = null;
+            string lastKey = null;
+
+            foreach (var raw in (output ?? "").Replace("\r", "").Split('\n'))
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    cur = null;
+                    lastKey = null;
+                    continue;
+                }
+                if (raw.StartsWith("---", StringComparison.Ordinal))
+                {
+                    cur = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                    blocks.Add(cur);
+                    lastKey = null;
+                    continue;
+                }
+                if (cur == null) continue;
+                if (char.IsWhiteSpace(raw[0]))
+                {
+                    if (lastKey != null) cur[lastKey].Add(raw.Trim());
+                    continue;
+                }
+                var m = Regex.Match(raw, @"^(?<k>[A-Za-z][A-Za-z0-9_]*)\s{2,}(?<v>\S.*)$");
+                if (m.Success)
+                {
+                    lastKey = m.Groups["k"].Value;
+                    if (!cur.ContainsKey(lastKey)) cur[lastKey] = new List<string>();
+                    cur[lastKey].Add(m.Groups["v"].Value.Trim());
+                }
+            }
+
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                var b = blocks[i];
+                List<string> idList;
+                if (!b.TryGetValue("identifier", out idList) || idList.Count == 0) continue;
+                string id = idList[0].Trim();
+                string idLow = id.ToLowerInvariant();
+
+                if (idLow == "{fwbootmgr}" || idLow == "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}")
+                {
+                    List<string> order;
+                    if (b.TryGetValue("displayorder", out order))
+                    {
+                        foreach (var item in order)
+                        {
+                            string tok = item.Trim().ToLowerInvariant();
+                            if (tok.StartsWith("{", StringComparison.Ordinal) && tok.EndsWith("}", StringComparison.Ordinal))
+                                st.DisplayOrder.Add(tok);
+                        }
+                    }
+                    List<string> seq;
+                    if (b.TryGetValue("bootsequence", out seq))
+                    {
+                        foreach (var item in seq)
+                        {
+                            string tok = item.Trim().ToLowerInvariant();
+                            if (tok.StartsWith("{", StringComparison.Ordinal) && tok.EndsWith("}", StringComparison.Ordinal))
+                                st.BootSequence.Add(tok);
+                        }
+                    }
+                    continue;
+                }
+
+                string path = b.ContainsKey("path") && b["path"].Count > 0 ? b["path"][0] : null;
+                string desc = b.ContainsKey("description") && b["description"].Count > 0 ? b["description"][0] : null;
+                string loadOpts = b.ContainsKey("loadoptions") && b["loadoptions"].Count > 0 ? b["loadoptions"][0] : null;
+
+                if (idLow == "{bootmgr}" || idLow == "{9dea862c-5cdd-4e70-acc1-f32b344d4795}")
+                {
+                    st.BootMgrGuid = idLow;
+                    st.BootMgrPath = path;
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(path) &&
+                    string.Equals(path.Trim(), EfiStageConstants.StageEfiPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    st.StageEntry = new EfiBootEntryInfo
+                    {
+                        Guid = idLow,
+                        Description = desc,
+                        Path = path.Trim(),
+                        LoadOptions = loadOpts
+                    };
+                }
+            }
+            return st;
+        }
+
+        public static EfiFirmwareBootState ReadFirmwareBootState(IEfiBcdRunner bcd)
+        {
+            if (bcd == null) return new EfiFirmwareBootState { Readable = false, Error = "no bcdedit runner" };
+            var r = bcd.Run("/enum firmware");
+            if (r == null || r.ExitCode != 0)
+            {
+                return new EfiFirmwareBootState
+                {
+                    Readable = false,
+                    Error = "bcdedit /enum firmware failed (exit " + (r == null ? -1 : r.ExitCode).ToString(CultureInfo.InvariantCulture) + ")"
+                };
+            }
+            return ParseBcdFirmwareEnum(r.Output);
+        }
+
+        static string RunBcdStep(IEfiBcdRunner bcd, string args, bool dryRun, EfiActionResult res)
+        {
+            res.Commands.Add("bcdedit " + args);
+            res.Steps.Add("bcdedit " + args);
+            if (dryRun) return "";
+            var r = bcd.Run(args);
+            if (r == null || r.ExitCode != 0)
+                throw new InvalidOperationException("bcdedit " + args + " failed (exit " +
+                    (r == null ? -1 : r.ExitCode).ToString(CultureInfo.InvariantCulture) + "): " + (r == null ? "" : r.Output));
+            res.Mutated = true;
+            return r.Output ?? "";
+        }
+
+        // Layer 2: Creates/updates the stage firmware boot entry for a one-time first start (bootsequence).
+        // Refuses without consent, refuses on MBR USB (no NVRAM write), refuses when Secure Boot is ON and stage
+        // is unsigned or not trusted by db, and never modifies {bootmgr} path.
+        public static EfiActionResult EnableBootEntryOneTime(
+            string espRoot,
+            string mediaRoute,
+            EfiStageOptions options,
+            FirmwareSecureBootReading firmware,
+            IStageSignatureVerifier sigVerifier,
+            IEfiBcdRunner bcd,
+            IBitLockerSuspender bitLocker,
+            string bitLockerRequestedMode,
+            bool consentGranted,
+            bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "layer2-enable-onetime", DryRun = dryRun };
+            if (!consentGranted)
+            {
+                res.Refusal = "explicit user consent is required before writing a firmware boot entry";
+                return res;
+            }
+            if (string.Equals(mediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase))
+            {
+                res.Refusal = "USB MBR media uses \\EFI\\Boot\\bootx64.efi or GRUB; no firmware NVRAM boot entry is written";
+                return res;
+            }
+            if (firmware != null && firmware.Kind == FirmwareSecureBootKind.LegacyBios)
+            {
+                res.Refusal = "firmware boot entry requires UEFI firmware";
+                return res;
+            }
+            var files = InspectEspFiles(espRoot);
+            if (!files.StagePresent)
+            {
+                res.Refusal = "bc250-stage.efi is not staged on the ESP; run Layer 1 first";
+                return res;
+            }
+            if (files.HashMismatch)
+            {
+                res.Refusal = "bc250-stage.efi on the ESP failed SHA-256 verification; repair Layer 1 files first";
+                return res;
+            }
+            if (options == null) options = files.RecordedOptions ?? new EfiStageOptions();
+            string optErr = options.Validate(files.DbEslPresent, files.DbxEslPresent);
+            if (optErr != null)
+            {
+                res.Refusal = "invalid stage load options: " + optErr;
+                return res;
+            }
+
+            // Secure Boot safety check (docs/design/efi-stage-management.md lines 71-74):
+            // Before starting the stage with Secure Boot on, verify the image is signed and db trusts its certificate.
+            if (firmware != null && firmware.SecureBootOn == true)
+            {
+                if (sigVerifier == null)
+                {
+                    res.Refusal = "Secure Boot is on, but no signature verifier is available to confirm db trust";
+                    return res;
+                }
+                string stageFile = Path.Combine(files.StageDir, EfiStageConstants.StageFileName);
+                var sig = sigVerifier.Verify(stageFile, firmware);
+                if (sig == null || !sig.Signed || !sig.TrustedByDb)
+                {
+                    res.Refusal = "Secure Boot is on and bc250-stage.efi is not signed by a certificate trusted in UEFI db (" +
+                                  (sig == null ? "no verdict" : sig.Detail) + ")";
+                    return res;
+                }
+            }
+
+            var bootState = ReadFirmwareBootState(bcd);
+            if (!bootState.Readable)
+            {
+                res.Refusal = "cannot read firmware boot entries: " + bootState.Error;
+                return res;
+            }
+            if (string.IsNullOrEmpty(bootState.BootMgrGuid))
+            {
+                res.Refusal = "Windows Boot Manager ({bootmgr}) entry not found in firmware store";
+                return res;
+            }
+
+            // First start through the stage changes measured boot path -> suspend BitLocker if on.
+            if (bitLocker != null)
+            {
+                var bl = PlanBitLocker(bitLocker.ReadState(), bitLockerRequestedMode, EfiBitLockerChangeKind.FirstBootThroughStage);
+                if (bl.SuspendRequired)
+                {
+                    res.Steps.Add("suspend BitLocker for 1 restart before first start through the EFI stage");
+                    if (!dryRun)
+                    {
+                        string blErr;
+                        if (!bitLocker.Suspend(bl.RebootCount, out blErr))
+                        {
+                            res.Refusal = "failed to suspend BitLocker before boot-entry change: " + blErr;
+                            return res;
+                        }
+                    }
+                }
+            }
+
+            try
+            {
+                string stageGuid = bootState.StageEntry != null ? bootState.StageEntry.Guid : null;
+                if (string.IsNullOrEmpty(stageGuid))
+                {
+                    string copyOut = RunBcdStep(bcd, "/copy {bootmgr} /d \"" + EfiStageConstants.BootEntryDescription + "\"", dryRun, res);
+                    if (dryRun)
+                    {
+                        stageGuid = "{00000000-0000-0000-0000-000000000000}";
+                    }
+                    else
+                    {
+                        var guids = ExtractGuids(copyOut);
+                        if (guids.Count == 0 || IsReservedBcdId(guids[0]))
+                            throw new InvalidOperationException("bcdedit /copy {bootmgr} did not return a new entry GUID");
+                        stageGuid = guids[0];
+                    }
+                }
+                res.StageGuid = stageGuid;
+                RunBcdStep(bcd, "/set " + stageGuid + " path " + EfiStageConstants.StageEfiPath, dryRun, res);
+                string loadOpts = options.ToLoadOptions();
+                if (!string.IsNullOrEmpty(loadOpts))
+                    RunBcdStep(bcd, "/set " + stageGuid + " loadoptions \"" + loadOpts + "\"", dryRun, res);
+                else
+                    RunBcdStep(bcd, "/deletevalue " + stageGuid + " loadoptions", dryRun, res);
+                // One-time start first (bootsequence), keeping Windows Boot Manager untouched in displayorder.
+                RunBcdStep(bcd, "/set {fwbootmgr} bootsequence " + stageGuid, dryRun, res);
+                res.Ok = true;
+                return res;
+            }
+            catch (Exception ex)
+            {
+                res.Refusal = ex.Message;
+                return res;
+            }
+        }
+
+        // Layer 2: Promotes the stage entry to permanent first entry in displayorder ONLY after TPM witness confirms
+        // the stage ran with its TPM module and a sound handoff record (docs/design/efi-stage-management.md lines 75-77).
+        public static EfiActionResult PromoteBootEntryPermanent(
+            string mediaRoute,
+            TpmWitnessReading witness,
+            IEfiBcdRunner bcd,
+            bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "layer2-promote-permanent", DryRun = dryRun };
+            if (string.Equals(mediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase))
+            {
+                res.Refusal = "USB MBR media uses no firmware NVRAM boot order";
+                return res;
+            }
+            if (witness == null || !witness.StageBootConfirmed)
+            {
+                string why = witness == null ? "witness not read"
+                    : !witness.Available ? "TPM servicer witness unavailable (" + witness.Error + ")"
+                    : "TPM handoff state is " + witness.Handoff.ToString() + " (requires TAKEN with sound record)";
+                res.Refusal = "refusing to make boot entry permanent before confirmed start through the stage: " + why;
+                return res;
+            }
+            var bootState = ReadFirmwareBootState(bcd);
+            if (!bootState.Readable)
+            {
+                res.Refusal = "cannot read firmware boot entries: " + bootState.Error;
+                return res;
+            }
+            if (bootState.StageEntry == null || IsReservedBcdId(bootState.StageEntry.Guid))
+            {
+                res.Refusal = "no BC-250 EFI stage firmware boot entry found to promote";
+                return res;
+            }
+            res.StageGuid = bootState.StageEntry.Guid;
+            if (bootState.StageIsFirstInDisplayOrder)
+            {
+                res.Steps.Add("stage entry " + res.StageGuid + " is already first in firmware displayorder");
+                res.Ok = true;
+                return res;
+            }
+            try
+            {
+                RunBcdStep(bcd, "/set {fwbootmgr} displayorder " + res.StageGuid + " /addfirst", dryRun, res);
+                res.Ok = true;
+                return res;
+            }
+            catch (Exception ex)
+            {
+                res.Refusal = ex.Message;
+                return res;
+            }
+        }
+
+        // Layer 2: Repairs a deleted or demoted boot entry (e.g., after Windows Setup rewrote firmware entries).
+        // If this boot already has a confirmed TPM witness, restores permanent displayorder; otherwise sets one-time bootsequence.
+        public static EfiActionResult RepairBootEntry(
+            string espRoot,
+            string mediaRoute,
+            EfiStageOptions options,
+            FirmwareSecureBootReading firmware,
+            TpmWitnessReading witness,
+            IStageSignatureVerifier sigVerifier,
+            IEfiBcdRunner bcd,
+            IBitLockerSuspender bitLocker,
+            string bitLockerRequestedMode,
+            bool consentGranted,
+            bool dryRun)
+        {
+            var r = EnableBootEntryOneTime(espRoot, mediaRoute, options, firmware, sigVerifier, bcd, bitLocker, bitLockerRequestedMode, consentGranted, dryRun);
+            r.Action = "layer2-repair";
+            if (!r.Ok) return r;
+            if (witness != null && witness.StageBootConfirmed && !string.IsNullOrEmpty(r.StageGuid))
+            {
+                try
+                {
+                    RunBcdStep(bcd, "/set {fwbootmgr} displayorder " + r.StageGuid + " /addfirst", dryRun, r);
+                }
+                catch (Exception ex)
+                {
+                    r.Ok = false;
+                    r.Refusal = ex.Message;
+                }
+            }
+            return r;
+        }
+
+        // Layer 2: Updates load options on an existing stage firmware boot entry and metadata file.
+        public static EfiActionResult ConfigureStageOptions(
+            string espRoot,
+            string mediaRoute,
+            EfiStageOptions options,
+            IEfiBcdRunner bcd,
+            bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "configure-options", DryRun = dryRun };
+            if (options == null)
+            {
+                res.Refusal = "options are required";
+                return res;
+            }
+            var files = InspectEspFiles(espRoot);
+            if (!files.StagePresent)
+            {
+                res.Refusal = "bc250-stage.efi is not staged on the ESP";
+                return res;
+            }
+            string optErr = options.Validate(files.DbEslPresent, files.DbxEslPresent);
+            if (optErr != null)
+            {
+                res.Refusal = "invalid EFI stage configuration: " + optErr;
+                return res;
+            }
+            string loadOpts = options.ToLoadOptions();
+            string metaPath = Path.Combine(files.StageDir, EfiStageConstants.MetadataFileName);
+            res.Steps.Add("update " + metaPath + " load_options=\"" + loadOpts + "\"");
+            if (!dryRun)
+            {
+                string json = BuildMetadataJson(files.InstalledVersion, files.StageSha256, files.DbEslSha256,
+                    files.DbxEslSha256, mediaRoute ?? files.RecordedMediaRoute, options);
+                string tmp = metaPath + ".tmp-" + Guid.NewGuid().ToString("N");
+                File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                if (File.Exists(metaPath)) File.Replace(tmp, metaPath, null);
+                else File.Move(tmp, metaPath);
+                res.Mutated = true;
+            }
+            if (!string.Equals(mediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase) && bcd != null)
+            {
+                var bootState = ReadFirmwareBootState(bcd);
+                if (bootState.Readable && bootState.StageEntry != null && !IsReservedBcdId(bootState.StageEntry.Guid))
+                {
+                    res.StageGuid = bootState.StageEntry.Guid;
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(loadOpts))
+                            RunBcdStep(bcd, "/set " + res.StageGuid + " loadoptions \"" + loadOpts + "\"", dryRun, res);
+                        else
+                            RunBcdStep(bcd, "/deletevalue " + res.StageGuid + " loadoptions", dryRun, res);
+                    }
+                    catch (Exception ex)
+                    {
+                        res.Refusal = ex.Message;
+                        return res;
+                    }
+                }
+            }
+            res.Ok = true;
+            return res;
+        }
+
+        // Layer 2 revert: deletes ONLY the stage firmware entry and never touches Windows Boot Manager ({bootmgr}).
+        public static EfiActionResult RemoveBootEntry(string mediaRoute, IEfiBcdRunner bcd, bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "layer2-remove", DryRun = dryRun };
+            if (string.Equals(mediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase))
+            {
+                res.Steps.Add("USB MBR media uses no firmware NVRAM boot entry; nothing to remove");
+                res.Ok = true;
+                return res;
+            }
+            var bootState = ReadFirmwareBootState(bcd);
+            if (!bootState.Readable)
+            {
+                res.Refusal = "cannot read firmware boot entries: " + bootState.Error;
+                return res;
+            }
+            if (bootState.StageEntry == null)
+            {
+                res.Steps.Add("no BC-250 EFI stage boot entry present");
+                res.Ok = true;
+                return res;
+            }
+            if (IsReservedBcdId(bootState.StageEntry.Guid))
+            {
+                res.Refusal = "refusing to delete reserved firmware boot entry " + bootState.StageEntry.Guid;
+                return res;
+            }
+            res.StageGuid = bootState.StageEntry.Guid;
+            try
+            {
+                RunBcdStep(bcd, "/set {fwbootmgr} displayorder " + res.StageGuid + " /remove", dryRun, res);
+                RunBcdStep(bcd, "/delete " + res.StageGuid + " /f", dryRun, res);
+                res.Ok = true;
+                return res;
+            }
+            catch (Exception ex)
+            {
+                res.Refusal = ex.Message;
+                return res;
+            }
+        }
+
+        // ---- Layer 3: Secure Boot Key Enrollment (P6 only; strict order db -> KEK -> PK) -----------------------------
+
+        public static EfiKeyEnrollmentPlan PlanKeyEnrollment(
+            FirmwareSecureBootReading firmware,
+            bool consentGranted,
+            string bitLockerState,
+            string bitLockerRequestedMode)
+        {
+            var plan = new EfiKeyEnrollmentPlan();
+            if (firmware == null)
+            {
+                plan.Mode = "refused";
+                plan.Refusal = "firmware Secure Boot state could not be read";
+                return plan;
+            }
+            if (firmware.Kind == FirmwareSecureBootKind.LegacyBios)
+            {
+                plan.Mode = "refused";
+                plan.Refusal = "legacy BIOS has no UEFI Secure Boot";
+                return plan;
+            }
+            if (firmware.Kind == FirmwareSecureBootKind.StockNoSecureBoot)
+            {
+                plan.Mode = "none";
+                plan.Refusal = "stock BC-250 firmware (P3/P5) has no Secure Boot; key enrollment is not available and the stage runs unsigned";
+                return plan;
+            }
+            if (firmware.Kind == FirmwareSecureBootKind.Unknown)
+            {
+                plan.Mode = "refused";
+                plan.Refusal = "firmware Secure Boot state is unknown: " + firmware.Detail;
+                return plan;
+            }
+            if (firmware.Kind == FirmwareSecureBootKind.P6UserModeOtherPk)
+            {
+                plan.Mode = "refused";
+                plan.Refusal = "firmware is in User Mode with non-project Secure Boot keys; reset to Setup Mode in firmware Setup before enrolling keys (the stage will not start with Secure Boot on and TPM is not promised)";
+                return plan;
+            }
+            if (!consentGranted)
+            {
+                plan.Mode = "refused";
+                plan.Refusal = "explicit user consent is required to write Secure Boot keys to firmware NVRAM";
+                return plan;
+            }
+            var bl = PlanBitLocker(bitLockerState, bitLockerRequestedMode, EfiBitLockerChangeKind.KeyEnrollmentPcr7);
+            plan.RequiresBitLockerSuspend = bl.SuspendRequired;
+
+            if (firmware.Kind == FirmwareSecureBootKind.P6SetupMode)
+            {
+                plan.Allowed = true;
+                plan.Mode = "setup-full";
+                // Strict UEFI enrollment order: db first, then KEK (project + Microsoft), then PK last.
+                plan.WriteOrder.Add("db");
+                plan.WriteOrder.Add("KEK");
+                plan.WriteOrder.Add("PK");
+                plan.Notes.Add("KEK includes both the project key and the Microsoft KEK so Windows Update dbx updates still pass");
+                plan.Notes.Add("Writing PK last transitions P6 from Setup Mode to User Mode and activates Secure Boot");
+                return plan;
+            }
+            if (firmware.Kind == FirmwareSecureBootKind.P6UserModeProjectPk)
+            {
+                if (firmware.DbTrustsStageCert)
+                {
+                    plan.Allowed = true;
+                    plan.Mode = "already-enrolled";
+                    plan.RequiresBitLockerSuspend = false;
+                    plan.Notes.Add("Project PK is enrolled and UEFI db already trusts the stage certificate");
+                    return plan;
+                }
+                plan.Allowed = true;
+                plan.Mode = "kek-db-append";
+                plan.WriteOrder.Add("db");
+                plan.Notes.Add("Appends the stage certificate to UEFI db via a KEK-signed authenticated update");
+                return plan;
+            }
+            plan.Mode = "refused";
+            plan.Refusal = "unhandled firmware Secure Boot state";
+            return plan;
+        }
+
+        public static EfiActionResult ApplyKeyEnrollment(
+            FirmwareSecureBootReading firmware,
+            bool consentGranted,
+            IDictionary<string, byte[]> keyPayloads,
+            ISecureBootKeyWriter keyWriter,
+            IBitLockerSuspender bitLocker,
+            string bitLockerRequestedMode,
+            bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "layer3-enroll-keys", DryRun = dryRun };
+            string blState = bitLocker != null ? bitLocker.ReadState() : "off";
+            var plan = PlanKeyEnrollment(firmware, consentGranted, blState, bitLockerRequestedMode);
+            if (!plan.Allowed)
+            {
+                res.Refusal = plan.Refusal;
+                return res;
+            }
+            if (plan.Mode == "already-enrolled")
+            {
+                res.Steps.Add("project Secure Boot keys and stage db entry are already enrolled");
+                res.Ok = true;
+                return res;
+            }
+            if (keyPayloads == null)
+            {
+                res.Refusal = "missing signed Secure Boot key packages";
+                return res;
+            }
+            foreach (var varName in plan.WriteOrder)
+            {
+                byte[] bytes;
+                if (!keyPayloads.TryGetValue(varName, out bytes) || bytes == null || bytes.Length == 0)
+                {
+                    res.Refusal = "missing Secure Boot payload for variable " + varName;
+                    return res;
+                }
+            }
+            if (plan.RequiresBitLockerSuspend && bitLocker != null)
+            {
+                res.Steps.Add("suspend BitLocker for 1 restart before Secure Boot key enrollment (PCR 7)");
+                if (!dryRun)
+                {
+                    string blErr;
+                    if (!bitLocker.Suspend(1, out blErr))
+                    {
+                        res.Refusal = "failed to suspend BitLocker before key enrollment: " + blErr;
+                        return res;
+                    }
+                }
+            }
+            foreach (var varName in plan.WriteOrder)
+            {
+                res.Steps.Add("enroll UEFI variable " + varName + " (" + keyPayloads[varName].Length.ToString(CultureInfo.InvariantCulture) + " bytes)");
+                if (!dryRun)
+                {
+                    if (keyWriter == null)
+                    {
+                        res.Refusal = "no Secure Boot key writer configured";
+                        return res;
+                    }
+                    string wErr;
+                    if (!keyWriter.WriteVariable(varName, keyPayloads[varName], out wErr))
+                    {
+                        res.Refusal = "failed writing UEFI variable " + varName + ": " + wErr;
+                        return res;
+                    }
+                    res.Mutated = true;
+                }
+            }
+            res.Ok = true;
+            return res;
+        }
+    }
+
+    // Live Win32 TPM servicer witness reader: one DeviceIoControl(IOCTL_TPMSERV_GET_STATUS) call on \\.\Bc250TpmServicer.
+    public sealed class NativeTpmWitnessProvider : ITpmWitnessProvider
+    {
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool DeviceIoControl(SafeFileHandle device, uint ioControlCode, IntPtr inBuffer, uint inSize,
+            byte[] outBuffer, uint outSize, out uint bytesReturned, IntPtr overlapped);
+
+        public TpmWitnessReading Read()
+        {
+            // GENERIC_READ (0x80000000), FILE_SHARE_READ|FILE_SHARE_WRITE (3), OPEN_EXISTING (3).
+            using (var h = CreateFileW(EfiStageConstants.TpmServUserPath, 0x80000000u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero))
+            {
+                if (h.IsInvalid)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    return new TpmWitnessReading
+                    {
+                        Available = false,
+                        Win32Error = err,
+                        Error = err == 2 ? "TPM servicer device not present"
+                            : err == 5 ? "access denied (requires administrator)"
+                            : "open " + EfiStageConstants.TpmServUserPath + " failed (Win32 error " + err.ToString(CultureInfo.InvariantCulture) + ")"
+                    };
+                }
+                var buf = new byte[EfiStageConstants.TpmServStatusBytes];
+                uint returned;
+                if (!DeviceIoControl(h, EfiStageConstants.IoctlTpmServGetStatus, IntPtr.Zero, 0u, buf, (uint)buf.Length, out returned, IntPtr.Zero))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    return new TpmWitnessReading
+                    {
+                        Available = false,
+                        Win32Error = err,
+                        Error = "IOCTL_TPMSERV_GET_STATUS failed (Win32 error " + err.ToString(CultureInfo.InvariantCulture) + ")"
+                    };
+                }
+                if (returned < (uint)EfiStageConstants.TpmServStatusBytes)
+                    return new TpmWitnessReading { Available = false, Error = "short IOCTL_TPMSERV_GET_STATUS reply (" + returned.ToString(CultureInfo.InvariantCulture) + " bytes)" };
+                return EfiStage.ParseTpmServicerStatus(buf);
+            }
+        }
+    }
+
+    // Live Win32 UEFI firmware variable reader (SeSystemEnvironmentPrivilege enabled around the call).
+    public sealed class NativeFirmwareVariableProvider : IFirmwareVariableProvider
+    {
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        struct TokenPrivilege { public uint Count; public long Luid; public uint Attributes; }
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool LookupPrivilegeValue(string system, string name, out long luid);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivilege state, uint length, out TokenPrivilege previous, out uint returned);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern uint GetFirmwareEnvironmentVariableExW(string name, string guid, byte[] buffer, uint size, out uint attributes);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        public FirmwareVariableResult Read(string name, string namespaceGuid)
+        {
+            IntPtr token = IntPtr.Zero;
+            var previous = new TokenPrivilege();
+            bool adjusted = false;
+            int privErr = 0;
+            if (!OpenProcessToken(GetCurrentProcess(), 0x28u, out token))
+            {
+                privErr = Marshal.GetLastWin32Error();
+                token = IntPtr.Zero;
+            }
+            try
+            {
+                if (token != IntPtr.Zero)
+                {
+                    var p = new TokenPrivilege { Count = 1u, Attributes = 2u };
+                    uint returned;
+                    if (!LookupPrivilegeValue(null, "SeSystemEnvironmentPrivilege", out p.Luid))
+                        privErr = Marshal.GetLastWin32Error();
+                    else if (!AdjustTokenPrivileges(token, false, ref p, (uint)Marshal.SizeOf(typeof(TokenPrivilege)), out previous, out returned))
+                        privErr = Marshal.GetLastWin32Error();
+                    else
+                    {
+                        privErr = Marshal.GetLastWin32Error();
+                        adjusted = (privErr == 0);
+                    }
+                }
+                int cap = 1024;
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    var buf = new byte[cap];
+                    uint attrs;
+                    uint got = GetFirmwareEnvironmentVariableExW(name, namespaceGuid, buf, (uint)buf.Length, out attrs);
+                    if (got > 0u)
+                    {
+                        Array.Resize(ref buf, (int)got);
+                        return new FirmwareVariableResult { Bytes = buf, Win32Error = 0, PrivilegeError = privErr };
+                    }
+                    int err = Marshal.GetLastWin32Error();
+                    if (err == 122) // ERROR_INSUFFICIENT_BUFFER
+                    {
+                        cap *= 4;
+                        continue;
+                    }
+                    return new FirmwareVariableResult { Bytes = null, Win32Error = err, PrivilegeError = privErr };
+                }
+                return new FirmwareVariableResult { Bytes = null, Win32Error = 122, PrivilegeError = privErr };
+            }
+            finally
+            {
+                if (adjusted && previous.Count != 0u)
+                {
+                    TokenPrivilege ignored;
+                    uint returned;
+                    AdjustTokenPrivileges(token, false, ref previous, (uint)Marshal.SizeOf(typeof(TokenPrivilege)), out ignored, out returned);
+                }
+                if (token != IntPtr.Zero) CloseHandle(token);
+            }
+        }
+    }
+
+    // Delegate-backed provider adapters for PowerShell 5.1 and host unit tests.
+    public sealed class DelegateBcdRunner : IEfiBcdRunner
+    {
+        readonly Func<string, EfiBcdRun> _fn;
+        public DelegateBcdRunner(Func<string, EfiBcdRun> fn) { _fn = fn; }
+        public EfiBcdRun Run(string arguments) { return _fn(arguments); }
+    }
+
+    public sealed class DelegateFirmwareVariableProvider : IFirmwareVariableProvider
+    {
+        readonly Func<string, string, FirmwareVariableResult> _fn;
+        public DelegateFirmwareVariableProvider(Func<string, string, FirmwareVariableResult> fn) { _fn = fn; }
+        public FirmwareVariableResult Read(string name, string namespaceGuid) { return _fn(name, namespaceGuid); }
+    }
+
+    public sealed class DelegateTpmWitnessProvider : ITpmWitnessProvider
+    {
+        readonly Func<TpmWitnessReading> _fn;
+        public DelegateTpmWitnessProvider(Func<TpmWitnessReading> fn) { _fn = fn; }
+        public TpmWitnessReading Read() { return _fn(); }
+    }
+
+    public sealed class DelegateSignatureVerifier : IStageSignatureVerifier
+    {
+        readonly Func<string, FirmwareSecureBootReading, StageSignatureCheck> _fn;
+        public DelegateSignatureVerifier(Func<string, FirmwareSecureBootReading, StageSignatureCheck> fn) { _fn = fn; }
+        public StageSignatureCheck Verify(string stageFilePath, FirmwareSecureBootReading firmware) { return _fn(stageFilePath, firmware); }
+    }
+
+    public sealed class DelegateKeyWriter : ISecureBootKeyWriter
+    {
+        readonly Func<string, byte[], string> _fn;
+        // Return null or empty string on success, else error message.
+        public DelegateKeyWriter(Func<string, byte[], string> fn) { _fn = fn; }
+        public bool WriteVariable(string variableName, byte[] signedPayload, out string error)
+        {
+            error = _fn(variableName, signedPayload);
+            return string.IsNullOrEmpty(error);
+        }
+    }
+
+    public sealed class DelegateBitLockerSuspender : IBitLockerSuspender
+    {
+        readonly Func<string> _read;
+        readonly Func<int, string> _suspend;
+        public DelegateBitLockerSuspender(Func<string> read, Func<int, string> suspend) { _read = read; _suspend = suspend; }
+        public string ReadState() { return _read(); }
+        public bool Suspend(int rebootCount, out string error)
+        {
+            error = _suspend(rebootCount);
+            return string.IsNullOrEmpty(error);
+        }
+    }
+}

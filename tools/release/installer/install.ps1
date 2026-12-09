@@ -77,6 +77,15 @@ param(
     [string[]]$Models,                      # unattended: exactly these models (ids of components.json)
     [switch]$NoModels,                      # unattended: no model, and no question about one
     [string]$ComponentDir,                  # offline: the component and model files from that folder instead of a download
+    [switch]$SkipEfiStage,                  # skip staging bc250-stage.efi even if the package carries one
+    [string]$EfiStageDir,                   # local folder holding bc250-stage.efi, db.esl, dbx.esl
+    [switch]$EnableEfiStageBoot,            # explicit consent: Layer 2 one-time firmware boot entry (GPT NVMe only)
+    [switch]$EnrollSecureBootKeys,          # explicit consent: Layer 3 P6 Secure Boot key enrollment (db -> KEK -> PK)
+    [string]$EfiKeysDir,                    # folder holding signed db.auth, KEK.auth, PK.auth for Layer 3
+    [switch]$DisableCoreUnlock,             # EFI stage option: unlock=0
+    [switch]$DisablePreOsTpm,               # EFI stage option: tpm=0
+    [ValidateSet('', 'audit', 'enforce', 'off')][string]$EfiSbMode = '',
+    [ValidateSet('', '0', '1', 'off')][string]$EfiSbWindows = '',
     [switch]$DryRunIgnoreBoard             # host test only, honoured with -DryRun: walk all phases on a PC without a BC-250
 )
 $ErrorActionPreference = 'Stop'
@@ -102,6 +111,7 @@ $package = Split-Path -Parent $here
 . (Join-Path $here 'legacy-rollback.ps1')
 . (Join-Path $here 'app-profiles.ps1')
 . (Join-Path $here 'rocm-venvs.ps1')
+. (Join-Path $here 'efi-stage.ps1')
 $enginePackage=$package
 $engineHere=$here
 $legacyRollback=[bool]$RollbackPackage
@@ -145,6 +155,14 @@ if ($FirmwareDir) {
 if ($ComponentDir) {
     $ComponentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ComponentDir)
     $PSBoundParameters['ComponentDir'] = $ComponentDir
+}
+if ($EfiStageDir) {
+    $EfiStageDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EfiStageDir)
+    $PSBoundParameters['EfiStageDir'] = $EfiStageDir
+}
+if ($EfiKeysDir) {
+    $EfiKeysDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EfiKeysDir)
+    $PSBoundParameters['EfiKeysDir'] = $EfiKeysDir
 }
 $script:HoldWindow = [bool]$HoldWindow
 # A setup-window run that may change the system needs its kill-on-close job (interfaces-setup.md section 10): without
@@ -1134,6 +1152,19 @@ if ($script:VerifyOnly) {
         $why = Write-RunningReleaseWitness -InstallRoot $InstallRoot -RecordedBy 'verify' -Boot (Get-BootIdentity) -StatePath $script:StatePath -LockHeld
         if ($why) { Write-Log "   running-release witness not written: $why" } else { Write-Log "   running-release witness written: $($script:WitnessPath)" }
         Write-EngineEvent 'witness' ([ordered]@{ written = (-not $why); reason = $why })
+        if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and $state.efi_stage.boot_entry_pending) {
+            try {
+                $promo = Invoke-EfiStageConfirmAndPromote -DryRun $false
+                if ($promo.Ok) {
+                    Write-Info "EFI stage: confirmed through TPM servicer witness; firmware boot entry $($promo.StageGuid) promoted to permanent"
+                    Set-StateValue $state.efi_stage 'boot_entry_pending' $false
+                    Set-StateValue $state.efi_stage 'boot_entry_permanent' $true
+                    Save-InstallState $state
+                } else {
+                    Write-Warn2 "EFI stage: one-time boot entry not promoted to permanent ($($promo.Refusal))"
+                }
+            } catch { Write-Warn2 "EFI stage confirmation failed: $($_.Exception.Message)" }
+        }
     }
     if ($bad.Count) {
         Write-Host "Verification: $($bad.Count) check(s) failed. See INSTALL.md, section 'If something fails'." -ForegroundColor Red
@@ -2524,6 +2555,40 @@ try {
     }
 } catch { Write-Warn2 "the temporary files of earlier versions were not removed ($($_.Exception.Message)); this changes nothing of this installation" }
 Invoke-SelectedSystemTuning -Selected ([bool]$ApplySystemTuning) -Action ApplyRecommended -PackageRoot $package
+if (-not $SkipEfiStage) {
+    $efiPayload = Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest
+    if ($efiPayload) {
+        $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
+            -SbMode $(if ($EfiSbMode) { $EfiSbMode } else { 'audit' }) -SbWindows $(if ($EfiSbWindows) { $EfiSbWindows } else { '0' })
+        $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
+        $efiDesc = "manage EFI stage bc250-stage.efi on ESP (Layer 1 files; boot entry=$([bool]$EnableEfiStageBoot), keys=$([bool]$EnrollSecureBootKeys))"
+        $efiRes = $null
+        if ($script:DryRunMode) {
+            [void](Invoke-Change $efiDesc { })
+            $efiRes = Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry ([bool]$EnableEfiStageBoot) `
+                -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $true
+        } else {
+            $efiRes = Invoke-Change $efiDesc {
+                Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry ([bool]$EnableEfiStageBoot) `
+                    -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
+            }
+        }
+        if ($efiRes -and $efiRes.ok) {
+            Write-Info "EFI stage: staged on $($efiRes.media_route) ($($efiRes.esp_identity)), firmware=$($efiRes.firmware_kind)"
+            Set-StateValue $state 'efi_stage' ([ordered]@{
+                version = $efiPayload.Version
+                media_route = $efiRes.media_route
+                esp_identity = $efiRes.esp_identity
+                boot_entry_pending = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
+                boot_entry_permanent = $false
+                stage_guid = $(if ($efiRes.layer2) { $efiRes.layer2.StageGuid } else { $null })
+                load_options = $efiOpts.ToLoadOptions()
+            })
+        } elseif ($efiRes) {
+            Write-Warn2 "EFI stage management did not complete: $($efiRes.refusal). The driver installation is not affected."
+        }
+    }
+}
 if($legacyRollback) {
     Invoke-Change 'enable the exact legacy driver only after its complete payload, firmware, settings and tasks are in place' {
         Complete-LegacyRollback -State $state -Worker $stateWorker -Operation enable -Save {param($s) Save-InstallState $s}

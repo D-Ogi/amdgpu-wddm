@@ -1,0 +1,482 @@
+# EFI stage management for the BC-250 installer (docs/design/efi-stage-management.md).
+# Windows PowerShell 5.1 syntax only; pure ASCII.
+#
+# Manages Layer 1 (bc250-stage.efi, db.esl, dbx.esl, bc250-stage.json on the ESP, preserving \EFI\BC250\tpm),
+# Layer 2 (one-time firmware boot entry promoted only after a confirmed TPM servicer witness), and Layer 3
+# (P6 Secure Boot key enrollment in strict order db -> KEK -> PK). Zero interactive prompts: firmware writes
+# require explicit opt-in switches (-EnableEfiStageBoot, -EnrollSecureBootKeys, -RemoveEfiTpmState).
+
+function Initialize-EfiStage {
+    if (-not ('AmdgpuWddm.EfiStage' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'EfiStage.cs')
+    }
+}
+
+# Discovers FAT32 GPT ESP and MBR boot partition candidates via Windows storage cmdlets without relying on drive
+# letters. Accepts an injectable -Probe scriptblock for offline host tests.
+function Get-EfiEspCandidates {
+    param([scriptblock]$Probe = $null)
+    Initialize-EfiStage
+    if ($null -ne $Probe) {
+        return @(& $Probe)
+    }
+    $list = New-Object 'System.Collections.Generic.List[AmdgpuWddm.EspCandidate]'
+    try {
+        $disks = @(Get-Disk -ErrorAction Stop)
+    } catch {
+        return @()
+    }
+    foreach ($disk in $disks) {
+        $style = [string]$disk.PartitionStyle
+        $sectorSize = [uint32]$disk.LogicalSectorSize
+        if ($sectorSize -eq 0) { $sectorSize = [uint32]512 }
+        $bus = [string]$disk.BusType
+        $isSystem = [bool]$disk.IsSystem
+        $isBoot = [bool]$disk.IsBoot
+        $parts = @(Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue)
+        foreach ($part in $parts) {
+            $vol = Get-Volume -Partition $part -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $vol) { continue }
+            $fs = [string]$vol.FileSystem
+            if ($fs -ine 'FAT32') { continue }
+            $root = [string]$vol.UniqueId
+            if (-not $root) { continue }
+            $id = $null
+            $gptType = [Guid]::Empty
+            $mbrType = [byte]0
+            if ($style -ieq 'GPT') {
+                $guidText = [string]$part.Guid
+                $parsed = [Guid]::Empty
+                if (-not [Guid]::TryParse($guidText, [ref]$parsed)) { continue }
+                $typeText = [string]$part.GptType
+                [void][Guid]::TryParse($typeText, [ref]$gptType)
+                $id = [AmdgpuWddm.EfiVolumeIdentity]::FromGpt($parsed)
+            } elseif ($style -ieq 'MBR') {
+                $mbrType = [byte]$part.MbrType
+                $sig = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int64]$disk.Signature), 0)
+                $offset = [uint64]$part.Offset
+                $pnum = [uint32]$part.PartitionNumber
+                try {
+                    $id = [AmdgpuWddm.EfiVolumeIdentity]::FromMbrByteOffset($sig, $offset, $sectorSize, $pnum)
+                } catch { continue }
+            } else { continue }
+            $c = New-Object AmdgpuWddm.EspCandidate
+            $c.VolumeRoot = $root
+            $c.Identity = $id
+            $c.PartitionStyle = $style.ToUpperInvariant()
+            $c.PartitionTypeGuid = $gptType
+            $c.MbrPartitionType = $mbrType
+            $c.FileSystem = $fs
+            $c.BusType = $bus
+            $c.IsSystem = $isSystem
+            $c.IsBoot = $isBoot
+            $c.HasWindowsBootManager = Test-Path -LiteralPath ([AmdgpuWddm.EfiStage]::CombineEspPath($root, 'EFI\Microsoft\Boot\bootmgfw.efi')) -PathType Leaf
+            $c.HasStage = Test-Path -LiteralPath ([AmdgpuWddm.EfiStage]::CombineEspPath($root, 'EFI\BC250\bc250-stage.efi')) -PathType Leaf
+            [void]$list.Add($c)
+        }
+    }
+    return @($list.ToArray())
+}
+
+function New-LiveEfiBcdRunner {
+    Initialize-EfiStage
+    $fn = [Func[string, AmdgpuWddm.EfiBcdRun]]{
+        param([string]$arguments)
+        $parts = @()
+        # Split arguments respecting double quotes so quoted descriptions and loadoptions pass cleanly.
+        $matches = [regex]::Matches($arguments, '"([^"]*)"|(\S+)')
+        foreach ($m in $matches) {
+            if ($m.Groups[1].Success) { $parts += $m.Groups[1].Value }
+            else { $parts += $m.Groups[2].Value }
+        }
+        $exe = Join-Path $env:SystemRoot 'System32\bcdedit.exe'
+        $r = Invoke-NativeBounded -File $exe -Arguments $parts -TimeoutSeconds 60
+        $out = New-Object AmdgpuWddm.EfiBcdRun
+        if ($r.timed_out) {
+            $out.ExitCode = -1
+            $out.Output = 'bcdedit timed out after 60 s'
+        } else {
+            $out.ExitCode = [int]$r.code
+            $out.Output = [string]$r.text
+        }
+        return $out
+    }
+    return (New-Object AmdgpuWddm.DelegateBcdRunner $fn)
+}
+
+function New-LiveStageSignatureVerifier {
+    param([AmdgpuWddm.IFirmwareVariableProvider]$FirmwareProvider = $null)
+    Initialize-EfiStage
+    $fwProv = $FirmwareProvider
+    if ($null -eq $fwProv) { $fwProv = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
+    $fn = [Func[string, AmdgpuWddm.FirmwareSecureBootReading, AmdgpuWddm.StageSignatureCheck]]{
+        param([string]$stageFilePath, [AmdgpuWddm.FirmwareSecureBootReading]$firmware)
+        $chk = New-Object AmdgpuWddm.StageSignatureCheck
+        try {
+            $sig = Get-AuthenticodeSignature -LiteralPath $stageFilePath -ErrorAction Stop
+        } catch {
+            $chk.Detail = "Get-AuthenticodeSignature failed: $($_.Exception.Message)"
+            return $chk
+        }
+        if ($null -eq $sig -or $null -eq $sig.SignerCertificate) {
+            $chk.Detail = 'stage image has no Authenticode signature'
+            return $chk
+        }
+        $der = $sig.SignerCertificate.RawData
+        $chk.Signed = ($sig.Status -ne [System.Management.Automation.SignatureStatus]::NotSigned -and
+                       $sig.Status -ne [System.Management.Automation.SignatureStatus]::HashMismatch)
+        $chk.SignerSha256 = [AmdgpuWddm.EfiStage]::Sha256Bytes($der)
+        if (-not $chk.Signed) {
+            $chk.Detail = "Authenticode status $($sig.Status)"
+            return $chk
+        }
+        $db = $fwProv.Read('db', [AmdgpuWddm.EfiStageConstants]::EfiImageSecurityDatabaseGuid)
+        if ($null -ne $db -and $null -ne $db.Bytes -and [AmdgpuWddm.EfiStage]::BytesContainPattern($db.Bytes, $der)) {
+            $chk.TrustedByDb = $true
+            $chk.Detail = "signed by $($chk.SignerSha256.Substring(0, 12)), certificate present in UEFI db"
+        } else {
+            $chk.TrustedByDb = $false
+            $chk.Detail = "signed by $($chk.SignerSha256.Substring(0, 12)), certificate NOT found in UEFI db"
+        }
+        return $chk
+    }
+    return (New-Object AmdgpuWddm.DelegateSignatureVerifier $fn)
+}
+
+function New-LiveSecureBootKeyWriter {
+    Initialize-EfiStage
+    $fn = [Func[string, [byte[]], string]]{
+        param([string]$variableName, [byte[]]$signedPayload)
+        try {
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) ("bc250-sb-$variableName-" + [Guid]::NewGuid().ToString('N') + '.auth')
+            try {
+                [IO.File]::WriteAllBytes($tmp, $signedPayload)
+                Set-SecureBootUEFI -Name $variableName -ContentFilePath $tmp -ErrorAction Stop | Out-Null
+            } finally {
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            }
+            return ''
+        } catch {
+            return $_.Exception.Message
+        }
+    }
+    return (New-Object AmdgpuWddm.DelegateKeyWriter $fn)
+}
+
+function New-LiveEfiBitLockerSuspender {
+    Initialize-EfiStage
+    $readFn = [Func[string]]{
+        if (Get-Command Get-BitLockerState -ErrorAction SilentlyContinue) { return [string](Get-BitLockerState) }
+        return 'unknown'
+    }
+    $suspendFn = [Func[int, string]]{
+        param([int]$reboots)
+        try {
+            Suspend-BitLocker -MountPoint $env:SystemDrive -RebootCount $reboots -ErrorAction Stop | Out-Null
+            return ''
+        } catch {
+            return $_.Exception.Message
+        }
+    }
+    return (New-Object AmdgpuWddm.DelegateBitLockerSuspender $readFn, $suspendFn)
+}
+
+# Builds EfiStageOptions from installer switches.
+function New-EfiStageOptions {
+    param(
+        [bool]$CoreUnlock = $true,
+        [bool]$Acpi = $true,
+        [bool]$PreOsTpm = $true,
+        [string]$SbMode = 'audit',
+        [string]$SbWindows = '0',
+        [string]$ResetMethod = 'warm',
+        [string]$LogMode = '1'
+    )
+    Initialize-EfiStage
+    $o = New-Object AmdgpuWddm.EfiStageOptions
+    $o.CoreUnlock = $CoreUnlock
+    $o.Acpi = $Acpi
+    $o.PreOsTpm = $PreOsTpm
+    if ($SbMode) { $o.SbMode = $SbMode }
+    if ($SbWindows) { $o.SbWindows = $SbWindows }
+    if ($ResetMethod) { $o.ResetMethod = $ResetMethod }
+    if ($LogMode) { $o.LogMode = $LogMode }
+    return $o
+}
+
+# Locates and validates the EFI stage payload in a package folder (payload\efi\) or an explicit -EfiStageDir.
+# Returns $null when the package does not ship an EFI stage and no -EfiStageDir was specified.
+function Get-EfiStagePayload {
+    param(
+        [string]$PackageRoot = '',
+        [string]$EfiStageDir = '',
+        $Manifest = $null
+    )
+    Initialize-EfiStage
+    $dir = $null
+    if ($EfiStageDir) {
+        if (-not (Test-Path -LiteralPath $EfiStageDir -PathType Container)) {
+            throw "EFI stage directory not found: $EfiStageDir"
+        }
+        $dir = [IO.Path]::GetFullPath($EfiStageDir)
+    } elseif ($PackageRoot) {
+        $candidate = Join-Path $PackageRoot 'payload\efi'
+        if (Test-Path -LiteralPath (Join-Path $candidate 'bc250-stage.efi') -PathType Leaf) {
+            $dir = [IO.Path]::GetFullPath($candidate)
+        }
+    }
+    if (-not $dir) { return $null }
+    $stagePath = Join-Path $dir 'bc250-stage.efi'
+    if (-not (Test-Path -LiteralPath $stagePath -PathType Leaf)) {
+        throw "bc250-stage.efi not found in $dir"
+    }
+    $payload = New-Object AmdgpuWddm.EfiStagePayload
+    $payload.Version = $(if ($Manifest -and $Manifest.PSObject.Properties['version'] -and $Manifest.version) { [string]$Manifest.version } else { 'local' })
+    $payload.StageFilePath = $stagePath
+    $dbPath = Join-Path $dir 'db.esl'
+    $dbxPath = Join-Path $dir 'dbx.esl'
+    if (Test-Path -LiteralPath $dbPath -PathType Leaf) { $payload.DbEslPath = $dbPath }
+    if (Test-Path -LiteralPath $dbxPath -PathType Leaf) { $payload.DbxEslPath = $dbxPath }
+
+    if ($Manifest -and $Manifest.PSObject.Properties['files'] -and $Manifest.files -and -not $EfiStageDir) {
+        foreach ($entry in @(
+                @{ rel = 'payload/efi/bc250-stage.efi'; prop = 'StageSha256'; present = $true },
+                @{ rel = 'payload/efi/db.esl'; prop = 'DbEslSha256'; present = [bool]$payload.DbEslPath },
+                @{ rel = 'payload/efi/dbx.esl'; prop = 'DbxEslSha256'; present = [bool]$payload.DbxEslPath })) {
+            if (-not $entry.present) { continue }
+            $rows = @($Manifest.files | Where-Object { ([string]$_.path).Replace('\', '/') -ceq $entry.rel })
+            if ($rows.Count -eq 1 -and ([string]$rows[0].sha256) -match '^[0-9a-fA-F]{64}$') {
+                $payload.($entry.prop) = ([string]$rows[0].sha256).ToUpperInvariant()
+            }
+        }
+    }
+    return $payload
+}
+
+# Loads optional P6 Secure Boot key enrollment blobs (db.auth, KEK.auth, PK.auth) from a directory.
+function Get-EfiSecureBootKeyPayloads {
+    param([string]$KeysDir)
+    $map = New-Object 'System.Collections.Generic.Dictionary[string, byte[]]' ([StringComparer]::Ordinal)
+    if (-not $KeysDir -or -not (Test-Path -LiteralPath $KeysDir -PathType Container)) { return $map }
+    foreach ($name in @('db', 'KEK', 'PK')) {
+        $p = Join-Path $KeysDir ($name + '.auth')
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            $map[$name] = [IO.File]::ReadAllBytes($p)
+        }
+    }
+    return $map
+}
+
+# Reads complete EFI stage status: TPM witness, ESP target, Layer 1 files, firmware/Secure Boot state, Layer 2 boot entry.
+function Get-EfiStageStatus {
+    param(
+        [AmdgpuWddm.EspCandidate[]]$EspCandidates = $null,
+        [AmdgpuWddm.IFirmwareVariableProvider]$FirmwareProvider = $null,
+        [AmdgpuWddm.ITpmWitnessProvider]$TpmWitnessProvider = $null,
+        [AmdgpuWddm.IEfiBcdRunner]$BcdRunner = $null,
+        [string]$ExpectedProjectPkSha256 = '',
+        [byte[]]$ProjectKekCertDer = $null,
+        [byte[]]$MicrosoftKekCertDer = $null,
+        [byte[]]$StageSignerCertDer = $null
+    )
+    Initialize-EfiStage
+    $witness = [AmdgpuWddm.EfiStage]::ReadTpmWitness($TpmWitnessProvider)
+    if ($null -eq $EspCandidates) { $EspCandidates = @(Get-EfiEspCandidates) }
+    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($EspCandidates, $witness.WitnessVolume)
+    $fwProv = $FirmwareProvider
+    if ($null -eq $fwProv) { $fwProv = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
+    $fw = [AmdgpuWddm.EfiStage]::InspectFirmware($fwProv, $ExpectedProjectPkSha256, $ProjectKekCertDer, $MicrosoftKekCertDer, $StageSignerCertDer)
+    $files = $null
+    if ($espRes.Ok -and $espRes.Selected) {
+        $files = [AmdgpuWddm.EfiStage]::InspectEspFiles($espRes.Selected.VolumeRoot)
+    }
+    $boot = $null
+    if ($espRes.Ok -and $espRes.MediaRoute -ne 'mbr-usb') {
+        $bcd = $BcdRunner
+        if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
+        $boot = [AmdgpuWddm.EfiStage]::ReadFirmwareBootState($bcd)
+    }
+    return [pscustomobject]@{
+        witness = $witness
+        esp = $espRes
+        firmware = $fw
+        files = $files
+        boot = $boot
+    }
+}
+
+# Orchestrates Layer 1 (files), optional Layer 3 (keys, with consent), and optional Layer 2 (boot entry, with consent).
+function Invoke-EfiStageInstall {
+    param(
+        [Parameter(Mandatory)][AmdgpuWddm.EfiStagePayload]$Payload,
+        [AmdgpuWddm.EfiStageOptions]$Options = $null,
+        [bool]$EnableBootEntry = $false,
+        [bool]$EnrollKeys = $false,
+        [string]$BitLockerMode = '',
+        [bool]$DryRun = $false,
+        [AmdgpuWddm.EspCandidate[]]$EspCandidates = $null,
+        [AmdgpuWddm.IFirmwareVariableProvider]$FirmwareProvider = $null,
+        [AmdgpuWddm.ITpmWitnessProvider]$TpmWitnessProvider = $null,
+        [AmdgpuWddm.IStageSignatureVerifier]$SignatureVerifier = $null,
+        [AmdgpuWddm.IEfiBcdRunner]$BcdRunner = $null,
+        [AmdgpuWddm.IBitLockerSuspender]$BitLockerSuspender = $null,
+        [AmdgpuWddm.ISecureBootKeyWriter]$KeyWriter = $null,
+        [System.Collections.Generic.IDictionary[string, byte[]]]$KeyPayloads = $null,
+        [string]$ExpectedProjectPkSha256 = '',
+        [byte[]]$ProjectKekCertDer = $null,
+        [byte[]]$MicrosoftKekCertDer = $null,
+        [byte[]]$StageSignerCertDer = $null
+    )
+    Initialize-EfiStage
+    if ($null -eq $Options) { $Options = New-EfiStageOptions }
+    $effectiveDryRun = [bool]($DryRun -or $script:DryRunMode)
+
+    $status = Get-EfiStageStatus -EspCandidates $EspCandidates -FirmwareProvider $FirmwareProvider `
+        -TpmWitnessProvider $TpmWitnessProvider -BcdRunner $BcdRunner `
+        -ExpectedProjectPkSha256 $ExpectedProjectPkSha256 -ProjectKekCertDer $ProjectKekCertDer `
+        -MicrosoftKekCertDer $MicrosoftKekCertDer -StageSignerCertDer $StageSignerCertDer
+
+    $out = [pscustomobject]@{
+        ok = $false
+        media_route = $status.esp.MediaRoute
+        esp_root = $(if ($status.esp.Selected) { $status.esp.Selected.VolumeRoot } else { $null })
+        esp_identity = $(if ($status.esp.Selected) { $status.esp.Selected.Identity.Format() } else { $null })
+        firmware_kind = [string]$status.firmware.Kind
+        layer1 = $null
+        layer2 = $null
+        layer3 = $null
+        refusal = $null
+    }
+
+    if (-not $status.esp.Ok) {
+        $out.refusal = $status.esp.Reason
+        return $out
+    }
+
+    $bl = $BitLockerSuspender
+    if ($null -eq $bl) { $bl = New-LiveEfiBitLockerSuspender }
+
+    # Determine if an active stage boot entry already exists (update then changes PCR 0).
+    $hasActiveStageEntry = [bool]($status.boot -and $status.boot.Readable -and $status.boot.StageEntry -and $status.files -and $status.files.StagePresent)
+
+    $l1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files(
+        $status.esp.Selected.VolumeRoot, $Payload, $Options, $status.esp.MediaRoute,
+        $effectiveDryRun, $hasActiveStageEntry, $bl, $BitLockerMode)
+    $out.layer1 = $l1
+    if (-not $l1.Ok) {
+        $out.refusal = $l1.Refusal
+        return $out
+    }
+
+    # Layer 3 (optional, consented): enroll Secure Boot keys on P6 firmware before Layer 2 checks db trust.
+    if ($EnrollKeys) {
+        $kw = $KeyWriter
+        if ($null -eq $kw) { $kw = New-LiveSecureBootKeyWriter }
+        $l3 = [AmdgpuWddm.EfiStage]::ApplyKeyEnrollment(
+            $status.firmware, $true, $KeyPayloads, $kw, $bl, $BitLockerMode, $effectiveDryRun)
+        $out.layer3 = $l3
+        if (-not $l3.Ok) {
+            $out.refusal = $l3.Refusal
+            return $out
+        }
+        # Re-read firmware state after a real key write so Layer 2 sees the enrolled state.
+        if (-not $effectiveDryRun -and $l3.Mutated) {
+            $fwProv = $FirmwareProvider
+            if ($null -eq $fwProv) { $fwProv = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
+            $status.firmware = [AmdgpuWddm.EfiStage]::InspectFirmware($fwProv, $ExpectedProjectPkSha256, $ProjectKekCertDer, $MicrosoftKekCertDer, $StageSignerCertDer)
+        }
+    }
+
+    # Layer 2 (optional, consented): one-time boot entry on GPT NVMe (never NVRAM on MBR USB).
+    if ($EnableBootEntry) {
+        $bcd = $BcdRunner
+        if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
+        $sig = $SignatureVerifier
+        if ($null -eq $sig) { $sig = New-LiveStageSignatureVerifier -FirmwareProvider $FirmwareProvider }
+        $l2 = [AmdgpuWddm.EfiStage]::EnableBootEntryOneTime(
+            $status.esp.Selected.VolumeRoot, $status.esp.MediaRoute, $Options, $status.firmware,
+            $sig, $bcd, $bl, $BitLockerMode, $true, $effectiveDryRun)
+        $out.layer2 = $l2
+        if (-not $l2.Ok) {
+            $out.refusal = $l2.Refusal
+            return $out
+        }
+    }
+
+    $out.ok = $true
+    return $out
+}
+
+# Post-boot confirmation: promotes a one-time EFI stage entry to permanent displayorder ONLY when the TPM witness
+# confirms the stage ran with its TPM module and a sound handoff record.
+function Invoke-EfiStageConfirmAndPromote {
+    param(
+        [bool]$DryRun = $false,
+        [AmdgpuWddm.EspCandidate[]]$EspCandidates = $null,
+        [AmdgpuWddm.ITpmWitnessProvider]$TpmWitnessProvider = $null,
+        [AmdgpuWddm.IEfiBcdRunner]$BcdRunner = $null
+    )
+    Initialize-EfiStage
+    $effectiveDryRun = [bool]($DryRun -or $script:DryRunMode)
+    $witness = [AmdgpuWddm.EfiStage]::ReadTpmWitness($TpmWitnessProvider)
+    if ($null -eq $EspCandidates) { $EspCandidates = @(Get-EfiEspCandidates) }
+    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($EspCandidates, $witness.WitnessVolume)
+    $route = $(if ($espRes.Ok) { $espRes.MediaRoute } else { 'unknown' })
+    $bcd = $BcdRunner
+    if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
+    return [AmdgpuWddm.EfiStage]::PromoteBootEntryPermanent($route, $witness, $bcd, $effectiveDryRun)
+}
+
+# Reverts Layer 2 boot entry (if present) and Layer 1 stage files. Always preserves \EFI\BC250\tpm unless
+# -ConfirmRemoveTpmState is explicitly true.
+function Invoke-EfiStageRevert {
+    param(
+        [bool]$ConfirmRemoveTpmState = $false,
+        [bool]$DryRun = $false,
+        [AmdgpuWddm.EspCandidate[]]$EspCandidates = $null,
+        [AmdgpuWddm.ITpmWitnessProvider]$TpmWitnessProvider = $null,
+        [AmdgpuWddm.IEfiBcdRunner]$BcdRunner = $null
+    )
+    Initialize-EfiStage
+    $effectiveDryRun = [bool]($DryRun -or $script:DryRunMode)
+    $witness = [AmdgpuWddm.EfiStage]::ReadTpmWitness($TpmWitnessProvider)
+    if ($null -eq $EspCandidates) { $EspCandidates = @(Get-EfiEspCandidates) }
+    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($EspCandidates, $witness.WitnessVolume)
+    $out = [pscustomobject]@{
+        ok = $false
+        media_route = $espRes.MediaRoute
+        esp_root = $(if ($espRes.Selected) { $espRes.Selected.VolumeRoot } else { $null })
+        layer2 = $null
+        layer1 = $null
+        tpm_removal = $null
+        refusal = $null
+    }
+    if (-not $espRes.Ok) {
+        $out.refusal = $espRes.Reason
+        return $out
+    }
+    $bcd = $BcdRunner
+    if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
+    $l2 = [AmdgpuWddm.EfiStage]::RemoveBootEntry($espRes.MediaRoute, $bcd, $effectiveDryRun)
+    $out.layer2 = $l2
+    if (-not $l2.Ok) {
+        $out.refusal = $l2.Refusal
+        return $out
+    }
+    $l1 = [AmdgpuWddm.EfiStage]::RevertLayer1Files($espRes.Selected.VolumeRoot, $effectiveDryRun)
+    $out.layer1 = $l1
+    if (-not $l1.Ok) {
+        $out.refusal = $l1.Refusal
+        return $out
+    }
+    if ($ConfirmRemoveTpmState) {
+        $tr = [AmdgpuWddm.EfiStage]::RemoveTpmState($espRes.Selected.VolumeRoot, $true, $effectiveDryRun)
+        $out.tpm_removal = $tr
+        if (-not $tr.Ok) {
+            $out.refusal = $tr.Refusal
+            return $out
+        }
+    }
+    $out.ok = $true
+    return $out
+}
