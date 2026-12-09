@@ -909,7 +909,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "5ebafb1becacddd4cd1926077b8e34ae5fb2c4d1",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -975,7 +975,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "5ebafb1becacddd4cd1926077b8e34ae5fb2c4d1",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1041,7 +1041,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "5ebafb1becacddd4cd1926077b8e34ae5fb2c4d1",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1107,7 +1107,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "5ebafb1becacddd4cd1926077b8e34ae5fb2c4d1",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
