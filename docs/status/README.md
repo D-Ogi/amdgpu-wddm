@@ -10,11 +10,11 @@ Each map has two figures. The raw figure counts every slot of the tables, so tha
 
 Slots of `DRIVER_INITIALIZATION_DATA` (`km/dispmprt.h`, WDK 10.0.26100) up to WDDM 2.9, the version that `WddmBuildTable` declares. The 34 slots of WDDM 3.0 and later are not counted: hatched cells, or cross-hatched cells when not applicable. All versions: 68 of 181 (37.57%), applicable 61 of 77 (79.22%). Classes of the 147 counted slots: 77 applicable, 54 optional and 16 not applicable.
 
-## D3D12 user-mode DDI: 190 of 215 slots (88.37%), applicable 188 of 200 (94.00%)
+## D3D12 user-mode DDI: 191 of 215 slots (88.84%), applicable 188 of 200 (94.00%)
 
 <img src="d3d12-ddi.svg" width="860" alt="Treemap of the D3D12 user-mode DDI slots">
 
-Tables at DDI build 0122: `D3D12DDI_ADAPTERFUNCS`, `D3D12DDI_DEVICE_FUNCS_CORE_0088`, `D3D12DDI_COMMAND_LIST_FUNCS_3D_0092`, `D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001`, `D3D12DDI_RENDER_PASS_FUNCS_0053`, `D3D12DDI_EXTENDED_FEATURES_FUNCS_0021`, `D3D12DDI_EXTENDED_FEATURES_FUNCS_0096` (for command lists, the graphics table). 10 of the missing slots hold a fail-safe entry of engine-ddi. Classes of the 215 slots: 200 applicable, 14 optional and 1 not applicable.
+Tables at DDI build 0122: `D3D12DDI_ADAPTERFUNCS`, `D3D12DDI_DEVICE_FUNCS_CORE_0088`, `D3D12DDI_COMMAND_LIST_FUNCS_3D_0092`, `D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001`, `D3D12DDI_RENDER_PASS_FUNCS_0053`, `D3D12DDI_EXTENDED_FEATURES_FUNCS_0021`, `D3D12DDI_EXTENDED_FEATURES_FUNCS_0096` (for command lists, the graphics table). 9 of the missing slots hold a fail-safe entry of engine-ddi. Classes of the 215 slots: 200 applicable, 14 optional and 1 not applicable.
 
 ## Applicable to this driver
 
@@ -28,4 +28,4 @@ The decisions come from the WDK headers and the Microsoft documents: the driver 
 
 ## Counting rule
 
-A slot is done when its function can return success and does work. Logs, counters, error reports, zero writes and a failure constant on every path are not work. 9 kernel-mode and 8 user-mode done slots refuse some inputs. The script reads the source and does not run the driver: done means that the code exists, not that a test passed. `status.json` gives each slot with its function, source line, reason and class.
+A slot is done when its function can return success and does work. Logs, counters, error reports, zero writes and a failure constant on every path are not work. 9 kernel-mode and 9 user-mode done slots refuse some inputs. The script reads the source and does not run the driver: done means that the code exists, not that a test passed. `status.json` gives each slot with its function, source line, reason and class.

@@ -229,7 +229,7 @@ runs only after GPU retirement, on a DDI thread.
 | D114 | 0x390 | `pfnSetBackgroundProcessingMode` | shell, accepted and dropped, no further measurements wanted | P4 |
 | D115 | 0x398 | `pfnCalcPrivateAddToStateObjectSize` | engine-ddi | P3 |
 | D116 | 0x3A0 | `pfnAddToStateObject` | engine-ddi; E_NOTIMPL without the engine's ID3D12Device7 | P3 |
-| D117 | 0x3A8 | `pfnCreateSamplerFeedbackUnorderedAccessView` | engine-ddi; forwards to `ID3D12Device8::CreateSamplerFeedbackUnorderedAccessView` (`descriptors.cpp`) | P4 |
+| D117 | 0x3A8 | `pfnCreateSamplerFeedbackUnorderedAccessView` | engine-ddi, forwards to `ID3D12Device8::CreateSamplerFeedbackUnorderedAccessView` (`descriptors.cpp`) | P4 |
 | D118 | 0x3B0 | `pfnCreateAmplificationShader` | engine-ddi; native via shader-container (DXIL kind 14) | P4 |
 | D119 | 0x3B8 | `pfnCreateMeshShader` | engine-ddi; native via shader-container (DXIL kind 13) | P4 |
 | D120 | 0x3C0 | `pfnCalcPrivateMeshShaderSize` | engine-ddi | P4 |
@@ -293,7 +293,7 @@ runs only after GPU retirement, on a DDI thread.
 | L51 | 0x198 | `pfnAtomicCopyBufferRegion` | engine-ddi | P4 |
 | L52 | 0x1A0 | `pfnOMSetDepthBounds` | engine-ddi | P2 |
 | L53 | 0x1A8 | `pfnSetSamplePositions` | engine-ddi | P4 |
-| L54 | 0x1B0 | `pfnResourceResolveSubresourceRegion` | engine-ddi; forwards standard modes plus sampler feedback encode/decode (`4`/`5`) when supported | P4 |
+| L54 | 0x1B0 | `pfnResourceResolveSubresourceRegion` | engine-ddi, forwards standard modes plus sampler feedback encode/decode (`4`/`5`) when supported | P4 |
 | L55 | 0x1B8 | `pfnSetProtectedResourceSession` | engine-ddi | P4 |
 | L56 | 0x1C0 | `pfnWriteBufferImmediate` | engine-ddi | P1 |
 | L57 | 0x1C8 | `pfnSetViewInstanceMask` | engine-ddi | P4 |
@@ -304,8 +304,8 @@ runs only after GPU retirement, on a DDI thread.
 | L62 | 0x1F0 | `pfnCopyRaytracingAccelerationStructure` | engine-ddi | P3 |
 | L63 | 0x1F8 | `pfnSetPipelineState1` | engine-ddi | P3 |
 | L64 | 0x200 | `pfnDispatchRays` | engine-ddi | P3 |
-| L65 | 0x208 | `pfnRSSetShadingRate` | engine-ddi; wired to `ID3D12GraphicsCommandList5` (`commands.cpp`), gated by M922 VRS contract | P4 |
-| L66 | 0x210 | `pfnRSSetShadingRateImage` | engine-ddi; wired to `ID3D12GraphicsCommandList5` (`commands.cpp`), gated by M922 VRS contract | P4 |
+| L65 | 0x208 | `pfnRSSetShadingRate` | engine-ddi, wired to `ID3D12GraphicsCommandList5` (`commands.cpp`), gated by M922 VRS contract | P4 |
+| L66 | 0x210 | `pfnRSSetShadingRateImage` | engine-ddi, wired to `ID3D12GraphicsCommandList5` (`commands.cpp`), gated by M922 VRS contract | P4 |
 | L67 | 0x218 | `pfnDispatchMesh` | engine-ddi (graphics table only) | P4 |
 | L68 | 0x220 | `pfnBarrier` | engine-ddi | P1 |
 | L69 | 0x228 | `pfnOmSetAlphaBlendFactor` | engine-ddi | P4 |

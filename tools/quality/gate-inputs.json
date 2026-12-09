@@ -728,6 +728,11 @@
         "host"
       ]
     },
+    "device-profile": {
+      "inputs": [
+        "host"
+      ]
+    },
     "ps5-bridge": {
       "inputs": [
         "host"

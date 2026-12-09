@@ -394,6 +394,9 @@ static int SetUp(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
     int result;
 
     if (Gfx->SetUp) return 0;
+    // amdgpu's kernel log on unit A (E03 dmesg): "SE 2, SH per SE 2, CU per SH 10". Backends per SE is not in the log
+    // and in no register amdgpu touched; it only scales a software mask (bc250_gfx.h). 2 is the value of every other
+    // GC 10.1 part with this SE/SH layout; docs/linux-session-wishlist.md asks for the discovery table.
     // Shader topology bounds come from Device->Profile, with BC-250 fallback when Profile is absent.
     {
         const BC250_DEVICE_PROFILE* profile = Gfx->Sequence.Device->Profile;

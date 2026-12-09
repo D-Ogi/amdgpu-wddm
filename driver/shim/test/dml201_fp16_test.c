@@ -37,13 +37,14 @@ static NUMBERS numbers(const BC250_DML201_PLAN *p)
     return n;
 }
 
-/* FNV-1a over every byte of a plan: the whole plan as one number, for the values that NUMBERS does not hold. */
+/* FNV-1a over every pre-diagnostic byte of a plan (up to DispClkDid): the whole core plan as one number,
+ * preserving bit-exact identity against ca95cf88e after trailing diagnostic fields were appended. */
 static unsigned long long digest(const BC250_DML201_PLAN *p)
 {
     const unsigned char *b=(const unsigned char*)p;
     unsigned long long h=1469598103934665603ull;
     size_t n;
-    for(n=0;n<sizeof(*p);++n) {h^=b[n];h*=1099511628211ull;}
+    for(n=0;n<offsetof(BC250_DML201_PLAN,DispClkDid);++n) {h^=b[n];h*=1099511628211ull;}
     return h;
 }
 

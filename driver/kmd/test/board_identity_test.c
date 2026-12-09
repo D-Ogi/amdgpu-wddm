@@ -50,6 +50,7 @@ void BoardMemoryIdentityCapture(BC250_DEVICE* Device);
 void AblBoardMemoryProbeRequest(BC250_DEVICE*, BC250_ESCAPE_BOARD_MEMORY_PROBE*, BOOLEAN, ULONG);
 
 static int KeGetCurrentIrql(void) { return irql; }
+#define GuardLog(...) ((void)0)
 #define RtlCompareMemory mock_compare_memory
 static SIZE_T mock_compare_memory(const void* a, const void* b, SIZE_T n)
 {
