@@ -22,8 +22,14 @@ typedef void* PDEVICE_OBJECT;
 static LONG touches, allocations, frees, failAllocation, retained, checks, failures, stopCalls, bootMarks;
 static HANDLE releaseGate, enteredGate;
 static LONG connectorStopResult;
-typedef struct {
+struct _BC250_DEVICE;
+typedef struct _BC250_DISPLAY_BRIDGE_OPS {
+ void (*Stop)(struct _BC250_DEVICE* Device, void* Context);
+} BC250_DISPLAY_BRIDGE_OPS;
+typedef struct _BC250_DEVICE {
  void* PhysicalDeviceObject;
+ const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
+ void* DisplayBridgeContext;
  int Rotation,Smu,Hwmon,GartLock,GfxPagingLock,GfxAccessLock,GfxAccessDrained,GfxRetireEvent,GfxAccessClosed,PspSessionLock,DcnScanoutLock;
  BOOLEAN StopDone,GpuStopUnconfirmed,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted;
  LONG PostDisplayStopStatus;

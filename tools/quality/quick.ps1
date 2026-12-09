@@ -1153,6 +1153,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='hwmon-debt-settle-gated';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','debt-settle-gated');Fails=$true}
   @{n='smu-metrics';s='driver\shim\test\run_smu_metrics.ps1';a=@('-Kits',$Kits)}
   @{n='contract-caps';s='driver\contract\test\run.ps1';a=@('-Kits',$Kits,'-Mesa',"$Workspace\ref\mesa")}
+  # Volume identity (GPT and MBR): pure parser, record bytes and Windows volume round trip.
+  @{n='volume-identity';s='driver\common\test\run.ps1';a=@('-Mingw',"$Workspace\toolchain\llvm-mingw-20261020-ucrt-x86_64\bin")}
   # The record pair test: every producer of a shared-surface record against every consumer, both architectures.
   @{n='record-pairs-x64';s='driver\contract\test\run_record_pairs.ps1';a=@('-Root',$Workspace,'-Arch','x64')}
   @{n='record-pairs-x86';s='driver\contract\test\run_record_pairs.ps1';a=@('-Root',$Workspace,'-Arch','x86')}

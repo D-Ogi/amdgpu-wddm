@@ -163,59 +163,59 @@ static long Ps5InitFlava3(BC250_PS5_BRIDGE_CORE* Core)
     if (st < 0) return st;
 
     /* Interrupt and base setup */
-    if ((st = Ps5WriteByte(Core, 0x705Fu, 0x12u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6004u, 0x80u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6020u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7007u, 0xFFu)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x100Cu, 0x01u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6008u, 0xC0u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6207u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x621Bu, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x6080u, ff6, 6ul)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x6090u, ff8, 8ul)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x10E7u, ff8, 8ul)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x10E9u, ff2, 2ul)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x10F0u, r10f0, 10ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7018u, (Core->Hw.TmdsPolarity == 1u) ? 0x02u : 0x00u)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x705Fu, 0x12u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6004u, 0x80u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6020u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7007u, 0xFFu); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x100Cu, 0x01u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6008u, 0xC0u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6207u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x621Bu, 0x00u); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x6080u, ff6, 6ul); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x6090u, ff8, 8ul); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x10E7u, ff8, 8ul); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x10E9u, ff2, 2ul); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x10F0u, r10f0, 10ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7018u, (Core->Hw.TmdsPolarity == 1u) ? 0x02u : 0x00u); if (st < 0) return st;
     if (Core->Hw.TmdsChSwap == 1u && Core->Io.RegMask) {
-        if ((st = Ps5MaskByte(Core, 0x701Au, 0xB1u, 0xFFu)) < 0) return st;
+        st = Ps5MaskByte(Core, 0x701Au, 0xB1u, 0xFFu); if (st < 0) return st;
     }
 
     /* DP receiver init */
-    if ((st = Ps5WriteByte(Core, 0x6A03u, 0x04u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x60A2u, 0xF1u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x60BFu, 0x03u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x60C0u, 0xEFu)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x60C3u, 0x4Du)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x60C7u, 0x85u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x60BFu, 0x04u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x60C7u, 0x84u)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x6A03u, 0x04u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x60A2u, 0xF1u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x60BFu, 0x03u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x60C0u, 0xEFu); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x60C3u, 0x4Du); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x60C7u, 0x85u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x60BFu, 0x04u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x60C7u, 0x84u); if (st < 0) return st;
     if (Core->Hw.DpPolarity != 0xFFu) {
-        if ((st = Ps5WriteByte(Core, 0x600Eu, (unsigned char)(Core->Hw.DpPolarity << 4))) < 0) return st;
+        st = Ps5WriteByte(Core, 0x600Eu, (unsigned char)(Core->Hw.DpPolarity << 4)); if (st < 0) return st;
     }
     if (Core->Hw.DpChSwap != 0xFFu) {
-        if ((st = Ps5WriteByte(Core, 0x600Bu, Core->Hw.DpChSwap)) < 0) return st;
+        st = Ps5WriteByte(Core, 0x600Bu, Core->Hw.DpChSwap); if (st < 0) return st;
     }
-    if ((st = Ps5WriteBytes(Core, 0x6220u, r6220, 7ul)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x6028u, r6028, 2ul)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x6058u, r6058, 4ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x62AFu, 0x01u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6207u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x621Bu, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x60E0u, 0x1Eu)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x603Cu, 0x04u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x100Eu, 0x10u)) < 0) return st;
-    if ((st = Ps5DelayMs(Core, 2ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6005u, 0x01u)) < 0) return st;
-    if ((st = Ps5DelayMs(Core, 2ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6008u, 0x00u)) < 0) return st;
+    st = Ps5WriteBytes(Core, 0x6220u, r6220, 7ul); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x6028u, r6028, 2ul); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x6058u, r6058, 4ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x62AFu, 0x01u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6207u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x621Bu, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x60E0u, 0x1Eu); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x603Cu, 0x04u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x100Eu, 0x10u); if (st < 0) return st;
+    st = Ps5DelayMs(Core, 2ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6005u, 0x01u); if (st < 0) return st;
+    st = Ps5DelayMs(Core, 2ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6008u, 0x00u); if (st < 0) return st;
 
     /* VSync setup */
-    if ((st = Ps5WriteByte(Core, 0x1047u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6064u, 0x01u)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x600Cu, r600c, 2ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6C07u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x7214u, r7214, 2ul)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x1047u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6064u, 0x01u); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x600Cu, r600c, 2ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6C07u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x7214u, r7214, 2ul); if (st < 0) return st;
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -228,16 +228,16 @@ static long Ps5InitVerde(BC250_PS5_BRIDGE_CORE* Core)
     if (!Core->Policy.AllowVerdeModeset) {
         return BC250_DISP_STATUS_SUCCESS;
     }
-    if ((st = Ps5MaskByte(Core, 0x0105u, 0x00u, 0x03u)) < 0) return st;
-    if ((st = Ps5MaskByte(Core, 0x0104u, 0x00u, 0x02u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x0400u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x3261u, 0x02u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x0011u, 0x03u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x0013u, 0xFFu)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x8000u, r8000, 4ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x0108u, 0x80u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x9000u, 0x01u)) < 0) return st;
-    if ((st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_OUTPUT_START, 0x00u)) < 0) return st;
+    st = Ps5MaskByte(Core, 0x0105u, 0x00u, 0x03u); if (st < 0) return st;
+    st = Ps5MaskByte(Core, 0x0104u, 0x00u, 0x02u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x0400u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x3261u, 0x02u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x0011u, 0x03u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x0013u, 0xFFu); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x8000u, r8000, 4ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x0108u, 0x80u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x9000u, 0x01u); if (st < 0) return st;
+    st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_OUTPUT_START, 0x00u); if (st < 0) return st;
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -869,41 +869,41 @@ static long Ps5ApplyFlava3Tmds(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE
     long st;
 
     /* Step A: Pre-config & DP HBR3 x4 link training */
-    if ((st = Ps5WriteBytes(Core, 0x6224u, r6224, 2ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x1047u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x1050u, r1050, 4ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7215u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7077u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7079u, 0x80u)) < 0) return st;
+    st = Ps5WriteBytes(Core, 0x6224u, r6224, 2ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x1047u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x1050u, r1050, 4ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7215u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7077u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7079u, 0x80u); if (st < 0) return st;
 
-    if ((st = Ps5WriteBytes(Core, 0x600Cu, r600c, 2ul)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x6C00u, r6c00, 3ul)) < 0) return st;
-    if ((st = Ps5MaskByte(Core, 0x6005u, 0x01u, 0x01u)) < 0) return st;
-    if ((st = Ps5DelayMs(Core, 2ul)) < 0) return st;
-    if ((st = Ps5MaskByte(Core, 0x6006u, 0x04u, 0x04u)) < 0) return st;
-    if ((st = Ps5DelayMs(Core, 2ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6A03u, 0x47u)) < 0) return st;
-    if ((st = Ps5DelayMs(Core, 10ul)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x60F8u, 0xFFu, 1)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x60F9u, 0x01u, 1)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x6A01u, 0x4Du)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x60F9u, 0x1Au, 1)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x6083u, 0x02u, 1)) < 0) return st;
+    st = Ps5WriteBytes(Core, 0x600Cu, r600c, 2ul); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x6C00u, r6c00, 3ul); if (st < 0) return st;
+    st = Ps5MaskByte(Core, 0x6005u, 0x01u, 0x01u); if (st < 0) return st;
+    st = Ps5DelayMs(Core, 2ul); if (st < 0) return st;
+    st = Ps5MaskByte(Core, 0x6006u, 0x04u, 0x04u); if (st < 0) return st;
+    st = Ps5DelayMs(Core, 2ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6A03u, 0x47u); if (st < 0) return st;
+    st = Ps5DelayMs(Core, 10ul); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x60F8u, 0xFFu, 1); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x60F9u, 0x01u, 1); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x6A01u, 0x4Du); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x60F9u, 0x1Au, 1); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x6083u, 0x02u, 1); if (st < 0) return st;
 
     /* Step B: Basic video & colorimetry */
-    if ((st = Ps5MaskByte(Core, 0x7021u, 0x00u, 0xF0u)) < 0) return st;
-    if ((st = Ps5DelayMs(Core, 500ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x100Cu, 0x01u)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x68A0u, r68a0, 2ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7005u, 0x80u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7019u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7009u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7040u, 0x42u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7225u, 0x28u)) < 0) return st;
+    st = Ps5MaskByte(Core, 0x7021u, 0x00u, 0xF0u); if (st < 0) return st;
+    st = Ps5DelayMs(Core, 500ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x100Cu, 0x01u); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x68A0u, r68a0, 2ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7005u, 0x80u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7019u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7009u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7040u, 0x42u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7225u, 0x28u); if (st < 0) return st;
 
     selBuf[0] = Plan->BridgeSelector;
     selBuf[1] = 0x00u;
-    if ((st = Ps5WriteBytes(Core, 0x7227u, selBuf, 2ul)) < 0) return st;
+    st = Ps5WriteBytes(Core, 0x7227u, selBuf, 2ul); if (st < 0) return st;
 
     memset(preset, 0, sizeof(preset));
     if (Plan->CtaVic == 16u || Plan->CtaVic == 63u) {
@@ -912,24 +912,24 @@ static long Ps5ApplyFlava3Tmds(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE
     } else if (Plan->BridgeSelector == 0x04u) {
         preset[5] = 0xFBu;
     }
-    if ((st = Ps5WriteBytes(Core, 0x7070u, preset, 6ul)) < 0) return st;
+    st = Ps5WriteBytes(Core, 0x7070u, preset, 6ul); if (st < 0) return st;
 
-    if ((st = Ps5WriteByte(Core, 0x70C0u, 0xDCu)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x621Bu, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x629Au, 0x00u)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x70C0u, 0xDCu); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x621Bu, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x629Au, 0x00u); if (st < 0) return st;
     colorCode = Ps5ColorCode(Plan->ColorFormat);
     colorBuf[0] = colorCode;
     colorBuf[1] = colorCode;
-    if ((st = Ps5WriteBytes(Core, 0x70C4u, colorBuf, 2ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x70C2u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x70FEu, 0x02u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x70C3u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7018u, (Core->Hw.TmdsPolarity == 1u) ? 0x02u : 0x00u)) < 0) return st;
+    st = Ps5WriteBytes(Core, 0x70C4u, colorBuf, 2ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x70C2u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x70FEu, 0x02u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x70C3u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7018u, (Core->Hw.TmdsPolarity == 1u) ? 0x02u : 0x00u); if (st < 0) return st;
     if (Core->Hw.TmdsChSwap == 1u) {
-        if ((st = Ps5MaskByte(Core, 0x701Au, 0xB1u, 0xFFu)) < 0) return st;
+        st = Ps5MaskByte(Core, 0x701Au, 0xB1u, 0xFFu); if (st < 0) return st;
     }
-    if ((st = Ps5WriteByte(Core, 0x10E7u, 0xFFu)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7202u, 0x20u)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x10E7u, 0xFFu); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7202u, 0x20u); if (st < 0) return st;
 
     if (Plan->ManualTiming) {
         unsigned long htotal = Plan->Timing.HActive + Plan->Timing.HBlank;
@@ -955,8 +955,8 @@ static long Ps5ApplyFlava3Tmds(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE
         r7042[5] = (unsigned char)((width >> 8) & 0xFFul);
         r7042[6] = (unsigned char)(height & 0xFFul);
         r7042[7] = (unsigned char)((height >> 8) & 0xFFul);
-        if ((st = Ps5WriteBytes(Core, 0x7042u, r7042, 8ul)) < 0) return st;
-        if ((st = Ps5WriteByte(Core, 0x704Fu, 0x12u)) < 0) return st;
+        st = Ps5WriteBytes(Core, 0x7042u, r7042, 8ul); if (st < 0) return st;
+        st = Ps5WriteByte(Core, 0x704Fu, 0x12u); if (st < 0) return st;
 
         r7063[0]  = (unsigned char)(htotalM1 & 0xFFul);
         r7063[1]  = (unsigned char)((htotalM1 >> 8) & 0xFFul);
@@ -969,66 +969,66 @@ static long Ps5ApplyFlava3Tmds(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE
         r7063[8]  = (unsigned char)(vsyncM1 & 0xFFu);
         r7063[9]  = (unsigned char)((vsyncM1 >> 8) & 0xFFu);
         r7063[10] = (unsigned char)((vsyncM1 >> 16) & 0xFFu);
-        if ((st = Ps5WriteBytes(Core, 0x7063u, r7063, 11ul)) < 0) return st;
+        st = Ps5WriteBytes(Core, 0x7063u, r7063, 11ul); if (st < 0) return st;
 
         r7078[0] = (unsigned char)(clockMhz & 0xFFul);
         r7078[1] = (unsigned char)(0x80u | ((clockMhz >> 8) & 0x07u));
-        if ((st = Ps5WriteBytes(Core, 0x7078u, r7078, 2ul)) < 0) return st;
+        st = Ps5WriteBytes(Core, 0x7078u, r7078, 2ul); if (st < 0) return st;
     }
 
     if (Plan->CtaVic == 97u) {
-        if ((st = Ps5WriteByte(Core, 0x7072u, 0x01u)) < 0) return st;
-        if ((st = Ps5WriteByte(Core, 0x7074u, 0x07u)) < 0) return st;
-        if ((st = Ps5WriteByte(Core, 0x7206u, 0x80u)) < 0) return st;
-        if ((st = Ps5WriteByte(Core, 0x7203u, 0x60u)) < 0) return st;
-        if ((st = Ps5WriteByte(Core, 0x7011u, 0xFFu)) < 0) return st;
+        st = Ps5WriteByte(Core, 0x7072u, 0x01u); if (st < 0) return st;
+        st = Ps5WriteByte(Core, 0x7074u, 0x07u); if (st < 0) return st;
+        st = Ps5WriteByte(Core, 0x7206u, 0x80u); if (st < 0) return st;
+        st = Ps5WriteByte(Core, 0x7203u, 0x60u); if (st < 0) return st;
+        st = Ps5WriteByte(Core, 0x7011u, 0xFFu); if (st < 0) return st;
     } else {
-        if ((st = Ps5WriteByte(Core, 0x7203u, 0x60u)) < 0) return st;
-        if ((st = Ps5WriteByte(Core, 0x7011u, 0xD5u)) < 0) return st;
+        st = Ps5WriteByte(Core, 0x7203u, 0x60u); if (st < 0) return st;
+        st = Ps5WriteByte(Core, 0x7011u, 0xD5u); if (st < 0) return st;
     }
-    if ((st = Ps5WaitByte(Core, 0x7011u, 0xFFu, 0)) < 0) return st;
+    st = Ps5WaitByte(Core, 0x7011u, 0xFFu, 0); if (st < 0) return st;
 
     /* Step C: AVI InfoFrame, scrambling / SCDC, unmute */
-    if ((st = Ps5WaitByte(Core, 0x10E7u, 0x80u, 1)) < 0) return st;
+    st = Ps5WaitByte(Core, 0x10E7u, 0x80u, 1); if (st < 0) return st;
     if (Plan->CtaVic == 97u) {
-        if ((st = Ps5MaskByte(Core, 0x7227u, 97u, 0xFFu)) < 0) return st;
+        st = Ps5MaskByte(Core, 0x7227u, 97u, 0xFFu); if (st < 0) return st;
     }
     {
         int fullRange = (Plan->ColorFormat == BC250_PS5_COLOR_RGB_FULL);
-        if ((st = Ps5MaskByte(Core, 0x7226u, fullRange ? 0x08u : 0x04u, 0x0Cu)) < 0) return st;
-        if ((st = Ps5MaskByte(Core, 0x7228u, fullRange ? 0x40u : 0x00u, 0xC0u)) < 0) return st;
-        if ((st = Ps5MaskByte(Core, 0x7225u, Plan->Bt2020 ? 0xC0u : 0x00u, 0xC0u)) < 0) return st;
-        if ((st = Ps5MaskByte(Core, 0x7226u, Plan->Bt2020 ? 0x60u : 0x00u, 0x70u)) < 0) return st;
+        st = Ps5MaskByte(Core, 0x7226u, fullRange ? 0x08u : 0x04u, 0x0Cu); if (st < 0) return st;
+        st = Ps5MaskByte(Core, 0x7228u, fullRange ? 0x40u : 0x00u, 0xC0u); if (st < 0) return st;
+        st = Ps5MaskByte(Core, 0x7225u, Plan->Bt2020 ? 0xC0u : 0x00u, 0xC0u); if (st < 0) return st;
+        st = Ps5MaskByte(Core, 0x7226u, Plan->Bt2020 ? 0x60u : 0x00u, 0x70u); if (st < 0) return st;
     }
 
     aviTrigger = Plan->ManualTiming ? 0x41u : 0x40u;
-    if ((st = Ps5WriteByte(Core, 0x7204u, aviTrigger)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x7204u, aviTrigger, 0)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x7204u, aviTrigger); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x7204u, aviTrigger, 0); if (st < 0) return st;
 
-    if ((st = Ps5WriteByte(Core, 0x7019u, Plan->Scrambling ? 0x01u : 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7419u, 0x05u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x740Au, 0xFFu)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x740Au, 0xFFu, 0)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7404u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7A88u, 0xFFu)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x7A84u, 0x01u, 0)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7A8Bu, 0x05u)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x7019u, Plan->Scrambling ? 0x01u : 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7419u, 0x05u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x740Au, 0xFFu); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x740Au, 0xFFu, 0); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7404u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7A88u, 0xFFu); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x7A84u, 0x01u, 0); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7A8Bu, 0x05u); if (st < 0) return st;
 
     if (Plan->Scrambling || Core->ScramblingActive) {
-        if ((st = Ps5WriteByte(Core, 0x7C00u, Plan->Scrambling ? 0x03u : 0x00u)) < 0) return st;
-        if ((st = Ps5WriteBytes(Core, 0x7A80u, scdcTrigger, 4ul)) < 0) return st;
-        if ((st = Ps5WaitByte(Core, 0x7A84u, 0x01u, 0)) < 0) return st;
+        st = Ps5WriteByte(Core, 0x7C00u, Plan->Scrambling ? 0x03u : 0x00u); if (st < 0) return st;
+        st = Ps5WriteBytes(Core, 0x7A80u, scdcTrigger, 4ul); if (st < 0) return st;
+        st = Ps5WaitByte(Core, 0x7A84u, 0x01u, 0); if (st < 0) return st;
     }
     Core->ScramblingActive = Plan->Scrambling ? 1 : 0;
 
     /* Enable PHY output */
-    if ((st = Ps5WriteByte(Core, 0x7021u, 0xFFu)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x700Au, 0x02u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x705Fu, 0x80u)) < 0) return st;
-    if ((st = Ps5DelayMs(Core, 10ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x7A8Bu, 0x00u)) < 0) return st;
-    if ((st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_OUTPUT_START, 0x01u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x705Fu, 0x00u)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x7021u, 0xFFu); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x700Au, 0x02u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x705Fu, 0x80u); if (st < 0) return st;
+    st = Ps5DelayMs(Core, 10ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x7A8Bu, 0x00u); if (st < 0) return st;
+    st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_OUTPUT_START, 0x01u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x705Fu, 0x00u); if (st < 0) return st;
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -1041,25 +1041,25 @@ static long Ps5ApplyVerdeTmds(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE_
     long st;
 
     if (!Core->Policy.AllowVerdeModeset) return BC250_DISP_STATUS_NOT_SUPPORTED;
-    if ((st = Ps5MaskByte(Core, 0x0105u, 0x00u, 0x40u)) < 0) return st;
+    st = Ps5MaskByte(Core, 0x0105u, 0x00u, 0x40u); if (st < 0) return st;
     if (Plan->BridgeSelector == 0x04u) {
-        if ((st = Ps5WriteByte(Core, 0x0400u, 0x03u)) < 0) return st;
+        st = Ps5WriteByte(Core, 0x0400u, 0x03u); if (st < 0) return st;
     }
-    if ((st = Ps5WriteBytes(Core, 0x9003u, r9003, 7ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x4002u, 0x03u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x9002u, 0x01u)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x4001u, 0x02u, 1)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x0011u, 0x01u)) < 0) return st;
+    st = Ps5WriteBytes(Core, 0x9003u, r9003, 7ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x4002u, 0x03u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x9002u, 0x01u); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x4001u, 0x02u, 1); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x0011u, 0x01u); if (st < 0) return st;
 
-    if ((st = Ps5WriteByte(Core, 0x9200u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x9800u, 0x00u)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x33B3u, 0x1Au)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x9831u, 0x80u)) < 0) return st;
-    if ((st = Ps5WriteBytes(Core, 0x9810u, r9810, 7ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x9830u, 0x01u)) < 0) return st;
-    if ((st = Ps5MaskByte(Core, 0x0108u, 0x11u, 0x17u)) < 0) return st;
-    if ((st = Ps5WaitByte(Core, 0x0013u, 0x40u, 1)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x0013u, 0x40u)) < 0) return st;
+    st = Ps5WriteByte(Core, 0x9200u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x9800u, 0x00u); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x33B3u, 0x1Au); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x9831u, 0x80u); if (st < 0) return st;
+    st = Ps5WriteBytes(Core, 0x9810u, r9810, 7ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x9830u, 0x01u); if (st < 0) return st;
+    st = Ps5MaskByte(Core, 0x0108u, 0x11u, 0x17u); if (st < 0) return st;
+    st = Ps5WaitByte(Core, 0x0013u, 0x40u, 1); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x0013u, 0x40u); if (st < 0) return st;
 
     memset(avi, 0, sizeof(avi));
     avi[0] = 0x82u; /* CTA-861 AVI InfoFrame type */
@@ -1069,14 +1069,14 @@ static long Ps5ApplyVerdeTmds(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE_
     avi[5] = 0x28u; /* 16:9 aspect */
     avi[6] = 0x08u; /* RGB full range */
     avi[7] = Plan->CtaVic;
-    if ((st = Ps5WriteBytes(Core, 0x3058u, avi, 18ul)) < 0) return st;
-    if ((st = Ps5WriteByte(Core, 0x300Au, 0x01u)) < 0) return st;
+    st = Ps5WriteBytes(Core, 0x3058u, avi, 18ul); if (st < 0) return st;
+    st = Ps5WriteByte(Core, 0x300Au, 0x01u); if (st < 0) return st;
     for (reg = 0x300Cu; reg <= 0x3011u; reg++) {
-        if ((st = Ps5WaitByte(Core, reg, 0xFFu, 0)) < 0) return st;
+        st = Ps5WaitByte(Core, reg, 0xFFu, 0); if (st < 0) return st;
     }
-    if ((st = Ps5WaitByte(Core, 0x0013u, 0x80u, 1)) < 0) return st;
-    if ((st = Ps5MaskByte(Core, 0x0105u, 0x01u, 0x03u)) < 0) return st;
-    if ((st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_OUTPUT_START, 0x01u)) < 0) return st;
+    st = Ps5WaitByte(Core, 0x0013u, 0x80u, 1); if (st < 0) return st;
+    st = Ps5MaskByte(Core, 0x0105u, 0x01u, 0x03u); if (st < 0) return st;
+    st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_OUTPUT_START, 0x01u); if (st < 0) return st;
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -1373,58 +1373,58 @@ long Bc250Ps5BridgeConfigureAudio(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_A
     switch (Core->Hw.BridgeType) {
     case BC250_PS5_BRIDGE_TYPE_FLAVA3:
         /* Audio FIFO and routing */
-        if ((st = Ps5WriteByte(Core, 0x62A0u, 0x06u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x62A7u, 0x13u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x62ACu, 0x82u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x62CBu, 0x02u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x62CBu, 0x03u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x62CBu, 0x00u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70ADu, 0x00u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70AFu, 0x07u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70A9u, 0x5Eu)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70AFu, 0x06u, 0x06u)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70B3u, srCode, 0x0Fu)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70AEu, 0x80u, 0xE0u)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70AEu, (unsigned char)(Cfg->Channels - 1ul), 0x07u)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70ACu, 0x01u, 0x21u)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70ABu, 0x81u, 0x89u)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70A9u, 0x08u, 0x08u)) < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x62A0u, 0x06u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x62A7u, 0x13u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x62ACu, 0x82u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x62CBu, 0x02u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x62CBu, 0x03u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x62CBu, 0x00u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70ADu, 0x00u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70AFu, 0x07u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70A9u, 0x5Eu); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x70AFu, 0x06u, 0x06u); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x70B3u, srCode, 0x0Fu); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x70AEu, 0x80u, 0xE0u); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x70AEu, (unsigned char)(Cfg->Channels - 1ul), 0x07u); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x70ACu, 0x01u, 0x21u); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x70ABu, 0x81u, 0x89u); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x70A9u, 0x08u, 0x08u); if (st < 0) goto fail;
 
         /* IEC 60958 and Audio InfoFrame */
-        if ((st = Ps5WriteByte(Core, 0x70B0u, 0x00u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70B1u, 0x79u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70B3u, srCode)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x70B4u, wlCode, 0x0Fu)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70B5u, 0x00u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70B6u, 0x00u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x10E7u, 0xFFu)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x7011u, 0xA2u)) < 0) goto fail;
-        if ((st = Ps5WaitByte(Core, 0x10E7u, 0xA2u, 1)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x7267u, acr.SpeakerCa, 0xFFu)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x7204u, 0x10u)) < 0) goto fail;
-        if ((st = Ps5WaitByte(Core, 0x7204u, 0x10u, 0)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x10E7u, 0xFFu)) < 0) goto fail;
-        if ((st = Ps5MaskByte(Core, 0x7203u, 0x10u, 0x10u)) < 0) goto fail;
-        if ((st = Ps5DelayMs(Core, 30ul)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x70A8u, 0xC0u)) < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70B0u, 0x00u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70B1u, 0x79u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70B3u, srCode); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x70B4u, wlCode, 0x0Fu); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70B5u, 0x00u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70B6u, 0x00u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x10E7u, 0xFFu); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x7011u, 0xA2u); if (st < 0) goto fail;
+        st = Ps5WaitByte(Core, 0x10E7u, 0xA2u, 1); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x7267u, acr.SpeakerCa, 0xFFu); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x7204u, 0x10u); if (st < 0) goto fail;
+        st = Ps5WaitByte(Core, 0x7204u, 0x10u, 0); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x10E7u, 0xFFu); if (st < 0) goto fail;
+        st = Ps5MaskByte(Core, 0x7203u, 0x10u, 0x10u); if (st < 0) goto fail;
+        st = Ps5DelayMs(Core, 30ul); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x70A8u, 0xC0u); if (st < 0) goto fail;
         break;
 
     case BC250_PS5_BRIDGE_TYPE_VERDE:
         if (!Core->Policy.AllowVerdeModeset) {
             return BC250_DISP_STATUS_NOT_SUPPORTED;
         }
-        if ((st = Ps5WriteByte(Core, 0x0102u, 0x01u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x00F1u, 0x01u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x00F2u, 0x00u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x0016u, 0x01u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x9800u, 0x00u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x9831u, 0x80u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x307Au, acr.SpeakerCa)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x3000u, 0x01u)) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x3005u, (unsigned char)(Cfg->Channels - 1ul))) < 0) goto fail;
-        if ((st = Ps5WriteByte(Core, 0x300Au, 0x01u)) < 0) goto fail;
-        if ((st = Ps5WaitByte(Core, 0x0013u, 0x80u, 1)) < 0) goto fail;
-        if ((st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_AUDIO_MUTE, 0x00u)) < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x0102u, 0x01u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x00F1u, 0x01u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x00F2u, 0x00u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x0016u, 0x01u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x9800u, 0x00u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x9831u, 0x80u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x307Au, acr.SpeakerCa); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x3000u, 0x01u); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x3005u, (unsigned char)(Cfg->Channels - 1ul)); if (st < 0) goto fail;
+        st = Ps5WriteByte(Core, 0x300Au, 0x01u); if (st < 0) goto fail;
+        st = Ps5WaitByte(Core, 0x0013u, 0x80u, 1); if (st < 0) goto fail;
+        st = Ps5CtrlCmd(Core, BC250_PS5_CTRL_AUDIO_MUTE, 0x00u); if (st < 0) goto fail;
         break;
 
     case BC250_PS5_BRIDGE_TYPE_NONE:

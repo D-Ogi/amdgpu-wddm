@@ -152,7 +152,7 @@ static void pipeInput(const BC250_DML201_INPUT *i, display_e2e_pipe_params_st *p
             p->dout.output_bpp = (double)(bpc * 2u);
         } else if (i->OutputFormat == BC250_DML201_OUT_YCBCR420) {
             p->dout.output_format = dm_420;
-            p->dout.output_bpp = (double)((bpc * 3u) / 2u);
+            p->dout.output_bpp = (double)(bpc * 3u) / 2.0;
         } else {
             p->dout.output_format = dm_444;
             p->dout.output_bpp = (double)(bpc * 3u);

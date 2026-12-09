@@ -46,9 +46,15 @@ typedef struct {
     long long GdiRenderDmaUnknown,GdiRenderDmaFull,GdiRenderDmaSmall,GdiRenderDmaLost;
     long GdiCmdBytesWanted;
 } BC250_WDDM;
+struct _BC250_DEVICE;
+typedef struct _BC250_DISPLAY_BRIDGE_OPS {
+    void (*Stop)(struct _BC250_DEVICE* Device, PVOID Context);
+} BC250_DISPLAY_BRIDGE_OPS;
 typedef struct _BC250_DEVICE {
     BC250_WDDM *Wddm;
     void* PhysicalDeviceObject;
+    const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
+    PVOID DisplayBridgeContext;
     BOARD_BLOCK Smu,Hwmon;
     unsigned long OcTier;
     int Started,ModeActive,SourceVisible,CommitSeen,PresentSeen,FullWddm,SystemDisplayReady;

@@ -309,8 +309,14 @@ typedef struct FAKE_IF {
     NTSTATUS (*DxgkCbGetDeviceInformation)(void*, ULONG*);
     NTSTATUS (*DxgkCbAcquirePostDisplayOwnership)(void*, FAKE_POST*);
 } FAKE_IF;
-typedef struct {
+struct _BC250_DEVICE;
+typedef struct _BC250_DISPLAY_BRIDGE_OPS {
+    NTSTATUS (*Start)(struct _BC250_DEVICE* Device, PVOID* Context);
+} BC250_DISPLAY_BRIDGE_OPS;
+typedef struct _BC250_DEVICE {
     void* PhysicalDeviceObject;
+    const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
+    PVOID DisplayBridgeContext;
     BOOLEAN InheritedSignalValid, GpuStopUnconfirmed, StopDone, Started, FullWddm;
     ULONG StartInfo, DeviceInfo, Smu;
     FAKE_IF Dxgk;

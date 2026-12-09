@@ -103,8 +103,8 @@ def main():
     for name,content in generate(ref).items():
         out=ROOT/'driver/shim'/name
         if args.check:
-            if out.read_text()!=content: raise SystemExit('stale '+name)
-        else: out.write_text(content,newline='\n')
+            if out.read_text(encoding='utf-8')!=content: raise SystemExit('stale '+name)
+        else: out.write_text(content,encoding='utf-8',newline='\n')
     print('connector extracts '+('checked' if args.check else 'written'))
 
 

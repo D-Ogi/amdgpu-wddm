@@ -67,7 +67,7 @@ static long Ps5DcnReadCb(void* Context, unsigned long Offset, unsigned long* Val
     if (!ctx || !ctx->Device || !Value) return BC250_DISP_STATUS_INVALID;
     if (!ctx->Device->Mmio) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3ul) != 0ul || !Bc250DispReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
-    *Value = (unsigned long)READ_REGISTER_ULONG(ctx->Device->Mmio + Offset / sizeof(ULONG));
+    *Value = (unsigned long)READ_REGISTER_ULONG(&ctx->Device->Mmio[Offset / 4ul]);
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -339,11 +339,10 @@ static NTSTATUS Ps5BridgeResume(struct _BC250_DEVICE* Device, _In_ PVOID Context
             } else {
                 Ps5TryIngestUefiEdid(ctx);
             }
-            if (ctx->ResumeEdidLen > 0ul && ctx->Core.EdidValid &&
-                ctx->Core.EdidLength == ctx->ResumeEdidLen &&
-                memcmp(ctx->Core.EdidRaw, ctx->ResumeEdidBuf, ctx->ResumeEdidLen) == 0) {
-                sameSink = 1;
-            } else if (ctx->ResumeEdidLen == 0ul && !ctx->Core.EdidValid) {
+            if ((ctx->ResumeEdidLen > 0ul && ctx->Core.EdidValid &&
+                 ctx->Core.EdidLength == ctx->ResumeEdidLen &&
+                 memcmp(ctx->Core.EdidRaw, ctx->ResumeEdidBuf, ctx->ResumeEdidLen) == 0) ||
+                (ctx->ResumeEdidLen == 0ul && !ctx->Core.EdidValid)) {
                 sameSink = 1;
             }
             if (sameSink && hadActive && ctx->BusPresent) {
