@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/media/nagi-banner.webp" width="860" alt="Nagi (amdgpu-wddm): an AMD GPU driver for Windows 11 on the ASRock BC-250"></p>
+<p align="center"><img src="docs/media/nagi-banner.webp" width="860" alt="Nagi (amdgpu-wddm): an open AMD GPU driver for Windows 11"></p>
 
 <h1 align="center">
   <picture>
@@ -10,10 +10,11 @@
 <p align="center"><b>Nagi's AMD Graphics Infrastructure</b>, the driver project also known as amdgpu-wddm.<br>
 <sub>Yes, the N is Nagi again. We borrowed the recursive acronym from GNU and took it to Windows. Linux fans, please send complaints to /dev/null (here it is called NUL).</sub></p>
 
-Nagi is an open Windows driver for AMD GPUs, made first for the ASRock BC-250 (AMD Cyan Skillfish APU, gfx1013). The Windows
-desktop, Direct3D 12, Direct3D 11 and Vulkan games run on the GPU of the board. Inside, the kernel driver uses AMD's
-own amdgpu code, and Mesa RADV, DXVK and vkd3d-proton work behind the standard Windows runtimes. The driver is
-experimental and has a test signature. Not affiliated with or endorsed by AMD, ASRock or Microsoft.
+Nagi is an open Windows driver for AMD GPUs. It is built first and hardware-verified on the ASRock BC-250 (AMD Cyan
+Skillfish APU, gfx1013), with a multi-GPU architecture expanding to PlayStation 5 (AMD Oberon) and newer AMD GPUs. The
+Windows desktop, Direct3D 12, Direct3D 11 and Vulkan games run on the GPU of the board. Inside, the kernel driver uses
+AMD's own amdgpu code, and Mesa RADV, DXVK and vkd3d-proton work behind the standard Windows runtimes. The driver is
+experimental and has a test signature. Not affiliated with or endorsed by AMD, ASRock, Sony or Microsoft.
 
 <img src="docs/media/control-app.webp" width="860" alt="The control application: Home with the guide character Nagi, the clock and fan pages, the ray tracing benchmark, and the languages">
 
@@ -56,7 +57,7 @@ and attach the support file that the installer or the control app makes.
 | Video | H.264 encoding through Media Foundation | Recording by a standard Windows application, measured |
 | AMD application interfaces | ADL for 64-bit and 32-bit programs that use AMD AGS: adapter, memory, driver and screen information | Other AMD software features |
 | Clocks and cooling | Automatic GPU clock up to 2000 MHz, fan control, unlock of all 40 compute units, a processor temperature limit | - |
-| Other AMD GPUs | - | The driver starts only on a BC-250 today |
+| Other AMD GPUs | Multi-GPU device profiles and PlayStation 5 (AMD Oberon) kernel and HDMI bridge support are host-tested on development branches. Capability-driven DirectX 12 Ultimate (feature level 12_2, VRS Tier 2, Sampler Feedback) is also ready there | Landing the multi-GPU branches onto main, hardware bring-up on a PlayStation 5, and bring-up on discrete RDNA 2+ AMD GPUs. Released packages install only on an ASRock BC-250 today |
 
 GDI acceleration and the separate compute queue are on by default. You can turn either off in Nagi Control App.
 Each change takes effect after a restart. The driver starts with 24 compute units. The control app lets you unlock more.
