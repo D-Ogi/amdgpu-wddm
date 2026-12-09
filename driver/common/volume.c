@@ -58,11 +58,13 @@ static int read_hard_drive(const unsigned char *node, unsigned length, struct bc
 {
 	if (length < HD_BYTES) return 0;
 	if (node[HD_MBR_TYPE] == HD_MBR_TYPE_GPT && node[HD_SIGNATURE_TYPE] == HD_SIGNATURE_GUID) {
+		zero((unsigned char *)v, sizeof(*v));
 		v->kind = BC250_VOLUME_GPT;
 		copy(v->guid, node + HD_SIGNATURE, 16);
 		return 1;
 	}
 	if (node[HD_MBR_TYPE] == HD_MBR_TYPE_PCAT && node[HD_SIGNATURE_TYPE] == HD_SIGNATURE_MBR) {
+		zero((unsigned char *)v, sizeof(*v));
 		v->kind = BC250_VOLUME_MBR;
 		copy(v->signature, node + HD_SIGNATURE, 4);
 		v->start_lba = get(node + HD_START, 8);
@@ -137,10 +139,15 @@ int bc250_volume_equal(const struct bc250_volume *a, const struct bc250_volume *
 	size_t i;
 
 	if (a == NULL || b == NULL || a->kind != b->kind || a->kind == BC250_VOLUME_NONE) return 0;
-	for (i = 0; i < 16; i++) d |= (unsigned char)(a->guid[i] ^ b->guid[i]);
-	if (a->kind == BC250_VOLUME_GPT) return d == 0;
-	for (i = 0; i < 4; i++) d |= (unsigned char)(a->signature[i] ^ b->signature[i]);
-	return d == 0 && a->start_lba == b->start_lba && a->number == b->number;
+	if (a->kind == BC250_VOLUME_GPT) {
+		for (i = 0; i < 16; i++) d |= (unsigned char)(a->guid[i] ^ b->guid[i]);
+		return d == 0;
+	}
+	if (a->kind == BC250_VOLUME_MBR) {
+		for (i = 0; i < 4; i++) d |= (unsigned char)(a->signature[i] ^ b->signature[i]);
+		return d == 0 && a->start_lba == b->start_lba && a->number == b->number;
+	}
+	return 0;
 }
 
 static char hex_digit(unsigned v)

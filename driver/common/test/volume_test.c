@@ -125,6 +125,15 @@ static void test_device_path(void)
 	CHECK(bc250_volume_from_device_path(path, path_bytes, &v) == 1 && v.kind == BC250_VOLUME_MBR);
 	CHECK(v.start_lba == 0x100800ull && v.number == 6u);
 
+	/* A GPT node followed by an MBR node clears the GPT fields before filling the MBR identity. */
+	begin_path();
+	add_hard_drive(2, 0x1000ull, guid, 2, 2, 38);
+	add_hard_drive(1, 2048ull, disk_signature, 1, 1, 38);
+	add_end();
+	CHECK(bc250_volume_from_device_path(path, path_bytes, &v) == 1 && v.kind == BC250_VOLUME_MBR);
+	CHECK(!memcmp(v.signature, disk_signature, 4) && v.start_lba == 2048ull && v.number == 1u);
+	for (i = 0; i < 16u; i++) CHECK(v.guid[i] == 0);
+
 	/* A known node followed by a node of another kind keeps the known one. */
 	begin_path();
 	add_hard_drive(4, 0x100000ull, disk_signature, 1, 1, 38);
@@ -236,6 +245,14 @@ static void test_record(void)
 	/* The same bytes read without the flag are a GUID: another volume. */
 	bc250_volume_unpack(0, bytes, &back);
 	CHECK(back.kind == BC250_VOLUME_GPT && !bc250_volume_equal(&v, &back));
+
+	/* Two equal MBR volumes ignore any unused guid[] bytes. */
+	{
+		struct bc250_volume a = v, b = v;
+		memset(a.guid, 0xA5, sizeof(a.guid));
+		memset(b.guid, 0x3C, sizeof(b.guid));
+		CHECK(bc250_volume_equal(&a, &b) == 1);
+	}
 
 	/* One field different is another volume, and two volumes of no layout are never equal. */
 	back = v;
