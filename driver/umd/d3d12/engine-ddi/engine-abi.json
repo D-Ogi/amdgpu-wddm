@@ -8,7 +8,7 @@
   "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
   "source_checkout": "scratch/forksync/vkd3d-proton",
   "header_path": "libs/ddi/bc250_vkd3d_engine.h",
-  "header_sha256": "a7d4266817604b30d8d42afe77a7b12d2fc35876231c94d4e99c5b76bef9f49d",
+  "header_sha256": "12347e4e97f002f599dacbd9ddc5389eac97880bf7ec29cf92f3f1dd3b227e9d",
   "vulkan_headers_path": "khronos/Vulkan-Headers/include",
   "vulkan_headers_commit": "ee2ec5fd83dafce291024683b50dc89219333076",
   "engine_dll": "amdgpu_wddm_vkd3d.dll",

@@ -85,7 +85,8 @@ $EngineSource = [IO.Path]::GetFullPath($EngineSource); $VulkanInclude = [IO.Path
 # Step 0: the pinned engine header, included by path.
 $engineHeader = Join-Path $EngineSource ($pin.header_path -replace '/', '\')
 if (-not (Test-Path -LiteralPath $engineHeader)) { throw "engine header $engineHeader does not exist (-EngineSource)" }
-$headerSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $engineHeader).Hash
+$rawHeader = [IO.File]::ReadAllText($engineHeader, [Text.UTF8Encoding]::new($false)) -replace "`r`n", "`n"
+$headerSha = ([BitConverter]::ToString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($rawHeader))) -replace '-', '')
 if ($headerSha -ne $pin.header_sha256) {
     throw "engine header $engineHeader has SHA-256 $headerSha; engine-abi.json pins $($pin.header_sha256) (ABI $($pin.abi_version) $($pin.header_revision), commit $($pin.commit))"
 }
