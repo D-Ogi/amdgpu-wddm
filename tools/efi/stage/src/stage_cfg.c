@@ -1,0 +1,200 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Persistent ESP configuration parser, serializer, and precedence resolver (stage_cfg.h). */
+#include <stddef.h>
+#include <string.h>
+#include "efl_text.h"
+#include "stage_cfg.h"
+
+static const char *const timeout_names[3] = { "500", "1500", "3000" };
+static const unsigned timeout_values[3] = { 500u, 1500u, 3000u };
+
+void stage_cfg_defaults(struct stage_cfg *cfg)
+{
+	if (cfg == NULL) return;
+	cfg->sb = 1;
+	cfg->sb_mode = STAGE_SB_AUDIT;
+	cfg->tpm = 1;
+	cfg->unlock = 1;
+	cfg->acpi = 1;
+	cfg->ui_splash = 1;
+	cfg->ui_timeout_ms = 1500u;
+}
+
+unsigned stage_cfg_normalize_timeout(unsigned ms)
+{
+	if (ms == 500u || ms == 1500u || ms == 3000u) return ms;
+	return 1500u;
+}
+
+int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b)
+{
+	if (a == NULL || b == NULL) return 0;
+	return (!!a->sb == !!b->sb) &&
+	       (!!a->sb_mode == !!b->sb_mode) &&
+	       (!!a->tpm == !!b->tpm) &&
+	       (!!a->unlock == !!b->unlock) &&
+	       (!!a->acpi == !!b->acpi) &&
+	       (!!a->ui_splash == !!b->ui_splash) &&
+	       (stage_cfg_normalize_timeout(a->ui_timeout_ms) == stage_cfg_normalize_timeout(b->ui_timeout_ms));
+}
+
+static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
+{
+	if (!strcmp(key, "sb")) {
+		if (!strcmp(val, "0")) { cfg->sb = 0; return 1; }
+		if (!strcmp(val, "1")) { cfg->sb = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "sb.mode")) {
+		if (!strcmp(val, "audit")) { cfg->sb_mode = STAGE_SB_AUDIT; return 1; }
+		if (!strcmp(val, "enforce")) { cfg->sb_mode = STAGE_SB_ENFORCE; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "tpm")) {
+		if (!strcmp(val, "0")) { cfg->tpm = 0; return 1; }
+		if (!strcmp(val, "1")) { cfg->tpm = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "unlock")) {
+		if (!strcmp(val, "0")) { cfg->unlock = 0; return 1; }
+		if (!strcmp(val, "1")) { cfg->unlock = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "acpi")) {
+		if (!strcmp(val, "0")) { cfg->acpi = 0; return 1; }
+		if (!strcmp(val, "1")) { cfg->acpi = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "ui.splash")) {
+		if (!strcmp(val, "0")) { cfg->ui_splash = 0; return 1; }
+		if (!strcmp(val, "1")) { cfg->ui_splash = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "ui.timeout_ms")) {
+		if (!strcmp(val, "500")) { cfg->ui_timeout_ms = 500u; return 1; }
+		if (!strcmp(val, "1500")) { cfg->ui_timeout_ms = 1500u; return 1; }
+		if (!strcmp(val, "3000")) { cfg->ui_timeout_ms = 3000u; return 1; }
+		return 0;
+	}
+	return 0;
+}
+
+static int is_space(unsigned char c)
+{
+	return c == ' ' || c == '\t' || c == '\r';
+}
+
+static int copy_token(char *dst, size_t cap, const unsigned char *src, size_t len)
+{
+	size_t i;
+	if (len == 0 || len >= cap) return 0;
+	for (i = 0; i < len; i++) {
+		if (src[i] <= 0x20u || src[i] >= 0x7Fu) return 0;
+		dst[i] = (char)src[i];
+	}
+	dst[len] = 0;
+	return 1;
+}
+
+unsigned stage_cfg_parse(const unsigned char *data, size_t bytes, struct stage_cfg *cfg)
+{
+	size_t at = 0, limit;
+	unsigned applied = 0;
+
+	if (data == NULL || cfg == NULL || bytes == 0) return 0;
+	limit = bytes > STAGE_CFG_MAX_BYTES ? STAGE_CFG_MAX_BYTES : bytes;
+
+	while (at < limit) {
+		size_t line_start = at;
+		size_t line_end, eq = 0, s, e;
+		char key[STAGE_OPTION_CHARS], val[STAGE_OPTION_CHARS];
+
+		while (at < limit && data[at] != '\n') at++;
+		line_end = at;
+		if (at < limit && data[at] == '\n') at++;
+
+		s = line_start;
+		e = line_end;
+		while (s < e && is_space(data[s])) s++;
+		while (e > s && is_space(data[e - 1u])) e--;
+		if (s == e || data[s] == '#') continue;
+
+		for (eq = s; eq < e; eq++)
+			if (data[eq] == '=') break;
+		if (eq <= s || eq + 1u >= e) continue;
+
+		{
+			size_t ks = s, ke = eq;
+			size_t vs = eq + 1u, ve = e;
+			while (ke > ks && is_space(data[ke - 1u])) ke--;
+			while (vs < ve && is_space(data[vs])) vs++;
+			if (!copy_token(key, sizeof(key), data + ks, ke - ks)) continue;
+			if (!copy_token(val, sizeof(val), data + vs, ve - vs)) continue;
+			if (apply_kv(cfg, key, val)) applied++;
+		}
+	}
+	return applied;
+}
+
+size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capacity)
+{
+	char tmp[STAGE_CFG_SERIALIZE_MAX];
+	size_t n;
+
+	if (cfg == NULL || out == NULL || capacity == 0) return 0;
+	n = efl_format(tmp, sizeof(tmp),
+		       "sb=%u\n"
+		       "sb.mode=%s\n"
+		       "tpm=%u\n"
+		       "unlock=%u\n"
+		       "acpi=%u\n"
+		       "ui.splash=%u\n"
+		       "ui.timeout_ms=%u\n",
+		       cfg->sb ? 1u : 0u,
+		       cfg->sb_mode == STAGE_SB_ENFORCE ? "enforce" : "audit",
+		       cfg->tpm ? 1u : 0u,
+		       cfg->unlock ? 1u : 0u,
+		       cfg->acpi ? 1u : 0u,
+		       cfg->ui_splash ? 1u : 0u,
+		       stage_cfg_normalize_timeout(cfg->ui_timeout_ms));
+	if (n == 0 || n + 1u > capacity) return 0;
+	memcpy(out, tmp, n + 1u);
+	return n;
+}
+
+void stage_cfg_resolve(const struct stage_cfg *file_cfg, const struct stage_options *options, struct stage_cfg *out)
+{
+	unsigned i;
+	if (out == NULL) return;
+	if (file_cfg != NULL) {
+		*out = *file_cfg;
+		out->ui_timeout_ms = stage_cfg_normalize_timeout(out->ui_timeout_ms);
+	} else {
+		stage_cfg_defaults(out);
+	}
+	if (options == NULL) return;
+	for (i = 0; i < options->count; i++)
+		(void)apply_kv(out, options->option[i].name, options->option[i].value);
+}
+
+int stage_cfg_module_default(const struct stage_cfg *cfg, const char *off_switch, int builtin_default)
+{
+	if (cfg == NULL || off_switch == NULL) return builtin_default;
+	if (!strcmp(off_switch, "sb")) return cfg->sb ? 1 : 0;
+	if (!strcmp(off_switch, "tpm")) return cfg->tpm ? 1 : 0;
+	if (!strcmp(off_switch, "unlock")) return cfg->unlock ? 1 : 0;
+	if (!strcmp(off_switch, "acpi")) return cfg->acpi ? 1 : 0;
+	return builtin_default;
+}
+
+unsigned stage_cfg_timeout_option(struct stage_options *options, unsigned fallback_ms)
+{
+	unsigned def_idx = 1u;
+	unsigned norm = stage_cfg_normalize_timeout(fallback_ms);
+	unsigned idx;
+	if (norm == 500u) def_idx = 0u;
+	else if (norm == 3000u) def_idx = 2u;
+	if (options == NULL) return timeout_values[def_idx];
+	idx = stage_option_choice(options, "ui.timeout_ms", timeout_names, 3u, def_idx);
+	return timeout_values[idx < 3u ? idx : def_idx];
+}

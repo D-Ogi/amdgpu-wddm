@@ -20,6 +20,8 @@
 #include "efl_smbios.h"
 #include "efl_text.h"
 #include "stage.h"
+#include "stage_cfg.h"
+#include "stage_ui.h"
 #include "board_identity.h"
 
 #define STAGE_LINE_CHARS	256u
@@ -479,10 +481,28 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	stage_options_parse(stage.loaded->LoadOptions, stage.loaded->LoadOptionsSize / 2u, &stage.options);
 	open_volume(&stage);
 	log_start(&stage);
+	stage_cfg_defaults(&stage.cfg);
+	{
+		unsigned short cfg_path[STAGE_PATH_CHARS];
+		unsigned char *cfg_data = NULL;
+		size_t cfg_bytes = 0;
+		if (stage.root != NULL && stage_sibling(&stage, STAGE_CFG_NAME, cfg_path, STAGE_PATH_CHARS)) {
+			enum stage_read rd = stage_read_file(&stage, cfg_path, STAGE_CFG_MAX_BYTES, &cfg_data, &cfg_bytes);
+			if (rd == STAGE_READ_OK) {
+				stage_cfg_parse(cfg_data, cfg_bytes, &stage.cfg);
+				stage_free(&stage, cfg_data);
+				stage_say(&stage, NULL, "loaded configuration from " STAGE_CFG_NAME);
+			} else if (rd == STAGE_READ_FAILED) {
+				stage_say(&stage, NULL, STAGE_CFG_NAME " did not read: using defaults");
+			}
+		}
+	}
+	stage_ui_run(&stage);
 	probe = stage_option_flag(&stage.options, "probe", 0);
 
 	for (i = 0; i < MODULES; i++) {
-		module_on[i] = stage_option_flag(&stage.options, modules[i]->off_switch, modules[i]->default_on);
+		int def = stage_cfg_module_default(&stage.cfg, modules[i]->off_switch, modules[i]->default_on);
+		module_on[i] = stage_option_flag(&stage.options, modules[i]->off_switch, def);
 		if (!module_on[i]) {
 			stage_sayf(&stage, modules[i]->name, "off by the load option %s=0", modules[i]->off_switch);
 			/* probe=1: a module that is off says what the firmware has for it, and changes nothing. */

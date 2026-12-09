@@ -393,12 +393,24 @@ typedef struct {
 	EFI_PHYSICAL_ADDRESS FrameBufferBase;
 	UINTN FrameBufferSize;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
+typedef struct {
+	UINT8 Blue;
+	UINT8 Green;
+	UINT8 Red;
+	UINT8 Reserved;
+} EFI_GRAPHICS_OUTPUT_BLT_PIXEL;
+typedef enum {
+	EfiBltVideoFill = 0, EfiBltVideoToBltBuffer = 1, EfiBltBufferToVideo = 2, EfiBltVideoToVideo = 3,
+	EfiGraphicsOutputBltOperationMax = 4
+} EFI_GRAPHICS_OUTPUT_BLT_OPERATION;
 typedef struct EFI_GRAPHICS_OUTPUT_PROTOCOL EFI_GRAPHICS_OUTPUT_PROTOCOL;
 struct EFI_GRAPHICS_OUTPUT_PROTOCOL {
 	EFI_STATUS (EFIAPI *QueryMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *This, UINT32 ModeNumber, UINTN *SizeOfInfo,
 				       EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **Info);
-	VOID *SetMode_NeverCalled;	/* the report changes no mode */
-	VOID *Blt;
+	VOID *SetMode_NeverCalled;	/* the report and UI change no mode */
+	EFI_STATUS (EFIAPI *Blt)(EFI_GRAPHICS_OUTPUT_PROTOCOL *This, EFI_GRAPHICS_OUTPUT_BLT_PIXEL *BltBuffer,
+				 EFI_GRAPHICS_OUTPUT_BLT_OPERATION BltOperation, UINTN SourceX, UINTN SourceY,
+				 UINTN DestinationX, UINTN DestinationY, UINTN Width, UINTN Height, UINTN Delta);
 	EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Mode;
 };
 

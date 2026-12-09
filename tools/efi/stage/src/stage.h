@@ -12,6 +12,7 @@
 #include "efi.h"
 #include "efl_acpi.h"
 #include "stage_bar.h"
+#include "stage_cfg.h"
 #include "stage_options.h"
 
 /* The version of the stage. The pre-OS TPM measures it into PCR 0 (EV_S_CRTM_VERSION). */
@@ -25,6 +26,7 @@ struct stage {
 	EFI_BOOT_SERVICES *bs;
 	EFI_LOADED_IMAGE_PROTOCOL *loaded;
 	struct stage_options options;
+	struct stage_cfg cfg;				/* defaults < bc250-stage.cfg (LoadOptions override) */
 	EFI_FILE_PROTOCOL *root;			/* the volume of the stage image, or NULL */
 	unsigned short image_file[STAGE_PATH_CHARS];	/* the path of the stage image on that volume */
 	int image_file_known;

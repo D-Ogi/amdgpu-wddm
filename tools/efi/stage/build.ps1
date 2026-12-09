@@ -59,7 +59,7 @@ function Sources([string]$directory, [string[]]$names) { $names | ForEach-Object
 # The pure code of each part: it builds for the firmware and for the host tests.
 $libPure = Sources 'lib' @('efl_sha256.c', 'efl_rsa.c', 'efl_pe.c', 'efl_smbios.c', 'efl_text.c', 'acpi\efl_acpi.c', 'acpi\efl_aml.c',
     'acpi\efl_amlw.c')
-$corePure = Sources 'stage\src' @('stage_options.c', 'stage_bar.c')
+$corePure = Sources 'stage\src' @('stage_options.c', 'stage_bar.c', 'stage_cfg.c')
 $unlockPure = Sources 'core-unlock\src' @('cu_decide.c', 'cu_run.c', 'cu_smu.c', 'cu_msr.c', 'cu_report.c', 'cu_options.c')
 $repairPure = Sources 'acpi-repair\src' @('ar_plan.c')
 $securePure = Sources 'secure-boot\src' @('sb_der.c', 'sb_x509.c', 'sb_pkcs7.c', 'sb_siglist.c',
@@ -69,7 +69,7 @@ $tpmPure = @(Sources 'tpm\src' @('tl_log.c', 'tl_tpm2.c', 'tl_measure.c', 'tl_tc
 $flashPure = @(Sources 'flash\src' @('flash_image.c', 'flash_writetest.c'))
 $pure = @($libPure) + @($corePure) + @($unlockPure) + @($repairPure) + @($securePure) + @($tpmPure) + @($flashPure)
 # The UEFI bindings: the core and one file for each module.
-$bindings = @(Sources 'stage\src' @('main.c', 'stage_reg.c')) + @(Sources 'core-unlock\src' @('cu_module.c', 'report_uefi.c')) +
+$bindings = @(Sources 'stage\src' @('main.c', 'stage_reg.c', 'stage_ui.c')) + @(Sources 'core-unlock\src' @('cu_module.c', 'report_uefi.c')) +
     @(Sources 'acpi-repair\src' @('ar_module.c')) + @(Sources 'secure-boot\src' @('sb_module.c', 'sb_windows.c')) +
     @(Sources 'tpm\src' @('tpm_module.c')) + @(Sources 'iommu\src' @('iommu_module.c')) + @(Sources 'flash\src' @('flash_module.c'))
 # The small C library of the UEFI image. The host tests use the C library of the host.
@@ -79,6 +79,7 @@ $libc = @(Sources 'lib' @('efl_libc.c'))
 $shared = @((Join-Path $shim 'bc250_smu.c'), (Join-Path $shim 'bc250_cpu.c'), (Join-Path $shim 'bc250_oc.c'),
     (Join-Path $repo 'driver\common\board\board_identity.c'))
 $tests = @((Join-Path $efiRoot 'stage\test\host_main.c'), (Join-Path $efiRoot 'stage\test\stage_test.c'),
+    (Join-Path $efiRoot 'stage\test\stage_ui_test.c'),
     (Join-Path $efiRoot 'lib\test\lib_test.c'), (Join-Path $efiRoot 'core-unlock\test\host_test.c'),
     (Join-Path $efiRoot 'core-unlock\test\report_test.c'), (Join-Path $efiRoot 'acpi-repair\test\ar_test.c'),
     (Join-Path $efiRoot 'secure-boot\test\sb_test.c'), (Join-Path $efiRoot 'stage\test\firmware_test.c'),

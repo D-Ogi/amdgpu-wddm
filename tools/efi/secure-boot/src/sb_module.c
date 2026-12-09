@@ -380,8 +380,9 @@ static void windows_off_install(struct stage *stage)
 static void sb_module_run(struct stage *stage)
 {
 	int windows;
+	unsigned default_mode = stage->cfg.sb_mode == STAGE_SB_ENFORCE ? MODE_ENFORCE : MODE_AUDIT;
 	sb_stage = stage;
-	mode = (int)stage_option_choice(&stage->options, "sb.mode", mode_names, 2u, MODE_AUDIT);
+	mode = (int)stage_option_choice(&stage->options, "sb.mode", mode_names, 2u, default_mode);
 	windows = (int)stage_option_choice(&stage->options, "sb.windows", windows_names, WINDOWS_COUNT, WINDOWS_NONE);
 	if (windows == WINDOWS_OFF) {
 		/* The module reports "Secure Boot is off" and does not check: no database is read, and the hook is not put
