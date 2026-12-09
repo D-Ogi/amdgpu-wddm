@@ -5,7 +5,7 @@
   "header_revision": "Native Vulkan VRS provenance contract (V17, r11-draft), ABI 1.13",
   "repository": "vkd3d-proton fork of this project",
   "branch": "t39/fork-sync-20261209-dx12u",
-  "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+  "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
   "source_checkout": "scratch/forksync/vkd3d-proton",
   "header_path": "libs/ddi/bc250_vkd3d_engine.h",
   "header_sha256": "1dde1822603c1c7f31e32ed92a0f5e6dd645de43d6ead46ed3f206a40e79c0d9",
@@ -14,23 +14,23 @@
   "engine_dll": "amdgpu_wddm_vkd3d.dll",
   "flavours": {
     "release": {
-      "engine_dll_dir": "scratch/t39/release/set-final/artifacts/release/engine12-x64-rel",
-      "engine_dll_sha256": "45219ff8ca251b905d645a45fcca2d806ae9afe42719b8446b2a3b702b89aec0",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+      "engine_dll_dir": "scratch/t39/release/set-final2/artifacts/release/engine12-x64-rel",
+      "engine_dll_sha256": "25332dfeb130e20e8244d06834d54d50816b960426b31f79fa3caf1a5a0cfeaf",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
       "x86": {
-        "engine_dll_dir": "scratch/t39/release/set-final/artifacts/release/engine12-x86-rel",
-        "engine_dll_sha256": "e110da6af1edf4e57bfb355d7ed62ddff6a39365075c81c48c681e0c786f487f",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86 -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556"
+        "engine_dll_dir": "scratch/t39/release/set-final2/artifacts/release/engine12-x86-rel",
+        "engine_dll_sha256": "7fcb738d9c572c8cdca309b335cd5c0b1c1ae531c1c23b9e4646e8011acb013e",
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86 -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u f76dbd779f1f277bbd77b0d9b1ba086572e8318d"
       }
     },
     "lab": {
-      "engine_dll_dir": "scratch/t39/release/set-final/artifacts/lab/engine12-x64-lab",
-      "engine_dll_sha256": "95b64aee34439699a36c379f2a0950f45bee822a8b2cf4b1314dec4c539aaa84",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+      "engine_dll_dir": "scratch/t39/release/set-final2/artifacts/lab/engine12-x64-lab",
+      "engine_dll_sha256": "9a5a959e0623556290d920b74a933aa1e9d203d6c0c5d7a18898cdf0773ca482",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
       "x86": {
-        "engine_dll_dir": "scratch/t39/release/set-final/artifacts/lab/engine12-x86-lab",
-        "engine_dll_sha256": "db6411b80ee0af87d754504b83bb0503f0f63f0e26ea5d8fa0e886384e404196",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86 -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556"
+        "engine_dll_dir": "scratch/t39/release/set-final2/artifacts/lab/engine12-x86-lab",
+        "engine_dll_sha256": "b093f31952468f701e15e919211f49a0638a7e2d2fda23602836846841ac0872",
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86 -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u f76dbd779f1f277bbd77b0d9b1ba086572e8318d"
       }
     }
   }

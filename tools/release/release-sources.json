@@ -95,7 +95,7 @@
   "sources": {
     "kmd": "bc250-win 52dfedf49d5ad34184a0f048824af1fc1795eb90 (KMD 0.7.216.65): the tester.39 KMD, both flavours built by the release set at that commit; the rows of payload/kmd/bc250kmd.sys name the recipe and its arguments.",
     "d3d12_shell": "Current tester.39 payload sources. release payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90. File rows retain exact recipes, hashes, dependencies and validation limits.",
-    "d3d12_engine": "Current tester.39 payload sources. release payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton e1dbe36fba69c26d2ba2c9d930d50c22651e7556; lab payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton e1dbe36fba69c26d2ba2c9d930d50c22651e7556. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "d3d12_engine": "Current tester.39 payload sources. release payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d; lab payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d12_icd": "Current tester.39 payload sources. release payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; lab payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d11_shell": "Current tester.39 payload sources. release payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d11_engine": "Current tester.39 payload sources. release payload/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; lab payload/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6. File rows retain exact recipes, hashes, dependencies and validation limits.",
@@ -103,7 +103,7 @@
     "desktop_umd": "Current tester.39 payload sources. release payload/desktop/bc250d3d_router.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/desktop/bc250d3d_router.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/desktop/bc250d3d_zink.dll: mesa-amdgpu-wddm 64c082d37c48de149cd90a1e9e308ee3250ee26f; lab payload/desktop/bc250d3d_zink.dll: mesa-amdgpu-wddm 64c082d37c48de149cd90a1e9e308ee3250ee26f; release payload/desktop/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm e155ebe52baa2bea23d0398bbce39fdd88e688a3; lab payload/desktop/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm e155ebe52baa2bea23d0398bbce39fdd88e688a3; release payload/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "vulkan_icd": "Current tester.39 payload sources. release payload/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 63c5905ed88e5b3478ba12d01fe61ec758ba5891; lab payload/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 63c5905ed88e5b3478ba12d01fe61ec758ba5891; shared payload/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "control": "Current tester.39 payload sources. release payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/control/bc250control.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/control/bc250control.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90. File rows retain exact recipes, hashes, dependencies and validation limits.",
-    "wow64": "Current tester.39 payload sources. release payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; release payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; release payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; lab payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; release payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; lab payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; release payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton e1dbe36fba69c26d2ba2c9d930d50c22651e7556; lab payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton e1dbe36fba69c26d2ba2c9d930d50c22651e7556; release payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; lab payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; release payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm bf479c506d17214b08764d76e987687ca00ebbaf; lab payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm bf479c506d17214b08764d76e987687ca00ebbaf; shared payload/wow64/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "wow64": "Current tester.39 payload sources. release payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; release payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; release payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; lab payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; release payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; lab payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; release payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d; lab payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d; release payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; lab payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b011509f81d20648c0fbe88090e96572bf0ed601; release payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm bf479c506d17214b08764d76e987687ca00ebbaf; lab payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm bf479c506d17214b08764d76e987687ca00ebbaf; shared payload/wow64/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "mft_h264": "Current tester.36 payload sources. release payload/mft/amdgpu_wddm_mft_h264.dll: amdgpu-wddm 8b93ad86ce61e80821a385741687448ace9dd3e4; lab payload/mft/amdgpu_wddm_mft_h264.dll: amdgpu-wddm 8b93ad86ce61e80821a385741687448ace9dd3e4. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "firmware": "linux-firmware 2b8daaf611fbade74f26a5b58ec1defe6a02f5e0, downloaded by the installer",
     "control_app": "Current tester.39 payload sources. release payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90. File rows retain exact recipes, hashes, dependencies and validation limits.",
@@ -116,7 +116,7 @@
     {
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.inf",
-      "source": "scratch/t39/release/set-final/artifacts/release/kmd-rel/bc250kmd.inf",
+      "source": "scratch/t39/release/set-final2/artifacts/release/kmd-rel/bc250kmd.inf",
       "sha256": "2871D635C1A3F9260E1AB1BD4DF168496B1988E21CBC239409B0A63985860A89",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -143,7 +143,7 @@
     {
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
-      "source": "scratch/t39/release/set-final/artifacts/release/kmd-rel/bc250kmd.sys",
+      "source": "scratch/t39/release/set-final2/artifacts/release/kmd-rel/bc250kmd.sys",
       "sha256": "664E54A0BDC7D7C00B65E4A017FCB81AB66DD964944B5CAC7C9803B11B3E4720",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -172,7 +172,7 @@
     {
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
-      "source": "scratch/t39/release/set-final/artifacts/lab/kmd-lab/bc250kmd.sys",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/kmd-lab/bc250kmd.sys",
       "sha256": "A80A269ED8D2C1454EC860D1F45FF132694A1BEA422681046842F2ED0F88C3FD",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -201,8 +201,8 @@
     {
       "component": "d3d12-shell",
       "path": "payload/d3d12/amdgpu_wddm_d3d12.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/d3d12-x64-rel/amdgpu_wddm_d3d12.dll",
-      "sha256": "5FA9242C299E97232B054CC172BF3412A4CDC0FA18845761F05DE7DDD76F4B27",
+      "source": "scratch/t39/release/set-final2/artifacts/release/d3d12-x64-rel/amdgpu_wddm_d3d12.dll",
+      "sha256": "0E3A0E0E3F6095FDF79B5CD37E5E9E2FED867B5DFAA2CDD30C972906C982A364",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
@@ -246,7 +246,7 @@
           },
           "engine": {
             "repo": "vkd3d-proton",
-            "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+            "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
             "paths": [
               "libs/ddi"
             ]
@@ -261,8 +261,8 @@
     {
       "component": "d3d12-shell",
       "path": "payload/d3d12/amdgpu_wddm_d3d12.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/d3d12-x64-lab/amdgpu_wddm_d3d12.dll",
-      "sha256": "265E7C0564EFAB18E46B8D7E581883BE8CF75AADEFBE051C62843EAE57F77D24",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/d3d12-x64-lab/amdgpu_wddm_d3d12.dll",
+      "sha256": "D9D8CF8985094ACC2E78F044C039486437A485216378F562F1F48AAA3DC9A164",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
@@ -306,7 +306,7 @@
           },
           "engine": {
             "repo": "vkd3d-proton",
-            "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+            "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
             "paths": [
               "libs/ddi"
             ]
@@ -321,11 +321,11 @@
     {
       "component": "d3d12-engine",
       "path": "payload/d3d12/amdgpu_wddm_vkd3d.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/engine12-x64-rel/amdgpu_wddm_vkd3d.dll",
-      "sha256": "45219FF8CA251B905D645A45FCCA2D806AE9AFE42719B8446B2A3B702B89AEC0",
+      "source": "scratch/t39/release/set-final2/artifacts/release/engine12-x64-rel/amdgpu_wddm_vkd3d.dll",
+      "sha256": "25332DFEB130E20E8244D06834D54D50816B960426B31F79FA3CAF1A5A0CFEAF",
       "built_from": {
         "repo": "vkd3d-proton",
-        "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+        "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-vkd3d.ps1",
         "args": [
@@ -357,11 +357,11 @@
     {
       "component": "d3d12-engine",
       "path": "payload/d3d12/amdgpu_wddm_vkd3d.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/engine12-x64-lab/amdgpu_wddm_vkd3d.dll",
-      "sha256": "95B64AEE34439699A36C379F2A0950F45BEE822A8B2CF4B1314DEC4C539AAA84",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/engine12-x64-lab/amdgpu_wddm_vkd3d.dll",
+      "sha256": "9A5A959E0623556290D920B74A933AA1E9D203D6C0C5D7A18898CDF0773CA482",
       "built_from": {
         "repo": "vkd3d-proton",
-        "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+        "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-vkd3d.ps1",
         "args": [
@@ -393,7 +393,7 @@
     {
       "component": "d3d12-icd",
       "path": "payload/d3d12/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/hosted-x64-rel/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/hosted-x64-rel/amdgpu_wddm_radv.dll",
       "sha256": "B2C4AD1C544162F13482BDF5485EA00738C8FD3E2C2CB2830BFBA60CB007D5B2",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -433,7 +433,7 @@
     {
       "component": "d3d12-icd",
       "path": "payload/d3d12/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/hosted-x64-lab/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/hosted-x64-lab/amdgpu_wddm_radv.dll",
       "sha256": "F1382F2E1479C5097848F64A1DBFA2FE50F6A513457D5F159B1022CEF96C3437",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -474,7 +474,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d_router.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/router-x64-rel/bc250d3d_router.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/router-x64-rel/bc250d3d_router.dll",
       "sha256": "BC638F8926A45078E34EA5C33F47D9F56C8CF010B6AEBE837EDF7DB47E071699",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -501,7 +501,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d_router.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/router-x64-lab/bc250d3d_router.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/router-x64-lab/bc250d3d_router.dll",
       "sha256": "41599EDF7A8C987F441F8C81B0DB50AA7F10C919265EB4D43C56E319837FAAC9",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -528,7 +528,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d_zink.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/zink-x64-rel/bc250d3d_zink.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/zink-x64-rel/bc250d3d_zink.dll",
       "sha256": "EB3EB350CDFC379C31C4FA2215BF5CCE5F7B41DCFDC53F8C47E38771B59B019C",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -569,7 +569,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d_zink.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/zink-x64-lab/bc250d3d_zink.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/zink-x64-lab/bc250d3d_zink.dll",
       "sha256": "6ADD9DADEF4F34ED333E6753AD1D55CFAED051B0B5D446BEE1B216FDFC73E421",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -611,7 +611,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/desktop-x64-rel/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/desktop-x64-rel/amdgpu_wddm_radv.dll",
       "sha256": "38F37AD2EA08590EB108E90645ECAD91AA2B0CF7B47B0EE5B95673D8819A1AD9",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -651,7 +651,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/desktop-x64-lab/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/desktop-x64-lab/amdgpu_wddm_radv.dll",
       "sha256": "D13265179653D3171A286E7B4697134526B708F4C94E0414CE02797F6F4BC71E",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -692,7 +692,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/cpu-x64-rel/bc250d3d.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/cpu-x64-rel/bc250d3d.dll",
       "sha256": "0FB4DD8DE1A520D8C159DBAD32CD965BFA1AC75FF0ADD04C47A5A92BA707D3AA",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -740,7 +740,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/cpu-x64-lab/bc250d3d.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/cpu-x64-lab/bc250d3d.dll",
       "sha256": "9A3A08D528190660EE605A83F3117DCDD1E4B3DD3BB7DDB4234A0031D3371451",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -789,7 +789,7 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_d3d11.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/d3d11-x64-rel/amdgpu_wddm_d3d11.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/d3d11-x64-rel/amdgpu_wddm_d3d11.dll",
       "sha256": "0A4EEDA906966C3D5B11501C71B6B78126232E28AC0390223961D7C1D57BDF91",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -827,7 +827,7 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_d3d11.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/d3d11-x64-lab/amdgpu_wddm_d3d11.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/d3d11-x64-lab/amdgpu_wddm_d3d11.dll",
       "sha256": "7AB65EA0CD096C44A0380E47989CD04ECD202CA5DF1AE9A1C284EDEE7B8FC675",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -968,7 +968,7 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_dxvk.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/dxvk-x64-rel/amdgpu_wddm_dxvk.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/dxvk-x64-rel/amdgpu_wddm_dxvk.dll",
       "sha256": "A85AE61440582E3E963C17BF7E3A4FA8A91D36B2E7B76C036B9535349A5686BC",
       "built_from": {
         "repo": "dxvk",
@@ -1003,7 +1003,7 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_dxvk.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/dxvk-x64-lab/amdgpu_wddm_dxvk.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/dxvk-x64-lab/amdgpu_wddm_dxvk.dll",
       "sha256": "8D79F3C067C8584361C7C0F76EB09280124C43A0EADE37EC711294BC2B6BA633",
       "built_from": {
         "repo": "dxvk",
@@ -1039,7 +1039,7 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/hosted-x64-rel/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/hosted-x64-rel/amdgpu_wddm_radv.dll",
       "sha256": "B2C4AD1C544162F13482BDF5485EA00738C8FD3E2C2CB2830BFBA60CB007D5B2",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1079,7 +1079,7 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/hosted-x64-lab/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/hosted-x64-lab/amdgpu_wddm_radv.dll",
       "sha256": "F1382F2E1479C5097848F64A1DBFA2FE50F6A513457D5F159B1022CEF96C3437",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1120,7 +1120,7 @@
     {
       "component": "vulkan-icd",
       "path": "payload/vulkan/vulkan_radeon.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/system-x64-rel/vulkan_radeon.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/system-x64-rel/vulkan_radeon.dll",
       "sha256": "499231FD723DC7072DB44E3799CD28AA4BB15FA18D4F3A3C4C17AE2C69348355",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1161,7 +1161,7 @@
     {
       "component": "vulkan-icd",
       "path": "payload/vulkan/vulkan_radeon.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/system-x64-lab/vulkan_radeon.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/system-x64-lab/vulkan_radeon.dll",
       "sha256": "9DE975126D8FA812F1CF700F342712B5F3EBFD4E9CBD872A2694D1E834E614CE",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1217,7 +1217,7 @@
     {
       "component": "desktop-umd-wow64",
       "path": "payload/wow64/desktop/bc250d3d_router.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/router-x86-rel/bc250d3d_router.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/router-x86-rel/bc250d3d_router.dll",
       "sha256": "34E3427E92A30A777109EF189AD4B0AB5AC50C76DDF82F60F78BA1309106BDC2",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -1244,7 +1244,7 @@
     {
       "component": "desktop-umd-wow64",
       "path": "payload/wow64/desktop/bc250d3d_router.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/router-x86-lab/bc250d3d_router.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/router-x86-lab/bc250d3d_router.dll",
       "sha256": "8F64464FF80305FF27385A1AB9353B68708F6B0FD0ABA4F8E383AEAE06D41E9E",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -1271,7 +1271,7 @@
     {
       "component": "desktop-umd-wow64",
       "path": "payload/wow64/desktop/bc250d3d.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/cpu-x86-rel/bc250d3d.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/cpu-x86-rel/bc250d3d.dll",
       "sha256": "1CFADC66B081A5C99D94C482FE83B1351AB18046B44B4B5EA6E2D286D75A98AA",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1319,7 +1319,7 @@
     {
       "component": "desktop-umd-wow64",
       "path": "payload/wow64/desktop/bc250d3d.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/cpu-x86-lab/bc250d3d.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/cpu-x86-lab/bc250d3d.dll",
       "sha256": "3C28F9921F2CF9E15F0DF8EC44B1C4560DB7D53B4E78BB100E521301084A98BC",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1368,7 +1368,7 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_d3d11.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/d3d11-x86-rel/amdgpu_wddm_d3d11.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/d3d11-x86-rel/amdgpu_wddm_d3d11.dll",
       "sha256": "010D3883C3075936C4CD58569CD3EBD6F27900E383A3C66BE107DB14CAF54B6E",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -1406,7 +1406,7 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_d3d11.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/d3d11-x86-lab/amdgpu_wddm_d3d11.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/d3d11-x86-lab/amdgpu_wddm_d3d11.dll",
       "sha256": "6F504DA4B6A12CD048973BD5A771245D2417E0AC9799AC5CE0D2700DFBF4BE9B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -1547,7 +1547,7 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_dxvk.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/dxvk-x86-rel/amdgpu_wddm_dxvk.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/dxvk-x86-rel/amdgpu_wddm_dxvk.dll",
       "sha256": "7AEE31902DDDB7E5D2951D99DA9CDFD215355D1D0FBA6229690FE772D8DC568B",
       "built_from": {
         "repo": "dxvk",
@@ -1582,7 +1582,7 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_dxvk.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/dxvk-x86-lab/amdgpu_wddm_dxvk.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/dxvk-x86-lab/amdgpu_wddm_dxvk.dll",
       "sha256": "CBB523A55E85B81EE681728C68ACC648D7612DF4294C71DAAE83561340972C83",
       "built_from": {
         "repo": "dxvk",
@@ -1618,7 +1618,7 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/hosted-x86-rel/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/hosted-x86-rel/amdgpu_wddm_radv.dll",
       "sha256": "733FB586A5411EE39C6EE35289CFA26075AB20063D9D56D3CDB0EF911A2D7B5D",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1658,7 +1658,7 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/hosted-x86-lab/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/hosted-x86-lab/amdgpu_wddm_radv.dll",
       "sha256": "188A3D65318CEBD17420C7FD792D3287E216B4A23EFE79EA47B26FA4A57891D5",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1699,8 +1699,8 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_d3d12.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/d3d12-x86-rel/amdgpu_wddm_d3d12.dll",
-      "sha256": "C400499A64FAFB54E6B6839324FFFD387406BFAFFB05D2DA390866340CECF645",
+      "source": "scratch/t39/release/set-final2/artifacts/release/d3d12-x86-rel/amdgpu_wddm_d3d12.dll",
+      "sha256": "33867B15B147DCD5090BFFB673D66D425B062636610CD992BD619102DF33C7C8",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
@@ -1744,7 +1744,7 @@
           },
           "engine": {
             "repo": "vkd3d-proton",
-            "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+            "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
             "paths": [
               "libs/ddi"
             ]
@@ -1759,8 +1759,8 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_d3d12.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/d3d12-x86-lab/amdgpu_wddm_d3d12.dll",
-      "sha256": "7D33B891F04F01E201CCC3FF9EBDB3FF07AA9E96AE38C33868388B6132756796",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/d3d12-x86-lab/amdgpu_wddm_d3d12.dll",
+      "sha256": "56AC95DCD2E801E9FF62447DB3CCE226C9135A06BF6F9232AA212E7DCBB54545",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
@@ -1804,7 +1804,7 @@
           },
           "engine": {
             "repo": "vkd3d-proton",
-            "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+            "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
             "paths": [
               "libs/ddi"
             ]
@@ -1819,11 +1819,11 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/engine12-x86-rel/amdgpu_wddm_vkd3d.dll",
-      "sha256": "E110DA6AF1EDF4E57BFB355D7ED62DDFF6A39365075C81C48C681E0C786F487F",
+      "source": "scratch/t39/release/set-final2/artifacts/release/engine12-x86-rel/amdgpu_wddm_vkd3d.dll",
+      "sha256": "7FCB738D9C572C8CDCA309B335CD5C0B1C1AE531C1C23B9E4646E8011ACB013E",
       "built_from": {
         "repo": "vkd3d-proton",
-        "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+        "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-vkd3d.ps1",
         "args": [
@@ -1855,11 +1855,11 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/engine12-x86-lab/amdgpu_wddm_vkd3d.dll",
-      "sha256": "DB6411B80EE0AF87D754504B83BB0503F0F63F0E26EA5D8FA0E886384E404196",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/engine12-x86-lab/amdgpu_wddm_vkd3d.dll",
+      "sha256": "B093F31952468F701E15E919211F49A0638A7E2D2FDA23602836846841AC0872",
       "built_from": {
         "repo": "vkd3d-proton",
-        "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+        "commit": "f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-vkd3d.ps1",
         "args": [
@@ -1891,7 +1891,7 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/hosted-x86-rel/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/hosted-x86-rel/amdgpu_wddm_radv.dll",
       "sha256": "733FB586A5411EE39C6EE35289CFA26075AB20063D9D56D3CDB0EF911A2D7B5D",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1931,7 +1931,7 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/hosted-x86-lab/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/hosted-x86-lab/amdgpu_wddm_radv.dll",
       "sha256": "188A3D65318CEBD17420C7FD792D3287E216B4A23EFE79EA47B26FA4A57891D5",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1972,7 +1972,7 @@
     {
       "component": "vulkan-icd-wow64",
       "path": "payload/wow64/vulkan/vulkan_radeon.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/wow64-x86-rel/vulkan_radeon.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/wow64-x86-rel/vulkan_radeon.dll",
       "sha256": "ABD42E0174A2EAB4218AB4151849366788AFA08E7A5B1992A32344166B0B0755",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -2013,7 +2013,7 @@
     {
       "component": "vulkan-icd-wow64",
       "path": "payload/wow64/vulkan/vulkan_radeon.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/wow64-x86-lab/vulkan_radeon.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/wow64-x86-lab/vulkan_radeon.dll",
       "sha256": "F10040DB7C59454416528ACDC1A41DE18EFF38400EB7B2B96AA5F107E69AF340",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -2069,7 +2069,7 @@
     {
       "component": "tool",
       "path": "payload/tools/bc250kmd_cli.exe",
-      "source": "scratch/t39/release/set-final/artifacts/release/control-rel/bc250kmd_cli.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/release/control-rel/bc250kmd_cli.exe",
       "sha256": "82ACAB93D3EBD3BB1B66B773B7CE6FB862024B830D3F5884686C5FD8D99C4509",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2097,7 +2097,7 @@
     {
       "component": "tool",
       "path": "payload/tools/bc250kmd_cli.exe",
-      "source": "scratch/t39/release/set-final/artifacts/lab/control-lab/bc250kmd_cli.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/control-lab/bc250kmd_cli.exe",
       "sha256": "1F9D2D65F860AFC683682ADFFC8C65D989DB521FD259AA39C326B6C2C48937D3",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2125,7 +2125,7 @@
     {
       "component": "tool",
       "path": "payload/tools/amdgpu_wddm_d3d12caps.exe",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-caps-release/amdgpu_wddm_d3d12caps.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-caps-release/amdgpu_wddm_d3d12caps.exe",
       "sha256": "EB91585415DEC97B329AF673A10947B7B3D44F1A2A1DB06311DDFB1A25CD2CA3",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2153,7 +2153,7 @@
     {
       "component": "tool",
       "path": "payload/tools/amdgpu_wddm_d3d12caps.exe",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-caps-lab/amdgpu_wddm_d3d12caps.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-caps-lab/amdgpu_wddm_d3d12caps.exe",
       "sha256": "62A80536E733D2B727B8D837D52E9BC3E8CF220D77FC857B1A762C244EEDDB93",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2181,7 +2181,7 @@
     {
       "component": "control",
       "path": "payload/control/amdgpu_wddm_control.exe",
-      "source": "scratch/t39/release/set-final/artifacts/release/control-exe-rel/amdgpu_wddm_control.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/release/control-exe-rel/amdgpu_wddm_control.exe",
       "sha256": "DEB90E9F3ED451DAB75604AB15568418188AC529F2F2771FE5751D31AF376EF3",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2209,7 +2209,7 @@
     {
       "component": "control",
       "path": "payload/control/amdgpu_wddm_control.exe",
-      "source": "scratch/t39/release/set-final/artifacts/lab/control-exe-lab/amdgpu_wddm_control.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/control-exe-lab/amdgpu_wddm_control.exe",
       "sha256": "AD5539F88FC34AD9874B4F1547E24EEE9BB4BB65E541134513A86970120053B0",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2237,7 +2237,7 @@
     {
       "component": "control",
       "path": "payload/control/bc250control.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/control-rel/bc250control.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/control-rel/bc250control.dll",
       "sha256": "B15B7B76EAAFB2C49A379ABAB10114E80D77BFAC86A560F08A444D6D90B97D8A",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2265,7 +2265,7 @@
     {
       "component": "control",
       "path": "payload/control/bc250control.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/control-lab/bc250control.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/control-lab/bc250control.dll",
       "sha256": "02947B86F08D7D5A1821D18E19C3663F69A14731CE30FD9C8679E1F27E63A663",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2293,7 +2293,7 @@
     {
       "component": "tool",
       "path": "payload/tools/bc250control.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/control-rel/bc250control.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/control-rel/bc250control.dll",
       "sha256": "B15B7B76EAAFB2C49A379ABAB10114E80D77BFAC86A560F08A444D6D90B97D8A",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2321,7 +2321,7 @@
     {
       "component": "tool",
       "path": "payload/tools/bc250control.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/control-lab/bc250control.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/control-lab/bc250control.dll",
       "sha256": "02947B86F08D7D5A1821D18E19C3663F69A14731CE30FD9C8679E1F27E63A663",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2382,7 +2382,7 @@
     {
       "component": "mft-h264",
       "path": "payload/mft/amdgpu_wddm_mft_h264.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-mft-release/amdgpu_wddm_mft_h264.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-mft-release/amdgpu_wddm_mft_h264.dll",
       "sha256": "552A476AA231EED7136332662CBD5C2DA11DABA016126BA74C7FE125840BE6C9",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2410,7 +2410,7 @@
     {
       "component": "mft-h264",
       "path": "payload/mft/amdgpu_wddm_mft_h264.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-mft-lab/amdgpu_wddm_mft_h264.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-mft-lab/amdgpu_wddm_mft_h264.dll",
       "sha256": "9F632517B003F184DC9261D166D37C05E9B00258B6965D1A71C1F9036E43B24B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2438,7 +2438,7 @@
     {
       "component": "tool",
       "path": "payload/tools/d3d11bench.exe",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-bench-release/d3d11bench.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-bench-release/d3d11bench.exe",
       "sha256": "2E865777E62D9EE2EDB8B01956131D4F2A0EE5E58B313D795F15489465F3CCA7",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2466,7 +2466,7 @@
     {
       "component": "tool",
       "path": "payload/tools/d3d11bench.exe",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-bench-lab/d3d11bench.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-bench-lab/d3d11bench.exe",
       "sha256": "1091D7D2073612C05202A367066612FCA7C757538A50F04DCF3F16FC1D14E9AB",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2494,7 +2494,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/amdhip64.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-hip-release/amdhip64.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-hip-release/amdhip64.dll",
       "sha256": "CF4FE665C1F0B7A90E4AF31414494498E80FA37D41931B035B29C053B6E9A268",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2534,7 +2534,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/amdhip64.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-hip-lab/amdhip64.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-hip-lab/amdhip64.dll",
       "sha256": "4F24FFAAB3FC490DFB64FD857CF99523CDCE157191D10CF2870C042E4D1839C2",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2574,7 +2574,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/vadd.exe",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-hip-release/vadd.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-hip-release/vadd.exe",
       "sha256": "D040ACB23013886175F98E6D37C0F7C9253B44F4DF6BCCD9B4B8154288339B19",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2614,7 +2614,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/vadd.exe",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-hip-lab/vadd.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-hip-lab/vadd.exe",
       "sha256": "EBC2E447A140F3AAAE3D52CC371970CFF2A3C2DD2C45160CC5B7DEBA963EF8A9",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2654,7 +2654,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/bc250hipblas.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-hip-release/bc250hipblas.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-hip-release/bc250hipblas.dll",
       "sha256": "3B9E10456B1CB81EF66097C41021CD8AD3581DCF1CBFCC0BB9CBC5D44FB83A92",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2694,7 +2694,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/bc250hipblas.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-hip-lab/bc250hipblas.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-hip-lab/bc250hipblas.dll",
       "sha256": "B25765BCCC4AA6D02A86DFCAB6CC8C29A1E0A89697868786E9E0BA9FD161D267",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2734,7 +2734,7 @@
     {
       "component": "opengl-icd",
       "path": "payload/opengl/amdgpu_wddm_gl.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/gl-x64-rel/amdgpu_wddm_gl.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/gl-x64-rel/amdgpu_wddm_gl.dll",
       "sha256": "3025BDCF2CD2326C1DD9D3E3F530997542BA67DE39AB651AB5AD90B060B1BD8C",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -2775,7 +2775,7 @@
     {
       "component": "opengl-icd",
       "path": "payload/opengl/amdgpu_wddm_gl.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/gl-x64-lab/amdgpu_wddm_gl.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/gl-x64-lab/amdgpu_wddm_gl.dll",
       "sha256": "4AE97297F7F40C14F2EB68E4C49F00A64793A2862971F78BB1F9BD96F622A070",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -2875,7 +2875,7 @@
     {
       "component": "kmd",
       "path": "payload/kmd/amdgpu-state.bin",
-      "source": "scratch/t39/release/set-final/artifacts/release/kmd-rel/amdgpu-state.bin",
+      "source": "scratch/t39/release/set-final2/artifacts/release/kmd-rel/amdgpu-state.bin",
       "sha256": "7ED719942D10E55A21646DACF860D2ACD2EB682869CA0575F6022C8191E8D7FE",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2901,7 +2901,7 @@
     {
       "component": "tool",
       "path": "payload/tools/amdgpu-state-installer.exe",
-      "source": "scratch/t39/release/set-final/artifacts/release/state-worker-rel/amdgpu-state-installer.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/release/state-worker-rel/amdgpu-state-installer.exe",
       "sha256": "94E38A5B1832AB96162DE1C8EFA3FBC2EE02A9571B34FDD58D10C6EA9FD44E93",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2929,7 +2929,7 @@
     {
       "component": "tool",
       "path": "payload/tools/amdgpu-state-installer.exe",
-      "source": "scratch/t39/release/set-final/artifacts/lab/state-worker-lab/amdgpu-state-installer.exe",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/state-worker-lab/amdgpu-state-installer.exe",
       "sha256": "B2978592F8312D185E4EA5F012AFF374595F29A9981F956B76036885F7D7F920",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2957,7 +2957,7 @@
     {
       "component": "adl",
       "path": "payload/adl/atiadlxx.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/adl-x64-release/atiadlxx.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/adl-x64-release/atiadlxx.dll",
       "sha256": "3B8DF288538CC4E757BD4E6DA2D229A746549779F300129FA5C6C46F1CD6533C",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2985,7 +2985,7 @@
     {
       "component": "adl",
       "path": "payload/wow64/adl/atiadlxy.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/adl-x86-release/atiadlxy.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/adl-x86-release/atiadlxy.dll",
       "sha256": "0A6924B98A3057A10456732B93A4744CB0E7E72B6E64CC408AE3A5636E51B4BE",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3013,7 +3013,7 @@
     {
       "component": "adl",
       "path": "payload/adl/atiadlxx.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/adl-x64-lab/atiadlxx.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/adl-x64-lab/atiadlxx.dll",
       "sha256": "60FC64ADF570419B758B40D277AF13499112FACAB0F8AE698E06B66F7CB9663C",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3041,7 +3041,7 @@
     {
       "component": "adl",
       "path": "payload/wow64/adl/atiadlxy.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/adl-x86-lab/atiadlxy.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/adl-x86-lab/atiadlxy.dll",
       "sha256": "A6E3C7C5FBE385CFFA37A59B63C5A1E96877F6DB0FB61DDC736B2C67779034E2",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3069,7 +3069,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/amdhip64_7.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-rocm-release/amdhip64_7.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-rocm-release/amdhip64_7.dll",
       "sha256": "D6ECB62C56941AF839E6F0C283D4A50015187744B23ECB9647309DFDD0042616",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3118,7 +3118,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/libhipblaslt.dll",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-rocm-release/libhipblaslt.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-rocm-release/libhipblaslt.dll",
       "sha256": "195F38A12FC8B773ACCB55C5ED1FBB19713E0CB012DCF4709422EFE46DF97896",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3167,7 +3167,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/attach-rocm-venv.ps1",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-rocm-release/attach-rocm-venv.ps1",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-rocm-release/attach-rocm-venv.ps1",
       "sha256": "970D64F06F8F56671B96C21CB0D8C6A57E88B92F43BA7E81F3E63AFE6EC50781",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3215,7 +3215,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/payload.json",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-rocm-release/payload.json",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-rocm-release/payload.json",
       "sha256": "98129503C95E762A292E258AF0D679A6D2295737739260BC195F31139916CCD2",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3263,7 +3263,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/rocm-files.ps1",
-      "source": "scratch/t39/release/set-final/artifacts/release/extra-rocm-release/rocm-files.ps1",
+      "source": "scratch/t39/release/set-final2/artifacts/release/extra-rocm-release/rocm-files.ps1",
       "sha256": "603E6AE80CC3B05619BF416D89DD59D7F289916A82C08CDBE8E79DACEBC1E53B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3311,7 +3311,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/amdhip64_7.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-rocm-lab/amdhip64_7.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-rocm-lab/amdhip64_7.dll",
       "sha256": "251B3003ABD2579456FEE3D4407E62915848FEE06CC545282F4AC83BA6297D19",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3360,7 +3360,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/libhipblaslt.dll",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-rocm-lab/libhipblaslt.dll",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-rocm-lab/libhipblaslt.dll",
       "sha256": "8D10A1253A45A5B5C0AE308D4ED6A882F193858F8F59DCDAA04730B42F4C395C",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3409,7 +3409,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/attach-rocm-venv.ps1",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-rocm-lab/attach-rocm-venv.ps1",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-rocm-lab/attach-rocm-venv.ps1",
       "sha256": "970D64F06F8F56671B96C21CB0D8C6A57E88B92F43BA7E81F3E63AFE6EC50781",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3457,7 +3457,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/payload.json",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-rocm-lab/payload.json",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-rocm-lab/payload.json",
       "sha256": "52A63CE506C5F1E2A5A06E6E5B16BCF758F824F24DE31D4431DFF6F0154B9C10",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3505,7 +3505,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/rocm-files.ps1",
-      "source": "scratch/t39/release/set-final/artifacts/lab/extra-rocm-lab/rocm-files.ps1",
+      "source": "scratch/t39/release/set-final2/artifacts/lab/extra-rocm-lab/rocm-files.ps1",
       "sha256": "603E6AE80CC3B05619BF416D89DD59D7F289916A82C08CDBE8E79DACEBC1E53B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3553,7 +3553,7 @@
     {
       "component": "efi-stage",
       "path": "payload/efi/bc250-stage.efi",
-      "source": "scratch/t39/release/set-final/artifacts/release/efi-stage/bc250-stage.efi",
+      "source": "scratch/t39/release/set-final2/artifacts/release/efi-stage/bc250-stage.efi",
       "sha256": "28964F07E60297FD021CEC5290EC24F62C4AD0B0E5A8423EFE7C65777BDD4C74",
       "built_from": {
         "repo": "amdgpu-wddm",
