@@ -3334,6 +3334,30 @@
     },
     {
       "path": "",
+      "name": "UmaUnifiedBudget",
+      "kind": "setting",
+      "type": "dword",
+      "min": 0,
+      "max": 4294967295,
+      "allowed": [
+        0,
+        1
+      ],
+      "max_bytes": 4,
+      "factory": null,
+      "code": null,
+      "legacy_absent": null,
+      "group": "none",
+      "access": "admin",
+      "readable": "user",
+      "apply": "next-start",
+      "migration": "raw-once",
+      "source": [
+        "driver/kmd/wddm.c"
+      ]
+    },
+    {
+      "path": "",
       "name": "UnconfirmedStarts",
       "kind": "record",
       "type": "dword",
