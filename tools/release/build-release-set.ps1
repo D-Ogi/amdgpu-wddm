@@ -464,32 +464,32 @@ if ($PSCmdlet.ParameterSetName -eq 'Repack') {
     $signRoot = [IO.Path]::GetFullPath($PackageRoot)
     $secrets = $(if ($SigningSecrets) { [IO.Path]::GetFullPath($SigningSecrets) } else { Join-Path $signRoot 'secrets\release' })
     $signTool = Join-Path $signRoot 'toolchain\nuget\microsoft.windows.sdk.cpp\c\bin\10.0.26100.0\x64\signtool.exe'
-    foreach ($flavour in @($Flavours | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
-        $logs = Join-Path $From "logs\repack-$flavour"
+    foreach ($repackFlavour in @($Flavours | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
+        $logs = Join-Path $From "logs\repack-$repackFlavour"
         New-Item -ItemType Directory -Force $logs | Out-Null
-        $newDir = Join-Path $From "package-notes\$flavour"
-        "$(Get-Utc) repack $flavour (log $logs\repack.log)"
+        $newDir = Join-Path $From "package-notes\$repackFlavour"
+        "$(Get-Utc) repack $repackFlavour (log $logs\repack.log)"
         # The signing inputs of build-release.ps1 (secrets\release, the SDK signtool): the repack signs the single exe
         # and, for the release flavour, the update manifest again (BD-294).
-        & $shell -NoProfile -File (Join-Path $PSScriptRoot 'repack-notes.ps1') -Package (Join-Path $From "package\$flavour") -Out $newDir -NotesDir $notesDir `
+        & $shell -NoProfile -File (Join-Path $PSScriptRoot 'repack-notes.ps1') -Package (Join-Path $From "package\$repackFlavour") -Out $newDir -NotesDir $notesDir `
             -SignTool $signTool -Pfx (Join-Path $secrets 'amdgpu-wddm-release.pfx') -PasswordFile (Join-Path $secrets 'amdgpu-wddm-release.pass') `
             -TestCertificate (Join-Path $secrets 'amdgpu-wddm-release.cer') *> (Join-Path $logs 'repack.log')
         if ($LASTEXITCODE -ne 0) {
             @(Get-Content -LiteralPath (Join-Path $logs 'repack.log') -Tail 15) | ForEach-Object { "    $_" }
-            Stop-Repack "repack-notes.ps1 $flavour exit $LASTEXITCODE (log $logs\repack.log)"
+            Stop-Repack "repack-notes.ps1 $repackFlavour exit $LASTEXITCODE (log $logs\repack.log)"
         }
         $one = Get-Content -LiteralPath (Join-Path $newDir 'repack-report.json') -Raw | ConvertFrom-Json -AsHashtable
         $top = Join-Path $newDir ([IO.Path]::GetFileNameWithoutExtension($one.zip.file))
         # The checks of a package build on the new package: the flavour gate bound to its manifest (as build-release.ps1
         # runs it last) and the host dry run of the installer (as -Package runs it).
-        & $python -I (Join-Path $repo 'tools\quality\flavour_gate.py') --flavour $flavour --package $top `
+        & $python -I (Join-Path $repo 'tools\quality\flavour_gate.py') --flavour $repackFlavour --package $top `
             --negative-control 'wow64/d3d12/amdgpu_wddm_vkd3d.dll' --out (Join-Path $logs 'flavour-gate') `
             --manifest (Join-Path $top 'files\manifest.json') *> (Join-Path $logs 'flavour-gate.log')
-        if ($LASTEXITCODE -ne 0) { Stop-Repack "the flavour gate of the repacked $flavour package fails (log $logs\flavour-gate.log)" }
+        if ($LASTEXITCODE -ne 0) { Stop-Repack "the flavour gate of the repacked $repackFlavour package fails (log $logs\flavour-gate.log)" }
         & $shell -NoProfile -File (Join-Path $PSScriptRoot 'test-dryrun.ps1') -Package $top *> (Join-Path $logs 'dryrun.log')
-        if ($LASTEXITCODE -ne 0) { Stop-Repack "the dry run of the repacked $flavour package fails (log $logs\dryrun.log)" }
-        $rr.flavours += [ordered]@{ flavour = $flavour; zip = $one.zip; exe = $one.exe; unchanged_files = $one.unchanged_files; notes = $one.notes; update = $one.update }
-        "$(Get-Utc) $flavour zip $($one.zip.new), exe $($one.exe.new), $($one.unchanged_files) files unchanged"
+        if ($LASTEXITCODE -ne 0) { Stop-Repack "the dry run of the repacked $repackFlavour package fails (log $logs\dryrun.log)" }
+        $rr.flavours += [ordered]@{ flavour = $repackFlavour; zip = $one.zip; exe = $one.exe; unchanged_files = $one.unchanged_files; notes = $one.notes; update = $one.update }
+        "$(Get-Utc) $repackFlavour zip $($one.zip.new), exe $($one.exe.new), $($one.unchanged_files) files unchanged"
     }
     $rr.status = 'ok'; $rr.finished_utc = Get-Utc
     Write-Json $rrFile $rr
@@ -582,11 +582,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     }
     # Check every registered first-party PE, including rows carried from older
     # sets, before paying for setup, signing and catalog generation.
-    foreach ($flavour in @($Flavours | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
+    foreach ($pkgFlavour in @($Flavours | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
         & $python -I (Join-Path $PSScriptRoot 'check_source_versions.py') `
             --sources (Join-Path $PSScriptRoot 'release-sources.json') --root $Root --repo $repo `
-            --version $setVersion --flavour $flavour
-        if ($LASTEXITCODE) { Stop-Package "source version resources failed ($flavour)" }
+            --version $setVersion --flavour $pkgFlavour
+        if ($LASTEXITCODE) { Stop-Package "source version resources failed ($pkgFlavour)" }
     }
     # The third-party list of the package names the commit of each payload file. build-release.ps1 checks it after
     # the setup window, minutes into the run; this is the same check before any of that (tester.37 package run 3).
@@ -620,25 +620,25 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
         }
         "$(Get-Utc) quality gates at once in each flavour: $($env:BC250_QUALITY_JOBS) (BC250_QUALITY_JOBS$(if ($qualityJobsBefore) { ', set by the caller' }))"
         try {
-            foreach ($flavour in $serial) {
-                $wt = Join-Path $From "package-wt-$flavour"
+            foreach ($pkgFlavour in $serial) {
+                $wt = Join-Path $From "package-wt-$pkgFlavour"
                 if (Test-Path -LiteralPath $wt) { Stop-Package "worktree exists: $wt (remove it with git worktree remove)" }
                 & git -C $repo worktree add --detach $wt $head 2>&1 | Out-Null
                 if ($LASTEXITCODE) { Stop-Package "git worktree add $wt failed" }
-                $childReport = Join-Path $From "package-report-$flavour.json"
+                $childReport = Join-Path $From "package-report-$pkgFlavour.json"
                 Remove-Item -LiteralPath $childReport -ErrorAction SilentlyContinue
                 $logs = Join-Path $From 'logs'
                 New-Item -ItemType Directory -Force $logs | Out-Null
                 $childArgs = @('-NoProfile', '-File', (Join-Path $wt 'tools\release\build-release-set.ps1'), '-Package',
-                               '-From', $From, '-Flavours', $flavour, '-UmdSource', $env:BC250_UMD_SOURCE, '-UmdBuild', $env:BC250_UMD_BUILD,
+                               '-From', $From, '-Flavours', $pkgFlavour, '-UmdSource', $env:BC250_UMD_SOURCE, '-UmdBuild', $env:BC250_UMD_BUILD,
                                '-PackageRoot', $Root, '-PackageGuard', $PackageGuard, '-FlavourReport', $childReport)
                 if ($LedgerDebtReason) { $childArgs += @('-LedgerDebtReason', $LedgerDebtReason) }
                 if ($AllowUnpushed) { $childArgs += '-AllowUnpushed' }
-                $packageLog = Join-Path $logs "package-$flavour.out"
+                $packageLog = Join-Path $logs "package-$pkgFlavour.out"
                 $p = Start-Process -FilePath $shell -ArgumentList (@($childArgs | ForEach-Object { Format-Arg $_ }) -join ' ') `
                     -WorkingDirectory $wt -NoNewWindow -PassThru -RedirectStandardOutput $packageLog -RedirectStandardError "$packageLog.err"
-                "$(Get-Utc) package $flavour started in process $($p.Id) (worktree $wt, log $packageLog)"
-                $children += [pscustomobject]@{ flavour = $flavour; process = $p; report = $childReport; out = $packageLog; wt = $wt }
+                "$(Get-Utc) package $pkgFlavour started in process $($p.Id) (worktree $wt, log $packageLog)"
+                $children += [pscustomobject]@{ flavour = $pkgFlavour; process = $p; report = $childReport; out = $packageLog; wt = $wt }
             }
             foreach ($c in $children) {
                 $c.process.WaitForExit()
@@ -660,71 +660,71 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
         }
         $serial = @()
     }
-    foreach ($flavour in $serial) {
-        $f = [ordered]@{ flavour = $flavour }
-        $tmp = Join-Path $From "tmp-package-$flavour"
+    foreach ($pkgFlavour in $serial) {
+        $f = [ordered]@{ flavour = $pkgFlavour }
+        $tmp = Join-Path $From "tmp-package-$pkgFlavour"
         New-Item -ItemType Directory -Force $tmp | Out-Null
         $env:TEMP = $tmp; $env:TMP = $tmp
-        $logs = Join-Path $From "logs\package-$flavour"
+        $logs = Join-Path $From "logs\package-$pkgFlavour"
         New-Item -ItemType Directory -Force $logs | Out-Null
         # The setup window carries the package version in its resource (BD-166); an output of an earlier run is refused.
-        $setup = Join-Path $From "setup\$flavour"
+        $setup = Join-Path $From "setup\$pkgFlavour"
         if (Test-Path -LiteralPath $setup) { Stop-Package "setup output exists: $setup (remove it for a new package)" }
         # submission-cab.ps1 refuses an existing CAB only at the end of the package build (tester.35 r4 lost 25 minutes
         # to the CAB of r3), so it is refused here with the other outputs of an earlier run.
-        if ($flavour -eq 'release') {
+        if ($pkgFlavour -eq 'release') {
             $cabOut = Join-Path $From "submission\amdgpu-wddm-$setVersion.cab"
             if (Test-Path -LiteralPath $cabOut) { Stop-Package "submission CAB exists: $cabOut (remove it for a new package)" }
         }
-        Test-Guard "the setup window ($flavour)"
-        "$(Get-Utc) setup window $flavour"
-        & $shell -NoProfile -File (Join-Path $repo 'tools\win\amdgpu_wddm_setup\build.ps1') -Out $setup -Version $setVersion -Flavour $flavour *> (Join-Path $logs 'setup.log')
-        if ($LASTEXITCODE -ne 0) { Stop-Package "setup window $flavour exit $LASTEXITCODE (log $logs\setup.log)" }
+        Test-Guard "the setup window ($pkgFlavour)"
+        "$(Get-Utc) setup window $pkgFlavour"
+        & $shell -NoProfile -File (Join-Path $repo 'tools\win\amdgpu_wddm_setup\build.ps1') -Out $setup -Version $setVersion -Flavour $pkgFlavour *> (Join-Path $logs 'setup.log')
+        if ($LASTEXITCODE -ne 0) { Stop-Package "setup window $pkgFlavour exit $LASTEXITCODE (log $logs\setup.log)" }
         $setupExe = Join-Path $setup 'amdgpu_wddm_setup.exe'
         $stamp = (& $python -I (Join-Path $repo 'tools\build\versionstamp.py') show $setupExe 2>&1) -join "`n"
         if (-not $stamp.Contains("'ProductVersion': '$setVersion'")) { Stop-Package "the setup window $setupExe does not carry $setVersion" }
         $f.setup = [ordered]@{ file = $setupExe; sha256 = (Get-FileHash -LiteralPath $setupExe).Hash }
         # The router gate of the quality suite reads the hosted and CPU UMDs and the D3D11 app package of the flavour.
-        $env:BC250_ROUTER_HOSTED_UMD = Get-Registered 'payload/desktop/bc250d3d_zink.dll' $flavour
-        $env:BC250_ROUTER_CPU_UMD = Get-Registered 'payload/desktop/bc250d3d.dll' $flavour
-        $app = Join-Path $From "router-inputs-$flavour"
+        $env:BC250_ROUTER_HOSTED_UMD = Get-Registered 'payload/desktop/bc250d3d_zink.dll' $pkgFlavour
+        $env:BC250_ROUTER_CPU_UMD = Get-Registered 'payload/desktop/bc250d3d.dll' $pkgFlavour
+        $app = Join-Path $From "router-inputs-$pkgFlavour"
         if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
         New-Item -ItemType Directory -Force $app | Out-Null
         foreach ($name in 'amdgpu_wddm_d3d11.dll', 'amdgpu_wddm_d3d11.config') {
-            Copy-Item -LiteralPath (Get-Registered "payload/d3d11/$name" $flavour) -Destination (Join-Path $app $name)
+            Copy-Item -LiteralPath (Get-Registered "payload/d3d11/$name" $pkgFlavour) -Destination (Join-Path $app $name)
         }
         $env:BC250_ROUTER_APP_PACKAGE = $app
-        $pkgOut = Join-Path $From "package\$flavour"
+        $pkgOut = Join-Path $From "package\$pkgFlavour"
         if (Test-Path -LiteralPath $pkgOut) { Stop-Package "package output exists: $pkgOut (remove it for a new package)" }
-        Test-Guard "the $flavour package"
-        $packageArgs = @('-Root', $Root, '-Out', $pkgOut, '-Version', $setVersion, '-Flavour', $flavour, '-SetupApp', $setup,
+        Test-Guard "the $pkgFlavour package"
+        $packageArgs = @('-Root', $Root, '-Out', $pkgOut, '-Version', $setVersion, '-Flavour', $pkgFlavour, '-SetupApp', $setup,
                          '-BuildRecords', (Join-Path $From 'artifacts'))
-        if ($flavour -eq 'release') {
+        if ($pkgFlavour -eq 'release') {
             $cab = Join-Path $From "submission\amdgpu-wddm-$setVersion.cab"
             New-Item -ItemType Directory -Force (Split-Path $cab) | Out-Null
             $packageArgs += @('-SubmissionCab', $cab)
         }
         if ($LedgerDebtReason) { $packageArgs += @('-AllowLedgerDebt', '-LedgerDebtReason', $LedgerDebtReason) }
         if ($AllowUnpushed) { $packageArgs += @('-NoProvenance', '-NoProvenanceReason', 'build-release-set -Package -AllowUnpushed (local candidate before remote push)') }
-        "$(Get-Utc) package $flavour (log $logs\build-release.log)"
+        "$(Get-Utc) package $pkgFlavour (log $logs\build-release.log)"
         & $shell -NoProfile -File (Join-Path $PSScriptRoot 'build-release.ps1') @packageArgs *> (Join-Path $logs 'build-release.log')
         $code = $LASTEXITCODE
         if ($code -ne 0) {
             @(Get-Content -LiteralPath (Join-Path $logs 'build-release.log') -Tail 15) | ForEach-Object { "    $_" }
-            Stop-Package "build-release.ps1 $flavour exit $code (log $logs\build-release.log)"
+            Stop-Package "build-release.ps1 $pkgFlavour exit $code (log $logs\build-release.log)"
         }
         # The driver package only: the self-update assets (nagi-apps-<version>.zip and the manifest) lie beside it.
         $zip = @(Get-ChildItem -LiteralPath $pkgOut -File -Filter 'amdgpu-wddm-tester-*.zip')
         if ($zip.Count -ne 1) { Stop-Package "$pkgOut holds $($zip.Count) driver package zips (amdgpu-wddm-tester-*.zip), 1 expected" }
         $f.zip = [ordered]@{ file = $zip[0].FullName; sha256 = (Get-FileHash -LiteralPath $zip[0].FullName).Hash; size = $zip[0].Length }
-        if ($flavour -eq 'release') { $f.cab = [ordered]@{ file = $cab; sha256 = (Get-FileHash -LiteralPath $cab).Hash } }
+        if ($pkgFlavour -eq 'release') { $f.cab = [ordered]@{ file = $cab; sha256 = (Get-FileHash -LiteralPath $cab).Hash } }
         $f.top = Join-Path $pkgOut ([IO.Path]::GetFileNameWithoutExtension($zip[0].Name))
         # The host dry run of the installer on the unpacked package.
-        "$(Get-Utc) dry run $flavour (log $logs\dryrun.log)"
+        "$(Get-Utc) dry run $pkgFlavour (log $logs\dryrun.log)"
         & $shell -NoProfile -File (Join-Path $PSScriptRoot 'test-dryrun.ps1') -Package $f.top *> (Join-Path $logs 'dryrun.log')
-        if ($LASTEXITCODE -ne 0) { Stop-Package "the dry run of the $flavour package fails (log $logs\dryrun.log)" }
+        if ($LASTEXITCODE -ne 0) { Stop-Package "the dry run of the $pkgFlavour package fails (log $logs\dryrun.log)" }
         $pr.flavours += $f
-        "$(Get-Utc) $flavour $($zip[0].Name) $($f.zip.sha256) $($f.zip.size) bytes"
+        "$(Get-Utc) $pkgFlavour $($zip[0].Name) $($f.zip.sha256) $($f.zip.size) bytes"
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
     # BD-167: no lab-only string in a release Mesa DLL, and each one its tree holds in the lab DLL of the same slot.
