@@ -5768,6 +5768,490 @@
         }
       ],
       "workspace_from_kits": false
+    },
+    {
+      "recipe": "driver/kmd/build.ps1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "bindings": {
+        "driver/kmd/build.ps1": "ea7581c55cabca181b9f7269aad27c23800808fb",
+        "tools/build": "caf7b83b8685b8b97a800183b79d2cb177ddc7d8",
+        "tools/quality": "ba159ca182c47d5b6e8995c9c1f076d35eb17c95",
+        "tools/release/installer": "5340a3037c0ec24f9f62dae2ae34d075bbd1eefe",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699",
+        "driver": "5f2f5de340a44e82ffc5838977c0d4479892b127",
+        "tools/win": "e4ace6ce770c713222b7c2836e330e12b39f6b4a",
+        "tools/state": "6d7e8ad0de14fbb682aab6d92e70be73e2bab990",
+        "tools/hwinfo": "12d9e4823476e36422e8a6f976bb0ef17c48e11f",
+        "tools/docs": "1c8d792f4ea55738dfae254a45583bd683d90597",
+        "tools/release/release-sources.json": "fb0a2c87117e467ae85079e827b72ee753d0024d"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        },
+        {
+          "path": "{root}/scratch/py",
+          "required": true,
+          "parameter": "PythonPath"
+        },
+        {
+          "path": "{root}/ref/AGS_SDK-v6.3.0",
+          "required": true,
+          "parameter": "AgsSdk"
+        },
+        {
+          "path": "{root}/ref/display-library__WARN-EULA-in-docs-only-headers-MIT/include",
+          "required": true,
+          "parameter": "AdlSdk"
+        },
+        {
+          "path": "{root}/ref/ddi-display",
+          "required": true
+        },
+        {
+          "path": "{root}/ref/linux-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c",
+          "required": true
+        },
+        {
+          "path": "{root}/ref/linux-src/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c",
+          "required": true
+        },
+        {
+          "path": "{root}/ref/linux-firmware__WARN-AMD-blobs-never-commit/amdgpu/cyan_skillfish2_ce.bin",
+          "required": true,
+          "parameter": "FirmwareDir",
+          "override_append": "cyan_skillfish2_ce.bin"
+        },
+        {
+          "path": "{root}/ref/linux-firmware__WARN-AMD-blobs-never-commit/amdgpu/cyan_skillfish2_me.bin",
+          "required": true,
+          "parameter": "FirmwareDir",
+          "override_append": "cyan_skillfish2_me.bin"
+        },
+        {
+          "path": "{root}/ref/linux-firmware__WARN-AMD-blobs-never-commit/amdgpu/cyan_skillfish2_mec.bin",
+          "required": true,
+          "parameter": "FirmwareDir",
+          "override_append": "cyan_skillfish2_mec.bin"
+        },
+        {
+          "path": "{root}/ref/linux-firmware__WARN-AMD-blobs-never-commit/amdgpu/cyan_skillfish2_mec2.bin",
+          "required": true,
+          "parameter": "FirmwareDir",
+          "override_append": "cyan_skillfish2_mec2.bin"
+        },
+        {
+          "path": "{root}/ref/linux-firmware__WARN-AMD-blobs-never-commit/amdgpu/cyan_skillfish2_pfp.bin",
+          "required": true,
+          "parameter": "FirmwareDir",
+          "override_append": "cyan_skillfish2_pfp.bin"
+        },
+        {
+          "path": "{root}/ref/linux-firmware__WARN-AMD-blobs-never-commit/amdgpu/cyan_skillfish2_rlc.bin",
+          "required": true,
+          "parameter": "FirmwareDir",
+          "override_append": "cyan_skillfish2_rlc.bin"
+        },
+        {
+          "path": "{root}/ref/linux-firmware__WARN-AMD-blobs-never-commit/amdgpu/cyan_skillfish2_sdma.bin",
+          "required": true,
+          "parameter": "FirmwareDir",
+          "override_append": "cyan_skillfish2_sdma.bin"
+        },
+        {
+          "path": "{root}/ref/linux-firmware__WARN-AMD-blobs-never-commit/amdgpu/cyan_skillfish2_sdma1.bin",
+          "required": true,
+          "parameter": "FirmwareDir",
+          "override_append": "cyan_skillfish2_sdma1.bin"
+        }
+      ],
+      "workspace_from_kits": true,
+      "reference_closures": [
+        {
+          "path": "{root}/ref/mesa",
+          "include_dirs": [
+            "src/amd/common",
+            "src/amd",
+            "src",
+            "include"
+          ],
+          "sources": [
+            "src/amd/common/ac_gpu_info.c",
+            "src/amd/common/amd_family.c",
+            "src/amd/common/ac_gpu_info.h",
+            "src/amd/common/ac_linux_drm.h",
+            "src/amd/common/amd_family.h"
+          ],
+          "external_or_generated": [
+            "OS.h",
+            "amdgfxregs.h",
+            "amdgpu.h",
+            "asm/ioctl.h",
+            "assert.h",
+            "atomic.h",
+            "crtdefs.h",
+            "ctype.h",
+            "endian.h",
+            "float.h",
+            "intrin.h",
+            "inttypes.h",
+            "limits.h",
+            "linux/types.h",
+            "machine/endian.h",
+            "math.h",
+            "popcntintrin.h",
+            "signal.h",
+            "stdalign.h",
+            "stdarg.h",
+            "stdbool.h",
+            "stddef.h",
+            "stdint.h",
+            "stdio.h",
+            "stdlib.h",
+            "string.h",
+            "sys/ioccom.h",
+            "sys/ioctl.h",
+            "sys/isa_defs.h",
+            "sys/param.h",
+            "sys/types.h",
+            "type_traits",
+            "unistd.h",
+            "util/format/u_format_gen.h",
+            "xf86drm.h"
+          ],
+          "generators": [
+            "src/amd/registers/makeregheader.py",
+            "src/util/format/u_format_table.py"
+          ],
+          "external_python": [
+            "argparse",
+            "collections",
+            "itertools",
+            "json",
+            "re",
+            "sys",
+            "contextlib",
+            "os",
+            "copy",
+            "yaml"
+          ],
+          "data": [
+            "src/amd/registers/gfx6.json",
+            "src/amd/registers/gfx7.json",
+            "src/amd/registers/gfx8.json",
+            "src/amd/registers/gfx81.json",
+            "src/amd/registers/gfx9.json",
+            "src/amd/registers/gfx940.json",
+            "src/amd/registers/gfx10.json",
+            "src/amd/registers/gfx103.json",
+            "src/amd/registers/gfx11.json",
+            "src/amd/registers/gfx115.json",
+            "src/amd/registers/gfx12.json",
+            "src/amd/registers/pkt3.json",
+            "src/amd/registers/gfx10-rsrc.json",
+            "src/amd/registers/gfx11-rsrc.json",
+            "src/amd/registers/gfx12-rsrc.json",
+            "src/amd/registers/registers-manually-defined.json",
+            "src/util/format/u_format.yaml"
+          ]
+        }
+      ]
+    },
+    {
+      "recipe": "tools/build/build-umd-d3d12.ps1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "bindings": {
+        "tools/build/build-umd-d3d12.ps1": "8b0398bcf9ac480c4af81c4b0abea0aae86936de",
+        "tools/build": "caf7b83b8685b8b97a800183b79d2cb177ddc7d8",
+        "tools/quality": "ba159ca182c47d5b6e8995c9c1f076d35eb17c95",
+        "tools/release/installer": "5340a3037c0ec24f9f62dae2ae34d075bbd1eefe",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        },
+        {
+          "path": "{root}/toolchain/nuget/microsoft.windows.wdk.x64/c/Include/10.0.26100.0/um",
+          "required": true,
+          "parameter": "DdiInclude"
+        },
+        {
+          "path": "{root}/toolchain/nuget/microsoft.direct3d.d3d12.1.619.6/build/native/include",
+          "required": true,
+          "parameter": "ApiInclude"
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/build/build-dxvk.ps1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "bindings": {
+        "tools/build/build-dxvk.ps1": "88c231cc330edbc66e5e245f928f07d14967a747",
+        "tools/build": "caf7b83b8685b8b97a800183b79d2cb177ddc7d8",
+        "tools/quality": "ba159ca182c47d5b6e8995c9c1f076d35eb17c95",
+        "tools/release/installer": "5340a3037c0ec24f9f62dae2ae34d075bbd1eefe",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        },
+        {
+          "path": "{root}/scratch/py",
+          "required": true,
+          "parameter": "PythonPath"
+        },
+        {
+          "path": "{root}/scratch/glslang/bin",
+          "required": true,
+          "parameter": "Glslang"
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/build/build-umd-dxvk.ps1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "bindings": {
+        "tools/build/build-umd-dxvk.ps1": "f8b211d9b7bbeede7715fb67d03c67f48e58e030",
+        "tools/build": "caf7b83b8685b8b97a800183b79d2cb177ddc7d8",
+        "tools/quality": "ba159ca182c47d5b6e8995c9c1f076d35eb17c95",
+        "tools/release/installer": "5340a3037c0ec24f9f62dae2ae34d075bbd1eefe",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        },
+        {
+          "path": "{root}/ref/ddi-display",
+          "required": true
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/build/build-mesa.ps1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "bindings": {
+        "tools/build/build-mesa.ps1": "93c724a759ba0a4ad9398b0306aafb2a29b1b835",
+        "tools/build": "caf7b83b8685b8b97a800183b79d2cb177ddc7d8",
+        "tools/quality": "ba159ca182c47d5b6e8995c9c1f076d35eb17c95",
+        "tools/release/installer": "5340a3037c0ec24f9f62dae2ae34d075bbd1eefe",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        },
+        {
+          "path": "{root}/scratch/py",
+          "required": true,
+          "parameter": "PythonPath"
+        },
+        {
+          "path": "{root}/scratch/glslang/bin",
+          "required": true,
+          "parameter": "Glslang"
+        },
+        {
+          "path": "{root}/toolchain/winflexbison-2.5.25",
+          "required": true,
+          "parameter": "FlexBison"
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "bindings": {
+        "tools/win/amdgpu_wddm_control/build.ps1": "f90ff13e28bcbf365fb55c2f5c680053f1a5da81",
+        "tools/build": "caf7b83b8685b8b97a800183b79d2cb177ddc7d8",
+        "tools/quality": "ba159ca182c47d5b6e8995c9c1f076d35eb17c95",
+        "tools/release/installer": "5340a3037c0ec24f9f62dae2ae34d075bbd1eefe",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699",
+        "driver/kmd/test": "a2114b74ed8ca1694d5d44c990f37bc9d1c5e387",
+        "driver/state": "aee2a4f0606500891024ea3c3228f620da28de9b",
+        "tools/win/bc250kmd_cli": "38352c2680383118031feb7f45b0bd8ea42c4743",
+        "tools/win/amdgpu_wddm_control": "252f796d77d1d7e42f41566e0d50c09c2df500d1"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        }
+      ],
+      "workspace_from_kits": true
+    },
+    {
+      "recipe": "tools/build/build-vkd3d.ps1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "bindings": {
+        "tools/build/build-vkd3d.ps1": "7212311f5a8b7284e2dbf9593afad99854c5985a",
+        "tools/build": "caf7b83b8685b8b97a800183b79d2cb177ddc7d8",
+        "tools/quality": "ba159ca182c47d5b6e8995c9c1f076d35eb17c95",
+        "tools/release/installer": "5340a3037c0ec24f9f62dae2ae34d075bbd1eefe",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        },
+        {
+          "path": "{root}/scratch/py",
+          "required": true,
+          "parameter": "PythonPath"
+        },
+        {
+          "path": "{root}/scratch/glslang/bin",
+          "required": true,
+          "parameter": "Glslang"
+        },
+        {
+          "path": "{root}/toolchain/mingw-w64-tools-14.0.0.r532/ucrt64/bin/widl.exe",
+          "required": true,
+          "parameter": "Widl",
+          "parent": 1
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/efi/stage/build.ps1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "bindings": {
+        "tools/efi/stage/build.ps1": "a527fd178a81b2e99caec99e3c5d36f0839797a1",
+        "tools/efi": "ef4eacb59c3b55f01e5cd52ef9a01622dcf78326",
+        "driver/shim": "92ef796a4f8a02c0b3fdc40ac363a33949dcc3c4"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64/bin",
+          "required": true,
+          "parameter": "Llvm",
+          "parent": 1
+        },
+        {
+          "path": "{root}/toolchain/llvm-mingw-20261020-ucrt-x86_64/bin",
+          "required": true,
+          "parameter": "Mingw",
+          "parent": 1
+        },
+        {
+          "path": "{root}/firmware/unit-A-2026-09-21/acpi",
+          "required": false,
+          "parameter": "AcpiDump"
+        },
+        {
+          "path": "{root}/toolchain/acpica-iasl-20260930/iasl.exe",
+          "required": false,
+          "parameter": "Iasl"
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+          "required": false,
+          "parameter": "TcgLog"
+        },
+        {
+          "path": "{root}/firmware/bios/P3.00-stock/BC250_3.00.ROM",
+          "required": false,
+          "parameter": "StockImage"
+        }
+      ],
+      "workspace_from_kits": false
     }
   ]
 }

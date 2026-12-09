@@ -762,8 +762,8 @@ class ReleaseSetPlanAndGates(unittest.TestCase):
         manifest["repositories"]["recipes"]["base"] = git(self.ws.repo, "rev-parse", "HEAD~1")
         _, gates = self.gates(manifest)
         self.assertEqual(gates["attribution"]["status"], "PASS", gates["attribution"])
-        # Disk partition table terms ("GPT partition GUID") are GUID Partition Table, not an LLM.
-        commit = self.ws.commit("efi: read GPT partition GUID via IOCTL_DISK_GET_PARTITION_INFO_EX\n")
+        # Disk partition table terms ("GPT partition GUID", "GPT and MBR", "GPT node") are GUID Partition Table, not an LLM.
+        commit = self.ws.commit("efi: read GPT partition GUID, GPT and MBR volume identity, GPT node\n")
         git(self.ws.repo, "push", "-q", "origin", "HEAD:refs/heads/main")
         git(self.ws.repo, "fetch", "-q", "origin")
         row = self.ws.row("a", commit=commit, base=git(self.ws.repo, "rev-parse", "HEAD~1"))

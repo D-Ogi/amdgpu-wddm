@@ -2,9 +2,9 @@
   "schema": 1,
   "release": "tester.39",
   "version": "0.7.216.113-tester.39",
-  "note": "tester.39 release manifest, started from the tester.38 manifest (rc4.3). rc1 (version 0.7.216.113-tester.39, DriverVer ranks above tester.38): every amdgpu-wddm row but the extra rows moves to the main head 0b80967d2 (KMD: BD-368 full core mask, BD-369 boot guards of the CPU surface, SMU metrics of an eight-core start; D3D11 shell: BD-371 DDI interfaces to WDDM 2.9, BD-372 offer and reclaim with decommit, BD-373 UMD logging and shared resources of the ENGINE LAYOUT form). The dxvk engine rows and the dxvk input of the d3d11 shell rows move to dxvk t39/bd373-shared-resources 4cf4e386f (engine ABI 1.9). Every other row keeps its tester.38 commit, and recipe_commit stays ad7b90d9d, so the Mesa and vkd3d rows keep their builds and are restamped. rc5: the kmd, d3d11 shell and d3d12 shell rows move to 5d19d16d8 (t39/hlk-fixes-1: BD-403 contextless present, BD-404 adapter and node performance data, BD-407 multisampled swap chains and owed flips, BD-408 shared surfaces, BD-409 node work and B8G8R8X8 video formats, BD-410 OPM QueryInterface, BD-412 imports by mapped range, cross-adapter tier 1). The dxvk input of the d3d11 shell rows stays 4cf4e386f. rc6: kmd, d3d11 shell and d3d12 shell rows move to 6baeecf4f (t39/rc6-integrate: SetTimingsFromVidPn, Fix Package 3 BD-430/435/436/445, BD-447 heterogeneous RRI, BD-449 KGQ reset, BD-450 UAV reads, BD-453/454 cross-adapter and ExistingHeap, PR #49 opt-in 2 MiB/64 KiB/private-tiled); engine12 rows and d3d12 engine input move to vkd3d-proton 1f9068f4a (ABI 1.12, BD-430/432/433/446, dxil-spirv 08533c693); dxvk rows and d3d11 dxvk input move to dxvk 3ecd0d151 (BD-447/451/452, dxbc-spirv f9ff8a19c); mesa hosted moves to 44041f17a (BD-430/431/451/452/453), system to 55f45a483 and wow64 to 85334e130 (BD-431/451/452/453).",
+  "note": "tester.39 release manifest, started from the tester.38 manifest (rc4.3). rc1 (version 0.7.216.113-tester.39, DriverVer ranks above tester.38): every amdgpu-wddm row but the extra rows moves to the main head 0b80967d2 (KMD: BD-368 full core mask, BD-369 boot guards of the CPU surface, SMU metrics of an eight-core start; D3D11 shell: BD-371 DDI interfaces to WDDM 2.9, BD-372 offer and reclaim with decommit, BD-373 UMD logging and shared resources of the ENGINE LAYOUT form). The dxvk engine rows and the dxvk input of the d3d11 shell rows move to dxvk t39/bd373-shared-resources 4cf4e386f (engine ABI 1.9). Every other row keeps its tester.38 commit, and recipe_commit stays ad7b90d9d, so the Mesa and vkd3d rows keep their builds and are restamped. rc5: the kmd, d3d11 shell and d3d12 shell rows move to 5d19d16d8 (t39/hlk-fixes-1: BD-403 contextless present, BD-404 adapter and node performance data, BD-407 multisampled swap chains and owed flips, BD-408 shared surfaces, BD-409 node work and B8G8R8X8 video formats, BD-410 OPM QueryInterface, BD-412 imports by mapped range, cross-adapter tier 1). The dxvk input of the d3d11 shell rows stays 4cf4e386f. rc6: kmd, d3d11 shell and d3d12 shell rows move to 6baeecf4f (t39/rc6-integrate: SetTimingsFromVidPn, Fix Package 3 BD-430/435/436/445, BD-447 heterogeneous RRI, BD-449 KGQ reset, BD-450 UAV reads, BD-453/454 cross-adapter and ExistingHeap, PR #49 opt-in 2 MiB/64 KiB/private-tiled); engine12 rows and d3d12 engine input move to vkd3d-proton 1f9068f4a (ABI 1.12, BD-430/432/433/446, dxil-spirv 08533c693); dxvk rows and d3d11 dxvk input move to dxvk 3ecd0d151 (BD-447/451/452, dxbc-spirv f9ff8a19c); mesa hosted moves to 44041f17a (BD-430/431/451/452/453), system to 55f45a483 and wow64 to 85334e130 (BD-431/451/452/453). Final tester.39 integration: amdgpu-wddm rows (kmd, d3d11, d3d12, control, control-exe, efi-stage) and top-level recipe_commit move to 0968db9f9 (t39/release-integration: unified EFI Stage + Nagi GOP UI + Installer/Control App management, Multi-GPU/PS5 Oberon platform architecture, D3D12U VRS Tier 2 / Sampler Feedback, Mesa 27 build compat); all five companion forks move to their 2026-12-09 synced heads: mesa-amdgpu-wddm hosted b011509f8, system 63c5905ed, wow64 bf479c506 (Mesa 27.0.0-devel upstream 972981f9e), dxvk f16487178 (upstream 83247ae03, dxbc-spirv 308582625), vkd3d-proton e1dbe36fb (DX12U ABI 1.13, upstream 91320c71a, dxil-spirv d44f256da). Older Mesa rows (desktop-x64, zink-x64, cpu-*, gl-x64) stay on their proven commits and recipe pins. Added efi-stage row producing payload/efi/bc250-stage.efi linked against scratch/build/tpm-engine/tpm_engine.lib.",
   "recipe_repository": "amdgpu-wddm",
-  "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b",
+  "recipe_commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
   "repositories": {
     "amdgpu-wddm": {
       "url": "https://github.com/D-Ogi/amdgpu-wddm",
@@ -21,7 +21,7 @@
       ],
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "upstream": {
-        "commit": "a0ef4c88056ce621ee4c09d138d1abfd6095db6c",
+        "commit": "972981f9e36132dc5ef1160fa2367b0b991db0b8",
         "url": "https://gitlab.freedesktop.org/mesa/mesa.git",
         "fork_identities": [
           "6542335+D-Ogi@users.noreply.github.com",
@@ -38,7 +38,15 @@
       "submodules": {
         "subprojects/dxbc-spirv": "dxbc-spirv"
       },
-      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68"
+      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68",
+      "upstream": {
+        "commit": "83247ae03db742faee609d31619a86dcdbfe0a3e",
+        "url": "https://github.com/doitsujin/dxvk.git",
+        "fork_identities": [
+          "6542335+D-Ogi@users.noreply.github.com",
+          "D-Ogi@users.noreply.github.com"
+        ]
+      }
     },
     "dxbc-spirv": {
       "url": "https://github.com/D-Ogi/dxbc-spirv",
@@ -58,7 +66,15 @@
       "submodules": {
         "subprojects/dxil-spirv": "dxil-spirv"
       },
-      "base": "47cf677139bb3f9b1e6e199d5a85dfa33a373076"
+      "base": "47cf677139bb3f9b1e6e199d5a85dfa33a373076",
+      "upstream": {
+        "commit": "91320c71a02fcd8852d427c73c8e7cd2351cdb14",
+        "url": "https://github.com/HansKristian-Work/vkd3d-proton.git",
+        "fork_identities": [
+          "6542335+D-Ogi@users.noreply.github.com",
+          "D-Ogi@users.noreply.github.com"
+        ]
+      }
     },
     "dxil-spirv": {
       "url": "https://github.com/D-Ogi/dxil-spirv",
@@ -828,7 +844,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
@@ -874,7 +890,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
@@ -909,7 +925,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "5ebafb1becacddd4cd1926077b8e34ae5fb2c4d1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -951,7 +967,7 @@
         },
         "engine": {
           "repo": "vkd3d-proton",
-          "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+          "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
           "paths": [
             "libs/ddi"
           ]
@@ -975,7 +991,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "5ebafb1becacddd4cd1926077b8e34ae5fb2c4d1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1017,7 +1033,7 @@
         },
         "engine": {
           "repo": "vkd3d-proton",
-          "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+          "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
           "paths": [
             "libs/ddi"
           ]
@@ -1041,7 +1057,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "5ebafb1becacddd4cd1926077b8e34ae5fb2c4d1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1083,7 +1099,7 @@
         },
         "engine": {
           "repo": "vkd3d-proton",
-          "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+          "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
           "paths": [
             "libs/ddi"
           ]
@@ -1107,7 +1123,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "5ebafb1becacddd4cd1926077b8e34ae5fb2c4d1",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1149,7 +1165,7 @@
         },
         "engine": {
           "repo": "vkd3d-proton",
-          "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+          "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
           "paths": [
             "libs/ddi"
           ]
@@ -1173,7 +1189,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "dxvk",
-      "commit": "3ecd0d151d84f52244ca6710f5ded424eefc3ea3",
+      "commit": "f1648717845d6cb40fba54e81ace6d97261910a6",
       "tree": "clone",
       "recipe": "tools/build/build-dxvk.ps1",
       "args": [
@@ -1264,8 +1280,7 @@
           "pass": "^DIRECTIONAL-FORMAT PASS 27 checks 0 failures\\r?$"
         }
       ],
-      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68",
-      "recipe_commit": "b8922a8d234cc0770ca8a500b363bd6ededefb85"
+      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68"
     },
     {
       "id": "dxvk-x86-rel",
@@ -1273,7 +1288,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "dxvk",
-      "commit": "3ecd0d151d84f52244ca6710f5ded424eefc3ea3",
+      "commit": "f1648717845d6cb40fba54e81ace6d97261910a6",
       "tree": "clone",
       "recipe": "tools/build/build-dxvk.ps1",
       "args": [
@@ -1364,8 +1379,7 @@
           "pass": "^DIRECTIONAL-FORMAT PASS 27 checks 0 failures\\r?$"
         }
       ],
-      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68",
-      "recipe_commit": "b8922a8d234cc0770ca8a500b363bd6ededefb85"
+      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68"
     },
     {
       "id": "dxvk-x64-lab",
@@ -1373,7 +1387,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "dxvk",
-      "commit": "3ecd0d151d84f52244ca6710f5ded424eefc3ea3",
+      "commit": "f1648717845d6cb40fba54e81ace6d97261910a6",
       "tree": "clone",
       "recipe": "tools/build/build-dxvk.ps1",
       "args": [
@@ -1465,8 +1479,7 @@
           "pass": "^DIRECTIONAL-FORMAT PASS 27 checks 0 failures\\r?$"
         }
       ],
-      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68",
-      "recipe_commit": "b8922a8d234cc0770ca8a500b363bd6ededefb85"
+      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68"
     },
     {
       "id": "dxvk-x86-lab",
@@ -1474,7 +1487,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "dxvk",
-      "commit": "3ecd0d151d84f52244ca6710f5ded424eefc3ea3",
+      "commit": "f1648717845d6cb40fba54e81ace6d97261910a6",
       "tree": "clone",
       "recipe": "tools/build/build-dxvk.ps1",
       "args": [
@@ -1566,8 +1579,7 @@
           "pass": "^DIRECTIONAL-FORMAT PASS 27 checks 0 failures\\r?$"
         }
       ],
-      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68",
-      "recipe_commit": "b8922a8d234cc0770ca8a500b363bd6ededefb85"
+      "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68"
     },
     {
       "id": "d3d11-x64-rel",
@@ -1575,7 +1587,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1599,7 +1611,7 @@
       "inputs": {
         "dxvk": {
           "repo": "dxvk",
-          "commit": "3ecd0d151d84f52244ca6710f5ded424eefc3ea3"
+          "commit": "f1648717845d6cb40fba54e81ace6d97261910a6"
         }
       },
       "compiler": "clang-cl",
@@ -1619,7 +1631,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1643,7 +1655,7 @@
       "inputs": {
         "dxvk": {
           "repo": "dxvk",
-          "commit": "3ecd0d151d84f52244ca6710f5ded424eefc3ea3"
+          "commit": "f1648717845d6cb40fba54e81ace6d97261910a6"
         }
       },
       "compiler": "clang-cl",
@@ -1663,7 +1675,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1687,7 +1699,7 @@
       "inputs": {
         "dxvk": {
           "repo": "dxvk",
-          "commit": "3ecd0d151d84f52244ca6710f5ded424eefc3ea3"
+          "commit": "f1648717845d6cb40fba54e81ace6d97261910a6"
         }
       },
       "compiler": "clang-cl",
@@ -1707,7 +1719,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "6baeecf4f753a6cab38c84f645aba6f5fdf23500",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1731,7 +1743,7 @@
       "inputs": {
         "dxvk": {
           "repo": "dxvk",
-          "commit": "3ecd0d151d84f52244ca6710f5ded424eefc3ea3"
+          "commit": "f1648717845d6cb40fba54e81ace6d97261910a6"
         }
       },
       "compiler": "clang-cl",
@@ -1751,8 +1763,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "44041f17a6ea3949cac6748fae72f229c25a337d",
-      "recipe_commit": "47c4695ae96f39afc3c2ecd7755cb48223b0a29d",
+      "commit": "b011509f81d20648c0fbe88090e96572bf0ed601",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -1864,8 +1875,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "44041f17a6ea3949cac6748fae72f229c25a337d",
-      "recipe_commit": "47c4695ae96f39afc3c2ecd7755cb48223b0a29d",
+      "commit": "b011509f81d20648c0fbe88090e96572bf0ed601",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -1947,7 +1957,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "85334e130ce87c2be27d168499550e5291f973f4",
+      "commit": "bf479c506d17214b08764d76e987687ca00ebbaf",
       "base": "9d8168c994752cd5c6fda8ae485022849c751e7d",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -2011,7 +2021,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "55f45a483b4dd6615d19f6eb1c7d63e6da92d84e",
+      "commit": "63c5905ed88e5b3478ba12d01fe61ec758ba5891",
       "base": "5dea8835db0f53f81a4c6af0e483d5ab7449220f",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -2215,8 +2225,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "44041f17a6ea3949cac6748fae72f229c25a337d",
-      "recipe_commit": "47c4695ae96f39afc3c2ecd7755cb48223b0a29d",
+      "commit": "b011509f81d20648c0fbe88090e96572bf0ed601",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -2344,8 +2353,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "44041f17a6ea3949cac6748fae72f229c25a337d",
-      "recipe_commit": "47c4695ae96f39afc3c2ecd7755cb48223b0a29d",
+      "commit": "b011509f81d20648c0fbe88090e96572bf0ed601",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -2428,7 +2436,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "85334e130ce87c2be27d168499550e5291f973f4",
+      "commit": "bf479c506d17214b08764d76e987687ca00ebbaf",
       "base": "9d8168c994752cd5c6fda8ae485022849c751e7d",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -2493,7 +2501,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "55f45a483b4dd6615d19f6eb1c7d63e6da92d84e",
+      "commit": "63c5905ed88e5b3478ba12d01fe61ec758ba5891",
       "base": "5dea8835db0f53f81a4c6af0e483d5ab7449220f",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -2806,7 +2814,8 @@
         "llvm": {
           "workspace": "scratch/llvm2312-build"
         }
-      }
+      },
+      "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b"
     },
     {
       "id": "cpu-x86-rel",
@@ -2859,7 +2868,8 @@
         "llvm": {
           "workspace": "scratch/wow64/llvm2312-x86-build"
         }
-      }
+      },
+      "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b"
     },
     {
       "id": "gl-x64-rel",
@@ -2905,7 +2915,8 @@
           "path": "payload/opengl/amdgpu_wddm_gl.dll"
         }
       ],
-      "role": "OpenGL ICD for 64-bit applications (BD-076): the tester.33 OpenGL line e0d424ff with the Windows driconf fixes (regular expressions bd7a5452, sections with an invalid pattern 8b184803, a build check of the static table 8cd482a7), the process name at any path length (557e06af), driver options read from the environment only in the lab flavour (de70a080) and the zstd 1.5.7 wrap for the disk cache (08e8ebfd), with BD-315: the global u_queue exit_mutex is deleted when the library unloads (a924b23c) and its flag is set under the lock (4f72c0ad), and with BD-211: a memstream leaves no temporary file on Windows (eb20cf39), merged in 8ed290ef. x64 only: opengl_icd.architectures registers x64 alone."
+      "role": "OpenGL ICD for 64-bit applications (BD-076): the tester.33 OpenGL line e0d424ff with the Windows driconf fixes (regular expressions bd7a5452, sections with an invalid pattern 8b184803, a build check of the static table 8cd482a7), the process name at any path length (557e06af), driver options read from the environment only in the lab flavour (de70a080) and the zstd 1.5.7 wrap for the disk cache (08e8ebfd), with BD-315: the global u_queue exit_mutex is deleted when the library unloads (a924b23c) and its flag is set under the lock (4f72c0ad), and with BD-211: a memstream leaves no temporary file on Windows (eb20cf39), merged in 8ed290ef. x64 only: opengl_icd.architectures registers x64 alone.",
+      "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b"
     },
     {
       "id": "zink-x64-lab",
@@ -3007,7 +3018,8 @@
         "llvm": {
           "workspace": "scratch/llvm2312-build"
         }
-      }
+      },
+      "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b"
     },
     {
       "id": "cpu-x86-lab",
@@ -3061,7 +3073,8 @@
         "llvm": {
           "workspace": "scratch/wow64/llvm2312-x86-build"
         }
-      }
+      },
+      "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b"
     },
     {
       "id": "gl-x64-lab",
@@ -3108,7 +3121,8 @@
           "path": "payload/opengl/amdgpu_wddm_gl.dll"
         }
       ],
-      "role": "OpenGL ICD for 64-bit applications (BD-076): the tester.33 OpenGL line e0d424ff with the Windows driconf fixes (regular expressions bd7a5452, sections with an invalid pattern 8b184803, a build check of the static table 8cd482a7), the process name at any path length (557e06af), driver options read from the environment only in the lab flavour (de70a080) and the zstd 1.5.7 wrap for the disk cache (08e8ebfd), with BD-315: the global u_queue exit_mutex is deleted when the library unloads (a924b23c) and its flag is set under the lock (4f72c0ad), and with BD-211: a memstream leaves no temporary file on Windows (eb20cf39), merged in 8ed290ef. x64 only: opengl_icd.architectures registers x64 alone."
+      "role": "OpenGL ICD for 64-bit applications (BD-076): the tester.33 OpenGL line e0d424ff with the Windows driconf fixes (regular expressions bd7a5452, sections with an invalid pattern 8b184803, a build check of the static table 8cd482a7), the process name at any path length (557e06af), driver options read from the environment only in the lab flavour (de70a080) and the zstd 1.5.7 wrap for the disk cache (08e8ebfd), with BD-315: the global u_queue exit_mutex is deleted when the library unloads (a924b23c) and its flag is set under the lock (4f72c0ad), and with BD-211: a memstream leaves no temporary file on Windows (eb20cf39), merged in 8ed290ef. x64 only: opengl_icd.architectures registers x64 alone.",
+      "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b"
     },
     {
       "id": "router-x64-rel",
@@ -3182,7 +3196,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "747c1aa06666bea0f4f63f20eb42774fa4ec6fbd",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "args": [
@@ -3228,7 +3242,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "747c1aa06666bea0f4f63f20eb42774fa4ec6fbd",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "args": [
@@ -3328,7 +3342,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "747c1aa06666bea0f4f63f20eb42774fa4ec6fbd",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "args": [
@@ -3374,7 +3388,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "747c1aa06666bea0f4f63f20eb42774fa4ec6fbd",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
       "tree": "shared",
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "args": [
@@ -3476,7 +3490,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "vkd3d-proton",
-      "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+      "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
       "tree": "clone",
       "recipe": "tools/build/build-vkd3d.ps1",
       "args": [
@@ -3546,7 +3560,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "vkd3d-proton",
-      "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+      "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
       "tree": "clone",
       "recipe": "tools/build/build-vkd3d.ps1",
       "args": [
@@ -3616,7 +3630,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "vkd3d-proton",
-      "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+      "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
       "tree": "clone",
       "recipe": "tools/build/build-vkd3d.ps1",
       "args": [
@@ -3686,7 +3700,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "vkd3d-proton",
-      "commit": "1f9068f4a94a54047f19bb12c6b01b47f88f3b49",
+      "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
       "tree": "clone",
       "recipe": "tools/build/build-vkd3d.ps1",
       "args": [
@@ -4411,6 +4425,55 @@
           "workspace": "scratch/t36/f11-rocm/tmp/kit8-qwen-split"
         }
       }
+    },
+    {
+      "id": "efi-stage",
+      "component": "efi-stage",
+      "flavour": "release",
+      "arch": "x64",
+      "repo": "amdgpu-wddm",
+      "commit": "0968db9f9c0a3f93b558e0454613dd4d909c5009",
+      "tree": "shared",
+      "recipe": "tools/efi/stage/build.ps1",
+      "args": [
+        "-Out",
+        "{out}",
+        "-Llvm",
+        "{root}/toolchain/llvm-23.1.4-win64/bin",
+        "-Mingw",
+        "{root}/toolchain/llvm-mingw-20261020-ucrt-x86_64/bin",
+        "-AcpiDump",
+        "{root}/firmware/unit-A-2026-09-21/acpi",
+        "-Iasl",
+        "{root}/toolchain/acpica-iasl-20260930/iasl.exe",
+        "-TcgLog",
+        "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+        "-TpmEngine",
+        "{input:tpm_engine}",
+        "-StockImage",
+        "{root}/firmware/bios/P3.00-stock/BC250_3.00.ROM",
+        "-Compiler",
+        "clang-cl"
+      ],
+      "inputs": {
+        "tpm_engine": {
+          "workspace": "scratch/build/tpm-engine/tpm_engine.lib"
+        }
+      },
+      "compiler": "clang-cl",
+      "kind": "user",
+      "deterministic": true,
+      "disk_peak_gb": 0.5,
+      "keep": [
+        "SHA256SUMS"
+      ],
+      "outputs": [
+        {
+          "file": "bc250-stage.efi",
+          "path": "payload/efi/bc250-stage.efi",
+          "flavour": "shared"
+        }
+      ]
     }
   ]
 }
