@@ -331,6 +331,7 @@ RELEASE_COMPILES = {
                                            ('compute/hip/build-blaslt-front.ps1', 'cl')),
     'driver/kmd/build.ps1': (('driver/kmd/build.ps1', 'cl'),),
     'tools/build/build-umd-router.ps1': (('tools/build/build-umd-router.ps1', 'cl'),),
+    'tools/efi/stage/build.ps1': (('tools/efi/stage/build.ps1', 'clang'),),
 }
 # The recipes of release rows that compile nothing.
 NOT_COMPILED = {'tools/build/write-umd-config.py': 'writes a text settings file'}

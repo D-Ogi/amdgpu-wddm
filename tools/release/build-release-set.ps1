@@ -108,7 +108,7 @@ param(
     # Automatic reuse is the default. Force all rows only for a clean comparison or build diagnosis.
     [Parameter(ParameterSetName = 'Set')][switch]$Rebuild,
     [Parameter(ParameterSetName = 'Set')][switch]$Plan,
-    [Parameter(ParameterSetName = 'Set')][switch]$AllowUnpushed,
+    [Parameter(ParameterSetName = 'Set')][Parameter(ParameterSetName = 'Package')][switch]$AllowUnpushed,
     [Parameter(ParameterSetName = 'Set')][ValidateRange(1, 64)][int]$MaxParallel = 3,
     [Parameter(ParameterSetName = 'Set')][int]$Jobs = 0,
     # The release version for {version}; the manifest's own by default.
@@ -507,7 +507,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     }
     if (@(& git -C $repo status --porcelain).Count) { Stop-Package "the recipe tree $repo is not clean: commit the registration first" }
     $head = (& git -C $repo rev-parse HEAD).Trim()
-    if (-not @(& git -C $repo branch -r --contains $head).Count) { Stop-Package "the recipe tree's commit $head is on no remote-tracking branch: push it first" }
+    if (-not @(& git -C $repo branch -r --contains $head).Count) {
+        if (-not $AllowUnpushed) { Stop-Package "the recipe tree's commit $head is on no remote-tracking branch: push it first" }
+        "$(Get-Utc) package: -AllowUnpushed: commit $($head.Substring(0, 8)) is not pushed (local candidate; provenance gate off)"
+        $pr.allow_unpushed = $true
+    }
     $pr.recipe_commit = $head
     $setReport = Read-Json (Join-Path $From 'release-report.json')
     if ($setReport.status -ne 'ok') { Stop-Package "the release set in $From did not end well (status $($setReport.status))" }
@@ -613,6 +617,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
                                '-From', $From, '-Flavours', $flavour, '-UmdSource', $env:BC250_UMD_SOURCE, '-UmdBuild', $env:BC250_UMD_BUILD,
                                '-PackageRoot', $Root, '-PackageGuard', $PackageGuard, '-FlavourReport', $childReport)
                 if ($LedgerDebtReason) { $childArgs += @('-LedgerDebtReason', $LedgerDebtReason) }
+                if ($AllowUnpushed) { $childArgs += '-AllowUnpushed' }
                 $packageLog = Join-Path $logs "package-$flavour.out"
                 $p = Start-Process -FilePath $shell -ArgumentList (@($childArgs | ForEach-Object { Format-Arg $_ }) -join ' ') `
                     -WorkingDirectory $wt -NoNewWindow -PassThru -RedirectStandardOutput $packageLog -RedirectStandardError "$packageLog.err"
@@ -684,6 +689,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
             $packageArgs += @('-SubmissionCab', $cab)
         }
         if ($LedgerDebtReason) { $packageArgs += @('-AllowLedgerDebt', '-LedgerDebtReason', $LedgerDebtReason) }
+        if ($AllowUnpushed) { $packageArgs += @('-NoProvenance', '-NoProvenanceReason', 'build-release-set -Package -AllowUnpushed (local candidate before remote push)') }
         "$(Get-Utc) package $flavour (log $logs\build-release.log)"
         & $shell -NoProfile -File (Join-Path $PSScriptRoot 'build-release.ps1') @packageArgs *> (Join-Path $logs 'build-release.log')
         $code = $LASTEXITCODE

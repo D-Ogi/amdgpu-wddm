@@ -14,23 +14,23 @@
   "engine_dll": "amdgpu_wddm_vkd3d.dll",
   "flavours": {
     "release": {
-      "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/release-x64/o/libs/ddi",
-      "engine_dll_sha256": "pending",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+      "engine_dll_dir": "scratch/t39/release/set-final/artifacts/release/engine12-x64-rel",
+      "engine_dll_sha256": "45219ff8ca251b905d645a45fcca2d806ae9afe42719b8446b2a3b702b89aec0",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
       "x86": {
-        "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/release-x86/o/libs/ddi",
-        "engine_dll_sha256": "pending",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556"
+        "engine_dll_dir": "scratch/t39/release/set-final/artifacts/release/engine12-x86-rel",
+        "engine_dll_sha256": "e110da6af1edf4e57bfb355d7ed62ddff6a39365075c81c48c681e0c786f487f",
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86 -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556"
       }
     },
     "lab": {
-      "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/lab-x64/o/libs/ddi",
-      "engine_dll_sha256": "pending",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
+      "engine_dll_dir": "scratch/t39/release/set-final/artifacts/lab/engine12-x64-lab",
+      "engine_dll_sha256": "95b64aee34439699a36c379f2a0950f45bee822a8b2cf4b1314dec4c539aaa84",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
       "x86": {
-        "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/lab-x86/o/libs/ddi",
-        "engine_dll_sha256": "pending",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556"
+        "engine_dll_dir": "scratch/t39/release/set-final/artifacts/lab/engine12-x86-lab",
+        "engine_dll_sha256": "db6411b80ee0af87d754504b83bb0503f0f63f0e26ea5d8fa0e886384e404196",
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86 -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556"
       }
     }
   }

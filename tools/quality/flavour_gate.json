@@ -4369,6 +4369,7 @@
    "desktop/bc250d3d.dll",
    "desktop/bc250d3d_router.dll",
    "desktop/bc250d3d_zink.dll",
+   "efi/bc250-stage.efi",
    "kmd/bc250kmd.sys",
    "mft/amdgpu_wddm_mft_h264.dll",
    "opengl/amdgpu_wddm_gl.dll",
