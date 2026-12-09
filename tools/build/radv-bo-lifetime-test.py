@@ -146,6 +146,10 @@ def flags_only(argv, rel, source):
             continue
         keep.append(a)
     keep.append('-I' + os.path.join(source, WDDM2))
+    if 'clang-cl' in os.path.basename(argv[0]).lower():
+        # Mesa 27.0.0-devel passes -Werror=pragma-pack on vk_wddm2_monitored_fence.c, which trips on Windows SDK
+        # pshpack*/poppack headers when clang-cl compiles standalone x86 host tests outside meson's include setup.
+        keep.extend(['-Wno-pragma-pack', '-Wno-pragma-pack-suspicious-include'])
     return keep
 
 

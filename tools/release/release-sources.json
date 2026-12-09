@@ -3751,6 +3751,22 @@
       "path": "per-file MIT headers, drivers/gpu/drm/amd (copies in driver/amdgpu-import, third_party/linux-amdgpu)",
       "ref": "v6.18 7d0a66e4bb9081d75c82ec4957c50034cb0ea449",
       "sha256": "55ED31A97F6B6470B0CC1F1BC905036EEEB578255ACE9CA6F69889D7D0352233"
+    },
+    {
+      "file": "libtpms-BSD-3-Clause.txt",
+      "source": "docs/testing/licenses/libtpms-BSD-3-Clause.txt",
+      "repository": "stefanberger/libtpms",
+      "path": "LICENSE",
+      "ref": "165c303ccc4784fb3d8cadbb3d71205641ba380b",
+      "sha256": "C42C62D137BA3DA1F419E93781CB91BA797D6DF63402DBCD14B0C2EEEBBF2AA5"
+    },
+    {
+      "file": "OpenSSL-Apache-2.0.txt",
+      "source": "docs/testing/licenses/OpenSSL-Apache-2.0.txt",
+      "repository": "openssl/openssl",
+      "path": "LICENSE.txt",
+      "ref": "openssl-3.5.9",
+      "sha256": "7D5450CB2D142651B8AFA315B5F238EFC805DAD827D91BA367D8516BC9D49E7A"
     }
   ]
 }

@@ -31,6 +31,7 @@ param(
     [string]$TpmEngine = 'P:\BC-250\scratch\build\tpm-engine\tpm_engine.lib',
     # The stock firmware image of the BC-250, outside the repository. The flash test reads it: not there, it says SKIP.
     [string]$StockImage = 'P:\BC-250\firmware\bios\P3.00-stock\BC250_3.00.ROM',
+    [ValidateSet('clang-cl')][string]$Compiler = 'clang-cl',
     [switch]$SkipTests
 )
 
@@ -103,7 +104,7 @@ function Build-Objects([string]$cc, [string[]]$flags, [string]$objDir, [string[]
 
 Write-Host 'compile (UEFI image)'
 $clang = Join-Path $Llvm 'clang.exe'
-$efiFlags = @('--target=x86_64-unknown-windows', '-std=c11', '-O2', '-ffreestanding', '-fno-builtin', '-nostdlibinc',
+$efiFlags = @('--target=x86_64-unknown-windows', '-std=c11', '-O2', '-DNDEBUG', '-ffreestanding', '-fno-builtin', '-nostdlibinc',
     '-fno-stack-protector', '-mno-stack-arg-probe', '-mno-red-zone', '-fno-ident',
     "-I$efiRoot\lib\include", "-I$efiRoot\lib\include\libc") + $includes
 Build-Objects $clang $efiFlags $objStage ($pure + $bindings + $libc) $strict

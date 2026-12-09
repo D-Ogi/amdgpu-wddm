@@ -4,8 +4,8 @@
   "abi_version": "1.13",
   "header_revision": "Native Vulkan VRS provenance contract (V17, r11-draft), ABI 1.13",
   "repository": "vkd3d-proton fork of this project",
-  "branch": "t39/multi-gpu-p3-dx12-ultimate",
-  "commit": "b80d470bbd8241fd26299870c08b326f67df129c",
+  "branch": "t39/fork-sync-20261209-dx12u",
+  "commit": "e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
   "source_checkout": "scratch/forksync/vkd3d-proton",
   "header_path": "libs/ddi/bc250_vkd3d_engine.h",
   "header_sha256": "1dde1822603c1c7f31e32ed92a0f5e6dd645de43d6ead46ed3f206a40e79c0d9",
@@ -16,21 +16,21 @@
     "release": {
       "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/release-x64/o/libs/ddi",
       "engine_dll_sha256": "pending",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl; t39/multi-gpu-p3-dx12-ultimate b80d470bbd8241fd26299870c08b326f67df129c",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
       "x86": {
         "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/release-x86/o/libs/ddi",
         "engine_dll_sha256": "pending",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86; t39/multi-gpu-p3-dx12-ultimate b80d470bbd8241fd26299870c08b326f67df129c"
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556"
       }
     },
     "lab": {
       "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/lab-x64/o/libs/ddi",
       "engine_dll_sha256": "pending",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab; t39/multi-gpu-p3-dx12-ultimate b80d470bbd8241fd26299870c08b326f67df129c",
+      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556",
       "x86": {
         "engine_dll_dir": "scratch/t39/ps5-p3/engine-pins/lab-x86/o/libs/ddi",
         "engine_dll_sha256": "pending",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86; t39/multi-gpu-p3-dx12-ultimate b80d470bbd8241fd26299870c08b326f67df129c"
+        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86; t39/fork-sync-20261209-dx12u e1dbe36fba69c26d2ba2c9d930d50c22651e7556"
       }
     }
   }

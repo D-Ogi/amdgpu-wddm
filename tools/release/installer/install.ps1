@@ -1615,7 +1615,8 @@ Invoke-Change "add the release test certificate $($cert.Thumbprint) to LocalMach
 # One decision, in one tested function (Get-InstallPayloadDirs, BD-183): a one-element list must stay a list.
 $dirs = Get-InstallPayloadDirs -DriverStoreUmd $driverStoreUmd `
     -HasSystemTuning (Test-Path -LiteralPath (Join-Path $package 'payload\system-tuning')) `
-    -HasControl (-not $NoControlApp -and (Test-Path -LiteralPath (Join-Path $package 'payload\control')))
+    -HasControl (-not $NoControlApp -and (Test-Path -LiteralPath (Join-Path $package 'payload\control'))) `
+    -HasEfi (Test-Path -LiteralPath (Join-Path $package 'payload\efi'))
 # The H.264 encoder Media Foundation transform (M15.11, driver/umd/mft-h264/INSTALL.md): the release decides whether
 # it is installed at all (manifest.json "mft_h264"). The decision is taken here, before the first change of this
 # stage, and the settings stage below writes or removes its registry keys by the same answer.

@@ -57,5 +57,7 @@
     "amdgpu_wddm_control.exe": "tools/win/amdgpu_wddm_control/build.ps1 stamps the win32 resource of this managed program through tools/build/version-stamp.ps1; its assembly attributes stay as they are, and Windows and the release gate read the resource",
     "setup.exe": "tools/win/amdgpu_wddm_setup/build.ps1 stamps amdgpu_wddm_setup.exe under the name the release copies it as, through tools/build/version-stamp.ps1 -Names setup.exe"
   },
-  "exempt": {}
+  "exempt": {
+    "bc250-stage.efi": "Freestanding UEFI PE/COFF application image (subsystem EFI_APPLICATION); UEFI firmware does not read Win32 VS_VERSIONINFO and adding a .rsrc section would alter the UEFI image."
+  }
 }

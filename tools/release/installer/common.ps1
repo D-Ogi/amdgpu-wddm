@@ -3706,10 +3706,11 @@ function Repair-PendingFileRemovals {
 # '<package>\payload\toolssystem-tuningcontrol' and stopped at the step that keeps its files from being removed.
 # The MFT and OpenGL directories are added at the call site, after their own release switches are read.
 function Get-InstallPayloadDirs {
-    param([bool]$DriverStoreUmd, [bool]$HasSystemTuning, [bool]$HasControl)
+    param([bool]$DriverStoreUmd, [bool]$HasSystemTuning, [bool]$HasControl, [bool]$HasEfi = $false)
     $dirs = @(if ($DriverStoreUmd) { 'tools' } else { 'd3d12', 'desktop', 'd3d11', 'vulkan', 'wow64', 'tools' })
     if ($HasSystemTuning) { $dirs += 'system-tuning' }
     if ($HasControl) { $dirs += 'control' }
+    if ($HasEfi) { $dirs += 'efi' }
     return ,$dirs
 }
 # Only real file sources in this run's selected trees are destinations. A disabled optional component, a stale

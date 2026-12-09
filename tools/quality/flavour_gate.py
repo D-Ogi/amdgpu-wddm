@@ -114,7 +114,7 @@ sys.path.insert(0, str(HERE))
 import pe_image  # noqa: E402
 sys.path.pop(0)
 DECLARATION = HERE / 'flavour_gate.json'
-PE_SUFFIXES = ('.dll', '.sys', '.exe')
+PE_SUFFIXES = ('.dll', '.sys', '.exe', '.efi')
 NAME = re.compile(r'[A-Z][A-Z0-9_]{2,}')
 WORD = re.compile(rb'[A-Za-z0-9_]')
 # The identifiers of this driver's own prefixes, which the declaration must cover (BD-167 coverage). The last

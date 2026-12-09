@@ -29,6 +29,7 @@ and NOTICE in the package root).
 | `tools\hip\amdhip64.dll`, `tools\hip\vadd.exe`, `tools\hip\bc250hipblas.dll` | amdgpu-wddm `6115ab3527d2e79ae0287dd91d003e9def8dc375` (`compute/hip`: the runtime and the sample, and `compute/hipblas`), experimental |
 | `tools\hip\rocm\amdhip64_7.dll`, `tools\hip\rocm\libhipblaslt.dll`, `tools\hip\rocm\attach-rocm-venv.ps1`, `tools\hip\rocm\rocm-files.ps1`, `tools\hip\rocm\payload.json` | amdgpu-wddm `c434348f41daa358e896483116b486b5bbf9e271` (`compute/hip`, `tools/release/installer`: the AMD ABI face, hipBLASLt front and venv attach step), experimental |
 | `control\amdgpu_wddm_control.exe` | amdgpu-wddm `747c1aa06666bea0f4f63f20eb42774fa4ec6fbd` (`tools/win/amdgpu_wddm_control`) |
+| `efi\bc250-stage.efi` | amdgpu-wddm (`tools/efi/stage`, this release). Also links the libtpms and OpenSSL code of the next table |
 | `tools\start-confirm.ps1`, `tools\start-confirm-core.ps1`, `tools\dwm-session.ps1`, `tools\release-witness.ps1`, `installer\*`, `*.cmd`, `cert\amdgpu-wddm-release.cer`, `kmd\bc250kmd.cat` | amdgpu-wddm (this release) |
 
 ## Third-party code in the package
@@ -36,6 +37,7 @@ and NOTICE in the package root).
 | File (`payload\`) | Component @ commit | Licence texts (`licenses\`) |
 |---|---|---|
 | `kmd\bc250kmd.sys` | Linux kernel amdgpu sources and register headers, torvalds/linux @ `7d0a66e4bb9081d75c82ec4957c50034cb0ea449` (v6.18) | MIT: `Linux-amdgpu-MIT.txt` |
+| `efi\bc250-stage.efi` | libtpms (stefanberger/libtpms @ `165c303ccc4784fb3d8cadbb3d71205641ba380b`) and OpenSSL 3.5.9 (openssl/openssl @ `openssl-3.5.9`), linked statically via `tpm_engine.lib` | BSD-3-Clause: `libtpms-BSD-3-Clause.txt`. Apache-2.0: `OpenSSL-Apache-2.0.txt` |
 | `d3d12\amdgpu_wddm_vkd3d.dll` | vkd3d-proton, D-Ogi/vkd3d-proton @ `1f9068f4a94a54047f19bb12c6b01b47f88f3b49` (upstream HansKristian-Work/vkd3d-proton). Corresponding source: https://github.com/D-Ogi/vkd3d-proton/tree/1f9068f4a94a54047f19bb12c6b01b47f88f3b49 with the submodules pinned there | LGPL-2.1-or-later: `vkd3d-proton-LGPL-2.1.txt`, `vkd3d-proton-COPYING.txt` |
 | | with dxil-spirv, D-Ogi/dxil-spirv @ `08533c693230277a6f791fee54b86f7012c93c66` (upstream HansKristian-Work/dxil-spirv), and its dxbc-spirv, doitsujin/dxbc-spirv @ `8dae2d8573af08378c6059aca3d5987da99d20b5` with its SPIRV-Headers @ `c8ad050fcb29e42a2f57d9f59e97488f465c436d` | MIT: `dxil-spirv-MIT.txt` (with the bc-decoder and glslang-spirv notices), `dxbc-spirv-MIT.txt` |
 | | with SPIRV-Headers, KhronosGroup/SPIRV-Headers @ `f88a2d766840fc825af1fc065977953ba1fa4a91` and `c63848ecf2200425511319fd8bf2c17b751e501e`, and Vulkan-Headers, KhronosGroup/Vulkan-Headers @ `ee2ec5fd83dafce291024683b50dc89219333076` | `SPIRV-Headers-LICENSE.txt`. Apache-2.0 OR MIT: `Vulkan-Headers-LICENSE.md`, `Vulkan-Headers-Apache-2.0.txt`, `Vulkan-Headers-MIT.txt` |

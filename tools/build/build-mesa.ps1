@@ -128,6 +128,13 @@ if (-not $Glslang) { $Glslang = Join-Path $root 'scratch\glslang\bin' }
 if (-not $Temp) { $Temp = Join-Path $root 'scratch\tmp' }
 $Source = [IO.Path]::GetFullPath($Source)
 $Build = [IO.Path]::GetFullPath($Build)
+# Mesa 27.0.0-devel deprecated -Damd-use-llvm in favor of the array option -Damd-options (default ['use-llvm']).
+# Translate dynamically when meson.options declares 'amd-options' so older Mesa rows keep -Damd-use-llvm=false.
+$mesonOptionsPath = Join-Path $Source 'meson.options'
+if ((Test-Path -LiteralPath $mesonOptionsPath) -and
+    (Get-Content -LiteralPath $mesonOptionsPath -Raw).Contains("'amd-options'")) {
+    $options = @($options | ForEach-Object { if ($_ -eq '-Damd-use-llvm=false') { '-Damd-options=[]' } else { $_ } })
+}
 # BD-167: the release flavour of a fork that declares the flavour also takes the config's release_options:
 # -Db_ndebug=true for llvmpipe-umd and zink-umd, so that no assert and no debug-only parser is live in the shipped
 # DLL. Their lab flavour keeps the asserts: it takes lab_options, -Db_ndebug=false, because meson's default
