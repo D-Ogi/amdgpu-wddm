@@ -94,16 +94,16 @@
   },
   "sources": {
     "kmd": "bc250-win 08c289c889c7b8123e308fb90abac22dc38b8c20 (KMD 0.7.216.65): the tester.39v2 KMD, both flavours built by the release set at that commit; the rows of payload/kmd/bc250kmd.sys name the recipe and its arguments.",
-    "d3d12_shell": "Current tester.39 payload sources. release payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "d3d12_shell": "Current tester.39v2 payload sources. release payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm ecb93efc17389f88d6fa6a67c09028ff661a3343; lab payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm ecb93efc17389f88d6fa6a67c09028ff661a3343. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d12_engine": "Current tester.39 payload sources. release payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d; lab payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d. File rows retain exact recipes, hashes, dependencies and validation limits.",
-    "d3d12_icd": "Current tester.39v2 payload sources. release payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 1d3fc54d1a35c1450dc1c38ced1de5eff755c74f; lab payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 1d3fc54d1a35c1450dc1c38ced1de5eff755c74f. File rows retain exact recipes, hashes, dependencies and validation limits.",
-    "d3d11_shell": "Current tester.39 payload sources. release payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "d3d12_icd": "Current tester.39v2 payload sources. release payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 19ed8257f00834f621e575e91fb2b21e15d43071; lab payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 19ed8257f00834f621e575e91fb2b21e15d43071. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "d3d11_shell": "Current tester.39v2 payload sources. release payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm ecb93efc17389f88d6fa6a67c09028ff661a3343; lab payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm ecb93efc17389f88d6fa6a67c09028ff661a3343. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d11_engine": "Current tester.39 payload sources. release payload/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; lab payload/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6. File rows retain exact recipes, hashes, dependencies and validation limits.",
-    "d3d11_icd": "Current tester.39v2 payload sources. release payload/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 1d3fc54d1a35c1450dc1c38ced1de5eff755c74f; lab payload/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 1d3fc54d1a35c1450dc1c38ced1de5eff755c74f. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "d3d11_icd": "Current tester.39v2 payload sources. release payload/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 19ed8257f00834f621e575e91fb2b21e15d43071; lab payload/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 19ed8257f00834f621e575e91fb2b21e15d43071. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "desktop_umd": "Current tester.39v2 payload sources. release payload/desktop/bc250d3d_router.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; lab payload/desktop/bc250d3d_router.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; release payload/desktop/bc250d3d_zink.dll: mesa-amdgpu-wddm 64c082d37c48de149cd90a1e9e308ee3250ee26f; lab payload/desktop/bc250d3d_zink.dll: mesa-amdgpu-wddm 64c082d37c48de149cd90a1e9e308ee3250ee26f; release payload/desktop/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm e155ebe52baa2bea23d0398bbce39fdd88e688a3; lab payload/desktop/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm e155ebe52baa2bea23d0398bbce39fdd88e688a3; release payload/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "vulkan_icd": "Current tester.39v2 payload sources. release payload/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm aad4b64ae1b93ad8eaeeda03ce0fd4b236f8ce9f; lab payload/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm aad4b64ae1b93ad8eaeeda03ce0fd4b236f8ce9f; shared payload/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "control": "Current tester.39v2 payload sources. release payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; lab payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; release payload/control/bc250control.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; lab payload/control/bc250control.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20. File rows retain exact recipes, hashes, dependencies and validation limits.",
-    "wow64": "Current tester.39v2 payload sources. release payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; lab payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; release payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; release payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; release payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; lab payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; release payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 1d3fc54d1a35c1450dc1c38ced1de5eff755c74f; lab payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 1d3fc54d1a35c1450dc1c38ced1de5eff755c74f; release payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; lab payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 52dfedf49d5ad34184a0f048824af1fc1795eb90; release payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d; lab payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d; release payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 1d3fc54d1a35c1450dc1c38ced1de5eff755c74f; lab payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 1d3fc54d1a35c1450dc1c38ced1de5eff755c74f; release payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 637837ba7e652ae26669ac8817f2fb57d49f54a7; lab payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 637837ba7e652ae26669ac8817f2fb57d49f54a7; shared payload/wow64/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "wow64": "Current tester.39v2 payload sources. release payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; lab payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; release payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; release payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm ecb93efc17389f88d6fa6a67c09028ff661a3343; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm ecb93efc17389f88d6fa6a67c09028ff661a3343; release payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; release payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; lab payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk f1648717845d6cb40fba54e81ace6d97261910a6; release payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 19ed8257f00834f621e575e91fb2b21e15d43071; lab payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 19ed8257f00834f621e575e91fb2b21e15d43071; release payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm ecb93efc17389f88d6fa6a67c09028ff661a3343; lab payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm ecb93efc17389f88d6fa6a67c09028ff661a3343; release payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d; lab payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76dbd779f1f277bbd77b0d9b1ba086572e8318d; release payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 19ed8257f00834f621e575e91fb2b21e15d43071; lab payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 19ed8257f00834f621e575e91fb2b21e15d43071; release payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 637837ba7e652ae26669ac8817f2fb57d49f54a7; lab payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 637837ba7e652ae26669ac8817f2fb57d49f54a7; shared payload/wow64/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "mft_h264": "Current tester.36 payload sources. release payload/mft/amdgpu_wddm_mft_h264.dll: amdgpu-wddm 8b93ad86ce61e80821a385741687448ace9dd3e4; lab payload/mft/amdgpu_wddm_mft_h264.dll: amdgpu-wddm 8b93ad86ce61e80821a385741687448ace9dd3e4. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "firmware": "linux-firmware 2b8daaf611fbade74f26a5b58ec1defe6a02f5e0, downloaded by the installer",
     "control_app": "Current tester.39v2 payload sources. release payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; lab payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20. File rows retain exact recipes, hashes, dependencies and validation limits.",
@@ -116,7 +116,7 @@
     {
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.inf",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/kmd-rel/bc250kmd.inf",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/kmd-rel/bc250kmd.inf",
       "sha256": "CC1FB8EB648DEC633640A4D066AD6BABB4F64623FCBF1A2BCF50571BD0002511",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -143,7 +143,7 @@
     {
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/kmd-rel/bc250kmd.sys",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/kmd-rel/bc250kmd.sys",
       "sha256": "83DF52FE88AEEE234535E9EFB1412720E1B98141FE5A0830923B9F20422AF3C1",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -172,7 +172,7 @@
     {
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/kmd-lab/bc250kmd.sys",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/kmd-lab/bc250kmd.sys",
       "sha256": "0C25EF823112FB7A1C2127A2DBED55705C1F326584CEC32493473BD7C84C48DC",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -201,11 +201,11 @@
     {
       "component": "d3d12-shell",
       "path": "payload/d3d12/amdgpu_wddm_d3d12.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/d3d12-x64-rel/amdgpu_wddm_d3d12.dll",
-      "sha256": "C0E48424F737F092B75BA88E8188AB273799BA7EA7BD6E3E190A837917E1DF7F",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/d3d12-x64-rel/amdgpu_wddm_d3d12.dll",
+      "sha256": "2A20E37B33030A534614079D758D692E5B379A7546BF49D12A7B9165998317F8",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+        "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
         "recipe": "tools/build/build-umd-d3d12.ps1",
         "args": [
           "-OutputDir",
@@ -232,7 +232,7 @@
         "inputs": {
           "mesa": {
             "repo": "mesa-amdgpu-wddm",
-            "commit": "68fc203599c1ce0b7143fee6e41f9a552b2dacf9",
+            "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
             "paths": [
               "src/util/bc250_host_bootstrap.h"
             ]
@@ -261,11 +261,11 @@
     {
       "component": "d3d12-shell",
       "path": "payload/d3d12/amdgpu_wddm_d3d12.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/d3d12-x64-lab/amdgpu_wddm_d3d12.dll",
-      "sha256": "6EB3D66CCB6DACD8B7EA5B0A508BA78C70F684E8F35D8FAE735356ECC7694978",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/d3d12-x64-lab/amdgpu_wddm_d3d12.dll",
+      "sha256": "B7D0CF76943EEC0A4FE2036C6647957E975F37B83EFA712F42EE13C660471FD8",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+        "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
         "recipe": "tools/build/build-umd-d3d12.ps1",
         "args": [
           "-OutputDir",
@@ -292,7 +292,7 @@
         "inputs": {
           "mesa": {
             "repo": "mesa-amdgpu-wddm",
-            "commit": "68fc203599c1ce0b7143fee6e41f9a552b2dacf9",
+            "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
             "paths": [
               "src/util/bc250_host_bootstrap.h"
             ]
@@ -314,14 +314,14 @@
         },
         "output": "amdgpu_wddm_d3d12.dll"
       },
-      "size": 4901888,
+      "size": 4902400,
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "lab"
     },
     {
       "component": "d3d12-engine",
       "path": "payload/d3d12/amdgpu_wddm_vkd3d.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/engine12-x64-rel/amdgpu_wddm_vkd3d.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/engine12-x64-rel/amdgpu_wddm_vkd3d.dll",
       "sha256": "9994AD2A454DDA5EB833856852D7F7D273401212B7C0A5F37C0D09F8B3F52B3B",
       "built_from": {
         "repo": "vkd3d-proton",
@@ -357,7 +357,7 @@
     {
       "component": "d3d12-engine",
       "path": "payload/d3d12/amdgpu_wddm_vkd3d.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/engine12-x64-lab/amdgpu_wddm_vkd3d.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/engine12-x64-lab/amdgpu_wddm_vkd3d.dll",
       "sha256": "39DA7E8733221846A9328D9A7F4E93D94C20176103CB70E48A679B7705D7ACF2",
       "built_from": {
         "repo": "vkd3d-proton",
@@ -393,11 +393,11 @@
     {
       "component": "d3d12-icd",
       "path": "payload/d3d12/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/hosted-x64-rel/amdgpu_wddm_radv.dll",
-      "sha256": "31F8594673570B503AE6F696A5A23F2228B04403DE8B84BFCBBFDA70A368DD2A",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/hosted-x64-rel/amdgpu_wddm_radv.dll",
+      "sha256": "60DBF1AADE75A96B2784D9BDD25FCC0D9AC0DDD5B6DE406D2DCBA0FF857A8008",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
-        "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+        "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-mesa.ps1",
         "args": [
@@ -410,7 +410,7 @@
           "-Arch",
           "x64",
           "-Jobs",
-          "6",
+          "8",
           "-Compiler",
           "clang-cl",
           "-Temp",
@@ -426,18 +426,18 @@
         ],
         "output": "src/amd/vulkan/amdgpu_wddm_radv.dll"
       },
-      "size": 14226432,
+      "size": 14226944,
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "release"
     },
     {
       "component": "d3d12-icd",
       "path": "payload/d3d12/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/hosted-x64-lab/amdgpu_wddm_radv.dll",
-      "sha256": "F77BA506604A110A4A313FA166FC9E6E25A4408167917F1D2DF00EA2F90A72ED",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/hosted-x64-lab/amdgpu_wddm_radv.dll",
+      "sha256": "1B33BA86E2A735CC8BFEFEA0AC9DF483156CBA5F4691335DF22926E0F17763AF",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
-        "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+        "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-mesa.ps1",
         "args": [
@@ -450,7 +450,7 @@
           "-Arch",
           "x64",
           "-Jobs",
-          "6",
+          "8",
           "-Compiler",
           "clang-cl",
           "-Temp",
@@ -474,7 +474,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d_router.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/router-x64-rel/bc250d3d_router.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/router-x64-rel/bc250d3d_router.dll",
       "sha256": "9FFC4D384FD670B2C6F04BFD434B170C55356B8EB171F18E7C7FFAC66C169E88",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -501,7 +501,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d_router.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/router-x64-lab/bc250d3d_router.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/router-x64-lab/bc250d3d_router.dll",
       "sha256": "70A25BCE1DB80D21E2F2776FCE3F0570BE6DCEFBB3C4CEF1997CDE21E1C13556",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -528,7 +528,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d_zink.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/zink-x64-rel/bc250d3d_zink.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/zink-x64-rel/bc250d3d_zink.dll",
       "sha256": "38D34A05B0BFE85D97BDD6EDE80287DE399CBAF3D7AFDF6BA9BBAA9CB3D28813",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -569,7 +569,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d_zink.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/zink-x64-lab/bc250d3d_zink.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/zink-x64-lab/bc250d3d_zink.dll",
       "sha256": "0E2D949655BFB6B9AD0BBB1B24EDB6CB62ECA143AF9EE91A98884475A31AC19F",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -611,7 +611,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/desktop-x64-rel/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/desktop-x64-rel/amdgpu_wddm_radv.dll",
       "sha256": "8C8A93DFB51061F0BE7F1E5F354802A6B22D723EAAEAD6ED54B8133A2F80B0E8",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -651,7 +651,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/desktop-x64-lab/amdgpu_wddm_radv.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/desktop-x64-lab/amdgpu_wddm_radv.dll",
       "sha256": "922F2BF3B29565F78FDE1C9330F4889E38C65B57C9F255BB5806049C984F4EDA",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -692,7 +692,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/cpu-x64-rel/bc250d3d.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/cpu-x64-rel/bc250d3d.dll",
       "sha256": "ACC6D9FE290BE23E0B19BDD14468E62DD1D67BF88DBDF9ED742820E84E1B22E8",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -740,7 +740,7 @@
     {
       "component": "desktop-umd",
       "path": "payload/desktop/bc250d3d.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/cpu-x64-lab/bc250d3d.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/cpu-x64-lab/bc250d3d.dll",
       "sha256": "0A634F8D612A2ADB14EF87F8B04BDFB0E3CFCB753898EF05B438A7DDD0DC7F9C",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -789,11 +789,11 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_d3d11.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/d3d11-x64-rel/amdgpu_wddm_d3d11.dll",
-      "sha256": "4114F6FD9FF54BDFC54062CD8D16AE6507D24414EB43D622C8AD4C4554C932EE",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/d3d11-x64-rel/amdgpu_wddm_d3d11.dll",
+      "sha256": "61075BCAC66E9B07098046FD4387456BE71B0EE3B6549B1895CD6E4CDBCD359B",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+        "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
         "recipe": "tools/build/build-umd-dxvk.ps1",
         "args": [
           "-DxvkSource",
@@ -821,17 +821,17 @@
         },
         "output": "amdgpu_wddm_d3d11.dll"
       },
-      "size": 748544,
+      "size": 749056,
       "flavour": "release"
     },
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_d3d11.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/d3d11-x64-lab/amdgpu_wddm_d3d11.dll",
-      "sha256": "5A61642DFD0E893C988B6325AA07285AFD3EDA8AF0716FF118484D1C34452E98",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/d3d11-x64-lab/amdgpu_wddm_d3d11.dll",
+      "sha256": "749017871BEC5C13AD873FBA3ECB804B56AB1D120C7C307E76DB8187878D0F37",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+        "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
         "recipe": "tools/build/build-umd-dxvk.ps1",
         "args": [
           "-DxvkSource",
@@ -865,8 +865,8 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_d3d11.config",
-      "source": "scratch/t39/release/set-39v2/configs/release/x64/amdgpu_wddm_d3d11.config",
-      "sha256": "4CDEDE6E209F278D01CC93C45CF16712642FB9BD45682585AD024F8035203B3B",
+      "source": "scratch/t39/release/set-39v2e/configs/release/x64/amdgpu_wddm_d3d11.config",
+      "sha256": "7CEF3A2F0ED1DEF10CF20D07332B7DB12BB078916688E001269889FF1B885675",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "97b0f39ebc04f8c23c1b2110b9ee0d15034713f6",
@@ -901,7 +901,7 @@
               "conservative_tier": 3,
               "vp_rt_index_any_shader": 1,
               "engine_sha256": "0851B34B88A29A7DBEDC35E67BD36C0F5B537C64BB7413B6EA295B4A460BA27A",
-              "icd_sha256": "31F8594673570B503AE6F696A5A23F2228B04403DE8B84BFCBBFDA70A368DD2A",
+              "icd_sha256": "60DBF1AADE75A96B2784D9BDD25FCC0D9AC0DDD5B6DE406D2DCBA0FF857A8008",
               "engine_test_sha256": "CE29F846CF170593209DD3EA2CFD6857CD97358BEFC8F39199D4F310CE5E4908",
               "carried_from": "fl12caps001 (engine 8E9B3187, ICD D672813F); engine and ICD hashes replaced, capabilities not re-measured; ICD hash replaced again for app-route-dp5; ICD hash replaced again for ICD 72E1D192 (b15); engine and ICD hashes replaced again for the b18 x64 pair (engine C242BA6A, ICD 013DA4B0), capabilities not re-measured; ICD hash replaced back to the b17 ICD for b18r1, capabilities not re-measured; b19: engine pin kept (C242BA6A), ICD pin moved to the b19 x64 ICD 822134D0 (mesa amdgpu-wddm/b19-icd 31844893), capabilities not re-measured; b23: engine pin moved to the per-application x64 engine D4C4BE86 (dxvk amdgpu-wddm/per-app-graphics-settings 0898891f), ICD pin moved to the b23 x64 ICD 60214F51 (mesa amdgpu-wddm/b23-icd 8c110468), capabilities not re-measured; b23 round 4: ICD pin moved to the round-4 x64 ICD 20A593DC (mesa amdgpu-wddm/rottr486-null-vs aca2c81b, BD-100), engine pin kept, capabilities not re-measured; b24 round 3 (C70 out of the train, BD-103): ICD pin back to the b23 round-4 x64 ICD 20A593DC (mesa amdgpu-wddm/rottr486-null-vs aca2c81b), engine pin kept, capabilities not re-measured; b30: ICD pin moved to the x64 control ICD F43E4392 (mesa amdgpu-wddm/d3d12-gaps-contract a8853405, radv-mt, the ICD that answers the D3D12 shell's host-contract query), engine pin kept, capabilities not re-measured; b32: ICD pin moved to the x64 triplet ICD 120F7BAA (mesa amdgpu-wddm/b32-triplet 1c0099b9, radv-mt, the a8853405 ICD with the BD-074 ACO spill fix), engine pin kept, capabilities not re-measured; b33: ICD pin moved to the triplet ICD EF863272 (mesa fix/bd149-device-stop 3dd45d97, radv-mt: the 1c0099b9 ICD with the BD-136 compiler stack and BD-149), engine pin kept, capabilities not re-measured; b34: ICD pin moved to the triplet ICD F0B190EC (mesa fix/bd149-device-stop 3dd45d97 with the game-log sink, radv-mt), engine pin kept, capabilities not re-measured; rc5 of tester.31: engine pin moved to the r9 shader-cache engine 9F7DE3C8 (dxvk amdgpu-wddm/tester31-dxvk b4f080f7), the shell rebuilt against it, capabilities not re-measured; rc5 round 2 of tester.31: the ICD pin moved to the round-2 triplet ICD of mesa amdgpu-wddm/tester31-triplet 2dea401c (radv-mt, with the BD-178 allocation-removal fix), and in the lab rows the engine pin moved to the lab-flavour r9 engine of the same dxvk pin b4f080f7, which the lab record on disk already carried; capabilities not re-measured; rc5 of tester.31: the engine and the ICD carry this candidate's version resource (BD-182), so their hashes moved; final tester.31 resource-only stamp: engine/ICD hashes rebound to final PE copies; capability words unchanged and not re-measured; 0.7.216.102-tester.31v2 resource-only stamp: engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.103-tester.31v3 resource-only stamp: engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.104-tester.32 resource-only stamp of the rebuilt engine (dxvk c271e0e0) and hosted ICD (mesa 66986af4): engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.104-tester.32: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.107-tester.35: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.109-tester.37: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.110-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.110-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.111-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.112-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.114-tester.39v2: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured"
             }
@@ -916,8 +916,8 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_d3d11.config",
-      "source": "scratch/t39/release/set-39v2/configs/lab/x64/amdgpu_wddm_d3d11.config",
-      "sha256": "0212A786AFBAC3E7F501E243E685298EDF842B7CE0C42140F4ACDFD5C95727C8",
+      "source": "scratch/t39/release/set-39v2e/configs/lab/x64/amdgpu_wddm_d3d11.config",
+      "sha256": "3C09ACA05CB018D690B339D9DE385C6A9188A414759604B29B94E9BA2701320F",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "97b0f39ebc04f8c23c1b2110b9ee0d15034713f6",
@@ -952,7 +952,7 @@
               "conservative_tier": 3,
               "vp_rt_index_any_shader": 1,
               "engine_sha256": "C8CD618C7C39407C10456A037FD9B06768FD043EFB0CDB7E842C88FAF0693270",
-              "icd_sha256": "F77BA506604A110A4A313FA166FC9E6E25A4408167917F1D2DF00EA2F90A72ED",
+              "icd_sha256": "1B33BA86E2A735CC8BFEFEA0AC9DF483156CBA5F4691335DF22926E0F17763AF",
               "engine_test_sha256": "CE29F846CF170593209DD3EA2CFD6857CD97358BEFC8F39199D4F310CE5E4908",
               "carried_from": "fl12caps001 (engine 8E9B3187, ICD D672813F); engine and ICD hashes replaced, capabilities not re-measured; ICD hash replaced again for app-route-dp5; ICD hash replaced again for ICD 72E1D192 (b15); engine and ICD hashes replaced again for the b18 x64 pair (engine C242BA6A, ICD 013DA4B0), capabilities not re-measured; ICD hash replaced back to the b17 ICD for b18r1, capabilities not re-measured; b19: engine pin kept (C242BA6A), ICD pin moved to the b19 x64 ICD 822134D0 (mesa amdgpu-wddm/b19-icd 31844893), capabilities not re-measured; b23: engine pin moved to the per-application x64 engine D4C4BE86 (dxvk amdgpu-wddm/per-app-graphics-settings 0898891f), ICD pin moved to the b23 x64 ICD 60214F51 (mesa amdgpu-wddm/b23-icd 8c110468), capabilities not re-measured; b23 round 4: ICD pin moved to the round-4 x64 ICD 20A593DC (mesa amdgpu-wddm/rottr486-null-vs aca2c81b, BD-100), engine pin kept, capabilities not re-measured; b24 round 3 (C70 out of the train, BD-103): ICD pin back to the b23 round-4 x64 ICD 20A593DC (mesa amdgpu-wddm/rottr486-null-vs aca2c81b), engine pin kept, capabilities not re-measured; b30: ICD pin moved to the x64 control ICD F43E4392 (mesa amdgpu-wddm/d3d12-gaps-contract a8853405, radv-mt, the ICD that answers the D3D12 shell's host-contract query), engine pin kept, capabilities not re-measured; b32: ICD pin moved to the x64 triplet ICD 120F7BAA (mesa amdgpu-wddm/b32-triplet 1c0099b9, radv-mt, the a8853405 ICD with the BD-074 ACO spill fix), engine pin kept, capabilities not re-measured; b33: ICD pin moved to the triplet ICD EF863272 (mesa fix/bd149-device-stop 3dd45d97, radv-mt: the 1c0099b9 ICD with the BD-136 compiler stack and BD-149), engine pin kept, capabilities not re-measured; b34: ICD pin moved to the triplet ICD F0B190EC (mesa fix/bd149-device-stop 3dd45d97 with the game-log sink, radv-mt), engine pin kept, capabilities not re-measured; rc5 of tester.31: engine pin moved to the r9 shader-cache engine 9F7DE3C8 (dxvk amdgpu-wddm/tester31-dxvk b4f080f7), the shell rebuilt against it, capabilities not re-measured; rc5 round 2 of tester.31: the ICD pin moved to the round-2 triplet ICD of mesa amdgpu-wddm/tester31-triplet 2dea401c (radv-mt, with the BD-178 allocation-removal fix), and in the lab rows the engine pin moved to the lab-flavour r9 engine of the same dxvk pin b4f080f7, which the lab record on disk already carried; capabilities not re-measured; rc5 of tester.31: the engine and the ICD carry this candidate's version resource (BD-182), so their hashes moved; final tester.31 resource-only stamp: engine/ICD hashes rebound to final PE copies; capability words unchanged and not re-measured; 0.7.216.102-tester.31v2 resource-only stamp: engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.103-tester.31v3 resource-only stamp: engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.104-tester.32 resource-only stamp of the rebuilt engine (dxvk c271e0e0) and hosted ICD (mesa 66986af4): engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.104-tester.32: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.107-tester.35: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.109-tester.37: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.110-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.110-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.111-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.112-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.114-tester.39v2: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured"
             }
@@ -968,7 +968,7 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_dxvk.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/dxvk-x64-rel/amdgpu_wddm_dxvk.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/dxvk-x64-rel/amdgpu_wddm_dxvk.dll",
       "sha256": "0851B34B88A29A7DBEDC35E67BD36C0F5B537C64BB7413B6EA295B4A460BA27A",
       "built_from": {
         "repo": "dxvk",
@@ -1003,7 +1003,7 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_dxvk.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/dxvk-x64-lab/amdgpu_wddm_dxvk.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/dxvk-x64-lab/amdgpu_wddm_dxvk.dll",
       "sha256": "C8CD618C7C39407C10456A037FD9B06768FD043EFB0CDB7E842C88FAF0693270",
       "built_from": {
         "repo": "dxvk",
@@ -1039,11 +1039,11 @@
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/hosted-x64-rel/amdgpu_wddm_radv.dll",
-      "sha256": "31F8594673570B503AE6F696A5A23F2228B04403DE8B84BFCBBFDA70A368DD2A",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/hosted-x64-rel/amdgpu_wddm_radv.dll",
+      "sha256": "60DBF1AADE75A96B2784D9BDD25FCC0D9AC0DDD5B6DE406D2DCBA0FF857A8008",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
-        "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+        "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-mesa.ps1",
         "args": [
@@ -1056,7 +1056,7 @@
           "-Arch",
           "x64",
           "-Jobs",
-          "6",
+          "8",
           "-Compiler",
           "clang-cl",
           "-Temp",
@@ -1072,18 +1072,18 @@
         ],
         "output": "src/amd/vulkan/amdgpu_wddm_radv.dll"
       },
-      "size": 14226432,
+      "size": 14226944,
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "release"
     },
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/hosted-x64-lab/amdgpu_wddm_radv.dll",
-      "sha256": "F77BA506604A110A4A313FA166FC9E6E25A4408167917F1D2DF00EA2F90A72ED",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/hosted-x64-lab/amdgpu_wddm_radv.dll",
+      "sha256": "1B33BA86E2A735CC8BFEFEA0AC9DF483156CBA5F4691335DF22926E0F17763AF",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
-        "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+        "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-mesa.ps1",
         "args": [
@@ -1096,7 +1096,7 @@
           "-Arch",
           "x64",
           "-Jobs",
-          "6",
+          "8",
           "-Compiler",
           "clang-cl",
           "-Temp",
@@ -1120,7 +1120,7 @@
     {
       "component": "vulkan-icd",
       "path": "payload/vulkan/vulkan_radeon.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/system-x64-rel/vulkan_radeon.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/system-x64-rel/vulkan_radeon.dll",
       "sha256": "856844C3C256885E44EE718EB23A6C2B6F705874D3D490077EC37F791C2C83C4",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1161,7 +1161,7 @@
     {
       "component": "vulkan-icd",
       "path": "payload/vulkan/vulkan_radeon.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/system-x64-lab/vulkan_radeon.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/system-x64-lab/vulkan_radeon.dll",
       "sha256": "CBFBB5298F5BBB5E3C45210233BB459B8DFC01812DECAB4C19615AB8EC55A3DB",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1217,7 +1217,7 @@
     {
       "component": "desktop-umd-wow64",
       "path": "payload/wow64/desktop/bc250d3d_router.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/router-x86-rel/bc250d3d_router.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/router-x86-rel/bc250d3d_router.dll",
       "sha256": "393A5FEECC6D90DBAE311634B162BDD10E89E71254DD00F4A49CFDE5C072C019",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -1244,7 +1244,7 @@
     {
       "component": "desktop-umd-wow64",
       "path": "payload/wow64/desktop/bc250d3d_router.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/router-x86-lab/bc250d3d_router.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/router-x86-lab/bc250d3d_router.dll",
       "sha256": "7D42C559AC0D66E3AB7434F51D8462214068616F781E17304BB3C4364E7B02EB",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -1271,7 +1271,7 @@
     {
       "component": "desktop-umd-wow64",
       "path": "payload/wow64/desktop/bc250d3d.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/cpu-x86-rel/bc250d3d.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/cpu-x86-rel/bc250d3d.dll",
       "sha256": "1CD781C91A1EFE05516CE06FCB189642AC1738618C4623BFD732ABD914EE2107",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1319,7 +1319,7 @@
     {
       "component": "desktop-umd-wow64",
       "path": "payload/wow64/desktop/bc250d3d.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/cpu-x86-lab/bc250d3d.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/cpu-x86-lab/bc250d3d.dll",
       "sha256": "8EF064AEBC3FC1885A4EB2BE79127EA8139D4D68BAF787706FB6156313DA7C64",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -1368,11 +1368,11 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_d3d11.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/d3d11-x86-rel/amdgpu_wddm_d3d11.dll",
-      "sha256": "4F3E6C80F36DF9C5812F2E9A47B029AC12195B177E0509746270DC48120658CF",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/d3d11-x86-rel/amdgpu_wddm_d3d11.dll",
+      "sha256": "82BEBA85B2B46D63C33407C3414B2F48AC547A676351143A804D42FBEC312F6D",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+        "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
         "recipe": "tools/build/build-umd-dxvk.ps1",
         "args": [
           "-DxvkSource",
@@ -1406,11 +1406,11 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_d3d11.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/d3d11-x86-lab/amdgpu_wddm_d3d11.dll",
-      "sha256": "A8FFE0991F773A5B68D5F1FB00EF228FD0D20C7FA1D56B7C6271B2E082218C20",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/d3d11-x86-lab/amdgpu_wddm_d3d11.dll",
+      "sha256": "7EB7B4AEC6ACCB0BC86F7018920A46B9121C7F741FBA6783EA332D31BC7B0D59",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+        "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
         "recipe": "tools/build/build-umd-dxvk.ps1",
         "args": [
           "-DxvkSource",
@@ -1444,8 +1444,8 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_d3d11.config",
-      "source": "scratch/t39/release/set-39v2/configs/release/x86/amdgpu_wddm_d3d11.config",
-      "sha256": "49DEB0C0FAF6554CB483098E6D08841EE8AEFEB8EF4598974F1CD945CAF162D4",
+      "source": "scratch/t39/release/set-39v2e/configs/release/x86/amdgpu_wddm_d3d11.config",
+      "sha256": "968CB0FC65116A63D36344F030789305B6DF1FACA0811029DE039EB8011E8E1D",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "97b0f39ebc04f8c23c1b2110b9ee0d15034713f6",
@@ -1480,7 +1480,7 @@
               "conservative_tier": 3,
               "vp_rt_index_any_shader": 1,
               "engine_sha256": "8FDE6B17D6820127B28C301CA0835EC4DEF8A1722DD18D9FD097C8C3C5A47833",
-              "icd_sha256": "67C3C00397F2F6E09D56541E7C30719DDAF56A779FC7A3C7DC38D3C73BB0C4E3",
+              "icd_sha256": "330C3098EF9456FF276DDBF205F4C1C1C70255EF6A23CE3464B7EE0F6DFBF880",
               "engine_test_sha256": "CE29F846CF170593209DD3EA2CFD6857CD97358BEFC8F39199D4F310CE5E4908",
               "carried_from": "fl12caps001 (engine 8E9B3187, ICD D672813F); engine and ICD hashes replaced, capabilities not re-measured; ICD hash replaced again for app-route-dp5; engine and ICD hashes replaced by the x86 builds (BD-064), capabilities not re-measured on x86; ICD hash replaced by the b19 x86 ICD F6392B51 (mesa amdgpu-wddm/b19-icd 31844893), capabilities not re-measured; b19: engine pin moved to the b19 x86 engine A42ADB6E (the record of 2026-10-06 04:05Z still pinned the b17 x86 engine 0D4AE659), ICD pin kept (F6392B51), capabilities not re-measured; b23: engine pin moved to the per-application x86 engine BD1900C7 (dxvk amdgpu-wddm/per-app-graphics-settings 0898891f, built -Arch x86), ICD pin moved to the b23 x86 ICD 85286DD6 (mesa amdgpu-wddm/b23-icd 8c110468), capabilities not re-measured; b23 round 4: ICD pin moved to the round-4 x86 ICD 887A08E5 (mesa amdgpu-wddm/rottr486-null-vs aca2c81b, -Arch x86, BD-100), engine pin kept, capabilities not re-measured; b24 round 3 (C70 out of the train, BD-103): ICD pin back to the b23 round-4 x86 ICD 887A08E5 (mesa amdgpu-wddm/rottr486-null-vs aca2c81b, -Arch x86), engine pin kept, capabilities not re-measured; b30: ICD pin moved to the x86 control ICD E719735D (mesa amdgpu-wddm/d3d12-gaps-contract a8853405, radv-mt, -Arch x86, the ICD that answers the D3D12 shell's host-contract query), engine pin kept, capabilities not re-measured; b32: ICD pin moved to the x64 triplet ICD 4E51D73F (mesa amdgpu-wddm/b32-triplet 1c0099b9, radv-mt, the a8853405 ICD with the BD-074 ACO spill fix), engine pin kept, capabilities not re-measured; b33: ICD pin moved to the triplet ICD 2C1242F9 (mesa fix/bd149-device-stop 3dd45d97, radv-mt: the 1c0099b9 ICD with the BD-136 compiler stack and BD-149), engine pin kept, capabilities not re-measured; b34: ICD pin moved to the triplet ICD 62BAF7AF (mesa fix/bd149-device-stop 3dd45d97 with the game-log sink, radv-mt), engine pin kept, capabilities not re-measured; rc5 of tester.31: engine pin moved to the r9 shader-cache engine EDA82EEC (dxvk amdgpu-wddm/tester31-dxvk b4f080f7), the shell rebuilt against it, capabilities not re-measured; rc5 round 2 of tester.31: the ICD pin moved to the round-2 triplet ICD of mesa amdgpu-wddm/tester31-triplet 2dea401c (radv-mt, with the BD-178 allocation-removal fix), and in the lab rows the engine pin moved to the lab-flavour r9 engine of the same dxvk pin b4f080f7, which the lab record on disk already carried; capabilities not re-measured; rc5 of tester.31: the engine and the ICD carry this candidate's version resource (BD-182), so their hashes moved; final tester.31 resource-only stamp: engine/ICD hashes rebound to final PE copies; capability words unchanged and not re-measured; 0.7.216.102-tester.31v2 resource-only stamp: engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.103-tester.31v3 resource-only stamp: engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.104-tester.32 resource-only stamp of the rebuilt engine (dxvk c271e0e0) and hosted ICD (mesa 66986af4): engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.107-tester.35: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.109-tester.37: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.110-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.110-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.111-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.112-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.114-tester.39v2: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured"
             }
@@ -1495,8 +1495,8 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_d3d11.config",
-      "source": "scratch/t39/release/set-39v2/configs/lab/x86/amdgpu_wddm_d3d11.config",
-      "sha256": "54C932F9B565FD123D240979787B17E59B87E2145897049A291D6DE6E02B0D72",
+      "source": "scratch/t39/release/set-39v2e/configs/lab/x86/amdgpu_wddm_d3d11.config",
+      "sha256": "E746183516B56B2192D688C1CB522242E906986F30EE7144AF59E6271CC89786",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "97b0f39ebc04f8c23c1b2110b9ee0d15034713f6",
@@ -1531,7 +1531,7 @@
               "conservative_tier": 3,
               "vp_rt_index_any_shader": 1,
               "engine_sha256": "9D993F87FA87C85D92BA6651626F7E42CF871AA035FB34FDA614FD1D0B80C6A1",
-              "icd_sha256": "670266541556E8E8FD6852A98D8FCC0D196122710F0A59C6318A41B4F6AB2655",
+              "icd_sha256": "0EE70D14ABFBF577FD09AD27FBFAB7A775BAA183BF83F3EDC4B7C6DA7482A24D",
               "engine_test_sha256": "CE29F846CF170593209DD3EA2CFD6857CD97358BEFC8F39199D4F310CE5E4908",
               "carried_from": "fl12caps001 (engine 8E9B3187, ICD D672813F); engine and ICD hashes replaced, capabilities not re-measured; ICD hash replaced again for app-route-dp5; engine and ICD hashes replaced by the x86 builds (BD-064), capabilities not re-measured on x86; ICD hash replaced by the b19 x86 ICD F6392B51 (mesa amdgpu-wddm/b19-icd 31844893), capabilities not re-measured; b19: engine pin moved to the b19 x86 engine A42ADB6E (the record of 2026-10-06 04:05Z still pinned the b17 x86 engine 0D4AE659), ICD pin kept (F6392B51), capabilities not re-measured; b23: engine pin moved to the per-application x86 engine BD1900C7 (dxvk amdgpu-wddm/per-app-graphics-settings 0898891f, built -Arch x86), ICD pin moved to the b23 x86 ICD 85286DD6 (mesa amdgpu-wddm/b23-icd 8c110468), capabilities not re-measured; b23 round 4: ICD pin moved to the round-4 x86 ICD 887A08E5 (mesa amdgpu-wddm/rottr486-null-vs aca2c81b, -Arch x86, BD-100), engine pin kept, capabilities not re-measured; b24 round 3 (C70 out of the train, BD-103): ICD pin back to the b23 round-4 x86 ICD 887A08E5 (mesa amdgpu-wddm/rottr486-null-vs aca2c81b, -Arch x86), engine pin kept, capabilities not re-measured; b30: ICD pin moved to the x86 control ICD E719735D (mesa amdgpu-wddm/d3d12-gaps-contract a8853405, radv-mt, -Arch x86, the ICD that answers the D3D12 shell's host-contract query), engine pin kept, capabilities not re-measured; b32: ICD pin moved to the x64 triplet ICD 4E51D73F (mesa amdgpu-wddm/b32-triplet 1c0099b9, radv-mt, the a8853405 ICD with the BD-074 ACO spill fix), engine pin kept, capabilities not re-measured; b33: ICD pin moved to the triplet ICD 2C1242F9 (mesa fix/bd149-device-stop 3dd45d97, radv-mt: the 1c0099b9 ICD with the BD-136 compiler stack and BD-149), engine pin kept, capabilities not re-measured; b34: ICD pin moved to the triplet ICD 62BAF7AF (mesa fix/bd149-device-stop 3dd45d97 with the game-log sink, radv-mt), engine pin kept, capabilities not re-measured; rc5 of tester.31: engine pin moved to the r9 shader-cache engine EDA82EEC (dxvk amdgpu-wddm/tester31-dxvk b4f080f7), the shell rebuilt against it, capabilities not re-measured; rc5 round 2 of tester.31: the ICD pin moved to the round-2 triplet ICD of mesa amdgpu-wddm/tester31-triplet 2dea401c (radv-mt, with the BD-178 allocation-removal fix), and in the lab rows the engine pin moved to the lab-flavour r9 engine of the same dxvk pin b4f080f7, which the lab record on disk already carried; capabilities not re-measured; rc5 of tester.31: the engine and the ICD carry this candidate's version resource (BD-182), so their hashes moved; final tester.31 resource-only stamp: engine/ICD hashes rebound to final PE copies; capability words unchanged and not re-measured; 0.7.216.102-tester.31v2 resource-only stamp: engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.103-tester.31v3 resource-only stamp: engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.104-tester.32 resource-only stamp of the rebuilt engine (dxvk c271e0e0) and hosted ICD (mesa 66986af4): engine/ICD hashes rebound to the stamped PE copies; capability words unchanged and not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.105-tester.33: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.106-tester.34: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.107-tester.35: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.108-tester.36: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.109-tester.37: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.110-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.110-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.111-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.112-tester.38: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.113-tester.39: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured; 0.7.216.114-tester.39v2: engine and ICD hashes rebound to the files of this release set by build-release-set.ps1, capabilities not re-measured"
             }
@@ -1547,7 +1547,7 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_dxvk.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/dxvk-x86-rel/amdgpu_wddm_dxvk.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/dxvk-x86-rel/amdgpu_wddm_dxvk.dll",
       "sha256": "8FDE6B17D6820127B28C301CA0835EC4DEF8A1722DD18D9FD097C8C3C5A47833",
       "built_from": {
         "repo": "dxvk",
@@ -1582,7 +1582,7 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_dxvk.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/dxvk-x86-lab/amdgpu_wddm_dxvk.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/dxvk-x86-lab/amdgpu_wddm_dxvk.dll",
       "sha256": "9D993F87FA87C85D92BA6651626F7E42CF871AA035FB34FDA614FD1D0B80C6A1",
       "built_from": {
         "repo": "dxvk",
@@ -1618,11 +1618,11 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/hosted-x86-rel/amdgpu_wddm_radv.dll",
-      "sha256": "67C3C00397F2F6E09D56541E7C30719DDAF56A779FC7A3C7DC38D3C73BB0C4E3",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/hosted-x86-rel/amdgpu_wddm_radv.dll",
+      "sha256": "330C3098EF9456FF276DDBF205F4C1C1C70255EF6A23CE3464B7EE0F6DFBF880",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
-        "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+        "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-mesa.ps1",
         "args": [
@@ -1635,7 +1635,7 @@
           "-Arch",
           "x86",
           "-Jobs",
-          "6",
+          "8",
           "-Compiler",
           "clang-cl",
           "-Temp",
@@ -1658,11 +1658,11 @@
     {
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/hosted-x86-lab/amdgpu_wddm_radv.dll",
-      "sha256": "670266541556E8E8FD6852A98D8FCC0D196122710F0A59C6318A41B4F6AB2655",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/hosted-x86-lab/amdgpu_wddm_radv.dll",
+      "sha256": "0EE70D14ABFBF577FD09AD27FBFAB7A775BAA183BF83F3EDC4B7C6DA7482A24D",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
-        "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+        "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-mesa.ps1",
         "args": [
@@ -1675,7 +1675,7 @@
           "-Arch",
           "x86",
           "-Jobs",
-          "6",
+          "8",
           "-Compiler",
           "clang-cl",
           "-Temp",
@@ -1692,18 +1692,18 @@
         ],
         "output": "src/amd/vulkan/amdgpu_wddm_radv.dll"
       },
-      "size": 13793280,
+      "size": 13793792,
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "lab"
     },
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_d3d12.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/d3d12-x86-rel/amdgpu_wddm_d3d12.dll",
-      "sha256": "406C97D6C7896B9CF4CF97DCD89A0D4087602710FC2204A8A7B29727B44A7122",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/d3d12-x86-rel/amdgpu_wddm_d3d12.dll",
+      "sha256": "0E3CFEC8BF179903D797580451DA2233135991032782BD3D040136B9FBEB52EB",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+        "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
         "recipe": "tools/build/build-umd-d3d12.ps1",
         "args": [
           "-OutputDir",
@@ -1730,7 +1730,7 @@
         "inputs": {
           "mesa": {
             "repo": "mesa-amdgpu-wddm",
-            "commit": "68fc203599c1ce0b7143fee6e41f9a552b2dacf9",
+            "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
             "paths": [
               "src/util/bc250_host_bootstrap.h"
             ]
@@ -1759,11 +1759,11 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_d3d12.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/d3d12-x86-lab/amdgpu_wddm_d3d12.dll",
-      "sha256": "90EE97909CF33F51767BF5AB886FF8FF65F34FA376A46ADC6A4B90E6FE816441",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/d3d12-x86-lab/amdgpu_wddm_d3d12.dll",
+      "sha256": "99DBB92A1BF6E3A156C3ABC1487B9412C82534109E7ACC221DFEA807C965477A",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+        "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
         "recipe": "tools/build/build-umd-d3d12.ps1",
         "args": [
           "-OutputDir",
@@ -1790,7 +1790,7 @@
         "inputs": {
           "mesa": {
             "repo": "mesa-amdgpu-wddm",
-            "commit": "68fc203599c1ce0b7143fee6e41f9a552b2dacf9",
+            "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
             "paths": [
               "src/util/bc250_host_bootstrap.h"
             ]
@@ -1819,7 +1819,7 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/engine12-x86-rel/amdgpu_wddm_vkd3d.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/engine12-x86-rel/amdgpu_wddm_vkd3d.dll",
       "sha256": "4FD7367F9FF5465B5D71AA997236CE08A0C75A96577A6F49DEF31F5CB0BC9C14",
       "built_from": {
         "repo": "vkd3d-proton",
@@ -1855,7 +1855,7 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/engine12-x86-lab/amdgpu_wddm_vkd3d.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/engine12-x86-lab/amdgpu_wddm_vkd3d.dll",
       "sha256": "00E2A444CCB0530118D3DF0E9ADF760387BD8DBD0CD949C7CEC1556BFD2C621B",
       "built_from": {
         "repo": "vkd3d-proton",
@@ -1891,11 +1891,11 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/hosted-x86-rel/amdgpu_wddm_radv.dll",
-      "sha256": "67C3C00397F2F6E09D56541E7C30719DDAF56A779FC7A3C7DC38D3C73BB0C4E3",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/hosted-x86-rel/amdgpu_wddm_radv.dll",
+      "sha256": "330C3098EF9456FF276DDBF205F4C1C1C70255EF6A23CE3464B7EE0F6DFBF880",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
-        "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+        "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-mesa.ps1",
         "args": [
@@ -1908,7 +1908,7 @@
           "-Arch",
           "x86",
           "-Jobs",
-          "6",
+          "8",
           "-Compiler",
           "clang-cl",
           "-Temp",
@@ -1931,11 +1931,11 @@
     {
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_radv.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/hosted-x86-lab/amdgpu_wddm_radv.dll",
-      "sha256": "670266541556E8E8FD6852A98D8FCC0D196122710F0A59C6318A41B4F6AB2655",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/hosted-x86-lab/amdgpu_wddm_radv.dll",
+      "sha256": "0EE70D14ABFBF577FD09AD27FBFAB7A775BAA183BF83F3EDC4B7C6DA7482A24D",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
-        "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+        "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
         "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
         "recipe": "tools/build/build-mesa.ps1",
         "args": [
@@ -1948,7 +1948,7 @@
           "-Arch",
           "x86",
           "-Jobs",
-          "6",
+          "8",
           "-Compiler",
           "clang-cl",
           "-Temp",
@@ -1965,14 +1965,14 @@
         ],
         "output": "src/amd/vulkan/amdgpu_wddm_radv.dll"
       },
-      "size": 13793280,
+      "size": 13793792,
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "lab"
     },
     {
       "component": "vulkan-icd-wow64",
       "path": "payload/wow64/vulkan/vulkan_radeon.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/wow64-x86-rel/vulkan_radeon.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/wow64-x86-rel/vulkan_radeon.dll",
       "sha256": "9761E6D388DC8CC7B1A05B72D90C313966E470400195A21B3EFBB6CD4FEDF82A",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -2013,7 +2013,7 @@
     {
       "component": "vulkan-icd-wow64",
       "path": "payload/wow64/vulkan/vulkan_radeon.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/wow64-x86-lab/vulkan_radeon.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/wow64-x86-lab/vulkan_radeon.dll",
       "sha256": "CD1F60554BE5721C1C73DC78D9C4CB12A1CB3A6416677D4BB8D89D7E85CBB7F7",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -2069,7 +2069,7 @@
     {
       "component": "tool",
       "path": "payload/tools/bc250kmd_cli.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/control-rel/bc250kmd_cli.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/control-rel/bc250kmd_cli.exe",
       "sha256": "AC90825945EB50900C6B95DCE887E851D7C7AF6B8CB7FBEF3B5B950B6AD4F9A7",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2097,7 +2097,7 @@
     {
       "component": "tool",
       "path": "payload/tools/bc250kmd_cli.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/control-lab/bc250kmd_cli.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/control-lab/bc250kmd_cli.exe",
       "sha256": "4E8565AE0D9E7140EED6CF6734628CDDC82DD8E287C88C55A5E629EFB22116E4",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2125,7 +2125,7 @@
     {
       "component": "tool",
       "path": "payload/tools/amdgpu_wddm_d3d12caps.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-caps-release/amdgpu_wddm_d3d12caps.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-caps-release/amdgpu_wddm_d3d12caps.exe",
       "sha256": "694EF4EFB306149A4E61617D72C58431D3B07B60C2B9BBDE8510CCFB149DAFB8",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2153,7 +2153,7 @@
     {
       "component": "tool",
       "path": "payload/tools/amdgpu_wddm_d3d12caps.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-caps-lab/amdgpu_wddm_d3d12caps.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-caps-lab/amdgpu_wddm_d3d12caps.exe",
       "sha256": "D7C38471777747537228806D769986D5F518182B32293D5EEF5B2112BA2A13A7",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2181,7 +2181,7 @@
     {
       "component": "control",
       "path": "payload/control/amdgpu_wddm_control.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/control-exe-rel/amdgpu_wddm_control.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/control-exe-rel/amdgpu_wddm_control.exe",
       "sha256": "AF51594429410F6532C9BD3A9DB237EAF753BC9BD8E334FE430729E09A4F64F9",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2209,7 +2209,7 @@
     {
       "component": "control",
       "path": "payload/control/amdgpu_wddm_control.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/control-exe-lab/amdgpu_wddm_control.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/control-exe-lab/amdgpu_wddm_control.exe",
       "sha256": "414EB31798B7E7644848D656EB094555CD2203BE66176A0240EAA86F3A7049C3",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2237,7 +2237,7 @@
     {
       "component": "control",
       "path": "payload/control/bc250control.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/control-rel/bc250control.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/control-rel/bc250control.dll",
       "sha256": "1F65F476FC24145690A82701CA035E833ECDE57801D0C7686C7E1964795FD652",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2265,7 +2265,7 @@
     {
       "component": "control",
       "path": "payload/control/bc250control.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/control-lab/bc250control.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/control-lab/bc250control.dll",
       "sha256": "087E374016581AFD2E680E949B4A05344B78C1F7707F62AC1015E8DEB4B46242",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2293,7 +2293,7 @@
     {
       "component": "tool",
       "path": "payload/tools/bc250control.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/control-rel/bc250control.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/control-rel/bc250control.dll",
       "sha256": "1F65F476FC24145690A82701CA035E833ECDE57801D0C7686C7E1964795FD652",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2321,7 +2321,7 @@
     {
       "component": "tool",
       "path": "payload/tools/bc250control.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/control-lab/bc250control.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/control-lab/bc250control.dll",
       "sha256": "087E374016581AFD2E680E949B4A05344B78C1F7707F62AC1015E8DEB4B46242",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2382,7 +2382,7 @@
     {
       "component": "mft-h264",
       "path": "payload/mft/amdgpu_wddm_mft_h264.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-mft-release/amdgpu_wddm_mft_h264.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-mft-release/amdgpu_wddm_mft_h264.dll",
       "sha256": "BD1902002322283BAF67AE1E949A20089697CDC8D239C385F2664177E9AC6AA7",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2410,7 +2410,7 @@
     {
       "component": "mft-h264",
       "path": "payload/mft/amdgpu_wddm_mft_h264.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-mft-lab/amdgpu_wddm_mft_h264.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-mft-lab/amdgpu_wddm_mft_h264.dll",
       "sha256": "3914468A786917AC4E012EA9229652D373505C7842268751A3E69D32EE649F02",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2438,7 +2438,7 @@
     {
       "component": "tool",
       "path": "payload/tools/d3d11bench.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-bench-release/d3d11bench.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-bench-release/d3d11bench.exe",
       "sha256": "E6565DFD9DE9BEE4758DF043806BCDCD69C0704A73FF32FD45E65C698C5F3C2F",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2466,7 +2466,7 @@
     {
       "component": "tool",
       "path": "payload/tools/d3d11bench.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-bench-lab/d3d11bench.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-bench-lab/d3d11bench.exe",
       "sha256": "CCDE2EE6530C4E986685C102285240053DB1A4210AE450344C214FB2F933619A",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2494,7 +2494,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/amdhip64.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-hip-release/amdhip64.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-hip-release/amdhip64.dll",
       "sha256": "06232B03B956B2CAA563A6A63DCC00DEBA25ABA484C7EA40497EF508DAC67534",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2534,7 +2534,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/amdhip64.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-hip-lab/amdhip64.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-hip-lab/amdhip64.dll",
       "sha256": "FDC7864BD62355472A07B535C6E3F4A6B399798F8FD47B814EDF22529CE47465",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2574,7 +2574,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/vadd.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-hip-release/vadd.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-hip-release/vadd.exe",
       "sha256": "40298F3C6D7056E1562EF100CE0790717DF51A8572DC7959EC36A662CA95AEBA",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2614,7 +2614,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/vadd.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-hip-lab/vadd.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-hip-lab/vadd.exe",
       "sha256": "4C0887B7F63F38732026E33D83DFD5B19102E5A2064FA9560388E408046F68E8",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2654,7 +2654,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/bc250hipblas.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-hip-release/bc250hipblas.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-hip-release/bc250hipblas.dll",
       "sha256": "1B1F7E2C7F29B35DD5585F46C8DEEEB019292D056E21801A2129240B58062E4B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2694,7 +2694,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/bc250hipblas.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-hip-lab/bc250hipblas.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-hip-lab/bc250hipblas.dll",
       "sha256": "B98302574F16AE06A07DD45F800F3FB4CF7B8DF695BB72D3C089A168FCAB7384",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2734,7 +2734,7 @@
     {
       "component": "opengl-icd",
       "path": "payload/opengl/amdgpu_wddm_gl.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/gl-x64-rel/amdgpu_wddm_gl.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/gl-x64-rel/amdgpu_wddm_gl.dll",
       "sha256": "2CB6D3202EE9BE8453CD22B893BDDF0F381A36537112C7473F268362552B145E",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -2775,7 +2775,7 @@
     {
       "component": "opengl-icd",
       "path": "payload/opengl/amdgpu_wddm_gl.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/gl-x64-lab/amdgpu_wddm_gl.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/gl-x64-lab/amdgpu_wddm_gl.dll",
       "sha256": "9CFA51B4805AF1291B1D1165A9AA446345E09AA8C40961947DFA13A8BE5F4902",
       "built_from": {
         "repo": "mesa-amdgpu-wddm",
@@ -2875,7 +2875,7 @@
     {
       "component": "kmd",
       "path": "payload/kmd/amdgpu-state.bin",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/kmd-rel/amdgpu-state.bin",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/kmd-rel/amdgpu-state.bin",
       "sha256": "32F6006423A666B1EE6E84742E3B0FEB995EA23E8CC808F83D2ECEC84E563900",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2901,7 +2901,7 @@
     {
       "component": "tool",
       "path": "payload/tools/amdgpu-state-installer.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/state-worker-rel/amdgpu-state-installer.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/state-worker-rel/amdgpu-state-installer.exe",
       "sha256": "31FE895C2F910A84BFC384F216CAC38D3E37719C48C116B7E421B96D77D93A57",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2929,7 +2929,7 @@
     {
       "component": "tool",
       "path": "payload/tools/amdgpu-state-installer.exe",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/state-worker-lab/amdgpu-state-installer.exe",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/state-worker-lab/amdgpu-state-installer.exe",
       "sha256": "A88CE88A81588E2E35E8C1BD0E2FF04733ECF95B497E6A9A4A58F782569D8BF3",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2957,7 +2957,7 @@
     {
       "component": "adl",
       "path": "payload/adl/atiadlxx.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/adl-x64-release/atiadlxx.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/adl-x64-release/atiadlxx.dll",
       "sha256": "2E1C33016B873E7B3C431987C8127E6B395C24B151E135FC910CFEFBCA5231FC",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -2985,7 +2985,7 @@
     {
       "component": "adl",
       "path": "payload/wow64/adl/atiadlxy.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/adl-x86-release/atiadlxy.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/adl-x86-release/atiadlxy.dll",
       "sha256": "28F72451A5332920DE91259C238C58C1D7AFD28278E4E705FE27D1F12E237256",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3013,7 +3013,7 @@
     {
       "component": "adl",
       "path": "payload/adl/atiadlxx.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/adl-x64-lab/atiadlxx.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/adl-x64-lab/atiadlxx.dll",
       "sha256": "4EB4570E1E313C4B8B5EC20340FD079C1722FA97BF150EEDABFEA8E71A213ECA",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3041,7 +3041,7 @@
     {
       "component": "adl",
       "path": "payload/wow64/adl/atiadlxy.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/adl-x86-lab/atiadlxy.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/adl-x86-lab/atiadlxy.dll",
       "sha256": "4E3D279F389BC1FA43BA2DAD322B5043D1E437B58EAEF57944C8F0F1805D5D6F",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3069,7 +3069,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/amdhip64_7.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-rocm-release/amdhip64_7.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-rocm-release/amdhip64_7.dll",
       "sha256": "4D697D7AD4BFFD36BAD488DAC008AE1903046FBDCBEEBAFD744CDAE5FE4BC5D7",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3118,7 +3118,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/libhipblaslt.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-rocm-release/libhipblaslt.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-rocm-release/libhipblaslt.dll",
       "sha256": "F4BAE61D83E0086538D9BCA1A5B7A5E14CEE0B4A14450B1011847AFB07948518",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3167,7 +3167,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/attach-rocm-venv.ps1",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-rocm-release/attach-rocm-venv.ps1",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-rocm-release/attach-rocm-venv.ps1",
       "sha256": "970D64F06F8F56671B96C21CB0D8C6A57E88B92F43BA7E81F3E63AFE6EC50781",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3215,7 +3215,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/payload.json",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-rocm-release/payload.json",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-rocm-release/payload.json",
       "sha256": "86CD54A50112ED9C00A3309EB86F257556924568D20B9CC4B543688F89763058",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3263,7 +3263,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/rocm-files.ps1",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/extra-rocm-release/rocm-files.ps1",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/extra-rocm-release/rocm-files.ps1",
       "sha256": "603E6AE80CC3B05619BF416D89DD59D7F289916A82C08CDBE8E79DACEBC1E53B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3311,7 +3311,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/amdhip64_7.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-rocm-lab/amdhip64_7.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-rocm-lab/amdhip64_7.dll",
       "sha256": "E65C85A10B23F69558A6C1CB3D868976E15B134DD227D9BAE3FA35A267E936B2",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3360,7 +3360,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/libhipblaslt.dll",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-rocm-lab/libhipblaslt.dll",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-rocm-lab/libhipblaslt.dll",
       "sha256": "32CD9269B8FE343A218304B6D8A07F43CDF6E6E4799A79690BDD914F41F30274",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3409,7 +3409,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/attach-rocm-venv.ps1",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-rocm-lab/attach-rocm-venv.ps1",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-rocm-lab/attach-rocm-venv.ps1",
       "sha256": "970D64F06F8F56671B96C21CB0D8C6A57E88B92F43BA7E81F3E63AFE6EC50781",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3457,7 +3457,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/payload.json",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-rocm-lab/payload.json",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-rocm-lab/payload.json",
       "sha256": "C8CA5577105E7D37BCA12BBC81A3605B30A769BB316D8DC89A0239D42F3D93AD",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3505,7 +3505,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/rocm-files.ps1",
-      "source": "scratch/t39/release/set-39v2/artifacts/lab/extra-rocm-lab/rocm-files.ps1",
+      "source": "scratch/t39/release/set-39v2e/artifacts/lab/extra-rocm-lab/rocm-files.ps1",
       "sha256": "603E6AE80CC3B05619BF416D89DD59D7F289916A82C08CDBE8E79DACEBC1E53B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3553,7 +3553,7 @@
     {
       "component": "efi-stage",
       "path": "payload/efi/bc250-stage.efi",
-      "source": "scratch/t39/release/set-39v2/artifacts/release/efi-stage/bc250-stage.efi",
+      "source": "scratch/t39/release/set-39v2e/artifacts/release/efi-stage/bc250-stage.efi",
       "sha256": "28964F07E60297FD021CEC5290EC24F62C4AD0B0E5A8423EFE7C65777BDD4C74",
       "built_from": {
         "repo": "amdgpu-wddm",

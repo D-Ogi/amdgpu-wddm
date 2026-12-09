@@ -925,7 +925,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+      "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -953,7 +953,7 @@
       "inputs": {
         "mesa": {
           "repo": "mesa-amdgpu-wddm",
-          "commit": "68fc203599c1ce0b7143fee6e41f9a552b2dacf9",
+          "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
           "paths": [
             "src/util/bc250_host_bootstrap.h"
           ]
@@ -991,7 +991,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+      "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1019,7 +1019,7 @@
       "inputs": {
         "mesa": {
           "repo": "mesa-amdgpu-wddm",
-          "commit": "68fc203599c1ce0b7143fee6e41f9a552b2dacf9",
+          "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
           "paths": [
             "src/util/bc250_host_bootstrap.h"
           ]
@@ -1057,7 +1057,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+      "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1085,7 +1085,7 @@
       "inputs": {
         "mesa": {
           "repo": "mesa-amdgpu-wddm",
-          "commit": "68fc203599c1ce0b7143fee6e41f9a552b2dacf9",
+          "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
           "paths": [
             "src/util/bc250_host_bootstrap.h"
           ]
@@ -1123,7 +1123,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+      "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1151,7 +1151,7 @@
       "inputs": {
         "mesa": {
           "repo": "mesa-amdgpu-wddm",
-          "commit": "68fc203599c1ce0b7143fee6e41f9a552b2dacf9",
+          "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
           "paths": [
             "src/util/bc250_host_bootstrap.h"
           ]
@@ -1587,7 +1587,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+      "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1631,7 +1631,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+      "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1675,7 +1675,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+      "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1719,7 +1719,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
+      "commit": "ecb93efc17389f88d6fa6a67c09028ff661a3343",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1763,7 +1763,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+      "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -1875,7 +1875,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+      "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -2225,7 +2225,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+      "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -2353,7 +2353,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "1d3fc54d1a35c1450dc1c38ced1de5eff755c74f",
+      "commit": "19ed8257f00834f621e575e91fb2b21e15d43071",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
