@@ -97,7 +97,7 @@ $pure = 'KmdReply.cs', 'Profiles.cs', 'Redactor.cs', 'ManifestCheck.cs', 'Recove
     'SettingsSearch.cs', 'HomeStatus.cs', 'PlainPlan.cs', 'HelpGuides.cs', 'CuRegistry.cs', 'Tuner.cs', 'TunerPlan.cs', 'TunerView.cs', 'FanPlan.cs', 'GraphicsSettings.cs', 'TdrSetting.cs', 'OcUnlock.cs',
     'GameLog.cs', 'HangRecord.cs', 'RocmAttach.cs',
     'LayoutRules.cs', 'UmaSetting.cs', 'BoardCapabilities.cs', 'SystemTuning.cs', 'Benchmark.cs', 'StartupDiagnosticData.cs', 'DiagnosticWorker.cs', 'DriverState.cs',
-    'StartNotice.cs', 'Wallpaper.cs', 'Crash.cs', 'StartWindowHost.cs', 'BootLogoSetting.cs', 'ClosureNotice.cs', 'DriverFeatures.cs', 'HardwarePointerSetting.cs', 'ScaledStart.cs' |
+    'StartNotice.cs', 'Wallpaper.cs', 'Crash.cs', 'StartWindowHost.cs', 'BootLogoSetting.cs', 'ClosureNotice.cs', 'DriverFeatures.cs', 'HardwarePointerSetting.cs', 'ScaledStart.cs', 'EfiStageControl.cs' |
     ForEach-Object { Join-Path $here "src\$_" }
 # The start of the window: the order of the loading window and the guard against a second window (Launch.cs).
 $pure += 'SingleInstance.cs', 'LaunchSequence.cs' | ForEach-Object { Join-Path $here "src\$_" }
@@ -106,7 +106,8 @@ $pure += 'SelfUpdate.cs' | ForEach-Object { Join-Path $here "src\$_" }
 # The one writer of the desktop route's kill switch (BD-296). It lives with the installer, which compiles the same
 # file with Add-Type, so the app and the installer write DwmForceCpu with the same code.
 $routeSwitch = Join-Path $repo 'tools\release\installer\RouteSwitch.cs'
-$pure += $routeSwitch
+$efiStageLib = Join-Path $repo 'tools\release\installer\EfiStage.cs'
+$pure += $routeSwitch, $efiStageLib
 
 # Build the capability fixture from the actual provider and shipping shim tables, without adapter access.
 $providerOut = Join-Path $obj 'board-provider'
@@ -280,7 +281,7 @@ if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "application ico
 $resources += "/resource:$icon,nagi.ico"
 $csFlavour = @(if ($Lab) { '/define:AMDGPU_WDDM_LAB_FLAVOUR' })
 # One list of sources for both compiles: this one and, in a release build, the lab twin below.
-$appSources = @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) + $routeSwitch
+$appSources = @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) + $routeSwitch + $efiStageLib
 # /debug:portable: the application ships, so it gets a portable PDB, which the release archives beside the
 # candidate and the manifest names by the GUID of the exe's own debug directory. csc has no /PDBALTPATH, and it
 # records the full path of the PDB even when it is given a relative name. /pathmap replaces the output directory with

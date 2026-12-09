@@ -1449,3 +1449,46 @@ tuner.limit.off|mt|04306f74|El ajuste del procesador está desactivado, así que
 search.graphics.cpu-limit|mt|c90220a5|Límite de temperatura del procesador
 search.graphics.cpu-limit.terms|mt|8aa04853|temperatura de la CPU|temperatura CPU|CPU temp|throttling|límite térmico|Tctl|caliente|sobrecalentamiento
 help.setting.cpu-limit|mt|e792ee1c|La temperatura a la que el procesador se ralentiza solo. Si el chip gráfico también trabaja, la temperatura puede superarla en 2 a 3 °C o más y seguir subiendo, así que elija un límite al menos 3 °C por debajo de la temperatura más alta que acepte. Un cambio se ejecuta como una prueba que se revierte sola hasta que usted lo conserve.
+
+# ---- EFI boot stage management (docs/design/efi-stage-management.md) ----
+efi.title|mt|c4ebac91|Etapa de arranque
+efi.intro|mt|c5522d32|Gestiona la etapa de inicio en la particion del sistema, su ruta de arranque y el estado de seguridad.
+efi.version|mt|26d78360|Version de etapa
+efi.version.none|mt|d177cdc0|No instalado
+efi.version.unknown|mt|b2185a9b|Instalado (version desconocida)
+efi.route|mt|a3aea1d4|Ruta de inicio
+efi.route.stage-permanent|mt|091d8881|A traves de la etapa de arranque
+efi.route.stage-onetime|mt|eb15373f|Proximo reinicio por la etapa de arranque
+efi.route.windows-direct|mt|dd725c75|Inicio directo de Windows
+efi.route.usb-default|mt|96827807|Medio de arranque USB
+efi.route.needs-repair|mt|19fbe705|Requiere reparacion (la entrada de Windows esta primero)
+efi.route.unknown|mt|b764cdc0|Desconocido
+efi.sb|mt|208b86c7|Arranque seguro
+efi.sb.p6-user-project|mt|017f7fab|Activado (claves del proyecto activas)
+efi.sb.p6-setup|mt|848bd23b|Listo para configurar (Modo Setup)
+efi.sb.p6-user-other|mt|210682bb|Activado (otras claves activas)
+efi.sb.stock|mt|8a968356|No disponible en el firmware de fabrica
+efi.sb.legacy|mt|d9baa878|No disponible (modo heredado)
+efi.sb.unknown|mt|b764cdc0|Desconocido
+efi.tpm|mt|ada015bc|TPM previo al inicio
+efi.tpm.confirmed|mt|2f09cd3e|Confirmado en este inicio
+efi.tpm.not-active|mt|4aa15ed7|No activo en este inicio
+efi.tpm.needs-admin|mt|0664fed8|Requiere administrador para leer
+efi.tpm.unavailable|mt|67a926f7|No disponible
+efi.btn.refresh|mt|0e916101|Actualizar
+efi.btn.repair-files|mt|a6bbe9fd|Actualizar o reparar archivos de etapa
+efi.btn.enable-route|mt|c59f79f9|Iniciar mediante la etapa de arranque
+efi.btn.repair-route|mt|90fa1867|Reparar ruta de la etapa
+efi.btn.remove-route|mt|7dbfbab9|Cambiar a inicio directo de Windows
+efi.plan.title|mt|e6b92ed5|Cambio de etapa de arranque
+efi.plan.repair-files|mt|7bff0d7c|Actualizar o reparar los archivos de etapa en la particion del sistema. El estado guardado del TPM se conserva.
+efi.plan.enable-route|mt|a27dbbb5|Agregar una entrada de inicio unica para la etapa antes de Windows. Solo sera permanente tras un inicio confirmado.
+efi.plan.repair-route|mt|89615749|Restaurar la entrada de la etapa de arranque antes de Windows.
+efi.plan.remove-route|mt|5cff9139|Eliminar la entrada de la etapa de arranque para que Windows inicie directamente.
+efi.plan.restart|mt|c2802110|El cambio entra en vigor en el proximo reinicio de Windows.
+efi.working|mt|19a5a416|Actualizando etapa de arranque...
+efi.done|mt|a408f2c7|Etapa de arranque actualizada.
+efi.failed|mt|b54b6f1d|La actualizacion de la etapa no se completo.
+efi.cancelled|mt|fa2572d7|Cancelado: no se concedio permiso de administrador.
+efi.reading|mt|818f9ffc|Leyendo estado de la etapa de arranque...
+efi.read-failed|mt|fad611ec|No se pudo leer el estado de la etapa.

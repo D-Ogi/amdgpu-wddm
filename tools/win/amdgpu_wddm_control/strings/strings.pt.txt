@@ -1448,3 +1448,46 @@ tuner.limit.off|mt|04306f74|O ajuste do processador está desligado, então vale
 search.graphics.cpu-limit|mt|c90220a5|Limite de temperatura do processador
 search.graphics.cpu-limit.terms|mt|8aa04853|temperatura da CPU|temp da CPU|throttling|limite térmico|Tctl|quente|superaquecimento|temperatura do processador
 help.setting.cpu-limit|mt|e792ee1c|A temperatura em que o processador reduz a própria velocidade. Com o chip gráfico também trabalhando, a temperatura pode passar dela em 2 a 3 °C ou mais e continuar subindo, então escolha um limite pelo menos 3 °C abaixo da temperatura mais alta que você aceita. Uma alteração roda como um teste que volta sozinho até você mantê-la.
+
+# ---- EFI boot stage management (docs/design/efi-stage-management.md) ----
+efi.title|mt|c4ebac91|Estagio de inicializacao
+efi.intro|mt|c5522d32|Gerencia o estagio de inicializacao na particao do sistema, sua rota de arranque e o estado de seguranca.
+efi.version|mt|26d78360|Versao do estagio
+efi.version.none|mt|d177cdc0|Nao instalado
+efi.version.unknown|mt|b2185a9b|Instalado (versao desconhecida)
+efi.route|mt|a3aea1d4|Rota de inicializacao
+efi.route.stage-permanent|mt|091d8881|Pelo estagio de inicializacao
+efi.route.stage-onetime|mt|eb15373f|Proximo reinicio pelo estagio de inicializacao
+efi.route.windows-direct|mt|dd725c75|Inicio direto do Windows
+efi.route.usb-default|mt|96827807|Midia de inicializacao USB
+efi.route.needs-repair|mt|19fbe705|Precisa de reparo (entrada do Windows em primeiro)
+efi.route.unknown|mt|b764cdc0|Desconhecido
+efi.sb|mt|208b86c7|Inicializacao Segura
+efi.sb.p6-user-project|mt|017f7fab|Ativado (chaves do projeto ativas)
+efi.sb.p6-setup|mt|848bd23b|Pronto para configurar (Modo Setup)
+efi.sb.p6-user-other|mt|210682bb|Ativado (outras chaves ativas)
+efi.sb.stock|mt|8a968356|Indisponivel no firmware padrao da placa
+efi.sb.legacy|mt|d9baa878|Indisponivel (modo legado)
+efi.sb.unknown|mt|b764cdc0|Desconhecido
+efi.tpm|mt|ada015bc|TPM de pre-inicializacao
+efi.tpm.confirmed|mt|2f09cd3e|Confirmado nesta inicializacao
+efi.tpm.not-active|mt|4aa15ed7|Nao ativo nesta inicializacao
+efi.tpm.needs-admin|mt|0664fed8|Requer administrador para leitura
+efi.tpm.unavailable|mt|67a926f7|Indisponivel
+efi.btn.refresh|mt|0e916101|Atualizar
+efi.btn.repair-files|mt|a6bbe9fd|Atualizar ou reparar arquivos do estagio
+efi.btn.enable-route|mt|c59f79f9|Iniciar pelo estagio de inicializacao
+efi.btn.repair-route|mt|90fa1867|Reparar rota do estagio
+efi.btn.remove-route|mt|7dbfbab9|Mudar para inicio direto do Windows
+efi.plan.title|mt|e6b92ed5|Alteracao do estagio de inicializacao
+efi.plan.repair-files|mt|7bff0d7c|Atualizar ou reparar os arquivos do estagio na particao do sistema. O estado salvo do TPM sera mantido.
+efi.plan.enable-route|mt|a27dbbb5|Adicionar uma entrada unica de inicializacao para o estagio antes do Windows. Ela so se torna permanente apos inicio confirmado.
+efi.plan.repair-route|mt|89615749|Restaurar a entrada do estagio de inicializacao antes do Windows.
+efi.plan.remove-route|mt|5cff9139|Remover a entrada do estagio de inicializacao para que o Windows inicie diretamente.
+efi.plan.restart|mt|c2802110|A alteracao entra em vigor na proxima reinicializacao do Windows.
+efi.working|mt|19a5a416|Atualizando estagio de inicializacao...
+efi.done|mt|a408f2c7|Estagio de inicializacao atualizado.
+efi.failed|mt|b54b6f1d|A atualizacao do estagio nao foi concluida.
+efi.cancelled|mt|fa2572d7|Cancelado: permissao de administrador nao concedida.
+efi.reading|mt|818f9ffc|Lendo estado do estagio de inicializacao...
+efi.read-failed|mt|fad611ec|Nao foi possivel ler o estado do estagio.

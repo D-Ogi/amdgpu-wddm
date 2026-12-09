@@ -372,6 +372,7 @@ namespace AmdgpuWddmControl
             _explainId = null;
             ShowPage(page, anchor, true);
             if (page == "system") ReadSystemTuning();
+            if (page == "driver" && _efiStage == null) ReadEfiStage();
             if (page == "graphics") RefreshRocmStates();
         }
 
@@ -384,6 +385,7 @@ namespace AmdgpuWddmControl
             _explainId = null;
             ShowPage(p.Page, null, true);
             if (p.Page == "system") ReadSystemTuning();
+            if (p.Page == "driver" && _efiStage == null) ReadEfiStage();
             if (p.Page == "graphics") RefreshRocmStates();
             _content.AutoScrollPosition = new Point(0, p.Scroll);
         }

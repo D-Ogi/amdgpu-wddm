@@ -1434,3 +1434,46 @@ tuner.limit.off|mt|04306f74|Strojenie procesora jest wyłączone, więc obowiąz
 search.graphics.cpu-limit|mt|c90220a5|Limit temperatury procesora
 search.graphics.cpu-limit.terms|mt|8aa04853|temperatura procesora|temperatura CPU|throttling|dławienie|limit termiczny|Tctl|gorący|przegrzewanie
 help.setting.cpu-limit|mt|e792ee1c|Temperatura, przy której procesor sam zwalnia. Gdy pracuje też układ graficzny, temperatura może przekroczyć ten limit o 2 do 3 °C lub więcej i dalej rosnąć, dlatego wybierz limit co najmniej o 3 °C niższy od najwyższej temperatury, jaką akceptujesz. Zmiana działa jako test, który sam się wycofuje, dopóki jej nie zachowasz.
+
+# ---- EFI boot stage management (docs/design/efi-stage-management.md) ----
+efi.title|mt|c4ebac91|Etap rozruchu
+efi.intro|mt|c5522d32|Zarzadza etapem rozruchu na partycji systemowej, trasa uruchamiania i stanem zabezpieczen przed startem.
+efi.version|mt|26d78360|Wersja etapu
+efi.version.none|mt|d177cdc0|Nie zainstalowano
+efi.version.unknown|mt|b2185a9b|Zainstalowano (nieznana wersja)
+efi.route|mt|a3aea1d4|Trasa uruchamiania
+efi.route.stage-permanent|mt|091d8881|Przez etap rozruchu
+efi.route.stage-onetime|mt|eb15373f|Nastepny restart przez etap rozruchu
+efi.route.windows-direct|mt|dd725c75|Bezposredni start Windows
+efi.route.usb-default|mt|96827807|Nosnik startowy USB
+efi.route.needs-repair|mt|19fbe705|Wymaga naprawy (wpis Windows jest pierwszy)
+efi.route.unknown|mt|b764cdc0|Nieznany
+efi.sb|mt|208b86c7|Bezpieczny rozruch
+efi.sb.p6-user-project|mt|017f7fab|Wlaczony (klucze projektu aktywne)
+efi.sb.p6-setup|mt|848bd23b|Gotowy do konfiguracji (tryb Setup)
+efi.sb.p6-user-other|mt|210682bb|Wlaczony (aktywne inne klucze)
+efi.sb.stock|mt|8a968356|Niedostepny w fabrycznym oprogramowaniu plyty
+efi.sb.legacy|mt|d9baa878|Niedostepny (starszy tryb rozruchu)
+efi.sb.unknown|mt|b764cdc0|Nieznany
+efi.tpm|mt|ada015bc|TPM przed startem
+efi.tpm.confirmed|mt|2f09cd3e|Potwierdzony przy tym starcie
+efi.tpm.not-active|mt|4aa15ed7|Nieaktywny przy tym starcie
+efi.tpm.needs-admin|mt|0664fed8|Wymaga administratora do odczytu
+efi.tpm.unavailable|mt|67a926f7|Niedostepny
+efi.btn.refresh|mt|0e916101|Odswiez
+efi.btn.repair-files|mt|a6bbe9fd|Zaktualizuj lub napraw pliki etapu
+efi.btn.enable-route|mt|c59f79f9|Uruchamiaj przez etap rozruchu
+efi.btn.repair-route|mt|90fa1867|Napraw trase etapu rozruchu
+efi.btn.remove-route|mt|7dbfbab9|Przelacz na bezposredni start Windows
+efi.plan.title|mt|e6b92ed5|Zmiana etapu rozruchu
+efi.plan.repair-files|mt|7bff0d7c|Zaktualizuj lub napraw pliki etapu rozruchu na partycji systemowej. Zapisany stan TPM pozostanie zachowany.
+efi.plan.enable-route|mt|a27dbbb5|Dodaj jednorazowy wpis rozruchowy etapu przed Windows. Stanie sie staly dopiero po potwierdzonym starcie.
+efi.plan.repair-route|mt|89615749|Przywroc wpis rozruchowy etapu rozruchu przed Windows.
+efi.plan.remove-route|mt|5cff9139|Usun wpis etapu rozruchu, aby Windows uruchamial sie bezposrednio.
+efi.plan.restart|mt|c2802110|Zmiana zacznie dzialac po nastepnym ponownym uruchomieniu Windows.
+efi.working|mt|19a5a416|Aktualizowanie etapu rozruchu...
+efi.done|mt|a408f2c7|Zaktualizowano etap rozruchu.
+efi.failed|mt|b54b6f1d|Aktualizacja etapu rozruchu nie powiodla sie.
+efi.cancelled|mt|fa2572d7|Anulowano: nie przyznano uprawnien administratora.
+efi.reading|mt|818f9ffc|Odczytywanie stanu etapu rozruchu...
+efi.read-failed|mt|fad611ec|Nie udalo sie odczytac stanu etapu rozruchu.

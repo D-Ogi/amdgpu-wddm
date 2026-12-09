@@ -1451,3 +1451,46 @@ tuner.limit.off|src|-|Processor tuning is off, so the processor’s own limit of
 search.graphics.cpu-limit|src|-|Processor temperature limit
 search.graphics.cpu-limit.terms|src|-|CPU temperature|CPU temp|throttling|thermal limit|Tctl|hot|overheating
 help.setting.cpu-limit|src|-|The temperature at which the processor slows itself down. With the graphics chip also at work, the temperature can go 2 to 3 °C or more above it and keep rising, so choose a limit at least 3 °C below the highest temperature you accept. A change runs as a test that comes back by itself until you keep it.
+
+# ---- EFI boot stage management (docs/design/efi-stage-management.md) ----
+efi.title|src|-|Boot stage
+efi.intro|src|-|Manages the startup stage on the system partition, its boot route, and pre-start security state.
+efi.version|src|-|Stage version
+efi.version.none|src|-|Not installed
+efi.version.unknown|src|-|Installed (version unknown)
+efi.route|src|-|Start route
+efi.route.stage-permanent|src|-|Through the boot stage
+efi.route.stage-onetime|src|-|Next restart through the boot stage
+efi.route.windows-direct|src|-|Direct Windows start
+efi.route.usb-default|src|-|USB startup medium
+efi.route.needs-repair|src|-|Needs repair (Windows start entry is first)
+efi.route.unknown|src|-|Unknown
+efi.sb|src|-|Secure Boot
+efi.sb.p6-user-project|src|-|On (project keys active)
+efi.sb.p6-setup|src|-|Ready to set up (Setup Mode)
+efi.sb.p6-user-other|src|-|On (other keys active)
+efi.sb.stock|src|-|Not available on stock board firmware
+efi.sb.legacy|src|-|Not available (legacy startup mode)
+efi.sb.unknown|src|-|Unknown
+efi.tpm|src|-|Pre-start TPM
+efi.tpm.confirmed|src|-|Confirmed at this start
+efi.tpm.not-active|src|-|Not active at this start
+efi.tpm.needs-admin|src|-|Needs administrator to read
+efi.tpm.unavailable|src|-|Not available
+efi.btn.refresh|src|-|Refresh
+efi.btn.repair-files|src|-|Update or repair stage files
+efi.btn.enable-route|src|-|Start through the boot stage
+efi.btn.repair-route|src|-|Repair stage start route
+efi.btn.remove-route|src|-|Switch to direct Windows start
+efi.plan.title|src|-|Boot stage change
+efi.plan.repair-files|src|-|Update or repair the boot stage files on the system partition. Saved TPM state is kept.
+efi.plan.enable-route|src|-|Add a one-time startup entry for the boot stage before Windows. It becomes permanent only after a confirmed start.
+efi.plan.repair-route|src|-|Restore the boot stage startup entry ahead of Windows.
+efi.plan.remove-route|src|-|Remove the boot stage startup entry so Windows starts directly.
+efi.plan.restart|src|-|The change takes effect at the next restart of Windows.
+efi.working|src|-|Updating boot stage...
+efi.done|src|-|Boot stage updated.
+efi.failed|src|-|Boot stage update did not complete.
+efi.cancelled|src|-|Cancelled: administrator permission was not granted.
+efi.reading|src|-|Reading boot stage state...
+efi.read-failed|src|-|Could not read boot stage state.

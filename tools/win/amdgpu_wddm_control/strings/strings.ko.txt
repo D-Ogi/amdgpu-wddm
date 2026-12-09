@@ -1432,3 +1432,46 @@ tuner.limit.off|mt|04306f74|프로세서 튜닝이 꺼져 있으므로 프로세
 search.graphics.cpu-limit|mt|c90220a5|프로세서 온도 제한
 search.graphics.cpu-limit.terms|mt|8aa04853|CPU 온도|온도|스로틀링|열 제한|Tctl|뜨거움|과열
 help.setting.cpu-limit|mt|e792ee1c|프로세서가 스스로 속도를 낮추는 온도입니다. 그래픽 칩도 함께 작동하면 온도가 이 값보다 2에서 3 °C 이상 높아지고 계속 오를 수 있으므로, 허용할 수 있는 최고 온도보다 최소 3 °C 낮은 제한을 고르세요. 변경은 유지할 때까지 스스로 되돌아오는 테스트로 실행됩니다.
+
+# ---- EFI boot stage management (docs/design/efi-stage-management.md) ----
+efi.title|mt|c4ebac91|부팅 스테이지
+efi.intro|mt|c5522d32|시스템 파티션의 부팅 스테이지, 시작 경로 및 시작 전 보안 상태를 관리합니다.
+efi.version|mt|26d78360|스테이지 버전
+efi.version.none|mt|d177cdc0|설치되지 않음
+efi.version.unknown|mt|b2185a9b|설치됨 (버전 알 수 없음)
+efi.route|mt|a3aea1d4|시작 경로
+efi.route.stage-permanent|mt|091d8881|부팅 스테이지 경유
+efi.route.stage-onetime|mt|eb15373f|다음 재시작 시 부팅 스테이지 경유
+efi.route.windows-direct|mt|dd725c75|Windows 직접 시작
+efi.route.usb-default|mt|96827807|USB 시작 미디어
+efi.route.needs-repair|mt|19fbe705|복구 필요 (Windows 시작 항목이 우선임)
+efi.route.unknown|mt|b764cdc0|알 수 없음
+efi.sb|mt|208b86c7|보안 부팅
+efi.sb.p6-user-project|mt|017f7fab|켜짐 (프로젝트 키 활성)
+efi.sb.p6-setup|mt|848bd23b|설정 준비됨 (설정 모드)
+efi.sb.p6-user-other|mt|210682bb|켜짐 (다른 키 활성)
+efi.sb.stock|mt|8a968356|기본 보드 펌웨어에서 사용 불가
+efi.sb.legacy|mt|d9baa878|사용 불가 (레거시 시작 모드)
+efi.sb.unknown|mt|b764cdc0|알 수 없음
+efi.tpm|mt|ada015bc|시작 전 TPM
+efi.tpm.confirmed|mt|2f09cd3e|이번 시작에서 확인됨
+efi.tpm.not-active|mt|4aa15ed7|이번 시작에서 비활성
+efi.tpm.needs-admin|mt|0664fed8|읽으려면 관리자 권한 필요
+efi.tpm.unavailable|mt|67a926f7|사용 불가
+efi.btn.refresh|mt|0e916101|새로 고침
+efi.btn.repair-files|mt|a6bbe9fd|스테이지 파일 업데이트 또는 복구
+efi.btn.enable-route|mt|c59f79f9|부팅 스테이지로 시작
+efi.btn.repair-route|mt|90fa1867|스테이지 시작 경로 복구
+efi.btn.remove-route|mt|7dbfbab9|Windows 직접 시작으로 전환
+efi.plan.title|mt|e6b92ed5|부팅 스테이지 변경
+efi.plan.repair-files|mt|7bff0d7c|시스템 파티션의 부팅 스테이지 파일을 업데이트하거나 복구합니다. 저장된 TPM 상태는 유지됩니다.
+efi.plan.enable-route|mt|a27dbbb5|Windows 앞에 부팅 스테이지 일회성 시작 항목을 추가합니다. 확인된 시작 이후에만 영구 적용됩니다.
+efi.plan.repair-route|mt|89615749|Windows 앞에 부팅 스테이지 시작 항목을 복원합니다.
+efi.plan.remove-route|mt|5cff9139|Windows가 직접 시작되도록 부팅 스테이지 시작 항목을 제거합니다.
+efi.plan.restart|mt|c2802110|이 변경 사항은 다음 Windows 재시작 시 적용됩니다.
+efi.working|mt|19a5a416|부팅 스테이지 업데이트 중...
+efi.done|mt|a408f2c7|부팅 스테이지를 업데이트했습니다.
+efi.failed|mt|b54b6f1d|부팅 스테이지 업데이트를 완료하지 못했습니다.
+efi.cancelled|mt|fa2572d7|취소됨: 관리자 권한이 부여되지 않았습니다.
+efi.reading|mt|818f9ffc|부팅 스테이지 상태를 읽는 중...
+efi.read-failed|mt|fad611ec|부팅 스테이지 상태를 읽을 수 없습니다.

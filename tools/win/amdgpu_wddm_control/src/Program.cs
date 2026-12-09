@@ -76,6 +76,7 @@ namespace AmdgpuWddmControl
             if (args.Length == 1 && args[0] == "--startup-diagnostics-worker") return StartupDiagnostics.Worker();
             if (args.Length == 1 && args[0] == "--version") { Console.WriteLine(ProductName + " " + VersionText); return 0; }
             if (args.Length > 0 && args[0] == "--bc250-board-memory-action") return UmaActions.Run(args);
+            if (args.Length > 0 && args[0] == EfiStageControl.CliSwitch) return EfiStageActions.Run(args);
             if (args.Length > 0 && args[0] == "--status") return Status(args);
             if (args.Length > 0 && args[0] == "--action") return Dispatch(args);
             if (args.Length > 0 && args[0] == "--system-tuning") return Dispatch(args);

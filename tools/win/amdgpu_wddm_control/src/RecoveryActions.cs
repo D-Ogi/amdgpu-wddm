@@ -103,7 +103,11 @@ namespace AmdgpuWddmControl
             ReadHardwarePointer(s);
             ReadGameLog(s);
             // An elevated --status shows the boot settings of the full-resolution start too (ScaledStart.cs).
-            if (observer == "status" && Program.IsElevated()) s.Bcd = Boot.Read();
+            if (observer == "status" && Program.IsElevated())
+            {
+                s.Bcd = Boot.Read();
+                try { s.EfiStage = EfiStageActions.ReadSnapshot(); } catch (Exception) { }
+            }
             using (var k = Registry.LocalMachine.OpenSubKey(Recovery.RouterPath))
             {
                 s.RouterInstalled = k != null;
@@ -585,6 +589,7 @@ namespace AmdgpuWddmControl
             foreach (var l in Recovery.Describe(s))
                 w.AppendLine("  [" + l.Severity + "] " + l.Topic + ": " + l.Text + (l.Action != null ? "  -> recommended: " + l.Action : ""));
             if (s.Bcd != null) w.AppendLine("boot settings: " + ScaledStart.StatusText(s.Bcd));
+            if (s.EfiStage != null) w.AppendLine("efi stage: " + EfiStageControl.StatusText(s.EfiStage));
             return w.ToString();
         }
 

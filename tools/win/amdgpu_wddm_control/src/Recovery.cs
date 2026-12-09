@@ -117,6 +117,8 @@ namespace AmdgpuWddmControl
         // The boot settings of Windows that the full-resolution start changes (ScaledStart.cs, BD-196). Null: not read,
         // which is every reading without administrator rights; the helper reads them for that action only.
         public BcdGlobalSettings Bcd { get; set; }
+        // EFI stage state (EfiStageControl.cs, docs/design/efi-stage-management.md). Null: not read.
+        public EfiStageSnapshot EfiStage { get; set; }
 
         public RecoverySnapshot() { Parameters = new Dictionary<string, long>(); DwmRoute = "unknown"; }
 
