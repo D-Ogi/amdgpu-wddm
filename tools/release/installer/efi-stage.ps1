@@ -105,7 +105,7 @@ function New-LiveEfiBcdRunner {
 }
 
 function New-LiveStageSignatureVerifier {
-    param([AmdgpuWddm.IFirmwareVariableProvider]$FirmwareProvider = $null)
+    param($FirmwareProvider = $null)
     Initialize-EfiStage
     $fwProv = $FirmwareProvider
     if ($null -eq $fwProv) { $fwProv = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
@@ -270,10 +270,10 @@ function Get-EfiSecureBootKeyPayloads {
 # Reads complete EFI stage status: TPM witness, ESP target, Layer 1 files, firmware/Secure Boot state, Layer 2 boot entry.
 function Get-EfiStageStatus {
     param(
-        [AmdgpuWddm.EspCandidate[]]$EspCandidates = $null,
-        [AmdgpuWddm.IFirmwareVariableProvider]$FirmwareProvider = $null,
-        [AmdgpuWddm.ITpmWitnessProvider]$TpmWitnessProvider = $null,
-        [AmdgpuWddm.IEfiBcdRunner]$BcdRunner = $null,
+        $EspCandidates = $null,
+        $FirmwareProvider = $null,
+        $TpmWitnessProvider = $null,
+        $BcdRunner = $null,
         [string]$ExpectedProjectPkSha256 = '',
         [byte[]]$ProjectKekCertDer = $null,
         [byte[]]$MicrosoftKekCertDer = $null,
@@ -281,8 +281,8 @@ function Get-EfiStageStatus {
     )
     Initialize-EfiStage
     $witness = [AmdgpuWddm.EfiStage]::ReadTpmWitness($TpmWitnessProvider)
-    if ($null -eq $EspCandidates) { $EspCandidates = @(Get-EfiEspCandidates) }
-    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($EspCandidates, $witness.WitnessVolume)
+    [AmdgpuWddm.EspCandidate[]]$candList = $(if ($null -eq $EspCandidates) { @(Get-EfiEspCandidates) } else { @($EspCandidates) })
+    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($candList, $witness.WitnessVolume)
     $fwProv = $FirmwareProvider
     if ($null -eq $fwProv) { $fwProv = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
     $fw = [AmdgpuWddm.EfiStage]::InspectFirmware($fwProv, $ExpectedProjectPkSha256, $ProjectKekCertDer, $MicrosoftKekCertDer, $StageSignerCertDer)
@@ -308,19 +308,19 @@ function Get-EfiStageStatus {
 # Orchestrates Layer 1 (files), optional Layer 3 (keys, with consent), and optional Layer 2 (boot entry, with consent).
 function Invoke-EfiStageInstall {
     param(
-        [Parameter(Mandatory)][AmdgpuWddm.EfiStagePayload]$Payload,
-        [AmdgpuWddm.EfiStageOptions]$Options = $null,
+        [Parameter(Mandatory)]$Payload,
+        $Options = $null,
         [bool]$EnableBootEntry = $false,
         [bool]$EnrollKeys = $false,
         [string]$BitLockerMode = '',
         [bool]$DryRun = $false,
-        [AmdgpuWddm.EspCandidate[]]$EspCandidates = $null,
-        [AmdgpuWddm.IFirmwareVariableProvider]$FirmwareProvider = $null,
-        [AmdgpuWddm.ITpmWitnessProvider]$TpmWitnessProvider = $null,
-        [AmdgpuWddm.IStageSignatureVerifier]$SignatureVerifier = $null,
-        [AmdgpuWddm.IEfiBcdRunner]$BcdRunner = $null,
-        [AmdgpuWddm.IBitLockerSuspender]$BitLockerSuspender = $null,
-        [AmdgpuWddm.ISecureBootKeyWriter]$KeyWriter = $null,
+        $EspCandidates = $null,
+        $FirmwareProvider = $null,
+        $TpmWitnessProvider = $null,
+        $SignatureVerifier = $null,
+        $BcdRunner = $null,
+        $BitLockerSuspender = $null,
+        $KeyWriter = $null,
         [System.Collections.Generic.IDictionary[string, byte[]]]$KeyPayloads = $null,
         [string]$ExpectedProjectPkSha256 = '',
         [byte[]]$ProjectKekCertDer = $null,
@@ -412,15 +412,15 @@ function Invoke-EfiStageInstall {
 function Invoke-EfiStageConfirmAndPromote {
     param(
         [bool]$DryRun = $false,
-        [AmdgpuWddm.EspCandidate[]]$EspCandidates = $null,
-        [AmdgpuWddm.ITpmWitnessProvider]$TpmWitnessProvider = $null,
-        [AmdgpuWddm.IEfiBcdRunner]$BcdRunner = $null
+        $EspCandidates = $null,
+        $TpmWitnessProvider = $null,
+        $BcdRunner = $null
     )
     Initialize-EfiStage
     $effectiveDryRun = [bool]($DryRun -or $script:DryRunMode)
     $witness = [AmdgpuWddm.EfiStage]::ReadTpmWitness($TpmWitnessProvider)
-    if ($null -eq $EspCandidates) { $EspCandidates = @(Get-EfiEspCandidates) }
-    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($EspCandidates, $witness.WitnessVolume)
+    [AmdgpuWddm.EspCandidate[]]$candList = $(if ($null -eq $EspCandidates) { @(Get-EfiEspCandidates) } else { @($EspCandidates) })
+    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($candList, $witness.WitnessVolume)
     $route = $(if ($espRes.Ok) { $espRes.MediaRoute } else { 'unknown' })
     $bcd = $BcdRunner
     if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
@@ -433,15 +433,15 @@ function Invoke-EfiStageRevert {
     param(
         [bool]$ConfirmRemoveTpmState = $false,
         [bool]$DryRun = $false,
-        [AmdgpuWddm.EspCandidate[]]$EspCandidates = $null,
-        [AmdgpuWddm.ITpmWitnessProvider]$TpmWitnessProvider = $null,
-        [AmdgpuWddm.IEfiBcdRunner]$BcdRunner = $null
+        $EspCandidates = $null,
+        $TpmWitnessProvider = $null,
+        $BcdRunner = $null
     )
     Initialize-EfiStage
     $effectiveDryRun = [bool]($DryRun -or $script:DryRunMode)
     $witness = [AmdgpuWddm.EfiStage]::ReadTpmWitness($TpmWitnessProvider)
-    if ($null -eq $EspCandidates) { $EspCandidates = @(Get-EfiEspCandidates) }
-    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($EspCandidates, $witness.WitnessVolume)
+    [AmdgpuWddm.EspCandidate[]]$candList = $(if ($null -eq $EspCandidates) { @(Get-EfiEspCandidates) } else { @($EspCandidates) })
+    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($candList, $witness.WitnessVolume)
     $out = [pscustomobject]@{
         ok = $false
         media_route = $espRes.MediaRoute

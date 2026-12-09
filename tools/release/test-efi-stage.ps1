@@ -433,6 +433,12 @@ try {
     Check (-not $blFailPlan.Ok -and $blFailPlan.Refusal -match 'failed to suspend BitLocker') 'BitLocker suspension failure blocks PCR 7 key write'
     $blHaveKey = [AmdgpuWddm.EfiStage]::PlanBitLocker('on', 'HaveKey', [AmdgpuWddm.EfiBitLockerChangeKind]::KeyEnrollmentPcr7)
     Check (-not $blHaveKey.SuspendRequired -and $blHaveKey.Action -ceq 'have-key') 'BitLocker HaveKey keeps protection active'
+
+    # 15. Cold-start Windows PowerShell 5.1 child process: Invoke-EfiStageRevert must bind cleanly before Initialize-EfiStage runs.
+    $efiScript = Join-Path $PSScriptRoot 'installer\efi-stage.ps1'
+    $coldCmd = ". '$efiScript'; `$r = Invoke-EfiStageRevert -DryRun `$true -EspCandidates @(); if (`$null -eq `$r) { exit 2 }; exit 0"
+    $coldOut = & powershell.exe -NoProfile -NonInteractive -Command $coldCmd 2>&1
+    Check ($LASTEXITCODE -eq 0) "cold-start PS 5.1 Invoke-EfiStageRevert binds without TypeNotFound (exit=$LASTEXITCODE, out=$($coldOut -join ' '))"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
