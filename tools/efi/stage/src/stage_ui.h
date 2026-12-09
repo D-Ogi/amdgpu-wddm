@@ -23,6 +23,13 @@ struct stage;
 #define NAGI_FULLBODY_WIDTH	192u
 #define NAGI_FULLBODY_HEIGHT	432u
 #define STAGE_UI_PAN_PCT	82u
+#define NAGI_IDLE_FRAMES	4u
+#define STAGE_UI_IDLE_F0_MS	1500u
+#define STAGE_UI_IDLE_F1_MS	150u
+#define STAGE_UI_IDLE_F2_MS	300u
+#define STAGE_UI_IDLE_F3_MS	350u
+#define STAGE_UI_IDLE_CYCLE_MS	(STAGE_UI_IDLE_F0_MS + STAGE_UI_IDLE_F1_MS + \
+				 STAGE_UI_IDLE_F2_MS + STAGE_UI_IDLE_F3_MS)
 
 /* UEFI 2.10 EFI_INPUT_KEY scan codes (Appendix B). */
 #define EFI_SCAN_UP		0x01u
@@ -40,6 +47,14 @@ enum nagi_pose {
 	NAGI_POSE_CAUTION = 2,
 	NAGI_POSE_POWER = 3,
 	NAGI_POSE_COUNT = 4
+};
+
+enum nagi_holiday_pose {
+	NAGI_HOLIDAY_POSE_DEFAULT = 0,
+	NAGI_HOLIDAY_POSE_SECURITY = 1,
+	NAGI_HOLIDAY_POSE_CAUTION = 2,
+	NAGI_HOLIDAY_POSE_POWER = 3,
+	NAGI_HOLIDAY_POSE_COUNT = 4
 };
 
 struct nagi_pose_art {
@@ -63,13 +78,14 @@ enum stage_ui_item {
 	STAGE_UI_ITEM_IOMMU = 6,
 	STAGE_UI_ITEM_LOG = 7,
 	STAGE_UI_ITEM_SPLASH = 8,
-	STAGE_UI_ITEM_TIMEOUT = 9,
-	STAGE_UI_ITEM_SAVE = 10,
-	STAGE_UI_ITEM_DISCARD = 11,
-	STAGE_UI_ITEM_SAFE_BOOT = 12,
-	STAGE_UI_ITEM_RESTORE_CMOS = 13,
-	STAGE_UI_ITEM_RESET = 14,
-	STAGE_UI_ITEM_COUNT = 15
+	STAGE_UI_ITEM_MASCOT = 9,
+	STAGE_UI_ITEM_TIMEOUT = 10,
+	STAGE_UI_ITEM_SAVE = 11,
+	STAGE_UI_ITEM_DISCARD = 12,
+	STAGE_UI_ITEM_SAFE_BOOT = 13,
+	STAGE_UI_ITEM_RESTORE_CMOS = 14,
+	STAGE_UI_ITEM_RESET = 15,
+	STAGE_UI_ITEM_COUNT = 16
 };
 
 enum stage_ui_modal {
@@ -125,6 +141,7 @@ struct stage_ui_state {
 	unsigned pulse_phase;			/* 0 = bright, 1 = soft dimmed Setup status dot */
 	int holiday_mode;			/* 1 when F9 Holiday Easter Egg theme is active */
 	unsigned snow_frame;			/* deterministic snowfall animation tick counter */
+	unsigned idle_elapsed_ms;		/* Setup normal-mode DEFAULT idle animation clock (mod cycle) */
 	char error_title[48];
 	char error_msg[64];
 };
@@ -147,14 +164,20 @@ struct stage_ui_io {
 /* Returns embedded portrait metadata for pose, or NULL if out of range. */
 const struct nagi_pose_art *stage_ui_art_get(enum nagi_pose pose);
 
+/* Returns embedded Holiday portrait metadata for pose, or NULL if out of range. */
+const struct nagi_pose_art *stage_ui_holiday_art_get(enum nagi_holiday_pose pose);
+
+/* Returns embedded Setup idle animation frame metadata (0..NAGI_IDLE_FRAMES-1), or NULL if out of range. */
+const struct nagi_pose_art *stage_ui_idle_art_get(unsigned frame);
+
 /* Returns embedded 192x432 full-body pan strip metadata. */
 const struct nagi_pose_art *stage_ui_fullbody_art_get(void);
 
 /* Returns embedded 192x432 Holiday full-body pan strip metadata. */
 const struct nagi_pose_art *stage_ui_holiday_fullbody_art_get(void);
 
-/* Returns embedded 192x192 Holiday bust portrait metadata. */
-const struct nagi_pose_art *stage_ui_holiday_bust_art_get(void);
+/* Pure idle animation frame selector (0..3) over the 2300 ms blink/breeze cycle. */
+unsigned stage_ui_idle_frame(unsigned elapsed_ms);
 
 /* Decodes PackBits-style RLE into dst (exact dst_bytes). Returns 1 on success, 0 on malformed input. */
 int stage_ui_rle_decode(const unsigned char *src, size_t src_bytes, unsigned char *dst, size_t dst_bytes);

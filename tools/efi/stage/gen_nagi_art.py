@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Generate embedded Nagi reactive portraits and full-body pan strip for bc250-stage.
+"""Generate embedded Nagi reactive portraits, idle frames, and full-body pan strips for bc250-stage.
 
-Reads a 2x2 pose sheet (default, security, caution, power) and an optional
-full-body standing portrait, quantizes each asset to a 128-color FASTOCTREE
-palette with index 0 fixed to #0E131D, encodes each with PackBits-style byte
-RLE, verifies round-trip decoding, and writes a C header suitable for
-freestanding UEFI builds.
+Reads the 2x2 normal pose sheet, 2x2 holiday pose sheet, 4 pixel-locked idle
+frames, and full-body standing portraits; quantizes poses and strips to
+per-asset 128-color FASTOCTREE palettes and the 4 idle frames to a single
+shared 128-color FASTOCTREE palette (index 0 fixed to canvas bg); encodes each
+with PackBits-style byte RLE; verifies round-trip decoding; and writes a C
+header suitable for freestanding UEFI builds.
 
 Usage:
     python tools/efi/stage/gen_nagi_art.py --source <poses-2x2.jpg> \
         --fullbody <fullbody.jpg> \
         --holiday-fullbody <holiday-fullbody.jpg> \
-        --holiday-bust <holiday-bust.jpg> \
+        --holiday-poses <holiday-poses-2x2.jpg> \
+        --idle-frames <f1.png> <f2.png> <f3.png> <f4.png> \
         --out tools/efi/stage/src/stage_ui_art.generated.h
 """
 from __future__ import annotations
@@ -30,14 +32,23 @@ HOLIDAY_BG_RGB = (0x16, 0x0D, 0x12)
 MARGIN_OUTER = 14
 MARGIN_MID = 10
 SNAP_THRESH = 8
-HOLIDAY_BUST_MARGIN = 8
+HOLIDAY_SNAP_THRESH = 10
+HOLIDAY_QUAD_INSET = 2
 BBOX_THRESH = 14
+IDLE_FRAME_COUNT = 4
 
 POSES = (
     ("default", "NAGI_POSE_DEFAULT"),
     ("security", "NAGI_POSE_SECURITY"),
     ("caution", "NAGI_POSE_CAUTION"),
     ("power", "NAGI_POSE_POWER"),
+)
+
+HOLIDAY_POSES = (
+    ("default", "NAGI_HOLIDAY_POSE_DEFAULT"),
+    ("security", "NAGI_HOLIDAY_POSE_SECURITY"),
+    ("caution", "NAGI_HOLIDAY_POSE_CAUTION"),
+    ("power", "NAGI_HOLIDAY_POSE_POWER"),
 )
 
 
@@ -233,14 +244,78 @@ def encode_fullbody(
     return quantize_and_rle(framed, FULLBODY_W, FULLBODY_H, bg_rgb=bg_rgb)
 
 
-def encode_holiday_bust(img: Image.Image) -> tuple[list[tuple[int, int, int]], bytes]:
-    """Trim tiny edge margin, resize to 192x192, quantize (index 0 = #160D12), and RLE-encode."""
-    w, h = img.size
-    m = HOLIDAY_BUST_MARGIN
-    cropped = img.crop((m, m, w - m, h - m)) if w > 2 * m and h > 2 * m else img
+def encode_holiday_pose(panel: Image.Image) -> tuple[list[tuple[int, int, int]], bytes]:
+    """Quantize one 192x192 holiday pose to 128 colors (index 0 = #160D12) and RLE-encode."""
     return quantize_and_rle(
-        cropped, TARGET_SIZE, TARGET_SIZE, bg_rgb=HOLIDAY_BG_RGB, snap_thresh=10
+        panel,
+        TARGET_SIZE,
+        TARGET_SIZE,
+        bg_rgb=HOLIDAY_BG_RGB,
+        snap_thresh=HOLIDAY_SNAP_THRESH,
     )
+
+
+def encode_idle_frames(
+    frames: list[Image.Image],
+    bg_rgb: tuple[int, int, int] = BG_RGB,
+    snap_thresh: int = SNAP_THRESH,
+) -> tuple[list[tuple[int, int, int]], list[bytes]]:
+    """Quantize 4 pixel-locked idle frames to 192x192 using ONE shared 128-color
+    FASTOCTREE palette (index 0 = bg_rgb) and RLE-encode each frame."""
+    if len(frames) != IDLE_FRAME_COUNT:
+        raise ValueError(f"expected {IDLE_FRAME_COUNT} idle frames, got {len(frames)}")
+
+    resized = [
+        snap_bg(
+            im.resize((TARGET_SIZE, TARGET_SIZE), Image.Resampling.LANCZOS),
+            bg_rgb=bg_rgb,
+            thresh=snap_thresh,
+        )
+        for im in frames
+    ]
+
+    # Build a combined strip so FASTOCTREE derives a single shared palette across all 4 frames.
+    strip = Image.new("RGB", (TARGET_SIZE * IDLE_FRAME_COUNT, TARGET_SIZE), bg_rgb)
+    for idx, im in enumerate(resized):
+        strip.paste(im, (idx * TARGET_SIZE, 0))
+
+    q = strip.quantize(
+        colors=PALETTE_COLORS - 1,
+        method=Image.Quantize.FASTOCTREE,
+        dither=Image.Dither.NONE,
+    )
+    raw_pal = q.getpalette()[: (PALETTE_COLORS - 1) * 3]
+    pal = [bg_rgb] + [
+        (raw_pal[i], raw_pal[i + 1], raw_pal[i + 2])
+        for i in range(0, len(raw_pal), 3)
+    ]
+    while len(pal) < PALETTE_COLORS:
+        pal.append(bg_rgb)
+
+    pal_img = Image.new("P", (1, 1))
+    flat_pal: list[int] = []
+    for r, g, b in pal:
+        flat_pal.extend([r, g, b])
+    while len(flat_pal) < 768:
+        flat_pal.extend(bg_rgb)
+    pal_img.putpalette(flat_pal)
+
+    expected = TARGET_SIZE * TARGET_SIZE
+    encoded_frames: list[bytes] = []
+    for im in resized:
+        mapped = im.quantize(palette=pal_img, dither=Image.Dither.NONE)
+        raw = bytes(mapped.getdata())
+        if len(raw) != expected:
+            raise ValueError(f"unexpected idle frame pixel count: {len(raw)}")
+        if any(b >= PALETTE_COLORS for b in raw):
+            raise ValueError("quantized idle pixel index out of 128-color range")
+        comp = rle_encode(raw)
+        dec = rle_decode(comp, expected)
+        if dec != raw:
+            raise ValueError("idle frame RLE round-trip mismatch")
+        encoded_frames.append(comp)
+
+    return pal, encoded_frames
 
 
 def encode_blank(
@@ -271,18 +346,20 @@ def format_palette(pal: list[tuple[int, int, int]]) -> str:
 
 def generate_header(
     encoded: list[tuple[str, str, list[tuple[int, int, int]], bytes]],
+    holiday_encoded: list[tuple[str, str, list[tuple[int, int, int]], bytes]],
+    idle_frames: tuple[list[tuple[int, int, int]], list[bytes]],
     fullbody: tuple[list[tuple[int, int, int]], bytes],
     holiday_fullbody: tuple[list[tuple[int, int, int]], bytes],
-    holiday_bust: tuple[list[tuple[int, int, int]], bytes],
 ) -> str:
+    idle_pal, idle_comps = idle_frames
     fb_pal, fb_comp = fullbody
     hfb_pal, hfb_comp = holiday_fullbody
-    hb_pal, hb_comp = holiday_bust
     parts = [
         "/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */",
         "/*",
-        " * Embedded 192x192 Nagi reactive portraits, 192x432 full-body pan strip,",
-        " * and optional F9 Holiday Easter Egg assets for the BC-250 stage GOP UI.",
+        " * Embedded 192x192 Nagi reactive portraits, 4-frame Setup idle animation,",
+        " * 4-pose F9 Holiday reactive portraits, and 192x432 full-body pan strips",
+        " * for the BC-250 stage GOP UI.",
         " * Generated by tools/efi/stage/gen_nagi_art.py - do not edit by hand.",
         " *",
         " * Each asset uses a 128-color RGB palette (index 0 = canvas bg) and PackBits-style",
@@ -321,10 +398,56 @@ def generate_header(
     parts.append("};")
     parts.append("")
 
+    for name, _enum_name, pal, comp in holiday_encoded:
+        parts.append(
+            f"static const unsigned char nagi_holiday_pal_{name}[{PALETTE_COLORS}][3] = {{"
+        )
+        parts.append(format_palette(pal))
+        parts.append("};")
+        parts.append("")
+        parts.append(
+            f"static const unsigned char nagi_holiday_rle_{name}[{len(comp)}] = {{"
+        )
+        parts.append(format_byte_array(comp))
+        parts.append("};")
+        parts.append("")
+
+    parts.append(
+        "static const struct nagi_pose_art nagi_holiday_pose_table[NAGI_HOLIDAY_POSE_COUNT] = {"
+    )
+    for name, enum_name, _pal, comp in holiday_encoded:
+        parts.append(
+            f"\t[{enum_name}] = {{ nagi_holiday_pal_{name}, nagi_holiday_rle_{name}, {len(comp)}u }},"
+        )
+    parts.append("};")
+    parts.append("")
+
+    parts.append(
+        f"static const unsigned char nagi_idle_pal[{PALETTE_COLORS}][3] = {{"
+    )
+    parts.append(format_palette(idle_pal))
+    parts.append("};")
+    parts.append("")
+    for idx, comp in enumerate(idle_comps):
+        parts.append(
+            f"static const unsigned char nagi_idle_rle_{idx}[{len(comp)}] = {{"
+        )
+        parts.append(format_byte_array(comp))
+        parts.append("};")
+        parts.append("")
+    parts.append(
+        "static const struct nagi_pose_art nagi_idle_table[NAGI_IDLE_FRAMES] = {"
+    )
+    for idx, comp in enumerate(idle_comps):
+        parts.append(
+            f"\t[{idx}u] = {{ nagi_idle_pal, nagi_idle_rle_{idx}, {len(comp)}u }},"
+        )
+    parts.append("};")
+    parts.append("")
+
     for sym, pal, comp in (
         ("nagi_fullbody", fb_pal, fb_comp),
         ("nagi_holiday_fullbody", hfb_pal, hfb_comp),
-        ("nagi_holiday_bust", hb_pal, hb_comp),
     ):
         parts.append(f"static const unsigned char {sym}_pal[{PALETTE_COLORS}][3] = {{")
         parts.append(format_palette(pal))
@@ -348,13 +471,13 @@ def generate_header(
 def main() -> int:
     default_out = Path(__file__).resolve().parent / "src" / "stage_ui_art.generated.h"
     parser = argparse.ArgumentParser(
-        description="Generate stage_ui_art.generated.h from a 2x2 Nagi pose sheet and optional full-body/holiday art."
+        description="Generate stage_ui_art.generated.h from Nagi pose sheets, idle frames, and full-body strips."
     )
     parser.add_argument(
         "--source",
         required=True,
         type=Path,
-        help="Path to the 2x2 source pose image.",
+        help="Path to the 2x2 normal source pose image.",
     )
     parser.add_argument(
         "--fullbody",
@@ -369,10 +492,18 @@ def main() -> int:
         help="Optional path to the full-body Holiday Easter Egg portrait.",
     )
     parser.add_argument(
-        "--holiday-bust",
+        "--holiday-poses",
         default=None,
         type=Path,
-        help="Optional path to the 1:1 Holiday Easter Egg bust portrait.",
+        help="Optional path to the 2x2 Holiday reactive pose sheet (4 equal quadrants on #160D12).",
+    )
+    parser.add_argument(
+        "--idle-frames",
+        nargs=IDLE_FRAME_COUNT,
+        default=None,
+        type=Path,
+        metavar=("F1", "F2", "F3", "F4"),
+        help="Optional paths to 4 pixel-locked idle animation frames on #0E131D.",
     )
     parser.add_argument(
         "--out",
@@ -400,8 +531,53 @@ def main() -> int:
         pose_bytes = len(comp) + len(pal) * 3
         total_bytes += pose_bytes
         print(
-            f"pose {name:8s}: rle={len(comp):5d} B + pal={len(pal) * 3} B = {pose_bytes:5d} B"
+            f"pose {name:8s}    : rle={len(comp):5d} B + pal={len(pal) * 3:3d} B = {pose_bytes:5d} B"
         )
+
+    holiday_encoded = []
+    if args.holiday_poses is not None:
+        him = Image.open(args.holiday_poses).convert("RGB")
+        hw, hh = him.size
+        hhw, hhh = hw // 2, hh // 2
+        m = HOLIDAY_QUAD_INSET
+        hboxes = [
+            (m, m, hhw - m, hhh - m),
+            (hhw + m, m, hw - m, hhh - m),
+            (m, hhh + m, hhw - m, hh - m),
+            (hhw + m, hhh + m, hw - m, hh - m),
+        ]
+        for (name, enum_name), box in zip(HOLIDAY_POSES, hboxes):
+            pal, comp = encode_holiday_pose(him.crop(box))
+            holiday_encoded.append((name, enum_name, pal, comp))
+            pose_bytes = len(comp) + len(pal) * 3
+            total_bytes += pose_bytes
+            print(
+                f"holiday {name:8s} : rle={len(comp):5d} B + pal={len(pal) * 3:3d} B = {pose_bytes:5d} B"
+            )
+    else:
+        for name, enum_name in HOLIDAY_POSES:
+            pal, comp = encode_blank(TARGET_SIZE, TARGET_SIZE, HOLIDAY_BG_RGB)
+            holiday_encoded.append((name, enum_name, pal, comp))
+            pose_bytes = len(comp) + len(pal) * 3
+            total_bytes += pose_bytes
+            print(
+                f"holiday {name:8s} : rle={len(comp):5d} B + pal={len(pal) * 3:3d} B = {pose_bytes:5d} B (blank)"
+            )
+
+    if args.idle_frames is not None:
+        idle_imgs = [Image.open(p).convert("RGB") for p in args.idle_frames]
+        idle_pal, idle_comps = encode_idle_frames(idle_imgs)
+    else:
+        idle_pal = [BG_RGB] * PALETTE_COLORS
+        idle_comps = [rle_encode(bytes(TARGET_SIZE * TARGET_SIZE))] * IDLE_FRAME_COUNT
+    idle_rle_sum = sum(len(c) for c in idle_comps)
+    idle_bytes = idle_rle_sum + len(idle_pal) * 3
+    total_bytes += idle_bytes
+    for idx, comp in enumerate(idle_comps):
+        print(f"idle frame {idx}     : rle={len(comp):5d} B (shared pal)")
+    print(
+        f"idle total (4f)  : rle={idle_rle_sum:5d} B + pal={len(idle_pal) * 3:3d} B = {idle_bytes:5d} B"
+    )
 
     if args.fullbody is not None:
         fb_pal, fb_comp = encode_fullbody(
@@ -412,7 +588,7 @@ def main() -> int:
     fb_bytes = len(fb_comp) + len(fb_pal) * 3
     total_bytes += fb_bytes
     print(
-        f"fullbody     : rle={len(fb_comp):5d} B + pal={len(fb_pal) * 3} B = {fb_bytes:5d} B ({FULLBODY_W}x{FULLBODY_H})"
+        f"fullbody         : rle={len(fb_comp):5d} B + pal={len(fb_pal) * 3:3d} B = {fb_bytes:5d} B ({FULLBODY_W}x{FULLBODY_H})"
     )
 
     if args.holiday_fullbody is not None:
@@ -424,23 +600,15 @@ def main() -> int:
     hfb_bytes = len(hfb_comp) + len(hfb_pal) * 3
     total_bytes += hfb_bytes
     print(
-        f"holiday_fb   : rle={len(hfb_comp):5d} B + pal={len(hfb_pal) * 3} B = {hfb_bytes:5d} B ({FULLBODY_W}x{FULLBODY_H})"
-    )
-
-    if args.holiday_bust is not None:
-        hb_pal, hb_comp = encode_holiday_bust(
-            Image.open(args.holiday_bust).convert("RGB")
-        )
-    else:
-        hb_pal, hb_comp = encode_blank(TARGET_SIZE, TARGET_SIZE, HOLIDAY_BG_RGB)
-    hb_bytes = len(hb_comp) + len(hb_pal) * 3
-    total_bytes += hb_bytes
-    print(
-        f"holiday_bust : rle={len(hb_comp):5d} B + pal={len(hb_pal) * 3} B = {hb_bytes:5d} B ({TARGET_SIZE}x{TARGET_SIZE})"
+        f"holiday_fullbody : rle={len(hfb_comp):5d} B + pal={len(hfb_pal) * 3:3d} B = {hfb_bytes:5d} B ({FULLBODY_W}x{FULLBODY_H})"
     )
 
     header_text = generate_header(
-        encoded, (fb_pal, fb_comp), (hfb_pal, hfb_comp), (hb_pal, hb_comp)
+        encoded,
+        holiday_encoded,
+        (idle_pal, idle_comps),
+        (fb_pal, fb_comp),
+        (hfb_pal, hfb_comp),
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(header_text, encoding="ascii", newline="\n")

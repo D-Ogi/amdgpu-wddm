@@ -20,6 +20,8 @@ void stage_cfg_defaults(struct stage_cfg *cfg)
 	cfg->log_mode = STAGE_LOG_END;
 	cfg->ui_splash = 1;
 	cfg->ui_timeout_ms = 2500u;
+	cfg->ui_holiday = 0;
+	cfg->ui_mascot = 1;
 }
 
 unsigned stage_cfg_normalize_timeout(unsigned ms)
@@ -45,7 +47,9 @@ int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b)
 	       (!!a->iommu == !!b->iommu) &&
 	       (stage_cfg_normalize_log_mode(a->log_mode) == stage_cfg_normalize_log_mode(b->log_mode)) &&
 	       (!!a->ui_splash == !!b->ui_splash) &&
-	       (stage_cfg_normalize_timeout(a->ui_timeout_ms) == stage_cfg_normalize_timeout(b->ui_timeout_ms));
+	       (stage_cfg_normalize_timeout(a->ui_timeout_ms) == stage_cfg_normalize_timeout(b->ui_timeout_ms)) &&
+	       (!!a->ui_holiday == !!b->ui_holiday) &&
+	       (!!a->ui_mascot == !!b->ui_mascot);
 }
 
 static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
@@ -95,6 +99,16 @@ static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
 		if (!strcmp(val, "1500")) { cfg->ui_timeout_ms = 1500u; return 1; }
 		if (!strcmp(val, "2500")) { cfg->ui_timeout_ms = 2500u; return 1; }
 		if (!strcmp(val, "4000")) { cfg->ui_timeout_ms = 4000u; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "ui.holiday")) {
+		if (!strcmp(val, "0")) { cfg->ui_holiday = 0; return 1; }
+		if (!strcmp(val, "1")) { cfg->ui_holiday = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "ui.mascot")) {
+		if (!strcmp(val, "0")) { cfg->ui_mascot = 0; return 1; }
+		if (!strcmp(val, "1")) { cfg->ui_mascot = 1; return 1; }
 		return 0;
 	}
 	return 0;
@@ -180,7 +194,9 @@ size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capaci
 		       "iommu=%u\n"
 		       "log=%s\n"
 		       "ui.splash=%u\n"
-		       "ui.timeout_ms=%u\n",
+		       "ui.timeout_ms=%u\n"
+		       "ui.holiday=%u\n"
+		       "ui.mascot=%u\n",
 		       cfg->sb ? 1u : 0u,
 		       cfg->sb_mode == STAGE_SB_ENFORCE ? "enforce" : "audit",
 		       cfg->tpm ? 1u : 0u,
@@ -189,7 +205,9 @@ size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capaci
 		       cfg->iommu ? 1u : 0u,
 		       log_mode_str(cfg->log_mode),
 		       cfg->ui_splash ? 1u : 0u,
-		       stage_cfg_normalize_timeout(cfg->ui_timeout_ms));
+		       stage_cfg_normalize_timeout(cfg->ui_timeout_ms),
+		       cfg->ui_holiday ? 1u : 0u,
+		       cfg->ui_mascot ? 1u : 0u);
 	if (n == 0 || n + 1u > capacity) return 0;
 	memcpy(out, tmp, n + 1u);
 	return n;

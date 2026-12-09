@@ -37,6 +37,8 @@ struct stage_cfg {
 	int log_mode;		/* STAGE_LOG_OFF, STAGE_LOG_END, or STAGE_LOG_LINE, default STAGE_LOG_END */
 	int ui_splash;		/* 0 or 1, default 1 */
 	unsigned ui_timeout_ms;	/* 1500, 2500, or 4000, default 2500 */
+	int ui_holiday;		/* 0 or 1, default 0 (persistent F9 Holiday theme) */
+	int ui_mascot;		/* 0 or 1, default 1 (show Nagi mascot on loading screen) */
 };
 
 /* Fills cfg with the built-in stage defaults. */

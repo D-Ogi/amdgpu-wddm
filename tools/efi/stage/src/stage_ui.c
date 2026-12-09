@@ -114,10 +114,29 @@ static struct ui_theme ui_theme_get(int holiday)
 
 /* ---- art & RLE decoder --------------------------------------------------------------------------- */
 
+_Static_assert((unsigned)NAGI_HOLIDAY_POSE_DEFAULT == (unsigned)NAGI_POSE_DEFAULT &&
+	       (unsigned)NAGI_HOLIDAY_POSE_SECURITY == (unsigned)NAGI_POSE_SECURITY &&
+	       (unsigned)NAGI_HOLIDAY_POSE_CAUTION == (unsigned)NAGI_POSE_CAUTION &&
+	       (unsigned)NAGI_HOLIDAY_POSE_POWER == (unsigned)NAGI_POSE_POWER &&
+	       (unsigned)NAGI_HOLIDAY_POSE_COUNT == (unsigned)NAGI_POSE_COUNT,
+	       "holiday pose enum must match normal pose enum");
+
 const struct nagi_pose_art *stage_ui_art_get(enum nagi_pose pose)
 {
 	if ((unsigned)pose >= NAGI_POSE_COUNT) return NULL;
 	return &nagi_pose_table[pose];
+}
+
+const struct nagi_pose_art *stage_ui_holiday_art_get(enum nagi_holiday_pose pose)
+{
+	if ((unsigned)pose >= NAGI_HOLIDAY_POSE_COUNT) return NULL;
+	return &nagi_holiday_pose_table[pose];
+}
+
+const struct nagi_pose_art *stage_ui_idle_art_get(unsigned frame)
+{
+	if (frame >= NAGI_IDLE_FRAMES) return NULL;
+	return &nagi_idle_table[frame];
 }
 
 const struct nagi_pose_art *stage_ui_fullbody_art_get(void)
@@ -130,9 +149,18 @@ const struct nagi_pose_art *stage_ui_holiday_fullbody_art_get(void)
 	return &nagi_holiday_fullbody_art;
 }
 
-const struct nagi_pose_art *stage_ui_holiday_bust_art_get(void)
+unsigned stage_ui_idle_frame(unsigned elapsed_ms)
 {
-	return &nagi_holiday_bust_art;
+	unsigned t = elapsed_ms % STAGE_UI_IDLE_CYCLE_MS;
+	if (t < STAGE_UI_IDLE_F0_MS)
+		return 0u;
+	t -= STAGE_UI_IDLE_F0_MS;
+	if (t < STAGE_UI_IDLE_F1_MS)
+		return 1u;
+	t -= STAGE_UI_IDLE_F1_MS;
+	if (t < STAGE_UI_IDLE_F2_MS)
+		return 2u;
+	return 3u;
 }
 
 static int ensure_fullbody_decoded(int holiday)
@@ -265,6 +293,10 @@ enum nagi_pose stage_ui_select_pose(const struct stage_ui_state *st)
 		if (!st->edit.sb || !st->edit.tpm)
 			return NAGI_POSE_CAUTION;
 		return st->edit.iommu ? NAGI_POSE_SECURITY : NAGI_POSE_DEFAULT;
+	case STAGE_UI_ITEM_MASCOT:
+		if (!st->edit.sb || !st->edit.tpm)
+			return NAGI_POSE_CAUTION;
+		return st->edit.ui_mascot ? NAGI_POSE_DEFAULT : NAGI_POSE_CAUTION;
 	case STAGE_UI_ITEM_DISCARD:
 		return st->dirty ? NAGI_POSE_CAUTION : NAGI_POSE_DEFAULT;
 	case STAGE_UI_ITEM_SAVE:
@@ -318,6 +350,7 @@ void stage_ui_state_init(struct stage_ui_state *st, const struct stage_cfg *save
 	st->progress_permille = 0;
 	st->elapsed_ms = 0;
 	st->timeout_ms = stage_cfg_normalize_timeout(timeout_ms);
+	st->holiday_mode = st->loading_cfg.ui_holiday ? 1 : 0;
 }
 
 static unsigned next_timeout(unsigned cur, int dir)
@@ -365,25 +398,28 @@ static int is_esc_key(UINT16 scan_code, CHAR16 unicode_char)
 	return scan_code == EFI_SCAN_ESC || (scan_code == 0u && unicode_char == 0x1Bu);
 }
 
-enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_code, CHAR16 unicode_char)
+static int setup_idle_active(const struct stage_ui_state *st)
 {
-	if (st == NULL) return STAGE_UI_ACT_NONE;
+	return st != NULL && st->screen == STAGE_UI_SCREEN_SETUP &&
+	       !st->holiday_mode && st->modal == STAGE_UI_MODAL_NONE &&
+	       stage_ui_select_pose(st) == NAGI_POSE_DEFAULT;
+}
+
+static enum stage_ui_action handle_key_inner(struct stage_ui_state *st, UINT16 scan_code, CHAR16 unicode_char)
+{
 
 	if (st->screen == STAGE_UI_SCREEN_LOADING) {
-		if (scan_code == EFI_SCAN_F10) {
+		if (scan_code == EFI_SCAN_F10 || scan_code == EFI_SCAN_F9) {
 			st->screen = STAGE_UI_SCREEN_SETUP;
 			st->focus = uma_is_ready(st) ? STAGE_UI_ITEM_MEM_SPLIT : STAGE_UI_ITEM_SB;
 			st->modal = STAGE_UI_MODAL_NONE;
 			st->edit = st->saved;
 			st->edit_vram_mib = st->saved_vram_mib;
-			st->dirty = 0;
+			if (scan_code == EFI_SCAN_F9)
+				st->edit.ui_holiday = st->edit.ui_holiday ? 0 : 1;
+			st->holiday_mode = st->edit.ui_holiday ? 1 : 0;
+			refresh_dirty(st);
 			return STAGE_UI_ACT_ENTER_SETUP;
-		}
-		if (scan_code == EFI_SCAN_F9) {
-			st->holiday_mode = !st->holiday_mode;
-			st->elapsed_ms = 0u;
-			st->progress_permille = 0u;
-			return STAGE_UI_ACT_TOGGLE_HOLIDAY;
 		}
 		return STAGE_UI_ACT_NONE;
 	}
@@ -392,9 +428,11 @@ enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_
 	if (scan_code == EFI_SCAN_F10)
 		return STAGE_UI_ACT_NONE;
 
-	/* Festive Holiday Easter Egg toggle (live inside Setup at any time). */
+	/* Festive Holiday Easter Egg toggle (live inside Setup at any time; persisted on F4 Save). */
 	if (scan_code == EFI_SCAN_F9) {
-		st->holiday_mode = !st->holiday_mode;
+		st->edit.ui_holiday = st->edit.ui_holiday ? 0 : 1;
+		st->holiday_mode = st->edit.ui_holiday;
+		refresh_dirty(st);
 		return STAGE_UI_ACT_TOGGLE_HOLIDAY;
 	}
 
@@ -413,6 +451,7 @@ enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_
 			if (is_enter_key(scan_code, unicode_char)) {
 				st->edit = st->saved;
 				st->edit_vram_mib = st->saved_vram_mib;
+				st->holiday_mode = st->edit.ui_holiday ? 1 : 0;
 				st->dirty = 0;
 				st->modal = STAGE_UI_MODAL_NONE;
 				return STAGE_UI_ACT_DISCARD_AND_BOOT;
@@ -516,6 +555,9 @@ enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_
 			case STAGE_UI_ITEM_SPLASH:
 				st->edit.ui_splash = !st->edit.ui_splash;
 				break;
+			case STAGE_UI_ITEM_MASCOT:
+				st->edit.ui_mascot = !st->edit.ui_mascot;
+				break;
 			case STAGE_UI_ITEM_TIMEOUT:
 				st->edit.ui_timeout_ms = next_timeout(st->edit.ui_timeout_ms, is_left ? -1 : 1);
 				break;
@@ -570,6 +612,7 @@ enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_
 		}
 		if (st->focus == STAGE_UI_ITEM_RESET) {
 			stage_cfg_defaults(&st->edit);
+			st->holiday_mode = st->edit.ui_holiday ? 1 : 0;
 			if (uma_is_ready(st))
 				st->edit_vram_mib = STAGE_UMA_VRAM_8GB;
 			refresh_dirty(st);
@@ -577,6 +620,21 @@ enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_
 		}
 	}
 	return STAGE_UI_ACT_NONE;
+}
+
+enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_code, CHAR16 unicode_char)
+{
+	int was_idle;
+	enum stage_ui_action act;
+	if (st == NULL) return STAGE_UI_ACT_NONE;
+	was_idle = setup_idle_active(st);
+	act = handle_key_inner(st, scan_code, unicode_char);
+	if (act != STAGE_UI_ACT_NONE) {
+		int now_idle = setup_idle_active(st);
+		if (!was_idle || !now_idle)
+			st->idle_elapsed_ms = 0u;
+	}
+	return act;
 }
 
 /* ---- 2D drawing primitives on the 760x528 logical canvas ----------------------------------------- */
@@ -765,7 +823,7 @@ static void draw_fullbody_slice(EFI_GRAPHICS_OUTPUT_BLT_PIXEL *fb, unsigned x, u
 	unsigned py, px;
 	if (!ensure_fullbody_decoded(holiday)) {
 		if (holiday)
-			draw_art_portrait(fb, x, y, &nagi_holiday_bust_art, bg_col, 0);
+			draw_art_portrait(fb, x, y, stage_ui_holiday_art_get(NAGI_HOLIDAY_POSE_DEFAULT), bg_col, 0);
 		else
 			draw_pose_portrait(fb, x, y, NAGI_POSE_DEFAULT, bg_col, 0);
 		return;
@@ -938,7 +996,8 @@ static void render_loading_portrait(const struct stage_ui_state *st, EFI_GRAPHIC
 	int is_finale = loading_is_finale(st);
 	if (is_finale) {
 		if (st->holiday_mode)
-			draw_art_portrait(fb, LOAD_PORTRAIT_X, LOAD_PORTRAIT_Y, &nagi_holiday_bust_art, th.bg, 0);
+			draw_art_portrait(fb, LOAD_PORTRAIT_X, LOAD_PORTRAIT_Y,
+					  stage_ui_holiday_art_get(NAGI_HOLIDAY_POSE_DEFAULT), th.bg, 0);
 		else
 			draw_pose_portrait(fb, LOAD_PORTRAIT_X, LOAD_PORTRAIT_Y, NAGI_POSE_DEFAULT, th.bg, 0);
 	} else {
@@ -1011,49 +1070,56 @@ static void render_loading_screen(const struct stage_ui_state *st, EFI_GRAPHICS_
 		  st->holiday_mode ? th.accent : th.primary, th.panel, 0);
 	fill_rect(fb, 52u, 108u + oy, 656u, 1u, th.border);
 
-	/* Left column: Nagi portrait viewport (smooth bottom-to-top pan -> wink finale). */
-	draw_card(fb, 52u, 124u + oy, 208u, 208u, th.bg, th.border, th.panel);
-	render_loading_portrait(st, fb, 1);
-	draw_corner_brackets(fb, 52u, 124u + oy, 208u, 208u, 12u, st->holiday_mode ? th.accent : th.primary);
+	/* Left column (optional Nagi portrait viewport) + right/full-width boot module status pills. */
+	{
+		unsigned mod_x = cfg->ui_mascot ? 282u : 52u;
+		unsigned mod_w = cfg->ui_mascot ? 426u : 656u;
 
-	/* Right column: 4 boot module status pills. */
-	draw_text(fb, 282u, 124u + oy, "ACTIVE MODULES & BOOT PROFILE", th.muted, 1u);
+		if (cfg->ui_mascot) {
+			draw_card(fb, 52u, 124u + oy, 208u, 208u, th.bg, th.border, th.panel);
+			render_loading_portrait(st, fb, 1);
+			draw_corner_brackets(fb, 52u, 124u + oy, 208u, 208u, 12u,
+					     st->holiday_mode ? th.accent : th.primary);
+		}
 
-	/* Pill 1: Secure Boot */
-	draw_card(fb, 282u, 148u + oy, 426u, 44u, th.panel_deep, th.border, th.panel);
-	draw_text(fb, 298u, 162u + oy, "Secure Boot", th.text, 1u);
-	if (!cfg->sb)
-		draw_pill(fb, 574u, 158u + oy, 122u, 24u, "OFF", th.caution, th.caution_bg, th.caution, th.panel_deep, 1);
-	else if (cfg->sb_mode == STAGE_SB_ENFORCE)
-		draw_pill(fb, 574u, 158u + oy, 122u, 24u, "ENFORCE", th.primary, th.primary_bg, th.primary, th.panel_deep, 1);
-	else
-		draw_pill(fb, 574u, 158u + oy, 122u, 24u, "AUDIT", th.accent, th.accent_bg, th.accent, th.panel_deep, 1);
+		draw_text(fb, mod_x, 124u + oy, "ACTIVE MODULES & BOOT PROFILE", th.muted, 1u);
 
-	/* Pill 2: Pre-OS TPM */
-	draw_card(fb, 282u, 202u + oy, 426u, 44u, th.panel_deep, th.border, th.panel);
-	draw_text(fb, 298u, 216u + oy, "Pre-OS TPM", th.text, 1u);
-	if (cfg->tpm)
-		draw_pill(fb, 574u, 212u + oy, 122u, 24u, "ENABLED", th.primary, th.primary_bg, th.primary, th.panel_deep, 1);
-	else
-		draw_pill(fb, 574u, 212u + oy, 122u, 24u, "OFF", th.caution, th.caution_bg, th.caution, th.panel_deep, 1);
+		/* Pill 1: Secure Boot */
+		draw_card(fb, mod_x, 148u + oy, mod_w, 44u, th.panel_deep, th.border, th.panel);
+		draw_text(fb, mod_x + 16u, 162u + oy, "Secure Boot", th.text, 1u);
+		if (!cfg->sb)
+			draw_pill(fb, 574u, 158u + oy, 122u, 24u, "OFF", th.caution, th.caution_bg, th.caution, th.panel_deep, 1);
+		else if (cfg->sb_mode == STAGE_SB_ENFORCE)
+			draw_pill(fb, 574u, 158u + oy, 122u, 24u, "ENFORCE", th.primary, th.primary_bg, th.primary, th.panel_deep, 1);
+		else
+			draw_pill(fb, 574u, 158u + oy, 122u, 24u, "AUDIT", th.accent, th.accent_bg, th.accent, th.panel_deep, 1);
 
-	/* Pill 3: 8-Core Unlock */
-	draw_card(fb, 282u, 256u + oy, 426u, 44u, th.panel_deep, th.border, th.panel);
-	draw_text(fb, 298u, 270u + oy, "8-Core Unlock", th.text, 1u);
-	if (cfg->unlock)
-		draw_pill(fb, 574u, 266u + oy, 122u, 24u, "ACTIVE", th.accent, th.accent_bg, th.accent, th.panel_deep, 1);
-	else
-		draw_pill(fb, 574u, 266u + oy, 122u, 24u, "STOCK 6C", th.muted, th.muted_bg, th.border, th.panel_deep, 1);
+		/* Pill 2: Pre-OS TPM */
+		draw_card(fb, mod_x, 202u + oy, mod_w, 44u, th.panel_deep, th.border, th.panel);
+		draw_text(fb, mod_x + 16u, 216u + oy, "Pre-OS TPM", th.text, 1u);
+		if (cfg->tpm)
+			draw_pill(fb, 574u, 212u + oy, 122u, 24u, "ENABLED", th.primary, th.primary_bg, th.primary, th.panel_deep, 1);
+		else
+			draw_pill(fb, 574u, 212u + oy, 122u, 24u, "OFF", th.caution, th.caution_bg, th.caution, th.panel_deep, 1);
 
-	/* Pill 4: ACPI + IOMMU */
-	draw_card(fb, 282u, 310u + oy, 426u, 44u, th.panel_deep, th.border, th.panel);
-	draw_text(fb, 298u, 324u + oy, "ACPI & IOMMU", th.text, 1u);
-	if (cfg->acpi && cfg->iommu)
-		draw_pill(fb, 574u, 320u + oy, 122u, 24u, "ENABLED", th.primary, th.primary_bg, th.primary, th.panel_deep, 1);
-	else if (cfg->acpi || cfg->iommu)
-		draw_pill(fb, 574u, 320u + oy, 122u, 24u, "PARTIAL", th.accent, th.accent_bg, th.accent, th.panel_deep, 1);
-	else
-		draw_pill(fb, 574u, 320u + oy, 122u, 24u, "OFF", th.muted, th.muted_bg, th.border, th.panel_deep, 1);
+		/* Pill 3: 8-Core Unlock */
+		draw_card(fb, mod_x, 256u + oy, mod_w, 44u, th.panel_deep, th.border, th.panel);
+		draw_text(fb, mod_x + 16u, 270u + oy, "8-Core Unlock", th.text, 1u);
+		if (cfg->unlock)
+			draw_pill(fb, 574u, 266u + oy, 122u, 24u, "ACTIVE", th.accent, th.accent_bg, th.accent, th.panel_deep, 1);
+		else
+			draw_pill(fb, 574u, 266u + oy, 122u, 24u, "STOCK 6C", th.muted, th.muted_bg, th.border, th.panel_deep, 1);
+
+		/* Pill 4: ACPI + IOMMU */
+		draw_card(fb, mod_x, 310u + oy, mod_w, 44u, th.panel_deep, th.border, th.panel);
+		draw_text(fb, mod_x + 16u, 324u + oy, "ACPI & IOMMU", th.text, 1u);
+		if (cfg->acpi && cfg->iommu)
+			draw_pill(fb, 574u, 320u + oy, 122u, 24u, "ENABLED", th.primary, th.primary_bg, th.primary, th.panel_deep, 1);
+		else if (cfg->acpi || cfg->iommu)
+			draw_pill(fb, 574u, 320u + oy, 122u, 24u, "PARTIAL", th.accent, th.accent_bg, th.accent, th.panel_deep, 1);
+		else
+			draw_pill(fb, 574u, 320u + oy, 122u, 24u, "OFF", th.muted, th.muted_bg, th.border, th.panel_deep, 1);
+	}
 
 	/* Progress bar. */
 	draw_text(fb, 52u, LOAD_COUNTDOWN_Y, "Preparing Windows Boot Manager...", th.text, 1u);
@@ -1081,6 +1147,24 @@ static void render_loading_screen(const struct stage_ui_state *st, EFI_GRAPHICS_
 #define SETUP_CARD_Y		10u
 #define SETUP_CARD_W		732u
 #define SETUP_CARD_H		508u
+#define SETUP_PORTRAIT_X	522u
+#define SETUP_PORTRAIT_Y	93u
+
+static void render_setup_portrait(const struct stage_ui_state *st, EFI_GRAPHICS_OUTPUT_BLT_PIXEL *fb,
+				  enum nagi_pose pose)
+{
+	struct ui_theme th = ui_theme_get(st->holiday_mode);
+	if (st->holiday_mode) {
+		draw_art_portrait(fb, SETUP_PORTRAIT_X, SETUP_PORTRAIT_Y,
+				  stage_ui_holiday_art_get((enum nagi_holiday_pose)pose), th.bg, 0);
+	} else if (pose == NAGI_POSE_DEFAULT) {
+		unsigned frame = stage_ui_idle_frame(st->idle_elapsed_ms);
+		draw_art_portrait(fb, SETUP_PORTRAIT_X, SETUP_PORTRAIT_Y,
+				  stage_ui_idle_art_get(frame), th.bg, 0);
+	} else {
+		draw_pose_portrait(fb, SETUP_PORTRAIT_X, SETUP_PORTRAIT_Y, pose, th.bg, 0);
+	}
+}
 
 static EFI_GRAPHICS_OUTPUT_BLT_PIXEL pose_accent(const struct ui_theme *th, enum nagi_pose pose, int holiday)
 {
@@ -1171,6 +1255,8 @@ static const char *setup_help_text(const struct stage_ui_state *st)
 		return st->edit.ui_splash
 			? "Shows the Nagi GOP splash screen and F10 setup window at boot."
 			: "Skips splash delay for fast boot (tap F10 early to enter Setup).";
+	case STAGE_UI_ITEM_MASCOT:
+		return "Show or hide Nagi artwork on the pre-OS boot loading screen. Enabled by default.";
 	case STAGE_UI_ITEM_TIMEOUT:
 		return "Sets loading screen F10 prompt window: 1500, 2500, or 4000 ms.";
 	case STAGE_UI_ITEM_SAVE:
@@ -1202,15 +1288,15 @@ static void render_setup_row(const struct ui_theme *th, EFI_GRAPHICS_OUTPUT_BLT_
 	EFI_GRAPHICS_OUTPUT_BLT_PIXEL bg = focused ? th->row_focus : th->panel_deep;
 	EFI_GRAPHICS_OUTPUT_BLT_PIXEL border = focused ? accent : th->border;
 
-	draw_card(fb, 30u, y, 460u, 25u, bg, border, th->panel);
-	if (focused) fill_rect(fb, 31u, y + 3u, 4u, 19u, accent);
+	draw_card(fb, 30u, y, 460u, 23u, bg, border, th->panel);
+	if (focused) fill_rect(fb, 31u, y + 3u, 4u, 17u, accent);
 
-	draw_text(fb, 44u, y + 4u, label, focused ? th->text : th->muted, 1u);
+	draw_text(fb, 44u, y + 3u, label, focused ? th->text : th->muted, 1u);
 	if (focused && editable)
 		efl_format(val_buf, sizeof(val_buf), "< %s >", value);
 	else
 		efl_format(val_buf, sizeof(val_buf), "%s", value);
-	draw_text(fb, 478u - text_width(val_buf, 1u), y + 4u, val_buf, val_col, 1u);
+	draw_text(fb, 478u - text_width(val_buf, 1u), y + 3u, val_buf, val_col, 1u);
 }
 
 static void render_action_btn(const struct ui_theme *th, EFI_GRAPHICS_OUTPUT_BLT_PIXEL *fb, unsigned x,
@@ -1222,9 +1308,9 @@ static void render_action_btn(const struct ui_theme *th, EFI_GRAPHICS_OUTPUT_BLT
 	EFI_GRAPHICS_OUTPUT_BLT_PIXEL border = focused ? (enabled ? border_focus : th->muted) : th->border;
 	EFI_GRAPHICS_OUTPUT_BLT_PIXEL txt = !enabled ? th->dim : (focused ? fg : th->text);
 
-	draw_card(fb, x, y, w, 28u, bg, border, th->panel);
-	if (focused) fill_rect(fb, x + 1u, y + 3u, 4u, 22u, enabled ? border_focus : th->muted);
-	draw_text_centered(fb, x, w, y + 6u, label, txt, 1u);
+	draw_card(fb, x, y, w, 27u, bg, border, th->panel);
+	if (focused) fill_rect(fb, x + 1u, y + 3u, 4u, 21u, enabled ? border_focus : th->muted);
+	draw_text_centered(fb, x, w, y + 5u, label, txt, 1u);
 }
 
 static void render_modal(const struct stage_ui_state *st, EFI_GRAPHICS_OUTPUT_BLT_PIXEL *fb)
@@ -1385,8 +1471,8 @@ static void render_setup_screen(const struct stage_ui_state *st, EFI_GRAPHICS_OU
 	}
 	draw_text(fb, 720u - text_width(cmos_tag, 1u), 51u, cmos_tag, cmos_tag_col, 1u);
 
-	/* Left column: 10 hardware & boot configuration rows. */
-	draw_text(fb, 32u, 77u, "HARDWARE & BOOT CONFIGURATION", th.muted, 1u);
+	/* Left column: 11 hardware & boot configuration rows. */
+	draw_text(fb, 32u, 76u, "HARDWARE & BOOT CONFIGURATION", th.muted, 1u);
 
 	if (uma_is_ready(st)) {
 		if (st->edit_vram_mib == STAGE_UMA_VRAM_12GB) {
@@ -1400,76 +1486,78 @@ static void render_setup_screen(const struct stage_ui_state *st, EFI_GRAPHICS_OU
 		mem_val = "N/A (not BC-250)";
 		mem_col = th.dim;
 	}
-	render_setup_row(&th, fb, 97u, "Memory Split (RAM/VRAM)", mem_val, mem_col,
+	render_setup_row(&th, fb, 95u, "Memory Split (RAM/VRAM)", mem_val, mem_col,
 			 st->focus == STAGE_UI_ITEM_MEM_SPLIT, uma_is_ready(st), accent);
 
-	render_setup_row(&th, fb, 124u, "Secure Boot",
+	render_setup_row(&th, fb, 120u, "Secure Boot",
 			 st->edit.sb ? "Enabled" : "Disabled",
 			 st->edit.sb ? th.primary : th.caution,
 			 st->focus == STAGE_UI_ITEM_SB, 1, accent);
 
-	render_setup_row(&th, fb, 151u, "Secure Boot Mode",
+	render_setup_row(&th, fb, 145u, "Secure Boot Mode",
 			 st->edit.sb_mode == STAGE_SB_ENFORCE ? "Enforce" : "Audit",
 			 !st->edit.sb ? th.muted : (st->edit.sb_mode == STAGE_SB_ENFORCE ? th.primary : th.accent),
 			 st->focus == STAGE_UI_ITEM_SB_MODE, 1, accent);
 
-	render_setup_row(&th, fb, 178u, "Pre-OS TPM 2.0",
+	render_setup_row(&th, fb, 170u, "Pre-OS TPM 2.0",
 			 st->edit.tpm ? "Enabled" : "Disabled",
 			 st->edit.tpm ? th.primary : th.caution,
 			 st->focus == STAGE_UI_ITEM_TPM, 1, accent);
 
-	render_setup_row(&th, fb, 205u, "8-Core CPU Unlock",
+	render_setup_row(&th, fb, 195u, "8-Core CPU Unlock",
 			 st->edit.unlock ? "Enabled" : "Disabled",
 			 st->edit.unlock ? th.accent : th.muted,
 			 st->focus == STAGE_UI_ITEM_UNLOCK, 1, accent);
 
-	render_setup_row(&th, fb, 232u, "ACPI Table Repair",
+	render_setup_row(&th, fb, 220u, "ACPI Table Repair",
 			 st->edit.acpi ? "Enabled" : "Disabled",
 			 st->edit.acpi ? th.primary : th.muted,
 			 st->focus == STAGE_UI_ITEM_ACPI, 1, accent);
 
-	render_setup_row(&th, fb, 259u, "IOMMU IVRS Setup",
+	render_setup_row(&th, fb, 245u, "IOMMU IVRS Setup",
 			 st->edit.iommu ? "Enabled" : "Disabled",
 			 st->edit.iommu ? th.primary : th.muted,
 			 st->focus == STAGE_UI_ITEM_IOMMU, 1, accent);
 
-	render_setup_row(&th, fb, 286u, "Stage Boot Log",
+	render_setup_row(&th, fb, 270u, "Stage Boot Log",
 			 log_mode_label(st->edit.log_mode),
 			 st->edit.log_mode == STAGE_LOG_OFF ? th.muted : th.text,
 			 st->focus == STAGE_UI_ITEM_LOG, 1, accent);
 
-	render_setup_row(&th, fb, 313u, "Boot Splash Screen",
+	render_setup_row(&th, fb, 295u, "Boot Splash Screen",
 			 st->edit.ui_splash ? "Enabled" : "Disabled",
 			 st->edit.ui_splash ? th.primary : th.muted,
 			 st->focus == STAGE_UI_ITEM_SPLASH, 1, accent);
 
+	render_setup_row(&th, fb, 320u, "Loader Mascot (Nagi)",
+			 st->edit.ui_mascot ? "Enabled" : "Disabled",
+			 st->edit.ui_mascot ? th.primary : th.muted,
+			 st->focus == STAGE_UI_ITEM_MASCOT, 1, accent);
+
 	efl_format(timeout_str, sizeof(timeout_str), "%u ms", stage_cfg_normalize_timeout(st->edit.ui_timeout_ms));
-	render_setup_row(&th, fb, 340u, "Splash Timeout", timeout_str, th.text,
+	render_setup_row(&th, fb, 345u, "Splash Timeout", timeout_str, th.text,
 			 st->focus == STAGE_UI_ITEM_TIMEOUT, 1, accent);
 
 	/* Action buttons (2-col primary + full-width Safe Boot + 2-col utilities). */
-	fill_rect(fb, 30u, 371u, 460u, 1u, th.border);
-	render_action_btn(&th, fb, 30u, 378u, 226u, "[ Save & Boot Windows ]",
+	fill_rect(fb, 30u, 373u, 460u, 1u, th.border);
+	render_action_btn(&th, fb, 30u, 379u, 226u, "[ Save & Boot Windows ]",
 			  st->focus == STAGE_UI_ITEM_SAVE, 1, th.primary, th.primary_bg, th.primary);
-	render_action_btn(&th, fb, 264u, 378u, 226u, "[ Discard & Boot ]",
+	render_action_btn(&th, fb, 264u, 379u, 226u, "[ Discard & Boot ]",
 			  st->focus == STAGE_UI_ITEM_DISCARD, 1, th.caution, th.caution_bg, th.caution);
 
-	render_action_btn(&th, fb, 30u, 412u, 460u, "[ Safe Boot (Bypass Stage) ]",
+	render_action_btn(&th, fb, 30u, 411u, 460u, "[ Safe Boot (Bypass Stage) ]",
 			  st->focus == STAGE_UI_ITEM_SAFE_BOOT, 1, th.caution, th.caution_bg, th.caution);
 
-	render_action_btn(&th, fb, 30u, 446u, 254u, "[ Restore CMOS Backup ]",
+	render_action_btn(&th, fb, 30u, 443u, 254u, "[ Restore CMOS Backup ]",
 			  st->focus == STAGE_UI_ITEM_RESTORE_CMOS, can_restore_cmos(st),
 			  th.accent, th.accent_bg, th.accent);
-	render_action_btn(&th, fb, 292u, 446u, 198u, "[ Reset Defaults ]",
+	render_action_btn(&th, fb, 292u, 443u, 198u, "[ Reset Defaults ]",
 			  st->focus == STAGE_UI_ITEM_RESET, 1, th.accent, th.accent_bg, th.accent);
 
 	/* Right sidebar: Reactive Nagi portrait + contextual help card. */
 	draw_card(fb, 506u, 77u, 224u, 397u, th.panel_deep, accent, th.panel);
 	draw_card(fb, 518u, 89u, 200u, 200u, th.bg, th.border, th.panel_deep);
-	if (st->holiday_mode && pose != NAGI_POSE_CAUTION)
-		draw_art_portrait(fb, 522u, 93u, &nagi_holiday_bust_art, th.bg, 0);
-	else
-		draw_pose_portrait(fb, 522u, 93u, pose, th.bg, st->holiday_mode);
+	render_setup_portrait(st, fb, pose);
 	draw_corner_brackets(fb, 518u, 89u, 200u, 200u, 10u, accent);
 
 	draw_text_centered(fb, 506u, 224u, 297u, pose_badge(st, pose), accent, 1u);
@@ -1677,29 +1765,22 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 		}
 	}
 
-	/* Phase 1: Loading Screen with smooth 30 FPS bottom-to-top pan, wink finale, F9 Holiday, and F10 check. */
+	/* Phase 1: Loading Screen with smooth 30 FPS bottom-to-top pan, wink finale, and F10/F9 Setup entry. */
 	if (!entered_setup) {
 		unsigned elapsed = 0u;
 		int first_frame = 1;
 		int last_finale = 0;
-		(void)ensure_fullbody_decoded(st.holiday_mode);
+		if (st.loading_cfg.ui_mascot)
+			(void)ensure_fullbody_decoded(st.holiday_mode);
 		for (;;) {
 			EFI_INPUT_KEY key;
 			unsigned k;
 			int is_finale;
 			for (k = 0u; k < 32u; k++) {
-				enum stage_ui_action act;
 				if (io->con_in->ReadKeyStroke(io->con_in, &key) != EFI_SUCCESS) break;
-				act = stage_ui_handle_key(&st, key.ScanCode, key.UnicodeChar);
-				if (act == STAGE_UI_ACT_ENTER_SETUP) {
+				if (stage_ui_handle_key(&st, key.ScanCode, key.UnicodeChar) == STAGE_UI_ACT_ENTER_SETUP) {
 					entered_setup = 1;
 					break;
-				}
-				if (act == STAGE_UI_ACT_TOGGLE_HOLIDAY) {
-					(void)ensure_fullbody_decoded(st.holiday_mode);
-					elapsed = 0u;
-					first_frame = 1;
-					last_finale = 0;
 				}
 			}
 			if (entered_setup) break;
@@ -1716,7 +1797,7 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 				last_finale = is_finale;
 			} else {
 				int transition = (is_finale != last_finale);
-				if (!is_finale || transition) {
+				if (st.loading_cfg.ui_mascot && (!is_finale || transition)) {
 					render_loading_portrait(&st, canvas, transition);
 					if (EFI_ERROR(stage_ui_present_rect(io->gop, canvas, strip, strip_rows,
 									    LOAD_PORTRAIT_X, LOAD_PORTRAIT_Y,
@@ -1769,6 +1850,7 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 		drain_keys(io->con_in);
 
 		st.pulse_phase = 0u;
+		st.idle_elapsed_ms = 0u;
 		stage_ui_render_canvas(&st, canvas);
 		(void)stage_ui_present(io->gop, canvas, strip, strip_rows, 1);
 
@@ -1776,6 +1858,7 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 			EFI_INPUT_KEY key;
 			EFI_STATUS ks = io->con_in->ReadKeyStroke(io->con_in, &key);
 			if (ks == EFI_SUCCESS) {
+				int prev_holiday = st.holiday_mode;
 				enum stage_ui_action act = stage_ui_handle_key(&st, key.ScanCode, key.UnicodeChar);
 				idle_polls = 0u;
 				if (act == STAGE_UI_ACT_REDRAW || act == STAGE_UI_ACT_TOGGLE_HOLIDAY) {
@@ -1784,7 +1867,8 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 					st.pulse_phase = 0u;
 					stage_ui_render_canvas(&st, canvas);
 					(void)stage_ui_present(io->gop, canvas, strip, strip_rows,
-							       act == STAGE_UI_ACT_TOGGLE_HOLIDAY ? 1 : 0);
+							       (act == STAGE_UI_ACT_TOGGLE_HOLIDAY ||
+								st.holiday_mode != prev_holiday) ? 1 : 0);
 				} else if (act == STAGE_UI_ACT_SAVE_AND_BOOT) {
 					char cfg_text[STAGE_CFG_SERIALIZE_MAX];
 					size_t cfg_len = stage_cfg_serialize(&st.edit, cfg_text, sizeof(cfg_text));
@@ -1888,6 +1972,19 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 						(void)present_holiday_snow_margins(io->gop, canvas, strip, strip_rows,
 										   SETUP_CARD_X, SETUP_CARD_Y,
 										   SETUP_CARD_W, SETUP_CARD_H);
+					}
+				} else if (setup_idle_active(&st)) {
+					unsigned prev_frame = stage_ui_idle_frame(st.idle_elapsed_ms);
+					unsigned next_frame;
+					st.idle_elapsed_ms =
+						(st.idle_elapsed_ms + (UI_SETUP_POLL_US / 1000u)) %
+						STAGE_UI_IDLE_CYCLE_MS;
+					next_frame = stage_ui_idle_frame(st.idle_elapsed_ms);
+					if (next_frame != prev_frame) {
+						render_setup_portrait(&st, canvas, NAGI_POSE_DEFAULT);
+						(void)stage_ui_present_rect(io->gop, canvas, strip, strip_rows,
+									    SETUP_PORTRAIT_X, SETUP_PORTRAIT_Y,
+									    NAGI_ART_WIDTH, NAGI_ART_HEIGHT);
 					}
 				}
 			}
@@ -2042,10 +2139,12 @@ int stage_ui_run(struct stage *stage)
 
 	if (stage == NULL || stage->st == NULL || stage->bs == NULL) return 0;
 
-	/* Always claim UI load options so ui=0 / ui.splash= / ui.timeout_ms= are never flagged unknown. */
+	/* Always claim UI load options so ui=0 / ui.splash= / ui.timeout_ms= / ui.holiday= / ui.mascot= are never flagged unknown. */
 	ui_enabled = stage_option_flag(&stage->options, "ui", 1);
 	splash_enabled = stage_option_flag(&stage->options, "ui.splash", stage->cfg.ui_splash);
 	timeout_ms = stage_cfg_timeout_option(&stage->options, stage->cfg.ui_timeout_ms);
+	(void)stage_option_flag(&stage->options, "ui.holiday", stage->cfg.ui_holiday);
+	(void)stage_option_flag(&stage->options, "ui.mascot", stage->cfg.ui_mascot);
 
 	if (!ui_enabled) return 0;
 	if (stage->st->ConIn == NULL) return 0;

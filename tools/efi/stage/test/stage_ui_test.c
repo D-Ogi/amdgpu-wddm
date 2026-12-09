@@ -462,15 +462,15 @@ static void test_rle_and_art(void)
 		}
 	}
 
-	/* Holiday full-body 192x432 and bust 192x192 RLE round-trip and bounds safety. */
+	/* Holiday full-body 192x432 and all 4 Holiday reactive poses (192x192) RLE round-trip and bounds safety. */
 	{
 		static unsigned char hfb_decoded[NAGI_FULLBODY_WIDTH * NAGI_FULLBODY_HEIGHT];
-		static unsigned char hb_decoded[NAGI_ART_WIDTH * NAGI_ART_HEIGHT];
+		static unsigned char hp_decoded[NAGI_HOLIDAY_POSE_COUNT][NAGI_ART_WIDTH * NAGI_ART_HEIGHT];
 		const struct nagi_pose_art *hfb = stage_ui_holiday_fullbody_art_get();
-		const struct nagi_pose_art *hb = stage_ui_holiday_bust_art_get();
 		size_t i, non_bg = 0;
 		int bad_idx = 0;
-		CHECK(hfb != NULL && hb != NULL);
+		unsigned hp;
+		CHECK(hfb != NULL);
 		if (hfb != NULL) {
 			CHECK(hfb->palette != NULL && hfb->rle != NULL && hfb->rle_bytes > 0u);
 			CHECK(hfb->palette[0][0] == 0x16u && hfb->palette[0][1] == 0x0Du && hfb->palette[0][2] == 0x12u);
@@ -482,19 +482,77 @@ static void test_rle_and_art(void)
 			}
 			CHECK(!bad_idx && non_bg > 15000u);
 		}
-		if (hb != NULL) {
+		for (hp = 0u; hp < NAGI_HOLIDAY_POSE_COUNT; hp++) {
+			const struct nagi_pose_art *art = stage_ui_holiday_art_get((enum nagi_holiday_pose)hp);
 			non_bg = 0;
 			bad_idx = 0;
-			CHECK(hb->palette != NULL && hb->rle != NULL && hb->rle_bytes > 0u);
-			CHECK(hb->palette[0][0] == 0x16u && hb->palette[0][1] == 0x0Du && hb->palette[0][2] == 0x12u);
-			CHECK(stage_ui_rle_decode(hb->rle, hb->rle_bytes, hb_decoded, sizeof(hb_decoded)) == 1);
-			CHECK(stage_ui_rle_decode(hb->rle, hb->rle_bytes, hb_decoded, sizeof(hb_decoded) - 1u) == 0);
-			for (i = 0; i < sizeof(hb_decoded); i++) {
-				if (hb_decoded[i] >= NAGI_ART_COLORS) bad_idx = 1;
-				if (hb_decoded[i] != 0u) non_bg++;
+			CHECK(art != NULL);
+			if (art == NULL) continue;
+			CHECK(art->palette != NULL && art->rle != NULL && art->rle_bytes > 0u);
+			CHECK(art->palette[0][0] == 0x16u && art->palette[0][1] == 0x0Du && art->palette[0][2] == 0x12u);
+			CHECK(stage_ui_rle_decode(art->rle, art->rle_bytes, hp_decoded[hp], sizeof(hp_decoded[hp])) == 1);
+			CHECK(stage_ui_rle_decode(art->rle, art->rle_bytes, hp_decoded[hp], sizeof(hp_decoded[hp]) - 1u) == 0);
+			for (i = 0; i < sizeof(hp_decoded[hp]); i++) {
+				if (hp_decoded[hp][i] >= NAGI_ART_COLORS) bad_idx = 1;
+				if (hp_decoded[hp][i] != 0u) non_bg++;
 			}
 			CHECK(!bad_idx && non_bg > 5000u);
 		}
+		CHECK(stage_ui_holiday_art_get(NAGI_HOLIDAY_POSE_COUNT) == NULL);
+		CHECK(memcmp(hp_decoded[NAGI_HOLIDAY_POSE_DEFAULT], hp_decoded[NAGI_HOLIDAY_POSE_SECURITY], sizeof(hp_decoded[0])) != 0);
+		CHECK(memcmp(hp_decoded[NAGI_HOLIDAY_POSE_DEFAULT], hp_decoded[NAGI_HOLIDAY_POSE_CAUTION], sizeof(hp_decoded[0])) != 0);
+		CHECK(memcmp(hp_decoded[NAGI_HOLIDAY_POSE_DEFAULT], hp_decoded[NAGI_HOLIDAY_POSE_POWER], sizeof(hp_decoded[0])) != 0);
+		CHECK(memcmp(hp_decoded[NAGI_HOLIDAY_POSE_SECURITY], hp_decoded[NAGI_HOLIDAY_POSE_POWER], sizeof(hp_decoded[0])) != 0);
+	}
+
+	/* 4-frame Setup idle animation: shared 128-color palette (#0E131D index 0), RLE round-trip, distinct frames. */
+	{
+		static unsigned char idle_decoded[NAGI_IDLE_FRAMES][NAGI_ART_WIDTH * NAGI_ART_HEIGHT];
+		const struct nagi_pose_art *f0 = stage_ui_idle_art_get(0u);
+		unsigned fi;
+		CHECK(f0 != NULL);
+		for (fi = 0u; fi < NAGI_IDLE_FRAMES; fi++) {
+			const struct nagi_pose_art *art = stage_ui_idle_art_get(fi);
+			size_t i, non_bg = 0;
+			int bad_idx = 0;
+			CHECK(art != NULL);
+			if (art == NULL) continue;
+			CHECK(art->palette != NULL && f0 != NULL && art->palette == f0->palette);
+			CHECK(art->palette[0][0] == 0x0Eu && art->palette[0][1] == 0x13u && art->palette[0][2] == 0x1Du);
+			CHECK(art->rle != NULL && art->rle_bytes > 0u);
+			CHECK(stage_ui_rle_decode(art->rle, art->rle_bytes, idle_decoded[fi], sizeof(idle_decoded[fi])) == 1);
+			CHECK(stage_ui_rle_decode(art->rle, art->rle_bytes, idle_decoded[fi], sizeof(idle_decoded[fi]) - 1u) == 0);
+			for (i = 0; i < sizeof(idle_decoded[fi]); i++) {
+				if (idle_decoded[fi][i] >= NAGI_ART_COLORS) bad_idx = 1;
+				if (idle_decoded[fi][i] != 0u) non_bg++;
+			}
+			CHECK(!bad_idx && non_bg > 5000u);
+		}
+		CHECK(stage_ui_idle_art_get(NAGI_IDLE_FRAMES) == NULL);
+		CHECK(memcmp(idle_decoded[0], idle_decoded[1], sizeof(idle_decoded[0])) != 0);
+		CHECK(memcmp(idle_decoded[0], idle_decoded[2], sizeof(idle_decoded[0])) != 0);
+		CHECK(memcmp(idle_decoded[0], idle_decoded[3], sizeof(idle_decoded[0])) != 0);
+		CHECK(memcmp(idle_decoded[1], idle_decoded[2], sizeof(idle_decoded[0])) != 0);
+	}
+
+	/* stage_ui_idle_frame(): deterministic phase transitions and wrap-around over 2300 ms cycle. */
+	{
+		CHECK(STAGE_UI_IDLE_CYCLE_MS == 2300u);
+		CHECK(stage_ui_idle_frame(0u) == 0u);
+		CHECK(stage_ui_idle_frame(750u) == 0u);
+		CHECK(stage_ui_idle_frame(1499u) == 0u);
+		CHECK(stage_ui_idle_frame(1500u) == 1u);
+		CHECK(stage_ui_idle_frame(1649u) == 1u);
+		CHECK(stage_ui_idle_frame(1650u) == 2u);
+		CHECK(stage_ui_idle_frame(1700u) == 2u);
+		CHECK(stage_ui_idle_frame(1949u) == 2u);
+		CHECK(stage_ui_idle_frame(1950u) == 3u);
+		CHECK(stage_ui_idle_frame(2299u) == 3u);
+		CHECK(stage_ui_idle_frame(2300u) == 0u);
+		CHECK(stage_ui_idle_frame(2300u + 1500u) == 1u);
+		CHECK(stage_ui_idle_frame(2300u + 1650u) == 2u);
+		CHECK(stage_ui_idle_frame(2300u * 50u + 1950u) == 3u);
+		CHECK(stage_ui_idle_frame(0xFFFFFFFFu) < NAGI_IDLE_FRAMES);
 	}
 
 	/* stage_ui_pan_y(): cubic ease-out endpoints, midpoint, monotonicity, and edge cases. */
@@ -539,9 +597,17 @@ static void test_cfg(void)
 	stage_cfg_defaults(&cfg);
 	CHECK(cfg.sb == 1 && cfg.sb_mode == STAGE_SB_AUDIT && cfg.tpm == 1 && cfg.unlock == 1);
 	CHECK(cfg.acpi == 1 && cfg.iommu == 1 && cfg.log_mode == STAGE_LOG_END);
-	CHECK(cfg.ui_splash == 1 && cfg.ui_timeout_ms == 2500u);
+	CHECK(cfg.ui_splash == 1 && cfg.ui_timeout_ms == 2500u && cfg.ui_holiday == 0 && cfg.ui_mascot == 1);
 
-	/* Parse with comments, CRLF, whitespace, iommu, log, unknown keys, and invalid values. */
+	/* Backward compatibility: omitting ui.holiday and ui.mascot keeps defaults (0 and 1). */
+	{
+		const char *legacy = "sb=1\nui.splash=1\nui.timeout_ms=2500\n";
+		stage_cfg_defaults(&rt);
+		CHECK(stage_cfg_parse((const unsigned char *)legacy, strlen(legacy), &rt) == 3u);
+		CHECK(rt.ui_holiday == 0 && rt.ui_mascot == 1);
+	}
+
+	/* Parse with comments, CRLF, whitespace, iommu, log, ui.holiday, ui.mascot, unknown keys, and invalid values. */
 	{
 		const char *text =
 			"# bc250-stage persistent config\r\n"
@@ -554,33 +620,43 @@ static void test_cfg(void)
 			"log=line\n"
 			"ui.splash=0\n"
 			"ui.timeout_ms=4000\n"
+			"ui.holiday=1\n"
+			"ui.mascot=0\n"
 			"unknown=1\n"
 			"sb=9\n"
 			"iommu=maybe\n"
 			"log=verbose\n"
 			"sb.mode=strict\n"
-			"ui.timeout_ms=999\n";
+			"ui.timeout_ms=999\n"
+			"ui.holiday=2\n"
+			"ui.mascot=yes\n";
 		unsigned applied = stage_cfg_parse((const unsigned char *)text, strlen(text), &cfg);
-		CHECK(applied == 9u);
+		CHECK(applied == 11u);
 		CHECK(cfg.sb == 0 && cfg.sb_mode == STAGE_SB_ENFORCE && cfg.tpm == 0 && cfg.unlock == 0);
 		CHECK(cfg.acpi == 0 && cfg.iommu == 0 && cfg.log_mode == STAGE_LOG_LINE);
-		CHECK(cfg.ui_splash == 0 && cfg.ui_timeout_ms == 4000u);
+		CHECK(cfg.ui_splash == 0 && cfg.ui_timeout_ms == 4000u && cfg.ui_holiday == 1 && cfg.ui_mascot == 0);
 	}
 
-	/* Serialize and round-trip parse. */
+	/* Serialize and round-trip parse (ui.holiday=1/0 and ui.mascot=0/1). */
 	n = stage_cfg_serialize(&cfg, buf, sizeof(buf));
 	CHECK(n > 0u && strstr(buf, "sb=0\n") != NULL && strstr(buf, "sb.mode=enforce\n") != NULL);
 	CHECK(strstr(buf, "iommu=0\n") != NULL && strstr(buf, "log=line\n") != NULL);
-	CHECK(strstr(buf, "ui.timeout_ms=4000\n") != NULL);
+	CHECK(strstr(buf, "ui.timeout_ms=4000\n") != NULL && strstr(buf, "ui.holiday=1\n") != NULL);
+	CHECK(strstr(buf, "ui.mascot=0\n") != NULL);
 	CHECK(stage_cfg_serialize(&cfg, buf, 16u) == 0u);
 
 	stage_cfg_defaults(&rt);
 	CHECK(!stage_cfg_equal(&cfg, &rt));
-	CHECK(stage_cfg_parse((const unsigned char *)buf, n, &rt) == 9u);
-	CHECK(stage_cfg_equal(&cfg, &rt));
+	CHECK(stage_cfg_parse((const unsigned char *)buf, n, &rt) == 11u);
+	CHECK(stage_cfg_equal(&cfg, &rt) && rt.ui_holiday == 1 && rt.ui_mascot == 0);
 
-	/* Precedence: defaults < bc250-stage.cfg < UEFI LoadOptions (incl. iommu & log). */
-	to_wide(wide_opts, "bc250-stage.efi tpm=1 iommu=1 log=0 ui.timeout_ms=1500 sb.mode=audit log=bogus");
+	/* Round-trip defaults ui.holiday=0 and ui.mascot=1. */
+	stage_cfg_defaults(&rt);
+	n = stage_cfg_serialize(&rt, buf, sizeof(buf));
+	CHECK(n > 0u && strstr(buf, "ui.holiday=0\n") != NULL && strstr(buf, "ui.mascot=1\n") != NULL);
+
+	/* Precedence: defaults < bc250-stage.cfg < UEFI LoadOptions (incl. iommu, log, ui.holiday, ui.mascot). */
+	to_wide(wide_opts, "bc250-stage.efi tpm=1 iommu=1 log=0 ui.timeout_ms=1500 ui.holiday=0 ui.mascot=1 sb.mode=audit log=bogus");
 	stage_options_parse(wide_opts, 256u, &opts);
 	stage_cfg_resolve(&cfg, &opts, &eff);
 	CHECK(eff.sb == 0);			/* from cfg */
@@ -592,6 +668,8 @@ static void test_cfg(void)
 	CHECK(eff.log_mode == STAGE_LOG_OFF);	/* from LoadOptions (overrode cfg line; bogus ignored) */
 	CHECK(eff.ui_splash == 0);		/* from cfg */
 	CHECK(eff.ui_timeout_ms == 1500u);	/* from LoadOptions */
+	CHECK(eff.ui_holiday == 0);		/* from LoadOptions (overrode cfg 1) */
+	CHECK(eff.ui_mascot == 1);		/* from LoadOptions (overrode cfg 0) */
 
 	/* Module default lookup (including iommu). */
 	CHECK(stage_cfg_module_default(&cfg, "sb", 1) == 0);
@@ -837,6 +915,15 @@ static void test_state_machine_and_poses(void)
 	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
 	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_SAFE_BOOT);
 
+	/* Loader Mascot (Nagi) toggle: Enabled -> DEFAULT pose, Disabled -> CAUTION pose; Reset Defaults restores 1. */
+	st.focus = STAGE_UI_ITEM_MASCOT;
+	CHECK(st.edit.ui_mascot == 1 && stage_ui_select_pose(&st) == NAGI_POSE_DEFAULT);
+	CHECK(stage_ui_handle_key(&st, 0, ' ') == STAGE_UI_ACT_REDRAW);
+	CHECK(st.edit.ui_mascot == 0 && st.dirty == 1 && stage_ui_select_pose(&st) == NAGI_POSE_CAUTION);
+	st.focus = STAGE_UI_ITEM_RESET;
+	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
+	CHECK(st.edit.ui_mascot == 1 && st.dirty == 0);
+
 	/* Timeout cycling (1500 <-> 2500 <-> 4000). */
 	st.focus = STAGE_UI_ITEM_TIMEOUT;
 	CHECK(st.edit.ui_timeout_ms == 2500u);
@@ -845,19 +932,52 @@ static void test_state_machine_and_poses(void)
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 4000u);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 2500u);
 
-	/* F9 Holiday Easter Egg toggle on Loading Screen (resets pan, preserves across F10 -> Setup) and live in Setup. */
+	/* F9 on Normal Loading Screen enters Holiday Setup directly (like F10), marking dirty; F10 remains NO-OP. */
 	stage_cfg_defaults(&base);
 	stage_ui_state_init(&st, &base, &base, NULL, 2500u);
-	st.elapsed_ms = 900u;
-	st.progress_permille = 360u;
-	CHECK(st.holiday_mode == 0);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY);
-	CHECK(st.holiday_mode == 1 && st.elapsed_ms == 0u && st.progress_permille == 0u);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_ENTER_SETUP);
-	CHECK(st.screen == STAGE_UI_SCREEN_SETUP && st.holiday_mode == 1);
+	CHECK(st.holiday_mode == 0 && st.screen == STAGE_UI_SCREEN_LOADING);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_ENTER_SETUP);
+	CHECK(st.screen == STAGE_UI_SCREEN_SETUP && st.holiday_mode == 1 && st.edit.ui_holiday == 1 && st.dirty == 1);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_NONE && st.holiday_mode == 1);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY && st.holiday_mode == 0);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY && st.holiday_mode == 1);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY);
+	CHECK(st.holiday_mode == 0 && st.edit.ui_holiday == 0 && st.dirty == 0);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY);
+	CHECK(st.holiday_mode == 1 && st.edit.ui_holiday == 1 && st.dirty == 1);
+	/* Reset Defaults clears ui_holiday back to 0. */
+	st.focus = STAGE_UI_ITEM_RESET;
+	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
+	CHECK(st.holiday_mode == 0 && st.edit.ui_holiday == 0 && st.dirty == 0);
+
+	/* Persistent Holiday boot (saved.ui_holiday=1): Loading starts in Holiday, F10 enters Holiday Setup cleanly,
+	 * F9 on Holiday Loading Screen enters Normal Setup (dirty=1). */
+	stage_cfg_defaults(&base);
+	base.ui_holiday = 1;
+	stage_ui_state_init(&st, &base, &base, NULL, 2500u);
+	CHECK(st.screen == STAGE_UI_SCREEN_LOADING && st.holiday_mode == 1);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_ENTER_SETUP);
+	CHECK(st.screen == STAGE_UI_SCREEN_SETUP && st.holiday_mode == 1 && st.edit.ui_holiday == 1 && st.dirty == 0);
+
+	stage_ui_state_init(&st, &base, &base, NULL, 2500u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_ENTER_SETUP);
+	CHECK(st.screen == STAGE_UI_SCREEN_SETUP && st.holiday_mode == 0 && st.edit.ui_holiday == 0 && st.dirty == 1);
+
+	/* Idle animation clock transitions in Normal Setup: preserved across DEFAULT->DEFAULT, reset on pose/mode switch. */
+	stage_cfg_defaults(&base);
+	base.sb_mode = STAGE_SB_ENFORCE;
+	stage_ui_state_init(&st, &base, &base, NULL, 2500u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_ENTER_SETUP);
+	st.focus = STAGE_UI_ITEM_LOG;		/* DEFAULT pose */
+	st.idle_elapsed_ms = 1700u;
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_DOWN, 0) == STAGE_UI_ACT_REDRAW);	/* SPLASH (also DEFAULT) */
+	CHECK(st.focus == STAGE_UI_ITEM_SPLASH && st.idle_elapsed_ms == 1700u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY);	/* Holiday ON -> resets idle */
+	CHECK(st.idle_elapsed_ms == 0u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY);	/* Holiday OFF -> starts at 0 */
+	CHECK(st.idle_elapsed_ms == 0u);
+	st.idle_elapsed_ms = 900u;
+	st.focus = STAGE_UI_ITEM_ACPI;		/* DEFAULT */
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_UP, 0) == STAGE_UI_ACT_REDRAW);		/* UNLOCK (POWER) -> resets */
+	CHECK(st.focus == STAGE_UI_ITEM_UNLOCK && st.idle_elapsed_ms == 0u);
 
 	/* Paired action button Left/Right switching. */
 	st.focus = STAGE_UI_ITEM_SAVE;
@@ -1067,25 +1187,132 @@ static void test_sessions_and_gop(void)
 	CHECK(gop.fill_calls == 1u && gop.blt_calls > 100u && gop.oob_errors == 0u && ctx.alloc_live == 0);
 	fake_gop_free(&gop);
 
-	/* Session I (1280x800): F9 Holiday toggle mid-pan -> Holiday pan -> F10 -> Holiday Setup + live snow + F9 toggle! */
+	/* Session I (1280x800): F9 mid-pan enters Holiday Setup directly (ConIn->Reset + drain), F10 NO-OP, F4 saves ui.holiday=1! */
 	fake_gop_init(&gop, 1280u, 800u);
 	stage_cfg_defaults(&cfg);
+	cfg.sb_mode = STAGE_SB_ENFORCE;
 	eff = cfg;
 	fake_conin_init(&conin);
+	conin.reset_keeps_pre_keys = 1;
 	conin.pre_delay_reads = 8u;
-	fake_conin_push_pre(&conin, EFI_SCAN_F9, 0);		/* activate Holiday mode mid-pan */
-	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);		/* enter Setup preserving Holiday mode */
+	fake_conin_push_pre(&conin, EFI_SCAN_F9, 0);		/* F9 directly opens Holiday Setup */
+	fake_conin_push_pre(&conin, EFI_SCAN_ESC, 0);		/* stale key drained on Reset */
 	fake_conin_push_post(&conin, EFI_SCAN_F10, 0);		/* F10 NO-OP inside Holiday Setup */
-	fake_conin_push_post(&conin, EFI_SCAN_F9, 0);		/* toggle Holiday OFF */
-	fake_conin_push_post(&conin, EFI_SCAN_F9, 0);		/* toggle Holiday back ON */
+	fake_conin_push_post(&conin, EFI_SCAN_F4, 0);		/* Save confirm modal */
+	fake_conin_push_post(&conin, 0, '\r');			/* Confirm Save -> writes ui.holiday=1 */
+	memset(&ctx, 0, sizeof(ctx));
+	io = make_io(&gop, &conin, &ctx, 6u);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 2500u, &final_st, &res) == 1);
+	CHECK(conin.resets == 1u && conin.drained_after_reset == 1u);
+	CHECK(res.cfg_saved == 1 && cfg.ui_holiday == 1 && strstr(ctx.written, "ui.holiday=1\n") != NULL);
+	CHECK(final_st.screen == STAGE_UI_SCREEN_SETUP && final_st.holiday_mode == 1);
+	CHECK(gop.fb[0].Red == 0x16u && gop.fb[0].Green == 0x0Du && gop.fb[0].Blue == 0x12u);
+	CHECK(gop.oob_errors == 0u && gop.proto.SetMode_NeverCalled == NULL && ctx.alloc_live == 0);
+
+	/* Session J (1280x800): Next boot with persisted ui.holiday=1 starts in Holiday Loading + F10 enters Holiday Setup cleanly + snow! */
+	eff = cfg;
+	fake_conin_init(&conin);
+	conin.pre_delay_reads = 6u;
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);		/* F10 enters Holiday Setup cleanly (dirty=0) */
+	fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);		/* SB_MODE (SECURITY) */
+	fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);		/* TPM (SECURITY) */
+	fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);		/* UNLOCK (POWER) */
+	fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);		/* ACPI (DEFAULT) */
 	memset(&ctx, 0, sizeof(ctx));
 	io = make_io(&gop, &conin, &ctx, 6u);			/* exercises holiday snowfall idle ticks */
 	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 2500u, &final_st, &res) == 0);
-	CHECK(conin.resets == 1u && final_st.screen == STAGE_UI_SCREEN_SETUP && final_st.holiday_mode == 1);
-	CHECK(final_st.snow_frame > 0u);
+	CHECK(conin.resets == 1u && final_st.screen == STAGE_UI_SCREEN_SETUP);
+	CHECK(final_st.holiday_mode == 1 && final_st.dirty == 0 && final_st.snow_frame > 0u);
 	CHECK(gop.fb[0].Red == 0x16u && gop.fb[0].Green == 0x0Du && gop.fb[0].Blue == 0x12u);
 	CHECK(gop.oob_errors == 0u && gop.proto.SetMode_NeverCalled == NULL && ctx.alloc_live == 0);
 	fake_gop_free(&gop);
+
+	/* Session K (1280x800): Normal Setup on DEFAULT row cycles 4-frame idle animation via partial GOP Blt! */
+	fake_gop_init(&gop, 1280u, 800u);
+	stage_cfg_defaults(&cfg);
+	cfg.sb_mode = STAGE_SB_ENFORCE;
+	eff = cfg;
+	fake_conin_init(&conin);
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);		/* enters Setup at SB (SECURITY) */
+	fake_conin_push_post(&conin, EFI_SCAN_UP, 0);		/* MEM_SPLIT on Generic UEFI -> DEFAULT pose */
+	memset(&ctx, 0, sizeof(ctx));
+	io = make_io(&gop, &conin, &ctx, 48u);			/* 47 * 50 ms = 2350 ms -> completes full 4-frame cycle + wrap */
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st, &res) == 0);
+	CHECK(final_st.screen == STAGE_UI_SCREEN_SETUP && final_st.holiday_mode == 0);
+	CHECK(stage_ui_select_pose(&final_st) == NAGI_POSE_DEFAULT);
+	CHECK(final_st.idle_elapsed_ms == 50u && stage_ui_idle_frame(final_st.idle_elapsed_ms) == 0u);
+	/* 1 full setup frame + 1 redraw (Up) + 4 pulse dots + 4 idle portrait transitions = 10 Blt calls, 1 fill. */
+	CHECK(gop.fill_calls == 1u && gop.blt_calls >= 10u && gop.oob_errors == 0u && ctx.alloc_live == 0);
+	fake_gop_free(&gop);
+
+	/* Session L (1280x800): Loading Screen with ui.mascot=0 skips portrait & pan blits cleanly! */
+	{
+		unsigned mascot_on_blts, mascot_off_blts;
+		fake_gop_init(&gop, 1280u, 800u);
+		stage_cfg_defaults(&cfg);
+		cfg.ui_mascot = 1;
+		eff = cfg;
+		fake_conin_init(&conin);
+		memset(&ctx, 0, sizeof(ctx));
+		io = make_io(&gop, &conin, &ctx, 5u);
+		CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 1500u, &final_st, &res) == 0);
+		mascot_on_blts = gop.blt_calls;
+		CHECK(gop.oob_errors == 0u && ctx.alloc_live == 0);
+		fake_gop_free(&gop);
+
+		fake_gop_init(&gop, 1280u, 800u);
+		stage_cfg_defaults(&cfg);
+		cfg.ui_mascot = 0;
+		eff = cfg;
+		fake_conin_init(&conin);
+		memset(&ctx, 0, sizeof(ctx));
+		io = make_io(&gop, &conin, &ctx, 5u);
+		CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 1500u, &final_st, &res) == 0);
+		mascot_off_blts = gop.blt_calls;
+		/* Every frame after frame 0 updates ONLY countdown + progress bar (2 blits), zero pan/portrait blits! */
+		CHECK(final_st.screen == STAGE_UI_SCREEN_LOADING && final_st.progress_permille == 1000u);
+		CHECK(mascot_off_blts == 1u + 2u * ctx.stalls);
+		CHECK(mascot_off_blts < mascot_on_blts);
+		CHECK(gop.fill_calls == 1u && gop.oob_errors == 0u && ctx.alloc_live == 0);
+		fake_gop_free(&gop);
+	}
+
+	/* Direct canvas render checks: Normal idle f0 vs f2 distinct, Holiday all 4 reactive poses distinct. */
+	{
+		EFI_GRAPHICS_OUTPUT_BLT_PIXEL *c1 = malloc((size_t)STAGE_UI_CANVAS_W * STAGE_UI_CANVAS_H * sizeof(*c1));
+		EFI_GRAPHICS_OUTPUT_BLT_PIXEL *c2 = malloc((size_t)STAGE_UI_CANVAS_W * STAGE_UI_CANVAS_H * sizeof(*c2));
+		struct stage_ui_state s1;
+		CHECK(c1 != NULL && c2 != NULL);
+		if (c1 != NULL && c2 != NULL) {
+			stage_cfg_defaults(&cfg);
+			cfg.sb_mode = STAGE_SB_ENFORCE;
+			stage_ui_state_init(&s1, &cfg, &cfg, NULL, 2500u);
+			(void)stage_ui_handle_key(&s1, EFI_SCAN_F10, 0);
+			s1.focus = STAGE_UI_ITEM_ACPI;		/* DEFAULT */
+			s1.idle_elapsed_ms = 0u;
+			stage_ui_render_canvas(&s1, c1);
+			s1.idle_elapsed_ms = 1700u;		/* idle frame 2 (closed-eye smile + cyan ring) */
+			stage_ui_render_canvas(&s1, c2);
+			CHECK(memcmp(c1, c2, (size_t)STAGE_UI_CANVAS_W * STAGE_UI_CANVAS_H * sizeof(*c1)) != 0);
+
+			/* Holiday Setup: SECURITY vs POWER vs CAUTION vs DEFAULT all render distinct portraits. */
+			s1.holiday_mode = 1;
+			s1.edit.ui_holiday = 1;
+			s1.focus = STAGE_UI_ITEM_SB;		/* SECURITY */
+			stage_ui_render_canvas(&s1, c1);
+			s1.focus = STAGE_UI_ITEM_UNLOCK;	/* POWER */
+			stage_ui_render_canvas(&s1, c2);
+			CHECK(memcmp(c1, c2, (size_t)STAGE_UI_CANVAS_W * STAGE_UI_CANVAS_H * sizeof(*c1)) != 0);
+
+			s1.focus = STAGE_UI_ITEM_SAFE_BOOT;	/* CAUTION */
+			stage_ui_render_canvas(&s1, c1);
+			s1.focus = STAGE_UI_ITEM_ACPI;		/* DEFAULT */
+			stage_ui_render_canvas(&s1, c2);
+			CHECK(memcmp(c1, c2, (size_t)STAGE_UI_CANVAS_W * STAGE_UI_CANVAS_H * sizeof(*c1)) != 0);
+		}
+		free(c1);
+		free(c2);
+	}
 }
 
 /* ---- visual QA PPM dumper (invoked via host_test --dump-ui <dir>, never in EFI binary) ----------- */
