@@ -226,6 +226,7 @@ struct fake_conin {
 	unsigned read_calls;
 	unsigned drained_after_reset;
 	int reset_keeps_pre_keys;
+	unsigned pre_delay_reads;	/* if >0, return EFI_NOT_READY until read_calls > pre_delay_reads */
 };
 
 static EFI_STATUS EFIAPI fake_conin_reset(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *this, BOOLEAN ext)
@@ -243,6 +244,8 @@ static EFI_STATUS EFIAPI fake_conin_read(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *this, E
 {
 	struct fake_conin *c = (struct fake_conin *)this;
 	c->read_calls++;
+	if (!c->after_reset && c->pre_delay_reads > 0u && c->read_calls <= c->pre_delay_reads)
+		return EFI_NOT_READY;
 	if (c->pre_head < c->pre_tail) {
 		*key = c->pre_keys[c->pre_head++];
 		if (c->after_reset) c->drained_after_reset++;
@@ -437,6 +440,89 @@ static void test_rle_and_art(void)
 		CHECK(stage_ui_rle_decode(short_out, sizeof(short_out), out, sizeof(out)) == 0);
 		CHECK(stage_ui_rle_decode(trailing, sizeof(trailing), out, sizeof(out)) == 0);
 	}
+
+	/* Full-body 192x432 pan strip RLE round-trip and bounds safety. */
+	{
+		static unsigned char fb_decoded[NAGI_FULLBODY_WIDTH * NAGI_FULLBODY_HEIGHT];
+		const struct nagi_pose_art *fb = stage_ui_fullbody_art_get();
+		size_t i, non_bg = 0;
+		int bad_idx = 0;
+		CHECK(fb != NULL);
+		if (fb != NULL) {
+			CHECK(fb->palette != NULL && fb->rle != NULL && fb->rle_bytes > 0u);
+			CHECK(fb->palette[0][0] == 0x0Eu && fb->palette[0][1] == 0x13u && fb->palette[0][2] == 0x1Du);
+			CHECK(stage_ui_rle_decode(fb->rle, fb->rle_bytes, fb_decoded, sizeof(fb_decoded)) == 1);
+			CHECK(stage_ui_rle_decode(fb->rle, fb->rle_bytes, fb_decoded, sizeof(fb_decoded) - 1u) == 0);
+			CHECK(stage_ui_rle_decode(fb->rle, fb->rle_bytes, fb_decoded, 16u) == 0);
+			for (i = 0; i < sizeof(fb_decoded); i++) {
+				if (fb_decoded[i] >= NAGI_ART_COLORS) bad_idx = 1;
+				if (fb_decoded[i] != 0u) non_bg++;
+			}
+			CHECK(!bad_idx && non_bg > 15000u);
+		}
+	}
+
+	/* Holiday full-body 192x432 and bust 192x192 RLE round-trip and bounds safety. */
+	{
+		static unsigned char hfb_decoded[NAGI_FULLBODY_WIDTH * NAGI_FULLBODY_HEIGHT];
+		static unsigned char hb_decoded[NAGI_ART_WIDTH * NAGI_ART_HEIGHT];
+		const struct nagi_pose_art *hfb = stage_ui_holiday_fullbody_art_get();
+		const struct nagi_pose_art *hb = stage_ui_holiday_bust_art_get();
+		size_t i, non_bg = 0;
+		int bad_idx = 0;
+		CHECK(hfb != NULL && hb != NULL);
+		if (hfb != NULL) {
+			CHECK(hfb->palette != NULL && hfb->rle != NULL && hfb->rle_bytes > 0u);
+			CHECK(hfb->palette[0][0] == 0x16u && hfb->palette[0][1] == 0x0Du && hfb->palette[0][2] == 0x12u);
+			CHECK(stage_ui_rle_decode(hfb->rle, hfb->rle_bytes, hfb_decoded, sizeof(hfb_decoded)) == 1);
+			CHECK(stage_ui_rle_decode(hfb->rle, hfb->rle_bytes, hfb_decoded, sizeof(hfb_decoded) - 1u) == 0);
+			for (i = 0; i < sizeof(hfb_decoded); i++) {
+				if (hfb_decoded[i] >= NAGI_ART_COLORS) bad_idx = 1;
+				if (hfb_decoded[i] != 0u) non_bg++;
+			}
+			CHECK(!bad_idx && non_bg > 15000u);
+		}
+		if (hb != NULL) {
+			non_bg = 0;
+			bad_idx = 0;
+			CHECK(hb->palette != NULL && hb->rle != NULL && hb->rle_bytes > 0u);
+			CHECK(hb->palette[0][0] == 0x16u && hb->palette[0][1] == 0x0Du && hb->palette[0][2] == 0x12u);
+			CHECK(stage_ui_rle_decode(hb->rle, hb->rle_bytes, hb_decoded, sizeof(hb_decoded)) == 1);
+			CHECK(stage_ui_rle_decode(hb->rle, hb->rle_bytes, hb_decoded, sizeof(hb_decoded) - 1u) == 0);
+			for (i = 0; i < sizeof(hb_decoded); i++) {
+				if (hb_decoded[i] >= NAGI_ART_COLORS) bad_idx = 1;
+				if (hb_decoded[i] != 0u) non_bg++;
+			}
+			CHECK(!bad_idx && non_bg > 5000u);
+		}
+	}
+
+	/* stage_ui_pan_y(): cubic ease-out endpoints, midpoint, monotonicity, and edge cases. */
+	{
+		const unsigned max_y = NAGI_FULLBODY_HEIGHT - NAGI_ART_HEIGHT;
+		unsigned t, prev;
+		CHECK(max_y == 240u);
+		CHECK(stage_ui_pan_y(0u, 2500u, max_y) == max_y);
+		CHECK(stage_ui_pan_y(1025u, 2500u, max_y) == 30u);	/* (1 - 0.5)^3 * 240 = 30 */
+		CHECK(stage_ui_pan_y(2050u, 2500u, max_y) == 0u);	/* 82% of 2500 = 2050 */
+		CHECK(stage_ui_pan_y(2500u, 2500u, max_y) == 0u);
+		CHECK(stage_ui_pan_y(9999u, 2500u, max_y) == 0u);
+		CHECK(stage_ui_pan_y(0u, 1500u, max_y) == max_y);
+		CHECK(stage_ui_pan_y(1230u, 1500u, max_y) == 0u);
+		CHECK(stage_ui_pan_y(0u, 4000u, max_y) == max_y);
+		CHECK(stage_ui_pan_y(3280u, 4000u, max_y) == 0u);
+		CHECK(stage_ui_pan_y(0u, 0u, max_y) == 0u);
+		CHECK(stage_ui_pan_y(500u, 2500u, 0u) == 0u);
+		CHECK(stage_ui_pan_y(1000000u, 10000000u, max_y) <= max_y);
+
+		prev = max_y;
+		for (t = 0u; t <= 2500u; t++) {
+			unsigned y = stage_ui_pan_y(t, 2500u, max_y);
+			CHECK(y <= prev);
+			prev = y;
+		}
+		CHECK(prev == 0u);
+	}
 }
 
 /* ---- 2. bc250-stage.cfg parse / serialize / precedence tests (incl. iommu & log) ----------------- */
@@ -453,7 +539,7 @@ static void test_cfg(void)
 	stage_cfg_defaults(&cfg);
 	CHECK(cfg.sb == 1 && cfg.sb_mode == STAGE_SB_AUDIT && cfg.tpm == 1 && cfg.unlock == 1);
 	CHECK(cfg.acpi == 1 && cfg.iommu == 1 && cfg.log_mode == STAGE_LOG_END);
-	CHECK(cfg.ui_splash == 1 && cfg.ui_timeout_ms == 1500u);
+	CHECK(cfg.ui_splash == 1 && cfg.ui_timeout_ms == 2500u);
 
 	/* Parse with comments, CRLF, whitespace, iommu, log, unknown keys, and invalid values. */
 	{
@@ -467,7 +553,7 @@ static void test_cfg(void)
 			"iommu=0\n"
 			"log=line\n"
 			"ui.splash=0\n"
-			"ui.timeout_ms=3000\n"
+			"ui.timeout_ms=4000\n"
 			"unknown=1\n"
 			"sb=9\n"
 			"iommu=maybe\n"
@@ -478,14 +564,14 @@ static void test_cfg(void)
 		CHECK(applied == 9u);
 		CHECK(cfg.sb == 0 && cfg.sb_mode == STAGE_SB_ENFORCE && cfg.tpm == 0 && cfg.unlock == 0);
 		CHECK(cfg.acpi == 0 && cfg.iommu == 0 && cfg.log_mode == STAGE_LOG_LINE);
-		CHECK(cfg.ui_splash == 0 && cfg.ui_timeout_ms == 3000u);
+		CHECK(cfg.ui_splash == 0 && cfg.ui_timeout_ms == 4000u);
 	}
 
 	/* Serialize and round-trip parse. */
 	n = stage_cfg_serialize(&cfg, buf, sizeof(buf));
 	CHECK(n > 0u && strstr(buf, "sb=0\n") != NULL && strstr(buf, "sb.mode=enforce\n") != NULL);
 	CHECK(strstr(buf, "iommu=0\n") != NULL && strstr(buf, "log=line\n") != NULL);
-	CHECK(strstr(buf, "ui.timeout_ms=3000\n") != NULL);
+	CHECK(strstr(buf, "ui.timeout_ms=4000\n") != NULL);
 	CHECK(stage_cfg_serialize(&cfg, buf, 16u) == 0u);
 
 	stage_cfg_defaults(&rt);
@@ -494,7 +580,7 @@ static void test_cfg(void)
 	CHECK(stage_cfg_equal(&cfg, &rt));
 
 	/* Precedence: defaults < bc250-stage.cfg < UEFI LoadOptions (incl. iommu & log). */
-	to_wide(wide_opts, "bc250-stage.efi tpm=1 iommu=1 log=0 ui.timeout_ms=500 sb.mode=audit log=bogus");
+	to_wide(wide_opts, "bc250-stage.efi tpm=1 iommu=1 log=0 ui.timeout_ms=1500 sb.mode=audit log=bogus");
 	stage_options_parse(wide_opts, 256u, &opts);
 	stage_cfg_resolve(&cfg, &opts, &eff);
 	CHECK(eff.sb == 0);			/* from cfg */
@@ -505,7 +591,7 @@ static void test_cfg(void)
 	CHECK(eff.iommu == 1);			/* from LoadOptions (overrode cfg 0) */
 	CHECK(eff.log_mode == STAGE_LOG_OFF);	/* from LoadOptions (overrode cfg line; bogus ignored) */
 	CHECK(eff.ui_splash == 0);		/* from cfg */
-	CHECK(eff.ui_timeout_ms == 500u);	/* from LoadOptions */
+	CHECK(eff.ui_timeout_ms == 1500u);	/* from LoadOptions */
 
 	/* Module default lookup (including iommu). */
 	CHECK(stage_cfg_module_default(&cfg, "sb", 1) == 0);
@@ -517,7 +603,7 @@ static void test_cfg(void)
 	CHECK(stage_cfg_module_default(&cfg, "flash", 0) == 0);
 
 	/* Timeout option claim check. */
-	CHECK(stage_cfg_timeout_option(&opts, 3000u) == 500u);
+	CHECK(stage_cfg_timeout_option(&opts, 4000u) == 1500u);
 }
 
 /* ---- 3. BC-250 ABL extended-CMOS helper tests (stage_uma.c) -------------------------------------- */
@@ -751,6 +837,28 @@ static void test_state_machine_and_poses(void)
 	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
 	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_SAFE_BOOT);
 
+	/* Timeout cycling (1500 <-> 2500 <-> 4000). */
+	st.focus = STAGE_UI_ITEM_TIMEOUT;
+	CHECK(st.edit.ui_timeout_ms == 2500u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 4000u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 1500u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 4000u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 2500u);
+
+	/* F9 Holiday Easter Egg toggle on Loading Screen (resets pan, preserves across F10 -> Setup) and live in Setup. */
+	stage_cfg_defaults(&base);
+	stage_ui_state_init(&st, &base, &base, NULL, 2500u);
+	st.elapsed_ms = 900u;
+	st.progress_permille = 360u;
+	CHECK(st.holiday_mode == 0);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY);
+	CHECK(st.holiday_mode == 1 && st.elapsed_ms == 0u && st.progress_permille == 0u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_ENTER_SETUP);
+	CHECK(st.screen == STAGE_UI_SCREEN_SETUP && st.holiday_mode == 1);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_NONE && st.holiday_mode == 1);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY && st.holiday_mode == 0);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F9, 0) == STAGE_UI_ACT_TOGGLE_HOLIDAY && st.holiday_mode == 1);
+
 	/* Paired action button Left/Right switching. */
 	st.focus = STAGE_UI_ITEM_SAVE;
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.focus == STAGE_UI_ITEM_DISCARD);
@@ -924,6 +1032,60 @@ static void test_sessions_and_gop(void)
 	CHECK(stage_uma_vram_mib(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == STAGE_UMA_VRAM_8GB);
 	CHECK(ctx.alloc_live == 0);
 	fake_gop_free(&gop);
+
+	/* Session G (1280x720): Pressing F10 mid-pan immediately enters Setup with ConIn->Reset + drain! */
+	fake_gop_init(&gop, 1280u, 720u);
+	stage_cfg_defaults(&cfg);
+	eff = cfg;
+	fake_conin_init(&conin);
+	conin.reset_keeps_pre_keys = 1;
+	conin.pre_delay_reads = 20u;				/* wait 20 pan ticks (~660 ms) before F10 arrives */
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);
+	fake_conin_push_pre(&conin, EFI_SCAN_F4, 0);		/* stale key that must be drained on Reset */
+	fake_conin_push_pre(&conin, 0, '\r');
+	memset(&ctx, 0, sizeof(ctx));
+	io = make_io(&gop, &conin, &ctx, 12u);			/* 12 idle polls also exercises 500ms status dot pulse */
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 2500u, &final_st, &res) == 0);
+	CHECK(conin.resets == 1u && conin.drained_after_reset == 2u);
+	CHECK(final_st.screen == STAGE_UI_SCREEN_SETUP && final_st.modal == STAGE_UI_MODAL_NONE);
+	CHECK(final_st.elapsed_ms > 0u && final_st.elapsed_ms < 2500u);
+	CHECK(final_st.pulse_phase == 1u);			/* toggled once after 10 idle polls */
+	CHECK(gop.fill_calls == 2u && gop.blt_calls > 20u);
+	CHECK(gop.oob_errors == 0u && gop.proto.SetMode_NeverCalled == NULL && ctx.alloc_live == 0);
+	fake_gop_free(&gop);
+
+	/* Session H (1920x1080, 2x scale): Complete 1500ms pan + wink finale without F10. */
+	fake_gop_init(&gop, 1920u, 1080u);
+	stage_cfg_defaults(&cfg);
+	eff = cfg;
+	fake_conin_init(&conin);
+	memset(&ctx, 0, sizeof(ctx));
+	io = make_io(&gop, &conin, &ctx, 5u);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 1500u, &final_st, &res) == 0);
+	CHECK(final_st.screen == STAGE_UI_SCREEN_LOADING && final_st.progress_permille == 1000u);
+	CHECK(final_st.elapsed_ms == 1500u && ctx.stalls >= 40u);
+	CHECK(gop.fill_calls == 1u && gop.blt_calls > 100u && gop.oob_errors == 0u && ctx.alloc_live == 0);
+	fake_gop_free(&gop);
+
+	/* Session I (1280x800): F9 Holiday toggle mid-pan -> Holiday pan -> F10 -> Holiday Setup + live snow + F9 toggle! */
+	fake_gop_init(&gop, 1280u, 800u);
+	stage_cfg_defaults(&cfg);
+	eff = cfg;
+	fake_conin_init(&conin);
+	conin.pre_delay_reads = 8u;
+	fake_conin_push_pre(&conin, EFI_SCAN_F9, 0);		/* activate Holiday mode mid-pan */
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);		/* enter Setup preserving Holiday mode */
+	fake_conin_push_post(&conin, EFI_SCAN_F10, 0);		/* F10 NO-OP inside Holiday Setup */
+	fake_conin_push_post(&conin, EFI_SCAN_F9, 0);		/* toggle Holiday OFF */
+	fake_conin_push_post(&conin, EFI_SCAN_F9, 0);		/* toggle Holiday back ON */
+	memset(&ctx, 0, sizeof(ctx));
+	io = make_io(&gop, &conin, &ctx, 6u);			/* exercises holiday snowfall idle ticks */
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 2500u, &final_st, &res) == 0);
+	CHECK(conin.resets == 1u && final_st.screen == STAGE_UI_SCREEN_SETUP && final_st.holiday_mode == 1);
+	CHECK(final_st.snow_frame > 0u);
+	CHECK(gop.fb[0].Red == 0x16u && gop.fb[0].Green == 0x0Du && gop.fb[0].Blue == 0x12u);
+	CHECK(gop.oob_errors == 0u && gop.proto.SetMode_NeverCalled == NULL && ctx.alloc_live == 0);
+	fake_gop_free(&gop);
 }
 
 /* ---- visual QA PPM dumper (invoked via host_test --dump-ui <dir>, never in EFI binary) ----------- */
@@ -972,14 +1134,28 @@ int stage_ui_dump_ppm(const char *out_dir)
 	hw.cpu_threads = 16u;
 	stage_uma_probe(&uma_hw, 1, 5u, &hw.uma);
 
-	/* Frame 1: Loading Screen (1280x720, simulated BC-250 P5.00). */
+	/* Frame 1: Loading Screen pan keyframes (1280x720, simulated BC-250 P5.00). */
 	fake_gop_init(&gop, 1280u, 720u);
 	stage_cfg_defaults(&saved);
 	saved.sb_mode = STAGE_SB_ENFORCE;
 	eff = saved;
-	stage_ui_state_init(&st, &saved, &eff, &hw, 1500u);
-	st.elapsed_ms = 675u;
-	st.progress_permille = 550u;
+	stage_ui_state_init(&st, &saved, &eff, &hw, 2500u);
+	st.elapsed_ms = 0u;
+	st.progress_permille = 0u;
+	stage_ui_render_canvas(&st, canvas);
+	(void)stage_ui_present(&gop.proto, canvas, NULL, 0u, 1);
+	snprintf(path, sizeof(path), "%s/rendered-pan-1-feet.ppm", out_dir);
+	if (!write_ppm(path, gop.fb, gop.w, gop.h)) ok = 0;
+
+	st.elapsed_ms = 420u;
+	st.progress_permille = 168u;
+	stage_ui_render_canvas(&st, canvas);
+	(void)stage_ui_present(&gop.proto, canvas, NULL, 0u, 1);
+	snprintf(path, sizeof(path), "%s/rendered-pan-2-mid.ppm", out_dir);
+	if (!write_ppm(path, gop.fb, gop.w, gop.h)) ok = 0;
+
+	st.elapsed_ms = 2250u;
+	st.progress_permille = 900u;
 	stage_ui_render_canvas(&st, canvas);
 	(void)stage_ui_present(&gop.proto, canvas, NULL, 0u, 1);
 	snprintf(path, sizeof(path), "%s/rendered-loading.ppm", out_dir);

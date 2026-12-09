@@ -20,6 +20,9 @@ struct stage;
 #define NAGI_ART_WIDTH		192u
 #define NAGI_ART_HEIGHT		192u
 #define NAGI_ART_COLORS		128u
+#define NAGI_FULLBODY_WIDTH	192u
+#define NAGI_FULLBODY_HEIGHT	432u
+#define STAGE_UI_PAN_PCT	82u
 
 /* UEFI 2.10 EFI_INPUT_KEY scan codes (Appendix B). */
 #define EFI_SCAN_UP		0x01u
@@ -27,6 +30,7 @@ struct stage;
 #define EFI_SCAN_RIGHT		0x03u
 #define EFI_SCAN_LEFT		0x04u
 #define EFI_SCAN_F4		0x0Eu
+#define EFI_SCAN_F9		0x13u
 #define EFI_SCAN_F10		0x14u
 #define EFI_SCAN_ESC		0x17u
 
@@ -84,7 +88,8 @@ enum stage_ui_action {
 	STAGE_UI_ACT_SAVE_AND_BOOT = 3,
 	STAGE_UI_ACT_DISCARD_AND_BOOT = 4,
 	STAGE_UI_ACT_SAFE_BOOT = 5,
-	STAGE_UI_ACT_RESTORE_CMOS = 6
+	STAGE_UI_ACT_RESTORE_CMOS = 6,
+	STAGE_UI_ACT_TOGGLE_HOLIDAY = 7
 };
 
 /* Live hardware telemetry displayed in Setup header strip and used for UMA split control. */
@@ -117,6 +122,9 @@ struct stage_ui_state {
 	unsigned progress_permille;		/* 0..1000 */
 	unsigned elapsed_ms;
 	unsigned timeout_ms;
+	unsigned pulse_phase;			/* 0 = bright, 1 = soft dimmed Setup status dot */
+	int holiday_mode;			/* 1 when F9 Holiday Easter Egg theme is active */
+	unsigned snow_frame;			/* deterministic snowfall animation tick counter */
 	char error_title[48];
 	char error_msg[64];
 };
@@ -139,8 +147,20 @@ struct stage_ui_io {
 /* Returns embedded portrait metadata for pose, or NULL if out of range. */
 const struct nagi_pose_art *stage_ui_art_get(enum nagi_pose pose);
 
+/* Returns embedded 192x432 full-body pan strip metadata. */
+const struct nagi_pose_art *stage_ui_fullbody_art_get(void);
+
+/* Returns embedded 192x432 Holiday full-body pan strip metadata. */
+const struct nagi_pose_art *stage_ui_holiday_fullbody_art_get(void);
+
+/* Returns embedded 192x192 Holiday bust portrait metadata. */
+const struct nagi_pose_art *stage_ui_holiday_bust_art_get(void);
+
 /* Decodes PackBits-style RLE into dst (exact dst_bytes). Returns 1 on success, 0 on malformed input. */
 int stage_ui_rle_decode(const unsigned char *src, size_t src_bytes, unsigned char *dst, size_t dst_bytes);
+
+/* Cubic ease-out bottom-to-top camera pan offset (max_y at t=0 down to 0 at >=82% of total_ms). */
+unsigned stage_ui_pan_y(unsigned elapsed_ms, unsigned total_ms, unsigned max_y);
 
 /* Pure reactive portrait selector based on screen, focus, security/UMA state, and active modal. */
 enum nagi_pose stage_ui_select_pose(const struct stage_ui_state *st);
@@ -163,6 +183,11 @@ void stage_ui_render_canvas(const struct stage_ui_state *st, EFI_GRAPHICS_OUTPUT
 /* Presents a 760x528 canvas centered onto gop using Blt (never SetMode). */
 EFI_STATUS stage_ui_present(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *canvas,
 			    EFI_GRAPHICS_OUTPUT_BLT_PIXEL *strip, unsigned strip_logical_rows, int clear_bg);
+
+/* Presents only the logical sub-rectangle (rx, ry, rw, rh) of canvas onto gop using Blt. */
+EFI_STATUS stage_ui_present_rect(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *canvas,
+				 EFI_GRAPHICS_OUTPUT_BLT_PIXEL *strip, unsigned strip_logical_rows,
+				 unsigned rx, unsigned ry, unsigned rw, unsigned rh);
 
 /* Runs the complete loading screen + optional interactive Setup session.
  * Updates *persisted_cfg if the user confirms Save & Boot. Populates *result if non-NULL.

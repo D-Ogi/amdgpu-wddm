@@ -5,8 +5,8 @@
 #include "efl_text.h"
 #include "stage_cfg.h"
 
-static const char *const timeout_names[3] = { "500", "1500", "3000" };
-static const unsigned timeout_values[3] = { 500u, 1500u, 3000u };
+static const char *const timeout_names[3] = { "1500", "2500", "4000" };
+static const unsigned timeout_values[3] = { 1500u, 2500u, 4000u };
 
 void stage_cfg_defaults(struct stage_cfg *cfg)
 {
@@ -19,13 +19,13 @@ void stage_cfg_defaults(struct stage_cfg *cfg)
 	cfg->iommu = 1;
 	cfg->log_mode = STAGE_LOG_END;
 	cfg->ui_splash = 1;
-	cfg->ui_timeout_ms = 1500u;
+	cfg->ui_timeout_ms = 2500u;
 }
 
 unsigned stage_cfg_normalize_timeout(unsigned ms)
 {
-	if (ms == 500u || ms == 1500u || ms == 3000u) return ms;
-	return 1500u;
+	if (ms == 1500u || ms == 2500u || ms == 4000u) return ms;
+	return 2500u;
 }
 
 int stage_cfg_normalize_log_mode(int mode)
@@ -92,9 +92,9 @@ static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
 		return 0;
 	}
 	if (!strcmp(key, "ui.timeout_ms")) {
-		if (!strcmp(val, "500")) { cfg->ui_timeout_ms = 500u; return 1; }
 		if (!strcmp(val, "1500")) { cfg->ui_timeout_ms = 1500u; return 1; }
-		if (!strcmp(val, "3000")) { cfg->ui_timeout_ms = 3000u; return 1; }
+		if (!strcmp(val, "2500")) { cfg->ui_timeout_ms = 2500u; return 1; }
+		if (!strcmp(val, "4000")) { cfg->ui_timeout_ms = 4000u; return 1; }
 		return 0;
 	}
 	return 0;
@@ -227,8 +227,8 @@ unsigned stage_cfg_timeout_option(struct stage_options *options, unsigned fallba
 	unsigned def_idx = 1u;
 	unsigned norm = stage_cfg_normalize_timeout(fallback_ms);
 	unsigned idx;
-	if (norm == 500u) def_idx = 0u;
-	else if (norm == 3000u) def_idx = 2u;
+	if (norm == 1500u) def_idx = 0u;
+	else if (norm == 4000u) def_idx = 2u;
 	if (options == NULL) return timeout_values[def_idx];
 	idx = stage_option_choice(options, "ui.timeout_ms", timeout_names, 3u, def_idx);
 	return timeout_values[idx < 3u ? idx : def_idx];
