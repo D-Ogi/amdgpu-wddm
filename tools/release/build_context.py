@@ -206,102 +206,304 @@ def discover_reference_closure(base, declaration, witnesses):
     return selected
 
 
-def select_recipe_inputs(manifest, root, tools, env, declarations, repo=None, witnesses=None):
-    """Resolve audited defaults for the exact recipe revisions; unknowns fail closed.
+def _row_payload_texts(row):
+    out = list(row.get("args") or [])
+    for test in row.get("tests") or []:
+        if not isinstance(test, dict):
+            continue
+        for key in ("run", "cwd", "requires"):
+            if test.get(key):
+                out.append(test[key])
+        out.extend(test.get("args") or [])
+        out.extend((test.get("env") or {}).values())
+    return [str(x) for x in out if x]
+
+
+def manifest_upstream_rows(manifest):
+    """Map each row id to the sorted tuple of transitive upstream build-row ids it consumes via {payload:...}."""
+    rows = manifest.get("rows") or []
+    producer = {}
+    for row in rows:
+        rid = row.get("id")
+        if not rid:
+            continue
+        row_flavour = row.get("flavour")
+        for output in row.get("outputs") or []:
+            if isinstance(output, dict) and output.get("path"):
+                producer[(output["path"], output.get("flavour", row_flavour))] = rid
+    direct = {}
+    for row in rows:
+        rid = row.get("id")
+        if not rid:
+            continue
+        deps = set()
+        row_flavour = row.get("flavour")
+        for text in _row_payload_texts(row):
+            for match in re.finditer(r"\{payload:([^}]+)\}", text):
+                path = match.group(1)
+                dep = producer.get((path, row_flavour)) or producer.get((path, "shared"))
+                if dep and dep != rid:
+                    deps.add(dep)
+        direct[rid] = deps
+    upstream = {}
+    for rid in direct:
+        seen, stack = set(), list(direct[rid])
+        while stack:
+            cur = stack.pop()
+            if cur in seen or cur == rid:
+                continue
+            seen.add(cur)
+            stack.extend(direct.get(cur, ()))
+        upstream[rid] = tuple(sorted(seen))
+    return upstream
+
+
+def select_row_inputs(manifest, root, tools, env, declarations, repo=None, witnesses=None):
+    """Resolve audited defaults per row and manifest-wide; unknowns fail closed.
 
     Declarations are maintained with recipes, not flags a build caller must invent.
     A declaration covers implicit workspace inputs. Explicit {root}/{tool} paths
     are added independently, so an argument override cannot disappear from identity.
     """
-    selected, problems, used_tools = {}, [], set()
-    witnesses={} if witnesses is None else witnesses
-    closure_cache={}
+    selected, problems, used_tools, row_scopes = {}, [], set(), {}
+    witnesses = {} if witnesses is None else witnesses
+    closure_cache = {}
     rules = {(r['recipe'], r['commit']): r for r in declarations.get('recipes', [])}
-    binding_cache={}
-    def resolve(value):
-        def tool(match):
-            name=match[1].lower(); used_tools.add(name)
-            value=tools.get(name) or env.get('BC250_TOOL_'+name.upper())
-            if not value and name=='kits': value=str(Path(root)/'toolchain/nuget')
-            if not value: value=shutil.which(name,path=env.get('PATH',''))
-            if not value: raise ValueError('unresolved tool '+name)
-            return value
-        value=re.sub(r'\{tool:([^}]+)\}',tool,str(value)).replace('{root}',str(root))
-        if '{' in value or '}' in value: raise ValueError('unresolved input '+value)
-        return str(Path(value).absolute())
-    for row in manifest.get('rows',[]):
-        commit=row.get('recipe_commit') or (row['commit'] if row['repo']==manifest['recipe_repository'] else manifest['recipe_commit'])
-        if not re.fullmatch(r'[0-9a-fA-F]{40}',commit):
-            problems.append({'path':str(commit),'state':'invalid-recipe-revision'});continue
-        rule=rules.get((row['recipe'],commit))
+    binding_cache = {}
+
+    def make_resolver(row_used):
+        def resolve(value):
+            def tool(match):
+                name = match[1].lower()
+                row_used.add(name)
+                used_tools.add(name)
+                resolved_val = tools.get(name) or env.get('BC250_TOOL_' + name.upper())
+                if not resolved_val and name == 'kits':
+                    resolved_val = str(Path(root) / 'toolchain/nuget')
+                if not resolved_val:
+                    resolved_val = shutil.which(name, path=env.get('PATH', ''))
+                if not resolved_val:
+                    raise ValueError('unresolved tool ' + name)
+                return resolved_val
+            expanded_val = re.sub(r'\{tool:([^}]+)\}', tool, str(value)).replace('{root}', str(root))
+            if '{' in expanded_val or '}' in expanded_val:
+                raise ValueError('unresolved input ' + expanded_val)
+            return str(Path(expanded_val).absolute())
+        return resolve
+
+    for row in manifest.get('rows', []):
+        rid = row.get('id', '')
+        row_selected, row_used, row_problems = {}, set(), []
+        resolve = make_resolver(row_used)
+        commit = row.get('recipe_commit') or (row['commit'] if row['repo'] == manifest['recipe_repository'] else manifest['recipe_commit'])
+        if not re.fullmatch(r'[0-9a-fA-F]{40}', commit):
+            problem = {'path': str(commit), 'state': 'invalid-recipe-revision'}
+            problems.append(problem)
+            row_problems.append(problem)
+            row_scopes[rid] = {'paths': row_selected, 'used_tools': row_used, 'problems': row_problems}
+            continue
+        rule = rules.get((row['recipe'], commit))
         if rule is None and repo is not None:
             # A new source commit may reuse the audit only when the recipe and
             # its declared helper trees are byte-identical to an audited revision.
-            for candidate in declarations.get('recipes',[]):
-                if candidate['recipe'] != row['recipe'] or not candidate.get('bindings'): continue
-                paths=tuple(sorted(candidate['bindings']))
-                key=(commit,paths)
+            for candidate in declarations.get('recipes', []):
+                if candidate['recipe'] != row['recipe'] or not candidate.get('bindings'):
+                    continue
+                paths = tuple(sorted(candidate['bindings']))
+                key = (commit, paths)
                 if key not in binding_cache:
-                    done=subprocess.run(['git','-C',str(repo),'rev-parse',*[commit+':'+p for p in paths]],capture_output=True,text=True,timeout=15)
-                    values=done.stdout.splitlines()
-                    binding_cache[key]=dict(zip(paths,values)) if done.returncode==0 and len(values)==len(paths) else None
-                if binding_cache[key]==candidate['bindings']:
-                    rule=candidate;break
+                    done = subprocess.run(['git', '-C', str(repo), 'rev-parse', *[commit + ':' + p for p in paths]],
+                                          capture_output=True, text=True, timeout=15)
+                    values = done.stdout.splitlines()
+                    binding_cache[key] = dict(zip(paths, values)) if done.returncode == 0 and len(values) == len(paths) else None
+                if binding_cache[key] == candidate['bindings']:
+                    rule = candidate
+                    break
         if not rule:
-            problems.append({'path':row['recipe']+'@'+commit,'state':'recipe-inputs-not-audited'})
+            problem = {'path': row['recipe'] + '@' + commit, 'state': 'recipe-inputs-not-audited'}
+            problems.append(problem)
+            row_problems.append(problem)
+            row_scopes[rid] = {'paths': row_selected, 'used_tools': row_used, 'problems': row_problems}
             continue
-        args=row.get('args',[])
-        options={str(args[i]).lower():args[i+1] for i in range(len(args)-1) if str(args[i]).startswith('-') and not str(args[i+1]).startswith('-')}
-        for name in ('-root','-qualityworkspace'):
+        args = row.get('args', [])
+        options = {str(args[i]).lower(): args[i + 1] for i in range(len(args) - 1)
+                   if str(args[i]).startswith('-') and not str(args[i + 1]).startswith('-')}
+        for name in ('-root', '-qualityworkspace'):
             if name in options and resolve(options[name]) != str(Path(root).absolute()):
-                problems.append({'path':row['id']+': '+name,'state':'workspace-override-needs-input-audit'})
-        for name in ('-python','-ninja','-vsinstall'):
+                problem = {'path': rid + ': ' + name, 'state': 'workspace-override-needs-input-audit'}
+                problems.append(problem)
+                row_problems.append(problem)
+        for name in ('-python', '-ninja', '-vsinstall'):
             if name in options:
-                raw=options[name]
-                if name!='-vsinstall' and not Path(raw).is_absolute() and '{' not in raw:
-                    raw=shutil.which(raw,path=env.get('PATH','')) or raw
-                path=resolve(raw)
-                if name=='-vsinstall':
-                    selected[str(Path(path)/'VC')]=True;selected[str(Path(path)/'MSBuild')]=True
-                else:selected[path]=True
+                raw = options[name]
+                if name != '-vsinstall' and not Path(raw).is_absolute() and '{' not in raw:
+                    raw = shutil.which(raw, path=env.get('PATH', '')) or raw
+                path = resolve(raw)
+                if name == '-vsinstall':
+                    row_selected[str(Path(path) / 'VC')] = True
+                    row_selected[str(Path(path) / 'MSBuild')] = True
+                else:
+                    row_selected[path] = True
         if rule.get('workspace_from_kits'):
-            raw=options.get('-kits','{root}/toolchain/nuget')
+            raw = options.get('-kits', '{root}/toolchain/nuget')
             if Path(resolve(raw)).parent.parent != Path(root).absolute():
-                problems.append({'path':row['id']+': -Kits','state':'kits-derived-workspace-needs-input-audit'})
-        for item in rule.get('inputs',[]):
+                problem = {'path': rid + ': -Kits', 'state': 'kits-derived-workspace-needs-input-audit'}
+                problems.append(problem)
+                row_problems.append(problem)
+        for item in rule.get('inputs', []):
             try:
-                raw=options.get('-'+item.get('parameter','').lower(),item['path'])
-                path=resolve(raw)
-                if item.get('override_append') and '-'+item.get('parameter','').lower() in options:
-                    path=str(Path(path)/item['override_append'])
+                raw = options.get('-' + item.get('parameter', '').lower(), item['path'])
+                path = resolve(raw)
+                if item.get('override_append') and '-' + item.get('parameter', '').lower() in options:
+                    path = str(Path(path) / item['override_append'])
                 # A compiler bin override also consumes adjacent builtin headers/libs.
-                for _ in range(item.get('parent',0)): path=str(Path(path).parent)
-                required=item.get('required',True)
-                paths=[str(Path(path)/suffix) for suffix in item['children']] if item.get('children') else [path]
-                for path in paths:selected[path]=selected.get(path,False) or required
+                for _ in range(item.get('parent', 0)):
+                    path = str(Path(path).parent)
+                required = item.get('required', True)
+                paths = [str(Path(path) / suffix) for suffix in item['children']] if item.get('children') else [path]
+                for p in paths:
+                    row_selected[p] = row_selected.get(p, False) or required
             except ValueError as exc:
-                problems.append({'path':row['id']+': '+str(exc),'state':'unresolved-recipe-input'})
-        for closure in rule.get('reference_closures',[]):
+                problem = {'path': rid + ': ' + str(exc), 'state': 'unresolved-recipe-input'}
+                problems.append(problem)
+                row_problems.append(problem)
+        for closure in rule.get('reference_closures', []):
             try:
-                key=canonical(closure)
+                key = canonical(closure)
                 if key not in closure_cache:
-                    closure_cache[key]=discover_reference_closure(resolve(closure['path']),closure,witnesses)
-                for path in closure_cache[key]:selected[path]=True
-            except (ValueError,OSError,SyntaxError) as exc:
-                problems.append({'path':row['id']+': '+str(exc),'state':'unresolved-reference-closure'})
+                    closure_cache[key] = discover_reference_closure(resolve(closure['path']), closure, witnesses)
+                for p in closure_cache[key]:
+                    row_selected[p] = True
+            except (ValueError, OSError, SyntaxError) as exc:
+                problem = {'path': rid + ': ' + str(exc), 'state': 'unresolved-reference-closure'}
+                problems.append(problem)
+                row_problems.append(problem)
         for raw in args:
             # Root alone is workspace location, not a request to hash the whole workspace.
-            if str(raw).replace('\\','/').startswith(('{root}/toolchain/','{root}/ref/','{tool:')):
+            if str(raw).replace('\\', '/').startswith(('{root}/toolchain/', '{root}/ref/', '{tool:')):
                 try:
-                    path=resolve(raw); selected[path]=True
+                    path = resolve(raw)
+                    row_selected[path] = True
                     # A declared directory bundle may intentionally select only
                     # consumed SDK packages beneath the argument's base path.
-                    for item in rule.get('inputs',[]):
-                        if item.get('children') and raw==options.get('-'+item.get('parameter','').lower()):
-                            selected.pop(path,None);break
+                    for item in rule.get('inputs', []):
+                        if item.get('children') and raw == options.get('-' + item.get('parameter', '').lower()):
+                            row_selected.pop(path, None)
+                            break
                 except ValueError as exc:
-                    problems.append({'path':row['id']+': '+str(exc),'state':'unresolved-recipe-input'})
+                    problem = {'path': rid + ': ' + str(exc), 'state': 'unresolved-recipe-input'}
+                    problems.append(problem)
+                    row_problems.append(problem)
+        row_scopes[rid] = {'paths': dict(sorted(row_selected.items())), 'used_tools': row_used, 'problems': row_problems}
+        for p, req in row_selected.items():
+            selected[p] = selected.get(p, False) or req
+    return selected, problems, used_tools, row_scopes
+
+
+def select_recipe_inputs(manifest, root, tools, env, declarations, repo=None, witnesses=None):
+    """Resolve audited defaults for the exact recipe revisions; unknowns fail closed."""
+    selected, problems, used_tools, _ = select_row_inputs(manifest, root, tools, env, declarations, repo, witnesses)
     return selected, problems, used_tools
+
+
+def _filter_bundle_entry(entry, allowed_paths):
+    if isinstance(entry, dict) and entry.get('state') == 'selected-bundle':
+        members = [m for m in entry.get('members', []) if m.get('path') in allowed_paths]
+        members.sort(key=lambda m: m.get('path', ''))
+        return {'path': entry['path'], 'state': 'selected-bundle', 'members': members}
+    return entry
+
+
+def _sound_value(value):
+    bad_states = {"unreadable", "unsupported-link", "unsupported-file-type", "changed-during-read",
+                  "incomplete-directory", "probe-failed"}
+    if isinstance(value, dict):
+        return value.get("state") not in bad_states and all(_sound_value(v) for v in value.values())
+    return not isinstance(value, list) or all(_sound_value(v) for v in value)
+
+
+def build_row_context_entry(rid, row_paths, row_used_tools, upstream_ids, *, inputs, declaration_schema,
+                            extra_incomplete=False):
+    """Compute one row's deterministic scoped context fingerprint from already-captured inputs."""
+    allowed = set(row_paths)
+    all_defaults = inputs.get("defaults") or {}
+    if any(p not in all_defaults for p in row_paths):
+        return None
+    row_defaults = {p: all_defaults[p] for p in sorted(row_paths)}
+    row_tools = {k: _filter_bundle_entry(v, allowed) for k, v in sorted((inputs.get("tools") or {}).items())
+                 if k in row_used_tools}
+    row_env = {k: v for k, v in sorted((inputs.get("environment") or {}).items())
+               if k in ENVIRONMENT or (k.startswith("BC250_TOOL_") and k[11:].lower() in row_used_tools)}
+    row_env_inputs = {}
+    for k, v in sorted((inputs.get("environment_inputs") or {}).items()):
+        if k in PATH_ENVIRONMENT:
+            row_env_inputs[k] = v
+        elif k.startswith("BC250_TOOL_") and k[11:].lower() in row_used_tools:
+            row_env_inputs[k] = [_filter_bundle_entry(item, allowed) for item in v] if isinstance(v, list) else v
+    row_scope = {
+        "kind": "audited-row",
+        "row_id": rid,
+        "declaration_schema": declaration_schema,
+        "paths": dict(sorted(row_paths.items())),
+        "upstream_rows": sorted(upstream_ids),
+    }
+    row_inputs = {
+        "host_os": inputs.get("host_os"),
+        "defaults": row_defaults,
+        "helpers": inputs.get("helpers"),
+        "tools": row_tools,
+        "environment": row_env,
+        "environment_inputs": row_env_inputs,
+        "executables": inputs.get("executables"),
+        "visual_studio": inputs.get("visual_studio"),
+        "scope": row_scope,
+    }
+    required_items = [row_defaults[p] for p, req in row_paths.items() if req]
+    required_items.extend((inputs.get("helpers") or {}).values())
+    for v in row_tools.values():
+        if isinstance(v, dict) and v.get("state") == "selected-bundle":
+            required_items.extend(v.get("members", []))
+        elif isinstance(v, dict):
+            required_items.append(v)
+    for items in row_env_inputs.values():
+        for v in (items if isinstance(items, list) else [items]):
+            if isinstance(v, dict) and v.get("state") == "selected-bundle":
+                required_items.extend(v.get("members", []))
+            elif isinstance(v, dict):
+                required_items.append(v)
+    for v in (inputs.get("executables") or {}).values():
+        if isinstance(v, dict) and v.get("state") != "not-resolved":
+            required_items.append(v)
+    vs = inputs.get("visual_studio") or {}
+    for key in ("vc", "msbuild"):
+        if isinstance(vs.get(key), dict):
+            required_items.append(vs[key])
+    row_complete = (not extra_incomplete and _sound_value(row_inputs)
+                    and all(isinstance(item, dict) and item.get("state") in ("file", "directory")
+                            for item in required_items))
+    row_body = {"schema": SCHEMA, "complete": row_complete, "inputs": row_inputs}
+    return {
+        "schema": SCHEMA,
+        "complete": row_complete,
+        "fingerprint": hashlib.sha256(canonical(row_body)).hexdigest().upper(),
+        "paths": dict(sorted(row_paths.items())),
+        "used_tools": sorted(row_used_tools),
+        "upstream_rows": sorted(upstream_ids),
+    }
+
+
+def derive_row_context_from_receipt(receipt, rid, row_paths, row_used_tools, upstream_ids=()):
+    """Derive a row's scoped context hash from a complete legacy manifest-wide receipt, or None if unprovable."""
+    if not isinstance(receipt, dict) or not receipt.get("complete") or receipt.get("schema") != SCHEMA:
+        return None
+    inputs = receipt.get("inputs")
+    if not isinstance(inputs, dict):
+        return None
+    scope = inputs.get("scope") or {}
+    return build_row_context_entry(
+        rid, row_paths, set(row_used_tools), upstream_ids,
+        inputs=inputs, declaration_schema=scope.get("declaration_schema"),
+    )
 
 
 def capture_context(root, repo, tools=None, *, environ=None, executables=None, discover_vs=True,
@@ -315,18 +517,22 @@ def capture_context(root, repo, tools=None, *, environ=None, executables=None, d
     root, repo = Path(root).absolute(), Path(repo).absolute()
     env = {k.upper(): str(v) for k, v in (os.environ if environ is None else environ).items()}
     tools = {k.lower(): str(v) for k, v in (tools or {}).items()}
-    scope=None
-    witnesses={}
+    scope = None
+    row_scopes = None
+    upstream_map = {}
+    witnesses = {}
     if manifest is not None:
         if declarations is None:
-            declarations=json.loads((repo/'tools/release/build-context-inputs.json').read_text(encoding='utf-8'))
-        selected, missing, used_tools=select_recipe_inputs(manifest,root,tools,env,declarations,repo,witnesses)
-        scope={'kind':'audited-recipes','declaration_schema':declarations.get('schema'),
-               'paths':dict(sorted(selected.items()))}
+            declarations = json.loads((repo / 'tools/release/build-context-inputs.json').read_text(encoding='utf-8'))
+        selected, missing, used_tools, row_scopes = select_row_inputs(
+            manifest, root, tools, env, declarations, repo, witnesses)
+        upstream_map = manifest_upstream_rows(manifest)
+        scope = {'kind': 'audited-recipes', 'declaration_schema': declarations.get('schema'),
+                 'paths': dict(sorted(selected.items()))}
         if missing:
-            body={'schema':SCHEMA,'complete':False,'inputs':{'scope':scope},'incomplete_inputs':missing,
-                  'limits':LIMITS+['Add a reviewed declaration for the named recipe revision before planning.']}
-            return dict(body,fingerprint=hashlib.sha256(canonical(body)).hexdigest().upper())
+            body = {'schema': SCHEMA, 'complete': False, 'inputs': {'scope': scope}, 'incomplete_inputs': missing,
+                    'limits': LIMITS + ['Add a reviewed declaration for the named recipe revision before planning.']}
+            return dict(body, fingerprint=hashlib.sha256(canonical(body)).hexdigest().upper())
     fingerprinter = Fingerprinter()
     required = []
 
@@ -341,18 +547,20 @@ def capture_context(root, repo, tools=None, *, environ=None, executables=None, d
             required.append(item)
         return item
 
-    defaults = ({name:record(name,required) for name,required in scope['paths'].items()} if scope is not None else
+    defaults = ({name: record(name, req) for name, req in scope['paths'].items()} if scope is not None else
                 {"toolchain": record(root / "toolchain"), "python_modules": record(root / "scratch/py"),
-                "shader_tools": record(root / "scratch/glslang/bin"),
-                "ags_headers": record(root / "ref/AGS_SDK-v6.3.0"),
-                "adl_headers": record(root / "ref/display-library__WARN-EULA-in-docs-only-headers-MIT/include"),
-                "ddi_contract": record(root / "ref/ddi-display")})
+                 "shader_tools": record(root / "scratch/glslang/bin"),
+                 "ags_headers": record(root / "ref/AGS_SDK-v6.3.0"),
+                 "adl_headers": record(root / "ref/display-library__WARN-EULA-in-docs-only-headers-MIT/include"),
+                 "ddi_contract": record(root / "ref/ddi-display")})
     helpers = {name: record(repo / name, True) for name in RUNTIME_HELPERS}
-    def record_tool(name,value):
-        members=[p for p in scope['paths'] if Path(p).is_relative_to(expanded(value))] if scope is not None and name=='kits' and name in used_tools else []
-        return ({'path':str(expanded(value)),'state':'selected-bundle','members':[record(p,True) for p in members]}
-                if members else record(value,True))
-    tool_inputs = {name:record_tool(name,value) for name,value in sorted(tools.items())}
+
+    def record_tool(name, value):
+        members = [p for p in scope['paths'] if Path(p).is_relative_to(expanded(value))] if scope is not None and name == 'kits' and name in used_tools else []
+        return ({'path': str(expanded(value)), 'state': 'selected-bundle', 'members': [record(p, True) for p in members]}
+                if members else record(value, True))
+
+    tool_inputs = {name: record_tool(name, value) for name, value in sorted(tools.items())}
     selected_env = {k: env[k] for k in sorted(env) if k in ENVIRONMENT or
                     (k.startswith("BC250_TOOL_") and (scope is None or k[11:].lower() in used_tools))}
     environment_inputs = {}
@@ -403,28 +611,28 @@ def capture_context(root, repo, tools=None, *, environ=None, executables=None, d
     host = host_identity()
     inputs = {"host_os": host, "defaults": defaults, "helpers": helpers, "tools": tool_inputs, "environment": selected_env,
               "environment_inputs": environment_inputs, "executables": executable_inputs, "visual_studio": visual_studio}
-    if scope is not None: inputs['scope']=scope
-    bad_states = {"unreadable", "unsupported-link", "unsupported-file-type", "changed-during-read",
-                  "incomplete-directory", "probe-failed"}
+    if scope is not None:
+        inputs['scope'] = scope
 
-    def sound(value):
-        if isinstance(value, dict):
-            return value.get("state") not in bad_states and all(sound(v) for v in value.values())
-        return not isinstance(value, list) or all(sound(v) for v in value)
-
-    complete = sound(inputs) and all(item["state"] in ("file", "directory") for item in required)
+    complete = _sound_value(inputs) and all(item["state"] in ("file", "directory") for item in required)
     problems = list(fingerprinter.problems)
-    for path,witness in witnesses.items():
+    witness_changed = set()
+    for path, witness in witnesses.items():
         if 'sha256' in witness:
-            changed=record(path,True).get('sha256') != witness['sha256']
+            changed = record(path, True).get('sha256') != witness['sha256']
         else:
             try:
-                info=Path(path).lstat();stamp=(info.st_mtime_ns,info.st_ino)
-            except FileNotFoundError:stamp=None
-            except OSError:stamp='unreadable'
-            changed=stamp != witness['directory_guard']
+                info = Path(path).lstat()
+                stamp = (info.st_mtime_ns, info.st_ino)
+            except FileNotFoundError:
+                stamp = None
+            except OSError:
+                stamp = 'unreadable'
+            changed = stamp != witness['directory_guard']
         if changed:
-            complete=False;problems.append({'path':path,'state':'reference-changed-during-capture'})
+            complete = False
+            witness_changed.add(path)
+            problems.append({'path': path, 'state': 'reference-changed-during-capture'})
     if host.get("state") == "unreadable":
         problems.append({"path": "Windows CurrentVersion build/update revision", "state": "unreadable"})
     for item in required:
@@ -436,6 +644,27 @@ def capture_context(root, repo, tools=None, *, environ=None, executables=None, d
     problems = [json.loads(item) for item in sorted({canonical(p).decode("ascii") for p in problems})]
     body = {"schema": SCHEMA, "complete": complete, "inputs": inputs,
             "incomplete_inputs": problems, "limits": LIMITS}
+    if row_scopes is not None:
+        row_contexts = {}
+        for row in manifest.get("rows", []):
+            rid = row.get("id", "")
+            upstream_ids = upstream_map.get(rid, ())
+            eff_paths = {}
+            eff_tools = set()
+            row_incomplete = bool(witness_changed)
+            for member_id in (rid, *upstream_ids):
+                mscope = row_scopes.get(member_id) or {}
+                if mscope.get("problems"):
+                    row_incomplete = True
+                for p, req in (mscope.get("paths") or {}).items():
+                    eff_paths[p] = eff_paths.get(p, False) or req
+                eff_tools.update(mscope.get("used_tools") or ())
+            row_contexts[rid] = build_row_context_entry(
+                rid, eff_paths, eff_tools, upstream_ids,
+                inputs=inputs, declaration_schema=scope.get("declaration_schema"),
+                extra_incomplete=row_incomplete,
+            )
+        body["rows"] = row_contexts
     return dict(body, fingerprint=hashlib.sha256(canonical(body)).hexdigest().upper())
 
 
@@ -447,6 +676,7 @@ def main():
     parser.add_argument("--write", required=True)
     parser.add_argument("--manifest")
     parser.add_argument("--declarations")
+    parser.add_argument("--flavour", choices=("all", "release", "lab"), default="all")
     args = parser.parse_args()
     tools = {}
     for item in args.tool:
@@ -454,8 +684,14 @@ def main():
         if not separator or not name or not path:
             parser.error("--tool needs name=path")
         tools[name] = path
-    manifest=json.loads(Path(args.manifest).read_text(encoding='utf-8')) if args.manifest else None
-    declarations=json.loads(Path(args.declarations).read_text(encoding='utf-8')) if args.declarations else None
+    manifest = json.loads(Path(args.manifest).read_text(encoding='utf-8')) if args.manifest else None
+    if manifest is not None and args.flavour != "all":
+        upstream = manifest_upstream_rows(manifest)
+        keep = {r["id"] for r in manifest.get("rows", []) if r.get("flavour") in (args.flavour, "shared")}
+        for rid in list(keep):
+            keep.update(upstream.get(rid, ()))
+        manifest = dict(manifest, rows=[r for r in manifest.get("rows", []) if r.get("id") in keep])
+    declarations = json.loads(Path(args.declarations).read_text(encoding='utf-8')) if args.declarations else None
     receipt = capture_context(args.root, args.repo, tools, manifest=manifest, declarations=declarations)
     dest = Path(args.write)
     dest.parent.mkdir(parents=True, exist_ok=True)

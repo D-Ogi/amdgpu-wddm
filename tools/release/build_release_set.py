@@ -32,6 +32,7 @@ import argparse
 import copy
 import fnmatch
 import hashlib
+import heapq
 import importlib.util
 import json
 import os
@@ -281,6 +282,99 @@ def previous_builds(out):
     return {b["id"]: b for b in report.get("builds", []) if b.get("status") == "ok" and b.get("outputs")}
 
 
+def previous_report_context(out):
+    """The full reuse_context receipt of an earlier run in `out`, or None."""
+    if not out:
+        return None
+    for candidate, nested in ((Path(out) / REPORT, True), (Path(out) / "build-context.json", False)):
+        if not candidate.is_file():
+            continue
+        try:
+            doc = load_json(candidate)
+            ctx = doc.get("reuse_context") if nested else doc
+            if isinstance(ctx, dict) and ctx.get("inputs"):
+                return ctx
+        except ValueError:
+            pass
+    return None
+
+
+# Typical wall-clock cost (seconds) per recipe for Longest-Processing-Time / critical-path scheduling when no earlier
+# report provides measured timings. Unknown recipes (including test stubs) score 0 and stay in exact manifest order.
+RECIPE_ESTIMATED_SECONDS = {
+    "tools/build/build-umd-d3d12.ps1": 480,
+    "driver/kmd/build.ps1": 360,
+    "compute/hip/build-rocm-payload.ps1": 300,
+    "compute/hip/build-runtime.ps1": 290,
+    "tools/build/build-mesa.ps1": 260,
+    "tools/build/build-umd-dxvk.ps1": 240,
+    "tools/build/build-vkd3d.ps1": 220,
+    "tools/build/build-dxvk.ps1": 160,
+    "tools/build/build-umd-router.ps1": 50,
+    "tools/win/amdgpu_wddm_control/build.ps1": 40,
+    "tools/efi/stage/build.ps1": 25,
+    "driver/state/installer-build.ps1": 20,
+    "tools/build/build-umd-adl.ps1": 15,
+}
+
+
+def estimate_row_seconds(row, historical_seconds=None):
+    """Estimate duration in seconds for scheduling priority (measured history first, then recipe heuristic)."""
+    if historical_seconds and row["id"] in historical_seconds:
+        sec = historical_seconds[row["id"]]
+        if isinstance(sec, (int, float)) and sec > 0:
+            return int(sec)
+    recipe = str(row.get("recipe", "")).replace("\\", "/")
+    base = RECIPE_ESTIMATED_SECONDS.get(recipe, 0)
+    if recipe == "tools/build/build-mesa.ps1" and float(row.get("disk_peak_gb", 2)) >= 4.0:
+        return 320
+    return base
+
+
+def schedule_order(selected_ids, by_id, deps, manifest_index, max_parallel=3, historical_seconds=None):
+    """Return a dependency-valid critical-path / LPT order over `selected_ids`.
+
+    Multi-slot exclusive rows run first (avoiding mid-run slot drains and warming shared quality cache for subsequent
+    KMD rows), followed by heavy critical-path 1-slot rows so lightweight rows backfill tail slots. Ties break by
+    manifest order, so equal-weight rows keep their exact manifest sequence.
+    """
+    selected_set = set(selected_ids)
+    sub_deps = {rid: [d for d in deps.get(rid, ()) if d in selected_set] for rid in selected_set}
+    children = {rid: [] for rid in selected_set}
+    indegree = {}
+    for rid, dlist in sub_deps.items():
+        indegree[rid] = len(dlist)
+        for d in dlist:
+            children[d].append(rid)
+
+    est = {rid: estimate_row_seconds(by_id[rid], historical_seconds) for rid in selected_set}
+    cp = {}
+
+    def critical_path(rid):
+        if rid not in cp:
+            cp[rid] = est[rid] + max((critical_path(c) for c in children[rid]), default=0)
+        return cp[rid]
+
+    for rid in selected_set:
+        critical_path(rid)
+
+    def priority(rid):
+        slots = min(by_id[rid].get("slots", 1), max_parallel)
+        return (-slots, -cp[rid], -est[rid], manifest_index[rid])
+
+    heap = [(*priority(rid), rid) for rid, deg in indegree.items() if deg == 0]
+    heapq.heapify(heap)
+    result = []
+    while heap:
+        _, _, _, _, rid = heapq.heappop(heap)
+        result.append(rid)
+        for child in children[rid]:
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                heapq.heappush(heap, (*priority(child), child))
+    return result, est, cp
+
+
 def recipe_checkout(root, table, name, repo):
     """The first checkout of repository `name` that exists, or None. A checkout is a path under root, or "{repo}" for
     the repository of the tree that runs this tool (BD-326: the release manifests name amdgpu-wddm so, and a join of
@@ -420,17 +514,20 @@ def import_kept(plan):
 
 
 def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None, version=None, max_parallel=3,
-              jobs=0, logical=None, keep_from=None, rebuild=False, reuse_context=None):
+              jobs=0, logical=None, keep_from=None, rebuild=False, reuse_context=None, flavour="all"):
     manifest = load_json(manifest_path)
     errors = check_manifest(manifest)
     if errors:
         return None, errors
+    if flavour not in ("all", "release", "lab"):
+        return None, [f"--flavour must be one of all, release, lab (got {flavour!r})"]
     root, out, work = Path(root).resolve(), Path(out).resolve(), Path(work).resolve()
     reuse_context = reuse_context if reuse_context is not None else build_context.capture_context(root, repo, manifest=manifest)
     if not reuse_context.get('complete'):
         details='; '.join(f"{p.get('state')}: {p.get('path')}" for p in reuse_context.get('incomplete_inputs',[]))
         return None, ['build input context is incomplete; fix or audit required inputs before planning: '+details]
     context_key = {k: reuse_context.get(k) for k in ('schema', 'fingerprint', 'complete')}
+    row_contexts = reuse_context.get('rows') if isinstance(reuse_context.get('rows'), dict) else None
     if not out.is_relative_to(root):
         return None, [f"--out {out} is not under BC250_ROOT {root}: a release-sources.json row names its source "
                       f"relative to that root"]
@@ -441,6 +538,7 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
     version = version or manifest["version"]
     rows = manifest["rows"]
     by_id = {r["id"]: r for r in rows}
+    manifest_index = {r["id"]: idx for idx, r in enumerate(rows)}
     input_reader = build_context.Fingerprinter()
     workspace_inputs = {}
     for row in rows:
@@ -499,6 +597,17 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
 
     for r in rows:
         visit(r["id"], [])
+    if flavour == "all":
+        flavour_rows = set(by_id)
+    else:
+        flavour_rows = {rid for rid, r in by_id.items() if r["flavour"] in (flavour, "shared")}
+        stack = list(flavour_rows)
+        while stack:
+            cur = stack.pop()
+            for d in deps[cur]:
+                if d not in flavour_rows:
+                    flavour_rows.add(d)
+                    stack.append(d)
     patterns = [p for p in (only or []) if p]
     # --keep-from without --only: the run builds only the rows that changed since that earlier release set. A row
     # whose earlier build stands for it (the same rule as below) is imported, every other row is built, and so is
@@ -508,12 +617,12 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
                       'reuse, or use --rebuild alone for a clean comparison']
     auto = not rebuild and not patterns
     if patterns:
-        selected = {rid for rid in by_id if any(fnmatch.fnmatchcase(rid, p) for p in patterns)}
+        selected = {rid for rid in flavour_rows if any(fnmatch.fnmatchcase(rid, p) for p in patterns)}
         for p in patterns:
-            if not any(fnmatch.fnmatchcase(rid, p) for rid in by_id):
+            if not any(fnmatch.fnmatchcase(rid, p) for rid in flavour_rows):
                 errors.append(f"--only {p}: no row has that id")
     else:
-        selected = set(by_id)
+        selected = set(flavour_rows)
     table = manifest["repositories"]
     recipe_repo = manifest["recipe_repository"]
     shared = {}
@@ -527,6 +636,13 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
             shared[key]["rows"].append(rid)
         return shared[key]["path"]
 
+    def row_context_key(rid):
+        if row_contexts is not None and rid in row_contexts:
+            rc = row_contexts[rid]
+            return {"schema": rc.get("schema"), "fingerprint": rc.get("fingerprint"),
+                    "complete": rc.get("complete"), "scope": "row"}
+        return context_key
+
     def define(rid):
         r = dict(by_id[rid])
         # A build of the recipe repository itself takes its recipe from its own commit, as provenance.py reads a row
@@ -537,7 +653,7 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
         r["slots"] = min(r.get("slots", 1), max_parallel)
         r["jobs"] = r["slots"] * jobs_per_slot
         r['tree'] = r.get('tree', 'worktree')
-        r['reuse_context'] = context_key
+        r['reuse_context'] = row_context_key(rid)
         r['workspace_inputs'] = workspace_inputs[rid]
         r['base'] = r.get('base') or table[r['repo']].get('base')
         r['recipe_base'] = table[recipe_repo].get('base')
@@ -551,9 +667,11 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
 
     own = previous_builds(out)
     earlier = own if patterns or auto else {}
+    own_report_context = previous_report_context(out) if (patterns or auto) else None
     # --keep-from: the ok builds of another output directory (an earlier round), imported only by name, after a hash
     # check, and only where this directory has no build of the row that stands for it (BD-244).
     foreign = previous_builds(keep_from) if keep_from else {}
+    foreign_report_context = previous_report_context(keep_from) if keep_from else None
     if foreign:
         # A round directory is often copied or moved after its run: its report names the -Out of that run.
         was = load_json(Path(keep_from) / REPORT).get("out")
@@ -566,6 +684,26 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
     recipe_tree = recipe_checkout(root, table, recipe_repo, repo)
     reusable = {}
 
+    def context_matches(old_ctx, rid, imported):
+        expected = row_context_key(rid)
+        if not expected.get("complete") or not isinstance(old_ctx, dict):
+            return False, None
+        if old_ctx == expected:
+            return True, old_ctx
+        # Backward compatibility: a complete legacy manifest-wide receipt (schema 2 without per-row scope)
+        # can prove row-level equality when every input of this row was captured in that receipt.
+        if expected.get("scope") == "row" and old_ctx.get("scope") is None and row_contexts and rid in row_contexts:
+            source_ctx = foreign_report_context if imported else own_report_context
+            if isinstance(source_ctx, dict) and source_ctx.get("complete"):
+                source_key = {k: source_ctx.get(k) for k in ("schema", "fingerprint", "complete")}
+                if old_ctx == source_key:
+                    rc = row_contexts[rid]
+                    derived = build_context.derive_row_context_from_receipt(
+                        source_ctx, rid, rc["paths"], rc["used_tools"], rc.get("upstream_rows", ()))
+                    if derived and derived.get("complete") and derived.get("fingerprint") == expected["fingerprint"]:
+                        return True, expected
+        return False, None
+
     def stands_for(entry, rid, imported=False):
         """(definition, None) when the earlier build is the build of the row now, else (None, reason). A build whose
         row differs only in the recipe commit stands for it when the recipe paths are the same at both commits; its
@@ -573,9 +711,12 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
         imports (`imported`) and that differs also in the release version stands for the row when the row can take
         the new version by a new stamp (restamp_refusal); import_kept then writes that stamp into the copy."""
         old, new = entry.get("definition") or {}, define(rid)
+        matched_ctx = old.get('reuse_context')
         if auto:
-            if not context_key['complete'] or old.get('reuse_context') != context_key:
+            ok_ctx, resolved_ctx = context_matches(old.get('reuse_context'), rid, imported)
+            if not ok_ctx:
                 return None, 'build tools or environment changed, are incomplete, or have no recorded content identity'
+            matched_ctx = resolved_ctx
             if old.get('workspace_inputs', {}) != new['workspace_inputs']:
                 return None, 'workspace input content changed or was not recorded'
             expected = sorted((o['path'], o.get('flavour', new['flavour']), o['file']) for o in new['outputs'])
@@ -638,7 +779,7 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
         if old.get("jobs"):
             definition["jobs"] = old["jobs"]
         # Manual selection must not upgrade a legacy or different environment to today's identity without a build.
-        definition['reuse_context'] = old.get('reuse_context')
+        definition['reuse_context'] = matched_ctx if auto else old.get('reuse_context')
         if not auto:
             for field in ('tests', 'arch', 'tree', 'keep', 'external_payload_sha256', 'workspace_inputs'):
                 if field in old:
@@ -655,6 +796,8 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
         # inputs are no longer the bytes that its earlier build read.
         selected, restamped = set(), set()
         for rid in order:
+            if rid not in flavour_rows:
+                continue
             reasons = []
             for entry, imported in ((earlier.get(rid), False), (foreign.get(rid), True)):
                 if entry is not None:
@@ -679,7 +822,7 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
 
     kept, refused = [], {}
     for rid in order:
-        if rid in selected or (rid not in earlier and rid not in foreign):
+        if rid not in flavour_rows or rid in selected or (rid not in earlier and rid not in foreign):
             continue
         definition, why, source = None, None, None
         if rid in earlier:
@@ -723,15 +866,23 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
     if errors:
         return None, errors
 
+    historical_seconds = {}
+    for source_map in (foreign, own):
+        for rid, entry in source_map.items():
+            if isinstance(entry.get("seconds"), (int, float)) and entry["seconds"] > 0:
+                historical_seconds[rid] = entry["seconds"]
+    build_order, est_seconds, cp_seconds = schedule_order(
+        selected, by_id, deps, manifest_index, max_parallel=max_parallel, historical_seconds=historical_seconds)
+
     builds = []
-    for rid in order:
-        if rid not in selected:
-            continue
+    for rid in build_order:
         r = define(rid)
         r["base"] = r.get("base") or table[r["repo"]].get("base")
         r["recipe_base"] = table[recipe_repo].get("base")
         r["tree"] = r.get("tree", "worktree")
         r["disk_peak_bytes"] = int(r.get("disk_peak_gb", 2) * 1e9)
+        r["estimated_seconds"] = est_seconds[rid]
+        r["critical_path_seconds"] = cp_seconds[rid]
         r["deps"] = deps[rid]
         r["payload_from"] = payload_from[rid]
         base = work / rid
@@ -762,7 +913,7 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
         "sources": str(Path(sources_path).resolve()) if sources_path else None,
         "recipe_repository": recipe_repo, "recipe_commit": manifest["recipe_commit"], "repositories": table,
         "max_parallel": max_parallel, "logical_processors": logical, "jobs_per_slot": jobs_per_slot,
-        "only": patterns, "incremental": auto, "rebuild": bool(rebuild), "changed": changed,
+        "only": patterns, "flavour_filter": flavour, "incremental": auto, "rebuild": bool(rebuild), "changed": changed,
         "reuse_context": reuse_context,
         "builds": builds, "kept": kept, "carried": carried,
         "keep_from": str(Path(keep_from).resolve()) if keep_from else None, "shared_trees": list(shared.values()),
@@ -1442,6 +1593,8 @@ def main():
     p.add_argument("--work", required=True)
     p.add_argument("--sources")
     p.add_argument("--only", default="")
+    p.add_argument("--flavour", choices=("all", "release", "lab"), default="all",
+                   help="restrict the plan to one flavour (dev/iteration only; cannot be registered or packaged)")
     p.add_argument("--rebuild", action="store_true", help="force every row; default reuses verified outputs")
     p.add_argument("--context", help="content receipt captured by build_context.py for this invocation")
     p.add_argument("--version")
@@ -1503,7 +1656,7 @@ def main():
         only = [x.strip() for x in args.only.split(",") if x.strip()]
         plan, errors = make_plan(args.manifest, args.root, args.repo, args.out, args.work, args.sources, only,
                                  args.version, args.max_parallel, args.jobs, args.logical, args.keep_from, args.rebuild,
-                                 load_json(args.context) if args.context else None)
+                                 load_json(args.context) if args.context else None, flavour=args.flavour)
         for e in errors:
             print(f"FAIL {e}")
         if errors:

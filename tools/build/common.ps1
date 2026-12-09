@@ -602,3 +602,85 @@ function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     & $Exe @Arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "$(Split-Path -Leaf $Exe) failed with exit code $LASTEXITCODE" }
 }
+
+# Strictly offline, opt-in compiler cache wrapper (sccache or ccache) for clang-cl Meson builds.
+# Off by default; enabled only by -CompilerCache or BC250_SCCACHE (1/auto/on/ccache or an explicit exe path).
+# Clears every remote/cloud backend variable so no network access can occur, and falls back transparently if absent.
+function Resolve-Bc250CompilerCache([string]$Root, [string]$CompilerCache = '',
+                                     [ValidateSet('msvc', 'clang-cl')][string]$Compiler = 'clang-cl') {
+    $raw = if ($CompilerCache) { $CompilerCache.Trim() }
+           elseif ($env:BC250_SCCACHE) { $env:BC250_SCCACHE.Trim() }
+           else { '' }
+    if (-not $raw -or $raw.ToLowerInvariant() -in @('0', 'false', 'off', 'none')) {
+        return [pscustomobject]@{ enabled = $false; kind = $null; exe = $null; dir = $null; version = $null; reason = 'disabled' }
+    }
+    if ($Compiler -ne 'clang-cl') {
+        Write-Host "compiler cache: skipped for -Compiler $Compiler (offline cache wraps clang-cl only)"
+        return [pscustomobject]@{ enabled = $false; kind = $null; exe = $null; dir = $null; version = $null; reason = 'unsupported-compiler' }
+    }
+    $lower = $raw.ToLowerInvariant()
+    $exe = $null
+    $defaultSccache = Join-Path $Root 'toolchain\sccache\sccache.exe'
+    if ($lower -in @('1', 'true', 'on', 'auto', 'sccache')) {
+        if (Test-Path -LiteralPath $defaultSccache -PathType Leaf) {
+            $exe = [IO.Path]::GetFullPath($defaultSccache)
+        } else {
+            $cmd = Get-Command sccache.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cmd) { $exe = $cmd.Source }
+        }
+        if (-not $exe) {
+            Write-Host "compiler cache: requested but sccache.exe was not found at $defaultSccache or on PATH; continuing without compiler cache"
+            return [pscustomobject]@{ enabled = $false; kind = $null; exe = $null; dir = $null; version = $null; reason = 'not-installed' }
+        }
+    } elseif ($lower -eq 'ccache') {
+        $bundledCcache = Join-Path $Root 'toolchain\winlibs-15.2.0-r7\mingw64\bin\ccache.exe'
+        if (Test-Path -LiteralPath $bundledCcache -PathType Leaf) {
+            $exe = [IO.Path]::GetFullPath($bundledCcache)
+        } else {
+            $cmd = Get-Command ccache.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cmd) { $exe = $cmd.Source }
+        }
+        if (-not $exe) {
+            Write-Host "compiler cache: requested ccache but ccache.exe was not found at $bundledCcache or on PATH; continuing without compiler cache"
+            return [pscustomobject]@{ enabled = $false; kind = $null; exe = $null; dir = $null; version = $null; reason = 'not-installed' }
+        }
+    } else {
+        $candidate = [IO.Path]::GetFullPath($raw)
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            Write-Host "compiler cache: $candidate does not exist; continuing without compiler cache"
+            return [pscustomobject]@{ enabled = $false; kind = $null; exe = $null; dir = $null; version = $null; reason = 'not-installed' }
+        }
+        $exe = $candidate
+    }
+    if ($exe -match '\s') {
+        Write-Host "compiler cache: $exe contains white space (meson splits CC at white space); continuing without compiler cache"
+        return [pscustomobject]@{ enabled = $false; kind = $null; exe = $null; dir = $null; version = $null; reason = 'whitespace-in-path' }
+    }
+    $leaf = [IO.Path]::GetFileNameWithoutExtension($exe).ToLowerInvariant()
+    $kind = if ($leaf -like 'ccache*') { 'ccache' } else { 'sccache' }
+    if ($kind -eq 'sccache') {
+        $cacheDir = if ($env:SCCACHE_DIR) { [IO.Path]::GetFullPath($env:SCCACHE_DIR) } else { Join-Path $Root 'scratch\sccache' }
+        New-Item -ItemType Directory -Force $cacheDir | Out-Null
+        $env:SCCACHE_DIR = $cacheDir
+        if (-not $env:SCCACHE_CACHE_SIZE) { $env:SCCACHE_CACHE_SIZE = '20G' }
+        foreach ($remoteVar in @(
+            'SCCACHE_REDIS', 'SCCACHE_MEMCACHED', 'SCCACHE_BUCKET', 'SCCACHE_ENDPOINT',
+            'SCCACHE_GCS_BUCKET', 'SCCACHE_AZURE_CONNECTION_STRING', 'SCCACHE_WEBDAV_ENDPOINT',
+            'SCCACHE_S3_USE_SSL', 'SCCACHE_GHA_ENABLED', 'SCCACHE_DIST_URL',
+            'SCCACHE_DIST_AUTH_TOKEN', 'SCCACHE_SCHEDULER_URL'
+        )) {
+            [Environment]::SetEnvironmentVariable($remoteVar, $null, 'Process')
+        }
+    } else {
+        $cacheDir = if ($env:CCACHE_DIR) { [IO.Path]::GetFullPath($env:CCACHE_DIR) } else { Join-Path $Root 'scratch\ccache' }
+        New-Item -ItemType Directory -Force $cacheDir | Out-Null
+        $env:CCACHE_DIR = $cacheDir
+        $env:CCACHE_REMOTE_STORAGE = $null
+        $env:CCACHE_REMOTE_ONLY = 'false'
+        $env:CCACHE_SLOPPINESS = ''
+        $env:CCACHE_NOHASHDIR = 'false'
+    }
+    $ver = Get-ToolVersion $exe @('--version')
+    Write-Host "compiler cache: $kind active ($exe, offline dir $cacheDir)"
+    return [pscustomobject]@{ enabled = $true; kind = $kind; exe = $exe; dir = $cacheDir; version = $ver; reason = 'active' }
+}

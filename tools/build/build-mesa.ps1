@@ -103,7 +103,9 @@ param(
     [string[]]$Variant = @(),
     # Build and run the named meson test suites after the build. The script adds -Dbuild-tests=true to the
     # option set and runs meson test for each suite. A test failure fails the build.
-    [string[]]$BuildTests = @()
+    [string[]]$BuildTests = @(),
+    # Strictly offline opt-in compiler cache (sccache/ccache) for clang-cl; default off unless BC250_SCCACHE is set.
+    [string]$CompilerCache = ''
 )
 # One flavour, two names: -Lab is BD-167's and -Flavour is BD-166's, and the release passes the one it knows.
 # Without this line a caller that passes one knob alone ships a release-flavour binary stamped lab, or the reverse.
@@ -243,8 +245,12 @@ try {
     # wrapper (mesonbuild/scripts/rc.py) reads the compiler command with argparse, which takes a word that starts with
     # - for an option of its own and gives it to rc.exe (RC1106: invalid option). A word that starts with / stays in
     # the compiler command, and clang-cl reads the driver switch after /clang: the same way.
+    $compilerCacheInfo = Resolve-Bc250CompilerCache -Root $root -CompilerCache $CompilerCache -Compiler $Compiler
     if ($clangTools) {
-        $env:CC = (@($clangTools['clang-cl']) + @($targetSwitch | Where-Object { $_ })) -join ' '
+        $ccParts = @()
+        if ($compilerCacheInfo.enabled) { $ccParts += $compilerCacheInfo.exe }
+        $ccParts += $clangTools['clang-cl']
+        $env:CC = ($ccParts + @($targetSwitch | Where-Object { $_ })) -join ' '
         $env:CXX = $env:CC
         $env:CL = $null
         $env:_CL_ = $null
@@ -322,6 +328,7 @@ try {
             clang_cl        = if ($clangTools) { [ordered]@{ path = $clangTools['clang-cl']; version = Get-ToolVersion $clangTools['clang-cl'] } } else { $null }
             lld_link        = if ($clangTools) { [ordered]@{ path = $clangTools['lld-link']; version = Get-ToolVersion $clangTools['lld-link'] } } else { $null }
             llvm_lib        = if ($clangTools) { [ordered]@{ path = $clangTools['llvm-lib'] } } else { $null }
+            compiler_cache  = if ($compilerCacheInfo.enabled) { [ordered]@{ kind = $compilerCacheInfo.kind; path = $compilerCacheInfo.exe; dir = $compilerCacheInfo.dir; version = $compilerCacheInfo.version } } else { $null }
             link            = if ($clangTools) { $null } else { [ordered]@{ path = (Get-Command link.exe).Source; version = Get-LinkVersion } }
         }
         gate            = $null

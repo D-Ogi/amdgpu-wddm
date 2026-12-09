@@ -73,7 +73,9 @@ param(
     [Parameter(Mandatory)][ValidateSet('msvc', 'clang-cl')][string]$Compiler,
     # -Compiler clang-cl: the LLVM Windows toolchain whose bin\ holds clang-cl.exe, lld-link.exe and llvm-lib.exe
     # (default <BC250_ROOT>\toolchain\llvm-23.1.4-win64).
-    [string]$ClangToolchain
+    [string]$ClangToolchain,
+    # Strictly offline opt-in compiler cache (sccache/ccache) for clang-cl; default off unless BC250_SCCACHE is set.
+    [string]$CompilerCache = ''
 )
 # One flavour, two names: -Lab is BD-167's and -Flavour is BD-166's, and the release passes the one it knows.
 # Without this line a caller that passes one knob alone ships a release-flavour binary stamped lab, or the reverse.
@@ -174,8 +176,12 @@ try {
     # build-mesa.ps1: meson's resource compiler wrapper (rc.py) would give a word that starts with - to rc.exe. CL and
     # _CL_ go: clang-cl reads them, and the x86 environment puts the MSVC policy in _CL_, which clang-cl appends after
     # /link at a link, where lld-link reads each switch as a file.
+    $compilerCacheInfo = Resolve-Bc250CompilerCache -Root $root -CompilerCache $CompilerCache -Compiler $Compiler
     if ($clangTools) {
-        $env:CC = (@($clangTools['clang-cl']) + @($targetSwitch | Where-Object { $_ })) -join ' '
+        $ccParts = @()
+        if ($compilerCacheInfo.enabled) { $ccParts += $compilerCacheInfo.exe }
+        $ccParts += $clangTools['clang-cl']
+        $env:CC = ($ccParts + @($targetSwitch | Where-Object { $_ })) -join ' '
         $env:CXX = $env:CC
         $env:CL = $null
         $env:_CL_ = $null
@@ -245,6 +251,7 @@ try {
             clang_cl         = if ($clangTools) { [ordered]@{ path = $clangTools['clang-cl']; version = Get-ToolVersion $clangTools['clang-cl'] } } else { $null }
             lld_link         = if ($clangTools) { [ordered]@{ path = $clangTools['lld-link']; version = Get-ToolVersion $clangTools['lld-link'] } } else { $null }
             llvm_lib         = if ($clangTools) { [ordered]@{ path = $clangTools['llvm-lib'] } } else { $null }
+            compiler_cache   = if ($compilerCacheInfo.enabled) { [ordered]@{ kind = $compilerCacheInfo.kind; path = $compilerCacheInfo.exe; dir = $compilerCacheInfo.dir; version = $compilerCacheInfo.version } } else { $null }
             glslangValidator = [ordered]@{ path = $glslangExe; version = Get-ToolVersion $glslangExe }
         }
         gate            = $null

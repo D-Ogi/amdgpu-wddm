@@ -108,7 +108,9 @@ param(
     # A source tree with changes against its commit stops the build: every such tree of one commit gets the same
     # vkd3d_build id, and the disk shader cache keys its blobs by that id. A dev build may pass this switch; its id
     # then carries the dirty mark of vkd3d-proton's meson.build, and recipe.json says build_id.dirty = true.
-    [switch]$AllowDirtySource
+    [switch]$AllowDirtySource,
+    # Strictly offline opt-in compiler cache (sccache/ccache) for clang-cl; default off unless BC250_SCCACHE is set.
+    [string]$CompilerCache = ''
 )
 # One flavour, two names: -Lab is BD-167's and -Flavour is BD-166's, and the release passes the one it knows.
 # Without this line a caller that passes one knob alone ships a release-flavour binary stamped lab, or the reverse.
@@ -277,8 +279,12 @@ try {
     # the target of clang-cl. CL and _CL_ go: clang-cl reads them, and the x86 environment puts the MSVC policy in
     # _CL_, which clang-cl ignores at compile and appends after /link at a link, where lld-link reads each switch as a
     # file. The clang-cl policy is in the option set (Add-ReproducibleMesonOptions).
+    $compilerCacheInfo = Resolve-Bc250CompilerCache -Root $root -CompilerCache $CompilerCache -Compiler $Compiler
     if ($clangTools) {
-        $env:CC = (@($clangTools['clang-cl']) + @($clangTarget | Where-Object { $_ } | ForEach-Object { "--target=$_" })) -join ' '
+        $ccParts = @()
+        if ($compilerCacheInfo.enabled) { $ccParts += $compilerCacheInfo.exe }
+        $ccParts += $clangTools['clang-cl']
+        $env:CC = ($ccParts + @($clangTarget | Where-Object { $_ } | ForEach-Object { "--target=$_" })) -join ' '
         $env:CXX = $env:CC
         $env:CL = $null
         $env:_CL_ = $null
@@ -369,6 +375,7 @@ try {
             clang_cl         = if ($clangTools) { [ordered]@{ path = $clangTools['clang-cl']; version = Get-ToolVersion $clangTools['clang-cl'] } } else { $null }
             lld_link         = if ($clangTools) { [ordered]@{ path = $clangTools['lld-link']; version = Get-ToolVersion $clangTools['lld-link'] } } else { $null }
             llvm_lib         = if ($clangTools) { [ordered]@{ path = $clangTools['llvm-lib'] } } else { $null }
+            compiler_cache   = if ($compilerCacheInfo.enabled) { [ordered]@{ kind = $compilerCacheInfo.kind; path = $compilerCacheInfo.exe; dir = $compilerCacheInfo.dir; version = $compilerCacheInfo.version } } else { $null }
             glslangValidator = [ordered]@{ path = $glslangExe; version = Get-ToolVersion $glslangExe }
             widl             = [ordered]@{
                 path = $widlExe; version = $widlVersionText; minimum = "$widlMinimum"

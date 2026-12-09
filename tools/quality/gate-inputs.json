@@ -2,6 +2,13 @@
   "schema": 1,
   "timeout": 180,
   "full_timeout": 1800,
+  "never_cache": [
+    "kmd-compile",
+    "release-flavour-bytes",
+    "release-flavour",
+    "flavour-controls",
+    "flavour-sources"
+  ],
   "release_only": [
     "driver-state-package",
     "driver-state-installer",

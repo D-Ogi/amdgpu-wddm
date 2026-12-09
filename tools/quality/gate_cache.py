@@ -20,6 +20,14 @@ import time
 import uuid
 
 SCHEMA = 1
+# Flavour-specific gates and KMD compilation must never read from or write to the shared gate cache.
+NEVER_CACHE_CHECKS = frozenset({
+    'kmd-compile',
+    'release-flavour-bytes',
+    'release-flavour',
+    'flavour-controls',
+    'flavour-sources',
+})
 
 
 def digest(data):
@@ -405,7 +413,8 @@ def execute(plan, manifest, plan_path, no_cache=False, jobs=None):
     environment = dict(os.environ)
     environment.update(BC250_ROOT=str(workspace), PYTHONDONTWRITEBYTECODE='1')
     env_inputs = {k: v for k, v in environment.items() if k.upper() not in
-                  {'TEMP', 'TMP', 'BC250_GATE_CACHE', 'BC250_GATE_NOCACHE', 'BC250_QUALITY_OUT'}}
+                  {'TEMP', 'TMP', 'BC250_GATE_CACHE', 'BC250_GATE_NOCACHE', 'BC250_QUALITY_OUT',
+                   'MESON_PACKAGE_CACHE_DIR'}}
     env_hash = digest(encoded(env_inputs))
     tool_hash = ''
     if not no_cache:
@@ -433,10 +442,14 @@ def execute(plan, manifest, plan_path, no_cache=False, jobs=None):
         tool_hash = digest(encoded([tool_hash, inherited_hash, identities, sys.version, os_version]))
         print(f'Toolchain identity ready in {time.monotonic() - start:.2f}s', flush=True)
     context = normalized({k: v for k, v in variables.items() if k != 'Out'}, out)
+    never_cache = set(NEVER_CACHE_CHECKS) | set(manifest.get('never_cache', []))
     prepared, uncacheable = {}, {}
     for name, spec in specs.items():
         declaration = manifest['checks'].get(name)
-        if not declaration or 'inputs' not in declaration:
+        if name in never_cache or (isinstance(declaration, dict) and declaration.get('cache') is False):
+            uncacheable[name] = 'never cached (flavour-specific or compile gate)'
+            prepared[name] = None
+        elif not declaration or 'inputs' not in declaration:
             uncacheable[name] = 'undeclared inputs'
             prepared[name] = None
         elif no_cache:
