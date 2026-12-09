@@ -128,6 +128,7 @@ foreach ($name in 'uninstall.ps1','system-tuning.ps1','components.ps1','state-li
 # No attached TheRock venv: the ROCm detach finds nothing, and no venv list of this PC is read (test-rocm-venvs.ps1
 # tests the real file).
 [IO.File]::WriteAllText((Join-Path $decline 'installer\rocm-venvs.ps1'), 'function Invoke-RocmVenvDetach { param($Payload) }; function Assert-RocmVenvRemovalComplete($Rows) { }; function Get-RocmVenvFootprint { @() }')
+[IO.File]::WriteAllText((Join-Path $decline 'installer\efi-stage.ps1'), 'function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $DryRun) [pscustomobject]@{ ok=$true; media_route="fixture"; refusal="" } }')
 $fakeCommon = @'
 $script:SoftwareKey='HKLM:\SOFTWARE\unused-test-key'
 $script:StateDir=Join-Path $PSScriptRoot 'state-fixture'
