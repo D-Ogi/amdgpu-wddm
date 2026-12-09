@@ -124,10 +124,11 @@ void stage_log_flush(struct stage *stage)
 	log_used = 0;
 }
 
-/* Reads the load option log= and writes what the console said before the option was known. */
+/* Reads the load option log= (defaulting to stage->cfg.log_mode) and writes buffered early lines. */
 static void log_start(struct stage *stage)
 {
-	log_mode = (int)stage_option_choice(&stage->options, "log", log_modes, 3u, LOG_AT_END);
+	unsigned def_log = (unsigned)stage_cfg_normalize_log_mode(stage->cfg.log_mode);
+	log_mode = (int)stage_option_choice(&stage->options, "log", log_modes, 3u, def_log);
 	if (log_mode != LOG_OFF && (stage->root == NULL || !stage->image_file_known)) {
 		log_mode = LOG_OFF;
 		stage_say(stage, NULL, "no volume or no path of this application: no log file");
@@ -283,8 +284,11 @@ static int identify_board(struct stage *stage)
 		}
 	}
 	if (handles != NULL) stage->bs->FreePool(handles);
-	if (matches == 1u && BoardIdentityQualification(rsmb, rsmb_bytes, &bios, machine))
+	stage->board_bios_id = 0u;
+	if (matches == 1u && BoardIdentityQualification(rsmb, rsmb_bytes, &bios, machine)) {
+		stage->board_bios_id = bios;
 		stage_sayf(stage, NULL, "board BC-250, BIOS P%u.00", bios);
+	}
 	memset(machine, 0, sizeof(machine));
 	stage_free(stage, rsmb);
 	if (matches != 1u) {
@@ -480,7 +484,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 	stage_options_parse(stage.loaded->LoadOptions, stage.loaded->LoadOptionsSize / 2u, &stage.options);
 	open_volume(&stage);
-	log_start(&stage);
 	stage_cfg_defaults(&stage.cfg);
 	{
 		unsigned short cfg_path[STAGE_PATH_CHARS];
@@ -497,19 +500,42 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			}
 		}
 	}
-	stage_ui_run(&stage);
+	log_start(&stage);
+	if (stage_ui_run(&stage))
+		log_start(&stage);
+
+	if (stage.ui_needs_reset) {
+		stage_say(&stage, NULL, "ABL CMOS updated: performing warm reset to apply memory split");
+		stage_log_flush(&stage);
+		if (stage.root != NULL) {
+			stage.root->Close(stage.root);
+			stage.root = NULL;
+		}
+		if (stage.bs != NULL && stage.bs->Stall != NULL)
+			(void)stage.bs->Stall(500u * 1000u);
+		if (stage.st != NULL && stage.st->RuntimeServices != NULL &&
+		    stage.st->RuntimeServices->ResetSystem != NULL)
+			stage.st->RuntimeServices->ResetSystem(EfiResetWarm, EFI_SUCCESS, 0, NULL);
+		return EFI_ABORTED;
+	}
+
 	probe = stage_option_flag(&stage.options, "probe", 0);
 
-	for (i = 0; i < MODULES; i++) {
-		int def = stage_cfg_module_default(&stage.cfg, modules[i]->off_switch, modules[i]->default_on);
-		module_on[i] = stage_option_flag(&stage.options, modules[i]->off_switch, def);
-		if (!module_on[i]) {
-			stage_sayf(&stage, modules[i]->name, "off by the load option %s=0", modules[i]->off_switch);
-			/* probe=1: a module that is off says what the firmware has for it, and changes nothing. */
-			if (probe && modules[i]->probe != NULL) modules[i]->probe(&stage);
-			continue;
+	if (stage.ui_bypass_stage) {
+		stage_say(&stage, NULL, "safe boot: bypassing all stage modules for this boot");
+		for (i = 0; i < MODULES; i++) module_on[i] = 0;
+	} else {
+		for (i = 0; i < MODULES; i++) {
+			int def = stage_cfg_module_default(&stage.cfg, modules[i]->off_switch, modules[i]->default_on);
+			module_on[i] = stage_option_flag(&stage.options, modules[i]->off_switch, def);
+			if (!module_on[i]) {
+				stage_sayf(&stage, modules[i]->name, "off by the load option %s=0", modules[i]->off_switch);
+				/* probe=1: a module that is off says what the firmware has for it, and changes nothing. */
+				if (probe && modules[i]->probe != NULL) modules[i]->probe(&stage);
+				continue;
+			}
+			modules[i]->run(&stage);
 		}
-		modules[i]->run(&stage);
 	}
 	/* The core reads its own option before the count, so next= is not in the count. */
 	choose_next(&stage);

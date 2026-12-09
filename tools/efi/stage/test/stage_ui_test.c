@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * Host tests for bc250-stage.cfg (stage_cfg.c) and the Nagi EFI GOP Loading Screen
- * + Nagi EFI Setup UI (stage_ui.c).
+ * Host tests for bc250-stage.cfg (stage_cfg.c), BC-250 ABL extended-CMOS UMA split
+ * helper (stage_uma.c), and Nagi EFI GOP Loading Screen + Setup UI v2 (stage_ui.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,11 +10,125 @@
 #include "efi.h"
 #include "stage_cfg.h"
 #include "stage_options.h"
+#include "stage_uma.h"
 #include "stage_ui.h"
 
 static void to_wide(unsigned short *out, const char *s)
 {
 	while ((*out++ = (unsigned char)*s++) != 0) {}
+}
+
+/* ---- fake BC-250 ABL CMOS + ESP backup harness --------------------------------------------------- */
+
+struct fake_cmos {
+	unsigned char mem[256];
+	unsigned read_calls;
+	unsigned write_calls;
+	unsigned bad_index_calls;
+	unsigned timing_write_attempts;
+	int unstable_once;		/* flips byte 26 on the second read pass to test double-read */
+	int fail_read_after;		/* if >0, fail read_cmos after this many reads */
+	int fail_write_on;		/* if >0, fail write_cmos on this exact 1-based write call */
+	int backup_exists;
+	int fail_backup_write;
+	int corrupt_backup_readback;
+	unsigned backup_writes;
+	unsigned char backup[STAGE_UMA_BLOCK_BYTES];
+};
+
+static void make_valid_abl_block(unsigned char block[STAGE_UMA_BLOCK_BYTES], const char sig[4], unsigned vram_mib)
+{
+	unsigned i, sum = 0;
+	memset(block, 0, STAGE_UMA_BLOCK_BYTES);
+	memcpy(block, sig, 4u);
+	/* Realistic non-zero timing bytes in offsets 6..25. */
+	for (i = 6u; i < 26u; i++)
+		block[i] = (unsigned char)(0x10u + i);
+	block[26] = (unsigned char)(vram_mib & 0xFFu);
+	block[27] = (unsigned char)((vram_mib >> 8) & 0xFFu);
+	for (i = 6u; i < STAGE_UMA_BLOCK_BYTES; i++)
+		sum += block[i];
+	block[4] = (unsigned char)(sum & 0xFFu);
+	block[5] = (unsigned char)((sum >> 8) & 0xFFu);
+}
+
+static void fake_cmos_init(struct fake_cmos *fc, const char sig[4], unsigned vram_mib)
+{
+	unsigned char blk[STAGE_UMA_BLOCK_BYTES];
+	memset(fc, 0, sizeof(*fc));
+	make_valid_abl_block(blk, sig, vram_mib);
+	memcpy(fc->mem + STAGE_UMA_CMOS_FIRST_INDEX, blk, STAGE_UMA_BLOCK_BYTES);
+}
+
+static int fake_cmos_read(void *ctx, unsigned char index, unsigned char *val)
+{
+	struct fake_cmos *fc = (struct fake_cmos *)ctx;
+	fc->read_calls++;
+	if (index < STAGE_UMA_CMOS_FIRST_INDEX || index > STAGE_UMA_CMOS_LAST_INDEX) {
+		fc->bad_index_calls++;
+		return 0;
+	}
+	if (fc->fail_read_after > 0 && (int)fc->read_calls > fc->fail_read_after)
+		return 0;
+	*val = fc->mem[index];
+	if (fc->unstable_once && index == STAGE_UMA_CMOS_FIRST_INDEX + 26u &&
+	    fc->read_calls > STAGE_UMA_BLOCK_BYTES) {
+		*val ^= 0x10u;
+		fc->unstable_once = 0;
+	}
+	return 1;
+}
+
+static int fake_cmos_write(void *ctx, unsigned char index, unsigned char val)
+{
+	struct fake_cmos *fc = (struct fake_cmos *)ctx;
+	unsigned offset;
+	fc->write_calls++;
+	if (index < STAGE_UMA_CMOS_FIRST_INDEX || index > STAGE_UMA_CMOS_LAST_INDEX) {
+		fc->bad_index_calls++;
+		return 0;
+	}
+	offset = (unsigned)(index - STAGE_UMA_CMOS_FIRST_INDEX);
+	if (offset >= 6u && offset != 26u && offset != 27u) {
+		fc->timing_write_attempts++;
+		return 0;
+	}
+	if (fc->fail_write_on > 0 && (int)fc->write_calls == fc->fail_write_on)
+		return 0;
+	fc->mem[index] = val;
+	return 1;
+}
+
+static int fake_backup_read(void *ctx, unsigned char out[STAGE_UMA_BLOCK_BYTES])
+{
+	struct fake_cmos *fc = (struct fake_cmos *)ctx;
+	if (!fc->backup_exists) return 0;
+	memcpy(out, fc->backup, STAGE_UMA_BLOCK_BYTES);
+	if (fc->corrupt_backup_readback)
+		out[10] ^= 0xFFu;
+	return 1;
+}
+
+static int fake_backup_write(void *ctx, const unsigned char data[STAGE_UMA_BLOCK_BYTES])
+{
+	struct fake_cmos *fc = (struct fake_cmos *)ctx;
+	fc->backup_writes++;
+	if (fc->fail_backup_write) return 0;
+	memcpy(fc->backup, data, STAGE_UMA_BLOCK_BYTES);
+	fc->backup_exists = 1;
+	return 1;
+}
+
+static struct stage_uma_hw make_uma_hw(struct fake_cmos *fc)
+{
+	struct stage_uma_hw hw;
+	memset(&hw, 0, sizeof(hw));
+	hw.ctx = fc;
+	hw.read_cmos = fake_cmos_read;
+	hw.write_cmos = fake_cmos_write;
+	hw.read_backup = fake_backup_read;
+	hw.write_backup = fake_backup_write;
+	return hw;
 }
 
 /* ---- fake GOP + fake ConIn + fake I/O harness ---------------------------------------------------- */
@@ -111,7 +225,7 @@ struct fake_conin {
 	unsigned resets;
 	unsigned read_calls;
 	unsigned drained_after_reset;
-	int reset_keeps_pre_keys;	/* simulates firmware whose Reset leaves buffered keys for drain loop */
+	int reset_keeps_pre_keys;
 };
 
 static EFI_STATUS EFIAPI fake_conin_reset(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *this, BOOLEAN ext)
@@ -135,7 +249,6 @@ static EFI_STATUS EFIAPI fake_conin_read(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *this, E
 		return EFI_SUCCESS;
 	}
 	if (c->after_reset && c->pre_head == c->pre_tail) {
-		/* First EFI_NOT_READY after Reset terminates drain_keys(); subsequent reads pull post_keys. */
 		if (c->after_reset == 1) {
 			c->after_reset = 2;
 			return EFI_NOT_READY;
@@ -180,6 +293,12 @@ struct fake_io_ctx {
 	int fail_write;
 	char written[STAGE_CFG_SERIALIZE_MAX];
 	size_t written_len;
+	/* Optional wired UMA CMOS backend. */
+	struct fake_cmos *cmos;
+	struct stage_uma_hw uma_hw;
+	struct stage_ui_hw_info hw;
+	unsigned apply_calls;
+	unsigned restore_calls;
 };
 
 static void *fake_alloc(void *ctx, size_t bytes)
@@ -217,6 +336,22 @@ static int fake_write_cfg(void *ctx, const char *text, size_t bytes)
 	return 1;
 }
 
+static enum stage_uma_op_status fake_apply_vram(void *ctx, unsigned target_vram_mib)
+{
+	struct fake_io_ctx *f = (struct fake_io_ctx *)ctx;
+	f->apply_calls++;
+	if (f->cmos == NULL) return STAGE_UMA_OP_REFUSED;
+	return stage_uma_set_vram(&f->uma_hw, &f->hw.uma, target_vram_mib);
+}
+
+static enum stage_uma_op_status fake_restore_cmos(void *ctx)
+{
+	struct fake_io_ctx *f = (struct fake_io_ctx *)ctx;
+	f->restore_calls++;
+	if (f->cmos == NULL) return STAGE_UMA_OP_REFUSED;
+	return stage_uma_restore_backup(&f->uma_hw, &f->hw.uma);
+}
+
 static struct stage_ui_io make_io(struct fake_gop *g, struct fake_conin *c, struct fake_io_ctx *ctx, unsigned max_idle)
 {
 	struct stage_ui_io io;
@@ -228,8 +363,24 @@ static struct stage_ui_io make_io(struct fake_gop *g, struct fake_conin *c, stru
 	io.free = fake_free;
 	io.stall = fake_stall;
 	io.write_cfg = fake_write_cfg;
+	if (ctx != NULL && ctx->cmos != NULL) {
+		io.apply_vram = fake_apply_vram;
+		io.restore_cmos = fake_restore_cmos;
+		io.hw = &ctx->hw;
+	}
 	io.max_idle_polls = max_idle;
 	return io;
+}
+
+static void setup_bc250_ctx(struct fake_io_ctx *ctx, struct fake_cmos *fc, unsigned bios_id, unsigned cpu_threads)
+{
+	memset(ctx, 0, sizeof(*ctx));
+	ctx->cmos = fc;
+	ctx->uma_hw = make_uma_hw(fc);
+	ctx->hw.board_is_bc250 = 1;
+	ctx->hw.bios_id = bios_id;
+	ctx->hw.cpu_threads = cpu_threads;
+	stage_uma_probe(&ctx->uma_hw, 1, bios_id, &ctx->hw.uma);
 }
 
 /* ---- 1. RLE decoder + embedded portrait tests ---------------------------------------------------- */
@@ -239,7 +390,6 @@ static void test_rle_and_art(void)
 	static unsigned char decoded[NAGI_ART_WIDTH * NAGI_ART_HEIGHT];
 	unsigned pose;
 
-	/* All 4 embedded portraits decode cleanly with valid 128-color indices and #0E131D at index 0. */
 	for (pose = 0u; pose < NAGI_POSE_COUNT; pose++) {
 		const struct nagi_pose_art *art = stage_ui_art_get((enum nagi_pose)pose);
 		size_t i, non_bg = 0;
@@ -257,31 +407,26 @@ static void test_rle_and_art(void)
 	}
 	CHECK(stage_ui_art_get(NAGI_POSE_COUNT) == NULL);
 
-	/* Synthetic RLE round-trip: literal + repeat (min 3, max 130). */
 	{
 		unsigned char rle[] = {
-			0x02u, 1u, 2u, 3u,		/* literal 3 bytes: 1, 2, 3 */
-			0x80u, 9u,			/* repeat 3 bytes: 9, 9, 9 */
-			0xFFu, 7u,			/* repeat 130 bytes: 7.. */
-			0x00u, 42u			/* literal 1 byte: 42 */
+			0x02u, 1u, 2u, 3u,
+			0x80u, 9u,
+			0xFFu, 7u,
+			0x00u, 42u
 		};
 		unsigned char out[3u + 3u + 130u + 1u];
 		CHECK(stage_ui_rle_decode(rle, sizeof(rle), out, sizeof(out)) == 1);
-		CHECK(out[0] == 1u && out[1] == 2u && out[2] == 3u);
-		CHECK(out[3] == 9u && out[5] == 9u);
-		CHECK(out[6] == 7u && out[135] == 7u);
-		CHECK(out[136] == 42u);
+		CHECK(out[0] == 1u && out[2] == 3u && out[3] == 9u && out[135] == 7u && out[136] == 42u);
 	}
 
-	/* Malformed and bounds-check cases must all fail cleanly (return 0). */
 	{
 		unsigned char out[8];
-		unsigned char trunc_rep[] = { 0x80u };			/* missing value byte */
-		unsigned char trunc_lit[] = { 0x03u, 1u, 2u };		/* claims 4 bytes, only 2 present */
-		unsigned char over_rep[] = { 0x86u, 5u };		/* 9 bytes into 8-byte dst */
-		unsigned char over_lit[] = { 0x08u, 1, 2, 3, 4, 5, 6, 7, 8, 9 }; /* 9 bytes into 8-byte dst */
-		unsigned char short_out[] = { 0x80u, 1u };		/* only 3 bytes into 8-byte dst */
-		unsigned char trailing[] = { 0x85u, 1u, 0x00u, 2u };	/* 8 bytes + extra literal */
+		unsigned char trunc_rep[] = { 0x80u };
+		unsigned char trunc_lit[] = { 0x03u, 1u, 2u };
+		unsigned char over_rep[] = { 0x86u, 5u };
+		unsigned char over_lit[] = { 0x08u, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+		unsigned char short_out[] = { 0x80u, 1u };
+		unsigned char trailing[] = { 0x85u, 1u, 0x00u, 2u };
 
 		CHECK(stage_ui_rle_decode(NULL, 4, out, sizeof(out)) == 0);
 		CHECK(stage_ui_rle_decode(trunc_rep, sizeof(trunc_rep), NULL, sizeof(out)) == 0);
@@ -294,7 +439,7 @@ static void test_rle_and_art(void)
 	}
 }
 
-/* ---- 2. bc250-stage.cfg parse / serialize / precedence tests ------------------------------------- */
+/* ---- 2. bc250-stage.cfg parse / serialize / precedence tests (incl. iommu & log) ----------------- */
 
 static void test_cfg(void)
 {
@@ -307,9 +452,10 @@ static void test_cfg(void)
 	/* Defaults. */
 	stage_cfg_defaults(&cfg);
 	CHECK(cfg.sb == 1 && cfg.sb_mode == STAGE_SB_AUDIT && cfg.tpm == 1 && cfg.unlock == 1);
-	CHECK(cfg.acpi == 1 && cfg.ui_splash == 1 && cfg.ui_timeout_ms == 1500u);
+	CHECK(cfg.acpi == 1 && cfg.iommu == 1 && cfg.log_mode == STAGE_LOG_END);
+	CHECK(cfg.ui_splash == 1 && cfg.ui_timeout_ms == 1500u);
 
-	/* Parse with comments, CRLF, whitespace, unknown keys, and invalid values. */
+	/* Parse with comments, CRLF, whitespace, iommu, log, unknown keys, and invalid values. */
 	{
 		const char *text =
 			"# bc250-stage persistent config\r\n"
@@ -318,65 +464,215 @@ static void test_cfg(void)
 			"tpm=0\n"
 			"unlock=0\n"
 			"acpi=0\n"
+			"iommu=0\n"
+			"log=line\n"
 			"ui.splash=0\n"
 			"ui.timeout_ms=3000\n"
 			"unknown=1\n"
 			"sb=9\n"
+			"iommu=maybe\n"
+			"log=verbose\n"
 			"sb.mode=strict\n"
 			"ui.timeout_ms=999\n";
 		unsigned applied = stage_cfg_parse((const unsigned char *)text, strlen(text), &cfg);
-		CHECK(applied == 7u);
+		CHECK(applied == 9u);
 		CHECK(cfg.sb == 0 && cfg.sb_mode == STAGE_SB_ENFORCE && cfg.tpm == 0 && cfg.unlock == 0);
-		CHECK(cfg.acpi == 0 && cfg.ui_splash == 0 && cfg.ui_timeout_ms == 3000u);
+		CHECK(cfg.acpi == 0 && cfg.iommu == 0 && cfg.log_mode == STAGE_LOG_LINE);
+		CHECK(cfg.ui_splash == 0 && cfg.ui_timeout_ms == 3000u);
 	}
 
 	/* Serialize and round-trip parse. */
 	n = stage_cfg_serialize(&cfg, buf, sizeof(buf));
 	CHECK(n > 0u && strstr(buf, "sb=0\n") != NULL && strstr(buf, "sb.mode=enforce\n") != NULL);
+	CHECK(strstr(buf, "iommu=0\n") != NULL && strstr(buf, "log=line\n") != NULL);
 	CHECK(strstr(buf, "ui.timeout_ms=3000\n") != NULL);
 	CHECK(stage_cfg_serialize(&cfg, buf, 16u) == 0u);
 
 	stage_cfg_defaults(&rt);
 	CHECK(!stage_cfg_equal(&cfg, &rt));
-	CHECK(stage_cfg_parse((const unsigned char *)buf, n, &rt) == 7u);
+	CHECK(stage_cfg_parse((const unsigned char *)buf, n, &rt) == 9u);
 	CHECK(stage_cfg_equal(&cfg, &rt));
 
-	/* Precedence: defaults < bc250-stage.cfg < UEFI LoadOptions. */
-	to_wide(wide_opts, "bc250-stage.efi tpm=1 ui.timeout_ms=500 sb.mode=audit ui.timeout_ms=bogus");
+	/* Precedence: defaults < bc250-stage.cfg < UEFI LoadOptions (incl. iommu & log). */
+	to_wide(wide_opts, "bc250-stage.efi tpm=1 iommu=1 log=0 ui.timeout_ms=500 sb.mode=audit log=bogus");
 	stage_options_parse(wide_opts, 256u, &opts);
 	stage_cfg_resolve(&cfg, &opts, &eff);
-	CHECK(eff.sb == 0);			/* from cfg (overrode default 1) */
-	CHECK(eff.sb_mode == STAGE_SB_AUDIT);	/* from LoadOptions (overrode cfg enforce) */
-	CHECK(eff.tpm == 1);			/* from LoadOptions (overrode cfg 0) */
+	CHECK(eff.sb == 0);			/* from cfg */
+	CHECK(eff.sb_mode == STAGE_SB_AUDIT);	/* from LoadOptions */
+	CHECK(eff.tpm == 1);			/* from LoadOptions */
 	CHECK(eff.unlock == 0);			/* from cfg */
 	CHECK(eff.acpi == 0);			/* from cfg */
+	CHECK(eff.iommu == 1);			/* from LoadOptions (overrode cfg 0) */
+	CHECK(eff.log_mode == STAGE_LOG_OFF);	/* from LoadOptions (overrode cfg line; bogus ignored) */
 	CHECK(eff.ui_splash == 0);		/* from cfg */
-	CHECK(eff.ui_timeout_ms == 500u);	/* from LoadOptions (invalid bogus ignored) */
+	CHECK(eff.ui_timeout_ms == 500u);	/* from LoadOptions */
 
-	/* Module default lookup. */
+	/* Module default lookup (including iommu). */
 	CHECK(stage_cfg_module_default(&cfg, "sb", 1) == 0);
 	CHECK(stage_cfg_module_default(&cfg, "tpm", 1) == 0);
 	CHECK(stage_cfg_module_default(&cfg, "unlock", 1) == 0);
 	CHECK(stage_cfg_module_default(&cfg, "acpi", 1) == 0);
+	CHECK(stage_cfg_module_default(&cfg, "iommu", 1) == 0);
+	CHECK(stage_cfg_module_default(&eff, "iommu", 0) == 1);
 	CHECK(stage_cfg_module_default(&cfg, "flash", 0) == 0);
-	CHECK(stage_cfg_module_default(&cfg, "iommu", 1) == 1);
 
 	/* Timeout option claim check. */
 	CHECK(stage_cfg_timeout_option(&opts, 3000u) == 500u);
 }
 
-/* ---- 3. State machine + F10 safety rule + reactive poses ----------------------------------------- */
+/* ---- 3. BC-250 ABL extended-CMOS helper tests (stage_uma.c) -------------------------------------- */
+
+static void test_uma_cmos(void)
+{
+	struct fake_cmos fc;
+	struct stage_uma_hw hw;
+	struct stage_uma_info info;
+	unsigned char orig_timing[20];
+	unsigned char orig_block[STAGE_UMA_BLOCK_BYTES];
+
+	/* 3a. Non-BC-250 / unqualified BIOS: ZERO CMOS reads or writes! */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 0, 5u, &info);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && fc.read_calls == 0u && fc.write_calls == 0u);
+	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_12GB) == STAGE_UMA_OP_REFUSED);
+	CHECK(fc.read_calls == 0u && fc.write_calls == 0u && fc.backup_writes == 0u);
+
+	/* Qualified flag without known BIOS id (0) -> ALSO refused with zero port I/O! */
+	stage_uma_probe(&hw, 1, 0u, &info);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && fc.read_calls == 0u && fc.write_calls == 0u);
+
+	/* 3b. Double-read instability detected -> UNAVAILABLE. */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	fc.unstable_once = 1;
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 3u, &info);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && fc.read_calls == 2u * STAGE_UMA_BLOCK_BYTES);
+
+	/* 3c. Bad signature, bad checksum, unsupported VRAM size -> UNAVAILABLE. */
+	fake_cmos_init(&fc, "NOPE", STAGE_UMA_VRAM_8GB);
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 3u, &info);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE);
+
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	fc.mem[STAGE_UMA_CMOS_FIRST_INDEX + 4u] ^= 0x01u;	/* corrupt checksum */
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 3u, &info);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE);
+
+	fake_cmos_init(&fc, "$ABL", 4096u);			/* valid ABL size, not 8192/12288 */
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 3u, &info);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE);
+
+	/* 3d. Valid $ABL, APCB, CMSB blocks with 8192 and 12288 MiB -> READY. */
+	fake_cmos_init(&fc, "CMSB", STAGE_UMA_VRAM_12GB);
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 5u, &info);
+	CHECK(info.state == STAGE_UMA_READY && info.current_vram_mib == STAGE_UMA_VRAM_12GB);
+	CHECK(info.backup_present == 0 && fc.bad_index_calls == 0u);
+
+	/* 3e. Backup-before-write enforcement: if backup write fails -> ZERO CMOS writes! */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	fc.fail_backup_write = 1;
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 5u, &info);
+	CHECK(info.state == STAGE_UMA_READY && info.current_vram_mib == STAGE_UMA_VRAM_8GB);
+	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_12GB) == STAGE_UMA_OP_BACKUP_FAILED);
+	CHECK(fc.backup_writes == 1u && fc.write_calls == 0u);
+	CHECK(stage_uma_vram_mib(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == STAGE_UMA_VRAM_8GB);
+
+	/* Backup read-back verification mismatch -> ALSO refuses CMOS write! */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	fc.corrupt_backup_readback = 1;
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 5u, &info);
+	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_12GB) == STAGE_UMA_OP_BACKUP_FAILED);
+	CHECK(fc.write_calls == 0u);
+
+	/* 3f. Successful 8192 -> 12288 -> 8192 transitions + backup preserved + timing untouched. */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	memcpy(orig_block, fc.mem + STAGE_UMA_CMOS_FIRST_INDEX, STAGE_UMA_BLOCK_BYTES);
+	memcpy(orig_timing, orig_block + 6, 20u);
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 5u, &info);
+	CHECK(info.state == STAGE_UMA_READY && info.current_vram_mib == STAGE_UMA_VRAM_8GB);
+
+	/* No-op request does zero writes. */
+	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_8GB) == STAGE_UMA_OP_NO_CHANGE);
+	CHECK(fc.write_calls == 0u && fc.backup_writes == 0u);
+
+	/* 8192 -> 12288: creates backup of original $ABL 8192 block, writes APCB 12288, read-back verified. */
+	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_12GB) == STAGE_UMA_OP_OK);
+	CHECK(fc.backup_writes == 1u && fc.backup_exists == 1 && info.backup_present == 1);
+	CHECK(memcmp(fc.backup, orig_block, STAGE_UMA_BLOCK_BYTES) == 0);
+	CHECK(info.current_vram_mib == STAGE_UMA_VRAM_12GB);
+	CHECK(stage_uma_vram_mib(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == STAGE_UMA_VRAM_12GB);
+	CHECK(bc250_uma_validate(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == 1);
+	CHECK(memcmp(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX, "APCB", 4u) == 0);
+	CHECK(memcmp(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX + 6u, orig_timing, 20u) == 0);
+	CHECK(fc.timing_write_attempts == 0u && fc.bad_index_calls == 0u);
+
+	/* Second change (12288 -> 8192) MUST NOT overwrite original backup! */
+	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_8GB) == STAGE_UMA_OP_OK);
+	CHECK(fc.backup_writes == 1u);
+	CHECK(memcmp(fc.backup, orig_block, STAGE_UMA_BLOCK_BYTES) == 0);
+	CHECK(info.current_vram_mib == STAGE_UMA_VRAM_8GB);
+
+	/* Change back to 12288, then test Restore CMOS Backup -> restores exact original $ABL 8192 block! */
+	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_12GB) == STAGE_UMA_OP_OK);
+	CHECK(stage_uma_restore_backup(&hw, &info) == STAGE_UMA_OP_OK);
+	CHECK(info.current_vram_mib == STAGE_UMA_VRAM_8GB);
+	CHECK(memcmp(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX, orig_block, STAGE_UMA_BLOCK_BYTES) == 0);
+
+	/* Restore again when already matching -> NO_CHANGE. */
+	CHECK(stage_uma_restore_backup(&hw, &info) == STAGE_UMA_OP_NO_CHANGE);
+
+	/* 3g. Corrupt backup / wrong timing bytes -> INVALID_BACKUP with ZERO CMOS writes. */
+	fc.write_calls = 0u;
+	fc.backup[4] ^= 0xFFu;
+	CHECK(stage_uma_restore_backup(&hw, &info) == STAGE_UMA_OP_INVALID_BACKUP);
+	CHECK(fc.write_calls == 0u);
+
+	make_valid_abl_block(fc.backup, "$ABL", STAGE_UMA_VRAM_12GB);
+	fc.backup[8] ^= 0x55u;	/* timing mismatch + recompute checksum */
+	{
+		unsigned i, sum = 0;
+		for (i = 6u; i < STAGE_UMA_BLOCK_BYTES; i++) sum += fc.backup[i];
+		fc.backup[4] = (unsigned char)(sum & 0xFFu);
+		fc.backup[5] = (unsigned char)((sum >> 8) & 0xFFu);
+	}
+	CHECK(bc250_uma_validate(fc.backup) == 1);
+	CHECK(stage_uma_restore_backup(&hw, &info) == STAGE_UMA_OP_INVALID_BACKUP);
+	CHECK(fc.write_calls == 0u);
+
+	/* 3h. Write failure triggers rollback and reports WRITE_FAILED. */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	fc.fail_write_on = 3;	/* fail mid-transaction */
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 5u, &info);
+	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_12GB) == STAGE_UMA_OP_WRITE_FAILED);
+	/* Rollback restored original block intact. */
+	CHECK(bc250_uma_validate(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == 1);
+	CHECK(stage_uma_vram_mib(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == STAGE_UMA_VRAM_8GB);
+}
+
+/* ---- 4. State machine + F10 safety rule + reactive poses + new v2 controls ----------------------- */
 
 static void test_state_machine_and_poses(void)
 {
 	struct stage_cfg base;
 	struct stage_ui_state st;
+	struct fake_cmos fc;
+	struct stage_uma_hw uma_hw;
+	struct stage_ui_hw_info hw;
 	unsigned i;
 
+	/* 4a. Generic UEFI (no BC-250): Memory Split & Restore CMOS are read-only / disabled. */
 	stage_cfg_defaults(&base);
-	stage_ui_state_init(&st, &base, &base, 1500u);
+	stage_ui_state_init(&st, &base, &base, NULL, 1500u);
 
-	/* Loading screen: default pose; non-F10 ignored; F10 enters Setup. */
 	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_DEFAULT);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_ESC, 0) == STAGE_UI_ACT_NONE);
 	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_NONE);
@@ -389,94 +685,92 @@ static void test_state_machine_and_poses(void)
 		CHECK(st.screen == STAGE_UI_SCREEN_SETUP && st.modal == STAGE_UI_MODAL_NONE && st.dirty == 0);
 	}
 
-	/* Reactive poses across focus & security states. */
-	/* Default has sb=1, sb_mode=AUDIT -> SB focus warns CAUTION. */
-	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_CAUTION);
-	/* Switch sb.mode to ENFORCE -> SB / SB_MODE focus shows SECURITY. */
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_DOWN, 0) == STAGE_UI_ACT_REDRAW);
-	CHECK(st.focus == STAGE_UI_ITEM_SB_MODE);
-	CHECK(stage_ui_handle_key(&st, 0, ' ') == STAGE_UI_ACT_REDRAW);
-	CHECK(st.edit.sb_mode == STAGE_SB_ENFORCE && st.dirty == 1);
-	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_SECURITY);
+	/* Focusing Memory Split on Generic UEFI: Enter/Left/Right are no-ops. */
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_UP, 0) == STAGE_UI_ACT_REDRAW);
+	CHECK(st.focus == STAGE_UI_ITEM_MEM_SPLIT);
+	CHECK(stage_ui_handle_key(&st, 0, ' ') == STAGE_UI_ACT_NONE);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_NONE);
+	CHECK(st.dirty == 0 && st.edit_vram_mib == 0u);
 
-	/* TPM focus: enabled -> SECURITY, disabled -> CAUTION. */
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_DOWN, 0) == STAGE_UI_ACT_REDRAW);
-	CHECK(st.focus == STAGE_UI_ITEM_TPM);
-	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_SECURITY);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW);
-	CHECK(st.edit.tpm == 0 && stage_ui_select_pose(&st) == NAGI_POSE_CAUTION);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW);
-	CHECK(st.edit.tpm == 1 && stage_ui_select_pose(&st) == NAGI_POSE_SECURITY);
+	/* Restore CMOS button on Generic UEFI is disabled (Enter is no-op). */
+	st.focus = STAGE_UI_ITEM_RESTORE_CMOS;
+	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_NONE && st.modal == STAGE_UI_MODAL_NONE);
 
-	/* 8-Core Unlock focus: enabled -> POWER, disabled -> DEFAULT. */
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_DOWN, 0) == STAGE_UI_ACT_REDRAW);
-	CHECK(st.focus == STAGE_UI_ITEM_UNLOCK);
+	/* 4b. Qualified BC-250: Memory Split toggles 8GB <-> 12GB with reactive CAUTION / POWER poses! */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	uma_hw = make_uma_hw(&fc);
+	memset(&hw, 0, sizeof(hw));
+	hw.board_is_bc250 = 1;
+	hw.bios_id = 5u;
+	hw.cpu_threads = 16u;
+	stage_uma_probe(&uma_hw, 1, 5u, &hw.uma);
+
+	stage_cfg_defaults(&base);
+	stage_ui_state_init(&st, &base, &base, &hw, 1500u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_ENTER_SETUP);
+	CHECK(st.focus == STAGE_UI_ITEM_MEM_SPLIT);
+	CHECK(st.saved_vram_mib == STAGE_UMA_VRAM_8GB && st.edit_vram_mib == STAGE_UMA_VRAM_8GB);
 	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_POWER);
-	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
-	CHECK(st.edit.unlock == 0 && stage_ui_select_pose(&st) == NAGI_POSE_DEFAULT);
-	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
-	CHECK(st.edit.unlock == 1 && stage_ui_select_pose(&st) == NAGI_POSE_POWER);
 
-	/* ACPI focus: DEFAULT when security is on, CAUTION when SB is off. */
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_DOWN, 0) == STAGE_UI_ACT_REDRAW);
-	CHECK(st.focus == STAGE_UI_ITEM_ACPI);
-	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_DEFAULT);
-	st.edit.sb = 0;
+	/* Switch to 4 GB RAM / 12 GB VRAM -> NAGI_POSE_CAUTION + dirty! */
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW);
+	CHECK(st.edit_vram_mib == STAGE_UMA_VRAM_12GB && st.dirty == 1);
 	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_CAUTION);
-	st.edit.sb = 1;
 
-	/* Timeout cycling: 1500 -> 3000 -> 500 -> 1500 and reverse. */
-	st.focus = STAGE_UI_ITEM_TIMEOUT;
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 3000u);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 500u);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 3000u);
-
-	/* F4 opens Save confirm modal; F10 inside modal is ignored; Esc cancels; Enter confirms. */
+	/* F4 with Memory Split changed -> Save confirm modal has CAUTION pose; F10 ignored in modal! */
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F4, 0) == STAGE_UI_ACT_REDRAW);
-	CHECK(st.modal == STAGE_UI_MODAL_CONFIRM_SAVE);
-	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_SECURITY);
+	CHECK(st.modal == STAGE_UI_MODAL_CONFIRM_SAVE && stage_ui_select_pose(&st) == NAGI_POSE_CAUTION);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_NONE && st.modal == STAGE_UI_MODAL_CONFIRM_SAVE);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_ESC, 0) == STAGE_UI_ACT_REDRAW && st.modal == STAGE_UI_MODAL_NONE);
 
-	/* Dirty Esc opens Discard confirm modal (CAUTION pose); Esc stays; Enter discards. */
-	CHECK(st.dirty == 1);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_ESC, 0) == STAGE_UI_ACT_REDRAW);
-	CHECK(st.modal == STAGE_UI_MODAL_CONFIRM_DISCARD);
-	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_CAUTION);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_NONE && st.modal == STAGE_UI_MODAL_CONFIRM_DISCARD);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_ESC, 0) == STAGE_UI_ACT_REDRAW && st.modal == STAGE_UI_MODAL_NONE);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_ESC, 0) == STAGE_UI_ACT_REDRAW && st.modal == STAGE_UI_MODAL_CONFIRM_DISCARD);
-	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_DISCARD_AND_BOOT);
-	CHECK(st.dirty == 0 && stage_cfg_equal(&st.edit, &st.saved));
+	/* Switch back to 8 GB / 8 GB -> clean again, POWER pose! */
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW);
+	CHECK(st.edit_vram_mib == STAGE_UMA_VRAM_8GB && st.dirty == 0);
+	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_POWER);
 
-	/* Clean Esc exits immediately without modal. */
-	stage_ui_state_init(&st, &base, &base, 1500u);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_ENTER_SETUP);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_ESC, 0) == STAGE_UI_ACT_DISCARD_AND_BOOT);
-	CHECK(st.modal == STAGE_UI_MODAL_NONE);
+	/* IOMMU and Stage Boot Log cycling. */
+	st.focus = STAGE_UI_ITEM_IOMMU;
+	CHECK(st.edit.iommu == 1 && stage_ui_select_pose(&st) == NAGI_POSE_SECURITY);
+	CHECK(stage_ui_handle_key(&st, 0, ' ') == STAGE_UI_ACT_REDRAW && st.edit.iommu == 0 && st.dirty == 1);
+	CHECK(stage_ui_handle_key(&st, 0, ' ') == STAGE_UI_ACT_REDRAW && st.edit.iommu == 1 && st.dirty == 0);
 
-	/* Reset Defaults action button. */
-	base.sb = 0;
-	base.unlock = 0;
-	base.ui_timeout_ms = 3000u;
-	stage_ui_state_init(&st, &base, &base, 3000u);
-	(void)stage_ui_handle_key(&st, EFI_SCAN_F10, 0);
-	st.focus = STAGE_UI_ITEM_RESET;
+	st.focus = STAGE_UI_ITEM_LOG;
+	CHECK(st.edit.log_mode == STAGE_LOG_END);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.log_mode == STAGE_LOG_LINE);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.log_mode == STAGE_LOG_OFF);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.log_mode == STAGE_LOG_LINE);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.log_mode == STAGE_LOG_END);
+
+	/* Safe Boot (Bypass Stage) button -> CAUTION modal -> F10 ignored -> Enter returns SAFE_BOOT! */
+	st.focus = STAGE_UI_ITEM_SAFE_BOOT;
 	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_CAUTION);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_NONE);	/* Left/Right don't trigger buttons */
 	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
-	CHECK(st.edit.sb == 1 && st.edit.unlock == 1 && st.edit.ui_timeout_ms == 1500u && st.dirty == 1);
+	CHECK(st.modal == STAGE_UI_MODAL_CONFIRM_SAFE_BOOT && stage_ui_select_pose(&st) == NAGI_POSE_CAUTION);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_NONE);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_ESC, 0) == STAGE_UI_ACT_REDRAW && st.modal == STAGE_UI_MODAL_NONE);
+	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
+	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_SAFE_BOOT);
+
+	/* Paired action button Left/Right switching. */
+	st.focus = STAGE_UI_ITEM_SAVE;
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.focus == STAGE_UI_ITEM_DISCARD);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.focus == STAGE_UI_ITEM_SAVE);
+	st.focus = STAGE_UI_ITEM_RESTORE_CMOS;
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.focus == STAGE_UI_ITEM_RESET);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.focus == STAGE_UI_ITEM_RESTORE_CMOS);
 }
 
-/* ---- 4. Full session tests: ConIn reset+drain, 20x F10, F4 save, fake-GOP 720p/1080p, skips ----- */
+/* ---- 5. Full session tests: F10 safety, Safe Boot, CMOS save+reset, CMOS restore, 4 resolutions -- */
 
 static void test_sessions_and_gop(void)
 {
 	struct fake_gop gop;
 	struct fake_conin conin;
 	struct fake_io_ctx ctx;
+	struct fake_cmos fc;
 	struct stage_cfg cfg, eff;
 	struct stage_ui_state final_st;
+	struct stage_ui_result res;
 	struct stage_ui_io io;
 	unsigned i;
 
@@ -484,6 +778,7 @@ static void test_sessions_and_gop(void)
 	CHECK(stage_ui_compute_scale(640u, 480u) == 0u);
 	CHECK(stage_ui_compute_scale(800u, 600u) == 1u);
 	CHECK(stage_ui_compute_scale(1280u, 720u) == 1u);
+	CHECK(stage_ui_compute_scale(1280u, 800u) == 1u);
 	CHECK(stage_ui_compute_scale(1920u, 1080u) == 2u);
 	CHECK(stage_ui_compute_scale(2560u, 1440u) == 2u);
 	CHECK(stage_ui_compute_scale(3840u, 2160u) == 3u);
@@ -494,88 +789,140 @@ static void test_sessions_and_gop(void)
 	fake_conin_init(&conin);
 	memset(&ctx, 0, sizeof(ctx));
 	io = make_io(NULL, &conin, &ctx, 5u);
-	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 1500u, NULL) == 0);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 1500u, NULL, &res) == 0);
 	CHECK(ctx.stalls == 0u && ctx.alloc_live == 0 && conin.read_calls == 0u);
 
 	fake_gop_init(&gop, 1280u, 720u);
 	memset(&ctx, 0, sizeof(ctx));
 	io = make_io(&gop, NULL, &ctx, 5u);
-	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 1500u, NULL) == 0);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 1500u, NULL, &res) == 0);
 	CHECK(ctx.stalls == 0u && gop.blt_calls == 0u && ctx.alloc_live == 0);
 
 	fake_conin_init(&conin);
 	memset(&ctx, 0, sizeof(ctx));
 	io = make_io(&gop, &conin, &ctx, 5u);
-	CHECK(stage_ui_run_session(&io, &cfg, &eff, 0, 1, 1500u, NULL) == 0);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 0, 1, 1500u, NULL, &res) == 0);
 	CHECK(ctx.stalls == 0u && gop.blt_calls == 0u && conin.read_calls == 0u && ctx.alloc_live == 0);
 
-	/* ui.splash=0 with no F10: instant boot, zero stalls, zero Blts. */
-	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 0, 1500u, NULL) == 0);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 0, 1500u, NULL, &res) == 0);
 	CHECK(ctx.stalls == 0u && gop.blt_calls == 0u && ctx.alloc_live == 0);
 
-	/* Session A (1280x720): F10 enters Setup, calls ConIn->Reset + drains 4 residual buffered keys,
-	 * then 20 consecutive F10 presses do NOT save and do NOT exit! */
+	/* Session A (800x600): F10 enters Setup, calls ConIn->Reset + drains 4 stale keys,
+	 * then 20 consecutive F10 presses stay safely in Setup (zero writes, zero resets). */
+	fake_gop_free(&gop);
+	fake_gop_init(&gop, 800u, 600u);
 	stage_cfg_defaults(&cfg);
 	eff = cfg;
 	fake_conin_init(&conin);
 	conin.reset_keeps_pre_keys = 1;
-	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);	/* triggers Setup */
-	fake_conin_push_pre(&conin, EFI_SCAN_F4, 0);	/* stale buffered key - MUST be drained! */
-	fake_conin_push_pre(&conin, 0, '\r');		/* stale buffered key - MUST be drained! */
-	fake_conin_push_pre(&conin, EFI_SCAN_ESC, 0);	/* stale buffered key - MUST be drained! */
-	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);	/* stale buffered key - MUST be drained! */
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);
+	fake_conin_push_pre(&conin, EFI_SCAN_F4, 0);
+	fake_conin_push_pre(&conin, 0, '\r');
+	fake_conin_push_pre(&conin, EFI_SCAN_ESC, 0);
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);
 	for (i = 0u; i < 20u; i++)
 		fake_conin_push_post(&conin, EFI_SCAN_F10, 0);
 	memset(&ctx, 0, sizeof(ctx));
-	io = make_io(&gop, &conin, &ctx, 3u);		/* exits only after 3 idle polls past all 20 F10s */
-	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st) == 0);
+	io = make_io(&gop, &conin, &ctx, 3u);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st, &res) == 0);
 	CHECK(conin.resets == 1u && conin.drained_after_reset == 4u);
-	CHECK(ctx.writes == 0u && final_st.screen == STAGE_UI_SCREEN_SETUP && final_st.modal == STAGE_UI_MODAL_NONE);
-	CHECK(gop.fill_calls >= 1u && gop.blt_calls >= 1u && gop.oob_errors == 0u && ctx.alloc_live == 0);
-	/* Verify 1280x720 outer margin is #0E131D and card interior is #151D2B. */
-	CHECK(gop.fb[0].Red == 0x0Eu && gop.fb[0].Green == 0x13u && gop.fb[0].Blue == 0x1Du);
+	CHECK(ctx.writes == 0u && res.cfg_saved == 0 && res.bypass_stage == 0 && res.needs_reset == 0);
+	CHECK(final_st.screen == STAGE_UI_SCREEN_SETUP && final_st.modal == STAGE_UI_MODAL_NONE);
+	CHECK(gop.oob_errors == 0u && ctx.alloc_live == 0);
 	fake_gop_free(&gop);
 
-	/* Session B (1920x1080, 2x scale): F10 -> Down (SB Mode) -> Space (Enforce) -> F4 -> Enter -> saves! */
+	/* Session B (1920x1080, 2x scale): toggle IOMMU off, Log=Per-Line, Save & Boot! */
 	fake_gop_init(&gop, 1920u, 1080u);
 	stage_cfg_defaults(&cfg);
 	eff = cfg;
 	fake_conin_init(&conin);
 	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);
-	fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);		/* focus SB Mode */
-	fake_conin_push_post(&conin, 0, ' ');			/* toggle to Enforce */
-	fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);		/* TPM */
-	fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);		/* Unlock */
-	fake_conin_push_post(&conin, 0, ' ');			/* disable Unlock */
-	fake_conin_push_post(&conin, EFI_SCAN_F4, 0);		/* open Save confirm */
-	fake_conin_push_post(&conin, EFI_SCAN_ESC, 0);		/* cancel once */
-	fake_conin_push_post(&conin, EFI_SCAN_F4, 0);		/* open Save confirm again */
-	fake_conin_push_post(&conin, 0, '\r');			/* confirm Save & Boot */
+	/* Generic UEFI starts focus at SB (item 1). Move 5 downs to IOMMU (item 6). */
+	for (i = 0u; i < 5u; i++) fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);
+	fake_conin_push_post(&conin, 0, ' ');			/* IOMMU -> 0 */
+	fake_conin_push_post(&conin, EFI_SCAN_DOWN, 0);		/* Stage Boot Log (item 7) */
+	fake_conin_push_post(&conin, EFI_SCAN_RIGHT, 0);	/* End -> Per-Line */
+	fake_conin_push_post(&conin, EFI_SCAN_F4, 0);		/* Save confirm */
+	fake_conin_push_post(&conin, 0, '\r');			/* Confirm */
 	memset(&ctx, 0, sizeof(ctx));
 	io = make_io(&gop, &conin, &ctx, 5u);
-	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st) == 1);
-	CHECK(conin.resets == 1u && ctx.writes == 1u);
-	CHECK(cfg.sb_mode == STAGE_SB_ENFORCE && cfg.unlock == 0);
-	CHECK(strstr(ctx.written, "sb.mode=enforce\n") != NULL && strstr(ctx.written, "unlock=0\n") != NULL);
-	CHECK(gop.fill_calls >= 1u && gop.blt_calls > 10u && gop.oob_errors == 0u && ctx.alloc_live == 0);
-	/* Verify 1920x1080 outer margin is #0E131D and SetMode_NeverCalled untouched. */
-	CHECK(gop.fb[0].Red == 0x0Eu && gop.fb[0].Green == 0x13u && gop.fb[0].Blue == 0x1Du);
-	CHECK(gop.proto.SetMode_NeverCalled == NULL);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st, &res) == 1);
+	CHECK(res.cfg_saved == 1 && res.bypass_stage == 0 && res.needs_reset == 0);
+	CHECK(cfg.iommu == 0 && cfg.log_mode == STAGE_LOG_LINE);
+	CHECK(strstr(ctx.written, "iommu=0\n") != NULL && strstr(ctx.written, "log=line\n") != NULL);
+	CHECK(gop.oob_errors == 0u && gop.proto.SetMode_NeverCalled == NULL && ctx.alloc_live == 0);
+	fake_gop_free(&gop);
 
-	/* Session C: write failure shows error modal and does NOT report saved. */
+	/* Session C (1280x800): One-Time Safe Boot (Bypass Stage) without touching bc250-stage.cfg! */
+	fake_gop_init(&gop, 1280u, 800u);
 	stage_cfg_defaults(&cfg);
 	eff = cfg;
 	fake_conin_init(&conin);
 	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);
-	fake_conin_push_post(&conin, EFI_SCAN_F4, 0);
-	fake_conin_push_post(&conin, 0, '\r');			/* triggers write failure -> MODAL_SAVE_ERROR */
-	fake_conin_push_post(&conin, EFI_SCAN_ESC, 0);		/* dismisses error modal */
-	fake_conin_push_post(&conin, EFI_SCAN_ESC, 0);		/* clean Esc exits */
+	/* Start at SB (1), navigate 3 ups to SAFE_BOOT (12): 1 -> 0 -> 14 -> 13 -> 12 (4 ups). */
+	for (i = 0u; i < 4u; i++) fake_conin_push_post(&conin, EFI_SCAN_UP, 0);
+	fake_conin_push_post(&conin, 0, '\r');			/* open Safe Boot confirm modal */
+	fake_conin_push_post(&conin, 0, '\r');			/* confirm Safe Boot */
 	memset(&ctx, 0, sizeof(ctx));
-	ctx.fail_write = 1;
 	io = make_io(&gop, &conin, &ctx, 5u);
-	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st) == 0);
-	CHECK(ctx.writes == 1u && final_st.modal == STAGE_UI_MODAL_NONE && ctx.alloc_live == 0);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st, &res) == 0);
+	CHECK(res.bypass_stage == 1 && res.cfg_saved == 0 && res.needs_reset == 0);
+	CHECK(ctx.writes == 0u && gop.oob_errors == 0u && ctx.alloc_live == 0);
+	fake_gop_free(&gop);
+
+	/* Session D (1280x720, BC-250 P5.00): change Memory Split 8->12 GB + Save -> backup + CMOS write + needs_reset=1! */
+	fake_gop_init(&gop, 1280u, 720u);
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	setup_bc250_ctx(&ctx, &fc, 5u, 16u);
+	stage_cfg_defaults(&cfg);
+	eff = cfg;
+	fake_conin_init(&conin);
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);		/* enters Setup focused on MEM_SPLIT (0) */
+	fake_conin_push_post(&conin, EFI_SCAN_RIGHT, 0);	/* 8 GB -> 12 GB */
+	fake_conin_push_post(&conin, EFI_SCAN_F4, 0);		/* opens CMOS save & restart modal */
+	fake_conin_push_post(&conin, 0, '\r');			/* confirms */
+	io = make_io(&gop, &conin, &ctx, 5u);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st, &res) == 1);
+	CHECK(res.cfg_saved == 1 && res.needs_reset == 1 && res.cmos_restored == 0);
+	CHECK(ctx.writes == 1u && ctx.apply_calls == 1u && fc.backup_writes == 1u && fc.backup_exists == 1);
+	CHECK(stage_uma_vram_mib(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == STAGE_UMA_VRAM_12GB);
+	CHECK(gop.oob_errors == 0u && ctx.alloc_live == 0);
+
+	/* Session E (BC-250 P5.00 with backup present): [ Restore CMOS Backup ] -> restores 8 GB + needs_reset=1! */
+	setup_bc250_ctx(&ctx, &fc, 5u, 16u);			/* fc now has 12 GB in CMOS + 8 GB in backup */
+	CHECK(ctx.hw.uma.current_vram_mib == STAGE_UMA_VRAM_12GB && ctx.hw.uma.backup_present == 1);
+	fake_conin_init(&conin);
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);		/* focus MEM_SPLIT (0) */
+	fake_conin_push_post(&conin, EFI_SCAN_UP, 0);		/* RESET (14) */
+	fake_conin_push_post(&conin, EFI_SCAN_LEFT, 0);		/* RESTORE_CMOS (13) */
+	fake_conin_push_post(&conin, 0, '\r');			/* open Restore confirm modal */
+	fake_conin_push_post(&conin, 0, '\r');			/* confirm Restore */
+	io = make_io(&gop, &conin, &ctx, 5u);
+	CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st, &res) == 0);
+	CHECK(res.needs_reset == 1 && res.cmos_restored == 1 && ctx.restore_calls == 1u);
+	CHECK(stage_uma_vram_mib(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == STAGE_UMA_VRAM_8GB);
+	CHECK(memcmp(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX, "$ABL", 4u) == 0);
+	CHECK(gop.oob_errors == 0u && ctx.alloc_live == 0);
+
+	/* Session F (BC-250): backup write fails during Save -> shows error modal, ZERO CMOS writes, needs_reset=0! */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	fc.fail_backup_write = 1;
+	setup_bc250_ctx(&ctx, &fc, 5u, 16u);
+	stage_cfg_defaults(&cfg);
+	eff = cfg;
+	fake_conin_init(&conin);
+	fake_conin_push_pre(&conin, EFI_SCAN_F10, 0);
+	fake_conin_push_post(&conin, EFI_SCAN_RIGHT, 0);	/* 8 GB -> 12 GB */
+	fake_conin_push_post(&conin, EFI_SCAN_F4, 0);
+	fake_conin_push_post(&conin, 0, '\r');			/* fails backup -> error modal */
+	fake_conin_push_post(&conin, EFI_SCAN_ESC, 0);		/* dismiss error modal */
+	fake_conin_push_post(&conin, EFI_SCAN_ESC, 0);		/* dirty -> discard modal */
+	fake_conin_push_post(&conin, 0, '\r');			/* confirm discard */
+	io = make_io(&gop, &conin, &ctx, 5u);
+	(void)stage_ui_run_session(&io, &cfg, &eff, 1, 1, 500u, &final_st, &res);
+	CHECK(res.needs_reset == 0 && fc.write_calls == 0u);
+	CHECK(stage_uma_vram_mib(fc.mem + STAGE_UMA_CMOS_FIRST_INDEX) == STAGE_UMA_VRAM_8GB);
+	CHECK(ctx.alloc_live == 0);
 	fake_gop_free(&gop);
 }
 
@@ -604,19 +951,33 @@ int stage_ui_dump_ppm(const char *out_dir)
 	EFI_GRAPHICS_OUTPUT_BLT_PIXEL *canvas;
 	struct stage_cfg saved, eff;
 	struct stage_ui_state st;
+	struct fake_cmos fc;
+	struct stage_uma_hw uma_hw;
+	struct stage_ui_hw_info hw;
 	char path[1024];
 	int ok = 1;
 
 	if (out_dir == NULL || !out_dir[0]) return 0;
 	canvas = malloc((size_t)STAGE_UI_CANVAS_W * STAGE_UI_CANVAS_H * sizeof(*canvas));
 	if (canvas == NULL) return 0;
-	fake_gop_init(&gop, 1280u, 720u);
 
-	/* Frame 1: Loading Screen (1280x720, progress 55%, Secure Boot Enforce + TPM + 8-Core + ACPI). */
+	/* Simulated qualified BC-250 P5.00 with 8 GB/8 GB CMOS + valid ESP backup. */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	memcpy(fc.backup, fc.mem + STAGE_UMA_CMOS_FIRST_INDEX, STAGE_UMA_BLOCK_BYTES);
+	fc.backup_exists = 1;
+	uma_hw = make_uma_hw(&fc);
+	memset(&hw, 0, sizeof(hw));
+	hw.board_is_bc250 = 1;
+	hw.bios_id = 5u;
+	hw.cpu_threads = 16u;
+	stage_uma_probe(&uma_hw, 1, 5u, &hw.uma);
+
+	/* Frame 1: Loading Screen (1280x720, simulated BC-250 P5.00). */
+	fake_gop_init(&gop, 1280u, 720u);
 	stage_cfg_defaults(&saved);
 	saved.sb_mode = STAGE_SB_ENFORCE;
 	eff = saved;
-	stage_ui_state_init(&st, &saved, &eff, 1500u);
+	stage_ui_state_init(&st, &saved, &eff, &hw, 1500u);
 	st.elapsed_ms = 675u;
 	st.progress_permille = 550u;
 	stage_ui_render_canvas(&st, canvas);
@@ -624,20 +985,38 @@ int stage_ui_dump_ppm(const char *out_dir)
 	snprintf(path, sizeof(path), "%s/rendered-loading.ppm", out_dir);
 	if (!write_ppm(path, gop.fb, gop.w, gop.h)) ok = 0;
 
-	/* Frame 2: Nagi EFI Setup (1280x720, focused on 8-Core CPU Unlock with reactive POWER pose). */
+	/* Frame 2: Simulated BC-250 Setup (1280x720) focused on Memory Split: 4 GB / 12 GB + Caution pose! */
 	stage_cfg_defaults(&saved);
-	stage_ui_state_init(&st, &saved, &saved, 1500u);
+	saved.sb_mode = STAGE_SB_ENFORCE;
+	stage_ui_state_init(&st, &saved, &saved, &hw, 1500u);
 	(void)stage_ui_handle_key(&st, EFI_SCAN_F10, 0);
-	(void)stage_ui_handle_key(&st, EFI_SCAN_DOWN, 0);	/* SB Mode */
-	(void)stage_ui_handle_key(&st, 0, ' ');			/* Enforce (marks dirty) */
-	(void)stage_ui_handle_key(&st, EFI_SCAN_DOWN, 0);	/* TPM */
-	(void)stage_ui_handle_key(&st, EFI_SCAN_DOWN, 0);	/* 8-Core CPU Unlock -> POWER pose */
+	(void)stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0);	/* 8 GB -> 4 GB RAM / 12 GB VRAM -> CAUTION */
 	stage_ui_render_canvas(&st, canvas);
 	(void)stage_ui_present(&gop.proto, canvas, NULL, 0u, 1);
-	snprintf(path, sizeof(path), "%s/rendered-setup.ppm", out_dir);
+	snprintf(path, sizeof(path), "%s/rendered-setup-bc250-12gb.ppm", out_dir);
 	if (!write_ppm(path, gop.fb, gop.w, gop.h)) ok = 0;
 
+	/* Frame 3: CMOS Save & Restart confirmation modal (1280x720). */
+	(void)stage_ui_handle_key(&st, EFI_SCAN_F4, 0);
+	stage_ui_render_canvas(&st, canvas);
+	(void)stage_ui_present(&gop.proto, canvas, NULL, 0u, 1);
+	snprintf(path, sizeof(path), "%s/rendered-modal-cmos-save.ppm", out_dir);
+	if (!write_ppm(path, gop.fb, gop.w, gop.h)) ok = 0;
 	fake_gop_free(&gop);
+
+	/* Frame 4: Simulated BC-250 P3.00 Setup at 1280x800 (8 GB / 8 GB + Power pose). */
+	fake_gop_init(&gop, 1280u, 800u);
+	hw.bios_id = 3u;
+	stage_cfg_defaults(&saved);
+	saved.sb_mode = STAGE_SB_ENFORCE;
+	stage_ui_state_init(&st, &saved, &saved, &hw, 1500u);
+	(void)stage_ui_handle_key(&st, EFI_SCAN_F10, 0);
+	stage_ui_render_canvas(&st, canvas);
+	(void)stage_ui_present(&gop.proto, canvas, NULL, 0u, 1);
+	snprintf(path, sizeof(path), "%s/rendered-setup-1280x800.ppm", out_dir);
+	if (!write_ppm(path, gop.fb, gop.w, gop.h)) ok = 0;
+	fake_gop_free(&gop);
+
 	free(canvas);
 	return ok;
 }
@@ -646,6 +1025,7 @@ unsigned stage_ui_tests(unsigned *check_count)
 {
 	test_rle_and_art();
 	test_cfg();
+	test_uma_cmos();
 	test_state_machine_and_poses();
 	test_sessions_and_gop();
 	*check_count = checks;

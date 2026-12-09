@@ -32,8 +32,12 @@ struct stage {
 	int image_file_known;
 	/* The board identity, filled by stage_board_bc250 at its first call. */
 	int board_checked, board_bc250;
+	unsigned board_bios_id;				/* qualified BIOS version (e.g. 2, 3, 5), 0 if unqualified */
 	EFI_PCI_IO_PROTOCOL *gpu;			/* the GPU function of a BC-250, else NULL */
 	unsigned char gpu_config[STAGE_PCI_CONFIG_BYTES];
+	/* UI session outcomes (set by stage_ui_run). */
+	int ui_bypass_stage;				/* 1: one-time Safe Boot skipping all modules */
+	int ui_needs_reset;				/* 1: CMOS VRAM split changed/restored, warm reset needed */
 	/* The register BAR as the last stage_reg_identify found it (stage_reg.h). */
 	int reg_identified;
 	struct stage_bar_choice reg_choice;

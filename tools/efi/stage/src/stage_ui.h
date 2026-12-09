@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * Nagi EFI GOP Loading Screen and Nagi EFI Setup UI for bc250-stage.
+ * Nagi EFI GOP Loading Screen and Nagi EFI Setup UI v2 for bc250-stage.
  *
  * Renders to the existing UEFI GOP mode via Blt(EfiBltBufferToVideo) and never
  * calls GOP SetMode or RuntimeServices SetVariable.
@@ -10,11 +10,12 @@
 #include <stddef.h>
 #include "efi.h"
 #include "stage_cfg.h"
+#include "stage_uma.h"
 
 struct stage;
 
 #define STAGE_UI_CANVAS_W	760u
-#define STAGE_UI_CANVAS_H	500u
+#define STAGE_UI_CANVAS_H	528u
 
 #define NAGI_ART_WIDTH		192u
 #define NAGI_ART_HEIGHT		192u
@@ -49,24 +50,31 @@ enum stage_ui_screen {
 };
 
 enum stage_ui_item {
-	STAGE_UI_ITEM_SB = 0,
-	STAGE_UI_ITEM_SB_MODE = 1,
-	STAGE_UI_ITEM_TPM = 2,
-	STAGE_UI_ITEM_UNLOCK = 3,
-	STAGE_UI_ITEM_ACPI = 4,
-	STAGE_UI_ITEM_SPLASH = 5,
-	STAGE_UI_ITEM_TIMEOUT = 6,
-	STAGE_UI_ITEM_SAVE = 7,
-	STAGE_UI_ITEM_DISCARD = 8,
-	STAGE_UI_ITEM_RESET = 9,
-	STAGE_UI_ITEM_COUNT = 10
+	STAGE_UI_ITEM_MEM_SPLIT = 0,
+	STAGE_UI_ITEM_SB = 1,
+	STAGE_UI_ITEM_SB_MODE = 2,
+	STAGE_UI_ITEM_TPM = 3,
+	STAGE_UI_ITEM_UNLOCK = 4,
+	STAGE_UI_ITEM_ACPI = 5,
+	STAGE_UI_ITEM_IOMMU = 6,
+	STAGE_UI_ITEM_LOG = 7,
+	STAGE_UI_ITEM_SPLASH = 8,
+	STAGE_UI_ITEM_TIMEOUT = 9,
+	STAGE_UI_ITEM_SAVE = 10,
+	STAGE_UI_ITEM_DISCARD = 11,
+	STAGE_UI_ITEM_SAFE_BOOT = 12,
+	STAGE_UI_ITEM_RESTORE_CMOS = 13,
+	STAGE_UI_ITEM_RESET = 14,
+	STAGE_UI_ITEM_COUNT = 15
 };
 
 enum stage_ui_modal {
 	STAGE_UI_MODAL_NONE = 0,
 	STAGE_UI_MODAL_CONFIRM_SAVE = 1,
 	STAGE_UI_MODAL_CONFIRM_DISCARD = 2,
-	STAGE_UI_MODAL_SAVE_ERROR = 3
+	STAGE_UI_MODAL_CONFIRM_SAFE_BOOT = 3,
+	STAGE_UI_MODAL_CONFIRM_RESTORE = 4,
+	STAGE_UI_MODAL_SAVE_ERROR = 5
 };
 
 enum stage_ui_action {
@@ -74,7 +82,25 @@ enum stage_ui_action {
 	STAGE_UI_ACT_ENTER_SETUP = 1,
 	STAGE_UI_ACT_REDRAW = 2,
 	STAGE_UI_ACT_SAVE_AND_BOOT = 3,
-	STAGE_UI_ACT_DISCARD_AND_BOOT = 4
+	STAGE_UI_ACT_DISCARD_AND_BOOT = 4,
+	STAGE_UI_ACT_SAFE_BOOT = 5,
+	STAGE_UI_ACT_RESTORE_CMOS = 6
+};
+
+/* Live hardware telemetry displayed in Setup header strip and used for UMA split control. */
+struct stage_ui_hw_info {
+	int board_is_bc250;		/* 1 when BC-250 PCI+SMBIOS matched */
+	unsigned bios_id;		/* qualified BIOS major (e.g. 2, 3, 5), 0 if unknown */
+	unsigned cpu_threads;		/* enabled logical processors (0 if unknown) */
+	struct stage_uma_info uma;	/* BC-250 ABL CMOS state + ESP backup status */
+};
+
+/* Session outcomes returned to the caller (main.c or host tests). */
+struct stage_ui_result {
+	int cfg_saved;			/* 1 when bc250-stage.cfg was written */
+	int bypass_stage;		/* 1 when one-time Safe Boot (Bypass Stage) was confirmed */
+	int needs_reset;		/* 1 when CMOS split was changed or restored -> warm reset */
+	int cmos_restored;		/* 1 when Restore CMOS Backup succeeded */
 };
 
 struct stage_ui_state {
@@ -84,10 +110,15 @@ struct stage_ui_state {
 	struct stage_cfg loading_cfg;		/* effective boot profile shown on loading screen */
 	struct stage_cfg saved;			/* last saved persistent cfg */
 	struct stage_cfg edit;			/* in-progress Setup edits */
+	struct stage_ui_hw_info hw;		/* live hardware info + UMA CMOS state */
+	unsigned saved_vram_mib;		/* observed CMOS VRAM split (8192/12288), 0 if N/A */
+	unsigned edit_vram_mib;			/* in-progress Setup VRAM split, 0 if N/A */
 	int dirty;
 	unsigned progress_permille;		/* 0..1000 */
 	unsigned elapsed_ms;
 	unsigned timeout_ms;
+	char error_title[48];
+	char error_msg[64];
 };
 
 /* I/O abstraction for running the UI loop on real UEFI or in host tests. */
@@ -99,6 +130,9 @@ struct stage_ui_io {
 	void (*free)(void *ctx, void *ptr);
 	void (*stall)(void *ctx, unsigned microseconds);
 	int (*write_cfg)(void *ctx, const char *text, size_t bytes);	/* 1 on success, 0 on failure */
+	enum stage_uma_op_status (*apply_vram)(void *ctx, unsigned target_vram_mib);
+	enum stage_uma_op_status (*restore_cmos)(void *ctx);
+	const struct stage_ui_hw_info *hw;	/* optional live HW info (NULL = generic UEFI / N/A) */
 	unsigned max_idle_polls;		/* 0 = unlimited (real UEFI); >0 bounds host test loops */
 };
 
@@ -108,35 +142,37 @@ const struct nagi_pose_art *stage_ui_art_get(enum nagi_pose pose);
 /* Decodes PackBits-style RLE into dst (exact dst_bytes). Returns 1 on success, 0 on malformed input. */
 int stage_ui_rle_decode(const unsigned char *src, size_t src_bytes, unsigned char *dst, size_t dst_bytes);
 
-/* Pure reactive portrait selector based on screen, focus, security state, and active modal. */
+/* Pure reactive portrait selector based on screen, focus, security/UMA state, and active modal. */
 enum nagi_pose stage_ui_select_pose(const struct stage_ui_state *st);
 
-/* Initializes UI state for the loading screen. */
+/* Initializes UI state for the loading screen (hw may be NULL for generic UEFI). */
 void stage_ui_state_init(struct stage_ui_state *st, const struct stage_cfg *saved,
-			 const struct stage_cfg *effective, unsigned timeout_ms);
+			 const struct stage_cfg *effective, const struct stage_ui_hw_info *hw,
+			 unsigned timeout_ms);
 
 /* Processes one keystroke through the loading/setup state machine.
- * Inside Setup, F10 (ScanCode == 0x14) is always ignored (NO-OP). */
+ * Inside Setup (including all modals), F10 (ScanCode == 0x14) is always ignored (NO-OP). */
 enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_code, CHAR16 unicode_char);
 
 /* Computes integer scale factor (1..3) for screen_w x screen_h, or 0 if screen is too small. */
 unsigned stage_ui_compute_scale(unsigned screen_w, unsigned screen_h);
 
-/* Renders the current UI state into a 760x500 EFI_GRAPHICS_OUTPUT_BLT_PIXEL canvas. */
+/* Renders the current UI state into a 760x528 EFI_GRAPHICS_OUTPUT_BLT_PIXEL canvas. */
 void stage_ui_render_canvas(const struct stage_ui_state *st, EFI_GRAPHICS_OUTPUT_BLT_PIXEL *canvas);
 
-/* Presents a 760x500 canvas centered onto gop using Blt (never SetMode). */
+/* Presents a 760x528 canvas centered onto gop using Blt (never SetMode). */
 EFI_STATUS stage_ui_present(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *canvas,
 			    EFI_GRAPHICS_OUTPUT_BLT_PIXEL *strip, unsigned strip_logical_rows, int clear_bg);
 
 /* Runs the complete loading screen + optional interactive Setup session.
- * Updates *persisted_cfg if the user confirms Save & Boot.
+ * Updates *persisted_cfg if the user confirms Save & Boot. Populates *result if non-NULL.
  * Returns 1 if configuration was saved, 0 otherwise. */
 int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persisted_cfg,
 			 const struct stage_cfg *effective_cfg, int ui_enabled, int splash_enabled,
-			 unsigned timeout_ms, struct stage_ui_state *final_state);
+			 unsigned timeout_ms, struct stage_ui_state *final_state,
+			 struct stage_ui_result *result);
 
-/* UEFI entry point called by main.c before modules execute. */
-void stage_ui_run(struct stage *stage);
+/* UEFI entry point called by main.c before modules execute. Returns 1 if stage->cfg was saved. */
+int stage_ui_run(struct stage *stage);
 
 #endif

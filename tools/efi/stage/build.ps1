@@ -59,7 +59,7 @@ function Sources([string]$directory, [string[]]$names) { $names | ForEach-Object
 # The pure code of each part: it builds for the firmware and for the host tests.
 $libPure = Sources 'lib' @('efl_sha256.c', 'efl_rsa.c', 'efl_pe.c', 'efl_smbios.c', 'efl_text.c', 'acpi\efl_acpi.c', 'acpi\efl_aml.c',
     'acpi\efl_amlw.c')
-$corePure = Sources 'stage\src' @('stage_options.c', 'stage_bar.c', 'stage_cfg.c')
+$corePure = Sources 'stage\src' @('stage_options.c', 'stage_bar.c', 'stage_cfg.c', 'stage_uma.c')
 $unlockPure = Sources 'core-unlock\src' @('cu_decide.c', 'cu_run.c', 'cu_smu.c', 'cu_msr.c', 'cu_report.c', 'cu_options.c')
 $repairPure = Sources 'acpi-repair\src' @('ar_plan.c')
 $securePure = Sources 'secure-boot\src' @('sb_der.c', 'sb_x509.c', 'sb_pkcs7.c', 'sb_siglist.c',
@@ -77,6 +77,7 @@ $libc = @(Sources 'lib' @('efl_libc.c'))
 # The repository sources that the stage shares with the driver. They keep their own warning level: they are the
 # driver's code, built the same way here and there.
 $shared = @((Join-Path $shim 'bc250_smu.c'), (Join-Path $shim 'bc250_cpu.c'), (Join-Path $shim 'bc250_oc.c'),
+    (Join-Path $shim 'bc250_uma.c'),
     (Join-Path $repo 'driver\common\board\board_identity.c'))
 $tests = @((Join-Path $efiRoot 'stage\test\host_main.c'), (Join-Path $efiRoot 'stage\test\stage_test.c'),
     (Join-Path $efiRoot 'stage\test\stage_ui_test.c'),

@@ -16,6 +16,8 @@ void stage_cfg_defaults(struct stage_cfg *cfg)
 	cfg->tpm = 1;
 	cfg->unlock = 1;
 	cfg->acpi = 1;
+	cfg->iommu = 1;
+	cfg->log_mode = STAGE_LOG_END;
 	cfg->ui_splash = 1;
 	cfg->ui_timeout_ms = 1500u;
 }
@@ -26,6 +28,12 @@ unsigned stage_cfg_normalize_timeout(unsigned ms)
 	return 1500u;
 }
 
+int stage_cfg_normalize_log_mode(int mode)
+{
+	if (mode == STAGE_LOG_OFF || mode == STAGE_LOG_END || mode == STAGE_LOG_LINE) return mode;
+	return STAGE_LOG_END;
+}
+
 int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b)
 {
 	if (a == NULL || b == NULL) return 0;
@@ -34,6 +42,8 @@ int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b)
 	       (!!a->tpm == !!b->tpm) &&
 	       (!!a->unlock == !!b->unlock) &&
 	       (!!a->acpi == !!b->acpi) &&
+	       (!!a->iommu == !!b->iommu) &&
+	       (stage_cfg_normalize_log_mode(a->log_mode) == stage_cfg_normalize_log_mode(b->log_mode)) &&
 	       (!!a->ui_splash == !!b->ui_splash) &&
 	       (stage_cfg_normalize_timeout(a->ui_timeout_ms) == stage_cfg_normalize_timeout(b->ui_timeout_ms));
 }
@@ -63,6 +73,17 @@ static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
 	if (!strcmp(key, "acpi")) {
 		if (!strcmp(val, "0")) { cfg->acpi = 0; return 1; }
 		if (!strcmp(val, "1")) { cfg->acpi = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "iommu")) {
+		if (!strcmp(val, "0")) { cfg->iommu = 0; return 1; }
+		if (!strcmp(val, "1")) { cfg->iommu = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "log")) {
+		if (!strcmp(val, "0")) { cfg->log_mode = STAGE_LOG_OFF; return 1; }
+		if (!strcmp(val, "1")) { cfg->log_mode = STAGE_LOG_END; return 1; }
+		if (!strcmp(val, "line")) { cfg->log_mode = STAGE_LOG_LINE; return 1; }
 		return 0;
 	}
 	if (!strcmp(key, "ui.splash")) {
@@ -136,6 +157,14 @@ unsigned stage_cfg_parse(const unsigned char *data, size_t bytes, struct stage_c
 	return applied;
 }
 
+static const char *log_mode_str(int mode)
+{
+	int norm = stage_cfg_normalize_log_mode(mode);
+	if (norm == STAGE_LOG_OFF) return "0";
+	if (norm == STAGE_LOG_LINE) return "line";
+	return "1";
+}
+
 size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capacity)
 {
 	char tmp[STAGE_CFG_SERIALIZE_MAX];
@@ -148,6 +177,8 @@ size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capaci
 		       "tpm=%u\n"
 		       "unlock=%u\n"
 		       "acpi=%u\n"
+		       "iommu=%u\n"
+		       "log=%s\n"
 		       "ui.splash=%u\n"
 		       "ui.timeout_ms=%u\n",
 		       cfg->sb ? 1u : 0u,
@@ -155,6 +186,8 @@ size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capaci
 		       cfg->tpm ? 1u : 0u,
 		       cfg->unlock ? 1u : 0u,
 		       cfg->acpi ? 1u : 0u,
+		       cfg->iommu ? 1u : 0u,
+		       log_mode_str(cfg->log_mode),
 		       cfg->ui_splash ? 1u : 0u,
 		       stage_cfg_normalize_timeout(cfg->ui_timeout_ms));
 	if (n == 0 || n + 1u > capacity) return 0;
@@ -168,6 +201,7 @@ void stage_cfg_resolve(const struct stage_cfg *file_cfg, const struct stage_opti
 	if (out == NULL) return;
 	if (file_cfg != NULL) {
 		*out = *file_cfg;
+		out->log_mode = stage_cfg_normalize_log_mode(out->log_mode);
 		out->ui_timeout_ms = stage_cfg_normalize_timeout(out->ui_timeout_ms);
 	} else {
 		stage_cfg_defaults(out);
@@ -184,6 +218,7 @@ int stage_cfg_module_default(const struct stage_cfg *cfg, const char *off_switch
 	if (!strcmp(off_switch, "tpm")) return cfg->tpm ? 1 : 0;
 	if (!strcmp(off_switch, "unlock")) return cfg->unlock ? 1 : 0;
 	if (!strcmp(off_switch, "acpi")) return cfg->acpi ? 1 : 0;
+	if (!strcmp(off_switch, "iommu")) return cfg->iommu ? 1 : 0;
 	return builtin_default;
 }
 

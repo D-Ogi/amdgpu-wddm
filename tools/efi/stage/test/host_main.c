@@ -46,7 +46,7 @@ int main(int argc, char **argv)
 			printf("FAIL --dump-ui failed for %s\n", argv[2]);
 			return 1;
 		}
-		printf("wrote rendered-loading.ppm and rendered-setup.ppm to %s\n", argv[2]);
+		printf("wrote rendered UI PPM frames to %s\n", argv[2]);
 		return 0;
 	}
 

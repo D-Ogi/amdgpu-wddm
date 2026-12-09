@@ -21,12 +21,20 @@ enum stage_sb_mode {
 	STAGE_SB_ENFORCE = 1
 };
 
+enum stage_log_mode {
+	STAGE_LOG_OFF = 0,
+	STAGE_LOG_END = 1,
+	STAGE_LOG_LINE = 2
+};
+
 struct stage_cfg {
 	int sb;			/* 0 or 1, default 1 */
 	int sb_mode;		/* STAGE_SB_AUDIT or STAGE_SB_ENFORCE, default STAGE_SB_AUDIT */
 	int tpm;		/* 0 or 1, default 1 */
 	int unlock;		/* 0 or 1, default 1 */
 	int acpi;		/* 0 or 1, default 1 */
+	int iommu;		/* 0 or 1, default 1 */
+	int log_mode;		/* STAGE_LOG_OFF, STAGE_LOG_END, or STAGE_LOG_LINE, default STAGE_LOG_END */
 	int ui_splash;		/* 0 or 1, default 1 */
 	unsigned ui_timeout_ms;	/* 500, 1500, or 3000, default 1500 */
 };
@@ -39,6 +47,9 @@ int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b);
 
 /* Normalizes a timeout value to 500, 1500, or 3000 (fallback 1500). */
 unsigned stage_cfg_normalize_timeout(unsigned ms);
+
+/* Normalizes a log mode value to STAGE_LOG_OFF, STAGE_LOG_END, or STAGE_LOG_LINE (fallback STAGE_LOG_END). */
+int stage_cfg_normalize_log_mode(int mode);
 
 /* Parses plain ASCII key=value lines (at most STAGE_CFG_MAX_BYTES) onto *cfg.
  * Unrecognized keys, comments (#), blank lines, and invalid values are ignored.
