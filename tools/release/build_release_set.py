@@ -70,7 +70,8 @@ ATTRIBUTION = [
     ("Co-Authored-By", r"co-authored-by"),
     ("Claude", r"\bclaude\b(?!\.md\b)"), ("Anthropic", r"\banthropic\b"), ("Opus", r"\bopus\b"), ("Sonnet", r"\bsonnet\b"),
     ("Haiku", r"\bhaiku\b"), ("Fable", r"\bfable\b"), ("Codex", r"\bcodex\b"), ("OpenAI", r"\bopen\s?ai\b"),
-    ("GPT", r"\b(?:chat)?gpt(?:-?[0-9][\w.]*)?\b"), ("Gemini", r"\bgemini\b"), ("Grok", r"\bgrok\b"),
+    # Disk partition table terms ("GPT partition", "GPT disk", ...) are GUID Partition Table, not an LLM.
+    ("GPT", r"\b(?:chat)?gpt(?:-?[0-9][\w.]*)?\b(?!\s+(?:partition|disk|header|table|guid|layout|protective|mbr)\b)"), ("Gemini", r"\bgemini\b"), ("Grok", r"\bgrok\b"),
     ("Copilot", r"\bcopilot\b"), ("DeepSeek", r"\bdeepseek\b"),
 ]
 ATTRIBUTION_RX = [(word, re.compile(rx, re.I)) for word, rx in ATTRIBUTION]
