@@ -47,6 +47,7 @@ static HRESULT evict_free_result=S_OK;
 static bool evict_free_done=false;
 static unsigned surfaces=0;
 static unsigned scanout_surfaces=0;           // M15.14: primaries created with the v3 scan-out record
+static bool last_alloc_scanout=false;           // whether the most recent allocate_cb created a scan-out primary
 static unsigned scanout_block_composed=0;     // the composed primaries the M15.14 block made
 // M15.14 increment 3: the adapter's QueryAdapterInfo, answering with the trailer of "now". The geometry
 // moves between calls exactly as a committed source mode does when a game changes the display mode.
@@ -127,6 +128,7 @@ static unsigned own_shared_surfaces=0;
 static unsigned engine_layout_buffers=0;
 static BC250_SHARED_RESOURCE engine_layout_record{};
 static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_0022* a){
+ last_alloc_scanout=false;
  assert(d.handle==handle<void*>(1) && !a->hKMResource);
  assert(a->hResource==(driver_surface_request?nullptr:handle<void*>(2)));
  assert(a->NumAllocations==1);
@@ -141,7 +143,7 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
   uint32_t r[16];std::memcpy(r,a->pPrivateDriverData,sizeof(r));
   assert(r[0]==0x52363245u && r[1]==3 && r[2]==1 && r[3]==5);
   assert(r[4]==surface_width && r[5]==64 && r[6]==1 && r[7]==1 && r[8]==DXGI_FORMAT_B8G8R8A8_UNORM);
-  ++scanout_surfaces;events+='A';a->pAllocationInfo->hAllocation=++next_allocation;return S_OK;
+  ++scanout_surfaces;last_alloc_scanout=true;events+='A';a->pAllocationInfo->hAllocation=++next_allocation;return S_OK;
  }
  if(a->pAllocationInfo->PrivateDriverDataSize==32 && a->PrivateDriverDataSize==64){
   // BD-075 shared surface (Access 0) or BD-453 committed cross-adapter surface (Access CROSS_ADAPTER).
@@ -332,7 +334,11 @@ static VkResult VKAPI_CALL memory_allocate(VkDevice d,const VkMemoryAllocateInfo
  assert(host->sType==BC250_HOST_IMPORT_FLAGS_STYPE && !host->pNext && host->identity==identity && host->allocation==next_allocation);
  assert(host->va==import_va() && host->size==held_bytes());
  // Only a CPU-visible heap asks the ICD to map it; type 0 is the GPU-only policy.
- assert(host->flags==(info->memoryTypeIndex?BC250_HOST_IMPORT_CPU_MAP:0u));
+ // A scan-out primary also carries BC250_HOST_IMPORT_PRIMARY so SubmitCommand reports it in WrittenPrimaries.
+ const uint32_t expected_host_flags=(info->memoryTypeIndex?BC250_HOST_IMPORT_CPU_MAP:0u)|
+  (last_alloc_scanout?BC250_HOST_IMPORT_PRIMARY:0u);
+ assert(host->flags==expected_host_flags);
+ last_alloc_scanout=false;
  events+='I';if(fail_import)return import_failure;
  if(lock_on_import){
   D3DKMT_LOCK2 lock{};lock.hAllocation=host->allocation;

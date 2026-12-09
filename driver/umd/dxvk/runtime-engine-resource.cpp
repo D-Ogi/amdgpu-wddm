@@ -236,7 +236,8 @@ HRESULT bind_engine_resource(RuntimeDevice &runtime,VkDevice device,const Engine
     const VkPhysicalDeviceMemoryProperties &properties,const bc250_host_import &source,RuntimeEngineResource &r) {
     if (r.memory || r.object || r.retained || (!r.image==!r.buffer)) return E_UNEXPECTED;
     if (!runtime.domain.entered() || !device || !vulkan_ready(d.vk,r.buffer!=VK_NULL_HANDLE) ||
-        source.sType!=BC250_HOST_IMPORT_STYPE || source.identity!=runtime.host_identity() || !source.identity ||
+        (source.sType!=BC250_HOST_IMPORT_STYPE && source.sType!=BC250_HOST_IMPORT_FLAGS_STYPE) ||
+        source.identity!=runtime.host_identity() || !source.identity ||
         !source.allocation || !source.va || !source.size || source.va>UINT64_MAX-source.size ||
         properties.memoryTypeCount>VK_MAX_MEMORY_TYPES) return E_INVALIDARG;
     const auto &req=r.requirements;

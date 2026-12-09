@@ -47,7 +47,10 @@ _Static_assert(sizeof(struct bc250_host_import) == BC250_HOST_IMPORT_LAYOUT_BYTE
 /* The host answers Lock2 and Unlock2 for this allocation: vkMapMemory may map it. Without the bit a
  * borrowed allocation is never mapped by the ICD. */
 #define BC250_HOST_IMPORT_CPU_MAP 1u
-#define BC250_HOST_IMPORT_KNOWN_FLAGS BC250_HOST_IMPORT_CPU_MAP
+/* The host allocation is a scan-out primary/displayable surface: every SubmitCommand that touches this BO
+ * must list its handle in WrittenPrimaries so dxgmms2 synchronizes GPU writes against pending flips. */
+#define BC250_HOST_IMPORT_PRIMARY 2u
+#define BC250_HOST_IMPORT_KNOWN_FLAGS (BC250_HOST_IMPORT_CPU_MAP | BC250_HOST_IMPORT_PRIMARY)
 /* Policy of the host for this instance (hosted ICD patch 0006), chained next to struct bc250_host. With
  * the structure present the host alone decides on sparse binding: BC250_HOST_POLICY_SPARSE turns it on,
  * its absence turns it off. An ICD without the patch ignores it and follows its environment. */

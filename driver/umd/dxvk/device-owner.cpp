@@ -289,8 +289,11 @@ HRESULT DeviceOwner::alias_surface_image(const RuntimeSurface &surface,const D3D
     if (surface.phase!=SurfacePhase::ready || surface.retained() || !surface.mapping.resident ||
         !surface.mapping.address || !surface.allocation.allocation) return E_INVALIDARG;
     bc250_host_import imported{};
-    imported.sType=BC250_HOST_IMPORT_STYPE; imported.identity=runtime_.host_identity();
-    imported.allocation=surface.allocation.allocation; imported.va=surface.mapping.address;
+    imported.sType=surface.scanout ? BC250_HOST_IMPORT_FLAGS_STYPE : BC250_HOST_IMPORT_STYPE;
+    imported.identity=runtime_.host_identity();
+    imported.allocation=surface.allocation.allocation;
+    if (surface.scanout) imported.flags=BC250_HOST_IMPORT_PRIMARY;
+    imported.va=surface.mapping.address;
     imported.size=surface.mapping.bytes;
     if (surface.form==SurfaceForm::engine_layout) {
         if (!surface.engine.image) return E_INVALIDARG;

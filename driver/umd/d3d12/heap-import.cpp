@@ -1105,7 +1105,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         bc250_host_import host{};host.sType=BC250_HOST_IMPORT_FLAGS_STYPE;host.identity=identity_;
         host.allocation=record->allocation.handle();host.va=address;host.size=allocation.held;
         // The engine maps a CPU-visible heap. dispatch() answers the ICD's Lock2 and Unlock2 for it.
-        if(access!=AllocationAccess::GpuOnly)host.flags=BC250_HOST_IMPORT_CPU_MAP;
+        if(access!=AllocationAccess::GpuOnly)host.flags|=BC250_HOST_IMPORT_CPU_MAP;
+        if(surface_scanout)host.flags|=BC250_HOST_IMPORT_PRIMARY;
         VkMemoryAllocateFlagsInfo flags{};flags.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
         flags.flags=VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;flags.pNext=&host;
         VkMemoryAllocateInfo info{};info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;info.pNext=&flags;
