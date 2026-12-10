@@ -4,7 +4,7 @@
   "version": "0.7.216.116-tester.39v4",
   "note": "tester.39v4 release over tester.39v3 (0.7.216.115-tester.39v3): full signed Nagi EFI + Custom Kernel Signers (CKS) kit staged by default (-EfiKitDir); Windows TPM 2.0 runtime servicer (tpmserv.sys lower filter + tpmcored.exe service) packaged and wired into install/uninstall; Nagi EFI PCR 7 EV_EFI_VARIABLE_AUTHORITY, pre-OS NV A/B persistence, S4 TPM2_Startup(STATE), 4s splash timeout with Enter/Space skip, and accurate Memory Split unavailable reason; Nagi Control App UEFI Boot Order configurator, CPU clock stepper fix, and TPM diagnostics; DWM-on-DXVK router/shell readiness (DesktopRouter\\DwmUseDxvk opt-in, DXVK Engine ABI 1.10) and KMD MPO3/VSync hardening; D3D12 DDI slot D91 pfnGetDebugAllocationInfo (HLK 9cf8f3a7), Mesa RADV IsFrontFace/GeneratedValues fixes (HLK 5e82cf1e), and vkd3d-proton/dxil-spirv OS-reserved space GBV OOM fixes (HLK 4c9b092d); clean external tester PC lifecycle fixes (upgrade sb.windows=1 preservation, testsigning disable on CKS, UTF-8 start-confirm log trim, uninstall lock/EFI revert ordering, multi-disk setup schema). All unchanged component rows are reused from tester.39v3 set-39v3.",
   "recipe_repository": "amdgpu-wddm",
-  "recipe_commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+  "recipe_commit": "9f12c41d32947589de89d7141ed2af87083db36e",
   "repositories": {
     "amdgpu-wddm": {
       "url": "https://github.com/D-Ogi/amdgpu-wddm",
@@ -844,7 +844,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
@@ -890,7 +890,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
@@ -925,7 +925,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -991,7 +991,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1057,7 +1057,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1123,7 +1123,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1587,7 +1587,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1631,7 +1631,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1675,7 +1675,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1719,7 +1719,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -3130,7 +3130,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -3163,7 +3163,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -3242,7 +3242,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "args": [
@@ -3276,7 +3276,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -3309,7 +3309,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -3388,7 +3388,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "args": [
@@ -4432,7 +4432,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/efi/tpm/engine/build.ps1",
       "args": [
@@ -4472,7 +4472,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "tools/efi/stage/build.ps1",
       "args": [
@@ -4516,7 +4516,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "driver/tpm/filter/build.ps1",
       "args": [
@@ -4554,7 +4554,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "driver/tpm/filter/build.ps1",
       "args": [
@@ -4586,7 +4586,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "driver/tpm/core/build.ps1",
       "args": [
@@ -4626,7 +4626,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "04bcad347a45e80a5f68c7c20770df0a38f9899f",
+      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
       "tree": "shared",
       "recipe": "driver/tpm/core/build.ps1",
       "args": [
