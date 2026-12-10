@@ -37,7 +37,8 @@ void sb_siglist_open(struct sb_sig_cursor *cursor, const unsigned char *database
 	cursor->rest.n = database ? bytes : 0;
 }
 
-int sb_siglist_next(struct sb_sig_cursor *cursor, enum sb_sig_type *type, struct sb_span *data)
+int sb_siglist_next_entry(struct sb_sig_cursor *cursor, enum sb_sig_type *type, struct sb_span *entry,
+			  struct sb_span *data)
 {
 	while (cursor->entries.n == 0) {
 		const unsigned char *list = cursor->rest.p;
@@ -69,11 +70,22 @@ int sb_siglist_next(struct sb_sig_cursor *cursor, enum sb_sig_type *type, struct
 		cursor->rest.n -= list_bytes;
 	}
 	*type = cursor->type;
-	data->p = cursor->entries.p + GUID_BYTES;
-	data->n = cursor->entry_bytes - GUID_BYTES;
+	if (entry != NULL) {
+		entry->p = cursor->entries.p;
+		entry->n = cursor->entry_bytes;
+	}
+	if (data != NULL) {
+		data->p = cursor->entries.p + GUID_BYTES;
+		data->n = cursor->entry_bytes - GUID_BYTES;
+	}
 	cursor->entries.p += cursor->entry_bytes;
 	cursor->entries.n -= cursor->entry_bytes;
 	return 1;
+}
+
+int sb_siglist_next(struct sb_sig_cursor *cursor, enum sb_sig_type *type, struct sb_span *data)
+{
+	return sb_siglist_next_entry(cursor, type, NULL, data);
 }
 
 int sb_siglist_count(const unsigned char *database, size_t bytes, struct sb_siglist_count *out)

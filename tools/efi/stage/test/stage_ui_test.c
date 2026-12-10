@@ -702,6 +702,31 @@ static void test_cfg(void)
 
 	/* Timeout option claim check. */
 	CHECK(stage_cfg_timeout_option(&opts, 4000u) == 1500u);
+
+	/* Standalone OS-agnostic next= chainload target in bc250-stage.cfg (Linux / custom bootloaders). */
+	{
+		static const char linux_cfg[] =
+			"sb=1\n"
+			"sb.mode=enforce\n"
+			"sb.windows=0\n"
+			"tpm=1\n"
+			"next=\\EFI\\systemd\\systemd-bootx64.efi\n"
+			"next=relative/bad.efi\n";
+		struct stage_cfg lcfg, lrt, leff;
+		struct stage_options lopts;
+		stage_cfg_defaults(&lcfg);
+		CHECK(stage_cfg_parse((const unsigned char *)linux_cfg, strlen(linux_cfg), &lcfg) == 5u);
+		CHECK(strcmp(lcfg.next, "\\EFI\\systemd\\systemd-bootx64.efi") == 0);
+		n = stage_cfg_serialize(&lcfg, buf, sizeof(buf));
+		CHECK(n > 0u && strstr(buf, "next=\\EFI\\systemd\\systemd-bootx64.efi\n") != NULL);
+		stage_cfg_defaults(&lrt);
+		CHECK(stage_cfg_parse((const unsigned char *)buf, n, &lrt) == 13u && stage_cfg_equal(&lcfg, &lrt));
+		/* LoadOptions next= overrides bc250-stage.cfg next=. */
+		to_wide(wide_opts, "bc250-stage.efi next=\\EFI\\fedora\\grubx64.efi");
+		stage_options_parse(wide_opts, 256u, &lopts);
+		stage_cfg_resolve(&lcfg, &lopts, &leff);
+		CHECK(strcmp(leff.next, "\\EFI\\fedora\\grubx64.efi") == 0);
+	}
 }
 
 /* ---- 3. BC-250 ABL extended-CMOS helper tests (stage_uma.c) -------------------------------------- */

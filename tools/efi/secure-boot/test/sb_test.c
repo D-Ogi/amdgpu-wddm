@@ -81,6 +81,14 @@ static enum sb_verdict verdict_of(const struct file *image, const struct file *d
 	struct sb_result result;
 	sb_verify_image(image->data, image->bytes, &d, &result);
 	if (digest != NULL) memcpy(digest, result.digest, 32);
+	if (sb_verdict_allows(result.verdict)) {
+		CHECK(result.authority != NULL && result.authority_bytes > 16u);
+		CHECK(result.authority >= d.db && result.authority + result.authority_bytes <= d.db + d.db_bytes);
+		if (result.verdict == SB_ALLOWED_DIGEST)
+			CHECK(result.authority_bytes == 16u + 32u && !memcmp(result.authority + 16u, result.digest, 32u));
+	} else {
+		CHECK(result.authority == NULL && result.authority_bytes == 0u);
+	}
 	return result.verdict;
 }
 

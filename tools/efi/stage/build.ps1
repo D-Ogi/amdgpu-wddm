@@ -65,7 +65,7 @@ $unlockPure = Sources 'core-unlock\src' @('cu_decide.c', 'cu_run.c', 'cu_smu.c',
 $repairPure = Sources 'acpi-repair\src' @('ar_plan.c')
 $securePure = Sources 'secure-boot\src' @('sb_der.c', 'sb_x509.c', 'sb_pkcs7.c', 'sb_siglist.c',
     'sb_verify.c', 'sb_policy.c', 'sb_crc32.c')
-$tpmPure = @(Sources 'tpm\src' @('tl_log.c', 'tl_tpm2.c', 'tl_measure.c', 'tl_tcg2.c')) +
+$tpmPure = @(Sources 'tpm\src' @('tl_log.c', 'tl_tpm2.c', 'tl_measure.c', 'tl_nvstore.c', 'tl_tcg2.c')) +
     @((Join-Path $repo 'driver\tpm\handoff.c'), (Join-Path $repo 'driver\tpm\statefile.c'))
 $flashPure = @(Sources 'flash\src' @('flash_image.c', 'flash_writetest.c'))
 $pure = @($libPure) + @($corePure) + @($unlockPure) + @($repairPure) + @($securePure) + @($tpmPure) + @($flashPure)
@@ -105,10 +105,22 @@ function Build-Objects([string]$cc, [string[]]$flags, [string]$objDir, [string[]
 Write-Host 'compile (UEFI image)'
 $clang = Join-Path $Llvm 'clang.exe'
 $efiFlags = @('--target=x86_64-unknown-windows', '-std=c11', '-O2', '-DNDEBUG', '-ffreestanding', '-fno-builtin', '-nostdlibinc',
-    '-fno-stack-protector', '-mno-stack-arg-probe', '-mno-red-zone', '-fno-ident',
+    '-fno-stack-protector', '-mno-stack-arg-probe', '-mno-red-zone', '-mno-avx', '-mno-avx2', '-mno-fma', '-fno-ident',
     "-I$efiRoot\lib\include", "-I$efiRoot\lib\include\libc") + $includes
 Build-Objects $clang $efiFlags $objStage ($pure + $bindings + $libc) $strict
 Build-Objects $clang $efiFlags $objStage $shared $relaxed
+
+# UEFI ABI safety gate: no AVX/AVX2/AVX-512 instructions (vmov*/vpxor*/ymm*/zmm*) in any stage C object.
+$objdump = Join-Path $Llvm 'llvm-objdump.exe'
+if (Test-Path -LiteralPath $objdump -PathType Leaf) {
+    $avxHits = @()
+    foreach ($objFile in Get-ChildItem "$objStage\*.o") {
+        $bad = & $objdump -d $objFile.FullName | Select-String -Pattern '\b(v[a-z0-9]+|ymm[0-9]+|zmm[0-9]+)\b' | Select-Object -First 3
+        if ($bad) { $avxHits += "$($objFile.Name): $(($bad | ForEach-Object { $_.Line.Trim() }) -join ' ; ')" }
+    }
+    if ($avxHits.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM instructions found in stage objects:`n$($avxHits -join "`n")" }
+    Write-Host "UEFI ABI check: 0 AVX/YMM/ZMM instructions across $((Get-ChildItem "$objStage\*.o").Count) stage objects"
+}
 
 Write-Host 'link (UEFI image)'
 $link = Join-Path $Llvm 'lld-link.exe'
@@ -169,6 +181,10 @@ Write-Host 'run (host tests)'
 & $test (Join-Path $repo 'evidence\linux\2026-09-21-E01-recon-binaries\acpi') $AcpiDump $fixtures $tables $SignedImage $SecondSignedImage $TcgLog $StockImage
 $code = $LASTEXITCODE
 Write-Host "bc250-stage host tests exit code $code"
+
+Write-Host 'run (standalone Linux installer tests)'
+& python (Join-Path $efiRoot 'stage\test\test_install_nagi_efi.py')
+if ($LASTEXITCODE -ne 0) { $code = 1 }
 
 # A second parser for the tables that the ACPI repair built: ACPICA loads each one into a namespace together with
 # the stock DSDT and the other tables, as an operating system does. The stock CPU table is not in that set,

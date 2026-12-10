@@ -23,6 +23,7 @@ void stage_cfg_defaults(struct stage_cfg *cfg)
 	cfg->ui_timeout_ms = 2500u;
 	cfg->ui_holiday = 0;
 	cfg->ui_mascot = 1;
+	cfg->next[0] = 0;
 }
 
 unsigned stage_cfg_normalize_timeout(unsigned ms)
@@ -58,7 +59,8 @@ int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b)
 	       (!!a->ui_splash == !!b->ui_splash) &&
 	       (stage_cfg_normalize_timeout(a->ui_timeout_ms) == stage_cfg_normalize_timeout(b->ui_timeout_ms)) &&
 	       (!!a->ui_holiday == !!b->ui_holiday) &&
-	       (!!a->ui_mascot == !!b->ui_mascot);
+	       (!!a->ui_mascot == !!b->ui_mascot) &&
+	       (strcmp(a->next, b->next) == 0);
 }
 
 static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
@@ -124,6 +126,14 @@ static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
 	if (!strcmp(key, "ui.mascot")) {
 		if (!strcmp(val, "0")) { cfg->ui_mascot = 0; return 1; }
 		if (!strcmp(val, "1")) { cfg->ui_mascot = 1; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "next")) {
+		size_t len = strlen(val);
+		if (val[0] == '\\' && len > 1u && len < sizeof(cfg->next)) {
+			memcpy(cfg->next, val, len + 1u);
+			return 1;
+		}
 		return 0;
 	}
 	return 0;
@@ -234,6 +244,11 @@ size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capaci
 		       cfg->ui_holiday ? 1u : 0u,
 		       cfg->ui_mascot ? 1u : 0u);
 	if (n == 0 || n + 1u > capacity) return 0;
+	if (cfg->next[0] == '\\' && cfg->next[1] != 0) {
+		size_t extra = efl_format(tmp + n, sizeof(tmp) - n, "next=%s\n", cfg->next);
+		if (extra == 0 || n + extra + 1u > capacity) return 0;
+		n += extra;
+	}
 	memcpy(out, tmp, n + 1u);
 	return n;
 }

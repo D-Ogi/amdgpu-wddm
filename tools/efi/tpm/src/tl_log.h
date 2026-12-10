@@ -22,6 +22,7 @@
 #define TL_EV_EFI_VARIABLE_DRIVER_CONFIG	0x80000001u
 #define TL_EV_EFI_BOOT_SERVICES_APPLICATION	0x80000003u
 #define TL_EV_EFI_ACTION			0x80000007u
+#define TL_EV_EFI_VARIABLE_AUTHORITY		0x800000E0u
 
 /* The header of the final events table: Version (UINT64, value 1) and NumberOfEvents (UINT64). */
 #define TL_FINAL_HEADER_BYTES	16u

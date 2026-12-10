@@ -12,26 +12,34 @@
 
 enum chain { CHAIN_UNKNOWN = 0, CHAIN_ALLOWED, CHAIN_FORBIDDEN };
 
-static int digest_listed(const unsigned char *database, size_t bytes, const unsigned char *digest)
+static int digest_listed(const unsigned char *database, size_t bytes, const unsigned char *digest,
+			 struct sb_span *entry_out)
 {
 	struct sb_sig_cursor cursor;
 	enum sb_sig_type type;
-	struct sb_span data;
+	struct sb_span entry, data;
 	sb_siglist_open(&cursor, database, bytes);
-	while (sb_siglist_next(&cursor, &type, &data) == 1)
-		if (type == SB_SIG_SHA256 && !memcmp(data.p, digest, EFL_SHA256_BYTES)) return 1;
+	while (sb_siglist_next_entry(&cursor, &type, &entry, &data) == 1)
+		if (type == SB_SIG_SHA256 && !memcmp(data.p, digest, EFL_SHA256_BYTES)) {
+			if (entry_out != NULL) *entry_out = entry;
+			return 1;
+		}
 	return 0;
 }
 
 /* 1 when the database holds this certificate, byte for byte. */
-static int cert_listed(const unsigned char *database, size_t bytes, const struct sb_cert *cert)
+static int cert_listed(const unsigned char *database, size_t bytes, const struct sb_cert *cert,
+		       struct sb_span *entry_out)
 {
 	struct sb_sig_cursor cursor;
 	enum sb_sig_type type;
-	struct sb_span data;
+	struct sb_span entry, data;
 	sb_siglist_open(&cursor, database, bytes);
-	while (sb_siglist_next(&cursor, &type, &data) == 1)
-		if (type == SB_SIG_X509 && sb_span_equal(&data, &cert->whole)) return 1;
+	while (sb_siglist_next_entry(&cursor, &type, &entry, &data) == 1)
+		if (type == SB_SIG_X509 && sb_span_equal(&data, &cert->whole)) {
+			if (entry_out != NULL) *entry_out = entry;
+			return 1;
+		}
 	return 0;
 }
 
@@ -50,33 +58,39 @@ static int cert_digest_listed(const unsigned char *database, size_t bytes, const
 }
 
 /* 1 when a certificate of the database signed cert. */
-static int cert_issued_by(const unsigned char *database, size_t bytes, const struct sb_cert *cert)
+static int cert_issued_by(const unsigned char *database, size_t bytes, const struct sb_cert *cert,
+			  struct sb_span *entry_out)
 {
 	struct sb_sig_cursor cursor;
 	enum sb_sig_type type;
-	struct sb_span data;
+	struct sb_span entry, data;
 	struct sb_cert issuer;
 	sb_siglist_open(&cursor, database, bytes);
-	while (sb_siglist_next(&cursor, &type, &data) == 1)
-		if (type == SB_SIG_X509 && sb_cert_parse(data.p, data.n, &issuer) && sb_cert_signed_by(cert, &issuer))
+	while (sb_siglist_next_entry(&cursor, &type, &entry, &data) == 1)
+		if (type == SB_SIG_X509 && sb_cert_parse(data.p, data.n, &issuer) && sb_cert_signed_by(cert, &issuer)) {
+			if (entry_out != NULL) *entry_out = entry;
 			return 1;
+		}
 	return 0;
 }
 
 /* Walks from the signer's certificate up through the certificates of the signature. The walk goes to the top
  * also after db allowed a certificate, because a dbx entry higher in the chain still forbids the image. */
-static enum chain walk(const struct sb_pkcs7 *p7, const struct sb_cert *signer, const struct sb_databases *d)
+static enum chain walk(const struct sb_pkcs7 *p7, const struct sb_cert *signer, const struct sb_databases *d,
+		       struct sb_span *authority_out)
 {
 	struct sb_cert current = *signer, next;
+	struct sb_span match = { NULL, 0 };
 	unsigned depth;
 	int allowed = 0;
 	for (depth = 0; depth < MAX_CHAIN; depth++) {
 		struct sb_span cursor = p7->certificates;
 		int found = 0;
-		if (cert_listed(d->dbx, d->dbx_bytes, &current) || cert_digest_listed(d->dbx, d->dbx_bytes, &current) ||
-		    cert_issued_by(d->dbx, d->dbx_bytes, &current))
+		if (cert_listed(d->dbx, d->dbx_bytes, &current, NULL) || cert_digest_listed(d->dbx, d->dbx_bytes, &current) ||
+		    cert_issued_by(d->dbx, d->dbx_bytes, &current, NULL))
 			return CHAIN_FORBIDDEN;
-		if (!allowed && (cert_listed(d->db, d->db_bytes, &current) || cert_issued_by(d->db, d->db_bytes, &current)))
+		if (!allowed && (cert_listed(d->db, d->db_bytes, &current, &match) ||
+				 cert_issued_by(d->db, d->db_bytes, &current, &match)))
 			allowed = 1;
 		/* One step up: a certificate of the signature that is a CA and signed the current one. A certificate
 		 * that signed itself ends the walk. */
@@ -90,12 +104,14 @@ static enum chain walk(const struct sb_pkcs7 *p7, const struct sb_cert *signer, 
 		if (!found) break;
 		current = next;
 	}
+	if (allowed && authority_out != NULL) *authority_out = match;
 	return allowed ? CHAIN_ALLOWED : CHAIN_UNKNOWN;
 }
 void sb_verify_image(const unsigned char *image, size_t bytes, const struct sb_databases *d, struct sb_result *out)
 {
 	struct sb_siglist_count count;
 	struct efl_pe pe;
+	struct sb_span sig_authority = { NULL, 0 }, digest_authority = { NULL, 0 };
 	const unsigned char *signature;
 	size_t cursor = 0, signature_bytes;
 	unsigned valid = 0, allowed = 0, forbidden = 0, seen = 0;
@@ -111,30 +127,38 @@ void sb_verify_image(const unsigned char *image, size_t bytes, const struct sb_d
 		return;
 	}
 	memcpy(out->digest, pe.digest, sizeof(out->digest));
-	if (digest_listed(d->dbx, d->dbx_bytes, pe.digest)) {
+	if (digest_listed(d->dbx, d->dbx_bytes, pe.digest, NULL)) {
 		out->verdict = SB_FORBIDDEN_DIGEST;
 		return;
 	}
 	while ((more = efl_pe_next_signature(image, &pe, &cursor, &signature, &signature_bytes)) == 1) {
 		struct sb_pkcs7 p7;
 		struct sb_cert signer;
+		struct sb_span match = { NULL, 0 };
 		enum chain chain;
 		seen++;
 		if (!sb_pkcs7_parse(signature, signature_bytes, &p7)) continue;
 		if (memcmp(p7.image_digest.p, pe.digest, EFL_SHA256_BYTES) != 0) continue;
 		if (!sb_pkcs7_signer(&p7, &signer) || !sb_pkcs7_signed_by(&p7, &signer)) continue;
 		valid++;
-		chain = walk(&p7, &signer, d);
+		chain = walk(&p7, &signer, d, &match);
 		if (chain == CHAIN_FORBIDDEN) forbidden++;
-		else if (chain == CHAIN_ALLOWED) allowed++;
+		else if (chain == CHAIN_ALLOWED) {
+			if (!allowed) sig_authority = match;
+			allowed++;
+		}
 	}
 	if (forbidden)
 		out->verdict = SB_FORBIDDEN_CERTIFICATE;
-	else if (allowed)
+	else if (allowed) {
 		out->verdict = SB_ALLOWED_SIGNATURE;
-	else if (digest_listed(d->db, d->db_bytes, pe.digest))
+		out->authority = sig_authority.p;
+		out->authority_bytes = sig_authority.n;
+	} else if (digest_listed(d->db, d->db_bytes, pe.digest, &digest_authority)) {
 		out->verdict = SB_ALLOWED_DIGEST;
-	else if (valid)
+		out->authority = digest_authority.p;
+		out->authority_bytes = digest_authority.n;
+	} else if (valid)
 		out->verdict = SB_NOT_TRUSTED;
 	else if (seen || more < 0)
 		out->verdict = SB_BAD_SIGNATURE;

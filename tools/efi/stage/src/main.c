@@ -375,16 +375,17 @@ static void unwind_modules(struct stage *stage)
 		if (module_on[i] && modules[i]->unwind != NULL) modules[i]->unwind(stage);
 }
 
-/* Sets next_image from the load option, or to the Windows Boot Manager. A value that is not an absolute path is
- * refused, and the default stays. */
+/* Sets next_image from LoadOptions next=, else bc250-stage.cfg next=, else the default Windows Boot Manager.
+ * A value that does not start with a backslash is refused, and the fallback stays. */
 static void choose_next(struct stage *stage)
 {
 	const char *text = stage_option_text(&stage->options, "next");
 	size_t i;
-	if (text != NULL && text[0] != '\\') {
+	if (text != NULL && (text[0] != '\\' || text[1] == 0)) {
 		stage_say(stage, NULL, "the load option next= is not a path that starts with a backslash: ignored");
 		text = NULL;
 	}
+	if (text == NULL && stage->cfg.next[0] == '\\' && stage->cfg.next[1] != 0) text = stage->cfg.next;
 	if (text == NULL) text = default_next;
 	for (i = 0; text[i] && i + 1u < STAGE_OPTION_CHARS; i++) next_image[i] = (unsigned char)text[i];
 	next_image[i] = 0;

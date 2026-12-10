@@ -43,6 +43,10 @@ enum sb_verdict {
 struct sb_result {
 	enum sb_verdict verdict;
 	unsigned char digest[32];	/* the Authenticode SHA-256 digest, zero for SB_NOT_AN_IMAGE */
+	/* The verifying EFI_SIGNATURE_DATA entry (16-byte SignatureOwner GUID + SignatureData) inside databases->db
+	 * for an allowed verdict, for PCR 7 EV_EFI_VARIABLE_AUTHORITY measurement. NULL and 0 otherwise. */
+	const unsigned char *authority;
+	size_t authority_bytes;
 };
 
 void sb_verify_image(const unsigned char *image, size_t bytes, const struct sb_databases *databases,

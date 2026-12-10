@@ -14,7 +14,7 @@
 
 #define STAGE_CFG_NAME		"bc250-stage.cfg"
 #define STAGE_CFG_MAX_BYTES	4096u
-#define STAGE_CFG_SERIALIZE_MAX	256u
+#define STAGE_CFG_SERIALIZE_MAX	512u
 
 enum stage_sb_mode {
 	STAGE_SB_AUDIT = 0,
@@ -46,6 +46,7 @@ struct stage_cfg {
 	unsigned ui_timeout_ms;	/* 1500, 2500, or 4000, default 2500 */
 	int ui_holiday;		/* 0 or 1, default 0 (persistent F9 Holiday theme) */
 	int ui_mascot;		/* 0 or 1, default 1 (show Nagi mascot on loading screen) */
+	char next[STAGE_OPTION_CHARS];	/* optional chainload target (e.g. \EFI\systemd\systemd-bootx64.efi), "" = default */
 };
 
 /* Fills cfg with the built-in stage defaults. */

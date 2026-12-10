@@ -107,6 +107,43 @@ size_t tl_tpm2_shutdown(unsigned char *out, size_t cap, unsigned shutdown_type)
 	return end(&o);
 }
 
+enum tl_startup_mode tl_tpm2_run_startup(tl_tpm2_send_fn send_fn, void *ctx, int try_state,
+					 struct tl_startup_result *out)
+{
+	struct tl_startup_result res;
+	unsigned char cmd[16];
+	size_t n;
+	unsigned rc;
+
+	memset(&res, 0, sizeof(res));
+	if (send_fn == NULL) {
+		if (out != NULL) *out = res;
+		return TL_STARTUP_FAILED;
+	}
+	if (try_state) {
+		res.tried_state = 1;
+		n = tl_tpm2_startup(cmd, sizeof(cmd), TL_TPM_SU_STATE);
+		rc = n ? send_fn(ctx, cmd, n) : TL_TPM2_MALFORMED;
+		res.state_rc = rc;
+		if (rc == 0) {
+			res.mode = TL_STARTUP_STATE;
+			if (out != NULL) *out = res;
+			return TL_STARTUP_STATE;
+		}
+	}
+	n = tl_tpm2_startup(cmd, sizeof(cmd), TL_TPM_SU_CLEAR);
+	rc = n ? send_fn(ctx, cmd, n) : TL_TPM2_MALFORMED;
+	res.clear_rc = rc;
+	if (rc == 0) {
+		res.mode = TL_STARTUP_CLEAR;
+		res.fallback_clear = res.tried_state;
+	} else {
+		res.mode = TL_STARTUP_FAILED;
+	}
+	if (out != NULL) *out = res;
+	return res.mode;
+}
+
 size_t tl_tpm2_pcr_extend(unsigned char *out, size_t cap, unsigned pcr, const unsigned char digest[TL_TPM2_SHA256_BYTES])
 {
 	struct out o;

@@ -67,4 +67,35 @@ unsigned tl_measure_exit_boot_services(const struct tl_measurer *m);
 /* The UEFI_VARIABLE_DATA of a variable into out. Returns the size, 0 when out is too small. */
 size_t tl_variable_data(const struct tl_variable *v, unsigned char *out, size_t cap);
 
+/* PCR 7 EV_EFI_VARIABLE_AUTHORITY tracking (TCG PC Client PFP Specification).
+ * Tracks SHA-256 digests of already-measured UEFI_VARIABLE_DATA authority events so that the same
+ * verifying EFI_SIGNATURE_DATA entry from db is never measured into PCR 7 more than once. */
+#define TL_AUTHORITY_MAX		32u
+#define TL_AUTHORITY_HEADER_BYTES	(16u + 8u + 8u + 4u)	/* EFI_GUID + 2*UINT64 + L"db" (no NUL) */
+
+struct tl_authority_set {
+	unsigned char seen[TL_AUTHORITY_MAX][TL_SHA256_BYTES];
+	unsigned count;
+};
+
+/* Formats UEFI_VARIABLE_DATA for variable L"db" (EFI_IMAGE_SECURITY_DATABASE_GUID) carrying one
+ * EFI_SIGNATURE_DATA entry (16-byte SignatureOwner GUID + SignatureData). Returns the size, or 0 on
+ * invalid input (sig_bytes <= 16) or insufficient capacity. */
+size_t tl_authority_variable_data(const unsigned char *sig_data, size_t sig_bytes, unsigned char *out, size_t cap);
+
+/* Computes digest = SHA-256(var_data, var_bytes) and checks whether it is already in set.
+ * Returns 1 when new (caller should measure and then call tl_authority_record), 0 when duplicate. */
+int tl_authority_check(const struct tl_authority_set *set, const unsigned char *var_data, size_t var_bytes,
+		       unsigned char digest[TL_SHA256_BYTES]);
+
+/* Records digest in set after a successful PCR 7 extend (no-op if already present or set is full). */
+void tl_authority_record(struct tl_authority_set *set, const unsigned char digest[TL_SHA256_BYTES]);
+
+/* Formats UEFI_VARIABLE_DATA for sig_data, deduplicates against seen (optional), extends PCR 7 with
+ * SHA-256(UEFI_VARIABLE_DATA), and logs EV_EFI_VARIABLE_AUTHORITY. On duplicate, sets *was_duplicate = 1
+ * (if non-NULL) and returns TL_MEASURED without extending or logging. */
+enum tl_measured tl_measure_authority(const struct tl_measurer *m, struct tl_authority_set *seen,
+				      const unsigned char *sig_data, size_t sig_bytes, unsigned char *scratch,
+				      size_t scratch_bytes, int *was_duplicate);
+
 #endif

@@ -38,7 +38,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st);
 
 /* ---- the model ----------------------------------------------------------------------------------- */
 
-#define FW_FILES	8u
+#define FW_FILES	16u
 #define FW_TABLES	24u
 #define FW_PROTOCOLS	12u
 #define FW_LOG_BYTES	(256u * 1024u)
@@ -146,6 +146,9 @@ static const EFI_GUID guid_smbios3 = EFI_SMBIOS3_TABLE_GUID;
 #define BESIDE "\\EFI\\BC250\\"
 #define FLASH_DUMP BESIDE "bc250-flash.dump"
 #define FLASH_RESULT BESIDE "bc250-flash.result"
+#define TPM_DIR "\\EFI\\BC250\\tpm"
+#define TPM_STATE_A "\\EFI\\BC250\\tpm\\state-a.bin"
+#define TPM_STATE_B "\\EFI\\BC250\\tpm\\state-b.bin"
 
 static void narrow(const CHAR16 *wide, char *out, size_t capacity)
 {
@@ -488,23 +491,29 @@ static EFI_STATUS EFIAPI file_open(EFI_FILE_PROTOCOL *this, EFI_FILE_PROTOCOL **
 	struct fw_open *open;
 	struct fw_file *file = &root;
 	char path[96];
-	(void)attributes;
 	if (this != NULL) {
 		narrow(name, path, sizeof(path));
-		file = find_file(path);
-		if (mode != EFI_FILE_MODE_READ) {
-			/* The files that the stage writes in these tests are its log and the two files of the flash job. */
-			if (strcmp(path, LOG_FILE) != 0 && strcmp(path, FLASH_DUMP) != 0 && strcmp(path, FLASH_RESULT) != 0)
-				failures++;
-			if (fw.read_only) return EFI_WRITE_PROTECTED;
-			if (file == NULL && (mode & EFI_FILE_MODE_CREATE) && fw.files < FW_FILES) {
-				file = &fw.file[fw.files++];
-				snprintf(file->path, sizeof(file->path), "%s", path);
-				file->data = malloc(1);
-				file->bytes = 0;
+		if (attributes & 0x10ull) {	/* EFI_FILE_DIRECTORY: virtual directory handle */
+			if (fw.read_only && mode != EFI_FILE_MODE_READ) return EFI_WRITE_PROTECTED;
+			file = &root;
+		} else {
+			file = find_file(path);
+			if (mode != EFI_FILE_MODE_READ) {
+				/* The files that the stage writes in these tests: log, flash job, and TPM A/B state. */
+				if (strcmp(path, LOG_FILE) != 0 && strcmp(path, FLASH_DUMP) != 0 &&
+				    strcmp(path, FLASH_RESULT) != 0 && strcmp(path, TPM_STATE_A) != 0 &&
+				    strcmp(path, TPM_STATE_B) != 0)
+					failures++;
+				if (fw.read_only) return EFI_WRITE_PROTECTED;
+				if (file == NULL && (mode & EFI_FILE_MODE_CREATE) && fw.files < FW_FILES) {
+					file = &fw.file[fw.files++];
+					snprintf(file->path, sizeof(file->path), "%s", path);
+					file->data = malloc(1);
+					file->bytes = 0;
+				}
 			}
+			if (file == NULL) return EFI_NOT_FOUND;
 		}
-		if (file == NULL) return EFI_NOT_FOUND;
 	}
 	open = calloc(1, sizeof(*open));
 	open->protocol.Open = file_open;
@@ -1834,9 +1843,13 @@ static const EFI_GUID guid_final_events = EFI_TCG2_FINAL_EVENTS_TABLE_GUID;
 /* What the boot application saw, for the checks after the run. */
 static struct {
 	int ran, protocol, capability, log_matches, image_measured, stage_measured, extend_matches, record, record_pcrs;
-	unsigned final_events;
+	unsigned final_events, authority_events;
 	int final_in_nvs, after_exit_absent;
 	unsigned long long want_sequence;	/* set by the test: the sequence that the handoff must carry */
+	unsigned want_flags;			/* 0 = default TPM_HANDOFF_STARTED */
+	int do_nv_writes;			/* >0: issue this many model NV_Write commands via SubmitCommand */
+	int expect_s4_resume;			/* 1: verify Startup(STATE) preserved saved_pcr0 without double-extend */
+	unsigned char pcr0_observed[32];
 } seen;
 
 static unsigned le32(const unsigned char *p)
@@ -1900,18 +1913,39 @@ static void tpm_application(void)
 	seen.log_matches = tl_log_replay(log, TPM_LOG_BYTES, replay) > 0 && read_pcrs(tcg2, pcrs) && !memcmp(replay, pcrs, sizeof(pcrs));
 	seen.image_measured = log_has_image(log, 4, TL_EV_EFI_BOOT_SERVICES_APPLICATION, NEXT);
 	seen.stage_measured = log_has_image(log, 0, TL_EV_S_CRTM_CONTENTS, STAGE_FILE);
+	{
+		struct tl_reader reader;
+		struct tl_event ev;
+		size_t cur = 0;
+		memset(&reader, 0, sizeof(reader));
+		while (tl_log_next(log, TPM_LOG_BYTES, &cur, &reader, &ev) == 1)
+			if (ev.pcr == 7u && ev.type == TL_EV_EFI_VARIABLE_AUTHORITY) seen.authority_events++;
+	}
+	if (seen.expect_s4_resume) {
+		if (read_pcrs(tcg2, pcrs)) memcpy(seen.pcr0_observed, pcrs[0], 32);
+	}
+	if (seen.do_nv_writes > 0) {
+		/* Model TPM_CC_NV_Write (0x137): tag 0x8001, size 10, CC 0x00000137. */
+		static const unsigned char nv_cmd[10] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x01, 0x37 };
+		unsigned char nv_rsp[512];
+		int k;
+		for (k = 0; k < seen.do_nv_writes; k++)
+			(void)tcg2->SubmitCommand(tcg2, sizeof(nv_cmd), (UINT8 *)nv_cmd, sizeof(nv_rsp), nv_rsp);
+	}
 
-	/* HashLogExtendEvent as a boot application uses it: PCR 8, EV_IPL, data "hello". */
-	memset(event, 0, sizeof(event));
-	event[0] = sizeof(event);
-	event[4] = 14;
-	event[8] = 1;
-	event[10] = 8;
-	event[14] = 0x0D;
-	memcpy(event + 18, "hello", 5);
-	seen.extend_matches = tcg2->HashLogExtendEvent(tcg2, 0, (EFI_PHYSICAL_ADDRESS)(size_t)"hello", 5, event) == EFI_SUCCESS &&
-			      tl_log_replay(log, TPM_LOG_BYTES, replay) > 0 && read_pcrs(tcg2, pcrs) &&
-			      !memcmp(replay, pcrs, sizeof(pcrs));
+	if (!seen.expect_s4_resume) {
+		/* HashLogExtendEvent as a boot application uses it: PCR 8, EV_IPL, data "hello". */
+		memset(event, 0, sizeof(event));
+		event[0] = sizeof(event);
+		event[4] = 14;
+		event[8] = 1;
+		event[10] = 8;
+		event[14] = 0x0D;
+		memcpy(event + 18, "hello", 5);
+		seen.extend_matches = tcg2->HashLogExtendEvent(tcg2, 0, (EFI_PHYSICAL_ADDRESS)(size_t)"hello", 5, event) == EFI_SUCCESS &&
+				      tl_log_replay(log, TPM_LOG_BYTES, replay) > 0 && read_pcrs(tcg2, pcrs) &&
+				      !memcmp(replay, pcrs, sizeof(pcrs));
+	}
 
 	/* ExitBootServices: the module measures PCR 5 and writes the handoff record. */
 	if (fw.exit_notify != NULL) fw.exit_notify(&fw_bs, fw.exit_context);
@@ -1922,12 +1956,20 @@ static void tpm_application(void)
 	for (i = 0; i < fw.page_blocks; i++)
 		if (fw.page_type[i] == EfiReservedMemoryType) {
 			struct tpm_handoff_view view;
+			unsigned want_flags = seen.want_flags ? seen.want_flags : TPM_HANDOFF_STARTED;
 			seen.record = tpm_handoff_read(fw.page_block[i], fw.page_bytes[i], efl_sha256, &view) == TPM_HANDOFF_OK &&
-				      view.flags == (TPM_HANDOFF_STARTED | TPM_HANDOFF_PERMANENT_CHANGED) &&
+				      view.flags == want_flags &&
 				      view.sequence == seen.want_sequence &&
-				      view.permanent_bytes == 9u && view.permanent[8] == 1;	/* the model: SHA-256 only */
-			/* The volatile state of the model is its PCRs: they must be the replay of the whole log. */
-			seen.record_pcrs = view.volatile_bytes == sizeof(replay) && !memcmp(view.volatile_state, replay, sizeof(replay));
+				      (view.permanent_bytes == 9u || view.permanent_bytes == 10u) &&
+				      view.permanent[8] == 1;	/* the model: SHA-256 only */
+			/* The volatile state of the model is its PCRs: they must be the replay of the whole log
+			 * (or the restored S4 PCRs when Startup(STATE) ran). */
+			if (seen.expect_s4_resume)
+				seen.record_pcrs = view.volatile_bytes == sizeof(replay) &&
+						   !memcmp(view.volatile_state, engine_model.saved_pcr0, 32);
+			else
+				seen.record_pcrs = view.volatile_bytes == sizeof(replay) &&
+						   !memcmp(view.volatile_state, replay, sizeof(replay));
 		}
 	memset(capability, 0, sizeof(capability));
 	capability[0] = sizeof(capability);
@@ -1972,7 +2014,7 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 {
 	int reset;
 
-	/* A alone: the TPM continues from it, and the handoff names its sequence. */
+	/* A alone: the TPM continues from it, and the handoff names its sequence (clean: no state-b write). */
 	tpm_firmware(acpi_dir, fixtures);
 	add_state("state-a.bin", 4, 0, 0);
 	seen.want_sequence = 4;
@@ -1980,6 +2022,8 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS);
 	CHECK(said("state file A, sequence 4, 9 bytes: the TPM continues (A is sound, B is absent)") && engine_model.from_state);
 	CHECK(said("TCG2 protocol installed: the stored TPM") && engine_model.starts == 1 && seen.record && seen.log_matches);
+	CHECK(find_file(TPM_STATE_B) == NULL);	/* clean boot skips inactive slot write */
+	CHECK(engine_model.startup_state_calls == 1u && engine_model.startup_clear_calls == 1u);
 
 	/* Both sound: the higher sequence wins, B here. */
 	tpm_firmware(acpi_dir, fixtures);
@@ -1989,6 +2033,114 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 	fw.on_start = tpm_application;
 	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS);
 	CHECK(said("state file B, sequence 5, 9 bytes: the TPM continues (A is sound, B is sound)") && seen.record);
+
+	/* Dirty pre-OS NV writes via SubmitCommand: A(seq 4) -> B(seq 5) -> A(seq 6), keeping previous slot intact. */
+	tpm_firmware(acpi_dir, fixtures);
+	add_state("state-a.bin", 4, 0, 0);
+	seen.want_sequence = 6;
+	seen.do_nv_writes = 2;
+	fw.on_start = tpm_application;
+	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS);
+	CHECK(said("state file B committed, sequence 5") && said("state file A committed, sequence 6"));
+	CHECK(find_file(TPM_STATE_A) != NULL && find_file(TPM_STATE_B) != NULL && seen.record);
+
+	/* Read-only volume write failure during dirty pre-OS NV write: active slot A(seq 4) untouched,
+	 * handoff falls back to flagging TPM_HANDOFF_PERMANENT_CHANGED for Windows core. */
+	tpm_firmware(acpi_dir, fixtures);
+	add_state("state-a.bin", 4, 0, 0);
+	fw.read_only = 1;
+	seen.want_sequence = 4;
+	seen.want_flags = TPM_HANDOFF_STARTED | TPM_HANDOFF_PERMANENT_CHANGED;
+	seen.do_nv_writes = 1;
+	fw.on_start = tpm_application;
+	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1 log=0", &reset) == EFI_SUCCESS);
+	CHECK(said("pre-OS state file commit failed: previous active copy kept"));
+	CHECK(find_file(TPM_STATE_B) == NULL && seen.record);
+
+	/* S4 / Fast Startup resume: loaded state has valid saved S4 state -> Startup(STATE) succeeds,
+	 * Startup(CLEAR) is not called, and restored PCR 0 is preserved untouched into the handoff. */
+	tpm_firmware(acpi_dir, fixtures);
+	add_state("state-a.bin", 4, 0, 0);
+	engine_model.has_saved_state = 1;
+	memset(engine_model.saved_pcr0, 0x7E, 32);
+	seen.want_sequence = 4;
+	seen.expect_s4_resume = 1;
+	fw.on_start = tpm_application;
+	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS);
+	CHECK(said("Startup(STATE) succeeded: resumed saved TPM state"));
+	CHECK(engine_model.startup_state_calls == 1u && engine_model.startup_clear_calls == 0u);
+	CHECK(!memcmp(seen.pcr0_observed, engine_model.saved_pcr0, 32) && seen.record && seen.record_pcrs);
+
+	/* PCR 7 EV_EFI_VARIABLE_AUTHORITY: enforce mode measures db authority ONCE (deduplicated across
+	 * gate + LoadImage Security2 hook); audit mode measures 0; unsigned image under enforce is denied. */
+	tpm_firmware(acpi_dir, fixtures);
+	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
+	seen.want_sequence = 1;
+	fw.on_start = tpm_application;
+	CHECK(run_stage("unlock=0 acpi=0 tpm=1 sb=1 sb.mode=enforce", &reset) == EFI_SUCCESS);
+	CHECK(said("PCR 7 authority measured") && seen.authority_events == 1u && seen.log_matches && seen.record);
+
+	tpm_firmware(acpi_dir, fixtures);
+	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
+	seen.want_sequence = 1;
+	fw.on_start = tpm_application;
+	CHECK(run_stage("unlock=0 acpi=0 tpm=1 sb=1 sb.mode=audit", &reset) == EFI_SUCCESS);
+	CHECK(!said("PCR 7 authority measured") && seen.authority_events == 0u && seen.log_matches);
+
+	tpm_firmware(acpi_dir, fixtures);
+	fw.files = 0;
+	free(fw.file[0].data);
+	free(fw.file[1].data);
+	add_file(STAGE_FILE, fixtures, "signed_other.efi");
+	add_file(NEXT, fixtures, "unsigned.efi");
+	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
+	fw.on_start = tpm_application;
+	CHECK(run_stage("unlock=0 acpi=0 tpm=1 sb=1 sb.mode=enforce", &reset) == EFI_ACCESS_DENIED);
+	CHECK(!said("PCR 7 authority measured") && !seen.ran);
+
+	/* Standalone OS-agnostic Linux chainload via bc250-stage.cfg next=\EFI\systemd\systemd-bootx64.efi:
+	 * full TPM 2.0 + PCR 4 + PCR 7 EV_EFI_VARIABLE_AUTHORITY + pre-OS NV commit with ZERO Windows bootmgfw.efi. */
+	{
+		static const char linux_cfg[] =
+			"sb=1\n"
+			"sb.mode=enforce\n"
+			"sb.windows=0\n"
+			"tpm=1\n"
+			"unlock=0\n"
+			"acpi=0\n"
+			"iommu=0\n"
+			"next=\\EFI\\systemd\\systemd-bootx64.efi\n";
+		struct fw_file *cfgf;
+		tpm_firmware(acpi_dir, fixtures);
+		fw.files = 0;
+		free(fw.file[0].data);
+		free(fw.file[1].data);
+		add_file(STAGE_FILE, fixtures, "signed_other.efi");
+		add_file("\\EFI\\systemd\\systemd-bootx64.efi", fixtures, "signed.efi");
+		add_file(BESIDE "db.esl", fixtures, "db_root.esl");
+		add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
+		cfgf = &fw.file[fw.files++];
+		snprintf(cfgf->path, sizeof(cfgf->path), "%s", BESIDE "bc250-stage.cfg");
+		cfgf->bytes = strlen(linux_cfg);
+		cfgf->data = malloc(cfgf->bytes);
+		memcpy(cfgf->data, linux_cfg, cfgf->bytes);
+		seen.want_sequence = 1;
+		fw.on_start = tpm_application;
+		fw_loaded.LoadOptions = NULL;
+		fw_loaded.LoadOptionsSize = 0;
+		fw_config[0].VendorTable = fw.rsdp;
+		fw.log_bytes = 0;
+		fw.log[0] = 0;
+		CHECK(efi_main(&fw_handle_image, &fw_st) == EFI_SUCCESS);
+		CHECK(said("loaded configuration from bc250-stage.cfg"));
+		CHECK(said("next image: \\EFI\\systemd\\systemd-bootx64.efi"));
+		CHECK(said("PCR 7 authority measured") && seen.authority_events == 1u);
+		CHECK(said("state file A committed, sequence 1") && find_file(TPM_STATE_A) != NULL);
+		CHECK(seen.log_matches && seen.record);
+	}
 
 	/* A damaged newer copy: the older sound copy wins (a write that a power cut broke). */
 	tpm_firmware(acpi_dir, fixtures);
@@ -2016,11 +2168,13 @@ static void test_tpm(const char *acpi_dir, const char *fixtures)
 	static int firmware_tcg2;
 	int reset;
 
-	/* The whole path: a new TPM, the PCR_Allocate restart, the log, the protocol, the gate, ExitBootServices. */
+	/* The whole path: a new TPM, the PCR_Allocate restart, state-a commit (seq 1), the log, the protocol, the gate, ExitBootServices. */
 	tpm_firmware(acpi_dir, fixtures);
+	seen.want_sequence = 1;
 	fw.on_start = tpm_application;
 	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS && !reset);
 	CHECK(said("PCR banks: SHA-256 only, after PCR_Allocate and a restart") && said("TCG2 protocol installed"));
+	CHECK(said("state file A committed, sequence 1") && find_file(TPM_STATE_A) != NULL);
 	CHECK(engine_model.starts == 2 && said("next image measured into PCR 4"));
 	CHECK(seen.ran && seen.protocol && seen.capability);
 	CHECK(seen.log_matches && seen.image_measured && seen.stage_measured && seen.extend_matches);
@@ -2037,6 +2191,7 @@ static void test_tpm(const char *acpi_dir, const char *fixtures)
 	/* A new TPM with the SHA-256 bank only: no allocation and one start. */
 	tpm_firmware(acpi_dir, fixtures);
 	engine_model.new_sha256_only = 1;
+	seen.want_sequence = 1;
 	fw.on_start = tpm_application;
 	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS);
 	CHECK(engine_model.starts == 1 && !said("after PCR_Allocate") && seen.log_matches && seen.record);

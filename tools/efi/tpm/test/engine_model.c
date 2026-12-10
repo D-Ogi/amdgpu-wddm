@@ -23,12 +23,14 @@
 #define RC_INITIALIZE	0x100u
 #define RC_FAILURE	0x101u
 #define RC_COMMAND_CODE	0x143u
+#define RC_VALUE_START	0x184u
 #define PERMANENT_MAGIC	"MODELTPM"
 
 struct engine_model_state engine_model;
 
 static unsigned char pcr[PCRS][DIGEST];
-static int running, started, sha256_only, pending_sha256_only, initialized;
+static int running, started, sha256_only, pending_sha256_only, initialized, permanent_dirty;
+static unsigned char nv_counter;
 
 static unsigned long get(const unsigned char *p, unsigned n)
 {
@@ -77,9 +79,15 @@ unsigned tpm_engine_start(const unsigned char *permanent, size_t permanent_bytes
 	engine_model.from_state = permanent != NULL;
 	if (permanent == NULL) {
 		sha256_only = engine_model.new_sha256_only;
+		nv_counter = 0;
+		permanent_dirty = 1;
 	} else {
-		if (permanent_bytes != sizeof(PERMANENT_MAGIC) || memcmp(permanent, PERMANENT_MAGIC, 8)) return RC_FAILURE;
+		if ((permanent_bytes != sizeof(PERMANENT_MAGIC) && permanent_bytes != sizeof(PERMANENT_MAGIC) + 1u) ||
+		    memcmp(permanent, PERMANENT_MAGIC, 8))
+			return RC_FAILURE;
 		sha256_only = permanent[8];
+		nv_counter = permanent_bytes > sizeof(PERMANENT_MAGIC) ? permanent[9] : 0;
+		permanent_dirty = 0;
 	}
 	pending_sha256_only = sha256_only;
 	running = 1;
@@ -169,11 +177,26 @@ size_t tpm_engine_process(const unsigned char *cmd, size_t n, unsigned char *rsp
 	switch (code) {
 	case 0x144u:	/* Startup */
 		if (started) return answer(rsp, ST_NO_SESSIONS, 10, RC_INITIALIZE);
+		if (n >= 12 && get(cmd + 10, 2) == 0x0001u) {	/* TPM_SU_STATE */
+			engine_model.startup_state_calls++;
+			if (!engine_model.has_saved_state)
+				return answer(rsp, ST_NO_SESSIONS, 10, RC_VALUE_START);
+			started = 1;
+			memset(pcr, 0, sizeof(pcr));
+			memcpy(pcr[0], engine_model.saved_pcr0, DIGEST);
+			for (i = 17; i <= 22u; i++) memset(pcr[i], 0xFF, DIGEST);
+			return answer(rsp, ST_NO_SESSIONS, 10, 0);
+		}
+		engine_model.startup_clear_calls++;
 		started = 1;
 		memset(pcr, 0, sizeof(pcr));
 		for (i = 17; i <= 22u; i++) memset(pcr[i], 0xFF, DIGEST);
 		return answer(rsp, ST_NO_SESSIONS, 10, 0);
 	case 0x145u:	/* Shutdown */
+		return answer(rsp, ST_NO_SESSIONS, 10, 0);
+	case 0x137u:	/* NV_Write (model): mutates persistent NV counter and marks permanent state dirty */
+		nv_counter++;
+		permanent_dirty = 1;
 		return answer(rsp, ST_NO_SESSIONS, 10, 0);
 	case 0x182u:
 		return pcr_extend(cmd, n, rsp);
@@ -186,6 +209,7 @@ size_t tpm_engine_process(const unsigned char *cmd, size_t n, unsigned char *rsp
 			if (alg != 0x000Bu && (alg != 0x0004u || sha256_only)) return answer(rsp, ST_SESSIONS, 10, 0x2C3u);
 		}
 		pending_sha256_only = 1;
+		permanent_dirty = 1;
 		put(rsp + 10, 13, 4);
 		rsp[14] = 1;			/* allocationSuccess */
 		memset(rsp + 15, 0, 12);
@@ -212,10 +236,13 @@ size_t tpm_engine_get_state(int kind, unsigned char *out, size_t cap)
 {
 	if (!running) return 0;
 	if (kind == TPM_ENGINE_PERMANENT) {
-		if (cap < sizeof(PERMANENT_MAGIC)) return 0;
+		size_t out_bytes = nv_counter ? (sizeof(PERMANENT_MAGIC) + 1u) : sizeof(PERMANENT_MAGIC);
+		if (cap < out_bytes) return 0;
 		memcpy(out, PERMANENT_MAGIC, 8);
 		out[8] = (unsigned char)pending_sha256_only;
-		return sizeof(PERMANENT_MAGIC);
+		if (nv_counter) out[9] = nv_counter;
+		permanent_dirty = 0;
+		return out_bytes;
 	}
 	if (kind == TPM_ENGINE_VOLATILE) {
 		if (cap < sizeof(pcr)) return 0;
@@ -227,7 +254,7 @@ size_t tpm_engine_get_state(int kind, unsigned char *out, size_t cap)
 
 int tpm_engine_permanent_dirty(void)
 {
-	return 1;
+	return permanent_dirty;
 }
 
 void tpm_engine_stop(void)
@@ -260,6 +287,8 @@ void engine_model_reset(void)
 	running = 0;
 	started = 0;
 	initialized = 0;
+	permanent_dirty = 0;
+	nv_counter = 0;
 }
 
 int engine_model_running(void)
