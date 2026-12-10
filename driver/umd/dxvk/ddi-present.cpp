@@ -327,9 +327,12 @@ HRESULT present_work(DXGI_DDI_ARG_PRESENT *args,PresentOutcome &outcome) {
         }
         // The per-application settings (docs/design/per-app-graphics-settings.md): VSync as the sync interval
         // override of this Present, then MaxFrameLatency and FrameRateLimit once it is queued.
+        // The desktop compositor (dwm.exe) bypasses all overrides and pacing.
         namespace as=amdgpu_wddm::app_settings;
-        const as::Settings &settings=as::process_settings();
-        const as::SyncOverride vsync=as::sync_override(settings);
+        const bool compositor=as::is_compositor_process();
+        const as::Settings emptySettings{};
+        const as::Settings &settings=compositor ? emptySettings : as::process_settings();
+        const as::SyncOverride vsync=compositor ? as::SyncOverride{false,0u} : as::sync_override(settings);
         // BD-099: the whole override goes to the runtime where the runtime reads the whole structure.
         const bool fullCallback=owner.full_present_callback();
         const as::SyncOverride passed=as::d3d11_runtime_override(vsync,fullCallback);
@@ -370,7 +373,7 @@ HRESULT present_work(DXGI_DDI_ARG_PRESENT *args,PresentOutcome &outcome) {
             present_note(text);
         }
 #endif
-        if (SUCCEEDED(hr)) {
+        if (SUCCEEDED(hr) && !compositor) {
             // At most N Presents queued ahead of the GPU: wait for the one N back to retire, as DXVK's own
             // swap chain does for its frame latency. Only a lost device makes this Present fail.
             const UINT64 latency=as::max_frame_latency(settings);

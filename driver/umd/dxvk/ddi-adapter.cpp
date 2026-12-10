@@ -161,11 +161,17 @@ HRESULT APIENTRY create(D3D10DDI_HADAPTER handle,D3D10DDIARG_CREATEDEVICE *args)
         BC250_DXVK_SHELL_SERVICES services{};services.Size=sizeof(services);services.Log=engine_diagnostic;
         // The per-application settings: once per process, the effective values in the log; Anisotropy and
         // PerformanceOverlay as DXVK user options, which the engine's DXVK instance reads in this call only.
+        // The desktop compositor (dwm.exe) bypasses global app_settings, leaves DXVK_CONFIG unmutated, and
+        // does not spawn the recent_launch background thread.
         namespace as=amdgpu_wddm::app_settings;
-        const as::Settings &settings=as::process_settings();
-        log_app_settings(settings);
+        const bool compositor=as::is_compositor_process();
         HRESULT hr=S_OK;
-        {
+        if (compositor) {
+            hr=create_render_device(*args,a->luid,a->modules,level,services,a->failed.back(),a->caps,a->policy_flags,
+                &a->scanout);
+        } else {
+            const as::Settings &settings=as::process_settings();
+            log_app_settings(settings);
             const as::ScopedEnv options("DXVK_CONFIG",as::dxvk_config(settings),as::ScopedEnv::Mode::Append);
             hr=create_render_device(*args,a->luid,a->modules,level,services,a->failed.back(),a->caps,a->policy_flags,
                 &a->scanout);
@@ -173,7 +179,7 @@ HRESULT APIENTRY create(D3D10DDI_HADAPTER handle,D3D10DDIARG_CREATEDEVICE *args)
         if (!a->failed.back().owner) a->failed.pop_back();
         if(FAILED(hr))failure_diagnostic("CreateDevice",hr);
         // The outer device exists: note the launch once per process, off this thread (recent-launch.h).
-        else amdgpu_wddm::recent_launch::note_outer_device(amdgpu_wddm::recent_launch::ApiD3D11);
+        else if (!compositor) amdgpu_wddm::recent_launch::note_outer_device(amdgpu_wddm::recent_launch::ApiD3D11);
         return hr;
     } catch (const std::bad_alloc &) {return E_OUTOFMEMORY;}
       catch (...) {return E_FAIL;}

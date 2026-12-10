@@ -21,6 +21,10 @@ inline const Settings& process_settings() noexcept {
     static const Settings settings=[]() noexcept {
         Settings s;
         wchar_t name[MAX_PATH];image_name(name,MAX_PATH);
+        if(is_compositor_image(name)){
+            detail::copy(s.application,MAX_PATH,name);
+            return s;
+        }
         Sources from=system_sources();
         from.context=const_cast<dxvk_profile::Profile*>(&dxvk_profile::process_profile());
         from.profile=dxvk_profile::source;
