@@ -1,9 +1,10 @@
 # Multiplane overlay
 
 This is stage C of [display-modes.md](display-modes.md) and the contract between the KMD and the user-mode drivers
-for BD-223. The target is the Microsoft MPO minimum and the HLK MPO tests. The first part is code in the lab
-flavour: one scaled plane 0 through the WDDM 2.0 MPO DDIs ([scaled-flip.md](scaled-flip.md)). The release flavour
-reports no MPO caps until the full minimum is implemented and its lab gates pass.
+for BD-223. The target is the Microsoft MPO minimum and the HLK MPO tests. Part S enables single-plane scaled
+plane 0 through MPO3 in both flavours for a display IP row that proves it (`dcn_caps.h`, DCN 2.01) at WDDM 2.1 or
+later ([scaled-flip.md](scaled-flip.md)). Multi-plane overlay (`MPO_PLANE1`, two-plane group preflight) and the
+legacy WDDM 2.0 MPO2 DDIs remain lab-only until their lab gates pass.
 
 With multiplane overlay (MPO), DWM gives the driver more than one plane for a source: the desktop, and on top of it
 a video or a game window. The display hardware scales and blends the planes at scan-out. DWM then does not compose
@@ -98,12 +99,15 @@ keeps version 1 and 24 bytes. Three flags are new:
 | `BC250_SCANOUT_CAPS_MPO_PLANE1` | `0x10` | The KMD reports two planes for the source (`MaxOverlayPlanes` 2). Set only with `MPO` |
 | `BC250_SCANOUT_CAPS_DISPLAYABLE` | `0x20` | The KMD record parser admits the scan-out record of a displayable surface (step R3). Set in both flavours, only with `DIRECT_FLIP` |
 
-The lab KMD sets `MPO` while `LabScaledPlane` bit 0 is on (the bits are in [scaled-flip.md](scaled-flip.md)).
-`LabScaledPlane` bit 2 also sets `MPO_PLANE1`: the KMD reports `MaxOverlayPlanes` 2 to dxgkrnl as a lab question,
-and the front reports 2 planes as well. The KMD check still refuses a second plane, because no second pipe scans
-out, and DWM then composes. Both counts come from one function, `bc250_scanout_mpo_planes` (`WddmMpoFlags` in
-`wddm.c` gives the trailer bits). The release KMD sets neither flag. A release KMD sets `MPO_PLANE1` only at step
-S3.
+The release KMD sets `MPO` (with `MaxOverlayPlanes` 1, never `MPO_PLANE1`) when the DirectFlip handshake is on,
+the display IP row proves scaled plane 0 (`Bc250DcnCapsScaledPlane0`), the path is not rotated (BD-247) and the
+start runs at WDDM 2.1 or later. The lab KMD uses the same default when `LabScaledPlane` is absent. An explicit
+`LabScaledPlane = 0` clears `MPO` for A/B controls, and an explicit nonzero value latches the lab bits of
+[scaled-flip.md](scaled-flip.md). `LabScaledPlane` bit 2 sets `MPO_PLANE1` only in lab below WDDM 2.2: the KMD
+reports `MaxOverlayPlanes` 2 to dxgkrnl as a lab question, and the front reports 2 planes as well. The KMD check
+still refuses a second plane, because no second pipe scans out, and DWM then composes. Both counts come from one
+function, `bc250_scanout_mpo_planes` (`WddmMpoFlags` in `wddm.c` gives the trailer bits). A release KMD sets
+`MPO_PLANE1` only at step S3.
 
 ### What the UMD reports
 
@@ -138,9 +142,10 @@ alpha blend and the sRGB colour space, so no capability bit is true. A stage tha
 the same commit as its check rule. A source other than 0 and a null argument are refused with
 `STATUS_INVALID_PARAMETER`, and a query before a successful start with `STATUS_DEVICE_NOT_READY`.
 
-In the lab flavour only, bit 3 (`STRETCH_CAPS`) of the `LabScaledPlane` selector, together with bit 0, makes
-`DxgkDdiGetMultiPlaneOverlayCaps` answer the stretch caps of the contract header (`StretchRGB`, the two filters,
-16.0 and 4.0) as a lab question. The bit table is in [scaled-flip.md](scaled-flip.md#the-switch).
+From WDDM 2.2, `BC250_WDDM_SCALED_PLANE_STRETCH_CAPS` (bit 3, set by the release default from 2.2 and by lab
+`LabScaledPlane` bit 3 with bit 0) makes `DxgkDdiGetMultiPlaneOverlayCaps` answer the stretch caps of the contract
+header (`StretchRGB`, the two filters, 16.0 and 4.0) in both flavours. The bit table is in
+[scaled-flip.md](scaled-flip.md#the-switch).
 
 ### The present
 
@@ -200,8 +205,8 @@ Step R3 adds the record rule for these buffers:
 - An admitted buffer gets `SCANOUT | DISPLAYABLE`. The compositor's opener takes it, and the front finds it
   scannable. Every other answer keeps the composed record, as before.
 
-The release trailer has no `MPO` until step R6, so in the release flavour the shell does not ask and R3 changes
-nothing there yet.
+With Part S enabled in release at WDDM 2.1 or later (when DirectFlip is open and the path is not rotated), the
+trailer carries `DIRECT_FLIP`, `DISPLAYABLE` and `MPO`, so `bc250_scanout_displayable_open` holds in both flavours.
 
 ### When UNSUPPORTED ends
 
@@ -212,21 +217,23 @@ own. The steps change what the KMD check admits and the constants of the header.
 
 `WddmPlaneRequestOf` (`driver/kmd/wddm.c`) maps the attributes of a plane to the request that `dcn_plane.c` decides.
 It takes both families through one structure (`BC250_WDDM_PLANE_ATTRS`): `WddmPlaneAttrs2` for
-`DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2` (Check2, SetAddress2) and `WddmPlaneAttrs3` for `ATTRIBUTES3` (Check3, SetAddress3).
-`ATTRIBUTES3` has no frame format and no stereo fields, so its `Interlaced` and `Stereo` are 0. Check3 gives a plane 0 to
-this rule only in the lab flavour with `LabScaledPlane` bit 0, and only when the full-size rule (`mpo3_track.h`) refuses
-nothing but its rectangles. The other refusals of that rule stay and keep their verdicts. A refusal of `dcn_plane.c` is
-the Check3 verdict `scaled-rule`, and the summary counts the `dcn_plane.h` verdict too (`MPO3 plane check`).
+`DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2` (Check2, SetAddress2, lab only) and `WddmPlaneAttrs3` for `ATTRIBUTES3`
+(Check3, SetAddress3). `ATTRIBUTES3` has no frame format and no stereo fields, so its `Interlaced` and `Stereo`
+are 0. Check3 gives a plane 0 to this rule whenever `ScaledPlane` has bit 0 (`CHECK`), and only when the full-size
+rule (`mpo3_track.h`) refuses nothing but its rectangles. The other refusals of that rule stay and keep their
+verdicts. A refusal of `dcn_plane.c` is the Check3 verdict `scaled-rule`, and the summary counts the `dcn_plane.h`
+verdict too (`MPO3 plane check`).
 
-With the same lab bit, SetAddress3 passes an approved scaler plan to `WddmFlipEntry`, with the plane's PresentId.
-`DcnPlaneApproved` checks the shape, pitch and mode stamp without running DML at the flip's IRQL. The DCN code checks
-the approval again inside the programming section. A full-size compositor flip restores the 1:1 plane. A request with
-no allocation keeps the current shape. If the scaled request has no approval, SetAddress3 uses the existing full-size
-transaction and counts `MPO3 scaled flips ... unapproved`. That transaction still refuses an allocation whose size
-cannot cover the source mode. The counter is not evidence that such a fallback was displayed. The MPO3 implementation
-is compiled and host-tested in both flavours, but `WddmScaledPlaneStart` returns 0 for every release input until the
-scaled-plane hardware checks pass. Release caps still report no scaling. The lab-only registry reader and raw
-diagnostic escapes remain separate from the shared implementation.
+With `ScaledPlane` bit 0 set, SetAddress3 passes an approved scaler plan to `WddmFlipEntry`, with the plane's
+PresentId. `DcnPlaneApproved` checks the shape, pitch and mode stamp without running DML at the flip's IRQL. The
+DCN code checks the approval again inside the programming section. A full-size compositor flip restores the 1:1
+plane. A request with no allocation keeps the current shape. If the scaled request has no approval, SetAddress3
+uses the existing full-size transaction and counts `MPO3 scaled flips ... unapproved`. That transaction still
+refuses an allocation whose size cannot cover the source mode. The counter is not evidence that such a fallback
+was displayed. The MPO3 implementation is compiled, host-tested and enabled in both flavours on DCN 2.01 from
+WDDM 2.1 (stretch caps from 2.2), while `WddmScaledPlaneStart` keeps scaling off below WDDM 2.1 or on a display IP
+without `BC250_DCN_SCALED_PLANE0_PROVEN`. The lab-only registry reader (`LabScaledPlane`), two-plane group
+preflight, MPO2 DDIs and raw diagnostic escapes remain separate from the shared implementation.
 
 | `DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2` | Request | Present stage |
 | --- | --- | --- |
