@@ -432,9 +432,9 @@ void dxgi_table() {
     // for any other status. The two overlay presents stay refused: with one plane there is no plane set to present.
     CHECK(t.pfnGetMultiplaneOverlayCaps(nullptr)==E_INVALIDARG &&
           t.pfnGetMultiplaneOverlayGroupCaps(nullptr)==E_INVALIDARG &&
-          t.pfnPresentMultiplaneOverlay(nullptr)==DXGI_ERROR_UNSUPPORTED &&
+          t.pfnPresentMultiplaneOverlay(nullptr)==E_INVALIDARG &&
           t.pfnCheckMultiplaneOverlayColorSpaceSupport(nullptr)==E_INVALIDARG &&
-          t.pfnPresentMultiplaneOverlay1(nullptr)==DXGI_ERROR_UNSUPPORTED);
+          t.pfnPresentMultiplaneOverlay1(nullptr)==E_INVALIDARG);
     DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS overlayCaps{};
     overlayCaps.MultiplaneOverlayCaps.MaxPlanes=7; overlayCaps.MultiplaneOverlayCaps.NumCapabilityGroups=7;
     CHECK(t.pfnGetMultiplaneOverlayCaps(&overlayCaps)==S_OK && overlayCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&

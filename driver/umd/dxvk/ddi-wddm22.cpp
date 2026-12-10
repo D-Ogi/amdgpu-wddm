@@ -117,9 +117,6 @@ HRESULT APIENTRY present_1_6_1(DXGI1_6_1_DDI_ARG_PRESENT *a) {
             unsigned(a->FlipInterval),int(a->RotationHint),a->DirtyRects));
     return dxgi1_4_base().pfnPresent(&p);
 }
-HRESULT APIENTRY overlay_present_1_6_1(DXGI1_6_1_DDI_ARG_PRESENTMULTIPLANEOVERLAY *a) {
-    return ddi_status_note("PresentMultiplaneOverlay (DXGI 1.6.1)",DXGI_ERROR_UNSUPPORTED,DdiInputs("args=%u",unsigned(a!=nullptr)));
-}
 }
 D3DWDDM2_2DDI_DEVICEFUNCS make_wddm2_2_device_table() {
     D3DWDDM2_2DDI_DEVICEFUNCS t{};
@@ -144,7 +141,7 @@ DXGI1_6_1_DDI_BASE_FUNCTIONS make_dxgi1_6_1_device_table() {
     const auto &b=dxgi1_4_base();
     std::memcpy(&t,&b,sizeof(b));
     t.pfnPresent1=present_1_6_1;
-    t.pfnPresentMultiplaneOverlay1=overlay_present_1_6_1;
+    t.pfnPresentMultiplaneOverlay1=present_multiplane_overlay_1_6_1;
     install_dxgi1_6_1_resource_ddi(t);
     return t;
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "ddi-format.h"
 #include "ddi-video-caps.h"
+#include "../../contract/amdgpu_wddm_surface_format.h"
+#include "../../contract/bc250_scanout_caps.h"
 namespace bc250::umd {
 // WDK CheckFormatSupport permits NOT_SUPPORTED only for this explicit list.
 bool format_allows_not_supported(DXGI_FORMAT format) {
@@ -80,6 +82,10 @@ UINT convert_format_support_wddm2_0(UINT s,UINT s2) {
     if (s2&D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) result|=D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
     return result;
 }
+UINT overlay_format_support(const bc250_scanout_caps &caps,DXGI_FORMAT format) {
+    return bc250_scanout_mpo_format(&caps,amdgpu_wddm_surface_format_by_dxgi(UINT(format)))
+        ? UINT(D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY) : 0u;
+}
 namespace {
 void check_format_support(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT *out,bool wddm2_0) {
     if (out) *out=0;
@@ -97,8 +103,17 @@ void check_format_support(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT *out,bool wd
         if (FAILED(hr)) { report_ddi_error(owner,hr,DdiErrorClass::check_fail_or_invalid_arg); return; }
         const UINT converted=wddm2_0 ? convert_format_support_wddm2_0(support,extra.OutFormatSupport2)
                                      : convert_format_support(support,extra.OutFormatSupport2);
+        UINT overlay=0;
+        if (amdgpu_wddm_surface_admit(amdgpu_wddm_surface_format_by_dxgi(UINT(value)),
+                                      AMDGPU_WDDM_SURFACE_SCANOUT_PRIMARY)) {
+            const ScanoutSource &source=owner.scanout();
+            if (source.adapter && source.query) {
+                const bc250_scanout_caps caps=query_scanout_caps(source.adapter,source.query);
+                overlay=overlay_format_support(caps,value);
+            }
+        }
         *out=constrain_format_support(value,converted)|
-             video_format_support_bits_masked(value,support)|video_upload_resource_support(value,support);
+             video_format_support_bits_masked(value,support)|video_upload_resource_support(value,support)|overlay;
     },DdiErrorClass::check_fail_or_invalid_arg);
 }
 void APIENTRY format(D3D10DDI_HDEVICE h,DXGI_FORMAT value,UINT *out) {

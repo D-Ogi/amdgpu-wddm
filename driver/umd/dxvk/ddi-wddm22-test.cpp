@@ -242,7 +242,7 @@ void dxgi_table() {
     present.phSurfacesToPresent=surfaces; present.SurfacesToPresent=0;
     present.RotationHint=DXGI_DDI_MODE_ROTATION_ROTATE90;
     CHECK(t.pfnPresent1(nullptr)==D3DDDIERR_DEVICEREMOVED && t.pfnPresent1(&present)==D3DDDIERR_DEVICEREMOVED);
-    CHECK(t.pfnPresentMultiplaneOverlay1(nullptr)==DXGI_ERROR_UNSUPPORTED);
+    CHECK(t.pfnPresentMultiplaneOverlay1(nullptr)==E_INVALIDARG);
     // The one-surface conversion, field by field: every argument the DXGI 1.2 Present reads is the one the
     // runtime gave, and the rotation hint is not one of them. Empty or missing arrays carry nothing.
     DXGI_DDI_ARG_PRESENT carried{};

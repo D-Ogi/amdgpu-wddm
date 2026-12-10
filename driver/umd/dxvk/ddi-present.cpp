@@ -420,6 +420,53 @@ HRESULT APIENTRY present(DXGI_DDI_ARG_PRESENT *args) {
     }
     return status;
 }
+template<typename Plane>
+HRESULT present_mpo_work(DXGI_DDI_HDEVICE hDevice,void *dxgiContext,UINT planeCount,
+                         const Plane *planes,bool allowV1Callback) {
+    if (!hDevice || !planeCount || planeCount>DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS || !planes)
+        return E_INVALIDARG;
+    auto *storage=reinterpret_cast<DdiDeviceHandle *>(hDevice);
+    if (!storage || !storage->owner) return E_INVALIDARG;
+    auto &owner=*storage->owner;
+    RuntimeDomain::Scope scope(owner.runtime().domain);
+    try {
+        if (!owner.engine()) return E_FAIL;
+        MultiplaneOverlayPlane resolved[DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS]{};
+        ID3D11Resource *flushResource=nullptr;
+        UINT flushSubresource=0;
+        for (UINT i=0;i<planeCount;++i) {
+            if (!planes[i].Enabled) continue;
+            auto *src=reinterpret_cast<DdiResource *>(planes[i].hResource);
+            if (!src || !src->object || !src->present_allocation ||
+                src->present_subresource!=planes[i].SubResourceIndex)
+                return E_INVALIDARG;
+            resolved[i]={true,src->present_allocation,planes[i].SubResourceIndex};
+            if (!flushResource) {
+                flushResource=src->object;
+                flushSubresource=planes[i].SubResourceIndex;
+            }
+        }
+        Submission submission{&owner,flushResource,flushSubresource};
+        HRESULT callbackHr=S_OK;
+        char step=0;
+        const HRESULT hr=present_multiplane_overlay_runtime(owner.bridge(),resolved,planeCount,dxgiContext,
+            submit,&submission,allowV1Callback && owner.full_present_callback(),&callbackHr,&step);
+        return ddi_device_status(hr);
+    } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
+    catch (...) { return E_FAIL; }
+}
+}
+HRESULT APIENTRY present_multiplane_overlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *args) {
+    if (!args) return E_INVALIDARG;
+    return present_mpo_work(args->hDevice,args->pDXGIContext,args->PresentPlaneCount,args->pPresentPlanes,false);
+}
+HRESULT APIENTRY present_multiplane_overlay1(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY1 *args) {
+    if (!args) return E_INVALIDARG;
+    return present_mpo_work(args->hDevice,args->pDXGIContext,args->PresentPlaneCount,args->pPresentPlanes,false);
+}
+HRESULT APIENTRY present_multiplane_overlay_1_6_1(DXGI1_6_1_DDI_ARG_PRESENTMULTIPLANEOVERLAY *args) {
+    if (!args) return E_INVALIDARG;
+    return present_mpo_work(args->hDevice,args->pDXGIContext,args->PresentPlaneCount,args->pPresentPlanes,true);
 }
 void install_present_ddi(DXGI1_2_DDI_BASE_FUNCTIONS &t) { t.pfnPresent=present; t.pfnRotateResourceIdentities=rotate; }
 }

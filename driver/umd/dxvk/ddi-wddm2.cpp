@@ -286,20 +286,6 @@ HRESULT APIENTRY trim_residency(DXGI_DDI_ARG_TRIMRESIDENCYSET *a) {
     // of its own to trim. The request is satisfied by doing nothing.
     return S_OK;
 }
-// BD-198: the overlay queries answer "none" with S_OK, as unsupported_overlay_caps does (ddi-dxgi-table.h): d3d11
-// removes the device for any other status (GetMultiplaneOverlayGroupCaps, CheckMultiPlaneOverlayColorSpaceSupport).
-HRESULT APIENTRY unsupported_group_caps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS *a) {
-    if (!a) return ddi_status_note("GetMultiplaneOverlayGroupCaps",E_INVALIDARG,DdiInputs("args=0"));
-    a->MultiplaneOverlayGroupCaps=DXGI_DDI_MULTIPLANE_OVERLAY_GROUP_CAPS{}; return S_OK;
-}
-HRESULT APIENTRY unsupported_color_space(DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYCOLORSPACESUPPORT *a) {
-    if (!a) return ddi_status_note("CheckMultiplaneOverlayColorSpaceSupport",E_INVALIDARG,DdiInputs("args=0"));
-    a->Supported=FALSE; return S_OK;
-}
-HRESULT APIENTRY unsupported_overlay_present1(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY1 *a) {
-    return ddi_status_note("PresentMultiplaneOverlay1",DXGI_ERROR_UNSUPPORTED,DdiInputs("args=%u planes=%u",
-        unsigned(a!=nullptr),a ? unsigned(a->PresentPlaneCount) : 0u));
-}
 }
 // The plane slice is the only field the WDDM 2.0 arguments add, and it belongs to Tex2D alone. Every
 // other member is the D3D11.1 member, field for field.
@@ -386,16 +372,15 @@ DXGI1_4_DDI_BASE_FUNCTIONS make_dxgi1_4_device_table() {
     DXGI1_4_DDI_BASE_FUNCTIONS t{};
     const auto &b=dxgi_base();
     std::memcpy(&t,&b,offsetof(DXGI1_2_DDI_BASE_FUNCTIONS,pfnGetMultiplaneOverlayCaps));
-    // No MPO support is advertised by this KMD. Do not silently report success.
-    t.pfnGetMultiplaneOverlayCaps=unsupported_overlay_caps;
-    t.pfnGetMultiplaneOverlayGroupCaps=unsupported_group_caps;
+    t.pfnGetMultiplaneOverlayCaps=get_multiplane_overlay_caps;
+    t.pfnGetMultiplaneOverlayGroupCaps=get_multiplane_overlay_group_caps;
     t.pfnReserved1=nullptr; t.pfnReserved2=nullptr;
-    t.pfnPresentMultiplaneOverlay=unsupported_overlay_present;
+    t.pfnPresentMultiplaneOverlay=present_multiplane_overlay;
     t.pfnPresent1=present1;
     t.pfnCheckPresentDurationSupport=present_duration;
     t.pfnTrimResidencySet=trim_residency;
-    t.pfnCheckMultiplaneOverlayColorSpaceSupport=unsupported_color_space;
-    t.pfnPresentMultiplaneOverlay1=unsupported_overlay_present1;
+    t.pfnCheckMultiplaneOverlayColorSpaceSupport=check_multiplane_overlay_color_space_support;
+    t.pfnPresentMultiplaneOverlay1=present_multiplane_overlay1;
     return t;
 }
 }

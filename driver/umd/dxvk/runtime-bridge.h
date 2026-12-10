@@ -173,6 +173,18 @@ struct PresentSyncOverride { bool valid=false; DXGI_DDI_FLIP_INTERVAL_TYPE inter
 HRESULT present_runtime(HostBridge &bridge, D3DKMT_HANDLE source,
     D3DKMT_HANDLE destination, void *dxgi_context, FlushEngine flush, void *engine,
     PresentSyncOverride sync=PresentSyncOverride{}, HRESULT *callback=nullptr, char *step=nullptr);
+struct MultiplaneOverlayPlane {
+    bool enabled=false;
+    D3DKMT_HANDLE allocation=0;
+    UINT subresource=0;
+};
+// BD-223: multiplane overlay present through the same HostBridge ordering as present_runtime:
+// engine flush -> queue_present_wait -> pfnPresentMultiplaneOverlay(1)Cb -> signal_present.
+// useV1Callback selects pfnPresentMultiplaneOverlay1Cb when present (DXGI 1.6.1+); otherwise
+// pfnPresentMultiplaneOverlayCb carries the enabled planes in runtime array order.
+HRESULT present_multiplane_overlay_runtime(HostBridge &bridge, const MultiplaneOverlayPlane *planes,
+    UINT planeCount, void *dxgi_context, FlushEngine flush, void *engine, bool useV1Callback,
+    HRESULT *callback=nullptr, char *step=nullptr);
 HRESULT queue_present_wait(HostBridge &bridge);
 HRESULT signal_present(HostBridge &bridge);
 // Destruction/readback only. Steady-state Present uses GPU waits above.
