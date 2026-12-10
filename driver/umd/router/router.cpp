@@ -595,7 +595,10 @@ static unsigned CpuRouteWord(const Decision &d)
 // Lightweight adapter-only observer for dwm.exe on Route::Dxvk: wraps only pfnCreateDevice and pfnCloseAdapter so
 // that a failed DXVK CreateDevice latches process-local g_dwm_dxvk_device_failed and immediately switches the
 // compositor report and desktop-route record to BC250_DESKTOP_ROUTE_FALLBACK before dwm.exe retries OpenAdapter10_2.
+// Once a DXVK device has succeeded in this process (g_dwm_dxvk_device_succeeded != 0), auxiliary E_INVALIDARG or
+// DXGI_ERROR_UNSUPPORTED refusals are logged only so they do not tear down a live DXVK compositor route.
 static volatile LONG g_dwm_dxvk_device_failed;
+static volatile LONG g_dwm_dxvk_device_succeeded;
 
 struct DxvkAdapterObserver {
     void *drv_adapter;
@@ -626,7 +629,18 @@ static HRESULT APIENTRY DxvkObservedCreateDevice(D3D10DDI_HADAPTER hAdapter, D3D
     ReleaseSRWLockShared(&DxvkObserverLock);
     if (!create) return E_UNEXPECTED;
     const HRESULT hr = create(hAdapter, pCreateData);
-    if (FAILED(hr)) {
+    if (SUCCEEDED(hr)) {
+        InterlockedExchange(&g_dwm_dxvk_device_succeeded, 1);
+    } else {
+        const bool hadSuccess = InterlockedCompareExchange(&g_dwm_dxvk_device_succeeded, 0, 0) != 0;
+        if (hadSuccess && (hr == E_INVALIDARG || hr == DXGI_ERROR_UNSUPPORTED)) {
+            char note[256];
+            _snprintf_s(note, _TRUNCATE,
+                        "bc250d3d_router dwm dxvk auxiliary CreateDevice refused hr=%08lx (live device kept)\n",
+                        (unsigned long)hr);
+            OutputDebugStringA(note);
+            return hr;
+        }
         InterlockedExchange(&g_dwm_dxvk_device_failed, 1);
         char kmdWord[48];
         char recordWord[32];
@@ -661,6 +675,9 @@ static void InstallDxvkObserver(D3D10DDIARG_OPENADAPTER *args)
 {
     if (!args || !args->hAdapter.pDrvPrivate || !args->pAdapterFuncs || !args->pAdapterFuncs->pfnCreateDevice ||
         !args->pAdapterFuncs->pfnCloseAdapter)
+        return;
+    if (args->pAdapterFuncs->pfnCreateDevice == DxvkObservedCreateDevice ||
+        args->pAdapterFuncs->pfnCloseAdapter == DxvkObservedCloseAdapter)
         return;
     const PFND3DDDI_QUERYADAPTERINFOCB queryCb =
         args->pAdapterCallbacks ? args->pAdapterCallbacks->pfnQueryAdapterInfoCb : nullptr;

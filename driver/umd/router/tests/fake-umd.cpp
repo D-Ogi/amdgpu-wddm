@@ -189,6 +189,8 @@ static HRESULT APIENTRY FakePresent(DXGI_DDI_ARG_PRESENT *args)
 static HRESULT APIENTRY CreateDeviceFn(D3D10DDI_HADAPTER, D3D10DDIARG_CREATEDEVICE *args)
 {
     if (!args || !args->pDeviceFuncs) { Note("create-device-no-table"); return E_INVALIDARG; }
+    if (args->Version == 0xDEAD0001u) { Note("create-device-unsupported"); return DXGI_ERROR_UNSUPPORTED; }
+    if (args->Version == 0xDEAD0002u) { Note("create-device-removed"); return D3DDDIERR_DEVICEREMOVED; }
     if (args->Interface != D3D10_0_DDI_INTERFACE_VERSION) { Note("create-device-wrong-interface"); return E_INVALIDARG; }
     if (!args->hDrvDevice.pDrvPrivate) { Note("create-device-no-storage"); return E_INVALIDARG; }
     memset(args->hDrvDevice.pDrvPrivate, FakeDevicePattern, FakeDeviceBytes);
@@ -255,6 +257,11 @@ static HRESULT Fill(D3D10DDIARG_OPENADAPTER *a, bool v2, UINT_PTR entry)
     if (v2) a->pAdapterFuncs_2->pfnGetCaps = (PFND3D10_2DDI_GETCAPS)(UINT_PTR)0xBADBAD;
     return E_FAIL;
 #else
+    // Test-only double-wrap probe: preserve already-populated CreateDevice / CloseAdapter pointers.
+    if (v2 && a->Interface == 0xDEAD0003u) {
+        a->hAdapter.pDrvPrivate = (void *)(UINT_PTR)(FAKE_TAG * 1000 + entry);
+        return S_OK;
+    }
     // The harness passes hAdapter NULL, every table slot NULL and hRTAdapter 0x5A5A.
     if (a->hAdapter.pDrvPrivate || a->hRTAdapter.handle != (HANDLE)(UINT_PTR)0x5A5A ||
         a->pAdapterFuncs->pfnCalcPrivateDeviceSize || (v2 && a->pAdapterFuncs_2->pfnGetCaps))

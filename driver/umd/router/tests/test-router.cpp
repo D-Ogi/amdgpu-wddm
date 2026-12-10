@@ -4386,9 +4386,9 @@ static void Child(const std::string &s)
               Has(log, "front=unavailable record=published kmd=cpu-0 dwm_dxvk=1 dxvk_hr=80004005"),
               "route log: %s", log.c_str());
     } else if (s == "dwm-dxvk-create-device-fail") {
-        // Adapter-only observer in dwm.exe: a failed CreateDevice latches g_dwm_dxvk_device_failed, immediately
-        // reports BC250_DESKTOP_ROUTE_FALLBACK to KMD + session record, and forces the next OpenAdapter10_2 to
-        // bypass DXVK -> hosted zink -> CPU.
+        // Adapter-only observer in dwm.exe: an initial CreateDevice failure (before any DXVK device succeeded)
+        // latches g_dwm_dxvk_device_failed, immediately reports BC250_DESKTOP_ROUTE_FALLBACK to KMD + session
+        // record, and forces the next OpenAdapter10_2 to bypass DXVK -> hosted zink -> CPU.
         RouterBase(false); Switches(true, true);
         SetDw(RouterKey, L"DwmUseDxvk", 1);
         SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
@@ -4401,18 +4401,8 @@ static void Child(const std::string &s)
         CHECK(o1.hr == S_OK && o1.tag == AppTag102, "open1 hr=%08lx tag=%llu", o1.hr, (unsigned long long)o1.tag);
         CHECK(QueryCalls == 1, "open1 query calls=%u", QueryCalls);
         CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
-        // Succeeding CreateDevice does not latch.
-        std::vector<BYTE> devMem(512, 0);
+        // Initial failing CreateDevice (g_dwm_dxvk_device_succeeded == 0) latches and publishes FALLBACK.
         D3D10DDI_DEVICEFUNCS devFuncs = {};
-        D3D10DDIARG_CREATEDEVICE okCd = {};
-        okCd.Interface = D3D10_0_DDI_INTERFACE_VERSION;
-        okCd.Version = D3D10_0_DDI_SUPPORTED & 0xFFFFFFFF;
-        okCd.hDrvDevice.pDrvPrivate = devMem.data();
-        okCd.pDeviceFuncs = &devFuncs;
-        CHECK(o1.funcs.pfnCreateDevice(o1.adapter, &okCd) == DXGI_STATUS_NO_REDIRECTION, "ok CreateDevice");
-        CHECK(QueryCalls == 1, "ok CreateDevice sent compositor escape");
-        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
-        // Failing CreateDevice latches and immediately publishes FALLBACK + sends compositor report.
         D3D10DDIARG_CREATEDEVICE badCd = {};
         badCd.Interface = D3D11_1_DDI_INTERFACE_VERSION;
         badCd.pDeviceFuncs = &devFuncs;
@@ -4441,6 +4431,93 @@ static void Child(const std::string &s)
               Has(log, "route=cpu reason=hosted fallback=1 hosted_hr=80004005 hr=00000000") &&
               Has(log, "front=unavailable record=published kmd=cpu-0 dwm_dxvk=1 dxvk_hr=00000001"),
               "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-live-device-guard") {
+        // Live-device protection and double-wrap guard in DxvkObservedCreateDevice / InstallDxvkObserver:
+        // (a) auxiliary E_INVALIDARG / DXGI_ERROR_UNSUPPORTED after a prior SUCCEEDED CreateDevice keeps DXVK
+        //     active and does NOT report FALLBACK;
+        // (b) post-success D3DDDIERR_DEVICEREMOVED still latches and reports FALLBACK;
+        // (c) double-wrap guard preserves the underlying CreateDevice / CloseAdapter without recursion.
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        HMODULE r = LoadAt(L"router\\bc250d3d_router.dll");
+        QueryCalls = 0;
+        Opened o1 = Open(r, "OpenAdapter10_2");
+        CHECK(o1.hr == S_OK && o1.tag == AppTag102 && QueryCalls == 1, "open1 hr=%08lx q=%u", o1.hr, QueryCalls);
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        // Succeeding CreateDevice marks g_dwm_dxvk_device_succeeded = 1 without changing record/KMD.
+        std::vector<BYTE> devMem(512, 0);
+        D3D10DDI_DEVICEFUNCS devFuncs = {};
+        D3D10DDIARG_CREATEDEVICE okCd = {};
+        okCd.Interface = D3D10_0_DDI_INTERFACE_VERSION;
+        okCd.Version = D3D10_0_DDI_SUPPORTED & 0xFFFFFFFF;
+        okCd.hDrvDevice.pDrvPrivate = devMem.data();
+        okCd.pDeviceFuncs = &devFuncs;
+        CHECK(o1.funcs.pfnCreateDevice(o1.adapter, &okCd) == DXGI_STATUS_NO_REDIRECTION, "ok CreateDevice");
+        CHECK(QueryCalls == 1, "ok CreateDevice sent escape");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        // (c) Double-wrap guard: OpenAdapter10_2 with already-wrapped pfnCreateDevice/pfnCloseAdapter must not
+        // overwrite the stored underlying pointers with DxvkObservedCreateDevice/DxvkObservedCloseAdapter.
+        {
+            using Fn = HRESULT(APIENTRY *)(D3D10DDIARG_OPENADAPTER *);
+            auto open102 = (Fn)GetProcAddress(r, "OpenAdapter10_2");
+            CHECK(open102 != nullptr, "OpenAdapter10_2");
+            D3DDDI_ADAPTERCALLBACKS cb = {};
+            cb.pfnQueryAdapterInfoCb = (PFND3DDDI_QUERYADAPTERINFOCB)FakeQueryAdapterInfo;
+            D3D10DDIARG_OPENADAPTER args = {};
+            args.hRTAdapter.handle = (HANDLE)(UINT_PTR)0x5A5A;
+            args.Interface = 0xDEAD0003u;
+            args.pAdapterCallbacks = &cb;
+            args.pAdapterFuncs_2 = &o1.funcs;
+            CHECK(open102(&args) == S_OK, "double-wrap OpenAdapter10_2");
+            CHECK(QueryCalls == 2, "double-wrap query calls=%u", QueryCalls);
+            CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 2);
+            // Calling CreateDevice again must still reach Fake CreateDeviceFn cleanly (no recursion).
+            CHECK(o1.funcs.pfnCreateDevice(o1.adapter, &okCd) == DXGI_STATUS_NO_REDIRECTION, "post-double-wrap CreateDevice");
+            CHECK(QueryCalls == 2, "post-double-wrap CreateDevice sent escape");
+        }
+        // (a1) Auxiliary E_INVALIDARG after a live device succeeded: no latch, no FALLBACK report.
+        D3D10DDIARG_CREATEDEVICE badArgCd = {};
+        badArgCd.Interface = D3D11_1_DDI_INTERFACE_VERSION;
+        badArgCd.pDeviceFuncs = &devFuncs;
+        CHECK(o1.funcs.pfnCreateDevice(o1.adapter, &badArgCd) == E_INVALIDARG, "aux E_INVALIDARG");
+        CHECK(QueryCalls == 2, "aux E_INVALIDARG sent compositor escape (q=%u)", QueryCalls);
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 2);
+        CHECK(RuleOverRecord() == BC250_SCANOUT_PRIMARY_ADMITTED, "rule after aux E_INVALIDARG");
+        Opened o2 = Open(r, "OpenAdapter10_2");
+        CHECK(o2.hr == S_OK && o2.tag == AppTag102 && QueryCalls == 3, "open2 after aux E_INVALIDARG");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 3);
+        // (a2) Auxiliary DXGI_ERROR_UNSUPPORTED after a live device succeeded: no latch, no FALLBACK report.
+        D3D10DDIARG_CREATEDEVICE unsupCd = okCd;
+        unsupCd.Version = 0xDEAD0001u;
+        CHECK(o2.funcs.pfnCreateDevice(o2.adapter, &unsupCd) == DXGI_ERROR_UNSUPPORTED, "aux DXGI_ERROR_UNSUPPORTED");
+        CHECK(QueryCalls == 3, "aux DXGI_ERROR_UNSUPPORTED sent compositor escape (q=%u)", QueryCalls);
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 3);
+        CHECK(RuleOverRecord() == BC250_SCANOUT_PRIMARY_ADMITTED, "rule after aux DXGI_ERROR_UNSUPPORTED");
+        Opened o3 = Open(r, "OpenAdapter10_2");
+        CHECK(o3.hr == S_OK && o3.tag == AppTag102 && QueryCalls == 4, "open3 after aux DXGI_ERROR_UNSUPPORTED");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 4);
+        // (b) Post-success D3DDDIERR_DEVICEREMOVED MUST still latch and immediately report FALLBACK.
+        D3D10DDIARG_CREATEDEVICE lostCd = okCd;
+        lostCd.Version = 0xDEAD0002u;
+        CHECK(o3.funcs.pfnCreateDevice(o3.adapter, &lostCd) == D3DDDIERR_DEVICEREMOVED, "post-success DEVICEREMOVED");
+        CHECK(QueryCalls == 5, "post-success DEVICEREMOVED did not call TellCompositor (q=%u)", QueryCalls);
+        CheckRecord(BC250_DESKTOP_ROUTE_FALLBACK, D3DDDIERR_DEVICEREMOVED, 5);
+        CHECK(RuleOverRecord() == BC250_SCANOUT_PRIMARY_DESKTOP_ROUTE, "rule after post-success DEVICEREMOVED");
+        CHECK(o3.funcs.pfnCloseAdapter(o3.adapter) == S_OK, "CloseAdapter o3");
+        // Next OpenAdapter10_2 bypasses DXVK and falls back to hosted zink with front.
+        Opened o4 = Open(r, "OpenAdapter10_2");
+        CHECK(o4.hr == S_OK && o4.tag == HostedTag102, "open4 hr=%08lx tag=%llu", o4.hr, (unsigned long long)o4.tag);
+        UINT32 count = 0;
+        CHECK(o4.funcs.pfnGetSupportedVersions && o4.funcs.pfnGetSupportedVersions(o4.adapter, &count, nullptr) == S_OK &&
+              count == 3, "open4 zink versions count=%u (expected 3 with front)", count);
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 6);
+        CHECK(o4.funcs.pfnCloseAdapter(o4.adapter) == S_OK, "CloseAdapter o4");
+        CHECK(o2.funcs.pfnCloseAdapter(o2.adapter) == S_OK, "CloseAdapter o2");
+        CHECK(o1.funcs.pfnCloseAdapter(o1.adapter) == S_OK, "CloseAdapter o1");
     } else if (s == "dwm-dxvk-relocated") {
         // Shipped package router (no BC250_ROUTER_TEST_LOADER_OVERRIDES): resolves <router_dir>\..\d3d11\<shell> via
         // GetFullPathNameW, ignoring any DxvkUmdPath / DxvkUmdPathWow / AppRouter overrides.
@@ -4658,7 +4735,8 @@ static int RunAll(const std::wstring &out)
         {"dwm-dxvk-openadapter10", "dwm\\dwm.exe", {}}, {"dwm-dxvk-hosted-client", nullptr, {}},
         {"dwm-dxvk-ignores-approuter", "dwm\\dwm.exe", {}}, {"dwm-dxvk-fallback-to-zink", "dwm\\dwm.exe", {}},
         {"dwm-dxvk-fallback-to-cpu", "dwm\\dwm.exe", {}}, {"dwm-dxvk-no-export", "dwm\\dwm.exe", {}},
-        {"dwm-dxvk-create-device-fail", "dwm\\dwm.exe", {}}, {"dwm-dxvk-relocated", "dwm\\dwm.exe", {}},
+        {"dwm-dxvk-create-device-fail", "dwm\\dwm.exe", {}}, {"dwm-dxvk-live-device-guard", "dwm\\dwm.exe", {}},
+        {"dwm-dxvk-relocated", "dwm\\dwm.exe", {}},
         {"protected-dwm-dxvk", "logonui\\logonui.exe", {}}, {"stack-dwm-dxvk-real", "dwm\\dwm.exe", {}},
     };
     wchar_t self[MAX_PATH];
