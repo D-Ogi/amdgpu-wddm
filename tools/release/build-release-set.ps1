@@ -529,9 +529,23 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
         foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl')) {
             if (-not (Test-Path -LiteralPath (Join-Path $EfiKitDir $reqKit) -PathType Leaf)) { $missingKit += $reqKit }
         }
-        $kitCips = @(Get-ChildItem -LiteralPath $EfiKitDir -Filter '{*}.cip' -File -ErrorAction SilentlyContinue)
-        if ($kitCips.Count -eq 0) { $missingKit += '{PolicyID}.cip' }
+        $cipRx = '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip$'
+        $allCips = @(Get-ChildItem -LiteralPath $EfiKitDir -Filter '*.cip' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+        $badCips = @($allCips | Where-Object { $_.Name -notmatch $cipRx })
+        if ($badCips.Count) {
+            Stop-Package "-EfiKitDir contains malformed .cip filename(s) (expected {GUID}.cip): $(($badCips | ForEach-Object { $_.Name }) -join ', ')"
+        }
+        if ($allCips.Count -eq 0) { $missingKit += '{PolicyID}.cip' }
         if ($missingKit.Count) { Stop-Package "-EfiKitDir incomplete ($EfiKitDir): missing $($missingKit -join ', ')" }
+        if ($allCips.Count -gt 1) {
+            Stop-Package "-EfiKitDir must contain exactly 1 {GUID}.cip policy file, found $($allCips.Count): $(($allCips | ForEach-Object { $_.Name }) -join ', ')"
+        }
+        $stageSrc = Join-Path $EfiKitDir 'bc250-stage.efi'
+        $stageSig = Get-AuthenticodeSignature -LiteralPath $stageSrc
+        if (-not $stageSig -or -not $stageSig.SignerCertificate -or
+            $stageSig.Status -in @('NotSigned', 'HashMismatch', 'Incompatible', 'NotSupportedFileFormat')) {
+            Stop-Package "-EfiKitDir bc250-stage.efi must carry a sound Authenticode signature (status=$($stageSig.Status)): $stageSrc"
+        }
         $pr.efi_kit_dir = $EfiKitDir
     }
     if (@(& git -C $repo status --porcelain).Count) { Stop-Package "the recipe tree $repo is not clean: commit the registration first" }

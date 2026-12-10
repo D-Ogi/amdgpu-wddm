@@ -1916,7 +1916,22 @@ class JsonReceiptMove(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("pwsh"), "pwsh 7 is not on PATH")
 class EfiKitDirForwardingAndValidation(unittest.TestCase):
-    """-EfiKitDir forwarding in build-release-set.ps1 and completeness/ordering invariants in build-release.ps1."""
+    """-EfiKitDir forwarding in build-release-set.ps1 and completeness/signature/ordering invariants in build-release.ps1."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture_tmp = tempfile.mkdtemp(prefix="bc250-efikit-sig-", dir=OUT)
+        make_fixtures = HERE.parents[1] / "tools" / "efi" / "secure-boot" / "test" / "make_fixtures.py"
+        r = subprocess.run([sys.executable, str(make_fixtures), cls.fixture_tmp], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError(f"make_fixtures.py failed: {r.stdout}\n{r.stderr}")
+        cls.signed_efi = Path(cls.fixture_tmp) / "signed.efi"
+        cls.unsigned_efi = Path(cls.fixture_tmp) / "unsigned.efi"
+        cls.tampered_efi = Path(cls.fixture_tmp) / "signed_tampered.efi"
+
+    @classmethod
+    def tearDownClass(cls):
+        remove_tree(cls.fixture_tmp)
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="bc250-efikit-", dir=OUT)
@@ -1924,10 +1939,11 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
     def tearDown(self):
         remove_tree(self.tmp)
 
-    def make_complete_kit(self, name="kit"):
+    def make_complete_kit(self, name="kit", stage_src=None):
         d = Path(self.tmp) / name
         d.mkdir(parents=True, exist_ok=True)
-        for fn in ("bc250-stage.efi", "pk.esl", "kek.esl", "db.esl", "dbx.esl",
+        shutil.copyfile(stage_src or self.signed_efi, d / "bc250-stage.efi")
+        for fn in ("pk.esl", "kek.esl", "db.esl", "dbx.esl",
                    "{11111111-2222-3333-4444-555555555555}.cip", "bc250-stage.cfg"):
             (d / fn).write_bytes(b"fixture-" + fn.encode("ascii"))
         return d
@@ -1954,13 +1970,17 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         self.assertNotRegex(block, r"foreach\s*\(\s*\$name\b")
         self.assertIn("Get-PeImageHash $existingStage $pythonExe", block)
 
-    def test_build_release_rejects_missing_private_key_and_half_kits(self):
+    def test_build_release_and_set_reject_unsigned_tampered_multi_cip_and_malformed_kits(self):
         build_release = HERE / "build-release.ps1"
         setup_dir = Path(self.tmp) / "setup"
         setup_dir.mkdir()
         (setup_dir / "amdgpu_wddm_setup.exe").write_bytes(b"stub")
+        from_dir = Path(self.tmp) / "from"
+        from_dir.mkdir()
+        umd_dir = Path(self.tmp) / "umd"
+        umd_dir.mkdir()
 
-        def run_with_kit(kit_path):
+        def run_build_release(kit_path):
             cmd = [
                 "pwsh", "-NoProfile", "-NonInteractive", "-File", str(build_release),
                 "-SetupApp", str(setup_dir), "-Out", str(Path(self.tmp) / "out"),
@@ -1969,15 +1989,26 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             return r.returncode, r.stdout + r.stderr
 
-        # Missing directory fails fast.
-        code, out = run_with_kit(Path(self.tmp) / "does-not-exist")
-        self.assertNotEqual(code, 0)
-        self.assertIn("-EfiKitDir not found", out)
+        def run_build_release_set_pkg(kit_path):
+            cmd = [
+                "pwsh", "-NoProfile", "-NonInteractive", "-File", str(TOOL),
+                "-Package", "-From", str(from_dir),
+                "-UmdSource", str(umd_dir), "-UmdBuild", str(umd_dir),
+                "-EfiKitDir", str(kit_path),
+            ]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            return r.returncode, r.stdout + r.stderr
+
+        # Missing directory fails fast in both scripts.
+        for runner in (run_build_release, run_build_release_set_pkg):
+            code, out = runner(Path(self.tmp) / "does-not-exist")
+            self.assertNotEqual(code, 0)
+            self.assertIn("-EfiKitDir not found", out)
 
         # Private key material fails fast.
         kit_key = self.make_complete_kit("kit-key")
         (kit_key / "secret.pfx").write_bytes(b"key")
-        code, out = run_with_kit(kit_key)
+        code, out = run_build_release(kit_key)
         self.assertNotEqual(code, 0)
         self.assertIn("private-key material", out)
 
@@ -1992,20 +2023,55 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         ):
             kit_half = self.make_complete_kit("kit-missing-" + req.replace("{", "").replace("}", ""))
             (kit_half / req).unlink()
-            code, out = run_with_kit(kit_half)
+            code, out = run_build_release(kit_half)
             self.assertNotEqual(code, 0, f"missing {req} should fail")
             self.assertIn("-EfiKitDir incomplete", out)
             self.assertIn(expect, out)
 
-        # Complete kit passes Assert-EfiKitDir cleanly (tested directly via extracted helper).
-        kit_ok = self.make_complete_kit("kit-ok")
+        # Multiple valid {GUID}.cip files (>1) fail fast in both scripts.
+        kit_multi_cip = self.make_complete_kit("kit-multi-cip")
+        (kit_multi_cip / "{22222222-3333-4444-5555-666666666666}.cip").write_bytes(b"second-policy")
+        for runner in (run_build_release, run_build_release_set_pkg):
+            code, out = runner(kit_multi_cip)
+            self.assertNotEqual(code, 0)
+            self.assertIn("must contain exactly 1 {GUID}.cip policy file", out)
+
+        # Malformed {bad}.cip filename fails fast in both scripts.
+        kit_bad_cip = self.make_complete_kit("kit-bad-cip")
+        (kit_bad_cip / "{11111111-2222-3333-4444-555555555555}.cip").unlink()
+        (kit_bad_cip / "{bad}.cip").write_bytes(b"bad-name")
+        for runner in (run_build_release, run_build_release_set_pkg):
+            code, out = runner(kit_bad_cip)
+            self.assertNotEqual(code, 0)
+            self.assertIn("malformed .cip filename", out)
+
+        # Unsigned (NotSigned) bc250-stage.efi fails fast in both scripts.
+        kit_unsigned = self.make_complete_kit("kit-unsigned", stage_src=self.unsigned_efi)
+        for runner in (run_build_release, run_build_release_set_pkg):
+            code, out = runner(kit_unsigned)
+            self.assertNotEqual(code, 0)
+            self.assertIn("must carry a sound Authenticode signature", out)
+            self.assertIn("NotSigned", out)
+
+        # Tampered (HashMismatch) bc250-stage.efi fails fast in both scripts.
+        kit_tampered = self.make_complete_kit("kit-tampered", stage_src=self.tampered_efi)
+        for runner in (run_build_release, run_build_release_set_pkg):
+            code, out = runner(kit_tampered)
+            self.assertNotEqual(code, 0)
+            self.assertIn("must carry a sound Authenticode signature", out)
+            self.assertIn("HashMismatch", out)
+
+        # Complete kit with self-signed Authenticode bc250-stage.efi (UnknownError + SignerCertificate) and
+        # exactly 1 valid {GUID}.cip passes Assert-EfiKitDir and returns the .cip FileInfo cleanly.
+        kit_ok = self.make_complete_kit("kit-ok", stage_src=self.signed_efi)
         check_cmd = (
             "$ErrorActionPreference = 'Stop'; "
             "$src = [IO.File]::ReadAllText($env:BR_PATH); "
             "$ast = [Management.Automation.Language.Parser]::ParseInput($src, [ref]$null, [ref]$null); "
             "$fn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-EfiKitDir' }, $true) | Select-Object -First 1; "
             "Invoke-Expression $fn.Extent.Text; "
-            "Assert-EfiKitDir $env:KIT_DIR; 'KIT_OK'"
+            "$cip = Assert-EfiKitDir $env:KIT_DIR; "
+            "\"KIT_OK:$($cip.Name)\""
         )
         r = subprocess.run(
             ["pwsh", "-NoProfile", "-NonInteractive", "-Command", check_cmd],
@@ -2013,7 +2079,7 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("KIT_OK", r.stdout)
+        self.assertIn("KIT_OK:{11111111-2222-3333-4444-555555555555}.cip", r.stdout)
 
 
 if __name__ == "__main__":
