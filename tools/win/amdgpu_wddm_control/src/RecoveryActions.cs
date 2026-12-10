@@ -1029,6 +1029,7 @@ namespace AmdgpuWddmControl
         public static void PrepareDirectory()
         {
             var sec = new DirectorySecurity();
+            sec.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
             sec.SetAccessRuleProtection(true, false);
             const InheritanceFlags all = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, all, PropagationFlags.None, AccessControlType.Allow));

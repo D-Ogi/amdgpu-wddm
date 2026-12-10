@@ -3,9 +3,11 @@
 // Control App execute identical ESP, TPM witness, Secure Boot and firmware boot-entry logic.
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Management;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
@@ -281,6 +283,12 @@ namespace AmdgpuWddmControl
             catch (Exception) { return null; }
         }
 
+        const uint MovefileReplaceExisting = 0x1u;
+        const uint MovefileWriteThrough = 0x8u;
+
+        [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
         public static void WriteBootOrderBackup(BootOrderBackup backup)
         {
             if (backup == null) return;
@@ -296,17 +304,21 @@ namespace AmdgpuWddmControl
             }
             string json = BootOrder.SerializeBackup(backup);
             string tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllText(tmp, json, new UTF8Encoding(false));
             try
             {
+                File.WriteAllText(tmp, json, new UTF8Encoding(false));
                 if (!RecoveryProbe.HasStateOverride)
                 {
-                    var owner = new FileSecurity();
-                    owner.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
-                    File.SetAccessControl(tmp, owner);
+                    var sec = new FileSecurity();
+                    sec.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+                    sec.SetAccessRuleProtection(true, false);
+                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
+                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
+                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+                    File.SetAccessControl(tmp, sec);
                 }
-                if (File.Exists(path)) File.Replace(tmp, path, null, true);
-                else File.Move(tmp, path);
+                if (!MoveFileExW(tmp, path, MovefileReplaceExisting | MovefileWriteThrough))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
             }
             catch (Exception)
             {
