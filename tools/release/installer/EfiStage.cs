@@ -154,20 +154,56 @@ namespace AmdgpuWddm
         public byte MbrPartitionType { get; set; }         // MBR: 0x0C (12) FAT32 LBA, 0x0B (11), 0xEF
         public string FileSystem { get; set; }             // "FAT32"
         public string BusType { get; set; }                // "NVMe", "USB", etc.
+        public int DiskNumber { get; set; }                // Windows physical disk number (-1 if unknown)
+        public string FriendlyName { get; set; }           // Physical disk model / friendly name
+        public ulong DiskSizeBytes { get; set; }           // Physical disk capacity in bytes
         public bool IsSystem { get; set; }                 // Get-Disk IsSystem
         public bool IsBoot { get; set; }                   // Get-Disk IsBoot
+        public bool IsOsBootDisk { get; set; }             // True for the physical disk hosting the running OS
         public bool HasWindowsBootManager { get; set; }
         public bool HasStage { get; set; }
+
+        public EspCandidate()
+        {
+            DiskNumber = -1;
+        }
+
+        public string FormatDiskLabel()
+        {
+            var sb = new StringBuilder();
+            if (DiskNumber >= 0) sb.Append("Disk ").Append(DiskNumber.ToString(CultureInfo.InvariantCulture));
+            else sb.Append("Disk");
+            if (!string.IsNullOrWhiteSpace(FriendlyName)) sb.Append(" - ").Append(FriendlyName.Trim());
+            var tags = new List<string>();
+            if (DiskSizeBytes > 0UL)
+            {
+                double gb = DiskSizeBytes / (1024.0 * 1024.0 * 1024.0);
+                tags.Add(gb >= 100.0
+                    ? Math.Round(gb).ToString(CultureInfo.InvariantCulture) + " GB"
+                    : gb.ToString("0.0", CultureInfo.InvariantCulture) + " GB");
+            }
+            if (!string.IsNullOrWhiteSpace(BusType)) tags.Add(BusType.Trim());
+            if (!string.IsNullOrWhiteSpace(PartitionStyle)) tags.Add(PartitionStyle.Trim());
+            if (tags.Count > 0) sb.Append(" (").Append(string.Join(", ", tags.ToArray())).Append(')');
+            return sb.ToString();
+        }
     }
 
     public sealed class EspResolution
     {
         public bool Ok { get; set; }
         public EspCandidate Selected { get; set; }
-        public string MediaRoute { get; set; }             // "gpt-nvme", "mbr-usb", or "unknown"
+        public List<EspCandidate> Candidates { get; set; }
+        public string MediaRoute { get; set; }             // "gpt-nvme", "gpt-usb", "mbr-usb", or "unknown"
         public string Reason { get; set; }
         public bool Ambiguous { get; set; }
         public bool MatchedByWitness { get; set; }
+        public bool SelectedByUser { get; set; }
+
+        public EspResolution()
+        {
+            Candidates = new List<EspCandidate>();
+        }
     }
 
     // Matches struct tpmserv_status in driver/tpm/tpmserv_ioctl.h (version 3, 64 bytes).
@@ -692,6 +728,11 @@ namespace AmdgpuWddm
         // system FAT32 partition; refuses when none exist or when multiple system ESPs are ambiguous.
         public static EspResolution SelectTargetEsp(IList<EspCandidate> candidates, EfiVolumeIdentity witnessVolume)
         {
+            return SelectTargetEsp(candidates, witnessVolume, -1);
+        }
+
+        public static EspResolution SelectTargetEsp(IList<EspCandidate> candidates, EfiVolumeIdentity witnessVolume, int requestedDiskNumber)
+        {
             var r = new EspResolution { MediaRoute = "unknown" };
             var eligible = new List<EspCandidate>();
             if (candidates != null)
@@ -699,9 +740,57 @@ namespace AmdgpuWddm
                 for (int i = 0; i < candidates.Count; i++)
                     if (IsEligibleEspCandidate(candidates[i])) eligible.Add(candidates[i]);
             }
+            // Sort eligible candidates so the booted OS/system disk appears first, followed by disk number order.
+            eligible.Sort((a, b) =>
+            {
+                int cmp = (b.IsOsBootDisk ? 1 : 0).CompareTo(a.IsOsBootDisk ? 1 : 0);
+                if (cmp != 0) return cmp;
+                cmp = (b.IsSystem ? 1 : 0).CompareTo(a.IsSystem ? 1 : 0);
+                if (cmp != 0) return cmp;
+                cmp = (b.HasWindowsBootManager ? 1 : 0).CompareTo(a.HasWindowsBootManager ? 1 : 0);
+                if (cmp != 0) return cmp;
+                return a.DiskNumber.CompareTo(b.DiskNumber);
+            });
+            r.Candidates.AddRange(eligible);
+
             if (eligible.Count == 0)
             {
                 r.Reason = "no eligible FAT32 EFI System Partition or MBR boot partition found";
+                return r;
+            }
+            if (requestedDiskNumber >= 0)
+            {
+                var diskMatches = new List<EspCandidate>();
+                for (int i = 0; i < eligible.Count; i++)
+                    if (eligible[i].DiskNumber == requestedDiskNumber) diskMatches.Add(eligible[i]);
+                if (diskMatches.Count == 1)
+                {
+                    r.Ok = true;
+                    r.Selected = diskMatches[0];
+                    r.MediaRoute = ClassifyMediaRoute(diskMatches[0]);
+                    r.SelectedByUser = true;
+                    r.Reason = "selected user-chosen disk " + requestedDiskNumber.ToString(CultureInfo.InvariantCulture) + " (" + r.MediaRoute + ", " + diskMatches[0].Identity.Format() + ")";
+                    return r;
+                }
+                if (diskMatches.Count > 1)
+                {
+                    var withBm = new List<EspCandidate>();
+                    for (int i = 0; i < diskMatches.Count; i++)
+                        if (diskMatches[i].HasWindowsBootManager) withBm.Add(diskMatches[i]);
+                    if (withBm.Count == 1)
+                    {
+                        r.Ok = true;
+                        r.Selected = withBm[0];
+                        r.MediaRoute = ClassifyMediaRoute(withBm[0]);
+                        r.SelectedByUser = true;
+                        r.Reason = "selected user-chosen disk " + requestedDiskNumber.ToString(CultureInfo.InvariantCulture) + " with Windows Boot Manager (" + r.MediaRoute + ")";
+                        return r;
+                    }
+                    r.Ambiguous = true;
+                    r.Reason = "multiple eligible EFI partitions found on disk " + requestedDiskNumber.ToString(CultureInfo.InvariantCulture);
+                    return r;
+                }
+                r.Reason = "no eligible FAT32 EFI partition found on disk " + requestedDiskNumber.ToString(CultureInfo.InvariantCulture);
                 return r;
             }
             if (witnessVolume != null && witnessVolume.IsValid)
@@ -742,6 +831,18 @@ namespace AmdgpuWddm
             }
             if (systemMatches.Count > 1)
             {
+                // Prefer the disk hosting the booted Windows installation when multiple disks have system ESPs.
+                var bootDiskMatches = new List<EspCandidate>();
+                for (int i = 0; i < systemMatches.Count; i++)
+                    if (systemMatches[i].IsOsBootDisk) bootDiskMatches.Add(systemMatches[i]);
+                if (bootDiskMatches.Count == 1)
+                {
+                    r.Ok = true;
+                    r.Selected = bootDiskMatches[0];
+                    r.MediaRoute = ClassifyMediaRoute(bootDiskMatches[0]);
+                    r.Reason = "selected booted OS disk system partition (" + r.MediaRoute + ", " + bootDiskMatches[0].Identity.Format() + ")";
+                    return r;
+                }
                 // Narrow by Windows Boot Manager presence only if unique.
                 var withBootMgr = new List<EspCandidate>();
                 for (int i = 0; i < systemMatches.Count; i++)
@@ -756,6 +857,17 @@ namespace AmdgpuWddm
                 }
                 r.Ambiguous = true;
                 r.Reason = "multiple system EFI partitions found without a stage witness; refusing to guess";
+                return r;
+            }
+            var osBootMatches = new List<EspCandidate>();
+            for (int i = 0; i < eligible.Count; i++)
+                if (eligible[i].IsOsBootDisk) osBootMatches.Add(eligible[i]);
+            if (osBootMatches.Count == 1)
+            {
+                r.Ok = true;
+                r.Selected = osBootMatches[0];
+                r.MediaRoute = ClassifyMediaRoute(osBootMatches[0]);
+                r.Reason = "selected booted OS disk partition (" + r.MediaRoute + ", " + osBootMatches[0].Identity.Format() + ")";
                 return r;
             }
             if (eligible.Count == 1)
@@ -1553,7 +1665,28 @@ namespace AmdgpuWddm
             bool consentGranted,
             bool dryRun)
         {
-            var res = new EfiActionResult { Action = "layer2-enable-onetime", DryRun = dryRun };
+            return EnableBootEntry(espRoot, mediaRoute, options, firmware, sigVerifier, bcd, bitLocker, bitLockerRequestedMode, consentGranted, false, null, dryRun);
+        }
+
+        // Layer 2: Creates/updates the stage firmware boot entry. When promoteDisplayOrder is true (used for CKS
+        // bootstrap where core-unlock performs a warm reset that consumes one-time bootsequence on Stock P3.00),
+        // places the stage entry first in displayorder while keeping Windows Boot Manager untouched behind it.
+        // targetPartitionDevice, when non-empty, points the entry at an explicitly selected disk's ESP volume.
+        public static EfiActionResult EnableBootEntry(
+            string espRoot,
+            string mediaRoute,
+            EfiStageOptions options,
+            FirmwareSecureBootReading firmware,
+            IStageSignatureVerifier sigVerifier,
+            IEfiBcdRunner bcd,
+            IBitLockerSuspender bitLocker,
+            string bitLockerRequestedMode,
+            bool consentGranted,
+            bool promoteDisplayOrder,
+            string targetPartitionDevice,
+            bool dryRun)
+        {
+            var res = new EfiActionResult { Action = promoteDisplayOrder ? "layer2-enable-permanent" : "layer2-enable-onetime", DryRun = dryRun };
             if (!consentGranted)
             {
                 res.Refusal = "explicit user consent is required before writing a firmware boot entry";
@@ -1657,13 +1790,16 @@ namespace AmdgpuWddm
                     }
                 }
                 res.StageGuid = stageGuid;
+                if (!string.IsNullOrWhiteSpace(targetPartitionDevice))
+                    RunBcdStep(bcd, "/set " + stageGuid + " device " + targetPartitionDevice.Trim(), dryRun, res);
                 RunBcdStep(bcd, "/set " + stageGuid + " path " + EfiStageConstants.StageEfiPath, dryRun, res);
                 string loadOpts = options.ToLoadOptions();
                 if (!string.IsNullOrEmpty(loadOpts))
                     RunBcdStep(bcd, "/set " + stageGuid + " loadoptions \"" + loadOpts + "\"", dryRun, res);
                 else
                     RunBcdStep(bcd, "/deletevalue " + stageGuid + " loadoptions", dryRun, res);
-                // One-time start first (bootsequence), keeping Windows Boot Manager untouched in displayorder.
+                if (promoteDisplayOrder)
+                    RunBcdStep(bcd, "/set {fwbootmgr} displayorder " + stageGuid + " /addfirst", dryRun, res);
                 RunBcdStep(bcd, "/set {fwbootmgr} bootsequence " + stageGuid, dryRun, res);
                 res.Ok = true;
                 return res;

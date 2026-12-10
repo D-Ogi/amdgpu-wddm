@@ -71,6 +71,8 @@ namespace AmdgpuWddmSetup
         public bool? BootLogo;
         // Nagi EFI pre-OS stage (TPM 2.0, Secure Boot, IOMMU, core unlock), null until stated.
         public bool? EfiStage;
+        // Optional target physical disk number for Nagi EFI ESP (-1 / null = booted OS disk).
+        public int? EfiTargetDisk;
         public readonly List<string> EngineArgs = new List<string>();
         // smoke entries
         public string SmokeDir, Language = "en", Script = "install.ps1";
@@ -117,6 +119,11 @@ namespace AmdgpuWddmSetup
                     case "--boot-logo": a.BootLogo = true; break;
                     case "--no-efi-stage": a.EfiStage = false; break;
                     case "--efi-stage": a.EfiStage = true; break;
+                    case "--efi-disk":
+                        int diskNum;
+                        if (!int.TryParse(next(), NumberStyles.Integer, CultureInfo.InvariantCulture, out diskNum) || diskNum < 0) a.Error = "--efi-disk needs a disk number (0 or higher)";
+                        else a.EfiTargetDisk = diskNum;
+                        break;
                     case "--continue": a.SetMode("continue"); break;
                     case "--repair": a.SetMode("repair"); break;
                     case "--prepare-offline": a.SetMode("prepare-offline"); break;

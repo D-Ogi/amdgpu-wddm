@@ -9,6 +9,13 @@ using AmdgpuWddm;
 
 namespace AmdgpuWddmControl
 {
+    public sealed class EfiDiskItem
+    {
+        public int DiskNumber { get; set; }
+        public string Label { get; set; }
+        public bool IsOsBootDisk { get; set; }
+    }
+
     public sealed class EfiStageSnapshot
     {
         public bool ReadOk { get; set; }
@@ -30,6 +37,8 @@ namespace AmdgpuWddmControl
         public bool FilesHealthy { get; set; }
         public bool NeedsRouteRepair { get; set; }
         public string EspIdentity { get; set; }
+        public int SelectedDiskNumber { get; set; } = -1;
+        public List<EfiDiskItem> Disks { get; set; } = new List<EfiDiskItem>();
         public string StageGuid { get; set; }
         public string Error { get; set; }
     }
@@ -41,6 +50,7 @@ namespace AmdgpuWddmControl
         public bool Consent { get; set; }
         public bool ConfirmRemoveTpm { get; set; }
         public string EspRoot { get; set; }
+        public int? TargetDisk { get; set; }
         public string SourceDir { get; set; }
         public string OutFile { get; set; }
         public bool? CoreUnlock { get; set; }
@@ -95,8 +105,24 @@ namespace AmdgpuWddmControl
                 SbWindows = "0"
             };
 
-            if (esp != null && esp.Ok && esp.Selected != null && esp.Selected.Identity != null)
-                s.EspIdentity = esp.Selected.Identity.Format();
+            if (esp != null && esp.Candidates != null)
+            {
+                foreach (var cand in esp.Candidates)
+                {
+                    if (cand == null || cand.DiskNumber < 0) continue;
+                    s.Disks.Add(new EfiDiskItem
+                    {
+                        DiskNumber = cand.DiskNumber,
+                        Label = cand.FormatDiskLabel(),
+                        IsOsBootDisk = cand.IsOsBootDisk
+                    });
+                }
+            }
+            if (esp != null && esp.Ok && esp.Selected != null)
+            {
+                if (esp.Selected.Identity != null) s.EspIdentity = esp.Selected.Identity.Format();
+                s.SelectedDiskNumber = esp.Selected.DiskNumber;
+            }
             else if (esp != null && !esp.Ok)
                 s.Error = esp.Reason;
 
@@ -181,6 +207,16 @@ namespace AmdgpuWddmControl
                 else if (a == "--consent") r.Consent = true;
                 else if (a == "--confirm-remove-tpm") r.ConfirmRemoveTpm = true;
                 else if (a == "--esp" && i + 1 < args.Length) r.EspRoot = args[++i];
+                else if (a == "--disk" && i + 1 < args.Length)
+                {
+                    int dn;
+                    if (!int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out dn) || dn < 0)
+                    {
+                        error = "--disk must be a non-negative physical disk number";
+                        return false;
+                    }
+                    r.TargetDisk = dn;
+                }
                 else if (a == "--source" && i + 1 < args.Length) r.SourceDir = args[++i];
                 else if (a == "--out" && i + 1 < args.Length) r.OutFile = args[++i];
                 else if (a == "--unlock" && i + 1 < args.Length)

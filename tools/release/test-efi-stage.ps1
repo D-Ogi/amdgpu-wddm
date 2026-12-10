@@ -252,6 +252,10 @@ try {
             $r.Output = "The entry was successfully copied to $($bcdState.stageGuid)."
             return $r
         }
+        if ($arg -match '^/set (\{[^\}]+\}) device partition=(.+)$') {
+            $r.Output = 'OK'
+            return $r
+        }
         if ($arg -match '^/set (\{[^\}]+\}) path (.+)$') {
             $bcdState.stagePath = $Matches[2].Trim()
             $r.Output = 'OK'
@@ -563,6 +567,56 @@ try {
         -TpmWitnessProvider (New-FakeWitnessProvider 'absent')
     Check (-not $grubRes.ok -and $grubRes.refusal -match 'GRUB' `
         -and ([IO.File]::ReadAllText((Join-Path $grubBootDir 'bootx64.efi'), [Text.Encoding]::ASCII) -ceq 'MZ-GRUB-LAB-BINARY')) 'GRUB lab USB MBR stick refused without modifying bootx64.efi'
+
+    # 20. Multi-disk default (booted OS disk), explicit TargetDisk, PromoteBootEntry (displayorder /addfirst), cross-disk device partition=.
+    $osEspDir = Join-Path $work 'esp-os'
+    $altEspDir = Join-Path $work 'esp-alt'
+    [void][IO.Directory]::CreateDirectory((Join-Path $osEspDir 'EFI\Microsoft\Boot'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $altEspDir 'EFI\Microsoft\Boot'))
+    $osCand = New-Object AmdgpuWddm.EspCandidate
+    $osCand.VolumeRoot = $osEspDir
+    $osCand.Identity = [AmdgpuWddm.EfiVolumeIdentity]::FromGpt([Guid]'55555555-6666-7777-8888-999999999999')
+    $osCand.DiskNumber = 0
+    $osCand.FriendlyName = 'NVMe OS Drive'
+    $osCand.DiskSizeBytes = [uint64]512GB
+    $osCand.IsOsBootDisk = $true
+    $osCand.PartitionStyle = 'GPT'
+    $osCand.PartitionTypeGuid = [AmdgpuWddm.EfiStageConstants]::GptEspPartitionTypeGuid
+    $osCand.FileSystem = 'FAT32'
+    $osCand.BusType = 'NVMe'
+    $osCand.IsSystem = $true
+    $osCand.IsBoot = $true
+    $osCand.HasWindowsBootManager = $true
+
+    $altCand = New-Object AmdgpuWddm.EspCandidate
+    $altCand.VolumeRoot = $altEspDir
+    $altCand.Identity = [AmdgpuWddm.EfiVolumeIdentity]::FromGpt([Guid]'66666666-7777-8888-9999-AAAAAAAAAAAA')
+    $altCand.DiskNumber = 1
+    $altCand.FriendlyName = 'Secondary USB'
+    $altCand.DiskSizeBytes = [uint64]64GB
+    $altCand.IsOsBootDisk = $false
+    $altCand.PartitionStyle = 'GPT'
+    $altCand.PartitionTypeGuid = [AmdgpuWddm.EfiStageConstants]::GptEspPartitionTypeGuid
+    $altCand.FileSystem = 'FAT32'
+    $altCand.BusType = 'USB'
+    $altCand.IsSystem = $false
+    $altCand.IsBoot = $false
+    $altCand.HasWindowsBootManager = $true
+
+    $multiDefault = [AmdgpuWddm.EfiStage]::SelectTargetEsp([AmdgpuWddm.EspCandidate[]]@($altCand, $osCand), $null, -1)
+    Check ($multiDefault.Ok -and $multiDefault.Selected.DiskNumber -eq 0 -and $multiDefault.Candidates.Count -eq 2 -and $multiDefault.Candidates[0].IsOsBootDisk) 'multi-disk defaults to booted OS disk (Disk 0) and lists it first'
+
+    $bcdState.calls.Clear()
+    $bcdState.stageGuid = $null
+    $promRes = Invoke-EfiStageInstall -Payload $fullPayload -Options $cksOpts `
+        -EnableBootEntry $true -PromoteBootEntry $true -InstallCksPolicy $true -TargetDisk 1 -DryRun $false `
+        -EspCandidates @($altCand, $osCand) -FirmwareProvider (New-FakeFwProvider 'stock') `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner `
+        -SignatureVerifier (New-FakeSigVerifier $true $true)
+    $callsJoined = ($bcdState.calls -join "`n")
+    Check ($promRes.ok -and $promRes.disk_number -eq 1 -and $promRes.media_route -ceq 'gpt-usb' `
+        -and $callsJoined -match '/set \{fwbootmgr\} displayorder ' -and $callsJoined -match '/addfirst' `
+        -and $callsJoined -match 'device partition=') "explicit TargetDisk=1 with PromoteBootEntry sets displayorder /addfirst and cross-disk device partition= ($($promRes.refusal))"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

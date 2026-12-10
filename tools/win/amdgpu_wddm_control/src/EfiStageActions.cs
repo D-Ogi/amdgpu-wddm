@@ -129,9 +129,23 @@ namespace AmdgpuWddmControl
                 var scope = new ManagementScope(@"\\.\root\Microsoft\Windows\Storage");
                 scope.Connect();
                 var diskMap = new Dictionary<uint, ManagementBaseObject>();
-                using (var dq = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Number, PartitionStyle, Signature, LogicalSectorSize, BusType, IsSystem, IsBoot FROM MSFT_Disk")))
+                using (var dq = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Number, FriendlyName, Size, PartitionStyle, Signature, LogicalSectorSize, BusType, IsSystem, IsBoot FROM MSFT_Disk")))
                 using (var dc = dq.Get())
                     foreach (ManagementObject d in dc) diskMap[Convert.ToUInt32(d["Number"], CultureInfo.InvariantCulture)] = d;
+
+                int osDiskNum = -1;
+                try
+                {
+                    string sysDrive = Environment.GetEnvironmentVariable("SystemDrive");
+                    if (!string.IsNullOrEmpty(sysDrive) && sysDrive.Length >= 1 && char.IsLetter(sysDrive[0]))
+                    {
+                        char dl = char.ToUpperInvariant(sysDrive[0]);
+                        using (var oq = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT DiskNumber FROM MSFT_Partition WHERE DriveLetter='" + dl + "'")))
+                        using (var oc = oq.Get())
+                            foreach (ManagementObject op in oc) { osDiskNum = Convert.ToInt32(op["DiskNumber"], CultureInfo.InvariantCulture); break; }
+                    }
+                }
+                catch (Exception) { }
 
                 using (var pq = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT DiskNumber, PartitionNumber, Offset, Guid, GptType, MbrType, AccessPaths FROM MSFT_Partition")))
                 using (var pc = pq.Get())
@@ -178,6 +192,10 @@ namespace AmdgpuWddmControl
                         {
                             VolumeRoot = volRoot,
                             Identity = id,
+                            DiskNumber = (int)diskNum,
+                            FriendlyName = Convert.ToString(disk["FriendlyName"] ?? "", CultureInfo.InvariantCulture),
+                            DiskSizeBytes = Convert.ToUInt64(disk["Size"] ?? 0UL, CultureInfo.InvariantCulture),
+                            IsOsBootDisk = osDiskNum >= 0 && (int)diskNum == osDiskNum,
                             PartitionStyle = styleCode == 2u ? "GPT" : "MBR",
                             PartitionTypeGuid = gptType,
                             MbrPartitionType = mbrType,
@@ -200,7 +218,7 @@ namespace AmdgpuWddmControl
             return list;
         }
 
-        public static EfiStageSnapshot ReadSnapshot(string espOverride = null)
+        public static EfiStageSnapshot ReadSnapshot(string espOverride = null, int targetDisk = -1)
         {
             var witness = EfiStage.ReadTpmWitness(new NativeTpmWitnessProvider());
             EspResolution esp;
@@ -225,7 +243,7 @@ namespace AmdgpuWddmControl
             }
             else
             {
-                esp = EfiStage.SelectTargetEsp(DiscoverLiveEspCandidates(), witness.WitnessVolume);
+                esp = EfiStage.SelectTargetEsp(DiscoverLiveEspCandidates(), witness.WitnessVolume, targetDisk);
             }
             var fw = EfiStage.InspectFirmware(new NativeFirmwareVariableProvider(), null, null, null, null);
             EfiStageFileState files = null;
@@ -286,7 +304,7 @@ namespace AmdgpuWddmControl
             }
             if (req.Verb == "status")
             {
-                var snap = ReadSnapshot(req.EspRoot);
+                var snap = ReadSnapshot(req.EspRoot, req.TargetDisk ?? -1);
                 string text = "efi-stage: " + EfiStageControl.StatusText(snap) + Environment.NewLine;
                 if (!string.IsNullOrEmpty(req.OutFile)) File.WriteAllText(req.OutFile, text, new UTF8Encoding(false));
                 else Console.Write(text);
@@ -312,7 +330,7 @@ namespace AmdgpuWddmControl
             }
             else
             {
-                esp = EfiStage.SelectTargetEsp(DiscoverLiveEspCandidates(), witness.WitnessVolume);
+                esp = EfiStage.SelectTargetEsp(DiscoverLiveEspCandidates(), witness.WitnessVolume, req.TargetDisk ?? -1);
             }
 
             if (!esp.Ok)
@@ -349,7 +367,9 @@ namespace AmdgpuWddmControl
                     result = EfiStage.ApplyLayer1Files(esp.Selected.VolumeRoot, payload, opts, esp.MediaRoute, req.DryRun, activeEntry, bl, "");
                     break;
                 case "enable-boot":
-                    result = EfiStage.EnableBootEntryOneTime(esp.Selected.VolumeRoot, esp.MediaRoute, opts, fw, sig, bcd, bl, "", req.Consent, req.DryRun);
+                    string partDev = (esp.Selected != null && !esp.Selected.IsOsBootDisk && !string.IsNullOrEmpty(esp.Selected.VolumeRoot))
+                        ? esp.Selected.VolumeRoot.TrimEnd('\\') : null;
+                    result = EfiStage.EnableBootEntry(esp.Selected.VolumeRoot, esp.MediaRoute, opts, fw, sig, bcd, bl, "", req.Consent, req.DryRun, partDev, false);
                     break;
                 case "promote-boot":
                     result = EfiStage.PromoteBootEntryPermanent(esp.MediaRoute, witness, bcd, req.DryRun);

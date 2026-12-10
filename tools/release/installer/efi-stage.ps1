@@ -26,13 +26,25 @@ function Get-EfiEspCandidates {
     } catch {
         return @()
     }
+    $osBootDiskNum = -1
+    try {
+        $sysLetter = ([string]$env:SystemDrive).TrimEnd(':')
+        if ($sysLetter -and $sysLetter.Length -eq 1) {
+            $sysPart = Get-Partition -DriveLetter $sysLetter -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($sysPart -and $null -ne $sysPart.DiskNumber) { $osBootDiskNum = [int]$sysPart.DiskNumber }
+        }
+    } catch {}
     foreach ($disk in $disks) {
         $style = [string]$disk.PartitionStyle
         $sectorSize = [uint32]$disk.LogicalSectorSize
         if ($sectorSize -eq 0) { $sectorSize = [uint32]512 }
         $bus = [string]$disk.BusType
+        $diskNum = [int]$disk.Number
+        $friendlyName = [string]$disk.FriendlyName
+        $diskSize = [uint64]$disk.Size
         $isSystem = [bool]$disk.IsSystem
         $isBoot = [bool]$disk.IsBoot
+        $isOsBootDisk = $(if ($osBootDiskNum -ge 0) { $diskNum -eq $osBootDiskNum } else { $isBoot })
         $parts = @(Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue)
         foreach ($part in $parts) {
             $vol = Get-Volume -Partition $part -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -68,8 +80,12 @@ function Get-EfiEspCandidates {
             $c.MbrPartitionType = $mbrType
             $c.FileSystem = $fs
             $c.BusType = $bus
+            $c.DiskNumber = $diskNum
+            $c.FriendlyName = $friendlyName
+            $c.DiskSizeBytes = $diskSize
             $c.IsSystem = $isSystem
             $c.IsBoot = $isBoot
+            $c.IsOsBootDisk = $isOsBootDisk
             $c.HasWindowsBootManager = Test-Path -LiteralPath ([AmdgpuWddm.EfiStage]::CombineEspPath($root, 'EFI\Microsoft\Boot\bootmgfw.efi')) -PathType Leaf
             $c.HasStage = Test-Path -LiteralPath ([AmdgpuWddm.EfiStage]::CombineEspPath($root, 'EFI\BC250\bc250-stage.efi')) -PathType Leaf
             [void]$list.Add($c)
@@ -316,6 +332,7 @@ function Get-EfiStageStatus {
         $FirmwareProvider = $null,
         $TpmWitnessProvider = $null,
         $BcdRunner = $null,
+        [int]$TargetDisk = -1,
         [string]$ExpectedProjectPkSha256 = '',
         [byte[]]$ProjectKekCertDer = $null,
         [byte[]]$MicrosoftKekCertDer = $null,
@@ -324,7 +341,7 @@ function Get-EfiStageStatus {
     Initialize-EfiStage
     $witness = [AmdgpuWddm.EfiStage]::ReadTpmWitness($TpmWitnessProvider)
     [AmdgpuWddm.EspCandidate[]]$candList = $(if ($null -eq $EspCandidates) { @(Get-EfiEspCandidates) } else { @($EspCandidates) })
-    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($candList, $witness.WitnessVolume)
+    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($candList, $witness.WitnessVolume, $TargetDisk)
     $fwProv = $FirmwareProvider
     if ($null -eq $fwProv) { $fwProv = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
     $fw = [AmdgpuWddm.EfiStage]::InspectFirmware($fwProv, $ExpectedProjectPkSha256, $ProjectKekCertDer, $MicrosoftKekCertDer, $StageSignerCertDer)
@@ -353,9 +370,11 @@ function Invoke-EfiStageInstall {
         [Parameter(Mandatory)]$Payload,
         $Options = $null,
         [bool]$EnableBootEntry = $false,
+        [bool]$PromoteBootEntry = $false,
         [bool]$EnableMbrUsbFallback = $false,
         [bool]$InstallCksPolicy = $false,
         [bool]$EnrollKeys = $false,
+        [int]$TargetDisk = -1,
         [string]$BitLockerMode = '',
         [bool]$DryRun = $false,
         $EspCandidates = $null,
@@ -376,7 +395,7 @@ function Invoke-EfiStageInstall {
     $effectiveDryRun = [bool]($DryRun -or $script:DryRunMode)
 
     $status = Get-EfiStageStatus -EspCandidates $EspCandidates -FirmwareProvider $FirmwareProvider `
-        -TpmWitnessProvider $TpmWitnessProvider -BcdRunner $BcdRunner `
+        -TpmWitnessProvider $TpmWitnessProvider -BcdRunner $BcdRunner -TargetDisk $TargetDisk `
         -ExpectedProjectPkSha256 $ExpectedProjectPkSha256 -ProjectKekCertDer $ProjectKekCertDer `
         -MicrosoftKekCertDer $MicrosoftKekCertDer -StageSignerCertDer $StageSignerCertDer
 
@@ -385,6 +404,7 @@ function Invoke-EfiStageInstall {
         media_route = $status.esp.MediaRoute
         esp_root = $(if ($status.esp.Selected) { $status.esp.Selected.VolumeRoot } else { $null })
         esp_identity = $(if ($status.esp.Selected) { $status.esp.Selected.Identity.Format() } else { $null })
+        disk_number = $(if ($status.esp.Selected) { $status.esp.Selected.DiskNumber } else { -1 })
         firmware_kind = [string]$status.firmware.Kind
         layer1 = $null
         cks_policy = $null
@@ -457,9 +477,14 @@ function Invoke-EfiStageInstall {
         } else {
             $bcd = $BcdRunner
             if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
-            $l2 = [AmdgpuWddm.EfiStage]::EnableBootEntryOneTime(
+            $targetPartDev = ''
+            if ($status.esp.SelectedByUser -and $status.esp.Selected -and -not $status.esp.Selected.IsOsBootDisk -and $status.esp.Selected.VolumeRoot) {
+                $volDev = $status.esp.Selected.VolumeRoot.TrimEnd('\')
+                if ($volDev) { $targetPartDev = "partition=$volDev" }
+            }
+            $l2 = [AmdgpuWddm.EfiStage]::EnableBootEntry(
                 $status.esp.Selected.VolumeRoot, $status.esp.MediaRoute, $Options, $status.firmware,
-                $sig, $bcd, $bl, $BitLockerMode, $true, $effectiveDryRun)
+                $sig, $bcd, $bl, $BitLockerMode, $true, $PromoteBootEntry, $targetPartDev, $effectiveDryRun)
         }
         $out.layer2 = $l2
         if (-not $l2.Ok) {

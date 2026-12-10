@@ -9,6 +9,7 @@
 // run carries, which sentences the plan screen states, and how long the countdown of the restart screen is. The
 // engine's own side of the same decision is Get-BitLockerPlan in tools/release/installer/common.ps1.
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace AmdgpuWddmSetup
 {
@@ -50,11 +51,17 @@ namespace AmdgpuWddmSetup
         //                  options, so one line replaces the test mode and BitLocker lines.
         // No line names the Microsoft Visual C++ runtime: the driver does not need it (BD-389). The llama.cpp extra
         // needs it, and the window never chooses an extra.
-        public static string[] PlanChangeIds(bool testModeOff, string bitLockerState, bool smartAppControlOff = false, bool kernelSigners = false)
+        public static string[] PlanChangeIds(bool testModeOff, string bitLockerState, bool smartAppControlOff = false, bool kernelSigners = false, bool efiStage = false)
         {
             var ids = new List<string>();
             if (smartAppControlOff) ids.Add("plan.change.smartappcontrol");
             if (kernelSigners) ids.Add("plan.change.kernel-signers");
+            else if (efiStage)
+            {
+                ids.Add("plan.change.efi-cks");
+                if (bitLockerState == BitLockerOn) ids.Add("plan.change.bitlocker");
+                else if (bitLockerState == BitLockerUnknown) ids.Add("plan.change.bitlocker.unknown");
+            }
             else if (!testModeOff) ids.Add("plan.change.test-mode.on");
             else
             {
@@ -109,6 +116,14 @@ namespace AmdgpuWddmSetup
             return efiStage.HasValue ? new[] { efiStage.Value ? "-EfiStage" : "-NoEfiStage" } : new string[0];
         }
 
+        // Target physical disk for Nagi EFI ESP when explicitly chosen by the user on a multi-disk system.
+        public static string[] EfiTargetDiskArguments(bool? efiStage, int? targetDisk)
+        {
+            if (targetDisk.HasValue && targetDisk.Value >= 0 && (!efiStage.HasValue || efiStage.Value))
+                return new[] { "-EfiTargetDisk", targetDisk.Value.ToString(CultureInfo.InvariantCulture) };
+            return new string[0];
+        }
+
         // The run that RunOnce starts after a restart (--continue) tells the engine that nobody asked for it (BD-359):
         // a verification of that run gets a second attempt and records only a pass, so one check that reads a state
         // of the logon that is not final yet cannot mark the installation as failed. The engine reads the switch only
@@ -123,9 +138,9 @@ namespace AmdgpuWddmSetup
         // these controls and no other).
         public static readonly string[] PlanOptionIds = new[] { "tuning.opt-in", "efi.stage", "shortcuts.start-menu", "shortcuts.desktop", "shortcuts.wallpaper", "shortcuts.boot-logo" };
 
-        // The options that are on when the screen opens: a person who installs the driver wants to find it
-        // afterwards. The optional Windows tuning is not one of them.
-        public static readonly string[] PlanOptionsOnByDefault = new[] { "shortcuts.start-menu", "shortcuts.desktop", "shortcuts.wallpaper", "shortcuts.boot-logo" };
+        // The options that are on when the screen opens: a person who installs the driver gets Nagi EFI + CKS and
+        // the control app shortcuts by default. The optional Windows tuning is not one of them.
+        public static readonly string[] PlanOptionsOnByDefault = new[] { "efi.stage", "shortcuts.start-menu", "shortcuts.desktop", "shortcuts.wallpaper", "shortcuts.boot-logo" };
 
         // The ids of the controls the plan screen must never carry again: the test-signing check box, the two
         // BitLocker option buttons and the sentence that told the user to answer them. A table that still has words

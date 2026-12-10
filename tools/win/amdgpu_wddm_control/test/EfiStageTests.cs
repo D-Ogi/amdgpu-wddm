@@ -273,9 +273,56 @@ static partial class UnitTests
         Equal(FirmwareSecureBootKind.P6UserModeOtherPk, fwOther.Kind, "efi-stage: non-project PK classified as P6UserModeOtherPk");
         Check(!EfiStage.PlanKeyEnrollment(fwOther, true, "off", "").Allowed, "efi-stage: non-project PK enrollment refused");
 
-        // 9. Control App CLI parsing + PlainWords G-NOINT check on all new efi.* UI strings.
+        // 9. Multi-disk ESP selection (booted OS disk default, explicit targetDisk, promoted boot entry, cross-disk device).
+        var osNvme = new EspCandidate
+        {
+            VolumeRoot = @"\\?\Volume{os-nvme}\",
+            Identity = gptId,
+            DiskNumber = 0,
+            FriendlyName = "NVMe SSD 500GB",
+            DiskSizeBytes = 500UL * 1024UL * 1024UL * 1024UL,
+            IsOsBootDisk = true,
+            PartitionStyle = "GPT",
+            PartitionTypeGuid = EfiStageConstants.GptEspPartitionTypeGuid,
+            FileSystem = "FAT32",
+            BusType = "NVMe",
+            IsSystem = true,
+            IsBoot = true,
+            HasWindowsBootManager = true
+        };
+        var extraUsb = new EspCandidate
+        {
+            VolumeRoot = @"\\?\Volume{extra-usb}\",
+            Identity = EfiVolumeIdentity.FromGpt(new Guid("22222222-3333-4444-5555-666666666666")),
+            DiskNumber = 2,
+            FriendlyName = "USB Stick 64GB",
+            DiskSizeBytes = 64UL * 1024UL * 1024UL * 1024UL,
+            IsOsBootDisk = false,
+            PartitionStyle = "GPT",
+            PartitionTypeGuid = EfiStageConstants.GptEspPartitionTypeGuid,
+            FileSystem = "FAT32",
+            BusType = "USB",
+            IsSystem = false,
+            IsBoot = false,
+            HasWindowsBootManager = true
+        };
+        var selDefaultOs = EfiStage.SelectTargetEsp(new[] { extraUsb, osNvme }, null, -1);
+        Check(selDefaultOs.Ok && selDefaultOs.Selected.DiskNumber == 0 && selDefaultOs.Candidates.Count == 2 && selDefaultOs.Candidates[0].IsOsBootDisk,
+            "efi-stage: multi-disk defaults to booted OS disk and lists OS disk first");
+        var selExplicit = EfiStage.SelectTargetEsp(new[] { extraUsb, osNvme }, null, 2);
+        Check(selExplicit.Ok && selExplicit.SelectedByUser && selExplicit.Selected.DiskNumber == 2 && selExplicit.MediaRoute == "gpt-usb",
+            "efi-stage: explicit targetDisk selects user-chosen secondary disk");
+        var selMissing = EfiStage.SelectTargetEsp(new[] { extraUsb, osNvme }, null, 9);
+        Check(!selMissing.Ok && selMissing.Candidates.Count == 2, "efi-stage: nonexistent targetDisk is refused");
+        var snapMulti = EfiStageControl.BuildSnapshot(selDefaultOs, null, fwStock, null, null);
+        Check(snapMulti.Disks.Count == 2 && snapMulti.SelectedDiskNumber == 0 && snapMulti.Disks[0].IsOsBootDisk,
+            "efi-stage: snapshot exposes multi-disk list and selected OS disk");
+
+        // 10. Control App CLI parsing + PlainWords G-NOINT check on all new efi.* UI strings.
         EfiStageCliRequest req; string cliErr;
         Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "status", "--dry-run" }, out req, out cliErr) && req.Verb == "status" && req.DryRun, "efi-stage: CLI parses status --dry-run");
+        Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "status", "--disk", "2" }, out req, out cliErr) && req.TargetDisk == 2, "efi-stage: CLI parses --disk");
+        Check(!EfiStageControl.TryParseCli(new[] { "--efi-stage", "status", "--disk", "-1" }, out req, out cliErr) && cliErr != null, "efi-stage: CLI rejects negative --disk");
         Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "configure", "--unlock", "0", "--tpm", "1", "--sb-windows", "off" }, out req, out cliErr) &&
               req.CoreUnlock == false && req.PreOsTpm == true && req.SbWindows == "off", "efi-stage: CLI parses configure toggles");
         Check(!EfiStageControl.TryParseCli(new[] { "--efi-stage", "bogus" }, out req, out cliErr) && cliErr != null, "efi-stage: CLI rejects unknown verb");

@@ -1494,3 +1494,4 @@ efi.failed|src|-|Boot stage update did not complete.
 efi.cancelled|src|-|Cancelled: administrator permission was not granted.
 efi.reading|src|-|Reading boot stage state...
 efi.read-failed|src|-|Could not read boot stage state.
+efi.disk|src|-|Target system disk

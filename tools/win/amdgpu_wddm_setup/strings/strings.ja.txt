@@ -380,3 +380,9 @@ apply.driver-handoff.title|mt|c9b3acf3|更新には新しいドライバーが�
 apply.driver-handoff.body|mt|ebef72f8|セットアップは新しいバージョンのインストーラーを開きます。最後まで進めてください。インストール中に Windows が再起動します。新しいドライバーが 2 回起動しなかった場合は、以前のドライバーに自動的に戻ります。
 apply.failed.title|mt|e3b2ad5f|更新は完了しませんでした
 apply.failed.body|mt|f7d37c9d|更新は完了する前に停止しました。このコンピューターでは現在のバージョンが引き続き使われます。もう一度お試しいただくか、リリース ページから完全版をダウンロードしてインストールしてください。
+plan.change.efi-cks|mt|cc2c364f|Nagi EFI は Windows の前に起動し、TPM 2.0、セキュア ブート、IOMMU、および全 CPU コアを有効にします。Windows のテスト モードはオフのままです。
+efi.disk|mt|4ae850c9|Nagi EFI の対象システム ディスク
+result.restart-efi-cks.title|mt|89bbdc47|Nagi EFI を有効にするため Windows を再起動してください
+result.restart-efi-cks.body|mt|2dc5e00b|次回の起動時に Nagi EFI が TPM 2.0、セキュア ブート、IOMMU、全 CPU コアを有効にし、テスト モードなしで署名済みドライバーを読み込めるようにします。サインイン後、セットアップは自動的に続行されます。
+result.efi-stage-failed.title|mt|a27982ab|Nagi EFI を設定できませんでした
+result.efi-stage-failed.body|mt|7a833e81|セットアップは Nagi EFI またはセキュリティ ポリシーをシステム パーティションに書き込めませんでした。選択したディスクにアクセス可能な EFI システム パーティションがあるか確認するか、Nagi EFI をオフにして Windows のテスト モードを使用してください。

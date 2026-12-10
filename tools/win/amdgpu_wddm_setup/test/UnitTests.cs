@@ -788,26 +788,38 @@ static partial class UnitTests
         Check(Regex.IsMatch(formSource, @"bool\?\s+_bootLogo;") && Regex.IsMatch(formSource, @"_bootLogo\s*\?\?\s*\(d == null \|\| d\.BootLogo\)") &&
               formSource.Contains("InstallFlow.BootLogoArguments(_bootLogo)"),
             "start screen: the box holds \"not stated yet\", opens on the engine's answer and reaches the engine");
-        // Nagi EFI pre-OS stage option on the plan screen (off by default, opt-in choice with no consent gate).
-        Check(InstallFlow.PlanOptionIds.Contains("efi.stage") && !InstallFlow.PlanOptionsOnByDefault.Contains("efi.stage"),
-            "efi-stage: the box is a plan option and stays off by default");
+        // Nagi EFI pre-OS stage option on the plan screen (on by default when the package carries the kit, with optional multi-disk target).
+        Check(InstallFlow.PlanOptionIds.Contains("efi.stage") && InstallFlow.PlanOptionsOnByDefault.Contains("efi.stage"),
+            "efi-stage: the box is a plan option and is on by default");
+        Check(InstallFlow.PlanChangeIds(true, "off", false, false, true).SequenceEqual(new[] { "plan.change.efi-cks" }),
+            "efi-stage: plan change reports Nagi EFI instead of test mode when active");
+        Check(InstallFlow.PlanChangeIds(true, "on", false, false, true).SequenceEqual(new[] { "plan.change.efi-cks", "plan.change.bitlocker" }),
+            "efi-stage: plan change includes BitLocker pause alongside Nagi EFI");
         Check(InstallFlow.EfiStageArguments(null).Length == 0, "efi-stage: an answer nobody stated passes no switch");
         Check(InstallFlow.EfiStageArguments(true).SequenceEqual(new[] { "-EfiStage" }), "efi-stage: the box on states -EfiStage");
         Check(InstallFlow.EfiStageArguments(false).SequenceEqual(new[] { "-NoEfiStage" }), "efi-stage: the box off states -NoEfiStage");
+        Check(InstallFlow.EfiTargetDiskArguments(null, null).Length == 0, "efi-stage: no disk chosen passes no -EfiTargetDisk");
+        Check(InstallFlow.EfiTargetDiskArguments(true, 1).SequenceEqual(new[] { "-EfiTargetDisk", "1" }), "efi-stage: chosen disk passes -EfiTargetDisk 1");
+        Check(InstallFlow.EfiTargetDiskArguments(false, 1).Length == 0, "efi-stage: disabled box omits -EfiTargetDisk");
         Check(!SetupArgs.Parse(new string[0]).EfiStage.HasValue, "efi-stage: a window started with no argument states no answer");
         Check(SetupArgs.Parse(new[] { "--efi-stage" }).EfiStage == true && SetupArgs.Parse(new[] { "--efi-stage" }).Error == null, "efi-stage: --efi-stage ticks the box");
         Check(SetupArgs.Parse(new[] { "--no-efi-stage" }).EfiStage == false && SetupArgs.Parse(new[] { "--no-efi-stage" }).Error == null, "efi-stage: --no-efi-stage clears the box");
+        Check(SetupArgs.Parse(new[] { "--efi-disk", "2" }).EfiTargetDisk == 2 && SetupArgs.Parse(new[] { "--efi-disk", "2" }).Error == null, "efi-stage: --efi-disk parses target disk");
+        Check(SetupArgs.Parse(new[] { "--efi-disk", "-1" }).Error != null, "efi-stage: --efi-disk rejects negative disk number");
         var efiOn = new EngineRun(Id);
-        efiOn.Apply(Ev(1, "decision", "\"action\":\"install\",\"efi_stage\":true"));
+        efiOn.Apply(Ev(1, "decision", "\"action\":\"install\",\"efi_stage\":true,\"efi_selected_disk\":0,\"efi_disks\":[{\"disk_number\":0,\"label\":\"Disk 0: NVMe (OS)\",\"bus_type\":\"NVMe\",\"partition_style\":\"GPT\",\"is_os_boot_disk\":true},{\"disk_number\":1,\"label\":\"Disk 1: USB\",\"bus_type\":\"USB\",\"partition_style\":\"GPT\",\"is_os_boot_disk\":false}]"));
         var efiOff = new EngineRun(Id);
         efiOff.Apply(Ev(1, "decision", "\"action\":\"install\""));
-        Check(efiOn.Decision != null && efiOn.Decision.EfiStage && efiOff.Decision != null && !efiOff.Decision.EfiStage,
-            "efi-stage: the decision event reports the answer, off where it reports none");
+        Check(efiOn.Decision != null && efiOn.Decision.EfiStage && efiOn.Decision.EfiSelectedDisk == 0 && efiOn.Decision.EfiDisks.Count == 2 &&
+              efiOn.Decision.EfiDisks[0].IsOsBootDisk && !efiOn.Decision.EfiDisks[1].IsOsBootDisk &&
+              efiOff.Decision != null && !efiOff.Decision.EfiStage && efiOff.Decision.EfiSelectedDisk == -1 && efiOff.Decision.EfiDisks.Count == 0,
+            "efi-stage: the decision event reports efi_stage, efi_selected_disk and efi_disks");
         foreach (var lang in Strings.Languages)
-            foreach (var id in new[] { "efi.title", "efi.stage", "efi.stage.note" })
+            foreach (var id in new[] { "efi.title", "efi.stage", "efi.stage.note", "efi.disk" })
                 Check(Strings.In(lang, id).Trim().Length > 0 && Strings.In(lang, id).Contains("Nagi EFI"), "efi-stage: " + lang + " " + id + " names Nagi EFI");
         Check(Regex.IsMatch(formSource, @"bool\?\s+_efiStage;") && Regex.IsMatch(formSource, @"_efiStage\s*\?\?\s*\(d != null && d\.EfiStage\)") &&
-              formSource.Contains("InstallFlow.EfiStageArguments(_efiStage)"),
+              formSource.Contains("InstallFlow.EfiStageArguments(_efiStage)") &&
+              formSource.Contains("InstallFlow.EfiTargetDiskArguments(_efiStage, _efiTargetDisk)"),
             "efi-stage: the box holds \"not stated yet\", opens on the engine's answer and reaches the engine");
         // BD-359: the run that RunOnce starts tells the engine so; a run that a person starts does not.
         Check(InstallFlow.ContinuationArguments("continue").SequenceEqual(new[] { "-LogonContinuation" }), "continuation: the --continue run passes -LogonContinuation");

@@ -381,3 +381,9 @@ apply.driver-handoff.title|mt|c9b3acf3|La actualización incluye un controlador 
 apply.driver-handoff.body|mt|ebef72f8|La instalación abre ahora el instalador de la nueva versión. Sígalo hasta el final; Windows se reinicia durante la instalación. Si el nuevo controlador no inicia dos veces, el controlador anterior vuelve por sí solo.
 apply.failed.title|mt|e3b2ad5f|La actualización no terminó
 apply.failed.body|mt|f7d37c9d|La actualización se detuvo antes de terminar, y se sigue usando la versión de este equipo. Intente de nuevo, o descargue la versión completa desde la página de la versión e instálela.
+plan.change.efi-cks|mt|cc2c364f|Nagi EFI se inicia antes de Windows para activar TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU. El modo de prueba de Windows permanece desactivado.
+efi.disk|mt|4ae850c9|Disco del sistema de destino para Nagi EFI
+result.restart-efi-cks.title|mt|89bbdc47|Reinicia Windows para activar Nagi EFI
+result.restart-efi-cks.body|mt|2dc5e00b|Nagi EFI activa TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU en el próximo inicio para que Windows cargue el controlador firmado sin el modo de prueba. Después de iniciar sesión de nuevo, la instalación continúa sola.
+result.efi-stage-failed.title|mt|a27982ab|No se pudo configurar Nagi EFI
+result.efi-stage-failed.body|mt|7a833e81|La instalación no pudo escribir Nagi EFI ni su política de seguridad en la partición del sistema. Comprueba que el disco seleccionado tenga una partición del sistema EFI accesible o desactiva Nagi EFI para usar el modo de prueba de Windows.

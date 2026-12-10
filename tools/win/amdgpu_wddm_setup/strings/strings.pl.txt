@@ -382,3 +382,9 @@ apply.driver-handoff.title|mt|c9b3acf3|Aktualizacja zawiera nowy sterownik
 apply.driver-handoff.body|mt|ebef72f8|Instalator otworzy teraz instalację nowej wersji. Przejdź ją do końca; w trakcie instalacji Windows uruchomi się ponownie. Jeśli nowy sterownik dwa razy się nie uruchomi, poprzedni sterownik wróci sam.
 apply.failed.title|mt|e3b2ad5f|Aktualizacja nie została ukończona
 apply.failed.body|mt|f7d37c9d|Aktualizacja zatrzymała się przed końcem, a na komputerze nadal działa dotychczasowa wersja. Spróbuj ponownie albo pobierz pełne wydanie ze strony wydań i zainstaluj je.
+plan.change.efi-cks|mt|cc2c364f|Nagi EFI uruchamia się przed systemem Windows, włączając TPM 2.0, Secure Boot, IOMMU i pełne rdzenie CPU. Tryb testowy Windows pozostaje wyłączony.
+efi.disk|mt|4ae850c9|Docelowy dysk systemowy dla Nagi EFI
+result.restart-efi-cks.title|mt|89bbdc47|Uruchom ponownie Windows, aby aktywować Nagi EFI
+result.restart-efi-cks.body|mt|2dc5e00b|Nagi EFI włączy TPM 2.0, Secure Boot, IOMMU i pełne rdzenie CPU przy następnym starcie, dzięki czemu Windows załaduje podpisany sterownik bez trybu testowego. Po ponownym zalogowaniu instalator wznowi pracę automatycznie.
+result.efi-stage-failed.title|mt|a27982ab|Nie udało się skonfigurować Nagi EFI
+result.efi-stage-failed.body|mt|7a833e81|Instalator nie mógł zapisać Nagi EFI ani polityki bezpieczeństwa na partycji systemowej. Sprawdź, czy wybrany dysk ma dostępną partycję systemową EFI, lub wyłącz Nagi EFI, aby użyć trybu testowego Windows.

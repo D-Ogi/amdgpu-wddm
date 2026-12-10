@@ -1492,3 +1492,4 @@ efi.failed|mt|b54b6f1d|La actualizacion de la etapa no se completo.
 efi.cancelled|mt|fa2572d7|Cancelado: no se concedio permiso de administrador.
 efi.reading|mt|818f9ffc|Leyendo estado de la etapa de arranque...
 efi.read-failed|mt|fad611ec|No se pudo leer el estado de la etapa.
+efi.disk|mt|7cbabb51|Disco del sistema de destino

@@ -1475,3 +1475,4 @@ efi.failed|mt|b54b6f1d|起動ステージの更新を完了できませんでし
 efi.cancelled|mt|fa2572d7|キャンセルされました: 管理者権限が付与されませんでした。
 efi.reading|mt|818f9ffc|起動ステージの状態を読み取っています...
 efi.read-failed|mt|fad611ec|起動ステージの状態を読み取れませんでした。
+efi.disk|mt|7cbabb51|対象システム ディスク

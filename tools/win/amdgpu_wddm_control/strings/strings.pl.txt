@@ -1477,3 +1477,4 @@ efi.failed|mt|b54b6f1d|Aktualizacja etapu rozruchu nie powiodla sie.
 efi.cancelled|mt|fa2572d7|Anulowano: nie przyznano uprawnien administratora.
 efi.reading|mt|818f9ffc|Odczytywanie stanu etapu rozruchu...
 efi.read-failed|mt|fad611ec|Nie udalo sie odczytac stanu etapu rozruchu.
+efi.disk|mt|7cbabb51|Docelowy dysk systemowy

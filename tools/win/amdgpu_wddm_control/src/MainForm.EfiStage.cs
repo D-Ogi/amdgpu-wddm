@@ -3,6 +3,7 @@
 // and triggers elevated --efi-stage operations after explicit confirmation.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -11,6 +12,7 @@ namespace AmdgpuWddmControl
     public sealed partial class MainForm
     {
         EfiStageSnapshot _efiStage;
+        int _efiSelectedDisk = -1;
         bool _efiReading, _efiChanging, _efiReadFailed;
 
         bool EfiFixture { get { return _smoke || ReadOnlyProbe || _fixture; } }
@@ -20,8 +22,9 @@ namespace AmdgpuWddmControl
             if (EfiFixture) { _efiStage = EfiStageControl.Fixture(); return; }
             if (_efiReading || _efiChanging || !IsHandleCreated) return;
             _efiReading = true;
+            int disk = _efiSelectedDisk;
             if (_page == "driver") ShowPage(_page, null, false);
-            Task.Run(() => Crash.Watched("EFI stage read", () => EfiStageActions.ReadSnapshot())).ContinueWith(task =>
+            Task.Run(() => Crash.Watched("EFI stage read", () => EfiStageActions.ReadSnapshot(null, disk))).ContinueWith(task =>
             {
                 if (IsDisposed || Disposing) return;
                 _efiReading = false;
@@ -43,6 +46,36 @@ namespace AmdgpuWddmControl
                 card.Add(Ui.Dim(Strings.T("efi.reading"), card.Inner));
 
             var snap = _efiStage;
+            if (snap != null && snap.Disks != null && snap.Disks.Count > 1)
+            {
+                card.Add(Ui.Dim(Strings.T("efi.disk"), card.Inner));
+                var diskCombo = new ComboBox
+                {
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    Width = card.Inner,
+                    Font = Theme.Body,
+                    Enabled = !_efiReading && !_efiChanging && !EfiFixture
+                };
+                int wanted = _efiSelectedDisk >= 0 ? _efiSelectedDisk : snap.SelectedDiskNumber;
+                int sel = 0;
+                for (int i = 0; i < snap.Disks.Count; i++)
+                {
+                    diskCombo.Items.Add(snap.Disks[i].Label);
+                    if (snap.Disks[i].DiskNumber == wanted) sel = i;
+                }
+                diskCombo.SelectedIndex = sel;
+                var disksCopy = snap.Disks.ToArray();
+                diskCombo.SelectedIndexChanged += (s, e) =>
+                {
+                    int idx = diskCombo.SelectedIndex;
+                    if (idx >= 0 && idx < disksCopy.Length && disksCopy[idx].DiskNumber != _efiSelectedDisk)
+                    {
+                        _efiSelectedDisk = disksCopy[idx].DiskNumber;
+                        ReadEfiStage();
+                    }
+                };
+                card.Add(diskCombo);
+            }
             card.Pair(Strings.T("efi.version"), EfiStageControl.VersionText(snap));
             card.Pair(Strings.T("efi.route"), EfiStageControl.RouteText(snap));
             card.Pair(Strings.T("efi.sb"), EfiStageControl.SecureBootText(snap));
@@ -92,6 +125,7 @@ namespace AmdgpuWddmControl
 
             var cli = new List<string> { EfiStageControl.CliSwitch, verb };
             if (includeConsent) cli.Add("--consent");
+            if (_efiSelectedDisk >= 0) { cli.Add("--disk"); cli.Add(_efiSelectedDisk.ToString(CultureInfo.InvariantCulture)); }
             _efiChanging = true;
             Result(Strings.T("efi.working"), true);
             Task.Run(() => Crash.Watched("EFI stage change", () => Program.RunElevatedCode(cli.ToArray()))).ContinueWith(task =>

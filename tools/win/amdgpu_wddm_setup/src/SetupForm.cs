@@ -56,6 +56,7 @@ namespace AmdgpuWddmSetup
         bool? _bootLogo;
         // Nagi EFI pre-OS stage option on the plan screen (null: nothing stated).
         bool? _efiStage;
+        int? _efiTargetDisk;
         // True while the plan screen shown is the one that offers an install, with its options (G-SHORTCUT).
         bool _planOffersInstall;
         bool _restartLater;
@@ -106,6 +107,7 @@ namespace AmdgpuWddmSetup
             _wallpaper = args.Wallpaper;
             _bootLogo = args.BootLogo;
             _efiStage = args.EfiStage;
+            _efiTargetDisk = args.EfiTargetDisk;
             _smoke = smoke;
             _ownPackage = args.Package ?? DefaultPackage();
             _package = _ownPackage;
@@ -1018,11 +1020,13 @@ namespace AmdgpuWddmSetup
             bool sacOff = _plan != null && _plan.Checks.Any(c => InstallFlow.SmartAppControlOffChecks.Contains(c.Id));
             // Secure Boot on with a signed Code Integrity policy: the install leaves test mode and the start options alone.
             bool kernelSigners = _plan != null && _plan.Checks.Any(c => c.Id == InstallFlow.KernelSignersCheck);
-            foreach (var id in InstallFlow.PlanChangeIds(testModeOff, PlanBitLocker(), sacOff, kernelSigners))
+            bool efiSelected = _efiStage ?? (d != null && d.EfiStage);
+            foreach (var id in InstallFlow.PlanChangeIds(testModeOff, PlanBitLocker(), sacOff, kernelSigners, efiSelected))
             {
                 switch (id)
                 {
                     case "plan.change.kernel-signers": steps.Row(Icons.Check, Theme.Good, Strings.T(id)); break;
+                    case "plan.change.efi-cks": steps.Row(Icons.Shield, Theme.Teal, Strings.T(id)); break;
                     case "plan.change.test-mode": steps.Row(Icons.Lock, Theme.Teal, Strings.T(id), Strings.T("plan.change.test-mode.note")); break;
                     case "plan.change.test-mode.on": steps.Row(Icons.Check, Theme.Good, Strings.T(id)); break;
                     case "plan.change.bitlocker": steps.Row(Icons.Shield, Theme.Teal, Strings.T(id)); break;
@@ -1097,10 +1101,43 @@ namespace AmdgpuWddmSetup
 
             var efi = Card(Strings.T("efi.title"), Icons.Shield);
             var efiBox = Ui.Check(Strings.T("efi.stage"), efi.Inner);
-            efiBox.Checked = _efiStage ?? (d != null && d.EfiStage);
-            efiBox.CheckedChanged += (s, e) => { _efiStage = efiBox.Checked; };
+            efiBox.Checked = efiSelected;
+            ComboBox efiDiskCombo = null;
+            efiBox.CheckedChanged += (s, e) =>
+            {
+                _efiStage = efiBox.Checked;
+                if (efiDiskCombo != null) efiDiskCombo.Enabled = efiBox.Checked;
+            };
             efi.Add(efiBox);
             efi.Add(Ui.Label(Strings.T("efi.stage.note"), Theme.Small, Theme.Dim, efi.Inner));
+            if (d != null && d.EfiDisks.Count > 1)
+            {
+                efi.Add(Ui.Label(Strings.T("efi.disk"), Theme.Small, Theme.Dim, efi.Inner));
+                efiDiskCombo = new ComboBox
+                {
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    Width = efi.Inner,
+                    Font = Theme.Body,
+                    BackColor = Theme.CardHi,
+                    ForeColor = Theme.Text,
+                    Enabled = efiBox.Checked,
+                };
+                int wantedDisk = _efiTargetDisk ?? d.EfiSelectedDisk;
+                int selIdx = 0;
+                for (int di = 0; di < d.EfiDisks.Count; di++)
+                {
+                    efiDiskCombo.Items.Add(d.EfiDisks[di].Label);
+                    if (d.EfiDisks[di].DiskNumber == wantedDisk) selIdx = di;
+                }
+                efiDiskCombo.SelectedIndex = selIdx;
+                var disksCopy = d.EfiDisks.ToArray();
+                efiDiskCombo.SelectedIndexChanged += (s, e) =>
+                {
+                    int idx = efiDiskCombo.SelectedIndex;
+                    if (idx >= 0 && idx < disksCopy.Length) _efiTargetDisk = disksCopy[idx].DiskNumber;
+                };
+                efi.Add(efiDiskCombo);
+            }
 
             // The bar flows right to left, so the first button added is the rightmost: the primary action takes the
             // place the eye and the mouse go to first, and the dismissive one stands away from it.
@@ -1360,6 +1397,7 @@ namespace AmdgpuWddmSetup
             args.AddRange(InstallFlow.WallpaperArguments(_wallpaper));
             args.AddRange(InstallFlow.BootLogoArguments(_bootLogo));
             args.AddRange(InstallFlow.EfiStageArguments(_efiStage));
+            args.AddRange(InstallFlow.EfiTargetDiskArguments(_efiStage, _efiTargetDisk));
             if (_flow == "repair") args.Add("-Repair");
             args.AddRange(InstallFlow.ContinuationArguments(_flow));
             // Pressing Install is the consent, so the switches that used to carry a user's answer

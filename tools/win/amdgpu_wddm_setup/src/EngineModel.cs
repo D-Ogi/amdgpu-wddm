@@ -20,12 +20,21 @@ namespace AmdgpuWddmSetup
         public bool Present;
     }
 
+    public sealed class EfiDiskChoice
+    {
+        public int DiskNumber;
+        public string Label, BusType, PartitionStyle;
+        public bool IsOsBootDisk, HasWindowsBootManager, HasStage;
+    }
+
     public sealed class EngineDecision
     {
         public string Action, InstalledVersion, PackageVersion, Phase, FirmwareSource, FirmwareDir, SecureBoot, BitLocker;
         public string[] Consents = new string[0], Notes = new string[0], CompatibilityReasons = new string[0];
         public int Restarts;
         public bool CompatibilityOk, SystemTuning, EfiStage;
+        public int EfiSelectedDisk = -1;
+        public readonly List<EfiDiskChoice> EfiDisks = new List<EfiDiskChoice>();
         // The two shortcut answers the engine would act on: its own command line, or the answer an earlier run of
         // the same install saved. Both are on where the engine says nothing about them.
         public bool StartMenuShortcut = true, DesktopShortcut = true;
@@ -132,10 +141,24 @@ namespace AmdgpuWddmSetup
                         FirmwareSource = Json.Str(e, "firmware_source"), FirmwareDir = Json.Str(e, "firmware_dir"), Notes = Json.Strs(e, "notes"),
                         SecureBoot = Json.Str(e, "secure_boot"), BitLocker = Json.Str(e, "bitlocker"),
                         SystemTuning = Json.Bool(e, "system_tuning"), EfiStage = Json.Bool(e, "efi_stage"),
+                        EfiSelectedDisk = Json.Int(e, "efi_selected_disk", -1),
                         StartMenuShortcut = Json.BoolOr(e, "start_menu_shortcut", true), DesktopShortcut = Json.BoolOr(e, "desktop_shortcut", true),
                         Wallpaper = Json.BoolOr(e, "wallpaper", true), BootLogo = Json.BoolOr(e, "boot_logo", true),
                         CompatibilityOk = c != null && Json.Bool(c, "ok"), CompatibilityReasons = Json.Strs(c, "reasons"),
                     };
+                    foreach (var disk in Json.Arr(e, "efi_disks").OfType<IDictionary<string, object>>())
+                    {
+                        Decision.EfiDisks.Add(new EfiDiskChoice
+                        {
+                            DiskNumber = Json.Int(disk, "disk_number", -1),
+                            Label = Json.Str(disk, "label") ?? "",
+                            BusType = Json.Str(disk, "bus_type") ?? "",
+                            PartitionStyle = Json.Str(disk, "partition_style") ?? "",
+                            IsOsBootDisk = Json.Bool(disk, "is_os_boot_disk"),
+                            HasWindowsBootManager = Json.Bool(disk, "has_windows_boot_manager"),
+                            HasStage = Json.Bool(disk, "has_stage"),
+                        });
+                    }
                     break;
                 case "settings-plan":
                     var s = Json.Obj(e, "summary");
@@ -229,8 +252,8 @@ namespace AmdgpuWddmSetup
 
         static readonly HashSet<string> Known = new HashSet<string>(StringComparer.Ordinal)
         {
-            "result.dry-run-complete", "result.dry-run-verify", "result.already", "result.restart-test-signing", "result.restart-driver",
-            "result.installed-restart", "result.testsigning-not-active", "result.testsigning-secureboot", "result.restart-still-pending",
+            "result.dry-run-complete", "result.dry-run-verify", "result.already", "result.restart-test-signing", "result.restart-efi-cks", "result.restart-driver",
+            "result.installed-restart", "result.testsigning-not-active", "result.testsigning-secureboot", "result.efi-stage-failed", "result.restart-still-pending",
             "result.verify-before-restart", "result.verified", "result.verified-with-warnings", "result.preflight-refused",
             "result.preflight-error", "result.needs-admin", "result.package-damaged", "result.firmware-folder-bad",
             "result.firmware-unreachable", "result.prepare-destination", "result.busy", "result.verify-failed", "result.step-failed",

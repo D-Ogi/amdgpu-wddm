@@ -381,3 +381,9 @@ apply.driver-handoff.title|mt|c9b3acf3|A atualização inclui um novo driver
 apply.driver-handoff.body|mt|ebef72f8|Agora o Setup abre o instalador da nova versão. Siga-o até o fim; o Windows reinicia durante a instalação. Se o novo driver não iniciar duas vezes, o driver anterior volta sozinho.
 apply.failed.title|mt|e3b2ad5f|A atualização não terminou
 apply.failed.body|mt|f7d37c9d|A atualização parou antes de terminar, e a versão deste computador continua em uso. Tente de novo ou baixe a versão completa na página da versão e instale-a.
+plan.change.efi-cks|mt|cc2c364f|O Nagi EFI inicia antes do Windows para ativar TPM 2.0, Secure Boot, IOMMU e todos os núcleos da CPU. O modo de teste do Windows permanece desativado.
+efi.disk|mt|4ae850c9|Disco do sistema de destino para o Nagi EFI
+result.restart-efi-cks.title|mt|89bbdc47|Reinicie o Windows para ativar o Nagi EFI
+result.restart-efi-cks.body|mt|2dc5e00b|O Nagi EFI ativa TPM 2.0, Secure Boot, IOMMU e todos os núcleos da CPU na próxima inicialização para que o Windows carregue o driver assinado sem o modo de teste. Após entrar novamente, a instalação continua sozinha.
+result.efi-stage-failed.title|mt|a27982ab|Não foi possível configurar o Nagi EFI
+result.efi-stage-failed.body|mt|7a833e81|A instalação não conseguiu gravar o Nagi EFI nem sua política de segurança na partição do sistema. Verifique se o disco selecionado possui uma partição de sistema EFI acessível ou desative o Nagi EFI para usar o modo de teste do Windows.

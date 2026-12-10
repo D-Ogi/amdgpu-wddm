@@ -1491,3 +1491,4 @@ efi.failed|mt|b54b6f1d|A atualizacao do estagio nao foi concluida.
 efi.cancelled|mt|fa2572d7|Cancelado: permissao de administrador nao concedida.
 efi.reading|mt|818f9ffc|Lendo estado do estagio de inicializacao...
 efi.read-failed|mt|fad611ec|Nao foi possivel ler o estado do estagio.
+efi.disk|mt|7cbabb51|Disco do sistema de destino
