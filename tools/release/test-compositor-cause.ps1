@@ -222,6 +222,49 @@ $localizedEvt = [pscustomobject]@{
 $locKind = Get-CompositorEventKind -Entry $localizedEvt -DeviceName $f.device_name -InstanceId $f.instance_id
 Check ($null -ne $locKind -and $locKind.kind -eq 'fault' -and $locKind.module -eq 'dwmcore.dll') 'event 1000: locale-independent Properties[3].Value yields faulting module dwmcore.dll'
 
+# End-to-end Read-CompositorStartCause: preserves EventRecord.Properties through projection on localized Event ID 1000.
+$locDir = Join-Path ([IO.Path]::GetTempPath()) ('bc250-cc-loc-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($locDir)
+try {
+    $deEvt = [pscustomobject]@{
+        TimeCreated = $boot1.AddSeconds(12)
+        ProviderName = 'Application Error'
+        Id = 1000
+        Message = 'Name der fehlerhaften Anwendung: Desktopfenster-Manager, Version: 10.0.26100.1; Fehlermodul: unbekannt'
+        Properties = @(
+            [pscustomobject]@{ Value = 'dwm.exe' },
+            [pscustomobject]@{ Value = '10.0.26100.1' },
+            [pscustomobject]@{ Value = '0x12345678' },
+            [pscustomobject]@{ Value = 'dwmcore.dll' }
+        )
+    }
+    $locReader = {
+        param($query, $limit)
+        if ($query.LogName -eq 'Application' -and $query.ProviderName -eq 'Application Error' -and $query.Id -eq 1000) {
+            return @($deEvt)
+        }
+        return @()
+    }
+    $capturedReading = $null
+    $locCause = & {
+        $origFn = ${function:Get-CompositorEventReading}
+        function Get-CompositorEventReading {
+            param([AllowNull()][AllowEmptyCollection()]$Events, [AllowNull()]$BootUtc, [AllowNull()][string]$DeviceName, [AllowNull()][string]$InstanceId)
+            $res = & $origFn -Events $Events -BootUtc $BootUtc -DeviceName $DeviceName -InstanceId $InstanceId
+            $script:CapturedLocReading = $res
+            return $res
+        }
+        Read-CompositorStartCause -BootUtc $boot1 -Record $rec1 -ProblemCode 43 -InstanceId $f.instance_id `
+            -DeviceName $f.device_name -DriverDirectory $locDir -EventReader $locReader
+    }
+    $hasFaultLine = @($locCause.lines | Where-Object { $_ -like '* fault (Application Error id 1000):*' }).Count -eq 1
+    Check ($hasFaultLine -and $null -ne $script:CapturedLocReading -and $script:CapturedLocReading.faults -eq 1 -and
+        ((@($script:CapturedLocReading.fault_modules) -join ',') -ceq 'dwmcore.dll')) `
+        'Read-CompositorStartCause: preserves Properties on localized Event ID 1000 and classifies dwmcore.dll end-to-end'
+} finally {
+    Remove-Item -LiteralPath $locDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($fail) { "FAIL: $fail check(s)"; exit 1 }
 'PASS: all checks'
 exit 0

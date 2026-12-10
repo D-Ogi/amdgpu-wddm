@@ -1548,8 +1548,14 @@ function New-RestorePoint {
     Set-StateValue $state 'restore_point_attempted' (-not $script:DryRunMode)
 }
 
-if ($state.phase -eq 'efi-cks-pending' -and [bool]$NoEfiStage) {
-    Write-Info 'EFI stage: -NoEfiStage requested while in efi-cks-pending; resetting Phase 1 to test-signing path'
+$revertedPendingEfiStage = $false
+$abandonPendingEfiCks = ($state.phase -eq 'efi-cks-pending') -and (
+    [bool]$NoEfiStage -or
+    ($efiCksTakeover -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
+)
+if ($abandonPendingEfiCks) {
+    $abandonWhy = $(if ([bool]$NoEfiStage) { '-NoEfiStage requested' } else { 'takeover package does not stage EFI+CKS' })
+    Write-Info "EFI stage: $abandonWhy while in efi-cks-pending; resetting Phase 1 to test-signing path"
     if ($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
         $revertDisk = -1
         if ($state.efi_stage -is [Collections.IDictionary] -and $state.efi_stage.Contains('disk_number') -and $null -ne $state.efi_stage['disk_number']) {
@@ -1558,7 +1564,7 @@ if ($state.phase -eq 'efi-cks-pending' -and [bool]$NoEfiStage) {
             try { $revertDisk = [int]$state.efi_stage.disk_number } catch { $revertDisk = -1 }
         }
         try {
-            $revDesc = 'revert pending EFI stage boot entry and stage files before switching to test signing (-NoEfiStage)'
+            $revDesc = "revert pending EFI stage boot entry and stage files before switching to test signing ($abandonWhy)"
             $revRes = $null
             if ($script:DryRunMode) {
                 [void](Invoke-Change $revDesc { })
@@ -1574,6 +1580,7 @@ if ($state.phase -eq 'efi-cks-pending' -and [bool]$NoEfiStage) {
         }
         Set-StateValue $state 'efi_stage' $null
     }
+    $revertedPendingEfiStage = $true
     Save-Phase 'new'
 } elseif ($state.phase -eq 'efi-cks-pending' -and $efiCksTakeover) {
     Save-Phase 'new'
@@ -1586,8 +1593,8 @@ if ($state.phase -eq 'new') {
     Set-StateValue $state 'install_root' $InstallRoot
     Set-StateValue $state 'package_version' $script:Manifest.version
     New-RestorePoint
-    Set-StateValue $state 'kernel_trust_route' ([string]$script:KernelTrust.route)
-    if ($script:KernelTrust.route -eq 'custom-kernel-signers') {
+    Set-StateValue $state 'kernel_trust_route' $(if ($revertedPendingEfiStage) { 'test-signing' } else { [string]$script:KernelTrust.route })
+    if ($script:KernelTrust.route -eq 'custom-kernel-signers' -and -not $revertedPendingEfiStage) {
         Write-Info "Secure Boot is on and a signed Code Integrity policy is active: no test signing, no restart before the install ($($script:KernelTrust.policy_name))"
         if ($script:TestSigningConfigured -or $script:TestSigningActive) {
             Disable-TestSigningForCks 'Custom Kernel Signers is active'

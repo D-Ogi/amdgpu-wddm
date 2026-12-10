@@ -364,8 +364,9 @@ function Read-CompositorStartCause {
             try {
                 foreach ($e in @(& $EventReader $filter $script:CompositorMaxEvents)) {
                     if ($null -eq $e) { continue }
+                    $props = $(if ($e.PSObject.Properties['Properties'] -and $null -ne $e.Properties) { @($e.Properties) } else { $null })
                     [void]$events.Add([pscustomobject]@{ TimeCreated = (ConvertTo-CompositorUtc $e.TimeCreated); LogName = $q.log
-                        ProviderName = [string]$e.ProviderName; Id = [int]$e.Id; Message = [string]$e.Message })
+                        ProviderName = [string]$e.ProviderName; Id = [int]$e.Id; Message = [string]$e.Message; Properties = $props })
                 }
             } catch {
                 if ([string]$_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*' -and [string]$_.Exception.Message -notmatch 'No events were found') {

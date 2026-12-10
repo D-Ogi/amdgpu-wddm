@@ -785,7 +785,7 @@ Check ($installText -match '\$script:KernelTrust = Read-KernelTrustRoute -Secure
 Check ($installText -match "'secureboot\.kernel-signers'") 'install.ps1: Secure Boot on with a policy is its own check id'
 Check ($installText -match "'testsigning\.not-needed'") 'install.ps1: the test signing line says that test mode is not needed on that route'
 Check ($installText -match "Set-StateValue \`$state 'kernel_trust_route'") 'install.ps1: phase 1 keeps the route in the state'
-Check ($installText -match "if \(\`$script:KernelTrust\.route -eq 'custom-kernel-signers'\) \{[^\n]*\n[^\n]*no test signing") 'install.ps1: phase 1 goes to phase 2 without test signing on that route'
+Check ($installText -match "if \(\`$script:KernelTrust\.route -eq 'custom-kernel-signers' -and -not \`$revertedPendingEfiStage\) \{[^\n]*\n[^\n]*no test signing") 'install.ps1: phase 1 goes to phase 2 without test signing on that route'
 Check ($installText -match '-KernelTrust \(\[string\]\$state\.kernel_trust_route\)') 'install.ps1: verify gives the saved route to the start state'
 
 $cerPath = 'C:\pkg dir\payload\cert\amdgpu-wddm-release.cer'

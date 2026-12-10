@@ -826,9 +826,94 @@ try {
     Check ($uninstText -match '-TargetDisk \$efiTargetDisk') 'uninstall.ps1 passes recorded disk_number via -TargetDisk to Invoke-EfiStageRevert'
     Check ($installText -match '\$alreadyStagedInPhase1\s*=\s*\(-not \$Repair\b') 'install.ps1 does not skip EFI stage on -Repair'
     Check (([regex]::Matches($installText, 'Resolve-EfiSbWindowsValue')).Count -ge 2) 'install.ps1 uses Resolve-EfiSbWindowsValue in both Phase 1 and Phase 2'
-    Check ($installText -match 'if\s*\(\$state\.phase\s*-eq\s*''efi-cks-pending''\s*-and\s*\[bool\]\$NoEfiStage\)') 'install.ps1 recovers from efi-cks-pending when -NoEfiStage is passed'
-    Check ($installText -match 'elseif\s*\(\$state\.phase\s*-eq\s*''efi-cks-pending''\s*-and\s*\$efiCksTakeover\)') 'install.ps1 re-runs Phase 1 on package takeover of efi-cks-pending'
+    Check ($installText -match '\$revertedPendingEfiStage\s*=\s*\$false') 'install.ps1 tracks revertedPendingEfiStage across efi-cks-pending abandonment'
+    Check ($installText -match 'if\s*\(\$script:KernelTrust\.route\s*-eq\s*''custom-kernel-signers''\s*-and\s*-not\s*\$revertedPendingEfiStage\)') 'install.ps1 guards Phase 1 CKS shortcut against revertedPendingEfiStage'
     Check ($installText -match 'if\s*\(\[string\]\$state\.efi_stage\.media_route\s*-eq\s*''mbr-usb''\)') 'install.ps1 skips Invoke-EfiStageConfirmAndPromote for mbr-usb'
+
+    # Trailing newline rejected by \z anchor in CksPolicyNameRegex.
+    Check (-not [AmdgpuWddm.EfiStage]::IsValidCksPolicyFileName(($cipName + "`n"))) 'IsValidCksPolicyFileName rejects trailing newline (\z anchor)'
+
+    # uninstall.cmd captures paths before setlocal enabledelayedexpansion (safe for ! and & in paths).
+    $uninstCmdText = [IO.File]::ReadAllText((Join-Path $Installer 'uninstall.cmd'), [Text.Encoding]::ASCII)
+    $iPs1Var = $uninstCmdText.IndexOf('set "AMDGPU_WDDM_PS1=%~dp0installer\uninstall.ps1"')
+    $iDelayed = $uninstCmdText.IndexOf('setlocal enabledelayedexpansion')
+    Check ($iPs1Var -gt 0 -and $iDelayed -gt $iPs1Var -and $uninstCmdText -match '-File "!AMDGPU_WDDM_PS1!"') 'uninstall.cmd captures paths before setlocal enabledelayedexpansion'
+
+    # Mocked execution of the real install.ps1 efi-cks-pending recovery + Phase 1 route-selection block.
+    $p1RecoveryMatch = [regex]::Match($installText, '(?ms)^\$revertedPendingEfiStage\s*=\s*\$false.*?^\s+if\s*\(\$script:KernelTrust\.route\s*-eq\s*''custom-kernel-signers''\s*-and\s*-not\s*\$revertedPendingEfiStage\)\s*\{.*?^\s+\}\s*elseif\s*\(\$script:TestSigningActive[^\r\n]+\)\s*\{.*?^\s+\}\s*else\s*\{')
+    Check ($p1RecoveryMatch.Success) 'install.ps1 contains efi-cks-pending recovery and Phase 1 trust-route block'
+    if ($p1RecoveryMatch.Success) {
+        function Invoke-MockEfiCksRecovery {
+            param([bool]$NoEfi, [bool]$Takeover, [bool]$HasEfiKit, [string]$KernelRoute, [bool]$TsActive = $false)
+            $script:DryRunMode = $false
+            $script:KernelTrust = [pscustomobject]@{ route = $KernelRoute; policy_name = 'test-cks' }
+            $script:TestSigningConfigured = $false
+            $script:TestSigningActive = $TsActive
+            $script:DeviceService = 'BasicDisplay'
+            $script:Manifest = [pscustomobject]@{ version = '0.7.250-new' }
+            $script:EfiStageSelected = $HasEfiKit
+            $script:HasFullCksKit = $HasEfiKit
+            $script:EfiStagePayload = $(if ($HasEfiKit) { [pscustomobject]@{ Version = '0.7.250-new' } } else { $null })
+            $InstallRoot = 'C:\Program Files\amdgpu-wddm'
+            $NoEfiStage = [switch]$NoEfi
+            $efiCksTakeover = $Takeover
+            $state = [pscustomobject]@{
+                phase = 'efi-cks-pending'
+                efi_stage = [pscustomobject]@{ disk_number = 1; media_route = 'gpt-nvme' }
+            }
+            $script:MockRevertCalls = New-Object System.Collections.ArrayList
+            $script:MockDisableCalls = 0
+            $script:MockSavedPhases = New-Object System.Collections.ArrayList
+            $script:MockBranch = 'none'
+            function Write-Info([string]$m) { }
+            function Write-Warn2([string]$m) { }
+            function Enter-Stage([string]$id, [string]$t) { }
+            function New-RestorePoint { }
+            function Invoke-Change([string]$d, [scriptblock]$b) { & $b }
+            function Invoke-EfiStageRevert {
+                param($ConfirmRemoveTpmState, $TargetDisk = -1, $DryRun)
+                [void]$script:MockRevertCalls.Add([int]$TargetDisk)
+                return [pscustomobject]@{ ok = $true; refusal = $null }
+            }
+            function Disable-TestSigningForCks([string]$r) { $script:MockDisableCalls++ }
+            function Set-StateValue($Obj, [string]$Key, $Val) {
+                if ($Obj.PSObject.Properties[$Key]) { $Obj.$Key = $Val }
+                else { $Obj | Add-Member -MemberType NoteProperty -Name $Key -Value $Val }
+            }
+            function Save-Phase([string]$p) {
+                Set-StateValue $state 'phase' $p
+                [void]$script:MockSavedPhases.Add($p)
+            }
+            # Complete the extracted else { with a branch marker and closing braces for Phase 1.
+            $snippet = $p1RecoveryMatch.Value + "`n        `$script:MockBranch = 'enable-trust-and-restart'`n    }`n}"
+            . ([scriptblock]::Create($snippet))
+            return [pscustomobject]@{
+                reverted = $revertedPendingEfiStage
+                revert_disks = @($script:MockRevertCalls.ToArray())
+                efi_stage = $state.efi_stage
+                phase = $state.phase
+                saved_phases = @($script:MockSavedPhases.ToArray())
+                disable_ts_calls = $script:MockDisableCalls
+                branch = $script:MockBranch
+                kernel_route = $state.kernel_trust_route
+            }
+        }
+
+        $rNoEfiOnCks = Invoke-MockEfiCksRecovery -NoEfi $true -Takeover $false -HasEfiKit $false -KernelRoute 'custom-kernel-signers'
+        Check ($rNoEfiOnCks.reverted -and (@($rNoEfiOnCks.revert_disks) -join ',') -ceq '1' -and $null -eq $rNoEfiOnCks.efi_stage `
+            -and $rNoEfiOnCks.disable_ts_calls -eq 0 -and $rNoEfiOnCks.branch -ceq 'enable-trust-and-restart' -and $rNoEfiOnCks.kernel_route -ceq 'test-signing') `
+            'efi-cks-pending + -NoEfiStage during active CKS boot reverts EFI stage, skips CKS shortcut, and falls through to enable testsigning'
+
+        $rTakeoverNoEfi = Invoke-MockEfiCksRecovery -NoEfi $false -Takeover $true -HasEfiKit $false -KernelRoute 'custom-kernel-signers'
+        Check ($rTakeoverNoEfi.reverted -and (@($rTakeoverNoEfi.revert_disks) -join ',') -ceq '1' -and $null -eq $rTakeoverNoEfi.efi_stage `
+            -and $rTakeoverNoEfi.disable_ts_calls -eq 0 -and $rTakeoverNoEfi.branch -ceq 'enable-trust-and-restart' -and $rTakeoverNoEfi.kernel_route -ceq 'test-signing') `
+            'efi-cks-pending takeover by non-EFI/SkipEfiStage package reverts EFI stage and falls through to test-signing'
+
+        $rTakeoverFullEfi = Invoke-MockEfiCksRecovery -NoEfi $false -Takeover $true -HasEfiKit $true -KernelRoute 'test-signing' -TsActive $true
+        Check ((-not $rTakeoverFullEfi.reverted) -and @($rTakeoverFullEfi.revert_disks).Count -eq 0 -and $null -ne $rTakeoverFullEfi.efi_stage `
+            -and $rTakeoverFullEfi.branch -ceq 'enable-trust-and-restart' -and (@($rTakeoverFullEfi.saved_phases) -contains 'new')) `
+            'efi-cks-pending takeover by full EFI+CKS package resets to new without reverting and re-stages Phase 1'
+    }
 
     # efi_target_disk round-trip through Get-InstallInputs / Save-InstallInputs / Clear-InstallInputs.
     $inState = [pscustomobject]@{

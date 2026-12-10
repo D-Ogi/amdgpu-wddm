@@ -704,7 +704,7 @@ namespace AmdgpuWddm
     public static class EfiStage
     {
         static readonly Regex GuidRegex = new Regex(@"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}");
-        static readonly Regex CksPolicyNameRegex = new Regex(@"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip$");
+        static readonly Regex CksPolicyNameRegex = new Regex(@"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip\z");
 
         public static bool IsValidCksPolicyFileName(string fileName)
         {
@@ -2151,6 +2151,7 @@ namespace AmdgpuWddm
                 string metaPath = Path.Combine(CombineEspPath(espRoot, EfiStageConstants.StageRelDir), EfiStageConstants.MetadataFileName);
                 if (File.Exists(metaPath))
                 {
+                    string metaTmp = null;
                     try
                     {
                         var files = InspectEspFiles(espRoot);
@@ -2158,12 +2159,15 @@ namespace AmdgpuWddm
                         {
                             string json = BuildMetadataJson(files.InstalledVersion, files.StageSha256, files.DbEslSha256,
                                 files.DbxEslSha256, files.RecordedMediaRoute, files.RecordedOptions, fileName);
-                            string metaTmp = metaPath + ".tmp-" + Guid.NewGuid().ToString("N");
+                            metaTmp = metaPath + ".tmp-" + Guid.NewGuid().ToString("N");
                             File.WriteAllText(metaTmp, json, new UTF8Encoding(false));
                             File.Replace(metaTmp, metaPath, null);
                         }
                     }
-                    catch (Exception) { }
+                    catch (Exception)
+                    {
+                        try { if (!string.IsNullOrEmpty(metaTmp) && File.Exists(metaTmp)) File.Delete(metaTmp); } catch (Exception) { }
+                    }
                 }
                 res.Ok = true;
                 res.Mutated = true;
