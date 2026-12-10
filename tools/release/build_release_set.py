@@ -59,9 +59,9 @@ ARG_PLACEHOLDERS = {"src", "out", "tmp", "root", "jobs", "version", "flavour", "
 LITERAL_PLACEHOLDERS = ("jobs", "version", "flavour")
 # A test may also name its own output directory and the recipe tree.
 TEST_PLACEHOLDERS = ARG_PLACEHOLDERS | {"testout", "recipe"}
-# The compilers each kind of build may name (the compiler policy): clang-cl is the default of user-mode code, msvc in
-# user mode needs a reason in the row, and the kernel driver is evaluated on its own (WDK, msvc).
-KIND_COMPILERS = {"user": ("clang-cl", "msvc"), "kernel": ("msvc",), "managed": ("csc",), "data": ("none",)}
+# The compilers each kind of build may name (the compiler policy): clang-cl is the default of user-mode code, msvc and
+# llvm-mingw in user mode need a reason in the row, and the kernel driver is evaluated on its own (WDK, msvc).
+KIND_COMPILERS = {"user": ("clang-cl", "msvc", "llvm-mingw"), "kernel": ("msvc",), "managed": ("csc",), "data": ("none",)}
 # Words that say an AI agent or model wrote or co-wrote a commit. No AI agent appears as author or co-author in the
 # public repositories. Qwen and Llama are left out on purpose: they are the models this project
 # runs on the GPU, so their names are the subject of a measurement, not an author. The file name CLAUDE.md is the
@@ -439,9 +439,9 @@ def entry_artifacts(entry):
     return files
 
 
-# The recipe that builds the KMD compiles its version resource into the image (versioninfo.json "built"), so a KMD
-# of another release is never stamped again: the row is built.
-NO_RESTAMP_RECIPES = ("driver/kmd/build.ps1",)
+# The recipes that compile their version resources into the image (versioninfo.json "built") are never stamped again:
+# a build for another release builds the row.
+NO_RESTAMP_RECIPES = ("driver/kmd/build.ps1", "driver/tpm/filter/build.ps1")
 
 
 def restamp_refusal(row):
@@ -1001,8 +1001,8 @@ def compiler_findings(build, params):
     found = []
     if c not in KIND_COMPILERS[kind]:
         found.append(f"{rid}: compiler {c} is not one of a {kind} build ({', '.join(KIND_COMPILERS[kind])})")
-    if kind == "user" and c == "msvc" and not build.get("compiler_reason"):
-        found.append(f"{rid}: a user-mode build with msvc needs 'compiler_reason': compatibility, correctness or a "
+    if kind == "user" and c in ("msvc", "llvm-mingw") and not build.get("compiler_reason"):
+        found.append(f"{rid}: a user-mode build with {c} needs 'compiler_reason': compatibility, correctness or a "
                      f"measured advantage (compiler policy)")
     args = list(build["args"])
     lower = [a.lower() for a in args]
@@ -1026,13 +1026,13 @@ def compiler_findings(build, params):
         else:
             if given is not None:
                 found.append(f"{rid}: the arguments pass -Compiler, which {build['recipe']} does not take")
-            if c == "clang-cl":
-                found.append(f"{rid}: clang-cl must be named on the recipe's command line, and {build['recipe']} "
+            if c in ("clang-cl", "llvm-mingw"):
+                found.append(f"{rid}: {c} must be named on the recipe's command line, and {build['recipe']} "
                              f"has no -Compiler parameter")
         if c == "msvc" and "msvcreason" in names and not (value_of("-msvcreason") or "").strip():
             found.append(f"{rid}: {build['recipe']} asks -MsvcReason for an msvc build, and the row passes none")
-    elif c == "clang-cl":
-        found.append(f"{rid}: {build['recipe']} is no PowerShell recipe, so clang-cl cannot be named on its "
+    elif c in ("clang-cl", "llvm-mingw"):
+        found.append(f"{rid}: {build['recipe']} is no PowerShell recipe, so {c} cannot be named on its "
                      f"command line")
     for a in args:
         if re.search(r"-march[=:]znver2\b", a, re.I):

@@ -7607,6 +7607,59 @@
         }
       ],
       "workspace_from_kits": false
+    },
+    {
+      "recipe": "driver/tpm/filter/build.ps1",
+      "commit": "e82599200f94f14dafec283be31a8c1682e489ed",
+      "bindings": {
+        "driver/tpm/filter/build.ps1": "7b8ac8069b105c6292653189d5b27b0ab4d975e6",
+        "driver/tpm": "9c81e75167ae448b7c8c476d0508c75a7d0fd20c",
+        "driver/common/board": "af38b6caa9a8a18ee403bce6284ab7a11034d4ae",
+        "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
+        "driver/kmd/bc250kmd.inf": "79d315ceea4aabd84938da6238a60ab198f84887"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.wdk.x64"
+          ]
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
+      "recipe": "driver/tpm/core/build.ps1",
+      "commit": "e82599200f94f14dafec283be31a8c1682e489ed",
+      "bindings": {
+        "driver/tpm/core/build.ps1": "8e036038943c95d110216a7ddd7b1713e8b8b8ef",
+        "driver/tpm": "9c81e75167ae448b7c8c476d0508c75a7d0fd20c",
+        "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
+        "driver/kmd/bc250kmd.inf": "79d315ceea4aabd84938da6238a60ab198f84887"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-mingw-20261020-ucrt-x86_64/bin/x86_64-w64-mingw32-clang.exe",
+          "required": true,
+          "parameter": "Clang",
+          "parent": 2
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-core-check/src",
+          "required": true,
+          "parameter": "Libtpms"
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-core-check/ossl-out",
+          "required": true,
+          "parameter": "OpenSsl"
+        }
+      ],
+      "workspace_from_kits": false
     }
   ]
 }

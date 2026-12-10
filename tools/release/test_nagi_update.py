@@ -102,7 +102,11 @@ class NagiUpdateTest(unittest.TestCase):
         self.assertEqual(k("payload/kmd/bc250kmd.sys"), "driver")
         self.assertEqual(k("payload/tools/bc250kmd_cli.exe"), "driver")
         self.assertEqual(k("payload/kmd/amdgpu-state.bin"), "driver")
-        for none in ("payload/kmd/bc250kmd.inf", "payload/kmd/bc250kmd.cat", "payload/cert/x.cer", "README.md",
+        self.assertEqual(k("payload/tpm/driver/tpmserv.sys"), "driver")
+        self.assertEqual(k("payload/tpm/tpmcored.exe"), "driver")
+        for none in ("payload/kmd/bc250kmd.inf", "payload/kmd/bc250kmd.cat",
+                     "payload/tpm/driver/tpmserv.inf", "payload/tpm/driver/tpmserv.cat",
+                     "payload/cert/x.cer", "README.md",
                      "licenses/MIT.txt", "compatibility.json", "manifest.json", "NOTICE"):
             self.assertIsNone(k(none), none)
         # A document inside a folder is part of its kind: only the documents of the package root stay out.
