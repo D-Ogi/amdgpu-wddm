@@ -8,12 +8,17 @@ param(
     [Parameter(Mandatory)][string]$Kits,
     [Parameter(Mandatory)][string]$Out,
     [string]$KitVersion = '10.0.26100.0',
+    [string]$PackageVersion = '',
+    [ValidateSet('release', 'lab')][string]$Flavour = 'release',
     [string]$CertSubject = 'CN=BC-250 lab test signing',
+    [switch]$NoSign,
     [switch]$CompileOnly
 )
 $ErrorActionPreference = 'Stop'
+$Flavour = $Flavour.ToLowerInvariant()
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tpm = Split-Path $here
+$repo = Split-Path (Split-Path $tpm)
 $wdk = Join-Path $Kits 'microsoft.windows.wdk.x64\c'
 $sdk = Join-Path $Kits 'microsoft.windows.sdk.cpp\c'
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
@@ -31,6 +36,20 @@ function Invoke-Tool([string]$exe, [string[]]$argv) {
 }
 
 $env:INCLUDE = ''; $env:LIB = ''
+$res = ''
+if ($PackageVersion) {
+    Write-Host 'version resource'
+    $header = Join-Path $obj 'version-stamp.h'
+    & python -B (Join-Path $repo 'tools\build\versionstamp.py') rc-header --version $PackageVersion `
+        --inf (Join-Path $repo 'driver\kmd\bc250kmd.inf') --name 'tpmserv.sys' --out $header --flavour $Flavour |
+        ForEach-Object { Write-Host "  $_" }
+    if ($LASTEXITCODE) { throw "version-stamp.h: versionstamp.py refused $PackageVersion ($Flavour)" }
+    $res = Join-Path $obj 'tpmserv.res'
+    Remove-Item $res -Force -ErrorAction SilentlyContinue
+    Invoke-Tool (Join-Path $sdk "bin\$KitVersion\x64\rc.exe") @('/nologo', "/fo$res", "/I$obj",
+        "/I$sdk\Include\$KitVersion\um", "/I$sdk\Include\$KitVersion\shared", (Join-Path $here 'tpmserv.rc'))
+    if (-not (Test-Path -LiteralPath $res)) { throw "rc.exe wrote no $res" }
+}
 $kmdf = '1.33'
 $clFlags = @('/nologo', '/c', '/kernel', '/GS-', '/W4', '/WX', '/we4013', '/we4020', '/we4024', '/O2', '/Zi', '/Zp8', '/GF', '/Gy',
     '/Brepro', '/wd4201', '/wd4214', '/TC',
@@ -43,14 +62,20 @@ $clFlags = @('/nologo', '/c', '/kernel', '/GS-', '/W4', '/WX', '/we4013', '/we40
 Write-Host 'compile'
 Invoke-Tool (Join-Path $bin 'cl.exe') ($clFlags + @((Join-Path $here 'tpmserv.c'), (Join-Path $tpm 'crb.c'), (Join-Path $tpm 'handoff.c'), (Join-Path (Split-Path $tpm) 'common\board\board_identity.c')))
 Write-Host 'link'
-Invoke-Tool (Join-Path $bin 'link.exe') @('/nologo', '/DRIVER', '/SUBSYSTEM:NATIVE,10.00', '/ENTRY:FxDriverEntry', '/NODEFAULTLIB',
+Invoke-Tool (Join-Path $bin 'link.exe') (@('/nologo', '/DRIVER', '/SUBSYSTEM:NATIVE,10.00', '/ENTRY:FxDriverEntry', '/NODEFAULTLIB',
     '/RELEASE', '/DEBUG', '/OPT:REF', '/OPT:ICF', '/MACHINE:X64', '/Brepro', '/PDBALTPATH:%_PDB%',
     "/LIBPATH:$wdk\Lib\$KitVersion\km\x64", "/LIBPATH:$wdk\Lib\wdf\kmdf\x64\$kmdf",
     'wdfdriverentry.lib', 'wdfldr.lib', 'aux_klib.lib', 'wdmsec.lib', 'ntoskrnl.lib', 'hal.lib',
     'bufferoverflowfastfailk.lib', 'libcntpr.lib',
-    "/OUT:$pkg\tpmserv.sys", "/PDB:$Out\tpmserv.pdb", "$obj\tpmserv.obj", "$obj\crb.obj", "$obj\handoff.obj", "$obj\board_identity.obj")
+    "/OUT:$pkg\tpmserv.sys", "/PDB:$Out\tpmserv.pdb", "$obj\tpmserv.obj", "$obj\crb.obj", "$obj\handoff.obj", "$obj\board_identity.obj") +
+    @($res | Where-Object { $_ }))
 '  {0}  tpmserv.sys (unsigned)' -f (Get-FileHash "$pkg\tpmserv.sys").Hash
 if ($CompileOnly) { return }
+if ($NoSign) {
+    Copy-Item -LiteralPath (Join-Path $here 'tpmserv.inf') -Destination (Join-Path $pkg 'tpmserv.inf') -Force
+    Get-ChildItem $pkg -File | ForEach-Object { '{0,9}  {1}  {2}' -f $_.Length, (Get-FileHash $_.FullName).Hash.Substring(0, 8), $_.Name }
+    return
+}
 
 # DriverVer changes with each build: the driver store keys a package by its INF, and an INF with the same bytes as
 # an installed package is "already in the system", so pnputil keeps the old binary (servicer kit r8, 2026-11-14). The

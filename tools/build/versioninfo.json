@@ -27,12 +27,16 @@
     "vadd.exe": "amdgpu-wddm HIP self-check (experimental)",
     "amdhip64_7.dll": "amdgpu-wddm HIP runtime for TheRock ROCm (experimental)",
     "libhipblaslt.dll": "amdgpu-wddm hipBLASLt front for TheRock ROCm (experimental)",
-    "amdgpu-state-installer.exe": "amdgpu-wddm driver state installer"
+    "amdgpu-state-installer.exe": "amdgpu-wddm driver state installer",
+    "tpmserv.sys": "amdgpu-wddm TPM servicer kernel filter",
+    "tpmcored.exe": "amdgpu-wddm TPM core service"
   },
   "built": {
     "atiadlxx.dll": "tools/build/build-umd-adl.ps1 stamps the public library after the export and unit gates, before its build receipt",
     "atiadlxy.dll": "tools/build/build-umd-adl.ps1 stamps the public library after the export and unit gates, before its build receipt; DriverStore uses the unique basename atiadlxy32.dll",
     "bc250kmd.sys": "driver/kmd/bc250kmd.rc with version-stamp.h, compiled by driver/kmd/build.ps1: release-sources.json pins the KMD's Authenticode digest, so its resource is part of the build and a stamp after it would break the pin. The DirectX adapter record reads its DriverVersion from this file.",
+    "tpmserv.sys": "driver/tpm/filter/tpmserv.rc with version-stamp.h, compiled by driver/tpm/filter/build.ps1: release-sources.json pins its Authenticode digest, so its resource is part of the build.",
+    "tpmcored.exe": "driver/tpm/core/build.ps1 stamps it through tools/build/version-stamp.ps1 after the link and host tests.",
     "bc250d3d.dll": "tools/build/build-mesa.ps1 -Config llvmpipe-umd stamps it from the 'ships' map of mesa-configs.json, as its last step before the build receipt",
     "bc250d3d_zink.dll": "tools/build/build-mesa.ps1 -Config zink-umd stamps it from the 'ships' map of mesa-configs.json, as its last step before the build receipt",
     "amdgpu_wddm_gl.dll": "tools/build/build-mesa.ps1 -Config zink-gl-icd stamps it from the 'ships' map of mesa-configs.json, as its last step before the build receipt",
