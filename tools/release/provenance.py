@@ -440,7 +440,15 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
         return errors, rows, {}
     repos = Repositories(table, root, repo)
     errors.extend(state_catalog_inputs_ok(sources, repos))
-    payload_paths = {f.get("path") for f in sources.get("files", [])}
+    raw_artifacts = sources.get("build_artifacts")
+    if raw_artifacts is None:
+        artifacts = []
+    elif not isinstance(raw_artifacts, list) or not all(isinstance(a, dict) for a in raw_artifacts):
+        return [f"{sources_path}: 'build_artifacts' must be a list of objects"], rows, {}
+    else:
+        selected_flavour = sources.get("flavour")
+        artifacts = [a for a in raw_artifacts if a.get("flavour") in (None, selected_flavour, "shared")]
+    payload_paths = {f.get("path") for f in sources.get("files", [])} | {a.get("path") for a in artifacts}
 
     def commit_ok(where, name, commit):
         """The commit exists in a checkout of the repository and a remote-tracking branch publishes it."""
@@ -474,12 +482,14 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
                 continue
             commit_ok(f"{where} submodule {sub_path}", sub_repo, sub_commit)
 
-    counts ={"files": 0, "recipe": 0, "data": 0, "third_party": 0, "unverified": 0, "reproducible": 0}
-    for f in sources.get("files", []):
-        counts["files"] += 1
+    counts = {"files": 0, "recipe": 0, "data": 0, "third_party": 0, "unverified": 0, "reproducible": 0}
+
+    def check_entry(f, is_package_file):
         path = f.get("path", "?")
         row = {"path": path, "kind": None, "unverified": f.get("unverified")}
-        rows.append(row)
+        if is_package_file:
+            counts["files"] += 1
+            rows.append(row)
         sha = f.get("sha256", "")
         if not HEX64.match(sha or ""):
             errors.append(f"{path}: sha256 {sha!r} is not 64 upper-case hex digits")
@@ -505,43 +515,45 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
         for key in ("unsigned_sha256", "authenticode_sha256"):
             if key in f and not HEX64.match(f[key] or ""):
                 errors.append(f"{path}: {key} {f[key]!r} is not 64 upper-case hex digits")
-        destination = driver_paths[path]["path"] if path in driver_paths else path
-        packaged = Path(package) / destination.replace("/", "\\") if package else None
-        if "release_edits" in f and (not isinstance(f["release_edits"], str) or not f["release_edits"].strip()):
-            errors.append(f"{path}: 'release_edits' needs the edits as text")
-        if packaged is not None:
-            # The packaged copy is the source byte for byte, unless the release signs it again (then the
-            # Authenticode digest below, or the image identity of a DriverStore member, decides) or edits it on
-            # purpose ("release_edits" says what).
-            if not packaged.is_file():
-                errors.append(f"{path}: not in the package {package}")
-            elif path in driver_paths and path.endswith(".json"):
-                expected = json.loads(src.read_text(encoding="utf-8-sig"))
-                expected["ICD"]["library_path"] = ".\\" + ("vulkan_radeon32.dll" if driver_paths[path]["arch"] == "x86" else "vulkan_radeon.dll")
-                if packaged.read_bytes() != (json.dumps(expected, indent=2) + "\n").encode("utf-8"):
-                    errors.append(f"{path}: unexpected ICD manifest edit in DriverStore package")
-            elif path in driver_paths and path.endswith('.config'):
-                from driver_package import signing_safe_config
-                pair = [next((item for item in sources['files'] if item['path'] ==
-                              str(Path(path).with_name(name)).replace('\\', '/')), None)
-                        for name in ('amdgpu_wddm_dxvk.dll', 'amdgpu_wddm_radv.dll')]
-                try:
-                    if not all(pair):
-                        raise ValueError('missing original backend pair')
-                    expected = signing_safe_config(src.read_bytes(), *[Path(root) / item['source'] for item in pair])
-                    if packaged.read_bytes() != expected:
-                        errors.append(f'{path}: unexpected caps or image-identity edit')
-                except (OSError, ValueError) as exc:
-                    errors.append(f'{path}: {exc}')
-            elif path in driver_paths and packaged.suffix.lower() in ('.dll', '.exe'):
-                from image_identity import image_digest
-                try:
-                    if image_digest(src) != image_digest(packaged):
-                        errors.append(f'{path}: signing changed the PE image identity')
-                except (OSError, ValueError) as exc:
-                    errors.append(f'{path}: {exc}')
-            elif "authenticode_sha256" not in f and "release_edits" not in f and sha256_file(packaged) != sha:
-                errors.append(f"{path}: the packaged copy is {sha256_file(packaged)[:8]}, the entry says {sha[:8]}")
+        packaged = None
+        if is_package_file:
+            destination = driver_paths[path]["path"] if path in driver_paths else path
+            packaged = Path(package) / destination.replace("/", "\\") if package else None
+            if "release_edits" in f and (not isinstance(f["release_edits"], str) or not f["release_edits"].strip()):
+                errors.append(f"{path}: 'release_edits' needs the edits as text")
+            if packaged is not None:
+                # The packaged copy is the source byte for byte, unless the release signs it again (then the
+                # Authenticode digest below, or the image identity of a DriverStore member, decides) or edits it on
+                # purpose ("release_edits" says what).
+                if not packaged.is_file():
+                    errors.append(f"{path}: not in the package {package}")
+                elif path in driver_paths and path.endswith(".json"):
+                    expected = json.loads(src.read_text(encoding="utf-8-sig"))
+                    expected["ICD"]["library_path"] = ".\\" + ("vulkan_radeon32.dll" if driver_paths[path]["arch"] == "x86" else "vulkan_radeon.dll")
+                    if packaged.read_bytes() != (json.dumps(expected, indent=2) + "\n").encode("utf-8"):
+                        errors.append(f"{path}: unexpected ICD manifest edit in DriverStore package")
+                elif path in driver_paths and path.endswith('.config'):
+                    from driver_package import signing_safe_config
+                    pair = [next((item for item in sources['files'] if item['path'] ==
+                                  str(Path(path).with_name(name)).replace('\\', '/')), None)
+                            for name in ('amdgpu_wddm_dxvk.dll', 'amdgpu_wddm_radv.dll')]
+                    try:
+                        if not all(pair):
+                            raise ValueError('missing original backend pair')
+                        expected = signing_safe_config(src.read_bytes(), *[Path(root) / item['source'] for item in pair])
+                        if packaged.read_bytes() != expected:
+                            errors.append(f'{path}: unexpected caps or image-identity edit')
+                    except (OSError, ValueError) as exc:
+                        errors.append(f'{path}: {exc}')
+                elif path in driver_paths and packaged.suffix.lower() in ('.dll', '.exe'):
+                    from image_identity import image_digest
+                    try:
+                        if image_digest(src) != image_digest(packaged):
+                            errors.append(f'{path}: signing changed the PE image identity')
+                    except (OSError, ValueError) as exc:
+                        errors.append(f'{path}: {exc}')
+                elif "authenticode_sha256" not in f and "release_edits" not in f and sha256_file(packaged) != sha:
+                    errors.append(f"{path}: the packaged copy is {sha256_file(packaged)[:8]}, the entry says {sha[:8]}")
         if "authenticode_sha256" in f:
             # With --package also the packaged copy: the release signs the driver again with its own key, and the
             # digest proves that the image under the new signature is the recorded one.
@@ -560,13 +572,14 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
         third = f.get("third_party")
         if (built is None) == (third is None):
             errors.append(f"{path}: needs exactly one of 'built_from' and 'third_party'")
-            continue
+            return
         if third is not None:
             row["kind"] = "third_party"
-            counts["third_party"] += 1
+            if is_package_file:
+                counts["third_party"] += 1
             if not isinstance(third, dict):
                 errors.append(f"{path}: third_party must be an object")
-                continue
+                return
             if not str(third.get("url", "")).startswith("https://"):
                 errors.append(f"{path}: third_party.url must be an https URL")
             if not third.get("version"):
@@ -574,10 +587,10 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
             if third.get("sha256") != sha:
                 errors.append(f"{path}: third_party.sha256 is not the entry's sha256")
             row["origin"] = f"{third.get('url')} {third.get('version')}"
-            continue
+            return
         if not isinstance(built, dict):
             errors.append(f"{path}: built_from must be an object")
-            continue
+            return
         name, commit = built.get("repo"), built.get("commit")
         where = f"{path} built_from"
         branches = commit_ok(where, name, commit)
@@ -587,10 +600,11 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
         row["branches"] = branches or []
         if ("recipe" in built) == ("path" in built):
             errors.append(f"{where}: needs exactly one of 'recipe' (a build) and 'path' (a data file)")
-            continue
+            return
         if "path" in built:
             row["kind"] = "data"
-            counts["data"] += 1
+            if is_package_file:
+                counts["data"] += 1
             checkout = repos.find(name, commit) if name in table else None
             if checkout is not None:
                 code, blob = git(checkout, "cat-file", "--filters", f"{commit}:{built['path']}", binary=True)
@@ -600,10 +614,11 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
                     errors.append(f"{where}: {built['path']} at {commit[:8]} is {sha256_bytes(blob)[:8]} as "
                                   f"checked out, the entry says {sha[:8]}")
             row["origin"] += f" {built['path']}"
-            continue
+            return
         row["kind"] = "recipe"
-        counts["recipe"] += 1
-        counts["unverified" if "unverified" in f else "reproducible"] += 1
+        if is_package_file:
+            counts["recipe"] += 1
+            counts["unverified" if "unverified" in f else "reproducible"] += 1
         recipe_commit = built.get("recipe_commit", commit if name == recipe_repo else None)
         if recipe_commit is None:
             errors.append(f"{where}: a build of {name} needs 'recipe_commit' (the {recipe_repo} commit of the recipe)")
@@ -658,6 +673,13 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
                 if kind == "tool" and arg:
                     continue
                 errors.append(f"{where}: argument {a!r} has an unknown placeholder {m.group(0)}")
+
+    for f in sources.get("files", []):
+        check_entry(f, True)
+    for a in artifacts:
+        check_entry(a, False)
+    if artifacts:
+        counts["build_artifacts"] = len(artifacts)
     sources_ok(sources, recipe_repo, repos, errors)
     pairs_ok(sources, recipe_repo, repos, errors)
     if build_records is not None:
@@ -682,7 +704,8 @@ def build_records_ok(records_dir, sources, errors):
     if not root.is_dir():
         errors.append(f"build records: {records_dir} is not a directory")
         return 0
-    pinned = {b["commit"] for b in (f.get("built_from") or {} for f in sources.get("files", []))
+    pinned = {b["commit"] for b in (f.get("built_from") or {}
+              for f in list(sources.get("files", [])) + list(sources.get("build_artifacts", [])))
               if isinstance(b.get("commit"), str)}
     records = sorted(root.rglob(BUILD_RECORD))
     if not records:

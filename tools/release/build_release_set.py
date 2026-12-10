@@ -221,6 +221,10 @@ def check_manifest(manifest):
                           f"does not claim one says in 'unverified' why")
         files = {}
         for out in row["outputs"]:
+            is_internal = bool(out.get("internal"))
+            if is_internal != out["path"].startswith("internal/"):
+                errors.append(f"{where}: output {out['path']} must set 'internal': true if and only if its path "
+                              f"starts with 'internal/'")
             key = (out["path"], out.get("flavour", row["flavour"]))
             if key in slots:
                 errors.append(f"{where}: {key[0]} ({key[1]}) is also an output of row {slots[key]}")
@@ -259,7 +263,8 @@ def source_rows(sources_path):
     rows = {}
     if not sources_path:
         return rows
-    for f in load_json(sources_path).get("files", []):
+    doc = load_json(sources_path)
+    for f in list(doc.get("files", [])) + list(doc.get("build_artifacts", [])):
         tag = f.get("flavour")
         for flavour in ([tag] if tag in ("release", "lab") else ["release", "lab"]):
             rows.setdefault((f["path"], flavour), f)
@@ -1341,13 +1346,14 @@ def build_key(build):
 
 
 def make_rows(plan, results):
-    """The release-sources.json rows of every output, and beside each row what the release does not read: the
-    manifest row, whether its build claims determinism, its symbol file and the digests the comparison uses.
+    """The release-sources.json rows of every output (payload outputs in rows, internal: true outputs in
+    build_artifacts), and beside each row what the release does not read: the manifest row, whether its build
+    claims determinism, its symbol file and the digests the comparison uses.
 
     results: id -> report entry of a build that ended well (this run or a kept earlier one), with its plan entry
     in 'definition'."""
     root = Path(plan["root"])
-    rows, details, notes = [], [], []
+    rows, build_artifacts, details, notes = [], [], [], []
     for rid in plan["rows_in_manifest"]:
         res = results.get(rid)
         if not res:
@@ -1385,11 +1391,14 @@ def make_rows(plan, results):
             if not b["deterministic"]:
                 row["unverified"] = b["unverified"]
             row["flavour"] = flavour
-            rows.append(row)
+            if o.get("internal"):
+                build_artifacts.append(row)
+            else:
+                rows.append(row)
             details.append({"path": o["path"], "flavour": flavour, "row": rid, "deterministic": b["deterministic"],
                             "sha256": art["sha256"], "size": art["size"], "image_sha256": art.get("image_sha256"),
                             "unsigned_sha256": (art.get("unsigned") or {}).get("sha256"), "pdb": art.get("pdb")})
-    return rows, details, notes
+    return rows, build_artifacts, details, notes
 
 
 def compare_rows(details, sources_path):
@@ -1417,16 +1426,84 @@ def compare_rows(details, sources_path):
     return out, failed
 
 
-def merge_rows(rows, sources_path):
-    """A copy of a release-sources.json with these rows in place of the rows of the same path and flavour."""
+def merge_rows(rows, sources_path, build_artifacts=None):
+    """A copy of a release-sources.json with these rows in place of the rows of the same path and flavour.
+
+    Preserves valid `pair_skew` and `release_edits` from replaced rows, drops stale `pair_skew` when a wow64/x64
+    pair converges to one commit, and merges optional `build_artifacts` without touching unrebuilt entries."""
     data = load_json(sources_path)
-    index = {(f.get("path"), f.get("flavour")): i for i, f in enumerate(data.get("files", []))}
+    files = data.setdefault("files", [])
+    old_by_key = {(f.get("path"), f.get("flavour")): copy.deepcopy(f) for f in files}
+    index = {(f.get("path"), f.get("flavour")): i for i, f in enumerate(files)}
+    rebuilt_keys = set()
     for r in rows:
-        key = (r["path"], r["flavour"])
+        merged = copy.deepcopy(r)
+        key = (merged["path"], merged["flavour"])
+        rebuilt_keys.add(key)
         if key in index:
-            data["files"][index[key]] = r
+            files[index[key]] = merged
         else:
-            data["files"].append(r)
+            index[key] = len(files)
+            files.append(merged)
+
+    post = {(f.get("path"), f.get("flavour")): f for f in files}
+
+    def built_identity(row):
+        bf = row.get("built_from") if isinstance(row, dict) and isinstance(row.get("built_from"), dict) else {}
+        return bf.get("repo"), bf.get("commit")
+
+    def covers_pair(skew, a8, b8):
+        return bool(isinstance(skew, str) and skew and a8 and b8 and a8 in skew and b8 in skew)
+
+    for key in rebuilt_keys:
+        merged = post[key]
+        old = old_by_key.get(key)
+        old_repo, old_commit = built_identity(old)
+        new_repo, new_commit = built_identity(merged)
+        commit_unchanged = bool(old) and new_commit is not None and old_repo == new_repo and old_commit == new_commit
+        if old and old.get("release_edits") and not merged.get("release_edits") and commit_unchanged:
+            merged["release_edits"] = old["release_edits"]
+
+    for (path, flavour), row in post.items():
+        if not isinstance(path, str) or not path.startswith("payload/wow64/"):
+            continue
+        sib_path = "payload/" + path[len("payload/wow64/"):]
+        sib = post.get((sib_path, flavour)) or post.get((sib_path, "shared"))
+        if sib is None:
+            continue
+        sib_key = (sib["path"], sib.get("flavour"))
+        if (path, flavour) not in rebuilt_keys and sib_key not in rebuilt_keys:
+            continue
+        mine_repo, mine_commit = built_identity(row)
+        sib_repo, sib_commit = built_identity(sib)
+        mine8 = str(mine_commit)[:8] if isinstance(mine_commit, str) else ""
+        sib8 = str(sib_commit)[:8] if isinstance(sib_commit, str) else ""
+        if mine_repo == sib_repo and mine8 and mine8 == sib8:
+            row.pop("pair_skew", None)
+            continue
+        if (path, flavour) not in rebuilt_keys:
+            continue
+        old = old_by_key.get((path, flavour))
+        old_skew = old.get("pair_skew") if isinstance(old, dict) and isinstance(old.get("pair_skew"), str) else ""
+        new_skew = row.get("pair_skew") if isinstance(row.get("pair_skew"), str) else ""
+        if covers_pair(new_skew, mine8, sib8):
+            continue
+        old_repo, old_commit = built_identity(old)
+        commit_unchanged = bool(old) and mine_commit is not None and old_repo == mine_repo and old_commit == mine_commit
+        if old_skew and ((not new_skew and commit_unchanged) or covers_pair(old_skew, mine8, sib8)):
+            row["pair_skew"] = old_skew
+
+    if build_artifacts:
+        artifacts = data.setdefault("build_artifacts", [])
+        art_index = {(a.get("path"), a.get("flavour")): i for i, a in enumerate(artifacts)}
+        for a in build_artifacts:
+            merged_art = copy.deepcopy(a)
+            akey = (merged_art["path"], merged_art["flavour"])
+            if akey in art_index:
+                artifacts[art_index[akey]] = merged_art
+            else:
+                art_index[akey] = len(artifacts)
+                artifacts.append(merged_art)
     return data
 
 
@@ -1545,10 +1622,10 @@ def refresh_sources(data, version, changed):
 
 def register(rows_doc, sources_path, root, repo, version, configs_out):
     """The registered release-sources.json with this set's rows and rebound D3D11 records, and what changed."""
-    data = merge_rows(rows_doc["files"], sources_path)
+    data = merge_rows(rows_doc["files"], sources_path, build_artifacts=rows_doc.get("build_artifacts"))
     refresh_sources(data, version, {(r["path"], r["flavour"]) for r in rows_doc["files"]})
     receipts, errors = rebind_configs(data, root, version, configs_out, load_config_encoder(repo))
-    for f in data.get("files", []):
+    for f in list(data.get("files", [])) + list(data.get("build_artifacts", [])):
         p = Path(root) / f["source"]
         if not p.is_file():
             errors.append(f"{f['path']} ({f.get('flavour')}): {f['source']} does not exist")
@@ -1712,9 +1789,11 @@ def main():
         # A carried build (an earlier build of a row that this run did not build) gives no rows: the run that built
         # it gave them.
         results = {b["id"]: b for b in report.get("builds", []) if b.get("status") == "ok" and not b.get("carried")}
-        rows, details, notes = make_rows(plan, results)
+        rows, build_artifacts, details, notes = make_rows(plan, results)
         doc = {"tool": "build-release-set", "release": plan["release"], "version": plan["version"], "files": rows,
                "artifacts": details, "notes": notes}
+        if build_artifacts:
+            doc["build_artifacts"] = build_artifacts
         failed = 0
         if args.compare:
             doc["compare"], failed = compare_rows(details, args.compare)
@@ -1726,7 +1805,7 @@ def main():
             print(f"compare: {sum(c['ok'] for c in doc['compare'])} of {len(doc['compare'])} rows ok, {failed} fail")
         write_json(args.write, doc)
         if args.merge:
-            write_json(args.merged, merge_rows(rows, args.merge))
+            write_json(args.merged, merge_rows(rows, args.merge, build_artifacts=build_artifacts))
             print(f"merged {len(rows)} rows into a copy of {args.merge}: {args.merged}")
         for n in notes:
             print(f"  note: {n}")

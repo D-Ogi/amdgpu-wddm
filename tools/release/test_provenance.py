@@ -548,6 +548,44 @@ class ProvenanceGate(unittest.TestCase):
         b["inputs"]["data"]["commit"] = "1" * 40
         self.assertFails(m, "input data: tool 11111111 is in no checkout")
 
+    def test_internal_build_artifacts_validated_and_accepted_as_payload_placeholder(self):
+        self.fresh_workspace()
+        lib_bytes = b"static tpm engine library bytes"
+        (self.ws.root / "scratch" / "tpm_engine.lib").write_bytes(lib_bytes)
+        m = self.manifest()
+        m["build_artifacts"] = [{
+            "component": "tpm-engine",
+            "path": "internal/tpm/tpm_engine.lib",
+            "source": "scratch/tpm_engine.lib",
+            "sha256": sha(lib_bytes),
+            "built_from": {
+                "repo": "tool", "commit": self.ws.tool_commit, "recipe": "build.ps1",
+                "args": ["-Out", "{out}"], "output": "tpm_engine.lib",
+            },
+        }]
+        self.file(m, "payload/built.dll")["built_from"]["args"].append("{payload:internal/tpm/tpm_engine.lib}")
+        # Check passes without --package and with --package (internal artifact is NOT copied into the package).
+        package = Path(self.tmp) / "package"
+        for f in m["files"]:
+            dst = package / f["path"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.ws.root / f["source"], dst)
+        errors, rows, counts = self.ws.check(m, package=package)
+        self.assertEqual(errors, [])
+        self.assertEqual(counts["files"], 5)
+        self.assertEqual(counts["build_artifacts"], 1)
+        self.assertEqual(len(rows), 5)
+        # Negative controls: wrong SHA-256 on internal artifact fails; missing internal artifact placeholder fails.
+        bad_sha = copy.deepcopy(m)
+        bad_sha["build_artifacts"][0]["sha256"] = "F" * 64
+        self.assertFails(bad_sha, "internal/tpm/tpm_engine.lib: source scratch/tpm_engine.lib is")
+        bad_recipe = copy.deepcopy(m)
+        bad_recipe["build_artifacts"][0]["built_from"]["recipe"] = "missing.ps1"
+        self.assertFails(bad_recipe, "internal/tpm/tpm_engine.lib built_from: recipe missing.ps1 does not exist")
+        bad_ref = copy.deepcopy(m)
+        bad_ref["build_artifacts"] = []
+        self.assertFails(bad_ref, "unknown placeholder {payload:internal/tpm/tpm_engine.lib}")
+
     def test_the_kmd_source_text_starts_with_its_build_commit(self):
         # scratch/m15/native-caps001/release-baseline.py reads the commit at the start of sources.kmd with re.match
         # and the KMD ABI at that commit. Round 9 of tester.27 began the text with a sentence, and the pin-baseline

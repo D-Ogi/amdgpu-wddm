@@ -391,7 +391,8 @@ class ReleaseSetPlanAndGates(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(('fixture ' + b['id'] + o['path']).encode())
                 digest = build_release_set.sha256_file(path)
-                outputs.append(dict(o, artifact=str(path), flavour=o.get('flavour', b['flavour']), sha256=digest))
+                outputs.append(dict(o, artifact=str(path), flavour=o.get('flavour', b['flavour']), sha256=digest,
+                                    size=path.stat().st_size))
                 digests[o['path']] = digest
             b['consumed_payload_sha256'] = {
                 p: build_release_set.sha256_file(v['file']) if 'file' in v else digests[p]
@@ -553,6 +554,46 @@ class ReleaseSetPlanAndGates(unittest.TestCase):
     def test_a_row_without_a_deterministic_build_says_why(self):
         errors = build_release_set.check_manifest(self.ws.manifest([self.ws.row("a", deterministic=False)]))
         self.assertTrue(any("says in 'unverified' why" in e for e in errors), errors)
+
+    def test_internal_build_artifact_schema_ordering_reuse_and_rows(self):
+        # Schema + check_manifest: internal: true requires internal/..., and internal/... requires internal: true.
+        bad_payload = self.ws.row("bad1", outputs=[{"file": "a.lib", "path": "payload/a.lib", "internal": True}])
+        self.assertTrue(any("internal" in e for e in build_release_set.check_manifest(self.ws.manifest([bad_payload]))))
+        bad_internal = self.ws.row("bad2", outputs=[{"file": "a.lib", "path": "internal/tpm/a.lib"}])
+        self.assertTrue(any("internal" in e for e in build_release_set.check_manifest(self.ws.manifest([bad_internal]))))
+        bad_prefix = self.ws.row("bad3", outputs=[{"file": "a.lib", "path": "other/a.lib", "internal": True}])
+        self.assertTrue(any("does not match" in e for e in build_release_set.check_manifest(self.ws.manifest([bad_prefix]))))
+
+        # Topological ordering, consumed_payload_sha256 tracking, and make_rows() separation.
+        producer = self.ws.row("tpm-engine", outputs=[{
+            "file": "tpm_engine.lib", "path": "internal/tpm/tpm_engine.lib", "flavour": "shared", "internal": True}])
+        consumer = self.ws.row("efi-stage", extra=["-Payload", "{payload:internal/tpm/tpm_engine.lib}"],
+                               outputs=[{"file": "stage.efi", "path": "payload/efi/stage.efi", "flavour": "shared"}])
+        m = self.ws.manifest([consumer, producer])
+        self.assertEqual(build_release_set.check_manifest(m), [])
+        plan, errors = self.ws.plan(m)
+        self.assertEqual(errors, [])
+        ids = [b["id"] for b in plan["builds"]]
+        self.assertLess(ids.index("tpm-engine"), ids.index("efi-stage"))
+        self.assertEqual(next(b for b in plan["builds"] if b["id"] == "efi-stage")["deps"], ["tpm-engine"])
+
+        entries = self.seed_success(m)
+        results = {e["id"]: e for e in entries}
+        rows, build_artifacts, details, notes = build_release_set.make_rows(plan, results)
+        self.assertEqual(notes, [])
+        self.assertEqual([r["path"] for r in rows], ["payload/efi/stage.efi"])
+        self.assertEqual([a["path"] for a in build_artifacts], ["internal/tpm/tpm_engine.lib"])
+        self.assertEqual(len(details), 2)
+
+        # Updating the internal artifact's bytes invalidates the consumer via consumed_payload_sha256.
+        prod_out = next(e for e in entries if e["id"] == "tpm-engine")["outputs"][0]
+        Path(prod_out["artifact"]).write_bytes(b"rebuilt internal library bytes")
+        prod_out["sha256"] = build_release_set.sha256_file(prod_out["artifact"])
+        build_release_set.write_json(self.ws.out / build_release_set.REPORT, {"builds": entries})
+        plan2, errors2 = self.ws.plan(m)
+        self.assertEqual(errors2, [])
+        self.assertEqual([b["id"] for b in plan2["builds"]], ["efi-stage"])
+        self.assertIn("consumed payload", plan2["changed"]["efi-stage"])
 
     def test_the_plan_orders_by_payload_and_divides_the_cores(self):
         rows = [self.ws.row("b", extra=["-Payload", "{payload:payload/a.bin}"]), self.ws.row("a"),
@@ -1026,6 +1067,121 @@ class ReleaseSetRegister(unittest.TestCase):
                                                             self.tmp / "configs")
         self.assertEqual((errors, receipts), ([], []))
         self.assertEqual([f for f in data["files"] if f["path"].endswith(".config")][0]["source"], config["source"])
+
+    def _pair_sources(self, x64_commit, x86_commit, skew=None, release_edits=None):
+        x64 = self.put("old/x64.dll", b"x64 bytes")
+        x86 = self.put("old/x86.dll", b"x86 bytes")
+        r64 = dict(x64, component="vulkan", path="payload/vulkan/vulkan_radeon.dll", flavour="release",
+                   built_from={"repo": "mesa", "commit": x64_commit})
+        r86 = dict(x86, component="vulkan", path="payload/wow64/vulkan/vulkan_radeon.dll", flavour="release",
+                   built_from={"repo": "mesa", "commit": x86_commit})
+        if skew is not None:
+            r86["pair_skew"] = skew
+        if release_edits is not None:
+            r86["release_edits"] = release_edits
+        sources = self.tmp / "release-sources.json"
+        sources.write_text(json.dumps({"schema": 4, "files": [r64, r86]}), encoding="utf-8")
+        return sources, r64, r86
+
+    def test_register_preserves_pair_skew_and_release_edits_when_commit_unchanged(self):
+        c64, c86 = "637837ba" + "0" * 32, "aad4b64a" + "0" * 32
+        old_skew = f"x86 stays on {c86[:8]} while x64 moves to {c64[:8]} until the next 32-bit lift lands"
+        sources, _, _ = self._pair_sources(c64, c86, skew=old_skew, release_edits="re-signed by release")
+        rebuilt86 = self.put("new/x86.dll", b"x86 bytes rebuilt")
+        doc = {"version": "1.2.3.4-test.1", "files": [
+            dict(rebuilt86, component="vulkan", path="payload/wow64/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c86})]}
+        data, _, errors = build_release_set.register(doc, sources, self.tmp, HERE.parents[1], doc["version"],
+                                                     self.tmp / "configs")
+        self.assertEqual(errors, [])
+        row86 = next(f for f in data["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertEqual(row86.get("pair_skew"), old_skew)
+        self.assertEqual(row86.get("release_edits"), "re-signed by release")
+
+    def test_register_preserves_pair_skew_when_old_covers_pair_and_new_does_not(self):
+        c64, c86 = "637837ba" + "0" * 32, "aad4b64a" + "0" * 32
+        c86_old = "11111111" + "0" * 32
+        old_skew = f"the pair intentionally spans {c86[:8]} for x86 and {c64[:8]} for x64 on the fork"
+        sources, _, _ = self._pair_sources(c64, c86_old, skew=old_skew)
+        rebuilt86 = self.put("new/x86.dll", b"x86 bytes moved")
+        doc = {"version": "1.2.3.4-test.1", "files": [
+            dict(rebuilt86, component="vulkan", path="payload/wow64/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c86},
+                 pair_skew="generic note without commit ids that does not cover the diverged pair")]}
+        data, _, errors = build_release_set.register(doc, sources, self.tmp, HERE.parents[1], doc["version"],
+                                                     self.tmp / "configs")
+        self.assertEqual(errors, [])
+        row86 = next(f for f in data["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertEqual(row86.get("pair_skew"), old_skew)
+
+    def test_register_prefers_new_pair_skew_when_it_covers_both_commits(self):
+        c64, c86 = "637837ba" + "0" * 32, "aad4b64a" + "0" * 32
+        old_skew = f"older note covering {c86[:8]} and {c64[:8]} from previous release train"
+        new_skew = f"updated manifest note explaining {c86[:8]} against {c64[:8]} for this release"
+        sources, _, _ = self._pair_sources(c64, c86, skew=old_skew)
+        rebuilt86 = self.put("new/x86.dll", b"x86 bytes rebuilt")
+        doc = {"version": "1.2.3.4-test.1", "files": [
+            dict(rebuilt86, component="vulkan", path="payload/wow64/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c86}, pair_skew=new_skew)]}
+        data, _, errors = build_release_set.register(doc, sources, self.tmp, HERE.parents[1], doc["version"],
+                                                     self.tmp / "configs")
+        self.assertEqual(errors, [])
+        row86 = next(f for f in data["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertEqual(row86.get("pair_skew"), new_skew)
+
+    def test_register_drops_stale_pair_skew_when_pair_commits_converge(self):
+        c64, c86 = "637837ba" + "0" * 32, "aad4b64a" + "0" * 32
+        old_skew = f"x86 stays on {c86[:8]} while x64 moves to {c64[:8]} until the next 32-bit lift lands"
+        # Case 1: wow64 moves to match x64.
+        sources, _, _ = self._pair_sources(c64, c86, skew=old_skew)
+        rebuilt86 = self.put("new/x86.dll", b"x86 converged")
+        doc = {"version": "1.2.3.4-test.1", "files": [
+            dict(rebuilt86, component="vulkan", path="payload/wow64/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c64})]}
+        data, _, errors = build_release_set.register(doc, sources, self.tmp, HERE.parents[1], doc["version"],
+                                                     self.tmp / "configs")
+        self.assertEqual(errors, [])
+        row86 = next(f for f in data["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertNotIn("pair_skew", row86)
+        # Case 2: x64 moves to match untouched wow64.
+        sources2, _, _ = self._pair_sources(c64, c86, skew=old_skew)
+        rebuilt64 = self.put("new/x64.dll", b"x64 converged")
+        doc2 = {"version": "1.2.3.4-test.1", "files": [
+            dict(rebuilt64, component="vulkan", path="payload/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c86})]}
+        data2, _, errors2 = build_release_set.register(doc2, sources2, self.tmp, HERE.parents[1], doc2["version"],
+                                                       self.tmp / "configs")
+        self.assertEqual(errors2, [])
+        row86_2 = next(f for f in data2["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertNotIn("pair_skew", row86_2)
+
+    def test_register_merges_build_artifacts_and_preserves_unrebuilt_entries(self):
+        keep_art = self.put("old/keep.lib", b"keep lib")
+        old_tpm = self.put("old/tpm_engine.lib", b"tpm lib v1")
+        new_tpm = self.put("new/tpm_engine.lib", b"tpm lib v2")
+        payload_file = self.put("old/stage.efi", b"efi v1")
+        sources = self.tmp / "release-sources.json"
+        sources.write_text(json.dumps({
+            "schema": 4,
+            "files": [dict(payload_file, component="efi", path="payload/efi/stage.efi", flavour="shared")],
+            "build_artifacts": [
+                dict(keep_art, component="other", path="internal/other/keep.lib", flavour="shared"),
+                dict(old_tpm, component="tpm", path="internal/tpm/tpm_engine.lib", flavour="shared"),
+            ],
+        }), encoding="utf-8")
+        doc = {
+            "version": "1.2.3.4-test.1",
+            "files": [],
+            "build_artifacts": [dict(new_tpm, component="tpm", path="internal/tpm/tpm_engine.lib", flavour="shared")],
+        }
+        data, _, errors = build_release_set.register(doc, sources, self.tmp, HERE.parents[1], doc["version"],
+                                                     self.tmp / "configs")
+        self.assertEqual(errors, [])
+        self.assertEqual([f["path"] for f in data["files"]], ["payload/efi/stage.efi"])
+        by_art = {a["path"]: a for a in data["build_artifacts"]}
+        self.assertEqual(sorted(by_art), ["internal/other/keep.lib", "internal/tpm/tpm_engine.lib"])
+        self.assertEqual(by_art["internal/other/keep.lib"]["sha256"], keep_art["sha256"])
+        self.assertEqual(by_art["internal/tpm/tpm_engine.lib"]["sha256"], new_tpm["sha256"])
 
 
 class ReleaseSetSources(unittest.TestCase):

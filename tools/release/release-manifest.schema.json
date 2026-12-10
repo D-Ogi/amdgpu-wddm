@@ -69,7 +69,8 @@
       "additionalProperties": false,
       "properties": {
         "file": {"type": "string", "minLength": 1, "description": "The file under {out} that the build writes."},
-        "path": {"type": "string", "pattern": "^payload/", "description": "The package path it ships as: the 'path' of its release-sources.json row."},
+        "path": {"type": "string", "pattern": "^(payload|internal)/", "description": "The package path it ships as (payload/...) or internal build artifact path (internal/...): the 'path' of its release-sources.json row."},
+        "internal": {"type": "boolean", "description": "true: an internal build artifact (path under internal/) consumed by another row via {payload:internal/...}; emitted to build_artifacts[] and never shipped in the release package."},
         "flavour": {"enum": ["release", "lab", "shared"], "description": "The flavour of its release-sources.json row, when it is not the build's (the INF of the release KMD is 'shared')."},
         "component": {"type": "string", "minLength": 1, "description": "The component of its release-sources.json row, when it is not the build's (one hosted ICD build ships in the D3D12 and the D3D11 slot)."},
         "unsigned": {"type": "string", "minLength": 1, "description": "The image under {out} before the build signed it: the row gets its unsigned_sha256."},
