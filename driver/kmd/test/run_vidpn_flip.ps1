@@ -386,6 +386,7 @@ Get-ChildItem -LiteralPath $sharedObjDir -Filter '*.obj' -ErrorAction SilentlyCo
 [string[]]$sharedObjs = @($sharedSources | ForEach-Object {
     Join-Path $sharedObjDir (([IO.Path]::GetFileNameWithoutExtension($_)) + '.obj')
 })
+$global:LASTEXITCODE = -1
 & $cl @commonCompileArgs '/c' "/Fo$sharedObjDir\" @sharedSources | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "Shared host object build failed ($sharedObjDir)" }
 foreach ($sharedObj in $sharedObjs) {
@@ -404,30 +405,53 @@ function Invoke-VidPnFlip(
     [switch]$CaptureBuild
 ) {
     $obj = Join-Path $Dir 'obj'
+    $exe = Join-Path $Dir 'vidpn_flip_test.exe'
     New-Item -ItemType Directory -Force $Dir, $obj | Out-Null
     Get-ChildItem -LiteralPath $obj -Filter '*.obj' -ErrorAction SilentlyContinue | Remove-Item -Force
-    $prevEap = $ErrorActionPreference
+    Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
     if ($CaptureBuild) {
-        $ErrorActionPreference = 'Continue'
-        $buildLines = & $ClPath @CompileArgs '-fuse-ld=lld' @MutationWarnings "/Fo$obj\" "/Fe$Dir\vidpn_flip_test.exe" $Actual @SharedObjPaths @LinkOptions 2>&1
-        $buildCode = $LASTEXITCODE
-        $ErrorActionPreference = $prevEap
-        $buildOutput = (@($buildLines | ForEach-Object { "$_" }) -join "`n").Trim()
-        if ($buildCode -ne 0) {
-            return @{ BuildOk = $false; BuildCode = $buildCode; BuildOutput = $buildOutput; Code = $buildCode; Output = '' }
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $global:LASTEXITCODE = -1
+            $buildLines = & $ClPath @CompileArgs '-fuse-ld=lld' @MutationWarnings "/Fo$obj\" "/Fe$exe" $Actual @SharedObjPaths @LinkOptions 2>&1
+            $buildOkFlag = $?
+            $buildCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
         }
-        $ErrorActionPreference = 'Continue'
-        $output = & "$Dir\vidpn_flip_test.exe" 2>&1 | ForEach-Object { "$_" }
-        $runCode = $LASTEXITCODE
-        $ErrorActionPreference = $prevEap
+        $buildOutput = (@($buildLines | ForEach-Object { "$_" }) -join "`n").Trim()
+        if ($buildCode -ne 0 -or -not $buildOkFlag) {
+            $failCode = if ($buildCode -ne 0) { $buildCode } else { -1 }
+            return @{ BuildOk = $false; BuildCode = $failCode; BuildOutput = $buildOutput; Code = $failCode; Output = '' }
+        }
+        if (-not (Test-Path -LiteralPath $exe)) { throw "Host binary missing ($Dir)" }
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $global:LASTEXITCODE = -1
+            $rawOutput = & $exe 2>&1
+            $runOkFlag = $?
+            $runCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        $output = @($rawOutput | ForEach-Object { "$_" })
+        if (-not $runOkFlag -and ($runCode -eq 0 -or $runCode -eq -1)) {
+            $errText = ($output -join "`n").Trim()
+            throw "Host test execution failed ($Dir, exit $runCode): $errText"
+        }
         return @{ BuildOk = $true; BuildCode = 0; BuildOutput = $buildOutput; Code = $runCode; Output = ($output -join "`n") }
     }
-    & $ClPath @CompileArgs '-fuse-ld=lld' @MutationWarnings "/Fo$obj\" "/Fe$Dir\vidpn_flip_test.exe" $Actual @SharedObjPaths @LinkOptions | Out-Host
+    $global:LASTEXITCODE = -1
+    & $ClPath @CompileArgs '-fuse-ld=lld' @MutationWarnings "/Fo$obj\" "/Fe$exe" $Actual @SharedObjPaths @LinkOptions | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Host build failed ($Dir)" }
-    $ErrorActionPreference = 'Continue'
-    $output = & "$Dir\vidpn_flip_test.exe"
+    if (-not (Test-Path -LiteralPath $exe)) { throw "Host binary missing ($Dir)" }
+    $global:LASTEXITCODE = -1
+    $output = & $exe
+    $runOkFlag = $?
     $runCode = $LASTEXITCODE
-    $ErrorActionPreference = $prevEap
+    if (-not $runOkFlag -and $runCode -eq 0) { throw "Host test execution failed ($Dir)" }
     return @{ BuildOk = $true; BuildCode = 0; BuildOutput = ''; Code = $runCode; Output = ($output -join "`n") }
 }
 
