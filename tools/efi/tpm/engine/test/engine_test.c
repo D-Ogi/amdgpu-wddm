@@ -18,6 +18,7 @@
  *   gcm-tag           gives the open of the GCM test case a changed tag, so the open refuses where it must succeed
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "test_host.h"
 #include "tpm_cmd.h"
@@ -305,6 +306,12 @@ int engine_test_run(const char *mutation)
 	step_begin("init (C runtime, OpenSSL, DRBG seeded from BCryptGenRandom)");
 	check(tpm_engine_init(host_platform()) == 1, "tpm_engine_init returns 1");
 	check(tpm_engine_init(host_platform()) == 0, "a second tpm_engine_init is refused");
+	{
+		const char *cap = getenv("OPENSSL_ia32cap");
+		check(cap != NULL && strcmp(cap, "~0x1800180000000000:~0xFFFFFFFFC0210020") == 0,
+		      "OPENSSL_ia32cap masks AVX/OSXSAVE/FMA/XOP/AVX2/AVX-512 for UEFI safety");
+		check(getenv("UNRELATED_ENV_VAR") == NULL, "unrelated getenv returns NULL");
+	}
 	step_end();
 
 	step_begin("AES-256-GCM of the state file (GCM specification, test case 16)");
