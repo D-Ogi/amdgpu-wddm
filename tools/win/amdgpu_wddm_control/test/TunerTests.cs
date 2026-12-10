@@ -264,8 +264,9 @@ static partial class UnitTests
         Check(CpuTuning.CoresWaitKey(CpuTuning.MaskFull, CpuTuning.MaskFull) == null && CpuTuning.CoresWaitKey(CpuTuning.MaskStock, CpuTuning.MaskStock) == null, "a stored count that runs waits for nothing");
         Check(CpuTuning.CoresWaitKey(0, CpuTuning.MaskFull) == null && CpuTuning.CoresWaitKey(CpuTuning.MaskStock, 0) == null, "an unknown count gives no line");
         var choices = CpuTuning.ClockChoices();
-        Equal(CpuTuning.MaxMHz, choices[0], "the clock list starts at the highest admitted clock");
-        Equal(CpuTuning.MinMHz, choices[choices.Length - 1], "the clock list ends at the lowest admitted");
+        Equal(CpuTuning.MinMHz, choices[0], "the clock list starts at the lowest admitted clock");
+        Equal(CpuTuning.MaxMHz, choices[choices.Length - 1], "the clock list ends at the highest admitted clock");
+        Check(Enumerable.Range(1, choices.Length - 1).All(i => choices[i] > choices[i - 1]), "the clock list is strictly ascending");
         Check(choices.All(CpuTuning.ValidClock), "every clock the window offers is one the driver takes");
         Equal("standard", CpuTuning.StepsText(0), "no undervolt reads as standard");
         Check(CpuTuning.StepsText(8).Contains("8"), "an undervolt says how deep");

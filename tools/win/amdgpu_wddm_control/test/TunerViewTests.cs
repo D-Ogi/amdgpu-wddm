@@ -13,6 +13,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Windows.Forms;
 using AmdgpuWddmControl;
 
 sealed class FakeTunerDriver
@@ -225,6 +226,7 @@ static partial class UnitTests
         CpuTrials();
         CpuLimitsAndStates();
         CpuLimitCard();
+        ValuePickerButtons();
         TuningSummaryAndPoll();
     }
 
@@ -689,6 +691,67 @@ static partial class UnitTests
             foreach (var id in new[] { "graphics.limit.title", "graphics.limit.intro", "graphics.limit.apply", "tuner.limit.default", "tuner.limit.in-force.default", "tuner.limit.off", "help.setting.cpu-limit" })
                 texts.Add(Strings.In(lang, id));
         Equal("", string.Join(" | ", PlainWords.Findings(texts)), "G-NOINT: the limit card names no internals");
+    }
+
+    static void ValuePickerButtons()
+    {
+        var clocks = CpuTuning.ClockChoices();
+        Check(clocks.Length >= 3, "value picker: processor clock choices hold at least three steps");
+        using (var p = new ValuePicker(clocks, " MHz", Strings.T("graphics.cpu.clock.label")))
+        {
+            var minus = p.Controls.OfType<Button>().Single(b => b.Text == "-");
+            var plus = p.Controls.OfType<Button>().Single(b => b.Text == "+");
+            int stepped = 0;
+            p.Stepped += (s, e) => stepped++;
+
+            Equal(clocks[0], p.Value, "value picker cpu: starts at the lowest clock");
+            minus.PerformClick();
+            Equal(clocks[0], p.Value, "value picker cpu: '-' clamps at the minimum");
+            plus.PerformClick();
+            Equal(clocks[1], p.Value, "value picker cpu: '+' raises the clock by one step");
+            plus.PerformClick();
+            Equal(clocks[2], p.Value, "value picker cpu: '+' raises the clock again");
+            minus.PerformClick();
+            Equal(clocks[1], p.Value, "value picker cpu: '-' lowers the clock by one step");
+
+            p.Value = clocks[clocks.Length - 1];
+            Equal(clocks[clocks.Length - 1], p.Value, "value picker cpu: accepts the highest clock");
+            plus.PerformClick();
+            Equal(clocks[clocks.Length - 1], p.Value, "value picker cpu: '+' clamps at the maximum");
+            minus.PerformClick();
+            Equal(clocks[clocks.Length - 2], p.Value, "value picker cpu: '-' lowers from the maximum");
+            Equal(6, stepped, "value picker cpu: every click raises Stepped");
+        }
+
+        // Defensive sorting and deduplication: even an intentionally descending input with duplicates steps
+        // down on "-" and up on "+", clamping cleanly at both ends.
+        var descending = new uint[] { 4100u, 3900u, 3900u, 3700u, 3500u };
+        using (var p = new ValuePicker(descending, " MHz", "Test clock"))
+        {
+            var minus = p.Controls.OfType<Button>().Single(b => b.Text == "-");
+            var plus = p.Controls.OfType<Button>().Single(b => b.Text == "+");
+            int stepped = 0;
+            p.Stepped += (s, e) => stepped++;
+
+            Equal(3500u, p.Value, "value picker descending: starts at the lowest value");
+            minus.PerformClick();
+            Equal(3500u, p.Value, "value picker descending: '-' clamps at the minimum");
+            plus.PerformClick();
+            Equal(3700u, p.Value, "value picker descending: '+' steps up to 3700");
+            plus.PerformClick();
+            Equal(3900u, p.Value, "value picker descending: '+' steps up to 3900");
+            plus.PerformClick();
+            Equal(4100u, p.Value, "value picker descending: '+' skips duplicate and reaches 4100");
+            plus.PerformClick();
+            Equal(4100u, p.Value, "value picker descending: '+' clamps at the maximum");
+            minus.PerformClick();
+            Equal(3900u, p.Value, "value picker descending: '-' steps down to 3900");
+            minus.PerformClick();
+            Equal(3700u, p.Value, "value picker descending: '-' steps down to 3700");
+            minus.PerformClick();
+            Equal(3500u, p.Value, "value picker descending: '-' steps down to 3500");
+            Equal(8, stepped, "value picker descending: every click raises Stepped");
+        }
     }
 
     static void TuningSummaryAndPoll()
