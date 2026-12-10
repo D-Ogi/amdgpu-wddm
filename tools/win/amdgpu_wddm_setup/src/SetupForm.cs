@@ -1400,6 +1400,8 @@ namespace AmdgpuWddmSetup
         {
             var args = new List<string> { "-Plan" };
             args.AddRange(SetupArgs.TuningArguments(_systemTuningChoice));
+            args.AddRange(InstallFlow.EfiStageArguments(_efiStage));
+            args.AddRange(InstallFlow.EfiTargetDiskArguments(_efiStage, _efiTargetDisk));
             if (_flow == "repair") args.Add("-Repair");
             args.AddRange(_args.EngineArgs);
             StartRun("plan", Path.Combine(_package, "installer", "install.ps1"), args, Screen.Checking);

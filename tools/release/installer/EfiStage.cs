@@ -436,6 +436,7 @@ namespace AmdgpuWddm
             uiLines["ui.timeout_ms"] = "4000";
             uiLines["ui.holiday"] = "0";
             uiLines["ui.mascot"] = "1";
+            string preservedNext = null;
             if (!string.IsNullOrEmpty(existingCfg))
             {
                 string[] lines = existingCfg.Replace("\r", "").Split('\n');
@@ -448,6 +449,7 @@ namespace AmdgpuWddm
                     string k = line.Substring(0, eq).Trim();
                     string v = line.Substring(eq + 1).Trim();
                     if (uiLines.ContainsKey(k)) uiLines[k] = v;
+                    else if (string.Equals(k, "next", StringComparison.Ordinal) && !string.IsNullOrEmpty(v)) preservedNext = v;
                 }
             }
             if (string.Equals(uiLines["ui.timeout_ms"], "2500", StringComparison.Ordinal) &&
@@ -468,6 +470,10 @@ namespace AmdgpuWddm
             sb.Append("ui.timeout_ms=").Append(uiLines["ui.timeout_ms"]).Append('\n');
             sb.Append("ui.holiday=").Append(uiLines["ui.holiday"]).Append('\n');
             sb.Append("ui.mascot=").Append(uiLines["ui.mascot"]).Append('\n');
+            if (!string.IsNullOrEmpty(preservedNext))
+            {
+                sb.Append("next=").Append(preservedNext).Append('\n');
+            }
             return sb.ToString();
         }
     }

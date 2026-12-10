@@ -148,13 +148,22 @@ namespace AmdgpuWddmSetup
                     };
                     foreach (var disk in Json.Arr(e, "efi_disks").OfType<IDictionary<string, object>>())
                     {
+                        int diskNum = Json.Int(disk, "disk_number", -1);
+                        if (diskNum < 0) diskNum = Json.Int(disk, "disk", -1);
+                        string bus = Json.Str(disk, "bus_type");
+                        if (string.IsNullOrEmpty(bus)) bus = Json.Str(disk, "bus") ?? "";
+                        string style = Json.Str(disk, "partition_style");
+                        if (string.IsNullOrEmpty(style)) style = Json.Str(disk, "style") ?? "";
+                        bool isOsBoot = disk.ContainsKey("is_os_boot_disk")
+                            ? Json.Bool(disk, "is_os_boot_disk")
+                            : Json.Bool(disk, "is_boot");
                         Decision.EfiDisks.Add(new EfiDiskChoice
                         {
-                            DiskNumber = Json.Int(disk, "disk_number", -1),
+                            DiskNumber = diskNum,
                             Label = Json.Str(disk, "label") ?? "",
-                            BusType = Json.Str(disk, "bus_type") ?? "",
-                            PartitionStyle = Json.Str(disk, "partition_style") ?? "",
-                            IsOsBootDisk = Json.Bool(disk, "is_os_boot_disk"),
+                            BusType = bus,
+                            PartitionStyle = style,
+                            IsOsBootDisk = isOsBoot,
                             HasWindowsBootManager = Json.Bool(disk, "has_windows_boot_manager"),
                             HasStage = Json.Bool(disk, "has_stage"),
                         });

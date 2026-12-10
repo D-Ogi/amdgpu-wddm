@@ -203,7 +203,7 @@ runs only after GPU retirement, on a DDI thread.
 | D88 | 0x2C0 | `pfnAddPipelineStateToLibrary` | engine-ddi, `StorePipeline` under the index's name | P4 |
 | D89 | 0x2C8 | `pfnCalcSerializedLibrarySize` | engine-ddi, the engine's size, remembered per thread as the blob's capacity | P4 |
 | D90 | 0x2D0 | `pfnSerializeLibrary` | engine-ddi, `Serialize` into this thread's remembered capacity | P4 |
-| D91 | 0x2D8 | `pfnGetDebugAllocationInfo` | shell; calls object_debug_allocation_info | P4 |
+| D91 | 0x2D8 | `pfnGetDebugAllocationInfo` | shell, calls object_debug_allocation_info | P4 |
 | D92 | 0x2E0 | `pfnCalcPrivateCommandRecorderSize` | engine-ddi | P0 |
 | D93 | 0x2E8 | `pfnCreateCommandRecorder` | engine-ddi | P0 |
 | D94 | 0x2F0 | `pfnDestroyCommandRecorder` | engine-ddi | P0 |

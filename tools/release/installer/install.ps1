@@ -1273,11 +1273,13 @@ try {
             }
             foreach ($cand in @($probeStatus.esp.Candidates)) {
                 $script:EfiDiskChoices += [ordered]@{
-                    disk = [int]$cand.DiskNumber
+                    disk_number = [int]$cand.DiskNumber
                     label = [string]$cand.FormatDiskLabel()
-                    is_boot = [bool]($cand.IsOsBootDisk -or $cand.IsSystem)
-                    bus = [string]$cand.BusType
-                    style = [string]$cand.PartitionStyle
+                    bus_type = [string]$cand.BusType
+                    partition_style = [string]$cand.PartitionStyle
+                    is_os_boot_disk = [bool]($cand.IsOsBootDisk -or $cand.IsSystem)
+                    has_windows_boot_manager = [bool]$cand.HasWindowsBootManager
+                    has_stage = [bool]$cand.HasStage
                     route = [string]([AmdgpuWddm.EfiStage]::ClassifyMediaRoute($cand))
                 }
             }
