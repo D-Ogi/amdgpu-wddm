@@ -283,7 +283,7 @@ function Get-InstallAction {
     param($State, [string]$PackageVersion, [string]$InstalledVersion, [bool]$Repair)
     if (-not $State) { return [ordered]@{ action = 'install'; message = $null } }
     $phase = [string]$State.phase
-    if ($phase -in @('new', 'efi-cks-pending', 'testsigning-pending', 'testsigning-active')) { return [ordered]@{ action = 'install'; message = $null } }
+    if ($phase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active')) { return [ordered]@{ action = 'install'; message = $null } }
     if (-not $InstalledVersion) { $InstalledVersion = '(unknown version)' }
     if ($InstalledVersion -ne $PackageVersion) {
         return [ordered]@{ action = 'upgrade'; message = "upgrading $InstalledVersion -> $PackageVersion (installed phase $phase)" }
@@ -324,7 +324,7 @@ function Get-VerifyOutcome {
 # (restart_boot_id). It advances only on positive evidence of a new boot: that boot is known, the current BootId is
 # readable, and the two differ. Returns $null then (or when the phase is not pending); else why the restart is still
 # pending: 'same-boot', 'saved-unknown' (a state without restart_boot_id) or 'current-unknown' (BootId unreadable).
-$script:PendingPhases = @('efi-cks-pending', 'testsigning-pending', 'driver-pending-restart', 'installed')
+$script:PendingPhases = @('efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'driver-pending-restart', 'installed')
 function Get-PendingRestart($State, $Boot) {
     if (-not $State -or [string]$State.phase -notin $script:PendingPhases) { return $null }
     if (-not $Boot -or $null -eq $Boot.boot_id) { return 'current-unknown' }
@@ -341,7 +341,7 @@ function Get-PendingRestart($State, $Boot) {
 # restart) starts from RunOnce without arguments: it takes them from the state, if the state is of the same package
 # version. A value given on its own command line wins. Every run saves its effective inputs; phase 2 clears them when
 # it completes.
-$script:ResumePhases = @('efi-cks-pending', 'testsigning-pending', 'driver-pending-restart')
+$script:ResumePhases = @('efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'driver-pending-restart')
 # -Repair is one of them (BD-069): the run after the restart has to know that this install is a repair, or it keeps a
 # closure that the tester asked to reopen.
 $script:InstallSwitches = @('NoControlApp', 'NoReboot', 'Force', 'Repair', 'ApplySystemTuning', 'NoStartMenuShortcut', 'NoDesktopShortcut', 'NoWallpaper', 'NoBootLogo', 'EfiStage', 'NoEfiStage')
@@ -358,7 +358,7 @@ function Get-InstallInputs($Bound, $State, [string]$PackageVersion) {
     }
     $resume = $State -and ([string]$State.phase -in $script:ResumePhases) -and ([string]$State.package_version -eq $PackageVersion)
     $resumeTuning = $State -and ([string]$State.package_version -eq $PackageVersion) -and
-        ([string]$State.phase -in @('new', 'efi-cks-pending', 'testsigning-pending', 'testsigning-active', 'files-copied',
+        ([string]$State.phase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active', 'files-copied',
             'driver-pending-restart', 'driver-installed', 'install-incomplete'))
     $in = [pscustomobject]@{ firmware_dir = $null; component_dir = $null; components = $null; models = $null; efi_target_disk = -1; parameters = @{}; switches = @(); restored = @() }
     if ($Bound.ContainsKey('FirmwareDir') -and $Bound['FirmwareDir']) { $in.firmware_dir = [string]$Bound['FirmwareDir'] }

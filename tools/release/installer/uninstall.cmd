@@ -1,7 +1,7 @@
 @echo off
 rem amdgpu-wddm uninstaller. Example: uninstall.cmd -DryRun
 rem Arguments pass through. Exit code 10 = this window handed over to an elevated one (UAC), which shows the result.
-setlocal
+setlocal disabledelayedexpansion
 set "AMDGPU_WDDM_LAUNCHER=%~f0"
 set "AMDGPU_WDDM_LAUNCHER_FIXED="
 set "AMDGPU_WDDM_PS1=%~dp0installer\uninstall.ps1"

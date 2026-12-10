@@ -432,7 +432,7 @@ $script:EnginePackageVersion = $packageVersion
 # boot keeps the pending phase, changes nothing and ends with exit 7. The continuation after the test-signing restart
 # is a run of the same package at testsigning-pending; another package at that phase takes the installation over
 # (Set-InstallPackage below) and stops for the same restart itself.
-$continuesTestSigning = ($action.action -eq 'install') -and $early -and ([string]$early.phase -in @('testsigning-pending', 'efi-cks-pending')) -and ([string]$early.package_version -eq $packageVersion) -and -not ([string]$early.phase -eq 'efi-cks-pending' -and [bool]$NoEfiStage)
+$continuesTestSigning = ($action.action -eq 'install') -and $early -and ([string]$early.phase -in @('testsigning-pending', 'efi-cks-pending', 'efi-revert-pending')) -and ([string]$early.package_version -eq $packageVersion) -and -not ([string]$early.phase -eq 'efi-cks-pending' -and [bool]$NoEfiStage)
 if ($early -and ($action.action -eq 'resume' -or $continuesTestSigning -or ($action.action -eq 'verify' -and -not ($DryRun -and -not $Verify)))) {
     $pendingPhase = [string]$early.phase
     $why = Get-PendingRestart $early (Get-BootIdentity)
@@ -443,7 +443,7 @@ if ($early -and ($action.action -eq 'resume' -or $continuesTestSigning -or ($act
             Set-StateValue $early 'restart_boot_id' (Get-BootIdentity).boot_id
             Save-InstallState $early
         }
-        $reason = switch ($pendingPhase) { 'efi-cks-pending' { 'restart.efi-cks' } 'testsigning-pending' { 'restart.test-signing' } 'driver-pending-restart' { 'restart.driver-package' } default { 'restart.complete' } }
+        $reason = switch ($pendingPhase) { 'efi-cks-pending' { 'restart.efi-cks' } 'efi-revert-pending' { 'restart.efi-revert' } 'testsigning-pending' { 'restart.test-signing' } 'driver-pending-restart' { 'restart.driver-package' } default { 'restart.complete' } }
         $text = switch ($why) { 'same-boot' { 'this is still the boot in which it was asked for' } 'saved-unknown' { 'the state does not say in which boot it was asked for' } default { 'the current boot cannot be identified' } }
         Write-Host "The restart that the installation waits for ($pendingPhase) has not been confirmed: $text. Restart the computer; the installer continues after you log on again." -ForegroundColor Yellow
         $script:EngineRestart = [ordered]@{ required = $true; reason_id = $reason; still_pending = $true; continuation = $null }
@@ -451,7 +451,7 @@ if ($early -and ($action.action -eq 'resume' -or $continuesTestSigning -or ($act
     }
     # Verify checks a finished installation only: after the restart, an unfinished one continues with install, never
     # by a verification that would overwrite its phase.
-    if ($action.action -eq 'verify' -and $pendingPhase -in @('new', 'efi-cks-pending', 'testsigning-pending', 'testsigning-active', 'files-copied', 'driver-pending-restart', 'driver-installed', 'install-incomplete')) {
+    if ($action.action -eq 'verify' -and $pendingPhase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active', 'files-copied', 'driver-pending-restart', 'driver-installed', 'install-incomplete')) {
         Write-Host "The installation is not finished (phase $pendingPhase): run install.cmd to finish it, then verify." -ForegroundColor Yellow
         Exit-Engine -Code 2 -Outcome 'refused' -MessageId 'result.install-unfinished' -Detail "verify of an unfinished installation (phase $pendingPhase)"
     }
@@ -1292,9 +1292,17 @@ if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
         (Get-DriverSetAction $state.driver_set (Get-Sha256 $planInf) ([string](Get-BootIdentity).boot_id)) -eq 'verify-binding') {
         $restarts = 1 # this driver set has already crossed its shutdown boundary
     }
-    $needsPhase1TrustRestart = ($state.phase -in @('new', 'efi-cks-pending', 'testsigning-pending') -and -not $script:TestSigningActive -and $script:KernelTrust.route -ne 'custom-kernel-signers')
+    $isEfiCksTakeoverPlan = ($action.action -eq 'install' -and [string]$state.phase -eq 'efi-cks-pending' -and
+        $state.PSObject.Properties['package_version'] -and [string]$state.package_version -and ([string]$state.package_version -ne $packageVersion))
+    $willAbandonEfiCks = ([string]$state.phase -eq 'efi-cks-pending') -and (
+        [bool]$NoEfiStage -or
+        ($isEfiCksTakeoverPlan -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
+    )
+    $needsPhase1TrustRestart = ($state.phase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending') -and -not $script:TestSigningActive -and $script:KernelTrust.route -ne 'custom-kernel-signers')
     $needsPhase1EfiCksRestart = ($state.phase -in @('new', 'efi-cks-pending') -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload -and $script:KernelTrust.route -ne 'custom-kernel-signers')
     if ($needsPhase1TrustRestart -or $needsPhase1EfiCksRestart) { $restarts++ }
+    if ($willAbandonEfiCks -and $script:SecureBoot -eq 'on') { $restarts += 2 }
+    elseif ($willAbandonEfiCks -and -not $script:TestSigningActive -and -not ($needsPhase1TrustRestart -or $needsPhase1EfiCksRestart)) { $restarts++ }
 }
 $script:PlannedRestarts = $restarts
 $firmwareSource = $(if (-not $FirmwareDir) { 'download' } elseif (Test-SamePath $FirmwareDir (Join-Path $package 'firmware')) { 'package-folder' } else { 'folder' })
@@ -1548,6 +1556,15 @@ function New-RestorePoint {
     Set-StateValue $state 'restore_point_attempted' (-not $script:DryRunMode)
 }
 
+if ($state.phase -eq 'efi-revert-pending') {
+    if ($script:SecureBoot -eq 'on') {
+        Write-Fail 'Secure Boot is still on after reverting the BC-250 EFI stage: Windows cannot enable test signing while Secure Boot is enabled. Turn Secure Boot off in BIOS setup, then run install.cmd -NoEfiStage again.'
+        Exit-Engine -Code 5 -Outcome 'failed' -MessageId 'result.testsigning-secureboot' -Detail 'Secure Boot is still on after reverting BC-250 EFI stage'
+    }
+    Write-Info 'EFI stage revert confirmed on this boot (Secure Boot is off); continuing on the test-signing path'
+    Save-Phase 'new'
+}
+
 $revertedPendingEfiStage = $false
 $abandonPendingEfiCks = ($state.phase -eq 'efi-cks-pending') -and (
     [bool]$NoEfiStage -or
@@ -1563,9 +1580,10 @@ if ($abandonPendingEfiCks) {
         } elseif ($state.efi_stage.PSObject.Properties['disk_number'] -and $null -ne $state.efi_stage.disk_number) {
             try { $revertDisk = [int]$state.efi_stage.disk_number } catch { $revertDisk = -1 }
         }
+        $revRes = $null
+        $revErr = $null
         try {
             $revDesc = "revert pending EFI stage boot entry and stage files before switching to test signing ($abandonWhy)"
-            $revRes = $null
             if ($script:DryRunMode) {
                 [void](Invoke-Change $revDesc { })
                 $revRes = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -DryRun $true
@@ -1574,13 +1592,23 @@ if ($abandonPendingEfiCks) {
                     Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -DryRun $false
                 }
             }
-            if ($revRes -and -not $revRes.ok) { Write-Warn2 "EFI stage revert reported: $($revRes.refusal)" }
         } catch {
-            Write-Warn2 "EFI stage revert failed: $($_.Exception.Message)"
+            $revErr = $_.Exception.Message
+        }
+        if ($revErr -or -not $revRes -or -not $revRes.ok) {
+            $whyRev = $(if ($revErr) { $revErr } elseif ($revRes -and $revRes.refusal) { [string]$revRes.refusal } else { 'EFI stage revert did not succeed' })
+            Write-Fail "EFI stage revert failed while abandoning efi-cks-pending: $whyRev"
+            Exit-Engine -Code 5 -Outcome 'failed' -MessageId 'result.efi-stage-failed' -Detail $whyRev
         }
         Set-StateValue $state 'efi_stage' $null
     }
     $revertedPendingEfiStage = $true
+    if ($null -ne $installInputs) {
+        $nextSwitches = @(@($installInputs.switches) | Where-Object { $_ -ne 'EfiStage' })
+        if ($nextSwitches -notcontains 'NoEfiStage') { $nextSwitches += 'NoEfiStage' }
+        $installInputs.switches = $nextSwitches
+        Save-InstallInputs $state $installInputs
+    }
     Save-Phase 'new'
 } elseif ($state.phase -eq 'efi-cks-pending' -and $efiCksTakeover) {
     Save-Phase 'new'
@@ -1593,7 +1621,7 @@ if ($state.phase -eq 'new') {
     Set-StateValue $state 'install_root' $InstallRoot
     Set-StateValue $state 'package_version' $script:Manifest.version
     New-RestorePoint
-    Set-StateValue $state 'kernel_trust_route' $(if ($revertedPendingEfiStage) { 'test-signing' } else { [string]$script:KernelTrust.route })
+    Set-StateValue $state 'kernel_trust_route' $(if ($revertedPendingEfiStage) { 'testsigning' } else { [string]$script:KernelTrust.route })
     if ($script:KernelTrust.route -eq 'custom-kernel-signers' -and -not $revertedPendingEfiStage) {
         Write-Info "Secure Boot is on and a signed Code Integrity policy is active: no test signing, no restart before the install ($($script:KernelTrust.policy_name))"
         if ($script:TestSigningConfigured -or $script:TestSigningActive) {
@@ -1620,7 +1648,22 @@ if ($state.phase -eq 'new') {
             } | Out-Null
         }
         if ($blPlan.action -ne 'none') { Set-StateValue $state 'bitlocker' $(if ($blPlan.action -eq 'suspend') { 'Suspend' } elseif ($blPlan.action -eq 'have-key') { 'HaveKey' } else { 'unknown' }) }
-        if ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
+        if ($revertedPendingEfiStage -and $script:SecureBoot -eq 'on') {
+            # Windows latches UEFI SecureBoot=1 for the entire running boot, so bcdedit /set testsigning on
+            # fails with "protected by Secure Boot policy" until the computer restarts out of the reverted EFI stage.
+            Write-Host ''
+            Write-Host '   BC-250 EFI stage has been reverted, but Secure Boot stays latched on for this boot.' -ForegroundColor White
+            Write-Host '   Restart once to exit Secure Boot; the installer will then enable test signing automatically.' -ForegroundColor White
+            Initialize-Closure
+            Set-CancelAvailable $false 'efi-revert'
+            Save-Phase 'efi-revert-pending'
+            Set-ResumeAtLogon 'continue'
+            Request-Restart 'restart once to exit the reverted BC-250 EFI stage before enabling test signing.' 'restart.efi-revert'
+            if (-not $script:DryRunMode) { Exit-Engine -Code 0 -Outcome 'restart-required' -MessageId 'result.restart-efi-revert' }
+            Write-Info '(dry run: phase 2 is shown as it would run after exiting the reverted EFI stage and enabling test signing)'
+            Save-Phase 'testsigning-active'
+            Set-CancelAvailable $true 'phase-2'
+        } elseif ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
             # Default clean-system route: stage Nagi EFI (8C/16T + TPM 2.0 + IOMMU + Secure Boot enforce/sb.windows=1)
             # and the signed Custom Kernel Signers policy (.cip) right in Phase 1 so the very first restart boots
             # directly into Secure Boot + CKS with Windows test signing OFF.
@@ -2922,7 +2965,7 @@ if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
     }
 }
 $phase2SbArmed = ($script:SecureBoot -eq 'on') -or ($phase2SbWindows -eq '1')
-$phase2CksReady = ($script:KernelTrust.route -eq 'custom-kernel-signers') -or
+$phase2CksReady = ($script:KernelTrust.route -eq 'custom-kernel-signers' -and -not $revertedPendingEfiStage) -or
     ($phase2SbArmed -and $phase2EfiRes -and $phase2EfiRes.ok -and $phase2EfiRes.cks_policy -and $phase2EfiRes.cks_policy.Ok -and $phase2EfiRes.layer2 -and $phase2EfiRes.layer2.Ok)
 if ($phase2CksReady) {
     if (Test-EfiCksDisableTestSigning -KernelTrustRoute ([string]$script:KernelTrust.route) `
