@@ -241,7 +241,7 @@ function Test-IsAdmin {
 # State kept between the phases (and for uninstall): %ProgramData%\amdgpu-wddm\installer\state.json.
 function Read-InstallState {
     if (-not (Test-Path -LiteralPath $script:StatePath)) { return $null }
-    return (Get-Content -LiteralPath $script:StatePath -Raw | ConvertFrom-Json)
+    return (Get-Content -LiteralPath $script:StatePath -Encoding UTF8 -Raw | ConvertFrom-Json)
 }
 # The state folder holds the logs and verify results that testers attach to bug reports: administrators and SYSTEM
 # full control, users read, the same for everything inside it (existing files included), so a tester can read and
@@ -1914,10 +1914,10 @@ function Invoke-LegacyParametersArchive {
         $text = $archive | ConvertTo-Json -Depth 24
         [void][IO.Directory]::CreateDirectory($ArchiveDirectory)
         $path = Join-Path $ArchiveDirectory ('legacy-parameters-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '.json')
-        $temp = "$path.tmp"
+        $temp = "$path.tmp-$PID-$([Guid]::NewGuid().ToString('N'))"
         try {
             [IO.File]::WriteAllText($temp, $text, (New-Object Text.UTF8Encoding $false))
-            $back = [IO.File]::ReadAllText($temp) | ConvertFrom-Json
+            $back = [IO.File]::ReadAllText($temp, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
             if ((@($back.values).Count -ne $plan.remove_values.Count) -or (@($back.subkeys).Count -ne $plan.remove_subkeys.Count)) {
                 throw "the archive read back holds $(@($back.values).Count) values and $(@($back.subkeys).Count) subkeys, not $($plan.remove_values.Count) and $($plan.remove_subkeys.Count)"
             }
@@ -4118,7 +4118,7 @@ function Get-ContinuationCommand {
 function Read-RepairSetIndex {
     $p = Join-Path (Get-PackagesDir) 'index.json'
     if (-not (Test-Path -LiteralPath $p)) { return $null }
-    try { $j = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json; if ($j.schema -eq $script:RepairIndexSchema) { return $j } } catch { }
+    try { $j = Get-Content -LiteralPath $p -Encoding UTF8 -Raw | ConvertFrom-Json; if ($j.schema -eq $script:RepairIndexSchema) { return $j } } catch { }
     return $null
 }
 # Pure: which sets stay. The new active set and the set that was active before it (when it is another version and

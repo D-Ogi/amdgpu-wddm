@@ -152,10 +152,10 @@ function Get-NagiInstalledState {
     param([Parameter(Mandatory)][string]$InstallRoot, [string]$UpdateRoot = (Get-NagiUpdateRoot))
     $m = $null
     $mp = Join-Path $InstallRoot 'manifest.json'
-    if (Test-Path -LiteralPath $mp -PathType Leaf) { try { $m = Get-Content -LiteralPath $mp -Raw | ConvertFrom-Json } catch { $m = $null } }
+    if (Test-Path -LiteralPath $mp -PathType Leaf) { try { $m = Get-Content -LiteralPath $mp -Encoding UTF8 -Raw | ConvertFrom-Json } catch { $m = $null } }
     $rec = $null
     $rp = Join-Path $UpdateRoot 'installed.json'
-    if (Test-Path -LiteralPath $rp -PathType Leaf) { try { $rec = Get-Content -LiteralPath $rp -Raw | ConvertFrom-Json; if ($rec.schema -ne $script:NagiInstalledSchema) { $rec = $null } } catch { $rec = $null } }
+    if (Test-Path -LiteralPath $rp -PathType Leaf) { try { $rec = Get-Content -LiteralPath $rp -Encoding UTF8 -Raw | ConvertFrom-Json; if ($rec.schema -ne $script:NagiInstalledSchema) { $rec = $null } } catch { $rec = $null } }
     $layout = Get-NagiAppsLayout -InstallRoot $InstallRoot
     return (Get-NagiInstalledView -Manifest $m -Record $rec -Layout $layout)
 }
@@ -276,9 +276,14 @@ function Remove-NagiJunction([string]$Link) {
     [IO.Directory]::Delete($Link)
 }
 function Write-NagiJournal([string]$Path, $Journal) {
-    $tmp = "$Path.tmp"
-    [IO.File]::WriteAllText($tmp, ($Journal | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
-    if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+    $tmp = "$Path.tmp-$PID-$([Guid]::NewGuid().ToString('N'))"
+    try {
+        [IO.File]::WriteAllText($tmp, ($Journal | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+        if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+        $tmp = $null
+    } finally {
+        if ($tmp) { try { [IO.File]::Delete($tmp) } catch { } }
+    }
 }
 
 # The switch of <install root>\control to apps\<To>, with a journal (apps\switch.json) so that a stop at any point
@@ -331,7 +336,7 @@ function Repair-NagiAppsSwitch([Parameter(Mandatory)][string]$InstallRoot) {
     $new = "$control.new"; $prev = "$control.prev"
     $journalPath = Join-Path $apps 'switch.json'
     if (-not (Test-Path -LiteralPath $journalPath)) { return 'none' }
-    $j = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+    $j = Get-Content -LiteralPath $journalPath -Encoding UTF8 -Raw | ConvertFrom-Json
     if ($j.step -eq 'done') { return 'clean' }
     $result = 'finished'
     if (-not (Test-Path -LiteralPath $control)) {
@@ -480,7 +485,7 @@ function Get-NagiTxnDecision {
 function Read-NagiTransaction([string]$UpdateRoot = (Get-NagiUpdateRoot)) {
     $p = Join-Path $UpdateRoot 'transaction.json'
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $null }
-    try { $t = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json; if ($t.schema -eq $script:NagiTxnSchema) { return $t } } catch { }
+    try { $t = Get-Content -LiteralPath $p -Encoding UTF8 -Raw | ConvertFrom-Json; if ($t.schema -eq $script:NagiTxnSchema) { return $t } } catch { }
     return $null
 }
 function Save-NagiTransaction($Txn, [string]$UpdateRoot = (Get-NagiUpdateRoot)) {

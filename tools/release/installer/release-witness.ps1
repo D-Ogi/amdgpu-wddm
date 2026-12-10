@@ -41,7 +41,13 @@ function Get-BootIdentity {
     # Host tests only, in a dry run: AMDGPU_WDDM_TEST_BOOT_ID=unreadable stands for a BootId that cannot be read.
     if ($script:DryRunMode -and $env:AMDGPU_WDDM_TEST_BOOT_ID -eq 'unreadable') { $id = $null }
     $utc = $null
-    try { $utc = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o') } catch { }
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 10 -ErrorAction Stop
+        if ($os -and $os.LastBootUpTime) { $utc = $os.LastBootUpTime.ToUniversalTime().ToString('o') }
+    } catch { }
+    if (-not $utc) {
+        try { $utc = [DateTime]::UtcNow.AddMilliseconds(-[double][AmdgpuWddmWitness.Drivers]::GetTickCount64()).ToString('o') } catch { }
+    }
     $script:BootIdentity = [ordered]@{ boot_id = $id; boot_utc = $utc }
     return $script:BootIdentity
 }

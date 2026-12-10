@@ -112,7 +112,7 @@ try {
 
     $record = $null
     $rp = Join-Path $UpdateRoot 'installed.json'
-    if (Test-Path -LiteralPath $rp) { try { $record = Get-Content -LiteralPath $rp -Raw | ConvertFrom-Json } catch { $record = $null } }
+    if (Test-Path -LiteralPath $rp) { try { $record = Get-Content -LiteralPath $rp -Encoding UTF8 -Raw | ConvertFrom-Json } catch { $record = $null } }
     $newRecord = [ordered]@{ schema = $script:NagiInstalledSchema; release = $installed.release; driver_content_id = $installed.driver.content_id
         apps = $null; data = [ordered]@{}; updated_utc = $null }
     if ($record -and [string]$record.driver_content_id -eq [string]$installed.driver.content_id) {

@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -49,6 +50,7 @@ static partial class UnitTests
             Quoting();
             NativeLayout();
             Redaction();
+            SupportFileTests();
             ApplyTests(repo);
         }
         catch (Exception e) { _failed++; Console.WriteLine("FAIL exception: " + e); }
@@ -1239,5 +1241,54 @@ static partial class UnitTests
             == "      sid: <sid>", "a security identifier goes");
         Check(r.Apply("      <Computer>SOMEBODY-ELSE-PC</Computer>")
             == "      <Computer><computer></Computer>", "the computer of an event entry goes");
+    }
+
+    static void SupportFileTests()
+    {
+        var work = Path.Combine(Path.GetTempPath(), "setup-support-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var pd = Path.Combine(work, "ProgramData");
+            var app = Path.Combine(pd, "amdgpu-wddm");
+            var tpm = Path.Combine(pd, "BC250", "tpm");
+            Directory.CreateDirectory(app);
+            Directory.CreateDirectory(tpm);
+            File.WriteAllText(Path.Combine(app, "start-confirm.log"), "init: user tester on BENCH-PC\r\n");
+            File.WriteAllText(Path.Combine(app, "start-confirm-run.json"), "{\"host\":\"BENCH-PC\",\"exit\":0}\n");
+            File.WriteAllText(Path.Combine(app, "dwm-baseline.json"), "{\"schema\":1,\"user\":\"tester\"}\n");
+            File.WriteAllText(Path.Combine(tpm, "core.log"), "tpm ready on BENCH-PC for C:\\Users\\tester\r\n");
+            var zipPath = Path.Combine(work, "support.zip");
+            var r = new Redactor("tester", "BENCH-PC", @"C:\Users\tester");
+            SupportFile.Write(zipPath, new EngineClient[0], "summary for BENCH-PC", r, pd);
+            using (var z = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var name in new[] { "setup.txt", "start-confirm.log", "start-confirm-run.json", "dwm-baseline.json", "tpm-core.log" })
+                {
+                    var e = z.GetEntry(name);
+                    Check(e != null, "support file includes " + name);
+                    if (e != null)
+                    {
+                        using (var sr = new StreamReader(e.Open()))
+                        {
+                            var body = sr.ReadToEnd();
+                            Check(!body.Contains("BENCH-PC") && !body.Contains("tester"), "support file redacts " + name);
+                        }
+                    }
+                }
+            }
+            // Missing files are skipped cleanly without creating empty entries or throwing.
+            var emptyPd = Path.Combine(work, "EmptyProgramData");
+            Directory.CreateDirectory(emptyPd);
+            var zipEmpty = Path.Combine(work, "support-empty.zip");
+            SupportFile.Write(zipEmpty, new EngineClient[0], "summary", r, emptyPd);
+            using (var z = ZipFile.OpenRead(zipEmpty))
+            {
+                Equal(1, z.Entries.Count, "support file omits absent ProgramData logs cleanly");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(work, true); } catch (Exception) { }
+        }
     }
 }

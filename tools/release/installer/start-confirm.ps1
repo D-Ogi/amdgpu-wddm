@@ -45,7 +45,31 @@ if (-not $ExpectedVersion) {
     try { $ExpectedVersion = [string](Get-Content -LiteralPath (Join-Path (Split-Path $here) 'manifest.json') -Raw | ConvertFrom-Json).kmd_abi } catch { }
     if (-not $ExpectedVersion) { $ExpectedVersion = '0x000700D8' }   # this release's kmd_abi; test-dryrun.ps1 gates it
 }
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$cli = Join-Path $here 'bc250kmd_cli.exe'
+$dll = [IO.Path]::GetFullPath((Join-Path $here 'bc250control.dll'))
+$log = Join-Path $env:ProgramData 'amdgpu-wddm\start-confirm.log'
+$script:LogUtf8 = New-Object Text.UTF8Encoding $false
+$script:exitCode = 1
+$script:lastReason = $null
+
 . (Join-Path $here 'start-confirm-core.ps1')
+
+if (-not $Probe) {
+    try {
+        [void][IO.Directory]::CreateDirectory((Split-Path $log))
+        Invoke-StartConfirmLogTrim -Path $log
+    } catch { }
+}
+function Write-StartConfirmLog([string]$Text) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    if ($AtStartup) { $Text = "startup: $Text" }
+    $line = [string]::Format($inv, '{0} +{1,6:F1}s {2}', [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $inv), $clock.Elapsed.TotalSeconds, $Text)
+    if ($Probe) { $line; return }
+    try { [IO.File]::AppendAllText($log, $line + "`r`n", $script:LogUtf8) } catch { }
+}
+if (-not $Probe) { Write-StartConfirmLog "init: pid $PID, bound $Seconds s" }
+
 . (Join-Path $here 'compositor-cause.ps1')
 . (Join-Path $here 'state-reader.ps1')
 # The boot identity (Get-BootIdentity), loaded here and not only before the witness at the end: the start record's
@@ -59,26 +83,6 @@ if (-not $ExpectedVersion) {
 # block at the end says why.
 $script:witnessLoadError = $null
 try { . (Join-Path $here 'release-witness.ps1') } catch { $script:witnessLoadError = [string]$_.Exception.Message }
-$clock = [Diagnostics.Stopwatch]::StartNew()
-$cli = Join-Path $here 'bc250kmd_cli.exe'
-$dll = [IO.Path]::GetFullPath((Join-Path $here 'bc250control.dll'))
-$log = Join-Path $env:ProgramData 'amdgpu-wddm\start-confirm.log'
-$script:exitCode = 1
-$script:lastReason = $null
-
-if (-not $Probe) {
-    try {
-        [void][IO.Directory]::CreateDirectory((Split-Path $log))
-        if (Test-Path -LiteralPath $log) { $keep = @(Get-Content -LiteralPath $log -Tail 400); [IO.File]::WriteAllLines($log, [string[]]$keep) }
-    } catch { }
-}
-function Write-StartConfirmLog([string]$Text) {
-    $inv = [Globalization.CultureInfo]::InvariantCulture
-    if ($AtStartup) { $Text = "startup: $Text" }
-    $line = [string]::Format($inv, '{0} +{1,6:F1}s {2}', [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $inv), $clock.Elapsed.TotalSeconds, $Text)
-    if ($Probe) { $line; return }
-    try { [IO.File]::AppendAllText($log, $line + "`r`n") } catch { }
-}
 if ($script:witnessLoadError) {
     Write-StartConfirmLog "release-witness.ps1 did not load: $($script:witnessLoadError); this boot's start time reads as unknown and no witness is written"
 }
@@ -169,7 +173,7 @@ function Format-Reading($r) { if (!$r) { return 'none' }; return "version $($r.v
 # The present GPU devices whose instance id carries the hardware id of bc250kmd.inf. The one reading of the device in
 # this script: the fallback's view and the cause line of an unconfirmed run (BD-389) both take it.
 function Get-StartConfirmGpuDevices {
-    return @(Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'PCI\\VEN_1002&DEV_13FE%'" -ErrorAction SilentlyContinue)
+    return @(Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'PCI\\VEN_1002&DEV_13FE%'" -OperationTimeoutSec 10 -ErrorAction SilentlyContinue)
 }
 function Get-FallbackView {
     $dev = @(Get-StartConfirmGpuDevices)

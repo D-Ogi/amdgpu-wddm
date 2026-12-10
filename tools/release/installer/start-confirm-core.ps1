@@ -617,3 +617,45 @@ function Get-StartConfirmRunOfThisBoot {
     $why = $(if ($null -ne $Marker -and $null -ne $Marker.boot_id) { 'marker of another boot, no wall-clock match' } else { 'no marker, no wall-clock match' })
     return [ordered]@{ ran = $false; source = $why }
 }
+
+# UTF-8-safe bounded trim of start-confirm.log (Windows PowerShell 5.1 safe, pure ASCII).
+# Prevents exponential ANSI/UTF-8 mojibake ballooning caused by Get-Content without -Encoding UTF8, auto-heals
+# oversized (> MaxBytes) logs without loading them into memory, caps individual line length, and replaces atomically
+# via a per-PID unique temp file so concurrent startup/logon tasks never collide.
+function Invoke-StartConfirmLogTrim {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [int]$MaxLines = 400,
+        [int]$MaxLineChars = 2048,
+        [int64]$MaxBytes = 262144
+    )
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    $utf8 = New-Object Text.UTF8Encoding $false
+    $tmp = $null
+    try {
+        $len = (Get-Item -LiteralPath $Path -ErrorAction Stop).Length
+        $outLines = New-Object 'System.Collections.Generic.List[string]'
+        if ($len -gt $MaxBytes) {
+            $inv = [Globalization.CultureInfo]::InvariantCulture
+            $utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $inv)
+            $outLines.Add("$utc +   0.0s log reset: exceeded $MaxBytes bytes ($len bytes)")
+        } else {
+            $all = [IO.File]::ReadAllLines($Path, $utf8)
+            $start = $(if ($all.Length -gt $MaxLines) { $all.Length - $MaxLines } else { 0 })
+            for ($i = $start; $i -lt $all.Length; $i++) {
+                $ln = [string]$all[$i]
+                if ($ln.Length -gt $MaxLineChars) {
+                    $keepChars = [Math]::Max(0, $MaxLineChars - 3)
+                    $ln = $ln.Substring(0, $keepChars) + '...'
+                }
+                $outLines.Add($ln)
+            }
+        }
+        $tmp = "$Path.$PID.$([Guid]::NewGuid().ToString('N')).tmp"
+        [IO.File]::WriteAllLines($tmp, $outLines.ToArray(), $utf8)
+        Move-Item -LiteralPath $tmp -Destination $Path -Force -ErrorAction Stop
+        $tmp = $null
+    } catch {
+        if ($tmp) { try { [IO.File]::Delete($tmp) } catch { } }
+    }
+}

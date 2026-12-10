@@ -32,6 +32,8 @@ public static class Wts {
     static extern void WTSFreeMemory(IntPtr memory);
     [DllImport("kernel32.dll")]
     static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("kernel32.dll")]
+    public static extern ulong GetTickCount64();
     // WTSSessionInfo (24): the session's logon time as a FILETIME, 0 when nobody is logged on; -1 on failure.
     public static long LogonTime(int sessionId) {
         IntPtr buffer; int bytes;
@@ -65,16 +67,57 @@ function Get-SessionLogonUtc([int]$SessionId) {
     if ($t -le 0) { return $null }
     return [DateTime]::FromFileTimeUtc($t)
 }
-# The session's dwm.exe processes: ID and creation time, UTC (Win32_Process, readable without elevation).
+# The session's dwm.exe processes: ID and creation time, UTC. Uses Diagnostics.Process first (fast, no WMI stall
+# during early logon) and falls back to bounded Win32_Process CIM only when .StartTime cannot be read (e.g. unelevated).
 function Get-SessionDwm([int]$SessionId) {
-    return , @(Get-CimInstance Win32_Process -Filter "Name='dwm.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $SessionId -and $_.CreationDate } | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; created_utc = $_.CreationDate.ToUniversalTime() } })
+    $out = New-Object System.Collections.ArrayList
+    $needCimFallback = $false
+    $procs = @()
+    try {
+        $procs = @([Diagnostics.Process]::GetProcessesByName('dwm'))
+        foreach ($p in $procs) {
+            try {
+                if ($p.SessionId -ne $SessionId) { continue }
+                [void]$out.Add([pscustomobject]@{ pid = [int]$p.Id; created_utc = $p.StartTime.ToUniversalTime() })
+            } catch {
+                $needCimFallback = $true
+            }
+        }
+    } catch {
+        $needCimFallback = $true
+    } finally {
+        foreach ($p in $procs) { try { $p.Dispose() } catch { } }
+    }
+    if (-not $needCimFallback) { return , @($out.ToArray()) }
+    try {
+        return , @(Get-CimInstance Win32_Process -Filter "Name='dwm.exe'" -OperationTimeoutSec 10 -ErrorAction SilentlyContinue |
+            Where-Object { $_.SessionId -eq $SessionId -and $_.CreationDate } |
+            ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; created_utc = $_.CreationDate.ToUniversalTime() } })
+    } catch {
+        return , @($out.ToArray())
+    }
+}
+# Boot start time in UTC: bounded Win32_OperatingSystem CIM with a fast GetTickCount64 / TickCount fallback so a
+# stalled WMI service at early logon never hangs the start-confirm task.
+function Get-DwmBootUtc {
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 10 -ErrorAction Stop
+        if ($os -and $os.LastBootUpTime) { return $os.LastBootUpTime.ToUniversalTime() }
+    } catch { }
+    $ms = $null
+    try { $ms = [double][AmdgpuWddmInstaller.Wts]::GetTickCount64() } catch { }
+    if ($null -eq $ms -and ('AmdgpuWddmWitness.Drivers' -as [type])) {
+        try { $ms = [double][AmdgpuWddmWitness.Drivers]::GetTickCount64() } catch { }
+    }
+    if ($null -eq $ms) { $ms = [double]([uint32][Environment]::TickCount) }
+    return [DateTime]::UtcNow.AddMilliseconds(-$ms)
 }
 # The epoch a baseline belongs to: this boot, the desktop session and its logon. A new sign-in is a new epoch.
 function Get-DwmEpoch {
     $session = Get-DesktopSessionId
     $logon = $null
     if ($session -ne 0) { $logon = Get-SessionLogonUtc $session }
-    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
+    $boot = Get-DwmBootUtc
     return [pscustomobject]@{ boot_utc = $boot; session = $session; logon_utc = $logon }
 }
 function Format-DwmInstance($Instance) { return "DWM $($Instance.pid) (created $(Format-DwmTime $Instance.created_utc))" }
@@ -86,7 +129,7 @@ function Test-SameDwm($A, $B) {
 
 function Read-DwmBaseline([string]$Path = $script:DwmBaselinePath) {
     if (-not (Test-Path -LiteralPath $Path)) { return , @() }
-    try { return , @((Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json).records) } catch { return , @() }
+    try { return , @((Get-Content -LiteralPath $Path -Encoding UTF8 -Raw | ConvertFrom-Json).records) } catch { return , @() }
 }
 # A record counts only whole: a positive session and process ID (numbers) and four times that parse. Any other record
 # (a field missing, a string where a number belongs, a time that does not parse) is ignored: its epoch reads as
@@ -138,9 +181,14 @@ function Save-DwmBaseline($Epoch, $Current, [string]$Path = $script:DwmBaselineP
     $json = [ordered]@{ schema = 1; records = $all } | ConvertTo-Json -Depth 4
     $dir = Split-Path -Parent $Path
     [void][IO.Directory]::CreateDirectory($dir)
-    $tmp = "$Path.tmp"
-    [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding $false))
-    Move-Item -LiteralPath $tmp -Destination $Path -Force
+    $tmp = "$Path.tmp-$PID-$([Guid]::NewGuid().ToString('N'))"
+    try {
+        [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding $false))
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
+        $tmp = $null
+    } finally {
+        if ($tmp) { try { [IO.File]::Delete($tmp) } catch { } }
+    }
     return [pscustomobject]@{ record = $rec; written = $true }
 }
 # observed: the recorded instance is gone and another runs (a replacement seen); same: the recorded instance runs,

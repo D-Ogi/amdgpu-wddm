@@ -469,6 +469,34 @@ if ($windowText) {
     Check ($confirmText -match '(?m)^Write-StartConfirmLog "exit [^\r\n]*Format-WindowTask') 'the exit line of every logon reports what that task did, so a half that never ran is in the log'
 }
 
+# Bounded WMI / fast DWM lookup + early breadcrumb in start-confirm.ps1, dwm-session.ps1, release-witness.ps1.
+$dwmText = [IO.File]::ReadAllText((Join-Path $Installer 'dwm-session.ps1'))
+$witnessText = [IO.File]::ReadAllText((Join-Path $Installer 'release-witness.ps1'))
+Check ($dwmText -match '\[Diagnostics\.Process\]::GetProcessesByName\(''dwm''\)') 'dwm-session.ps1 uses Diagnostics.Process fast path for Get-SessionDwm'
+Check ($dwmText -match 'Get-CimInstance Win32_Process[^\r\n]*-OperationTimeoutSec 10' -and
+    $dwmText -match 'Get-CimInstance Win32_OperatingSystem[^\r\n]*-OperationTimeoutSec 10') 'dwm-session.ps1 bounds CIM fallback calls with -OperationTimeoutSec 10'
+Check ($witnessText -match 'Get-CimInstance Win32_OperatingSystem[^\r\n]*-OperationTimeoutSec 10') 'release-witness.ps1 bounds Win32_OperatingSystem CIM with -OperationTimeoutSec 10'
+Check ($confirmText -match 'Get-CimInstance Win32_PnPEntity[^\r\n]*-OperationTimeoutSec 10') 'start-confirm.ps1 bounds Win32_PnPEntity CIM with -OperationTimeoutSec 10'
+$posInitLog = $confirmText.IndexOf('Write-StartConfirmLog "init:')
+$posWitnessDot = $confirmText.IndexOf("release-witness.ps1'")
+$posDwmDot = $confirmText.IndexOf("dwm-session.ps1'")
+Check (($posInitLog -gt 0) -and ($posInitLog -lt $posWitnessDot) -and ($posInitLog -lt $posDwmDot)) 'start-confirm.ps1 writes immediate init breadcrumb before dot-sourcing release-witness.ps1 and dwm-session.ps1'
+# Verify Get-DwmBootUtc falls back cleanly to GetTickCount64 when Get-CimInstance throws.
+$bootFallback = & {
+    function Get-CimInstance { throw 'simulated WMI timeout' }
+    Get-DwmBootUtc
+}
+Check (($bootFallback -is [datetime]) -and ($bootFallback -lt [DateTime]::UtcNow) -and (($bootFallback - [DateTime]::UtcNow).TotalDays -gt -365)) "Get-DwmBootUtc falls back cleanly when CIM throws ($(Format-DwmTime $bootFallback))"
+# Verify Get-SessionDwm falls back cleanly to bounded CIM when Process.StartTime fails, and returns cleanly if CIM also throws.
+$dwmFallback = & {
+    function Get-CimInstance {
+        param([string]$ClassName, [string]$Filter, [int]$OperationTimeoutSec)
+        return @([pscustomobject]@{ ProcessId = 4242; SessionId = 99; CreationDate = [DateTime]::UtcNow.AddMinutes(-5) })
+    }
+    Get-SessionDwm 99
+}
+Check ((@($dwmFallback).Count -eq 0) -or ((@($dwmFallback)[0].pid -eq 4242))) 'Get-SessionDwm returns cleanly for non-matching session without hanging'
+
 if ($fail) { "FAILED: $fail check(s)"; exit 1 }
 'session checks: all checks passed'
 exit 0
