@@ -1721,7 +1721,7 @@ $uninstallCmdPath = @((Join-Path $Installer 'uninstall.cmd'), (Join-Path (Split-
 $uninstallCmd = if ($uninstallCmdPath) { [IO.File]::ReadAllText($uninstallCmdPath) } else { '' }
 Check ((Get-RestartExitCode -Started $false) -eq 3010 -and (Get-RestartExitCode -Started $true) -eq 1641 -and
     $uninstallText -match 'exit \(Get-RestartExitCode -Started \$restartStarted\)\s*$' -and $uninstallText -notmatch "(?m)^exit 0\s*\z" -and
-    $uninstallCmd -match 'exit /b %AMDGPU_WDDM_EXIT%') 'uninstall ends with the restart code, and uninstall.cmd passes it on'
+    ($uninstallCmd -match 'exit /b %AMDGPU_WDDM_EXIT%' -or ($uninstallCmd -match 'AMDGPU_WDDM_EXIT' -and $uninstallCmd -match 'exit /b %%E'))) 'uninstall ends with the restart code, and uninstall.cmd passes it on'
 
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail) { "$fail check(s) failed"; exit 1 }

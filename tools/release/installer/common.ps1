@@ -360,11 +360,22 @@ function Get-InstallInputs($Bound, $State, [string]$PackageVersion) {
     $resumeTuning = $State -and ([string]$State.package_version -eq $PackageVersion) -and
         ([string]$State.phase -in @('new', 'efi-cks-pending', 'testsigning-pending', 'testsigning-active', 'files-copied',
             'driver-pending-restart', 'driver-installed', 'install-incomplete'))
-    $in = [pscustomobject]@{ firmware_dir = $null; component_dir = $null; components = $null; models = $null; parameters = @{}; switches = @(); restored = @() }
+    $in = [pscustomobject]@{ firmware_dir = $null; component_dir = $null; components = $null; models = $null; efi_target_disk = -1; parameters = @{}; switches = @(); restored = @() }
     if ($Bound.ContainsKey('FirmwareDir') -and $Bound['FirmwareDir']) { $in.firmware_dir = [string]$Bound['FirmwareDir'] }
     elseif ($resume -and $State.firmware_source_dir) { $in.firmware_dir = [string]$State.firmware_source_dir; $in.restored += "-FirmwareDir $($in.firmware_dir)" }
     if ($Bound.ContainsKey('ComponentDir') -and $Bound['ComponentDir']) { $in.component_dir = [string]$Bound['ComponentDir'] }
     elseif ($resume -and $State.component_source_dir) { $in.component_dir = [string]$State.component_source_dir; $in.restored += "-ComponentDir $($in.component_dir)" }
+    if ($Bound.ContainsKey('EfiTargetDisk') -and [int]$Bound['EfiTargetDisk'] -ge 0) {
+        $in.efi_target_disk = [int]$Bound['EfiTargetDisk']
+    } elseif ($resume -and $null -ne $State.PSObject.Properties['efi_target_disk'] -and $null -ne $State.efi_target_disk) {
+        try {
+            $savedEfiDisk = [int]$State.efi_target_disk
+            if ($savedEfiDisk -ge 0) {
+                $in.efi_target_disk = $savedEfiDisk
+                $in.restored += "-EfiTargetDisk $savedEfiDisk"
+            }
+        } catch { }
+    }
     # The component and model answers of the first run: the questions are asked once, before any change, and the
     # argument-free continuation after a restart takes them from the state. $null means "not answered yet".
     if ($resume -and $null -ne $State.PSObject.Properties['components_chosen'] -and $null -ne $State.components_chosen) {
@@ -393,6 +404,11 @@ function Save-InstallInputs($State, $Inputs) {
     Set-StateValue $State 'component_source_dir' $Inputs.component_dir
     if ($null -ne $Inputs.components) { Set-StateValue $State 'components_chosen' @($Inputs.components) }
     if ($null -ne $Inputs.models) { Set-StateValue $State 'models_chosen' @($Inputs.models) }
+    $savedEfiDisk = $null
+    if ($null -ne $Inputs.PSObject.Properties['efi_target_disk'] -and $null -ne $Inputs.efi_target_disk -and [int]$Inputs.efi_target_disk -ge 0) {
+        $savedEfiDisk = [int]$Inputs.efi_target_disk
+    }
+    Set-StateValue $State 'efi_target_disk' $savedEfiDisk
     Set-StateValue $State 'command_line_parameters' $(if ($Inputs.parameters.Count) { [pscustomobject]$Inputs.parameters } else { $null })
     Set-StateValue $State 'install_switches' $(if (@($Inputs.switches).Count) { @($Inputs.switches) } else { $null })
 }
@@ -408,7 +424,7 @@ function Set-InstallPackage($State, [string]$PackageVersion) {
     return $was
 }
 function Clear-InstallInputs($State) {
-    foreach ($n in 'firmware_source_dir', 'component_source_dir', 'components_chosen', 'models_chosen', 'command_line_parameters', 'install_switches') { Set-StateValue $State $n $null }
+    foreach ($n in 'firmware_source_dir', 'component_source_dir', 'components_chosen', 'models_chosen', 'efi_target_disk', 'command_line_parameters', 'install_switches') { Set-StateValue $State $n $null }
 }
 
 # A fact about the computer before the install (did this file exist?): the first run records it, a re-run over a

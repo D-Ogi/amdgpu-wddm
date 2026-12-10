@@ -748,7 +748,7 @@ try {
             function Write-Info([string]$Msg) { }
             function Write-Warn2([string]$Msg) { [void]$warns.Add($Msg) }
             function Invoke-Change([string]$Desc, [scriptblock]$Body) { & $Body }
-            function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $DryRun) throw 'simulated EfiStage.cs failure' }
+            function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $TargetDisk = -1, $DryRun) throw 'simulated EfiStage.cs failure' }
             . ([scriptblock]::Create($efiUninstMatch.Value))
             [void]$steps.Add('after-efi-stage')
             return [pscustomobject]@{ steps = @($steps.ToArray()); warns = @($warns.ToArray()) }
@@ -757,6 +757,96 @@ try {
             -and (@($uninstProbe.warns) -match 'EFI stage revert failed: simulated EfiStage\.cs failure').Count -eq 1) `
             'uninstall.ps1 catches Invoke-EfiStageRevert failure cleanly and continues subsequent steps'
     }
+
+    # 22. Resolve-EfiSbWindowsValue: preserves sb.windows=1 on Stock P3.00/P5.00 upgrades while keeping P6 hardware SB at 0.
+    $sbCfgDir = Join-Path $work 'esp-sb-probe'
+    $sbCfgBc250 = Join-Path $sbCfgDir 'EFI\BC250'
+    [void][IO.Directory]::CreateDirectory($sbCfgBc250)
+    [IO.File]::WriteAllText((Join-Path $sbCfgBc250 'bc250-stage.cfg'), "sb=1`nsb.mode=enforce`nsb.windows=1`n", [Text.Encoding]::ASCII)
+    $stWithLoadOpt = [pscustomobject]@{ efi_stage = [pscustomobject]@{ load_options = 'acpi.ssdt.tpm=1 sb.mode=enforce sb.windows=1' } }
+    $stWithField = [pscustomobject]@{ efi_stage = [ordered]@{ sb_windows = '1'; load_options = 'acpi.ssdt.tpm=1 sb.mode=enforce' } }
+    $stP6Hw = [pscustomobject]@{ efi_stage = [pscustomobject]@{ sb_windows = '0'; load_options = 'acpi.ssdt.tpm=1 sb.mode=enforce' } }
+
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'off') -ceq '1') 'Resolve-EfiSbWindowsValue: SecureBoot=off resolves to 1'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $stWithLoadOpt) -ceq '1') 'Resolve-EfiSbWindowsValue: SecureBoot=on + prior load_options sb.windows=1 preserves 1'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $stWithField) -ceq '1') 'Resolve-EfiSbWindowsValue: SecureBoot=on + prior sb_windows=1 preserves 1'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $null -EspRoot $sbCfgDir) -ceq '1') 'Resolve-EfiSbWindowsValue: SecureBoot=on + ESP bc250-stage.cfg sb.windows=1 preserves 1 without state'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $stP6Hw) -ceq '0') 'Resolve-EfiSbWindowsValue: genuine P6 hardware SecureBoot=on without prior sb.windows=1 resolves to 0'
+    Check ((Resolve-EfiSbWindowsValue -ExplicitSbWindows '0' -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $stWithLoadOpt) -ceq '0') 'Resolve-EfiSbWindowsValue: explicit -EfiSbWindows 0 overrides prior sb.windows=1'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $false -HasFullSbKit $true -SecureBoot 'off' -State $stWithLoadOpt) -ceq '0') 'Resolve-EfiSbWindowsValue: EfiEnableBoot=false resolves to 0'
+
+    # 23. Legacy 39v3 ui.timeout_ms=2500 upgrades to 4000 on upgrade to 39v4+, preserving explicit 1500 and 39v4+ user edits.
+    Check ($cksOpts.ToStageCfgText("ui.timeout_ms=2500`n", '0.7.216.115-tester.39v3') -match '(?m)^ui\.timeout_ms=4000$') 'ToStageCfgText upgrades legacy 39v3 ui.timeout_ms=2500 to 4000'
+    Check ($cksOpts.ToStageCfgText("ui.timeout_ms=2500`n", $null) -match '(?m)^ui\.timeout_ms=4000$') 'ToStageCfgText upgrades unversioned legacy ui.timeout_ms=2500 to 4000'
+    Check ($cksOpts.ToStageCfgText("ui.timeout_ms=1500`n", '0.7.216.115-tester.39v3') -match '(?m)^ui\.timeout_ms=1500$') 'ToStageCfgText preserves explicit non-default ui.timeout_ms=1500 from 39v3'
+    Check ($cksOpts.ToStageCfgText("ui.timeout_ms=2500`n", '0.7.216.116-tester.39v4') -match '(?m)^ui\.timeout_ms=2500$') 'ToStageCfgText preserves user-chosen ui.timeout_ms=2500 on 39v4+'
+
+    $legacyUpdEsp = Join-Path $work 'esp-legacy-timeout'
+    $legacyBc250 = Join-Path $legacyUpdEsp 'EFI\BC250'
+    [void][IO.Directory]::CreateDirectory($legacyBc250)
+    [IO.File]::WriteAllText((Join-Path $legacyBc250 'bc250-stage.cfg'), "ui.timeout_ms=2500`nui.holiday=1`n", [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText((Join-Path $legacyBc250 'bc250-stage.json'), '{"schema":1,"version":"0.7.216.115-tester.39v3"}', (New-Object Text.UTF8Encoding $false))
+    $legacyL1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($legacyUpdEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '')
+    $legacyCfgAfter = [IO.File]::ReadAllText((Join-Path $legacyBc250 'bc250-stage.cfg'), [Text.Encoding]::ASCII)
+    Check ($legacyL1.Ok -and $legacyCfgAfter -match '(?m)^ui\.timeout_ms=4000$' -and $legacyCfgAfter -match '(?m)^ui\.holiday=1$') 'ApplyLayer1Files upgrades 39v3 ui.timeout_ms=2500 to 4000 while keeping ui.holiday=1'
+
+    # 24. cks_policy recorded in bc250-stage.json and removed on RevertLayer1Files (validated against CksPolicyNameRegex);
+    #     multi-disk Invoke-EfiStageRevert -TargetDisk targets the recorded disk.
+    $cksRevEsp = Join-Path $work 'esp-cks-revert'
+    [void][IO.Directory]::CreateDirectory((Join-Path $cksRevEsp 'EFI\Microsoft\Boot\CiPolicies\Active'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $cksRevEsp 'EFI\BC250\tpm'))
+    [IO.File]::WriteAllBytes((Join-Path $cksRevEsp 'EFI\BC250\tpm\state-a.bin'), [Text.Encoding]::ASCII.GetBytes('TPM-KEEP'))
+    $otherCip = Join-Path $cksRevEsp 'EFI\Microsoft\Boot\CiPolicies\Active\{99999999-9999-9999-9999-999999999999}.cip'
+    [IO.File]::WriteAllBytes($otherCip, [Text.Encoding]::ASCII.GetBytes('OTHER-POLICY'))
+    $l1Cks = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($cksRevEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '')
+    $apCks = [AmdgpuWddm.EfiStage]::ApplyCksPolicy($cksRevEsp, $fullPayload, $false)
+    $inspCks = [AmdgpuWddm.EfiStage]::InspectEspFiles($cksRevEsp)
+    $stagedCipPath = Join-Path $cksRevEsp ("EFI\Microsoft\Boot\CiPolicies\Active\" + $cipName)
+    Check ($l1Cks.Ok -and $apCks.Ok -and $inspCks.RecordedCksPolicyFileName -ceq $cipName -and (Test-Path -LiteralPath $stagedCipPath)) 'bc250-stage.json records cks_policy filename'
+    $revCks = [AmdgpuWddm.EfiStage]::RevertLayer1Files($cksRevEsp, $false)
+    Check ($revCks.Ok -and -not (Test-Path -LiteralPath $stagedCipPath) -and (Test-Path -LiteralPath $otherCip) -and (Test-Path -LiteralPath (Join-Path $cksRevEsp 'EFI\BC250\tpm\state-a.bin'))) 'RevertLayer1Files removes recorded CKS .cip while preserving unrelated policies and TPM state'
+
+    # Negative security check: tampered cks_policy path traversal in bc250-stage.json is ignored.
+    $victimFile = Join-Path $cksRevEsp 'EFI\Microsoft\Boot\bootmgfw.efi'
+    [IO.File]::WriteAllBytes($victimFile, [Text.Encoding]::ASCII.GetBytes('KEEP-ME'))
+    [IO.File]::WriteAllText((Join-Path $cksRevEsp 'EFI\BC250\bc250-stage.json'), '{"schema":1,"version":"0.7.250","cks_policy":"..\\..\\bootmgfw.efi"}', (New-Object Text.UTF8Encoding $false))
+    $revTampered = [AmdgpuWddm.EfiStage]::RevertLayer1Files($cksRevEsp, $false)
+    Check ($revTampered.Ok -and (Test-Path -LiteralPath $victimFile)) 'RevertLayer1Files refuses non-GUID cks_policy path traversal in bc250-stage.json'
+
+    # Multi-disk Invoke-EfiStageRevert -TargetDisk 1 reverts altCand (disk 1) rather than osCand (disk 0).
+    $bcdState.calls.Clear()
+    $altRev = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk 1 -DryRun $false `
+        -EspCandidates @($altCand, $osCand) -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner
+    Check ($altRev.ok -and $altRev.esp_root -ceq $altEspDir -and -not (Test-Path -LiteralPath (Join-Path $altEspDir 'EFI\BC250\bc250-stage.efi'))) "Invoke-EfiStageRevert -TargetDisk 1 reverts secondary disk ESP ($($altRev.refusal))"
+
+    # 25. Installer & uninstaller lifecycle wiring checks (lock release, -Repair, efi-cks-pending, MBR USB, efi_target_disk).
+    $iLockDispose = $uninstText.IndexOf('$script:UninstallLock.Dispose()')
+    $iRemoveState = $uninstText.IndexOf('Remove-PathOrSchedule $script:StateDir')
+    Check ($iLockDispose -gt 0 -and $iLockDispose -lt $iRemoveState) 'uninstall.ps1 disposes UninstallLock before Remove-PathOrSchedule $script:StateDir'
+    Check ($uninstText -match '-TargetDisk \$efiTargetDisk') 'uninstall.ps1 passes recorded disk_number via -TargetDisk to Invoke-EfiStageRevert'
+    Check ($installText -match '\$alreadyStagedInPhase1\s*=\s*\(-not \$Repair\b') 'install.ps1 does not skip EFI stage on -Repair'
+    Check (([regex]::Matches($installText, 'Resolve-EfiSbWindowsValue')).Count -ge 2) 'install.ps1 uses Resolve-EfiSbWindowsValue in both Phase 1 and Phase 2'
+    Check ($installText -match 'if\s*\(\$state\.phase\s*-eq\s*''efi-cks-pending''\s*-and\s*\[bool\]\$NoEfiStage\)') 'install.ps1 recovers from efi-cks-pending when -NoEfiStage is passed'
+    Check ($installText -match 'elseif\s*\(\$state\.phase\s*-eq\s*''efi-cks-pending''\s*-and\s*\$efiCksTakeover\)') 'install.ps1 re-runs Phase 1 on package takeover of efi-cks-pending'
+    Check ($installText -match 'if\s*\(\[string\]\$state\.efi_stage\.media_route\s*-eq\s*''mbr-usb''\)') 'install.ps1 skips Invoke-EfiStageConfirmAndPromote for mbr-usb'
+
+    # efi_target_disk round-trip through Get-InstallInputs / Save-InstallInputs / Clear-InstallInputs.
+    $inState = [pscustomobject]@{
+        phase = 'efi-cks-pending'
+        package_version = '0.7.250'
+        firmware_source_dir = $null
+        component_source_dir = $null
+        command_line_parameters = $null
+        install_switches = $null
+    }
+    $in1 = Get-InstallInputs @{ EfiTargetDisk = 2 } $inState '0.7.250'
+    Check ($in1.efi_target_disk -eq 2) 'Get-InstallInputs captures -EfiTargetDisk'
+    Save-InstallInputs $inState $in1
+    Check ($inState.efi_target_disk -eq 2) 'Save-InstallInputs persists efi_target_disk to state'
+    $in2 = Get-InstallInputs @{} $inState '0.7.250'
+    Check ($in2.efi_target_disk -eq 2 -and (@($in2.restored) -contains '-EfiTargetDisk 2')) 'Get-InstallInputs restores efi_target_disk across continuation reboot'
+    Clear-InstallInputs $inState
+    Check ($null -eq $inState.efi_target_disk) 'Clear-InstallInputs clears efi_target_disk on completion'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

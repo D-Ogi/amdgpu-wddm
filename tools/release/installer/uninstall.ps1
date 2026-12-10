@@ -365,15 +365,20 @@ if ($tpmUninst) {
 $hasEfiState = [bool]($RemoveEfiStage -or ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage))
 if ($hasEfiState) {
     Write-Step 'EFI stage'
+    $efiTargetDisk = -1
+    if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
+        $state.efi_stage.PSObject.Properties['disk_number'] -and $null -ne $state.efi_stage.disk_number) {
+        try { $efiTargetDisk = [int]$state.efi_stage.disk_number } catch { $efiTargetDisk = -1 }
+    }
     $efiRevertDesc = "revert EFI stage boot entry and \\EFI\\BC250 stage files ($(if ($RemoveEfiTpmState) { 'removing \\EFI\\BC250\\tpm as requested' } else { 'preserving \\EFI\\BC250\\tpm state' }))"
     $efiRevert = $null
     try {
         if ($DryRun) {
             [void](Invoke-Change $efiRevertDesc { })
-            $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -DryRun $true
+            $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -DryRun $true
         } else {
             $efiRevert = Invoke-Change $efiRevertDesc {
-                Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -DryRun $false
+                Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -DryRun $false
             }
         }
         if ($efiRevert -and $efiRevert.ok) {
@@ -502,6 +507,10 @@ $setupData = Join-Path $dataRoot 'setup'
 # that an update handed to their setup window. Nothing in it is the tester's.
 $updateData = Join-Path $dataRoot 'update'
 Invoke-Change "remove the installer state $($script:StateDir) (with the kept repair sets and the running-release witness), $setupData, $updateData, $dataRoot\start-confirm.log, $dataRoot\start-confirm-run.json and $dataRoot\dwm-baseline.json" {
+    if ($script:UninstallLock) {
+        $script:UninstallLock.Dispose()
+        $script:UninstallLock = $null
+    }
     Remove-PathOrSchedule $script:StateDir
     if (Test-Path -LiteralPath $setupData) { Remove-PathOrSchedule $setupData }
     if (Test-Path -LiteralPath $updateData) { Remove-PathOrSchedule $updateData }

@@ -302,13 +302,13 @@ function Write-RunningReleaseWitness {
         $manifest = (New-Object Text.UTF8Encoding $false).GetString($bytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
         if (-not $Boot) { $Boot = Get-BootIdentity }
         $st = $null
-        if ($StatePath -and (Test-Path -LiteralPath $StatePath)) { $st = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json }
+        if ($StatePath -and (Test-Path -LiteralPath $StatePath)) { $st = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json }
         if (-not $Reading) { $Reading = Get-RunningKmdReading -Cli (Join-Path $InstallRoot 'tools\bc250kmd_cli.exe') }
         $w = Get-RunningReleaseWitness -Manifest $manifest -ManifestSha256 $msha -Reading $Reading -Boot $Boot -RecordedBy $RecordedBy -State $st
         if (-not $w.record) { return $w.reason }
         if ($BeforePublish) { & $BeforePublish }
         if ($StatePath -and (Test-Path -LiteralPath $StatePath)) {
-            $again = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+            $again = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($again -and $again.PSObject.Properties['mutation_boot_id'] -and $null -ne $again.mutation_boot_id -and [int64]$again.mutation_boot_id -eq [int64]$Boot.boot_id) {
                 return "an install action of this boot was recorded during the reading ($($again.mutation_utc)): no witness"
             }

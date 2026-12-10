@@ -402,9 +402,34 @@ namespace AmdgpuWddm
             return o;
         }
 
+        // Returns true when existingVersion is missing/unknown or older than 39v4 (0.7.216.116),
+        // where bc250-stage.cfg defaulted ui.timeout_ms to 2500 instead of 4000.
+        public static bool IsLegacyUiTimeoutVersion(string existingVersion)
+        {
+            if (string.IsNullOrWhiteSpace(existingVersion)) return true;
+            string trimmed = existingVersion.Trim();
+            if (string.Equals(trimmed, "unknown", StringComparison.OrdinalIgnoreCase)) return true;
+            var m = Regex.Match(trimmed, @"^(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?");
+            if (!m.Success) return true;
+            long a, b, c = 0, d = 0;
+            if (!long.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out a)) return false;
+            if (!long.TryParse(m.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out b)) return false;
+            if (m.Groups[3].Success && !long.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out c)) return false;
+            if (m.Groups[4].Success && !long.TryParse(m.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out d)) return false;
+            if (a != 0L) return a < 0L;
+            if (b != 7L) return b < 7L;
+            if (c != 216L) return c < 216L;
+            return d < 116L;
+        }
+
         // Canonical bc250-stage.cfg key=value text matching tools/efi/stage/src/stage_cfg.c.
         // Preserves user-chosen ui.* lines from existingCfg when present.
         public string ToStageCfgText(string existingCfg)
+        {
+            return ToStageCfgText(existingCfg, null);
+        }
+
+        public string ToStageCfgText(string existingCfg, string existingMetadataVersion)
         {
             var uiLines = new Dictionary<string, string>(StringComparer.Ordinal);
             uiLines["ui.splash"] = "1";
@@ -424,6 +449,11 @@ namespace AmdgpuWddm
                     string v = line.Substring(eq + 1).Trim();
                     if (uiLines.ContainsKey(k)) uiLines[k] = v;
                 }
+            }
+            if (string.Equals(uiLines["ui.timeout_ms"], "2500", StringComparison.Ordinal) &&
+                IsLegacyUiTimeoutVersion(existingMetadataVersion))
+            {
+                uiLines["ui.timeout_ms"] = "4000";
             }
             var sb = new StringBuilder();
             sb.Append("sb=").Append(SbMode == "off" ? "0" : "1").Append('\n');
@@ -463,6 +493,7 @@ namespace AmdgpuWddm
         public string InstalledVersion { get; set; }
         public string RecordedStageSha256 { get; set; }
         public string RecordedMediaRoute { get; set; }
+        public string RecordedCksPolicyFileName { get; set; }
         public EfiStageOptions RecordedOptions { get; set; }
         public bool TpmDirPresent { get; set; }
         public bool TpmStateAPresent { get; set; }
@@ -674,6 +705,11 @@ namespace AmdgpuWddm
     {
         static readonly Regex GuidRegex = new Regex(@"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}");
         static readonly Regex CksPolicyNameRegex = new Regex(@"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip$");
+
+        public static bool IsValidCksPolicyFileName(string fileName)
+        {
+            return !string.IsNullOrEmpty(fileName) && CksPolicyNameRegex.IsMatch(fileName);
+        }
 
         public static string Sha256File(string path)
         {
@@ -1169,13 +1205,20 @@ namespace AmdgpuWddm
             st.InstalledVersion = ReadJsonStringField(json, "version");
             st.RecordedStageSha256 = ReadJsonStringField(json, "stage_sha256");
             st.RecordedMediaRoute = ReadJsonStringField(json, "media_route");
+            st.RecordedCksPolicyFileName = ReadJsonStringField(json, "cks_policy");
             string loadOpts = ReadJsonStringField(json, "load_options");
             if (loadOpts != null) st.RecordedOptions = EfiStageOptions.ParseLoadOptions(loadOpts);
         }
 
         public static string BuildMetadataJson(string version, string stageSha256, string dbSha256, string dbxSha256, string mediaRoute, EfiStageOptions options)
         {
+            return BuildMetadataJson(version, stageSha256, dbSha256, dbxSha256, mediaRoute, options, null);
+        }
+
+        public static string BuildMetadataJson(string version, string stageSha256, string dbSha256, string dbxSha256, string mediaRoute, EfiStageOptions options, string cksPolicyFileName)
+        {
             string opts = options != null ? options.ToLoadOptions() : "";
+            string cks = IsValidCksPolicyFileName(cksPolicyFileName) ? cksPolicyFileName : "";
             var sb = new StringBuilder();
             sb.AppendLine("{");
             sb.AppendLine("  \"schema\": 1,");
@@ -1185,6 +1228,7 @@ namespace AmdgpuWddm
             sb.AppendLine("  \"dbx_sha256\": \"" + JsonEscape(dbxSha256 ?? "") + "\",");
             sb.AppendLine("  \"media_route\": \"" + JsonEscape(mediaRoute ?? "unknown") + "\",");
             sb.AppendLine("  \"load_options\": \"" + JsonEscape(opts) + "\",");
+            sb.AppendLine("  \"cks_policy\": \"" + JsonEscape(cks) + "\",");
             sb.AppendLine("  \"updated_utc\": \"" + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) + "\"");
             sb.AppendLine("}");
             return sb.ToString();
@@ -1362,14 +1406,32 @@ namespace AmdgpuWddm
                     if (!File.Exists(destDbx)) createdFiles.Add(destDbx);
                     CopyFileVerifiedAtomic(payload.DbxEslPath, destDbx, sourceDbxSha);
                 }
+                string existingVersion = null;
+                string existingCksPolicy = null;
+                if (File.Exists(destMeta))
+                {
+                    try
+                    {
+                        string prevMeta = File.ReadAllText(destMeta, Encoding.UTF8);
+                        existingVersion = ReadJsonStringField(prevMeta, "version");
+                        existingCksPolicy = ReadJsonStringField(prevMeta, "cks_policy");
+                    }
+                    catch (Exception) { }
+                }
                 string existingCfg = File.Exists(destCfg) ? File.ReadAllText(destCfg, Encoding.ASCII) : null;
-                string cfgText = options.ToStageCfgText(existingCfg);
+                string cfgText = options.ToStageCfgText(existingCfg, existingVersion);
                 string cfgTmp = destCfg + ".tmp-" + Guid.NewGuid().ToString("N");
                 File.WriteAllText(cfgTmp, cfgText, Encoding.ASCII);
                 if (File.Exists(destCfg)) File.Replace(cfgTmp, destCfg, null);
                 else { createdFiles.Add(destCfg); File.Move(cfgTmp, destCfg); }
 
-                string metaJson = BuildMetadataJson(payload.Version, sourceStageSha, sourceDbSha, sourceDbxSha, mediaRoute, options);
+                string payloadCks = !string.IsNullOrEmpty(payload.CksPolicyFileName)
+                    ? payload.CksPolicyFileName
+                    : (!string.IsNullOrEmpty(payload.CksPolicyPath) ? Path.GetFileName(payload.CksPolicyPath) : null);
+                string metaCksPolicy = IsValidCksPolicyFileName(payloadCks)
+                    ? payloadCks
+                    : (IsValidCksPolicyFileName(existingCksPolicy) ? existingCksPolicy : null);
+                string metaJson = BuildMetadataJson(payload.Version, sourceStageSha, sourceDbSha, sourceDbxSha, mediaRoute, options, metaCksPolicy);
                 string metaTmp = destMeta + ".tmp-" + Guid.NewGuid().ToString("N");
                 File.WriteAllText(metaTmp, metaJson, new UTF8Encoding(false));
                 if (File.Exists(destMeta)) File.Replace(metaTmp, destMeta, null);
@@ -1431,6 +1493,31 @@ namespace AmdgpuWddm
                 res.Steps.Add("no \\EFI\\BC250 directory present; nothing to remove");
                 res.Ok = true;
                 return res;
+            }
+            string recordedCksPolicy = null;
+            string metaPath = Path.Combine(stageDir, EfiStageConstants.MetadataFileName);
+            if (File.Exists(metaPath))
+            {
+                try
+                {
+                    string metaText = File.ReadAllText(metaPath, Encoding.UTF8);
+                    string candidate = ReadJsonStringField(metaText, "cks_policy");
+                    if (IsValidCksPolicyFileName(candidate)) recordedCksPolicy = candidate;
+                }
+                catch (Exception) { }
+            }
+            if (!string.IsNullOrEmpty(recordedCksPolicy))
+            {
+                string cksPath = Path.Combine(CombineEspPath(espRoot, EfiStageConstants.CiPoliciesActiveRelDir), recordedCksPolicy);
+                if (File.Exists(cksPath))
+                {
+                    res.Steps.Add("remove " + cksPath);
+                    if (!dryRun)
+                    {
+                        File.Delete(cksPath);
+                        res.Mutated = true;
+                    }
+                }
             }
             string[] names =
             {
@@ -1931,7 +2018,7 @@ namespace AmdgpuWddm
             if (!dryRun)
             {
                 string existingCfg = File.Exists(cfgPath) ? File.ReadAllText(cfgPath, Encoding.ASCII) : null;
-                string cfgText = options.ToStageCfgText(existingCfg);
+                string cfgText = options.ToStageCfgText(existingCfg, files.InstalledVersion);
                 string cfgTmp = cfgPath + ".tmp-" + Guid.NewGuid().ToString("N");
                 File.WriteAllText(cfgTmp, cfgText, Encoding.ASCII);
                 if (File.Exists(cfgPath)) File.Replace(cfgTmp, cfgPath, null);
@@ -1947,7 +2034,7 @@ namespace AmdgpuWddm
                 }
 
                 string json = BuildMetadataJson(files.InstalledVersion, files.StageSha256, files.DbEslSha256,
-                    files.DbxEslSha256, mediaRoute ?? files.RecordedMediaRoute, options);
+                    files.DbxEslSha256, mediaRoute ?? files.RecordedMediaRoute, options, files.RecordedCksPolicyFileName);
                 string tmp = metaPath + ".tmp-" + Guid.NewGuid().ToString("N");
                 File.WriteAllText(tmp, json, new UTF8Encoding(false));
                 if (File.Exists(metaPath)) File.Replace(tmp, metaPath, null);
@@ -2061,6 +2148,23 @@ namespace AmdgpuWddm
             try
             {
                 CopyFileVerifiedAtomic(payload.CksPolicyPath, dest, sourceSha);
+                string metaPath = Path.Combine(CombineEspPath(espRoot, EfiStageConstants.StageRelDir), EfiStageConstants.MetadataFileName);
+                if (File.Exists(metaPath))
+                {
+                    try
+                    {
+                        var files = InspectEspFiles(espRoot);
+                        if (!string.Equals(files.RecordedCksPolicyFileName, fileName, StringComparison.Ordinal))
+                        {
+                            string json = BuildMetadataJson(files.InstalledVersion, files.StageSha256, files.DbEslSha256,
+                                files.DbxEslSha256, files.RecordedMediaRoute, files.RecordedOptions, fileName);
+                            string metaTmp = metaPath + ".tmp-" + Guid.NewGuid().ToString("N");
+                            File.WriteAllText(metaTmp, json, new UTF8Encoding(false));
+                            File.Replace(metaTmp, metaPath, null);
+                        }
+                    }
+                    catch (Exception) { }
+                }
                 res.Ok = true;
                 res.Mutated = true;
                 return res;

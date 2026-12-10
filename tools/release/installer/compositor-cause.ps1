@@ -197,9 +197,19 @@ function Get-CompositorEventKind {
         if (-not $ours) { $device = $(if ($m -match 'Primary display device ID: (.*)\)\s*$') { $Matches[1].Trim() } else { 'a device that the text does not name in English' }) }
         return [ordered]@{ kind = $(if ($ours) { 'exit' } else { 'exit elsewhere' }); code = $code; count = $count; device = $device }
     }
-    if ($provider -eq 'Application Error' -and $id -eq 1000 -and $m -match '\bdwm\.exe\b') {
-        $module = $(if ($m -match 'Faulting module name: ([^,\s]+)') { $Matches[1] } else { $null })
-        return [ordered]@{ kind = 'fault'; module = $module }
+    if ($provider -eq 'Application Error' -and $id -eq 1000) {
+        $props = $null
+        if ($Entry.PSObject.Properties['Properties'] -and $null -ne $Entry.Properties) { $props = @($Entry.Properties) }
+        $isDwm = ($m -match '\bdwm\.exe\b') -or ($props -and $props.Count -gt 0 -and $null -ne $props[0] -and ([string]$props[0].Value -ieq 'dwm.exe'))
+        if ($isDwm) {
+            $module = $null
+            if ($props -and $props.Count -gt 3 -and $null -ne $props[3] -and $null -ne $props[3].Value) {
+                $propMod = ([string]$props[3].Value).Trim()
+                if ($propMod) { $module = $propMod }
+            }
+            if (-not $module -and $m -match 'Faulting module name: ([^,\s]+)') { $module = $Matches[1] }
+            return [ordered]@{ kind = 'fault'; module = $module }
+        }
     }
     if ($log -eq 'Microsoft-Windows-DxgKrnl-Admin' -and $id -eq 465) { return [ordered]@{ kind = 'session stop' } }
     if ($log -eq 'Microsoft-Windows-Kernel-PnP/Device Management' -and $id -eq 1011 -and $InstanceId -and

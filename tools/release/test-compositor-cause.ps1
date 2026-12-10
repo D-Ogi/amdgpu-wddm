@@ -204,6 +204,24 @@ $callers = @($task.FindAll({ param($a) $a -is [Management.Automation.Language.Co
 Check (@($parseErrors).Count -eq 0 -and $ids.Count -eq 1 -and $cims.Count -eq 1) "start-confirm.ps1: the hardware id $($ids.Count) time(s), one Win32_PnPEntity query ($($cims.Count))"
 Check ((($callers | Sort-Object) -join ',') -eq 'Get-FallbackView,top level') "start-confirm.ps1: the fallback view and the cause line read the device through Get-StartConfirmGpuDevices ($($callers -join ','))"
 
+# Non-English Application Error 1000: reads faulting module from Properties[3].Value independent of message locale.
+$localizedEvt = [pscustomobject]@{
+    TimeCreated = $boot1.AddSeconds(10)
+    LogName = 'Application'
+    ProviderName = 'Application Error'
+    Id = 1000
+    Level = 2
+    Message = 'Nazwa aplikacji powodujacej blad: dwm.exe, wersja: 10.0.26100.1; Nazwa modulu powodujacego blad: dwmcore.dll'
+    Properties = @(
+        [pscustomobject]@{ Value = 'dwm.exe' },
+        [pscustomobject]@{ Value = '10.0.26100.1' },
+        [pscustomobject]@{ Value = '0x12345678' },
+        [pscustomobject]@{ Value = 'dwmcore.dll' }
+    )
+}
+$locKind = Get-CompositorEventKind -Entry $localizedEvt -DeviceName $f.device_name -InstanceId $f.instance_id
+Check ($null -ne $locKind -and $locKind.kind -eq 'fault' -and $locKind.module -eq 'dwmcore.dll') 'event 1000: locale-independent Properties[3].Value yields faulting module dwmcore.dll'
+
 if ($fail) { "FAIL: $fail check(s)"; exit 1 }
 'PASS: all checks'
 exit 0
