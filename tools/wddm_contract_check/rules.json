@@ -576,6 +576,14 @@
       "require": [{"ddi_set": "DxgkDdiSetTimingsFromVidPn"},
                   {"ddi_set": "DxgkDdiDisplayDetectControl"},
                   {"ddi_set": "DxgkDdiQueryConnectionChange"}]
+    },
+    {
+      "id": "R56-VSYNC-POWERSAVE-CONTROLINTERRUPT2",
+      "declaration": "DXGK_VIDSCHCAPS.VSyncPowerSaveAware = 1",
+      "requires_text": "the table carries DxgkDdiControlInterrupt2 so the OS can control CRTC_VSYNC with DXGK_CRTC_VSYNC_STATE (ENABLE, DISABLE_KEEP_PHASE, DISABLE_NO_PHASE) during idle power saving",
+      "source": "LEARN ns-d3dkmddi-_dxgk_vidschcaps (VSyncPowerSaveAware) and nc-d3dkmddi-dxgkddi_controlinterrupt2 (DXGKDDI_CONTROLINTERRUPT2, WDDM 1.3+); WDK 10.0.26100 shared/d3dkmddi.h lines 2001, 4533-4561 and km/dispmprt.h line 2852",
+      "when": [{"cap_true": "SchedulingCaps.VSyncPowerSaveAware"}],
+      "require": [{"ddi_set": "DxgkDdiControlInterrupt2"}]
     }
   ]
 }

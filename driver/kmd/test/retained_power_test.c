@@ -37,7 +37,8 @@ typedef struct {
  int PrimaryNeedsRestore;
  /* BD-188 D-2: the forced pause's record of lost work (before Objects: it may change, the fields after it may not). */
  ULONG PowerLostSeq[3],PowerLostWork;
- int VSyncArmed,VSyncEnabled,VSyncTimer,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
+ int VSyncArmed,VSyncTimer,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
+ volatile long VSyncEnabled;
  int SubmitDpc,PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
  LARGE_INTEGER VSyncLast,VSyncFrequency;
  // Independent owner identities and fence history must survive byte for byte.
@@ -65,6 +66,7 @@ static NTSTATUS DcnVsyncEnable(BC250_DEVICE*d,int on){CHECK(lockHeld);mmio++;if(
 static int GfxSubmitReady(BC250_DEVICE*d){(void)d;CHECK(!lockHeld);return gfxReady;}
 static int GfxPagingSubmitReady(BC250_DEVICE*d){(void)d;CHECK(!lockHeld);return pagingReady;}
 static LONGLONG InterlockedExchange64(volatile LONGLONG*p,LONGLONG v){LONGLONG old=*p;CHECK(lockHeld);*p=v;return old;}
+static long InterlockedCompareExchange(volatile long*p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
 static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER*f){LARGE_INTEGER n={1234};f->QuadPart=1000000;return n;}
 /* BD-188 drain model: the interrupt clock moves only in the delay. stepTicks is how far one 1 ms delay really moves
  * it (the timer resolution can make it 15.6 ms). completeAfter > 0: the pending job completes on its normal path

@@ -35,7 +35,9 @@ body='\n'.join([
     between('// ---- BD-170 r6: the flip state machine','// ---- interrupts'),
     *(function(x) for x in (
         'static NTSTATUS Bc250WddmDestroyAllocation(',
-        'static NTSTATUS Bc250WddmControlInterrupt('))])
+        'static NTSTATUS WddmControlInterruptCommon(',
+        'static NTSTATUS Bc250WddmControlInterrupt(',
+        'static NTSTATUS Bc250WddmControlInterrupt2('))])
 fixture=Path(__file__).with_name('vidpn_flip_test.c').read_text()
 if fixture.count('/* ACTUAL_SOURCE */')!=1: raise SystemExit('the fixture has no single /* ACTUAL_SOURCE */ marker')
 a.out.write_text(fixture.replace('/* ACTUAL_SOURCE */',body),newline='\n')

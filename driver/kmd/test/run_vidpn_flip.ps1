@@ -34,6 +34,7 @@ param(
                  'mpo3-report-off', 'mpo3-report-type', 'mpo3-legacy-kept', 'mpo3-refused-tracked', 'mpo3-not-converted',
                  'mpo3-keep-unlocked', 'mpo3-immediate-lost', 'mpo3-extra-layer-shown', 'mpo3-check-scanout-skipped',
                  'mpo3-check-gate-skipped', 'mpo3-busy-passed', 'scaled-release-enabled', 'scaled-ip-ignored',
+                 'vsync-drops-owed', 'vsync-ctrl2-no-phase', 'mpo3-gpu-clock-zero', 'mpo3-gpu-clock-no-ip',
                  'witness-before-decision', 'witness-changes-answer', 'witness-stale-compared',
                  'witness-lost-uncounted', 'scaled-plane-mask-dropped', 'planes-clamp-dropped',
                  'mpo3-scaled-route-off', 'mpo3-scaled-dml-skipped', 'mpo3-scaled-scanout-skipped',
@@ -217,6 +218,18 @@ $mutations = [ordered]@{
     'scaled-ip-ignored' = @{ find = '    if (!Handshake || !IpProven) return 0;'
         with = '    if (!Handshake) { (void)IpProven; return 0; }'
         why = 'scaled plane 0 turns on without display IP table proof' }
+    'vsync-drops-owed' = @{ find = '    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(wddm)) return;'
+        with = '    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0)) return;'
+        why = 'WddmDcnVsync drops an owed next-VSync flip when VSyncEnabled is 0 (BD-439)' }
+    'vsync-ctrl2-no-phase' = @{ find = "        case DXGK_VSYNC_DISABLE_KEEP_PHASE:`n        case DXGK_VSYNC_DISABLE_NO_PHASE:"
+        with = '        case DXGK_VSYNC_DISABLE_KEEP_PHASE:'
+        why = 'ControlInterrupt2 rejects DXGK_VSYNC_DISABLE_NO_PHASE instead of disabling notifications' }
+    'mpo3-gpu-clock-zero' = @{ find = "    WddmReadGpuClockDirql(Device, &mpo.CrtcVsyncWithMultiPlaneOverlay2.GpuFrequency,`n                          &mpo.CrtcVsyncWithMultiPlaneOverlay2.GpuClockCounter);"
+        with = '    (void)WddmReadGpuClockDirql;'
+        why = 'WddmMpo3Notify leaves GpuFrequency and GpuClockCounter zero (BD-412)' }
+    'mpo3-gpu-clock-no-ip' = @{ find = 'dcnCaps != NULL && dcnCaps->Version == BC250_DCN_2_01 &&'
+        with = '((void)dcnCaps, 1) &&'
+        why = 'WddmReadGpuClockDirql reads Cyan Skillfish TSC offsets on a non-DCN-2.01 GPU' }
 }
 
 # The lab flavour's controls (-Lab): the witnesses read after the shipping decision and never change it.
