@@ -9,6 +9,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace AmdgpuWddmControl
@@ -245,7 +246,8 @@ namespace AmdgpuWddmControl
     }
 
     // One number out of a short list, as "-  3600 MHz  +". The list is the driver's, so a person cannot step to a
-    // value the driver would refuse; the suffix is the unit and never a sentence.
+    // value the driver would refuse; choices are kept unique and ascending so "-" always steps down and "+" always
+    // steps up. The suffix is the unit and never a sentence.
     sealed class ValuePicker : FlowLayoutPanel
     {
         readonly Label _value;
@@ -256,7 +258,7 @@ namespace AmdgpuWddmControl
 
         public ValuePicker(uint[] choices, string suffix, string name)
         {
-            _choices = choices != null && choices.Length > 0 ? choices : new uint[] { 0 };
+            _choices = choices != null && choices.Length > 0 ? choices.Distinct().OrderBy(x => x).ToArray() : new uint[] { 0 };
             _suffix = suffix ?? "";
             AutoSize = true; WrapContents = false; Margin = Theme.Pad(0); BackColor = Color.Transparent;
             Controls.Add(Step("-", -1, Strings.T("ui.ceiling.lower")));

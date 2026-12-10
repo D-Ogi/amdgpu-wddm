@@ -230,13 +230,13 @@ namespace AmdgpuWddmControl
             return null;
         }
 
-        // The clock choices the window offers: the whole admitted band on the 100 MHz grid, highest first.
+        // The clock choices the window offers: the whole admitted band on the 100 MHz grid, lowest first.
         public static uint[] ClockChoices()
         {
             if (!BoardCapabilities.Current.Allows(BoardCapabilities.Cpu)) return new uint[0];
             int count = (int)((MaxMHz - MinMHz) / 100) + 1;
             var v = new uint[count];
-            for (int i = 0; i < count; i++) v[i] = MaxMHz - (uint)i * 100;
+            for (int i = 0; i < count; i++) v[i] = MinMHz + (uint)i * 100;
             return v;
         }
 

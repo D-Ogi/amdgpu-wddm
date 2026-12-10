@@ -60,11 +60,16 @@ static partial class UnitTests
         Equal(2300u, DpmSettings.HardMaxMHz, "liquid: 2300 MHz ceiling");
         Check(DpmSettings.IsValidCeiling(2300) && !DpmSettings.IsValidCeiling(2400), "liquid: up to 2300 MHz");
         Equal(4100u, CpuTuning.MaxMHz, "liquid: 4100 MHz processor limit"); Equal(40u, CpuTuning.MaxSteps, "liquid: 40 steps");
-        Check(CpuTuning.ClockChoices()[0] == 4100u, "liquid: the processor list starts at 4100 MHz");
+        var liquidClocks = CpuTuning.ClockChoices();
+        Equal(CpuTuning.MinMHz, liquidClocks[0], "liquid: the processor list starts at the lowest admitted clock");
+        Equal(4100u, liquidClocks[liquidClocks.Length - 1], "liquid: the processor list ends at 4100 MHz");
+        Check(Enumerable.Range(1, liquidClocks.Length - 1).All(i => liquidClocks[i] > liquidClocks[i - 1]), "liquid: the processor list is strictly ascending");
         Equal(2000u, DpmSettings.DefaultMaxMHz, "liquid: the default ceiling stays 2000 MHz");
         var cpu = new CpuState { Flags = CpuState.FlagValid | CpuState.FlagQueue3Proven | CpuState.FlagTuneOn, CoreMHz = new uint[8], PstateMHz = new uint[8], Cores = 6, Threads = 12, CoreMask = 0x77 };
         var cv = TunerView.Cpu(cpu, true, 1, null, null, null, null, TrialEnd.None);
-        Check(cv.ClockChoices[0] == 4100u, "liquid: the processor picker offers 4100 MHz");
+        Equal(CpuTuning.MinMHz, cv.ClockChoices[0], "liquid: the processor picker starts at the lowest admitted clock");
+        Equal(4100u, cv.ClockChoices[cv.ClockChoices.Length - 1], "liquid: the processor picker offers 4100 MHz at the top");
+        Check(Enumerable.Range(1, cv.ClockChoices.Length - 1).All(i => cv.ClockChoices[i] > cv.ClockChoices[i - 1]), "liquid: the processor picker choices are strictly ascending");
         Equal(3500u, cv.Clock, "liquid: with nothing in force the processor picker starts at the standard 3500 MHz");
         Check(OcUnlock.StateText().Contains("2300") && OcUnlock.StateText().Contains("4100"), "the card names the limits: " + OcUnlock.StateText());
         Check(OcUnlock.StateText(OcUnlock.ReasonUncleanStop).Contains("4100"), "a tier in force hides an old record of an unexpected stop");
