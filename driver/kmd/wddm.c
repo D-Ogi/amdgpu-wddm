@@ -13623,9 +13623,8 @@ static NTSTATUS Bc250WddmControlInterrupt2(_In_ const HANDLE hAdapter,
     BC250_WDDM* wddm = WddmOf(hAdapter);
     NTSTATUS status;
 
-    switch (InterruptControl.InterruptType)
+    if (InterruptControl.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
     {
-    case DXGK_INTERRUPT_CRTC_VSYNC:
         switch (InterruptControl.CrtcVsyncState)
         {
         case DXGK_VSYNC_ENABLE:
@@ -13641,8 +13640,9 @@ static NTSTATUS Bc250WddmControlInterrupt2(_In_ const HANDLE hAdapter,
             status = STATUS_INVALID_PARAMETER;
             break;
         }
-        break;
-    case DXGK_INTERRUPT_DMA_COMPLETED:
+    }
+    else if (InterruptControl.InterruptType == DXGK_INTERRUPT_DMA_COMPLETED)
+    {
         switch (InterruptControl.InterruptState)
         {
         case DXGK_INTERRUPT_ENABLE:
@@ -13655,10 +13655,10 @@ static NTSTATUS Bc250WddmControlInterrupt2(_In_ const HANDLE hAdapter,
             status = STATUS_INVALID_PARAMETER;
             break;
         }
-        break;
-    default:
+    }
+    else
+    {
         status = WddmControlInterruptCommon(hAdapter, InterruptControl.InterruptType, FALSE);
-        break;
     }
     if (WddmFirstCalls(wddm, WddmDdiControlInterrupt2))
         GuardLog("wddm: ControlInterrupt2 type %u state %lu -> 0x%08X",
