@@ -4,7 +4,7 @@
   "version": "0.7.216.115-tester.39v3",
   "note": "tester.39v3 incremental update over tester.39v2 (0.7.216.114-tester.39v2): DWM oversized solid-black window drop shadow fix (zink ClearView/D2D sub-rect + router ClearView numRects forwarding); Nagi EFI + CKS default setup flow with multi-disk USB/ESP selection (setup.exe, install.ps1, Control App, bc250-stage.efi); WDDM 2.2 SetTimingsFromVidPn promoted to PROVEN on DCN2 release builds (BD-425); windowed blt-model R10G10B10A2/R16G16B16A16_FLOAT presentation fixes across D3D11 shell, DXVK gamma Blt, and KMD 4/8-byte CP DMA + LinearToSrgb shadow admission (BD-440). All unchanged component rows are reused from tester.39v2 set-39v2e.",
   "recipe_repository": "amdgpu-wddm",
-  "recipe_commit": "4e463e2a81c5533719f7059f8f620fd3fcf98718",
+  "recipe_commit": "52dfedf49d5ad34184a0f048824af1fc1795eb90",
   "repositories": {
     "amdgpu-wddm": {
       "url": "https://github.com/D-Ogi/amdgpu-wddm",
