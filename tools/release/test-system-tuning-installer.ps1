@@ -129,6 +129,7 @@ foreach ($name in 'uninstall.ps1','system-tuning.ps1','components.ps1','state-li
 # tests the real file).
 [IO.File]::WriteAllText((Join-Path $decline 'installer\rocm-venvs.ps1'), 'function Invoke-RocmVenvDetach { param($Payload) }; function Assert-RocmVenvRemovalComplete($Rows) { }; function Get-RocmVenvFootprint { @() }')
 [IO.File]::WriteAllText((Join-Path $decline 'installer\efi-stage.ps1'), 'function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $DryRun) [pscustomobject]@{ ok=$true; media_route="fixture"; refusal="" } }')
+[IO.File]::WriteAllText((Join-Path $decline 'installer\tpm-servicer.ps1'), 'function Uninstall-TpmServicer { param([switch]$DryRun) [pscustomobject]@{ ok=$true; removed_packages=@(); removed_devnodes=@(); warnings=@() } }')
 $fakeCommon = @'
 $script:SoftwareKey='HKLM:\SOFTWARE\unused-test-key'
 $script:StateDir=Join-Path $PSScriptRoot 'state-fixture'

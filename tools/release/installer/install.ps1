@@ -2804,7 +2804,7 @@ if (-not $SkipEfiStage -and -not $NoEfiStage) {
         if ($efiRes -and $efiRes.ok) {
             Write-Info "EFI stage: staged on $($efiRes.media_route) disk $($efiRes.disk_number) ($($efiRes.esp_identity)), firmware=$($efiRes.firmware_kind)"
             $efiLayer2Ok = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
-            $efiPerm = [bool](($efiRes.media_route -eq 'mbr-usb' -or ($efiEnableBoot -and $efiInstallCks)) -and $efiLayer2Ok)
+            $efiPerm = [bool]((($efiRes.media_route -eq 'mbr-usb' -or ($efiEnableBoot -and $efiInstallCks)) -and $efiLayer2Ok) -or (-not $efiRes.layer2 -and $prevEfiPerm))
             $efiPending = [bool]($efiLayer2Ok -or ($prevEfiUnpromoted -and -not $efiPerm))
             $efiStageGuid = if ($efiRes.layer2 -and $efiRes.layer2.StageGuid) { $efiRes.layer2.StageGuid }
                             elseif ($prevEfiGuid) { $prevEfiGuid }

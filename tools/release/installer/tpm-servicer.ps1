@@ -125,7 +125,7 @@ function Format-Win32ArgvString {
             continue
         }
         $escaped = [regex]::Replace($arg, '(\\*)"', '$1$1\"')
-        $escaped = [regex]::Replace($escaped, '(\\*)$', '$1$1')
+        $escaped = [regex]::Replace($escaped, '(\\*)\z', '$1$1')
         $out.Add('"' + $escaped + '"')
     }
     return ($out.ToArray() -join ' ')
