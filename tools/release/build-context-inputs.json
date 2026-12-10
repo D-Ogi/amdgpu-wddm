@@ -7663,7 +7663,7 @@
     },
     {
       "recipe": "driver/kmd/build.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "driver/kmd/build.ps1": "ea7581c55cabca181b9f7269aad27c23800808fb",
         "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
@@ -7778,7 +7778,7 @@
     },
     {
       "recipe": "tools/build/build-umd-d3d12.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/build/build-umd-d3d12.ps1": "8b0398bcf9ac480c4af81c4b0abea0aae86936de",
         "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
@@ -7818,7 +7818,7 @@
     },
     {
       "recipe": "tools/build/build-dxvk.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/build/build-dxvk.ps1": "f325dabce1de153fa5288ce6cc275cad9d44edcc",
         "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
@@ -7858,7 +7858,7 @@
     },
     {
       "recipe": "tools/build/build-umd-dxvk.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/build/build-umd-dxvk.ps1": "f8b211d9b7bbeede7715fb67d03c67f48e58e030",
         "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
@@ -7892,7 +7892,7 @@
     },
     {
       "recipe": "tools/build/build-mesa.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/build/build-mesa.ps1": "553865e25c162effde31ddd6548d91787cbe34b9",
         "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
@@ -7937,7 +7937,7 @@
     },
     {
       "recipe": "tools/build/build-umd-router.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/build/build-umd-router.ps1": "f1ea5c99d3ee3737f6c4aebfd15d45952b75ba79",
         "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
@@ -7967,7 +7967,7 @@
     },
     {
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/win/amdgpu_wddm_control/build.ps1": "f9abbd6109a5df08a666ffbe68aa412a3a1ff6be",
         "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
@@ -8001,7 +8001,7 @@
     },
     {
       "recipe": "tools/build/build-vkd3d.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/build/build-vkd3d.ps1": "d8f32ac84ed187972c121f429975a00abaa8880b",
         "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
@@ -8047,7 +8047,7 @@
     },
     {
       "recipe": "tools/efi/tpm/engine/build.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/efi/tpm/engine/build.ps1": "2ead7b2fdd0fbcb259db0906661f91d600254aba",
         "tools/efi/tpm": "a1768f83f1143a05e4c522914144ee258500ffea",
@@ -8086,7 +8086,7 @@
     },
     {
       "recipe": "tools/efi/stage/build.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "tools/efi/stage/build.ps1": "5cf27c261101e9b4832ce8d469334e13a0a086f8",
         "tools/efi": "ac7416ad50c45c4f71dbc8b30c76a4b3c0315e4f",
@@ -8130,7 +8130,7 @@
     },
     {
       "recipe": "driver/tpm/filter/build.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "driver/tpm/filter/build.ps1": "7b8ac8069b105c6292653189d5b27b0ab4d975e6",
         "driver/tpm": "9c81e75167ae448b7c8c476d0508c75a7d0fd20c",
@@ -8154,7 +8154,7 @@
     },
     {
       "recipe": "driver/tpm/core/build.ps1",
-      "commit": "9f12c41d32947589de89d7141ed2af87083db36e",
+      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
       "bindings": {
         "driver/tpm/core/build.ps1": "8e036038943c95d110216a7ddd7b1713e8b8b8ef",
         "driver/tpm": "9c81e75167ae448b7c8c476d0508c75a7d0fd20c",
