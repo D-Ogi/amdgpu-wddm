@@ -80,8 +80,11 @@ namespace AmdgpuWddmControl
             card.Pair(Strings.T("efi.route"), EfiStageControl.RouteText(snap));
             card.Pair(Strings.T("efi.sb"), EfiStageControl.SecureBootText(snap));
             card.Pair(Strings.T("efi.tpm"), EfiStageControl.TpmWitnessText(snap));
-            card.Pair(Strings.T("efi.tpm.slot"), TpmDiagnostics.StateSlotText(snap == null ? null : snap.TpmDiagnostics));
-            card.Pair(Strings.T("efi.tpm.authority"), TpmDiagnostics.AuthorityText(snap == null ? null : snap.TpmDiagnostics));
+            if (snap != null && (snap.StageInstalled || snap.TpmStatePresent || snap.TpmWitnessConfirmed))
+            {
+                card.Pair(Strings.T("efi.tpm.slot"), TpmDiagnostics.StateSlotText(snap.TpmDiagnostics));
+                card.Pair(Strings.T("efi.tpm.authority"), TpmDiagnostics.AuthorityText(snap.TpmDiagnostics));
+            }
 
             bool busy = _efiReading || _efiChanging || EfiFixture;
             var refresh = Ui.Button(Strings.T("efi.btn.refresh"), (s, e) => ReadEfiStage());

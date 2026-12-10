@@ -1492,17 +1492,17 @@ efi.cancelled|mt|fa2572d7|Cancelado: permissao de administrador nao concedida.
 efi.reading|mt|818f9ffc|Lendo estado do estagio de inicializacao...
 efi.read-failed|mt|fad611ec|Nao foi possivel ler o estado do estagio.
 efi.disk|mt|7cbabb51|Disco do sistema de destino
-efi.tpm.ready|mt|34eef61f|Pronto (aguardando servico TPM)
-efi.tpm.pending|mt|6546e1eb|Aguardando inicio do dispositivo TPM
-efi.tpm.bad|mt|a5acf52c|Registro de transferencia invalido
+efi.tpm.ready|mt|34eef61f|Pronto (aguardando serviço TPM)
+efi.tpm.pending|mt|6546e1eb|Aguardando início do dispositivo TPM
+efi.tpm.bad|mt|a5acf52c|Registro de transferência inválido
 efi.tpm.slot|mt|d390e83a|Estado TPM salvo
-efi.tpm.slot.active|mt|cf98fcdf|Slot {0}, sequencia {1}
-efi.tpm.slot.none|mt|d9e20636|Ainda nao criado
-efi.tpm.slot.invalid|mt|c2180efb|Presente mas ilegivel
+efi.tpm.slot.active|mt|cf98fcdf|Slot {0}, sequência {1}
+efi.tpm.slot.none|mt|d9e20636|Ainda não criado
+efi.tpm.slot.invalid|mt|c2180efb|Presente mas ilegível
 efi.tpm.slot.unknown|mt|b764cdc0|Desconhecido
-efi.tpm.authority|mt|3eb1a43b|Autoridade de assinatura de inicializacao
-efi.tpm.authority.measured|mt|c7823164|Medida no PCR 7 (modo de aplicacao)
-efi.tpm.authority.enforce|mt|ff7e8168|Modo de aplicacao configurado
+efi.tpm.authority|mt|3eb1a43b|Autoridade de assinatura de inicialização
+efi.tpm.authority.measured|mt|c7823164|Medida no PCR 7 (modo de aplicação)
+efi.tpm.authority.enforce|mt|ff7e8168|Modo de aplicação configurado
 efi.tpm.authority.audit|mt|de6349a3|Apenas modo de auditoria
-efi.tpm.authority.off|mt|d598d62b|Nao aplicado
+efi.tpm.authority.off|mt|d598d62b|Não aplicado
 efi.tpm.authority.unknown|mt|b764cdc0|Desconhecido
