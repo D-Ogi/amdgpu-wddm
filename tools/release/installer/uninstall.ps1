@@ -335,6 +335,10 @@ Invoke-Change "remove the bc250kmd service entry and its settings in $serviceKey
     # SCM owns S and Parameters lifetime. The verified protected final archive and
     # independent original board record remain under DriverData after deletion.
 } | Out-Null
+if (-not $DryRun -and $state -and $state.PSObject.Properties['driver_state_removal'] -and $state.driver_state_removal) {
+    Set-StateValue $state 'driver_state_removal' $null
+    Save-InstallState $state
+}
 
 Write-Step 'TPM servicer'
 $tpmUninstDesc = 'stop and remove Bc250TpmCore service and tpmserv.inf driver package (preserving %ProgramData%\BC250\tpm and \EFI\BC250\tpm)'
@@ -354,6 +358,32 @@ if ($tpmUninst) {
         Write-Info 'TPM servicer: no active tpmserv package or devnode found; TPM state preserved'
     }
     foreach ($tw in @($tpmUninst.warnings)) { Write-Warn2 "TPM servicer uninstall: $tw" }
+}
+
+# Run EFI stage revert BEFORE Files removes $root, because Invoke-EfiStageRevert compiles EfiStage.cs
+# from $InstallRoot\installer\EfiStage.cs when uninstall.ps1 runs out of the installed tree.
+$hasEfiState = [bool]($RemoveEfiStage -or ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage))
+if ($hasEfiState) {
+    Write-Step 'EFI stage'
+    $efiRevertDesc = "revert EFI stage boot entry and \\EFI\\BC250 stage files ($(if ($RemoveEfiTpmState) { 'removing \\EFI\\BC250\\tpm as requested' } else { 'preserving \\EFI\\BC250\\tpm state' }))"
+    $efiRevert = $null
+    try {
+        if ($DryRun) {
+            [void](Invoke-Change $efiRevertDesc { })
+            $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -DryRun $true
+        } else {
+            $efiRevert = Invoke-Change $efiRevertDesc {
+                Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -DryRun $false
+            }
+        }
+        if ($efiRevert -and $efiRevert.ok) {
+            Write-Info "EFI stage reverted on $($efiRevert.media_route); $(if ($RemoveEfiTpmState) { 'pre-OS TPM state removed' } else { '\\EFI\\BC250\\tpm preserved' })"
+        } elseif ($efiRevert) {
+            Write-Warn2 "EFI stage revert reported: $($efiRevert.refusal)"
+        }
+    } catch {
+        Write-Warn2 "EFI stage revert failed: $($_.Exception.Message)"
+    }
 }
 
 Write-Step 'Files'
@@ -418,26 +448,6 @@ if ($state -and $state.firmware_delivery -ceq 'driver-store-v1') {
 
 Write-Step 'Downloaded models'
 Remove-ComponentModels $state ([bool]$RemoveModels)
-
-$hasEfiState = [bool]($RemoveEfiStage -or ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage))
-if ($hasEfiState) {
-    Write-Step 'EFI stage'
-    $efiRevertDesc = "revert EFI stage boot entry and \\EFI\\BC250 stage files ($(if ($RemoveEfiTpmState) { 'removing \\EFI\\BC250\\tpm as requested' } else { 'preserving \\EFI\\BC250\\tpm state' }))"
-    $efiRevert = $null
-    if ($DryRun) {
-        [void](Invoke-Change $efiRevertDesc { })
-        $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -DryRun $true
-    } else {
-        $efiRevert = Invoke-Change $efiRevertDesc {
-            Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -DryRun $false
-        }
-    }
-    if ($efiRevert -and $efiRevert.ok) {
-        Write-Info "EFI stage reverted on $($efiRevert.media_route); $(if ($RemoveEfiTpmState) { 'pre-OS TPM state removed' } else { '\\EFI\\BC250\\tpm preserved' })"
-    } elseif ($efiRevert) {
-        Write-Warn2 "EFI stage revert reported: $($efiRevert.refusal)"
-    }
-}
 
 Write-Step 'Certificate'
 $thumb = $null

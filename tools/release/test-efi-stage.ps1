@@ -725,6 +725,38 @@ try {
         })
         Check ($p1Result.Count -eq 1 -and $p1Result[0] -ceq 'bcdedit.exe /set {current} testsigning off') 'Phase 1 Disable-TestSigningForCks fires on WMI null + TestSigningActive true and avoids duplicate bcdedit calls'
     }
+
+    # 19. Uninstall ordering and resilience: EFI stage revert runs BEFORE Remove-PathOrSchedule $root
+    #     (so EfiStage.cs still exists when uninstall.ps1 runs out of $InstallRoot\installer\), and a
+    #     failing Invoke-EfiStageRevert logs a warning without aborting Certificate / Test signing steps.
+    $uninstText = [IO.File]::ReadAllText((Join-Path $Installer 'uninstall.ps1'))
+    $iEfiStep = $uninstText.IndexOf("Write-Step 'EFI stage'")
+    $iEfiRevert = $uninstText.IndexOf('Invoke-EfiStageRevert -ConfirmRemoveTpmState')
+    $iRemoveRoot = $uninstText.IndexOf('Remove-PathOrSchedule $root')
+    Check ($iEfiStep -gt 0 -and $iEfiRevert -gt $iEfiStep -and $iEfiRevert -lt $iRemoveRoot) 'uninstall.ps1 runs EFI stage revert before Remove-PathOrSchedule $root'
+    $efiUninstMatch = [regex]::Match($uninstText, '(?s)\$hasEfiState = .*?Write-Warn2 "EFI stage revert failed: \$\(\$_\.Exception\.Message\)"\r?\n\s+\}\r?\n\}')
+    Check $efiUninstMatch.Success 'uninstall.ps1 wraps Invoke-EfiStageRevert in try/catch warning guard'
+    if ($efiUninstMatch.Success) {
+        $uninstProbe = & {
+            $RemoveEfiStage = $true
+            $RemoveEfiTpmState = $false
+            $DryRun = $false
+            $state = $null
+            $warns = New-Object System.Collections.ArrayList
+            $steps = New-Object System.Collections.ArrayList
+            function Write-Step([string]$Name) { [void]$steps.Add($Name) }
+            function Write-Info([string]$Msg) { }
+            function Write-Warn2([string]$Msg) { [void]$warns.Add($Msg) }
+            function Invoke-Change([string]$Desc, [scriptblock]$Body) { & $Body }
+            function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $DryRun) throw 'simulated EfiStage.cs failure' }
+            . ([scriptblock]::Create($efiUninstMatch.Value))
+            [void]$steps.Add('after-efi-stage')
+            return [pscustomobject]@{ steps = @($steps.ToArray()); warns = @($warns.ToArray()) }
+        }
+        Check ((@($uninstProbe.steps) -contains 'EFI stage') -and (@($uninstProbe.steps) -contains 'after-efi-stage') `
+            -and (@($uninstProbe.warns) -match 'EFI stage revert failed: simulated EfiStage\.cs failure').Count -eq 1) `
+            'uninstall.ps1 catches Invoke-EfiStageRevert failure cleanly and continues subsequent steps'
+    }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

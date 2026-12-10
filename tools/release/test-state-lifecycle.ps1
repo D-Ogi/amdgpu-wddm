@@ -329,6 +329,40 @@ Check $true 'old package member shape retained'
 Refuses {Assert-DriverStatePackageMembers -Names $members -InfText 'HKR,, AmdgpuStateCatalog, 0x00000000, "%13%\amdgpu-state.bin"'} 'new INF cannot stage without state catalog'
 Assert-DriverStatePackageMembers -Names ($members+@('amdgpu-state.bin')) -InfText 'HKR,, AmdgpuStateCatalog, 0x00000000, "%13%\amdgpu-state.bin"'
 Check $true 'new package stages its catalog'
+
+# Stale driver_state_removal defense-in-depth (39v4): if an earlier uninstall left driver_state_removal
+# in state.json (e.g. interrupted before state dir cleanup), reinstalling clears it so a subsequent
+# uninstall generates a fresh removal transaction instead of hitting ERROR_REVISION_MISMATCH (1306).
+$staleState=[pscustomobject]@{}
+$staleSaves=0
+$staleSave={param($st) $script:staleSaves++}
+$staleArchiveTxs=New-Object Collections.Generic.List[string]
+$staleRun={param($exe,$arguments)
+    if($arguments[0] -eq 'archive') { $staleArchiveTxs.Add($arguments[1]) }
+    return @{code=0;text='{"abi":1,"error":0}'}
+}
+[void](Start-DriverStateTransaction -State $staleState -Worker fixture.exe -Product '0.7.216.115' -Device $device -InfSha256 $sha -Save $staleSave -Runner $staleRun)
+Complete-DriverStateTransaction -State $staleState -Worker fixture.exe -Product '0.7.216.115' -Device $device -InfSha256 $sha -Save $staleSave -Runner $staleRun
+Save-DriverStateBeforeRemoval -State $staleState -Worker fixture.exe -Product '0.7.216.115' -Device $device -Save $staleSave -Runner $staleRun
+$firstRemovalTx=$staleState.driver_state_removal.transaction
+Check ($staleState.driver_state_removal.phase -eq 'archived' -and $firstRemovalTx -cmatch '\A[0-9a-f]{32}\z') 'first uninstall archives removal transaction'
+# Reinstall on top of surviving state.json clears driver_state_removal after prepare succeeds.
+[void](Start-DriverStateTransaction -State $staleState -Worker fixture.exe -Product '0.7.216.115' -Device $device -InfSha256 $sha -Save $staleSave -Runner $staleRun)
+Check ($null -eq $staleState.driver_state_removal) 'reinstall prepare clears stale driver_state_removal'
+# Even if a stale removal receipt survived into prepared phase from an older installer, Complete-DriverStateTransaction clears it.
+Set-StateValue $staleState 'driver_state_removal' ([pscustomobject]@{schema=2;transaction=$firstRemovalTx;phase='archived';product='0.7.216.115';device=$device})
+Complete-DriverStateTransaction -State $staleState -Worker fixture.exe -Product '0.7.216.115' -Device $device -InfSha256 $sha -Save $staleSave -Runner $staleRun
+Check ($null -eq $staleState.driver_state_removal -and $staleState.driver_state.phase -eq 'acknowledged') 'reinstall completion clears stale driver_state_removal'
+# Second uninstall must mint a fresh transaction GUID, never reusing $firstRemovalTx.
+Save-DriverStateBeforeRemoval -State $staleState -Worker fixture.exe -Product '0.7.216.115' -Device $device -Save $staleSave -Runner $staleRun
+$secondRemovalTx=$staleState.driver_state_removal.transaction
+Check ($secondRemovalTx -cne $firstRemovalTx -and $staleArchiveTxs.Count -eq 2 -and $staleArchiveTxs[0] -ceq $firstRemovalTx -and $staleArchiveTxs[1] -ceq $secondRemovalTx) 'second uninstall after reinstall mints a fresh removal transaction'
+# Uninstall itself clears driver_state_removal once driver package and bc250kmd service removal succeed.
+$iSvcDel=$uninstallText.IndexOf('remove the bc250kmd service entry')
+$iClearRem=$uninstallText.IndexOf("Set-StateValue `$state 'driver_state_removal' `$null")
+$iFilesStep=$uninstallText.IndexOf("Write-Step 'Files'")
+Check ($iSvcDel -gt 0 -and $iClearRem -gt $iSvcDel -and $iClearRem -lt $iFilesStep) 'uninstall.ps1 clears driver_state_removal after service removal and before Files'
+
 "state lifecycle: $script:checks checks PASS"
 # Separate script scope so its memory-only native adapter cannot leak into these tests.
 & "$PSScriptRoot\test-continuation-settings.ps1"

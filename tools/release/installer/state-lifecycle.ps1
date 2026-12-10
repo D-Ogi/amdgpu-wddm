@@ -149,6 +149,11 @@ function Start-DriverStateTransaction {
     } elseif($step -ne 'resume') { throw "unexpected driver state step $step" }
     $record=$State.driver_state
     Invoke-DriverStateWorker -Worker $Worker -Operation prepare -Transaction $record.transaction -Product $Product -Device $Device -Runner $Runner
+    if($State.PSObject.Properties['driver_state_removal'] -and $State.driver_state_removal) {
+        # The new install has prepared a fresh handoff and consumed or retired any prior removal record.
+        Set-StateValue $State 'driver_state_removal' $null
+        & $Save $State
+    }
     $retired=@(Get-DriverStateRetiredRecords -Transaction $record.transaction -Directory $StateDirectory)
     if($retired.Count) {
         # BD-298 follow-up: a legacy removal record (origin 2, header offset 16) is the archive of a driver whose first
@@ -179,7 +184,11 @@ function Complete-DriverStateTransaction {
     # The native operation checks Active/Ready/Catalog with the common adapter,
     # archives first, and removes only the matching pending file by its handle.
     Invoke-DriverStateWorker -Worker $Worker -Operation ack -Transaction $record.transaction -Product $Product -Device $Device -Runner $Runner
-    $record.phase='acknowledged'; & $Save $State
+    $record.phase='acknowledged'
+    if($State.PSObject.Properties['driver_state_removal'] -and $State.driver_state_removal) {
+        Set-StateValue $State 'driver_state_removal' $null
+    }
+    & $Save $State
 }
 
 function Save-DriverStateBeforeRemoval {
