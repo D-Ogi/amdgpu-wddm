@@ -1,9 +1,10 @@
 // Pure Control App contract for EFI stage management (docs/design/efi-stage-management.md).
-// No WinForms, file I/O, or Win32 calls here; all state mapping, CLI argument parsing and plain-word views are
+// No WinForms or Win32 calls here; all state mapping, CLI argument parsing, action dispatch and plain-word views are
 // deterministic and unit-tested.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using AmdgpuWddm;
 
@@ -372,6 +373,103 @@ namespace AmdgpuWddmControl
             if (s.BootOrder != null)
                 sb.Append(", boot-order=" + (s.BootOrder.Readable ? s.BootOrder.Entries.Count.ToString(CultureInfo.InvariantCulture) + "-entries" : s.BootOrder.NeedsAdmin ? "needs-admin" : "unreadable"));
             return sb.ToString();
+        }
+
+        // Loads bc250-stage.efi, Secure Boot ESL databases (pk, kek, db, dbx), and a single valid {GUID}.cip policy
+        // from sourceDir. Returns null when sourceDir or bc250-stage.efi is missing.
+        public static EfiStagePayload LoadPayloadFromDirectory(string sourceDir, string versionText)
+        {
+            if (string.IsNullOrEmpty(sourceDir) || !Directory.Exists(sourceDir)) return null;
+            string stage = Path.Combine(sourceDir, EfiStageConstants.StageFileName);
+            if (!File.Exists(stage)) return null;
+            var p = new EfiStagePayload
+            {
+                Version = versionText,
+                StageFilePath = stage
+            };
+            string pk = Path.Combine(sourceDir, EfiStageConstants.PkEslFileName);
+            string kek = Path.Combine(sourceDir, EfiStageConstants.KekEslFileName);
+            string db = Path.Combine(sourceDir, EfiStageConstants.DbEslFileName);
+            string dbx = Path.Combine(sourceDir, EfiStageConstants.DbxEslFileName);
+            if (File.Exists(pk)) p.PkEslPath = pk;
+            if (File.Exists(kek)) p.KekEslPath = kek;
+            if (File.Exists(db)) p.DbEslPath = db;
+            if (File.Exists(dbx)) p.DbxEslPath = dbx;
+            var validCips = new List<string>();
+            foreach (var f in Directory.GetFiles(sourceDir, "{*}.cip"))
+            {
+                if (EfiStage.IsValidCksPolicyFileName(Path.GetFileName(f))) validCips.Add(f);
+            }
+            validCips.Sort(StringComparer.Ordinal);
+            if (validCips.Count == 1)
+            {
+                p.CksPolicyPath = validCips[0];
+                p.CksPolicyFileName = Path.GetFileName(validCips[0]);
+            }
+            return p;
+        }
+
+        // Dispatches one validated --efi-stage action against injected providers (live in EfiStageActions, fake in tests).
+        public static EfiActionResult ExecuteAction(
+            EfiStageCliRequest req,
+            EspResolution esp,
+            EfiStageOptions opts,
+            FirmwareSecureBootReading fw,
+            TpmWitnessReading witness,
+            IStageSignatureVerifier sig,
+            IEfiBcdRunner bcd,
+            IBitLockerSuspender bl,
+            Func<string, EfiStagePayload> loadPayload)
+        {
+            if (req == null) return null;
+            switch (req.Verb)
+            {
+                case "repair-files":
+                case "update-files":
+                {
+                    var payload = loadPayload != null ? loadPayload(req.SourceDir) : null;
+                    bool activeEntry = false;
+                    if (esp.MediaRoute != "mbr-usb")
+                    {
+                        var bs = EfiStage.ReadFirmwareBootState(bcd);
+                        activeEntry = bs.Readable && bs.StageEntry != null;
+                    }
+                    var l1 = EfiStage.ApplyLayer1Files(esp.Selected.VolumeRoot, payload, opts, esp.MediaRoute, req.DryRun, activeEntry, bl, "");
+                    if (l1.Ok && payload != null && !string.IsNullOrEmpty(payload.CksPolicyPath))
+                    {
+                        var cks = EfiStage.ApplyCksPolicy(esp.Selected.VolumeRoot, payload, req.DryRun);
+                        foreach (var step in cks.Steps) l1.Steps.Add(step);
+                        if (cks.Mutated) l1.Mutated = true;
+                        if (!cks.Ok)
+                        {
+                            l1.Ok = false;
+                            l1.Refusal = cks.Refusal;
+                        }
+                    }
+                    return l1;
+                }
+                case "enable-boot":
+                {
+                    string partDev = (esp.Selected != null && !esp.Selected.IsOsBootDisk && !string.IsNullOrEmpty(esp.Selected.VolumeRoot))
+                        ? esp.Selected.VolumeRoot.TrimEnd('\\') : null;
+                    string targetPartDev = partDev != null ? "partition=" + partDev : null;
+                    return EfiStage.EnableBootEntry(esp.Selected.VolumeRoot, esp.MediaRoute, opts, fw, sig, bcd, bl, "", req.Consent, false, targetPartDev, req.DryRun);
+                }
+                case "promote-boot":
+                    return EfiStage.PromoteBootEntryPermanent(esp.MediaRoute, witness, bcd, req.DryRun);
+                case "repair-boot":
+                    return EfiStage.RepairBootEntry(esp.Selected.VolumeRoot, esp.MediaRoute, opts, fw, witness, sig, bcd, bl, "", req.Consent, req.DryRun);
+                case "remove-boot":
+                    return EfiStage.RemoveBootEntry(esp.MediaRoute, bcd, req.DryRun);
+                case "configure":
+                    return EfiStage.ConfigureStageOptions(esp.Selected.VolumeRoot, esp.MediaRoute, opts, bcd, req.DryRun);
+                case "revert-files":
+                    return EfiStage.RevertLayer1Files(esp.Selected.VolumeRoot, req.DryRun);
+                case "remove-tpm-state":
+                    return EfiStage.RemoveTpmState(esp.Selected.VolumeRoot, req.ConfirmRemoveTpm, req.DryRun);
+                default:
+                    return null;
+            }
         }
 
         // Deterministic fixture for --smoke, --smoke-render, and --smoke-labels (no disk/BCD/UEFI access).
