@@ -512,13 +512,15 @@ static __inline ULONG WddmRecordKind(unsigned long Version)
 }
 
 // BD-223: the shared plane-0 path is compiled in both flavours. WddmScaledPlaneStart enables single-plane scaled
-// MPO3 in release once the display IP row proves scaled plane 0 (dcn_caps.h Bc250DcnCapsScaledPlane0) and the
-// DirectFlip handshake is open.
+// MPO3 in release once the display IP row proves scaled plane 0 (dcn_caps.h Bc250DcnCapsScaledPlane0), the
+// DirectFlip handshake is open, and the start's WDDM level has the MPO3 DDIs (2.1+, stretch caps from 2.2+).
 #define BC250_WDDM_SCALED_PLANE_CHECK 0x1ul
 // BD-223: asks the caps DDI for the stretch caps of the contract header (StretchRGB and the two filters, 16.0 and
 // 4.0). It has an effect only with CHECK, because WddmStart keeps ScaledPlane at 0 without bit 0.
 #define BC250_WDDM_SCALED_PLANE_STRETCH_CAPS 0x8ul
 #define BC250_WDDM_SCALED_PLANE_RELEASE (BC250_WDDM_SCALED_PLANE_CHECK | BC250_WDDM_SCALED_PLANE_STRETCH_CAPS)
+#define BC250_WDDM_MPO3_DDI_LEVEL 0x2100ul
+#define BC250_WDDM_MPO_CAPS_DDI_LEVEL 0x2200ul
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 // BD-223 (lab flavour): the extra bits of LabScaledPlane. MPO_VSYNC reports a VSync as
 // DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY; TWO_PLANES says MaxOverlayPlanes 2 in place of 1 (a lab
@@ -527,7 +529,7 @@ static __inline ULONG WddmRecordKind(unsigned long Version)
 #define BC250_WDDM_SCALED_PLANE_TWO_PLANES 0x4ul
 #define BC250_WDDM_SCALED_PLANE_MASK 0xful
 
-// The ScaledPlane value that WddmStart stores for a nonzero raw LabScaledPlane value: the known bits only (MASK),
+// The ScaledPlane value that WddmStart stores for an explicit raw LabScaledPlane value: the known bits only (MASK),
 // and 0 unless bit 0 (CHECK) is set and the DirectFlip handshake is on, because the plane needs the flip path and
 // the scan-out rule. A pure function, so that the host test runs this step itself (vidpn_flip_test.c ScaledPlaneLatch).
 static __inline ULONG WddmScaledPlaneLatch(ULONG Raw, BOOLEAN Handshake)
@@ -535,8 +537,6 @@ static __inline ULONG WddmScaledPlaneLatch(ULONG Raw, BOOLEAN Handshake)
     const ULONG scaled = Raw & BC250_WDDM_SCALED_PLANE_MASK;
     return ((scaled & BC250_WDDM_SCALED_PLANE_CHECK) && Handshake) ? scaled : 0;
 }
-
-#define BC250_WDDM_MPO_CAPS_DDI_LEVEL 0x2200ul
 #endif
 
 // The multiplane-overlay bits of the caps trailer for these ScaledPlane bits. DRIVERCAPS MaxOverlayPlanes is
@@ -560,17 +560,39 @@ static unsigned int WddmMpoFlags(ULONG ScaledPlane, ULONG Level)
     return flags;
 }
 
-static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN Handshake, BOOLEAN IpProven)
+// Release default for a start with DirectFlip handshake and display IP proof: 0 below WDDM 2.1 (where release has no
+// MPO1/MPO2/MPO3 DDIs in the table), CHECK alone at WDDM 2.1 (MPO3 DDIs live, caps DDI absent), and CHECK |
+// STRETCH_CAPS from WDDM 2.2+ (where GetMultiPlaneOverlayCaps is live).
+static ULONG WddmScaledPlaneReleaseDefault(ULONG Level)
+{
+    ULONG flags = 0;
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2100
+    if (Level >= BC250_WDDM_MPO3_DDI_LEVEL) {
+        flags |= BC250_WDDM_SCALED_PLANE_CHECK;
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2200
+        if (Level >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)
+            flags |= BC250_WDDM_SCALED_PLANE_STRETCH_CAPS;
+#endif
+    }
+#else
+    UNREFERENCED_PARAMETER(Level);
+#endif
+    return flags;
+}
+
+static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, BOOLEAN IpProven, ULONG Level)
 {
     if (!Handshake || !IpProven) return 0;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    if (Raw != 0) return WddmScaledPlaneLatch(Raw, TRUE);
-    return BC250_WDDM_SCALED_PLANE_RELEASE;
+    if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);
+    return WddmScaledPlaneReleaseDefault(Level);
 #else
     // Release flavour ignores any raw selector and offers single-plane scaled MPO3 only when the
-    // DirectFlip handshake is open and the display IP table proves scaled plane 0.
+    // DirectFlip handshake is open, the display IP table proves scaled plane 0, and WDDM 2.1+
+    // wires the MPO3 DDIs (with stretch caps from WDDM 2.2+).
     UNREFERENCED_PARAMETER(Raw);
-    return BC250_WDDM_SCALED_PLANE_RELEASE;
+    UNREFERENCED_PARAMETER(RawSet);
+    return WddmScaledPlaneReleaseDefault(Level);
 #endif
 }
 
@@ -4768,24 +4790,29 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
             GuardLog("wddm: plane formats %s", Device->DcnPlaneFormats ? "on" :
                      formats ? "off (firmware format not decoded)" : "off (EnableScanoutPlaneFormats 0)");
         }
-        // BD-223 Part S: single-plane scaled MPO3 follows the DirectFlip handshake and the per-IP table
-        // (Bc250DcnCapsScaledPlane0). In the lab flavour, a nonzero LabScaledPlane selector overrides the default.
+        // BD-223 Part S: single-plane scaled MPO3 follows the DirectFlip handshake, the per-IP table
+        // (Bc250DcnCapsScaledPlane0), and the start's WDDM level (2.1+ for MPO3 DDIs, 2.2+ for stretch caps).
+        // In the lab flavour, an explicit LabScaledPlane REG_DWORD (including 0) overrides the release default.
         {
             const BOOLEAN ipProven = Bc250DcnCapsScaledPlane0(Bc250DcnCapsForPciId(Device->PciId)) != 0 ? TRUE : FALSE;
             ULONG raw = 0;
+            BOOLEAN rawSet = FALSE;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
             raw = GuardLabScaledPlane();
+            rawSet = GuardLabScaledPlaneSet();
 #endif
-            wddm->ScaledPlane = WddmScaledPlaneStart(raw, wddm->DirectFlipHandshake ? TRUE : FALSE, ipProven);
+            wddm->ScaledPlane = WddmScaledPlaneStart(raw, rawSet, wddm->DirectFlipHandshake ? TRUE : FALSE,
+                                                     ipProven, Device->WddmLevel);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX, handshake %u, ip %u)", wddm->ScaledPlane, raw,
-                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0), (ULONG)(ipProven ? 1 : 0));
+            GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX set %u, handshake %u, ip %u, lvl 0x%lX)",
+                     wddm->ScaledPlane, raw, (ULONG)(rawSet ? 1 : 0), (ULONG)(wddm->DirectFlipHandshake ? 1 : 0),
+                     (ULONG)(ipProven ? 1 : 0), Device->WddmLevel);
             if ((wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) &&
                 !(WddmMpoFlags(wddm->ScaledPlane, Device->WddmLevel) & BC250_SCANOUT_CAPS_MPO_PLANE1))
                 GuardLog("wddm: scaled plane bit 2 clamped at level 0x%lX: 1 plane, the count of the caps DDI", Device->WddmLevel);
 #else
-            GuardLog("wddm: scaled plane 0x%lX (handshake %u, ip %u)", wddm->ScaledPlane,
-                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0), (ULONG)(ipProven ? 1 : 0));
+            GuardLog("wddm: scaled plane 0x%lX (handshake %u, ip %u, level 0x%lX)", wddm->ScaledPlane,
+                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0), (ULONG)(ipProven ? 1 : 0), Device->WddmLevel);
 #endif
         }
     }
@@ -5203,18 +5230,19 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device)
         KeReleaseSpinLock(&wddm->Lock,irql);
         return STATUS_INVALID_DEVICE_STATE;
     }
-    // Notification intent survives suspend. Hardware blanking does not mean
-    // timing stopped; leave pixels black until the OS supplies its first frame.
+    // Notification intent survives suspend, and an owed next-VSync flip surviving a forced pause also needs
+    // an armed VSync source to retire it (BD-439). Hardware blanking does not mean timing stopped; leave
+    // pixels black until the OS supplies its first frame.
     {
-        const BOOLEAN vsyncOn = (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0);
-        if (vsyncOn && Device->VidPnFlipEnabled)
+        const BOOLEAN armVsync = (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0) || WddmHasOwedFlip(wddm);
+        if (armVsync && Device->VidPnFlipEnabled)
             status=DcnVsyncEnable(Device,TRUE);
         if (NT_SUCCESS(status)) {
             wddm->VSyncLast=KeQueryPerformanceCounter(&wddm->VSyncFrequency);
             wddm->RetainedPowerPause=FALSE;
             wddm->Stopping=FALSE;
             wddm->PowerLostWork=0;
-            if (vsyncOn && !Device->VidPnFlipEnabled) {
+            if (armVsync && !Device->VidPnFlipEnabled) {
                 due.QuadPart=-((LONGLONG)BC250_WDDM_VSYNC_MS*10000);
                 wddm->VSyncArmed=TRUE;
                 KeSetTimerEx(&wddm->VSyncTimer,due,BC250_WDDM_VSYNC_MS,&wddm->VSyncDpc);
@@ -13853,6 +13881,8 @@ C_ASSERT(sizeof(DRIVER_INITIALIZATION_DATA) ==
 // does not need tail exceptions for them.
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiGetChildContainerId) < BC250_WDDM_TABLE_TAIL_START);
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiControlInterrupt2) < BC250_WDDM_TABLE_TAIL_START);
+C_ASSERT(BC250_WDDM_MPO3_DDI_LEVEL == BC250_WDDM_LEVEL_2_1 &&
+         BC250_WDDM_MPO_CAPS_DDI_LEVEL == BC250_WDDM_LEVEL_2_2);
 // UpdateMonitorLinkInfo and the three MPO3 members (BD-307) are the tail members this table fills (stage B4);
 // WddmCheckReserved names them as the exceptions.
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiUpdateMonitorLinkInfo) >= BC250_WDDM_TABLE_TAIL_START);

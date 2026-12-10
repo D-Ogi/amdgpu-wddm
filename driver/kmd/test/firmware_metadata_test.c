@@ -27,6 +27,7 @@ typedef unsigned char BOOLEAN;
 #define STATUS_BUFFER_TOO_SMALL (-5L)
 #define NT_SUCCESS(s) ((s)>=0)
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
+#define BC250_WDDM_REPORTED_LEVEL 0x2900
 #define RtlZeroMemory(p,n) memset(p,0,n)
 #define RtlCopyMemory(p,s,n) memcpy(p,s,n)
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
@@ -270,10 +271,25 @@ int main(int argc,char**argv)
         CHECK(scanout.flags==FLIP_SHOWN);
         CHECK(trailerLines==2);
         d.Rotation=0;
-        // BD-223 Part S: MPO rides with DIRECT_FLIP when ScaledPlane has CHECK, clears on BD-247 rotation,
-        // is absent when ScaledPlane == 0, and release never emits MPO_PLANE1 (MaxOverlayPlanes <= 1).
-        wddm->ScaledPlane=BC250_WDDM_SCALED_PLANE_RELEASE;
-        d.WddmLevel=0x2900u;
+        // BD-223 Part S: release default gates MPO on WDDM 2.1+ (CHECK) and STRETCH_CAPS on WDDM 2.2+,
+        // never enabling MPO at WDDM 2.0 where release has no MPO DDIs. MPO rides with DIRECT_FLIP, clears on
+        // BD-247 rotation, is absent when ScaledPlane == 0, and release never emits MPO_PLANE1.
+        CHECK(WddmScaledPlaneReleaseDefault(0x2000u)==0u);
+        CHECK(WddmScaledPlaneReleaseDefault(0x2100u)==BC250_WDDM_SCALED_PLANE_CHECK);
+        CHECK(WddmScaledPlaneReleaseDefault(0x2200u)==BC250_WDDM_SCALED_PLANE_RELEASE);
+        CHECK(WddmScaledPlaneReleaseDefault(0x2900u)==BC250_WDDM_SCALED_PLANE_RELEASE);
+        d.WddmLevel=0x2000u;wddm->ScaledPlane=WddmScaledPlaneReleaseDefault(d.WddmLevel);
+        memset(extended,0xA5,sizeof(extended));
+        CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+        memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+        CHECK(scanout.flags==FLIP_SHOWN && !(scanout.flags&BC250_SCANOUT_CAPS_MPO) &&
+              !bc250_scanout_displayable_open(&scanout));
+        d.WddmLevel=0x2100u;wddm->ScaledPlane=WddmScaledPlaneReleaseDefault(d.WddmLevel);
+        memset(extended,0xA5,sizeof(extended));
+        CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+        memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_MPO) && bc250_scanout_displayable_open(&scanout)==1);
+        d.WddmLevel=0x2900u;wddm->ScaledPlane=WddmScaledPlaneReleaseDefault(d.WddmLevel);
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));

@@ -863,8 +863,11 @@ ULONG GuardPagingBoundaryMode(void);    // any IRQL: a value fixed at DriverEntr
 BOOLEAN GuardLabGdiHwAccel(void);
 // TRUE only in the lab flavour with LabGdiHwAccel 2: RenderGdi submits no compute dispatch. Any IRQL.
 BOOLEAN GuardLabGdiEngineOnly(void);
-// BD-223: the LabScaledPlane bits read at DriverEntry in the lab flavour; 0 in the release flavour. Any IRQL.
+// BD-223: the LabScaledPlane bits read at DriverEntry in the lab flavour; 0 in the release flavour.
+// GuardLabScaledPlaneSet is TRUE only in the lab flavour when LabScaledPlane was present as a REG_DWORD
+// (so explicit LabScaledPlane = 0 overrides the release default to 0, while absent uses the release default). Any IRQL.
 ULONG GuardLabScaledPlane(void);
+BOOLEAN GuardLabScaledPlaneSet(void);
 // Stage 2 of the hang recovery: 1 when the lab flavour read LabQueueReset 1 at DriverEntry; 0 in the release
 // flavour. Any IRQL. BC250_LAB_QRESET_ENGINE_OFF (LabQueueReset 2, lab flavour, queue-reset.md row Q6): ResetEngine
 // runs no stage 2 on any node, so the hang goes on to ResetFromTimeout.

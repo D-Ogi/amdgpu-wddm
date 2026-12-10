@@ -6,6 +6,9 @@
 #ifndef _Inout_
 #define _Inout_
 #endif
+#ifndef _In_
+#define _In_
+#endif
 #include "power_drain.h"    /* BD-188: the bounded wait of the way down */
 typedef int BOOLEAN, NTSTATUS, KIRQL;
 typedef unsigned UINT;
@@ -39,6 +42,8 @@ typedef struct {
  ULONG PowerLostSeq[3],PowerLostWork;
  int VSyncArmed,VSyncTimer,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
  volatile long VSyncEnabled;
+ BOOLEAN DesiredOwed,RetireOwed;
+ struct { unsigned PendingValid; } Mpo3;
  int SubmitDpc,PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
  LARGE_INTEGER VSyncLast,VSyncFrequency;
  // Independent owner identities and fence history must survive byte for byte.
@@ -143,6 +148,15 @@ int main(void){
  setup(&d,&w);d.VidPnFlipEnabled=0;d.DcnVsyncArmed=0;w.VSyncArmed=1;before=w;
  CHECK(WddmSuspendRetained(&d)==0 && !w.VSyncArmed);CHECK(WddmResumeRetained(&d)==0 && w.VSyncArmed && arms==1 && !mmio);retained(&w,&before);
  setup(&d,&w);w.VSyncEnabled=0;CHECK(WddmSuspendRetained(&d)==0);CHECK(WddmResumeRetained(&d)==0 && !d.DcnVsyncArmed && !arms);
+ // BD-439: an owed next-VSync flip surviving suspend/power-loss must re-arm VSync on resume even when VSyncEnabled == 0.
+ setup(&d,&w);w.VSyncEnabled=0;w.DesiredOwed=TRUE;CHECK(WddmSuspendRetained(&d)==0);
+ CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
+ setup(&d,&w);d.VidPnFlipEnabled=0;d.DcnVsyncArmed=0;w.VSyncArmed=1;w.VSyncEnabled=0;w.DesiredOwed=TRUE;
+ CHECK(WddmSuspendRetained(&d)==0 && !w.VSyncArmed);CHECK(WddmResumeRetained(&d)==0 && w.VSyncArmed && arms==1 && !mmio);
+ setup(&d,&w);w.VSyncEnabled=0;w.RetireOwed=TRUE;CHECK(WddmSuspendRetained(&d)==0);
+ CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
+ setup(&d,&w);w.VSyncEnabled=0;w.Mpo3.PendingValid=1u;CHECK(WddmSuspendRetained(&d)==0);
+ CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
  setup(&d,&w);currentIrql=2;CHECK(WddmSuspendRetained(&d)==STATUS_INVALID_DEVICE_STATE && !flushes);CHECK(WddmResumeRetained(&d)==STATUS_INVALID_DEVICE_STATE);currentIrql=0;
  d.Wddm=NULL;CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_NOT_READY);CHECK(WddmResumeRetained(&d)==STATUS_DEVICE_NOT_READY);
  // BD-188 drain: a job that completes on its normal path inside the bound lets the way down go on.

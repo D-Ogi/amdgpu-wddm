@@ -584,6 +584,18 @@
       "source": "LEARN ns-d3dkmddi-_dxgk_vidschcaps (VSyncPowerSaveAware) and nc-d3dkmddi-dxgkddi_controlinterrupt2 (DXGKDDI_CONTROLINTERRUPT2, WDDM 1.3+); WDK 10.0.26100 shared/d3dkmddi.h lines 2001, 4533-4561 and km/dispmprt.h line 2852",
       "when": [{"cap_true": "SchedulingCaps.VSyncPowerSaveAware"}],
       "require": [{"ddi_set": "DxgkDdiControlInterrupt2"}]
+    },
+    {
+      "id": "R57-SCALED-MPO-WDDM-LEVEL",
+      "declaration": "DXGK_DRIVERCAPS.SupportMultiPlaneOverlay = TRUE in release",
+      "requires_text": "WddmScaledPlaneReleaseDefault gates BC250_WDDM_SCALED_PLANE_CHECK on WDDM 2.1+ (where MPO3 DDIs exist in release) and BC250_WDDM_SCALED_PLANE_STRETCH_CAPS on WDDM 2.2+ (where DxgkDdiGetMultiPlaneOverlayCaps exists), so WDDM 2.0 never advertises SupportMultiPlaneOverlay without MPO DDIs",
+      "source": "LEARN multiplane-overlay-support.md (MPO3 from WDDM 2.1, GetMultiPlaneOverlayCaps from WDDM 2.2); WDK 10.0.26100 km/dispmprt.h lines 2891-2900 and shared/d3dkmddi.h line 6714",
+      "when": [{"cap_true": "SupportMultiPlaneOverlay"}],
+      "require": [{"function_matches": {"function": "WddmScaledPlaneReleaseDefault",
+                                        "all": ["Level\\s*>=\\s*BC250_WDDM_MPO3_DDI_LEVEL",
+                                                "BC250_WDDM_SCALED_PLANE_CHECK",
+                                                "Level\\s*>=\\s*BC250_WDDM_MPO_CAPS_DDI_LEVEL",
+                                                "BC250_WDDM_SCALED_PLANE_STRETCH_CAPS"]}}]
     }
   ]
 }

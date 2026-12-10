@@ -27,6 +27,7 @@
 #include "gpu_clock.h"           /* BD-412/BD-439: GpuClockRead / GpuClockScale */
 #include "dcn_caps.h"            /* BD-412/BD-439: per-IP display table lookup */
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
+#define BC250_WDDM_REPORTED_LEVEL 0x2900
 typedef int32_t NTSTATUS;
 typedef long LONG;
 typedef unsigned long ULONG;
@@ -3064,22 +3065,43 @@ static void Mpo3ScaledFlips(int level)
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && shape_on && hardware==written+1 && dml_calls==calls);
     displayed=0x20000;Vblank(&d);CHECK(mpo_id==903);
 }
-/* BD-223 Part S: release enables single-plane scaled MPO3 (CHECK | STRETCH_CAPS = 0x9) when both DirectFlip
- * handshake and the display IP table prove scaled plane 0, ignoring any hostile raw selector. Lab matches release
- * parity when Raw == 0 and latches a nonzero raw selector through WddmScaledPlaneLatch. */
+/* BD-223 Part S: release enables single-plane scaled MPO3 only when DirectFlip handshake and display IP proof
+ * hold AND WDDM level >= 2.1 (0 at 2.0 where release has no MPO DDIs, CHECK 0x1 at 2.1, CHECK | STRETCH_CAPS
+ * 0x9 at >= 2.2), ignoring any raw selector/RawSet. Lab uses the same release default when RawSet == FALSE
+ * (absent LabScaledPlane) and latches Raw via WddmScaledPlaneLatch when RawSet == TRUE (so explicit 0 turns
+ * scaled MPO3 off cleanly for A/B controls). */
 static void ScaledPlaneStart(void)
 {
     static const ULONG raw[]={0u,1u,5u,8u,9u,15u,16u,31u,~0ul};
-    unsigned i;
-    for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
-        CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE)==0);
-        CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE)==0);
-        CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE)==0);
+    static const struct { ULONG Level, Expected; } levels[]={
+        {0x2000ul, 0ul},
+        {0x2100ul, BC250_WDDM_SCALED_PLANE_CHECK},
+        {0x2200ul, BC250_WDDM_SCALED_PLANE_RELEASE},
+        {0x2900ul, BC250_WDDM_SCALED_PLANE_RELEASE},
+    };
+    unsigned i, j;
+    for(j=0;j<sizeof(levels)/sizeof(levels[0]);j++) {
+        const ULONG lvl=levels[j].Level, want=levels[j].Expected;
+        CHECK(WddmScaledPlaneReleaseDefault(lvl)==want);
+        for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,FALSE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,FALSE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,TRUE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,TRUE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,FALSE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,FALSE,lvl)==0);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE)==
-              (raw[i]!=0 ? WddmScaledPlaneLatch(raw[i],TRUE) : BC250_WDDM_SCALED_PLANE_RELEASE));
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
 #else
-        CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE)==BC250_WDDM_SCALED_PLANE_RELEASE);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,lvl)==want);
+#endif
+        }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        /* Explicit LabScaledPlane = 0 overrides the release default to 0, while absent uses the release default. */
+        CHECK(WddmScaledPlaneStart(0u,FALSE,TRUE,TRUE,lvl)==want);
+        CHECK(WddmScaledPlaneStart(0u,TRUE,TRUE,TRUE,lvl)==0u);
 #endif
     }
 }

@@ -862,6 +862,30 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         result, _ = statuses(wddm=wddm)
         self.assertEqual(check.VIOLATION, result["R56-VSYNC-POWERSAVE-CONTROLINTERRUPT2"])
 
+    def test_r57_scaled_mpo_requires_level_gating(self):
+        mpo_cap = GOOD_WDDM.replace(
+            "    caps->SupportDirectFlip = TRUE;\n",
+            "    caps->SupportDirectFlip = TRUE;\n    caps->SupportMultiPlaneOverlay = TRUE;\n",
+        )
+        # Missing WddmScaledPlaneReleaseDefault -> violation.
+        result, _ = statuses(wddm=mpo_cap)
+        self.assertEqual(check.VIOLATION, result["R57-SCALED-MPO-WDDM-LEVEL"])
+        # Properly level-gated WddmScaledPlaneReleaseDefault -> OK.
+        good = mpo_cap + (
+            "\nstatic ULONG WddmScaledPlaneReleaseDefault(ULONG Level)\n"
+            "{\n"
+            "    ULONG flags = 0;\n"
+            "    if (Level >= BC250_WDDM_MPO3_DDI_LEVEL) {\n"
+            "        flags |= BC250_WDDM_SCALED_PLANE_CHECK;\n"
+            "        if (Level >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)\n"
+            "            flags |= BC250_WDDM_SCALED_PLANE_STRETCH_CAPS;\n"
+            "    }\n"
+            "    return flags;\n"
+            "}\n"
+        )
+        result, _ = statuses(wddm=good)
+        self.assertEqual(check.OK, result["R57-SCALED-MPO-WDDM-LEVEL"])
+
 
 class RuleFile(unittest.TestCase):
     def test_every_rule_has_a_source_and_unique_id(self):

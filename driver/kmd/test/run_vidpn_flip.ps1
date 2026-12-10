@@ -34,9 +34,11 @@ param(
                  'mpo3-report-off', 'mpo3-report-type', 'mpo3-legacy-kept', 'mpo3-refused-tracked', 'mpo3-not-converted',
                  'mpo3-keep-unlocked', 'mpo3-immediate-lost', 'mpo3-extra-layer-shown', 'mpo3-check-scanout-skipped',
                  'mpo3-check-gate-skipped', 'mpo3-busy-passed', 'scaled-release-enabled', 'scaled-ip-ignored',
-                 'vsync-drops-owed', 'vsync-ctrl2-no-phase', 'mpo3-gpu-clock-zero', 'mpo3-gpu-clock-no-ip',
+                 'scaled-level20-enabled', 'scaled-level21-stretch',
+                 'vsync-drops-owed', 'vsync-notify-no-suppress', 'vsync-ctrl2-no-phase',
+                 'mpo3-gpu-clock-zero', 'mpo3-gpu-clock-no-ip',
                  'witness-before-decision', 'witness-changes-answer', 'witness-stale-compared',
-                 'witness-lost-uncounted', 'scaled-plane-mask-dropped', 'planes-clamp-dropped',
+                 'witness-lost-uncounted', 'scaled-plane-mask-dropped', 'scaled-lab-zero-override', 'planes-clamp-dropped',
                  'mpo3-scaled-route-off', 'mpo3-scaled-dml-skipped', 'mpo3-scaled-scanout-skipped',
                  'mpo3-scaled-rule-unnamed', 'mpo3-scaled-shape-lost', 'mpo3-scaled-approval-skipped',
                  'mpo3-scaled-selector-skipped', 'mpo3-scaled-presentid-lost',
@@ -212,15 +214,24 @@ $mutations = [ordered]@{
     'mpo3-check-gate-skipped' = @{ find = 'if (verdict == BC250_MPO3_OK && !device->VidPnFlipEnabled) verdict = BC250_MPO3_GATE;'
         with = 'if (((void)device, 0)) verdict = BC250_MPO3_GATE;'
         why = 'Check approves a plane with the flip gate closed' }
-    'scaled-release-enabled' = @{ find = "    UNREFERENCED_PARAMETER(Raw);`n    return BC250_WDDM_SCALED_PLANE_RELEASE;"
-        with = '    return Raw;'
-        why = 'the release start admits a hostile raw selector instead of the fixed release bitmask' }
+    'scaled-release-enabled' = @{ find = "    UNREFERENCED_PARAMETER(Raw);`n    UNREFERENCED_PARAMETER(RawSet);`n    return WddmScaledPlaneReleaseDefault(Level);"
+        with = '    UNREFERENCED_PARAMETER(RawSet); UNREFERENCED_PARAMETER(Level); return Raw;'
+        why = 'the release start admits a hostile raw selector instead of the level-gated release default' }
     'scaled-ip-ignored' = @{ find = '    if (!Handshake || !IpProven) return 0;'
         with = '    if (!Handshake) { (void)IpProven; return 0; }'
         why = 'scaled plane 0 turns on without display IP table proof' }
+    'scaled-level20-enabled' = @{ find = '    if (Level >= BC250_WDDM_MPO3_DDI_LEVEL) {'
+        with = '    if (Level >= 0x2000ul) {'
+        why = 'release enables scaled MPO3 at WDDM 2.0 where MPO DDIs are NULL' }
+    'scaled-level21-stretch' = @{ find = '        if (Level >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)'
+        with = '        if (Level >= BC250_WDDM_MPO3_DDI_LEVEL)'
+        why = 'release emits STRETCH_CAPS at WDDM 2.1 before GetMultiPlaneOverlayCaps is live' }
     'vsync-drops-owed' = @{ find = '    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(wddm)) return;'
         with = '    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0)) return;'
         why = 'WddmDcnVsync drops an owed next-VSync flip when VSyncEnabled is 0 (BD-439)' }
+    'vsync-notify-no-suppress' = @{ find = "            if (!WddmHasOwedFlip(wddm))`n            {`n                notify->Suppressed = TRUE;`n                return TRUE;`n            }"
+        with = '            if (!WddmHasOwedFlip(wddm)) (void)notify;'
+        why = 'WddmNotifyRoutine emits a spurious CRTC_VSYNC interrupt when VSyncEnabled is 0 and no flip is owed' }
     'vsync-ctrl2-no-phase' = @{ find = "        case DXGK_VSYNC_DISABLE_KEEP_PHASE:`n        case DXGK_VSYNC_DISABLE_NO_PHASE:"
         with = '        case DXGK_VSYNC_DISABLE_KEEP_PHASE:'
         why = 'ControlInterrupt2 rejects DXGK_VSYNC_DISABLE_NO_PHASE instead of disabling notifications' }
@@ -246,6 +257,9 @@ $labMutations = [ordered]@{
         why = 'a disagreement past the record bound is neither kept nor counted' }
     'scaled-plane-mask-dropped' = @{ find = '    const ULONG scaled = Raw & BC250_WDDM_SCALED_PLANE_MASK;'; with = '    const ULONG scaled = Raw;'
         why = 'WddmStart stores an unknown LabScaledPlane bit (the mask of WddmScaledPlaneLatch is gone)' }
+    'scaled-lab-zero-override' = @{ find = '    if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);'
+        with = '    if (RawSet && Raw != 0) return WddmScaledPlaneLatch(Raw, TRUE);'
+        why = 'explicit LabScaledPlane = 0 fails to override the release default to 0 in lab' }
     'planes-clamp-dropped' = @{ find = '(ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) && Level < BC250_WDDM_MPO_CAPS_DDI_LEVEL'
         with = '(ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) && (Level || 1)'
         why = 'DRIVERCAPS says 2 planes at level 2.2 or later, where the caps DDI says 1' }

@@ -489,9 +489,11 @@ void GuardLabReadGdiHwAccel(_In_ PDRIVER_OBJECT DriverObject)
 
 // BD-223: the scaled plane selector, lab flavour only, not a catalog setting for the reason of LabGdiHwAccel above:
 // a catalog entry changes the CatalogId, and a KMD image of another catalog fails DriverStateInit over the installed
-// package. LabScaledPlane (REG_DWORD, Parameters, read only at DriverEntry) holds the BC250_WDDM_SCALED_PLANE_* bits
-// (wddm.c, docs/design/scaled-flip.md); WddmStart latches it. Absent or not a REG_DWORD is 0.
+// package. LabScaledPlane (REG_DWORD, Parameters, read only at DriverEntry) overrides the release default with the
+// BC250_WDDM_SCALED_PLANE_* bits (wddm.c, docs/design/scaled-flip.md); WddmStart latches it. Absent or not a
+// REG_DWORD leaves g_LabScaledPlaneSet FALSE (release default); explicit 0 sets g_LabScaledPlaneSet TRUE and 0.
 static ULONG g_LabScaledPlane = 0;
+static BOOLEAN g_LabScaledPlaneSet = FALSE;
 
 void GuardLabReadScaledPlane(_In_ PDRIVER_OBJECT DriverObject)
 {
@@ -501,17 +503,21 @@ void GuardLabReadScaledPlane(_In_ PDRIVER_OBJECT DriverObject)
 
     status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
     if (!NT_SUCCESS(status)) {
-        GuardLog("lab: scaled plane selector: Parameters key not opened for reading (0x%08X), 0", status);
+        GuardLog("lab: scaled plane selector: Parameters key not opened for reading (0x%08X), default", status);
         return;
     }
     status = ParameterDword(key, L"LabScaledPlane", &value);
     ZwClose(key);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
-        GuardLog("lab: scaled plane selector absent, 0 (the default)");
+        GuardLog("lab: scaled plane selector absent (release default)");
         return;
     }
-    g_LabScaledPlane = NT_SUCCESS(status) ? value : 0;
-    GuardLog("lab: scaled plane selector read (read only; value 0x%lX, 0x%08X)", value, status);
+    if (NT_SUCCESS(status)) {
+        g_LabScaledPlane = value;
+        g_LabScaledPlaneSet = TRUE;
+    }
+    GuardLog("lab: scaled plane selector read (read only; value 0x%lX, 0x%08X, set %u)",
+             value, status, (ULONG)(g_LabScaledPlaneSet ? 1 : 0));
 }
 
 // BD-293 lab arm, lab flavour only: LabPowerDownFault (REG_DWORD, Parameters, read only at DriverEntry) names one
@@ -804,6 +810,15 @@ ULONG GuardLabScaledPlane(void)
     return g_LabScaledPlane;
 #else
     return 0;
+#endif
+}
+
+BOOLEAN GuardLabScaledPlaneSet(void)
+{
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    return g_LabScaledPlaneSet;
+#else
+    return FALSE;
 #endif
 }
 ULONG GuardLabQueueReset(void)
