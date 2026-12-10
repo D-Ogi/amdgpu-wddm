@@ -10612,7 +10612,12 @@ static NTSTATUS WddmBuildGpuPresent(BC250_WDDM_OBJECT* Context, DXGKARG_PRESENT*
     // that exact submitting device is established. ACQUIRE_MEM is not a wait
     // for another queue, and an allocation-list entry does not confer residency.
     if (Context->UmdContext) BC250_REFUSE(Bc250GpuPresentUmdContext,0,NULL,NULL);
-    if (Present->Flags.Value!=1) BC250_REFUSE(Bc250GpuPresentFlags,0,NULL,NULL);
+    // BD-440: Blt (0x01) alone, or Blt|LinearToSrgb (0x41) when DXGI presents a floating-point swap chain whose
+    // UMD already converted the linear back buffer into an 8-bit sRGB-encoded shadow. LinearToSrgb on a format
+    // without an sRGB encoding (such as an unconverted A16B16G16R16F surface) is refused below with
+    // STATUS_GRAPHICS_CANNOTCOLORCONVERT.
+    if (Present->Flags.Value!=1 && Present->Flags.Value!=(1u|0x40u))
+        BC250_REFUSE(Bc250GpuPresentFlags,0,NULL,NULL);
     if (Context->NodeOrdinal!=BC250_WDDM_NODE_3D) BC250_REFUSE(Bc250GpuPresentNode,0,NULL,NULL);
     if (!Present->pAllocationInfo || Context->AllocationListSize<=DXGK_PRESENT_MAX_INDEX)
         BC250_REFUSE(Bc250GpuPresentAllocationList,0,NULL,NULL);
@@ -10666,6 +10671,10 @@ static NTSTATUS WddmBuildGpuPresent(BC250_WDDM_OBJECT* Context, DXGKARG_PRESENT*
         const BC250_WDDM_ALLOCATION_PRIVATE* a=&allocations[i];
         const AMDGPU_WDDM_SURFACE_FORMAT* row=amdgpu_wddm_surface_format_by_d3dddi(a->Format);
         if (!row || !Bc250BlitPixelBytesSupported(row->bytes_per_pixel))
+            return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
+        // CP DMA cannot apply gamma: accept LinearToSrgb (0x40) only on formats with an sRGB display encoding
+        // (8-bit shadows already gamma-encoded by the UMD Blt), never on unconverted linear float or 10-bit surfaces.
+        if ((Present->Flags.Value&0x40u) && !row->dxgi_srgb)
             return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
         surface[i].Width=a->Width;surface[i].Height=a->Height;surface[i].Pitch=a->Pitch;
         surface[i].Bytes=a->Size;surface[i].BytesPerPixel=row->bytes_per_pixel;

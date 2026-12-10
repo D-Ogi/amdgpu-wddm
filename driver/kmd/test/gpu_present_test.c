@@ -307,8 +307,9 @@ static NTSTATUS RunPresentAndVerify(ULONG fmt, unsigned int bpp,
     return status;
 }
 
-static NTSTATUS RunPairOnce(ULONG srcFmt, ULONG srcW, ULONG srcH, ULONG srcPitch,
-                            ULONG dstFmt, ULONG dstW, ULONG dstH, ULONG dstPitch)
+static NTSTATUS RunPairWithFlags(ULONG flags,
+                                 ULONG srcFmt, ULONG srcW, ULONG srcH, ULONG srcPitch,
+                                 ULONG dstFmt, ULONG dstW, ULONG dstH, ULONG dstPitch)
 {
     ULONG dma[64];
     unsigned char priv[64];
@@ -326,7 +327,7 @@ static NTSTATUS RunPairOnce(ULONG srcFmt, ULONG srcW, ULONG srcH, ULONG srcPitch
     allocInfo[DXGK_PRESENT_DESTINATION_INDEX].AllocationVirtualAddress = 0x200000000ull;
 
     memset(&present, 0, sizeof(present));
-    present.Flags.Value = 1;
+    present.Flags.Value = flags;
     present.pDmaBuffer = dma;
     present.DmaSize = sizeof(dma);
     present.pDmaBufferPrivateData = priv;
@@ -336,6 +337,12 @@ static NTSTATUS RunPairOnce(ULONG srcFmt, ULONG srcW, ULONG srcH, ULONG srcPitch
     present.SrcRect = sr;
     present.DstRect = dr;
     return WddmBuildGpuPresent(&g_ctx, &present);
+}
+
+static NTSTATUS RunPairOnce(ULONG srcFmt, ULONG srcW, ULONG srcH, ULONG srcPitch,
+                            ULONG dstFmt, ULONG dstW, ULONG dstH, ULONG dstPitch)
+{
+    return RunPairWithFlags(1u, srcFmt, srcW, srcH, srcPitch, dstFmt, dstW, dstH, dstPitch);
 }
 
 int main(void)
@@ -382,6 +389,16 @@ int main(void)
     /* 5. 8-byte pitch alignment and row width checks reach the planner and refuse cleanly. */
     CHECK(RunPairOnce(D3DDDIFMT_A16B16G16R16F, 8, 6, 68, D3DDDIFMT_A16B16G16R16F, 8, 6, 64) == STATUS_INVALID_PARAMETER);
     CHECK(RunPairOnce(D3DDDIFMT_A16B16G16R16F, 8, 6, 32, D3DDDIFMT_A16B16G16R16F, 8, 6, 64) == STATUS_INVALID_PARAMETER);
+
+    /* 5b. BD-440: Blt|LinearToSrgb (0x41) is admitted on sRGB-capable 8-bit shadow formats, refused on float/10-bit
+     * and unknown flag combinations. */
+    CHECK(RunPairWithFlags(0x41u, D3DDDIFMT_A8R8G8B8, 8, 6, 32, D3DDDIFMT_A8R8G8B8, 8, 6, 32) == STATUS_SUCCESS);
+    CHECK(RunPairWithFlags(0x41u, D3DDDIFMT_A8B8G8R8, 8, 6, 32, D3DDDIFMT_A8B8G8R8, 8, 6, 32) == STATUS_SUCCESS);
+    CHECK(RunPairWithFlags(0x41u, D3DDDIFMT_A16B16G16R16F, 8, 6, 64, D3DDDIFMT_A16B16G16R16F, 8, 6, 64) == STATUS_GRAPHICS_CANNOTCOLORCONVERT);
+    CHECK(RunPairWithFlags(0x41u, D3DDDIFMT_A2B10G10R10, 8, 6, 32, D3DDDIFMT_A2B10G10R10, 8, 6, 32) == STATUS_GRAPHICS_CANNOTCOLORCONVERT);
+    CHECK(RunPairWithFlags(0x41u, D3DDDIFMT_X8R8G8B8, 8, 6, 32, D3DDDIFMT_X8R8G8B8, 8, 6, 32) == STATUS_GRAPHICS_CANNOTCOLORCONVERT);
+    CHECK(RunPairWithFlags(0x40u, D3DDDIFMT_A8R8G8B8, 8, 6, 32, D3DDDIFMT_A8R8G8B8, 8, 6, 32) == STATUS_INVALID_PARAMETER);
+    CHECK(RunPairWithFlags(0x81u, D3DDDIFMT_A8R8G8B8, 8, 6, 32, D3DDDIFMT_A8R8G8B8, 8, 6, 32) == STATUS_INVALID_PARAMETER);
 
     /* 6. X8B8G8R8 row in the shared surface format table does not change source modes or scan-out admission. */
     {
