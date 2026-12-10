@@ -1601,11 +1601,14 @@ if ($state.phase -eq 'new') {
                 load_options = $efiOpts.ToLoadOptions()
             })
             Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$efiRes.media_route })
-            if ($script:TestSigningConfigured -or $script:TestSigningActive) {
-                Disable-TestSigningForCks 'switching to Custom Kernel Signers'
+            $phase1SbArmed = ($script:SecureBoot -eq 'on') -or ([string]$resolvedSbWindows -eq '1')
+            if ($phase1SbArmed) {
+                if ($script:TestSigningConfigured -or $script:TestSigningActive) {
+                    Disable-TestSigningForCks 'switching to Custom Kernel Signers'
+                }
+                Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'
+                Set-StateValue $state 'testsigning_set_by_installer' $false
             }
-            Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'
-            Set-StateValue $state 'testsigning_set_by_installer' $false
             Save-Phase 'efi-cks-pending'
             Set-ResumeAtLogon 'continue'
             Request-Restart 'Nagi EFI, Secure Boot, TPM 2.0, IOMMU and Custom Kernel Signers take effect at the next start.' 'restart.efi-cks'
@@ -2699,13 +2702,15 @@ try {
 } catch { Write-Warn2 "the temporary files of earlier versions were not removed ($($_.Exception.Message)); this changes nothing of this installation" }
 Invoke-SelectedSystemTuning -Selected ([bool]$ApplySystemTuning) -Action ApplyRecommended -PackageRoot $package
 $phase2EfiRes = $null
+$phase2SbWindows = ''
 if (-not $SkipEfiStage -and -not $NoEfiStage) {
     $efiPayload = $(if ($script:EfiStagePayload) { $script:EfiStagePayload } else { Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest })
     $alreadyStagedInPhase1 = ($efiPayload -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
         [string]$state.efi_stage.version -eq [string]$efiPayload.Version -and [bool]$state.efi_stage.cks_policy_staged -and
         ($EfiTargetDisk -lt 0 -or [int]$state.efi_stage.disk_number -eq $EfiTargetDisk))
     if ($efiPayload -and $alreadyStagedInPhase1) {
-        Write-Info "EFI stage: already staged in Phase 1 ($($state.efi_stage.media_route) disk $($state.efi_stage.disk_number), CKS active)"
+        $cksNote = $(if ($script:KernelTrust.route -eq 'custom-kernel-signers') { 'CKS active' } else { 'CKS staged, not active in this boot' })
+        Write-Info "EFI stage: already staged ($($state.efi_stage.media_route) disk $($state.efi_stage.disk_number), $cksNote)"
         Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$state.efi_stage.media_route })
     } elseif ($efiPayload) {
         $efiEnableBoot = [bool]($EnableEfiStageBoot -or $EfiStage -or $script:EfiStageSelected)
@@ -2713,6 +2718,7 @@ if (-not $SkipEfiStage -and -not $NoEfiStage) {
         $hasFullSbKit = [bool]($efiPayload.PkEslPath -and $efiPayload.KekEslPath -and $efiPayload.DbEslPath -and $efiPayload.DbxEslPath)
         $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } elseif ($efiEnableBoot -and $hasFullSbKit) { 'enforce' } else { 'audit' }
         $resolvedSbWindows = if ($EfiSbWindows) { $EfiSbWindows } elseif ($efiEnableBoot -and $hasFullSbKit -and $script:SecureBoot -eq 'off') { '1' } else { '0' }
+        $phase2SbWindows = [string]$resolvedSbWindows
         $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
             -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
         $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
@@ -2752,12 +2758,14 @@ if (-not $SkipEfiStage -and -not $NoEfiStage) {
         }
     }
 }
+$phase2SbArmed = ($script:SecureBoot -eq 'on') -or ($phase2SbWindows -eq '1')
 $phase2CksReady = ($script:KernelTrust.route -eq 'custom-kernel-signers') -or
-    ($phase2EfiRes -and $phase2EfiRes.ok -and $phase2EfiRes.cks_policy -and $phase2EfiRes.cks_policy.Ok -and $phase2EfiRes.layer2 -and $phase2EfiRes.layer2.Ok)
+    ($phase2SbArmed -and $phase2EfiRes -and $phase2EfiRes.ok -and $phase2EfiRes.cks_policy -and $phase2EfiRes.cks_policy.Ok -and $phase2EfiRes.layer2 -and $phase2EfiRes.layer2.Ok)
 if ($phase2CksReady) {
     if (Test-EfiCksDisableTestSigning -KernelTrustRoute ([string]$script:KernelTrust.route) `
             -EfiInstallResult $phase2EfiRes -TestSigningConfigured $script:TestSigningConfigured `
-            -TestSigningActive ([bool]$script:TestSigningActive)) {
+            -TestSigningActive ([bool]$script:TestSigningActive) `
+            -SecureBoot ([string]$script:SecureBoot) -ResolvedSbWindows $phase2SbWindows) {
         Disable-TestSigningForCks 'Custom Kernel Signers is active or staged'
     }
     Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'

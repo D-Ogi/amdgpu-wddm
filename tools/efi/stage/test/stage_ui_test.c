@@ -1374,11 +1374,30 @@ static void test_sessions_and_gop(void)
 		fake_gop_free(&gop);
 	}
 
-	/* Session M (1280x720): Pressing Enter or Space mid-splash (4000ms default) skips wait and boots immediately! */
+	/* Session M (1280x720): Pressing Enter or Space mid-splash (4000ms default) skips wait and boots immediately,
+	 * while a pre-queued Enter/Space before frame 1 is discarded so frame 1 is always presented on screen! */
 	{
 		static const CHAR16 skip_keys[2] = { '\r', ' ' };
 		unsigned ki;
 		for (ki = 0u; ki < 2u; ki++) {
+			/* Sub-case 1: pre-queued Enter/Space at entry (pre_delay_reads = 0) does NOT skip frame 1. */
+			fake_gop_init(&gop, 1280u, 720u);
+			stage_cfg_defaults(&cfg);
+			eff = cfg;
+			fake_conin_init(&conin);
+			conin.pre_delay_reads = 0u;
+			fake_conin_push_pre(&conin, 0u, skip_keys[ki]);
+			memset(&ctx, 0, sizeof(ctx));
+			io = make_io(&gop, &conin, &ctx, 5u);
+			CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, cfg.ui_timeout_ms, &final_st, &res) == 0);
+			CHECK(res.gop_drawn >= 1 && gop.blt_calls >= 1u);
+			CHECK(final_st.screen == STAGE_UI_SCREEN_LOADING && final_st.timeout_ms == 4000u);
+			CHECK(final_st.elapsed_ms == 4000u && final_st.progress_permille == 1000u);
+			CHECK(res.cfg_saved == 0 && res.bypass_stage == 0);
+			CHECK(gop.oob_errors == 0u && ctx.alloc_live == 0);
+			fake_gop_free(&gop);
+
+			/* Sub-case 2: Enter/Space pressed after frame 1 skips remaining splash wait immediately. */
 			fake_gop_init(&gop, 1280u, 720u);
 			stage_cfg_defaults(&cfg);
 			eff = cfg;

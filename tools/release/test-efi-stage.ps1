@@ -538,6 +538,9 @@ try {
         -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'db.esl')) -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'dbx.esl')) `
         -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'bc250-stage.cfg')) `
         -and (Test-Path -LiteralPath (Join-Path $cleanMsDir ('CiPolicies\Active\' + $cipName)))) 'clean MBR USB stages all sibling ESLs + bc250-stage.cfg beside bootx64.efi and CKS .cip'
+    $freshCfgText = [IO.File]::ReadAllText((Join-Path $cleanBootDir 'bc250-stage.cfg'), [Text.Encoding]::ASCII)
+    Check ($freshCfgText -match '(?m)^ui\.timeout_ms=4000$') 'fresh bc250-stage.cfg writes default ui.timeout_ms=4000'
+    Check ($cksOpts.ToStageCfgText($null) -match '(?m)^ui\.timeout_ms=4000$') 'EfiStageOptions.ToStageCfgText defaults ui.timeout_ms to 4000'
 
     $mbrRev = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -DryRun $false -EspCandidates @($cleanMbrCand) `
         -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner
@@ -634,13 +637,15 @@ try {
         cks_policy = [pscustomobject]@{ Ok = $false }
         layer2 = [pscustomobject]@{ Ok = $true }
     }
-    Check (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksOkRes -TestSigningConfigured $true -TestSigningActive $true) 'upgrade with testsigning active + Nagi EFI/CKS staged turns testsigning off'
-    Check (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksOkRes -TestSigningConfigured $null -TestSigningActive $true) 'WMI BcdStore null + TestSigningActive true + EFI/CKS staged turns testsigning off'
-    Check (Test-EfiCksDisableTestSigning -KernelTrustRoute 'custom-kernel-signers' -EfiInstallResult $null -TestSigningConfigured $null -TestSigningActive $true) 'CKS active + WMI BcdStore null + TestSigningActive true turns testsigning off'
-    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $null -TestSigningConfigured $true -TestSigningActive $true)) 'upgrade with -NoEfiStage and CKS inactive does NOT turn testsigning off'
-    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksNoL2Res -TestSigningConfigured $true -TestSigningActive $true)) 'EFI stage without active Layer 2 boot entry does NOT turn testsigning off'
-    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksNoCipRes -TestSigningConfigured $true -TestSigningActive $true)) 'EFI stage without CKS policy does NOT turn testsigning off'
-    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'custom-kernel-signers' -EfiInstallResult $cksOkRes -TestSigningConfigured $false -TestSigningActive $false)) 'already-off testsigning needs no bcdedit call'
+    Check (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksOkRes -TestSigningConfigured $true -TestSigningActive $true -SecureBoot 'off' -ResolvedSbWindows '1') 'upgrade with testsigning active + Nagi EFI/CKS staged (sb.windows=1) turns testsigning off'
+    Check (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksOkRes -TestSigningConfigured $null -TestSigningActive $true -SecureBoot 'on' -ResolvedSbWindows '0') 'WMI BcdStore null + TestSigningActive true + Secure Boot on + EFI/CKS staged turns testsigning off'
+    Check (Test-EfiCksDisableTestSigning -KernelTrustRoute 'custom-kernel-signers' -EfiInstallResult $null -TestSigningConfigured $null -TestSigningActive $true -SecureBoot 'on' -ResolvedSbWindows '0') 'CKS active + WMI BcdStore null + TestSigningActive true turns testsigning off'
+    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksOkRes -TestSigningConfigured $true -TestSigningActive $true -SecureBoot 'off' -ResolvedSbWindows '0')) 'negative control: Secure Boot off + sb.windows=0 does NOT turn testsigning off'
+    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksOkRes -TestSigningConfigured $true -TestSigningActive $true -SecureBoot 'off' -ResolvedSbWindows 'off')) 'negative control: Secure Boot off + sb.windows=off does NOT turn testsigning off'
+    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $null -TestSigningConfigured $true -TestSigningActive $true -SecureBoot 'off' -ResolvedSbWindows '1')) 'upgrade with -NoEfiStage and CKS inactive does NOT turn testsigning off'
+    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksNoL2Res -TestSigningConfigured $true -TestSigningActive $true -SecureBoot 'off' -ResolvedSbWindows '1')) 'EFI stage without active Layer 2 boot entry does NOT turn testsigning off'
+    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'test-signing' -EfiInstallResult $cksNoCipRes -TestSigningConfigured $true -TestSigningActive $true -SecureBoot 'off' -ResolvedSbWindows '1')) 'EFI stage without CKS policy does NOT turn testsigning off'
+    Check (-not (Test-EfiCksDisableTestSigning -KernelTrustRoute 'custom-kernel-signers' -EfiInstallResult $cksOkRes -TestSigningConfigured $false -TestSigningActive $false -SecureBoot 'on' -ResolvedSbWindows '0')) 'already-off testsigning needs no bcdedit call'
 
     # Verify install.ps1 wiring directly (AST + mocked execution of real Disable-TestSigningForCks + Phase 2 block).
     $installPath = Join-Path $Installer 'install.ps1'
@@ -655,20 +660,22 @@ try {
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Disable-TestSigningForCks'
     }, $true))
     Check ($helperAst.Count -eq 1) 'install.ps1 defines Disable-TestSigningForCks helper'
-    $phase2Match = [regex]::Match($installText, '(?ms)^\$phase2CksReady\s*=.*?^if\s*\(\$phase2CksReady\)\s*\{.*?^\}')
+    $phase2Match = [regex]::Match($installText, '(?ms)^\$phase2SbArmed\s*=.*?^if\s*\(\$phase2CksReady\)\s*\{.*?^\}')
     Check ($phase2Match.Success) 'install.ps1 contains Phase 2 CKS testsigning-off block'
     if ($helperAst.Count -eq 1 -and $phase2Match.Success) {
         function Invoke-MockPhase2Block {
-            param($KernelRoute, $Phase2EfiRes, $TsConfigured, $TsActive, $DryRun = $false)
+            param($KernelRoute, $Phase2EfiRes, $TsConfigured, $TsActive, $SecureBoot = 'off', $Phase2SbWindows = '1', $DryRun = $false)
             $script:KernelTrust = [pscustomobject]@{ route = $KernelRoute }
             $script:TestSigningConfigured = $TsConfigured
             $script:TestSigningActive = $TsActive
+            $script:SecureBoot = $SecureBoot
             $script:TestSigningDisabledInRun = $false
             $script:DryRunMode = $DryRun
             $script:MockNativeCalls = New-Object System.Collections.ArrayList
             $script:MockWarnings = New-Object System.Collections.ArrayList
             $state = [pscustomobject]@{ kernel_trust_route = $KernelRoute; testsigning_set_by_installer = $true }
             $phase2EfiRes = $Phase2EfiRes
+            $phase2SbWindows = $Phase2SbWindows
             function Invoke-Change([string]$Desc, [scriptblock]$Body) { if (-not $script:DryRunMode) { & $Body } }
             function Invoke-Native([string]$Exe, [string[]]$ArgList) {
                 [void]$script:MockNativeCalls.Add(($Exe + ' ' + ($ArgList -join ' ')))
@@ -688,12 +695,14 @@ try {
                 disabled_in_run = $script:TestSigningDisabledInRun
             }
         }
-        $uCks = Invoke-MockPhase2Block -KernelRoute 'test-signing' -Phase2EfiRes $cksOkRes -TsConfigured $null -TsActive $true
+        $uCks = Invoke-MockPhase2Block -KernelRoute 'test-signing' -Phase2EfiRes $cksOkRes -TsConfigured $null -TsActive $true -SecureBoot 'off' -Phase2SbWindows '1'
         Check (@($uCks.calls).Count -eq 1 -and @($uCks.calls)[0] -ceq 'bcdedit.exe /set {current} testsigning off' `
-            -and $uCks.route -ceq 'custom-kernel-signers' -and -not $uCks.set_by_installer) 'Phase 2 upgrade with testsigning active (WMI null) + Nagi EFI/CKS staged calls bcdedit testsigning off and updates state'
-        $uNoEfi = Invoke-MockPhase2Block -KernelRoute 'test-signing' -Phase2EfiRes $null -TsConfigured $true -TsActive $true
+            -and $uCks.route -ceq 'custom-kernel-signers' -and -not $uCks.set_by_installer) 'Phase 2 upgrade with testsigning active (WMI null) + Nagi EFI/CKS staged (sb.windows=1) calls bcdedit testsigning off and updates state'
+        $uNoSb = Invoke-MockPhase2Block -KernelRoute 'test-signing' -Phase2EfiRes $cksOkRes -TsConfigured $true -TsActive $true -SecureBoot 'off' -Phase2SbWindows '0'
+        Check (@($uNoSb.calls).Count -eq 0 -and $uNoSb.route -ceq 'test-signing' -and $uNoSb.set_by_installer) 'Phase 2 negative control: Secure Boot off + -EfiSbWindows 0 does NOT call bcdedit testsigning off'
+        $uNoEfi = Invoke-MockPhase2Block -KernelRoute 'test-signing' -Phase2EfiRes $null -TsConfigured $true -TsActive $true -SecureBoot 'off' -Phase2SbWindows ''
         Check (@($uNoEfi.calls).Count -eq 0 -and $uNoEfi.route -ceq 'test-signing' -and $uNoEfi.set_by_installer) 'Phase 2 upgrade with -NoEfiStage and CKS inactive does NOT call bcdedit testsigning off'
-        $uCksActive = Invoke-MockPhase2Block -KernelRoute 'custom-kernel-signers' -Phase2EfiRes $null -TsConfigured $null -TsActive $true
+        $uCksActive = Invoke-MockPhase2Block -KernelRoute 'custom-kernel-signers' -Phase2EfiRes $null -TsConfigured $null -TsActive $true -SecureBoot 'on' -Phase2SbWindows '0'
         Check (@($uCksActive.calls).Count -eq 1 -and @($uCksActive.calls)[0] -ceq 'bcdedit.exe /set {current} testsigning off' `
             -and $uCksActive.route -ceq 'custom-kernel-signers' -and -not $uCksActive.set_by_installer) 'Phase 2 with CKS already active + testsigning active (WMI null) calls bcdedit testsigning off'
         # Phase 1 direct test: Disable-TestSigningForCks with WMI null + Active true runs once and deduplicates repeat calls.

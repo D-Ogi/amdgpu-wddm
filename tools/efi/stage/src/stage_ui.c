@@ -1801,7 +1801,8 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 					entered_setup = 1;
 					break;
 				}
-				if (act == STAGE_UI_ACT_CONTINUE_BOOT) {
+				/* Ignore pre-queued Enter/Space until frame 1 has been drawn on screen. */
+				if (act == STAGE_UI_ACT_CONTINUE_BOOT && !first_frame) {
 					skip_splash = 1;
 					break;
 				}
