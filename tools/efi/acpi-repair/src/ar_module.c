@@ -157,10 +157,12 @@ static void ar_module_run(struct stage *stage)
 	size_t bytes;
 	int want_idle = stage_option_flag(&stage->options, "acpi.idle", 1);
 	int want_stubs = stage_option_flag(&stage->options, "acpi.stubs", 1);
-	/* The TPM experiment: a device of our own in the stub table. Off unless the load option asks for it. */
-	int want_device = stage_option_flag(&stage->options, "acpi.ssdt.dev", 0);
-	/* The servicer experiment: the device becomes the one tpm.sys binds to. */
-	int want_hid_msft = stage_option_flag(&stage->options, "acpi.ssdt.tpm", 0);
+	/* When pre-OS TPM produced a handoff range, publish the MSFT0101 ACPI device by default so Windows
+	 * binds tpm.sys even without UEFI LoadOptions (e.g. MBR USB or copied {bootmgr} entries). Explicit
+	 * acpi.ssdt.dev=0 / acpi.ssdt.tpm=0 load options still override. */
+	int tpm_on = (stage->tpm_handoff != 0);
+	int want_device = stage_option_flag(&stage->options, "acpi.ssdt.dev", tpm_on);
+	int want_hid_msft = stage_option_flag(&stage->options, "acpi.ssdt.tpm", tpm_on);
 	int apply = stage_option_flag(&stage->options, "acpi.apply", 1);
 
 	if (!stage_board_bc250(stage)) {

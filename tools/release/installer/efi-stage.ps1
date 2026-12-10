@@ -89,15 +89,39 @@ function New-LiveEfiBcdRunner {
             if ($m.Groups[1].Success) { $parts += $m.Groups[1].Value }
             else { $parts += $m.Groups[2].Value }
         }
+        $quoted = @(foreach ($a in $parts) {
+            if ($a -eq '' -or $a -match '[^A-Za-z0-9_.:\\/=,+-]') { '"' + ($a -replace '(\\+)$', '$1$1') + '"' } else { $a }
+        })
         $exe = Join-Path $env:SystemRoot 'System32\bcdedit.exe'
-        $r = Invoke-NativeBounded -File $exe -Arguments $parts -TimeoutSeconds 60
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.Arguments = ($quoted -join ' ')
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
         $out = New-Object AmdgpuWddm.EfiBcdRun
-        if ($r.timed_out) {
-            $out.ExitCode = -1
-            $out.Output = 'bcdedit timed out after 60 s'
-        } else {
-            $out.ExitCode = [int]$r.code
-            $out.Output = [string]$r.text
+        $p = New-Object Diagnostics.Process
+        $p.StartInfo = $psi
+        try {
+            [void]$p.Start()
+            # Read both streams asynchronously in exact stream order (avoids Register-ObjectEvent line reordering in PS 5.1).
+            $stdoutTask = $p.StandardOutput.ReadToEndAsync()
+            $stderrTask = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(60000)) {
+                try { $p.Kill() } catch {}
+                $out.ExitCode = -1
+                $out.Output = 'bcdedit timed out after 60 s'
+            } else {
+                [void]$stdoutTask.Wait(5000)
+                [void]$stderrTask.Wait(5000)
+                $so = if ($stdoutTask.IsCompleted) { $stdoutTask.Result } else { '' }
+                $se = if ($stderrTask.IsCompleted) { $stderrTask.Result } else { '' }
+                $out.ExitCode = [int]$p.ExitCode
+                $out.Output = if ($se) { $so + "`n" + $se } else { $so }
+            }
+        } finally {
+            $p.Dispose()
         }
         return $out
     }
