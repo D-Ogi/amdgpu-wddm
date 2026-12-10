@@ -1476,3 +1476,17 @@ efi.cancelled|mt|fa2572d7|취소됨: 관리자 권한이 부여되지 않았습�
 efi.reading|mt|818f9ffc|부팅 스테이지 상태를 읽는 중...
 efi.read-failed|mt|fad611ec|부팅 스테이지 상태를 읽을 수 없습니다.
 efi.disk|mt|7cbabb51|대상 시스템 디스크
+efi.tpm.ready|mt|34eef61f|준비됨 (TPM 서비스 대기 중)
+efi.tpm.pending|mt|6546e1eb|TPM 장치 시작 대기 중
+efi.tpm.bad|mt|a5acf52c|인계 레코드가 잘못됨
+efi.tpm.slot|mt|d390e83a|저장된 TPM 상태
+efi.tpm.slot.active|mt|cf98fcdf|슬롯 {0}, 시퀀스 {1}
+efi.tpm.slot.none|mt|d9e20636|아직 생성되지 않음
+efi.tpm.slot.invalid|mt|c2180efb|존재하지만 읽을 수 없음
+efi.tpm.slot.unknown|mt|b764cdc0|알 수 없음
+efi.tpm.authority|mt|3eb1a43b|부팅 서명 기관
+efi.tpm.authority.measured|mt|c7823164|PCR 7에 측정됨 (강제 모드)
+efi.tpm.authority.enforce|mt|ff7e8168|강제 모드 구성됨
+efi.tpm.authority.audit|mt|de6349a3|감사 모드 전용
+efi.tpm.authority.off|mt|d598d62b|강제되지 않음
+efi.tpm.authority.unknown|mt|b764cdc0|알 수 없음

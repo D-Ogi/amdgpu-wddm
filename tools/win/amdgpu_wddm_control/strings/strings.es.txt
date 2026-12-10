@@ -1493,3 +1493,17 @@ efi.cancelled|mt|fa2572d7|Cancelado: no se concedio permiso de administrador.
 efi.reading|mt|818f9ffc|Leyendo estado de la etapa de arranque...
 efi.read-failed|mt|fad611ec|No se pudo leer el estado de la etapa.
 efi.disk|mt|7cbabb51|Disco del sistema de destino
+efi.tpm.ready|mt|34eef61f|Listo (esperando servicio TPM)
+efi.tpm.pending|mt|6546e1eb|Esperando inicio del dispositivo TPM
+efi.tpm.bad|mt|a5acf52c|Registro de transferencia no valido
+efi.tpm.slot|mt|d390e83a|Estado TPM guardado
+efi.tpm.slot.active|mt|cf98fcdf|Ranura {0}, secuencia {1}
+efi.tpm.slot.none|mt|d9e20636|Aun no creado
+efi.tpm.slot.invalid|mt|c2180efb|Presente pero ilegible
+efi.tpm.slot.unknown|mt|b764cdc0|Desconocido
+efi.tpm.authority|mt|3eb1a43b|Autoridad de firma de arranque
+efi.tpm.authority.measured|mt|c7823164|Medida en PCR 7 (modo de cumplimiento)
+efi.tpm.authority.enforce|mt|ff7e8168|Modo de cumplimiento configurado
+efi.tpm.authority.audit|mt|de6349a3|Solo modo de auditoria
+efi.tpm.authority.off|mt|d598d62b|No aplicado
+efi.tpm.authority.unknown|mt|b764cdc0|Desconocido
