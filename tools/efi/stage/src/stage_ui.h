@@ -105,7 +105,8 @@ enum stage_ui_action {
 	STAGE_UI_ACT_DISCARD_AND_BOOT = 4,
 	STAGE_UI_ACT_SAFE_BOOT = 5,
 	STAGE_UI_ACT_RESTORE_CMOS = 6,
-	STAGE_UI_ACT_TOGGLE_HOLIDAY = 7
+	STAGE_UI_ACT_TOGGLE_HOLIDAY = 7,
+	STAGE_UI_ACT_CONTINUE_BOOT = 8
 };
 
 /* Live hardware telemetry displayed in Setup header strip and used for UMA split control. */

@@ -421,6 +421,8 @@ static enum stage_ui_action handle_key_inner(struct stage_ui_state *st, UINT16 s
 			refresh_dirty(st);
 			return STAGE_UI_ACT_ENTER_SETUP;
 		}
+		if (is_enter_key(scan_code, unicode_char) || is_space_key(scan_code, unicode_char))
+			return STAGE_UI_ACT_CONTINUE_BOOT;
 		return STAGE_UI_ACT_NONE;
 	}
 
@@ -1130,14 +1132,28 @@ static void render_loading_screen(const struct stage_ui_state *st, EFI_GRAPHICS_
 	{
 		const char *p1 = "Press ";
 		const char *p2 = "[F10]";
-		const char *p3 = " for Nagi EFI Setup";
-		unsigned total_w = text_width(p1, 1u) + text_width(p2, 1u) + text_width(p3, 1u);
+		const char *p3 = " for Nagi EFI Setup  |  ";
+		const char *p4 = "[Enter]";
+		const char *p5 = "/";
+		const char *p6 = "[Space]";
+		const char *p7 = " Boot Now";
+		unsigned total_w = text_width(p1, 1u) + text_width(p2, 1u) + text_width(p3, 1u) +
+				   text_width(p4, 1u) + text_width(p5, 1u) + text_width(p6, 1u) +
+				   text_width(p7, 1u);
 		unsigned sx = 26u + (708u - total_w) / 2u;
 		draw_text(fb, sx, 442u + oy, p1, th.muted, 1u);
 		sx += text_width(p1, 1u);
 		draw_text(fb, sx, 442u + oy, p2, th.accent, 1u);
 		sx += text_width(p2, 1u);
 		draw_text(fb, sx, 442u + oy, p3, th.text, 1u);
+		sx += text_width(p3, 1u);
+		draw_text(fb, sx, 442u + oy, p4, th.accent, 1u);
+		sx += text_width(p4, 1u);
+		draw_text(fb, sx, 442u + oy, p5, th.muted, 1u);
+		sx += text_width(p5, 1u);
+		draw_text(fb, sx, 442u + oy, p6, th.accent, 1u);
+		sx += text_width(p6, 1u);
+		draw_text(fb, sx, 442u + oy, p7, th.muted, 1u);
 	}
 }
 
@@ -1765,11 +1781,12 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 		}
 	}
 
-	/* Phase 1: Loading Screen with smooth 30 FPS bottom-to-top pan, wink finale, and F10/F9 Setup entry. */
+	/* Phase 1: Loading Screen with smooth 30 FPS bottom-to-top pan, wink finale, F10/F9 Setup entry, and Enter/Space skip. */
 	if (!entered_setup) {
 		unsigned elapsed = 0u;
 		int first_frame = 1;
 		int last_finale = 0;
+		int skip_splash = 0;
 		if (st.loading_cfg.ui_mascot)
 			(void)ensure_fullbody_decoded(st.holiday_mode);
 		for (;;) {
@@ -1777,13 +1794,19 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 			unsigned k;
 			int is_finale;
 			for (k = 0u; k < 32u; k++) {
+				enum stage_ui_action act;
 				if (io->con_in->ReadKeyStroke(io->con_in, &key) != EFI_SUCCESS) break;
-				if (stage_ui_handle_key(&st, key.ScanCode, key.UnicodeChar) == STAGE_UI_ACT_ENTER_SETUP) {
+				act = stage_ui_handle_key(&st, key.ScanCode, key.UnicodeChar);
+				if (act == STAGE_UI_ACT_ENTER_SETUP) {
 					entered_setup = 1;
 					break;
 				}
+				if (act == STAGE_UI_ACT_CONTINUE_BOOT) {
+					skip_splash = 1;
+					break;
+				}
 			}
-			if (entered_setup) break;
+			if (entered_setup || skip_splash) break;
 
 			st.elapsed_ms = elapsed;
 			st.progress_permille = st.timeout_ms ? (elapsed * 1000u) / st.timeout_ms : 1000u;

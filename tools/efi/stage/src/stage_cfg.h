@@ -46,7 +46,7 @@ struct stage_cfg {
 	int iommu;		/* 0 or 1, default 1 */
 	int log_mode;		/* STAGE_LOG_OFF, STAGE_LOG_END, or STAGE_LOG_LINE, default STAGE_LOG_END */
 	int ui_splash;		/* 0 or 1, default 1 */
-	unsigned ui_timeout_ms;	/* 1500, 2500, or 4000, default 2500 */
+	unsigned ui_timeout_ms;	/* 1500, 2500, or 4000, default 4000 */
 	int ui_holiday;		/* 0 or 1, default 0 (persistent F9 Holiday theme) */
 	int ui_mascot;		/* 0 or 1, default 1 (show Nagi mascot on loading screen) */
 	char next[STAGE_PATH_CHARS];	/* optional chainload target (e.g. \EFI\systemd\systemd-bootx64.efi), "" = default */
@@ -58,7 +58,7 @@ void stage_cfg_defaults(struct stage_cfg *cfg);
 /* 1 when a and b have identical configuration values, 0 otherwise. */
 int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b);
 
-/* Normalizes a timeout value to 1500, 2500, or 4000 (fallback 2500). */
+/* Normalizes a timeout value to 1500, 2500, or 4000 (fallback 4000). */
 unsigned stage_cfg_normalize_timeout(unsigned ms);
 
 /* Normalizes a log mode value to STAGE_LOG_OFF, STAGE_LOG_END, or STAGE_LOG_LINE (fallback STAGE_LOG_END). */

@@ -606,7 +606,8 @@ static void test_cfg(void)
 	stage_cfg_defaults(&cfg);
 	CHECK(cfg.sb == 1 && cfg.sb_mode == STAGE_SB_AUDIT && cfg.sb_windows == STAGE_SB_WINDOWS_NONE && cfg.tpm == 1 && cfg.unlock == 1);
 	CHECK(cfg.acpi == 1 && cfg.iommu == 1 && cfg.log_mode == STAGE_LOG_END);
-	CHECK(cfg.ui_splash == 1 && cfg.ui_timeout_ms == 2500u && cfg.ui_holiday == 0 && cfg.ui_mascot == 1);
+	CHECK(cfg.ui_splash == 1 && cfg.ui_timeout_ms == 4000u && cfg.ui_holiday == 0 && cfg.ui_mascot == 1);
+	CHECK(stage_cfg_normalize_timeout(999u) == 4000u);
 
 	/* Backward compatibility: omitting sb.windows, ui.holiday, and ui.mascot keeps defaults (0, 0, and 1). */
 	{
@@ -916,7 +917,8 @@ static void test_state_machine_and_poses(void)
 
 	CHECK(stage_ui_select_pose(&st) == NAGI_POSE_DEFAULT);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_ESC, 0) == STAGE_UI_ACT_NONE);
-	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_NONE);
+	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_CONTINUE_BOOT && st.screen == STAGE_UI_SCREEN_LOADING);
+	CHECK(stage_ui_handle_key(&st, 0, ' ') == STAGE_UI_ACT_CONTINUE_BOOT && st.screen == STAGE_UI_SCREEN_LOADING);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_F10, 0) == STAGE_UI_ACT_ENTER_SETUP);
 	CHECK(st.screen == STAGE_UI_SCREEN_SETUP && st.focus == STAGE_UI_ITEM_SB && st.dirty == 0);
 
@@ -1001,13 +1003,13 @@ static void test_state_machine_and_poses(void)
 	CHECK(stage_ui_handle_key(&st, 0, '\r') == STAGE_UI_ACT_REDRAW);
 	CHECK(st.edit.ui_mascot == 1 && st.dirty == 0);
 
-	/* Timeout cycling (1500 <-> 2500 <-> 4000). */
+	/* Timeout cycling (1500 <-> 2500 <-> 4000, starting from default 4000). */
 	st.focus = STAGE_UI_ITEM_TIMEOUT;
-	CHECK(st.edit.ui_timeout_ms == 2500u);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 4000u);
+	CHECK(st.edit.ui_timeout_ms == 4000u);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 1500u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_RIGHT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 2500u);
+	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 1500u);
 	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 4000u);
-	CHECK(stage_ui_handle_key(&st, EFI_SCAN_LEFT, 0) == STAGE_UI_ACT_REDRAW && st.edit.ui_timeout_ms == 2500u);
 
 	/* F9 on Normal Loading Screen enters Holiday Setup directly (like F10), marking dirty; F10 remains NO-OP. */
 	stage_cfg_defaults(&base);
@@ -1370,6 +1372,28 @@ static void test_sessions_and_gop(void)
 			CHECK(all_black == 1 && gop.fill_calls == 2u && fake_conout_clear_calls == 1u);
 		}
 		fake_gop_free(&gop);
+	}
+
+	/* Session M (1280x720): Pressing Enter or Space mid-splash (4000ms default) skips wait and boots immediately! */
+	{
+		static const CHAR16 skip_keys[2] = { '\r', ' ' };
+		unsigned ki;
+		for (ki = 0u; ki < 2u; ki++) {
+			fake_gop_init(&gop, 1280u, 720u);
+			stage_cfg_defaults(&cfg);
+			eff = cfg;
+			fake_conin_init(&conin);
+			conin.pre_delay_reads = 8u;
+			fake_conin_push_pre(&conin, 0u, skip_keys[ki]);
+			memset(&ctx, 0, sizeof(ctx));
+			io = make_io(&gop, &conin, &ctx, 5u);
+			CHECK(stage_ui_run_session(&io, &cfg, &eff, 1, 1, cfg.ui_timeout_ms, &final_st, &res) == 0);
+			CHECK(final_st.screen == STAGE_UI_SCREEN_LOADING && final_st.timeout_ms == 4000u);
+			CHECK(final_st.elapsed_ms > 0u && final_st.elapsed_ms < 4000u);
+			CHECK(res.cfg_saved == 0 && res.bypass_stage == 0 && res.gop_drawn == 1);
+			CHECK(gop.oob_errors == 0u && ctx.alloc_live == 0);
+			fake_gop_free(&gop);
+		}
 	}
 
 	/* Direct canvas render checks: Normal idle f0 vs f2 distinct, Holiday all 4 reactive poses distinct. */

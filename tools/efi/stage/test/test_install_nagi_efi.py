@@ -91,6 +91,7 @@ def main() -> int:
         cfg_text = (esp / "EFI" / "BC250" / "bc250-stage.cfg").read_text(encoding="ascii")
         check("sb.windows=0\n" in cfg_text, "Linux install sets sb.windows=0")
         check("sb.mode=audit\n" in cfg_text, "default sb.mode is audit")
+        check("ui.timeout_ms=4000\n" in cfg_text, "default ui.timeout_ms is 4000")
         check("tpm=1\n" in cfg_text and "unlock=1\n" in cfg_text and "iommu=1\n" in cfg_text, "modules enabled")
         check("next=\\EFI\\systemd\\systemd-bootx64.efi\n" in cfg_text, "cfg records auto-detected systemd-boot")
         check(tpm_state.read_bytes() == b"BCTS-SEALED-STATE-A", "existing TPM state preserved on install")
