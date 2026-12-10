@@ -874,6 +874,8 @@ try {
             $script:EfiStageProbeEspRoot = ''
             $InstallRoot = 'C:\Program Files\amdgpu-wddm'
             $NoEfiStage = [switch]$NoEfi
+            $EfiStage = [switch](-not $NoEfi)
+            $SkipEfiStage = [switch]$false
             $efiCksTakeover = $Takeover
             $revertedPendingEfiStage = $false
             $BitLocker = ''
@@ -962,6 +964,10 @@ try {
             }
             return [pscustomobject]@{
                 reverted = $revertedPendingEfiStage
+                no_efi_stage = [bool]$NoEfiStage
+                efi_stage_switch = [bool]$EfiStage
+                efi_stage_selected = [bool]$script:EfiStageSelected
+                phase2_efi_would_run = [bool](-not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage)
                 revert_disks = @($script:MockRevertCalls.ToArray())
                 native_calls = @($script:MockNativeCalls.ToArray())
                 efi_stage = $state.efi_stage
@@ -1027,6 +1033,18 @@ try {
         Check ((-not $rTakeoverFullEfi.reverted) -and @($rTakeoverFullEfi.revert_disks).Count -eq 0 -and $rTakeoverFullEfi.efi_install_calls -eq 1 `
             -and $rTakeoverFullEfi.phase -ceq 'efi-cks-pending') `
             'efi-cks-pending takeover by full EFI+CKS package resets to new without reverting and re-stages Phase 1'
+
+        # Pass-3 MUST-FIX: non-EFI/incomplete-CKS takeover when SecureBoot=off and TestSigningActive=true updates in-memory
+        # EFI switches and does NOT re-enter Phase 2 EFI staging.
+        $rTakeoverTsActive = Invoke-MockPhase1Recovery -NoEfi $false -Takeover $true -HasEfiKit $false -SecureBoot 'off' -KernelRoute 'testsigning' -TsActive $true
+        Check ($rTakeoverTsActive.reverted -and $rTakeoverTsActive.no_efi_stage -and (-not $rTakeoverTsActive.efi_stage_switch) `
+            -and (-not $rTakeoverTsActive.efi_stage_selected) -and (-not $rTakeoverTsActive.phase2_efi_would_run) `
+            -and $rTakeoverTsActive.phase -ceq 'testsigning-active' -and $null -eq $rTakeoverTsActive.exit_info) `
+            'Pass-3 MUST-FIX: non-EFI takeover under SecureBoot=off + TestSigningActive=true disables in-memory EFI switches and skips Phase 2 EFI staging'
+        Check ($installText -match 'if\s*\(-not \$SkipEfiStage -and -not \$NoEfiStage -and -not \$revertedPendingEfiStage\)') `
+            'install.ps1 guards Phase 2 EFI stage entry against revertedPendingEfiStage'
+        Check ($installText -match 'if\s*\(\$abandonEfiUnderSecureBoot\)\s*\{\s*\$restarts\s*\+=\s*2\s*\}\r?\n\s*elseif\s*\(') `
+            'install.ps1 makes BitLocker restart count branches mutually exclusive (if/elseif)'
     }
 
     # efi_target_disk round-trip through Get-InstallInputs / Save-InstallInputs / Clear-InstallInputs.

@@ -384,6 +384,8 @@ plan.change.efi-cks|mt|cc2c364f|Nagi EFI は Windows の前に起動し、TPM 2.
 efi.disk|mt|4ae850c9|Nagi EFI の対象システム ディスク
 result.restart-efi-cks.title|mt|89bbdc47|Nagi EFI を有効にするため Windows を再起動してください
 result.restart-efi-cks.body|mt|2dc5e00b|次回の起動時に Nagi EFI が TPM 2.0、セキュア ブート、IOMMU、全 CPU コアを有効にし、テスト モードなしで署名済みドライバーを読み込めるようにします。サインイン後、セットアップは自動的に続行されます。
+result.restart-efi-revert.title|mt|da700fc0|テスト モードに切り替えるため Windows を再起動してください
+result.restart-efi-revert.body|mt|b120237c|Windows のテスト モードを代わりに使用するため、Nagi EFI を削除しました。セキュア ブートを終了するため一度再起動してください。サインイン後、セットアップは自動的に続行されます。
 result.efi-stage-failed.title|mt|a27982ab|Nagi EFI を設定できませんでした
 result.efi-stage-failed.body|mt|7a833e81|セットアップは Nagi EFI またはセキュリティ ポリシーをシステム パーティションに書き込めませんでした。選択したディスクにアクセス可能な EFI システム パーティションがあるか確認するか、Nagi EFI をオフにして Windows のテスト モードを使用してください。
 efi.boot-order.reminder|mt|a25f2713|UEFI 起動順序: 内蔵 NVMe では BC-250 EFI Stage が自動的に先頭へ設定されます。リムーバブル USB ドライブでは、一部のボードがコールド リスタート時に USB の起動順序をリセットするため、一時的な F11 ではなく BIOS 設定で BC-250 EFI Stage またはその USB ドライブを Boot Option #1 に設定してください。

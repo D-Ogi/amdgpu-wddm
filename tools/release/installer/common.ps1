@@ -349,7 +349,7 @@ $script:InstallSwitches = @('NoControlApp', 'NoReboot', 'Force', 'Repair', 'Appl
 # must be able to turn a saved choice off again, not only on: without the second switch an install that once left
 # the desktop icon out would leave it out for ever, because the state keeps the first answer over every later run.
 # The Windows tuning has had this pair from the start (-ApplySystemTuning / -SkipSystemTuning).
-$script:InstallSwitchClears = @{ ApplySystemTuning = 'SkipSystemTuning'; NoStartMenuShortcut = 'StartMenuShortcut'; NoDesktopShortcut = 'DesktopShortcut'; NoWallpaper = 'Wallpaper'; NoBootLogo = 'BootLogo'; EfiStage = 'NoEfiStage' }
+$script:InstallSwitchClears = @{ ApplySystemTuning = 'SkipSystemTuning'; NoStartMenuShortcut = 'StartMenuShortcut'; NoDesktopShortcut = 'DesktopShortcut'; NoWallpaper = 'Wallpaper'; NoBootLogo = 'BootLogo'; EfiStage = 'NoEfiStage'; NoEfiStage = 'EfiStage' }
 function Get-InstallInputs($Bound, $State, [string]$PackageVersion) {
     foreach ($pair in $script:InstallSwitchClears.GetEnumerator()) {
         if ($Bound.ContainsKey($pair.Key) -and [bool]$Bound[$pair.Key] -and $Bound.ContainsKey($pair.Value) -and [bool]$Bound[$pair.Value]) {

@@ -1298,11 +1298,11 @@ if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
         [bool]$NoEfiStage -or
         ($isEfiCksTakeoverPlan -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
     )
+    $abandonEfiUnderSecureBoot = ($willAbandonEfiCks -and $script:SecureBoot -eq 'on')
     $needsPhase1TrustRestart = ($state.phase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending') -and -not $script:TestSigningActive -and $script:KernelTrust.route -ne 'custom-kernel-signers')
     $needsPhase1EfiCksRestart = ($state.phase -in @('new', 'efi-cks-pending') -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload -and $script:KernelTrust.route -ne 'custom-kernel-signers')
-    if ($needsPhase1TrustRestart -or $needsPhase1EfiCksRestart) { $restarts++ }
-    if ($willAbandonEfiCks -and $script:SecureBoot -eq 'on') { $restarts += 2 }
-    elseif ($willAbandonEfiCks -and -not $script:TestSigningActive -and -not ($needsPhase1TrustRestart -or $needsPhase1EfiCksRestart)) { $restarts++ }
+    if ($abandonEfiUnderSecureBoot) { $restarts += 2 }
+    elseif ($needsPhase1TrustRestart -or $needsPhase1EfiCksRestart -or ($willAbandonEfiCks -and -not $script:TestSigningActive)) { $restarts++ }
 }
 $script:PlannedRestarts = $restarts
 $firmwareSource = $(if (-not $FirmwareDir) { 'download' } elseif (Test-SamePath $FirmwareDir (Join-Path $package 'firmware')) { 'package-folder' } else { 'folder' })
@@ -1603,6 +1603,9 @@ if ($abandonPendingEfiCks) {
         Set-StateValue $state 'efi_stage' $null
     }
     $revertedPendingEfiStage = $true
+    $NoEfiStage = [switch]$true
+    $EfiStage = [switch]$false
+    $script:EfiStageSelected = $false
     if ($null -ne $installInputs) {
         $nextSwitches = @(@($installInputs.switches) | Where-Object { $_ -ne 'EfiStage' })
         if ($nextSwitches -notcontains 'NoEfiStage') { $nextSwitches += 'NoEfiStage' }
@@ -2868,7 +2871,7 @@ $prevEfiGuid = if ($prevEfiStage -is [Collections.IDictionary]) {
 } else { $null }
 $phase2EfiRes = $null
 $phase2SbWindows = ''
-if (-not $SkipEfiStage -and -not $NoEfiStage) {
+if (-not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
     $efiPayload = $(if ($script:EfiStagePayload) { $script:EfiStagePayload } else { Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest })
     $alreadyStagedInPhase1 = (-not $Repair -and $efiPayload -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
         [string]$state.efi_stage.version -eq [string]$efiPayload.Version -and [bool]$state.efi_stage.cks_policy_staged -and

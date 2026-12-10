@@ -385,6 +385,8 @@ plan.change.efi-cks|mt|cc2c364f|Nagi EFI se inicia antes de Windows para activar
 efi.disk|mt|4ae850c9|Disco del sistema de destino para Nagi EFI
 result.restart-efi-cks.title|mt|89bbdc47|Reinicia Windows para activar Nagi EFI
 result.restart-efi-cks.body|mt|2dc5e00b|Nagi EFI activa TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU en el próximo inicio para que Windows cargue el controlador firmado sin el modo de prueba. Después de iniciar sesión de nuevo, la instalación continúa sola.
+result.restart-efi-revert.title|mt|da700fc0|Reinicia Windows para cambiar al modo de prueba
+result.restart-efi-revert.body|mt|b120237c|Se ha eliminado Nagi EFI para que la instalación use el modo de prueba de Windows en su lugar. Reinicia una vez para salir de Secure Boot; después de iniciar sesión de nuevo, la instalación continúa sola.
 result.efi-stage-failed.title|mt|a27982ab|No se pudo configurar Nagi EFI
 result.efi-stage-failed.body|mt|7a833e81|La instalación no pudo escribir Nagi EFI ni su política de seguridad en la partición del sistema. Comprueba que el disco seleccionado tenga una partición del sistema EFI accesible o desactiva Nagi EFI para usar el modo de prueba de Windows.
 efi.boot-order.reminder|mt|a25f2713|Orden de arranque UEFI: en un disco NVMe interno, BC-250 EFI Stage se coloca primero automáticamente. En una unidad USB extraíble, configura BC-250 EFI Stage o la unidad USB como Boot Option #1 en la configuración de la BIOS (no con F11 de un solo uso), porque algunas placas restablecen el orden de arranque USB tras un reinicio en frío.
