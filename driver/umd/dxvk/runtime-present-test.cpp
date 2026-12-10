@@ -41,6 +41,37 @@ HRESULT APIENTRY signal(HANDLE h, const D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROM
     check(h==&identity && p->ObjectCount==1 && *p->ObjectHandleArray==62);
     check(*p->MonitoredFenceValueArray==1); trace+='S'; return signal_result;
 }
+DWORD seen_mpo_v0_count=0;
+D3DKMT_HANDLE seen_mpo_v0_allocs[4]={};
+UINT seen_mpo_v0_subres[4]={};
+HRESULT APIENTRY present_mpo_v0(HANDLE h, const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY *p) {
+    check(h==&identity && p && p->hContext==&context && p->pDXGIContext==&dxgi);
+    seen_mpo_v0_count=p->AllocationInfoCount;
+    for (DWORD i=0;i<p->AllocationInfoCount && i<4;++i) {
+        seen_mpo_v0_allocs[i]=p->AllocationInfo[i].PresentAllocation;
+        seen_mpo_v0_subres[i]=p->AllocationInfo[i].SubResourceIndex;
+    }
+    trace+='M'; return present_result;
+}
+UINT seen_mpo_v1_planes=0;
+UINT seen_mpo_v1_ctx_counts[4]={};
+D3DKMT_HANDLE seen_mpo_v1_allocs[4]={};
+HRESULT APIENTRY present_mpo_v1(HANDLE h, const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY1 *p) {
+    check(h==&identity && p && p->pDXGIContext==&dxgi && p->ppPresentPlanes);
+    seen_mpo_v1_planes=p->PresentPlaneCount;
+    for (UINT i=0;i<p->PresentPlaneCount && i<4;++i) {
+        const auto *info=p->ppPresentPlanes[i];
+        check(info!=nullptr);
+        seen_mpo_v1_ctx_counts[i]=info->ContextCount;
+        if (info->ContextCount) {
+            check(info->ContextCount==1 && info->pContextList && info->pContextList[0]==&context && info->pAllocationList);
+            seen_mpo_v1_allocs[i]=info->pAllocationList[0];
+        } else {
+            seen_mpo_v1_allocs[i]=0;
+        }
+    }
+    trace+='1'; return present_result;
+}
 // BD-170: what the Present entry returns. S_OK or device removal only: a refused callback is S_OK (the runtime
 // maps the kernel status), a success code is S_OK, and a failure of the shell's own steps is device removal.
 void test_present_ddi_status() {
@@ -126,6 +157,116 @@ void test_runtime_present() {
         check(present_runtime(b,71,72,&dxgi,flush,&b,o)==S_OK && trace=="FCWPS");
         check(seen_override_valid==(o.valid ? TRUE : FALSE));
         check(seen_override==(o.valid ? o.interval : DXGI_DDI_FLIP_INTERVAL_IMMEDIATE));
+    }
+    // MPO present bridge (v0 DXGI 1.4 and v1 DXGI 1.6.1, fallback, blanking, error/device-loss handling).
+    {
+        RuntimeDevice md; md.hDevice=&identity; md.present_context=&context;
+        DXGI_DDI_BASE_CALLBACKS mcb{};
+        mcb.pfnPresentMultiplaneOverlayCb=present_mpo_v0;
+        mcb.pfnPresentMultiplaneOverlay1Cb=present_mpo_v1;
+        md.DXGICallbacks=&mcb;
+        md.KTCallbacks.pfnCreateSynchronizationObject2Cb=create;
+        md.KTCallbacks.pfnWaitForSynchronizationObjectFromGpuCb=wait;
+        md.KTCallbacks.pfnSignalSynchronizationObjectFromGpu2Cb=signal;
+        const MultiplaneOverlayPlane twoPlanes[2]={{true,71,2},{false,0,0}};
+        // Outside RuntimeDomain -> E_INVALIDARG
+        {
+            HostBridge b{}; b.device=&md;
+            check(present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,false)==E_INVALIDARG);
+        }
+        RuntimeDomain::Scope scope(md.domain);
+        // Invalid args: null planes, 0 planes, enabled plane with 0 allocation
+        {
+            HostBridge b{}; b.device=&md;
+            const MultiplaneOverlayPlane badPlane[1]={{true,0,0}};
+            check(present_multiplane_overlay_runtime(b,nullptr,1,&dxgi,flush,&b,false)==E_INVALIDARG);
+            check(present_multiplane_overlay_runtime(b,twoPlanes,0,&dxgi,flush,&b,false)==E_INVALIDARG);
+            check(present_multiplane_overlay_runtime(b,badPlane,1,&dxgi,flush,&b,false)==E_INVALIDARG);
+        }
+        // v0 callback: disabled plane omitted, enabled plane forwarded, order FCWMS
+        {
+            HostBridge b{}; b.device=&md; b.contexts[0]=&render; b.contexts[1]=&renderB;
+            b.progress[0]={1,61,3,&cpu}; b.progress[1]={2,63,7,&cpuB};
+            trace.clear(); seen_mpo_v0_count=99; seen_mpo_v0_allocs[0]=0; seen_mpo_v0_subres[0]=99;
+            flush_result=wait_result=present_result=signal_result=S_OK;
+            HRESULT cbHr=E_PENDING; char step='?';
+            check(present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,false,&cbHr,&step)==S_OK);
+            check(trace=="FCWMS" && cbHr==S_OK && step==0 && b.present_value==1);
+            check(seen_mpo_v0_count==1 && seen_mpo_v0_allocs[0]==71 && seen_mpo_v0_subres[0]==2);
+        }
+        // v1 callback: both planes forwarded, plane 0 ContextCount==1 alloc==71, plane 1 ContextCount==0
+        {
+            HostBridge b{}; b.device=&md; b.contexts[0]=&render; b.contexts[1]=&renderB;
+            b.progress[0]={1,61,3,&cpu}; b.progress[1]={2,63,7,&cpuB};
+            trace.clear(); seen_mpo_v1_planes=99;
+            flush_result=wait_result=present_result=signal_result=S_OK;
+            check(present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,true)==S_OK);
+            check(trace=="FCW1S" && b.present_value==1);
+            check(seen_mpo_v1_planes==2 && seen_mpo_v1_ctx_counts[0]==1 && seen_mpo_v1_allocs[0]==71 &&
+                  seen_mpo_v1_ctx_counts[1]==0 && seen_mpo_v1_allocs[1]==0);
+        }
+        // v1 blanking present (all planes disabled): ContextCount==0, succeeds
+        {
+            const MultiplaneOverlayPlane blank[1]={{false,0,0}};
+            HostBridge b{}; b.device=&md; b.contexts[0]=&render; b.contexts[1]=&renderB;
+            b.progress[0]={1,61,3,&cpu}; b.progress[1]={2,63,7,&cpuB};
+            trace.clear(); seen_mpo_v1_planes=99;
+            check(present_multiplane_overlay_runtime(b,blank,1,&dxgi,flush,&b,true)==S_OK);
+            check(trace=="FCW1S" && seen_mpo_v1_planes==1 && seen_mpo_v1_ctx_counts[0]==0);
+        }
+        // v1 requested but pfnPresentMultiplaneOverlay1Cb==nullptr: falls back to v0 callback
+        {
+            mcb.pfnPresentMultiplaneOverlay1Cb=nullptr;
+            HostBridge b{}; b.device=&md; b.contexts[0]=&render; b.contexts[1]=&renderB;
+            b.progress[0]={1,61,3,&cpu}; b.progress[1]={2,63,7,&cpuB};
+            trace.clear(); seen_mpo_v0_count=99;
+            check(present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,true)==S_OK);
+            check(trace=="FCWMS" && seen_mpo_v0_count==1 && seen_mpo_v0_allocs[0]==71);
+        }
+        // Both callbacks null -> DXGI_ERROR_UNSUPPORTED before flush
+        {
+            mcb.pfnPresentMultiplaneOverlayCb=nullptr;
+            HostBridge b{}; b.device=&md; trace.clear();
+            check(present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,true)==DXGI_ERROR_UNSUPPORTED &&
+                  trace.empty());
+            mcb.pfnPresentMultiplaneOverlayCb=present_mpo_v0;
+            mcb.pfnPresentMultiplaneOverlay1Cb=present_mpo_v1;
+        }
+        // Callback device loss latches device_lost and returns D3DDDIERR_DEVICEREMOVED
+        {
+            HostBridge b{}; b.device=&md; b.contexts[0]=&render; b.contexts[1]=&renderB;
+            b.progress[0]={1,61,3,&cpu}; b.progress[1]={2,63,7,&cpuB};
+            trace.clear(); present_result=DXGI_ERROR_DEVICE_REMOVED;
+            HRESULT cbHr=S_OK; char step=0;
+            const HRESULT hr=present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,true,&cbHr,&step);
+            check(hr==D3DDDIERR_DEVICEREMOVED && present_ddi_status(hr,cbHr)==D3DDDIERR_DEVICEREMOVED);
+            check(trace=="FCW1" && cbHr==DXGI_ERROR_DEVICE_REMOVED && step=='P' && b.device_lost && !b.present_value);
+            present_result=S_OK;
+        }
+        // BD-170 status mapping over MPO present: occluded -> S_OK, transient callback refusal -> S_OK,
+        // internal step failure -> D3DDDIERR_DEVICEREMOVED.
+        {
+            struct MpoCase { HRESULT f,w,p,s,result,entry; const char *order; bool refused; };
+            const MpoCase mpoCases[]={
+                {S_OK,S_OK,DXGI_STATUS_OCCLUDED,S_OK,DXGI_STATUS_OCCLUDED,S_OK,"FCW1S",false},
+                {S_OK,S_OK,E_INVALIDARG,S_OK,E_INVALIDARG,S_OK,"FCW1",true},
+                {S_OK,S_OK,E_FAIL,S_OK,E_FAIL,S_OK,"FCW1",true},
+                {E_FAIL,S_OK,S_OK,S_OK,E_FAIL,D3DDDIERR_DEVICEREMOVED,"F",false},
+                {S_OK,E_FAIL,S_OK,S_OK,E_FAIL,D3DDDIERR_DEVICEREMOVED,"FCW",false},
+                {S_OK,S_OK,S_OK,E_FAIL,E_FAIL,D3DDDIERR_DEVICEREMOVED,"FCW1S",false},
+            };
+            for (const auto &c:mpoCases) {
+                HostBridge b{}; b.device=&md; b.contexts[0]=&render; b.contexts[1]=&renderB;
+                b.progress[0]={1,61,3,&cpu}; b.progress[1]={2,63,7,&cpuB};
+                trace.clear(); flush_result=c.f; wait_result=c.w; present_result=c.p; signal_result=c.s;
+                HRESULT cbHr=E_PENDING; char step='?';
+                const HRESULT hr=present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,true,&cbHr,&step);
+                check(hr==c.result && trace==c.order);
+                check(present_ddi_status(hr,cbHr)==c.entry);
+                check(present_callback_refused(hr,cbHr)==c.refused);
+            }
+            flush_result=wait_result=present_result=signal_result=S_OK;
+        }
     }
 
 }

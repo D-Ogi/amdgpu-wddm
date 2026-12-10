@@ -15,7 +15,7 @@ namespace bc250::umd {
 HRESULT create_render_device(const D3D10DDIARG_CREATEDEVICE &args,UINT64 luid,
     PFN_vkGetInstanceProcAddr get,const BC250_DXVK_ENGINE_FUNCS &funcs,D3D_FEATURE_LEVEL level,
     const BC250_DXVK_SHELL_SERVICES &services,DdiDeviceHandle &failedCleanup,const AdapterCaps &advertised,
-    UINT32 policy_flags,const ScanoutSource *scanout) noexcept {
+    UINT32 policy_flags,const ScanoutSource *scanout,const char *configOverrides) noexcept {
     if (failedCleanup.owner) return E_UNEXPECTED;
     // The interface and build must be one row of kDdiInterfaces exactly (ddi-negotiation.h). BD-099: an older build
     // of the WDDM 2.2 interface has a shorter present callback and no DXGI 1.6.1 table, so it is not that table's
@@ -71,7 +71,7 @@ HRESULT create_render_device(const D3D10DDIARG_CREATEDEVICE &args,UINT64 luid,
     {
         RuntimeDomain::Scope scope(owner->runtime().domain);
         try {
-            hr=owner->initialize(args,luid,get,funcs,level,services,policy_flags);
+            hr=owner->initialize(args,luid,get,funcs,level,services,policy_flags,configOverrides);
             failedStep=owner->step();
             if (SUCCEEDED(hr)) {
                 failedStep="caps-interface";

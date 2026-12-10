@@ -39,14 +39,24 @@ void APIENTRY debug_binary(D3D10DDI_HDEVICE,D3D10DDI_HSHADER,UINT,const void *) 
 // TEXT_1BIT sampling is not exposed by this D3D11 shell.
 void APIENTRY text_filter(D3D10DDI_HDEVICE,UINT,UINT) {}
 // CheckDirectFlipSupport: may the runtime hand the application's back buffer straight to the window's
-// front buffer, with no copy in between. The rule is in ddi-direct-flip.h; here only the handles are
-// resolved. CheckDirectFlipFlags carries IMMEDIATE, which does not enter the rule (see the header).
-void APIENTRY direct_flip(D3D10DDI_HDEVICE,D3D10DDI_HRESOURCE front,D3D10DDI_HRESOURCE back,
-                          UINT,BOOL *supported) {
+// front buffer, with no copy in between. For an opened client surface paired with a created compositor
+// primary, query the live bc250_scanout_caps trailer and apply the shared asymmetric contract rule
+// (driver/contract/bc250_direct_flip.h). For two created primaries on an app device, keep the local rule.
+void APIENTRY direct_flip(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE resource1,D3D10DDI_HRESOURCE resource2,
+                          UINT checkFlags,BOOL *supported) {
     if(!supported)return;
-    auto *a=static_cast<DdiResource *>(front.pDrvPrivate);
-    auto *b=static_cast<DdiResource *>(back.pDrvPrivate);
-    *supported=a&&b&&direct_flip_supported(a->runtime_surface,b->runtime_surface)?TRUE:FALSE;
+    *supported=FALSE;
+    auto *a=static_cast<DdiResource *>(resource1.pDrvPrivate);
+    auto *b=static_cast<DdiResource *>(resource2.pDrvPrivate);
+    if(!a || !b || !a->runtime_surface || !b->runtime_surface)return;
+    bc250_scanout_caps caps{};
+    if(a->runtime_surface->opened || b->runtime_surface->opened) {
+        auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
+        if(!storage || !storage->owner)return;
+        const ScanoutSource &source=storage->owner->scanout();
+        caps=query_scanout_caps(source.adapter,source.query);
+    }
+    *supported=direct_flip_supported(caps,a->runtime_surface,b->runtime_surface,checkFlags)?TRUE:FALSE;
 }
 // Threading caps do not advertise command lists or deferred contexts. Their entries are typed
 // Unexpected entries (ddi-unexpected.h), so an unexpected runtime call is diagnosed, not NULL.

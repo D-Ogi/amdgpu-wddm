@@ -534,6 +534,62 @@ void profile_tests() {
         CHECK(!p.read && FAILED(p.result));
     }
 }
+
+void compositor_exemption_tests() {
+    // Basename detection (case-insensitive, with or without directory separators).
+    CHECK(as::is_compositor_image(L"dwm.exe"));
+    CHECK(as::is_compositor_image(L"DWM.EXE"));
+    CHECK(as::is_compositor_image(L"C:\\Windows\\System32\\dwm.exe"));
+    CHECK(as::is_compositor_image(L"c:/windows/system32/Dwm.Exe"));
+    CHECK(!as::is_compositor_image(nullptr));
+    CHECK(!as::is_compositor_image(L""));
+    CHECK(!as::is_compositor_image(L"dwm.exe.bak"));
+    CHECK(!as::is_compositor_image(L"mydwm.exe"));
+    CHECK(!as::is_compositor_image(L"game.exe"));
+    CHECK(!as::is_compositor_image(L"C:\\dwm.exe\\game.exe"));
+    // resolve() short-circuits for dwm.exe without querying registry, environment, or DXVK profile.
+    unsigned calls=0;
+    as::Sources counting{};
+    counting.context=&calls;
+    counting.registry=[](void* c,const wchar_t*,const wchar_t*,uint32_t*) noexcept {
+        ++(*static_cast<unsigned*>(c)); return as::Read::Value; };
+    counting.environment=[](void* c,const char*,char*,size_t) noexcept {
+        ++(*static_cast<unsigned*>(c)); return true; };
+    counting.profile=[](void* c,Setting,uint32_t*) noexcept {
+        ++(*static_cast<unsigned*>(c)); return as::Read::Value; };
+    for (const wchar_t* name : {L"dwm.exe", L"DWM.EXE", L"C:\\Windows\\System32\\dwm.exe"}) {
+        as::Settings s{};
+        as::resolve(name,counting,s);
+        CHECK(calls==0);
+        CHECK(s.rejection_count==0);
+        for (unsigned i=0;i<as::kCount;++i) CHECK(!s[static_cast<Setting>(i)].set());
+        CHECK(as::dxvk_config(s).empty());
+    }
+    {   // Extended-length path (> MAX_PATH) ending in \dwm.exe must still bypass before truncation.
+        const std::wstring longDwm=L"\\\\?\\C:\\"+std::wstring(MAX_PATH+32,L'a')+L"\\dwm.exe";
+        CHECK(longDwm.size()>MAX_PATH && as::is_compositor_image(longDwm.c_str()));
+        as::Settings s{};
+        as::resolve(longDwm.c_str(),counting,s);
+        CHECK(calls==0 && s.rejection_count==0);
+        for (unsigned i=0;i<as::kCount;++i) CHECK(!s[static_cast<Setting>(i)].set());
+        CHECK(as::dxvk_config(s).empty());
+    }
+    // Sanity control: a regular application still resolves through global/app/profile/env.
+    Fake f;
+    f.dword(L"",L"PerformanceOverlay",1);
+    f.dword(L"",L"FrameRateLimit",60);
+    f.dword(L"",L"VSync",1);
+    f.dword(L"",L"MaxFrameLatency",1);
+    f.dword(L"",L"Anisotropy",16);
+    f.dword(L"dwm.exe",L"PerformanceOverlay",1);
+    const auto p=profile_of("dxgi.syncInterval=1\ndxgi.maxFrameRate=-60\n");
+    const auto dwmSettings=run_profile(f,p,L"dwm.exe");
+    for (unsigned i=0;i<as::kCount;++i) CHECK(!dwmSettings[static_cast<Setting>(i)].set());
+    const auto gameSettings=run_profile(f,p,L"game.exe");
+    CHECK(gameSettings[Setting::PerformanceOverlay].set() && gameSettings[Setting::FrameRateLimit].value==60 &&
+          gameSettings[Setting::VSync].value==1 && gameSettings[Setting::MaxFrameLatency].value==1 &&
+          gameSettings[Setting::Anisotropy].value==16);
+}
 } // namespace
 
 int main() {
@@ -548,6 +604,7 @@ int main() {
     registry_tests();
     image_name_test();
     profile_tests();
+    compositor_exemption_tests();
     std::printf("app-settings-test: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

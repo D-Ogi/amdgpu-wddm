@@ -2,42 +2,28 @@
 #pragma once
 #include "runtime-surface.h"
 #include "runtime-surface-format.h"
+#include "../../contract/bc250_direct_flip.h"
 namespace bc250::umd {
-// M15.14: the answer of pfnCheckDirectFlipSupport, as a function of the two surfaces alone, so that a
-// host gate drives the production rule rather than a copy of it (ddi-wddm2-test.cpp).
-//
-// The runtime asks whether the application's back buffer may take the place of the window's current
-// front buffer with no copy in between. Answering TRUE is not a promise of hardware scan-out: the
-// kernel driver's SetVidPnSourceAddress still re-derives the POST geometry, the pitch, the 4 KiB
-// address and the segment, and the OS composes the window again whenever something overlaps it.
-// Answering TRUE wrongly, though, costs a copy the runtime no longer makes, so the rule is the
-// narrowest one that can be true of both surfaces:
-//
-//   - both are runtime surfaces of this shell, in the ready phase, with storage of their own;
-//   - both are primaries of the same video present source - a surface the runtime never gave a
-//     primary descriptor is a window buffer, not a front buffer;
-//   - both asked the kernel driver for scan-out, through their own resource record's SCANOUT bit.
-//     This is the clause that keeps the answer honest: a primary without the bit is
-//     aperture-resident, the display core cannot read the aperture, and SetVidPnSourceAddress would
-//     be given an address DcnTranslateCardAddress refuses - after the runtime had already stopped
-//     copying. The shell sets the bit only under the opt-in switch of scanout-primary.h (M15.14
-//     increment 3), so by default it answers FALSE, as it did before M15.14. Changing the answer
-//     without changing the placement is the one thing this function must not do;
-//   - both carry a format the shared surface format table enables for SCANOUT_PRIMARY and that
-//     bc250_scanout_format_admitted admits without the trailer's PLANE_FORMATS flag, which this shell
-//     does not read: BGRA8 only. RGBA8 and RGB10A2 are SCANOUT_PRIMARY rows from the kernel driver
-//     0.7.216.20, but the kernel driver programs their plane format only when its trailer says so, so
-//     this rule keeps them on the composed-primary path of M14.1 until the shell reads the trailer,
-//     and an FP16 swap chain stays there in any case;
-//   - the two layouts agree exactly: width, height, pitch, and the same storage row of that table. A
-//     flip substitutes one allocation for the other under one display mode; a difference in any of
-//     them would be a different mode. The row and not the DXGI format, so that a BGRA8_UNORM front
-//     buffer and a BGRA8_UNORM_SRGB back buffer are one pair - they share the storage row, as they
-//     already do for composition, and sRGB is a view of the same bytes.
-//
-// IMMEDIATE (D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE) says the runtime would present without waiting
-// for the vertical blank. Nothing in the rule above changes with it: the shell neither queues the flip
-// nor owns the retire, and refusing the flag would only send an immediate present back to a copy.
+static_assert(BC250_DIRECT_FLIP_CHECK_IMMEDIATE==D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE);
+
+// Converts a RuntimeSurface into the shared contract descriptor evaluated by bc250_direct_flip_reason.
+inline bc250_direct_flip_resource direct_flip_resource_of(const RuntimeSurface &s) {
+    bc250_direct_flip_resource r{};
+    r.recorded=(s.phase==SurfacePhase::ready && s.allocation.allocation!=0 &&
+                s.form==SurfaceForm::linear) ? 1 : 0;
+    r.opened=s.opened ? 1 : 0;
+    r.primary=s.primary ? 1 : 0;
+    r.shared=s.record.Shared ? 1 : 0;
+    r.vidpn_source=s.vidpn_source;
+    r.width=s.desc.Width;
+    r.height=s.desc.Height;
+    r.pitch=s.pitch;
+    r.format=UINT(s.desc.Format);
+    r.record=s.record;
+    return r;
+}
+
+// M15.14: app-side CheckDirectFlipSupport for two created primaries on the same device.
 inline bool direct_flip_supported(const RuntimeSurface *front,const RuntimeSurface *back) {
     if (!front || !back || front==back) return false;
     if (front->phase!=SurfacePhase::ready || back->phase!=SurfacePhase::ready) return false;
@@ -48,5 +34,21 @@ inline bool direct_flip_supported(const RuntimeSurface *front,const RuntimeSurfa
     if (!row || row!=runtime_scanout_format(back->desc.Format)) return false;
     return front->desc.Width==back->desc.Width && front->desc.Height==back->desc.Height &&
         front->pitch==back->pitch && front->pitch!=0;
+}
+
+// Compositor + app CheckDirectFlipSupport rule:
+// - When either surface was opened (compositor device checking client hResource1 against its own
+//   created primary hResource2), evaluate the shared asymmetric contract rule in bc250_direct_flip.h
+//   against the live bc250_scanout_caps trailer (including K4 IMMEDIATE cross-swizzle refusal).
+// - When both surfaces are created primaries on this device, retain the existing app behavior above.
+inline bool direct_flip_supported(const bc250_scanout_caps &caps,const RuntimeSurface *resource1,
+                                  const RuntimeSurface *resource2,UINT checkFlags) {
+    if (!resource1 || !resource2 || resource1==resource2) return false;
+    if (resource1->opened || resource2->opened) {
+        const bc250_direct_flip_resource client=direct_flip_resource_of(*resource1);
+        const bc250_direct_flip_resource compositor=direct_flip_resource_of(*resource2);
+        return bc250_direct_flip_supported(&caps,&client,&compositor,checkFlags)!=0;
+    }
+    return direct_flip_supported(resource1,resource2);
 }
 }

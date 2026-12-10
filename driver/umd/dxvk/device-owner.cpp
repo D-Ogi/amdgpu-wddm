@@ -40,7 +40,8 @@ HRESULT DeviceOwner::retain_code_modules(const void *engineEntry,const void *icd
 }
 HRESULT DeviceOwner::initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 luid,
     PFN_vkGetInstanceProcAddr get, const BC250_DXVK_ENGINE_FUNCS &funcs,
-    D3D_FEATURE_LEVEL level, const BC250_DXVK_SHELL_SERVICES &services, UINT32 policy_flags) {
+    D3D_FEATURE_LEVEL level, const BC250_DXVK_SHELL_SERVICES &services, UINT32 policy_flags,
+    const char *configOverrides) {
     step_="arguments";
     if (!runtime_.domain.entered() || initialized_ || closing_ || has_live_objects())
         return E_UNEXPECTED;
@@ -92,7 +93,7 @@ HRESULT DeviceOwner::initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 lui
     own.MemoryEvents=engine_memory_events;
     runtime_.memory_log=&memory_log_;
 #endif
-    if (SUCCEEDED(hr)) { step_="session"; hr=session_.open(funcs,instance_.info(),level,own); }
+    if (SUCCEEDED(hr)) { step_="session"; hr=session_.open(funcs,instance_.info(),level,own,configOverrides); }
     if (SUCCEEDED(hr)) {
         step_="engine";
         hr=session_.engine()->QueryInterface(__uuidof(IBc250DxvkDevice4),reinterpret_cast<void **>(&engine4_));
@@ -213,7 +214,8 @@ HRESULT DeviceOwner::begin_surface(const RuntimeSurfaceRequest &request,const D3
     return begin_runtime_surface(runtime_,surface_queue_,request,desc,*out,&prepare);
 }
 HRESULT DeviceOwner::adopt_surface(RuntimeSurfaceAllocation &allocation,const BC250_WDDM_ALLOCATION_PRIVATE &metadata,
-    const D3D11_TEXTURE2D_DESC1 &desc,RuntimeSurface *&out,const BC250_WDDM_NV12_PRIVATE *nv12,bool crossAdapter) {
+    const D3D11_TEXTURE2D_DESC1 &desc,RuntimeSurface *&out,const BC250_WDDM_NV12_PRIVATE *nv12,bool crossAdapter,
+    const BC250_SURFACE_RESOURCE_PRIVATE *resourceRecord,bool bareOpen) {
     if (out) return E_UNEXPECTED;
     HRESULT hr=prepare_surface_import();
     if (FAILED(hr)) return hr;
@@ -221,7 +223,8 @@ HRESULT DeviceOwner::adopt_surface(RuntimeSurfaceAllocation &allocation,const BC
     surfaces_.push_back(std::move(pending)); out=surfaces_.back().get();
     auto importer=texture_import_dispatch(*engine());
     const RuntimeSurfacePreparation prepare{session_.device(),&surface_vk_,&importer};
-    return adopt_runtime_surface(runtime_,surface_queue_,allocation,metadata,desc,*out,nv12,&prepare,crossAdapter);
+    return adopt_runtime_surface(runtime_,surface_queue_,allocation,metadata,desc,*out,nv12,&prepare,crossAdapter,
+        resourceRecord,bareOpen);
 }
 HRESULT DeviceOwner::begin_engine_surface(HANDLE runtimeResource,const EngineResourceDesc &desc,RuntimeSurface *&out,
     const char **why) {
@@ -288,11 +291,12 @@ HRESULT DeviceOwner::alias_surface_image(const RuntimeSurface &surface,const D3D
         !owns_surface(surface)) return E_INVALIDARG;
     if (surface.phase!=SurfacePhase::ready || surface.retained() || !surface.mapping.resident ||
         !surface.mapping.address || !surface.allocation.allocation) return E_INVALIDARG;
+    const bool primaryImport=surface.scanout && !surface.opened;
     bc250_host_import imported{};
-    imported.sType=surface.scanout ? BC250_HOST_IMPORT_FLAGS_STYPE : BC250_HOST_IMPORT_STYPE;
+    imported.sType=primaryImport ? BC250_HOST_IMPORT_FLAGS_STYPE : BC250_HOST_IMPORT_STYPE;
     imported.identity=runtime_.host_identity();
     imported.allocation=surface.allocation.allocation;
-    if (surface.scanout) imported.flags=BC250_HOST_IMPORT_PRIMARY;
+    if (primaryImport) imported.flags=BC250_HOST_IMPORT_PRIMARY;
     imported.va=surface.mapping.address;
     imported.size=surface.mapping.bytes;
     if (surface.form==SurfaceForm::engine_layout) {

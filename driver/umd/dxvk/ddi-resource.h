@@ -64,6 +64,9 @@ HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &input,ResourceDescrip
 // The status that CreateResource reports when it does not complete `desc` after the failure `hr`
 // (ddi_create_resource_status): DXGI_DDI_ERR_UNSUPPORTED only for a primary, never device removal for a refusal.
 HRESULT create_refusal(const D3D11DDIARG_CREATERESOURCE &desc,HRESULT hr);
+// BD-058: the status that OpenResource reports on refusal (ddi_open_resource_status): preserves
+// D3DDDIERR_DEVICEREMOVED and real E_OUTOFMEMORY; maps all other refusals to D3DDDIERR_APPLICATIONERROR.
+HRESULT unopenable_resource(HRESULT hr);
 // BD-407: a multisampled back buffer of a blt-model swap chain (DXGI_SWAP_EFFECT_DISCARD or SEQUENTIAL with
 // SampleDesc.Count above 1): a TEXTURE2D with BIND_PRESENT that is not shared and not displayable, with no primary
 // descriptor (windowed) or an optional one (DXGI_DDI_PRIMARY_OPTIONAL, a full-screen back buffer). DXGI moves its
@@ -88,7 +91,8 @@ bool record_may_be_opened(const RuntimeSurfaceRequest &);
 HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &,HANDLE,RuntimeSurfaceRequest &,D3D11_TEXTURE2D_DESC1 &,
     const ScanoutSource *scanout=nullptr);
 HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &,BC250_WDDM_ALLOCATION_PRIVATE &,D3D11_TEXTURE2D_DESC1 &,
-    BC250_WDDM_NV12_PRIVATE *nv12=nullptr,bool *crossAdapter=nullptr);
+    BC250_WDDM_NV12_PRIVATE *nv12=nullptr,bool *crossAdapter=nullptr,
+    BC250_SURFACE_RESOURCE_PRIVATE *resourceRecord=nullptr,bool *bareOpen=nullptr);
 // BD-373 step 3: the form of a shared resource. engine_layout_resource is true for a shared resource that is not a
 // primary, a present buffer or displayable and that the LINEAR SURFACE form cannot hold; convert_engine_resource
 // makes its engine description (without the sharing flags) or refuses it with *why (a BC250_SR_WHY_* string).

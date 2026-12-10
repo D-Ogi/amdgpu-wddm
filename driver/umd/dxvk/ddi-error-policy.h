@@ -21,6 +21,9 @@ enum class DdiErrorClass {
     removed_only,
     // AllowOutOfMemory. Every Create* entry except CreateResource and CreateQuery.
     out_of_memory,
+    // OpenResource: + D3DDDIERR_APPLICATIONERROR for non-OOM open refusals (BD-058: dwmcore.dll fail-fasts
+    // with 0xC00001AD on E_OUTOFMEMORY from OpenResource).
+    open_resource,
     // CreateResource: + DXGI_DDI_ERR_UNSUPPORTED, which is a per-call failure for a primary only.
     // The request narrows this set: ddi_create_resource_status below gives the one status to report.
     unsupported,
@@ -60,6 +63,8 @@ constexpr bool ddi_status_allowed(DdiErrorClass policy,HRESULT status) {
     switch (policy) {
     case DdiErrorClass::removed_only: return status==D3DDDIERR_DEVICEREMOVED;
     case DdiErrorClass::out_of_memory: return status==D3DDDIERR_DEVICEREMOVED || status==E_OUTOFMEMORY;
+    case DdiErrorClass::open_resource:
+        return status==D3DDDIERR_DEVICEREMOVED || status==E_OUTOFMEMORY || status==D3DDDIERR_APPLICATIONERROR;
     case DdiErrorClass::unsupported:
         return status==D3DDDIERR_DEVICEREMOVED || status==E_OUTOFMEMORY || status==DXGI_DDI_ERR_UNSUPPORTED;
     case DdiErrorClass::non_exclusive:
@@ -90,6 +95,7 @@ constexpr HRESULT ddi_class_internal_failure(DdiErrorClass policy) {
     switch (policy) {
     case DdiErrorClass::removed_only:
     case DdiErrorClass::out_of_memory:
+    case DdiErrorClass::open_resource:
     case DdiErrorClass::unsupported:
     case DdiErrorClass::non_exclusive:
     case DdiErrorClass::still_drawing:
@@ -117,12 +123,21 @@ constexpr HRESULT ddi_class_status(DdiErrorClass policy,HRESULT raw) {
 // other resource DXGI_DDI_ERR_UNSUPPORTED removes the device. The lab saw this twice. A YUY2 texture (BD-330) and the
 // buffer of an NV12 or YUY2 composition swap chain (BD-333, primary=0) were each reported as 887B0002 and each ended
 // as 887A0005. So a request that this driver cannot serve is E_OUTOFMEMORY on every resource that is not a primary:
-// that is the only per-call failure the page gives, and OpenResource uses it in the same way (unopenable_resource).
-// A lost device stays device removal.
+// that is the only per-call failure the page gives (OpenResource uses D3DDDIERR_APPLICATIONERROR for non-OOM refusals,
+// BD-058, via ddi_open_resource_status / unopenable_resource). A lost device stays device removal.
 constexpr HRESULT ddi_create_resource_status(HRESULT raw,bool presentPrimary) {
     const HRESULT status=ddi_device_status(raw);
     if (status==D3DDDIERR_DEVICEREMOVED || status==E_OUTOFMEMORY) return status;
     return presentPrimary ? DXGI_DDI_ERR_UNSUPPORTED : E_OUTOFMEMORY;
+}
+// BD-058: the status of an OpenResource refusal. Preserve D3DDDIERR_DEVICEREMOVED for a lost device
+// and E_OUTOFMEMORY only when the kernel/memory path itself returned E_OUTOFMEMORY. Every other open
+// refusal maps to D3DDDIERR_APPLICATIONERROR so dwmcore.dll fails the single open instead of
+// fail-fasting with 0xC00001AD on E_OUTOFMEMORY.
+constexpr HRESULT ddi_open_resource_status(HRESULT raw) {
+    const HRESULT status=ddi_device_status(raw);
+    if (status==D3DDDIERR_DEVICEREMOVED || status==E_OUTOFMEMORY) return status;
+    return D3DDDIERR_APPLICATIONERROR;
 }
 // BD-283: whether a reported status is a failure, or an ordinary answer that the entry's page names. A Map with
 // D3D10_DDI_MAP_FLAG_DONOTWAIT on a resource the GPU still uses, and a GetData of a query that has not finished,

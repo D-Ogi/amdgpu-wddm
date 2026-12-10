@@ -779,4 +779,79 @@ HRESULT present_runtime(HostBridge &bridge, D3DKMT_HANDLE source,
    return result;
 }
 
+HRESULT present_multiplane_overlay_runtime(HostBridge &bridge, const MultiplaneOverlayPlane *planes,
+    UINT planeCount, void *dxgi_context, FlushEngine flush, void *engine, bool useV1Callback,
+    HRESULT *callback, char *step)
+{
+   if (callback) *callback=S_OK;
+   char ignored=0; char &at=step ? *step : ignored;
+   at=0;
+   auto *device=bridge.device;
+   if (!device || !device->domain.entered() || !device->present_context || !flush ||
+       !planes || !planeCount || planeCount>DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS)
+      return E_INVALIDARG;
+   for (UINT i=0;i<planeCount;++i) {
+      if (planes[i].enabled && !planes[i].allocation) return E_INVALIDARG;
+   }
+   if (!device->DXGICallbacks) return DXGI_ERROR_UNSUPPORTED;
+   const bool callV1=useV1Callback && device->DXGICallbacks->pfnPresentMultiplaneOverlay1Cb!=nullptr;
+   if (!callV1 && !device->DXGICallbacks->pfnPresentMultiplaneOverlayCb) return DXGI_ERROR_UNSUPPORTED;
+   at='H';
+   if (FAILED(Bc250HostStatus(&bridge)) || bridge.submission_failed)
+      return DXGI_ERROR_DEVICE_REMOVED;
+   at='F';
+   HRESULT hr=flush(engine);
+   if (Bc250DeviceLostResult(hr)) return Bc250HostLost(&bridge,"PresentMPO: engine flush",~0u,hr);
+   if (FAILED(hr)) return hr;
+   at='W';
+   hr=queue_present_wait(bridge);
+   if (Bc250DeviceLostResult(hr)) return Bc250HostLost(&bridge,"PresentMPO: queue wait",~0u,hr);
+   if (FAILED(hr)) return hr;
+   at='P';
+   ++bridge.gpu_work_calls;
+   HRESULT result=S_OK;
+   if (callV1) {
+      HANDLE context=device->present_context;
+      D3DKMT_HANDLE allocations[DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS]={};
+      DXGIDDI_MULTIPLANE_OVERLAY_PLANE_INFO infos[DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS]={};
+      DXGIDDI_MULTIPLANE_OVERLAY_PLANE_INFO *ptrs[DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS]={};
+      for (UINT i=0;i<planeCount;++i) {
+         if (planes[i].enabled) {
+            allocations[i]=planes[i].allocation;
+            infos[i].ContextCount=1;
+            infos[i].pContextList=&context;
+            infos[i].pAllocationList=&allocations[i];
+         }
+         ptrs[i]=&infos[i];
+      }
+      DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY1 present={};
+      present.pDXGIContext=dxgi_context;
+      present.PresentPlaneCount=planeCount;
+      present.ppPresentPlanes=ptrs;
+      result=device->DXGICallbacks->pfnPresentMultiplaneOverlay1Cb(device->hDevice,&present);
+   } else {
+      DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY present={};
+      present.pDXGIContext=dxgi_context;
+      present.hContext=device->present_context;
+      DWORD enabledCount=0;
+      for (UINT i=0;i<planeCount;++i) {
+         if (!planes[i].enabled) continue;
+         present.AllocationInfo[enabledCount].PresentAllocation=planes[i].allocation;
+         present.AllocationInfo[enabledCount].SubResourceIndex=planes[i].subresource;
+         ++enabledCount;
+      }
+      present.AllocationInfoCount=enabledCount;
+      result=device->DXGICallbacks->pfnPresentMultiplaneOverlayCb(device->hDevice,&present);
+   }
+   if (callback) *callback=result;
+   if (Bc250DeviceLostResult(result)) return Bc250HostLost(&bridge,"PresentMPO: present callback",~0u,result);
+   if (FAILED(result)) return result;
+   at='S';
+   hr=signal_present(bridge);
+   if (Bc250DeviceLostResult(hr)) return Bc250HostLost(&bridge,"PresentMPO: present fence signal",~0u,hr);
+   if (FAILED(hr)) return hr;
+   at=0;
+   return result;
+}
+
 }

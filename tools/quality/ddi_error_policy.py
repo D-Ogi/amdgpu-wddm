@@ -44,6 +44,7 @@ REMOVED = 'D3DDDIERR_DEVICEREMOVED'
 ALLOWED = {
     'removed_only': {REMOVED},
     'out_of_memory': {REMOVED, 'E_OUTOFMEMORY'},
+    'open_resource': {REMOVED, 'E_OUTOFMEMORY', 'D3DDDIERR_APPLICATIONERROR'},
     'unsupported': {REMOVED, 'E_OUTOFMEMORY', 'DXGI_DDI_ERR_UNSUPPORTED'},
     'non_exclusive': {REMOVED, 'E_OUTOFMEMORY', 'DXGI_DDI_ERR_NONEXCLUSIVE'},
     'still_drawing': {REMOVED, 'DXGI_DDI_ERR_WASSTILLDRAWING'},
@@ -95,7 +96,7 @@ POLICY = {
     'pfnCreateSampler': ('out_of_memory', 'PFND3D10DDI_CREATESAMPLER'),
     'pfnCreateShaderResourceView': ('out_of_memory', 'PFND3D11DDI_CREATESHADERRESOURCEVIEW'),
     'pfnCreateUnorderedAccessView': ('out_of_memory', 'PFND3D11DDI_CREATEUNORDEREDACCESSVIEW'),
-    'pfnOpenResource': ('out_of_memory', 'PFND3D10DDI_OPENRESOURCE'),
+    'pfnOpenResource': ('open_resource', 'PFND3D10DDI_OPENRESOURCE'),
     # "the driver can pass E_OUTOFMEMORY, D3DDDIERR_DEVICEREMOVED, or DXGI_DDI_ERR_UNSUPPORTED": a
     # resource request this driver cannot serve fails that one call instead of ending the device.
     'pfnCreateResource': ('unsupported', 'PFND3D11DDI_CREATERESOURCE'),
@@ -128,6 +129,12 @@ POLICY = {
     'pfnCopyTileMappings': ('invalid_arg', 'PFND3DWDDM1_3DDI_COPYTILEMAPPINGS'),
     'pfnGetMipPacking': ('invalid_arg', 'PFND3DWDDM1_3DDI_GETMIPPACKING'),
     'pfnResizeTilePool': ('invalid_arg_oom', 'PFND3DWDDM1_3DDI_RESIZETILEPOOL'),
+}
+# Verified runtime behavior not listed on the WDK reference page.
+RUNTIME_EXCEPTIONS = {
+    ('pfnOpenResource', 'D3DDDIERR_APPLICATIONERROR'):
+        'BD-058: dwmcore.dll fail-fasts with 0xC00001AD on E_OUTOFMEMORY from OpenResource; '
+        'D3DDDIERR_APPLICATIONERROR fails the single open call without terminating DWM',
 }
 # pfnSetErrorCb outside report_ddi_error. One door is the rule; this is the exception and its reason.
 CALLBACK_ALLOWED = {
@@ -666,6 +673,8 @@ def main():
                                     % (entry, cls, status, page))
                 elif status == REMOVED:
                     continue  # the AllowDeviceRemoved baseline, which no page has to name
+                elif (entry, status) in RUNTIME_EXCEPTIONS:
+                    continue
                 elif status not in named:
                     failures.append('%s: %s allows %s, which %s does not name' % (entry, cls, status, page))
         # Rule 7 covers every assigned entry, with a row or without one: a page that forbids device

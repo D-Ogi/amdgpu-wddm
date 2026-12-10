@@ -40,7 +40,8 @@ public:
     // policy_flags: the adapter's resolved BC250_HOST_POLICY_* for the hosted instance.
     HRESULT initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 luid,
         PFN_vkGetInstanceProcAddr get, const BC250_DXVK_ENGINE_FUNCS &funcs,
-        D3D_FEATURE_LEVEL level, const BC250_DXVK_SHELL_SERVICES &services, UINT32 policy_flags=0);
+        D3D_FEATURE_LEVEL level, const BC250_DXVK_SHELL_SERVICES &services, UINT32 policy_flags=0,
+        const char *configOverrides=nullptr);
     HRESULT close();
     // BD-253: the step of initialize or close that ran last; after a failure, the step that failed. A fixed name,
     // for the error lines of CreateDevice and DestroyDevice (ddi-device-create.cpp, ddi-lifecycle.cpp).
@@ -51,7 +52,7 @@ public:
     HRESULT begin_surface(const RuntimeSurfaceRequest &,const D3D11_TEXTURE2D_DESC1 &,RuntimeSurface *&out);
     HRESULT adopt_surface(RuntimeSurfaceAllocation &,const BC250_WDDM_ALLOCATION_PRIVATE &,
         const D3D11_TEXTURE2D_DESC1 &,RuntimeSurface *&out,const BC250_WDDM_NV12_PRIVATE *nv12=nullptr,
-        bool crossAdapter=false);
+        bool crossAdapter=false,const BC250_SURFACE_RESOURCE_PRIVATE *resourceRecord=nullptr,bool bareOpen=false);
     // BD-373 step 3: a shared resource of the ENGINE LAYOUT form (runtime-engine-resource.h), created or opened. Same
     // ownership rule as begin_surface; *why names a refusal for the DDI's refusal line.
     HRESULT begin_engine_surface(HANDLE runtime_resource,const EngineResourceDesc &,RuntimeSurface *&out,const char **why);

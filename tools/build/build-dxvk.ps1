@@ -115,6 +115,8 @@ $options = Add-MesonVariants $options $configsFile $Compiler
 $clangTarget = if ($Compiler -eq 'clang-cl' -and $Arch -eq 'x86') { 'i686-pc-windows-msvc' } else { '' }
 $targetSwitch = if ($clangTarget) { "/clang:--target=$clangTarget" } else { '' }
 $options = Add-ReproducibleMesonOptions $options $Source $Build -Arch $Arch -Compiler $Compiler -ClangTarget $clangTarget
+# A static C runtime build must import no C or C++ runtime DLL (matching build-umd-dxvk.ps1 and build-vkd3d.ps1).
+$staticCrt = $options -contains '-Db_vscrt=mt'
 $clangTools = $null
 if ($Compiler -eq 'clang-cl') {
     if (-not $ClangToolchain) { $ClangToolchain = Join-Path $root 'toolchain\llvm-23.1.4-win64' }
@@ -298,6 +300,22 @@ try {
     if ($Jobs -gt 0) { $ninjaArgs += "-j$Jobs" }
     Invoke-Checked $ninjaExe ($ninjaArgs + $targets)
 
+    # The DLLs each target imports, the delay-loaded ones too. With the static C runtime, an import of a runtime DLL
+    # stops the build before anything is stamped: the engine runs inside every D3D11 process (including dwm.exe),
+    # where a dynamic CRT dependency breaks processes without matching runtime DLLs or with older local copies.
+    $imports = [ordered]@{}
+    foreach ($t in $targets) {
+        $f = Join-Path $Build ($t -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $f)) { throw "ninja succeeded but $f is missing" }
+        $deps = @(& dumpbin.exe /nologo /dependents $f)
+        if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents $f failed ($LASTEXITCODE)" }
+        $imports[$t] = @($deps | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
+        $crt = @($imports[$t] | Where-Object { $_ -match '^(msvcp|vcruntime|concrt|ucrtbase|api-ms-win-crt-)' })
+        if ($staticCrt -and $crt.Count) {
+            throw "$t imports a C or C++ runtime DLL although -Config $Config links the static C runtime: $($crt -join ', ')"
+        }
+    }
+
     # BD-166: every artifact a release ships carries its version resource from this build, its last step before the
     # receipt; the release copies the file and rewrites none of it (tools\release\build-release.ps1). The option set
     # says which names a target ships as, because the resource names the file it belongs to.
@@ -324,7 +342,7 @@ try {
     foreach ($t in $targets) {
         $f = Join-Path $Build ($t -replace '/', '\')
         if (-not (Test-Path -LiteralPath $f)) { throw "ninja succeeded but $f is missing" }
-        $artifacts[$t] = [ordered]@{ bytes = (Get-Item -LiteralPath $f).Length; sha256 = Get-FileSha256 $f }
+        $artifacts[$t] = [ordered]@{ bytes = (Get-Item -LiteralPath $f).Length; sha256 = Get-FileSha256 $f; imports = $imports[$t] }
     }
     foreach ($rel in $stamped.Keys) {
         $f = $stamped[$rel]

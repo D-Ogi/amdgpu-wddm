@@ -163,11 +163,29 @@ inline bool parse_decimal(const char* text,uint32_t* out) noexcept {
     *out=static_cast<uint32_t>(v);return true;
 }
 
+// Case-insensitive basename check for the Windows desktop compositor (dwm.exe).
+// Accepts either a bare file name ("dwm.exe") or a full path ("C:\\Windows\\System32\\dwm.exe").
+inline bool is_compositor_image(const wchar_t* name) noexcept {
+    if(!name || !*name)return false;
+    const wchar_t* base=name;
+    for(const wchar_t* p=name;*p;++p)if(*p==L'\\' || *p==L'/')base=p+1;
+    static const wchar_t kDwm[]=L"dwm.exe";
+    for(size_t i=0;i<sizeof(kDwm)/sizeof(kDwm[0]);++i){
+        wchar_t c=base[i];
+        if(c>=L'A' && c<=L'Z')c=static_cast<wchar_t>(c-L'A'+L'a');
+        if(c!=kDwm[i])return false;
+    }
+    return true;
+}
+
 // The effective value of every setting into s. application: the image file name, or null or "" for none (then only
-// the environment and the global key count).
+// the environment and the global key count). The desktop compositor (dwm.exe) bypasses all settings so global
+// overlays, frame limits, VSync overrides and anisotropy never alter desktop composition.
 inline void resolve(const wchar_t* application,const Sources& from,Settings& s) noexcept {
     s=Settings{};
+    const bool compositor=is_compositor_image(application);
     if(application && *application)detail::copy(s.application,MAX_PATH,application);
+    if(compositor)return;
     for(unsigned i=0;i<kCount;++i){
         const Setting setting=static_cast<Setting>(i);
         char text[64]={};
@@ -221,6 +239,15 @@ inline void image_name(wchar_t* out,size_t size) noexcept {
     const wchar_t* base=path;
     for(const wchar_t* p=path;*p;++p)if(*p==L'\\' || *p==L'/')base=p+1;
     detail::copy(out,size,base);
+}
+
+inline bool is_compositor_process() noexcept {
+    static const bool cached=[]() noexcept {
+        wchar_t name[MAX_PATH]={};
+        image_name(name,MAX_PATH);
+        return is_compositor_image(name);
+    }();
+    return cached;
 }
 
 inline bool render_on_cpu(const Settings& s) noexcept {

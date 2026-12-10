@@ -28,6 +28,7 @@
       "description": "amdgpu_wddm_dxvk.dll, DXVK's D3D10/11 implementation as the engine behind the M14 system D3D10/11 DDI UMD (ADR 0017 item 4); needs the amdgpu-wddm/ddi-engine DXVK branch",
       "options": [
         "-Dbuildtype=release",
+        "-Db_vscrt=mt",
         "-Denable_d3d8=false",
         "-Denable_d3d9=false",
         "-Denable_d3d10=false",

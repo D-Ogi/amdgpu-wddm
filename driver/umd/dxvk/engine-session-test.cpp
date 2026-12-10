@@ -11,6 +11,8 @@ namespace {
 void check(bool ok) { if (!ok) std::abort(); }
 std::string trace;
 int mode=0;
+UINT32 seenCreateSize=0;
+const char *seenOverrides=nullptr;
 VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
 const char *extensions[]={"test_extension"};
 #pragma warning(push)
@@ -65,6 +67,12 @@ PFN_vkVoidFunction VKAPI_PTR get(VkInstance,const char *name) {
 HRESULT APIENTRY engine_create(const BC250_DXVK_DEVICE_CREATE_INFO *c,IBc250DxvkDevice **out) {
     trace+='E'; check(c->AbiVersion==kRequiredEngineAbi); check(c->Threading==BC250_DXVK_THREADING_INLINE && c->Device->Features==&features);
     check(c->Device->ExtensionNames==extensions && c->Device->QueueFamily==3);
+    seenCreateSize=c->Size;
+#if BC250_DXVK_ENGINE_ABI_MINOR>=10
+    seenOverrides=c->Size>=sizeof(*c) ? c->ConfigOverrides : nullptr;
+#else
+    seenOverrides=nullptr;
+#endif
     if (mode==3) return E_FAIL;
     *out=&engine; return S_OK;
 }
@@ -112,5 +120,45 @@ int main() {
             const auto saved=trace; check(session.close()==S_OK && saved==trace);
         }
     }
-    std::cout << "PASS engine session: requirements, device creation, rollback, release-before-destroy, leaked-owner retention\n";
+#if BC250_DXVK_ENGINE_ABI_MINOR>=10
+    // ABI 1.10 negotiation: ABI 1.10 engine receives full StructSize and ConfigOverrides;
+    // older ABI 1.9 engine falls back to BC250_DXVK_DEVICE_CREATE_INFO_SIZE_1_9.
+    {
+        mode=0;
+        const char *kOverrides="dxvk.numCompilerThreads = 1";
+        RuntimeDomain domain;
+        RuntimeDomain::Scope scope(domain);
+        {
+            seenCreateSize=0; seenOverrides=nullptr;
+            EngineSession session(domain);
+            BC250_DXVK_ENGINE_FUNCS funcs110=funcs;
+            funcs110.AbiVersion=0x0001000Au;
+            check(session.open(funcs110,instance,D3D_FEATURE_LEVEL_11_0,services,kOverrides)==S_OK);
+            check(seenCreateSize==sizeof(BC250_DXVK_DEVICE_CREATE_INFO));
+            check(seenOverrides && !std::strcmp(seenOverrides,kOverrides));
+            check(session.close()==S_OK);
+        }
+        {
+            seenCreateSize=0; seenOverrides=kOverrides;
+            EngineSession session(domain);
+            BC250_DXVK_ENGINE_FUNCS funcs110=funcs;
+            funcs110.AbiVersion=0x0001000Au;
+            check(session.open(funcs110,instance,D3D_FEATURE_LEVEL_11_0,services,nullptr)==S_OK);
+            check(seenCreateSize==sizeof(BC250_DXVK_DEVICE_CREATE_INFO));
+            check(seenOverrides==nullptr);
+            check(session.close()==S_OK);
+        }
+        {
+            seenCreateSize=0; seenOverrides=kOverrides;
+            EngineSession session(domain);
+            BC250_DXVK_ENGINE_FUNCS funcs19=funcs;
+            funcs19.AbiVersion=0x00010009u;
+            check(session.open(funcs19,instance,D3D_FEATURE_LEVEL_11_0,services,kOverrides)==S_OK);
+            check(seenCreateSize==BC250_DXVK_DEVICE_CREATE_INFO_SIZE_1_9);
+            check(seenOverrides==nullptr);
+            check(session.close()==S_OK);
+        }
+    }
+#endif
+    std::cout << "PASS engine session: requirements, device creation, rollback, release-before-destroy, leaked-owner retention, ABI 1.10 overrides & fallback\n";
 }

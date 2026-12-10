@@ -30,20 +30,22 @@ static_assert(AMDGPU_WDDM_D3DDDI_A8R8G8B8==D3DDDIFMT_A8R8G8B8 && AMDGPU_WDDM_D3D
               AMDGPU_WDDM_D3DDDI_A8B8G8R8==D3DDDIFMT_A8B8G8R8 &&
               AMDGPU_WDDM_D3DDDI_A16B16G16R16F==D3DDDIFMT_A16B16G16R16F);
 // The storage formats of a runtime surface (a swap-chain buffer, a shared texture such as a
-// DirectComposition atlas): the table's COMPOSED rows, the set the kernel driver creates and the
-// compositor's UMD opens. A row's sRGB view shares its storage and its LB7A format.
+// DirectComposition atlas, or an opaque BGRX8 view): the table's COMPOSED rows plus the
+// B8G8R8X8_UNORM / B8G8R8X8_UNORM_SRGB opaque views mapped to the BGRA8 storage row (BD-408).
+// A row's sRGB view shares its storage and its LB7A format.
 inline const AMDGPU_WDDM_SURFACE_FORMAT *runtime_surface_format(DXGI_FORMAT format) {
-    unsigned count=0;
-    const auto *rows=amdgpu_wddm_surface_formats(&count);
-    for (unsigned i=0;i<count;++i)
-        if (rows[i].dxgi && (UINT(format)==rows[i].dxgi || (rows[i].dxgi_srgb && UINT(format)==rows[i].dxgi_srgb)))
-            return amdgpu_wddm_surface_admit(&rows[i],AMDGPU_WDDM_SURFACE_COMPOSED);
-    return nullptr;
+    return Bc250SharedSurfaceRecordFormat(UINT(format));
 }
-// The same row, only when the LB7A description carries its D3DDDIFORMAT.
+// The same row, when the LB7A description carries its D3DDDIFORMAT. An opaque B8G8R8X8 surface
+// carries either A8R8G8B8 (BD-408 E26R v3 shared record) or X8R8G8B8 (bare GDI / legacy CPU-UMD
+// allocation); both share the 4-byte BGRX/BGRA pixel layout.
 inline const AMDGPU_WDDM_SURFACE_FORMAT *runtime_surface_format(UINT d3dddi,DXGI_FORMAT format) {
     const auto *row=runtime_surface_format(format);
-    return row && row->d3dddi==d3dddi ? row : nullptr;
+    if (!row) return nullptr;
+    if (row->d3dddi==d3dddi) return row;
+    if (d3dddi==AMDGPU_WDDM_D3DDDI_X8R8G8B8 && Bc250SharedSurfaceOpaqueStorage(UINT(format))!=0ul)
+        return row;
+    return nullptr;
 }
 // The row a surface may be scanned out as, by the one user-mode rule bc250_scanout_format_admitted:
 // a SCANOUT_PRIMARY row of the table, and for a row other than the firmware's own format (RGBA8 and
