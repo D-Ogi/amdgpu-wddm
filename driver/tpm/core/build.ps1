@@ -91,8 +91,10 @@ $prefixMaps = @(
 $t = Join-Path $Libtpms 'src\tpm2'
 # The defines of the upstream build (src\Makefile.am: common_CFLAGS and libtpms_tpm2_la_CFLAGS), plus RADIX_BITS for
 # x64 and __linux__, which selects the POSIX branches that the posix\ stand-ins satisfy.
+# Release builds pass -DNDEBUG so neither libtpms nor our core imports CRT _assert (flavour gate).
+$flavourDefines = if ($Flavour -eq 'release') { @('-DNDEBUG') } else { @() }
 $defines = @('-include', 'tpm_library_conf.h', '-DTPM_LIBTPMS_CALLBACKS', '-DTPM_NV_DISK', '-D_POSIX_', '-DTPM_POSIX',
-    '-DRADIX_BITS=64', '-D__linux__')
+    '-DRADIX_BITS=64', '-D__linux__') + $flavourDefines
 $libInc = @('-I.', "-I$here\posix", "-I$OpenSsl\include",
     "-I$Libtpms\src", "-I$Libtpms\include", "-I$Libtpms\include\libtpms",
     "-I$t", "-I$t\crypto\openssl", "-I$t\TPMCmd\Platform\include", "-I$t\TPMCmd\Simulator\include",
@@ -134,6 +136,7 @@ Write-Host 'compile the core'
 Push-Location $Out
 try {
     & $Clang @ownFlags -c (Join-Path $here 'posix\vdprintf.c') -o 'obj\own_vdprintf.o'; if ($LASTEXITCODE) { throw 'vdprintf.c' }
+    & $Clang @ownFlags -c (Join-Path $here 'posix\clock_gettime.c') -o 'obj\own_clock_gettime.o'; if ($LASTEXITCODE) { throw 'clock_gettime.c' }
     & $Clang @ownFlags -c (Join-Path $here 'tpmcore.c') -o 'obj\own_tpmcore.o'; if ($LASTEXITCODE) { throw 'tpmcore.c' }
     & $Clang @ownFlags -c (Join-Path $here 'tpmcored.c') -o 'obj\own_tpmcored.o'; if ($LASTEXITCODE) { throw 'tpmcored.c' }
     & $Clang @ownFlags -c (Join-Path $tpm 'handoff.c') -o 'obj\own_handoff.o'; if ($LASTEXITCODE) { throw 'handoff.c' }
@@ -148,8 +151,7 @@ try {
 
 $lib = @(Get-ChildItem (Join-Path $obj 'lib_*.o') | ForEach-Object { "obj\$($_.Name)" })
 [Array]::Sort($lib, [StringComparer]::Ordinal)
-$sys = @((Join-Path $OpenSsl 'lib64\libcrypto.a'), '-lws2_32', '-lcrypt32', '-lbcrypt', '-lcfgmgr32', '-ladvapi32', '-luser32',
-    '-lpthread')   # winpthreads: clock_gettime of the TPM clock (Clock.c)
+$sys = @((Join-Path $OpenSsl 'lib64\libcrypto.a'), '-lws2_32', '-lcrypt32', '-lbcrypt', '-lcfgmgr32', '-ladvapi32', '-luser32')
 # Static C runtime pieces: the lab has no llvm-mingw DLLs.
 $linkCommon = @('-O2', '-static', '-Wl,--no-insert-timestamp')
 $linkCore = $linkCommon + @('-municode', '-g', '-Wl,-s', '-Wl,--pdb=tpmcored.pdb', '-Wl,-Xlink=-pdbaltpath:%_PDB%', '-Wl,-Xlink=-pdbsourcepath:/bc250-out', '-Wl,-Xlink=-brepro')
@@ -157,9 +159,9 @@ Write-Host 'link'
 $coreExe = Join-Path $Out 'tpmcored.exe'
 Push-Location $Out
 try {
-    & $Clang @linkCore ($lib + @('obj\own_vdprintf.o', 'obj\own_tpmcore.o', 'obj\own_tpmcored.o', 'obj\own_handoff.o', 'obj\own_statefile.o', 'obj\own_gcm_openssl.o', 'obj\own_espstate.o') + $sys + @('-o', 'tpmcored.exe'))
+    & $Clang @linkCore ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_tpmcore.o', 'obj\own_tpmcored.o', 'obj\own_handoff.o', 'obj\own_statefile.o', 'obj\own_gcm_openssl.o', 'obj\own_espstate.o') + $sys + @('-o', 'tpmcored.exe'))
     if ($LASTEXITCODE) { throw 'link tpmcored.exe' }
-    & $Clang @linkCommon ($lib + @('obj\own_vdprintf.o', 'obj\own_tpmcore.o', 'obj\test_crb.o', 'obj\test_bridge.o') + $sys + @('-o', 'crb_bridge_test.exe'))
+    & $Clang @linkCommon ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_tpmcore.o', 'obj\test_crb.o', 'obj\test_bridge.o') + $sys + @('-o', 'crb_bridge_test.exe'))
     if ($LASTEXITCODE) { throw 'link crb_bridge_test.exe' }
 } finally {
     Pop-Location

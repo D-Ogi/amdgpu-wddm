@@ -4355,6 +4355,12 @@
   "not_pinned": [
    "setup.exe"
   ],
+  "auxiliary_kernel_drivers": [
+   {
+    "slot": "tpm/driver/tpmserv.sys",
+    "reason": "KMDF 1.33 TPM 2.0 software servicer lower filter (driver/tpm/filter); built with /DNDEBUG and no raw diagnostic escapes"
+   }
+  ],
   "slots": [
    "adl/atiadlxx.dll",
    "control/amdgpu_wddm_control.exe",
@@ -4387,6 +4393,8 @@
    "tools/hip/rocm/libhipblaslt.dll",
    "tools/hip/vadd.exe",
    "tools/vulkaninfo.exe",
+   "tpm/driver/tpmserv.sys",
+   "tpm/tpmcored.exe",
    "vulkan/vulkan_radeon.dll",
    "wow64/adl/atiadlxy.dll",
    "wow64/d3d11/amdgpu_wddm_d3d11.dll",

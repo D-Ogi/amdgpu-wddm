@@ -211,9 +211,25 @@ def load_declaration(path):
     if (not isinstance(not_pinned, list) or len(set(not_pinned)) != len(not_pinned) or
             not all(isinstance(s, str) and s in package['slots'] for s in not_pinned)):
         raise GateError('declaration: package.not_pinned needs distinct package slots that no source row pins')
+    aux_entries = package.get('auxiliary_kernel_drivers', [])
+    if not isinstance(aux_entries, list):
+        raise GateError('declaration: package.auxiliary_kernel_drivers must be a list')
+    aux_sys = []
+    for entry in aux_entries:
+        if (not isinstance(entry, dict) or not isinstance(entry.get('slot'), str) or
+                not entry['slot'].endswith('.sys') or entry['slot'] not in package['slots'] or
+                entry['slot'] == 'kmd/' + kmd['file'].lower() or
+                not isinstance(entry.get('reason'), str) or not entry['reason'].strip()):
+            raise GateError('declaration: each package.auxiliary_kernel_drivers entry needs a non-KMD .sys slot in '
+                            'package.slots and a reason')
+        aux_sys.append(entry['slot'])
+    if len(set(aux_sys)) != len(aux_sys):
+        raise GateError('declaration: duplicate slot in package.auxiliary_kernel_drivers')
     kmd_slots = [s for s in package['slots'] if s.endswith('.sys')]
-    if kmd_slots != ['kmd/' + kmd['file'].lower()]:
-        raise GateError('declaration: package.slots must hold kmd/%s and no other .sys' % kmd['file'].lower())
+    expected_sys = {'kmd/' + kmd['file'].lower()} | set(aux_sys)
+    if set(kmd_slots) != expected_sys:
+        raise GateError('declaration: package.slots .sys entries must equal kmd/%s plus auxiliary_kernel_drivers'
+                        % kmd['file'].lower())
     return d
 
 
@@ -332,6 +348,8 @@ RELEASE_COMPILES = {
     'driver/kmd/build.ps1': (('driver/kmd/build.ps1', 'cl'),),
     'tools/build/build-umd-router.ps1': (('tools/build/build-umd-router.ps1', 'cl'),),
     'tools/efi/stage/build.ps1': (('tools/efi/stage/build.ps1', 'clang'),),
+    'driver/tpm/filter/build.ps1': (('driver/tpm/filter/build.ps1', 'cl'),),
+    'driver/tpm/core/build.ps1': (('driver/tpm/core/build.ps1', 'clang'),),
 }
 # The recipes of release rows that compile nothing.
 NOT_COMPILED = {'tools/build/write-umd-config.py': 'writes a text settings file'}
@@ -580,7 +598,7 @@ def base(slots, p):
     return slots[p].rsplit('/', 1)[-1]
 
 
-def collect(package, kmd, pes, kmd_name, slots=None):
+def collect(package, kmd, pes, kmd_name, slots=None, aux_sys=()):
     """The KMD path and the other PE paths. Fails closed on an ambiguous or empty set. slots, when given, gets the
     payload path of each file: a file named on the command line has only its file name."""
     files = []
@@ -620,9 +638,9 @@ def collect(package, kmd, pes, kmd_name, slots=None):
     for f in files:
         if f.resolve() not in seen:
             seen.add(f.resolve())
-            if f.suffix.lower() == '.sys':
+            if f.suffix.lower() == '.sys' and slots.get(f) not in aux_sys:
                 raise GateError('%s: another kernel driver in the set; the gate judges one KMD (%s) and has no policy '
-                                'for a second one' % (f, k))
+                                'for an undeclared second one' % (f, k))
             others.append(f)
     return k, others
 
@@ -639,7 +657,7 @@ def payload_slot(path):
     return s
 
 
-def sources_set(sources, root, kmd_name):
+def sources_set(sources, root, kmd_name, aux_sys=()):
     """(kmd key, other keys, slots, blobs) for the PE files one flavour selection pins.
 
     The key of a row is its payload path, not the file it pins: one build serves several rows (the triplet ICD
@@ -673,7 +691,12 @@ def sources_set(sources, root, kmd_name):
     if len(named) != 1:
         raise GateError('%d source row(s) pin a file named %s; the gate judges one KMD' % (len(named), kmd_name))
     kmd = named[0]
-    return kmd, [k for k in keys if k != kmd], slots, blobs
+    others = [k for k in keys if k != kmd]
+    for k in others:
+        if slots[k].endswith('.sys') and slots[k] not in aux_sys:
+            raise GateError('%s: another kernel driver in the set; the gate judges one KMD (%s) and has no policy '
+                            'for an undeclared second one' % (slots[k], slots[kmd]))
+    return kmd, others, slots, blobs
 
 
 def scan_file(decl, data, forbidden, out_of_scope, declared):
@@ -971,6 +994,7 @@ def main(argv=None):
             raise GateError('--manifest judges one whole package: pass --package alone')
         if a.negative_control and a.kmd_only:
             raise GateError('--negative-control needs a UMD/ICD set, not --kmd-only')
+        aux_sys = {e['slot'] for e in decl['package'].get('auxiliary_kernel_drivers', [])}
         if a.sources:
             try:
                 sources = json.loads(pathlib.Path(a.sources).read_text(encoding='utf-8-sig'))
@@ -978,10 +1002,10 @@ def main(argv=None):
                 raise GateError('flavour selection %s unreadable: %s' % (a.sources, e))
             if sources.get('flavour') not in (None, a.flavour):
                 raise GateError('the selection is the %s flavour, not %s' % (sources.get('flavour'), a.flavour))
-            kmd, others, slots, blobs = sources_set(sources, a.root, decl['kmd']['file'])
+            kmd, others, slots, blobs = sources_set(sources, a.root, decl['kmd']['file'], aux_sys)
         else:
             slots, blobs = {}, {}
-            kmd, others = collect(a.package, a.kmd, a.pe, decl['kmd']['file'], slots)
+            kmd, others = collect(a.package, a.kmd, a.pe, decl['kmd']['file'], slots, aux_sys)
         failures, notes, record = check(decl, a.flavour, kmd, others, a.kmd_only, slots, blobs,
                                         pinned_only=bool(a.sources))
         if a.sources:
