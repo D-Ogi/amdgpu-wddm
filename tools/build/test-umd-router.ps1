@@ -68,6 +68,11 @@
 # Off with OffCount 2 while a new package path is open again. 120 scenarios, 0 failed on 2026-11-05; the router
 # without the retry (6557ab95) fails 12: the three, and nine whose route word has no off count.
 #
+# DWM-on-DXVK routing adds sixteen scenarios (DesktopRouter\DwmUseDxvk states, kill-switch and KMD-switch precedence,
+# OpenAdapter10, HostedClients, AppRouter independence, 2-tier fallback to zink and CPU, missing OpenAdapter10_2
+# export, adapter-only CreateDevice failure observer latch, package-relative resolution in relocated\, LogonUI desktop
+# gate under DwmUseDxvk=1, and real-binary end-to-end stack-dwm-dxvk-real).
+#
 #   pwsh tools\build\test-umd-router.ps1 -HostedUmd <bc250d3d_zink.dll> -CpuUmd <bc250d3d.dll> -AppPackage <dir>
 #        [-Build <build-umd-router.ps1 output>] [-OutputDir <dir>]
 param(
@@ -100,6 +105,7 @@ $shell = Join-Path $AppPackage 'amdgpu_wddm_d3d11.dll'
 $shellConfig = Join-Path $AppPackage 'amdgpu_wddm_d3d11.config'
 Put "$Build\bc250d3d_router-test.dll" 'router\bc250d3d_router.dll'
 Put "$Build\fake-hosted.dll" 'router\bc250d3d_zink.dll'
+Put "$Build\fake-hosted.dll" 'router\bc250d3d_zink32.dll'
 Put "$Build\fake-cpu.dll" 'cpu\bc250d3d.dll'
 # The 32-bit router's default CPU UMD is bc250d3d.dll next to it (route-wow-default-cpu-beside-router).
 Put "$Build\bc250d3d_router-test.dll" 'router-wow\bc250d3d_router.dll'
@@ -113,6 +119,7 @@ Put "$Build\fake-app.dll" 'app\amdgpu_wddm_d3d11.dll'
 Put "$Build\fake-nooa102.dll" 'app-noexport\amdgpu_wddm_d3d11.dll'
 Put $CpuUmd 'cpu-real\bc250d3d.dll'
 foreach ($d in @('umd','umd-noicd','umd-diag','umd-router')) { Put $HostedUmd "$d\bc250d3d_zink.dll" }
+Put $HostedUmd 'umd-router\bc250d3d_zink32.dll'
 foreach ($d in @('umd','umd-diag','umd-router')) { Placeholder "$d\amdgpu_wddm_radv.dll" }
 Placeholder 'icd-alt\alt-icd.dll'
 Put "$Build\bc250d3d_router-test.dll" 'umd-router\bc250d3d_router.dll'
@@ -129,6 +136,7 @@ Put "$Build\test-router.exe" 'pickerhost\PickerHost.exe'
 # at CreateDevice, so the host layout holds the shell and the config alone.
 Put $shell 'app-real\amdgpu_wddm_d3d11.dll'
 Put $shellConfig 'app-real\amdgpu_wddm_d3d11.config'
+Put $shellConfig 'app-real\amdgpu_wddm_d3d1132.config'
 Put $shell 'app-real-noconfig\amdgpu_wddm_d3d11.dll'
 
 $inputs = foreach ($f in @("$Build\bc250d3d_router.dll", "$Build\bc250d3d_router-test.dll", "$Build\test-router.exe", $HostedUmd, $CpuUmd, $shell, $shellConfig)) {

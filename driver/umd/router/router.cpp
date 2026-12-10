@@ -13,6 +13,13 @@
 //                                    (32-bit router: CpuUmdPathWow, default bc250d3d.dll next to this DLL)
 //     HostedUmdPath       REG_SZ     test loader only, as CpuUmdPath; the shipped router loads the hosted UMD
 //                                    bc250d3d_zink.dll next to this DLL (32-bit router: HostedUmdPathWow)
+//     DxvkUmdPath         REG_SZ     test loader only, as CpuUmdPath; the shipped router resolves
+//                                    ../d3d11/<shell> beside this package's desktop folder, independent of AppRouter
+//                                    (32-bit router: DxvkUmdPathWow)
+//     DwmUseDxvk          REG_DWORD  desktop DXVK switch: non-zero routes dwm.exe and HostedClients on
+//                                    OpenAdapter10_2 directly to the DXVK D3D11 UMD without the D3D11_1 front, with
+//                                    fallback to bc250d3d_zink.dll and then bc250d3d.dll; 0 = off (hosted zink);
+//                                    absent = kDwmUseDxvkDefault; any other type/size = invalid (fail safe to zink)
 //     DwmForceCpu         REG_DWORD  kill switch: any value other than 0 (or any other type) sends every hosted
 //                                    client to the CPU UMD; absent = 0
 //     RequireKmdSwitches  REG_DWORD  0 = ignore the KMD desktop switches; absent, 1 or any other value = require
@@ -129,19 +136,21 @@ using namespace bc250router;
 #ifdef BC250_ROUTER_TEST_LOADER_OVERRIDES
 static const wchar_t CpuUmdPathValue[] = L"CpuUmdPath";
 static const wchar_t HostedUmdPathValue[] = L"HostedUmdPath";
+static const wchar_t DxvkUmdPathValue[] = L"DxvkUmdPath";
 static const wchar_t GpuUmdPathValue[] = L"GpuUmdPath";
 #endif
 static const REGSAM RegistryView = 0;
 #else
 // The 32-bit router (UserModeDriverNameWow, BD-064) reads the same keys and the same policy values as the 64-bit
 // one: KEY_WOW64_64KEY keeps HKLM\SOFTWARE from being redirected to WOW6432Node, so Mode, Allow, Deny, DwmForceCpu
-// and the rest have one copy for both. Only the three UMD paths differ, because a 32-bit process needs 32-bit UMDs:
-// CpuUmdPathWow, HostedUmdPathWow and GpuUmdPathWow. An absent CpuUmdPathWow means bc250d3d.dll next to this DLL
-// (there is no lab path to default to); an absent HostedUmdPathWow means bc250d3d_zink.dll next to this DLL, as in
-// the 64-bit router. DWM is a 64-bit process, so the hosted route serves only 32-bit HostedClients entries.
+// and the rest have one copy for both. Only the UMD paths differ, because a 32-bit process needs 32-bit UMDs:
+// CpuUmdPathWow, HostedUmdPathWow, DxvkUmdPathWow and GpuUmdPathWow. An absent CpuUmdPathWow means bc250d3d.dll next
+// to this DLL (there is no lab path to default to); an absent HostedUmdPathWow means bc250d3d_zink.dll next to this
+// DLL, as in the 64-bit router. DWM is a 64-bit process, so the hosted route serves only 32-bit HostedClients entries.
 #ifdef BC250_ROUTER_TEST_LOADER_OVERRIDES
 static const wchar_t CpuUmdPathValue[] = L"CpuUmdPathWow";
 static const wchar_t HostedUmdPathValue[] = L"HostedUmdPathWow";
+static const wchar_t DxvkUmdPathValue[] = L"DxvkUmdPathWow";
 static const wchar_t GpuUmdPathValue[] = L"GpuUmdPathWow";
 #endif
 static const REGSAM RegistryView = KEY_WOW64_64KEY;
@@ -161,11 +170,16 @@ static const DWORD AppListBytes = 16384;
 // its own switch must take the route that needs nothing of this release.
 enum class Front { Off, Requested, Invalid };
 
+// The DwmUseDxvk switch. Absent takes kDwmUseDxvkDefault; wrong type/size is Invalid and fails safe to zink.
+enum class DwmDxvk { Off, On, Invalid };
+
 struct Config {
     wchar_t cpu[PathChars];
     const char *cpu_source;
     wchar_t hosted[PathChars];
     const char *hosted_source;
+    wchar_t dxvk[PathChars];
+    const char *dxvk_source;
     wchar_t clients[ClientsBytes / sizeof(wchar_t)];
     wchar_t log_directory[PathChars];
     DWORD force_cpu, require_switches;
@@ -173,6 +187,7 @@ struct Config {
     const char *switch_source; // "latched" (InteropLastState), "settings" (older KMD), "latched-invalid", "unreadable"
     Front front;
     bc250front::FrontWddm13 wddm13;
+    DwmDxvk dwm_dxvk;
 };
 
 // The application policy (AppRouter key), read only for processes the desktop decision does not route.
@@ -249,6 +264,7 @@ static void ReadConfig(Config *c)
     // after DWM has loaded the router, so the first start after an install has no key.
     c->front = Front::Requested;
     c->wddm13 = bc250front::FrontWddm13::Follow;
+    c->dwm_dxvk = kDwmUseDxvkDefault ? DwmDxvk::On : DwmDxvk::Off;
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, RouterKey, 0, KEY_QUERY_VALUE | RegistryView, &key) == ERROR_SUCCESS) {
 #ifdef BC250_ROUTER_TEST_LOADER_OVERRIDES
@@ -258,6 +274,17 @@ static void ReadConfig(Config *c)
             // A present but unusable value must not silently pick the default: the hosted load then fails and
             // the route falls back to the CPU UMD, visible in the route line.
             c->hosted_source = IsAbsolute(c->hosted) ? "registry" : "registry-invalid";
+        }
+        switch (ReadText(key, DxvkUmdPathValue, RRF_RT_REG_SZ, c->dxvk, sizeof(c->dxvk))) {
+        case Text::Absent: break;
+        case Text::Value:
+            c->dxvk_source = c->dxvk[0] && IsAbsolute(c->dxvk) ? "registry" : "registry-invalid";
+            if (strcmp(c->dxvk_source, "registry")) c->dxvk[0] = 0;
+            break;
+        case Text::Other:
+            c->dxvk_source = "registry-invalid";
+            c->dxvk[0] = 0;
+            break;
         }
 #endif
         DWORD v = 0;
@@ -279,6 +306,12 @@ static void ReadConfig(Config *c)
         case Dword::Absent: c->wddm13 = bc250front::FrontWddm13::Follow; break;
         case Dword::Value: c->wddm13 = v ? bc250front::FrontWddm13::On : bc250front::FrontWddm13::Off; break;
         case Dword::Other: c->wddm13 = bc250front::FrontWddm13::Off; break;
+        }
+        // Fail safe to hosted zink when DwmUseDxvk has the wrong type or size.
+        switch (ReadDword(key, L"DwmUseDxvk", &v)) {
+        case Dword::Absent: c->dwm_dxvk = kDwmUseDxvkDefault ? DwmDxvk::On : DwmDxvk::Off; break;
+        case Dword::Value: c->dwm_dxvk = v ? DwmDxvk::On : DwmDxvk::Off; break;
+        case Dword::Other: c->dwm_dxvk = DwmDxvk::Invalid; break;
         }
         DWORD bytes = ClientsBytes;
         if (RegGetValueW(key, nullptr, L"HostedClients", RRF_RT_REG_MULTI_SZ, nullptr, c->clients, &bytes) != ERROR_SUCCESS)
@@ -307,6 +340,22 @@ static void ReadConfig(Config *c)
         else {
             c->hosted[0] = 0;
             c->hosted_source = "unavailable";
+        }
+    }
+    if (!c->dxvk_source) {
+        // Resolve the DXVK D3D11 UMD relative to this router's package directory, completely independent of AppRouter.
+        wchar_t dir[PathChars], candidate[PathChars];
+        ModuleDirectory(dir, PathChars);
+        if (dir[0] && _snwprintf_s(candidate, PathChars, _TRUNCATE, L"%ls\\%ls", dir, AMDGPU_APP_UMD_RELATIVE) > 0) {
+            const DWORD n = GetFullPathNameW(candidate, PathChars, c->dxvk, nullptr);
+            if (n && n < PathChars) c->dxvk_source = "router-directory";
+            else {
+                c->dxvk[0] = 0;
+                c->dxvk_source = "unavailable";
+            }
+        } else {
+            c->dxvk[0] = 0;
+            c->dxvk_source = "unavailable";
         }
     }
     const RouterKmdState kmd = ReadRouterKmdState();
@@ -425,22 +474,41 @@ static void WriteRouteLine(const wchar_t *directory, const wchar_t *exe, const c
     CloseHandle(f);
 }
 
-// The desktop line. Every field of router 5BBEB783 is in the same place with the same spelling, and M15.14
-// appends columns at the end only (front=, then record=), so the kit's parser keeps working and an older log and
-// a newer one differ by the last fields.
-static void Report(const Config &c, const wchar_t *exe, const char *entry, const Decision &d, HRESULT hostedHr,
-                   bool fellBack, const wchar_t *module, HRESULT hr, const char *front, const char *record,
-                   const char *kmd)
+static const char *RouteWord(Route r)
+{
+    switch (r) {
+    case Route::Cpu: return "cpu";
+    case Route::Hosted: return "hosted";
+    case Route::Dxvk: return "dxvk";
+    }
+    return "cpu";
+}
+
+static const char *DwmDxvkWord(DwmDxvk d)
+{
+    switch (d) {
+    case DwmDxvk::Off: return "0";
+    case DwmDxvk::On: return "1";
+    case DwmDxvk::Invalid: return "invalid";
+    }
+    return "invalid";
+}
+
+// The desktop line. Every field of router 5BBEB783 is in the same place with the same spelling, and newer fields
+// are appended at the end only (front=, record=, kmd=, then dwm_dxvk=, dxvk_hr=), so existing parsers keep working.
+static void Report(const Config &c, const wchar_t *exe, const char *entry, const Decision &d, Route actual,
+                   HRESULT hostedHr, HRESULT dxvkHr, bool fellBack, const wchar_t *module, HRESULT hr,
+                   const char *front, const char *record, const char *kmd)
 {
     char line[2048];
     int n = _snprintf_s(line, _TRUNCATE,
         "bc250d3d_router pid=%lu exe=%ls entry=%s route=%s reason=%s fallback=%u hosted_hr=%08lx hr=%08lx module=%ls "
         "cpu_source=%s hosted_source=%s force_cpu=%lu require_switches=%lu switch_source=%s blit=%u interop=%u "
-        "front=%s record=%s kmd=%s\n",
-        GetCurrentProcessId(), exe, entry, d.route == Route::Hosted && !fellBack ? "hosted" : "cpu",
+        "front=%s record=%s kmd=%s dwm_dxvk=%s dxvk_hr=%08lx\n",
+        GetCurrentProcessId(), exe, entry, RouteWord(actual),
         ReasonName(d.reason), fellBack ? 1u : 0u, (unsigned long)hostedHr, (unsigned long)hr, module,
         c.cpu_source, c.hosted_source, c.force_cpu, c.require_switches, c.switch_source, c.blit_on ? 1u : 0u,
-        c.interop_on ? 1u : 0u, front, record, kmd);
+        c.interop_on ? 1u : 0u, front, record, kmd, DwmDxvkWord(c.dwm_dxvk), (unsigned long)dxvkHr);
     if (n < 0) n = (int)strlen(line);
     WriteRouteLine(c.log_directory, exe, line, n);
 }
@@ -501,21 +569,121 @@ static bc250router::CompositorKmt RouterCompositorKmt() { return {FixtureOpen, F
 static bc250router::CompositorKmt RouterCompositorKmt() { return bc250router::SystemCompositorKmt(); }
 #endif
 
+static const char *TellCompositorHandle(const wchar_t *exe, HANDLE rtAdapter, PFND3DDDI_QUERYADAPTERINFOCB query,
+                                        unsigned route, char *word, size_t chars)
+{
+    if (_wcsicmp(exe, L"dwm.exe")) return "none";
+    return bc250router::ReportCompositor(rtAdapter, query, RouterCompositorKmt(), route, GetCurrentProcessId(), word,
+                                         chars);
+}
+
 static const char *TellCompositor(const wchar_t *exe, const D3D10DDIARG_OPENADAPTER *args, unsigned route, char *word,
                                   size_t chars)
 {
-    if (_wcsicmp(exe, L"dwm.exe")) return "none";
     const PFND3DDDI_QUERYADAPTERINFOCB query =
         args->pAdapterCallbacks ? args->pAdapterCallbacks->pfnQueryAdapterInfoCb : nullptr;
-    return bc250router::ReportCompositor(args->hRTAdapter.handle, query, RouterCompositorKmt(), route,
-                                         GetCurrentProcessId(), word, chars);
+    return TellCompositorHandle(exe, args->hRTAdapter.handle, query, route, word, chars);
 }
 
 // The record's word for a desktop decision that ended on the CPU UMD.
 static unsigned CpuRouteWord(const Decision &d)
 {
-    if (d.route == Route::Hosted) return BC250_DESKTOP_ROUTE_FALLBACK; // the hosted open failed
+    if (d.route == Route::Hosted || d.route == Route::Dxvk) return BC250_DESKTOP_ROUTE_FALLBACK; // the GPU open failed
     return d.reason == Reason::KillSwitch ? BC250_DESKTOP_ROUTE_KILL_SWITCH : BC250_DESKTOP_ROUTE_SWITCHES_OFF;
+}
+
+// Lightweight adapter-only observer for dwm.exe on Route::Dxvk: wraps only pfnCreateDevice and pfnCloseAdapter so
+// that a failed DXVK CreateDevice latches process-local g_dwm_dxvk_device_failed and immediately switches the
+// compositor report and desktop-route record to BC250_DESKTOP_ROUTE_FALLBACK before dwm.exe retries OpenAdapter10_2.
+static volatile LONG g_dwm_dxvk_device_failed;
+
+struct DxvkAdapterObserver {
+    void *drv_adapter;
+    HANDLE rt_adapter;
+    PFND3DDDI_QUERYADAPTERINFOCB query_cb;
+    PFND3D10DDI_CREATEDEVICE create_device;
+    PFND3D10DDI_CLOSEADAPTER close_adapter;
+    bool used;
+};
+
+static SRWLOCK DxvkObserverLock = SRWLOCK_INIT;
+static DxvkAdapterObserver DxvkObservers[16];
+
+static HRESULT APIENTRY DxvkObservedCreateDevice(D3D10DDI_HADAPTER hAdapter, D3D10DDIARG_CREATEDEVICE *pCreateData)
+{
+    PFND3D10DDI_CREATEDEVICE create = nullptr;
+    HANDLE rtAdapter = nullptr;
+    PFND3DDDI_QUERYADAPTERINFOCB queryCb = nullptr;
+    AcquireSRWLockShared(&DxvkObserverLock);
+    for (size_t i = 0; i < ARRAYSIZE(DxvkObservers); ++i) {
+        if (DxvkObservers[i].used && DxvkObservers[i].drv_adapter == hAdapter.pDrvPrivate) {
+            create = DxvkObservers[i].create_device;
+            rtAdapter = DxvkObservers[i].rt_adapter;
+            queryCb = DxvkObservers[i].query_cb;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&DxvkObserverLock);
+    if (!create) return E_UNEXPECTED;
+    const HRESULT hr = create(hAdapter, pCreateData);
+    if (FAILED(hr)) {
+        InterlockedExchange(&g_dwm_dxvk_device_failed, 1);
+        char kmdWord[48];
+        char recordWord[32];
+        const char *kmd = TellCompositorHandle(L"dwm.exe", rtAdapter, queryCb, BC250_DESKTOP_ROUTE_FALLBACK, kmdWord,
+                                               sizeof(kmdWord));
+        const char *record = PublishRoute(L"dwm.exe", BC250_DESKTOP_ROUTE_FALLBACK, hr, recordWord, sizeof(recordWord));
+        char note[256];
+        _snprintf_s(note, _TRUNCATE,
+                    "bc250d3d_router dwm dxvk CreateDevice failed hr=%08lx kmd=%s record=%s\n",
+                    (unsigned long)hr, kmd, record);
+        OutputDebugStringA(note);
+    }
+    return hr;
+}
+
+static HRESULT APIENTRY DxvkObservedCloseAdapter(D3D10DDI_HADAPTER hAdapter)
+{
+    PFND3D10DDI_CLOSEADAPTER close = nullptr;
+    AcquireSRWLockExclusive(&DxvkObserverLock);
+    for (size_t i = 0; i < ARRAYSIZE(DxvkObservers); ++i) {
+        if (DxvkObservers[i].used && DxvkObservers[i].drv_adapter == hAdapter.pDrvPrivate) {
+            close = DxvkObservers[i].close_adapter;
+            ZeroMemory(&DxvkObservers[i], sizeof(DxvkObservers[i]));
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&DxvkObserverLock);
+    return close ? close(hAdapter) : S_OK;
+}
+
+static void InstallDxvkObserver(D3D10DDIARG_OPENADAPTER *args)
+{
+    if (!args || !args->hAdapter.pDrvPrivate || !args->pAdapterFuncs || !args->pAdapterFuncs->pfnCreateDevice ||
+        !args->pAdapterFuncs->pfnCloseAdapter)
+        return;
+    const PFND3DDDI_QUERYADAPTERINFOCB queryCb =
+        args->pAdapterCallbacks ? args->pAdapterCallbacks->pfnQueryAdapterInfoCb : nullptr;
+    AcquireSRWLockExclusive(&DxvkObserverLock);
+    size_t slot = ARRAYSIZE(DxvkObservers);
+    for (size_t i = 0; i < ARRAYSIZE(DxvkObservers); ++i) {
+        if (DxvkObservers[i].used && DxvkObservers[i].drv_adapter == args->hAdapter.pDrvPrivate) {
+            slot = i;
+            break;
+        }
+        if (!DxvkObservers[i].used && slot == ARRAYSIZE(DxvkObservers)) slot = i;
+    }
+    if (slot < ARRAYSIZE(DxvkObservers)) {
+        DxvkObservers[slot].drv_adapter = args->hAdapter.pDrvPrivate;
+        DxvkObservers[slot].rt_adapter = args->hRTAdapter.handle;
+        DxvkObservers[slot].query_cb = queryCb;
+        DxvkObservers[slot].create_device = args->pAdapterFuncs->pfnCreateDevice;
+        DxvkObservers[slot].close_adapter = args->pAdapterFuncs->pfnCloseAdapter;
+        DxvkObservers[slot].used = true;
+        args->pAdapterFuncs->pfnCreateDevice = DxvkObservedCreateDevice;
+        args->pAdapterFuncs->pfnCloseAdapter = DxvkObservedCloseAdapter;
+    }
+    ReleaseSRWLockExclusive(&DxvkObserverLock);
 }
 
 // What the front column says, and what the words mean:
@@ -630,7 +798,8 @@ static HRESULT ForwardApp(const Config &c, const wchar_t *image, const wchar_t *
                                            ? DesktopRecord::Unknown
                                        : record.route == BC250_DESKTOP_ROUTE_GPU ? DesktopRecord::Gpu
                                                                                  : DesktopRecord::Cpu;
-        in.desktop_gpu = DesktopAdmitsGpu({exe, c.clients, c.force_cpu, c.require_switches, c.blit_on, c.interop_on},
+        in.desktop_gpu = DesktopAdmitsGpu({exe, c.clients, c.force_cpu, c.require_switches, c.blit_on, c.interop_on,
+                                           c.dwm_dxvk == DwmDxvk::On, true},
                                           recorded);
         RouterStartState s = {};
         if (in.desktop_gpu) {
@@ -709,30 +878,54 @@ static HRESULT Forward(const char *entry, D3D10DDIARG_OPENADAPTER *args, size_t 
     wchar_t exeBuffer[PathChars];
     exeBuffer[0] = 0;
     const wchar_t *exe = ExeBase(exeBuffer, PathChars); // exeBuffer keeps the full image path
-    const Decision d = Decide({exe, c.clients, c.force_cpu, c.require_switches, c.blit_on, c.interop_on});
+    const bool entry_10_2 = !strcmp(entry, "OpenAdapter10_2");
+    const bool isDwm = !_wcsicmp(exe, L"dwm.exe");
+    const bool dwmDxvkFailed = isDwm && InterlockedCompareExchange(&g_dwm_dxvk_device_failed, 0, 0) != 0;
+    const Decision d = Decide({exe, c.clients, c.force_cpu, c.require_switches, c.blit_on, c.interop_on,
+                               c.dwm_dxvk == DwmDxvk::On && !dwmDxvkFailed, entry_10_2});
     if (d.reason == Reason::NotHostedClient) return ForwardApp(c, exeBuffer, exe, entry, args, tableBytes);
-    // Desktop: dwm.exe and HostedClients, as router 5BBEB783.
+    // Desktop: dwm.exe and HostedClients.
+    HRESULT dxvkHr = S_FALSE;   // not tried
     HRESULT hostedHr = S_FALSE; // not tried
     char recordWord[32];
     char kmdWord[48];
-    if (d.route == Route::Hosted) {
+    if (d.route == Route::Dxvk) {
+        // Attempt 1: direct load of the DXVK D3D11 UMD (natively WDDM 2.9 / D3D11_1+; no front).
+        dxvkHr = TryGpu(c.dxvk, entry, args, tableBytes);
+        if (SUCCEEDED(dxvkHr)) {
+            if (isDwm) InstallDxvkObserver(args);
+            const char *kmd = TellCompositor(exe, args, BC250_DESKTOP_ROUTE_GPU, kmdWord, sizeof(kmdWord));
+            Report(c, exe, entry, d, Route::Dxvk, hostedHr, dxvkHr, false, c.dxvk, dxvkHr, "native",
+                   PublishRoute(exe, BC250_DESKTOP_ROUTE_GPU, dxvkHr, recordWord, sizeof(recordWord)), kmd);
+            return dxvkHr;
+        }
+        // Attempt 2: DXVK OpenAdapter10_2 failed (TryGpu restored *args and adapter table); fall back to hosted zink.
+        hostedHr = TryGpu(c.hosted, entry, args, tableBytes);
+        if (SUCCEEDED(hostedHr)) {
+            const char *front = InstallFront(c, entry, args, exe);
+            const char *kmd = TellCompositor(exe, args, BC250_DESKTOP_ROUTE_GPU, kmdWord, sizeof(kmdWord));
+            Report(c, exe, entry, d, Route::Hosted, hostedHr, dxvkHr, true, c.hosted, hostedHr, front,
+                   PublishRoute(exe, BC250_DESKTOP_ROUTE_GPU, hostedHr, recordWord, sizeof(recordWord)), kmd);
+            return hostedHr;
+        }
+    } else if (d.route == Route::Hosted) {
         hostedHr = TryGpu(c.hosted, entry, args, tableBytes);
         if (SUCCEEDED(hostedHr)) {
             // The front goes on only after the hosted open succeeded, so the hosted table it saves is the
             // real one and a failed hosted open still restores the caller's table untouched (TryGpu).
             const char *front = InstallFront(c, entry, args, exe);
             const char *kmd = TellCompositor(exe, args, BC250_DESKTOP_ROUTE_GPU, kmdWord, sizeof(kmdWord));
-            Report(c, exe, entry, d, hostedHr, false, c.hosted, hostedHr, front,
+            Report(c, exe, entry, d, Route::Hosted, hostedHr, dxvkHr, false, c.hosted, hostedHr, front,
                    PublishRoute(exe, BC250_DESKTOP_ROUTE_GPU, hostedHr, recordWord, sizeof(recordWord)), kmd);
             return hostedHr;
         }
     }
-    // The CPU compositor is reported before the CPU UMD opens the adapter, so that the textures of its windows are
-    // created with the CPU view. TryGpu restored the caller's arguments, so the adapter callbacks are the runtime's.
+    // Attempt 3 (or CPU route by policy): report CPU compositor before the CPU UMD opens the adapter, so that the
+    // textures of its windows are created with the CPU view. TryGpu restored the caller's arguments.
     const char *kmd = TellCompositor(exe, args, CpuRouteWord(d), kmdWord, sizeof(kmdWord));
     const HRESULT hr = ForwardCpu(c, entry, args);
-    Report(c, exe, entry, d, hostedHr, d.route == Route::Hosted, c.cpu, hr,
-           c.front == Front::Invalid ? "invalid" : c.front == Front::Requested ? "unavailable" : "off",
+    Report(c, exe, entry, d, Route::Cpu, hostedHr, dxvkHr, d.route == Route::Hosted || d.route == Route::Dxvk, c.cpu,
+           hr, c.front == Front::Invalid ? "invalid" : c.front == Front::Requested ? "unavailable" : "off",
            PublishRoute(exe, CpuRouteWord(d), hostedHr, recordWord, sizeof(recordWord)), kmd);
     return hr;
 }

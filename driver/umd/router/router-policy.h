@@ -2,8 +2,8 @@
 // Route decisions of bc250d3d_router.dll, free of I/O so that the host tests can drive them directly.
 //
 // Two independent decisions, taken in this order for every OpenAdapter call:
-//  1. Desktop (unchanged from router 5BBEB783): dwm.exe and HostedClients go to the hosted GPU UMD or, by the kill
-//     switch or the KMD switches, to the CPU UMD. Decide() below.
+//  1. Desktop: dwm.exe and HostedClients go to the DXVK D3D11 UMD (when DesktopRouter DwmUseDxvk is enabled on
+//     OpenAdapter10_2), to the hosted GPU UMD, or, by the kill switch or the KMD switches, to the CPU UMD. Decide().
 //  2. Applications (every process the desktop decision calls NotHostedClient): the AppRouter policy chooses between
 //     the application GPU UMD (the DXVK-based amdgpu_wddm_d3d11.dll) and the CPU UMD. DecideApp() below.
 #pragma once
@@ -11,13 +11,17 @@
 
 namespace bc250router {
 
-enum class Route { Cpu, Hosted };
+// Phase 1 default for DesktopRouter\DwmUseDxvk (opt-in for lab A/B; flip to true for GA).
+constexpr bool kDwmUseDxvkDefault = false;
+
+enum class Route { Cpu, Hosted, Dxvk };
 
 enum class Reason {
     NotHostedClient,  // the process is neither dwm.exe nor a HostedClients entry
     KillSwitch,       // DesktopRouter DwmForceCpu is a DWORD other than 0
     SwitchesOff,      // RequireKmdSwitches is on and the two KMD desktop switches are not both 1
     Hosted,           // all conditions met: the hosted GPU UMD
+    Dxvk,             // all conditions met with DwmUseDxvk on OpenAdapter10_2: the DXVK D3D11 UMD
 };
 
 // Everything the decision reads, as the router found it for one OpenAdapter call.
@@ -28,6 +32,8 @@ struct Inputs {
     unsigned long require_switches; // RequireKmdSwitches; absent = 1
     bool blit_on;                   // EnableGpuPresentBlit is a DWORD equal to 1
     bool interop_on;                // EnableCddDwmInterop is a DWORD equal to 1
+    bool dwm_use_dxvk = false;      // DwmUseDxvk enabled and not latched off by CreateDevice failure
+    bool entry_10_2 = true;         // the call is OpenAdapter10_2 (DXVK exports OpenAdapter10_2 only)
 };
 
 struct Decision {
@@ -56,6 +62,7 @@ inline Decision Decide(const Inputs &in)
     if (!IsHostedClient(in.exe_base, in.hosted_clients)) return {Route::Cpu, Reason::NotHostedClient};
     if (in.force_cpu) return {Route::Cpu, Reason::KillSwitch};
     if (in.require_switches && !(in.blit_on && in.interop_on)) return {Route::Cpu, Reason::SwitchesOff};
+    if (in.dwm_use_dxvk && in.entry_10_2) return {Route::Dxvk, Reason::Dxvk};
     return {Route::Hosted, Reason::Hosted};
 }
 
@@ -66,6 +73,7 @@ inline const char *ReasonName(Reason r)
     case Reason::KillSwitch: return "kill-switch";
     case Reason::SwitchesOff: return "kmd-switches-off";
     case Reason::Hosted: return "hosted";
+    case Reason::Dxvk: return "dxvk";
     }
     return "unknown";
 }
@@ -198,7 +206,8 @@ inline bool DesktopAdmitsGpu(const Inputs &desktop, DesktopRecord record)
 {
     Inputs dwm = desktop;
     dwm.exe_base = L"dwm.exe";
-    return Decide(dwm).route == Route::Hosted && record != DesktopRecord::Cpu;
+    const Route r = Decide(dwm).route;
+    return (r == Route::Hosted || r == Route::Dxvk) && record != DesktopRecord::Cpu;
 }
 
 // The start gate, from two values of the kernel driver's state that every process can read

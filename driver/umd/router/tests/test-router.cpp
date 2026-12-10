@@ -97,6 +97,19 @@ static void ProtectedTests()
     CHECK(!DesktopAdmitsGpu({L"logonui.exe", nullptr, 1, 1, true, true}, DesktopRecord::Gpu), "kill switch admits");
     CHECK(!DesktopAdmitsGpu({L"logonui.exe", nullptr, 0, 1, true, false}, DesktopRecord::Unknown), "switches off admit");
     CHECK(DesktopAdmitsGpu({L"logonui.exe", nullptr, 0, 0, false, false}, DesktopRecord::Unknown), "switches not required");
+    // DWM-on-DXVK: Route::Dxvk is a GPU desktop route, so DesktopAdmitsGpu admits logon images when DwmUseDxvk=1.
+    const Inputs dxvkOpen = {L"logonui.exe", nullptr, 0, 1, true, true, true, true};
+    CHECK(DesktopAdmitsGpu(dxvkOpen, DesktopRecord::Gpu) && DesktopAdmitsGpu(dxvkOpen, DesktopRecord::Unknown),
+          "desktop dxvk open");
+    CHECK(!DesktopAdmitsGpu(dxvkOpen, DesktopRecord::Cpu), "a CPU record (fallback) admits under dxvk");
+    CHECK(!DesktopAdmitsGpu({L"logonui.exe", nullptr, 1, 1, true, true, true, true}, DesktopRecord::Gpu),
+          "kill switch admits under dxvk");
+    CHECK(!DesktopAdmitsGpu({L"logonui.exe", nullptr, 0, 1, true, false, true, true}, DesktopRecord::Unknown),
+          "switches off admit under dxvk");
+    CHECK(DesktopAdmitsGpu({L"logonui.exe", nullptr, 0, 0, false, false, true, true}, DesktopRecord::Unknown),
+          "switches not required under dxvk");
+    CHECK(DesktopAdmitsGpu({L"logonui.exe", nullptr, 0, 1, true, true, true, false}, DesktopRecord::Gpu),
+          "entry_10_2=false still yields hosted GPU route");
 
     // The decision. Gates open: gpu-default, confirmed start, clear latch.
     const AppMode Al = AppMode::Allowlist, Gd = AppMode::GpuDefault;
@@ -225,6 +238,38 @@ static void PolicyTests()
         Decision d = Decide({c.exe, c.clients, c.force, c.require, c.blit, c.interop});
         CHECK(d.route == c.route && d.reason == c.reason, "exe=%ls force=%lu require=%lu blit=%d interop=%d got %s",
               c.exe ? c.exe : L"(null)", c.force, c.require, c.blit, c.interop, ReasonName(d.reason));
+    }
+    CHECK(!kDwmUseDxvkDefault, "Phase 1 default for DwmUseDxvk must be false");
+    CHECK(!strcmp(ReasonName(Reason::Dxvk), "dxvk"), "ReasonName(Dxvk)=%s", ReasonName(Reason::Dxvk));
+    // Exhaustive DwmUseDxvk x DwmForceCpu x RequireKmdSwitches x KMD switches x entry_10_2 matrix.
+    const wchar_t *matrixExes[] = {L"dwm.exe", L"probe.exe", L"explorer.exe"};
+    for (const wchar_t *exe : matrixExes) {
+        const bool hostedClient = !_wcsicmp(exe, L"dwm.exe") || !_wcsicmp(exe, L"probe.exe");
+        for (int useDxvk = 0; useDxvk <= 1; ++useDxvk)
+            for (unsigned long force = 0; force <= 1; ++force)
+                for (unsigned long req = 0; req <= 1; ++req)
+                    for (int blit = 0; blit <= 1; ++blit)
+                        for (int interop = 0; interop <= 1; ++interop)
+                            for (int e102 = 0; e102 <= 1; ++e102) {
+                                const Decision got = Decide({exe, clients, force, req, blit != 0, interop != 0,
+                                                             useDxvk != 0, e102 != 0});
+                                Route wantRoute;
+                                Reason wantReason;
+                                if (!hostedClient) {
+                                    wantRoute = Route::Cpu; wantReason = Reason::NotHostedClient;
+                                } else if (force) {
+                                    wantRoute = Route::Cpu; wantReason = Reason::KillSwitch;
+                                } else if (req && !(blit && interop)) {
+                                    wantRoute = Route::Cpu; wantReason = Reason::SwitchesOff;
+                                } else if (useDxvk && e102) {
+                                    wantRoute = Route::Dxvk; wantReason = Reason::Dxvk;
+                                } else {
+                                    wantRoute = Route::Hosted; wantReason = Reason::Hosted;
+                                }
+                                CHECK(got.route == wantRoute && got.reason == wantReason,
+                                      "matrix exe=%ls dxvk=%d force=%lu req=%lu blit=%d interop=%d e102=%d got %s",
+                                      exe, useDxvk, force, req, blit, interop, e102, ReasonName(got.reason));
+                            }
     }
 
     // Application policy.
@@ -473,11 +518,19 @@ static const wchar_t GraphicsKey[] = L"SOFTWARE\\amdgpu-wddm\\Graphics"; // app-
 // The UMD path values of the router under test and of the other bitness (router.cpp, BD-064): a 32-bit router reads
 // CpuUmdPathWow, HostedUmdPathWow and GpuUmdPathWow and must ignore the 64-bit names, and the other way round.
 #ifdef _WIN64
-static const wchar_t CpuUmdPathName[] = L"CpuUmdPath", HostedUmdPathName[] = L"HostedUmdPath", GpuUmdPathName[] = L"GpuUmdPath";
-static const wchar_t OtherCpuUmdPathName[] = L"CpuUmdPathWow", OtherGpuUmdPathName[] = L"GpuUmdPathWow";
+static const wchar_t CpuUmdPathName[] = L"CpuUmdPath", HostedUmdPathName[] = L"HostedUmdPath",
+                     DxvkUmdPathName[] = L"DxvkUmdPath", GpuUmdPathName[] = L"GpuUmdPath";
+static const wchar_t OtherCpuUmdPathName[] = L"CpuUmdPathWow", OtherDxvkUmdPathName[] = L"DxvkUmdPathWow",
+                     OtherGpuUmdPathName[] = L"GpuUmdPathWow";
+static const wchar_t HostedUmdRel[] = L"router\\bc250d3d_zink.dll";
+static const wchar_t RelocatedDxvkRel[] = L"relocated\\d3d11\\amdgpu_wddm_d3d11.dll";
 #else
-static const wchar_t CpuUmdPathName[] = L"CpuUmdPathWow", HostedUmdPathName[] = L"HostedUmdPathWow", GpuUmdPathName[] = L"GpuUmdPathWow";
-static const wchar_t OtherCpuUmdPathName[] = L"CpuUmdPath", OtherGpuUmdPathName[] = L"GpuUmdPath";
+static const wchar_t CpuUmdPathName[] = L"CpuUmdPathWow", HostedUmdPathName[] = L"HostedUmdPathWow",
+                     DxvkUmdPathName[] = L"DxvkUmdPathWow", GpuUmdPathName[] = L"GpuUmdPathWow";
+static const wchar_t OtherCpuUmdPathName[] = L"CpuUmdPath", OtherDxvkUmdPathName[] = L"DxvkUmdPath",
+                     OtherGpuUmdPathName[] = L"GpuUmdPath";
+static const wchar_t HostedUmdRel[] = L"router\\bc250d3d_zink32.dll";
+static const wchar_t RelocatedDxvkRel[] = L"relocated\\d3d11\\amdgpu_wddm_d3d1132.dll";
 #endif
 
 static void SetSz(const wchar_t *key, const wchar_t *name, const std::wstring &v)
@@ -4154,6 +4207,330 @@ static void Child(const std::string &s)
             CHECK(o.hr == S_OK && o.tag == CpuTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
             CHECK(Has(log, "route=cpu reason=app-allowed fallback=1 gpu_hr=887a0004 hr=00000000"), "route log: %s", log.c_str());
         }
+    }
+
+    // DWM-on-DXVK routing: DesktopRouter\DwmUseDxvk, direct load without the D3D11_1 front, 2-tier fallback
+    // (DXVK -> hosted zink -> CPU), adapter-only CreateDevice/CloseAdapter observer, and package-relative resolution.
+    else if (s == "dwm-dxvk-absent" || s == "dwm-dxvk-zero" || s == "dwm-dxvk-wrong-type") {
+        RouterBase(false); Switches(true, true);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        if (s == "dwm-dxvk-zero") SetDw(RouterKey, L"DwmUseDxvk", 0);
+        if (s == "dwm-dxvk-wrong-type") SetSz(RouterKey, L"DwmUseDxvk", L"1");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == HostedTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(HostedUmdRel) && !Loaded(L"app\\amdgpu_wddm_d3d11.dll") && !Loaded(L"cpu\\bc250d3d.dll"), "modules");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        const char *wantDxvk = s == "dwm-dxvk-wrong-type" ? "dwm_dxvk=invalid dxvk_hr=00000001"
+                                                           : "dwm_dxvk=0 dxvk_hr=00000001";
+        CHECK(Has(log, "route=hosted reason=hosted fallback=0 hosted_hr=00000000 hr=00000000") &&
+              Has(log, "front=on record=published kmd=gpu-0 ") && Has(log, wantDxvk),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-on") {
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, OtherDxvkUmdPathName, Layout + L"\\fail\\fake-fail.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        HMODULE r = LoadAt(L"router\\bc250d3d_router.dll");
+        Opened o = Open(r, "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == AppTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(L"app\\amdgpu_wddm_d3d11.dll") && !Loaded(HostedUmdRel) && !Loaded(L"cpu\\bc250d3d.dll") &&
+              !Loaded(L"fail\\fake-fail.dll"), "modules");
+        // No D3D11_1 front installed: GetSupportedVersions returns the double's own count (2), not 3 or 4.
+        UINT32 count = 0;
+        CHECK(o.funcs.pfnGetSupportedVersions && o.funcs.pfnGetSupportedVersions(o.adapter, &count, nullptr) == S_OK &&
+              count == 2, "versions count=%u (expected 2 without front)", count);
+        CHECK(!Exists(Layout + L"\\routelogs\\front-" + ExeBase() + L"-" + std::to_wstring(GetCurrentProcessId()) +
+                      L".log"), "front log created on DXVK route");
+        // Observer forwards CreateDevice (preserving non-S_OK success) and CloseAdapter cleanly.
+        std::vector<BYTE> devMem(512, 0);
+        D3D10DDI_DEVICEFUNCS devFuncs = {};
+        D3D10DDIARG_CREATEDEVICE cd = {};
+        cd.Interface = D3D10_0_DDI_INTERFACE_VERSION;
+        cd.Version = D3D10_0_DDI_SUPPORTED & 0xFFFFFFFF;
+        cd.hDrvDevice.pDrvPrivate = devMem.data();
+        cd.pDeviceFuncs = &devFuncs;
+        CHECK(o.funcs.pfnCreateDevice && o.funcs.pfnCreateDevice(o.adapter, &cd) == DXGI_STATUS_NO_REDIRECTION,
+              "CreateDevice did not preserve DXGI_STATUS_NO_REDIRECTION");
+        CHECK(o.funcs.pfnCloseAdapter && o.funcs.pfnCloseAdapter(o.adapter) == S_OK, "CloseAdapter");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        CHECK(RuleOverRecord() == BC250_SCANOUT_PRIMARY_ADMITTED, "rule over GPU record");
+        // Any non-zero REG_DWORD value enables DwmUseDxvk.
+        SetDw(RouterKey, L"DwmUseDxvk", 2);
+        Opened o2 = Open(r, "OpenAdapter10_2");
+        CHECK(o2.hr == S_OK && o2.tag == AppTag102, "DwmUseDxvk=2 hr=%08lx tag=%llu", o2.hr, (unsigned long long)o2.tag);
+        if (o2.funcs.pfnCloseAdapter) CHECK(o2.funcs.pfnCloseAdapter(o2.adapter) == S_OK, "CloseAdapter 2");
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "route=dxvk reason=dxvk fallback=0 hosted_hr=00000001 hr=00000000") &&
+              Has(log, "front=native record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=00000000"),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-kill-switch" || s == "dwm-dxvk-switches-off") {
+        RouterBase(false);
+        Switches(true, s != "dwm-dxvk-switches-off");
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        if (s == "dwm-dxvk-kill-switch") SetDw(RouterKey, L"DwmForceCpu", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == CpuTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(!Loaded(L"app\\amdgpu_wddm_d3d11.dll") && !Loaded(HostedUmdRel), "GPU UMD loaded");
+        const unsigned wantRec = s == "dwm-dxvk-kill-switch" ? BC250_DESKTOP_ROUTE_KILL_SWITCH
+                                                              : BC250_DESKTOP_ROUTE_SWITCHES_OFF;
+        CheckRecord(wantRec, S_FALSE, 1);
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        const char *wantReason = s == "dwm-dxvk-kill-switch" ? "route=cpu reason=kill-switch fallback=0 hosted_hr=00000001"
+                                                              : "route=cpu reason=kmd-switches-off fallback=0 hosted_hr=00000001";
+        CHECK(Has(log, wantReason) && Has(log, "front=unavailable record=published kmd=cpu-0 dwm_dxvk=1 dxvk_hr=00000001"),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-openadapter10") {
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10");
+        CHECK(o.hr == S_OK && o.tag == HostedTag10, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(HostedUmdRel) && !Loaded(L"app\\amdgpu_wddm_d3d11.dll"), "modules");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "entry=OpenAdapter10 route=hosted reason=hosted fallback=0 hosted_hr=00000000 hr=00000000") &&
+              Has(log, "front=unavailable record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=00000001"),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-hosted-client") {
+        RouterBase(true); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == AppTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(L"app\\amdgpu_wddm_d3d11.dll") && !Loaded(HostedUmdRel) && !Loaded(L"cpu\\bc250d3d.dll"), "modules");
+        UINT32 count = 0;
+        CHECK(o.funcs.pfnGetSupportedVersions && o.funcs.pfnGetSupportedVersions(o.adapter, &count, nullptr) == S_OK &&
+              count == 2, "versions count=%u", count);
+        bc250_desktop_route record;
+        const unsigned status = ReadRecord(&record);
+        CHECK(status != BC250_DESKTOP_ROUTE_READ_OK || record.pid != GetCurrentProcessId(),
+              "a HostedClients entry wrote the record");
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "route=dxvk reason=dxvk fallback=0 hosted_hr=00000001 hr=00000000") &&
+              Has(log, "front=native record=none kmd=none dwm_dxvk=1 dxvk_hr=00000000"),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-ignores-approuter") {
+        // DesktopRouter\DwmUseDxvk is completely independent of AppRouter (Mode=cpu, Deny, GpuUmdPath, RenderOnCpu).
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        AppBase(L"cpu", L"fail\\fake-fail.dll");
+        SetMulti(AppKey, L"Deny", {L"dwm.exe"});
+        SetDw(GraphicsKey, L"RenderOnCpu", 1);
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == AppTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(L"app\\amdgpu_wddm_d3d11.dll") && !Loaded(L"fail\\fake-fail.dll") && !Loaded(HostedUmdRel),
+              "modules");
+        CHECK(!Exists(RouteLog(Layout + L"\\applogs")), "desktop line written to AppRouter log dir");
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "route=dxvk reason=dxvk fallback=0 hosted_hr=00000001 hr=00000000") &&
+              Has(log, "front=native record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=00000000") &&
+              !Has(log, "app_mode="), "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-fallback-to-zink" || s == "dwm-dxvk-no-export") {
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        const std::wstring badDxvk = s == "dwm-dxvk-no-export" ? L"\\app-noexport\\amdgpu_wddm_d3d11.dll"
+                                                               : L"\\fail\\fake-fail.dll";
+        SetSz(RouterKey, DxvkUmdPathName, Layout + badDxvk);
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        // E_UNEXPECTED would mean TryGpu did not restore *args / adapter table after the failed DXVK attempt.
+        CHECK(o.hr == S_OK && o.tag == HostedTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(HostedUmdRel) && !Loaded(L"cpu\\bc250d3d.dll"), "modules");
+        // Front is installed on the zink fallback: GetSupportedVersions adds D3D11_1 (2 + 1 = 3).
+        UINT32 count = 0;
+        CHECK(o.funcs.pfnGetSupportedVersions && o.funcs.pfnGetSupportedVersions(o.adapter, &count, nullptr) == S_OK &&
+              count == 3, "zink fallback versions count=%u (expected 3 with front)", count);
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        const char *wantDxvkHr = s == "dwm-dxvk-no-export" ? "dwm_dxvk=1 dxvk_hr=80004002"
+                                                            : "dwm_dxvk=1 dxvk_hr=80004005";
+        CHECK(Has(log, "route=hosted reason=dxvk fallback=1 hosted_hr=00000000 hr=00000000") &&
+              Has(log, "front=on record=published kmd=gpu-0 ") && Has(log, wantDxvkHr),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-fallback-to-cpu") {
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\fail\\fake-fail.dll");
+        SetSz(RouterKey, HostedUmdPathName, Layout + L"\\fail\\fake-fail.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == CpuTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CheckRecord(BC250_DESKTOP_ROUTE_FALLBACK, E_FAIL, 1);
+        CHECK(RuleOverRecord() == BC250_SCANOUT_PRIMARY_DESKTOP_ROUTE, "rule over fallback record");
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "route=cpu reason=dxvk fallback=1 hosted_hr=80004005 hr=00000000") &&
+              Has(log, "front=unavailable record=published kmd=cpu-0 dwm_dxvk=1 dxvk_hr=80004005"),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-create-device-fail") {
+        // Adapter-only observer in dwm.exe: a failed CreateDevice latches g_dwm_dxvk_device_failed, immediately
+        // reports BC250_DESKTOP_ROUTE_FALLBACK to KMD + session record, and forces the next OpenAdapter10_2 to
+        // bypass DXVK -> hosted zink -> CPU.
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        HMODULE r = LoadAt(L"router\\bc250d3d_router.dll");
+        QueryCalls = 0;
+        Opened o1 = Open(r, "OpenAdapter10_2");
+        CHECK(o1.hr == S_OK && o1.tag == AppTag102, "open1 hr=%08lx tag=%llu", o1.hr, (unsigned long long)o1.tag);
+        CHECK(QueryCalls == 1, "open1 query calls=%u", QueryCalls);
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        // Succeeding CreateDevice does not latch.
+        std::vector<BYTE> devMem(512, 0);
+        D3D10DDI_DEVICEFUNCS devFuncs = {};
+        D3D10DDIARG_CREATEDEVICE okCd = {};
+        okCd.Interface = D3D10_0_DDI_INTERFACE_VERSION;
+        okCd.Version = D3D10_0_DDI_SUPPORTED & 0xFFFFFFFF;
+        okCd.hDrvDevice.pDrvPrivate = devMem.data();
+        okCd.pDeviceFuncs = &devFuncs;
+        CHECK(o1.funcs.pfnCreateDevice(o1.adapter, &okCd) == DXGI_STATUS_NO_REDIRECTION, "ok CreateDevice");
+        CHECK(QueryCalls == 1, "ok CreateDevice sent compositor escape");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        // Failing CreateDevice latches and immediately publishes FALLBACK + sends compositor report.
+        D3D10DDIARG_CREATEDEVICE badCd = {};
+        badCd.Interface = D3D11_1_DDI_INTERFACE_VERSION;
+        badCd.pDeviceFuncs = &devFuncs;
+        CHECK(o1.funcs.pfnCreateDevice(o1.adapter, &badCd) == E_INVALIDARG, "failing CreateDevice hr");
+        CHECK(QueryCalls == 2, "failing CreateDevice did not call TellCompositor (queries=%u)", QueryCalls);
+        CheckRecord(BC250_DESKTOP_ROUTE_FALLBACK, E_INVALIDARG, 2);
+        CHECK(RuleOverRecord() == BC250_SCANOUT_PRIMARY_DESKTOP_ROUTE, "rule after CreateDevice failure");
+        CHECK(o1.funcs.pfnCloseAdapter(o1.adapter) == S_OK, "CloseAdapter 1");
+        // Next OpenAdapter10_2 bypasses DXVK even though DwmUseDxvk is still 1, landing on hosted zink with front.
+        Opened o2 = Open(r, "OpenAdapter10_2");
+        CHECK(o2.hr == S_OK && o2.tag == HostedTag102, "open2 hr=%08lx tag=%llu", o2.hr, (unsigned long long)o2.tag);
+        UINT32 count = 0;
+        CHECK(o2.funcs.pfnGetSupportedVersions && o2.funcs.pfnGetSupportedVersions(o2.adapter, &count, nullptr) == S_OK &&
+              count == 3, "open2 zink versions count=%u (expected 3 with front)", count);
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 3);
+        // If hosted zink also fails after the latch, falls back to CPU.
+        SetSz(RouterKey, HostedUmdPathName, Layout + L"\\fail\\fake-fail.dll");
+        Opened o3 = Open(r, "OpenAdapter10_2");
+        CHECK(o3.hr == S_OK && o3.tag == CpuTag102, "open3 hr=%08lx tag=%llu", o3.hr, (unsigned long long)o3.tag);
+        CheckRecord(BC250_DESKTOP_ROUTE_FALLBACK, E_FAIL, 4);
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "route=dxvk reason=dxvk fallback=0 hosted_hr=00000001 hr=00000000") &&
+              Has(log, "front=native record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=00000000") &&
+              Has(log, "route=hosted reason=hosted fallback=0 hosted_hr=00000000 hr=00000000") &&
+              Has(log, "front=on record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=00000001") &&
+              Has(log, "route=cpu reason=hosted fallback=1 hosted_hr=80004005 hr=00000000") &&
+              Has(log, "front=unavailable record=published kmd=cpu-0 dwm_dxvk=1 dxvk_hr=00000001"),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-relocated") {
+        // Shipped package router (no BC250_ROUTER_TEST_LOADER_OVERRIDES): resolves <router_dir>\..\d3d11\<shell> via
+        // GetFullPathNameW, ignoring any DxvkUmdPath / DxvkUmdPathWow / AppRouter overrides.
+        Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        for (const auto name : {L"CpuUmdPath", L"CpuUmdPathWow", L"HostedUmdPath", L"HostedUmdPathWow",
+                                L"DxvkUmdPath", L"DxvkUmdPathWow"})
+            SetSz(RouterKey, name, L"C:\\untrusted-package\\replacement.dll");
+        SetSz(AppKey, L"Mode", L"cpu");
+        for (const auto name : {L"GpuUmdPath", L"GpuUmdPathWow"})
+            SetSz(AppKey, name, L"C:\\untrusted-package\\replacement.dll");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"relocated\\desktop\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == AppTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(RelocatedDxvkRel), "relocated DXVK UMD not loaded");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "route=dxvk reason=dxvk fallback=0 hosted_hr=00000001 hr=00000000") &&
+              Has(log, "front=native record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=00000000") &&
+              !Has(log, "\\..\\"), "route log: %s", log.c_str());
+    } else if (s == "protected-dwm-dxvk") {
+        // LogonUI.exe with DesktopRouter\DwmUseDxvk=1: DesktopAdmitsGpu treats Route::Dxvk as a GPU desktop route,
+        // so LogonUI.exe does not hit ProtectedDesktopCpu.
+        ProtectedBase(true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"logonui.exe"), "not running as logonui.exe");
+        HMODULE r = LoadAt(L"router\\bc250d3d_router.dll");
+        Opened o = Open(r, "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == AppTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(L"app\\amdgpu_wddm_d3d11.dll") && !Loaded(L"cpu\\bc250d3d.dll"), "modules");
+        // Kill switch still closes the desktop gate even when DwmUseDxvk=1.
+        SetDw(RouterKey, L"DwmForceCpu", 1);
+        Opened o2 = Open(r, "OpenAdapter10_2");
+        CHECK(o2.hr == S_OK && o2.tag == CpuTag102, "kill switch hr=%08lx tag=%llu", o2.hr, (unsigned long long)o2.tag);
+        std::string log = AppLog();
+        CHECK(Has(log, "route=gpu reason=app-default fallback=0 gpu_hr=00000000") &&
+              Has(log, "protected=desktop:gpu/absent,start:confirmed/0/1,latch:clear/hklm/2,prov:on/0/0/none,armed:1") &&
+              Has(log, "route=cpu reason=app-protected-desktop-cpu fallback=0"),
+              "route log: %s", log.c_str());
+    } else if (s == "stack-dwm-dxvk-real") {
+        // End-to-end with real binaries (DXVK shell + config, hosted zink, CPU UMD) as dwm.exe:
+        // 1) Direct DXVK open (front=native), 2) DXVK without config -> fallback to real zink (front=on),
+        // 3) No identity trailer -> DXVK & zink both refuse -> fallback to real CPU UMD.
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 1);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app-real\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, CpuUmdPathName, Layout + L"\\cpu-real\\bc250d3d.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        HMODULE r = LoadAt(L"umd-router\\bc250d3d_router.dll");
+        QueryCalls = 0;
+        Opened o1 = Open(r, "OpenAdapter10_2");
+        CHECK(o1.hr == S_OK && Loaded(L"app-real\\amdgpu_wddm_d3d11.dll") && !Loaded(L"umd-router\\bc250d3d_zink.dll") &&
+              !Loaded(L"cpu-real\\bc250d3d.dll"), "open1 hr=%08lx", o1.hr);
+        CHECK(o1.funcs.pfnCreateDevice && o1.funcs.pfnCloseAdapter && o1.funcs.pfnCalcPrivateDeviceSize &&
+              o1.funcs.pfnGetSupportedVersions && o1.funcs.pfnGetCaps, "DXVK shell adapter table incomplete");
+        UINT32 verCount = 0;
+        CHECK(o1.funcs.pfnGetSupportedVersions && o1.funcs.pfnGetSupportedVersions(o1.adapter, &verCount, nullptr) == S_OK &&
+              verCount > 0, "DXVK GetSupportedVersions count=%u", verCount);
+        // 1 query from the real DXVK shell + 1 query from TellCompositor in dwm.exe.
+        CHECK(QueryCalls == 2 && QuerySize == BC250_SCANOUT_CAPS_TOTAL && QueryHandle == (HANDLE)(UINT_PTR)0x5A5A,
+              "open1 query calls=%u size=%u handle=%p", QueryCalls, QuerySize, QueryHandle);
+        if (o1.funcs.pfnCloseAdapter) CHECK(o1.funcs.pfnCloseAdapter(o1.adapter) == S_OK, "CloseAdapter DXVK");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        // Tier-2 fallback to real hosted zink when DXVK shell has no config (ERROR_FILE_NOT_FOUND = 80070002).
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app-real-noconfig\\amdgpu_wddm_d3d11.dll");
+        Opened o2 = Open(r, "OpenAdapter10_2");
+        CHECK(o2.hr == S_OK && Loaded(L"umd-router\\bc250d3d_zink.dll") && !Loaded(L"cpu-real\\bc250d3d.dll"),
+              "open2 hr=%08lx", o2.hr);
+        if (o2.funcs.pfnCloseAdapter) CHECK(o2.funcs.pfnCloseAdapter(o2.adapter) == S_OK, "CloseAdapter zink");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 2);
+        // Tier-3 fallback to real CPU UMD when identity trailer is absent (DXVK 887a0004, zink 80004002).
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app-real\\amdgpu_wddm_d3d11.dll");
+        QueryMode = Query::NoTrailer;
+        Opened o3 = Open(r, "OpenAdapter10_2");
+        CHECK(o3.hr == S_OK && Loaded(L"cpu-real\\bc250d3d.dll"), "open3 hr=%08lx", o3.hr);
+        if (o3.funcs.pfnCloseAdapter) CHECK(o3.funcs.pfnCloseAdapter(o3.adapter) == S_OK, "CloseAdapter cpu");
+        CheckRecord(BC250_DESKTOP_ROUTE_FALLBACK, E_NOINTERFACE, 3);
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "route=dxvk reason=dxvk fallback=0 hosted_hr=00000001 hr=00000000") &&
+              Has(log, "front=native record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=00000000") &&
+              Has(log, "route=hosted reason=dxvk fallback=1 hosted_hr=00000000 hr=00000000") &&
+              Has(log, "front=on record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=80070002") &&
+              Has(log, "route=cpu reason=dxvk fallback=1 hosted_hr=80004002 hr=00000000") &&
+              Has(log, "front=unavailable record=published kmd=identity-887a0004 dwm_dxvk=1 dxvk_hr=887a0004"),
+              "route log: %s", log.c_str());
     } else {
         printf("  unknown scenario\n");
         ++failures;
@@ -4169,7 +4546,8 @@ struct Scenario { const char *name; const char *exe; std::vector<std::pair<std::
 static bool LatchAfterExit(const char *scenario)
 {
     if (strcmp(scenario, "protected-confirmed") && strcmp(scenario, "protected-lockapp") &&
-        strcmp(scenario, "protected-consent") && strcmp(scenario, "protected-provisional"))
+        strcmp(scenario, "protected-consent") && strcmp(scenario, "protected-provisional") &&
+        strcmp(scenario, "protected-dwm-dxvk"))
         return true;
     const std::wstring path = Layout + L"\\hives\\" + std::wstring(scenario, scenario + strlen(scenario)) + L".dat";
     HKEY hive = nullptr, key = nullptr;
@@ -4273,6 +4651,15 @@ static int RunAll(const std::wstring &out)
         {"protected-provisional-retry-fail", "logonui\\logonui.exe", {}},
         {"desktop-dwm-unchanged", "dwm\\dwm.exe", {}}, {"desktop-client-unchanged", nullptr, {}},
         {"stack-app-real", nullptr, {}}, {"stack-app-real-noconfig", nullptr, {}}, {"stack-app-real-no-identity", nullptr, {}},
+        // DWM-on-DXVK routing: switch states, precedence, 2-tier fallback, observer latch, package resolution, real stack.
+        {"dwm-dxvk-absent", "dwm\\dwm.exe", {}}, {"dwm-dxvk-zero", "dwm\\dwm.exe", {}},
+        {"dwm-dxvk-wrong-type", "dwm\\dwm.exe", {}}, {"dwm-dxvk-on", "dwm\\dwm.exe", {}},
+        {"dwm-dxvk-kill-switch", "dwm\\dwm.exe", {}}, {"dwm-dxvk-switches-off", "dwm\\dwm.exe", {}},
+        {"dwm-dxvk-openadapter10", "dwm\\dwm.exe", {}}, {"dwm-dxvk-hosted-client", nullptr, {}},
+        {"dwm-dxvk-ignores-approuter", "dwm\\dwm.exe", {}}, {"dwm-dxvk-fallback-to-zink", "dwm\\dwm.exe", {}},
+        {"dwm-dxvk-fallback-to-cpu", "dwm\\dwm.exe", {}}, {"dwm-dxvk-no-export", "dwm\\dwm.exe", {}},
+        {"dwm-dxvk-create-device-fail", "dwm\\dwm.exe", {}}, {"dwm-dxvk-relocated", "dwm\\dwm.exe", {}},
+        {"protected-dwm-dxvk", "logonui\\logonui.exe", {}}, {"stack-dwm-dxvk-real", "dwm\\dwm.exe", {}},
     };
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
