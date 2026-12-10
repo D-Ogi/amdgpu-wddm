@@ -8180,6 +8180,35 @@
         }
       ],
       "workspace_from_kits": false
+    },
+    {
+      "recipe": "driver/tpm/core/build.ps1",
+      "commit": "a34d1463256fe54fe4c97973bb79af4e827accaf",
+      "bindings": {
+        "driver/tpm/core/build.ps1": "488f4458cac1e2259001f95271f707b8b204bed4",
+        "driver/tpm": "78d78e0941ab9dd122009fb700189f515232a26b",
+        "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
+        "driver/kmd/bc250kmd.inf": "79d315ceea4aabd84938da6238a60ab198f84887"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-mingw-20261020-ucrt-x86_64/bin/x86_64-w64-mingw32-clang.exe",
+          "required": true,
+          "parameter": "Clang",
+          "parent": 2
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-core-check/src",
+          "required": true,
+          "parameter": "Libtpms"
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-core-check/ossl-out",
+          "required": true,
+          "parameter": "OpenSsl"
+        }
+      ],
+      "workspace_from_kits": false
     }
   ]
 }
