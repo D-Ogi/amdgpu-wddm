@@ -183,8 +183,9 @@ inline bool is_compositor_image(const wchar_t* name) noexcept {
 // overlays, frame limits, VSync overrides and anisotropy never alter desktop composition.
 inline void resolve(const wchar_t* application,const Sources& from,Settings& s) noexcept {
     s=Settings{};
+    const bool compositor=is_compositor_image(application);
     if(application && *application)detail::copy(s.application,MAX_PATH,application);
-    if(is_compositor_image(s.application))return;
+    if(compositor)return;
     for(unsigned i=0;i<kCount;++i){
         const Setting setting=static_cast<Setting>(i);
         char text[64]={};

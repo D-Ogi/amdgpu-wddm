@@ -2,6 +2,7 @@
 // WDDM 2.0 D3D11 interface of an FL12 adapter: negotiation, the device and DXGI 1.4 tables, the sparse
 // policy's hold on FL12, and the converting and tiled entries on an owner without an engine (no GPU).
 #include "ddi-wddm2.h"
+#include "ddi-wddm22.h"
 #include "ddi-table.h"
 #include "ddi-dxgi-table.h"
 #include "ddi-adapter.h"
@@ -15,6 +16,7 @@
 #include "ddi-format.h"
 #include "ddi-direct-flip.h"
 #include "ddi-resource.h"
+#include "engine-abi.h"
 #include "scanout-primary.h"
 #include <cstddef>
 #include <cstdio>
@@ -982,6 +984,36 @@ void compositor_direct_flip_and_mpo() {
         CHECK(bc250_direct_flip_reason(&planeCaps,&cr,&dr,BC250_DIRECT_FLIP_CHECK_IMMEDIATE)==
               BC250_DIRECT_FLIP_IMMEDIATE_SWIZZLE);
         CHECK(!direct_flip_supported(planeCaps,&client,&comp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE));
+        // sRGB swapchain parity: B8G8R8A8_UNORM_SRGB over B8G8R8A8_UNORM admitted normal & immediate;
+        // R8G8B8A8_UNORM_SRGB over B8G8R8A8_UNORM admitted with PLANE_FORMATS when non-immediate,
+        // refused with IMMEDIATE_SWIZZLE when immediate; opaque B8G8R8X8 views stay refused.
+        {
+            RuntimeSurface bgraSrgb,rgbaSrgb,bgrx,bgrxSrgb;
+            init_client(bgraSrgb,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,1920,1200,7680,
+                BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+            const bc250_direct_flip_resource bsr=direct_flip_resource_of(bgraSrgb);
+            CHECK(bc250_direct_flip_reason(&caps,&bsr,&dr,0)==BC250_DIRECT_FLIP_OK);
+            CHECK(bc250_direct_flip_reason(&caps,&bsr,&dr,BC250_DIRECT_FLIP_CHECK_IMMEDIATE)==BC250_DIRECT_FLIP_OK);
+            CHECK(direct_flip_supported(caps,&bgraSrgb,&comp,0));
+            CHECK(direct_flip_supported(caps,&bgraSrgb,&comp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE));
+            init_client(rgbaSrgb,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,1920,1200,7680,
+                BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+            const bc250_direct_flip_resource rsr=direct_flip_resource_of(rgbaSrgb);
+            CHECK(bc250_direct_flip_reason(&caps,&rsr,&dr,0)==BC250_DIRECT_FLIP_FORMAT);
+            CHECK(bc250_direct_flip_reason(&planeCaps,&rsr,&dr,0)==BC250_DIRECT_FLIP_OK);
+            CHECK(direct_flip_supported(planeCaps,&rgbaSrgb,&comp,0));
+            CHECK(bc250_direct_flip_reason(&planeCaps,&rsr,&dr,BC250_DIRECT_FLIP_CHECK_IMMEDIATE)==
+                  BC250_DIRECT_FLIP_IMMEDIATE_SWIZZLE);
+            CHECK(!direct_flip_supported(planeCaps,&rgbaSrgb,&comp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE));
+            init_client(bgrx,DXGI_FORMAT_B8G8R8X8_UNORM,1920,1200,7680,
+                BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+            init_client(bgrxSrgb,DXGI_FORMAT_B8G8R8X8_UNORM_SRGB,1920,1200,7680,
+                BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+            const bc250_direct_flip_resource xr=direct_flip_resource_of(bgrx);
+            const bc250_direct_flip_resource xsr=direct_flip_resource_of(bgrxSrgb);
+            CHECK(bc250_direct_flip_reason(&planeCaps,&xr,&dr,0)==BC250_DIRECT_FLIP_FORMAT);
+            CHECK(bc250_direct_flip_reason(&planeCaps,&xsr,&dr,0)==BC250_DIRECT_FLIP_FORMAT);
+        }
         // End-to-end through pfnCheckDirectFlipSupport on a DeviceOwner backed by adapter_query.
         DeviceOwner owner;
         ScanoutSource src{}; src.adapter=&adapterIdentity; src.query=adapter_query;
@@ -1054,6 +1086,17 @@ void compositor_direct_flip_and_mpo() {
         CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
               mpoCaps.MultiplaneOverlayCaps.MaxPlanes==2 &&
               mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==1);
+        const auto dxgi161=make_dxgi1_6_1_device_table();
+        mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi161.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==2 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==1);
+        // DXGI 1.2 base table stays on safe 1-plane / 0-group defaults even when MPO is active.
+        const auto dxgi12=make_dxgi_device_table();
+        mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi12.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==0);
         grp.GroupIndex=0; grp.MultiplaneOverlayGroupCaps={};
         CHECK(dxgi.pfnGetMultiplaneOverlayGroupCaps(&grp)==S_OK && grp.MultiplaneOverlayGroupCaps.NumPlanes==2);
         cs.VidPnSourceId=0; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
@@ -1066,12 +1109,141 @@ void compositor_direct_flip_and_mpo() {
         trailerFlags=savedFlags;
     }
 }
+void mpo_present_ddi_status() {
+    // End-to-end BD-170 status mapping through present_mpo_work (DXGI 1.4 and DXGI 1.6.1 MPO present entries).
+    static ID3D11Device *mpoDev=nullptr;
+    static ID3D11DeviceContext *mpoCtx=nullptr;
+    static HRESULT mpoSubmitHr=S_OK,mpoCbHr=S_OK,mpoSignalHr=S_OK;
+    static int mpoId=0,mpoPresentCtx=0,mpoOpaque=0;
+    static UINT64 mpoCpu=0;
+    struct MpoEngine final : IBc250DxvkDevice4 {
+        ULONG refs=1;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+            if (id!=__uuidof(IBc250DxvkDevice4)) { *out=nullptr; return E_NOINTERFACE; }
+            *out=static_cast<IBc250DxvkDevice4 *>(this); AddRef(); return S_OK;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+        ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+        HRESULT STDMETHODCALLTYPE GetD3D11Device(REFIID id,void **out) override { return mpoDev->QueryInterface(id,out); }
+        HRESULT STDMETHODCALLTYPE GetImmediateContext(REFIID id,void **out) override { return mpoCtx->QueryInterface(id,out); }
+        HRESULT STDMETHODCALLTYPE CreateShader(const BC250_DXVK_SHADER_DESC *,REFIID,void **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateInputLayout(const BC250_DXVK_INPUT_LAYOUT *,ID3D11InputLayout **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetVertexFormat(DXGI_FORMAT,VkFormat *,UINT *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetImageCreateInfo(const D3D11_TEXTURE2D_DESC1 *,VkImageCreateInfo *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage(const D3D11_TEXTURE2D_DESC1 *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE WaitForResourceIdle(ID3D11Resource *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE IsResourceBusy(ID3D11Resource *,UINT) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override { return mpoSubmitHr; }
+        HRESULT STDMETHODCALLTYPE RotateResourceIdentities(ID3D11Resource *const *,UINT) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE Blt(const BC250_DXVK_BLT *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE Blt1(const BC250_DXVK_BLT1 *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage2(const D3D11_TEXTURE2D_DESC1 *,const VkImageCreateInfo *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CheckFeatureSupportAtLevel(D3D_FEATURE_LEVEL,D3D11_FEATURE,void *,UINT) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE TrimMemory() override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE TakeDeferredError() override { return S_OK; }
+    };
+    static MpoEngine mpoEngine;
+    static VkPhysicalDeviceFeatures2 mpoFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    const auto vkGet=+[](VkInstance,const char *name) -> PFN_vkVoidFunction {
+        if (!std::strcmp(name,"vkCreateInstance")) return reinterpret_cast<PFN_vkVoidFunction>(+[](const VkInstanceCreateInfo *,const VkAllocationCallbacks *,VkInstance *o) { *o=reinterpret_cast<VkInstance>(1); return VK_SUCCESS; });
+        if (!std::strcmp(name,"vkDestroyInstance")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkInstance,const VkAllocationCallbacks *) {});
+        if (!std::strcmp(name,"vkEnumeratePhysicalDevices")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkInstance,uint32_t *c,VkPhysicalDevice *o) { *c=1; if (o) *o=reinterpret_cast<VkPhysicalDevice>(2); return VK_SUCCESS; });
+        if (!std::strcmp(name,"vkGetPhysicalDeviceProperties2")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkPhysicalDevice,VkPhysicalDeviceProperties2 *o) {
+            auto *id=static_cast<VkPhysicalDeviceIDProperties *>(o->pNext); UINT64 l=1; std::memcpy(id->deviceLUID,&l,sizeof(l)); id->deviceLUIDValid=VK_TRUE;
+        });
+        if (!std::strcmp(name,"vkCreateDevice")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkPhysicalDevice,const VkDeviceCreateInfo *,const VkAllocationCallbacks *,VkDevice *o) { *o=reinterpret_cast<VkDevice>(3); return VK_SUCCESS; });
+        if (!std::strcmp(name,"vkDestroyDevice")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkDevice,const VkAllocationCallbacks *) {});
+        if (!std::strcmp(name,"vkGetDeviceQueue")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkDevice,uint32_t,uint32_t,VkQueue *o) { *o=reinterpret_cast<VkQueue>(4); });
+        return nullptr;
+    };
+    const HMODULE mod=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32); CHECK(mod);
+    const auto createD3d=reinterpret_cast<decltype(&D3D11CreateDevice)>(GetProcAddress(mod,"D3D11CreateDevice")); CHECK(createD3d);
+    CHECK(SUCCEEDED(createD3d(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&mpoDev,nullptr,&mpoCtx)));
+    D3D11_TEXTURE2D_DESC texDesc{}; texDesc.Width=4; texDesc.Height=4; texDesc.MipLevels=1; texDesc.ArraySize=1;
+    texDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM; texDesc.SampleDesc.Count=1; texDesc.Usage=D3D11_USAGE_DEFAULT;
+    ID3D11Texture2D *tex=nullptr; CHECK(mpoDev->CreateTexture2D(&texDesc,nullptr,&tex)==S_OK);
+    DdiResource res{}; res.object=tex; res.present_allocation=120; res.present_subresource=0;
+
+    D3DDDI_DEVICECALLBACKS kt{};
+    kt.pfnCreateContextVirtualCb=+[](HANDLE,D3DDDICB_CREATECONTEXTVIRTUAL *o) { o->hContext=&mpoPresentCtx; return S_OK; };
+    kt.pfnDestroyContextCb=+[](HANDLE,const D3DDDICB_DESTROYCONTEXT *) { return S_OK; };
+    kt.pfnDestroySynchronizationObjectCb=+[](HANDLE,const D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT *) { return S_OK; };
+    kt.pfnCreateSynchronizationObject2Cb=+[](HANDLE,D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 *o) {
+        o->hSyncObject=62; o->Info.MonitoredFence.FenceValueCPUVirtualAddress=&mpoCpu; return S_OK;
+    };
+    kt.pfnWaitForSynchronizationObjectFromGpuCb=+[](HANDLE,const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *) { return S_OK; };
+    kt.pfnSignalSynchronizationObjectFromGpu2Cb=+[](HANDLE,const D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *i) {
+        if (SUCCEEDED(mpoSignalHr)) mpoCpu=i->MonitoredFenceValueArray[0];
+        return mpoSignalHr;
+    };
+    D3D10DDI_CORELAYER_DEVICECALLBACKS um{}; um.pfnSetErrorCb=count_error;
+    DXGI_DDI_BASE_CALLBACKS dxgiCb{};
+    dxgiCb.pfnPresentMultiplaneOverlayCb=+[](HANDLE,const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY *) { return mpoCbHr; };
+    dxgiCb.pfnPresentMultiplaneOverlay1Cb=+[](HANDLE,const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY1 *) { return mpoCbHr; };
+    BC250_DXVK_ENGINE_FUNCS funcs{
+        sizeof(funcs),kRequiredEngineAbi,
+        +[](const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_DEVICE_REQUIREMENTS *o) { o->Features=&mpoFeatures; return S_OK; },
+        +[](BC250_DXVK_DEVICE_REQUIREMENTS *) {},
+        +[](const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_ADAPTER_INFO *o) { o->MaxFeatureLevel=D3D_FEATURE_LEVEL_11_0; return S_OK; },
+        +[](const BC250_DXVK_DEVICE_CREATE_INFO *,IBc250DxvkDevice **o) { mpoEngine.refs=1; *o=&mpoEngine; return S_OK; }
+    };
+    BC250_DXVK_SHELL_SERVICES services{}; services.Size=sizeof(services);
+    const auto dxgi14=make_dxgi1_4_device_table();
+    const auto dxgi161=make_dxgi1_6_1_device_table();
+
+    auto run_case=[&](bool v161,HRESULT submitHr,HRESULT cbHr,HRESULT signalHr,bool badPlane) -> HRESULT {
+        DeviceOwner owner; DdiDeviceHandle storage{&owner};
+        D3D10DDIARG_CREATEDEVICE args{};
+        args.Interface=v161 ? D3DWDDM2_2_DDI_INTERFACE_VERSION : D3DWDDM2_0_DDI_INTERFACE_VERSION;
+        args.Version=v161 ? (UINT(D3DWDDM2_2_DDI_BUILD_VERSION)<<16) : (UINT(D3DWDDM2_0_DDI_BUILD_VERSION)<<16);
+        args.hRTDevice.handle=&mpoId; args.pKTCallbacks=&kt; args.pUMCallbacks=&um;
+        args.DXGIBaseDDI.pDXGIBaseCallbacks=&dxgiCb;
+        { RuntimeDomain::Scope s(owner.runtime().domain); CHECK(owner.initialize(args,1,vkGet,funcs,D3D_FEATURE_LEVEL_11_0,services)==S_OK); }
+        mpoSubmitHr=submitHr; mpoCbHr=cbHr; mpoSignalHr=signalHr;
+        HRESULT result=E_FAIL;
+        if (v161) {
+            DXGI1_6_1_DDI_ARG_PRESENTMULTIPLANEOVERLAY a{};
+            DXGI_DDI_PRESENT_MULTIPLANE_OVERLAY1 plane{};
+            plane.Enabled=TRUE;
+            plane.hResource=badPlane ? 0 : reinterpret_cast<DXGI_DDI_HRESOURCE>(&res);
+            a.hDevice=reinterpret_cast<DXGI_DDI_HDEVICE>(&storage);
+            a.pDXGIContext=&mpoOpaque; a.PresentPlaneCount=1; a.pPresentPlanes=&plane;
+            result=dxgi161.pfnPresentMultiplaneOverlay1(&a);
+        } else {
+            DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY1 a{};
+            DXGI_DDI_PRESENT_MULTIPLANE_OVERLAY1 plane{};
+            plane.Enabled=TRUE;
+            plane.hResource=badPlane ? 0 : reinterpret_cast<DXGI_DDI_HRESOURCE>(&res);
+            a.hDevice=reinterpret_cast<DXGI_DDI_HDEVICE>(&storage);
+            a.pDXGIContext=&mpoOpaque; a.PresentPlaneCount=1; a.pPresentPlanes=&plane;
+            result=dxgi14.pfnPresentMultiplaneOverlay1(&a);
+        }
+        { RuntimeDomain::Scope s(owner.runtime().domain); (void)owner.close(); }
+        return result;
+    };
+    for (bool v161:{false,true}) {
+        // Occluded success status -> S_OK
+        CHECK(run_case(v161,S_OK,DXGI_STATUS_OCCLUDED,S_OK,false)==S_OK);
+        // Transient kernel callback refusals -> S_OK (runtime maps kernel status)
+        CHECK(run_case(v161,S_OK,E_INVALIDARG,S_OK,false)==S_OK);
+        CHECK(run_case(v161,S_OK,E_FAIL,S_OK,false)==S_OK);
+        // Internal failures -> D3DDDIERR_DEVICEREMOVED (never raw E_FAIL / E_INVALIDARG)
+        CHECK(run_case(v161,E_FAIL,S_OK,S_OK,false)==D3DDDIERR_DEVICEREMOVED);
+        CHECK(run_case(v161,S_OK,S_OK,E_FAIL,false)==D3DDDIERR_DEVICEREMOVED);
+        CHECK(run_case(v161,S_OK,S_OK,S_OK,true)==D3DDDIERR_DEVICEREMOVED);
+        // Device loss -> D3DDDIERR_DEVICEREMOVED
+        CHECK(run_case(v161,S_OK,DXGI_ERROR_DEVICE_REMOVED,S_OK,false)==D3DDDIERR_DEVICEREMOVED);
+    }
+    tex->Release(); mpoCtx->Release(); mpoDev->Release(); mpoCtx=nullptr; mpoDev=nullptr;
+    FreeLibrary(mod);
+}
 void test_wddm2_0_ddi() {
     negotiation();
     direct_flip_rule();
     scanout_primary();
     opened_record_split();
     compositor_direct_flip_and_mpo();
+    mpo_present_ddi_status();
     planar_views();
     plane_from_view_format();
     device_table();

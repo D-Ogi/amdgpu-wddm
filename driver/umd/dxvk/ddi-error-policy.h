@@ -123,8 +123,8 @@ constexpr HRESULT ddi_class_status(DdiErrorClass policy,HRESULT raw) {
 // other resource DXGI_DDI_ERR_UNSUPPORTED removes the device. The lab saw this twice. A YUY2 texture (BD-330) and the
 // buffer of an NV12 or YUY2 composition swap chain (BD-333, primary=0) were each reported as 887B0002 and each ended
 // as 887A0005. So a request that this driver cannot serve is E_OUTOFMEMORY on every resource that is not a primary:
-// that is the only per-call failure the page gives, and OpenResource uses it in the same way (unopenable_resource).
-// A lost device stays device removal.
+// that is the only per-call failure the page gives (OpenResource uses D3DDDIERR_APPLICATIONERROR for non-OOM refusals,
+// BD-058, via ddi_open_resource_status / unopenable_resource). A lost device stays device removal.
 constexpr HRESULT ddi_create_resource_status(HRESULT raw,bool presentPrimary) {
     const HRESULT status=ddi_device_status(raw);
     if (status==D3DDDIERR_DEVICEREMOVED || status==E_OUTOFMEMORY) return status;

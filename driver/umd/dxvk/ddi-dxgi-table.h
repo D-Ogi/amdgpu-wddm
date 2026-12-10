@@ -80,6 +80,11 @@ inline HRESULT APIENTRY check_multiplane_overlay_color_space_support(
     }
     return S_OK;
 }
+inline HRESULT APIENTRY unsupported_overlay_caps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *args) {
+    if (!args) return ddi_status_note("GetMultiplaneOverlayCaps",E_INVALIDARG,DdiInputs("args=0"));
+    args->MultiplaneOverlayCaps.MaxPlanes=1; args->MultiplaneOverlayCaps.NumCapabilityGroups=0;
+    return S_OK;
+}
 inline HRESULT APIENTRY unsupported_overlay_check(DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYSUPPORT *args) {
     if (!args) return ddi_status_note("CheckMultiplaneOverlaySupport",E_INVALIDARG,DdiInputs("args=0"));
     args->Supported=FALSE; return S_OK;
@@ -90,7 +95,7 @@ inline DXGI1_2_DDI_BASE_FUNCTIONS make_dxgi_device_table() {
     install_blt_ddi(table);
     install_dxgi_resource_ddi(table);
     table.pfnGetGammaCaps=unsupported_gamma;
-    table.pfnGetMultiplaneOverlayCaps=get_multiplane_overlay_caps;
+    table.pfnGetMultiplaneOverlayCaps=unsupported_overlay_caps;
     table.pfnGetMultiplaneOverlayFilterRange=nullptr; // Reserved by the DXGI DDI.
     table.pfnCheckMultiplaneOverlaySupport=unsupported_overlay_check;
     table.pfnPresentMultiplaneOverlay=present_multiplane_overlay;

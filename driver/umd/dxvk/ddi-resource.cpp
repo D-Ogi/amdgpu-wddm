@@ -367,7 +367,7 @@ static_assert(BC250_SHARED_LAYOUT_UNDEFINED==D3D11_TEXTURE_LAYOUT_UNDEFINED);
 // (D3DKMDT_GDISURFACE_TEXTURE, 1) is a GPU texture; the staging and lookup-table types are refused. The
 // geometry rule is the one of every other opened surface (Bc250SharedSurfaceGeometry).
 static HRESULT decode_bare_allocation(const D3DDDI_OPENALLOCATIONINFO2 &a,BC250_WDDM_ALLOCATION_PRIVATE &metadata,
-    D3D11_TEXTURE2D_DESC1 &desc,bool *crossAdapter) {
+    D3D11_TEXTURE2D_DESC1 &desc,bool *crossAdapter,bool allowCrossAdapter=true) {
     constexpr unsigned long gdi_texture=1; // D3DKMDT_GDISURFACE_TEXTURE (d3dkmdt.h)
     BC250_GDI_PRIVATE blob{};
     bool xa=false;
@@ -375,8 +375,10 @@ static HRESULT decode_bare_allocation(const D3DDDI_OPENALLOCATIONINFO2 &a,BC250_
     if (a.PrivateDriverDataSize==sizeof(BC250_GDI_PRIVATE)) {
         std::memcpy(&blob,a.pPrivateDriverData,sizeof(blob));
         if (blob.Magic!=BC250_GDI_PRIVATE_MAGIC || blob.Flags || blob.Reserved) return E_INVALIDARG;
-        if (WddmGdiCrossAdapterType(blob.Type)) xa=true;
-        else if (blob.Type!=gdi_texture) return E_INVALIDARG;
+        if (WddmGdiCrossAdapterType(blob.Type)) {
+            if (!allowCrossAdapter) return E_INVALIDARG;
+            xa=true;
+        } else if (blob.Type!=gdi_texture) return E_INVALIDARG;
     } else if (a.PrivateDriverDataSize==sizeof(BC250_WDDM_ALLOCATION_PRIVATE)) {
         std::memcpy(&blob.Surface,a.pPrivateDriverData,sizeof(blob.Surface));
     } else return E_INVALIDARG;
@@ -467,7 +469,7 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
     }
     BC250_SURFACE_RESOURCE_PRIVATE legacyRecord{};
     if (decode_legacy_e26r(input.pPrivateDriverData,input.PrivateDriverDataSize,legacyRecord)) {
-        const HRESULT hr=decode_bare_allocation(a,metadata,desc,crossAdapter);
+        const HRESULT hr=decode_bare_allocation(a,metadata,desc,crossAdapter,false);
         if (SUCCEEDED(hr)) {
             if (resourceRecord) *resourceRecord=legacyRecord;
             if (bareOpen) *bareOpen=true;
@@ -535,8 +537,8 @@ HRESULT create_refusal(const D3D11DDIARG_CREATERESOURCE &desc,HRESULT hr) {
 }
 namespace {
 // BD-168: one line for each OpenResource that this shell refuses, in both flavours, at most 16 for each process. Every
-// refusal reaches the runtime as E_OUTOFMEMORY (unopenable_resource), the status that a real allocation failure also
-// has, so only this line tells them apart: the step (decode, adopt, wait), the status of that step, the status that
+// non-OOM, non-device-lost refusal reaches the runtime as D3DDDIERR_APPLICATIONERROR (unopenable_resource, BD-058),
+// so only this line tells the internal reasons apart: the step (decode, adopt, wait), the status of that step, the status that
 // the runtime gets, and the allocation the open named with its LB7A description (magic and version, size, pitch,
 // D3DDDIFORMAT, bytes) and the GDI1 type when the blob has the trailer.
 void open_refused_note(const D3D10DDIARG_OPENRESOURCE &args,HANDLE runtime,const char *step,HRESULT hr) noexcept {

@@ -238,10 +238,34 @@ void test_runtime_present() {
             b.progress[0]={1,61,3,&cpu}; b.progress[1]={2,63,7,&cpuB};
             trace.clear(); present_result=DXGI_ERROR_DEVICE_REMOVED;
             HRESULT cbHr=S_OK; char step=0;
-            check(present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,true,&cbHr,&step)==
-                  D3DDDIERR_DEVICEREMOVED);
+            const HRESULT hr=present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,true,&cbHr,&step);
+            check(hr==D3DDDIERR_DEVICEREMOVED && present_ddi_status(hr,cbHr)==D3DDDIERR_DEVICEREMOVED);
             check(trace=="FCW1" && cbHr==DXGI_ERROR_DEVICE_REMOVED && step=='P' && b.device_lost && !b.present_value);
             present_result=S_OK;
+        }
+        // BD-170 status mapping over MPO present: occluded -> S_OK, transient callback refusal -> S_OK,
+        // internal step failure -> D3DDDIERR_DEVICEREMOVED.
+        {
+            struct MpoCase { HRESULT f,w,p,s,result,entry; const char *order; bool refused; };
+            const MpoCase mpoCases[]={
+                {S_OK,S_OK,DXGI_STATUS_OCCLUDED,S_OK,DXGI_STATUS_OCCLUDED,S_OK,"FCW1S",false},
+                {S_OK,S_OK,E_INVALIDARG,S_OK,E_INVALIDARG,S_OK,"FCW1",true},
+                {S_OK,S_OK,E_FAIL,S_OK,E_FAIL,S_OK,"FCW1",true},
+                {E_FAIL,S_OK,S_OK,S_OK,E_FAIL,D3DDDIERR_DEVICEREMOVED,"F",false},
+                {S_OK,E_FAIL,S_OK,S_OK,E_FAIL,D3DDDIERR_DEVICEREMOVED,"FCW",false},
+                {S_OK,S_OK,S_OK,E_FAIL,E_FAIL,D3DDDIERR_DEVICEREMOVED,"FCW1S",false},
+            };
+            for (const auto &c:mpoCases) {
+                HostBridge b{}; b.device=&md; b.contexts[0]=&render; b.contexts[1]=&renderB;
+                b.progress[0]={1,61,3,&cpu}; b.progress[1]={2,63,7,&cpuB};
+                trace.clear(); flush_result=c.f; wait_result=c.w; present_result=c.p; signal_result=c.s;
+                HRESULT cbHr=E_PENDING; char step='?';
+                const HRESULT hr=present_multiplane_overlay_runtime(b,twoPlanes,2,&dxgi,flush,&b,true,&cbHr,&step);
+                check(hr==c.result && trace==c.order);
+                check(present_ddi_status(hr,cbHr)==c.entry);
+                check(present_callback_refused(hr,cbHr)==c.refused);
+            }
+            flush_result=wait_result=present_result=signal_result=S_OK;
         }
     }
 

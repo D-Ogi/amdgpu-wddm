@@ -16,6 +16,8 @@ int identity; unsigned allocations,bindings,frees,checks;
 void *hostIdentity=nullptr;
 VkDeviceMemory memory=(VkDeviceMemory)(uintptr_t(7));
 VkResult allocationResult=VK_SUCCESS,bindResult=VK_SUCCESS;
+uint32_t lastImportSType=0u;
+uint32_t lastImportFlags=0u;
 bool nv12Prepare=false;
 VkMemoryRequirements nv12Memory{8192,256,2};
 VkSubresourceLayout nv12Planes[2]{{0,4096,256,0,0},{4096,2048,256,0,0}};
@@ -28,6 +30,8 @@ VkResult VKAPI_CALL allocate(VkDevice,const VkMemoryAllocateInfo *a,const VkAllo
     // BD-412: the hosted winsys (radv_wddm2_bo_from_hosted, mesa-wddm2-runtime-queues 0007) refuses an import
     // whose VA or size is not whole pages.
     if ((i->va&4095) || (i->size&4095)) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    lastImportSType=i->sType;
+    lastImportFlags=i->flags;
     check(i->identity==hostIdentity && i->allocation==31 && i->va==BC250_HOSTED_VA_MIN && i->size==8192 && d->image);
     check(d->sType==VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO && a->allocationSize==(nv12Prepare ? nv12Memory.size : 4096) && a->memoryTypeIndex==1);
     if (allocationResult==VK_SUCCESS) *m=memory; return allocationResult;
@@ -61,6 +65,7 @@ HRESULT textureWait=S_OK,textureWrap=S_OK; ULONG remainingRefs=0;
 unsigned releases=0;
 bool failA8Rtv=false;
 HRESULT failA8Hr=E_INVALIDARG;
+VkResult failA8RetryAllocResult=VK_SUCCESS;
 VkFormat describedFormat=VK_FORMAT_R8G8B8A8_UNORM;
 HRESULT describe_texture(void *,const D3D11_TEXTURE2D_DESC1 *,VkImageCreateInfo *i) {
     *i={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; i->imageType=VK_IMAGE_TYPE_2D; i->format=describedFormat;
@@ -73,7 +78,13 @@ HRESULT wrap_texture(void *,const D3D11_TEXTURE2D_DESC1 *desc,const VkImageCreat
     check(info->extent.width==64 && info->extent.height==16);
     check(info->pNext==&formatList && info->flags==VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
     check(createdInfo.pNext==info->pNext && createdInfo.flags==info->flags && createdInfo.tiling==info->tiling);
-    if (failA8Rtv && desc && (desc->BindFlags&D3D11_BIND_RENDER_TARGET)) return failA8Hr;
+    if (failA8Rtv && desc && (desc->BindFlags&D3D11_BIND_RENDER_TARGET)) {
+        if (failA8RetryAllocResult!=VK_SUCCESS) {
+            allocationResult=failA8RetryAllocResult;
+            failA8RetryAllocResult=VK_SUCCESS;
+        }
+        return failA8Hr;
+    }
     if (SUCCEEDED(textureWrap)) *t=reinterpret_cast<ID3D11Texture2D *>(uintptr_t(9)); return textureWrap;
 }
 HRESULT wait_texture(void *,ID3D11Texture2D *) { return textureWait; }
@@ -380,20 +391,56 @@ int main() {
         check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
         check(!x8Adopted.opened && !x8Adopted.bare_open && !x8Adopted.primary && !x8Adopted.scanout &&
               !x8Adopted.record.Magic);
-        // E26R v3 B8G8R8X8_UNORM_SRGB over A8R8G8B8 LB7A storage
+        // E26R v3 B8G8R8X8_UNORM_SRGB PRIMARY|SCANOUT over A8R8G8B8 LB7A storage:
+        // opened client scanout surfaces must NOT carry BC250_HOST_IMPORT_PRIMARY.
         BC250_WDDM_ALLOCATION_PRIVATE bgraSurface=request.surface;
         bgraSurface.Format=D3DDDIFMT_A8R8G8B8;
         D3D11_TEXTURE2D_DESC1 x8SrgbDesc=x8Desc;
         x8SrgbDesc.Format=DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
         x8Rec.Version=BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
+        x8Rec.Access=BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT;
         x8Rec.Format=UINT(DXGI_FORMAT_B8G8R8X8_UNORM_SRGB);
         describedFormat=VK_FORMAT_B8G8R8A8_SRGB;
         opened={&identity,31,77}; surfaceFence=9;
+        lastImportSType=0u; lastImportFlags=0xFFFFFFFFu;
         check(adopt_runtime_surface(runtime,queue,opened,bgraSurface,x8SrgbDesc,x8Adopted,nullptr,nullptr,false,&x8Rec,false)==S_FALSE);
         check(x8Adopted.opened && !x8Adopted.bare_open && x8Adopted.primary && x8Adopted.scanout);
         check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==S_OK &&
-              x8Adopted.phase==SurfacePhase::ready);
+              x8Adopted.phase==SurfacePhase::ready &&
+              lastImportSType==BC250_HOST_IMPORT_STYPE && lastImportFlags==0u);
         check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        // Adopted E26R v3 DISPLAYABLE|SCANOUT also omits BC250_HOST_IMPORT_PRIMARY.
+        x8Rec.Access=BC250_SURFACE_RESOURCE_DISPLAYABLE|BC250_SURFACE_RESOURCE_SCANOUT;
+        opened={&identity,31,77}; surfaceFence=9;
+        lastImportSType=0u; lastImportFlags=0xFFFFFFFFu;
+        check(adopt_runtime_surface(runtime,queue,opened,bgraSurface,x8SrgbDesc,x8Adopted,nullptr,nullptr,false,&x8Rec,false)==S_FALSE);
+        check(x8Adopted.opened && !x8Adopted.bare_open && !x8Adopted.primary && x8Adopted.scanout);
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==S_OK &&
+              x8Adopted.phase==SurfacePhase::ready &&
+              lastImportSType==BC250_HOST_IMPORT_STYPE && lastImportFlags==0u);
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        // Created begin_runtime_surface scanout (not opened) STILL passes BC250_HOST_IMPORT_PRIMARY.
+        {
+            RuntimeSurfaceRequest scanoutReq=request;
+            scanoutReq.shared=true; scanoutReq.primary=true; scanoutReq.scanout=true;
+            scanoutReq.surface=bgraSurface;
+            scanoutReq.texture=x8Rec;
+            scanoutReq.texture.Access=BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT;
+            scanoutReq.texture.Format=UINT(DXGI_FORMAT_B8G8R8A8_UNORM);
+            D3D11_TEXTURE2D_DESC1 scanoutDesc=textureDesc;
+            scanoutDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+            describedFormat=VK_FORMAT_B8G8R8A8_UNORM;
+            RuntimeSurface scanoutCreated; closingSurface=&scanoutCreated;
+            surfaceFence=9;
+            lastImportSType=0u; lastImportFlags=0u;
+            check(begin_runtime_surface(runtime,queue,scanoutReq,scanoutDesc,scanoutCreated)==S_FALSE);
+            check(!scanoutCreated.opened && scanoutCreated.primary && scanoutCreated.scanout);
+            check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,scanoutCreated)==S_OK &&
+                  scanoutCreated.phase==SurfacePhase::ready &&
+                  lastImportSType==BC250_HOST_IMPORT_FLAGS_STYPE && lastImportFlags==BC250_HOST_IMPORT_PRIMARY);
+            check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,scanoutCreated)==S_OK);
+            closingSurface=&x8Adopted;
+        }
         // BD-168 parity: bare-opened A8_UNORM linear surface falls back from SRV|RTV to SRV-only on non-OOM failure.
         BC250_WDDM_ALLOCATION_PRIVATE a8Surface=request.surface;
         a8Surface.Format=D3DDDIFMT_A8; a8Surface.Pitch=256; a8Surface.Size=8192;
@@ -407,6 +454,21 @@ int main() {
         check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==S_OK &&
               x8Adopted.phase==SurfacePhase::ready && x8Adopted.desc.BindFlags==D3D11_BIND_SHADER_RESOURCE &&
               x8Adopted.texture.texture);
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        // Retry failing with VK_ERROR_DEVICE_LOST or VK_ERROR_OUT_OF_DEVICE_MEMORY must propagate, not be swallowed.
+        failA8RetryAllocResult=VK_ERROR_DEVICE_LOST;
+        opened={&identity,31,77}; surfaceFence=9;
+        check(adopt_runtime_surface(runtime,queue,opened,a8Surface,a8Desc,x8Adopted,nullptr,nullptr,false,nullptr,true)==S_FALSE);
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==D3DDDIERR_DEVICEREMOVED &&
+              x8Adopted.phase==SurfacePhase::failed);
+        allocationResult=VK_SUCCESS;
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        failA8RetryAllocResult=VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        opened={&identity,31,77}; surfaceFence=9;
+        check(adopt_runtime_surface(runtime,queue,opened,a8Surface,a8Desc,x8Adopted,nullptr,nullptr,false,nullptr,true)==S_FALSE);
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==E_OUTOFMEMORY &&
+              x8Adopted.phase==SurfacePhase::failed);
+        allocationResult=VK_SUCCESS;
         check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
         // Negative controls: no fallback on E_OUTOFMEMORY, no fallback on non-bare open, no fallback on BGRA8.
         failA8Hr=E_OUTOFMEMORY;

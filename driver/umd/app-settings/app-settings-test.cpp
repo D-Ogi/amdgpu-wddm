@@ -565,6 +565,15 @@ void compositor_exemption_tests() {
         for (unsigned i=0;i<as::kCount;++i) CHECK(!s[static_cast<Setting>(i)].set());
         CHECK(as::dxvk_config(s).empty());
     }
+    {   // Extended-length path (> MAX_PATH) ending in \dwm.exe must still bypass before truncation.
+        const std::wstring longDwm=L"\\\\?\\C:\\"+std::wstring(MAX_PATH+32,L'a')+L"\\dwm.exe";
+        CHECK(longDwm.size()>MAX_PATH && as::is_compositor_image(longDwm.c_str()));
+        as::Settings s{};
+        as::resolve(longDwm.c_str(),counting,s);
+        CHECK(calls==0 && s.rejection_count==0);
+        for (unsigned i=0;i<as::kCount;++i) CHECK(!s[static_cast<Setting>(i)].set());
+        CHECK(as::dxvk_config(s).empty());
+    }
     // Sanity control: a regular application still resolves through global/app/profile/env.
     Fake f;
     f.dword(L"",L"PerformanceOverlay",1);

@@ -1886,6 +1886,23 @@ int main() {
         if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
         badV2=v2; badV2.Shared=2ul; // Shared > 1
         if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+        // Legacy E26R v1/v2 paired with GDI1 cross-adapter allocation types (7/8) must be refused.
+        for (unsigned long xaType:{7ul,8ul}) {
+            BC250_GDI_PRIVATE xaBlob{};
+            xaBlob.Surface=request.surface;
+            xaBlob.Magic=BC250_GDI_PRIVATE_MAGIC;
+            xaBlob.Type=xaType;
+            auto xaAlloc=openAllocation;
+            xaAlloc.pPrivateDriverData=&xaBlob; xaAlloc.PrivateDriverDataSize=sizeof(xaBlob);
+            legacyOpen.pOpenAllocationInfo2=&xaAlloc;
+            bool decXa=false;
+            legacyOpen.pPrivateDriverData=&v1; legacyOpen.PrivateDriverDataSize=sizeof(v1);
+            if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc,nullptr,&decXa)!=E_INVALIDARG || decXa)
+                fail(__LINE__);
+            legacyOpen.pPrivateDriverData=&v2; legacyOpen.PrivateDriverDataSize=sizeof(v2);
+            if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc,nullptr,&decXa)!=E_INVALIDARG || decXa)
+                fail(__LINE__);
+        }
     }
     // BD-408: DXGI_FORMAT_B8G8R8X8_UNORM and _SRGB round-trip through convert_runtime_resource (A8R8G8B8 storage
     // in LB7A, original DXGI format in E26R v3) and decode_open_resource.

@@ -426,37 +426,64 @@ HRESULT APIENTRY present(DXGI_DDI_ARG_PRESENT *args) {
 template<typename Plane>
 HRESULT present_mpo_work(DXGI_DDI_HDEVICE hDevice,void *dxgiContext,UINT planeCount,
                          const Plane *planes,bool allowV1Callback) {
-    if (!hDevice || !planeCount || planeCount>DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS || !planes)
-        return E_INVALIDARG;
+    HRESULT callbackHr=S_OK;
+    char step=0;
+    HRESULT hr=S_OK;
     auto *storage=reinterpret_cast<DdiDeviceHandle *>(hDevice);
-    if (!storage || !storage->owner) return E_INVALIDARG;
-    auto &owner=*storage->owner;
-    RuntimeDomain::Scope scope(owner.runtime().domain);
-    try {
-        if (!owner.engine()) return E_FAIL;
-        MultiplaneOverlayPlane resolved[DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS]{};
-        ID3D11Resource *flushResource=nullptr;
-        UINT flushSubresource=0;
-        for (UINT i=0;i<planeCount;++i) {
-            if (!planes[i].Enabled) continue;
-            auto *src=reinterpret_cast<DdiResource *>(planes[i].hResource);
-            if (!src || !src->object || !src->present_allocation ||
-                src->present_subresource!=planes[i].SubResourceIndex)
-                return E_INVALIDARG;
-            resolved[i]={true,src->present_allocation,planes[i].SubResourceIndex};
-            if (!flushResource) {
-                flushResource=src->object;
-                flushSubresource=planes[i].SubResourceIndex;
+    if (!hDevice || !planeCount || planeCount>DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS || !planes ||
+        !storage || !storage->owner) {
+        hr=E_INVALIDARG;
+    } else {
+        auto &owner=*storage->owner;
+        RuntimeDomain::Scope scope(owner.runtime().domain);
+        try {
+            if (!owner.engine()) {
+                hr=E_FAIL;
+            } else {
+                MultiplaneOverlayPlane resolved[DXGI_DDI_MAX_MULTIPLANE_OVERLAY_ALLOCATIONS]{};
+                ID3D11Resource *flushResource=nullptr;
+                UINT flushSubresource=0;
+                for (UINT i=0;i<planeCount;++i) {
+                    if (!planes[i].Enabled) continue;
+                    auto *src=reinterpret_cast<DdiResource *>(planes[i].hResource);
+                    if (!src || !src->object || !src->present_allocation ||
+                        src->present_subresource!=planes[i].SubResourceIndex) {
+                        hr=E_INVALIDARG;
+                        break;
+                    }
+                    resolved[i]={true,src->present_allocation,planes[i].SubResourceIndex};
+                    if (!flushResource) {
+                        flushResource=src->object;
+                        flushSubresource=planes[i].SubResourceIndex;
+                    }
+                }
+                if (SUCCEEDED(hr)) {
+                    Submission submission{&owner,flushResource,flushSubresource};
+                    hr=present_multiplane_overlay_runtime(owner.bridge(),resolved,planeCount,dxgiContext,
+                        submit,&submission,allowV1Callback && owner.full_present_callback(),&callbackHr,&step);
+                }
             }
-        }
-        Submission submission{&owner,flushResource,flushSubresource};
-        HRESULT callbackHr=S_OK;
-        char step=0;
-        const HRESULT hr=present_multiplane_overlay_runtime(owner.bridge(),resolved,planeCount,dxgiContext,
-            submit,&submission,allowV1Callback && owner.full_present_callback(),&callbackHr,&step);
-        return ddi_device_status(hr);
-    } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
-    catch (...) { return E_FAIL; }
+        } catch (const std::bad_alloc &) { hr=E_OUTOFMEMORY; }
+        catch (...) { hr=E_FAIL; }
+    }
+    const HRESULT status=present_ddi_status(hr,callbackHr);
+    static std::atomic_uint losses{16};
+    const bool lost=status==D3DDDIERR_DEVICEREMOVED;
+    bool note=lost && present_note_budget(losses);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    static std::atomic_uint failures{16};
+    const bool failed=!lost && (FAILED(hr) || FAILED(callbackHr) || status!=hr);
+    if (!note) note=failed && present_note_budget(failures);
+#endif
+    if (note) {
+        char text[320];
+        std::snprintf(text,sizeof(text),"BC250 BD-170: PresentMPO planeCount=%u allowV1Callback=%u step=%c "
+            "callbackHr=%08X hr=%08X status=%08X%s\n",planeCount,unsigned(allowV1Callback),step ? step : '-',
+            unsigned(callbackHr),unsigned(hr),unsigned(status),
+            present_callback_refused(hr,callbackHr) ? " (callback refused: the runtime maps the status)" : "");
+        present_note(text);
+    }
+    return status;
 }
 }
 HRESULT APIENTRY present_multiplane_overlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *args) {

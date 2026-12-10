@@ -87,6 +87,19 @@ static __inline const char *bc250_direct_flip_refusal_text(unsigned int reason)
     }
 }
 
+/* Storage format or its sRGB view (excluding opaque B8G8R8X8 views); 0 for unknown formats. */
+static __inline const AMDGPU_WDDM_SURFACE_FORMAT *bc250_direct_flip_format(unsigned int dxgi)
+{
+    unsigned int count = 0, i;
+    const AMDGPU_WDDM_SURFACE_FORMAT *rows = amdgpu_wddm_surface_formats(&count);
+    if (!dxgi)
+        return 0;
+    for (i = 0; i < count; ++i)
+        if (rows[i].dxgi && (dxgi == rows[i].dxgi || (rows[i].dxgi_srgb && dxgi == rows[i].dxgi_srgb)))
+            return &rows[i];
+    return 0;
+}
+
 /* Evaluates the asymmetric compositor DirectFlip rule for client (hResource1) and compositor (hResource2). */
 static __inline enum bc250_direct_flip_refusal bc250_direct_flip_reason(
     const struct bc250_scanout_caps *caps,
@@ -115,8 +128,8 @@ static __inline enum bc250_direct_flip_refusal bc250_direct_flip_reason(
         return BC250_DIRECT_FLIP_CLIENT_SCANNABLE;
     if (!WddmGdiCreatedScannable(&compositor->record, (unsigned int)sizeof(compositor->record)))
         return BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE;
-    row = amdgpu_wddm_surface_format_by_dxgi(client->format);
-    own = amdgpu_wddm_surface_format_by_dxgi(compositor->format);
+    row = bc250_direct_flip_format(client->format);
+    own = bc250_direct_flip_format(compositor->format);
     if (!bc250_scanout_format_admitted(row, caps->flags) ||
         !bc250_scanout_format_admitted(own, caps->flags) ||
         row->bytes_per_pixel != own->bytes_per_pixel)
