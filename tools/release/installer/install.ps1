@@ -1523,88 +1523,12 @@ if ($state.phase -eq 'new') {
         Set-StateValue $state 'testsigning_set_by_installer' $false
         # The phase name is the one older states know: phase 2 starts from it on both routes.
         Save-Phase 'testsigning-active'
-    } elseif ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
-        # Default clean-system route: stage Nagi EFI (8C/16T + TPM 2.0 + IOMMU + Secure Boot enforce/sb.windows=1)
-        # and the signed Custom Kernel Signers policy (.cip) right in Phase 1 so the very first restart boots
-        # directly into Secure Boot + CKS with Windows test signing OFF.
-        Write-Host ''
-        Write-Host '   Setting up Nagi EFI with TPM 2.0, Secure Boot, IOMMU and Custom Kernel Signers (no Windows Test Mode).' -ForegroundColor White
-        $script:BitLockerState = Get-BitLockerState
-        $blPlan = Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $(if ($script:PlannedRestarts) { $script:PlannedRestarts } else { 2 })
-        Write-Info $blPlan.message
-        if ($blPlan.action -eq 'suspend') {
-            Invoke-Change "suspend BitLocker on $($env:SystemDrive) for $($blPlan.reboots) restart(s)" {
-                Suspend-BitLocker -MountPoint $env:SystemDrive -RebootCount $blPlan.reboots -ErrorAction Stop | Out-Null
-                if (Test-BitLockerConsentRequired (Get-BitLockerState)) { throw 'BitLocker suspension could not be verified; boot options were not changed.' }
-            } | Out-Null
-        }
-        if ($blPlan.action -ne 'none') { Set-StateValue $state 'bitlocker' $(if ($blPlan.action -eq 'suspend') { 'Suspend' } elseif ($blPlan.action -eq 'have-key') { 'HaveKey' } else { 'unknown' }) }
-        $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } else { 'enforce' }
-        $resolvedSbWindows = if ($EfiSbWindows) { $EfiSbWindows } elseif ($script:SecureBoot -eq 'off') { '1' } else { '0' }
-        $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
-            -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
-        $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
-        Initialize-Closure
-        Set-CancelAvailable $false 'efi-cks'
-        $efiDesc = "install Nagi EFI + Custom Kernel Signers policy on ESP (disk=$($script:EfiSelectedDisk), sb.mode=$resolvedSbMode, sb.windows=$resolvedSbWindows)"
-        $efiRes = $null
-        if ($script:DryRunMode) {
-            [void](Invoke-Change $efiDesc { })
-            $efiRes = Invoke-EfiStageInstall -Payload $script:EfiStagePayload -Options $efiOpts -EnableBootEntry $true `
-                -PromoteBootEntry $true -EnableMbrUsbFallback $true -InstallCksPolicy $true -TargetDisk $EfiTargetDisk `
-                -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $true
-        } else {
-            $efiRes = Invoke-Change $efiDesc {
-                Invoke-EfiStageInstall -Payload $script:EfiStagePayload -Options $efiOpts -EnableBootEntry $true `
-                    -PromoteBootEntry $true -EnableMbrUsbFallback $true -InstallCksPolicy $true -TargetDisk $EfiTargetDisk `
-                    -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
-            }
-        }
-        if (-not $efiRes -or -not $efiRes.ok) {
-            $whyEfi = $(if ($efiRes -and $efiRes.refusal) { [string]$efiRes.refusal } else { 'Nagi EFI stage installation failed' })
-            Write-Fail "Nagi EFI + CKS setup could not complete: $whyEfi"
-            Exit-Engine -Code 5 -Outcome 'failed' -MessageId 'result.efi-stage-failed' -Detail $whyEfi
-        }
-        Write-Info "EFI stage: staged on $($efiRes.media_route) disk $($efiRes.disk_number) ($($efiRes.esp_identity)), firmware=$($efiRes.firmware_kind)"
-        Set-StateValue $state 'efi_stage' ([ordered]@{
-            version = $script:EfiStagePayload.Version
-            media_route = $efiRes.media_route
-            esp_identity = $efiRes.esp_identity
-            disk_number = $efiRes.disk_number
-            boot_entry_pending = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
-            boot_entry_permanent = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
-            cks_policy_staged = [bool]($efiRes.cks_policy -and $efiRes.cks_policy.Ok)
-            stage_guid = $(if ($efiRes.layer2) { $efiRes.layer2.StageGuid } else { $null })
-            load_options = $efiOpts.ToLoadOptions()
-        })
-        if ($script:TestSigningConfigured) {
-            Invoke-Change "bcdedit /set '{current}' testsigning off (switching to Custom Kernel Signers)" {
-                $n = Invoke-Native bcdedit.exe @('/set', '{current}', 'testsigning', 'off')
-                if ($n.code -ne 0) { Write-Warn2 "bcdedit testsigning off returned $($n.code): $($n.text)" }
-            } | Out-Null
-        }
-        Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'
-        Set-StateValue $state 'testsigning_set_by_installer' $false
-        Save-Phase 'efi-cks-pending'
-        Set-ResumeAtLogon 'continue'
-        Request-Restart 'Nagi EFI, Secure Boot, TPM 2.0, IOMMU and Custom Kernel Signers take effect at the next start.' 'restart.efi-cks'
-        if (-not $script:DryRunMode) { Exit-Engine -Code 0 -Outcome 'restart-required' -MessageId 'result.restart-efi-cks' }
-        Write-Info '(dry run: phase 2 is shown as it would run after the Nagi EFI + CKS restart)'
-        Save-Phase 'testsigning-active'
-        Set-CancelAvailable $true 'phase-2'
-    } elseif ($script:TestSigningActive) {
+    } elseif ($script:TestSigningActive -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload)) {
         Write-Info 'test signing is already active in this boot: no restart needed before the install'
         Set-StateValue $state 'testsigning_set_by_installer' $false
         Save-Phase 'testsigning-active'
     } else {
-        # No question here: a person who started this installer wants the driver, and the driver
-        # needs the test mode. The two lines say what happens, and it happens. -AcceptTestSigning stays accepted so
-        # that every script that passes it still runs; it changes nothing now.
-        Write-Host ''
-        Write-Host '   Windows is switched to TEST MODE, so that it can load this driver. Test mode lets Windows load' -ForegroundColor White
-        Write-Host '   drivers signed with a test certificate, and shows "Test Mode" on the desktop. Uninstall turns it off.' -ForegroundColor White
-        Write-Info ('test signing: turning it on' + $(if ($AcceptTestSigning) { ' (-AcceptTestSigning was given; it is not needed any more)' } else { '' }))
-        # Recheck before the boot change; preparation may have taken long enough for protection to change.
+        # Recheck before the boot change (Nagi EFI + CKS or test signing); preparation may have taken long enough for protection to change.
         $script:BitLockerState = Get-BitLockerState
         $blPlan = Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $(if ($script:PlannedRestarts) { $script:PlannedRestarts } else { 2 })
         Write-Info $blPlan.message
@@ -1617,23 +1541,91 @@ if ($state.phase -eq 'new') {
             } | Out-Null
         }
         if ($blPlan.action -ne 'none') { Set-StateValue $state 'bitlocker' $(if ($blPlan.action -eq 'suspend') { 'Suspend' } elseif ($blPlan.action -eq 'have-key') { 'HaveKey' } else { 'unknown' }) }
-        # The continuation of this install runs after the restart from the staged closure. Its after-staging stop point
-        # is the last one of phase 1: test signing, the state and RunOnce follow without a stop.
-        Initialize-Closure
-        Set-CancelAvailable $false 'test-signing'
-        Invoke-Change "bcdedit /set '{current}' testsigning on" {
-            $n = Invoke-Native bcdedit.exe @('/set', '{current}', 'testsigning', 'on')
-            if ($n.code -ne 0) { throw "bcdedit failed: $($n.text)" }
-        } | Out-Null
-        Set-StateValue $state 'testsigning_set_by_installer' $true
-        Save-Phase 'testsigning-pending'
-        Set-ResumeAtLogon 'continue'
-        Request-Restart 'test signing takes effect at the next start.' 'restart.test-signing'
-        if (-not $script:DryRunMode) { Exit-Engine -Code 0 -Outcome 'restart-required' -MessageId 'result.restart-test-signing' }
-        Write-Info '(dry run: phase 2 is shown as it would run after the restart)'
-        Save-Phase 'testsigning-active'
-        # The run after the restart is a new one that offers Cancel again until its own last stop point.
-        Set-CancelAvailable $true 'phase-2'
+        if ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
+            # Default clean-system route: stage Nagi EFI (8C/16T + TPM 2.0 + IOMMU + Secure Boot enforce/sb.windows=1)
+            # and the signed Custom Kernel Signers policy (.cip) right in Phase 1 so the very first restart boots
+            # directly into Secure Boot + CKS with Windows test signing OFF.
+            Write-Host ''
+            Write-Host '   Setting up Nagi EFI with TPM 2.0, Secure Boot, IOMMU and Custom Kernel Signers (no Windows Test Mode).' -ForegroundColor White
+            $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } else { 'enforce' }
+            $resolvedSbWindows = if ($EfiSbWindows) { $EfiSbWindows } elseif ($script:SecureBoot -eq 'off') { '1' } else { '0' }
+            $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
+                -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
+            $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
+            Initialize-Closure
+            Set-CancelAvailable $false 'efi-cks'
+            $efiDesc = "install Nagi EFI + Custom Kernel Signers policy on ESP (disk=$($script:EfiSelectedDisk), sb.mode=$resolvedSbMode, sb.windows=$resolvedSbWindows)"
+            $efiRes = $null
+            if ($script:DryRunMode) {
+                [void](Invoke-Change $efiDesc { })
+                $efiRes = Invoke-EfiStageInstall -Payload $script:EfiStagePayload -Options $efiOpts -EnableBootEntry $true `
+                    -PromoteBootEntry $true -EnableMbrUsbFallback $true -InstallCksPolicy $true -TargetDisk $EfiTargetDisk `
+                    -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $true
+            } else {
+                $efiRes = Invoke-Change $efiDesc {
+                    Invoke-EfiStageInstall -Payload $script:EfiStagePayload -Options $efiOpts -EnableBootEntry $true `
+                        -PromoteBootEntry $true -EnableMbrUsbFallback $true -InstallCksPolicy $true -TargetDisk $EfiTargetDisk `
+                        -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
+                }
+            }
+            if (-not $efiRes -or -not $efiRes.ok) {
+                $whyEfi = $(if ($efiRes -and $efiRes.refusal) { [string]$efiRes.refusal } else { 'Nagi EFI stage installation failed' })
+                Write-Fail "Nagi EFI + CKS setup could not complete: $whyEfi"
+                Exit-Engine -Code 5 -Outcome 'failed' -MessageId 'result.efi-stage-failed' -Detail $whyEfi
+            }
+            Write-Info "EFI stage: staged on $($efiRes.media_route) disk $($efiRes.disk_number) ($($efiRes.esp_identity)), firmware=$($efiRes.firmware_kind)"
+            Set-StateValue $state 'efi_stage' ([ordered]@{
+                version = $script:EfiStagePayload.Version
+                media_route = $efiRes.media_route
+                esp_identity = $efiRes.esp_identity
+                disk_number = $efiRes.disk_number
+                boot_entry_pending = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
+                boot_entry_permanent = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
+                cks_policy_staged = [bool]($efiRes.cks_policy -and $efiRes.cks_policy.Ok)
+                stage_guid = $(if ($efiRes.layer2) { $efiRes.layer2.StageGuid } else { $null })
+                load_options = $efiOpts.ToLoadOptions()
+            })
+            if ($script:TestSigningConfigured) {
+                Invoke-Change "bcdedit /set '{current}' testsigning off (switching to Custom Kernel Signers)" {
+                    $n = Invoke-Native bcdedit.exe @('/set', '{current}', 'testsigning', 'off')
+                    if ($n.code -ne 0) { Write-Warn2 "bcdedit testsigning off returned $($n.code): $($n.text)" }
+                } | Out-Null
+            }
+            Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'
+            Set-StateValue $state 'testsigning_set_by_installer' $false
+            Save-Phase 'efi-cks-pending'
+            Set-ResumeAtLogon 'continue'
+            Request-Restart 'Nagi EFI, Secure Boot, TPM 2.0, IOMMU and Custom Kernel Signers take effect at the next start.' 'restart.efi-cks'
+            if (-not $script:DryRunMode) { Exit-Engine -Code 0 -Outcome 'restart-required' -MessageId 'result.restart-efi-cks' }
+            Write-Info '(dry run: phase 2 is shown as it would run after the Nagi EFI + CKS restart)'
+            Save-Phase 'testsigning-active'
+            Set-CancelAvailable $true 'phase-2'
+        } else {
+            # No question here: a person who started this installer wants the driver, and the driver
+            # needs the test mode. The two lines say what happens, and it happens. -AcceptTestSigning stays accepted so
+            # that every script that passes it still runs; it changes nothing now.
+            Write-Host ''
+            Write-Host '   Windows is switched to TEST MODE, so that it can load this driver. Test mode lets Windows load' -ForegroundColor White
+            Write-Host '   drivers signed with a test certificate, and shows "Test Mode" on the desktop. Uninstall turns it off.' -ForegroundColor White
+            Write-Info ('test signing: turning it on' + $(if ($AcceptTestSigning) { ' (-AcceptTestSigning was given; it is not needed any more)' } else { '' }))
+            # The continuation of this install runs after the restart from the staged closure. Its after-staging stop point
+            # is the last one of phase 1: test signing, the state and RunOnce follow without a stop.
+            Initialize-Closure
+            Set-CancelAvailable $false 'test-signing'
+            Invoke-Change "bcdedit /set '{current}' testsigning on" {
+                $n = Invoke-Native bcdedit.exe @('/set', '{current}', 'testsigning', 'on')
+                if ($n.code -ne 0) { throw "bcdedit failed: $($n.text)" }
+            } | Out-Null
+            Set-StateValue $state 'testsigning_set_by_installer' $true
+            Save-Phase 'testsigning-pending'
+            Set-ResumeAtLogon 'continue'
+            Request-Restart 'test signing takes effect at the next start.' 'restart.test-signing'
+            if (-not $script:DryRunMode) { Exit-Engine -Code 0 -Outcome 'restart-required' -MessageId 'result.restart-test-signing' }
+            Write-Info '(dry run: phase 2 is shown as it would run after the restart)'
+            Save-Phase 'testsigning-active'
+            # The run after the restart is a new one that offers Cancel again until its own last stop point.
+            Set-CancelAvailable $true 'phase-2'
+        }
     }
 }
 if ($state.phase -eq 'efi-cks-pending') {
