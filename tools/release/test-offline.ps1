@@ -118,7 +118,7 @@ Check (-not (Test-Path -LiteralPath $download)) 'the original download is remove
 '[G-OFF] install from the prepared folder, network unavailable'
 # -NoComponents: the extras of a folder prepared without a network were not prepared either (the stage above says
 # so), and their licence and download addresses would break the "no address is tried" check below.
-$r = Invoke-Ps51 @((Join-Path $prepared 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-NoComponents') -Offline
+$r = Invoke-Ps51 @((Join-Path $prepared 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage', '-NoComponents') -Offline
 Check ($r.code -eq 0) "dry run from the prepared folder: exit $($r.code)"
 Check (($r.text -match [regex]::Escape("firmware: the folder of this package, $prepared\firmware (no download)")) -and ($r.text -match '\[ok\s*\]\s+GPU firmware\s+9 files in .+ match the pinned SHA256')) 'the firmware comes from the folder''s own firmware\, every SHA256 checked in the preflight'
 Check (($r.text -match [regex]::Escape("would: stage the continuation closure: every file of this package and the firmware folder $prepared\firmware")) -and ($r.text -notmatch 'https://') -and ($r.text -notmatch 'network unavailable')) 'the folder and its firmware are staged into the closure; no address is tried'
@@ -161,7 +161,7 @@ Check (($r.text -notmatch 'https://') -and ($r.text -match 'would: DiInstallDriv
 if ($r.code -ne 0) { $r.text }
 
 '[G-OFF] no network and no firmware: the ordinary package is refused before any change'
-$r = Invoke-Ps51 @((Join-Path $kept 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard') -Offline -StateDir (Join-Path $work 'state-empty')
+$r = Invoke-Ps51 @((Join-Path $kept 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage') -Offline -StateDir (Join-Path $work 'state-empty')
 Check ($r.code -eq 0) "(control) the kept set installs offline from its own firmware: exit $($r.code)"
 $plain = Join-Path $work 'plain'
 Copy-Linked $kept $plain

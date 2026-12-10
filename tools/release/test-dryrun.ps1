@@ -315,12 +315,12 @@ if ($hasComponents) {
 [void]$wave1.Add((New-Ps51Spec 'install-dryrun' @($installScript, '-DryRun')))
 [void]$wave1.Add((New-Ps51Spec 'install-plan-sac-on' @($installScript, '-Plan', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'on' }))
 [void]$wave1.Add((New-Ps51Spec 'install-plan-vc-missing' @($installScript, '-Plan', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing' }))
-[void]$wave1.Add((New-Ps51Spec 'install-sac-on' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'on' }))
-[void]$wave1.Add((New-Ps51Spec 'install-sac-evaluation' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'evaluation' }))
-[void]$wave1.Add((New-Ps51Spec 'install-sac-off' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'off' }))
-[void]$wave1.Add((New-Ps51Spec 'install-sac-change-not-held' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'change-not-held' }))
-[void]$wave1.Add((New-Ps51Spec 'install-walkthrough' @($installScript, '-DryRun', '-DryRunIgnoreBoard')))
-[void]$wave1.Add((New-Ps51Spec 'install-no-vc-no-vk' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoDesktopShortcut', '-NoWallpaper', '-NoBootLogo') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing'; AMDGPU_WDDM_TEST_SAC = 'evaluation'; AMDGPU_WDDM_TEST_VULKANLOADER = 'missing' }))
+[void]$wave1.Add((New-Ps51Spec 'install-sac-on' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage') @{ AMDGPU_WDDM_TEST_SAC = 'on' }))
+[void]$wave1.Add((New-Ps51Spec 'install-sac-evaluation' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage') @{ AMDGPU_WDDM_TEST_SAC = 'evaluation' }))
+[void]$wave1.Add((New-Ps51Spec 'install-sac-off' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage') @{ AMDGPU_WDDM_TEST_SAC = 'off' }))
+[void]$wave1.Add((New-Ps51Spec 'install-sac-change-not-held' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage') @{ AMDGPU_WDDM_TEST_SAC = 'change-not-held' }))
+[void]$wave1.Add((New-Ps51Spec 'install-walkthrough' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage')))
+[void]$wave1.Add((New-Ps51Spec 'install-no-vc-no-vk' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage', '-NoDesktopShortcut', '-NoWallpaper', '-NoBootLogo') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing'; AMDGPU_WDDM_TEST_SAC = 'evaluation'; AMDGPU_WDDM_TEST_VULKANLOADER = 'missing' }))
 foreach ($c in $upgradeCases) {
     [void]$wave1.Add((New-Ps51Spec $c.id (@($installScript, '-DryRun', '-DryRunIgnoreBoard') + $c.extra) @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
 }
@@ -330,9 +330,9 @@ foreach ($c in $verifyCases) {
     [void]$wave1.Add((New-Ps51Spec $c.id @($installScript, '-DryRun', '-Verify') @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
 }
 if ($hasComponents) {
-    [void]$wave1.Add((New-Ps51Spec 'extras-default' @($installScript, '-DryRun', '-DryRunIgnoreBoard')))
-    [void]$wave1.Add((New-Ps51Spec 'extras-nocomponents' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoComponents') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing' }))
-    [void]$wave1.Add((New-Ps51Spec 'extras-llama-gemma' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-Components', 'llama', '-Models', 'gemma12b') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing' }))
+    [void]$wave1.Add((New-Ps51Spec 'extras-default' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage')))
+    [void]$wave1.Add((New-Ps51Spec 'extras-nocomponents' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage', '-NoComponents') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing' }))
+    [void]$wave1.Add((New-Ps51Spec 'extras-llama-gemma' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage', '-Components', 'llama', '-Models', 'gemma12b') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing' }))
 }
 [void]$wave1.Add((New-Ps51Spec 'uninstall-bad-inventory' @($uninstallScript, '-DryRun') @{ AMDGPU_WDDM_TEST_DRIVER_STORE = $badInventory }))
 [void]$wave1.Add((New-Ps51Spec 'uninstall-dryrun' @($uninstallScript, '-DryRun')))
@@ -395,7 +395,7 @@ $offlineWork = Add-CleanupDir (Join-Path $WorkBase ('offline-' + $runStamp))
 
 $smokeCases = @(
     @{ id = 'smoke-plan'; name = 'plan'; flags = @('--plan'); engine = @('-Plan', '-DryRunIgnoreBoard', '-FirmwareDir', $goodDir); expect = @('result: bound', 'outcome: planned', 'view: Plan result.planned.title nothing-changed', 'decision: install') }
-    @{ id = 'smoke-dry-run'; name = 'dry run'; flags = @(); engine = @('-DryRun', '-DryRunIgnoreBoard', '-AcceptTestSigning', '-BitLocker', 'HaveKey', '-FirmwareDir', $goodDir); expect = @('result: bound', 'message: result.dry-run-complete', 'mutated: false', 'view: Information result.dry-run-complete.title') }
+    @{ id = 'smoke-dry-run'; name = 'dry run'; flags = @(); engine = @('-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage', '-AcceptTestSigning', '-BitLocker', 'HaveKey', '-FirmwareDir', $goodDir); expect = @('result: bound', 'message: result.dry-run-complete', 'mutated: false', 'view: Information result.dry-run-complete.title') }
 )
 if ($setupExe) {
     foreach ($c in $smokeCases) {
@@ -415,7 +415,7 @@ if ($setupExe) {
         [void]$wave2.Add(@{ id = $c.id; file = $setupExe; args = (@('--smoke-engine', $Package, $c.out) + $c.flags + @('--') + $c.engine); timeout = 900; env = @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.stateDir } })
     }
 }
-[void]$wave2.Add((New-Ps51Spec 'fwdir-good' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoComponents', '-FirmwareDir', $goodDir)))
+[void]$wave2.Add((New-Ps51Spec 'fwdir-good' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage', '-NoComponents', '-FirmwareDir', $goodDir)))
 [void]$wave2.Add((New-Ps51Spec 'fwdir-bad' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-FirmwareDir', $badDir)))
 foreach ($c in $resumeCases) {
     [void]$wave2.Add((New-Ps51Spec $c.id @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoComponents') @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
