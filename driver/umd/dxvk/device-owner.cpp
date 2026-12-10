@@ -40,7 +40,8 @@ HRESULT DeviceOwner::retain_code_modules(const void *engineEntry,const void *icd
 }
 HRESULT DeviceOwner::initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 luid,
     PFN_vkGetInstanceProcAddr get, const BC250_DXVK_ENGINE_FUNCS &funcs,
-    D3D_FEATURE_LEVEL level, const BC250_DXVK_SHELL_SERVICES &services, UINT32 policy_flags) {
+    D3D_FEATURE_LEVEL level, const BC250_DXVK_SHELL_SERVICES &services, UINT32 policy_flags,
+    const char *configOverrides) {
     step_="arguments";
     if (!runtime_.domain.entered() || initialized_ || closing_ || has_live_objects())
         return E_UNEXPECTED;
@@ -92,7 +93,7 @@ HRESULT DeviceOwner::initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 lui
     own.MemoryEvents=engine_memory_events;
     runtime_.memory_log=&memory_log_;
 #endif
-    if (SUCCEEDED(hr)) { step_="session"; hr=session_.open(funcs,instance_.info(),level,own); }
+    if (SUCCEEDED(hr)) { step_="session"; hr=session_.open(funcs,instance_.info(),level,own,configOverrides); }
     if (SUCCEEDED(hr)) {
         step_="engine";
         hr=session_.engine()->QueryInterface(__uuidof(IBc250DxvkDevice4),reinterpret_cast<void **>(&engine4_));

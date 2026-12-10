@@ -167,8 +167,10 @@ HRESULT APIENTRY create(D3D10DDI_HADAPTER handle,D3D10DDIARG_CREATEDEVICE *args)
         const bool compositor=as::is_compositor_process();
         HRESULT hr=S_OK;
         if (compositor) {
+            // Compositor (dwm.exe): pass per-device compiler thread cap via ABI 1.10 ConfigOverrides
+            // (gracefully falls back to ABI 1.9 StructSize on older engine DLLs) without mutating DXVK_CONFIG.
             hr=create_render_device(*args,a->luid,a->modules,level,services,a->failed.back(),a->caps,a->policy_flags,
-                &a->scanout);
+                &a->scanout,"dxvk.numCompilerThreads = 1");
         } else {
             const as::Settings &settings=as::process_settings();
             log_app_settings(settings);

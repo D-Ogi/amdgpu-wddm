@@ -13,7 +13,7 @@ public:
     EngineSession &operator=(const EngineSession &) = delete;
     HRESULT open(const BC250_DXVK_ENGINE_FUNCS &funcs,
         const BC250_DXVK_VULKAN_INSTANCE &instance, D3D_FEATURE_LEVEL level,
-        const BC250_DXVK_SHELL_SERVICES &services);
+        const BC250_DXVK_SHELL_SERVICES &services, const char *configOverrides=nullptr);
     HRESULT close();
     IBc250DxvkDevice *engine() const { return engine_; } // borrowed
     VkDevice device() const { return device_.Device; }

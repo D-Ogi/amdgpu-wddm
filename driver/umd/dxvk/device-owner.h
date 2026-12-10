@@ -40,7 +40,8 @@ public:
     // policy_flags: the adapter's resolved BC250_HOST_POLICY_* for the hosted instance.
     HRESULT initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 luid,
         PFN_vkGetInstanceProcAddr get, const BC250_DXVK_ENGINE_FUNCS &funcs,
-        D3D_FEATURE_LEVEL level, const BC250_DXVK_SHELL_SERVICES &services, UINT32 policy_flags=0);
+        D3D_FEATURE_LEVEL level, const BC250_DXVK_SHELL_SERVICES &services, UINT32 policy_flags=0,
+        const char *configOverrides=nullptr);
     HRESULT close();
     // BD-253: the step of initialize or close that ran last; after a failure, the step that failed. A fixed name,
     // for the error lines of CreateDevice and DestroyDevice (ddi-device-create.cpp, ddi-lifecycle.cpp).

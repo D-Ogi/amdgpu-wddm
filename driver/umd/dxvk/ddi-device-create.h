@@ -13,13 +13,13 @@ namespace bc250::umd {
 HRESULT create_render_device(const D3D10DDIARG_CREATEDEVICE &,UINT64 luid,
     PFN_vkGetInstanceProcAddr,const BC250_DXVK_ENGINE_FUNCS &,D3D_FEATURE_LEVEL,
     const BC250_DXVK_SHELL_SERVICES &,DdiDeviceHandle &failedCleanup,const AdapterCaps &advertised,
-    UINT32 policy_flags=0,const ScanoutSource *scanout=nullptr) noexcept;
+    UINT32 policy_flags=0,const ScanoutSource *scanout=nullptr,const char *configOverrides=nullptr) noexcept;
 inline HRESULT create_render_device(const D3D10DDIARG_CREATEDEVICE &args,UINT64 luid,
     const EngineModules &modules,D3D_FEATURE_LEVEL level,const BC250_DXVK_SHELL_SERVICES &services,
     DdiDeviceHandle &failedCleanup,const AdapterCaps &advertised,UINT32 policy_flags=0,
-    const ScanoutSource *scanout=nullptr) noexcept {
+    const ScanoutSource *scanout=nullptr,const char *configOverrides=nullptr) noexcept {
     if (!modules.loaded()) return E_UNEXPECTED;
     return create_render_device(args,luid,modules.get_instance_proc_addr(),modules.functions(),level,services,
-        failedCleanup,advertised,policy_flags,scanout);
+        failedCleanup,advertised,policy_flags,scanout,configOverrides);
 }
 }

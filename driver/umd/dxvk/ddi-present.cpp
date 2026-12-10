@@ -487,15 +487,15 @@ HRESULT present_mpo_work(DXGI_DDI_HDEVICE hDevice,void *dxgiContext,UINT planeCo
 }
 }
 HRESULT APIENTRY present_multiplane_overlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *args) {
-    if (!args) return E_INVALIDARG;
+    if (!args) return present_mpo_work<DXGI_DDI_PRESENT_MULTIPLANE_OVERLAY>(0,nullptr,0,nullptr,false);
     return present_mpo_work(args->hDevice,args->pDXGIContext,args->PresentPlaneCount,args->pPresentPlanes,false);
 }
 HRESULT APIENTRY present_multiplane_overlay1(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY1 *args) {
-    if (!args) return E_INVALIDARG;
+    if (!args) return present_mpo_work<DXGI_DDI_PRESENT_MULTIPLANE_OVERLAY1>(0,nullptr,0,nullptr,false);
     return present_mpo_work(args->hDevice,args->pDXGIContext,args->PresentPlaneCount,args->pPresentPlanes,false);
 }
 HRESULT APIENTRY present_multiplane_overlay_1_6_1(DXGI1_6_1_DDI_ARG_PRESENTMULTIPLANEOVERLAY *args) {
-    if (!args) return E_INVALIDARG;
+    if (!args) return present_mpo_work<DXGI_DDI_PRESENT_MULTIPLANE_OVERLAY1>(0,nullptr,0,nullptr,true);
     return present_mpo_work(args->hDevice,args->pDXGIContext,args->PresentPlaneCount,args->pPresentPlanes,true);
 }
 void install_present_ddi(DXGI1_2_DDI_BASE_FUNCTIONS &t) { t.pfnPresent=present; t.pfnRotateResourceIdentities=rotate; }

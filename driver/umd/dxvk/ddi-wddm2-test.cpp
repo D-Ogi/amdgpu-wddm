@@ -434,9 +434,9 @@ void dxgi_table() {
     // for any other status. The two overlay presents stay refused: with one plane there is no plane set to present.
     CHECK(t.pfnGetMultiplaneOverlayCaps(nullptr)==E_INVALIDARG &&
           t.pfnGetMultiplaneOverlayGroupCaps(nullptr)==E_INVALIDARG &&
-          t.pfnPresentMultiplaneOverlay(nullptr)==E_INVALIDARG &&
+          t.pfnPresentMultiplaneOverlay(nullptr)==D3DDDIERR_DEVICEREMOVED &&
           t.pfnCheckMultiplaneOverlayColorSpaceSupport(nullptr)==E_INVALIDARG &&
-          t.pfnPresentMultiplaneOverlay1(nullptr)==E_INVALIDARG);
+          t.pfnPresentMultiplaneOverlay1(nullptr)==D3DDDIERR_DEVICEREMOVED);
     DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS overlayCaps{};
     overlayCaps.MultiplaneOverlayCaps.MaxPlanes=7; overlayCaps.MultiplaneOverlayCaps.NumCapabilityGroups=7;
     CHECK(t.pfnGetMultiplaneOverlayCaps(&overlayCaps)==S_OK && overlayCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
@@ -1144,17 +1144,51 @@ void mpo_present_ddi_status() {
     };
     static MpoEngine mpoEngine;
     static VkPhysicalDeviceFeatures2 mpoFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    const auto vkGet=+[](VkInstance,const char *name) -> PFN_vkVoidFunction {
-        if (!std::strcmp(name,"vkCreateInstance")) return reinterpret_cast<PFN_vkVoidFunction>(+[](const VkInstanceCreateInfo *,const VkAllocationCallbacks *,VkInstance *o) { *o=reinterpret_cast<VkInstance>(1); return VK_SUCCESS; });
-        if (!std::strcmp(name,"vkDestroyInstance")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkInstance,const VkAllocationCallbacks *) {});
-        if (!std::strcmp(name,"vkEnumeratePhysicalDevices")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkInstance,uint32_t *c,VkPhysicalDevice *o) { *c=1; if (o) *o=reinterpret_cast<VkPhysicalDevice>(2); return VK_SUCCESS; });
-        if (!std::strcmp(name,"vkGetPhysicalDeviceProperties2")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkPhysicalDevice,VkPhysicalDeviceProperties2 *o) {
+    struct MpoCallbacks {
+        static VkResult VKAPI_PTR vkCreateInstance(const VkInstanceCreateInfo *,const VkAllocationCallbacks *,VkInstance *o) {
+            *o=reinterpret_cast<VkInstance>(1); return VK_SUCCESS;
+        }
+        static void VKAPI_PTR vkDestroyInstance(VkInstance,const VkAllocationCallbacks *) {}
+        static VkResult VKAPI_PTR vkEnumeratePhysicalDevices(VkInstance,uint32_t *c,VkPhysicalDevice *o) {
+            *c=1; if (o) *o=reinterpret_cast<VkPhysicalDevice>(2); return VK_SUCCESS;
+        }
+        static void VKAPI_PTR vkGetPhysicalDeviceProperties2(VkPhysicalDevice,VkPhysicalDeviceProperties2 *o) {
             auto *id=static_cast<VkPhysicalDeviceIDProperties *>(o->pNext); UINT64 l=1; std::memcpy(id->deviceLUID,&l,sizeof(l)); id->deviceLUIDValid=VK_TRUE;
-        });
-        if (!std::strcmp(name,"vkCreateDevice")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkPhysicalDevice,const VkDeviceCreateInfo *,const VkAllocationCallbacks *,VkDevice *o) { *o=reinterpret_cast<VkDevice>(3); return VK_SUCCESS; });
-        if (!std::strcmp(name,"vkDestroyDevice")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkDevice,const VkAllocationCallbacks *) {});
-        if (!std::strcmp(name,"vkGetDeviceQueue")) return reinterpret_cast<PFN_vkVoidFunction>(+[](VkDevice,uint32_t,uint32_t,VkQueue *o) { *o=reinterpret_cast<VkQueue>(4); });
-        return nullptr;
+        }
+        static VkResult VKAPI_PTR vkCreateDevice(VkPhysicalDevice,const VkDeviceCreateInfo *,const VkAllocationCallbacks *,VkDevice *o) {
+            *o=reinterpret_cast<VkDevice>(3); return VK_SUCCESS;
+        }
+        static void VKAPI_PTR vkDestroyDevice(VkDevice,const VkAllocationCallbacks *) {}
+        static void VKAPI_PTR vkGetDeviceQueue(VkDevice,uint32_t,uint32_t,VkQueue *o) {
+            *o=reinterpret_cast<VkQueue>(4);
+        }
+        static PFN_vkVoidFunction VKAPI_PTR vkGet(VkInstance,const char *name) {
+            if (!std::strcmp(name,"vkCreateInstance")) return reinterpret_cast<PFN_vkVoidFunction>(vkCreateInstance);
+            if (!std::strcmp(name,"vkDestroyInstance")) return reinterpret_cast<PFN_vkVoidFunction>(vkDestroyInstance);
+            if (!std::strcmp(name,"vkEnumeratePhysicalDevices")) return reinterpret_cast<PFN_vkVoidFunction>(vkEnumeratePhysicalDevices);
+            if (!std::strcmp(name,"vkGetPhysicalDeviceProperties2")) return reinterpret_cast<PFN_vkVoidFunction>(vkGetPhysicalDeviceProperties2);
+            if (!std::strcmp(name,"vkCreateDevice")) return reinterpret_cast<PFN_vkVoidFunction>(vkCreateDevice);
+            if (!std::strcmp(name,"vkDestroyDevice")) return reinterpret_cast<PFN_vkVoidFunction>(vkDestroyDevice);
+            if (!std::strcmp(name,"vkGetDeviceQueue")) return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceQueue);
+            return nullptr;
+        }
+        static HRESULT APIENTRY createContextVirtual(HANDLE,D3DDDICB_CREATECONTEXTVIRTUAL *o) { o->hContext=&mpoPresentCtx; return S_OK; }
+        static HRESULT APIENTRY destroyContext(HANDLE,const D3DDDICB_DESTROYCONTEXT *) { return S_OK; }
+        static HRESULT APIENTRY destroySync(HANDLE,const D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT *) { return S_OK; }
+        static HRESULT APIENTRY createSync2(HANDLE,D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 *o) {
+            o->hSyncObject=62; o->Info.MonitoredFence.FenceValueCPUVirtualAddress=&mpoCpu; return S_OK;
+        }
+        static HRESULT APIENTRY waitSync(HANDLE,const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *) { return S_OK; }
+        static HRESULT APIENTRY signalSync2(HANDLE,const D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *i) {
+            if (SUCCEEDED(mpoSignalHr)) mpoCpu=i->MonitoredFenceValueArray[0];
+            return mpoSignalHr;
+        }
+        static HRESULT APIENTRY presentMpo(HANDLE,const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY *) { return mpoCbHr; }
+        static HRESULT APIENTRY presentMpo1(HANDLE,const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY1 *) { return mpoCbHr; }
+        static HRESULT APIENTRY queryReqs(const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_DEVICE_REQUIREMENTS *o) { o->Features=&mpoFeatures; return S_OK; }
+        static void APIENTRY freeReqs(BC250_DXVK_DEVICE_REQUIREMENTS *) {}
+        static HRESULT APIENTRY adapterInfo(const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_ADAPTER_INFO *o) { o->MaxFeatureLevel=D3D_FEATURE_LEVEL_11_0; return S_OK; }
+        static HRESULT APIENTRY createEngine(const BC250_DXVK_DEVICE_CREATE_INFO *,IBc250DxvkDevice **o) { mpoEngine.refs=1; *o=&mpoEngine; return S_OK; }
     };
     const HMODULE mod=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32); CHECK(mod);
     const auto createD3d=reinterpret_cast<decltype(&D3D11CreateDevice)>(GetProcAddress(mod,"D3D11CreateDevice")); CHECK(createD3d);
@@ -1165,27 +1199,22 @@ void mpo_present_ddi_status() {
     DdiResource res{}; res.object=tex; res.present_allocation=120; res.present_subresource=0;
 
     D3DDDI_DEVICECALLBACKS kt{};
-    kt.pfnCreateContextVirtualCb=+[](HANDLE,D3DDDICB_CREATECONTEXTVIRTUAL *o) { o->hContext=&mpoPresentCtx; return S_OK; };
-    kt.pfnDestroyContextCb=+[](HANDLE,const D3DDDICB_DESTROYCONTEXT *) { return S_OK; };
-    kt.pfnDestroySynchronizationObjectCb=+[](HANDLE,const D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT *) { return S_OK; };
-    kt.pfnCreateSynchronizationObject2Cb=+[](HANDLE,D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 *o) {
-        o->hSyncObject=62; o->Info.MonitoredFence.FenceValueCPUVirtualAddress=&mpoCpu; return S_OK;
-    };
-    kt.pfnWaitForSynchronizationObjectFromGpuCb=+[](HANDLE,const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *) { return S_OK; };
-    kt.pfnSignalSynchronizationObjectFromGpu2Cb=+[](HANDLE,const D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *i) {
-        if (SUCCEEDED(mpoSignalHr)) mpoCpu=i->MonitoredFenceValueArray[0];
-        return mpoSignalHr;
-    };
+    kt.pfnCreateContextVirtualCb=MpoCallbacks::createContextVirtual;
+    kt.pfnDestroyContextCb=MpoCallbacks::destroyContext;
+    kt.pfnDestroySynchronizationObjectCb=MpoCallbacks::destroySync;
+    kt.pfnCreateSynchronizationObject2Cb=MpoCallbacks::createSync2;
+    kt.pfnWaitForSynchronizationObjectFromGpuCb=MpoCallbacks::waitSync;
+    kt.pfnSignalSynchronizationObjectFromGpu2Cb=MpoCallbacks::signalSync2;
     D3D10DDI_CORELAYER_DEVICECALLBACKS um{}; um.pfnSetErrorCb=count_error;
     DXGI_DDI_BASE_CALLBACKS dxgiCb{};
-    dxgiCb.pfnPresentMultiplaneOverlayCb=+[](HANDLE,const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY *) { return mpoCbHr; };
-    dxgiCb.pfnPresentMultiplaneOverlay1Cb=+[](HANDLE,const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY1 *) { return mpoCbHr; };
+    dxgiCb.pfnPresentMultiplaneOverlayCb=MpoCallbacks::presentMpo;
+    dxgiCb.pfnPresentMultiplaneOverlay1Cb=MpoCallbacks::presentMpo1;
     BC250_DXVK_ENGINE_FUNCS funcs{
         sizeof(funcs),kRequiredEngineAbi,
-        +[](const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_DEVICE_REQUIREMENTS *o) { o->Features=&mpoFeatures; return S_OK; },
-        +[](BC250_DXVK_DEVICE_REQUIREMENTS *) {},
-        +[](const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_ADAPTER_INFO *o) { o->MaxFeatureLevel=D3D_FEATURE_LEVEL_11_0; return S_OK; },
-        +[](const BC250_DXVK_DEVICE_CREATE_INFO *,IBc250DxvkDevice **o) { mpoEngine.refs=1; *o=&mpoEngine; return S_OK; }
+        MpoCallbacks::queryReqs,
+        MpoCallbacks::freeReqs,
+        MpoCallbacks::adapterInfo,
+        MpoCallbacks::createEngine
     };
     BC250_DXVK_SHELL_SERVICES services{}; services.Size=sizeof(services);
     const auto dxgi14=make_dxgi1_4_device_table();
@@ -1198,7 +1227,7 @@ void mpo_present_ddi_status() {
         args.Version=v161 ? (UINT(D3DWDDM2_2_DDI_BUILD_VERSION)<<16) : (UINT(D3DWDDM2_0_DDI_BUILD_VERSION)<<16);
         args.hRTDevice.handle=&mpoId; args.pKTCallbacks=&kt; args.pUMCallbacks=&um;
         args.DXGIBaseDDI.pDXGIBaseCallbacks=&dxgiCb;
-        { RuntimeDomain::Scope s(owner.runtime().domain); CHECK(owner.initialize(args,1,vkGet,funcs,D3D_FEATURE_LEVEL_11_0,services)==S_OK); }
+        { RuntimeDomain::Scope s(owner.runtime().domain); CHECK(owner.initialize(args,1,MpoCallbacks::vkGet,funcs,D3D_FEATURE_LEVEL_11_0,services)==S_OK); }
         mpoSubmitHr=submitHr; mpoCbHr=cbHr; mpoSignalHr=signalHr;
         HRESULT result=E_FAIL;
         if (v161) {
