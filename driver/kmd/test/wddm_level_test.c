@@ -122,6 +122,19 @@ int main(int argc, char** argv)
         rowWitness.SetTimings = BC250_DCN_SET_TIMINGS_WITNESS;
         rowProven.SetTimings = BC250_DCN_SET_TIMINGS_PROVEN;
         CHECK(Bc250DcnCaps201.SetTimings == BC250_DCN_SET_TIMINGS_PROVEN);
+        CHECK(Bc250DcnCaps201.ScaledPlane0 == BC250_DCN_SCALED_PLANE0_PROVEN);
+        CHECK(Bc250DcnCapsScaledPlane0(&Bc250DcnCaps201));
+        CHECK(!Bc250DcnCapsScaledPlane0(NULL));
+        rowNone.ScaledPlane0 = BC250_DCN_SCALED_PLANE0_NONE;
+        rowWitness.ScaledPlane0 = BC250_DCN_SCALED_PLANE0_WITNESS;
+        rowProven.ScaledPlane0 = BC250_DCN_SCALED_PLANE0_PROVEN;
+        CHECK(!Bc250DcnCapsScaledPlane0(&rowNone));
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        CHECK(Bc250DcnCapsScaledPlane0(&rowWitness));
+#else
+        CHECK(!Bc250DcnCapsScaledPlane0(&rowWitness));
+#endif
+        CHECK(Bc250DcnCapsScaledPlane0(&rowProven));
         /* A start with no display IP row (NULL) is NOT capped. */
         CHECK(!Bc250DcnCapsSetTimingsCap21(NULL));
         /* A row that says NONE caps at WDDM 2.1; WITNESS and PROVEN do not cap. */

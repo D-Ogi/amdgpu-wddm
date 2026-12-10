@@ -19,6 +19,10 @@ open_rule=function(dcn,'BOOLEAN DcnPlaneFormatsOpen(')
 assert open_rule.startswith('BOOLEAN DcnPlaneFormatsOpen(')
 code+='static '+open_rule.replace('DcnPlaneFormatsOpen(','DcnPlaneFormatsOpenActual(',1)
 wddm=(root/'driver/kmd/wddm.c').read_text()
+# BD-223 Part S: the trailer now emits WddmMpoFlags in release too; extract the actual helper from wddm.c.
+mpo_a=wddm.index('#define BC250_WDDM_SCALED_PLANE_CHECK ')
+mpo_b=wddm.index('static ULONG WddmScaledPlaneStart(',mpo_a)
+code+=wddm[mpo_a:mpo_b]+'\n'
 a=wddm.index('    case DXGKQAITYPE_UMDRIVERPRIVATE:');b=wddm.index('    default:',a)
 code+='static NTSTATUS QueryCaps(BC250_DEVICE* device, QUERY* QueryAdapterInfo) {\n NTSTATUS status=STATUS_INVALID_PARAMETER;\n switch(DXGKQAITYPE_UMDRIVERPRIVATE) {\n'+wddm[a:b]+' }\n return status;\n}\n'
 if '--omit-runtime-firmware' in sys.argv[3:]:

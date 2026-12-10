@@ -2806,12 +2806,11 @@ static void MpoCaps(void)
     CHECK(BitsOfFloat(BC250_WDDM_MPO_ONE_BITS)==1.0f);
     CHECK(BitsOfFloat(BC250_WDDM_MPO_STRETCH_BITS)==(float)BC250_MPO_MAX_STRETCH_MILLI/1000.0f);
     CHECK(BitsOfFloat(BC250_WDDM_MPO_SHRINK_BITS)==(float)BC250_MPO_MAX_SHRINK_MILLI/1000.0f);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    /* Another lab bit changes nothing: the plane count never comes from the selector. */
+    /* Another bit changes nothing: the plane count never comes from ScaledPlane. */
     w.ScaledPlane=0x1ul|0x4ul;
     CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_SUCCESS && c.OverlayCaps.Value==0 && c.MaxPlanes==1 &&
           c.MaxStretchFactor==1.0f && c.MaxShrinkFactor==1.0f);
-    /* The caps bit lifts the stretch factor and the two filters, and only those. */
+    /* The stretch-caps bit lifts the stretch factor and the two filters in both flavours, and only those. */
     w.ScaledPlane=BC250_WDDM_SCALED_PLANE_STRETCH_CAPS;
     CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_SUCCESS);
     CHECK(c.MaxPlanes==1 && c.MaxRGBPlanes==1 && c.MaxYUVPlanes==0);
@@ -2822,13 +2821,6 @@ static void MpoCaps(void)
     CHECK(c.MaxStretchFactor==(float)BC250_MPO_MAX_STRETCH_MILLI/1000.0f &&
           c.MaxShrinkFactor==(float)BC250_MPO_MAX_SHRINK_MILLI/1000.0f);
     w.ScaledPlane=0;
-#else
-    /* The release flavour reads no selector, so even that bit changes nothing. */
-    w.ScaledPlane=0x8ul;
-    CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_SUCCESS && c.OverlayCaps.Value==0 &&
-          c.MaxStretchFactor==1.0f && c.MaxShrinkFactor==1.0f);
-    w.ScaledPlane=0;
-#endif
     /* A second source is not this pipeline, a null answer is no answer, and no adapter state is not ready. */
     c.VidPnSourceId=1;
     CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_INVALID_PARAMETER);
@@ -3017,18 +3009,49 @@ static void Mpo3ScaledFlips(int level)
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && shape_on && hardware==written+1 && dml_calls==calls);
     displayed=0x20000;Vblank(&d);CHECK(mpo_id==903);
 }
-/* The implementation is shared, but only the lab start admits a selector until hardware acceptance. A hostile or
- * stale raw value cannot turn the release path on, even when the DirectFlip handshake is present. */
+/* BD-223 Part S: release enables single-plane scaled MPO3 (CHECK | STRETCH_CAPS = 0x9) when both DirectFlip
+ * handshake and the display IP table prove scaled plane 0, ignoring any hostile raw selector. Lab matches release
+ * parity when Raw == 0 and latches a nonzero raw selector through WddmScaledPlaneLatch. */
 static void ScaledPlaneStart(void)
 {
-    static const ULONG raw[]={0u,1u,9u,15u,31u,~0ul};
+    static const ULONG raw[]={0u,1u,5u,8u,9u,15u,16u,31u,~0ul};
     unsigned i;
     for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
-        CHECK(WddmScaledPlaneStart(raw[i],FALSE)==0);
+        CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE)==0);
+        CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE)==0);
+        CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE)==0);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        CHECK(WddmScaledPlaneStart(raw[i],TRUE)==WddmScaledPlaneLatch(raw[i],TRUE));
+        CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE)==
+              (raw[i]!=0 ? WddmScaledPlaneLatch(raw[i],TRUE) : BC250_WDDM_SCALED_PLANE_RELEASE));
 #else
-        CHECK(WddmScaledPlaneStart(raw[i],TRUE)==0);
+        CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE)==BC250_WDDM_SCALED_PLANE_RELEASE);
+#endif
+    }
+}
+/* BD-223: the planes clamp (WddmMpoFlags, extracted from wddm.c). Release never emits MPO_PLANE1 (MaxOverlayPlanes
+ * is always 0 or 1). In the lab flavour, from level 2.2 the caps DDI answers MaxPlanes 1, so bit 2 asks 2 only on a
+ * start below 2.2. */
+static void MpoPlanesClamp(void)
+{
+    static const struct { ULONG Plane, Level; unsigned LabPlanes, RelPlanes; } cases[]={
+        {0x5ul,0x2900ul,1u,1u},   /* bit 2 at the default level: clamped to 1 */
+        {0x5ul,0x2200ul,1u,1u},   /* the first level with the caps DDI */
+        {0x5ul,0x2100ul,2u,1u},   /* below 2.2: 2 in lab, never > 1 in release */
+        {0x5ul,0x2000ul,2u,1u},
+        {0x1ul,0x2900ul,1u,1u},   /* plane 0 alone */
+        {0x1ul,0x2000ul,1u,1u},
+        {0x9ul,0x2900ul,1u,1u},   /* release default: CHECK | STRETCH_CAPS */
+        {0xDul,0x2900ul,1u,1u},   /* with STRETCH_CAPS too */
+        {0x4ul,0x2000ul,0u,0u},   /* no CHECK bit: no multiplane overlay */
+        {0x0ul,0x2900ul,0u,0u}};
+    unsigned i;
+    for(i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
+        unsigned int flags=WddmMpoFlags(cases[i].Plane,cases[i].Level);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        CHECK(bc250_scanout_mpo_planes(flags)==cases[i].LabPlanes);
+#else
+        CHECK((flags & BC250_SCANOUT_CAPS_MPO_PLANE1)==0u);
+        CHECK(bc250_scanout_mpo_planes(flags)==cases[i].RelPlanes);
 #endif
     }
 }
@@ -3049,25 +3072,6 @@ static void ScaledPlaneLatch(void)
         CHECK(WddmScaledPlaneLatch(cases[i].Raw,TRUE)==cases[i].On);
         CHECK(WddmScaledPlaneLatch(cases[i].Raw,FALSE)==0);   /* a closed handshake closes the plane */
     }
-}
-/* BD-223: the planes clamp (WddmMpoFlags, extracted from wddm.c). From level 2.2 the caps DDI answers MaxPlanes 1, so
- * DRIVERCAPS MaxOverlayPlanes and the front (bc250_scanout_mpo_planes of these flags) say 1 too; bit 2 asks 2 only
- * on a start below 2.2. */
-static void MpoPlanesClamp(void)
-{
-    static const struct { ULONG Plane, Level; unsigned Planes; } cases[]={
-        {0x5ul,0x2900ul,1u},   /* bit 2 at the default level: clamped to the caps DDI's count */
-        {0x5ul,0x2200ul,1u},   /* the first level with the caps DDI */
-        {0x5ul,0x2100ul,2u},   /* below 2.2: the lab question of 2026-10-29 stays */
-        {0x5ul,0x2000ul,2u},
-        {0x1ul,0x2900ul,1u},   /* plane 0 alone */
-        {0x1ul,0x2000ul,1u},
-        {0xDul,0x2900ul,1u},   /* with STRETCH_CAPS too */
-        {0x4ul,0x2000ul,0u},   /* no CHECK bit: no multiplane overlay */
-        {0x0ul,0x2900ul,0u}};
-    unsigned i;
-    for(i=0;i<sizeof(cases)/sizeof(cases[0]);++i)
-        CHECK(bc250_scanout_mpo_planes(WddmMpoFlags(cases[i].Plane,cases[i].Level))==cases[i].Planes);
 }
 #endif
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -3249,9 +3253,9 @@ int main(void)
     MpoCaps();
     Mpo3ScaledChecks();
     ScaledPlaneStart();
+    MpoPlanesClamp();
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     ScaledPlaneLatch();
-    MpoPlanesClamp();
 #endif
     FlipFlagBits();
     PlaneFormatFlips();

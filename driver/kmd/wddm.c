@@ -510,58 +510,66 @@ static __inline ULONG WddmRecordKind(unsigned long Version)
     return Version <= BC250_WDDM_RECORD_V3 ? (ULONG)Version : BC250_WDDM_RECORD_OTHER;
 }
 
-// BD-223: the shared plane-0 path is compiled in both flavours. WddmScaledPlaneStart keeps release exposure off
-// until the scaled-plane hardware acceptance gates pass.
+// BD-223: the shared plane-0 path is compiled in both flavours. WddmScaledPlaneStart enables single-plane scaled
+// MPO3 in release once the display IP row proves scaled plane 0 (dcn_caps.h Bc250DcnCapsScaledPlane0) and the
+// DirectFlip handshake is open.
 #define BC250_WDDM_SCALED_PLANE_CHECK 0x1ul
+// BD-223: asks the caps DDI for the stretch caps of the contract header (StretchRGB and the two filters, 16.0 and
+// 4.0). It has an effect only with CHECK, because WddmStart keeps ScaledPlane at 0 without bit 0.
+#define BC250_WDDM_SCALED_PLANE_STRETCH_CAPS 0x8ul
+#define BC250_WDDM_SCALED_PLANE_RELEASE (BC250_WDDM_SCALED_PLANE_CHECK | BC250_WDDM_SCALED_PLANE_STRETCH_CAPS)
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-// BD-223 (lab flavour): the bits of LabScaledPlane. CHECK offers the multiplane-overlay caps and answers
-// CheckMultiPlaneOverlaySupport2; MPO_VSYNC reports a VSync as DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY;
-// TWO_PLANES says MaxOverlayPlanes 2 in place of 1 (a lab question: Check still refuses a second plane).
+// BD-223 (lab flavour): the extra bits of LabScaledPlane. MPO_VSYNC reports a VSync as
+// DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY; TWO_PLANES says MaxOverlayPlanes 2 in place of 1 (a lab
+// question: Check still refuses a second plane).
 #define BC250_WDDM_SCALED_PLANE_MPO_VSYNC 0x2ul
 #define BC250_WDDM_SCALED_PLANE_TWO_PLANES 0x4ul
-// BD-223: asks the two caps DDIs for the stretch caps of the contract header (StretchRGB and the two filters, 16.0
-// and 4.0). It has an effect only with CHECK, because WddmStart keeps ScaledPlane at 0 without bit 0.
-#define BC250_WDDM_SCALED_PLANE_STRETCH_CAPS 0x8ul
 #define BC250_WDDM_SCALED_PLANE_MASK 0xful
 
-// The ScaledPlane value that WddmStart stores for the raw LabScaledPlane value: the known bits only (MASK), and 0
-// unless bit 0 (CHECK) is set and the DirectFlip handshake is on, because the plane needs the flip path and the
-// scan-out rule. A pure function, so that the host test runs this step itself (vidpn_flip_test.c ScaledPlaneLatch).
+// The ScaledPlane value that WddmStart stores for a nonzero raw LabScaledPlane value: the known bits only (MASK),
+// and 0 unless bit 0 (CHECK) is set and the DirectFlip handshake is on, because the plane needs the flip path and
+// the scan-out rule. A pure function, so that the host test runs this step itself (vidpn_flip_test.c ScaledPlaneLatch).
 static __inline ULONG WddmScaledPlaneLatch(ULONG Raw, BOOLEAN Handshake)
 {
     const ULONG scaled = Raw & BC250_WDDM_SCALED_PLANE_MASK;
     return ((scaled & BC250_WDDM_SCALED_PLANE_CHECK) && Handshake) ? scaled : 0;
 }
 
-// The multiplane-overlay bits of the caps trailer for these LabScaledPlane bits. DRIVERCAPS MaxOverlayPlanes is
-// bc250_scanout_mpo_planes of the same word, so the kernel and the compositor's front report one plane count.
-// TWO_PLANES sets MPO_PLANE1: in the arms of 2026-10-29 it changed MaxOverlayPlanes alone, and the front said 1.
-// The planes clamp (docs/design/scaled-flip.md, The switch): from WDDMVersion 2.2 the graphics kernel also reads the
-// plane count of the caps DDI (Bc250WddmGetMultiplaneOverlayCaps, MaxPlanes 1), so DRIVERCAPS and the front say 1
-// too, and TWO_PLANES sets MPO_PLANE1 only on a start below 2.2. On 2026-11-06 (kit-s2d-r3, LabScaledPlane 5 at 2.9,
-// before the caps DDI) DRIVERCAPS 2 lost the native DirectFlip. Level is the WDDMVersion of the start (WddmLevelStart).
 #define BC250_WDDM_MPO_CAPS_DDI_LEVEL 0x2200ul
+#endif
+
+// The multiplane-overlay bits of the caps trailer for these ScaledPlane bits. DRIVERCAPS MaxOverlayPlanes is
+// bc250_scanout_mpo_planes of the same word, so the kernel and the compositor's front report one plane count.
+// Release never emits MPO_PLANE1 (MaxOverlayPlanes <= 1). In the lab flavour, TWO_PLANES sets MPO_PLANE1 only on a
+// start below 2.2: from WDDMVersion 2.2 the graphics kernel also reads the plane count of the caps DDI
+// (Bc250WddmGetMultiplaneOverlayCaps, MaxPlanes 1). Level is the WDDMVersion of the start (WddmLevelStart).
 static unsigned int WddmMpoFlags(ULONG ScaledPlane, ULONG Level)
 {
     unsigned int flags = 0;
+#if !defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    UNREFERENCED_PARAMETER(Level);
+#endif
     if (ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK) {
         flags |= BC250_SCANOUT_CAPS_MPO;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         if ((ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) && Level < BC250_WDDM_MPO_CAPS_DDI_LEVEL)
             flags |= BC250_SCANOUT_CAPS_MPO_PLANE1;
+#endif
     }
     return flags;
 }
-#endif
 
-static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN Handshake)
+static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN Handshake, BOOLEAN IpProven)
 {
+    if (!Handshake || !IpProven) return 0;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    return WddmScaledPlaneLatch(Raw, Handshake);
+    if (Raw != 0) return WddmScaledPlaneLatch(Raw, TRUE);
+    return BC250_WDDM_SCALED_PLANE_RELEASE;
 #else
-    // No release registry setting enables an unmeasured path. This changes only after the Part S lab gates.
+    // Release flavour ignores any raw selector and offers single-plane scaled MPO3 only when the
+    // DirectFlip handshake is open and the display IP table proves scaled plane 0.
     UNREFERENCED_PARAMETER(Raw);
-    UNREFERENCED_PARAMETER(Handshake);
-    return 0;
+    return BC250_WDDM_SCALED_PLANE_RELEASE;
 #endif
 }
 
@@ -4008,27 +4016,29 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      p->Dst.Bottom);
         }
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    // BD-223: the scaled plane, with the shape writes of dcn.c. Verdicts with no count are left out.
+    // BD-223: the scaled plane, with the shape and requestor writes of dcn.c. Verdicts with no count are left out.
     {
         const BC250_DEVICE* device = Wddm->Device;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         ULONG v;
         GuardLog("wddm summary: scaled plane 0x%lX checks off %ld sets %ld scaled %ld refused %ld unapproved %ld",
                  Wddm->ScaledPlane, Wddm->PlaneChecksOff, Wddm->PlaneSets, Wddm->PlaneSetsScaled,
                  Wddm->PlaneSetsRefused, Wddm->PlaneSetsUnapproved);
-        if (device != NULL)
-            GuardLog("wddm summary: plane shape writes %ld restores %ld failures %ld mode stamp %ld",
-                     device->DcnPlaneShapeWrites, device->DcnPlaneShapeRestores, device->DcnPlaneShapeFailures,
-                     device->DcnPlaneModeStamp);
-        if (device != NULL)
-            GuardLog("wddm summary: plane requestor writes %ld restores %ld dropped %ld",
-                     device->DcnPlaneRequestorWrites, device->DcnPlaneRequestorRestores,
-                     device->DcnPlaneRequestorDropped);
         for (v = 0; v < BC250_PLANE_VERDICTS; v++)
             if (Wddm->PlaneChecks[v])
                 GuardLog("wddm summary: plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->PlaneChecks[v]);
-    }
+#else
+        GuardLog("wddm summary: scaled plane 0x%lX", Wddm->ScaledPlane);
 #endif
+        if (device != NULL) {
+            GuardLog("wddm summary: plane shape writes %ld restores %ld failures %ld mode stamp %ld",
+                     device->DcnPlaneShapeWrites, device->DcnPlaneShapeRestores, device->DcnPlaneShapeFailures,
+                     device->DcnPlaneModeStamp);
+            GuardLog("wddm summary: plane requestor writes %ld restores %ld dropped %ld",
+                     device->DcnPlaneRequestorWrites, device->DcnPlaneRequestorRestores,
+                     device->DcnPlaneRequestorDropped);
+        }
+    }
     {
         ULONG v;
         // Check3's scaled planes: the approvals, the refusals of the scaled-plane rule, and its verdicts.
@@ -4684,21 +4694,24 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
             GuardLog("wddm: plane formats %s", Device->DcnPlaneFormats ? "on" :
                      formats ? "off (firmware format not decoded)" : "off (EnableScanoutPlaneFormats 0)");
         }
-        // BD-223: LabScaledPlane, read once at DriverEntry (guard.c), absent = 0. The plane needs the flip path and the
-        // scan-out rule, so it follows the DirectFlip handshake: a closed handshake closes it too. The line gives the
-        // stored value (WddmScaledPlaneLatch, masked) and the raw selector, so an unknown bit shows as the difference.
+        // BD-223 Part S: single-plane scaled MPO3 follows the DirectFlip handshake and the per-IP table
+        // (Bc250DcnCapsScaledPlane0). In the lab flavour, a nonzero LabScaledPlane selector overrides the default.
         {
+            const BOOLEAN ipProven = Bc250DcnCapsScaledPlane0(Bc250DcnCapsForPciId(Device->PciId)) != 0 ? TRUE : FALSE;
             ULONG raw = 0;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
             raw = GuardLabScaledPlane();
 #endif
-            wddm->ScaledPlane = WddmScaledPlaneStart(raw, wddm->DirectFlipHandshake ? TRUE : FALSE);
+            wddm->ScaledPlane = WddmScaledPlaneStart(raw, wddm->DirectFlipHandshake ? TRUE : FALSE, ipProven);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX, handshake %u)", wddm->ScaledPlane, raw,
-                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0));
+            GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX, handshake %u, ip %u)", wddm->ScaledPlane, raw,
+                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0), (ULONG)(ipProven ? 1 : 0));
             if ((wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) &&
                 !(WddmMpoFlags(wddm->ScaledPlane, Device->WddmLevel) & BC250_SCANOUT_CAPS_MPO_PLANE1))
                 GuardLog("wddm: scaled plane bit 2 clamped at level 0x%lX: 1 plane, the count of the caps DDI", Device->WddmLevel);
+#else
+            GuardLog("wddm: scaled plane 0x%lX (handshake %u, ip %u)", wddm->ScaledPlane,
+                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0), (ULONG)(ipProven ? 1 : 0));
 #endif
         }
     }
@@ -5749,18 +5762,15 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // job "WDDM2.4 Mandatory Caps" requires the bit at 2.4 or later. Bc250WddmPresent answers such a call without a
     // context (present_contextless.h has the contract and its sources). Below 2.4 dxgkrnl does not read MiscCaps.
     caps->MiscCaps.SupportContextlessPresent = Bc250ContextlessPresentCap(Device->WddmLevel);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    // BD-223: MaxOverlayPlanes counts the primary, so 1 is plane 0 alone (LabScaledPlane bit 2 asks 2 below level 2.2, a
-    // lab question; Check still refuses a second plane). The count is the trailer's (WddmMpoFlags), which the front
-    // reports too. No MPO immediate-flip cap, and MaxQueuedMultiPlaneOverlayFlipVSync stays 0 as it was at
-    // WDDMVersion 2.0: no dxgkrnl check found asks for it at 2.9, so the WHCP queue-depth item (WDDM21.FlipQueueLatency)
-    // belongs to the MPO work (BD-223), not to the WDDMVersion change.
+    // BD-223 Part S: MaxOverlayPlanes counts the primary, so 1 is plane 0 alone (in the lab flavour, LabScaledPlane
+    // bit 2 asks 2 below level 2.2; release never sets MPO_PLANE1 and always reports 1). The count is the trailer's
+    // (WddmMpoFlags), which the front reports too. No MPO immediate-flip cap, and MaxQueuedMultiPlaneOverlayFlipVSync
+    // stays 0 as it was at WDDMVersion 2.0.
     if (Device->Wddm && (((BC250_WDDM*)Device->Wddm)->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
         caps->SupportMultiPlaneOverlay = TRUE;
         caps->MaxOverlayPlanes = bc250_scanout_mpo_planes(WddmMpoFlags(((BC250_WDDM*)Device->Wddm)->ScaledPlane,
                                                                         Device->WddmLevel));
     }
-#endif
     caps->InterruptMessageNumber = 0;                   // the INF asks for one MSI message, so it is message 0 (M38)
 
     // Kernel-mode GDI acceleration: every one of these is a "cannot", and they have to be said out loud, because a
@@ -6197,13 +6207,11 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             // BD-223 step R3: this parser admits the scan-out record of a displayable surface
             // (surface_resource_private.h). A version answer, so both flavours say it, and only with DIRECT_FLIP.
             if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) scanout.flags |= BC250_SCANOUT_CAPS_DISPLAYABLE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            // BD-223 (docs/design/mpo.md): the user-mode half of the MPO contract follows DRIVERCAPS
-            // SupportMultiPlaneOverlay (WddmDriverCaps), with the same plane count: MPO_PLANE1 goes with
-            // LabScaledPlane bit 2, which reports two planes as a lab question while no second pipe scans out (below
-            // level 2.2 only: the planes clamp of WddmMpoFlags).
-            scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
-#endif
+            // BD-223 Part S (docs/design/mpo.md): the user-mode half of the MPO contract follows DRIVERCAPS
+            // SupportMultiPlaneOverlay (WddmDriverCaps), with the same plane count, and rides only with DIRECT_FLIP
+            // so BD-247 rotation closes both together. Release never emits MPO_PLANE1.
+            if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)
+                scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
             scanout.post_width = (unsigned int)DisplaySourceWidth(device);
             scanout.post_height = (unsigned int)DisplaySourceHeight(device);
             RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+BC250_SCANOUT_CAPS_OFFSET,
@@ -12949,13 +12957,11 @@ static void WddmMpoCapsFactor(_Out_ float* Factor, _In_ ULONG Bits)
 // BD-223: the two caps DDIs of the WDDM 2.2 and later contract. From 2.2 the graphics kernel takes the multiplane
 // overlay capabilities from the kernel driver "rather than the user mode DDIs" (shared/d3dkmddi.h,
 // DXGKDDI_GETMULTIPLANEOVERLAYCAPS and DXGKDDI_GETPOSTCOMPOSITIONCAPS; the WDK pages of both).
-// The answers describe what the check admits today, not what the hardware could do later: Check3 takes exactly one
-// plane, plane 0, in the mode's own geometry, with identity rotation, no flip, no alpha blend and the sRGB colour
-// space (Bc250Mpo3PlaneVerdict, driver/kmd/mpo3_track.h). One plane means MaxPlanes 1, because that count includes
-// the primary, and the count never comes from the selector. No scaling means a stretch and a shrink factor of 1.0
-// and no stretch or filter cap bit. The lab flavour answers the stretch caps of the contract header only when the
-// lab bit BC250_WDDM_SCALED_PLANE_STRETCH_CAPS asks for them, and the release flavour never offers them. wddm-b4 lifts
-// the limits when plane 0 scaling lands.
+// Check3 takes one plane, plane 0, in the mode's geometry or in an approved scaled plane-0 shape when
+// wddm->ScaledPlane has BC250_WDDM_SCALED_PLANE_CHECK, with identity rotation, no flip, no alpha blend and the sRGB
+// colour space (Bc250Mpo3PlaneVerdict, driver/kmd/mpo3_track.h). One plane means MaxPlanes 1, because that count
+// includes the primary, and the count never comes from a selector. Stretch caps (StretchRGB, filters, 16.0 and 4.0)
+// follow BC250_WDDM_SCALED_PLANE_STRETCH_CAPS in both flavours.
 static volatile LONG g_MpoCapsCalls;
 static DXGKDDI_GETMULTIPLANEOVERLAYCAPS Bc250WddmGetMultiplaneOverlayCaps;
 static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
@@ -12970,9 +12976,7 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
     // One display source owns the overlay pipeline (docs/design/mpo.md, The hardware). Any other source is a
     // request this adapter cannot answer, and the set-address flip of the same family refuses it the same way.
     if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     if (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS) stretch = 1;
-#endif
     RtlZeroMemory(&pCaps->OverlayCaps, sizeof(pCaps->OverlayCaps));
     pCaps->MaxPlanes = 1u;
     pCaps->MaxRGBPlanes = 1u;

@@ -33,7 +33,7 @@ param(
                  'shape-not-a-change', 'null-drops-shape', 'shape-without-allocation',
                  'mpo3-report-off', 'mpo3-report-type', 'mpo3-legacy-kept', 'mpo3-refused-tracked', 'mpo3-not-converted',
                  'mpo3-keep-unlocked', 'mpo3-immediate-lost', 'mpo3-extra-layer-shown', 'mpo3-check-scanout-skipped',
-                 'mpo3-check-gate-skipped', 'mpo3-busy-passed', 'scaled-release-enabled',
+                 'mpo3-check-gate-skipped', 'mpo3-busy-passed', 'scaled-release-enabled', 'scaled-ip-ignored',
                  'witness-before-decision', 'witness-changes-answer', 'witness-stale-compared',
                  'witness-lost-uncounted', 'scaled-plane-mask-dropped', 'planes-clamp-dropped',
                  'mpo3-scaled-route-off', 'mpo3-scaled-dml-skipped', 'mpo3-scaled-scanout-skipped',
@@ -211,9 +211,12 @@ $mutations = [ordered]@{
     'mpo3-check-gate-skipped' = @{ find = 'if (verdict == BC250_MPO3_OK && !device->VidPnFlipEnabled) verdict = BC250_MPO3_GATE;'
         with = 'if (((void)device, 0)) verdict = BC250_MPO3_GATE;'
         why = 'Check approves a plane with the flip gate closed' }
-    'scaled-release-enabled' = @{ find = "    UNREFERENCED_PARAMETER(Raw);`n    UNREFERENCED_PARAMETER(Handshake);`n    return 0;"
-        with = '    return Handshake ? Raw : 0;'
-        why = 'the release start admits a raw selector before hardware acceptance' }
+    'scaled-release-enabled' = @{ find = "    UNREFERENCED_PARAMETER(Raw);`n    return BC250_WDDM_SCALED_PLANE_RELEASE;"
+        with = '    return Raw;'
+        why = 'the release start admits a hostile raw selector instead of the fixed release bitmask' }
+    'scaled-ip-ignored' = @{ find = '    if (!Handshake || !IpProven) return 0;'
+        with = '    if (!Handshake) { (void)IpProven; return 0; }'
+        why = 'scaled plane 0 turns on without display IP table proof' }
 }
 
 # The lab flavour's controls (-Lab): the witnesses read after the shipping decision and never change it.

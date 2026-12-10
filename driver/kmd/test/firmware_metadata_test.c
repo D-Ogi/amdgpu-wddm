@@ -26,6 +26,7 @@ typedef unsigned char BOOLEAN;
 #define STATUS_INVALID_PARAMETER (-4L)
 #define STATUS_BUFFER_TOO_SMALL (-5L)
 #define NT_SUCCESS(s) ((s)>=0)
+#define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define RtlZeroMemory(p,n) memset(p,0,n)
 #define RtlCopyMemory(p,s,n) memcpy(p,s,n)
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
@@ -59,6 +60,7 @@ typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     // only has to give the address; the row's fields are not read here.
     BOOLEAN GpuCapabilityValid;
     unsigned long GpuCapability;
+    ULONG WddmLevel;    // BD-223 Part S: WDDMVersion of the start, passed to WddmMpoFlags
 } BC250_DEVICE;
 /* BD-197 step 2: dcn.c's own DcnPlaneFormatsOpen, extracted as DcnPlaneFormatsOpenActual by the generator;
    dcn_flip_test.c holds the same function to the flip path. This wrapper counts the branch's questions. */
@@ -86,7 +88,8 @@ static NTSTATUS AmdIdentityQuery(void* process,const void* capability,void* out,
 // NodeCount is latched at WddmStart; with three nodes the branch opens node 2 in submittable_node_mask.
 #define BC250_WDDM_NODE_COMPUTE 2u
 // BD-247: ScanoutCapsLogged holds the trailer flags last logged, plus 1, so a line is written only on a change.
-typedef struct {BOOLEAN DirectFlipHandshake;unsigned NodeCount;volatile long ScanoutCapsLogged;} BC250_WDDM;
+// BD-223 Part S: ScaledPlane holds the start-latched scaled-plane flags passed to WddmMpoFlags.
+typedef struct {BOOLEAN DirectFlipHandshake;unsigned NodeCount;volatile long ScanoutCapsLogged;ULONG ScaledPlane;} BC250_WDDM;
 static long InterlockedExchange(volatile long* p,long v){long old=*p;*p=v;return old;}
 static unsigned trailerLines;
 static void GuardLog(const char* format,...){(void)format;trailerLines++;}
@@ -267,6 +270,40 @@ int main(int argc,char**argv)
         CHECK(scanout.flags==FLIP_SHOWN);
         CHECK(trailerLines==2);
         d.Rotation=0;
+        // BD-223 Part S: MPO rides with DIRECT_FLIP when ScaledPlane has CHECK, clears on BD-247 rotation,
+        // is absent when ScaledPlane == 0, and release never emits MPO_PLANE1 (MaxOverlayPlanes <= 1).
+        wddm->ScaledPlane=BC250_WDDM_SCALED_PLANE_RELEASE;
+        d.WddmLevel=0x2900u;
+        memset(extended,0xA5,sizeof(extended));
+        CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+        memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_MPO));
+        CHECK(bc250_scanout_displayable_open(&scanout)==1);
+        CHECK(bc250_scanout_mpo_planes(scanout.flags)==1u);
+        // Hostile bits (TWO_PLANES at level 2.0) never emit MPO_PLANE1 in release.
+        wddm->ScaledPlane=0xFul;d.WddmLevel=0x2000u;
+        memset(extended,0xA5,sizeof(extended));
+        CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+        memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_MPO) &&
+              !(scanout.flags&BC250_SCANOUT_CAPS_MPO_PLANE1) &&
+              bc250_scanout_mpo_planes(scanout.flags)==1u);
+        // BD-247 rotation clears DIRECT_FLIP, DISPLAYABLE and MPO together.
+        for(j=2;j<=4;j++){
+            d.Rotation=(ULONG)j;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.magic==BC250_SCANOUT_CAPS_MAGIC && !(scanout.flags&BC250_SCANOUT_CAPS_DIRECT_FLIP) &&
+                  !(scanout.flags&BC250_SCANOUT_CAPS_DISPLAYABLE) && !(scanout.flags&BC250_SCANOUT_CAPS_MPO) &&
+                  !bc250_scanout_displayable_open(&scanout));
+        }
+        d.Rotation=0;wddm->ScaledPlane=0;
+        memset(extended,0xA5,sizeof(extended));
+        CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+        memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+        CHECK(scanout.flags==FLIP_SHOWN && !(scanout.flags&BC250_SCANOUT_CAPS_MPO) &&
+              !bc250_scanout_displayable_open(&scanout));
         // Display modes: with a smaller source mode committed, the trailer carries that mode, the geometry
         // the kernel's admission uses now. Back at the native mode it carries the POST geometry again.
         d.SourceWidth=1920;d.SourceHeight=1080;
