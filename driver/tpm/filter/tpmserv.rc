@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// The version resource of the TPM servicer kernel filter (tpmserv.sys).
+//
+// driver/tpm/filter/build.ps1 generates version-stamp.h with `tools/build/versionstamp.py rc-header` from the
+// release package version, matching driver/kmd/bc250kmd.rc so every shipped kernel driver carries one consistent
+// version resource that `versionstamp.py check --signed` verifies.
+
+#include <winver.h>
+#include "version-stamp.h"
+
+#if !defined(BC250_VER_FILEVERSION) || !defined(BC250_VER_FILEVERSION_STR)
+#error version-stamp.h must define BC250_VER_FILEVERSION (a,b,c,d) and BC250_VER_FILEVERSION_STR ("a.b.c.d")
+#endif
+#if !defined(BC250_VER_PRODUCTVERSION_STR) || !defined(BC250_VER_COMPANY) || !defined(BC250_VER_DESCRIPTION)
+#error version-stamp.h must define BC250_VER_PRODUCTVERSION_STR, BC250_VER_COMPANY and BC250_VER_DESCRIPTION
+#endif
+
+#ifdef BC250_VER_LAB
+#define BC250_VER_FILEFLAGS VS_FF_PRIVATEBUILD
+#else
+#define BC250_VER_FILEFLAGS 0x0L
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    BC250_VER_FILEVERSION
+ PRODUCTVERSION BC250_VER_FILEVERSION
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      BC250_VER_FILEFLAGS
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_DRV
+ FILESUBTYPE    VFT2_DRV_SYSTEM
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      BC250_VER_COMPANY
+            VALUE "FileDescription",  BC250_VER_DESCRIPTION
+            VALUE "FileVersion",      BC250_VER_FILEVERSION_STR
+            VALUE "InternalName",     "tpmserv"
+            VALUE "OriginalFilename", "tpmserv.sys"
+            VALUE "ProductName",      BC250_VER_COMPANY
+            VALUE "ProductVersion",   BC250_VER_PRODUCTVERSION_STR
+#ifdef BC250_VER_LAB
+            VALUE "PrivateBuild",     "lab"
+#endif
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

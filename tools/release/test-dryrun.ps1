@@ -73,6 +73,8 @@ function Get-Footprint {
         task         = [bool](Get-ScheduledTask -TaskName 'amdgpu-wddm start confirm' -ErrorAction SilentlyContinue)
         windowtask   = [bool](Get-ScheduledTask -TaskName 'amdgpu-wddm start window' -ErrorAction SilentlyContinue)   # BD-080: both logon tasks are in the before/after of a dry run
         service      = [bool](Get-Service -Name bc250kmd -ErrorAction SilentlyContinue)
+        tpmservice   = [bool](Get-Service -Name Bc250TpmCore -ErrorAction SilentlyContinue)
+        tpmfilter    = [bool](Get-Service -Name tpmserv -ErrorAction SilentlyContinue)
         bc250        = Test-Path -LiteralPath 'C:\BC250'
         programfiles = Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'amdgpu-wddm')
         stub         = Test-Path -LiteralPath (Join-Path $env:windir 'System32\bc250umd.dll')
@@ -760,9 +762,31 @@ $bad = @(foreach ($s in $scripts) { foreach ($p in 'Stop-Process', 'taskkill', '
 # again for its inbox driver: one /enable-device, on the archived device, and nowhere else.
 $enableOk = ([regex]::Matches($byName['uninstall.ps1'], '/enable-device').Count -eq 1) -and
     ($byName['uninstall.ps1'] -match "(?s)Invoke-Change 'enable the archived, removed device for its inbox display driver' \{\s+\`$enabled=Invoke-Native pnputil\.exe @\('/enable-device',\`$removalDevice\)")
-$bad = @($bad | Where-Object { -not ($enableOk -and $_ -eq 'uninstall.ps1: /enable-device') })
+# TPM servicer lifecycle (tpm-servicer.ps1): stops only the user-mode tpmcored daemon (never DWM, GPU services,
+# or the display device) and removes only ACPI\MSFT0101\* devnodes carrying tpmserv in LowerFilters on uninstall.
+$tpmText = if ($byName.ContainsKey('tpm-servicer.ps1')) { $byName['tpm-servicer.ps1'] } else { '' }
+$tpmStopOk = (-not $tpmText) -or (
+    ([regex]::Matches($tpmText, 'Stop-Process').Count -eq 1) -and
+    ($tpmText -match "\`$script:TpmCoreProcessName\s*=\s*'tpmcored'") -and
+    ($tpmText -match 'function Stop-TpmCoreProcessDefault\s*\{\s*Stop-Process -Name \$script:TpmCoreProcessName -Force -ErrorAction SilentlyContinue\s*\}')
+)
+$tpmRemoveOk = (-not $tpmText) -or (
+    ([regex]::Matches($tpmText, '(?m)^\s*\$remDev\s*=\s*&\s*\$pnpRunner\s+@\(''/remove-device'',\s*\$instId\)').Count -eq 1) -and
+    ([regex]::Matches($tpmText, '/remove-device').Count -le 3) -and
+    ($tpmText -match "\`$script:TpmDevNodeEnumKey\s*=\s*'HKLM:\\SYSTEM\\CurrentControlSet\\Enum\\ACPI\\MSFT0101'") -and
+    ($tpmText -match 'if \(Test-TpmDevNodeHasFilter -LowerFilters \$filters\)\s*\{\s*\$targetDevNodes\.Add\(\[string\]\$node\.instance_id\)')
+)
+$bad = @($bad | Where-Object {
+    -not ($enableOk -and $_ -eq 'uninstall.ps1: /enable-device') -and
+    -not ($tpmStopOk -and $_ -eq 'tpm-servicer.ps1: Stop-Process') -and
+    -not ($tpmRemoveOk -and $_ -eq 'tpm-servicer.ps1: /remove-device')
+})
 Check ($bad.Count -eq 0) "no installer script stops or restarts DWM, a service or the display device$(if ($bad.Count) { ': ' + ($bad -join '; ') })"
 Check $enableOk 'uninstall.ps1 enables the archived, removed device once, for its inbox display driver'
+if ($tpmText) {
+    Check $tpmStopOk 'tpm-servicer.ps1 stops only the tpmcored process'
+    Check $tpmRemoveOk 'tpm-servicer.ps1 removes only ACPI\MSFT0101 devnodes with tpmserv in LowerFilters'
+}
 # The argument lists, not the whole text: the scripts name /restart-device in comments and in the words they print,
 # and those are not a restart. An argument list reaches a binary either as `Invoke-Native <exe> @(...)` or as
 # `-Arguments @(...)`, and the match below reads /restart-device out of one whatever its quoting is ('x', "x" or

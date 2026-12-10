@@ -3528,6 +3528,14 @@ function Get-ReleaseFootprint {
     }
     & $probe 'driver store' { $pk = @(Get-OurDriverPackages); @{ present = ($pk.Count -gt 0); detail = $(if ($pk.Count) { "$($pk.Count) package(s) of bc250kmd.inf: $($pk -join ', ')" } else { 'no package of ours' }) } }
     & $probe 'driver service' { $k = (Split-Path $script:ParametersKey); $p = (Test-Path -LiteralPath $k); @{ present = $p; detail = "$k$(if ($p) { ' is there' } else { ' is gone' })" } }
+    & $probe 'TPM driver store' {
+        $tp = @(@(Read-DriverStorePackages) | Where-Object { $_ -and $_.OriginalFileName -and ([IO.Path]::GetFileName([string]$_.OriginalFileName) -ieq 'tpmserv.inf') } | ForEach-Object { ([string]$_.Driver).ToLowerInvariant() } | Select-Object -Unique)
+        @{ present = ($tp.Count -gt 0); detail = $(if ($tp.Count) { "$($tp.Count) package(s) of tpmserv.inf: $($tp -join ', ')" } else { 'no tpmserv package' }) }
+    }
+    & $probe 'TPM services' {
+        $tk = @(@('HKLM:\SYSTEM\CurrentControlSet\Services\Bc250TpmCore', 'HKLM:\SYSTEM\CurrentControlSet\Services\tpmserv') | Where-Object { Test-Path -LiteralPath $_ })
+        @{ present = ($tk.Count -gt 0); detail = $(if ($tk.Count) { $tk -join ', ' } else { 'Bc250TpmCore and tpmserv are gone' }) }
+    }
     # The one value this release changes on a device that is not ours (BD-092): still as this release set it, or back.
     & $probe 'DP audio interrupt' {
         $recorded = @()
@@ -3706,11 +3714,12 @@ function Repair-PendingFileRemovals {
 # '<package>\payload\toolssystem-tuningcontrol' and stopped at the step that keeps its files from being removed.
 # The MFT and OpenGL directories are added at the call site, after their own release switches are read.
 function Get-InstallPayloadDirs {
-    param([bool]$DriverStoreUmd, [bool]$HasSystemTuning, [bool]$HasControl, [bool]$HasEfi = $false)
+    param([bool]$DriverStoreUmd, [bool]$HasSystemTuning, [bool]$HasControl, [bool]$HasEfi = $false, [bool]$HasTpm = $false)
     $dirs = @(if ($DriverStoreUmd) { 'tools' } else { 'd3d12', 'desktop', 'd3d11', 'vulkan', 'wow64', 'tools' })
     if ($HasSystemTuning) { $dirs += 'system-tuning' }
     if ($HasControl) { $dirs += 'control' }
     if ($HasEfi) { $dirs += 'efi' }
+    if ($HasTpm) { $dirs += 'tpm' }
     return ,$dirs
 }
 # Only real file sources in this run's selected trees are destinations. A disabled optional component, a stale

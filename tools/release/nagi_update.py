@@ -50,7 +50,7 @@ def kind_of(path):
         return None
     if p.startswith("licenses/") or p.startswith("payload/cert/"):
         return None
-    if p.startswith("payload/kmd/") and p.lower().endswith((".inf", ".cat")):
+    if (p.startswith("payload/kmd/") or p.startswith("payload/tpm/driver/")) and p.lower().endswith((".inf", ".cat")):
         return None
     return "driver"
 

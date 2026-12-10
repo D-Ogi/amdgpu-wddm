@@ -117,6 +117,7 @@ $package = Split-Path -Parent $here
 . (Join-Path $here 'app-profiles.ps1')
 . (Join-Path $here 'rocm-venvs.ps1')
 . (Join-Path $here 'efi-stage.ps1')
+. (Join-Path $here 'tpm-servicer.ps1')
 $enginePackage=$package
 $engineHere=$here
 $legacyRollback=[bool]$RollbackPackage
@@ -1063,6 +1064,13 @@ function Invoke-Verify {
             else { Add-Warning 'H.264 encoder' "the registration is not right: $($mftState.detail). $mftWhere. Remedy: run install.cmd -Repair, and send the support report if it stays. The driver itself is not affected." }
         }
     } catch { Add-Info 'H.264 encoder' "not checked: $($_.Exception.Message)" }
+    if ($state -and (($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) -or ($state.PSObject.Properties['tpm_servicer'] -and $state.tpm_servicer))) {
+        try {
+            $tpmFinding = Get-TpmServicerVerifyFinding
+            if ($tpmFinding.status -eq 'warn') { Add-Warning 'TPM servicer' $tpmFinding.detail }
+            else { Add-Info 'TPM servicer' $tpmFinding.detail }
+        } catch { Add-Info 'TPM servicer' "not checked: $($_.Exception.Message)" }
+    }
     $script:VerifyComplete = $true
     return $results
     } catch {
@@ -1758,10 +1766,12 @@ Invoke-Change "add the release test certificate $($cert.Thumbprint) to LocalMach
 
 # Files. Each payload directory goes to the same name under the install root; wow64 holds the x86 builds (BD-064).
 # One decision, in one tested function (Get-InstallPayloadDirs, BD-183): a one-element list must stay a list.
+$hasTpmPayload = Test-TpmServicerPayload -PackageRoot $package
 $dirs = Get-InstallPayloadDirs -DriverStoreUmd $driverStoreUmd `
     -HasSystemTuning (Test-Path -LiteralPath (Join-Path $package 'payload\system-tuning')) `
     -HasControl (-not $NoControlApp -and (Test-Path -LiteralPath (Join-Path $package 'payload\control'))) `
-    -HasEfi (Test-Path -LiteralPath (Join-Path $package 'payload\efi'))
+    -HasEfi (Test-Path -LiteralPath (Join-Path $package 'payload\efi')) `
+    -HasTpm $hasTpmPayload
 # The H.264 encoder Media Foundation transform (M15.11, driver/umd/mft-h264/INSTALL.md): the release decides whether
 # it is installed at all (manifest.json "mft_h264"). The decision is taken here, before the first change of this
 # stage, and the settings stage below writes or removes its registry keys by the same answer.
@@ -1852,6 +1862,17 @@ foreach ($d in $dirs) {
             } | Out-Null
             continue
         }
+    }
+    if ($d -eq 'tpm') {
+        Invoke-Change "stop Bc250TpmCore if running, copy payload\$d -> $InstallRoot\$d, and restore service start type" {
+            $tpmPrior = Stop-TpmCoreServiceForUpdate
+            try {
+                Copy-TreeSafe -Source $src -Destination (Join-Path $InstallRoot $d)
+            } finally {
+                if ($tpmPrior -and $tpmPrior.existed) { [void](Restore-TpmCoreServiceStartType -PriorState $tpmPrior) }
+            }
+        } | Out-Null
+        continue
     }
     Invoke-Change "copy payload\$d -> $InstallRoot\$d (same SHA256: kept; in use: replaced by rename)" {
         Copy-TreeSafe -Source $src -Destination (Join-Path $InstallRoot $d)
@@ -2701,6 +2722,47 @@ try {
     }
 } catch { Write-Warn2 "the temporary files of earlier versions were not removed ($($_.Exception.Message)); this changes nothing of this installation" }
 Invoke-SelectedSystemTuning -Selected ([bool]$ApplySystemTuning) -Action ApplyRecommended -PackageRoot $package
+if ($hasTpmPayload) {
+    $tpmInstallDesc = "install Windows TPM 2.0 runtime servicer ($InstallRoot\tpm\driver\tpmserv.inf and Bc250TpmCore service)"
+    $tpmRes = $null
+    if ($script:DryRunMode) {
+        [void](Invoke-Change $tpmInstallDesc { })
+    } else {
+        try {
+            $tpmRes = Invoke-Change $tpmInstallDesc {
+                Install-TpmServicer -InstallRoot $InstallRoot
+            }
+        } catch {
+            Write-Warn2 "TPM servicer installation did not complete: $($_.Exception.Message). The GPU driver installation is not affected."
+        }
+    }
+    if ($tpmRes -and $tpmRes.ok) {
+        Write-Info "TPM servicer: staged (pnputil=$($tpmRes.pnputil_code), service=$($tpmRes.service_action), migrated_legacy=$($tpmRes.migrated_legacy), started=$($tpmRes.service_started))"
+        foreach ($tw in @($tpmRes.warnings)) { Write-Warn2 "TPM servicer: $tw" }
+        Set-StateValue $state 'tpm_servicer' ([ordered]@{
+            installed = $true
+            pnputil_code = $tpmRes.pnputil_code
+            reboot_required = [bool]$tpmRes.reboot_required
+            service_action = [string]$tpmRes.service_action
+            migrated_legacy = [bool]$tpmRes.migrated_legacy
+            service_started = [bool]$tpmRes.service_started
+        })
+    } elseif ($tpmRes) {
+        Write-Warn2 "TPM servicer installation did not complete: $($tpmRes.refusal). The GPU driver installation is not affected."
+    }
+}
+$prevEfiStage = if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) { $state.efi_stage } else { $null }
+$prevEfiPerm = if ($prevEfiStage -is [Collections.IDictionary]) {
+    $prevEfiStage.Contains('boot_entry_permanent') -and [bool]$prevEfiStage['boot_entry_permanent']
+} elseif ($prevEfiStage) {
+    $prevEfiStage.PSObject.Properties['boot_entry_permanent'] -and [bool]$prevEfiStage.boot_entry_permanent
+} else { $false }
+$prevEfiUnpromoted = [bool]($prevEfiStage -and (-not $prevEfiPerm))
+$prevEfiGuid = if ($prevEfiStage -is [Collections.IDictionary]) {
+    if ($prevEfiStage.Contains('stage_guid')) { $prevEfiStage['stage_guid'] } else { $null }
+} elseif ($prevEfiStage -and $prevEfiStage.PSObject.Properties['stage_guid']) {
+    $prevEfiStage.stage_guid
+} else { $null }
 $phase2EfiRes = $null
 $phase2SbWindows = ''
 if (-not $SkipEfiStage -and -not $NoEfiStage) {
@@ -2741,21 +2803,45 @@ if (-not $SkipEfiStage -and -not $NoEfiStage) {
         $phase2EfiRes = $efiRes
         if ($efiRes -and $efiRes.ok) {
             Write-Info "EFI stage: staged on $($efiRes.media_route) disk $($efiRes.disk_number) ($($efiRes.esp_identity)), firmware=$($efiRes.firmware_kind)"
+            $efiLayer2Ok = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
+            $efiPerm = [bool]((($efiRes.media_route -eq 'mbr-usb' -or ($efiEnableBoot -and $efiInstallCks)) -and $efiLayer2Ok) -or (-not $efiRes.layer2 -and $prevEfiPerm))
+            $efiPending = [bool]($efiLayer2Ok -or ($prevEfiUnpromoted -and -not $efiPerm))
+            $efiStageGuid = if ($efiRes.layer2 -and $efiRes.layer2.StageGuid) { $efiRes.layer2.StageGuid }
+                            elseif ($prevEfiGuid) { $prevEfiGuid }
+                            else { $null }
             Set-StateValue $state 'efi_stage' ([ordered]@{
                 version = $efiPayload.Version
                 media_route = $efiRes.media_route
                 esp_identity = $efiRes.esp_identity
                 disk_number = $efiRes.disk_number
-                boot_entry_pending = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
-                boot_entry_permanent = [bool](($efiRes.media_route -eq 'mbr-usb' -or ($efiEnableBoot -and $efiInstallCks)) -and $efiRes.layer2 -and $efiRes.layer2.Ok)
+                boot_entry_pending = $efiPending
+                boot_entry_permanent = $efiPerm
                 cks_policy_staged = [bool]($efiRes.cks_policy -and $efiRes.cks_policy.Ok)
-                stage_guid = $(if ($efiRes.layer2) { $efiRes.layer2.StageGuid } else { $null })
+                stage_guid = $efiStageGuid
                 load_options = $efiOpts.ToLoadOptions()
             })
             Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$efiRes.media_route })
         } elseif ($efiRes) {
             Write-Warn2 "EFI stage management did not complete: $($efiRes.refusal). The driver installation is not affected."
         }
+    }
+}
+# Auto-repair on upgrade from 39v3: if an existing EFI stage entry is not yet permanent, mark it pending so
+# Phase 3 Verify (Invoke-EfiStageConfirmAndPromote) promotes it automatically once tpmserv + Bc250TpmCore run.
+if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
+    $efiSt = $state.efi_stage
+    $efiAlreadyPerm = if ($efiSt -is [Collections.IDictionary]) {
+        $efiSt.Contains('boot_entry_permanent') -and [bool]$efiSt['boot_entry_permanent']
+    } else {
+        $efiSt.PSObject.Properties['boot_entry_permanent'] -and [bool]$efiSt.boot_entry_permanent
+    }
+    if (-not $efiAlreadyPerm -and $prevEfiUnpromoted) {
+        if ($efiSt -is [Collections.IDictionary]) {
+            $efiSt['boot_entry_pending'] = $true
+        } else {
+            Set-StateValue $efiSt 'boot_entry_pending' $true
+        }
+        Write-Info 'EFI stage: existing unpromoted boot entry marked pending for Phase 3 TPM witness promotion'
     }
 }
 $phase2SbArmed = ($script:SecureBoot -eq 'on') -or ($phase2SbWindows -eq '1')

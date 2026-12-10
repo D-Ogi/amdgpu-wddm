@@ -604,6 +604,39 @@ foreach ($mode in '/w','/h') {
 $r = Invoke-Headless -File $inf2cat -Arguments @("/driver:$kmd", '/os:10_X64', '/uselocaltime') -TimeoutSeconds 300
 if ($r.code -ne 0) { throw "Inf2Cat failed: $($r.text)" }
 Invoke-Sign (Join-Path $kmd 'bc250kmd.cat')
+# Optional Windows TPM 2.0 runtime servicer driver package (payload\tpm\driver\), kept strictly separate
+# from payload\kmd\ so bc250kmd.inf and Partner Center GPU CABs are untouched.
+$tpmDriverDir = Join-Path $pkg 'payload\tpm\driver'
+$tpmInfPath = Join-Path $tpmDriverDir 'tpmserv.inf'
+$tpmSysPath = Join-Path $tpmDriverDir 'tpmserv.sys'
+$hasTpmInf = Test-Path -LiteralPath $tpmInfPath -PathType Leaf
+$hasTpmSys = Test-Path -LiteralPath $tpmSysPath -PathType Leaf
+if ($hasTpmInf -xor $hasTpmSys) {
+    throw "half-staged TPM driver payload in ${tpmDriverDir}: tpmserv.inf=$hasTpmInf, tpmserv.sys=$hasTpmSys; both must be present or both absent"
+}
+$hasTpmDriver = $hasTpmInf -and $hasTpmSys
+if ($hasTpmDriver) {
+    $tpmInfText = [IO.File]::ReadAllText($tpmInfPath)
+    if ($rx.Matches($tpmInfText).Count -ne 1) { throw 'tpmserv.inf: expected exactly one DriverVer line' }
+    $tpmInfText = $rx.Replace($tpmInfText, { param($m) $m.Groups[1].Value + $driverDateText + ',' + $DriverVer + $m.Groups[4].Value })
+    Invoke-Sign $tpmSysPath
+    $tpmSysSha = (Get-FileHash -LiteralPath $tpmSysPath -Algorithm SHA256).Hash
+    $tpmIdentity = "; release $Version, tpmserv.sys SHA256 $tpmSysSha"
+    $tpmInfText = $dvLine.Replace($tpmInfText, { param($m) $cr = $(if ($m.Value.EndsWith("`r")) { "`r" } else { '' }); $m.Value.TrimEnd("`r") + $cr + "`n" + $tpmIdentity + $cr })
+    [IO.File]::WriteAllText($tpmInfPath, $tpmInfText)
+    '  TPM INF identity: {0}' -f $tpmIdentity
+    $r = Invoke-Headless -File $infverif -Arguments @('/w', $tpmInfPath) -TimeoutSeconds 120
+    if ($r.code -ne 0) { throw "InfVerif /w on tpmserv.inf failed: $($r.text)" }
+    $r = Invoke-Headless -File $inf2cat -Arguments @("/driver:$tpmDriverDir", '/os:10_X64', '/uselocaltime') -TimeoutSeconds 300
+    if ($r.code -ne 0) { throw "Inf2Cat on tpmserv failed: $($r.text)" }
+    $tpmCatPath = Join-Path $tpmDriverDir 'tpmserv.cat'
+    Invoke-Sign $tpmCatPath
+    foreach ($tf in 'tpmserv.sys', 'tpmserv.cat') {
+        $ts = Get-AuthenticodeSignature -LiteralPath (Join-Path $tpmDriverDir $tf)
+        if (-not $ts.SignerCertificate -or $ts.SignerCertificate.Thumbprint -ne $release.Thumbprint) { throw "$tf is not signed by the release certificate $($release.Thumbprint)" }
+        '  {0} signed by {1}' -f $tf, $release.Thumbprint
+    }
+}
 # BD-167: the flavour gate (tools/quality/flavour_gate.py) on the PE images of this package. A release package has no
 # raw diagnostic escape in the KMD and no forbidden override name in any PE; a lab package has every lab-only name
 # where the declaration expects it. The KMD build ran the KMD-only check; this one sees every user-mode copy, the x86
@@ -689,8 +722,9 @@ $editedPaths = @($driverPackage.members | Where-Object { [string]$_.path -notmat
     $row -and ([string]$m.sha256).ToUpperInvariant() -ne ([string]$row.sha256).ToUpperInvariant()
 } | ForEach-Object { [string]$_.path })
 $editedInf = @($driverPackage.members | Where-Object { [string]$_.path -match 'bc250kmd\.inf$' } | ForEach-Object { [string]$_.path })
+if ($hasTpmDriver) { $editedInf += 'payload/tpm/driver/tpmserv.inf' }
 
-'  packaging edits declared to the identity gate: {0}' -f $(if ($editedPaths.Count) { (@($editedPaths + $editedInf) -join ', ') } else { 'none' })
+'  packaging edits declared to the identity gate: {0}' -f $(if (@($editedPaths + $editedInf).Count) { (@($editedPaths + $editedInf) -join ', ') } else { 'none' })
 Test-PackageIdentity -PackageRoot $pkg -Sources @($sources.files) -SignerThumbprints @($release.Thumbprint, $userSigner.thumbprint) `
     -DriverMembers $driverPackage.members -EditedPaths @($editedPaths + $editedInf) -Python $pythonExe -Root $Root
 # The setup window was hashed when it was copied in, which is before its signature: manifest.json records what
@@ -831,6 +865,7 @@ function Get-InstallLocation([string]$PackagePath) {
     $leaf = Split-Path $PackagePath -Leaf
     switch -Regex ($PackagePath) {
         '^payload/kmd/(.+)$' { return ('DriverStore (bc250kmd.inf)\' + $Matches[1].Replace('/', '\')) }
+        '^payload/tpm/driver/(.+)$' { return ('<InstallDir>\tpm\driver\' + $Matches[1].Replace('/', '\')) }
         '^payload/system32/' { return "%SystemRoot%\System32\$leaf" }
         '^payload/syswow64/' { return "%SystemRoot%\SysWOW64\$leaf" }
         '^payload/wow64/(\w+)/' { return "<InstallDir>\wow64\$($Matches[1])\$leaf" }
@@ -848,6 +883,7 @@ function Get-InstallLocation([string]$PackagePath) {
 }
 $components = @()
 $extra = @($taskScripts | ForEach-Object { [pscustomobject]@{ component = 'tool'; path = "payload/tools/$_" } }) + @([pscustomobject]@{ component = 'certificate'; path = 'payload/cert/amdgpu-wddm-release.cer' }) + $tuningRows + $wallpaperRows
+if ($hasTpmDriver) { $extra += [pscustomobject]@{ component = 'tpm-servicer'; path = 'payload/tpm/driver/tpmserv.cat' } }
 foreach ($f in $sources.files + $extra) {
     $packagePath = [string]$f.path
     if ($driverMembersBySource.ContainsKey($packagePath)) { $packagePath = [string]$driverMembersBySource[$packagePath].path }

@@ -1001,6 +1001,24 @@ class ReleaseSetPlanAndGates(unittest.TestCase):
         _, gates = self.gates(self.ws.manifest([ok]))
         self.assertEqual(gates["compiler"]["status"], "PASS", gates["compiler"])
 
+    def test_llvm_mingw_in_user_mode_requires_compiler_reason(self):
+        mingw_no_reason = self.ws.row("m", compiler="llvm-mingw")
+        mingw_no_reason["args"][mingw_no_reason["args"].index("clang-cl")] = "llvm-mingw"
+        mingw_plain = self.ws.row("mp", recipe="plain.ps1", args=["-Out", "{out}"],
+                                  compiler="llvm-mingw",
+                                  compiler_reason="libtpms requires POSIX headers that clang-cl does not provide",
+                                  outputs=[{"file": "plain.bin", "path": "payload/plain.bin"}])
+        _, gates = self.gates(self.ws.manifest([mingw_no_reason, mingw_plain]))
+        text = "\n".join(gates["compiler"]["lines"])
+        self.assertEqual(gates["compiler"]["status"], "FAIL")
+        self.assertIn("m: a user-mode build with llvm-mingw needs 'compiler_reason'", text)
+        self.assertIn("mp: llvm-mingw must be named on the recipe's command line", text)
+        mingw_ok = self.ws.row("m", compiler="llvm-mingw",
+                               compiler_reason="libtpms requires POSIX headers that clang-cl does not provide")
+        mingw_ok["args"][mingw_ok["args"].index("clang-cl")] = "llvm-mingw"
+        _, gates = self.gates(self.ws.manifest([mingw_ok]))
+        self.assertEqual(gates["compiler"]["status"], "PASS", gates["compiler"])
+
 
 @unittest.skipUnless(shutil.which("pwsh"), "pwsh 7 is not on PATH")
 class ReleaseSetRegister(unittest.TestCase):

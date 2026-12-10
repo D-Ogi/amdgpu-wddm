@@ -61,7 +61,8 @@ typedef struct _SERVICER {
 	BOOLEAN CommandOut;		/* crb_poll gave a command and crb_complete has not run */
 	BOOLEAN Delivered;		/* the command went to the service */
 	WDFFILEOBJECT DeliveredTo;
-	BOOLEAN ServiceOpen;		/* the core service holds the control device open */
+	BOOLEAN ServiceOpen;		/* the core service holds the control device open for write */
+	WDFFILEOBJECT ServiceFile;	/* the file object of the connected core service */
 	ULONGLONG OrphanDeadline;	/* interrupt time at which a command without a service is failed, 0 if none */
 	ULONG Redelivered;
 	ULONG QuietTicks;
@@ -121,14 +122,15 @@ static ULONG ActivitySum(const struct crb_counters *k)
 	       k->locality_requests + k->locality_relinquish + k->failed;
 }
 
-/* Under the lock: hand the command out if a request waits. Returns the request to complete, or NULL. */
+/* Under the lock: hand the command out if a request from the active service waits. Returns the request to complete,
+ * or NULL. */
 static WDFREQUEST TakeWaitingRequestLocked(VOID)
 {
 	WDFREQUEST request;
-	if (!g.CommandOut || g.Delivered) return NULL;
-	if (!NT_SUCCESS(WdfIoQueueRetrieveNextRequest(g.GetQueue, &request))) return NULL;
+	if (!g.CommandOut || g.Delivered || !g.ServiceOpen) return NULL;
+	if (!NT_SUCCESS(WdfIoQueueRetrieveRequestByFileObject(g.GetQueue, g.ServiceFile, &request))) return NULL;
 	g.Delivered = TRUE;
-	g.DeliveredTo = WdfRequestGetFileObject(request);
+	g.DeliveredTo = g.ServiceFile;
 	return request;
 }
 
@@ -143,6 +145,12 @@ static VOID CompleteGet(WDFREQUEST request)
 		RtlCopyMemory(out, g.Command, g.CommandBytes);
 		WdfRequestCompleteWithInformation(request, STATUS_SUCCESS, g.CommandBytes);
 	} else {
+		WdfSpinLockAcquire(g.Lock);
+		if (g.Delivered && g.DeliveredTo == WdfRequestGetFileObject(request)) {
+			g.Delivered = FALSE;
+			g.DeliveredTo = NULL;
+		}
+		WdfSpinLockRelease(g.Lock);
 		WdfRequestComplete(request, status);
 	}
 }
@@ -187,6 +195,7 @@ static VOID EvtTimer(_In_ WDFTIMER Timer)
 			g.CommandBytes = bytes;
 			g.CommandOut = TRUE;
 			g.Delivered = FALSE;
+			g.DeliveredTo = NULL;
 			TraceLoggingWrite(g_TpmServ, "command",
 				TraceLoggingUInt32((ULONG)bytes, "bytes"),
 				TraceLoggingHexUInt32(((ULONG)g.Command[6] << 24) | ((ULONG)g.Command[7] << 16) |
@@ -216,8 +225,12 @@ static VOID GetCommand(WDFREQUEST request)
 	NTSTATUS status;
 
 	WdfSpinLockAcquire(g.Lock);
-	status = WdfRequestForwardToIoQueue(request, g.GetQueue);
-	if (NT_SUCCESS(status)) deliver = TakeWaitingRequestLocked();
+	if (!g.ServiceOpen || WdfRequestGetFileObject(request) != g.ServiceFile) {
+		status = STATUS_ACCESS_DENIED;
+	} else {
+		status = WdfRequestForwardToIoQueue(request, g.GetQueue);
+		if (NT_SUCCESS(status)) deliver = TakeWaitingRequestLocked();
+	}
 	WdfSpinLockRelease(g.Lock);
 	if (!NT_SUCCESS(status)) WdfRequestComplete(request, status);
 	else if (deliver != NULL) CompleteGet(deliver);
@@ -227,14 +240,26 @@ static VOID PutResponse(WDFREQUEST request)
 {
 	PVOID in;
 	size_t inBytes;
-	NTSTATUS status = WdfRequestRetrieveInputBuffer(request, CRB_TPM_HEADER_BYTES, &in, &inBytes);
+	NTSTATUS status;
+	BOOLEAN isService;
 
+	WdfSpinLockAcquire(g.Lock);
+	isService = g.ServiceOpen && WdfRequestGetFileObject(request) == g.ServiceFile;
+	WdfSpinLockRelease(g.Lock);
+	if (!isService) {
+		WdfRequestComplete(request, STATUS_ACCESS_DENIED);
+		return;
+	}
+	status = WdfRequestRetrieveInputBuffer(request, CRB_TPM_HEADER_BYTES, &in, &inBytes);
 	if (NT_SUCCESS(status)) {
 		WdfSpinLockAcquire(g.Lock);
-		if (g.Attached && g.CommandOut && g.Delivered && g.DeliveredTo == WdfRequestGetFileObject(request)) {
+		if (!g.ServiceOpen || WdfRequestGetFileObject(request) != g.ServiceFile) {
+			status = STATUS_ACCESS_DENIED;
+		} else if (g.Attached && g.CommandOut && g.Delivered && g.DeliveredTo == WdfRequestGetFileObject(request)) {
 			crb_complete(&g.Crb, (const unsigned char *)in, inBytes);
 			g.CommandOut = FALSE;
 			g.Delivered = FALSE;
+			g.DeliveredTo = NULL;
 			g.QuietTicks = 0;
 		} else {
 			status = STATUS_INVALID_DEVICE_STATE;
@@ -294,29 +319,56 @@ static VOID EvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ s
 	}
 }
 
-/* The service opened the control device (it is exclusive: one service). */
+/* One writer (the core service, FILE_WRITE_DATA) and any number of concurrent read-only status readers
+ * (installer, control app). SDDL_DEVOBJ_SYS_ALL_ADM_ALL restricts every open to SYSTEM and Administrators. */
 static VOID EvtFileCreate(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request, _In_ WDFFILEOBJECT FileObject)
 {
+	WDF_REQUEST_PARAMETERS params;
+	BOOLEAN wantsWrite;
+	NTSTATUS status = STATUS_SUCCESS;
+
 	UNREFERENCED_PARAMETER(Device);
-	UNREFERENCED_PARAMETER(FileObject);
-	WdfSpinLockAcquire(g.Lock);
-	g.ServiceOpen = TRUE;
-	WdfSpinLockRelease(g.Lock);
-	WdfRequestComplete(Request, STATUS_SUCCESS);
+	WDF_REQUEST_PARAMETERS_INIT(&params);
+	WdfRequestGetParameters(Request, &params);
+	wantsWrite = params.Parameters.Create.SecurityContext != NULL &&
+		     (params.Parameters.Create.SecurityContext->DesiredAccess & FILE_WRITE_DATA) != 0;
+	if (wantsWrite) {
+		WdfSpinLockAcquire(g.Lock);
+		if (g.ServiceOpen) {
+			status = STATUS_SHARING_VIOLATION;
+		} else {
+			g.ServiceOpen = TRUE;
+			g.ServiceFile = FileObject;
+		}
+		WdfSpinLockRelease(g.Lock);
+	}
+	WdfRequestComplete(Request, status);
 }
 
-/* The service closed its handle: a command it held goes out again to the next GET_COMMAND, or gets
- * TPM_RC_FAILURE when no service connects in time (FailOrphanLocked). */
+/* When the core service closes its handle: a command it held goes out again to the next GET_COMMAND, or gets
+ * TPM_RC_FAILURE when no service connects in time (FailOrphanLocked). Read-only status handles change nothing. */
 static VOID EvtFileCleanup(_In_ WDFFILEOBJECT FileObject)
 {
+	BOOLEAN wasService = FALSE;
+	WDFREQUEST req;
+
 	WdfSpinLockAcquire(g.Lock);
-	g.ServiceOpen = FALSE;
-	if (g.Delivered && g.DeliveredTo == FileObject) {
-		g.Delivered = FALSE;
-		g.DeliveredTo = NULL;
-		g.Redelivered++;
+	if (g.ServiceOpen && FileObject == g.ServiceFile) {
+		wasService = TRUE;
+		g.ServiceOpen = FALSE;
+		g.ServiceFile = NULL;
+		if (g.Delivered && g.DeliveredTo == FileObject) {
+			g.Delivered = FALSE;
+			g.DeliveredTo = NULL;
+			g.Redelivered++;
+		}
 	}
 	WdfSpinLockRelease(g.Lock);
+	if (wasService) {
+		while (NT_SUCCESS(WdfIoQueueRetrieveRequestByFileObject(g.GetQueue, FileObject, &req))) {
+			WdfRequestComplete(req, STATUS_CANCELLED);
+		}
+	}
 }
 
 static NTSTATUS CreateControlDevice(_In_ WDFDRIVER Driver)
@@ -333,7 +385,6 @@ static NTSTATUS CreateControlDevice(_In_ WDFDRIVER Driver)
 
 	init = WdfControlDeviceInitAllocate(Driver, &SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
 	if (init == NULL) return STATUS_INSUFFICIENT_RESOURCES;
-	WdfDeviceInitSetExclusive(init, TRUE);	/* one core service */
 	WdfDeviceInitSetDeviceType(init, TPMSERV_DEVICE_TYPE);
 	status = WdfDeviceInitAssignName(init, &name);
 	if (!NT_SUCCESS(status)) { WdfDeviceInitFree(init); return status; }
@@ -470,15 +521,26 @@ static VOID GetHandoff(WDFREQUEST request)
 	ULONG bytes = 0;
 	PVOID out;
 	size_t outBytes = 0;
-	NTSTATUS status = WdfRequestRetrieveOutputBuffer(request, 1, &out, &outBytes);
+	NTSTATUS status;
+	BOOLEAN isService;
 
+	WdfSpinLockAcquire(g.Lock);
+	isService = g.ServiceOpen && WdfRequestGetFileObject(request) == g.ServiceFile;
+	WdfSpinLockRelease(g.Lock);
+	if (!isService) {
+		WdfRequestComplete(request, STATUS_ACCESS_DENIED);
+		return;
+	}
+	status = WdfRequestRetrieveOutputBuffer(request, 1, &out, &outBytes);
 	if (!NT_SUCCESS(status)) {
 		WdfRequestComplete(request, status);
 		return;
 	}
 	/* Take the record out under the lock, copy it outside: a copy of up to 1 MiB does not belong under a spin lock. */
 	WdfSpinLockAcquire(g.Lock);
-	if (g.Handoff != TPMSERV_HANDOFF_READY) {
+	if (!g.ServiceOpen || WdfRequestGetFileObject(request) != g.ServiceFile) {
+		status = STATUS_ACCESS_DENIED;
+	} else if (g.Handoff != TPMSERV_HANDOFF_READY) {
 		status = STATUS_NOT_FOUND;
 	} else if (outBytes < g.HandoffBytes) {
 		status = STATUS_BUFFER_TOO_SMALL;
@@ -531,6 +593,7 @@ static NTSTATUS EvtPrepareHardware(_In_ WDFDEVICE Device, _In_ WDFCMRESLIST Raw,
 		crb_reset(&g.Crb, window, g.Page);
 		g.CommandOut = FALSE;
 		g.Delivered = FALSE;
+		g.DeliveredTo = NULL;
 		g.QuietTicks = 0;
 		g.Attached = TRUE;
 		WdfSpinLockRelease(g.Lock);
@@ -556,6 +619,7 @@ static NTSTATUS EvtReleaseHardware(_In_ WDFDEVICE Device, _In_ WDFCMRESLIST Tran
 	g.Attached = FALSE;
 	g.CommandOut = FALSE;	/* the requester restarts with the device; an answer to its old command has no reader */
 	g.Delivered = FALSE;
+	g.DeliveredTo = NULL;
 	g.Window = NULL;
 	WdfSpinLockRelease(g.Lock);
 	if (window != NULL) MmUnmapIoSpace(window, bytes);
