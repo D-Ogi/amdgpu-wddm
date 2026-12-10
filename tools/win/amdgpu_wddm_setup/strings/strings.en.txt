@@ -388,3 +388,4 @@ result.restart-efi-cks.title|src|-|Restart Windows to activate Nagi EFI
 result.restart-efi-cks.body|src|-|Nagi EFI enables TPM 2.0, Secure Boot, IOMMU, and full CPU cores at the next start so Windows can load the signed driver without test mode. After you log on again, setup continues by itself.
 result.efi-stage-failed.title|src|-|Could not set up Nagi EFI
 result.efi-stage-failed.body|src|-|Setup could not write Nagi EFI or its security policy to the system partition. Check that the selected disk has an accessible EFI system partition, or turn off Nagi EFI to use Windows test mode.
+efi.boot-order.reminder|src|-|UEFI boot order: on internal NVMe, BC-250 EFI Stage is set first automatically. On a removable USB drive, set BC-250 EFI Stage or the USB drive as Boot Option #1 in BIOS setup (not one-shot F11), because some boards reset USB boot order on a cold restart.

@@ -1011,16 +1011,15 @@ namespace AmdgpuWddmSetup
                 restarts > 2 ? Strings.T("plan.restarts.many", restarts) :
                     Strings.T(restarts <= 0 ? "plan.restarts.0" : restarts == 1 ? "plan.restarts.1" : "plan.restarts.2"),
                 restarts > 0 ? Strings.T("plan.restarts.choice") : null);
-            // What the installation changes about the way Windows starts, as plain information. The engine reads the same two states and acts on them
-            // by itself: test mode is turned on, and BitLocker protection is paused for the restarts of the install.
-            // The window states them here so that nothing happens to the PC that this screen did not say.
-            bool testModeOff = _plan != null && _plan.Checks.Any(c => c.Id == "testsigning.inactive");
+            bool efiSelected = _efiStage ?? (d != null && d.EfiStage);
+            // What the installation changes about the way Windows starts, as plain information. When Nagi EFI + CKS
+            // is selected, Windows test mode stays off and Nagi EFI enables Secure Boot + CKS instead.
+            bool testModeOff = !efiSelected && _plan != null && _plan.Checks.Any(c => c.Id == "testsigning.inactive");
             // Smart App Control on or in evaluation mode: the install turns it off, as information like the lines
             // above. There is no box to tick and no other question: Install is the consent.
             bool sacOff = _plan != null && _plan.Checks.Any(c => InstallFlow.SmartAppControlOffChecks.Contains(c.Id));
             // Secure Boot on with a signed Code Integrity policy: the install leaves test mode and the start options alone.
             bool kernelSigners = _plan != null && _plan.Checks.Any(c => c.Id == InstallFlow.KernelSignersCheck);
-            bool efiSelected = _efiStage ?? (d != null && d.EfiStage);
             foreach (var id in InstallFlow.PlanChangeIds(testModeOff, PlanBitLocker(), sacOff, kernelSigners, efiSelected))
             {
                 switch (id)
@@ -1107,6 +1106,7 @@ namespace AmdgpuWddmSetup
             {
                 _efiStage = efiBox.Checked;
                 if (efiDiskCombo != null) efiDiskCombo.Enabled = efiBox.Checked;
+                ShowSoon(Screen.Plan);
             };
             efi.Add(efiBox);
             efi.Add(Ui.Label(Strings.T("efi.stage.note"), Theme.Small, Theme.Dim, efi.Inner));
@@ -1202,6 +1202,7 @@ namespace AmdgpuWddmSetup
             Title(Strings.T(_view.TitleId));
             Para(Strings.T(_view.BodyId), Theme.Dim);
             PendingRemovalNotice();
+            EfiBootOrderNotice();
             if (_restartError != null) Line(Icons.Warning, Theme.Warn, Strings.T("restart.failed"), Theme.Warn);
             if (_restartLater)
             {
@@ -1287,6 +1288,7 @@ namespace AmdgpuWddmSetup
             if (v.AlreadyInstalled) Para(Strings.T("result.already-installed", v.PackageVersion ?? "-"));
             Para(Strings.T(v.BodyId), Theme.Dim);
             PendingRemovalNotice();
+            EfiBootOrderNotice();
             if (v.FailedChecks.Length > 0)
             {
                 var card = Card(Strings.T("result.failed-checks"), Icons.Shield);
@@ -1329,6 +1331,20 @@ namespace AmdgpuWddmSetup
         }
 
         void PendingRemovalLine() { Line(Icons.Info, Theme.Dim, Strings.T("install.pending-removals-cancelled"), Theme.Dim); }
+
+        void EfiBootOrderNotice()
+        {
+            if (ShouldShowEfiBootOrderNotice())
+                Line(Icons.Shield, Theme.Teal, Strings.T("efi.boot-order.reminder"), Theme.Dim);
+        }
+
+        bool ShouldShowEfiBootOrderNotice()
+        {
+            bool staged = (_active != null && _active.EfiStageStaged) || _runs.Any(r => r.Run != null && r.Run.EfiStageStaged);
+            string restartReason = _result != null ? _result.RestartReason : (_active != null ? _active.RestartReason : null);
+            string messageId = _result != null ? _result.MessageId : (_active != null ? _active.ResultMessageId : null);
+            return InstallFlow.ShowEfiBootOrderReminder(staged, restartReason, messageId, _view != null ? _view.Kind : ViewKind.Information);
+        }
 
         void BuildPrepare()
         {

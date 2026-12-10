@@ -574,3 +574,23 @@ function Invoke-EfiStageRevert {
     $out.ok = $true
     return $out
 }
+
+# Pure decision helper: returns $true only when Windows test signing should be turned off because Custom Kernel
+# Signers is either already active in this boot or was just staged with both its signed .cip policy and active boot
+# entry (Layer 2). Never returns $true when CKS is neither active nor freshly staged (prevents Code 52 on -NoEfiStage).
+function Test-EfiCksDisableTestSigning {
+    param(
+        [string]$KernelTrustRoute = '',
+        $EfiInstallResult = $null,
+        $TestSigningConfigured = $null,
+        [bool]$TestSigningActive = $false
+    )
+    if (-not ($TestSigningConfigured -or $TestSigningActive)) { return $false }
+    if ($KernelTrustRoute -eq 'custom-kernel-signers') { return $true }
+    if ($EfiInstallResult -and $EfiInstallResult.ok -and
+        $EfiInstallResult.cks_policy -and $EfiInstallResult.cks_policy.Ok -and
+        $EfiInstallResult.layer2 -and $EfiInstallResult.layer2.Ok) {
+        return $true
+    }
+    return $false
+}
