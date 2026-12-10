@@ -69,23 +69,41 @@ void stage_uma_probe(const struct stage_uma_hw *hw, int board_qualified, unsigne
 	if (info == NULL) return;
 	memset(info, 0, sizeof(*info));
 	info->state = STAGE_UMA_UNAVAILABLE;
-	info->board_qualified = board_qualified ? 1 : 0;
 	info->bios_id = bios_id;
 
 	/* STRICT SAFETY GATE: never touch CMOS ports unless BC-250 + known BIOS qualified. */
-	if (!info->board_qualified || bios_id == 0u || hw == NULL || hw->read_cmos == NULL)
+	if (!board_qualified) {
+		info->reason = STAGE_UMA_REASON_NOT_BC250;
 		return;
+	}
+	if (bios_id == 0u) {
+		info->reason = STAGE_UMA_REASON_UNQUALIFIED_BIOS;
+		return;
+	}
+	info->board_qualified = 1;
+	if (hw == NULL || hw->read_cmos == NULL) {
+		info->reason = STAGE_UMA_REASON_NO_CMOS_IO;
+		return;
+	}
 
 	make_bc250_io(hw, &io);
-	if (bc250_uma_read(&io, block) != BC250_UMA_OK)
+	if (bc250_uma_read(&io, block) != BC250_UMA_OK) {
+		info->reason = STAGE_UMA_REASON_CMOS_READ_FAIL;
 		return;
-	if (!bc250_uma_validate(block))
+	}
+	if (!bc250_uma_validate(block)) {
+		info->reason = STAGE_UMA_REASON_INVALID_BLOCK;
 		return;
+	}
 	vram = stage_uma_vram_mib(block);
-	if (!is_supported_vram(vram))
+	info->observed_vram_mib = vram;
+	if (!is_supported_vram(vram)) {
+		info->reason = STAGE_UMA_REASON_UNSUPPORTED_VRAM;
 		return;
+	}
 
 	info->state = STAGE_UMA_READY;
+	info->reason = STAGE_UMA_REASON_OK;
 	info->current_vram_mib = vram;
 	memcpy(info->raw_block, block, STAGE_UMA_BLOCK_BYTES);
 

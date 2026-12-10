@@ -71,6 +71,40 @@ if (-not $MockAttestation -and -not $NoProvenance) { throw 'release builds requi
 # The setup window is the default entry of an ordinary user, so a package without it is not a release.
 if (-not $SetupApp) { throw '-SetupApp is required: build the setup window with tools\win\amdgpu_wddm_setup\build.ps1 -Out <dir> and pass that folder' }
 if (-not (Test-Path -LiteralPath (Join-Path $SetupApp 'amdgpu_wddm_setup.exe'))) { throw "-SetupApp ${SetupApp}: no amdgpu_wddm_setup.exe" }
+# Validates an optional -EfiKitDir (package-efi-kit.ps1 output): no private-key material, full SB/CKS kit with
+# exactly one {GUID}.cip policy file, and a sound Authenticode signature on bc250-stage.efi (allows self-signed P6
+# UnknownError with SignerCertificate, rejects NotSigned / HashMismatch / Incompatible / NotSupportedFileFormat).
+function Assert-EfiKitDir([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { throw "-EfiKitDir not found: $Dir" }
+    $badKit = @(Get-ChildItem -LiteralPath $Dir -Recurse -File | Where-Object { $_.Extension -in '.pfx', '.pass', '.pem', '.key', '.p12', '.pvk' })
+    if ($badKit.Count) { throw "-EfiKitDir contains private-key material: $($badKit.FullName -join ', ')" }
+    $missingKit = @()
+    foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Dir $reqKit) -PathType Leaf)) { $missingKit += $reqKit }
+    }
+    $cipRx = '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip$'
+    $allCips = @(Get-ChildItem -LiteralPath $Dir -Filter '*.cip' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+    $badCips = @($allCips | Where-Object { $_.Name -notmatch $cipRx })
+    if ($badCips.Count) {
+        throw "-EfiKitDir contains malformed .cip filename(s) (expected {GUID}.cip): $(($badCips | ForEach-Object { $_.Name }) -join ', ')"
+    }
+    if ($allCips.Count -eq 0) { $missingKit += '{PolicyID}.cip' }
+    if ($missingKit.Count) { throw "-EfiKitDir incomplete ($Dir): missing $($missingKit -join ', ')" }
+    if ($allCips.Count -gt 1) {
+        throw "-EfiKitDir must contain exactly 1 {GUID}.cip policy file, found $($allCips.Count): $(($allCips | ForEach-Object { $_.Name }) -join ', ')"
+    }
+    $stageSrc = Join-Path $Dir 'bc250-stage.efi'
+    $stageSig = Get-AuthenticodeSignature -LiteralPath $stageSrc
+    if (-not $stageSig -or -not $stageSig.SignerCertificate -or
+        $stageSig.Status -in @('NotSigned', 'HashMismatch', 'Incompatible', 'NotSupportedFileFormat')) {
+        throw "-EfiKitDir bc250-stage.efi must carry a sound Authenticode signature (status=$($stageSig.Status)): $stageSrc"
+    }
+    return $allCips[0]
+}
+if ($EfiKitDir) {
+    $EfiKitDir = [IO.Path]::GetFullPath($EfiKitDir)
+    [void](Assert-EfiKitDir $EfiKitDir)
+}
 if (-not $Out) { $Out = Join-Path $Root 'scratch\release\out' }
 # An -Out that already holds the output of an earlier run is refused here, in the first second, and by name. Two
 # things went wrong in train b34 rc4 without this: the quality suite failed 5 minutes in, deep inside app-route-lib
@@ -860,6 +894,45 @@ foreach ($gate in $mustRun) {
 if ($notRun.Count) { throw ("a release needs every gate of the user-mode sources: " + ($notRun -join '; ')) }
 
 Write-Host 'manifest'
+# Optional signed Nagi EFI + CKS kit (package-efi-kit.ps1 output) staged into payload\efi\ AFTER Test-PackageIdentity
+# and provenance.py verified the unsigned release-sources.json efi-stage artifact, and BEFORE manifest.components and
+# manifest.files are hashed. When release-sources.json already staged payload\efi\bc250-stage.efi, prove that the
+# signed kit binary carries the exact same PE image identity (CryptCATAdminCalcHashFromFileHandle2) before replacing it.
+$efiKitRows = @()
+if ($EfiKitDir) {
+    $kitCip = Assert-EfiKitDir $EfiKitDir
+    $efiDest = Join-Path $pkg 'payload\efi'
+    [void][IO.Directory]::CreateDirectory($efiDest)
+    $stageSrc = Join-Path $EfiKitDir 'bc250-stage.efi'
+    $existingStage = Join-Path $efiDest 'bc250-stage.efi'
+    if (Test-Path -LiteralPath $existingStage -PathType Leaf) {
+        $pinnedImg = Get-PeImageHash $existingStage $pythonExe
+        $kitImg = Get-PeImageHash $stageSrc $pythonExe
+        if ($kitImg -ne $pinnedImg) {
+            throw "-EfiKitDir bc250-stage.efi PE image identity $kitImg does not match pinned release-sources.json image identity $pinnedImg (rebuild and re-sign the EFI kit from the pinned efi-stage artifact)"
+        }
+        '  efi kit: bc250-stage.efi PE image identity matches pinned source ({0})' -f $kitImg.Substring(0, 12)
+    }
+    $efiCopied = @()
+    foreach ($efiName in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl', 'bc250-stage.cfg')) {
+        $sp = Join-Path $EfiKitDir $efiName
+        if (Test-Path -LiteralPath $sp -PathType Leaf) {
+            Copy-Item -LiteralPath $sp -Destination (Join-Path $efiDest $efiName) -Force
+            $efiCopied += $efiName
+        }
+    }
+    Copy-Item -LiteralPath $kitCip.FullName -Destination (Join-Path $efiDest $kitCip.Name) -Force
+    $efiCopied += $kitCip.Name
+    $sourcePaths = @{}
+    foreach ($sf in $sources.files) { $sourcePaths[[string]$sf.path] = $true }
+    foreach ($efiName in $efiCopied) {
+        $efiRel = "payload/efi/$efiName"
+        if (-not $sourcePaths.ContainsKey($efiRel)) {
+            $efiKitRows += [pscustomobject]@{ component = 'efi-stage'; path = $efiRel }
+        }
+    }
+    '  efi kit: staged {0} file(s) into payload\efi ({1})' -f $efiCopied.Count, ($efiCopied -join ', ')
+}
 # Where each payload directory lands on the tester PC (install.ps1 does the copying).
 function Get-InstallLocation([string]$PackagePath) {
     $leaf = Split-Path $PackagePath -Leaf
@@ -882,7 +955,7 @@ function Get-InstallLocation([string]$PackagePath) {
     return $null
 }
 $components = @()
-$extra = @($taskScripts | ForEach-Object { [pscustomobject]@{ component = 'tool'; path = "payload/tools/$_" } }) + @([pscustomobject]@{ component = 'certificate'; path = 'payload/cert/amdgpu-wddm-release.cer' }) + $tuningRows + $wallpaperRows
+$extra = @($taskScripts | ForEach-Object { [pscustomobject]@{ component = 'tool'; path = "payload/tools/$_" } }) + @([pscustomobject]@{ component = 'certificate'; path = 'payload/cert/amdgpu-wddm-release.cer' }) + $tuningRows + $wallpaperRows + $efiKitRows
 if ($hasTpmDriver) { $extra += [pscustomobject]@{ component = 'tpm-servicer'; path = 'payload/tpm/driver/tpmserv.cat' } }
 foreach ($f in $sources.files + $extra) {
     $packagePath = [string]$f.path
@@ -956,29 +1029,6 @@ $compat = New-CompatibilityRecord -PackageRoot $pkg -Version $Version -Firmware 
 if ($compat.no_live_rebind.method -ne 'di-install-as-set' -or $compat.no_live_rebind.reboot_directive) { throw 'compatibility record: deferred driver-set contract missing' }
 [IO.File]::WriteAllText((Join-Path $pkg $script:CompatibilityFile), ($compat | ConvertTo-Json -Depth 6))
 '  compatibility record: engine {0}, {1}, {2} firmware files, settings table schema {3}' -f $compat.engine.contract, $compat.no_live_rebind.method, @($compat.firmware.files).Count, $compat.settings.table_schema
-# Optional signed Nagi EFI + CKS kit (package-efi-kit.ps1 output) staged into payload\efi\ before manifest hashing.
-if ($EfiKitDir) {
-    if (-not (Test-Path -LiteralPath $EfiKitDir -PathType Container)) { throw "-EfiKitDir not found: $EfiKitDir" }
-    $badKit = @(Get-ChildItem -LiteralPath $EfiKitDir -Recurse -File | Where-Object { $_.Extension -in '.pfx', '.pass', '.pem', '.key', '.p12', '.pvk' })
-    if ($badKit.Count) { throw "-EfiKitDir contains private-key material: $($badKit.FullName -join ', ')" }
-    $efiDest = Join-Path $pkg 'payload\efi'
-    [void][IO.Directory]::CreateDirectory($efiDest)
-    $stageSrc = Join-Path $EfiKitDir 'bc250-stage.efi'
-    if (-not (Test-Path -LiteralPath $stageSrc -PathType Leaf)) { throw "-EfiKitDir missing bc250-stage.efi: $EfiKitDir" }
-    $efiCopied = @()
-    foreach ($name in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl', 'bc250-stage.cfg')) {
-        $sp = Join-Path $EfiKitDir $name
-        if (Test-Path -LiteralPath $sp -PathType Leaf) {
-            Copy-Item -LiteralPath $sp -Destination (Join-Path $efiDest $name) -Force
-            $efiCopied += $name
-        }
-    }
-    foreach ($cip in @(Get-ChildItem -LiteralPath $EfiKitDir -Filter '{*}.cip' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
-        Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $efiDest $cip.Name) -Force
-        $efiCopied += $cip.Name
-    }
-    '  efi kit: staged {0} file(s) into payload\efi ({1})' -f $efiCopied.Count, ($efiCopied -join ', ')
-}
 $files = @()
 foreach ($f in Get-ChildItem -LiteralPath $pkg -Recurse -File | Sort-Object FullName) {
     $rel = $f.FullName.Substring($pkg.Length + 1) -replace '\\', '/'
