@@ -202,6 +202,12 @@ enum stage_ui_action stage_ui_handle_key(struct stage_ui_state *st, UINT16 scan_
 /* Computes integer scale factor (1..3) for screen_w x screen_h, or 0 if screen is too small. */
 unsigned stage_ui_compute_scale(unsigned screen_w, unsigned screen_h);
 
+/* Formats the Memory Split (RAM/VRAM) Setup row value (active split or exact N/A reason). */
+void stage_ui_mem_split_label(const struct stage_ui_state *st, char *out, size_t cap);
+
+/* Returns the contextual right-panel help text for the current Setup focus or modal. */
+const char *stage_ui_setup_help_text(const struct stage_ui_state *st);
+
 /* Renders the current UI state into a 760x528 EFI_GRAPHICS_OUTPUT_BLT_PIXEL canvas. */
 void stage_ui_render_canvas(const struct stage_ui_state *st, EFI_GRAPHICS_OUTPUT_BLT_PIXEL *canvas);
 

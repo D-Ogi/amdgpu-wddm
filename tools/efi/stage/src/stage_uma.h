@@ -26,6 +26,16 @@ enum stage_uma_state {
 	STAGE_UMA_READY = 1		/* valid BC-250 ABL block with 8192 or 12288 MiB VRAM */
 };
 
+enum stage_uma_reason {
+	STAGE_UMA_REASON_OK = 0,
+	STAGE_UMA_REASON_NOT_BC250 = 1,
+	STAGE_UMA_REASON_UNQUALIFIED_BIOS = 2,
+	STAGE_UMA_REASON_NO_CMOS_IO = 3,
+	STAGE_UMA_REASON_CMOS_READ_FAIL = 4,
+	STAGE_UMA_REASON_INVALID_BLOCK = 5,
+	STAGE_UMA_REASON_UNSUPPORTED_VRAM = 6
+};
+
 enum stage_uma_op_status {
 	STAGE_UMA_OP_OK = 0,		/* CMOS updated and double-read verified; warm reset required */
 	STAGE_UMA_OP_NO_CHANGE = 1,	/* CMOS already matched target; zero writes performed */
@@ -48,9 +58,11 @@ struct stage_uma_hw {
 
 struct stage_uma_info {
 	enum stage_uma_state state;
+	enum stage_uma_reason reason;	/* exact probe reason (STAGE_UMA_REASON_OK when READY) */
 	int board_qualified;		/* 1 only when BC-250 PCI+SMBIOS + known BIOS qualification pass */
 	unsigned bios_id;		/* qualified BIOS major version (e.g. 2, 3, 5), 0 if unknown */
 	unsigned current_vram_mib;	/* 8192 or 12288 when READY, else 0 */
+	unsigned observed_vram_mib;	/* parsed VRAM MiB from valid ABL block (even when unsupported) */
 	int backup_present;		/* 1 when valid abl-cmos.bak exists and matches timing bytes */
 	unsigned backup_vram_mib;	/* 8192 or 12288 when backup_present, else 0 */
 	unsigned char raw_block[STAGE_UMA_BLOCK_BYTES];

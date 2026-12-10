@@ -345,6 +345,8 @@ void stage_ui_state_init(struct stage_ui_state *st, const struct stage_cfg *save
 			st->saved_vram_mib = hw->uma.current_vram_mib;
 			st->edit_vram_mib = hw->uma.current_vram_mib;
 		}
+	} else {
+		st->hw.uma.reason = STAGE_UMA_REASON_NOT_BC250;
 	}
 	st->dirty = 0;
 	st->progress_permille = 0;
@@ -1212,8 +1214,52 @@ static const char *log_mode_label(int mode)
 	return "End";
 }
 
-static const char *setup_help_text(const struct stage_ui_state *st)
+void stage_ui_mem_split_label(const struct stage_ui_state *st, char *out, size_t cap)
 {
+	if (out == NULL || cap == 0u) return;
+	out[0] = 0;
+	if (st == NULL || !st->hw.board_is_bc250) {
+		efl_format(out, cap, "N/A (not BC-250)");
+		return;
+	}
+	if (uma_is_ready(st)) {
+		efl_format(out, cap, "%s",
+			   st->edit_vram_mib == STAGE_UMA_VRAM_12GB ? "4 GB / 12 GB" : "8 GB / 8 GB");
+		return;
+	}
+	switch (st->hw.uma.reason) {
+	case STAGE_UMA_REASON_NOT_BC250:
+		efl_format(out, cap, "N/A (not BC-250)");
+		break;
+	case STAGE_UMA_REASON_UNQUALIFIED_BIOS:
+		efl_format(out, cap, "N/A (BIOS unverified)");
+		break;
+	case STAGE_UMA_REASON_NO_CMOS_IO:
+	case STAGE_UMA_REASON_CMOS_READ_FAIL:
+		efl_format(out, cap, "N/A (CMOS read err)");
+		break;
+	case STAGE_UMA_REASON_INVALID_BLOCK:
+		efl_format(out, cap, "N/A (no ABL block)");
+		break;
+	case STAGE_UMA_REASON_UNSUPPORTED_VRAM:
+		if (st->hw.uma.observed_vram_mib > 0u)
+			efl_format(out, cap, "N/A (%u MB VRAM)", st->hw.uma.observed_vram_mib);
+		else
+			efl_format(out, cap, "N/A (custom VRAM)");
+		break;
+	default:
+		if (st->hw.bios_id == 0u)
+			efl_format(out, cap, "N/A (BIOS unverified)");
+		else
+			efl_format(out, cap, "N/A (no ABL block)");
+		break;
+	}
+}
+
+const char *stage_ui_setup_help_text(const struct stage_ui_state *st)
+{
+	if (st == NULL)
+		return "Use arrow keys to navigate and Space/Enter to change values.";
 	if (st->modal == STAGE_UI_MODAL_CONFIRM_SAVE) {
 		return uma_split_changed(st)
 			? "Backs up ABL CMOS to ESP, writes new split, then warm-restarts board."
@@ -1230,8 +1276,20 @@ static const char *setup_help_text(const struct stage_ui_state *st)
 
 	switch (st->focus) {
 	case STAGE_UI_ITEM_MEM_SPLIT:
-		if (!uma_is_ready(st))
-			return "BC-250 ABL extended CMOS split unavailable on this firmware or board.";
+		if (!uma_is_ready(st)) {
+			if (!st->hw.board_is_bc250 || st->hw.uma.reason == STAGE_UMA_REASON_NOT_BC250)
+				return "BC-250 ABL extended CMOS split unavailable on non-BC-250 hardware.";
+			if (st->hw.uma.reason == STAGE_UMA_REASON_UNQUALIFIED_BIOS)
+				return "BC-250 detected, but BIOS version is unverified. CMOS writes disabled.";
+			if (st->hw.uma.reason == STAGE_UMA_REASON_NO_CMOS_IO ||
+			    st->hw.uma.reason == STAGE_UMA_REASON_CMOS_READ_FAIL)
+				return "BC-250 ABL CMOS read failed or unstable. Reboot or check BIOS CMOS.";
+			if (st->hw.uma.reason == STAGE_UMA_REASON_INVALID_BLOCK)
+				return "No valid ABL CMOS block found. Set 8 GB or 12 GB UMA in BIOS first.";
+			if (st->hw.uma.reason == STAGE_UMA_REASON_UNSUPPORTED_VRAM)
+				return "Only 8 GB / 12 GB ABL CMOS blocks are switchable here. Set in BIOS.";
+			return "Only 8 GB / 12 GB ABL CMOS blocks are switchable here. Check BIOS UMA.";
+		}
 		if (st->edit_vram_mib == STAGE_UMA_VRAM_12GB)
 			return "Caution: 4 GB system RAM is tight for Windows. Best for LLM/VRAM workloads!";
 		return "Balanced 8 GB RAM / 8 GB VRAM split for everyday Windows & gaming.";
@@ -1441,7 +1499,7 @@ static void render_setup_screen(const struct stage_ui_state *st, EFI_GRAPHICS_OU
 	EFI_GRAPHICS_OUTPUT_BLT_PIXEL accent = pose_accent(&th, pose, st->holiday_mode);
 	char hw_line[80];
 	char timeout_str[16];
-	const char *mem_val;
+	char mem_val[32];
 	EFI_GRAPHICS_OUTPUT_BLT_PIXEL mem_col;
 	const char *cmos_tag;
 	EFI_GRAPHICS_OUTPUT_BLT_PIXEL cmos_tag_col;
@@ -1490,18 +1548,11 @@ static void render_setup_screen(const struct stage_ui_state *st, EFI_GRAPHICS_OU
 	/* Left column: 11 hardware & boot configuration rows. */
 	draw_text(fb, 32u, 76u, "HARDWARE & BOOT CONFIGURATION", th.muted, 1u);
 
-	if (uma_is_ready(st)) {
-		if (st->edit_vram_mib == STAGE_UMA_VRAM_12GB) {
-			mem_val = "4 GB / 12 GB";
-			mem_col = th.caution;
-		} else {
-			mem_val = "8 GB / 8 GB";
-			mem_col = th.accent;
-		}
-	} else {
-		mem_val = "N/A (not BC-250)";
+	stage_ui_mem_split_label(st, mem_val, sizeof(mem_val));
+	if (uma_is_ready(st))
+		mem_col = (st->edit_vram_mib == STAGE_UMA_VRAM_12GB) ? th.caution : th.accent;
+	else
 		mem_col = th.dim;
-	}
 	render_setup_row(&th, fb, 95u, "Memory Split (RAM/VRAM)", mem_val, mem_col,
 			 st->focus == STAGE_UI_ITEM_MEM_SPLIT, uma_is_ready(st), accent);
 
@@ -1578,7 +1629,7 @@ static void render_setup_screen(const struct stage_ui_state *st, EFI_GRAPHICS_OU
 
 	draw_text_centered(fb, 506u, 224u, 297u, pose_badge(st, pose), accent, 1u);
 	draw_card(fb, 518u, 320u, 200u, 142u, th.panel, th.border, th.panel_deep);
-	draw_text_wrapped(fb, 528u, 330u, 22u, 6u, 20u, setup_help_text(st), th.text);
+	draw_text_wrapped(fb, 528u, 330u, 22u, 6u, 20u, stage_ui_setup_help_text(st), th.text);
 
 	/* Footer key legend. */
 	fill_rect(fb, 30u, 484u, 700u, 1u, th.border);
@@ -2202,7 +2253,7 @@ int stage_ui_run(struct stage *stage)
 	uc.hw.board_is_bc250 = stage_board_bc250(stage);
 	uc.hw.bios_id = stage->board_bios_id;
 	uc.hw.cpu_threads = uefi_probe_cpu_threads(stage);
-	stage_uma_probe(&uc.uma_hw, uc.hw.board_is_bc250 && uc.hw.bios_id != 0u, uc.hw.bios_id, &uc.hw.uma);
+	stage_uma_probe(&uc.uma_hw, uc.hw.board_is_bc250, uc.hw.bios_id, &uc.hw.uma);
 
 	stage_cfg_resolve(&stage->cfg, &stage->options, &effective);
 

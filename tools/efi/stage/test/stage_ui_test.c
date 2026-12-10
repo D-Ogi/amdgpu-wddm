@@ -776,43 +776,64 @@ static void test_uma_cmos(void)
 	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
 	hw = make_uma_hw(&fc);
 	stage_uma_probe(&hw, 0, 5u, &info);
-	CHECK(info.state == STAGE_UMA_UNAVAILABLE && fc.read_calls == 0u && fc.write_calls == 0u);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_NOT_BC250);
+	CHECK(info.board_qualified == 0 && fc.read_calls == 0u && fc.write_calls == 0u);
 	CHECK(stage_uma_set_vram(&hw, &info, STAGE_UMA_VRAM_12GB) == STAGE_UMA_OP_REFUSED);
 	CHECK(fc.read_calls == 0u && fc.write_calls == 0u && fc.backup_writes == 0u);
 
 	/* Qualified flag without known BIOS id (0) -> ALSO refused with zero port I/O! */
 	stage_uma_probe(&hw, 1, 0u, &info);
-	CHECK(info.state == STAGE_UMA_UNAVAILABLE && fc.read_calls == 0u && fc.write_calls == 0u);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_UNQUALIFIED_BIOS);
+	CHECK(info.board_qualified == 0 && fc.read_calls == 0u && fc.write_calls == 0u);
 
-	/* 3b. Double-read instability detected -> UNAVAILABLE. */
+	/* Missing CMOS I/O callback -> NO_CMOS_IO without touching ports. */
+	stage_uma_probe(NULL, 1, 3u, &info);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_NO_CMOS_IO);
+	{
+		struct stage_uma_hw no_io = hw;
+		no_io.read_cmos = NULL;
+		stage_uma_probe(&no_io, 1, 3u, &info);
+		CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_NO_CMOS_IO);
+	}
+
+	/* 3b. Double-read instability and I/O failure -> CMOS_READ_FAIL. */
 	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
 	fc.unstable_once = 1;
 	hw = make_uma_hw(&fc);
 	stage_uma_probe(&hw, 1, 3u, &info);
-	CHECK(info.state == STAGE_UMA_UNAVAILABLE && fc.read_calls == 2u * STAGE_UMA_BLOCK_BYTES);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_CMOS_READ_FAIL);
+	CHECK(fc.read_calls == 2u * STAGE_UMA_BLOCK_BYTES);
 
-	/* 3c. Bad signature, bad checksum, unsupported VRAM size -> UNAVAILABLE. */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	fc.fail_read_after = 4;
+	hw = make_uma_hw(&fc);
+	stage_uma_probe(&hw, 1, 3u, &info);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_CMOS_READ_FAIL);
+
+	/* 3c. Bad signature, bad checksum -> INVALID_BLOCK; unsupported VRAM size -> UNSUPPORTED_VRAM. */
 	fake_cmos_init(&fc, "NOPE", STAGE_UMA_VRAM_8GB);
 	hw = make_uma_hw(&fc);
 	stage_uma_probe(&hw, 1, 3u, &info);
-	CHECK(info.state == STAGE_UMA_UNAVAILABLE);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_INVALID_BLOCK);
 
 	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
 	fc.mem[STAGE_UMA_CMOS_FIRST_INDEX + 4u] ^= 0x01u;	/* corrupt checksum */
 	hw = make_uma_hw(&fc);
 	stage_uma_probe(&hw, 1, 3u, &info);
-	CHECK(info.state == STAGE_UMA_UNAVAILABLE);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_INVALID_BLOCK);
 
 	fake_cmos_init(&fc, "$ABL", 4096u);			/* valid ABL size, not 8192/12288 */
 	hw = make_uma_hw(&fc);
 	stage_uma_probe(&hw, 1, 3u, &info);
-	CHECK(info.state == STAGE_UMA_UNAVAILABLE);
+	CHECK(info.state == STAGE_UMA_UNAVAILABLE && info.reason == STAGE_UMA_REASON_UNSUPPORTED_VRAM);
+	CHECK(info.observed_vram_mib == 4096u && info.current_vram_mib == 0u);
 
 	/* 3d. Valid $ABL, APCB, CMSB blocks with 8192 and 12288 MiB -> READY. */
 	fake_cmos_init(&fc, "CMSB", STAGE_UMA_VRAM_12GB);
 	hw = make_uma_hw(&fc);
 	stage_uma_probe(&hw, 1, 5u, &info);
-	CHECK(info.state == STAGE_UMA_READY && info.current_vram_mib == STAGE_UMA_VRAM_12GB);
+	CHECK(info.state == STAGE_UMA_READY && info.reason == STAGE_UMA_REASON_OK);
+	CHECK(info.current_vram_mib == STAGE_UMA_VRAM_12GB && info.observed_vram_mib == STAGE_UMA_VRAM_12GB);
 	CHECK(info.backup_present == 0 && fc.bad_index_calls == 0u);
 
 	/* 3e. Backup-before-write enforcement: if backup write fails -> ZERO CMOS writes! */
@@ -1562,11 +1583,173 @@ int stage_ui_dump_ppm(const char *out_dir)
 	return ok;
 }
 
+static int mem_split_row_pixels_differ(const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *a,
+				       const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *b)
+{
+	unsigned y, x;
+	for (y = 95u; y < 118u; y++) {
+		for (x = 230u; x < 480u; x++) {
+			const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *pa = &a[(size_t)y * STAGE_UI_CANVAS_W + x];
+			const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *pb = &b[(size_t)y * STAGE_UI_CANVAS_W + x];
+			if (pa->Red != pb->Red || pa->Green != pb->Green || pa->Blue != pb->Blue)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static void test_uma_unavailable_reasons_ui(void)
+{
+	struct stage_cfg base;
+	struct stage_ui_state st;
+	struct fake_cmos fc;
+	struct stage_uma_hw uma_hw;
+	struct stage_ui_hw_info hw;
+	char label[32];
+	const char *help;
+	EFI_GRAPHICS_OUTPUT_BLT_PIXEL *c_not_bc250 = NULL;
+	EFI_GRAPHICS_OUTPUT_BLT_PIXEL *c_unqual = NULL;
+	EFI_GRAPHICS_OUTPUT_BLT_PIXEL *c_cmos_err = NULL;
+	EFI_GRAPHICS_OUTPUT_BLT_PIXEL *c_no_abl = NULL;
+	EFI_GRAPHICS_OUTPUT_BLT_PIXEL *c_vram_4096 = NULL;
+	const size_t fb_bytes = (size_t)STAGE_UI_CANVAS_W * STAGE_UI_CANVAS_H * sizeof(*c_not_bc250);
+
+	stage_cfg_defaults(&base);
+	c_not_bc250 = malloc(fb_bytes);
+	c_unqual = malloc(fb_bytes);
+	c_cmos_err = malloc(fb_bytes);
+	c_no_abl = malloc(fb_bytes);
+	c_vram_4096 = malloc(fb_bytes);
+	CHECK(c_not_bc250 != NULL && c_unqual != NULL && c_cmos_err != NULL &&
+	      c_no_abl != NULL && c_vram_4096 != NULL);
+
+	/* 1. Generic UEFI (NOT_BC250) -> "N/A (not BC-250)". */
+	stage_ui_state_init(&st, &base, &base, NULL, 1500u);
+	(void)stage_ui_handle_key(&st, EFI_SCAN_F10, 0);
+	st.focus = STAGE_UI_ITEM_MEM_SPLIT;
+	stage_ui_mem_split_label(&st, label, sizeof(label));
+	CHECK(strcmp(label, "N/A (not BC-250)") == 0);
+	help = stage_ui_setup_help_text(&st);
+	CHECK(help != NULL && strstr(help, "non-BC-250") != NULL);
+	if (c_not_bc250 != NULL) stage_ui_render_canvas(&st, c_not_bc250);
+
+	/* 2. Real BC-250 with unverified BIOS (bios_id == 0) -> "N/A (BIOS unverified)". */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	uma_hw = make_uma_hw(&fc);
+	memset(&hw, 0, sizeof(hw));
+	hw.board_is_bc250 = 1;
+	hw.bios_id = 0u;
+	hw.cpu_threads = 16u;
+	stage_uma_probe(&uma_hw, 1, 0u, &hw.uma);
+	CHECK(hw.uma.reason == STAGE_UMA_REASON_UNQUALIFIED_BIOS && fc.read_calls == 0u);
+	stage_ui_state_init(&st, &base, &base, &hw, 1500u);
+	(void)stage_ui_handle_key(&st, EFI_SCAN_F10, 0);
+	st.focus = STAGE_UI_ITEM_MEM_SPLIT;
+	stage_ui_mem_split_label(&st, label, sizeof(label));
+	CHECK(strcmp(label, "N/A (BIOS unverified)") == 0);
+	CHECK(strcmp(label, "N/A (not BC-250)") != 0);
+	help = stage_ui_setup_help_text(&st);
+	CHECK(help != NULL && strstr(help, "unverified") != NULL);
+	if (c_unqual != NULL) stage_ui_render_canvas(&st, c_unqual);
+
+	/* 3. Qualified BC-250 P3.00 with CMOS read failure -> "N/A (CMOS read err)". */
+	fake_cmos_init(&fc, "$ABL", STAGE_UMA_VRAM_8GB);
+	fc.fail_read_after = 2;
+	uma_hw = make_uma_hw(&fc);
+	memset(&hw, 0, sizeof(hw));
+	hw.board_is_bc250 = 1;
+	hw.bios_id = 3u;
+	hw.cpu_threads = 16u;
+	stage_uma_probe(&uma_hw, 1, 3u, &hw.uma);
+	CHECK(hw.uma.reason == STAGE_UMA_REASON_CMOS_READ_FAIL);
+	stage_ui_state_init(&st, &base, &base, &hw, 1500u);
+	(void)stage_ui_handle_key(&st, EFI_SCAN_F10, 0);
+	st.focus = STAGE_UI_ITEM_MEM_SPLIT;
+	stage_ui_mem_split_label(&st, label, sizeof(label));
+	CHECK(strcmp(label, "N/A (CMOS read err)") == 0);
+	CHECK(strcmp(label, "N/A (not BC-250)") != 0);
+	help = stage_ui_setup_help_text(&st);
+	CHECK(help != NULL && strstr(help, "CMOS read") != NULL);
+	if (c_cmos_err != NULL) stage_ui_render_canvas(&st, c_cmos_err);
+
+	/* Also NO_CMOS_IO maps to "N/A (CMOS read err)". */
+	stage_uma_probe(NULL, 1, 3u, &hw.uma);
+	CHECK(hw.uma.reason == STAGE_UMA_REASON_NO_CMOS_IO);
+	stage_ui_state_init(&st, &base, &base, &hw, 1500u);
+	stage_ui_mem_split_label(&st, label, sizeof(label));
+	CHECK(strcmp(label, "N/A (CMOS read err)") == 0);
+
+	/* 4. Qualified BC-250 P3.00 with invalid/absent ABL CMOS block -> "N/A (no ABL block)". */
+	fake_cmos_init(&fc, "NOPE", STAGE_UMA_VRAM_8GB);
+	uma_hw = make_uma_hw(&fc);
+	stage_uma_probe(&uma_hw, 1, 3u, &hw.uma);
+	CHECK(hw.uma.reason == STAGE_UMA_REASON_INVALID_BLOCK);
+	stage_ui_state_init(&st, &base, &base, &hw, 1500u);
+	(void)stage_ui_handle_key(&st, EFI_SCAN_F10, 0);
+	st.focus = STAGE_UI_ITEM_MEM_SPLIT;
+	stage_ui_mem_split_label(&st, label, sizeof(label));
+	CHECK(strcmp(label, "N/A (no ABL block)") == 0);
+	CHECK(strcmp(label, "N/A (not BC-250)") != 0);
+	help = stage_ui_setup_help_text(&st);
+	CHECK(help != NULL && strstr(help, "ABL CMOS block") != NULL);
+	if (c_no_abl != NULL) stage_ui_render_canvas(&st, c_no_abl);
+
+	/* 5. Qualified BC-250 P3.00 with valid ABL block at 4096 MiB -> "N/A (4096 MB VRAM)". */
+	fake_cmos_init(&fc, "$ABL", 4096u);
+	uma_hw = make_uma_hw(&fc);
+	stage_uma_probe(&uma_hw, 1, 3u, &hw.uma);
+	CHECK(hw.uma.reason == STAGE_UMA_REASON_UNSUPPORTED_VRAM && hw.uma.observed_vram_mib == 4096u);
+	stage_ui_state_init(&st, &base, &base, &hw, 1500u);
+	(void)stage_ui_handle_key(&st, EFI_SCAN_F10, 0);
+	st.focus = STAGE_UI_ITEM_MEM_SPLIT;
+	stage_ui_mem_split_label(&st, label, sizeof(label));
+	CHECK(strcmp(label, "N/A (4096 MB VRAM)") == 0);
+	CHECK(strcmp(label, "N/A (not BC-250)") != 0);
+	help = stage_ui_setup_help_text(&st);
+	CHECK(help != NULL && strstr(help, "8 GB / 12 GB") != NULL);
+	if (c_vram_4096 != NULL) stage_ui_render_canvas(&st, c_vram_4096);
+
+	/* 6. UNSUPPORTED_VRAM with observed_vram_mib == 0 (defensive fallback) -> "N/A (custom VRAM)",
+	 * while a 0 MiB CMOS block fails bc250_uma_validate -> INVALID_BLOCK ("N/A (no ABL block)"). */
+	fake_cmos_init(&fc, "$ABL", 0u);
+	uma_hw = make_uma_hw(&fc);
+	stage_uma_probe(&uma_hw, 1, 3u, &hw.uma);
+	CHECK(hw.uma.reason == STAGE_UMA_REASON_INVALID_BLOCK && hw.uma.observed_vram_mib == 0u);
+	stage_ui_state_init(&st, &base, &base, &hw, 1500u);
+	stage_ui_mem_split_label(&st, label, sizeof(label));
+	CHECK(strcmp(label, "N/A (no ABL block)") == 0);
+
+	hw.uma.reason = STAGE_UMA_REASON_UNSUPPORTED_VRAM;
+	hw.uma.observed_vram_mib = 0u;
+	stage_ui_state_init(&st, &base, &base, &hw, 1500u);
+	stage_ui_mem_split_label(&st, label, sizeof(label));
+	CHECK(strcmp(label, "N/A (custom VRAM)") == 0);
+	CHECK(strcmp(label, "N/A (not BC-250)") != 0);
+
+	/* Verify rendered Setup canvas Memory Split row is visually distinct from "N/A (not BC-250)" for every BC-250 reason. */
+	if (c_not_bc250 != NULL && c_unqual != NULL && c_cmos_err != NULL &&
+	    c_no_abl != NULL && c_vram_4096 != NULL) {
+		CHECK(mem_split_row_pixels_differ(c_not_bc250, c_unqual) == 1);
+		CHECK(mem_split_row_pixels_differ(c_not_bc250, c_cmos_err) == 1);
+		CHECK(mem_split_row_pixels_differ(c_not_bc250, c_no_abl) == 1);
+		CHECK(mem_split_row_pixels_differ(c_not_bc250, c_vram_4096) == 1);
+		CHECK(mem_split_row_pixels_differ(c_no_abl, c_vram_4096) == 1);
+		CHECK(mem_split_row_pixels_differ(c_cmos_err, c_no_abl) == 1);
+	}
+
+	free(c_not_bc250);
+	free(c_unqual);
+	free(c_cmos_err);
+	free(c_no_abl);
+	free(c_vram_4096);
+}
+
 unsigned stage_ui_tests(unsigned *check_count)
 {
 	test_rle_and_art();
 	test_cfg();
 	test_uma_cmos();
+	test_uma_unavailable_reasons_ui();
 	test_state_machine_and_poses();
 	test_sessions_and_gop();
 	*check_count = checks;
