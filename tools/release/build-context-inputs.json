@@ -7524,6 +7524,89 @@
         }
       ],
       "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/efi/stage/build.ps1",
+      "commit": "be956b272f362197acd6c7ece5ff38620a26e35a",
+      "bindings": {
+        "tools/efi/stage/build.ps1": "5cf27c261101e9b4832ce8d469334e13a0a086f8",
+        "tools/efi": "7a57396d43e8ec84cdbf7509e841021654bab745",
+        "driver/shim": "96989e2a988a69fd6d246347bc546976a199355b"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64/bin",
+          "required": true,
+          "parameter": "Llvm",
+          "parent": 1
+        },
+        {
+          "path": "{root}/toolchain/llvm-mingw-20261020-ucrt-x86_64/bin",
+          "required": true,
+          "parameter": "Mingw",
+          "parent": 1
+        },
+        {
+          "path": "{root}/firmware/unit-A-2026-09-21/acpi",
+          "required": false,
+          "parameter": "AcpiDump"
+        },
+        {
+          "path": "{root}/toolchain/acpica-iasl-20260930/iasl.exe",
+          "required": false,
+          "parameter": "Iasl"
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+          "required": false,
+          "parameter": "TcgLog"
+        },
+        {
+          "path": "{root}/firmware/bios/P3.00-stock/BC250_3.00.ROM",
+          "required": false,
+          "parameter": "StockImage"
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/efi/tpm/engine/build.ps1",
+      "commit": "be956b272f362197acd6c7ece5ff38620a26e35a",
+      "bindings": {
+        "tools/efi/tpm/engine/build.ps1": "2ead7b2fdd0fbcb259db0906661f91d600254aba",
+        "tools/efi/tpm": "a1768f83f1143a05e4c522914144ee258500ffea",
+        "tools/efi/lib": "112f080925a1320be861035fcc65e942c779a865",
+        "driver/tpm": "3b91d411f36c336050babd1e7d3605fe372c6f2a"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64/bin",
+          "required": true,
+          "parameter": "Llvm",
+          "parent": 1
+        },
+        {
+          "path": "{root}/toolchain/llvm-mingw-20261020-ucrt-x86_64",
+          "required": true,
+          "parameter": "Mingw"
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-core-check/src",
+          "required": true,
+          "parameter": "Libtpms"
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-core-check/openssl-3.5.9.tar.gz",
+          "required": true,
+          "parameter": "OpenSslArchive"
+        },
+        {
+          "path": "{root}/scratch/t39/tpm-core-check/perl-lib",
+          "required": true,
+          "parameter": "PerlLib"
+        }
+      ],
+      "workspace_from_kits": false
     }
   ]
 }
