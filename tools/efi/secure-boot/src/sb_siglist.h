@@ -31,6 +31,11 @@ void sb_siglist_open(struct sb_sig_cursor *cursor, const unsigned char *database
  * database is malformed. */
 int sb_siglist_next(struct sb_sig_cursor *cursor, enum sb_sig_type *type, struct sb_span *data);
 
+/* The next entry: its type, the full EFI_SIGNATURE_DATA entry (16-byte SignatureOwner GUID followed by
+ * SignatureData), and SignatureData alone. 1 with an entry, 0 at the end, -1 when malformed. */
+int sb_siglist_next_entry(struct sb_sig_cursor *cursor, enum sb_sig_type *type, struct sb_span *entry,
+			  struct sb_span *data);
+
 struct sb_siglist_count { unsigned x509, sha256, x509_sha256, other; };
 /* Counts the entries. 1 when the whole database is well formed. */
 int sb_siglist_count(const unsigned char *database, size_t bytes, struct sb_siglist_count *out);

@@ -41,6 +41,7 @@ namespace AmdgpuWddmControl
         public List<EfiDiskItem> Disks { get; set; } = new List<EfiDiskItem>();
         public string StageGuid { get; set; }
         public string Error { get; set; }
+        public TpmDiagnosticsSummary TpmDiagnostics { get; set; }
     }
 
     public sealed class EfiStageCliRequest
@@ -91,6 +92,19 @@ namespace AmdgpuWddmControl
             FirmwareSecureBootReading firmware,
             EfiFirmwareBootState boot,
             TpmWitnessReading witness)
+        {
+            return BuildSnapshot(esp, files, firmware, boot, witness, null, null, null);
+        }
+
+        public static EfiStageSnapshot BuildSnapshot(
+            EspResolution esp,
+            EfiStageFileState files,
+            FirmwareSecureBootReading firmware,
+            EfiFirmwareBootState boot,
+            TpmWitnessReading witness,
+            TpmStateSlotHeader slotA,
+            TpmStateSlotHeader slotB,
+            string stageLogTail)
         {
             var s = new EfiStageSnapshot
             {
@@ -148,6 +162,7 @@ namespace AmdgpuWddmControl
                 s.TpmWitnessConfirmed = witness.StageBootConfirmed;
                 s.TpmHandoffState = (uint)witness.Handoff;
             }
+            s.TpmDiagnostics = AmdgpuWddmControl.TpmDiagnostics.Build(witness, files, slotA, slotB, stageLogTail);
 
             if (s.MediaRoute == "mbr-usb")
             {
@@ -297,6 +312,7 @@ namespace AmdgpuWddmControl
         public static string TpmWitnessText(EfiStageSnapshot s)
         {
             if (s == null) return Strings.T("efi.tpm.unavailable");
+            if (s.TpmDiagnostics != null) return AmdgpuWddmControl.TpmDiagnostics.HandoffText(s.TpmDiagnostics);
             if (s.TpmWitnessConfirmed) return Strings.T("efi.tpm.confirmed");
             if (s.TpmWitnessNeedsAdmin) return Strings.T("efi.tpm.needs-admin");
             if (s.TpmWitnessAvailable) return Strings.T("efi.tpm.not-active");
@@ -316,6 +332,8 @@ namespace AmdgpuWddmControl
             sb.Append(", firmware=" + (s.FirmwareKind ?? "unknown"));
             sb.Append(", tpm-witness=" + (s.TpmWitnessConfirmed ? "confirmed" : s.TpmWitnessNeedsAdmin ? "needs-admin" : "none"));
             sb.Append(", tpm-state=" + (s.TpmStatePresent ? "present" : "absent"));
+            if (s.TpmDiagnostics != null)
+                sb.Append(", " + AmdgpuWddmControl.TpmDiagnostics.FormatTechnical(s.TpmDiagnostics));
             return sb.ToString();
         }
 
@@ -340,7 +358,18 @@ namespace AmdgpuWddmControl
                 SbMode = "enforce",
                 SbWindows = "0",
                 FilesHealthy = true,
-                NeedsRouteRepair = false
+                NeedsRouteRepair = false,
+                TpmDiagnostics = new TpmDiagnosticsSummary
+                {
+                    HandoffKind = "confirmed",
+                    HandoffBytes = 2048u,
+                    ActiveSlot = "A",
+                    ActiveSequence = 4UL,
+                    SlotAValid = true,
+                    SequenceA = 4UL,
+                    StartupMode = "clear",
+                    Pcr7AuthorityKind = "measured"
+                }
             };
         }
     }

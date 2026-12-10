@@ -56,12 +56,14 @@ enum tl_status tl_tcg2_capability(const struct tl_capability *cap, unsigned char
 enum tl_status tl_tcg2_read_event(const unsigned char *event, struct tl_tcg2_event *out)
 {
 	unsigned long size, header;
+	if (out == NULL) return TL_INVALID_PARAMETER;
 	memset(out, 0, sizeof(*out));
 	if (event == NULL) return TL_INVALID_PARAMETER;
 	size = get32(event);
 	header = get32(event + 4);
 	/* HeaderSize covers HeaderSize, HeaderVersion, PCRIndex and EventType; version 1 (section 6.6). */
-	if (header < TL_EVENT_FIXED_BYTES - 4u || size < header + 4u || (event[8] | (event[9] << 8)) != 1u)
+	if (header < TL_EVENT_FIXED_BYTES - 4u || size < 4u || header > size - 4u ||
+	    (event[8] | (event[9] << 8)) != 1u)
 		return TL_INVALID_PARAMETER;
 	out->pcr = (unsigned)get32(event + 10);
 	out->type = (unsigned)get32(event + 14);

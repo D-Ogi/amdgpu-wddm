@@ -1495,3 +1495,17 @@ efi.cancelled|src|-|Cancelled: administrator permission was not granted.
 efi.reading|src|-|Reading boot stage state...
 efi.read-failed|src|-|Could not read boot stage state.
 efi.disk|src|-|Target system disk
+efi.tpm.ready|src|-|Ready (waiting for TPM service)
+efi.tpm.pending|src|-|Waiting for TPM device start
+efi.tpm.bad|src|-|Handoff record invalid
+efi.tpm.slot|src|-|Saved TPM state
+efi.tpm.slot.active|src|-|Slot {0}, sequence {1}
+efi.tpm.slot.none|src|-|Not created yet
+efi.tpm.slot.invalid|src|-|Present but unreadable
+efi.tpm.slot.unknown|src|-|Unknown
+efi.tpm.authority|src|-|Boot signature authority
+efi.tpm.authority.measured|src|-|Measured in PCR 7 (enforce mode)
+efi.tpm.authority.enforce|src|-|Enforce mode configured
+efi.tpm.authority.audit|src|-|Audit mode only
+efi.tpm.authority.off|src|-|Not enforced
+efi.tpm.authority.unknown|src|-|Unknown

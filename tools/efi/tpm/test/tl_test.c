@@ -13,6 +13,7 @@
 #include "efl_sha256.h"
 #include "tl_log.h"
 #include "tl_measure.h"
+#include "tl_nvstore.h"
 #include "tl_tcg2.h"
 #include "tl_tpm2.h"
 #include "handoff.h"
@@ -319,9 +320,19 @@ static void test_measure(void)
 	CHECK(tl_measure_preboot(&m, &p, scratch, sizeof(scratch)) == 1);
 	CHECK(tl_log_replay(area, log.used, replay) == 16 && !memcmp(replay, tpm.pcr, sizeof(replay)));
 
-	/* The UEFI_VARIABLE_DATA layout does not fit a small buffer. */
+	/* The UEFI_VARIABLE_DATA layout does not fit a small buffer, and rejects NULL / size_t overflow. */
 	n = tl_variable_data(&p.secure[0], scratch, 52);
 	CHECK(n == 0 && tl_variable_data(&p.secure[0], scratch, 53) == 53);
+	CHECK(tl_variable_data(NULL, scratch, sizeof(scratch)) == 0);
+	CHECK(tl_variable_data(&p.secure[0], NULL, sizeof(scratch)) == 0);
+	{
+		struct tl_variable bad = p.secure[0];
+		bad.name = NULL;
+		CHECK(tl_variable_data(&bad, scratch, sizeof(scratch)) == 0);
+		bad = p.secure[0];
+		bad.bytes = (size_t)-1 - 16u;
+		CHECK(tl_variable_data(&bad, scratch, sizeof(scratch)) == 0);
+	}
 }
 
 static void tcg2_event(unsigned char *out, unsigned pcr, unsigned type, const char *data, size_t bytes)
@@ -389,6 +400,10 @@ static void test_tcg2(const char *real_image)
 	CHECK(tl_tcg2_hash_log_extend(&m, 1, 0, (const unsigned char *)"x", 1, event) == TL_INVALID_PARAMETER);
 	tcg2_event(event, 8, 0x0D, "x", 1);
 	event[0] = 17;
+	CHECK(tl_tcg2_hash_log_extend(&m, 1, 0, (const unsigned char *)"x", 1, event) == TL_INVALID_PARAMETER);
+	/* Wrap-around HeaderSize (0xFFFFFFFE): header + 4 would wrap on 32-bit unsigned long. */
+	tcg2_event(event, 8, 0x0D, "x", 1);
+	event[4] = 0xFE; event[5] = 0xFF; event[6] = 0xFF; event[7] = 0xFF;
 	CHECK(tl_tcg2_hash_log_extend(&m, 1, 0, (const unsigned char *)"x", 1, event) == TL_INVALID_PARAMETER);
 	/* A PE image that is not one. */
 	tcg2_event(event, 4, TL_EV_EFI_BOOT_SERVICES_APPLICATION, "", 0);
@@ -633,16 +648,279 @@ static void test_statefile(void)
 	CHECK(tpm_statefile_next(1, 7, 9, &next) == 0 && next == 10u);
 }
 
+/* PCR 7 EV_EFI_VARIABLE_AUTHORITY: exact UEFI_VARIABLE_DATA / EFI_SIGNATURE_DATA formatting, PCR 7 extend,
+ * deduplication, and failed-extend retry behavior. */
+static void test_authority(void)
+{
+	static const unsigned char db_guid[16] = {
+		0xCB, 0xB2, 0x19, 0xD7, 0x3A, 0x3D, 0x96, 0x45, 0xA3, 0xBC, 0xDA, 0xD0, 0x0E, 0x67, 0x65, 0x6F
+	};
+	unsigned char sig_a[16 + 48], sig_b[16 + 32];
+	unsigned char replay[24][TL_SHA256_BYTES], expect_digest[32];
+	struct model_tpm tpm;
+	struct tl_log log;
+	struct tl_measurer m;
+	struct tl_authority_set seen;
+	struct tl_reader reader;
+	struct tl_event e;
+	size_t n, cursor;
+	int dup = 0;
+	unsigned i;
+
+	for (i = 0; i < sizeof(sig_a); i++) sig_a[i] = (unsigned char)(0x10 + i);
+	for (i = 0; i < sizeof(sig_b); i++) sig_b[i] = (unsigned char)(0x80 + i);
+
+	/* Formatting checks: rejects NULL, <= 16 bytes (owner GUID only), and insufficient capacity. */
+	CHECK(tl_authority_variable_data(NULL, sizeof(sig_a), scratch, sizeof(scratch)) == 0);
+	CHECK(tl_authority_variable_data(sig_a, 16u, scratch, sizeof(scratch)) == 0);
+	CHECK(tl_authority_variable_data(sig_a, sizeof(sig_a), scratch, TL_AUTHORITY_HEADER_BYTES + sizeof(sig_a) - 1u) == 0);
+	n = tl_authority_variable_data(sig_a, sizeof(sig_a), scratch, sizeof(scratch));
+	CHECK(n == TL_AUTHORITY_HEADER_BYTES + sizeof(sig_a));
+	CHECK(!memcmp(scratch, db_guid, 16));
+	CHECK(scratch[16] == 2u && scratch[17] == 0u);				/* UnicodeNameLength = 2 ("db") */
+	CHECK(scratch[24] == sizeof(sig_a) && scratch[25] == 0u);		/* VariableDataLength = sizeof(EFI_SIGNATURE_DATA) */
+	CHECK(scratch[32] == 'd' && scratch[33] == 0 && scratch[34] == 'b' && scratch[35] == 0);
+	CHECK(!memcmp(scratch + 36, sig_a, sizeof(sig_a)));
+
+	model_init(&tpm);
+	CHECK(tl_log_init(&log, area, sizeof(area), final_area, sizeof(final_area)) == 1);
+	m.extend = model_extend;
+	m.context = &tpm;
+	m.log = &log;
+	memset(&seen, 0, sizeof(seen));
+
+	/* First measurement extends PCR 7 with SHA-256(UEFI_VARIABLE_DATA) and logs EV_EFI_VARIABLE_AUTHORITY. */
+	CHECK(tl_measure_authority(&m, &seen, sig_a, sizeof(sig_a), scratch, sizeof(scratch), &dup) == TL_MEASURED);
+	CHECK(!dup && tpm.extends == 1u && seen.count == 1u);
+	efl_sha256(scratch, n, expect_digest);
+	memset(&reader, 0, sizeof(reader));
+	cursor = 0;
+	CHECK(tl_log_next(area, log.used, &cursor, &reader, &e) == 1);	/* Spec ID */
+	CHECK(tl_log_next(area, log.used, &cursor, &reader, &e) == 1);
+	CHECK(e.pcr == 7u && e.type == TL_EV_EFI_VARIABLE_AUTHORITY && e.bytes == n &&
+	      e.digest != NULL && !memcmp(e.digest, expect_digest, 32) && !memcmp(e.data, scratch, n));
+
+	/* Duplicate authority entry: skipped without extending PCR 7 or duplicating the event log entry. */
+	CHECK(tl_measure_authority(&m, &seen, sig_a, sizeof(sig_a), scratch, sizeof(scratch), &dup) == TL_MEASURED);
+	CHECK(dup == 1 && tpm.extends == 1u && seen.count == 1u);
+	CHECK(tl_log_next(area, log.used, &cursor, &reader, &e) == 0);
+
+	/* Failed extend must NOT record the authority so a later retry still measures it. */
+	tpm.fail_at = 1;
+	CHECK(tl_measure_authority(&m, &seen, sig_b, sizeof(sig_b), scratch, sizeof(scratch), &dup) == TL_NOT_EXTENDED);
+	CHECK(!dup && seen.count == 1u);
+	tpm.fail_at = -1;
+	CHECK(tl_measure_authority(&m, &seen, sig_b, sizeof(sig_b), scratch, sizeof(scratch), &dup) == TL_MEASURED);
+	CHECK(!dup && seen.count == 2u);
+	CHECK(tl_log_replay(area, log.used, replay) == 3 && !memcmp(replay, tpm.pcr, sizeof(replay)));
+
+	/* N2: TL_AUTHORITY_MAX (32) capacity boundary and overflowed flag. */
+	{
+		struct tl_authority_set cap_set;
+		unsigned char dig[TL_SHA256_BYTES];
+		unsigned idx;
+		memset(&cap_set, 0, sizeof(cap_set));
+		for (idx = 0; idx < TL_AUTHORITY_MAX; idx++) {
+			memset(dig, 0, sizeof(dig));
+			dig[0] = (unsigned char)idx;
+			CHECK(tl_authority_record(&cap_set, dig) == 1);
+		}
+		CHECK(cap_set.count == TL_AUTHORITY_MAX && !cap_set.overflowed);
+		/* Re-recording an existing entry still returns 1 and does not mark overflow. */
+		memset(dig, 0, sizeof(dig));
+		dig[0] = 0u;
+		CHECK(tl_authority_record(&cap_set, dig) == 1 && !cap_set.overflowed);
+		/* 33rd distinct entry returns 0 and marks overflowed = 1. */
+		memset(dig, 0, sizeof(dig));
+		dig[0] = (unsigned char)TL_AUTHORITY_MAX;
+		CHECK(tl_authority_record(&cap_set, dig) == 0 && cap_set.overflowed == 1 &&
+		      cap_set.count == TL_AUTHORITY_MAX);
+	}
+}
+
+/* Pre-OS atomic A/B NV state persistence: clean no-op, A->B / B->A alternation, sequence increment,
+ * and write-error preservation of the active slot. */
+struct fake_nv_disk {
+	unsigned char slot[2][TPM_STATEFILE_HEADER_BYTES + 128 + TPM_STATEFILE_TAG_BYTES];
+	size_t bytes[2];
+	unsigned writes, random_calls;
+	int fail_next_write;
+	unsigned char nonce_ctr;
+};
+
+static int fake_nv_random(void *ctx, unsigned char *out, size_t n)
+{
+	struct fake_nv_disk *d = (struct fake_nv_disk *)ctx;
+	size_t i;
+	d->random_calls++;
+	d->nonce_ctr++;
+	for (i = 0; i < n; i++) out[i] = (unsigned char)(d->nonce_ctr + i);
+	return 1;
+}
+
+static int fake_nv_write(void *ctx, int slot, const unsigned char *data, size_t bytes)
+{
+	struct fake_nv_disk *d = (struct fake_nv_disk *)ctx;
+	d->writes++;
+	if (d->fail_next_write) {
+		d->fail_next_write = 0;
+		return 0;
+	}
+	if (slot < 0 || slot > 1 || bytes > sizeof(d->slot[0])) return 0;
+	memcpy(d->slot[slot], data, bytes);
+	d->bytes[slot] = bytes;
+	return 1;
+}
+
+static void test_nvstore(void)
+{
+	static const unsigned char key[32] = {
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+		17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32
+	};
+	unsigned char blob1[40], blob2[44], blob3[36], back[64];
+	unsigned char file_buf[TPM_STATEFILE_HEADER_BYTES + 128 + TPM_STATEFILE_TAG_BYTES];
+	struct fake_nv_disk disk;
+	struct tl_nvstore store;
+	struct tl_nvstore_ops ops;
+	int slot = -1;
+	unsigned long long seq = 0, got_seq_a = 0, got_seq_b = 0;
+	size_t got_bytes = 0, i;
+	enum tpm_statefile_result ra, rb;
+
+	for (i = 0; i < sizeof(blob1); i++) blob1[i] = (unsigned char)(0x10 + i);
+	for (i = 0; i < sizeof(blob2); i++) blob2[i] = (unsigned char)(0x50 + i);
+	for (i = 0; i < sizeof(blob3); i++) blob3[i] = (unsigned char)(0x90 + i);
+
+	memset(&disk, 0, sizeof(disk));
+	ops.random = fake_nv_random;
+	ops.gcm = model_gcm;
+	ops.write_slot = fake_nv_write;
+	ops.ctx = &disk;
+
+	/* 1. Brand-new TPM (chosen -1): commits to slot A, sequence 1. */
+	tl_nvstore_init(&store, key, -1, 0, 0, NULL, 0);
+	CHECK(tl_nvstore_is_dirty(&store, blob1, sizeof(blob1)) == 1);
+	CHECK(tl_nvstore_commit(&store, &ops, blob1, sizeof(blob1), file_buf, sizeof(file_buf), &slot, &seq) == TL_NVSTORE_WRITTEN);
+	CHECK(slot == 0 && seq == 1u && disk.writes == 1u && store.active_slot == 0 && store.active_seq == 1u);
+	CHECK(tpm_statefile_read(disk.slot[0], disk.bytes[0], key, model_gcm, back, sizeof(back), &got_bytes, &got_seq_a) == TPM_STATEFILE_OK);
+	CHECK(got_seq_a == 1u && got_bytes == sizeof(blob1) && !memcmp(back, blob1, sizeof(blob1)));
+
+	/* 2. Clean no-op: committing identical blob1 skips disk write and RNG completely. */
+	CHECK(tl_nvstore_is_dirty(&store, blob1, sizeof(blob1)) == 0);
+	CHECK(tl_nvstore_commit(&store, &ops, blob1, sizeof(blob1), file_buf, sizeof(file_buf), &slot, &seq) == TL_NVSTORE_CLEAN);
+	CHECK(disk.writes == 1u && disk.random_calls == 1u);
+
+	/* 3. Dirty A -> B alternation: writes slot B with sequence 2, leaving slot A (seq 1) intact. */
+	CHECK(tl_nvstore_is_dirty(&store, blob2, sizeof(blob2)) == 1);
+	CHECK(tl_nvstore_commit(&store, &ops, blob2, sizeof(blob2), file_buf, sizeof(file_buf), &slot, &seq) == TL_NVSTORE_WRITTEN);
+	CHECK(slot == 1 && seq == 2u && disk.writes == 2u && store.active_slot == 1 && store.active_seq == 2u);
+	ra = tpm_statefile_read(disk.slot[0], disk.bytes[0], key, model_gcm, back, sizeof(back), &got_bytes, &got_seq_a);
+	rb = tpm_statefile_read(disk.slot[1], disk.bytes[1], key, model_gcm, back, sizeof(back), &got_bytes, &got_seq_b);
+	CHECK(ra == TPM_STATEFILE_OK && got_seq_a == 1u && rb == TPM_STATEFILE_OK && got_seq_b == 2u);
+	CHECK(got_bytes == sizeof(blob2) && !memcmp(back, blob2, sizeof(blob2)));
+	CHECK(tpm_statefile_choose(ra, got_seq_a, rb, got_seq_b) == 1);
+
+	/* 4. Write error while active is B (seq 2): slot B stays intact and metadata does not advance. */
+	disk.fail_next_write = 1;
+	CHECK(tl_nvstore_commit(&store, &ops, blob3, sizeof(blob3), file_buf, sizeof(file_buf), &slot, &seq) == TL_NVSTORE_ERROR);
+	CHECK(store.active_slot == 1 && store.active_seq == 2u && store.seq_a == 1u && store.seq_b == 2u);
+	rb = tpm_statefile_read(disk.slot[1], disk.bytes[1], key, model_gcm, back, sizeof(back), &got_bytes, &got_seq_b);
+	CHECK(rb == TPM_STATEFILE_OK && got_seq_b == 2u && !memcmp(back, blob2, sizeof(blob2)));
+
+	/* 5. Dirty B -> A alternation after retry: writes slot A with sequence 3, keeping slot B (seq 2) intact. */
+	CHECK(tl_nvstore_commit(&store, &ops, blob3, sizeof(blob3), file_buf, sizeof(file_buf), &slot, &seq) == TL_NVSTORE_WRITTEN);
+	CHECK(slot == 0 && seq == 3u && store.active_slot == 0 && store.active_seq == 3u);
+	ra = tpm_statefile_read(disk.slot[0], disk.bytes[0], key, model_gcm, back, sizeof(back), &got_bytes, &got_seq_a);
+	CHECK(ra == TPM_STATEFILE_OK && got_seq_a == 3u && got_bytes == sizeof(blob3) && !memcmp(back, blob3, sizeof(blob3)));
+	CHECK(tpm_statefile_choose(ra, got_seq_a, rb, got_seq_b) == 0);
+
+	/* 6. Missing board key: returns TL_NVSTORE_NO_KEY without writing. */
+	tl_nvstore_init(&store, NULL, -1, 0, 0, NULL, 0);
+	CHECK(tl_nvstore_commit(&store, &ops, blob1, sizeof(blob1), file_buf, sizeof(file_buf), &slot, &seq) == TL_NVSTORE_NO_KEY);
+
+	/* 7. Wipe clears key material. */
+	tl_nvstore_init(&store, key, 0, 3, 2, blob3, sizeof(blob3));
+	tl_nvstore_wipe(&store);
+	CHECK(!store.have_key && store.key[0] == 0 && store.key[31] == 0);
+}
+
+/* UEFI BDS TPM2_Startup(TPM_SU_CLEAR): handles both cold boot (SU_RESET) and S4 Hibernate / Fast
+ * Startup after Shutdown(TPM_SU_STATE) (TPM Restart / SU_RESTART) without ever sending TPM_SU_STATE. */
+struct startup_mock {
+	unsigned clear_rc;
+	unsigned state_calls;
+	unsigned clear_calls;
+	int prior_shutdown_state;
+	int performed_su_restart;
+};
+
+static unsigned startup_mock_send(void *ctx, const unsigned char *cmd, size_t n)
+{
+	struct startup_mock *m = (struct startup_mock *)ctx;
+	unsigned su;
+	if (n != 12u || cmd[9] != 0x44u) return TL_TPM2_MALFORMED;
+	su = ((unsigned)cmd[10] << 8) | cmd[11];
+	if (su == TL_TPM_SU_STATE) {
+		m->state_calls++;
+		return 0u;
+	}
+	if (su == TL_TPM_SU_CLEAR) {
+		m->clear_calls++;
+		if (m->clear_rc == 0u && m->prior_shutdown_state) {
+			m->performed_su_restart = 1;
+			m->prior_shutdown_state = 0;
+		}
+		return m->clear_rc;
+	}
+	return TL_TPM2_MALFORMED;
+}
+
+static void test_startup_s4(void)
+{
+	struct startup_mock mock;
+	struct tl_startup_result res;
+	unsigned char cmd[16];
+
+	/* Startup(CLEAR) and Shutdown(STATE) wire encodings. */
+	CHECK(tl_tpm2_startup(cmd, sizeof(cmd), TL_TPM_SU_CLEAR) == 12u && cmd[10] == 0x00u && cmd[11] == 0x00u);
+	CHECK(tl_tpm2_shutdown(cmd, sizeof(cmd), TL_TPM_SU_STATE) == 12u && cmd[9] == 0x45u && cmd[10] == 0x00u &&
+	      cmd[11] == 0x01u);
+
+	/* 1. Cold boot / TPM Reset (SU_RESET): sends CLEAR directly, never STATE. */
+	memset(&mock, 0, sizeof(mock));
+	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, &res) == TL_STARTUP_CLEAR);
+	CHECK(mock.state_calls == 0u && mock.clear_calls == 1u && res.clear_rc == 0u && !mock.performed_su_restart);
+
+	/* 2. S4 Hibernate / Fast Startup after Shutdown(TPM_SU_STATE): sends CLEAR -> TPM Restart (SU_RESTART). */
+	memset(&mock, 0, sizeof(mock));
+	mock.prior_shutdown_state = 1;
+	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, &res) == TL_STARTUP_CLEAR);
+	CHECK(mock.state_calls == 0u && mock.clear_calls == 1u && res.clear_rc == 0u && mock.performed_su_restart);
+
+	/* 3. Startup(CLEAR) fails: returns TL_STARTUP_FAILED with clear_rc. */
+	memset(&mock, 0, sizeof(mock));
+	mock.clear_rc = 0x101u;
+	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, &res) == TL_STARTUP_FAILED);
+	CHECK(mock.state_calls == 0u && mock.clear_calls == 1u && res.clear_rc == 0x101u);
+
+	/* 4. NULL send callback is refused cleanly. */
+	CHECK(tl_tpm2_run_startup(NULL, NULL, &res) == TL_STARTUP_FAILED && res.clear_rc == TL_TPM2_MALFORMED);
+}
+
 unsigned tl_tests(const char *real_log, const char *real_image, unsigned *check_count)
 {
 	checks = failures = 0;
 	test_handoff();
 	test_statefile();
+	test_nvstore();
 	test_log_format();
 	test_log_full();
 	test_real_log(real_log);
 	test_tpm2();
+	test_startup_s4();
 	test_measure();
+	test_authority();
 	test_tcg2(real_image);
 	*check_count = checks;
 	return failures;

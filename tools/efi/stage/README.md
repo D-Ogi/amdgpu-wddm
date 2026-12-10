@@ -1,9 +1,11 @@
 # The EFI stage
 
-`bc250-stage.efi` is a UEFI application for the BC-250. It runs before Windows and then starts the Windows Boot
-Manager. [The design page](../../../docs/design/efi-resident-stage.md) gives the modules, the modes and the open
-questions. [The core unlock page](../../../docs/design/efi-core-unlock.md) gives the decision table of the first
-module.
+`bc250-stage.efi` is a standalone, OS-agnostic UEFI application for the BC-250. It prepares the board (8C/16T CPU
+unlock, IOMMU, ACPI repair, pre-OS TPM 2.0, and Secure Boot verification) and then chainloads the configured boot
+loader (Windows Boot Manager, Linux `systemd-boot`, `GRUB`, `shim`, or any EFI stub). It requires no Windows driver or
+Control App to run at full capability. [The design page](../../../docs/design/efi-resident-stage.md) gives the
+modules, the modes and the open questions. [The core unlock page](../../../docs/design/efi-core-unlock.md) gives the
+decision table of the first module.
 
 ## Build
 
@@ -55,6 +57,8 @@ Put these files in the directory of `bc250-stage.efi`. Only the stage itself is 
 |---|---|---|
 | `db.esl` | Secure Boot module | the allowed certificates and image digests |
 | `dbx.esl` | Secure Boot module | the forbidden certificates and image digests |
+| `bc250-stage.cfg` | core and all modules | persistent ASCII `key=value` configuration (`sb`, `sb.mode`, `sb.windows`, `tpm`, `unlock`, `acpi`, `iommu`, `log`, `ui.*`, and optional `next=<path>` chainload target). UEFI LoadOptions override file values |
+| `tpm/state-a.bin`, `tpm/state-b.bin` | TPM module | AES-256-GCM sealed A/B persistent TPM state files (preserved on install and uninstall) |
 | `core-unlock.mark` | core unlock | the loop guard. The stage writes it |
 | `bc250-stage.log` | core | the console lines of each start. The stage writes it. `log=0` stops that |
 | `bc250-flash.dump` | flash job `read` | the 16 MiB firmware image of the board. The stage writes it. The job `test` writes the image as it is after the test |
@@ -100,6 +104,23 @@ This procedure writes no NVRAM variable.
 3. Change to the file system of that partition.
 4. Type `\EFI\BC250\bc250-stage.efi reset=warm`.
 5. Read the console lines before the reset.
+
+## Install on Linux (standalone, no Windows required)
+
+`tools/efi/stage/install-nagi-efi.sh` is a self-contained POSIX shell installer that deploys and configures Nagi EFI on
+any mounted FAT32 EFI System Partition (NVMe or USB) using standard Linux tools (`findmnt`, `lsblk`, `efibootmgr`).
+
+1. Dry-run first to inspect the detected ESP, auto-detected Linux bootloader (`systemd-boot`, `shim`, or `GRUB`), and
+   generated `bc250-stage.cfg`:
+   `sh tools/efi/stage/install-nagi-efi.sh install --source <kit-dir> --dry-run`
+2. Install onto the ESP (preserves any existing `EFI/BC250/tpm/` sealed state):
+   `sudo sh tools/efi/stage/install-nagi-efi.sh install --source <kit-dir>`
+3. Optional: pass `--next /EFI/fedora/grubx64.efi` for an explicit chainload target, `--sb-mode enforce` when `db.esl`
+   and `dbx.esl` are present, or `--register-boot` to register a one-time `BootNext` entry via `efibootmgr` (add
+   `--permanent` only after checking a clean boot).
+4. Check status with `sh tools/efi/stage/install-nagi-efi.sh status`, or remove with
+   `sudo sh tools/efi/stage/install-nagi-efi.sh uninstall` (pass `--remove-tpm-state` only if you intend to remove
+   sealed TPM keys).
 
 ## Install it as a boot entry
 

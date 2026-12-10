@@ -16,10 +16,33 @@
 #define TL_TPM2_PCRS		24u
 
 #define TL_TPM_SU_CLEAR		0x0000u
+#define TL_TPM_SU_STATE		0x0001u
 #define TL_TPM_RC_INITIALIZE	0x0100u		/* TPM2_Startup when the TPM already runs */
+#define TL_TPM_RC_VALUE		0x0184u		/* TPM_RCS_VALUE + RC_Startup_startupType (no saved STATE) */
 
 size_t tl_tpm2_startup(unsigned char *out, size_t cap, unsigned startup_type);
 size_t tl_tpm2_shutdown(unsigned char *out, size_t cap, unsigned shutdown_type);
+
+enum tl_startup_mode {
+	TL_STARTUP_FAILED = 0,
+	TL_STARTUP_CLEAR = 1
+};
+
+struct tl_startup_result {
+	enum tl_startup_mode mode;
+	unsigned clear_rc;	/* response code of Startup(CLEAR) */
+};
+
+/* Sends one complete TPM 2.0 command buffer and returns its TPM response code (0 = success). */
+typedef unsigned (*tl_tpm2_send_fn)(void *ctx, const unsigned char *cmd, size_t cmd_bytes);
+
+/* Runs TPM2_Startup(TPM_SU_CLEAR) for UEFI BDS pre-OS boot.
+ * Per TCG PC Client PFP and TPM 2.0 Library Part 1, UEFI BDS always issues TPM2_Startup(TPM_SU_CLEAR):
+ * after Shutdown(CLEAR) or unorderly shutdown this performs TPM Reset (SU_RESET), and after
+ * Shutdown(TPM_SU_STATE) (S4 Hibernate / Fast Startup) this performs TPM Restart (SU_RESTART),
+ * preserving orderly NV state while resetting PCRs 0-15 to zero for clean pre-OS and OS measurement. */
+enum tl_startup_mode tl_tpm2_run_startup(tl_tpm2_send_fn send_fn, void *ctx,
+					 struct tl_startup_result *out);
 
 /* TPM2_PCR_Extend of one PCR in the SHA-256 bank, with an empty password session for the platform-less PCR auth
  * (TPM_RS_PW). */

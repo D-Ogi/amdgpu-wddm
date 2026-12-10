@@ -9,17 +9,44 @@
 /* The Microsoft x64 ABI: an object that uses floating point refers to _fltused, and the C library defines it. */
 int _fltused;
 
-/* The stage has no environment. */
+/*
+ * OpenSSL x86_64 mingw64 perlasm emits Windows x64 SEH unwind handlers (se_handler referenced by .xdata)
+ * that call *__imp_RtlVirtualUnwind(%rip). UEFI firmware has no Windows SEH unwinder, so se_handler is not
+ * invoked in the pre-OS image, yet freestanding links (/nodefaultlib /subsystem:efi_application) still need
+ * the import-pointer symbol defined in the archive.
+ */
+static void *uefi_rtl_virtual_unwind_stub(void)
+{
+	return NULL;
+}
+
+void *(*const __imp_RtlVirtualUnwind)(void) = uefi_rtl_virtual_unwind_stub;
+
+/*
+ * The stage has no general environment, except a fixed UEFI-safe OpenSSL capability mask.
+ * UEFI boot services run before the OS enables XCR0/YMM/ZMM save state, so AVX/AVX2/FMA/AVX-512
+ * must never execute even if firmware left OSXSAVE set. Masking via OPENSSL_ia32cap (read by
+ * crypto/cpuid.c OPENSSL_cpuid_setup) disables:
+ *   - word 0 hi (CPUID 1 ECX): AVX (28), OSXSAVE (27), FMA (12), AMD XOP (11) -> 0x1800180000000000
+ *   - word 1 lo (CPUID 7,0 EBX): AVX2 (5), AVX512F (16), AVX512DQ (17), AVX512IFMA (21),
+ *     AVX512PF (26), AVX512ER (27), AVX512CD (28), AVX512BW (30), AVX512VL (31) -> 0xDC230020
+ *   - word 1 hi (CPUID 7,0 ECX): VAES, VPCLMULQDQ, AVX512VBMI* (all 32 bits) -> 0xFFFFFFFF
+ *   - words 2..4 (P[4..9]): omitted so cpuid.c zeroes them (AVX-IFMA, AVX-VNNI, AVX10 disabled)
+ * Scalar (BMI1, BMI2, ADX) and 128-bit XMM (SSE2, SSSE3, SSE4, PCLMULQDQ, AES-NI, SHA-NI) remain
+ * enabled for Zen 2 crypto acceleration under MS x64 ABI (XMM6-15 callee-saved, no red zone).
+ */
+static const char uefi_openssl_ia32cap[] = "~0x1800180000000000:~0xFFFFFFFFDC230020";
+
 char *getenv(const char *name)
 {
-	(void)name;
+	if (name != NULL && strcmp(name, "OPENSSL_ia32cap") == 0)
+		return (char *)uefi_openssl_ia32cap;
 	return NULL;
 }
 
 char *secure_getenv(const char *name)
 {
-	(void)name;
-	return NULL;
+	return getenv(name);
 }
 
 /*

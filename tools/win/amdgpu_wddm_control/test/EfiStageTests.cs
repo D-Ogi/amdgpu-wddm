@@ -328,8 +328,105 @@ static partial class UnitTests
         Check(!EfiStageControl.TryParseCli(new[] { "--efi-stage", "bogus" }, out req, out cliErr) && cliErr != null, "efi-stage: CLI rejects unknown verb");
 
         var efiUiTexts = Strings.Tables["en"].Entries.Where(kv => kv.Key.StartsWith("efi.", StringComparison.Ordinal)).Select(kv => kv.Value.Text).ToList();
-        Check(efiUiTexts.Count >= 35, "efi-stage: localized efi.* strings loaded (" + efiUiTexts.Count + ")");
+        Check(efiUiTexts.Count >= 49, "efi-stage: localized efi.* strings loaded (" + efiUiTexts.Count + ")");
         var noInt = PlainWords.Findings(efiUiTexts).ToList();
         Equal(0, noInt.Count, "efi-stage: all efi.* UI strings pass PlainWords G-NOINT (" + string.Join("; ", noInt) + ")");
+
+        // 11. Read-only TPM 2.0 / pre-OS handoff diagnostics (TpmDiagnostics.cs).
+        string stateHeader = File.ReadAllText(Path.Combine(repo, @"driver\tpm\statefile.h"));
+        Check(stateHeader.Contains("TPM_STATEFILE_MAGIC\t\t0x53544342u"), "tpm-diag: BCTS magic matches driver/tpm/statefile.h");
+        Check(stateHeader.Contains("TPM_STATEFILE_HEADER_BYTES\t48u"), "tpm-diag: BCTS header size matches statefile.h");
+        Check(stateHeader.Contains("TPM_STATEFILE_TAG_BYTES\t\t16u"), "tpm-diag: BCTS tag size matches statefile.h");
+
+        Func<ulong, uint, byte[]> makeBcts = (seq, blobLen) =>
+        {
+            var h = new byte[48];
+            BitConverter.GetBytes(TpmDiagnostics.StatefileMagic).CopyTo(h, 0);
+            BitConverter.GetBytes(TpmDiagnostics.StatefileVersion).CopyTo(h, 4);
+            BitConverter.GetBytes(TpmDiagnostics.StatefileHeaderBytes).CopyTo(h, 6);
+            BitConverter.GetBytes(seq).CopyTo(h, 8);
+            BitConverter.GetBytes(blobLen).CopyTo(h, 16);
+            return h;
+        };
+
+        var slotA = TpmDiagnostics.ParseStateHeader(makeBcts(4UL, 32000u), 48L + 32000L + 16L);
+        var slotB = TpmDiagnostics.ParseStateHeader(makeBcts(7UL, 32000u), 48L + 32000L + 16L);
+        Check(slotA.Present && slotA.Valid && slotA.Sequence == 4UL && slotA.BlobBytes == 32000u, "tpm-diag: parses valid BCTS slot A header");
+        Check(slotB.Present && slotB.Valid && slotB.Sequence == 7UL, "tpm-diag: parses valid BCTS slot B header");
+        Check(!TpmDiagnostics.ParseStateHeader(makeBcts(0UL, 32000u), 48L + 32000L + 16L).Valid, "tpm-diag: rejects zero sequence");
+        Check(!TpmDiagnostics.ParseStateHeader(makeBcts(4UL, 32000u), 48L + 32000L + 15L).Valid, "tpm-diag: rejects truncated file length");
+        var badMagic = makeBcts(4UL, 32000u); badMagic[0] ^= 1;
+        Check(!TpmDiagnostics.ParseStateHeader(badMagic, 48L + 32000L + 16L).Valid, "tpm-diag: rejects bad BCTS magic");
+        Check(!TpmDiagnostics.ParseStateHeader(null, 0).Present, "tpm-diag: absent slot reported as not present");
+
+        // Stage log parser isolates the last boot section only.
+        string multiBootLog =
+            "bc250-stage: BC-250 stage, version 4\n" +
+            "bc250-stage: tpm: Startup(STATE) succeeded: resumed saved TPM state\n" +
+            "bc250-stage: secure-boot: PCR 7 authority measured (1024 bytes, EV_EFI_VARIABLE_AUTHORITY)\n" +
+            "bc250-stage: BC-250 stage, version 4\n" +
+            "bc250-stage: tpm: Startup(CLEAR) after Startup(STATE) rc 0x184\n" +
+            "bc250-stage: tpm: TCG2 protocol installed: the stored TPM\n";
+        var logLatest = TpmDiagnostics.ParseStageLog(multiBootLog);
+        Check(logLatest.HasBootRecord && logLatest.StartupMode == "clear" && !logLatest.Pcr7AuthorityMeasured,
+            "tpm-diag: log parser inspects only the last boot section");
+
+        string enforceLog =
+            "bc250-stage: BC-250 stage, version 4\n" +
+            "bc250-stage: tpm: Startup(STATE) succeeded: resumed saved TPM state\n" +
+            "bc250-stage: secure-boot: PCR 7 authority measured (1152 bytes, EV_EFI_VARIABLE_AUTHORITY)\n";
+        var logS4 = TpmDiagnostics.ParseStageLog(enforceLog);
+        Check(logS4.StartupMode == "state" && logS4.Pcr7AuthorityMeasured, "tpm-diag: log parser detects S4 Startup(STATE) and PCR 7 authority");
+
+        // Summary selection: B(7) beats A(4), tie prefers A, damaged A falls back to B, both invalid -> invalid, both absent -> none.
+        var filesEnforce = new EfiStageFileState { RecordedOptions = new EfiStageOptions { SbMode = "enforce", SbWindows = "0" } };
+        var diagB = TpmDiagnostics.Build(witnessOk, filesEnforce, slotA, slotB, enforceLog);
+        Equal("confirmed", diagB.HandoffKind, "tpm-diag: confirmed handoff mapped");
+        Equal("B", diagB.ActiveSlot, "tpm-diag: higher sequence slot B chosen");
+        Equal(7UL, diagB.ActiveSequence, "tpm-diag: active sequence is 7");
+        Equal("state", diagB.StartupMode, "tpm-diag: S4 startup mode captured");
+        Equal("measured", diagB.Pcr7AuthorityKind, "tpm-diag: PCR 7 authority measured captured");
+        Check(TpmDiagnostics.FormatTechnical(diagB).Contains("slot=B, seq=7") && TpmDiagnostics.FormatTechnical(diagB).Contains("pcr7-authority=measured"),
+            "tpm-diag: technical format includes slot, sequence and PCR 7 authority");
+
+        var slotA7 = TpmDiagnostics.ParseStateHeader(makeBcts(7UL, 32000u), 48L + 32000L + 16L);
+        Equal("A", TpmDiagnostics.Build(witnessOk, filesEnforce, slotA7, slotB, null).ActiveSlot, "tpm-diag: equal sequence tie picks slot A");
+        Equal("enforce-configured", TpmDiagnostics.Build(witnessOk, filesEnforce, slotA7, slotB, null).Pcr7AuthorityKind, "tpm-diag: enforce without log shows enforce-configured");
+
+        var slotBad = TpmDiagnostics.ParseStateHeader(badMagic, 48L + 32000L + 16L);
+        Equal("B", TpmDiagnostics.Build(witnessOk, filesEnforce, slotBad, slotB, null).ActiveSlot, "tpm-diag: damaged A falls back to valid B");
+        Equal("invalid", TpmDiagnostics.Build(witnessOk, filesEnforce, slotBad, slotBad, null).ActiveSlot, "tpm-diag: both slots invalid reported as invalid");
+        var slotAbsent = TpmDiagnostics.ParseStateHeader(null, 0);
+        Equal("none", TpmDiagnostics.Build(witnessOk, filesEnforce, slotAbsent, slotAbsent, null).ActiveSlot, "tpm-diag: both slots absent reported as none");
+
+        var filesAudit = new EfiStageFileState { RecordedOptions = new EfiStageOptions { SbMode = "audit", SbWindows = "0" } };
+        Equal("audit", TpmDiagnostics.Build(witnessOk, filesAudit, slotAbsent, slotAbsent, null).Pcr7AuthorityKind, "tpm-diag: audit mode mapped");
+        var filesOff = new EfiStageFileState { RecordedOptions = new EfiStageOptions { SbMode = "enforce", SbWindows = "off" } };
+        Equal("off", TpmDiagnostics.Build(witnessOk, filesOff, slotAbsent, slotAbsent, null).Pcr7AuthorityKind, "tpm-diag: sb.windows=off mapped as off");
+
+        var wReady = new TpmWitnessReading { Available = true, Handoff = TpmHandoffState.Ready };
+        var wBad = new TpmWitnessReading { Available = true, Handoff = TpmHandoffState.Bad };
+        var wAdmin = new TpmWitnessReading { Available = false, Win32Error = 5 };
+        Equal("ready", TpmDiagnostics.Build(wReady, null, null, null, null).HandoffKind, "tpm-diag: ready handoff mapped");
+        Equal("bad", TpmDiagnostics.Build(wBad, null, null, null, null).HandoffKind, "tpm-diag: bad handoff mapped");
+        Equal("needs-admin", TpmDiagnostics.Build(wAdmin, null, null, null, null).HandoffKind, "tpm-diag: admin-required handoff mapped");
+
+        // All 6 languages format slot/sequence cleanly without missing keys or placeholders.
+        string savedLang = Strings.Language;
+        try
+        {
+            foreach (var lang in Strings.Languages)
+            {
+                Strings.Language = lang;
+                string slotText = TpmDiagnostics.StateSlotText(diagB);
+                string authText = TpmDiagnostics.AuthorityText(diagB);
+                string handoffText = TpmDiagnostics.HandoffText(diagB);
+                Check(slotText.Contains("B") && slotText.Contains("7") && !slotText.StartsWith("[", StringComparison.Ordinal),
+                    "tpm-diag: " + lang + " formats active slot and sequence (" + slotText + ")");
+                Check(!authText.StartsWith("[", StringComparison.Ordinal) && !handoffText.StartsWith("[", StringComparison.Ordinal),
+                    "tpm-diag: " + lang + " resolves authority and handoff text");
+            }
+        }
+        finally { Strings.Language = savedLang; }
     }
 }

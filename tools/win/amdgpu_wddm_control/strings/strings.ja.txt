@@ -1476,3 +1476,17 @@ efi.cancelled|mt|fa2572d7|キャンセルされました: 管理者権限が付�
 efi.reading|mt|818f9ffc|起動ステージの状態を読み取っています...
 efi.read-failed|mt|fad611ec|起動ステージの状態を読み取れませんでした。
 efi.disk|mt|7cbabb51|対象システム ディスク
+efi.tpm.ready|mt|34eef61f|準備完了 (TPM サービス待機中)
+efi.tpm.pending|mt|6546e1eb|TPM デバイスの開始を待機中
+efi.tpm.bad|mt|a5acf52c|引き継ぎレコードが無効です
+efi.tpm.slot|mt|d390e83a|保存済み TPM 状態
+efi.tpm.slot.active|mt|cf98fcdf|スロット {0}、シーケンス {1}
+efi.tpm.slot.none|mt|d9e20636|未作成
+efi.tpm.slot.invalid|mt|c2180efb|存在しますが読み取れません
+efi.tpm.slot.unknown|mt|b764cdc0|不明
+efi.tpm.authority|mt|3eb1a43b|ブート署名認証局
+efi.tpm.authority.measured|mt|c7823164|PCR 7 に計測済み (強制モード)
+efi.tpm.authority.enforce|mt|ff7e8168|強制モード設定済み
+efi.tpm.authority.audit|mt|de6349a3|監査モードのみ
+efi.tpm.authority.off|mt|d598d62b|未強制
+efi.tpm.authority.unknown|mt|b764cdc0|不明

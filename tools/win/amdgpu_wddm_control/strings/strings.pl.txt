@@ -1478,3 +1478,17 @@ efi.cancelled|mt|fa2572d7|Anulowano: nie przyznano uprawnien administratora.
 efi.reading|mt|818f9ffc|Odczytywanie stanu etapu rozruchu...
 efi.read-failed|mt|fad611ec|Nie udalo sie odczytac stanu etapu rozruchu.
 efi.disk|mt|7cbabb51|Docelowy dysk systemowy
+efi.tpm.ready|mt|34eef61f|Gotowy (oczekuje na usługę TPM)
+efi.tpm.pending|mt|6546e1eb|Oczekuje na uruchomienie urządzenia TPM
+efi.tpm.bad|mt|a5acf52c|Nieprawidłowy rekord przekazania
+efi.tpm.slot|mt|d390e83a|Zapisany stan TPM
+efi.tpm.slot.active|mt|cf98fcdf|Slot {0}, sekwencja {1}
+efi.tpm.slot.none|mt|d9e20636|Jeszcze nie utworzono
+efi.tpm.slot.invalid|mt|c2180efb|Obecny, ale nieczytelny
+efi.tpm.slot.unknown|mt|b764cdc0|Nieznany
+efi.tpm.authority|mt|3eb1a43b|Autorytet podpisu rozruchu
+efi.tpm.authority.measured|mt|c7823164|Zmierzony w PCR 7 (tryb wymuszania)
+efi.tpm.authority.enforce|mt|ff7e8168|Skonfigurowano tryb wymuszania
+efi.tpm.authority.audit|mt|de6349a3|Tylko tryb audytu
+efi.tpm.authority.off|mt|d598d62b|Nie wymuszane
+efi.tpm.authority.unknown|mt|b764cdc0|Nieznany

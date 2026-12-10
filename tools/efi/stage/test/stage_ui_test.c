@@ -702,6 +702,63 @@ static void test_cfg(void)
 
 	/* Timeout option claim check. */
 	CHECK(stage_cfg_timeout_option(&opts, 4000u) == 1500u);
+
+	/* Standalone OS-agnostic next= chainload target in bc250-stage.cfg (Linux / custom bootloaders),
+	 * including long UKI paths (>63 chars), UTF-8 BOM stripping, and strict path traversal / syntax rejection. */
+	{
+		static const char long_uki[] =
+			"\\EFI\\Linux\\arch-linux-zen-6.12.1-x86_64-unified-kernel-image-fallback.efi";
+		static const char linux_cfg[] =
+			"\xEF\xBB\xBF"
+			"sb=1\n"
+			"sb.mode=enforce\n"
+			"sb.windows=0\n"
+			"tpm=1\n"
+			"next=\\EFI\\Linux\\arch-linux-zen-6.12.1-x86_64-unified-kernel-image-fallback.efi\n"
+			"next=relative/bad.efi\n"
+			"next=\\EFI\\..\\evil.efi\n"
+			"next=\\EFI\\Linux\\..\n"
+			"next=\\EFI\\.\\boot.efi\n"
+			"next=\\EFI\\\\systemd\\boot.efi\n"
+			"next=\\EFI\\systemd\\\n"
+			"next=\\EFI/systemd/boot.efi\n"
+			"next=\\EFI\\bad:char.efi\n"
+			"next=\\EFI\\bad*wild.efi\n"
+			"next=\\EFI\\bad?q.efi\n"
+			"next=\\EFI\\bad\"quote.efi\n"
+			"next=\\EFI\\bad<lt.efi\n"
+			"next=\\EFI\\bad>gt.efi\n"
+			"next=\\EFI\\bad|pipe.efi\n";
+		struct stage_cfg lcfg, lrt, leff;
+		struct stage_options lopts;
+		CHECK(strlen(long_uki) > 63u);
+		CHECK(stage_cfg_valid_next_path(long_uki) == 1);
+		CHECK(stage_cfg_valid_next_path("\\EFI\\..\\evil.efi") == 0);
+		CHECK(stage_cfg_valid_next_path("\\EFI\\foo..bar.efi") == 1);
+		CHECK(stage_cfg_valid_next_path("\\EFI\\dir\\") == 0);
+		CHECK(stage_cfg_valid_next_path("\\EFI\\\\dir\\a.efi") == 0);
+		CHECK(stage_cfg_valid_next_path("\\EFI/dir/a.efi") == 0);
+		stage_cfg_defaults(&lcfg);
+		CHECK(stage_cfg_parse((const unsigned char *)linux_cfg, strlen(linux_cfg), &lcfg) == 5u);
+		CHECK(lcfg.sb == 1 && strcmp(lcfg.next, long_uki) == 0);
+		n = stage_cfg_serialize(&lcfg, buf, sizeof(buf));
+		CHECK(n > 0u && strstr(buf, long_uki) != NULL);
+		/* Overflow check in stage_cfg_serialize when capacity is 1 byte short of next= line. */
+		CHECK(stage_cfg_serialize(&lcfg, buf, n) == 0u);
+		CHECK(stage_cfg_serialize(&lcfg, buf, n + 1u) == n);
+		stage_cfg_defaults(&lrt);
+		CHECK(stage_cfg_parse((const unsigned char *)buf, n, &lrt) == 13u && stage_cfg_equal(&lcfg, &lrt));
+		/* LoadOptions next= overrides bc250-stage.cfg next= (including long UKI paths). */
+		to_wide(wide_opts, "bc250-stage.efi next=\\EFI\\fedora\\grubx64.efi");
+		stage_options_parse(wide_opts, 256u, &lopts);
+		stage_cfg_resolve(&lcfg, &lopts, &leff);
+		CHECK(strcmp(leff.next, "\\EFI\\fedora\\grubx64.efi") == 0);
+		/* Invalid traversal in LoadOptions does not overwrite valid cfg.next. */
+		to_wide(wide_opts, "bc250-stage.efi next=\\EFI\\..\\evil.efi");
+		stage_options_parse(wide_opts, 256u, &lopts);
+		stage_cfg_resolve(&lcfg, &lopts, &leff);
+		CHECK(strcmp(leff.next, long_uki) == 0);
+	}
 }
 
 /* ---- 3. BC-250 ABL extended-CMOS helper tests (stage_uma.c) -------------------------------------- */

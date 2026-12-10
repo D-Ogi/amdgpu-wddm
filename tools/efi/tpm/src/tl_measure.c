@@ -47,12 +47,17 @@ static unsigned action(const struct tl_measurer *m, unsigned pcr, const char *te
 
 size_t tl_variable_data(const struct tl_variable *v, unsigned char *out, size_t cap)
 {
-	size_t chars = 0, size, i;
+	size_t chars = 0, name_bytes, size, i;
+	if (v == NULL || v->name == NULL || out == NULL) return 0;
+	if (v->bytes && v->data == NULL) return 0;
 	while (v->name[chars]) chars++;
 	/* VariableName (EFI_GUID), UnicodeNameLength and VariableDataLength (UINT64 each), the name without its
 	 * terminator, the data. */
-	size = 16u + 8u + 8u + chars * 2u + v->bytes;
-	if (size > cap || (v->bytes && v->data == NULL)) return 0;
+	if (chars > ((size_t)-1 - 32u) / 2u) return 0;
+	name_bytes = chars * 2u;
+	if (v->bytes > (size_t)-1 - 32u - name_bytes) return 0;
+	size = 32u + name_bytes + v->bytes;
+	if (size > cap) return 0;
 	memcpy(out, v->guid, 16);
 	put64(out + 16, chars);
 	put64(out + 24, v->bytes);
@@ -60,7 +65,7 @@ size_t tl_variable_data(const struct tl_variable *v, unsigned char *out, size_t 
 		out[32 + 2 * i] = (unsigned char)v->name[i];
 		out[33 + 2 * i] = (unsigned char)(v->name[i] >> 8);
 	}
-	if (v->bytes) memcpy(out + 32 + chars * 2u, v->data, v->bytes);
+	if (v->bytes) memcpy(out + 32 + name_bytes, v->data, v->bytes);
 	return size;
 }
 
@@ -123,4 +128,70 @@ enum tl_measured tl_measure_image(const struct tl_measurer *m, const unsigned ch
 unsigned tl_measure_exit_boot_services(const struct tl_measurer *m)
 {
 	return action(m, 5, exit_invocation) + action(m, 5, exit_succeeded);
+}
+
+/* EFI_IMAGE_SECURITY_DATABASE_GUID (D719B2CB-3D3A-4596-A3BC-DAD00E67656F) in UEFI memory layout. */
+static const unsigned char authority_db_guid[16] = {
+	0xCB, 0xB2, 0x19, 0xD7, 0x3A, 0x3D, 0x96, 0x45, 0xA3, 0xBC, 0xDA, 0xD0, 0x0E, 0x67, 0x65, 0x6F
+};
+
+size_t tl_authority_variable_data(const unsigned char *sig_data, size_t sig_bytes, unsigned char *out, size_t cap)
+{
+	static const unsigned short db_name[3] = { 'd', 'b', 0 };
+	struct tl_variable v;
+
+	if (sig_data == NULL || sig_bytes <= 16u || out == NULL) return 0;
+	v.name = db_name;
+	memcpy(v.guid, authority_db_guid, sizeof(v.guid));
+	v.data = sig_data;
+	v.bytes = sig_bytes;
+	return tl_variable_data(&v, out, cap);
+}
+
+int tl_authority_check(const struct tl_authority_set *set, const unsigned char *var_data, size_t var_bytes,
+		       unsigned char digest[TL_SHA256_BYTES])
+{
+	unsigned i;
+	if (var_data == NULL || var_bytes == 0 || digest == NULL) return 0;
+	efl_sha256(var_data, var_bytes, digest);
+	if (set != NULL) {
+		for (i = 0; i < set->count && i < TL_AUTHORITY_MAX; i++)
+			if (memcmp(set->seen[i], digest, TL_SHA256_BYTES) == 0) return 0;
+	}
+	return 1;
+}
+
+int tl_authority_record(struct tl_authority_set *set, const unsigned char digest[TL_SHA256_BYTES])
+{
+	unsigned i;
+	if (set == NULL || digest == NULL) return 0;
+	for (i = 0; i < set->count && i < TL_AUTHORITY_MAX; i++)
+		if (memcmp(set->seen[i], digest, TL_SHA256_BYTES) == 0) return 1;
+	if (set->count < TL_AUTHORITY_MAX) {
+		memcpy(set->seen[set->count], digest, TL_SHA256_BYTES);
+		set->count++;
+		return 1;
+	}
+	set->overflowed = 1;
+	return 0;
+}
+
+enum tl_measured tl_measure_authority(const struct tl_measurer *m, struct tl_authority_set *seen,
+				      const unsigned char *sig_data, size_t sig_bytes, unsigned char *scratch,
+				      size_t scratch_bytes, int *was_duplicate)
+{
+	unsigned char digest[TL_SHA256_BYTES];
+	size_t bytes;
+	enum tl_measured res;
+
+	if (was_duplicate != NULL) *was_duplicate = 0;
+	bytes = tl_authority_variable_data(sig_data, sig_bytes, scratch, scratch_bytes);
+	if (bytes == 0) return TL_NOT_EXTENDED;
+	if (!tl_authority_check(seen, scratch, bytes, digest)) {
+		if (was_duplicate != NULL) *was_duplicate = 1;
+		return TL_MEASURED;
+	}
+	res = tl_measure_digest(m, 7u, TL_EV_EFI_VARIABLE_AUTHORITY, digest, scratch, bytes);
+	if (res != TL_NOT_EXTENDED) tl_authority_record(seen, digest);
+	return res;
 }

@@ -144,6 +144,13 @@ $cfgText = @(
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $outFull 'bc250-stage.cfg'), ($cfgText + "`n"), [Text.Encoding]::ASCII)
 
+# 4b. Include standalone POSIX Linux installer so every Nagi EFI kit works standalone on Linux.
+$linuxInstaller = Join-Path $PSScriptRoot 'install-nagi-efi.sh'
+if (Test-Path -LiteralPath $linuxInstaller -PathType Leaf) {
+    Copy-Item -LiteralPath $linuxInstaller -Destination (Join-Path $outFull 'install-nagi-efi.sh') -Force
+    Write-Host '  included standalone Linux installer install-nagi-efi.sh'
+}
+
 # 5. Write kit-manifest.json with SHA-256 of every file.
 $files = New-Object System.Collections.ArrayList
 foreach ($f in Get-ChildItem -LiteralPath $outFull -File | Where-Object { $_.Name -ne 'kit-manifest.json' } | Sort-Object Name) {

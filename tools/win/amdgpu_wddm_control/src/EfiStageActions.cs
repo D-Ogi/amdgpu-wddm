@@ -247,16 +247,59 @@ namespace AmdgpuWddmControl
             }
             var fw = EfiStage.InspectFirmware(new NativeFirmwareVariableProvider(), null, null, null, null);
             EfiStageFileState files = null;
+            TpmStateSlotHeader slotA = null, slotB = null;
+            string stageLogTail = null;
             if (esp.Ok && esp.Selected != null)
             {
                 try { files = EfiStage.InspectEspFiles(esp.Selected.VolumeRoot); } catch (Exception) { }
+                slotA = ReadStateSlotHeader(esp.Selected.VolumeRoot, @"EFI\BC250\tpm\state-a.bin");
+                slotB = ReadStateSlotHeader(esp.Selected.VolumeRoot, @"EFI\BC250\tpm\state-b.bin");
+                stageLogTail = ReadBoundedTextTail(esp.Selected.VolumeRoot, @"EFI\BC250\bc250-stage.log", 64 * 1024);
             }
             EfiFirmwareBootState boot = null;
             if (Program.IsElevated() && esp.MediaRoute != "mbr-usb")
             {
                 try { boot = EfiStage.ReadFirmwareBootState(new LiveBcdRunner()); } catch (Exception) { }
             }
-            return EfiStageControl.BuildSnapshot(esp, files, fw, boot, witness);
+            return EfiStageControl.BuildSnapshot(esp, files, fw, boot, witness, slotA, slotB, stageLogTail);
+        }
+
+        static TpmStateSlotHeader ReadStateSlotHeader(string espRoot, string relativePath)
+        {
+            try
+            {
+                string full = EfiStage.CombineEspPath(espRoot, relativePath);
+                if (!File.Exists(full)) return new TpmStateSlotHeader { Present = false, Valid = false };
+                using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    var hdr = new byte[TpmDiagnostics.StatefileHeaderBytes];
+                    int got = fs.Read(hdr, 0, hdr.Length);
+                    if (got < hdr.Length) return new TpmStateSlotHeader { Present = true, Valid = false };
+                    return TpmDiagnostics.ParseStateHeader(hdr, fs.Length);
+                }
+            }
+            catch (Exception) { return null; }
+        }
+
+        static string ReadBoundedTextTail(string espRoot, string relativePath, int maxBytes)
+        {
+            try
+            {
+                string full = EfiStage.CombineEspPath(espRoot, relativePath);
+                if (!File.Exists(full)) return null;
+                using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    long len = fs.Length;
+                    int count = (int)Math.Min(len, maxBytes);
+                    if (count <= 0) return null;
+                    fs.Seek(len - count, SeekOrigin.Begin);
+                    var buf = new byte[count];
+                    int got = 0, n;
+                    while (got < count && (n = fs.Read(buf, got, count - got)) > 0) got += n;
+                    return Encoding.UTF8.GetString(buf, 0, got);
+                }
+            }
+            catch (Exception) { return null; }
         }
 
         static void LogLine(string line)

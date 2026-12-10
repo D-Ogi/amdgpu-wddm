@@ -33,12 +33,14 @@
 #include "statefile.h"
 #include "tl_log.h"
 #include "tl_measure.h"
+#include "tl_nvstore.h"
 #include "tl_tcg2.h"
 #include "tl_tpm2.h"
 #include "tpm_engine.h"
 
 #define TPM_NAME		"tpm"
 #define PAGE_BYTES		4096u
+#define TPM_EFI_FILE_DIRECTORY	0x0000000000000010ull
 /* libtpms and OpenSSL. The host test of the engine measured a peak of 567 KiB (2026-11-14); the log line of the run
  * gives the peak on the board. */
 #define ARENA_BYTES		(4u * 1024u * 1024u)
@@ -57,7 +59,7 @@ static const EFI_GUID database_guid = { 0xD719B2CB, 0x3D3A, 0x4596, { 0xA3, 0xBC
 static const EFI_GUID device_path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
 
 #define MAX_BANKS		8u
-#define PAGE_BLOCKS		5u	/* arena, log, final table, state buffer, handoff range */
+#define PAGE_BLOCKS		6u	/* arena, log, final table, state buffer, state file buffer, handoff range */
 
 /* ---- the state of the module ------------------------------------------------------------------------------ */
 
@@ -76,8 +78,11 @@ static struct {
 	unsigned char volume[16];	/* the GPT partition GUID of the stage volume, zeros when not known */
 	unsigned long long ticks_per_ms;
 	unsigned char *state;		/* STATE_BYTES for the two states at ExitBootServices */
+	unsigned char *file_buf;	/* TPM_STATEFILE_MAX_BYTES for sealing atomic A/B state writes */
 	unsigned char *handoff;		/* the reserved range */
-	unsigned long long sequence;	/* the sequence of the state file that the TPM started from, 0 for a new TPM */
+	struct tl_nvstore nvstore;	/* pre-OS atomic A/B state tracker (key wiped at ExitBootServices/stop) */
+	unsigned long long sequence;	/* the sequence of the state file that the TPM started from/committed, 0 for new */
+	int nv_unflushed;		/* 1 when pre-OS ESP write failed so Windows core should still flush */
 	int handoff_written;
 	int final_installed;		/* the final events table is in the system table */
 	/* The pages of the module, given back when the TPM is not offered or the boot application returns. */
@@ -86,6 +91,15 @@ static struct {
 } tpm;
 
 static EFI_TCG2_PROTOCOL tcg2;
+
+/* Volatile byte wipe so optimizing compilers (-O2) cannot dead-store-eliminate key or state scrubbing. */
+static void wipe_bytes(void *p, size_t n)
+{
+	volatile unsigned char *q = (volatile unsigned char *)p;
+	size_t i;
+	if (p == NULL) return;
+	for (i = 0; i < n; i++) q[i] = 0;
+}
 
 /* ---- the platform of the engine ---------------------------------------------------------------------------- */
 
@@ -171,6 +185,17 @@ static unsigned send(size_t n)
 	got = tpm_engine_process(tpm.command, n, tpm.response, sizeof(tpm.response));
 	return tl_tpm2_rc(tpm.response, got);
 }
+
+static unsigned send_cmd(void *ctx, const unsigned char *cmd, size_t n)
+{
+	size_t got;
+	(void)ctx;
+	if (cmd == NULL || n == 0 || n > sizeof(tpm.command)) return TL_TPM2_MALFORMED;
+	got = tpm_engine_process(cmd, n, tpm.response, sizeof(tpm.response));
+	return tl_tpm2_rc(tpm.response, got);
+}
+
+static void commit_nv_if_dirty(struct stage *stage, int force_check);
 
 static int extend(void *context, unsigned pcr, const unsigned char digest[TL_SHA256_BYTES])
 {
@@ -300,6 +325,9 @@ static EFI_STATUS EFIAPI submit_command(EFI_TCG2_PROTOCOL *This, UINT32 InputPar
 	if (!tpm.present) return EFI_DEVICE_ERROR;
 	if (InputParameterBlockSize > BUFFER_BYTES) return EFI_INVALID_PARAMETER;
 	got = tpm_engine_process(InputParameterBlock, InputParameterBlockSize, OutputParameterBlock, OutputParameterBlockSize);
+	/* Persist pre-OS NV changes (BitLocker, Boot Manager, Linux bootloader) immediately while Boot Services
+	 * are active so they survive OS startup failure or Linux-only boot without a Windows servicer. */
+	if (got != 0 && tpm_engine_permanent_dirty()) commit_nv_if_dirty(tpm.stage, 0);
 	/* The engine returns 0 when the answer does not fit (tpm_engine.h). */
 	return got == 0 ? EFI_BUFFER_TOO_SMALL : EFI_SUCCESS;
 }
@@ -339,18 +367,26 @@ static VOID EFIAPI exit_boot_services(EFI_EVENT Event, VOID *Context)
 {
 	size_t permanent, volatile_bytes;
 	unsigned flags = TPM_HANDOFF_STARTED;
+	int engine_dirty;
 	(void)Event;
 	(void)Context;
 	if (!tpm.present) return;
 	tl_measure_exit_boot_services(&tpm.measurer);
-	/* A new TPM, or NV that changed in the stage (the clock, the lockout counter): the core stores it. */
-	if (tpm.sequence == 0 || tpm_engine_permanent_dirty()) flags |= TPM_HANDOFF_PERMANENT_CHANGED;
+	engine_dirty = tpm_engine_permanent_dirty();
 	permanent = tpm_engine_get_state(TPM_ENGINE_PERMANENT, tpm.state, STATE_BYTES);
+	/* Flag permanent change only if disk does not already hold this exact permanent state (e.g. ESP write
+	 * failed, read-only volume, or NV changed after the last pre-OS commit). */
+	if (tpm.sequence == 0 || tpm.nv_unflushed || engine_dirty ||
+	    (permanent && tl_nvstore_is_dirty(&tpm.nvstore, tpm.state, permanent)))
+		flags |= TPM_HANDOFF_PERMANENT_CHANGED;
 	volatile_bytes = permanent ? tpm_engine_get_state(TPM_ENGINE_VOLATILE, tpm.state + permanent, STATE_BYTES - permanent) : 0;
 	if (permanent && volatile_bytes)
 		tpm.handoff_written = tpm_handoff_write(tpm.handoff, TPM_HANDOFF_MAX_BYTES, tpm.volume, tpm.sequence, flags, tpm.state,
 							(unsigned)permanent, tpm.state + permanent, (unsigned)volatile_bytes,
 							efl_sha256) != 0;
+	/* Wipe plaintext state and board key material before OS takes control; no firmware calls here (UEFI 2.10, section 7.4.6). */
+	if (permanent || volatile_bytes) wipe_bytes(tpm.state, permanent + volatile_bytes);
+	tl_nvstore_wipe(&tpm.nvstore);
 	/* Without a record the range keeps zeros: the core finds no magic and the device has no TPM. */
 	tpm.present = 0;
 }
@@ -384,6 +420,7 @@ static void free_pages(struct stage *stage)
 		((EFI_FREE_PAGES)stage->bs->FreePages)(tpm.block[tpm.blocks].address, tpm.block[tpm.blocks].pages);
 	}
 	tpm.state = NULL;
+	tpm.file_buf = NULL;
 	tpm.handoff = NULL;
 }
 
@@ -496,8 +533,20 @@ static const char *copy_text(const struct state_copy *c)
 	return results[c->result];
 }
 
-/* Reads one copy and opens it into out. Falls back to \EFI\BC250\<name> when the stage runs from
- * \EFI\Boot\bootx64.efi (MBR USB) so it reads the same state files that bc250tpmserv writes. */
+/* Always canonicalize TPM state paths to \EFI\BC250\<name> (matching espstate.c, install-nagi-efi.sh, and
+ * TpmDiagnostics.cs) so A/B slots never split across \EFI\Boot\tpm\ and \EFI\BC250\tpm\. */
+static int format_tpm_path(const char *name, unsigned short *out, size_t capacity)
+{
+	static const char prefix[] = "\\EFI\\BC250\\";
+	size_t plen = sizeof(prefix) - 1u, nlen = strlen(name), i;
+	if (plen + nlen + 1u > capacity) return 0;
+	for (i = 0; i < plen; i++) out[i] = (unsigned short)(unsigned char)prefix[i];
+	for (i = 0; i < nlen; i++) out[plen + i] = (unsigned short)(unsigned char)name[i];
+	out[plen + nlen] = 0;
+	return 1;
+}
+
+/* Reads one copy from \EFI\BC250\<name> and opens it into out. */
 static void read_copy(struct stage *stage, const char *name, const unsigned char key[32], unsigned char *out,
 		      size_t capacity, struct state_copy *c)
 {
@@ -508,22 +557,93 @@ static void read_copy(struct stage *stage, const char *name, const unsigned char
 	c->result = TPM_STATEFILE_NONE;
 	c->sequence = 0;
 	c->bytes = 0;
-	c->read = stage_sibling(stage, name, path, STAGE_PATH_CHARS)
+	c->read = format_tpm_path(name, path, STAGE_PATH_CHARS)
 			  ? stage_read_file(stage, path, TPM_STATEFILE_MAX_BYTES, &file, &bytes)
 			  : STAGE_READ_ABSENT;
-	if (c->read == STAGE_READ_ABSENT) {
-		static const char prefix[] = "\\EFI\\BC250\\";
-		size_t plen = sizeof(prefix) - 1u, nlen = strlen(name), i;
-		if (plen + nlen + 1u <= STAGE_PATH_CHARS) {
-			for (i = 0; i < plen; i++) path[i] = (unsigned short)(unsigned char)prefix[i];
-			for (i = 0; i < nlen; i++) path[plen + i] = (unsigned short)(unsigned char)name[i];
-			path[plen + nlen] = 0;
-			c->read = stage_read_file(stage, path, TPM_STATEFILE_MAX_BYTES, &file, &bytes);
-		}
-	}
 	if (c->read != STAGE_READ_OK) return;
 	c->result = tpm_statefile_read(file, bytes, key, tpm_engine_gcm, out, capacity, &c->bytes, &c->sequence);
 	stage_free(stage, file);
+}
+
+static int write_state_slot(void *ctx, int slot, const unsigned char *data, size_t bytes)
+{
+	struct stage *stage = (struct stage *)ctx;
+	const char *name = slot == 0 ? "tpm\\state-a.bin" : "tpm\\state-b.bin";
+	unsigned short bc_dir[STAGE_PATH_CHARS], dir_path[STAGE_PATH_CHARS], file_path[STAGE_PATH_CHARS];
+	EFI_FILE_PROTOCOL *dir = NULL, *file = NULL;
+	EFI_STATUS status;
+	UINTN to_write = bytes;
+	const UINT64 rw_create = EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE;
+	static const char bc_name[] = "\\EFI\\BC250";
+	size_t i;
+
+	if (stage == NULL || stage->root == NULL || data == NULL || bytes == 0) return 0;
+	if (!format_tpm_path("tpm", dir_path, STAGE_PATH_CHARS) ||
+	    !format_tpm_path(name, file_path, STAGE_PATH_CHARS))
+		return 0;
+
+	/* Ensure \EFI\BC250 and \EFI\BC250\tpm exist before creating the inactive slot file. */
+	for (i = 0; i < sizeof(bc_name); i++) bc_dir[i] = (unsigned short)(unsigned char)bc_name[i];
+	if (!EFI_ERROR(stage->root->Open(stage->root, &dir, bc_dir, rw_create, TPM_EFI_FILE_DIRECTORY)) && dir != NULL) {
+		dir->Close(dir);
+		dir = NULL;
+	}
+	if (!EFI_ERROR(stage->root->Open(stage->root, &dir, dir_path, rw_create, TPM_EFI_FILE_DIRECTORY)) && dir != NULL)
+		dir->Close(dir);
+
+	/* Delete any prior inactive slot copy first so EFI_FILE_PROTOCOL never leaves trailing bytes when the new
+	 * sealed state is shorter than the older copy. The active slot is the other file and is never touched. */
+	if (!EFI_ERROR(stage->root->Open(stage->root, &file, file_path, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) &&
+	    file != NULL) {
+		(void)file->Delete(file);
+		file = NULL;
+	}
+	status = stage->root->Open(stage->root, &file, file_path, rw_create, 0);
+	if (EFI_ERROR(status) || file == NULL) return 0;
+	status = file->Write(file, &to_write, (VOID *)data);
+	if (!EFI_ERROR(status) && to_write != bytes) status = EFI_VOLUME_FULL;
+	if (!EFI_ERROR(status)) status = file->Flush(file);
+	file->Close(file);
+	return !EFI_ERROR(status);
+}
+
+static void commit_nv_if_dirty(struct stage *stage, int force_check)
+{
+	struct tl_nvstore_ops ops;
+	size_t perm_bytes;
+	int slot = -1;
+	unsigned long long seq = 0;
+	enum tl_nvstore_status st;
+
+	if (!tpm.present || !tpm.engine_running || stage == NULL || stage->root == NULL ||
+	    tpm.state == NULL || tpm.file_buf == NULL)
+		return;
+	if (!force_check && tpm.nvstore.have_committed && !tpm_engine_permanent_dirty()) return;
+
+	_Static_assert(STATE_BYTES >= TPM_STATEFILE_MAX_BLOB, "tpm.state must hold TPM_STATEFILE_MAX_BLOB");
+	perm_bytes = tpm_engine_get_state(TPM_ENGINE_PERMANENT, tpm.state, TPM_STATEFILE_MAX_BLOB);
+	if (perm_bytes == 0) {
+		tpm.nv_unflushed = 1;
+		return;
+	}
+	ops.random = entropy;
+	ops.gcm = tpm_engine_gcm;
+	ops.write_slot = write_state_slot;
+	ops.ctx = stage;
+	st = tl_nvstore_commit(&tpm.nvstore, &ops, tpm.state, perm_bytes, tpm.file_buf, TPM_STATEFILE_MAX_BYTES,
+			       &slot, &seq);
+	wipe_bytes(tpm.state, perm_bytes);
+	if (st == TL_NVSTORE_WRITTEN) {
+		tpm.sequence = seq;
+		tpm.nv_unflushed = 0;
+		stage_sayf(stage, TPM_NAME, "state file %s committed, sequence %llu (%u bytes)",
+			   slot == 0 ? "A" : "B", seq, (unsigned)perm_bytes);
+	} else if (st == TL_NVSTORE_CLEAN) {
+		tpm.nv_unflushed = 0;
+	} else {
+		tpm.nv_unflushed = 1;
+		stage_say(stage, TPM_NAME, "pre-OS state file commit failed: previous active copy kept");
+	}
 }
 
 /* The permanent state to start from, into tpm.state. Returns 1 with *bytes 0 for a new TPM (neither copy is
@@ -535,6 +655,7 @@ static int load_state(struct stage *stage, size_t *bytes)
 	unsigned char *rsmb;
 	size_t rsmb_bytes = 0;
 	int have_key = 0, chosen;
+	unsigned long long seq_a, seq_b;
 
 	*bytes = 0;
 	tpm.sequence = 0;
@@ -543,27 +664,33 @@ static int load_state(struct stage *stage, size_t *bytes)
 		have_key = tpm_statefile_board_key(rsmb, rsmb_bytes, efl_sha256, key);
 		stage_free(stage, rsmb);
 	}
-	if (!have_key) memset(key, 0, sizeof(key));	/* no copy opens: absent files still give a new TPM */
+	if (!have_key) wipe_bytes(key, sizeof(key));	/* no copy opens: absent files still give a new TPM */
 	/* A is read into the state buffer, B into its second half: the buffer holds two permanent states. */
 	read_copy(stage, "tpm\\state-a.bin", key, tpm.state, STATE_BYTES / 2u, &a);
 	read_copy(stage, "tpm\\state-b.bin", key, tpm.state + STATE_BYTES / 2u, STATE_BYTES / 2u, &b);
-	memset(key, 0, sizeof(key));
 	if (a.read == STAGE_READ_ABSENT && b.read == STAGE_READ_ABSENT) {
+		tl_nvstore_init(&tpm.nvstore, have_key ? key : NULL, -1, 0, 0, NULL, 0);
+		wipe_bytes(key, sizeof(key));
 		stage_say(stage, TPM_NAME, "no state file: a new TPM is manufactured");
 		return 1;
 	}
-	chosen = tpm_statefile_choose(a.read == STAGE_READ_OK ? a.result : TPM_STATEFILE_NONE, a.sequence,
-				      b.read == STAGE_READ_OK ? b.result : TPM_STATEFILE_NONE, b.sequence);
+	seq_a = (a.read == STAGE_READ_OK && a.result == TPM_STATEFILE_OK) ? a.sequence : 0u;
+	seq_b = (b.read == STAGE_READ_OK && b.result == TPM_STATEFILE_OK) ? b.sequence : 0u;
+	chosen = tpm_statefile_choose(a.read == STAGE_READ_OK ? a.result : TPM_STATEFILE_NONE, seq_a,
+				      b.read == STAGE_READ_OK ? b.result : TPM_STATEFILE_NONE, seq_b);
 	if (chosen < 0) {
+		wipe_bytes(key, sizeof(key));
 		stage_sayf(stage, TPM_NAME, "state file A is %s, state file B is %s%s: no TPM", copy_text(&a), copy_text(&b),
 			   have_key ? "" : ", and the SMBIOS table gives no board key");
-		memset(tpm.state, 0, STATE_BYTES);
+		wipe_bytes(tpm.state, STATE_BYTES);
 		return 0;
 	}
 	if (chosen == 1) memmove(tpm.state, tpm.state + STATE_BYTES / 2u, b.bytes);
 	*bytes = chosen == 0 ? a.bytes : b.bytes;
 	tpm.sequence = chosen == 0 ? a.sequence : b.sequence;
-	memset(tpm.state + *bytes, 0, STATE_BYTES - *bytes);
+	tl_nvstore_init(&tpm.nvstore, have_key ? key : NULL, chosen, seq_a, seq_b, tpm.state, *bytes);
+	wipe_bytes(key, sizeof(key));
+	wipe_bytes(tpm.state + *bytes, STATE_BYTES - *bytes);
 	stage_sayf(stage, TPM_NAME, "state file %s, sequence %llu, %u bytes: the TPM continues (A is %s, B is %s)",
 		   chosen == 0 ? "A" : "B", tpm.sequence, (unsigned)*bytes, copy_text(&a), copy_text(&b));
 	return 1;
@@ -586,21 +713,25 @@ static void stop(struct stage *stage)
 	/* The arena holds the seeds, the keys and the OpenSSL state even after a stop: zeros over it before the pages
 	 * go back. The engine refuses to start afterwards, which is right, because the module ends here. */
 	if (tpm.engine_initialized) tpm_engine_wipe();
+	tl_nvstore_wipe(&tpm.nvstore);
 	tpm.engine_initialized = 0;
 	tpm.engine_running = 0;
 	tpm.present = 0;
 	free_pages(stage);
 	stage->tpm_handoff = 0;
 	stage->tpm_handoff_bytes = 0;
+	stage->tpm_owned = 0;
 }
 
 static void run(struct stage *stage)
 {
 	struct tpm_engine_platform platform;
+	struct tl_startup_result startup_res;
 	void *firmware = NULL, *arena;
 	unsigned char *area, *final;
 	size_t permanent_bytes = 0;
 	unsigned rc;
+	int loaded_existing;
 	EFI_STATUS status;
 
 	memset(&tpm, 0, sizeof(tpm));
@@ -624,10 +755,11 @@ static void run(struct stage *stage)
 	/* The final events table stays after ExitBootServices (section 6.6), as in edk2. */
 	final = pages(stage, EfiACPIMemoryNVS, FINAL_BYTES, 0);
 	tpm.state = pages(stage, EfiBootServicesData, STATE_BYTES, 0);
+	tpm.file_buf = pages(stage, EfiBootServicesData, TPM_STATEFILE_MAX_BYTES, 0);
 	/* Below 4 GiB: Name (BCHO) gives the address as an AML integer, which is 32 bits in a table of revision 1. */
 	tpm.handoff = pages(stage, EfiReservedMemoryType, TPM_HANDOFF_MAX_BYTES, 1);
-	if (arena == NULL || area == NULL || final == NULL || tpm.state == NULL || tpm.handoff == NULL ||
-	    !tl_log_init(&tpm.log, area, LOG_BYTES, final, FINAL_BYTES)) {
+	if (arena == NULL || area == NULL || final == NULL || tpm.state == NULL || tpm.file_buf == NULL ||
+	    tpm.handoff == NULL || !tl_log_init(&tpm.log, area, LOG_BYTES, final, FINAL_BYTES)) {
 		stop(stage);
 		return;
 	}
@@ -649,8 +781,9 @@ static void run(struct stage *stage)
 		stop(stage);
 		return;
 	}
-	rc = tpm_engine_start(permanent_bytes ? tpm.state : NULL, permanent_bytes, NULL, 0, BUFFER_BYTES);
-	memset(tpm.state, 0, permanent_bytes);	/* the engine has its own copy */
+	loaded_existing = permanent_bytes != 0;
+	rc = tpm_engine_start(loaded_existing ? tpm.state : NULL, permanent_bytes, NULL, 0, BUFFER_BYTES);
+	wipe_bytes(tpm.state, permanent_bytes);	/* the engine has its own copy */
 	if (rc != 0) {
 		stage_sayf(stage, TPM_NAME, "the engine did not start, rc 0x%x: no TPM", rc);
 		stop(stage);
@@ -658,9 +791,10 @@ static void run(struct stage *stage)
 	}
 	tpm.engine_running = 1;
 	tpm.present = 1;
-	rc = send(tl_tpm2_startup(tpm.command, sizeof(tpm.command), TL_TPM_SU_CLEAR));
-	if (rc != 0) {
-		stage_sayf(stage, TPM_NAME, "Startup failed, rc 0x%x: no TPM", rc);
+	/* UEFI BDS always issues TPM2_Startup(TPM_SU_CLEAR): cold boot performs SU_RESET, and S4 Hibernate / Fast
+	 * Startup (after Shutdown(TPM_SU_STATE)) performs SU_RESTART, preserving NV while resetting PCRs 0-15. */
+	if (tl_tpm2_run_startup(send_cmd, NULL, &startup_res) == TL_STARTUP_FAILED) {
+		stage_sayf(stage, TPM_NAME, "Startup(CLEAR) failed, rc 0x%x: no TPM", startup_res.clear_rc);
 		stop(stage);
 		return;
 	}
@@ -677,6 +811,9 @@ static void run(struct stage *stage)
 		stop(stage);
 		return;
 	}
+	/* Persist newly manufactured or PCR_Allocate-updated permanent state on the ESP before starting the OS
+	 * loader (clean no-op when loaded state is unchanged). */
+	commit_nv_if_dirty(stage, 1);
 
 	status = stage->bs->CreateEvent(EVT_SIGNAL_EXIT_BOOT_SERVICES, 16 /* TPL_NOTIFY */, exit_boot_services, NULL,
 					&tpm.exit_event);
@@ -696,10 +833,11 @@ static void run(struct stage *stage)
 		return;
 	}
 	tpm.installed = 1;
+	stage->tpm_owned = 1;
 	stage->tpm_handoff = (unsigned long long)(UINTN)tpm.handoff;
 	stage->tpm_handoff_bytes = TPM_HANDOFF_MAX_BYTES;
 	stage_sayf(stage, TPM_NAME, "TCG2 protocol installed: %s, SHA-256 bank, %u log bytes, engine arena peak %u KiB",
-		   tpm.sequence ? "the stored TPM" : "a new TPM", (unsigned)tpm.log.used,
+		   loaded_existing ? "the stored TPM" : "a new TPM", (unsigned)tpm.log.used,
 		   (unsigned)(tpm_engine_arena_peak() / 1024u));
 }
 
@@ -720,6 +858,7 @@ static enum stage_gate gate(struct stage *stage, const unsigned char *image, siz
 		stage_say(stage, TPM_NAME, "the measurement of the next image failed: not started");
 		return STAGE_GATE_DENY;
 	}
+	commit_nv_if_dirty(stage, 0);
 	stage_sayf(stage, TPM_NAME, "next image measured into PCR 4, %u bytes", (unsigned)bytes);
 	return STAGE_GATE_BIND;
 }
@@ -729,8 +868,11 @@ static enum stage_gate gate(struct stage *stage, const unsigned char *image, siz
 static void unwind(struct stage *stage)
 {
 	static const char returning[] = "Returning from EFI Application from Boot Option";
-	if (tpm.present) tl_measure_data(&tpm.measurer, 4, TL_EV_EFI_ACTION, returning, sizeof(returning) - 1u, returning,
-					 sizeof(returning) - 1u);
+	if (tpm.present) {
+		tl_measure_data(&tpm.measurer, 4, TL_EV_EFI_ACTION, returning, sizeof(returning) - 1u, returning,
+				sizeof(returning) - 1u);
+		commit_nv_if_dirty(stage, 0);
+	}
 	stop(stage);
 }
 

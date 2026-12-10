@@ -25,6 +25,7 @@ param(
     [string]$Perl = 'C:\Program Files\Git\usr\bin\perl.exe',
     [string]$PerlLib = '/p/BC-250/scratch/t39/tpm-core-check/perl-lib',
     [int]$Jobs = 8,
+    [switch]$NoAsm,
     [switch]$SkipTest
 )
 
@@ -39,6 +40,7 @@ $posix = Join-Path $repo 'driver\tpm\core\posix'
 $clang = Join-Path $Llvm 'clang.exe'
 $ar = Join-Path $Llvm 'llvm-ar.exe'
 $nm = Join-Path $Llvm 'llvm-nm.exe'
+$objdump = Join-Path $Llvm 'llvm-objdump.exe'
 $lld = Join-Path $Llvm 'lld-link.exe'
 $make = Join-Path $Mingw 'bin\mingw32-make.exe'
 
@@ -58,7 +60,8 @@ function Slash([string]$path) { $path.Replace('\', '/') }
 # The flags of the stage (tools\efi\stage\build.ps1), with one section for each function and datum so that /opt:ref
 # of the stage link keeps only what the stage calls.
 $stageFlags = @('--target=x86_64-unknown-windows', '-std=c11', '-O2', '-ffreestanding', '-fno-builtin', '-nostdlibinc',
-    '-fno-stack-protector', '-mno-stack-arg-probe', '-mno-red-zone', '-fno-ident', '-ffunction-sections', '-fdata-sections')
+    '-fno-stack-protector', '-mno-stack-arg-probe', '-mno-red-zone', '-mno-avx', '-mno-avx2', '-mno-fma',
+    '-fno-ident', '-ffunction-sections', '-fdata-sections')
 # The stage target is the Microsoft x64 ABI, so clang defines _WIN32, _WIN64 and _MSC_VER. OpenSSL and libtpms then
 # take their Windows paths (windows.h, _ftime_s, _byteswap_*), which a freestanding image does not have. edk2
 # CryptoPkg undefines the same three macros for OpenSSL. The ABI stays that of the target.
@@ -80,17 +83,19 @@ if ((Get-FileHash -Algorithm SHA256 $OpenSslArchive).Hash -ne $OpenSslSha256) { 
 # loading, no configuration file, no error strings, and the seed source of tpm\engine\ossl_seed.c. The algorithms
 # that libtpms uses stay: RSA, ECC, AES, Camellia, TDES, SM4, the SHA families and the KDFs. The post-quantum
 # algorithms are out: libtpms 165c303 does not use them.
-$sslOptions = @('no-asm', 'no-shared', 'no-pic', 'no-threads', 'no-tests', 'no-apps', 'no-docs', 'no-sock', 'no-dgram',
+$sslTarget = if ($NoAsm) { 'BC250-UEFI-x86_64-noasm' } else { 'BC250-UEFI-x86_64' }
+$sslOptions = @('no-shared', 'no-pic', 'no-threads', 'no-tests', 'no-apps', 'no-docs', 'no-sock', 'no-dgram',
     'no-dso', 'no-engine', 'no-dynamic-engine', 'no-module', 'no-autoload-config', 'no-afalgeng', 'no-capieng',
     'no-padlockeng', 'no-devcryptoeng', 'no-loadereng', 'no-winstore', 'no-ktls', 'no-async', 'no-ui-console',
     'no-filenames', 'no-posix-io', 'no-secure-memory', 'no-stdio', 'no-err', 'no-atexit', 'no-makedepend', 'no-http',
     'no-ocsp', 'no-cmp', 'no-cms', 'no-ts', 'no-ct', 'no-srp', 'no-ssl', 'no-tls', 'no-dtls', 'no-quic', 'no-ml-kem',
     'no-ml-dsa', 'no-slh-dsa', '--with-rand-seed=none')
+if ($NoAsm) { $sslOptions = @('no-asm') + $sslOptions }
 $sslConf = Join-Path $here 'openssl\bc250-uefi.conf'
 $sslCflags = ($stageFlags + $noWindows + @('-w', "-I$(Slash "$crt\include")", '-include', (Slash $platformHeader))) -join ' '
 $ssl = Join-Path $Out 'openssl-3.5.9'
 $stamp = Join-Path $Out 'openssl.stamp'
-$wanted = ((Get-FileHash -Algorithm SHA256 $sslConf).Hash, ($sslOptions -join ' '), $sslCflags,
+$wanted = ($sslTarget, (Get-FileHash -Algorithm SHA256 $sslConf).Hash, ($sslOptions -join ' '), $sslCflags,
     (Get-FileHash -Algorithm SHA256 $platformHeader).Hash) -join "`n"
 $buildPath = "$Llvm;$Mingw\bin;$(Split-Path -Parent $Perl);$env:PATH"
 $env:PERL5LIB = $PerlLib
@@ -100,11 +105,11 @@ if (-not (Test-Path $stamp) -or (Get-Content -Raw $stamp) -ne $wanted -or -not (
     Remove-Item -Force $stamp -ErrorAction SilentlyContinue
     Write-Host 'extract OpenSSL 3.5.9'
     Invoke-Tool 'tar' @('-xzf', $OpenSslArchive, '-C', $Out)
-    Write-Host 'configure OpenSSL for the stage target'
+    Write-Host "configure OpenSSL for $sslTarget"
     Push-Location $ssl
     try {
         $old = $env:PATH; $env:PATH = $buildPath
-        & $Perl Configure "--config=$(Slash $sslConf)" BC250-UEFI-x86_64 @sslOptions CC=clang.exe AR=llvm-ar.exe RANLIB=llvm-ranlib.exe 'CFLAGS=-O2' | Out-Null
+        & $Perl Configure "--config=$(Slash $sslConf)" $sslTarget @sslOptions CC=clang.exe AR=llvm-ar.exe RANLIB=llvm-ranlib.exe 'CFLAGS=-O2' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "OpenSSL Configure failed ($LASTEXITCODE)" }
     } finally { $env:PATH = $old; Pop-Location }
     Set-Content -NoNewline -Encoding ascii $stamp $wanted
@@ -202,7 +207,7 @@ foreach ($line in (& $nm -A -g --no-sort $lib 2>$null)) {
     if ($line -notmatch '^.*\.lib:([^:]+):\s+(?:([0-9a-f]+)\s+)?([A-Za-z])\s+(\S+)$') { continue }
     $member = $matches[1]; $type = $matches[3]; $name = $matches[4]
     if ($type -eq 'U') { [void]$undefined.Add($name) }
-    elseif ($type -cmatch '^[TDBR]$') {
+    elseif ($type -cmatch '^[TDBRC]$') {
         if (-not $defined.ContainsKey($name)) { $defined[$name] = New-Object System.Collections.Generic.List[string] }
         $defined[$name].Add($member)
     }
@@ -216,6 +221,109 @@ if ($missing) { "undefined in the archive: $($missing -join ' ')"; throw 'tpm_en
 if ($twice) { "defined twice: $(($twice | ForEach-Object { "$_ ($($defined[$_] -join ', '))" }) -join '; ')"; throw 'tpm_engine.lib defines symbols twice' }
 'every symbol that a member needs is defined in tpm_engine.lib; none is defined twice'
 "tpm_engine.lib {0} bytes" -f (Get-Item $lib).Length
+
+# ---- UEFI ABI AVX/XCR0 safety gate
+Write-Host 'UEFI AVX safety check'
+if (-not (Test-Path -LiteralPath $objdump -PathType Leaf)) {
+    throw "UEFI ABI gate failed: llvm-objdump.exe not found at $objdump"
+}
+$avxInsnPattern = '^\s*[0-9a-f]+:\s+(?:v[a-z0-9]+\b|.*%[yz]mm[0-9]+\b)'
+function Find-AvxInObject([string]$path) {
+    $dis = & $objdump -d --no-show-raw-insn $path
+    if ($LASTEXITCODE -ne 0) { throw "llvm-objdump failed ($LASTEXITCODE) on $path" }
+    $hits = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $dis) {
+        $clean = ($line -replace '<[^>]*>', '') -replace '#.*$', ''
+        if ($clean -match $avxInsnPattern) {
+            $hits.Add($line.Trim())
+            if ($hits.Count -ge 3) { break }
+        }
+    }
+    return @($hits)
+}
+
+$avxBad = @()
+foreach ($objFile in @(Get-ChildItem "$objOwn\*.o") + @(Get-ChildItem "$objTpms\*.o")) {
+    $hit = Find-AvxInObject $objFile.FullName
+    if ($hit.Count -gt 0) { $avxBad += "$($objFile.Name): $($hit -join ' ; ')" }
+}
+if ($avxBad.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM instructions in C objects:`n$($avxBad -join "`n")" }
+if ($NoAsm) {
+    $libDis = & $objdump -d --no-show-raw-insn $lib
+    if ($LASTEXITCODE -ne 0) { throw "llvm-objdump failed ($LASTEXITCODE) on $lib" }
+    $curMember = ''
+    foreach ($line in $libDis) {
+        if ($line -match '^(.+?):\s+file format\b') {
+            $rawMember = $matches[1]
+            if ($rawMember -match '\(([^)]+)\)$') { $curMember = [IO.Path]::GetFileName($matches[1]) }
+            else { $curMember = [IO.Path]::GetFileName($rawMember) }
+            continue
+        }
+        $clean = ($line -replace '<[^>]*>', '') -replace '#.*$', ''
+        if ($clean -match $avxInsnPattern) {
+            $avxBad += "${curMember}: $($line.Trim())"
+            if ($avxBad.Count -ge 5) { break }
+        }
+    }
+    if ($avxBad.Count -gt 0) { throw "UEFI ABI gate failed (-NoAsm): AVX/YMM/ZMM in tpm_engine.lib:`n$($avxBad -join "`n")" }
+    'UEFI ABI check (-NoAsm): 0 AVX/YMM/ZMM instructions in CRT, libtpms, engine, and all members of tpm_engine.lib'
+} else {
+    if (-not $defined.ContainsKey('OPENSSL_cpuid_setup') -or -not $defined.ContainsKey('OPENSSL_ia32cap_P') -or
+        -not $defined.ContainsKey('getenv')) {
+        throw 'UEFI ASM gate failed: OPENSSL_cpuid_setup / OPENSSL_ia32cap_P / getenv missing from tpm_engine.lib'
+    }
+    # Match OpenSSL .o files against generated perlasm .s files by (directory, stem without lib*-lib- prefix).
+    # Only perlasm .s objects may contain runtime-dispatched AVX paths that OPENSSL_ia32cap hard-masks out in
+    # crt_stdlib.c; every C-compiled object and every non-perlasm member of tpm_engine.lib must have 0 AVX insns.
+    $sslAsmKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($sFile in Get-ChildItem -Recurse -File -Filter *.s $ssl) {
+        [void]$sslAsmKeys.Add("$($sFile.DirectoryName)|$($sFile.BaseName)")
+    }
+    $sslAsmMemberNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $sslCObjCount = 0
+    $sslAsmObjCount = 0
+    foreach ($oFile in Get-ChildItem -Recurse -File -Filter *.o $ssl) {
+        $stem = $oFile.BaseName -replace '^lib[a-z0-9_-]+-lib-', ''
+        $key = "$($oFile.DirectoryName)|$stem"
+        if ($sslAsmKeys.Contains($key)) {
+            $sslAsmObjCount++
+            [void]$sslAsmMemberNames.Add($oFile.Name)
+            continue
+        }
+        $sslCObjCount++
+        $hit = Find-AvxInObject $oFile.FullName
+        if ($hit.Count -gt 0) { $avxBad += "$($oFile.Name): $($hit -join ' ; ')" }
+    }
+    if ($sslAsmObjCount -eq 0) { throw 'UEFI ASM gate failed: matched 0 perlasm .o files in OpenSSL build tree' }
+    if ($avxBad.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM in OpenSSL C objects:`n$($avxBad -join "`n")" }
+
+    # Also scan every non-perlasm .o member directly inside the final tpm_engine.lib archive.
+    $libDis = & $objdump -d --no-show-raw-insn $lib
+    if ($LASTEXITCODE -ne 0) { throw "llvm-objdump failed ($LASTEXITCODE) on $lib" }
+    $curMember = ''
+    $skipMember = $false
+    $libScanned = 0
+    $libSkipped = 0
+    foreach ($line in $libDis) {
+        if ($line -match '^(.+?):\s+file format\b') {
+            $rawMember = $matches[1]
+            if ($rawMember -match '\(([^)]+)\)$') { $curMember = [IO.Path]::GetFileName($matches[1]) }
+            else { $curMember = [IO.Path]::GetFileName($rawMember) }
+            $skipMember = $sslAsmMemberNames.Contains($curMember)
+            if ($skipMember) { $libSkipped++ } else { $libScanned++ }
+            continue
+        }
+        if ($skipMember) { continue }
+        $clean = ($line -replace '<[^>]*>', '') -replace '#.*$', ''
+        if ($clean -match $avxInsnPattern) {
+            $avxBad += "${curMember}: $($line.Trim())"
+            if ($avxBad.Count -ge 5) { break }
+        }
+    }
+    if ($libScanned -eq 0 -or $libSkipped -eq 0) { throw "UEFI ASM gate failed: archive scan counts invalid (scanned=$libScanned skipped=$libSkipped)" }
+    if ($avxBad.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM in non-perlasm tpm_engine.lib members:`n$($avxBad -join "`n")" }
+    "UEFI ABI check (ASM): 0 AVX/YMM/ZMM across $sslCObjCount OpenSSL C objects and $libScanned non-perlasm tpm_engine.lib members ($libSkipped perlasm members skipped; $sslAsmObjCount mingw64 perlasm units)"
+}
 
 # ---- the size in a UEFI image: a probe application that calls each function of tpm_engine.h, linked as the stage is
 # linked, with the efl_libc.o of the stage (so the six functions of crt_mem.c come from the stage, as they will).
@@ -243,8 +351,9 @@ if ($SkipTest) { exit 0 }
 # ---- the host test: the same archive in a Windows console program, with a host binding (test\host_binding.c)
 Write-Host 'compile and link the host test'
 $hostSources = @('host_binding.c', 'engine_test.c', 'tpm_cmd.c')
+$hostTestDefines = if ($NoAsm) { @() } else { @('-DENGINE_TEST_ASM') }
 foreach ($name in $hostSources) {
-    Invoke-Tool $clang ($stageFlags + $strict + @("-I$crt\include", "-I$crt", "-I$here", "-I$here\test", '-c',
+    Invoke-Tool $clang ($stageFlags + $strict + $hostTestDefines + @("-I$crt\include", "-I$crt", "-I$here", "-I$here\test", '-c',
         (Join-Path $here "test\$name"), '-o', (Join-Path $objTest ([IO.Path]::ChangeExtension($name, '.o')))))
 }
 $test = Join-Path $Out 'engine_test.exe'
