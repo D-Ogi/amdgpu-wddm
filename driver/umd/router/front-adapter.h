@@ -100,6 +100,8 @@ inline UINT FrontOverlayFormatSupport(const bc250_scanout_caps &caps, unsigned i
 // the D3D10.0 DXGI table, which has no such entry, so the front resolves the export by name.
 typedef HRESULT(APIENTRY *HostedPresentMpoFn)(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *);
 static const char kHostedPresentMpoExport[] = "Bc250PresentMultiplaneOverlay";
+typedef VOID(APIENTRY *HostedClearViewFn)(D3D10DDI_HDEVICE, UINT, VOID *, CONST FLOAT *, CONST D3D10_DDI_RECT *, UINT);
+static const char kHostedClearViewExport[] = "Bc250ClearView";
 
 // The level a start gets, a pure function of the request and the trailer read at adapter open, so that the
 // host gate drives the production rule.
@@ -136,6 +138,8 @@ struct Adapter {
     // BD-223: the hosted driver's Bc250PresentMultiplaneOverlay, or null when its module has no such export.
     // Resolved once at Install from the module that holds the hosted adapter entries.
     HostedPresentMpoFn hosted_present_mpo;
+    // Scissored ClearView export from the hosted driver (d3d10umd/OutputMerger.cpp), or null on older builds.
+    HostedClearViewFn hosted_clear_view;
 };
 
 // Whether the front publishes a table for this interface on this adapter. Every other interface the

@@ -624,9 +624,12 @@ Adapter *Install(D3D10DDIARG_OPENADAPTER *args, const wchar_t *log_directory, co
     // read from the saved copy: `hosted` refers to the runtime's table, which now holds the front's entries.
     HMODULE hosted_module = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCWSTR)(void *)adapter->hosted.pfnCreateDevice, &hosted_module))
+                           (LPCWSTR)(void *)adapter->hosted.pfnCreateDevice, &hosted_module)) {
         adapter->hosted_present_mpo =
             (HostedPresentMpoFn)(void *)GetProcAddress(hosted_module, kHostedPresentMpoExport);
+        adapter->hosted_clear_view =
+            (HostedClearViewFn)(void *)GetProcAddress(hosted_module, kHostedClearViewExport);
+    }
     LogPrintf(&adapter->log,
               "bc250d3d_front installed adapter=%p interface=%08x version=%08x caps_query=%08lx "
               "caps_flags=%08x source=%ux%u wddm13=%s level=%s hosted_mpo=%u\n",

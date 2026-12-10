@@ -811,11 +811,14 @@ VOID APIENTRY CheckDeferredContextHandleSizes(D3D10DDI_HDEVICE hDevice, UINT *si
 VOID APIENTRY ClearView(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE viewType, VOID *hView,
                         CONST FLOAT color[4], CONST D3D10_DDI_RECT *rects, UINT numRects)
 {
-    (void)rects;  // a rectangle list is counted and named, never read: the D3D10.0 DDI cannot apply it
     FRONT_DEVICE(hDevice, )
     InterlockedIncrement(&dev->clear_view_calls);
     if (numRects) {
         InterlockedIncrement(&dev->clear_view_rect_calls);
+        if (dev->adapter && dev->adapter->hosted_clear_view) {
+            dev->adapter->hosted_clear_view(hDevice, (UINT)viewType, hView, color, rects, numRects);
+            return;
+        }
         DROPPED_ONCE(dev, "pfnClearView", "a rectangle list, which the D3D10.0 DDI cannot express");
         return;
     }
