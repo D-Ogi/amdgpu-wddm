@@ -48,6 +48,15 @@ enum BC250_DCN_SET_TIMINGS {
     BC250_DCN_SET_TIMINGS_PROVEN,
 };
 
+// Single-plane scaled scan-out on plane 0 (BD-223 Part S, docs/design/scaled-flip.md).
+// NONE refuses scaled plane 0; WITNESS enables it in the lab flavour only; PROVEN enables it
+// in both flavours (single-plane scaled MPO3 + DISPLAYABLE_SURFACE).
+enum BC250_DCN_SCALED_PLANE0 {
+    BC250_DCN_SCALED_PLANE0_NONE = 0,
+    BC250_DCN_SCALED_PLANE0_WITNESS = 1,
+    BC250_DCN_SCALED_PLANE0_PROVEN = 2,
+};
+
 // Compile-time summary across the rows of this table for WddmBuildTable (which runs before any device starts).
 // Update these two macros whenever any row's SetTimings field moves between NONE, WITNESS and PROVEN.
 #define BC250_DCN_SET_TIMINGS_ANY_PROVEN  1
@@ -68,6 +77,7 @@ typedef struct BC250_DCN_CAPS {
     unsigned Primary32;        // enum BC250_DCN_PRIMARY: a primary of 4 bytes a pixel
     unsigned Primary64;        // enum BC250_DCN_PRIMARY: a primary of 8 bytes a pixel
     unsigned SetTimings;       // enum BC250_DCN_SET_TIMINGS: WDDM 2.2 SetTimingsFromVidPn trio
+    unsigned ScaledPlane0;     // enum BC250_DCN_SCALED_PLANE0: single-plane scaled MPO3
 } BC250_DCN_CAPS;
 
 // dcn201_resource.c: res_cap_dnc201, plane_cap, debug_defaults_drv and
@@ -80,6 +90,7 @@ typedef struct BC250_DCN_CAPS {
 // docs/facts M844 on the inherited mode, M909 also on a runtime mode.
 // Primary64: none. No owner plans a 64-bit plane (docs/design/fp16-scanout.md).
 // SetTimings: proven on DCN 2.01 (BD-425, HLK 600982b2).
+// ScaledPlane0: proven on DCN 2.01 (BD-223 Part S).
 static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_2_01, 4u, 2u, 1u, 1u, 1u,
     64u, 16383u, 16383u, 256u, 65536u,
@@ -87,6 +98,7 @@ static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_NV12_WITNESS,
     BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
     BC250_DCN_SET_TIMINGS_PROVEN,
+    BC250_DCN_SCALED_PLANE0_PROVEN,
 };
 
 // PCI vendor/device to the DC version, as resource_parse_asic_id does for
@@ -140,4 +152,17 @@ static inline int Bc250DcnCapsPrimary(const BC250_DCN_CAPS* Caps, unsigned Bytes
 static inline int Bc250DcnCapsSetTimingsCap21(const BC250_DCN_CAPS* Caps)
 {
     return Caps != 0 && Caps->SetTimings == BC250_DCN_SET_TIMINGS_NONE;
+}
+
+// Nonzero when the display IP row admits single-plane scaled scan-out on plane 0:
+// PROVEN in both flavours, or WITNESS in the lab flavour only. NULL and NONE return 0.
+static inline int Bc250DcnCapsScaledPlane0(const BC250_DCN_CAPS* Caps)
+{
+    if (!Caps) return 0;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    return Caps->ScaledPlane0 == BC250_DCN_SCALED_PLANE0_PROVEN ||
+           Caps->ScaledPlane0 == BC250_DCN_SCALED_PLANE0_WITNESS;
+#else
+    return Caps->ScaledPlane0 == BC250_DCN_SCALED_PLANE0_PROVEN;
+#endif
 }

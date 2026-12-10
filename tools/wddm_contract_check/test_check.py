@@ -50,6 +50,7 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     caps->SupportPerEngineTDR = TRUE;
     caps->SupportDirectFlip = TRUE;
     caps->SchedulingCaps.MultiEngineAware = 1;
+    caps->SchedulingCaps.VSyncPowerSaveAware = 1;
     caps->SchedulingCaps.PreemptionAware = 1;
     caps->PreemptionCaps.GraphicsPreemptionGranularity = D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY;
     caps->MemoryManagementCaps.VirtualAddressingSupported = 1;
@@ -186,6 +187,7 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     Data->DxgkDdiPresent = Bc250WddmPresent;
     Data->DxgkDdiSetVidPnSourceAddress = Bc250WddmSetVidPnSourceAddress;
     Data->DxgkDdiControlInterrupt = Bc250WddmControlInterrupt;
+    Data->DxgkDdiControlInterrupt2 = Bc250WddmControlInterrupt2;
     Data->DxgkDdiGetScanLine = Bc250WddmGetScanLine;
     Data->DxgkDdiIsSupportedVidPn = Bc250IsSupportedVidPn;
     Data->DxgkDdiRecommendFunctionalVidPn = Bc250RecommendFunctionalVidPn;
@@ -452,7 +454,7 @@ class NegativeFixtures(unittest.TestCase):
         self.assertOnlyViolation(result, "R38-CTX-NODE-RANGE")
 
     def test_flip_cap_without_the_interrupt_ddis(self):
-        wddm = drop(drop(GOOD_WDDM, "Data->DxgkDdiControlInterrupt"), "Data->DxgkDdiGetScanLine")
+        wddm = drop(drop(GOOD_WDDM, "Data->DxgkDdiControlInterrupt ="), "Data->DxgkDdiGetScanLine")
         result, _ = statuses(wddm=wddm)
         self.assertOnlyViolation(result, "R04-FLIPONVSYNCMMIO")
 
@@ -854,6 +856,35 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         """The failure mode of a regex checker: a file it cannot parse must not read as compliant."""
         result, _ = statuses(wddm="/* nothing */\n")
         self.assertIn(check.VIOLATION, result.values())
+
+    def test_r56_vsync_powersave_requires_controlinterrupt2(self):
+        wddm = drop(GOOD_WDDM, "Data->DxgkDdiControlInterrupt2")
+        result, _ = statuses(wddm=wddm)
+        self.assertEqual(check.VIOLATION, result["R56-VSYNC-POWERSAVE-CONTROLINTERRUPT2"])
+
+    def test_r57_scaled_mpo_requires_level_gating(self):
+        mpo_cap = GOOD_WDDM.replace(
+            "    caps->SupportDirectFlip = TRUE;\n",
+            "    caps->SupportDirectFlip = TRUE;\n    caps->SupportMultiPlaneOverlay = TRUE;\n",
+        )
+        # Missing WddmScaledPlaneReleaseDefault -> violation.
+        result, _ = statuses(wddm=mpo_cap)
+        self.assertEqual(check.VIOLATION, result["R57-SCALED-MPO-WDDM-LEVEL"])
+        # Properly level-gated WddmScaledPlaneReleaseDefault -> OK.
+        good = mpo_cap + (
+            "\nstatic ULONG WddmScaledPlaneReleaseDefault(ULONG Level)\n"
+            "{\n"
+            "    ULONG flags = 0;\n"
+            "    if (Level >= BC250_WDDM_MPO3_DDI_LEVEL) {\n"
+            "        flags |= BC250_WDDM_SCALED_PLANE_CHECK;\n"
+            "        if (Level >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)\n"
+            "            flags |= BC250_WDDM_SCALED_PLANE_STRETCH_CAPS;\n"
+            "    }\n"
+            "    return flags;\n"
+            "}\n"
+        )
+        result, _ = statuses(wddm=good)
+        self.assertEqual(check.OK, result["R57-SCALED-MPO-WDDM-LEVEL"])
 
 
 class RuleFile(unittest.TestCase):

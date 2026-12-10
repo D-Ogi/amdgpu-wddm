@@ -2,10 +2,13 @@
 
 This is BD-223. It is the first part of stage C of [display-modes.md](display-modes.md) and of
 [mpo.md](mpo.md): one plane, plane 0, that is smaller than the source mode and that the display hardware scales.
-The MPO3 request and flip implementation is compiled in both flavours. Activation is still limited to the lab
-switch `LabScaledPlane` (default 0). `WddmScaledPlaneStart` returns 0 for every release input until hardware
-acceptance, so compiling the shared code does not expose scaling or raise release caps. The MPO2 entry points
-remain lab-only.
+The MPO3 request and flip implementation is compiled in both flavours. For a display IP row that proves scaled
+plane 0 (`dcn_caps.h`, `BC250_DCN_SCALED_PLANE0_PROVEN`, set on DCN 2.01), `WddmScaledPlaneStart` enables
+single-plane scaled MPO3 in release when the DirectFlip handshake is open and the start runs at WDDM 2.1 or
+later (`CHECK` at 2.1, `CHECK | STRETCH_CAPS` from 2.2). At WDDM 2.0 release keeps `ScaledPlane` at 0 because
+release has no MPO1, MPO2 or MPO3 DDI. In the lab flavour, an absent `LabScaledPlane` uses the same release
+default, and an explicit `LabScaledPlane` DWORD (including 0) overrides it for A/B controls. The MPO2 entry
+points and two-plane group preflight remain lab-only.
 
 ## The problem
 
@@ -46,8 +49,10 @@ requirements page.
 ## The switch
 
 `LabScaledPlane` is a REG_DWORD under the driver's Parameters key. The lab KMD reads it once at `DriverEntry`, and
-`WddmStart` latches it. It is open only while the DirectFlip handshake is on for that start, because the plane
-needs the flip path and the scan-out rule.
+`WddmStart` latches it. It is open only while the DirectFlip handshake is on and the display IP row proves scaled
+plane 0 (`Bc250DcnCapsScaledPlane0`), because the plane needs the flip path and the scan-out rule. When the value
+is absent, the lab flavour uses the release default (`0x9` from WDDM 2.2, `0x1` at 2.1, `0` at 2.0). An explicit
+`LabScaledPlane = 0` overrides the default to `0` for A/B controls. The release flavour never reads `LabScaledPlane`.
 
 The switch is not a setting of the state catalog (`driver/state/catalog.json`), for the same reason as
 `LabGdiHwAccel`. A new catalog entry changes the catalog identity, and `DriverStateInit` refuses a KMD image whose
@@ -61,10 +66,12 @@ change the catalog. The start log has a line for the read: `lab: scaled plane se
 | 2 | `MaxOverlayPlanes` 2 in place of 1, and `MPO_PLANE1` in the caps trailer, so that the front of the compositor also reports 2. A lab question only: Check still refuses a second plane. Only on a start below WDDM 2.2 (the planes clamp, below) |
 | 3 | `STRETCH_CAPS` (0x8). The caps DDI `DxgkDdiGetMultiPlaneOverlayCaps` ([mpo.md](mpo.md#the-caps-of-a-22-and-later-driver)) answers `StretchRGB`, both filters, a stretch of 16.0 and a shrink of 4.0. It has an effect only with bit 0 |
 
-`WddmStart` masks the value with 0xF (`BC250_WDDM_SCALED_PLANE_MASK`), so it keeps only the four bits above, and
-it stores 0 when bit 0 is clear or the handshake is off (`WddmScaledPlaneLatch`). The start log has
-`wddm: scaled plane 0x<stored> (LabScaledPlane 0x<raw>, handshake <0|1>)`: the stored value first, then the raw
-value of the selector. An unknown bit is visible as the difference between the two.
+`WddmStart` masks an explicit lab value with 0xF (`BC250_WDDM_SCALED_PLANE_MASK`), so it keeps only the four bits
+above, and it stores 0 when bit 0 is clear, the handshake is off or the display IP row does not prove scaled plane 0
+(`WddmScaledPlaneLatch`). The start log has
+`wddm: scaled plane 0x<stored> (LabScaledPlane 0x<raw> set <0|1>, handshake <0|1>, ip <0|1>, lvl 0x<level>)` in lab
+and `wddm: scaled plane 0x<stored> (handshake <0|1>, ip <0|1>, level 0x<level>)` in release. An unknown bit in an
+explicit lab override is visible as the difference between the stored value and the raw value.
 
 The planes clamp: from WDDM 2.2 the graphics kernel also reads the plane count of
 `DxgkDdiGetMultiPlaneOverlayCaps`, which answers `MaxPlanes` 1. On such a start, `WddmMpoFlags` ignores bit 2, so

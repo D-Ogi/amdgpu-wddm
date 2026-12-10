@@ -204,6 +204,7 @@ typedef enum _BC250_WDDM_DDI {
     WddmDdiPresent,
     WddmDdiSetVidPnSourceAddress,
     WddmDdiControlInterrupt,
+    WddmDdiControlInterrupt2,
     WddmDdiGetScanLine,
     WddmDdiCount
 } BC250_WDDM_DDI;
@@ -215,7 +216,7 @@ static const char* const g_DdiNames[] = {
     "CloseAllocation", "BuildPagingBuffer", "SubmitCommand", "SubmitCommandVirtual", "PreemptCommand",
     "ResetFromTimeout", "RestartFromTimeout", "QueryDependentEngineGroup", "QueryEngineStatus", "ResetEngine",
     "SetStablePowerState", "CalibrateGpuClock", "FormatHistoryBuffer", "Present", "SetVidPnSourceAddress", "ControlInterrupt",
-    "GetScanLine",
+    "ControlInterrupt2", "GetScanLine",
 };
 C_ASSERT(RTL_NUMBER_OF(g_DdiNames) == WddmDdiCount);
 
@@ -510,58 +511,88 @@ static __inline ULONG WddmRecordKind(unsigned long Version)
     return Version <= BC250_WDDM_RECORD_V3 ? (ULONG)Version : BC250_WDDM_RECORD_OTHER;
 }
 
-// BD-223: the shared plane-0 path is compiled in both flavours. WddmScaledPlaneStart keeps release exposure off
-// until the scaled-plane hardware acceptance gates pass.
+// BD-223: the shared plane-0 path is compiled in both flavours. WddmScaledPlaneStart enables single-plane scaled
+// MPO3 in release once the display IP row proves scaled plane 0 (dcn_caps.h Bc250DcnCapsScaledPlane0), the
+// DirectFlip handshake is open, and the start's WDDM level has the MPO3 DDIs (2.1+, stretch caps from 2.2+).
 #define BC250_WDDM_SCALED_PLANE_CHECK 0x1ul
+// BD-223: asks the caps DDI for the stretch caps of the contract header (StretchRGB and the two filters, 16.0 and
+// 4.0). It has an effect only with CHECK, because WddmStart keeps ScaledPlane at 0 without bit 0.
+#define BC250_WDDM_SCALED_PLANE_STRETCH_CAPS 0x8ul
+#define BC250_WDDM_SCALED_PLANE_RELEASE (BC250_WDDM_SCALED_PLANE_CHECK | BC250_WDDM_SCALED_PLANE_STRETCH_CAPS)
+#define BC250_WDDM_MPO3_DDI_LEVEL 0x2100ul
+#define BC250_WDDM_MPO_CAPS_DDI_LEVEL 0x2200ul
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-// BD-223 (lab flavour): the bits of LabScaledPlane. CHECK offers the multiplane-overlay caps and answers
-// CheckMultiPlaneOverlaySupport2; MPO_VSYNC reports a VSync as DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY;
-// TWO_PLANES says MaxOverlayPlanes 2 in place of 1 (a lab question: Check still refuses a second plane).
+// BD-223 (lab flavour): the extra bits of LabScaledPlane. MPO_VSYNC reports a VSync as
+// DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY; TWO_PLANES says MaxOverlayPlanes 2 in place of 1 (a lab
+// question: Check still refuses a second plane).
 #define BC250_WDDM_SCALED_PLANE_MPO_VSYNC 0x2ul
 #define BC250_WDDM_SCALED_PLANE_TWO_PLANES 0x4ul
-// BD-223: asks the two caps DDIs for the stretch caps of the contract header (StretchRGB and the two filters, 16.0
-// and 4.0). It has an effect only with CHECK, because WddmStart keeps ScaledPlane at 0 without bit 0.
-#define BC250_WDDM_SCALED_PLANE_STRETCH_CAPS 0x8ul
 #define BC250_WDDM_SCALED_PLANE_MASK 0xful
 
-// The ScaledPlane value that WddmStart stores for the raw LabScaledPlane value: the known bits only (MASK), and 0
-// unless bit 0 (CHECK) is set and the DirectFlip handshake is on, because the plane needs the flip path and the
-// scan-out rule. A pure function, so that the host test runs this step itself (vidpn_flip_test.c ScaledPlaneLatch).
+// The ScaledPlane value that WddmStart stores for an explicit raw LabScaledPlane value: the known bits only (MASK),
+// and 0 unless bit 0 (CHECK) is set and the DirectFlip handshake is on, because the plane needs the flip path and
+// the scan-out rule. A pure function, so that the host test runs this step itself (vidpn_flip_test.c ScaledPlaneLatch).
 static __inline ULONG WddmScaledPlaneLatch(ULONG Raw, BOOLEAN Handshake)
 {
     const ULONG scaled = Raw & BC250_WDDM_SCALED_PLANE_MASK;
     return ((scaled & BC250_WDDM_SCALED_PLANE_CHECK) && Handshake) ? scaled : 0;
 }
+#endif
 
-// The multiplane-overlay bits of the caps trailer for these LabScaledPlane bits. DRIVERCAPS MaxOverlayPlanes is
+// The multiplane-overlay bits of the caps trailer for these ScaledPlane bits. DRIVERCAPS MaxOverlayPlanes is
 // bc250_scanout_mpo_planes of the same word, so the kernel and the compositor's front report one plane count.
-// TWO_PLANES sets MPO_PLANE1: in the arms of 2026-10-29 it changed MaxOverlayPlanes alone, and the front said 1.
-// The planes clamp (docs/design/scaled-flip.md, The switch): from WDDMVersion 2.2 the graphics kernel also reads the
-// plane count of the caps DDI (Bc250WddmGetMultiplaneOverlayCaps, MaxPlanes 1), so DRIVERCAPS and the front say 1
-// too, and TWO_PLANES sets MPO_PLANE1 only on a start below 2.2. On 2026-11-06 (kit-s2d-r3, LabScaledPlane 5 at 2.9,
-// before the caps DDI) DRIVERCAPS 2 lost the native DirectFlip. Level is the WDDMVersion of the start (WddmLevelStart).
-#define BC250_WDDM_MPO_CAPS_DDI_LEVEL 0x2200ul
+// Release never emits MPO_PLANE1 (MaxOverlayPlanes <= 1). In the lab flavour, TWO_PLANES sets MPO_PLANE1 only on a
+// start below 2.2: from WDDMVersion 2.2 the graphics kernel also reads the plane count of the caps DDI
+// (Bc250WddmGetMultiplaneOverlayCaps, MaxPlanes 1). Level is the WDDMVersion of the start (WddmLevelStart).
 static unsigned int WddmMpoFlags(ULONG ScaledPlane, ULONG Level)
 {
     unsigned int flags = 0;
+#if !defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    UNREFERENCED_PARAMETER(Level);
+#endif
     if (ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK) {
         flags |= BC250_SCANOUT_CAPS_MPO;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         if ((ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) && Level < BC250_WDDM_MPO_CAPS_DDI_LEVEL)
             flags |= BC250_SCANOUT_CAPS_MPO_PLANE1;
+#endif
     }
     return flags;
 }
-#endif
 
-static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN Handshake)
+// Release default for a start with DirectFlip handshake and display IP proof: 0 below WDDM 2.1 (where release has no
+// MPO1/MPO2/MPO3 DDIs in the table), CHECK alone at WDDM 2.1 (MPO3 DDIs live, caps DDI absent), and CHECK |
+// STRETCH_CAPS from WDDM 2.2+ (where GetMultiPlaneOverlayCaps is live).
+static ULONG WddmScaledPlaneReleaseDefault(ULONG Level)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    return WddmScaledPlaneLatch(Raw, Handshake);
+    ULONG flags = 0;
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2100
+    if (Level >= BC250_WDDM_MPO3_DDI_LEVEL) {
+        flags |= BC250_WDDM_SCALED_PLANE_CHECK;
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2200
+        if (Level >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)
+            flags |= BC250_WDDM_SCALED_PLANE_STRETCH_CAPS;
+#endif
+    }
 #else
-    // No release registry setting enables an unmeasured path. This changes only after the Part S lab gates.
+    UNREFERENCED_PARAMETER(Level);
+#endif
+    return flags;
+}
+
+static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, BOOLEAN IpProven, ULONG Level)
+{
+    if (!Handshake || !IpProven) return 0;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);
+    return WddmScaledPlaneReleaseDefault(Level);
+#else
+    // Release flavour ignores any raw selector and offers single-plane scaled MPO3 only when the
+    // DirectFlip handshake is open, the display IP table proves scaled plane 0, and WDDM 2.1+
+    // wires the MPO3 DDIs (with stretch caps from WDDM 2.2+).
     UNREFERENCED_PARAMETER(Raw);
-    UNREFERENCED_PARAMETER(Handshake);
-    return 0;
+    UNREFERENCED_PARAMETER(RawSet);
+    return WddmScaledPlaneReleaseDefault(Level);
 #endif
 }
 
@@ -884,10 +915,11 @@ typedef struct _BC250_WDDM {
     KTIMER VSyncTimer;
     KDPC VSyncDpc;
     BOOLEAN VSyncArmed;                 // the timer is running (a source is visible)
-    BOOLEAN VSyncEnabled;               // ControlInterrupt turned CRTC_VSYNC on
+    volatile LONG VSyncEnabled;         // ControlInterrupt/ControlInterrupt2 turned CRTC_VSYNC on (0/1, atomic)
     D3DDDI_VIDEO_PRESENT_TARGET_ID VSyncTargetId;
     volatile LONG VSyncTicks;           // timer ticks, whether or not anybody was listening
     volatile LONG VSyncReports;         // of those, the ones reported to dxgkrnl as DXGK_INTERRUPT_CRTC_VSYNC
+    volatile LONG VSyncOwedWhileDisabled; // BD-439: vblanks that drained an owed flip while VSyncEnabled was 0
     LARGE_INTEGER VSyncLast;            // the performance counter at the last tick, for GetScanLine's phase
     LARGE_INTEGER VSyncFrequency;
 
@@ -1576,7 +1608,53 @@ static void WddmNotifyCall(_In_ BC250_DEVICE* Device, _In_ DXGKARGCB_NOTIFY_INTE
 typedef struct _BC250_WDDM_NOTIFY {
     BC250_DEVICE* Device;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
+    BOOLEAN Suppressed;
 } BC250_WDDM_NOTIFY;
+
+// BD-439: true while any next-VSync flip awaits a CRTC_VSYNC (or MPO2) report to retire it.
+// Authoritative inside L (WddmNotifyRoutine); lock-free fast-path hint at DISPATCH_LEVEL
+// (WddmDcnVsync, WddmVSyncDpcTick) so idle vblanks with VSyncEnabled == 0 skip DxgkCbSynchronizeExecution.
+static BOOLEAN WddmHasOwedFlip(_In_ const BC250_WDDM* Wddm)
+{
+    return (*(const volatile BOOLEAN*)&Wddm->DesiredOwed ||
+            *(const volatile BOOLEAN*)&Wddm->RetireOwed ||
+            *(const volatile unsigned*)&Wddm->Mpo3.PendingValid != 0u) ? TRUE : FALSE;
+}
+
+static int CalibrateRead(void* Context, unsigned long Offset, unsigned long* Value)
+{
+    ULONG value = 0;
+    NTSTATUS status = MmioRead((const BC250_DEVICE*)Context, Offset, &value);
+    *Value = value;
+    return NT_SUCCESS(status) ? 0 : 1;
+}
+
+// BD-412 / BD-439: DIRQL-safe GPU clock timestamp for DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2.
+// Reads the SMUIO golden TSC only on a display IP row that owns the Cyan Skillfish SMUIO counter (DCN 2.01)
+// with mapped MMIO; falls back to KeQueryPerformanceCounter scaled to gpuHz when MMIO is absent, a read fails,
+// or on non-DCN-2.01 hardware.
+static void WddmReadGpuClockDirql(_In_ BC250_DEVICE* Device, _Out_ ULONGLONG* Frequency, _Out_ ULONGLONG* Counter)
+{
+    const unsigned long long gpuHz = UmdCapsGpuCounterHz();
+    const BC250_DCN_CAPS* dcnCaps = (Device != NULL) ? Bc250DcnCapsForPciId(Device->PciId) : NULL;
+    unsigned long hi = 0, lo = 0;
+
+    *Frequency = gpuHz;
+    if (Device != NULL && Device->Mmio != NULL && dcnCaps != NULL && dcnCaps->Version == BC250_DCN_2_01 &&
+        GpuClockRead(Device, CalibrateRead, BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+                     BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish, &hi, &lo) == 0)
+    {
+        *Counter = ((ULONGLONG)hi << 32) | (ULONGLONG)lo;
+        return;
+    }
+    {
+        LARGE_INTEGER qpcHz;
+        LARGE_INTEGER qpc = KeQueryPerformanceCounter(&qpcHz);
+        *Counter = (qpcHz.QuadPart > 0)
+            ? GpuClockScale((ULONGLONG)qpc.QuadPart, (ULONGLONG)qpcHz.QuadPart, gpuHz)
+            : (ULONGLONG)qpc.QuadPart;
+    }
+}
 
 // BD-307, inside L at DIRQL: while plane 0 is in the MPO3 mode (mpo3_track.h), a VSync goes to the OS as
 // DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2, with layer 0 and the newest PresentId the plane shows, or with no
@@ -1604,6 +1682,8 @@ static BOOLEAN WddmMpo3Notify(_In_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NO
     mpo.CrtcVsyncWithMultiPlaneOverlay2.PhysicalAdapterMask = Data->CrtcVsync.PhysicalAdapterMask;
     mpo.CrtcVsyncWithMultiPlaneOverlay2.MultiPlaneOverlayVsyncInfoCount = count;
     mpo.CrtcVsyncWithMultiPlaneOverlay2.pMultiPlaneOverlayVsyncInfo = count ? &layer : NULL;
+    WddmReadGpuClockDirql(Device, &mpo.CrtcVsyncWithMultiPlaneOverlay2.GpuFrequency,
+                          &mpo.CrtcVsyncWithMultiPlaneOverlay2.GpuClockCounter);
     InterlockedIncrement(count ? &wddm->Mpo3Reports : &wddm->Mpo3ReportsEmpty);
     Device->Dxgk.DxgkCbNotifyInterrupt(Device->Dxgk.DeviceHandle, &mpo);
     return TRUE;
@@ -1618,6 +1698,20 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
     BC250_WDDM_NOTIFY* notify = (BC250_WDDM_NOTIFY*)Context;
     BC250_WDDM* wddm = (BC250_WDDM*)notify->Device->Wddm;
 
+    // BD-439: authoritative VSyncEnabled/owed-flip check inside L so a 1->0 transition never drops an owed flip
+    // and an idle vblank whose flip already retired emits no spurious interrupt.
+    if (notify->Data.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC && wddm != NULL)
+    {
+        if (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) == 0)
+        {
+            if (!WddmHasOwedFlip(wddm))
+            {
+                notify->Suppressed = TRUE;
+                return TRUE;
+            }
+            InterlockedIncrement(&wddm->VSyncOwedWhileDisabled);
+        }
+    }
     if (!WddmMpo3Notify(notify->Device, &notify->Data)) WddmNotifyCall(notify->Device, &notify->Data);
     if (notify->Data.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
     {
@@ -1649,8 +1743,9 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
 // DxgkCbQueueDpc whose only job is to bring that call about is not made - without this the gate would add a
 // notification per completion instead of moving one earlier. FALSE is the shape of every revision up to 0.7.208.1.
 //
-// Returns TRUE only when the report actually reached dxgkrnl. FALSE means the callback table is incomplete or
-// DxgkCbSynchronizeExecution failed; the caller must then not count a report and must not notify for nothing.
+// Returns TRUE only when the report actually reached dxgkrnl. FALSE means the callback table is incomplete,
+// DxgkCbSynchronizeExecution failed, or WddmNotifyRoutine suppressed an idle VSync; the caller must then not
+// count a report and must not notify for nothing.
 static BOOLEAN WddmReport(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA* Data,
                           BOOLEAN PairInThisPass)
 {
@@ -1663,6 +1758,7 @@ static BOOLEAN WddmReport(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOT
         return FALSE;                   // all three are needed: the report is worthless without the DPC that pairs with it
     notify.Device = Device;
     notify.Data = *Data;
+    notify.Suppressed = FALSE;
     // One message was asked for in the INF and one was granted (facts M38), so the message number is 0.
     status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle, WddmNotifyRoutine, &notify, 0, &returned);
     if (!NT_SUCCESS(status))
@@ -1679,6 +1775,7 @@ static BOOLEAN WddmReport(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOT
                      (ULONG)Data->InterruptType, status, failures);
         return FALSE;
     }
+    if (notify.Suppressed) return FALSE;
     if (!PairInThisPass) Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
     return TRUE;
 }
@@ -3336,18 +3433,21 @@ static void WddmVSyncDpcTick(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PV
     InterlockedExchange64(&wddm->RingGapLastVsyncQpc, wddm->VSyncLast.QuadPart);   // C48: the software source
     InterlockedIncrement(&wddm->RingGapVsyncStampsTimer);   // 62.5 Hz, a different grid from the hardware vblank
     InterlockedIncrement(&wddm->VSyncTicks);
-    // ControlInterrupt has not asked for CRTC_VSYNC.
-    if (!wddm->VSyncEnabled) return;
+    // ControlInterrupt/ControlInterrupt2 disabled CRTC_VSYNC; still drain any owed next-VSync flip (BD-439).
+    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(wddm)) return;
 
     RtlZeroMemory(&data, sizeof(data));
     data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
     data.CrtcVsync.VidPnTargetId = wddm->VSyncTargetId;
     if (!WddmReadCompletedPrimary(device, wddm, &data.CrtcVsync.PhysicalAddress, NULL)) return;
     data.CrtcVsync.PhysicalAdapterMask = 0;     // not in a link, so Flags.ValidPhysicalAdapterMask stays 0 too
-    InterlockedIncrement(&wddm->VSyncReports);
     // C50: a CRTC_VSYNC report is a DxgkCbNotifyInterrupt call too, and it owes the same pairing. This one is made
     // from the timer's own DPC, with no WddmDpc behind it, so WddmReport queues the dxgkrnl DPC that pairs it.
-    if (WddmReport(device, &data, FALSE)) WddmPairingReport(wddm, TRUE);
+    if (WddmReport(device, &data, FALSE))
+    {
+        InterlockedIncrement(&wddm->VSyncReports);
+        WddmPairingReport(wddm, TRUE);
+    }
 }
 
 // Progress record around the tick, outside it so that none of its early returns can skip the exit (hang.c).
@@ -3460,7 +3560,8 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
     if (InterlockedExchange(&Device->DcnVsyncAcked, 0) == 0) return;
     WddmRingGapVsync(wddm);             // C48: the vblank happened, whatever this function decides to report
     if (WddmStopping(wddm)) return;
-    if (!wddm->VSyncEnabled) return;
+    // BD-439: fast-path hint; never drop an owed next-VSync flip while VSyncEnabled is 0.
+    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(wddm)) return;
 
     RtlZeroMemory(&data, sizeof(data));
     data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
@@ -3477,6 +3578,9 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
         ULONGLONG scanned;
         LONG generation;
         InterlockedIncrement(&Device->DcnVsyncDeferred); // completion deferred, not necessarily the vblank
+        // BD-439: while CRTC_VSYNC is disabled, only a retiring flip report wakes dxgkrnl; wait for the next
+        // vblank once the pending flip latches instead of emitting a non-retiring old-buffer interrupt.
+        if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0)) return;
         generation = InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0);
         if (generation & 1)
         {
@@ -3511,12 +3615,12 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
         StartHealthCompleted(Device,completedSequence);
     }
     data.CrtcVsync.PhysicalAdapterMask = 0;
-    InterlockedIncrement(&wddm->VSyncReports);
     // C50: counted like any other report. Bc250DpcRoutine calls WddmDpc right after this, so in practice the
     // pairing happens in this very pass; PairInThisPass stays FALSE because that ordering belongs to pnp.c, not
     // here, and one extra dxgkrnl DPC a vblank is 62 a second.
     if (WddmReport(Device, &data, FALSE))
     {
+        InterlockedIncrement(&wddm->VSyncReports);
         WddmPairingReport(wddm, TRUE);
         if (software) InterlockedIncrement(&wddm->OwedRetired);
     }
@@ -4008,27 +4112,29 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      p->Dst.Bottom);
         }
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    // BD-223: the scaled plane, with the shape writes of dcn.c. Verdicts with no count are left out.
+    // BD-223: the scaled plane, with the shape and requestor writes of dcn.c. Verdicts with no count are left out.
     {
         const BC250_DEVICE* device = Wddm->Device;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         ULONG v;
         GuardLog("wddm summary: scaled plane 0x%lX checks off %ld sets %ld scaled %ld refused %ld unapproved %ld",
                  Wddm->ScaledPlane, Wddm->PlaneChecksOff, Wddm->PlaneSets, Wddm->PlaneSetsScaled,
                  Wddm->PlaneSetsRefused, Wddm->PlaneSetsUnapproved);
-        if (device != NULL)
-            GuardLog("wddm summary: plane shape writes %ld restores %ld failures %ld mode stamp %ld",
-                     device->DcnPlaneShapeWrites, device->DcnPlaneShapeRestores, device->DcnPlaneShapeFailures,
-                     device->DcnPlaneModeStamp);
-        if (device != NULL)
-            GuardLog("wddm summary: plane requestor writes %ld restores %ld dropped %ld",
-                     device->DcnPlaneRequestorWrites, device->DcnPlaneRequestorRestores,
-                     device->DcnPlaneRequestorDropped);
         for (v = 0; v < BC250_PLANE_VERDICTS; v++)
             if (Wddm->PlaneChecks[v])
                 GuardLog("wddm summary: plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->PlaneChecks[v]);
-    }
+#else
+        GuardLog("wddm summary: scaled plane 0x%lX", Wddm->ScaledPlane);
 #endif
+        if (device != NULL) {
+            GuardLog("wddm summary: plane shape writes %ld restores %ld failures %ld mode stamp %ld",
+                     device->DcnPlaneShapeWrites, device->DcnPlaneShapeRestores, device->DcnPlaneShapeFailures,
+                     device->DcnPlaneModeStamp);
+            GuardLog("wddm summary: plane requestor writes %ld restores %ld dropped %ld",
+                     device->DcnPlaneRequestorWrites, device->DcnPlaneRequestorRestores,
+                     device->DcnPlaneRequestorDropped);
+        }
+    }
     {
         ULONG v;
         // Check3's scaled planes: the approvals, the refusals of the scaled-plane rule, and its verdicts.
@@ -4156,9 +4262,9 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
     GuardLog("wddm summary: last blit reading %ld, %ldx%ld pitch %ld, %ld rectangles, source physical 0x%llX",
              Wddm->BlitReadingLast, Wddm->BlitWidthLast, Wddm->BlitHeightLast, Wddm->BlitPitchLast,
              Wddm->BlitSubRectsLast, (ULONGLONG)Wddm->BlitSourceLast);
-    GuardLog("wddm summary: vsync %s, %ld ticks, %ld reported to dxgkrnl",
-             Wddm->VSyncEnabled ? "enabled" : "not enabled by ControlInterrupt", Wddm->VSyncTicks,
-             Wddm->VSyncReports);
+    GuardLog("wddm summary: vsync %s, %ld ticks, %ld reported, %ld owed-while-off",
+             InterlockedCompareExchange(&Wddm->VSyncEnabled, 0, 0) ? "enabled" : "not enabled by ControlInterrupt",
+             Wddm->VSyncTicks, Wddm->VSyncReports, Wddm->VSyncOwedWhileDisabled);
     // ADR 0011 point 3 step 3 (0.7.24): VidPn flip gate. Every counter here stays 0 with EnableVidPnFlip
     // closed, same convention as the node 1 line above.
     GuardLog("wddm summary: visibility calls %ld source 0x%08X requested %u status 0x%08X current %u",
@@ -4684,21 +4790,29 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
             GuardLog("wddm: plane formats %s", Device->DcnPlaneFormats ? "on" :
                      formats ? "off (firmware format not decoded)" : "off (EnableScanoutPlaneFormats 0)");
         }
-        // BD-223: LabScaledPlane, read once at DriverEntry (guard.c), absent = 0. The plane needs the flip path and the
-        // scan-out rule, so it follows the DirectFlip handshake: a closed handshake closes it too. The line gives the
-        // stored value (WddmScaledPlaneLatch, masked) and the raw selector, so an unknown bit shows as the difference.
+        // BD-223 Part S: single-plane scaled MPO3 follows the DirectFlip handshake, the per-IP table
+        // (Bc250DcnCapsScaledPlane0), and the start's WDDM level (2.1+ for MPO3 DDIs, 2.2+ for stretch caps).
+        // In the lab flavour, an explicit LabScaledPlane REG_DWORD (including 0) overrides the release default.
         {
+            const BOOLEAN ipProven = Bc250DcnCapsScaledPlane0(Bc250DcnCapsForPciId(Device->PciId)) != 0 ? TRUE : FALSE;
             ULONG raw = 0;
+            BOOLEAN rawSet = FALSE;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
             raw = GuardLabScaledPlane();
+            rawSet = GuardLabScaledPlaneSet();
 #endif
-            wddm->ScaledPlane = WddmScaledPlaneStart(raw, wddm->DirectFlipHandshake ? TRUE : FALSE);
+            wddm->ScaledPlane = WddmScaledPlaneStart(raw, rawSet, wddm->DirectFlipHandshake ? TRUE : FALSE,
+                                                     ipProven, Device->WddmLevel);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX, handshake %u)", wddm->ScaledPlane, raw,
-                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0));
+            GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX set %u, handshake %u, ip %u, lvl 0x%lX)",
+                     wddm->ScaledPlane, raw, (ULONG)(rawSet ? 1 : 0), (ULONG)(wddm->DirectFlipHandshake ? 1 : 0),
+                     (ULONG)(ipProven ? 1 : 0), Device->WddmLevel);
             if ((wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) &&
                 !(WddmMpoFlags(wddm->ScaledPlane, Device->WddmLevel) & BC250_SCANOUT_CAPS_MPO_PLANE1))
                 GuardLog("wddm: scaled plane bit 2 clamped at level 0x%lX: 1 plane, the count of the caps DDI", Device->WddmLevel);
+#else
+            GuardLog("wddm: scaled plane 0x%lX (handshake %u, ip %u, level 0x%lX)", wddm->ScaledPlane,
+                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0), (ULONG)(ipProven ? 1 : 0), Device->WddmLevel);
 #endif
         }
     }
@@ -5116,24 +5230,28 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device)
         KeReleaseSpinLock(&wddm->Lock,irql);
         return STATUS_INVALID_DEVICE_STATE;
     }
-    // Notification intent survives suspend. Hardware blanking does not mean
-    // timing stopped; leave pixels black until the OS supplies its first frame.
-    if (wddm->VSyncEnabled && Device->VidPnFlipEnabled)
-        status=DcnVsyncEnable(Device,TRUE);
-    if (NT_SUCCESS(status)) {
-        wddm->VSyncLast=KeQueryPerformanceCounter(&wddm->VSyncFrequency);
-        wddm->RetainedPowerPause=FALSE;
-        wddm->Stopping=FALSE;
-        wddm->PowerLostWork=0;
-        if (wddm->VSyncEnabled && !Device->VidPnFlipEnabled) {
-            due.QuadPart=-((LONGLONG)BC250_WDDM_VSYNC_MS*10000);
-            wddm->VSyncArmed=TRUE;
-            KeSetTimerEx(&wddm->VSyncTimer,due,BC250_WDDM_VSYNC_MS,&wddm->VSyncDpc);
+    // Notification intent survives suspend, and an owed next-VSync flip surviving a forced pause also needs
+    // an armed VSync source to retire it (BD-439). Hardware blanking does not mean timing stopped; leave
+    // pixels black until the OS supplies its first frame.
+    {
+        const BOOLEAN armVsync = (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0) || WddmHasOwedFlip(wddm);
+        if (armVsync && Device->VidPnFlipEnabled)
+            status=DcnVsyncEnable(Device,TRUE);
+        if (NT_SUCCESS(status)) {
+            wddm->VSyncLast=KeQueryPerformanceCounter(&wddm->VSyncFrequency);
+            wddm->RetainedPowerPause=FALSE;
+            wddm->Stopping=FALSE;
+            wddm->PowerLostWork=0;
+            if (armVsync && !Device->VidPnFlipEnabled) {
+                due.QuadPart=-((LONGLONG)BC250_WDDM_VSYNC_MS*10000);
+                wddm->VSyncArmed=TRUE;
+                KeSetTimerEx(&wddm->VSyncTimer,due,BC250_WDDM_VSYNC_MS,&wddm->VSyncDpc);
+            }
+            // The forced pause removed the DPCs that owed a report or a paging drain: they run again now.
+            if (lost & (BC250_POWER_BUSY_REPORT|BC250_POWER_BUSY_COMPLETION|BC250_POWER_BUSY_PREEMPTION|
+                        BC250_POWER_BUSY_REFUSAL|BC250_POWER_BUSY_GFX_DEFERRED|BC250_POWER_BUSY_COMPUTE_DEFER))
+                KeInsertQueueDpc(&wddm->ReportDpc,NULL,NULL);
         }
-        // The forced pause removed the DPCs that owed a report or a paging drain: they run again now.
-        if (lost & (BC250_POWER_BUSY_REPORT|BC250_POWER_BUSY_COMPLETION|BC250_POWER_BUSY_PREEMPTION|
-                    BC250_POWER_BUSY_REFUSAL|BC250_POWER_BUSY_GFX_DEFERRED|BC250_POWER_BUSY_COMPUTE_DEFER))
-            KeInsertQueueDpc(&wddm->ReportDpc,NULL,NULL);
     }
     KeReleaseSpinLock(&wddm->Lock,irql);
     if (NT_SUCCESS(status) && (lost & BC250_POWER_BUSY_PAGING_QUEUED)) WddmRequeuePagingDrain(wddm);
@@ -5749,18 +5867,15 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // job "WDDM2.4 Mandatory Caps" requires the bit at 2.4 or later. Bc250WddmPresent answers such a call without a
     // context (present_contextless.h has the contract and its sources). Below 2.4 dxgkrnl does not read MiscCaps.
     caps->MiscCaps.SupportContextlessPresent = Bc250ContextlessPresentCap(Device->WddmLevel);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    // BD-223: MaxOverlayPlanes counts the primary, so 1 is plane 0 alone (LabScaledPlane bit 2 asks 2 below level 2.2, a
-    // lab question; Check still refuses a second plane). The count is the trailer's (WddmMpoFlags), which the front
-    // reports too. No MPO immediate-flip cap, and MaxQueuedMultiPlaneOverlayFlipVSync stays 0 as it was at
-    // WDDMVersion 2.0: no dxgkrnl check found asks for it at 2.9, so the WHCP queue-depth item (WDDM21.FlipQueueLatency)
-    // belongs to the MPO work (BD-223), not to the WDDMVersion change.
+    // BD-223 Part S: MaxOverlayPlanes counts the primary, so 1 is plane 0 alone (in the lab flavour, LabScaledPlane
+    // bit 2 asks 2 below level 2.2; release never sets MPO_PLANE1 and always reports 1). The count is the trailer's
+    // (WddmMpoFlags), which the front reports too. No MPO immediate-flip cap, and MaxQueuedMultiPlaneOverlayFlipVSync
+    // stays 0 as it was at WDDMVersion 2.0.
     if (Device->Wddm && (((BC250_WDDM*)Device->Wddm)->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
         caps->SupportMultiPlaneOverlay = TRUE;
         caps->MaxOverlayPlanes = bc250_scanout_mpo_planes(WddmMpoFlags(((BC250_WDDM*)Device->Wddm)->ScaledPlane,
                                                                         Device->WddmLevel));
     }
-#endif
     caps->InterruptMessageNumber = 0;                   // the INF asks for one MSI message, so it is message 0 (M38)
 
     // Kernel-mode GDI acceleration: every one of these is a "cannot", and they have to be said out loud, because a
@@ -5847,10 +5962,13 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
 
 
     // "MultiEngineAware means the driver supports contexts", which a GpuMmu driver must; PreemptionAware needs it
-    // set or adapter initialization is halted. A packet scheduler that owns the ring can honestly promise not to
-    // start packets it has not written yet, which is what DMA_BUFFER_BOUNDARY claims, and claiming NONE invites
-    // the TDR reset loop. LowIrqlPreemptCommand because stage A's PreemptCommand touches nothing.
+    // set or adapter initialization is halted. VSyncPowerSaveAware (BD-439) is paired with DxgkDdiControlInterrupt2
+    // so the OS can disable idle VSync notifications while keeping phase and draining owed flips. A packet scheduler
+    // that owns the ring can honestly promise not to start packets it has not written yet, which is what
+    // DMA_BUFFER_BOUNDARY claims, and claiming NONE invites the TDR reset loop. LowIrqlPreemptCommand because stage
+    // A's PreemptCommand touches nothing.
     caps->SchedulingCaps.MultiEngineAware = 1;
+    caps->SchedulingCaps.VSyncPowerSaveAware = 1;
     caps->SchedulingCaps.PreemptionAware = 1;
     caps->SchedulingCaps.LowIrqlPreemptCommand = 1;
     caps->PreemptionCaps.GraphicsPreemptionGranularity = D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY;
@@ -6197,13 +6315,11 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             // BD-223 step R3: this parser admits the scan-out record of a displayable surface
             // (surface_resource_private.h). A version answer, so both flavours say it, and only with DIRECT_FLIP.
             if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) scanout.flags |= BC250_SCANOUT_CAPS_DISPLAYABLE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            // BD-223 (docs/design/mpo.md): the user-mode half of the MPO contract follows DRIVERCAPS
-            // SupportMultiPlaneOverlay (WddmDriverCaps), with the same plane count: MPO_PLANE1 goes with
-            // LabScaledPlane bit 2, which reports two planes as a lab question while no second pipe scans out (below
-            // level 2.2 only: the planes clamp of WddmMpoFlags).
-            scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
-#endif
+            // BD-223 Part S (docs/design/mpo.md): the user-mode half of the MPO contract follows DRIVERCAPS
+            // SupportMultiPlaneOverlay (WddmDriverCaps), with the same plane count, and rides only with DIRECT_FLIP
+            // so BD-247 rotation closes both together. Release never emits MPO_PLANE1.
+            if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)
+                scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
             scanout.post_width = (unsigned int)DisplaySourceWidth(device);
             scanout.post_height = (unsigned int)DisplaySourceHeight(device);
             RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+BC250_SCANOUT_CAPS_OFFSET,
@@ -10029,14 +10145,6 @@ static VOID Bc250WddmSetStablePowerState(_In_ const HANDLE hAdapter, _In_ const 
 
 static LONG volatile g_CalibrateFallbackLogged;     // the QPC stand-in below is logged once per driver load
 
-static int CalibrateRead(void* Context, unsigned long Offset, unsigned long* Value)
-{
-    ULONG value = 0;
-    NTSTATUS status = MmioRead((const BC250_DEVICE*)Context, Offset, &value);
-    *Value = value;
-    return NT_SUCCESS(status) ? 0 : 1;
-}
-
 static unsigned long long CalibrateCpu(void* Context)
 {
     UNREFERENCED_PARAMETER(Context);
@@ -12949,13 +13057,11 @@ static void WddmMpoCapsFactor(_Out_ float* Factor, _In_ ULONG Bits)
 // BD-223: the two caps DDIs of the WDDM 2.2 and later contract. From 2.2 the graphics kernel takes the multiplane
 // overlay capabilities from the kernel driver "rather than the user mode DDIs" (shared/d3dkmddi.h,
 // DXGKDDI_GETMULTIPLANEOVERLAYCAPS and DXGKDDI_GETPOSTCOMPOSITIONCAPS; the WDK pages of both).
-// The answers describe what the check admits today, not what the hardware could do later: Check3 takes exactly one
-// plane, plane 0, in the mode's own geometry, with identity rotation, no flip, no alpha blend and the sRGB colour
-// space (Bc250Mpo3PlaneVerdict, driver/kmd/mpo3_track.h). One plane means MaxPlanes 1, because that count includes
-// the primary, and the count never comes from the selector. No scaling means a stretch and a shrink factor of 1.0
-// and no stretch or filter cap bit. The lab flavour answers the stretch caps of the contract header only when the
-// lab bit BC250_WDDM_SCALED_PLANE_STRETCH_CAPS asks for them, and the release flavour never offers them. wddm-b4 lifts
-// the limits when plane 0 scaling lands.
+// Check3 takes one plane, plane 0, in the mode's geometry or in an approved scaled plane-0 shape when
+// wddm->ScaledPlane has BC250_WDDM_SCALED_PLANE_CHECK, with identity rotation, no flip, no alpha blend and the sRGB
+// colour space (Bc250Mpo3PlaneVerdict, driver/kmd/mpo3_track.h). One plane means MaxPlanes 1, because that count
+// includes the primary, and the count never comes from a selector. Stretch caps (StretchRGB, filters, 16.0 and 4.0)
+// follow BC250_WDDM_SCALED_PLANE_STRETCH_CAPS in both flavours.
 static volatile LONG g_MpoCapsCalls;
 static DXGKDDI_GETMULTIPLANEOVERLAYCAPS Bc250WddmGetMultiplaneOverlayCaps;
 static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
@@ -12970,9 +13076,7 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
     // One display source owns the overlay pipeline (docs/design/mpo.md, The hardware). Any other source is a
     // request this adapter cannot answer, and the set-address flip of the same family refuses it the same way.
     if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     if (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS) stretch = 1;
-#endif
     RtlZeroMemory(&pCaps->OverlayCaps, sizeof(pCaps->OverlayCaps));
     pCaps->MaxPlanes = 1u;
     pCaps->MaxRGBPlanes = 1u;
@@ -13467,9 +13571,8 @@ static NTSTATUS Bc250WddmPostMultiPlaneOverlayPresent(_In_ const HANDLE hAdapter
 #include "wddm_mpo_group.inc"   // WddmMpo3CheckGroup (BD-223 Part Y), outside the block that the flip test extracts
 #endif
 
-static DXGKDDI_CONTROLINTERRUPT Bc250WddmControlInterrupt;
-static NTSTATUS Bc250WddmControlInterrupt(_In_ const HANDLE hAdapter, _In_ const DXGK_INTERRUPT_TYPE InterruptType,
-                                          _In_ BOOLEAN EnableInterrupt)
+static NTSTATUS WddmControlInterruptCommon(_In_ const HANDLE hAdapter, _In_ const DXGK_INTERRUPT_TYPE InterruptType,
+                                           _In_ BOOLEAN EnableInterrupt)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm = WddmOf(hAdapter);
@@ -13478,13 +13581,12 @@ static NTSTATUS Bc250WddmControlInterrupt(_In_ const HANDLE hAdapter, _In_ const
     switch (InterruptType)
     {
     case DXGK_INTERRUPT_CRTC_VSYNC:
-        // The only knob stage A has: the timer keeps its phase either way, but reports only while this is on.
-        // Enabling it also starts the timer, because this is not only the flip path - a bare
-        // D3DKMTWaitForVerticalBlankEvent enables the VSync without any flip ever being queued, and would
-        // otherwise wait on a timer nothing had armed.
+        // The timer or OTG0 hardware VSync stays armed on disable so phase is preserved and an owed
+        // DIRQL flip always has a vblank to retire it (BD-439). Enabling it also arms the source so
+        // D3DKMTWaitForVerticalBlankEvent works before any flip is queued.
         if (wddm != NULL)
         {
-            wddm->VSyncEnabled = EnableInterrupt;
+            InterlockedExchange(&wddm->VSyncEnabled, EnableInterrupt ? 1 : 0);
             WddmVSyncControlNote(wddm, EnableInterrupt);
             if (EnableInterrupt) WddmVSyncArm(device, TRUE);
         }
@@ -13493,11 +13595,77 @@ static NTSTATUS Bc250WddmControlInterrupt(_In_ const HANDLE hAdapter, _In_ const
         // Always on and not ours to switch off: a submission is completed whether or not anyone asked for it.
         break;
     default:
-        status = STATUS_NOT_SUPPORTED;      // and which types are asked for is stage A evidence
+        // WDK DxgkDdiControlInterrupt / DxgkDdiControlInterrupt2: unsupported interrupt types return
+        // STATUS_NOT_IMPLEMENTED (BD-439).
+        status = STATUS_NOT_IMPLEMENTED;
         break;
     }
+    return status;
+}
+
+static DXGKDDI_CONTROLINTERRUPT Bc250WddmControlInterrupt;
+static NTSTATUS Bc250WddmControlInterrupt(_In_ const HANDLE hAdapter, _In_ const DXGK_INTERRUPT_TYPE InterruptType,
+                                          _In_ BOOLEAN EnableInterrupt)
+{
+    BC250_WDDM* wddm = WddmOf(hAdapter);
+    NTSTATUS status = WddmControlInterruptCommon(hAdapter, InterruptType, EnableInterrupt);
+
     if (WddmFirstCalls(wddm, WddmDdiControlInterrupt))
         GuardLog("wddm: ControlInterrupt type %u %s -> 0x%08X", (ULONG)InterruptType, EnableInterrupt ? "on" : "off",
+                 status);
+    return status;
+}
+
+static DXGKDDI_CONTROLINTERRUPT2 Bc250WddmControlInterrupt2;
+static NTSTATUS Bc250WddmControlInterrupt2(_In_ const HANDLE hAdapter,
+                                           _In_ const DXGKARG_CONTROLINTERRUPT2 InterruptControl)
+{
+    BC250_WDDM* wddm = WddmOf(hAdapter);
+    NTSTATUS status;
+
+    switch (InterruptControl.InterruptType)
+    {
+    case DXGK_INTERRUPT_CRTC_VSYNC:
+        switch (InterruptControl.CrtcVsyncState)
+        {
+        case DXGK_VSYNC_ENABLE:
+            status = WddmControlInterruptCommon(hAdapter, InterruptControl.InterruptType, TRUE);
+            break;
+        case DXGK_VSYNC_DISABLE_KEEP_PHASE:
+        case DXGK_VSYNC_DISABLE_NO_PHASE:
+            // Keep OTG0 hardware VSync armed on both disable states (WDK permits keeping hardware active
+            // for internal driver needs): preserves phase and guarantees owed DIRQL flips retire (BD-439).
+            status = WddmControlInterruptCommon(hAdapter, InterruptControl.InterruptType, FALSE);
+            break;
+        default:
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        break;
+    case DXGK_INTERRUPT_DMA_COMPLETED:
+        switch (InterruptControl.InterruptState)
+        {
+        case DXGK_INTERRUPT_ENABLE:
+            status = WddmControlInterruptCommon(hAdapter, InterruptControl.InterruptType, TRUE);
+            break;
+        case DXGK_INTERRUPT_DISABLE:
+            status = WddmControlInterruptCommon(hAdapter, InterruptControl.InterruptType, FALSE);
+            break;
+        default:
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        break;
+    default:
+        status = WddmControlInterruptCommon(hAdapter, InterruptControl.InterruptType, FALSE);
+        break;
+    }
+    if (WddmFirstCalls(wddm, WddmDdiControlInterrupt2))
+        GuardLog("wddm: ControlInterrupt2 type %u state %lu -> 0x%08X",
+                 (ULONG)InterruptControl.InterruptType,
+                 InterruptControl.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC
+                     ? (ULONG)InterruptControl.CrtcVsyncState
+                     : (ULONG)InterruptControl.InterruptState,
                  status);
     return status;
 }
@@ -13709,9 +13877,12 @@ C_ASSERT(sizeof(DRIVER_INITIALIZATION_DATA) ==
          FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetInterruptTargetPresentId) + sizeof(PVOID));
 #define BC250_WDDM_TABLE_TAIL_START \
     (FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetVideoProtectedRegion) + sizeof(PVOID))
-// GetChildContainerId is a WDDM 1.2 member and this table fills it (step 4 of DP audio), so it has to sit before
-// that tail, or WddmCheckReserved would report it as a member of a version this driver does not declare.
+// GetChildContainerId (WDDM 1.2) and ControlInterrupt2 (WDDM 1.3) sit before the WDDM 2.1 tail, so WddmCheckReserved
+// does not need tail exceptions for them.
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiGetChildContainerId) < BC250_WDDM_TABLE_TAIL_START);
+C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiControlInterrupt2) < BC250_WDDM_TABLE_TAIL_START);
+C_ASSERT(BC250_WDDM_MPO3_DDI_LEVEL == BC250_WDDM_LEVEL_2_1 &&
+         BC250_WDDM_MPO_CAPS_DDI_LEVEL == BC250_WDDM_LEVEL_2_2);
 // UpdateMonitorLinkInfo and the three MPO3 members (BD-307) are the tail members this table fills (stage B4);
 // WddmCheckReserved names them as the exceptions.
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiUpdateMonitorLinkInfo) >= BC250_WDDM_TABLE_TAIL_START);
@@ -13982,9 +14153,11 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     // dxgkrnl refuses SupportKernelModeCommandBuffer without it; no call is expected (Bc250WddmRenderKm).
     Data->DxgkDdiRenderKm = Bc250WddmRenderKm;
     Data->DxgkDdiSetVidPnSourceAddress = Bc250WddmSetVidPnSourceAddress;
-    // The other half of the flip contract. Claiming FlipOnVSyncMmIo without these two leaves dxgkrnl no way to
+    // The other half of the flip contract. Claiming FlipOnVSyncMmIo without these leaves dxgkrnl no way to
     // switch the VSync on and no way to ask where the beam is, and a queued flip is then never retired.
+    // ControlInterrupt2 (WDDM 1.3) pairs with SchedulingCaps.VSyncPowerSaveAware (BD-439).
     Data->DxgkDdiControlInterrupt = Bc250WddmControlInterrupt;
+    Data->DxgkDdiControlInterrupt2 = Bc250WddmControlInterrupt2;
     Data->DxgkDdiGetScanLine = Bc250WddmGetScanLine;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     // BD-223: plane 0 of the multiplane-overlay DDIs, both in the WDDM 2.0 block of the table. dxgkrnl calls them only
@@ -14044,7 +14217,7 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     // Left NULL on purpose: Patch and Render (physical addressing only), QueryCurrentFence, RecommendVidPnTopology,
     // StopCapture, every overlay and multi-plane member but the MPO3 trio above (in the release flavour; BD-223 sets
     // the two MPO2 members in the lab one), LinkDevice, SetDisplayPrivateDriverFormat,
-    // ControlInterrupt2 (WDDM 2.1+), CancelCommand (CancelCommandAware = 0), MapCpuHostAperture and
+    // CancelCommand (CancelCommandAware = 0), MapCpuHostAperture and
     // UnmapCpuHostAperture (no host aperture), SetVideoProtectedRegion, and everything the 2.1-3.1 headers append
     // after SetStablePowerState: the hardware-queue and hardware-scheduling DDIs (no HWS), the native-fence and
     // doorbell DDIs (no native fence, no user-mode submission), the flip-queue DDIs, SetTargetGamma and
@@ -14057,7 +14230,8 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     // ControlEtwLogging,
     // NotifyAcpiEvent, SetPalette, NotifySurpriseRemoval, SetPowerComponentFState,
     // PowerRuntimeControlRequest and PowerRuntimeSetDeviceHandle stay NULL exactly as they are in the
-    // display-only table today. ControlInterrupt, GetScanLine and GetChildContainerId are **not** in this list
-    // any more: the flip path above sets the first two, and step 4 of DP audio sets the third. Nor are the per-engine TDR set, CollectDbgInfo and SetStablePowerState (0.7.4).
+    // display-only table today. ControlInterrupt, ControlInterrupt2, GetScanLine and GetChildContainerId are **not**
+    // in this list any more: the flip path above sets the first three, and step 4 of DP audio sets the fourth. Nor are
+    // the per-engine TDR set, CollectDbgInfo and SetStablePowerState (0.7.4).
     WddmCheckReserved(Data);
 }

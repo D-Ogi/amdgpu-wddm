@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="860" height="460" viewBox="0 0 860 460" role="img" aria-label="Kernel-mode DDI: 68 of 147 slots done (46.26%), applicable 61 of 77 (79.22%)" font-family="-apple-system,BlinkMacSystemFont,&#x27;Segoe UI&#x27;,&#x27;Noto Sans&#x27;,Helvetica,Arial,sans-serif">
-<title>Kernel-mode DDI: 68 of 147 slots done (46.26%), applicable 61 of 77 (79.22%)</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="460" viewBox="0 0 860 460" role="img" aria-label="Kernel-mode DDI: 69 of 147 slots done (46.94%), applicable 62 of 77 (80.52%)" font-family="-apple-system,BlinkMacSystemFont,&#x27;Segoe UI&#x27;,&#x27;Noto Sans&#x27;,Helvetica,Arial,sans-serif">
+<title>Kernel-mode DDI: 69 of 147 slots done (46.94%), applicable 62 of 77 (80.52%)</title>
 <defs><pattern id="newer" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#0d1117"/><rect width="2" height="5" fill="#3d444d"/></pattern><pattern id="optional" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="4" fill="#3d444d"/><circle cx="2" cy="2" r="0.9" fill="#9198a1"/></pattern><pattern id="na" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#0d1117"/><path d="M0 0L6 6M6 0L0 6" stroke="#30363d" stroke-width="1"/></pattern></defs>
 <rect x="0.5" y="0.5" width="859" height="459" rx="6" fill="#161b22" stroke="#30363d"/>
-<text x="10" y="22" font-size="16" font-weight="600" fill="#e6edf3">Kernel-mode DDI: 68 of 147 slots done (46.26%), applicable 61 of 77 (79.22%)</text>
+<text x="10" y="22" font-size="16" font-weight="600" fill="#e6edf3">Kernel-mode DDI: 69 of 147 slots done (46.94%), applicable 62 of 77 (80.52%)</text>
 <text x="10" y="39" font-size="12" fill="#9198a1">DRIVER_INITIALIZATION_DATA, WDK 10.0.26100, counted up to WDDM 2.9. Done: WddmBuildTable sets the slot to a function that does work.</text>
 <rect x="11.5" y="47.5" width="219.76" height="327" rx="3" fill="#161b22" stroke="#30363d"/>
 <g><title>Scheduling and submission: 12/32, applicable 12/15, and 16 newer than WDDM 2.9 (not targeted yet)</title>
@@ -204,15 +204,15 @@
 </g>
 <text x="662.58" y="197.07" font-size="12" font-weight="600" fill="#e6edf3" stroke="#0d1117" stroke-width="3" stroke-linejoin="round" paint-order="stroke">Recovery and diagnostics 6/13</text>
 <rect x="656.58" y="298.93" width="113.95" height="75.57" rx="3" fill="#161b22" stroke="#30363d"/>
-<g><title>Interrupt: 3/6, applicable 3/4</title>
+<g><title>Interrupt: 4/6, applicable 4/4</title>
 <rect x="658.58" y="300.93" width="36.65" height="35.79" fill="#2ea043" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiInterruptRoutine: done - returns the answer. Applicable: In the minimum DDI set that the docs require even of a compute-only (MCDM) driver. A full graphics driver needs it too.</title></rect>
 <rect x="695.23" y="300.93" width="36.65" height="35.79" fill="#2ea043" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiDpcRoutine: done - does work. Applicable: In the minimum DDI set that the docs require even of a compute-only (MCDM) driver. A full graphics driver needs it too.</title></rect>
-<rect x="731.88" y="300.93" width="36.65" height="35.79" fill="#2ea043" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiControlInterrupt: done - does work. Applicable: VSync interrupt control for flips: FlipOnVSyncMmIo is mandatory from WDDM 1.2.</title></rect>
-<rect x="658.58" y="336.71" width="36.65" height="35.79" fill="#3d444d" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiControlInterrupt2: missing - NULL in WddmBuildTable. Applicable: VSync control of WDDM 1.3 and later. The OS uses it when the driver does not implement ControlInterrupt3.</title></rect>
+<rect x="731.88" y="300.93" width="36.65" height="35.79" fill="#2ea043" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiControlInterrupt: done - forwards to WddmControlInterruptCommon: does work. Applicable: VSync interrupt control for flips: FlipOnVSyncMmIo is mandatory from WDDM 1.2.</title></rect>
+<rect x="658.58" y="336.71" width="36.65" height="35.79" fill="#2ea043" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiControlInterrupt2: done - forwards to WddmControlInterruptCommon: does work. Applicable: VSync control of WDDM 1.3 and later. The OS uses it when the driver does not implement ControlInterrupt3.</title></rect>
 <rect x="695.23" y="336.71" width="36.65" height="35.79" fill="url(#optional)" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiControlInterrupt3: missing - NULL in WddmBuildTable. Optional: Independent VidPn VSync: optional. A WDDM 2.7 driver without it opts out.</title></rect>
 <rect x="731.88" y="336.71" width="36.65" height="35.79" fill="url(#optional)" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiSetInterruptTargetPresentId: missing - NULL in WddmBuildTable. Optional: Hardware flip queue: an optional display feature, used only when the driver opts in.</title></rect>
 </g>
-<text x="662.58" y="314.93" font-size="12" font-weight="600" fill="#e6edf3" stroke="#0d1117" stroke-width="3" stroke-linejoin="round" paint-order="stroke">Interrupt 3/6</text>
+<text x="662.58" y="314.93" font-size="12" font-weight="600" fill="#e6edf3" stroke="#0d1117" stroke-width="3" stroke-linejoin="round" paint-order="stroke">Interrupt 4/6</text>
 <rect x="773.53" y="298.93" width="74.97" height="75.57" rx="3" fill="#161b22" stroke="#30363d"/>
 <g><title>Content protection: 0/4, applicable 0/0</title>
 <rect x="775.53" y="300.93" width="35.48" height="35.79" fill="url(#optional)" stroke="#161b22" stroke-width="0.75"><title>DxgkDdiSetVideoProtectedRegion: missing - NULL in WddmBuildTable. Optional: Content protection: an optional feature.</title></rect>

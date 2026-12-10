@@ -15,10 +15,26 @@ typedef int KIRQL;
 typedef int64_t LONGLONG;
 typedef int64_t LONG64;
 typedef struct {LONGLONG QuadPart;} LARGE_INTEGER;
-typedef struct {int Lock,Stopping,VSyncArmed,VSyncTimer,VSyncDpc;long VSyncTicks;BOOLEAN VSyncEnabled;} BC250_WDDM;
+typedef struct {int Lock,Stopping,VSyncArmed,VSyncTimer,VSyncDpc;long VSyncTicks;volatile long VSyncEnabled;} BC250_WDDM;
 /* d3dkmddi.h values, SDK 10.0.26100.0: the only two types the DDI answers, plus one it must refuse. */
 typedef enum {DXGK_INTERRUPT_DMA_COMPLETED=1,DXGK_INTERRUPT_CRTC_VSYNC=3,
               DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY=7} DXGK_INTERRUPT_TYPE;
+typedef enum {DXGK_INTERRUPT_ENABLE=0,DXGK_INTERRUPT_DISABLE=1} DXGK_INTERRUPT_STATE;
+typedef enum {DXGK_VSYNC_ENABLE=0,DXGK_VSYNC_DISABLE_KEEP_PHASE=1,DXGK_VSYNC_DISABLE_NO_PHASE=2} DXGK_CRTC_VSYNC_STATE;
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable:4201)
+#endif
+typedef struct {
+    DXGK_INTERRUPT_TYPE InterruptType;
+    union {
+        DXGK_INTERRUPT_STATE InterruptState;
+        DXGK_CRTC_VSYNC_STATE CrtcVsyncState;
+    };
+} DXGKARG_CONTROLINTERRUPT2;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 typedef struct { unsigned VidPnSourceId;BOOLEAN Visible;} DXGKARG_SETVIDPNSOURCEVISIBILITY;
 typedef struct {struct {unsigned PathPowerTransition,PathPoweredOff;} Flags;} DXGKARG_COMMITVIDPN;
 /* VISIBILITY_EVENT_TYPE */
@@ -54,6 +70,7 @@ typedef struct {
 #define NT_SUCCESS(s) ((s)>=0)
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001u)
+#define STATUS_NOT_IMPLEMENTED ((NTSTATUS)0xC0000002u)
 #define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3u)
 #define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000Du)
 #define STATUS_IO_TIMEOUT ((NTSTATUS)0xC00000B5u)
@@ -166,7 +183,7 @@ static NTSTATUS MmioDcnWriteEx(const BC250_DEVICE*d,ULONG reg,ULONG value,BOOLEA
     return STATUS_SUCCESS;
 }
 /* The DDI entry logs through these two; the log itself is out of scope here, the call count is not. */
-typedef enum {WddmDdiControlInterrupt} BC250_WDDM_DDI;
+typedef enum {WddmDdiControlInterrupt,WddmDdiControlInterrupt2} BC250_WDDM_DDI;
 static BC250_WDDM* WddmOf(const HANDLE hAdapter)
 {
     const BC250_DEVICE* device=(const BC250_DEVICE*)hAdapter;
@@ -331,7 +348,7 @@ int main(void)
     CHECK(!w.VSyncEnabled && w.VSyncArmed && model.arms==arms+1);
     CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_DMA_COMPLETED,FALSE)==STATUS_SUCCESS);
     CHECK(!w.VSyncEnabled && w.VSyncArmed && model.arms==arms+1);
-    CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY,TRUE)==STATUS_NOT_SUPPORTED);
+    CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY,TRUE)==STATUS_NOT_IMPLEMENTED);
     CHECK(!w.VSyncEnabled && model.arms==arms+1);
     CHECK(Bc250WddmControlInterrupt(NULL,DXGK_INTERRUPT_CRTC_VSYNC,TRUE)==STATUS_SUCCESS);
     CHECK(model.arms==arms+1 && model.ddi_calls==4);
@@ -342,6 +359,37 @@ int main(void)
     CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,TRUE)==STATUS_SUCCESS && w.VSyncEnabled);
     CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,FALSE)==STATUS_SUCCESS && !w.VSyncEnabled);
     CHECK(controlNotes==5);
+    // BD-439: DxgkDdiControlInterrupt2 on both software-timer and OTG0 hardware VSync paths.
+    // Neither DISABLE_KEEP_PHASE nor DISABLE_NO_PHASE disarms OTG0 hardware VSync or the software timer.
+    {
+        DXGKARG_CONTROLINTERRUPT2 ctrl;
+        unsigned notes=controlNotes;
+        d.VidPnFlipEnabled=TRUE;d.DcnVsyncArmed=0;w.VSyncEnabled=0;writes=model.writes;
+        ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;ctrl.CrtcVsyncState=DXGK_VSYNC_ENABLE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && w.VSyncEnabled==1 && d.DcnVsyncArmed==1);
+        CHECK(controlNotes==notes+1 && model.writes==writes+1);
+        ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_KEEP_PHASE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && w.VSyncEnabled==0 && d.DcnVsyncArmed==1);
+        CHECK(controlNotes==notes+2 && model.writes==writes+1);
+        ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_NO_PHASE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && w.VSyncEnabled==0 && d.DcnVsyncArmed==1);
+        CHECK(controlNotes==notes+3 && model.writes==writes+1);
+        ctrl.CrtcVsyncState=(DXGK_CRTC_VSYNC_STATE)3;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_INVALID_PARAMETER && w.VSyncEnabled==0 && d.DcnVsyncArmed==1);
+        CHECK(controlNotes==notes+3);
+        ctrl.InterruptType=DXGK_INTERRUPT_DMA_COMPLETED;ctrl.InterruptState=DXGK_INTERRUPT_ENABLE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS);
+        ctrl.InterruptState=DXGK_INTERRUPT_DISABLE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS);
+        ctrl.InterruptState=(DXGK_INTERRUPT_STATE)2;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_INVALID_PARAMETER);
+        ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY;
+        ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_NO_PHASE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_NOT_IMPLEMENTED);
+        ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;ctrl.CrtcVsyncState=DXGK_VSYNC_ENABLE;
+        CHECK(Bc250WddmControlInterrupt2(NULL,ctrl)==STATUS_SUCCESS);
+        d.VidPnFlipEnabled=FALSE;
+    }
     // Startup is a hardware hold even when the presenting path uses CPU copy.
     // An internal surface restore or flip is not an OS visibility request.
     d.VidPnFlipEnabled=FALSE;d.Mmio=&model;d.DcnWriteEnabled=TRUE;

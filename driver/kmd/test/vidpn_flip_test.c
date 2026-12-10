@@ -23,7 +23,11 @@
 #include "dcn_cnvc_color.h"      /* BD-223 Part Y: the planner formats and colour inputs of the group description */
 #include "wddm_mpo_storage.h"    /* BD-223 Part Y: the storage snapshot that the group description reads */
 #include "bc250_scanout_caps.h"  /* BD-223: the stretch and shrink limits the caps DDI answers */
+#include "regs.generated.h"      /* BD-412/BD-439: SMUIO golden TSC offsets */
+#include "gpu_clock.h"           /* BD-412/BD-439: GpuClockRead / GpuClockScale */
+#include "dcn_caps.h"            /* BD-412/BD-439: per-IP display table lookup */
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
+#define BC250_WDDM_REPORTED_LEVEL 0x2900
 typedef int32_t NTSTATUS;
 typedef long LONG;
 typedef unsigned long ULONG;
@@ -45,6 +49,7 @@ typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 #define TEST_DIRQL 5                /* the device's interrupt level: L, and dxgmms2's flip call (facts M904) */
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001u)
+#define STATUS_NOT_IMPLEMENTED ((NTSTATUS)0xC0000002u)
 #define STATUS_ACCESS_DENIED ((NTSTATUS)0xC0000022u)
 #define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000Du)
 #define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3u)
@@ -62,6 +67,15 @@ typedef unsigned DXGK_INTERRUPT_TYPE;
 #define DXGK_INTERRUPT_CRTC_VSYNC 3
 #define DXGK_INTERRUPT_DMA_PAGE_FAULTED 9
 #define DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 10
+typedef enum { DXGK_INTERRUPT_ENABLE=0, DXGK_INTERRUPT_DISABLE=1 } DXGK_INTERRUPT_STATE;
+typedef enum { DXGK_VSYNC_ENABLE=0, DXGK_VSYNC_DISABLE_KEEP_PHASE=1, DXGK_VSYNC_DISABLE_NO_PHASE=2 } DXGK_CRTC_VSYNC_STATE;
+typedef struct {
+    DXGK_INTERRUPT_TYPE InterruptType;
+    union {
+        DXGK_INTERRUPT_STATE InterruptState;
+        DXGK_CRTC_VSYNC_STATE CrtcVsyncState;
+    };
+} DXGKARG_CONTROLINTERRUPT2;
 /* BD-307: DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2 (shared/d3dkmddi.h 10.0.26100 line 780), the payload of the type 10
  * report, with its flags as one UINT. */
 typedef unsigned long DWORD;
@@ -111,6 +125,7 @@ typedef struct {
 #define WddmDdiSetVidPnSourceAddress 0
 #define WddmDdiDestroyAllocation 1
 #define WddmDdiControlInterrupt 2
+#define WddmDdiControlInterrupt2 3
 #define RtlZeroMemory(p,n) memset(p,0,n)
 #define BC250_WDDM_SEGMENT_VRAM 1u
 // DXGK_SETVIDPNSOURCEADDRESS_FLAGS, in the DECLARATION ORDER of the WDK's shared/d3dkmddi.h (10.0.26100,
@@ -343,7 +358,8 @@ typedef struct {
     volatile LONG ScanoutFlipsByFormat[BC250_PLANE_FORMATS];   /* M15.14: written flips by plane format */
     volatile LONGLONG ScanoutObject;
     BOOLEAN ScanoutAdmitGate;       /* EnableScanoutAdmit, absent = on (WddmStart) */
-    int VSyncEnabled;
+    volatile LONG VSyncEnabled;
+    volatile LONG VSyncOwedWhileDisabled;
     unsigned VSyncTargetId;
     /* BD-307: plane 0 of the MPO3 DDIs (wddm.c says what each field is). */
     BC250_MPO3_TRACK Mpo3;
@@ -374,6 +390,8 @@ typedef struct {
     volatile LONG RuntimeDisplayChanged;    /* BD-223: a runtime mode change committed (WddmPlaneRequestOf) */
     volatile LONG CommitBlankPending;
     BC250_WDDM *Wddm;
+    ULONG PciId;
+    volatile ULONG *Mmio;
     // M15.14: the two bases the card address is translated through. The scan-out clause refuses a
     // candidate when either is not page aligned, because the predicate's 4 KiB test is on the card
     // address and the plane is given the physical one.
@@ -447,7 +465,21 @@ static unsigned ReportsOf(LONGLONG address)
 {unsigned n=0,i;for(i=0;i<history_n;i++)n+=history[i]==address;return n;}
 /* BD-307: CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 reports with plane 0 (the last PresentId) and without a plane. */
 static unsigned mpo_reports,mpo_empty,mpo_target;
-static ULONGLONG mpo_id;
+static ULONGLONG mpo_id,mpo_gpu_freq,mpo_gpu_counter;
+/* BD-412 / BD-439: SMUIO golden TSC mock for WddmReadGpuClockDirql inside WddmMpo3Notify. */
+static ULONG tsc_hi,tsc_lo;
+static int tsc_fail;
+static unsigned tsc_mmio_reads;
+static unsigned long long UmdCapsGpuCounterHz(void){return 100000000ull;}
+static NTSTATUS MmioRead(const BC250_DEVICE *d,ULONG offset,ULONG *value)
+{
+    ++tsc_mmio_reads;
+    *value=0;
+    if(d==NULL || d->Mmio==NULL || tsc_fail) return STATUS_DEVICE_NOT_READY;
+    if(offset==BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish){*value=tsc_hi;return STATUS_SUCCESS;}
+    if(offset==BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish){*value=tsc_lo;return STATUS_SUCCESS;}
+    return STATUS_ACCESS_DENIED;
+}
 static DXGKARGCB_NOTIFY_INTERRUPT_DATA fault_data;
 static unsigned arms,logs,stalls1,stalls10;
 static NTSTATUS TestSync(HANDLE h,PKSYNCHRONIZE_ROUTINE routine,PVOID context,ULONG message,BOOLEAN *returned)
@@ -482,6 +514,8 @@ static void TestNotify(HANDLE h,const DXGKARGCB_NOTIFY_INTERRUPT_DATA *data)
         const DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2 *info=data->CrtcVsyncWithMultiPlaneOverlay2.pMultiPlaneOverlayVsyncInfo;
         CHECK(count<=1 && (count==0)==(info==NULL));
         mpo_target=data->CrtcVsyncWithMultiPlaneOverlay2.VidPnTargetId;
+        mpo_gpu_freq=data->CrtcVsyncWithMultiPlaneOverlay2.GpuFrequency;
+        mpo_gpu_counter=data->CrtcVsyncWithMultiPlaneOverlay2.GpuClockCounter;
         if(count){CHECK(info->LayerIndex==0 && info->Flags.Value==0);++mpo_reports;mpo_id=info->PresentId;}
         else ++mpo_empty;
     }
@@ -578,9 +612,9 @@ static int programmed_immediate;
 #define BC250_DCN_IMMEDIATE_SUPERSEDED 6u
 static ULONG observe_outcome=BC250_DCN_IMMEDIATE_DONE,observed_flags;
 static LONGLONG observed_address,qpc=1000;
-/* One tick a call. The frequency is the device's, never asked for here. */
+/* One tick a call; frequency is 10 MHz when requested (WddmReadGpuClockDirql fallback). */
 static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *frequency)
-{LARGE_INTEGER now;CHECK(frequency==NULL);now.QuadPart=++qpc;return now;}
+{LARGE_INTEGER now;if(frequency)frequency->QuadPart=10000000;now.QuadPart=++qpc;return now;}
 /* BD-223: the pipe shape of dcn.c. A full-size write puts the 1:1 shape back (shape_on 0); a shaped write leaves
  * its shape on the pipe. Both are read only inside L, by the transaction. */
 static int shape_on;
@@ -816,6 +850,8 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     d->Post.Width=1366;d->Post.Height=768;d->Post.Pitch=5632;w->PrimaryPitch=5632;d->DcnQpcFrequency=1000000;
     w->PrimaryBytes=5632ull*768;w->PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     d->Wddm=w;d->VidPnFlipEnabled=1;w->VSyncEnabled=1;w->ScanoutAdmitGate=TRUE;
+    d->PciId=0x13FE1002ul;d->Mmio=(volatile ULONG*)d;
+    tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;tsc_fail=0;tsc_mmio_reads=0;
     w->PrimaryAddress.QuadPart=0x1000;w->PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
     d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbSynchronizeExecution=TestSync;
     d->Dxgk.DxgkCbNotifyInterrupt=TestNotify;d->Dxgk.DxgkCbQueueDpc=TestQueueDpc;
@@ -823,7 +859,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     sync_refuse_routine=after_section_routine=NULL;before_section=after_section=NULL;
     reports=faults_notified=dpcs=0;reported=0;memset(&fault_data,0,sizeof(fault_data));
     history_n=0;plane_blanked=0;
-    mpo_reports=mpo_empty=mpo_target=0;mpo_id=0;
+    mpo_reports=mpo_empty=mpo_target=0;mpo_id=0;mpo_gpu_freq=0;mpo_gpu_counter=0;
     arms=logs=stalls1=stalls10=0;
     freed=journaled=hardware=healthCompletions=pairedVsyncReports=0;healthSequence=0;
     hardware_result=STATUS_SUCCESS;
@@ -2237,7 +2273,7 @@ static void VSyncControlHistory(void)
     CHECK(w.VSyncControl[1].Qpc>w.VSyncControl[0].Qpc && arms==1);
     w.DesiredOwed=FALSE;
     CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_DMA_COMPLETED,FALSE)==STATUS_SUCCESS && w.VSyncControlCalls==2);
-    CHECK(Bc250WddmControlInterrupt(&d,7,TRUE)==STATUS_NOT_SUPPORTED && w.VSyncControlCalls==2 && !w.VSyncEnabled);
+    CHECK(Bc250WddmControlInterrupt(&d,7,TRUE)==STATUS_NOT_IMPLEMENTED && w.VSyncControlCalls==2 && !w.VSyncEnabled);
     for(i=0;i<20;i++) CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,(i&1)?TRUE:FALSE)==STATUS_SUCCESS);
     CHECK(w.VSyncControlCalls==22 && w.VSyncControlOn==11 && w.VSyncControlOff==11);
     /* The ring: call n is in slot (n - 1) % 16, so calls 7 to 22 are kept. */
@@ -2246,8 +2282,28 @@ static void VSyncControlHistory(void)
         CHECK((ULONG)(event->Call-1)%BC250_WDDM_VSYNC_CONTROL_EVENTS==i && event->Call>=7 && event->Call<=22);
         CHECK(event->On==((event->Call>2) ? (BOOLEAN)(((event->Call-3)&1)!=0) : (BOOLEAN)(event->Call==1)));
     }
+    /* BD-439: ControlInterrupt2 shares the VSync switch and history, handles KEEP_PHASE and NO_PHASE without
+     * disarming hardware, validates state enums, and returns STATUS_NOT_IMPLEMENTED for unsupported types. */
+    {
+        DXGKARG_CONTROLINTERRUPT2 ctrl;
+        unsigned before_arms=arms;
+        ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_KEEP_PHASE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && !w.VSyncEnabled && arms==before_arms && w.VSyncControlCalls==23);
+        ctrl.CrtcVsyncState=DXGK_VSYNC_ENABLE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && w.VSyncEnabled && arms==before_arms+1 && w.VSyncControlCalls==24);
+        ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_NO_PHASE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && !w.VSyncEnabled && arms==before_arms+1 && w.VSyncControlCalls==25);
+        ctrl.CrtcVsyncState=(DXGK_CRTC_VSYNC_STATE)3;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_INVALID_PARAMETER && !w.VSyncEnabled && w.VSyncControlCalls==25);
+        ctrl.InterruptType=DXGK_INTERRUPT_DMA_COMPLETED;ctrl.InterruptState=DXGK_INTERRUPT_DISABLE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && w.VSyncControlCalls==25);
+        ctrl.InterruptState=(DXGK_INTERRUPT_STATE)2;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_INVALID_PARAMETER);
+        ctrl.InterruptType=7;ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_NO_PHASE;
+        CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_NOT_IMPLEMENTED && w.VSyncControlCalls==25);
+    }
     d.Wddm=NULL;
-    CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,TRUE)==STATUS_SUCCESS && w.VSyncControlCalls==22);
+    CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,TRUE)==STATUS_SUCCESS && w.VSyncControlCalls==25);
 }
 /* BD-170: a flip that comes to Present with a DMA buffer is refused with a status of the DDI's own table, counted,
  * and nothing in the buffer is written or skipped over; an MMIO flip (no DMA buffer) and a Blt are not touched. */
@@ -2806,12 +2862,11 @@ static void MpoCaps(void)
     CHECK(BitsOfFloat(BC250_WDDM_MPO_ONE_BITS)==1.0f);
     CHECK(BitsOfFloat(BC250_WDDM_MPO_STRETCH_BITS)==(float)BC250_MPO_MAX_STRETCH_MILLI/1000.0f);
     CHECK(BitsOfFloat(BC250_WDDM_MPO_SHRINK_BITS)==(float)BC250_MPO_MAX_SHRINK_MILLI/1000.0f);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    /* Another lab bit changes nothing: the plane count never comes from the selector. */
+    /* Another bit changes nothing: the plane count never comes from ScaledPlane. */
     w.ScaledPlane=0x1ul|0x4ul;
     CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_SUCCESS && c.OverlayCaps.Value==0 && c.MaxPlanes==1 &&
           c.MaxStretchFactor==1.0f && c.MaxShrinkFactor==1.0f);
-    /* The caps bit lifts the stretch factor and the two filters, and only those. */
+    /* The stretch-caps bit lifts the stretch factor and the two filters in both flavours, and only those. */
     w.ScaledPlane=BC250_WDDM_SCALED_PLANE_STRETCH_CAPS;
     CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_SUCCESS);
     CHECK(c.MaxPlanes==1 && c.MaxRGBPlanes==1 && c.MaxYUVPlanes==0);
@@ -2822,13 +2877,6 @@ static void MpoCaps(void)
     CHECK(c.MaxStretchFactor==(float)BC250_MPO_MAX_STRETCH_MILLI/1000.0f &&
           c.MaxShrinkFactor==(float)BC250_MPO_MAX_SHRINK_MILLI/1000.0f);
     w.ScaledPlane=0;
-#else
-    /* The release flavour reads no selector, so even that bit changes nothing. */
-    w.ScaledPlane=0x8ul;
-    CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_SUCCESS && c.OverlayCaps.Value==0 &&
-          c.MaxStretchFactor==1.0f && c.MaxShrinkFactor==1.0f);
-    w.ScaledPlane=0;
-#endif
     /* A second source is not this pipeline, a null answer is no answer, and no adapter state is not ready. */
     c.VidPnSourceId=1;
     CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_INVALID_PARAMETER);
@@ -3017,18 +3065,70 @@ static void Mpo3ScaledFlips(int level)
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && shape_on && hardware==written+1 && dml_calls==calls);
     displayed=0x20000;Vblank(&d);CHECK(mpo_id==903);
 }
-/* The implementation is shared, but only the lab start admits a selector until hardware acceptance. A hostile or
- * stale raw value cannot turn the release path on, even when the DirectFlip handshake is present. */
+/* BD-223 Part S: release enables single-plane scaled MPO3 only when DirectFlip handshake and display IP proof
+ * hold AND WDDM level >= 2.1 (0 at 2.0 where release has no MPO DDIs, CHECK 0x1 at 2.1, CHECK | STRETCH_CAPS
+ * 0x9 at >= 2.2), ignoring any raw selector/RawSet. Lab uses the same release default when RawSet == FALSE
+ * (absent LabScaledPlane) and latches Raw via WddmScaledPlaneLatch when RawSet == TRUE (so explicit 0 turns
+ * scaled MPO3 off cleanly for A/B controls). */
 static void ScaledPlaneStart(void)
 {
-    static const ULONG raw[]={0u,1u,9u,15u,31u,~0ul};
-    unsigned i;
-    for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
-        CHECK(WddmScaledPlaneStart(raw[i],FALSE)==0);
+    static const ULONG raw[]={0u,1u,5u,8u,9u,15u,16u,31u,~0ul};
+    static const struct { ULONG Level, Expected; } levels[]={
+        {0x2000ul, 0ul},
+        {0x2100ul, BC250_WDDM_SCALED_PLANE_CHECK},
+        {0x2200ul, BC250_WDDM_SCALED_PLANE_RELEASE},
+        {0x2900ul, BC250_WDDM_SCALED_PLANE_RELEASE},
+    };
+    unsigned i, j;
+    for(j=0;j<sizeof(levels)/sizeof(levels[0]);j++) {
+        const ULONG lvl=levels[j].Level, want=levels[j].Expected;
+        CHECK(WddmScaledPlaneReleaseDefault(lvl)==want);
+        for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,FALSE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,FALSE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,TRUE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,TRUE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,FALSE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,FALSE,lvl)==0);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        CHECK(WddmScaledPlaneStart(raw[i],TRUE)==WddmScaledPlaneLatch(raw[i],TRUE));
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
 #else
-        CHECK(WddmScaledPlaneStart(raw[i],TRUE)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,lvl)==want);
+#endif
+        }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        /* Explicit LabScaledPlane = 0 overrides the release default to 0, while absent uses the release default. */
+        CHECK(WddmScaledPlaneStart(0u,FALSE,TRUE,TRUE,lvl)==want);
+        CHECK(WddmScaledPlaneStart(0u,TRUE,TRUE,TRUE,lvl)==0u);
+#endif
+    }
+}
+/* BD-223: the planes clamp (WddmMpoFlags, extracted from wddm.c). Release never emits MPO_PLANE1 (MaxOverlayPlanes
+ * is always 0 or 1). In the lab flavour, from level 2.2 the caps DDI answers MaxPlanes 1, so bit 2 asks 2 only on a
+ * start below 2.2. */
+static void MpoPlanesClamp(void)
+{
+    static const struct { ULONG Plane, Level; unsigned LabPlanes, RelPlanes; } cases[]={
+        {0x5ul,0x2900ul,1u,1u},   /* bit 2 at the default level: clamped to 1 */
+        {0x5ul,0x2200ul,1u,1u},   /* the first level with the caps DDI */
+        {0x5ul,0x2100ul,2u,1u},   /* below 2.2: 2 in lab, never > 1 in release */
+        {0x5ul,0x2000ul,2u,1u},
+        {0x1ul,0x2900ul,1u,1u},   /* plane 0 alone */
+        {0x1ul,0x2000ul,1u,1u},
+        {0x9ul,0x2900ul,1u,1u},   /* release default: CHECK | STRETCH_CAPS */
+        {0xDul,0x2900ul,1u,1u},   /* with STRETCH_CAPS too */
+        {0x4ul,0x2000ul,0u,0u},   /* no CHECK bit: no multiplane overlay */
+        {0x0ul,0x2900ul,0u,0u}};
+    unsigned i;
+    for(i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
+        unsigned int flags=WddmMpoFlags(cases[i].Plane,cases[i].Level);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        CHECK(bc250_scanout_mpo_planes(flags)==cases[i].LabPlanes);
+#else
+        CHECK((flags & BC250_SCANOUT_CAPS_MPO_PLANE1)==0u);
+        CHECK(bc250_scanout_mpo_planes(flags)==cases[i].RelPlanes);
 #endif
     }
 }
@@ -3049,25 +3149,6 @@ static void ScaledPlaneLatch(void)
         CHECK(WddmScaledPlaneLatch(cases[i].Raw,TRUE)==cases[i].On);
         CHECK(WddmScaledPlaneLatch(cases[i].Raw,FALSE)==0);   /* a closed handshake closes the plane */
     }
-}
-/* BD-223: the planes clamp (WddmMpoFlags, extracted from wddm.c). From level 2.2 the caps DDI answers MaxPlanes 1, so
- * DRIVERCAPS MaxOverlayPlanes and the front (bc250_scanout_mpo_planes of these flags) say 1 too; bit 2 asks 2 only
- * on a start below 2.2. */
-static void MpoPlanesClamp(void)
-{
-    static const struct { ULONG Plane, Level; unsigned Planes; } cases[]={
-        {0x5ul,0x2900ul,1u},   /* bit 2 at the default level: clamped to the caps DDI's count */
-        {0x5ul,0x2200ul,1u},   /* the first level with the caps DDI */
-        {0x5ul,0x2100ul,2u},   /* below 2.2: the lab question of 2026-10-29 stays */
-        {0x5ul,0x2000ul,2u},
-        {0x1ul,0x2900ul,1u},   /* plane 0 alone */
-        {0x1ul,0x2000ul,1u},
-        {0xDul,0x2900ul,1u},   /* with STRETCH_CAPS too */
-        {0x4ul,0x2000ul,0u},   /* no CHECK bit: no multiplane overlay */
-        {0x0ul,0x2900ul,0u}};
-    unsigned i;
-    for(i=0;i<sizeof(cases)/sizeof(cases[0]);++i)
-        CHECK(bc250_scanout_mpo_planes(WddmMpoFlags(cases[i].Plane,cases[i].Level))==cases[i].Planes);
 }
 #endif
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -3218,6 +3299,113 @@ static void CommitBlankInteraction(int level)
         CHECK(syncs==before_syncs+1);
     }
 }
+/* BD-439 & BD-412: owed next-VSync flips always drain even when VSyncEnabled is 0 (ControlInterrupt2 disable),
+ * idle vblanks after retirement are suppressed, and WddmMpo3Notify populates GpuFrequency/GpuClockCounter via
+ * DIRQL-safe SMUIO TSC on DCN 2.01 or QPC fallback when MMIO is absent or on another GPU. */
+static void VSyncOwedFlipDrainAndGpuClock(void)
+{
+    BC250_WDDM w;BC250_DEVICE d;
+    DXGKARG_SETVIDPNSOURCEADDRESS req={0};
+    DXGKARG_CONTROLINTERRUPT2 ctrl;
+    DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 set;
+    DXGK_MULTIPLANE_OVERLAY_PLANE3 plane,*planes[1];
+    DXGK_PRIMARYCONTEXTDATA ctx,*contexts[1];
+    BC250_WDDM_OBJECT desktop;
+    unsigned r0,d0,s0,m0,mmio0;
+    LONGLONG q0;
+
+    /* 1. Legacy next-VSync flip queued -> DISABLE_KEEP_PHASE -> latches & retires -> idle vblanks silent. */
+    Setup(&d,&w,0);
+    req.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;req.PrimaryAddress.QuadPart=0x20000;
+    CHECK(Flip(&d,&req)==STATUS_SUCCESS && w.DesiredOwed);
+    ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_KEEP_PHASE;
+    CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && !w.VSyncEnabled);
+    /* Still pending latch: no spurious old-buffer report while VSync is disabled. */
+    r0=reports;d0=dpcs;
+    Vblank(&d);
+    CHECK(reports==r0 && dpcs==d0 && w.DesiredOwed && w.VSyncOwedWhileDisabled==0);
+    /* Latches on next vblank: retires owed flip, increments VSyncOwedWhileDisabled, clears DesiredOwed. */
+    displayed=0x20000;
+    Vblank(&d);
+    CHECK(reports==r0+1 && reported==0x20000 && dpcs==d0+1 && !w.DesiredOwed && w.VSyncOwedWhileDisabled==1);
+    /* Subsequent idle vblank with VSyncEnabled == 0: completely suppressed (no sync, no notify, no DPC). */
+    s0=syncs;
+    Vblank(&d);
+    CHECK(reports==r0+1 && dpcs==d0+1 && syncs==s0 && w.VSyncOwedWhileDisabled==1);
+
+    /* 2. Authoritative DIRQL check: WddmReport with VSyncEnabled == 0 and no owed flip suppresses inside L. */
+    {
+        DXGKARGCB_NOTIFY_INTERRUPT_DATA data={0};
+        data.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;
+        data.CrtcVsync.PhysicalAddress.QuadPart=0x20000;
+        r0=reports;d0=dpcs;
+        CHECK(!WddmReport(&d,&data,FALSE));
+        CHECK(reports==r0 && dpcs==d0 && w.VSyncOwedWhileDisabled==1);
+    }
+
+    /* 3. Unprogrammed RetireOwed drains on DISABLE_NO_PHASE, then subsequent vblanks are silent. */
+    w.RetireOwed=TRUE;w.RetireAddress.QuadPart=0x33000;
+    ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_NO_PHASE;
+    CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && !w.VSyncEnabled);
+    r0=reports;d0=dpcs;
+    Vblank(&d);
+    CHECK(reports==r0+1 && reported==0x33000 && dpcs==d0+1 && !w.RetireOwed && w.OwedRetired==1 && w.VSyncOwedWhileDisabled==2);
+    Vblank(&d);
+    CHECK(reports==r0+1 && dpcs==d0+1 && w.VSyncOwedWhileDisabled==2);
+
+    /* 4. MPO3 next-VSync flip queued -> DISABLE_NO_PHASE -> retires with PresentId + SMUIO GPU clock -> silent. */
+    Setup(&d,&w,0);
+    Mpo3Desktop(&desktop);
+    memset(&set,0,sizeof(set));memset(&plane,0,sizeof(plane));memset(&ctx,0,sizeof(ctx));
+    planes[0]=&plane;contexts[0]=&ctx;
+    Mpo3Attributes(&plane.PlaneAttributes);
+    ctx.hAllocation=&desktop;ctx.SegmentId=BC250_WDDM_SEGMENT_VRAM;ctx.SegmentAddress.QuadPart=0x44000;
+    set.PlaneCount=1;set.ppPlanes=planes;
+    plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=777;
+    plane.ContextCount=1;plane.ppContextData=contexts;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && w.DesiredOwed && w.Mpo3.PendingValid==1u);
+    ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_NO_PHASE;
+    CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && !w.VSyncEnabled);
+    /* Still pending latch: silent while disabled. */
+    m0=mpo_reports;d0=dpcs;
+    Vblank(&d);
+    CHECK(mpo_reports==m0 && dpcs==d0 && w.Mpo3.PendingValid==1u);
+    /* Latches: retires PresentId 777 with SMUIO golden TSC counter (0x12:0x3456789A at 100 MHz). */
+    tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;tsc_fail=0;mmio0=tsc_mmio_reads;
+    displayed=0x44000;
+    Vblank(&d);
+    CHECK(mpo_reports==m0+1 && mpo_id==777 && dpcs==d0+1 && !w.DesiredOwed && !w.Mpo3.PendingValid);
+    CHECK(w.VSyncOwedWhileDisabled==1);
+    CHECK(mpo_gpu_freq==100000000ull && mpo_gpu_counter==0x000000123456789Aull && tsc_mmio_reads>mmio0);
+    /* Next idle vblank with VSync disabled: completely suppressed. */
+    s0=syncs;
+    Vblank(&d);
+    CHECK(mpo_reports==m0+1 && dpcs==d0+1 && syncs==s0);
+
+    /* 5. WddmMpo3Notify GPU clock fallbacks: MMIO absent, MMIO read failure, all-ones, and non-DCN-2.01 PCI ID. */
+    ctrl.CrtcVsyncState=DXGK_VSYNC_ENABLE;
+    CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && w.VSyncEnabled);
+    /* 5a. MMIO absent -> QPC scaled to 100 MHz (10x of 10 MHz QPC), zero MMIO reads. */
+    d.Mmio=NULL;mmio0=tsc_mmio_reads;q0=qpc;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    Vblank(&d);
+    CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
+          mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull) && qpc>q0);
+    /* 5b. Non-DCN-2.01 PCI ID (Navi 21 0x73BF1002) with MMIO mapped -> zero Cyan Skillfish MMIO reads, QPC fallback. */
+    d.Mmio=(volatile ULONG*)&d;d.PciId=0x73BF1002ul;mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    Vblank(&d);
+    CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
+          mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
+    /* 5c. DCN 2.01 with all-ones TSC (powered down BAR) -> QPC fallback. */
+    d.PciId=0x13FE1002ul;tsc_hi=0xFFFFFFFFul;tsc_lo=0xFFFFFFFFul;mmio0=tsc_mmio_reads;mpo_gpu_counter=0;
+    Vblank(&d);
+    CHECK(tsc_mmio_reads>mmio0 && mpo_gpu_freq==100000000ull &&
+          mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
+    /* 5d. DCN 2.01 with MMIO read error -> QPC fallback. */
+    tsc_hi=0x11ul;tsc_lo=0x22ul;tsc_fail=1;mmio0=tsc_mmio_reads;mpo_gpu_counter=0;
+    Vblank(&d);
+    CHECK(tsc_mmio_reads>mmio0 && mpo_gpu_freq==100000000ull &&
+          mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
+}
 int main(void)
 {
     int level;
@@ -3249,9 +3437,9 @@ int main(void)
     MpoCaps();
     Mpo3ScaledChecks();
     ScaledPlaneStart();
+    MpoPlanesClamp();
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     ScaledPlaneLatch();
-    MpoPlanesClamp();
 #endif
     FlipFlagBits();
     PlaneFormatFlips();
@@ -3263,6 +3451,7 @@ int main(void)
 #endif
     Entries();
     VSyncControlHistory();
+    VSyncOwedFlipDrainAndGpuClock();
     RecordCopies();
     DmaFlips();
     CHECK(!in_lock);
