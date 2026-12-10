@@ -18,12 +18,13 @@ param(
     [string]$Llvm = 'P:\BC-250\toolchain\llvm-23.1.4-win64\bin',
     [string]$Mingw = 'P:\BC-250\toolchain\llvm-mingw-20261020-ucrt-x86_64',
     [string]$Libtpms = 'P:\BC-250\scratch\t39\tpm-core-check\src',
-    [string]$LibtpmsCommit = '165c303',
+    [string]$LibtpmsCommit = '165c303ccc4784fb3d8cadbb3d71205641ba380b',
     [string]$OpenSslArchive = 'P:\BC-250\scratch\t39\tpm-core-check\openssl-3.5.9.tar.gz',
     [string]$OpenSslSha256 = '603F5602E2EEF00D77FBD429D34DCD5822BB301757A1BC9CDB24C670F1EB859A',
     # The perl of Git for Windows. Its Params::Check needs Locale::Maketext::Simple, which it does not ship.
     [string]$Perl = 'C:\Program Files\Git\usr\bin\perl.exe',
-    [string]$PerlLib = '/p/BC-250/scratch/t39/tpm-core-check/perl-lib',
+    [string]$PerlLib = 'P:\BC-250\scratch\t39\tpm-core-check\perl-lib',
+    [ValidateSet('clang-cl')][string]$Compiler = 'clang-cl',
     [int]$Jobs = 8,
     [switch]$NoAsm,
     [switch]$SkipTest
@@ -36,6 +37,39 @@ $efiRoot = (Resolve-Path (Join-Path $here '..\..')).Path
 $repo = (Resolve-Path (Join-Path $here '..\..\..\..')).Path
 $crt = Join-Path $tpmRoot 'crt'
 $posix = Join-Path $repo 'driver\tpm\core\posix'
+$callerPwd = $PWD.ProviderPath
+
+function Invoke-Tool([string]$exe, [string[]]$argv) {
+    & $exe @argv
+    if ($LASTEXITCODE -ne 0) { throw "$(Split-Path -Leaf $exe) failed ($LASTEXITCODE)" }
+}
+function Slash([string]$path) { $path.Replace('\', '/') }
+function Resolve-FullPath([string]$path) {
+    if (-not $path) { return '' }
+    return [IO.Path]::GetFullPath($path, $callerPwd)
+}
+function ConvertTo-MsysPath([string]$path) {
+    if (-not $path) { return '' }
+    $normalized = $path.Replace('\', '/')
+    if ($normalized -match '^/[A-Za-z](/|$)') { return $normalized }
+    $full = Resolve-FullPath $path
+    if ($full -match '^([A-Za-z]):[\\/](.*)$') {
+        return '/' + $matches[1].ToLowerInvariant() + '/' + $matches[2].Replace('\', '/')
+    }
+    return $full.Replace('\', '/')
+}
+
+$wantLibtpms = if ($null -eq $LibtpmsCommit) { '' } else { $LibtpmsCommit.Trim().ToLowerInvariant() }
+if ($wantLibtpms -notmatch '^[0-9a-f]{7,40}$') {
+    throw "invalid -LibtpmsCommit '$LibtpmsCommit' (expected 7 to 40 hex characters)"
+}
+
+$Out = Resolve-FullPath $Out
+$Llvm = Resolve-FullPath $Llvm
+$Mingw = Resolve-FullPath $Mingw
+$Libtpms = Resolve-FullPath $Libtpms
+$OpenSslArchive = Resolve-FullPath $OpenSslArchive
+$Perl = Resolve-FullPath $Perl
 
 $clang = Join-Path $Llvm 'clang.exe'
 $ar = Join-Path $Llvm 'llvm-ar.exe'
@@ -44,24 +78,30 @@ $objdump = Join-Path $Llvm 'llvm-objdump.exe'
 $lld = Join-Path $Llvm 'lld-link.exe'
 $make = Join-Path $Mingw 'bin\mingw32-make.exe'
 
+$savedEnv = @{}
+foreach ($envName in @('TEMP', 'TMP', 'SOURCE_DATE_EPOCH', 'TZ', 'PERL5LIB', 'PATH')) {
+    if (Test-Path -LiteralPath "Env:$envName") {
+        $savedEnv[$envName] = @{ Exists = $true; Value = [Environment]::GetEnvironmentVariable($envName, 'Process') }
+    } else {
+        $savedEnv[$envName] = @{ Exists = $false; Value = $null }
+    }
+}
+$exitCode = 0
+try {
 $objTpms = Join-Path $Out 'obj-libtpms'
 $objOwn = Join-Path $Out 'obj-own'
 $objTest = Join-Path $Out 'obj-test'
 New-Item -ItemType Directory -Force $Out, $objTpms, $objOwn, $objTest | Out-Null
 $env:TEMP = Join-Path $Out 'tmp'; $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
-
-function Invoke-Tool([string]$exe, [string[]]$argv) {
-    & $exe @argv
-    if ($LASTEXITCODE -ne 0) { throw "$(Split-Path -Leaf $exe) failed ($LASTEXITCODE)" }
-}
-function Slash([string]$path) { $path.Replace('\', '/') }
+$env:SOURCE_DATE_EPOCH = '0'
+$env:TZ = 'UTC'
 
 # The flags of the stage (tools\efi\stage\build.ps1), with one section for each function and datum so that /opt:ref
 # of the stage link keeps only what the stage calls.
 $stageFlags = @('--target=x86_64-unknown-windows', '-std=c11', '-O2', '-ffreestanding', '-fno-builtin', '-nostdlibinc',
     '-fno-stack-protector', '-mno-stack-arg-probe', '-mno-red-zone', '-mno-avx', '-mno-avx2', '-mno-fma',
-    '-fno-ident', '-ffunction-sections', '-fdata-sections')
+    '-fno-ident', '-mno-incremental-linker-compatible', '-ffunction-sections', '-fdata-sections')
 # The stage target is the Microsoft x64 ABI, so clang defines _WIN32, _WIN64 and _MSC_VER. OpenSSL and libtpms then
 # take their Windows paths (windows.h, _ftime_s, _byteswap_*), which a freestanding image does not have. edk2
 # CryptoPkg undefines the same three macros for OpenSSL. The ABI stays that of the target.
@@ -71,12 +111,43 @@ $noWindows = @('-U_WIN32', '-U_WIN64', '-U_MSC_VER')
 # and the byte order code are the same on both sides of the handoff.
 $asGcc = @('-D__GNUC__=4', '-D__GNUC_MINOR__=2', '-D__GNUC_PATCHLEVEL__=1')
 $platformHeader = Join-Path $here 'ossl_platform.h'
+$sslPrefixMaps = @(
+    "-ffile-prefix-map=$(Slash $Out)=/bc250-out",
+    "-ffile-prefix-map=$(Slash $repo)=/bc250-repo"
+)
+$allPrefixMaps = @(
+    "-ffile-prefix-map=$Out=/bc250-out",
+    "-ffile-prefix-map=$(Slash $Out)=/bc250-out",
+    "-ffile-prefix-map=$repo=/bc250-repo",
+    "-ffile-prefix-map=$(Slash $repo)=/bc250-repo",
+    "-ffile-prefix-map=$Libtpms=/bc250-libtpms",
+    "-ffile-prefix-map=$(Slash $Libtpms)=/bc250-libtpms"
+)
 
 # ---- the inputs
-$commit = (& git -C $Libtpms rev-parse --short=7 HEAD).Trim()
-if ($commit -ne $LibtpmsCommit) { throw "libtpms at $Libtpms is $commit, not $LibtpmsCommit" }
+$rawLibtpmsHead = (& git -C $Libtpms rev-parse HEAD) -join "`n"
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawLibtpmsHead)) {
+    throw "libtpms at $Libtpms failed git rev-parse HEAD (exit $LASTEXITCODE)"
+}
+$libtpmsHead = $rawLibtpmsHead.Trim()
+if ($libtpmsHead -notmatch '^[0-9a-f]{40}$') {
+    throw "libtpms at $Libtpms has no valid 40-char HEAD commit: $libtpmsHead"
+}
+if ($wantLibtpms.Length -eq 40) {
+    if ($libtpmsHead -cne $wantLibtpms) { throw "libtpms at $Libtpms is $libtpmsHead, not $wantLibtpms" }
+} elseif (-not $libtpmsHead.StartsWith($wantLibtpms, [StringComparison]::Ordinal)) {
+    throw "libtpms at $Libtpms is $libtpmsHead, does not match $wantLibtpms"
+}
 if (& git -C $Libtpms status --porcelain) { throw "libtpms at $Libtpms has local changes" }
 if ((Get-FileHash -Algorithm SHA256 $OpenSslArchive).Hash -ne $OpenSslSha256) { throw "$OpenSslArchive is not the pinned OpenSSL 3.5.9" }
+$rawRepoHead = (& git -C $repo rev-parse HEAD) -join "`n"
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawRepoHead)) {
+    throw "repository at $repo failed git rev-parse HEAD (exit $LASTEXITCODE)"
+}
+$repoHead = $rawRepoHead.Trim()
+if ($repoHead -notmatch '^[0-9a-f]{40}$') {
+    throw "repository at $repo has no valid 40-char HEAD commit: $repoHead"
+}
 
 # ---- OpenSSL libcrypto
 # The options follow edk2 CryptoPkg (OpensslLib) where they apply: no threads, no files, no sockets, no dynamic
@@ -92,13 +163,17 @@ $sslOptions = @('no-shared', 'no-pic', 'no-threads', 'no-tests', 'no-apps', 'no-
     'no-ml-dsa', 'no-slh-dsa', '--with-rand-seed=none')
 if ($NoAsm) { $sslOptions = @('no-asm') + $sslOptions }
 $sslConf = Join-Path $here 'openssl\bc250-uefi.conf'
-$sslCflags = ($stageFlags + $noWindows + @('-w', "-I$(Slash "$crt\include")", '-include', (Slash $platformHeader))) -join ' '
+# Keep crypto/buildinf.h independent of host paths: build_generated receives canonical path-free CFLAGS,
+# while libcrypto.a compiles with the repo include paths and -ffile-prefix-map.
+$sslGenCflags = ($stageFlags + $noWindows + @('-w')) -join ' '
+$sslCflags = ($stageFlags + $noWindows + $sslPrefixMaps + @('-w', "-I$(Slash "$crt\include")", '-include', (Slash $platformHeader))) -join ' '
 $ssl = Join-Path $Out 'openssl-3.5.9'
 $stamp = Join-Path $Out 'openssl.stamp'
-$wanted = ($sslTarget, (Get-FileHash -Algorithm SHA256 $sslConf).Hash, ($sslOptions -join ' '), $sslCflags,
+$wanted = ($sslTarget, (Get-FileHash -Algorithm SHA256 $sslConf).Hash, ($sslOptions -join ' '), $sslGenCflags,
     (Get-FileHash -Algorithm SHA256 $platformHeader).Hash) -join "`n"
 $buildPath = "$Llvm;$Mingw\bin;$(Split-Path -Parent $Perl);$env:PATH"
-$env:PERL5LIB = $PerlLib
+$perlLibMsys = ConvertTo-MsysPath $PerlLib
+$env:PERL5LIB = $perlLibMsys
 if (-not (Test-Path $stamp) -or (Get-Content -Raw $stamp) -ne $wanted -or -not (Test-Path (Join-Path $ssl 'configdata.pm'))) {
     # A changed configuration starts from the release archive: objects of another configuration must not stay.
     if (Test-Path $ssl) { Remove-Item -Recurse -Force $ssl }
@@ -106,10 +181,11 @@ if (-not (Test-Path $stamp) -or (Get-Content -Raw $stamp) -ne $wanted -or -not (
     Write-Host 'extract OpenSSL 3.5.9'
     Invoke-Tool 'tar' @('-xzf', $OpenSslArchive, '-C', $Out)
     Write-Host "configure OpenSSL for $sslTarget"
+    Copy-Item -LiteralPath $sslConf -Destination (Join-Path $ssl 'bc250-uefi.conf') -Force
     Push-Location $ssl
     try {
         $old = $env:PATH; $env:PATH = $buildPath
-        & $Perl Configure "--config=$(Slash $sslConf)" $sslTarget @sslOptions CC=clang.exe AR=llvm-ar.exe RANLIB=llvm-ranlib.exe 'CFLAGS=-O2' | Out-Null
+        & $Perl Configure '--config=bc250-uefi.conf' $sslTarget @sslOptions CC=clang.exe AR=llvm-ar.exe RANLIB=llvm-ranlib.exe 'CFLAGS=-O2' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "OpenSSL Configure failed ($LASTEXITCODE)" }
     } finally { $env:PATH = $old; Pop-Location }
     Set-Content -NoNewline -Encoding ascii $stamp $wanted
@@ -119,13 +195,17 @@ Push-Location $ssl
 try {
     $old = $env:PATH; $env:PATH = $buildPath
     $makeLog = Join-Path $Out 'openssl-make.log'
-    # The generated headers first: the libcrypto.a target does not depend on them.
-    foreach ($target in @('build_generated', 'libcrypto.a')) {
-        & $make -j $Jobs "CFLAGS=$sslCflags" $target *> $makeLog
-        if ($LASTEXITCODE -ne 0) {
-            Get-Content $makeLog | Where-Object { $_ -match 'error' } | Select-Object -First 20
-            throw "OpenSSL make $target failed ($LASTEXITCODE), log $makeLog"
-        }
+    # Regenerate buildinf.h with canonical path-free CFLAGS and SOURCE_DATE_EPOCH=0 before libcrypto.a.
+    Remove-Item -Force (Join-Path $ssl 'crypto\buildinf.h') -ErrorAction SilentlyContinue
+    & $make -j $Jobs "CFLAGS=$sslGenCflags" build_generated 'crypto/buildinf.h' *> $makeLog
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content $makeLog | Where-Object { $_ -match 'error' } | Select-Object -First 20
+        throw "OpenSSL make build_generated failed ($LASTEXITCODE), log $makeLog"
+    }
+    & $make -j $Jobs "CFLAGS=$sslCflags" 'ARFLAGS=qcD' libcrypto.a *> $makeLog
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content $makeLog | Where-Object { $_ -match 'error' } | Select-Object -First 20
+        throw "OpenSSL make libcrypto.a failed ($LASTEXITCODE), log $makeLog"
     }
 } finally { $env:PATH = $old; Pop-Location }
 $libcrypto = Join-Path $ssl 'libcrypto.a'
@@ -152,7 +232,7 @@ $tpmsInclude = @("-I$Out", "-I$Libtpms\src", "-I$Libtpms\include", "-I$Libtpms\i
 # The C runtime first; then the POSIX stand-ins of the Windows core (regex.h, netinet\in.h), which both builds share.
 # Some libtpms files use printf functions and get <stdio.h> only through the OpenSSL headers, which leave it out
 # with no-stdio: -include stdio.h gives it back.
-$tpmsFlags = $stageFlags + $noWindows + $asGcc + @('-w', '-include', $platformHeader, '-include', 'stdio.h', "-I$crt\include", "-I$posix") +
+$tpmsFlags = $stageFlags + $noWindows + $asGcc + $allPrefixMaps + @('-w', '-include', $platformHeader, '-include', 'stdio.h', "-I$crt\include", "-I$posix") +
     $tpmsDefines + $sslInclude + $tpmsInclude
 $tpmsSources = @(Get-ChildItem -Recurse -File -Filter *.c $t | Where-Object Name -ne 'TPMCmdp.c' | ForEach-Object FullName)
 # TPMCmdp.c is the simulator's power and command signals over a TCP socket; posix\signals.c of the Windows core has
@@ -160,6 +240,7 @@ $tpmsSources = @(Get-ChildItem -Recurse -File -Filter *.c $t | Where-Object Name
 $tpmsSources += Join-Path $posix 'signals.c'
 $tpmsSources += @('disabled_interface.c', 'tpm_debug.c', 'tpm_library.c', 'tpm_memory.c', 'tpm_nvfile.c',
     'tpm_tpm2_interface.c', 'tpm_tpm2_tis.c') | ForEach-Object { Join-Path $Libtpms "src\$_" }
+[Array]::Sort($tpmsSources, [StringComparer]::Ordinal)
 Remove-Item "$objTpms\*.o" -Force -ErrorAction SilentlyContinue
 Write-Host "compile libtpms ($($tpmsSources.Count) files)"
 $failed = $tpmsSources | ForEach-Object -ThrottleLimit $Jobs -Parallel {
@@ -173,15 +254,15 @@ if ($failed) { $failed; throw 'libtpms compile failed' }
 $strict = @('-Wall', '-Wextra', '-Werror')
 Remove-Item "$objOwn\*.o" -Force -ErrorAction SilentlyContinue
 Write-Host 'compile the C runtime and the engine'
-foreach ($source in Get-ChildItem "$crt\*.c") {
-    Invoke-Tool $clang ($stageFlags + $strict + @("-I$crt\include", "-I$crt", '-c', $source.FullName,
+foreach ($source in @(Get-ChildItem "$crt\*.c" | Sort-Object Name)) {
+    Invoke-Tool $clang ($stageFlags + $allPrefixMaps + $strict + @("-I$crt\include", "-I$crt", '-c', $source.FullName,
         '-o', (Join-Path $objOwn "crt_$($source.BaseName -replace '^crt_','').o")))
 }
 # The engine includes the headers of OpenSSL and libtpms: the same macro set as their objects, and -isystem so that
 # their own warnings do not count as ours.
-$engineFlags = $stageFlags + $noWindows + $strict + @('-include', $platformHeader, "-I$crt\include", "-I$crt", "-I$here",
+$engineFlags = $stageFlags + $noWindows + $allPrefixMaps + $strict + @('-include', $platformHeader, "-I$crt\include", "-I$crt", "-I$here",
     '-isystem', "$ssl\include", '-isystem', "$Libtpms\include")
-foreach ($source in Get-ChildItem "$here\*.c") {
+foreach ($source in @(Get-ChildItem "$here\*.c" | Sort-Object Name)) {
     Invoke-Tool $clang ($engineFlags + @("-I$repo\driver\tpm", '-c', $source.FullName, '-o', (Join-Path $objOwn "engine_$($source.BaseName).o")))
 }
 # The AES-256-GCM of the state file: one source with the Windows core (driver\tpm\gcm_openssl.c).
@@ -190,12 +271,15 @@ Invoke-Tool $clang ($engineFlags + @("-I$repo\driver\tpm", '-c', (Join-Path $rep
 # ---- the archive
 $lib = Join-Path $Out 'tpm_engine.lib'
 Remove-Item $lib -Force -ErrorAction SilentlyContinue
-$members = @(Get-ChildItem "$objOwn\*.o" | Sort-Object Name | ForEach-Object FullName) +
-    @(Get-ChildItem "$objTpms\*.o" | Sort-Object Name | ForEach-Object FullName)
-Invoke-Tool $ar (@('qc', '--format=coff', $lib) + $members)
+$ownObjs = @(Get-ChildItem "$objOwn\*.o" | ForEach-Object FullName)
+$tpmsObjs = @(Get-ChildItem "$objTpms\*.o" | ForEach-Object FullName)
+[Array]::Sort($ownObjs, [StringComparer]::Ordinal)
+[Array]::Sort($tpmsObjs, [StringComparer]::Ordinal)
+$members = $ownObjs + $tpmsObjs
+Invoke-Tool $ar (@('qcD', '--format=coff', $lib) + $members)
 # The members of libcrypto.a go in as members (L), not as a nested archive.
-Invoke-Tool $ar @('qcL', '--format=coff', $lib, $libcrypto)
-Invoke-Tool $ar @('s', $lib)
+Invoke-Tool $ar @('qcLD', '--format=coff', $lib, $libcrypto)
+Invoke-Tool $ar @('sD', $lib)
 
 # ---- the symbol check: every symbol that a member needs is defined in the archive, and no symbol is defined twice
 Write-Host 'symbol check'
@@ -346,34 +430,62 @@ Invoke-Tool $lld ($linkFlags + @('/entry:efi_main', '/subsystem:efi_application'
 "the engine in a UEFI image: {0} bytes ({1} bytes with the engine, {2} without)" -f `
     ((Get-Item $probe).Length - (Get-Item $empty).Length), (Get-Item $probe).Length, (Get-Item $empty).Length
 
-if ($SkipTest) { exit 0 }
-
-# ---- the host test: the same archive in a Windows console program, with a host binding (test\host_binding.c)
-Write-Host 'compile and link the host test'
-$hostSources = @('host_binding.c', 'engine_test.c', 'tpm_cmd.c')
-$hostTestDefines = if ($NoAsm) { @() } else { @('-DENGINE_TEST_ASM') }
-foreach ($name in $hostSources) {
-    Invoke-Tool $clang ($stageFlags + $strict + $hostTestDefines + @("-I$crt\include", "-I$crt", "-I$here", "-I$here\test", '-c',
-        (Join-Path $here "test\$name"), '-o', (Join-Path $objTest ([IO.Path]::ChangeExtension($name, '.o')))))
+$libSha256 = (Get-FileHash -Algorithm SHA256 $lib).Hash
+$libBytes = (Get-Item $lib).Length
+$meta = [ordered]@{
+    compiler          = $Compiler
+    libtpms_commit    = $libtpmsHead
+    no_asm            = [bool]$NoAsm
+    openssl_sha256    = $OpenSslSha256.ToUpperInvariant()
+    openssl_target    = $sslTarget
+    repo_commit       = $repoHead
+    tpm_engine_bytes  = $libBytes
+    tpm_engine_sha256 = $libSha256
 }
-$test = Join-Path $Out 'engine_test.exe'
-$importLibs = @((Join-Path $Mingw 'x86_64-w64-mingw32\lib\libkernel32.a'), (Join-Path $Mingw 'x86_64-w64-mingw32\lib\libbcrypt.a'))
-Invoke-Tool $lld ($linkFlags + @('/entry:host_entry', '/subsystem:console', "/out:$test") +
-    @($hostSources | ForEach-Object { Join-Path $objTest ([IO.Path]::ChangeExtension($_, '.o')) }) + @($lib) + $importLibs)
+$metaJson = ($meta | ConvertTo-Json -Depth 4) + "`n"
+[IO.File]::WriteAllText((Join-Path $Out 'tpm-engine-build.json'), $metaJson, [Text.UTF8Encoding]::new($false))
+"$libSha256  tpm_engine.lib" | Set-Content -Encoding ascii (Join-Path $Out 'SHA256SUMS')
+Write-Host "tpm_engine.lib $libBytes bytes, SHA256 $libSha256"
 
-Write-Host 'run the host test'
-& $test
-$code = $LASTEXITCODE
-Write-Host "engine host test exit code $code"
-if ($code -ne 0) { exit $code }
+if (-not $SkipTest) {
+    # ---- the host test: the same archive in a Windows console program, with a host binding (test\host_binding.c)
+    Write-Host 'compile and link the host test'
+    $hostSources = @('host_binding.c', 'engine_test.c', 'tpm_cmd.c')
+    $hostTestDefines = if ($NoAsm) { @() } else { @('-DENGINE_TEST_ASM') }
+    foreach ($name in $hostSources) {
+        Invoke-Tool $clang ($stageFlags + $strict + $hostTestDefines + @("-I$crt\include", "-I$crt", "-I$here", "-I$here\test", '-c',
+            (Join-Path $here "test\$name"), '-o', (Join-Path $objTest ([IO.Path]::ChangeExtension($name, '.o')))))
+    }
+    $test = Join-Path $Out 'engine_test.exe'
+    $importLibs = @((Join-Path $Mingw 'x86_64-w64-mingw32\lib\libkernel32.a'), (Join-Path $Mingw 'x86_64-w64-mingw32\lib\libbcrypt.a'))
+    Invoke-Tool $lld ($linkFlags + @('/entry:host_entry', '/subsystem:console', "/out:$test") +
+        @($hostSources | ForEach-Object { Join-Path $objTest ([IO.Path]::ChangeExtension($_, '.o')) }) + @($lib) + $importLibs)
 
-# Each mutation breaks one check on purpose (engine_test.c). A mutation that passes means that its check proves
-# nothing, so the build fails.
-foreach ($mutation in @('pcr-after-resume', 'volatile-intact', 'gcm-tag')) {
-    $lines = & $test "--mutate=$mutation"
-    $mutationCode = $LASTEXITCODE
-    $lines | Where-Object { $_ -match '^  FAIL |^(PASS|FAIL):' } | ForEach-Object { Write-Host "  $_" }
-    if ($mutationCode -eq 0) { throw "the mutation $mutation passed: its check does not detect the fault" }
-    Write-Host "mutation $mutation fails as required (exit code $mutationCode)"
+    Write-Host 'run the host test'
+    & $test
+    $code = $LASTEXITCODE
+    Write-Host "engine host test exit code $code"
+    if ($code -ne 0) {
+        $exitCode = $code
+    } else {
+        # Each mutation breaks one check on purpose (engine_test.c). A mutation that passes means that its check proves
+        # nothing, so the build fails.
+        foreach ($mutation in @('pcr-after-resume', 'volatile-intact', 'gcm-tag')) {
+            $lines = & $test "--mutate=$mutation"
+            $mutationCode = $LASTEXITCODE
+            $lines | Where-Object { $_ -match '^  FAIL |^(PASS|FAIL):' } | ForEach-Object { Write-Host "  $_" }
+            if ($mutationCode -eq 0) { throw "the mutation $mutation passed: its check does not detect the fault" }
+            Write-Host "mutation $mutation fails as required (exit code $mutationCode)"
+        }
+    }
 }
-exit 0
+} finally {
+    foreach ($envName in $savedEnv.Keys) {
+        if ($savedEnv[$envName].Exists) {
+            [Environment]::SetEnvironmentVariable($envName, $savedEnv[$envName].Value, 'Process')
+        } else {
+            Remove-Item -LiteralPath "Env:$envName" -ErrorAction SilentlyContinue
+        }
+    }
+}
+exit $exitCode

@@ -62,119 +62,76 @@
 // programs the client's format at the flip and the firmware's BGRA8 at the flip back. A pair of the same
 // row changes no swizzle at all and keeps the IMMEDIATE answer it had. The day a plane can take a new
 // format off the vertical blank, that mechanism - and not this comment - lifts the clause.
+//
+// SINGLE SOURCE OF TRUTH. The refusal vocabulary, text table and clause order live in
+// `driver/contract/bc250_direct_flip.h`, shared with the D3D11 DXVK shell (`driver/umd/dxvk/
+// ddi-direct-flip.h`). This header adapts `bc250front::Resource` to `bc250_direct_flip_resource` and
+// preserves the typed `FlipRefusal` / `FlipLog` interface for `front-device.cpp` and `test-router.cpp`.
 #ifndef BC250_FRONT_DIRECT_FLIP_H
 #define BC250_FRONT_DIRECT_FLIP_H
 
 #include "front-resource.h"
 #include "front-flip-log.h"
 #include <cstdio>
-#include "../../contract/bc250_scanout_caps.h"
-#include "../../contract/amdgpu_wddm_surface_format.h"
+#include "../../contract/bc250_direct_flip.h"
 
 namespace bc250front {
 
 enum class FlipRefusal {
-    none,
-    handle,          // a null handle, or one surface given twice
-    gated,           // the kernel driver published no DirectFlip admission for this adapter start
-    record,          // one of the two has no front record: not created or opened through this front
-    sides,           // hResource1 is not an opened surface, or hResource2 is not one this device created
-    primary,         // one of them is not a primary of a swap chain
-    vidpn_source,    // they do not name the one video present source this adapter has
-    client_scannable,      // the application's record never asked for scan-out, or its placement is unreadable
-    compositor_scannable,  // the display core cannot read the compositor's own buffer where it is placed
-    format,          // a side's row is not admitted for scan-out on this start
-                     // (bc250_scanout_format_admitted), or the two rows differ in bytes per pixel
-    geometry,        // the two differ in width or height
-    source_geometry, // or they differ from the source mode the kernel driver admits a flip at now
-    pitch_unknown,   // one side's pitch is not known here; see the clause below
-    pitch,           // the two differ in pitch
-    immediate_swizzle,  // the question is IMMEDIATE and the two rows need a VSync-only swizzle change
+    none = BC250_DIRECT_FLIP_OK,
+    handle = BC250_DIRECT_FLIP_HANDLE,              // a null handle, or one surface given twice
+    gated = BC250_DIRECT_FLIP_GATED,                // the kernel driver published no DirectFlip admission for this adapter start
+    record = BC250_DIRECT_FLIP_RECORD,              // one of the two has no front record: not created or opened through this front
+    sides = BC250_DIRECT_FLIP_SIDES,                // hResource1 is not an opened surface, or hResource2 is not one this device created
+    primary = BC250_DIRECT_FLIP_PRIMARY,            // one of them is not a primary of a swap chain
+    vidpn_source = BC250_DIRECT_FLIP_VIDPN_SOURCE,  // they do not name the one video present source this adapter has
+    client_scannable = BC250_DIRECT_FLIP_CLIENT_SCANNABLE,          // the application's record never asked for scan-out, or its placement is unreadable
+    compositor_scannable = BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE,  // the display core cannot read the compositor's own buffer where it is placed
+    format = BC250_DIRECT_FLIP_FORMAT,              // a side's row is not admitted for scan-out on this start, or the two rows differ in bytes per pixel
+    geometry = BC250_DIRECT_FLIP_GEOMETRY,          // the two differ in width or height
+    source_geometry = BC250_DIRECT_FLIP_SOURCE_GEOMETRY,  // or they differ from the source mode the kernel driver admits a flip at now
+    pitch_unknown = BC250_DIRECT_FLIP_PITCH_UNKNOWN,      // one side's pitch is not known here
+    pitch = BC250_DIRECT_FLIP_PITCH,                // the two differ in pitch
+    immediate_swizzle = BC250_DIRECT_FLIP_IMMEDIATE_SWIZZLE,  // the question is IMMEDIATE and the two rows need a VSync-only swizzle change
 };
 
-// D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE (d3d10umddi.h). Mirrored so that this rule stays a pure
-// function of its arguments; front-device.cpp static_asserts the mirror against the WDK enumeration.
-static const unsigned kFlipCheckImmediate = 0x00000001u;
+// D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE (d3d10umddi.h). Mirrored in bc250_direct_flip.h so that this rule
+// stays a pure function of its arguments; front-device.cpp static_asserts the mirror against the WDK enumeration.
+static const unsigned kFlipCheckImmediate = BC250_DIRECT_FLIP_CHECK_IMMEDIATE;
 
 inline const char *FlipRefusalText(FlipRefusal reason)
 {
-    switch (reason) {
-    case FlipRefusal::none: return "supported";
-    case FlipRefusal::handle: return "handle";
-    case FlipRefusal::gated: return "gated";
-    case FlipRefusal::record: return "record";
-    case FlipRefusal::sides: return "sides";
-    case FlipRefusal::primary: return "primary";
-    case FlipRefusal::vidpn_source: return "vidpn-source";
-    case FlipRefusal::client_scannable: return "client-scannable";
-    case FlipRefusal::compositor_scannable: return "compositor-scannable";
-    case FlipRefusal::format: return "format";
-    case FlipRefusal::geometry: return "geometry";
-    case FlipRefusal::source_geometry: return "source-geometry";
-    case FlipRefusal::pitch_unknown: return "pitch-unknown";
-    case FlipRefusal::pitch: return "pitch";
-    case FlipRefusal::immediate_swizzle: return "immediate-swizzle";
-    }
-    return "unknown";
+    return bc250_direct_flip_refusal_text(static_cast<unsigned int>(reason));
+}
+
+inline bc250_direct_flip_resource DirectFlipResourceOf(const Resource &resource)
+{
+    bc250_direct_flip_resource out = {};
+    out.recorded = resource.recorded ? 1 : 0;
+    out.opened = resource.opened ? 1 : 0;
+    out.primary = resource.primary ? 1 : 0;
+    out.shared = resource.shared ? 1 : 0;
+    out.vidpn_source = resource.vidpn_source;
+    out.width = resource.width;
+    out.height = resource.height;
+    out.pitch = resource.pitch;
+    out.format = resource.format;
+    out.record = resource.record;
+    return out;
 }
 
 // `client` is hResource1 (the application's buffer, opened into this device) and `compositor` is
 // hResource2 (this device's own front buffer). The rule is deliberately not symmetric in that order: a
 // pair given the other way round is refused with "sides", which is a fail-safe FALSE and never a flip of
-// the wrong buffer.
+// the wrong buffer. Delegates to the shared contract rule in driver/contract/bc250_direct_flip.h.
 inline FlipRefusal FlipReason(const bc250_scanout_caps &caps, const Resource *client,
                               const Resource *compositor, unsigned checkFlags)
 {
     if (!client || !compositor || client == compositor) return FlipRefusal::handle;
-    // Clause 1. An older kernel driver, a closed EnableDirectFlipHandshake, a closed EnableScanoutAdmit,
-    // a closed MMIO or VidPn flip path, or a POST mode the driver could not publish all land here, and
-    // the answer is then exactly the one this stack gave before M15.14.
-    if (caps.magic != BC250_SCANOUT_CAPS_MAGIC || caps.version != BC250_SCANOUT_CAPS_VERSION ||
-        !(caps.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP))
-        return FlipRefusal::gated;
-    if (!client->recorded || !compositor->recorded) return FlipRefusal::record;
-    if (!client->opened || compositor->opened) return FlipRefusal::sides;
-    if (!client->primary || !compositor->primary) return FlipRefusal::primary;
-    if (client->vidpn_source != BC250_SCANOUT_VIDPN_SOURCE ||
-        compositor->vidpn_source != BC250_SCANOUT_VIDPN_SOURCE)
-        return FlipRefusal::vidpn_source;
-    // The two derivations. Each reads its own E26R record and refuses one it could not read.
-    if (!WddmGdiRecordScannable(&client->record, sizeof(client->record)))
-        return FlipRefusal::client_scannable;
-    if (!WddmGdiCreatedScannable(&compositor->record, sizeof(compositor->record)))
-        return FlipRefusal::compositor_scannable;
-    // Each side's row on its own: the shared table's SCANOUT_PRIMARY bit, and for a row other than the
-    // firmware's own format the trailer's PLANE_FORMATS flag (an older kernel driver does not program the
-    // plane's pixel format). The rows may differ; see THE TWO FORMATS MAY DIFFER above.
-    const AMDGPU_WDDM_SURFACE_FORMAT *row = amdgpu_wddm_surface_format_by_dxgi(client->format);
-    const AMDGPU_WDDM_SURFACE_FORMAT *own = amdgpu_wddm_surface_format_by_dxgi(compositor->format);
-    if (!bc250_scanout_format_admitted(row, caps.flags) || !bc250_scanout_format_admitted(own, caps.flags) ||
-        row->bytes_per_pixel != own->bytes_per_pixel)
-        return FlipRefusal::format;
-    // The IMMEDIATE clause. Two different rows mean the plane's pixel format and its red/blue crossbar
-    // must change, and this hardware changes them at VUPDATE alone, so the contract forbids the TRUE for
-    // an IMMEDIATE question (see THE TWO FORMATS MAY DIFFER above). One and the same row changes no
-    // swizzle, so it keeps the answer it had before this clause existed.
-    if ((checkFlags & kFlipCheckImmediate) != 0u && row->d3dddi != own->d3dddi)
-        return FlipRefusal::immediate_swizzle;
-    if (client->width != compositor->width || client->height != compositor->height)
-        return FlipRefusal::geometry;
-    // The geometry clause Bc250ScanoutAdmit will apply, said here rather than inferred from the
-    // compositor's chain being the desktop's size. The trailer carries the geometry of the source mode at
-    // which the kernel driver admits a flip when the query runs, and the caller reads the trailer again
-    // for every question, so this rule assumes no mode: today display.c offers the POST mode alone, and a
-    // driver that offers more modes writes the committed one into the same two fields.
-    if (client->width != caps.post_width || client->height != caps.post_height)
-        return FlipRefusal::source_geometry;
-    // The last clause. An opened surface carries its pitch in the LB7A blob its creator wrote, so the
-    // application's side is known. The compositor's side is the pitch the hosted user-mode driver gives a
-    // surface it allocates itself (HostedSurfacePitch in front-resource.h). Pitch 0 means "not known
-    // here", which is a refusal of its own name rather than a silent pass: a format with no row in the
-    // shared table leaves it 0. A trial that reaches pitch-unknown has passed every other clause, which is
-    // exactly what the log must be able to say.
-    if (!client->pitch || !compositor->pitch) return FlipRefusal::pitch_unknown;
-    if (client->pitch != compositor->pitch) return FlipRefusal::pitch;
-    return FlipRefusal::none;
+    const bc250_direct_flip_resource client_desc = DirectFlipResourceOf(*client);
+    const bc250_direct_flip_resource compositor_desc = DirectFlipResourceOf(*compositor);
+    return static_cast<FlipRefusal>(
+        bc250_direct_flip_reason(&caps, &client_desc, &compositor_desc, checkFlags));
 }
 
 inline bool FlipSupported(const bc250_scanout_caps &caps, const Resource *client,
@@ -184,6 +141,8 @@ inline bool FlipSupported(const bc250_scanout_caps &caps, const Resource *client
 }
 
 // The log counts every answer per rule (front-flip-log.h), one counter per value of the enum above.
+static_assert(BC250_DIRECT_FLIP_RULE_COUNT == kFlipRules,
+              "bc250_direct_flip_refusal changed: kFlipRules in front-flip-log.h must count every rule");
 static_assert(static_cast<unsigned>(FlipRefusal::immediate_swizzle) + 1 == kFlipRules,
               "FlipRefusal changed: kFlipRules in front-flip-log.h must count every rule");
 static_assert(static_cast<unsigned>(FlipRefusal::none) == 0, "rules[0] of the flip log is the TRUE count");

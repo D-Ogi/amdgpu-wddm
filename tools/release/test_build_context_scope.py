@@ -239,4 +239,105 @@ class ScopeTests(unittest.TestCase):
         self.assertTrue(derived['complete'])
         self.assertEqual(derived['fingerprint'], rc['fingerprint'])
 
+    def test_tpm_engine_and_efi_stage_declarations_wire_internal_payload_scope(self):
+        real_decl = json.loads((Path(__file__).resolve().parent / 'build-context-inputs.json').read_text(encoding='utf-8'))
+        tpm_rules = [r for r in real_decl['recipes'] if r['recipe'] == 'tools/efi/tpm/engine/build.ps1']
+        stage_rules = [r for r in real_decl['recipes'] if r['recipe'] == 'tools/efi/stage/build.ps1']
+        self.assertTrue(tpm_rules, 'tools/efi/tpm/engine/build.ps1 must be declared in build-context-inputs.json')
+        self.assertTrue(stage_rules, 'tools/efi/stage/build.ps1 must be declared in build-context-inputs.json')
+        tpm_commit = tpm_rules[-1]['commit']
+        stage_commit = stage_rules[-1]['commit']
+        for rel in (
+            'toolchain/llvm-23.1.4-win64/bin/clang.exe',
+            'toolchain/llvm-mingw-20261020-ucrt-x86_64/bin/mingw32-make.exe',
+            'scratch/t39/tpm-core-check/src/tpm.c',
+            'scratch/t39/tpm-core-check/openssl-3.5.9.tar.gz',
+            'scratch/t39/tpm-core-check/perl-lib/Locale/Maketext/Simple.pm',
+            'toolchain/acpica-iasl-20260930/iasl.exe',
+            'toolchain/unrelated/other.exe',
+        ):
+            self.write(self.root / rel, b'stub-' + rel.encode('ascii'))
+        decl = {'schema': real_decl['schema'], 'recipes': [
+            tpm_rules[-1],
+            stage_rules[-1],
+            {'recipe': 'other.ps1', 'commit': 'a' * 40, 'inputs': [{'path': '{root}/toolchain/unrelated'}]},
+        ]}
+        manifest = {
+            'recipe_repository': 'amdgpu-wddm',
+            'recipe_commit': tpm_commit,
+            'rows': [
+                {
+                    'id': 'tpm-engine', 'repo': 'amdgpu-wddm', 'commit': tpm_commit, 'flavour': 'shared',
+                    'recipe': 'tools/efi/tpm/engine/build.ps1',
+                    'args': [
+                        '-Out', '{out}', '-Llvm', '{root}/toolchain/llvm-23.1.4-win64/bin',
+                        '-Mingw', '{root}/toolchain/llvm-mingw-20261020-ucrt-x86_64',
+                        '-Libtpms', '{root}/scratch/t39/tpm-core-check/src',
+                        '-OpenSslArchive', '{root}/scratch/t39/tpm-core-check/openssl-3.5.9.tar.gz',
+                        '-PerlLib', '{root}/scratch/t39/tpm-core-check/perl-lib',
+                        '-Compiler', 'clang-cl',
+                    ],
+                    'outputs': [{'file': 'tpm_engine.lib', 'path': 'internal/tpm/tpm_engine.lib', 'internal': True, 'flavour': 'shared'}],
+                },
+                {
+                    'id': 'efi-stage', 'repo': 'amdgpu-wddm', 'commit': stage_commit, 'flavour': 'release',
+                    'recipe': 'tools/efi/stage/build.ps1',
+                    'args': [
+                        '-Out', '{out}', '-Llvm', '{root}/toolchain/llvm-23.1.4-win64/bin',
+                        '-Mingw', '{root}/toolchain/llvm-mingw-20261020-ucrt-x86_64/bin',
+                        '-Iasl', '{root}/toolchain/acpica-iasl-20260930/iasl.exe',
+                        '-TpmEngine', '{payload:internal/tpm/tpm_engine.lib}',
+                        '-Compiler', 'clang-cl',
+                    ],
+                    'outputs': [{'file': 'bc250-stage.efi', 'path': 'payload/efi/bc250-stage.efi', 'flavour': 'shared'}],
+                },
+                {
+                    'id': 'other', 'repo': 'amdgpu-wddm', 'commit': 'a' * 40, 'flavour': 'release',
+                    'recipe': 'other.ps1', 'args': [],
+                    'outputs': [{'file': 'other.bin', 'path': 'payload/other.bin'}],
+                },
+            ],
+        }
+        first = self.capture(manifest=manifest, declarations=decl)
+        self.assertTrue(first['complete'], first['incomplete_inputs'])
+        self.assertEqual(first['rows']['tpm-engine']['upstream_rows'], [])
+        self.assertEqual(first['rows']['efi-stage']['upstream_rows'], ['tpm-engine'])
+        self.assertEqual(first['rows']['other']['upstream_rows'], [])
+        # Changing an upstream tpm-engine input invalidates tpm-engine and efi-stage, not unrelated rows.
+        self.write(self.root / 'scratch/t39/tpm-core-check/openssl-3.5.9.tar.gz', b'openssl-updated')
+        second = self.capture(manifest=manifest, declarations=decl)
+        self.assertNotEqual(second['rows']['tpm-engine']['fingerprint'], first['rows']['tpm-engine']['fingerprint'])
+        self.assertNotEqual(second['rows']['efi-stage']['fingerprint'], first['rows']['efi-stage']['fingerprint'])
+        self.assertEqual(second['rows']['other']['fingerprint'], first['rows']['other']['fingerprint'])
+        # Changing an efi-stage-only input invalidates only efi-stage, not tpm-engine or unrelated rows.
+        self.write(self.root / 'toolchain/acpica-iasl-20260930/iasl.exe', b'iasl-updated')
+        third = self.capture(manifest=manifest, declarations=decl)
+        self.assertEqual(third['rows']['tpm-engine']['fingerprint'], second['rows']['tpm-engine']['fingerprint'])
+        self.assertNotEqual(third['rows']['efi-stage']['fingerprint'], second['rows']['efi-stage']['fingerprint'])
+        self.assertEqual(third['rows']['other']['fingerprint'], second['rows']['other']['fingerprint'])
+
+    def test_declared_bindings_match_their_pinned_commits(self):
+        repo = Path(__file__).resolve().parents[2]
+        real_decl = json.loads((repo / 'tools/release/build-context-inputs.json').read_text(encoding='utf-8'))
+        specs, expected = [], []
+        for entry in real_decl['recipes']:
+            commit = entry['commit']
+            for rel_path, want in (entry.get('bindings') or {}).items():
+                specs.append(f'{commit}:{rel_path}')
+                expected.append((entry['recipe'], commit, rel_path, want))
+        self.assertTrue(expected, 'build-context-inputs.json must declare recipe bindings')
+        proc = c.subprocess.run(
+            ['git', '-C', str(repo), 'cat-file', '--batch-check=%(objectname)'],
+            input='\n'.join(specs) + '\n', capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        actual = proc.stdout.splitlines()
+        self.assertEqual(len(actual), len(expected))
+        mismatches = [
+            f'{recipe}@{commit[:8]}:{rel_path} declared {want} != git {got}'
+            for (recipe, commit, rel_path, want), got in zip(expected, actual)
+            if got != want
+        ]
+        self.assertEqual(mismatches, [], '\n'.join(mismatches))
+
 if __name__=='__main__':unittest.main(verbosity=2)
