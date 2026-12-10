@@ -1,14 +1,30 @@
-# Invoke-Headless: runs a program with no window (CreateNoWindow), stdin closed, stdout and stderr captured, and a
-# time bound. build-release.ps1 and test-dryrun.ps1 start every child process through it, so that nothing they run
-# can show a console window, a prompt or a form on the development PC, and nothing can wait on input.
-function Invoke-Headless {
-    param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @(), [int]$TimeoutSeconds = 300)
+# Invoke-Headless / Start-Headless / Complete-Headless: run programs with no window (CreateNoWindow), stdin closed,
+# stdout and stderr captured, per-child environment overrides, and a time bound. build-release.ps1 and test-dryrun.ps1
+# start every child process through these helpers, so that nothing they run can show a console window, a prompt or a
+# form on the development PC, and nothing can wait on input.
+function Start-Headless {
+    param(
+        [Parameter(Mandatory)][string]$File,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSeconds = 300,
+        [hashtable]$Environment = @{}
+    )
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $File
     foreach ($a in $Arguments) { [void]$psi.ArgumentList.Add($a) }
     # A Windows PowerShell 5.1 child started from PowerShell 7 inherits PSModulePath with the 7.x module folders and
     # then fails to load its own cmdlets; give it the machine and user values, as from Explorer or cmd.exe.
     $psi.Environment['PSModulePath'] = (@([Environment]::GetEnvironmentVariable('PSModulePath', 'Machine'), [Environment]::GetEnvironmentVariable('PSModulePath', 'User')) | Where-Object { $_ }) -join ';'
+    if ($Environment) {
+        foreach ($entry in $Environment.GetEnumerator()) {
+            $k = [string]$entry.Key
+            if ($null -eq $entry.Value) {
+                [void]$psi.Environment.Remove($k)
+            } else {
+                $psi.Environment[$k] = [string]$entry.Value
+            }
+        }
+    }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
@@ -19,10 +35,38 @@ function Invoke-Headless {
     $p.StandardInput.Close()
     $so = $p.StandardOutput.ReadToEndAsync()
     $se = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
-        try { $p.Kill($true) } catch { }
-        throw "timeout after $TimeoutSeconds s: $File (pid $($p.Id))"
+    return @{
+        process   = $p
+        stdout    = $so
+        stderr    = $se
+        file      = $File
+        timeout   = $TimeoutSeconds
+        stopwatch = [Diagnostics.Stopwatch]::StartNew()
     }
+}
+
+function Complete-Headless {
+    param([Parameter(Mandatory)][hashtable]$Handle)
+    $p = $Handle.process
     $p.WaitForExit()
-    return @{ code = $p.ExitCode; text = ($so.Result + $se.Result); pid = $p.Id }
+    $res = @{ code = $p.ExitCode; text = ($Handle.stdout.Result + $Handle.stderr.Result); pid = $p.Id }
+    $p.Dispose()
+    return $res
+}
+
+function Invoke-Headless {
+    param(
+        [Parameter(Mandatory)][string]$File,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSeconds = 300,
+        [hashtable]$Environment = @{}
+    )
+    $h = Start-Headless -File $File -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds -Environment $Environment
+    if (-not $h.process.WaitForExit($TimeoutSeconds * 1000)) {
+        $procId = $h.process.Id
+        try { $h.process.Kill($true) } catch { }
+        try { $h.process.Dispose() } catch { }
+        throw "timeout after $TimeoutSeconds s: $File (pid $procId)"
+    }
+    return Complete-Headless -Handle $h
 }

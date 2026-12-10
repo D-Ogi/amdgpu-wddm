@@ -1,9 +1,10 @@
 # Host test of a built package on a computer WITHOUT a BC-250 (the development PC): the dry runs of install and
 # uninstall must run every check, refuse cleanly and change nothing. Never run the real install here.
-#   pwsh -File tools\release\test-dryrun.ps1 -Package <unpacked package folder>
-# PowerShell 7 (headless.ps1). Every child runs through Invoke-Headless: no window, stdin closed, -NonInteractive
-# (a Read-Host would fail at once instead of waiting), a time bound. A dry run never elevates, never prompts, never
-# restarts and never opens a form.
+#   pwsh -File tools\release\test-dryrun.ps1 -Package <unpacked package folder> [-WorkBase <dir>] [-Parallel <n>]
+# PowerShell 7 (headless.ps1). Every child runs through Start-Headless / Invoke-Headless: no window, stdin closed,
+# -NonInteractive (a Read-Host would fail at once instead of waiting), per-child environment overrides, and a time
+# bound. Independent cases run in two parallel waves; outputs and checks replay in deterministic order. A dry run
+# never elevates, never prompts, never restarts and never opens a form.
 # Asserts: all installer scripts parse under Windows PowerShell 5.1 and are ASCII; install -DryRun exits 2
 # (preflight refusal) with a 'fail' line for the BC-250 GPU; -DryRunIgnoreBoard walks phases 1 and 2; uninstall
 # -DryRun finds nothing; %ProgramData%\amdgpu-wddm, HKLM\SOFTWARE\amdgpu-wddm, the RunOnce entry, the task, the
@@ -11,7 +12,11 @@
 # GPU firmware: not in the package; the dry run prints both URLs and the SHA256 of each file and downloads nothing;
 # test-firmware.ps1 downloads the files for real into the scratch folder and checks the refusals; -FirmwareDir dry runs
 # with a good and a changed folder. Needs network access to git.kernel.org and gitlab.com.
-param([Parameter(Mandatory)][string]$Package, [string]$WorkBase)  # WorkBase: scratch for test-filesafe.ps1
+param(
+    [Parameter(Mandatory)][string]$Package,
+    [string]$WorkBase,  # WorkBase: scratch for isolated per-case directories
+    [int]$Parallel = 0
+)
 # -Package takes the folder the zip unpacks to or the files\ folder under it: the package root is the one that holds
 # manifest.json. The release recipe and an operator may name either.
 if ((Test-Path -LiteralPath (Join-Path $Package 'files\manifest.json') -PathType Leaf) -and
@@ -23,19 +28,34 @@ if (-not $PSBoundParameters.ContainsKey('WorkBase')) {
     $packageTop = $(if ((Split-Path $Package -Leaf) -eq 'files') { Split-Path $Package } else { $Package })
     $WorkBase = Join-Path (Split-Path $packageTop) 'test-tmp'
 }
+if ($Parallel -le 0) {
+    $cap = [Environment]::ProcessorCount
+    if ($env:BC250_QUALITY_JOBS -and ($env:BC250_QUALITY_JOBS -as [int]) -gt 0) {
+        $cap = [int]$env:BC250_QUALITY_JOBS
+    }
+    $Parallel = [Math]::Max(1, [Math]::Min($cap, 6))
+}
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'headless.ps1')
 . (Join-Path $PSScriptRoot 'installer\driver-package.ps1')
 . (Join-Path $PSScriptRoot 'installer\firmware-package.ps1')   # Test-DriverStoreFirmware (71b3e6bc); dot-sourcing does no I/O
 . (Join-Path $PSScriptRoot 'firmware-preflight.ps1')           # Get-FirmwarePreflight (BD-325); no I/O
 $ps51 = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$pwsh = (Get-Process -Id $PID).Path
 $fail = 0
 function Check([bool]$Ok, [string]$Text) { if ($Ok) { "  PASS $Text" } else { "  FAIL $Text"; $script:fail++ } }
-# Dry runs use a recorded shape, not a DISM query against this development PC.
+
+# Phase 0 (serial prologue): fixtures, syntax/ASCII/manifest/INF checks, and system footprint baseline.
 [void][IO.Directory]::CreateDirectory($WorkBase)
+$runStamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
+# Dry runs use a recorded shape, not a DISM query against this development PC. Passed per child via -Environment
+# instead of mutating parent $env:, so parallel children stay isolated.
 $inventoryFixture = Join-Path $WorkBase 'driver-store-empty.json'
 [IO.File]::WriteAllText($inventoryFixture, '[]')
-$env:AMDGPU_WDDM_TEST_DRIVER_STORE = $inventoryFixture
+$badInventory = Join-Path $WorkBase 'driver-store-invalid.json'
+[IO.File]::WriteAllText($badInventory, 'not JSON')
+$baseEnv = @{ AMDGPU_WDDM_TEST_DRIVER_STORE = $inventoryFixture }
+
 # One RunOnce argument as common.ps1 Format-CommandLine writes it (quoted unless plain path characters).
 function Format-RunOnceArg([string]$A) { if ($A -match '[^A-Za-z0-9_.:\\/=,+-]') { return '"' + $A + '"' } else { return $A } }
 # BD-163: the folder a single-file setup unpacks itself into is read by name, not by a count. A count over the whole
@@ -62,11 +82,80 @@ function Get-Footprint {
         bootopts     = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name SystemStartOptions).SystemStartOptions
     } | ConvertTo-Json -Compress
 }
-function Invoke-Ps51([string[]]$ScriptArgs) {
-    $r = Invoke-Headless -File $ps51 -Arguments (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File') + $ScriptArgs) -TimeoutSeconds 180
+function Invoke-Ps51([string[]]$ScriptArgs, [hashtable]$Environment = @{}) {
+    $envMap = @{}
+    foreach ($k in $baseEnv.Keys) { $envMap[$k] = $baseEnv[$k] }
+    foreach ($k in $Environment.Keys) { $envMap[$k] = $Environment[$k] }
+    $r = Invoke-Headless -File $ps51 -Arguments (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File') + $ScriptArgs) -TimeoutSeconds 180 -Environment $envMap
     "  (pid $($r.pid), exit $($r.code), no window)" | Write-Host
     return $r
 }
+function New-Ps51Spec([string]$Id, [string[]]$ScriptArgs, [hashtable]$Environment = @{}, [int]$TimeoutSeconds = 180) {
+    return @{
+        id      = $Id
+        file    = $ps51
+        args    = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File') + $ScriptArgs
+        timeout = $TimeoutSeconds
+        env     = $Environment
+    }
+}
+function Show-ChildLine([hashtable]$Result) {
+    "  (pid $($Result.pid), exit $($Result.code), no window)" | Write-Host
+}
+function Invoke-HeadlessWave {
+    param(
+        [Parameter(Mandatory)][object[]]$Specs,
+        [Parameter(Mandatory)][int]$MaxParallel
+    )
+    $results = @{}
+    $queue = [Collections.Generic.Queue[hashtable]]::new()
+    foreach ($s in $Specs) { $queue.Enqueue($s) }
+    $running = [Collections.Generic.List[hashtable]]::new()
+    try {
+        while ($queue.Count -gt 0 -or $running.Count -gt 0) {
+            while ($queue.Count -gt 0 -and $running.Count -lt $MaxParallel) {
+                $spec = $queue.Dequeue()
+                $envMap = @{}
+                foreach ($k in $baseEnv.Keys) { $envMap[$k] = $baseEnv[$k] }
+                if ($spec.env) {
+                    foreach ($k in $spec.env.Keys) { $envMap[$k] = $spec.env[$k] }
+                }
+                $handle = Start-Headless -File $spec.file -Arguments $spec.args -TimeoutSeconds $spec.timeout -Environment $envMap
+                $handle['id'] = $spec.id
+                [void]$running.Add($handle)
+            }
+            if ($running.Count -eq 0) { break }
+            $done = $false
+            for ($i = $running.Count - 1; $i -ge 0; $i--) {
+                $h = $running[$i]
+                if ($h.process.HasExited) {
+                    $results[$h.id] = Complete-Headless -Handle $h
+                    $running.RemoveAt($i)
+                    $done = $true
+                } elseif ($h.stopwatch.Elapsed.TotalSeconds -ge $h.timeout) {
+                    $procId = $h.process.Id
+                    $file = $h.file
+                    $id = $h.id
+                    $timeout = $h.timeout
+                    try { $h.process.Kill($true) } catch { }
+                    try { $h.process.Dispose() } catch { }
+                    $running.RemoveAt($i)
+                    throw "timeout after $timeout s: $file [$id] (pid $procId)"
+                }
+            }
+            if (-not $done) {
+                Start-Sleep -Milliseconds 50
+            }
+        }
+    } finally {
+        foreach ($h in $running) {
+            try { if (-not $h.process.HasExited) { $h.process.Kill($true) } } catch { }
+            try { $h.process.Dispose() } catch { }
+        }
+    }
+    return $results
+}
+
 'parse (Windows PowerShell 5.1)'
 $r = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-parse51.ps1'), '-Directory', (Join-Path $Package 'installer'))
 $r.text
@@ -93,8 +182,254 @@ if ($m.version_identity) {
 }
 $before = Get-Footprint
 
+# Precompute shared metadata and isolated per-case directories before launching parallel waves.
+$pkgVersion = [string]$m.version
+$driverStoreUmd = [bool]$m.driver_package
+$mftPath = if ($driverStoreUmd) { 'payload/kmd/mft/amdgpu_wddm_mft_h264.dll' } else { 'payload/mft/amdgpu_wddm_mft_h264.dll' }
+$cmPath = Join-Path $Package 'installer\components.json'
+$hasComponents = Test-Path -LiteralPath $cmPath -PathType Leaf
+$setupExe = @((Join-Path $Package 'setup.exe'), (Join-Path $Package '..\setup.exe') | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { [IO.Path]::GetFullPath($_) })[0]
+$thisBoot = $null
+$bootVal = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -Name BootId -ErrorAction SilentlyContinue).BootId
+if ($null -ne $bootVal) { $thisBoot = [int64][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$bootVal), 0) }
+
+$cleanupDirs = [Collections.Generic.List[string]]::new()
+function Add-CleanupDir([string]$Path) { [void]$cleanupDirs.Add($Path); return $Path }
+
+$fwWork = Add-CleanupDir (Join-Path $WorkBase ('firmware-' + $runStamp))
+$cmWork = Add-CleanupDir (Join-Path $WorkBase ('components-' + $runStamp))
+$unitsWork = Add-CleanupDir (Join-Path $WorkBase ('engine-units-' + $runStamp))
+$wowWork = Add-CleanupDir (Join-Path $WorkBase ('wow64-' + $runStamp))
+$sessionWork = Add-CleanupDir (Join-Path $WorkBase ('session-checks-' + $runStamp))
+$diagWork = Add-CleanupDir (Join-Path $WorkBase ('diagnostics-' + $runStamp))
+$consoleWork = Add-CleanupDir (Join-Path $WorkBase ('console-' + $runStamp))
+$filesafeWork = Add-CleanupDir (Join-Path $WorkBase ('filesafe-' + $runStamp))
+$filesafeTrapWork = Add-CleanupDir "$filesafeWork-trap"
+
+$upgradeCases = @(
+    @{ id = 'state-1'; name = 'upgrade from verify-failed'; phase = 'verify-failed'; version = '0.7.197.100-tester.2'; extra = @(); expect = "upgrading 0\.7\.197\.100-tester\.2 -> $([regex]::Escape($pkgVersion)) \(installed phase verify-failed\)"; phase2 = $true }
+    @{ id = 'state-2'; name = 'upgrade from verified, older'; phase = 'verified'; version = '0.7.197.100-tester.1'; extra = @(); expect = "upgrading 0\.7\.197\.100-tester\.1 -> $([regex]::Escape($pkgVersion)) \(installed phase verified\)"; phase2 = $true }
+    @{ id = 'state-3'; name = 'repair: same version, install-incomplete'; phase = 'install-incomplete'; version = $pkgVersion; extra = @(); expect = "repairing $([regex]::Escape($pkgVersion)) \(phase install-incomplete\)"; phase2 = $true }
+    @{ id = 'state-4'; name = 'same version, verified'; phase = 'verified'; version = $pkgVersion; extra = @(); expect = "$([regex]::Escape($pkgVersion)) is already installed and verified"; phase2 = $false }
+    @{ id = 'state-5'; name = 'same version, verified, -Repair'; phase = 'verified'; version = $pkgVersion; extra = @('-Repair'); expect = "repairing $([regex]::Escape($pkgVersion)) \(-Repair, phase verified\)"; phase2 = $true }
+)
+foreach ($c in $upgradeCases) {
+    $dir = Add-CleanupDir (Join-Path $WorkBase ('state-' + $runStamp + '-' + $c.id))
+    [void][IO.Directory]::CreateDirectory($dir)
+    $st = [ordered]@{ schema = 1; phase = $c.phase; package_version = $c.version; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); testsigning_set_by_installer = $true; updated_utc = '2026-10-03T00:00:00Z' }
+    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json))
+    $c['dir'] = $dir
+}
+
+# BD-089 fixtures: separate install roots and state dirs for the upgrade and -Repair cases so both run in Wave 1.
+$oldRoot = Add-CleanupDir (Join-Path $WorkBase ('install-root-' + $runStamp))
+$orphan = Join-Path $oldRoot 'desktop\bc250d3d_old.dll'
+$orphanChanged = Join-Path $oldRoot 'tools\old_tool.exe'
+foreach ($p in @($orphan, $orphanChanged)) { [void][IO.Directory]::CreateDirectory((Split-Path $p)) }
+[IO.File]::WriteAllText($orphan, 'the desktop driver of the older release')
+[IO.File]::WriteAllText($orphanChanged, 'a tester put their own file here')
+$someoneElse = Join-Path $oldRoot 'desktop\bc250d3d.dll.b20orig'
+[IO.File]::WriteAllText($someoneElse, 'a file of nobody''s release, next to ours')
+$recorded = Join-Path $WorkBase ('bd089-recorded-' + $runStamp + '.bin')
+[IO.File]::WriteAllText($recorded, 'what the older release installed there')
+$recordedSha = (Get-FileHash -LiteralPath $recorded -Algorithm SHA256).Hash
+Remove-Item -LiteralPath $recorded -Force
+$oldVersion = '0.7.197.100-tester.1'
+$oldManifest = $m | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+$oldManifest.version = $oldVersion
+$oldManifest.files = @(@($oldManifest.files) + @(
+        [pscustomobject]@{ path = 'payload/desktop/bc250d3d_old.dll'; sha256 = (Get-FileHash -LiteralPath $orphan -Algorithm SHA256).Hash; size = 1 }
+        [pscustomobject]@{ path = 'payload/tools/old_tool.exe'; sha256 = $recordedSha; size = 1 }))
+[IO.File]::WriteAllText((Join-Path $oldRoot 'manifest.json'), ($oldManifest | ConvertTo-Json -Depth 10))
+$bd089Dir = Add-CleanupDir (Join-Path $WorkBase ('state-bd089-' + $runStamp))
+[void][IO.Directory]::CreateDirectory($bd089Dir)
+$bd089St = [ordered]@{ schema = 1; phase = 'verified'; package_version = $oldVersion; install_root = $oldRoot; testsigning_set_by_installer = $true; updated_utc = '2026-10-03T00:00:00Z' }
+[IO.File]::WriteAllText((Join-Path $bd089Dir 'state.json'), ($bd089St | ConvertTo-Json))
+
+$oldRootRepair = Add-CleanupDir (Join-Path $WorkBase ('install-root-repair-' + $runStamp))
+foreach ($p in @((Join-Path $oldRootRepair 'desktop\bc250d3d_old.dll'), (Join-Path $oldRootRepair 'tools\old_tool.exe'))) {
+    [void][IO.Directory]::CreateDirectory((Split-Path $p))
+}
+[IO.File]::WriteAllText((Join-Path $oldRootRepair 'desktop\bc250d3d_old.dll'), 'the desktop driver of the older release')
+[IO.File]::WriteAllText((Join-Path $oldRootRepair 'tools\old_tool.exe'), 'a tester put their own file here')
+[IO.File]::WriteAllText((Join-Path $oldRootRepair 'desktop\bc250d3d.dll.b20orig'), 'a file of nobody''s release, next to ours')
+[IO.File]::Copy((Join-Path $Package 'manifest.json'), (Join-Path $oldRootRepair 'manifest.json'), $true)
+$bd089RepairDir = Add-CleanupDir (Join-Path $WorkBase ('state-bd089-repair-' + $runStamp))
+[void][IO.Directory]::CreateDirectory($bd089RepairDir)
+$bd089RepairSt = [ordered]@{ schema = 1; phase = 'verified'; package_version = $pkgVersion; install_root = $oldRootRepair; testsigning_set_by_installer = $true; updated_utc = '2026-10-03T00:00:00Z' }
+[IO.File]::WriteAllText((Join-Path $bd089RepairDir 'state.json'), ($bd089RepairSt | ConvertTo-Json))
+
+$verifyCases = @(
+    @{ id = 'verify-before'; name = 'verify before the restart'; utc = [DateTime]::UtcNow.ToString('o'); boot = $thisBoot; code = 7; expect = 'has not been confirmed: this is still the boot in which it was asked for' }
+    @{ id = 'verify-after'; name = 'verify after the restart'; utc = '2000-01-01T00:00:00.0000000Z'; boot = $thisBoot + 1; code = 3; expect = 'BC-250 GPU not found' }
+)
+foreach ($c in $verifyCases) {
+    $dir = Add-CleanupDir (Join-Path $WorkBase ('state-' + $c.id + '-' + $runStamp))
+    [void][IO.Directory]::CreateDirectory($dir)
+    $st = [ordered]@{ schema = 1; phase = 'installed'; package_version = $pkgVersion; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); updated_utc = $c.utc; restart_boot_id = $c.boot }
+    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json))
+    $c['dir'] = $dir
+}
+
+$unStateDirs = @{}
+foreach ($tag in @('state', 'sac-on', 'sac-not-held')) {
+    $dir = Add-CleanupDir (Join-Path $WorkBase ('state-uninstall-' + $tag + '-' + $runStamp))
+    [void][IO.Directory]::CreateDirectory($dir)
+    $st = [ordered]@{ schema = 1; phase = 'verified'; package_version = $pkgVersion; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); stub_existed = $false; stub_wow_existed = $false; updated_utc = '2026-10-04T00:00:00Z' }
+    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json))
+    $unStateDirs[$tag] = $dir
+}
+
+$cliArgs = @((Join-Path $PSScriptRoot 'test-cli-commands.ps1'), '-Cli', (Join-Path $Package 'payload\tools\bc250kmd_cli.exe'), '-Sources', (Join-Path $PSScriptRoot 'release-sources.json'))
+if ($m.flavour) { $cliArgs += @('-Flavour', [string]$m.flavour) }
+$installScript = Join-Path $Package 'installer\install.ps1'
+$uninstallScript = Join-Path $Package 'installer\uninstall.ps1'
+$installerDir = Join-Path $Package 'installer'
+
+# Phase 1 (parallel wave 1): independent firmware download, helper suites, install dry runs, and uninstall dry runs.
+# Heavy suites are queued first so they start immediately and do not tail the wave.
+$wave1 = [Collections.Generic.List[hashtable]]::new()
+[void]$wave1.Add((New-Ps51Spec 'firmware' @((Join-Path $PSScriptRoot 'test-firmware.ps1'), '-Installer', $installerDir, '-Manifest', (Join-Path $Package 'manifest.json'), '-WorkRoot', $fwWork) @{} 600))
+if ($hasComponents) {
+    [void]$wave1.Add((New-Ps51Spec 'components' @((Join-Path $PSScriptRoot 'test-components.ps1'), '-Installer', $installerDir, '-Source', (Join-Path $PSScriptRoot 'components.json'), '-WorkRoot', $cmWork)))
+}
+[void]$wave1.Add((New-Ps51Spec 'engine-units' @((Join-Path $PSScriptRoot 'test-engine-units.ps1'), '-Installer', $installerDir, '-WorkRoot', $unitsWork)))
+[void]$wave1.Add((New-Ps51Spec 'wow64' @((Join-Path $PSScriptRoot 'test-wow64.ps1'), '-Package', $Package, '-WorkRoot', $wowWork)))
+[void]$wave1.Add((New-Ps51Spec 'session-checks' @((Join-Path $PSScriptRoot 'test-session-checks.ps1'), '-Installer', $installerDir, '-Inf', (Join-Path $Package 'payload\kmd\bc250kmd.inf'), '-WorkRoot', $sessionWork)))
+[void]$wave1.Add((New-Ps51Spec 'diagnostics' @((Join-Path $PSScriptRoot 'test-diagnostics.ps1'), '-Installer', $installerDir, '-WorkRoot', $diagWork)))
+[void]$wave1.Add((New-Ps51Spec 'filesafe' @((Join-Path $PSScriptRoot 'test-filesafe.ps1'), '-Installer', $installerDir, '-WorkRoot', $filesafeWork)))
+[void]$wave1.Add((New-Ps51Spec 'filesafe-trap' @((Join-Path $PSScriptRoot 'test-filesafe.ps1'), '-Installer', $installerDir, '-WorkRoot', $filesafeTrapWork, '-Case', 'trap')))
+[void]$wave1.Add((New-Ps51Spec 'console' @((Join-Path $PSScriptRoot 'test-console.ps1'), '-Installer', $installerDir, '-WorkRoot', $consoleWork)))
+[void]$wave1.Add((New-Ps51Spec 'registry-defaults' @((Join-Path $PSScriptRoot 'test-registry-defaults.ps1'), '-Installer', $installerDir)))
+[void]$wave1.Add((New-Ps51Spec 'start-record' @((Join-Path $PSScriptRoot 'test-start-record.ps1'), '-Installer', $installerDir)))
+[void]$wave1.Add((New-Ps51Spec 'mft-h264' @((Join-Path $PSScriptRoot 'test-mft-h264.ps1'), '-Installer', $installerDir, '-Dll', (Join-Path $Package ($mftPath -replace '/', '\')))))
+[void]$wave1.Add((New-Ps51Spec 'opengl-icd' @((Join-Path $PSScriptRoot 'test-opengl-icd.ps1'), '-Installer', $installerDir, '-Package', $Package)))
+[void]$wave1.Add((New-Ps51Spec 'verify-desktop-session' @((Join-Path $PSScriptRoot 'test-verify-desktop-session.ps1'), '-Installer', $installerDir)))
+[void]$wave1.Add((New-Ps51Spec 'driver-store-locale' @((Join-Path $PSScriptRoot 'test-driver-store-locale.ps1'), '-Installer', $installerDir)))
+[void]$wave1.Add((New-Ps51Spec 'boot-locale' @((Join-Path $PSScriptRoot 'test-boot-locale.ps1'), '-Installer', $installerDir)))
+[void]$wave1.Add((New-Ps51Spec 'cli-commands' $cliArgs))
+[void]$wave1.Add((New-Ps51Spec 'start-confirm-probe' @((Join-Path $Package 'payload\tools\start-confirm.ps1'), '-Probe')))
+
+[void]$wave1.Add((New-Ps51Spec 'install-dryrun' @($installScript, '-DryRun')))
+[void]$wave1.Add((New-Ps51Spec 'install-plan-sac-on' @($installScript, '-Plan', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'on' }))
+[void]$wave1.Add((New-Ps51Spec 'install-plan-vc-missing' @($installScript, '-Plan', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing' }))
+[void]$wave1.Add((New-Ps51Spec 'install-sac-on' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'on' }))
+[void]$wave1.Add((New-Ps51Spec 'install-sac-evaluation' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'evaluation' }))
+[void]$wave1.Add((New-Ps51Spec 'install-sac-off' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'off' }))
+[void]$wave1.Add((New-Ps51Spec 'install-sac-change-not-held' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_SAC = 'change-not-held' }))
+[void]$wave1.Add((New-Ps51Spec 'install-walkthrough' @($installScript, '-DryRun', '-DryRunIgnoreBoard')))
+[void]$wave1.Add((New-Ps51Spec 'install-no-vc-no-vk' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoDesktopShortcut', '-NoWallpaper', '-NoBootLogo') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing'; AMDGPU_WDDM_TEST_SAC = 'evaluation'; AMDGPU_WDDM_TEST_VULKANLOADER = 'missing' }))
+foreach ($c in $upgradeCases) {
+    [void]$wave1.Add((New-Ps51Spec $c.id (@($installScript, '-DryRun', '-DryRunIgnoreBoard') + $c.extra) @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
+}
+[void]$wave1.Add((New-Ps51Spec 'bd089-upgrade' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_STATE_DIR = $bd089Dir }))
+[void]$wave1.Add((New-Ps51Spec 'bd089-repair' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-Repair') @{ AMDGPU_WDDM_TEST_STATE_DIR = $bd089RepairDir }))
+foreach ($c in $verifyCases) {
+    [void]$wave1.Add((New-Ps51Spec $c.id @($installScript, '-DryRun', '-Verify') @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
+}
+if ($hasComponents) {
+    [void]$wave1.Add((New-Ps51Spec 'extras-default' @($installScript, '-DryRun', '-DryRunIgnoreBoard')))
+    [void]$wave1.Add((New-Ps51Spec 'extras-nocomponents' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoComponents') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing' }))
+    [void]$wave1.Add((New-Ps51Spec 'extras-llama-gemma' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-Components', 'llama', '-Models', 'gemma12b') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing' }))
+}
+[void]$wave1.Add((New-Ps51Spec 'uninstall-bad-inventory' @($uninstallScript, '-DryRun') @{ AMDGPU_WDDM_TEST_DRIVER_STORE = $badInventory }))
+[void]$wave1.Add((New-Ps51Spec 'uninstall-dryrun' @($uninstallScript, '-DryRun')))
+[void]$wave1.Add((New-Ps51Spec 'uninstall-state' @($uninstallScript, '-DryRun', '-Yes', '-KeepTestSigning') @{ AMDGPU_WDDM_TEST_STATE_DIR = $unStateDirs['state'] }))
+[void]$wave1.Add((New-Ps51Spec 'uninstall-sac-on' @($uninstallScript, '-DryRun', '-KeepTestSigning') @{ AMDGPU_WDDM_TEST_STATE_DIR = $unStateDirs['sac-on']; AMDGPU_WDDM_TEST_SAC = 'on' }))
+[void]$wave1.Add((New-Ps51Spec 'uninstall-sac-not-held' @($uninstallScript, '-DryRun', '-KeepTestSigning') @{ AMDGPU_WDDM_TEST_STATE_DIR = $unStateDirs['sac-not-held']; AMDGPU_WDDM_TEST_SAC = 'change-not-held' }))
+
+$w1 = Invoke-HeadlessWave -Specs $wave1.ToArray() -MaxParallel $Parallel
+
+# Phase 2 (parallel wave 2): firmware-dependent offline/continuation/takeover/events/setup-smoke cases.
+$goodDir = Join-Path $fwWork 'download'
+$badDir = Join-Path $fwWork 'bad'
+[void][IO.Directory]::CreateDirectory($badDir)
+if (Test-Path -LiteralPath $goodDir) {
+    foreach ($f in Get-ChildItem -LiteralPath $goodDir -File) { Copy-Item -LiteralPath $f.FullName -Destination $badDir }
+    # One byte changed in place: the pin carries the size too and checks it first (71b3e6bc), so the file keeps its size
+    # and is refused for its SHA256 (test-offline.ps1 has the longer file).
+    $badBin = Join-Path $badDir 'cyan_skillfish2_me.bin'
+    if (Test-Path -LiteralPath $badBin -PathType Leaf) {
+        $badBytes = [IO.File]::ReadAllBytes($badBin); $badBytes[0] = $badBytes[0] -bxor 0xFF; [IO.File]::WriteAllBytes($badBin, $badBytes)
+    }
+    $badLic = Join-Path $badDir 'LICENSE.amdgpu'
+    if (Test-Path -LiteralPath $badLic -PathType Leaf) { Remove-Item -LiteralPath $badLic }
+}
+
+$resumeCases = @(
+    @{ id = 'resume-1'; name = 'fresh offline install'; st = [ordered]@{ previous_service = 'BasicDisplay'; testsigning_set_by_installer = $true } }
+    @{ id = 'resume-2'; name = 'upgrade'; st = [ordered]@{ previous_package_version = '0.7.198.100-tester.10' } }
+)
+foreach ($c in $resumeCases) {
+    $dir = Add-CleanupDir (Join-Path $WorkBase ('state-' + $c.id + '-' + $runStamp))
+    [void][IO.Directory]::CreateDirectory($dir)
+    $st = [ordered]@{ schema = 1; phase = 'driver-pending-restart'; package_version = $pkgVersion; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); updated_utc = '2026-10-03T00:00:00Z'
+        firmware_source_dir = $goodDir; command_line_parameters = [ordered]@{ DpmMaxMHz = 1200 }; install_switches = @('NoControlApp')
+        restart_boot_id = $(if ($null -ne $thisBoot) { $thisBoot - 1 } else { 0 }) }   # the restart happened (R1: only a new boot continues)
+    foreach ($k in $c.st.Keys) { $st[$k] = $c.st[$k] }
+    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json -Depth 4))
+    $c['dir'] = $dir
+}
+
+$upgradeArgsDir = Add-CleanupDir (Join-Path $WorkBase ('state-upgrade-args-' + $runStamp))
+[void][IO.Directory]::CreateDirectory($upgradeArgsDir)
+[IO.File]::WriteAllText((Join-Path $upgradeArgsDir 'state.json'), ([ordered]@{ schema = 1; phase = 'verified'; package_version = '0.7.198.100-tester.10'; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); updated_utc = '2026-10-03T00:00:00Z' } | ConvertTo-Json))
+
+$takeoverCases = @(
+    @{ id = 'takeover-active'; phase = 'testsigning-active'; code = 0 }
+    @{ id = 'takeover-pending'; phase = 'testsigning-pending'; code = 5 }
+)
+foreach ($c in $takeoverCases) {
+    $dir = Add-CleanupDir (Join-Path $WorkBase ('state-' + $c.id + '-' + $runStamp))
+    [void][IO.Directory]::CreateDirectory($dir)
+    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ([ordered]@{ schema = 1; phase = $c.phase; package_version = '0.7.198.100-tester.10'; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); testsigning_set_by_installer = $true; firmware_source_dir = 'C:\tester10-fw'; updated_utc = '2026-10-03T00:00:00Z' } | ConvertTo-Json))
+    $c['dir'] = $dir
+}
+
+$eventsWork = Add-CleanupDir (Join-Path $WorkBase ('engine-events-' + $runStamp))
+$offlineWork = Add-CleanupDir (Join-Path $WorkBase ('offline-' + $runStamp))
+[void][IO.Directory]::CreateDirectory($eventsWork)
+[void][IO.Directory]::CreateDirectory($offlineWork)
+
+$smokeCases = @(
+    @{ id = 'smoke-plan'; name = 'plan'; flags = @('--plan'); engine = @('-Plan', '-DryRunIgnoreBoard', '-FirmwareDir', $goodDir); expect = @('result: bound', 'outcome: planned', 'view: Plan result.planned.title nothing-changed', 'decision: install') }
+    @{ id = 'smoke-dry-run'; name = 'dry run'; flags = @(); engine = @('-DryRun', '-DryRunIgnoreBoard', '-AcceptTestSigning', '-BitLocker', 'HaveKey', '-FirmwareDir', $goodDir); expect = @('result: bound', 'message: result.dry-run-complete', 'mutated: false', 'view: Information result.dry-run-complete.title') }
+)
+if ($setupExe) {
+    foreach ($c in $smokeCases) {
+        $out = Join-Path $WorkBase ('setup-smoke-' + ($c.name -replace ' ', '-') + '-' + $runStamp)
+        $stateDir = Add-CleanupDir "$out-state"
+        [void][IO.Directory]::CreateDirectory($stateDir)
+        $c['out'] = $out
+        $c['stateDir'] = $stateDir
+    }
+}
+
+$wave2 = [Collections.Generic.List[hashtable]]::new()
+[void]$wave2.Add(@{ id = 'offline'; file = $pwsh; args = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'test-offline.ps1'), '-Package', $Package, '-WorkRoot', $offlineWork, '-FirmwareDir', $goodDir); timeout = 1800; env = @{} })
+[void]$wave2.Add(@{ id = 'engine-events'; file = $pwsh; args = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'test-engine-events.ps1'), '-Package', $Package, '-WorkRoot', $eventsWork, '-FirmwareDir', $goodDir); timeout = 1200; env = @{} })
+if ($setupExe) {
+    foreach ($c in $smokeCases) {
+        [void]$wave2.Add(@{ id = $c.id; file = $setupExe; args = (@('--smoke-engine', $Package, $c.out) + $c.flags + @('--') + $c.engine); timeout = 900; env = @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.stateDir } })
+    }
+}
+[void]$wave2.Add((New-Ps51Spec 'fwdir-good' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoComponents', '-FirmwareDir', $goodDir)))
+[void]$wave2.Add((New-Ps51Spec 'fwdir-bad' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-FirmwareDir', $badDir)))
+foreach ($c in $resumeCases) {
+    [void]$wave2.Add((New-Ps51Spec $c.id @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoComponents') @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
+}
+[void]$wave2.Add((New-Ps51Spec 'upgrade-args' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-FirmwareDir', $goodDir, '-CuMode', '40', '-NoControlApp') @{ AMDGPU_WDDM_TEST_STATE_DIR = $upgradeArgsDir }))
+foreach ($c in $takeoverCases) {
+    [void]$wave2.Add((New-Ps51Spec $c.id @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-FirmwareDir', $goodDir, '-NoControlApp') @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
+}
+
+$w2 = Invoke-HeadlessWave -Specs $wave2.ToArray() -MaxParallel $Parallel
+
+# Phase 3 (serial epilogue): replay outputs and run all Check assertions in original deterministic order.
+
 'install -DryRun'
-$r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun')
+$r = $w1['install-dryrun']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 2) "install -DryRun exit $($r.code) (2 = preflight refusal)"
 Check ($r.text -match '\[fail\]\s+BC-250 GPU\s+no device PCI\\VEN_1002&DEV_13FE') 'the BC-250 GPU check fails on this computer'
@@ -108,8 +443,8 @@ Check ($r.text -notmatch 'doing:|Administrator rights are needed') 'no change, n
 # change-not-held). The board is ignored, so the walk-through goes on after the step.
 $sacText = 'Smart App Control will be turned off\. Windows can turn it back on only by a reset of the system\.'
 'install -Plan with Smart App Control on: the plan states the turn-off as information'
-$env:AMDGPU_WDDM_TEST_SAC = 'on'
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-Plan', '-DryRunIgnoreBoard') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_SAC }
+$r = $w1['install-plan-sac-on']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) "plan with Smart App Control on exit $($r.code)"
 Check ($r.text -match ('\[ok\s*\]\s+Smart App Control\s+on \(source: CI\\Policy VerifiedAndReputablePolicyState = 1\): the installer turns it off before its first program runs\. ' + $sacText)) 'the preflight line of on is information that names the change'
@@ -118,14 +453,14 @@ Check ($r.text -notmatch 'would: turn Smart App Control off') 'a plan does not r
 # BD-389: the driver does not need the Microsoft Visual C++ runtime. A plan of the driver has no runtime line, also
 # on a PC that has no runtime (AMDGPU_WDDM_TEST_VCRUNTIME, read in a dry run only; a plan reads System32).
 'install -Plan with the Visual C++ runtime missing: a plan of the driver has no runtime line'
-$env:AMDGPU_WDDM_TEST_VCRUNTIME = 'missing'
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-Plan', '-DryRunIgnoreBoard') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_VCRUNTIME }
+$r = $w1['install-plan-vc-missing']
+Show-ChildLine $r
 Check ($r.code -eq 0) "plan with the runtime missing exit $($r.code)"
 Check ($r.text -notmatch 'Visual C\+\+|vcruntime|vc_redist') 'the plan of the driver has no line about the Visual C++ runtime'
 foreach ($sacCase in @('on', 'evaluation')) {
     "install -DryRun -DryRunIgnoreBoard with Smart App Control $sacCase (AMDGPU_WDDM_TEST_SAC, a dry run only)"
-    $env:AMDGPU_WDDM_TEST_SAC = $sacCase
-    try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_SAC }
+    $r = $w1["install-sac-$sacCase"]
+    Show-ChildLine $r
     $r.text
     Check ($r.code -eq 0) "install with Smart App Control $sacCase exit $($r.code) (the run turns it off and goes on)"
     Check ($r.text -match "\[ok\s*\]\s+Smart App Control\s+$sacCase \(source: CI\\Policy VerifiedAndReputablePolicyState = [12]\): the installer turns it off") "$sacCase is an ok line that says the installer turns it off"
@@ -138,13 +473,13 @@ foreach ($sacCase in @('on', 'evaluation')) {
     Check ($r.text -match 'Dry run complete' -and $r.text -notmatch 'doing:') "$sacCase`: the walk-through completes and changes nothing"
 }
 'install -DryRun -DryRunIgnoreBoard with Smart App Control off: no turn-off'
-$env:AMDGPU_WDDM_TEST_SAC = 'off'
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_SAC }
+$r = $w1['install-sac-off']
+Show-ChildLine $r
 Check ($r.code -eq 0) "install with Smart App Control off exit $($r.code)"
 Check (($r.text -match '\[ok\s*\]\s+Smart App Control\s+off \(source: CI\\Policy VerifiedAndReputablePolicyState = 0\)') -and ($r.text -notmatch 'turn Smart App Control off|will be turned off')) 'off: an ok line, no step and no plan sentence'
 'install -DryRun -DryRunIgnoreBoard with a Smart App Control change that does not hold: the refusal'
-$env:AMDGPU_WDDM_TEST_SAC = 'change-not-held'
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_SAC }
+$r = $w1['install-sac-change-not-held']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 2) "install with a change that does not hold exit $($r.code) (2 = refusal)"
 Check ($r.text -match 'FAIL: Smart App Control did not turn off: [^\r\n]*read back: 1') 'the refusal names the read-back'
@@ -152,7 +487,8 @@ Check ($r.text -match 'Turn Smart App Control off by hand: open Windows Security
 Check ($r.text -notmatch "would: bcdedit|would: DiInstallDriverW|would: copy payload") 'no step of the driver runs after the refusal'
 
 'install -DryRun -DryRunIgnoreBoard (walks phases 1 and 2, prints every change)'
-$r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard')
+$r = $w1['install-walkthrough']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) "walk-through exit $($r.code)"
 Check ($r.text -match 'would: bcdedit /set ''\{current\}'' testsigning on') 'phase 1 shows the test-signing change'
@@ -219,11 +555,8 @@ Check ($r.text -match 'Vulkan loader: System32\\vulkan-1\.dll [^\r\n]*; SysWOW64
 # runtime (AMDGPU_WDDM_TEST_VCRUNTIME, a dry run only), and an install that was asked for no desktop icon. Both
 # print what they would do and change nothing.
 'install -DryRun with the runtime missing, no desktop icon and Smart App Control in evaluation'
-$env:AMDGPU_WDDM_TEST_VCRUNTIME = 'missing'
-$env:AMDGPU_WDDM_TEST_SAC = 'evaluation'
-$env:AMDGPU_WDDM_TEST_VULKANLOADER = 'missing'
-try { $r2 = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-NoDesktopShortcut', '-NoWallpaper', '-NoBootLogo') }
-finally { Remove-Item Env:\AMDGPU_WDDM_TEST_VCRUNTIME; Remove-Item Env:\AMDGPU_WDDM_TEST_SAC; Remove-Item Env:\AMDGPU_WDDM_TEST_VULKANLOADER }
+$r2 = $w1['install-no-vc-no-vk']
+Show-ChildLine $r2
 $r2.text
 Check ($r2.code -eq 0) "walk-through without the runtime exit $($r2.code)"
 Check ($r2.text -match '\[ok\s*\]\s+Smart App Control\s+evaluation \(source: CI\\Policy VerifiedAndReputablePolicyState = 2\): the installer turns it off before its first program runs, so Windows cannot turn it on later\.') 'Smart App Control in evaluation is information that the run turns it off, not a refusal'
@@ -254,27 +587,29 @@ Check ($r2.text -match 'would: driver state: BootLogo = 0') 'the run asked for n
 Check ($r2.text -match 'Dry run complete' -and $r2.text -notmatch 'doing:') 'that walk-through changed nothing either'
 
 'registry defaults on upgrade (test-registry-defaults.ps1 under 5.1, HKCU scratch key)'
-$rr = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-registry-defaults.ps1'), '-Installer', (Join-Path $Package 'installer'))
+$rr = $w1['registry-defaults']
+Show-ChildLine $rr
 $rr.text
 Check ($rr.code -eq 0) "set / same / update / kept / command line / installer-owned: exit $($rr.code)"
 
 # BD-122: the readers of the KMD's start record, against the packaged installer (test-start-record.ps1 under 5.1,
 # HKCU scratch key). The driver's own half is the host test driver\kmd\test\run_start_record.ps1.
-$sr = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-start-record.ps1'), '-Installer', (Join-Path $Package 'installer'))
+$sr = $w1['start-record']
+Show-ChildLine $sr
 $sr.text
 Check ($sr.code -eq 0) "start record: step failure / guard refusal / started after a failure / absent: exit $($sr.code)"
 
 # The installer collects the logs itself when the install does not pass. The decision and the
 # readers of that diagnostics file (test-diagnostics.ps1 under 5.1, an HKCU scratch key and a folder of this run),
 # with the field report 20261011T222253Z replayed as its first fixture.
-$dg = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-diagnostics.ps1'), '-Installer', (Join-Path $Package 'installer'), '-WorkRoot', (Join-Path $WorkBase 'diagnostics'))
+$dg = $w1['diagnostics']
+Show-ChildLine $dg
 $dg.text
 Check ($dg.code -eq 0) "diagnostics: the field case / a started driver / every hard signal / the readers / the bounds: exit $($dg.code)"
 
 # D3D9 goes through D3D9On12: the D3D9 slot holds '<>' in both views (an empty first entry stops the adapter
 # on newer display kernels), and no stub is copied.
 Check ($r.text -notmatch 'would: copy payload\\(system32|syswow64)|bc250umd\.dll -> ') 'no D3D9 stub is copied (System32 or SysWOW64)'
-$driverStoreUmd = [bool]$m.driver_package
 if ($driverStoreUmd) {
     Check ($r.text -match 'INF .+ UserModeDriverName \[MultiString\] = <> \| %13%\\desktop\\bc250d3d_router\.dll \| %13%\\desktop\\bc250d3d_router\.dll \| %13%\\d3d12\\amdgpu_wddm_d3d12\.dll') 'INF owns x64 D3D slots'
     Check ($r.text -match 'INF .+ UserModeDriverNameWow \[MultiString\] = <> \| %13%\\wow64\\desktop\\bc250d3d_router32\.dll \| %13%\\wow64\\desktop\\bc250d3d_router32\.dll \| %13%\\wow64\\d3d12\\amdgpu_wddm_d3d1232\.dll') 'INF owns x86 D3D slots'
@@ -283,17 +618,16 @@ if ($driverStoreUmd) {
     Check ($r.text -notmatch 'would: .*Khronos\\Vulkan\\Drivers.* = 0') 'no global Vulkan duplicate is created'
     Check ($r.text -match 'remove legacy router paths and duplicate global Vulkan entries') 'upgrade removes stale overrides after binding'
 } else {
-Check ($r.text -match "would: .+ UserModeDriverName = <> \| [^|]+\\desktop\\bc250d3d_router\.dll \| [^|]+\\desktop\\bc250d3d_router\.dll \| [^|]+\\d3d12\\amdgpu_wddm_d3d12\.dll; VulkanDriverName = ") "UserModeDriverName: D3D9 slot <> (D3D9On12), the router in the D3D10 and D3D11 slots, the D3D12 shell"
-Check ($r.text -notmatch 'UserModeDriverName(Wow)? = bc250umd') 'no slot names the D3D9 stub'
-# BD-064: 32-bit processes get the x86 builds: D3D9 (<>)/10/11/12 slots, the x86 Vulkan ICD, the router's Wow paths.
-Check ($r.text -match 'would: copy payload\\wow64 -> .+\\wow64 ') 'phase 2 installs the x86 builds (wow64)'
-Check ($r.text -match "would: .+ UserModeDriverNameWow = <> \| [^|]+\\wow64\\desktop\\bc250d3d_router\.dll \| [^|]+\\wow64\\desktop\\bc250d3d_router\.dll \| [^|]+\\wow64\\d3d12\\amdgpu_wddm_d3d12\.dll; VulkanDriverNameWow = [^;\r\n]+\\wow64\\vulkan\\radeon_icd\.json") 'UserModeDriverNameWow: D3D9 slot <> (D3D9On12), two x86 routers, the x86 D3D12 shell; VulkanDriverNameWow'
-Check ($r.text -match "would: HKLM:\\SOFTWARE\\WOW6432Node\\Khronos\\Vulkan\\Drivers '[^']+\\wow64\\vulkan\\radeon_icd\.json' = 0") 'the x86 ICD in the WOW6432Node Khronos list'
-Check (($r.text -match 'DesktopRouter: .*CpuUmdPathWow=[^;\r\n]+\\wow64\\desktop\\bc250d3d\.dll') -and ($r.text -match 'AppRouter: .*GpuUmdPathWow=[^;\r\n]+\\wow64\\d3d11\\amdgpu_wddm_d3d11\.dll')) 'the x86 router paths are installer-owned'
+    Check ($r.text -match "would: .+ UserModeDriverName = <> \| [^|]+\\desktop\\bc250d3d_router\.dll \| [^|]+\\desktop\\bc250d3d_router\.dll \| [^|]+\\d3d12\\amdgpu_wddm_d3d12\.dll; VulkanDriverName = ") "UserModeDriverName: D3D9 slot <> (D3D9On12), the router in the D3D10 and D3D11 slots, the D3D12 shell"
+    Check ($r.text -notmatch 'UserModeDriverName(Wow)? = bc250umd') 'no slot names the D3D9 stub'
+    # BD-064: 32-bit processes get the x86 builds: D3D9 (<>)/10/11/12 slots, the x86 Vulkan ICD, the router's Wow paths.
+    Check ($r.text -match 'would: copy payload\\wow64 -> .+\\wow64 ') 'phase 2 installs the x86 builds (wow64)'
+    Check ($r.text -match "would: .+ UserModeDriverNameWow = <> \| [^|]+\\wow64\\desktop\\bc250d3d_router\.dll \| [^|]+\\wow64\\desktop\\bc250d3d_router\.dll \| [^|]+\\wow64\\d3d12\\amdgpu_wddm_d3d12\.dll; VulkanDriverNameWow = [^;\r\n]+\\wow64\\vulkan\\radeon_icd\.json") 'UserModeDriverNameWow: D3D9 slot <> (D3D9On12), two x86 routers, the x86 D3D12 shell; VulkanDriverNameWow'
+    Check ($r.text -match "would: HKLM:\\SOFTWARE\\WOW6432Node\\Khronos\\Vulkan\\Drivers '[^']+\\wow64\\vulkan\\radeon_icd\.json' = 0") 'the x86 ICD in the WOW6432Node Khronos list'
+    Check (($r.text -match 'DesktopRouter: .*CpuUmdPathWow=[^;\r\n]+\\wow64\\desktop\\bc250d3d\.dll') -and ($r.text -match 'AppRouter: .*GpuUmdPathWow=[^;\r\n]+\\wow64\\d3d11\\amdgpu_wddm_d3d11\.dll')) 'the x86 router paths are installer-owned'
 }
 # The H.264 encoder MFT (M15.11, driver/umd/mft-h264/INSTALL.md): manifest.json "mft_h264" says whether this release
 # registers the transform, and the dry run shows every key it would write, or that it writes none.
-$mftPath = if ($driverStoreUmd) { 'payload/kmd/mft/amdgpu_wddm_mft_h264.dll' } else { 'payload/mft/amdgpu_wddm_mft_h264.dll' }
 $mftOn = [bool]($m.mft_h264 -and $m.mft_h264.register)
 Check ((-not $m.mft_h264) -or (($m.mft_h264.clsid -eq '{A32438F0-0D79-4CA9-A5BF-9F3C80837253}') -and ($m.mft_h264.package_path -eq $mftPath) -and ($m.mft_h264.friendly_name -eq 'BC-250 H.264 Encoder MFT'))) "manifest mft_h264: register $mftOn, class id and name as INSTALL.md gives them"
 if ($mftOn) {
@@ -311,7 +645,8 @@ if ($mftOn) {
     Check ($r.text -notmatch 'would: copy payload\\mft|would: register the H\.264 encoder MFT') 'nothing of the encoder is installed'
 }
 'H.264 encoder MFT registration (test-mft-h264.ps1 under 5.1, HKCU scratch key)'
-$rm = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-mft-h264.ps1'), '-Installer', (Join-Path $Package 'installer'), '-Dll', (Join-Path $Package ($mftPath -replace '/', '\')))
+$rm = $w1['mft-h264']
+Show-ChildLine $rm
 $rm.text
 Check ($rm.code -eq 0) "install, repair, uninstall and rollback of the encoder keys: exit $($rm.code)"
 # The OpenGL ICD (BD-076, GitHub issue #8): manifest.json "opengl_icd" says whether this release registers an OpenGL
@@ -331,38 +666,40 @@ if ($driverStoreUmd) {
         if (-not $glX86) { Check ($r.text -notmatch 'INF .+ OpenGLDriverNameWow') 'no undeclared x86 OpenGL registration' }
     }
 } else {
-Check ((-not $m.opengl_icd) -or (($m.opengl_icd.package_path -eq 'payload/opengl/amdgpu_wddm_gl.dll') -and ($m.opengl_icd.package_path_wow -eq 'payload/wow64/opengl/amdgpu_wddm_gl.dll') -and (@('REG_MULTI_SZ', 'REG_SZ') -contains [string]$m.opengl_icd.value_type) -and ([int]$m.opengl_icd.version -ge 1))) "manifest opengl_icd: register $glOn, both package paths, $([string]$m.opengl_icd.value_type), version $([string]$m.opengl_icd.version), flags $([string]$m.opengl_icd.flags)"
-Check ((-not $glOn) -or (@($glArch).Count -and (@($glArch | Where-Object { @('x64', 'x86') -notcontains $_ }).Count -eq 0))) "manifest opengl_icd: the architecture list is named and known ($($glArch -join ', '))"
-if ($glOn) {
-    foreach ($p in @(@(if ($glArch -contains 'x64') { [string]$m.opengl_icd.package_path }) + @(if ($glX86) { [string]$m.opengl_icd.package_path_wow }))) {
-        Check (@($m.files | Where-Object { $_.path -eq $p }).Count -eq 1) "the package carries $p"
-    }
-    if ($glArch -contains 'x64') {
-        Check (@($m.components | Where-Object { $_.package_path -eq [string]$m.opengl_icd.package_path -and $_.install_path -eq '<InstallDir>\opengl\amdgpu_wddm_gl.dll' }).Count -eq 1) 'manifest components: the x64 ICD goes to <InstallDir>\opengl'
-        Check ($r.text -match 'would: copy payload\\opengl -> [^\r\n]+\\opengl ') 'phase 2 installs the x64 OpenGL ICD'
-    }
-    if ($glX86) {
-        Check ($r.text -match "would: .+ OpenGLDriverName = \[[^\r\n]+\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersion = 1; OpenGLFlags = 1; OpenGLDriverNameWow = \[[^\r\n]+\\wow64\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersionWow = 1; OpenGLFlagsWow = 1 \(REG_MULTI_SZ, x64 and x86\)") 'the plan names the six values of the OpenGL registration, x64 and Wow'
+    Check ((-not $m.opengl_icd) -or (($m.opengl_icd.package_path -eq 'payload/opengl/amdgpu_wddm_gl.dll') -and ($m.opengl_icd.package_path_wow -eq 'payload/wow64/opengl/amdgpu_wddm_gl.dll') -and (@('REG_MULTI_SZ', 'REG_SZ') -contains [string]$m.opengl_icd.value_type) -and ([int]$m.opengl_icd.version -ge 1))) "manifest opengl_icd: register $glOn, both package paths, $([string]$m.opengl_icd.value_type), version $([string]$m.opengl_icd.version), flags $([string]$m.opengl_icd.flags)"
+    Check ((-not $glOn) -or (@($glArch).Count -and (@($glArch | Where-Object { @('x64', 'x86') -notcontains $_ }).Count -eq 0))) "manifest opengl_icd: the architecture list is named and known ($($glArch -join ', '))"
+    if ($glOn) {
+        foreach ($p in @(@(if ($glArch -contains 'x64') { [string]$m.opengl_icd.package_path }) + @(if ($glX86) { [string]$m.opengl_icd.package_path_wow }))) {
+            Check (@($m.files | Where-Object { $_.path -eq $p }).Count -eq 1) "the package carries $p"
+        }
+        if ($glArch -contains 'x64') {
+            Check (@($m.components | Where-Object { $_.package_path -eq [string]$m.opengl_icd.package_path -and $_.install_path -eq '<InstallDir>\opengl\amdgpu_wddm_gl.dll' }).Count -eq 1) 'manifest components: the x64 ICD goes to <InstallDir>\opengl'
+            Check ($r.text -match 'would: copy payload\\opengl -> [^\r\n]+\\opengl ') 'phase 2 installs the x64 OpenGL ICD'
+        }
+        if ($glX86) {
+            Check ($r.text -match "would: .+ OpenGLDriverName = \[[^\r\n]+\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersion = 1; OpenGLFlags = 1; OpenGLDriverNameWow = \[[^\r\n]+\\wow64\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersionWow = 1; OpenGLFlagsWow = 1 \(REG_MULTI_SZ, x64 and x86\)") 'the plan names the six values of the OpenGL registration, x64 and Wow'
+        } else {
+            # The positive control and the negative one in one line each: the three x64 values are named with the
+            # architecture list, and no Wow value is named anywhere in the plan.
+            Check ($r.text -match "would: .+ OpenGLDriverName = \[[^\r\n]+\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersion = 1; OpenGLFlags = 1 \(REG_MULTI_SZ, x64\)") 'the plan names the three x64 values of the OpenGL registration and the architecture list'
+            Check ($r.text -notmatch 'OpenGLDriverNameWow = |OpenGLVersionWow = |OpenGLFlagsWow = ') 'no 32-bit OpenGL value is written by a release that registers x64 alone'
+            Check (@($m.files | Where-Object { $_.path -eq [string]$m.opengl_icd.package_path_wow }).Count -eq 0) 'the package carries no 32-bit OpenGL ICD'
+            Check (@($m.components | Where-Object { [string]$_.install_path -like '*wow64\opengl\*' }).Count -eq 0) 'no component installs a 32-bit OpenGL ICD'
+        }
+        Check ($r.text -notmatch 'would: remove [^\r\n]+\\opengl \(the OpenGL ICD of an earlier install') 'nothing of the ICD is rolled back by a release that registers it'
     } else {
-        # The positive control and the negative one in one line each: the three x64 values are named with the
-        # architecture list, and no Wow value is named anywhere in the plan.
-        Check ($r.text -match "would: .+ OpenGLDriverName = \[[^\r\n]+\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersion = 1; OpenGLFlags = 1 \(REG_MULTI_SZ, x64\)") 'the plan names the three x64 values of the OpenGL registration and the architecture list'
-        Check ($r.text -notmatch 'OpenGLDriverNameWow = |OpenGLVersionWow = |OpenGLFlagsWow = ') 'no 32-bit OpenGL value is written by a release that registers x64 alone'
-        Check (@($m.files | Where-Object { $_.path -eq [string]$m.opengl_icd.package_path_wow }).Count -eq 0) 'the package carries no 32-bit OpenGL ICD'
-        Check (@($m.components | Where-Object { [string]$_.install_path -like '*wow64\opengl\*' }).Count -eq 0) 'no component installs a 32-bit OpenGL ICD'
+        Check ($r.text -match 'OpenGL ICD: not registered by this release') 'the dry run says this release registers no OpenGL ICD'
+        Check ($r.text -notmatch 'would: copy payload\\opengl|OpenGLDriverName = ') 'nothing of the OpenGL ICD is installed'
     }
-    Check ($r.text -notmatch 'would: remove [^\r\n]+\\opengl \(the OpenGL ICD of an earlier install') 'nothing of the ICD is rolled back by a release that registers it'
-} else {
-    Check ($r.text -match 'OpenGL ICD: not registered by this release') 'the dry run says this release registers no OpenGL ICD'
-    Check ($r.text -notmatch 'would: copy payload\\opengl|OpenGLDriverName = ') 'nothing of the OpenGL ICD is installed'
-}
 }
 'OpenGL ICD registration (test-opengl-icd.ps1 under 5.1, HKCU scratch key)'
-$rg = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-opengl-icd.ps1'), '-Installer', (Join-Path $Package 'installer'), '-Package', $Package)
+$rg = $w1['opengl-icd']
+Show-ChildLine $rg
 $rg.text
 Check ($rg.code -eq 0) "the release switch, the six values, the ICD file check, the restore plan: exit $($rg.code)"
 '32-bit registration (test-wow64.ps1 under 5.1, HKCU scratch key)'
-$rw = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-wow64.ps1'), '-Package', $Package, '-WorkRoot', $WorkBase)
+$rw = $w1['wow64']
+Show-ChildLine $rw
 $rw.text
 Check ($rw.code -eq 0) "x86 images, install paths, exports, verify's registration check: exit $($rw.code)"
 if (Test-DriverStoreFirmware $m.firmware) {
@@ -479,53 +816,42 @@ $pos = @("Invoke-Change 'DiInstallDriverW INSTALL_AS_SET", "Add-DwmObservation '
 Check (($pos[0] -gt 0) -and ($pos[0] -lt $pos[1]) -and ($pos[1] -lt $pos[2]) -and ($pos[2] -lt $pos[3]) -and ($pos[3] -lt $pos[4]) -and ($src -match "Set-StateValue \`$state 'dwm_observations'")) 'DWM observations before and right after the driver package (ahead of the restart-pending branch) and at the end of phase 2 go into the state'
 $pos = @('$installInputs = Get-InstallInputs $PSBoundParameters $early', '$was = Set-InstallPackage $state $packageVersion', 'Save-InstallInputs $state $installInputs', "if (`$state.phase -eq 'new')", "Save-Phase 'driver-pending-restart'", 'Clear-InstallInputs $state', "Save-Phase 'installed'") | ForEach-Object { $src.IndexOf($_) }
 Check ((@($pos | Where-Object { $_ -lt 0 }).Count -eq 0) -and ($pos[0] -lt $pos[1]) -and ($pos[1] -lt $pos[2]) -and ($pos[2] -lt $pos[3]) -and ($pos[3] -lt $pos[4]) -and ($pos[4] -lt $pos[5]) -and ($pos[5] -lt $pos[6]) -and ([regex]::Matches($src, 'Clear-InstallInputs').Count -eq 1)) 'install inputs: restored first, bound to the package that takes an unfinished install over, saved before any restart for every install action, cleared only when phase 2 completes'
+
 'BD-060 session rules (test-session-checks.ps1 under 5.1, HKCU scratch key)'
-$rs = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-session-checks.ps1'), '-Installer', (Join-Path $Package 'installer'), '-Inf', (Join-Path $Package 'payload\kmd\bc250kmd.inf'), '-WorkRoot', $WorkBase)
+$rs = $w1['session-checks']
+Show-ChildLine $rs
 $rs.text
 Check ($rs.code -eq 0) "driver-set staging, legacy outcomes, install inputs across a restart, DWM baseline: exit $($rs.code)"
 
 'GPU desktop verification selects the desktop from SYSTEM and interactive callers'
-$rs = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-verify-desktop-session.ps1'), '-Installer', (Join-Path $Package 'installer'))
+$rs = $w1['verify-desktop-session']
+Show-ChildLine $rs
 $rs.text
 Check ($rs.code -eq 0) "GPU desktop session selection and absent-desktop refusal: exit $($rs.code)"
 
 'unattended console (test-console.ps1 under 5.1, synthetic engine only)'
-$consoleWork = Join-Path $WorkBase ('console-' + [Guid]::NewGuid().ToString('N'))
-$r = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-console.ps1'), '-Installer', (Join-Path $Package 'installer'), '-WorkRoot', $consoleWork)
+$r = $w1['console']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) "console EOF, defaults, arguments, exit codes and no final pause: exit $($r.code)"
 
 'file replacement and re-run (test-filesafe.ps1 under 5.1, inside a scratch folder)'
-$work = Join-Path $WorkBase ('filesafe-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
-$r = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-filesafe.ps1'), '-Installer', (Join-Path $Package 'installer'), '-WorkRoot', $work)
+$r = $w1['filesafe']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) "equal-hash skip, in-use replacement, partial-install re-run: exit $($r.code)"
-$r = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-filesafe.ps1'), '-Installer', (Join-Path $Package 'installer'), '-WorkRoot', "$work-trap", '-Case', 'trap')
+$r = $w1['filesafe-trap']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 6) "a throwing step exits 6 ($($r.code))"
 Check ($r.text -match 'stopped at step: second test step \(throws\)') 'the failure names the step'
 Check ($r.text -match 'run install\.cmd again from the same package folder') 'the failure gives the re-run hint'
 Check ($r.text -notmatch 'not reached') 'nothing after the failed step ran'
-if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 
 'upgrade and repair over an existing installation (dry runs over a test state file, AMDGPU_WDDM_TEST_STATE_DIR)'
-$pkgVersion = [string]$m.version
-$cases = @(
-    @{ name = 'upgrade from verify-failed'; phase = 'verify-failed'; version = '0.7.197.100-tester.2'; extra = @(); expect = "upgrading 0\.7\.197\.100-tester\.2 -> $([regex]::Escape($pkgVersion)) \(installed phase verify-failed\)"; phase2 = $true }
-    @{ name = 'upgrade from verified, older'; phase = 'verified'; version = '0.7.197.100-tester.1'; extra = @(); expect = "upgrading 0\.7\.197\.100-tester\.1 -> $([regex]::Escape($pkgVersion)) \(installed phase verified\)"; phase2 = $true }
-    @{ name = 'repair: same version, install-incomplete'; phase = 'install-incomplete'; version = $pkgVersion; extra = @(); expect = "repairing $([regex]::Escape($pkgVersion)) \(phase install-incomplete\)"; phase2 = $true }
-    @{ name = 'same version, verified'; phase = 'verified'; version = $pkgVersion; extra = @(); expect = "$([regex]::Escape($pkgVersion)) is already installed and verified"; phase2 = $false }
-    @{ name = 'same version, verified, -Repair'; phase = 'verified'; version = $pkgVersion; extra = @('-Repair'); expect = "repairing $([regex]::Escape($pkgVersion)) \(-Repair, phase verified\)"; phase2 = $true }
-)
-$n = 0
-foreach ($c in $cases) {
-    $n++
-    $dir = Join-Path $WorkBase ('state-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + "-$n")
-    [void][IO.Directory]::CreateDirectory($dir)
-    $st = [ordered]@{ schema = 1; phase = $c.phase; package_version = $c.version; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); testsigning_set_by_installer = $true; updated_utc = '2026-10-03T00:00:00Z' }
-    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json))
-    $env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-    try { $r = Invoke-Ps51 (@((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard') + $c.extra) } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
+foreach ($c in $upgradeCases) {
+    $r = $w1[$c.id]
+    Show-ChildLine $r
     Check ($r.code -eq 0) "$($c.name): exit $($r.code)"
     Check ($r.text -match $c.expect) "$($c.name): '$($c.expect)'"
     if ($c.phase2) {
@@ -537,40 +863,13 @@ foreach ($c in $cases) {
         Check ($r.text -notmatch 'would: copy payload|would: pnputil') "$($c.name): nothing is installed"
     }
     if ($r.code -ne 0 -or $r.text -notmatch $c.expect) { $r.text }
-    Remove-Item -LiteralPath $dir -Recurse -Force
 }
 
 Check ($src -notmatch 'New-Item -Path [^\r\n]*-Force') 'install.ps1 never runs New-Item -Force on a registry key (it deletes the key''s values)'
 
 'an install over an older release: the files of that release that this package does not install (BD-089)'
-# The install root of this case is a folder under the work base (the state file names it, as a real installation does).
-# Its manifest.json is the one an older release left there: this package's manifest with two more files. One of them
-# has on disk the bytes that manifest records, the other one was changed after that install and must stay.
-$oldRoot = Join-Path $WorkBase ('install-root-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
-$orphan = Join-Path $oldRoot 'desktop\bc250d3d_old.dll'
-$orphanChanged = Join-Path $oldRoot 'tools\old_tool.exe'
-foreach ($p in @($orphan, $orphanChanged)) { [void][IO.Directory]::CreateDirectory((Split-Path $p)) }
-[IO.File]::WriteAllText($orphan, 'the desktop driver of the older release')
-[IO.File]::WriteAllText($orphanChanged, 'a tester put their own file here')
-$someoneElse = Join-Path $oldRoot 'desktop\bc250d3d.dll.b20orig'
-[IO.File]::WriteAllText($someoneElse, 'a file of nobody''s release, next to ours')
-$recorded = Join-Path $WorkBase 'bd089-recorded.bin'
-[IO.File]::WriteAllText($recorded, 'what the older release installed there')
-$recordedSha = (Get-FileHash -LiteralPath $recorded -Algorithm SHA256).Hash
-Remove-Item -LiteralPath $recorded -Force
-$oldVersion = '0.7.197.100-tester.1'
-$oldManifest = $m | ConvertTo-Json -Depth 10 | ConvertFrom-Json
-$oldManifest.version = $oldVersion
-$oldManifest.files = @(@($oldManifest.files) + @(
-        [pscustomobject]@{ path = 'payload/desktop/bc250d3d_old.dll'; sha256 = (Get-FileHash -LiteralPath $orphan -Algorithm SHA256).Hash; size = 1 }
-        [pscustomobject]@{ path = 'payload/tools/old_tool.exe'; sha256 = $recordedSha; size = 1 }))
-[IO.File]::WriteAllText((Join-Path $oldRoot 'manifest.json'), ($oldManifest | ConvertTo-Json -Depth 10))
-$dir = Join-Path $WorkBase ('state-bd089-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
-[void][IO.Directory]::CreateDirectory($dir)
-$st = [ordered]@{ schema = 1; phase = 'verified'; package_version = $oldVersion; install_root = $oldRoot; testsigning_set_by_installer = $true; updated_utc = '2026-10-03T00:00:00Z' }
-[IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json))
-$env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
+$r = $w1['bd089-upgrade']
+Show-ChildLine $r
 Check ($r.code -eq 0) "install over $oldVersion`: exit $($r.code)"
 Check ($r.text -match ("files of the installed release " + [regex]::Escape($oldVersion) + " that " + [regex]::Escape($pkgVersion) + " does not install: 2 \(1 to remove, 1 changed after that install and kept, 0 already gone\)")) 'the plan names the count before any change'
 Check ($r.text -match ('to remove in the files stage: ' + [regex]::Escape($orphan))) 'the plan names the file it removes, before the first step'
@@ -588,17 +887,12 @@ Check ((Test-Path -LiteralPath $orphan) -and (Test-Path -LiteralPath $orphanChan
 Check ($r.text -notmatch 'would: pnputil /delete-driver') 'no driver package is deleted while the package the GPU uses cannot be read'
 if ($r.code -ne 0) { $r.text }
 # The same install root with this package's own manifest: a repair must take nothing away.
-[IO.File]::Copy((Join-Path $Package 'manifest.json'), (Join-Path $oldRoot 'manifest.json'), $true)
-$st.package_version = $pkgVersion
-[IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json))
-$env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-Repair') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
+$r = $w1['bd089-repair']
+Show-ChildLine $r
 # A DriverStore package removes the legacy router paths and Vulkan duplicates at every install, a repair too (da931d14,
 # the walk-through above checks it): those are registry values, not files of the install root, so that one line is
 # not a removal here.
 Check (($r.code -eq 0) -and ($r.text -match ("files of the installed release " + [regex]::Escape($pkgVersion) + " that " + [regex]::Escape($pkgVersion) + " does not install: 0")) -and ($r.text -notmatch 'would: remove (?!legacy router paths and duplicate global Vulkan entries; retain route policy)')) "a repair of the installed version removes nothing (exit $($r.code))"
-Remove-Item -LiteralPath $dir -Recurse -Force
-Remove-Item -LiteralPath $oldRoot -Recurse -Force
 # The invariants of the removal, in the source: the files stage takes the rows of the plan and nothing else, it reads the
 # SHA256 again before each removal, and no step of an install removes a whole folder of the install root.
 Check (($src -match '(?m)^foreach \(\$row in @\(\$script:OrphanRows \| Where-Object \{ \$_\.state -eq ''remove'' \}\)\) \{') -and ($src -match 'if \(\$now -ne \$row\.sha256\)') -and ($src -match 'Remove-PathOrSchedule \$row\.path')) 'install.ps1 removes only the rows of the plan and checks each SHA256 again before the removal'
@@ -606,22 +900,13 @@ Check (($src -notmatch 'Remove-PathOrSchedule \$InstallRoot') -and ($src -notmat
 Check ($common -match '(?m)^function Get-OrphanFilePlan \{') 'the orphan plan is a function of common.ps1 (pure, unit-tested in test-engine-units.ps1)'
 
 'verify before and after the restart (test state, phase installed, the boot it was saved in)'
-$thisBoot = $null
-$v = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -Name BootId -ErrorAction SilentlyContinue).BootId
-if ($null -ne $v) { $thisBoot = [int64][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$v), 0) }
-foreach ($c in @(
-        @{ name = 'verify before the restart'; utc = [DateTime]::UtcNow.ToString('o'); boot = $thisBoot; code = 7; expect = 'has not been confirmed: this is still the boot in which it was asked for' }
-        @{ name = 'verify after the restart'; utc = '2000-01-01T00:00:00.0000000Z'; boot = $thisBoot + 1; code = 3; expect = 'BC-250 GPU not found' })) {
-    $dir = Join-Path $WorkBase ('state-verify-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
-    [void][IO.Directory]::CreateDirectory($dir)
-    $st = [ordered]@{ schema = 1; phase = 'installed'; package_version = $pkgVersion; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); updated_utc = $c.utc; restart_boot_id = $c.boot }
-    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json))
-    $env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-    try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-Verify') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
+foreach ($c in $verifyCases) {
+    $r = $w1[$c.id]
+    Show-ChildLine $r
     Check ($r.code -eq $c.code) "$($c.name): exit $($r.code) (expected $($c.code))"
     Check ($r.text -match $c.expect) "$($c.name): '$($c.expect)'"
     Check ($r.text -notmatch 'waiting for the start-confirm task') "$($c.name): no wait for the task"
-    $reports = @(Get-ChildItem -LiteralPath (Join-Path $dir 'verify') -Filter 'verify-*.json' -ErrorAction SilentlyContinue)
+    $reports = @(Get-ChildItem -LiteralPath (Join-Path $c.dir 'verify') -Filter 'verify-*.json' -ErrorAction SilentlyContinue)
     if ($c.code -eq 3) {
         # A failed verify writes a matching failed report: identity of one package and a non-empty result list.
         $vr = $(if ($reports.Count -eq 1) { Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json })
@@ -630,11 +915,11 @@ foreach ($c in @(
         Check ($reports.Count -eq 0) "$($c.name): no verify report (no check ran)"
     }
     if ($r.code -ne $c.code) { $r.text }
-    Remove-Item -LiteralPath $dir -Recurse -Force
 }
 
 'start-confirm.ps1 -Probe (read-only; compiles the bc250control.dll interop and calls Bc250StartHealth READ)'
-$r = Invoke-Ps51 @((Join-Path $Package 'payload\tools\start-confirm.ps1'), '-Probe')
+$r = $w1['start-confirm-probe']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 5) "probe on a PC without the driver: exit $($r.code) (5 = no start-health reading)"
 # The package has no manifest.json next to payload\tools\, so the probe uses the built-in expected version of
@@ -656,10 +941,8 @@ if (Get-Service -Name bc250kmd -ErrorAction SilentlyContinue) {
 }
 $sc = [IO.File]::ReadAllText((Join-Path $Package 'payload\tools\start-confirm.ps1'))
 Check ($sc -notmatch "cli health|& `\$cli health") 'start-confirm reads the start health through bc250control.dll, not the CLI'
-# release-sources.json holds one row per flavour (schema 4); this package carries the flavour its manifest names.
-$cliArgs = @((Join-Path $PSScriptRoot 'test-cli-commands.ps1'), '-Cli', (Join-Path $Package 'payload\tools\bc250kmd_cli.exe'), '-Sources', (Join-Path $PSScriptRoot 'release-sources.json'))
-if ($m.flavour) { $cliArgs += @('-Flavour', [string]$m.flavour) }
-$r = Invoke-Ps51 $cliArgs
+$r = $w1['cli-commands']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) "packaged bc250kmd_cli.exe answers every form of cli-commands.json, one build with the control DLL: exit $($r.code)"
 Check ((Get-FileHash -LiteralPath (Join-Path $Package 'payload\tools\bc250control.dll')).Hash -eq (Get-FileHash -LiteralPath (Join-Path $Package 'payload\control\bc250control.dll')).Hash) 'tools\bc250control.dll is the control application''s DLL'
@@ -672,28 +955,26 @@ Check (@($m.firmware.files).Count -eq 9 -and [string]$m.firmware.commit -match '
 Check (@($m.components | Where-Object { $_.role -eq 'firmware' -and -not $_.package_path }).Count -eq 9) 'manifest components: 9 firmware files with install path and SHA256, no package path'
 Check (Test-DriverStoreFirmware $m.firmware) 'manifest firmware: immutable Driver Store contract'
 Check (@($m.components | Where-Object { $_.role -eq 'firmware' -and $_.install_path -like 'DriverStore (bc250kmd.inf)\*.bin' }).Count -eq 8) 'eight firmware binaries belong to the Driver Store package'
-$fwWork = Join-Path $WorkBase ('firmware-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
-$r = Invoke-Headless -File $ps51 -Arguments @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'test-firmware.ps1'), '-Installer', (Join-Path $Package 'installer'), '-Manifest', (Join-Path $Package 'manifest.json'), '-WorkRoot', $fwWork) -TimeoutSeconds 600
+$r = $w1['firmware']
 "  (pid $($r.pid), exit $($r.code), no window)"
 $r.text
 Check ($r.code -eq 0) "firmware download, fallback, offline folder and wrong-hash refusal: exit $($r.code)"
 Check (([regex]::Matches($r.text, 'SHA256 [0-9A-F]{64} ok  https://git\.kernel\.org/')).Count -eq 9) 'all 9 files came from the first address (git.kernel.org), not only from the fallback'
 
 'the extras: llama.cpp, Ollama and the models (test-components.ps1 under 5.1, HKCU scratch key, no network)'
-$cmPath = Join-Path $Package 'installer\components.json'
-if (-not (Test-Path -LiteralPath $cmPath -PathType Leaf)) {
+if (-not $hasComponents) {
     Check ($null -eq $m.optional_components) 'this package offers no extras, and manifest.json says so'
 } else {
     Check ($null -ne $m.optional_components -and [string]$m.optional_components.file -eq 'installer/components.json') 'manifest.json names installer/components.json under optional_components'
     Check (@($m.files | Where-Object { $_.path -eq 'installer/components.json' }).Count -eq 1) 'manifest files: installer/components.json is pinned like every other package file'
     Check (-not @(Get-ChildItem -LiteralPath $Package -Recurse -File -Filter '*.gguf').Count) 'no model file in the package'
-    $cmWork = Join-Path $WorkBase ('components-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
-    $r = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-components.ps1'), '-Installer', (Join-Path $Package 'installer'), '-Source', (Join-Path $PSScriptRoot 'components.json'), '-WorkRoot', $cmWork)
+    $r = $w1['components']
+    Show-ChildLine $r
     $r.text
     Check ($r.code -eq 0) "manifest checks, switch combinations, offline folder, hash refusal, install, hooks and uninstall cleanup: exit $($r.code)"
-    Remove-Item -LiteralPath $cmWork -Recurse -Force -ErrorAction SilentlyContinue
     'install -DryRun -DryRunIgnoreBoard: the extras are offered and nothing is downloaded'
-    $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard')
+    $r = $w1['extras-default']
+    Show-ChildLine $r
     Check ($r.text -match '\[dry run\] would ask: Install llama\.cpp for this board\?') 'the llama.cpp question is asked, with its default'
     Check ($r.text -match '\[dry run\] would ask which models to download') 'the model question comes after the components'
     Check ($r.text -match 'models: none') 'no model is chosen by itself'
@@ -701,16 +982,16 @@ if (-not (Test-Path -LiteralPath $cmPath -PathType Leaf)) {
     # BD-389: a driver-only run on a PC without the Microsoft Visual C++ runtime (AMDGPU_WDDM_TEST_VCRUNTIME, a dry
     # run only) does not install it: only the llama.cpp extra needs it.
     'install -DryRun -NoComponents with the runtime missing: no question, and no runtime step'
-    $env:AMDGPU_WDDM_TEST_VCRUNTIME = 'missing'
-    try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-NoComponents') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_VCRUNTIME }
+    $r = $w1['extras-nocomponents']
+    Show-ChildLine $r
     Check ($r.code -eq 0) "-NoComponents exit $($r.code)"
     Check ($r.text -notmatch 'would ask: Install llama') '-NoComponents asks nothing'
     Check ($r.text -match 'extras: none') '-NoComponents installs nothing'
     Check ($r.text -notmatch 'Visual C\+\+|vc_redist') 'a driver-only run on a PC without the runtime has no runtime line and no runtime step'
     Check ($r.text -match 'Dry run complete') 'the driver-only walk-through completes'
     'install -DryRun -Components llama -Models gemma12b with the runtime missing: the chosen ones, no question, and the runtime step of llama.cpp'
-    $env:AMDGPU_WDDM_TEST_VCRUNTIME = 'missing'
-    try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-Components', 'llama', '-Models', 'gemma12b') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_VCRUNTIME }
+    $r = $w1['extras-llama-gemma']
+    Show-ChildLine $r
     # Only the extras' questions: the test-signing and BitLocker questions of the computer that runs this test are
     # not the components' business.
     Check ($r.text -notmatch 'would ask: Install |would ask which models') 'with both switches nothing is asked'
@@ -731,43 +1012,24 @@ if (-not (Test-Path -LiteralPath $cmPath -PathType Leaf)) {
 }
 
 'install -DryRun -DryRunIgnoreBoard -FirmwareDir (offline): a good folder, then a folder with a changed file'
-# -NoComponents: this case is about the firmware folder, and the extras would print the licence and the
-# download address of a component zip, which the "no address" check below would read as a download.
-$r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-NoComponents', '-FirmwareDir', (Join-Path $fwWork 'download'))
+$r = $w2['fwdir-good']
+Show-ChildLine $r
 Check ($r.code -eq 0) "good folder: exit $($r.code)"
 Check ($r.text -match '\[ok\s*\]\s+GPU firmware\s+9 files in .+ match the pinned SHA256') 'good folder: preflight checks every SHA256'
 Check ($r.text -match 'would: get the 9 GPU firmware files from .+download into ') 'good folder: phase 2 takes the files from the folder'
 Check ($r.text -notmatch 'https://') 'good folder: no download address used'
 if ($r.code -ne 0) { $r.text }
-$badDir = Join-Path $fwWork 'bad'
-[void][IO.Directory]::CreateDirectory($badDir)
-foreach ($f in Get-ChildItem -LiteralPath (Join-Path $fwWork 'download') -File) { Copy-Item -LiteralPath $f.FullName -Destination $badDir }
-# One byte changed in place: the pin carries the size too and checks it first (71b3e6bc), so the file keeps its size
-# and is refused for its SHA256 (test-offline.ps1 has the longer file).
-$badBin = Join-Path $badDir 'cyan_skillfish2_me.bin'; $badBytes = [IO.File]::ReadAllBytes($badBin); $badBytes[0] = $badBytes[0] -bxor 0xFF; [IO.File]::WriteAllBytes($badBin, $badBytes)
-Remove-Item -LiteralPath (Join-Path $badDir 'LICENSE.amdgpu')
-$r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-FirmwareDir', $badDir)
+$r = $w2['fwdir-bad']
+Show-ChildLine $r
 Check ($r.code -eq 2) "changed folder: exit $($r.code) (2 = preflight refusal)"
 Check ($r.text -match '\[fail\]\s+GPU firmware\s+-FirmwareDir .+cyan_skillfish2_me\.bin has another SHA256; LICENSE\.amdgpu missing') 'changed folder: the refusal names the changed and the missing file'
 Check ($r.text -match 'Nothing was changed') 'changed folder: nothing was changed'
 if ($r.code -ne 2) { $r.text }
 
 'continuation after the driver package restart without arguments (RunOnce): an offline fresh install and an upgrade'
-$goodDir = Join-Path $fwWork 'download'
-$n = 0
-foreach ($c in @(
-        @{ name = 'fresh offline install'; st = [ordered]@{ previous_service = 'BasicDisplay'; testsigning_set_by_installer = $true } }
-        @{ name = 'upgrade'; st = [ordered]@{ previous_package_version = '0.7.198.100-tester.10' } })) {
-    $n++
-    $dir = Join-Path $WorkBase ('state-resume-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + "-$n")
-    [void][IO.Directory]::CreateDirectory($dir)
-    $st = [ordered]@{ schema = 1; phase = 'driver-pending-restart'; package_version = $pkgVersion; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); updated_utc = '2026-10-03T00:00:00Z'
-        firmware_source_dir = $goodDir; command_line_parameters = [ordered]@{ DpmMaxMHz = 1200 }; install_switches = @('NoControlApp')
-        restart_boot_id = $(if ($null -ne $thisBoot) { $thisBoot - 1 } else { 0 }) }   # the restart happened (R1: only a new boot continues)
-    foreach ($k in $c.st.Keys) { $st[$k] = $c.st[$k] }
-    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json -Depth 4))
-    $env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-    try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-NoComponents') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
+foreach ($c in $resumeCases) {
+    $r = $w2[$c.id]
+    Show-ChildLine $r
     Check ($r.code -eq 0) "$($c.name): exit $($r.code)"
     Check ($r.text -match "from the first run of this install \(driver-pending-restart\): -FirmwareDir $([regex]::Escape($goodDir)) -DpmMaxMHz 1200 -NoControlApp") "$($c.name): the folder, the setting and the switch come from the state"
     # -NoComponents above, so no licence or component address is in this text: every https:// here would be a
@@ -778,59 +1040,50 @@ foreach ($c in @(
     Check (($r.text -match 'would: apply release setting policy through the validated shared-state resolver') -and ($src -match 'Invoke-DriverStateDefaults -Cli [^\r\n]*\r?\n\s+-Previous \$applied\.parameters -Explicit \$commandLineParameters ')) "$($c.name): the first run's -DpmMaxMHz goes to the shared-state resolver as a command-line value"
     Check (($r.text -match 'control application: not in this package \(or -NoControlApp\); skipped') -and ($r.text -notmatch 'would: copy payload\\control')) "$($c.name): -NoControlApp still holds"
     if ($r.code -ne 0) { $r.text }
-    Remove-Item -LiteralPath $dir -Recurse -Force
 }
-$dir = Join-Path $WorkBase ('state-upgrade-args-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
-[void][IO.Directory]::CreateDirectory($dir)
-[IO.File]::WriteAllText((Join-Path $dir 'state.json'), ([ordered]@{ schema = 1; phase = 'verified'; package_version = '0.7.198.100-tester.10'; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); updated_utc = '2026-10-03T00:00:00Z' } | ConvertTo-Json))
-$env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-FirmwareDir', $goodDir, '-CuMode', '40', '-NoControlApp') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
+$r = $w2['upgrade-args']
+Show-ChildLine $r
 Check (($r.code -eq 0) -and ($r.text -match "options of this install, kept until it completes: -FirmwareDir $([regex]::Escape($goodDir)) -CuMode 40 -NoControlApp") -and ($r.text -notmatch 'from the first run of this install')) "upgrade with arguments: its options are kept for the continuation (exit $($r.code))"
 if ($r.code -ne 0) { $r.text }
-Remove-Item -LiteralPath $dir -Recurse -Force
 # This package over a tester.10 phase 1 that did not finish, with its own arguments: it takes the installation over
 # (the state names it, so its inputs come back after its restarts), and test signing is still finished first.
-foreach ($c in @(
-        @{ phase = 'testsigning-active'; code = 0 }
-        @{ phase = 'testsigning-pending'; code = 5 })) {
-    $dir = Join-Path $WorkBase ('state-takeover-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
-    [void][IO.Directory]::CreateDirectory($dir)
-    [IO.File]::WriteAllText((Join-Path $dir 'state.json'), ([ordered]@{ schema = 1; phase = $c.phase; package_version = '0.7.198.100-tester.10'; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); testsigning_set_by_installer = $true; firmware_source_dir = 'C:\tester10-fw'; updated_utc = '2026-10-03T00:00:00Z' } | ConvertTo-Json))
-    $env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-    try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\install.ps1'), '-DryRun', '-DryRunIgnoreBoard', '-FirmwareDir', $goodDir, '-NoControlApp') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
+foreach ($c in $takeoverCases) {
+    $r = $w2[$c.id]
+    Show-ChildLine $r
     Check ($r.code -eq $c.code) "takeover at $($c.phase): exit $($r.code) (expected $($c.code))"
     Check (($r.text -match "this package \($([regex]::Escape($pkgVersion))\) takes over the unfinished installation of 0\.7\.198\.100-tester\.10 \(phase $($c.phase)\)") -and ($r.text -match "options of this install, kept until it completes: -FirmwareDir $([regex]::Escape($goodDir)) -NoControlApp") -and ($r.text -notmatch 'tester10-fw')) "takeover at $($c.phase): the state names this package with its own options"
     if ($c.phase -eq 'testsigning-pending') {
         # The run after the restart is this package's, from its continuation closure (GUI plan A1), not the folder it started from.
-        $closureCmd = [regex]::Escape('powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ' + (Format-RunOnceArg (Join-Path $dir "packages\$pkgVersion\installer\install.ps1")) + ' -HoldWindow')
+        $closureCmd = [regex]::Escape('powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ' + (Format-RunOnceArg (Join-Path $c.dir "packages\$pkgVersion\installer\install.ps1")) + ' -HoldWindow')
         Check (($r.text -match 'Test signing is set but not active yet') -and ($r.text -match "would: RunOnce entry 'amdgpu-wddm-installer' -> .*$closureCmd") -and ($r.text -match "would: stage the continuation closure: every file of this package and the firmware folder $([regex]::Escape($goodDir))") -and ($r.text -notmatch 'would: pnputil')) 'takeover at testsigning-pending: stops for the test-signing restart, and the run after it is this package''s, from its closure'
     } else {
         Check (($r.text -match 'would: DiInstallDriverW INSTALL_AS_SET') -and ($r.text -notmatch 'would: bcdedit /set')) 'takeover at testsigning-active: phase 2 runs, test signing is not set again'
     }
     if ($r.code -ne $c.code) { $r.text }
-    Remove-Item -LiteralPath $dir -Recurse -Force
 }
 
 # The setup window's contract with the engine (GUI plan, docs/gui/interfaces-setup.md).
 'locale: structured package inventory and unknown readings, five languages'
-$r = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-driver-store-locale.ps1'), '-Installer', (Join-Path $Package 'installer'))
+$r = $w1['driver-store-locale']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) 'driver-store locale regression checks pass'
-$r = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-boot-locale.ps1'), '-Installer', (Join-Path $Package 'installer'))
+$r = $w1['boot-locale']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) 'boot and BitLocker locale regression checks pass'
 
 'engine units: RunOnce command line, closure, repair set, witness, compatibility record, lock (test-engine-units.ps1 under 5.1)'
-$r = Invoke-Ps51 @((Join-Path $PSScriptRoot 'test-engine-units.ps1'), '-Installer', (Join-Path $Package 'installer'), '-WorkRoot', $WorkBase)
+$r = $w1['engine-units']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) "G-STAGE units, witness writer, C7 record, engine lock: exit $($r.code)"
-$pwsh = (Get-Process -Id $PID).Path
 'G-EVT and G-STAGE: events and terminal result of the engine (test-engine-events.ps1)'
-$r = Invoke-Headless -File $pwsh -Arguments @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'test-engine-events.ps1'), '-Package', $Package, '-WorkRoot', $WorkBase, '-FirmwareDir', $goodDir) -TimeoutSeconds 1200
+$r = $w2['engine-events']
 $r.text
 Check ($r.code -eq 0) "G-EVT, G-STAGE: exit $($r.code)"
 'G-OFF: prepared folder and kept repair set with the network unavailable (test-offline.ps1)'
-$r = Invoke-Headless -File $pwsh -Arguments @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'test-offline.ps1'), '-Package', $Package, '-WorkRoot', $WorkBase, '-FirmwareDir', $goodDir) -TimeoutSeconds 1800
+$r = $w2['offline']
 $r.text
 Check ($r.code -eq 0) "G-OFF: exit $($r.code)"
 # The setup window against this package's real engine: a plan run and a dry run through the window's own engine client,
@@ -838,19 +1091,12 @@ Check ($r.code -eq 0) "G-OFF: exit $($r.code)"
 # from 0.7.216.100-tester.28 on (build-release.ps1 -SetupApp), so a package without it fails here.
 # The unpacked release holds setup.exe in its top folder, one level above the package root;
 # a kept repair set or a prepared folder holds its copy in the package root itself (common.ps1, Get-PackageSetupExe).
-$setupExe = @((Join-Path $Package 'setup.exe'), (Join-Path $Package '..\setup.exe') | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { [IO.Path]::GetFullPath($_) })[0]
 Check ([bool]$setupExe) 'the package carries the setup window (setup.exe in the unpacked release''s top folder)'
 if ($setupExe) {
     'setup window against the real engine (--smoke-engine: plan and dry run, no window)'
-    foreach ($c in @(
-            @{ name = 'plan'; flags = @('--plan'); engine = @('-Plan', '-DryRunIgnoreBoard', '-FirmwareDir', $goodDir); expect = @('result: bound', 'outcome: planned', 'view: Plan result.planned.title nothing-changed', 'decision: install') }
-            @{ name = 'dry run'; flags = @(); engine = @('-DryRun', '-DryRunIgnoreBoard', '-AcceptTestSigning', '-BitLocker', 'HaveKey', '-FirmwareDir', $goodDir); expect = @('result: bound', 'message: result.dry-run-complete', 'mutated: false', 'view: Information result.dry-run-complete.title') })) {
-        $out = Join-Path $WorkBase ('setup-smoke-' + ($c.name -replace ' ', '-') + '-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
-        $stateDir = "$out-state"
-        [void][IO.Directory]::CreateDirectory($stateDir)
-        $env:AMDGPU_WDDM_TEST_STATE_DIR = $stateDir
-        try { $r = Invoke-Headless -File $setupExe -Arguments (@('--smoke-engine', $Package, $out) + $c.flags + @('--') + $c.engine) -TimeoutSeconds 900 } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
-        $summary = [string](Get-Content -LiteralPath (Join-Path $out 'summary.txt') -Raw -ErrorAction SilentlyContinue)
+    foreach ($c in $smokeCases) {
+        $r = $w2[$c.id]
+        $summary = [string](Get-Content -LiteralPath (Join-Path $c.out 'summary.txt') -Raw -ErrorAction SilentlyContinue)
         $missing = @($c.expect | Where-Object { -not $summary.Contains($_) })
         $screens = @([regex]::Matches($summary, '(?m)^screen (en|pl|ja|ko): \w+; internals none; missing strings none').Count)
         Check (($r.code -eq 0) -and ($missing.Count -eq 0)) "setup window $($c.name): exit $($r.code)$(if ($missing.Count) { '; missing: ' + ($missing -join ', ') })"
@@ -858,7 +1104,6 @@ if ($setupExe) {
         Check ($summary -match '(?m)^events: \d+ ignored 0 problems 0') "setup window $($c.name): events in order, none ignored"
         Check ($screens[0] -eq 4) "setup window $($c.name): the screen in EN, PL, JA and KO without internals or missing strings"
         if (($r.code -ne 0) -or $missing.Count -or ($screens[0] -ne 4)) { $summary }
-        Remove-Item -LiteralPath $stateDir -Recurse -Force
     }
     $cr0 = Get-Content -LiteralPath (Join-Path $Package 'compatibility.json') -Raw | ConvertFrom-Json
     # The setup window is the one file of the zip outside the package root, so the manifest carries it under "setup"
@@ -867,7 +1112,6 @@ if ($setupExe) {
            (([string]$m.setup.sha256) -eq (Get-FileHash -LiteralPath $setupExe -Algorithm SHA256).Hash)) 'the compatibility record names the setup window as the continuation, manifest.json hashes it under "setup"'
     Check (@($m.files | Where-Object { $_.path -like '*amdgpu_wddm_setup.exe' -or $_.path -eq 'setup.exe' }).Count -eq 0) 'the package root holds no second copy of the setup window'
 }
-if (Test-Path -LiteralPath $fwWork) { Remove-Item -LiteralPath $fwWork -Recurse -Force }
 
 'package records: compatibility, release notes, witness writer, planned restarts only'
 $cr = Get-Content -LiteralPath (Join-Path $Package 'compatibility.json') -Raw | ConvertFrom-Json
@@ -881,33 +1125,26 @@ $forced = @(foreach ($s in $scripts) { if ($s.text -match 'Restart-Computer|shut
 Check ($forced.Count -eq 0) "no installer script forces a restart (planned ExitWindowsEx after the user's yes only)$(if ($forced.Count) { ': ' + ($forced -join ', ') })"
 
 'uninstall refuses an unreadable store before any removal'
-$badInventory = Join-Path $WorkBase 'driver-store-invalid.json'
-[IO.File]::WriteAllText($badInventory, 'not JSON')
-$env:AMDGPU_WDDM_TEST_DRIVER_STORE = $badInventory
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\uninstall.ps1'), '-DryRun') }
-finally { $env:AMDGPU_WDDM_TEST_DRIVER_STORE = $inventoryFixture }
+$r = $w1['uninstall-bad-inventory']
+Show-ChildLine $r
 Check (($r.code -eq 6) -and ($r.text -match 'No removal was started') -and ($r.text -notmatch 'would:|doing:|Uninstall complete')) 'failed inventory cannot start removal or report success'
 
 'uninstall -DryRun'
-$r = Invoke-Ps51 @((Join-Path $Package 'installer\uninstall.ps1'), '-DryRun')
+$r = $w1['uninstall-dryrun']
+Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) "uninstall -DryRun exit $($r.code)"
 Check ($r.text -notmatch 'doing:|Administrator rights are needed') 'uninstall dry run: no change, no elevation'
 'uninstall -DryRun over a test state (BD-064: the x86 parts go too)'
-$dir = Join-Path $WorkBase ('state-uninstall-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
-[void][IO.Directory]::CreateDirectory($dir)
-$st = [ordered]@{ schema = 1; phase = 'verified'; package_version = [string]$m.version; install_root = (Join-Path $env:ProgramFiles 'amdgpu-wddm'); stub_existed = $false; stub_wow_existed = $false; updated_utc = '2026-10-04T00:00:00Z' }
-[IO.File]::WriteAllText((Join-Path $dir 'state.json'), ($st | ConvertTo-Json))
-$env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-try { $r = Invoke-Ps51 @((Join-Path $Package 'installer\uninstall.ps1'), '-DryRun', '-Yes', '-KeepTestSigning') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR }
+$r = $w1['uninstall-state']
+Show-ChildLine $r
 Check ($r.code -eq 0) "uninstall -DryRun with a state: exit $($r.code)"
 Check ($r.text -match 'Smart App Control: (off|on|evaluation|the read)') 'uninstall names the state of Smart App Control of this PC'
 # Smart App Control blocks the uninstaller's programs too (26200, 2026-11-04: bc250kmd.sys and bc250kmd_cli.exe):
 # the uninstaller turns it off before the state worker, and stops before any removal when the change does not hold.
 foreach ($sacCase in @('on', 'change-not-held')) {
-    $env:AMDGPU_WDDM_TEST_STATE_DIR = $dir
-    $env:AMDGPU_WDDM_TEST_SAC = $sacCase
-    try { $rs = Invoke-Ps51 @((Join-Path $Package 'installer\uninstall.ps1'), '-DryRun', '-KeepTestSigning') } finally { Remove-Item Env:\AMDGPU_WDDM_TEST_STATE_DIR; Remove-Item Env:\AMDGPU_WDDM_TEST_SAC }
+    $rs = $w1[$(if ($sacCase -eq 'on') { 'uninstall-sac-on' } else { 'uninstall-sac-not-held' })]
+    Show-ChildLine $rs
     $rs.text
     if ($sacCase -eq 'on') {
         Check ($rs.code -eq 0) "uninstall with Smart App Control on: exit $($rs.code)"
@@ -942,7 +1179,11 @@ $fpMissing = @($fpItems | Where-Object { $r.text -notmatch ('(?m)^\s*\[(gone|kep
 Check (($r.text -match '== What is left of this release') -and -not $fpMissing.Count) "the uninstaller ends with the list of what is left, all $($fpItems.Count) items$(if ($fpMissing.Count) { '; missing: ' + ($fpMissing -join ', ') })"
 Check ($r.text -match 'Dry run complete: nothing was changed, so the list above is this computer as it is now \(\d+ item\(s\) of this release\)') 'the dry run says that the list is the computer as it is now'
 if ($r.code -ne 0) { $r.text }
-Remove-Item -LiteralPath $dir -Recurse -Force
+
+foreach ($d in $cleanupDirs) {
+    if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 $after = Get-Footprint
 Check ($before -eq $after) "system footprint unchanged: $after"
 # BD-163, the folder of a single-file setup by name. No run of this gate may leave it behind. A folder that was
