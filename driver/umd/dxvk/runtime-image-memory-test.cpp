@@ -59,6 +59,8 @@ void VKAPI_CALL image_layout(VkDevice,VkImage,const VkImageSubresource *sub,VkSu
 namespace {
 HRESULT textureWait=S_OK,textureWrap=S_OK; ULONG remainingRefs=0;
 unsigned releases=0;
+bool failA8Rtv=false;
+HRESULT failA8Hr=E_INVALIDARG;
 VkFormat describedFormat=VK_FORMAT_R8G8B8A8_UNORM;
 HRESULT describe_texture(void *,const D3D11_TEXTURE2D_DESC1 *,VkImageCreateInfo *i) {
     *i={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; i->imageType=VK_IMAGE_TYPE_2D; i->format=describedFormat;
@@ -66,11 +68,12 @@ HRESULT describe_texture(void *,const D3D11_TEXTURE2D_DESC1 *,VkImageCreateInfo 
     i->extent={64,16,1}; i->mipLevels=i->arrayLayers=1; i->samples=VK_SAMPLE_COUNT_1_BIT;
     i->usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; i->tiling=VK_IMAGE_TILING_OPTIMAL; return S_OK;
 }
-HRESULT wrap_texture(void *,const D3D11_TEXTURE2D_DESC1 *,const VkImageCreateInfo *info,VkImage,ID3D11Texture2D **t) {
+HRESULT wrap_texture(void *,const D3D11_TEXTURE2D_DESC1 *desc,const VkImageCreateInfo *info,VkImage,ID3D11Texture2D **t) {
     check(info && info->tiling==VK_IMAGE_TILING_LINEAR && info->usage==VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     check(info->extent.width==64 && info->extent.height==16);
     check(info->pNext==&formatList && info->flags==VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
     check(createdInfo.pNext==info->pNext && createdInfo.flags==info->flags && createdInfo.tiling==info->tiling);
+    if (failA8Rtv && desc && (desc->BindFlags&D3D11_BIND_RENDER_TARGET)) return failA8Hr;
     if (SUCCEEDED(textureWrap)) *t=reinterpret_cast<ID3D11Texture2D *>(uintptr_t(9)); return textureWrap;
 }
 HRESULT wait_texture(void *,ID3D11Texture2D *) { return textureWait; }
@@ -353,6 +356,82 @@ int main() {
     check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,adopted)==S_OK);
     check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,adopted)==S_OK);
     check(surfaceAllocates==allocationsBeforeAdopt && !opened.runtime_resource);
+    // DWM surface interop: bare D3DDDIFMT_X8R8G8B8 -> B8G8R8X8_UNORM, E26R v3 B8G8R8X8_UNORM_SRGB,
+    // surface metadata (opened, bare_open, primary, scanout, record) preserved & cleared on close.
+    {
+        BC250_WDDM_ALLOCATION_PRIVATE x8Surface=request.surface;
+        x8Surface.Format=D3DDDIFMT_X8R8G8B8;
+        D3D11_TEXTURE2D_DESC1 x8Desc=textureDesc;
+        x8Desc.Format=DXGI_FORMAT_B8G8R8X8_UNORM;
+        x8Desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        BC250_SURFACE_RESOURCE_PRIVATE x8Rec{};
+        x8Rec.Magic=BC250_SURFACE_RESOURCE_MAGIC; x8Rec.Version=2; x8Rec.Shared=1;
+        x8Rec.Access=BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT;
+        x8Rec.Width=64; x8Rec.Height=16; x8Rec.MipLevels=1; x8Rec.ArraySize=1;
+        x8Rec.Format=UINT(DXGI_FORMAT_B8G8R8X8_UNORM); x8Rec.SampleCount=1;
+        describedFormat=VK_FORMAT_B8G8R8A8_UNORM;
+        RuntimeSurface x8Adopted; closingSurface=&x8Adopted;
+        opened={&identity,31,77}; surfaceFence=9;
+        check(adopt_runtime_surface(runtime,queue,opened,x8Surface,x8Desc,x8Adopted,nullptr,nullptr,false,&x8Rec,true)==S_FALSE);
+        check(x8Adopted.opened && x8Adopted.bare_open && x8Adopted.primary && !x8Adopted.scanout &&
+              x8Adopted.record.Version==2 && x8Adopted.record.Format==UINT(DXGI_FORMAT_B8G8R8X8_UNORM));
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==S_OK &&
+              x8Adopted.phase==SurfacePhase::ready && x8Adopted.texture.texture);
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        check(!x8Adopted.opened && !x8Adopted.bare_open && !x8Adopted.primary && !x8Adopted.scanout &&
+              !x8Adopted.record.Magic);
+        // E26R v3 B8G8R8X8_UNORM_SRGB over A8R8G8B8 LB7A storage
+        BC250_WDDM_ALLOCATION_PRIVATE bgraSurface=request.surface;
+        bgraSurface.Format=D3DDDIFMT_A8R8G8B8;
+        D3D11_TEXTURE2D_DESC1 x8SrgbDesc=x8Desc;
+        x8SrgbDesc.Format=DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
+        x8Rec.Version=BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
+        x8Rec.Format=UINT(DXGI_FORMAT_B8G8R8X8_UNORM_SRGB);
+        describedFormat=VK_FORMAT_B8G8R8A8_SRGB;
+        opened={&identity,31,77}; surfaceFence=9;
+        check(adopt_runtime_surface(runtime,queue,opened,bgraSurface,x8SrgbDesc,x8Adopted,nullptr,nullptr,false,&x8Rec,false)==S_FALSE);
+        check(x8Adopted.opened && !x8Adopted.bare_open && x8Adopted.primary && x8Adopted.scanout);
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==S_OK &&
+              x8Adopted.phase==SurfacePhase::ready);
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        // BD-168 parity: bare-opened A8_UNORM linear surface falls back from SRV|RTV to SRV-only on non-OOM failure.
+        BC250_WDDM_ALLOCATION_PRIVATE a8Surface=request.surface;
+        a8Surface.Format=D3DDDIFMT_A8; a8Surface.Pitch=256; a8Surface.Size=8192;
+        D3D11_TEXTURE2D_DESC1 a8Desc=textureDesc;
+        a8Desc.Format=DXGI_FORMAT_A8_UNORM;
+        a8Desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        describedFormat=VK_FORMAT_R8_UNORM;
+        failA8Rtv=true; failA8Hr=E_INVALIDARG;
+        opened={&identity,31,77}; surfaceFence=9;
+        check(adopt_runtime_surface(runtime,queue,opened,a8Surface,a8Desc,x8Adopted,nullptr,nullptr,false,nullptr,true)==S_FALSE);
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==S_OK &&
+              x8Adopted.phase==SurfacePhase::ready && x8Adopted.desc.BindFlags==D3D11_BIND_SHADER_RESOURCE &&
+              x8Adopted.texture.texture);
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        // Negative controls: no fallback on E_OUTOFMEMORY, no fallback on non-bare open, no fallback on BGRA8.
+        failA8Hr=E_OUTOFMEMORY;
+        opened={&identity,31,77}; surfaceFence=9;
+        check(adopt_runtime_surface(runtime,queue,opened,a8Surface,a8Desc,x8Adopted,nullptr,nullptr,false,nullptr,true)==S_FALSE);
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==E_OUTOFMEMORY &&
+              x8Adopted.phase==SurfacePhase::failed);
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        failA8Hr=E_INVALIDARG;
+        opened={&identity,31,77}; surfaceFence=9;
+        check(adopt_runtime_surface(runtime,queue,opened,a8Surface,a8Desc,x8Adopted,nullptr,nullptr,false,nullptr,false)==S_FALSE);
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==E_INVALIDARG &&
+              x8Adopted.phase==SurfacePhase::failed);
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        describedFormat=VK_FORMAT_B8G8R8A8_UNORM;
+        D3D11_TEXTURE2D_DESC1 bgraDesc=a8Desc; bgraDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        opened={&identity,31,77}; surfaceFence=9;
+        check(adopt_runtime_surface(runtime,queue,opened,bgraSurface,bgraDesc,x8Adopted,nullptr,nullptr,false,nullptr,true)==S_FALSE);
+        check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,x8Adopted)==E_INVALIDARG &&
+              x8Adopted.phase==SurfacePhase::failed);
+        check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,x8Adopted)==S_OK);
+        failA8Rtv=false;
+        describedFormat=VK_FORMAT_R8G8B8A8_UNORM;
+        closingSurface=&adopted;
+    }
     // BD-412: a record whose size is not whole pages, as the KMD writes for a window's GDI surface
     // (DcnSharedTextureLayout: pitch * rows rounded up to 4, 2816 * 520 = 357.5 pages at 656x519). The
     // contract lets the producer do that (Bc250SharedSurfaceGeometry) and the mapping covers whole pages, so the

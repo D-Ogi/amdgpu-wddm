@@ -233,6 +233,11 @@ class RecipeConfigs(unittest.TestCase):
                         name = "build-mesa.ps1 %s %s %s%s" % (config, flavour, compiler, variants)
                         options = resolved[name]
                         self.assertEqual(["-Db_vscrt=mt"], [x for x in options if x.startswith("-Db_vscrt=")], name)
+        for flavour in ("release", "lab"):
+            for compiler in ("msvc", "clang-cl"):
+                name = "build-dxvk.ps1 ddi-engine %s %s" % (flavour, compiler)
+                options = resolved[name]
+                self.assertEqual(["-Db_vscrt=mt"], [x for x in options if x.startswith("-Db_vscrt=")], name)
 
     def test_the_mesa_sets_resolve_as_recorded_and_variants_only_add(self):
         # The shipped sets stay as recorded; -Compiler names the compiler and -Variant adds named

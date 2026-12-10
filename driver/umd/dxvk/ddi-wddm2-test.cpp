@@ -880,11 +880,198 @@ void opened_record_split() {
           request.texture.MiscFlags==0 && request.texture.BindFlags==UINT(D3D11_BIND_SHADER_RESOURCE) &&
           request.texture.Version==BC250_SURFACE_RESOURCE_TEXTURE_VERSION);
 }
+void compositor_direct_flip_and_mpo() {
+    auto init_client=[](RuntimeSurface &s,DXGI_FORMAT format,UINT width,UINT height,UINT pitch,UINT32 access) {
+        ready_primary(s,format,width,height,pitch,0);
+        s.opened=true;
+        s.primary=(access&BC250_SURFACE_RESOURCE_PRIMARY)!=0;
+        s.scanout=(access&BC250_SURFACE_RESOURCE_SCANOUT)!=0;
+        s.record={};
+        s.record.Magic=BC250_SURFACE_RESOURCE_MAGIC;
+        s.record.Version=BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
+        s.record.Shared=1;
+        s.record.Access=access;
+        s.record.Width=width; s.record.Height=height; s.record.MipLevels=1; s.record.ArraySize=1;
+        s.record.Format=UINT(format); s.record.SampleCount=1;
+    };
+    auto init_compositor=[](RuntimeSurface &s,DXGI_FORMAT format,UINT width,UINT height,UINT pitch,UINT32 shared,UINT32 access) {
+        ready_primary(s,format,width,height,pitch,0);
+        s.allocation.allocation=0x2000;
+        s.opened=false;
+        s.primary=(access&BC250_SURFACE_RESOURCE_PRIMARY)!=0;
+        s.scanout=(access&BC250_SURFACE_RESOURCE_SCANOUT)!=0;
+        s.record={};
+        s.record.Magic=BC250_SURFACE_RESOURCE_MAGIC;
+        s.record.Version=BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
+        s.record.Shared=shared;
+        s.record.Access=access;
+        s.record.Width=width; s.record.Height=height; s.record.MipLevels=1; s.record.ArraySize=1;
+        s.record.Format=UINT(format); s.record.SampleCount=1;
+    };
+    bc250_scanout_caps caps{BC250_SCANOUT_CAPS_MAGIC,BC250_SCANOUT_CAPS_VERSION,sizeof(bc250_scanout_caps),
+        BC250_SCANOUT_CAPS_DIRECT_FLIP,1920,1200};
+    // Positive: opened client BGRA8 (PRIMARY|SCANOUT, v3) + created non-shared compositor BGRA8 (PRIMARY only).
+    {
+        RuntimeSurface client,comp;
+        init_client(client,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,
+            BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+        init_compositor(comp,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0,BC250_SURFACE_RESOURCE_PRIMARY);
+        const bc250_direct_flip_resource cr=direct_flip_resource_of(client);
+        const bc250_direct_flip_resource dr=direct_flip_resource_of(comp);
+        CHECK(bc250_direct_flip_reason(&caps,&cr,&dr,0)==BC250_DIRECT_FLIP_OK);
+        CHECK(bc250_direct_flip_reason(&caps,&cr,&dr,BC250_DIRECT_FLIP_CHECK_IMMEDIATE)==BC250_DIRECT_FLIP_OK);
+        CHECK(direct_flip_supported(caps,&client,&comp,0));
+        CHECK(direct_flip_supported(caps,&client,&comp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE));
+        // Reversed sides: created as client + opened as compositor -> SIDES refusal.
+        CHECK(bc250_direct_flip_reason(&caps,&dr,&cr,0)==BC250_DIRECT_FLIP_SIDES);
+        CHECK(!direct_flip_supported(caps,&comp,&client,0));
+        // Same resource -> HANDLE refusal (through direct_flip_supported).
+        CHECK(!direct_flip_supported(caps,&client,&client,0));
+        CHECK(bc250_direct_flip_reason(&caps,nullptr,&dr,0)==BC250_DIRECT_FLIP_HANDLE);
+        // Closed or absent caps -> GATED.
+        bc250_scanout_caps closed=caps; closed.flags=0;
+        CHECK(bc250_direct_flip_reason(&closed,&cr,&dr,0)==BC250_DIRECT_FLIP_GATED);
+        CHECK(bc250_direct_flip_reason(nullptr,&cr,&dr,0)==BC250_DIRECT_FLIP_GATED);
+        CHECK(!direct_flip_supported(closed,&client,&comp,0));
+        // Client missing SCANOUT -> CLIENT_SCANNABLE.
+        RuntimeSurface noScan;
+        init_client(noScan,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,BC250_SURFACE_RESOURCE_PRIMARY);
+        const bc250_direct_flip_resource nsr=direct_flip_resource_of(noScan);
+        CHECK(bc250_direct_flip_reason(&caps,&nsr,&dr,0)==BC250_DIRECT_FLIP_CLIENT_SCANNABLE);
+        // Client with legacy v2 record -> CLIENT_SCANNABLE.
+        RuntimeSurface v2Client;
+        init_client(v2Client,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,
+            BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+        v2Client.record.Version=2;
+        const bc250_direct_flip_resource v2r=direct_flip_resource_of(v2Client);
+        CHECK(bc250_direct_flip_reason(&caps,&v2r,&dr,0)==BC250_DIRECT_FLIP_CLIENT_SCANNABLE);
+        // Client DISPLAYABLE|SCANOUT without PRIMARY -> PRIMARY.
+        RuntimeSurface disp;
+        init_client(disp,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,
+            BC250_SURFACE_RESOURCE_DISPLAYABLE|BC250_SURFACE_RESOURCE_SCANOUT);
+        const bc250_direct_flip_resource dispr=direct_flip_resource_of(disp);
+        CHECK(bc250_direct_flip_reason(&caps,&dispr,&dr,0)==BC250_DIRECT_FLIP_PRIMARY);
+        // Shared compositor without SCANOUT -> COMPOSITOR_SCANNABLE.
+        RuntimeSurface sharedComp;
+        init_compositor(sharedComp,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,1,BC250_SURFACE_RESOURCE_PRIMARY);
+        const bc250_direct_flip_resource scr=direct_flip_resource_of(sharedComp);
+        CHECK(bc250_direct_flip_reason(&caps,&cr,&scr,0)==BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE);
+        // Mismatched source geometry -> SOURCE_GEOMETRY.
+        bc250_scanout_caps otherMode=caps; otherMode.post_height=1080;
+        CHECK(bc250_direct_flip_reason(&otherMode,&cr,&dr,0)==BC250_DIRECT_FLIP_SOURCE_GEOMETRY);
+        // Mismatched pitch -> PITCH.
+        RuntimeSurface badPitch;
+        init_client(badPitch,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7936,
+            BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+        const bc250_direct_flip_resource bpr=direct_flip_resource_of(badPitch);
+        CHECK(bc250_direct_flip_reason(&caps,&bpr,&dr,0)==BC250_DIRECT_FLIP_PITCH);
+    }
+    // Cross-format RGBA8 client + BGRA8 compositor: admitted with PLANE_FORMATS when flags==0,
+    // refused by K4 with D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE.
+    {
+        RuntimeSurface client,comp;
+        init_client(client,DXGI_FORMAT_R8G8B8A8_UNORM,1920,1200,7680,
+            BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+        init_compositor(comp,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0,BC250_SURFACE_RESOURCE_PRIMARY);
+        const bc250_direct_flip_resource cr=direct_flip_resource_of(client);
+        const bc250_direct_flip_resource dr=direct_flip_resource_of(comp);
+        CHECK(bc250_direct_flip_reason(&caps,&cr,&dr,0)==BC250_DIRECT_FLIP_FORMAT);
+        bc250_scanout_caps planeCaps=caps; planeCaps.flags|=BC250_SCANOUT_CAPS_PLANE_FORMATS;
+        CHECK(bc250_direct_flip_reason(&planeCaps,&cr,&dr,0)==BC250_DIRECT_FLIP_OK);
+        CHECK(direct_flip_supported(planeCaps,&client,&comp,0));
+        CHECK(bc250_direct_flip_reason(&planeCaps,&cr,&dr,BC250_DIRECT_FLIP_CHECK_IMMEDIATE)==
+              BC250_DIRECT_FLIP_IMMEDIATE_SWIZZLE);
+        CHECK(!direct_flip_supported(planeCaps,&client,&comp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE));
+        // End-to-end through pfnCheckDirectFlipSupport on a DeviceOwner backed by adapter_query.
+        DeviceOwner owner;
+        ScanoutSource src{}; src.adapter=&adapterIdentity; src.query=adapter_query;
+        src.switch_state=ScanoutPrimarySwitch::On; src.desktop_route=desktop_double;
+        owner.set_scanout(src);
+        DdiDeviceHandle devStorage{&owner};
+        D3D10DDI_HDEVICE hDev{}; hDev.pDrvPrivate=&devStorage;
+        DdiResource rc{},rd{}; rc.runtime_surface=&client; rd.runtime_surface=&comp;
+        D3D10DDI_HRESOURCE hClient{},hComp{}; hClient.pDrvPrivate=&rc; hComp.pDrvPrivate=&rd;
+        const auto ddi=make_wddm2_0_device_table();
+        const UINT savedFlags=trailerFlags;
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_PLANE_FORMATS;
+        BOOL supported=FALSE;
+        ddi.pfnCheckDirectFlipSupport(hDev,hClient,hComp,0,&supported);
+        CHECK(supported==TRUE);
+        supported=TRUE;
+        ddi.pfnCheckDirectFlipSupport(hDev,hClient,hComp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE,&supported);
+        CHECK(supported==FALSE);
+        trailerFlags=0;
+        supported=TRUE;
+        ddi.pfnCheckDirectFlipSupport(hDev,hClient,hComp,0,&supported);
+        CHECK(supported==FALSE);
+        // MPO caps, group caps, and color space support through the DXGI 1.4 table.
+        const auto dxgi=make_dxgi1_4_device_table();
+        const DXGI_DDI_HDEVICE dxgiDev=reinterpret_cast<DXGI_DDI_HDEVICE>(&devStorage);
+        // Without MPO flag: BD-198 safe S_OK defaults (1 plane, 0 capability groups, color space unsupported).
+        DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS mpoCaps{};
+        mpoCaps.hDevice=dxgiDev; mpoCaps.VidPnSourceId=0;
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==0);
+        DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYCOLORSPACESUPPORT cs{};
+        cs.hDevice=dxgiDev; cs.VidPnSourceId=0; cs.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; cs.Supported=TRUE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && !cs.Supported);
+        // With DIRECT_FLIP|MPO: 1 plane, 1 capability group, BGRA8 sRGB supported.
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO;
+        mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==1);
+        DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS grp{};
+        grp.hDevice=dxgiDev; grp.VidPnSourceId=0; grp.GroupIndex=0;
+        CHECK(dxgi.pfnGetMultiplaneOverlayGroupCaps(&grp)==S_OK &&
+              grp.MultiplaneOverlayGroupCaps.NumPlanes==1 &&
+              grp.MultiplaneOverlayGroupCaps.MaxStretchFactor==float(BC250_MPO_MAX_STRETCH_MILLI)/1000.0f &&
+              grp.MultiplaneOverlayGroupCaps.MaxShrinkFactor==float(BC250_MPO_MAX_SHRINK_MILLI)/1000.0f &&
+              grp.MultiplaneOverlayGroupCaps.OverlayCaps==(DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_RGB|
+                  DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_BILINEAR_FILTER|
+                  DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_HIGH_FILTER));
+        grp.GroupIndex=1;
+        CHECK(dxgi.pfnGetMultiplaneOverlayGroupCaps(&grp)==E_INVALIDARG);
+        cs.Format=DXGI_FORMAT_B8G8R8A8_UNORM; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; cs.Supported=FALSE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==TRUE);
+        cs.Format=DXGI_FORMAT_R8G8B8A8_UNORM; cs.Supported=TRUE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
+        cs.Format=DXGI_FORMAT_B8G8R8A8_UNORM; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; cs.Supported=TRUE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
+        // Foreign VidPn source -> safe defaults / unsupported.
+        mpoCaps.VidPnSourceId=1; mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==0);
+        cs.VidPnSourceId=1; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; cs.Supported=TRUE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
+        // With MPO_PLANE1 + PLANE_FORMATS + SOURCE_MODE_10BIT: 2 planes, RGBA8 and RGB10A2 admitted, FP16 refused.
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO|BC250_SCANOUT_CAPS_MPO_PLANE1|
+            BC250_SCANOUT_CAPS_PLANE_FORMATS|BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
+        mpoCaps.VidPnSourceId=0; mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==2 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==1);
+        grp.GroupIndex=0; grp.MultiplaneOverlayGroupCaps={};
+        CHECK(dxgi.pfnGetMultiplaneOverlayGroupCaps(&grp)==S_OK && grp.MultiplaneOverlayGroupCaps.NumPlanes==2);
+        cs.VidPnSourceId=0; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        cs.Format=DXGI_FORMAT_R8G8B8A8_UNORM; cs.Supported=FALSE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==TRUE);
+        cs.Format=DXGI_FORMAT_R10G10B10A2_UNORM; cs.Supported=FALSE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==TRUE);
+        cs.Format=DXGI_FORMAT_R16G16B16A16_FLOAT; cs.Supported=TRUE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
+        trailerFlags=savedFlags;
+    }
+}
 void test_wddm2_0_ddi() {
     negotiation();
     direct_flip_rule();
     scanout_primary();
     opened_record_split();
+    compositor_direct_flip_and_mpo();
     planar_views();
     plane_from_view_format();
     device_table();

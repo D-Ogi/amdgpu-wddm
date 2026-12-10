@@ -1814,6 +1814,126 @@ int main() {
     openAllocation.PrivateDriverDataSize=sizeof(gdi);
     if (!bare(S_OK)) fail(__LINE__);
     openAllocation.pPrivateDriverData=&request.surface; openAllocation.PrivateDriverDataSize=sizeof(request.surface);
+    // BD-058: non-kernel/non-OOM OpenResource refusals map to D3DDDIERR_APPLICATIONERROR instead of E_OUTOFMEMORY,
+    // while genuine E_OUTOFMEMORY and device-lost statuses are preserved.
+    if (unopenable_resource(E_INVALIDARG)!=D3DDDIERR_APPLICATIONERROR ||
+        unopenable_resource(E_NOTIMPL)!=D3DDDIERR_APPLICATIONERROR ||
+        unopenable_resource(E_FAIL)!=D3DDDIERR_APPLICATIONERROR ||
+        unopenable_resource(E_UNEXPECTED)!=D3DDDIERR_APPLICATIONERROR ||
+        unopenable_resource(E_OUTOFMEMORY)!=E_OUTOFMEMORY ||
+        unopenable_resource(D3DDDIERR_DEVICEREMOVED)!=D3DDDIERR_DEVICEREMOVED ||
+        unopenable_resource(DXGI_ERROR_DEVICE_REMOVED)!=D3DDDIERR_DEVICEREMOVED ||
+        unopenable_resource(DXGI_ERROR_DEVICE_HUNG)!=D3DDDIERR_DEVICEREMOVED ||
+        unopenable_resource(DXGI_ERROR_DEVICE_RESET)!=D3DDDIERR_DEVICEREMOVED ||
+        ddi_open_resource_status(E_INVALIDARG)!=D3DDDIERR_APPLICATIONERROR ||
+        ddi_open_resource_status(E_OUTOFMEMORY)!=E_OUTOFMEMORY ||
+        ddi_open_resource_status(DXGI_ERROR_DEVICE_REMOVED)!=D3DDDIERR_DEVICEREMOVED) fail(__LINE__);
+    // Legacy 12-byte E26R v1 and 16-byte E26R v2 resource records (CPU-UMD / RenderOnCpu=1 apps opened by DWM)
+    // decode via decode_bare_allocation() using the valid 32-byte LB7A v1 allocation blob.
+    {
+        struct E26rV1 { unsigned long Magic,Version,Shared; };
+        struct E26rV2 { unsigned long Magic,Version,Shared,Access; };
+        static_assert(sizeof(E26rV1)==12 && sizeof(E26rV2)==16);
+        auto legacyOpen=openArgs;
+        BC250_SURFACE_RESOURCE_PRIVATE outRecord{};
+        bool isBare=false;
+        // 12-byte E26R v1 with BGRA8 LB7A
+        E26rV1 v1{BC250_SURFACE_RESOURCE_MAGIC,1ul,1ul};
+        legacyOpen.pPrivateDriverData=&v1; legacyOpen.PrivateDriverDataSize=sizeof(v1);
+        decodedDesc={}; outRecord={}; isBare=false;
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc,nullptr,nullptr,&outRecord,&isBare)!=S_OK ||
+            !isBare || decodedDesc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM ||
+            decodedDesc.BindFlags!=(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET) ||
+            decodedDesc.Width!=65 || decodedDesc.Height!=17 ||
+            outRecord.Magic!=BC250_SURFACE_RESOURCE_MAGIC || outRecord.Version!=1ul ||
+            outRecord.Shared!=1ul || outRecord.Access!=0ul) fail(__LINE__);
+        // 16-byte E26R v2 with PRIMARY access and X8R8G8B8 LB7A -> DXGI_FORMAT_B8G8R8X8_UNORM
+        BC250_WDDM_ALLOCATION_PRIVATE x8Surface=request.surface;
+        x8Surface.Format=D3DDDIFMT_X8R8G8B8;
+        auto x8Alloc=openAllocation;
+        x8Alloc.pPrivateDriverData=&x8Surface; x8Alloc.PrivateDriverDataSize=sizeof(x8Surface);
+        E26rV2 v2{BC250_SURFACE_RESOURCE_MAGIC,2ul,1ul,BC250_SURFACE_RESOURCE_PRIMARY};
+        legacyOpen.pOpenAllocationInfo2=&x8Alloc;
+        legacyOpen.pPrivateDriverData=&v2; legacyOpen.PrivateDriverDataSize=sizeof(v2);
+        decodedDesc={}; outRecord={}; isBare=false;
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc,nullptr,nullptr,&outRecord,&isBare)!=S_OK ||
+            !isBare || decodedDesc.Format!=DXGI_FORMAT_B8G8R8X8_UNORM ||
+            decodedSurface.Format!=D3DDDIFMT_X8R8G8B8 ||
+            outRecord.Version!=2ul || outRecord.Shared!=1ul ||
+            outRecord.Access!=BC250_SURFACE_RESOURCE_PRIMARY) fail(__LINE__);
+        // Negative controls for legacy E26R records:
+        // Wrong version for 12-byte or 16-byte size, v4 GPU-only, CROSS_ADAPTER, SCANOUT in v2, unknown access, Shared>1.
+        E26rV1 badV1=v1; badV1.Version=2ul;
+        legacyOpen.pOpenAllocationInfo2=&openAllocation;
+        legacyOpen.pPrivateDriverData=&badV1; legacyOpen.PrivateDriverDataSize=sizeof(badV1);
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+        E26rV2 badV2=v2; badV2.Version=1ul;
+        legacyOpen.pPrivateDriverData=&badV2; legacyOpen.PrivateDriverDataSize=sizeof(badV2);
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+        // 16-byte E26R v4 GPU-only record is never openable as a linear bare allocation.
+        BC250_SURFACE_GPU_ONLY_RECORD gpuOnly{};
+        if (!Bc250SurfaceGpuOnlyRecordInit(&gpuOnly,1ul)) fail(__LINE__);
+        legacyOpen.pPrivateDriverData=&gpuOnly; legacyOpen.PrivateDriverDataSize=sizeof(gpuOnly);
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+        legacyOpen.pPrivateDriverData=&badV2; legacyOpen.PrivateDriverDataSize=sizeof(badV2);
+        badV2=v2; badV2.Access=BC250_SURFACE_RESOURCE_CROSS_ADAPTER;
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+        badV2=v2; badV2.Access=BC250_SURFACE_RESOURCE_DISPLAYABLE|BC250_SURFACE_RESOURCE_SCANOUT; // DISPLAYABLE requires v3
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+        badV2=v2; badV2.Access=BC250_SURFACE_RESOURCE_SCANOUT; // SCANOUT without PRIMARY
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+        badV2=v2; badV2.Access=0x80ul; // unknown access bit
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+        badV2=v2; badV2.Shared=2ul; // Shared > 1
+        if (decode_open_resource(legacyOpen,decodedSurface,decodedDesc)!=E_INVALIDARG) fail(__LINE__);
+    }
+    // BD-408: DXGI_FORMAT_B8G8R8X8_UNORM and _SRGB round-trip through convert_runtime_resource (A8R8G8B8 storage
+    // in LB7A, original DXGI format in E26R v3) and decode_open_resource.
+    for (auto x8Format:{DXGI_FORMAT_B8G8R8X8_UNORM,DXGI_FORMAT_B8G8R8X8_UNORM_SRGB}) {
+        auto x8Desc=runtimeDesc;
+        x8Desc.pPrimaryDesc=nullptr;
+        x8Desc.Format=x8Format;
+        x8Desc.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE|D3D10_DDI_BIND_RENDER_TARGET|D3D10_DDI_BIND_PRESENT;
+        x8Desc.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED;
+        RuntimeSurfaceRequest x8Req{}; D3D11_TEXTURE2D_DESC1 x8Tex{};
+        if (convert_runtime_resource(x8Desc,&rotateIdentity[0],x8Req,x8Tex)!=S_OK ||
+            x8Req.surface.Format!=D3DDDIFMT_A8R8G8B8 || x8Req.texture.Format!=UINT(x8Format) ||
+            x8Tex.Format!=x8Format) fail(__LINE__);
+        auto x8Open=openArgs;
+        D3DDDI_OPENALLOCATIONINFO2 x8OpenAlloc=openAllocation;
+        x8OpenAlloc.pPrivateDriverData=&x8Req.surface; x8OpenAlloc.PrivateDriverDataSize=sizeof(x8Req.surface);
+        x8Open.pOpenAllocationInfo2=&x8OpenAlloc;
+        x8Open.pPrivateDriverData=&x8Req.texture; x8Open.PrivateDriverDataSize=sizeof(x8Req.texture);
+        BC250_SURFACE_RESOURCE_PRIVATE outRecord{}; bool isBare=true;
+        decodedDesc={};
+        if (decode_open_resource(x8Open,decodedSurface,decodedDesc,nullptr,nullptr,&outRecord,&isBare)!=S_OK ||
+            isBare || decodedDesc.Format!=x8Format || decodedSurface.Format!=D3DDDIFMT_A8R8G8B8 ||
+            outRecord.Format!=UINT(x8Format)) fail(__LINE__);
+    }
+    // MPO format support helper (ddi-format.h): gated by bc250_scanout_mpo_format.
+    {
+        bc250_scanout_caps caps{BC250_SCANOUT_CAPS_MAGIC,BC250_SCANOUT_CAPS_VERSION,sizeof(bc250_scanout_caps),0,1920,1080};
+        if (overlay_format_support(caps,DXGI_FORMAT_B8G8R8A8_UNORM)!=0) fail(__LINE__);
+        caps.flags=BC250_SCANOUT_CAPS_MPO; // missing DIRECT_FLIP
+        if (overlay_format_support(caps,DXGI_FORMAT_B8G8R8A8_UNORM)!=0) fail(__LINE__);
+        caps.flags=BC250_SCANOUT_CAPS_DIRECT_FLIP; // missing MPO
+        if (overlay_format_support(caps,DXGI_FORMAT_B8G8R8A8_UNORM)!=0) fail(__LINE__);
+        caps.flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO;
+        if (overlay_format_support(caps,DXGI_FORMAT_B8G8R8A8_UNORM)!=D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY ||
+            overlay_format_support(caps,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)!=0 ||
+            overlay_format_support(caps,DXGI_FORMAT_R8G8B8A8_UNORM)!=0 ||
+            overlay_format_support(caps,DXGI_FORMAT_R10G10B10A2_UNORM)!=0 ||
+            overlay_format_support(caps,DXGI_FORMAT_B8G8R8X8_UNORM)!=0 ||
+            overlay_format_support(caps,DXGI_FORMAT_R16G16B16A16_FLOAT)!=0 ||
+            overlay_format_support(caps,DXGI_FORMAT_A8_UNORM)!=0) fail(__LINE__);
+        caps.flags|=BC250_SCANOUT_CAPS_PLANE_FORMATS;
+        if (overlay_format_support(caps,DXGI_FORMAT_R8G8B8A8_UNORM)!=D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY ||
+            overlay_format_support(caps,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)!=0 ||
+            overlay_format_support(caps,DXGI_FORMAT_R10G10B10A2_UNORM)!=0) fail(__LINE__);
+        caps.flags|=BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
+        if (overlay_format_support(caps,DXGI_FORMAT_R10G10B10A2_UNORM)!=D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY ||
+            overlay_format_support(caps,DXGI_FORMAT_R16G16B16A16_FLOAT)!=0) fail(__LINE__);
+    }
     openArgs.PrivateDriverDataSize=sizeof(request.texture);
     // M14.1: the atlases DirectComposition shares (Task Manager: A8_UNORM 32x32, SRV|RT|PRESENT,
     // SHARED) and the other composed rows, at the row's pixel size: pitch = width * bytes rounded
