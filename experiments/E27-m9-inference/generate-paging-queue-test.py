@@ -10,8 +10,9 @@ def extract(marker):
   i+=1
  return s[a:i]
 code=(e/'paging-queue-test-prefix.c').read_text()
-a=s.index('typedef struct _BC250_PAGING_JOB');b=s.index('typedef struct _BC250_WDDM {',a)
-code=code.replace('/* ACTUAL_JOB_TYPE */',s[a:b])
+job_end='C_ASSERT(sizeof(BC250_PAGING_JOB)<=PAGING_PRIVATE_JOB_BYTES);'
+a=s.index('typedef struct _BC250_PAGING_JOB');b=s.index(job_end,a)+len(job_end)
+code=code.replace('/* ACTUAL_JOB_TYPE */',s[a:b]+'\n')
 # Fence ledger (later revisions): extracted when the source has it.
 if 'static void WddmRecordFenceLedgerLocked(' in s:
  code=code.replace('/* FENCE_LEDGER_FIELD */','BC250_WDDM_FENCE_LEDGER FenceLedger[2];')

@@ -664,19 +664,16 @@ try {
     Check ($phase2Match.Success) 'install.ps1 contains Phase 2 CKS testsigning-off block'
     if ($helperAst.Count -eq 1 -and $phase2Match.Success) {
         function Invoke-MockPhase2Block {
-            param($KernelRoute, $Phase2EfiRes, $TsConfigured, $TsActive, $SecureBoot = 'off', $Phase2SbWindows = '1', $DryRun = $false, [bool]$RevertedPendingEfiStage = $false)
+            param($KernelRoute, $phase2EfiRes, $TsConfigured, $TsActive, $SecureBoot = 'off', $phase2SbWindows = '1', $DryRun = $false, [bool]$revertedPendingEfiStage = $false)
             $script:KernelTrust = [pscustomobject]@{ route = $KernelRoute }
             $script:TestSigningConfigured = $TsConfigured
             $script:TestSigningActive = $TsActive
             $script:SecureBoot = $SecureBoot
             $script:TestSigningDisabledInRun = $false
             $script:DryRunMode = $DryRun
-            $revertedPendingEfiStage = $RevertedPendingEfiStage
             $script:MockNativeCalls = New-Object System.Collections.ArrayList
             $script:MockWarnings = New-Object System.Collections.ArrayList
-            $state = [pscustomobject]@{ kernel_trust_route = $(if ($RevertedPendingEfiStage) { 'testsigning' } else { $KernelRoute }); testsigning_set_by_installer = $true }
-            $phase2EfiRes = $Phase2EfiRes
-            $phase2SbWindows = $Phase2SbWindows
+            $state = [pscustomobject]@{ kernel_trust_route = $(if ($revertedPendingEfiStage) { 'testsigning' } else { $KernelRoute }); testsigning_set_by_installer = $true }
             function Invoke-Change([string]$Desc, [scriptblock]$Body) { if (-not $script:DryRunMode) { & $Body } }
             function Invoke-Native([string]$Exe, [string[]]$ArgList) {
                 [void]$script:MockNativeCalls.Add(($Exe + ' ' + ($ArgList -join ' ')))
