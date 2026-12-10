@@ -819,6 +819,31 @@ uint64_t shared_surface_retries() noexcept;
 // itself is freed only through free_memory, after the last user of the heap memory has gone and retired.
 HRESULT object_allocation(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE object, D3DKMT_HANDLE* allocation) noexcept;
 
+// Debug allocation info (D91, pfnGetDebugAllocationInfo, the slot is the shell's): the GPU VA range and kernel
+// allocation behind one object of D3D12DDI_HANDLE_AND_TYPE. Lock-free and read-only, with the same lifetime contract
+// as object_allocation:
+//   - D3D12DDI_HT_HEAP: KMT allocation and full backing GPU VA range [gpu_va, gpu_va + byte_size) when imported.
+//   - D3D12DDI_HT_0012_RESOURCE:
+//       * Committed / Opened: KMT allocation and full backing GPU VA range when imported.
+//       * Placed: VA subrange [gpu_va + offset, gpu_va + offset + clamped_size) only (has_kmt = false; the backing
+//         heap owns and reports the KM allocation).
+//       * Reserved: VA range [va, va + alloc_size) for reserved buffers with a non-zero GPU VA, has_kmt = false;
+//         reserved textures report neither.
+//   - Any other handle type: leaves *out zeroed and returns S_FALSE.
+//   - Invalid/null/poisoned/mismatched-device heap or resource record, or null context/out: returns E_INVALIDARG.
+// Never mutates state, never calls report_device_error, and never removes the device.
+struct ObjectDebugAllocationInfo {
+    bool has_va = false;
+    D3DGPU_VIRTUAL_ADDRESS va_start = 0;
+    D3DGPU_VIRTUAL_ADDRESS va_end = 0;
+    bool has_kmt = false;
+    D3DKMT_HANDLE kmt_allocation = 0;
+    uint64_t kmt_offset = 0;
+    uint64_t kmt_size = 0;
+};
+HRESULT object_debug_allocation_info(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE object,
+                                     ObjectDebugAllocationInfo* out) noexcept;
+
 // ---- Capabilities --------------------------------------------------------------------------------------------------
 // GetCaps arrives before any device (M768: OpenAdapter12, GetCaps 1074, GetCaps 1007, GetSupportedVersions), so
 // its answers come from engine ABI 1.2 QueryAdapterCaps (V11): the engine's CheckFeatureSupport answers for the

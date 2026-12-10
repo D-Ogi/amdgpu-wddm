@@ -213,6 +213,16 @@ void test_tiled(Env& env) {
            "tiled: the reserved buffer has a GPU VA (%llx), no allocation handle, and object_allocation S_FALSE: no "
            "memory of its own to make resident",
            static_cast<unsigned long long>(va));
+    engine_ddi::ObjectDebugAllocationInfo dbg_rbuf{}, dbg_rtex{};
+    const HRESULT hr_drb = engine_ddi::object_debug_allocation_info(
+        device.context, D3D12DDI_HANDLE_AND_TYPE{buffer.resource, D3D12DDI_HT_0012_RESOURCE}, &dbg_rbuf);
+    const HRESULT hr_drt = engine_ddi::object_debug_allocation_info(
+        device.context, D3D12DDI_HANDLE_AND_TYPE{texture.resource, D3D12DDI_HT_0012_RESOURCE}, &dbg_rtex);
+    checkf(hr_drb == S_OK && dbg_rbuf.has_va && dbg_rbuf.va_start == va && dbg_rbuf.va_end == va + uint64_t{4} * kTile &&
+               !dbg_rbuf.has_kmt && hr_drt == S_FALSE && !dbg_rtex.has_va && !dbg_rtex.has_kmt,
+           "tiled: object_debug_allocation_info gives reserved buffer VA [%llx, %llx) with no KMT, and reserved "
+           "texture neither",
+           static_cast<unsigned long long>(dbg_rbuf.va_start), static_cast<unsigned long long>(dbg_rbuf.va_end));
     UINT levels = 0;
     env.core.pfnCheckMultisampleQualityLevels(device.h(), DXGI_FORMAT_R32_UINT, 1,
                                               D3D12DDI_MULTISAMPLE_QUALITY_LEVEL_FLAG_TILED_RESOURCE, &levels);

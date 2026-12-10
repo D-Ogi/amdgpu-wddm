@@ -541,6 +541,7 @@ struct ResourceRecord {
     uint32_t xa_emulation = 0;                  // static_cast<uint32_t>(cross_adapter::Emulation)
     uint32_t xa_row_pitch = 0;                  // RowMajor2D byte pitch per row of elements/blocks
     uint64_t xa_alloc_size = 0;                 // total backing buffer size in bytes
+    uint64_t alloc_size = 0;                    // resource byte size in its backing or reserved VA range
 };
 
 // The record's copy of a create's castable formats: S_OK with *out null for none, E_INVALIDARG for a count without a
