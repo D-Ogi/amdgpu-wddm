@@ -41,8 +41,10 @@ HRESULT begin_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &q
         desc.MipLevels!=1 || desc.ArraySize!=1 || desc.SampleDesc.Count!=1 || desc.SampleDesc.Quality ||
         !validFormat) return E_INVALIDARG;
     out.owner=&runtime; out.queue=queue; out.desc=desc;
+    out.opened=false; out.bare_open=false;
     out.primary=request.primary; out.vidpn_source=request.vidpn_source;
     out.scanout=(request.texture.Access&BC250_SURFACE_RESOURCE_SCANOUT)!=0;
+    out.record=request.texture;
     out.cross_adapter=request.cross_adapter;
     if (request.cross_adapter) {
         out.bpp=ca.bytes_per_pixel;
@@ -77,7 +79,8 @@ HRESULT begin_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &q
 HRESULT adopt_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &queue,
     RuntimeSurfaceAllocation &allocation,const BC250_WDDM_ALLOCATION_PRIVATE &metadata,
     const D3D11_TEXTURE2D_DESC1 &desc,RuntimeSurface &out,const BC250_WDDM_NV12_PRIVATE *nv12,
-    const RuntimeSurfacePreparation *prepare,bool crossAdapter) {
+    const RuntimeSurfacePreparation *prepare,bool crossAdapter,
+    const BC250_SURFACE_RESOURCE_PRIVATE *resourceRecord,bool bareOpen) {
     if (out.phase!=SurfacePhase::empty || out.owner) return E_UNEXPECTED;
     const auto *row=runtime_surface_format(metadata.Format,desc.Format);
     CrossAdapterSurfaceFormat ca{};
@@ -104,6 +107,16 @@ HRESULT adopt_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &q
         out.texture=prepared; out.nv12=*nv12;
     }
     out.owner=&runtime; out.queue=queue; out.desc=desc;
+    out.opened=true; out.bare_open=bareOpen;
+    out.vidpn_source=BC250_SCANOUT_VIDPN_SOURCE;
+    if (resourceRecord && resourceRecord->Magic==BC250_SURFACE_RESOURCE_MAGIC) {
+        out.record=*resourceRecord;
+        out.primary=(resourceRecord->Access&BC250_SURFACE_RESOURCE_PRIMARY)!=0;
+        out.scanout=(resourceRecord->Version==BC250_SURFACE_RESOURCE_TEXTURE_VERSION) &&
+                    (resourceRecord->Access&BC250_SURFACE_RESOURCE_SCANOUT)!=0;
+    } else {
+        out.record={}; out.primary=false; out.scanout=false;
+    }
     out.cross_adapter=crossAdapter;
     if (crossAdapter) {
         out.bpp=bpp;
@@ -205,6 +218,22 @@ HRESULT finish_runtime_surface(VkDevice device,const RuntimeImageDispatch &vk,
         ? bind_runtime_nv12(*surface.owner,device,vk,engine,properties,surface.desc,imported,surface.texture)
         : create_runtime_texture(*surface.owner,device,vk,engine,properties,surface.desc,
             imported,surface.pitch,surface.texture);
+    // BD-168 parity: a bare-opened linear A8_UNORM surface defaults to SRV|RTV; if linear A8 cannot
+    // bind as a render target, fall back cleanly to SRV-only (preserving OOM and device-lost failures).
+    if (FAILED(hr) && surface.bare_open && !surface.texture.retained &&
+        surface.nv12.Surface.Version!=BC250_WDDM_NV12_VERSION &&
+        surface.desc.Format==DXGI_FORMAT_A8_UNORM &&
+        surface.desc.BindFlags==(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET) &&
+        !device_lost_status(hr) && hr!=E_OUTOFMEMORY) {
+        auto srvOnly=surface.desc;
+        srvOnly.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        const HRESULT retry=create_runtime_texture(*surface.owner,device,vk,engine,properties,srvOnly,
+            imported,surface.pitch,surface.texture);
+        if (SUCCEEDED(retry)) {
+            surface.desc=srvOnly;
+            hr=retry;
+        }
+    }
     if (FAILED(hr)) {
         surface_diagnostic("texture",hr,UINT(surface.desc.Format),surface.desc.Width,surface.desc.Height,
             surface.pitch,surface.bytes,surface.desc.BindFlags);
@@ -256,6 +285,8 @@ HRESULT close_runtime_surface(HostBridge &bridge,VkDevice device,const RuntimeIm
     }
     surface.mapping={};
     surface.owner=nullptr; surface.queue={}; surface.desc={}; surface.pitch=0; surface.bytes=0;
+    surface.opened=false; surface.bare_open=false; surface.primary=false; surface.scanout=false;
+    surface.vidpn_source=0; surface.record={};
     surface.cross_adapter=false; surface.cpu_bridge=false; surface.bpp=0;
     surface.nv12={}; surface.texture.preparedInfo={}; surface.texture.preparedLayout={};
     surface.engine={}; surface.form=SurfaceForm::linear;

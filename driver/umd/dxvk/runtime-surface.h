@@ -24,16 +24,20 @@ struct RuntimeSurface {
     RuntimeEngineResource engine{};
     BC250_WDDM_NV12_PRIVATE nv12{};
     D3D11_TEXTURE2D_DESC1 desc{};
-    // What the runtime said about this surface when it was created: a primary is the buffer of a
+    // What the runtime said about this surface when it was created or opened: a primary is the buffer of a
     // flip-model or fullscreen swap chain, and vidpn_source is the video present source its primary
-    // descriptor named. An adopted (opened) surface is nobody's primary here: the record travels with
-    // the creator, not with the handle. CheckDirectFlipSupport reads both (M15.14).
+    // descriptor named (BC250_SCANOUT_VIDPN_SOURCE for an opened surface). opened distinguishes an adopted
+    // surface from a created one, and record holds the E26R record written at create or received at open.
+    // CheckDirectFlipSupport reads these through the shared contract rule (bc250_direct_flip.h).
+    bool opened=false;
+    bool bare_open=false;
     bool primary=false;
     // Whether this surface's own resource record carried BC250_SURFACE_RESOURCE_SCANOUT, which is what
     // makes the kernel driver place it in the local segment and admit a flip of it at all. A primary
     // without the bit is aperture-resident: the display core cannot read it, and telling the runtime a
     // flip of it is supported would skip a copy the OS can no longer put back (M15.14).
     bool scanout=false;
+    BC250_SURFACE_RESOURCE_PRIVATE record{};
     // BD-453: cross-adapter surface; cpu_bridge is true when GFX10 linear VkImage cannot match the 128-byte
     // cross-adapter pitch (pitch % 256 != 0) or format (e.g. B5G6R5, X8), using shadow_texture + staging_texture
     // synced through Lock2/Unlock2 on CopyResource / CopySubresourceRegion.
@@ -71,7 +75,8 @@ HRESULT begin_runtime_surface(RuntimeDevice &,const SurfacePagingQueue &,
 HRESULT adopt_runtime_surface(RuntimeDevice &,const SurfacePagingQueue &,
     RuntimeSurfaceAllocation &,const BC250_WDDM_ALLOCATION_PRIVATE &,
     const D3D11_TEXTURE2D_DESC1 &,RuntimeSurface &,const BC250_WDDM_NV12_PRIVATE *nv12=nullptr,
-    const RuntimeSurfacePreparation *prepare=nullptr,bool crossAdapter=false);
+    const RuntimeSurfacePreparation *prepare=nullptr,bool crossAdapter=false,
+    const BC250_SURFACE_RESOURCE_PRIVATE *resourceRecord=nullptr,bool bareOpen=false);
 // BD-373 step 3, creator: the engine's buffer or LINEAR image for desc (prepare.resource), one runtime allocation of
 // the ENGINE LAYOUT form (allocate_engine_surface) and its mapping. S_FALSE: accepted, finish must be polled. *why
 // names a refusal of the description or of the engine (BC250_SR_WHY_* or a reason of runtime-engine-resource).

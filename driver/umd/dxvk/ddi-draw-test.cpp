@@ -318,14 +318,14 @@ int main() {
     // own page allows, whatever the driver hands it, and an entry whose page allows none is silent.
     {
         const DdiErrorClass classes[]={DdiErrorClass::removed_only,DdiErrorClass::out_of_memory,
-            DdiErrorClass::unsupported,DdiErrorClass::non_exclusive,DdiErrorClass::still_drawing,
-            DdiErrorClass::invalid_arg,DdiErrorClass::invalid_arg_oom,DdiErrorClass::fail_or_invalid_arg,
-            DdiErrorClass::check_invalid_arg,DdiErrorClass::check_fail_or_invalid_arg,
-            DdiErrorClass::check_unsupported,DdiErrorClass::nothing};
-        const HRESULT statuses[]={D3DDDIERR_DEVICEREMOVED,E_OUTOFMEMORY,E_INVALIDARG,E_FAIL,E_NOTIMPL,
-            E_UNEXPECTED,DXGI_DDI_ERR_UNSUPPORTED,DXGI_DDI_ERR_NONEXCLUSIVE,DXGI_DDI_ERR_WASSTILLDRAWING,
-            DXGI_ERROR_DEVICE_REMOVED,DXGI_ERROR_DEVICE_HUNG,DXGI_ERROR_DRIVER_INTERNAL_ERROR,
-            DXGI_ERROR_WAS_STILL_DRAWING};
+            DdiErrorClass::open_resource,DdiErrorClass::unsupported,DdiErrorClass::non_exclusive,
+            DdiErrorClass::still_drawing,DdiErrorClass::invalid_arg,DdiErrorClass::invalid_arg_oom,
+            DdiErrorClass::fail_or_invalid_arg,DdiErrorClass::check_invalid_arg,
+            DdiErrorClass::check_fail_or_invalid_arg,DdiErrorClass::check_unsupported,DdiErrorClass::nothing};
+        const HRESULT statuses[]={D3DDDIERR_DEVICEREMOVED,E_OUTOFMEMORY,D3DDDIERR_APPLICATIONERROR,E_INVALIDARG,
+            E_FAIL,E_NOTIMPL,E_UNEXPECTED,DXGI_DDI_ERR_UNSUPPORTED,DXGI_DDI_ERR_NONEXCLUSIVE,
+            DXGI_DDI_ERR_WASSTILLDRAWING,DXGI_ERROR_DEVICE_REMOVED,DXGI_ERROR_DEVICE_HUNG,
+            DXGI_ERROR_DRIVER_INTERNAL_ERROR,DXGI_ERROR_WAS_STILL_DRAWING};
         for (auto policy:classes) {
             for (auto status:statuses) {
                 const HRESULT reported=ddi_class_status(policy,status);
@@ -1800,6 +1800,10 @@ int main() {
     gdi.Magic=BC250_GDI_PRIVATE_MAGIC; gdi.Surface.Magic=0;
     if (!bare(E_INVALIDARG)) fail(__LINE__);
     gdi.Surface=request.surface; gdi.Surface.Format=D3DDDIFMT_X8R8G8B8;
+    decodedDesc={};
+    if (decode_open_resource(openArgs,decodedSurface,decodedDesc)!=S_OK ||
+        decodedDesc.Format!=DXGI_FORMAT_B8G8R8X8_UNORM || decodedSurface.Format!=D3DDDIFMT_X8R8G8B8) fail(__LINE__);
+    gdi.Surface=request.surface; gdi.Surface.Format=D3DDDIFMT_X8B8G8R8;
     if (!bare(E_NOTIMPL)) fail(__LINE__);
     gdi.Surface=request.surface; gdi.Surface.Pitch=256;
     if (!bare(E_INVALIDARG)) fail(__LINE__);
