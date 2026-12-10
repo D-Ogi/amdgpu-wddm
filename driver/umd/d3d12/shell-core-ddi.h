@@ -64,28 +64,15 @@ inline void APIENTRY scheduling_group_destroy(D3D12DDI_HDEVICE h,
     shell_core_detail::reject_void(h);
 }
 
-// D91 and D114 are void slots with no error channel at all: the only thing either can
-// hand back is its output (WDK10.0.26100 d3d12umddi.h:3898-3904 and :8828-8833). A
-// removed device was therefore the wrong answer for both, and the most expensive one.
-// Both are debug-layer and tool calls: the debug layer asks for allocation info per
-// object, and a profiler sets the background processing mode. Removing the device there
-// turns a tool's question into DXGI_ERROR_DRIVER_INTERNAL_ERROR for the application,
-// which is the BD-075 class of defect (DEFECTS.md), not a refusal. Each answers its
+// GetDebugAllocationInfo (D91) is not here: it lives in native-residency-ddi.cpp,
+// which resolves the object's GPU VA range and kernel allocation through engine-ddi.
+
+// D114 is a void slot with no error channel at all: the only thing it can hand back
+// is its output (WDK10.0.26100 d3d12umddi.h:8828-8833). A removed device was
+// therefore the wrong answer, and the most expensive one. Removing the device there
+// turns a profiler's call into DXGI_ERROR_DRIVER_INTERNAL_ERROR for the application,
+// which is the BD-075 class of defect (DEFECTS.md), not a refusal. It answers its
 // output completely, applies nothing, and writes one line per process.
-inline std::atomic<bool> debug_allocation_noted{false};
-inline void APIENTRY debug_allocation_info(D3D12DDI_HDEVICE h,
-    D3D12DDI_HANDLE_AND_TYPE, UINT* va_count,
-    D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012*, UINT* kmt_count,
-    D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014*) {
-    // This driver publishes no allocation inventory to the debug layer, so zero records
-    // of each kind is the whole answer. Never invent a resource mapping: the arrays stay
-    // untouched, because a count of zero says nothing was written into them.
-    if (va_count) *va_count = 0;
-    if (kmt_count) *kmt_count = 0;
-    if (!shell_core_detail::device(h)) return;
-    if (!debug_allocation_noted.exchange(true, std::memory_order_relaxed))
-        ddi_refusal("GetDebugAllocationInfo: no allocation info is published; zero records");
-}
 inline std::atomic<bool> background_processing_noted{false};
 inline void APIENTRY background_processing_mode(D3D12DDI_HDEVICE h,
     D3D12DDI_BACKGROUND_PROCESSING_MODE_0062 mode,
@@ -101,7 +88,7 @@ inline void APIENTRY background_processing_mode(D3D12DDI_HDEVICE h,
             "BackgroundProcessingSupported is FALSE", static_cast<unsigned>(mode));
 }
 
-// Install only these seven slots. Residency, offer and reclaim
+// Install only these six slots. Residency, offer, reclaim and debug allocation info
 // (install_native_residency_entries) and Present private data are deliberately
 // untouched. The caller must still use the complete-table composition gate
 // before publishing anything to the runtime.
@@ -111,7 +98,6 @@ inline void install_shell_core_entries(D3D12DDI_DEVICE_FUNCS_CORE_0088& table) n
     table.pfnCalcPrivateSchedulingGroupSize = scheduling_group_size;
     table.pfnCreateSchedulingGroup = scheduling_group_create;
     table.pfnDestroySchedulingGroup = scheduling_group_destroy;
-    table.pfnGetDebugAllocationInfo = debug_allocation_info;
     table.pfnSetBackgroundProcessingMode = background_processing_mode;
 }
 } // namespace native12

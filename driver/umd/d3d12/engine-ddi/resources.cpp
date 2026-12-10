@@ -305,8 +305,9 @@ const D3D12_CLEAR_VALUE* clear_value(const D3D12_RESOURCE_DESC1& desc, const D3D
 // is written back into desc for the record.
 HRESULT place(DeviceContext* c, Backing* b, uint64_t offset, D3D12_RESOURCE_DESC1& desc,
               D3D12DDI_BARRIER_LAYOUT layout, const D3D12DDI_CLEAR_VALUES* clear, UINT castable_count,
-              const DXGI_FORMAT* castable, ID3D12Resource** out) noexcept {
+              const DXGI_FORMAT* castable, ID3D12Resource** out, uint64_t* alloc_size = nullptr) noexcept {
     *out = nullptr;
+    if (alloc_size) *alloc_size = 0;
     if (!(b->desc.Flags & category_of(desc))) return E_INVALIDARG;
     D3D12_RESOURCE_DESC d0 = to_desc0(desc);
     D3D12_RESOURCE_ALLOCATION_INFO info{UINT64_MAX, 0};
@@ -334,17 +335,21 @@ HRESULT place(DeviceContext* c, Backing* b, uint64_t offset, D3D12_RESOURCE_DESC
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     const HRESULT legacy = initial_layout(desc, &layout, &state);
     if (FAILED(legacy)) return legacy;
+    HRESULT hr = S_OK;
     if (legacy == S_OK) {
         if (castable_count) {                           // CreatePlacedResource1 takes no castable formats
             log_line("placed resource: %u castable formats with a legacy initial state: E_NOTIMPL", castable_count);
             return E_NOTIMPL;
         }
-        return c->device8->CreatePlacedResource1(b->heap, offset, &engine_desc, state, cv, __uuidof(ID3D12Resource),
-                                                 reinterpret_cast<void**>(out));
+        hr = c->device8->CreatePlacedResource1(b->heap, offset, &engine_desc, state, cv, __uuidof(ID3D12Resource),
+                                               reinterpret_cast<void**>(out));
+    } else {
+        hr = c->device10->CreatePlacedResource2(b->heap, offset, &engine_desc, static_cast<D3D12_BARRIER_LAYOUT>(layout),
+                                                cv, castable_count, castable, __uuidof(ID3D12Resource),
+                                                reinterpret_cast<void**>(out));
     }
-    return c->device10->CreatePlacedResource2(b->heap, offset, &engine_desc, static_cast<D3D12_BARRIER_LAYOUT>(layout), cv,
-                                              castable_count, castable, __uuidof(ID3D12Resource),
-                                              reinterpret_cast<void**>(out));
+    if (SUCCEEDED(hr) && alloc_size) *alloc_size = info.SizeInBytes;
+    return hr;
 }
 
 // ---- The linear surface: the primary and the shared resource (engine ABI 1.3 V13) ---------------------------------
@@ -728,16 +733,25 @@ HRESULT engine_heap_from_memory(DeviceContext* c, const D3D12_HEAP_DESC& desc, c
                                          reinterpret_cast<void**>(heap));
 }
 
+uint64_t clamp_placed_size(const Backing* b, uint64_t offset, uint64_t size) noexcept {
+    if (!b) return 0;
+    const uint64_t backing_bytes = b->imported ? b->memory.byte_size : b->desc.ByteSize;
+    if (offset >= backing_bytes) return 0;
+    return std::min(size, backing_bytes - offset);
+}
+
 // stored_from is the format the application named, kept when desc stores it (internal.h, StoredFormat).
 void construct_resource(ResourceRecord* r, DeviceContext* c, ID3D12Resource* engine, Backing* b, uint64_t offset,
                         const D3D12_RESOURCE_DESC1& desc, D3D12DDI_HRTRESOURCE rt, ResourceKind kind,
-                        DXGI_FORMAT stored_from, UINT castable_count = 0, DXGI_FORMAT* castable = nullptr) noexcept {
+                        DXGI_FORMAT stored_from, UINT castable_count = 0, DXGI_FORMAT* castable = nullptr,
+                        uint64_t alloc_size = 0) noexcept {
     if (b) backing_acquire(b);                          // a reserved resource has none
     if (!stored_format(stored_from)) stored_from = DXGI_FORMAT_UNKNOWN;
     new (r) ResourceRecord{{Tag::Resource, 0, engine, c}, b, offset, desc, rt, kind, kInitNone, nullptr, nullptr,
                            0, 0, stored_from};
     r->castable_count = castable ? castable_count : 0;  // the record owns castable (copy_castable)
     r->castable = castable;
+    r->alloc_size = alloc_size;
     c->live.fetch_add(1);
 }
 
@@ -815,8 +829,20 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
                                  res_desc->pCastableFormats, &engine);
             log_untiled_reserved(c, desc, hr);
             if (FAILED(hr)) return hr;
+            uint64_t reserved_size = 0;
+            if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+                const D3D12_RESOURCE_ALLOCATION_INFO info =
+                    engine_allocation_info(c, desc, desc.Alignment, res_desc->NumCastableFormats,
+                                           res_desc->pCastableFormats);
+                if (info.SizeInBytes != UINT64_MAX && info.SizeInBytes > 0) {
+                    reserved_size = info.SizeInBytes;
+                } else if (desc.Width > 0 && desc.Width <= UINT64_MAX - 65535ull) {
+                    reserved_size = (desc.Width + 65535ull) & ~65535ull;
+                }
+            }
             construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, nullptr, 0, desc, rt,
-                               ResourceKind::Reserved, res_desc->Format, res_desc->NumCastableFormats, owned.take());
+                               ResourceKind::Reserved, res_desc->Format, res_desc->NumCastableFormats, owned.take(),
+                               reserved_size);
             return S_OK;
         }
         if (!base->backing) return E_INVALIDARG;        // a reserved resource names no heap memory
@@ -844,7 +870,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             if (FAILED(hr)) return hr;
             auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
             construct_resource(record, c, engine, base->backing, offset, desc, rt, ResourceKind::Placed,
-                               res_desc->Format, res_desc->NumCastableFormats, owned.take());
+                               res_desc->Format, res_desc->NumCastableFormats, owned.take(),
+                               clamp_placed_size(base->backing, offset, rm.alloc_size));
             record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::RowMajor2D);
             record->xa_row_pitch = rm.row_pitch;
             record->xa_alloc_size = rm.alloc_size;
@@ -861,7 +888,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             if (FAILED(hr)) return hr;
             auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
             construct_resource(record, c, engine, base->backing, offset, desc, rt, ResourceKind::Placed,
-                               res_desc->Format, res_desc->NumCastableFormats, owned.take());
+                               res_desc->Format, res_desc->NumCastableFormats, owned.take(),
+                               clamp_placed_size(base->backing, offset, total_size));
             record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::StdSwizzle64KB);
             record->xa_alloc_size = total_size;
             return S_OK;
@@ -883,14 +911,17 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             if (FAILED(hr)) return hr;
             if (!engine) return E_UNEXPECTED;
             construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, base->backing, offset, desc,
-                               rt, ResourceKind::Placed, res_desc->Format, res_desc->NumCastableFormats, owned.take());
+                               rt, ResourceKind::Placed, res_desc->Format, res_desc->NumCastableFormats, owned.take(),
+                               clamp_placed_size(base->backing, offset, desc.Width));
             return S_OK;
         }
+        uint64_t placed_size = 0;
         HRESULT hr = place(c, base->backing, offset, desc, res_desc->InitialBarrierLayout, clear,
-                           res_desc->NumCastableFormats, res_desc->pCastableFormats, &engine);
+                           res_desc->NumCastableFormats, res_desc->pCastableFormats, &engine, &placed_size);
         if (FAILED(hr)) return hr;
         construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, base->backing, offset, desc, rt,
-                           ResourceKind::Placed, res_desc->Format, res_desc->NumCastableFormats, owned.take());
+                           ResourceKind::Placed, res_desc->Format, res_desc->NumCastableFormats, owned.take(),
+                           clamp_placed_size(base->backing, offset, placed_size));
         return S_OK;
     }
     if (!hheap.pDrvPrivate) return E_INVALIDARG;
@@ -1193,7 +1224,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     if (res_desc) {
         auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
         construct_resource(record, c, engine, b, 0, desc, rt, ResourceKind::Committed, res_desc->Format,
-                           res_desc->NumCastableFormats, owned.take());
+                           res_desc->NumCastableFormats, owned.take(),
+                           b->imported ? b->memory.byte_size : b->desc.ByteSize);
         if (linear) {
             record->linear_row_pitch = static_cast<uint32_t>(surface.info.RowPitch);
             record->linear_size = surface.backing_size;
@@ -1460,7 +1492,8 @@ HRESULT open_shared_surface(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* a
     new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
     c->live.fetch_add(1);
     auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
-    construct_resource(record, c, engine, b, 0, desc, rt, ResourceKind::Opened, desc.Format);
+    construct_resource(record, c, engine, b, 0, desc, rt, ResourceKind::Opened, desc.Format, 0, nullptr,
+                       b->memory.byte_size);
     record->linear_row_pitch = static_cast<uint32_t>(surface.info.RowPitch);
     record->linear_size = surface.backing_size;
     // No render-target initialisation: the surface already holds its creator's content, and a discard here would
@@ -1563,7 +1596,7 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
         c->live.fetch_add(1);
         // No render-target initialisation: the texture holds its creator's content (open_shared_surface).
         construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, b, 0, plan.desc, rt,
-                           ResourceKind::Opened, plan.desc.Format);
+                           ResourceKind::Opened, plan.desc.Format, 0, nullptr, b->memory.byte_size);
         *why = "";
         return S_OK;
     }
@@ -1587,7 +1620,7 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
     new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
     c->live.fetch_add(1);
     construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, b, 0, plan.desc, rt,
-                       ResourceKind::Opened, DXGI_FORMAT_UNKNOWN);
+                       ResourceKind::Opened, DXGI_FORMAT_UNKNOWN, 0, nullptr, b->memory.byte_size);
     *why = "";
     return S_OK;
 }
@@ -1794,7 +1827,7 @@ HRESULT open_placeable_heap(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* a
         new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
         c->live.fetch_add(1);
         construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, b, 0, buf, rt,
-                           ResourceKind::Opened, DXGI_FORMAT_UNKNOWN);
+                           ResourceKind::Opened, DXGI_FORMAT_UNKNOWN, 0, nullptr, b->memory.byte_size);
         *why = "";
         return S_OK;
     }
@@ -1954,7 +1987,8 @@ HRESULT open_cross_adapter_texture(DeviceContext* c, const D3D12DDIARG_OPENHEAP_
     new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
     c->live.fetch_add(1);
     auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
-    construct_resource(record, c, engine, b, 0, tex_desc, rt, ResourceKind::Opened, dxgi);
+    construct_resource(record, c, engine, b, 0, tex_desc, rt, ResourceKind::Opened, dxgi, 0, nullptr,
+                       b->memory.byte_size);
     record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::RowMajor2D);
     record->xa_row_pitch = surf.Pitch;
     record->xa_alloc_size = surf.Size;
@@ -4844,6 +4878,77 @@ HRESULT object_allocation(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE object, D3D
     if (!b->imported) return S_FALSE;                   // EnginePrivateTest memory: no runtime allocation
     *allocation = b->memory.allocation;
     return S_OK;
+}
+
+HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE object,
+                                     ObjectDebugAllocationInfo* out) noexcept {
+    if (!out) return E_INVALIDARG;
+    *out = {};
+    if (!c) return E_INVALIDARG;
+    const auto fill_backing = [out](const Backing* b) noexcept -> HRESULT {
+        if (!b) return E_INVALIDARG;
+        if (!b->imported || b->memory.allocation == 0) return S_FALSE;
+        out->has_kmt = true;
+        out->kmt_allocation = b->memory.allocation;
+        out->kmt_offset = 0;
+        out->kmt_size = b->memory.byte_size;
+        if (b->memory.gpu_va != 0 && b->memory.byte_size > 0 &&
+            b->memory.byte_size <= UINT64_MAX - b->memory.gpu_va) {
+            out->has_va = true;
+            out->va_start = b->memory.gpu_va;
+            out->va_end = b->memory.gpu_va + b->memory.byte_size;
+        }
+        return S_OK;
+    };
+    switch (object.Type) {
+    case D3D12DDI_HT_HEAP: {
+        auto* h = record_of<HeapRecord>(object.Handle, Tag::Heap, c);
+        if (!h) return E_INVALIDARG;
+        return fill_backing(h->backing);
+    }
+    case D3D12DDI_HT_0012_RESOURCE: {
+        auto* r = record_of<ResourceRecord>(object.Handle, Tag::Resource, c);
+        if (!r) return E_INVALIDARG;
+        switch (r->kind) {
+        case ResourceKind::Committed:
+        case ResourceKind::Opened:
+            return fill_backing(r->backing);
+        case ResourceKind::Placed: {
+            const Backing* b = r->backing;
+            if (!b) return E_INVALIDARG;
+            if (!b->imported) return S_FALSE;
+            if (b->memory.gpu_va != 0 && r->offset < b->memory.byte_size &&
+                r->offset <= UINT64_MAX - b->memory.gpu_va) {
+                const uint64_t size = std::min(r->alloc_size, b->memory.byte_size - r->offset);
+                const D3DGPU_VIRTUAL_ADDRESS start = b->memory.gpu_va + r->offset;
+                if (size > 0 && size <= UINT64_MAX - start) {
+                    out->has_va = true;
+                    out->va_start = start;
+                    out->va_end = start + size;
+                    return S_OK;
+                }
+            }
+            return S_FALSE;
+        }
+        case ResourceKind::Reserved:
+            if (r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && r->h.engine && r->alloc_size > 0) {
+                const D3DGPU_VIRTUAL_ADDRESS va =
+                    static_cast<ID3D12Resource*>(r->h.engine)->GetGPUVirtualAddress();
+                if (va != 0 && r->alloc_size <= UINT64_MAX - va) {
+                    out->has_va = true;
+                    out->va_start = va;
+                    out->va_end = va + r->alloc_size;
+                    return S_OK;
+                }
+            }
+            return S_FALSE;
+        default:
+            return E_INVALIDARG;
+        }
+    }
+    default:
+        return S_FALSE;
+    }
 }
 
 void fill_core_resources(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {

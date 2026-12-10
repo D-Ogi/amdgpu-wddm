@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 #include <vector>
 // BD-312: allocation failures inside the offer and reclaim slots. While fail_after is not negative, the allocation
@@ -383,13 +384,160 @@ void run(){
  }
 }
 }
+namespace d91 {
+struct State {
+ native12::Device device;
+ unsigned calls{},errors{};
+ HRESULT hr{S_OK};
+ engine_ddi::ObjectDebugAllocationInfo info{};
+};
+State* active=nullptr;
+void init(State& s){
+ s.device.runtime.handle=&s;
+ s.device.callbacks.pfnSetErrorCb=[](D3D10DDI_HRTDEVICE rt,HRESULT){++static_cast<State*>(rt.handle)->errors;};
+}
+HRESULT resolve(void* cookie,D3D12DDI_HANDLE_AND_TYPE object,engine_ddi::ObjectDebugAllocationInfo* out) noexcept {
+ auto* s=static_cast<State*>(cookie);
+ if(!s || !out)return E_INVALIDARG;
+ ++s->calls;
+ (void)object;
+ *out=s->info;
+ return s->hr;
+}
+template<class T> bool bytes_equal(const T& a,const T& b){return std::memcmp(&a,&b,sizeof(T))==0;}
+void run(){
+ D3D12DDI_DEVICE_FUNCS_CORE_0088 table{};native12::install_native_residency_entries(table);
+ if(table.pfnGetDebugAllocationInfo!=native12::native_get_debug_allocation_info || !table.pfnGetDebugAllocationInfo){
+  std::puts("FAIL: GetDebugAllocationInfo slot not installed");std::exit(1);
+ }
+ {
+  // Two-pass query for an object with both VA and KMT, plus capacity 0 vs >= 1 and sentinel preservation.
+  State s;init(s);
+  s.info.has_va=true;s.info.va_start=UINT64_C(0x100000000);s.info.va_end=UINT64_C(0x100040000);
+  s.info.has_kmt=true;s.info.kmt_allocation=0x40000077u;s.info.kmt_offset=0;s.info.kmt_size=0x40000;
+  const D3D12DDI_HANDLE_AND_TYPE obj{reinterpret_cast<void*>(UINT_PTR{1}),D3D12DDI_HT_0012_RESOURCE};
+  const unsigned allocs_before=alloc_fault::news.load();
+  // Pass 1: count query (null arrays).
+  UINT va_n=0,kmt_n=0;
+  native12::native_debug_allocation_info(s.device,obj,&va_n,nullptr,&kmt_n,nullptr,resolve,&s);
+  assert(va_n==1 && kmt_n==1 && s.calls==1 && !s.errors && !s.device.lost);
+  // Capacity 0 with non-null arrays: reports required count 1 without touching buffers.
+  D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012 va[2]{};
+  D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014 kmt[2]{};
+  std::memset(va,0x5a,sizeof(va));std::memset(kmt,0x6b,sizeof(kmt));
+  const auto va_sentinel=va[0];const auto kmt_sentinel=kmt[0];
+  va_n=0;kmt_n=0;
+  native12::native_debug_allocation_info(s.device,obj,&va_n,va,&kmt_n,kmt,resolve,&s);
+  assert(va_n==1 && kmt_n==1 && bytes_equal(va[0],va_sentinel) && bytes_equal(kmt[0],kmt_sentinel));
+  // Pass 2: capacity >= 1 writes slot 0 only and leaves slot 1 untouched.
+  va_n=2;kmt_n=2;
+  native12::native_debug_allocation_info(s.device,obj,&va_n,va,&kmt_n,kmt,resolve,&s);
+  assert(va_n==1 && kmt_n==1);
+  assert(va[0].PhysicalAdapterIndex==0 && va[0].StartAddress==s.info.va_start && va[0].EndAddress==s.info.va_end);
+  assert(kmt[0].PhysicalAdapterIndex==0 && kmt[0].hAllocation==s.info.kmt_allocation &&
+         kmt[0].Offset==0 && kmt[0].Size==0x40000);
+  assert(bytes_equal(va[1],va_sentinel) && bytes_equal(kmt[1],kmt_sentinel));
+  // Mixed capacity: VA capacity 0, KMT capacity 1.
+  std::memset(va,0x5a,sizeof(va));std::memset(kmt,0x6b,sizeof(kmt));
+  va_n=0;kmt_n=1;
+  native12::native_debug_allocation_info(s.device,obj,&va_n,va,&kmt_n,kmt,resolve,&s);
+  assert(va_n==1 && kmt_n==1 && bytes_equal(va[0],va_sentinel) && kmt[0].hAllocation==s.info.kmt_allocation);
+  // Mixed capacity: VA capacity 1, KMT capacity 0.
+  std::memset(va,0x5a,sizeof(va));std::memset(kmt,0x6b,sizeof(kmt));
+  va_n=1;kmt_n=0;
+  native12::native_debug_allocation_info(s.device,obj,&va_n,va,&kmt_n,kmt,resolve,&s);
+  assert(va_n==1 && kmt_n==1 && va[0].StartAddress==s.info.va_start && bytes_equal(kmt[0],kmt_sentinel));
+  // Null count combinations: never dereferences the paired array.
+  std::memset(va,0x5a,sizeof(va));std::memset(kmt,0x6b,sizeof(kmt));
+  kmt_n=1;
+  native12::native_debug_allocation_info(s.device,obj,nullptr,va,&kmt_n,kmt,resolve,&s);
+  assert(kmt_n==1 && bytes_equal(va[0],va_sentinel) && kmt[0].hAllocation==s.info.kmt_allocation);
+  std::memset(va,0x5a,sizeof(va));std::memset(kmt,0x6b,sizeof(kmt));
+  va_n=1;
+  native12::native_debug_allocation_info(s.device,obj,&va_n,va,nullptr,kmt,resolve,&s);
+  assert(va_n==1 && va[0].StartAddress==s.info.va_start && bytes_equal(kmt[0],kmt_sentinel));
+  native12::native_debug_allocation_info(s.device,obj,nullptr,nullptr,nullptr,nullptr,resolve,&s);
+  // Zero heap allocations in D91.
+  assert(alloc_fault::news.load()==allocs_before && !s.errors && !s.device.lost);
+ }
+ {
+  // VA-only (Placed / Reserved buffer) and KMT-only objects.
+  State s;init(s);
+  const D3D12DDI_HANDLE_AND_TYPE obj{reinterpret_cast<void*>(UINT_PTR{2}),D3D12DDI_HT_0012_RESOURCE};
+  D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012 va{};
+  D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014 kmt{};
+  std::memset(&va,0x5a,sizeof(va));std::memset(&kmt,0x6b,sizeof(kmt));
+  const auto va_sentinel=va;const auto kmt_sentinel=kmt;
+  s.info={true,UINT64_C(0x200010000),UINT64_C(0x200020000),false,0,0,0};
+  UINT va_n=1,kmt_n=1;
+  native12::native_debug_allocation_info(s.device,obj,&va_n,&va,&kmt_n,&kmt,resolve,&s);
+  assert(va_n==1 && kmt_n==0 && va.StartAddress==UINT64_C(0x200010000) && va.EndAddress==UINT64_C(0x200020000));
+  assert(bytes_equal(kmt,kmt_sentinel));
+
+  std::memset(&va,0x5a,sizeof(va));std::memset(&kmt,0x6b,sizeof(kmt));
+  s.info={false,0,0,true,0x99u,0,0x10000};
+  va_n=1;kmt_n=1;
+  native12::native_debug_allocation_info(s.device,obj,&va_n,&va,&kmt_n,&kmt,resolve,&s);
+  assert(va_n==0 && kmt_n==1 && bytes_equal(va,va_sentinel) && kmt.hAllocation==0x99u && kmt.Size==0x10000);
+  assert(!s.errors && !s.device.lost);
+ }
+ {
+  // Non-S_OK from resolver (S_FALSE, E_INVALIDARG) even with populated struct -> zero counts, no error, no loss.
+  State s;init(s);
+  s.info={true,0x1000,0x2000,true,0x55u,0,0x1000};
+  D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012 va{};
+  D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014 kmt{};
+  std::memset(&va,0x5a,sizeof(va));std::memset(&kmt,0x6b,sizeof(kmt));
+  const auto va_sentinel=va;const auto kmt_sentinel=kmt;
+  for(HRESULT hr:{S_FALSE,E_INVALIDARG,E_UNEXPECTED}){
+   s.hr=hr;UINT va_n=1,kmt_n=1;
+   native12::native_debug_allocation_info(s.device,{},&va_n,&va,&kmt_n,&kmt,resolve,&s);
+   assert(va_n==0 && kmt_n==0 && bytes_equal(va,va_sentinel) && bytes_equal(kmt,kmt_sentinel));
+  }
+  // Null resolver -> zero counts, no error.
+  UINT va_n=3,kmt_n=4;
+  native12::native_debug_allocation_info(s.device,{},&va_n,&va,&kmt_n,&kmt,nullptr,nullptr);
+  assert(va_n==0 && kmt_n==0 && bytes_equal(va,va_sentinel) && bytes_equal(kmt,kmt_sentinel));
+  // Lost device -> resolver not called, zero counts, no SetErrorCb.
+  s.hr=S_OK;s.device.lost.store(true);
+  const unsigned before_lost=s.calls;
+  va_n=1;kmt_n=1;
+  native12::native_debug_allocation_info(s.device,{},&va_n,&va,&kmt_n,&kmt,resolve,&s);
+  assert(va_n==0 && kmt_n==0 && s.calls==before_lost && !s.errors);
+  assert(bytes_equal(va,va_sentinel) && bytes_equal(kmt,kmt_sentinel));
+ }
+ {
+  // Installed wrapper through table slot: valid device, null device, and null counts.
+  State s;init(s);active=&s;
+  s.info={true,UINT64_C(0x500000000),UINT64_C(0x500100000),true,0x1234u,0,0x100000};
+  D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012 va{};
+  D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014 kmt{};
+  UINT va_n=1,kmt_n=1;
+  table.pfnGetDebugAllocationInfo({&s.device},{reinterpret_cast<void*>(UINT_PTR{1}),D3D12DDI_HT_HEAP},&va_n,&va,&kmt_n,&kmt);
+  assert(va_n==1 && kmt_n==1 && va.StartAddress==UINT64_C(0x500000000) && va.EndAddress==UINT64_C(0x500100000));
+  assert(kmt.hAllocation==0x1234u && kmt.Offset==0 && kmt.Size==0x100000 && !s.errors && !s.device.lost);
+  std::memset(&va,0x5a,sizeof(va));std::memset(&kmt,0x6b,sizeof(kmt));
+  const auto va_sentinel=va;const auto kmt_sentinel=kmt;
+  va_n=1;kmt_n=1;
+  table.pfnGetDebugAllocationInfo({},{},&va_n,&va,&kmt_n,&kmt);
+  assert(va_n==0 && kmt_n==0 && bytes_equal(va,va_sentinel) && bytes_equal(kmt,kmt_sentinel));
+  native12::native_get_debug_allocation_info({},{},nullptr,nullptr,nullptr,nullptr);
+  active=nullptr;
+ }
+}
+}
 namespace engine_ddi {HRESULT object_allocation(DeviceContext* c,D3D12DDI_HANDLE_AND_TYPE o,D3DKMT_HANDLE* a) noexcept{
  if(bd312::kernel && c==reinterpret_cast<DeviceContext*>(bd312::kernel))return bd312::resolve(c,o,a);
- return resolve(c,o,a);}}
+ return resolve(c,o,a);}
+HRESULT object_debug_allocation_info(DeviceContext* c,D3D12DDI_HANDLE_AND_TYPE o,ObjectDebugAllocationInfo* out) noexcept{
+ if(d91::active && c==reinterpret_cast<DeviceContext*>(d91::active))return d91::resolve(c,o,out);
+ if(out)*out={};
+ return S_FALSE;}}
 int main(){
  // A failed assert ends the test with its message and exit code 3, without a crash report (and its window) per failure.
  _set_abort_behavior(0,_CALL_REPORTFAULT);
  bd312::run();
+ d91::run();
  Fixture f;initialize(f);fixture=&f;
  D3D12DDI_HANDLE_AND_TYPE objects[]={object(3),object(1),object(4),object(2),object(3)};
  D3D12DDI_HRTPAGINGQUEUE queue{reinterpret_cast<HANDLE>(UINT64_C(0x100009876))};UINT64 fence=99;
@@ -428,5 +576,5 @@ int main(){
  f.expected_resolved=f.resolved+5;f.status=E_PENDING;f.fence=0;
  assert(table.pfnMakeResident({&f.device},&args)==E_UNEXPECTED && f.device.lost && f.errors==1 && !fence && !args.WaitMask);
  auto calls=f.makes;assert(table.pfnMakeResident({&f.device},&args)==D3DDDIERR_DEVICEREMOVED && f.makes==calls);
- puts("PASS native residency DDI: pre-resolve/deduplicate single callback, real paging token, pending fence/wait mask, empty/internal skips, unknown refusal, typed installer, malformed acceptance removal, BD-052 residency and eviction notices to the heap imports, BD-312 offer/reclaim (batch, per-allocation retry of a locked heap, discarded map, pending fence, OOM keeps the offer, removal on any other failure or a pending fence 0/UINT64_MAX, removal in the middle of the retry, std::bad_alloc at each allocation of both slots, no allocation after the first kernel callback, missing callbacks, malformed arguments, released allocations)");
+ puts("PASS native residency DDI: pre-resolve/deduplicate single callback, real paging token, pending fence/wait mask, empty/internal skips, unknown refusal, typed installer, malformed acceptance removal, BD-052 residency and eviction notices to the heap imports, BD-312 offer/reclaim (batch, per-allocation retry of a locked heap, discarded map, pending fence, OOM keeps the offer, removal on any other failure or a pending fence 0/UINT64_MAX, removal in the middle of the retry, std::bad_alloc at each allocation of both slots, no allocation after the first kernel callback, missing callbacks, malformed arguments, released allocations), D91 GetDebugAllocationInfo (two-pass counts, capacity 0 vs >= 1, VA-only/KMT-only, null pointers, non-S_OK/lost/null device without device loss, zero heap allocations)");
 }

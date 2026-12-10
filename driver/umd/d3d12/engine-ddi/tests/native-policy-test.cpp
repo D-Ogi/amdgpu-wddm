@@ -558,6 +558,220 @@ int main() {
         g_context.surface_layouts.clear();
     }
 
+    // D91: engine_ddi::object_debug_allocation_info across Heap, Committed, Opened, Placed, Reserved, and other types.
+    {
+        struct FakeReservedResource final : ID3D12Resource {
+            D3D12_GPU_VIRTUAL_ADDRESS va = 0;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+            ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+            ULONG STDMETHODCALLTYPE Release() override { return 1; }
+            HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void**) override { return E_NOINTERFACE; }
+            HRESULT STDMETHODCALLTYPE Map(UINT, const D3D12_RANGE*, void**) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE Unmap(UINT, const D3D12_RANGE*) override {}
+            D3D12_RESOURCE_DESC STDMETHODCALLTYPE GetDesc() override { return {}; }
+            D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE GetGPUVirtualAddress() override { return va; }
+            HRESULT STDMETHODCALLTYPE WriteToSubresource(UINT, const D3D12_BOX*, const void*, UINT, UINT) override {
+                return E_NOTIMPL;
+            }
+            HRESULT STDMETHODCALLTYPE ReadFromSubresource(void*, UINT, UINT, UINT, const D3D12_BOX*) override {
+                return E_NOTIMPL;
+            }
+            HRESULT STDMETHODCALLTYPE GetHeapProperties(D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS*) override {
+                return E_NOTIMPL;
+            }
+        };
+
+        using engine_ddi::Backing;
+        using engine_ddi::DeviceContext;
+        using engine_ddi::HeapRecord;
+        using engine_ddi::ObjectDebugAllocationInfo;
+        using engine_ddi::ResourceKind;
+        using engine_ddi::ResourceRecord;
+        using engine_ddi::Tag;
+
+        g_reported = S_OK;
+        DeviceContext other_context{};
+        const auto init_backing = [&](Backing& b, bool is_imported, D3DKMT_HANDLE alloc, uint64_t bytes,
+                                      D3DGPU_VIRTUAL_ADDRESS va) {
+            b.device = &g_context;
+            b.imported = is_imported;
+            b.memory.allocation = alloc;
+            b.memory.byte_size = bytes;
+            b.memory.gpu_va = va;
+        };
+        Backing imported{};
+        init_backing(imported, true, 0x40001234u, 0x80000ull, 0x100000000ull);
+
+        Backing unimported{};
+        init_backing(unimported, false, 0, 0, 0);
+
+        Backing zero_alloc{};
+        init_backing(zero_alloc, true, 0, 0x80000ull, 0x100000000ull);
+
+        Backing no_va{};
+        init_backing(no_va, true, 0x40001234u, 0x80000ull, 0);
+
+        Backing overflow_va{};
+        init_backing(overflow_va, true, 0x40001234u, 0x20000ull, UINT64_MAX - 0x1000ull);
+
+        // Heap: imported, no-VA, overflow-VA, unimported, zero-allocation, null backing, invalid/wrong-device.
+        HeapRecord heap{{Tag::Heap, 0, nullptr, &g_context}, &imported};
+        ObjectDebugAllocationInfo out{};
+        HRESULT hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap, D3D12DDI_HT_HEAP}, &out);
+        check(hr == S_OK && out.has_va && out.va_start == 0x100000000ull && out.va_end == 0x100080000ull &&
+                  out.has_kmt && out.kmt_allocation == 0x40001234u && out.kmt_offset == 0 &&
+                  out.kmt_size == 0x80000ull,
+              "D91 heap: imported backing reports VA [gpu_va, gpu_va+size) and KMT allocation");
+
+        HeapRecord heap_no_va{{Tag::Heap, 0, nullptr, &g_context}, &no_va};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_no_va, D3D12DDI_HT_HEAP}, &out);
+        check(hr == S_OK && !out.has_va && out.has_kmt && out.kmt_allocation == 0x40001234u &&
+                  out.kmt_size == 0x80000ull,
+              "D91 heap: gpu_va == 0 reports KMT only");
+
+        HeapRecord heap_ovf{{Tag::Heap, 0, nullptr, &g_context}, &overflow_va};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_ovf, D3D12DDI_HT_HEAP}, &out);
+        check(hr == S_OK && !out.has_va && out.has_kmt && out.kmt_allocation == 0x40001234u,
+              "D91 heap: gpu_va + byte_size overflow guards VA and still reports KMT");
+
+        HeapRecord heap_priv{{Tag::Heap, 0, nullptr, &g_context}, &unimported};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_priv, D3D12DDI_HT_HEAP}, &out);
+        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 heap: unimported backing returns S_FALSE");
+
+        HeapRecord heap_zalloc{{Tag::Heap, 0, nullptr, &g_context}, &zero_alloc};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_zalloc, D3D12DDI_HT_HEAP}, &out);
+        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 heap: allocation == 0 returns S_FALSE");
+
+        HeapRecord heap_null_b{{Tag::Heap, 0, nullptr, &g_context}, nullptr};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_null_b, D3D12DDI_HT_HEAP}, &out);
+        check(hr == E_INVALIDARG && !out.has_va && !out.has_kmt, "D91 heap: null backing returns E_INVALIDARG");
+
+        HeapRecord heap_other{{Tag::Heap, 0, nullptr, &other_context}, &imported};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_other, D3D12DDI_HT_HEAP}, &out);
+        check(hr == E_INVALIDARG && !out.has_va && !out.has_kmt, "D91 heap: wrong device returns E_INVALIDARG");
+
+        HeapRecord heap_poison{{Tag::Poisoned, 0, nullptr, &g_context}, &imported};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_poison, D3D12DDI_HT_HEAP}, &out);
+        check(hr == E_INVALIDARG && !out.has_va && !out.has_kmt, "D91 heap: poisoned record returns E_INVALIDARG");
+
+        // Committed and Opened resources: report both VA and KMT.
+        ResourceRecord committed{};
+        committed.h = {Tag::Resource, 0, nullptr, &g_context};
+        committed.backing = &imported;
+        committed.kind = ResourceKind::Committed;
+        committed.alloc_size = imported.memory.byte_size;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&committed, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_OK && out.has_va && out.va_start == 0x100000000ull && out.va_end == 0x100080000ull &&
+                  out.has_kmt && out.kmt_allocation == 0x40001234u && out.kmt_offset == 0 &&
+                  out.kmt_size == 0x80000ull,
+              "D91 committed resource: reports VA and KMT");
+
+        ResourceRecord opened_res = committed;
+        opened_res.kind = ResourceKind::Opened;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&opened_res, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_OK && out.has_va && out.va_start == 0x100000000ull && out.va_end == 0x100080000ull &&
+                  out.has_kmt && out.kmt_allocation == 0x40001234u && out.kmt_offset == 0 &&
+                  out.kmt_size == 0x80000ull,
+              "D91 opened resource: reports VA and KMT");
+
+        // Placed resource: VA subrange only (no KMT), with offset, clamping, and overflow guards.
+        ResourceRecord placed{};
+        placed.h = {Tag::Resource, 0, nullptr, &g_context};
+        placed.backing = &imported;
+        placed.kind = ResourceKind::Placed;
+        placed.offset = 0x20000ull;
+        placed.alloc_size = 0x30000ull;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&placed, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_OK && out.has_va && out.va_start == 0x100020000ull && out.va_end == 0x100050000ull &&
+                  !out.has_kmt,
+              "D91 placed resource: reports VA subrange [gpu_va+offset, +size) and has_kmt == false");
+
+        ResourceRecord placed_clamped = placed;
+        placed_clamped.offset = 0x60000ull;
+        placed_clamped.alloc_size = 0x50000ull; // exceeds remaining 0x20000
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&placed_clamped, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_OK && out.has_va && out.va_start == 0x100060000ull && out.va_end == 0x100080000ull &&
+                  !out.has_kmt,
+              "D91 placed resource: clamps alloc_size to backing byte_size - offset");
+
+        ResourceRecord placed_oob = placed;
+        placed_oob.offset = imported.memory.byte_size;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&placed_oob, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_FALSE && !out.has_va && !out.has_kmt,
+              "D91 placed resource: offset >= byte_size returns S_FALSE");
+
+        ResourceRecord placed_ovf = placed;
+        placed_ovf.backing = &overflow_va;
+        placed_ovf.offset = 0x2000ull;
+        placed_ovf.alloc_size = 0x1000ull;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&placed_ovf, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_FALSE && !out.has_va && !out.has_kmt,
+              "D91 placed resource: gpu_va + offset overflow returns S_FALSE");
+
+        // Reserved buffer vs reserved texture.
+        FakeReservedResource fake_res{};
+        fake_res.va = 0x200000000ull;
+        ResourceRecord reserved_buf{};
+        reserved_buf.h = {Tag::Resource, 0, &fake_res, &g_context};
+        reserved_buf.kind = ResourceKind::Reserved;
+        reserved_buf.desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        reserved_buf.alloc_size = 0x40000ull;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&reserved_buf, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_OK && out.has_va && out.va_start == 0x200000000ull && out.va_end == 0x200040000ull &&
+                  !out.has_kmt,
+              "D91 reserved buffer: reports VA [va, va+alloc_size) and has_kmt == false");
+
+        fake_res.va = 0;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&reserved_buf, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 reserved buffer: zero VA returns S_FALSE");
+
+        fake_res.va = UINT64_MAX - 0x100ull;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&reserved_buf, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 reserved buffer: va + alloc_size overflow returns S_FALSE");
+
+        fake_res.va = 0x200000000ull;
+        ResourceRecord reserved_tex = reserved_buf;
+        reserved_tex.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&reserved_tex, D3D12DDI_HT_0012_RESOURCE}, &out);
+        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 reserved texture: returns S_FALSE (no VA/KMT)");
+
+        // Other handle types and null/unknown handles return S_FALSE without touching device error state.
+        const D3D12DDI_HANDLETYPE other_types[] = {
+            D3D12DDI_HT_DESCRIPTOR_HEAP,
+            D3D12DDI_HT_QUERY_HEAP,
+            D3D12DDI_HT_COMMAND_QUEUE,
+            D3D12DDI_HT_COMMAND_ALLOCATOR,
+            D3D12DDI_HT_PIPELINE_STATE,
+            D3D12DDI_HT_0054_STATE_OBJECT,
+            static_cast<D3D12DDI_HANDLETYPE>(9999),
+        };
+        bool others_ok = true;
+        for (D3D12DDI_HANDLETYPE type : other_types) {
+            out = {true, 1, 2, true, 3, 4, 5};
+            if (engine_ddi::object_debug_allocation_info(&g_context, {nullptr, type}, &out) != S_FALSE ||
+                out.has_va || out.has_kmt || out.va_start || out.va_end || out.kmt_allocation || out.kmt_offset ||
+                out.kmt_size) {
+                others_ok = false;
+            }
+        }
+        check(others_ok, "D91 other/unknown handle types: zeroed output and S_FALSE");
+
+        // Null context, null out, null resource handle, wrong-device resource.
+        check(engine_ddi::object_debug_allocation_info(nullptr, {&heap, D3D12DDI_HT_HEAP}, &out) == E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {&heap, D3D12DDI_HT_HEAP}, nullptr) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {nullptr, D3D12DDI_HT_0012_RESOURCE}, &out) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&other_context, {&committed, D3D12DDI_HT_0012_RESOURCE},
+                                                           &out) == E_INVALIDARG,
+              "D91 invalid context/out/handle/device: E_INVALIDARG");
+        check(g_reported == S_OK, "D91 object_debug_allocation_info never reports a device error");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;
 }

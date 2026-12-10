@@ -32,13 +32,13 @@ int main() {
     assert(table.pfnGetImplicitPhysicalAdapterMask && table.pfnQueryNodeMap &&
         table.pfnCalcPrivateSchedulingGroupSize &&
         table.pfnCreateSchedulingGroup && table.pfnDestroySchedulingGroup &&
-        table.pfnGetDebugAllocationInfo && table.pfnSetBackgroundProcessingMode);
+        table.pfnSetBackgroundProcessingMode);
     assert(table.pfnCreateCommandQueue == native12::queue_create);
     assert(table.pfnCreateFence == native12::fence_create);
-    // BD-312: offer and reclaim belong to install_native_residency_entries (native-residency-ddi-test.cpp). The
-    // E_NOTIMPL this table once answered for them made the runtime remove the device.
+    // BD-312 and D91: offer, reclaim and debug allocation info belong to
+    // install_native_residency_entries (native-residency-ddi-test.cpp).
     assert(!table.pfnMakeResident && !table.pfnEvict && !table.pfnGetPresentPrivateDriverDataSize);
-    assert(!table.pfnOfferResources && !table.pfnReclaimResources);
+    assert(!table.pfnOfferResources && !table.pfnReclaimResources && !table.pfnGetDebugAllocationInfo);
     assert(!table.pfnCreateHeapAndResource && !table.pfnCheckFormatSupport);
 
     {
@@ -88,27 +88,10 @@ int main() {
         assert(f.errors == 2);
         for (auto byte : storage) assert(byte == 0x5a);
     }
-    // D91 and D114 are void slots with no error channel: each answers its output and the
-    // device survives. A removed device here was the defect, not the refusal: the debug
-    // layer and a profiler call these, and the application would see
+    // D114 is a void slot with no error channel: it answers its output and the
+    // device survives. A removed device here was the defect, not the refusal: a
+    // profiler calls this, and the application would see
     // DXGI_ERROR_DRIVER_INTERNAL_ERROR instead of an answer.
-    {
-        Fixture f;
-        UINT va_count = 1, kmt_count = 1;
-        D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012 va{};
-        D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014 kmt{};
-        std::memset(&va, 0x5a, sizeof(va)); std::memset(&kmt, 0x6b, sizeof(kmt));
-        const auto va_before = va; const auto kmt_before = kmt;
-        table.pfnGetDebugAllocationInfo(f.handle(), {}, &va_count, &va, &kmt_count, &kmt);
-        assert(!va_count && !kmt_count && equal(va, va_before) && equal(kmt, kmt_before));
-        assert(!f.device.lost && !f.errors);
-        // Called again, and with a device handle of nothing: no output, no report, no loss.
-        va_count = 7; kmt_count = 9;
-        table.pfnGetDebugAllocationInfo(f.handle(), {}, &va_count, nullptr, &kmt_count, nullptr);
-        assert(!va_count && !kmt_count && !f.device.lost && !f.errors);
-        native12::debug_allocation_info({}, {}, nullptr, nullptr, nullptr, nullptr);
-        assert(!f.device.lost && !f.errors);
-    }
     {
         Fixture f;
         BOOL more = TRUE;
@@ -122,5 +105,5 @@ int main() {
         native12::background_processing_mode({}, {}, {}, nullptr);
         assert(!f.device.lost && !f.errors);
     }
-    std::puts("PASSED: seven shell slots (offer/reclaim left to the residency entries), single-node identity, typed refusals, guarded outputs, sticky device loss, and the two tool slots that answer without losing the device; no runtime/GPU");
+    std::puts("PASSED: six shell slots (offer/reclaim/debug-alloc left to the residency entries), single-node identity, typed refusals, guarded outputs, sticky device loss, and background processing mode without losing the device; no runtime/GPU");
 }

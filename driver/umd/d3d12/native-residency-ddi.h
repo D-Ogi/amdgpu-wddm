@@ -2,9 +2,11 @@
 #pragma once
 #include <windows.h>
 #include <d3d12umddi.h>
+namespace engine_ddi { struct ObjectDebugAllocationInfo; }
 namespace native12 {
 struct Device;
 using ResidencyAllocationResolver=HRESULT (*)(void*,D3D12DDI_HANDLE_AND_TYPE,D3DKMT_HANDLE*) noexcept;
+using DebugAllocationInfoResolver=HRESULT (*)(void*,D3D12DDI_HANDLE_AND_TYPE,engine_ddi::ObjectDebugAllocationInfo*) noexcept;
 // Runtime keeps input objects alive and serializes residency against their GPU
 // use. Root wrappers provide the native DDI scope. Resolution/deduplication is
 // complete before the single callback; no partial batches or implicit retries.
@@ -22,9 +24,18 @@ HRESULT native_residency_offer(Device&,const D3D12DDIARG_OFFERRESOURCES*,
     ResidencyAllocationResolver,void*) noexcept;
 HRESULT native_residency_reclaim(Device&,D3D12DDIARG_RECLAIMRESOURCES_0001*,
     ResidencyAllocationResolver,void*) noexcept;
+// D91: GetDebugAllocationInfo reports the GPU VA range and kernel allocation behind an object to the runtime and
+// ETW AllocationInfo. Void DDI with no error channel: never calls SetErrorCb and never removes the device.
+void native_debug_allocation_info(Device&,D3D12DDI_HANDLE_AND_TYPE,
+    UINT*,D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012*,
+    UINT*,D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014*,
+    DebugAllocationInfoResolver,void*) noexcept;
 HRESULT APIENTRY native_make_resident(D3D12DDI_HDEVICE,D3D12DDIARG_MAKERESIDENT_0001*);
 HRESULT APIENTRY native_evict(D3D12DDI_HDEVICE,const D3D12DDIARG_EVICT*);
 HRESULT APIENTRY native_offer_resources(D3D12DDI_HDEVICE,const D3D12DDIARG_OFFERRESOURCES*);
 HRESULT APIENTRY native_reclaim_resources(D3D12DDI_HDEVICE,D3D12DDIARG_RECLAIMRESOURCES_0001*);
+void APIENTRY native_get_debug_allocation_info(D3D12DDI_HDEVICE,D3D12DDI_HANDLE_AND_TYPE,
+    UINT*,D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012*,
+    UINT*,D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014*);
 void install_native_residency_entries(D3D12DDI_DEVICE_FUNCS_CORE_0088&) noexcept;
 }

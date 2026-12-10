@@ -70,6 +70,11 @@ HRESULT resolve_engine(void* cookie,D3D12DDI_HANDLE_AND_TYPE object,D3DKMT_HANDL
     if(!cookie){if(allocation)*allocation=0;return E_UNEXPECTED;}
     return engine_ddi::object_allocation(static_cast<engine_ddi::DeviceContext*>(cookie),object,allocation);
 }
+HRESULT resolve_engine_debug_allocation_info(void* cookie,D3D12DDI_HANDLE_AND_TYPE object,
+    engine_ddi::ObjectDebugAllocationInfo* out) noexcept {
+    if(!cookie){if(out)*out={};return E_UNEXPECTED;}
+    return engine_ddi::object_debug_allocation_info(static_cast<engine_ddi::DeviceContext*>(cookie),object,out);
+}
 }
 HRESULT native_residency_make(Device& device,D3D12DDIARG_MAKERESIDENT_0001* args,
     ResidencyAllocationResolver resolve,void* cookie) noexcept {
@@ -228,6 +233,25 @@ HRESULT native_residency_reclaim(Device& device,D3D12DDIARG_RECLAIMRESOURCES_000
     if(hr==E_PENDING){args->pPagingFenceValue[0]=cb.PagingFenceValue;args->WaitMask=1;}
     return hr;
 }
+void native_debug_allocation_info(Device& device,D3D12DDI_HANDLE_AND_TYPE object,
+    UINT* va_count,D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012* va_infos,
+    UINT* kmt_count,D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014* kmt_infos,
+    DebugAllocationInfoResolver resolve,void* cookie) noexcept {
+    engine_ddi::ObjectDebugAllocationInfo info{};
+    const bool ok=!device.lost.load() && resolve && resolve(cookie,object,&info)==S_OK;
+    const bool emit_va=ok && info.has_va;
+    const bool emit_kmt=ok && info.has_kmt;
+    if(va_count){
+        if(va_infos && *va_count>=1 && emit_va)
+            va_infos[0]={0u,info.va_start,info.va_end};
+        *va_count=emit_va?1u:0u;
+    }
+    if(kmt_count){
+        if(kmt_infos && *kmt_count>=1 && emit_kmt)
+            kmt_infos[0]={0u,info.kmt_allocation,info.kmt_offset,info.kmt_size};
+        *kmt_count=emit_kmt?1u:0u;
+    }
+}
 HRESULT APIENTRY native_make_resident(D3D12DDI_HDEVICE handle,D3D12DDIARG_MAKERESIDENT_0001* args){
     if(!handle.pDrvPrivate){if(args){args->WaitMask=0;if(args->NumAdapters==1 && args->pPagingFenceValue)args->pPagingFenceValue[0]=0;}return E_INVALIDARG;}
     auto& device=*static_cast<Device*>(handle.pDrvPrivate);
@@ -248,8 +272,21 @@ HRESULT APIENTRY native_reclaim_resources(D3D12DDI_HDEVICE handle,D3D12DDIARG_RE
     auto& device=*static_cast<Device*>(handle.pDrvPrivate);
     return native_residency_reclaim(device,args,resolve_engine,engine_context(device));
 }
+void APIENTRY native_get_debug_allocation_info(D3D12DDI_HDEVICE handle,D3D12DDI_HANDLE_AND_TYPE object,
+    UINT* va_count,D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012* va_infos,
+    UINT* kmt_count,D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014* kmt_infos){
+    if(!handle.pDrvPrivate){
+        if(va_count)*va_count=0;
+        if(kmt_count)*kmt_count=0;
+        return;
+    }
+    auto& device=*static_cast<Device*>(handle.pDrvPrivate);
+    native_debug_allocation_info(device,object,va_count,va_infos,kmt_count,kmt_infos,
+        resolve_engine_debug_allocation_info,engine_context(device));
+}
 void install_native_residency_entries(D3D12DDI_DEVICE_FUNCS_CORE_0088& table) noexcept {
     table.pfnMakeResident=native_make_resident;table.pfnEvict=native_evict;
     table.pfnOfferResources=native_offer_resources;table.pfnReclaimResources=native_reclaim_resources;
+    table.pfnGetDebugAllocationInfo=native_get_debug_allocation_info;
 }
 }
