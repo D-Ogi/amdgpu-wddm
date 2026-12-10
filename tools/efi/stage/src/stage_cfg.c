@@ -20,7 +20,7 @@ void stage_cfg_defaults(struct stage_cfg *cfg)
 	cfg->iommu = 1;
 	cfg->log_mode = STAGE_LOG_END;
 	cfg->ui_splash = 1;
-	cfg->ui_timeout_ms = 2500u;
+	cfg->ui_timeout_ms = 4000u;
 	cfg->ui_holiday = 0;
 	cfg->ui_mascot = 1;
 	cfg->next[0] = 0;
@@ -29,7 +29,7 @@ void stage_cfg_defaults(struct stage_cfg *cfg)
 unsigned stage_cfg_normalize_timeout(unsigned ms)
 {
 	if (ms == 1500u || ms == 2500u || ms == 4000u) return ms;
-	return 2500u;
+	return 4000u;
 }
 
 int stage_cfg_normalize_log_mode(int mode)
@@ -325,11 +325,11 @@ int stage_cfg_module_default(const struct stage_cfg *cfg, const char *off_switch
 
 unsigned stage_cfg_timeout_option(struct stage_options *options, unsigned fallback_ms)
 {
-	unsigned def_idx = 1u;
+	unsigned def_idx = 2u;
 	unsigned norm = stage_cfg_normalize_timeout(fallback_ms);
 	unsigned idx;
 	if (norm == 1500u) def_idx = 0u;
-	else if (norm == 4000u) def_idx = 2u;
+	else if (norm == 2500u) def_idx = 1u;
 	if (options == NULL) return timeout_values[def_idx];
 	idx = stage_option_choice(options, "ui.timeout_ms", timeout_names, 3u, def_idx);
 	return timeout_values[idx < 3u ? idx : def_idx];

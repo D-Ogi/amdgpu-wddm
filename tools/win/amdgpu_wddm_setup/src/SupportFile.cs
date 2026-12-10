@@ -16,6 +16,11 @@ namespace AmdgpuWddmSetup
 
         public static void Write(string zipPath, IList<EngineClient> runs, string summary, Redactor redactor)
         {
+            Write(zipPath, runs, summary, redactor, Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+        }
+
+        public static void Write(string zipPath, IList<EngineClient> runs, string summary, Redactor redactor, string programDataRoot)
+        {
             var tmp = zipPath + ".partial";
             if (File.Exists(tmp)) File.Delete(tmp);
             using (var zip = ZipFile.Open(tmp, ZipArchiveMode.Create))
@@ -36,6 +41,14 @@ namespace AmdgpuWddmSetup
                     // sections of this device and the driver's own log files by itself, so nobody has to ask the
                     // tester for them. Only a run whose verify found such a failure names one.
                     if (r.Result != null && !string.IsNullOrEmpty(r.Result.Diagnostics)) AddFile(zip, p + "diagnostics.txt", r.Result.Diagnostics, redactor);
+                }
+                if (!string.IsNullOrEmpty(programDataRoot))
+                {
+                    var appData = Path.Combine(programDataRoot, "amdgpu-wddm");
+                    AddFile(zip, "start-confirm.log", Path.Combine(appData, "start-confirm.log"), redactor);
+                    AddFile(zip, "start-confirm-run.json", Path.Combine(appData, "start-confirm-run.json"), redactor);
+                    AddFile(zip, "dwm-baseline.json", Path.Combine(appData, "dwm-baseline.json"), redactor);
+                    AddFile(zip, "tpm-core.log", Path.Combine(programDataRoot, "BC250", "tpm", "core.log"), redactor);
                 }
             }
             if (File.Exists(zipPath)) File.Delete(zipPath);

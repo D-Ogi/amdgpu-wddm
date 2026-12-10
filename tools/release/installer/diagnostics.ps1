@@ -446,7 +446,7 @@ function Get-DiagnosticsKmdLogLines {
     foreach ($f in @($files | Select-Object -First $MaxFiles)) {
         [void]$lines.Add("--- $($f.Name), $($f.Length) bytes, written $($f.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')) ---")
         try {
-            $tail = @(Get-Content -LiteralPath $f.FullName -Tail $MaxLines -ErrorAction Stop)
+            $tail = @(Get-Content -LiteralPath $f.FullName -Encoding UTF8 -Tail $MaxLines -ErrorAction Stop)
             foreach ($l in $tail) { [void]$lines.Add('  ' + [string]$l) }
         } catch { [void]$lines.Add("  the file could not be read: $($_.Exception.Message)") }
     }

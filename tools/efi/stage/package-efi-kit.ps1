@@ -138,7 +138,7 @@ $cfgText = @(
     'iommu=1',
     'log=1',
     'ui.splash=1',
-    'ui.timeout_ms=2500',
+    'ui.timeout_ms=4000',
     'ui.holiday=0',
     'ui.mascot=1'
 ) -join "`n"

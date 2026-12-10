@@ -408,7 +408,7 @@ namespace AmdgpuWddm
         {
             var uiLines = new Dictionary<string, string>(StringComparer.Ordinal);
             uiLines["ui.splash"] = "1";
-            uiLines["ui.timeout_ms"] = "2500";
+            uiLines["ui.timeout_ms"] = "4000";
             uiLines["ui.holiday"] = "0";
             uiLines["ui.mascot"] = "1";
             if (!string.IsNullOrEmpty(existingCfg))

@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -49,6 +50,7 @@ static partial class UnitTests
             Quoting();
             NativeLayout();
             Redaction();
+            SupportFileTests();
             ApplyTests(repo);
         }
         catch (Exception e) { _failed++; Console.WriteLine("FAIL exception: " + e); }
@@ -792,9 +794,15 @@ static partial class UnitTests
         Check(InstallFlow.PlanOptionIds.Contains("efi.stage") && InstallFlow.PlanOptionsOnByDefault.Contains("efi.stage"),
             "efi-stage: the box is a plan option and is on by default");
         Check(InstallFlow.PlanChangeIds(true, "off", false, false, true).SequenceEqual(new[] { "plan.change.efi-cks" }),
-            "efi-stage: plan change reports Nagi EFI instead of test mode when active");
+            "efi-stage: plan change reports Nagi EFI instead of test mode when selected with test mode off");
+        Check(InstallFlow.PlanChangeIds(false, "off", false, false, true).SequenceEqual(new[] { "plan.change.efi-cks" }),
+            "efi-stage: plan change reports Nagi EFI instead of test-mode-on when selected with test mode active");
         Check(InstallFlow.PlanChangeIds(true, "on", false, false, true).SequenceEqual(new[] { "plan.change.efi-cks", "plan.change.bitlocker" }),
             "efi-stage: plan change includes BitLocker pause alongside Nagi EFI");
+        Check(InstallFlow.PlanChangeIds(true, "off", false, false, false).SequenceEqual(new[] { "plan.change.test-mode" }),
+            "efi-stage: unchecking Nagi EFI restores the Windows test mode notice");
+        Check(InstallFlow.PlanChangeIds(false, "off", false, false, false).SequenceEqual(new[] { "plan.change.test-mode.on" }),
+            "efi-stage: unchecking Nagi EFI restores the test-mode-already-on notice");
         Check(InstallFlow.EfiStageArguments(null).Length == 0, "efi-stage: an answer nobody stated passes no switch");
         Check(InstallFlow.EfiStageArguments(true).SequenceEqual(new[] { "-EfiStage" }), "efi-stage: the box on states -EfiStage");
         Check(InstallFlow.EfiStageArguments(false).SequenceEqual(new[] { "-NoEfiStage" }), "efi-stage: the box off states -NoEfiStage");
@@ -808,19 +816,41 @@ static partial class UnitTests
         Check(SetupArgs.Parse(new[] { "--efi-disk", "-1" }).Error != null, "efi-stage: --efi-disk rejects negative disk number");
         var efiOn = new EngineRun(Id);
         efiOn.Apply(Ev(1, "decision", "\"action\":\"install\",\"efi_stage\":true,\"efi_selected_disk\":0,\"efi_disks\":[{\"disk_number\":0,\"label\":\"Disk 0: NVMe (OS)\",\"bus_type\":\"NVMe\",\"partition_style\":\"GPT\",\"is_os_boot_disk\":true},{\"disk_number\":1,\"label\":\"Disk 1: USB\",\"bus_type\":\"USB\",\"partition_style\":\"GPT\",\"is_os_boot_disk\":false}]"));
+        efiOn.Apply(Ev(2, "efi-stage", "\"staged\":true,\"media_route\":\"gpt-nvme\""));
         var efiOff = new EngineRun(Id);
         efiOff.Apply(Ev(1, "decision", "\"action\":\"install\""));
         Check(efiOn.Decision != null && efiOn.Decision.EfiStage && efiOn.Decision.EfiSelectedDisk == 0 && efiOn.Decision.EfiDisks.Count == 2 &&
-              efiOn.Decision.EfiDisks[0].IsOsBootDisk && !efiOn.Decision.EfiDisks[1].IsOsBootDisk &&
-              efiOff.Decision != null && !efiOff.Decision.EfiStage && efiOff.Decision.EfiSelectedDisk == -1 && efiOff.Decision.EfiDisks.Count == 0,
-            "efi-stage: the decision event reports efi_stage, efi_selected_disk and efi_disks");
+              efiOn.Decision.EfiDisks[0].IsOsBootDisk && !efiOn.Decision.EfiDisks[1].IsOsBootDisk && efiOn.EfiStageStaged &&
+              efiOff.Decision != null && !efiOff.Decision.EfiStage && efiOff.Decision.EfiSelectedDisk == -1 && efiOff.Decision.EfiDisks.Count == 0 && !efiOff.EfiStageStaged,
+            "efi-stage: the decision and efi-stage events report efi_stage, efi_selected_disk, efi_disks and staged flag");
+        // Finish / restart screen UEFI Boot Order reminder when Nagi EFI + CKS was staged.
+        Check(InstallFlow.ShowEfiBootOrderReminder(true, null, "result.installed-restart", ViewKind.Restart),
+            "efi-stage: restart screen shows UEFI boot order reminder when EFI stage was staged");
+        Check(InstallFlow.ShowEfiBootOrderReminder(false, "restart.efi-cks", "result.restart-efi-cks", ViewKind.Restart),
+            "efi-stage: Phase 1 EFI+CKS restart screen shows UEFI boot order reminder");
+        Check(InstallFlow.ShowEfiBootOrderReminder(true, null, "result.verified", ViewKind.Success),
+            "efi-stage: finish success screen shows UEFI boot order reminder when EFI stage was staged");
+        Check(!InstallFlow.ShowEfiBootOrderReminder(false, "restart.test-signing", "result.restart-test-signing", ViewKind.Restart),
+            "efi-stage: test-signing restart screen does not show EFI boot order reminder");
+        Check(!InstallFlow.ShowEfiBootOrderReminder(true, null, "result.step-failed", ViewKind.Problem),
+            "efi-stage: failure screen does not show EFI boot order reminder");
+        Check(!InstallFlow.ShowEfiBootOrderReminder(false, null, "result.verified", ViewKind.Success),
+            "efi-stage: finish screen without EFI stage does not show EFI boot order reminder");
         foreach (var lang in Strings.Languages)
+        {
             foreach (var id in new[] { "efi.title", "efi.stage", "efi.stage.note", "efi.disk" })
                 Check(Strings.In(lang, id).Trim().Length > 0 && Strings.In(lang, id).Contains("Nagi EFI"), "efi-stage: " + lang + " " + id + " names Nagi EFI");
+            var rem = Strings.In(lang, "efi.boot-order.reminder");
+            Check(rem.Contains("BC-250 EFI Stage") && rem.Contains("Boot Option #1") && rem.Contains("F11") && NoInternals.Find(rem).Count == 0,
+                "efi-stage: " + lang + " efi.boot-order.reminder names BC-250 EFI Stage, Boot Option #1, F11 and has no internals");
+        }
         Check(Regex.IsMatch(formSource, @"bool\?\s+_efiStage;") && Regex.IsMatch(formSource, @"_efiStage\s*\?\?\s*\(d != null && d\.EfiStage\)") &&
+              Regex.IsMatch(formSource, @"bool\s+testModeOff\s*=\s*!efiSelected\s*&&") &&
+              Regex.IsMatch(formSource, @"efiBox\.CheckedChanged\s*\+=\s*\(s,\s*e\)\s*=>\s*\{[^}]*ShowSoon\(Screen\.Plan\);") &&
+              formSource.Contains("EfiBootOrderNotice();") &&
               formSource.Contains("InstallFlow.EfiStageArguments(_efiStage)") &&
               formSource.Contains("InstallFlow.EfiTargetDiskArguments(_efiStage, _efiTargetDisk)"),
-            "efi-stage: the box holds \"not stated yet\", opens on the engine's answer and reaches the engine");
+            "efi-stage: the box holds \"not stated yet\", suppresses test mode when checked, refreshes Plan on toggle, renders boot-order reminder, and reaches the engine");
         // BD-359: the run that RunOnce starts tells the engine so; a run that a person starts does not.
         Check(InstallFlow.ContinuationArguments("continue").SequenceEqual(new[] { "-LogonContinuation" }), "continuation: the --continue run passes -LogonContinuation");
         foreach (var flow in new[] { "install", "repair", "prepare" })
@@ -1211,5 +1241,54 @@ static partial class UnitTests
             == "      sid: <sid>", "a security identifier goes");
         Check(r.Apply("      <Computer>SOMEBODY-ELSE-PC</Computer>")
             == "      <Computer><computer></Computer>", "the computer of an event entry goes");
+    }
+
+    static void SupportFileTests()
+    {
+        var work = Path.Combine(Path.GetTempPath(), "setup-support-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var pd = Path.Combine(work, "ProgramData");
+            var app = Path.Combine(pd, "amdgpu-wddm");
+            var tpm = Path.Combine(pd, "BC250", "tpm");
+            Directory.CreateDirectory(app);
+            Directory.CreateDirectory(tpm);
+            File.WriteAllText(Path.Combine(app, "start-confirm.log"), "init: user tester on BENCH-PC\r\n");
+            File.WriteAllText(Path.Combine(app, "start-confirm-run.json"), "{\"host\":\"BENCH-PC\",\"exit\":0}\n");
+            File.WriteAllText(Path.Combine(app, "dwm-baseline.json"), "{\"schema\":1,\"user\":\"tester\"}\n");
+            File.WriteAllText(Path.Combine(tpm, "core.log"), "tpm ready on BENCH-PC for C:\\Users\\tester\r\n");
+            var zipPath = Path.Combine(work, "support.zip");
+            var r = new Redactor("tester", "BENCH-PC", @"C:\Users\tester");
+            SupportFile.Write(zipPath, new EngineClient[0], "summary for BENCH-PC", r, pd);
+            using (var z = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var name in new[] { "setup.txt", "start-confirm.log", "start-confirm-run.json", "dwm-baseline.json", "tpm-core.log" })
+                {
+                    var e = z.GetEntry(name);
+                    Check(e != null, "support file includes " + name);
+                    if (e != null)
+                    {
+                        using (var sr = new StreamReader(e.Open()))
+                        {
+                            var body = sr.ReadToEnd();
+                            Check(!body.Contains("BENCH-PC") && !body.Contains("tester"), "support file redacts " + name);
+                        }
+                    }
+                }
+            }
+            // Missing files are skipped cleanly without creating empty entries or throwing.
+            var emptyPd = Path.Combine(work, "EmptyProgramData");
+            Directory.CreateDirectory(emptyPd);
+            var zipEmpty = Path.Combine(work, "support-empty.zip");
+            SupportFile.Write(zipEmpty, new EngineClient[0], "summary", r, emptyPd);
+            using (var z = ZipFile.OpenRead(zipEmpty))
+            {
+                Equal(1, z.Entries.Count, "support file omits absent ProgramData logs cleanly");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(work, true); } catch (Exception) { }
+        }
     }
 }

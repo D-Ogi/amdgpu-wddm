@@ -124,6 +124,14 @@ namespace AmdgpuWddmSetup
             return new string[0];
         }
 
+        // Whether the restart or finish screen should show the UEFI Boot Order reminder (internal NVMe vs removable USB).
+        public static bool ShowEfiBootOrderReminder(bool efiStageStaged, string restartReason, string resultMessageId, ViewKind kind)
+        {
+            if (kind != ViewKind.Restart && kind != ViewKind.Success) return false;
+            if (efiStageStaged) return true;
+            return restartReason == "restart.efi-cks" || resultMessageId == "result.restart-efi-cks";
+        }
+
         // The run that RunOnce starts after a restart (--continue) tells the engine that nobody asked for it (BD-359):
         // a verification of that run gets a second attempt and records only a pass, so one check that reads a state
         // of the logon that is not final yet cannot mark the installation as failed. The engine reads the switch only

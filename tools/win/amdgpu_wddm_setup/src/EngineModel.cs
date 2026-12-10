@@ -97,7 +97,7 @@ namespace AmdgpuWddmSetup
 
         public readonly string Invocation;
         public string Mode, Package, StartPhase, EngineContract, CurrentStage, CancelWhere, RestartReason, Continuation;
-        public bool Started, Gui, DryRun, CancelAvailable, InstallActionSeen, WitnessWritten;
+        public bool Started, Gui, DryRun, CancelAvailable, InstallActionSeen, WitnessWritten, EfiStageStaged;
         public int Steps, RealSteps, LastSeq, Ignored;
         public int PendingRemovalsCancelled;
         public readonly List<string> Stages = new List<string>();
@@ -185,6 +185,9 @@ namespace AmdgpuWddmSetup
                     break;
                 case "witness":
                     WitnessWritten = Json.Bool(e, "written");
+                    break;
+                case "efi-stage":
+                    if (Json.Bool(e, "staged")) EfiStageStaged = true;
                     break;
                 case "pending-removals-cancelled":
                     PendingRemovalsCancelled = Math.Max(PendingRemovalsCancelled, Json.Int(e, "count"));

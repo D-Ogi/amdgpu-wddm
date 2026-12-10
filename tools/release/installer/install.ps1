@@ -1162,6 +1162,9 @@ if ($script:VerifyOnly) {
         $why = Write-RunningReleaseWitness -InstallRoot $InstallRoot -RecordedBy 'verify' -Boot (Get-BootIdentity) -StatePath $script:StatePath -LockHeld
         if ($why) { Write-Log "   running-release witness not written: $why" } else { Write-Log "   running-release witness written: $($script:WitnessPath)" }
         Write-EngineEvent 'witness' ([ordered]@{ written = (-not $why); reason = $why })
+        if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
+            Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$state.efi_stage.media_route })
+        }
         if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and $state.efi_stage.boot_entry_pending) {
             try {
                 $promo = Invoke-EfiStageConfirmAndPromote -DryRun $false
@@ -1347,6 +1350,9 @@ if ($Plan) {
     Write-Host "Plan: $($action.action); restarts: $restarts; firmware: $firmwareSource. Nothing was changed." -ForegroundColor Green
     if ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -eq 'new' -and $script:KernelTrust.route -eq 'custom-kernel-signers') {
         Write-Host '      Windows test mode stays off: the signed Code Integrity policy of this PC lets Windows load the driver.' -ForegroundColor White
+    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -eq 'new' -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
+        Write-Host '      Nagi EFI starts before Windows to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores. Windows test mode stays off.' -ForegroundColor White
+        Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
     } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -eq 'new' -and -not $script:TestSigningActive) {
         # What the install changes about the way Windows starts, as information: the console says the same as the
         # setup window's plan screen, and neither asks for an answer.
@@ -1495,6 +1501,18 @@ $inputText += @($installInputs.switches | ForEach-Object { "-$_" })
 if ($inputText.Count) { Write-Info "options of this install, kept until it completes: $($inputText -join ' ')" }
 
 # ---- phase 1: test signing -------------------------------------------------------------------------------------
+$script:TestSigningDisabledInRun = $false
+function Disable-TestSigningForCks([string]$Reason) {
+    if ($script:TestSigningDisabledInRun) { return }
+    if (-not ($script:TestSigningConfigured -or $script:TestSigningActive)) { return }
+    Invoke-Change "bcdedit /set '{current}' testsigning off ($Reason)" {
+        $n = Invoke-Native bcdedit.exe @('/set', '{current}', 'testsigning', 'off')
+        if ($n.code -ne 0) { Write-Warn2 "bcdedit testsigning off returned $($n.code): $($n.text)" }
+        else { $script:TestSigningDisabledInRun = $true }
+    } | Out-Null
+    if ($script:DryRunMode) { $script:TestSigningDisabledInRun = $true }
+}
+
 function New-RestorePoint {
     Invoke-Change 'create a System Restore point "amdgpu-wddm before install" (only if System Protection is on)' {
         try { Checkpoint-Computer -Description 'amdgpu-wddm before install' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; Write-Info 'restore point created' }
@@ -1514,11 +1532,8 @@ if ($state.phase -eq 'new') {
     Set-StateValue $state 'kernel_trust_route' ([string]$script:KernelTrust.route)
     if ($script:KernelTrust.route -eq 'custom-kernel-signers') {
         Write-Info "Secure Boot is on and a signed Code Integrity policy is active: no test signing, no restart before the install ($($script:KernelTrust.policy_name))"
-        if ($script:TestSigningConfigured) {
-            Invoke-Change "bcdedit /set '{current}' testsigning off (Custom Kernel Signers is active)" {
-                $n = Invoke-Native bcdedit.exe @('/set', '{current}', 'testsigning', 'off')
-                if ($n.code -ne 0) { Write-Warn2 "bcdedit testsigning off returned $($n.code): $($n.text)" }
-            } | Out-Null
+        if ($script:TestSigningConfigured -or $script:TestSigningActive) {
+            Disable-TestSigningForCks 'Custom Kernel Signers is active'
         }
         Set-StateValue $state 'testsigning_set_by_installer' $false
         # The phase name is the one older states know: phase 2 starts from it on both routes.
@@ -1585,14 +1600,15 @@ if ($state.phase -eq 'new') {
                 stage_guid = $(if ($efiRes.layer2) { $efiRes.layer2.StageGuid } else { $null })
                 load_options = $efiOpts.ToLoadOptions()
             })
-            if ($script:TestSigningConfigured) {
-                Invoke-Change "bcdedit /set '{current}' testsigning off (switching to Custom Kernel Signers)" {
-                    $n = Invoke-Native bcdedit.exe @('/set', '{current}', 'testsigning', 'off')
-                    if ($n.code -ne 0) { Write-Warn2 "bcdedit testsigning off returned $($n.code): $($n.text)" }
-                } | Out-Null
+            Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$efiRes.media_route })
+            $phase1SbArmed = ($script:SecureBoot -eq 'on') -or ([string]$resolvedSbWindows -eq '1')
+            if ($phase1SbArmed) {
+                if ($script:TestSigningConfigured -or $script:TestSigningActive) {
+                    Disable-TestSigningForCks 'switching to Custom Kernel Signers'
+                }
+                Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'
+                Set-StateValue $state 'testsigning_set_by_installer' $false
             }
-            Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'
-            Set-StateValue $state 'testsigning_set_by_installer' $false
             Save-Phase 'efi-cks-pending'
             Set-ResumeAtLogon 'continue'
             Request-Restart 'Nagi EFI, Secure Boot, TPM 2.0, IOMMU and Custom Kernel Signers take effect at the next start.' 'restart.efi-cks'
@@ -1638,11 +1654,8 @@ if ($state.phase -eq 'efi-cks-pending') {
         $script:EngineRestart = [ordered]@{ required = $true; reason_id = 'restart.efi-cks'; still_pending = $true; continuation = $script:Continuation }
         Exit-Engine -Code 5 -Outcome 'restart-required' -MessageId 'result.restart-efi-cks'
     }
-    if ($script:TestSigningConfigured) {
-        Invoke-Change "bcdedit /set '{current}' testsigning off (Custom Kernel Signers is active)" {
-            $n = Invoke-Native bcdedit.exe @('/set', '{current}', 'testsigning', 'off')
-            if ($n.code -ne 0) { Write-Warn2 "bcdedit testsigning off returned $($n.code): $($n.text)" }
-        } | Out-Null
+    if ($script:TestSigningConfigured -or $script:TestSigningActive) {
+        Disable-TestSigningForCks 'Custom Kernel Signers is active'
     }
     Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'
     Set-StateValue $state 'testsigning_set_by_installer' $false
@@ -2688,19 +2701,24 @@ try {
     }
 } catch { Write-Warn2 "the temporary files of earlier versions were not removed ($($_.Exception.Message)); this changes nothing of this installation" }
 Invoke-SelectedSystemTuning -Selected ([bool]$ApplySystemTuning) -Action ApplyRecommended -PackageRoot $package
+$phase2EfiRes = $null
+$phase2SbWindows = ''
 if (-not $SkipEfiStage -and -not $NoEfiStage) {
     $efiPayload = $(if ($script:EfiStagePayload) { $script:EfiStagePayload } else { Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest })
     $alreadyStagedInPhase1 = ($efiPayload -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
         [string]$state.efi_stage.version -eq [string]$efiPayload.Version -and [bool]$state.efi_stage.cks_policy_staged -and
         ($EfiTargetDisk -lt 0 -or [int]$state.efi_stage.disk_number -eq $EfiTargetDisk))
     if ($efiPayload -and $alreadyStagedInPhase1) {
-        Write-Info "EFI stage: already staged in Phase 1 ($($state.efi_stage.media_route) disk $($state.efi_stage.disk_number), CKS active)"
+        $cksNote = $(if ($script:KernelTrust.route -eq 'custom-kernel-signers') { 'CKS active' } else { 'CKS staged, not active in this boot' })
+        Write-Info "EFI stage: already staged ($($state.efi_stage.media_route) disk $($state.efi_stage.disk_number), $cksNote)"
+        Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$state.efi_stage.media_route })
     } elseif ($efiPayload) {
         $efiEnableBoot = [bool]($EnableEfiStageBoot -or $EfiStage -or $script:EfiStageSelected)
         $efiInstallCks = [bool]($InstallCksPolicy -or ($efiEnableBoot -and $efiPayload.CksPolicyPath))
         $hasFullSbKit = [bool]($efiPayload.PkEslPath -and $efiPayload.KekEslPath -and $efiPayload.DbEslPath -and $efiPayload.DbxEslPath)
         $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } elseif ($efiEnableBoot -and $hasFullSbKit) { 'enforce' } else { 'audit' }
         $resolvedSbWindows = if ($EfiSbWindows) { $EfiSbWindows } elseif ($efiEnableBoot -and $hasFullSbKit -and $script:SecureBoot -eq 'off') { '1' } else { '0' }
+        $phase2SbWindows = [string]$resolvedSbWindows
         $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
             -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
         $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
@@ -2720,6 +2738,7 @@ if (-not $SkipEfiStage -and -not $NoEfiStage) {
                     -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
             }
         }
+        $phase2EfiRes = $efiRes
         if ($efiRes -and $efiRes.ok) {
             Write-Info "EFI stage: staged on $($efiRes.media_route) disk $($efiRes.disk_number) ($($efiRes.esp_identity)), firmware=$($efiRes.firmware_kind)"
             Set-StateValue $state 'efi_stage' ([ordered]@{
@@ -2733,10 +2752,24 @@ if (-not $SkipEfiStage -and -not $NoEfiStage) {
                 stage_guid = $(if ($efiRes.layer2) { $efiRes.layer2.StageGuid } else { $null })
                 load_options = $efiOpts.ToLoadOptions()
             })
+            Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$efiRes.media_route })
         } elseif ($efiRes) {
             Write-Warn2 "EFI stage management did not complete: $($efiRes.refusal). The driver installation is not affected."
         }
     }
+}
+$phase2SbArmed = ($script:SecureBoot -eq 'on') -or ($phase2SbWindows -eq '1')
+$phase2CksReady = ($script:KernelTrust.route -eq 'custom-kernel-signers') -or
+    ($phase2SbArmed -and $phase2EfiRes -and $phase2EfiRes.ok -and $phase2EfiRes.cks_policy -and $phase2EfiRes.cks_policy.Ok -and $phase2EfiRes.layer2 -and $phase2EfiRes.layer2.Ok)
+if ($phase2CksReady) {
+    if (Test-EfiCksDisableTestSigning -KernelTrustRoute ([string]$script:KernelTrust.route) `
+            -EfiInstallResult $phase2EfiRes -TestSigningConfigured $script:TestSigningConfigured `
+            -TestSigningActive ([bool]$script:TestSigningActive) `
+            -SecureBoot ([string]$script:SecureBoot) -ResolvedSbWindows $phase2SbWindows) {
+        Disable-TestSigningForCks 'Custom Kernel Signers is active or staged'
+    }
+    Set-StateValue $state 'kernel_trust_route' 'custom-kernel-signers'
+    Set-StateValue $state 'testsigning_set_by_installer' $false
 }
 if($legacyRollback) {
     Invoke-Change 'enable the exact legacy driver only after its complete payload, firmware, settings and tasks are in place' {

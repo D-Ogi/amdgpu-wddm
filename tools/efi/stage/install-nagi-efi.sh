@@ -21,7 +21,7 @@
 #   --iommu <0|1>            Enable IOMMU module (default: 1)
 #   --log <0|1|line>         Stage log mode (default: 1)
 #   --ui-splash <0|1>        Show boot splash (default: 1)
-#   --ui-timeout <1500|2500|4000> Menu timeout in ms (default: 2500)
+#   --ui-timeout <1500|2500|4000> Menu timeout in ms (default: 4000)
 #   --register-boot          Create UEFI NVRAM boot entry via efibootmgr (one-time BootNext by default)
 #   --permanent              With --register-boot: keep entry first in BootOrder instead of one-time BootNext
 #   --unregister-boot        With uninstall: delete the "Nagi EFI (BC-250)" efibootmgr entry
@@ -47,7 +47,7 @@ OPT_ACPI="1"
 OPT_IOMMU="1"
 OPT_LOG="1"
 OPT_UI_SPLASH="1"
-OPT_UI_TIMEOUT="2500"
+OPT_UI_TIMEOUT="4000"
 OPT_UI_HOLIDAY="0"
 OPT_UI_MASCOT="1"
 SET_NEXT=""

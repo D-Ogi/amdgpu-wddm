@@ -268,6 +268,56 @@ try {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
 
+'log trim: UTF-8 stability, >256 KiB auto-heal, and >2048-char line truncation'
+$trimTemp = Join-Path ([IO.Path]::GetTempPath()) ("sc-trim-" + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($trimTemp)
+try {
+    $utf8 = New-Object Text.UTF8Encoding $false
+    # Build non-ASCII Polish/quoted text from code points so this test script stays strictly ASCII.
+    $qOpen = [char]0x201E
+    $qClose = [char]0x201D
+    $pl = -join ([char[]]@(0x0105, 0x0119, 0x00F3, 0x0142, 0x015B, 0x017C, 0x017A, 0x0107, 0x0144))
+    $utfLog = Join-Path $trimTemp 'utf8.log'
+    $initialLines = @(
+        "2026-12-10T00:00:00.000Z +   0.0s init: ${qOpen}WriteAllText${qClose} $pl",
+        "2026-12-10T00:00:01.000Z +   1.0s ok: $pl"
+    )
+    [IO.File]::WriteAllLines($utfLog, [string[]]$initialLines, $utf8)
+    $baselineBytes = [IO.File]::ReadAllBytes($utfLog)
+    for ($round = 0; $round -lt 10; $round++) {
+        Invoke-StartConfirmLogTrim -Path $utfLog
+    }
+    $afterBytes = [IO.File]::ReadAllBytes($utfLog)
+    $sameBytes = ($baselineBytes.Length -eq $afterBytes.Length)
+    if ($sameBytes) {
+        for ($bi = 0; $bi -lt $baselineBytes.Length; $bi++) {
+            if ($baselineBytes[$bi] -ne $afterBytes[$bi]) { $sameBytes = $false; break }
+        }
+    }
+    Check $sameBytes "10 consecutive UTF-8 trims keep exact byte-for-byte identity ($($baselineBytes.Length) -> $($afterBytes.Length) bytes)"
+    Check (@(Get-ChildItem -LiteralPath $trimTemp -Filter '*.tmp').Count -eq 0) 'log trim leaves no .tmp files behind'
+
+    # Oversized (>256 KiB) bloated log auto-heals immediately to a small bounded UTF-8 breadcrumb.
+    $bloatLog = Join-Path $trimTemp 'bloat.log'
+    [IO.File]::WriteAllText($bloatLog, ('x' * 300000), $utf8)
+    Invoke-StartConfirmLogTrim -Path $bloatLog
+    $healedLen = (Get-Item -LiteralPath $bloatLog).Length
+    $healedText = [IO.File]::ReadAllText($bloatLog, $utf8)
+    Check (($healedLen -gt 0) -and ($healedLen -lt 512) -and ($healedText -match 'log reset: exceeded 262144 bytes')) "oversized 300 KB log auto-heals cleanly ($healedLen bytes)"
+
+    # Long line (>2048 chars) truncates cleanly while keeping at most 400 lines.
+    $longLog = Join-Path $trimTemp 'long.log'
+    $longLines = @()
+    for ($li = 0; $li -lt 410; $li++) { $longLines += "line-$li" }
+    $longLines += ('A' * 3000)
+    [IO.File]::WriteAllLines($longLog, [string[]]$longLines, $utf8)
+    Invoke-StartConfirmLogTrim -Path $longLog
+    $trimmedLines = [IO.File]::ReadAllLines($longLog, $utf8)
+    Check (($trimmedLines.Length -eq 400) -and ($trimmedLines[-1].Length -eq 2048) -and $trimmedLines[-1].EndsWith('...')) "long line truncated to 2048 chars and log capped at 400 lines (got $($trimmedLines.Length) lines, last len $($trimmedLines[-1].Length))"
+} finally {
+    if (Test-Path -LiteralPath $trimTemp) { Remove-Item -LiteralPath $trimTemp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 if ($fail) { "FAIL: $fail check(s)"; exit 1 }
 'PASS: all checks'
 exit 0
