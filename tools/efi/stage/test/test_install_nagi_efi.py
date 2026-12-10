@@ -108,12 +108,79 @@ def main() -> int:
         check("next=\\EFI\\fedora\\grubx64.efi\n" in cfg_text, "forward slashes normalized to UEFI backslashes")
         check((esp / "EFI" / "BC250" / "db.esl").exists() and (esp / "EFI" / "BC250" / "dbx.esl").exists(), "db/dbx copied")
 
-        # 5. Configure preserves existing next= when --next is omitted.
-        r = run_installer(sh, "configure", "--esp", esp_arg, "--sb-mode", "enforce", "--ui-timeout", "4000")
+        # 5. Configure preserves ALL existing unrelated keys (CRLF, whitespace, non-default toggles)
+        #    and applies only the explicitly passed CLI flags (M5 regression test).
+        cfg_path = esp / "EFI" / "BC250" / "bc250-stage.cfg"
+        cfg_path.write_bytes(
+            b"sb = 1\r\n"
+            b"sb.mode = enforce\r\n"
+            b"sb.windows = 0\r\n"
+            b"tpm = 0\r\n"
+            b"unlock = 0\r\n"
+            b"acpi = 0\r\n"
+            b"iommu = 0\r\n"
+            b"log = line\r\n"
+            b"ui.splash = 0\r\n"
+            b"ui.timeout_ms = 1500\r\n"
+            b"ui.holiday = 1\r\n"
+            b"ui.mascot = 0\r\n"
+            b"next = \\EFI\\fedora\\grubx64.efi\r\n"
+        )
+        r = run_installer(sh, "configure", "--esp", esp_arg, "--ui-timeout", "4000")
         check(r.returncode == 0, f"configure exited {r.returncode}: {r.stderr}")
-        cfg_text = (esp / "EFI" / "BC250" / "bc250-stage.cfg").read_text(encoding="ascii")
+        cfg_text = cfg_path.read_text(encoding="ascii")
         check("ui.timeout_ms=4000\n" in cfg_text, "configure updated ui.timeout_ms")
+        check("sb.mode=enforce\n" in cfg_text, "configure preserved sb.mode=enforce")
+        check("tpm=0\n" in cfg_text and "unlock=0\n" in cfg_text and "acpi=0\n" in cfg_text and "iommu=0\n" in cfg_text,
+              "configure preserved non-default module toggles")
+        check("log=line\n" in cfg_text and "ui.splash=0\n" in cfg_text, "configure preserved log and ui.splash")
+        check("ui.holiday=1\n" in cfg_text and "ui.mascot=0\n" in cfg_text, "configure preserved ui.holiday and ui.mascot")
         check("next=\\EFI\\fedora\\grubx64.efi\n" in cfg_text, "configure preserved existing next=")
+
+        # 5b. Long Linux UKI --next (>63 chars) accepted; traversal & invalid chars rejected (M3).
+        long_uki = "/EFI/Linux/arch-linux-zen-6.12.1-x86_64-unified-kernel-image-fallback.efi"
+        r = run_installer(sh, "configure", "--esp", esp_arg, "--next", long_uki)
+        check(r.returncode == 0, f"long UKI --next accepted: {r.stderr}")
+        check("next=" + long_uki.replace("/", "\\") + "\n" in cfg_path.read_text(encoding="ascii"),
+              "long UKI --next written to cfg")
+        for bad_next in [
+            "/EFI/../evil.efi",
+            "/EFI/Linux/..",
+            "/EFI/./boot.efi",
+            "/EFI//systemd/boot.efi",
+            "/EFI/systemd/",
+            "/EFI/bad:name.efi",
+            "/EFI/bad*name.efi",
+            "/EFI/bad?name.efi",
+            "/EFI/bad<name>.efi",
+            "/EFI/" + "a" * 260 + ".efi",
+        ]:
+            rb = run_installer(sh, "configure", "--esp", esp_arg, "--next", bad_next)
+            check(rb.returncode != 0, f"rejected bad --next: {bad_next}")
+
+        # 5c. Usage output does not include shebang, SPDX, or set -eu (S5).
+        rh = run_installer(sh, "--help")
+        check(rh.returncode == 0 and "#!/bin/sh" not in rh.stdout and "SPDX-License-Identifier" not in rh.stdout
+              and "set -eu" not in rh.stdout and "Usage:" in rh.stdout,
+              "usage() prints clean help text only")
+
+        # 5d. Self-chainload loop protection on removable USB BOOTX64.EFI + SteamOS/distro detection (M4).
+        esp_usb = root / "esp_usb"
+        (esp_usb / "EFI" / "BOOT").mkdir(parents=True)
+        (esp_usb / "EFI" / "Microsoft" / "Boot").mkdir(parents=True)
+        # Copy identical bc250-stage.efi into BOOT/BOOTX64.EFI: auto-detect must skip it and pick Windows Boot Manager.
+        (esp_usb / "EFI" / "BOOT" / "BOOTX64.EFI").write_bytes(b"MZ-FAKE-STAGE")
+        (esp_usb / "EFI" / "Microsoft" / "Boot" / "bootmgfw.efi").write_bytes(b"MZ-WIN-BOOTMGR")
+        r = run_installer(sh, "install", "--esp", to_posix(esp_usb), "--source", src_arg, "--dry-run")
+        check(r.returncode == 0 and r"next=\EFI\Microsoft\Boot\bootmgfw.efi" in r.stdout,
+              "auto-detect skips BOOT/BOOTX64.EFI when identical to bc250-stage.efi")
+
+        esp_steam = root / "esp_steam"
+        (esp_steam / "EFI" / "steamos").mkdir(parents=True)
+        (esp_steam / "EFI" / "steamos" / "steamcl.efi").write_bytes(b"MZ-STEAMOS")
+        r = run_installer(sh, "install", "--esp", to_posix(esp_steam), "--source", src_arg, "--dry-run")
+        check(r.returncode == 0 and r"next=\EFI\steamos\steamcl.efi" in r.stdout,
+              "auto-detect recognizes SteamOS steamcl.efi")
 
         # 6. Status reports installed stage and TPM state.
         r = run_installer(sh, "status", "--esp", esp_arg)
