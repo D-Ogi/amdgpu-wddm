@@ -1914,5 +1914,107 @@ class JsonReceiptMove(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "True True False False", r.stderr)
 
 
+@unittest.skipUnless(shutil.which("pwsh"), "pwsh 7 is not on PATH")
+class EfiKitDirForwardingAndValidation(unittest.TestCase):
+    """-EfiKitDir forwarding in build-release-set.ps1 and completeness/ordering invariants in build-release.ps1."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bc250-efikit-", dir=OUT)
+
+    def tearDown(self):
+        remove_tree(self.tmp)
+
+    def make_complete_kit(self, name="kit"):
+        d = Path(self.tmp) / name
+        d.mkdir(parents=True, exist_ok=True)
+        for fn in ("bc250-stage.efi", "pk.esl", "kek.esl", "db.esl", "dbx.esl",
+                   "{11111111-2222-3333-4444-555555555555}.cip", "bc250-stage.cfg"):
+            (d / fn).write_bytes(b"fixture-" + fn.encode("ascii"))
+        return d
+
+    def test_build_release_set_declares_and_forwards_efi_kit_dir(self):
+        src = (HERE / "build-release-set.ps1").read_text(encoding="utf-8")
+        self.assertRegex(src, r"\[Parameter\(ParameterSetName\s*=\s*'Package'\)\]\[string\]\$EfiKitDir\s*=\s*''")
+        self.assertRegex(src, r"if\s*\(\$EfiKitDir\)\s*\{\s*\$childArgs\s*\+=\s*@\(\s*'-EfiKitDir',\s*\$EfiKitDir\s*\)\s*\}")
+        self.assertRegex(src, r"if\s*\(\$EfiKitDir\)\s*\{\s*\$packageArgs\s*\+=\s*@\(\s*'-EfiKitDir',\s*\$EfiKitDir\s*\)\s*\}")
+
+    def test_build_release_efi_kit_staging_order_and_no_name_clobber(self):
+        src = (HERE / "build-release.ps1").read_text(encoding="utf-8")
+        i_ident = src.index("Test-PackageIdentity ")
+        i_prov = src.index("--package', $pkg, '--package-version'")
+        i_stage = src.index("$efiKitRows = @()")
+        i_comp = src.index("$components = @()")
+        i_files = src.index("$files = @()")
+        self.assertLess(i_ident, i_stage)
+        self.assertLess(i_prov, i_stage)
+        self.assertLess(i_stage, i_comp)
+        self.assertLess(i_comp, i_files)
+        # Ensure the EFI kit staging block never clobbers $name (package folder name).
+        block = src[i_stage:i_comp]
+        self.assertNotRegex(block, r"foreach\s*\(\s*\$name\b")
+        self.assertIn("Get-PeImageHash $existingStage $pythonExe", block)
+
+    def test_build_release_rejects_missing_private_key_and_half_kits(self):
+        build_release = HERE / "build-release.ps1"
+        setup_dir = Path(self.tmp) / "setup"
+        setup_dir.mkdir()
+        (setup_dir / "amdgpu_wddm_setup.exe").write_bytes(b"stub")
+
+        def run_with_kit(kit_path):
+            cmd = [
+                "pwsh", "-NoProfile", "-NonInteractive", "-File", str(build_release),
+                "-SetupApp", str(setup_dir), "-Out", str(Path(self.tmp) / "out"),
+                "-EfiKitDir", str(kit_path),
+            ]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            return r.returncode, r.stdout + r.stderr
+
+        # Missing directory fails fast.
+        code, out = run_with_kit(Path(self.tmp) / "does-not-exist")
+        self.assertNotEqual(code, 0)
+        self.assertIn("-EfiKitDir not found", out)
+
+        # Private key material fails fast.
+        kit_key = self.make_complete_kit("kit-key")
+        (kit_key / "secret.pfx").write_bytes(b"key")
+        code, out = run_with_kit(kit_key)
+        self.assertNotEqual(code, 0)
+        self.assertIn("private-key material", out)
+
+        # Removing any single required SB/CKS file fails loudly and names what is missing.
+        for req, expect in (
+            ("bc250-stage.efi", "bc250-stage.efi"),
+            ("pk.esl", "pk.esl"),
+            ("kek.esl", "kek.esl"),
+            ("db.esl", "db.esl"),
+            ("dbx.esl", "dbx.esl"),
+            ("{11111111-2222-3333-4444-555555555555}.cip", "{PolicyID}.cip"),
+        ):
+            kit_half = self.make_complete_kit("kit-missing-" + req.replace("{", "").replace("}", ""))
+            (kit_half / req).unlink()
+            code, out = run_with_kit(kit_half)
+            self.assertNotEqual(code, 0, f"missing {req} should fail")
+            self.assertIn("-EfiKitDir incomplete", out)
+            self.assertIn(expect, out)
+
+        # Complete kit passes Assert-EfiKitDir cleanly (tested directly via extracted helper).
+        kit_ok = self.make_complete_kit("kit-ok")
+        check_cmd = (
+            "$ErrorActionPreference = 'Stop'; "
+            "$src = [IO.File]::ReadAllText($env:BR_PATH); "
+            "$ast = [Management.Automation.Language.Parser]::ParseInput($src, [ref]$null, [ref]$null); "
+            "$fn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-EfiKitDir' }, $true) | Select-Object -First 1; "
+            "Invoke-Expression $fn.Extent.Text; "
+            "Assert-EfiKitDir $env:KIT_DIR; 'KIT_OK'"
+        )
+        r = subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", check_cmd],
+            env=dict(os.environ, BR_PATH=str(build_release), KIT_DIR=str(kit_ok)),
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("KIT_OK", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

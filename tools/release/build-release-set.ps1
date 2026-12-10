@@ -56,7 +56,7 @@
 #    <Out>\register-receipt.json). The capability words of a record are not measured again. Commit and push the file.
 # 5. Packages, a second run on the registered set:
 #      pwsh -File tools\release\build-release-set.ps1 -Package -From <Out> -UmdSource <dir> -UmdBuild <dir>
-#           [-Flavours release,lab] [-LedgerDebtReason <text>] [-Parallel] [-SetAside <round name>]
+#           [-Flavours release,lab] [-EfiKitDir <dir>] [-LedgerDebtReason <text>] [-Parallel] [-SetAside <round name>]
 #    Before the first step, it names in one message every output of an earlier round that a step would refuse
 #    (setup, package, submission CAB, package worktrees; PackageRound.psm1). -SetAside <name> moves them into
 #    <Out>\rounds\<name>\ instead, with the SHA-256 of each file before and after in set-aside.json (BD-272).
@@ -158,6 +158,8 @@ param(
     # Move the outputs of an earlier package round in -From into <From>\rounds\<name>\ (SHA-256 checked) instead of
     # refusing them (BD-272, PackageRound.psm1).
     [Parameter(ParameterSetName = 'Package')][string]$SetAside,
+    # Optional signed Nagi EFI + CKS kit folder (package-efi-kit.ps1 output) forwarded to build-release.ps1 -EfiKitDir.
+    [Parameter(ParameterSetName = 'Package')][string]$EfiKitDir = '',
     # The package report; <From>\package-report.json by default. A -Parallel run gives each flavour its own. Not named
     # -Report: PowerShell variable names ignore case, and the release set path uses a $report table.
     [Parameter(ParameterSetName = 'Package')][string]$FlavourReport
@@ -518,6 +520,20 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
         "build-release-set -Package: $Why"
         exit 1
     }
+    if ($EfiKitDir) {
+        $EfiKitDir = [IO.Path]::GetFullPath($EfiKitDir)
+        if (-not (Test-Path -LiteralPath $EfiKitDir -PathType Container)) { Stop-Package "-EfiKitDir not found: $EfiKitDir" }
+        $badKit = @(Get-ChildItem -LiteralPath $EfiKitDir -Recurse -File | Where-Object { $_.Extension -in '.pfx', '.pass', '.pem', '.key', '.p12', '.pvk' })
+        if ($badKit.Count) { Stop-Package "-EfiKitDir contains private-key material: $($badKit.FullName -join ', ')" }
+        $missingKit = @()
+        foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $EfiKitDir $reqKit) -PathType Leaf)) { $missingKit += $reqKit }
+        }
+        $kitCips = @(Get-ChildItem -LiteralPath $EfiKitDir -Filter '{*}.cip' -File -ErrorAction SilentlyContinue)
+        if ($kitCips.Count -eq 0) { $missingKit += '{PolicyID}.cip' }
+        if ($missingKit.Count) { Stop-Package "-EfiKitDir incomplete ($EfiKitDir): missing $($missingKit -join ', ')" }
+        $pr.efi_kit_dir = $EfiKitDir
+    }
     if (@(& git -C $repo status --porcelain).Count) { Stop-Package "the recipe tree $repo is not clean: commit the registration first" }
     $head = (& git -C $repo rev-parse HEAD).Trim()
     if (-not @(& git -C $repo branch -r --contains $head).Count) {
@@ -640,6 +656,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
                                '-PackageRoot', $Root, '-PackageGuard', $PackageGuard, '-FlavourReport', $childReport)
                 if ($LedgerDebtReason) { $childArgs += @('-LedgerDebtReason', $LedgerDebtReason) }
                 if ($AllowUnpushed) { $childArgs += '-AllowUnpushed' }
+                if ($EfiKitDir) { $childArgs += @('-EfiKitDir', $EfiKitDir) }
                 $packageLog = Join-Path $logs "package-$pkgFlavour.out"
                 $p = Start-Process -FilePath $shell -ArgumentList (@($childArgs | ForEach-Object { Format-Arg $_ }) -join ' ') `
                     -WorkingDirectory $wt -NoNewWindow -PassThru -RedirectStandardOutput $packageLog -RedirectStandardError "$packageLog.err"
@@ -712,6 +729,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
         }
         if ($LedgerDebtReason) { $packageArgs += @('-AllowLedgerDebt', '-LedgerDebtReason', $LedgerDebtReason) }
         if ($AllowUnpushed) { $packageArgs += @('-NoProvenance', '-NoProvenanceReason', 'build-release-set -Package -AllowUnpushed (local candidate before remote push)') }
+        if ($EfiKitDir) { $packageArgs += @('-EfiKitDir', $EfiKitDir) }
         "$(Get-Utc) package $pkgFlavour (log $logs\build-release.log)"
         & $shell -NoProfile -File (Join-Path $PSScriptRoot 'build-release.ps1') @packageArgs *> (Join-Path $logs 'build-release.log')
         $code = $LASTEXITCODE
