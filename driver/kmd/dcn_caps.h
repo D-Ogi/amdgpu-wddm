@@ -50,8 +50,8 @@ enum BC250_DCN_SET_TIMINGS {
 
 // Compile-time summary across the rows of this table for WddmBuildTable (which runs before any device starts).
 // Update these two macros whenever any row's SetTimings field moves between NONE, WITNESS and PROVEN.
-#define BC250_DCN_SET_TIMINGS_ANY_PROVEN  0
-#define BC250_DCN_SET_TIMINGS_ANY_WITNESS 1
+#define BC250_DCN_SET_TIMINGS_ANY_PROVEN  1
+#define BC250_DCN_SET_TIMINGS_ANY_WITNESS 0
 
 typedef struct BC250_DCN_CAPS {
     unsigned Version;          // enum BC250_DCN_VERSION
@@ -79,14 +79,14 @@ typedef struct BC250_DCN_CAPS {
 // unit A is an R8G8B8A8 swap chain that the pipe scans out by independent flip:
 // docs/facts M844 on the inherited mode, M909 also on a runtime mode.
 // Primary64: none. No owner plans a 64-bit plane (docs/design/fp16-scanout.md).
-// SetTimings: witness only until a lab run proves the WDDM 2.2 path on unit A.
+// SetTimings: proven on DCN 2.01 (BD-425, HLK 600982b2).
 static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_2_01, 4u, 2u, 1u, 1u, 1u,
     64u, 16383u, 16383u, 256u, 65536u,
     16000u, 16000u, 250u, 250u, 3840u,
     BC250_DCN_NV12_WITNESS,
     BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
-    BC250_DCN_SET_TIMINGS_WITNESS,
+    BC250_DCN_SET_TIMINGS_PROVEN,
 };
 
 // PCI vendor/device to the DC version, as resource_parse_asic_id does for
