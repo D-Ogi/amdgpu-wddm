@@ -26,8 +26,12 @@ import re
 import sys
 
 ENUM = re.compile(r"enum\s+class\s+FlipRefusal\s*\{(.*?)\}\s*;", re.S)
-ENUM_MEMBER = re.compile(r"^\s*([a-z_][a-z0-9_]*)\s*,", re.M)
+ENUM_MEMBER = re.compile(r"^\s*([a-z_][a-z0-9_]*)(?:\s*=\s*([A-Z0-9_]+))?\s*,", re.M)
 TEXT_CASE = re.compile(r"case\s+FlipRefusal::([a-z_][a-z0-9_]*)\s*:\s*return\s+\"([^\"]*)\"\s*;")
+CONTRACT_INCLUDE = re.compile(r'#include\s+"([^"]*bc250_direct_flip\.h)"')
+CONTRACT_TEXT_CASE = re.compile(r"case\s+(BC250_DIRECT_FLIP_[A-Z0-9_]+)\s*:\s*return\s+\"([^\"]*)\"\s*;")
+CONTRACT_REASON = re.compile(r"bc250_direct_flip_reason\s*\(.*?\n\}", re.S)
+CONTRACT_RETURN = re.compile(r"return\s+(BC250_DIRECT_FLIP_[A-Z0-9_]+)\s*;")
 RULES_COUNT = re.compile(r"kFlipRules\s*=\s*(\d+)")
 REASON = re.compile(r"inline\s+FlipRefusal\s+FlipReason\s*\(.*?\n\}", re.S)
 REASON_RETURN = re.compile(r"return\s+FlipRefusal::([a-z_][a-z0-9_]*)\s*;")
@@ -41,18 +45,42 @@ def strip_comments(text):
     return re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
 
 
-def read_enum(header):
+def read_enum_pairs(header):
     body = ENUM.search(header)
     if not body:
         raise ValueError("front-direct-flip.h: enum class FlipRefusal not found")
-    members = ENUM_MEMBER.findall(strip_comments(body.group(1)))
-    if not members:
+    pairs = ENUM_MEMBER.findall(strip_comments(body.group(1)))
+    if not pairs:
         raise ValueError("front-direct-flip.h: enum class FlipRefusal has no members")
-    return members
+    return pairs
 
 
-def read_names(header):
+def read_enum(header):
+    return [member for member, _ in read_enum_pairs(header)]
+
+
+def read_contract_header(router, header):
+    inc = CONTRACT_INCLUDE.search(strip_comments(header))
+    if not inc:
+        return None
+    path = (Path(router).resolve().parent / inc.group(1)).resolve()
+    if not path.is_file():
+        raise ValueError("front-direct-flip.h: included contract header not found: %s" % path)
+    return path.read_text(encoding="utf-8")
+
+
+def read_names(header, contract=None, const_to_member=None):
     pairs = TEXT_CASE.findall(strip_comments(header))
+    if not pairs and contract is not None and const_to_member:
+        names = {}
+        for const, text in CONTRACT_TEXT_CASE.findall(strip_comments(contract)):
+            member = const_to_member.get(const)
+            if member is None:
+                continue
+            if member in names:
+                raise ValueError("bc250_direct_flip_refusal_text: %s has two cases" % member)
+            names[member] = text
+        return names
     names = {}
     for member, text in pairs:
         if member in names:
@@ -61,11 +89,23 @@ def read_names(header):
     return names
 
 
-def read_clause_order(header):
+def read_clause_order(header, contract=None, const_to_member=None):
     body = REASON.search(strip_comments(header))
     if not body:
         raise ValueError("front-direct-flip.h: FlipReason not found")
     order = []
+    if contract is not None and const_to_member and "bc250_direct_flip_reason(" in body.group(0):
+        cbody = CONTRACT_REASON.search(strip_comments(contract))
+        if not cbody:
+            raise ValueError("bc250_direct_flip.h: bc250_direct_flip_reason not found")
+        for member in REASON_RETURN.findall(body.group(0)):
+            if member != "none" and member not in order:
+                order.append(member)
+        for const in CONTRACT_RETURN.findall(cbody.group(0)):
+            member = const_to_member.get(const)
+            if member and member != "none" and member not in order:
+                order.append(member)
+        return order
     for member in REASON_RETURN.findall(body.group(0)):
         if member != "none" and member not in order:
             order.append(member)
@@ -81,9 +121,12 @@ def read_table(document):
 
 def check(router, log_header, document):
     header = Path(router).read_text(encoding="utf-8")
-    members = read_enum(header)
-    names = read_names(header)
-    order = read_clause_order(header)
+    pairs = read_enum_pairs(header)
+    members = [m for m, _ in pairs]
+    const_to_member = {c: m for m, c in pairs if c}
+    contract = read_contract_header(router, header)
+    names = read_names(header, contract, const_to_member)
+    order = read_clause_order(header, contract, const_to_member)
     count = RULES_COUNT.search(strip_comments(Path(log_header).read_text(encoding="utf-8")))
     table = read_table(Path(document).read_text(encoding="utf-8"))
     failures = []
