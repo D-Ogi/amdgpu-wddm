@@ -561,9 +561,15 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     $rowsDoc = Read-Json (Join-Path $From 'release-sources.rows.json')
     $registered = Read-Json (Join-Path $PSScriptRoot 'release-sources.json')
     $missing = @()
-    foreach ($row in $rowsDoc.files) {
+    foreach ($row in @($rowsDoc.files)) {
         $hit = @($registered.files | Where-Object { $_.path -ceq $row.path -and $_.flavour -ceq $row.flavour })
         if ($hit.Count -ne 1 -or $hit[0].sha256 -ne $row.sha256 -or $hit[0].source -ne $row.source) { $missing += "$($row.path) ($($row.flavour))" }
+    }
+    if ($rowsDoc.build_artifacts) {
+        foreach ($row in @($rowsDoc.build_artifacts)) {
+            $hit = @(if ($registered.build_artifacts) { $registered.build_artifacts | Where-Object { $_.path -ceq $row.path -and $_.flavour -ceq $row.flavour } })
+            if ($hit.Count -ne 1 -or $hit[0].sha256 -ne $row.sha256 -or $hit[0].source -ne $row.source) { $missing += "$($row.path) ($($row.flavour))" }
+        }
     }
     if ($missing.Count) { Stop-Package ("rows not registered in tools\release\release-sources.json (run the set with -Register, commit, push): " + ($missing -join ', ')) }
     "$(Get-Utc) package: $($rowsDoc.files.Count) rows registered at $($head.Substring(0, 8)), version $setVersion"

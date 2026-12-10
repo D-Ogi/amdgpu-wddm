@@ -71,7 +71,17 @@ foreach ($t in @($Tool | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $manifest = Get-Content -LiteralPath $Sources -Raw | ConvertFrom-Json -AsHashtable
 $recipeRepo = $manifest.recipe_repository
 $sourceOf = @{}
-foreach ($f in $manifest.files) { $sourceOf[$f.path] = Join-Path $Root ($f.source -replace '/', '\') }
+foreach ($f in @($manifest.files)) {
+    if ($f.flavour -and $f.flavour -notin @($Flavour, 'shared')) { continue }
+    $sourceOf[$f.path] = Join-Path $Root ($f.source -replace '/', '\')
+}
+if ($manifest.build_artifacts) {
+    foreach ($a in @($manifest.build_artifacts)) {
+        if ($null -eq $a) { continue }
+        if ($a.flavour -and $a.flavour -notin @($Flavour, 'shared')) { continue }
+        $sourceOf[$a.path] = Join-Path $Root ($a.source -replace '/', '\')
+    }
+}
 
 # The work trees, the inputs and the argument placeholders: BuildTree.psm1, which build-release-set.ps1 shares.
 Import-Module (Join-Path $PSScriptRoot 'BuildTree.psm1') -Force

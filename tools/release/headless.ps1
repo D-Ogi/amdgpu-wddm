@@ -48,6 +48,20 @@ function Start-Headless {
 function Complete-Headless {
     param([Parameter(Mandatory)][hashtable]$Handle)
     $p = $Handle.process
+    if (-not $p.HasExited) {
+        $timeoutSec = if ($Handle.timeout -gt 0) { [int]$Handle.timeout } else { 300 }
+        $remainingMs = if ($Handle.stopwatch) {
+            [int][Math]::Max(0, ($timeoutSec * 1000) - $Handle.stopwatch.ElapsedMilliseconds)
+        } else {
+            $timeoutSec * 1000
+        }
+        if (-not $p.WaitForExit($remainingMs)) {
+            $procId = $p.Id
+            try { $p.Kill($true) } catch { }
+            try { $p.Dispose() } catch { }
+            throw "timeout after $timeoutSec s: $($Handle.file) (pid $procId)"
+        }
+    }
     $p.WaitForExit()
     $res = @{ code = $p.ExitCode; text = ($Handle.stdout.Result + $Handle.stderr.Result); pid = $p.Id }
     $p.Dispose()
@@ -62,11 +76,5 @@ function Invoke-Headless {
         [hashtable]$Environment = @{}
     )
     $h = Start-Headless -File $File -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds -Environment $Environment
-    if (-not $h.process.WaitForExit($TimeoutSeconds * 1000)) {
-        $procId = $h.process.Id
-        try { $h.process.Kill($true) } catch { }
-        try { $h.process.Dispose() } catch { }
-        throw "timeout after $TimeoutSeconds s: $File (pid $procId)"
-    }
     return Complete-Headless -Handle $h
 }

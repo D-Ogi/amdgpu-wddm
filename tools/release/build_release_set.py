@@ -264,7 +264,7 @@ def source_rows(sources_path):
     if not sources_path:
         return rows
     doc = load_json(sources_path)
-    for f in list(doc.get("files", [])) + list(doc.get("build_artifacts", [])):
+    for f in list(doc.get("files") or []) + list(doc.get("build_artifacts") or []):
         tag = f.get("flavour")
         for flavour in ([tag] if tag in ("release", "lab") else ["release", "lab"]):
             rows.setdefault((f["path"], flavour), f)
@@ -1478,23 +1478,35 @@ def merge_rows(rows, sources_path, build_artifacts=None):
         sib_repo, sib_commit = built_identity(sib)
         mine8 = str(mine_commit)[:8] if isinstance(mine_commit, str) else ""
         sib8 = str(sib_commit)[:8] if isinstance(sib_commit, str) else ""
-        if mine_repo == sib_repo and mine8 and mine8 == sib8:
+        if mine_repo == sib_repo and isinstance(mine_commit, str) and mine_commit and mine_commit == sib_commit:
             row.pop("pair_skew", None)
             continue
-        if (path, flavour) not in rebuilt_keys:
-            continue
         old = old_by_key.get((path, flavour))
+        old_sib = (old_by_key.get(sib_key) or old_by_key.get((sib_path, flavour))
+                   or old_by_key.get((sib_path, "shared")))
+        old_repo, old_commit = built_identity(old)
+        old_sib_repo, old_sib_commit = built_identity(old_sib)
+        pair_unchanged = (
+            bool(old) and bool(old_sib)
+            and mine_commit is not None and sib_commit is not None
+            and old_repo == mine_repo and old_commit == mine_commit
+            and old_sib_repo == sib_repo and old_sib_commit == sib_commit
+        )
         old_skew = old.get("pair_skew") if isinstance(old, dict) and isinstance(old.get("pair_skew"), str) else ""
+        if (path, flavour) not in rebuilt_keys:
+            if old_skew and not pair_unchanged and not covers_pair(old_skew, mine8, sib8):
+                row.pop("pair_skew", None)
+            continue
         new_skew = row.get("pair_skew") if isinstance(row.get("pair_skew"), str) else ""
         if covers_pair(new_skew, mine8, sib8):
             continue
-        old_repo, old_commit = built_identity(old)
-        commit_unchanged = bool(old) and mine_commit is not None and old_repo == mine_repo and old_commit == mine_commit
-        if old_skew and ((not new_skew and commit_unchanged) or covers_pair(old_skew, mine8, sib8)):
+        if old_skew and ((not new_skew and pair_unchanged) or covers_pair(old_skew, mine8, sib8)):
             row["pair_skew"] = old_skew
 
     if build_artifacts:
-        artifacts = data.setdefault("build_artifacts", [])
+        if data.get("build_artifacts") is None:
+            data["build_artifacts"] = []
+        artifacts = data["build_artifacts"]
         art_index = {(a.get("path"), a.get("flavour")): i for i, a in enumerate(artifacts)}
         for a in build_artifacts:
             merged_art = copy.deepcopy(a)
@@ -1625,7 +1637,7 @@ def register(rows_doc, sources_path, root, repo, version, configs_out):
     data = merge_rows(rows_doc["files"], sources_path, build_artifacts=rows_doc.get("build_artifacts"))
     refresh_sources(data, version, {(r["path"], r["flavour"]) for r in rows_doc["files"]})
     receipts, errors = rebind_configs(data, root, version, configs_out, load_config_encoder(repo))
-    for f in list(data.get("files", [])) + list(data.get("build_artifacts", [])):
+    for f in list(data.get("files") or []) + list(data.get("build_artifacts") or []):
         p = Path(root) / f["source"]
         if not p.is_file():
             errors.append(f"{f['path']} ({f.get('flavour')}): {f['source']} does not exist")

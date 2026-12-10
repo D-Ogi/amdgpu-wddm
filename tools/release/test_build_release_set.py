@@ -1183,6 +1183,102 @@ class ReleaseSetRegister(unittest.TestCase):
         self.assertEqual(by_art["internal/other/keep.lib"]["sha256"], keep_art["sha256"])
         self.assertEqual(by_art["internal/tpm/tpm_engine.lib"]["sha256"], new_tpm["sha256"])
 
+    def test_register_drops_stale_lag_pair_skew_when_x64_sibling_moves(self):
+        c_a = "aaaaaaaa" + "0" * 32
+        c_b = "bbbbbbbb" + "0" * 32
+        c_c = "cccccccc" + "0" * 32
+        lag_skew = "the 32-bit build lags behind x64 until the next release lift rebuilds wow64"
+        # (a1) Both x64 (B -> C) and wow64 (stays A, no pair_skew) rebuilt: stale lag skew is NOT copied.
+        sources, _, _ = self._pair_sources(c_b, c_a, skew=lag_skew)
+        new_x64 = self.put("new/x64.dll", b"x64 at C")
+        new_x86 = self.put("new/x86.dll", b"x86 at A")
+        doc = {"version": "1.2.3.4-test.1", "files": [
+            dict(new_x64, component="vulkan", path="payload/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c_c}),
+            dict(new_x86, component="vulkan", path="payload/wow64/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c_a}),
+        ]}
+        data, _, errors = build_release_set.register(doc, sources, self.tmp, HERE.parents[1], doc["version"],
+                                                     self.tmp / "configs")
+        self.assertEqual(errors, [])
+        row86 = next(f for f in data["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertNotIn("pair_skew", row86)
+        # (a2) Only x64 moves B -> C while wow64 is untouched at A: stale lag skew is also dropped.
+        sources2, _, _ = self._pair_sources(c_b, c_a, skew=lag_skew)
+        doc2 = {"version": "1.2.3.4-test.1", "files": [
+            dict(new_x64, component="vulkan", path="payload/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c_c}),
+        ]}
+        data2, _, errors2 = build_release_set.register(doc2, sources2, self.tmp, HERE.parents[1], doc2["version"],
+                                                       self.tmp / "configs")
+        self.assertEqual(errors2, [])
+        row86_2 = next(f for f in data2["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertNotIn("pair_skew", row86_2)
+        # (b) Both A and B unchanged: lag pair_skew IS preserved.
+        sources3, _, _ = self._pair_sources(c_b, c_a, skew=lag_skew)
+        doc3 = {"version": "1.2.3.4-test.1", "files": [
+            dict(new_x86, component="vulkan", path="payload/wow64/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c_a}),
+        ]}
+        data3, _, errors3 = build_release_set.register(doc3, sources3, self.tmp, HERE.parents[1], doc3["version"],
+                                                       self.tmp / "configs")
+        self.assertEqual(errors3, [])
+        row86_3 = next(f for f in data3["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertEqual(row86_3.get("pair_skew"), lag_skew)
+        # (c) Full 40-char commit equality: two commits sharing an 8-char prefix do NOT falsely converge.
+        c_p1 = "abcdef12" + "0" * 32
+        c_p2 = "abcdef12" + "1" * 32
+        sources4, _, _ = self._pair_sources(c_p1, c_p2, skew=lag_skew)
+        doc4 = {"version": "1.2.3.4-test.1", "files": [
+            dict(new_x86, component="vulkan", path="payload/wow64/vulkan/vulkan_radeon.dll", flavour="release",
+                 built_from={"repo": "mesa", "commit": c_p2}),
+        ]}
+        data4, _, errors4 = build_release_set.register(doc4, sources4, self.tmp, HERE.parents[1], doc4["version"],
+                                                       self.tmp / "configs")
+        self.assertEqual(errors4, [])
+        row86_4 = next(f for f in data4["files"] if f["path"].startswith("payload/wow64/"))
+        self.assertEqual(row86_4.get("pair_skew"), lag_skew)
+
+    def test_null_build_artifacts_handled_cleanly_in_source_rows_and_register(self):
+        payload_file = self.put("old/stage.efi", b"efi v1")
+        sources = self.tmp / "release-sources.json"
+        sources.write_text(json.dumps({
+            "schema": 4,
+            "files": [dict(payload_file, component="efi", path="payload/efi/stage.efi", flavour="shared")],
+            "build_artifacts": None,
+        }), encoding="utf-8")
+        loaded = build_release_set.source_rows(sources)
+        self.assertIn(("payload/efi/stage.efi", "release"), loaded)
+        # Register with no new build_artifacts must not crash on null.
+        data, _, errors = build_release_set.register(
+            {"version": "1.2.3.4-test.1", "files": []}, sources, self.tmp, HERE.parents[1], "1.2.3.4-test.1",
+            self.tmp / "configs")
+        self.assertEqual(errors, [])
+        # Register with new build_artifacts replaces null with list cleanly.
+        tpm = self.put("new/tpm_engine.lib", b"tpm lib")
+        data2, _, errors2 = build_release_set.register(
+            {"version": "1.2.3.4-test.1", "files": [],
+             "build_artifacts": [dict(tpm, component="tpm", path="internal/tpm/tpm_engine.lib", flavour="shared")]},
+            sources, self.tmp, HERE.parents[1], "1.2.3.4-test.1", self.tmp / "configs")
+        self.assertEqual(errors2, [])
+        self.assertEqual([a["path"] for a in data2["build_artifacts"]], ["internal/tpm/tpm_engine.lib"])
+
+    def test_package_registration_checks_build_artifacts_and_complete_headless_enforces_timeout(self):
+        # Minor note 1: build-release-set.ps1 checks $rowsDoc.build_artifacts against $registered.build_artifacts.
+        script_text = (HERE / "build-release-set.ps1").read_text(encoding="utf-8")
+        self.assertIn("if ($rowsDoc.build_artifacts)", script_text)
+        self.assertIn("$registered.build_artifacts | Where-Object", script_text)
+        # Minor note 2: Complete-Headless enforces Handle.timeout even when called directly without WaitForExit.
+        cmd = (
+            f". '{HERE / 'headless.ps1'}'; "
+            "$h = Start-Headless -File 'pwsh' -Arguments @('-NoProfile', '-Command', 'Start-Sleep -Seconds 30') -TimeoutSeconds 1; "
+            "try { [void](Complete-Headless -Handle $h); exit 2 } "
+            "catch { if ($_.Exception.Message -match 'timeout after 1 s') { 'TIMEOUT_OK'; exit 0 }; throw }"
+        )
+        r = subprocess.run(["pwsh", "-NoProfile", "-Command", cmd], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("TIMEOUT_OK", r.stdout)
+
 
 class ReleaseSetSources(unittest.TestCase):
     """What a registered row changes beside itself: the 'sources' texts, and which edits keep an artifact."""

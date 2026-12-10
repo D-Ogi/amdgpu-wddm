@@ -441,13 +441,25 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
     repos = Repositories(table, root, repo)
     errors.extend(state_catalog_inputs_ok(sources, repos))
     raw_artifacts = sources.get("build_artifacts")
+    artifacts = []
     if raw_artifacts is None:
-        artifacts = []
+        pass
     elif not isinstance(raw_artifacts, list) or not all(isinstance(a, dict) for a in raw_artifacts):
         return [f"{sources_path}: 'build_artifacts' must be a list of objects"], rows, {}
     else:
         selected_flavour = sources.get("flavour")
-        artifacts = [a for a in raw_artifacts if a.get("flavour") in (None, selected_flavour, "shared")]
+        valid_flavours = (None, "release", "lab", "shared")
+        for idx, a in enumerate(raw_artifacts):
+            apath = a.get("path")
+            aflav = a.get("flavour")
+            if not isinstance(apath, str) or not apath.startswith("internal/"):
+                errors.append(f"build_artifacts[{idx}]: path {apath!r} must start with 'internal/'")
+                continue
+            if aflav not in valid_flavours:
+                errors.append(f"build_artifacts[{idx}] ({apath}): invalid flavour {aflav!r}")
+                continue
+            if aflav in (None, selected_flavour, "shared"):
+                artifacts.append(a)
     payload_paths = {f.get("path") for f in sources.get("files", [])} | {a.get("path") for a in artifacts}
 
     def commit_ok(where, name, commit):
@@ -683,14 +695,14 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
     sources_ok(sources, recipe_repo, repos, errors)
     pairs_ok(sources, recipe_repo, repos, errors)
     if build_records is not None:
-        counts["build_records"] = build_records_ok(build_records, sources, errors)
+        counts["build_records"] = build_records_ok(build_records, sources, errors, artifacts=artifacts)
     return errors, rows, counts
 
 
 BUILD_RECORD = "recipe.json"
 
 
-def build_records_ok(records_dir, sources, errors):
+def build_records_ok(records_dir, sources, errors, artifacts=None):
     """Every build record under this directory describes a clean source tree at a commit the release pins.
 
     `tools/build/build-*.ps1` write a `recipe.json` beside each build, whose `source` section comes from
@@ -704,8 +716,9 @@ def build_records_ok(records_dir, sources, errors):
     if not root.is_dir():
         errors.append(f"build records: {records_dir} is not a directory")
         return 0
+    selected_artifacts = (sources.get("build_artifacts") or []) if artifacts is None else artifacts
     pinned = {b["commit"] for b in (f.get("built_from") or {}
-              for f in list(sources.get("files", [])) + list(sources.get("build_artifacts", [])))
+              for f in list(sources.get("files") or []) + list(selected_artifacts))
               if isinstance(b.get("commit"), str)}
     records = sorted(root.rglob(BUILD_RECORD))
     if not records:

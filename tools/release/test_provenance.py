@@ -586,6 +586,72 @@ class ProvenanceGate(unittest.TestCase):
         bad_ref["build_artifacts"] = []
         self.assertFails(bad_ref, "unknown placeholder {payload:internal/tpm/tpm_engine.lib}")
 
+    def test_build_artifacts_rejects_non_internal_path_invalid_flavour_and_handles_null(self):
+        self.fresh_workspace()
+        lib_bytes = b"static tpm engine library bytes"
+        (self.ws.root / "scratch" / "tpm_engine.lib").write_bytes(lib_bytes)
+        art = {
+            "component": "tpm-engine",
+            "path": "internal/tpm/tpm_engine.lib",
+            "source": "scratch/tpm_engine.lib",
+            "sha256": sha(lib_bytes),
+            "built_from": {
+                "repo": "tool", "commit": self.ws.tool_commit, "recipe": "build.ps1",
+                "args": ["-Out", "{out}"], "output": "tpm_engine.lib",
+            },
+        }
+        # (a) Non-internal/ path fails closed and is excluded from payload_paths.
+        m_bad_path = self.manifest()
+        m_bad_path["build_artifacts"] = [dict(art, path="payload/sneaky.lib")]
+        self.assertFails(m_bad_path, "must start with 'internal/'")
+        # (b) Invalid flavour fails closed.
+        m_bad_flav = self.manifest()
+        m_bad_flav["build_artifacts"] = [dict(art, flavour="debug")]
+        self.assertFails(m_bad_flav, "invalid flavour 'debug'")
+        # (c) Explicit null build_artifacts does not crash provenance.check or build_records_ok.
+        m_null = self.manifest()
+        m_null["build_artifacts"] = None
+        records = self.records([("engine", self.tree(self.ws.engine_commit)),
+                                ("tool", self.tree(self.ws.tool_commit))])
+        errors, _, counts = self.ws.check(m_null, build_records=records)
+        self.assertEqual(errors, [])
+        self.assertEqual(counts["build_records"], 2)
+
+    def test_lab_only_build_artifact_does_not_leak_into_release_build_records(self):
+        self.fresh_workspace()
+        (self.ws.tool / "lab-only.txt").write_text("lab only\n", encoding="utf-8")
+        git(self.ws.tool, "add", "-A")
+        git(self.ws.tool, "commit", "-q", "-m", "lab only tpm commit")
+        git(self.ws.tool, "push", "-q", "origin", "HEAD:refs/heads/main")
+        git(self.ws.tool, "fetch", "-q", "origin")
+        lab_commit = git(self.ws.tool, "rev-parse", "HEAD")
+        lib_bytes = b"lab-only tpm engine library"
+        (self.ws.root / "scratch" / "tpm_lab.lib").write_bytes(lib_bytes)
+        m = self.manifest()
+        m["schema"] = 4
+        m["files"] = [dict(row, flavour=flavour) for row in m["files"] for flavour in ("release", "lab")]
+        m["build_artifacts"] = [{
+            "component": "tpm-engine",
+            "path": "internal/tpm/tpm_engine.lib",
+            "flavour": "lab",
+            "source": "scratch/tpm_lab.lib",
+            "sha256": sha(lib_bytes),
+            "built_from": {
+                "repo": "tool", "commit": lab_commit, "recipe": "build.ps1",
+                "args": ["-Out", "{out}"], "output": "tpm_engine.lib",
+            },
+        }]
+        self.ws.manifest_path.write_text(json.dumps(m), encoding="utf-8")
+        records = self.records([("tpm", self.tree(lab_commit))])
+        # Under release, lab-only build_artifact commit must NOT be considered pinned.
+        rel_errors, _, _ = provenance.check(self.ws.manifest_path, self.ws.root, self.ws.tool,
+                                            flavour="release", build_records=records)
+        self.assertTrue(any("is pinned by no row" in e for e in rel_errors), rel_errors)
+        # Under lab, the same lab build_artifact commit IS pinned and passes.
+        lab_errors, _, _ = provenance.check(self.ws.manifest_path, self.ws.root, self.ws.tool,
+                                            flavour="lab", build_records=records)
+        self.assertEqual(lab_errors, [])
+
     def test_the_kmd_source_text_starts_with_its_build_commit(self):
         # scratch/m15/native-caps001/release-baseline.py reads the commit at the start of sources.kmd with re.match
         # and the KMD ABI at that commit. Round 9 of tester.27 began the text with a sentence, and the pin-baseline
@@ -808,6 +874,49 @@ class RebuildCheckLogs(unittest.TestCase):
         self.assertEqual([p.name for p in log.parent.iterdir()], ["build-first.log"])
         self.assertEqual(list(work.iterdir()), [log.parent])
         self.assertEqual(len(git(ws.tool, "worktree", "list").splitlines()), 1)
+
+    def test_rebuild_check_resolves_internal_build_artifact_payload(self):
+        ws = self.ws
+        (ws.tool / "make_efi.ps1").write_bytes(
+            b"param([string]$Out, [string]$Lib)\n"
+            b"$h = (Get-FileHash -LiteralPath $Lib -Algorithm SHA256).Hash\n"
+            b"[IO.File]::WriteAllBytes((Join-Path $Out 'stage.efi'), [Text.Encoding]::ASCII.GetBytes('efi:' + $h))\n"
+        )
+        git(ws.tool, "add", "-A")
+        git(ws.tool, "commit", "-q", "-m", "efi recipe reading internal lib")
+        commit = git(ws.tool, "rev-parse", "HEAD")
+        rel_lib = b"release tpm static lib"
+        lab_lib = b"lab tpm static lib"
+        (ws.root / "scratch" / "tpm_rel.lib").write_bytes(rel_lib)
+        (ws.root / "scratch" / "tpm_lab.lib").write_bytes(lab_lib)
+        expected_efi = f"efi:{sha(rel_lib)}".encode("ascii")
+        (ws.root / "scratch" / "stage.efi").write_bytes(expected_efi)
+        m = copy.deepcopy(ws.manifest)
+        m["repositories"]["tool"]["checkouts"] = [str(ws.tool)]
+        m["build_artifacts"] = [
+            {"component": "tpm", "path": "internal/tpm/tpm_engine.lib", "flavour": "release",
+             "source": "scratch/tpm_rel.lib", "sha256": sha(rel_lib)},
+            {"component": "tpm", "path": "internal/tpm/tpm_engine.lib", "flavour": "lab",
+             "source": "scratch/tpm_lab.lib", "sha256": sha(lab_lib)},
+        ]
+        m["files"] = [{
+            "component": "efi", "path": "payload/efi/stage.efi", "flavour": "release",
+            "source": "scratch/stage.efi", "sha256": sha(expected_efi),
+            "built_from": {
+                "repo": "tool", "commit": commit, "recipe": "make_efi.ps1",
+                "args": ["-Out", "{out}", "-Lib", "{payload:internal/tpm/tpm_engine.lib}"],
+                "output": "stage.efi",
+            },
+        }]
+        ws.manifest_path.write_text(json.dumps(m), encoding="utf-8")
+        work = Path(self.tmp) / "rb-internal"
+        r = subprocess.run(["pwsh", "-NoProfile", "-File", str(Path(__file__).with_name("rebuild-check.ps1")),
+                            "-Sources", str(ws.manifest_path), "-Root", str(ws.root), "-Flavour", "release",
+                            "-Path", "payload/efi/stage.efi", "-Work", str(work)],
+                           capture_output=True, text=True, timeout=300)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertTrue(any(l.startswith("OK   match") and "payload/efi/stage.efi" in l for l in r.stdout.splitlines()), out)
 
 
 class AuthenticodeDigest(unittest.TestCase):
