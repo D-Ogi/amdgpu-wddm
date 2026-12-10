@@ -1490,3 +1490,36 @@ efi.tpm.authority.enforce|mt|ff7e8168|강제 모드 구성됨
 efi.tpm.authority.audit|mt|de6349a3|감사 모드 전용
 efi.tpm.authority.off|mt|d598d62b|강제되지 않음
 efi.tpm.authority.unknown|mt|b764cdc0|알 수 없음
+status.efi-boot-not-active|mt|4bdd5beb|부트 스테이지가 설치되어 있지만 Windows가 이를 거치지 않고 시작되었습니다.
+status.efi-boot-not-active.next|mt|1978ea97|드라이버 페이지에서 부트 스테이지를 열어 UEFI 시작 순서의 첫 번째로 설정하세요.
+status.efi-boot-not-first|mt|31542d0a|부트 스테이지가 UEFI 시작 순서의 첫 번째가 아닙니다.
+status.efi-boot-not-first.next|mt|b04a8ad0|드라이버 페이지에서 부트 스테이지를 열어 1번 위치로 되돌리세요.
+status.action.efi-stage|mt|bd8005f0|부트 스테이지 열기
+efi.bootorder.title|mt|87605fb2|UEFI 부팅 순서
+efi.bootorder.intro|mt|eeb21eb9|먼저 시작할 UEFI 항목을 선택합니다. 항목은 순서만 변경되며 삭제되지 않습니다.
+efi.bootorder.first|mt|7749435c|첫 번째 항목
+efi.bootorder.current-tag|mt|10901a1c|(현재)
+efi.bootorder.entry-fallback|mt|3ca12ec6|UEFI 항목 {0}
+efi.bootorder.row|mt|5672fdb6|위치 {0}: {1}
+efi.bootorder.row-selected|mt|049e863e|위치 {0}: {1} (선택됨)
+efi.bootorder.warn.not-booted|mt|0ff5dabe|경고: 이번 부팅에서 Windows가 Nagi 부트 스테이지를 통해 시작되지 않았습니다.
+efi.bootorder.warn.not-first|mt|cf378df1|경고: Nagi 부트 스테이지가 UEFI 부팅 순서의 첫 번째가 아닙니다.
+efi.bootorder.warn.no-entry|mt|de7a5976|참고: Nagi 부트 스테이지가 디스크에 설치되어 있지만 아직 UEFI 시작 항목이 없습니다.
+efi.bootorder.usb-hint|mt|14ef9df0|USB 참고: 일부 보드(예: ASRock P3.00)에서는 이동식 USB의 UEFI 부팅 순서가 콜드 재시작 후 초기화될 수 있습니다. 일회성 F11 대신 BIOS 설정에서 USB 드라이브를 Boot Option #1로 설정하는 것이 권장됩니다.
+efi.bootorder.needs-admin|mt|c6e28fd1|UEFI 부팅 순서를 읽거나 변경하려면 관리자 권한이 필요합니다.
+efi.bootorder.unavailable|mt|d4e65efc|이 컴퓨터에서 UEFI 부팅 순서를 읽을 수 없습니다.
+efi.bootorder.empty|mt|056f32d5|UEFI 부팅 항목을 찾을 수 없습니다.
+efi.bootorder.unsaved|mt|f029a28b|순서가 로컬에서 변경되었습니다. 순서 적용을 선택해 저장하세요.
+efi.bootorder.btn.load|mt|dcdcca5f|부팅 순서 불러오기...
+efi.bootorder.btn.up|mt|c66feb5e|위로
+efi.bootorder.btn.down|mt|40bb50da|아래로
+efi.bootorder.btn.nagi-first|mt|a79079eb|Nagi EFI를 첫 번째로
+efi.bootorder.btn.apply|mt|b735551e|순서 적용
+efi.bootorder.btn.restore|mt|7da124c4|이전 순서 복원
+efi.bootorder.plan.apply|mt|aaba8752|"{0}" 항목이 첫 번째가 되도록 UEFI 시작 순서를 업데이트합니다. 항목은 삭제되지 않으며 이전 순서는 저장됩니다.
+efi.bootorder.plan.restore|mt|2427e486|저장된 이전 UEFI 시작 순서를 복원합니다. 항목은 삭제되지 않습니다.
+efi.bootorder.working|mt|64b2df5f|UEFI 부팅 순서를 업데이트하는 중...
+efi.bootorder.done|mt|67d83553|UEFI 부팅 순서가 업데이트되었습니다.
+efi.bootorder.restored|mt|36e62a29|이전 UEFI 부팅 순서가 복원되었습니다.
+efi.bootorder.failed|mt|1076d3c9|UEFI 부팅 순서 업데이트를 완료하지 못했습니다.
+efi.bootorder.load-failed|mt|ca56f4b6|UEFI 부팅 순서를 불러올 수 없습니다.

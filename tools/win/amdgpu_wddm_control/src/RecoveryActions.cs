@@ -173,6 +173,8 @@ namespace AmdgpuWddmControl
 
         public static string CuUnflushedPath { get { return Path.Combine(StateOverride ?? ControlDirectory, "cu-unflushed.json"); } }
 
+        public static string BootOrderBackupPath { get { return Path.Combine(StateOverride ?? ControlDirectory, "boot-order-backup.json"); } }
+
         // True when a setter run of THIS boot could not flush or verify its writes (cu-unflushed.json).
         static bool CuUnflushedThisBoot()
         {

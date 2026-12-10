@@ -150,6 +150,7 @@ namespace AmdgpuWddmControl
         {
             if (action == "restart") { OfferRestartNow(); return; }
             if (action == "repair") { Navigate("help", "help.repair"); return; }
+            if (action == "efi-stage") { Navigate("driver", "driver.efi-stage"); return; }
             if (action.StartsWith("page:", StringComparison.Ordinal)) { Navigate(action.Substring(5)); return; }
             RunAction(action);
         }

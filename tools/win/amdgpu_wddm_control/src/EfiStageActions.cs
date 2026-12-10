@@ -261,7 +261,172 @@ namespace AmdgpuWddmControl
             {
                 try { boot = EfiStage.ReadFirmwareBootState(new LiveBcdRunner()); } catch (Exception) { }
             }
-            return EfiStageControl.BuildSnapshot(esp, files, fw, boot, witness, slotA, slotB, stageLogTail);
+            var bootOrder = ReadLiveBootOrder(witness != null && witness.StageBootConfirmed);
+            return EfiStageControl.BuildSnapshot(esp, files, fw, boot, witness, slotA, slotB, stageLogTail, bootOrder);
+        }
+
+        public static BootOrderBackup ReadBootOrderBackup()
+        {
+            try
+            {
+                string path = RecoveryProbe.BootOrderBackupPath;
+                if (!File.Exists(path)) return null;
+                BootOrderBackup parsed;
+                return BootOrder.TryParseBackup(File.ReadAllText(path, Encoding.UTF8), out parsed) ? parsed : null;
+            }
+            catch (Exception) { return null; }
+        }
+
+        public static void WriteBootOrderBackup(BootOrderBackup backup)
+        {
+            if (backup == null) return;
+            string path = RecoveryProbe.BootOrderBackupPath;
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string json = BootOrder.SerializeBackup(backup);
+            string tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllText(tmp, json, new UTF8Encoding(false));
+            try
+            {
+                if (File.Exists(path)) File.Replace(tmp, path, null);
+                else File.Move(tmp, path);
+            }
+            catch (Exception)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
+                throw;
+            }
+        }
+
+        static BootOrderSnapshot AttachBackupInfo(BootOrderSnapshot snap)
+        {
+            if (snap == null) snap = new BootOrderSnapshot();
+            var backup = ReadBootOrderBackup();
+            if (backup != null && backup.DisplayOrder != null && backup.DisplayOrder.Count > 0)
+            {
+                snap.PreviousOrder = new List<string>(backup.DisplayOrder);
+                snap.PreviousSavedUtc = backup.SavedUtc;
+            }
+            return snap;
+        }
+
+        // Locale-independent WMI root\WMI:BcdStore reader (numeric element IDs only, never translated strings).
+        static BootOrderSnapshot TryReadBootOrderWmi(bool bootedViaNagiEfi)
+        {
+            const uint ElemDisplayOrder = 0x24000001u;
+            const uint ElemBootSequence = 0x24000002u;
+            const uint ElemDescription = 0x12000004u;
+            const uint ElemAppPath = 0x12000002u;
+
+            try
+            {
+                var scope = new ManagementScope(@"\\.\root\WMI");
+                scope.Options.Impersonation = ImpersonationLevel.Impersonate;
+                scope.Options.EnablePrivileges = true;
+                scope.Connect();
+
+                string[] displayOrder = null;
+                string[] bootSequence = null;
+                using (var fwObj = new ManagementObject(scope, new ManagementPath("BcdObject.Id='" + BootOrder.FirmwareBootMgrGuid + "',StoreFilePath=''"), null))
+                {
+                    displayOrder = GetWmiBcdIdList(fwObj, ElemDisplayOrder);
+                    bootSequence = GetWmiBcdIdList(fwObj, ElemBootSequence);
+                }
+                if (displayOrder == null || displayOrder.Length == 0) return null;
+
+                var details = new Dictionary<string, BootOrderRawEntry>(StringComparer.OrdinalIgnoreCase);
+                foreach (var rawId in displayOrder)
+                {
+                    if (!BootOrder.IsValidId(rawId)) continue;
+                    string normId = BootOrder.NormalizeId(rawId);
+                    string wmiId = normId == BootOrder.WindowsBootMgrAlias ? BootOrder.WindowsBootMgrGuid : normId;
+                    string desc = null, path = null;
+                    try
+                    {
+                        using (var entryObj = new ManagementObject(scope, new ManagementPath("BcdObject.Id='" + wmiId + "',StoreFilePath=''"), null))
+                        {
+                            desc = GetWmiBcdString(entryObj, ElemDescription);
+                            path = GetWmiBcdString(entryObj, ElemAppPath);
+                        }
+                    }
+                    catch (Exception) { }
+                    details[BootOrder.CanonicalKey(normId)] = new BootOrderRawEntry
+                    {
+                        Id = normId,
+                        Description = desc,
+                        Path = path
+                    };
+                }
+                return BootOrder.FromStructuredEntries(displayOrder, bootSequence, details, bootedViaNagiEfi);
+            }
+            catch (Exception) { return null; }
+        }
+
+        static string[] GetWmiBcdIdList(ManagementObject bcdObj, uint elementType)
+        {
+            try
+            {
+                var inP = bcdObj.GetMethodParameters("GetElement");
+                inP["Type"] = elementType;
+                var outP = bcdObj.InvokeMethod("GetElement", inP, null);
+                if (outP == null || !Convert.ToBoolean(outP["ReturnValue"], CultureInfo.InvariantCulture)) return null;
+                var elem = outP["Element"] as ManagementBaseObject;
+                return elem == null ? null : elem["Ids"] as string[];
+            }
+            catch (Exception) { return null; }
+        }
+
+        static string GetWmiBcdString(ManagementObject bcdObj, uint elementType)
+        {
+            try
+            {
+                var inP = bcdObj.GetMethodParameters("GetElement");
+                inP["Type"] = elementType;
+                var outP = bcdObj.InvokeMethod("GetElement", inP, null);
+                if (outP == null || !Convert.ToBoolean(outP["ReturnValue"], CultureInfo.InvariantCulture)) return null;
+                var elem = outP["Element"] as ManagementBaseObject;
+                return elem == null ? null : elem["String"] as string;
+            }
+            catch (Exception) { return null; }
+        }
+
+        public static BootOrderSnapshot ReadLiveBootOrder(bool bootedViaNagiEfi)
+        {
+            if (!Program.IsElevated())
+            {
+                return AttachBackupInfo(new BootOrderSnapshot
+                {
+                    Readable = false,
+                    NeedsAdmin = true,
+                    Error = "administrator rights are required to read UEFI boot order"
+                });
+            }
+
+            var wmi = TryReadBootOrderWmi(bootedViaNagiEfi);
+            if (wmi != null && wmi.Readable && wmi.Entries.Count > 0)
+                return AttachBackupInfo(wmi);
+
+            try
+            {
+                var bcd = new LiveBcdRunner();
+                var fwRun = bcd.Run("/enum {fwbootmgr}");
+                var allRun = bcd.Run("/enum firmware");
+                string fwOut = fwRun != null && fwRun.ExitCode == 0 ? fwRun.Output : null;
+                string allOut = allRun != null && allRun.ExitCode == 0 ? allRun.Output : null;
+                if (fwOut == null && allOut == null)
+                {
+                    return AttachBackupInfo(new BootOrderSnapshot
+                    {
+                        Readable = false,
+                        Error = "bcdedit failed to enumerate firmware boot entries"
+                    });
+                }
+                return AttachBackupInfo(BootOrder.ParseBcdOutput(fwOut, allOut, bootedViaNagiEfi));
+            }
+            catch (Exception ex)
+            {
+                return AttachBackupInfo(new BootOrderSnapshot { Readable = false, Error = ex.Message });
+            }
         }
 
         static TpmStateSlotHeader ReadStateSlotHeader(string espRoot, string relativePath)
@@ -357,6 +522,42 @@ namespace AmdgpuWddmControl
             {
                 Console.WriteLine("administrator rights are required for --efi-stage " + req.Verb);
                 return Program.NotElevated;
+            }
+
+            if (req.Verb == "boot-order-read")
+            {
+                var w = EfiStage.ReadTpmWitness(new NativeTpmWitnessProvider());
+                var bo = ReadLiveBootOrder(w != null && w.StageBootConfirmed);
+                WriteOut(req.OutFile, BootOrder.SerializeSnapshot(bo));
+                return bo.Readable ? 0 : 1;
+            }
+            if (req.Verb == "efi-boot-order" || req.Verb == "efi-boot-order-restore")
+            {
+                var bcdBoot = new LiveBcdRunner();
+                EfiActionResult bootRes;
+                if (req.Verb == "efi-boot-order")
+                {
+                    string[] ids;
+                    string orderErr;
+                    if (!BootOrder.ParseOrderCsv(req.BootOrderCsv, out ids, out orderErr))
+                    {
+                        WriteOut(req.OutFile, "refused: " + orderErr);
+                        return 2;
+                    }
+                    bootRes = BootOrder.ApplyOrder(ids, bcdBoot, WriteBootOrderBackup, req.DryRun);
+                }
+                else
+                {
+                    bootRes = BootOrder.RestoreOrder(ReadBootOrderBackup(), bcdBoot, WriteBootOrderBackup, req.DryRun);
+                }
+                var bootSb = new StringBuilder();
+                bootSb.AppendLine("action: " + bootRes.Action + (bootRes.DryRun ? " (dry-run)" : ""));
+                foreach (var step in bootRes.Steps) bootSb.AppendLine("  " + step);
+                if (!bootRes.Ok) bootSb.AppendLine("refused: " + bootRes.Refusal);
+                else bootSb.AppendLine("result: ok");
+                if (!req.DryRun) LogLine(bootRes.Action + " ok=" + bootRes.Ok + (bootRes.Ok ? "" : " refusal=" + bootRes.Refusal));
+                WriteOut(req.OutFile, bootSb.ToString());
+                return bootRes.Ok ? 0 : 3;
             }
 
             var witness = EfiStage.ReadTpmWitness(new NativeTpmWitnessProvider());
