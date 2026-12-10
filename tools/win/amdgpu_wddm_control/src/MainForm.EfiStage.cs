@@ -231,11 +231,7 @@ namespace AmdgpuWddmControl
                 rowBtn.LostFocus += (s, e) => { rowBtn.FlatAppearance.BorderColor = idleBorder; rowBtn.FlatAppearance.BorderSize = idleBorderSize; };
                 rowBtn.Click += (s, e) =>
                 {
-                    if (_bootOrderSelected != idx)
-                    {
-                        _bootOrderSelected = idx;
-                        ShowPage(_page, null, false);
-                    }
+                    SelectBootOrderRow(idx);
                 };
                 rowBtn.PreviewKeyDown += (s, e) =>
                 {
@@ -358,6 +354,22 @@ namespace AmdgpuWddmControl
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
+        static void UpdateBootRouteFromOrder(EfiStageSnapshot snap, IList<BootOrderEntry> order)
+        {
+            if (snap == null || order == null || string.Equals(snap.MediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (order.Count > 0 && order[0] != null && order[0].IsNagiEfi)
+            {
+                snap.BootRoute = "stage-permanent";
+                snap.NeedsRouteRepair = false;
+            }
+            else if (order.Any(e => e != null && e.IsNagiEfi))
+            {
+                snap.BootRoute = "needs-repair";
+                snap.NeedsRouteRepair = true;
+            }
+        }
+
         void ApplyBootOrder(IList<BootOrderEntry> draft)
         {
             if (EfiFixture || _efiChanging || _efiReading || draft == null || draft.Count == 0) return;
@@ -393,16 +405,7 @@ namespace AmdgpuWddmControl
                             : new List<string>();
                         _efiStage.BootOrder.Entries = snapshotDraft;
                         if (prev.Count > 0) _efiStage.BootOrder.PreviousOrder = prev;
-                        if (snapshotDraft.Count > 0 && snapshotDraft[0].IsNagiEfi)
-                        {
-                            _efiStage.BootRoute = "stage-permanent";
-                            _efiStage.NeedsRouteRepair = false;
-                        }
-                        else if (snapshotDraft.Any(e => e.IsNagiEfi))
-                        {
-                            _efiStage.BootRoute = "needs-repair";
-                            _efiStage.NeedsRouteRepair = true;
-                        }
+                        UpdateBootRouteFromOrder(_efiStage, snapshotDraft);
                     }
                     _bootOrderDraft = null;
                     ComputeStatus();
@@ -460,6 +463,7 @@ namespace AmdgpuWddmControl
                         {
                             _efiStage.BootOrder.Entries = restored;
                             _efiStage.BootOrder.PreviousOrder = prevLive;
+                            UpdateBootRouteFromOrder(_efiStage, restored);
                         }
                     }
                     ComputeStatus();

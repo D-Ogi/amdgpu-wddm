@@ -77,7 +77,7 @@ namespace AmdgpuWddmControl
         public const string FirmwareBootMgrGuid = "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}";
 
         static readonly Regex StrictGuidRegex = new Regex(
-            @"^\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}$",
+            @"\A\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}\z",
             RegexOptions.CultureInvariant);
 
         static readonly Regex AnyTokenRegex = new Regex(
@@ -85,7 +85,7 @@ namespace AmdgpuWddmControl
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         static readonly Regex KeyValueLineRegex = new Regex(
-            @"^(?<k>\S+)\s{2,}(?<v>\S.*)$",
+            @"^(?<k>\S+(?:\s\S+)*)\s{2,}(?<v>\S.*)$",
             RegexOptions.CultureInvariant);
 
         static readonly Regex LocaleValueRegex = new Regex(
@@ -415,6 +415,10 @@ namespace AmdgpuWddmControl
                     cur.Fields.Add(new KeyValuePair<string, List<string>>(k, vals));
                     lastVals = vals;
                 }
+                else
+                {
+                    lastVals = null;
+                }
             }
             return blocks;
         }
@@ -605,7 +609,10 @@ namespace AmdgpuWddmControl
             if (!string.IsNullOrWhiteSpace(entry.Description))
             {
                 string d = entry.Description.Trim();
-                if (!PlainWords.Findings(new[] { d }).Any()) return d;
+                if (!AnyTokenRegex.IsMatch(d) &&
+                    d.IndexOf(".efi", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    !PlainWords.Findings(new[] { d }).Any())
+                    return d;
             }
             if (entry.IsNagiEfi) return EfiStageConstants.BootEntryDescription;
             if (entry.IsWindowsBootManager) return "Windows Boot Manager";
@@ -631,8 +638,10 @@ namespace AmdgpuWddmControl
             d.ShowUsbBiosHint = d.IsUsbMedia;
 
             d.BootedViaNagiEfi = snap.TpmWitnessConfirmed;
-            // Witness state is known whenever it was confirmed OR read/absent without an admin-permission refusal.
-            d.BootWitnessKnown = snap.TpmWitnessConfirmed || snap.TpmWitnessAvailable || !snap.TpmWitnessNeedsAdmin;
+            // Witness state is known when confirmed, or when Pre-OS TPM is enabled and witness was not blocked by admin rights.
+            // If Pre-OS TPM is disabled, absence of TPM witness does not imply the stage was bypassed; fall through to order check.
+            d.BootWitnessKnown = snap.TpmWitnessConfirmed ||
+                                 (snap.PreOsTpmEnabled && (snap.TpmWitnessAvailable || !snap.TpmWitnessNeedsAdmin));
 
             var bo = snap.BootOrder;
             if (bo != null && bo.Readable && bo.Entries != null && bo.Entries.Count > 0)
@@ -710,8 +719,13 @@ namespace AmdgpuWddmControl
 
         public static bool TryParseBackup(string json, out BootOrderBackup backup)
         {
+            return TryParseTrustedBackup(json, true, out backup);
+        }
+
+        public static bool TryParseTrustedBackup(string json, bool isTrustedOwner, out BootOrderBackup backup)
+        {
             backup = null;
-            if (string.IsNullOrWhiteSpace(json)) return false;
+            if (!isTrustedOwner || string.IsNullOrWhiteSpace(json)) return false;
             try
             {
                 var parsed = new JavaScriptSerializer().Deserialize<BootOrderBackup>(json);
@@ -826,6 +840,12 @@ namespace AmdgpuWddmControl
                 return res;
             }
 
+            var run = bcd.Run(bcdArgs);
+            if (run == null || run.ExitCode != 0)
+            {
+                res.Refusal = "bcdedit failed (exit " + (run == null ? -1 : run.ExitCode).ToString(CultureInfo.InvariantCulture) + ")";
+                return res;
+            }
             if (saveBackup != null)
             {
                 saveBackup(new BootOrderBackup
@@ -834,13 +854,6 @@ namespace AmdgpuWddmControl
                     SavedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
                     DisplayOrder = new List<string>(current)
                 });
-            }
-
-            var run = bcd.Run(bcdArgs);
-            if (run == null || run.ExitCode != 0)
-            {
-                res.Refusal = "bcdedit failed (exit " + (run == null ? -1 : run.ExitCode).ToString(CultureInfo.InvariantCulture) + ")";
-                return res;
             }
             res.Ok = true;
             res.Mutated = true;
@@ -914,6 +927,12 @@ namespace AmdgpuWddmControl
                 return res;
             }
 
+            var run = bcd.Run(bcdArgs);
+            if (run == null || run.ExitCode != 0)
+            {
+                res.Refusal = "bcdedit failed (exit " + (run == null ? -1 : run.ExitCode).ToString(CultureInfo.InvariantCulture) + ")";
+                return res;
+            }
             if (saveBackup != null)
             {
                 saveBackup(new BootOrderBackup
@@ -922,13 +941,6 @@ namespace AmdgpuWddmControl
                     SavedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
                     DisplayOrder = new List<string>(current)
                 });
-            }
-
-            var run = bcd.Run(bcdArgs);
-            if (run == null || run.ExitCode != 0)
-            {
-                res.Refusal = "bcdedit failed (exit " + (run == null ? -1 : run.ExitCode).ToString(CultureInfo.InvariantCulture) + ")";
-                return res;
             }
             res.Ok = true;
             res.Mutated = true;

@@ -175,6 +175,10 @@ namespace AmdgpuWddmControl
 
         public static string BootOrderBackupPath { get { return Path.Combine(StateOverride ?? ControlDirectory, "boot-order-backup.json"); } }
 
+        internal static bool HasStateOverride { get { return StateOverride != null; } }
+
+        internal static bool IsTrustedControlFile(string path) { return Trusted(path); }
+
         // True when a setter run of THIS boot could not flush or verify its writes (cu-unflushed.json).
         static bool CuUnflushedThisBoot()
         {

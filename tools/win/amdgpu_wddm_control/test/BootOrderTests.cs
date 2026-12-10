@@ -100,16 +100,42 @@ static partial class UnitTests
         Check(parsedJa.Readable && parsedJa.Entries.Count == 2 && parsedJa.Entries[1].IsNagiEfi,
             "boot-order: Japanese localized output parses cleanly");
 
+        // 3b. Parser tests: multi-word localized key and non-matching header line before continuation.
+        string multiWordLocalized =
+            "Menedzer rozruchu oprogramowania\n" +
+            "--------------------------------\n" +
+            "identyfikator           {fwbootmgr}\n" +
+            "kolejnosc wyswietlania  " + nagiId + "\n" +
+            "                        {bootmgr}\n" +
+            "Unmatched single-space line\n" +
+            "                        " + usbId + "\n\n" +
+            "Wpis oprogramowania\n" +
+            "-------------------\n" +
+            "identyfikator           " + nagiId + "\n" +
+            "sciezka pliku           \\EFI\\BC250\\bc250-stage.efi\n" +
+            "opis                    BC-250 EFI Stage\n";
+
+        var parsedMultiWord = BootOrder.ParseBcdOutput(multiWordLocalized, null, true);
+        Check(parsedMultiWord.Readable && parsedMultiWord.Entries.Count == 2 &&
+              parsedMultiWord.Entries[0].Id == nagiId && parsedMultiWord.Entries[1].Id == "{bootmgr}",
+            "boot-order: multi-word localized key parses cleanly and non-matching line resets continuation");
+
         // Empty / corrupt input fails safely without throwing.
         Check(!BootOrder.ParseBcdOutput(null, null, false).Readable, "boot-order: null output rejected");
         Check(!BootOrder.ParseBcdOutput("", "   \r\n", false).Readable, "boot-order: empty output rejected");
         Check(!BootOrder.ParseBcdOutput("not a valid bcd dump\nrandom text", null, false).Readable, "boot-order: corrupt output rejected");
 
-        // Entry with missing description uses G-NOINT-safe fallback and never leaks raw GUID.
+        // Entry with missing, GUID, or .efi path description uses G-NOINT-safe fallback and never leaks raw GUID/path.
         var noDescEntry = new BootOrderEntry { Id = usbId, Description = null };
         string fallbackName = BootOrder.EntryDisplayName(noDescEntry, 3);
         Check(!fallbackName.Contains("bbbbbbbb") && !PlainWords.Findings(new[] { fallbackName }).Any(),
             "boot-order: missing description uses G-NOINT-safe fallback (" + fallbackName + ")");
+        var upperGuidDesc = new BootOrderEntry { Id = usbId, Description = usbId.ToUpperInvariant() };
+        Check(!BootOrder.EntryDisplayName(upperGuidDesc, 3).Contains("BBBBBBBB"),
+            "boot-order: uppercase GUID in description falls back safely");
+        var efiPathDesc = new BootOrderEntry { Id = usbId, Description = @"\EFI\Boot\bootx64.efi" };
+        Check(BootOrder.EntryDisplayName(efiPathDesc, 3).IndexOf(".efi", StringComparison.OrdinalIgnoreCase) < 0,
+            "boot-order: .efi path in description falls back safely");
 
         // 4. Pure immutable reorder operations: MoveUp, MoveDown, PromoteNagiEfiFirst.
         var orig = parsedEn.Entries.ToList();
@@ -169,6 +195,8 @@ static partial class UnitTests
             "{bootmgr} && calc.exe",
             nagiId + "; /delete {bootmgr}",
             "{bootmgr}\n/delete {bootmgr}",
+            nagiId + "\n",
+            "{bootmgr}\n",
             " {bootmgr}",
             "{bootmgr} ",
             "\"{bootmgr}\"",
@@ -204,6 +232,7 @@ static partial class UnitTests
         {
             ReadOk = true,
             StageInstalled = true,
+            PreOsTpmEnabled = true,
             MediaRoute = "gpt-nvme",
             BootRoute = "needs-repair",
             TpmWitnessAvailable = true,
@@ -213,6 +242,38 @@ static partial class UnitTests
         var diagNotBooted = BootOrder.Diagnose(stagedNotBooted);
         Equal(BootOrderReminderKind.NotBootedViaNagi, diagNotBooted.Reminder, "boot-order: staged + not booted via Nagi -> NotBootedViaNagi");
         Check(diagNotBooted.ShowHomeReminder && !diagNotBooted.ShowUsbBiosHint, "boot-order: NVMe mismatch shows Home reminder without USB hint");
+
+        // Pre-OS TPM disabled suppresses NotBootedViaNagi false positive and falls through to NotFirstInOrder / None.
+        var noTpmFirst = new EfiStageSnapshot
+        {
+            ReadOk = true,
+            StageInstalled = true,
+            PreOsTpmEnabled = false,
+            MediaRoute = "gpt-nvme",
+            BootRoute = "stage-permanent",
+            TpmWitnessAvailable = false,
+            TpmWitnessConfirmed = false,
+            BootOrder = parsedPl
+        };
+        var diagNoTpmFirst = BootOrder.Diagnose(noTpmFirst);
+        Equal(BootOrderReminderKind.None, diagNoTpmFirst.Reminder, "boot-order: PreOsTpmEnabled=false + Nagi #1 suppresses NotBootedViaNagi false positive");
+        Check(!diagNoTpmFirst.ShowHomeReminder, "boot-order: PreOsTpmEnabled=false + Nagi #1 hides Home reminder");
+
+        var noTpmNotFirst = new EfiStageSnapshot
+        {
+            ReadOk = true,
+            StageInstalled = true,
+            PreOsTpmEnabled = false,
+            MediaRoute = "gpt-nvme",
+            BootRoute = "needs-repair",
+            NeedsRouteRepair = true,
+            TpmWitnessAvailable = false,
+            TpmWitnessConfirmed = false,
+            BootOrder = parsedEn
+        };
+        var diagNoTpmNotFirst = BootOrder.Diagnose(noTpmNotFirst);
+        Equal(BootOrderReminderKind.NotFirstInOrder, diagNoTpmNotFirst.Reminder, "boot-order: PreOsTpmEnabled=false + Nagi not #1 falls through to NotFirstInOrder");
+        Check(diagNoTpmNotFirst.ShowHomeReminder, "boot-order: PreOsTpmEnabled=false + Nagi not #1 shows Home reminder");
 
         var healthySnap = new RecoverySnapshot
         {
@@ -252,6 +313,7 @@ static partial class UnitTests
         {
             ReadOk = true,
             StageInstalled = true,
+            PreOsTpmEnabled = true,
             MediaRoute = "mbr-usb",
             BootRoute = "usb-default",
             TpmWitnessAvailable = true,
@@ -284,6 +346,9 @@ static partial class UnitTests
         Equal("2026-12-10T15:00:00Z", backupOut.SavedUtc, "boot-order: backup timestamp preserved");
         Check(backupOut.DisplayOrder.SequenceEqual(new[] { "{bootmgr}", nagiId, usbId }), "boot-order: backup IDs normalized and preserved");
         BootOrderBackup badBackup;
+        Check(!BootOrder.TryParseTrustedBackup(backupJson, false, out badBackup), "boot-order: untrusted owner backup rejected");
+        Check(BootOrder.TryParseTrustedBackup(backupJson, true, out badBackup) && badBackup != null, "boot-order: trusted owner backup accepted");
+        Check(!BootOrder.TryParseTrustedBackup("{\"Schema\":1,\"DisplayOrder\":[\"{bootmgr} & calc\"]}", true, out badBackup), "boot-order: tampered trusted backup rejected");
         Check(!BootOrder.TryParseBackup("{\"Schema\":2,\"DisplayOrder\":[\"{bootmgr}\"]}", out badBackup), "boot-order: backup rejects wrong schema");
         Check(!BootOrder.TryParseBackup("{\"Schema\":1,\"DisplayOrder\":[\"{bootmgr} & calc\"]}", out badBackup), "boot-order: backup rejects injection");
         Check(!BootOrder.TryParseBackup("not json", out badBackup), "boot-order: backup rejects corrupt JSON");
@@ -333,9 +398,22 @@ static partial class UnitTests
             "displayorder            " + nagiId + "\r\n" +
             "                        {bootmgr}\r\n" +
             "                        " + linuxId + "\r\n";
+
+        // Failed bcd.Run during RestoreOrder must NOT overwrite the existing backup.
+        BootOrderBackup overwrittenOnFail = null;
+        var failingBcd = new DelegateBcdRunner(a =>
+        {
+            if (a == "/enum {fwbootmgr}" || a == "/enum firmware") return new EfiBcdRun { ExitCode = 0, Output = liveFw };
+            return new EfiBcdRun { ExitCode = 1, Output = "Access is denied." };
+        });
+        var failedRestore = BootOrder.RestoreOrder(savedBackup, failingBcd, b => overwrittenOnFail = b, false);
+        Check(!failedRestore.Ok && !failedRestore.Mutated && overwrittenOnFail == null,
+            "boot-order: failed RestoreOrder preserves existing backup intact");
+
         calls.Clear();
-        var restoreRes = BootOrder.RestoreOrder(savedBackup, fakeBcd, null, false);
-        Check(restoreRes.Ok && restoreRes.Mutated, "boot-order: RestoreOrder succeeds");
+        BootOrderBackup postRestoreBackup = null;
+        var restoreRes = BootOrder.RestoreOrder(savedBackup, fakeBcd, b => postRestoreBackup = b, false);
+        Check(restoreRes.Ok && restoreRes.Mutated && postRestoreBackup != null, "boot-order: RestoreOrder succeeds and updates backup only after success");
         Check(calls.Contains("/set {fwbootmgr} displayorder {bootmgr} " + nagiId + " " + linuxId),
             "boot-order: RestoreOrder puts saved order back and preserves newly added entries");
         Check(!BootOrder.RestoreOrder(null, fakeBcd, null, false).Ok, "boot-order: RestoreOrder refuses missing backup");

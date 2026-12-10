@@ -6,7 +6,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Management;
+using System.Security.AccessControl;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text;
 using AmdgpuWddm;
 
@@ -271,8 +273,10 @@ namespace AmdgpuWddmControl
             {
                 string path = RecoveryProbe.BootOrderBackupPath;
                 if (!File.Exists(path)) return null;
+                bool trusted = RecoveryProbe.HasStateOverride || RecoveryProbe.IsTrustedControlFile(path);
+                if (!trusted) return null;
                 BootOrderBackup parsed;
-                return BootOrder.TryParseBackup(File.ReadAllText(path, Encoding.UTF8), out parsed) ? parsed : null;
+                return BootOrder.TryParseTrustedBackup(File.ReadAllText(path, Encoding.UTF8), trusted, out parsed) ? parsed : null;
             }
             catch (Exception) { return null; }
         }
@@ -281,14 +285,27 @@ namespace AmdgpuWddmControl
         {
             if (backup == null) return;
             string path = RecoveryProbe.BootOrderBackupPath;
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (!RecoveryProbe.HasStateOverride)
+            {
+                RecoveryRunner.PrepareDirectory();
+            }
+            else
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            }
             string json = BootOrder.SerializeBackup(backup);
             string tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
             File.WriteAllText(tmp, json, new UTF8Encoding(false));
             try
             {
-                if (File.Exists(path)) File.Replace(tmp, path, null);
+                if (!RecoveryProbe.HasStateOverride)
+                {
+                    var owner = new FileSecurity();
+                    owner.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+                    File.SetAccessControl(tmp, owner);
+                }
+                if (File.Exists(path)) File.Replace(tmp, path, null, true);
                 else File.Move(tmp, path);
             }
             catch (Exception)
@@ -366,12 +383,18 @@ namespace AmdgpuWddmControl
         {
             try
             {
-                var inP = bcdObj.GetMethodParameters("GetElement");
-                inP["Type"] = elementType;
-                var outP = bcdObj.InvokeMethod("GetElement", inP, null);
-                if (outP == null || !Convert.ToBoolean(outP["ReturnValue"], CultureInfo.InvariantCulture)) return null;
-                var elem = outP["Element"] as ManagementBaseObject;
-                return elem == null ? null : elem["Ids"] as string[];
+                using (var inP = bcdObj.GetMethodParameters("GetElement"))
+                {
+                    inP["Type"] = elementType;
+                    using (var outP = bcdObj.InvokeMethod("GetElement", inP, null))
+                    {
+                        if (outP == null || !Convert.ToBoolean(outP["ReturnValue"], CultureInfo.InvariantCulture)) return null;
+                        using (var elem = outP["Element"] as ManagementBaseObject)
+                        {
+                            return elem == null ? null : elem["Ids"] as string[];
+                        }
+                    }
+                }
             }
             catch (Exception) { return null; }
         }
@@ -380,12 +403,18 @@ namespace AmdgpuWddmControl
         {
             try
             {
-                var inP = bcdObj.GetMethodParameters("GetElement");
-                inP["Type"] = elementType;
-                var outP = bcdObj.InvokeMethod("GetElement", inP, null);
-                if (outP == null || !Convert.ToBoolean(outP["ReturnValue"], CultureInfo.InvariantCulture)) return null;
-                var elem = outP["Element"] as ManagementBaseObject;
-                return elem == null ? null : elem["String"] as string;
+                using (var inP = bcdObj.GetMethodParameters("GetElement"))
+                {
+                    inP["Type"] = elementType;
+                    using (var outP = bcdObj.InvokeMethod("GetElement", inP, null))
+                    {
+                        if (outP == null || !Convert.ToBoolean(outP["ReturnValue"], CultureInfo.InvariantCulture)) return null;
+                        using (var elem = outP["Element"] as ManagementBaseObject)
+                        {
+                            return elem == null ? null : elem["String"] as string;
+                        }
+                    }
+                }
             }
             catch (Exception) { return null; }
         }

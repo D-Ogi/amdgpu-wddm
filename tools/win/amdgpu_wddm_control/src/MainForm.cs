@@ -413,7 +413,7 @@ namespace AmdgpuWddmControl
             if (at != 0) _content.AutoScrollPosition = Point.Empty;
             if (page == "graphics" && TuningAnchor(anchor)) _tuningOpen = true;
             _page = page;
-            _anchors.Clear(); _live.Clear();
+            _anchors.Clear(); _live.Clear(); _bootOrderRows.Clear();
             _content.SuspendLayout();
             var old = _content.Controls.Cast<Control>().ToList();
             _content.Controls.Clear();
