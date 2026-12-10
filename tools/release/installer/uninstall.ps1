@@ -24,6 +24,7 @@ if ($RestoreSystemTuning -and $KeepSystemTuning) { throw 'Choose either -Restore
 . (Join-Path $here 'state-lifecycle.ps1')
 . (Join-Path $here 'rocm-venvs.ps1')
 . (Join-Path $here 'efi-stage.ps1')
+. (Join-Path $here 'tpm-servicer.ps1')
 $script:DryRunMode = [bool]$DryRun
 # Host tests only: a dry run can read its installer state from a test folder (as install.ps1).
 if ($DryRun -and $env:AMDGPU_WDDM_TEST_STATE_DIR) {
@@ -334,6 +335,26 @@ Invoke-Change "remove the bc250kmd service entry and its settings in $serviceKey
     # SCM owns S and Parameters lifetime. The verified protected final archive and
     # independent original board record remain under DriverData after deletion.
 } | Out-Null
+
+Write-Step 'TPM servicer'
+$tpmUninstDesc = 'stop and remove Bc250TpmCore service and tpmserv.inf driver package (preserving %ProgramData%\BC250\tpm and \EFI\BC250\tpm)'
+$tpmUninst = $null
+if ($DryRun) {
+    [void](Invoke-Change $tpmUninstDesc { })
+    $tpmUninst = Uninstall-TpmServicer -DryRun
+} else {
+    $tpmUninst = Invoke-Change $tpmUninstDesc {
+        Uninstall-TpmServicer
+    }
+}
+if ($tpmUninst) {
+    if (@($tpmUninst.removed_packages).Count -or @($tpmUninst.removed_devnodes).Count) {
+        Write-Info "TPM servicer removed: driver package(s)=$(@($tpmUninst.removed_packages) -join ','), devnode(s)=$(@($tpmUninst.removed_devnodes) -join ','); TPM state preserved"
+    } else {
+        Write-Info 'TPM servicer: no active tpmserv package or devnode found; TPM state preserved'
+    }
+    foreach ($tw in @($tpmUninst.warnings)) { Write-Warn2 "TPM servicer uninstall: $tw" }
+}
 
 Write-Step 'Files'
 if ($state -and $state.PSObject.Properties['adl_path_entries'] -and @($state.adl_path_entries).Count) {

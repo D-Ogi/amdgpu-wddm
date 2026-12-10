@@ -314,8 +314,12 @@ function Get-EffectiveTpmDryRun {
 }
 
 # Safely disables Bc250TpmCore (preventing SCM failure recovery respawn), stops it, waits up to
-# WaitSeconds, and falls back to Stop-Process -Name tpmcored -Force. Returns prior state so the
+# WaitSeconds, and falls back to terminating the tpmcored process if needed. Returns prior state so the
 # caller can restore Automatic after Copy-TreeSafe.
+function Stop-TpmCoreProcessDefault {
+    Stop-Process -Name $script:TpmCoreProcessName -Force -ErrorAction SilentlyContinue
+}
+
 function Stop-TpmCoreServiceForUpdate {
     param(
         [switch]$DryRun,
@@ -328,7 +332,7 @@ function Stop-TpmCoreServiceForUpdate {
     $effectiveDryRun = Get-EffectiveTpmDryRun ([bool]$DryRun)
     $svcReader = if ($null -ne $GetServiceState) { $GetServiceState } else { { param($n) Get-LiveTpmServiceState -ServiceName $n } }
     $scRunner = if ($null -ne $RunSc) { $RunSc } else { { param([string[]]$a) Invoke-TpmSc -Arguments $a } }
-    $procStopper = if ($null -ne $StopProcess) { $StopProcess } else { { param($name) Stop-Process -Name $name -Force -ErrorAction SilentlyContinue } }
+    $procStopper = if ($null -ne $StopProcess) { $StopProcess } else { { param($name) Stop-TpmCoreProcessDefault } }
     $sleeper = if ($null -ne $SleepMs) { $SleepMs } else { { param([int]$ms) Start-Sleep -Milliseconds $ms } }
 
     $svc = & $svcReader $script:TpmCoreServiceName
@@ -559,7 +563,7 @@ function Uninstall-TpmServicer {
     $effectiveDryRun = Get-EffectiveTpmDryRun ([bool]$DryRun)
     $svcReader = if ($null -ne $GetServiceState) { $GetServiceState } else { { param($n) Get-LiveTpmServiceState -ServiceName $n } }
     $scRunner = if ($null -ne $RunSc) { $RunSc } else { { param([string[]]$a) Invoke-TpmSc -Arguments $a } }
-    $procStopper = if ($null -ne $StopProcess) { $StopProcess } else { { param($name) Stop-Process -Name $name -Force -ErrorAction SilentlyContinue } }
+    $procStopper = if ($null -ne $StopProcess) { $StopProcess } else { { param($name) Stop-TpmCoreProcessDefault } }
     $sleeper = if ($null -ne $SleepMs) { $SleepMs } else { { param([int]$ms) Start-Sleep -Milliseconds $ms } }
     $storeReader = if ($null -ne $ReadDriverStore) { $ReadDriverStore } else {
         {

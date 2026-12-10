@@ -48,7 +48,18 @@ Check ((@($legacyEfi) -join ',') -ceq 'd3d12,desktop,d3d11,vulkan,wow64,tools,sy
 $onlyEfi = Get-InstallPayloadDirs -DriverStoreUmd $true -HasSystemTuning $false -HasControl $false -HasEfi $true
 Check ((@($onlyEfi) -join ',') -ceq 'tools,efi') "DriverStore layout with efi alone gives tools, efi (got $(@($onlyEfi) -join ','))"
 
-foreach ($set in @(, $store) + @(, $legacy) + @(, $storeEfi) + @(, $legacyEfi)) {
+$storeEfiTpm = Get-InstallPayloadDirs -DriverStoreUmd $true -HasSystemTuning $true -HasControl $true -HasEfi $true -HasTpm $true
+Check ($storeEfiTpm -is [array]) 'the DriverStore layout with efi and tpm gives a list'
+Check ((@($storeEfiTpm) -join ',') -ceq 'tools,system-tuning,control,efi,tpm') "DriverStore layout with efi and tpm gives tools, system-tuning, control, efi, tpm (got $(@($storeEfiTpm) -join ','))"
+
+$onlyTpm = Get-InstallPayloadDirs -DriverStoreUmd $true -HasSystemTuning $false -HasControl $false -HasTpm $true
+Check ((@($onlyTpm) -join ',') -ceq 'tools,tpm') "DriverStore layout with tpm alone gives tools, tpm (got $(@($onlyTpm) -join ','))"
+
+$legacyTpm = Get-InstallPayloadDirs -DriverStoreUmd $false -HasSystemTuning $true -HasControl $true -HasEfi $true -HasTpm $true
+Check ((@($legacyTpm) -join ',') -ceq 'd3d12,desktop,d3d11,vulkan,wow64,tools,system-tuning,control,efi,tpm') `
+    "legacy layout with efi and tpm appends efi, tpm (got $(@($legacyTpm) -join ','))"
+
+foreach ($set in @(, $store) + @(, $legacy) + @(, $storeEfi) + @(, $legacyEfi) + @(, $storeEfiTpm) + @(, $onlyTpm) + @(, $legacyTpm)) {
     foreach ($d in $set) {
         Check ($d -cnotmatch '[\\/]' -and $d.Length -gt 0) "'$d' is a directory name, not a path"
         $joined = Join-Path 'C:\p\files\payload' $d
