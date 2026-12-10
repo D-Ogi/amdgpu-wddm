@@ -5,6 +5,7 @@
 #   pwsh driver\kmd\test\run_vidpn_flip.ps1 -Mutation all          (every negative control, each must fail)
 #   pwsh driver\kmd\test\run_vidpn_flip.ps1 -Mutation end-in-faulting
 #   pwsh driver\kmd\test\run_vidpn_flip.ps1 -Lab [-Mutation all]  (the lab flavour: the witnesses and their controls)
+#   pwsh driver\kmd\test\run_vidpn_flip.ps1 -Mutation all -MaxParallel 4
 #
 # -Mutation changes one rule in a COPY of the extracted source, never the tree, and the test must then fail with a
 # FAIL line. A changed rule keeps every static function in use, so that /W4 /WX still compiles it. A mutation whose
@@ -44,7 +45,8 @@ param(
                  'mpo3-scaled-selector-skipped', 'mpo3-scaled-presentid-lost',
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
                  'group-post-ignored', 'group-source-ignored')][string]$Mutation = '',
-    [switch]$Lab
+    [switch]$Lab,
+    [ValidateRange(0, 32)][int]$MaxParallel = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -309,9 +311,16 @@ $planeMutations = [ordered]@{
         why = 'the scaled flip reports another PresentId instead of the one Windows queued' }
 }
 $flavour = @('-Wno-multichar', "/I$repo\driver\kmd\test", "/I$repo\driver\shim\dml201")
-# Both flavours link the actual scaled-plane rule and scaler tables.
-[string[]]$planeSources = @("$repo\driver\kmd\dcn_plane.c", "$repo\driver\kmd\dcn_scale.c", "$repo\driver\shim\bc250_scaler_buffer.c",
-                          "$repo\driver\shim\bc250_scaler_filter.c", "$repo\driver\kmd\display_io.c", "$repo\driver\kmd\edid.c")
+# Both flavours link the actual translation, scaled-plane rule, scaler tables, display I/O and EDID sources.
+[string[]]$sharedSources = @(
+    "$repo\driver\kmd\dcn_translate.c",
+    "$repo\driver\kmd\dcn_plane.c",
+    "$repo\driver\kmd\dcn_scale.c",
+    "$repo\driver\shim\bc250_scaler_buffer.c",
+    "$repo\driver\shim\bc250_scaler_filter.c",
+    "$repo\driver\kmd\display_io.c",
+    "$repo\driver\kmd\edid.c"
+)
 if ($Lab) {
     $flavour += '/DAMDGPU_WDDM_LAB_FLAVOUR=1'
     $mutations = $labMutations
@@ -325,53 +334,207 @@ $cl = Join-Path $Root 'toolchain\llvm-23.1.4-win64\bin\clang-cl.exe'
 if ($LASTEXITCODE) { throw 'Explicit clang-cl unavailable' }
 $sdk = "$Root\toolchain\nuget\microsoft.windows.sdk.cpp\c"
 $libs = "$Root\toolchain\nuget\microsoft.windows.sdk.cpp.x64\c"
-New-Item -ItemType Directory -Force $Out | Out-Null
-$env:TEMP = "$Root\scratch\tmp"; $env:TMP = $env:TEMP
+$tempDir = "$Root\scratch\tmp"
+New-Item -ItemType Directory -Force $Out, $tempDir | Out-Null
+$env:TEMP = $tempDir; $env:TMP = $tempDir
 & python "$PSScriptRoot\generate_vidpn_flip_test.py" --source $Source --out "$Out\vidpn_flip_actual.c"
 if ($LASTEXITCODE -ne 0) { throw 'Source extraction failed' }
 
-# Builds and runs the test from the extracted file $Actual; returns the exit code and the output.
+$names = @()
+$actual = ''
+$workItems = @()
+if ($Mutation) {
+    $names = if ($Mutation -eq 'all') { @($mutations.Keys) } else { @($Mutation) }
+    $actual = [IO.File]::ReadAllText("$Out\vidpn_flip_actual.c")
+    foreach ($name in $names) {
+        $m = $mutations[$name]
+        $count = ([regex]::Matches($actual, [regex]::Escape($m.find))).Count
+        if ($count -ne 1) { throw "mutation ${name}: its text occurs $count times in the extracted source, not once" }
+        $workItems += [pscustomobject]@{
+            Index = $workItems.Count
+            Name  = $name
+            Find  = $m.find
+            With  = $m.with
+            Why   = $m.why
+            Dir   = Join-Path $Out "mutation-$name"
+        }
+    }
+}
+
 # /wd4201: the fixture declares DXGK_SETVIDPNSOURCEADDRESS_FLAGS, DXGK_FAULT_ERROR_CODE and the notification's union
 # the way the WDK declares them, nameless, because the extracted driver source reads them that way. That is the same
 # nonstandard extension driver\kmd\build.ps1 turns off for the WDK's own headers, and for the same reason.
-function Invoke-VidPnFlip([string]$Dir, [string]$Actual) {
-    $obj = Join-Path $Dir 'obj'
-    New-Item -ItemType Directory -Force $Dir, $obj | Out-Null
-    Remove-Item "$obj\*.obj" -Force -ErrorAction SilentlyContinue
-    # Intentional rule removal uses x && !x to keep variables in use. Require
-    # runtime rejection of these mutants, not a compiler-warning substitute.
-    [string[]]$mutationWarnings = @()
-    if ($Mutation) { $mutationWarnings = @('-Wno-tautological-negation-compare') }
-    & $cl @('/nologo', '/TC', '/W4', '/WX', '/wd4201', '/O2', '/MT', '-fuse-ld=lld') @mutationWarnings @flavour @("/I$repo\driver\kmd", "/I$repo\driver\contract", "/I$repo\third_party\linux-amdgpu",
-        "/I$($msvc.FullName)\include", "/I$sdk\Include\10.0.26100.0\ucrt", "/Fo$obj\", "/Fe$Dir\vidpn_flip_test.exe", $Actual,
-        "$repo\driver\kmd\dcn_translate.c") @planeSources @('/link', "/LIBPATH:$($msvc.FullName)\lib\x64", "/LIBPATH:$libs\ucrt\x64",
-        "/LIBPATH:$libs\um\x64") | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "Host build failed ($Dir)" }
-    $output = & "$Dir\vidpn_flip_test.exe"
-    return @{ Code = $LASTEXITCODE; Output = ($output -join "`n") }
+[string[]]$commonCompileArgs = @('/nologo', '/TC', '/W4', '/WX', '/wd4201', '/O2', '/MT') + $flavour + @(
+    "/I$repo\driver\kmd",
+    "/I$repo\driver\contract",
+    "/I$repo\third_party\linux-amdgpu",
+    "/I$($msvc.FullName)\include",
+    "/I$sdk\Include\10.0.26100.0\ucrt"
+)
+[string[]]$linkArgs = @(
+    '/link',
+    "/LIBPATH:$($msvc.FullName)\lib\x64",
+    "/LIBPATH:$libs\ucrt\x64",
+    "/LIBPATH:$libs\um\x64"
+)
+
+# Precompile the invariant driver sources once per run into a flavour-segregated directory.
+# Strict /W4 /WX stays intact here (never pass -Wno-tautological-negation-compare).
+$sharedObjDir = Join-Path $Out $(if ($Lab) { 'shared-obj-lab' } else { 'shared-obj-rel' })
+New-Item -ItemType Directory -Force $sharedObjDir | Out-Null
+Get-ChildItem -LiteralPath $sharedObjDir -Filter '*.obj' -ErrorAction SilentlyContinue | Remove-Item -Force
+[string[]]$sharedObjs = @($sharedSources | ForEach-Object {
+    Join-Path $sharedObjDir (([IO.Path]::GetFileNameWithoutExtension($_)) + '.obj')
+})
+& $cl @commonCompileArgs '/c' "/Fo$sharedObjDir\" @sharedSources | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "Shared host object build failed ($sharedObjDir)" }
+foreach ($sharedObj in $sharedObjs) {
+    if (-not (Test-Path -LiteralPath $sharedObj)) { throw "Missing shared host object: $sharedObj" }
 }
 
+# Builds and runs the test from the extracted file $Actual against the precompiled shared objects.
+function Invoke-VidPnFlip(
+    [string]$ClPath,
+    [string[]]$CompileArgs,
+    [string[]]$MutationWarnings,
+    [string[]]$SharedObjPaths,
+    [string[]]$LinkOptions,
+    [string]$Dir,
+    [string]$Actual,
+    [switch]$CaptureBuild
+) {
+    $obj = Join-Path $Dir 'obj'
+    New-Item -ItemType Directory -Force $Dir, $obj | Out-Null
+    Get-ChildItem -LiteralPath $obj -Filter '*.obj' -ErrorAction SilentlyContinue | Remove-Item -Force
+    $prevEap = $ErrorActionPreference
+    if ($CaptureBuild) {
+        $ErrorActionPreference = 'Continue'
+        $buildLines = & $ClPath @CompileArgs '-fuse-ld=lld' @MutationWarnings "/Fo$obj\" "/Fe$Dir\vidpn_flip_test.exe" $Actual @SharedObjPaths @LinkOptions 2>&1
+        $buildCode = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        $buildOutput = (@($buildLines | ForEach-Object { "$_" }) -join "`n").Trim()
+        if ($buildCode -ne 0) {
+            return @{ BuildOk = $false; BuildCode = $buildCode; BuildOutput = $buildOutput; Code = $buildCode; Output = '' }
+        }
+        $ErrorActionPreference = 'Continue'
+        $output = & "$Dir\vidpn_flip_test.exe" 2>&1 | ForEach-Object { "$_" }
+        $runCode = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        return @{ BuildOk = $true; BuildCode = 0; BuildOutput = $buildOutput; Code = $runCode; Output = ($output -join "`n") }
+    }
+    & $ClPath @CompileArgs '-fuse-ld=lld' @MutationWarnings "/Fo$obj\" "/Fe$Dir\vidpn_flip_test.exe" $Actual @SharedObjPaths @LinkOptions | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Host build failed ($Dir)" }
+    $ErrorActionPreference = 'Continue'
+    $output = & "$Dir\vidpn_flip_test.exe"
+    $runCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    return @{ BuildOk = $true; BuildCode = 0; BuildOutput = ''; Code = $runCode; Output = ($output -join "`n") }
+}
+
+# Intentional rule removal uses x && !x to keep variables in use. Require
+# runtime rejection of these mutants, not a compiler-warning substitute.
+[string[]]$mutationWarnings = if ($Mutation) { @('-Wno-tautological-negation-compare') } else { @() }
+
 if (-not $Mutation) {
-    $run = Invoke-VidPnFlip $Out "$Out\vidpn_flip_actual.c"
+    $run = Invoke-VidPnFlip -ClPath $cl -CompileArgs $commonCompileArgs -MutationWarnings $mutationWarnings `
+        -SharedObjPaths $sharedObjs -LinkOptions $linkArgs -Dir $Out -Actual "$Out\vidpn_flip_actual.c"
     Write-Output $run.Output
     exit $run.Code
 }
 
-$names = if ($Mutation -eq 'all') { @($mutations.Keys) } else { @($Mutation) }
-$actual = [IO.File]::ReadAllText("$Out\vidpn_flip_actual.c")
+$workerLimit = if ($MaxParallel -gt 0) { $MaxParallel } else { [Math]::Min(8, [Math]::Max(1, [Environment]::ProcessorCount)) }
+$effectiveParallel = [Math]::Min($workerLimit, [Math]::Max(1, $workItems.Count))
+
+if ($effectiveParallel -le 1) {
+    $results = @(foreach ($item in $workItems) {
+        try {
+            New-Item -ItemType Directory -Force $item.Dir | Out-Null
+            $mutPath = Join-Path $item.Dir 'vidpn_flip_actual.c'
+            [IO.File]::WriteAllText($mutPath, $actual.Replace($item.Find, $item.With))
+            $run = Invoke-VidPnFlip -ClPath $cl -CompileArgs $commonCompileArgs -MutationWarnings $mutationWarnings `
+                -SharedObjPaths $sharedObjs -LinkOptions $linkArgs -Dir $item.Dir -Actual $mutPath -CaptureBuild
+            [pscustomobject]@{
+                Index       = $item.Index
+                Name        = $item.Name
+                Why         = $item.Why
+                Dir         = $item.Dir
+                BuildOk     = $run.BuildOk
+                BuildCode   = $run.BuildCode
+                BuildOutput = $run.BuildOutput
+                RunCode     = $run.Code
+                RunOutput   = $run.Output
+            }
+        } catch {
+            [pscustomobject]@{
+                Index       = $item.Index
+                Name        = $item.Name
+                Why         = $item.Why
+                Dir         = $item.Dir
+                BuildOk     = $false
+                BuildCode   = -1
+                BuildOutput = $_.Exception.ToString()
+                RunCode     = -1
+                RunOutput   = ''
+            }
+        }
+    })
+} else {
+    $invokeFn = ${function:Invoke-VidPnFlip}.ToString()
+    $results = @($workItems | ForEach-Object -ThrottleLimit $effectiveParallel -Parallel {
+        $ErrorActionPreference = 'Stop'
+        $item = $_
+        try {
+            ${function:Invoke-VidPnFlip} = $using:invokeFn
+            New-Item -ItemType Directory -Force $item.Dir | Out-Null
+            $mutPath = Join-Path $item.Dir 'vidpn_flip_actual.c'
+            [IO.File]::WriteAllText($mutPath, ($using:actual).Replace($item.Find, $item.With))
+            $run = Invoke-VidPnFlip -ClPath $using:cl -CompileArgs $using:commonCompileArgs -MutationWarnings $using:mutationWarnings `
+                -SharedObjPaths $using:sharedObjs -LinkOptions $using:linkArgs -Dir $item.Dir -Actual $mutPath -CaptureBuild
+            [pscustomobject]@{
+                Index       = $item.Index
+                Name        = $item.Name
+                Why         = $item.Why
+                Dir         = $item.Dir
+                BuildOk     = $run.BuildOk
+                BuildCode   = $run.BuildCode
+                BuildOutput = $run.BuildOutput
+                RunCode     = $run.Code
+                RunOutput   = $run.Output
+            }
+        } catch {
+            [pscustomobject]@{
+                Index       = $item.Index
+                Name        = $item.Name
+                Why         = $item.Why
+                Dir         = $item.Dir
+                BuildOk     = $false
+                BuildCode   = -1
+                BuildOutput = $_.Exception.ToString()
+                RunCode     = -1
+                RunOutput   = ''
+            }
+        }
+    })
+}
+
+$ordered = @($results | Sort-Object Index)
+$buildFailures = @($ordered | Where-Object { -not $_.BuildOk })
+if ($buildFailures.Count -gt 0) {
+    $details = foreach ($f in $buildFailures) {
+        $header = "Host build failed for mutation $($f.Name) (exit $($f.BuildCode)) in $($f.Dir)"
+        if ($f.BuildOutput) { "$header`n$($f.BuildOutput)" } else { $header }
+    }
+    $fullError = $details -join "`n"
+    Write-Host $fullError
+    throw $fullError
+}
+
 $passed = @()
-foreach ($name in $names) {
-    $m = $mutations[$name]
-    $count = ([regex]::Matches($actual, [regex]::Escape($m.find))).Count
-    if ($count -ne 1) { throw "mutation ${name}: its text occurs $count times in the extracted source, not once" }
-    $dir = Join-Path $Out "mutation-$name"
-    New-Item -ItemType Directory -Force $dir | Out-Null
-    [IO.File]::WriteAllText("$dir\vidpn_flip_actual.c", $actual.Replace($m.find, $m.with))
-    $run = Invoke-VidPnFlip $dir "$dir\vidpn_flip_actual.c"
-    $failed = $run.Code -ne 0 -and $run.Output -match 'FAIL line'
-    $failLines = @($run.Output -split "`n" | Where-Object { $_ -match '^FAIL line' }).Count
-    Write-Output ("mutation {0}: {1}, {2} FAIL lines ({3})" -f $name, $(if ($failed) { 'caught' } else { 'NOT CAUGHT' }), $failLines, $m.why)
-    if (-not $failed) { $passed += $name }
+foreach ($res in $ordered) {
+    $failed = $res.RunCode -ne 0 -and $res.RunOutput -match 'FAIL line'
+    $failLines = @($res.RunOutput -split "`n" | Where-Object { $_ -match '^FAIL line' }).Count
+    Write-Output ("mutation {0}: {1}, {2} FAIL lines ({3})" -f $res.Name, $(if ($failed) { 'caught' } else { 'NOT CAUGHT' }), $failLines, $res.Why)
+    if (-not $failed) { $passed += $res.Name }
 }
 if ($passed.Count) { Write-Output "mutations not caught: $($passed -join ', ')"; exit 1 }
 Write-Output "vidpn flip mutations: $($names.Count) caught"
