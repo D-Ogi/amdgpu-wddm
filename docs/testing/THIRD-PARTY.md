@@ -31,7 +31,7 @@ and NOTICE in the package root).
 | `control\amdgpu_wddm_control.exe` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`tools/win/amdgpu_wddm_control`) |
 | `efi\bc250-stage.efi` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`tools/efi/stage`). Also links the libtpms and OpenSSL code of the next table |
 | `tpm\driver\tpmserv.sys`, `tpm\driver\tpmserv.inf` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`driver/tpm/filter`) |
-| `tpm\tpmcored.exe` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`driver/tpm/core`). Also links the libtpms and OpenSSL code of the next table |
+| `tpm\tpmcored.exe` | amdgpu-wddm `a34d1463256fe54fe4c97973bb79af4e827accaf` (`driver/tpm/core`). Also links the libtpms and OpenSSL code of the next table |
 | `tools\start-confirm.ps1`, `tools\start-confirm-core.ps1`, `tools\dwm-session.ps1`, `tools\release-witness.ps1`, `installer\*`, `*.cmd`, `cert\amdgpu-wddm-release.cer`, `kmd\bc250kmd.cat`, `tpm\driver\tpmserv.cat` | amdgpu-wddm (this release) |
 
 ## Third-party code in the package

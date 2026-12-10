@@ -3666,10 +3666,10 @@
       "component": "tpm-servicer",
       "path": "payload/tpm/tpmcored.exe",
       "source": "scratch/t39/release/set-39v4/artifacts/release/tpm-core-rel/tpmcored.exe",
-      "sha256": "36832A863EBE4DA5869A57943831AA1F415C4AC8E1C8549D2B8F413C871AE1DD",
+      "sha256": "FAFF40DE6E3E474B2EBE0B68E2E469E6B1AEDC854BB5C5BF5C20684CF88DDAD2",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "a34d1463256fe54fe4c97973bb79af4e827accaf",
         "recipe": "driver/tpm/core/build.ps1",
         "args": [
           "-Libtpms",
@@ -3691,18 +3691,18 @@
         ],
         "output": "tpmcored.exe"
       },
-      "size": 4914688,
-      "authenticode_sha256": "DE01DF3A2FF5585CC14514EB6CCEDF288367316B3129E662AF5053F2E6FF91C5",
+      "size": 4871680,
+      "authenticode_sha256": "BB5F15CC3E639F5C8410A92573569B410DC6B692747A3B7D20C4838976E4F04A",
       "flavour": "release"
     },
     {
       "component": "tpm-servicer",
       "path": "payload/tpm/tpmcored.exe",
       "source": "scratch/t39/release/set-39v4/artifacts/lab/tpm-core-lab/tpmcored.exe",
-      "sha256": "91D2C9ED194EFE373B3293873916CCAE457A8C289FC4364B9961969406BF886D",
+      "sha256": "39DF1B2A07021158764F4C74795DF1D53700B04D84D27AA97D28D3578DDC094E",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "a34d1463256fe54fe4c97973bb79af4e827accaf",
         "recipe": "driver/tpm/core/build.ps1",
         "args": [
           "-Libtpms",
@@ -3724,8 +3724,8 @@
         ],
         "output": "tpmcored.exe"
       },
-      "size": 4914688,
-      "authenticode_sha256": "A8947A4B7F001B6249718E1851939BEBE3BB7AD11C66C84C191A8E664F8B45D4",
+      "size": 4874240,
+      "authenticode_sha256": "5F692F289D7165FC5E8B3997825D81D3B4430844E21FEF4CD3A7C000F5EB2A30",
       "flavour": "lab"
     }
   ],
