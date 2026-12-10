@@ -334,6 +334,9 @@ tuning.title|mt|a1f6198e|Ajustes do Windows
 tuning.opt-in|mt|d229d14d|Aplicar ajustes opcionais do Windows
 tuning.details|mt|36ae26fb|Aplica configurações recomendadas para reduzir a atividade do Windows em segundo plano.
 tuning.restore|mt|3fb261c1|Revise cada configuração e restaure os valores salvos no Nagi Control App. A remoção também oferece restaurar as configurações de todo o computador.
+efi.title|mt|c33b9235|Nagi EFI
+efi.stage|mt|fa186b4a|Instalar Nagi EFI (TPM 2.0, Secure Boot, IOMMU)
+efi.stage.note|mt|50ec52a9|Inicia o Nagi EFI antes do Windows em unidades do sistema NVMe ou USB para ativar TPM 2.0, Secure Boot, IOMMU e todos os núcleos do processador.
 
 # ---- help cards (HelpCards.cs): a check the user fixes in Windows, in steps ----
 help.sac.title|mt|abf79205|Como desligar o Controle Inteligente de Aplicativos

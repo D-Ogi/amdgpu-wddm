@@ -102,6 +102,13 @@ namespace AmdgpuWddmSetup
             return bootLogo.HasValue ? new[] { bootLogo.Value ? "-BootLogo" : "-NoBootLogo" } : new string[0];
         }
 
+        // Nagi EFI pre-OS stage (TPM 2.0, Secure Boot, IOMMU, CKS): null passes no switch so a restart continuation
+        // preserves the earlier choice.
+        public static string[] EfiStageArguments(bool? efiStage)
+        {
+            return efiStage.HasValue ? new[] { efiStage.Value ? "-EfiStage" : "-NoEfiStage" } : new string[0];
+        }
+
         // The run that RunOnce starts after a restart (--continue) tells the engine that nobody asked for it (BD-359):
         // a verification of that run gets a second attempt and records only a pass, so one check that reads a state
         // of the logon that is not final yet cannot mark the installation as failed. The engine reads the switch only
@@ -114,7 +121,7 @@ namespace AmdgpuWddmSetup
         // The options the plan screen may carry, as string ids. They are choices between good outcomes, not
         // permissions: each has a default, and the Install button never waits for one (G-CONSENT allows exactly
         // these controls and no other).
-        public static readonly string[] PlanOptionIds = new[] { "tuning.opt-in", "shortcuts.start-menu", "shortcuts.desktop", "shortcuts.wallpaper", "shortcuts.boot-logo" };
+        public static readonly string[] PlanOptionIds = new[] { "tuning.opt-in", "efi.stage", "shortcuts.start-menu", "shortcuts.desktop", "shortcuts.wallpaper", "shortcuts.boot-logo" };
 
         // The options that are on when the screen opens: a person who installs the driver wants to find it
         // afterwards. The optional Windows tuning is not one of them.

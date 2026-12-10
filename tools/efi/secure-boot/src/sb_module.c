@@ -381,9 +381,12 @@ static void sb_module_run(struct stage *stage)
 {
 	int windows;
 	unsigned default_mode = stage->cfg.sb_mode == STAGE_SB_ENFORCE ? MODE_ENFORCE : MODE_AUDIT;
+	unsigned default_windows = stage->cfg.sb_windows == STAGE_SB_WINDOWS_ON ? WINDOWS_ON
+				   : stage->cfg.sb_windows == STAGE_SB_WINDOWS_OFF ? WINDOWS_OFF
+				   : WINDOWS_NONE;
 	sb_stage = stage;
 	mode = (int)stage_option_choice(&stage->options, "sb.mode", mode_names, 2u, default_mode);
-	windows = (int)stage_option_choice(&stage->options, "sb.windows", windows_names, WINDOWS_COUNT, WINDOWS_NONE);
+	windows = (int)stage_option_choice(&stage->options, "sb.windows", windows_names, WINDOWS_COUNT, default_windows);
 	if (windows == WINDOWS_OFF) {
 		/* The module reports "Secure Boot is off" and does not check: no database is read, and the hook is not put
 		 * in its place. The Secure Boot of the firmware verifies each image of this start. */

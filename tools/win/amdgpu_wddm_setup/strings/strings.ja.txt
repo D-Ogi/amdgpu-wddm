@@ -333,6 +333,9 @@ tuning.title|mt|a1f6198e|Windows の設定調整
 tuning.opt-in|mt|d229d14d|任意の Windows 設定調整を適用する
 tuning.details|mt|36ae26fb|Windows のバックグラウンド動作を減らす推奨設定を適用します。
 tuning.restore|mt|3fb261c1|Nagi Control App で個別の設定を確認し、保存した値を復元できます。アンインストール時にもコンピューター全体の設定を復元できます。
+efi.title|mt|c33b9235|Nagi EFI
+efi.stage|mt|fa186b4a|Nagi EFI をインストール (TPM 2.0、Secure Boot、IOMMU)
+efi.stage.note|mt|50ec52a9|NVMe または USB システムドライブで Windows の前に Nagi EFI を起動し、TPM 2.0、Secure Boot、IOMMU、および全 CPU コアを有効にします。
 
 # ---- help cards (HelpCards.cs) ----
 help.sac.title|mt|abf79205|スマート アプリ コントロールをオフにする方法

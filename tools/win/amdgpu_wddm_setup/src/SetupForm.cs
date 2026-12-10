@@ -54,6 +54,8 @@ namespace AmdgpuWddmSetup
         bool? _wallpaper;
         // The start-screen picture box of the same card, with the same rule (null: nothing stated).
         bool? _bootLogo;
+        // Nagi EFI pre-OS stage option on the plan screen (null: nothing stated).
+        bool? _efiStage;
         // True while the plan screen shown is the one that offers an install, with its options (G-SHORTCUT).
         bool _planOffersInstall;
         bool _restartLater;
@@ -103,6 +105,7 @@ namespace AmdgpuWddmSetup
             _desktopShortcut = args.DesktopShortcut;
             _wallpaper = args.Wallpaper;
             _bootLogo = args.BootLogo;
+            _efiStage = args.EfiStage;
             _smoke = smoke;
             _ownPackage = args.Package ?? DefaultPackage();
             _package = _ownPackage;
@@ -1092,6 +1095,13 @@ namespace AmdgpuWddmSetup
             tuning.Add(Ui.Label(Strings.T("tuning.details"), Theme.Small, Theme.Dim, tuning.Inner));
             tuning.Add(Ui.Label(Strings.T("tuning.restore"), Theme.Small, Theme.Dim, tuning.Inner));
 
+            var efi = Card(Strings.T("efi.title"), Icons.Shield);
+            var efiBox = Ui.Check(Strings.T("efi.stage"), efi.Inner);
+            efiBox.Checked = _efiStage ?? (d != null && d.EfiStage);
+            efiBox.CheckedChanged += (s, e) => { _efiStage = efiBox.Checked; };
+            efi.Add(efiBox);
+            efi.Add(Ui.Label(Strings.T("efi.stage.note"), Theme.Small, Theme.Dim, efi.Inner));
+
             // The bar flows right to left, so the first button added is the rightmost: the primary action takes the
             // place the eye and the mouse go to first, and the dismissive one stands away from it.
             go = AddButton(action == "upgrade" ? "plan.go.upgrade" : action == "repair" ? "plan.go.repair" : action == "resume" ? "plan.go.resume" : "plan.go.install", (s, e) => RunInstall(), true, true);
@@ -1349,6 +1359,7 @@ namespace AmdgpuWddmSetup
             args.AddRange(InstallFlow.ShortcutArguments(_startMenuShortcut, _desktopShortcut));
             args.AddRange(InstallFlow.WallpaperArguments(_wallpaper));
             args.AddRange(InstallFlow.BootLogoArguments(_bootLogo));
+            args.AddRange(InstallFlow.EfiStageArguments(_efiStage));
             if (_flow == "repair") args.Add("-Repair");
             args.AddRange(InstallFlow.ContinuationArguments(_flow));
             // Pressing Install is the consent, so the switches that used to carry a user's answer

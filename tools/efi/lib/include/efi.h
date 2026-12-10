@@ -73,7 +73,7 @@ struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
 	VOID *QueryMode;
 	VOID *SetMode;
 	VOID *SetAttribute;
-	VOID *ClearScreen;
+	EFI_STATUS (EFIAPI *ClearScreen)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This);
 	VOID *SetCursorPosition;
 	VOID *EnableCursor;
 	VOID *Mode;

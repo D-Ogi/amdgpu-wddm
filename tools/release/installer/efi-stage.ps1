@@ -187,6 +187,7 @@ function New-EfiStageOptions {
         [bool]$CoreUnlock = $true,
         [bool]$Acpi = $true,
         [bool]$PreOsTpm = $true,
+        [bool]$Iommu = $true,
         [string]$SbMode = 'audit',
         [string]$SbWindows = '0',
         [string]$ResetMethod = 'warm',
@@ -197,6 +198,7 @@ function New-EfiStageOptions {
     $o.CoreUnlock = $CoreUnlock
     $o.Acpi = $Acpi
     $o.PreOsTpm = $PreOsTpm
+    $o.Iommu = $Iommu
     if ($SbMode) { $o.SbMode = $SbMode }
     if ($SbWindows) { $o.SbWindows = $SbWindows }
     if ($ResetMethod) { $o.ResetMethod = $ResetMethod }
@@ -233,16 +235,32 @@ function Get-EfiStagePayload {
     $payload = New-Object AmdgpuWddm.EfiStagePayload
     $payload.Version = $(if ($Manifest -and $Manifest.PSObject.Properties['version'] -and $Manifest.version) { [string]$Manifest.version } else { 'local' })
     $payload.StageFilePath = $stagePath
+    $pkPath = Join-Path $dir 'pk.esl'
+    $kekPath = Join-Path $dir 'kek.esl'
     $dbPath = Join-Path $dir 'db.esl'
     $dbxPath = Join-Path $dir 'dbx.esl'
+    if (Test-Path -LiteralPath $pkPath -PathType Leaf) { $payload.PkEslPath = $pkPath }
+    if (Test-Path -LiteralPath $kekPath -PathType Leaf) { $payload.KekEslPath = $kekPath }
     if (Test-Path -LiteralPath $dbPath -PathType Leaf) { $payload.DbEslPath = $dbPath }
     if (Test-Path -LiteralPath $dbxPath -PathType Leaf) { $payload.DbxEslPath = $dbxPath }
+    $cipFiles = @(Get-ChildItem -LiteralPath $dir -Filter '{*}.cip' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+    if ($cipFiles.Count -eq 1) {
+        $payload.CksPolicyPath = $cipFiles[0].FullName
+        $payload.CksPolicyFileName = $cipFiles[0].Name
+    }
 
     if ($Manifest -and $Manifest.PSObject.Properties['files'] -and $Manifest.files -and -not $EfiStageDir) {
-        foreach ($entry in @(
-                @{ rel = 'payload/efi/bc250-stage.efi'; prop = 'StageSha256'; present = $true },
-                @{ rel = 'payload/efi/db.esl'; prop = 'DbEslSha256'; present = [bool]$payload.DbEslPath },
-                @{ rel = 'payload/efi/dbx.esl'; prop = 'DbxEslSha256'; present = [bool]$payload.DbxEslPath })) {
+        $manifestEntries = @(
+            @{ rel = 'payload/efi/bc250-stage.efi'; prop = 'StageSha256'; present = $true },
+            @{ rel = 'payload/efi/pk.esl'; prop = 'PkEslSha256'; present = [bool]$payload.PkEslPath },
+            @{ rel = 'payload/efi/kek.esl'; prop = 'KekEslSha256'; present = [bool]$payload.KekEslPath },
+            @{ rel = 'payload/efi/db.esl'; prop = 'DbEslSha256'; present = [bool]$payload.DbEslPath },
+            @{ rel = 'payload/efi/dbx.esl'; prop = 'DbxEslSha256'; present = [bool]$payload.DbxEslPath }
+        )
+        if ($payload.CksPolicyFileName) {
+            $manifestEntries += @{ rel = ('payload/efi/' + $payload.CksPolicyFileName); prop = 'CksPolicySha256'; present = $true }
+        }
+        foreach ($entry in $manifestEntries) {
             if (-not $entry.present) { continue }
             $rows = @($Manifest.files | Where-Object { ([string]$_.path).Replace('\', '/') -ceq $entry.rel })
             if ($rows.Count -eq 1 -and ([string]$rows[0].sha256) -match '^[0-9a-fA-F]{64}$') {
@@ -311,6 +329,8 @@ function Invoke-EfiStageInstall {
         [Parameter(Mandatory)]$Payload,
         $Options = $null,
         [bool]$EnableBootEntry = $false,
+        [bool]$EnableMbrUsbFallback = $false,
+        [bool]$InstallCksPolicy = $false,
         [bool]$EnrollKeys = $false,
         [string]$BitLockerMode = '',
         [bool]$DryRun = $false,
@@ -343,6 +363,7 @@ function Invoke-EfiStageInstall {
         esp_identity = $(if ($status.esp.Selected) { $status.esp.Selected.Identity.Format() } else { $null })
         firmware_kind = [string]$status.firmware.Kind
         layer1 = $null
+        cks_policy = $null
         layer2 = $null
         layer3 = $null
         refusal = $null
@@ -357,7 +378,10 @@ function Invoke-EfiStageInstall {
     if ($null -eq $bl) { $bl = New-LiveEfiBitLockerSuspender }
 
     # Determine if an active stage boot entry already exists (update then changes PCR 0).
-    $hasActiveStageEntry = [bool]($status.boot -and $status.boot.Readable -and $status.boot.StageEntry -and $status.files -and $status.files.StagePresent)
+    $hasActiveStageEntry = [bool](
+        ($status.boot -and $status.boot.Readable -and $status.boot.StageEntry -and $status.files -and $status.files.StagePresent) -or
+        ($status.files -and $status.files.MbrBootX64Staged)
+    )
 
     $l1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files(
         $status.esp.Selected.VolumeRoot, $Payload, $Options, $status.esp.MediaRoute,
@@ -366,6 +390,16 @@ function Invoke-EfiStageInstall {
     if (-not $l1.Ok) {
         $out.refusal = $l1.Refusal
         return $out
+    }
+
+    # Optional signed Custom Kernel Signers policy (.cip -> \EFI\Microsoft\Boot\CiPolicies\Active\).
+    if ($InstallCksPolicy -and $Payload.CksPolicyPath) {
+        $cksRes = [AmdgpuWddm.EfiStage]::ApplyCksPolicy($status.esp.Selected.VolumeRoot, $Payload, $effectiveDryRun)
+        $out.cks_policy = $cksRes
+        if (-not $cksRes.Ok) {
+            $out.refusal = $cksRes.Refusal
+            return $out
+        }
     }
 
     # Layer 3 (optional, consented): enroll Secure Boot keys on P6 firmware before Layer 2 checks db trust.
@@ -387,15 +421,22 @@ function Invoke-EfiStageInstall {
         }
     }
 
-    # Layer 2 (optional, consented): one-time boot entry on GPT NVMe (never NVRAM on MBR USB).
+    # Layer 2 (optional, consented): NVRAM one-time boot entry on GPT NVMe/GPT USB, or safe \EFI\Boot\bootx64.efi
+    # fallback on clean Windows MBR USB (zero NVRAM writes, refuses GRUB lab sticks).
     if ($EnableBootEntry) {
-        $bcd = $BcdRunner
-        if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
         $sig = $SignatureVerifier
         if ($null -eq $sig) { $sig = New-LiveStageSignatureVerifier -FirmwareProvider $FirmwareProvider }
-        $l2 = [AmdgpuWddm.EfiStage]::EnableBootEntryOneTime(
-            $status.esp.Selected.VolumeRoot, $status.esp.MediaRoute, $Options, $status.firmware,
-            $sig, $bcd, $bl, $BitLockerMode, $true, $effectiveDryRun)
+        if ($status.esp.MediaRoute -eq 'mbr-usb' -and $EnableMbrUsbFallback) {
+            $l2 = [AmdgpuWddm.EfiStage]::EnableMbrUsbBootLoader(
+                $status.esp.Selected.VolumeRoot, $Options, $status.firmware,
+                $sig, $bl, $BitLockerMode, $true, $effectiveDryRun)
+        } else {
+            $bcd = $BcdRunner
+            if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
+            $l2 = [AmdgpuWddm.EfiStage]::EnableBootEntryOneTime(
+                $status.esp.Selected.VolumeRoot, $status.esp.MediaRoute, $Options, $status.firmware,
+                $sig, $bcd, $bl, $BitLockerMode, $true, $effectiveDryRun)
+        }
         $out.layer2 = $l2
         if (-not $l2.Ok) {
             $out.refusal = $l2.Refusal
@@ -455,9 +496,13 @@ function Invoke-EfiStageRevert {
         $out.refusal = $espRes.Reason
         return $out
     }
-    $bcd = $BcdRunner
-    if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
-    $l2 = [AmdgpuWddm.EfiStage]::RemoveBootEntry($espRes.MediaRoute, $bcd, $effectiveDryRun)
+    if ($espRes.MediaRoute -eq 'mbr-usb') {
+        $l2 = [AmdgpuWddm.EfiStage]::RevertMbrUsbBootLoader($espRes.Selected.VolumeRoot, $effectiveDryRun)
+    } else {
+        $bcd = $BcdRunner
+        if ($null -eq $bcd) { $bcd = New-LiveEfiBcdRunner }
+        $l2 = [AmdgpuWddm.EfiStage]::RemoveBootEntry($espRes.MediaRoute, $bcd, $effectiveDryRun)
+    }
     $out.layer2 = $l2
     if (-not $l2.Ok) {
         $out.refusal = $l2.Refusal

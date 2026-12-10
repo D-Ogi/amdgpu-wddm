@@ -1793,6 +1793,7 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 			if (first_frame) {
 				stage_ui_render_canvas(&st, canvas);
 				if (EFI_ERROR(stage_ui_present(io->gop, canvas, strip, strip_rows, 1))) break;
+				res.gop_drawn = 1;
 				first_frame = 0;
 				last_finale = is_finale;
 			} else {
@@ -1852,7 +1853,8 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 		st.pulse_phase = 0u;
 		st.idle_elapsed_ms = 0u;
 		stage_ui_render_canvas(&st, canvas);
-		(void)stage_ui_present(io->gop, canvas, strip, strip_rows, 1);
+		if (!EFI_ERROR(stage_ui_present(io->gop, canvas, strip, strip_rows, 1)))
+			res.gop_drawn = 1;
 
 		for (;;) {
 			EFI_INPUT_KEY key;
@@ -2127,6 +2129,19 @@ static unsigned uefi_probe_cpu_threads(struct stage *stage)
 	return 0u;
 }
 
+void stage_ui_clear_console(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *con_out)
+{
+	if (gop != NULL && gop->Blt != NULL && gop->Mode != NULL && gop->Mode->Info != NULL &&
+	    gop->Mode->Info->HorizontalResolution > 0u && gop->Mode->Info->VerticalResolution > 0u) {
+		EFI_GRAPHICS_OUTPUT_BLT_PIXEL black = px_rgb(0u, 0u, 0u);
+		(void)gop->Blt(gop, &black, EfiBltVideoFill, 0u, 0u, 0u, 0u,
+			       gop->Mode->Info->HorizontalResolution,
+			       gop->Mode->Info->VerticalResolution, 0u);
+	}
+	if (con_out != NULL && con_out->ClearScreen != NULL)
+		(void)con_out->ClearScreen(con_out);
+}
+
 int stage_ui_run(struct stage *stage)
 {
 	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
@@ -2183,6 +2198,9 @@ int stage_ui_run(struct stage *stage)
 	memset(&res, 0, sizeof(res));
 	(void)stage_ui_run_session(&io, &stage->cfg, &effective, ui_enabled, splash_enabled,
 				   timeout_ms, NULL, &res);
+
+	if (res.gop_drawn)
+		stage_ui_clear_console(gop, stage->st->ConOut);
 
 	stage->ui_bypass_stage = res.bypass_stage;
 	stage->ui_needs_reset = res.needs_reset;

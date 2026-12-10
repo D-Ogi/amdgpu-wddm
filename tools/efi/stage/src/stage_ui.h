@@ -122,6 +122,7 @@ struct stage_ui_result {
 	int bypass_stage;		/* 1 when one-time Safe Boot (Bypass Stage) was confirmed */
 	int needs_reset;		/* 1 when CMOS split was changed or restored -> warm reset */
 	int cmos_restored;		/* 1 when Restore CMOS Backup succeeded */
+	int gop_drawn;			/* 1 when GOP framebuffer was drawn by the UI */
 };
 
 struct stage_ui_state {
@@ -219,6 +220,9 @@ int stage_ui_run_session(const struct stage_ui_io *io, struct stage_cfg *persist
 			 const struct stage_cfg *effective_cfg, int ui_enabled, int splash_enabled,
 			 unsigned timeout_ms, struct stage_ui_state *final_state,
 			 struct stage_ui_result *result);
+
+/* Clears the GOP framebuffer to black and resets ConOut before verbose text logs resume. */
+void stage_ui_clear_console(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *con_out);
 
 /* UEFI entry point called by main.c before modules execute. Returns 1 if stage->cfg was saved. */
 int stage_ui_run(struct stage *stage);

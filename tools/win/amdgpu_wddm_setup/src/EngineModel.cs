@@ -25,7 +25,7 @@ namespace AmdgpuWddmSetup
         public string Action, InstalledVersion, PackageVersion, Phase, FirmwareSource, FirmwareDir, SecureBoot, BitLocker;
         public string[] Consents = new string[0], Notes = new string[0], CompatibilityReasons = new string[0];
         public int Restarts;
-        public bool CompatibilityOk, SystemTuning;
+        public bool CompatibilityOk, SystemTuning, EfiStage;
         // The two shortcut answers the engine would act on: its own command line, or the answer an earlier run of
         // the same install saved. Both are on where the engine says nothing about them.
         public bool StartMenuShortcut = true, DesktopShortcut = true;
@@ -131,7 +131,7 @@ namespace AmdgpuWddmSetup
                         Phase = Json.Str(e, "phase"), Consents = Json.Strs(e, "consents"), Restarts = Json.Int(e, "restarts"),
                         FirmwareSource = Json.Str(e, "firmware_source"), FirmwareDir = Json.Str(e, "firmware_dir"), Notes = Json.Strs(e, "notes"),
                         SecureBoot = Json.Str(e, "secure_boot"), BitLocker = Json.Str(e, "bitlocker"),
-                        SystemTuning = Json.Bool(e, "system_tuning"),
+                        SystemTuning = Json.Bool(e, "system_tuning"), EfiStage = Json.Bool(e, "efi_stage"),
                         StartMenuShortcut = Json.BoolOr(e, "start_menu_shortcut", true), DesktopShortcut = Json.BoolOr(e, "desktop_shortcut", true),
                         Wallpaper = Json.BoolOr(e, "wallpaper", true), BootLogo = Json.BoolOr(e, "boot_logo", true),
                         CompatibilityOk = c != null && Json.Bool(c, "ok"), CompatibilityReasons = Json.Strs(c, "reasons"),

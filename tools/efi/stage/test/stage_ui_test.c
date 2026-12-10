@@ -264,6 +264,15 @@ static EFI_STATUS EFIAPI fake_conin_read(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *this, E
 	return EFI_NOT_READY;
 }
 
+static unsigned fake_conout_clear_calls;
+
+static EFI_STATUS EFIAPI fake_conout_clear(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *this)
+{
+	(void)this;
+	fake_conout_clear_calls++;
+	return EFI_SUCCESS;
+}
+
 static void fake_conin_init(struct fake_conin *c)
 {
 	memset(c, 0, sizeof(*c));
@@ -595,24 +604,25 @@ static void test_cfg(void)
 
 	/* Defaults. */
 	stage_cfg_defaults(&cfg);
-	CHECK(cfg.sb == 1 && cfg.sb_mode == STAGE_SB_AUDIT && cfg.tpm == 1 && cfg.unlock == 1);
+	CHECK(cfg.sb == 1 && cfg.sb_mode == STAGE_SB_AUDIT && cfg.sb_windows == STAGE_SB_WINDOWS_NONE && cfg.tpm == 1 && cfg.unlock == 1);
 	CHECK(cfg.acpi == 1 && cfg.iommu == 1 && cfg.log_mode == STAGE_LOG_END);
 	CHECK(cfg.ui_splash == 1 && cfg.ui_timeout_ms == 2500u && cfg.ui_holiday == 0 && cfg.ui_mascot == 1);
 
-	/* Backward compatibility: omitting ui.holiday and ui.mascot keeps defaults (0 and 1). */
+	/* Backward compatibility: omitting sb.windows, ui.holiday, and ui.mascot keeps defaults (0, 0, and 1). */
 	{
 		const char *legacy = "sb=1\nui.splash=1\nui.timeout_ms=2500\n";
 		stage_cfg_defaults(&rt);
 		CHECK(stage_cfg_parse((const unsigned char *)legacy, strlen(legacy), &rt) == 3u);
-		CHECK(rt.ui_holiday == 0 && rt.ui_mascot == 1);
+		CHECK(rt.sb_windows == STAGE_SB_WINDOWS_NONE && rt.ui_holiday == 0 && rt.ui_mascot == 1);
 	}
 
-	/* Parse with comments, CRLF, whitespace, iommu, log, ui.holiday, ui.mascot, unknown keys, and invalid values. */
+	/* Parse with comments, CRLF, whitespace, sb.windows, iommu, log, ui.holiday, ui.mascot, unknown keys, and invalid values. */
 	{
 		const char *text =
 			"# bc250-stage persistent config\r\n"
 			"  sb = 0  \r\n"
 			"sb.mode=enforce\n"
+			"sb.windows=1\n"
 			"tpm=0\n"
 			"unlock=0\n"
 			"acpi=0\n"
@@ -624,6 +634,7 @@ static void test_cfg(void)
 			"ui.mascot=0\n"
 			"unknown=1\n"
 			"sb=9\n"
+			"sb.windows=maybe\n"
 			"iommu=maybe\n"
 			"log=verbose\n"
 			"sb.mode=strict\n"
@@ -631,15 +642,16 @@ static void test_cfg(void)
 			"ui.holiday=2\n"
 			"ui.mascot=yes\n";
 		unsigned applied = stage_cfg_parse((const unsigned char *)text, strlen(text), &cfg);
-		CHECK(applied == 11u);
-		CHECK(cfg.sb == 0 && cfg.sb_mode == STAGE_SB_ENFORCE && cfg.tpm == 0 && cfg.unlock == 0);
+		CHECK(applied == 12u);
+		CHECK(cfg.sb == 0 && cfg.sb_mode == STAGE_SB_ENFORCE && cfg.sb_windows == STAGE_SB_WINDOWS_ON && cfg.tpm == 0 && cfg.unlock == 0);
 		CHECK(cfg.acpi == 0 && cfg.iommu == 0 && cfg.log_mode == STAGE_LOG_LINE);
 		CHECK(cfg.ui_splash == 0 && cfg.ui_timeout_ms == 4000u && cfg.ui_holiday == 1 && cfg.ui_mascot == 0);
 	}
 
-	/* Serialize and round-trip parse (ui.holiday=1/0 and ui.mascot=0/1). */
+	/* Serialize and round-trip parse (sb.windows=1/off/0, ui.holiday=1/0, and ui.mascot=0/1). */
 	n = stage_cfg_serialize(&cfg, buf, sizeof(buf));
 	CHECK(n > 0u && strstr(buf, "sb=0\n") != NULL && strstr(buf, "sb.mode=enforce\n") != NULL);
+	CHECK(strstr(buf, "sb.windows=1\n") != NULL);
 	CHECK(strstr(buf, "iommu=0\n") != NULL && strstr(buf, "log=line\n") != NULL);
 	CHECK(strstr(buf, "ui.timeout_ms=4000\n") != NULL && strstr(buf, "ui.holiday=1\n") != NULL);
 	CHECK(strstr(buf, "ui.mascot=0\n") != NULL);
@@ -647,20 +659,28 @@ static void test_cfg(void)
 
 	stage_cfg_defaults(&rt);
 	CHECK(!stage_cfg_equal(&cfg, &rt));
-	CHECK(stage_cfg_parse((const unsigned char *)buf, n, &rt) == 11u);
-	CHECK(stage_cfg_equal(&cfg, &rt) && rt.ui_holiday == 1 && rt.ui_mascot == 0);
+	CHECK(stage_cfg_parse((const unsigned char *)buf, n, &rt) == 12u);
+	CHECK(stage_cfg_equal(&cfg, &rt) && rt.sb_windows == STAGE_SB_WINDOWS_ON && rt.ui_holiday == 1 && rt.ui_mascot == 0);
 
-	/* Round-trip defaults ui.holiday=0 and ui.mascot=1. */
+	/* Round-trip defaults sb.windows=0, ui.holiday=0 and ui.mascot=1. */
 	stage_cfg_defaults(&rt);
 	n = stage_cfg_serialize(&rt, buf, sizeof(buf));
-	CHECK(n > 0u && strstr(buf, "ui.holiday=0\n") != NULL && strstr(buf, "ui.mascot=1\n") != NULL);
+	CHECK(n > 0u && strstr(buf, "sb.windows=0\n") != NULL && strstr(buf, "ui.holiday=0\n") != NULL && strstr(buf, "ui.mascot=1\n") != NULL);
 
-	/* Precedence: defaults < bc250-stage.cfg < UEFI LoadOptions (incl. iommu, log, ui.holiday, ui.mascot). */
-	to_wide(wide_opts, "bc250-stage.efi tpm=1 iommu=1 log=0 ui.timeout_ms=1500 ui.holiday=0 ui.mascot=1 sb.mode=audit log=bogus");
+	/* Round-trip sb.windows=off. */
+	rt.sb_windows = STAGE_SB_WINDOWS_OFF;
+	n = stage_cfg_serialize(&rt, buf, sizeof(buf));
+	CHECK(n > 0u && strstr(buf, "sb.windows=off\n") != NULL);
+	stage_cfg_defaults(&eff);
+	CHECK(stage_cfg_parse((const unsigned char *)buf, n, &eff) == 12u && eff.sb_windows == STAGE_SB_WINDOWS_OFF);
+
+	/* Precedence: defaults < bc250-stage.cfg < UEFI LoadOptions (incl. sb.windows, iommu, log, ui.holiday, ui.mascot). */
+	to_wide(wide_opts, "bc250-stage.efi tpm=1 iommu=1 log=0 ui.timeout_ms=1500 ui.holiday=0 ui.mascot=1 sb.mode=audit sb.windows=off log=bogus");
 	stage_options_parse(wide_opts, 256u, &opts);
 	stage_cfg_resolve(&cfg, &opts, &eff);
 	CHECK(eff.sb == 0);			/* from cfg */
 	CHECK(eff.sb_mode == STAGE_SB_AUDIT);	/* from LoadOptions */
+	CHECK(eff.sb_windows == STAGE_SB_WINDOWS_OFF);	/* from LoadOptions (overrode cfg 1) */
 	CHECK(eff.tpm == 1);			/* from LoadOptions */
 	CHECK(eff.unlock == 0);			/* from cfg */
 	CHECK(eff.acpi == 0);			/* from cfg */
@@ -1273,7 +1293,25 @@ static void test_sessions_and_gop(void)
 		CHECK(final_st.screen == STAGE_UI_SCREEN_LOADING && final_st.progress_permille == 1000u);
 		CHECK(mascot_off_blts == 1u + 2u * ctx.stalls);
 		CHECK(mascot_off_blts < mascot_on_blts);
+		CHECK(res.gop_drawn == 1);
 		CHECK(gop.fill_calls == 1u && gop.oob_errors == 0u && ctx.alloc_live == 0);
+		/* Clearing GOP + ConOut resets full framebuffer to black before verbose text logs. */
+		{
+			EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL conout;
+			unsigned px_i;
+			int all_black = 1;
+			memset(&conout, 0, sizeof(conout));
+			conout.ClearScreen = fake_conout_clear;
+			fake_conout_clear_calls = 0u;
+			stage_ui_clear_console(&gop.proto, &conout);
+			for (px_i = 0u; px_i < gop.w * gop.h; px_i++) {
+				if (gop.fb[px_i].Red != 0u || gop.fb[px_i].Green != 0u || gop.fb[px_i].Blue != 0u) {
+					all_black = 0;
+					break;
+				}
+			}
+			CHECK(all_black == 1 && gop.fill_calls == 2u && fake_conout_clear_calls == 1u);
+		}
 		fake_gop_free(&gop);
 	}
 

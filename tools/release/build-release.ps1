@@ -59,6 +59,7 @@ param(
     [string]$BuildRecords,                       # directory of the component builds' recipe.json: the gate then refuses a build from a tree that was not clean
     [switch]$RebuildCheck,                       # also rebuild every payload file that claims a bit-identical rebuild (slow)
     [switch]$ReuseOut,                           # build into an -Out that already holds files (an incremental rebuild of the same version)
+    [string]$EfiKitDir,                          # optional signed Nagi EFI + CKS kit folder (package-efi-kit.ps1 output) staged into payload\efi\
     [string]$UpdateMinInstalled                  # the oldest installed release that may take this update (nagi-update.json min_installed); default: release-sources.json supersedes.release
 )
 # Release and provenance rebuilds always execute the gates, including nested analysis.
@@ -919,6 +920,29 @@ $compat = New-CompatibilityRecord -PackageRoot $pkg -Version $Version -Firmware 
 if ($compat.no_live_rebind.method -ne 'di-install-as-set' -or $compat.no_live_rebind.reboot_directive) { throw 'compatibility record: deferred driver-set contract missing' }
 [IO.File]::WriteAllText((Join-Path $pkg $script:CompatibilityFile), ($compat | ConvertTo-Json -Depth 6))
 '  compatibility record: engine {0}, {1}, {2} firmware files, settings table schema {3}' -f $compat.engine.contract, $compat.no_live_rebind.method, @($compat.firmware.files).Count, $compat.settings.table_schema
+# Optional signed Nagi EFI + CKS kit (package-efi-kit.ps1 output) staged into payload\efi\ before manifest hashing.
+if ($EfiKitDir) {
+    if (-not (Test-Path -LiteralPath $EfiKitDir -PathType Container)) { throw "-EfiKitDir not found: $EfiKitDir" }
+    $badKit = @(Get-ChildItem -LiteralPath $EfiKitDir -Recurse -File | Where-Object { $_.Extension -in '.pfx', '.pass', '.pem', '.key', '.p12', '.pvk' })
+    if ($badKit.Count) { throw "-EfiKitDir contains private-key material: $($badKit.FullName -join ', ')" }
+    $efiDest = Join-Path $pkg 'payload\efi'
+    [void][IO.Directory]::CreateDirectory($efiDest)
+    $stageSrc = Join-Path $EfiKitDir 'bc250-stage.efi'
+    if (-not (Test-Path -LiteralPath $stageSrc -PathType Leaf)) { throw "-EfiKitDir missing bc250-stage.efi: $EfiKitDir" }
+    $efiCopied = @()
+    foreach ($name in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl', 'bc250-stage.cfg')) {
+        $sp = Join-Path $EfiKitDir $name
+        if (Test-Path -LiteralPath $sp -PathType Leaf) {
+            Copy-Item -LiteralPath $sp -Destination (Join-Path $efiDest $name) -Force
+            $efiCopied += $name
+        }
+    }
+    foreach ($cip in @(Get-ChildItem -LiteralPath $EfiKitDir -Filter '{*}.cip' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $efiDest $cip.Name) -Force
+        $efiCopied += $cip.Name
+    }
+    '  efi kit: staged {0} file(s) into payload\efi ({1})' -f $efiCopied.Count, ($efiCopied -join ', ')
+}
 $files = @()
 foreach ($f in Get-ChildItem -LiteralPath $pkg -Recurse -File | Sort-Object FullName) {
     $rel = $f.FullName.Substring($pkg.Length + 1) -replace '\\', '/'

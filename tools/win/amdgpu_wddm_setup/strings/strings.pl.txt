@@ -335,6 +335,9 @@ tuning.title|rev|a1f6198e|Optymalizacja systemu Windows
 tuning.opt-in|rev|d229d14d|Zastosuj opcjonalną optymalizację systemu Windows
 tuning.details|rev|36ae26fb|Zastosuj zalecane ustawienia, które ograniczą aktywność systemu Windows w tle.
 tuning.restore|mt|3fb261c1|Poszczególne ustawienia przejrzysz, a zapisane wartości przywrócisz w aplikacji Nagi Control App. Odinstalowanie proponuje też przywrócenie ustawień obejmujących cały komputer.
+efi.title|rev|c33b9235|Nagi EFI
+efi.stage|rev|fa186b4a|Zainstaluj Nagi EFI (TPM 2.0, Secure Boot, IOMMU)
+efi.stage.note|rev|50ec52a9|Uruchamia Nagi EFI przed systemem Windows na dyskach NVMe lub USB, aby włączyć TPM 2.0, Secure Boot, IOMMU oraz pełną liczbę rdzeni procesora.
 
 # ---- help cards (HelpCards.cs) ----
 help.sac.title|mt|abf79205|Jak wyłączyć inteligentną kontrolę aplikacji

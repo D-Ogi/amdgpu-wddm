@@ -78,12 +78,16 @@ param(
     [switch]$NoModels,                      # unattended: no model, and no question about one
     [string]$ComponentDir,                  # offline: the component and model files from that folder instead of a download
     [switch]$SkipEfiStage,                  # skip staging bc250-stage.efi even if the package carries one
-    [string]$EfiStageDir,                   # local folder holding bc250-stage.efi, db.esl, dbx.esl
-    [switch]$EnableEfiStageBoot,            # explicit consent: Layer 2 one-time firmware boot entry (GPT NVMe only)
+    [switch]$EfiStage,                      # install and activate Nagi EFI + CKS (GPT NVMe, GPT USB, or clean MBR USB)
+    [switch]$NoEfiStage,                    # do not install or activate Nagi EFI stage
+    [string]$EfiStageDir,                   # local folder holding bc250-stage.efi, pk/kek/db/dbx.esl, {PolicyID}.cip
+    [switch]$EnableEfiStageBoot,            # explicit consent: Layer 2 boot activation (GPT NVRAM or clean MBR USB)
+    [switch]$InstallCksPolicy,              # stage signed Custom Kernel Signers .cip policy on the ESP
     [switch]$EnrollSecureBootKeys,          # explicit consent: Layer 3 P6 Secure Boot key enrollment (db -> KEK -> PK)
     [string]$EfiKeysDir,                    # folder holding signed db.auth, KEK.auth, PK.auth for Layer 3
     [switch]$DisableCoreUnlock,             # EFI stage option: unlock=0
     [switch]$DisablePreOsTpm,               # EFI stage option: tpm=0
+    [switch]$DisableIommu,                  # EFI stage option: iommu=0
     [ValidateSet('', 'audit', 'enforce', 'off')][string]$EfiSbMode = '',
     [ValidateSet('', '0', '1', 'off')][string]$EfiSbWindows = '',
     [switch]$DryRunIgnoreBoard             # host test only, honoured with -DryRun: walk all phases on a PC without a BC-250
@@ -2556,21 +2560,28 @@ try {
     }
 } catch { Write-Warn2 "the temporary files of earlier versions were not removed ($($_.Exception.Message)); this changes nothing of this installation" }
 Invoke-SelectedSystemTuning -Selected ([bool]$ApplySystemTuning) -Action ApplyRecommended -PackageRoot $package
-if (-not $SkipEfiStage) {
+if (-not $SkipEfiStage -and -not $NoEfiStage) {
     $efiPayload = Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest
     if ($efiPayload) {
+        $efiEnableBoot = [bool]($EnableEfiStageBoot -or $EfiStage)
+        $efiInstallCks = [bool]($InstallCksPolicy -or ($EfiStage -and $efiPayload.CksPolicyPath))
+        $hasFullSbKit = [bool]($efiPayload.PkEslPath -and $efiPayload.KekEslPath -and $efiPayload.DbEslPath -and $efiPayload.DbxEslPath)
+        $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } elseif ($efiEnableBoot -and $hasFullSbKit) { 'enforce' } else { 'audit' }
+        $resolvedSbWindows = if ($EfiSbWindows) { $EfiSbWindows } elseif ($efiEnableBoot -and $hasFullSbKit -and $script:SecureBoot -eq 'off') { '1' } else { '0' }
         $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
-            -SbMode $(if ($EfiSbMode) { $EfiSbMode } else { 'audit' }) -SbWindows $(if ($EfiSbWindows) { $EfiSbWindows } else { '0' })
+            -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
         $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
-        $efiDesc = "manage EFI stage bc250-stage.efi on ESP (Layer 1 files; boot entry=$([bool]$EnableEfiStageBoot), keys=$([bool]$EnrollSecureBootKeys))"
+        $efiDesc = "manage EFI stage bc250-stage.efi on ESP (Layer 1 files; boot entry=$efiEnableBoot, cks=$efiInstallCks, keys=$([bool]$EnrollSecureBootKeys))"
         $efiRes = $null
         if ($script:DryRunMode) {
             [void](Invoke-Change $efiDesc { })
-            $efiRes = Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry ([bool]$EnableEfiStageBoot) `
+            $efiRes = Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
+                -EnableMbrUsbFallback $efiEnableBoot -InstallCksPolicy $efiInstallCks `
                 -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $true
         } else {
             $efiRes = Invoke-Change $efiDesc {
-                Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry ([bool]$EnableEfiStageBoot) `
+                Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
+                    -EnableMbrUsbFallback $efiEnableBoot -InstallCksPolicy $efiInstallCks `
                     -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
             }
         }
@@ -2581,7 +2592,8 @@ if (-not $SkipEfiStage) {
                 media_route = $efiRes.media_route
                 esp_identity = $efiRes.esp_identity
                 boot_entry_pending = [bool]($efiRes.layer2 -and $efiRes.layer2.Ok)
-                boot_entry_permanent = $false
+                boot_entry_permanent = [bool]($efiRes.media_route -eq 'mbr-usb' -and $efiRes.layer2 -and $efiRes.layer2.Ok)
+                cks_policy_staged = [bool]($efiRes.cks_policy -and $efiRes.cks_policy.Ok)
                 stage_guid = $(if ($efiRes.layer2) { $efiRes.layer2.StageGuid } else { $null })
                 load_options = $efiOpts.ToLoadOptions()
             })

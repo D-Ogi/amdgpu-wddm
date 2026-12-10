@@ -335,6 +335,9 @@ tuning.title|src|-|Windows tuning
 tuning.opt-in|src|-|Apply optional Windows tuning
 tuning.details|src|-|Apply recommended settings to reduce Windows background activity.
 tuning.restore|src|-|Review individual settings and restore saved values in Nagi Control App. Removal also offers restoration of machine-wide settings.
+efi.title|src|-|Nagi EFI
+efi.stage|src|-|Install Nagi EFI (TPM 2.0, Secure Boot, IOMMU)
+efi.stage.note|src|-|Starts Nagi EFI before Windows on NVMe or USB system drives to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores.
 
 # ---- help cards (HelpCards.cs): a check the user fixes in Windows, in steps ----
 help.sac.title|src|-|How to turn off Smart App Control

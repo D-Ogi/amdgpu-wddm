@@ -439,6 +439,130 @@ try {
     $coldCmd = ". '$efiScript'; `$r = Invoke-EfiStageRevert -DryRun `$true -EspCandidates @(); if (`$null -eq `$r) { exit 2 }; exit 0"
     $coldOut = & powershell.exe -NoProfile -NonInteractive -Command $coldCmd 2>&1
     Check ($LASTEXITCODE -eq 0) "cold-start PS 5.1 Invoke-EfiStageRevert binds without TypeNotFound (exit=$LASTEXITCODE, out=$($coldOut -join ' '))"
+
+    # 16. Full Stock BIOS + Nagi EFI + CKS kit (pk/kek/db/dbx.esl + {PolicyID}.cip + bc250-stage.cfg preserving ui.*).
+    $fullPkgDir = Join-Path $work 'pkg-full'
+    $gptUsbDir = Join-Path $work 'esp-gpt-usb'
+    $cleanMbrDir = Join-Path $work 'esp-mbr-clean'
+    $grubMbrDir = Join-Path $work 'esp-mbr-grub'
+    foreach ($d in @($fullPkgDir, $gptUsbDir, $cleanMbrDir, $grubMbrDir)) { [void][IO.Directory]::CreateDirectory($d) }
+    $cipName = '{80EEF273-11EB-4F7E-ABD9-337BA3354ECD}.cip'
+    [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'bc250-stage.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-SIGNED-STAGE-CKS'))
+    [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'pk.esl'), [Text.Encoding]::ASCII.GetBytes('EFI-PK-ESL'))
+    [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'kek.esl'), [Text.Encoding]::ASCII.GetBytes('EFI-KEK-ESL'))
+    [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'db.esl'), [Text.Encoding]::ASCII.GetBytes('EFI-DB-ESL'))
+    [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'dbx.esl'), [Text.Encoding]::ASCII.GetBytes('EFI-DBX-ESL'))
+    [IO.File]::WriteAllBytes((Join-Path $fullPkgDir $cipName), [Text.Encoding]::ASCII.GetBytes('PKCS7-SIGNED-CKS-POLICY'))
+    $fullPayload = Get-EfiStagePayload -EfiStageDir $fullPkgDir
+    $fullPayload.Version = '0.7.250-cks.1'
+    Check ($fullPayload.PkEslPath -and $fullPayload.KekEslPath -and $fullPayload.CksPolicyFileName -ceq $cipName) 'Get-EfiStagePayload discovers pk.esl, kek.esl, and {PolicyID}.cip'
+
+    # Negative controls on CKS policy staging.
+    $badCipPayload = New-Object AmdgpuWddm.EfiStagePayload
+    $badCipPayload.CksPolicyPath = $fullPayload.CksPolicyPath
+    $badCipPayload.CksPolicyFileName = '..\evil.cip'
+    $badCipRes = [AmdgpuWddm.EfiStage]::ApplyCksPolicy($gptUsbDir, $badCipPayload, $false)
+    Check (-not $badCipRes.Ok -and $badCipRes.Refusal -match 'invalid CKS policy filename') 'CKS policy rejects path traversal filename'
+    $badCipPayload.CksPolicyFileName = $cipName
+    $badCipPayload.CksPolicySha256 = ('0' * 64)
+    $badCipHash = [AmdgpuWddm.EfiStage]::ApplyCksPolicy($gptUsbDir, $badCipPayload, $false)
+    Check (-not $badCipHash.Ok -and $badCipHash.Refusal -match 'SHA-256') 'CKS policy rejects SHA-256 mismatch'
+
+    # 17. GPT USB system disk (M.2 eGPU scenario: USB bus + GPT ESP, no NVMe): Layer 1 + CKS + Layer 2 NVRAM + ui.* preservation.
+    $gptUsbBc250 = Join-Path $gptUsbDir 'EFI\BC250'
+    [void][IO.Directory]::CreateDirectory($gptUsbBc250)
+    [IO.File]::WriteAllText((Join-Path $gptUsbBc250 'bc250-stage.cfg'), "ui.holiday=1`nui.mascot=0`nui.timeout_ms=4000`n", [Text.Encoding]::ASCII)
+    $gptUsbId = [AmdgpuWddm.EfiVolumeIdentity]::FromGpt([Guid]'22222222-3333-4444-5555-666666666666')
+    $gptUsbCand = New-Object AmdgpuWddm.EspCandidate
+    $gptUsbCand.VolumeRoot = $gptUsbDir
+    $gptUsbCand.Identity = $gptUsbId
+    $gptUsbCand.PartitionStyle = 'GPT'
+    $gptUsbCand.PartitionTypeGuid = [AmdgpuWddm.EfiStageConstants]::GptEspPartitionTypeGuid
+    $gptUsbCand.FileSystem = 'FAT32'
+    $gptUsbCand.BusType = 'USB'
+    $gptUsbCand.IsSystem = $true
+    $gptUsbCand.IsBoot = $true
+    $gptUsbCand.HasWindowsBootManager = $true
+
+    $bcdState.stageGuid = $null; $bcdState.stagePath = $null; $bcdState.stageOpts = $null
+    $bcdState.displayOrder = @('{bootmgr}'); $bcdState.bootSequence = @(); $bcdState.calls.Clear()
+    $blTrack.state = 'off'; $blTrack.failSuspend = $false; $blTrack.suspends = 0
+    $cksOpts = New-EfiStageOptions -CoreUnlock $true -PreOsTpm $true -Iommu $true -SbMode 'enforce' -SbWindows '1'
+    $gptUsbRes = Invoke-EfiStageInstall -Payload $fullPayload -Options $cksOpts `
+        -EnableBootEntry $true -EnableMbrUsbFallback $true -InstallCksPolicy $true -DryRun $false `
+        -EspCandidates @($gptUsbCand) -FirmwareProvider (New-FakeFwProvider 'stock') `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -SignatureVerifier (New-FakeSigVerifier $false $false) `
+        -BcdRunner $bcdRunner -BitLockerSuspender $blSuspender
+    Check ($gptUsbRes.ok -and $gptUsbRes.media_route -ceq 'gpt-usb') "GPT USB install with CKS succeeded ($($gptUsbRes.refusal))"
+    $writtenCfg = [IO.File]::ReadAllText((Join-Path $gptUsbBc250 'bc250-stage.cfg'), [Text.Encoding]::ASCII)
+    Check ($writtenCfg -match 'sb\.mode=enforce' -and $writtenCfg -match 'sb\.windows=1' -and $writtenCfg -match 'iommu=1' `
+        -and $writtenCfg -match 'ui\.holiday=1' -and $writtenCfg -match 'ui\.mascot=0' -and $writtenCfg -match 'ui\.timeout_ms=4000') 'GPT USB bc250-stage.cfg writes sb.windows=1 + iommu=1 and preserves user ui.* settings'
+    Check ((Test-Path -LiteralPath (Join-Path $gptUsbBc250 'pk.esl')) -and (Test-Path -LiteralPath (Join-Path $gptUsbBc250 'kek.esl')) `
+        -and (Test-Path -LiteralPath (Join-Path $gptUsbDir ("EFI\Microsoft\Boot\CiPolicies\Active\" + $cipName)))) 'GPT USB stages pk.esl, kek.esl, and signed CKS .cip policy'
+    Check ($bcdState.bootSequence -contains $bcdState.stageGuid -and $bcdState.stageOpts -match 'sb\.windows=1') 'GPT USB sets NVRAM one-time boot entry with sb.windows=1'
+
+    # 18. Clean Windows MBR USB system disk (M.2 eGPU scenario): zero NVRAM writes, backs up bootx64.efi, stages sibling files, clean revert!
+    $cleanBootDir = Join-Path $cleanMbrDir 'EFI\Boot'
+    $cleanMsDir = Join-Path $cleanMbrDir 'EFI\Microsoft\Boot'
+    $cleanTpmDir = Join-Path $cleanMbrDir 'EFI\BC250\tpm'
+    foreach ($d in @($cleanBootDir, $cleanMsDir, $cleanTpmDir)) { [void][IO.Directory]::CreateDirectory($d) }
+    [IO.File]::WriteAllBytes((Join-Path $cleanMsDir 'bootmgfw.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-MS-BOOTMGFW'))
+    [IO.File]::WriteAllBytes((Join-Path $cleanBootDir 'bootx64.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-ORIG-WIN-BOOTX64'))
+    [IO.File]::WriteAllBytes((Join-Path $cleanTpmDir 'state-a.bin'), [Text.Encoding]::ASCII.GetBytes('MBR-TPM-A'))
+    $cleanMbrId = [AmdgpuWddm.EfiVolumeIdentity]::FromMbrByteOffset([uint32]0xCAFEBABEL, [uint64](2048 * 512), [uint32]512, [uint32]1)
+    $cleanMbrCand = New-Object AmdgpuWddm.EspCandidate
+    $cleanMbrCand.VolumeRoot = $cleanMbrDir
+    $cleanMbrCand.Identity = $cleanMbrId
+    $cleanMbrCand.PartitionStyle = 'MBR'
+    $cleanMbrCand.MbrPartitionType = [byte]12
+    $cleanMbrCand.FileSystem = 'FAT32'
+    $cleanMbrCand.BusType = 'USB'
+    $cleanMbrCand.IsSystem = $true
+    $cleanMbrCand.IsBoot = $true
+    $cleanMbrCand.HasWindowsBootManager = $true
+
+    $bcdState.calls.Clear()
+    $mbrFull = Invoke-EfiStageInstall -Payload $fullPayload -Options $cksOpts `
+        -EnableBootEntry $true -EnableMbrUsbFallback $true -InstallCksPolicy $true -DryRun $false `
+        -EspCandidates @($cleanMbrCand) -FirmwareProvider (New-FakeFwProvider 'stock') `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -SignatureVerifier (New-FakeSigVerifier $false $false) `
+        -BcdRunner $bcdRunner -BitLockerSuspender $blSuspender
+    Check ($mbrFull.ok -and $mbrFull.media_route -ceq 'mbr-usb' -and $bcdState.calls.Count -eq 0) "clean MBR USB activates bootx64.efi with ZERO NVRAM bcdedit calls ($($mbrFull.refusal))"
+    Check (([IO.File]::ReadAllText((Join-Path $cleanMbrDir 'EFI\BC250\bootx64.orig.efi'), [Text.Encoding]::ASCII) -ceq 'MZ-ORIG-WIN-BOOTX64') `
+        -and ([IO.File]::ReadAllText((Join-Path $cleanBootDir 'bootx64.efi'), [Text.Encoding]::ASCII) -ceq 'MZ-SIGNED-STAGE-CKS')) 'clean MBR USB backs up original bootx64.efi and stages bc250-stage.efi as bootx64.efi'
+    Check ((Test-Path -LiteralPath (Join-Path $cleanBootDir 'pk.esl')) -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'kek.esl')) `
+        -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'db.esl')) -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'dbx.esl')) `
+        -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'bc250-stage.cfg')) `
+        -and (Test-Path -LiteralPath (Join-Path $cleanMsDir ('CiPolicies\Active\' + $cipName)))) 'clean MBR USB stages all sibling ESLs + bc250-stage.cfg beside bootx64.efi and CKS .cip'
+
+    $mbrRev = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -DryRun $false -EspCandidates @($cleanMbrCand) `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner
+    Check ($mbrRev.ok -and ([IO.File]::ReadAllText((Join-Path $cleanBootDir 'bootx64.efi'), [Text.Encoding]::ASCII) -ceq 'MZ-ORIG-WIN-BOOTX64') `
+        -and -not (Test-Path -LiteralPath (Join-Path $cleanBootDir 'bc250-stage.cfg')) `
+        -and (Test-Path -LiteralPath (Join-Path $cleanTpmDir 'state-a.bin'))) 'MBR USB revert restores bootx64.orig.efi, removes staged siblings, and preserves \EFI\BC250\tpm'
+
+    # 19. GRUB lab USB MBR stick is REFUSED before touching \EFI\Boot\bootx64.efi.
+    $grubBootDir = Join-Path $grubMbrDir 'EFI\Boot'
+    $grubMsDir = Join-Path $grubMbrDir 'EFI\Microsoft\Boot'
+    foreach ($d in @($grubBootDir, $grubMsDir)) { [void][IO.Directory]::CreateDirectory($d) }
+    [IO.File]::WriteAllBytes((Join-Path $grubMsDir 'bootmgfw.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-MS-BOOTMGFW'))
+    [IO.File]::WriteAllBytes((Join-Path $grubBootDir 'bootx64.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-GRUB-LAB-BINARY'))
+    [IO.File]::WriteAllText((Join-Path $grubBootDir 'grub.cfg'), "menuentry test {}", [Text.Encoding]::ASCII)
+    $grubMbrCand = New-Object AmdgpuWddm.EspCandidate
+    $grubMbrCand.VolumeRoot = $grubMbrDir
+    $grubMbrCand.Identity = $cleanMbrId
+    $grubMbrCand.PartitionStyle = 'MBR'
+    $grubMbrCand.MbrPartitionType = [byte]12
+    $grubMbrCand.FileSystem = 'FAT32'
+    $grubMbrCand.BusType = 'USB'
+    $grubMbrCand.IsSystem = $true
+    $grubMbrCand.HasWindowsBootManager = $true
+    $grubRes = Invoke-EfiStageInstall -Payload $fullPayload -Options $cksOpts `
+        -EnableBootEntry $true -EnableMbrUsbFallback $true -DryRun $false `
+        -EspCandidates @($grubMbrCand) -FirmwareProvider (New-FakeFwProvider 'stock') `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'absent')
+    Check (-not $grubRes.ok -and $grubRes.refusal -match 'GRUB' `
+        -and ([IO.File]::ReadAllText((Join-Path $grubBootDir 'bootx64.efi'), [Text.Encoding]::ASCII) -ceq 'MZ-GRUB-LAB-BINARY')) 'GRUB lab USB MBR stick refused without modifying bootx64.efi'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

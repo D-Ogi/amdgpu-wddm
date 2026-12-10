@@ -69,6 +69,8 @@ namespace AmdgpuWddmSetup
         public bool? Wallpaper;
         // The picture on the start screen, the same box and the same null rule as the wallpaper.
         public bool? BootLogo;
+        // Nagi EFI pre-OS stage (TPM 2.0, Secure Boot, IOMMU, core unlock), null until stated.
+        public bool? EfiStage;
         public readonly List<string> EngineArgs = new List<string>();
         // smoke entries
         public string SmokeDir, Language = "en", Script = "install.ps1";
@@ -113,6 +115,8 @@ namespace AmdgpuWddmSetup
                     case "--wallpaper": a.Wallpaper = true; break;
                     case "--no-boot-logo": a.BootLogo = false; break;
                     case "--boot-logo": a.BootLogo = true; break;
+                    case "--no-efi-stage": a.EfiStage = false; break;
+                    case "--efi-stage": a.EfiStage = true; break;
                     case "--continue": a.SetMode("continue"); break;
                     case "--repair": a.SetMode("repair"); break;
                     case "--prepare-offline": a.SetMode("prepare-offline"); break;

@@ -496,7 +496,8 @@ static const char *copy_text(const struct state_copy *c)
 	return results[c->result];
 }
 
-/* Reads one copy and opens it into out. */
+/* Reads one copy and opens it into out. Falls back to \EFI\BC250\<name> when the stage runs from
+ * \EFI\Boot\bootx64.efi (MBR USB) so it reads the same state files that bc250tpmserv writes. */
 static void read_copy(struct stage *stage, const char *name, const unsigned char key[32], unsigned char *out,
 		      size_t capacity, struct state_copy *c)
 {
@@ -510,6 +511,16 @@ static void read_copy(struct stage *stage, const char *name, const unsigned char
 	c->read = stage_sibling(stage, name, path, STAGE_PATH_CHARS)
 			  ? stage_read_file(stage, path, TPM_STATEFILE_MAX_BYTES, &file, &bytes)
 			  : STAGE_READ_ABSENT;
+	if (c->read == STAGE_READ_ABSENT) {
+		static const char prefix[] = "\\EFI\\BC250\\";
+		size_t plen = sizeof(prefix) - 1u, nlen = strlen(name), i;
+		if (plen + nlen + 1u <= STAGE_PATH_CHARS) {
+			for (i = 0; i < plen; i++) path[i] = (unsigned short)(unsigned char)prefix[i];
+			for (i = 0; i < nlen; i++) path[plen + i] = (unsigned short)(unsigned char)name[i];
+			path[plen + nlen] = 0;
+			c->read = stage_read_file(stage, path, TPM_STATEFILE_MAX_BYTES, &file, &bytes);
+		}
+	}
 	if (c->read != STAGE_READ_OK) return;
 	c->result = tpm_statefile_read(file, bytes, key, tpm_engine_gcm, out, capacity, &c->bytes, &c->sequence);
 	stage_free(stage, file);

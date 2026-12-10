@@ -257,6 +257,7 @@ namespace AmdgpuWddm
         public bool CoreUnlock { get; set; }
         public bool Acpi { get; set; }
         public bool PreOsTpm { get; set; }
+        public bool Iommu { get; set; }
         public string SbMode { get; set; }         // "audit", "enforce", "off"
         public string SbWindows { get; set; }      // "0", "1", "off"
         public string ResetMethod { get; set; }    // "warm", "fadt", "none"
@@ -267,6 +268,7 @@ namespace AmdgpuWddm
             CoreUnlock = true;
             Acpi = true;
             PreOsTpm = true;
+            Iommu = true;
             SbMode = "audit";
             SbWindows = "0";
             ResetMethod = "warm";
@@ -280,6 +282,7 @@ namespace AmdgpuWddm
                 CoreUnlock = CoreUnlock,
                 Acpi = Acpi,
                 PreOsTpm = PreOsTpm,
+                Iommu = Iommu,
                 SbMode = SbMode,
                 SbWindows = SbWindows,
                 ResetMethod = ResetMethod,
@@ -317,6 +320,7 @@ namespace AmdgpuWddm
             if (!CoreUnlock) tokens.Add("unlock=0");
             else if (ResetMethod != "warm") tokens.Add("reset=" + ResetMethod);
             if (!Acpi) tokens.Add("acpi=0");
+            if (!Iommu) tokens.Add("iommu=0");
             if (!PreOsTpm) tokens.Add("tpm=0");
             else tokens.Add("acpi.ssdt.tpm=1");
             if (SbWindows == "off")
@@ -350,6 +354,7 @@ namespace AmdgpuWddm
                 string v = raw.Substring(eq + 1);
                 if (k == "unlock") o.CoreUnlock = (v != "0");
                 else if (k == "acpi") o.Acpi = (v != "0");
+                else if (k == "iommu") o.Iommu = (v != "0");
                 else if (k == "tpm") o.PreOsTpm = (v != "0");
                 else if (k == "acpi.ssdt.tpm" && v == "1") o.PreOsTpm = true;
                 else if (k == "sb" && v == "0") o.SbMode = "off";
@@ -360,6 +365,45 @@ namespace AmdgpuWddm
             }
             return o;
         }
+
+        // Canonical bc250-stage.cfg key=value text matching tools/efi/stage/src/stage_cfg.c.
+        // Preserves user-chosen ui.* lines from existingCfg when present.
+        public string ToStageCfgText(string existingCfg)
+        {
+            var uiLines = new Dictionary<string, string>(StringComparer.Ordinal);
+            uiLines["ui.splash"] = "1";
+            uiLines["ui.timeout_ms"] = "2500";
+            uiLines["ui.holiday"] = "0";
+            uiLines["ui.mascot"] = "1";
+            if (!string.IsNullOrEmpty(existingCfg))
+            {
+                string[] lines = existingCfg.Replace("\r", "").Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0 || line[0] == '#') continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0 || eq >= line.Length - 1) continue;
+                    string k = line.Substring(0, eq).Trim();
+                    string v = line.Substring(eq + 1).Trim();
+                    if (uiLines.ContainsKey(k)) uiLines[k] = v;
+                }
+            }
+            var sb = new StringBuilder();
+            sb.Append("sb=").Append(SbMode == "off" ? "0" : "1").Append('\n');
+            sb.Append("sb.mode=").Append(SbMode == "enforce" ? "enforce" : "audit").Append('\n');
+            sb.Append("sb.windows=").Append(SbWindows == "1" ? "1" : (SbWindows == "off" ? "off" : "0")).Append('\n');
+            sb.Append("tpm=").Append(PreOsTpm ? "1" : "0").Append('\n');
+            sb.Append("unlock=").Append(CoreUnlock ? "1" : "0").Append('\n');
+            sb.Append("acpi=").Append(Acpi ? "1" : "0").Append('\n');
+            sb.Append("iommu=").Append(Iommu ? "1" : "0").Append('\n');
+            sb.Append("log=").Append(LogMode == "0" || LogMode == "line" ? LogMode : "1").Append('\n');
+            sb.Append("ui.splash=").Append(uiLines["ui.splash"]).Append('\n');
+            sb.Append("ui.timeout_ms=").Append(uiLines["ui.timeout_ms"]).Append('\n');
+            sb.Append("ui.holiday=").Append(uiLines["ui.holiday"]).Append('\n');
+            sb.Append("ui.mascot=").Append(uiLines["ui.mascot"]).Append('\n');
+            return sb.ToString();
+        }
     }
 
     public sealed class EfiStageFileState
@@ -368,10 +412,17 @@ namespace AmdgpuWddm
         public string StageDir { get; set; }
         public bool StagePresent { get; set; }
         public string StageSha256 { get; set; }
+        public bool PkEslPresent { get; set; }
+        public string PkEslSha256 { get; set; }
+        public bool KekEslPresent { get; set; }
+        public string KekEslSha256 { get; set; }
         public bool DbEslPresent { get; set; }
         public string DbEslSha256 { get; set; }
         public bool DbxEslPresent { get; set; }
         public string DbxEslSha256 { get; set; }
+        public bool StageCfgPresent { get; set; }
+        public bool MbrBootX64Staged { get; set; }
+        public bool MbrBootX64BackupPresent { get; set; }
         public bool MetadataPresent { get; set; }
         public string InstalledVersion { get; set; }
         public string RecordedStageSha256 { get; set; }
@@ -496,10 +547,17 @@ namespace AmdgpuWddm
         public string Version { get; set; }
         public string StageFilePath { get; set; }
         public string StageSha256 { get; set; }
+        public string PkEslPath { get; set; }
+        public string PkEslSha256 { get; set; }
+        public string KekEslPath { get; set; }
+        public string KekEslSha256 { get; set; }
         public string DbEslPath { get; set; }
         public string DbEslSha256 { get; set; }
         public string DbxEslPath { get; set; }
         public string DbxEslSha256 { get; set; }
+        public string CksPolicyPath { get; set; }
+        public string CksPolicyFileName { get; set; }
+        public string CksPolicySha256 { get; set; }
     }
 
     // Injectable interfaces for 100% offline host testing.
@@ -538,10 +596,17 @@ namespace AmdgpuWddm
     {
         public const string StageRelDir = @"EFI\BC250";
         public const string TpmRelDir = @"EFI\BC250\tpm";
+        public const string BootRelDir = @"EFI\Boot";
+        public const string CiPoliciesActiveRelDir = @"EFI\Microsoft\Boot\CiPolicies\Active";
         public const string StageFileName = "bc250-stage.efi";
+        public const string StageCfgFileName = "bc250-stage.cfg";
+        public const string BootX64FileName = "bootx64.efi";
+        public const string BootX64BackupFileName = "bootx64.orig.efi";
         public const string StageEfiPath = @"\EFI\BC250\bc250-stage.efi";
         public const string WindowsBootMgrEfiPath = @"\EFI\Microsoft\Boot\bootmgfw.efi";
         public const string UsbDefaultBootEfiPath = @"\EFI\Boot\bootx64.efi";
+        public const string PkEslFileName = "pk.esl";
+        public const string KekEslFileName = "kek.esl";
         public const string DbEslFileName = "db.esl";
         public const string DbxEslFileName = "dbx.esl";
         public const string MetadataFileName = "bc250-stage.json";
@@ -572,6 +637,7 @@ namespace AmdgpuWddm
     public static class EfiStage
     {
         static readonly Regex GuidRegex = new Regex(@"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}");
+        static readonly Regex CksPolicyNameRegex = new Regex(@"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip$");
 
         public static string Sha256File(string path)
         {
@@ -905,17 +971,32 @@ namespace AmdgpuWddm
                 RecordedOptions = new EfiStageOptions()
             };
             string stagePath = Path.Combine(st.StageDir, EfiStageConstants.StageFileName);
+            string pkPath = Path.Combine(st.StageDir, EfiStageConstants.PkEslFileName);
+            string kekPath = Path.Combine(st.StageDir, EfiStageConstants.KekEslFileName);
             string dbPath = Path.Combine(st.StageDir, EfiStageConstants.DbEslFileName);
             string dbxPath = Path.Combine(st.StageDir, EfiStageConstants.DbxEslFileName);
+            string cfgPath = Path.Combine(st.StageDir, EfiStageConstants.StageCfgFileName);
             string metaPath = Path.Combine(st.StageDir, EfiStageConstants.MetadataFileName);
             string markPath = Path.Combine(st.StageDir, EfiStageConstants.CoreUnlockMarkFileName);
             string logPath = Path.Combine(st.StageDir, EfiStageConstants.StageLogFileName);
             string tpmDir = CombineEspPath(espRoot, EfiStageConstants.TpmRelDir);
+            string bootX64Path = CombineEspPath(espRoot, EfiStageConstants.UsbDefaultBootEfiPath);
+            string bootBackupPath = Path.Combine(st.StageDir, EfiStageConstants.BootX64BackupFileName);
 
             if (File.Exists(stagePath))
             {
                 st.StagePresent = true;
                 st.StageSha256 = Sha256File(stagePath);
+            }
+            if (File.Exists(pkPath))
+            {
+                st.PkEslPresent = true;
+                st.PkEslSha256 = Sha256File(pkPath);
+            }
+            if (File.Exists(kekPath))
+            {
+                st.KekEslPresent = true;
+                st.KekEslSha256 = Sha256File(kekPath);
             }
             if (File.Exists(dbPath))
             {
@@ -926,6 +1007,12 @@ namespace AmdgpuWddm
             {
                 st.DbxEslPresent = true;
                 st.DbxEslSha256 = Sha256File(dbxPath);
+            }
+            st.StageCfgPresent = File.Exists(cfgPath);
+            st.MbrBootX64BackupPresent = File.Exists(bootBackupPath);
+            if (st.StagePresent && File.Exists(bootX64Path))
+            {
+                st.MbrBootX64Staged = string.Equals(Sha256File(bootX64Path), st.StageSha256, StringComparison.OrdinalIgnoreCase);
             }
             st.CoreUnlockMarkPresent = File.Exists(markPath);
             if (File.Exists(logPath))
@@ -1039,6 +1126,8 @@ namespace AmdgpuWddm
                 res.Refusal = "stage binary bc250-stage.efi is missing from the package payload";
                 return res;
             }
+            bool hasPk = !string.IsNullOrEmpty(payload.PkEslPath) && File.Exists(payload.PkEslPath);
+            bool hasKek = !string.IsNullOrEmpty(payload.KekEslPath) && File.Exists(payload.KekEslPath);
             bool hasDb = !string.IsNullOrEmpty(payload.DbEslPath) && File.Exists(payload.DbEslPath);
             bool hasDbx = !string.IsNullOrEmpty(payload.DbxEslPath) && File.Exists(payload.DbxEslPath);
             if (options == null) options = new EfiStageOptions();
@@ -1054,6 +1143,20 @@ namespace AmdgpuWddm
                 !string.Equals(sourceStageSha, payload.StageSha256, StringComparison.OrdinalIgnoreCase))
             {
                 res.Refusal = "source bc250-stage.efi SHA-256 does not match manifest";
+                return res;
+            }
+            string sourcePkSha = hasPk ? Sha256File(payload.PkEslPath) : null;
+            if (hasPk && !string.IsNullOrEmpty(payload.PkEslSha256) &&
+                !string.Equals(sourcePkSha, payload.PkEslSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                res.Refusal = "source pk.esl SHA-256 does not match manifest";
+                return res;
+            }
+            string sourceKekSha = hasKek ? Sha256File(payload.KekEslPath) : null;
+            if (hasKek && !string.IsNullOrEmpty(payload.KekEslSha256) &&
+                !string.Equals(sourceKekSha, payload.KekEslSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                res.Refusal = "source kek.esl SHA-256 does not match manifest";
                 return res;
             }
             string sourceDbSha = hasDb ? Sha256File(payload.DbEslPath) : null;
@@ -1092,13 +1195,19 @@ namespace AmdgpuWddm
 
             string stageDir = CombineEspPath(espRoot, EfiStageConstants.StageRelDir);
             string destStage = Path.Combine(stageDir, EfiStageConstants.StageFileName);
+            string destPk = Path.Combine(stageDir, EfiStageConstants.PkEslFileName);
+            string destKek = Path.Combine(stageDir, EfiStageConstants.KekEslFileName);
             string destDb = Path.Combine(stageDir, EfiStageConstants.DbEslFileName);
             string destDbx = Path.Combine(stageDir, EfiStageConstants.DbxEslFileName);
+            string destCfg = Path.Combine(stageDir, EfiStageConstants.StageCfgFileName);
             string destMeta = Path.Combine(stageDir, EfiStageConstants.MetadataFileName);
 
             res.Steps.Add("stage " + destStage + " (SHA256 " + sourceStageSha.Substring(0, 12) + ")");
+            if (hasPk) res.Steps.Add("stage " + destPk);
+            if (hasKek) res.Steps.Add("stage " + destKek);
             if (hasDb) res.Steps.Add("stage " + destDb);
             if (hasDbx) res.Steps.Add("stage " + destDbx);
+            res.Steps.Add("write " + destCfg);
             res.Steps.Add("write " + destMeta + " (preserve \\EFI\\BC250\\tpm)");
 
             if (dryRun)
@@ -1110,7 +1219,7 @@ namespace AmdgpuWddm
             // Capture backups of previous files for atomic rollback if any copy fails.
             var backups = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             var createdFiles = new List<string>();
-            string[] managedPaths = { destStage, destDb, destDbx, destMeta };
+            string[] managedPaths = { destStage, destPk, destKek, destDb, destDbx, destCfg, destMeta };
             foreach (var p in managedPaths)
             {
                 if (File.Exists(p)) backups[p] = File.ReadAllBytes(p);
@@ -1121,6 +1230,16 @@ namespace AmdgpuWddm
                 if (!Directory.Exists(stageDir)) Directory.CreateDirectory(stageDir);
                 if (!File.Exists(destStage)) createdFiles.Add(destStage);
                 CopyFileVerifiedAtomic(payload.StageFilePath, destStage, sourceStageSha);
+                if (hasPk)
+                {
+                    if (!File.Exists(destPk)) createdFiles.Add(destPk);
+                    CopyFileVerifiedAtomic(payload.PkEslPath, destPk, sourcePkSha);
+                }
+                if (hasKek)
+                {
+                    if (!File.Exists(destKek)) createdFiles.Add(destKek);
+                    CopyFileVerifiedAtomic(payload.KekEslPath, destKek, sourceKekSha);
+                }
                 if (hasDb)
                 {
                     if (!File.Exists(destDb)) createdFiles.Add(destDb);
@@ -1131,6 +1250,13 @@ namespace AmdgpuWddm
                     if (!File.Exists(destDbx)) createdFiles.Add(destDbx);
                     CopyFileVerifiedAtomic(payload.DbxEslPath, destDbx, sourceDbxSha);
                 }
+                string existingCfg = File.Exists(destCfg) ? File.ReadAllText(destCfg, Encoding.ASCII) : null;
+                string cfgText = options.ToStageCfgText(existingCfg);
+                string cfgTmp = destCfg + ".tmp-" + Guid.NewGuid().ToString("N");
+                File.WriteAllText(cfgTmp, cfgText, Encoding.ASCII);
+                if (File.Exists(destCfg)) File.Replace(cfgTmp, destCfg, null);
+                else { createdFiles.Add(destCfg); File.Move(cfgTmp, destCfg); }
+
                 string metaJson = BuildMetadataJson(payload.Version, sourceStageSha, sourceDbSha, sourceDbxSha, mediaRoute, options);
                 string metaTmp = destMeta + ".tmp-" + Guid.NewGuid().ToString("N");
                 File.WriteAllText(metaTmp, metaJson, new UTF8Encoding(false));
@@ -1197,8 +1323,11 @@ namespace AmdgpuWddm
             string[] names =
             {
                 EfiStageConstants.StageFileName,
+                EfiStageConstants.PkEslFileName,
+                EfiStageConstants.KekEslFileName,
                 EfiStageConstants.DbEslFileName,
                 EfiStageConstants.DbxEslFileName,
+                EfiStageConstants.StageCfgFileName,
                 EfiStageConstants.MetadataFileName,
                 EfiStageConstants.CoreUnlockMarkFileName,
                 EfiStageConstants.StageLogFileName
@@ -1659,10 +1788,28 @@ namespace AmdgpuWddm
                 return res;
             }
             string loadOpts = options.ToLoadOptions();
+            string cfgPath = Path.Combine(files.StageDir, EfiStageConstants.StageCfgFileName);
             string metaPath = Path.Combine(files.StageDir, EfiStageConstants.MetadataFileName);
+            res.Steps.Add("update " + cfgPath);
             res.Steps.Add("update " + metaPath + " load_options=\"" + loadOpts + "\"");
             if (!dryRun)
             {
+                string existingCfg = File.Exists(cfgPath) ? File.ReadAllText(cfgPath, Encoding.ASCII) : null;
+                string cfgText = options.ToStageCfgText(existingCfg);
+                string cfgTmp = cfgPath + ".tmp-" + Guid.NewGuid().ToString("N");
+                File.WriteAllText(cfgTmp, cfgText, Encoding.ASCII);
+                if (File.Exists(cfgPath)) File.Replace(cfgTmp, cfgPath, null);
+                else File.Move(cfgTmp, cfgPath);
+
+                if (files.MbrBootX64Staged)
+                {
+                    string bootCfg = Path.Combine(CombineEspPath(espRoot, EfiStageConstants.BootRelDir), EfiStageConstants.StageCfgFileName);
+                    string bootCfgTmp = bootCfg + ".tmp-" + Guid.NewGuid().ToString("N");
+                    File.WriteAllText(bootCfgTmp, cfgText, Encoding.ASCII);
+                    if (File.Exists(bootCfg)) File.Replace(bootCfgTmp, bootCfg, null);
+                    else File.Move(bootCfgTmp, bootCfg);
+                }
+
                 string json = BuildMetadataJson(files.InstalledVersion, files.StageSha256, files.DbEslSha256,
                     files.DbxEslSha256, mediaRoute ?? files.RecordedMediaRoute, options);
                 string tmp = metaPath + ".tmp-" + Guid.NewGuid().ToString("N");
@@ -1735,6 +1882,297 @@ namespace AmdgpuWddm
                 res.Refusal = ex.Message;
                 return res;
             }
+        }
+
+        // ---- Signed Custom Kernel Signers (CKS) Policy & MBR USB Fallback Boot Loader --------------------------------
+
+        public static EfiActionResult ApplyCksPolicy(string espRoot, EfiStagePayload payload, bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "cks-policy-apply", DryRun = dryRun };
+            if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot))
+            {
+                res.Refusal = "ESP root directory is missing or inaccessible";
+                return res;
+            }
+            if (payload == null || string.IsNullOrEmpty(payload.CksPolicyPath) || !File.Exists(payload.CksPolicyPath))
+            {
+                res.Refusal = "signed Custom Kernel Signers policy (.cip) is missing from payload";
+                return res;
+            }
+            string fileName = string.IsNullOrEmpty(payload.CksPolicyFileName)
+                ? Path.GetFileName(payload.CksPolicyPath)
+                : payload.CksPolicyFileName;
+            if (string.IsNullOrEmpty(fileName) || !CksPolicyNameRegex.IsMatch(fileName))
+            {
+                res.Refusal = "invalid CKS policy filename (expected {GUID}.cip): " + (fileName ?? "");
+                return res;
+            }
+            string sourceSha = Sha256File(payload.CksPolicyPath);
+            if (!string.IsNullOrEmpty(payload.CksPolicySha256) &&
+                !string.Equals(sourceSha, payload.CksPolicySha256, StringComparison.OrdinalIgnoreCase))
+            {
+                res.Refusal = "source CKS policy SHA-256 does not match manifest";
+                return res;
+            }
+            string activeDir = CombineEspPath(espRoot, EfiStageConstants.CiPoliciesActiveRelDir);
+            string dest = Path.Combine(activeDir, fileName);
+            res.Steps.Add("stage signed CKS policy " + dest + " (SHA256 " + sourceSha.Substring(0, 12) + ")");
+            if (dryRun)
+            {
+                res.Ok = true;
+                return res;
+            }
+            try
+            {
+                CopyFileVerifiedAtomic(payload.CksPolicyPath, dest, sourceSha);
+                res.Ok = true;
+                res.Mutated = true;
+                return res;
+            }
+            catch (Exception ex)
+            {
+                res.Refusal = "failed to stage CKS policy: " + ex.Message;
+                return res;
+            }
+        }
+
+        // Detects GRUB-managed lab USB sticks so the product installer never overwrites GRUB bootx64.efi.
+        public static bool IsGrubLabEsp(string espRoot)
+        {
+            if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot)) return false;
+            string[] markers = { @"EFI\BOOT\grub.cfg", @"EFI\BOOT\grubenv", @"boot\grub\grub.cfg", @"boot\grub\grubenv" };
+            for (int i = 0; i < markers.Length; i++)
+            {
+                if (File.Exists(CombineEspPath(espRoot, markers[i]))) return true;
+            }
+            string bootX64 = CombineEspPath(espRoot, EfiStageConstants.UsbDefaultBootEfiPath);
+            if (File.Exists(bootX64))
+            {
+                try
+                {
+                    byte[] bytes = File.ReadAllBytes(bootX64);
+                    if (BytesContainPattern(bytes, Encoding.ASCII.GetBytes("GRUB ")) ||
+                        BytesContainPattern(bytes, Encoding.ASCII.GetBytes("grub.cfg")))
+                        return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        // Activates bc250-stage.efi as \EFI\Boot\bootx64.efi on clean Windows MBR USB media (zero NVRAM writes).
+        // Refuses GRUB lab sticks, backs up existing bootx64.efi to \EFI\BC250\bootx64.orig.efi without overwriting
+        // an existing backup, and stages sibling .esl databases + bc250-stage.cfg beside bootx64.efi.
+        public static EfiActionResult EnableMbrUsbBootLoader(
+            string espRoot,
+            EfiStageOptions options,
+            FirmwareSecureBootReading firmware,
+            IStageSignatureVerifier sigVerifier,
+            IBitLockerSuspender bitLocker,
+            string bitLockerRequestedMode,
+            bool consentGranted,
+            bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "layer2-mbr-usb-enable", DryRun = dryRun };
+            if (!consentGranted)
+            {
+                res.Refusal = "explicit user consent is required before activating the USB MBR EFI stage boot loader";
+                return res;
+            }
+            if (firmware != null && firmware.Kind == FirmwareSecureBootKind.LegacyBios)
+            {
+                res.Refusal = "EFI stage boot loader requires UEFI firmware";
+                return res;
+            }
+            if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot))
+            {
+                res.Refusal = "ESP root directory is missing or inaccessible";
+                return res;
+            }
+            if (IsGrubLabEsp(espRoot))
+            {
+                res.Refusal = "GRUB boot loader detected on USB MBR media; refusing to replace \\EFI\\Boot\\bootx64.efi (no firmware NVRAM boot entry is written)";
+                return res;
+            }
+            string winBootMgr = CombineEspPath(espRoot, EfiStageConstants.WindowsBootMgrEfiPath);
+            if (!File.Exists(winBootMgr))
+            {
+                res.Refusal = "Windows Boot Manager (\\EFI\\Microsoft\\Boot\\bootmgfw.efi) not found on USB MBR volume; refusing to replace \\EFI\\Boot\\bootx64.efi";
+                return res;
+            }
+            var files = InspectEspFiles(espRoot);
+            if (!files.StagePresent)
+            {
+                res.Refusal = "bc250-stage.efi is not staged on the ESP; run Layer 1 first";
+                return res;
+            }
+            if (files.HashMismatch)
+            {
+                res.Refusal = "bc250-stage.efi on the ESP failed SHA-256 verification; repair Layer 1 files first";
+                return res;
+            }
+            if (options == null) options = files.RecordedOptions ?? new EfiStageOptions();
+            string optErr = options.Validate(files.DbEslPresent, files.DbxEslPresent);
+            if (optErr != null)
+            {
+                res.Refusal = "invalid stage load options: " + optErr;
+                return res;
+            }
+            if (firmware != null && firmware.SecureBootOn == true)
+            {
+                if (sigVerifier == null)
+                {
+                    res.Refusal = "Secure Boot is on, but no signature verifier is available to confirm db trust";
+                    return res;
+                }
+                string stageFile = Path.Combine(files.StageDir, EfiStageConstants.StageFileName);
+                var sig = sigVerifier.Verify(stageFile, firmware);
+                if (sig == null || !sig.Signed || !sig.TrustedByDb)
+                {
+                    res.Refusal = "Secure Boot is on and bc250-stage.efi is not signed by a certificate trusted in UEFI db (" +
+                                  (sig == null ? "no verdict" : sig.Detail) + ")";
+                    return res;
+                }
+            }
+            if (bitLocker != null)
+            {
+                var bl = PlanBitLocker(bitLocker.ReadState(), bitLockerRequestedMode, EfiBitLockerChangeKind.FirstBootThroughStage);
+                if (bl.SuspendRequired)
+                {
+                    res.Steps.Add("suspend BitLocker for 1 restart before activating USB MBR EFI stage");
+                    if (!dryRun)
+                    {
+                        string blErr;
+                        if (!bitLocker.Suspend(bl.RebootCount, out blErr))
+                        {
+                            res.Refusal = "failed to suspend BitLocker before USB MBR activation: " + blErr;
+                            return res;
+                        }
+                    }
+                }
+            }
+
+            string bootDir = CombineEspPath(espRoot, EfiStageConstants.BootRelDir);
+            string bootX64 = Path.Combine(bootDir, EfiStageConstants.BootX64FileName);
+            string backupPath = Path.Combine(files.StageDir, EfiStageConstants.BootX64BackupFileName);
+            string stageSrc = Path.Combine(files.StageDir, EfiStageConstants.StageFileName);
+            bool needBackup = File.Exists(bootX64) && !File.Exists(backupPath) &&
+                !string.Equals(Sha256File(bootX64), files.StageSha256, StringComparison.OrdinalIgnoreCase);
+
+            if (needBackup) res.Steps.Add("backup " + bootX64 + " -> " + backupPath);
+            res.Steps.Add("stage " + bootX64 + " from " + stageSrc + " (zero NVRAM writes)");
+            string[] siblings =
+            {
+                EfiStageConstants.PkEslFileName,
+                EfiStageConstants.KekEslFileName,
+                EfiStageConstants.DbEslFileName,
+                EfiStageConstants.DbxEslFileName,
+                EfiStageConstants.StageCfgFileName
+            };
+            for (int i = 0; i < siblings.Length; i++)
+            {
+                string s = Path.Combine(files.StageDir, siblings[i]);
+                if (File.Exists(s)) res.Steps.Add("stage " + Path.Combine(bootDir, siblings[i]));
+            }
+
+            if (dryRun)
+            {
+                res.Ok = true;
+                return res;
+            }
+
+            try
+            {
+                if (!Directory.Exists(bootDir)) Directory.CreateDirectory(bootDir);
+                if (needBackup)
+                {
+                    string origSha = Sha256File(bootX64);
+                    CopyFileVerifiedAtomic(bootX64, backupPath, origSha);
+                }
+                CopyFileVerifiedAtomic(stageSrc, bootX64, files.StageSha256);
+                for (int i = 0; i < siblings.Length; i++)
+                {
+                    string src = Path.Combine(files.StageDir, siblings[i]);
+                    if (!File.Exists(src)) continue;
+                    string dst = Path.Combine(bootDir, siblings[i]);
+                    CopyFileVerifiedAtomic(src, dst, Sha256File(src));
+                }
+                res.Ok = true;
+                res.Mutated = true;
+                return res;
+            }
+            catch (Exception ex)
+            {
+                res.Refusal = "failed to activate USB MBR EFI stage: " + ex.Message;
+                return res;
+            }
+        }
+
+        // Reverts USB MBR \EFI\Boot\bootx64.efi activation by restoring \EFI\BC250\bootx64.orig.efi and removing
+        // sibling stage files in \EFI\Boot\. Preserves \EFI\BC250\tpm unconditionally.
+        public static EfiActionResult RevertMbrUsbBootLoader(string espRoot, bool dryRun)
+        {
+            var res = new EfiActionResult { Action = "layer2-mbr-usb-revert", DryRun = dryRun };
+            if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot))
+            {
+                res.Refusal = "ESP root directory is missing or inaccessible";
+                return res;
+            }
+            string stageDir = CombineEspPath(espRoot, EfiStageConstants.StageRelDir);
+            string bootDir = CombineEspPath(espRoot, EfiStageConstants.BootRelDir);
+            string bootX64 = Path.Combine(bootDir, EfiStageConstants.BootX64FileName);
+            string backupPath = Path.Combine(stageDir, EfiStageConstants.BootX64BackupFileName);
+            var files = InspectEspFiles(espRoot);
+
+            if (!File.Exists(backupPath) && !files.MbrBootX64Staged)
+            {
+                res.Steps.Add("no USB MBR EFI stage boot loader installed; nothing to restore");
+                res.Ok = true;
+                return res;
+            }
+            if (File.Exists(backupPath))
+            {
+                res.Steps.Add("restore " + backupPath + " -> " + bootX64);
+                if (!dryRun)
+                {
+                    string bakSha = Sha256File(backupPath);
+                    CopyFileVerifiedAtomic(backupPath, bootX64, bakSha);
+                    File.Delete(backupPath);
+                    res.Mutated = true;
+                }
+            }
+            else if (files.MbrBootX64Staged && File.Exists(bootX64))
+            {
+                res.Steps.Add("remove staged " + bootX64 + " (no original backup was present)");
+                if (!dryRun)
+                {
+                    File.Delete(bootX64);
+                    res.Mutated = true;
+                }
+            }
+            string[] bootSiblings =
+            {
+                EfiStageConstants.PkEslFileName,
+                EfiStageConstants.KekEslFileName,
+                EfiStageConstants.DbEslFileName,
+                EfiStageConstants.DbxEslFileName,
+                EfiStageConstants.StageCfgFileName,
+                EfiStageConstants.CoreUnlockMarkFileName,
+                EfiStageConstants.StageLogFileName
+            };
+            for (int i = 0; i < bootSiblings.Length; i++)
+            {
+                string p = Path.Combine(bootDir, bootSiblings[i]);
+                if (!File.Exists(p)) continue;
+                res.Steps.Add("remove " + p);
+                if (!dryRun)
+                {
+                    File.Delete(p);
+                    res.Mutated = true;
+                }
+            }
+            res.Ok = true;
+            return res;
         }
 
         // ---- Layer 3: Secure Boot Key Enrollment (P6 only; strict order db -> KEK -> PK) -----------------------------

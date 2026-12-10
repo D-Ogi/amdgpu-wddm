@@ -13,6 +13,7 @@ void stage_cfg_defaults(struct stage_cfg *cfg)
 	if (cfg == NULL) return;
 	cfg->sb = 1;
 	cfg->sb_mode = STAGE_SB_AUDIT;
+	cfg->sb_windows = STAGE_SB_WINDOWS_NONE;
 	cfg->tpm = 1;
 	cfg->unlock = 1;
 	cfg->acpi = 1;
@@ -36,11 +37,19 @@ int stage_cfg_normalize_log_mode(int mode)
 	return STAGE_LOG_END;
 }
 
+int stage_cfg_normalize_sb_windows(int mode)
+{
+	if (mode == STAGE_SB_WINDOWS_NONE || mode == STAGE_SB_WINDOWS_ON || mode == STAGE_SB_WINDOWS_OFF)
+		return mode;
+	return STAGE_SB_WINDOWS_NONE;
+}
+
 int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b)
 {
 	if (a == NULL || b == NULL) return 0;
 	return (!!a->sb == !!b->sb) &&
 	       (!!a->sb_mode == !!b->sb_mode) &&
+	       (stage_cfg_normalize_sb_windows(a->sb_windows) == stage_cfg_normalize_sb_windows(b->sb_windows)) &&
 	       (!!a->tpm == !!b->tpm) &&
 	       (!!a->unlock == !!b->unlock) &&
 	       (!!a->acpi == !!b->acpi) &&
@@ -62,6 +71,12 @@ static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
 	if (!strcmp(key, "sb.mode")) {
 		if (!strcmp(val, "audit")) { cfg->sb_mode = STAGE_SB_AUDIT; return 1; }
 		if (!strcmp(val, "enforce")) { cfg->sb_mode = STAGE_SB_ENFORCE; return 1; }
+		return 0;
+	}
+	if (!strcmp(key, "sb.windows")) {
+		if (!strcmp(val, "0")) { cfg->sb_windows = STAGE_SB_WINDOWS_NONE; return 1; }
+		if (!strcmp(val, "1")) { cfg->sb_windows = STAGE_SB_WINDOWS_ON; return 1; }
+		if (!strcmp(val, "off")) { cfg->sb_windows = STAGE_SB_WINDOWS_OFF; return 1; }
 		return 0;
 	}
 	if (!strcmp(key, "tpm")) {
@@ -179,6 +194,14 @@ static const char *log_mode_str(int mode)
 	return "1";
 }
 
+static const char *sb_windows_str(int mode)
+{
+	int norm = stage_cfg_normalize_sb_windows(mode);
+	if (norm == STAGE_SB_WINDOWS_ON) return "1";
+	if (norm == STAGE_SB_WINDOWS_OFF) return "off";
+	return "0";
+}
+
 size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capacity)
 {
 	char tmp[STAGE_CFG_SERIALIZE_MAX];
@@ -188,6 +211,7 @@ size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capaci
 	n = efl_format(tmp, sizeof(tmp),
 		       "sb=%u\n"
 		       "sb.mode=%s\n"
+		       "sb.windows=%s\n"
 		       "tpm=%u\n"
 		       "unlock=%u\n"
 		       "acpi=%u\n"
@@ -199,6 +223,7 @@ size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capaci
 		       "ui.mascot=%u\n",
 		       cfg->sb ? 1u : 0u,
 		       cfg->sb_mode == STAGE_SB_ENFORCE ? "enforce" : "audit",
+		       sb_windows_str(cfg->sb_windows),
 		       cfg->tpm ? 1u : 0u,
 		       cfg->unlock ? 1u : 0u,
 		       cfg->acpi ? 1u : 0u,
@@ -219,6 +244,7 @@ void stage_cfg_resolve(const struct stage_cfg *file_cfg, const struct stage_opti
 	if (out == NULL) return;
 	if (file_cfg != NULL) {
 		*out = *file_cfg;
+		out->sb_windows = stage_cfg_normalize_sb_windows(out->sb_windows);
 		out->log_mode = stage_cfg_normalize_log_mode(out->log_mode);
 		out->ui_timeout_ms = stage_cfg_normalize_timeout(out->ui_timeout_ms);
 	} else {
