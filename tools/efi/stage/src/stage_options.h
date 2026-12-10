@@ -12,10 +12,11 @@
 
 #define STAGE_MAX_OPTIONS	24u
 #define STAGE_OPTION_CHARS	64u
+#define STAGE_VALUE_CHARS	260u
 
 struct stage_option {
 	char name[STAGE_OPTION_CHARS];
-	char value[STAGE_OPTION_CHARS];
+	char value[STAGE_VALUE_CHARS];
 	int claimed;			/* a module read this token and understood its value */
 };
 

@@ -112,15 +112,27 @@ Build-Objects $clang $efiFlags $objStage $shared $relaxed
 
 # UEFI ABI safety gate: no AVX/AVX2/AVX-512 instructions (vmov*/vpxor*/ymm*/zmm*) in any stage C object.
 $objdump = Join-Path $Llvm 'llvm-objdump.exe'
-if (Test-Path -LiteralPath $objdump -PathType Leaf) {
-    $avxHits = @()
-    foreach ($objFile in Get-ChildItem "$objStage\*.o") {
-        $bad = & $objdump -d $objFile.FullName | Select-String -Pattern '\b(v[a-z0-9]+|ymm[0-9]+|zmm[0-9]+)\b' | Select-Object -First 3
-        if ($bad) { $avxHits += "$($objFile.Name): $(($bad | ForEach-Object { $_.Line.Trim() }) -join ' ; ')" }
-    }
-    if ($avxHits.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM instructions found in stage objects:`n$($avxHits -join "`n")" }
-    Write-Host "UEFI ABI check: 0 AVX/YMM/ZMM instructions across $((Get-ChildItem "$objStage\*.o").Count) stage objects"
+if (-not (Test-Path -LiteralPath $objdump -PathType Leaf)) {
+    throw "UEFI ABI gate failed: llvm-objdump.exe not found at $objdump"
 }
+$avxInsnPattern = '^\s*[0-9a-f]+:\s+(?:v[a-z0-9]+\b|.*%[yz]mm[0-9]+\b)'
+$avxHits = @()
+$stageObjs = @(Get-ChildItem "$objStage\*.o")
+foreach ($objFile in $stageObjs) {
+    $dis = & $objdump -d --no-show-raw-insn $objFile.FullName
+    if ($LASTEXITCODE -ne 0) { throw "llvm-objdump failed ($LASTEXITCODE) on $($objFile.FullName)" }
+    $bad = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $dis) {
+        $clean = ($line -replace '<[^>]*>', '') -replace '#.*$', ''
+        if ($clean -match $avxInsnPattern) {
+            $bad.Add($line.Trim())
+            if ($bad.Count -ge 3) { break }
+        }
+    }
+    if ($bad.Count -gt 0) { $avxHits += "$($objFile.Name): $($bad -join ' ; ')" }
+}
+if ($avxHits.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM instructions found in stage objects:`n$($avxHits -join "`n")" }
+Write-Host "UEFI ABI check: 0 AVX/YMM/ZMM instructions across $($stageObjs.Count) stage objects"
 
 Write-Host 'link (UEFI image)'
 $link = Join-Path $Llvm 'lld-link.exe'

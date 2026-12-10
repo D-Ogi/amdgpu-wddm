@@ -44,9 +44,10 @@ struct stage {
 	EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL *reg_bridge;	/* for STAGE_BAR_PATH_BRIDGE */
 	/* The handoff range of the pre-OS TPM (driver/tpm/handoff.h): reserved pages that the TPM module fills at
 	 * ExitBootServices. The TPM module sets it in its run; the ACPI repair describes it in Device (TPM0). 0 when
-	 * no pre-OS TPM runs. */
+	 * no pre-OS TPM runs. tpm_owned is 1 while this stage owns the installed EFI_TCG2_PROTOCOL. */
 	unsigned long long tpm_handoff;
 	unsigned tpm_handoff_bytes;
+	int tpm_owned;
 };
 
 /* ---- what the core gives a module ---------------------------------------------------------------- */

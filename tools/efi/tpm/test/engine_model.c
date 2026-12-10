@@ -182,17 +182,24 @@ size_t tpm_engine_process(const unsigned char *cmd, size_t n, unsigned char *rsp
 			if (!engine_model.has_saved_state)
 				return answer(rsp, ST_NO_SESSIONS, 10, RC_VALUE_START);
 			started = 1;
+			engine_model.has_saved_state = 0;
+			engine_model.last_was_restart = 0;
 			memset(pcr, 0, sizeof(pcr));
-			memcpy(pcr[0], engine_model.saved_pcr0, DIGEST);
 			for (i = 17; i <= 22u; i++) memset(pcr[i], 0xFF, DIGEST);
 			return answer(rsp, ST_NO_SESSIONS, 10, 0);
 		}
 		engine_model.startup_clear_calls++;
+		/* Per TCG TPM 2.0 / libtpms StartupCommands.c:184, Startup(CLEAR) after Shutdown(STATE)
+		 * performs TPM Restart (SU_RESTART): orderly NV state is kept and PCRs 0-15 reset to 0. */
+		engine_model.last_was_restart = engine_model.has_saved_state ? 1 : 0;
+		engine_model.has_saved_state = 0;
 		started = 1;
 		memset(pcr, 0, sizeof(pcr));
 		for (i = 17; i <= 22u; i++) memset(pcr[i], 0xFF, DIGEST);
 		return answer(rsp, ST_NO_SESSIONS, 10, 0);
 	case 0x145u:	/* Shutdown */
+		if (n >= 12 && get(cmd + 10, 2) == 0x0001u) engine_model.has_saved_state = 1;
+		else engine_model.has_saved_state = 0;
 		return answer(rsp, ST_NO_SESSIONS, 10, 0);
 	case 0x137u:	/* NV_Write (model): mutates persistent NV counter and marks permanent state dirty */
 		nv_counter++;

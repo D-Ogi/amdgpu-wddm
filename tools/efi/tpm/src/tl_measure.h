@@ -76,6 +76,7 @@ size_t tl_variable_data(const struct tl_variable *v, unsigned char *out, size_t 
 struct tl_authority_set {
 	unsigned char seen[TL_AUTHORITY_MAX][TL_SHA256_BYTES];
 	unsigned count;
+	int overflowed;
 };
 
 /* Formats UEFI_VARIABLE_DATA for variable L"db" (EFI_IMAGE_SECURITY_DATABASE_GUID) carrying one
@@ -88,8 +89,9 @@ size_t tl_authority_variable_data(const unsigned char *sig_data, size_t sig_byte
 int tl_authority_check(const struct tl_authority_set *set, const unsigned char *var_data, size_t var_bytes,
 		       unsigned char digest[TL_SHA256_BYTES]);
 
-/* Records digest in set after a successful PCR 7 extend (no-op if already present or set is full). */
-void tl_authority_record(struct tl_authority_set *set, const unsigned char digest[TL_SHA256_BYTES]);
+/* Records digest in set after a successful PCR 7 extend. Returns 1 if recorded or already present,
+ * 0 if set is already full at TL_AUTHORITY_MAX (and marks set->overflowed = 1). */
+int tl_authority_record(struct tl_authority_set *set, const unsigned char digest[TL_SHA256_BYTES]);
 
 /* Formats UEFI_VARIABLE_DATA for sig_data, deduplicates against seen (optional), extends PCR 7 with
  * SHA-256(UEFI_VARIABLE_DATA), and logs EV_EFI_VARIABLE_AUTHORITY. On duplicate, sets *was_duplicate = 1

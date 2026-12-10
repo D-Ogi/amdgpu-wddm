@@ -49,10 +49,11 @@ static void test_options(void)
 	CHECK(o.count == 1 && stage_option_flag(&o, "ok", 0) == 1);
 	CHECK(o.dropped == 2 && stage_options_unclaimed(&o) == 2);
 
-	/* A text value: the last token wins, and the token counts as claimed. */
-	wide(text, "next=\\EFI\\OLD.EFI next=\\EFI\\BOOT\\BOOTX64.EFI other=1");
+	/* A text value: the last token wins, and the token counts as claimed. Long UKI paths (>63 chars) fit. */
+	wide(text, "next=\\EFI\\OLD.EFI next=\\EFI\\Linux\\arch-linux-zen-6.12.1-x86_64-unified-kernel-image-fallback.efi other=1");
 	stage_options_parse(text, 512, &o);
-	CHECK(stage_option_text(&o, "next") != NULL && !strcmp(stage_option_text(&o, "next"), "\\EFI\\BOOT\\BOOTX64.EFI"));
+	CHECK(stage_option_text(&o, "next") != NULL &&
+	      !strcmp(stage_option_text(&o, "next"), "\\EFI\\Linux\\arch-linux-zen-6.12.1-x86_64-unified-kernel-image-fallback.efi"));
 	CHECK(stage_option_text(&o, "nex") == NULL && stage_options_unclaimed(&o) == 1);
 
 	/* More tokens than the list holds. */

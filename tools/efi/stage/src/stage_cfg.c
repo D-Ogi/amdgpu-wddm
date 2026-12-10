@@ -45,6 +45,41 @@ int stage_cfg_normalize_sb_windows(int mode)
 	return STAGE_SB_WINDOWS_NONE;
 }
 
+int stage_cfg_valid_next_path(const char *path)
+{
+	size_t len, i, seg_start;
+	if (path == NULL) return 0;
+	len = strlen(path);
+	if (len < 2u || len >= STAGE_PATH_CHARS) return 0;
+	if (path[0] != '\\' || path[len - 1u] == '\\') return 0;
+	seg_start = 1u;
+	for (i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)path[i];
+		if (c <= 0x20u || c >= 0x7Fu) return 0;
+		if (c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+			return 0;
+		if (c == '\\') {
+			if (i + 1u < len && path[i + 1u] == '\\') return 0;
+			if (i > 0u) {
+				size_t seg_len = i - seg_start;
+				if (seg_len == 0u) return 0;
+				if ((seg_len == 1u && path[seg_start] == '.') ||
+				    (seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.'))
+					return 0;
+			}
+			seg_start = i + 1u;
+		}
+	}
+	{
+		size_t seg_len = len - seg_start;
+		if (seg_len == 0u) return 0;
+		if ((seg_len == 1u && path[seg_start] == '.') ||
+		    (seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.'))
+			return 0;
+	}
+	return 1;
+}
+
 int stage_cfg_equal(const struct stage_cfg *a, const struct stage_cfg *b)
 {
 	if (a == NULL || b == NULL) return 0;
@@ -129,8 +164,8 @@ static int apply_kv(struct stage_cfg *cfg, const char *key, const char *val)
 		return 0;
 	}
 	if (!strcmp(key, "next")) {
-		size_t len = strlen(val);
-		if (val[0] == '\\' && len > 1u && len < sizeof(cfg->next)) {
+		if (stage_cfg_valid_next_path(val)) {
+			size_t len = strlen(val);
 			memcpy(cfg->next, val, len + 1u);
 			return 1;
 		}
@@ -163,11 +198,13 @@ unsigned stage_cfg_parse(const unsigned char *data, size_t bytes, struct stage_c
 
 	if (data == NULL || cfg == NULL || bytes == 0) return 0;
 	limit = bytes > STAGE_CFG_MAX_BYTES ? STAGE_CFG_MAX_BYTES : bytes;
+	/* Strip an optional UTF-8 BOM so editors that save with BOM still parse the first key. */
+	if (limit >= 3u && data[0] == 0xEFu && data[1] == 0xBBu && data[2] == 0xBFu) at = 3u;
 
 	while (at < limit) {
 		size_t line_start = at;
 		size_t line_end, eq = 0, s, e;
-		char key[STAGE_OPTION_CHARS], val[STAGE_OPTION_CHARS];
+		char key[STAGE_OPTION_CHARS], val[STAGE_PATH_CHARS];
 
 		while (at < limit && data[at] != '\n') at++;
 		line_end = at;
@@ -244,9 +281,14 @@ size_t stage_cfg_serialize(const struct stage_cfg *cfg, char *out, size_t capaci
 		       cfg->ui_holiday ? 1u : 0u,
 		       cfg->ui_mascot ? 1u : 0u);
 	if (n == 0 || n + 1u > capacity) return 0;
-	if (cfg->next[0] == '\\' && cfg->next[1] != 0) {
-		size_t extra = efl_format(tmp + n, sizeof(tmp) - n, "next=%s\n", cfg->next);
-		if (extra == 0 || n + extra + 1u > capacity) return 0;
+	if (cfg->next[0] != 0) {
+		size_t next_len, need, extra;
+		if (!stage_cfg_valid_next_path(cfg->next)) return 0;
+		next_len = strlen(cfg->next);
+		need = 5u + next_len + 1u;	/* "next=" + path + "\n" */
+		if (need >= sizeof(tmp) - n || n + need + 1u > capacity) return 0;
+		extra = efl_format(tmp + n, sizeof(tmp) - n, "next=%s\n", cfg->next);
+		if (extra != need) return 0;
 		n += extra;
 	}
 	memcpy(out, tmp, n + 1u);

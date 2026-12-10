@@ -5,10 +5,10 @@
 #include "stage_options.h"
 
 /* Copies n UTF-16 characters as ASCII. 0 when a character is not printable ASCII or the text does not fit. */
-static int copy_ascii(char *out, const unsigned short *text, size_t n)
+static int copy_ascii(char *out, size_t cap, const unsigned short *text, size_t n)
 {
 	size_t i;
-	if (n == 0 || n >= STAGE_OPTION_CHARS) return 0;
+	if (n == 0 || n >= cap) return 0;
 	for (i = 0; i < n; i++) {
 		if (text[i] <= 0x20u || text[i] >= 0x7Fu) return 0;
 		out[i] = (char)text[i];
@@ -34,8 +34,9 @@ void stage_options_parse(const unsigned short *text, size_t chars, struct stage_
 		}
 		if (at == start || eq == 0) continue;
 		memset(&option, 0, sizeof(option));
-		if (out->count >= STAGE_MAX_OPTIONS || !copy_ascii(option.name, text + start, eq - start) ||
-		    !copy_ascii(option.value, text + eq + 1u, at - eq - 1u)) {
+		if (out->count >= STAGE_MAX_OPTIONS ||
+		    !copy_ascii(option.name, sizeof(option.name), text + start, eq - start) ||
+		    !copy_ascii(option.value, sizeof(option.value), text + eq + 1u, at - eq - 1u)) {
 			out->dropped++;
 			continue;
 		}

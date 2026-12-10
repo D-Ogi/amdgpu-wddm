@@ -15,6 +15,7 @@
 
 #define TPM_CC_CreatePrimary 0x131u
 #define TPM_CC_Startup 0x144u
+#define TPM_CC_Shutdown 0x145u
 #define TPM_CC_Create 0x153u
 #define TPM_CC_Load 0x157u
 #define TPM_CC_Unseal 0x15Eu
@@ -26,6 +27,7 @@
 #define TPM_RC_SUCCESS 0x000u
 #define TPM_RC_INITIALIZE 0x100u
 #define TPM_SU_CLEAR 0x0000u
+#define TPM_SU_STATE 0x0001u
 
 #define TPM_CMD_MAX 4096
 

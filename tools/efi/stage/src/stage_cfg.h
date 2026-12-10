@@ -14,7 +14,10 @@
 
 #define STAGE_CFG_NAME		"bc250-stage.cfg"
 #define STAGE_CFG_MAX_BYTES	4096u
-#define STAGE_CFG_SERIALIZE_MAX	512u
+#define STAGE_CFG_SERIALIZE_MAX	1024u
+#ifndef STAGE_PATH_CHARS
+#define STAGE_PATH_CHARS	260u
+#endif
 
 enum stage_sb_mode {
 	STAGE_SB_AUDIT = 0,
@@ -46,7 +49,7 @@ struct stage_cfg {
 	unsigned ui_timeout_ms;	/* 1500, 2500, or 4000, default 2500 */
 	int ui_holiday;		/* 0 or 1, default 0 (persistent F9 Holiday theme) */
 	int ui_mascot;		/* 0 or 1, default 1 (show Nagi mascot on loading screen) */
-	char next[STAGE_OPTION_CHARS];	/* optional chainload target (e.g. \EFI\systemd\systemd-bootx64.efi), "" = default */
+	char next[STAGE_PATH_CHARS];	/* optional chainload target (e.g. \EFI\systemd\systemd-bootx64.efi), "" = default */
 };
 
 /* Fills cfg with the built-in stage defaults. */
@@ -63,6 +66,10 @@ int stage_cfg_normalize_log_mode(int mode);
 
 /* Normalizes an sb.windows value to STAGE_SB_WINDOWS_NONE/ON/OFF (fallback STAGE_SB_WINDOWS_NONE). */
 int stage_cfg_normalize_sb_windows(int mode);
+
+/* 1 when path is a safe absolute UEFI file path for next= (leading \, length < STAGE_PATH_CHARS,
+ * printable non-space ASCII, no /, \\, trailing \, . or .. segments, or :*?"<>|). */
+int stage_cfg_valid_next_path(const char *path);
 
 /* Parses plain ASCII key=value lines (at most STAGE_CFG_MAX_BYTES) onto *cfg.
  * Unrecognized keys, comments (#), blank lines, and invalid values are ignored.

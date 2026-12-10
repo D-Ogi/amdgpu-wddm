@@ -44,15 +44,17 @@ static const EFI_GUID smbios_guid = EFI_SMBIOS_TABLE_GUID;
 /* The image that the stage starts after its work, on the volume of the stage. The load option next=<path> names
  * another one, for example the boot loader of the lab stick. */
 static const char default_next[] = "\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
-static unsigned short next_image[STAGE_OPTION_CHARS];
+static unsigned short next_image[STAGE_PATH_CHARS];
 
 /* The modules, in the order of their work. The flash job goes first: it does nothing unless a load option names a
  * job, and its read must come before the reset of the core unlock. The core unlock goes before the others: when it
  * resets the board, the work of those others would be lost, and they must see the processor count that Windows
- * gets. The TPM goes before the ACPI repair, which describes the handoff range of the TPM, and before the Secure
- * Boot check, so that the TPM measures the image that the check then sees. */
-static const struct stage_module *const modules[] = { &flash_module, &cu_module, &tpm_module, &ar_module, &iommu_module,
-						       &sb_module };
+ * gets. The Secure Boot module runs before the TPM module so that any GetVariable filter (sb.windows=1/off) is
+ * installed before TPM measure_preboot() reads SecureBoot/PK/KEK/db/dbx into PCR 7, and so that sb_module.gate()
+ * denies unauthorized images before tpm_module.gate() extends PCR 4. The TPM module goes before the ACPI repair,
+ * which describes the handoff range of the TPM. */
+static const struct stage_module *const modules[] = { &flash_module, &cu_module, &sb_module, &tpm_module, &ar_module,
+						       &iommu_module };
 #define MODULES (sizeof(modules) / sizeof(modules[0]))
 static int module_on[MODULES];
 
@@ -376,18 +378,18 @@ static void unwind_modules(struct stage *stage)
 }
 
 /* Sets next_image from LoadOptions next=, else bc250-stage.cfg next=, else the default Windows Boot Manager.
- * A value that does not start with a backslash is refused, and the fallback stays. */
+ * Any value that fails stage_cfg_valid_next_path() is refused, and the fallback stays. */
 static void choose_next(struct stage *stage)
 {
 	const char *text = stage_option_text(&stage->options, "next");
 	size_t i;
-	if (text != NULL && (text[0] != '\\' || text[1] == 0)) {
-		stage_say(stage, NULL, "the load option next= is not a path that starts with a backslash: ignored");
+	if (text != NULL && !stage_cfg_valid_next_path(text)) {
+		stage_say(stage, NULL, "the load option next= is not a valid absolute UEFI path: ignored");
 		text = NULL;
 	}
-	if (text == NULL && stage->cfg.next[0] == '\\' && stage->cfg.next[1] != 0) text = stage->cfg.next;
+	if (text == NULL && stage_cfg_valid_next_path(stage->cfg.next)) text = stage->cfg.next;
 	if (text == NULL) text = default_next;
-	for (i = 0; text[i] && i + 1u < STAGE_OPTION_CHARS; i++) next_image[i] = (unsigned char)text[i];
+	for (i = 0; text[i] && i + 1u < STAGE_PATH_CHARS; i++) next_image[i] = (unsigned char)text[i];
 	next_image[i] = 0;
 	stage_sayf(stage, NULL, "next image: %s", text);
 }
@@ -427,6 +429,7 @@ static EFI_STATUS start_next(struct stage *stage)
 			if (module_on[i] && modules[i]->gate != NULL) {
 				enum stage_gate answer = modules[i]->gate(stage, image, image_bytes);
 				if (answer > gate) gate = answer;
+				if (gate == STAGE_GATE_DENY) break;
 			}
 	}
 	if (gate == STAGE_GATE_DENY) {

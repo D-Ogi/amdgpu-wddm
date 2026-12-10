@@ -47,12 +47,17 @@ static unsigned action(const struct tl_measurer *m, unsigned pcr, const char *te
 
 size_t tl_variable_data(const struct tl_variable *v, unsigned char *out, size_t cap)
 {
-	size_t chars = 0, size, i;
+	size_t chars = 0, name_bytes, size, i;
+	if (v == NULL || v->name == NULL || out == NULL) return 0;
+	if (v->bytes && v->data == NULL) return 0;
 	while (v->name[chars]) chars++;
 	/* VariableName (EFI_GUID), UnicodeNameLength and VariableDataLength (UINT64 each), the name without its
 	 * terminator, the data. */
-	size = 16u + 8u + 8u + chars * 2u + v->bytes;
-	if (size > cap || (v->bytes && v->data == NULL)) return 0;
+	if (chars > ((size_t)-1 - 32u) / 2u) return 0;
+	name_bytes = chars * 2u;
+	if (v->bytes > (size_t)-1 - 32u - name_bytes) return 0;
+	size = 32u + name_bytes + v->bytes;
+	if (size > cap) return 0;
 	memcpy(out, v->guid, 16);
 	put64(out + 16, chars);
 	put64(out + 24, v->bytes);
@@ -60,7 +65,7 @@ size_t tl_variable_data(const struct tl_variable *v, unsigned char *out, size_t 
 		out[32 + 2 * i] = (unsigned char)v->name[i];
 		out[33 + 2 * i] = (unsigned char)(v->name[i] >> 8);
 	}
-	if (v->bytes) memcpy(out + 32 + chars * 2u, v->data, v->bytes);
+	if (v->bytes) memcpy(out + 32 + name_bytes, v->data, v->bytes);
 	return size;
 }
 
@@ -156,16 +161,19 @@ int tl_authority_check(const struct tl_authority_set *set, const unsigned char *
 	return 1;
 }
 
-void tl_authority_record(struct tl_authority_set *set, const unsigned char digest[TL_SHA256_BYTES])
+int tl_authority_record(struct tl_authority_set *set, const unsigned char digest[TL_SHA256_BYTES])
 {
 	unsigned i;
-	if (set == NULL || digest == NULL) return;
+	if (set == NULL || digest == NULL) return 0;
 	for (i = 0; i < set->count && i < TL_AUTHORITY_MAX; i++)
-		if (memcmp(set->seen[i], digest, TL_SHA256_BYTES) == 0) return;
+		if (memcmp(set->seen[i], digest, TL_SHA256_BYTES) == 0) return 1;
 	if (set->count < TL_AUTHORITY_MAX) {
 		memcpy(set->seen[set->count], digest, TL_SHA256_BYTES);
 		set->count++;
+		return 1;
 	}
+	set->overflowed = 1;
+	return 0;
 }
 
 enum tl_measured tl_measure_authority(const struct tl_measurer *m, struct tl_authority_set *seen,

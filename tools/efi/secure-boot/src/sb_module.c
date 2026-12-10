@@ -63,6 +63,7 @@ static unsigned char *db, *dbx;
 static struct sb_databases databases;
 static unsigned hook_calls;
 static struct tl_authority_set authority_seen;
+static int authority_cap_warned;
 
 /* The hook. security2_handle is not NULL while the module's protocol is installed. */
 static EFI_HANDLE security2_handle;
@@ -98,8 +99,8 @@ static void put_le32(unsigned char *p, unsigned long v)
 
 /* Measures the verifying db EFI_SIGNATURE_DATA entry into PCR 7 with EV_EFI_VARIABLE_AUTHORITY through
  * EFI_TCG2_PROTOCOL (TCG PC Client PFP Specification). Only runs in sb.mode=enforce for allowed images
- * (Windows Boot Manager, Linux shim/GRUB/systemd-boot/EFI stub, or any verified EFI image), and avoids
- * duplicate measurements of the same authority entry. */
+ * when the stage owns EFI_TCG2_PROTOCOL (stage->tpm_owned && stage->tpm_handoff != 0, preventing
+ * double-measurement on firmware with native TCG2 + Secure Boot), and avoids duplicate measurements. */
 static void measure_authority(struct stage *stage, const struct sb_result *result)
 {
 	EFI_TCG2_PROTOCOL *tcg2 = NULL;
@@ -108,6 +109,7 @@ static void measure_authority(struct stage *stage, const struct sb_result *resul
 	size_t var_cap, var_bytes, total_bytes;
 	EFI_STATUS status;
 
+	if (stage == NULL || !stage->tpm_owned || stage->tpm_handoff == 0) return;
 	if (mode != MODE_ENFORCE || windows_off || !sb_verdict_allows(result->verdict)) return;
 	if (result->authority == NULL || result->authority_bytes <= 16u) return;
 	if (EFI_ERROR(stage->bs->LocateProtocol(&tcg2_guid, NULL, (VOID **)&tcg2)) || tcg2 == NULL ||
@@ -137,9 +139,15 @@ static void measure_authority(struct stage *stage, const struct sb_result *resul
 					  (UINT64)var_bytes, event_buf);
 	stage_free(stage, event_buf);
 	if (!EFI_ERROR(status) || status == EFI_VOLUME_FULL) {
-		tl_authority_record(&authority_seen, digest);
+		int recorded = tl_authority_record(&authority_seen, digest);
 		stage_sayf(stage, SB_NAME, "PCR 7 authority measured (%u bytes, EV_EFI_VARIABLE_AUTHORITY)",
 			   (unsigned)result->authority_bytes);
+		if ((!recorded || authority_seen.count >= TL_AUTHORITY_MAX) && !authority_cap_warned) {
+			authority_cap_warned = 1;
+			stage_sayf(stage, SB_NAME,
+				   "PCR 7 authority dedup table reached its limit (%u distinct db entries)",
+				   TL_AUTHORITY_MAX);
+		}
 	} else {
 		stage_sayf(stage, SB_NAME, "PCR 7 authority measurement failed, status 0x%llx",
 			   (unsigned long long)status);
@@ -266,6 +274,7 @@ static EFI_STATUS EFIAPI check_file(const EFI_SECURITY2_ARCH_PROTOCOL *this, con
 				    VOID *buffer, UINTN bytes, BOOLEAN boot_policy)
 {
 	struct sb_result result;
+	EFI_STATUS status;
 	(void)this;
 	/* Without a buffer the call is the question "may this device path be connected", not an image check. */
 	if (buffer == NULL) return firmware_security2->FileAuthentication(firmware_security2, file, buffer, bytes, boot_policy);
@@ -276,8 +285,9 @@ static EFI_STATUS EFIAPI check_file(const EFI_SECURITY2_ARCH_PROTOCOL *this, con
 		stage_say(sb_stage, SB_NAME, "refused");
 		return EFI_ACCESS_DENIED;	/* the firmware core does not load the image */
 	}
-	measure_authority(sb_stage, &result);
-	return firmware_security2->FileAuthentication(firmware_security2, file, buffer, bytes, boot_policy);
+	status = firmware_security2->FileAuthentication(firmware_security2, file, buffer, bytes, boot_policy);
+	if (!EFI_ERROR(status)) measure_authority(sb_stage, &result);
+	return status;
 }
 
 /* The one handle that carries the protocol, or NULL. */
@@ -454,6 +464,7 @@ static void sb_module_run(struct stage *stage)
 				   : WINDOWS_NONE;
 	sb_stage = stage;
 	memset(&authority_seen, 0, sizeof(authority_seen));
+	authority_cap_warned = 0;
 	mode = (int)stage_option_choice(&stage->options, "sb.mode", mode_names, 2u, default_mode);
 	windows = (int)stage_option_choice(&stage->options, "sb.windows", windows_names, WINDOWS_COUNT, default_windows);
 	if (windows == WINDOWS_OFF) {
@@ -529,6 +540,7 @@ static void sb_module_unwind(struct stage *stage)
 	defect = NULL;
 	memset(&databases, 0, sizeof(databases));
 	memset(&authority_seen, 0, sizeof(authority_seen));
+	authority_cap_warned = 0;
 }
 
 /* probe=1 with sb=0: the two protocols that the hook needs, read and not changed. */

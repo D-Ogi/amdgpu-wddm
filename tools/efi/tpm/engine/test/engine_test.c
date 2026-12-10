@@ -77,6 +77,10 @@ static size_t run(struct tpm_cmd *c)
 	return n ? tpm_engine_process(c->b, n, g_rsp, sizeof(g_rsp)) : 0;
 }
 
+#ifdef ENGINE_TEST_ASM
+extern unsigned int OPENSSL_ia32cap_P[10];
+#endif
+
 static unsigned startup_clear(void)
 {
 	struct tpm_cmd c;
@@ -84,6 +88,17 @@ static unsigned startup_clear(void)
 	size_t n;
 	tpm_cmd_begin(&c, TPM_ST_NO_SESSIONS, TPM_CC_Startup);
 	tpm_cmd_u16(&c, TPM_SU_CLEAR);
+	n = run(&c);
+	return tpm_rsp_begin(&r, g_rsp, n);
+}
+
+static unsigned shutdown_state(void)
+{
+	struct tpm_cmd c;
+	struct tpm_rsp r;
+	size_t n;
+	tpm_cmd_begin(&c, TPM_ST_NO_SESSIONS, TPM_CC_Shutdown);
+	tpm_cmd_u16(&c, TPM_SU_STATE);
 	n = run(&c);
 	return tpm_rsp_begin(&r, g_rsp, n);
 }
@@ -308,9 +323,23 @@ int engine_test_run(const char *mutation)
 	check(tpm_engine_init(host_platform()) == 0, "a second tpm_engine_init is refused");
 	{
 		const char *cap = getenv("OPENSSL_ia32cap");
-		check(cap != NULL && strcmp(cap, "~0x1800180000000000:~0xFFFFFFFFC0210020") == 0,
+		check(cap != NULL && strcmp(cap, "~0x1800180000000000:~0xFFFFFFFFDC230020") == 0,
 		      "OPENSSL_ia32cap masks AVX/OSXSAVE/FMA/XOP/AVX2/AVX-512 for UEFI safety");
 		check(getenv("UNRELATED_ENV_VAR") == NULL, "unrelated getenv returns NULL");
+#ifdef ENGINE_TEST_ASM
+		host_print("  OPENSSL_ia32cap_P = 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x",
+			   OPENSSL_ia32cap_P[0], OPENSSL_ia32cap_P[1], OPENSSL_ia32cap_P[2],
+			   OPENSSL_ia32cap_P[3], OPENSSL_ia32cap_P[4], OPENSSL_ia32cap_P[5]);
+		check(OPENSSL_ia32cap_P[0] != 0u, "OPENSSL_cpuid_setup populated live CPUID capability words");
+		check((OPENSSL_ia32cap_P[1] & 0x18001800u) == 0u,
+		      "runtime OPENSSL_ia32cap_P[1] clears AVX, OSXSAVE, FMA, and XOP");
+		check((OPENSSL_ia32cap_P[2] & 0xDC230020u) == 0u,
+		      "runtime OPENSSL_ia32cap_P[2] clears AVX2 and AVX-512F/DQ/IFMA/PF/ER/CD/BW/VL");
+		check(OPENSSL_ia32cap_P[3] == 0u && OPENSSL_ia32cap_P[4] == 0u && OPENSSL_ia32cap_P[5] == 0u &&
+		      OPENSSL_ia32cap_P[6] == 0u && OPENSSL_ia32cap_P[7] == 0u && OPENSSL_ia32cap_P[8] == 0u &&
+		      OPENSSL_ia32cap_P[9] == 0u,
+		      "runtime OPENSSL_ia32cap_P[3..9] clears VAES, VPCLMULQDQ, AVX-512VBMI, and extended AVX");
+#endif
 	}
 	step_end();
 
@@ -462,6 +491,26 @@ int engine_test_run(const char *mutation)
 	rc = create_primary(&again_handle, primary_again, &primary_again_bytes);
 	check(rc == 0 && primary_again_bytes == primary_bytes && memcmp(primary_again, primary, primary_bytes) == 0,
 	      "the seeds are in the permanent state: the same storage key after the reset");
+	check(pcr_extend(4, g_extend) == 0, "extend PCR 4 before S4 Shutdown(STATE)");
+	check(shutdown_state() == TPM_RC_SUCCESS, "TPM2_Shutdown(TPM_SU_STATE) succeeds (S4 Hibernate)");
+	permanent_bytes = tpm_engine_get_state(TPM_ENGINE_PERMANENT, g_permanent, sizeof(g_permanent));
+	check(permanent_bytes > 0, "permanent state captured after Shutdown(STATE)");
+	tpm_engine_stop();
+	step_end();
+
+	step_begin("S4 Hibernate TPM Restart: start(permanent) + TPM2_Startup(CLEAR) after Shutdown(STATE)");
+	rc = tpm_engine_start(g_permanent, permanent_bytes, NULL, 0, 0);
+	check(rc == 0, "start with S4 permanent state");
+	check(startup_clear() == TPM_RC_SUCCESS, "TPM2_Startup(CLEAR) performs SU_RESTART cleanly");
+	check(pcr_read(4, pcr4_after) == 0 && all_zero(pcr4_after, 32), "PCR 4 is reset to zero on S4 TPM Restart");
+	check(pcr_extend(4, g_extend) == 0 && pcr_read(4, pcr4_after) == 0 && memcmp(pcr4_after, g_expected_pcr4, 32) == 0,
+	      "PCR 4 re-measures cleanly on S4 TPM Restart");
+	primary_again_bytes = sizeof(primary_again);
+	rc = create_primary(&again_handle, primary_again, &primary_again_bytes);
+	check(rc == 0 && primary_again_bytes == primary_bytes && memcmp(primary_again, primary, primary_bytes) == 0,
+	      "orderly NV state and seeds preserved across S4 TPM Restart");
+	rc = load(again_handle, sealed_private, private_bytes, sealed_public, public_bytes, &again_sealed);
+	check(rc == 0 && unseal_matches(again_sealed) == 0, "sealed object unseals after S4 TPM Restart");
 	tpm_engine_stop();
 	step_end();
 

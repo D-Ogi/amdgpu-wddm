@@ -25,27 +25,23 @@ size_t tl_tpm2_shutdown(unsigned char *out, size_t cap, unsigned shutdown_type);
 
 enum tl_startup_mode {
 	TL_STARTUP_FAILED = 0,
-	TL_STARTUP_CLEAR = 1,
-	TL_STARTUP_STATE = 2
+	TL_STARTUP_CLEAR = 1
 };
 
 struct tl_startup_result {
 	enum tl_startup_mode mode;
-	unsigned state_rc;	/* response code of Startup(STATE) if attempted, else 0 */
-	unsigned clear_rc;	/* response code of Startup(CLEAR) if attempted, else 0 */
-	int tried_state;	/* 1 when Startup(STATE) was attempted */
-	int fallback_clear;	/* 1 when Startup(STATE) failed and Startup(CLEAR) succeeded */
+	unsigned clear_rc;	/* response code of Startup(CLEAR) */
 };
 
 /* Sends one complete TPM 2.0 command buffer and returns its TPM response code (0 = success). */
 typedef unsigned (*tl_tpm2_send_fn)(void *ctx, const unsigned char *cmd, size_t cmd_bytes);
 
-/* Runs TPM2_Startup for pre-OS boot.
- * When try_state is non-zero (loaded persistent state), attempts TPM2_Startup(TPM_SU_STATE) first to
- * restore an orderly S4/Fast Startup saved state. On any non-zero response (such as TPM_RC_VALUE after
- * Shutdown(CLEAR)/unorderly shutdown, TPM_RC_NV_UNINITIALIZED, or TPM_RC_INITIALIZE), falls back cleanly
- * to TPM2_Startup(TPM_SU_CLEAR). When try_state is 0, sends TPM2_Startup(TPM_SU_CLEAR) directly. */
-enum tl_startup_mode tl_tpm2_run_startup(tl_tpm2_send_fn send_fn, void *ctx, int try_state,
+/* Runs TPM2_Startup(TPM_SU_CLEAR) for UEFI BDS pre-OS boot.
+ * Per TCG PC Client PFP and TPM 2.0 Library Part 1, UEFI BDS always issues TPM2_Startup(TPM_SU_CLEAR):
+ * after Shutdown(CLEAR) or unorderly shutdown this performs TPM Reset (SU_RESET), and after
+ * Shutdown(TPM_SU_STATE) (S4 Hibernate / Fast Startup) this performs TPM Restart (SU_RESTART),
+ * preserving orderly NV state while resetting PCRs 0-15 to zero for clean pre-OS and OS measurement. */
+enum tl_startup_mode tl_tpm2_run_startup(tl_tpm2_send_fn send_fn, void *ctx,
 					 struct tl_startup_result *out);
 
 /* TPM2_PCR_Extend of one PCR in the SHA-256 bank, with an empty password session for the platform-less PCR auth

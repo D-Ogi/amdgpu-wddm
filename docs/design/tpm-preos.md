@@ -31,37 +31,44 @@ continues that state. Windows sees one TPM with one set of PCRs from the stage t
 | The event log | `tools/efi/tpm/src/tl_log.c` | The crypto-agile TCG event log and the final events table (pure code, host tested) |
 | The measurements | `tools/efi/tpm/src/tl_measure.c` | What the stage measures, into which PCR, in which order, including PCR 7 `EV_EFI_VARIABLE_AUTHORITY` (pure code, host tested) |
 | The pre-OS NV store | `tools/efi/tpm/src/tl_nvstore.c` | Atomic A/B persistent state commits on dirty pre-OS NV changes (pure code, host tested) |
-| The TCG2 protocol | `tools/efi/tpm/src/tpm_module.c` | The UEFI binding: the module, `EFI_TCG2_PROTOCOL`, `TPM2_Startup(STATE/CLEAR)`, the `ExitBootServices` event |
+| The TCG2 protocol | `tools/efi/tpm/src/tpm_module.c` | The UEFI binding: the module, `EFI_TCG2_PROTOCOL`, `TPM2_Startup(TPM_SU_CLEAR)`, the `ExitBootServices` event |
 | The handoff record | `driver/tpm/handoff.h` | The format that the stage writes and the filter reads (shared header, host tested on both sides) |
 | The filter | `driver/tpm/filter` | Maps the handoff range, gives it to the core once through an IOCTL, then clears it |
 | The core | `driver/tpm/core` | Continues the handed state, keeps the state files on the EFI system partition |
 
-The stage module `tpm` (load option `tpm=0` turns it off) runs after the core unlock and before the ACPI repair.
+The stage module `tpm` (load option `tpm=0` turns it off) runs after the Secure Boot module (so any `sb.windows`
+`GetVariable` filter is active when PCR 7 policy variables are read) and before the ACPI repair.
 
 ## The sequence of one start
 
-1. **run.** The module reads the state file of the EFI system partition and starts libtpms with it (or manufactures a
-   new TPM when no file is there). When starting from a stored state file, it first tries `TPM2_Startup(TPM_SU_STATE)`
-   to restore an orderly S4 or Fast Startup saved state. If no saved state is present (such as `TPM_RC_VALUE` after a
-   `CLEAR` or unorderly shutdown, or `TPM_RC_INITIALIZE`), it falls back to `TPM2_Startup(TPM_SU_CLEAR)`. It checks the
-   active PCR banks (SHA-256 only), installs `EFI_TCG2_PROTOCOL` and the final events table, and on a `CLEAR` start
-   measures the pre-OS events (next section). If the permanent state changed (manufacture or `PCR_Allocate`), it
-   commits the inactive A/B state file on the EFI system partition while boot services are active. It allocates the
-   handoff range as `EfiReservedMemoryType` and gives its address to the core of the stage (`stage->tpm_handoff`).
-   The ACPI repair describes it in `Device (TPM0)`.
-2. **gate.** On a `CLEAR` start, the module measures the Authenticode digest of the next image (Windows Boot Manager,
-   Linux `shim`/`GRUB`/`systemd-boot`/EFI stub, or any configured `next=` target) into PCR 4 and answers
-   `STAGE_GATE_BIND`, so that the bytes that start are the bytes that were measured. Under `sb.mode=enforce`, the
-   Secure Boot module measures the authorizing `EFI_SIGNATURE_DATA` entry from `db` into PCR 7 with
-   `EV_EFI_VARIABLE_AUTHORITY` (deduplicated per authority entry).
+1. **run.** The module reads the canonical state files under `\EFI\BC250\tpm\` on the EFI system partition and starts
+   libtpms with the newer valid copy (or manufactures a new TPM when no file is there). In UEFI BDS, it always issues
+   `TPM2_Startup(TPM_SU_CLEAR)`. Per the TCG PC Client PFP and TPM 2.0 Library Part 1, cold boot / unorderly shutdown
+   performs TPM Reset (`SU_RESET`), while S4 Hibernate / Fast Startup after `TPM2_Shutdown(TPM_SU_STATE)` performs TPM
+   Restart (`SU_RESTART`), preserving orderly NV state while resetting PCRs 0-15 to zero so pre-OS and OS measurements
+   replay cleanly. It checks the active PCR banks (SHA-256 only), measures the pre-OS events (next section), installs
+   `EFI_TCG2_PROTOCOL` and the final events table, and marks the stage as the TCG2 protocol owner. Because libtpms
+   increments `gp.resetCount` and `gp.totalResetCount` and updates `gp.orderlyState` in persistent NV on every cold
+   boot `SU_RESET` (as well as during manufacture or `PCR_Allocate`), `commit_nv_if_dirty()` writes the alternating A/B
+   state file on the EFI system partition on every cold boot while boot services are active (not a no-op). Later
+   commits within the same boot skip the write whenever the permanent state digest is unchanged. It allocates the
+   handoff range as `EfiReservedMemoryType` and gives its address to
+   the core of the stage (`stage->tpm_handoff`). The ACPI repair describes it in `Device (TPM0)`.
+2. **gate.** The Secure Boot gate runs first and short-circuits on refusal (`STAGE_GATE_DENY`), so an unauthorized
+   image is not measured into PCR 4. For allowed images under `sb.mode=enforce` when the stage owns
+   `EFI_TCG2_PROTOCOL`, the Secure Boot module measures the authorizing `EFI_SIGNATURE_DATA` entry from `db` into PCR 7
+   with `EV_EFI_VARIABLE_AUTHORITY` (deduplicated per authority entry). The TPM gate then measures the Authenticode
+   digest of the next image (Windows Boot Manager, Linux `shim`/`GRUB`/`systemd-boot`/EFI stub, or any configured
+   `next=` target) into PCR 4 and answers `STAGE_GATE_BIND`, so that the bytes that start are the bytes that were
+   measured.
 3. **The boot loader** (Windows Boot Manager, BitLocker, or a Linux loader) uses the protocol: `GetEventLog`,
    `HashLogExtendEvent`, `SubmitCommand`. Whenever `SubmitCommand` modifies persistent NV state while boot services are
    active, the module commits an atomic A/B update to the inactive state file on the EFI system partition so the update
    survives OS startup failure or a Linux-only boot without a Windows servicer.
-4. **ExitBootServices.** On a `CLEAR` start, the event of the module measures the `ExitBootServices` action into PCR 5.
-   It writes the permanent and the volatile state of libtpms into the handoff range, wipes the board key from memory,
-   and stops the protocol. The callback does not call firmware memory or file services: libtpms and OpenSSL allocate
-   only from the arena of the stage C runtime.
+4. **ExitBootServices.** The event of the module measures the `ExitBootServices` action into PCR 5. It writes the
+   permanent and the volatile state of libtpms into the handoff range, wipes plaintext state and the board key from
+   memory, and stops the protocol. The callback does not call firmware memory or file services: libtpms and OpenSSL
+   allocate only from the arena of the stage C runtime.
 5. **Operating system.** On Windows, the filter reads the handoff range, the core takes it, sets the two states into
    libtpms and starts without `TPM2_Startup`. `tpm.sys` finds a started TPM, as with a firmware TPM. On Linux, the
    stage works standalone without any Windows servicer: pre-OS measurements, Secure Boot enforcement, and persistent
@@ -113,7 +120,9 @@ TPM, and no later reader must find them there.
 - **Writers.** Both the stage (during boot services, whenever pre-OS NV state changes) and the Windows core (for a TPM
   resumed from a handoff) write atomically to the inactive copy (`state-a.bin` or `state-b.bin`) with the next sequence
   number and a fresh random 96-bit nonce, then flush it. When the permanent state matches the SHA-256 digest of the
-  committed copy, the write is skipped. A power cut or write error leaves the previous active copy intact. The higher
+  committed copy, the write is skipped. Note that libtpms increments `gp.resetCount`/`gp.totalResetCount` and updates
+  `gp.orderlyState` in NV on every cold boot `SU_RESET`, so each cold boot commits once to the alternating A/B slot.
+  A power cut or write error leaves the previous active copy intact. The higher
   valid sequence wins at the next start.
 - **Key.** SHA-256 over the label "BC-250 TPM state key, version 1", the 16 bytes of the SMBIOS type 1 UUID, the
   length (two bytes) and the bytes of the type 2 serial. Both sides read the same SMBIOS table: the stage from the
@@ -132,7 +141,7 @@ TPM, and no later reader must find them there.
 perlasm scheme (Microsoft x64 ABI: no red zone, XMM6 to XMM15 callee-saved, assembled directly by clang). All C code in
 the stage and engine compiles with `-mno-red-zone -mno-avx -mno-avx2 -mno-fma` so the compiler emits zero VEX or EVEX
 instructions before the OS configures `XCR0`. At runtime, `tools/efi/tpm/crt/crt_stdlib.c` returns a fixed
-`OPENSSL_ia32cap` mask (`~0x1800180000000000:~0xFFFFFFFFC0210020`) that clears AVX, OSXSAVE, FMA, XOP, AVX2, AVX-512,
+`OPENSSL_ia32cap` mask (`~0x1800180000000000:~0xFFFFFFFFDC230020`) that clears AVX, OSXSAVE, FMA, XOP, AVX2, AVX-512,
 VAES, VPCLMULQDQ, and higher extended AVX words while keeping scalar (BN, BMI1/BMI2, ADX) and 128-bit XMM (SSE2,
 PCLMULQDQ, AES-NI, SHA-NI) paths active on Zen 2. Pass `-NoAsm` to `tools/efi/tpm/engine/build.ps1` for the pure-C
 fallback target (`BC250-UEFI-x86_64-noasm`).

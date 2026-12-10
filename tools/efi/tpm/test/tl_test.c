@@ -320,9 +320,19 @@ static void test_measure(void)
 	CHECK(tl_measure_preboot(&m, &p, scratch, sizeof(scratch)) == 1);
 	CHECK(tl_log_replay(area, log.used, replay) == 16 && !memcmp(replay, tpm.pcr, sizeof(replay)));
 
-	/* The UEFI_VARIABLE_DATA layout does not fit a small buffer. */
+	/* The UEFI_VARIABLE_DATA layout does not fit a small buffer, and rejects NULL / size_t overflow. */
 	n = tl_variable_data(&p.secure[0], scratch, 52);
 	CHECK(n == 0 && tl_variable_data(&p.secure[0], scratch, 53) == 53);
+	CHECK(tl_variable_data(NULL, scratch, sizeof(scratch)) == 0);
+	CHECK(tl_variable_data(&p.secure[0], NULL, sizeof(scratch)) == 0);
+	{
+		struct tl_variable bad = p.secure[0];
+		bad.name = NULL;
+		CHECK(tl_variable_data(&bad, scratch, sizeof(scratch)) == 0);
+		bad = p.secure[0];
+		bad.bytes = (size_t)-1 - 16u;
+		CHECK(tl_variable_data(&bad, scratch, sizeof(scratch)) == 0);
+	}
 }
 
 static void tcg2_event(unsigned char *out, unsigned pcr, unsigned type, const char *data, size_t bytes)
@@ -390,6 +400,10 @@ static void test_tcg2(const char *real_image)
 	CHECK(tl_tcg2_hash_log_extend(&m, 1, 0, (const unsigned char *)"x", 1, event) == TL_INVALID_PARAMETER);
 	tcg2_event(event, 8, 0x0D, "x", 1);
 	event[0] = 17;
+	CHECK(tl_tcg2_hash_log_extend(&m, 1, 0, (const unsigned char *)"x", 1, event) == TL_INVALID_PARAMETER);
+	/* Wrap-around HeaderSize (0xFFFFFFFE): header + 4 would wrap on 32-bit unsigned long. */
+	tcg2_event(event, 8, 0x0D, "x", 1);
+	event[4] = 0xFE; event[5] = 0xFF; event[6] = 0xFF; event[7] = 0xFF;
 	CHECK(tl_tcg2_hash_log_extend(&m, 1, 0, (const unsigned char *)"x", 1, event) == TL_INVALID_PARAMETER);
 	/* A PE image that is not one. */
 	tcg2_event(event, 4, TL_EV_EFI_BOOT_SERVICES_APPLICATION, "", 0);
@@ -699,6 +713,29 @@ static void test_authority(void)
 	CHECK(tl_measure_authority(&m, &seen, sig_b, sizeof(sig_b), scratch, sizeof(scratch), &dup) == TL_MEASURED);
 	CHECK(!dup && seen.count == 2u);
 	CHECK(tl_log_replay(area, log.used, replay) == 3 && !memcmp(replay, tpm.pcr, sizeof(replay)));
+
+	/* N2: TL_AUTHORITY_MAX (32) capacity boundary and overflowed flag. */
+	{
+		struct tl_authority_set cap_set;
+		unsigned char dig[TL_SHA256_BYTES];
+		unsigned idx;
+		memset(&cap_set, 0, sizeof(cap_set));
+		for (idx = 0; idx < TL_AUTHORITY_MAX; idx++) {
+			memset(dig, 0, sizeof(dig));
+			dig[0] = (unsigned char)idx;
+			CHECK(tl_authority_record(&cap_set, dig) == 1);
+		}
+		CHECK(cap_set.count == TL_AUTHORITY_MAX && !cap_set.overflowed);
+		/* Re-recording an existing entry still returns 1 and does not mark overflow. */
+		memset(dig, 0, sizeof(dig));
+		dig[0] = 0u;
+		CHECK(tl_authority_record(&cap_set, dig) == 1 && !cap_set.overflowed);
+		/* 33rd distinct entry returns 0 and marks overflowed = 1. */
+		memset(dig, 0, sizeof(dig));
+		dig[0] = (unsigned char)TL_AUTHORITY_MAX;
+		CHECK(tl_authority_record(&cap_set, dig) == 0 && cap_set.overflowed == 1 &&
+		      cap_set.count == TL_AUTHORITY_MAX);
+	}
 }
 
 /* Pre-OS atomic A/B NV state persistence: clean no-op, A->B / B->A alternation, sequence increment,
@@ -808,12 +845,14 @@ static void test_nvstore(void)
 	CHECK(!store.have_key && store.key[0] == 0 && store.key[31] == 0);
 }
 
-/* S4 / Fast Startup TPM2_Startup(TPM_SU_STATE) selection and clean fallback to TPM_SU_CLEAR. */
+/* UEFI BDS TPM2_Startup(TPM_SU_CLEAR): handles both cold boot (SU_RESET) and S4 Hibernate / Fast
+ * Startup after Shutdown(TPM_SU_STATE) (TPM Restart / SU_RESTART) without ever sending TPM_SU_STATE. */
 struct startup_mock {
-	unsigned state_rc;
 	unsigned clear_rc;
 	unsigned state_calls;
 	unsigned clear_calls;
+	int prior_shutdown_state;
+	int performed_su_restart;
 };
 
 static unsigned startup_mock_send(void *ctx, const unsigned char *cmd, size_t n)
@@ -824,10 +863,14 @@ static unsigned startup_mock_send(void *ctx, const unsigned char *cmd, size_t n)
 	su = ((unsigned)cmd[10] << 8) | cmd[11];
 	if (su == TL_TPM_SU_STATE) {
 		m->state_calls++;
-		return m->state_rc;
+		return 0u;
 	}
 	if (su == TL_TPM_SU_CLEAR) {
 		m->clear_calls++;
+		if (m->clear_rc == 0u && m->prior_shutdown_state) {
+			m->performed_su_restart = 1;
+			m->prior_shutdown_state = 0;
+		}
 		return m->clear_rc;
 	}
 	return TL_TPM2_MALFORMED;
@@ -839,38 +882,30 @@ static void test_startup_s4(void)
 	struct tl_startup_result res;
 	unsigned char cmd[16];
 
-	/* Startup(STATE) wire encoding: tag 0x8001, size 12, CC_Startup 0x144, TPM_SU_STATE 0x0001. */
-	CHECK(tl_tpm2_startup(cmd, sizeof(cmd), TL_TPM_SU_STATE) == 12u && cmd[10] == 0x00u && cmd[11] == 0x01u);
+	/* Startup(CLEAR) and Shutdown(STATE) wire encodings. */
+	CHECK(tl_tpm2_startup(cmd, sizeof(cmd), TL_TPM_SU_CLEAR) == 12u && cmd[10] == 0x00u && cmd[11] == 0x00u);
+	CHECK(tl_tpm2_shutdown(cmd, sizeof(cmd), TL_TPM_SU_STATE) == 12u && cmd[9] == 0x45u && cmd[10] == 0x00u &&
+	      cmd[11] == 0x01u);
 
-	/* 1. New TPM (try_state = 0): sends CLEAR directly, never tries STATE. */
+	/* 1. Cold boot / TPM Reset (SU_RESET): sends CLEAR directly, never STATE. */
 	memset(&mock, 0, sizeof(mock));
-	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, 0, &res) == TL_STARTUP_CLEAR);
-	CHECK(mock.state_calls == 0u && mock.clear_calls == 1u && !res.tried_state && !res.fallback_clear);
+	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, &res) == TL_STARTUP_CLEAR);
+	CHECK(mock.state_calls == 0u && mock.clear_calls == 1u && res.clear_rc == 0u && !mock.performed_su_restart);
 
-	/* 2. Loaded state with valid S4 Shutdown(STATE): STATE succeeds, CLEAR not sent. */
+	/* 2. S4 Hibernate / Fast Startup after Shutdown(TPM_SU_STATE): sends CLEAR -> TPM Restart (SU_RESTART). */
 	memset(&mock, 0, sizeof(mock));
-	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, 1, &res) == TL_STARTUP_STATE);
-	CHECK(mock.state_calls == 1u && mock.clear_calls == 0u && res.tried_state && !res.fallback_clear && res.state_rc == 0u);
+	mock.prior_shutdown_state = 1;
+	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, &res) == TL_STARTUP_CLEAR);
+	CHECK(mock.state_calls == 0u && mock.clear_calls == 1u && res.clear_rc == 0u && mock.performed_su_restart);
 
-	/* 3. Loaded state after Shutdown(CLEAR) or unorderly shutdown (0x184): falls back cleanly to CLEAR. */
+	/* 3. Startup(CLEAR) fails: returns TL_STARTUP_FAILED with clear_rc. */
 	memset(&mock, 0, sizeof(mock));
-	mock.state_rc = TL_TPM_RC_VALUE;
-	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, 1, &res) == TL_STARTUP_CLEAR);
-	CHECK(mock.state_calls == 1u && mock.clear_calls == 1u && res.tried_state && res.fallback_clear &&
-	      res.state_rc == TL_TPM_RC_VALUE && res.clear_rc == 0u);
-
-	/* 4. Startup(STATE) fails with TPM_RC_INITIALIZE (0x100): falls back cleanly to CLEAR. */
-	memset(&mock, 0, sizeof(mock));
-	mock.state_rc = TL_TPM_RC_INITIALIZE;
-	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, 1, &res) == TL_STARTUP_CLEAR);
-	CHECK(mock.state_calls == 1u && mock.clear_calls == 1u && res.fallback_clear && res.state_rc == TL_TPM_RC_INITIALIZE);
-
-	/* 5. Both STATE and CLEAR fail: returns TL_STARTUP_FAILED with both codes. */
-	memset(&mock, 0, sizeof(mock));
-	mock.state_rc = TL_TPM_RC_VALUE;
 	mock.clear_rc = 0x101u;
-	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, 1, &res) == TL_STARTUP_FAILED);
-	CHECK(mock.state_calls == 1u && mock.clear_calls == 1u && res.state_rc == TL_TPM_RC_VALUE && res.clear_rc == 0x101u);
+	CHECK(tl_tpm2_run_startup(startup_mock_send, &mock, &res) == TL_STARTUP_FAILED);
+	CHECK(mock.state_calls == 0u && mock.clear_calls == 1u && res.clear_rc == 0x101u);
+
+	/* 4. NULL send callback is refused cleanly. */
+	CHECK(tl_tpm2_run_startup(NULL, NULL, &res) == TL_STARTUP_FAILED && res.clear_rc == TL_TPM2_MALFORMED);
 }
 
 unsigned tl_tests(const char *real_log, const char *real_image, unsigned *check_count)

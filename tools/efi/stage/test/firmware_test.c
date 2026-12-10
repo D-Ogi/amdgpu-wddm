@@ -49,7 +49,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st);
 #define FW_NEW_HANDLES	4u
 #define FW_CONFIG	6u
 
-struct fw_file { char path[96]; unsigned char *data; size_t bytes; };
+struct fw_file { char path[STAGE_PATH_CHARS]; unsigned char *data; size_t bytes; };
 struct fw_open { EFI_FILE_PROTOCOL protocol; struct fw_file *file; UINT64 position; };
 struct fw_protocol { EFI_HANDLE handle; EFI_GUID guid; VOID *interface; };
 struct fw_table { unsigned char *bytes; size_t length; UINTN key; };
@@ -134,7 +134,7 @@ static EFI_CONFIGURATION_TABLE fw_config[FW_CONFIG];
 static unsigned char fw_device_path[4] = { EFI_DP_TYPE_END, EFI_DP_END_ENTIRE, 4, 0 };
 static unsigned char fw_image_path[160];
 static unsigned char fw_smbios_entry[24], fw_smbios[512];
-static CHAR16 fw_options[128];
+static CHAR16 fw_options[512];
 
 static const EFI_GUID guid_loaded = EFI_LOADED_IMAGE_PROTOCOL_GUID, guid_device_path = EFI_DEVICE_PATH_PROTOCOL_GUID;
 static const EFI_GUID guid_fs = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, guid_security2 = EFI_SECURITY2_ARCH_PROTOCOL_GUID;
@@ -490,7 +490,7 @@ static EFI_STATUS EFIAPI file_open(EFI_FILE_PROTOCOL *this, EFI_FILE_PROTOCOL **
 	static struct fw_file root = { "", NULL, 0 };
 	struct fw_open *open;
 	struct fw_file *file = &root;
-	char path[96];
+	char path[STAGE_PATH_CHARS];
 	if (this != NULL) {
 		narrow(name, path, sizeof(path));
 		if (attributes & 0x10ull) {	/* EFI_FILE_DIRECTORY: virtual directory handle */
@@ -646,13 +646,13 @@ static EFI_STATUS EFIAPI fw_load_image(BOOLEAN boot_policy, EFI_HANDLE parent, E
 {
 	struct fw_protocol *security = find_protocol(NULL, &guid_security2);
 	struct fw_file *file;
-	unsigned short wide[96];
-	char name[96];
+	unsigned short wide[STAGE_PATH_CHARS];
+	char name[STAGE_PATH_CHARS];
 	EFI_STATUS status = EFI_SUCCESS;
 	(void)parent;
 	*image = NULL;
 	fw.loads++;
-	if (!efl_devpath_file((const unsigned char *)path, 4096, wide, 96)) return EFI_NOT_FOUND;
+	if (!efl_devpath_file((const unsigned char *)path, 4096, wide, STAGE_PATH_CHARS)) return EFI_NOT_FOUND;
 	narrow(wide, name, sizeof(name));
 	file = find_file(name);
 	if (buffer != NULL) {
@@ -1843,13 +1843,16 @@ static const EFI_GUID guid_final_events = EFI_TCG2_FINAL_EVENTS_TABLE_GUID;
 /* What the boot application saw, for the checks after the run. */
 static struct {
 	int ran, protocol, capability, log_matches, image_measured, stage_measured, extend_matches, record, record_pcrs;
-	unsigned final_events, authority_events;
+	unsigned final_events, authority_events, secureboot_var_len;
+	unsigned char secureboot_var_val;
+	unsigned db_var_len;
 	int final_in_nvs, after_exit_absent;
 	unsigned long long want_sequence;	/* set by the test: the sequence that the handoff must carry */
 	unsigned want_flags;			/* 0 = default TPM_HANDOFF_STARTED */
 	int do_nv_writes;			/* >0: issue this many model NV_Write commands via SubmitCommand */
-	int expect_s4_resume;			/* 1: verify Startup(STATE) preserved saved_pcr0 without double-extend */
-	unsigned char pcr0_observed[32];
+	const unsigned char *second_img;	/* optional second image checked through Security2 during StartImage */
+	size_t second_img_bytes;
+	unsigned second_denied_auth_events, second_allowed_auth_events;
 } seen;
 
 static unsigned le32(const unsigned char *p)
@@ -1918,11 +1921,46 @@ static void tpm_application(void)
 		struct tl_event ev;
 		size_t cur = 0;
 		memset(&reader, 0, sizeof(reader));
-		while (tl_log_next(log, TPM_LOG_BYTES, &cur, &reader, &ev) == 1)
+		while (tl_log_next(log, TPM_LOG_BYTES, &cur, &reader, &ev) == 1) {
 			if (ev.pcr == 7u && ev.type == TL_EV_EFI_VARIABLE_AUTHORITY) seen.authority_events++;
+			if (ev.pcr == 7u && ev.type == TL_EV_EFI_VARIABLE_DRIVER_CONFIG && ev.bytes >= 32u) {
+				unsigned long long name_len = le32(ev.data + 16);
+				unsigned long long data_len = le32(ev.data + 24);
+				if (name_len == 10u && ev.bytes >= 32u + 20u + data_len &&
+				    ev.data[32] == 'S' && ev.data[34] == 'e' && ev.data[50] == 't') {
+					seen.secureboot_var_len = (unsigned)data_len;
+					if (data_len >= 1u) seen.secureboot_var_val = ev.data[32u + 20u];
+				}
+				if (name_len == 2u && ev.bytes >= 32u + 4u + data_len &&
+				    ev.data[32] == 'd' && ev.data[34] == 'b') {
+					seen.db_var_len = (unsigned)data_len;
+				}
+			}
+		}
 	}
-	if (seen.expect_s4_resume) {
-		if (read_pcrs(tcg2, pcrs)) memcpy(seen.pcr0_observed, pcrs[0], 32);
+	if (seen.second_img != NULL && seen.second_img_bytes > 0u) {
+		struct fw_protocol *sec = find_protocol(NULL, &guid_security2);
+		if (sec != NULL && sec->interface != NULL) {
+			EFI_SECURITY2_ARCH_PROTOCOL *s2 = sec->interface;
+			struct tl_reader reader;
+			struct tl_event ev;
+			size_t cur;
+			unsigned cnt;
+			/* First: firmware FileAuthentication rejects -> check_file MUST NOT measure authority. */
+			fw.firmware_check_status = EFI_SECURITY_VIOLATION;
+			(void)s2->FileAuthentication(s2, NULL, (VOID *)seen.second_img, seen.second_img_bytes, 0);
+			cur = 0; cnt = 0; memset(&reader, 0, sizeof(reader));
+			while (tl_log_next(log, TPM_LOG_BYTES, &cur, &reader, &ev) == 1)
+				if (ev.pcr == 7u && ev.type == TL_EV_EFI_VARIABLE_AUTHORITY) cnt++;
+			seen.second_denied_auth_events = cnt;
+			/* Second: firmware FileAuthentication allows -> check_file DOES measure authority. */
+			fw.firmware_check_status = EFI_SUCCESS;
+			(void)s2->FileAuthentication(s2, NULL, (VOID *)seen.second_img, seen.second_img_bytes, 0);
+			cur = 0; cnt = 0; memset(&reader, 0, sizeof(reader));
+			while (tl_log_next(log, TPM_LOG_BYTES, &cur, &reader, &ev) == 1)
+				if (ev.pcr == 7u && ev.type == TL_EV_EFI_VARIABLE_AUTHORITY) cnt++;
+			seen.second_allowed_auth_events = cnt;
+		}
 	}
 	if (seen.do_nv_writes > 0) {
 		/* Model TPM_CC_NV_Write (0x137): tag 0x8001, size 10, CC 0x00000137. */
@@ -1933,19 +1971,17 @@ static void tpm_application(void)
 			(void)tcg2->SubmitCommand(tcg2, sizeof(nv_cmd), (UINT8 *)nv_cmd, sizeof(nv_rsp), nv_rsp);
 	}
 
-	if (!seen.expect_s4_resume) {
-		/* HashLogExtendEvent as a boot application uses it: PCR 8, EV_IPL, data "hello". */
-		memset(event, 0, sizeof(event));
-		event[0] = sizeof(event);
-		event[4] = 14;
-		event[8] = 1;
-		event[10] = 8;
-		event[14] = 0x0D;
-		memcpy(event + 18, "hello", 5);
-		seen.extend_matches = tcg2->HashLogExtendEvent(tcg2, 0, (EFI_PHYSICAL_ADDRESS)(size_t)"hello", 5, event) == EFI_SUCCESS &&
-				      tl_log_replay(log, TPM_LOG_BYTES, replay) > 0 && read_pcrs(tcg2, pcrs) &&
-				      !memcmp(replay, pcrs, sizeof(pcrs));
-	}
+	/* HashLogExtendEvent as a boot application uses it: PCR 8, EV_IPL, data "hello". */
+	memset(event, 0, sizeof(event));
+	event[0] = sizeof(event);
+	event[4] = 14;
+	event[8] = 1;
+	event[10] = 8;
+	event[14] = 0x0D;
+	memcpy(event + 18, "hello", 5);
+	seen.extend_matches = tcg2->HashLogExtendEvent(tcg2, 0, (EFI_PHYSICAL_ADDRESS)(size_t)"hello", 5, event) == EFI_SUCCESS &&
+			      tl_log_replay(log, TPM_LOG_BYTES, replay) > 0 && read_pcrs(tcg2, pcrs) &&
+			      !memcmp(replay, pcrs, sizeof(pcrs));
 
 	/* ExitBootServices: the module measures PCR 5 and writes the handoff record. */
 	if (fw.exit_notify != NULL) fw.exit_notify(&fw_bs, fw.exit_context);
@@ -1962,14 +1998,9 @@ static void tpm_application(void)
 				      view.sequence == seen.want_sequence &&
 				      (view.permanent_bytes == 9u || view.permanent_bytes == 10u) &&
 				      view.permanent[8] == 1;	/* the model: SHA-256 only */
-			/* The volatile state of the model is its PCRs: they must be the replay of the whole log
-			 * (or the restored S4 PCRs when Startup(STATE) ran). */
-			if (seen.expect_s4_resume)
-				seen.record_pcrs = view.volatile_bytes == sizeof(replay) &&
-						   !memcmp(view.volatile_state, engine_model.saved_pcr0, 32);
-			else
-				seen.record_pcrs = view.volatile_bytes == sizeof(replay) &&
-						   !memcmp(view.volatile_state, replay, sizeof(replay));
+			/* The volatile state of the model is its PCRs: they must be the replay of the whole log. */
+			seen.record_pcrs = view.volatile_bytes == sizeof(replay) &&
+					   !memcmp(view.volatile_state, replay, sizeof(replay));
 		}
 	memset(capability, 0, sizeof(capability));
 	capability[0] = sizeof(capability);
@@ -2023,7 +2054,7 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 	CHECK(said("state file A, sequence 4, 9 bytes: the TPM continues (A is sound, B is absent)") && engine_model.from_state);
 	CHECK(said("TCG2 protocol installed: the stored TPM") && engine_model.starts == 1 && seen.record && seen.log_matches);
 	CHECK(find_file(TPM_STATE_B) == NULL);	/* clean boot skips inactive slot write */
-	CHECK(engine_model.startup_state_calls == 1u && engine_model.startup_clear_calls == 1u);
+	CHECK(engine_model.startup_state_calls == 0u && engine_model.startup_clear_calls == 1u);
 
 	/* Both sound: the higher sequence wins, B here. */
 	tpm_firmware(acpi_dir, fixtures);
@@ -2057,22 +2088,20 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 	CHECK(said("pre-OS state file commit failed: previous active copy kept"));
 	CHECK(find_file(TPM_STATE_B) == NULL && seen.record);
 
-	/* S4 / Fast Startup resume: loaded state has valid saved S4 state -> Startup(STATE) succeeds,
-	 * Startup(CLEAR) is not called, and restored PCR 0 is preserved untouched into the handoff. */
+	/* S4 / Fast Startup TPM Restart (SU_RESTART): loaded state after Shutdown(TPM_SU_STATE) still issues
+	 * TPM2_Startup(TPM_SU_CLEAR) in UEFI BDS, preserving NV while resetting PCRs 0-15 and re-measuring cleanly. */
 	tpm_firmware(acpi_dir, fixtures);
 	add_state("state-a.bin", 4, 0, 0);
 	engine_model.has_saved_state = 1;
-	memset(engine_model.saved_pcr0, 0x7E, 32);
 	seen.want_sequence = 4;
-	seen.expect_s4_resume = 1;
 	fw.on_start = tpm_application;
 	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS);
-	CHECK(said("Startup(STATE) succeeded: resumed saved TPM state"));
-	CHECK(engine_model.startup_state_calls == 1u && engine_model.startup_clear_calls == 0u);
-	CHECK(!memcmp(seen.pcr0_observed, engine_model.saved_pcr0, 32) && seen.record && seen.record_pcrs);
+	CHECK(engine_model.startup_state_calls == 0u && engine_model.startup_clear_calls == 1u && engine_model.last_was_restart);
+	CHECK(seen.log_matches && seen.image_measured && seen.stage_measured && seen.extend_matches && seen.record && seen.record_pcrs);
 
 	/* PCR 7 EV_EFI_VARIABLE_AUTHORITY: enforce mode measures db authority ONCE (deduplicated across
-	 * gate + LoadImage Security2 hook); audit mode measures 0; unsigned image under enforce is denied. */
+	 * gate + LoadImage Security2 hook); audit mode measures 0; unsigned image under enforce is denied
+	 * BEFORE tpm_module.gate() extends PCR 4 (gate short-circuit). */
 	tpm_firmware(acpi_dir, fixtures);
 	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
 	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
@@ -2080,6 +2109,41 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 	fw.on_start = tpm_application;
 	CHECK(run_stage("unlock=0 acpi=0 tpm=1 sb=1 sb.mode=enforce", &reset) == EFI_SUCCESS);
 	CHECK(said("PCR 7 authority measured") && seen.authority_events == 1u && seen.log_matches && seen.record);
+
+	/* B4-1: sb_module runs BEFORE tpm_module, so sb.windows=1 GetVariable filter is active when
+	 * tpm_module.run() runs measure_preboot() (PCR 7 EV_EFI_VARIABLE_DRIVER_CONFIG sees SecureBoot=1 & db). */
+	tpm_firmware(acpi_dir, fixtures);
+	add_file(BESIDE "pk.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "kek.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
+	seen.want_sequence = 1;
+	fw.on_start = tpm_application;
+	CHECK(run_stage("unlock=0 acpi=0 tpm=1 sb=1 sb.mode=enforce sb.windows=1", &reset) == EFI_SUCCESS);
+	CHECK(seen.secureboot_var_len == 1u && seen.secureboot_var_val == 1u && seen.db_var_len > 0u);
+	CHECK(seen.authority_events == 1u && seen.log_matches && seen.record);
+
+	/* B4-3a: Security2 check_file() calls firmware FileAuthentication FIRST and only calls measure_authority()
+	 * when firmware allows (!EFI_ERROR(status)). */
+	{
+		size_t other_bytes = 0;
+		unsigned char *other_img = efl_test_load(fixtures, "signed_other.efi", &other_bytes);
+		CHECK(other_img != NULL && other_bytes > 0u);
+		if (other_img != NULL) {
+			tpm_firmware(acpi_dir, fixtures);
+			add_file(BESIDE "db.esl", fixtures, "db_mixed.esl");
+			add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
+			seen.want_sequence = 1;
+			seen.second_img = other_img;
+			seen.second_img_bytes = other_bytes;
+			fw.on_start = tpm_application;
+			CHECK(run_stage("unlock=0 acpi=0 tpm=1 sb=1 sb.mode=enforce", &reset) == EFI_SUCCESS);
+			CHECK(seen.authority_events == 1u);
+			CHECK(seen.second_denied_auth_events == 1u && seen.second_allowed_auth_events == 2u);
+			CHECK(seen.log_matches && seen.record);
+			free(other_img);
+		}
+	}
 
 	tpm_firmware(acpi_dir, fixtures);
 	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
@@ -2089,6 +2153,7 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 	CHECK(run_stage("unlock=0 acpi=0 tpm=1 sb=1 sb.mode=audit", &reset) == EFI_SUCCESS);
 	CHECK(!said("PCR 7 authority measured") && seen.authority_events == 0u && seen.log_matches);
 
+	/* B4-2: Rejected next image short-circuits gate() immediately: neither PCR 7 authority nor PCR 4 image measured. */
 	tpm_firmware(acpi_dir, fixtures);
 	fw.files = 0;
 	free(fw.file[0].data);
@@ -2099,12 +2164,40 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
 	fw.on_start = tpm_application;
 	CHECK(run_stage("unlock=0 acpi=0 tpm=1 sb=1 sb.mode=enforce", &reset) == EFI_ACCESS_DENIED);
-	CHECK(!said("PCR 7 authority measured") && !seen.ran);
+	CHECK(!said("PCR 7 authority measured") && !said("next image measured into PCR 4") && !seen.ran);
 
-	/* Standalone OS-agnostic Linux chainload via bc250-stage.cfg next=\EFI\systemd\systemd-bootx64.efi:
+	/* M1: Stage booted from \EFI\Boot\bootx64.efi still canonicalizes TPM state reads & writes to \EFI\BC250\tpm\. */
+	{
+		static const char usb_stage[] = "\\EFI\\Boot\\bootx64.efi";
+		size_t k, un = sizeof(usb_stage);
+		tpm_firmware(acpi_dir, fixtures);
+		fw_image_path[0] = EFI_DP_TYPE_MEDIA;
+		fw_image_path[1] = EFI_DP_MEDIA_FILEPATH;
+		fw_image_path[2] = (unsigned char)(4u + 2u * un);
+		fw_image_path[3] = 0;
+		for (k = 0; k < un; k++) {
+			fw_image_path[4u + 2u * k] = (unsigned char)usb_stage[k];
+			fw_image_path[5u + 2u * k] = 0;
+		}
+		memcpy(fw_image_path + 4u + 2u * un, fw_device_path, 4);
+		add_file(usb_stage, fixtures, "signed_other.efi");
+		add_state("state-a.bin", 4, 0, 0);
+		seen.want_sequence = 5;
+		seen.do_nv_writes = 1;
+		fw.on_start = tpm_application;
+		CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1 log=0", &reset) == EFI_SUCCESS);
+		CHECK(said("state file A, sequence 4") && said("state file B committed, sequence 5"));
+		CHECK(find_file(TPM_STATE_A) != NULL && find_file(TPM_STATE_B) != NULL);
+		CHECK(find_file("\\EFI\\Boot\\tpm\\state-b.bin") == NULL);
+	}
+
+	/* Standalone OS-agnostic Linux chainload via bc250-stage.cfg with a long UKI path (>63 chars):
 	 * full TPM 2.0 + PCR 4 + PCR 7 EV_EFI_VARIABLE_AUTHORITY + pre-OS NV commit with ZERO Windows bootmgfw.efi. */
 	{
+		static const char long_uki[] =
+			"\\EFI\\Linux\\arch-linux-zen-6.12.1-x86_64-unified-kernel-image-fallback.efi";
 		static const char linux_cfg[] =
+			"\xEF\xBB\xBF"
 			"sb=1\n"
 			"sb.mode=enforce\n"
 			"sb.windows=0\n"
@@ -2112,14 +2205,14 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 			"unlock=0\n"
 			"acpi=0\n"
 			"iommu=0\n"
-			"next=\\EFI\\systemd\\systemd-bootx64.efi\n";
+			"next=\\EFI\\Linux\\arch-linux-zen-6.12.1-x86_64-unified-kernel-image-fallback.efi\n";
 		struct fw_file *cfgf;
 		tpm_firmware(acpi_dir, fixtures);
 		fw.files = 0;
 		free(fw.file[0].data);
 		free(fw.file[1].data);
 		add_file(STAGE_FILE, fixtures, "signed_other.efi");
-		add_file("\\EFI\\systemd\\systemd-bootx64.efi", fixtures, "signed.efi");
+		add_file(long_uki, fixtures, "signed.efi");
 		add_file(BESIDE "db.esl", fixtures, "db_root.esl");
 		add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
 		cfgf = &fw.file[fw.files++];
@@ -2136,7 +2229,7 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 		fw.log[0] = 0;
 		CHECK(efi_main(&fw_handle_image, &fw_st) == EFI_SUCCESS);
 		CHECK(said("loaded configuration from bc250-stage.cfg"));
-		CHECK(said("next image: \\EFI\\systemd\\systemd-bootx64.efi"));
+		CHECK(said("next image: \\EFI\\Linux\\arch-linux-zen-6.12.1-x86_64-unified-kernel-image-fallback.efi"));
 		CHECK(said("PCR 7 authority measured") && seen.authority_events == 1u);
 		CHECK(said("state file A committed, sequence 1") && find_file(TPM_STATE_A) != NULL);
 		CHECK(seen.log_matches && seen.record);
@@ -2163,9 +2256,19 @@ static void test_tpm_state(const char *acpi_dir, const char *fixtures)
 	seen.want_sequence = 0;
 }
 
+static unsigned native_tcg2_hash_calls;
+
+static EFI_STATUS EFIAPI native_tcg2_hash_log_extend(EFI_TCG2_PROTOCOL *this, UINT64 flags,
+						     EFI_PHYSICAL_ADDRESS data, UINT64 bytes, VOID *event)
+{
+	(void)this; (void)flags; (void)data; (void)bytes; (void)event;
+	native_tcg2_hash_calls++;
+	return EFI_SUCCESS;
+}
+
 static void test_tpm(const char *acpi_dir, const char *fixtures)
 {
-	static int firmware_tcg2;
+	static EFI_TCG2_PROTOCOL firmware_tcg2;
 	int reset;
 
 	/* The whole path: a new TPM, the PCR_Allocate restart, state-a commit (seq 1), the log, the protocol, the gate, ExitBootServices. */
@@ -2196,11 +2299,18 @@ static void test_tpm(const char *acpi_dir, const char *fixtures)
 	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS);
 	CHECK(engine_model.starts == 1 && !said("after PCR_Allocate") && seen.log_matches && seen.record);
 
-	/* The firmware has its own TCG2 protocol: the stage adds none. */
+	/* The firmware has its own TCG2 protocol: the stage adds none, and sb_module does NOT double-measure
+	 * EV_EFI_VARIABLE_AUTHORITY into the native firmware TCG2 protocol (B4). */
 	tpm_firmware(acpi_dir, fixtures);
+	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
+	memset(&firmware_tcg2, 0, sizeof(firmware_tcg2));
+	firmware_tcg2.HashLogExtendEvent = native_tcg2_hash_log_extend;
+	native_tcg2_hash_calls = 0;
 	add_protocol(&fw_handle_security, &guid_tcg2, &firmware_tcg2);
-	CHECK(run_stage("unlock=0 acpi=0 sb=0 tpm=1", &reset) == EFI_SUCCESS);
-	CHECK(said("the firmware has a TCG2 protocol") && engine_model.inits == 0 && fw.loads_from_buffer == 0);
+	CHECK(run_stage("unlock=0 acpi=0 sb=1 sb.mode=enforce tpm=1", &reset) == EFI_SUCCESS);
+	CHECK(said("the firmware has a TCG2 protocol") && engine_model.inits == 0);
+	CHECK(native_tcg2_hash_calls == 0u && !said("PCR 7 authority measured"));
 
 	/* The engine does not start: no protocol, and the image loads from its path. */
 	tpm_firmware(acpi_dir, fixtures);

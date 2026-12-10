@@ -207,7 +207,7 @@ foreach ($line in (& $nm -A -g --no-sort $lib 2>$null)) {
     if ($line -notmatch '^.*\.lib:([^:]+):\s+(?:([0-9a-f]+)\s+)?([A-Za-z])\s+(\S+)$') { continue }
     $member = $matches[1]; $type = $matches[3]; $name = $matches[4]
     if ($type -eq 'U') { [void]$undefined.Add($name) }
-    elseif ($type -cmatch '^[TDBR]$') {
+    elseif ($type -cmatch '^[TDBRC]$') {
         if (-not $defined.ContainsKey($name)) { $defined[$name] = New-Object System.Collections.Generic.List[string] }
         $defined[$name].Add($member)
     }
@@ -224,34 +224,105 @@ if ($twice) { "defined twice: $(($twice | ForEach-Object { "$_ ($($defined[$_] -
 
 # ---- UEFI ABI AVX/XCR0 safety gate
 Write-Host 'UEFI AVX safety check'
-$avxPattern = '\b(v[a-z0-9]+|ymm[0-9]+|zmm[0-9]+)\b'
+if (-not (Test-Path -LiteralPath $objdump -PathType Leaf)) {
+    throw "UEFI ABI gate failed: llvm-objdump.exe not found at $objdump"
+}
+$avxInsnPattern = '^\s*[0-9a-f]+:\s+(?:v[a-z0-9]+\b|.*%[yz]mm[0-9]+\b)'
+function Find-AvxInObject([string]$path) {
+    $dis = & $objdump -d --no-show-raw-insn $path
+    if ($LASTEXITCODE -ne 0) { throw "llvm-objdump failed ($LASTEXITCODE) on $path" }
+    $hits = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $dis) {
+        $clean = ($line -replace '<[^>]*>', '') -replace '#.*$', ''
+        if ($clean -match $avxInsnPattern) {
+            $hits.Add($line.Trim())
+            if ($hits.Count -ge 3) { break }
+        }
+    }
+    return @($hits)
+}
+
 $avxBad = @()
 foreach ($objFile in @(Get-ChildItem "$objOwn\*.o") + @(Get-ChildItem "$objTpms\*.o")) {
-    $hit = & $objdump -d $objFile.FullName | Select-String -Pattern $avxPattern | Select-Object -First 3
-    if ($hit) { $avxBad += "$($objFile.Name): $(($hit | ForEach-Object { $_.Line.Trim() }) -join ' ; ')" }
+    $hit = Find-AvxInObject $objFile.FullName
+    if ($hit.Count -gt 0) { $avxBad += "$($objFile.Name): $($hit -join ' ; ')" }
 }
 if ($avxBad.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM instructions in C objects:`n$($avxBad -join "`n")" }
 if ($NoAsm) {
-    $sslBad = & $objdump -d $libcrypto | Select-String -Pattern $avxPattern | Select-Object -First 5
-    if ($sslBad) { throw "UEFI ABI gate failed (-NoAsm): AVX/YMM/ZMM in libcrypto.a" }
-    'UEFI ABI check (-NoAsm): 0 AVX/YMM/ZMM instructions in CRT, libtpms, engine, and libcrypto.a'
+    $libDis = & $objdump -d --no-show-raw-insn $lib
+    if ($LASTEXITCODE -ne 0) { throw "llvm-objdump failed ($LASTEXITCODE) on $lib" }
+    $curMember = ''
+    foreach ($line in $libDis) {
+        if ($line -match '^(.+?):\s+file format\b') {
+            $rawMember = $matches[1]
+            if ($rawMember -match '\(([^)]+)\)$') { $curMember = [IO.Path]::GetFileName($matches[1]) }
+            else { $curMember = [IO.Path]::GetFileName($rawMember) }
+            continue
+        }
+        $clean = ($line -replace '<[^>]*>', '') -replace '#.*$', ''
+        if ($clean -match $avxInsnPattern) {
+            $avxBad += "${curMember}: $($line.Trim())"
+            if ($avxBad.Count -ge 5) { break }
+        }
+    }
+    if ($avxBad.Count -gt 0) { throw "UEFI ABI gate failed (-NoAsm): AVX/YMM/ZMM in tpm_engine.lib:`n$($avxBad -join "`n")" }
+    'UEFI ABI check (-NoAsm): 0 AVX/YMM/ZMM instructions in CRT, libtpms, engine, and all members of tpm_engine.lib'
 } else {
     if (-not $defined.ContainsKey('OPENSSL_cpuid_setup') -or -not $defined.ContainsKey('OPENSSL_ia32cap_P') -or
         -not $defined.ContainsKey('getenv')) {
         throw 'UEFI ASM gate failed: OPENSSL_cpuid_setup / OPENSSL_ia32cap_P / getenv missing from tpm_engine.lib'
     }
-    # Check OpenSSL C-compiled objects inside openssl-3.5.9 have 0 AVX instructions (only perlasm .s objects may
-    # contain runtime-dispatched AVX paths that OPENSSL_ia32cap hard-masks out in crt_stdlib.c).
-    $sslAsmBases = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($sFile in Get-ChildItem -Recurse -File -Filter *.s $ssl) { [void]$sslAsmBases.Add($sFile.FullName.Substring(0, $sFile.FullName.Length - 2)) }
-    foreach ($oFile in Get-ChildItem -Recurse -File -Filter *.o $ssl) {
-        $base = $oFile.FullName.Substring(0, $oFile.FullName.Length - 2)
-        if ($sslAsmBases.Contains($base)) { continue }
-        $hit = & $objdump -d $oFile.FullName | Select-String -Pattern $avxPattern | Select-Object -First 3
-        if ($hit) { $avxBad += "$($oFile.Name): $(($hit | ForEach-Object { $_.Line.Trim() }) -join ' ; ')" }
+    # Match OpenSSL .o files against generated perlasm .s files by (directory, stem without lib*-lib- prefix).
+    # Only perlasm .s objects may contain runtime-dispatched AVX paths that OPENSSL_ia32cap hard-masks out in
+    # crt_stdlib.c; every C-compiled object and every non-perlasm member of tpm_engine.lib must have 0 AVX insns.
+    $sslAsmKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($sFile in Get-ChildItem -Recurse -File -Filter *.s $ssl) {
+        [void]$sslAsmKeys.Add("$($sFile.DirectoryName)|$($sFile.BaseName)")
     }
+    $sslAsmMemberNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $sslCObjCount = 0
+    $sslAsmObjCount = 0
+    foreach ($oFile in Get-ChildItem -Recurse -File -Filter *.o $ssl) {
+        $stem = $oFile.BaseName -replace '^lib[a-z0-9_-]+-lib-', ''
+        $key = "$($oFile.DirectoryName)|$stem"
+        if ($sslAsmKeys.Contains($key)) {
+            $sslAsmObjCount++
+            [void]$sslAsmMemberNames.Add($oFile.Name)
+            continue
+        }
+        $sslCObjCount++
+        $hit = Find-AvxInObject $oFile.FullName
+        if ($hit.Count -gt 0) { $avxBad += "$($oFile.Name): $($hit -join ' ; ')" }
+    }
+    if ($sslAsmObjCount -eq 0) { throw 'UEFI ASM gate failed: matched 0 perlasm .o files in OpenSSL build tree' }
     if ($avxBad.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM in OpenSSL C objects:`n$($avxBad -join "`n")" }
-    "UEFI ABI check (ASM): 0 AVX/YMM/ZMM in all C objects; OPENSSL_ia32cap mask verified ($($sslAsmBases.Count) mingw64 perlasm units)"
+
+    # Also scan every non-perlasm .o member directly inside the final tpm_engine.lib archive.
+    $libDis = & $objdump -d --no-show-raw-insn $lib
+    if ($LASTEXITCODE -ne 0) { throw "llvm-objdump failed ($LASTEXITCODE) on $lib" }
+    $curMember = ''
+    $skipMember = $false
+    $libScanned = 0
+    $libSkipped = 0
+    foreach ($line in $libDis) {
+        if ($line -match '^(.+?):\s+file format\b') {
+            $rawMember = $matches[1]
+            if ($rawMember -match '\(([^)]+)\)$') { $curMember = [IO.Path]::GetFileName($matches[1]) }
+            else { $curMember = [IO.Path]::GetFileName($rawMember) }
+            $skipMember = $sslAsmMemberNames.Contains($curMember)
+            if ($skipMember) { $libSkipped++ } else { $libScanned++ }
+            continue
+        }
+        if ($skipMember) { continue }
+        $clean = ($line -replace '<[^>]*>', '') -replace '#.*$', ''
+        if ($clean -match $avxInsnPattern) {
+            $avxBad += "${curMember}: $($line.Trim())"
+            if ($avxBad.Count -ge 5) { break }
+        }
+    }
+    if ($libScanned -eq 0 -or $libSkipped -eq 0) { throw "UEFI ASM gate failed: archive scan counts invalid (scanned=$libScanned skipped=$libSkipped)" }
+    if ($avxBad.Count -gt 0) { throw "UEFI ABI gate failed: AVX/YMM/ZMM in non-perlasm tpm_engine.lib members:`n$($avxBad -join "`n")" }
+    "UEFI ABI check (ASM): 0 AVX/YMM/ZMM across $sslCObjCount OpenSSL C objects and $libScanned non-perlasm tpm_engine.lib members ($libSkipped perlasm members skipped; $sslAsmObjCount mingw64 perlasm units)"
 }
 
 # ---- the size in a UEFI image: a probe application that calls each function of tpm_engine.h, linked as the stage is
@@ -280,8 +351,9 @@ if ($SkipTest) { exit 0 }
 # ---- the host test: the same archive in a Windows console program, with a host binding (test\host_binding.c)
 Write-Host 'compile and link the host test'
 $hostSources = @('host_binding.c', 'engine_test.c', 'tpm_cmd.c')
+$hostTestDefines = if ($NoAsm) { @() } else { @('-DENGINE_TEST_ASM') }
 foreach ($name in $hostSources) {
-    Invoke-Tool $clang ($stageFlags + $strict + @("-I$crt\include", "-I$crt", "-I$here", "-I$here\test", '-c',
+    Invoke-Tool $clang ($stageFlags + $strict + $hostTestDefines + @("-I$crt\include", "-I$crt", "-I$here", "-I$here\test", '-c',
         (Join-Path $here "test\$name"), '-o', (Join-Path $objTest ([IO.Path]::ChangeExtension($name, '.o')))))
 }
 $test = Join-Path $Out 'engine_test.exe'
