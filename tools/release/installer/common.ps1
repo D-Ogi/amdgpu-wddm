@@ -283,7 +283,7 @@ function Get-InstallAction {
     param($State, [string]$PackageVersion, [string]$InstalledVersion, [bool]$Repair)
     if (-not $State) { return [ordered]@{ action = 'install'; message = $null } }
     $phase = [string]$State.phase
-    if ($phase -in @('new', 'efi-cks-pending', 'testsigning-pending', 'testsigning-active')) { return [ordered]@{ action = 'install'; message = $null } }
+    if ($phase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active')) { return [ordered]@{ action = 'install'; message = $null } }
     if (-not $InstalledVersion) { $InstalledVersion = '(unknown version)' }
     if ($InstalledVersion -ne $PackageVersion) {
         return [ordered]@{ action = 'upgrade'; message = "upgrading $InstalledVersion -> $PackageVersion (installed phase $phase)" }
@@ -324,7 +324,7 @@ function Get-VerifyOutcome {
 # (restart_boot_id). It advances only on positive evidence of a new boot: that boot is known, the current BootId is
 # readable, and the two differ. Returns $null then (or when the phase is not pending); else why the restart is still
 # pending: 'same-boot', 'saved-unknown' (a state without restart_boot_id) or 'current-unknown' (BootId unreadable).
-$script:PendingPhases = @('efi-cks-pending', 'testsigning-pending', 'driver-pending-restart', 'installed')
+$script:PendingPhases = @('efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'driver-pending-restart', 'installed')
 function Get-PendingRestart($State, $Boot) {
     if (-not $State -or [string]$State.phase -notin $script:PendingPhases) { return $null }
     if (-not $Boot -or $null -eq $Boot.boot_id) { return 'current-unknown' }
@@ -341,7 +341,7 @@ function Get-PendingRestart($State, $Boot) {
 # restart) starts from RunOnce without arguments: it takes them from the state, if the state is of the same package
 # version. A value given on its own command line wins. Every run saves its effective inputs; phase 2 clears them when
 # it completes.
-$script:ResumePhases = @('efi-cks-pending', 'testsigning-pending', 'driver-pending-restart')
+$script:ResumePhases = @('efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'driver-pending-restart')
 # -Repair is one of them (BD-069): the run after the restart has to know that this install is a repair, or it keeps a
 # closure that the tester asked to reopen.
 $script:InstallSwitches = @('NoControlApp', 'NoReboot', 'Force', 'Repair', 'ApplySystemTuning', 'NoStartMenuShortcut', 'NoDesktopShortcut', 'NoWallpaper', 'NoBootLogo', 'EfiStage', 'NoEfiStage')
@@ -349,7 +349,7 @@ $script:InstallSwitches = @('NoControlApp', 'NoReboot', 'Force', 'Repair', 'Appl
 # must be able to turn a saved choice off again, not only on: without the second switch an install that once left
 # the desktop icon out would leave it out for ever, because the state keeps the first answer over every later run.
 # The Windows tuning has had this pair from the start (-ApplySystemTuning / -SkipSystemTuning).
-$script:InstallSwitchClears = @{ ApplySystemTuning = 'SkipSystemTuning'; NoStartMenuShortcut = 'StartMenuShortcut'; NoDesktopShortcut = 'DesktopShortcut'; NoWallpaper = 'Wallpaper'; NoBootLogo = 'BootLogo'; EfiStage = 'NoEfiStage' }
+$script:InstallSwitchClears = @{ ApplySystemTuning = 'SkipSystemTuning'; NoStartMenuShortcut = 'StartMenuShortcut'; NoDesktopShortcut = 'DesktopShortcut'; NoWallpaper = 'Wallpaper'; NoBootLogo = 'BootLogo'; EfiStage = 'NoEfiStage'; NoEfiStage = 'EfiStage' }
 function Get-InstallInputs($Bound, $State, [string]$PackageVersion) {
     foreach ($pair in $script:InstallSwitchClears.GetEnumerator()) {
         if ($Bound.ContainsKey($pair.Key) -and [bool]$Bound[$pair.Key] -and $Bound.ContainsKey($pair.Value) -and [bool]$Bound[$pair.Value]) {
@@ -358,13 +358,24 @@ function Get-InstallInputs($Bound, $State, [string]$PackageVersion) {
     }
     $resume = $State -and ([string]$State.phase -in $script:ResumePhases) -and ([string]$State.package_version -eq $PackageVersion)
     $resumeTuning = $State -and ([string]$State.package_version -eq $PackageVersion) -and
-        ([string]$State.phase -in @('new', 'efi-cks-pending', 'testsigning-pending', 'testsigning-active', 'files-copied',
+        ([string]$State.phase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active', 'files-copied',
             'driver-pending-restart', 'driver-installed', 'install-incomplete'))
-    $in = [pscustomobject]@{ firmware_dir = $null; component_dir = $null; components = $null; models = $null; parameters = @{}; switches = @(); restored = @() }
+    $in = [pscustomobject]@{ firmware_dir = $null; component_dir = $null; components = $null; models = $null; efi_target_disk = -1; parameters = @{}; switches = @(); restored = @() }
     if ($Bound.ContainsKey('FirmwareDir') -and $Bound['FirmwareDir']) { $in.firmware_dir = [string]$Bound['FirmwareDir'] }
     elseif ($resume -and $State.firmware_source_dir) { $in.firmware_dir = [string]$State.firmware_source_dir; $in.restored += "-FirmwareDir $($in.firmware_dir)" }
     if ($Bound.ContainsKey('ComponentDir') -and $Bound['ComponentDir']) { $in.component_dir = [string]$Bound['ComponentDir'] }
     elseif ($resume -and $State.component_source_dir) { $in.component_dir = [string]$State.component_source_dir; $in.restored += "-ComponentDir $($in.component_dir)" }
+    if ($Bound.ContainsKey('EfiTargetDisk') -and [int]$Bound['EfiTargetDisk'] -ge 0) {
+        $in.efi_target_disk = [int]$Bound['EfiTargetDisk']
+    } elseif ($resume -and $null -ne $State.PSObject.Properties['efi_target_disk'] -and $null -ne $State.efi_target_disk) {
+        try {
+            $savedEfiDisk = [int]$State.efi_target_disk
+            if ($savedEfiDisk -ge 0) {
+                $in.efi_target_disk = $savedEfiDisk
+                $in.restored += "-EfiTargetDisk $savedEfiDisk"
+            }
+        } catch { }
+    }
     # The component and model answers of the first run: the questions are asked once, before any change, and the
     # argument-free continuation after a restart takes them from the state. $null means "not answered yet".
     if ($resume -and $null -ne $State.PSObject.Properties['components_chosen'] -and $null -ne $State.components_chosen) {
@@ -393,6 +404,11 @@ function Save-InstallInputs($State, $Inputs) {
     Set-StateValue $State 'component_source_dir' $Inputs.component_dir
     if ($null -ne $Inputs.components) { Set-StateValue $State 'components_chosen' @($Inputs.components) }
     if ($null -ne $Inputs.models) { Set-StateValue $State 'models_chosen' @($Inputs.models) }
+    $savedEfiDisk = $null
+    if ($null -ne $Inputs.PSObject.Properties['efi_target_disk'] -and $null -ne $Inputs.efi_target_disk -and [int]$Inputs.efi_target_disk -ge 0) {
+        $savedEfiDisk = [int]$Inputs.efi_target_disk
+    }
+    Set-StateValue $State 'efi_target_disk' $savedEfiDisk
     Set-StateValue $State 'command_line_parameters' $(if ($Inputs.parameters.Count) { [pscustomobject]$Inputs.parameters } else { $null })
     Set-StateValue $State 'install_switches' $(if (@($Inputs.switches).Count) { @($Inputs.switches) } else { $null })
 }
@@ -408,7 +424,7 @@ function Set-InstallPackage($State, [string]$PackageVersion) {
     return $was
 }
 function Clear-InstallInputs($State) {
-    foreach ($n in 'firmware_source_dir', 'component_source_dir', 'components_chosen', 'models_chosen', 'command_line_parameters', 'install_switches') { Set-StateValue $State $n $null }
+    foreach ($n in 'firmware_source_dir', 'component_source_dir', 'components_chosen', 'models_chosen', 'efi_target_disk', 'command_line_parameters', 'install_switches') { Set-StateValue $State $n $null }
 }
 
 # A fact about the computer before the install (did this file exist?): the first run records it, a re-run over a

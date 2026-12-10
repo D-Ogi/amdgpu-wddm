@@ -785,7 +785,7 @@ Check ($installText -match '\$script:KernelTrust = Read-KernelTrustRoute -Secure
 Check ($installText -match "'secureboot\.kernel-signers'") 'install.ps1: Secure Boot on with a policy is its own check id'
 Check ($installText -match "'testsigning\.not-needed'") 'install.ps1: the test signing line says that test mode is not needed on that route'
 Check ($installText -match "Set-StateValue \`$state 'kernel_trust_route'") 'install.ps1: phase 1 keeps the route in the state'
-Check ($installText -match "if \(\`$script:KernelTrust\.route -eq 'custom-kernel-signers'\) \{[^\n]*\n[^\n]*no test signing") 'install.ps1: phase 1 goes to phase 2 without test signing on that route'
+Check ($installText -match "if \(\`$script:KernelTrust\.route -eq 'custom-kernel-signers' -and -not \`$revertedPendingEfiStage\) \{[^\n]*\n[^\n]*no test signing") 'install.ps1: phase 1 goes to phase 2 without test signing on that route'
 Check ($installText -match '-KernelTrust \(\[string\]\$state\.kernel_trust_route\)') 'install.ps1: verify gives the saved route to the start state'
 
 $cerPath = 'C:\pkg dir\payload\cert\amdgpu-wddm-release.cer'
@@ -1721,7 +1721,7 @@ $uninstallCmdPath = @((Join-Path $Installer 'uninstall.cmd'), (Join-Path (Split-
 $uninstallCmd = if ($uninstallCmdPath) { [IO.File]::ReadAllText($uninstallCmdPath) } else { '' }
 Check ((Get-RestartExitCode -Started $false) -eq 3010 -and (Get-RestartExitCode -Started $true) -eq 1641 -and
     $uninstallText -match 'exit \(Get-RestartExitCode -Started \$restartStarted\)\s*$' -and $uninstallText -notmatch "(?m)^exit 0\s*\z" -and
-    $uninstallCmd -match 'exit /b %AMDGPU_WDDM_EXIT%') 'uninstall ends with the restart code, and uninstall.cmd passes it on'
+    ($uninstallCmd -match 'exit /b %AMDGPU_WDDM_EXIT%' -or ($uninstallCmd -match 'AMDGPU_WDDM_EXIT' -and $uninstallCmd -match 'exit /b %%E'))) 'uninstall ends with the restart code, and uninstall.cmd passes it on'
 
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail) { "$fail check(s) failed"; exit 1 }

@@ -386,6 +386,8 @@ plan.change.efi-cks|mt|cc2c364f|Nagi EFI uruchamia się przed systemem Windows, 
 efi.disk|mt|4ae850c9|Docelowy dysk systemowy dla Nagi EFI
 result.restart-efi-cks.title|mt|89bbdc47|Uruchom ponownie Windows, aby aktywować Nagi EFI
 result.restart-efi-cks.body|mt|2dc5e00b|Nagi EFI włączy TPM 2.0, Secure Boot, IOMMU i pełne rdzenie CPU przy następnym starcie, dzięki czemu Windows załaduje podpisany sterownik bez trybu testowego. Po ponownym zalogowaniu instalator wznowi pracę automatycznie.
+result.restart-efi-revert.title|mt|da700fc0|Uruchom ponownie Windows, aby przełączyć na tryb testowy
+result.restart-efi-revert.body|mt|b120237c|Usunięto Nagi EFI, aby instalator mógł zamiast tego użyć trybu testowego Windows. Uruchom ponownie komputer, aby wyjść z Secure Boot; po ponownym zalogowaniu instalator wznowi pracę automatycznie.
 result.efi-stage-failed.title|mt|a27982ab|Nie udało się skonfigurować Nagi EFI
 result.efi-stage-failed.body|mt|7a833e81|Instalator nie mógł zapisać Nagi EFI ani polityki bezpieczeństwa na partycji systemowej. Sprawdź, czy wybrany dysk ma dostępną partycję systemową EFI, lub wyłącz Nagi EFI, aby użyć trybu testowego Windows.
 efi.boot-order.reminder|mt|a25f2713|Kolejność rozruchu UEFI: na wewnętrznym dysku NVMe wpis BC-250 EFI Stage jest ustawiany jako pierwszy automatycznie. Na wymiennym dysku USB ustaw BC-250 EFI Stage lub dysk USB jako Boot Option #1 w ustawieniach BIOS (nie jednorazowe F11), ponieważ część płyt resetuje kolejność rozruchu USB po zimnym restarcie.

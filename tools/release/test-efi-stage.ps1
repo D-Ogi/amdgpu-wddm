@@ -664,16 +664,17 @@ try {
     Check ($phase2Match.Success) 'install.ps1 contains Phase 2 CKS testsigning-off block'
     if ($helperAst.Count -eq 1 -and $phase2Match.Success) {
         function Invoke-MockPhase2Block {
-            param($KernelRoute, $Phase2EfiRes, $TsConfigured, $TsActive, $SecureBoot = 'off', $Phase2SbWindows = '1', $DryRun = $false)
+            param($KernelRoute, $Phase2EfiRes, $TsConfigured, $TsActive, $SecureBoot = 'off', $Phase2SbWindows = '1', $DryRun = $false, [bool]$RevertedPendingEfiStage = $false)
             $script:KernelTrust = [pscustomobject]@{ route = $KernelRoute }
             $script:TestSigningConfigured = $TsConfigured
             $script:TestSigningActive = $TsActive
             $script:SecureBoot = $SecureBoot
             $script:TestSigningDisabledInRun = $false
             $script:DryRunMode = $DryRun
+            $revertedPendingEfiStage = $RevertedPendingEfiStage
             $script:MockNativeCalls = New-Object System.Collections.ArrayList
             $script:MockWarnings = New-Object System.Collections.ArrayList
-            $state = [pscustomobject]@{ kernel_trust_route = $KernelRoute; testsigning_set_by_installer = $true }
+            $state = [pscustomobject]@{ kernel_trust_route = $(if ($RevertedPendingEfiStage) { 'testsigning' } else { $KernelRoute }); testsigning_set_by_installer = $true }
             $phase2EfiRes = $Phase2EfiRes
             $phase2SbWindows = $Phase2SbWindows
             function Invoke-Change([string]$Desc, [scriptblock]$Body) { if (-not $script:DryRunMode) { & $Body } }
@@ -705,6 +706,8 @@ try {
         $uCksActive = Invoke-MockPhase2Block -KernelRoute 'custom-kernel-signers' -Phase2EfiRes $null -TsConfigured $null -TsActive $true -SecureBoot 'on' -Phase2SbWindows '0'
         Check (@($uCksActive.calls).Count -eq 1 -and @($uCksActive.calls)[0] -ceq 'bcdedit.exe /set {current} testsigning off' `
             -and $uCksActive.route -ceq 'custom-kernel-signers' -and -not $uCksActive.set_by_installer) 'Phase 2 with CKS already active + testsigning active (WMI null) calls bcdedit testsigning off'
+        $uRevertedDry = Invoke-MockPhase2Block -KernelRoute 'custom-kernel-signers' -Phase2EfiRes $null -TsConfigured $false -TsActive $false -SecureBoot 'on' -Phase2SbWindows '' -DryRun $true -RevertedPendingEfiStage $true
+        Check (@($uRevertedDry.calls).Count -eq 0 -and $uRevertedDry.route -ceq 'testsigning') 'Phase 2 -DryRun after reverting efi-cks-pending does NOT overwrite kernel_trust_route to custom-kernel-signers'
         # Phase 1 direct test: Disable-TestSigningForCks with WMI null + Active true runs once and deduplicates repeat calls.
         $p1Calls = New-Object System.Collections.ArrayList
         $p1Result = @(& {
@@ -748,7 +751,7 @@ try {
             function Write-Info([string]$Msg) { }
             function Write-Warn2([string]$Msg) { [void]$warns.Add($Msg) }
             function Invoke-Change([string]$Desc, [scriptblock]$Body) { & $Body }
-            function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $DryRun) throw 'simulated EfiStage.cs failure' }
+            function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $TargetDisk = -1, $DryRun) throw 'simulated EfiStage.cs failure' }
             . ([scriptblock]::Create($efiUninstMatch.Value))
             [void]$steps.Add('after-efi-stage')
             return [pscustomobject]@{ steps = @($steps.ToArray()); warns = @($warns.ToArray()) }
@@ -757,6 +760,310 @@ try {
             -and (@($uninstProbe.warns) -match 'EFI stage revert failed: simulated EfiStage\.cs failure').Count -eq 1) `
             'uninstall.ps1 catches Invoke-EfiStageRevert failure cleanly and continues subsequent steps'
     }
+
+    # 22. Resolve-EfiSbWindowsValue: preserves sb.windows=1 on Stock P3.00/P5.00 upgrades while keeping P6 hardware SB at 0.
+    $sbCfgDir = Join-Path $work 'esp-sb-probe'
+    $sbCfgBc250 = Join-Path $sbCfgDir 'EFI\BC250'
+    [void][IO.Directory]::CreateDirectory($sbCfgBc250)
+    [IO.File]::WriteAllText((Join-Path $sbCfgBc250 'bc250-stage.cfg'), "sb=1`nsb.mode=enforce`nsb.windows=1`n", [Text.Encoding]::ASCII)
+    $stWithLoadOpt = [pscustomobject]@{ efi_stage = [pscustomobject]@{ load_options = 'acpi.ssdt.tpm=1 sb.mode=enforce sb.windows=1' } }
+    $stWithField = [pscustomobject]@{ efi_stage = [ordered]@{ sb_windows = '1'; load_options = 'acpi.ssdt.tpm=1 sb.mode=enforce' } }
+    $stP6Hw = [pscustomobject]@{ efi_stage = [pscustomobject]@{ sb_windows = '0'; load_options = 'acpi.ssdt.tpm=1 sb.mode=enforce' } }
+
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'off') -ceq '1') 'Resolve-EfiSbWindowsValue: SecureBoot=off resolves to 1'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $stWithLoadOpt) -ceq '1') 'Resolve-EfiSbWindowsValue: SecureBoot=on + prior load_options sb.windows=1 preserves 1'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $stWithField) -ceq '1') 'Resolve-EfiSbWindowsValue: SecureBoot=on + prior sb_windows=1 preserves 1'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $null -EspRoot $sbCfgDir) -ceq '1') 'Resolve-EfiSbWindowsValue: SecureBoot=on + ESP bc250-stage.cfg sb.windows=1 preserves 1 without state'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $stP6Hw) -ceq '0') 'Resolve-EfiSbWindowsValue: genuine P6 hardware SecureBoot=on without prior sb.windows=1 resolves to 0'
+    Check ((Resolve-EfiSbWindowsValue -ExplicitSbWindows '0' -EfiEnableBoot $true -HasFullSbKit $true -SecureBoot 'on' -State $stWithLoadOpt) -ceq '0') 'Resolve-EfiSbWindowsValue: explicit -EfiSbWindows 0 overrides prior sb.windows=1'
+    Check ((Resolve-EfiSbWindowsValue -EfiEnableBoot $false -HasFullSbKit $true -SecureBoot 'off' -State $stWithLoadOpt) -ceq '0') 'Resolve-EfiSbWindowsValue: EfiEnableBoot=false resolves to 0'
+
+    # 23. Legacy 39v3 ui.timeout_ms=2500 upgrades to 4000 on upgrade to 39v4+, preserving explicit 1500 and 39v4+ user edits.
+    Check ($cksOpts.ToStageCfgText("ui.timeout_ms=2500`n", '0.7.216.115-tester.39v3') -match '(?m)^ui\.timeout_ms=4000$') 'ToStageCfgText upgrades legacy 39v3 ui.timeout_ms=2500 to 4000'
+    Check ($cksOpts.ToStageCfgText("ui.timeout_ms=2500`n", $null) -match '(?m)^ui\.timeout_ms=4000$') 'ToStageCfgText upgrades unversioned legacy ui.timeout_ms=2500 to 4000'
+    Check ($cksOpts.ToStageCfgText("ui.timeout_ms=1500`n", '0.7.216.115-tester.39v3') -match '(?m)^ui\.timeout_ms=1500$') 'ToStageCfgText preserves explicit non-default ui.timeout_ms=1500 from 39v3'
+    Check ($cksOpts.ToStageCfgText("ui.timeout_ms=2500`n", '0.7.216.116-tester.39v4') -match '(?m)^ui\.timeout_ms=2500$') 'ToStageCfgText preserves user-chosen ui.timeout_ms=2500 on 39v4+'
+
+    $legacyUpdEsp = Join-Path $work 'esp-legacy-timeout'
+    $legacyBc250 = Join-Path $legacyUpdEsp 'EFI\BC250'
+    [void][IO.Directory]::CreateDirectory($legacyBc250)
+    [IO.File]::WriteAllText((Join-Path $legacyBc250 'bc250-stage.cfg'), "ui.timeout_ms=2500`nui.holiday=1`n", [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText((Join-Path $legacyBc250 'bc250-stage.json'), '{"schema":1,"version":"0.7.216.115-tester.39v3"}', (New-Object Text.UTF8Encoding $false))
+    $legacyL1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($legacyUpdEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '')
+    $legacyCfgAfter = [IO.File]::ReadAllText((Join-Path $legacyBc250 'bc250-stage.cfg'), [Text.Encoding]::ASCII)
+    Check ($legacyL1.Ok -and $legacyCfgAfter -match '(?m)^ui\.timeout_ms=4000$' -and $legacyCfgAfter -match '(?m)^ui\.holiday=1$') 'ApplyLayer1Files upgrades 39v3 ui.timeout_ms=2500 to 4000 while keeping ui.holiday=1'
+
+    # 24. cks_policy recorded in bc250-stage.json and removed on RevertLayer1Files (validated against CksPolicyNameRegex);
+    #     multi-disk Invoke-EfiStageRevert -TargetDisk targets the recorded disk.
+    $cksRevEsp = Join-Path $work 'esp-cks-revert'
+    [void][IO.Directory]::CreateDirectory((Join-Path $cksRevEsp 'EFI\Microsoft\Boot\CiPolicies\Active'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $cksRevEsp 'EFI\BC250\tpm'))
+    [IO.File]::WriteAllBytes((Join-Path $cksRevEsp 'EFI\BC250\tpm\state-a.bin'), [Text.Encoding]::ASCII.GetBytes('TPM-KEEP'))
+    $otherCip = Join-Path $cksRevEsp 'EFI\Microsoft\Boot\CiPolicies\Active\{99999999-9999-9999-9999-999999999999}.cip'
+    [IO.File]::WriteAllBytes($otherCip, [Text.Encoding]::ASCII.GetBytes('OTHER-POLICY'))
+    $l1Cks = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($cksRevEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '')
+    $apCks = [AmdgpuWddm.EfiStage]::ApplyCksPolicy($cksRevEsp, $fullPayload, $false)
+    $inspCks = [AmdgpuWddm.EfiStage]::InspectEspFiles($cksRevEsp)
+    $stagedCipPath = Join-Path $cksRevEsp ("EFI\Microsoft\Boot\CiPolicies\Active\" + $cipName)
+    Check ($l1Cks.Ok -and $apCks.Ok -and $inspCks.RecordedCksPolicyFileName -ceq $cipName -and (Test-Path -LiteralPath $stagedCipPath)) 'bc250-stage.json records cks_policy filename'
+    $revCks = [AmdgpuWddm.EfiStage]::RevertLayer1Files($cksRevEsp, $false)
+    Check ($revCks.Ok -and -not (Test-Path -LiteralPath $stagedCipPath) -and (Test-Path -LiteralPath $otherCip) -and (Test-Path -LiteralPath (Join-Path $cksRevEsp 'EFI\BC250\tpm\state-a.bin'))) 'RevertLayer1Files removes recorded CKS .cip while preserving unrelated policies and TPM state'
+
+    # Negative security check: tampered cks_policy path traversal in bc250-stage.json is ignored.
+    $victimFile = Join-Path $cksRevEsp 'EFI\Microsoft\Boot\bootmgfw.efi'
+    [IO.File]::WriteAllBytes($victimFile, [Text.Encoding]::ASCII.GetBytes('KEEP-ME'))
+    [IO.File]::WriteAllText((Join-Path $cksRevEsp 'EFI\BC250\bc250-stage.json'), '{"schema":1,"version":"0.7.250","cks_policy":"..\\..\\bootmgfw.efi"}', (New-Object Text.UTF8Encoding $false))
+    $revTampered = [AmdgpuWddm.EfiStage]::RevertLayer1Files($cksRevEsp, $false)
+    Check ($revTampered.Ok -and (Test-Path -LiteralPath $victimFile)) 'RevertLayer1Files refuses non-GUID cks_policy path traversal in bc250-stage.json'
+
+    # Multi-disk Invoke-EfiStageRevert -TargetDisk 1 reverts altCand (disk 1) rather than osCand (disk 0).
+    $bcdState.calls.Clear()
+    $altRev = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk 1 -DryRun $false `
+        -EspCandidates @($altCand, $osCand) -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner
+    Check ($altRev.ok -and $altRev.esp_root -ceq $altEspDir -and -not (Test-Path -LiteralPath (Join-Path $altEspDir 'EFI\BC250\bc250-stage.efi'))) "Invoke-EfiStageRevert -TargetDisk 1 reverts secondary disk ESP ($($altRev.refusal))"
+
+    # 25. Installer & uninstaller lifecycle wiring checks (lock release, -Repair, efi-cks-pending, MBR USB, efi_target_disk).
+    $iLockDispose = $uninstText.IndexOf('$script:UninstallLock.Dispose()')
+    $iRemoveState = $uninstText.IndexOf('Remove-PathOrSchedule $script:StateDir')
+    Check ($iLockDispose -gt 0 -and $iLockDispose -lt $iRemoveState) 'uninstall.ps1 disposes UninstallLock before Remove-PathOrSchedule $script:StateDir'
+    Check ($uninstText -match '-TargetDisk \$efiTargetDisk') 'uninstall.ps1 passes recorded disk_number via -TargetDisk to Invoke-EfiStageRevert'
+    Check ($installText -match '\$alreadyStagedInPhase1\s*=\s*\(-not \$Repair\b') 'install.ps1 does not skip EFI stage on -Repair'
+    Check (([regex]::Matches($installText, 'Resolve-EfiSbWindowsValue')).Count -ge 2) 'install.ps1 uses Resolve-EfiSbWindowsValue in both Phase 1 and Phase 2'
+    Check ($installText -match '\$revertedPendingEfiStage\s*=\s*\$false') 'install.ps1 tracks revertedPendingEfiStage across efi-cks-pending abandonment'
+    Check ($installText -match 'if\s*\(\$script:KernelTrust\.route\s*-eq\s*''custom-kernel-signers''\s*-and\s*-not\s*\$revertedPendingEfiStage\)') 'install.ps1 guards Phase 1 CKS shortcut against revertedPendingEfiStage'
+    Check ($installText -match 'if\s*\(\[string\]\$state\.efi_stage\.media_route\s*-eq\s*''mbr-usb''\)') 'install.ps1 skips Invoke-EfiStageConfirmAndPromote for mbr-usb'
+
+    # Trailing newline rejected by \z anchor in CksPolicyNameRegex.
+    Check (-not [AmdgpuWddm.EfiStage]::IsValidCksPolicyFileName(($cipName + "`n"))) 'IsValidCksPolicyFileName rejects trailing newline (\z anchor)'
+
+    # uninstall.cmd uses setlocal disabledelayedexpansion before capturing paths and enabledelayedexpansion inside block.
+    $uninstCmdText = [IO.File]::ReadAllText((Join-Path $Installer 'uninstall.cmd'), [Text.Encoding]::ASCII)
+    $iDisable = $uninstCmdText.IndexOf('setlocal disabledelayedexpansion')
+    $iPs1Var = $uninstCmdText.IndexOf('set "AMDGPU_WDDM_PS1=%~dp0installer\uninstall.ps1"')
+    $iDelayed = $uninstCmdText.IndexOf('setlocal enabledelayedexpansion')
+    Check ($iDisable -gt 0 -and $iPs1Var -gt $iDisable -and $iDelayed -gt $iPs1Var -and $uninstCmdText -match '-File "!AMDGPU_WDDM_PS1!"') 'uninstall.cmd disables delayed expansion before capturing paths and enables it for the parenthesized block'
+
+    # Mocked execution of the real install.ps1 efi-revert-pending + efi-cks-pending recovery + full Phase 1 block.
+    $p1FullMatch = [regex]::Match($installText, '(?ms)^if\s*\(\$state\.phase\s*-eq\s*''efi-revert-pending''\).*?(?=^if\s*\(\$state\.phase\s*-eq\s*''efi-cks-pending''\))')
+    Check ($p1FullMatch.Success) 'install.ps1 contains full efi-revert-pending / efi-cks-pending recovery + Phase 1 block'
+    if ($p1FullMatch.Success) {
+        function Invoke-MockPhase1Recovery {
+            param(
+                [string]$StartPhase = 'efi-cks-pending',
+                [bool]$NoEfi = $false,
+                [bool]$Takeover = $false,
+                [bool]$HasEfiKit = $false,
+                [string]$KernelRoute = 'custom-kernel-signers',
+                [string]$SecureBoot = 'on',
+                [bool]$TsActive = $false,
+                [string]$RevertMode = 'ok' # 'ok', 'refuse', 'throw'
+            )
+            $script:DryRunMode = $false
+            $script:KernelTrust = [pscustomobject]@{ route = $KernelRoute; policy_name = 'test-cks' }
+            $script:SecureBoot = $SecureBoot
+            $script:BitLockerState = 'off'
+            $script:PlannedRestarts = 4
+            $script:TestSigningConfigured = $false
+            $script:TestSigningActive = $TsActive
+            $script:DeviceService = 'BasicDisplay'
+            $script:Manifest = [pscustomobject]@{ version = '0.7.250-new' }
+            $script:EfiStageSelected = $HasEfiKit
+            $script:HasFullCksKit = $HasEfiKit
+            $script:EfiStagePayload = $(if ($HasEfiKit) { [pscustomobject]@{ Version = '0.7.250-new' } } else { $null })
+            $script:EfiSelectedDisk = 0
+            $script:EfiStageProbeEspRoot = ''
+            $InstallRoot = 'C:\Program Files\amdgpu-wddm'
+            $NoEfiStage = [switch]$NoEfi
+            $EfiStage = [switch](-not $NoEfi)
+            $SkipEfiStage = [switch]$false
+            $efiCksTakeover = $Takeover
+            $revertedPendingEfiStage = $false
+            $BitLocker = ''
+            $AcceptTestSigning = [switch]$false
+            $EfiSbMode = ''
+            $EfiSbWindows = ''
+            $DisableCoreUnlock = [switch]$false
+            $DisablePreOsTpm = [switch]$false
+            $DisableIommu = [switch]$false
+            $EfiKeysDir = ''
+            $EfiTargetDisk = -1
+            $EnrollSecureBootKeys = [switch]$false
+            $installInputs = [pscustomobject]@{
+                firmware_dir = $null
+                component_dir = $null
+                components = $null
+                models = $null
+                efi_target_disk = -1
+                parameters = @{}
+                switches = $(if ($NoEfi) { @('NoEfiStage') } else { @('EfiStage') })
+                restored = @()
+            }
+            $state = [pscustomobject]@{
+                phase = $StartPhase
+                package_version = '0.7.250-new'
+                firmware_source_dir = $null
+                component_source_dir = $null
+                command_line_parameters = $null
+                install_switches = @($installInputs.switches)
+                efi_stage = $(if ($StartPhase -eq 'efi-cks-pending') { [pscustomobject]@{ disk_number = 1; media_route = 'gpt-nvme' } } else { $null })
+            }
+            $script:MockRevertCalls = New-Object System.Collections.ArrayList
+            $script:MockNativeCalls = New-Object System.Collections.ArrayList
+            $script:MockSavedPhases = New-Object System.Collections.ArrayList
+            $script:MockRestarts = New-Object System.Collections.ArrayList
+            $script:MockResumeArgs = New-Object System.Collections.ArrayList
+            $script:MockExit = $null
+            $script:MockEfiInstallCalls = 0
+            function Write-Info([string]$m) { }
+            function Write-Warn2([string]$m) { }
+            function Write-Fail([string]$m) { }
+            function Write-Host { }
+            function Write-EngineEvent([string]$k, $v) { }
+            function Enter-Stage([string]$id, [string]$t) { }
+            function New-RestorePoint { }
+            function Initialize-Closure { }
+            function Set-CancelAvailable([bool]$v, [string]$k) { }
+            function Set-ResumeAtLogon([string]$a) { [void]$script:MockResumeArgs.Add($a) }
+            function Request-Restart([string]$w, [string]$id) { [void]$script:MockRestarts.Add($id) }
+            function Exit-Engine {
+                param([int]$Code, [string]$Outcome, [string]$MessageId, [string]$Detail = '')
+                $script:MockExit = [pscustomobject]@{ code = $Code; outcome = $Outcome; message_id = $MessageId; detail = $Detail }
+                throw 'MOCK_EXIT_ENGINE'
+            }
+            function Get-BitLockerState { return 'off' }
+            function Get-BitLockerPlan { param($State, $Requested, $Restarts) return [pscustomobject]@{ action = 'none'; reboots = 0; message = 'off' } }
+            function Invoke-Change([string]$d, [scriptblock]$b) { & $b }
+            function Invoke-Native([string]$Exe, [string[]]$ArgList) {
+                [void]$script:MockNativeCalls.Add(($Exe + ' ' + ($ArgList -join ' ')))
+                return [pscustomobject]@{ code = 0; text = 'OK' }
+            }
+            function Invoke-EfiStageRevert {
+                param($ConfirmRemoveTpmState, $TargetDisk = -1, $DryRun)
+                [void]$script:MockRevertCalls.Add([int]$TargetDisk)
+                if ($RevertMode -eq 'throw') { throw 'simulated revert exception' }
+                if ($RevertMode -eq 'refuse') { return [pscustomobject]@{ ok = $false; refusal = 'ESP locked' } }
+                return [pscustomobject]@{ ok = $true; refusal = $null }
+            }
+            function Invoke-EfiStageInstall {
+                $script:MockEfiInstallCalls++
+                return [pscustomobject]@{
+                    ok = $true; media_route = 'gpt-nvme'; esp_identity = 'GPT:test'; disk_number = 0; firmware_kind = 'StockNoSecureBoot'
+                    layer2 = [pscustomobject]@{ Ok = $true; StageGuid = '{11111111-1111-1111-1111-111111111111}' }
+                    cks_policy = [pscustomobject]@{ Ok = $true }
+                }
+            }
+            function Disable-TestSigningForCks([string]$r) { }
+            function Save-Phase([string]$p) {
+                Set-StateValue $state 'phase' $p
+                [void]$script:MockSavedPhases.Add($p)
+            }
+            try {
+                . ([scriptblock]::Create($p1FullMatch.Value))
+            } catch {
+                if ($_.Exception.Message -ne 'MOCK_EXIT_ENGINE') { throw }
+            }
+            return [pscustomobject]@{
+                reverted = $revertedPendingEfiStage
+                no_efi_stage = [bool]$NoEfiStage
+                efi_stage_switch = [bool]$EfiStage
+                efi_stage_selected = [bool]$script:EfiStageSelected
+                phase2_efi_would_run = [bool](-not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage)
+                revert_disks = @($script:MockRevertCalls.ToArray())
+                native_calls = @($script:MockNativeCalls.ToArray())
+                efi_stage = $state.efi_stage
+                phase = $state.phase
+                saved_phases = @($script:MockSavedPhases.ToArray())
+                restarts = @($script:MockRestarts.ToArray())
+                resume_args = @($script:MockResumeArgs.ToArray())
+                exit_info = $script:MockExit
+                efi_install_calls = $script:MockEfiInstallCalls
+                state = $state
+            }
+        }
+
+        # MUST-FIX #1: failing or throwing Invoke-EfiStageRevert fails safely, preserves state.efi_stage and phase, never calls bcdedit.
+        $rRefuse = Invoke-MockPhase1Recovery -NoEfi $true -SecureBoot 'on' -KernelRoute 'custom-kernel-signers' -RevertMode 'refuse'
+        Check ((-not $rRefuse.reverted) -and $null -ne $rRefuse.efi_stage -and $rRefuse.phase -ceq 'efi-cks-pending' `
+            -and @($rRefuse.native_calls).Count -eq 0 -and $null -ne $rRefuse.exit_info -and $rRefuse.exit_info.code -eq 5 `
+            -and $rRefuse.exit_info.message_id -ceq 'result.efi-stage-failed') `
+            'MUST-FIX #1: refused Invoke-EfiStageRevert preserves state.efi_stage + phase and exits 5 without calling bcdedit'
+
+        $rThrow = Invoke-MockPhase1Recovery -NoEfi $true -SecureBoot 'on' -KernelRoute 'custom-kernel-signers' -RevertMode 'throw'
+        Check ((-not $rThrow.reverted) -and $null -ne $rThrow.efi_stage -and $rThrow.phase -ceq 'efi-cks-pending' `
+            -and @($rThrow.native_calls).Count -eq 0 -and $null -ne $rThrow.exit_info -and $rThrow.exit_info.code -eq 5 `
+            -and $rThrow.exit_info.message_id -ceq 'result.efi-stage-failed') `
+            'MUST-FIX #1: throwing Invoke-EfiStageRevert preserves state.efi_stage + phase and exits 5 without calling bcdedit'
+
+        # MUST-FIX #2a: reverting efi-cks-pending while SecureBoot=on does NOT call bcdedit testsigning on; saves efi-revert-pending + NoEfiStage and requests restart.
+        $rSbOn = Invoke-MockPhase1Recovery -NoEfi $true -SecureBoot 'on' -KernelRoute 'custom-kernel-signers' -RevertMode 'ok'
+        Check ($rSbOn.reverted -and (@($rSbOn.revert_disks) -join ',') -ceq '1' -and $null -eq $rSbOn.efi_stage `
+            -and @($rSbOn.native_calls).Count -eq 0 -and $rSbOn.phase -ceq 'efi-revert-pending' `
+            -and $rSbOn.state.kernel_trust_route -ceq 'testsigning' `
+            -and (@($rSbOn.state.install_switches) -contains 'NoEfiStage') -and (@($rSbOn.state.install_switches) -notcontains 'EfiStage') `
+            -and (@($rSbOn.resume_args) -contains 'continue') -and (@($rSbOn.restarts) -contains 'restart.efi-revert') `
+            -and $null -ne $rSbOn.exit_info -and $rSbOn.exit_info.code -eq 0 -and $rSbOn.exit_info.outcome -ceq 'restart-required') `
+            'MUST-FIX #2a: reverting efi-cks-pending under SecureBoot=on skips bcdedit, saves efi-revert-pending + NoEfiStage, arms RunOnce, and requests restart'
+
+        # Non-EFI takeover under SecureBoot=on also persists NoEfiStage and enters efi-revert-pending safely.
+        $rTakeoverSbOn = Invoke-MockPhase1Recovery -NoEfi $false -Takeover $true -HasEfiKit $false -SecureBoot 'on' -KernelRoute 'custom-kernel-signers' -RevertMode 'ok'
+        Check ($rTakeoverSbOn.reverted -and $rTakeoverSbOn.phase -ceq 'efi-revert-pending' -and @($rTakeoverSbOn.native_calls).Count -eq 0 `
+            -and (@($rTakeoverSbOn.state.install_switches) -contains 'NoEfiStage') -and (@($rTakeoverSbOn.state.install_switches) -notcontains 'EfiStage')) `
+            'MUST-FIX #2a: non-EFI takeover of efi-cks-pending under SecureBoot=on persists NoEfiStage and enters efi-revert-pending without bcdedit'
+
+        # MUST-FIX #2b: next boot continuation (SecureBoot=off) restores NoEfiStage from efi-revert-pending and cleanly calls bcdedit testsigning on.
+        $actNext = Get-InstallAction $rSbOn.state '0.7.250-new'
+        $inNext = Get-InstallInputs @{} $rSbOn.state '0.7.250-new'
+        Check ($actNext.action -ceq 'install' -and (@($inNext.switches) -contains 'NoEfiStage') -and (@($inNext.restored) -contains '-NoEfiStage')) `
+            'MUST-FIX #2b: argument-free continuation from efi-revert-pending restores -NoEfiStage'
+
+        $rNextBoot = Invoke-MockPhase1Recovery -StartPhase 'efi-revert-pending' -NoEfi $true -HasEfiKit $false -SecureBoot 'off' -KernelRoute 'testsigning'
+        Check ($rNextBoot.phase -ceq 'testsigning-pending' `
+            -and @($rNextBoot.native_calls).Count -eq 1 -and @($rNextBoot.native_calls)[0] -ceq 'bcdedit.exe /set {current} testsigning on' `
+            -and (@($rNextBoot.restarts) -contains 'restart.test-signing') -and $rNextBoot.exit_info.outcome -ceq 'restart-required') `
+            'MUST-FIX #2b: efi-revert-pending on next boot (SecureBoot=off) enables testsigning and saves testsigning-pending'
+
+        # Hardware Secure Boot still on after efi-revert-pending fails cleanly without calling bcdedit.
+        $rStillSb = Invoke-MockPhase1Recovery -StartPhase 'efi-revert-pending' -NoEfi $true -HasEfiKit $false -SecureBoot 'on' -KernelRoute 'custom-kernel-signers'
+        Check (@($rStillSb.native_calls).Count -eq 0 -and $null -ne $rStillSb.exit_info -and $rStillSb.exit_info.code -eq 5 `
+            -and $rStillSb.exit_info.message_id -ceq 'result.testsigning-secureboot') `
+            'efi-revert-pending fails cleanly if hardware Secure Boot is still on at the next boot'
+
+        # Takeover by full EFI+CKS package resets to new without reverting and re-stages Phase 1 EFI payload.
+        $rTakeoverFullEfi = Invoke-MockPhase1Recovery -NoEfi $false -Takeover $true -HasEfiKit $true -SecureBoot 'off' -KernelRoute 'testsigning' -TsActive $true
+        Check ((-not $rTakeoverFullEfi.reverted) -and @($rTakeoverFullEfi.revert_disks).Count -eq 0 -and $rTakeoverFullEfi.efi_install_calls -eq 1 `
+            -and $rTakeoverFullEfi.phase -ceq 'efi-cks-pending') `
+            'efi-cks-pending takeover by full EFI+CKS package resets to new without reverting and re-stages Phase 1'
+
+        # Pass-3 MUST-FIX: non-EFI/incomplete-CKS takeover when SecureBoot=off and TestSigningActive=true updates in-memory
+        # EFI switches and does NOT re-enter Phase 2 EFI staging.
+        $rTakeoverTsActive = Invoke-MockPhase1Recovery -NoEfi $false -Takeover $true -HasEfiKit $false -SecureBoot 'off' -KernelRoute 'testsigning' -TsActive $true
+        Check ($rTakeoverTsActive.reverted -and $rTakeoverTsActive.no_efi_stage -and (-not $rTakeoverTsActive.efi_stage_switch) `
+            -and (-not $rTakeoverTsActive.efi_stage_selected) -and (-not $rTakeoverTsActive.phase2_efi_would_run) `
+            -and $rTakeoverTsActive.phase -ceq 'testsigning-active' -and $null -eq $rTakeoverTsActive.exit_info) `
+            'Pass-3 MUST-FIX: non-EFI takeover under SecureBoot=off + TestSigningActive=true disables in-memory EFI switches and skips Phase 2 EFI staging'
+        Check ($installText -match 'if\s*\(-not \$SkipEfiStage -and -not \$NoEfiStage -and -not \$revertedPendingEfiStage\)') `
+            'install.ps1 guards Phase 2 EFI stage entry against revertedPendingEfiStage'
+        Check ($installText -match 'if\s*\(\$abandonEfiUnderSecureBoot\)\s*\{\s*\$restarts\s*\+=\s*2\s*\}\r?\n\s*elseif\s*\(') `
+            'install.ps1 makes BitLocker restart count branches mutually exclusive (if/elseif)'
+    }
+
+    # efi_target_disk round-trip through Get-InstallInputs / Save-InstallInputs / Clear-InstallInputs.
+    $inState = [pscustomobject]@{
+        phase = 'efi-cks-pending'
+        package_version = '0.7.250'
+        firmware_source_dir = $null
+        component_source_dir = $null
+        command_line_parameters = $null
+        install_switches = $null
+    }
+    $in1 = Get-InstallInputs @{ EfiTargetDisk = 2 } $inState '0.7.250'
+    Check ($in1.efi_target_disk -eq 2) 'Get-InstallInputs captures -EfiTargetDisk'
+    Save-InstallInputs $inState $in1
+    Check ($inState.efi_target_disk -eq 2) 'Save-InstallInputs persists efi_target_disk to state'
+    $in2 = Get-InstallInputs @{} $inState '0.7.250'
+    Check ($in2.efi_target_disk -eq 2 -and (@($in2.restored) -contains '-EfiTargetDisk 2')) 'Get-InstallInputs restores efi_target_disk across continuation reboot'
+    Clear-InstallInputs $inState
+    Check ($null -eq $inState.efi_target_disk) 'Clear-InstallInputs clears efi_target_disk on completion'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

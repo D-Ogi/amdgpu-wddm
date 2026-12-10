@@ -204,6 +204,67 @@ $callers = @($task.FindAll({ param($a) $a -is [Management.Automation.Language.Co
 Check (@($parseErrors).Count -eq 0 -and $ids.Count -eq 1 -and $cims.Count -eq 1) "start-confirm.ps1: the hardware id $($ids.Count) time(s), one Win32_PnPEntity query ($($cims.Count))"
 Check ((($callers | Sort-Object) -join ',') -eq 'Get-FallbackView,top level') "start-confirm.ps1: the fallback view and the cause line read the device through Get-StartConfirmGpuDevices ($($callers -join ','))"
 
+# Non-English Application Error 1000: reads faulting module from Properties[3].Value independent of message locale.
+$localizedEvt = [pscustomobject]@{
+    TimeCreated = $boot1.AddSeconds(10)
+    LogName = 'Application'
+    ProviderName = 'Application Error'
+    Id = 1000
+    Level = 2
+    Message = 'Nazwa aplikacji powodujacej blad: dwm.exe, wersja: 10.0.26100.1; Nazwa modulu powodujacego blad: dwmcore.dll'
+    Properties = @(
+        [pscustomobject]@{ Value = 'dwm.exe' },
+        [pscustomobject]@{ Value = '10.0.26100.1' },
+        [pscustomobject]@{ Value = '0x12345678' },
+        [pscustomobject]@{ Value = 'dwmcore.dll' }
+    )
+}
+$locKind = Get-CompositorEventKind -Entry $localizedEvt -DeviceName $f.device_name -InstanceId $f.instance_id
+Check ($null -ne $locKind -and $locKind.kind -eq 'fault' -and $locKind.module -eq 'dwmcore.dll') 'event 1000: locale-independent Properties[3].Value yields faulting module dwmcore.dll'
+
+# End-to-end Read-CompositorStartCause: preserves EventRecord.Properties through projection on localized Event ID 1000.
+$locDir = Join-Path ([IO.Path]::GetTempPath()) ('bc250-cc-loc-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($locDir)
+try {
+    $deEvt = [pscustomobject]@{
+        TimeCreated = $boot1.AddSeconds(12)
+        ProviderName = 'Application Error'
+        Id = 1000
+        Message = 'Name der fehlerhaften Anwendung: Desktopfenster-Manager, Version: 10.0.26100.1; Fehlermodul: unbekannt'
+        Properties = @(
+            [pscustomobject]@{ Value = 'dwm.exe' },
+            [pscustomobject]@{ Value = '10.0.26100.1' },
+            [pscustomobject]@{ Value = '0x12345678' },
+            [pscustomobject]@{ Value = 'dwmcore.dll' }
+        )
+    }
+    $locReader = {
+        param($query, $limit)
+        if ($query.LogName -eq 'Application' -and $query.ProviderName -eq 'Application Error' -and $query.Id -eq 1000) {
+            return @($deEvt)
+        }
+        return @()
+    }
+    $capturedReading = $null
+    $locCause = & {
+        $origFn = ${function:Get-CompositorEventReading}
+        function Get-CompositorEventReading {
+            param([AllowNull()][AllowEmptyCollection()]$Events, [AllowNull()]$BootUtc, [AllowNull()][string]$DeviceName, [AllowNull()][string]$InstanceId)
+            $res = & $origFn -Events $Events -BootUtc $BootUtc -DeviceName $DeviceName -InstanceId $InstanceId
+            $script:CapturedLocReading = $res
+            return $res
+        }
+        Read-CompositorStartCause -BootUtc $boot1 -Record $rec1 -ProblemCode 43 -InstanceId $f.instance_id `
+            -DeviceName $f.device_name -DriverDirectory $locDir -EventReader $locReader
+    }
+    $hasFaultLine = @($locCause.lines | Where-Object { $_ -like '* fault (Application Error id 1000):*' }).Count -eq 1
+    Check ($hasFaultLine -and $null -ne $script:CapturedLocReading -and $script:CapturedLocReading.faults -eq 1 -and
+        ((@($script:CapturedLocReading.fault_modules) -join ',') -ceq 'dwmcore.dll')) `
+        'Read-CompositorStartCause: preserves Properties on localized Event ID 1000 and classifies dwmcore.dll end-to-end'
+} finally {
+    Remove-Item -LiteralPath $locDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($fail) { "FAIL: $fail check(s)"; exit 1 }
 'PASS: all checks'
 exit 0

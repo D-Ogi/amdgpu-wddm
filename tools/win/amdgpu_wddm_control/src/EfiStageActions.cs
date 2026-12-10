@@ -527,19 +527,7 @@ namespace AmdgpuWddmControl
                 string installed = Path.GetFullPath(Path.Combine(Program.AppDirectory, "..", "efi"));
                 if (Directory.Exists(installed)) sourceDir = installed;
             }
-            if (string.IsNullOrEmpty(sourceDir) || !Directory.Exists(sourceDir)) return null;
-            string stage = Path.Combine(sourceDir, EfiStageConstants.StageFileName);
-            if (!File.Exists(stage)) return null;
-            var p = new EfiStagePayload
-            {
-                Version = Program.VersionText,
-                StageFilePath = stage
-            };
-            string db = Path.Combine(sourceDir, EfiStageConstants.DbEslFileName);
-            string dbx = Path.Combine(sourceDir, EfiStageConstants.DbxEslFileName);
-            if (File.Exists(db)) p.DbEslPath = db;
-            if (File.Exists(dbx)) p.DbxEslPath = dbx;
-            return p;
+            return EfiStageControl.LoadPayloadFromDirectory(sourceDir, Program.VersionText);
         }
 
         public static int Run(string[] args)
@@ -637,46 +625,11 @@ namespace AmdgpuWddmControl
             if (!string.IsNullOrEmpty(req.SbWindows)) opts.SbWindows = req.SbWindows;
             if (!string.IsNullOrEmpty(req.ResetMethod)) opts.ResetMethod = req.ResetMethod;
 
-            EfiActionResult result;
-            switch (req.Verb)
+            EfiActionResult result = EfiStageControl.ExecuteAction(req, esp, opts, fw, witness, sig, bcd, bl, LoadPayload);
+            if (result == null)
             {
-                case "repair-files":
-                case "update-files":
-                    var payload = LoadPayload(req.SourceDir);
-                    bool activeEntry = false;
-                    if (esp.MediaRoute != "mbr-usb")
-                    {
-                        var bs = EfiStage.ReadFirmwareBootState(bcd);
-                        activeEntry = bs.Readable && bs.StageEntry != null;
-                    }
-                    result = EfiStage.ApplyLayer1Files(esp.Selected.VolumeRoot, payload, opts, esp.MediaRoute, req.DryRun, activeEntry, bl, "");
-                    break;
-                case "enable-boot":
-                    string partDev = (esp.Selected != null && !esp.Selected.IsOsBootDisk && !string.IsNullOrEmpty(esp.Selected.VolumeRoot))
-                        ? esp.Selected.VolumeRoot.TrimEnd('\\') : null;
-                    result = EfiStage.EnableBootEntry(esp.Selected.VolumeRoot, esp.MediaRoute, opts, fw, sig, bcd, bl, "", req.Consent, req.DryRun, partDev, false);
-                    break;
-                case "promote-boot":
-                    result = EfiStage.PromoteBootEntryPermanent(esp.MediaRoute, witness, bcd, req.DryRun);
-                    break;
-                case "repair-boot":
-                    result = EfiStage.RepairBootEntry(esp.Selected.VolumeRoot, esp.MediaRoute, opts, fw, witness, sig, bcd, bl, "", req.Consent, req.DryRun);
-                    break;
-                case "remove-boot":
-                    result = EfiStage.RemoveBootEntry(esp.MediaRoute, bcd, req.DryRun);
-                    break;
-                case "configure":
-                    result = EfiStage.ConfigureStageOptions(esp.Selected.VolumeRoot, esp.MediaRoute, opts, bcd, req.DryRun);
-                    break;
-                case "revert-files":
-                    result = EfiStage.RevertLayer1Files(esp.Selected.VolumeRoot, req.DryRun);
-                    break;
-                case "remove-tpm-state":
-                    result = EfiStage.RemoveTpmState(esp.Selected.VolumeRoot, req.ConfirmRemoveTpm, req.DryRun);
-                    break;
-                default:
-                    WriteOut(req.OutFile, "unknown verb: " + req.Verb);
-                    return 2;
+                WriteOut(req.OutFile, "unknown verb: " + req.Verb);
+                return 2;
             }
 
             var sb = new StringBuilder();

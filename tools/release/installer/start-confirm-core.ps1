@@ -567,7 +567,7 @@ function Get-StartConfirmRunMarker {
     try {
         $path = Get-StartConfirmRunMarkerPath
         if (-not (Test-Path -LiteralPath $path)) { return $null }
-        $marker = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $marker = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($null -eq $marker -or [int]$marker.schema -ne 1) { return $null }
         return $marker
     } catch { return $null }

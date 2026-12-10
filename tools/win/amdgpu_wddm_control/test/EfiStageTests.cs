@@ -428,5 +428,132 @@ static partial class UnitTests
             }
         }
         finally { Strings.Language = savedLang; }
+
+        // 12. Control App CLI action dispatch & payload loading (EfiStageControl.LoadPayloadFromDirectory + ExecuteAction).
+        string actTmp = Path.Combine(Path.GetTempPath(), "efi-stage-act-ut-" + Guid.NewGuid().ToString("N"));
+        string actEsp = Path.Combine(actTmp, "esp");
+        string actSrc = Path.Combine(actTmp, "src");
+        string actDupSrc = Path.Combine(actTmp, "src-dup");
+        Directory.CreateDirectory(actEsp);
+        Directory.CreateDirectory(actSrc);
+        Directory.CreateDirectory(actDupSrc);
+        try
+        {
+            string cipGuidName = "{11223344-5566-7788-99AA-BBCCDDEEFF00}.cip";
+            string cipGuidName2 = "{AABBCCDD-1122-3344-5566-778899001122}.cip";
+            File.WriteAllBytes(Path.Combine(actSrc, "bc250-stage.efi"), Encoding.ASCII.GetBytes("MZ-CTRL-STAGE"));
+            File.WriteAllBytes(Path.Combine(actSrc, "pk.esl"), Encoding.ASCII.GetBytes("PK-ESL"));
+            File.WriteAllBytes(Path.Combine(actSrc, "kek.esl"), Encoding.ASCII.GetBytes("KEK-ESL"));
+            File.WriteAllBytes(Path.Combine(actSrc, "db.esl"), Encoding.ASCII.GetBytes("DB-ESL"));
+            File.WriteAllBytes(Path.Combine(actSrc, "dbx.esl"), Encoding.ASCII.GetBytes("DBX-ESL"));
+            File.WriteAllBytes(Path.Combine(actSrc, cipGuidName), Encoding.ASCII.GetBytes("SIGNED-CKS-POLICY"));
+            File.WriteAllBytes(Path.Combine(actSrc, "{not-a-guid}.cip"), Encoding.ASCII.GetBytes("IGNORE-INVALID"));
+
+            var loadedPayload = EfiStageControl.LoadPayloadFromDirectory(actSrc, "0.7.216.116-tester.39v4");
+            Check(loadedPayload != null &&
+                  !string.IsNullOrEmpty(loadedPayload.PkEslPath) &&
+                  !string.IsNullOrEmpty(loadedPayload.KekEslPath) &&
+                  !string.IsNullOrEmpty(loadedPayload.DbEslPath) &&
+                  !string.IsNullOrEmpty(loadedPayload.DbxEslPath) &&
+                  loadedPayload.CksPolicyFileName == cipGuidName &&
+                  !string.IsNullOrEmpty(loadedPayload.CksPolicyPath),
+                "efi-stage: LoadPayloadFromDirectory loads pk/kek/db/dbx and single valid {GUID}.cip");
+
+            // Multiple valid .cip files in one directory are refused (ambiguous -> CksPolicyPath remains null).
+            File.WriteAllBytes(Path.Combine(actDupSrc, "bc250-stage.efi"), Encoding.ASCII.GetBytes("MZ-CTRL-STAGE"));
+            File.WriteAllBytes(Path.Combine(actDupSrc, cipGuidName), Encoding.ASCII.GetBytes("CIP-1"));
+            File.WriteAllBytes(Path.Combine(actDupSrc, cipGuidName2), Encoding.ASCII.GetBytes("CIP-2"));
+            var dupPayload = EfiStageControl.LoadPayloadFromDirectory(actDupSrc, "0.7.216.116-tester.39v4");
+            Check(dupPayload != null && string.IsNullOrEmpty(dupPayload.CksPolicyPath),
+                "efi-stage: LoadPayloadFromDirectory leaves CksPolicyPath null when multiple valid .cip files exist");
+
+            var actBcdCalls = new List<string>();
+            string actBcdEnum =
+                "Firmware Boot Manager\n---------------------\n" +
+                "identifier              {fwbootmgr}\n" +
+                "displayorder            {bootmgr}\n\n" +
+                "Windows Boot Manager\n--------------------\n" +
+                "identifier              {bootmgr}\n" +
+                "path                    \\EFI\\Microsoft\\Boot\\bootmgfw.efi\n" +
+                "description             Windows Boot Manager\n";
+            string actCreatedGuid = "{bbbbbbbb-1111-2222-3333-444444444444}";
+            var actBcd = new DelegateBcdRunner(a =>
+            {
+                actBcdCalls.Add(a);
+                if (a == "/enum firmware") return new EfiBcdRun { ExitCode = 0, Output = actBcdEnum };
+                if (a.StartsWith("/copy {bootmgr}", StringComparison.Ordinal))
+                    return new EfiBcdRun { ExitCode = 0, Output = "The entry was successfully copied to " + actCreatedGuid + "." };
+                return new EfiBcdRun { ExitCode = 0, Output = "The operation completed successfully." };
+            });
+            var actEspRes = new EspResolution
+            {
+                Ok = true,
+                MediaRoute = "gpt-usb",
+                Selected = new EspCandidate { VolumeRoot = actEsp, DiskNumber = 1, IsOsBootDisk = false }
+            };
+            var actOpts = new EfiStageOptions { SbMode = "enforce", SbWindows = "1" };
+            var actFw = new FirmwareSecureBootReading { Kind = FirmwareSecureBootKind.StockNoSecureBoot, SecureBootOn = false };
+            var actSig = new DelegateSignatureVerifier((f, fw) => new StageSignatureCheck { Signed = true, TrustedByDb = true, Detail = "ok" });
+
+            // repair-files dry-run writes nothing, including .cip.
+            EfiStageCliRequest repDryReq; string actParseErr;
+            Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "repair-files", "--source", actSrc, "--dry-run" }, out repDryReq, out actParseErr),
+                "efi-stage: CLI parses repair-files --dry-run");
+            var repDryRes = EfiStageControl.ExecuteAction(repDryReq, actEspRes, actOpts, actFw, null, actSig, actBcd, null,
+                d => EfiStageControl.LoadPayloadFromDirectory(d, "0.7.216.116-tester.39v4"));
+            string stagedCip = Path.Combine(actEsp, @"EFI\Microsoft\Boot\CiPolicies\Active", cipGuidName);
+            Check(repDryRes.Ok && repDryRes.DryRun && !repDryRes.Mutated && !File.Exists(stagedCip) &&
+                  repDryRes.Steps.Any(s => s.Contains(cipGuidName)),
+                "efi-stage: repair-files --dry-run plans CKS .cip without writing files");
+
+            // repair-files real run stages pk.esl, kek.esl, db.esl, dbx.esl AND CKS .cip.
+            EfiStageCliRequest repReq;
+            Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "repair-files", "--source", actSrc }, out repReq, out actParseErr),
+                "efi-stage: CLI parses repair-files");
+            var repRes = EfiStageControl.ExecuteAction(repReq, actEspRes, actOpts, actFw, null, actSig, actBcd, null,
+                d => EfiStageControl.LoadPayloadFromDirectory(d, "0.7.216.116-tester.39v4"));
+            Check(repRes.Ok && repRes.Mutated &&
+                  File.Exists(Path.Combine(actEsp, @"EFI\BC250\pk.esl")) &&
+                  File.Exists(Path.Combine(actEsp, @"EFI\BC250\kek.esl")) &&
+                  File.Exists(stagedCip),
+                "efi-stage: repair-files stages pk.esl, kek.esl, and CKS .cip policy");
+
+            // update-files also re-applies CKS .cip when missing on ESP.
+            File.Delete(stagedCip);
+            EfiStageCliRequest updReq;
+            Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "update-files", "--source", actSrc }, out updReq, out actParseErr),
+                "efi-stage: CLI parses update-files");
+            var updRes = EfiStageControl.ExecuteAction(updReq, actEspRes, actOpts, actFw, null, actSig, actBcd, null,
+                d => EfiStageControl.LoadPayloadFromDirectory(d, "0.7.216.116-tester.39v4"));
+            Check(updRes.Ok && File.Exists(stagedCip), "efi-stage: update-files stages CKS .cip policy");
+
+            // CRITICAL #2: --efi-stage enable-boot --dry-run MUST pass dryRun=true and promoteDisplayOrder=false (zero mutating BCD calls).
+            actBcdCalls.Clear();
+            EfiStageCliRequest enDryReq;
+            Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "enable-boot", "--consent", "--dry-run" }, out enDryReq, out actParseErr),
+                "efi-stage: CLI parses enable-boot --consent --dry-run");
+            var enDryRes = EfiStageControl.ExecuteAction(enDryReq, actEspRes, actOpts, actFw, null, actSig, actBcd, null, null);
+            Check(enDryRes.Ok && enDryRes.DryRun && !enDryRes.Mutated &&
+                  enDryRes.Action == "layer2-enable-onetime" &&
+                  actBcdCalls.Count == 1 && actBcdCalls[0] == "/enum firmware" &&
+                  enDryRes.Commands.Any(c => c.Contains("bootsequence")) &&
+                  !enDryRes.Commands.Any(c => c.Contains("displayorder")),
+                "efi-stage: enable-boot --dry-run passes dryRun=true, promoteDisplayOrder=false, and executes zero mutating BCD calls");
+
+            // Multi-disk enable-boot on non-OS disk passes "partition=<vol>" and uses one-time bootsequence (promoteDisplayOrder=false).
+            actBcdCalls.Clear();
+            EfiStageCliRequest enRealReq;
+            Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "enable-boot", "--consent" }, out enRealReq, out actParseErr),
+                "efi-stage: CLI parses enable-boot --consent");
+            var enRealRes = EfiStageControl.ExecuteAction(enRealReq, actEspRes, actOpts, actFw, null, actSig, actBcd, null, null);
+            string expectedPartArg = "/set " + actCreatedGuid + " device partition=" + actEsp.TrimEnd('\\');
+            Check(enRealRes.Ok && enRealRes.Mutated &&
+                  enRealRes.Action == "layer2-enable-onetime" &&
+                  actBcdCalls.Contains(expectedPartArg) &&
+                  actBcdCalls.Contains("/set {fwbootmgr} bootsequence " + actCreatedGuid) &&
+                  !actBcdCalls.Any(c => c.Contains("displayorder")),
+                "efi-stage: enable-boot on secondary disk passes partition=<vol> and promoteDisplayOrder=false");
+        }
+        finally { try { Directory.Delete(actTmp, true); } catch { } }
     }
 }

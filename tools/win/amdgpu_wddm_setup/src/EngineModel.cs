@@ -255,7 +255,7 @@ namespace AmdgpuWddmSetup
 
         static readonly HashSet<string> Known = new HashSet<string>(StringComparer.Ordinal)
         {
-            "result.dry-run-complete", "result.dry-run-verify", "result.already", "result.restart-test-signing", "result.restart-efi-cks", "result.restart-driver",
+            "result.dry-run-complete", "result.dry-run-verify", "result.already", "result.restart-test-signing", "result.restart-efi-cks", "result.restart-efi-revert", "result.restart-driver",
             "result.installed-restart", "result.testsigning-not-active", "result.testsigning-secureboot", "result.efi-stage-failed", "result.restart-still-pending",
             "result.verify-before-restart", "result.verified", "result.verified-with-warnings", "result.preflight-refused",
             "result.preflight-error", "result.needs-admin", "result.package-damaged", "result.firmware-folder-bad",

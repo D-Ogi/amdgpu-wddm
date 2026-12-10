@@ -384,6 +384,8 @@ plan.change.efi-cks|mt|cc2c364f|Nagi EFI가 Windows보다 먼저 시작되어 TP
 efi.disk|mt|4ae850c9|Nagi EFI 대상 시스템 디스크
 result.restart-efi-cks.title|mt|89bbdc47|Nagi EFI를 활성화하려면 Windows를 다시 시작하세요
 result.restart-efi-cks.body|mt|2dc5e00b|다음 시작 시 Nagi EFI가 TPM 2.0, 보안 부팅, IOMMU 및 모든 CPU 코어를 활성화하여 테스트 모드 없이 서명된 드라이버를 로드할 수 있게 합니다. 다시 로그인하면 설치가 자동으로 계속됩니다.
+result.restart-efi-revert.title|mt|da700fc0|테스트 모드로 전환하려면 Windows를 다시 시작하세요
+result.restart-efi-revert.body|mt|b120237c|대신 Windows 테스트 모드를 사용할 수 있도록 Nagi EFI를 제거했습니다. 보안 부팅을 종료하려면 한 번 다시 시작하세요. 다시 로그인하면 설치가 자동으로 계속됩니다.
 result.efi-stage-failed.title|mt|a27982ab|Nagi EFI를 설정할 수 없습니다
 result.efi-stage-failed.body|mt|7a833e81|설치 프로그램이 시스템 파티션에 Nagi EFI 또는 보안 정책을 기록할 수 없었습니다. 선택한 디스크에 접근 가능한 EFI 시스템 파티션이 있는지 확인하거나, Nagi EFI를 끄고 Windows 테스트 모드를 사용하세요.
 efi.boot-order.reminder|mt|a25f2713|UEFI 부팅 순서: 내장 NVMe에서는 BC-250 EFI Stage가 자동으로 첫 번째로 설정됩니다. 이동식 USB 드라이브에서는 일부 보드가 콜드 재시작 시 USB 부팅 순서를 초기화하므로 일회성 F11 대신 BIOS 설정에서 BC-250 EFI Stage 또는 해당 USB 드라이브를 Boot Option #1로 설정하세요.

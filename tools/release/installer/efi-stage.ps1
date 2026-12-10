@@ -522,6 +522,7 @@ function Invoke-EfiStageConfirmAndPromote {
 function Invoke-EfiStageRevert {
     param(
         [bool]$ConfirmRemoveTpmState = $false,
+        [int]$TargetDisk = -1,
         [bool]$DryRun = $false,
         $EspCandidates = $null,
         $TpmWitnessProvider = $null,
@@ -531,7 +532,7 @@ function Invoke-EfiStageRevert {
     $effectiveDryRun = [bool]($DryRun -or $script:DryRunMode)
     $witness = [AmdgpuWddm.EfiStage]::ReadTpmWitness($TpmWitnessProvider)
     [AmdgpuWddm.EspCandidate[]]$candList = $(if ($null -eq $EspCandidates) { @(Get-EfiEspCandidates) } else { @($EspCandidates) })
-    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($candList, $witness.WitnessVolume)
+    $espRes = [AmdgpuWddm.EfiStage]::SelectTargetEsp($candList, $witness.WitnessVolume, $TargetDisk)
     $out = [pscustomobject]@{
         ok = $false
         media_route = $espRes.MediaRoute
@@ -573,6 +574,59 @@ function Invoke-EfiStageRevert {
     }
     $out.ok = $true
     return $out
+}
+
+# Pure decision helper: preserves sb.windows=1 across upgrades on Stock P3.00/P5.00 where SecureBoot reads 'on'
+# only because Nagi EFI is already emulating Secure Boot via sb.windows=1, while leaving genuine P6 hardware
+# Secure Boot (SecureBoot='on' with no prior sb.windows=1) at '0'.
+function Resolve-EfiSbWindowsValue {
+    param(
+        [string]$ExplicitSbWindows = '',
+        [bool]$EfiEnableBoot = $false,
+        [bool]$HasFullSbKit = $false,
+        [string]$SecureBoot = '',
+        $State = $null,
+        [string]$ExistingStageCfgText = '',
+        [string]$EspRoot = ''
+    )
+    if ($ExplicitSbWindows) { return $ExplicitSbWindows }
+    if (-not ($EfiEnableBoot -and $HasFullSbKit)) { return '0' }
+    if ($SecureBoot -eq 'off') { return '1' }
+
+    if ($null -ne $State) {
+        $efiState = $null
+        if ($State -is [Collections.IDictionary]) {
+            if ($State.Contains('efi_stage')) { $efiState = $State['efi_stage'] }
+        } elseif ($State.PSObject.Properties['efi_stage']) {
+            $efiState = $State.efi_stage
+        }
+        if ($null -ne $efiState) {
+            $prevSbWin = $null
+            $prevLoadOpts = $null
+            if ($efiState -is [Collections.IDictionary]) {
+                if ($efiState.Contains('sb_windows')) { $prevSbWin = $efiState['sb_windows'] }
+                if ($efiState.Contains('load_options')) { $prevLoadOpts = $efiState['load_options'] }
+            } else {
+                if ($efiState.PSObject.Properties['sb_windows']) { $prevSbWin = $efiState.sb_windows }
+                if ($efiState.PSObject.Properties['load_options']) { $prevLoadOpts = $efiState.load_options }
+            }
+            if ([string]$prevSbWin -eq '1') { return '1' }
+            if ([string]$prevLoadOpts -match '(?:^|\s)sb\.windows=1(?:\s|$)') { return '1' }
+        }
+    }
+
+    $cfgText = $ExistingStageCfgText
+    if (-not $cfgText -and $EspRoot) {
+        try {
+            Initialize-EfiStage
+            $cfgPath = [AmdgpuWddm.EfiStage]::CombineEspPath($EspRoot, 'EFI\BC250\bc250-stage.cfg')
+            if (Test-Path -LiteralPath $cfgPath -PathType Leaf) {
+                $cfgText = [IO.File]::ReadAllText($cfgPath, [Text.Encoding]::ASCII)
+            }
+        } catch { }
+    }
+    if ($cfgText -and $cfgText -match '(?m)^\s*sb\.windows\s*=\s*1\s*$') { return '1' }
+    return '0'
 }
 
 # Pure decision helper: returns $true only when Windows test signing should be turned off because Custom Kernel
