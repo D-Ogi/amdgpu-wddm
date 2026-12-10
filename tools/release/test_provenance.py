@@ -311,6 +311,29 @@ class ProvenanceGate(unittest.TestCase):
         m["repositories"]["tool"]["url"] = "https://example.com/elsewhere/tool"
         self.assertFails(m, "is on no remote-tracking branch of https://example.com/elsewhere/tool")
 
+    def test_published_scopes_to_matching_remote_and_excludes_head_symref(self):
+        self.fresh_workspace()
+        other_remote = self.ws.remotes / "other.git"
+        git(self.ws.remotes, "init", "-q", "--bare", str(other_remote))
+        git(self.ws.tool, "remote", "add", "other", str(other_remote))
+        git(self.ws.tool, "push", "-q", "other", "HEAD:refs/heads/main")
+        git(self.ws.tool, "fetch", "-q", "other")
+        git(self.ws.tool, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        # Commit published on both origin and other: only origin/main is reported (other/* and origin/HEAD excluded).
+        repos = provenance.Repositories(self.ws.manifest["repositories"], self.ws.root, self.ws.tool)
+        self.assertEqual(repos.published("tool", self.ws.tool_commit), ["origin/main"])
+        # A second commit pushed only to the unrelated remote 'other' must not pass as published on origin.
+        (self.ws.tool / "other-only.txt").write_text("other\n", encoding="utf-8")
+        git(self.ws.tool, "add", "-A")
+        git(self.ws.tool, "commit", "-q", "-m", "other remote only")
+        other_commit = git(self.ws.tool, "rev-parse", "HEAD")
+        git(self.ws.tool, "push", "-q", "other", "HEAD:refs/heads/only-other")
+        git(self.ws.tool, "fetch", "-q", "other")
+        self.assertEqual(repos.published("tool", other_commit), [])
+        m = self.manifest()
+        self.file(m, "payload/built.dll")["built_from"]["commit"] = other_commit
+        self.assertFails(m, "is on no remote-tracking branch")
+
     def test_unknown_commit_fails(self):
         m = self.manifest()
         self.file(m, "payload/built.dll")["built_from"]["commit"] = "0" * 40

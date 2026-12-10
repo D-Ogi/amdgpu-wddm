@@ -211,6 +211,9 @@ class Repositories:
         self._found = {}
         self._trees = {}
         self._published = {}
+        self._remotes = {}
+        self._objects = {}
+        self._submodules = {}
 
     def checkouts(self, name):
         out = []
@@ -258,6 +261,38 @@ class Repositories:
             self._trees[key] = (chosen, refused)
         return self._trees[key]
 
+    def _remotes_for(self, checkout):
+        """Map normalized remote URL -> list of remote names in `checkout`, cached once per checkout."""
+        key = str(checkout)
+        if key not in self._remotes:
+            by_remote = {}
+            code, text = git(checkout, "config", "--get-regexp", r"^remote\..*\.url$")
+            for line in text.splitlines() if code == 0 else []:
+                parts = line.split(None, 1)
+                if len(parts) == 2 and parts[0].startswith("remote.") and parts[0].endswith(".url"):
+                    by_remote[parts[0][len("remote."):-len(".url")]] = parts[1].strip()
+            by_url = {}
+            for remote_name, remote_url in by_remote.items():
+                by_url.setdefault(normalize_url(remote_url), []).append(remote_name)
+            self._remotes[key] = by_url
+        return self._remotes[key]
+
+    def object_exists(self, checkout, spec):
+        """Whether git object `spec` exists in `checkout`, cached."""
+        key = (str(checkout), spec)
+        if key not in self._objects:
+            self._objects[key] = git(checkout, "cat-file", "-e", spec)[0] == 0
+        return self._objects[key]
+
+    def submodule_entry(self, checkout, commit, sub_path):
+        """Gitlink commit hash of `sub_path` at `commit` in `checkout`, or None, cached."""
+        key = (str(checkout), commit, sub_path)
+        if key not in self._submodules:
+            code, text = git(checkout, "ls-tree", commit, sub_path)
+            parts = text.split()
+            self._submodules[key] = parts[2] if (code == 0 and len(parts) >= 3 and parts[1] == "commit") else None
+        return self._submodules[key]
+
     def published(self, name, commit, url=None):
         """Remote-tracking branches that contain the commit, of remotes whose URL is the repository's URL (or the
         URL given, such as the upstream project's)."""
@@ -268,18 +303,17 @@ class Repositories:
         checkout = self.find(name, commit)
         want = normalize_url(url or self.table[name]["url"])
         if checkout is not None:
-            code, text = git(checkout, "remote")
-            remotes = []
-            for remote in text.split() if code == 0 else []:
-                c2, url = git(checkout, "config", "--get", f"remote.{remote}.url")
-                if c2 == 0 and normalize_url(url) == want:
-                    remotes.append(remote)
+            remotes = self._remotes_for(checkout).get(want, [])
             if remotes:
-                code, text = git(checkout, "branch", "-r", "--contains", commit, "--format=%(refname:short)")
+                refs = [f"refs/remotes/{r}" for r in sorted(remotes)]
+                code, text = git(checkout, "for-each-ref", "--contains", commit, "--format=%(refname)", *refs)
                 for line in text.splitlines() if code == 0 else []:
                     line = line.strip()
-                    if any(line.startswith(r + "/") for r in remotes) and not line.endswith("/HEAD"):
-                        branches.append(line)
+                    if not line.startswith("refs/remotes/"):
+                        continue
+                    short = line[len("refs/remotes/"):]
+                    if any(short.startswith(r + "/") for r in remotes) and not short.endswith("/HEAD"):
+                        branches.append(short)
         self._published[key] = branches
         return branches
 
@@ -434,12 +468,11 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
         if checkout is None:
             return
         for sub_path, sub_repo in (table[name].get("submodules") or {}).items():
-            code, text = git(checkout, "ls-tree", commit, sub_path)
-            parts = text.split()
-            if code != 0 or len(parts) < 3 or parts[1] != "commit":
+            sub_commit = repos.submodule_entry(checkout, commit, sub_path)
+            if sub_commit is None:
                 errors.append(f"{where}: {name} {commit[:8]} has no submodule {sub_path}")
                 continue
-            commit_ok(f"{where} submodule {sub_path}", sub_repo, parts[2])
+            commit_ok(f"{where} submodule {sub_path}", sub_repo, sub_commit)
 
     counts ={"files": 0, "recipe": 0, "data": 0, "third_party": 0, "unverified": 0, "reproducible": 0}
     for f in sources.get("files", []):
@@ -579,8 +612,7 @@ def check(sources_path, root, repo, package=None, package_version=None, package_
         if recipe_commit and HEX40.match(recipe_commit):
             checkout = repos.find(recipe_repo, recipe_commit)
             if checkout is not None:
-                code, _ = git(checkout, "cat-file", "-e", f"{recipe_commit}:{built['recipe']}")
-                if code != 0:
+                if not repos.object_exists(checkout, f"{recipe_commit}:{built['recipe']}"):
                     errors.append(f"{where}: recipe {built['recipe']} does not exist at {recipe_commit[:8]}")
         row["origin"] += f" {built['recipe']}"
         if not isinstance(built.get("output"), str) or not built["output"]:
