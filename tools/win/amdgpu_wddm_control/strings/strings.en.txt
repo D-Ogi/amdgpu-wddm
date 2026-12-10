@@ -1509,3 +1509,36 @@ efi.tpm.authority.enforce|src|-|Enforce mode configured
 efi.tpm.authority.audit|src|-|Audit mode only
 efi.tpm.authority.off|src|-|Not enforced
 efi.tpm.authority.unknown|src|-|Unknown
+status.efi-boot-not-active|src|-|The boot stage is installed, but Windows started without it.
+status.efi-boot-not-active.next|src|-|Open Boot stage on the Driver page to put it first in the UEFI startup order.
+status.efi-boot-not-first|src|-|The boot stage is not first in the UEFI startup order.
+status.efi-boot-not-first.next|src|-|Open Boot stage on the Driver page to move it back to position 1.
+status.action.efi-stage|src|-|Open Boot stage
+efi.bootorder.title|src|-|UEFI boot order
+efi.bootorder.intro|src|-|Choose which UEFI entry starts first. Entries are only reordered, never deleted.
+efi.bootorder.first|src|-|First entry
+efi.bootorder.current-tag|src|-|(current)
+efi.bootorder.entry-fallback|src|-|UEFI entry {0}
+efi.bootorder.row|src|-|Position {0}: {1}
+efi.bootorder.row-selected|src|-|Position {0}: {1} (selected)
+efi.bootorder.warn.not-booted|src|-|Warning: Windows did not start through the Nagi boot stage on this boot.
+efi.bootorder.warn.not-first|src|-|Warning: the Nagi boot stage is not first in the UEFI boot order.
+efi.bootorder.warn.no-entry|src|-|Note: the Nagi boot stage is installed on disk, but it has no UEFI startup entry yet.
+efi.bootorder.usb-hint|src|-|USB note: on some boards (such as ASRock P3.00), removable USB UEFI boot order can reset after a cold restart. Setting the USB drive as Boot Option #1 in BIOS setup (instead of one-shot F11) is recommended.
+efi.bootorder.needs-admin|src|-|Administrator permission is needed to read or change the UEFI boot order.
+efi.bootorder.unavailable|src|-|UEFI boot order could not be read on this computer.
+efi.bootorder.empty|src|-|No UEFI boot entries were found.
+efi.bootorder.unsaved|src|-|Order changed locally. Select Apply order to save it.
+efi.bootorder.btn.load|src|-|Load boot order...
+efi.bootorder.btn.up|src|-|Move up
+efi.bootorder.btn.down|src|-|Move down
+efi.bootorder.btn.nagi-first|src|-|Set Nagi EFI first
+efi.bootorder.btn.apply|src|-|Apply order
+efi.bootorder.btn.restore|src|-|Restore previous order
+efi.bootorder.plan.apply|src|-|Update the UEFI startup order so "{0}" is first. No startup entries are deleted, and the previous order is saved.
+efi.bootorder.plan.restore|src|-|Restore the saved previous UEFI startup order. No startup entries are deleted.
+efi.bootorder.working|src|-|Updating UEFI boot order...
+efi.bootorder.done|src|-|UEFI boot order updated.
+efi.bootorder.restored|src|-|Previous UEFI boot order restored.
+efi.bootorder.failed|src|-|UEFI boot order update did not complete.
+efi.bootorder.load-failed|src|-|Could not load UEFI boot order.

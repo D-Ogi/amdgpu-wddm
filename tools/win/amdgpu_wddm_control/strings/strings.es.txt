@@ -1507,3 +1507,36 @@ efi.tpm.authority.enforce|mt|ff7e8168|Modo de cumplimiento configurado
 efi.tpm.authority.audit|mt|de6349a3|Solo modo de auditoría
 efi.tpm.authority.off|mt|d598d62b|No aplicado
 efi.tpm.authority.unknown|mt|b764cdc0|Desconocido
+status.efi-boot-not-active|mt|4bdd5beb|La etapa de arranque está instalada, pero Windows inició sin ella.
+status.efi-boot-not-active.next|mt|1978ea97|Abre Etapa de arranque en la página Controlador para ponerla primero en el orden UEFI.
+status.efi-boot-not-first|mt|31542d0a|La etapa de arranque no está primera en el orden de inicio UEFI.
+status.efi-boot-not-first.next|mt|b04a8ad0|Abre Etapa de arranque en la página Controlador para moverla de nuevo a la posición 1.
+status.action.efi-stage|mt|bd8005f0|Abrir Etapa de arranque
+efi.bootorder.title|mt|87605fb2|Orden de arranque UEFI
+efi.bootorder.intro|mt|eeb21eb9|Elige qué entrada UEFI inicia primero. Las entradas solo se reordenan, nunca se eliminan.
+efi.bootorder.first|mt|7749435c|Primera entrada
+efi.bootorder.current-tag|mt|10901a1c|(actual)
+efi.bootorder.entry-fallback|mt|3ca12ec6|Entrada UEFI {0}
+efi.bootorder.row|mt|5672fdb6|Posición {0}: {1}
+efi.bootorder.row-selected|mt|049e863e|Posición {0}: {1} (seleccionada)
+efi.bootorder.warn.not-booted|mt|0ff5dabe|Aviso: Windows no inició mediante la etapa de arranque Nagi en este arranque.
+efi.bootorder.warn.not-first|mt|cf378df1|Aviso: la etapa de arranque Nagi no está primera en el orden de arranque UEFI.
+efi.bootorder.warn.no-entry|mt|de7a5976|Nota: la etapa de arranque Nagi está instalada en el disco, pero aún no tiene entrada de inicio UEFI.
+efi.bootorder.usb-hint|mt|14ef9df0|Nota USB: en algunas placas (como ASRock P3.00), el orden de arranque UEFI de USB extraíble puede restablecerse tras un reinicio en frío. Se recomienda configurar la unidad USB como Boot Option #1 en la configuración del BIOS (en lugar de F11 de un solo uso).
+efi.bootorder.needs-admin|mt|c6e28fd1|Se requiere permiso de administrador para leer o cambiar el orden de arranque UEFI.
+efi.bootorder.unavailable|mt|d4e65efc|No se pudo leer el orden de arranque UEFI en este equipo.
+efi.bootorder.empty|mt|056f32d5|No se encontraron entradas de arranque UEFI.
+efi.bootorder.unsaved|mt|f029a28b|Orden modificado localmente. Selecciona Aplicar orden para guardarlo.
+efi.bootorder.btn.load|mt|dcdcca5f|Cargar orden...
+efi.bootorder.btn.up|mt|c66feb5e|Subir
+efi.bootorder.btn.down|mt|40bb50da|Bajar
+efi.bootorder.btn.nagi-first|mt|a79079eb|Poner Nagi EFI primero
+efi.bootorder.btn.apply|mt|b735551e|Aplicar orden
+efi.bootorder.btn.restore|mt|7da124c4|Restaurar orden anterior
+efi.bootorder.plan.apply|mt|aaba8752|Actualizar el orden de inicio UEFI para que "{0}" quede primero. No se elimina ninguna entrada y se guarda el orden anterior.
+efi.bootorder.plan.restore|mt|2427e486|Restaurar el orden de inicio UEFI anterior guardado. No se elimina ninguna entrada.
+efi.bootorder.working|mt|64b2df5f|Actualizando el orden de arranque UEFI...
+efi.bootorder.done|mt|67d83553|Orden de arranque UEFI actualizado.
+efi.bootorder.restored|mt|36e62a29|Orden de arranque UEFI anterior restaurado.
+efi.bootorder.failed|mt|1076d3c9|No se completó la actualización del orden de arranque UEFI.
+efi.bootorder.load-failed|mt|ca56f4b6|No se pudo cargar el orden de arranque UEFI.

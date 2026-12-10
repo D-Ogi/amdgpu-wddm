@@ -536,6 +536,7 @@ namespace AmdgpuWddmControl
         static int Dispatch(string[] args)
         {
             if (args.Length > 0 && args[0] == "--bc250-board-memory-action") return UmaActions.Run(args);
+            if (args.Length > 0 && args[0] == EfiStageControl.CliSwitch) return EfiStageActions.Run(args);
             if (args.Length > 0 && args[0] == "--system-tuning") return SystemTuningProcess.Dispatch(args);
             // Existing recovery verbs. Game settings go through --action game-profile (planned, backed up, undoable); the
             // old unplanned --apply-profiles verb is gone.

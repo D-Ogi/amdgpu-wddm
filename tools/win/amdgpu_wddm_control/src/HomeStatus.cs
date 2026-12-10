@@ -15,6 +15,7 @@ namespace AmdgpuWddmControl
         public string UpgradeDone;                  // the release that qualified (DriverCard.UpgradeLatch); null: none
         public bool UpdateAvailable, CuConfirmFailed;
         public bool LaterRestart;                   // the user chose "Later" for a restart this session
+        public EfiStageSnapshot EfiStage;           // null: not read
     }
 
     public sealed class StatusItem
@@ -122,6 +123,13 @@ namespace AmdgpuWddmControl
             if (x.Work != null) Item(c, x.Work, "work-in-progress", "info");
             if (x.UpgradeDone != null && d != null && DriverCard.UpgradeVerified(d) && string.Equals(d.InstalledVersion, x.UpgradeDone, StringComparison.Ordinal)) Item(c, GuideCause.UpgradeDone, "upgrade-done", "ok", null, d.InstalledVersion);
             if (x.UpdateAvailable) Item(c, GuideCause.UpdateAvailable, "update-available", "info", "page:driver");
+
+            var bootDiag = BootOrder.Diagnose(x.EfiStage);
+            if (bootDiag.ShowHomeReminder)
+            {
+                string id = bootDiag.Reminder == BootOrderReminderKind.NotBootedViaNagi ? "efi-boot-not-active" : "efi-boot-not-first";
+                Item(c, null, id, "attention", "efi-stage");
+            }
 
             int rank = c.Causes.Any() ? Guide.Rank(c.Causes.Min()) : 8;
             c.Healthy = c.StatusRead && rank > 3;

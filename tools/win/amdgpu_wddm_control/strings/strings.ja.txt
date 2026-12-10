@@ -1490,3 +1490,36 @@ efi.tpm.authority.enforce|mt|ff7e8168|強制モード設定済み
 efi.tpm.authority.audit|mt|de6349a3|監査モードのみ
 efi.tpm.authority.off|mt|d598d62b|未強制
 efi.tpm.authority.unknown|mt|b764cdc0|不明
+status.efi-boot-not-active|mt|4bdd5beb|ブートステージはインストールされていますが、Windows はそれを経由せずに起動しました。
+status.efi-boot-not-active.next|mt|1978ea97|ドライバーページの「ブートステージ」を開き、UEFI 起動順序の先頭に設定してください。
+status.efi-boot-not-first|mt|31542d0a|ブートステージが UEFI 起動順序の先頭にありません。
+status.efi-boot-not-first.next|mt|b04a8ad0|ドライバーページの「ブートステージ」を開き、1 番目に戻してください。
+status.action.efi-stage|mt|bd8005f0|ブートステージを開く
+efi.bootorder.title|mt|87605fb2|UEFI 起動順序
+efi.bootorder.intro|mt|eeb21eb9|最初に起動する UEFI エントリを選びます。エントリは並べ替えのみで、削除されません。
+efi.bootorder.first|mt|7749435c|先頭エントリ
+efi.bootorder.current-tag|mt|10901a1c|(現在)
+efi.bootorder.entry-fallback|mt|3ca12ec6|UEFI エントリ {0}
+efi.bootorder.row|mt|5672fdb6|順位 {0}: {1}
+efi.bootorder.row-selected|mt|049e863e|順位 {0}: {1} (選択中)
+efi.bootorder.warn.not-booted|mt|0ff5dabe|警告: 今回の起動では Nagi ブートステージを経由せずに Windows が起動しました。
+efi.bootorder.warn.not-first|mt|cf378df1|警告: Nagi ブートステージが UEFI 起動順序の先頭になっていません。
+efi.bootorder.warn.no-entry|mt|de7a5976|注意: Nagi ブートステージはディスクにありますが、UEFI 起動エントリがまだありません。
+efi.bootorder.usb-hint|mt|14ef9df0|USB 注意: 一部の基板 (ASRock P3.00 など) では、リムーバブル USB の UEFI 起動順序がコールドリスタート後にリセットされる場合があります。1 回限りの F11 ではなく、BIOS 設定で USB ドライブを Boot Option #1 に設定することをお勧めします。
+efi.bootorder.needs-admin|mt|c6e28fd1|UEFI 起動順序の読み取りまたは変更には管理者権限が必要です。
+efi.bootorder.unavailable|mt|d4e65efc|この PC では UEFI 起動順序を読み取れませんでした。
+efi.bootorder.empty|mt|056f32d5|UEFI 起動エントリが見つかりませんでした。
+efi.bootorder.unsaved|mt|f029a28b|順序を変更しました。「順序を適用」を押して保存してください。
+efi.bootorder.btn.load|mt|dcdcca5f|起動順序を読み込む...
+efi.bootorder.btn.up|mt|c66feb5e|上へ
+efi.bootorder.btn.down|mt|40bb50da|下へ
+efi.bootorder.btn.nagi-first|mt|a79079eb|Nagi EFI を先頭にする
+efi.bootorder.btn.apply|mt|b735551e|順序を適用
+efi.bootorder.btn.restore|mt|7da124c4|以前の順序に戻す
+efi.bootorder.plan.apply|mt|aaba8752|「{0}」が先頭になるよう UEFI 起動順序を更新します。エントリは削除されず、以前の順序は保存されます。
+efi.bootorder.plan.restore|mt|2427e486|保存されている以前の UEFI 起動順序を復元します。エントリは削除されません。
+efi.bootorder.working|mt|64b2df5f|UEFI 起動順序を更新しています...
+efi.bootorder.done|mt|67d83553|UEFI 起動順序を更新しました。
+efi.bootorder.restored|mt|36e62a29|以前の UEFI 起動順序を復元しました。
+efi.bootorder.failed|mt|1076d3c9|UEFI 起動順序の更新が完了しませんでした。
+efi.bootorder.load-failed|mt|ca56f4b6|UEFI 起動順序を読み込めませんでした。

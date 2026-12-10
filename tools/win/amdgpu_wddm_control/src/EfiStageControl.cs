@@ -42,6 +42,7 @@ namespace AmdgpuWddmControl
         public string StageGuid { get; set; }
         public string Error { get; set; }
         public TpmDiagnosticsSummary TpmDiagnostics { get; set; }
+        public BootOrderSnapshot BootOrder { get; set; }
     }
 
     public sealed class EfiStageCliRequest
@@ -59,6 +60,7 @@ namespace AmdgpuWddmControl
         public string SbMode { get; set; }
         public string SbWindows { get; set; }
         public string ResetMethod { get; set; }
+        public string BootOrderCsv { get; set; }
     }
 
     public static class EfiStageControl
@@ -68,7 +70,8 @@ namespace AmdgpuWddmControl
         public static readonly string[] ValidVerbs =
         {
             "status", "repair-files", "update-files", "enable-boot", "promote-boot",
-            "repair-boot", "remove-boot", "configure", "revert-files", "remove-tpm-state"
+            "repair-boot", "remove-boot", "configure", "revert-files", "remove-tpm-state",
+            "boot-order-read", "efi-boot-order", "efi-boot-order-restore"
         };
 
         public static string FirmwareKindKey(FirmwareSecureBootKind kind)
@@ -105,6 +108,20 @@ namespace AmdgpuWddmControl
             TpmStateSlotHeader slotA,
             TpmStateSlotHeader slotB,
             string stageLogTail)
+        {
+            return BuildSnapshot(esp, files, firmware, boot, witness, slotA, slotB, stageLogTail, null);
+        }
+
+        public static EfiStageSnapshot BuildSnapshot(
+            EspResolution esp,
+            EfiStageFileState files,
+            FirmwareSecureBootReading firmware,
+            EfiFirmwareBootState boot,
+            TpmWitnessReading witness,
+            TpmStateSlotHeader slotA,
+            TpmStateSlotHeader slotB,
+            string stageLogTail,
+            BootOrderSnapshot bootOrder)
         {
             var s = new EfiStageSnapshot
             {
@@ -163,6 +180,7 @@ namespace AmdgpuWddmControl
                 s.TpmHandoffState = (uint)witness.Handoff;
             }
             s.TpmDiagnostics = AmdgpuWddmControl.TpmDiagnostics.Build(witness, files, slotA, slotB, stageLogTail);
+            s.BootOrder = bootOrder;
 
             if (s.MediaRoute == "mbr-usb")
             {
@@ -264,11 +282,28 @@ namespace AmdgpuWddmControl
                     if (v != "warm" && v != "fadt" && v != "none") { error = "--reset must be warm, fadt or none"; return false; }
                     r.ResetMethod = v;
                 }
+                else if (a == "--order" && i + 1 < args.Length)
+                {
+                    string v = args[++i];
+                    string[] parsed;
+                    string orderErr;
+                    if (!BootOrder.ParseOrderCsv(v, out parsed, out orderErr))
+                    {
+                        error = "--order invalid: " + orderErr;
+                        return false;
+                    }
+                    r.BootOrderCsv = BootOrder.FormatOrderCsv(parsed);
+                }
                 else
                 {
                     error = "unknown or incomplete option: " + a;
                     return false;
                 }
+            }
+            if (r.Verb == "efi-boot-order" && string.IsNullOrEmpty(r.BootOrderCsv))
+            {
+                error = "efi-boot-order requires --order <id1>,<id2>,...";
+                return false;
             }
             req = r;
             return true;
@@ -334,6 +369,8 @@ namespace AmdgpuWddmControl
             sb.Append(", tpm-state=" + (s.TpmStatePresent ? "present" : "absent"));
             if (s.TpmDiagnostics != null)
                 sb.Append(", " + AmdgpuWddmControl.TpmDiagnostics.FormatTechnical(s.TpmDiagnostics));
+            if (s.BootOrder != null)
+                sb.Append(", boot-order=" + (s.BootOrder.Readable ? s.BootOrder.Entries.Count.ToString(CultureInfo.InvariantCulture) + "-entries" : s.BootOrder.NeedsAdmin ? "needs-admin" : "unreadable"));
             return sb.ToString();
         }
 
@@ -369,7 +406,8 @@ namespace AmdgpuWddmControl
                     SequenceA = 4UL,
                     StartupMode = "clear",
                     Pcr7AuthorityKind = "measured"
-                }
+                },
+                BootOrder = BootOrder.Fixture()
             };
         }
     }

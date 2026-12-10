@@ -173,6 +173,12 @@ namespace AmdgpuWddmControl
 
         public static string CuUnflushedPath { get { return Path.Combine(StateOverride ?? ControlDirectory, "cu-unflushed.json"); } }
 
+        public static string BootOrderBackupPath { get { return Path.Combine(StateOverride ?? ControlDirectory, "boot-order-backup.json"); } }
+
+        internal static bool HasStateOverride { get { return StateOverride != null; } }
+
+        internal static bool IsTrustedControlFile(string path) { return Trusted(path); }
+
         // True when a setter run of THIS boot could not flush or verify its writes (cu-unflushed.json).
         static bool CuUnflushedThisBoot()
         {
@@ -1023,6 +1029,7 @@ namespace AmdgpuWddmControl
         public static void PrepareDirectory()
         {
             var sec = new DirectorySecurity();
+            sec.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
             sec.SetAccessRuleProtection(true, false);
             const InheritanceFlags all = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, all, PropagationFlags.None, AccessControlType.Allow));

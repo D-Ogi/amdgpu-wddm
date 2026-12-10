@@ -1492,3 +1492,36 @@ efi.tpm.authority.enforce|mt|ff7e8168|Skonfigurowano tryb wymuszania
 efi.tpm.authority.audit|mt|de6349a3|Tylko tryb audytu
 efi.tpm.authority.off|mt|d598d62b|Nie wymuszane
 efi.tpm.authority.unknown|mt|b764cdc0|Nieznany
+status.efi-boot-not-active|mt|4bdd5beb|Etap rozruchu jest zainstalowany, ale system Windows uruchomił się bez niego.
+status.efi-boot-not-active.next|mt|1978ea97|Otwórz sekcję Etap rozruchu na stronie Sterownik, aby ustawić go jako pierwszy w kolejności UEFI.
+status.efi-boot-not-first|mt|31542d0a|Etap rozruchu nie jest pierwszy w kolejności uruchamiania UEFI.
+status.efi-boot-not-first.next|mt|b04a8ad0|Otwórz sekcję Etap rozruchu na stronie Sterownik, aby przenieść go z powrotem na pozycję 1.
+status.action.efi-stage|mt|bd8005f0|Otwórz Etap rozruchu
+efi.bootorder.title|mt|87605fb2|Kolejność rozruchu UEFI
+efi.bootorder.intro|mt|eeb21eb9|Wybierz wpis UEFI uruchamiany jako pierwszy. Wpisy są tylko przestawiane, nigdy nie są usuwane.
+efi.bootorder.first|mt|7749435c|Pierwszy wpis
+efi.bootorder.current-tag|mt|10901a1c|(bieżący)
+efi.bootorder.entry-fallback|mt|3ca12ec6|Wpis UEFI {0}
+efi.bootorder.row|mt|5672fdb6|Pozycja {0}: {1}
+efi.bootorder.row-selected|mt|049e863e|Pozycja {0}: {1} (zaznaczony)
+efi.bootorder.warn.not-booted|mt|0ff5dabe|Ostrzeżenie: przy tym uruchomieniu system Windows nie wystartował przez etap rozruchu Nagi.
+efi.bootorder.warn.not-first|mt|cf378df1|Ostrzeżenie: etap rozruchu Nagi nie jest pierwszy w kolejności rozruchu UEFI.
+efi.bootorder.warn.no-entry|mt|de7a5976|Uwaga: etap rozruchu Nagi jest zainstalowany na dysku, ale nie ma jeszcze wpisu rozruchowego UEFI.
+efi.bootorder.usb-hint|mt|14ef9df0|Uwaga dla USB: na niektórych płytach (np. ASRock P3.00) kolejność wpisów UEFI dla nośnika USB może się zresetować po pełnym wyłączeniu zasilania. Zaleca się ustawienie dysku USB jako Boot Option #1 w ustawieniach BIOS (zamiast jednorazowego menu F11).
+efi.bootorder.needs-admin|mt|c6e28fd1|Do odczytu lub zmiany kolejności rozruchu UEFI potrzebne są uprawnienia administratora.
+efi.bootorder.unavailable|mt|d4e65efc|Nie udało się odczytać kolejności rozruchu UEFI na tym komputerze.
+efi.bootorder.empty|mt|056f32d5|Nie znaleziono wpisów rozruchowych UEFI.
+efi.bootorder.unsaved|mt|f029a28b|Kolejność zmieniona lokalnie. Wybierz Zastosuj kolejność, aby ją zapisać.
+efi.bootorder.btn.load|mt|dcdcca5f|Wczytaj kolejność...
+efi.bootorder.btn.up|mt|c66feb5e|W górę
+efi.bootorder.btn.down|mt|40bb50da|W dół
+efi.bootorder.btn.nagi-first|mt|a79079eb|Ustaw Nagi EFI jako pierwszy
+efi.bootorder.btn.apply|mt|b735551e|Zastosuj kolejność
+efi.bootorder.btn.restore|mt|7da124c4|Przywróć poprzednią kolejność
+efi.bootorder.plan.apply|mt|aaba8752|Zaktualizuj kolejność rozruchu UEFI tak, aby wpis "{0}" był pierwszy. Żadne wpisy nie są usuwane, a poprzednia kolejność zostaje zapisana.
+efi.bootorder.plan.restore|mt|2427e486|Przywróć zapisaną poprzednią kolejność rozruchu UEFI. Żadne wpisy nie są usuwane.
+efi.bootorder.working|mt|64b2df5f|Aktualizowanie kolejności rozruchu UEFI...
+efi.bootorder.done|mt|67d83553|Zaktualizowano kolejność rozruchu UEFI.
+efi.bootorder.restored|mt|36e62a29|Przywrócono poprzednią kolejność rozruchu UEFI.
+efi.bootorder.failed|mt|1076d3c9|Aktualizacja kolejności rozruchu UEFI nie powiodła się.
+efi.bootorder.load-failed|mt|ca56f4b6|Nie udało się wczytać kolejności rozruchu UEFI.
