@@ -12,6 +12,11 @@ unsigned int AmdgpuWindowsLegacyComparisonValue(const AMDGPU_STATE_SPEC *spec,
 // identifier for the replacement generation; the caller must reopen and retry.
 unsigned int AmdgpuWindowsStateIdentity(AMDGPU_WINDOWS_STATE *state,
     unsigned char generation[16],DWORD *error);
+// Authoritative product version of the validated active generation, read from
+// its Migration\Transfer receipt (used when the display device is currently
+// unbound from bc250kmd, for example BasicDisplay after Reset this PC).
+unsigned int AmdgpuWindowsStateSourceVersion(AMDGPU_WINDOWS_STATE *state,
+    char version[32],DWORD *error);
 // Freeze serializes all new-schema user-mode writers. The installer stops the
 // old driver before its final capture; the freeze does not freeze kernel state.
 unsigned int AmdgpuWindowsStateFreeze(AMDGPU_WINDOWS_STATE *state,

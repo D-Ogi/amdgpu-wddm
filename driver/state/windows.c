@@ -345,12 +345,55 @@ unsigned int AmdgpuWindowsStateIdentity(AMDGPU_WINDOWS_STATE *s,unsigned char ge
     if(result)ZeroMemory(generation,16);
     ReleaseSRWLockShared(&s->lock);return result;
 }
+static BOOL QuadVersion(const char v[32])
+{
+    unsigned int i,dots=0,digits=0,part=0;
+    if(!v[0])return FALSE;
+    for(i=0;i<32;i++) {
+        if(!v[i]) {
+            if(dots!=3 || !digits)return FALSE;
+            for(;i<32;i++)if(v[i])return FALSE;
+            return TRUE;
+        }
+        if(v[i]=='.'){if(!digits || dots==3)return FALSE;dots++;digits=0;part=0;}
+        else if(v[i]>='0' && v[i]<='9'){if(++digits>5)return FALSE;part=part*10+(unsigned int)(v[i]-'0');if(part>65535)return FALSE;}
+        else return FALSE;
+    }
+    return FALSE;
+}
 static unsigned int TransactionName(const unsigned char id[16],WCHAR text[33])
 {
     static const WCHAR digits[]=L"0123456789abcdef";unsigned int i,any=0;
     if(!id) return AMDGPU_STATE_INVALID_ARGUMENT;
     for(i=0;i<16;i++) {text[2*i]=digits[id[i]>>4];text[2*i+1]=digits[id[i]&15];any|=id[i];}
     text[32]=0;return any?AMDGPU_STATE_OK:AMDGPU_STATE_INVALID_ARGUMENT;
+}
+unsigned int AmdgpuWindowsStateSourceVersion(AMDGPU_WINDOWS_STATE *s,char version[32],DWORD *error)
+{
+    HKEY metadata=NULL;AMDGPU_TRANSFER_HEADER receipt={0};DWORD type=0,bytes=sizeof(receipt);
+    WCHAR tx[33];LSTATUS status;unsigned int result;
+    if(!s || !version || !error)return AMDGPU_STATE_INVALID_ARGUMENT;
+    ZeroMemory(version,32);*error=0;
+    AcquireSRWLockShared(&s->lock);
+    result=Identity(s,error,FALSE);
+    if(!result) {
+        status=RegOpenKeyExW(s->generation,L"Migration",0,KEY_READ,&metadata);*error=status;
+        if(status!=ERROR_SUCCESS)result=status==ERROR_FILE_NOT_FOUND?AMDGPU_STATE_INCOMPLETE:Status(status);
+    }
+    if(!result) {
+        status=RegQueryValueExW(metadata,L"Transfer",NULL,&type,(BYTE*)&receipt,&bytes);*error=status;
+        if(status!=ERROR_SUCCESS)result=status==ERROR_FILE_NOT_FOUND?AMDGPU_STATE_INCOMPLETE:Status(status);
+        else if(type!=REG_BINARY || bytes!=sizeof(receipt) || receipt.magic!=AMDGPU_TRANSFER_MAGIC ||
+                receipt.version!=AMDGPU_TRANSFER_VERSION || TransactionName(receipt.transaction,tx) ||
+                wcscmp(tx,s->transaction) || !QuadVersion(receipt.destination_version)) {
+            result=AMDGPU_STATE_SCHEMA;*error=ERROR_INVALID_DATA;
+        }
+    }
+    if(metadata)RegCloseKey(metadata);
+    if(!result)result=Identity(s,error,FALSE);
+    if(!result)CopyMemory(version,receipt.destination_version,32);
+    else ZeroMemory(version,32);
+    ReleaseSRWLockShared(&s->lock);return result;
 }
 static unsigned int FrozenOwner(AMDGPU_WINDOWS_STATE *s,const WCHAR tx[33],DWORD *error)
 {

@@ -18,7 +18,9 @@ static int failed;
 // BD-298: the writer lock depth, the owner of the store freeze (the first byte of its transaction, 0 for none), and the
 // pending.bin that the abandon step moved aside.
 static UINT lock_depth,frozen_by,thawed,pending_damaged,retired_pending_bytes,unfinished_store;static DWORD thaw_error;
-static BOOL fresh_unstarted;static DWORD fresh_unstarted_error;
+static BOOL fresh_unstarted,unbound_device;static DWORD fresh_unstarted_error,source_version_error,legacy_source_version_error;
+static UINT source_version_reads,legacy_source_version_reads;
+static char state_source_version[32],legacy_source_version[32];
 static BYTE retired_pending[AMDGPU_TRANSFER_MAX_BYTES];
 // The archive-<transaction>.bin of the last uninstall, and the number of reads of it.
 static BYTE own_archive[AMDGPU_TRANSFER_MAX_BYTES];static UINT own_archive_bytes,archive_reads;
@@ -32,7 +34,10 @@ static void Reset(UINT source)
     board_error=pending_error=remove_error=origin_error=device_error=removal_moves=removal_keeps=removal_own=0;origin=source;current_package=FALSE;
     rb_bytes=complete_bytes=active_bytes=restores=retired=enabled=source_removed=target_error=restore_error=retire_error=complete_error=0;
     lock_depth=frozen_by=thawed=pending_damaged=retired_pending_bytes=unfinished_store=own_archive_bytes=archive_reads=0;thaw_error=0;
-    fresh_unstarted=FALSE;fresh_unstarted_error=0;
+    fresh_unstarted=FALSE;fresh_unstarted_error=0;unbound_device=FALSE;
+    source_version_error=legacy_source_version_error=0;source_version_reads=legacy_source_version_reads=0;
+    ZeroMemory(state_source_version,sizeof(state_source_version));strcpy_s(state_source_version,32,"0.7.216.115");
+    ZeroMemory(legacy_source_version,sizeof(legacy_source_version));strcpy_s(legacy_source_version,32,"0.7.216.116");
     AmdgpuInstallerTestBoot=91;
 }
 static DWORD RunAs(PCWSTR op,PCWSTR transaction,PCWSTR product)
@@ -55,12 +60,25 @@ static DWORD Run(PCWSTR op,PCWSTR transaction)
 }
 DWORD AmdgpuInstallerTestDevice(PCWSTR id,AMDGPU_TRANSFER_HEADER *h,BOOL stopped)
 {
-    (void)id;memset(h->device_hash,7,32);strcpy_s(h->source_version,32,"0.7.216.100");
+    (void)id;memset(h->device_hash,7,32);
+    if(unbound_device) {
+        ZeroMemory(h->source_version,sizeof(h->source_version));
+        h->source_schema=0;
+        if(stopped)return ERROR_SERVICE_NOT_ACTIVE;
+        return device_error;
+    }
+    strcpy_s(h->source_version,32,"0.7.216.100");
     if(current_package)h->source_schema=AmdgpuStateSchema();
     if(stopped)stop++;return device_error;
 }
 DWORD AmdgpuInstallerTestOrigin(UINT *out){*out=origin;return origin_error;}
 DWORD AmdgpuInstallerTestFreshUnstarted(BOOL *out){*out=fresh_unstarted;return fresh_unstarted_error;}
+DWORD AmdgpuInstallerTestLegacySourceVersion(char out[32])
+{
+    legacy_source_version_reads++;ZeroMemory(out,32);
+    if(legacy_source_version_error)return legacy_source_version_error;
+    strcpy_s(out,32,legacy_source_version);return 0;
+}
 DWORD AmdgpuInstallerTestQuiescent(PCWSTR id){(void)id;return stop && !enabled?0:ERROR_BUSY;}
 DWORD AmdgpuInstallerTestSource(PCWSTR id,AMDGPU_ROLLBACK *r,BOOL remove)
 {(void)id;if(remove){CHECK(stop && active_bytes && !enabled);source_removed++;return 0;}
@@ -79,6 +97,13 @@ UINT AmdgpuWindowsStateOpenSource(AMDGPU_WINDOWS_STATE **out,UINT writable,DWORD
 void AmdgpuWindowsStateClose(AMDGPU_WINDOWS_STATE *s){(void)s;}
 UINT AmdgpuWindowsStateIdentity(AMDGPU_WINDOWS_STATE *s,BYTE generation[16],DWORD *error)
 {(void)s;memset(generation,2,16);*error=failure==2?ERROR_REVISION_MISMATCH:0;return *error?AMDGPU_STATE_SCHEMA:0;}
+UINT AmdgpuWindowsStateSourceVersion(AMDGPU_WINDOWS_STATE *s,char version[32],DWORD *error)
+{
+    (void)s;source_version_reads++;ZeroMemory(version,32);
+    *error=source_version_error;
+    if(*error)return *error==ERROR_ACCESS_DENIED?AMDGPU_STATE_ACCESS:AMDGPU_STATE_SCHEMA;
+    strcpy_s(version,32,state_source_version);return AMDGPU_STATE_OK;
+}
 UINT AmdgpuWindowsStateFreeze(AMDGPU_WINDOWS_STATE *s,const BYTE tx[16],DWORD *error)
 {(void)s;freeze++;*error=failure==3?ERROR_WRITE_FAULT:0;if(!*error && !frozen_by)frozen_by=tx[0];return *error?AMDGPU_STATE_IO:0;}
 UINT AmdgpuWindowsStateFreezeOwner(AMDGPU_WINDOWS_STATE *s,const BYTE tx[16],DWORD *error)
@@ -440,6 +465,36 @@ static void AbandonTests(void)
     CHECK(Run(L"prepare",tx)==ERROR_ACCESS_DENIED);
     {DWORD *pairs=calloc(AmdgpuStateCount(),sizeof(DWORD)*2);CHECK(pairs!=NULL);
      if(pairs){CHECK(AmdgpuInstallerTestSettings(L"PCI\\VEN_1002&DEV_13FE\\FIXTURE",pairs)==ERROR_ACCESS_DENIED);free(pairs);}}
+    // BD-462 follow-up: GPU is currently unbound (for example BasicDisplay after Reset this PC) while the
+    // bc250kmd service and StateV2 still exist. Prepare recovers the authoritative version from the active
+    // generation's Migration\Transfer receipt before freezing and publishes a valid CURRENT handoff.
+    Reset(AMDGPU_TRANSFER_CURRENT);unbound_device=TRUE;
+    CHECK(!Run(L"prepare",tx));CHECK(publish==1 && freeze==1 && !stop && source_version_reads==1 && !legacy_source_version_reads);
+    CHECK(!AmdgpuTransferCheck(saved,saved_bytes,&h) && h.origin==AMDGPU_TRANSFER_CURRENT &&
+          h.source_schema==AmdgpuStateSchema() && !strcmp(h.source_version,"0.7.216.115"));
+    // Bound device never consults the unbound fallback readers.
+    Reset(AMDGPU_TRANSFER_CURRENT);CHECK(!Run(L"prepare",tx));CHECK(!source_version_reads && !legacy_source_version_reads);
+    // Negative control: corrupt or missing Migration\Transfer receipt on an unbound CURRENT store fails before freezing.
+    Reset(AMDGPU_TRANSFER_CURRENT);unbound_device=TRUE;source_version_error=ERROR_INVALID_DATA;
+    CHECK(Run(L"prepare",tx)==ERROR_INVALID_DATA);CHECK(!freeze && !publish && source_version_reads==1);
+    // Negative control: archive on an unbound CURRENT store refuses fast before opening or freezing StateV2.
+    Reset(AMDGPU_TRANSFER_CURRENT);unbound_device=TRUE;
+    CHECK(Run(L"archive",tx)==ERROR_SERVICE_NOT_ACTIVE);CHECK(!source_opens && !freeze && !stop && !archives && !source_version_reads);
+    // Positive control: unbound GPU with existing bc250kmd service and LEGACY origin (DefaultsV2 version or 0.0.0.0).
+    Reset(AMDGPU_TRANSFER_LEGACY);unbound_device=TRUE;
+    CHECK(!Run(L"prepare",tx));CHECK(publish==1 && !freeze && !stop && legacy_source_version_reads==1);
+    CHECK(!AmdgpuTransferCheck(saved,saved_bytes,&h) && h.origin==AMDGPU_TRANSFER_LEGACY &&
+          h.source_schema==1 && !strcmp(h.source_version,"0.7.216.116"));
+    Reset(AMDGPU_TRANSFER_LEGACY);unbound_device=TRUE;strcpy_s(legacy_source_version,32,"0.0.0.0");
+    CHECK(!Run(L"prepare",tx));CHECK(publish==1 && legacy_source_version_reads==1);
+    CHECK(!AmdgpuTransferCheck(saved,saved_bytes,&h) && h.origin==AMDGPU_TRANSFER_LEGACY && !strcmp(h.source_version,"0.0.0.0"));
+    // Negative controls: corrupt or unreadable DefaultsV2 on unbound LEGACY refuses; archive refuses fast.
+    Reset(AMDGPU_TRANSFER_LEGACY);unbound_device=TRUE;legacy_source_version_error=ERROR_INVALID_DATA;
+    CHECK(Run(L"prepare",tx)==ERROR_INVALID_DATA);CHECK(!publish && legacy_source_version_reads==1);
+    Reset(AMDGPU_TRANSFER_LEGACY);unbound_device=TRUE;legacy_source_version_error=ERROR_ACCESS_DENIED;
+    CHECK(Run(L"prepare",tx)==ERROR_ACCESS_DENIED);CHECK(!publish && legacy_source_version_reads==1);
+    Reset(AMDGPU_TRANSFER_LEGACY);unbound_device=TRUE;
+    CHECK(Run(L"archive",tx)==ERROR_SERVICE_NOT_ACTIVE);CHECK(!stop && !archives && !legacy_source_version_reads);
     // A handoff of another transaction in that store stays.
     Reset(AMDGPU_TRANSFER_LEGACY);CHECK(!Run(L"prepare",tx));origin=AMDGPU_TRANSFER_CURRENT;unfinished_store=1;
     CHECK(Run(L"abandon",other)==ERROR_REVISION_MISMATCH);CHECK(saved_bytes && !retired_pending_bytes);

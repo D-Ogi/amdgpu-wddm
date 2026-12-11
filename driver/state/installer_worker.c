@@ -52,12 +52,14 @@ static BOOL Version(const WCHAR *text,char out[32])
 extern DWORD AmdgpuInstallerTestDevice(PCWSTR,AMDGPU_TRANSFER_HEADER*,BOOL);
 extern DWORD AmdgpuInstallerTestOrigin(UINT*);
 extern DWORD AmdgpuInstallerTestFreshUnstarted(BOOL*);
+extern DWORD AmdgpuInstallerTestLegacySourceVersion(char[32]);
 extern DWORD AmdgpuInstallerTestTarget(PCWSTR,const AMDGPU_ROLLBACK*,BOOL);
 extern DWORD AmdgpuInstallerTestQuiescent(PCWSTR);
 extern DWORD AmdgpuInstallerTestSource(PCWSTR,AMDGPU_ROLLBACK*,BOOL);
 #define Device AmdgpuInstallerTestDevice
 #define Origin AmdgpuInstallerTestOrigin
 #define FreshUnstarted AmdgpuInstallerTestFreshUnstarted
+#define LegacySourceVersion AmdgpuInstallerTestLegacySourceVersion
 #define Target AmdgpuInstallerTestTarget
 #define Quiescent AmdgpuInstallerTestQuiescent
 #define Source AmdgpuInstallerTestSource
@@ -177,6 +179,27 @@ static DWORD FreshUnstarted(BOOL *found)
         else if(error==ERROR_MORE_DATA)error=0;
     }
     RegCloseKey(parameters);return error;
+}
+// When the GPU is currently unbound (for example BasicDisplay after Reset this PC) while the bc250kmd
+// service still exists without an active StateV2 generation, read PackageProductVersion from DefaultsV2
+// if present; for a pre-StateV2 legacy service without DefaultsV2, record 0.0.0.0 so the transfer
+// metadata stays a valid 4-part quad while genuine corruption in DefaultsV2 stays refused.
+static DWORD LegacySourceVersion(char out[32])
+{
+    HKEY defaults=NULL;WCHAR version[32];DWORD error;
+    ZeroMemory(out,32);
+    error=RegOpenKeyExW(HKEY_LOCAL_MACHINE,L"SYSTEM\\CurrentControlSet\\Services\\bc250kmd\\Parameters\\DefaultsV2",
+        0,KEY_READ|KEY_WOW64_64KEY,&defaults);
+    if(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND) {
+        (void)StringCchCopyA(out,32,"0.0.0.0");return 0;
+    }
+    if(error)return error;
+    error=KeyString(defaults,L"PackageProductVersion",version);
+    RegCloseKey(defaults);
+    if(error==ERROR_FILE_NOT_FOUND){(void)StringCchCopyA(out,32,"0.0.0.0");return 0;}
+    if(error)return error;
+    if(!Version(version,out)){ZeroMemory(out,32);return ERROR_INVALID_DATA;}
+    return 0;
 }
 #endif
 static BOOL Hash(const WCHAR *text,BYTE out[32])
@@ -581,7 +604,7 @@ fresh:
         if(error!=ERROR_FILE_NOT_FOUND)return error;
     }
     if(h.origin==AMDGPU_TRANSFER_FRESH)ZeroMemory(h.source_version,sizeof(h.source_version));
-    else if(!h.source_version[0])return ERROR_INVALID_DATA;
+    else if(archive && !h.source_version[0])return ERROR_SERVICE_NOT_ACTIVE;
     h.source_schema=h.origin==AMDGPU_TRANSFER_CURRENT?AmdgpuStateSchema():h.origin==AMDGPU_TRANSFER_LEGACY?1:0;
     memcpy(h.catalog,AmdgpuStateCatalogId(),64);
     // WDK 26100 ntddk.h KUSER_SHARED_DATA.BootId, same reading as the KMD.
@@ -592,12 +615,21 @@ fresh:
         // capture reads it by setting name; the KMD's transaction writes the new generation under this catalog.
         result=AmdgpuWindowsStateOpenSource(&state,1,&error);if(result){error=AsError(result,error);goto done;}
         result=AmdgpuWindowsStateIdentity(state,h.source_generation,&error);if(result){error=AsError(result,error);goto done;}
+        if(!h.source_version[0]) {
+            // The GPU is unbound from bc250kmd (for example BasicDisplay after Reset this PC), so Device()
+            // could not read DIREG_DRV. Recover the authoritative version from the active generation's own
+            // Migration\Transfer receipt before freezing the store.
+            result=AmdgpuWindowsStateSourceVersion(state,h.source_version,&error);if(result){error=AsError(result,error);goto done;}
+        }
         result=AmdgpuWindowsStateFreeze(state,h.transaction,&error);if(result){error=AsError(result,error);goto done;}
         if(archive){error=Device(argv[4],&h,TRUE);if(error)goto done;}
         result=AmdgpuWindowsCaptureCurrent(state,&h,buffer,AMDGPU_TRANSFER_MAX_BYTES,&bytes,&error);
     } else {
         if(archive && h.origin!=AMDGPU_TRANSFER_LEGACY){error=ERROR_REVISION_MISMATCH;goto done;}
         if(archive){error=Device(argv[4],&h,TRUE);if(error)goto done;}
+        if(h.origin==AMDGPU_TRANSFER_LEGACY && !h.source_version[0]) {
+            error=LegacySourceVersion(h.source_version);if(error)goto done;
+        }
         // The device read again for the stop names the catalog of a bound package; the source stays legacy (BD-298).
         h.source_schema=h.origin==AMDGPU_TRANSFER_LEGACY?1:0;
         result=AmdgpuWindowsCaptureLegacy(&h,buffer,AMDGPU_TRANSFER_MAX_BYTES,&bytes,&error,&board);
