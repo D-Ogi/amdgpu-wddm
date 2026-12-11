@@ -743,7 +743,9 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // and counts it. The device is never removed over this.
         record->lost=true;record->freeing=false;
         const UINT64 lost=record->bytes;held.release();
-        capture_unmapped(handle);
+        // Caller disowned this allocation when invoking DestroyAllocation2; remove it from capture so a
+        // VRAM->GTT retry does not report a disowned zero-size entry alongside the surviving fallback BO.
+        capture_destroyed(handle);
         lost_ranges_.fetch_add(1,std::memory_order_relaxed);
         lost_bytes_.fetch_add(lost,std::memory_order_relaxed);
         ddi_chain_failure("hosted-destroy-lost-va",hr,BC250_HOST_DestroyAllocation2);
