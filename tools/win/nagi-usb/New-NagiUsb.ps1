@@ -4,12 +4,6 @@
 # Single supported trust policy: Nagi EFI + Secure Boot + CKS + TPM 2.0 + 8C/16T + IOMMU
 # for Windows 11 Pro / Enterprise / Education / Pro for Workstations / IoT Enterprise (24H2+).
 # Windows Test Mode and Windows 11 Home editions are refused.
-#
-# Examples:
-#   powershell -File tools\win\nagi-usb\New-NagiUsb.ps1 -ListUsb
-#   powershell -File tools\win\nagi-usb\New-NagiUsb.ps1 -InspectIso -IsoPath D:\Win11_24H2.iso -EfiKitDir D:\efi
-#   powershell -File tools\win\nagi-usb\New-NagiUsb.ps1 -IsoPath D:\Win11_24H2.iso -DiskNumber 2 -EfiKitDir D:\efi -PackageDir D:\pkg -WinPeExe D:\nagi-winpe.exe -DryRun
-#   powershell -File tools\win\nagi-usb\New-NagiUsb.ps1 -IsoPath D:\Win11_24H2.iso -DiskNumber 2 -EfiKitDir D:\efi -PackageDir D:\pkg -WinPeExe D:\nagi-winpe.exe -ConfirmErase
 [CmdletBinding()]
 param(
     [switch]$ListUsb,
@@ -19,6 +13,11 @@ param(
     [string]$EfiKitDir = '',
     [string]$PackageDir = '',
     [string]$WinPeExe = '',
+    [string]$Version = '',
+    [string]$ExpectedUniqueId = '',
+    [string]$ExpectedSerial = '',
+    [uint64]$ExpectedSizeBytes = 0,
+    [string]$ExpectedFriendlyName = '',
     [switch]$AllowLargeUsb,
     [switch]$DryRun,
     [switch]$ConfirmErase,
@@ -28,21 +27,27 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repo = (Resolve-Path (Join-Path $here '..\..\..')).Path
-$efiStageCs = Join-Path $repo 'tools\release\installer\EfiStage.cs'
+
+# BLOCKER-4: Prefer colocated installed assets ($here\EfiStage.cs, $here\winpe-launch.cmd) before dev-repo paths.
 $nagiUsbCs = Join-Path $here 'NagiUsb.cs'
+$efiStageCs = Join-Path $here 'EfiStage.cs'
+if (-not (Test-Path -LiteralPath $efiStageCs -PathType Leaf)) {
+    $repo = (Resolve-Path (Join-Path $here '..\..\..')).Path
+    $efiStageCs = Join-Path $repo 'tools\release\installer\EfiStage.cs'
+}
+
+function Resolve-WinPeLauncherPath {
+    $colocated = Join-Path $here 'winpe-launch.cmd'
+    if (Test-Path -LiteralPath $colocated -PathType Leaf) { return $colocated }
+    $devPath = Join-Path $here 'winpe\winpe-launch.cmd'
+    if (Test-Path -LiteralPath $devPath -PathType Leaf) { return $devPath }
+    return ''
+}
 
 function Ensure-NagiUsbTypes {
     if (-not ('AmdgpuWddm.NagiUsbPlanner' -as [type])) {
         Add-Type -Path @($efiStageCs, $nagiUsbCs) -ReferencedAssemblies @('System.Core', 'System.Security') -ErrorAction Stop
     }
-}
-
-function Invoke-Hook([string]$Name, [object[]]$ArgsList) {
-    if ($null -ne $TestHooks -and $TestHooks.ContainsKey($Name)) {
-        return & $TestHooks[$Name] @ArgsList
-    }
-    return $null
 }
 
 function Get-AllDisks {
@@ -76,12 +81,29 @@ function Get-AllDisks {
     return $result.ToArray()
 }
 
-function Load-EfiPayload([string]$KitDir) {
+function Resolve-KitVersion([string]$KitDir, [string]$ExplicitVersion) {
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitVersion)) { return $ExplicitVersion.Trim() }
+    $manifestFile = Join-Path $KitDir 'kit-manifest.json'
+    if (Test-Path -LiteralPath $manifestFile -PathType Leaf) {
+        try {
+            $m = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+            if ($null -ne $m.version -and -not [string]::IsNullOrWhiteSpace([string]$m.version)) {
+                return ([string]$m.version).Trim()
+            }
+            if ($null -ne $m.created_utc -and -not [string]::IsNullOrWhiteSpace([string]$m.created_utc)) {
+                return ('kit-' + ([string]$m.created_utc).Trim())
+            }
+        } catch { }
+    }
+    return 'unknown'
+}
+
+function Load-EfiPayload([string]$KitDir, [string]$ExplicitVersion) {
     if ([string]::IsNullOrWhiteSpace($KitDir) -or -not (Test-Path -LiteralPath $KitDir -PathType Container)) {
         return $null
     }
     $p = New-Object AmdgpuWddm.EfiStagePayload
-    $p.Version = '39v5'
+    $p.Version = Resolve-KitVersion $KitDir $ExplicitVersion
     $stage = Join-Path $KitDir 'bc250-stage.efi'
     $pk = Join-Path $KitDir 'pk.esl'
     $kek = Join-Path $KitDir 'kek.esl'
@@ -105,7 +127,7 @@ function Parse-DismWimEditions([string]$ImageFile) {
     $list = New-Object System.Collections.Generic.List[AmdgpuWddm.NagiUsbEditionInfo]
     $lines = & dism.exe /English /Get-WimInfo ("/WimFile:" + $ImageFile) 2>&1
     if ($LASTEXITCODE -ne 0) {
-        throw "dism /Get-WimInfo failed for $ImageFile (exit $LASTEXITCODE)"
+        throw "dism /English /Get-WimInfo failed for $ImageFile (exit $LASTEXITCODE)"
     }
     $cur = $null
     foreach ($raw in $lines) {
@@ -124,17 +146,35 @@ function Parse-DismWimEditions([string]$ImageFile) {
         $idxLines = & dism.exe /English /Get-WimInfo ("/WimFile:" + $ImageFile) ("/Index:" + $ed.Index) 2>&1
         if ($LASTEXITCODE -eq 0) {
             foreach ($r in $idxLines) {
-                if ([string]$r -match '^\s*Version\s*:\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') {
+                $s = [string]$r
+                if ($s -match '^\s*Version\s*:\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') {
                     $ed.Version = $Matches[1]
                     $ed.BuildNumber = [AmdgpuWddm.NagiUsbEditionPolicy]::ParseBuildNumber($ed.Version)
+                } elseif ($s -match '^\s*Edition\s*:\s*(.+?)\s*$') {
+                    $ed.EditionId = $Matches[1]
                 }
             }
         }
         $refusal = $null
-        $ed.CksSupported = [AmdgpuWddm.NagiUsbEditionPolicy]::EvaluateEdition($ed.Name, $ed.BuildNumber, [ref]$refusal)
+        $ed.CksSupported = [AmdgpuWddm.NagiUsbEditionPolicy]::EvaluateEdition($ed.Name, $ed.EditionId, $ed.BuildNumber, [ref]$refusal)
         $ed.RefusalReason = $refusal
     }
     return $list
+}
+
+function Mount-IsoTracked([string]$IsoFullPath) {
+    $wasAttached = $false
+    try {
+        $existing = Get-DiskImage -ImagePath $IsoFullPath -ErrorAction SilentlyContinue
+        if ($null -ne $existing -and $existing.Attached) { $wasAttached = $true }
+    } catch { }
+    $img = Mount-DiskImage -ImagePath $IsoFullPath -PassThru -ErrorAction Stop
+    $vol = ($img | Get-Volume | Select-Object -First 1)
+    if ($null -eq $vol -or [string]::IsNullOrWhiteSpace([string]$vol.DriveLetter)) {
+        if (-not $wasAttached) { Dismount-DiskImage -ImagePath $IsoFullPath -ErrorAction SilentlyContinue | Out-Null }
+        throw "Mounted ISO has no drive letter."
+    }
+    return [pscustomobject]@{ Root = "$($vol.DriveLetter):\"; MountedByUs = (-not $wasAttached) }
 }
 
 function Inspect-IsoSource([string]$PathToIso, [string]$DbEslPath) {
@@ -144,19 +184,16 @@ function Inspect-IsoSource([string]$PathToIso, [string]$DbEslPath) {
     if ([string]::IsNullOrWhiteSpace($PathToIso) -or -not (Test-Path -LiteralPath $PathToIso)) {
         throw "ISO path not found: $PathToIso"
     }
-    $mounted = $false
+    $mountedByUs = $false
+    $isoFull = (Resolve-Path -LiteralPath $PathToIso).Path
     $root = ''
     try {
-        if (Test-Path -LiteralPath $PathToIso -PathType Container) {
-            $root = (Resolve-Path -LiteralPath $PathToIso).Path
+        if (Test-Path -LiteralPath $isoFull -PathType Container) {
+            $root = $isoFull
         } else {
-            $img = Mount-DiskImage -ImagePath (Resolve-Path -LiteralPath $PathToIso).Path -PassThru -ErrorAction Stop
-            $mounted = $true
-            $vol = ($img | Get-Volume | Select-Object -First 1)
-            if ($null -eq $vol -or [string]::IsNullOrWhiteSpace($vol.DriveLetter)) {
-                throw "Mounted ISO has no drive letter."
-            }
-            $root = "$($vol.DriveLetter):\"
+            $m = Mount-IsoTracked $isoFull
+            $root = $m.Root
+            $mountedByUs = $m.MountedByUs
         }
 
         $iso = New-Object AmdgpuWddm.NagiUsbIsoInfo
@@ -206,13 +243,16 @@ function Inspect-IsoSource([string]$PathToIso, [string]$DbEslPath) {
         }
         return $iso
     } finally {
-        if ($mounted) {
-            Dismount-DiskImage -ImagePath (Resolve-Path -LiteralPath $PathToIso).Path -ErrorAction SilentlyContinue | Out-Null
+        if ($mountedByUs) {
+            Dismount-DiskImage -ImagePath $isoFull -ErrorAction SilentlyContinue | Out-Null
         }
     }
 }
 
 function Test-IsAdmin {
+    if ($null -ne $TestHooks -and $TestHooks.ContainsKey('IsAdmin')) {
+        return [bool](& $TestHooks['IsAdmin'])
+    }
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p = New-Object Security.Principal.WindowsPrincipal($id)
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -223,6 +263,10 @@ function Write-JsonOut([object]$Obj) {
         $json = $Obj | ConvertTo-Json -Depth 6
         [IO.File]::WriteAllText($JsonOut, $json, (New-Object Text.UTF8Encoding($false)))
     }
+}
+
+function Format-RobocopyPath([string]$DirPath) {
+    return ($DirPath.TrimEnd('\') + '\.')
 }
 
 Ensure-NagiUsbTypes
@@ -239,13 +283,15 @@ if ($ListUsb) {
             BusType = $d.BusType
             SizeBytes = $d.SizeBytes
             Fat32PartitionBytes = $val.Fat32PartitionBytes
+            UseMaximumSize = $val.UseMaximumSize
             Eligible = $val.Ok
+            RefusalCode = $val.RefusalCode
             Refusal = $val.Refusal
             UniqueId = $d.UniqueId
             SerialNumber = $d.SerialNumber
         }
         $rows += $row
-        $status = if ($val.Ok) { "OK (FAT32 cap $([Math]::Round($val.Fat32PartitionBytes / 1GB, 1)) GiB)" } else { "REFUSED: $($val.Refusal)" }
+        $status = if ($val.Ok) { "OK (FAT32 $([Math]::Round($val.Fat32PartitionBytes / 1GB, 1)) GiB)" } else { "REFUSED: $($val.Refusal)" }
         Write-Host "$($d.FormatLabel()) -> $status"
     }
     if ($rows.Count -eq 0) { Write-Host "No USB disks detected." }
@@ -284,7 +330,7 @@ if ($InspectIso) {
         BootloaderTrustDetail = $iso.BootloaderTrustDetail
         Editions = @($iso.Editions | ForEach-Object {
             [pscustomobject]@{
-                Index = $_.Index; Name = $_.Name; Version = $_.Version
+                Index = $_.Index; Name = $_.Name; EditionId = $_.EditionId; Version = $_.Version
                 CksSupported = $_.CksSupported; RefusalReason = $_.RefusalReason
             }
         })
@@ -299,23 +345,49 @@ if ([string]::IsNullOrWhiteSpace($EfiKitDir)) { throw "Specify -EfiKitDir <direc
 
 $disks = @(Get-AllDisks)
 $targetDisk = $disks | Where-Object { $_.DiskNumber -eq $DiskNumber } | Select-Object -First 1
-if ($null -eq $targetDisk) { throw "Disk $DiskNumber not found." }
+if ($null -eq $targetDisk) {
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'disk-missing'; Refusal = "Disk $DiskNumber not found." })
+    throw "Disk $DiskNumber not found."
+}
 
-$payload = Load-EfiPayload $EfiKitDir
-if ($null -eq $payload) { throw "EFI kit directory missing or invalid: $EfiKitDir" }
+# MUST-FIX-1: Verify cross-UAC expected disk identity when supplied by GUI/caller.
+if (-not [string]::IsNullOrWhiteSpace($ExpectedUniqueId) -or
+    -not [string]::IsNullOrWhiteSpace($ExpectedSerial) -or
+    $ExpectedSizeBytes -gt 0 -or
+    -not [string]::IsNullOrWhiteSpace($ExpectedFriendlyName)) {
+    $expectedSnap = New-Object AmdgpuWddm.NagiUsbDiskInfo
+    $expectedSnap.DiskNumber = $DiskNumber
+    $expectedSnap.BusType = 'USB'
+    $expectedSnap.SizeBytes = if ($ExpectedSizeBytes -gt 0) { $ExpectedSizeBytes } else { $targetDisk.SizeBytes }
+    $expectedSnap.UniqueId = if (-not [string]::IsNullOrWhiteSpace($ExpectedUniqueId)) { $ExpectedUniqueId } else { $targetDisk.UniqueId }
+    $expectedSnap.SerialNumber = if (-not [string]::IsNullOrWhiteSpace($ExpectedSerial)) { $ExpectedSerial } else { $targetDisk.SerialNumber }
+    $expectedSnap.FriendlyName = if (-not [string]::IsNullOrWhiteSpace($ExpectedFriendlyName)) { $ExpectedFriendlyName } else { $targetDisk.FriendlyName }
+    $uacMismatch = $null
+    if (-not [AmdgpuWddm.NagiUsbDiskPolicy]::VerifyDiskUnchanged($expectedSnap, $targetDisk, [ref]$uacMismatch)) {
+        Write-Host "REFUSED: cross-elevation TOCTOU mismatch: $uacMismatch"
+        Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'disk-toctou'; Refusal = "TOCTOU identity mismatch: $uacMismatch" })
+        exit 3
+    }
+}
+
+$payload = Load-EfiPayload $EfiKitDir $Version
+if ($null -eq $payload) {
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'efi-kit-missing'; Refusal = "EFI kit directory missing or invalid: $EfiKitDir" })
+    throw "EFI kit directory missing or invalid: $EfiKitDir"
+}
 
 $isoInfo = Inspect-IsoSource $IsoPath $payload.DbEslPath
 $plan = [AmdgpuWddm.NagiUsbPlanner]::BuildPlan($targetDisk, $isoInfo, $payload, [bool]$AllowLargeUsb)
 
 if (-not $plan.Ok) {
     Write-Host "REFUSED: $($plan.Refusal)"
-    Write-JsonOut ([pscustomobject]@{ Ok = $false; Refusal = $plan.Refusal })
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = $plan.RefusalCode; Refusal = $plan.Refusal })
     exit 3
 }
 
 Write-Host "=== Nagi USB Windows 11 Installer Plan ==="
 Write-Host "Target: $($targetDisk.FormatLabel())"
-Write-Host "FAT32 partition size: $([Math]::Round($plan.Fat32PartitionBytes / 1GB, 2)) GiB (MBR type 0x0C)"
+Write-Host "FAT32 partition: $([Math]::Round($plan.Fat32PartitionBytes / 1GB, 2)) GiB (MBR type 0x0C, UseMaximumSize=$($plan.UseMaximumSize))"
 Write-Host "Image copy mode: $($plan.ImageCopyMode) (chunk $($plan.SplitChunkMb) MB)"
 Write-Host "CKS policy: $($plan.CksPolicyFileName)"
 Write-Host "Supported editions: $($plan.SupportedEditions.Count) | Refused editions: $($plan.RefusedEditions.Count)"
@@ -328,6 +400,8 @@ if ($DryRun) {
         DryRun = $true
         DiskNumber = $targetDisk.DiskNumber
         Fat32PartitionBytes = $plan.Fat32PartitionBytes
+        UseMaximumSize = $plan.UseMaximumSize
+        FormatPartitionBytes = $plan.FormatPartitionBytes
         ImageCopyMode = [string]$plan.ImageCopyMode
         CksPolicyFileName = $plan.CksPolicyFileName
         SupportedEditionCount = $plan.SupportedEditions.Count
@@ -338,64 +412,85 @@ if ($DryRun) {
 }
 
 if (-not (Test-IsAdmin)) {
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'admin-required'; Refusal = "Administrator privileges are required." })
     throw "Administrator privileges are required to format USB Disk $DiskNumber."
 }
 if (-not $ConfirmErase) {
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'confirm-required'; Refusal = "Refusing to erase Disk $DiskNumber without -ConfirmErase." })
     throw "Refusing to erase Disk $DiskNumber without -ConfirmErase."
 }
 if ([string]::IsNullOrWhiteSpace($WinPeExe) -or -not (Test-Path -LiteralPath $WinPeExe -PathType Leaf)) {
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'winpe-missing'; Refusal = "WinPE deployer binary not found: $WinPeExe" })
     throw "WinPE deployer binary not found (-WinPeExe): $WinPeExe"
 }
-$winPeLauncher = Join-Path $here 'winpe\winpe-launch.cmd'
-if (-not (Test-Path -LiteralPath $winPeLauncher -PathType Leaf)) {
-    throw "WinPE launcher script not found: $winPeLauncher"
+$winPeLauncher = Resolve-WinPeLauncherPath
+if ([string]::IsNullOrWhiteSpace($winPeLauncher)) {
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'winpe-missing'; Refusal = "WinPE launcher script not found." })
+    throw "WinPE launcher script winpe-launch.cmd not found."
+}
+
+# SHOULD-FIX-5: Pre-check TEMP free space before erasing USB when ExportAndSplitEsd is required.
+if ($plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::ExportAndSplitEsd) {
+    $tempRoot = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($env:TEMP))
+    $di = New-Object IO.DriveInfo($tempRoot)
+    $needBytes = [uint64]$isoInfo.InstallImageBytes + (1GB)
+    if ([uint64]$di.AvailableFreeSpace -lt $needBytes) {
+        $msg = "Insufficient free space on TEMP drive $tempRoot for ESD export (need $([Math]::Round($needBytes / 1GB, 1)) GiB)."
+        Write-Host "REFUSED: $msg"
+        Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'temp-space'; Refusal = $msg })
+        exit 3
+    }
 }
 
 # TOCTOU identity re-verify right before Clear-Disk.
 $freshDisk = @(Get-AllDisks) | Where-Object { $_.DiskNumber -eq $DiskNumber } | Select-Object -First 1
 $mismatch = $null
 if (-not [AmdgpuWddm.NagiUsbDiskPolicy]::VerifyDiskUnchanged($targetDisk, $freshDisk, [ref]$mismatch)) {
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'disk-toctou'; Refusal = "TOCTOU safety refusal before erase: $mismatch" })
     throw "TOCTOU safety refusal before erase: $mismatch"
 }
 $recheck = [AmdgpuWddm.NagiUsbDiskPolicy]::ValidateTarget($freshDisk, [bool]$AllowLargeUsb)
 if (-not $recheck.Ok) {
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = $recheck.RefusalCode; Refusal = $recheck.Refusal })
     throw "Pre-erase validation refusal: $($recheck.Refusal)"
 }
 
-# Format USB stick: MBR type 0x0C FAT32 LBA capped at min(diskSize, 32 GiB).
+# BLOCKER-2: Guard Clear-Disk on RAW disks; use -UseMaximumSize on sticks < 32 GiB and 32 GiB - 1 MiB on >= 32 GiB.
 Write-Host "Erasing and formatting Disk $DiskNumber (MBR FAT32 LBA)..."
 if ($null -ne $TestHooks -and $TestHooks.ContainsKey('FormatUsb')) {
     $usbRoot = & $TestHooks['FormatUsb'] $freshDisk $plan
 } else {
-    Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop
-    Initialize-Disk -Number $DiskNumber -PartitionStyle MBR -ErrorAction Stop
-    $partSizeBytes = $plan.Fat32PartitionBytes
-    if ($partSizeBytes -ge [AmdgpuWddm.NagiUsbConstants]::MaxFat32PartitionBytes) {
-        # Keep 1 MiB below 32 GiB exact ceiling for Windows FAT32 formatter compatibility.
-        $partSizeBytes = [AmdgpuWddm.NagiUsbConstants]::MaxFat32PartitionBytes - (1MB)
+    if ($freshDisk.PartitionStyle -ine 'RAW') {
+        Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop
     }
-    $part = New-Partition -DiskNumber $DiskNumber -Size $partSizeBytes -MbrType FAT32 -IsActive -AssignDriveLetter -ErrorAction Stop
+    Initialize-Disk -Number $DiskNumber -PartitionStyle MBR -ErrorAction Stop
+    if ($plan.UseMaximumSize) {
+        $part = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -MbrType FAT32 -IsActive -AssignDriveLetter -ErrorAction Stop
+    } else {
+        $part = New-Partition -DiskNumber $DiskNumber -Size $plan.FormatPartitionBytes -MbrType FAT32 -IsActive -AssignDriveLetter -ErrorAction Stop
+    }
     Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel ([AmdgpuWddm.NagiUsbConstants]::UsbVolumeLabel) -Confirm:$false -ErrorAction Stop | Out-Null
     $usbRoot = "$($part.DriveLetter):\"
 }
 
-# Mount ISO and copy files onto the FAT32 USB volume.
-$mountedLive = $false
+# Mount ISO (tracking whether we mounted it) and copy files onto the FAT32 USB volume.
+$mountedByUsLive = $false
+$isoFullLive = (Resolve-Path -LiteralPath $IsoPath).Path
 $isoRoot = ''
 try {
-    if (Test-Path -LiteralPath $IsoPath -PathType Container) {
-        $isoRoot = (Resolve-Path -LiteralPath $IsoPath).Path
+    if (Test-Path -LiteralPath $isoFullLive -PathType Container) {
+        $isoRoot = $isoFullLive
     } else {
-        $img = Mount-DiskImage -ImagePath (Resolve-Path -LiteralPath $IsoPath).Path -PassThru -ErrorAction Stop
-        $mountedLive = $true
-        $vol = ($img | Get-Volume | Select-Object -First 1)
-        $isoRoot = "$($vol.DriveLetter):\"
+        $mLive = Mount-IsoTracked $isoFullLive
+        $isoRoot = $mLive.Root
+        $mountedByUsLive = $mLive.MountedByUs
     }
 
     Write-Host "Copying ISO files to $usbRoot ..."
     $excludeInstall = ($plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::SplitWim -or
                        $plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::ExportAndSplitEsd)
-    $rcArgs = @($isoRoot.TrimEnd('\'), $usbRoot.TrimEnd('\'), '/E', '/R:1', '/W:1', '/NFL', '/NDL', '/NP')
+    # MUST-FIX-5: Use 'X:\.' instead of bare 'X:' for robocopy so root is always copied, never per-drive CWD.
+    $rcArgs = @((Format-RobocopyPath $isoRoot), (Format-RobocopyPath $usbRoot), '/E', '/R:1', '/W:1', '/NFL', '/NDL', '/NP')
     if ($excludeInstall) { $rcArgs += @('/XF', 'install.wim', 'install.esd') }
     & robocopy.exe @rcArgs | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy ISO copy failed (exit $LASTEXITCODE)" }
@@ -461,7 +556,7 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($PackageDir) -and (Test-Path -LiteralPath $PackageDir -PathType Container)) {
         $dstPkg = Join-Path $usbRoot 'nagi-usb\amdgpu-wddm-setup'
         New-Item -ItemType Directory -Force -Path $dstPkg | Out-Null
-        & robocopy.exe $PackageDir.TrimEnd('\') $dstPkg.TrimEnd('\') /E /R:1 /W:1 /NFL /NDL /NP | Out-Null
+        & robocopy.exe (Format-RobocopyPath $PackageDir) (Format-RobocopyPath $dstPkg) /E /R:1 /W:1 /NFL /NDL /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy driver package copy failed (exit $LASTEXITCODE)" }
     }
 
@@ -469,7 +564,7 @@ try {
     Write-JsonOut ([pscustomobject]@{ Ok = $true; UsbRoot = $usbRoot; DiskNumber = $DiskNumber })
     exit 0
 } finally {
-    if ($mountedLive) {
-        Dismount-DiskImage -ImagePath (Resolve-Path -LiteralPath $IsoPath).Path -ErrorAction SilentlyContinue | Out-Null
+    if ($mountedByUsLive) {
+        Dismount-DiskImage -ImagePath $isoFullLive -ErrorAction SilentlyContinue | Out-Null
     }
 }

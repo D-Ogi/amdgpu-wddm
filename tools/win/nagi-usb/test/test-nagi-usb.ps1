@@ -40,7 +40,7 @@ if (-not [string]::IsNullOrWhiteSpace($RealKitDir) -and (Test-Path -LiteralPath 
 & $testExe @testArgs 2>&1 | ForEach-Object { Write-Host "  $_" }
 if ($LASTEXITCODE -ne 0) { throw "NagiUsbTests.exe failed ($LASTEXITCODE)" }
 
-# 2. Run New-NagiUsb.ps1 under Windows PowerShell 5.1 with offline injected hooks (-ListUsb, -InspectIso, -DryRun, Home refusal).
+# 2. Run New-NagiUsb.ps1 under Windows PowerShell 5.1 with offline injected hooks.
 $ps51 = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
 $psDriver = Join-Path $Out 'run-ps51-cli-tests.ps1'
 $kitFixtureDir = Join-Path $tmpDir 'kit-ok'
@@ -52,11 +52,11 @@ $driverBody = @"
 `$ErrorActionPreference = 'Stop'
 Add-Type -Path @('$efiStageCs', '$nagiUsbCs') -ReferencedAssemblies @('System.Core', 'System.Security')
 
-function Make-Disk([int]`$n, [string]`$bus, [uint64]`$gib, [bool]`$os) {
+function Make-Disk([int]`$n, [string]`$bus, [uint64]`$gib, [bool]`$os, [string]`$style = 'MBR') {
     `$d = New-Object AmdgpuWddm.NagiUsbDiskInfo
     `$d.DiskNumber = `$n; `$d.FriendlyName = "TestDisk-`$n"; `$d.BusType = `$bus
     `$d.SizeBytes = `$gib * [AmdgpuWddm.NagiUsbConstants]::GiB
-    `$d.UniqueId = "UID-`$n"; `$d.SerialNumber = "SN-`$n"; `$d.IsOsDisk = `$os
+    `$d.UniqueId = "UID-`$n"; `$d.SerialNumber = "SN-`$n"; `$d.IsOsDisk = `$os; `$d.PartitionStyle = `$style
     return `$d
 }
 
@@ -88,7 +88,8 @@ function Make-Iso([string[]]`$editions, [bool]`$trusted, [uint64]`$bytes) {
         return @(
             (Make-Disk 0 'NVMe' 512 `$true),
             (Make-Disk 2 'USB' 64 `$false),
-            (Make-Disk 3 'USB' 8 `$false)
+            (Make-Disk 3 'USB' 8 `$false),
+            (Make-Disk 4 'USB' 16 `$false 'RAW')
         )
     }
     InspectIso = { param(`$p, `$db) Make-Iso @('Windows 11 Home', 'Windows 11 Pro') `$true (5GB) }
@@ -99,9 +100,10 @@ function Make-Iso([string[]]`$editions, [bool]`$trusted, [uint64]`$bytes) {
 & '$cliScript' -ListUsb -JsonOut `$listJson -TestHooks `$hooks | Out-Null
 if (`$LASTEXITCODE -ne 0) { throw "CLI -ListUsb failed (`$LASTEXITCODE)" }
 `$listObj = Get-Content -LiteralPath `$listJson -Raw | ConvertFrom-Json
-if (`$listObj.Count -ne 2) { throw "CLI -ListUsb expected 2 USB disks, got `$(`$listObj.Count)" }
-if (-not `$listObj[0].Eligible -or `$listObj[1].Eligible) { throw "CLI -ListUsb eligibility mismatch" }
-Write-Host "PS5.1 CLI -ListUsb: PASS (2 USB disks, 64 GB OK / 8 GB refused)"
+if (`$listObj.Count -ne 3) { throw "CLI -ListUsb expected 3 USB disks, got `$(`$listObj.Count)" }
+if (-not `$listObj[0].Eligible -or `$listObj[1].Eligible -or -not `$listObj[2].Eligible) { throw "CLI -ListUsb eligibility mismatch" }
+if (-not `$listObj[2].UseMaximumSize) { throw "CLI -ListUsb 16 GiB RAW disk should report UseMaximumSize=true" }
+Write-Host "PS5.1 CLI -ListUsb: PASS (3 USB disks: 64 GB OK, 8 GB refused, 16 GB RAW UseMaximumSize=true)"
 
 # Test B: -InspectIso
 `$isoJson = Join-Path '$Out' 'cli-iso.json'
@@ -111,15 +113,34 @@ if (`$LASTEXITCODE -ne 0) { throw "CLI -InspectIso failed (`$LASTEXITCODE)" }
 if (`$isoObj.ImageCopyMode -ne 'SplitWim') { throw "CLI -InspectIso expected SplitWim, got `$(`$isoObj.ImageCopyMode)" }
 Write-Host "PS5.1 CLI -InspectIso: PASS (SplitWim, Pro supported, Home refused)"
 
-# Test C: -DryRun positive control on 64 GB USB
+# Test C: -DryRun positive control on 64 GB USB with matching cross-UAC expected identity
 `$dryJson = Join-Path '$Out' 'cli-dry.json'
-& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$dryJson -TestHooks `$hooks | Out-Null
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' ``
+    -ExpectedUniqueId 'UID-2' -ExpectedSerial 'SN-2' -ExpectedSizeBytes (64GB) -ExpectedFriendlyName 'TestDisk-2' ``
+    -DryRun -JsonOut `$dryJson -TestHooks `$hooks | Out-Null
 if (`$LASTEXITCODE -ne 0) { throw "CLI -DryRun positive failed (`$LASTEXITCODE)" }
 `$dryObj = Get-Content -LiteralPath `$dryJson -Raw | ConvertFrom-Json
-if (-not `$dryObj.Ok -or `$dryObj.Fat32PartitionBytes -ne (32GB) -or `$dryObj.ImageCopyMode -ne 'SplitWim') {
+if (-not `$dryObj.Ok -or `$dryObj.Fat32PartitionBytes -ne (32GB) -or `$dryObj.UseMaximumSize -or `$dryObj.ImageCopyMode -ne 'SplitWim') {
     throw "CLI -DryRun plan mismatch"
 }
-Write-Host "PS5.1 CLI -DryRun (64 GB USB): PASS (32 GiB FAT32 cap, SplitWim)"
+Write-Host "PS5.1 CLI -DryRun (64 GB USB + cross-UAC identity): PASS"
+
+# Test C2: MUST-FIX-1 cross-UAC TOCTOU negative control (changed UniqueId -> exit 3 disk-toctou)
+`$toctouJson = Join-Path '$Out' 'cli-toctou.json'
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' ``
+    -ExpectedUniqueId 'WRONG-UID-999' -DryRun -JsonOut `$toctouJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 3) { throw "CLI -DryRun TOCTOU expected exit 3, got `$LASTEXITCODE" }
+`$toctouObj = Get-Content -LiteralPath `$toctouJson -Raw | ConvertFrom-Json
+if (`$toctouObj.RefusalCode -ne 'disk-toctou') { throw "CLI TOCTOU refusal code mismatch: `$(`$toctouObj.RefusalCode)" }
+Write-Host "PS5.1 CLI -DryRun (cross-UAC TOCTOU mismatch): PASS (refused with exit 3, disk-toctou)"
+
+# Test C3: BLOCKER-2 16 GiB RAW USB stick plans UseMaximumSize=true
+`$rawJson = Join-Path '$Out' 'cli-raw16.json'
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 4 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$rawJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 0) { throw "CLI -DryRun 16 GiB RAW failed (`$LASTEXITCODE)" }
+`$rawObj = Get-Content -LiteralPath `$rawJson -Raw | ConvertFrom-Json
+if (-not `$rawObj.Ok -or -not `$rawObj.UseMaximumSize) { throw "CLI 16 GiB RAW should set UseMaximumSize=true" }
+Write-Host "PS5.1 CLI -DryRun (16 GiB RAW USB): PASS (UseMaximumSize=true)"
 
 # Test D: -DryRun negative control on NVMe Disk 0 -> must exit 3 (refused)
 `$nvmeJson = Join-Path '$Out' 'cli-nvme.json'

@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* Pure testable core of nagi-winpe.exe: edition CKS filter, fixed-disk filter, diskpart/dism/bcdboot/bcdedit
- * command builders, FIPS 180-4 SHA-256, and nagi-usb.json manifest verifier. Zero Win32 GUI/WMI dependencies. */
+/* Pure testable core of nagi-winpe.exe: strict parsers, fail-closed edition CKS filter, fixed-internal bus
+ * allowlist, diskpart/dism/bcdboot/live-bcdedit command builders, FIPS 180-4 SHA-256, and nagi-usb.json verifier. */
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS 1
 #endif
 #include "nagi-winpe.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -154,19 +156,22 @@ void nagi_sha256_buffer(const uint8_t *data, size_t len, char out_hex[65])
     sha256_final_hex(&ctx, out_hex);
 }
 
-int nagi_sha256_file(const char *path, char out_hex[65])
+int nagi_sha256_file_ex(const char *path, char out_hex[65], uint64_t *out_bytes)
 {
     FILE *fp;
     struct sha256_ctx ctx;
     uint8_t buf[16384];
+    uint64_t total = 0;
     size_t n;
 
+    if (out_bytes != NULL) *out_bytes = 0;
     if (path == NULL || out_hex == NULL) return 0;
     fp = fopen(path, "rb");
     if (fp == NULL) return 0;
     sha256_init(&ctx);
     while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
         sha256_update(&ctx, buf, n);
+        total += (uint64_t)n;
     }
     if (ferror(fp)) {
         fclose(fp);
@@ -174,10 +179,55 @@ int nagi_sha256_file(const char *path, char out_hex[65])
     }
     fclose(fp);
     sha256_final_hex(&ctx, out_hex);
+    if (out_bytes != NULL) *out_bytes = total;
     return 1;
 }
 
-/* ---- Policies -------------------------------------------------------------------------------------------------- */
+int nagi_sha256_file(const char *path, char out_hex[65])
+{
+    return nagi_sha256_file_ex(path, out_hex, NULL);
+}
+
+/* ---- Strict Input Parsers (BLOCKER-3, MUST-FIX-5) -------------------------------------------------------------- */
+
+int nagi_parse_nonneg_int(const char *s, int *out_val)
+{
+    const char *p = s;
+    char *end = NULL;
+    long v;
+
+    if (out_val != NULL) *out_val = -1;
+    if (s == NULL) return 0;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p == '\0' || *p < '0' || *p > '9') return 0;
+
+    errno = 0;
+    v = strtol(p, &end, 10);
+    if (errno == ERANGE || end == p || v < 0L || v > (long)INT_MAX) return 0;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
+    if (*end != '\0') return 0;
+    if (out_val != NULL) *out_val = (int)v;
+    return 1;
+}
+
+int nagi_is_exact_yes(const char *s)
+{
+    const char *p = s;
+    if (s == NULL) return 0;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (strncmp(p, "YES", 3) != 0) return 0;
+    p += 3;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return *p == '\0';
+}
+
+int nagi_is_valid_drive_arg(const char *s)
+{
+    if (s == NULL) return 0;
+    return isalpha((unsigned char)s[0]) && s[1] == ':' && s[2] == '\0';
+}
+
+/* ---- Policies (BLOCKER-5, MUST-FIX-2) -------------------------------------------------------------------------- */
 
 static int has_token(const char *lower, const char *token)
 {
@@ -192,19 +242,23 @@ static int has_token(const char *lower, const char *token)
     return 0;
 }
 
-int nagi_is_cks_supported_edition(const char *edition_name, unsigned build_number, char *reason, size_t reason_cap)
+int nagi_is_cks_supported_edition_ex(const char *edition_name, const char *edition_id, unsigned build_number, char *reason, size_t reason_cap)
 {
-    char lower[256];
+    char combined[384];
+    char lower[384];
     size_t i, n;
+    int has_name = (edition_name != NULL && edition_name[0] != '\0');
+    int has_id = (edition_id != NULL && edition_id[0] != '\0');
 
     set_msg(reason, reason_cap, "");
-    if (edition_name == NULL || edition_name[0] == '\0') {
+    if (!has_name && !has_id) {
         set_msg(reason, reason_cap, "edition name is empty");
         return 0;
     }
-    n = strlen(edition_name);
+    snprintf(combined, sizeof(combined), "%s %s", has_id ? edition_id : "", has_name ? edition_name : "");
+    n = strlen(combined);
     if (n >= sizeof(lower)) n = sizeof(lower) - 1;
-    for (i = 0; i < n; i++) lower[i] = (char)tolower((unsigned char)edition_name[i]);
+    for (i = 0; i < n; i++) lower[i] = (char)tolower((unsigned char)combined[i]);
     lower[n] = '\0';
 
     if (has_token(lower, "home") ||
@@ -216,11 +270,18 @@ int nagi_is_cks_supported_edition(const char *edition_name, unsigned build_numbe
         return 0;
     }
 
-    if (build_number > 0u && build_number < NAGI_MIN_WINDOWS_BUILD) {
+    /* BLOCKER-5: Fail CLOSED when build number is missing (0) or older than Windows 11 24H2 (26100). */
+    if (build_number < NAGI_MIN_WINDOWS_BUILD) {
         if (reason != NULL && reason_cap > 0) {
-            snprintf(reason, reason_cap,
-                     "Windows build %u is older than Windows 11 24H2 (build 26100). %s",
-                     build_number, kHomeRefusal);
+            if (build_number == 0u) {
+                snprintf(reason, reason_cap,
+                         "Windows build number could not be verified (requires Windows 11 24H2 build 26100 or newer). %s",
+                         kHomeRefusal);
+            } else {
+                snprintf(reason, reason_cap,
+                         "Windows build %u is older than Windows 11 24H2 (build 26100). %s",
+                         build_number, kHomeRefusal);
+            }
         }
         return 0;
     }
@@ -237,6 +298,21 @@ int nagi_is_cks_supported_edition(const char *edition_name, unsigned build_numbe
     return 0;
 }
 
+int nagi_is_cks_supported_edition(const char *edition_name, unsigned build_number, char *reason, size_t reason_cap)
+{
+    return nagi_is_cks_supported_edition_ex(edition_name, NULL, build_number, reason, reason_cap);
+}
+
+static int is_allowed_fixed_internal_bus(uint32_t bus_type)
+{
+    return bus_type == NAGI_BUS_NVME ||
+           bus_type == NAGI_BUS_SATA ||
+           bus_type == NAGI_BUS_SAS ||
+           bus_type == NAGI_BUS_ATA ||
+           bus_type == NAGI_BUS_SCSI ||
+           bus_type == NAGI_BUS_RAID;
+}
+
 int nagi_is_eligible_target_disk(const struct nagi_disk_info *disk, char *reason, size_t reason_cap)
 {
     uint64_t min_bytes = NAGI_MIN_TARGET_DISK_GIB * 1024ULL * 1024ULL * 1024ULL;
@@ -246,7 +322,11 @@ int nagi_is_eligible_target_disk(const struct nagi_disk_info *disk, char *reason
         set_msg(reason, reason_cap, "invalid disk descriptor");
         return 0;
     }
-    if (disk->is_usb || disk->bus_type == 7u) {
+    if (!disk->property_ok) {
+        set_msg(reason, reason_cap, "storage bus property query failed (fail closed)");
+        return 0;
+    }
+    if (disk->is_usb || disk->bus_type == NAGI_BUS_USB) {
         set_msg(reason, reason_cap, "USB disk is excluded as a Windows installation target");
         return 0;
     }
@@ -258,8 +338,39 @@ int nagi_is_eligible_target_disk(const struct nagi_disk_info *disk, char *reason
         set_msg(reason, reason_cap, "installer source disk is excluded");
         return 0;
     }
+    if (!is_allowed_fixed_internal_bus(disk->bus_type)) {
+        set_msg(reason, reason_cap, "bus type is not on the fixed internal disk allowlist");
+        return 0;
+    }
     if (disk->size_bytes < min_bytes) {
         set_msg(reason, reason_cap, "disk is smaller than 16 GiB");
+        return 0;
+    }
+    return 1;
+}
+
+int nagi_disk_identity_matches(const struct nagi_disk_info *expected, const struct nagi_disk_info *current, char *reason, size_t reason_cap)
+{
+    set_msg(reason, reason_cap, "");
+    if (expected == NULL || current == NULL) {
+        set_msg(reason, reason_cap, "disk identity snapshot is missing");
+        return 0;
+    }
+    if (!nagi_is_eligible_target_disk(current, reason, reason_cap)) return 0;
+    if (expected->disk_number != current->disk_number) {
+        set_msg(reason, reason_cap, "disk number changed before partition");
+        return 0;
+    }
+    if (expected->bus_type != current->bus_type) {
+        set_msg(reason, reason_cap, "disk bus type changed before partition");
+        return 0;
+    }
+    if (expected->size_bytes != current->size_bytes) {
+        set_msg(reason, reason_cap, "disk size changed before partition");
+        return 0;
+    }
+    if (strcmp(expected->model, current->model) != 0) {
+        set_msg(reason, reason_cap, "disk model changed before partition");
         return 0;
     }
     return 1;
@@ -272,7 +383,6 @@ static int is_hex_digit(char c)
 
 int nagi_is_valid_cks_policy_name(const char *name)
 {
-    /* {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}.cip (42 chars) */
     size_t i;
     if (name == NULL || strlen(name) != 42u) return 0;
     if (name[0] != '{' || name[37] != '}') return 0;
@@ -287,30 +397,66 @@ int nagi_is_valid_cks_policy_name(const char *name)
     return 1;
 }
 
+/* ---- Free Drive Letter Chooser (SHOULD-FIX-3) ------------------------------------------------------------------ */
+
+static int letter_free(uint32_t used_mask, char letter)
+{
+    int idx = toupper((unsigned char)letter) - 'A';
+    if (idx < 0 || idx >= 26) return 0;
+    return (used_mask & (1u << idx)) == 0u;
+}
+
+int nagi_pick_drive_letters(uint32_t used_mask, char *out_esp, char *out_win)
+{
+    static const char kEspPrefs[] = "STUVYZRQPONMLKJIHGFEDC";
+    static const char kWinPrefs[] = "WVRQPONMLKJIHGFEDCTUYZ";
+    char esp = 0, win = 0;
+    size_t i;
+
+    if (out_esp == NULL || out_win == NULL) return 0;
+    for (i = 0; kEspPrefs[i] != '\0'; i++) {
+        if (letter_free(used_mask, kEspPrefs[i])) { esp = kEspPrefs[i]; break; }
+    }
+    if (esp == 0) return 0;
+    for (i = 0; kWinPrefs[i] != '\0'; i++) {
+        if (kWinPrefs[i] != esp && letter_free(used_mask, kWinPrefs[i])) { win = kWinPrefs[i]; break; }
+    }
+    if (win == 0) return 0;
+    *out_esp = esp;
+    *out_win = win;
+    return 1;
+}
+
 /* ---- Command & Script Builders --------------------------------------------------------------------------------- */
 
-int nagi_build_diskpart_script(int disk_number, char *out, size_t out_cap)
+int nagi_build_diskpart_script(int disk_number, char esp_letter, char win_letter, char *out, size_t out_cap)
 {
     int written;
-    if (disk_number < 0 || out == NULL || out_cap == 0) return 0;
+    if (disk_number < 0 || !isalpha((unsigned char)esp_letter) || !isalpha((unsigned char)win_letter) ||
+        toupper((unsigned char)esp_letter) == toupper((unsigned char)win_letter) ||
+        out == NULL || out_cap == 0) {
+        return 0;
+    }
     written = snprintf(out, out_cap,
         "select disk %d\r\n"
         "clean\r\n"
         "convert gpt\r\n"
         "create partition efi size=300\r\n"
         "format quick fs=fat32 label=\"System\"\r\n"
-        "assign letter=S\r\n"
+        "assign letter=%c\r\n"
         "create partition msr size=16\r\n"
         "create partition primary\r\n"
         "shrink minimum=1024\r\n"
         "format quick fs=ntfs label=\"Windows\"\r\n"
-        "assign letter=W\r\n"
+        "assign letter=%c\r\n"
         "create partition primary\r\n"
         "format quick fs=ntfs label=\"Recovery\"\r\n"
         "set id=\"de94bba4-06d1-4270-a16a-bfd50179d6ac\"\r\n"
         "gpt attributes=0x8000000000000001\r\n"
         "exit\r\n",
-        disk_number);
+        disk_number,
+        (char)toupper((unsigned char)esp_letter),
+        (char)toupper((unsigned char)win_letter));
     return written > 0 && (size_t)written < out_cap;
 }
 
@@ -338,43 +484,36 @@ int nagi_build_bcdboot_cmd(const char *win_dir, const char *esp_letter, char *ou
     return written > 0 && (size_t)written < out_cap;
 }
 
-int nagi_build_bcdedit_copy_cmd(const char *bcd_store, char *out, size_t out_cap)
+/* BLOCKER-1: Live UEFI firmware BCD commands without /store ({fwbootmgr} exists only in live firmware store). */
+int nagi_build_bcdedit_copy_cmd(char *out, size_t out_cap)
 {
     int written;
-    if (bcd_store == NULL || out == NULL || out_cap == 0) return 0;
-    written = snprintf(out, out_cap,
-        "bcdedit.exe /store \"%s\" /copy {bootmgr} /d \"%s\"",
-        bcd_store, NAGI_STAGE_BOOT_DESC);
+    if (out == NULL || out_cap == 0) return 0;
+    written = snprintf(out, out_cap, "bcdedit.exe /copy {bootmgr} /d \"%s\"", NAGI_STAGE_BOOT_DESC);
     return written > 0 && (size_t)written < out_cap;
 }
 
-int nagi_build_bcdedit_set_device_cmd(const char *bcd_store, const char *guid, const char *esp_letter, char *out, size_t out_cap)
+int nagi_build_bcdedit_set_device_cmd(const char *guid, const char *esp_letter, char *out, size_t out_cap)
 {
     int written;
-    if (bcd_store == NULL || guid == NULL || esp_letter == NULL || out == NULL || out_cap == 0) return 0;
-    written = snprintf(out, out_cap,
-        "bcdedit.exe /store \"%s\" /set %s device partition=%s",
-        bcd_store, guid, esp_letter);
+    if (guid == NULL || esp_letter == NULL || out == NULL || out_cap == 0) return 0;
+    written = snprintf(out, out_cap, "bcdedit.exe /set %s device partition=%s", guid, esp_letter);
     return written > 0 && (size_t)written < out_cap;
 }
 
-int nagi_build_bcdedit_set_path_cmd(const char *bcd_store, const char *guid, char *out, size_t out_cap)
+int nagi_build_bcdedit_set_path_cmd(const char *guid, char *out, size_t out_cap)
 {
     int written;
-    if (bcd_store == NULL || guid == NULL || out == NULL || out_cap == 0) return 0;
-    written = snprintf(out, out_cap,
-        "bcdedit.exe /store \"%s\" /set %s path %s",
-        bcd_store, guid, NAGI_STAGE_EFI_PATH);
+    if (guid == NULL || out == NULL || out_cap == 0) return 0;
+    written = snprintf(out, out_cap, "bcdedit.exe /set %s path %s", guid, NAGI_STAGE_EFI_PATH);
     return written > 0 && (size_t)written < out_cap;
 }
 
-int nagi_build_bcdedit_displayorder_cmd(const char *bcd_store, const char *guid, char *out, size_t out_cap)
+int nagi_build_bcdedit_displayorder_cmd(const char *guid, char *out, size_t out_cap)
 {
     int written;
-    if (bcd_store == NULL || guid == NULL || out == NULL || out_cap == 0) return 0;
-    written = snprintf(out, out_cap,
-        "bcdedit.exe /store \"%s\" /set {fwbootmgr} displayorder %s /addfirst",
-        bcd_store, guid);
+    if (guid == NULL || out == NULL || out_cap == 0) return 0;
+    written = snprintf(out, out_cap, "bcdedit.exe /set {fwbootmgr} displayorder %s /addfirst", guid);
     return written > 0 && (size_t)written < out_cap;
 }
 
@@ -419,7 +558,7 @@ int nagi_build_desktop_cmd_text(char *out, size_t out_cap)
     return written > 0 && (size_t)written < out_cap;
 }
 
-/* ---- DISM /Get-WimInfo Parser ---------------------------------------------------------------------------------- */
+/* ---- DISM /English /Get-WimInfo Parsers (BLOCKER-5) ------------------------------------------------------------ */
 
 static void trim_inplace(char *s)
 {
@@ -468,8 +607,8 @@ size_t nagi_parse_dism_wim_info(const char *dism_output, struct nagi_edition_inf
             trim_inplace(val);
 
             if (strcmp(key, "Index") == 0) {
-                int idx = atoi(val);
-                if (idx > 0 && count < max_editions) {
+                int idx = -1;
+                if (nagi_parse_nonneg_int(val, &idx) && idx > 0 && count < max_editions) {
                     cur = (int)count++;
                     memset(&out_editions[cur], 0, sizeof(out_editions[cur]));
                     out_editions[cur].index = idx;
@@ -480,6 +619,8 @@ size_t nagi_parse_dism_wim_info(const char *dism_output, struct nagi_edition_inf
                 snprintf(out_editions[cur].name, sizeof(out_editions[cur].name), "%s", val);
             } else if (cur >= 0 && strcmp(key, "Description") == 0) {
                 snprintf(out_editions[cur].description, sizeof(out_editions[cur].description), "%s", val);
+            } else if (cur >= 0 && strcmp(key, "Edition") == 0) {
+                snprintf(out_editions[cur].edition_id, sizeof(out_editions[cur].edition_id), "%s", val);
             } else if (cur >= 0 && strcmp(key, "Version") == 0) {
                 unsigned maj = 0, min = 0, bld = 0;
                 if (sscanf(val, "%u.%u.%u", &maj, &min, &bld) == 3) {
@@ -490,8 +631,9 @@ size_t nagi_parse_dism_wim_info(const char *dism_output, struct nagi_edition_inf
     }
 
     for (size_t i = 0; i < count; i++) {
-        out_editions[i].cks_supported = nagi_is_cks_supported_edition(
+        out_editions[i].cks_supported = nagi_is_cks_supported_edition_ex(
             out_editions[i].name,
+            out_editions[i].edition_id,
             out_editions[i].build_number,
             out_editions[i].refusal,
             sizeof(out_editions[i].refusal));
@@ -499,7 +641,61 @@ size_t nagi_parse_dism_wim_info(const char *dism_output, struct nagi_edition_inf
     return count;
 }
 
-/* ---- Manifest JSON Parser & Directory Verifier ----------------------------------------------------------------- */
+int nagi_parse_dism_index_details(const char *dism_idx_output, struct nagi_edition_info *edition)
+{
+    const char *p = dism_idx_output;
+    int got_version = 0;
+
+    if (dism_idx_output == NULL || edition == NULL) return 0;
+    while (*p != '\0') {
+        char line[512];
+        size_t len = 0;
+        const char *colon;
+
+        while (*p != '\0' && *p != '\n') {
+            if (len + 1u < sizeof(line)) line[len++] = *p;
+            p++;
+        }
+        if (*p == '\n') p++;
+        line[len] = '\0';
+        trim_inplace(line);
+        if (line[0] == '\0') continue;
+
+        colon = strchr(line, ':');
+        if (colon == NULL) continue;
+        {
+            char key[64];
+            char val[384];
+            size_t klen = (size_t)(colon - line);
+            if (klen >= sizeof(key)) klen = sizeof(key) - 1;
+            memcpy(key, line, klen);
+            key[klen] = '\0';
+            trim_inplace(key);
+            snprintf(val, sizeof(val), "%s", colon + 1);
+            trim_inplace(val);
+
+            if (strcmp(key, "Version") == 0) {
+                unsigned maj = 0, min = 0, bld = 0;
+                if (sscanf(val, "%u.%u.%u", &maj, &min, &bld) == 3) {
+                    edition->build_number = bld;
+                    got_version = 1;
+                }
+            } else if (strcmp(key, "Edition") == 0) {
+                snprintf(edition->edition_id, sizeof(edition->edition_id), "%s", val);
+            }
+        }
+    }
+
+    edition->cks_supported = nagi_is_cks_supported_edition_ex(
+        edition->name,
+        edition->edition_id,
+        edition->build_number,
+        edition->refusal,
+        sizeof(edition->refusal));
+    return got_version;
+}
+
+/* ---- Manifest JSON Parser & Directory Verifier (SHOULD-FIX-2) -------------------------------------------------- */
 
 static int extract_json_string(const char *start, const char *end, const char *key, char *out, size_t out_cap)
 {
@@ -659,8 +855,21 @@ int nagi_parse_manifest_json(const char *json_text, struct nagi_manifest *out, c
     return 1;
 }
 
+static int manifest_has_file(const struct nagi_manifest *m, const char *name)
+{
+    size_t i;
+    for (i = 0; i < m->file_count; i++) {
+        if (strcmp(m->files[i].name, name) == 0) return 1;
+    }
+    return 0;
+}
+
+/* SHOULD-FIX-2: Require all 7 core EFI files + CKS .cip policy in manifest, and verify exact byte size + SHA-256. */
 int nagi_verify_manifest_directory(const char *efi_dir, const struct nagi_manifest *manifest, char *err, size_t err_cap)
 {
+    static const char *const kRequired[] = {
+        "bc250-stage.efi", "pk.esl", "kek.esl", "db.esl", "dbx.esl", "bc250-stage.cfg", "bc250-stage.json"
+    };
     size_t i;
 
     set_msg(err, err_cap, "");
@@ -668,15 +877,43 @@ int nagi_verify_manifest_directory(const char *efi_dir, const struct nagi_manife
         set_msg(err, err_cap, "invalid manifest verification arguments");
         return 0;
     }
+    for (i = 0; i < sizeof(kRequired) / sizeof(kRequired[0]); i++) {
+        if (!manifest_has_file(manifest, kRequired[i])) {
+            if (err != NULL && err_cap > 0) {
+                snprintf(err, err_cap, "manifest is missing required file entry: %s", kRequired[i]);
+            }
+            return 0;
+        }
+    }
+    if (!manifest_has_file(manifest, manifest->cks_policy)) {
+        if (err != NULL && err_cap > 0) {
+            snprintf(err, err_cap, "manifest is missing CKS policy entry: %s", manifest->cks_policy);
+        }
+        return 0;
+    }
+
     for (i = 0; i < manifest->file_count; i++) {
         char path[512];
         char actual_hex[65];
+        uint64_t actual_bytes = 0;
+        int n;
         const struct nagi_manifest_file *ent = &manifest->files[i];
 
-        snprintf(path, sizeof(path), "%s\\%s", efi_dir, ent->name);
-        if (!nagi_sha256_file(path, actual_hex)) {
+        n = snprintf(path, sizeof(path), "%s\\%s", efi_dir, ent->name);
+        if (n <= 0 || (size_t)n >= sizeof(path)) {
+            set_msg(err, err_cap, "staged file path exceeds buffer capacity");
+            return 0;
+        }
+        if (!nagi_sha256_file_ex(path, actual_hex, &actual_bytes)) {
             if (err != NULL && err_cap > 0) {
                 snprintf(err, err_cap, "missing or unreadable staged file: %s", ent->name);
+            }
+            return 0;
+        }
+        if (actual_bytes != ent->bytes) {
+            if (err != NULL && err_cap > 0) {
+                snprintf(err, err_cap, "byte length mismatch for %s (expected %llu, got %llu)",
+                         ent->name, (unsigned long long)ent->bytes, (unsigned long long)actual_bytes);
             }
             return 0;
         }

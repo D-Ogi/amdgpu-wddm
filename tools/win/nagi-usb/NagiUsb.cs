@@ -11,6 +11,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -37,17 +39,19 @@ namespace AmdgpuWddm
 
     public static class NagiUsbConstants
     {
-        public const ulong GiB = 1024UL * 1024UL * 1024UL;
-        public const ulong TiB = 1024UL * GiB;
+        public const ulong MiB = 1024UL * 1024UL;
+        public const ulong GiB = 1024UL * MiB;
         public const ulong MinDiskBytes = 12UL * GiB;
         public const ulong MaxFat32PartitionBytes = 32UL * GiB;
-        public const ulong DefaultMaxUsbBytes = 2UL * TiB;
+        public const ulong Fat32FormatCapBytes = (32UL * GiB) - MiB;
+        public const ulong DefaultMaxUsbBytes = 128UL * GiB;
         public const ulong Fat32MaxFileBytes = 4294967295UL;
         public const int SwmSplitChunkMb = 3800;
         public const int MinDbxEslBytes = 76;
         public const int MinSupportedBuild = 26100;
         public const byte MbrFat32LbaType = 0x0C;
 
+        public const string NestedSignatureOid = "1.3.6.1.4.1.311.2.4.1";
         public const string DefaultCksPolicyFileName = "{8DB63A71-EC1E-4EC2-B1CB-C1AA3FC32629}.cip";
         public const string UsbPayloadRelDir = "nagi-usb";
         public const string UsbEfiPayloadRelDir = @"nagi-usb\efi";
@@ -109,8 +113,11 @@ namespace AmdgpuWddm
     public sealed class NagiUsbDiskValidation
     {
         public bool Ok { get; set; }
+        public string RefusalCode { get; set; }
         public string Refusal { get; set; }
         public ulong Fat32PartitionBytes { get; set; }
+        public bool UseMaximumSize { get; set; }
+        public ulong FormatPartitionBytes { get; set; }
     }
 
     public static class NagiUsbDiskPolicy
@@ -122,51 +129,79 @@ namespace AmdgpuWddm
                 : NagiUsbConstants.MaxFat32PartitionBytes;
         }
 
+        // Sticks strictly under 32 GiB must use New-Partition -UseMaximumSize (MBR takes ~1 MiB alignment);
+        // sticks of 32 GiB or larger use 32 GiB - 1 MiB to stay within the Windows FAT32 formatter limit.
+        public static bool UseMaximumPartitionSize(ulong diskSizeBytes)
+        {
+            return diskSizeBytes < NagiUsbConstants.MaxFat32PartitionBytes;
+        }
+
+        public static ulong ComputeFormatPartitionBytes(ulong diskSizeBytes)
+        {
+            if (UseMaximumPartitionSize(diskSizeBytes)) return 0UL;
+            return NagiUsbConstants.Fat32FormatCapBytes;
+        }
+
         public static NagiUsbDiskValidation ValidateTarget(NagiUsbDiskInfo disk, bool allowLargeUsb)
         {
             var res = new NagiUsbDiskValidation();
             if (disk == null)
             {
+                res.RefusalCode = "disk-missing";
                 res.Refusal = "no target disk selected";
                 return res;
             }
             if (disk.DiskNumber < 0)
             {
+                res.RefusalCode = "disk-missing";
                 res.Refusal = "invalid physical disk number";
                 return res;
             }
             if (disk.IsSystem || disk.IsBoot || disk.IsOsDisk)
             {
+                res.RefusalCode = "disk-system";
                 res.Refusal = "refusing system, boot, or running OS disk (Disk " +
                     disk.DiskNumber.ToString(CultureInfo.InvariantCulture) + ")";
                 return res;
             }
             if (!string.Equals(disk.BusType, "USB", StringComparison.OrdinalIgnoreCase))
             {
+                res.RefusalCode = "disk-not-usb";
                 res.Refusal = "target disk BusType must be USB (found '" + (disk.BusType ?? "unknown") + "')";
+                return res;
+            }
+            if (disk.IsOffline)
+            {
+                res.RefusalCode = "disk-offline";
+                res.Refusal = "target USB disk is offline";
                 return res;
             }
             if (disk.IsReadOnly)
             {
+                res.RefusalCode = "disk-readonly";
                 res.Refusal = "target USB disk is read-only";
                 return res;
             }
             if (disk.SizeBytes < NagiUsbConstants.MinDiskBytes)
             {
+                res.RefusalCode = "disk-too-small";
                 res.Refusal = "target USB disk is smaller than 12 GiB";
                 return res;
             }
             if (disk.SizeBytes > NagiUsbConstants.DefaultMaxUsbBytes && !allowLargeUsb)
             {
-                res.Refusal = "target USB disk exceeds 2 TiB safety limit (pass -AllowLargeUsb to override)";
+                res.RefusalCode = "disk-too-large";
+                res.Refusal = "target USB disk exceeds 128 GiB safety limit (pass -AllowLargeUsb to override)";
                 return res;
             }
             res.Ok = true;
             res.Fat32PartitionBytes = ComputeFat32PartitionBytes(disk.SizeBytes);
+            res.UseMaximumSize = UseMaximumPartitionSize(disk.SizeBytes);
+            res.FormatPartitionBytes = ComputeFormatPartitionBytes(disk.SizeBytes);
             return res;
         }
 
-        // TOCTOU identity guard: re-verify disk identity immediately before Clear-Disk.
+        // TOCTOU identity guard: re-verify disk identity immediately before Clear-Disk (including cross-UAC handoff).
         public static bool VerifyDiskUnchanged(NagiUsbDiskInfo expected, NagiUsbDiskInfo current, out string mismatch)
         {
             mismatch = null;
@@ -207,9 +242,9 @@ namespace AmdgpuWddm
                 mismatch = "disk SerialNumber changed";
                 return false;
             }
-            if (current.IsSystem || current.IsBoot || current.IsOsDisk || current.IsReadOnly)
+            if (current.IsSystem || current.IsBoot || current.IsOsDisk || current.IsReadOnly || current.IsOffline)
             {
-                mismatch = "disk became system, boot, OS, or read-only before erase";
+                mismatch = "disk became system, boot, OS, read-only, or offline before erase";
                 return false;
             }
             return true;
@@ -219,7 +254,9 @@ namespace AmdgpuWddm
     public sealed class NagiUsbBootloaderTrustResult
     {
         public bool Signed { get; set; }
+        public bool IntegrityValid { get; set; }
         public bool TrustedByDb { get; set; }
+        public int NestedSignatureCount { get; set; }
         public string MatchedCertSha256 { get; set; }
         public List<string> ChainCertSha256 { get; set; }
         public int DbCertificateCount { get; set; }
@@ -231,11 +268,119 @@ namespace AmdgpuWddm
         }
     }
 
-    // Parses UEFI EFI_SIGNATURE_LIST (EFI_CERT_X509_GUID) buffers and verifies Authenticode signers against db.esl.
+    // Parses UEFI EFI_SIGNATURE_LIST (EFI_CERT_X509_GUID) buffers and verifies PE Authenticode integrity,
+    // primary + nested PKCS#7 signatures (OID 1.3.6.1.4.1.311.2.4.1), and signer chains against db.esl.
     public static class NagiUsbEslReader
     {
         const int EslHeaderBytes = 28;
         const int GuidBytes = 16;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct WinTrustFileInfo
+        {
+            public uint cbStruct;
+            public string pcwszFilePath;
+            public IntPtr hFile;
+            public IntPtr pgKnownSubject;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct WinTrustData
+        {
+            public uint cbStruct;
+            public IntPtr pPolicyCallbackData;
+            public IntPtr pSIPClientData;
+            public uint dwUIChoice;
+            public uint fdwRevocationChecks;
+            public uint dwUnionChoice;
+            public IntPtr pFile;
+            public uint dwStateAction;
+            public IntPtr hWVTStateData;
+            public IntPtr pwszURLReference;
+            public uint dwProvFlags;
+            public uint dwUIContext;
+            public IntPtr pSignatureSettings;
+        }
+
+        [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+        static extern uint WinVerifyTrust(IntPtr hWnd, ref Guid pgActionID, ref WinTrustData pWVTData);
+
+        static readonly Guid WinTrustActionGenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+
+        // Checks PE Authenticode file-hash and signature integrity via WinVerifyTrust (no network revocation).
+        // Untrusted-root / chaining statuses are allowed because UEFI db.esl (not Windows Root store) is the anchor;
+        // HashMismatch / bad digest / corrupt signature / unsigned files are strictly refused.
+        public static bool VerifyPeAuthenticodeIntegrity(string peFilePath, out string detail)
+        {
+            detail = null;
+            if (string.IsNullOrEmpty(peFilePath) || !File.Exists(peFilePath))
+            {
+                detail = "PE file not found";
+                return false;
+            }
+
+            var fileInfo = new WinTrustFileInfo
+            {
+                cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustFileInfo)),
+                pcwszFilePath = peFilePath,
+                hFile = IntPtr.Zero,
+                pgKnownSubject = IntPtr.Zero
+            };
+            IntPtr pFileInfo = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WinTrustFileInfo)));
+            try
+            {
+                Marshal.StructureToPtr(fileInfo, pFileInfo, false);
+                var data = new WinTrustData
+                {
+                    cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustData)),
+                    dwUIChoice = 2u,          // WTD_UI_NONE
+                    fdwRevocationChecks = 0u, // WTD_REVOKE_NONE
+                    dwUnionChoice = 1u,       // WTD_CHOICE_FILE
+                    pFile = pFileInfo,
+                    dwStateAction = 1u,       // WTD_STATEACTION_VERIFY
+                    dwProvFlags = 0x00001000u // WTD_CACHE_ONLY_URL_RETRIEVAL
+                };
+                Guid action = WinTrustActionGenericVerifyV2;
+                uint status = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                try
+                {
+                    if (status == 0u)
+                    {
+                        detail = "Authenticode digest and signature verified";
+                        return true;
+                    }
+                    // Allow chain-root/expiry statuses whose PE digest and cryptographic signature ARE valid;
+                    // UEFI db.esl enforces the actual trust anchor next.
+                    if (status == 0x800B0109u || // CERT_E_UNTRUSTEDROOT
+                        status == 0x800B010Au || // CERT_E_CHAINING
+                        status == 0x800B0101u || // CERT_E_EXPIRED
+                        status == 0x800B0110u || // CERT_E_WRONG_USAGE
+                        status == 0x800B010Du || // CERT_E_UNTRUSTEDTESTROOT
+                        status == 0x800B010Cu)   // CERT_E_REVOKED (offline cache)
+                    {
+                        detail = "Authenticode digest valid (trust anchor checked against db.esl)";
+                        return true;
+                    }
+                    if (status == 0x80096010u || status == 0x80091007u)
+                    {
+                        detail = "PE Authenticode HashMismatch (0x" + status.ToString("X8", CultureInfo.InvariantCulture) + ")";
+                        return false;
+                    }
+                    detail = "PE Authenticode verification failed (0x" + status.ToString("X8", CultureInfo.InvariantCulture) + ")";
+                    return false;
+                }
+                finally
+                {
+                    data.dwStateAction = 2u; // WTD_STATEACTION_CLOSE
+                    WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                }
+            }
+            finally
+            {
+                Marshal.DestroyStructure(pFileInfo, typeof(WinTrustFileInfo));
+                Marshal.FreeHGlobal(pFileInfo);
+            }
+        }
 
         public static List<byte[]> ExtractX509Certificates(byte[] eslBytes)
         {
@@ -313,68 +458,112 @@ namespace AmdgpuWddm
             return buf;
         }
 
-        // Extracts all X.509 certificates embedded in a PE file's Authenticode WIN_CERTIFICATE PKCS#7 blob.
-        public static List<byte[]> ExtractPeAuthenticodeCertificates(string peFilePath, out string detail)
+        // Extracts certificates from a PKCS#7 Authenticode blob AND all nested signatures (OID 1.3.6.1.4.1.311.2.4.1),
+        // verifying cryptographic signature integrity on every SignedCms via CheckSignature(true).
+        public static List<byte[]> ExtractAllSignerCertificatesFromPkcs7(
+            byte[] pkcs7,
+            out bool signatureValid,
+            out int nestedCount,
+            out string detail)
         {
+            signatureValid = false;
+            nestedCount = 0;
             detail = null;
             var result = new List<byte[]>();
-            if (string.IsNullOrEmpty(peFilePath) || !File.Exists(peFilePath))
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (pkcs7 == null || pkcs7.Length == 0)
             {
-                detail = "PE file not found";
+                detail = "PKCS#7 blob is empty";
                 return result;
             }
+            CollectCmsCertificatesRecursive(pkcs7, 0, result, seen, ref signatureValid, ref nestedCount, out detail);
+            return result;
+        }
 
-            byte[] pe = File.ReadAllBytes(peFilePath);
-            byte[] pkcs7 = TryReadPeSecurityPkcs7(pe);
-            if (pkcs7 != null && pkcs7.Length > 0)
-            {
-                try
-                {
-                    var cms = new SignedCms();
-                    cms.Decode(pkcs7);
-                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    for (int i = 0; i < cms.Certificates.Count; i++)
-                    {
-                        byte[] der = cms.Certificates[i].RawData;
-                        string sha = EfiStage.Sha256Bytes(der);
-                        if (der != null && der.Length > 0 && seen.Add(sha))
-                        {
-                            result.Add(der);
-                        }
-                    }
-                    if (result.Count > 0)
-                    {
-                        detail = "extracted " + result.Count.ToString(CultureInfo.InvariantCulture) + " Authenticode certificate(s)";
-                        return result;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    detail = "PKCS#7 decode failed: " + ex.Message;
-                }
-            }
-
-            // Fallback to Win32 leaf signer extraction when PKCS#7 blob is unavailable.
+        static void CollectCmsCertificatesRecursive(
+            byte[] pkcs7,
+            int depth,
+            List<byte[]> dest,
+            HashSet<string> seen,
+            ref bool anyValidSig,
+            ref int nestedCount,
+            out string detail)
+        {
+            detail = null;
+            if (depth > 4) return;
             try
             {
-                using (var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(peFilePath)))
+                var cms = new SignedCms();
+                cms.Decode(pkcs7);
+                try
                 {
-                    if (cert.RawData != null && cert.RawData.Length > 0)
+                    cms.CheckSignature(true);
+                    anyValidSig = true;
+                }
+                catch (CryptographicException ex)
+                {
+                    detail = "PKCS#7 signature verification failed: " + ex.Message;
+                    return;
+                }
+
+                for (int i = 0; i < cms.Certificates.Count; i++)
+                {
+                    byte[] der = cms.Certificates[i].RawData;
+                    string sha = EfiStage.Sha256Bytes(der);
+                    if (der != null && der.Length > 0 && seen.Add(sha))
                     {
-                        result.Add(cert.RawData);
-                        detail = "extracted leaf Authenticode certificate";
-                        return result;
+                        dest.Add(der);
                     }
                 }
+
+                // Walk nested Authenticode signatures (Microsoft dual-signing: 2011 + 2023 UEFI CAs).
+                for (int i = 0; i < cms.SignerInfos.Count; i++)
+                {
+                    var signer = cms.SignerInfos[i];
+                    if (signer == null || signer.UnsignedAttributes == null) continue;
+                    for (int j = 0; j < signer.UnsignedAttributes.Count; j++)
+                    {
+                        var attr = signer.UnsignedAttributes[j];
+                        if (attr == null || attr.Oid == null ||
+                            !string.Equals(attr.Oid.Value, NagiUsbConstants.NestedSignatureOid, StringComparison.Ordinal))
+                            continue;
+                        for (int k = 0; k < attr.Values.Count; k++)
+                        {
+                            byte[] nestedRaw = attr.Values[k].RawData;
+                            if (nestedRaw == null || nestedRaw.Length == 0) continue;
+                            nestedCount++;
+                            string nestedDetail;
+                            CollectCmsCertificatesRecursive(nestedRaw, depth + 1, dest, seen, ref anyValidSig, ref nestedCount, out nestedDetail);
+                        }
+                    }
+                }
+                detail = "verified " + dest.Count.ToString(CultureInfo.InvariantCulture) + " Authenticode certificate(s)";
             }
             catch (Exception ex)
             {
-                if (string.IsNullOrEmpty(detail))
-                    detail = "unsigned or unreadable Authenticode signature: " + ex.Message;
+                detail = "PKCS#7 decode failed: " + ex.Message;
             }
+        }
 
-            if (string.IsNullOrEmpty(detail)) detail = "no Authenticode signature found";
-            return result;
+        // Extracts all verified X.509 certificates embedded in a PE file's primary and nested Authenticode signatures.
+        public static List<byte[]> ExtractPeAuthenticodeCertificates(string peFilePath, out bool signatureValid, out int nestedCount, out string detail)
+        {
+            signatureValid = false;
+            nestedCount = 0;
+            detail = null;
+            if (string.IsNullOrEmpty(peFilePath) || !File.Exists(peFilePath))
+            {
+                detail = "PE file not found";
+                return new List<byte[]>();
+            }
+            byte[] pe = File.ReadAllBytes(peFilePath);
+            byte[] pkcs7 = TryReadPeSecurityPkcs7(pe);
+            if (pkcs7 == null || pkcs7.Length == 0)
+            {
+                detail = "no Authenticode PKCS#7 signature found in PE security directory";
+                return new List<byte[]>();
+            }
+            return ExtractAllSignerCertificatesFromPkcs7(pkcs7, out signatureValid, out nestedCount, out detail);
         }
 
         static byte[] TryReadPeSecurityPkcs7(byte[] pe)
@@ -401,7 +590,6 @@ namespace AmdgpuWddm
             if (certTableOffset == 0u || certTableSize < 8u) return null;
             if ((ulong)certTableOffset + (ulong)certTableSize > (ulong)pe.Length) return null;
 
-            // WIN_CERTIFICATE: uint32 dwLength, uint16 wRevision, uint16 wCertificateType (2 = PKCS_SIGNED_DATA).
             uint offset = certTableOffset;
             uint end = certTableOffset + certTableSize;
             while (offset + 8u <= end)
@@ -442,6 +630,7 @@ namespace AmdgpuWddm
             }
 
             res.Signed = true;
+            res.IntegrityValid = true;
             var dbThumbprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var dbX509 = new List<X509Certificate2>();
             try
@@ -454,7 +643,6 @@ namespace AmdgpuWddm
                     catch (Exception) { }
                 }
 
-                // 1. Direct match: any certificate in the PE Authenticode chain appears verbatim in db.esl.
                 var chainX509 = new List<X509Certificate2>();
                 try
                 {
@@ -475,7 +663,6 @@ namespace AmdgpuWddm
                         catch (Exception) { }
                     }
 
-                    // 2. Cryptographic chain build against db.esl certificates as extra anchors (e.g. Microsoft UEFI CA in db.esl).
                     for (int i = 0; i < chainX509.Count; i++)
                     {
                         using (var chain = new X509Chain())
@@ -495,7 +682,6 @@ namespace AmdgpuWddm
                                 string elSha = EfiStage.Sha256Bytes(el.Certificate.RawData);
                                 if (dbThumbprints.Contains(elSha))
                                 {
-                                    // Verify no cryptographic signature corruption on chain elements.
                                     bool sigError = false;
                                     for (int s = 0; s < chain.ChainStatus.Length; s++)
                                     {
@@ -533,19 +719,39 @@ namespace AmdgpuWddm
 
         public static NagiUsbBootloaderTrustResult VerifyBootloaderTrustedByDb(string bootEfiPath, byte[] dbEslBytes)
         {
-            string extractDetail;
-            var certs = ExtractPeAuthenticodeCertificates(bootEfiPath, out extractDetail);
-            if (certs.Count == 0)
+            int dbCount = ExtractX509Certificates(dbEslBytes).Count;
+            string integrityDetail;
+            if (!VerifyPeAuthenticodeIntegrity(bootEfiPath, out integrityDetail))
             {
                 return new NagiUsbBootloaderTrustResult
                 {
                     Signed = false,
+                    IntegrityValid = false,
                     TrustedByDb = false,
-                    DbCertificateCount = ExtractX509Certificates(dbEslBytes).Count,
-                    Detail = extractDetail ?? "bootloader is unsigned or unreadable"
+                    DbCertificateCount = dbCount,
+                    Detail = integrityDetail ?? "PE Authenticode integrity check failed"
                 };
             }
-            return VerifyCertificatesTrustedByDb(certs, dbEslBytes);
+
+            bool sigValid;
+            int nestedCount;
+            string extractDetail;
+            var certs = ExtractPeAuthenticodeCertificates(bootEfiPath, out sigValid, out nestedCount, out extractDetail);
+            if (!sigValid || certs.Count == 0)
+            {
+                return new NagiUsbBootloaderTrustResult
+                {
+                    Signed = false,
+                    IntegrityValid = false,
+                    TrustedByDb = false,
+                    NestedSignatureCount = nestedCount,
+                    DbCertificateCount = dbCount,
+                    Detail = extractDetail ?? "bootloader PKCS#7 signature is invalid or absent"
+                };
+            }
+            var res = VerifyCertificatesTrustedByDb(certs, dbEslBytes);
+            res.NestedSignatureCount = nestedCount;
+            return res;
         }
     }
 
@@ -553,6 +759,7 @@ namespace AmdgpuWddm
     {
         public int Index { get; set; }
         public string Name { get; set; }
+        public string EditionId { get; set; }
         public string Description { get; set; }
         public string Version { get; set; }
         public int BuildNumber { get; set; }
@@ -561,7 +768,7 @@ namespace AmdgpuWddm
     }
 
     // Edition policy: Windows 11 Pro / Enterprise / Education / Pro for Workstations / IoT Enterprise (24H2+).
-    // Refuses Windows 11 Home (Core / CoreSingleLanguage / CoreN) because Microsoft CKS requires Pro/Enterprise 24H2+.
+    // Refuses Windows 11 Home (Core / CoreSingleLanguage / CoreN) and fails closed on missing or < 26100 builds.
     public static class NagiUsbEditionPolicy
     {
         static readonly Regex BuildRegex = new Regex(@"^\s*\d+\.\d+\.(\d+)(?:\.\d+)?\s*$");
@@ -588,19 +795,25 @@ namespace AmdgpuWddm
         public static bool IsCksSupportedEdition(string editionName)
         {
             string ignored;
-            return EvaluateEdition(editionName, 0, out ignored);
+            return EvaluateEdition(editionName, null, NagiUsbConstants.MinSupportedBuild, out ignored);
         }
 
         public static bool EvaluateEdition(string editionName, int buildNumber, out string refusalReason)
         {
+            return EvaluateEdition(editionName, null, buildNumber, out refusalReason);
+        }
+
+        public static bool EvaluateEdition(string editionName, string editionId, int buildNumber, out string refusalReason)
+        {
             refusalReason = null;
-            if (string.IsNullOrWhiteSpace(editionName))
+            string checkLabel = !string.IsNullOrWhiteSpace(editionId) ? editionId : editionName;
+            if (string.IsNullOrWhiteSpace(checkLabel))
             {
                 refusalReason = "edition name is empty";
                 return false;
             }
-            string norm = editionName.Trim().ToLowerInvariant();
-            string[] words = Regex.Split(norm, @"[^a-z0-9]+");
+            string combined = ((editionId ?? "") + " " + (editionName ?? "")).Trim().ToLowerInvariant();
+            string[] words = Regex.Split(combined, @"[^a-z0-9]+");
 
             // Refuse Home / Core variants unconditionally.
             for (int i = 0; i < words.Length; i++)
@@ -617,20 +830,22 @@ namespace AmdgpuWddm
                 }
             }
 
-            // Require Windows 11 24H2+ (build >= 26100) when a build number is known.
-            if (buildNumber > 0 && buildNumber < NagiUsbConstants.MinSupportedBuild)
+            // Fail CLOSED when build number is unknown (<= 0) or older than Windows 11 24H2 (26100).
+            if (buildNumber < NagiUsbConstants.MinSupportedBuild)
             {
-                refusalReason = "Windows build " + buildNumber.ToString(CultureInfo.InvariantCulture) +
-                    " is older than Windows 11 24H2 (build 26100). " + NagiUsbConstants.CksHomeRefusalMessage;
+                refusalReason = buildNumber <= 0
+                    ? "Windows build number could not be verified (requires Windows 11 24H2 build 26100 or newer). " + NagiUsbConstants.CksHomeRefusalMessage
+                    : "Windows build " + buildNumber.ToString(CultureInfo.InvariantCulture) +
+                      " is older than Windows 11 24H2 (build 26100). " + NagiUsbConstants.CksHomeRefusalMessage;
                 return false;
             }
 
             bool matched = false;
-            if (norm.IndexOf("pro for workstations", StringComparison.Ordinal) >= 0 ||
-                norm.IndexOf("iot enterprise", StringComparison.Ordinal) >= 0 ||
-                norm.IndexOf("professionalworkstation", StringComparison.Ordinal) >= 0 ||
-                norm.IndexOf("iotenterprise", StringComparison.Ordinal) >= 0 ||
-                norm.IndexOf("professionaleducation", StringComparison.Ordinal) >= 0)
+            if (combined.IndexOf("pro for workstations", StringComparison.Ordinal) >= 0 ||
+                combined.IndexOf("iot enterprise", StringComparison.Ordinal) >= 0 ||
+                combined.IndexOf("professionalworkstation", StringComparison.Ordinal) >= 0 ||
+                combined.IndexOf("iotenterprise", StringComparison.Ordinal) >= 0 ||
+                combined.IndexOf("professionaleducation", StringComparison.Ordinal) >= 0)
             {
                 matched = true;
             }
@@ -655,7 +870,7 @@ namespace AmdgpuWddm
 
             if (!matched)
             {
-                refusalReason = "edition '" + editionName.Trim() + "' is not eligible. " + NagiUsbConstants.CksHomeRefusalMessage;
+                refusalReason = "edition '" + checkLabel.Trim() + "' is not eligible. " + NagiUsbConstants.CksHomeRefusalMessage;
                 return false;
             }
             return true;
@@ -686,9 +901,12 @@ namespace AmdgpuWddm
     public sealed class NagiUsbBuildPlan
     {
         public bool Ok { get; set; }
+        public string RefusalCode { get; set; }
         public string Refusal { get; set; }
         public NagiUsbDiskInfo Disk { get; set; }
         public ulong Fat32PartitionBytes { get; set; }
+        public bool UseMaximumSize { get; set; }
+        public ulong FormatPartitionBytes { get; set; }
         public NagiUsbImageCopyMode ImageCopyMode { get; set; }
         public int SplitChunkMb { get; set; }
         public string UsbStageCfgText { get; set; }
@@ -754,6 +972,7 @@ namespace AmdgpuWddm
             return CreateNvmeStageOptions().ToStageCfgText(null);
         }
 
+        // Exits immediately after invoking the first found winpe-launch.cmd so multiple sticks cannot run twice.
         public static string BuildAutounattendXml()
         {
             var sb = new StringBuilder();
@@ -765,7 +984,7 @@ namespace AmdgpuWddm
             sb.Append("        <RunSynchronousCommand wcm:action=\"add\">\r\n");
             sb.Append("          <Order>1</Order>\r\n");
             sb.Append("          <Description>Nagi WinPE Deployer</Description>\r\n");
-            sb.Append("          <Path>cmd.exe /c for %d in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\\nagi-usb\\winpe-launch.cmd call %d:\\nagi-usb\\winpe-launch.cmd %d:</Path>\r\n");
+            sb.Append("          <Path>cmd.exe /c for %d in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\\nagi-usb\\winpe-launch.cmd (call %d:\\nagi-usb\\winpe-launch.cmd %d: &amp; exit /b)</Path>\r\n");
             sb.Append("        </RunSynchronousCommand>\r\n");
             sb.Append("      </RunSynchronous>\r\n");
             sb.Append("    </component>\r\n");
@@ -817,53 +1036,63 @@ namespace AmdgpuWddm
             return false;
         }
 
-        public static bool ValidateEfiPayload(EfiStagePayload payload, out string refusal)
+        public static bool ValidateEfiPayload(EfiStagePayload payload, out string refusalCode, out string refusal)
         {
+            refusalCode = null;
             refusal = null;
             if (payload == null)
             {
+                refusalCode = "efi-kit-missing";
                 refusal = "EFI stage payload is missing";
                 return false;
             }
             if (string.IsNullOrEmpty(payload.StageFilePath) || !File.Exists(payload.StageFilePath))
             {
+                refusalCode = "efi-kit-missing";
                 refusal = "bc250-stage.efi is missing from the EFI kit";
                 return false;
             }
             if (string.IsNullOrEmpty(payload.PkEslPath) || !File.Exists(payload.PkEslPath))
             {
+                refusalCode = "efi-kit-missing";
                 refusal = "pk.esl is missing from the EFI kit";
                 return false;
             }
             if (string.IsNullOrEmpty(payload.KekEslPath) || !File.Exists(payload.KekEslPath))
             {
+                refusalCode = "efi-kit-missing";
                 refusal = "kek.esl is missing from the EFI kit";
                 return false;
             }
             if (string.IsNullOrEmpty(payload.DbEslPath) || !File.Exists(payload.DbEslPath))
             {
+                refusalCode = "efi-kit-missing";
                 refusal = "db.esl is missing from the EFI kit";
                 return false;
             }
             if (string.IsNullOrEmpty(payload.DbxEslPath) || !File.Exists(payload.DbxEslPath))
             {
+                refusalCode = "efi-kit-missing";
                 refusal = "dbx.esl is missing from the EFI kit";
                 return false;
             }
             var dbxInfo = new FileInfo(payload.DbxEslPath);
             if (dbxInfo.Length < NagiUsbConstants.MinDbxEslBytes)
             {
+                refusalCode = "efi-dbx-invalid";
                 refusal = "dbx.esl is smaller than 76 bytes (BD-386 non-empty invariant violated)";
                 return false;
             }
             byte[] dbBytes = File.ReadAllBytes(payload.DbEslPath);
             if (NagiUsbEslReader.ExtractCertificateThumbprints(dbBytes).Count == 0)
             {
+                refusalCode = "efi-db-invalid";
                 refusal = "db.esl contains no valid EFI_CERT_X509_GUID certificates";
                 return false;
             }
             if (string.IsNullOrEmpty(payload.CksPolicyPath) || !File.Exists(payload.CksPolicyPath))
             {
+                refusalCode = "efi-cks-missing";
                 refusal = "signed Custom Kernel Signers policy (.cip) is missing from the EFI kit";
                 return false;
             }
@@ -872,14 +1101,21 @@ namespace AmdgpuWddm
                 : payload.CksPolicyFileName;
             if (!EfiStage.IsValidCksPolicyFileName(cksName))
             {
+                refusalCode = "efi-cks-missing";
                 refusal = "invalid CKS policy filename (expected {GUID}.cip): " + (cksName ?? "");
                 return false;
             }
             string usbOptErr = CreateUsbStageOptions().Validate(true, true);
-            if (usbOptErr != null) { refusal = usbOptErr; return false; }
+            if (usbOptErr != null) { refusalCode = "efi-kit-missing"; refusal = usbOptErr; return false; }
             string nvmeOptErr = CreateNvmeStageOptions().Validate(true, true);
-            if (nvmeOptErr != null) { refusal = nvmeOptErr; return false; }
+            if (nvmeOptErr != null) { refusalCode = "efi-kit-missing"; refusal = nvmeOptErr; return false; }
             return true;
+        }
+
+        public static bool ValidateEfiPayload(EfiStagePayload payload, out string refusal)
+        {
+            string code;
+            return ValidateEfiPayload(payload, out code, out refusal);
         }
 
         static string JsonEscape(string value)
@@ -941,22 +1177,27 @@ namespace AmdgpuWddm
             var diskCheck = NagiUsbDiskPolicy.ValidateTarget(disk, allowLargeUsb);
             if (!diskCheck.Ok)
             {
+                plan.RefusalCode = diskCheck.RefusalCode;
                 plan.Refusal = diskCheck.Refusal;
                 return plan;
             }
             plan.Fat32PartitionBytes = diskCheck.Fat32PartitionBytes;
+            plan.UseMaximumSize = diskCheck.UseMaximumSize;
+            plan.FormatPartitionBytes = diskCheck.FormatPartitionBytes;
 
             // 2. Validate EFI stage + Secure Boot ESL + CKS .cip payload.
-            string payloadRefusal;
-            if (!ValidateEfiPayload(payload, out payloadRefusal))
+            string payloadCode, payloadRefusal;
+            if (!ValidateEfiPayload(payload, out payloadCode, out payloadRefusal))
             {
+                plan.RefusalCode = payloadCode;
                 plan.Refusal = payloadRefusal;
                 return plan;
             }
 
-            // 3. Validate ISO bootloader Authenticode trust against db.esl.
+            // 3. Validate ISO bootloader Authenticode integrity and trust against db.esl.
             if (iso == null)
             {
+                plan.RefusalCode = "iso-missing";
                 plan.Refusal = "Windows 11 ISO inspection data is missing";
                 return plan;
             }
@@ -964,6 +1205,7 @@ namespace AmdgpuWddm
             {
                 if (!iso.BootloaderTrustedByDb)
                 {
+                    plan.RefusalCode = "iso-bootloader-untrusted";
                     plan.Refusal = "ISO bootloader efi\\boot\\bootx64.efi is not trusted by db.esl: " +
                         (iso.BootloaderTrustDetail ?? "untrusted signer");
                     return plan;
@@ -978,19 +1220,22 @@ namespace AmdgpuWddm
                 iso.BootloaderTrustDetail = trust.Detail;
                 if (!trust.TrustedByDb)
                 {
+                    plan.RefusalCode = "iso-bootloader-untrusted";
                     plan.Refusal = "ISO bootloader efi\\boot\\bootx64.efi is not trusted by db.esl: " + trust.Detail;
                     return plan;
                 }
             }
             else
             {
+                plan.RefusalCode = "iso-bootloader-untrusted";
                 plan.Refusal = "ISO bootloader efi\\boot\\bootx64.efi was not verified against db.esl";
                 return plan;
             }
 
-            // 4. Filter editions: require at least one CKS-supported Windows 11 24H2+ Pro/Enterprise/Education edition.
+            // 4. Filter editions: require at least one CKS-supported Windows 11 24H2+ (build >= 26100) edition.
             if (iso.Editions == null || iso.Editions.Count == 0)
             {
+                plan.RefusalCode = "iso-no-supported-edition";
                 plan.Refusal = "ISO contains no readable Windows editions";
                 return plan;
             }
@@ -1000,7 +1245,7 @@ namespace AmdgpuWddm
                 if (ed == null) continue;
                 int build = ed.BuildNumber > 0 ? ed.BuildNumber : NagiUsbEditionPolicy.ParseBuildNumber(ed.Version);
                 string edRefusal;
-                bool ok = NagiUsbEditionPolicy.EvaluateEdition(ed.Name, build, out edRefusal);
+                bool ok = NagiUsbEditionPolicy.EvaluateEdition(ed.Name, ed.EditionId, build, out edRefusal);
                 ed.CksSupported = ok;
                 ed.RefusalReason = edRefusal;
                 if (ok) plan.SupportedEditions.Add(ed);
@@ -1008,6 +1253,7 @@ namespace AmdgpuWddm
             }
             if (plan.SupportedEditions.Count == 0)
             {
+                plan.RefusalCode = "iso-no-supported-edition";
                 plan.Refusal = "ISO has no CKS-supported Windows 11 edition. " + NagiUsbConstants.CksHomeRefusalMessage;
                 return plan;
             }
@@ -1017,6 +1263,7 @@ namespace AmdgpuWddm
             string copyRefusal;
             if (!PlanImageCopy(iso, out copyMode, out copyRefusal))
             {
+                plan.RefusalCode = "iso-image-invalid";
                 plan.Refusal = copyRefusal;
                 return plan;
             }
@@ -1045,8 +1292,10 @@ namespace AmdgpuWddm
 
             double partGib = plan.Fat32PartitionBytes / (double)NagiUsbConstants.GiB;
             plan.Steps.Add("Verify target USB identity (TOCTOU guard) for " + disk.FormatLabel());
-            plan.Steps.Add("Format MBR partition type 0x0C (FAT32 LBA), size " +
-                partGib.ToString("0.0", CultureInfo.InvariantCulture) + " GiB (32 GiB cap)");
+            plan.Steps.Add("Format MBR partition type 0x0C (FAT32 LBA), " +
+                (plan.UseMaximumSize
+                    ? "full disk capacity (" + partGib.ToString("0.0", CultureInfo.InvariantCulture) + " GiB)"
+                    : "capped at 32.0 GiB"));
             plan.Steps.Add("Copy Windows 11 ISO files (install image mode: " + copyMode.ToString() + ")");
             plan.Steps.Add("Install ISO \\efi\\boot\\bootx64.efi as \\EFI\\Microsoft\\Boot\\bootmgfw.efi");
             plan.Steps.Add("Install signed bc250-stage.efi as \\EFI\\Boot\\bootx64.efi with pk/kek/db/dbx.esl and USB bc250-stage.cfg (unlock=0, tpm=0)");
