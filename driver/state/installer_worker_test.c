@@ -18,6 +18,7 @@ static int failed;
 // BD-298: the writer lock depth, the owner of the store freeze (the first byte of its transaction, 0 for none), and the
 // pending.bin that the abandon step moved aside.
 static UINT lock_depth,frozen_by,thawed,pending_damaged,retired_pending_bytes,unfinished_store;static DWORD thaw_error;
+static BOOL fresh_unstarted;static DWORD fresh_unstarted_error;
 static BYTE retired_pending[AMDGPU_TRANSFER_MAX_BYTES];
 // The archive-<transaction>.bin of the last uninstall, and the number of reads of it.
 static BYTE own_archive[AMDGPU_TRANSFER_MAX_BYTES];static UINT own_archive_bytes,archive_reads;
@@ -31,6 +32,7 @@ static void Reset(UINT source)
     board_error=pending_error=remove_error=origin_error=device_error=removal_moves=removal_keeps=removal_own=0;origin=source;current_package=FALSE;
     rb_bytes=complete_bytes=active_bytes=restores=retired=enabled=source_removed=target_error=restore_error=retire_error=complete_error=0;
     lock_depth=frozen_by=thawed=pending_damaged=retired_pending_bytes=unfinished_store=own_archive_bytes=archive_reads=0;thaw_error=0;
+    fresh_unstarted=FALSE;fresh_unstarted_error=0;
     AmdgpuInstallerTestBoot=91;
 }
 static DWORD RunAs(PCWSTR op,PCWSTR transaction,PCWSTR product)
@@ -58,6 +60,7 @@ DWORD AmdgpuInstallerTestDevice(PCWSTR id,AMDGPU_TRANSFER_HEADER *h,BOOL stopped
     if(stopped)stop++;return device_error;
 }
 DWORD AmdgpuInstallerTestOrigin(UINT *out){*out=origin;return origin_error;}
+DWORD AmdgpuInstallerTestFreshUnstarted(BOOL *out){*out=fresh_unstarted;return fresh_unstarted_error;}
 DWORD AmdgpuInstallerTestQuiescent(PCWSTR id){(void)id;return stop && !enabled?0:ERROR_BUSY;}
 DWORD AmdgpuInstallerTestSource(PCWSTR id,AMDGPU_ROLLBACK *r,BOOL remove)
 {(void)id;if(remove){CHECK(stop && active_bytes && !enabled);source_removed++;return 0;}
@@ -417,8 +420,26 @@ static void AbandonTests(void)
     origin=AMDGPU_TRANSFER_FRESH;unfinished_store=0;current_package=FALSE;
     removed[offsetof(AMDGPU_TRANSFER_HEADER,device_hash)]^=1;Reseal(removed,removed_bytes);
     CHECK(RunAs(L"prepare",other,L"0.7.216.110")==ERROR_REVISION_MISMATCH);CHECK(!removal_moves && removed_bytes && !publish);
-    // Without the unfinished store, a bound package that declares the catalog and a legacy origin stay refused.
+    // Without the unfinished store or a clean never-started fresh install, a bound package that declares the catalog
+    // and a legacy origin stays refused.
     Reset(AMDGPU_TRANSFER_LEGACY);current_package=TRUE;CHECK(Run(L"prepare",tx)==ERROR_INVALID_DATA);
+    CHECK(Run(L"archive",tx)==ERROR_INVALID_DATA);
+    // Never-started fresh install (bound current-schema INF, no StateV2 yet, Parameters has zero values and only
+    // DefaultsV2, e.g. Code 52 on first boot): --settings-snapshot, prepare, archive (uninstall) and abandon all
+    // recover cleanly without ERROR_INVALID_DATA.
+    Reset(AMDGPU_TRANSFER_LEGACY);current_package=TRUE;fresh_unstarted=TRUE;
+    {DWORD *pairs=calloc(AmdgpuStateCount(),sizeof(DWORD)*2);CHECK(pairs!=NULL);
+     if(pairs){CHECK(!AmdgpuInstallerTestSettings(L"PCI\\VEN_1002&DEV_13FE\\FIXTURE",pairs));free(pairs);}}
+    CHECK(!Run(L"prepare",tx));CHECK(publish==1 && !freeze && !stop);
+    CHECK(!AmdgpuTransferCheck(saved,saved_bytes,&h) && h.origin==AMDGPU_TRANSFER_LEGACY && h.transaction[0]==1);
+    CHECK(!Run(L"abandon",tx));CHECK(!saved_bytes && retired_pending_bytes && !thawed);
+    CHECK(!Run(L"archive",tx));CHECK(archives==1 && stop==1 && !freeze && own_archive_bytes);
+    CHECK(!AmdgpuTransferCheck(own_archive,own_archive_bytes,&h) && h.origin==AMDGPU_TRANSFER_LEGACY && h.transaction[0]==1);
+    // An OS error probing Parameters is propagated, never masked as fresh or valid.
+    Reset(AMDGPU_TRANSFER_LEGACY);current_package=TRUE;fresh_unstarted_error=ERROR_ACCESS_DENIED;
+    CHECK(Run(L"prepare",tx)==ERROR_ACCESS_DENIED);
+    {DWORD *pairs=calloc(AmdgpuStateCount(),sizeof(DWORD)*2);CHECK(pairs!=NULL);
+     if(pairs){CHECK(AmdgpuInstallerTestSettings(L"PCI\\VEN_1002&DEV_13FE\\FIXTURE",pairs)==ERROR_ACCESS_DENIED);free(pairs);}}
     // A handoff of another transaction in that store stays.
     Reset(AMDGPU_TRANSFER_LEGACY);CHECK(!Run(L"prepare",tx));origin=AMDGPU_TRANSFER_CURRENT;unfinished_store=1;
     CHECK(Run(L"abandon",other)==ERROR_REVISION_MISMATCH);CHECK(saved_bytes && !retired_pending_bytes);

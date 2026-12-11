@@ -2195,8 +2195,39 @@ if (-not $script:DryRunMode) {
     if($legacyRollback) {
         Complete-LegacyRollback -State $state -Worker $stateWorker -Operation restore -Save {param($s) Save-InstallState $s}
     } else {
-        Complete-DriverStateTransaction -State $state -Worker $stateWorker -Product (Get-ProductPackageQuad $script:Manifest.version) `
-            -Device $instance -InfSha256 $driverSetSha -Save {param($s) Save-InstallState $s}
+        $script:CurrentStep = 'check that the bound GPU driver started after the restart'
+        $devCheck = @(Get-Bc250Device | Where-Object { $_.DeviceID -eq $instance } | Select-Object -First 1)
+        $pnpCheck = Get-PnpDevice -InstanceId $instance -ErrorAction SilentlyContinue
+        $probCode = if ($devCheck.Count -and $null -ne $devCheck[0].ConfigManagerErrorCode) { [int]$devCheck[0].ConfigManagerErrorCode } else { $null }
+        $pnpStatus = if ($pnpCheck) { [string]$pnpCheck.Status } else { '' }
+        $trustForCheck = if ($state.PSObject.Properties['kernel_trust_route'] -and $state.kernel_trust_route) { [string]$state.kernel_trust_route } elseif ($script:KernelTrust) { [string]$script:KernelTrust.route } else { '' }
+        $startDecision = Get-PostRestartDriverStartDecision -ProblemCode $probCode -Status $pnpStatus -KernelTrust $trustForCheck
+        $txOutcome = Complete-OrAbandonDriverStateAfterRestart -State $state -Worker $stateWorker `
+            -Product (Get-ProductPackageQuad $script:Manifest.version) -Device $instance -InfSha256 $driverSetSha `
+            -StartDecision $startDecision -Save {param($s) Save-InstallState $s}
+        if ($txOutcome.outcome -eq 'driver-not-started') {
+            Write-Warn2 "the bound GPU driver did not start after the restart ($($txOutcome.reason)). The unconsumed state transaction was abandoned."
+            Save-Phase 'install-incomplete'
+            $manifestPath = Join-Path $InstallRoot 'manifest.json'
+            $script:VerifyManifestSource = 'install-root'
+            if (-not (Test-Path -LiteralPath $manifestPath)) { $manifestPath = Join-Path $package 'manifest.json'; $script:VerifyManifestSource = 'package' }
+            $script:VerifyManifestSha256 = if (Test-Path -LiteralPath $manifestPath) { Get-Sha256 $manifestPath } else { $null }
+            $script:VerifyAttempt = 1
+            $script:VerifyProvisional = $false
+            $script:VerifyComplete = $false
+            Enter-Stage 'verify' 'Verify'
+            $vr = Invoke-Verify
+            $vbad = @($vr | Where-Object { -not $_.pass })
+            Write-Host ''
+            Write-Host "The GPU driver did not start after the restart: $($txOutcome.reason)" -ForegroundColor Red
+            if ($script:EngineDiagnostics) {
+                Write-Host 'The driver did not start. Send these two files with the report:' -ForegroundColor Yellow
+                Write-Host "   $($script:EngineDiagnostics)" -ForegroundColor Yellow
+                Write-Host "   $($script:LogPath)" -ForegroundColor Yellow
+            }
+            $detailParts = @("driver start: $($txOutcome.reason)") + @($vbad | ForEach-Object { "$($_.check): $($_.detail)" })
+            Exit-Engine -Code 3 -Outcome 'verify-failed' -MessageId 'result.verify-failed' -Detail ($detailParts -join ' | ')
+        }
     }
 } else { $classKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$($script:DisplayClassGuid)\<device's key after install>" }
 Save-Phase 'driver-installed'

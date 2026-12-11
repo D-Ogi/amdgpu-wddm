@@ -363,6 +363,82 @@ $iClearRem=$uninstallText.IndexOf("Set-StateValue `$state 'driver_state_removal'
 $iFilesStep=$uninstallText.IndexOf("Write-Step 'Files'")
 Check ($iSvcDel -gt 0 -and $iClearRem -gt $iSvcDel -and $iClearRem -lt $iFilesStep) 'uninstall.ps1 clears driver_state_removal after service removal and before Files'
 
+# Post-restart driver start gate before state ack (exit 2 fresh install / exit 1306 upgrade repair loop fix):
+# Positive controls: started driver still requires strict ack.
+$dOk=Get-PostRestartDriverStartDecision -ProblemCode 0 -Status 'OK' -KernelTrust 'custom-kernel-signers'
+Check ($dOk.started -and $null -eq $dOk.reason) 'post-restart decision: problem code 0 and OK means driver started'
+$dOkUnknown=Get-PostRestartDriverStartDecision -ProblemCode 0 -Status 'Unknown'
+Check ($dOkUnknown.started) 'post-restart decision: problem code 0 with unknown status still counts as started'
+# Negative controls: Code 52 (CKS and testsigning), Code 43/31, and Error/Degraded status without problem code.
+$d52Cks=Get-PostRestartDriverStartDecision -ProblemCode 52 -Status 'Error' -KernelTrust 'custom-kernel-signers'
+Check ((-not $d52Cks.started) -and ($d52Cks.reason -match 'problem code 52') -and ($d52Cks.reason -match 'does not name the driver certificate')) 'post-restart decision: Code 52 on CKS names Code Integrity policy'
+$d52Ts=Get-PostRestartDriverStartDecision -ProblemCode 52 -Status 'Error' -KernelTrust 'testsigning'
+Check ((-not $d52Ts.started) -and ($d52Ts.reason -match 'problem code 52') -and ($d52Ts.reason -notmatch 'Code Integrity policy')) 'post-restart decision: Code 52 on testsigning omits CKS policy text'
+$d43=Get-PostRestartDriverStartDecision -ProblemCode 43 -Status 'Error'
+Check ((-not $d43.started) -and ($d43.reason -match 'problem code 43')) 'post-restart decision: Code 43 is not started'
+$dStatusOnly=Get-PostRestartDriverStartDecision -ProblemCode $null -Status 'Error'
+Check ((-not $dStatusOnly.started) -and ($dStatusOnly.reason -match 'Error')) 'post-restart decision: missing code with status Error is not started'
+$dDegraded=Get-PostRestartDriverStartDecision -ProblemCode 0 -Status 'Degraded'
+Check ((-not $dDegraded.started) -and ($dDegraded.reason -match 'Degraded')) 'post-restart decision: status Degraded is not started'
+
+# Positive control orchestration: started driver calls ack strictly and fails if ack fails.
+$posCalls=New-Object Collections.Generic.List[string]
+$script:posAckExit=0
+$posRun={param($exe,$arguments)
+    $posCalls.Add($arguments -join ' ')
+    if($arguments[0] -eq 'ack' -and $script:posAckExit -ne 0){return @{code=$script:posAckExit;text="ack failed $($script:posAckExit)"}}
+    return @{code=0;text='{"abi":1,"error":0}'}
+}
+$posState=[pscustomobject]@{
+    driver_state=[pscustomobject]@{schema=2;transaction=('11'*16);phase='prepared';product='0.7.216.116';device=$device;inf_sha256=$sha}
+    driver_set=[pscustomobject]@{method='di-install-as-set';inf_sha256=$sha;boot_id='10';staged=$true}
+}
+$script:posAckExit=1306
+Refuses {Complete-OrAbandonDriverStateAfterRestart -State $posState -Worker fixture.exe -Product '0.7.216.116' -Device $device -InfSha256 $sha -StartDecision $dOk -Save $staleSave -Runner $posRun} 'started driver still strictly fails when native ack fails'
+Check ($posState.driver_state.phase -eq 'prepared') 'failed ack on started driver keeps prepared phase'
+$script:posAckExit=0;$posCalls.Clear()
+$posOut=Complete-OrAbandonDriverStateAfterRestart -State $posState -Worker fixture.exe -Product '0.7.216.116' -Device $device -InfSha256 $sha -StartDecision $dOk -Save $staleSave -Runner $posRun
+Check ($posOut.outcome -eq 'acknowledged' -and $posState.driver_state.phase -eq 'acknowledged' -and $posCalls.Count -eq 1 -and $posCalls[0] -like 'ack *') 'started driver runs ack and acknowledges transaction'
+
+# Negative control orchestration: both upgrade (ack would exit 1306) and fresh install (ack would exit 2)
+# with Code 52 / Error skip ack, abandon the unconsumed handoff cleanly, clear driver_set and driver_settings_compare,
+# and allow the subsequent Repair or Uninstall to start fresh without looping.
+foreach($case in @(
+    @{ name='upgrade Code 52 (ack would exit 1306)'; ackExit=1306; tx=('22'*16); decision=$d52Cks }
+    @{ name='fresh install Code 52 (ack would exit 2)'; ackExit=2; tx=('33'*16); decision=$d52Cks }
+    @{ name='status Error without problem code (ack would exit 2)'; ackExit=2; tx=('44'*16); decision=$dStatusOnly }
+)) {
+    $negCalls=New-Object Collections.Generic.List[string]
+    $ackFailCode=$case.ackExit
+    $negRun={param($exe,$arguments)
+        $negCalls.Add($arguments -join ' ')
+        if($arguments[0] -eq 'ack'){return @{code=$ackFailCode;text="simulated ack exit $ackFailCode"}}
+        return @{code=0;text='{"abi":1,"error":0}'}
+    }
+    $negState=[pscustomobject]@{
+        driver_state=[pscustomobject]@{schema=2;transaction=$case.tx;phase='prepared';product='0.7.216.116';device=$device;inf_sha256=$sha}
+        driver_set=[pscustomobject]@{method='di-install-as-set';inf_sha256=$sha;boot_id='10';staged=$true}
+        driver_settings_compare=[pscustomobject]@{schema=1;inf_sha256=$sha;device=$device;items=@()}
+    }
+    $negOut=Complete-OrAbandonDriverStateAfterRestart -State $negState -Worker fixture.exe -Product '0.7.216.116' -Device $device -InfSha256 $sha `
+        -StartDecision $case.decision -Save $staleSave -Runner $negRun -StateDirectory ([IO.Path]::GetTempPath()) -StoreKey 'HKCU:\Software\bc250-nonexistent-test'
+    Check ($negOut.outcome -eq 'driver-not-started' -and $negOut.reason -eq $case.decision.reason) "$($case.name): returns driver-not-started with actionable reason"
+    Check (@($negCalls | Where-Object {$_ -like 'ack *'}).Count -eq 0) "$($case.name): never calls ack (avoids exit $($case.ackExit))"
+    Check ($negCalls.Count -eq 1 -and $negCalls[0] -ceq "abandon $($case.tx) 0.7.216.116 $device") "$($case.name): calls abandon on the unconsumed prepared transaction"
+    Check ($negState.driver_state.phase -eq 'abandoned' -and $null -eq $negState.driver_set -and $null -eq $negState.driver_settings_compare) "$($case.name): marks transaction abandoned and clears driver_set and comparison receipts"
+    Check (@($negState.driver_state_history).Count -eq 1 -and $negState.driver_state_history[0].abandoned_for -match 'driver did not start') "$($case.name): records driver-not-started reason in history"
+    # Subsequent repair of the exact same package begins a brand new transaction cleanly.
+    Check ((Get-DriverStateStep -Record $negState.driver_state -Intent install -Product '0.7.216.116' -Device $device -InfSha256 $sha) -eq 'begin') "$($case.name): next repair begins a fresh transaction"
+    $negCalls.Clear()
+    $repaired=Start-DriverStateTransaction -State $negState -Worker fixture.exe -Product '0.7.216.116' -Device $device -InfSha256 $sha -Save $staleSave -Runner $negRun -StateDirectory ([IO.Path]::GetTempPath())
+    Check ($repaired.transaction -cne $case.tx -and $negState.driver_state.phase -eq 'prepared' -and $negCalls.Count -eq 1 -and $negCalls[0] -like 'prepare *') "$($case.name): subsequent repair mints a new transaction and prepares cleanly"
+}
+
+# install.ps1 wiring: post-restart start check guards state ack and invokes verify-failed cleanly on non-start.
+Check ($installText.Contains('Get-PostRestartDriverStartDecision -ProblemCode $probCode -Status $pnpStatus -KernelTrust $trustForCheck')) 'install.ps1 evaluates post-restart driver start decision before state ack'
+Check ($installText.Contains('Complete-OrAbandonDriverStateAfterRestart -State $state -Worker $stateWorker')) 'install.ps1 routes post-restart state transaction through Complete-OrAbandonDriverStateAfterRestart'
+Check ($installText.Contains("if (`$txOutcome.outcome -eq 'driver-not-started')")) 'install.ps1 handles driver-not-started outcome cleanly with Verify and verify-failed'
+
 "state lifecycle: $script:checks checks PASS"
 # Separate script scope so its memory-only native adapter cannot leak into these tests.
 & "$PSScriptRoot\test-continuation-settings.ps1"

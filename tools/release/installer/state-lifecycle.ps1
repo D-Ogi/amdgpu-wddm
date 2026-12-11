@@ -79,9 +79,9 @@ function Get-DriverStateStep {
 # copy goes to driver_state_history. The record and the retired file stay as evidence. A retry after any failure
 # repeats the worker step: that step does only what remains.
 function Stop-DriverStateTransaction {
-    param($State,[string]$Worker,[ValidateSet('install','remove')][string]$Reason,[string]$Product,
+    param($State,[string]$Worker,[ValidateSet('install','remove','driver-not-started')][string]$Reason,[string]$Product,
         [scriptblock]$Save,[scriptblock]$Runner,[string]$StateDirectory=(Get-DriverStateDirectory),
-        [string]$StoreKey='HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2')
+        [string]$StoreKey='HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2',[string]$Detail='')
     $record=$State.driver_state
     if(-not $record -or $record.phase -cne 'prepared') { throw 'no prepared driver state transaction to abandon' }
     $old=[string]$record.product
@@ -105,12 +105,22 @@ function Stop-DriverStateTransaction {
     }
     $record.phase='abandoned'
     $record | Add-Member -NotePropertyName abandoned_utc -NotePropertyValue ([DateTime]::UtcNow.ToString('o')) -Force
-    $record | Add-Member -NotePropertyName abandoned_for -NotePropertyValue $(if($Reason -eq 'remove'){'uninstall'}else{"install of $Product"}) -Force
+    $abandonedFor=switch($Reason) {
+        'remove'             { 'uninstall' }
+        'driver-not-started' { if($Detail){"driver did not start ($Detail)"}else{'driver did not start'} }
+        default              { "install of $Product" }
+    }
+    $record | Add-Member -NotePropertyName abandoned_for -NotePropertyValue $abandonedFor -Force
     $history=@(@($State.driver_state_history) | Where-Object { $_ }) + @(($record | ConvertTo-Json -Depth 4 -Compress | ConvertFrom-Json))
     Set-StateValue $State 'driver_state_history' @($history | Select-Object -Last 8)
     & $Save $State
-    Write-Warn2 ("The install of driver version $old did not finish (for example after a power loss or a blocked program). " +
-        "It was abandoned. Its saved settings record was kept as evidence.")
+    if($Reason -eq 'driver-not-started') {
+        Write-Warn2 ("The staged driver version $old did not start after the restart$(if($Detail){" ($Detail)"}). " +
+            'Its pending state handoff was abandoned and kept as evidence so the store is not left frozen.')
+    } else {
+        Write-Warn2 ("The install of driver version $old did not finish (for example after a power loss or a blocked program). " +
+            "It was abandoned. Its saved settings record was kept as evidence.")
+    }
     Write-Log "   state: transaction $($record.transaction) abandoned; its handoff, if any, is retired-$($record.transaction)-pending.bin in $StateDirectory"
     if($hadPending -and $hadRetired) {
         Write-Log "   state: pending.bin was identical to the retired copy of an earlier abandon of this transaction; the worker removed pending.bin after a byte compare"
@@ -189,6 +199,57 @@ function Complete-DriverStateTransaction {
         Set-StateValue $State 'driver_state_removal' $null
     }
     & $Save $State
+}
+
+# Post-restart device-start gate before state acknowledgment (install.ps1):
+# When Windows bound bc250kmd after driver-pending-restart but did not start it (for example Code 52
+# CM_PROB_UNSIGNED_DRIVER on CKS without Reset this PC, Code 43/31, or Status 'Error'), boot-time StateV2 import
+# never ran. Calling 'ack' then fails with exit 2 (ERROR_FILE_NOT_FOUND on fresh install) or exit 1306
+# (ERROR_REVISION_MISMATCH on upgrade) and traps subsequent repairs in a loop.
+function Get-PostRestartDriverStartDecision {
+    param([AllowNull()]$ProblemCode = $null,[AllowNull()][string]$Status = '',[AllowNull()][string]$KernelTrust = '')
+    $hasCode = ($null -ne $ProblemCode -and [string]$ProblemCode -ne '')
+    $code = if ($hasCode) { [int]$ProblemCode } else { $null }
+    $st = if ($null -ne $Status) { [string]$Status } else { '' }
+    $failedByCode = ($hasCode -and $code -ne 0)
+    $failedByStatus = ($st -in @('Error', 'Degraded'))
+    $started = (-not $failedByCode) -and (-not $failedByStatus)
+    $reason = $null
+    if (-not $started) {
+        if ($failedByCode) {
+            $vs = Get-VerifyStartState -ProblemCode $code -Status $st -KernelTrust ([string]$KernelTrust)
+            $reason = $vs.reason
+        } else {
+            $reason = "Windows reports the device status as $st"
+        }
+    }
+    return [pscustomobject]@{ started = $started; problem_code = $code; status = $st; reason = $reason }
+}
+
+# Acknowledge the prepared state transaction when the bound driver started cleanly; otherwise abandon the unconsumed
+# handoff (retiring pending.bin and unfreezing StateV2) and clear the staged driver_set / settings comparison receipts
+# so the next repair, install, or uninstall begins cleanly without looping on exit 2 or exit 1306.
+function Complete-OrAbandonDriverStateAfterRestart {
+    param($State,[string]$Worker,[string]$Product,[string]$Device,[string]$InfSha256,
+        $StartDecision,[scriptblock]$Save,[scriptblock]$Runner,
+        [string]$StateDirectory=(Get-DriverStateDirectory),
+        [string]$StoreKey='HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2')
+    if ($null -eq $StartDecision -or $StartDecision.started) {
+        Complete-DriverStateTransaction -State $State -Worker $Worker -Product $Product `
+            -Device $Device -InfSha256 $InfSha256 -Save $Save -Runner $Runner
+        return [pscustomobject]@{ outcome = 'acknowledged'; reason = $null }
+    }
+    $reason = if ($StartDecision.reason) { [string]$StartDecision.reason } else { 'the bound GPU driver did not start after the restart' }
+    $record = $State.driver_state
+    if ($record -and $record.phase -ceq 'prepared') {
+        Stop-DriverStateTransaction -State $State -Worker $Worker -Reason 'driver-not-started' `
+            -Product $Product -Detail $reason -Save $Save -Runner $Runner `
+            -StateDirectory $StateDirectory -StoreKey $StoreKey
+    }
+    Set-StateValue $State 'driver_set' $null
+    Set-StateValue $State 'driver_settings_compare' $null
+    & $Save $State
+    return [pscustomobject]@{ outcome = 'driver-not-started'; reason = $reason }
 }
 
 function Save-DriverStateBeforeRemoval {

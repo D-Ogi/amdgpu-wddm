@@ -51,11 +51,13 @@ static BOOL Version(const WCHAR *text,char out[32])
 #ifdef AMDGPU_INSTALLER_TEST
 extern DWORD AmdgpuInstallerTestDevice(PCWSTR,AMDGPU_TRANSFER_HEADER*,BOOL);
 extern DWORD AmdgpuInstallerTestOrigin(UINT*);
+extern DWORD AmdgpuInstallerTestFreshUnstarted(BOOL*);
 extern DWORD AmdgpuInstallerTestTarget(PCWSTR,const AMDGPU_ROLLBACK*,BOOL);
 extern DWORD AmdgpuInstallerTestQuiescent(PCWSTR);
 extern DWORD AmdgpuInstallerTestSource(PCWSTR,AMDGPU_ROLLBACK*,BOOL);
 #define Device AmdgpuInstallerTestDevice
 #define Origin AmdgpuInstallerTestOrigin
+#define FreshUnstarted AmdgpuInstallerTestFreshUnstarted
 #define Target AmdgpuInstallerTestTarget
 #define Quiescent AmdgpuInstallerTestQuiescent
 #define Source AmdgpuInstallerTestSource
@@ -155,6 +157,26 @@ static DWORD Origin(UINT *origin)
 done:
     if(root)RegCloseKey(root);if(shared)RegCloseKey(shared);
     if(service)CloseServiceHandle(service);CloseServiceHandle(manager);return error;
+}
+// Matches driver/kmd/state_kernel.c Factory(): a never-started fresh install of a current-schema
+// package has bc250kmd\Parameters with zero values and only the single DefaultsV2 subkey (and no
+// StateV2 key yet). Any value or extra subkey stays refused as ERROR_INVALID_DATA so corrupt or
+// tampered state is never treated as an unstarted fresh install.
+static DWORD FreshUnstarted(BOOL *found)
+{
+    HKEY parameters=NULL;DWORD subkeys=0,values=0,name_len=32,error;WCHAR name[32];
+    *found=FALSE;
+    error=RegOpenKeyExW(HKEY_LOCAL_MACHINE,L"SYSTEM\\CurrentControlSet\\Services\\bc250kmd\\Parameters",
+        0,KEY_READ|KEY_WOW64_64KEY,&parameters);
+    if(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND)return 0;
+    if(error)return error;
+    error=RegQueryInfoKeyW(parameters,NULL,NULL,NULL,&subkeys,NULL,NULL,&values,NULL,NULL,NULL,NULL);
+    if(!error && values==0 && subkeys==1) {
+        error=RegEnumKeyExW(parameters,0,name,&name_len,NULL,NULL,NULL,NULL);
+        if(!error && !_wcsicmp(name,L"DefaultsV2"))*found=TRUE;
+        else if(error==ERROR_MORE_DATA)error=0;
+    }
+    RegCloseKey(parameters);return error;
 }
 #endif
 static BOOL Hash(const WCHAR *text,BYTE out[32])
@@ -367,15 +389,24 @@ static BOOL ComparedSetting(const AMDGPU_STATE_SPEC *spec)
 // This observation only vetoes stale installer writes. It is not a migration
 // payload and grants no authority to import state. No freeze or SCM write occurs.
 // BD-298: a store whose first transaction the KMD began and did not finish (StateV2 with no Active value; lab 26200,
-// where the 0.7.216.102 KMD failed AddDevice after its Begin). No generation is installed, so the source of a new
-// transaction is the legacy state that the unfinished one was made from, although the bound package declares the
-// state catalog. The KMD accepts a legacy transfer into such a store (no Active and no previous generation).
+// where the 0.7.216.102 KMD failed AddDevice after its Begin), or a fresh install whose current-schema package bound
+// before its KMD ever booted (no StateV2 yet, and Parameters has zero values and only DefaultsV2, matching
+// state_kernel.c Factory()). No generation is installed, so the source of a new transaction is the legacy state that
+// the unfinished install was made from, although the bound package declares the state catalog. The KMD accepts a legacy
+// transfer into such a store (no Active and no previous generation).
 static DWORD StoreOrigin(UINT *origin,BOOL *unfinished)
 {
-    DWORD error;UINT found=0,result;
-    *unfinished=FALSE;error=Origin(origin);if(error || *origin!=AMDGPU_TRANSFER_CURRENT)return error;
-    result=AmdgpuWindowsStateUnfinished(&found,&error);if(result)return AsError(result,error);
-    if(found){*origin=AMDGPU_TRANSFER_LEGACY;*unfinished=TRUE;}
+    DWORD error;UINT found=0,result;BOOL fresh_unstarted=FALSE;
+    *unfinished=FALSE;error=Origin(origin);if(error)return error;
+    if(*origin==AMDGPU_TRANSFER_CURRENT) {
+        result=AmdgpuWindowsStateUnfinished(&found,&error);if(result)return AsError(result,error);
+        if(found){*origin=AMDGPU_TRANSFER_LEGACY;*unfinished=TRUE;}
+        return 0;
+    }
+    if(*origin==AMDGPU_TRANSFER_LEGACY) {
+        error=FreshUnstarted(&fresh_unstarted);if(error)return error;
+        if(fresh_unstarted)*unfinished=TRUE;
+    }
     return 0;
 }
 static DWORD ReadSettings(PCWSTR device,INSTALLER_SETTING *values)
