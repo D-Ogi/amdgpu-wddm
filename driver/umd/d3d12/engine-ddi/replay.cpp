@@ -178,11 +178,15 @@ void account(WorkerStats* stats, std::atomic<uint64_t> WorkerStats::*counter, ui
 
 void APIENTRY worker_body(void* ring) {
     auto* r = static_cast<ReplayRing*>(ring);
+    DeviceContext* const ctx = r->replay->context;
+    const AllocationTagSetHook tag_set = ctx ? ctx->alloc_tag_set : nullptr;
+    void* const tag_ctx = ctx ? ctx->alloc_tag_ctx : nullptr;
     const uint64_t spin = r->replay->spin_ticks;
     const uint64_t yield = r->replay->yield_ticks;
     WorkerStats* const stats = r->stats;
     uint64_t mark = stats ? __rdtsc() : 0;
     uint64_t pos = r->done.load(std::memory_order_relaxed);
+    uint32_t active_tag = 0;
     for (;;) {
         const uint64_t end = r->published.load(std::memory_order_acquire);
         if (pos != end) {
@@ -191,6 +195,10 @@ void APIENTRY worker_body(void* ring) {
                 const auto* h = reinterpret_cast<const EntryHeader*>(r->bytes + (pos & r->mask));
                 const uint32_t size = h->size;
                 if (const auto run = h->run) {
+                    if (tag_set && h->pool_tag != active_tag) {
+                        active_tag = h->pool_tag;
+                        tag_set(tag_ctx, active_tag);
+                    }
                     r->running.store(run, std::memory_order_relaxed);
                     run(h);
                     bump(r->worker_entries);
@@ -199,6 +207,10 @@ void APIENTRY worker_body(void* ring) {
                 pos += size;
                 r->done.store(pos, std::memory_order_seq_cst);
                 if (pos >= r->next_wake.load(std::memory_order_seq_cst)) notify(r);
+            }
+            if (tag_set && active_tag != 0) {
+                active_tag = 0;
+                tag_set(tag_ctx, 0);
             }
             account(stats, &WorkerStats::busy, mark);
             if (stats) entry_bump(stats->entries, ran);
@@ -722,6 +734,20 @@ void replay_drain_all(Replay* rp, Drain kind) noexcept {
     }
     count_drain(rp, kind, waited, ticks);
     if (ddi_drain(kind)) rp->policy.drained(rp->policy.shell);
+}
+
+void replay_wait_pool_quiet(Replay* rp, const CommandPoolRecord* pool) noexcept {
+    if (!rp || !pool) return;
+    const uint32_t n = rp->count.load(std::memory_order_acquire);
+    const bool open = pool->open_lists.load(std::memory_order_acquire) != 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        ReplayRing* r = rp->rings[i];
+        const uint64_t published = r->published.load(std::memory_order_seq_cst);
+        const uint64_t target = open ? published : pool->closing[i].load(std::memory_order_relaxed);
+        if (!target || r->done.load(std::memory_order_acquire) >= target || target > published) continue;
+        uint64_t ticks = 0;
+        wait_until(r, target, open ? Drain::Pool : Drain::Closes, &ticks);
+    }
 }
 
 void replay_off(DeviceContext* c) noexcept {

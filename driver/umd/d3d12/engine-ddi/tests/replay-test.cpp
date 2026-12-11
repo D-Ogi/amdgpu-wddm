@@ -215,6 +215,10 @@ public:
     const void* barrier_buffer = nullptr;
     UINT64 barrier_offset = 0, barrier_size = 0;
 
+    // BD-455: optional test callback for CommandPool / CommandAllocator allocation-tag tracking checks.
+    void (*on_alloc_event)(void* ctx, const char* what) = nullptr;
+    void* on_alloc_event_ctx = nullptr;
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12DeviceChild) ||
@@ -335,6 +339,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Reset(ID3D12CommandAllocator* allocator, ID3D12PipelineState* state) override {
         Call(this, "Reset").u(allocator != nullptr).obj(state);
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "Reset");
         close_result = after_reset_close;
         return S_OK;
     }
@@ -564,6 +569,7 @@ public:
                                                 const D3D12_WRITEBUFFERIMMEDIATE_MODE* modes) override {
         Call(this, "WriteBufferImmediate").u(count).raw(params, size_t{count} * sizeof(*params))
             .raw(modes, size_t{count} * sizeof(*modes));
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "WriteBufferImmediate");
     }
     void STDMETHODCALLTYPE SetProtectedResourceSession(ID3D12ProtectedResourceSession*) override {
         odd("SetProtectedResourceSession");
@@ -810,12 +816,18 @@ Call& Call::cpu(D3D12_CPU_DESCRIPTOR_HANDLE handle, UINT n) {
 class FakeAllocator final : public Child<ID3D12CommandAllocator> {
 public:
     FakeList* watched = nullptr;
+    void (*on_alloc_event)(void* ctx, const char* what) = nullptr;
+    void* on_alloc_event_ctx = nullptr;
     std::atomic<uint64_t> calls_at_reset{UINT64_MAX}, calls_at_release{UINT64_MAX};
     HRESULT STDMETHODCALLTYPE Reset() override {
         calls_at_reset = watched ? watched->calls.load() : 0;
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "AllocatorReset");
         return S_OK;
     }
-    void final_release() override { calls_at_release = watched ? watched->calls.load() : 0; }
+    void final_release() override {
+        calls_at_release = watched ? watched->calls.load() : 0;
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "AllocatorRelease");
+    }
 };
 
 class FakeDevice;
@@ -1246,6 +1258,10 @@ public:
 class FakeStateObject final : public Child<ID3D12StateObject> {
 public:
     FakeProperties properties;
+    // BD-455: optional test callback for CommandPool / CommandAllocator allocation-tag tracking checks.
+    void (*on_alloc_event)(void* ctx, const char* what) = nullptr;
+    void* on_alloc_event_ctx = nullptr;
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -1356,6 +1372,10 @@ public:
         properties.o = this;
         graphs.o = this;
     }
+    // BD-455: optional test callback for CommandPool / CommandAllocator allocation-tag tracking checks.
+    void (*on_alloc_event)(void* ctx, const char* what) = nullptr;
+    void* on_alloc_event_ctx = nullptr;
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -4174,6 +4194,187 @@ int main() {
             f.close(l);
         }
         check(!f.device.unexpected, "Profile F3/F4: no unexpected FakeDevice calls");
+    }
+
+    // 15. BD-455: CommandPool / CommandAllocator allocation-tag tracking across direct and deferred replay.
+    {
+        static thread_local uint32_t tl_tag = 0;
+        struct LiveBo {
+            uint32_t tag;
+            D3DKMT_HANDLE handle;
+            uint64_t va;
+            uint64_t bytes;
+        };
+        struct TagStore {
+            std::mutex lock;
+            std::vector<LiveBo> live;
+            uint32_t next_handle = 0x50000001u;
+            uint64_t next_va = 0x700000000ull;
+
+            static uint32_t APIENTRY set_tag(void*, uint32_t tag) {
+                const uint32_t prev = tl_tag;
+                tl_tag = tag;
+                return prev;
+            }
+            static uint32_t APIENTRY query_tag(void* ctx, uint32_t tag, InternalCapturedAllocation* out,
+                                               uint32_t cap) {
+                auto* st = static_cast<TagStore*>(ctx);
+                if (!st || !tag) return 0u;
+                std::lock_guard<std::mutex> hold(st->lock);
+                uint32_t total = 0;
+                for (const LiveBo& b : st->live) {
+                    if (b.tag != tag) continue;
+                    if (out && total < cap) out[total] = {b.handle, 0u, b.va, b.bytes};
+                    ++total;
+                }
+                return total;
+            }
+            void allocate_chunk(uint64_t bytes = 81920ull) {
+                std::lock_guard<std::mutex> hold(lock);
+                const uint32_t tag = tl_tag;
+                if (!tag) return;
+                live.push_back({tag, next_handle++, next_va, bytes});
+                next_va += 0x40000ull;
+            }
+            void reset_keep_one(uint32_t tag) {
+                std::lock_guard<std::mutex> hold(lock);
+                bool kept = false;
+                std::vector<LiveBo> next;
+                for (const LiveBo& b : live) {
+                    if (b.tag == tag) {
+                        if (!kept) {
+                            kept = true;
+                            next.push_back(b);
+                        }
+                    } else {
+                        next.push_back(b);
+                    }
+                }
+                live.swap(next);
+            }
+            void destroy_all(uint32_t tag) {
+                std::lock_guard<std::mutex> hold(lock);
+                std::vector<LiveBo> next;
+                for (const LiveBo& b : live) {
+                    if (b.tag != tag) next.push_back(b);
+                }
+                live.swap(next);
+            }
+        } store{};
+
+        struct PoolHookCtx {
+            TagStore* store;
+            uint32_t tag;
+            static void on_list_event(void* ctx, const char* what) {
+                auto* p = static_cast<PoolHookCtx*>(ctx);
+                if (!std::strcmp(what, "Reset") || !std::strcmp(what, "WriteBufferImmediate"))
+                    p->store->allocate_chunk(81920ull);
+            }
+            static void on_alloc_event(void* ctx, const char* what) {
+                auto* p = static_cast<PoolHookCtx*>(ctx);
+                if (!std::strcmp(what, "AllocatorReset")) p->store->reset_keep_one(p->tag);
+                else if (!std::strcmp(what, "AllocatorRelease")) p->store->destroy_all(p->tag);
+            }
+        };
+
+        Fixture f;
+        check(set_allocation_tag_hooks(&f.context, TagStore::set_tag, TagStore::query_tag, &store) == S_OK,
+              "BD-455 replay: set_allocation_tag_hooks installed before set_replay_policy");
+
+        PoolBox poolA{}, poolB{};
+        f.make_pool(poolA);
+        f.make_pool(poolB);
+        PoolHookCtx ctxA{&store, poolA.pool.alloc_tag};
+        PoolHookCtx ctxB{&store, poolB.pool.alloc_tag};
+
+        ListBox& listA = f.list();
+        ListBox& listB = f.list();
+        listA.engine.on_alloc_event = PoolHookCtx::on_list_event;
+        listA.engine.on_alloc_event_ctx = &ctxA;
+        listB.engine.on_alloc_event = PoolHookCtx::on_list_event;
+        listB.engine.on_alloc_event_ctx = &ctxB;
+
+        D3D12DDI_WRITEBUFFERIMMEDIATE_PARAMETER_0032 wbi{0x100000ull, 0x42u};
+        D3D12DDI_WRITEBUFFERIMMEDIATE_MODE_0032 wbi_mode = D3D12DDI_WRITEBUFFERIMMEDIATE_MODE_DEFAULT;
+
+        // Direct mode (replay OFF): Reset allocates 1 initial 80 KiB CS BO, 5x WBI grows to 6 BOs (480 KiB >= 64 KiB).
+        f.reset(listA, &poolA);
+        auto* allocA = static_cast<FakeAllocator*>(poolA.pool.allocators[D3D12_COMMAND_LIST_TYPE_DIRECT]);
+        if (allocA) {
+            allocA->on_alloc_event = PoolHookCtx::on_alloc_event;
+            allocA->on_alloc_event_ctx = &ctxA;
+        }
+        for (int i = 0; i < 5; ++i) g_list.pfnWriteBufferImmediate(listA.h, 1, &wbi, &wbi_mode);
+        f.close(listA);
+
+        ObjectDebugAllocationInfo info{};
+        HRESULT hr = object_debug_allocation_info(&f.context, {&poolA.pool, D3D12DDI_HT_0040_COMMAND_POOL}, &info);
+        uint64_t total_bytes = 0;
+        for (uint32_t i = 0; i < info.kmt_count; ++i) total_bytes += info.kmt[i].size;
+        check(hr == S_OK && info.kmt_count == 6 && info.va_count == 6 && total_bytes == 6ull * 81920ull &&
+                  total_bytes >= 65536ull,
+              "BD-455 direct mode: Reset + 5x WBI grows 6 live CS BOs (480 KiB >= 64 KiB)");
+
+        // ResetCommandPool compacts extra BOs down to 1 surviving primary BO (no stale destroyed handles).
+        g_core.pfnResetCommandPool(f.hdevice, {&poolA.pool});
+        hr = object_debug_allocation_info(&f.context, {&poolA.pool, D3D12DDI_HT_COMMAND_ALLOCATOR}, &info);
+        check(hr == S_OK && info.kmt_count == 1 && info.va_count == 1 && info.kmt[0].size == 81920ull,
+              "BD-455 ResetCommandPool: compacts destroyed BOs cleanly, 1 surviving BO reported");
+
+        // Deferred replay ON: interleaved Pool A + Pool B recording on the SAME ring / worker thread.
+        check(f.on(1, 1u << 20), "BD-455 replay: deferred replay policy on");
+        const uint32_t errors_before = f.shell.device_errors.load();
+
+        f.reset(listA, &poolA); // +1 BO for poolA (total 2)
+        f.reset(listB, &poolB); // +1 BO for poolB (total 1)
+        auto* allocB = static_cast<FakeAllocator*>(poolB.pool.allocators[D3D12_COMMAND_LIST_TYPE_DIRECT]);
+        if (allocB) {
+            allocB->on_alloc_event = PoolHookCtx::on_alloc_event;
+            allocB->on_alloc_event_ctx = &ctxB;
+        }
+        for (int i = 0; i < 4; ++i) {
+            g_list.pfnWriteBufferImmediate(listA.h, 1, &wbi, &wbi_mode); // +4 BOs on worker -> 6 total for A
+            g_list.pfnWriteBufferImmediate(listB.h, 1, &wbi, &wbi_mode); // +4 BOs on worker -> 5 total for B
+        }
+        // Query while lists are STILL OPEN (open_lists > 0): quiet wait drains worker without invoking drained hook.
+        const uint32_t drained_before_d91 = f.shell.drained.load();
+        hr = object_debug_allocation_info(&f.context, {&poolA.pool, D3D12DDI_HT_0040_COMMAND_POOL}, &info);
+        check(hr == S_OK && info.kmt_count == 6 && info.va_count == 6 &&
+                  f.shell.drained.load() == drained_before_d91,
+              "BD-455 replay ON (open list): worker-allocated CS BOs attributed to Pool A (6 BOs, 0 drained)");
+        hr = object_debug_allocation_info(&f.context, {&poolB.pool, D3D12DDI_HT_0040_COMMAND_POOL}, &info);
+        check(hr == S_OK && info.kmt_count == 5 && info.va_count == 5 &&
+                  f.shell.drained.load() == drained_before_d91,
+              "BD-455 replay ON (open list): interleaved Pool B isolated from Pool A (5 BOs, 0 drained)");
+
+        // 2 more WBIs + CloseCommandList (NO manual drain), then immediate D91 query (closing[] quiet wait).
+        g_list.pfnWriteBufferImmediate(listA.h, 1, &wbi, &wbi_mode);
+        g_list.pfnWriteBufferImmediate(listA.h, 1, &wbi, &wbi_mode);
+        g_list.pfnCloseCommandList(listA.h);
+        g_list.pfnCloseCommandList(listB.h);
+        hr = object_debug_allocation_info(&f.context, {&poolA.pool, D3D12DDI_HT_0040_COMMAND_POOL}, &info);
+        check(hr == S_OK && info.kmt_count == 8 && info.va_count == 8 &&
+                  f.shell.drained.load() == drained_before_d91 && f.shell.device_errors.load() == errors_before,
+              "BD-455 replay ON (after Close): quiet closing wait sees all 8 BOs (got %u/%u, drained +%u)",
+              info.kmt_count, info.va_count, f.shell.drained.load() - drained_before_d91);
+
+        // Negative control: object_allocation never returns S_OK for CommandPool / CommandAllocator.
+        D3DKMT_HANDLE res_h = 0x1234u;
+        check(object_allocation(&f.context, {&poolA.pool, D3D12DDI_HT_0040_COMMAND_POOL}, &res_h) == E_INVALIDARG &&
+                  res_h == 0,
+              "BD-455 replay: object_allocation negative control leaves residency untouched");
+
+        // Destroy pools: destroys remaining BOs and poisons records.
+        g_core.pfnDestroyCommandPool(f.hdevice, {&poolA.pool});
+        g_core.pfnDestroyCommandPool(f.hdevice, {&poolB.pool});
+        check(object_debug_allocation_info(&f.context, {&poolA.pool, D3D12DDI_HT_0040_COMMAND_POOL}, &info) ==
+                      E_INVALIDARG &&
+                  store.live.empty(),
+              "BD-455 DestroyCommandPool: frees all remaining tagged BOs and poisons record");
+
+        check(f.off(), "BD-455 replay: deferred replay policy off");
+        check(set_allocation_tag_hooks(&f.context, nullptr, nullptr, nullptr) == S_OK,
+              "BD-455 replay: allocation tag hooks cleared");
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

@@ -412,7 +412,7 @@ void run(){
  }
  {
   // Two-pass query for an object with both VA and KMT, plus capacity 0 vs >= 1 and sentinel preservation.
-  State s;init(s);
+  std::vector<State> st(1);State& s=st[0];init(s);
   s.info.va_count=1;s.info.va[0]={UINT64_C(0x100000000),UINT64_C(0x100040000)};
   s.info.kmt_count=1;s.info.kmt[0]={0x40000077u,0u,0,0x40000};
   const D3D12DDI_HANDLE_AND_TYPE obj{reinterpret_cast<void*>(UINT_PTR{1}),D3D12DDI_HT_0012_RESOURCE};
@@ -462,7 +462,7 @@ void run(){
  }
  {
   // BD-455: multi-entry objects (0, 2 entries, partial capacity, asymmetric VA/KMT, count clamp).
-  State s;init(s);
+  std::vector<State> st(1);State& s=st[0];init(s);
   const D3D12DDI_HANDLE_AND_TYPE dh{reinterpret_cast<void*>(UINT_PTR{10}),D3D12DDI_HT_DESCRIPTOR_HEAP};
   const D3D12DDI_HANDLE_AND_TYPE qh{reinterpret_cast<void*>(UINT_PTR{11}),D3D12DDI_HT_QUERY_HEAP};
   D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012 va[5]{};
@@ -510,7 +510,7 @@ void run(){
   assert(kmt[1].hAllocation==0x40001002u && kmt[1].Size==0x40000);
   assert(bytes_equal(va[2],va_sentinel) && bytes_equal(kmt[2],kmt_sentinel));
 
-  // Out-of-range counts from resolver are clamped to kMaxDebugAllocations (4) without buffer overrun.
+  // Out-of-range counts from resolver are clamped to kMaxDebugAllocations without buffer overrun.
   s.info={};
   s.info.va_count=99;
   s.info.kmt_count=99;
@@ -518,17 +518,59 @@ void run(){
    s.info.va[i]={UINT64_C(0x400000000)+uint64_t{i}*0x10000,UINT64_C(0x400010000)+uint64_t{i}*0x10000};
    s.info.kmt[i]={0x40002000u+i,0u,0,0x10000};
   }
+  // Partial capacity (5 < 64): copies first 5 entries, reports clamped required count 64.
   std::memset(va,0x5a,sizeof(va));std::memset(kmt,0x6b,sizeof(kmt));
   va_n=5;kmt_n=5;
   native12::native_debug_allocation_info(s.device,qh,&va_n,va,&kmt_n,kmt,resolve,&s);
   assert(va_n==engine_ddi::kMaxDebugAllocations && kmt_n==engine_ddi::kMaxDebugAllocations);
-  assert(va[3].StartAddress==UINT64_C(0x400030000) && kmt[3].hAllocation==0x40002003u);
-  assert(bytes_equal(va[4],va_sentinel) && bytes_equal(kmt[4],kmt_sentinel));
+  assert(va[4].StartAddress==UINT64_C(0x400040000) && kmt[4].hAllocation==0x40002004u);
+
+  // Full capacity (kMaxDebugAllocations + 1): copies all 64 entries and preserves trailing sentinel.
+  std::vector<D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012> big_va(engine_ddi::kMaxDebugAllocations+1);
+  std::vector<D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014> big_kmt(engine_ddi::kMaxDebugAllocations+1);
+  std::memset(big_va.data(),0x5a,big_va.size()*sizeof(big_va[0]));
+  std::memset(big_kmt.data(),0x6b,big_kmt.size()*sizeof(big_kmt[0]));
+  va_n=engine_ddi::kMaxDebugAllocations+1;kmt_n=engine_ddi::kMaxDebugAllocations+1;
+  native12::native_debug_allocation_info(s.device,qh,&va_n,big_va.data(),&kmt_n,big_kmt.data(),resolve,&s);
+  assert(va_n==engine_ddi::kMaxDebugAllocations && kmt_n==engine_ddi::kMaxDebugAllocations);
+  assert(big_va[engine_ddi::kMaxDebugAllocations-1].StartAddress==
+         UINT64_C(0x400000000)+uint64_t{engine_ddi::kMaxDebugAllocations-1}*0x10000);
+  assert(big_kmt[engine_ddi::kMaxDebugAllocations-1].hAllocation==
+         0x40002000u+(engine_ddi::kMaxDebugAllocations-1));
+  assert(bytes_equal(big_va[engine_ddi::kMaxDebugAllocations],va_sentinel) &&
+         bytes_equal(big_kmt[engine_ddi::kMaxDebugAllocations],kmt_sentinel));
   assert(!s.errors && !s.device.lost);
  }
  {
+  // Multi-entry CommandPool / CommandAllocator (>4 entries, e.g. 6 CS IB chunks >= 64 KiB).
+  std::vector<State> st(1);State& s=st[0];init(s);
+  const D3D12DDI_HANDLE_AND_TYPE cp{reinterpret_cast<void*>(UINT_PTR{7}),D3D12DDI_HT_0040_COMMAND_POOL};
+  const D3D12DDI_HANDLE_AND_TYPE ca{reinterpret_cast<void*>(UINT_PTR{7}),D3D12DDI_HT_COMMAND_ALLOCATOR};
+  s.info={};
+  s.info.va_count=6;s.info.kmt_count=6;
+  for(UINT i=0;i<6;++i){
+   s.info.va[i]={UINT64_C(0x600000000)+uint64_t{i}*0x20000,UINT64_C(0x600014000)+uint64_t{i}*0x20000};
+   s.info.kmt[i]={0x40006000u+i,0u,0,0x14000};
+  }
+  D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012 va[8]{};
+  D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014 kmt[8]{};
+  UINT va_n=0,kmt_n=0;
+  native12::native_debug_allocation_info(s.device,cp,&va_n,nullptr,&kmt_n,nullptr,resolve,&s);
+  assert(va_n==6 && kmt_n==6);
+  va_n=8;kmt_n=8;
+  native12::native_debug_allocation_info(s.device,ca,&va_n,va,&kmt_n,kmt,resolve,&s);
+  assert(va_n==6 && kmt_n==6);
+  UINT64 total_kmt=0;
+  for(UINT i=0;i<6;++i){
+   assert(kmt[i].hAllocation==0x40006000u+i && kmt[i].Size==0x14000);
+   assert(va[i].EndAddress-va[i].StartAddress==0x14000);
+   total_kmt+=kmt[i].Size;
+  }
+  assert(total_kmt>=65536ULL && !s.errors && !s.device.lost);
+ }
+ {
   // VA-only (Placed / Reserved buffer) and KMT-only objects.
-  State s;init(s);
+  std::vector<State> st(1);State& s=st[0];init(s);
   const D3D12DDI_HANDLE_AND_TYPE obj{reinterpret_cast<void*>(UINT_PTR{2}),D3D12DDI_HT_0012_RESOURCE};
   D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012 va{};
   D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014 kmt{};
@@ -549,7 +591,7 @@ void run(){
  }
  {
   // Non-S_OK from resolver (S_FALSE, E_INVALIDARG) even with populated struct -> zero counts, no error, no loss.
-  State s;init(s);
+  std::vector<State> st(1);State& s=st[0];init(s);
   s.info={};
   s.info.va_count=1;s.info.va[0]={0x1000,0x2000};
   s.info.kmt_count=1;s.info.kmt[0]={0x55u,0u,0,0x1000};
@@ -576,7 +618,7 @@ void run(){
  }
  {
   // Installed wrapper through table slot: Heap, DescriptorHeap, QueryHeap, null device, and null counts.
-  State s;init(s);active=&s;
+  std::vector<State> st(1);State& s=st[0];init(s);active=&s;
   s.info={};
   s.info.va_count=1;s.info.va[0]={UINT64_C(0x500000000),UINT64_C(0x500100000)};
   s.info.kmt_count=1;s.info.kmt[0]={0x1234u,0u,0,0x100000};

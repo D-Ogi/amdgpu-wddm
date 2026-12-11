@@ -437,6 +437,105 @@ static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
   destroy_bo(d1,h_bo);
  }
 
+ // (m) BD-455 owner-tag tracking: >4 BOs per tag (6 x 80 KiB), cross-tag isolation, partial query capacity,
+ //     automatic removal on DestroyAllocation2 (both S_OK and refused destroy), and tag 0 returns 0.
+ {
+  D3DKMT_HANDLE t1_h[6]{};UINT64 t1_va[6]{};
+  D3DKMT_HANDLE t2_h[2]{};UINT64 t2_va[2]{};
+  D3DKMT_HANDLE untagged_h=0;UINT64 untagged_va=0;
+  {
+   HostedDispatch::AllocationTagScope s1(d1,101u);
+   for(int i=0;i<6;++i)create_and_map(d1,20,t1_h[i],t1_va[i]);
+   {
+    HostedDispatch::AllocationTagScope s2(d1,202u);
+    create_and_map(d1,16,t2_h[0],t2_va[0]);
+    create_and_map(d1,16,t2_h[1],t2_va[1]);
+   }
+  }
+  create_and_map(d1,8,untagged_h,untagged_va);
+
+  // Full query for tag 101 sees all 6 BOs (480 KiB total), tag 202 sees 2, tag 0 sees 0.
+  HostedDispatch::CapturedAllocation out[8]{};
+  assert(d1.query_tagged_allocations(0u,out,8)==0);
+  const uint32_t n1=d1.query_tagged_allocations(101u,out,8);
+  assert(n1==6);
+  UINT64 sum_bytes=0;
+  for(uint32_t i=0;i<n1;++i){
+   assert(out[i].handle!=0 && out[i].va!=0 && out[i].bytes==20*4096ULL);
+   sum_bytes+=out[i].bytes;
+  }
+  assert(sum_bytes==6*20*4096ULL);
+  assert(d1.query_tagged_allocations(202u,out,8)==2);
+
+  // Partial capacity query writes at most capacity entries, leaves sentinel untouched, returns full count 6.
+  HostedDispatch::CapturedAllocation part[4]{};
+  part[3]={0xDEADBEEFu,0x1234,0x5678};
+  assert(d1.query_tagged_allocations(101u,part,3)==6);
+  assert(part[3].handle==0xDEADBEEFu && part[3].va==0x1234 && part[3].bytes==0x5678);
+
+  // Destroying 4 of tag 101's BOs immediately removes them (no stale handles reported).
+  for(int i=0;i<4;++i)destroy_bo(d1,t1_h[i]);
+  const uint32_t n1_after=d1.query_tagged_allocations(101u,out,8);
+  assert(n1_after==2);
+  for(uint32_t i=0;i<n1_after;++i)
+   assert(out[i].handle==t1_h[4] || out[i].handle==t1_h[5]);
+
+  // Refused DestroyAllocation2 marks record lost -> immediately excluded from query_tagged_allocations.
+  cap_fail_dealloc=true;
+  D3DKMT_DESTROYALLOCATION2 da_ref{};da_ref.AllocationCount=1;da_ref.phAllocationList=&t1_h[4];
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_DestroyAllocation2,&da_ref)<0);
+  cap_fail_dealloc=false;
+  const uint32_t n1_ref=d1.query_tagged_allocations(101u,out,8);
+  assert(n1_ref==1 && out[0].handle==t1_h[5] && out[0].va==t1_va[5] && out[0].bytes==20*4096ULL);
+
+  destroy_bo(d1,t1_h[4]);destroy_bo(d1,t1_h[5]);
+  assert(d1.query_tagged_allocations(101u,out,8)==0);
+  destroy_bo(d1,t2_h[0]);destroy_bo(d1,t2_h[1]);
+  destroy_bo(d1,untagged_h);
+ }
+
+ // (n) BD-455 owner-tag thread isolation and target-dispatch isolation.
+ {
+  D3DKMT_HANDLE h_main=0,h_other=0,h_d2=0;
+  UINT64 va_main=0,va_other=0,va_d2=0;
+  std::atomic<bool> ready{false},go{false};
+  std::thread worker([&]{
+   bc250::umd::RuntimeDomain::Scope worker_scope(domain);
+   HostedDispatch::AllocationTagScope ws(d1,404u);
+   ready.store(true,std::memory_order_release);
+   while(!go.load(std::memory_order_acquire))SwitchToThread();
+   create_and_map(d1,10,h_other,va_other);
+  });
+  while(!ready.load(std::memory_order_acquire))SwitchToThread();
+  {
+   HostedDispatch::AllocationTagScope ms(d1,303u);
+   go.store(true,std::memory_order_release);
+   create_and_map(d1,12,h_main,va_main);
+   // Target dispatch mismatch: d1 tag scope must not tag BOs created on d2.
+   create_and_map(d2,6,h_d2,va_d2);
+  }
+  worker.join();
+  HostedDispatch::CapturedAllocation out[4]{};
+  assert(d1.query_tagged_allocations(303u,out,4)==1 && out[0].handle==h_main && out[0].bytes==12*4096ULL);
+  assert(d1.query_tagged_allocations(404u,out,4)==1 && out[0].handle==h_other && out[0].bytes==10*4096ULL);
+  assert(d2.query_tagged_allocations(303u,out,4)==0);
+  destroy_bo(d1,h_main);destroy_bo(d1,h_other);destroy_bo(d2,h_d2);
+ }
+
+ // (o) BD-455 set_thread_allocation_tag save/restore and cross-dispatch non-clobber on clear.
+ {
+  assert(d1.set_thread_allocation_tag(701u)==0u);
+  assert(d1.set_thread_allocation_tag(702u)==701u);
+  assert(d2.set_thread_allocation_tag(0u)==0u);
+  D3DKMT_HANDLE h=0;UINT64 va=0;
+  create_and_map(d1,4,h,va);
+  HostedDispatch::CapturedAllocation out[2]{};
+  assert(d1.query_tagged_allocations(702u,out,2)==1 && out[0].handle==h);
+  assert(d1.set_thread_allocation_tag(701u)==702u);
+  assert(d1.set_thread_allocation_tag(0u)==701u);
+  destroy_bo(d1,h);
+ }
+
  assert(HostedDispatch::dispatch(&d1,BC250_HOST_DESTROY_PAGING,&pg1)==0);
  assert(HostedDispatch::dispatch(&d2,BC250_HOST_DESTROY_PAGING,&pg2)==0);
  assert(d1.discard_metadata()==0 && d2.discard_metadata()==0);

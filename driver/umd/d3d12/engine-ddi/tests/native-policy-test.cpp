@@ -1116,10 +1116,106 @@ int main() {
             g_context.device4 = nullptr;
         }
 
+        // BD-455: CommandPool / CommandAllocator allocation tag hooks and D91 reporting (0, 1, 6 entries >= 64 KiB,
+        // Reset/Destroy poisoning, wrong-device/null handle E_INVALIDARG, and object_allocation residency isolation).
+        {
+            struct FakeTagQueryState {
+                uint32_t expect_tag = 0;
+                uint32_t count = 0;
+                InternalCapturedAllocation entries[engine_ddi::kMaxDebugAllocations]{};
+                static uint32_t APIENTRY set_tag(void*, uint32_t) { return 0u; }
+                static uint32_t APIENTRY query_tag(void* ctx, uint32_t tag, InternalCapturedAllocation* dst,
+                                                   uint32_t cap) {
+                    auto* st = static_cast<FakeTagQueryState*>(ctx);
+                    if (!st || !tag || tag != st->expect_tag) return 0u;
+                    const uint32_t n = st->count < cap ? st->count : cap;
+                    if (dst) {
+                        for (uint32_t i = 0; i < n; ++i) dst[i] = st->entries[i];
+                    }
+                    return st->count;
+                }
+            } tag_st{};
+
+            check(engine_ddi::set_allocation_tag_hooks(nullptr, FakeTagQueryState::set_tag,
+                                                       FakeTagQueryState::query_tag, &tag_st) == E_INVALIDARG &&
+                      engine_ddi::set_allocation_tag_hooks(&g_context, FakeTagQueryState::set_tag, nullptr, &tag_st) ==
+                          E_INVALIDARG &&
+                      engine_ddi::set_allocation_tag_hooks(&g_context, nullptr, FakeTagQueryState::query_tag,
+                                                           &tag_st) == E_INVALIDARG &&
+                      engine_ddi::set_allocation_tag_hooks(&g_context, FakeTagQueryState::set_tag,
+                                                           FakeTagQueryState::query_tag, &tag_st) == S_OK,
+                  "BD-455 set_allocation_tag_hooks: validates context and hook pair, installs cleanly");
+
+            alignas(engine_ddi::CommandPoolRecord) unsigned char cp_mem[sizeof(engine_ddi::CommandPoolRecord)]{};
+            const D3D12DDIARG_CREATE_COMMAND_POOL_0040 cp_args{D3D12DDI_COMMAND_POOL_FLAG_NONE};
+            check(core.pfnCreateCommandPool(device, &cp_args, {cp_mem}) == S_OK,
+                  "BD-455 CreateCommandPool: creates CommandPoolRecord with nonzero alloc_tag");
+            auto* cp = reinterpret_cast<engine_ddi::CommandPoolRecord*>(cp_mem);
+            check(cp->alloc_tag != 0u, "BD-455 CommandPoolRecord::alloc_tag is nonzero");
+
+            // 0 live BOs -> S_FALSE for both HT_0040_COMMAND_POOL and HT_COMMAND_ALLOCATOR.
+            tag_st.expect_tag = cp->alloc_tag;
+            tag_st.count = 0;
+            check(engine_ddi::object_debug_allocation_info(&g_context, {cp_mem, D3D12DDI_HT_0040_COMMAND_POOL}, &out) ==
+                          S_FALSE &&
+                      out.kmt_count == 0 && out.va_count == 0 &&
+                      engine_ddi::object_debug_allocation_info(&g_context, {cp_mem, D3D12DDI_HT_COMMAND_ALLOCATOR},
+                                                               &out) == S_FALSE &&
+                      out.kmt_count == 0 && out.va_count == 0,
+                  "BD-455 CommandPool with 0 live BOs: D91 returns S_FALSE");
+
+            // 6 live CS IB BOs (>4, 80 KiB each = 480 KiB >= 65536).
+            tag_st.count = 6;
+            for (uint32_t i = 0; i < 6; ++i) {
+                tag_st.entries[i] = {0x40009000u + i, 0u, 0x380000000ull + uint64_t{i} * 0x20000ull, 0x14000ull};
+            }
+            hr = engine_ddi::object_debug_allocation_info(&g_context, {cp_mem, D3D12DDI_HT_0040_COMMAND_POOL}, &out);
+            uint64_t sum_kmt = 0, sum_va = 0;
+            for (uint32_t i = 0; i < out.kmt_count; ++i) sum_kmt += out.kmt[i].size;
+            for (uint32_t i = 0; i < out.va_count; ++i) sum_va += out.va[i].end - out.va[i].start;
+            check(hr == S_OK && out.kmt_count == 6 && out.va_count == 6 && sum_kmt == 6ull * 0x14000ull &&
+                      sum_va == 6ull * 0x14000ull && sum_kmt >= 65536ull && out.kmt[5].allocation == 0x40009005u,
+                  "BD-455 CommandPool (HT_0040_COMMAND_POOL): D91 reports >4 live BOs summing >= 64 KiB");
+
+            hr = engine_ddi::object_debug_allocation_info(&g_context, {cp_mem, D3D12DDI_HT_COMMAND_ALLOCATOR}, &out);
+            check(hr == S_OK && out.kmt_count == 6 && out.va_count == 6 && out.kmt[0].allocation == 0x40009000u,
+                  "BD-455 CommandPool (HT_COMMAND_ALLOCATOR): D91 reports same 6 live BOs");
+
+            // Negative control: object_allocation MUST NOT return S_OK or expose internal CS KMT handles.
+            D3DKMT_HANDLE cp_res_handle = 0xCAFEu;
+            const HRESULT hr_alloc_cp =
+                engine_ddi::object_allocation(&g_context, {cp_mem, D3D12DDI_HT_0040_COMMAND_POOL}, &cp_res_handle);
+            D3DKMT_HANDLE ca_res_handle = 0xCAFEu;
+            const HRESULT hr_alloc_ca =
+                engine_ddi::object_allocation(&g_context, {cp_mem, D3D12DDI_HT_COMMAND_ALLOCATOR}, &ca_res_handle);
+            check(hr_alloc_cp == E_INVALIDARG && cp_res_handle == 0 && hr_alloc_ca == E_INVALIDARG &&
+                      ca_res_handle == 0,
+                  "BD-455 residency isolation: object_allocation never returns S_OK for CommandPool/CommandAllocator");
+
+            // Wrong-device and null handle -> E_INVALIDARG.
+            check(engine_ddi::object_debug_allocation_info(&other_context, {cp_mem, D3D12DDI_HT_0040_COMMAND_POOL},
+                                                           &out) == E_INVALIDARG &&
+                      engine_ddi::object_debug_allocation_info(&g_context, {nullptr, D3D12DDI_HT_0040_COMMAND_POOL},
+                                                               &out) == E_INVALIDARG &&
+                      engine_ddi::object_debug_allocation_info(&g_context, {nullptr, D3D12DDI_HT_COMMAND_ALLOCATOR},
+                                                               &out) == E_INVALIDARG,
+                  "BD-455 CommandPool wrong-device/null handle: E_INVALIDARG");
+
+            // Destroy poisons record -> E_INVALIDARG.
+            core.pfnDestroyCommandPool(device, {cp_mem});
+            check(engine_ddi::object_debug_allocation_info(&g_context, {cp_mem, D3D12DDI_HT_0040_COMMAND_POOL}, &out) ==
+                          E_INVALIDARG &&
+                      engine_ddi::object_debug_allocation_info(&g_context, {cp_mem, D3D12DDI_HT_COMMAND_ALLOCATOR},
+                                                               &out) == E_INVALIDARG,
+                  "BD-455 DestroyCommandPool: poisons record so D91 returns E_INVALIDARG");
+
+            check(engine_ddi::set_allocation_tag_hooks(&g_context, nullptr, nullptr, nullptr) == S_OK,
+                  "BD-455 set_allocation_tag_hooks: clears cleanly");
+        }
+
         // Other handle types and null/unknown handles return S_FALSE without touching device error state.
         const D3D12DDI_HANDLETYPE other_types[] = {
             D3D12DDI_HT_COMMAND_QUEUE,
-            D3D12DDI_HT_COMMAND_ALLOCATOR,
             D3D12DDI_HT_PIPELINE_STATE,
             D3D12DDI_HT_0054_STATE_OBJECT,
             static_cast<D3D12DDI_HANDLETYPE>(9999),

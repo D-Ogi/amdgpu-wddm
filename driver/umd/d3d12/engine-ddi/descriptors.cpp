@@ -57,13 +57,13 @@ HRESULT APIENTRY create_heap(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_D
         }
     };
     ID3D12DescriptorHeap* heap = nullptr;
-    InternalCapturedAllocation allocs[kMaxDebugAllocations]{};
+    InternalCapturedAllocation allocs[kMaxCapturedAllocations]{};
     uint32_t alloc_count = 0;
     const bool shader_visible = (desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0;
     HRESULT hr = S_OK;
     if (shader_visible) {
         CreateCall call{c->device, &desc, &heap};
-        hr = capture_internal_allocations(c, CreateCall::run, &call, allocs, kMaxDebugAllocations, &alloc_count);
+        hr = capture_internal_allocations(c, CreateCall::run, &call, allocs, kMaxCapturedAllocations, &alloc_count);
     } else {
         hr = c->device->CreateDescriptorHeap(&desc, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&heap));
     }

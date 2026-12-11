@@ -841,10 +841,10 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             ID3D12Resource* engine = nullptr;
             ReserveCall call{c, &desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
                              res_desc->pCastableFormats, &engine};
-            InternalCapturedAllocation reserved_allocs[kMaxDebugAllocations]{};
+            InternalCapturedAllocation reserved_allocs[kMaxCapturedAllocations]{};
             uint32_t reserved_alloc_count = 0;
             HRESULT hr = capture_internal_allocations(c, ReserveCall::run, &call, reserved_allocs,
-                                                      kMaxDebugAllocations, &reserved_alloc_count);
+                                                      kMaxCapturedAllocations, &reserved_alloc_count);
             log_untiled_reserved(c, desc, hr);
             if (FAILED(hr)) return hr;
             uint64_t reserved_size = 0;
@@ -2978,9 +2978,13 @@ HRESULT ensure_xa_scratch(CommandListRecord* l, uint64_t bytes, ID3D12Resource**
     rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     ID3D12Resource* buf = nullptr;
-    HRESULT hr = l->h.device->device->CreateCommittedResource(
-        &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource),
-        reinterpret_cast<void**>(&buf));
+    HRESULT hr = S_OK;
+    {
+        PoolTagScope tag_scope(l->h.device, pool->alloc_tag);
+        hr = l->h.device->device->CreateCommittedResource(
+            &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource),
+            reinterpret_cast<void**>(&buf));
+    }
     if (FAILED(hr) || !buf) return FAILED(hr) ? hr : E_UNEXPECTED;
     if (pool->xa_scratch) {
         auto* node = make_new<CommandPoolRecord::XaScratchNode>(pool->xa_scratch, pool->xa_scratch_retired);
@@ -4960,7 +4964,7 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
             return S_FALSE;
         }
         case ResourceKind::Reserved: {
-            const uint32_t n = std::min(r->reserved_alloc_count, kMaxDebugAllocations);
+            const uint32_t n = std::min(r->reserved_alloc_count, kMaxCapturedAllocations);
             // Pass 1: emit captured VA reservations (allocation == 0), skipping any device-global internal BO
             // lazily created on the first sparse resource (e.g. RADV's null_prt.bo).
             for (uint32_t i = 0; i < n; ++i) {
@@ -4992,12 +4996,22 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
     case D3D12DDI_HT_DESCRIPTOR_HEAP: {
         auto* dh = record_of<DescriptorHeapRecord>(object.Handle, Tag::DescriptorHeap, c);
         if (!dh) return E_INVALIDARG;
-        return fill_internal(dh->allocs, dh->alloc_count);
+        return fill_internal(dh->allocs, std::min(dh->alloc_count, kMaxCapturedAllocations));
     }
     case D3D12DDI_HT_QUERY_HEAP: {
         auto* qh = record_of<QueryHeapRecord>(object.Handle, Tag::QueryHeap, c);
         if (!qh) return E_INVALIDARG;
-        return fill_internal(qh->allocs, qh->alloc_count);
+        return fill_internal(qh->allocs, std::min(qh->alloc_count, kMaxCapturedAllocations));
+    }
+    case D3D12DDI_HT_0040_COMMAND_POOL:
+    case D3D12DDI_HT_COMMAND_ALLOCATOR: {
+        auto* p = record_of<CommandPoolRecord>(object.Handle, Tag::CommandPool, c);
+        if (!p) return E_INVALIDARG;
+        if (Replay* rp = c->replay) replay_wait_pool_quiet(rp, p);
+        if (!c->alloc_tag_query || !p->alloc_tag) return S_FALSE;
+        InternalCapturedAllocation allocs[kMaxDebugAllocations]{};
+        const uint32_t count = c->alloc_tag_query(c->alloc_tag_ctx, p->alloc_tag, allocs, kMaxDebugAllocations);
+        return fill_internal(allocs, std::min(count, kMaxDebugAllocations));
     }
     default:
         return S_FALSE;

@@ -74,6 +74,7 @@ struct HostedDispatch::Allocation {
     Allocation* next{};
     D3DKMT_HANDLE handle{};                     // owner's handle, published under the lock once created
     UINT64 va{},bytes{};
+    uint32_t owner_tag{};                       // BD-455: nonzero when owned by a tagged D3D12 object (e.g. CommandPool)
     unsigned borrowed{};                        // runtime callbacks in flight that name it
     bool busy{},locked{};
     bool freeing{};                             // the free callback of va, or this record's own destroy callback,
@@ -171,6 +172,17 @@ void HostedDispatch::capture_freed_reservation(UINT64 va,UINT64 bytes) noexcept 
             return;
         }
     }
+}
+uint32_t HostedDispatch::query_tagged_allocations(uint32_t tag,CapturedAllocation* out,uint32_t capacity) noexcept {
+    if(!tag)return 0;
+    Held held(lock_);
+    uint32_t total=0;
+    for(const Allocation* r=allocations_;r;r=r->next){
+        if(r->owner_tag!=tag || !r->handle || r->busy || r->freeing || r->lost)continue;
+        if(out && total<capacity)out[total]={r->handle,r->va,r->bytes};
+        ++total;
+    }
+    return total;
 }
 HostedDispatch::Allocation* HostedDispatch::find(D3DKMT_HANDLE handle) noexcept {
     if(!handle)return nullptr;
@@ -714,6 +726,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         Held held(lock_);record->busy=false;
         if(FAILED(hr)){unlink(record);held.release();delete record;return hr;}
         record->handle=record->owner.handle();
+        if(tag_target_==this && tag_value_!=0)record->owner_tag=tag_value_;
         const D3DKMT_HANDLE handle=record->handle;const auto address=record->owner.address();
         held.release();
         a.pAllocationInfo2->hAllocation=handle;a.pAllocationInfo2->GpuVirtualAddress=address;

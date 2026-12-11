@@ -60,9 +60,9 @@ HRESULT APIENTRY create_query_heap(D3D12DDI_HDEVICE device, const D3D12DDIARG_CR
     };
     ID3D12QueryHeap* heap = nullptr;
     CreateCall call{c->device, &desc, &heap};
-    InternalCapturedAllocation allocs[kMaxDebugAllocations]{};
+    InternalCapturedAllocation allocs[kMaxCapturedAllocations]{};
     uint32_t alloc_count = 0;
-    HRESULT hr = capture_internal_allocations(c, CreateCall::run, &call, allocs, kMaxDebugAllocations, &alloc_count);
+    HRESULT hr = capture_internal_allocations(c, CreateCall::run, &call, allocs, kMaxCapturedAllocations, &alloc_count);
     if (FAILED(hr)) return hr;
     auto* r = new (h.pDrvPrivate) QueryHeapRecord{{Tag::QueryHeap, 0, heap, c}, desc.Type, desc.Count, alloc_count, {}};
     for (uint32_t i = 0; i < alloc_count; ++i) r->allocs[i] = allocs[i];

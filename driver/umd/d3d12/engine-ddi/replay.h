@@ -67,10 +67,11 @@ enum class Drain : uint32_t {
 };
 
 // The start of every entry. run null: a skip to the end of the ring. size: the entry's bytes, a multiple of 16.
+// pool_tag: BD-455 owner tag of the CommandPoolRecord the list is recording into (0 if none).
 struct EntryHeader {
     void (*run)(const EntryHeader* entry) noexcept;
     uint32_t size;
-    uint32_t reserved;
+    uint32_t pool_tag;
 };
 // 16 bytes on x64, 12 on x86 (the WoW64 shell); every offset below is computed from sizeof(EntryHeader), and an
 // entry's size stays a multiple of 16 on both.
@@ -241,6 +242,9 @@ void replay_snapshot(ReplayRing* ring, const Snap& snap, D3D12_CPU_DESCRIPTOR_HA
 void replay_drain_list(Replay* replay, CommandListRecord* list, Drain kind) noexcept;
 void replay_drain_closes(Replay* replay, const std::atomic<uint64_t>* closing) noexcept;
 void replay_drain_all(Replay* replay, Drain kind) noexcept;
+// BD-455: read-only wait for pending replay entries targeting a CommandPoolRecord without invoking policy.drained
+// (used by object_debug_allocation_info, which never reports device errors or removes the device).
+void replay_wait_pool_quiet(Replay* replay, const CommandPoolRecord* pool) noexcept;
 // Teardown: drains every ring, stops and joins every worker, frees everything; the context's replay is null after.
 void replay_off(DeviceContext* context) noexcept;
 
@@ -554,7 +558,7 @@ bool encode(ReplayRing* r, CommandListRecord* l, const F& f, std::index_sequence
     const size_t size = align_up(p.total, 16);
     uint8_t* e = reserve(r, size);
     const uint64_t end = r->write;
-    const EntryHeader h{&run_entry<F, A...>, static_cast<uint32_t>(size), 0};
+    const EntryHeader h{&run_entry<F, A...>, static_cast<uint32_t>(size), l->pool_tag};
     std::memcpy(e, &h, sizeof(h));
     ID3D12GraphicsCommandList* list = l->list();
     std::memcpy(e + L::kList, &list, sizeof(list));
@@ -578,6 +582,7 @@ template <class F, class... A> void record(CommandListRecord* l, const F& f, con
         if (tail && (tail & ~kReplayPositionMask) != (r ? r->tag : 0)) replay_switch(replay, l);
         if (r && replay_detail::encode(r, l, f, std::index_sequence_for<A...>{}, args...)) return;
     }
+    PoolTagScope tag_scope(l->h.device, l->pool_tag);
     f(l->list(), replay_detail::Arg<A>::source(args)...);
 }
 

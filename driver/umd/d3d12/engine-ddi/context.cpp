@@ -492,6 +492,23 @@ HRESULT set_internal_allocation_capture_hook(DeviceContext* context, InternalAll
     return S_OK;
 }
 
+HRESULT set_allocation_tag_hooks(DeviceContext* context, AllocationTagSetHook set_hook,
+                                 AllocationTagQueryHook query_hook, void* shell_ctx) noexcept {
+    if (!context) {
+        log_refusal("set_allocation_tag_hooks: refused (no context)");
+        return E_INVALIDARG;
+    }
+    if ((set_hook != nullptr) != (query_hook != nullptr)) {
+        log_refusal("set_allocation_tag_hooks: refused (incomplete hook pair)");
+        return E_INVALIDARG;
+    }
+    context->alloc_tag_set = set_hook;
+    context->alloc_tag_query = query_hook;
+    context->alloc_tag_ctx = set_hook ? shell_ctx : nullptr;
+    log_line("allocation tag hooks %s", set_hook ? "set" : "cleared");
+    return S_OK;
+}
+
 HRESULT set_surface_layouts(DeviceContext* context, const AdapterCaps* caps) noexcept {
     const SurfaceLayoutTable* table = adapter_surface_layouts(caps);
     if (!context || !table) {
