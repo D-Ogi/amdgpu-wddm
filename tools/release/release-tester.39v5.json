@@ -845,6 +845,24 @@
         "kmd-lab"
       ],
       "note": "kmd: suppress MPO ScaledPlane when Parameters DwmUseDxvk is 0/invalid or DwmForceCpu is set (safe Zink/CPU desktop fallback)"
+    },
+    {
+      "defect": "BD-223",
+      "repo": "amdgpu-wddm",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
+      "rows": [
+        "kmd-rel",
+        "kmd-lab",
+        "d3d12-x64-rel",
+        "d3d12-x86-rel",
+        "d3d12-x64-lab",
+        "d3d12-x86-lab",
+        "d3d11-x64-rel",
+        "d3d11-x86-rel",
+        "d3d11-x64-lab",
+        "d3d11-x86-lab"
+      ],
+      "note": "kmd/umd: close LB7A scannability hole in MPO3 Check/Flip admission and publish BC250_SCANOUT_CAPS_DESKTOP_GPU for AppContainer Independent Flip"
     }
   ],
   "rows": [
@@ -854,7 +872,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
@@ -900,7 +918,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
@@ -935,7 +953,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1001,7 +1019,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1067,7 +1085,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1133,7 +1151,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -1597,7 +1615,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1641,7 +1659,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1685,7 +1703,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -1729,7 +1747,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "ab54109e112e3fdf9324350d72da383485952387",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [

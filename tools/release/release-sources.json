@@ -93,17 +93,17 @@
     "flags": 1
   },
   "sources": {
-    "kmd": "bc250-win b7b5b53a66d1fbab2666b97a7774884f82d82a90 (KMD 0.7.216.65): the tester.39v5 KMD, both flavours built by the release set at that commit; the rows of payload/kmd/bc250kmd.sys name the recipe and its arguments.",
-    "d3d12_shell": "Current tester.39v5 payload sources. release payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; lab payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "kmd": "bc250-win ab54109e112e3fdf9324350d72da383485952387 (KMD 0.7.216.65): the tester.39v5 KMD, both flavours built by the release set at that commit; the rows of payload/kmd/bc250kmd.sys name the recipe and its arguments.",
+    "d3d12_shell": "Current tester.39v5 payload sources. release payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm ab54109e112e3fdf9324350d72da383485952387; lab payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm ab54109e112e3fdf9324350d72da383485952387. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d12_engine": "Current tester.39v5 payload sources. release payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton 0e06d09cdebf59d84103c85821dd6a7ae4eaf223; lab payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton 0e06d09cdebf59d84103c85821dd6a7ae4eaf223. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d12_icd": "Current tester.39v5 payload sources. release payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; lab payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1. File rows retain exact recipes, hashes, dependencies and validation limits.",
-    "d3d11_shell": "Current tester.39v4 payload sources. release payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm dbbb37b03a43edaa27828de64b65c0058e1716e2; lab payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm dbbb37b03a43edaa27828de64b65c0058e1716e2. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "d3d11_shell": "Current tester.39v5 payload sources. release payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm ab54109e112e3fdf9324350d72da383485952387; lab payload/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm ab54109e112e3fdf9324350d72da383485952387. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d11_engine": "Current tester.39v4 payload sources. release payload/d3d11/amdgpu_wddm_dxvk.dll: dxvk e8deffdfd5f7ac49e28e874c491d17a95170d226; lab payload/d3d11/amdgpu_wddm_dxvk.dll: dxvk e8deffdfd5f7ac49e28e874c491d17a95170d226. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d11_icd": "Current tester.39v5 payload sources. release payload/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; lab payload/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "desktop_umd": "Current tester.39v5 payload sources. release payload/desktop/bc250d3d_router.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; lab payload/desktop/bc250d3d_router.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; release payload/desktop/bc250d3d_zink.dll: mesa-amdgpu-wddm 761bc638b2d2700c61155fd384d72aeaba8e6b86; lab payload/desktop/bc250d3d_zink.dll: mesa-amdgpu-wddm 761bc638b2d2700c61155fd384d72aeaba8e6b86; release payload/desktop/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm e155ebe52baa2bea23d0398bbce39fdd88e688a3; lab payload/desktop/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm e155ebe52baa2bea23d0398bbce39fdd88e688a3; release payload/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "vulkan_icd": "Current tester.39v4 payload sources. release payload/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 735969fe5b3e786038c6635252e1036dd63d68e7; lab payload/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 735969fe5b3e786038c6635252e1036dd63d68e7; shared payload/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "control": "Current tester.39v5 payload sources. release payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; lab payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; release payload/control/bc250control.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20; lab payload/control/bc250control.dll: amdgpu-wddm 08c289c889c7b8123e308fb90abac22dc38b8c20. File rows retain exact recipes, hashes, dependencies and validation limits.",
-    "wow64": "Current tester.39v5 payload sources. release payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; lab payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; release payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; release payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm dbbb37b03a43edaa27828de64b65c0058e1716e2; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm dbbb37b03a43edaa27828de64b65c0058e1716e2; release payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; release payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk e8deffdfd5f7ac49e28e874c491d17a95170d226; lab payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk e8deffdfd5f7ac49e28e874c491d17a95170d226; release payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; lab payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; release payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; lab payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; release payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton 0e06d09cdebf59d84103c85821dd6a7ae4eaf223; lab payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton 0e06d09cdebf59d84103c85821dd6a7ae4eaf223; release payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; lab payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; release payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 22ca648dc0fd9e667be26d6506ad061bd249d733; lab payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 22ca648dc0fd9e667be26d6506ad061bd249d733; shared payload/wow64/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
+    "wow64": "Current tester.39v5 payload sources. release payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; lab payload/wow64/desktop/bc250d3d_router.dll: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; release payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; lab payload/wow64/desktop/bc250d3d.dll: mesa-amdgpu-wddm 4d1e35a14fe68541bf9a266cbafc41171efa3a49; release payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm ab54109e112e3fdf9324350d72da383485952387; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.dll: amdgpu-wddm ab54109e112e3fdf9324350d72da383485952387; release payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; lab payload/wow64/d3d11/amdgpu_wddm_d3d11.config: amdgpu-wddm 97b0f39ebc04f8c23c1b2110b9ee0d15034713f6; release payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk e8deffdfd5f7ac49e28e874c491d17a95170d226; lab payload/wow64/d3d11/amdgpu_wddm_dxvk.dll: dxvk e8deffdfd5f7ac49e28e874c491d17a95170d226; release payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; lab payload/wow64/d3d11/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; release payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm ab54109e112e3fdf9324350d72da383485952387; lab payload/wow64/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm ab54109e112e3fdf9324350d72da383485952387; release payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton 0e06d09cdebf59d84103c85821dd6a7ae4eaf223; lab payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton 0e06d09cdebf59d84103c85821dd6a7ae4eaf223; release payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; lab payload/wow64/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 86ed333ed2978f778c4e09725a9eea8804615da1; release payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 22ca648dc0fd9e667be26d6506ad061bd249d733; lab payload/wow64/vulkan/vulkan_radeon.dll: mesa-amdgpu-wddm 22ca648dc0fd9e667be26d6506ad061bd249d733; shared payload/wow64/vulkan/radeon_icd.json: amdgpu-wddm df9be61439d03a667e8874e82e0ca67554589eee. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "mft_h264": "Current tester.36 payload sources. release payload/mft/amdgpu_wddm_mft_h264.dll: amdgpu-wddm 8b93ad86ce61e80821a385741687448ace9dd3e4; lab payload/mft/amdgpu_wddm_mft_h264.dll: amdgpu-wddm 8b93ad86ce61e80821a385741687448ace9dd3e4. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "firmware": "linux-firmware 2b8daaf611fbade74f26a5b58ec1defe6a02f5e0, downloaded by the installer",
     "control_app": "Current tester.39v5 payload sources. release payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60; lab payload/control/amdgpu_wddm_control.exe: amdgpu-wddm 6882eff722452c4bc85e57f2c5eff0da5a1e3b60. File rows retain exact recipes, hashes, dependencies and validation limits.",
@@ -120,7 +120,7 @@
       "sha256": "CC1FB8EB648DEC633640A4D066AD6BABB4F64623FCBF1A2BCF50571BD0002511",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -144,10 +144,10 @@
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
       "source": "scratch/t39/release/set-39v5/artifacts/release/kmd-rel/bc250kmd.sys",
-      "sha256": "CADF23984231599257161470AA59CE34C2E1DA8B04F4FEAD9A7AF435177B6D43",
+      "sha256": "8FA41370941D548E427C8FB7E027DE55EA3420EB09F48388F94B3FCD9FF1FA69",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -165,18 +165,18 @@
         "unsigned_output": "bc250kmd.unsigned.sys"
       },
       "size": 1431952,
-      "unsigned_sha256": "B5543DE3EB2C06E1003B7EAE139E36568C38CC65DF19F8D4EAB5F4A07608086B",
-      "authenticode_sha256": "3EC4D5264F2BAF98CC20C34B2C4019A39053A70DC4664C53E78D65240F5251C7",
+      "unsigned_sha256": "E6614E1D63157AC3FA260A23835BE2E43699183F5CA1FAD46D80008FE85C27ED",
+      "authenticode_sha256": "07450917748B29D627BC89C832DF6E3D61C172E46E9157A41AF666224586C987",
       "flavour": "release"
     },
     {
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
       "source": "scratch/t39/release/set-39v5/artifacts/lab/kmd-lab/bc250kmd.sys",
-      "sha256": "BA990A91359B0DD8E64AA7DDF4C05727A5ED02313753A30443C7B4FF4B512AC3",
+      "sha256": "83D8EC9DA84CCF3918241FEB55B347B06014158C9216B93AB154A991A168AAAA",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -193,19 +193,19 @@
         "output": "package/bc250kmd.sys",
         "unsigned_output": "bc250kmd.unsigned.sys"
       },
-      "size": 1526672,
-      "unsigned_sha256": "238175DD0F5E408A836D4E359C30E2E80F1BDC66348B7B230C68CC6F7E47F87E",
-      "authenticode_sha256": "BE6F76825CF207FFCA03E7D28ED44E85C70A111CE388D67D26192B61DCAB11AB",
+      "size": 1527184,
+      "unsigned_sha256": "14C8C22A6CA9DAB48A4462B28476842BBD9D11C1B238A8B0D7EC27D8E5E2F256",
+      "authenticode_sha256": "CDB53AF7206D613247B579D027D1D85C4DDD6DA4C9C63287EFA56D474F3CB847",
       "flavour": "lab"
     },
     {
       "component": "d3d12-shell",
       "path": "payload/d3d12/amdgpu_wddm_d3d12.dll",
       "source": "scratch/t39/release/set-39v5/artifacts/release/d3d12-x64-rel/amdgpu_wddm_d3d12.dll",
-      "sha256": "A141C8691AAC04F2EC8B8B3F51183FC94B16599B285B98EFA89795F32BE1B808",
+      "sha256": "C55593224D47116D1603C3E22217271CDF574508A4F3AA9A98B0E018A0960D96",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "tools/build/build-umd-d3d12.ps1",
         "args": [
           "-OutputDir",
@@ -254,7 +254,7 @@
         },
         "output": "amdgpu_wddm_d3d12.dll"
       },
-      "size": 4827136,
+      "size": 4827648,
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "release"
     },
@@ -262,10 +262,10 @@
       "component": "d3d12-shell",
       "path": "payload/d3d12/amdgpu_wddm_d3d12.dll",
       "source": "scratch/t39/release/set-39v5/artifacts/lab/d3d12-x64-lab/amdgpu_wddm_d3d12.dll",
-      "sha256": "DE8A86B75A979E6E96D9E01F366663827E2B7AD4D5EC724CD5080D8E12FC546C",
+      "sha256": "78FF511D8FC5646CF29DE5C3470D420CB5DF2FA600B19E4210F20BD8963E273C",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "tools/build/build-umd-d3d12.ps1",
         "args": [
           "-OutputDir",
@@ -790,10 +790,10 @@
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_d3d11.dll",
       "source": "scratch/t39/release/set-39v5/artifacts/release/d3d11-x64-rel/amdgpu_wddm_d3d11.dll",
-      "sha256": "BCB1D4EF970DB289EA15349B3294D529148AE330C74D7BB1AFE8573B429E4428",
+      "sha256": "2C210DA95B559F7BF5A790C0B5896E5D5E649C29BF92F843FF4DBA6AFFF127E6",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "tools/build/build-umd-dxvk.ps1",
         "args": [
           "-DxvkSource",
@@ -821,17 +821,17 @@
         },
         "output": "amdgpu_wddm_d3d11.dll"
       },
-      "size": 761856,
+      "size": 762368,
       "flavour": "release"
     },
     {
       "component": "d3d11-umd",
       "path": "payload/d3d11/amdgpu_wddm_d3d11.dll",
       "source": "scratch/t39/release/set-39v5/artifacts/lab/d3d11-x64-lab/amdgpu_wddm_d3d11.dll",
-      "sha256": "0DFF18198BE1AC61DBCA5DBA8BEA28889058DF22DFAD856417C8965B564DC037",
+      "sha256": "4A144EF605ACB4CCEB3262E85BC3115FB2169807286C52BB9BD728E3ED86FCBF",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "tools/build/build-umd-dxvk.ps1",
         "args": [
           "-DxvkSource",
@@ -1369,10 +1369,10 @@
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_d3d11.dll",
       "source": "scratch/t39/release/set-39v5/artifacts/release/d3d11-x86-rel/amdgpu_wddm_d3d11.dll",
-      "sha256": "E568375C41B4B305E81D7E96E60E363C437E17B2715B41B1802C0E24EEBBD06B",
+      "sha256": "59987BCA776AE254E40A767C2CAB0F1C10A05BD4B8F224B36DF066CA754AC519",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "tools/build/build-umd-dxvk.ps1",
         "args": [
           "-DxvkSource",
@@ -1407,10 +1407,10 @@
       "component": "d3d11-umd-wow64",
       "path": "payload/wow64/d3d11/amdgpu_wddm_d3d11.dll",
       "source": "scratch/t39/release/set-39v5/artifacts/lab/d3d11-x86-lab/amdgpu_wddm_d3d11.dll",
-      "sha256": "60EF1BA2802AE2C34892407E91E8BD4906262ACF5DDD143541FCB286DA907844",
+      "sha256": "BC9968A8A1E9DE9CFD64B0C19BB59CB54C5FB7BFD205DF82610E09B40E162EDE",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "tools/build/build-umd-dxvk.ps1",
         "args": [
           "-DxvkSource",
@@ -1438,7 +1438,7 @@
         },
         "output": "amdgpu_wddm_d3d11.dll"
       },
-      "size": 663040,
+      "size": 663552,
       "flavour": "lab"
     },
     {
@@ -1700,10 +1700,10 @@
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_d3d12.dll",
       "source": "scratch/t39/release/set-39v5/artifacts/release/d3d12-x86-rel/amdgpu_wddm_d3d12.dll",
-      "sha256": "7C372D9C5DE1592330EDDCA5282BDB0B5D944D1D1DB8A6E30ADD21E20E3AEF0E",
+      "sha256": "A5DBB4066BCC235B6C9CBC925D7FF266F0E0ACCAE8130D38A4F793B2081C7D8A",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "tools/build/build-umd-d3d12.ps1",
         "args": [
           "-OutputDir",
@@ -1752,7 +1752,7 @@
         },
         "output": "amdgpu_wddm_d3d12.dll"
       },
-      "size": 4275200,
+      "size": 4276224,
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "release"
     },
@@ -1760,10 +1760,10 @@
       "component": "d3d12-umd-wow64",
       "path": "payload/wow64/d3d12/amdgpu_wddm_d3d12.dll",
       "source": "scratch/t39/release/set-39v5/artifacts/lab/d3d12-x86-lab/amdgpu_wddm_d3d12.dll",
-      "sha256": "E6AE5D34CE174EB96D5D4E35BE9070E02BEF9E3F8E2F1C7CFD8E3799FE81E447",
+      "sha256": "66A41A6826D9426755D7D3F9DF62C9534B98B1C79E55D37B2F2F54ACDDECBACD",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "tools/build/build-umd-d3d12.ps1",
         "args": [
           "-OutputDir",
@@ -2879,7 +2879,7 @@
       "sha256": "32F6006423A666B1EE6E84742E3B0FEB995EA23E8CC808F83D2ECEC84E563900",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
+        "commit": "ab54109e112e3fdf9324350d72da383485952387",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
