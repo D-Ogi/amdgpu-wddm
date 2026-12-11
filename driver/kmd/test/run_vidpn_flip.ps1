@@ -45,6 +45,7 @@ param(
                  'mpo3-scaled-selector-skipped', 'mpo3-scaled-presentid-lost',
                  'mpo3-imm-cap-ignored', 'mpo3-imm-guard-dropped', 'mpo3-imm-restore-dropped',
                  'mpo3-imm-dcnfmt-dropped', 'mpo3-imm-hsync-dropped',
+                 'mpo3-describe-scannable-dropped', 'flip-scannable-dropped',
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
                  'group-post-ignored', 'group-source-ignored')][string]$Mutation = '',
     [switch]$Lab,
@@ -332,6 +333,12 @@ $planeMutations = [ordered]@{
     'mpo3-imm-hsync-dropped' = @{ find = 'plane->OutputFlags.HsyncInterruptCompletion = 1;'
         with = '(void)effectiveImmediate;'
         why = 'demoted MPO3 immediate flip omits HsyncInterruptCompletion at WDDM 2.2+' }
+    'mpo3-describe-scannable-dropped' = @{ find = "    Candidate->Scannable = allocation->Scannable ? 1 : 0;`n    Candidate->Segment = allocation->Scannable ? BC250_WDDM_SEGMENT_VRAM : BC250_WDDM_SEGMENT_APERTURE;"
+        with = "    Candidate->Scannable = ((void)allocation->Scannable, 1);`n    Candidate->Segment = BC250_WDDM_SEGMENT_VRAM;"
+        why = 'WddmScanoutDescribe ignores allocation->Scannable and approves aperture LB7A surfaces in Check3 (BD-223)' }
+    'flip-scannable-dropped' = @{ find = '            candidate.Scannable=allocation->Scannable?1:0;'
+        with = '            candidate.Scannable=((void)allocation->Scannable,1);'
+        why = 'WddmFlipTransaction ignores allocation->Scannable and lets non-scannable allocations reach DcnFlipSourceAddress (BD-223)' }
 }
 $flavour = @('-Wno-multichar', "/I$repo\driver\kmd\test", "/I$repo\driver\shim\dml201")
 # Both flavours link the actual translation, scaled-plane rule, scaler tables, display I/O and EDID sources.

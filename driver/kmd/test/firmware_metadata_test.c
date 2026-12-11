@@ -62,7 +62,11 @@ typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     BOOLEAN GpuCapabilityValid;
     unsigned long GpuCapability;
     ULONG WddmLevel;    // BD-223 Part S: WDDMVersion of the start, passed to WddmMpoFlags
+    // BD-223: compositor escape state checked for BC250_SCANOUT_CAPS_DESKTOP_GPU
+    volatile long DesktopCompositorReported,DesktopCpuCompositor;
 } BC250_DEVICE;
+static int testDesktopKillSwitch;
+static int GuardDesktopKillSwitch(void){return testDesktopKillSwitch;}
 /* BD-197 step 2: dcn.c's own DcnPlaneFormatsOpen, extracted as DcnPlaneFormatsOpenActual by the generator;
    dcn_flip_test.c holds the same function to the flip path. This wrapper counts the branch's questions. */
 #define FALSE 0
@@ -398,6 +402,25 @@ int main(int argc,char**argv)
         CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
               scanout.post_width==1920 && scanout.post_height==1080);
         d.SourceWidth=0;d.SourceHeight=0;d.DcnPlaneFormats=0;
+        // (2c) BD-223: BC250_SCANOUT_CAPS_DESKTOP_GPU is set iff DesktopCompositorReported != 0 &&
+        // DesktopCpuCompositor == 0 && !GuardDesktopKillSwitch(). Check all 8 combinations.
+        {
+            unsigned reported,cpu,kill;
+            for(reported=0;reported<2;reported++)
+                for(cpu=0;cpu<2;cpu++)
+                    for(kill=0;kill<2;kill++) {
+                        const unsigned int expect=(reported && !cpu && !kill) ? BC250_SCANOUT_CAPS_DESKTOP_GPU : 0u;
+                        d.DesktopCompositorReported=(long)reported;
+                        d.DesktopCpuCompositor=(long)cpu;
+                        testDesktopKillSwitch=(int)kill;
+                        memset(extended,0xA5,sizeof(extended));
+                        CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+                        memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+                        CHECK(scanout.flags==(FLIP_SHOWN|expect));
+                        CHECK(bc250_scanout_caps_desktop_gpu(&scanout)==(expect!=0u));
+                    }
+            d.DesktopCompositorReported=0;d.DesktopCpuCompositor=0;testDesktopKillSwitch=0;
+        }
         memcpy(&identity,extended+BC250_ADAPTER_IDENTITY_OFFSET,sizeof(identity));
         CHECK(identity.magic==BC250_ADAPTER_IDENTITY_MAGIC && identity.size==sizeof(identity));
         CHECK(!memcmp(extended,expected,UMD_CAPS_BYTES));

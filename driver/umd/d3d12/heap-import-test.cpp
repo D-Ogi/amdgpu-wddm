@@ -1472,8 +1472,9 @@ int main(){
    engine_ddi::MemoryRequest s=req;s.resource=&target;s.flags=primary;s.byte_size=65536;s.alignment=128;
    s.memory_type_bits=1;s.surface_row_pitch=1024;s.surface_layout_size=65536;expected_type=0;
    surface_width=256;surface_format=D3DDDIFMT_A8R8G8B8;
-   const bool shell_on=scanout_switch(ddi_experiment_name())!=ScanoutSwitch::Off &&
-       !ddi_experiment("present-cached") && !ddi_experiment("present-noprimary") && !carried.force_cpu();
+   const bool env_on=scanout_switch(ddi_experiment_name())!=ScanoutSwitch::Off &&
+       !ddi_experiment("present-cached") && !ddi_experiment("present-noprimary");
+   const bool shell_on=env_on && !carried.force_cpu();
    auto create=[&](bool scanout){
     const unsigned before_scanout=scanout_surfaces,before_composed=surfaces,before_queries=trailer_queries;
     const unsigned before_reads=desktop_reads;
@@ -1501,6 +1502,28 @@ int main(){
    trailer_width=256;trailer_height=64;
    desktop_route=BC250_DESKTOP_ROUTE_FALLBACK;create(false);
    desktop_route=BC250_DESKTOP_ROUTE_GPU;desktop_status=BC250_DESKTOP_ROUTE_READ_ABSENT;create(false);
+   // BD-223: AppContainer unreadable section + access-denied DwmForceCpu with BC250_SCANOUT_CAPS_DESKTOP_GPU.
+   {
+    const unsigned long saved_force=carried.force_cpu();
+    const bool saved_denied=carried.force_cpu_denied();
+    trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_DESKTOP_GPU;
+    desktop_status=BC250_DESKTOP_ROUTE_READ_ABSENT;
+    carried.set_force_cpu_for_test(1,true);
+    create(env_on);
+    desktop_status=BC250_DESKTOP_ROUTE_READ_DENIED;
+    create(env_on);
+    // Explicitly readable DwmForceCpu != 0 or readable CPU desktop route still stands down.
+    carried.set_force_cpu_for_test(1,false);
+    create(false);
+    carried.set_force_cpu_for_test(1,true);
+    desktop_status=BC250_DESKTOP_ROUTE_READ_OK;desktop_route=BC250_DESKTOP_ROUTE_FALLBACK;
+    create(false);
+    // Older KMD without DESKTOP_GPU still stands down on access-denied DwmForceCpu.
+    trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP;
+    desktop_route=BC250_DESKTOP_ROUTE_GPU;
+    create(false);
+    carried.set_force_cpu_for_test(saved_force,saved_denied);
+   }
    desktop_status=BC250_DESKTOP_ROUTE_READ_OK;create(shell_on);
    // C71 (session 480): the game makes its chain before the mode commit, so the trailer still says the old mode.
    // Through the shell's reader a device whose adapter has no LUID asks no list and reads Failed. Through the
@@ -1529,7 +1552,9 @@ int main(){
    assert(carried.close_after_engine_retirement()==S_OK && carried.discard_metadata()==0);
    heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
    scanout_block_composed=surfaces-composed_before;
-   assert(scanout_block_composed==(shell_on?9u:14u) && scanout_surfaces==(shell_on?5u:0u));
+   const unsigned appcontainer_scanout=env_on?2u:0u;
+   assert(scanout_block_composed==(shell_on?9u:14u)+(5u-appcontainer_scanout) &&
+          scanout_surfaces==(shell_on?5u:0u)+appcontainer_scanout);
    std::printf("scan-out primaries %u (shell %s), trailer queries %u, desktop-route reads %u, mode-list reads %u\n",
                scanout_surfaces,shell_on?"on":"off",trailer_queries,desktop_reads,mode_reads);
   }

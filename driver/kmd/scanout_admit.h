@@ -31,13 +31,15 @@
 //                     the description at CreateAllocation and placed the allocation in the local
 //                     segment for it; here it only re-derives whether that description can be scanned
 //                     out at all.
-// An object that asked for neither keeps exactly the checks it had before this header existed, and is
-// admitted by exactly the same four of them. That class is dxgkrnl's own shared primary, which DWM
-// flips today, and it is also every LB7A primary of our own shells that did not set the E26R scan-out
-// bit: those are aperture-resident, so the 4 KiB and segment clauses below would be wrong for them and
-// dcn.c refuses their address instead (DcnTranslateCardAddress on an aperture address). Nothing in user
-// mode may be told a flip of such a surface is supported - the D3D11 shell's CheckDirectFlipSupport
-// therefore answers only for a surface that did set the bit.
+// An object that asked for neither (UmdAlloc == 0, ScanoutRequested == 0) is dxgkrnl's own non-shared
+// primary, which DWM flips today, or an aperture-resident LB7A surface that never asked for scan-out.
+// BD-223: the display core can only read contiguous VRAM allocations (Scannable != 0) resident in
+// FlipSegment. Admitting an aperture-resident LB7A surface here caused CheckMultiPlaneOverlaySupport3 to
+// return Supported = TRUE and SetVidPnSourceAddressWithMultiPlaneOverlay3 to fail later inside
+// DcnTranslateCardAddress with STATUS_ACCESS_DENIED (leaving the flip stuck in FlipWaitToExecute).
+// Scannable and FlipSegment residency are therefore enforced unconditionally for every allocation, while
+// DWM's own non-shared VRAM primary (Scannable == 1, Segment == FlipSegment) stays admitted without the
+// 4 KiB address-alignment clause applied to explicit scan-out requests.
 #define BC250_SCANOUT_ADMIT_OK 0
 #define BC250_SCANOUT_NO_ALLOCATION 1   // the handle did not resolve to an allocation of this adapter
 #define BC250_SCANOUT_NOT_REQUESTED 2   // an application allocation that never asked to be scanned out
@@ -57,6 +59,7 @@
 typedef struct _BC250_SCANOUT_CANDIDATE {
     int UmdAlloc;                       // the object came in as a BC2A blob
     int ScanoutRequested;               // its creator asked for scan-out and described the surface
+    int Scannable;                      // create-time placement is display-readable contiguous VRAM
     unsigned long Width, Height, Pitch, Format;  // the description: Format is a D3DDDIFORMAT
     unsigned long long Size;            // the allocation's own byte count
     unsigned long Segment;              // DXGKARG_SETVIDPNSOURCEADDRESS.PrimarySegment
@@ -93,21 +96,17 @@ static __inline int Bc250ScanoutAdmit(const BC250_SCANOUT_CANDIDATE* Candidate,
         return BC250_SCANOUT_PITCH;
     if (bytes > Candidate->Size) return BC250_SCANOUT_SIZE;
     if (Candidate->ScanoutRequested) {
-        // Everything from here is new and applies to application surfaces alone. dxgkrnl's own shared
-        // primary is admitted by the four checks above, exactly as it was before M15.14. A pitch that
-        // is not a whole number of pixels needs no clause here: DcnLinearSurfaceBytes already refuses
-        // it, which is what keeps HUBPREQ0_DCSURF_SURFACE_PITCH (pitch/bpp - 1) exact.
-        //
         // The plane's address field is a 4 KiB page number on this generation; VidMm gives an
         // application allocation page granularity anyway, so a misaligned address means the candidate
         // is not the allocation's base and nothing here describes what the plane would read.
         if (Candidate->Address & (unsigned long long)(BC250_SCANOUT_ADDRESS_ALIGNMENT - 1ul))
             return BC250_SCANOUT_ALIGNMENT;
-        // Residency. Segment 1's descriptor is the only one with Flags.DirectFlip (wddm.c); the
-        // aperture is system memory reached through the GART, which the display core does not read.
-        // PrimarySegment is dxgkrnl's own answer to where the allocation is, not a hope of the UMD's.
-        if (!FlipSegment || Candidate->Segment != FlipSegment) return BC250_SCANOUT_SEGMENT;
     }
+    // BD-223: scannability and local VRAM residency apply to every allocation unconditionally, not only
+    // ScanoutRequested. Segment 1's descriptor is the only one with Flags.DirectFlip (wddm.c); aperture
+    // surfaces and non-AccessedPhysically allocations cannot be read by the display core.
+    if (!Candidate->Scannable || !FlipSegment || Candidate->Segment != FlipSegment)
+        return BC250_SCANOUT_SEGMENT;
     *Pitch = Candidate->Pitch;
     *Bytes = bytes;
     return BC250_SCANOUT_ADMIT_OK;

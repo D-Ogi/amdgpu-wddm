@@ -389,6 +389,9 @@ typedef struct _BC250_WDDM_OBJECT {
     // no LB7A description of its own; an LB7A one keeps describing itself in Allocation above and these
     // stay zero. ExAllocatePool2 zeroes them, so an allocation that asked for nothing asks for nothing.
     BOOLEAN ScanoutRequested;
+    // BD-223: TRUE iff CreateAllocation placed this allocation in display-readable contiguous VRAM
+    // (type-0 LB7A with WddmGdiScannable(&policy), or BC2A with ScanoutRequested in VRAM).
+    BOOLEAN Scannable;
     BOOLEAN CrossAdapter;
     ULONG ScanoutWidth, ScanoutHeight, ScanoutPitch, ScanoutFormat;
     unsigned long UmdBlobVersion;       // allocations: the BC2A version word (0 = not a UMD allocation)
@@ -1469,6 +1472,9 @@ void WddmDesktopCompositorEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESC
     if (reason == BC250_COMPOSITOR_REASON_ACCEPTED) {
         const LONG cpu = Bc250CompositorRouteCpu(route) ? 1 : 0;
         const LONG before = InterlockedExchange(&Device->DesktopCpuCompositor, cpu);
+        // BD-223: publish Reported after DesktopCpuCompositor so a concurrent caps query never observes
+        // Reported == 1 with a stale 0 in DesktopCpuCompositor when the first report of a start is CPU.
+        InterlockedExchange(&Device->DesktopCompositorReported, 1);
         if (before != cpu) {
             const LONG changes = InterlockedIncrement(&Device->DesktopCompositorChanges);
             if (changes <= 8)
@@ -4738,8 +4744,9 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     //   BD-296: the router's kill switch DwmForceCpu is a third route input. The KMD reads its copy in Parameters in
     // DriverEntry (GuardReadDesktopKillSwitch); on, the compositor is the CPU UMD whatever the two switches say.
     wddm->GdiHwAccelGate = (BOOLEAN)(GuardReadSetting(L"EnableGdiHwAccel", 1) != 0 || GuardLabGdiHwAccel());
-    // BD-296 part (b): the compositor report of the router (WddmDesktopCompositorEscape) belongs to one start. A new
-    // start begins with the GPU placement until the router of the new compositor reports again.
+    // BD-296 part (b) / BD-223: the compositor report of the router (WddmDesktopCompositorEscape) belongs to one
+    // start. Clear Reported first so a concurrent caps query never reads stale GPU state across a restart.
+    InterlockedExchange(&Device->DesktopCompositorReported, 0);
     InterlockedExchange(&Device->DesktopCpuCompositor, 0);
     InterlockedExchange(&Device->DesktopCompositorChanges, 0);
     InterlockedExchange(&Device->DesktopCompositorRefused, 0);
@@ -6362,6 +6369,12 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             // so BD-247 rotation closes both together. Release never emits MPO_PLANE1.
             if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)
                 scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
+            // BD-223: sandbox-proof GPU desktop route for AppContainer shells. Read Reported before
+            // DesktopCpuCompositor to pair with WddmDesktopCompositorEscape's write order.
+            if (InterlockedCompareExchange(&device->DesktopCompositorReported, 0, 0) != 0 &&
+                InterlockedCompareExchange(&device->DesktopCpuCompositor, 0, 0) == 0 &&
+                !GuardDesktopKillSwitch())
+                scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
             scanout.post_width = (unsigned int)DisplaySourceWidth(device);
             scanout.post_height = (unsigned int)DisplaySourceHeight(device);
             RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+BC250_SCANOUT_CAPS_OFFSET,
@@ -6999,6 +7012,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         object->ScanoutPitch = view.scanout_pitch;
         object->ScanoutFormat = view.scanout_format;
         segment = (view.heap == UMD_BLOB_HEAP_GTT) ? BC250_WDDM_SEGMENT_APERTURE : BC250_WDDM_SEGMENT_VRAM;
+        object->Scannable = (BOOLEAN)(object->ScanoutRequested && segment == BC250_WDDM_SEGMENT_VRAM);
         // M15.14: the winsys's own granularity, except that a blob which asked for scan-out never gets
         // less than the flip clause's page (Bc250ScanoutBlobAlignment) - the BC2A half of the same
         // 0.7.209.1 rule the type-0 path below follows. Without it a UMD that asks for 64 bytes here
@@ -7191,6 +7205,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
             GuardLog("wddm: standard texture %lu with a CPU view for the CPU compositor (%lux%lu, %llu bytes)",
                      (ULONG)placed, (ULONG)private->Width, (ULONG)private->Height, (ULONGLONG)private->Size);
     }
+    object->Scannable = (BOOLEAN)(!gdiType && WddmGdiScannable(&policy));
     info->PreferredSegment.SegmentId0 = policy.Aperture ? BC250_WDDM_SEGMENT_APERTURE : BC250_WDDM_SEGMENT_VRAM;
     info->SupportedReadSegmentSet = BC250_WDDM_SEGMENT_SET(info->PreferredSegment.SegmentId0);
     info->SupportedWriteSegmentSet = info->SupportedReadSegmentSet;
@@ -12636,6 +12651,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
             // describes itself and left those words zero.
             candidate.UmdAlloc=allocation->UmdAlloc?1:0;
             candidate.ScanoutRequested=allocation->ScanoutRequested?1:0;
+            candidate.Scannable=allocation->Scannable?1:0;
             candidate.Width=allocation->UmdAlloc?allocation->ScanoutWidth:allocation->Allocation.Width;
             candidate.Height=allocation->UmdAlloc?allocation->ScanoutHeight:allocation->Allocation.Height;
             candidate.Pitch=allocation->UmdAlloc?allocation->ScanoutPitch:allocation->Allocation.Pitch;
@@ -13087,7 +13103,8 @@ static BOOLEAN WddmScanoutDescribe(_In_opt_ HANDLE hAllocation, _Out_ BC250_SCAN
     Candidate->Pitch = allocation->UmdAlloc ? allocation->ScanoutPitch : allocation->Allocation.Pitch;
     Candidate->Format = allocation->UmdAlloc ? allocation->ScanoutFormat : allocation->Allocation.Format;
     Candidate->Size = allocation->UmdAlloc ? allocation->UmdBytes : allocation->Allocation.Size;
-    Candidate->Segment = BC250_WDDM_SEGMENT_VRAM;
+    Candidate->Scannable = allocation->Scannable ? 1 : 0;
+    Candidate->Segment = allocation->Scannable ? BC250_WDDM_SEGMENT_VRAM : BC250_WDDM_SEGMENT_APERTURE;
     Candidate->Address = 0;
     return TRUE;
 }

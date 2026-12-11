@@ -165,7 +165,9 @@ RuntimeHeapImports::RuntimeHeapImports(Device& d,bc250::umd::RuntimeDomain& doma
     // for every primary (scanout_caps_now); a device without an adapter - the host tests - has none.
     adapter_=d.adapter;
     owner_=&d;
-    force_cpu_=scanout_force_cpu();
+    const ScanoutForceCpuRead force_cpu_state=scanout_force_cpu_state();
+    force_cpu_=force_cpu_state.value;
+    force_cpu_denied_=force_cpu_state.denied;
     desktop_route_reader_=&scanout_desktop_route_read;
     mode_list_reader_=&scanout_mode_list_read;
     envelope_=envelope_create(ddi_experiment_name());
@@ -858,9 +860,9 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
             const bc250_scanout_caps caps=off?bc250_scanout_caps{}:scanout_caps_now();
             bc250_desktop_route desktop{};
             const unsigned desktop_status=off?BC250_DESKTOP_ROUTE_READ_ABSENT:desktop_route_now(&desktop);
-            const bool desktop_gpu=bc250_desktop_route_gpu(desktop_status,&desktop)!=0;
+            const bool desktop_gpu=scanout_desktop_gpu(desktop_status,&desktop,caps);
             ScanoutDecision decision=scanout_decide(ddi_experiment_name(),caps,force_cpu_,desktop_gpu,
-                unsigned(r->Format),unsigned(r->Width),r->Height,request->surface_row_pitch);
+                unsigned(r->Format),unsigned(r->Width),r->Height,request->surface_row_pitch,false,force_cpu_denied_);
             // C71: a chain made before the mode commit is not the trailer's geometry yet. The kernel driver's
             // mode list is asked only then, and only a geometry it offers turns the answer; every later
             // clause still applies, and the flip itself still waits for the commit (bc250_scanout_primary.h).
@@ -869,7 +871,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
                 modes=mode_list_now(unsigned(r->Width),r->Height);
                 if(modes==ScanoutModeList::Offered)
                     decision=scanout_decide(ddi_experiment_name(),caps,force_cpu_,desktop_gpu,unsigned(r->Format),
-                                            unsigned(r->Width),r->Height,request->surface_row_pitch,true);
+                                            unsigned(r->Width),r->Height,request->surface_row_pitch,true,
+                                            force_cpu_denied_);
             }
             if(decision.admitted){
                 const auto* direct=amdgpu_wddm_surface_admit(amdgpu_wddm_surface_format_by_dxgi(unsigned(r->Format)),

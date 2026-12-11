@@ -129,6 +129,7 @@ typedef struct {
 #define WddmDdiControlInterrupt2 3
 #define RtlZeroMemory(p,n) memset(p,0,n)
 #define BC250_WDDM_SEGMENT_VRAM 1u
+#define BC250_WDDM_SEGMENT_APERTURE 2u
 // DXGK_SETVIDPNSOURCEADDRESS_FLAGS, in the DECLARATION ORDER of the WDK's shared/d3dkmddi.h (10.0.26100,
 // around line 6213). The order is the ABI and the trailing comments in that header are not: they give
 // 0x00000010 for both FlipStereoTemporaryMono and FlipStereoPreferRight and are shifted by one bit from
@@ -436,7 +437,7 @@ static ULONG DisplaySourceHeight(const BC250_DEVICE *d){return d->Post.Height;}
  * holds it instead of the object's address, so a value that outlived its object cannot match a later object
  * allocated where the old one was. NodeOrdinal: a context's node. */
 typedef struct {ULONG Magic; ULONGLONG Serial; int UmdAlloc; struct {ULONG Width,Height,Pitch,Format;ULONGLONG Size;} Allocation;
-    int ScanoutRequested; ULONG ScanoutWidth,ScanoutHeight,ScanoutPitch,ScanoutFormat; ULONGLONG UmdBytes;
+    int ScanoutRequested,Scannable; ULONG ScanoutWidth,ScanoutHeight,ScanoutPitch,ScanoutFormat; ULONGLONG UmdBytes;
     ULONGLONG UmdRequestedVa,UmdGemFlags; ULONG CreatorProcessId,UmdBlobVersion; UINT NodeOrdinal;} BC250_WDDM_OBJECT;
 static BC250_WDDM_OBJECT* WddmObject(HANDLE h,ULONG magic){BC250_WDDM_OBJECT *a=h;return a && a->Magic==magic?a:NULL;}
 typedef struct {
@@ -1005,10 +1006,10 @@ static void PlaneFormatFlips(void)
     BC250_WDDM_OBJECT game={0},desktop={0};
     unsigned written;
     Setup(&d,&w,0);
-    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7001;game.UmdAlloc=1;game.ScanoutRequested=1;
+    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7001;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
     game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutPitch=5632;game.UmdBytes=5632ull*768;
     game.ScanoutFormat=D3DDDIFMT_A8B8G8R8;
-    desktop.Magic=BC250_WDDM_MAGIC_ALLOCATION;desktop.Serial=0x7002;
+    desktop.Magic=BC250_WDDM_MAGIC_ALLOCATION;desktop.Serial=0x7002;desktop.Scannable=1;
     desktop.Allocation.Width=1366;desktop.Allocation.Height=768;desktop.Allocation.Pitch=5632;
     desktop.Allocation.Format=D3DDDIFMT_A8R8G8B8;desktop.Allocation.Size=5632ull*768;
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
@@ -1148,11 +1149,11 @@ static void Publication(int level)
     CHECK(hardware==3);
     {
         BC250_WDDM_OBJECT allocation={0};
-        allocation.Magic=BC250_WDDM_MAGIC_ALLOCATION;
+        allocation.Magic=BC250_WDDM_MAGIC_ALLOCATION;allocation.Scannable=1;
         allocation.Allocation.Width=1366;allocation.Allocation.Height=768;
         allocation.Allocation.Pitch=5888;allocation.Allocation.Format=D3DDDIFMT_A8R8G8B8;
         allocation.Allocation.Size=5888ull*768;
-        request.VidPnSourceId=0;request.PrimaryAddress.QuadPart=30;
+        request.VidPnSourceId=0;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;request.PrimaryAddress.QuadPart=30;
         request.hAllocation=&allocation;
         hardware_result=STATUS_ACCESS_DENIED;
         CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED);
@@ -1199,7 +1200,7 @@ static void Publication(int level)
             CHECK(w.Flips==flips && (LONG)hardware==hw && !(w.PrimarySequence&1));
             // The same allocation, now asking for scan-out and describing the POST surface: the
             // first flip of an application buffer this driver has ever programmed.
-            umd.ScanoutRequested=1;
+            umd.ScanoutRequested=1;umd.Scannable=1;
             CHECK(Flip(&d,&request)==STATUS_SUCCESS);
             CHECK(w.ScanoutRequests==1 && w.ScanoutAdmits[BC250_SCANOUT_ADMIT_OK]>=1);
             CHECK(w.Flips==flips+1 && w.ScanoutFlips==1 && programmed_pitch==5632);
@@ -1241,7 +1242,7 @@ static void Publication(int level)
                 LONG notes;
                 LONGLONG record=w.ScanoutObject;   // a refusal must leave the teardown record alone
                 hardware_result=STATUS_SUCCESS;
-                good.Magic=BC250_WDDM_MAGIC_ALLOCATION;good.Serial=0x9001;good.UmdAlloc=1;good.ScanoutRequested=1;
+                good.Magic=BC250_WDDM_MAGIC_ALLOCATION;good.Serial=0x9001;good.UmdAlloc=1;good.ScanoutRequested=1;good.Scannable=1;
                 good.ScanoutWidth=1366;good.ScanoutHeight=768;good.ScanoutPitch=5632;
                 good.ScanoutFormat=D3DDDIFMT_A8R8G8B8;good.UmdBytes=5632ull*768;
                 request.hAllocation=&good;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
@@ -1346,7 +1347,7 @@ static void Publication(int level)
                         CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
                         CHECK(w.ScanoutAdmits[BC250_SCANOUT_GATED]==gated+1);
                         CHECK(w.ScanoutFlips==gatedFlips && hardware==written && w.ScanoutObject==scanned);
-                        request.hAllocation=&allocation;request.PrimarySegment=2;
+                        request.hAllocation=&allocation;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
                         request.PrimaryAddress.QuadPart=0x50;
                         CHECK(Flip(&d,&request)==STATUS_SUCCESS);
                         CHECK(hardware==written+1 && w.ScanoutFlips==gatedFlips && w.ScanoutObject==0);
@@ -1608,7 +1609,7 @@ static void FaultProgram(int level)
     DXGKARG_SETVIDPNSOURCEADDRESS request={0};
     BC250_WDDM_OBJECT game={0},context={0};
     Setup(&d,&w,level);
-    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x6001;game.UmdAlloc=1;game.ScanoutRequested=1;
+    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x6001;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
     game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutPitch=5632;game.UmdBytes=5632ull*768;
     game.ScanoutFormat=D3DDDIFMT_A8R8G8B8;
     context.Magic=BC250_WDDM_MAGIC_CONTEXT;context.NodeOrdinal=1;
@@ -1662,7 +1663,7 @@ static void Writers(int level)
     unsigned k,i,hw,sections,timing;
     memset(game,0,sizeof(game));
     for(i=0;i<3;i++){
-        game[i].Magic=BC250_WDDM_MAGIC_ALLOCATION;game[i].Serial=0x5001+i;game[i].UmdAlloc=1;game[i].ScanoutRequested=1;
+        game[i].Magic=BC250_WDDM_MAGIC_ALLOCATION;game[i].Serial=0x5001+i;game[i].UmdAlloc=1;game[i].ScanoutRequested=1;game[i].Scannable=1;
         game[i].ScanoutWidth=1366;game[i].ScanoutHeight=768;game[i].ScanoutPitch=5632;game[i].UmdBytes=5632ull*768;
         game[i].ScanoutFormat=D3DDDIFMT_A8B8G8R8;
     }
@@ -1942,7 +1943,7 @@ static void DestroyWriter(void)
     ULONG generation;
     memset(game,0,sizeof(game));
     for(i=0;i<4;i++){
-        game[i].Magic=BC250_WDDM_MAGIC_ALLOCATION;game[i].Serial=0x8001+i;game[i].UmdAlloc=1;game[i].ScanoutRequested=1;
+        game[i].Magic=BC250_WDDM_MAGIC_ALLOCATION;game[i].Serial=0x8001+i;game[i].UmdAlloc=1;game[i].ScanoutRequested=1;game[i].Scannable=1;
         game[i].ScanoutWidth=1366;game[i].ScanoutHeight=768;game[i].ScanoutPitch=5632;game[i].UmdBytes=5632ull*768;
         game[i].ScanoutFormat=D3DDDIFMT_A8B8G8R8;
     }
@@ -2020,7 +2021,7 @@ static void WriterRetirement(int level)
     BC250_WDDM_OBJECT game={0};
     DXGKARG_SETVIDPNSOURCEADDRESS request={0};
     ULONG generation,kind;
-    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0xB001;game.UmdAlloc=1;game.ScanoutRequested=1;
+    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0xB001;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
     game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutPitch=5632;game.UmdBytes=5632ull*768;
     game.ScanoutFormat=D3DDDIFMT_A8B8G8R8;
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;request.PrimaryAddress.QuadPart=0x62000;request.hAllocation=&game;
@@ -2086,7 +2087,7 @@ static void WriterSynchronizationRefusals(void)
     CHECK(w.WriterActive && (w.PrimarySequence&1) && !w.WriterDeposit && w.DesiredOwed);
     CHECK(w.PrimaryAddress.QuadPart==0x60000);
 
-    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0xA001;game.UmdAlloc=1;game.ScanoutRequested=1;
+    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0xA001;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
     game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutPitch=5632;game.UmdBytes=5632ull*768;
     game.ScanoutFormat=D3DDDIFMT_A8B8G8R8;
     Setup(&d,&w,0);
@@ -2205,7 +2206,7 @@ static void Entries(void)
     {
         BC250_WDDM_OBJECT game={0};
         unsigned lines=logs;
-        game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x4001;game.UmdAlloc=1;game.ScanoutRequested=1;
+        game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x4001;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
         game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutPitch=5632;game.UmdBytes=5632ull*768;
         game.ScanoutFormat=D3DDDIFMT_A8R8G8B8;
         request.hAllocation=&game;request.PrimaryAddress.QuadPart=0x44000;
@@ -2242,7 +2243,7 @@ static void Exclusive(int level)
     DXGKARG_SETVIDPNSOURCEADDRESS request={0};
     BC250_WDDM_OBJECT game={0};
     Setup(&d,&w,level);
-    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7101;game.UmdAlloc=1;game.ScanoutRequested=1;
+    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7101;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
     game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutFormat=D3DDDIFMT_A16B16G16R16F;
     game.ScanoutPitch=1366*8;game.UmdBytes=1366ull*8*768;
     w.ScanoutObject=0x7100;
@@ -2474,10 +2475,10 @@ static void PlaneShapeFlips(int level)
     shape.SourceWidth=1366;shape.SourceHeight=704;shape.TargetWidth=1366;shape.TargetHeight=768;
     shape.Scaling=BC250_SCALING_PLANE;shape.Recout.Width=1366;shape.Recout.Height=768;
     other=shape;other.Recout.Y=32;other.Recout.Height=704;
-    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7101;game.UmdAlloc=1;game.ScanoutRequested=1;
+    game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7101;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
     game.ScanoutWidth=1366;game.ScanoutHeight=704;game.ScanoutPitch=5632;game.UmdBytes=5632ull*704;
     game.ScanoutFormat=D3DDDIFMT_A8R8G8B8;
-    desktop.Magic=BC250_WDDM_MAGIC_ALLOCATION;desktop.Serial=0x7102;
+    desktop.Magic=BC250_WDDM_MAGIC_ALLOCATION;desktop.Serial=0x7102;desktop.Scannable=1;
     desktop.Allocation.Width=1366;desktop.Allocation.Height=768;desktop.Allocation.Pitch=5632;
     desktop.Allocation.Format=D3DDDIFMT_A8R8G8B8;desktop.Allocation.Size=5632ull*768;
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
@@ -2562,7 +2563,7 @@ static void Mpo3Attributes(DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3 *a)
 static void Mpo3Desktop(BC250_WDDM_OBJECT *o)
 {
     memset(o,0,sizeof(*o));
-    o->Magic=BC250_WDDM_MAGIC_ALLOCATION;o->Serial=0x7101;
+    o->Magic=BC250_WDDM_MAGIC_ALLOCATION;o->Serial=0x7101;o->Scannable=1;
     o->Allocation.Width=1366;o->Allocation.Height=768;o->Allocation.Pitch=5632;
     o->Allocation.Format=D3DDDIFMT_A8R8G8B8;o->Allocation.Size=5632ull*768;
 }
@@ -2943,7 +2944,7 @@ static void Mpo3ScaledChecks(void)
     Mpo3Desktop(&desktop);
     memset(&game,0,sizeof(game));
     game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7102;
-    game.UmdAlloc=1;game.ScanoutRequested=1;game.ScanoutWidth=1280;game.ScanoutHeight=720;
+    game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;game.ScanoutWidth=1280;game.ScanoutHeight=720;
     game.ScanoutPitch=5120;game.ScanoutFormat=D3DDDIFMT_A8R8G8B8;game.UmdBytes=5120ull*720;
     memset(&c,0,sizeof(c));memset(&p,0,sizeof(p));
     pp[0]=&p;c.PlaneCount=1;c.ppPlanes=pp;
@@ -3038,7 +3039,7 @@ static void Mpo3ScaledFlips(int level)
     Setup(&d,&w,0);
     Mpo3Desktop(&desktop);
     memset(&game,0,sizeof(game));game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7202;
-    game.UmdAlloc=1;game.ScanoutRequested=1;game.ScanoutWidth=1280;game.ScanoutHeight=720;
+    game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;game.ScanoutWidth=1280;game.ScanoutHeight=720;
     game.ScanoutPitch=5120;game.ScanoutFormat=D3DDDIFMT_A8R8G8B8;game.UmdBytes=5632ull*768;
     Mpo3Attributes(&cp.PlaneAttributes);
     cp.PlaneAttributes.SrcRect.right=1280;cp.PlaneAttributes.SrcRect.bottom=720;
@@ -3131,7 +3132,7 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     Mpo3Desktop(&desktop);
     desktopRgba=desktop;desktopRgba.Serial=0x7301;desktopRgba.Allocation.Format=D3DDDIFMT_A8B8G8R8;
     memset(&game,0,sizeof(game));game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7302;
-    game.UmdAlloc=1;game.ScanoutRequested=1;game.ScanoutWidth=1280;game.ScanoutHeight=720;
+    game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;game.ScanoutWidth=1280;game.ScanoutHeight=720;
     game.ScanoutPitch=5120;game.ScanoutFormat=D3DDDIFMT_A8R8G8B8;game.UmdBytes=5632ull*768;
     gamePitch=game;gamePitch.Serial=0x7303;gamePitch.ScanoutPitch=5376;
     Mpo3Attributes(&cp.PlaneAttributes);
@@ -3505,7 +3506,7 @@ static void CommitBlankInteraction(int level)
     ULONG generation=0;
     unsigned hw;
     memset(surf,0,sizeof(surf));
-    surf[0].Magic=BC250_WDDM_MAGIC_ALLOCATION;surf[0].Serial=0x6001;surf[0].UmdAlloc=1;surf[0].ScanoutRequested=1;
+    surf[0].Magic=BC250_WDDM_MAGIC_ALLOCATION;surf[0].Serial=0x6001;surf[0].UmdAlloc=1;surf[0].ScanoutRequested=1;surf[0].Scannable=1;
     surf[0].ScanoutWidth=1366;surf[0].ScanoutHeight=768;surf[0].ScanoutPitch=5632;surf[0].UmdBytes=5632ull*768;
     surf[0].ScanoutFormat=D3DDDIFMT_A8B8G8R8;
     surf[1]=surf[0];surf[1].Serial=0x6002;
@@ -3654,6 +3655,85 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
     CHECK(tsc_mmio_reads>mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
 }
+/* BD-223: defense-in-depth scannability & VRAM residency enforcement for non-ScanoutRequested LB7A surfaces
+ * (e.g. AppContainer swapchains placed in APERTURE without SCANOUT, or GDI textures with AccessedPhysically == 0).
+ * Both CheckMultiPlaneOverlaySupport3 (full-size and scaled) and WddmFlipTransaction must refuse them cleanly
+ * with Supported = FALSE / STATUS_INVALID_PARAMETER without reaching DcnFlipSourceAddress, while DWM's own
+ * non-shared VRAM primary (Scannable = 1, Segment = VRAM) and client SCANOUT VRAM surfaces stay admitted. */
+static void Mpo3ScannableAdmission(void)
+{
+    BC250_WDDM w;BC250_DEVICE d;
+    BC250_WDDM_OBJECT desktop,apertureLb7a,scaledApertureLb7a,clientScanout;
+    DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3 c={0};
+    DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 p={0},*pp[1]={&p};
+    DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 set={0};
+    DXGK_MULTIPLANE_OVERLAY_PLANE3 plane={0},*planes[1]={&plane};
+    DXGK_PRIMARYCONTEXTDATA data={0},*contexts[1]={&data};
+    DXGKARG_SETVIDPNSOURCEADDRESS legacy={0};
+    unsigned hwBefore;
+
+    Setup(&d,&w,0);
+    w.ScaledPlane=BC250_WDDM_SCALED_PLANE_RELEASE;
+    Mpo3Desktop(&desktop);
+    /* Non-scannable LB7A aperture surface (AppContainer composed swapchain): UmdAlloc=0, ScanoutRequested=0, Scannable=0. */
+    apertureLb7a=desktop;apertureLb7a.Serial=0x7401;apertureLb7a.Scannable=0;
+    /* Smaller non-scannable LB7A surface routed to scaled Check3 path. */
+    scaledApertureLb7a=apertureLb7a;scaledApertureLb7a.Serial=0x7402;
+    scaledApertureLb7a.Allocation.Width=1280;scaledApertureLb7a.Allocation.Height=720;
+    scaledApertureLb7a.Allocation.Pitch=5120;scaledApertureLb7a.Allocation.Size=5120ull*720;
+    /* Client LB7A SCANOUT VRAM surface: UmdAlloc=0, ScanoutRequested=1, Scannable=1. */
+    clientScanout=desktop;clientScanout.Serial=0x7403;clientScanout.ScanoutRequested=1;clientScanout.Scannable=1;
+
+    /* 1. Full-size Check3: DWM VRAM primary and client SCANOUT VRAM stay admitted; non-scannable LB7A refused. */
+    c.PlaneCount=1;c.ppPlanes=pp;
+    Mpo3Attributes(&p.PlaneAttributes);
+    p.hAllocation=&desktop;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&c)==STATUS_SUCCESS && c.Supported);
+    p.hAllocation=&clientScanout;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&c)==STATUS_SUCCESS && c.Supported);
+    p.hAllocation=&apertureLb7a;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&c)==STATUS_SUCCESS && !c.Supported);
+    CHECK(w.Mpo3Checks[BC250_MPO3_SCANOUT]==1);
+
+    /* 2. Scaled Check3: non-scannable LB7A refused at BC250_MPO3_SCANOUT before DML. */
+    dml_calls=0;dml_verdict=BC250_PLANE_OK;
+    p.hAllocation=&scaledApertureLb7a;
+    p.PlaneAttributes.SrcRect.right=1280;p.PlaneAttributes.SrcRect.bottom=720;
+    p.PlaneAttributes.StretchQuality=DXGK_MULTIPLANE_OVERLAY_STRETCH_QUALITY_BILINEAR;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&c)==STATUS_SUCCESS && !c.Supported);
+    CHECK(w.Mpo3Checks[BC250_MPO3_SCANOUT]==2 && w.Mpo3PlaneChecks[BC250_PLANE_SCANOUT]==1 && dml_calls==0);
+
+    /* 3. Flip3 & legacy Flip: non-scannable LB7A (whether SegmentId=APERTURE or SegmentId=VRAM, e.g. GDI Type 1)
+     * and scannable LB7A in APERTURE are all rejected at admission with STATUS_INVALID_PARAMETER, never reaching hardware. */
+    set.PlaneCount=1;set.ppPlanes=planes;
+    Mpo3Attributes(&plane.PlaneAttributes);
+    plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=4201;
+    plane.ContextCount=1;plane.ppContextData=contexts;
+    hwBefore=hardware;
+    /* 3a. Non-scannable LB7A in APERTURE (exact TestFlipModes failure). */
+    data.hAllocation=&apertureLb7a;data.SegmentId=BC250_WDDM_SEGMENT_APERTURE;data.SegmentAddress.QuadPart=0x20000;
+    CHECK(Flip3(&d,&set)==STATUS_INVALID_PARAMETER && hardware==hwBefore);
+    CHECK(w.ScanoutAdmits[BC250_SCANOUT_SEGMENT]==1);
+    /* 3b. Non-scannable LB7A even in VRAM (e.g. GDI Type 1 with AccessedPhysically == 0). */
+    data.SegmentId=BC250_WDDM_SEGMENT_VRAM;data.SegmentAddress.QuadPart=0x24000;
+    CHECK(Flip3(&d,&set)==STATUS_INVALID_PARAMETER && hardware==hwBefore);
+    CHECK(w.ScanoutAdmits[BC250_SCANOUT_SEGMENT]==2);
+    /* 3c. Scannable DWM primary in APERTURE (wrong segment). */
+    data.hAllocation=&desktop;data.SegmentId=BC250_WDDM_SEGMENT_APERTURE;data.SegmentAddress.QuadPart=0x28000;
+    CHECK(Flip3(&d,&set)==STATUS_INVALID_PARAMETER && hardware==hwBefore);
+    CHECK(w.ScanoutAdmits[BC250_SCANOUT_SEGMENT]==3);
+    /* 3d. Legacy SetVidPnSourceAddress also rejects non-scannable LB7A cleanly at admission. */
+    legacy.VidPnSourceId=0;legacy.hAllocation=&apertureLb7a;
+    legacy.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;legacy.PrimaryAddress.QuadPart=0x2C000;
+    CHECK(Flip(&d,&legacy)==STATUS_INVALID_PARAMETER && hardware==hwBefore);
+    CHECK(w.ScanoutAdmits[BC250_SCANOUT_SEGMENT]==4);
+    /* 3e. Positive controls: scannable DWM primary and client SCANOUT VRAM succeed. */
+    data.hAllocation=&desktop;data.SegmentId=BC250_WDDM_SEGMENT_VRAM;data.SegmentAddress.QuadPart=0x30000;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && hardware==hwBefore+1);
+    data.hAllocation=&clientScanout;data.SegmentId=BC250_WDDM_SEGMENT_VRAM;data.SegmentAddress.QuadPart=0x34000;
+    plane.PresentId=4202;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && hardware==hwBefore+2);
+}
 int main(void)
 {
     int level;
@@ -3680,6 +3760,7 @@ int main(void)
     }
     Plane3InputFlagBits();
     Mpo3Checks();
+    Mpo3ScannableAdmission();
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     Mpo3GroupDescribe();
 #endif

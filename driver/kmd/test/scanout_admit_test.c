@@ -39,6 +39,7 @@ static void Requested(BC250_SCANOUT_CANDIDATE* c)
     memset(c, 0, sizeof(*c));
     c->UmdAlloc = 1;
     c->ScanoutRequested = 1;
+    c->Scannable = 1;
     c->Width = POST_WIDTH; c->Height = POST_HEIGHT; c->Pitch = POST_PITCH;
     c->Format = D3DDDIFMT_A8R8G8B8;
     c->Size = (unsigned long long)POST_PITCH * POST_HEIGHT;
@@ -46,15 +47,17 @@ static void Requested(BC250_SCANOUT_CANDIDATE* c)
     c->Address = 0x271000000ull;
 }
 
-// dxgkrnl's shared primary: an LB7A allocation that asked for nothing. PrimarySegment and the address
-// are whatever the OS passed; neither was ever checked here and neither may start being checked.
+// dxgkrnl's own non-shared VRAM primary: an LB7A allocation that asked for no explicit scan-out,
+// placed in display-readable VRAM (Scannable = 1, Segment = FLIP_SEGMENT). Alignment stays unchecked
+// for it, while BD-223 enforces Scannable and FLIP_SEGMENT unconditionally for every allocation.
 static void Inherited(BC250_SCANOUT_CANDIDATE* c)
 {
     Requested(c);
     c->UmdAlloc = 0;
     c->ScanoutRequested = 0;
-    c->Segment = APERTURE_SEGMENT;
-    c->Address = 0x271000123ull;                // not page aligned, and not in the flip segment
+    c->Scannable = 1;
+    c->Segment = FLIP_SEGMENT;
+    c->Address = 0x271000123ull;                // not page aligned, still in the scannable flip segment
 }
 
 // The shape both shells actually produce: an LB7A type-0 surface whose E26R record carried the
@@ -247,9 +250,12 @@ int main(void)
     Requested(&c); c.Address = 0;
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);   // 0 is aligned; dcn.c decides the address
 
-    // 9. Residency. The aperture is not scanned out, and neither is any segment but the one whose
-    //    descriptor carries DirectFlip. A caller that cannot name that segment admits nothing.
+    // 9. Residency and scannability (BD-223). The aperture is not scanned out, and neither is any segment
+    //    but the one whose descriptor carries DirectFlip, nor any non-scannable allocation (e.g. an LB7A
+    //    aperture surface or GDI texture with AccessedPhysically == 0).
     Requested(&c); c.Segment = APERTURE_SEGMENT;
+    CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
+    Requested(&c); c.Scannable = 0;
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
     Requested(&c); c.Segment = 0;
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
@@ -266,12 +272,22 @@ int main(void)
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
     CHECK(pitch == 0x11111111ul && bytes == 0x2222222222222222ull);
 
-    // 11. The inherited shared primary, which must behave exactly as it did before M15.14: admitted
-    //     although its address is unaligned and its segment is not the flip one, because neither was
-    //     ever part of its rule. This is the clause that keeps the lab's desktop on the screen.
+    // 11. DWM's own non-shared VRAM primary (UmdAlloc == 0, ScanoutRequested == 0, Scannable == 1,
+    //     Segment == FLIP_SEGMENT): admitted even with an unaligned address, while BD-223 refuses any
+    //     non-scannable or non-VRAM LB7A allocation (such as an AppContainer shared surface in aperture).
     Inherited(&c); pitch = 0; bytes = 0;
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);
     CHECK(pitch == POST_PITCH && bytes == (unsigned long long)POST_PITCH * POST_HEIGHT);
+    Inherited(&c); c.Scannable = 0;
+    CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
+    Inherited(&c); c.Segment = APERTURE_SEGMENT;
+    CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
+    Inherited(&c); c.Scannable = 0; c.Segment = APERTURE_SEGMENT;
+    CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
+    Inherited(&c); c.Segment = 0;
+    CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
+    Inherited(&c); c.Segment = 3ul;
+    CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
     Inherited(&c); c.Pitch = POST_PITCH + 2ul; c.Size = (unsigned long long)c.Pitch * POST_HEIGHT;
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_PITCH);
     // and the four checks it always had still refuse it. From 0.7.216.20 its format clause is the same table
@@ -308,9 +324,14 @@ int main(void)
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_GEOMETRY);
     Shell(&c); c.Size -= 1ull;
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SIZE);
-    // The same four values with the request withdrawn are the inherited class again: admitted with no
-    // alignment and no segment clause. The one bit is the whole difference.
-    Shell(&c); c.ScanoutRequested = 0; c.Segment = APERTURE_SEGMENT; c.Address = 0x271000800ull;
+    // BD-223: withdrawing ScanoutRequested still enforces scannability and FLIP_SEGMENT residency; only
+    // a scannable VRAM primary (DWM's own) is admitted without the alignment clause, while an aperture-
+    // resident LB7A surface is refused with BC250_SCANOUT_SEGMENT.
+    Shell(&c); c.ScanoutRequested = 0; c.Scannable = 0; c.Segment = APERTURE_SEGMENT; c.Address = 0x271000800ull;
+    CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
+    Shell(&c); c.ScanoutRequested = 0; c.Scannable = 1; c.Segment = APERTURE_SEGMENT; c.Address = 0x271000800ull;
+    CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_SEGMENT);
+    Shell(&c); c.ScanoutRequested = 0; c.Scannable = 1; c.Segment = FLIP_SEGMENT; c.Address = 0x271000800ull;
     CHECK(Admit(&c, &pitch, &bytes) == BC250_SCANOUT_ADMIT_OK);
 
     // 13. The status text covers every status and nothing outside the table.
@@ -437,23 +458,51 @@ int main(void)
             unsigned int bits;
             struct bc250_scanout_caps shown = mpo;
             typedef char displayable_bit[(BC250_SCANOUT_CAPS_DISPLAYABLE == 0x20u &&
+                BC250_SCANOUT_CAPS_DESKTOP_GPU == 0x40u &&
                 !(BC250_SCANOUT_CAPS_DISPLAYABLE & (BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_PLANE_FORMATS |
-                    BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1)))
+                    BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1 |
+                    BC250_SCANOUT_CAPS_DESKTOP_GPU)) &&
+                !(BC250_SCANOUT_CAPS_DESKTOP_GPU & (BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_PLANE_FORMATS |
+                    BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1 |
+                    BC250_SCANOUT_CAPS_DISPLAYABLE)))
                 ? 1 : -1];
             (void)sizeof(displayable_bit);
-            for (bits = 0u; bits < 0x40u; ++bits) {
+            for (bits = 0u; bits < 0x80u; ++bits) {
                 const unsigned int need = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO |
                                           BC250_SCANOUT_CAPS_DISPLAYABLE;
                 shown.flags = bits;
                 CHECK(bc250_scanout_displayable_open(&shown) == ((bits & need) == need));
+                CHECK(bc250_scanout_caps_desktop_gpu(&shown) == ((bits & BC250_SCANOUT_CAPS_DESKTOP_GPU) != 0u));
             }
-            shown.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_DISPLAYABLE;
+            shown.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_DISPLAYABLE |
+                          BC250_SCANOUT_CAPS_DESKTOP_GPU;
             CHECK(bc250_scanout_displayable_open(&shown));
+            CHECK(bc250_scanout_caps_desktop_gpu(&shown));
             shown.magic ^= 1u;
-            CHECK(!bc250_scanout_displayable_open(&shown));
+            CHECK(!bc250_scanout_displayable_open(&shown) && !bc250_scanout_caps_desktop_gpu(&shown));
             shown.magic ^= 1u; shown.version += 1u;
-            CHECK(!bc250_scanout_displayable_open(&shown));
-            CHECK(!bc250_scanout_displayable_open(NULL));
+            CHECK(!bc250_scanout_displayable_open(&shown) && !bc250_scanout_caps_desktop_gpu(&shown));
+            shown.version = BC250_SCANOUT_CAPS_VERSION; shown.size -= 1u;
+            CHECK(!bc250_scanout_caps_desktop_gpu(&shown));
+            shown.size = BC250_SCANOUT_CAPS_BYTES;
+            CHECK(!bc250_scanout_displayable_open(NULL) && !bc250_scanout_caps_desktop_gpu(NULL));
+            // BD-223: shared AppContainer fallback helpers.
+            {
+                struct bc250_scanout_caps oldKmd = shown;
+                oldKmd.flags &= ~BC250_SCANOUT_CAPS_DESKTOP_GPU;
+                // Readable session record always wins over KMD DESKTOP_GPU bit.
+                CHECK(bc250_scanout_desktop_gpu_effective(1, 1, &oldKmd) == 1);
+                CHECK(bc250_scanout_desktop_gpu_effective(1, 0, &shown) == 0);
+                // Unreadable session record falls back to KMD DESKTOP_GPU bit (0 on older KMDs).
+                CHECK(bc250_scanout_desktop_gpu_effective(0, 0, &shown) == 1);
+                CHECK(bc250_scanout_desktop_gpu_effective(0, 0, &oldKmd) == 0);
+                CHECK(bc250_scanout_desktop_gpu_effective(0, 0, NULL) == 0);
+                // Access-denied DwmForceCpu clears only when KMD proves DESKTOP_GPU; explicit DwmForceCpu stays.
+                CHECK(bc250_scanout_force_cpu_effective(1ul, 1, &shown) == 0ul);
+                CHECK(bc250_scanout_force_cpu_effective(1ul, 1, &oldKmd) == 1ul);
+                CHECK(bc250_scanout_force_cpu_effective(1ul, 0, &shown) == 1ul);
+                CHECK(bc250_scanout_force_cpu_effective(0ul, 0, &oldKmd) == 0ul);
+            }
         }
         // The shells' rule: the new geometry turns the geometry clause only, and every other clause stays.
         CHECK(bc250_scanout_primary_rule(&mpo, 0, 1, bgra, 1920u, 1080u, 7680u, 0) ==

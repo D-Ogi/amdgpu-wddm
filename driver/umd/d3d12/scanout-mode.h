@@ -111,7 +111,7 @@ struct ScanoutDecision {
 inline ScanoutDecision scanout_decide(const char* experiments,const bc250_scanout_caps& caps,
                                       unsigned long force_cpu,bool desktop_gpu,unsigned dxgi,
                                       unsigned width,unsigned height,unsigned pitch,
-                                      bool offered_mode=false) noexcept {
+                                      bool offered_mode=false,bool force_cpu_denied=false) noexcept {
     ScanoutDecision out{};
     out.switch_state=scanout_switch(experiments);
     if(out.switch_state==ScanoutSwitch::Off){out.reason=ScanoutStandDown::ModeOff;return out;}
@@ -119,7 +119,10 @@ inline ScanoutDecision scanout_decide(const char* experiments,const bc250_scanou
        ddi_experiment_listed(experiments,"present-noprimary")){
         out.reason=ScanoutStandDown::OtherIntent;return out;
     }
-    switch(bc250_scanout_primary_rule(&caps,force_cpu,desktop_gpu?1:0,dxgi,width,height,pitch,offered_mode?1:0)){
+    const unsigned long effective_force_cpu=bc250_scanout_force_cpu_effective(
+        force_cpu,force_cpu_denied?1:0,&caps);
+    switch(bc250_scanout_primary_rule(&caps,effective_force_cpu,desktop_gpu?1:0,dxgi,width,height,pitch,
+                                      offered_mode?1:0)){
     case BC250_SCANOUT_PRIMARY_ADMITTED:out.reason=ScanoutStandDown::Admitted;out.admitted=true;break;
     case BC250_SCANOUT_PRIMARY_FORCE_CPU:out.reason=ScanoutStandDown::ForceCpu;break;
     case BC250_SCANOUT_PRIMARY_DESKTOP_ROUTE:out.reason=ScanoutStandDown::DesktopRoute;break;
@@ -140,17 +143,37 @@ inline ScanoutDecision scanout_decide(const char* experiments,const bc250_scanou
 // takes a new dwm.exe anyway, so a later value could not describe the compositor this process is talking to.
 // The 64-bit view on both images (ddi_detail::registry_view): the router lives in the 64-bit compositor, so
 // the value that steers it is the 64-bit one, and the x86 shell of a 32-bit game must read that one too.
-inline unsigned long scanout_force_cpu_read() noexcept {
+struct ScanoutForceCpuRead {
+    unsigned long value{0};
+    bool denied{false};
+};
+inline ScanoutForceCpuRead scanout_force_cpu_setting(LSTATUS status,DWORD type,DWORD bytes,DWORD value) noexcept {
+    if(status==ERROR_FILE_NOT_FOUND)return {0,false};          // absent: the router's 0
+    if(status==ERROR_SUCCESS && type==REG_DWORD && bytes==sizeof(DWORD))return {value,false};
+    return {1,status==ERROR_ACCESS_DENIED};                    // fail safe, as the router; note sandbox denial
+}
+inline ScanoutForceCpuRead scanout_force_cpu_read_ex() noexcept {
     DWORD value=0,bytes=sizeof(value),type=0;
     const LSTATUS status=RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\amdgpu-wddm\\DesktopRouter",
                                       L"DwmForceCpu",RRF_RT_ANY|ddi_detail::registry_view,&type,&value,&bytes);
-    if(status==ERROR_FILE_NOT_FOUND)return 0;                // absent: the router's 0
-    if(status!=ERROR_SUCCESS || type!=REG_DWORD || bytes!=sizeof(value))return 1;  // fail safe, as the router
-    return value;
+    return scanout_force_cpu_setting(status,type,bytes,value);
+}
+inline const ScanoutForceCpuRead& scanout_force_cpu_state() noexcept {
+    static const ScanoutForceCpuRead state=scanout_force_cpu_read_ex();
+    return state;
+}
+inline unsigned long scanout_force_cpu_read() noexcept {
+    return scanout_force_cpu_read_ex().value;
 }
 inline unsigned long scanout_force_cpu() noexcept {
-    static const unsigned long value=scanout_force_cpu_read();
-    return value;
+    return scanout_force_cpu_state().value;
+}
+// BD-223: resolve GPU desktop route from the session record when readable, falling back to KMD's
+// sandbox-proof BC250_SCANOUT_CAPS_DESKTOP_GPU trailer bit when the record could not be read.
+inline bool scanout_desktop_gpu(unsigned desktop_status,const bc250_desktop_route* record,
+                                const bc250_scanout_caps& caps) noexcept {
+    return bc250_scanout_desktop_gpu_effective(desktop_status==BC250_DESKTOP_ROUTE_READ_OK?1:0,
+                                               bc250_desktop_route_gpu(desktop_status,record),&caps)!=0;
 }
 // The compositor's desktop-route record, read for every primary like the trailer and never cached: dwm.exe
 // can restart while a game runs, and its route with it (the kernel driver swap does exactly that). The

@@ -626,6 +626,36 @@ int main() {
     {
         const unsigned long once=scanout_force_cpu();
         CHECK(once==scanout_force_cpu() && once==scanout_force_cpu());
+        // BD-223: pure parsing of DwmForceCpu status and AppContainer fallback via BC250_SCANOUT_CAPS_DESKTOP_GPU.
+        CHECK(scanout_force_cpu_setting(ERROR_FILE_NOT_FOUND,0,0,0).value==0 &&
+              !scanout_force_cpu_setting(ERROR_FILE_NOT_FOUND,0,0,0).denied);
+        CHECK(scanout_force_cpu_setting(ERROR_SUCCESS,REG_DWORD,4,0).value==0 &&
+              !scanout_force_cpu_setting(ERROR_SUCCESS,REG_DWORD,4,0).denied);
+        CHECK(scanout_force_cpu_setting(ERROR_SUCCESS,REG_DWORD,4,2).value==2 &&
+              !scanout_force_cpu_setting(ERROR_SUCCESS,REG_DWORD,4,2).denied);
+        CHECK(scanout_force_cpu_setting(ERROR_SUCCESS,REG_SZ,4,0).value==1 &&
+              !scanout_force_cpu_setting(ERROR_SUCCESS,REG_SZ,4,0).denied);
+        CHECK(scanout_force_cpu_setting(ERROR_ACCESS_DENIED,0,0,0).value==1 &&
+              scanout_force_cpu_setting(ERROR_ACCESS_DENIED,0,0,0).denied);
+        const bc250_scanout_caps oldKmd=caps_on();
+        bc250_scanout_caps desktopGpu=oldKmd;
+        desktopGpu.flags|=BC250_SCANOUT_CAPS_DESKTOP_GPU;
+        bc250_desktop_route rec{};
+        rec.route=BC250_DESKTOP_ROUTE_GPU;
+        CHECK(scanout_desktop_gpu(BC250_DESKTOP_ROUTE_READ_OK,&rec,oldKmd));
+        rec.route=BC250_DESKTOP_ROUTE_FALLBACK;
+        CHECK(!scanout_desktop_gpu(BC250_DESKTOP_ROUTE_READ_OK,&rec,desktopGpu));
+        CHECK(scanout_desktop_gpu(BC250_DESKTOP_ROUTE_READ_ABSENT,&rec,desktopGpu));
+        CHECK(scanout_desktop_gpu(BC250_DESKTOP_ROUTE_READ_DENIED,&rec,desktopGpu));
+        CHECK(!scanout_desktop_gpu(BC250_DESKTOP_ROUTE_READ_ABSENT,&rec,oldKmd));
+        CHECK(!scanout_desktop_gpu(BC250_DESKTOP_ROUTE_READ_DENIED,&rec,oldKmd));
+        // AppContainer: access-denied DwmForceCpu + DESKTOP_GPU -> Admitted; explicit DwmForceCpu or old KMD -> ForceCpu.
+        CHECK(scanout_decide("",desktopGpu,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,true).reason==
+              ScanoutStandDown::Admitted);
+        CHECK(scanout_decide("",desktopGpu,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,false).reason==
+              ScanoutStandDown::ForceCpu);
+        CHECK(scanout_decide("",oldKmd,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,true).reason==
+              ScanoutStandDown::ForceCpu);
     }
     // (g) The compositor's desktop-route record (driver/contract/bc250_desktop_route.h), through the one writer
     // the router uses and the one reader both shells use, under a name of this test's own. The owner a reader

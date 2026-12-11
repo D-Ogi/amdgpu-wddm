@@ -569,8 +569,11 @@ typedef struct _BC250_DEVICE {
     volatile LONG GfxRetireGeneration;  // bumped by every signal; snapshot closes the test/wait window
     // BD-296 part (b): the compositor that the router in dwm.exe reported (BC250_ESCAPE_SET_DESKTOP_COMPOSITOR).
     // In the device, not in the WDDM block, so that the escape never reads a block that a stop frees. WddmStart sets
-    // all four to 0: each start begins with the GPU placement. Interlocked reads and writes, any IRQL.
+    // all five to 0: each start begins with the GPU placement until the router reports, and BD-223 publishes
+    // BC250_SCANOUT_CAPS_DESKTOP_GPU only after DesktopCompositorReported is 1 with DesktopCpuCompositor 0.
+    // Interlocked reads and writes, any IRQL.
     volatile LONG DesktopCpuCompositor;      // 1: new standard GDI textures get the type 2 placement
+    volatile LONG DesktopCompositorReported; // 1: dwm.exe's authenticated escape reported a route in this start
     volatile LONG DesktopCompositorChanges;  // accepted changes of that word in this start
     volatile LONG DesktopCompositorRefused;  // refused escapes of this kind in this start
     volatile LONG GdiCpuCompositorPlaced;    // standard GDI textures placed with a CPU view in this start

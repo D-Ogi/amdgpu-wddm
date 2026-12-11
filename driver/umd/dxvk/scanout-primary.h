@@ -99,6 +99,9 @@ inline unsigned long scanout_primary_force_cpu_setting(LSTATUS status,DWORD type
     if (status==ERROR_SUCCESS && type==REG_DWORD && bytes==sizeof(DWORD)) return value;
     return 1;
 }
+inline bool scanout_primary_force_cpu_denied(LSTATUS status) noexcept {
+    return status==ERROR_ACCESS_DENIED;
+}
 // The 64-bit view on both images: the router lives in the 64-bit compositor, and one machine value steers
 // the x64 and the x86 shell alike.
 inline constexpr DWORD kScanoutPrimaryRegistryView=sizeof(void *)==4 ? RRF_SUBKEY_WOW6464KEY : 0;
@@ -121,6 +124,7 @@ struct ScanoutSource {
     ScanoutPrimarySwitch switch_state=kScanoutPrimaryDefaultOn ? ScanoutPrimarySwitch::Default :
                                                                  ScanoutPrimarySwitch::Off;
     unsigned long force_cpu=0;
+    bool force_cpu_denied=false;
     unsigned (*desktop_route)(bc250_desktop_route *) noexcept=&scanout_primary_desktop_route_read;
 };
 inline ScanoutSource read_scanout_source(HANDLE adapter,PFND3DDDI_QUERYADAPTERINFOCB query) noexcept {
@@ -141,6 +145,7 @@ inline ScanoutSource read_scanout_source(HANDLE adapter,PFND3DDDI_QUERYADAPTERIN
     source.switch_state=scanout_primary_switch(environment,scanout_primary_machine_setting(status,type,bytes,value));
     value=scanout_primary_registry_dword(L"SOFTWARE\\amdgpu-wddm\\DesktopRouter",L"DwmForceCpu",status,type,bytes);
     source.force_cpu=scanout_primary_force_cpu_setting(status,type,bytes,value);
+    source.force_cpu_denied=scanout_primary_force_cpu_denied(status);
     return source;
 }
 struct ScanoutPrimaryDecision {
@@ -194,7 +199,17 @@ inline ScanoutPrimaryDecision scanout_primary_decide(const ScanoutSource *source
     // mode in the descriptor's ModeDesc, and the runtime sets only a mode that the kernel driver offers: that
     // mode at the chain's geometry is the offered mode of the shared rule. The flips still wait for the commit.
     const int offered_mode=width && mode_width==width && mode_height==height;
-    switch (bc250_scanout_primary_rule(&out.caps,source->force_cpu,bc250_desktop_route_gpu(out.desktop_status,&out.desktop),
+    // BD-223: AppContainer processes cannot open Local\bc250-desktop-route and may get ERROR_ACCESS_DENIED on
+    // DesktopRouter\DwmForceCpu. Honor KMD's BC250_SCANOUT_CAPS_DESKTOP_GPU as authoritative proof of the GPU
+    // desktop route when the section is unreadable or DwmForceCpu was access-denied, while still respecting an
+    // explicitly readable DwmForceCpu != 0 or an explicitly readable compositor record saying CPU.
+    const unsigned long effective_force_cpu=bc250_scanout_force_cpu_effective(
+        source->force_cpu,source->force_cpu_denied ? 1 : 0,&out.caps);
+    const int desktop_gpu=out.desktop_read
+        ? bc250_scanout_desktop_gpu_effective(out.desktop_status==BC250_DESKTOP_ROUTE_READ_OK ? 1 : 0,
+                                              bc250_desktop_route_gpu(out.desktop_status,&out.desktop),&out.caps)
+        : 0;
+    switch (bc250_scanout_primary_rule(&out.caps,effective_force_cpu,desktop_gpu,
                                        dxgi,width,height,pitch,offered_mode)) {
     case BC250_SCANOUT_PRIMARY_ADMITTED: out.reason=ScanoutPrimaryReason::Admitted; out.admitted=true; break;
     case BC250_SCANOUT_PRIMARY_FORCE_CPU: out.reason=ScanoutPrimaryReason::ForceCpu; break;

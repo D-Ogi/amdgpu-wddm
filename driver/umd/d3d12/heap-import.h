@@ -202,6 +202,7 @@ class RuntimeHeapImports final {
     // BD-312: the device whose offered list an allocation leaves when this object releases it (forget_offered).
     Device* owner_{};
     unsigned long force_cpu_{};
+    bool force_cpu_denied_{};
     unsigned (*desktop_route_reader_)(bc250_desktop_route*) noexcept{};
     ScanoutModeList (*mode_list_reader_)(UINT64 luid,unsigned width,unsigned height) noexcept{};
     ProgressSource progress_{};
@@ -291,6 +292,8 @@ public:
     bc250_scanout_caps scanout_caps_now() const noexcept;
     // What the constructor took from the registry, for the tests and the trace.
     unsigned long force_cpu() const noexcept {return force_cpu_;}
+    bool force_cpu_denied() const noexcept {return force_cpu_denied_;}
+    void set_force_cpu_for_test(unsigned long value,bool denied) noexcept {force_cpu_=value;force_cpu_denied_=denied;}
     // The compositor's desktop-route record as it is now: the read status (BC250_DESKTOP_ROUTE_READ_*) and
     // the record. allocate() calls it once per primary, after the off switch.
     unsigned desktop_route_now(bc250_desktop_route* record) const noexcept {

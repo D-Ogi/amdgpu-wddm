@@ -53,9 +53,10 @@ HRESULT APIENTRY adapter_query(HANDLE,const D3DDDICB_QUERYADAPTERINFO *args) {
 }
 // The compositor's desktop-route record of the moment, in place of the session's record, which only dwm.exe
 // writes. scanout_primary() moves the route between creates and counts the reads.
-unsigned desktopRoute=BC250_DESKTOP_ROUTE_GPU,desktopReads;
+unsigned desktopRoute=BC250_DESKTOP_ROUTE_GPU,desktopStatus=BC250_DESKTOP_ROUTE_READ_OK,desktopReads;
 unsigned desktop_double(bc250_desktop_route *record) noexcept {
     ++desktopReads;
+    if (desktopStatus!=BC250_DESKTOP_ROUTE_READ_OK) { *record={}; return desktopStatus; }
     *record=bc250_desktop_route{BC250_DESKTOP_ROUTE_MAGIC,BC250_DESKTOP_ROUTE_VERSION,BC250_DESKTOP_ROUTE_BYTES,
         desktopRoute,77,0,1,0};
     return BC250_DESKTOP_ROUTE_READ_OK;
@@ -539,6 +540,11 @@ void scanout_primary() {
     CHECK(scanout_primary_force_cpu_setting(ERROR_SUCCESS,REG_DWORD,4,3)==3);
     CHECK(scanout_primary_force_cpu_setting(ERROR_MORE_DATA,REG_SZ,10,0)==1);
     CHECK(scanout_primary_force_cpu_setting(ERROR_SUCCESS,REG_SZ,4,0)==1);
+    CHECK(scanout_primary_force_cpu_setting(ERROR_ACCESS_DENIED,0,0,0)==1);
+    CHECK(scanout_primary_force_cpu_denied(ERROR_ACCESS_DENIED));
+    CHECK(!scanout_primary_force_cpu_denied(ERROR_SUCCESS));
+    CHECK(!scanout_primary_force_cpu_denied(ERROR_FILE_NOT_FOUND));
+    CHECK(!scanout_primary_force_cpu_denied(ERROR_MORE_DATA));
 
     // A fullscreen primary of a flip-model chain: 1920x1200 BGRA8, shared, source 0.
     D3D11DDIARG_CREATERESOURCE desc{};
@@ -843,6 +849,41 @@ void scanout_primary() {
     trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP;
     CHECK(composed(&on) && scanout_primary_decide(&on,true,0,87,1920,1080,7680).reason==R::SourceGeometry);
     mip.TexelHeight=1200;
+    // BD-223: AppContainer sandbox fallback via BC250_SCANOUT_CAPS_DESKTOP_GPU.
+    {
+        const UINT savedFlags=trailerFlags;
+        const UINT savedW=trailerWidth,savedH=trailerHeight;
+        trailerWidth=1920; trailerHeight=1200;
+        // 1. Older KMD (DESKTOP_GPU == 0): unreadable section or access-denied DwmForceCpu stands down.
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP;
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_ABSENT;
+        CHECK(composed(&on) && scanout_primary_decide(&on,true,0,87,1920,1200,7680).reason==R::DesktopRoute);
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_DENIED;
+        CHECK(composed(&on) && scanout_primary_decide(&on,true,0,87,1920,1200,7680).reason==R::DesktopRoute);
+        ScanoutSource denied=on; denied.force_cpu=1; denied.force_cpu_denied=true;
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
+        CHECK(composed(&denied) && scanout_primary_decide(&denied,true,0,87,1920,1200,7680).reason==R::ForceCpu);
+        // 2. KMD with DESKTOP_GPU: AppContainer unreadable section (ABSENT/DENIED) AND access-denied DwmForceCpu -> Admitted.
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_DESKTOP_GPU;
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_ABSENT;
+        CHECK(convert(&on)==S_OK && request.scanout);
+        CHECK(convert(&denied)==S_OK && request.scanout);
+        CHECK(scanout_primary_decide(&denied,true,0,87,1920,1200,7680).reason==R::Admitted);
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_DENIED;
+        CHECK(convert(&denied)==S_OK && request.scanout);
+        // 3. Explicitly readable DwmForceCpu != 0 (force_cpu_denied == false) STILL stands down even with DESKTOP_GPU.
+        CHECK(composed(&cpu) && scanout_primary_decide(&cpu,true,0,87,1920,1200,7680).reason==R::ForceCpu);
+        // 4. Explicitly readable bc250-desktop-route saying CPU STILL stands down even with DESKTOP_GPU.
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK;
+        for (unsigned route:{BC250_DESKTOP_ROUTE_FALLBACK,BC250_DESKTOP_ROUTE_KILL_SWITCH,
+                             BC250_DESKTOP_ROUTE_SWITCHES_OFF,BC250_DESKTOP_ROUTE_NONE}) {
+            desktopRoute=route;
+            CHECK(composed(&on) && scanout_primary_decide(&on,true,0,87,1920,1200,7680).reason==R::DesktopRoute);
+            CHECK(composed(&denied) && scanout_primary_decide(&denied,true,0,87,1920,1200,7680).reason==R::DesktopRoute);
+        }
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
+        trailerFlags=savedFlags; trailerWidth=savedW; trailerHeight=savedH;
+    }
     CHECK(trailerWidth==1920 && trailerHeight==1200 && trailerFlags==BC250_SCANOUT_CAPS_DIRECT_FLIP && !trailerFail);
 }
 // The split of convert_runtime_resource (record_may_be_opened): a create whose record an opener can reach is

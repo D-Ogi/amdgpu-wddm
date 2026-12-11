@@ -74,6 +74,13 @@
 // and only with DIRECT_FLIP. A kernel driver without it refuses the record and with it the whole create, so a
 // shell writes the record only while the bit is set (bc250_scanout_displayable_open).
 #define BC250_SCANOUT_CAPS_DISPLAYABLE 0x20u
+// BD-223: sandbox-proof proof from the kernel driver that dwm.exe's authenticated escape
+// (BC250_ESCAPE_SET_DESKTOP_COMPOSITOR) reported the GPU desktop compositor in this start and
+// DwmForceCpu is off. AppContainer processes cannot open Local\bc250-desktop-route (separate
+// object namespace, no AC ACE) and may get ERROR_ACCESS_DENIED on HKLM\SOFTWARE\amdgpu-wddm\DesktopRouter;
+// this bit lets application shells admit scan-out primaries in AppContainer while preserving the
+// fail-safe stand-down on older kernel drivers where the bit is 0.
+#define BC250_SCANOUT_CAPS_DESKTOP_GPU 0x40u
 
 // The plane limits that the user-mode multiplane-overlay caps report and that the shells apply to a scan-out
 // primary smaller than the source mode. They are the kernel driver's stage limits (driver/kmd/dcn_plane.h):
@@ -183,4 +190,13 @@ static __inline int bc250_scanout_displayable_open(const struct bc250_scanout_ca
     const unsigned int need = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_DISPLAYABLE | BC250_SCANOUT_CAPS_MPO;
     if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION) return 0;
     return (caps->flags & need) == need;
+}
+
+// BD-223: whether the scan-out caps trailer carries a valid BC250_SCANOUT_CAPS_DESKTOP_GPU claim from KMD.
+static __inline int bc250_scanout_caps_desktop_gpu(const struct bc250_scanout_caps* caps)
+{
+    if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION ||
+        caps->size != BC250_SCANOUT_CAPS_BYTES)
+        return 0;
+    return (caps->flags & BC250_SCANOUT_CAPS_DESKTOP_GPU) != 0u;
 }

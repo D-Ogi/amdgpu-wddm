@@ -80,6 +80,30 @@ static __inline unsigned int bc250_scanout_primary_pitch(unsigned int width, uns
     return (unsigned int)((row + 255ull) & ~255ull);
 }
 
+// BD-223: resolve whether the desktop compositor runs on GPU when Local\bc250-desktop-route may be
+// unreadable (e.g. AppContainer). An explicitly readable compositor record (record_ok != 0) always wins so
+// that a CPU route (fallback, kill switch, switches off, none) stands down immediately; when the record
+// could not be read, KMD's BC250_SCANOUT_CAPS_DESKTOP_GPU trailer bit is authoritative proof of the GPU
+// desktop route. Older KMDs leave the bit 0, preserving the fail-safe stand-down.
+static __inline int bc250_scanout_desktop_gpu_effective(int record_ok, int record_gpu,
+    const struct bc250_scanout_caps* caps)
+{
+    if (record_ok) return record_gpu ? 1 : 0;
+    return bc250_scanout_caps_desktop_gpu(caps);
+}
+
+// BD-223: resolve DwmForceCpu when HKLM\SOFTWARE\amdgpu-wddm\DesktopRouter returned ERROR_ACCESS_DENIED
+// (sandboxed AppContainer). When KMD publishes BC250_SCANOUT_CAPS_DESKTOP_GPU (which itself requires
+// !GuardDesktopKillSwitch()), an access-denied read does not stand down. An explicitly readable non-zero or
+// malformed DwmForceCpu still stands down, and on older KMDs without BC250_SCANOUT_CAPS_DESKTOP_GPU an
+// access-denied read still fails safe.
+static __inline unsigned long bc250_scanout_force_cpu_effective(unsigned long force_cpu, int force_cpu_denied,
+    const struct bc250_scanout_caps* caps)
+{
+    if (force_cpu_denied && bc250_scanout_caps_desktop_gpu(caps)) return 0ul;
+    return force_cpu;
+}
+
 // caps is the trailer as read for this primary (all zero when there is none), force_cpu the desktop
 // router's kill switch as that router reads it (any non-zero value is on), desktop_gpu whether the
 // compositor's record says GPU (bc250_desktop_route_gpu, read for this primary), dxgi the chain's DXGI
