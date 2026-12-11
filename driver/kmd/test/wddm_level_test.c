@@ -122,8 +122,14 @@ int main(int argc, char** argv)
         rowWitness.SetTimings = BC250_DCN_SET_TIMINGS_WITNESS;
         rowProven.SetTimings = BC250_DCN_SET_TIMINGS_PROVEN;
         CHECK(Bc250DcnCaps201.SetTimings == BC250_DCN_SET_TIMINGS_PROVEN);
-        CHECK(Bc250DcnCaps201.ScaledPlane0 == BC250_DCN_SCALED_PLANE0_PROVEN);
+        CHECK(Bc250DcnCaps201.ScaledPlane0 == BC250_DCN_SCALED_PLANE0_WITNESS);
+        CHECK(Bc250DcnCapsScaledPlane0State(&Bc250DcnCaps201) == BC250_DCN_SCALED_PLANE0_WITNESS);
+        CHECK(Bc250DcnCapsScaledPlane0State(NULL) == BC250_DCN_SCALED_PLANE0_NONE);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         CHECK(Bc250DcnCapsScaledPlane0(&Bc250DcnCaps201));
+#else
+        CHECK(!Bc250DcnCapsScaledPlane0(&Bc250DcnCaps201));
+#endif
         CHECK(!Bc250DcnCapsScaledPlane0(NULL));
         rowNone.ScaledPlane0 = BC250_DCN_SCALED_PLANE0_NONE;
         rowWitness.ScaledPlane0 = BC250_DCN_SCALED_PLANE0_WITNESS;

@@ -512,8 +512,9 @@ static __inline ULONG WddmRecordKind(unsigned long Version)
 }
 
 // BD-223: the shared plane-0 path is compiled in both flavours. WddmScaledPlaneStart enables single-plane scaled
-// MPO3 in release once the display IP row proves scaled plane 0 (dcn_caps.h Bc250DcnCapsScaledPlane0), the
-// DirectFlip handshake is open, and the start's WDDM level has the MPO3 DDIs (2.1+, stretch caps from 2.2+).
+// MPO3 by default once the display IP row reaches BC250_DCN_SCALED_PLANE0_PROVEN (dcn_caps.h
+// Bc250DcnCapsScaledPlane0State), the DirectFlip handshake is open, and the start's WDDM level has the MPO3 DDIs
+// (2.1+, stretch caps from 2.2+). WITNESS stays 0 by default and admits explicit LabScaledPlane opt-in in lab.
 #define BC250_WDDM_SCALED_PLANE_CHECK 0x1ul
 // BD-223: asks the caps DDI for the stretch caps of the contract header (StretchRGB and the two filters, 16.0 and
 // 4.0). It has an effect only with CHECK, because WddmStart keeps ScaledPlane at 0 without bit 0.
@@ -580,20 +581,35 @@ static ULONG WddmScaledPlaneReleaseDefault(ULONG Level)
     return flags;
 }
 
-static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, BOOLEAN IpProven, ULONG Level)
+static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, ULONG IpState, ULONG Level)
 {
-    if (!Handshake || !IpProven) return 0;
+    if (!Handshake) return 0;
+    if (IpState == BC250_DCN_SCALED_PLANE0_PROVEN) {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);
-    return WddmScaledPlaneReleaseDefault(Level);
+        if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);
+        return WddmScaledPlaneReleaseDefault(Level);
 #else
-    // Release flavour ignores any raw selector and offers single-plane scaled MPO3 only when the
-    // DirectFlip handshake is open, the display IP table proves scaled plane 0, and WDDM 2.1+
-    // wires the MPO3 DDIs (with stretch caps from WDDM 2.2+).
-    UNREFERENCED_PARAMETER(Raw);
-    UNREFERENCED_PARAMETER(RawSet);
-    return WddmScaledPlaneReleaseDefault(Level);
+        // Release flavour ignores any raw selector and offers single-plane scaled MPO3 only when the
+        // DirectFlip handshake is open, the display IP table proves scaled plane 0, and WDDM 2.1+
+        // wires the MPO3 DDIs (with stretch caps from WDDM 2.2+).
+        UNREFERENCED_PARAMETER(Raw);
+        UNREFERENCED_PARAMETER(RawSet);
+        return WddmScaledPlaneReleaseDefault(Level);
 #endif
+    }
+    if (IpState == BC250_DCN_SCALED_PLANE0_WITNESS) {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        // WITNESS keeps scaled plane 0 off by default in both flavours and admits it in the lab flavour
+        // only when an explicit LabScaledPlane REG_DWORD opts in (BD-223).
+        return RawSet ? WddmScaledPlaneLatch(Raw, TRUE) : 0;
+#else
+        UNREFERENCED_PARAMETER(Raw);
+        UNREFERENCED_PARAMETER(RawSet);
+        UNREFERENCED_PARAMETER(Level);
+        return 0;
+#endif
+    }
+    return 0;
 }
 
 typedef struct _BC250_WDDM {
@@ -4791,10 +4807,11 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
                      formats ? "off (firmware format not decoded)" : "off (EnableScanoutPlaneFormats 0)");
         }
         // BD-223 Part S: single-plane scaled MPO3 follows the DirectFlip handshake, the per-IP table
-        // (Bc250DcnCapsScaledPlane0), and the start's WDDM level (2.1+ for MPO3 DDIs, 2.2+ for stretch caps).
-        // In the lab flavour, an explicit LabScaledPlane REG_DWORD (including 0) overrides the release default.
+        // (Bc250DcnCapsScaledPlane0State), and the start's WDDM level (2.1+ for MPO3 DDIs, 2.2+ for stretch caps).
+        // PROVEN enables by default in both flavours; WITNESS keeps default 0 in both flavours and admits explicit
+        // LabScaledPlane opt-in in lab builds; NONE stays 0 everywhere.
         {
-            const BOOLEAN ipProven = Bc250DcnCapsScaledPlane0(Bc250DcnCapsForPciId(Device->PciId)) != 0 ? TRUE : FALSE;
+            const ULONG ipState = Bc250DcnCapsScaledPlane0State(Bc250DcnCapsForPciId(Device->PciId));
             ULONG raw = 0;
             BOOLEAN rawSet = FALSE;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -4802,17 +4819,17 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
             rawSet = GuardLabScaledPlaneSet();
 #endif
             wddm->ScaledPlane = WddmScaledPlaneStart(raw, rawSet, wddm->DirectFlipHandshake ? TRUE : FALSE,
-                                                     ipProven, Device->WddmLevel);
+                                                     ipState, Device->WddmLevel);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX set %u, handshake %u, ip %u, lvl 0x%lX)",
+            GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX set %u, handshake %u, ip %lu, lvl 0x%lX)",
                      wddm->ScaledPlane, raw, (ULONG)(rawSet ? 1 : 0), (ULONG)(wddm->DirectFlipHandshake ? 1 : 0),
-                     (ULONG)(ipProven ? 1 : 0), Device->WddmLevel);
+                     ipState, Device->WddmLevel);
             if ((wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) &&
                 !(WddmMpoFlags(wddm->ScaledPlane, Device->WddmLevel) & BC250_SCANOUT_CAPS_MPO_PLANE1))
                 GuardLog("wddm: scaled plane bit 2 clamped at level 0x%lX: 1 plane, the count of the caps DDI", Device->WddmLevel);
 #else
-            GuardLog("wddm: scaled plane 0x%lX (handshake %u, ip %u, level 0x%lX)", wddm->ScaledPlane,
-                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0), (ULONG)(ipProven ? 1 : 0), Device->WddmLevel);
+            GuardLog("wddm: scaled plane 0x%lX (handshake %u, ip %lu, level 0x%lX)", wddm->ScaledPlane,
+                     (ULONG)(wddm->DirectFlipHandshake ? 1 : 0), ipState, Device->WddmLevel);
 #endif
         }
     }

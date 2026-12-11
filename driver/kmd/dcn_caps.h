@@ -49,8 +49,9 @@ enum BC250_DCN_SET_TIMINGS {
 };
 
 // Single-plane scaled scan-out on plane 0 (BD-223 Part S, docs/design/scaled-flip.md).
-// NONE refuses scaled plane 0; WITNESS enables it in the lab flavour only; PROVEN enables it
-// in both flavours (single-plane scaled MPO3 + DISPLAYABLE_SURFACE).
+// NONE refuses scaled plane 0; WITNESS keeps it off by default in both flavours and admits it in
+// the lab flavour only when LabScaledPlane opts in; PROVEN enables it by default in both flavours
+// (single-plane scaled MPO3 + DISPLAYABLE_SURFACE).
 enum BC250_DCN_SCALED_PLANE0 {
     BC250_DCN_SCALED_PLANE0_NONE = 0,
     BC250_DCN_SCALED_PLANE0_WITNESS = 1,
@@ -90,7 +91,11 @@ typedef struct BC250_DCN_CAPS {
 // docs/facts M844 on the inherited mode, M909 also on a runtime mode.
 // Primary64: none. No owner plans a 64-bit plane (docs/design/fp16-scanout.md).
 // SetTimings: proven on DCN 2.01 (BD-425, HLK 600982b2).
-// ScaledPlane0: proven on DCN 2.01 (BD-223 Part S).
+// ScaledPlane0: witness on DCN 2.01 (BD-223 Part S). Live unit A measurement on Windows 11 26200
+// at WDDM 2.9 showed SupportMultiPlaneOverlay works with the WDDM 2.9 DXVK compositor (DwmUseDxvk)
+// but triggers a DWM DestroyDevice black-screen loop with the default WDDM 1.3 bc250d3d_zink UMD.
+// Stays WITNESS (off by default in release and lab; lab opt-in via LabScaledPlane) until WDDM 2.9
+// DWM becomes the default compositor.
 static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_2_01, 4u, 2u, 1u, 1u, 1u,
     64u, 16383u, 16383u, 256u, 65536u,
@@ -98,7 +103,7 @@ static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_NV12_WITNESS,
     BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
     BC250_DCN_SET_TIMINGS_PROVEN,
-    BC250_DCN_SCALED_PLANE0_PROVEN,
+    BC250_DCN_SCALED_PLANE0_WITNESS,
 };
 
 // PCI vendor/device to the DC version, as resource_parse_asic_id does for
@@ -152,6 +157,12 @@ static inline int Bc250DcnCapsPrimary(const BC250_DCN_CAPS* Caps, unsigned Bytes
 static inline int Bc250DcnCapsSetTimingsCap21(const BC250_DCN_CAPS* Caps)
 {
     return Caps != 0 && Caps->SetTimings == BC250_DCN_SET_TIMINGS_NONE;
+}
+
+// Raw ScaledPlane0 state of the display IP row, or BC250_DCN_SCALED_PLANE0_NONE when NULL.
+static inline unsigned Bc250DcnCapsScaledPlane0State(const BC250_DCN_CAPS* Caps)
+{
+    return Caps ? Caps->ScaledPlane0 : BC250_DCN_SCALED_PLANE0_NONE;
 }
 
 // Nonzero when the display IP row admits single-plane scaled scan-out on plane 0:

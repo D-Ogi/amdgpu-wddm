@@ -35,7 +35,7 @@ param(
                  'mpo3-report-off', 'mpo3-report-type', 'mpo3-legacy-kept', 'mpo3-refused-tracked', 'mpo3-not-converted',
                  'mpo3-keep-unlocked', 'mpo3-immediate-lost', 'mpo3-extra-layer-shown', 'mpo3-check-scanout-skipped',
                  'mpo3-check-gate-skipped', 'mpo3-busy-passed', 'scaled-release-enabled', 'scaled-ip-ignored',
-                 'scaled-level20-enabled', 'scaled-level21-stretch',
+                 'scaled-witness-release', 'scaled-level20-enabled', 'scaled-level21-stretch',
                  'vsync-drops-owed', 'vsync-notify-no-suppress', 'vsync-ctrl2-no-phase',
                  'mpo3-gpu-clock-zero', 'mpo3-gpu-clock-no-ip',
                  'witness-before-decision', 'witness-changes-answer', 'witness-stale-compared',
@@ -216,11 +216,11 @@ $mutations = [ordered]@{
     'mpo3-check-gate-skipped' = @{ find = 'if (verdict == BC250_MPO3_OK && !device->VidPnFlipEnabled) verdict = BC250_MPO3_GATE;'
         with = 'if (((void)device, 0)) verdict = BC250_MPO3_GATE;'
         why = 'Check approves a plane with the flip gate closed' }
-    'scaled-release-enabled' = @{ find = "    UNREFERENCED_PARAMETER(Raw);`n    UNREFERENCED_PARAMETER(RawSet);`n    return WddmScaledPlaneReleaseDefault(Level);"
-        with = '    UNREFERENCED_PARAMETER(RawSet); UNREFERENCED_PARAMETER(Level); return Raw;'
+    'scaled-release-enabled' = @{ find = "        UNREFERENCED_PARAMETER(Raw);`n        UNREFERENCED_PARAMETER(RawSet);`n        return WddmScaledPlaneReleaseDefault(Level);"
+        with = '        UNREFERENCED_PARAMETER(RawSet); UNREFERENCED_PARAMETER(Level); return Raw;'
         why = 'the release start admits a hostile raw selector instead of the level-gated release default' }
-    'scaled-ip-ignored' = @{ find = '    if (!Handshake || !IpProven) return 0;'
-        with = '    if (!Handshake) { (void)IpProven; return 0; }'
+    'scaled-ip-ignored' = @{ find = '    if (IpState == BC250_DCN_SCALED_PLANE0_PROVEN) {'
+        with = '    if (IpState != BC250_DCN_SCALED_PLANE0_WITNESS) {'
         why = 'scaled plane 0 turns on without display IP table proof' }
     'scaled-level20-enabled' = @{ find = '    if (Level >= BC250_WDDM_MPO3_DDI_LEVEL) {'
         with = '    if (Level >= 0x2000ul) {'
@@ -259,8 +259,8 @@ $labMutations = [ordered]@{
         why = 'a disagreement past the record bound is neither kept nor counted' }
     'scaled-plane-mask-dropped' = @{ find = '    const ULONG scaled = Raw & BC250_WDDM_SCALED_PLANE_MASK;'; with = '    const ULONG scaled = Raw;'
         why = 'WddmStart stores an unknown LabScaledPlane bit (the mask of WddmScaledPlaneLatch is gone)' }
-    'scaled-lab-zero-override' = @{ find = '    if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);'
-        with = '    if (RawSet && Raw != 0) return WddmScaledPlaneLatch(Raw, TRUE);'
+    'scaled-lab-zero-override' = @{ find = '        if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);'
+        with = '        if (RawSet && Raw != 0) return WddmScaledPlaneLatch(Raw, TRUE);'
         why = 'explicit LabScaledPlane = 0 fails to override the release default to 0 in lab' }
     'planes-clamp-dropped' = @{ find = '(ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) && Level < BC250_WDDM_MPO_CAPS_DDI_LEVEL'
         with = '(ScaledPlane & BC250_WDDM_SCALED_PLANE_TWO_PLANES) && (Level || 1)'
@@ -284,8 +284,11 @@ $labMutations = [ordered]@{
     'group-source-ignored' = @{ find = 'if (p->VidPnSourceId != 0) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }'
         with = 'if (((void)p->VidPnSourceId, 0)) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }'
         why = 'a plane of another source is described' }}
-# BD-223: both flavours compile and test the same Check3 and SetAddress3 implementation.
+# BD-223: both flavours compile and test the same Check3, SetAddress3 and WITNESS start-gate implementation.
 $planeMutations = [ordered]@{
+    'scaled-witness-release' = @{ find = "    if (IpState == BC250_DCN_SCALED_PLANE0_WITNESS) {`n#if defined(AMDGPU_WDDM_LAB_FLAVOUR)`n        // WITNESS keeps scaled plane 0 off by default in both flavours and admits it in the lab flavour`n        // only when an explicit LabScaledPlane REG_DWORD opts in (BD-223).`n        return RawSet ? WddmScaledPlaneLatch(Raw, TRUE) : 0;`n#else`n        UNREFERENCED_PARAMETER(Raw);`n        UNREFERENCED_PARAMETER(RawSet);`n        UNREFERENCED_PARAMETER(Level);`n        return 0;"
+        with = "    if (IpState == BC250_DCN_SCALED_PLANE0_WITNESS) {`n#if defined(AMDGPU_WDDM_LAB_FLAVOUR)`n        return RawSet ? WddmScaledPlaneLatch(Raw, TRUE) : WddmScaledPlaneReleaseDefault(Level);`n#else`n        UNREFERENCED_PARAMETER(Raw);`n        UNREFERENCED_PARAMETER(RawSet);`n        return WddmScaledPlaneReleaseDefault(Level);"
+        why = 'WITNESS state enables scaled plane 0 by default instead of keeping default 0 until PROVEN' }
     'mpo3-scaled-route-off' = @{ find = 'scaled = verdict == BC250_MPO3_OK ? 1u : 0u;'; with = 'scaled = ((void)verdict, 0u);'
         why = 'with the lab bit, a scaled plane 0 never reaches the scaled-plane rule' }
     'mpo3-scaled-dml-skipped' = @{ find = 'if (verdict == BC250_PLANE_OK && !plan.Identity) { verdict = WddmPlaneDml(Device, &r, &plan, &dml); dmlRan = TRUE; }'

@@ -1,10 +1,12 @@
 # Multiplane overlay
 
 This is stage C of [display-modes.md](display-modes.md) and the contract between the KMD and the user-mode drivers
-for BD-223. The target is the Microsoft MPO minimum and the HLK MPO tests. Part S enables single-plane scaled
-plane 0 through MPO3 in both flavours for a display IP row that proves it (`dcn_caps.h`, DCN 2.01) at WDDM 2.1 or
-later ([scaled-flip.md](scaled-flip.md)). Multi-plane overlay (`MPO_PLANE1`, two-plane group preflight) and the
-legacy WDDM 2.0 MPO2 DDIs remain lab-only until their lab gates pass.
+for BD-223. The target is the Microsoft MPO minimum and the HLK MPO tests. Part S wires single-plane scaled plane 0
+through MPO3 in both flavours once a display IP row reaches `BC250_DCN_SCALED_PLANE0_PROVEN` at WDDM 2.1 or later
+([scaled-flip.md](scaled-flip.md)). On DCN 2.01, `ScaledPlane0` stays `WITNESS` (default 0 in release and lab,
+opt-in via `LabScaledPlane` in lab) until the WDDM 2.9 desktop compositor becomes the default. Multi-plane overlay
+(`MPO_PLANE1`, two-plane group preflight) and the legacy WDDM 2.0 MPO2 DDIs remain lab-only until their lab gates
+pass.
 
 With multiplane overlay (MPO), DWM gives the driver more than one plane for a source: the desktop, and on top of it
 a video or a game window. The display hardware scales and blends the planes at scan-out. DWM then does not compose
@@ -100,10 +102,11 @@ keeps version 1 and 24 bytes. Three flags are new:
 | `BC250_SCANOUT_CAPS_DISPLAYABLE` | `0x20` | The KMD record parser admits the scan-out record of a displayable surface (step R3). Set in both flavours, only with `DIRECT_FLIP` |
 
 The release KMD sets `MPO` (with `MaxOverlayPlanes` 1, never `MPO_PLANE1`) when the DirectFlip handshake is on,
-the display IP row proves scaled plane 0 (`Bc250DcnCapsScaledPlane0`), the path is not rotated (BD-247) and the
-start runs at WDDM 2.1 or later. The lab KMD uses the same default when `LabScaledPlane` is absent. An explicit
-`LabScaledPlane = 0` clears `MPO` for A/B controls, and an explicit nonzero value latches the lab bits of
-[scaled-flip.md](scaled-flip.md). `LabScaledPlane` bit 2 sets `MPO_PLANE1` only in lab below WDDM 2.2: the KMD
+the display IP row is `BC250_DCN_SCALED_PLANE0_PROVEN` (`Bc250DcnCapsScaledPlane0State`), the path is not rotated
+(BD-247) and the start runs at WDDM 2.1 or later. On a `WITNESS` row (DCN 2.01 today), `MPO` stays off by default
+in both flavours, and an explicit nonzero `LabScaledPlane` opts in on lab builds. On a `PROVEN` row, the lab KMD
+uses the release default when `LabScaledPlane` is absent, while an explicit `LabScaledPlane = 0` clears `MPO` for
+A/B controls and an explicit nonzero value latches the lab bits of [scaled-flip.md](scaled-flip.md). `LabScaledPlane` bit 2 sets `MPO_PLANE1` only in lab below WDDM 2.2: the KMD
 reports `MaxOverlayPlanes` 2 to dxgkrnl as a lab question, and the front reports 2 planes as well. The KMD check
 still refuses a second plane, because no second pipe scans out, and DWM then composes. Both counts come from one
 function, `bc250_scanout_mpo_planes` (`WddmMpoFlags` in `wddm.c` gives the trailer bits). A release KMD sets
@@ -230,10 +233,12 @@ DCN code checks the approval again inside the programming section. A full-size c
 plane. A request with no allocation keeps the current shape. If the scaled request has no approval, SetAddress3
 uses the existing full-size transaction and counts `MPO3 scaled flips ... unapproved`. That transaction still
 refuses an allocation whose size cannot cover the source mode. The counter is not evidence that such a fallback
-was displayed. The MPO3 implementation is compiled, host-tested and enabled in both flavours on DCN 2.01 from
-WDDM 2.1 (stretch caps from 2.2), while `WddmScaledPlaneStart` keeps scaling off below WDDM 2.1 or on a display IP
-without `BC250_DCN_SCALED_PLANE0_PROVEN`. The lab-only registry reader (`LabScaledPlane`), two-plane group
-preflight, MPO2 DDIs and raw diagnostic escapes remain separate from the shared implementation.
+was displayed. The MPO3 implementation is compiled and host-tested in both flavours. `WddmScaledPlaneStart` enables
+it by default from WDDM 2.1 (stretch caps from 2.2) once a display IP row reaches `BC250_DCN_SCALED_PLANE0_PROVEN`,
+while DCN 2.01 stays `WITNESS` (off by default in both flavours, explicit `LabScaledPlane` opt-in in lab) until the
+WDDM 2.9 compositor becomes the default. Below WDDM 2.1 or on a `NONE` display IP row, scaling stays off. The
+lab-only registry reader (`LabScaledPlane`), two-plane group preflight, MPO2 DDIs and raw diagnostic escapes remain
+separate from the shared implementation.
 
 | `DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2` | Request | Present stage |
 | --- | --- | --- |

@@ -186,8 +186,15 @@ int main(void)
         // BD-407: the state of a primary in a format other than the firmware's, for each plan class. Only a
         // proven state answers yes; a device with no row and a pixel size with no state answer no.
         CHECK(Bc250DcnCaps201.Primary32==BC250_DCN_PRIMARY_PROVEN && Bc250DcnCaps201.Primary64==BC250_DCN_PRIMARY_NONE);
-        CHECK(Bc250DcnCaps201.ScaledPlane0==BC250_DCN_SCALED_PLANE0_PROVEN);
-        CHECK(Bc250DcnCapsScaledPlane0(&Bc250DcnCaps201) && !Bc250DcnCapsScaledPlane0(NULL));
+        CHECK(Bc250DcnCaps201.ScaledPlane0==BC250_DCN_SCALED_PLANE0_WITNESS);
+        CHECK(Bc250DcnCapsScaledPlane0State(&Bc250DcnCaps201)==BC250_DCN_SCALED_PLANE0_WITNESS);
+        CHECK(Bc250DcnCapsScaledPlane0State(NULL)==BC250_DCN_SCALED_PLANE0_NONE);
+        CHECK(!Bc250DcnCapsScaledPlane0(NULL));
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        CHECK(Bc250DcnCapsScaledPlane0(&Bc250DcnCaps201));
+#else
+        CHECK(!Bc250DcnCapsScaledPlane0(&Bc250DcnCaps201));
+#endif
         row=Bc250DcnCaps201; row.ScaledPlane0=BC250_DCN_SCALED_PLANE0_NONE; CHECK(!Bc250DcnCapsScaledPlane0(&row));
         row.ScaledPlane0=BC250_DCN_SCALED_PLANE0_WITNESS;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)

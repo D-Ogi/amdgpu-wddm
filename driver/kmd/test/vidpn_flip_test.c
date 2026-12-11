@@ -3065,11 +3065,11 @@ static void Mpo3ScaledFlips(int level)
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && shape_on && hardware==written+1 && dml_calls==calls);
     displayed=0x20000;Vblank(&d);CHECK(mpo_id==903);
 }
-/* BD-223 Part S: release enables single-plane scaled MPO3 only when DirectFlip handshake and display IP proof
- * hold AND WDDM level >= 2.1 (0 at 2.0 where release has no MPO DDIs, CHECK 0x1 at 2.1, CHECK | STRETCH_CAPS
- * 0x9 at >= 2.2), ignoring any raw selector/RawSet. Lab uses the same release default when RawSet == FALSE
- * (absent LabScaledPlane) and latches Raw via WddmScaledPlaneLatch when RawSet == TRUE (so explicit 0 turns
- * scaled MPO3 off cleanly for A/B controls). */
+/* BD-223 Part S: single-plane scaled MPO3 follows DirectFlip handshake, the display IP table state
+ * (NONE/WITNESS/PROVEN), and WDDM level (0 at 2.0 where release has no MPO DDIs, CHECK 0x1 at 2.1,
+ * CHECK | STRETCH_CAPS 0x9 at >= 2.2). PROVEN enables by default in both flavours (lab RawSet overrides);
+ * WITNESS stays 0 by default in both flavours and admits explicit LabScaledPlane opt-in in lab only;
+ * NONE stays 0 everywhere. */
 static void ScaledPlaneStart(void)
 {
     static const ULONG raw[]={0u,1u,5u,8u,9u,15u,16u,31u,~0ul};
@@ -3084,24 +3084,32 @@ static void ScaledPlaneStart(void)
         const ULONG lvl=levels[j].Level, want=levels[j].Expected;
         CHECK(WddmScaledPlaneReleaseDefault(lvl)==want);
         for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,FALSE,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,FALSE,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,TRUE,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,TRUE,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,FALSE,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,FALSE,lvl)==0);
+            /* No handshake or IP state NONE: always 0. */
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            /* WITNESS: default 0 in both flavours; lab admits explicit RawSet only. */
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,lvl)==want);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
+            /* PROVEN: default = want, explicit RawSet overrides. */
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
 #else
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,lvl)==want);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
 #endif
         }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        /* Explicit LabScaledPlane = 0 overrides the release default to 0, while absent uses the release default. */
-        CHECK(WddmScaledPlaneStart(0u,FALSE,TRUE,TRUE,lvl)==want);
-        CHECK(WddmScaledPlaneStart(0u,TRUE,TRUE,TRUE,lvl)==0u);
+        /* Explicit LabScaledPlane = 0 overrides PROVEN default to 0, while absent uses PROVEN default. */
+        CHECK(WddmScaledPlaneStart(0u,FALSE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
+        CHECK(WddmScaledPlaneStart(0u,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0u);
 #endif
     }
 }
