@@ -77,6 +77,7 @@ namespace AmdgpuWddmControl
             if (args.Length == 1 && args[0] == "--version") { Console.WriteLine(ProductName + " " + VersionText); return 0; }
             if (args.Length > 0 && args[0] == "--bc250-board-memory-action") return UmaActions.Run(args);
             if (args.Length > 0 && args[0] == EfiStageControl.CliSwitch) return EfiStageActions.Run(args);
+            if (args.Length > 0 && args[0] == NagiUsbControl.CliSwitch) return NagiUsbActions.Run(args);
             if (args.Length > 0 && args[0] == "--status") return Status(args);
             if (args.Length > 0 && args[0] == "--action") return Dispatch(args);
             if (args.Length > 0 && args[0] == "--system-tuning") return Dispatch(args);
@@ -209,7 +210,7 @@ namespace AmdgpuWddmControl
                         LabelLayout.Check(f, "loading window" + (slow ? ", slow" : ""), t);
                     }
                 foreach (var f in new[] { ThreeWayDialog.Sample(), ConfirmDialog.Sample(), RestartDialog.Sample(), OcCoolingDialog.Sample(), OcWarningDialog.Sample(),
-                    new IdentifyForm(new System.Drawing.Rectangle(0, 0, 1920, 1080), "1"), new ReportPreview(new BugReport(Redactor.ForThisPc()), "report.zip") })
+                    NagiUsbDialog.Sample(), new IdentifyForm(new System.Drawing.Rectangle(0, 0, 1920, 1080), "1"), new ReportPreview(new BugReport(Redactor.ForThisPc()), "report.zip") })
                     using (f) LabelLayout.Check(f, f.GetType().Name, t);
                 int beforeKeep = t.Live;
                 using (var d = KeepDisplayDialog.Sample()) LabelLayout.Check(d, "KeepDisplayDialog", t, new[] { d.Countdown });
@@ -537,6 +538,7 @@ namespace AmdgpuWddmControl
         {
             if (args.Length > 0 && args[0] == "--bc250-board-memory-action") return UmaActions.Run(args);
             if (args.Length > 0 && args[0] == EfiStageControl.CliSwitch) return EfiStageActions.Run(args);
+            if (args.Length > 0 && args[0] == NagiUsbControl.CliSwitch) return NagiUsbActions.Run(args);
             if (args.Length > 0 && args[0] == "--system-tuning") return SystemTuningProcess.Dispatch(args);
             // Existing recovery verbs. Game settings go through --action game-profile (planned, backed up, undoable); the
             // old unplanned --apply-profiles verb is gone.
@@ -549,7 +551,7 @@ namespace AmdgpuWddmControl
                 return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
         }
 
-        static string Quote(string s) { return "\"" + s.Replace("\"", "") + "\""; }
+        static string Quote(string s) { return NagiUsbControl.QuoteWin32Arg(s); }
 
         public const int NotElevated = -1;
 

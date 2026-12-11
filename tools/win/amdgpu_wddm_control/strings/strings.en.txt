@@ -1542,3 +1542,59 @@ efi.bootorder.done|src|-|UEFI boot order updated.
 efi.bootorder.restored|src|-|Previous UEFI boot order restored.
 efi.bootorder.failed|src|-|UEFI boot order update did not complete.
 efi.bootorder.load-failed|src|-|Could not load UEFI boot order.
+
+# Windows 11 Installer USB builder (docs/design/nagi-usb-installer.md)
+usb.title|src|-|Windows 11 Installer USB
+usb.intro|src|-|Creates a bootable Windows 11 USB stick with the Nagi startup stage, Secure Boot policy, TPM support, and graphics driver package ready before the first Windows start.
+usb.policy|src|-|Requires Windows 11 Pro, Enterprise, Education, Pro for Workstations, or IoT Enterprise (24H2 or newer). Windows 11 Home is not supported.
+usb.btn.open|src|-|Create Windows 11 USB...
+usb.dialog.title|src|-|Create Windows 11 Installer USB
+usb.dialog.intro|src|-|Select a Windows 11 ISO image and a target USB drive (12 GiB or larger). Only the selected USB drive is erased.
+usb.field.iso|src|-|Windows 11 ISO file
+usb.btn.browse|src|-|Browse ISO...
+usb.browse.title|src|-|Select a Windows 11 ISO image
+usb.browse.filter|src|-|ISO images (*.iso)|*.iso
+usb.field.drive|src|-|Target USB drive
+usb.drive.none|src|-|No eligible USB drive found
+usb.btn.refresh|src|-|Refresh USB drives
+usb.field.preflight|src|-|Pre-flight check
+usb.preflight.idle|src|-|Select an ISO image and a USB drive to check readiness.
+usb.preflight.checking|src|-|Inspecting ISO image and verifying startup trust...
+usb.preflight.ready|src|-|Ready: {0} GiB FAT32 partition, {1} supported edition(s), image mode: {2}.
+usb.preflight.skipped-home|src|-|{0} unsupported edition(s) (such as Home) will be skipped.
+usb.preflight.blocked|src|-|Cannot build USB: {0}
+usb.preflight.unknown-error|src|-|Check the selected ISO, USB drive, and startup kit files.
+usb.copy.direct|src|-|direct copy
+usb.copy.split-wim|src|-|split image (3800 MB chunks)
+usb.copy.split-esd|src|-|export and split image (3800 MB chunks)
+usb.copy.pre-split|src|-|pre-split image chunks
+usb.copy.unknown|src|-|unknown
+usb.erase.ack|src|-|I understand that all data on the selected USB drive will be permanently erased.
+usb.btn.create|src|-|Create USB
+usb.confirm.title|src|-|Confirm USB erase and build
+usb.confirm.erase|src|-|Erase and format {0} as a bootable Windows 11 USB stick.
+usb.confirm.stage|src|-|Copy Windows 11, the Nagi startup stage, Secure Boot policy, and graphics driver package onto the USB stick.
+usb.confirm.note|src|-|All files currently on this USB drive will be lost. Internal drives are not modified.
+usb.building|src|-|Building Windows 11 Installer USB... This can take several minutes.
+usb.done|src|-|Windows 11 Installer USB created successfully.
+usb.failed|src|-|Could not create the Windows 11 Installer USB.
+usb.err.no-builder|src|-|USB builder script is missing from this installation.
+usb.refuse.disk-missing|src|-|No valid target USB drive is selected.
+usb.refuse.disk-system|src|-|The selected drive is a system or operating system disk and cannot be erased.
+usb.refuse.disk-not-usb|src|-|Only USB drives are allowed. Internal drives cannot be erased.
+usb.refuse.disk-offline|src|-|The selected USB drive is offline. Bring it online before continuing.
+usb.refuse.disk-readonly|src|-|The selected USB drive is read-only.
+usb.refuse.disk-too-small|src|-|The selected USB drive is smaller than 12 GiB.
+usb.refuse.disk-too-large|src|-|The selected USB drive is larger than the 128 GiB safety limit.
+usb.refuse.disk-toctou|src|-|The selected USB drive changed before erase started. Refresh the list and try again.
+usb.refuse.efi-kit-missing|src|-|The Nagi startup stage files are missing from this installation.
+usb.refuse.efi-dbx-invalid|src|-|The Secure Boot revocation database file is missing or invalid.
+usb.refuse.efi-db-invalid|src|-|The Secure Boot trust database contains no valid certificates.
+usb.refuse.efi-cks-missing|src|-|The signed kernel policy file is missing from this installation.
+usb.refuse.iso-missing|src|-|Select a valid Windows 11 ISO image first.
+usb.refuse.iso-bootloader-untrusted|src|-|The Windows 11 ISO startup loader failed signature or Secure Boot trust verification.
+usb.refuse.iso-no-supported-edition|src|-|The ISO has no supported Windows 11 24H2 or newer edition (Pro, Enterprise, Education, Pro for Workstations, or IoT Enterprise). Home editions are not supported.
+usb.refuse.iso-image-invalid|src|-|The Windows 11 ISO does not contain a readable Windows install image.
+usb.refuse.temp-space|src|-|Not enough free space in the temporary folder to split the Windows install image.
+usb.refuse.winpe-missing|src|-|The WinPE deployment helper is missing from this installation.
+usb.busy.close-blocked|src|-|A USB operation is in progress. Wait for it to finish before closing this window.

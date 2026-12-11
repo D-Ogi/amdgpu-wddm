@@ -1523,3 +1523,59 @@ efi.bootorder.done|mt|67d83553|UEFI 起動順序を更新しました。
 efi.bootorder.restored|mt|36e62a29|以前の UEFI 起動順序を復元しました。
 efi.bootorder.failed|mt|1076d3c9|UEFI 起動順序の更新が完了しませんでした。
 efi.bootorder.load-failed|mt|ca56f4b6|UEFI 起動順序を読み込めませんでした。
+
+# Windows 11 インストーラー USB 作成ツール
+usb.title|mt|e5dbd86e|Windows 11 インストーラー USB
+usb.intro|mt|6fc6c4c5|Nagi 起動ステージ、Secure Boot ポリシー、TPM サポート、およびドライバーパッケージを初回起動前に組み込んだ起動可能な Windows 11 USB メモリを作成します。
+usb.policy|mt|e6f11da6|Windows 11 Pro、Enterprise、Education、Pro for Workstations、または IoT Enterprise（24H2 以降）が必要です。Windows 11 Home には対応していません。
+usb.btn.open|mt|9ec3161a|Windows 11 USB を作成...
+usb.dialog.title|mt|03ebd89f|Windows 11 インストーラー USB の作成
+usb.dialog.intro|mt|6947e184|Windows 11 ISO イメージと対象の USB ドライブ（12 GiB 以上）を選択してください。選択した USB ドライブのみが消去されます。
+usb.field.iso|mt|a769c835|Windows 11 ISO ファイル
+usb.btn.browse|mt|147898b2|ISO を参照...
+usb.browse.title|mt|b3cfbb45|Windows 11 ISO イメージを選択
+usb.browse.filter|mt|90cb6d35|ISO イメージ (*.iso)|*.iso
+usb.field.drive|mt|4eb59457|対象の USB ドライブ
+usb.drive.none|mt|42cbe53c|対象となる USB ドライブが見つかりません
+usb.btn.refresh|mt|8609b0ea|USB ドライブを更新
+usb.field.preflight|mt|753be251|事前確認
+usb.preflight.idle|mt|acd34709|ISO イメージと USB ドライブを選択して準備状態を確認してください。
+usb.preflight.checking|mt|0cfcdcb8|ISO イメージの検査と起動信頼性の確認を実行中...
+usb.preflight.ready|mt|7b3e6c23|準備完了: {0} GiB FAT32 パーティション、対応エディション {1} 件、イメージ方式: {2}。
+usb.preflight.skipped-home|mt|10a7c5a3|非対応エディション（Home など）{0} 件はスキップされます。
+usb.preflight.blocked|mt|f05ff313|USB を作成できません: {0}
+usb.preflight.unknown-error|mt|fa2284b0|選択した ISO、USB ドライブ、および起動キットのファイルを確認してください。
+usb.copy.direct|mt|c101e598|直接コピー
+usb.copy.split-wim|mt|87710967|イメージ分割（3800 MB 単位）
+usb.copy.split-esd|mt|35bbb5ff|イメージ出力と分割（3800 MB 単位）
+usb.copy.pre-split|mt|2344d15a|分割済みイメージ
+usb.copy.unknown|mt|b23a6a84|不明
+usb.erase.ack|mt|f56a1be2|選択した USB ドライブ上のすべてのデータが完全に消去されることを理解しました。
+usb.btn.create|mt|64e0509b|USB を作成
+usb.confirm.title|mt|16b23271|USB 消去と作成の確認
+usb.confirm.erase|mt|30e220bd|{0} を消去し、起動可能な Windows 11 USB メモリとしてフォーマットします。
+usb.confirm.stage|mt|c2576b8d|Windows 11、Nagi 起動ステージ、Secure Boot ポリシー、ドライバーパッケージを USB メモリにコピーします。
+usb.confirm.note|mt|ad4f9871|この USB ドライブ上の現在のファイルはすべて失われます。内蔵ドライブは変更されません。
+usb.building|mt|6c831843|Windows 11 インストーラー USB を作成中... 数分かかる場合があります。
+usb.done|mt|f6978d80|Windows 11 インストーラー USB を正常に作成しました。
+usb.failed|mt|be6e1522|Windows 11 インストーラー USB を作成できませんでした。
+usb.err.no-builder|mt|3db81b1c|このインストールに USB 作成スクリプトが見つかりません。
+usb.refuse.disk-missing|mt|6ff1b33b|有効な対象 USB ドライブが選択されていません。
+usb.refuse.disk-system|mt|c216d2d3|選択したドライブはシステムまたは OS ディスクのため消去できません。
+usb.refuse.disk-not-usb|mt|f7ab7856|USB ドライブのみ使用できます。内蔵ドライブは消去できません。
+usb.refuse.disk-offline|mt|382acdf5|選択した USB ドライブはオフラインです。オンラインにしてから続行してください。
+usb.refuse.disk-readonly|mt|290fea25|選択した USB ドライブは読み取り専用です。
+usb.refuse.disk-too-small|mt|6562a500|選択した USB ドライブの容量は 12 GiB 未満です。
+usb.refuse.disk-too-large|mt|b98a829d|選択した USB ドライブは 128 GiB の安全上限を超えています。
+usb.refuse.disk-toctou|mt|9b4b69ff|消去開始前に選択した USB ドライブが変更されました。一覧を更新して再試行してください。
+usb.refuse.efi-kit-missing|mt|36aaeaed|このインストールに Nagi 起動ステージファイルが見つかりません。
+usb.refuse.efi-dbx-invalid|mt|80dde822|Secure Boot 失効データベースファイルが見つからないか無効です。
+usb.refuse.efi-db-invalid|mt|42cbac3c|Secure Boot 信頼データベースに有効な証明書が含まれていません。
+usb.refuse.efi-cks-missing|mt|74948874|このインストールに署名済みカーネルポリシーファイルが見つかりません。
+usb.refuse.iso-missing|mt|9e481164|先に有効な Windows 11 ISO イメージを選択してください。
+usb.refuse.iso-bootloader-untrusted|mt|fe413790|Windows 11 ISO の起動ローダーが署名または Secure Boot 信頼検証に失敗しました。
+usb.refuse.iso-no-supported-edition|mt|4c97ee83|ISO に対応している Windows 11 24H2 以降のエディション（Pro、Enterprise、Education、Pro for Workstations、IoT Enterprise）が含まれていません。Home エディションは非対応です。
+usb.refuse.iso-image-invalid|mt|31f8eb04|Windows 11 ISO に読み取り可能な Windows インストールイメージが含まれていません。
+usb.refuse.temp-space|mt|5699a3ba|Windows インストールイメージを分割するための一時フォルダーの空き容量が不足しています。
+usb.refuse.winpe-missing|mt|d0d10e1d|このインストールに WinPE 展開ツールが見つかりません。
+usb.busy.close-blocked|mt|9fdba96e|USB 処理を実行中です。完了するまでこのウィンドウを閉じないでください。

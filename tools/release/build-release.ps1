@@ -376,6 +376,43 @@ if (Test-Path -LiteralPath (Join-Path $pkg 'payload\control')) {
     $wallpaperRows += [pscustomobject]@{ component = 'control'; path = 'payload/control/nagi-wallpaper.nwp' }
     '  wallpaper: payload\control\nagi-wallpaper.nwp, {0} bytes, the picture inside checked' -f $wpBytes.Length
 }
+# Nagi USB Windows 11 Installer Builder assets colocated beside the control application (docs/design/nagi-usb-installer.md).
+$nagiUsbRows = @()
+if (Test-Path -LiteralPath (Join-Path $pkg 'payload\control')) {
+    $nagiUsbDest = Join-Path $pkg 'payload\control\nagi-usb'
+    [void][IO.Directory]::CreateDirectory($nagiUsbDest)
+    $existingSourcePaths = @{}
+    foreach ($sf in $sources.files) {
+        $existingSourcePaths[(([string]$sf.path) -replace '\\', '/').ToLowerInvariant()] = $true
+    }
+    $nagiUsbTextSources = @(
+        @{ src = (Join-Path $repo 'tools\win\nagi-usb\New-NagiUsb.ps1'); name = 'New-NagiUsb.ps1' },
+        @{ src = (Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs'); name = 'NagiUsb.cs' },
+        @{ src = (Join-Path $repo 'tools\release\installer\EfiStage.cs'); name = 'EfiStage.cs' },
+        @{ src = (Join-Path $repo 'tools\win\nagi-usb\winpe\winpe-launch.cmd'); name = 'winpe-launch.cmd' }
+    )
+    foreach ($nu in $nagiUsbTextSources) {
+        $relPath = "payload/control/nagi-usb/$($nu.name)"
+        if (-not $existingSourcePaths.ContainsKey($relPath.ToLowerInvariant())) {
+            Copy-Item -LiteralPath $nu.src -Destination (Join-Path $nagiUsbDest $nu.name) -Force
+            $nagiUsbRows += [pscustomobject]@{ component = 'control'; path = $relPath }
+        }
+    }
+    # When payload/control/nagi-usb/nagi-winpe.exe is registered in release-sources.json, the source loop above
+    # already copied and hashed it (required by package-identity.ps1 and symbols.py). Only fall back when absent.
+    $winPeRelPath = 'payload/control/nagi-usb/nagi-winpe.exe'
+    if (-not $existingSourcePaths.ContainsKey($winPeRelPath)) {
+        $ctrlEntry = @($sources.files | Where-Object { $_.component -eq 'control' -and $_.path -like '*amdgpu_wddm_control.exe' } | Select-Object -First 1)
+        if ($ctrlEntry.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace([string]$ctrlEntry[0].source)) {
+            $ctrlSourceAbs = Join-Path $Root (([string]$ctrlEntry[0].source) -replace '/', '\')
+            $winPeCandidate = Join-Path (Split-Path -Parent $ctrlSourceAbs) 'nagi-usb\nagi-winpe.exe'
+            if (Test-Path -LiteralPath $winPeCandidate -PathType Leaf) {
+                Copy-Item -LiteralPath $winPeCandidate -Destination (Join-Path $nagiUsbDest 'nagi-winpe.exe') -Force
+                $nagiUsbRows += [pscustomobject]@{ component = 'control'; path = $winPeRelPath }
+            }
+        }
+    }
+}
 Copy-Item -LiteralPath (Join-Path $repo 'docs\testing\INSTALL.md') -Destination (Join-Path $pkg 'INSTALL.md')
 # TESTERS.md is not shipped any more. It named one package version of its own ("0.7.199.100-tester.11") in every
 # package up to tester.12, it read as the tester-facing note, and no gate held it to the release that carried it. The
@@ -955,7 +992,7 @@ function Get-InstallLocation([string]$PackagePath) {
     return $null
 }
 $components = @()
-$extra = @($taskScripts | ForEach-Object { [pscustomobject]@{ component = 'tool'; path = "payload/tools/$_" } }) + @([pscustomobject]@{ component = 'certificate'; path = 'payload/cert/amdgpu-wddm-release.cer' }) + $tuningRows + $wallpaperRows + $efiKitRows
+$extra = @($taskScripts | ForEach-Object { [pscustomobject]@{ component = 'tool'; path = "payload/tools/$_" } }) + @([pscustomobject]@{ component = 'certificate'; path = 'payload/cert/amdgpu-wddm-release.cer' }) + $tuningRows + $wallpaperRows + $nagiUsbRows + $efiKitRows
 if ($hasTpmDriver) { $extra += [pscustomobject]@{ component = 'tpm-servicer'; path = 'payload/tpm/driver/tpmserv.cat' } }
 foreach ($f in $sources.files + $extra) {
     $packagePath = [string]$f.path

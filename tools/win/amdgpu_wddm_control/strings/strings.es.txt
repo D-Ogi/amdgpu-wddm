@@ -1540,3 +1540,59 @@ efi.bootorder.done|mt|67d83553|Orden de arranque UEFI actualizado.
 efi.bootorder.restored|mt|36e62a29|Orden de arranque UEFI anterior restaurado.
 efi.bootorder.failed|mt|1076d3c9|No se completó la actualización del orden de arranque UEFI.
 efi.bootorder.load-failed|mt|ca56f4b6|No se pudo cargar el orden de arranque UEFI.
+
+# Creador de USB de instalación de Windows 11
+usb.title|mt|e5dbd86e|USB de instalación de Windows 11
+usb.intro|mt|6fc6c4c5|Crea una unidad USB de arranque de Windows 11 con la etapa de inicio Nagi, política Secure Boot, soporte TPM y paquete de controlador listos antes del primer inicio.
+usb.policy|mt|e6f11da6|Requiere Windows 11 Pro, Enterprise, Education, Pro for Workstations o IoT Enterprise (24H2 o posterior). Windows 11 Home no es compatible.
+usb.btn.open|mt|9ec3161a|Crear USB de Windows 11...
+usb.dialog.title|mt|03ebd89f|Crear USB de instalación de Windows 11
+usb.dialog.intro|mt|6947e184|Seleccione una imagen ISO de Windows 11 y una unidad USB de destino (12 GiB o mayor). Solo se borrará la unidad USB seleccionada.
+usb.field.iso|mt|a769c835|Archivo ISO de Windows 11
+usb.btn.browse|mt|147898b2|Examinar ISO...
+usb.browse.title|mt|b3cfbb45|Seleccione una imagen ISO de Windows 11
+usb.browse.filter|mt|90cb6d35|Imágenes ISO (*.iso)|*.iso
+usb.field.drive|mt|4eb59457|Unidad USB de destino
+usb.drive.none|mt|42cbe53c|No se encontró ninguna unidad USB elegible
+usb.btn.refresh|mt|8609b0ea|Actualizar unidades USB
+usb.field.preflight|mt|753be251|Comprobación previa
+usb.preflight.idle|mt|acd34709|Seleccione una imagen ISO y una unidad USB para comprobar la preparación.
+usb.preflight.checking|mt|0cfcdcb8|Inspeccionando la imagen ISO y verificando la confianza de inicio...
+usb.preflight.ready|mt|7b3e6c23|Listo: partición FAT32 de {0} GiB, {1} edición(es) compatible(s), modo de imagen: {2}.
+usb.preflight.skipped-home|mt|10a7c5a3|Se omitirán {0} edición(es) no compatible(s) (como Home).
+usb.preflight.blocked|mt|f05ff313|No se puede crear el USB: {0}
+usb.preflight.unknown-error|mt|fa2284b0|Compruebe la ISO seleccionada, la unidad USB y los archivos del kit de inicio.
+usb.copy.direct|mt|c101e598|copia directa
+usb.copy.split-wim|mt|87710967|imagen dividida (partes de 3800 MB)
+usb.copy.split-esd|mt|35bbb5ff|exportar y dividir imagen (partes de 3800 MB)
+usb.copy.pre-split|mt|2344d15a|partes predivididas de la imagen
+usb.copy.unknown|mt|b23a6a84|desconocido
+usb.erase.ack|mt|f56a1be2|Entiendo que todos los datos en la unidad USB seleccionada se borrarán de forma permanente.
+usb.btn.create|mt|64e0509b|Crear USB
+usb.confirm.title|mt|16b23271|Confirmar borrado y creación del USB
+usb.confirm.erase|mt|30e220bd|Borrar y formatear {0} como una unidad USB de arranque de Windows 11.
+usb.confirm.stage|mt|c2576b8d|Copiar Windows 11, la etapa de inicio Nagi, la política Secure Boot y el paquete de controlador en la unidad USB.
+usb.confirm.note|mt|ad4f9871|Todos los archivos actuales en esta unidad USB se perderán. Las unidades internas no se modifican.
+usb.building|mt|6c831843|Creando USB de instalación de Windows 11... Esto puede tardar varios minutos.
+usb.done|mt|f6978d80|USB de instalación de Windows 11 creado correctamente.
+usb.failed|mt|be6e1522|No se pudo crear el USB de instalación de Windows 11.
+usb.err.no-builder|mt|3db81b1c|Falta el script creador de USB en esta instalación.
+usb.refuse.disk-missing|mt|6ff1b33b|No se ha seleccionado ninguna unidad USB de destino válida.
+usb.refuse.disk-system|mt|c216d2d3|La unidad seleccionada es un disco del sistema o del sistema operativo y no se puede borrar.
+usb.refuse.disk-not-usb|mt|f7ab7856|Solo se permiten unidades USB. No se pueden borrar unidades internas.
+usb.refuse.disk-offline|mt|382acdf5|La unidad USB seleccionada está sin conexión. Póngala en línea antes de continuar.
+usb.refuse.disk-readonly|mt|290fea25|La unidad USB seleccionada es de solo lectura.
+usb.refuse.disk-too-small|mt|6562a500|La unidad USB seleccionada es menor de 12 GiB.
+usb.refuse.disk-too-large|mt|b98a829d|La unidad USB seleccionada supera el límite de seguridad de 128 GiB.
+usb.refuse.disk-toctou|mt|9b4b69ff|La unidad USB seleccionada cambió antes de iniciar el borrado. Actualice la lista e inténtelo de nuevo.
+usb.refuse.efi-kit-missing|mt|36aaeaed|Faltan los archivos de la etapa de inicio Nagi en esta instalación.
+usb.refuse.efi-dbx-invalid|mt|80dde822|Falta el archivo de la base de revocación de Secure Boot o no es válido.
+usb.refuse.efi-db-invalid|mt|42cbac3c|La base de confianza de Secure Boot no contiene certificados válidos.
+usb.refuse.efi-cks-missing|mt|74948874|Falta el archivo de política de kernel firmada en esta instalación.
+usb.refuse.iso-missing|mt|9e481164|Seleccione primero una imagen ISO válida de Windows 11.
+usb.refuse.iso-bootloader-untrusted|mt|fe413790|El cargador de inicio de la ISO de Windows 11 falló la verificación de firma o confianza de Secure Boot.
+usb.refuse.iso-no-supported-edition|mt|4c97ee83|La ISO no tiene ninguna edición compatible de Windows 11 24H2 o posterior (Pro, Enterprise, Education, Pro for Workstations o IoT Enterprise). Las ediciones Home no son compatibles.
+usb.refuse.iso-image-invalid|mt|31f8eb04|La ISO de Windows 11 no contiene una imagen de instalación de Windows legible.
+usb.refuse.temp-space|mt|5699a3ba|No hay suficiente espacio libre en la carpeta temporal para dividir la imagen de instalación de Windows.
+usb.refuse.winpe-missing|mt|d0d10e1d|Falta la herramienta de implementación WinPE en esta instalación.
+usb.busy.close-blocked|mt|9fdba96e|Hay una operación USB en curso. Espere a que termine antes de cerrar esta ventana.

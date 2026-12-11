@@ -1441,6 +1441,7 @@ static partial class UnitTests
         HardwarePointerTests(args[0]);
         RouteSwitchTests(args[0]);
         EfiStageTests(args[0]);
+        NagiUsbControlTests();
         BootOrderTests();
         ScaledStartTests(args[0]);
         GameLogTests(args[0]);

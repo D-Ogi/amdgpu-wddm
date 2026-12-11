@@ -97,7 +97,7 @@ $pure = 'KmdReply.cs', 'Profiles.cs', 'Redactor.cs', 'ManifestCheck.cs', 'Recove
     'SettingsSearch.cs', 'HomeStatus.cs', 'PlainPlan.cs', 'HelpGuides.cs', 'CuRegistry.cs', 'Tuner.cs', 'TunerPlan.cs', 'TunerView.cs', 'Ui.cs', 'TunerUi.cs', 'FanPlan.cs', 'GraphicsSettings.cs', 'TdrSetting.cs', 'OcUnlock.cs',
     'GameLog.cs', 'HangRecord.cs', 'RocmAttach.cs',
     'LayoutRules.cs', 'UmaSetting.cs', 'BoardCapabilities.cs', 'SystemTuning.cs', 'Benchmark.cs', 'StartupDiagnosticData.cs', 'DiagnosticWorker.cs', 'DriverState.cs',
-    'StartNotice.cs', 'Wallpaper.cs', 'Crash.cs', 'StartWindowHost.cs', 'BootLogoSetting.cs', 'ClosureNotice.cs', 'DriverFeatures.cs', 'HardwarePointerSetting.cs', 'ScaledStart.cs', 'EfiStageControl.cs', 'TpmDiagnostics.cs', 'BootOrder.cs' |
+    'StartNotice.cs', 'Wallpaper.cs', 'Crash.cs', 'StartWindowHost.cs', 'BootLogoSetting.cs', 'ClosureNotice.cs', 'DriverFeatures.cs', 'HardwarePointerSetting.cs', 'ScaledStart.cs', 'EfiStageControl.cs', 'NagiUsbControl.cs', 'TpmDiagnostics.cs', 'BootOrder.cs' |
     ForEach-Object { Join-Path $here "src\$_" }
 # The start of the window: the order of the loading window and the guard against a second window (Launch.cs).
 $pure += 'SingleInstance.cs', 'LaunchSequence.cs' | ForEach-Object { Join-Path $here "src\$_" }
@@ -107,7 +107,8 @@ $pure += 'SelfUpdate.cs' | ForEach-Object { Join-Path $here "src\$_" }
 # file with Add-Type, so the app and the installer write DwmForceCpu with the same code.
 $routeSwitch = Join-Path $repo 'tools\release\installer\RouteSwitch.cs'
 $efiStageLib = Join-Path $repo 'tools\release\installer\EfiStage.cs'
-$pure += $routeSwitch, $efiStageLib
+$nagiUsbLib = Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs'
+$pure += $routeSwitch, $efiStageLib, $nagiUsbLib
 
 # Build the capability fixture from the actual provider and shipping shim tables, without adapter access.
 $providerOut = Join-Path $obj 'board-provider'
@@ -281,7 +282,7 @@ if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "application ico
 $resources += "/resource:$icon,nagi.ico"
 $csFlavour = @(if ($Lab) { '/define:AMDGPU_WDDM_LAB_FLAVOUR' })
 # One list of sources for both compiles: this one and, in a release build, the lab twin below.
-$appSources = @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) + $routeSwitch + $efiStageLib
+$appSources = @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) + $routeSwitch + $efiStageLib + $nagiUsbLib
 # /debug:portable: the application ships, so it gets a portable PDB, which the release archives beside the
 # candidate and the manifest names by the GUID of the exe's own debug directory. csc has no /PDBALTPATH, and it
 # records the full path of the PDB even when it is given a relative name. /pathmap replaces the output directory with
@@ -301,6 +302,19 @@ New-Item -ItemType Directory -Force -Path $systemTuningOutput | Out-Null
 foreach ($part in 'system-tuning.ps1', 'SystemTuning.Core.psm1', 'SystemTuning.Native.psm1') {
     Copy-Item -LiteralPath (Join-Path $repo "tools\win\system-tuning\$part") -Destination (Join-Path $systemTuningOutput $part)
 }
+# BLOCKER-4: Build standalone x64 nagi-winpe.exe and colocate all Nagi USB Windows 11 builder assets beside the Control App.
+$nagiWinPeObj = Join-Path $obj 'nagi-winpe'
+& (Join-Path $repo 'tools\win\nagi-usb\winpe\build.ps1') -Kits $Kits -Out $nagiWinPeObj -KitVersion $KitVersion `
+    -Compiler $Compiler -MsvcReason $MsvcReason -VsInstall $vs | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { throw 'nagi-winpe.exe build failed' }
+$nagiUsbOutput = Join-Path $Out 'nagi-usb'
+New-Item -ItemType Directory -Force -Path $nagiUsbOutput | Out-Null
+Copy-Item -LiteralPath (Join-Path $nagiWinPeObj 'nagi-winpe.exe') -Destination (Join-Path $nagiUsbOutput 'nagi-winpe.exe') -Force
+Copy-Item -LiteralPath (Join-Path $nagiWinPeObj 'nagi-winpe.pdb') -Destination (Join-Path $nagiUsbOutput 'nagi-winpe.pdb') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\winpe\winpe-launch.cmd') -Destination (Join-Path $nagiUsbOutput 'winpe-launch.cmd') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\New-NagiUsb.ps1') -Destination (Join-Path $nagiUsbOutput 'New-NagiUsb.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs') -Destination (Join-Path $nagiUsbOutput 'NagiUsb.cs') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'tools\release\installer\EfiStage.cs') -Destination (Join-Path $nagiUsbOutput 'EfiStage.cs') -Force
 # The application the gates below run (BD-167): the built one in a lab build; in a release build its lab twin, the same
 # compile with the lab define, in obj\gate beside copies of the files the application loads from its own directory.
 $app = "$Out\amdgpu_wddm_control.exe"
@@ -310,6 +324,9 @@ if (-not $Lab) {
     New-Item -ItemType Directory -Force $gateDir | Out-Null
     Get-ChildItem $Out -File | Where-Object { $_.Name -ne 'amdgpu_wddm_control.exe' } | Copy-Item -Destination $gateDir
     Copy-Item -Recurse $systemTuningOutput $gateDir
+    $gateNagiUsb = Join-Path $gateDir 'nagi-usb'
+    New-Item -ItemType Directory -Force -Path $gateNagiUsb | Out-Null
+    Get-ChildItem -LiteralPath $nagiUsbOutput -File | Where-Object { $_.Extension -ne '.pdb' } | Copy-Item -Destination $gateNagiUsb
     $app = Join-Path $gateDir 'amdgpu_wddm_control.exe'
     & $csc /nologo /noconfig /nostdlib+ @refs /target:winexe /platform:x64 /optimize+ /warnaserror+ /langversion:7.3 /deterministic+ `
         /define:AMDGPU_WDDM_LAB_FLAVOUR "/win32manifest:$here\app.manifest" "/win32icon:$icon" "/out:$app" @resources @appSources
@@ -893,7 +910,7 @@ if (-not $NoSmoke) {
 # BD-166: the two native files of this build that the release ships carry their version resource from here. The
 # stamp is the last step, after every gate above has run against the images this build linked.
 & pwsh -NoProfile -File (Join-Path $repo 'tools\build\version-stamp.ps1') -Version $Version -Flavour $Flavour `
-    "$Out\bc250control.dll" "$Out\bc250kmd_cli.exe" "$Out\amdgpu_wddm_control.exe"
+    "$Out\bc250control.dll" "$Out\bc250kmd_cli.exe" "$Out\amdgpu_wddm_control.exe" "$Out\nagi-usb\nagi-winpe.exe"
 if ($LASTEXITCODE -ne 0) { throw 'the version stamp of the control application files failed' }
 
 Get-ChildItem $Out -File | ForEach-Object {

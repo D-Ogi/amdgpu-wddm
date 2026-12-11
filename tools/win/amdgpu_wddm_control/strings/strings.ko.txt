@@ -1523,3 +1523,59 @@ efi.bootorder.done|mt|67d83553|UEFI 부팅 순서가 업데이트되었습니다
 efi.bootorder.restored|mt|36e62a29|이전 UEFI 부팅 순서가 복원되었습니다.
 efi.bootorder.failed|mt|1076d3c9|UEFI 부팅 순서 업데이트를 완료하지 못했습니다.
 efi.bootorder.load-failed|mt|ca56f4b6|UEFI 부팅 순서를 불러올 수 없습니다.
+
+# Windows 11 설치 USB 생성기
+usb.title|mt|e5dbd86e|Windows 11 설치 USB
+usb.intro|mt|6fc6c4c5|첫 Windows 시작 전에 Nagi 부팅 단계, Secure Boot 정책, TPM 지원 및 드라이버 패키지가 준비된 부팅 가능한 Windows 11 USB 드라이브를 만듭니다.
+usb.policy|mt|e6f11da6|Windows 11 Pro, Enterprise, Education, Pro for Workstations 또는 IoT Enterprise(24H2 이상)가 필요합니다. Windows 11 Home은 지원되지 않습니다.
+usb.btn.open|mt|9ec3161a|Windows 11 USB 만들기...
+usb.dialog.title|mt|03ebd89f|Windows 11 설치 USB 만들기
+usb.dialog.intro|mt|6947e184|Windows 11 ISO 이미지와 대상 USB 드라이브(12 GiB 이상)를 선택하세요. 선택한 USB 드라이브만 삭제됩니다.
+usb.field.iso|mt|a769c835|Windows 11 ISO 파일
+usb.btn.browse|mt|147898b2|ISO 찾아보기...
+usb.browse.title|mt|b3cfbb45|Windows 11 ISO 이미지 선택
+usb.browse.filter|mt|90cb6d35|ISO 이미지 (*.iso)|*.iso
+usb.field.drive|mt|4eb59457|대상 USB 드라이브
+usb.drive.none|mt|42cbe53c|사용 가능한 USB 드라이브를 찾을 수 없습니다
+usb.btn.refresh|mt|8609b0ea|USB 드라이브 새로 고침
+usb.field.preflight|mt|753be251|사전 확인
+usb.preflight.idle|mt|acd34709|준비 상태를 확인하려면 ISO 이미지와 USB 드라이브를 선택하세요.
+usb.preflight.checking|mt|0cfcdcb8|ISO 이미지를 검사하고 부팅 신뢰성을 확인하는 중...
+usb.preflight.ready|mt|7b3e6c23|준비됨: {0} GiB FAT32 파티션, 지원 에디션 {1}개, 이미지 모드: {2}.
+usb.preflight.skipped-home|mt|10a7c5a3|지원되지 않는 에디션(Home 등) {0}개는 건너뜁니다.
+usb.preflight.blocked|mt|f05ff313|USB를 만들 수 없습니다: {0}
+usb.preflight.unknown-error|mt|fa2284b0|선택한 ISO, USB 드라이브 및 부팅 키트 파일을 확인하세요.
+usb.copy.direct|mt|c101e598|직접 복사
+usb.copy.split-wim|mt|87710967|이미지 분할(3800 MB 단위)
+usb.copy.split-esd|mt|35bbb5ff|이미지 내보내기 및 분할(3800 MB 단위)
+usb.copy.pre-split|mt|2344d15a|사전 분할 이미지
+usb.copy.unknown|mt|b23a6a84|알 수 없음
+usb.erase.ack|mt|f56a1be2|선택한 USB 드라이브의 모든 데이터가 영구적으로 삭제됨을 이해합니다.
+usb.btn.create|mt|64e0509b|USB 만들기
+usb.confirm.title|mt|16b23271|USB 삭제 및 생성 확인
+usb.confirm.erase|mt|30e220bd|{0}의 데이터를 삭제하고 부팅 가능한 Windows 11 USB로 포맷합니다.
+usb.confirm.stage|mt|c2576b8d|Windows 11, Nagi 부팅 단계, Secure Boot 정책 및 드라이버 패키지를 USB에 복사합니다.
+usb.confirm.note|mt|ad4f9871|이 USB 드라이브의 기존 파일은 모두 손실됩니다. 내장 드라이브는 변경되지 않습니다.
+usb.building|mt|6c831843|Windows 11 설치 USB를 만드는 중... 몇 분 정도 걸릴 수 있습니다.
+usb.done|mt|f6978d80|Windows 11 설치 USB를 성공적으로 만들었습니다.
+usb.failed|mt|be6e1522|Windows 11 설치 USB를 만들지 못했습니다.
+usb.err.no-builder|mt|3db81b1c|이 설치에서 USB 생성 스크립트를 찾을 수 없습니다.
+usb.refuse.disk-missing|mt|6ff1b33b|유효한 대상 USB 드라이브가 선택되지 않았습니다.
+usb.refuse.disk-system|mt|c216d2d3|선택한 드라이브는 시스템 또는 운영 체제 디스크이므로 삭제할 수 없습니다.
+usb.refuse.disk-not-usb|mt|f7ab7856|USB 드라이브만 허용됩니다. 내장 드라이브는 삭제할 수 없습니다.
+usb.refuse.disk-offline|mt|382acdf5|선택한 USB 드라이브가 오프라인 상태입니다. 온라인으로 전환한 후 계속하세요.
+usb.refuse.disk-readonly|mt|290fea25|선택한 USB 드라이브는 읽기 전용입니다.
+usb.refuse.disk-too-small|mt|6562a500|선택한 USB 드라이브의 용량이 12 GiB 미만입니다.
+usb.refuse.disk-too-large|mt|b98a829d|선택한 USB 드라이브가 128 GiB 안전 제한을 초과합니다.
+usb.refuse.disk-toctou|mt|9b4b69ff|삭제 시작 전에 선택한 USB 드라이브가 변경되었습니다. 목록을 새로 고치고 다시 시도하세요.
+usb.refuse.efi-kit-missing|mt|36aaeaed|이 설치에서 Nagi 부팅 단계 파일을 찾을 수 없습니다.
+usb.refuse.efi-dbx-invalid|mt|80dde822|Secure Boot 해지 데이터베이스 파일이 없거나 잘못되었습니다.
+usb.refuse.efi-db-invalid|mt|42cbac3c|Secure Boot 신뢰 데이터베이스에 유효한 인증서가 없습니다.
+usb.refuse.efi-cks-missing|mt|74948874|이 설치에서 서명된 커널 정책 파일을 찾을 수 없습니다.
+usb.refuse.iso-missing|mt|9e481164|먼저 유효한 Windows 11 ISO 이미지를 선택하세요.
+usb.refuse.iso-bootloader-untrusted|mt|fe413790|Windows 11 ISO 부팅 로더가 서명 또는 Secure Boot 신뢰 검증에 실패했습니다.
+usb.refuse.iso-no-supported-edition|mt|4c97ee83|ISO에 지원되는 Windows 11 24H2 이상 에디션(Pro, Enterprise, Education, Pro for Workstations 또는 IoT Enterprise)이 없습니다. Home 에디션은 지원되지 않습니다.
+usb.refuse.iso-image-invalid|mt|31f8eb04|Windows 11 ISO에 읽을 수 있는 Windows 설치 이미지가 포함되어 있지 않습니다.
+usb.refuse.temp-space|mt|5699a3ba|Windows 설치 이미지를 분할할 임시 폴더의 여유 공간이 부족합니다.
+usb.refuse.winpe-missing|mt|d0d10e1d|이 설치에서 WinPE 배포 도구를 찾을 수 없습니다.
+usb.busy.close-blocked|mt|9fdba96e|USB 작업이 진행 중입니다. 완료될 때까지 이 창을 닫지 마세요.

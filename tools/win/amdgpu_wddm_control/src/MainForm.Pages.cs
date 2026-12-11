@@ -317,6 +317,7 @@ namespace AmdgpuWddmControl
             repair.Add(Ui.Button(Strings.T("driver.repair.open"), (s, e) => Navigate("help", "help.repair")));
             p.Controls.Add(repair);
             p.Controls.Add(BuildEfiStageCard(width));
+            p.Controls.Add(BuildNagiUsbCard(width));
             return p;
         }
 
