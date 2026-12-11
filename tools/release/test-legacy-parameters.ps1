@@ -164,7 +164,7 @@ Check ($common -notmatch 'New-ItemProperty -LiteralPath \$script:ParametersKey -
 $install = Get-Content -LiteralPath (Join-Path $Installer 'install.ps1') -Raw
 $call = [regex]::Match($install, '(?s)\$r = Write-StartFailureDiagnostics.{0,400}?-Context \$Context').Value
 Check ($call -and ($call -notmatch 'ParametersSubKey')) 'the diagnostics read the start and stop records from the shared state, not from Parameters'
-$iComplete = $install.IndexOf('Complete-DriverStateTransaction -State')
+$iComplete = $install.IndexOf('Complete-OrAbandonDriverStateAfterRestart -State')
 $iLogo = $install.IndexOf('[void](Set-BootLogoChoice -Stated $bootLogoStated -Cli')
 $iArchive = $install.IndexOf('Invoke-LegacyParametersArchive -Snapshot')
 Check (($iComplete -gt 0) -and ($iLogo -gt $iComplete) -and ($iArchive -gt $iLogo)) "the cleanup follows the state transaction and the start-screen step ($iComplete < $iLogo < $iArchive)"
