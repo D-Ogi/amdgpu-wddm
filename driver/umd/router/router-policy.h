@@ -11,8 +11,9 @@
 
 namespace bc250router {
 
-// Phase 1 default for DesktopRouter\DwmUseDxvk (opt-in for lab A/B; flip to true for GA).
-constexpr bool kDwmUseDxvkDefault = false;
+// Default for DesktopRouter\DwmUseDxvk (DXVK D3D11 UMD for dwm.exe and HostedClients, with 2-tier fallback
+// to hosted zink and CPU; set DesktopRouter\DwmUseDxvk = 0 to opt out back to hosted zink).
+constexpr bool kDwmUseDxvkDefault = true;
 
 enum class Route { Cpu, Hosted, Dxvk };
 

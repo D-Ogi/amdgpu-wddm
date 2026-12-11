@@ -871,7 +871,7 @@ namespace AmdgpuWddmControl
             }
         }
 
-        // The route of a running DWM, from the modules it loaded (the release's desktop directory).
+        // The route of a running DWM, from the modules it loaded (DXVK in d3d11\ or hosted zink/RADV in desktop\).
         public static string RouteFromModules(IEnumerable<string> modules)
         {
             bool gpu = false, cpu = false;
@@ -879,7 +879,7 @@ namespace AmdgpuWddmControl
             {
                 var file = System.IO.Path.GetFileName(m ?? "").ToLowerInvariant();
                 var dir = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(m ?? "") ?? "").ToLowerInvariant();
-                if (file == "bc250d3d_zink.dll" || file == "amdgpu_wddm_radv.dll" && dir == "desktop") gpu = true;
+                if (file == "amdgpu_wddm_d3d11.dll" || file == "bc250d3d_zink.dll" || (file == "amdgpu_wddm_radv.dll" && dir == "desktop")) gpu = true;
                 if (file == "bc250d3d.dll") cpu = true;
             }
             return gpu ? "gpu" : cpu ? "cpu" : "unknown";

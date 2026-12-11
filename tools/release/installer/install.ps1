@@ -858,8 +858,9 @@ function Invoke-Verify {
     Add-Result 'DPM' ((($p.DpmMode -eq 1) -and ($p.DpmLastMode -eq 1)) -or (($null -ne $p.DpmMode) -and ($p.DpmMode -ne 1))) "DpmMode $($p.DpmMode), this start ran $(if ($p.DpmLastMode -eq 1) { 'DPM' } else { "fixed (reason $($p.DpmLastReason))" }), DpmMaxMHz $($p.DpmMaxMHz), confirmed $(if ($null -ne $p.DpmConfirmed) { 'yes' } else { 'not yet' })"
 
     # The GPU desktop path: the KMD's interop switches are effective (blit+cdd) and the last boot did not die inside a
-    # session (BD-059); with DwmForceCpu 0 the DWM of this logon session runs the zink UMD. RequireKmdSwitches sends
-    # DWM to the CPU route by itself when the switches are off, so a closed path shows here, not as a black desktop.
+    # session (BD-059); with DwmForceCpu 0 the DWM of this logon session runs the GPU UMD (DXVK by default, or hosted
+    # zink on opt-out/fallback). RequireKmdSwitches sends DWM to the CPU route by itself when the switches are off, so
+    # a closed path shows here, not as a black desktop.
     $cli = Join-Path $InstallRoot 'tools\bc250kmd_cli.exe'
     $io = ''
     # The driver answers for its own interop state. A device that did not start cannot, so it is not asked.
@@ -871,13 +872,16 @@ function Invoke-Verify {
     $dwmNote = "DwmForceCpu $forceCpu (desktop on the CPU route as set)"
     $dwmOk = $true
     if ($forceCpu -eq 0) {
-        $zink = $false
+        $gpuUmd = $null
         $mySession = Get-DesktopSessionId
         foreach ($d in @(Get-Process dwm -ErrorAction SilentlyContinue | Where-Object { $mySession -gt 0 -and $_.SessionId -eq $mySession })) {
-            try { if ($d.Modules | Where-Object { $_.FileName -match 'bc250d3d_zink\.dll$' }) { $zink = $true } } catch { }
+            try {
+                $hit = $d.Modules | Where-Object { $_.FileName -match '(?:^|[\\/])(amdgpu_wddm_d3d11|bc250d3d_zink)\.dll$' } | Select-Object -First 1
+                if ($hit) { $gpuUmd = [IO.Path]::GetFileName([string]$hit.FileName) }
+            } catch { }
         }
-        $dwmOk = $zink
-        $dwmNote = "DwmForceCpu 0, DWM of session $mySession has bc250d3d_zink.dll loaded: $(if ($zink) { 'yes' } else { 'no (CPU route)' })"
+        $dwmOk = [bool]$gpuUmd
+        $dwmNote = "DwmForceCpu 0, DWM of session $mySession has GPU UMD loaded: $(if ($gpuUmd) { "yes ($gpuUmd)" } else { 'no (CPU route)' })"
         if ($mySession -le 0) { $dwmNote = 'DwmForceCpu 0, no interactive desktop session is available; GPU desktop verification failed' }
     }
     # BD-069: the driver closed the path itself, so the remedy is a repair install, not a setting the tester has to
@@ -2516,7 +2520,8 @@ if ($mftAction -eq 'register') {
     Set-StateValue $state 'mft_h264' $null
 }
 
-# Router policy (HKLM\SOFTWARE\amdgpu-wddm). DesktopRouter DwmForceCpu 0 composes the desktop on the GPU route (zink);
+# Router policy (HKLM\SOFTWARE\amdgpu-wddm). DesktopRouter DwmForceCpu 0 composes the desktop on the GPU route (DXVK
+# by default, with fallback to hosted zink);
 # 1 is the kill switch to the CPU route (tester.1 to tester.8 shipped 1 until BD-058 was fixed). RequireKmdSwitches 1
 # keeps the GPU route gated: when the KMD's effective interop switches are off, the router takes the CPU route by
 # itself. AppRouter Mode gpu-default: D3D10.1/D3D11 applications, Windows components included since b20 (BD-061

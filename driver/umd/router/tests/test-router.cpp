@@ -239,7 +239,7 @@ static void PolicyTests()
         CHECK(d.route == c.route && d.reason == c.reason, "exe=%ls force=%lu require=%lu blit=%d interop=%d got %s",
               c.exe ? c.exe : L"(null)", c.force, c.require, c.blit, c.interop, ReasonName(d.reason));
     }
-    CHECK(!kDwmUseDxvkDefault, "Phase 1 default for DwmUseDxvk must be false");
+    CHECK(kDwmUseDxvkDefault, "default for DwmUseDxvk must be true");
     CHECK(!strcmp(ReasonName(Reason::Dxvk), "dxvk"), "ReasonName(Dxvk)=%s", ReasonName(Reason::Dxvk));
     // Exhaustive DwmUseDxvk x DwmForceCpu x RequireKmdSwitches x KMD switches x entry_10_2 matrix.
     const wchar_t *matrixExes[] = {L"dwm.exe", L"probe.exe", L"explorer.exe"};
@@ -830,11 +830,14 @@ static void CheckRecord(unsigned route, HRESULT hostedHr, unsigned decisions)
 }
 
 // Common router key: fake CPU UMD, hosted UMD from the router's own directory (no HostedUmdPath).
+// Explicitly pins DwmUseDxvk=0 so legacy hosted-zink scenarios isolate the hosted path; DWM-on-DXVK
+// default-absent scenarios omit DwmUseDxvk directly.
 static void RouterBase(bool clientIsSelf)
 {
     SetSz(RouterKey, CpuUmdPathName, Layout + L"\\cpu\\bc250d3d.dll");
     SetDw(RouterKey, L"DwmForceCpu", 0);
     SetDw(RouterKey, L"RequireKmdSwitches", 1);
+    SetDw(RouterKey, L"DwmUseDxvk", 0);
     if (clientIsSelf) SetMulti(RouterKey, L"HostedClients", {L"unrelated.exe", ExeBase()});
 }
 
@@ -4209,9 +4212,27 @@ static void Child(const std::string &s)
         }
     }
 
-    // DWM-on-DXVK routing: DesktopRouter\DwmUseDxvk, direct load without the D3D11_1 front, 2-tier fallback
-    // (DXVK -> hosted zink -> CPU), adapter-only CreateDevice/CloseAdapter observer, and package-relative resolution.
-    else if (s == "dwm-dxvk-absent" || s == "dwm-dxvk-zero" || s == "dwm-dxvk-wrong-type") {
+    // DWM-on-DXVK routing: DesktopRouter\DwmUseDxvk (default on when absent), direct load without the D3D11_1 front,
+    // 2-tier fallback (DXVK -> hosted zink -> CPU), adapter-only CreateDevice/CloseAdapter observer, and package-relative resolution.
+    else if (s == "dwm-dxvk-absent") {
+        SetSz(RouterKey, CpuUmdPathName, Layout + L"\\cpu\\bc250d3d.dll");
+        SetDw(RouterKey, L"DwmForceCpu", 0);
+        SetDw(RouterKey, L"RequireKmdSwitches", 1);
+        Switches(true, true);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == AppTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(L"app\\amdgpu_wddm_d3d11.dll") && !Loaded(HostedUmdRel) && !Loaded(L"cpu\\bc250d3d.dll"), "modules");
+        if (o.funcs.pfnCloseAdapter) CHECK(o.funcs.pfnCloseAdapter(o.adapter) == S_OK, "CloseAdapter");
+        CheckRecord(BC250_DESKTOP_ROUTE_GPU, S_OK, 1);
+        std::string log = ReadAll(RouteLog(Layout + L"\\routelogs"));
+        CHECK(Has(log, "route=dxvk reason=dxvk fallback=0 hosted_hr=00000001 hr=00000000") &&
+              Has(log, "front=native record=published kmd=gpu-0 dwm_dxvk=1 dxvk_hr=00000000"),
+              "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-zero" || s == "dwm-dxvk-wrong-type") {
         RouterBase(false); Switches(true, true);
         SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
         SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
@@ -4519,10 +4540,9 @@ static void Child(const std::string &s)
         CHECK(o2.funcs.pfnCloseAdapter(o2.adapter) == S_OK, "CloseAdapter o2");
         CHECK(o1.funcs.pfnCloseAdapter(o1.adapter) == S_OK, "CloseAdapter o1");
     } else if (s == "dwm-dxvk-relocated") {
-        // Shipped package router (no BC250_ROUTER_TEST_LOADER_OVERRIDES): resolves <router_dir>\..\d3d11\<shell> via
-        // GetFullPathNameW, ignoring any DxvkUmdPath / DxvkUmdPathWow / AppRouter overrides.
+        // Shipped package router (no BC250_ROUTER_TEST_LOADER_OVERRIDES): with DwmUseDxvk absent (default on),
+        // resolves <router_dir>\..\d3d11\<shell> via GetFullPathNameW, ignoring any registry path overrides.
         Switches(true, true);
-        SetDw(RouterKey, L"DwmUseDxvk", 1);
         SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
         for (const auto name : {L"CpuUmdPath", L"CpuUmdPathWow", L"HostedUmdPath", L"HostedUmdPathWow",
                                 L"DxvkUmdPath", L"DxvkUmdPathWow"})

@@ -8,8 +8,8 @@ by default in both flavours when the DirectFlip handshake is open and the start 
 (`CHECK` at 2.1, `CHECK | STRETCH_CAPS` from 2.2). On DCN 2.01 (`Bc250DcnCaps201`), `ScaledPlane0` stays
 `BC250_DCN_SCALED_PLANE0_WITNESS` (default 0 in both flavours, explicit `LabScaledPlane` opt-in in lab builds)
 because live unit A testing on Windows 11 26200 at WDDM 2.9 measured `SupportMultiPlaneOverlay` working with the
-WDDM 2.9 DXVK compositor (`DwmUseDxvk`) while causing a DWM `DestroyDevice` loop with the default WDDM 1.3
-`bc250d3d_zink` compositor. At WDDM 2.0 release keeps `ScaledPlane` at 0 because release has no MPO1, MPO2 or MPO3
+WDDM 2.9 DXVK compositor (`DwmUseDxvk`) while causing a DWM `DestroyDevice` loop with the WDDM 1.3
+`bc250d3d_zink` fallback compositor. At WDDM 2.0 release keeps `ScaledPlane` at 0 because release has no MPO1, MPO2 or MPO3
 DDI. The MPO2 entry points and two-plane group preflight remain lab-only.
 
 ## The problem

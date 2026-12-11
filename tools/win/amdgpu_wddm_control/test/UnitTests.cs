@@ -851,6 +851,7 @@ static partial class UnitTests
 
         Compositor();
 
+        Equal("gpu", Recovery.RouteFromModules(new[] { @"C:\Program Files\amdgpu-wddm\desktop\bc250d3d_router.dll", @"C:\Program Files\amdgpu-wddm\d3d11\amdgpu_wddm_d3d11.dll" }), "route from DXVK D3D11 UMD");
         Equal("gpu", Recovery.RouteFromModules(new[] { @"C:\Program Files\amdgpu-wddm\desktop\bc250d3d_router.dll", @"C:\Program Files\amdgpu-wddm\desktop\bc250d3d_zink.dll" }), "route from zink");
         Equal("gpu", Recovery.RouteFromModules(new[] { @"C:\Program Files\amdgpu-wddm\desktop\amdgpu_wddm_radv.dll" }), "route from the desktop RADV");
         Equal("unknown", Recovery.RouteFromModules(new[] { @"C:\Program Files\amdgpu-wddm\d3d12\amdgpu_wddm_radv.dll" }), "the D3D12 RADV is not the desktop");
