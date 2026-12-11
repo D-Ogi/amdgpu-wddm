@@ -100,7 +100,7 @@ typedef struct {
     volatile LONG UmdAllocsLocalOnly, UmdAllocsShared, UmdAllocsAperture, UmdAllocs64K, UmdAllocs64KGrown, UmdAllocs64KAligned;
     volatile LONG64 UmdAllocs64KGrownBytes;
 } BC250_WDDM;
-typedef struct { ULONGLONG UmdVidMmBytes; } BC250_WDDM_OBJECT;
+typedef struct { ULONGLONG UmdVidMmBytes; BOOLEAN ScanoutRequested, Scannable; } BC250_WDDM_OBJECT;
 
 // The log of the extracted text, kept: the start and the summary must name both features, and the test reads them.
 #define LOG_LINES 96
@@ -601,9 +601,10 @@ static DXGK_ALLOCATIONINFO Admit(const BC250_DEVICE* device, BOOLEAN shared, str
     DXGK_ALLOCATIONINFO info;
     BC250_WDDM wddm;
     BC250_WDDM_OBJECT object;
-    memset(&info, 0, sizeof(info)); memset(&wddm, 0, sizeof(wddm));
+    memset(&info, 0, sizeof(info)); memset(&wddm, 0, sizeof(wddm)); memset(&object, 0, sizeof(object));
     wddm.SharedResidency = shared;
     object.UmdVidMmBytes = view.bytes;          // as WddmCreateAdmit sets it before these lines
+    object.ScanoutRequested = (BOOLEAN)view.scanout;
     CreateAdmitPlacement(device, &wddm, view, &info, &object);
     CHECK(info.hAllocation == &object && info.SupportedReadSegmentSet == info.SupportedWriteSegmentSet);
     *bound = object.UmdVidMmBytes;
