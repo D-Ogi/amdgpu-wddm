@@ -43,6 +43,7 @@ param(
                  'mpo3-scaled-route-off', 'mpo3-scaled-dml-skipped', 'mpo3-scaled-scanout-skipped',
                  'mpo3-scaled-rule-unnamed', 'mpo3-scaled-shape-lost', 'mpo3-scaled-approval-skipped',
                  'mpo3-scaled-selector-skipped', 'mpo3-scaled-presentid-lost',
+                 'mpo3-imm-cap-ignored', 'mpo3-imm-guard-dropped', 'mpo3-imm-hsync-dropped',
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
                  'group-post-ignored', 'group-source-ignored')][string]$Mutation = '',
     [switch]$Lab,
@@ -300,8 +301,8 @@ $planeMutations = [ordered]@{
     'mpo3-scaled-rule-unnamed' = @{ find = '            verdict = Bc250Mpo3PlaneRule(&plane, 1u);'
         with = '            verdict = Bc250Mpo3PlaneRule(&plane, 1u) == BC250_MPO3_OK ? BC250_MPO3_OK : BC250_MPO3_GEOMETRY;'
         why = 'a rotated or blended plane of another geometry is counted as a geometry refusal' }
-    'mpo3-scaled-shape-lost' = @{ find = 'status = WddmFlipEntry(hAdapter, &flip, requestedShape, TRUE, plane->PresentId);'
-        with = 'status = WddmFlipEntry(hAdapter, &flip, ((void)requestedShape, NULL), TRUE, plane->PresentId);'
+    'mpo3-scaled-shape-lost' = @{ find = 'status = WddmFlipEntryEx(hAdapter, &flip, requestedShape, TRUE, plane->PresentId, &effectiveImmediate);'
+        with = 'status = WddmFlipEntryEx(hAdapter, &flip, ((void)requestedShape, NULL), TRUE, plane->PresentId, &effectiveImmediate);'
         why = 'the approved scaler plan never reaches the flip transaction' }
     'mpo3-scaled-approval-skipped' = @{ find = 'else if (DcnPlaneApproved(device, &plan.Scaler, r.SurfacePitch)) {'
         with = 'else if (DcnPlaneApproved(device, &plan.Scaler, r.SurfacePitch) || 1) {'
@@ -309,9 +310,18 @@ $planeMutations = [ordered]@{
     'mpo3-scaled-selector-skipped' = @{ find = "data->hAllocation != NULL &&`n        (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK))"
         with = "data->hAllocation != NULL &&`n        ((wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK) || 1))"
         why = 'the scaled path takes a flip with its selector off' }
-    'mpo3-scaled-presentid-lost' = @{ find = 'status = WddmFlipEntry(hAdapter, &flip, requestedShape, TRUE, plane->PresentId);'
-        with = 'status = WddmFlipEntry(hAdapter, &flip, requestedShape, TRUE, 0);'
+    'mpo3-scaled-presentid-lost' = @{ find = 'status = WddmFlipEntryEx(hAdapter, &flip, requestedShape, TRUE, plane->PresentId, &effectiveImmediate);'
+        with = 'status = WddmFlipEntryEx(hAdapter, &flip, requestedShape, TRUE, 0, &effectiveImmediate);'
         why = 'the scaled flip reports another PresentId instead of the one Windows queued' }
+    'mpo3-imm-cap-ignored' = @{ find = 'return (SupportMpo && FlipImmediateMmIo != 0u && Level >= BC250_WDDM_MPO3_DDI_LEVEL) ? TRUE : FALSE;'
+        with = 'return (SupportMpo && FlipImmediateMmIo != 0u && ((void)Level, 1)) ? TRUE : FALSE;'
+        why = 'WddmMpoImmediateFlipSupported ignores WDDM level gating' }
+    'mpo3-imm-guard-dropped' = @{ find = '(requestedImmediate && !(shapeChanged || pitchChanged || formatChanged)) ? TRUE : FALSE;'
+        with = '(requestedImmediate && !((shapeChanged || pitchChanged || formatChanged) && 0)) ? TRUE : FALSE;'
+        why = 'WddmFlipTransaction allows immediate flips across shape, pitch or format changes' }
+    'mpo3-imm-hsync-dropped' = @{ find = 'plane->OutputFlags.HsyncInterruptCompletion = 1;'
+        with = '(void)effectiveImmediate;'
+        why = 'demoted MPO3 immediate flip omits HsyncInterruptCompletion at WDDM 2.2+' }
 }
 $flavour = @('-Wno-multichar', "/I$repo\driver\kmd\test", "/I$repo\driver\shim\dml201")
 # Both flavours link the actual translation, scaled-plane rule, scaler tables, display I/O and EDID sources.

@@ -612,6 +612,15 @@ static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, 
     return 0;
 }
 
+// BD-223: WDDM 2.1+ DXGK_DRIVERCAPS.SupportMultiPlaneOverlayImmediateFlip and WDDM 2.2+
+// DXGK_MULTIPLANEOVERLAYCAPS.Immediate. True iff MPO is active on this start, FlipImmediateMmIo is
+// advertised, and the start runs at WDDM 2.1 or later (where MPO3 and the cap exist). Derives from
+// per-IP display capabilities and WDDM level across all AMD GPUs without board literals.
+static BOOLEAN WddmMpoImmediateFlipSupported(BOOLEAN SupportMpo, ULONG FlipImmediateMmIo, ULONG Level)
+{
+    return (SupportMpo && FlipImmediateMmIo != 0u && Level >= BC250_WDDM_MPO3_DDI_LEVEL) ? TRUE : FALSE;
+}
+
 typedef struct _BC250_WDDM {
     BC250_DEVICE* Device;
     volatile LONG Calls[WddmDdiCount];
@@ -5886,8 +5895,8 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     caps->MiscCaps.SupportContextlessPresent = Bc250ContextlessPresentCap(Device->WddmLevel);
     // BD-223 Part S: MaxOverlayPlanes counts the primary, so 1 is plane 0 alone (in the lab flavour, LabScaledPlane
     // bit 2 asks 2 below level 2.2; release never sets MPO_PLANE1 and always reports 1). The count is the trailer's
-    // (WddmMpoFlags), which the front reports too. No MPO immediate-flip cap, and MaxQueuedMultiPlaneOverlayFlipVSync
-    // stays 0 as it was at WDDMVersion 2.0.
+    // (WddmMpoFlags), which the front reports too. SupportMultiPlaneOverlayImmediateFlip is set below after
+    // FlipCaps.FlipImmediateMmIo; MaxQueuedMultiPlaneOverlayFlipVSync stays 0 (no flip overwrite).
     if (Device->Wddm && (((BC250_WDDM*)Device->Wddm)->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
         caps->SupportMultiPlaneOverlay = TRUE;
         caps->MaxOverlayPlanes = bc250_scanout_mpo_planes(WddmMpoFlags(((BC250_WDDM*)Device->Wddm)->ScaledPlane,
@@ -6034,6 +6043,12 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     caps->FlipCaps.FlipImmediateMmIo = 1;
     caps->FlipCaps.FlipIndependent = 1;
     caps->MaxQueuedFlipOnVSync = 1;
+    // BD-223: advertise SupportMultiPlaneOverlayImmediateFlip whenever MPO is active at WDDM 2.1+ and
+    // FlipImmediateMmIo is set. Address-only immediate flips execute immediately; shape, pitch, or format
+    // changes demote to next-VSync with HsyncInterruptCompletion (WddmFlipTransaction, DcnFlipSourceAddressShaped).
+    caps->SupportMultiPlaneOverlayImmediateFlip =
+        WddmMpoImmediateFlipSupported(caps->SupportMultiPlaneOverlay, caps->FlipCaps.FlipImmediateMmIo,
+                                      Device->WddmLevel);
 
     // The hardware pointer (dcn_cursor.c, docs/design/hardware-pointer.md): only when this start reserved the cursor
     // surfaces and a pipe that this driver programs, with a 256-wide cursor in its plan, is on the screen. Otherwise
@@ -12525,6 +12540,7 @@ typedef struct _BC250_WDDM_FLIP {
     ULONG PlaneFormat;
     BOOLEAN Mpo3;                       // BD-307: plane 0 of the MPO3 DDI, retired by PresentId (mpo3_track.h)
     ULONGLONG PresentId;
+    BOOLEAN EffectiveImmediate;         // BD-223: FALSE when address-only guard demoted FlipImmediate to VSync
 } BC250_WDDM_FLIP;
 
 // E5's node (section 7.2, E5 step 3): the node of the first context that the flip call carries, when it is a context
@@ -12556,7 +12572,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     BC250_WDDM* wddm = flip->Wddm;
     const DXGKARG_SETVIDPNSOURCEADDRESS* args = flip->Args;
     const ULONG generation = (ULONG)wddm->PrimarySequence;
-    const BOOLEAN immediate = args->Flags.FlipImmediate ? TRUE : FALSE;
+    const BOOLEAN requestedImmediate = args->Flags.FlipImmediate ? TRUE : FALSE;
     // A refusal cannot report completion: immediate SUCCESS retires the OS
     // primary. M904's legacy exclusive queue assertion is an OS error-path
     // risk, not permission to acknowledge an unimplemented request.
@@ -12647,6 +12663,20 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // BD-223: a shape of the multiplane-overlay DDI needs its allocation and the flip path; the deposit of a closed
     // flip gate has no pipe to shape.
     if (flip->Shape && (args->hAllocation == NULL || !device->VidPnFlipEnabled)) status = STATUS_NOT_SUPPORTED;
+
+    const ULONG currentPitch = wddm->PrimaryPitch ? wddm->PrimaryPitch :
+        (device->RuntimePostValid ? device->RuntimePost.Pitch : device->Post.Pitch);
+    const ULONG currentFormat = wddm->PrimaryPlaneFormat ? wddm->PrimaryPlaneFormat : BC250_PLANE_FORMAT_ARGB8888;
+    const BOOLEAN shapeChanged = !DcnPlaneShapeIs(device, shape);
+    const BOOLEAN pitchChanged = (currentPitch != 0u && pitch != currentPitch);
+    const BOOLEAN formatChanged = (planeFormat != currentFormat);
+    // BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: immediate flip is safe only when only the physical
+    // address changes. Demote FlipImmediate to next-VSync whenever a shape, display-plan, pitch, or pixel-format
+    // change is needed so scaler/requestor/format reprogramming never tears mid-scanout and DcnImmediateObserve
+    // agrees with the programmed flip type.
+    const BOOLEAN immediate =
+        (requestedImmediate && !(shapeChanged || pitchChanged || formatChanged)) ? TRUE : FALSE;
+    flip->EffectiveImmediate = immediate;
 
     RtlZeroMemory(&facts, sizeof(facts));
     (void)WddmWriterRecoveryLocked(device);
@@ -12839,7 +12869,7 @@ static BOOLEAN WddmFlipLocked(_In_ PVOID Context)
     {
         if (flip->Mpo3)
             Bc250Mpo3Flipped(&flip->Wddm->Mpo3, flip->Wddm->PrimaryAddress.QuadPart, flip->PresentId,
-                             flip->Args->Flags.FlipImmediate ? 1u : 0u);
+                             flip->EffectiveImmediate ? 1u : 0u);
         else
             Bc250Mpo3Legacy(&flip->Wddm->Mpo3);
     }
@@ -12855,10 +12885,12 @@ static BOOLEAN WddmFlipLocked(_In_ PVOID Context)
 
 // The two entries of a flip (below), for SetVidPnSourceAddress and, with Shape, for the plane 0 of
 // SetVidPnSourceAddressWithMultiPlaneOverlay2 (BD-223). Mpo3 with its PresentId: plane 0 of
-// SetVidPnSourceAddressWithMultiPlaneOverlay3 (BD-307).
-static NTSTATUS WddmFlipEntry(_In_ const HANDLE hAdapter,
-                              _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress,
-                              _In_opt_ const BC250_SCALER_PLAN* Shape, BOOLEAN Mpo3, ULONGLONG PresentId)
+// SetVidPnSourceAddressWithMultiPlaneOverlay3 (BD-307). EffectiveImmediate, when non-NULL, reports whether
+// the flip remained immediate after the address-only guard (FALSE when demoted to next-VSync).
+static NTSTATUS WddmFlipEntryEx(_In_ const HANDLE hAdapter,
+                                _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress,
+                                _In_opt_ const BC250_SCALER_PLAN* Shape, BOOLEAN Mpo3, ULONGLONG PresentId,
+                                _Out_opt_ BOOLEAN* EffectiveImmediate)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm = WddmOf(hAdapter);
@@ -12871,6 +12903,7 @@ static NTSTATUS WddmFlipEntry(_In_ const HANDLE hAdapter,
     const BOOLEAN high = (KeGetCurrentIrql() > DISPATCH_LEVEL);
     BC250_WDDM_FLIP flip;
 
+    if (EffectiveImmediate != NULL) *EffectiveImmediate = FALSE;
     if (pSetVidPnSourceAddress->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     RtlZeroMemory(&flip, sizeof(flip));
@@ -12885,6 +12918,7 @@ static NTSTATUS WddmFlipEntry(_In_ const HANDLE hAdapter,
         (void)WddmFirstCalls(wddm, WddmDdiSetVidPnSourceAddress);  // the count only: FALSE above DISPATCH_LEVEL
         InterlockedIncrement(&wddm->FlipsAboveDispatch);
         (void)WddmFlipLocked(&flip);
+        if (EffectiveImmediate != NULL) *EffectiveImmediate = flip.EffectiveImmediate;
         return flip.Result;
     }
     {
@@ -12892,6 +12926,7 @@ static NTSTATUS WddmFlipEntry(_In_ const HANDLE hAdapter,
         const NTSTATUS section = WddmSection(device, WddmFlipLocked, &flip);
         if (!NT_SUCCESS(section)) { InterlockedIncrement(&wddm->LowSyncFailed); return section; }
     }
+    if (EffectiveImmediate != NULL) *EffectiveImmediate = flip.EffectiveImmediate;
     // The refusal line is deliberately left as it is: its worst case is already baselined over the guard-log
     // line's width (BD-070), and the flags of a refused flip are in the summary. BD-170 folded the logging of
     // this DDI into the flip state machine and left this sentence behind with the block it explained.
@@ -12912,6 +12947,13 @@ static NTSTATUS WddmFlipEntry(_In_ const HANDLE hAdapter,
                  (ULONG)flip.Result);
     WddmVSyncArm(device, TRUE);         // a flip has been queued: something must retire it
     return flip.Result;
+}
+
+static NTSTATUS WddmFlipEntry(_In_ const HANDLE hAdapter,
+                              _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress,
+                              _In_opt_ const BC250_SCALER_PLAN* Shape, BOOLEAN Mpo3, ULONGLONG PresentId)
+{
+    return WddmFlipEntryEx(hAdapter, pSetVidPnSourceAddress, Shape, Mpo3, PresentId, NULL);
 }
 
 static DXGKDDI_SETVIDPNSOURCEADDRESS Bc250WddmSetVidPnSourceAddress;
@@ -13084,8 +13126,10 @@ static DXGKDDI_GETMULTIPLANEOVERLAYCAPS Bc250WddmGetMultiplaneOverlayCaps;
 static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
                                                   _Inout_ DXGKARG_GETMULTIPLANEOVERLAYCAPS* pCaps)
 {
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm = WddmOf(hAdapter);
     ULONG stretch = 0;
+    BOOLEAN immediate = FALSE;
     LONG note;
 
     if (pCaps == NULL || hAdapter == NULL) return STATUS_INVALID_PARAMETER;
@@ -13094,6 +13138,8 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
     // request this adapter cannot answer, and the set-address flip of the same family refuses it the same way.
     if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
     if (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS) stretch = 1;
+    immediate = WddmMpoImmediateFlipSupported(
+        (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK) ? TRUE : FALSE, 1u, device->WddmLevel);
     RtlZeroMemory(&pCaps->OverlayCaps, sizeof(pCaps->OverlayCaps));
     pCaps->MaxPlanes = 1u;
     pCaps->MaxRGBPlanes = 1u;
@@ -13103,6 +13149,8 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
         pCaps->OverlayCaps.BilinearFilter = 1;
         pCaps->OverlayCaps.HighFilter = 1;
     }
+    if (immediate)
+        pCaps->OverlayCaps.Immediate = 1;
     WddmMpoCapsFactor(&pCaps->MaxStretchFactor, stretch ? BC250_WDDM_MPO_STRETCH_BITS : BC250_WDDM_MPO_ONE_BITS);
     WddmMpoCapsFactor(&pCaps->MaxShrinkFactor, stretch ? BC250_WDDM_MPO_SHRINK_BITS : BC250_WDDM_MPO_ONE_BITS);
     note = InterlockedIncrement(&g_MpoCapsCalls);
@@ -13551,18 +13599,26 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     flip.Flags.IndependentFlipExclusive = plane->InputFlags.IndependentFlipExclusive ? 1 : 0;
     flip.Duration = pSet->Duration;
     InterlockedIncrement(&wddm->Mpo3Flips);
-    status = WddmFlipEntry(hAdapter, &flip, requestedShape, TRUE, plane->PresentId);
-    // A writer owns the pipe (the deposit edges): the transaction refuses the flip with STATUS_DEVICE_BUSY, as for
-    // SetVidPnSourceAddress. That code is outside the return set of this DDI (d3dkmddi.md, STATUS_SUCCESS,
-    // STATUS_INVALID_PARAMETER, STATUS_RETRY). STATUS_RETRY is its answer for a request that the driver could not
-    // queue because of pending work. PrePresentNeeded stays clear: a later call at the same IRQL can take the flip.
-    if (status == STATUS_DEVICE_BUSY) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }
-    if (NT_SUCCESS(status)) {
-        for (i = 0; i < pSet->PlaneCount; i++) {
-            DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
-            if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-        }
-    } else InterlockedIncrement(&wddm->Mpo3Failed);
+    {
+        BOOLEAN effectiveImmediate = FALSE;
+        status = WddmFlipEntryEx(hAdapter, &flip, requestedShape, TRUE, plane->PresentId, &effectiveImmediate);
+        // A writer owns the pipe (the deposit edges): the transaction refuses the flip with STATUS_DEVICE_BUSY, as for
+        // SetVidPnSourceAddress. That code is outside the return set of this DDI (d3dkmddi.md, STATUS_SUCCESS,
+        // STATUS_INVALID_PARAMETER, STATUS_RETRY). STATUS_RETRY is its answer for a request that the driver could not
+        // queue because of pending work. PrePresentNeeded stays clear: a later call at the same IRQL can take the flip.
+        if (status == STATUS_DEVICE_BUSY) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }
+        if (NT_SUCCESS(status)) {
+            // BD-223: when the address-only guard demoted FlipImmediate to next-VSync, signal HsyncInterruptCompletion
+            // (WDDM 2.2+) so dxgkrnl retires the flip on the regular CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 report.
+            if (plane->InputFlags.FlipImmediate && !effectiveImmediate &&
+                device->WddmLevel >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)
+                plane->OutputFlags.HsyncInterruptCompletion = 1;
+            for (i = 0; i < pSet->PlaneCount; i++) {
+                DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
+                if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
+            }
+        } else InterlockedIncrement(&wddm->Mpo3Failed);
+    }
     return status;
 }
 

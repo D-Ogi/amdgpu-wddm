@@ -2141,6 +2141,18 @@ NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG Card
     // desktop is up - MmioDcnWrite's per-write GuardLog was sized for the escape's occasional calls, not this.
     // Only compact counters change here. The caller emits diagnostics after leaving the interrupt section.
     cursorPlaneChanged = !DcnPlaneShapeIs(Device, Shape);
+    {
+        const ULONG currentPitch = Device->DcnCurrentPitch ? Device->DcnCurrentPitch :
+            (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0) ? Device->RuntimePost.Pitch :
+             Device->DcnFirmwarePitch);
+        const BOOLEAN pitchChanged = (currentPitch != 0u && Pitch != currentPitch);
+        const BOOLEAN formatChanged = (format != NULL);
+        // BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: immediate flip is safe only when only the physical
+        // address changes. Demote Immediate to FALSE (next-VSync) whenever a shape, display-plan, pitch, or
+        // pixel-format change is needed so a scaler, requestor, or format reprogram never tears mid-scanout.
+        if (Immediate && (cursorPlaneChanged || pitchChanged || formatChanged))
+            Immediate = FALSE;
+    }
     InterlockedIncrement(&Device->DcnSurfaceSequence);
     // BD-170 r6: from here on a failure is not proof that nothing was written (an MMIO failure is unknown).
     *Wrote = TRUE;
