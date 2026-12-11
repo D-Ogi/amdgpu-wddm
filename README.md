@@ -20,16 +20,22 @@ experimental and has a test signature. Not affiliated with or endorsed by AMD, A
 
 ## Install
 
-You need an ASRock BC-250 with Windows 11 x64, version 23H2 or newer, and an internet connection.
+You need an ASRock BC-250 with Windows 11 Pro or Enterprise (24H2 or newer, x64) and an internet connection.
 
-1. Download the setup program from the [latest release](https://github.com/D-Ogi/amdgpu-wddm/releases/latest).
-2. Run it and click Install. It checks the board, downloads the AMD GPU firmware, turns on the test mode of
-   Windows and restarts the computer.
-3. After the restart, Nagi Control App shows the driver, the clocks, the temperature and the fan.
+Nagi uses **Nagi EFI**, **Secure Boot**, **Custom Kernel Signers (CKS)** and **TPM 2.0** (no Windows Test Mode).
+Windows Test Mode is no longer supported.
 
-The installer stops on a computer that is not a BC-250 and changes nothing there. Secure Boot must be off, or a signed
-custom kernel signers policy must name the driver certificate. The stock BC-250 BIOS has no Secure Boot, so it is
-off already. Removal, settings and what to do when something fails:
+1. Install Windows 11 Pro or Enterprise (24H2 or newer, x64).
+2. Download and run the setup program from the [latest release](https://github.com/D-Ogi/amdgpu-wddm/releases/latest).
+   It checks the board, puts Nagi EFI and the signed CKS policy on the EFI System Partition, and restarts the computer.
+3. Open "Settings > System > Recovery > Reset this PC" once so Windows trusts the CKS policy with Secure Boot on.
+   Tap `F11` (Boot Menu) on restarts during and after the reset to keep the PC starting through Nagi EFI.
+4. After the reset finishes and Windows starts through Nagi EFI, run the setup program again. After the restart, Nagi
+   Control App shows the driver, the clocks, the temperature and the fan.
+
+Updates on a PC that already completed CKS and "Reset this PC" need no reset: open Nagi Control App and select
+"Install update", or run the setup program directly. The installer stops on a computer that is not a BC-250 and changes
+nothing there. Full instructions, continuing after Code 52, removal and settings:
 [installation guide](docs/testing/INSTALL.md). Report a problem in [Issues](https://github.com/D-Ogi/amdgpu-wddm/issues)
 and attach the support file that the installer or the control app makes.
 

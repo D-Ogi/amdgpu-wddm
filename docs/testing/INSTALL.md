@@ -1,20 +1,20 @@
 # amdgpu-wddm tester release: installation guide
 
 This package installs the amdgpu-wddm GPU driver on an ASRock BC-250 board (AMD Cyan Skillfish GPU, gfx1013,
-PCI device 1002:13FE) with Windows 11 x64. The driver is experimental. It is signed with a test certificate, so
-Windows must run in test mode.
+PCI device 1002:13FE) with Windows 11 Pro or Enterprise (24H2 or newer, x64).
+
+This release uses **Nagi EFI** (`bc250-stage.efi`: 8C/16T core unlock, IOMMU, pre-OS TPM 2.0 and virtual Secure Boot),
+**Secure Boot**, **Custom Kernel Signers (CKS)** and the **Windows TPM 2.0 servicer** (`tpmserv.sys` and
+`Bc250TpmCore`), with Windows Test Mode off. Windows Test Mode is no longer supported.
 
 Use this package only on a BC-250. The installer stops on every other computer and changes nothing there.
 
 ## What you need
 
-- An ASRock BC-250 with Windows 11 x64 installed and working on `Microsoft Basic Display Adapter`. The driver is
-  tested on Windows 11 23H2 (build 22631), 24H2 (build 26100) and 25H2 (build 26200), and on the general builds
-  after them. An older Windows 11 (build 22000 to 22630) gets a line that advises an update, and the installation
-  continues. An Insider build (Canary, Dev or Beta) and an LTSC edition each get a line of the same kind. A PC in the
-  Insider programme that runs one of the three tested builds reads no such line. Windows 10 and older are refused.
+- An ASRock BC-250 with Windows 11 Pro or Enterprise (24H2 or newer, x64) installed and working on
+  `Microsoft Basic Display Adapter`. Windows 11 Home does not support Custom Kernel Signers. Windows 10 and older are
+  refused.
 - A local account with administrator rights.
-- Secure Boot off. The stock BC-250 BIOS has no Secure Boot option, so it is already off (see "Secure Boot" below).
 - Smart App Control off, or the installer turns it off. While it is on, Windows blocks the setup program and the
   driver. The installer and the uninstaller turn it off by themselves before they run a program of the driver (see
   "Smart App Control and SmartScreen" below).
@@ -38,13 +38,12 @@ Use this package only on a BC-250. The installer stops on every other computer a
 
 ## Before you start
 
-1. Make a backup of all data on the BC-250 that you want to keep.
-2. Write down your BitLocker recovery key if BitLocker is on: open a command prompt as administrator and type
+1. Write down your BitLocker recovery key if BitLocker is on: open a command prompt as administrator and type
    `manage-bde -protectors -get C:`.
-3. Know that the installer turns Smart App Control off when it is on or in evaluation mode. After that, only a reset
+2. Know that the installer turns Smart App Control off when it is on or in evaluation mode. After that, only a reset
    of Windows can turn it on again. If Windows blocks the setup program before its window opens, turn Smart App
    Control off by hand first. See "Smart App Control and SmartScreen" below.
-4. Take one of the two downloads of the release:
+3. Take one of the two downloads of the release:
    - **One file** - `amdgpu-wddm-setup-<version>.exe`. Copy it to a local folder and double-click it. It carries the
      whole package inside itself, unpacks it where only administrators may write, checks every file, and installs
      from there. It removes that folder when the installation is over. Nothing else to do.
@@ -52,66 +51,90 @@ Use this package only on a BC-250. The installer stops on every other computer a
      from the zip file or from a network drive. Unpack the whole zip: the folder it makes holds `setup.exe` and the
      folder `files`, and `setup.exe` needs `files` next to it. To carry the package to another computer or to a
      memory stick, copy that whole folder, not the folder `files` alone: the package checks `setup.exe` too, and
-     `files` on its own reports `missing setup.exe`. The command line below needs this download.
-5. Optional: do a dry run first. In the folder `files`, open a command prompt and type `install.cmd -DryRun`.
+     `files` on its own reports `missing setup.exe`. The command line options below need this download.
+4. Optional: do a dry run first. In the folder `files`, open a command prompt and type `install.cmd -DryRun`.
    The dry run does all checks and shows all changes, but it changes nothing.
 
-## Secure Boot
+## How to install (TPM 2.0 + Secure Boot + CKS)
 
-Windows does not load a test-signed driver while Secure Boot is on.
+Windows loads our kernel driver with Secure Boot on through Microsoft
+[custom kernel signers](https://learn.microsoft.com/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers).
+The installer places Nagi EFI (`\EFI\BC250\bc250-stage.efi`) and our signed CKS policy
+(`\EFI\Microsoft\Boot\CiPolicies\Active\{8DB63A71-EC1E-4EC2-B1CB-C1AA3FC32629}.cip`) on the EFI System Partition
+(ESP) automatically.
 
-The stock BC-250 BIOS versions P2.00, P3.00 and P5.00 have no Secure Boot option. Secure Boot is not built into
-that firmware, so it is always off and you do nothing here. The preflight shows Secure Boot
-`off (not built into the firmware)` and names where it read that answer.
+### 1. First-time installation (new Windows 11 install or upgrade from a release without CKS)
 
-A modified BIOS can have the option. If the preflight shows Secure Boot `on`, turn it off:
+Microsoft requires a Windows reset ("Reset this PC") once after our signed Custom Kernel Signers policy is placed on
+the EFI System Partition so Windows trusts the driver certificate with Secure Boot on.
 
-1. Restart the BC-250 and push `Del` (or `F2`) to open the BIOS setup.
-2. Find the Secure Boot setting. It is usually under Security > Secure Boot. Set it to Disabled. Some modified
-   BIOS versions have no switch for it: set OS Type to "Other OS", or remove the Secure Boot keys.
-3. Save and exit (usually `F10`).
+1. Install Windows 11 Pro or Enterprise (24H2 or newer, x64).
+2. Download and run `amdgpu-wddm-setup-<version>.exe` (or `setup.exe` from the unpacked zip). The installer puts Nagi
+   EFI (`bc250-stage.efi`) and the signed Custom Kernel Signers policy on the EFI System Partition and restarts the
+   computer.
+3. Open "Settings > System > Recovery > Reset this PC" and reset Windows.
+   - **Important during the reset restarts:** Windows Setup can move `Windows Boot Manager` back ahead of Nagi EFI in
+     UEFI boot order. Every start during and after the reset (especially the first boot into Windows setup) must go
+     through Nagi EFI so Secure Boot stays active while Windows trusts the CKS policy. Tap `F11` (Boot Menu) on
+     restarts during and after the reset and choose "Nagi / BC-250 EFI Stage". If Windows starts loading directly
+     without the Nagi EFI splash screen, restart immediately before finishing Windows setup and set Nagi / BC-250 EFI
+     Stage first in BIOS (`Del`) or select it with `F11`.
+4. After the reset finishes and Windows starts through Nagi EFI, run the installer again. The GPU driver, TPM 2.0
+   servicer and Nagi Control App install cleanly with Secure Boot on and Test Mode off.
 
-To read the setting yourself, open PowerShell as administrator and type `Confirm-SecureBootUEFI`:
+### 2. Continuing an installation if you already ran setup before Reset this PC
 
-- `True`: Secure Boot is on.
+If you ran setup without resetting Windows first and saw **Code 52** (driver did not start) or a `state ack failed`
+error during Repair:
+
+- You do **not** need to uninstall anything or remove Nagi EFI. Nagi EFI and the CKS policy are already installed on
+  your EFI System Partition.
+- Continue from **Step 3** above: open "Settings > System > Recovery > Reset this PC" (keeping the PC booting through
+  Nagi EFI with `F11` or `Del` if needed). Then run the installer again after the reset.
+
+### 3. Updating a PC that already completed CKS + Reset this PC
+
+Open Nagi Control App, go to the Driver page, and select "Install update" (or run `amdgpu-wddm-setup-<version>.exe`).
+No Windows reset is needed.
+
+### Checking Secure Boot state
+
+To read the Secure Boot state yourself, open PowerShell as administrator and type `Confirm-SecureBootUEFI`:
+
+- `True`: Secure Boot is on (through Nagi EFI or hardware Secure Boot).
 - `False`: Secure Boot is off.
-- The red error "Variable is currently undefined": Secure Boot is off. The firmware does not hold the setting
-  at all. The stock BC-250 BIOS gives this error. The installer reads the firmware itself and shows
-  `off (not built into the firmware)` for the same board.
-- "not supported": Secure Boot is off. The computer started from a legacy BIOS.
+- The red error "Variable is currently undefined": Secure Boot is off (the stock BC-250 BIOS gives this error when
+  Nagi EFI is not active).
+- "not supported": Secure Boot is off (legacy BIOS).
 
 `msinfo32` shows the same value as "Secure Boot State".
 
-The installer does not change BIOS or firmware settings.
+### Advanced: bring your own KEK (`New-CksPolicy.ps1`)
 
-### Secure Boot on: custom kernel signers
+The standard installation uses the embedded signed CKS policy and Nagi EFI. If you run a custom Secure Boot PK or KEK
+in hardware firmware and want to sign your own CKS policy instead:
 
-Windows can load this driver while Secure Boot is on when a signed Code Integrity policy names the driver
-certificate. Microsoft calls this feature
-[custom kernel signers](https://learn.microsoft.com/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers).
-It needs:
-
-- Windows 11 24H2 or later with the update of April 2026 or later. The Home edition does not have it.
-- A Secure Boot PK or KEK that you control. The key that signs the policy must chain to it.
-- A reset of Windows after the policy is on the EFI system partition. Windows reads a new policy of this kind
-  only at the first start after a reset or a new installation. A normal restart is not sufficient.
+- Use Windows 11 Pro or Enterprise 24H2 or later (Home does not support CKS).
+- Control the Secure Boot PK or KEK that the policy signature chains to.
+- Reset Windows after placing the policy on the ESP, because Windows trusts a new CKS signer only after a reset or a
+  clean installation.
 
 The steps:
 
 1. Make the policy: `tools\win\cks-policy\New-CksPolicy.ps1 -UpdateSigner <your KEK certificate> -KernelSigner
    payload\cert\amdgpu-wddm-release.cer -Out <empty folder>`. The tool reads public certificates only.
 2. Sign the policy with your key. `SIGN.txt` in the output folder has the `signtool` command.
-3. Copy the signed policy to `\EFI\Microsoft\Boot\CiPolicies\Active\` on the EFI system partition, under the name
+3. Copy the signed policy to `\EFI\Microsoft\Boot\CiPolicies\Active\` on the EFI System Partition, under the name
    that `SIGN.txt` gives.
-4. Reset Windows: Settings > System > Recovery > Reset this PC. The reset removes your apps.
-5. Run the installer. The preflight shows Secure Boot `on` and names the active policy. The installer does not
-   turn on test mode and does not change the boot options.
+4. Reset Windows: "Settings > System > Recovery > Reset this PC".
+5. Run the installer. The preflight shows Secure Boot `on` and names the active policy.
 
-If the policy does not name the driver certificate, the GPU shows problem code 52 after the install. The report
-of the installer then says that the policy does not trust the driver certificate.
+If the policy does not name the driver certificate, the GPU shows problem code 52 after the install. The report of the
+installer then says that the policy does not trust the driver certificate.
 
-Do not remove the policy from the EFI system partition while Secure Boot is on, because Windows then does not
-start. To recover, turn Secure Boot off in the BIOS setup.
+Do not remove an active CKS policy from the ESP while Secure Boot is on, because Windows then does not start. To
+recover on hardware Secure Boot, turn Secure Boot off in the BIOS setup. On Nagi EFI, use
+`uninstall.cmd -RemoveEfiStage` from Windows before restarting, or select Windows Boot Manager in the UEFI boot menu.
 
 ## Smart App Control and SmartScreen
 
@@ -221,9 +244,10 @@ The usual way is the setup window:
    opens, the installer turns it off by itself.
 2. The window checks the computer first. The check changes nothing. Then the window shows the checks that need
    attention, what it will change, the restarts and the release notes.
-3. Press "Install". The window asks you for nothing else. It says what it will change - Windows test mode on,
-   and BitLocker paused for the restarts if BitLocker is on - because you should know it, not because it needs
-   your permission for it: you opened the installer to install the driver, and pressing "Install" is the decision.
+3. Press "Install". The window asks you for nothing else. It says what it will change - Nagi EFI stage, CKS policy
+   and TPM 2.0 servicer, and BitLocker paused for the restarts if BitLocker is on - because you should know it, not
+   because it needs your permission for it: you opened the installer to install the driver, and pressing "Install" is
+   the decision.
 4. The window installs the driver and shows each stage. Before each restart of Windows it counts down 15 seconds
    and then restarts by itself. Press "Restart now" to go at once, or "Later" to keep the computer running and
    save your work first. After you log on again, the window starts by itself and continues (accept the
@@ -243,10 +267,10 @@ for example `install.cmd -Console -DryRun`:
    `install.cmd -Console` when you want the console.
 2. Read the preflight table. Every line must show `ok` or `warn`. A `fail` line stops the installer, and the
    installer tells you what to change. When it stops at preflight, it has changed nothing.
-3. Phase 1: the installer makes a System Restore point (if System Protection is on), turns on test signing and,
-   if BitLocker is on, pauses BitLocker for the restarts it needs. It asks you nothing: it prints
-   what it changes as it changes it. The restart comes after a 15-second countdown. Press Enter to restart at
-   once, or any other key to restart later yourself.
+3. Phase 1: the installer makes a System Restore point (if System Protection is on), stages Nagi EFI and the CKS
+   policy, and pauses BitLocker for the restarts it needs if BitLocker is on. It asks you nothing: it prints what it
+   changes as it changes it. The restart comes after a 15-second countdown. Press Enter to restart at once, or any
+   other key to restart later yourself.
 4. Let the computer restart. After you log on, the installer starts again by itself (accept the administrator
    prompt). If it does not start, run `install.cmd` again.
 5. Phase 2: the installer downloads the GPU firmware and checks it, then installs the certificate, the driver, the
@@ -273,8 +297,6 @@ previous installer wrote and that you did not change. The upgrade output shows e
 (your value) or `->` (new default). A value given on the command line (`-DpmMaxMHz`) is always written. The
 installer always writes its own values: the file paths, the graphics registration and the start counter
 `UnconfirmedStarts`. The Control application can set the defaults again.
-
-"Test Mode" is shown in the lower-right corner of the desktop while test signing is on. This is normal.
 
 ## The extras: llama.cpp, Ollama and the models
 
@@ -398,7 +420,9 @@ longer have to run the release installer again for this.
 
 | Item | Location |
 |---|---|
-| Test signing | `bcdedit /set '{current}' testsigning on` |
+| Nagi EFI stage and CKS policy | `\EFI\BC250\bc250-stage.efi`, UEFI signature databases (`pk.esl`, `kek.esl`, `db.esl`, `dbx.esl`), `\EFI\Microsoft\Boot\CiPolicies\Active\{8DB63A71-EC1E-4EC2-B1CB-C1AA3FC32629}.cip`, and a UEFI boot entry. `uninstall.cmd -RemoveEfiStage` removes them and keeps `\EFI\BC250\tpm\` |
+| Windows TPM 2.0 runtime servicer | `C:\Program Files\amdgpu-wddm\tpm`, driver package `tpmserv.inf` (service `tpmserv`), and service `Bc250TpmCore` (`tpmcored.exe`). `uninstall.cmd` removes them |
+| Test signing | Turned off (`bcdedit /set '{current}' testsigning off`) when Custom Kernel Signers is active |
 | Test certificate | LocalMachine Root and TrustedPublisher stores |
 | Microsoft Visual C++ 2015-2022 Redistributable (x64) | installed only for the llama.cpp extra, by Microsoft's own installer from `payload\redist\vc_redist.x64.exe`. It runs only when `System32` has no `vcruntime140.dll`, `vcruntime140_1.dll` or `msvcp140.dll`, or one of them is older than 14.44. Microsoft's files go where Microsoft puts them. `uninstall.cmd` leaves this runtime in place, because other programs use it |
 | Vulkan loader (Vulkan Runtime 1.4.363.0 of LunarG) | `C:\Windows\System32\vulkan-1.dll` (64-bit programs) and `C:\Windows\SysWOW64\vulkan-1.dll` (32-bit programs). LunarG's own signed installer puts them there from `payload\redist\VulkanRT-X64-1.4.363.0-Installer.exe` (`/S`). It runs only when one of the two files is missing or older than 1.4.363.0. A loader of the same or a newer version, also from another vendor, stays as it is. The installer checks the SHA-256 and the LunarG signature of the file before it runs it. If the loader cannot be installed, the installation continues with a warning, and `verify.cmd` shows the line `Vulkan loader`. `uninstall.cmd` leaves the loader in place, because other programs use it |
@@ -568,14 +592,14 @@ the whole description.
 
 ## Uninstall
 
-1. Run `uninstall.cmd` as administrator (in the package's `files` folder or in `C:\Program Files\amdgpu-wddm`).
+1. Run `uninstall.cmd` as administrator (in the package's `files` folder or in `C:\Program Files\amdgpu-wddm`). To
+   also remove the Nagi EFI stage, the `.cip` policy and the UEFI boot entry (while keeping `\EFI\BC250\tpm\`), run
+   `uninstall.cmd -RemoveEfiStage`.
 2. The uninstaller asks nothing: starting it is the answer. It removes the driver, the files, the registry values,
    the tasks and the certificate. The GPU goes back to `Microsoft Basic Display Adapter`. The uninstaller keeps
    `C:\ProgramData\amdgpu-wddm\control` (the Control application's setting backups and action log). Remove it
    yourself if you do not need it.
-3. Test signing goes off again where the installer turned it on. `uninstall.cmd -KeepTestSigning` leaves it on, for
-   a tester who installs another build of ours next.
-4. The restart that finishes the removal starts by itself after a 15-second countdown: Enter restarts at once, any
+3. The restart that finishes the removal starts by itself after a 15-second countdown: Enter restarts at once, any
    other key leaves the restart to you, and `uninstall.cmd -NoReboot` skips it. If BitLocker is on, have the
    recovery key ready: changing the boot options again can cause a recovery key prompt.
 

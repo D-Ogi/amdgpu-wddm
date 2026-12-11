@@ -135,7 +135,20 @@ itself. Delete `KeepFrom` from the parameter table before using it. Increasing
 `-MaxParallel` or `-Jobs` does not establish a speedup. Inspect CPU use, disk limits
 and measured build times before changing them.
 
-## 5. Register and package the completed set
+## 5. Check release intent before packaging
+
+Before you register or package a release candidate, check that the shipped defaults match the release intent:
+
+1. Check every default-on and opt-in policy flag in the installer, control app, router and driver defaults against
+   the release intent. Include EFI stage staging, Secure Boot (`sb.windows`), Custom Kernel Signers policy staging,
+   desktop compositor selection (`DwmUseDxvk`) and experimental feature gates.
+2. Confirm that any default-on change that changes OS prerequisites, boot flow or recovery steps is documented in
+   `README.md`, `docs/testing/INSTALL.md` and the release notes before packaging.
+3. On the lab unit, install the packaged candidate through the exact default route that users run. Check the live
+   loaded kernel modules, user-mode libraries, services, Secure Boot and Code Integrity state against that default
+   route before publication. Do not rely on an opt-in override or a prior lab state to stand in for the default route.
+
+## 6. Register and package the completed set
 
 When every required row and gate passes, register the rows:
 

@@ -14,22 +14,24 @@ type `efibootmgr`.
 
 ## Current state
 
-An operator places the stage by hand (see the stage README, `tools/efi/stage/README.md`):
+The shipped `39v4` Installer and Control App manage the stage on GPT (NVMe) and MBR (USB) media through the shared
+library `tools/release/installer/EfiStage.cs` and `tools/release/installer/efi-stage.ps1`:
 
-- The file `bc250-stage.efi` goes to `\EFI\BC250\` on the ESP. The files beside it are `db.esl`, `dbx.esl`,
-  `core-unlock.mark` and `bc250-stage.log`. The directory `\EFI\BC250\tpm\` holds the pre-OS TPM state
-  (`state-a.bin`, `state-b.bin`), which the TPM core writes.
-- The file `bc250-stage.log` grows at each start. The library keeps it under a limit.
-- There are three ways, and all are manual. They are a one-time start from GRUB on the stick, a one-time start
-  from a UEFI shell, and a boot entry made with `efibootmgr` from Linux. The boot entry and the change of the
-  boot order are NVRAM writes.
-
-No product component manages any of this today:
-
-- The Installer (`tools/win/amdgpu_wddm_setup`) installs the driver with `pnputil`. It does not touch the ESP,
-  boot entries or Secure Boot, and it does not tell NVMe from USB.
-- The Control App (`tools/win/amdgpu_wddm_control`) changes two BCD elements for the full-resolution start
-  (`ScaledStart.cs`). It does not manage the stage.
+- By default, the Installer stages `bc250-stage.efi`, its UEFI signature databases (`pk.esl`, `kek.esl`, `db.esl`,
+  `dbx.esl`) and load options (8C/16T core unlock, IOMMU, pre-OS TPM 2.0 and virtual Secure Boot `sb.windows=1`) to
+  `\EFI\BC250\` on the ESP. It also stages the embedded signed Custom Kernel Signers (CKS) policy
+  (`\EFI\Microsoft\Boot\CiPolicies\Active\{8DB63A71-EC1E-4EC2-B1CB-C1AA3FC32629}.cip`), creates the UEFI boot entry
+  through `bcdedit` and promotes it immediately in Phase 1 (`-PromoteBootEntry $true`, setting
+  `boot_entry_permanent = $true` while keeping `boot_entry_pending = $true` for Phase 3 TPM witness confirmation), and
+  deploys the Windows TPM 2.0 runtime servicer (`tpmserv.sys` and `Bc250TpmCore`).
+- The directory `\EFI\BC250\tpm\` holds the pre-OS TPM state (`state-a.bin`, `state-b.bin`), which the TPM core
+  writes. The file `bc250-stage.log` stays under a 256 KiB cap.
+- Removal uses `uninstall.cmd -RemoveEfiStage`, which removes the stage files, the `.cip` policy and the UEFI boot
+  entry while keeping `\EFI\BC250\tpm\`. Windows test-signing mode is no longer a supported installation route.
+- The Control App (`tools/win/amdgpu_wddm_control`) shares `EfiStage.cs` to read the stage status and TPM witness,
+  manage UEFI boot order, and update or repair the stage and boot entry.
+- Manual lab placement (GRUB on the stick, UEFI shell, or `efibootmgr` from Linux, see `tools/efi/stage/README.md`)
+  remains available for lab diagnostics and recovery.
 
 ## The firmware
 
@@ -40,24 +42,28 @@ stage without a signature, measured on unit A before the P6 image.
 
 ## Architecture
 
-The feature has three layers. Layer 1 writes no firmware. Layer 2 and layer 3 write firmware, and each is a
-separate step with the user's consent.
+The feature has three layers. Layer 1 writes ESP files only. Layer 2 manages the UEFI boot entry and one-time start.
+Layer 3 manages hardware Secure Boot keys on P6 firmware. In the shipped `39v4` Installer, the supported installation
+runs Layer 1 and Layer 2 together with the embedded CKS policy and `sb.windows=1`, while Layer 3 remains a separate
+consented step on P6 firmware.
 
-### Layer 1: the stage files on the ESP
+### Layer 1: the stage files and CKS policy on the ESP
 
-The default install writes files only. It copies the signed `bc250-stage.efi` and its database files to
-`\EFI\BC250\` on the ESP. No boot entry starts them, so this step is reversible. The Installer applies, updates
-and reverts these files. The Control App shows the installed version and the state, and it repairs or updates
-the files.
+Layer 1 copies the signed `bc250-stage.efi`, its database files (`pk.esl`, `kek.esl`, `db.esl`, `dbx.esl`) and load
+options to `\EFI\BC250\` on the ESP, and copies the embedded signed CKS policy
+`{8DB63A71-EC1E-4EC2-B1CB-C1AA3FC32629}.cip` to `\EFI\Microsoft\Boot\CiPolicies\Active\`. By itself, Layer 1 writes no
+firmware boot entry and is reversible. The Installer applies, updates and reverts these files. The Control App shows
+the installed version and the state, and it repairs or updates the files.
 
-The directory `\EFI\BC250\tpm\` holds the pre-OS TPM state. The revert keeps that directory, and an update
-keeps it too. The Installer replaces the stage files and leaves `tpm\` as it is. The removal of `tpm\` is a
-separate action with a warning, because a key that is sealed to that TPM is lost with it, and a BitLocker
-protector on the TPM then asks for the recovery key at the next start.
+The directory `\EFI\BC250\tpm\` holds the pre-OS TPM state. The revert (`uninstall.cmd -RemoveEfiStage`) keeps that
+directory, and an update keeps it too. The Installer replaces the stage files and leaves `tpm\` as it is. The removal
+of `tpm\` is a separate action with a warning, because a key that is sealed to that TPM is lost with it, and a
+BitLocker protector on the TPM then asks for the recovery key at the next start.
 
 ### Layer 2: the start through the stage
 
-The boot entry is a separate step with the user's consent:
+In the shipped installation route, the Installer runs Layer 2 right after Layer 1 and stages the Windows TPM 2.0
+servicer (`tpmserv.sys` and `Bc250TpmCore`):
 
 - The Installer makes a new firmware entry that is a copy of the Windows Boot Manager entry (`bcdedit`: copy,
   then set the path, then set the boot order). It does not change the path of an existing entry, because a
@@ -69,9 +75,12 @@ The boot entry is a separate step with the user's consent:
   "Secure Boot Violation - Invalid signature detected" and then starts the next entry. Windows starts in each
   case. So the Installer checks, before the first start, that the file on the ESP is the signed image and that
   `db` trusts its certificate.
-- The first start is one-time (`bcdedit` boot sequence). The entry becomes permanent only after a start that
-  the TPM core confirms. The confirmation needs two things: the stage ran with its TPM module, and the handoff
-  record was sound. The revert is the deletion of the entry.
+- On the CKS installation route, Phase 1 promotes the UEFI boot entry to permanent immediately on creation
+  (`-PromoteBootEntry $true`, setting `boot_entry_permanent = $true`) so restarts during "Reset this PC" stay on Nagi
+  EFI, while keeping `boot_entry_pending = $true` until Phase 3 confirms the TPM handoff witness. Without CKS, the
+  first start uses a one-time `bcdedit` boot sequence and promotes the entry only after TPM handoff confirmation. The
+  confirmation needs two things: the stage ran with its TPM module, and the handoff record was sound. The revert is the
+  deletion of the entry.
 - On USB, the start is the default boot loader of the medium, `\EFI\Boot\bootx64.efi`, which starts
   `\EFI\Microsoft\Boot\bootmgfw.efi` of the same volume. There is no firmware entry and no NVRAM write for a
   medium that the product makes. On the lab stick, GRUB stays the loader and starts the stage.
@@ -169,20 +178,21 @@ of the three, and the resume comes after a start with the new path.
 
 ## Component responsibilities
 
-- The Installer applies, updates and reverts the stage files on the volume that started Windows. It offers the
-  boot entry at the end of the install, a consented step. It runs the one-time key step with the user's consent,
-  and it suspends and resumes BitLocker around each change of the boot path.
-- The Control App shows the installed stage version, the route and the Secure Boot state. It repairs and updates
-  the stage files, and it switches the route, which means it repairs or removes the boot entry. It reads the
-  witness of a start through the stage with one call in
-  the library, `IOCTL_TPMSERV_GET_STATUS` on `\\.\Bc250TpmServicer`. `TPMSERV_HANDOFF_TAKEN` at this start means
-  the stage ran with its TPM module. The device admits SYSTEM and administrators, so the Control App reads it
-  with the rights of an administrator.
-- The TPM core reads the state files on the ESP, and it confirms a start through the handoff record. This is in
-  place on main. The reader in the library is new.
+- The Installer applies, updates and reverts the stage files, the embedded CKS policy and the Windows TPM 2.0
+  servicer on the volume that started Windows. It runs Layer 1 and Layer 2 together (`uninstall.cmd -RemoveEfiStage`
+  reverts the stage and boot entry). It runs the one-time P6 key step with the user's consent, and it suspends and
+  resumes BitLocker around each change of the boot path.
+- The Control App shows the installed stage version, the route, the UEFI boot order and the Secure Boot state. It
+  repairs and updates the stage files, and it switches the route, which means it repairs or removes the boot entry.
+  It reads the witness of a start through the stage with one call in the library, `IOCTL_TPMSERV_GET_STATUS` on
+  `\\.\Bc250TpmServicer`. `TPMSERV_HANDOFF_TAKEN` at this start means the stage ran with its TPM module. The device
+  admits SYSTEM and administrators, so the Control App reads it with the rights of an administrator.
+- The TPM core (`tpmcored.exe` as service `Bc250TpmCore`) reads the state files on the ESP, and it confirms a start
+  through the handoff record. The reader in `EfiStage.cs` is shared by the Installer and the Control App.
 
-The boot-entry action lives in the shared library. It is one function with one consent and one log. The Installer
-calls it at the end of the install, and the Control App calls it afterward for the repair and the removal.
+The boot-entry action lives in the shared library (`EfiStage.cs`). It is one function with one consent and one log.
+The Installer calls it during default installation, and the Control App calls it afterward for the repair and the
+removal.
 
 ## The TPM state on MBR
 
