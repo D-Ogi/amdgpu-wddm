@@ -1,10 +1,11 @@
 // Pure Control App contract for the Windows 11 Installer USB builder (docs/design/nagi-usb-installer.md).
-// No WinForms or Win32 calls here; CLI argument parsing, elevated command generation, preflight summaries,
-// and plain-word localized UI formatting are deterministic and unit-tested.
+// No WinForms or Win32 calls here; CLI argument parsing, cross-UAC identity forwarding, Win32 quoting,
+// preflight summaries, and localized plain-word views are deterministic and unit-tested.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Web.Script.Serialization;
 using AmdgpuWddm;
 
 namespace AmdgpuWddmControl
@@ -18,6 +19,10 @@ namespace AmdgpuWddmControl
         public string PackageDir { get; set; }
         public string WinPeExe { get; set; }
         public string OutFile { get; set; }
+        public string ExpectedUniqueId { get; set; }
+        public string ExpectedSerial { get; set; }
+        public ulong ExpectedSizeBytes { get; set; }
+        public string ExpectedFriendlyName { get; set; }
         public bool AllowLargeUsb { get; set; }
         public bool DryRun { get; set; }
         public bool ConfirmErase { get; set; }
@@ -26,6 +31,7 @@ namespace AmdgpuWddmControl
     public sealed class NagiUsbPreflightSummary
     {
         public bool Ok { get; set; }
+        public string RefusalCode { get; set; }
         public string Refusal { get; set; }
         public ulong Fat32PartitionBytes { get; set; }
         public NagiUsbImageCopyMode ImageCopyMode { get; set; }
@@ -41,13 +47,44 @@ namespace AmdgpuWddmControl
 
         public static readonly string[] ValidVerbs = { "list-usb", "inspect-iso", "build" };
 
+        // MUST-FIX-5: Proper Win32 CommandLineToArgvW argument quoting (doubles backslashes before '"' and at end).
+        public static string QuoteWin32Arg(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "\"\"";
+            var sb = new StringBuilder();
+            sb.Append('"');
+            int backslashes = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\\')
+                {
+                    backslashes++;
+                }
+                else if (c == '"')
+                {
+                    sb.Append('\\', backslashes * 2 + 1);
+                    sb.Append('"');
+                    backslashes = 0;
+                }
+                else
+                {
+                    if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
+                    sb.Append(c);
+                }
+            }
+            if (backslashes > 0) sb.Append('\\', backslashes * 2);
+            sb.Append('"');
+            return sb.ToString();
+        }
+
         public static bool TryParseCli(string[] args, out NagiUsbCliRequest req, out string error)
         {
             req = null;
             error = null;
             if (args == null || args.Length < 2 || args[0] != CliSwitch)
             {
-                error = "usage: --nagi-usb <list-usb|inspect-iso|build> [--iso <path>] [--disk <N>] [--efi-kit <dir>] [--package <dir>] [--winpe <exe>] [--allow-large-usb] [--dry-run] [--confirm-erase] [--out <file>]";
+                error = "usage: --nagi-usb <list-usb|inspect-iso|build> [--iso <path>] [--disk <N>] [--efi-kit <dir>] [--package <dir>] [--winpe <exe>] [--expected-unique-id <id>] [--expected-serial <sn>] [--expected-size <bytes>] [--expected-name <name>] [--allow-large-usb] [--dry-run] [--confirm-erase] [--out <file>]";
                 return false;
             }
             string verb = args[1];
@@ -71,6 +108,19 @@ namespace AmdgpuWddmControl
                 else if (a == "--package" && i + 1 < args.Length) r.PackageDir = args[++i];
                 else if (a == "--winpe" && i + 1 < args.Length) r.WinPeExe = args[++i];
                 else if (a == "--out" && i + 1 < args.Length) r.OutFile = args[++i];
+                else if (a == "--expected-unique-id" && i + 1 < args.Length) r.ExpectedUniqueId = args[++i];
+                else if (a == "--expected-serial" && i + 1 < args.Length) r.ExpectedSerial = args[++i];
+                else if (a == "--expected-name" && i + 1 < args.Length) r.ExpectedFriendlyName = args[++i];
+                else if (a == "--expected-size" && i + 1 < args.Length)
+                {
+                    ulong sz;
+                    if (!ulong.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out sz) || sz == 0UL)
+                    {
+                        error = "--expected-size must be a positive integer byte count";
+                        return false;
+                    }
+                    r.ExpectedSizeBytes = sz;
+                }
                 else if (a == "--disk" && i + 1 < args.Length)
                 {
                     int dn;
@@ -118,6 +168,10 @@ namespace AmdgpuWddmControl
             if (!string.IsNullOrWhiteSpace(req.EfiKitDir)) { args.Add("--efi-kit"); args.Add(req.EfiKitDir); }
             if (!string.IsNullOrWhiteSpace(req.PackageDir)) { args.Add("--package"); args.Add(req.PackageDir); }
             if (!string.IsNullOrWhiteSpace(req.WinPeExe)) { args.Add("--winpe"); args.Add(req.WinPeExe); }
+            if (!string.IsNullOrWhiteSpace(req.ExpectedUniqueId)) { args.Add("--expected-unique-id"); args.Add(req.ExpectedUniqueId); }
+            if (!string.IsNullOrWhiteSpace(req.ExpectedSerial)) { args.Add("--expected-serial"); args.Add(req.ExpectedSerial); }
+            if (req.ExpectedSizeBytes > 0UL) { args.Add("--expected-size"); args.Add(req.ExpectedSizeBytes.ToString(CultureInfo.InvariantCulture)); }
+            if (!string.IsNullOrWhiteSpace(req.ExpectedFriendlyName)) { args.Add("--expected-name"); args.Add(req.ExpectedFriendlyName); }
             if (!string.IsNullOrWhiteSpace(req.OutFile)) { args.Add("--out"); args.Add(req.OutFile); }
             if (req.AllowLargeUsb) args.Add("--allow-large-usb");
             if (req.DryRun) args.Add("--dry-run");
@@ -135,6 +189,7 @@ namespace AmdgpuWddmControl
             return new NagiUsbPreflightSummary
             {
                 Ok = plan.Ok,
+                RefusalCode = plan.RefusalCode,
                 Refusal = plan.Refusal,
                 Fat32PartitionBytes = plan.Fat32PartitionBytes,
                 ImageCopyMode = plan.ImageCopyMode,
@@ -157,10 +212,21 @@ namespace AmdgpuWddmControl
             }
         }
 
+        // SHOULD-FIX-4: Localized plain-word refusal mapping (no raw English technical internals in UI).
+        public static string FormatRefusalText(string refusalCode)
+        {
+            if (!string.IsNullOrWhiteSpace(refusalCode))
+            {
+                string key = "usb.refuse." + refusalCode.Trim().ToLowerInvariant();
+                if (Strings.Has(key)) return Strings.T(key);
+            }
+            return Strings.T("usb.preflight.unknown-error");
+        }
+
         public static string FormatPreflightText(NagiUsbPreflightSummary s)
         {
             if (s == null) return Strings.T("usb.preflight.idle");
-            if (!s.Ok) return Strings.T("usb.preflight.blocked", s.Refusal ?? Strings.T("usb.preflight.unknown-error"));
+            if (!s.Ok) return Strings.T("usb.preflight.blocked", FormatRefusalText(s.RefusalCode));
             double partGib = s.Fat32PartitionBytes / (double)NagiUsbConstants.GiB;
             var sb = new StringBuilder();
             sb.AppendLine(Strings.T("usb.preflight.ready",
@@ -173,6 +239,27 @@ namespace AmdgpuWddmControl
                     s.RefusedEditionCount.ToString(CultureInfo.InvariantCulture)));
             }
             return sb.ToString().TrimEnd();
+        }
+
+        public static bool TryParseBuildOutJson(string json, out bool ok, out string refusalCode)
+        {
+            ok = false;
+            refusalCode = null;
+            if (string.IsNullOrWhiteSpace(json)) return false;
+            try
+            {
+                var ser = new JavaScriptSerializer();
+                var map = ser.DeserializeObject(json) as Dictionary<string, object>;
+                if (map == null) return false;
+                object okObj;
+                if (map.TryGetValue("Ok", out okObj) && okObj != null)
+                    ok = Convert.ToBoolean(okObj, CultureInfo.InvariantCulture);
+                object codeObj;
+                if (map.TryGetValue("RefusalCode", out codeObj) && codeObj != null)
+                    refusalCode = Convert.ToString(codeObj, CultureInfo.InvariantCulture);
+                return true;
+            }
+            catch (Exception) { return false; }
         }
 
         public static List<NagiUsbDiskInfo> FixtureDisks()

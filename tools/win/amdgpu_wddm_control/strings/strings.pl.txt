@@ -1562,3 +1562,22 @@ usb.building|mt|6c831843|Tworzenie instalatora USB Windows 11... Może to potrwa
 usb.done|mt|f6978d80|Instalator USB Windows 11 został pomyślnie utworzony.
 usb.failed|mt|be6e1522|Nie udało się utworzyć instalatora USB Windows 11.
 usb.err.no-builder|mt|3db81b1c|Brak skryptu kreatora USB w tej instalacji.
+usb.refuse.disk-missing|mt|6ff1b33b|Nie wybrano prawidłowego docelowego dysku USB.
+usb.refuse.disk-system|mt|c216d2d3|Wybrany dysk jest dyskiem systemowym lub z systemem operacyjnym i nie może zostać wyczyszczony.
+usb.refuse.disk-not-usb|mt|f7ab7856|Dozwolone są wyłącznie dyski USB. Dyski wewnętrzne nie mogą zostać wyczyszczone.
+usb.refuse.disk-offline|mt|382acdf5|Wybrany dysk USB jest w trybie offline. Przełącz go w tryb online przed kontynuowaniem.
+usb.refuse.disk-readonly|mt|290fea25|Wybrany dysk USB jest tylko do odczytu.
+usb.refuse.disk-too-small|mt|6562a500|Wybrany dysk USB ma pojemność mniejszą niż 12 GiB.
+usb.refuse.disk-too-large|mt|b98a829d|Wybrany dysk USB przekracza limit bezpieczeństwa 128 GiB.
+usb.refuse.disk-toctou|mt|9b4b69ff|Wybrany dysk USB zmienił się przed rozpoczęciem czyszczenia. Odśwież listę i spróbuj ponownie.
+usb.refuse.efi-kit-missing|mt|36aaeaed|W tej instalacji brakuje plików etapu rozruchu Nagi.
+usb.refuse.efi-dbx-invalid|mt|80dde822|Plik bazy odwołanych podpisów Secure Boot jest nieprawidłowy lub go brakuje.
+usb.refuse.efi-db-invalid|mt|42cbac3c|Baza zaufanych podpisów Secure Boot nie zawiera prawidłowych certyfikatów.
+usb.refuse.efi-cks-missing|mt|74948874|W tej instalacji brakuje podpisanego pliku polityki jądra.
+usb.refuse.iso-missing|mt|9e481164|Najpierw wybierz prawidłowy obraz ISO Windows 11.
+usb.refuse.iso-bootloader-untrusted|mt|fe413790|Program rozruchowy obrazu ISO Windows 11 nie przeszedł weryfikacji podpisu lub zaufania Secure Boot.
+usb.refuse.iso-no-supported-edition|mt|4c97ee83|Obraz ISO nie zawiera obsługiwanej edycji Windows 11 24H2 lub nowszej (Pro, Enterprise, Education, Pro for Workstations lub IoT Enterprise). Edycje Home nie są obsługiwane.
+usb.refuse.iso-image-invalid|mt|31f8eb04|Obraz ISO Windows 11 nie zawiera czytelnego obrazu instalacji Windows.
+usb.refuse.temp-space|mt|5699a3ba|Za mało wolnego miejsca w folderze tymczasowym do podziału obrazu instalacji Windows.
+usb.refuse.winpe-missing|mt|d0d10e1d|W tej instalacji brakuje narzędzia wdrażania WinPE.
+usb.busy.close-blocked|mt|9fdba96e|Operacja na dysku USB jest w toku. Poczekaj na jej zakończenie przed zamknięciem okna.

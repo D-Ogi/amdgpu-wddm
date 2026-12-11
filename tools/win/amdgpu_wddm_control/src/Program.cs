@@ -551,7 +551,7 @@ namespace AmdgpuWddmControl
                 return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
         }
 
-        static string Quote(string s) { return "\"" + s.Replace("\"", "") + "\""; }
+        static string Quote(string s) { return NagiUsbControl.QuoteWin32Arg(s); }
 
         public const int NotElevated = -1;
 

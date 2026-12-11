@@ -302,6 +302,18 @@ New-Item -ItemType Directory -Force -Path $systemTuningOutput | Out-Null
 foreach ($part in 'system-tuning.ps1', 'SystemTuning.Core.psm1', 'SystemTuning.Native.psm1') {
     Copy-Item -LiteralPath (Join-Path $repo "tools\win\system-tuning\$part") -Destination (Join-Path $systemTuningOutput $part)
 }
+# BLOCKER-4: Build standalone x64 nagi-winpe.exe and colocate all Nagi USB Windows 11 builder assets beside the Control App.
+$nagiWinPeObj = Join-Path $obj 'nagi-winpe'
+& (Join-Path $repo 'tools\win\nagi-usb\winpe\build.ps1') -Kits $Kits -Out $nagiWinPeObj -KitVersion $KitVersion `
+    -Compiler $Compiler -MsvcReason $MsvcReason -VsInstall $vs | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { throw 'nagi-winpe.exe build failed' }
+$nagiUsbOutput = Join-Path $Out 'nagi-usb'
+New-Item -ItemType Directory -Force -Path $nagiUsbOutput | Out-Null
+Copy-Item -LiteralPath (Join-Path $nagiWinPeObj 'nagi-winpe.exe') -Destination (Join-Path $nagiUsbOutput 'nagi-winpe.exe') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\winpe\winpe-launch.cmd') -Destination (Join-Path $nagiUsbOutput 'winpe-launch.cmd') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\New-NagiUsb.ps1') -Destination (Join-Path $nagiUsbOutput 'New-NagiUsb.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs') -Destination (Join-Path $nagiUsbOutput 'NagiUsb.cs') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'tools\release\installer\EfiStage.cs') -Destination (Join-Path $nagiUsbOutput 'EfiStage.cs') -Force
 # The application the gates below run (BD-167): the built one in a lab build; in a release build its lab twin, the same
 # compile with the lab define, in obj\gate beside copies of the files the application loads from its own directory.
 $app = "$Out\amdgpu_wddm_control.exe"
@@ -311,6 +323,7 @@ if (-not $Lab) {
     New-Item -ItemType Directory -Force $gateDir | Out-Null
     Get-ChildItem $Out -File | Where-Object { $_.Name -ne 'amdgpu_wddm_control.exe' } | Copy-Item -Destination $gateDir
     Copy-Item -Recurse $systemTuningOutput $gateDir
+    Copy-Item -Recurse $nagiUsbOutput $gateDir
     $app = Join-Path $gateDir 'amdgpu_wddm_control.exe'
     & $csc /nologo /noconfig /nostdlib+ @refs /target:winexe /platform:x64 /optimize+ /warnaserror+ /langversion:7.3 /deterministic+ `
         /define:AMDGPU_WDDM_LAB_FLAVOUR "/win32manifest:$here\app.manifest" "/win32icon:$icon" "/out:$app" @resources @appSources
@@ -894,7 +907,7 @@ if (-not $NoSmoke) {
 # BD-166: the two native files of this build that the release ships carry their version resource from here. The
 # stamp is the last step, after every gate above has run against the images this build linked.
 & pwsh -NoProfile -File (Join-Path $repo 'tools\build\version-stamp.ps1') -Version $Version -Flavour $Flavour `
-    "$Out\bc250control.dll" "$Out\bc250kmd_cli.exe" "$Out\amdgpu_wddm_control.exe"
+    "$Out\bc250control.dll" "$Out\bc250kmd_cli.exe" "$Out\amdgpu_wddm_control.exe" "$Out\nagi-usb\nagi-winpe.exe"
 if ($LASTEXITCODE -ne 0) { throw 'the version stamp of the control application files failed' }
 
 Get-ChildItem $Out -File | ForEach-Object {

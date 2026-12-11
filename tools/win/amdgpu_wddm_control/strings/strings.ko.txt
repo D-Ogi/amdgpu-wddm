@@ -1560,3 +1560,22 @@ usb.building|mt|6c831843|Windows 11 설치 USB를 만드는 중... 몇 분 정�
 usb.done|mt|f6978d80|Windows 11 설치 USB를 성공적으로 만들었습니다.
 usb.failed|mt|be6e1522|Windows 11 설치 USB를 만들지 못했습니다.
 usb.err.no-builder|mt|3db81b1c|이 설치에서 USB 생성 스크립트를 찾을 수 없습니다.
+usb.refuse.disk-missing|mt|6ff1b33b|유효한 대상 USB 드라이브가 선택되지 않았습니다.
+usb.refuse.disk-system|mt|c216d2d3|선택한 드라이브는 시스템 또는 운영 체제 디스크이므로 삭제할 수 없습니다.
+usb.refuse.disk-not-usb|mt|f7ab7856|USB 드라이브만 허용됩니다. 내장 드라이브는 삭제할 수 없습니다.
+usb.refuse.disk-offline|mt|382acdf5|선택한 USB 드라이브가 오프라인 상태입니다. 온라인으로 전환한 후 계속하세요.
+usb.refuse.disk-readonly|mt|290fea25|선택한 USB 드라이브는 읽기 전용입니다.
+usb.refuse.disk-too-small|mt|6562a500|선택한 USB 드라이브의 용량이 12 GiB 미만입니다.
+usb.refuse.disk-too-large|mt|b98a829d|선택한 USB 드라이브가 128 GiB 안전 제한을 초과합니다.
+usb.refuse.disk-toctou|mt|9b4b69ff|삭제 시작 전에 선택한 USB 드라이브가 변경되었습니다. 목록을 새로 고치고 다시 시도하세요.
+usb.refuse.efi-kit-missing|mt|36aaeaed|이 설치에서 Nagi 부팅 단계 파일을 찾을 수 없습니다.
+usb.refuse.efi-dbx-invalid|mt|80dde822|Secure Boot 해지 데이터베이스 파일이 없거나 잘못되었습니다.
+usb.refuse.efi-db-invalid|mt|42cbac3c|Secure Boot 신뢰 데이터베이스에 유효한 인증서가 없습니다.
+usb.refuse.efi-cks-missing|mt|74948874|이 설치에서 서명된 커널 정책 파일을 찾을 수 없습니다.
+usb.refuse.iso-missing|mt|9e481164|먼저 유효한 Windows 11 ISO 이미지를 선택하세요.
+usb.refuse.iso-bootloader-untrusted|mt|fe413790|Windows 11 ISO 부팅 로더가 서명 또는 Secure Boot 신뢰 검증에 실패했습니다.
+usb.refuse.iso-no-supported-edition|mt|4c97ee83|ISO에 지원되는 Windows 11 24H2 이상 에디션(Pro, Enterprise, Education, Pro for Workstations 또는 IoT Enterprise)이 없습니다. Home 에디션은 지원되지 않습니다.
+usb.refuse.iso-image-invalid|mt|31f8eb04|Windows 11 ISO에 읽을 수 있는 Windows 설치 이미지가 포함되어 있지 않습니다.
+usb.refuse.temp-space|mt|5699a3ba|Windows 설치 이미지를 분할할 임시 폴더의 여유 공간이 부족합니다.
+usb.refuse.winpe-missing|mt|d0d10e1d|이 설치에서 WinPE 배포 도구를 찾을 수 없습니다.
+usb.busy.close-blocked|mt|9fdba96e|USB 작업이 진행 중입니다. 완료될 때까지 이 창을 닫지 마세요.

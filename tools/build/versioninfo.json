@@ -29,7 +29,8 @@
     "libhipblaslt.dll": "amdgpu-wddm hipBLASLt front for TheRock ROCm (experimental)",
     "amdgpu-state-installer.exe": "amdgpu-wddm driver state installer",
     "tpmserv.sys": "amdgpu-wddm TPM servicer kernel filter",
-    "tpmcored.exe": "amdgpu-wddm TPM core service"
+    "tpmcored.exe": "amdgpu-wddm TPM core service",
+    "nagi-winpe.exe": "Nagi WinPE Windows 11 deployer"
   },
   "built": {
     "atiadlxx.dll": "tools/build/build-umd-adl.ps1 stamps the public library after the export and unit gates, before its build receipt",
@@ -59,7 +60,8 @@
     "bc250kmd_cli.exe": "tools/win/amdgpu_wddm_control/build.ps1 stamps it through tools/build/version-stamp.ps1 as its last step, beside bc250control.dll",
     "amdgpu-state-installer.exe": "driver/state/installer-build.ps1 stamps it through tools/build/version-stamp.ps1, the step after the link of the worker",
     "amdgpu_wddm_control.exe": "tools/win/amdgpu_wddm_control/build.ps1 stamps the win32 resource of this managed program through tools/build/version-stamp.ps1; its assembly attributes stay as they are, and Windows and the release gate read the resource",
-    "setup.exe": "tools/win/amdgpu_wddm_setup/build.ps1 stamps amdgpu_wddm_setup.exe under the name the release copies it as, through tools/build/version-stamp.ps1 -Names setup.exe"
+    "setup.exe": "tools/win/amdgpu_wddm_setup/build.ps1 stamps amdgpu_wddm_setup.exe under the name the release copies it as, through tools/build/version-stamp.ps1 -Names setup.exe",
+    "nagi-winpe.exe": "tools/win/amdgpu_wddm_control/build.ps1 builds it through tools/win/nagi-usb/winpe/build.ps1 and stamps it through tools/build/version-stamp.ps1 as its last step"
   },
   "exempt": {
     "bc250-stage.efi": "Freestanding UEFI PE/COFF application image (subsystem EFI_APPLICATION); UEFI firmware does not read Win32 VS_VERSIONINFO and adding a .rsrc section would alter the UEFI image."

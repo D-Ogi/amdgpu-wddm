@@ -1576,3 +1576,22 @@ usb.building|mt|6c831843|Criando USB de instalação do Windows 11... Isso pode 
 usb.done|mt|f6978d80|USB de instalação do Windows 11 criado com sucesso.
 usb.failed|mt|be6e1522|Não foi possível criar o USB de instalação do Windows 11.
 usb.err.no-builder|mt|3db81b1c|O script criador de USB está ausente nesta instalação.
+usb.refuse.disk-missing|mt|6ff1b33b|Nenhuma unidade USB de destino válida foi selecionada.
+usb.refuse.disk-system|mt|c216d2d3|A unidade selecionada é um disco do sistema ou do sistema operacional e não pode ser apagada.
+usb.refuse.disk-not-usb|mt|f7ab7856|Somente unidades USB são permitidas. Unidades internas não podem ser apagadas.
+usb.refuse.disk-offline|mt|382acdf5|A unidade USB selecionada está offline. Coloque-a online antes de continuar.
+usb.refuse.disk-readonly|mt|290fea25|A unidade USB selecionada é somente leitura.
+usb.refuse.disk-too-small|mt|6562a500|A unidade USB selecionada tem menos de 12 GiB.
+usb.refuse.disk-too-large|mt|b98a829d|A unidade USB selecionada excede o limite de segurança de 128 GiB.
+usb.refuse.disk-toctou|mt|9b4b69ff|A unidade USB selecionada mudou antes do início do apagamento. Atualize a lista e tente novamente.
+usb.refuse.efi-kit-missing|mt|36aaeaed|Os arquivos do estágio de inicialização Nagi estão ausentes nesta instalação.
+usb.refuse.efi-dbx-invalid|mt|80dde822|O arquivo do banco de dados de revogação do Secure Boot está ausente ou inválido.
+usb.refuse.efi-db-invalid|mt|42cbac3c|O banco de dados de confiança do Secure Boot não contém certificados válidos.
+usb.refuse.efi-cks-missing|mt|74948874|O arquivo de política de kernel assinada está ausente nesta instalação.
+usb.refuse.iso-missing|mt|9e481164|Selecione primeiro uma imagem ISO válida do Windows 11.
+usb.refuse.iso-bootloader-untrusted|mt|fe413790|O carregador de inicialização da ISO do Windows 11 falhou na verificação de assinatura ou confiança do Secure Boot.
+usb.refuse.iso-no-supported-edition|mt|4c97ee83|A ISO não possui uma edição compatível do Windows 11 24H2 ou mais recente (Pro, Enterprise, Education, Pro for Workstations ou IoT Enterprise). Edições Home não são compatíveis.
+usb.refuse.iso-image-invalid|mt|31f8eb04|A ISO do Windows 11 não contém uma imagem de instalação legível do Windows.
+usb.refuse.temp-space|mt|5699a3ba|Espaço livre insuficiente na pasta temporária para dividir a imagem de instalação do Windows.
+usb.refuse.winpe-missing|mt|d0d10e1d|O auxiliar de implantação WinPE está ausente nesta instalação.
+usb.busy.close-blocked|mt|9fdba96e|Uma operação USB está em andamento. Aguarde a conclusão antes de fechar esta janela.

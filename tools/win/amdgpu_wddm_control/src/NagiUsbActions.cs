@@ -1,5 +1,5 @@
 // Elevated CLI runner and live Windows providers for the Nagi USB Windows 11 Installer Builder
-// (docs/design/nagi-usb-installer.md). Invokes tools/win/nagi-usb/New-NagiUsb.ps1 with validated arguments.
+// (docs/design/nagi-usb-installer.md). Invokes colocated nagi-usb\New-NagiUsb.ps1 with validated arguments.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -8,12 +8,27 @@ using System.IO;
 using System.Management;
 using System.Text;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 using AmdgpuWddm;
 
 namespace AmdgpuWddmControl
 {
     public static class NagiUsbActions
     {
+        const string ReleaseRegistrySubKey = @"SOFTWARE\amdgpu-wddm\Release";
+
+        static string ReadReleaseRegistryValue(string valueName)
+        {
+            try
+            {
+                using (var key = Registry.LocalMachine.OpenSubKey(ReleaseRegistrySubKey))
+                {
+                    return key == null ? null : key.GetValue(valueName) as string;
+                }
+            }
+            catch (Exception) { return null; }
+        }
+
         public static List<NagiUsbDiskInfo> DiscoverUsbDisks()
         {
             var list = new List<NagiUsbDiskInfo>();
@@ -43,7 +58,7 @@ namespace AmdgpuWddmControl
                     foreach (ManagementObject d in dc)
                     {
                         uint busCode = Convert.ToUInt32(d["BusType"] ?? 0u, CultureInfo.InvariantCulture);
-                        if (busCode != 7u) continue; // BusType == USB only
+                        if (busCode != 7u) continue;
                         int num = Convert.ToInt32(d["Number"], CultureInfo.InvariantCulture);
                         uint styleCode = Convert.ToUInt32(d["PartitionStyle"] ?? 0u, CultureInfo.InvariantCulture);
                         list.Add(new NagiUsbDiskInfo
@@ -69,20 +84,32 @@ namespace AmdgpuWddmControl
             return list;
         }
 
+        // BLOCKER-4: Check HKLM\SOFTWARE\amdgpu-wddm\Release\InstallRoot\efi (safe across InstallRoot\control -> apps\<ver> junction),
+        // then relative ..\efi and .\efi fallbacks.
         public static string FindBundledEfiKitDir()
         {
-            string[] candidates =
-            {
-                Path.GetFullPath(Path.Combine(Program.AppDirectory, "..", "efi")),
-                Path.Combine(Program.AppDirectory, "efi")
-            };
-            for (int i = 0; i < candidates.Length; i++)
+            var candidates = new List<string>();
+            string installRoot = ReadReleaseRegistryValue("InstallRoot");
+            if (!string.IsNullOrWhiteSpace(installRoot))
+                candidates.Add(Path.Combine(installRoot, "efi"));
+            candidates.Add(Path.GetFullPath(Path.Combine(Program.AppDirectory, "..", "efi")));
+            candidates.Add(Path.GetFullPath(Path.Combine(Program.AppDirectory, "..", "..", "efi")));
+            candidates.Add(Path.Combine(Program.AppDirectory, "efi"));
+
+            for (int i = 0; i < candidates.Count; i++)
                 if (File.Exists(Path.Combine(candidates[i], EfiStageConstants.StageFileName))) return candidates[i];
             return null;
         }
 
+        // BLOCKER-4: Check HKLM\SOFTWARE\amdgpu-wddm\Release\RepairSetup (written by install.ps1) first, then ..\setup.exe.
         public static string FindBundledPackageDir()
         {
+            string repairSetup = ReadReleaseRegistryValue("RepairSetup");
+            if (!string.IsNullOrWhiteSpace(repairSetup) && File.Exists(repairSetup))
+            {
+                string dir = Path.GetDirectoryName(repairSetup);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) return dir;
+            }
             string parent = Path.GetFullPath(Path.Combine(Program.AppDirectory, ".."));
             if (File.Exists(Path.Combine(parent, "setup.exe"))) return parent;
             return null;
@@ -116,8 +143,7 @@ namespace AmdgpuWddmControl
 
         static string QuoteArg(string s)
         {
-            if (string.IsNullOrEmpty(s)) return "\"\"";
-            return "\"" + s.Replace("\"", "\\\"") + "\"";
+            return NagiUsbControl.QuoteWin32Arg(s);
         }
 
         static int RunPowerShellBuilder(string scriptPath, List<string> psArgs, out string output)
@@ -200,12 +226,17 @@ namespace AmdgpuWddmControl
                         {
                             var edMap = arr[i] as Dictionary<string, object>;
                             if (edMap == null) continue;
+                            object edIdObj;
+                            string edId = edMap.TryGetValue("EditionId", out edIdObj) && edIdObj != null
+                                ? Convert.ToString(edIdObj, CultureInfo.InvariantCulture) : "";
+                            string ver = Convert.ToString(edMap["Version"] ?? "", CultureInfo.InvariantCulture);
                             info.Editions.Add(new NagiUsbEditionInfo
                             {
                                 Index = Convert.ToInt32(edMap["Index"], CultureInfo.InvariantCulture),
                                 Name = Convert.ToString(edMap["Name"] ?? "", CultureInfo.InvariantCulture),
-                                Version = Convert.ToString(edMap["Version"] ?? "", CultureInfo.InvariantCulture),
-                                BuildNumber = NagiUsbEditionPolicy.ParseBuildNumber(Convert.ToString(edMap["Version"] ?? "", CultureInfo.InvariantCulture)),
+                                EditionId = edId,
+                                Version = ver,
+                                BuildNumber = NagiUsbEditionPolicy.ParseBuildNumber(ver),
                                 CksSupported = Convert.ToBoolean(edMap["CksSupported"], CultureInfo.InvariantCulture),
                                 RefusalReason = Convert.ToString(edMap["RefusalReason"] ?? "", CultureInfo.InvariantCulture)
                             });
@@ -268,13 +299,13 @@ namespace AmdgpuWddmControl
                 }
                 if (!req.DryRun && !req.ConfirmErase)
                 {
-                    WriteOut(req.OutFile, "refused: --confirm-erase is required for live USB build");
+                    WriteOut(req.OutFile, "{\"Ok\":false,\"RefusalCode\":\"confirm-required\"}");
                     return 3;
                 }
                 string script = FindBuilderScript();
                 if (string.IsNullOrEmpty(script))
                 {
-                    WriteOut(req.OutFile, "refused: New-NagiUsb.ps1 builder script not found");
+                    WriteOut(req.OutFile, "{\"Ok\":false,\"RefusalCode\":\"winpe-missing\"}");
                     return 1;
                 }
                 string efiKit = string.IsNullOrEmpty(req.EfiKitDir) ? FindBundledEfiKitDir() : req.EfiKitDir;
@@ -284,18 +315,25 @@ namespace AmdgpuWddmControl
                 var psArgs = new List<string>
                 {
                     "-IsoPath", QuoteArg(req.IsoPath),
-                    "-DiskNumber", req.DiskNumber.Value.ToString(CultureInfo.InvariantCulture)
+                    "-DiskNumber", req.DiskNumber.Value.ToString(CultureInfo.InvariantCulture),
+                    "-Version", QuoteArg(Program.VersionText)
                 };
                 if (!string.IsNullOrEmpty(efiKit)) { psArgs.Add("-EfiKitDir"); psArgs.Add(QuoteArg(efiKit)); }
                 if (!string.IsNullOrEmpty(pkgDir)) { psArgs.Add("-PackageDir"); psArgs.Add(QuoteArg(pkgDir)); }
                 if (!string.IsNullOrEmpty(winPe)) { psArgs.Add("-WinPeExe"); psArgs.Add(QuoteArg(winPe)); }
+                if (!string.IsNullOrEmpty(req.ExpectedUniqueId)) { psArgs.Add("-ExpectedUniqueId"); psArgs.Add(QuoteArg(req.ExpectedUniqueId)); }
+                if (!string.IsNullOrEmpty(req.ExpectedSerial)) { psArgs.Add("-ExpectedSerial"); psArgs.Add(QuoteArg(req.ExpectedSerial)); }
+                if (req.ExpectedSizeBytes > 0UL) { psArgs.Add("-ExpectedSizeBytes"); psArgs.Add(req.ExpectedSizeBytes.ToString(CultureInfo.InvariantCulture)); }
+                if (!string.IsNullOrEmpty(req.ExpectedFriendlyName)) { psArgs.Add("-ExpectedFriendlyName"); psArgs.Add(QuoteArg(req.ExpectedFriendlyName)); }
+                if (!string.IsNullOrEmpty(req.OutFile)) { psArgs.Add("-JsonOut"); psArgs.Add(QuoteArg(req.OutFile)); }
                 if (req.AllowLargeUsb) psArgs.Add("-AllowLargeUsb");
                 if (req.DryRun) psArgs.Add("-DryRun");
                 if (req.ConfirmErase) psArgs.Add("-ConfirmErase");
 
                 string output;
                 int code = RunPowerShellBuilder(script, psArgs, out output);
-                WriteOut(req.OutFile, output);
+                if (string.IsNullOrEmpty(req.OutFile)) Console.WriteLine(output);
+                else if (!File.Exists(req.OutFile)) WriteOut(req.OutFile, "{\"Ok\":false,\"RefusalCode\":\"unknown\"}");
                 return code;
             }
             return 2;

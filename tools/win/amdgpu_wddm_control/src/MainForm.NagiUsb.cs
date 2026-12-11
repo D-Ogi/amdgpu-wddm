@@ -1,10 +1,10 @@
 // Driver page card and modal dialog for the Windows 11 Installer USB builder (docs/design/nagi-usb-installer.md).
-// Launches elevated --nagi-usb build after preflight validation and explicit two-step erase confirmation.
+// Launches elevated --nagi-usb build with cross-UAC disk identity pinning and explicit two-step erase confirmation.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using AmdgpuWddm;
@@ -42,7 +42,7 @@ namespace AmdgpuWddmControl
         readonly ComboBox _usbCombo;
         readonly Label _statusLabel;
         readonly CheckBox _eraseAck;
-        readonly Button _browseBtn, _refreshBtn, _buildBtn;
+        readonly Button _browseBtn, _refreshBtn, _closeBtn, _buildBtn;
 
         List<NagiUsbDiskInfo> _disks = new List<NagiUsbDiskInfo>();
         NagiUsbIsoInfo _isoInfo;
@@ -108,14 +108,14 @@ namespace AmdgpuWddmControl
             _eraseAck.CheckedChanged += (s, e) => UpdateBuildEnabled();
             Body.Controls.Add(_eraseAck);
 
-            var closeBtn = Add(Strings.T("ui.cancel"), DialogResult.Cancel);
+            _closeBtn = Add(Strings.T("ui.cancel"), DialogResult.Cancel);
             _buildBtn = Ui.Button(Strings.T("usb.btn.create"), (s, e) => StartUsbBuild(), true);
             _buildBtn.Margin = Theme.Pad(10, 0, 0, 0);
             _buildBtn.Enabled = false;
             Buttons.Controls.Add(_buildBtn);
 
-            CancelButton = closeBtn;
-            ActiveControl = closeBtn;
+            CancelButton = _closeBtn;
+            ActiveControl = _closeBtn;
 
             if (_sample)
             {
@@ -131,6 +131,19 @@ namespace AmdgpuWddmControl
         }
 
         internal static Form Sample() { return new NagiUsbDialog(true); }
+
+        // SHOULD-FIX-4: Never allow closing the dialog while an active USB inspection or write is running.
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_busy)
+            {
+                e.Cancel = true;
+                _statusLabel.ForeColor = Theme.Warn;
+                _statusLabel.Text = Strings.T("usb.busy.close-blocked");
+                return;
+            }
+            base.OnFormClosing(e);
+        }
 
         void PopulateDiskCombo()
         {
@@ -205,9 +218,8 @@ namespace AmdgpuWddmControl
                 }
                 else
                 {
-                    string err = t.Status == TaskStatus.RanToCompletion ? t.Result.Value : Strings.T("usb.preflight.unknown-error");
                     _statusLabel.ForeColor = Theme.Warn;
-                    _statusLabel.Text = Strings.T("usb.preflight.blocked", err ?? Strings.T("usb.preflight.unknown-error"));
+                    _statusLabel.Text = Strings.T("usb.preflight.blocked", Strings.T("usb.preflight.unknown-error"));
                     UpdateBuildEnabled();
                 }
             }, TaskScheduler.FromCurrentSynchronizationContext());
@@ -236,6 +248,7 @@ namespace AmdgpuWddmControl
         {
             _browseBtn.Enabled = !_busy;
             _refreshBtn.Enabled = !_busy;
+            _closeBtn.Enabled = !_busy;
             _usbCombo.Enabled = !_busy && _disks != null && _disks.Count > 0;
             _eraseAck.Enabled = !_busy;
             _buildBtn.Enabled = !_sample && !_busy && _preflight != null && _preflight.Ok && _eraseAck.Checked;
@@ -254,6 +267,7 @@ namespace AmdgpuWddmControl
             plan.Notes.Add(Strings.T("usb.confirm.note"));
             if (!ConfirmDialog.Ask(this, plan, null)) return;
 
+            string tempOut = Path.Combine(Path.GetTempPath(), "nagi-usb-build-" + Guid.NewGuid().ToString("N") + ".json");
             var req = new NagiUsbCliRequest
             {
                 Verb = "build",
@@ -262,6 +276,11 @@ namespace AmdgpuWddmControl
                 EfiKitDir = _efiKitDir,
                 PackageDir = NagiUsbActions.FindBundledPackageDir(),
                 WinPeExe = NagiUsbActions.FindBundledWinPeExe(),
+                ExpectedUniqueId = disk.UniqueId,
+                ExpectedSerial = disk.SerialNumber,
+                ExpectedSizeBytes = disk.SizeBytes,
+                ExpectedFriendlyName = disk.FriendlyName,
+                OutFile = tempOut,
                 ConfirmErase = true
             };
             string[] cliArgs = NagiUsbControl.BuildElevatedArgs(req);
@@ -271,11 +290,26 @@ namespace AmdgpuWddmControl
             _statusLabel.Text = Strings.T("usb.building");
             UpdateBuildEnabled();
 
-            Task.Run(() => Crash.Watched("Nagi USB build", () => Program.RunElevatedCode(cliArgs))).ContinueWith(t =>
+            Task.Run(() => Crash.Watched("Nagi USB build", () =>
+            {
+                int code = Program.RunElevatedCode(cliArgs);
+                string outJson = null;
+                try
+                {
+                    if (File.Exists(tempOut)) outJson = File.ReadAllText(tempOut, Encoding.UTF8);
+                }
+                catch (Exception) { }
+                finally
+                {
+                    try { if (File.Exists(tempOut)) File.Delete(tempOut); } catch (Exception) { }
+                }
+                return new KeyValuePair<int, string>(code, outJson);
+            })).ContinueWith(t =>
             {
                 if (IsDisposed || Disposing) return;
                 _busy = false;
-                int code = t.Status == TaskStatus.RanToCompletion ? t.Result : 1;
+                int code = t.Status == TaskStatus.RanToCompletion ? t.Result.Key : 1;
+                string outJson = t.Status == TaskStatus.RanToCompletion ? t.Result.Value : null;
                 if (code == 0)
                 {
                     _statusLabel.ForeColor = Theme.Good;
@@ -289,8 +323,13 @@ namespace AmdgpuWddmControl
                 }
                 else
                 {
+                    bool parsedOk;
+                    string refusalCode;
                     _statusLabel.ForeColor = Theme.Warn;
-                    _statusLabel.Text = Strings.T("usb.failed");
+                    if (NagiUsbControl.TryParseBuildOutJson(outJson, out parsedOk, out refusalCode) && !string.IsNullOrWhiteSpace(refusalCode))
+                        _statusLabel.Text = Strings.T("usb.preflight.blocked", NagiUsbControl.FormatRefusalText(refusalCode));
+                    else
+                        _statusLabel.Text = Strings.T("usb.failed");
                 }
                 UpdateBuildEnabled();
             }, TaskScheduler.FromCurrentSynchronizationContext());
