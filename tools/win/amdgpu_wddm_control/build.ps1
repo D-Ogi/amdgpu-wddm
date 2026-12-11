@@ -310,6 +310,7 @@ if ($LASTEXITCODE -ne 0) { throw 'nagi-winpe.exe build failed' }
 $nagiUsbOutput = Join-Path $Out 'nagi-usb'
 New-Item -ItemType Directory -Force -Path $nagiUsbOutput | Out-Null
 Copy-Item -LiteralPath (Join-Path $nagiWinPeObj 'nagi-winpe.exe') -Destination (Join-Path $nagiUsbOutput 'nagi-winpe.exe') -Force
+Copy-Item -LiteralPath (Join-Path $nagiWinPeObj 'nagi-winpe.pdb') -Destination (Join-Path $nagiUsbOutput 'nagi-winpe.pdb') -Force
 Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\winpe\winpe-launch.cmd') -Destination (Join-Path $nagiUsbOutput 'winpe-launch.cmd') -Force
 Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\New-NagiUsb.ps1') -Destination (Join-Path $nagiUsbOutput 'New-NagiUsb.ps1') -Force
 Copy-Item -LiteralPath (Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs') -Destination (Join-Path $nagiUsbOutput 'NagiUsb.cs') -Force
@@ -323,7 +324,9 @@ if (-not $Lab) {
     New-Item -ItemType Directory -Force $gateDir | Out-Null
     Get-ChildItem $Out -File | Where-Object { $_.Name -ne 'amdgpu_wddm_control.exe' } | Copy-Item -Destination $gateDir
     Copy-Item -Recurse $systemTuningOutput $gateDir
-    Copy-Item -Recurse $nagiUsbOutput $gateDir
+    $gateNagiUsb = Join-Path $gateDir 'nagi-usb'
+    New-Item -ItemType Directory -Force -Path $gateNagiUsb | Out-Null
+    Get-ChildItem -LiteralPath $nagiUsbOutput -File | Where-Object { $_.Extension -ne '.pdb' } | Copy-Item -Destination $gateNagiUsb
     $app = Join-Path $gateDir 'amdgpu_wddm_control.exe'
     & $csc /nologo /noconfig /nostdlib+ @refs /target:winexe /platform:x64 /optimize+ /warnaserror+ /langversion:7.3 /deterministic+ `
         /define:AMDGPU_WDDM_LAB_FLAVOUR "/win32manifest:$here\app.manifest" "/win32icon:$icon" "/out:$app" @resources @appSources

@@ -381,6 +381,10 @@ $nagiUsbRows = @()
 if (Test-Path -LiteralPath (Join-Path $pkg 'payload\control')) {
     $nagiUsbDest = Join-Path $pkg 'payload\control\nagi-usb'
     [void][IO.Directory]::CreateDirectory($nagiUsbDest)
+    $existingSourcePaths = @{}
+    foreach ($sf in $sources.files) {
+        $existingSourcePaths[(([string]$sf.path) -replace '\\', '/').ToLowerInvariant()] = $true
+    }
     $nagiUsbTextSources = @(
         @{ src = (Join-Path $repo 'tools\win\nagi-usb\New-NagiUsb.ps1'); name = 'New-NagiUsb.ps1' },
         @{ src = (Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs'); name = 'NagiUsb.cs' },
@@ -388,15 +392,24 @@ if (Test-Path -LiteralPath (Join-Path $pkg 'payload\control')) {
         @{ src = (Join-Path $repo 'tools\win\nagi-usb\winpe\winpe-launch.cmd'); name = 'winpe-launch.cmd' }
     )
     foreach ($nu in $nagiUsbTextSources) {
-        Copy-Item -LiteralPath $nu.src -Destination (Join-Path $nagiUsbDest $nu.name) -Force
-        $nagiUsbRows += [pscustomobject]@{ component = 'control'; path = "payload/control/nagi-usb/$($nu.name)" }
+        $relPath = "payload/control/nagi-usb/$($nu.name)"
+        if (-not $existingSourcePaths.ContainsKey($relPath.ToLowerInvariant())) {
+            Copy-Item -LiteralPath $nu.src -Destination (Join-Path $nagiUsbDest $nu.name) -Force
+            $nagiUsbRows += [pscustomobject]@{ component = 'control'; path = $relPath }
+        }
     }
-    $ctrlEntry = @($sources.files | Where-Object { $_.component -eq 'control' -and $_.path -like '*amdgpu_wddm_control.exe' } | Select-Object -First 1)
-    if ($ctrlEntry.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace([string]$ctrlEntry[0].source)) {
-        $winPeCandidate = Join-Path (Split-Path -Parent ([string]$ctrlEntry[0].source)) 'nagi-usb\nagi-winpe.exe'
-        if (Test-Path -LiteralPath $winPeCandidate -PathType Leaf) {
-            Copy-Item -LiteralPath $winPeCandidate -Destination (Join-Path $nagiUsbDest 'nagi-winpe.exe') -Force
-            $nagiUsbRows += [pscustomobject]@{ component = 'control'; path = 'payload/control/nagi-usb/nagi-winpe.exe' }
+    # When payload/control/nagi-usb/nagi-winpe.exe is registered in release-sources.json, the source loop above
+    # already copied and hashed it (required by package-identity.ps1 and symbols.py). Only fall back when absent.
+    $winPeRelPath = 'payload/control/nagi-usb/nagi-winpe.exe'
+    if (-not $existingSourcePaths.ContainsKey($winPeRelPath)) {
+        $ctrlEntry = @($sources.files | Where-Object { $_.component -eq 'control' -and $_.path -like '*amdgpu_wddm_control.exe' } | Select-Object -First 1)
+        if ($ctrlEntry.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace([string]$ctrlEntry[0].source)) {
+            $ctrlSourceAbs = Join-Path $Root (([string]$ctrlEntry[0].source) -replace '/', '\')
+            $winPeCandidate = Join-Path (Split-Path -Parent $ctrlSourceAbs) 'nagi-usb\nagi-winpe.exe'
+            if (Test-Path -LiteralPath $winPeCandidate -PathType Leaf) {
+                Copy-Item -LiteralPath $winPeCandidate -Destination (Join-Path $nagiUsbDest 'nagi-winpe.exe') -Force
+                $nagiUsbRows += [pscustomobject]@{ component = 'control'; path = $winPeRelPath }
+            }
         }
     }
 }
