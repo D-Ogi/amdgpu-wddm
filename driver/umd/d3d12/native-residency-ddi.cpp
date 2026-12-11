@@ -239,17 +239,23 @@ void native_debug_allocation_info(Device& device,D3D12DDI_HANDLE_AND_TYPE object
     DebugAllocationInfoResolver resolve,void* cookie) noexcept {
     engine_ddi::ObjectDebugAllocationInfo info{};
     const bool ok=!device.lost.load() && resolve && resolve(cookie,object,&info)==S_OK;
-    const bool emit_va=ok && info.has_va;
-    const bool emit_kmt=ok && info.has_kmt;
+    const UINT total_va=ok?std::min<UINT>(info.va_count,engine_ddi::kMaxDebugAllocations):0u;
+    const UINT total_kmt=ok?std::min<UINT>(info.kmt_count,engine_ddi::kMaxDebugAllocations):0u;
     if(va_count){
-        if(va_infos && *va_count>=1 && emit_va)
-            va_infos[0]={0u,info.va_start,info.va_end};
-        *va_count=emit_va?1u:0u;
+        if(va_infos){
+            const UINT write=std::min(*va_count,total_va);
+            for(UINT i=0;i<write;++i)
+                va_infos[i]={0u,info.va[i].start,info.va[i].end};
+        }
+        *va_count=total_va;
     }
     if(kmt_count){
-        if(kmt_infos && *kmt_count>=1 && emit_kmt)
-            kmt_infos[0]={0u,info.kmt_allocation,info.kmt_offset,info.kmt_size};
-        *kmt_count=emit_kmt?1u:0u;
+        if(kmt_infos){
+            const UINT write=std::min(*kmt_count,total_kmt);
+            for(UINT i=0;i<write;++i)
+                kmt_infos[i]={0u,info.kmt[i].allocation,info.kmt[i].offset,info.kmt[i].size};
+        }
+        *kmt_count=total_kmt;
     }
 }
 HRESULT APIENTRY native_make_resident(D3D12DDI_HDEVICE handle,D3D12DDIARG_MAKERESIDENT_0001* args){

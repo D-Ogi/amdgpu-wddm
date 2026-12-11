@@ -46,13 +46,33 @@ HRESULT APIENTRY create_heap(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_D
     desc.NumDescriptors = args->NumDescriptors;
     desc.Flags = (args->Flags & D3D12DDI_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
                                                                               : D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+    struct CreateCall {
+        ID3D12Device* device;
+        const D3D12_DESCRIPTOR_HEAP_DESC* desc;
+        ID3D12DescriptorHeap** out;
+        static HRESULT APIENTRY run(void* ctx) {
+            auto* call = static_cast<CreateCall*>(ctx);
+            return call->device->CreateDescriptorHeap(call->desc, __uuidof(ID3D12DescriptorHeap),
+                                                      reinterpret_cast<void**>(call->out));
+        }
+    };
     ID3D12DescriptorHeap* heap = nullptr;
-    HRESULT hr = c->device->CreateDescriptorHeap(&desc, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&heap));
+    InternalCapturedAllocation allocs[kMaxDebugAllocations]{};
+    uint32_t alloc_count = 0;
+    const bool shader_visible = (desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0;
+    HRESULT hr = S_OK;
+    if (shader_visible) {
+        CreateCall call{c->device, &desc, &heap};
+        hr = capture_internal_allocations(c, CreateCall::run, &call, allocs, kMaxDebugAllocations, &alloc_count);
+    } else {
+        hr = c->device->CreateDescriptorHeap(&desc, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&heap));
+    }
     if (FAILED(hr)) return hr;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
-    if (desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) gpu = heap->GetGPUDescriptorHandleForHeapStart();
-    new (h.pDrvPrivate) DescriptorHeapRecord{{Tag::DescriptorHeap, 0, heap, c}, desc.Type, desc.NumDescriptors,
-                                             heap->GetCPUDescriptorHandleForHeapStart(), gpu};
+    if (shader_visible) gpu = heap->GetGPUDescriptorHandleForHeapStart();
+    auto* r = new (h.pDrvPrivate) DescriptorHeapRecord{{Tag::DescriptorHeap, 0, heap, c}, desc.Type, desc.NumDescriptors,
+                                                       heap->GetCPUDescriptorHandleForHeapStart(), gpu, alloc_count, {}};
+    for (uint32_t i = 0; i < alloc_count; ++i) r->allocs[i] = allocs[i];
     c->live.fetch_add(1);
     return S_OK;
 }
@@ -67,6 +87,7 @@ void APIENTRY destroy_heap(D3D12DDI_HDEVICE device, D3D12DDI_HDESCRIPTORHEAP h) 
     }
     drain_all(c, Drain::Destroy);
     release_engine(r->h);
+    r->alloc_count = 0;
     poison(r->h);
     c->live.fetch_sub(1);
 }

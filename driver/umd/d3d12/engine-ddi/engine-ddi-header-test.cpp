@@ -161,13 +161,31 @@ static_assert(std::is_same_v<decltype(&engine_ddi::destroy_engine_queue),
 static_assert(std::is_same_v<decltype(&engine_ddi::object_allocation),
                              HRESULT (*)(engine_ddi::DeviceContext*, D3D12DDI_HANDLE_AND_TYPE, D3DKMT_HANDLE*) noexcept>,
               "object_allocation");
+static_assert(engine_ddi::kMaxDebugAllocations == 4u, "kMaxDebugAllocations");
+static_assert(std::is_standard_layout_v<engine_ddi::DebugVaAllocation> &&
+                  std::is_trivially_copyable_v<engine_ddi::DebugVaAllocation> &&
+                  sizeof(engine_ddi::DebugVaAllocation) == 16,
+              "DebugVaAllocation layout");
+static_assert(std::is_standard_layout_v<engine_ddi::DebugKmtAllocation> &&
+                  std::is_trivially_copyable_v<engine_ddi::DebugKmtAllocation> &&
+                  sizeof(engine_ddi::DebugKmtAllocation) == 24,
+              "DebugKmtAllocation layout");
+static_assert(std::is_standard_layout_v<engine_ddi::InternalCapturedAllocation> &&
+                  std::is_trivially_copyable_v<engine_ddi::InternalCapturedAllocation> &&
+                  sizeof(engine_ddi::InternalCapturedAllocation) == 24,
+              "InternalCapturedAllocation layout");
 static_assert(std::is_standard_layout_v<engine_ddi::ObjectDebugAllocationInfo> &&
-                  std::is_trivially_copyable_v<engine_ddi::ObjectDebugAllocationInfo>,
+                  std::is_trivially_copyable_v<engine_ddi::ObjectDebugAllocationInfo> &&
+                  sizeof(engine_ddi::ObjectDebugAllocationInfo) == 168,
               "ObjectDebugAllocationInfo layout");
 static_assert(std::is_same_v<decltype(&engine_ddi::object_debug_allocation_info),
                              HRESULT (*)(engine_ddi::DeviceContext*, D3D12DDI_HANDLE_AND_TYPE,
                                          engine_ddi::ObjectDebugAllocationInfo*) noexcept>,
               "object_debug_allocation_info");
+static_assert(std::is_same_v<decltype(&engine_ddi::set_internal_allocation_capture_hook),
+                             HRESULT (*)(engine_ddi::DeviceContext*, engine_ddi::InternalAllocationCaptureHook,
+                                         void*) noexcept>,
+              "set_internal_allocation_capture_hook");
 // Tiled resources, added within r3: the engine parts of the shell's queue slots Q3 and Q4 take the EngineQueue and
 // then exactly the rest of the slot's arguments (PFND3D12DDI_UPDATETILEMAPPINGS, PFND3D12DDI_COPYTILEMAPPINGS).
 static_assert(std::is_same_v<decltype(&engine_ddi::update_tile_mappings),

@@ -218,11 +218,12 @@ void test_tiled(Env& env) {
         device.context, D3D12DDI_HANDLE_AND_TYPE{buffer.resource, D3D12DDI_HT_0012_RESOURCE}, &dbg_rbuf);
     const HRESULT hr_drt = engine_ddi::object_debug_allocation_info(
         device.context, D3D12DDI_HANDLE_AND_TYPE{texture.resource, D3D12DDI_HT_0012_RESOURCE}, &dbg_rtex);
-    checkf(hr_drb == S_OK && dbg_rbuf.has_va && dbg_rbuf.va_start == va && dbg_rbuf.va_end == va + uint64_t{4} * kTile &&
-               !dbg_rbuf.has_kmt && hr_drt == S_FALSE && !dbg_rtex.has_va && !dbg_rtex.has_kmt,
+    checkf(hr_drb == S_OK && dbg_rbuf.va_count == 1 && dbg_rbuf.va[0].start == va &&
+               dbg_rbuf.va[0].end == va + uint64_t{4} * kTile && dbg_rbuf.kmt_count == 0 && hr_drt == S_FALSE &&
+               dbg_rtex.va_count == 0 && dbg_rtex.kmt_count == 0,
            "tiled: object_debug_allocation_info gives reserved buffer VA [%llx, %llx) with no KMT, and reserved "
            "texture neither",
-           static_cast<unsigned long long>(dbg_rbuf.va_start), static_cast<unsigned long long>(dbg_rbuf.va_end));
+           static_cast<unsigned long long>(dbg_rbuf.va[0].start), static_cast<unsigned long long>(dbg_rbuf.va[0].end));
     UINT levels = 0;
     env.core.pfnCheckMultisampleQualityLevels(device.h(), DXGI_FORMAT_R32_UINT, 1,
                                               D3D12DDI_MULTISAMPLE_QUALITY_LEVEL_FLAG_TILED_RESOURCE, &levels);

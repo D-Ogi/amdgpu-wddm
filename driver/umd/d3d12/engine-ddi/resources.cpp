@@ -4885,20 +4885,31 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
     if (!out) return E_INVALIDARG;
     *out = {};
     if (!c) return E_INVALIDARG;
-    const auto fill_backing = [out](const Backing* b) noexcept -> HRESULT {
+    const auto add_va = [out](D3DGPU_VIRTUAL_ADDRESS start, uint64_t size) noexcept {
+        if (out->va_count < kMaxDebugAllocations && start != 0 && size > 0 && size <= UINT64_MAX - start) {
+            out->va[out->va_count++] = {start, start + size};
+        }
+    };
+    const auto add_kmt = [out](D3DKMT_HANDLE allocation, uint64_t offset, uint64_t size) noexcept {
+        if (out->kmt_count < kMaxDebugAllocations && allocation != 0) {
+            out->kmt[out->kmt_count++] = {allocation, 0u, offset, size};
+        }
+    };
+    const auto fill_backing = [&](const Backing* b) noexcept -> HRESULT {
         if (!b) return E_INVALIDARG;
         if (!b->imported || b->memory.allocation == 0) return S_FALSE;
-        out->has_kmt = true;
-        out->kmt_allocation = b->memory.allocation;
-        out->kmt_offset = 0;
-        out->kmt_size = b->memory.byte_size;
-        if (b->memory.gpu_va != 0 && b->memory.byte_size > 0 &&
-            b->memory.byte_size <= UINT64_MAX - b->memory.gpu_va) {
-            out->has_va = true;
-            out->va_start = b->memory.gpu_va;
-            out->va_end = b->memory.gpu_va + b->memory.byte_size;
-        }
+        add_kmt(b->memory.allocation, 0, b->memory.byte_size);
+        add_va(b->memory.gpu_va, b->memory.byte_size);
         return S_OK;
+    };
+    const auto fill_internal = [&](const InternalCapturedAllocation* allocs, uint32_t count) noexcept -> HRESULT {
+        const uint32_t n = std::min(count, kMaxDebugAllocations);
+        for (uint32_t i = 0; i < n; ++i) {
+            const auto& a = allocs[i];
+            add_kmt(a.allocation, 0, a.byte_size);
+            add_va(a.gpu_va, a.byte_size);
+        }
+        return (out->kmt_count > 0 || out->va_count > 0) ? S_OK : S_FALSE;
     };
     switch (object.Type) {
     case D3D12DDI_HT_HEAP: {
@@ -4921,12 +4932,8 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
                 r->offset <= UINT64_MAX - b->memory.gpu_va) {
                 const uint64_t size = std::min(r->alloc_size, b->memory.byte_size - r->offset);
                 const D3DGPU_VIRTUAL_ADDRESS start = b->memory.gpu_va + r->offset;
-                if (size > 0 && size <= UINT64_MAX - start) {
-                    out->has_va = true;
-                    out->va_start = start;
-                    out->va_end = start + size;
-                    return S_OK;
-                }
+                add_va(start, size);
+                if (out->va_count > 0) return S_OK;
             }
             return S_FALSE;
         }
@@ -4934,17 +4941,23 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
             if (r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && r->h.engine && r->alloc_size > 0) {
                 const D3DGPU_VIRTUAL_ADDRESS va =
                     static_cast<ID3D12Resource*>(r->h.engine)->GetGPUVirtualAddress();
-                if (va != 0 && r->alloc_size <= UINT64_MAX - va) {
-                    out->has_va = true;
-                    out->va_start = va;
-                    out->va_end = va + r->alloc_size;
-                    return S_OK;
-                }
+                add_va(va, r->alloc_size);
+                if (out->va_count > 0) return S_OK;
             }
             return S_FALSE;
         default:
             return E_INVALIDARG;
         }
+    }
+    case D3D12DDI_HT_DESCRIPTOR_HEAP: {
+        auto* dh = record_of<DescriptorHeapRecord>(object.Handle, Tag::DescriptorHeap, c);
+        if (!dh) return E_INVALIDARG;
+        return fill_internal(dh->allocs, dh->alloc_count);
+    }
+    case D3D12DDI_HT_QUERY_HEAP: {
+        auto* qh = record_of<QueryHeapRecord>(object.Handle, Tag::QueryHeap, c);
+        if (!qh) return E_INVALIDARG;
+        return fill_internal(qh->allocs, qh->alloc_count);
     }
     default:
         return S_FALSE;

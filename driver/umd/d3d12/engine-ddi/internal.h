@@ -284,6 +284,10 @@ public:
     bool omm = false;
     // BD-223 R1: the shell's multiplane-overlay format rule (set_overlay_format_hook); null adds nothing.
     OverlayFormatHook overlay_format = nullptr;
+    // BD-455: the shell's synchronous internal allocation capture hook (set_internal_allocation_capture_hook);
+    // null invokes the body directly with zero captured allocations.
+    InternalAllocationCaptureHook internal_alloc_capture = nullptr;
+    void* internal_alloc_capture_ctx = nullptr;
     // The engine device reports work graphs tier 1.0 (OPTIONS21; vkd3d-proton device.c,
     // d3d12_device_supports_workgraphs): the caps answer forwards it and the state object slot admits a work graph
     // (work-graphs.cpp). Set at the context's creation.
@@ -611,12 +615,29 @@ bool cancel_initialization(DeviceContext* context, ResourceRecord* resource) noe
 HRESULT flush_initializations(DeviceContext* context, EngineQueue* queue, uint64_t* value) noexcept;
 void release_initialization(DeviceContext* context) noexcept;       // context destroy: the internal objects
 
+// Runs body(body_ctx), wrapped in the device context's optional internal allocation capture hook (BD-455).
+// When no hook is installed, invokes body directly with *out_count = 0.
+inline HRESULT capture_internal_allocations(DeviceContext* c, InternalAllocationCaptureBody body, void* body_ctx,
+                                            InternalCapturedAllocation* out, uint32_t capacity,
+                                            uint32_t* out_count) noexcept {
+    if (out_count) *out_count = 0;
+    if (!c || !body) return E_INVALIDARG;
+    if (!c->internal_alloc_capture) return body(body_ctx);
+    uint32_t count = 0;
+    const uint32_t cap = out ? capacity : 0u;
+    const HRESULT hr = c->internal_alloc_capture(c->internal_alloc_capture_ctx, body, body_ctx, out, cap, &count);
+    if (SUCCEEDED(hr) && out_count) *out_count = count > cap ? cap : count;
+    return hr;
+}
+
 struct DescriptorHeapRecord {
     RecordHeader h;                             // engine: ID3D12DescriptorHeap
     D3D12_DESCRIPTOR_HEAP_TYPE type;
     UINT count;
     D3D12_CPU_DESCRIPTOR_HANDLE cpu;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+    uint32_t alloc_count;
+    InternalCapturedAllocation allocs[kMaxDebugAllocations];
 };
 
 // One root parameter as ClearRootArguments needs it (BD-046): its type, and for 32-bit constants their count.
@@ -778,6 +799,8 @@ struct QueryHeapRecord {
     RecordHeader h;                             // engine: ID3D12QueryHeap
     D3D12_QUERY_HEAP_TYPE type;
     UINT count;
+    uint32_t alloc_count;
+    InternalCapturedAllocation allocs[kMaxDebugAllocations];
 };
 
 struct CommandSignatureRecord {

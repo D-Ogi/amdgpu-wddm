@@ -96,6 +96,205 @@ static HRESULT APIENTRY reuse_free(HANDLE device,const D3DDDICB_FREEGPUVIRTUALAD
  if(auto other=std::exchange(during_free,nullptr)){std::thread worker(other);worker.join();}
  return S_OK;
 }
+// BD-455: AllocationCaptureScope captures real WDDM internal allocations created and mapped on the
+// calling thread for a specific HostedDispatch, drops allocations destroyed during VRAM->GTT retry,
+// clears VA on FreeGpuVirtualAddress, isolates concurrent threads and mismatched targets, clamps at
+// capacity without overrun, and saves/restores across nested scopes.
+static std::atomic<D3DKMT_HANDLE> cap_next_handle{500};
+static std::atomic<UINT64> cap_next_va{UINT64_C(0x600000000)};
+static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
+ struct FakeRuntime {
+  static HRESULT APIENTRY alloc(D3D12DDI_HRTDEVICE device,D3D12DDICB_ALLOCATE_0022* a){
+   assert(device.handle==device_handle && a->NumAllocations==1);
+   a->pAllocationInfo->hAllocation=cap_next_handle.fetch_add(1);
+   return S_OK;
+  }
+  static HRESULT APIENTRY dealloc(D3D12DDI_HRTDEVICE device,const D3D12DDICB_DEALLOCATE_0022* a){
+   assert(device.handle==device_handle && a->NumAllocations==1 && a->HandleList && a->HandleList[0]);
+   return S_OK;
+  }
+  static HRESULT APIENTRY map(HANDLE device,D3DDDI_MAPGPUVIRTUALADDRESS* a){
+   assert(device==device_handle && a->hPagingQueue==9 && a->hAllocation);
+   a->VirtualAddress=cap_next_va.fetch_add(UINT64_C(0x100000));
+   a->PagingFenceValue=7;
+   return E_PENDING;
+  }
+  static HRESULT APIENTRY unmap(HANDLE device,const D3DDDICB_FREEGPUVIRTUALADDRESS* a){
+   assert(device==device_handle && a->BaseAddress && a->Size);
+   return S_OK;
+  }
+ };
+ D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 cap_um{};
+ cap_um.pfnAllocateCb=FakeRuntime::alloc;
+ cap_um.pfnDeallocateCb=FakeRuntime::dealloc;
+ cap_um.pfnSetErrorCb=removed;
+ D3DDDI_DEVICECALLBACKS cap_kt{};
+ cap_kt.pfnCreatePagingQueueCb=paging_create;
+ cap_kt.pfnDestroyPagingQueueCb=paging_destroy;
+ cap_kt.pfnMapGpuVirtualAddressCb=FakeRuntime::map;
+ cap_kt.pfnFreeGpuVirtualAddressCb=FakeRuntime::unmap;
+
+ HostedDispatch d1(domain,{device_handle},cap_um,cap_kt);
+ HostedDispatch d2(domain,{device_handle},cap_um,cap_kt);
+ bc250_host_paging pg1{},pg2{};
+ assert(HostedDispatch::dispatch(&d1,BC250_HOST_CREATE_PAGING,&pg1)==0);
+ assert(HostedDispatch::dispatch(&d2,BC250_HOST_CREATE_PAGING,&pg2)==0);
+
+ auto create_and_map=[&](HostedDispatch& d,UINT64 pages,D3DKMT_HANDLE& out_h,UINT64& out_va) {
+  uint32_t priv=1;
+  D3DDDI_ALLOCATIONINFO2 info{};info.pPrivateDriverData=&priv;info.PrivateDriverDataSize=sizeof(priv);
+  D3DKMT_CREATEALLOCATION ca{};ca.NumAllocations=1;ca.pAllocationInfo2=&info;
+  assert(HostedDispatch::dispatch(&d,BC250_HOST_CreateAllocation2,&ca)==0);
+  out_h=info.hAllocation;assert(out_h!=0);
+  D3DDDI_MAPGPUVIRTUALADDRESS map{};map.hPagingQueue=9;map.hAllocation=out_h;map.SizeInPages=pages;
+  assert(HostedDispatch::dispatch(&d,BC250_HOST_MapGpuVirtualAddress,&map)==0x103);
+  out_va=map.VirtualAddress;assert(out_va!=0);
+ };
+ auto destroy_bo=[&](HostedDispatch& d,D3DKMT_HANDLE h) {
+  D3DKMT_DESTROYALLOCATION2 da{};da.AllocationCount=1;da.phAllocationList=&h;
+  assert(HostedDispatch::dispatch(&d,BC250_HOST_DestroyAllocation2,&da)==0);
+ };
+
+ // (a) Single BO create + map.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=99;
+  D3DKMT_HANDLE h=0;UINT64 va=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   assert(count==0);
+   create_and_map(d1,4,h,va);
+   assert(cap_scope.count()==1);
+  }
+  assert(count==1 && buf[0].handle==h && buf[0].va==va && buf[0].bytes==4*4096ULL);
+  destroy_bo(d1,h);
+ }
+
+ // (b) Multi-BO capture (2 BOs) in creation order.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h1=0,h2=0;UINT64 va1=0,va2=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d1,8,h1,va1);
+   create_and_map(d1,16,h2,va2);
+  }
+  assert(count==2 && buf[0].handle==h1 && buf[0].va==va1 && buf[0].bytes==8*4096ULL);
+  assert(buf[1].handle==h2 && buf[1].va==va2 && buf[1].bytes==16*4096ULL);
+  destroy_bo(d1,h1);destroy_bo(d1,h2);
+ }
+
+ // (c) VRAM->GTT OOM retry: BO1 created + mapped + destroyed, BO2 created + mapped -> only BO2 remains.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h1=0,h2=0;UINT64 va1=0,va2=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d1,2,h1,va1);
+   destroy_bo(d1,h1);
+   create_and_map(d1,6,h2,va2);
+  }
+  assert(count==1 && buf[0].handle==h2 && buf[0].va==va2 && buf[0].bytes==6*4096ULL && buf[1].handle==0);
+  destroy_bo(d1,h2);
+ }
+
+ // (d) FreeGpuVirtualAddress clears VA/bytes of a captured BO while keeping the handle until destroy.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h=0;UINT64 va=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d1,3,h,va);
+   D3DKMT_FREEGPUVIRTUALADDRESS fa{};fa.BaseAddress=va;fa.Size=3*4096ULL;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fa)==0);
+  }
+  assert(count==1 && buf[0].handle==h && buf[0].va==0 && buf[0].bytes==0);
+  destroy_bo(d1,h);
+ }
+
+ // (e) Concurrent thread isolation: another thread's allocation on the SAME HostedDispatch is NOT captured.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h_main=0,h_other=0;UINT64 va_main=0,va_other=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   std::thread other([&] {
+    bc250::umd::RuntimeDomain::Scope other_entered(domain);
+    create_and_map(d1,5,h_other,va_other);
+   });
+   other.join();
+   create_and_map(d1,7,h_main,va_main);
+  }
+  assert(count==1 && buf[0].handle==h_main && buf[0].va==va_main && buf[0].bytes==7*4096ULL);
+  destroy_bo(d1,h_other);destroy_bo(d1,h_main);
+ }
+
+ // (f) Target mismatch isolation: allocation on d2 on the SAME thread is NOT captured by d1's scope.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h1=0,h2=0;UINT64 va1=0,va2=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d2,10,h2,va2);
+   create_and_map(d1,2,h1,va1);
+  }
+  assert(count==1 && buf[0].handle==h1 && buf[0].va==va1 && buf[0].bytes==2*4096ULL);
+  destroy_bo(d1,h1);destroy_bo(d2,h2);
+ }
+
+ // (g) Capacity clamp (>4 allocations) does not overrun sentinel past capacity.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations+1]{};
+  buf[HostedDispatch::kMaxCapturedAllocations]={0xCAFEBABEu,0x1111,0x2222};
+  uint32_t count=0;
+  D3DKMT_HANDLE hs[5]{};UINT64 vas[5]{};
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   for(int i=0;i<5;++i)create_and_map(d1,1,hs[i],vas[i]);
+  }
+  assert(count==HostedDispatch::kMaxCapturedAllocations);
+  for(uint32_t i=0;i<HostedDispatch::kMaxCapturedAllocations;++i)
+   assert(buf[i].handle==hs[i] && buf[i].va==vas[i] && buf[i].bytes==4096ULL);
+  assert(buf[HostedDispatch::kMaxCapturedAllocations].handle==0xCAFEBABEu &&
+         buf[HostedDispatch::kMaxCapturedAllocations].va==0x1111 &&
+         buf[HostedDispatch::kMaxCapturedAllocations].bytes==0x2222);
+  for(int i=0;i<5;++i)destroy_bo(d1,hs[i]);
+ }
+
+ // (h) Nested scopes save and restore outer sink cleanly; null/zero-capacity scope is safe.
+ {
+  HostedDispatch::CapturedAllocation outer[HostedDispatch::kMaxCapturedAllocations]{};
+  HostedDispatch::CapturedAllocation inner[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t outer_n=0,inner_n=0,null_n=77;
+  D3DKMT_HANDLE h1=0,h2=0,h3=0,h4=0;UINT64 va1=0,va2=0,va3=0,va4=0;
+  {
+   HostedDispatch::AllocationCaptureScope s_outer(d1,outer,HostedDispatch::kMaxCapturedAllocations,&outer_n);
+   create_and_map(d1,1,h1,va1);
+   {
+    HostedDispatch::AllocationCaptureScope s_inner(d1,inner,HostedDispatch::kMaxCapturedAllocations,&inner_n);
+    create_and_map(d1,2,h2,va2);
+   }
+   {
+    HostedDispatch::AllocationCaptureScope s_null(d1,nullptr,4,&null_n);
+    create_and_map(d1,3,h4,va4);
+   }
+   create_and_map(d1,4,h3,va3);
+  }
+  assert(inner_n==1 && inner[0].handle==h2 && inner[0].bytes==2*4096ULL);
+  assert(null_n==0);
+  assert(outer_n==2 && outer[0].handle==h1 && outer[1].handle==h3 && outer[1].bytes==4*4096ULL);
+  destroy_bo(d1,h1);destroy_bo(d1,h2);destroy_bo(d1,h3);destroy_bo(d1,h4);
+ }
+
+ assert(HostedDispatch::dispatch(&d1,BC250_HOST_DESTROY_PAGING,&pg1)==0);
+ assert(HostedDispatch::dispatch(&d2,BC250_HOST_DESTROY_PAGING,&pg2)==0);
+ assert(d1.discard_metadata()==0 && d2.discard_metadata()==0);
+}
 static VOID APIENTRY reuse_removed(D3D12DDI_HRTDEVICE device,HRESULT result){assert(device.handle==device_handle && result==D3DDDIERR_DEVICEREMOVED);++reuse_errors;}
 // BD-179: the adapter check of the host status. A scripted adapter list: the LUIDs it has, whether the enumeration
 // fails, and the handles it opened and the test closed. The case of the dump: the devices of the old adapter had LUID
@@ -585,10 +784,12 @@ int main(){
   assert(on(BC250_HOST_DESTROY_QUEUE_CONTEXT,&end)==0 && context_destroys==destroyed+1);
   assert(ordering.discard_metadata()==0);
  }
+ test_allocation_capture(domain);
  test_adapter_presence(domain,um,kt);
  std::puts("PASS hosted dispatch: BD-179 adapter check, native allocation/paging/VA/lock, pending residency, internal full-width context token, "
            "cleanup retries, destroy of a mapped allocation with its retry and the lost range of a refused one, scope, "
            "loss, a fence at UINT64_MAX that proves no retirement, address reuse inside a free and inside a destroy, "
            "replay worker scope, imported-heap error propagation, CPU signal with AllowFenceRewind, "
-           "BD-052 internal submissions ordered through the hook before the kernel submit");
+           "BD-052 internal submissions ordered through the hook before the kernel submit, "
+           "BD-455 AllocationCaptureScope (single, multi-BO, retry destroy, unmap, thread/target isolation, clamp, nesting)");
 }

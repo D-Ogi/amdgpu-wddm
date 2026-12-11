@@ -120,6 +120,42 @@ unsigned HostedDispatch::discard_metadata() noexcept {
 void HostedDispatch::unlink(Allocation* record) noexcept {unlink_from(allocations_,record);}
 void HostedDispatch::unlink(Reservation* range) noexcept {unlink_from(reservations_,range);}
 void HostedDispatch::unlink(Sync* sync) noexcept {unlink_from(syncs_,sync);}
+void HostedDispatch::capture_created(D3DKMT_HANDLE handle) noexcept {
+    if(!handle || !capture_ || capture_->target!=this || capture_->count>=capture_->capacity)return;
+    capture_->entries[capture_->count++]={handle,0,0};
+}
+void HostedDispatch::capture_mapped(D3DKMT_HANDLE handle,UINT64 va,UINT64 bytes) noexcept {
+    if(!handle || !capture_ || capture_->target!=this)return;
+    for(uint32_t i=0;i<capture_->count;++i){
+        if(capture_->entries[i].handle==handle){
+            capture_->entries[i].va=va;
+            capture_->entries[i].bytes=bytes;
+            return;
+        }
+    }
+}
+void HostedDispatch::capture_unmapped(D3DKMT_HANDLE handle) noexcept {
+    if(!handle || !capture_ || capture_->target!=this)return;
+    for(uint32_t i=0;i<capture_->count;++i){
+        if(capture_->entries[i].handle==handle){
+            capture_->entries[i].va=0;
+            capture_->entries[i].bytes=0;
+            return;
+        }
+    }
+}
+void HostedDispatch::capture_destroyed(D3DKMT_HANDLE handle) noexcept {
+    if(!handle || !capture_ || capture_->target!=this)return;
+    for(uint32_t i=0;i<capture_->count;++i){
+        if(capture_->entries[i].handle==handle){
+            for(uint32_t j=i+1;j<capture_->count;++j)
+                capture_->entries[j-1]=capture_->entries[j];
+            --capture_->count;
+            capture_->entries[capture_->count]={};
+            return;
+        }
+    }
+}
 HostedDispatch::Allocation* HostedDispatch::find(D3DKMT_HANDLE handle) noexcept {
     if(!handle)return nullptr;
     for(auto record=allocations_;record;record=record->next)
@@ -664,7 +700,9 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         held.release();
         a.pAllocationInfo2->hAllocation=handle;a.pAllocationInfo2->GpuVirtualAddress=address;
         // Native hKMResource is reserved. Internal allocations are released by handle list.
-        a.hResource=0;return S_OK;
+        a.hResource=0;
+        capture_created(handle);
+        return S_OK;
     }
     case BC250_HOST_DestroyAllocation2:{
         auto& a=*static_cast<D3DKMT_DESTROYALLOCATION2*>(argument);
@@ -696,7 +734,8 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
                                        not_in_use?native12::Retirement::NotInUse:native12::Retirement::Unknown);
         held.acquire();record->busy=false;
         // Success means the request was accepted, not that the memory came back.
-        if(SUCCEEDED(hr)){unlink(record);held.release();delete record;return hr;}
+        const D3DKMT_HANDLE handle=record->handle;
+        if(SUCCEEDED(hr)){unlink(record);held.release();delete record;capture_destroyed(handle);return hr;}
         // Refused: the record keeps its handle, so a later destroy can retry it and teardown counts it. Its
         // range is lost, not owned again (review of design R v2): the runtime may have released the range
         // before it failed, and handed it to a map on another thread while this thread was outside the lock,
@@ -704,6 +743,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // and counts it. The device is never removed over this.
         record->lost=true;record->freeing=false;
         const UINT64 lost=record->bytes;held.release();
+        capture_unmapped(handle);
         lost_ranges_.fetch_add(1,std::memory_order_relaxed);
         lost_bytes_.fetch_add(lost,std::memory_order_relaxed);
         ddi_chain_failure("hosted-destroy-lost-va",hr,BC250_HOST_DestroyAllocation2);
@@ -755,6 +795,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
                (hr==E_PENDING && (!a.PagingFenceValue || a.PagingFenceValue==UINT64_MAX));}
         held.release();
         if(malformed)return remove_device();
+        if(hr==S_OK || hr==E_PENDING)capture_mapped(a.hAllocation,a.VirtualAddress,bytes);
         return hr;
     }
     case BC250_HOST_FreeGpuVirtualAddress:{
@@ -812,9 +853,11 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // every fixed request over it) and counts it. What a lost range keeps, and a destroy-lost one does
         // not need, is this one way out: the match above accepts it for the retry of exactly its own extent,
         // which is the ICD's answer to a failed free. The retry clears the loss with the range.
-        if(hr==S_OK){record->va=record->bytes=0;record->lost=record->lost_by_free=false;return hr;}
+        const D3DKMT_HANDLE handle=record->handle;
+        if(hr==S_OK){record->va=record->bytes=0;record->lost=record->lost_by_free=false;held.release();capture_unmapped(handle);return hr;}
         if(!record->lost){
             record->lost=record->lost_by_free=true;const UINT64 lost=record->bytes;held.release();
+            capture_unmapped(handle);
             lost_ranges_.fetch_add(1,std::memory_order_relaxed);
             lost_bytes_.fetch_add(lost,std::memory_order_relaxed);
             ddi_chain_failure("hosted-free-lost-va",hr,BC250_HOST_FreeGpuVirtualAddress);

@@ -48,10 +48,24 @@ HRESULT APIENTRY create_query_heap(D3D12DDI_HDEVICE device, const D3D12DDIARG_CR
     if (!c || !args || !h.pDrvPrivate || !args->Count || args->NodeMask > 1) return E_INVALIDARG;
     if (!supported_heap_type(args->Type)) return E_NOTIMPL;
     D3D12_QUERY_HEAP_DESC desc{static_cast<D3D12_QUERY_HEAP_TYPE>(args->Type), args->Count, 0};
+    struct CreateCall {
+        ID3D12Device* device;
+        const D3D12_QUERY_HEAP_DESC* desc;
+        ID3D12QueryHeap** out;
+        static HRESULT APIENTRY run(void* ctx) {
+            auto* call = static_cast<CreateCall*>(ctx);
+            return call->device->CreateQueryHeap(call->desc, __uuidof(ID3D12QueryHeap),
+                                                 reinterpret_cast<void**>(call->out));
+        }
+    };
     ID3D12QueryHeap* heap = nullptr;
-    HRESULT hr = c->device->CreateQueryHeap(&desc, __uuidof(ID3D12QueryHeap), reinterpret_cast<void**>(&heap));
+    CreateCall call{c->device, &desc, &heap};
+    InternalCapturedAllocation allocs[kMaxDebugAllocations]{};
+    uint32_t alloc_count = 0;
+    HRESULT hr = capture_internal_allocations(c, CreateCall::run, &call, allocs, kMaxDebugAllocations, &alloc_count);
     if (FAILED(hr)) return hr;
-    new (h.pDrvPrivate) QueryHeapRecord{{Tag::QueryHeap, 0, heap, c}, desc.Type, desc.Count};
+    auto* r = new (h.pDrvPrivate) QueryHeapRecord{{Tag::QueryHeap, 0, heap, c}, desc.Type, desc.Count, alloc_count, {}};
+    for (uint32_t i = 0; i < alloc_count; ++i) r->allocs[i] = allocs[i];
     c->live.fetch_add(1);
     return S_OK;
 }
@@ -66,6 +80,7 @@ void APIENTRY destroy_query_heap(D3D12DDI_HDEVICE device, D3D12DDI_HQUERYHEAP h)
     }
     drain_all(c, Drain::Destroy);
     release_engine(r->h);
+    r->alloc_count = 0;
     poison(r->h);
     c->live.fetch_sub(1);
 }

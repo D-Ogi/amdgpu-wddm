@@ -586,9 +586,12 @@ int main() {
         };
 
         using engine_ddi::Backing;
+        using engine_ddi::DescriptorHeapRecord;
         using engine_ddi::DeviceContext;
         using engine_ddi::HeapRecord;
+        using engine_ddi::InternalCapturedAllocation;
         using engine_ddi::ObjectDebugAllocationInfo;
+        using engine_ddi::QueryHeapRecord;
         using engine_ddi::ResourceKind;
         using engine_ddi::ResourceRecord;
         using engine_ddi::Tag;
@@ -622,41 +625,41 @@ int main() {
         HeapRecord heap{{Tag::Heap, 0, nullptr, &g_context}, &imported};
         ObjectDebugAllocationInfo out{};
         HRESULT hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap, D3D12DDI_HT_HEAP}, &out);
-        check(hr == S_OK && out.has_va && out.va_start == 0x100000000ull && out.va_end == 0x100080000ull &&
-                  out.has_kmt && out.kmt_allocation == 0x40001234u && out.kmt_offset == 0 &&
-                  out.kmt_size == 0x80000ull,
+        check(hr == S_OK && out.va_count == 1 && out.va[0].start == 0x100000000ull && out.va[0].end == 0x100080000ull &&
+                  out.kmt_count == 1 && out.kmt[0].allocation == 0x40001234u && out.kmt[0].offset == 0 &&
+                  out.kmt[0].size == 0x80000ull,
               "D91 heap: imported backing reports VA [gpu_va, gpu_va+size) and KMT allocation");
 
         HeapRecord heap_no_va{{Tag::Heap, 0, nullptr, &g_context}, &no_va};
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_no_va, D3D12DDI_HT_HEAP}, &out);
-        check(hr == S_OK && !out.has_va && out.has_kmt && out.kmt_allocation == 0x40001234u &&
-                  out.kmt_size == 0x80000ull,
+        check(hr == S_OK && out.va_count == 0 && out.kmt_count == 1 && out.kmt[0].allocation == 0x40001234u &&
+                  out.kmt[0].size == 0x80000ull,
               "D91 heap: gpu_va == 0 reports KMT only");
 
         HeapRecord heap_ovf{{Tag::Heap, 0, nullptr, &g_context}, &overflow_va};
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_ovf, D3D12DDI_HT_HEAP}, &out);
-        check(hr == S_OK && !out.has_va && out.has_kmt && out.kmt_allocation == 0x40001234u,
+        check(hr == S_OK && out.va_count == 0 && out.kmt_count == 1 && out.kmt[0].allocation == 0x40001234u,
               "D91 heap: gpu_va + byte_size overflow guards VA and still reports KMT");
 
         HeapRecord heap_priv{{Tag::Heap, 0, nullptr, &g_context}, &unimported};
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_priv, D3D12DDI_HT_HEAP}, &out);
-        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 heap: unimported backing returns S_FALSE");
+        check(hr == S_FALSE && out.va_count == 0 && out.kmt_count == 0, "D91 heap: unimported backing returns S_FALSE");
 
         HeapRecord heap_zalloc{{Tag::Heap, 0, nullptr, &g_context}, &zero_alloc};
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_zalloc, D3D12DDI_HT_HEAP}, &out);
-        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 heap: allocation == 0 returns S_FALSE");
+        check(hr == S_FALSE && out.va_count == 0 && out.kmt_count == 0, "D91 heap: allocation == 0 returns S_FALSE");
 
         HeapRecord heap_null_b{{Tag::Heap, 0, nullptr, &g_context}, nullptr};
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_null_b, D3D12DDI_HT_HEAP}, &out);
-        check(hr == E_INVALIDARG && !out.has_va && !out.has_kmt, "D91 heap: null backing returns E_INVALIDARG");
+        check(hr == E_INVALIDARG && out.va_count == 0 && out.kmt_count == 0, "D91 heap: null backing returns E_INVALIDARG");
 
         HeapRecord heap_other{{Tag::Heap, 0, nullptr, &other_context}, &imported};
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_other, D3D12DDI_HT_HEAP}, &out);
-        check(hr == E_INVALIDARG && !out.has_va && !out.has_kmt, "D91 heap: wrong device returns E_INVALIDARG");
+        check(hr == E_INVALIDARG && out.va_count == 0 && out.kmt_count == 0, "D91 heap: wrong device returns E_INVALIDARG");
 
         HeapRecord heap_poison{{Tag::Poisoned, 0, nullptr, &g_context}, &imported};
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&heap_poison, D3D12DDI_HT_HEAP}, &out);
-        check(hr == E_INVALIDARG && !out.has_va && !out.has_kmt, "D91 heap: poisoned record returns E_INVALIDARG");
+        check(hr == E_INVALIDARG && out.va_count == 0 && out.kmt_count == 0, "D91 heap: poisoned record returns E_INVALIDARG");
 
         // Committed and Opened resources: report both VA and KMT.
         ResourceRecord committed{};
@@ -665,17 +668,17 @@ int main() {
         committed.kind = ResourceKind::Committed;
         committed.alloc_size = imported.memory.byte_size;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&committed, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_OK && out.has_va && out.va_start == 0x100000000ull && out.va_end == 0x100080000ull &&
-                  out.has_kmt && out.kmt_allocation == 0x40001234u && out.kmt_offset == 0 &&
-                  out.kmt_size == 0x80000ull,
+        check(hr == S_OK && out.va_count == 1 && out.va[0].start == 0x100000000ull && out.va[0].end == 0x100080000ull &&
+                  out.kmt_count == 1 && out.kmt[0].allocation == 0x40001234u && out.kmt[0].offset == 0 &&
+                  out.kmt[0].size == 0x80000ull,
               "D91 committed resource: reports VA and KMT");
 
         ResourceRecord opened_res = committed;
         opened_res.kind = ResourceKind::Opened;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&opened_res, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_OK && out.has_va && out.va_start == 0x100000000ull && out.va_end == 0x100080000ull &&
-                  out.has_kmt && out.kmt_allocation == 0x40001234u && out.kmt_offset == 0 &&
-                  out.kmt_size == 0x80000ull,
+        check(hr == S_OK && out.va_count == 1 && out.va[0].start == 0x100000000ull && out.va[0].end == 0x100080000ull &&
+                  out.kmt_count == 1 && out.kmt[0].allocation == 0x40001234u && out.kmt[0].offset == 0 &&
+                  out.kmt[0].size == 0x80000ull,
               "D91 opened resource: reports VA and KMT");
 
         // Placed resource: VA subrange only (no KMT), with offset, clamping, and overflow guards.
@@ -686,22 +689,22 @@ int main() {
         placed.offset = 0x20000ull;
         placed.alloc_size = 0x30000ull;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&placed, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_OK && out.has_va && out.va_start == 0x100020000ull && out.va_end == 0x100050000ull &&
-                  !out.has_kmt,
-              "D91 placed resource: reports VA subrange [gpu_va+offset, +size) and has_kmt == false");
+        check(hr == S_OK && out.va_count == 1 && out.va[0].start == 0x100020000ull && out.va[0].end == 0x100050000ull &&
+                  out.kmt_count == 0,
+              "D91 placed resource: reports VA subrange [gpu_va+offset, +size) and kmt_count == 0");
 
         ResourceRecord placed_clamped = placed;
         placed_clamped.offset = 0x60000ull;
         placed_clamped.alloc_size = 0x50000ull; // exceeds remaining 0x20000
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&placed_clamped, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_OK && out.has_va && out.va_start == 0x100060000ull && out.va_end == 0x100080000ull &&
-                  !out.has_kmt,
+        check(hr == S_OK && out.va_count == 1 && out.va[0].start == 0x100060000ull && out.va[0].end == 0x100080000ull &&
+                  out.kmt_count == 0,
               "D91 placed resource: clamps alloc_size to backing byte_size - offset");
 
         ResourceRecord placed_oob = placed;
         placed_oob.offset = imported.memory.byte_size;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&placed_oob, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_FALSE && !out.has_va && !out.has_kmt,
+        check(hr == S_FALSE && out.va_count == 0 && out.kmt_count == 0,
               "D91 placed resource: offset >= byte_size returns S_FALSE");
 
         ResourceRecord placed_ovf = placed;
@@ -709,7 +712,7 @@ int main() {
         placed_ovf.offset = 0x2000ull;
         placed_ovf.alloc_size = 0x1000ull;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&placed_ovf, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_FALSE && !out.has_va && !out.has_kmt,
+        check(hr == S_FALSE && out.va_count == 0 && out.kmt_count == 0,
               "D91 placed resource: gpu_va + offset overflow returns S_FALSE");
 
         // Reserved buffer vs reserved texture.
@@ -721,28 +724,314 @@ int main() {
         reserved_buf.desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
         reserved_buf.alloc_size = 0x40000ull;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&reserved_buf, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_OK && out.has_va && out.va_start == 0x200000000ull && out.va_end == 0x200040000ull &&
-                  !out.has_kmt,
-              "D91 reserved buffer: reports VA [va, va+alloc_size) and has_kmt == false");
+        check(hr == S_OK && out.va_count == 1 && out.va[0].start == 0x200000000ull && out.va[0].end == 0x200040000ull &&
+                  out.kmt_count == 0,
+              "D91 reserved buffer: reports VA [va, va+alloc_size) and kmt_count == 0");
 
         fake_res.va = 0;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&reserved_buf, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 reserved buffer: zero VA returns S_FALSE");
+        check(hr == S_FALSE && out.va_count == 0 && out.kmt_count == 0, "D91 reserved buffer: zero VA returns S_FALSE");
 
         fake_res.va = UINT64_MAX - 0x100ull;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&reserved_buf, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 reserved buffer: va + alloc_size overflow returns S_FALSE");
+        check(hr == S_FALSE && out.va_count == 0 && out.kmt_count == 0,
+              "D91 reserved buffer: va + alloc_size overflow returns S_FALSE");
 
         fake_res.va = 0x200000000ull;
         ResourceRecord reserved_tex = reserved_buf;
         reserved_tex.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
         hr = engine_ddi::object_debug_allocation_info(&g_context, {&reserved_tex, D3D12DDI_HT_0012_RESOURCE}, &out);
-        check(hr == S_FALSE && !out.has_va && !out.has_kmt, "D91 reserved texture: returns S_FALSE (no VA/KMT)");
+        check(hr == S_FALSE && out.va_count == 0 && out.kmt_count == 0,
+              "D91 reserved texture: returns S_FALSE (no VA/KMT)");
+
+        // BD-455: DescriptorHeap and QueryHeap debug allocation info (1 BO, 2 BOs, CPU-only 0 BOs, overflow guard,
+        // invalid/poisoned/wrong-device, and negative control that object_allocation still returns S_FALSE).
+        DescriptorHeapRecord dh_one{};
+        dh_one.h = {Tag::DescriptorHeap, 0, nullptr, &g_context};
+        dh_one.alloc_count = 1;
+        dh_one.allocs[0] = {0x40005001u, 0u, 0x300000000ull, 0x10000ull};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&dh_one, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out);
+        check(hr == S_OK && out.kmt_count == 1 && out.kmt[0].allocation == 0x40005001u && out.kmt[0].offset == 0 &&
+                  out.kmt[0].size == 0x10000ull && out.va_count == 1 && out.va[0].start == 0x300000000ull &&
+                  out.va[0].end == 0x300010000ull,
+              "D91 descriptor heap (1 BO): reports KMT and VA");
+
+        DescriptorHeapRecord dh_two{};
+        dh_two.h = {Tag::DescriptorHeap, 0, nullptr, &g_context};
+        dh_two.alloc_count = 2;
+        dh_two.allocs[0] = {0x40005011u, 0u, 0x310000000ull, 0x20000ull};
+        dh_two.allocs[1] = {0x40005012u, 0u, 0x310040000ull, 0x40000ull};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&dh_two, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out);
+        check(hr == S_OK && out.kmt_count == 2 && out.va_count == 2 &&
+                  out.kmt[0].allocation == 0x40005011u && out.kmt[0].size == 0x20000ull &&
+                  out.kmt[1].allocation == 0x40005012u && out.kmt[1].size == 0x40000ull &&
+                  out.va[0].start == 0x310000000ull && out.va[0].end == 0x310020000ull &&
+                  out.va[1].start == 0x310040000ull && out.va[1].end == 0x310080000ull,
+              "D91 descriptor heap (2 BOs): reports both KMT and VA entries in order");
+
+        DescriptorHeapRecord dh_cpu{};
+        dh_cpu.h = {Tag::DescriptorHeap, 0, nullptr, &g_context};
+        dh_cpu.alloc_count = 0;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&dh_cpu, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out);
+        check(hr == S_FALSE && out.kmt_count == 0 && out.va_count == 0,
+              "D91 descriptor heap (CPU-only, 0 BOs): returns S_FALSE");
+
+        DescriptorHeapRecord dh_ovf{};
+        dh_ovf.h = {Tag::DescriptorHeap, 0, nullptr, &g_context};
+        dh_ovf.alloc_count = 2;
+        dh_ovf.allocs[0] = {0x40005021u, 0u, UINT64_MAX - 0x1000ull, 0x20000ull}; // VA overflows
+        dh_ovf.allocs[1] = {0u, 0u, 0x320000000ull, 0x10000ull};                  // zero KMT handle, valid VA
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&dh_ovf, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out);
+        check(hr == S_OK && out.kmt_count == 1 && out.kmt[0].allocation == 0x40005021u &&
+                  out.va_count == 1 && out.va[0].start == 0x320000000ull && out.va[0].end == 0x320010000ull,
+              "D91 descriptor heap: va + bytes overflow skips overflowing VA while keeping KMT");
+
+        QueryHeapRecord qh_one{};
+        qh_one.h = {Tag::QueryHeap, 0, nullptr, &g_context};
+        qh_one.alloc_count = 1;
+        qh_one.allocs[0] = {0x40006001u, 0u, 0x330000000ull, 0x10000ull};
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&qh_one, D3D12DDI_HT_QUERY_HEAP}, &out);
+        check(hr == S_OK && out.kmt_count == 1 && out.kmt[0].allocation == 0x40006001u && out.kmt[0].offset == 0 &&
+                  out.kmt[0].size == 0x10000ull && out.va_count == 1 && out.va[0].start == 0x330000000ull &&
+                  out.va[0].end == 0x330010000ull,
+              "D91 query heap (1 BO): reports KMT and VA");
+
+        QueryHeapRecord qh_empty{};
+        qh_empty.h = {Tag::QueryHeap, 0, nullptr, &g_context};
+        qh_empty.alloc_count = 0;
+        hr = engine_ddi::object_debug_allocation_info(&g_context, {&qh_empty, D3D12DDI_HT_QUERY_HEAP}, &out);
+        check(hr == S_FALSE && out.kmt_count == 0 && out.va_count == 0,
+              "D91 query heap (0 BOs): returns S_FALSE");
+
+        // Negative control: object_allocation MUST still return S_FALSE for both DescriptorHeap and QueryHeap
+        // even when captured internal allocations are present, so MakeResident/Evict never touch RADV BOs.
+        D3DKMT_HANDLE res_handle = 0xDEADBEEFu;
+        const HRESULT hr_oa_dh =
+            engine_ddi::object_allocation(&g_context, {&dh_two, D3D12DDI_HT_DESCRIPTOR_HEAP}, &res_handle);
+        const D3DKMT_HANDLE dh_res_handle = res_handle;
+        res_handle = 0xDEADBEEFu;
+        const HRESULT hr_oa_qh =
+            engine_ddi::object_allocation(&g_context, {&qh_one, D3D12DDI_HT_QUERY_HEAP}, &res_handle);
+        check(hr_oa_dh == S_FALSE && dh_res_handle == 0 && hr_oa_qh == S_FALSE && res_handle == 0,
+              "BD-455 residency isolation: object_allocation returns S_FALSE for DescriptorHeap and QueryHeap");
+
+        // Invalid / poisoned / wrong-device / mismatched-tag DescriptorHeap and QueryHeap handles -> E_INVALIDARG.
+        DescriptorHeapRecord dh_other = dh_one;
+        dh_other.h.device = &other_context;
+        DescriptorHeapRecord dh_poison = dh_one;
+        dh_poison.h.tag = Tag::Poisoned;
+        QueryHeapRecord qh_other = qh_one;
+        qh_other.h.device = &other_context;
+        QueryHeapRecord qh_poison = qh_one;
+        qh_poison.h.tag = Tag::Poisoned;
+        check(engine_ddi::object_debug_allocation_info(&g_context, {nullptr, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {&dh_other, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {&dh_poison, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {&qh_one, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {nullptr, D3D12DDI_HT_QUERY_HEAP}, &out) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {&qh_other, D3D12DDI_HT_QUERY_HEAP}, &out) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {&qh_poison, D3D12DDI_HT_QUERY_HEAP}, &out) ==
+                      E_INVALIDARG &&
+                  engine_ddi::object_debug_allocation_info(&g_context, {&dh_one, D3D12DDI_HT_QUERY_HEAP}, &out) ==
+                      E_INVALIDARG,
+              "D91 DescriptorHeap/QueryHeap invalid, wrong-device, poisoned, mismatched-tag: E_INVALIDARG");
+
+        // End-to-end capture hook test through pfnCreateDescriptorHeap / pfnCreateQueryHeap / pfnDestroy*.
+        {
+            struct FakeDescriptorHeap final : ID3D12DescriptorHeap {
+                ULONG refs = 1;
+                HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+                ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+                ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+                HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void**) override { return E_NOINTERFACE; }
+                D3D12_DESCRIPTOR_HEAP_DESC STDMETHODCALLTYPE GetDesc() override { return {}; }
+                D3D12_CPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE GetCPUDescriptorHandleForHeapStart() override {
+                    return {0x1000};
+                }
+                D3D12_GPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE GetGPUDescriptorHandleForHeapStart() override {
+                    return {0x2000};
+                }
+            };
+            struct FakeQueryHeap final : ID3D12QueryHeap {
+                ULONG refs = 1;
+                HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+                ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+                ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+                HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void**) override { return E_NOINTERFACE; }
+            };
+            struct CaptureFakeDevice final : ID3D12Device {
+                FakeDescriptorHeap dh_sv{};
+                FakeDescriptorHeap dh_cpu{};
+                FakeQueryHeap qh{};
+                HRESULT dh_hr = S_OK;
+                HRESULT qh_hr = S_OK;
+                HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+                ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+                ULONG STDMETHODCALLTYPE Release() override { return 1; }
+                HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return S_OK; }
+                UINT STDMETHODCALLTYPE GetNodeCount() override { return 1; }
+                HRESULT STDMETHODCALLTYPE CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CheckFeatureSupport(D3D12_FEATURE, void*, UINT) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC* d, REFIID, void** p) override {
+                    if (FAILED(dh_hr)) return dh_hr;
+                    *p = (d->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) ? &dh_sv : &dh_cpu;
+                    return S_OK;
+                }
+                UINT STDMETHODCALLTYPE GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE) override { return 32; }
+                HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID, void**) override { return E_NOTIMPL; }
+                void STDMETHODCALLTYPE CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+                void STDMETHODCALLTYPE CreateShaderResourceView(ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+                void STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+                void STDMETHODCALLTYPE CreateRenderTargetView(ID3D12Resource*, const D3D12_RENDER_TARGET_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+                void STDMETHODCALLTYPE CreateDepthStencilView(ID3D12Resource*, const D3D12_DEPTH_STENCIL_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+                void STDMETHODCALLTYPE CreateSampler(const D3D12_SAMPLER_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+                void STDMETHODCALLTYPE CopyDescriptors(UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, D3D12_DESCRIPTOR_HEAP_TYPE) override {}
+                void STDMETHODCALLTYPE CopyDescriptorsSimple(UINT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE) override {}
+                D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC*) override { return {}; }
+                D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override { return {}; }
+                HRESULT STDMETHODCALLTYPE CreateCommittedResource(const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateHeap(const D3D12_HEAP_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreatePlacedResource(ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateReservedResource(const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateSharedHandle(ID3D12DeviceChild*, const SECURITY_ATTRIBUTES*, DWORD, LPCWSTR, HANDLE*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE OpenSharedHandle(HANDLE, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE OpenSharedHandleByName(LPCWSTR, DWORD, HANDLE*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE MakeResident(UINT, ID3D12Pageable* const*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE Evict(UINT, ID3D12Pageable* const*) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateFence(UINT64, D3D12_FENCE_FLAGS, REFIID, void**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { return S_OK; }
+                void STDMETHODCALLTYPE GetCopyableFootprints(const D3D12_RESOURCE_DESC*, UINT, UINT, UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT*, UINT*, UINT64*, UINT64*) override {}
+                HRESULT STDMETHODCALLTYPE CreateQueryHeap(const D3D12_QUERY_HEAP_DESC*, REFIID, void** p) override {
+                    if (FAILED(qh_hr)) return qh_hr;
+                    *p = &qh;
+                    return S_OK;
+                }
+                HRESULT STDMETHODCALLTYPE SetStablePowerState(BOOL) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE CreateCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC*, ID3D12RootSignature*, REFIID, void**) override { return E_NOTIMPL; }
+                void STDMETHODCALLTYPE GetResourceTiling(ID3D12Resource*, UINT*, D3D12_PACKED_MIP_INFO*, D3D12_TILE_SHAPE*, UINT*, UINT, D3D12_SUBRESOURCE_TILING*) override {}
+                LUID STDMETHODCALLTYPE GetAdapterLuid() override { return {}; }
+            } fake_dev;
+
+            struct FakeCaptureState {
+                uint32_t calls = 0;
+                uint32_t yield_count = 0;
+                InternalCapturedAllocation yield[engine_ddi::kMaxDebugAllocations]{};
+                static HRESULT APIENTRY hook(void* ctx, engine_ddi::InternalAllocationCaptureBody body, void* body_ctx,
+                                             InternalCapturedAllocation* out_arr, uint32_t cap, uint32_t* out_n) {
+                    auto* st = static_cast<FakeCaptureState*>(ctx);
+                    ++st->calls;
+                    const HRESULT r = body(body_ctx);
+                    if (SUCCEEDED(r) && out_arr && out_n) {
+                        const uint32_t n = st->yield_count < cap ? st->yield_count : cap;
+                        for (uint32_t i = 0; i < n; ++i) out_arr[i] = st->yield[i];
+                        *out_n = n;
+                    }
+                    return r;
+                }
+            } cap_state{};
+
+            check(engine_ddi::set_internal_allocation_capture_hook(nullptr, FakeCaptureState::hook, &cap_state) ==
+                      E_INVALIDARG,
+                  "BD-455 set_internal_allocation_capture_hook: null context refused");
+            check(engine_ddi::set_internal_allocation_capture_hook(&g_context, FakeCaptureState::hook, &cap_state) ==
+                      S_OK,
+                  "BD-455 set_internal_allocation_capture_hook: installs on DeviceContext");
+
+            g_context.device = &fake_dev;
+
+            // Shader-visible CBV/SRV/UAV descriptor heap captures 2 BOs.
+            cap_state.yield_count = 2;
+            cap_state.yield[0] = {0x40007001u, 0u, 0x340000000ull, 0x20000ull};
+            cap_state.yield[1] = {0x40007002u, 0u, 0x340080000ull, 0x40000ull};
+            alignas(DescriptorHeapRecord) unsigned char dh_sv_mem[sizeof(DescriptorHeapRecord)]{};
+            D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 dh_sv_args{
+                D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64, D3D12DDI_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+            check(core.pfnCreateDescriptorHeap(device, &dh_sv_args, {dh_sv_mem}) == S_OK && cap_state.calls == 1,
+                  "BD-455 CreateDescriptorHeap (SHADER_VISIBLE): invokes capture hook");
+            hr = engine_ddi::object_debug_allocation_info(&g_context, {dh_sv_mem, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out);
+            check(hr == S_OK && out.kmt_count == 2 && out.va_count == 2 &&
+                      out.kmt[0].allocation == 0x40007001u && out.kmt[1].allocation == 0x40007002u &&
+                      out.va[0].start == 0x340000000ull && out.va[1].end == 0x3400C0000ull,
+                  "BD-455 CreateDescriptorHeap (SHADER_VISIBLE): captured allocations reported by D91");
+
+            // CPU-only descriptor heap (non-shader-visible) does NOT capture and reports 0 allocations.
+            alignas(DescriptorHeapRecord) unsigned char dh_cpu_mem[sizeof(DescriptorHeapRecord)]{};
+            D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 dh_cpu_args{
+                D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64, D3D12DDI_DESCRIPTOR_HEAP_FLAG_CPU_VISIBLE, 0};
+            check(core.pfnCreateDescriptorHeap(device, &dh_cpu_args, {dh_cpu_mem}) == S_OK && cap_state.calls == 1,
+                  "BD-455 CreateDescriptorHeap (CPU-only): skips capture hook");
+            hr = engine_ddi::object_debug_allocation_info(&g_context, {dh_cpu_mem, D3D12DDI_HT_DESCRIPTOR_HEAP}, &out);
+            check(hr == S_FALSE && out.kmt_count == 0 && out.va_count == 0,
+                  "BD-455 CreateDescriptorHeap (CPU-only): reports 0 KMT and 0 VA");
+
+            // Failed CreateDescriptorHeap leaves record uncommitted.
+            fake_dev.dh_hr = E_OUTOFMEMORY;
+            alignas(DescriptorHeapRecord) unsigned char dh_fail_mem[sizeof(DescriptorHeapRecord)]{};
+            check(core.pfnCreateDescriptorHeap(device, &dh_sv_args, {dh_fail_mem}) == E_OUTOFMEMORY &&
+                      engine_ddi::object_debug_allocation_info(&g_context, {dh_fail_mem, D3D12DDI_HT_DESCRIPTOR_HEAP},
+                                                               &out) == E_INVALIDARG,
+                  "BD-455 failed CreateDescriptorHeap: returns error and leaves record uncommitted");
+            fake_dev.dh_hr = S_OK;
+
+            // QueryHeap always captures internal allocation.
+            cap_state.yield_count = 1;
+            cap_state.yield[0] = {0x40008001u, 0u, 0x350000000ull, 0x10000ull};
+            alignas(QueryHeapRecord) unsigned char qh_mem[sizeof(QueryHeapRecord)]{};
+            D3D12DDIARG_CREATE_QUERY_HEAP_0001 qh_args{D3D12DDI_QUERY_HEAP_TYPE_TIMESTAMP, 16, 0};
+            check(core.pfnCreateQueryHeap(device, &qh_args, {qh_mem}) == S_OK && cap_state.calls == 3,
+                  "BD-455 CreateQueryHeap: invokes capture hook");
+            hr = engine_ddi::object_debug_allocation_info(&g_context, {qh_mem, D3D12DDI_HT_QUERY_HEAP}, &out);
+            check(hr == S_OK && out.kmt_count == 1 && out.kmt[0].allocation == 0x40008001u && out.va_count == 1 &&
+                      out.va[0].start == 0x350000000ull && out.va[0].end == 0x350010000ull,
+                  "BD-455 CreateQueryHeap: captured allocation reported by D91");
+
+            // Failed CreateQueryHeap leaves record uncommitted.
+            fake_dev.qh_hr = E_OUTOFMEMORY;
+            alignas(QueryHeapRecord) unsigned char qh_fail_mem[sizeof(QueryHeapRecord)]{};
+            check(core.pfnCreateQueryHeap(device, &qh_args, {qh_fail_mem}) == E_OUTOFMEMORY &&
+                      engine_ddi::object_debug_allocation_info(&g_context, {qh_fail_mem, D3D12DDI_HT_QUERY_HEAP},
+                                                               &out) == E_INVALIDARG,
+                  "BD-455 failed CreateQueryHeap: returns error and leaves record uncommitted");
+            fake_dev.qh_hr = S_OK;
+
+            // Destroy poisons records and D91 subsequently returns E_INVALIDARG.
+            core.pfnDestroyDescriptorHeap(device, {dh_sv_mem});
+            core.pfnDestroyDescriptorHeap(device, {dh_cpu_mem});
+            core.pfnDestroyQueryHeap(device, {qh_mem});
+            check(engine_ddi::object_debug_allocation_info(&g_context, {dh_sv_mem, D3D12DDI_HT_DESCRIPTOR_HEAP},
+                                                           &out) == E_INVALIDARG &&
+                      engine_ddi::object_debug_allocation_info(&g_context, {qh_mem, D3D12DDI_HT_QUERY_HEAP}, &out) ==
+                          E_INVALIDARG,
+                  "BD-455 DestroyDescriptorHeap/DestroyQueryHeap: poisons record so D91 returns E_INVALIDARG");
+
+            check(engine_ddi::set_internal_allocation_capture_hook(&g_context, nullptr, nullptr) == S_OK,
+                  "BD-455 set_internal_allocation_capture_hook: clears cleanly");
+            g_context.device = nullptr;
+        }
 
         // Other handle types and null/unknown handles return S_FALSE without touching device error state.
         const D3D12DDI_HANDLETYPE other_types[] = {
-            D3D12DDI_HT_DESCRIPTOR_HEAP,
-            D3D12DDI_HT_QUERY_HEAP,
             D3D12DDI_HT_COMMAND_QUEUE,
             D3D12DDI_HT_COMMAND_ALLOCATOR,
             D3D12DDI_HT_PIPELINE_STATE,
@@ -751,10 +1040,14 @@ int main() {
         };
         bool others_ok = true;
         for (D3D12DDI_HANDLETYPE type : other_types) {
-            out = {true, 1, 2, true, 3, 4, 5};
+            out = {};
+            out.va_count = 1;
+            out.kmt_count = 1;
+            out.va[0] = {1, 2};
+            out.kmt[0] = {3, 0, 4, 5};
             if (engine_ddi::object_debug_allocation_info(&g_context, {nullptr, type}, &out) != S_FALSE ||
-                out.has_va || out.has_kmt || out.va_start || out.va_end || out.kmt_allocation || out.kmt_offset ||
-                out.kmt_size) {
+                out.va_count || out.kmt_count || out.va[0].start || out.va[0].end || out.kmt[0].allocation ||
+                out.kmt[0].offset || out.kmt[0].size) {
                 others_ok = false;
             }
         }

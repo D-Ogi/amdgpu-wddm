@@ -105,6 +105,12 @@ class HostedDispatch final {
     // The replay worker of this thread (WorkerScope), and a removal it found, which a DDI thread reports.
     inline static thread_local const HostedDispatch* worker_{};
     std::atomic<bool> removal_deferred_{false};
+    struct CaptureSink;
+    inline static thread_local CaptureSink* capture_{};
+    void capture_created(D3DKMT_HANDLE handle) noexcept;
+    void capture_mapped(D3DKMT_HANDLE handle,UINT64 va,UINT64 bytes) noexcept;
+    void capture_unmapped(D3DKMT_HANDLE handle) noexcept;
+    void capture_destroyed(D3DKMT_HANDLE handle) noexcept;
     Allocation* find(D3DKMT_HANDLE handle) noexcept;
     Reservation* containing(UINT64 base,UINT64 bytes) noexcept;
     // BD-201: a reservation whose own free was refused, which overlaps this extent. Such a range and
@@ -170,5 +176,41 @@ public:
     static bool worker_admits(uint32_t op) noexcept;
     // On a DDI thread of the device: the runtime's error callback for a removal a worker found, once.
     void report_deferred_removal() noexcept;
+    // BD-455: synchronous thread-scoped capture of internal WDDM allocations created and mapped on this
+    // HostedDispatch during an engine object creation (shader-visible descriptor heaps and query heaps).
+    // Fixed-capacity caller-owned storage, zero heap allocation, and save/restore nesting like WorkerScope.
+    static constexpr uint32_t kMaxCapturedAllocations=4;
+    struct CapturedAllocation {
+        D3DKMT_HANDLE handle{};
+        UINT64 va{};
+        UINT64 bytes{};
+    };
+private:
+    struct CaptureSink {
+        const HostedDispatch* target{};
+        CapturedAllocation* entries{};
+        uint32_t capacity{};
+        uint32_t count{};
+    };
+public:
+    class AllocationCaptureScope final {
+        CaptureSink sink_{};
+        CaptureSink* previous_{};
+        uint32_t* out_count_{};
+    public:
+        AllocationCaptureScope(const HostedDispatch& dispatch,CapturedAllocation* entries,
+                               uint32_t capacity,uint32_t* out_count=nullptr) noexcept
+            :sink_{&dispatch,entries,entries?capacity:0u,0u},previous_(capture_),out_count_(out_count) {
+            if(out_count_)*out_count_=0;
+            capture_=&sink_;
+        }
+        ~AllocationCaptureScope() {
+            capture_=previous_;
+            if(out_count_)*out_count_=sink_.count;
+        }
+        AllocationCaptureScope(const AllocationCaptureScope&)=delete;
+        AllocationCaptureScope& operator=(const AllocationCaptureScope&)=delete;
+        uint32_t count() const noexcept {return sink_.count;}
+    };
 };
 }
