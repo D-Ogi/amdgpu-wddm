@@ -392,6 +392,8 @@ typedef struct {
     BC250_WDDM *Wddm;
     ULONG PciId;
     ULONG WddmLevel;
+    ULONG DcnCurrentPitch, DcnFirmwarePitch, DcnPlaneFormat;
+    BOOLEAN DcnFirmwareKnown, DcnPlaneFormats;
     volatile ULONG *Mmio;
     // M15.14: the two bases the card address is translated through. The scan-out clause refuses a
     // candidate when either is not page aligned, because the predicate's 4 KiB test is on the card
@@ -623,8 +625,11 @@ static BC250_SCALER_PLAN shape_now;
 static unsigned shaped_writes;
 static BOOLEAN DcnPlaneShapeIs(const BC250_DEVICE *d,const BC250_SCALER_PLAN *shape)
 {(void)d;CHECK(in_lock);return shape?(shape_on && memcmp(shape,&shape_now,sizeof(*shape))==0):!shape_on;}
+static BOOLEAN DcnPlaneOnPipe(const BC250_DEVICE *d,const BC250_SCALER_PLAN *shape,ULONG pitch)
+{CHECK(in_lock);return shape_on && memcmp(shape,&shape_now,sizeof(*shape))==0 && d->DcnCurrentPitch==pitch;}
 static BOOLEAN DcnPlaneShapeCurrent(const BC250_DEVICE *d,BC250_SCALER_PLAN *shape)
 {(void)d;CHECK(in_lock);*shape=shape_now;return shape_on;}
+static BOOLEAN DcnFlipIsAddressOnly(const BC250_DEVICE *d,const BC250_SCALER_PLAN *shape,ULONG pitch,ULONG format);
 /* BD-223 Part S: dcn.c's side of Check3's scaled plane. The pitch rule of a full-size flip is the inherited mode's;
  * the plane formats are open; DML answers dml_verdict, at PASSIVE_LEVEL outside L only, and keeps the last plan. */
 typedef struct {
@@ -652,12 +657,16 @@ static BOOLEAN DcnPlaneApproved(BC250_DEVICE *d,const BC250_SCALER_PLAN *shape,U
     return dml_approved && dml_stamp==mode_stamp && pitch==dml_pitch &&
         memcmp(shape,&dml_plan.Scaler,sizeof(*shape))==0;
 }
-static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG address,ULONG pitch,ULONG format,ULONGLONG bytes,
-    BOOLEAN immediate,ULONGLONG *out,BOOLEAN *wrote)
+static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG pitch,ULONG format,ULONGLONG bytes,
+    BOOLEAN immediate,const BC250_SCALER_PLAN *shape,ULONGLONG *out,BOOLEAN *wrote)
 {
     PHYSICAL_ADDRESS sample={-1};
     const BC250_PLANE_ENCODING *plane=Bc250PlaneEncoding(format);
     CHECK(in_lock);
+    /* B1 zero-split-brain invariant: WddmFlipTransaction must never request immediate programming when the
+     * hardware predicate says the flip is not address-only (otherwise DcnFlipSourceAddressShaped would demote
+     * to VSync while WddmFlipTransaction still ran DcnImmediateObserve). */
+    CHECK(!immediate || DcnFlipIsAddressOnly(d,shape,pitch,format));
     /* M15.14: every flip names a plane format with an encoding, and the pitch is whole pixels of it. */
     CHECK(plane!=NULL && plane && pitch%plane->BytesPerPixel==0 && pitch>=d->Post.Width*plane->BytesPerPixel);
     CHECK(bytes==(ULONGLONG)pitch*d->Post.Height);
@@ -681,9 +690,15 @@ static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG address,ULONG pit
      * that reads it on another processor now waits for L and then restores. */
     if(expect_record){CHECK(d->Wddm->ScanoutObject==expect_record);++record_checked;expect_record=0;}
     *wrote=NT_SUCCESS(hardware_result) || hardware_wrote;
-    if(NT_SUCCESS(hardware_result)){plane_card=(LONGLONG)address;programmed_pitch=pitch;programmed_format=format;shape_on=0;
+    if(NT_SUCCESS(hardware_result)){plane_card=(LONGLONG)address;programmed_pitch=pitch;programmed_format=format;
+        d->DcnCurrentPitch=pitch;d->DcnPlaneFormat=format;shape_on=0;
         programmed_immediate=immediate;if(immediate)++immediate_writes;if(out)*out=PHYS(address);}
     return hardware_result;
+}
+static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG address,ULONG pitch,ULONG format,ULONGLONG bytes,
+    BOOLEAN immediate,ULONGLONG *out,BOOLEAN *wrote)
+{
+    return DcnFlipSourceAddressCore(d,address,pitch,format,bytes,immediate,NULL,out,wrote);
 }
 /* The shaped write: every check of the full-size write, at the shape's source size (the allocation is that size). */
 static NTSTATUS DcnFlipSourceAddressShaped(BC250_DEVICE *d,ULONGLONG address,ULONG pitch,ULONG format,ULONGLONG bytes,
@@ -693,7 +708,7 @@ static NTSTATUS DcnFlipSourceAddressShaped(BC250_DEVICE *d,ULONGLONG address,ULO
     NTSTATUS status;
     CHECK(shape!=NULL && shape->Scaling==BC250_SCALING_PLANE);
     d->Post.Width=shape->SourceWidth;d->Post.Height=shape->SourceHeight;
-    status=DcnFlipSourceAddress(d,address,pitch,format,bytes,immediate,out,wrote);
+    status=DcnFlipSourceAddressCore(d,address,pitch,format,bytes,immediate,shape,out,wrote);
     d->Post.Width=width;d->Post.Height=height;
     if(NT_SUCCESS(status)){shape_on=1;shape_now=*shape;++shaped_writes;}
     return status;
@@ -852,6 +867,8 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     w->PrimaryBytes=5632ull*768;w->PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     d->Wddm=w;d->VidPnFlipEnabled=1;w->VSyncEnabled=1;w->ScanoutAdmitGate=TRUE;
     d->PciId=0x13FE1002ul;d->WddmLevel=0x2900ul;d->Mmio=(volatile ULONG*)d;
+    d->DcnFirmwareKnown=TRUE;d->DcnFirmwarePitch=d->Post.Pitch;d->DcnPlaneFormats=TRUE;
+    d->DcnPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;tsc_fail=0;tsc_mmio_reads=0;
     w->PrimaryAddress.QuadPart=0x1000;w->PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
     d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbSynchronizeExecution=TestSync;
@@ -3198,6 +3215,40 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     CHECK(!programmed_immediate && observed==obsBefore && w.DesiredOwed);
     CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1008);
     displayed=0x24000;Vblank(&d);CHECK(mpo_id==1008 && !w.DesiredOwed);
+
+    /* Restore ARGB8888 at WDDM 2.9 before B1 retained-resume regressions. */
+    d.WddmLevel=0x2900ul;
+    data.hAllocation=&desktop;data.SegmentAddress.QuadPart=0x20000;
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=1009;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    displayed=0x20000;Vblank(&d);CHECK(mpo_id==1009 && !w.DesiredOwed);
+
+    /* 8. B1 regression (PrimaryNeedsRestore=TRUE): a restore flip is not steady-state address-only, so FlipImmediate
+     * demotes to VSync + HsyncInterruptCompletion with zero DcnImmediateObserve and zero E5 fault. */
+    w.PrimaryNeedsRestore=TRUE;
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;
+    data.hAllocation=&desktop;data.SegmentAddress.QuadPart=0x28000;plane.PresentId=1010;obsBefore=observed;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !w.Faulting);
+    CHECK(!programmed_immediate && observed==obsBefore && w.DesiredOwed && !w.PrimaryNeedsRestore);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1010);
+    displayed=0x28000;Vblank(&d);CHECK(mpo_id==1010 && !w.DesiredOwed && !w.Mpo3.PendingValid);
+
+    /* 9. B1 regression (retained D3/D0 resume): Device->DcnPlaneFormat == BC250_PLANE_FORMAT_NONE while
+     * wddm->PrimaryPlaneFormat stays ARGB8888 and PrimaryNeedsRestore is FALSE. DcnFlipIsAddressOnly detects
+     * hardware format divergence and demotes FlipImmediate to VSync + HsyncInterruptCompletion (zero E5 fault),
+     * after which the next flip at ARGB8888 executes immediate. */
+    d.DcnPlaneFormat=BC250_PLANE_FORMAT_NONE;
+    data.hAllocation=&desktop;data.SegmentAddress.QuadPart=0x2C000;plane.PresentId=1011;obsBefore=observed;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !w.Faulting);
+    CHECK(!programmed_immediate && observed==obsBefore && w.DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1011);
+    CHECK(d.DcnPlaneFormat==BC250_PLANE_FORMAT_ARGB8888);
+    displayed=0x2C000;Vblank(&d);CHECK(mpo_id==1011 && !w.DesiredOwed && !w.Mpo3.PendingValid);
+    data.SegmentAddress.QuadPart=0x30000;plane.PresentId=1012;obsBefore=observed;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !w.Faulting);
+    CHECK(programmed_immediate && observed==obsBefore+1 && !w.DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Mpo3.CurrentValid && !w.Mpo3.PendingValid);
+    displayed=0x30000;Vblank(&d);CHECK(mpo_id==1012);
 }
 /* BD-223 Part S: single-plane scaled MPO3 follows DirectFlip handshake, the display IP table state
  * (NONE/WITNESS/PROVEN), and WDDM level (0 at 2.0 where release has no MPO DDIs, CHECK 0x1 at 2.1,

@@ -1101,6 +1101,12 @@ void DcnPlaneStateReset(_Inout_ BC250_DEVICE* Device);
 void DcnPlaneShapeModeset(_Inout_ BC250_DEVICE* Device, BOOLEAN PipeProgrammed);
 BOOLEAN DcnPlaneShapeIs(_In_ const BC250_DEVICE* Device, _In_opt_ const BC250_SCALER_PLAN* Shape);
 BOOLEAN DcnPlaneShapeCurrent(_In_ const BC250_DEVICE* Device, _Out_ BC250_SCALER_PLAN* Shape);
+// BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: TRUE iff programming (Shape, Pitch, PlaneFormat) on
+// the hardware plane right now changes only the physical surface address (no scaler, requestor, global sync,
+// pitch, or pixel-format reprogram). Single authoritative predicate shared by WddmFlipTransaction and
+// DcnFlipSourceAddressShaped inside L.
+BOOLEAN DcnFlipIsAddressOnly(_In_ const BC250_DEVICE* Device, _In_opt_ const BC250_SCALER_PLAN* Shape,
+                             ULONG Pitch, ULONG PlaneFormat);
 
 // dcn_cursor.c: the hardware pointer of pipe 0 (docs/design/hardware-pointer.md). Lock order: the connector's
 // transaction, then the cursor's shape mutex, then its spin lock.

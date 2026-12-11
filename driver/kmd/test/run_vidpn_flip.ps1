@@ -43,7 +43,8 @@ param(
                  'mpo3-scaled-route-off', 'mpo3-scaled-dml-skipped', 'mpo3-scaled-scanout-skipped',
                  'mpo3-scaled-rule-unnamed', 'mpo3-scaled-shape-lost', 'mpo3-scaled-approval-skipped',
                  'mpo3-scaled-selector-skipped', 'mpo3-scaled-presentid-lost',
-                 'mpo3-imm-cap-ignored', 'mpo3-imm-guard-dropped', 'mpo3-imm-hsync-dropped',
+                 'mpo3-imm-cap-ignored', 'mpo3-imm-guard-dropped', 'mpo3-imm-restore-dropped',
+                 'mpo3-imm-dcnfmt-dropped', 'mpo3-imm-hsync-dropped',
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
                  'group-post-ignored', 'group-source-ignored')][string]$Mutation = '',
     [switch]$Lab,
@@ -316,9 +317,15 @@ $planeMutations = [ordered]@{
     'mpo3-imm-cap-ignored' = @{ find = 'return (SupportMpo && FlipImmediateMmIo != 0u && Level >= BC250_WDDM_MPO3_DDI_LEVEL) ? TRUE : FALSE;'
         with = 'return (SupportMpo && FlipImmediateMmIo != 0u && ((void)Level, 1)) ? TRUE : FALSE;'
         why = 'WddmMpoImmediateFlipSupported ignores WDDM level gating' }
-    'mpo3-imm-guard-dropped' = @{ find = '(requestedImmediate && !(shapeChanged || pitchChanged || formatChanged)) ? TRUE : FALSE;'
-        with = '(requestedImmediate && !((shapeChanged || pitchChanged || formatChanged) && 0)) ? TRUE : FALSE;'
+    'mpo3-imm-guard-dropped' = @{ find = '(wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, shape, pitch, planeFormat)))'
+        with = '(wddm->PrimaryNeedsRestore || ((void)DcnFlipIsAddressOnly(device, shape, pitch, planeFormat), 0)))'
         why = 'WddmFlipTransaction allows immediate flips across shape, pitch or format changes' }
+    'mpo3-imm-restore-dropped' = @{ find = '(wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, shape, pitch, planeFormat)))'
+        with = '(((void)wddm->PrimaryNeedsRestore, 0) || !DcnFlipIsAddressOnly(device, shape, pitch, planeFormat)))'
+        why = 'WddmFlipTransaction allows immediate flips while PrimaryNeedsRestore is pending' }
+    'mpo3-imm-dcnfmt-dropped' = @{ find = 'return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && PlaneFormat == currentFormat)'
+        with = 'return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && ((void)PlaneFormat, (void)currentFormat, 1))'
+        why = 'DcnFlipIsAddressOnly ignores hardware DcnPlaneFormat (retained D3/D0 resume divergence)' }
     'mpo3-imm-hsync-dropped' = @{ find = 'plane->OutputFlags.HsyncInterruptCompletion = 1;'
         with = '(void)effectiveImmediate;'
         why = 'demoted MPO3 immediate flip omits HsyncInterruptCompletion at WDDM 2.2+' }

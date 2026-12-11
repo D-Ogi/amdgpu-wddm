@@ -15,7 +15,7 @@ body = s[start:end]
 start = s.index('static BOOLEAN AddressAllowed(')
 body += s[start:s.index('// Fill\'s own pattern:', start)]
 # BD-223: the shaped admission holds the body; the full-size entry is its wrapper.
-for name in ['NTSTATUS DcnFlipSourceAddressShaped(', 'NTSTATUS DcnFlipSourceAddress(', 'void DcnCommitBlankLift(']:
+for name in ['BOOLEAN DcnFlipIsAddressOnly(', 'NTSTATUS DcnFlipSourceAddressShaped(', 'NTSTATUS DcnFlipSourceAddress(', 'void DcnCommitBlankLift(']:
     start = s.index(name)
     body += s[start:s.index('\n}\n', start)+3]
 # BD-197: the scan-out caps trailer's PLANE_FORMATS rule, held to the source-address admission above, and the

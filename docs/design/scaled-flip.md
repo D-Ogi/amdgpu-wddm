@@ -226,9 +226,11 @@ approved reaches the hardware.
 The KMD part alone does not give a game the scaled flip. The user-mode half is the contract in
 [mpo.md](mpo.md):
 
-- The UMD router refuses the DXGI 1.3 MPO entries (`pfnGetMultiplaneOverlayCaps`,
-  `pfnPresentMultiplaneOverlay`) in `front-dxgi.cpp`. DWM asks the UMD caps before it asks the KMD. The front
-  publishes them while the caps trailer has `BC250_SCANOUT_CAPS_MPO`, which the lab KMD sets with bit 0.
+- The default desktop compositor is the DXVK WDDM 2.9 D3D11 UMD (`driver/umd/dxvk/ddi-dxgi-table.h`), which
+  publishes MPO3 capabilities while the KMD scan-out caps trailer has `BC250_SCANOUT_CAPS_MPO`. The legacy WDDM
+  1.3 Zink fallback front (`front-dxgi.cpp`) is permanently BD-198-compliant and MPO-inert (`MaxPlanes = 1`,
+  `NumCapabilityGroups = 0`, `S_OK`, no `D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY`) so `DwmUseDxvk = 0` never
+  breaks when the KMD advertises MPO3.
 - The shells ask for scan-out only for a swap chain of a source mode's size. `Bc250ScanoutAdmit` refuses an
   application allocation that did not ask for scan-out (`not-requested`). `bc250_scanout_primary_rule` admits a
   1920x1080 chain on the 1920x1200 mode while the trailer has `MPO` (`bc250_scanout_mpo_geometry`). The shells

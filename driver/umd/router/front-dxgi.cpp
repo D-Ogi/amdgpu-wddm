@@ -21,14 +21,12 @@
 // The last four are the multiplane-overlay entries. They are NOT excluded by the build version: the second
 // clause of `IS_DXGI_MULTIPLANE_OVERLAY_FUNCTIONS` (d3d10umddi.h:8012) is `major == 11 && minor >
 // D3D11_1_DDI_MINOR_VERSION_RC`, which is 15 > 14 for `D3D11_1_DDI_INTERFACE_VERSION` whatever the build
-// version is - our own DXVK shell relies on exactly that (driver/umd/dxvk/ddi-device-create.cpp:59). What
-// keeps the operating system off them is the kernel driver: a start without BC250_SCANOUT_CAPS_MPO in the
-// caps trailer reports no multiplane-overlay support, so DXGI has nothing to build an overlay plan from. The
-// caps entries then answer DXGI_ERROR_UNSUPPORTED, the same refusal our own UMD gives in
-// make_dxgi_device_table(), and say so once: an entry nobody should call is the entry that costs a crash in
-// address zero when the assumption is wrong, and the whole point of the completeness assert is that no slot
-// is left null. The two DXGI1_2 plane questions (the filter range and the plane check) answer it on every
-// start: at WDDM 1.3 the plane check is the kernel driver's (DxgkDdiCheckMultiPlaneOverlaySupport2).
+// version is - our own DXVK shell relies on exactly that (driver/umd/dxvk/ddi-device-create.cpp:59). The
+// legacy WDDM 1.3 Zink front is permanently MPO-inert (BD-223) and BD-198-compliant: `d3d11.dll` 10.0.26100
+// treats any non-S_OK return from the overlay caps entries as DriverInternalError, so these entries never
+// return `DXGI_ERROR_UNSUPPORTED`. They report MaxPlanes = 1 / NumCapabilityGroups = 0, zeroed group caps,
+// Supported = FALSE, and S_OK for the reserved filter-range slot, keeping every table slot non-null for the
+// completeness assert while DXVK WDDM 2.9 serves as the sole MPO3 compositor.
 //
 // BD-223: the WDDM 1.3 table. On an adapter at FrontLevel::Wddm1_3 the runtime may create the compositor's
 // device at D3DWDDM1_3_DDI_INTERFACE_VERSION, and then it hands the driver a DXGI1_3_DDI_BASE_FUNCTIONS of 18
@@ -339,7 +337,7 @@ void FillDxgiFuncs(DXGI1_2_DDI_BASE_FUNCTIONS *out, const DXGI_DDI_BASE_FUNCTION
     out->pfnBlt1 = Blt1;
     out->pfnOfferResources = OfferResources;
     out->pfnReclaimResources = ReclaimResources;
-    // 11 .. 14: multiplane overlay, reachable at this interface version and answered DXGI_ERROR_UNSUPPORTED.
+    // 11 .. 14: multiplane overlay, reachable at this interface version and answered MPO-inert with S_OK (BD-198).
     out->pfnGetMultiplaneOverlayCaps = GetMultiplaneOverlayCaps;
     out->pfnGetMultiplaneOverlayFilterRange = GetMultiplaneOverlayFilterRange;
     out->pfnCheckMultiplaneOverlaySupport = CheckMultiplaneOverlaySupport;

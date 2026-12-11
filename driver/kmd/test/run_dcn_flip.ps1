@@ -48,7 +48,7 @@ if($Mutation) {
          BridgeRetireOneFrame=@($f,'#define BC250_DCN_WRITER_RETIRE_US 50u')
          BridgeAdoptIgnored=@($t,'if (Device != NULL || !Device->RuntimeFramebuffer'); CursorPlaneLost=@('if (cursorPlaneChanged) DcnCursorPlaneChanged(Device);','if (cursorPlaneChanged) (void)DcnCursorPlaneChanged;')
          IpRowIgnored=@($g,'if (Device == NULL)')
-         ImmediateGuardDropped=@('if (Immediate && (cursorPlaneChanged || pitchChanged || formatChanged))','if (Immediate && !(cursorPlaneChanged || pitchChanged || formatChanged) && 0)')}[$Mutation]
+         ImmediateGuardDropped=@('if (Immediate && !DcnFlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat))','if (Immediate && ((void)DcnFlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat), 0))')}[$Mutation]
     $anchors=if($Mutation -eq 'OverrunUncounted'){2}else{1}
     if(([regex]::Matches($text,[regex]::Escape($m[0]))).Count -ne $anchors){throw "$Mutation mutation anchor changed"}
     [IO.File]::WriteAllText($path,$text.Replace($m[0],$m[1]))
