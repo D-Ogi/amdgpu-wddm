@@ -8324,6 +8324,70 @@
         }
       ],
       "workspace_from_kits": true
+    },
+    {
+      "recipe": "tools/build/build-umd-router.ps1",
+      "commit": "f8064b9c5f522d8c84a7ca7fb1981901b9a2bea5",
+      "bindings": {
+        "tools/build/build-umd-router.ps1": "f1ea5c99d3ee3737f6c4aebfd15d45952b75ba79",
+        "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
+        "tools/quality": "fca0e01d41e8e1075a915f35a0ed40b2fe5fa79a",
+        "tools/release/installer": "58e4b51648e60a4a0e80f212f363b08709e9c511",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
+      "commit": "f8064b9c5f522d8c84a7ca7fb1981901b9a2bea5",
+      "bindings": {
+        "tools/win/amdgpu_wddm_control/build.ps1": "f9abbd6109a5df08a666ffbe68aa412a3a1ff6be",
+        "tools/build": "ba68ac6ae7eb76075c6460946c36ae9e731654a6",
+        "tools/quality": "fca0e01d41e8e1075a915f35a0ed40b2fe5fa79a",
+        "tools/release/installer": "58e4b51648e60a4a0e80f212f363b08709e9c511",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699",
+        "driver/kmd/test": "0cd599b6530e3a807dbe60306ead94266fbc0f28",
+        "driver/state": "c3e1b03b8efbc5c844c463b89a856595f250eb32",
+        "tools/win/bc250kmd_cli": "38352c2680383118031feb7f45b0bd8ea42c4743",
+        "tools/win/amdgpu_wddm_control": "61c38fa12b25e463f288e982db917dbd13bd9308"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        }
+      ],
+      "workspace_from_kits": true
     }
   ]
 }

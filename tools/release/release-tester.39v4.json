@@ -3130,7 +3130,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "f8064b9c5f522d8c84a7ca7fb1981901b9a2bea5",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -3163,7 +3163,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "f8064b9c5f522d8c84a7ca7fb1981901b9a2bea5",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -3242,7 +3242,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "f8064b9c5f522d8c84a7ca7fb1981901b9a2bea5",
       "tree": "shared",
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "args": [
@@ -3276,7 +3276,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "f8064b9c5f522d8c84a7ca7fb1981901b9a2bea5",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -3309,7 +3309,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "f8064b9c5f522d8c84a7ca7fb1981901b9a2bea5",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -3388,7 +3388,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "f8064b9c5f522d8c84a7ca7fb1981901b9a2bea5",
       "tree": "shared",
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "args": [
