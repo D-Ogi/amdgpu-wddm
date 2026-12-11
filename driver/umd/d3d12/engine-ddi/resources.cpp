@@ -2655,8 +2655,8 @@ void APIENTRY check_format_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, 
     }
     HRESULT hr = S_OK;
     // A stored video format is answered from its view format (internal.h, StoredFormat), limited to the bits the list
-    // allows the video format; neither allows a multisample target. Copy-only stored formats (XR_BIAS, R8G8_B8G8,
-    // G8R8_G8B8) keep their original CheckFormatSupport advertisement.
+    // allows the video format; neither allows a multisample target. Copy-only stored formats (XR_BIAS) keep their
+    // original CheckFormatSupport advertisement.
     const StoredFormat* stored = is_copy_stored_format(format) ? nullptr : stored_format(format);
     D3D12_FEATURE_DATA_FORMAT_SUPPORT s = engine_format(c, stored ? stored->view : format, &hr);
     s.Format = format;

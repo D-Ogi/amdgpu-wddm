@@ -593,8 +593,6 @@ inline const StoredFormat* stored_format(DXGI_FORMAT f) noexcept {
         {DXGI_FORMAT_YUY2, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
         {DXGI_FORMAT_Y210, DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_UNORM, 2},
         {DXGI_FORMAT_Y216, DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_UNORM, 2},
-        {DXGI_FORMAT_R8G8_B8G8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
-        {DXGI_FORMAT_G8R8_G8B8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
         {DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM, DXGI_FORMAT_R10G10B10A2_TYPELESS, DXGI_FORMAT_R10G10B10A2_UNORM, 1},
     };
     for (const StoredFormat& s : kStored)
@@ -603,10 +601,9 @@ inline const StoredFormat* stored_format(DXGI_FORMAT f) noexcept {
 }
 
 // Formats backed by bit-compatible storage solely for mandatory FL11+ copy/staging textures without altering their
-// CheckFormatSupport advertisement (XR_BIAS stays NOT_SUPPORTED, 4:2:2 RGB keeps engine_format's answer).
+// CheckFormatSupport advertisement (XR_BIAS stays NOT_SUPPORTED).
 inline constexpr bool is_copy_stored_format(DXGI_FORMAT f) noexcept {
-    return f == DXGI_FORMAT_R8G8_B8G8_UNORM || f == DXGI_FORMAT_G8R8_G8B8_UNORM ||
-           f == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
+    return f == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
 }
 
 // The format a view of r is created with: the view format of a stored video format named by the view, or by the
