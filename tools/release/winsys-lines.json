@@ -71,6 +71,12 @@
     { "marker": "BD-315", "on": "hosted", "missing": "system", "kind": "line-only",
       "reason": "The D3D12 and D3D11 shells pin the hosted ICD for the process, so its winsys cache lives as long as the process. The Vulkan loader can unload the system ICD: the system line's half of BD-315 is c6c3c0c1 (u_queue and the WDDM2 runtime delete their global locks when the ICD unloads)." },
     { "marker": "BD-430", "on": "hosted", "missing": "system", "kind": "line-only",
-      "reason": "bc250GetSurfaceEquations and bc250GetImageSurface (radv_bc250_surface.c) are a private contract between the D3D12 shell's vkd3d-proton engine and the hosted ICD for CPU-visible texture layouts; vulkan_radeon.dll serves Vulkan applications, which have no caller of them." }
+      "reason": "bc250GetSurfaceEquations and bc250GetImageSurface (radv_bc250_surface.c) are a private contract between the D3D12 shell's vkd3d-proton engine and the hosted ICD for CPU-visible texture layouts; vulkan_radeon.dll serves Vulkan applications, which have no caller of them." },
+    { "marker": "BD-456", "on": "hosted", "missing": "system", "kind": "line-only",
+      "reason": "radv_bc250_predicated_transfer.h is an opt-in private contract between the D3D12 shell's vkd3d-proton engine and the hosted ICD for predicated transfer and resolve commands; vulkan_radeon.dll serves Vulkan applications, which have no caller of it." },
+    { "marker": "BD-458", "on": "hosted", "missing": "system", "kind": "open",
+      "reason": "The raised bound general and compute queue limit (16 to 64 in radv_wddm2_cs.c) landed on the hosted line first for D3D11On12 WGF11 Blend; not yet ported to the system ICD line." },
+    { "marker": "BD-459", "on": "hosted", "missing": "system", "kind": "open",
+      "reason": "The NGG GS cull distance export, NaN cull check and CLIPPING_PRIMITIVES query gate landed on the hosted line first for WGF11 Clipping; not yet ported to the system ICD line." }
   ]
 }
