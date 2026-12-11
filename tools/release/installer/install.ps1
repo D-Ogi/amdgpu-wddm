@@ -2573,6 +2573,15 @@ Invoke-Change ("${routerKey}: " + (Format-RegistryPlan $routerPlan) + "; DwmForc
     Write-RegistryPlan $routerKey @($routerPlan | Where-Object { $_.name -ne 'DwmForceCpu' })
     Write-Log (Write-RouteSwitch $routeValue)
 } | Out-Null
+# BD-223: mirror DesktopRouter\DwmUseDxvk to Parameters\DwmUseDxvk on every install/upgrade/repair so a tester who
+# opted out to hosted Zink before upgrading does not hit a black screen when KMD enables MPO3 by default.
+$dxvkHklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+try { $dxvkMirrorPlan = Get-DesktopDxvkMirrorPlan -Root $dxvkHklm } finally { $dxvkHklm.Dispose() }
+$dxvkMirrorDesc = if ($dxvkMirrorPlan.action -eq 'remove') { "absent (router $($dxvkMirrorPlan.source))" } else { "$($dxvkMirrorPlan.value) (router $($dxvkMirrorPlan.source))" }
+Invoke-Change "$($script:ParametersKey)\DwmUseDxvk: mirror DesktopRouter\DwmUseDxvk -> $dxvkMirrorDesc" {
+    $h = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try { Write-Log (Sync-DesktopDxvkMirror -Root $h) } finally { $h.Dispose() }
+} | Out-Null
 Invoke-RegistryDefaults "$($script:SoftwareKey)\AppRouter" $regDefaults.defaults.app_router $applied.app_router @{} $appPaths
 if (-not $driverStoreUmd -and $state.PSObject.Properties['umd_migration']) {
     Invoke-Change 'restore the retained legacy UMD registration overrides for the rollback package' {

@@ -491,6 +491,18 @@ the whole description.
   To go back to the GPU route, write 0 into both copies, or use "Desktop on the GPU route" in Nagi Control App. If
   you write only the router's copy, the desktop goes to the CPU route all the same. The Recovery page then shows
   that the two copies differ, and its action writes both.
+- `DwmUseDxvk` selects the DXVK WDDM 2.9 desktop compositor by default (absent or non-zero) and follows the same
+  two-copy rule as `DwmForceCpu`. To opt out back to the legacy hosted Zink compositor cleanly, write 0 into both
+  copies from an administrator command prompt, then restart Windows:
+
+  ```
+  reg add "HKLM\SOFTWARE\amdgpu-wddm\DesktopRouter" /v DwmUseDxvk /t REG_DWORD /d 0 /f
+  reg add "HKLM\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters" /v DwmUseDxvk /t REG_DWORD /d 0 /f
+  ```
+
+  Setting the driver's copy to 0 turns off kernel-mode Multi-Plane Overlay so hosted Zink does not hit a black
+  screen. To return to DXVK, remove both values and restart Windows. The installer mirrors `DesktopRouter\DwmUseDxvk`
+  into `Parameters\DwmUseDxvk` during install, upgrade, and repair.
 - Direct3D 12 applications run on the GPU through the Windows Direct3D 12 runtime, at feature level 12_1.
 - Vulkan applications run on the GPU through the Vulkan ICD.
 - 64-bit OpenGL applications run on the GPU through the OpenGL driver (ICD) of this release. Windows loads it

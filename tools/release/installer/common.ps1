@@ -917,6 +917,42 @@ function Get-RouteSwitchValue($Entry) {
     return [uint32]1
 }
 
+# BD-223: the DXVK desktop compositor switch DwmUseDxvk has a second copy in the driver's Parameters key, which the
+# KMD reads at its start (Driver Verifier isolation rules 33 and 36 forbid opening SOFTWARE from the KMD). Mirror the
+# router's copy on install/upgrade/repair so a tester who opted out to hosted Zink before upgrading does not hit a
+# black screen: absent removes the driver copy (KMD default on), REG_DWORD mirrors the same value, any other type
+# writes REG_DWORD 0 (fail safe, matching router.cpp).
+function Get-DesktopDxvkMirrorPlan([Microsoft.Win32.RegistryKey]$Root, [string]$RouterPath = 'SOFTWARE\amdgpu-wddm\DesktopRouter') {
+    $rk = $Root.OpenSubKey($RouterPath, $false)
+    if ($null -eq $rk) { return [pscustomobject]@{ action = 'remove'; value = $null; source = 'key-absent' } }
+    try {
+        $raw = $rk.GetValue('DwmUseDxvk', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $raw) { return [pscustomobject]@{ action = 'remove'; value = $null; source = 'absent' } }
+        $kind = $rk.GetValueKind('DwmUseDxvk')
+        if ($kind -eq [Microsoft.Win32.RegistryValueKind]::DWord) {
+            $num = [uint32]([int64]([int]$raw) -band 0xFFFFFFFFL)
+            return [pscustomobject]@{ action = 'set'; value = $num; source = 'dword' }
+        }
+        return [pscustomobject]@{ action = 'set'; value = [uint32]0; source = "other-$kind" }
+    } finally { $rk.Dispose() }
+}
+function Sync-DesktopDxvkMirror([Microsoft.Win32.RegistryKey]$Root, [string]$RouterPath = 'SOFTWARE\amdgpu-wddm\DesktopRouter', [string]$DriverPath = 'SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters') {
+    $plan = Get-DesktopDxvkMirrorPlan -Root $Root -RouterPath $RouterPath
+    $dk = $Root.OpenSubKey($DriverPath, $true)
+    if ($null -eq $dk) {
+        return "DwmUseDxvk mirror skipped: $DriverPath absent (router $($plan.source))"
+    }
+    try {
+        if ($plan.action -eq 'remove') {
+            $dk.DeleteValue('DwmUseDxvk', $false)
+            return "DwmUseDxvk mirror: removed driver copy (router $($plan.source))"
+        }
+        $dword = [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$plan.value), 0)
+        $dk.SetValue('DwmUseDxvk', $dword, [Microsoft.Win32.RegistryValueKind]::DWord)
+        return "DwmUseDxvk mirror: driver copy = $($plan.value) (router $($plan.source))"
+    } finally { $dk.Dispose() }
+}
+
 # ---------------------------------------------------------------------------------------------------------------
 # SHA256 through .NET: works whatever modules the host process can load.
 function Get-Sha256([string]$Path) {

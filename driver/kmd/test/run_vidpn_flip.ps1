@@ -35,7 +35,7 @@ param(
                  'mpo3-report-off', 'mpo3-report-type', 'mpo3-legacy-kept', 'mpo3-refused-tracked', 'mpo3-not-converted',
                  'mpo3-keep-unlocked', 'mpo3-immediate-lost', 'mpo3-extra-layer-shown', 'mpo3-check-scanout-skipped',
                  'mpo3-check-gate-skipped', 'mpo3-busy-passed', 'scaled-release-enabled', 'scaled-ip-ignored',
-                 'scaled-witness-release', 'scaled-level20-enabled', 'scaled-level21-stretch',
+                 'scaled-witness-release', 'scaled-desktop-gate-dropped', 'scaled-level20-enabled', 'scaled-level21-stretch',
                  'vsync-drops-owed', 'vsync-notify-no-suppress', 'vsync-ctrl2-no-phase',
                  'mpo3-gpu-clock-zero', 'mpo3-gpu-clock-no-ip',
                  'witness-before-decision', 'witness-changes-answer', 'witness-stale-compared',
@@ -288,6 +288,9 @@ $labMutations = [ordered]@{
         why = 'a plane of another source is described' }}
 # BD-223: both flavours compile and test the same Check3, SetAddress3 and WITNESS start-gate implementation.
 $planeMutations = [ordered]@{
+    'scaled-desktop-gate-dropped' = @{ find = '    if (!Handshake || !DesktopMpoAdmitted) return 0;'
+        with = '    if (!Handshake || ((void)DesktopMpoAdmitted, 0)) return 0;'
+        why = 'WddmScaledPlaneStart enables MPO when the desktop compositor route does not admit it (BD-223)' }
     'scaled-witness-release' = @{ find = "    if (IpState == BC250_DCN_SCALED_PLANE0_WITNESS) {`n#if defined(AMDGPU_WDDM_LAB_FLAVOUR)`n        // WITNESS keeps scaled plane 0 off by default in both flavours and admits it in the lab flavour`n        // only when an explicit LabScaledPlane REG_DWORD opts in (BD-223).`n        return RawSet ? WddmScaledPlaneLatch(Raw, TRUE) : 0;`n#else`n        UNREFERENCED_PARAMETER(Raw);`n        UNREFERENCED_PARAMETER(RawSet);`n        UNREFERENCED_PARAMETER(Level);`n        return 0;"
         with = "    if (IpState == BC250_DCN_SCALED_PLANE0_WITNESS) {`n#if defined(AMDGPU_WDDM_LAB_FLAVOUR)`n        return RawSet ? WddmScaledPlaneLatch(Raw, TRUE) : WddmScaledPlaneReleaseDefault(Level);`n#else`n        UNREFERENCED_PARAMETER(Raw);`n        UNREFERENCED_PARAMETER(RawSet);`n        return WddmScaledPlaneReleaseDefault(Level);"
         why = 'WITNESS state enables scaled plane 0 by default instead of keeping default 0 until PROVEN' }

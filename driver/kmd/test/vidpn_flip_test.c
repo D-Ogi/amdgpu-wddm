@@ -26,6 +26,7 @@
 #include "regs.generated.h"      /* BD-412/BD-439: SMUIO golden TSC offsets */
 #include "gpu_clock.h"           /* BD-412/BD-439: GpuClockRead / GpuClockScale */
 #include "dcn_caps.h"            /* BD-412/BD-439: per-IP display table lookup */
+#include "gdi_admission.h"       /* BD-223: Bc250DesktopDxvkAdmitted, Bc250DesktopKillSwitch, Bc250DesktopMpoAdmitted */
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define BC250_WDDM_REPORTED_LEVEL 0x2900
 typedef int32_t NTSTATUS;
@@ -3250,11 +3251,11 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Mpo3.CurrentValid && !w.Mpo3.PendingValid);
     displayed=0x30000;Vblank(&d);CHECK(mpo_id==1012);
 }
-/* BD-223 Part S: single-plane scaled MPO3 follows DirectFlip handshake, the display IP table state
- * (NONE/WITNESS/PROVEN), and WDDM level (0 at 2.0 where release has no MPO DDIs, CHECK 0x1 at 2.1,
- * CHECK | STRETCH_CAPS 0x9 at >= 2.2). PROVEN enables by default in both flavours (lab RawSet overrides);
- * WITNESS stays 0 by default in both flavours and admits explicit LabScaledPlane opt-in in lab only;
- * NONE stays 0 everywhere. */
+/* BD-223 Part S: single-plane scaled MPO3 follows DirectFlip handshake, desktop compositor route admission
+ * (Bc250DesktopMpoAdmitted), the display IP table state (NONE/WITNESS/PROVEN), and WDDM level (0 at 2.0 where
+ * release has no MPO DDIs, CHECK 0x1 at 2.1, CHECK | STRETCH_CAPS 0x9 at >= 2.2). PROVEN enables by default in
+ * both flavours (lab RawSet overrides); WITNESS stays 0 by default in both flavours and admits explicit
+ * LabScaledPlane opt-in in lab only; NONE and MPO-inert desktop routes stay 0 everywhere (even with LabScaledPlane). */
 static void ScaledPlaneStart(void)
 {
     static const ULONG raw[]={0u,1u,5u,8u,9u,15u,16u,31u,~0ul};
@@ -3269,33 +3270,87 @@ static void ScaledPlaneStart(void)
         const ULONG lvl=levels[j].Level, want=levels[j].Expected;
         CHECK(WddmScaledPlaneReleaseDefault(lvl)==want);
         for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
-            /* No handshake or IP state NONE: always 0. */
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
-            /* WITNESS: default 0 in both flavours; lab admits explicit RawSet only. */
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            /* No handshake, MPO-inert desktop route, or IP state NONE: always 0 (even when LabScaledPlane is set). */
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,TRUE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,TRUE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,FALSE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,FALSE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,FALSE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,FALSE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,FALSE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,FALSE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,FALSE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,FALSE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_NONE,lvl)==0);
+            /* WITNESS: default 0 in both flavours; lab admits explicit RawSet only when desktop route admits MPO. */
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
             /* PROVEN: default = want, explicit RawSet overrides. */
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==WddmScaledPlaneLatch(raw[i],TRUE));
 #else
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
-            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
-            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl)==0);
+            CHECK(WddmScaledPlaneStart(raw[i],FALSE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
+            CHECK(WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
 #endif
         }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         /* Explicit LabScaledPlane = 0 overrides PROVEN default to 0, while absent uses PROVEN default. */
-        CHECK(WddmScaledPlaneStart(0u,FALSE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
-        CHECK(WddmScaledPlaneStart(0u,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0u);
+        CHECK(WddmScaledPlaneStart(0u,FALSE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==want);
+        CHECK(WddmScaledPlaneStart(0u,TRUE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl)==0u);
 #endif
+    }
+    /* End-to-end desktop route policy -> WddmScaledPlaneStart -> DRIVERCAPS / trailer / immediate flip caps. */
+    {
+        static const struct {
+            int GpuDesktop;
+            int KillRead; ULONG KillVal;
+            int DxvkRead; ULONG DxvkVal;
+            BOOLEAN ExpectAdmit;
+        } cases[] = {
+            /* Absent DwmUseDxvk + absent DwmForceCpu on GPU desktop -> MPO admitted (DXVK WDDM 2.9 default). */
+            {1, BC250_KILL_SWITCH_READ_ABSENT, 0u, BC250_KILL_SWITCH_READ_ABSENT, 0u, TRUE},
+            /* Explicit DwmUseDxvk = 1 + DwmForceCpu = 0 -> MPO admitted. */
+            {1, BC250_KILL_SWITCH_READ_VALUE, 0u, BC250_KILL_SWITCH_READ_VALUE, 1u, TRUE},
+            /* Explicit DwmUseDxvk = 2 (any non-zero DWORD) -> MPO admitted. */
+            {1, BC250_KILL_SWITCH_READ_VALUE, 0u, BC250_KILL_SWITCH_READ_VALUE, 2u, TRUE},
+            /* DwmUseDxvk = 0 (legacy WDDM 1.3 Zink opt-out) -> MPO suppressed. */
+            {1, BC250_KILL_SWITCH_READ_VALUE, 0u, BC250_KILL_SWITCH_READ_VALUE, 0u, FALSE},
+            /* DwmUseDxvk wrong type/size -> fail safe to Zink, MPO suppressed. */
+            {1, BC250_KILL_SWITCH_READ_ABSENT, 0u, BC250_KILL_SWITCH_READ_OTHER_TYPE, 1u, FALSE},
+            /* DwmUseDxvk open/query failure -> fail safe, MPO suppressed. */
+            {1, BC250_KILL_SWITCH_READ_ABSENT, 0u, BC250_KILL_SWITCH_READ_FAILED, 1u, FALSE},
+            /* DwmForceCpu = 1 (CPU UMD route) -> MPO suppressed even when DwmUseDxvk = 1. */
+            {1, BC250_KILL_SWITCH_READ_VALUE, 1u, BC250_KILL_SWITCH_READ_VALUE, 1u, FALSE},
+            /* DwmForceCpu wrong type/size -> fail safe to CPU route, MPO suppressed. */
+            {1, BC250_KILL_SWITCH_READ_OTHER_TYPE, 0u, BC250_KILL_SWITCH_READ_ABSENT, 0u, FALSE},
+            /* KMD desktop interop switches off (CPU UMD route) -> MPO suppressed. */
+            {0, BC250_KILL_SWITCH_READ_VALUE, 0u, BC250_KILL_SWITCH_READ_VALUE, 1u, FALSE},
+        };
+        for(i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+            const int kill=Bc250DesktopKillSwitch(cases[i].KillRead, cases[i].KillVal);
+            const int dxvk=Bc250DesktopDxvkAdmitted(cases[i].DxvkRead, cases[i].DxvkVal);
+            const BOOLEAN admit=Bc250DesktopMpoAdmitted(cases[i].GpuDesktop, kill, dxvk) ? TRUE : FALSE;
+            const ULONG scaled=WddmScaledPlaneStart(BC250_WDDM_SCALED_PLANE_RELEASE, FALSE, TRUE, admit,
+                                                    BC250_DCN_SCALED_PLANE0_PROVEN, 0x2900ul);
+            const ULONG scaledLab=WddmScaledPlaneStart(BC250_WDDM_SCALED_PLANE_RELEASE, TRUE, TRUE, admit,
+                                                       BC250_DCN_SCALED_PLANE0_PROVEN, 0x2900ul);
+            const BOOLEAN supportMpo=(scaled & BC250_WDDM_SCALED_PLANE_CHECK) ? TRUE : FALSE;
+            const BOOLEAN immMpo=WddmMpoImmediateFlipSupported(supportMpo, BC250_WDDM_FLIP_IMMEDIATE_MMIO, 0x2900ul);
+            const unsigned int trailer=WddmMpoFlags(scaled, 0x2900ul);
+            CHECK(admit==cases[i].ExpectAdmit);
+            if (cases[i].ExpectAdmit) {
+                CHECK(scaled==BC250_WDDM_SCALED_PLANE_RELEASE && scaledLab==BC250_WDDM_SCALED_PLANE_RELEASE);
+                CHECK(supportMpo && immMpo && (trailer & BC250_SCANOUT_CAPS_MPO)!=0u);
+            } else {
+                CHECK(scaled==0ul && scaledLab==0ul);
+                CHECK(!supportMpo && !immMpo && (trailer & BC250_SCANOUT_CAPS_MPO)==0u);
+            }
+        }
     }
 }
 /* BD-223: the planes clamp (WddmMpoFlags, extracted from wddm.c). Release never emits MPO_PLANE1 (MaxOverlayPlanes

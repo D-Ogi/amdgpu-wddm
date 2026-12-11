@@ -330,6 +330,30 @@ static __inline int Bc250DesktopKillSwitch(int Read, unsigned long Value)
     }
 }
 
+// BD-223: the DXVK desktop compositor switch DwmUseDxvk from one read of its REG_DWORD copy in Parameters
+// (guard.c GuardReadDesktopDxvk), matching the router's rules (driver/umd/router/router.cpp ReadConfig):
+// absent admits DXVK (kDwmUseDxvkDefault = true); a REG_DWORD admits DXVK iff non-zero; another type or size
+// fails safe to hosted Zink (0); any other open/query failure also fails safe to 0 so KMD suppresses MPO rather
+// than risking a black-screen loop if DWM runs an MPO-inert compositor.
+static __inline int Bc250DesktopDxvkAdmitted(int Read, unsigned long Value)
+{
+    switch (Read) {
+    case BC250_KILL_SWITCH_READ_ABSENT: return 1;
+    case BC250_KILL_SWITCH_READ_VALUE: return Value != 0;
+    case BC250_KILL_SWITCH_READ_OTHER_TYPE: return 0;
+    default: return 0;
+    }
+}
+
+// BD-223: whether the desktop compositor route admits KMD SupportMultiPlaneOverlay. Only DXVK WDDM 2.9 implements
+// MPO3; hosted WDDM 1.3 Zink (DwmUseDxvk = 0 or invalid) and the CPU UMD (DwmForceCpu != 0 or KMD interop switches
+// off) are MPO-inert, and advertising KMD SupportMultiPlaneOverlay against an MPO-inert desktop UMD makes Windows 11
+// dwmcore.dll loop CreateDevice/DestroyDevice on a black screen.
+static __inline int Bc250DesktopMpoAdmitted(int GpuDesktop, int KillSwitch, int DwmDxvk)
+{
+    return (GpuDesktop && !KillSwitch && DwmDxvk) ? 1 : 0;
+}
+
 // BD-296 part (b): the compositor of this start, as the router in dwm.exe reports it (BC250_ESCAPE_SET_DESKTOP_COMPOSITOR,
 // bc250kmd_escape.h). The capability above is decided once, at WddmStart, from what the KMD can see then. A hosted
 // open that fails inside dwm.exe (the router's fallback) happens later, and so does a router that reads its kill

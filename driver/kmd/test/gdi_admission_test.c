@@ -402,6 +402,26 @@ static void KillSwitchRead(void)
     CHECK(Bc250DesktopKillSwitch(BC250_KILL_SWITCH_READ_FAILED, 1) == 0);
     CHECK(Bc250DesktopKillSwitch(99, 1) == 0);
 }
+
+// BD-223: the DXVK compositor switch read and the desktop MPO admission gate.
+static void DesktopMpoPolicy(void)
+{
+    int gpu, kill, dxvk;
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_ABSENT, 0) == 1);
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_ABSENT, 1) == 1);
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_VALUE, 1) == 1);
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_VALUE, 2) == 1);
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_VALUE, 0xffffffffu) == 1);
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_VALUE, 0) == 0);
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_OTHER_TYPE, 1) == 0);
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_OTHER_TYPE, 0) == 0);
+    CHECK(Bc250DesktopDxvkAdmitted(BC250_KILL_SWITCH_READ_FAILED, 1) == 0);
+    CHECK(Bc250DesktopDxvkAdmitted(99, 1) == 0);
+    for (gpu = 0; gpu < 2; gpu++)
+        for (kill = 0; kill < 2; kill++)
+            for (dxvk = 0; dxvk < 2; dxvk++)
+                CHECK(Bc250DesktopMpoAdmitted(gpu, kill, dxvk) == (gpu && !kill && dxvk));
+}
 // BD-296 part (b): the compositor report of the router (escape 39) and the placement it gives standard textures.
 static void CompositorReport(int Mutation)
 {
@@ -1087,6 +1107,7 @@ int main(int argc, char** argv)
     Masks();
     GdiHwAccelRoute();
     KillSwitchRead();
+    DesktopMpoPolicy();
     CompositorReport(0);
     SizeQueryLeavesUnion();
     OddShapes();

@@ -581,9 +581,10 @@ static ULONG WddmScaledPlaneReleaseDefault(ULONG Level)
     return flags;
 }
 
-static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, ULONG IpState, ULONG Level)
+static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, BOOLEAN DesktopMpoAdmitted,
+                                  ULONG IpState, ULONG Level)
 {
-    if (!Handshake) return 0;
+    if (!Handshake || !DesktopMpoAdmitted) return 0;
     if (IpState == BC250_DCN_SCALED_PLANE0_PROVEN) {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);
@@ -4816,12 +4817,17 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
             GuardLog("wddm: plane formats %s", Device->DcnPlaneFormats ? "on" :
                      formats ? "off (firmware format not decoded)" : "off (EnableScanoutPlaneFormats 0)");
         }
-        // BD-223 Part S: single-plane scaled MPO3 follows the DirectFlip handshake, the per-IP table
+        // BD-223 Part S: single-plane scaled MPO3 follows the DirectFlip handshake, the desktop compositor route
+        // (Bc250DesktopMpoAdmitted: GPU desktop interop on, DwmForceCpu off, DwmUseDxvk on), the per-IP table
         // (Bc250DcnCapsScaledPlane0State), and the start's WDDM level (2.1+ for MPO3 DDIs, 2.2+ for stretch caps).
         // PROVEN enables by default in both flavours; WITNESS keeps default 0 in both flavours and admits explicit
-        // LabScaledPlane opt-in in lab builds; NONE stays 0 everywhere.
+        // LabScaledPlane opt-in in lab builds; NONE and MPO-inert desktop routes stay 0 everywhere.
         {
             const ULONG ipState = Bc250DcnCapsScaledPlane0State(Bc250DcnCapsForPciId(Device->PciId));
+            const int gpuDesktop = (wddm->GpuPresentGate && wddm->CddDwmInterop) ? 1 : 0;
+            const int killSwitch = GuardDesktopKillSwitch();
+            const int dwmDxvk = GuardDesktopDxvk();
+            const BOOLEAN desktopMpo = Bc250DesktopMpoAdmitted(gpuDesktop, killSwitch, dwmDxvk) ? TRUE : FALSE;
             ULONG raw = 0;
             BOOLEAN rawSet = FALSE;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -4829,7 +4835,10 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
             rawSet = GuardLabScaledPlaneSet();
 #endif
             wddm->ScaledPlane = WddmScaledPlaneStart(raw, rawSet, wddm->DirectFlipHandshake ? TRUE : FALSE,
-                                                     ipState, Device->WddmLevel);
+                                                     desktopMpo, ipState, Device->WddmLevel);
+            if (!desktopMpo)
+                GuardLog("wddm: scaled plane MPO suppressed by desktop route (gpu %u, kill %u, dxvk %u)",
+                         (ULONG)gpuDesktop, (ULONG)(killSwitch != 0), (ULONG)(dwmDxvk != 0));
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
             GuardLog("wddm: scaled plane 0x%lX (LabScaledPlane 0x%lX set %u, handshake %u, ip %lu, lvl 0x%lX)",
                      wddm->ScaledPlane, raw, (ULONG)(rawSet ? 1 : 0), (ULONG)(wddm->DirectFlipHandshake ? 1 : 0),

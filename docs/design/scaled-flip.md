@@ -5,15 +5,28 @@ This is BD-223. It is the first part of stage C of [display-modes.md](display-mo
 The MPO3 request and flip implementation is compiled in both flavours. For a display IP row that proves scaled
 plane 0 (`dcn_caps.h`, `BC250_DCN_SCALED_PLANE0_PROVEN`), `WddmScaledPlaneStart` enables single-plane scaled MPO3
 by default in both flavours when the DirectFlip handshake is open and the start runs at WDDM 2.1 or later
-(`CHECK` at 2.1, `CHECK | STRETCH_CAPS` from 2.2). On DCN 2.01 (`Bc250DcnCaps201`), `ScaledPlane0` is
-`BC250_DCN_SCALED_PLANE0_PROVEN`: DXVK WDDM 2.9 (`DwmUseDxvk`) is the default desktop compositor, and the legacy
-WDDM 1.3 `bc250d3d_zink` fallback front is permanently BD-198-compliant and MPO-inert (`MaxPlanes = 1`,
-`NumCapabilityGroups = 0`, `S_OK`, no `D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY`) even when the kernel driver
-sets `BC250_SCANOUT_CAPS_MPO`. When `SupportMultiPlaneOverlay` is active at WDDM 2.1 or later and
-`FlipCaps.FlipImmediateMmIo` is set, the kernel driver also sets `SupportMultiPlaneOverlayImmediateFlip` (and
-`DXGK_MULTIPLANEOVERLAYCAPS.Immediate` from WDDM 2.2), while `MaxQueuedMultiPlaneOverlayFlipVSync` stays 0. At
-WDDM 2.0 release keeps `ScaledPlane` at 0 because release has no MPO1, MPO2 or MPO3 DDI. The MPO2 entry points
-and two-plane group preflight remain lab-only.
+(`CHECK` at 2.1, `CHECK | STRETCH_CAPS` from 2.2). On DCN 2.01 (`Bc250DcnCaps201`), `ScaledPlane0` is `BC250_DCN_SCALED_PLANE0_PROVEN`. DXVK WDDM 2.9 (`DwmUseDxvk`) is
+the default desktop compositor, and the legacy WDDM 1.3 `bc250d3d_zink` fallback front is permanently MPO-inert
+(`MaxPlanes = 1`, `NumCapabilityGroups = 0`, `S_OK`, no `D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY`). Windows 11
+`dwmcore.dll` enters a black-screen device-removal loop when the kernel driver advertises `SupportMultiPlaneOverlay`
+while DWM runs an MPO-inert user-mode driver. To stop that loop, `WddmStart` gates `WddmScaledPlaneStart` on
+`Bc250DesktopMpoAdmitted` (`gdi_admission.h`).
+
+`Bc250DesktopMpoAdmitted` requires the GPU desktop route (`GpuPresentGate` and `CddDwmInterop`), `DwmForceCpu` off,
+and `DwmUseDxvk` on. Driver Verifier isolation rules 33 and 36 forbid opening the `SOFTWARE` hive from the kernel
+driver. So `DwmUseDxvk` uses the same two-copy contract as `DwmForceCpu` (BD-296): the router reads
+`HKLM\SOFTWARE\amdgpu-wddm\DesktopRouter\DwmUseDxvk`, and `GuardReadDesktopDxvk` reads
+`HKLM\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters\DwmUseDxvk` at `DriverEntry` through
+`IoOpenDriverRegistryKey`. An absent `Parameters\DwmUseDxvk` admits DXVK. A `REG_DWORD` value of 0, another value
+type, or a read failure suppresses `ScaledPlane` to 0 in both flavours (even when `LabScaledPlane` is set), so
+`SupportMultiPlaneOverlay`, `SupportMultiPlaneOverlayImmediateFlip`, and `BC250_SCANOUT_CAPS_MPO` stay off. The
+installer mirrors `DesktopRouter\DwmUseDxvk` into `Parameters\DwmUseDxvk` on install, upgrade, and repair, and
+`uninstall.ps1` removes both copies.
+
+When `SupportMultiPlaneOverlay` is active at WDDM 2.1 or later and `FlipCaps.FlipImmediateMmIo` is set, the kernel
+driver also sets `SupportMultiPlaneOverlayImmediateFlip` (and `DXGK_MULTIPLANEOVERLAYCAPS.Immediate` from WDDM 2.2),
+while `MaxQueuedMultiPlaneOverlayFlipVSync` stays 0. At WDDM 2.0 release keeps `ScaledPlane` at 0 because release has
+no MPO1, MPO2 or MPO3 DDI. The MPO2 entry points and two-plane group preflight remain lab-only.
 
 ## The problem
 
@@ -75,8 +88,9 @@ change the catalog. The start log has a line for the read: `lab: scaled plane se
 
 `WddmStart` delegates to `WddmScaledPlaneStart`, which masks an explicit lab value with 0xF
 (`BC250_WDDM_SCALED_PLANE_MASK`, `WddmScaledPlaneLatch`), keeping only the four bits above. It stores 0 when bit 0
-is clear, the handshake is off, or the display IP row is `NONE` (and in release whenever the row is not `PROVEN`).
-The start log has
+is clear, the handshake is off, `Bc250DesktopMpoAdmitted` is false, or the display IP row is `NONE` (and in release
+whenever the row is not `PROVEN`). When the desktop route suppresses MPO, `WddmStart` logs
+`wddm: scaled plane MPO suppressed by desktop route (gpu <0|1>, kill <0|1>, dxvk <0|1>)`. The start log also has
 `wddm: scaled plane 0x<stored> (LabScaledPlane 0x<raw> set <0|1>, handshake <0|1>, ip <0|1|2>, lvl 0x<level>)` in lab
 and `wddm: scaled plane 0x<stored> (handshake <0|1>, ip <0|1|2>, level 0x<level>)` in release, where `ip` is the
 `BC250_DCN_SCALED_PLANE0` state (`0` = `NONE`, `1` = `WITNESS`, `2` = `PROVEN`). An unknown bit in an explicit lab
@@ -228,9 +242,9 @@ The KMD part alone does not give a game the scaled flip. The user-mode half is t
 
 - The default desktop compositor is the DXVK WDDM 2.9 D3D11 UMD (`driver/umd/dxvk/ddi-dxgi-table.h`), which
   publishes MPO3 capabilities while the KMD scan-out caps trailer has `BC250_SCANOUT_CAPS_MPO`. The legacy WDDM
-  1.3 Zink fallback front (`front-dxgi.cpp`) is permanently BD-198-compliant and MPO-inert (`MaxPlanes = 1`,
-  `NumCapabilityGroups = 0`, `S_OK`, no `D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY`) so `DwmUseDxvk = 0` never
-  breaks when the KMD advertises MPO3.
+  1.3 Zink fallback front (`front-dxgi.cpp`) is permanently MPO-inert (`MaxPlanes = 1`, `NumCapabilityGroups = 0`,
+  `S_OK`, no `D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY`), and setting both `DesktopRouter\DwmUseDxvk = 0` and
+  `Parameters\DwmUseDxvk = 0` suppresses KMD MPO so hosted Zink stays black-screen-free.
 - The shells ask for scan-out only for a swap chain of a source mode's size. `Bc250ScanoutAdmit` refuses an
   application allocation that did not ask for scan-out (`not-requested`). `bc250_scanout_primary_rule` admits a
   1920x1080 chain on the 1920x1200 mode while the trailer has `MPO` (`bc250_scanout_mpo_geometry`). The shells

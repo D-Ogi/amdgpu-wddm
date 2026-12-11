@@ -804,6 +804,11 @@ ULONG GuardHardwarePointerSetting(void);
 // both flavours, absent = off): nonzero when this start is on the CPU desktop route by the kill switch.
 void GuardReadDesktopKillSwitch(_In_ PDRIVER_OBJECT DriverObject);
 int GuardDesktopKillSwitch(void);
+// BD-223: DwmUseDxvk (REG_DWORD under Parameters, the copy of the router's DXVK compositor switch, read only in
+// DriverEntry, both flavours, absent = on): nonzero when DXVK WDDM 2.9 is admitted; 0, another type/size or read
+// failure suppresses KMD SupportMultiPlaneOverlay so legacy WDDM 1.3 Zink does not black-screen.
+void GuardReadDesktopDxvk(_In_ PDRIVER_OBJECT DriverObject);
+int GuardDesktopDxvk(void);
 // LargePagesSmallCarveout (REG_DWORD under Parameters, read only in DriverEntry, both flavours, absent = 0): 1 lets
 // a start with LargePages 1 or 2 use the 2 MiB layout when the carve-out holds no 1 GiB boundary (wddm.c
 // WddmSettleLargePageLayout). Every other value is 0. Not a catalog setting (guard.c says why).

@@ -31,7 +31,7 @@ $policy = One ($uninstall.FindAll({ param($n)
 }, $true)) 'policy-removal command'
 $oracle = One ($dryrun.FindAll({ param($n)
     $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Check' -and
-    $n.Extent.Text.Contains('the policy keys of both registry views, the driver copy of DwmForceCpu')
+    $n.Extent.Text.Contains('the policy keys of both registry views, the driver copies of DwmForceCpu and DwmUseDxvk')
 }, $true)) 'packaged policy assertion'
 $setup = foreach ($name in 'softwareKeyWow', 'userKey') {
     $assignment = One ($uninstall.FindAll({ param($n)
@@ -112,6 +112,7 @@ function Run-Policy([string]$Source, [bool]$Dry) {
 }
 $expected = @(
     'value|HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters|DwmForceCpu|True',
+    'value|HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters|DwmUseDxvk|True',
     'key|HKLM:\SOFTWARE\amdgpu-wddm|True|True',
     'key|HKLM:\SOFTWARE\WOW6432Node\amdgpu-wddm|True|True',
     'key|HKCU:\Software\amdgpu-wddm|True|True'
@@ -121,18 +122,22 @@ if (-not $dry.oracle) { "Observed dry-run text: $($dry.text)" }
 Assert-Test $dry.oracle 'production dry-run line satisfies the packaged assertion'
 Assert-Test ($dry.calls.Count -eq 0 -and -not $dry.mutated) 'dry run invokes no removal and reports no mutation'
 $real = Run-Policy $policy.Extent.Text $false
-Assert-Test (($real.calls -join "`n") -ceq $expected) 'driver switch removed first, then exactly the three owned policy keys'
+Assert-Test (($real.calls -join "`n") -ceq $expected) 'driver switches removed first, then exactly the three owned policy keys'
 Assert-Test $real.mutated 'production Invoke-Change marks the removal path as a mutation'
 # Discriminating controls change production source only in memory. No changed script is written or run as a file.
-$withoutDriver = $policy.Extent.Text -replace '(?m)^\s*Remove-ItemProperty[^\r\n]+', ''
+$withoutDriver = $policy.Extent.Text -replace '(?m)^\s*Remove-ItemProperty[^\r\n]+DwmForceCpu[^\r\n]+', ''
 if ($withoutDriver -ceq $policy.Extent.Text) { throw 'Driver-removal mutant did not change the source' }
 $mutant = Run-Policy $withoutDriver $false
-Assert-Test (($mutant.calls -join "`n") -cne $expected) 'negative control: missing driver switch is detected'
+Assert-Test (($mutant.calls -join "`n") -cne $expected) 'negative control: missing driver DwmForceCpu switch is detected'
+$withoutDxvk = $policy.Extent.Text -replace '(?m)^\s*Remove-ItemProperty[^\r\n]+DwmUseDxvk[^\r\n]+', ''
+if ($withoutDxvk -ceq $policy.Extent.Text) { throw 'Driver-DwmUseDxvk-removal mutant did not change the source' }
+$mutant = Run-Policy $withoutDxvk $false
+Assert-Test (($mutant.calls -join "`n") -cne $expected) 'negative control: missing driver DwmUseDxvk switch is detected'
 $withoutWow = $policy.Extent.Text.Replace('$softwareKeyWow, ', '')
 if ($withoutWow -ceq $policy.Extent.Text) { throw 'WOW64-removal mutant did not change the source' }
 $mutant = Run-Policy $withoutWow $false
 Assert-Test (($mutant.calls -join "`n") -cne $expected) 'negative control: missing WOW64 policy is detected'
-$oldDescription = $policy.Extent.Text.Replace('$($script:ParametersKey)\DwmForceCpu, ', '')
+$oldDescription = $policy.Extent.Text.Replace('$($script:ParametersKey)\DwmUseDxvk, ', '')
 if ($oldDescription -ceq $policy.Extent.Text) { throw 'Old-description mutant did not change the source' }
 $mutant = Run-Policy $oldDescription $true
 Assert-Test (-not $mutant.oracle) 'negative control: old removal description fails the packaged assertion'

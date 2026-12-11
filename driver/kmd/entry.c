@@ -91,7 +91,8 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     InteropDriverInit();    // \Callback\PowerState: a clean restart ends the GPU DWM session (BD-059)
     GuardStage(StageDriverEntry);
     GuardReadHardwarePointer(DriverObject);        // read only, taken by DcnCursorPrepare at StartDevice
-    GuardReadDesktopKillSwitch(DriverObject);      // BD-296: read only, taken by WddmStart (GDI capability)
+    GuardReadDesktopKillSwitch(DriverObject);      // BD-296: read only, taken by WddmStart (GDI capability, MPO gate)
+    GuardReadDesktopDxvk(DriverObject);            // BD-223: read only, taken by WddmStart (MPO desktop gate)
     GuardReadLargePagesSmallCarveout(DriverObject); // read only, taken by WddmStart (the VRAM segment layout)
     GuardReadSystemPages64K(DriverObject);         // read only, taken by WddmStart (64 KiB host page switches)
     // BD-167: the flavour line is also the marker tools/quality/flavour_gate.py finds in the SYS.

@@ -20,7 +20,7 @@
 #include "guard_keep_prune.h"
 #include "hang_recovery.h"
 #include "state_kernel.h"
-#include "gdi_admission.h"   /* Bc250DesktopKillSwitch (BD-296) */
+#include "gdi_admission.h"   /* Bc250DesktopKillSwitch (BD-296), Bc250DesktopDxvkAdmitted (BD-223) */
 #include <ntstrsafe.h>
 #include <stdarg.h>
 
@@ -301,6 +301,42 @@ void GuardReadDesktopKillSwitch(_In_ PDRIVER_OBJECT DriverObject)
 int GuardDesktopKillSwitch(void)
 {
     return g_DesktopKillSwitch;
+}
+
+// BD-223: the DXVK desktop compositor switch DwmUseDxvk, as the KMD sees it. The router reads it from
+// HKLM\SOFTWARE\amdgpu-wddm\DesktopRouter. The KMD reads the mirrored copy in its own Parameters key, read only,
+// through IoOpenDriverRegistryKey: Driver Verifier isolation rules 33 and 36 forbid opening the SOFTWARE hive by an
+// absolute path (as for DwmForceCpu above). Absent admits DXVK (default on); REG_DWORD 0, another type/size, or any
+// open/query failure fails safe to 0 so WddmStart keeps SupportMultiPlaneOverlay off.
+static int g_DesktopDxvk = 1;
+
+void GuardReadDesktopDxvk(_In_ PDRIVER_OBJECT DriverObject)
+{
+    HANDLE key;
+    NTSTATUS status;
+    ULONG value = 0;
+    int read;
+
+    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
+    if (NT_SUCCESS(status)) {
+        status = ParameterDword(key, L"DwmUseDxvk", &value);
+        ZwClose(key);
+    }
+    if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
+    else if (status == STATUS_OBJECT_NAME_NOT_FOUND) read = BC250_KILL_SWITCH_READ_ABSENT;
+    else if (status == STATUS_OBJECT_TYPE_MISMATCH) read = BC250_KILL_SWITCH_READ_OTHER_TYPE;
+    else read = BC250_KILL_SWITCH_READ_FAILED;
+    g_DesktopDxvk = Bc250DesktopDxvkAdmitted(read, value);
+    GuardLog("desktop: DXVK switch DwmUseDxvk %s, value %lu, status 0x%08X: %s",
+             read == BC250_KILL_SWITCH_READ_VALUE ? "read" :
+             read == BC250_KILL_SWITCH_READ_ABSENT ? "absent" :
+             read == BC250_KILL_SWITCH_READ_OTHER_TYPE ? "other type" : "unreadable",
+             value, (ULONG)status, g_DesktopDxvk ? "on, DXVK" : "off, MPO suppressed");
+}
+
+int GuardDesktopDxvk(void)
+{
+    return g_DesktopDxvk;
 }
 
 // The second half of the LargePages gate, both flavours: LargePagesSmallCarveout (REG_DWORD under Parameters, read
