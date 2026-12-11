@@ -27,6 +27,7 @@ $sources=@((Get-ChildItem "$gui\src\*.cs").FullName | Where-Object { [IO.Path]::
 # which the control app compiles in from tools/release/installer (build.ps1 $routeSwitch).
 $sources+="$repo\tools\release\installer\RouteSwitch.cs"
 $sources+="$repo\tools\release\installer\EfiStage.cs"
+$sources+="$repo\tools\win\nagi-usb\NagiUsb.cs"
 $fx="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $refs='mscorlib.dll','System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.IO.Compression.dll','System.Management.dll','System.Web.Extensions.dll','System.Security.dll' |
     ForEach-Object {"/reference:$fx\$_"}
