@@ -294,13 +294,13 @@ void test_runtime_backed(Env& env) {
         device.context, D3D12DDI_HANDLE_AND_TYPE{pool.heap, D3D12DDI_HT_HEAP}, &dbg_h);
     const HRESULT hr_dp = engine_ddi::object_debug_allocation_info(
         device.context, D3D12DDI_HANDLE_AND_TYPE{src.resource, D3D12DDI_HT_0012_RESOURCE}, &dbg_p);
-    checkf(hr_dc == S_OK && dbg_c.has_kmt && dbg_c.kmt_allocation == committed && dbg_c.kmt_offset == 0 &&
-               dbg_c.kmt_size == 2 * kBytes && dbg_c.has_va && dbg_c.va_start == pool_va &&
-               dbg_c.va_end == pool_va + 2 * kBytes &&
-               hr_dh == S_OK && dbg_h.has_kmt && dbg_h.kmt_allocation == heap && dbg_h.has_va &&
-               dbg_h.va_start == pool_va && dbg_h.va_end == pool_va + 2 * kBytes &&
-               hr_dp == S_OK && !dbg_p.has_kmt && dbg_p.has_va && dbg_p.va_start == src_va &&
-               dbg_p.va_end == src_va + kBytes,
+    checkf(hr_dc == S_OK && dbg_c.kmt_count == 1 && dbg_c.kmt[0].allocation == committed && dbg_c.kmt[0].offset == 0 &&
+               dbg_c.kmt[0].size == 2 * kBytes && dbg_c.va_count == 1 && dbg_c.va[0].start == pool_va &&
+               dbg_c.va[0].end == pool_va + 2 * kBytes &&
+               hr_dh == S_OK && dbg_h.kmt_count == 1 && dbg_h.kmt[0].allocation == heap && dbg_h.va_count == 1 &&
+               dbg_h.va[0].start == pool_va && dbg_h.va[0].end == pool_va + 2 * kBytes &&
+               hr_dp == S_OK && dbg_p.kmt_count == 0 && dbg_p.va_count == 1 && dbg_p.va[0].start == src_va &&
+               dbg_p.va[0].end == src_va + kBytes,
            "runtime-backed: object_debug_allocation_info reports KMT+VA for heap/committed and VA subrange for placed");
 
     // The placed buffer's words through MapHeap of its heap, at heap offset 64 KiB; the first 64 KiB get other

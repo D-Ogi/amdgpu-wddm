@@ -420,6 +420,40 @@ HRESULT set_raytracing_tier12_commands(DeviceContext* context, bool on) noexcept
 using OverlayFormatHook = BOOL (APIENTRY*)(void* shell, DXGI_FORMAT format);
 HRESULT set_overlay_format_hook(DeviceContext* context, OverlayFormatHook hook) noexcept;
 
+// BD-455: synchronous capture of internal WDDM allocations and VA reservations created on the calling thread
+// during an engine object create (shader-visible descriptor heap, query heap, or reserved resource), plus
+// thread-scoped owner tagging for objects whose internal allocations grow and shrink across calls (command pools /
+// command allocators), so D91 GetDebugAllocationInfo can report real live KMT handles and GPU VA ranges without
+// exposing HostedDispatch to engine-ddi or changing residency ownership. Plain data, zero heap allocation. When the
+// hooks are null (default, e.g. offline tests), creates/recording run directly with zero captured/tagged entries.
+// Call like set_overlay_format_hook: after create_device_context, before the context is used on another thread or
+// by any DDI (and before set_replay_policy). E_INVALIDARG for a null context.
+inline constexpr uint32_t kMaxCapturedAllocations = 4;
+inline constexpr uint32_t kMaxDebugAllocations = 64;
+
+struct InternalCapturedAllocation {
+    D3DKMT_HANDLE allocation = 0;
+    uint32_t reserved = 0;
+    D3DGPU_VIRTUAL_ADDRESS gpu_va = 0;
+    uint64_t byte_size = 0;
+};
+using InternalAllocationCaptureBody = HRESULT (APIENTRY*)(void* body_ctx);
+using InternalAllocationCaptureHook = HRESULT (APIENTRY*)(void* shell_ctx,
+                                                          InternalAllocationCaptureBody body, void* body_ctx,
+                                                          InternalCapturedAllocation* out, uint32_t capacity,
+                                                          uint32_t* out_count);
+HRESULT set_internal_allocation_capture_hook(DeviceContext* context, InternalAllocationCaptureHook hook,
+                                             void* shell_ctx) noexcept;
+
+// Sets the current thread's internal-allocation owner tag on the shell's dispatch and returns the previous tag.
+using AllocationTagSetHook = uint32_t (APIENTRY*)(void* shell_ctx, uint32_t tag);
+// Queries currently live internal allocations carrying tag, writing up to capacity entries to out and returning
+// the total live count.
+using AllocationTagQueryHook = uint32_t (APIENTRY*)(void* shell_ctx, uint32_t tag,
+                                                    InternalCapturedAllocation* out, uint32_t capacity);
+HRESULT set_allocation_tag_hooks(DeviceContext* context, AllocationTagSetHook set_hook,
+                                 AllocationTagQueryHook query_hook, void* shell_ctx) noexcept;
+
 // Deferred command-list replay. Off (enabled 0, the default) every recording slot calls the engine list on the
 // calling thread, as before this policy existed: no ring, no thread. On, a recording slot still validates,
 // translates and reports on the calling thread, then writes the engine call, with a copy of every array and
@@ -819,27 +853,44 @@ uint64_t shared_surface_retries() noexcept;
 // itself is freed only through free_memory, after the last user of the heap memory has gone and retired.
 HRESULT object_allocation(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE object, D3DKMT_HANDLE* allocation) noexcept;
 
-// Debug allocation info (D91, pfnGetDebugAllocationInfo, the slot is the shell's): the GPU VA range and kernel
-// allocation behind one object of D3D12DDI_HANDLE_AND_TYPE. Lock-free and read-only, with the same lifetime contract
-// as object_allocation:
+// Debug allocation info (D91, pfnGetDebugAllocationInfo, the slot is the shell's): the GPU VA ranges and kernel
+// allocations behind one object of D3D12DDI_HANDLE_AND_TYPE. Read-only, with the same lifetime contract as
+// object_allocation (for command pools with deferred replay enabled, waits quietly for pending replay entries of
+// that pool before querying live tagged allocations):
 //   - D3D12DDI_HT_HEAP: KMT allocation and full backing GPU VA range [gpu_va, gpu_va + byte_size) when imported.
 //   - D3D12DDI_HT_0012_RESOURCE:
 //       * Committed / Opened: KMT allocation and full backing GPU VA range when imported.
-//       * Placed: VA subrange [gpu_va + offset, gpu_va + offset + clamped_size) only (has_kmt = false; the backing
+//       * Placed: VA subrange [gpu_va + offset, gpu_va + offset + clamped_size) only (kmt_count = 0; the backing
 //         heap owns and reports the KM allocation).
-//       * Reserved: VA range [va, va + alloc_size) for reserved buffers with a non-zero GPU VA, has_kmt = false;
-//         reserved textures report neither.
+//       * Reserved: captured GPU VA reservations (or GetGPUVirtualAddress() fallback for reserved buffers when
+//         no capture hook is installed, or mapped fallback VA for non-sparse reserved texture formats); always
+//         kmt_count = 0. Returns S_FALSE if no VA range was captured or queried.
+//   - D3D12DDI_HT_DESCRIPTOR_HEAP: captured internal KMT allocations and VA ranges for shader-visible descriptor
+//     heaps (up to kMaxCapturedAllocations entries); CPU-only heaps capture none and return S_FALSE.
+//   - D3D12DDI_HT_QUERY_HEAP: captured internal KMT allocations and VA ranges (up to kMaxCapturedAllocations
+//     entries); returns S_FALSE when none were captured (e.g. offline tests with no capture hook).
+//   - D3D12DDI_HT_0040_COMMAND_POOL / D3D12DDI_HT_COMMAND_ALLOCATOR: live internal KMT allocations and VA ranges
+//     tagged to the command pool (up to kMaxDebugAllocations entries); returns S_FALSE when none are live or no
+//     allocation tag hook is installed.
 //   - Any other handle type: leaves *out zeroed and returns S_FALSE.
-//   - Invalid/null/poisoned/mismatched-device heap or resource record, or null context/out: returns E_INVALIDARG.
-// Never mutates state, never calls report_device_error, and never removes the device.
+//   - Invalid/null/poisoned/mismatched-device heap, resource, descriptor heap, query heap, or command pool record,
+//     or null context/out: returns E_INVALIDARG.
+// Never mutates object state, never calls report_device_error, and never removes the device.
+struct DebugVaAllocation {
+    D3DGPU_VIRTUAL_ADDRESS start = 0;
+    D3DGPU_VIRTUAL_ADDRESS end = 0;
+};
+struct DebugKmtAllocation {
+    D3DKMT_HANDLE allocation = 0;
+    uint32_t reserved = 0;
+    uint64_t offset = 0;
+    uint64_t size = 0;
+};
 struct ObjectDebugAllocationInfo {
-    bool has_va = false;
-    D3DGPU_VIRTUAL_ADDRESS va_start = 0;
-    D3DGPU_VIRTUAL_ADDRESS va_end = 0;
-    bool has_kmt = false;
-    D3DKMT_HANDLE kmt_allocation = 0;
-    uint64_t kmt_offset = 0;
-    uint64_t kmt_size = 0;
+    uint32_t va_count = 0;
+    uint32_t kmt_count = 0;
+    DebugVaAllocation va[kMaxDebugAllocations]{};
+    DebugKmtAllocation kmt[kMaxDebugAllocations]{};
 };
 HRESULT object_debug_allocation_info(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE object,
                                      ObjectDebugAllocationInfo* out) noexcept;

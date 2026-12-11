@@ -12,6 +12,7 @@
 #include "replay-log.h"
 #include "engine-ddi/engine-ddi.h"
 #include <d3dkmthk.h>
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <d3d12.h>
@@ -205,6 +206,7 @@ class DeviceEngine final {
         auto& self=*static_cast<DeviceEngine*>(shell);
         bc250::umd::RuntimeDomain::Scope runtime(self.domain_);
         HostedDispatch::WorkerScope worker(self.dispatch_);
+        HostedDispatch::AllocationTagScope tag_guard(self.dispatch_,0u);
         body(ring);
     }
     // Asynchronous pipeline compilation (engine-ddi set_pso_policy, BD-158). A compile thread needs the same scope
@@ -219,6 +221,52 @@ class DeviceEngine final {
     }
     static void APIENTRY replay_drained(void* shell) {static_cast<DeviceEngine*>(shell)->dispatch_.report_deferred_removal();}
     static void APIENTRY replay_log(void* shell,const char* line) {static_cast<DeviceEngine*>(shell)->replay_log_.write(line);}
+    // BD-455: captures real WDDM internal allocations created and mapped on this thread's HostedDispatch during
+    // shader-visible descriptor heap and query heap creation for D91 GetDebugAllocationInfo.
+    static HRESULT APIENTRY capture_internal_allocations(
+        void* shell_ctx,engine_ddi::InternalAllocationCaptureBody body,void* body_ctx,
+        engine_ddi::InternalCapturedAllocation* out,uint32_t capacity,uint32_t* out_count) {
+        static_assert(HostedDispatch::kMaxCapturedAllocations==engine_ddi::kMaxCapturedAllocations,
+            "HostedDispatch and engine-ddi debug allocation capture capacities must match");
+        if(out_count)*out_count=0;
+        if(!body)return E_INVALIDARG;
+        auto* self=static_cast<DeviceEngine*>(shell_ctx);
+        if(!self)return body(body_ctx);
+        const uint32_t cap=out?std::min<uint32_t>(capacity,HostedDispatch::kMaxCapturedAllocations):0u;
+        HostedDispatch::CapturedAllocation raw[HostedDispatch::kMaxCapturedAllocations]{};
+        uint32_t raw_count=0;
+        HRESULT hr=S_OK;
+        {
+            HostedDispatch::AllocationCaptureScope scope(self->dispatch_,raw,cap,&raw_count);
+            hr=body(body_ctx);
+        }
+        if(SUCCEEDED(hr) && out && out_count){
+            const uint32_t count=std::min(raw_count,cap);
+            for(uint32_t i=0;i<count;++i)
+                out[i]={raw[i].handle,0u,raw[i].va,raw[i].bytes};
+            *out_count=count;
+        }
+        return hr;
+    }
+    // BD-455: thread-scoped owner tagging and live query on HostedDispatch for CommandPool / CommandAllocator D91.
+    static uint32_t APIENTRY set_allocation_tag(void* shell_ctx,uint32_t tag) {
+        auto* self=static_cast<DeviceEngine*>(shell_ctx);
+        return self?self->dispatch_.set_thread_allocation_tag(tag):0u;
+    }
+    static uint32_t APIENTRY query_tagged_allocations(
+        void* shell_ctx,uint32_t tag,engine_ddi::InternalCapturedAllocation* out,uint32_t capacity) {
+        auto* self=static_cast<DeviceEngine*>(shell_ctx);
+        if(!self || !tag)return 0u;
+        const uint32_t cap=out?std::min<uint32_t>(capacity,engine_ddi::kMaxDebugAllocations):0u;
+        HostedDispatch::CapturedAllocation raw[engine_ddi::kMaxDebugAllocations]{};
+        const uint32_t total=self->dispatch_.query_tagged_allocations(tag,out?raw:nullptr,cap);
+        if(out){
+            const uint32_t count=std::min(total,cap);
+            for(uint32_t i=0;i<count;++i)
+                out[i]={raw[i].handle,0u,raw[i].va,raw[i].bytes};
+        }
+        return total;
+    }
     static BOOL APIENTRY is_lost(void* shell) {
         auto& device=*static_cast<Device*>(shell);
         return !device.engine || device.lost.load() || device.engine->dispatch_.lost();
@@ -417,6 +465,12 @@ public:
             stage("DeviceIdentity",known);
         }
         result=configure_overlay_formats(context_);stage("OverlayFormats",result);
+        if(result!=S_OK)return result;
+        result=engine_ddi::set_internal_allocation_capture_hook(context_,capture_internal_allocations,this);
+        stage("InternalAllocCapture",result);
+        if(result!=S_OK)return result;
+        result=engine_ddi::set_allocation_tag_hooks(context_,set_allocation_tag,query_tagged_allocations,this);
+        stage("AllocTagHooks",result);
         if(result!=S_OK)return result;
         // Raytracing tier 1.2 in the slots, where the engine device has it; the caps half is in adapter-caps.cpp, and
         // the lab switch raytracing-tier12-off turns both off (a release build drops the name).

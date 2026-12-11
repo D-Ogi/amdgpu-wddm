@@ -105,6 +105,16 @@ class HostedDispatch final {
     // The replay worker of this thread (WorkerScope), and a removal it found, which a DDI thread reports.
     inline static thread_local const HostedDispatch* worker_{};
     std::atomic<bool> removal_deferred_{false};
+    struct CaptureSink;
+    inline static thread_local CaptureSink* capture_{};
+    inline static thread_local const HostedDispatch* tag_target_{};
+    inline static thread_local uint32_t tag_value_{};
+    void capture_created(D3DKMT_HANDLE handle) noexcept;
+    void capture_mapped(D3DKMT_HANDLE handle,UINT64 va,UINT64 bytes) noexcept;
+    void capture_unmapped(D3DKMT_HANDLE handle) noexcept;
+    void capture_destroyed(D3DKMT_HANDLE handle) noexcept;
+    void capture_reserved(UINT64 va,UINT64 bytes) noexcept;
+    void capture_freed_reservation(UINT64 va,UINT64 bytes) noexcept;
     Allocation* find(D3DKMT_HANDLE handle) noexcept;
     Reservation* containing(UINT64 base,UINT64 bytes) noexcept;
     // BD-201: a reservation whose own free was refused, which overlaps this extent. Such a range and
@@ -170,5 +180,73 @@ public:
     static bool worker_admits(uint32_t op) noexcept;
     // On a DDI thread of the device: the runtime's error callback for a removal a worker found, once.
     void report_deferred_removal() noexcept;
+    // BD-455: synchronous thread-scoped capture of internal WDDM allocations created and mapped on this
+    // HostedDispatch during an engine object creation (shader-visible descriptor heaps and query heaps).
+    // Fixed-capacity caller-owned storage, zero heap allocation, and save/restore nesting like WorkerScope.
+    static constexpr uint32_t kMaxCapturedAllocations=4;
+    struct CapturedAllocation {
+        D3DKMT_HANDLE handle{};
+        UINT64 va{};
+        UINT64 bytes{};
+    };
+private:
+    struct CaptureSink {
+        const HostedDispatch* target{};
+        CapturedAllocation* entries{};
+        uint32_t capacity{};
+        uint32_t count{};
+    };
+public:
+    class AllocationCaptureScope final {
+        CaptureSink sink_{};
+        CaptureSink* previous_{};
+        uint32_t* out_count_{};
+    public:
+        AllocationCaptureScope(const HostedDispatch& dispatch,CapturedAllocation* entries,
+                               uint32_t capacity,uint32_t* out_count=nullptr) noexcept
+            :sink_{&dispatch,entries,entries?capacity:0u,0u},previous_(capture_),out_count_(out_count) {
+            if(out_count_)*out_count_=0;
+            capture_=&sink_;
+        }
+        ~AllocationCaptureScope() {
+            capture_=previous_;
+            if(out_count_)*out_count_=sink_.count;
+        }
+        AllocationCaptureScope(const AllocationCaptureScope&)=delete;
+        AllocationCaptureScope& operator=(const AllocationCaptureScope&)=delete;
+        uint32_t count() const noexcept {return sink_.count;}
+    };
+    // BD-455: thread-scoped owner tagging on live HostedDispatch::Allocation records for objects whose
+    // internal allocations grow and shrink across calls (command pools / command allocators). Tags attach at
+    // CreateAllocation2 and follow the live allocation table automatically across Map/Free/Destroy on any
+    // thread, so destroyed or disowned handles can never be reported stale.
+    uint32_t set_thread_allocation_tag(uint32_t tag) noexcept {
+        const uint32_t previous=(tag_target_==this)?tag_value_:0u;
+        if(tag){
+            tag_target_=this;
+            tag_value_=tag;
+        }else if(tag_target_==this){
+            tag_target_=nullptr;
+            tag_value_=0u;
+        }
+        return previous;
+    }
+    class AllocationTagScope final {
+        const HostedDispatch* previous_target_{};
+        uint32_t previous_tag_{};
+    public:
+        AllocationTagScope(const HostedDispatch& dispatch,uint32_t tag) noexcept
+            :previous_target_(tag_target_),previous_tag_(tag_value_) {
+            tag_target_=tag?&dispatch:nullptr;
+            tag_value_=tag;
+        }
+        ~AllocationTagScope() {
+            tag_target_=previous_target_;
+            tag_value_=previous_tag_;
+        }
+        AllocationTagScope(const AllocationTagScope&)=delete;
+        AllocationTagScope& operator=(const AllocationTagScope&)=delete;
+    };
+    uint32_t query_tagged_allocations(uint32_t tag,CapturedAllocation* out,uint32_t capacity) noexcept;
 };
 }

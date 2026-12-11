@@ -43,7 +43,8 @@ HRESULT APIENTRY create_pool(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_C
     DeviceContext* c = resolve(device);
     if (!c || !args || !h.pDrvPrivate) return E_INVALIDARG;
     if (args->PoolFlags != D3D12DDI_COMMAND_POOL_FLAG_NONE) return E_INVALIDARG;
-    new (h.pDrvPrivate) CommandPoolRecord{{Tag::CommandPool, 0, nullptr, c}, {}};
+    auto* p = new (h.pDrvPrivate) CommandPoolRecord{{Tag::CommandPool, 0, nullptr, c}, {}};
+    p->alloc_tag = c->next_alloc_tag();
     c->live.fetch_add(1);
     return S_OK;
 }
@@ -75,6 +76,7 @@ void APIENTRY destroy_pool(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDPOOL_0040 h
         if (a) a->Release();
         a = nullptr;
     }
+    p->alloc_tag = 0;
     poison(p->h);
     c->live.fetch_sub(1);
 }
@@ -149,6 +151,7 @@ void leave_pool(CommandListRecord* l) noexcept {
     if (auto* p = record_of<CommandPoolRecord>(l->pool, Tag::CommandPool, l->h.device))
         p->open_lists.fetch_sub(1, std::memory_order_release);
     l->pool = nullptr;
+    l->pool_tag = 0;
 }
 
 SIZE_T APIENTRY calc_list(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATE_COMMAND_LIST_0040*) {
@@ -258,17 +261,17 @@ void APIENTRY reset_list(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_RESETCOMMAND
         return;
     }
     drain_closes(c, p->closing);                // another list's pending Close still reaches the allocator
-    ID3D12CommandAllocator*& a = p->allocators[l->type];
-    if (!a) {
-        HRESULT hr = c->device->CreateCommandAllocator(l->type, __uuidof(ID3D12CommandAllocator),
-                                                       reinterpret_cast<void**>(&a));
-        if (FAILED(hr)) {
-            a = nullptr;
-            c->report_list(l->rt, hr);
-            return;
+    HRESULT hr = S_OK;
+    {
+        PoolTagScope tag_scope(c, p->alloc_tag);
+        ID3D12CommandAllocator*& a = p->allocators[l->type];
+        if (!a) {
+            hr = c->device->CreateCommandAllocator(l->type, __uuidof(ID3D12CommandAllocator),
+                                                   reinterpret_cast<void**>(&a));
+            if (FAILED(hr)) a = nullptr;
         }
+        if (SUCCEEDED(hr)) hr = l->list()->Reset(a, nullptr);
     }
-    HRESULT hr = l->list()->Reset(a, nullptr);
     if (FAILED(hr)) {
         c->report_list(l->rt, hr);
         return;
@@ -282,6 +285,7 @@ void APIENTRY reset_list(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_RESETCOMMAND
     l->present_copy.release();
     l->recording = true;
     l->pool = p;
+    l->pool_tag = p->alloc_tag;
     p->open_lists.fetch_add(1, std::memory_order_release);
 }
 
@@ -403,6 +407,7 @@ void APIENTRY execute_bundle(D3D12DDI_HCOMMANDLIST h, D3D12DDI_HCOMMANDLIST hbun
     // An inline failed Close leaves recording=true. Report that first failure above, before state validation
     // could replace it with E_INVALIDARG. A healthy bundle must still be closed and its parent recording.
     if (!l->recording || b->recording) return l->h.device->report_list(l->rt, E_INVALIDARG);
+    PoolTagScope tag_scope(l->h.device, l->pool_tag);
     l->list()->ExecuteBundle(b->list());
 }
 

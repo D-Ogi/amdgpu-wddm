@@ -96,6 +96,450 @@ static HRESULT APIENTRY reuse_free(HANDLE device,const D3DDDICB_FREEGPUVIRTUALAD
  if(auto other=std::exchange(during_free,nullptr)){std::thread worker(other);worker.join();}
  return S_OK;
 }
+// BD-455: AllocationCaptureScope captures real WDDM internal allocations created and mapped on the
+// calling thread for a specific HostedDispatch, drops allocations destroyed during VRAM->GTT retry,
+// clears VA on FreeGpuVirtualAddress, isolates concurrent threads and mismatched targets, clamps at
+// capacity without overrun, and saves/restores across nested scopes.
+static std::atomic<D3DKMT_HANDLE> cap_next_handle{500};
+static std::atomic<UINT64> cap_next_va{UINT64_C(0x600000000)};
+static bool cap_fail_alloc=false,cap_fail_dealloc=false,cap_fail_reserve=false,cap_fail_free=false;
+static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
+ struct FakeRuntime {
+  static HRESULT APIENTRY alloc(D3D12DDI_HRTDEVICE device,D3D12DDICB_ALLOCATE_0022* a){
+   assert(device.handle==device_handle && a->NumAllocations==1);
+   if(cap_fail_alloc)return E_OUTOFMEMORY;
+   a->pAllocationInfo->hAllocation=cap_next_handle.fetch_add(1);
+   return S_OK;
+  }
+  static HRESULT APIENTRY dealloc(D3D12DDI_HRTDEVICE device,const D3D12DDICB_DEALLOCATE_0022* a){
+   assert(device.handle==device_handle && a->NumAllocations==1 && a->HandleList && a->HandleList[0]);
+   return cap_fail_dealloc?E_FAIL:S_OK;
+  }
+  static HRESULT APIENTRY reserve(HANDLE device,D3DDDI_RESERVEGPUVIRTUALADDRESS* a){
+   assert(device==device_handle && a->Size);
+   if(cap_fail_reserve)return E_OUTOFMEMORY;
+   a->VirtualAddress=a->BaseAddress?a->BaseAddress:cap_next_va.fetch_add(UINT64_C(0x100000));
+   a->PagingFenceValue=0;
+   return S_OK;
+  }
+  static HRESULT APIENTRY map(HANDLE device,D3DDDI_MAPGPUVIRTUALADDRESS* a){
+   assert(device==device_handle && a->hPagingQueue==9 && a->hAllocation);
+   a->VirtualAddress=a->BaseAddress?a->BaseAddress:cap_next_va.fetch_add(UINT64_C(0x100000));
+   a->PagingFenceValue=7;
+   return E_PENDING;
+  }
+  static HRESULT APIENTRY unmap(HANDLE device,const D3DDDICB_FREEGPUVIRTUALADDRESS* a){
+   assert(device==device_handle && a->BaseAddress && a->Size);
+   return cap_fail_free?E_FAIL:S_OK;
+  }
+ };
+ D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 cap_um{};
+ cap_um.pfnAllocateCb=FakeRuntime::alloc;
+ cap_um.pfnDeallocateCb=FakeRuntime::dealloc;
+ cap_um.pfnSetErrorCb=removed;
+ D3DDDI_DEVICECALLBACKS cap_kt{};
+ cap_kt.pfnCreatePagingQueueCb=paging_create;
+ cap_kt.pfnDestroyPagingQueueCb=paging_destroy;
+ cap_kt.pfnReserveGpuVirtualAddressCb=FakeRuntime::reserve;
+ cap_kt.pfnMapGpuVirtualAddressCb=FakeRuntime::map;
+ cap_kt.pfnFreeGpuVirtualAddressCb=FakeRuntime::unmap;
+
+ HostedDispatch d1(domain,{device_handle},cap_um,cap_kt);
+ HostedDispatch d2(domain,{device_handle},cap_um,cap_kt);
+ bc250_host_paging pg1{},pg2{};
+ assert(HostedDispatch::dispatch(&d1,BC250_HOST_CREATE_PAGING,&pg1)==0);
+ assert(HostedDispatch::dispatch(&d2,BC250_HOST_CREATE_PAGING,&pg2)==0);
+
+ auto create_and_map=[&](HostedDispatch& d,UINT64 pages,D3DKMT_HANDLE& out_h,UINT64& out_va) {
+  uint32_t priv=1;
+  D3DDDI_ALLOCATIONINFO2 info{};info.pPrivateDriverData=&priv;info.PrivateDriverDataSize=sizeof(priv);
+  D3DKMT_CREATEALLOCATION ca{};ca.NumAllocations=1;ca.pAllocationInfo2=&info;
+  assert(HostedDispatch::dispatch(&d,BC250_HOST_CreateAllocation2,&ca)==0);
+  out_h=info.hAllocation;assert(out_h!=0);
+  D3DDDI_MAPGPUVIRTUALADDRESS map{};map.hPagingQueue=9;map.hAllocation=out_h;map.SizeInPages=pages;
+  assert(HostedDispatch::dispatch(&d,BC250_HOST_MapGpuVirtualAddress,&map)==0x103);
+  out_va=map.VirtualAddress;assert(out_va!=0);
+ };
+ auto destroy_bo=[&](HostedDispatch& d,D3DKMT_HANDLE h) {
+  D3DKMT_DESTROYALLOCATION2 da{};da.AllocationCount=1;da.phAllocationList=&h;
+  assert(HostedDispatch::dispatch(&d,BC250_HOST_DestroyAllocation2,&da)==0);
+ };
+
+ // (a) Single BO create + map.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=99;
+  D3DKMT_HANDLE h=0;UINT64 va=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   assert(count==0);
+   create_and_map(d1,4,h,va);
+   assert(cap_scope.count()==1);
+  }
+  assert(count==1 && buf[0].handle==h && buf[0].va==va && buf[0].bytes==4*4096ULL);
+  destroy_bo(d1,h);
+ }
+
+ // (b) Multi-BO capture (2 BOs) in creation order.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h1=0,h2=0;UINT64 va1=0,va2=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d1,8,h1,va1);
+   create_and_map(d1,16,h2,va2);
+  }
+  assert(count==2 && buf[0].handle==h1 && buf[0].va==va1 && buf[0].bytes==8*4096ULL);
+  assert(buf[1].handle==h2 && buf[1].va==va2 && buf[1].bytes==16*4096ULL);
+  destroy_bo(d1,h1);destroy_bo(d1,h2);
+ }
+
+ // (c) VRAM->GTT OOM retry: BO1 created + mapped + destroyed, BO2 created + mapped -> only BO2 remains.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h1=0,h2=0;UINT64 va1=0,va2=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d1,2,h1,va1);
+   destroy_bo(d1,h1);
+   create_and_map(d1,6,h2,va2);
+  }
+  assert(count==1 && buf[0].handle==h2 && buf[0].va==va2 && buf[0].bytes==6*4096ULL && buf[1].handle==0);
+  destroy_bo(d1,h2);
+ }
+
+ // (d) FreeGpuVirtualAddress clears VA/bytes of a captured BO while keeping the handle until destroy.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h=0;UINT64 va=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d1,3,h,va);
+   D3DKMT_FREEGPUVIRTUALADDRESS fa{};fa.BaseAddress=va;fa.Size=3*4096ULL;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fa)==0);
+  }
+  assert(count==1 && buf[0].handle==h && buf[0].va==0 && buf[0].bytes==0);
+  destroy_bo(d1,h);
+ }
+
+ // (e) Concurrent thread isolation: another thread's allocation on the SAME HostedDispatch is NOT captured.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h_main=0,h_other=0;UINT64 va_main=0,va_other=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   std::thread other([&] {
+    bc250::umd::RuntimeDomain::Scope other_entered(domain);
+    create_and_map(d1,5,h_other,va_other);
+   });
+   other.join();
+   create_and_map(d1,7,h_main,va_main);
+  }
+  assert(count==1 && buf[0].handle==h_main && buf[0].va==va_main && buf[0].bytes==7*4096ULL);
+  destroy_bo(d1,h_other);destroy_bo(d1,h_main);
+ }
+
+ // (f) Target mismatch isolation: allocation on d2 on the SAME thread is NOT captured by d1's scope.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h1=0,h2=0;UINT64 va1=0,va2=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d2,10,h2,va2);
+   create_and_map(d1,2,h1,va1);
+  }
+  assert(count==1 && buf[0].handle==h1 && buf[0].va==va1 && buf[0].bytes==2*4096ULL);
+  destroy_bo(d1,h1);destroy_bo(d2,h2);
+ }
+
+ // (g) Capacity clamp (>4 allocations) does not overrun sentinel past capacity.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations+1]{};
+  buf[HostedDispatch::kMaxCapturedAllocations]={0xCAFEBABEu,0x1111,0x2222};
+  uint32_t count=0;
+  D3DKMT_HANDLE hs[5]{};UINT64 vas[5]{};
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   for(int i=0;i<5;++i)create_and_map(d1,1,hs[i],vas[i]);
+  }
+  assert(count==HostedDispatch::kMaxCapturedAllocations);
+  for(uint32_t i=0;i<HostedDispatch::kMaxCapturedAllocations;++i)
+   assert(buf[i].handle==hs[i] && buf[i].va==vas[i] && buf[i].bytes==4096ULL);
+  assert(buf[HostedDispatch::kMaxCapturedAllocations].handle==0xCAFEBABEu &&
+         buf[HostedDispatch::kMaxCapturedAllocations].va==0x1111 &&
+         buf[HostedDispatch::kMaxCapturedAllocations].bytes==0x2222);
+  for(int i=0;i<5;++i)destroy_bo(d1,hs[i]);
+ }
+
+ // (h) Nested scopes save and restore outer sink cleanly; null/zero-capacity scope is safe.
+ {
+  HostedDispatch::CapturedAllocation outer[HostedDispatch::kMaxCapturedAllocations]{};
+  HostedDispatch::CapturedAllocation inner[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t outer_n=0,inner_n=0,null_n=77;
+  D3DKMT_HANDLE h1=0,h2=0,h3=0,h4=0;UINT64 va1=0,va2=0,va3=0,va4=0;
+  {
+   HostedDispatch::AllocationCaptureScope s_outer(d1,outer,HostedDispatch::kMaxCapturedAllocations,&outer_n);
+   create_and_map(d1,1,h1,va1);
+   {
+    HostedDispatch::AllocationCaptureScope s_inner(d1,inner,HostedDispatch::kMaxCapturedAllocations,&inner_n);
+    create_and_map(d1,2,h2,va2);
+   }
+   {
+    HostedDispatch::AllocationCaptureScope s_null(d1,nullptr,4,&null_n);
+    create_and_map(d1,3,h4,va4);
+   }
+   create_and_map(d1,4,h3,va3);
+  }
+  assert(inner_n==1 && inner[0].handle==h2 && inner[0].bytes==2*4096ULL);
+  assert(null_n==0);
+  assert(outer_n==2 && outer[0].handle==h1 && outer[1].handle==h3 && outer[1].bytes==4*4096ULL);
+  destroy_bo(d1,h1);destroy_bo(d1,h2);destroy_bo(d1,h3);destroy_bo(d1,h4);
+ }
+
+ // (i) Out-of-order destroy compaction: create BO1, create BO2, destroy BO1 -> BO2 shifts to slot 0 cleanly.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h1=0,h2=0;UINT64 va1=0,va2=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d1,4,h1,va1);
+   create_and_map(d1,9,h2,va2);
+   destroy_bo(d1,h1);
+  }
+  assert(count==1 && buf[0].handle==h2 && buf[0].va==va2 && buf[0].bytes==9*4096ULL);
+  assert(buf[1].handle==0 && buf[1].va==0 && buf[1].bytes==0);
+  destroy_bo(d1,h2);
+ }
+
+ // (j) Refused DestroyAllocation2 removes the disowned entry from capture so retry leaves only surviving BO2.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h1=0,h2=0;UINT64 va1=0,va2=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   create_and_map(d1,3,h1,va1);
+   cap_fail_dealloc=true;
+   D3DKMT_DESTROYALLOCATION2 da{};da.AllocationCount=1;da.phAllocationList=&h1;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_DestroyAllocation2,&da)<0);
+   cap_fail_dealloc=false;
+   assert(cap_scope.count()==0);
+   create_and_map(d1,5,h2,va2);
+  }
+  assert(count==1 && buf[0].handle==h2 && buf[0].va==va2 && buf[0].bytes==5*4096ULL);
+  assert(buf[1].handle==0 && buf[1].va==0 && buf[1].bytes==0);
+  destroy_bo(d1,h1);destroy_bo(d1,h2);
+ }
+
+ // (k) Negative controls: failed CreateAllocation2, reservation-view MapGpuVirtualAddress, and mapping an
+ //     unrelated pre-existing handle are all cleanly ignored by AllocationCaptureScope.
+ {
+  // Pre-existing BO0 created before the scope opens (unmapped so we can map it inside the scope).
+  uint32_t priv=1;
+  D3DDDI_ALLOCATIONINFO2 pre_info{};pre_info.pPrivateDriverData=&priv;pre_info.PrivateDriverDataSize=sizeof(priv);
+  D3DKMT_CREATEALLOCATION pre_ca{};pre_ca.NumAllocations=1;pre_ca.pAllocationInfo2=&pre_info;
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_CreateAllocation2,&pre_ca)==0);
+  const D3DKMT_HANDLE h_pre=pre_info.hAllocation;assert(h_pre!=0);
+
+  // Reserve a 64 KiB VA range to test a reservation-view MapGpuVirtualAddress.
+  D3DDDI_RESERVEGPUVIRTUALADDRESS res{};res.Size=65536;
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&res)==0 && res.VirtualAddress!=0);
+
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  D3DKMT_HANDLE h_live=0;UINT64 va_live=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   // 1. Failed CreateAllocation2 records nothing.
+   cap_fail_alloc=true;
+   D3DDDI_ALLOCATIONINFO2 fail_info{};fail_info.pPrivateDriverData=&priv;fail_info.PrivateDriverDataSize=sizeof(priv);
+   D3DKMT_CREATEALLOCATION fail_ca{};fail_ca.NumAllocations=1;fail_ca.pAllocationInfo2=&fail_info;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_CreateAllocation2,&fail_ca)<0);
+   cap_fail_alloc=false;
+   assert(cap_scope.count()==0);
+
+   // 2. Ordinary mapping of unrelated pre-existing handle h_pre is ignored.
+   D3DDDI_MAPGPUVIRTUALADDRESS map_pre{};map_pre.hPagingQueue=9;map_pre.hAllocation=h_pre;map_pre.SizeInPages=2;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_MapGpuVirtualAddress,&map_pre)==0x103);
+   assert(cap_scope.count()==0);
+
+   // 3. Create + map a live BO inside the scope, then also map a reservation view of it: the reservation view
+   //    must not overwrite the ordinary VA/bytes or add a duplicate entry.
+   create_and_map(d1,6,h_live,va_live);
+   D3DDDI_MAPGPUVIRTUALADDRESS view{};view.hPagingQueue=9;view.BaseAddress=res.VirtualAddress;
+   view.hAllocation=h_live;view.SizeInPages=2;view.Protection.Write=1;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_MapGpuVirtualAddress,&view)==0x103);
+   assert(cap_scope.count()==1);
+  }
+  assert(count==1 && buf[0].handle==h_live && buf[0].va==va_live && buf[0].bytes==6*4096ULL);
+  D3DKMT_FREEGPUVIRTUALADDRESS free_res{};free_res.BaseAddress=res.VirtualAddress;free_res.Size=res.Size;
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&free_res)==0);
+  destroy_bo(d1,h_live);destroy_bo(d1,h_pre);
+ }
+
+ // (l) BD-455 reserved resource VA capture: ReserveGpuVirtualAddress records {handle=0, va, size},
+ //     FreeGpuVirtualAddress (both S_OK and refused free) compacts it out, failed ReserveGpuVirtualAddress
+ //     is ignored, and reservations do not interfere with ordinary BO entries.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  UINT64 r1=0,r2=0,r3=0;
+  D3DKMT_HANDLE h_bo=0;UINT64 va_bo=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   // 1. Failed ReserveGpuVirtualAddress is ignored.
+   cap_fail_reserve=true;
+   D3DDDI_RESERVEGPUVIRTUALADDRESS fail_r{};fail_r.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&fail_r)<0);
+   cap_fail_reserve=false;
+   assert(cap_scope.count()==0);
+
+   // 2. Two reservations (e.g. low VA + high PRT alias) + one ordinary BO (e.g. null_prt.bo).
+   D3DDDI_RESERVEGPUVIRTUALADDRESS res1{};res1.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&res1)==0 && res1.VirtualAddress);
+   r1=res1.VirtualAddress;
+   create_and_map(d1,4,h_bo,va_bo);
+   D3DDDI_RESERVEGPUVIRTUALADDRESS res2{};res2.Size=131072;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&res2)==0 && res2.VirtualAddress);
+   r2=res2.VirtualAddress;
+   assert(cap_scope.count()==3);
+
+   // 3. Free first reservation (S_OK): compacts out ONLY r1, keeping h_bo and r2 intact.
+   D3DKMT_FREEGPUVIRTUALADDRESS fr1{};fr1.BaseAddress=r1;fr1.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fr1)==0);
+   assert(cap_scope.count()==2);
+
+   // 4. Reserve r3, then refuse FreeGpuVirtualAddress(r3): disowned lost reservation is removed cleanly.
+   D3DDDI_RESERVEGPUVIRTUALADDRESS res3{};res3.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&res3)==0 && res3.VirtualAddress);
+   r3=res3.VirtualAddress;
+   assert(cap_scope.count()==3);
+   cap_fail_free=true;
+   D3DKMT_FREEGPUVIRTUALADDRESS fr3{};fr3.BaseAddress=r3;fr3.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fr3)<0);
+   cap_fail_free=false;
+   assert(cap_scope.count()==2);
+  }
+  assert(count==2);
+  assert(buf[0].handle==h_bo && buf[0].va==va_bo && buf[0].bytes==4*4096ULL);
+  assert(buf[1].handle==0 && buf[1].va==r2 && buf[1].bytes==131072ULL);
+  assert(buf[2].handle==0 && buf[2].va==0 && buf[2].bytes==0);
+  D3DKMT_FREEGPUVIRTUALADDRESS fr2{};fr2.BaseAddress=r2;fr2.Size=131072;
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fr2)==0);
+  D3DKMT_FREEGPUVIRTUALADDRESS fr3_retry{};fr3_retry.BaseAddress=r3;fr3_retry.Size=65536;
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fr3_retry)==0);
+  destroy_bo(d1,h_bo);
+ }
+
+ // (m) BD-455 owner-tag tracking: >4 BOs per tag (6 x 80 KiB), cross-tag isolation, partial query capacity,
+ //     automatic removal on DestroyAllocation2 (both S_OK and refused destroy), and tag 0 returns 0.
+ {
+  D3DKMT_HANDLE t1_h[6]{};UINT64 t1_va[6]{};
+  D3DKMT_HANDLE t2_h[2]{};UINT64 t2_va[2]{};
+  D3DKMT_HANDLE untagged_h=0;UINT64 untagged_va=0;
+  {
+   HostedDispatch::AllocationTagScope s1(d1,101u);
+   for(int i=0;i<6;++i)create_and_map(d1,20,t1_h[i],t1_va[i]);
+   {
+    HostedDispatch::AllocationTagScope s2(d1,202u);
+    create_and_map(d1,16,t2_h[0],t2_va[0]);
+    create_and_map(d1,16,t2_h[1],t2_va[1]);
+   }
+  }
+  create_and_map(d1,8,untagged_h,untagged_va);
+
+  // Full query for tag 101 sees all 6 BOs (480 KiB total), tag 202 sees 2, tag 0 sees 0.
+  HostedDispatch::CapturedAllocation out[8]{};
+  assert(d1.query_tagged_allocations(0u,out,8)==0);
+  const uint32_t n1=d1.query_tagged_allocations(101u,out,8);
+  assert(n1==6);
+  UINT64 sum_bytes=0;
+  for(uint32_t i=0;i<n1;++i){
+   assert(out[i].handle!=0 && out[i].va!=0 && out[i].bytes==20*4096ULL);
+   sum_bytes+=out[i].bytes;
+  }
+  assert(sum_bytes==6*20*4096ULL);
+  assert(d1.query_tagged_allocations(202u,out,8)==2);
+
+  // Partial capacity query writes at most capacity entries, leaves sentinel untouched, returns full count 6.
+  HostedDispatch::CapturedAllocation part[4]{};
+  part[3]={0xDEADBEEFu,0x1234,0x5678};
+  assert(d1.query_tagged_allocations(101u,part,3)==6);
+  assert(part[3].handle==0xDEADBEEFu && part[3].va==0x1234 && part[3].bytes==0x5678);
+
+  // Destroying 4 of tag 101's BOs immediately removes them (no stale handles reported).
+  for(int i=0;i<4;++i)destroy_bo(d1,t1_h[i]);
+  const uint32_t n1_after=d1.query_tagged_allocations(101u,out,8);
+  assert(n1_after==2);
+  for(uint32_t i=0;i<n1_after;++i)
+   assert(out[i].handle==t1_h[4] || out[i].handle==t1_h[5]);
+
+  // Refused DestroyAllocation2 marks record lost -> immediately excluded from query_tagged_allocations.
+  cap_fail_dealloc=true;
+  D3DKMT_DESTROYALLOCATION2 da_ref{};da_ref.AllocationCount=1;da_ref.phAllocationList=&t1_h[4];
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_DestroyAllocation2,&da_ref)<0);
+  cap_fail_dealloc=false;
+  const uint32_t n1_ref=d1.query_tagged_allocations(101u,out,8);
+  assert(n1_ref==1 && out[0].handle==t1_h[5] && out[0].va==t1_va[5] && out[0].bytes==20*4096ULL);
+
+  destroy_bo(d1,t1_h[4]);destroy_bo(d1,t1_h[5]);
+  assert(d1.query_tagged_allocations(101u,out,8)==0);
+  destroy_bo(d1,t2_h[0]);destroy_bo(d1,t2_h[1]);
+  destroy_bo(d1,untagged_h);
+ }
+
+ // (n) BD-455 owner-tag thread isolation and target-dispatch isolation.
+ {
+  D3DKMT_HANDLE h_main=0,h_other=0,h_d2=0;
+  UINT64 va_main=0,va_other=0,va_d2=0;
+  std::atomic<bool> ready{false},go{false};
+  std::thread worker([&]{
+   bc250::umd::RuntimeDomain::Scope worker_scope(domain);
+   HostedDispatch::AllocationTagScope ws(d1,404u);
+   ready.store(true,std::memory_order_release);
+   while(!go.load(std::memory_order_acquire))SwitchToThread();
+   create_and_map(d1,10,h_other,va_other);
+  });
+  while(!ready.load(std::memory_order_acquire))SwitchToThread();
+  {
+   HostedDispatch::AllocationTagScope ms(d1,303u);
+   go.store(true,std::memory_order_release);
+   create_and_map(d1,12,h_main,va_main);
+   // Target dispatch mismatch: d1 tag scope must not tag BOs created on d2.
+   create_and_map(d2,6,h_d2,va_d2);
+  }
+  worker.join();
+  HostedDispatch::CapturedAllocation out[4]{};
+  assert(d1.query_tagged_allocations(303u,out,4)==1 && out[0].handle==h_main && out[0].bytes==12*4096ULL);
+  assert(d1.query_tagged_allocations(404u,out,4)==1 && out[0].handle==h_other && out[0].bytes==10*4096ULL);
+  assert(d2.query_tagged_allocations(303u,out,4)==0);
+  destroy_bo(d1,h_main);destroy_bo(d1,h_other);destroy_bo(d2,h_d2);
+ }
+
+ // (o) BD-455 set_thread_allocation_tag save/restore and cross-dispatch non-clobber on clear.
+ {
+  assert(d1.set_thread_allocation_tag(701u)==0u);
+  assert(d1.set_thread_allocation_tag(702u)==701u);
+  assert(d2.set_thread_allocation_tag(0u)==0u);
+  D3DKMT_HANDLE h=0;UINT64 va=0;
+  create_and_map(d1,4,h,va);
+  HostedDispatch::CapturedAllocation out[2]{};
+  assert(d1.query_tagged_allocations(702u,out,2)==1 && out[0].handle==h);
+  assert(d1.set_thread_allocation_tag(701u)==702u);
+  assert(d1.set_thread_allocation_tag(0u)==701u);
+  destroy_bo(d1,h);
+ }
+
+ assert(HostedDispatch::dispatch(&d1,BC250_HOST_DESTROY_PAGING,&pg1)==0);
+ assert(HostedDispatch::dispatch(&d2,BC250_HOST_DESTROY_PAGING,&pg2)==0);
+ assert(d1.discard_metadata()==0 && d2.discard_metadata()==0);
+}
 static VOID APIENTRY reuse_removed(D3D12DDI_HRTDEVICE device,HRESULT result){assert(device.handle==device_handle && result==D3DDDIERR_DEVICEREMOVED);++reuse_errors;}
 // BD-179: the adapter check of the host status. A scripted adapter list: the LUIDs it has, whether the enumeration
 // fails, and the handles it opened and the test closed. The case of the dump: the devices of the old adapter had LUID
@@ -585,10 +1029,12 @@ int main(){
   assert(on(BC250_HOST_DESTROY_QUEUE_CONTEXT,&end)==0 && context_destroys==destroyed+1);
   assert(ordering.discard_metadata()==0);
  }
+ test_allocation_capture(domain);
  test_adapter_presence(domain,um,kt);
  std::puts("PASS hosted dispatch: BD-179 adapter check, native allocation/paging/VA/lock, pending residency, internal full-width context token, "
            "cleanup retries, destroy of a mapped allocation with its retry and the lost range of a refused one, scope, "
            "loss, a fence at UINT64_MAX that proves no retirement, address reuse inside a free and inside a destroy, "
            "replay worker scope, imported-heap error propagation, CPU signal with AllowFenceRewind, "
-           "BD-052 internal submissions ordered through the hook before the kernel submit");
+           "BD-052 internal submissions ordered through the hook before the kernel submit, "
+           "BD-455 AllocationCaptureScope (single, multi-BO, retry destroy, unmap, thread/target isolation, clamp, nesting)");
 }

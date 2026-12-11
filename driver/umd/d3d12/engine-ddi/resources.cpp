@@ -824,9 +824,27 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             // Reserved: no heap and no base resource (engine-ddi.h, "Reserved resources"). No memory is allocated.
             // Tight ROW_MAJOR reserved buffers are valid. Swizzled tight layouts
             // have already been rejected by to_api_desc; the engine owns sparse sizing.
+            struct ReserveCall {
+                DeviceContext* c;
+                const D3D12_RESOURCE_DESC1* desc;
+                D3D12DDI_BARRIER_LAYOUT layout;
+                const D3D12DDI_CLEAR_VALUES* clear;
+                UINT castable_count;
+                const DXGI_FORMAT* castable;
+                ID3D12Resource** out;
+                static HRESULT APIENTRY run(void* ctx) {
+                    auto* call = static_cast<ReserveCall*>(ctx);
+                    return reserve(call->c, *call->desc, call->layout, call->clear, call->castable_count,
+                                   call->castable, call->out);
+                }
+            };
             ID3D12Resource* engine = nullptr;
-            HRESULT hr = reserve(c, desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
-                                 res_desc->pCastableFormats, &engine);
+            ReserveCall call{c, &desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
+                             res_desc->pCastableFormats, &engine};
+            InternalCapturedAllocation reserved_allocs[kMaxCapturedAllocations]{};
+            uint32_t reserved_alloc_count = 0;
+            HRESULT hr = capture_internal_allocations(c, ReserveCall::run, &call, reserved_allocs,
+                                                      kMaxCapturedAllocations, &reserved_alloc_count);
             log_untiled_reserved(c, desc, hr);
             if (FAILED(hr)) return hr;
             uint64_t reserved_size = 0;
@@ -840,9 +858,12 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
                     reserved_size = (desc.Width + 65535ull) & ~65535ull;
                 }
             }
-            construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, nullptr, 0, desc, rt,
+            auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
+            construct_resource(record, c, engine, nullptr, 0, desc, rt,
                                ResourceKind::Reserved, res_desc->Format, res_desc->NumCastableFormats, owned.take(),
                                reserved_size);
+            record->reserved_alloc_count = reserved_alloc_count;
+            for (uint32_t i = 0; i < reserved_alloc_count; ++i) record->reserved_allocs[i] = reserved_allocs[i];
             return S_OK;
         }
         if (!base->backing) return E_INVALIDARG;        // a reserved resource names no heap memory
@@ -2090,6 +2111,7 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
             free_castable(r->castable);
             r->castable = nullptr;
             r->castable_count = 0;
+            r->reserved_alloc_count = 0;
             poison(r->h);
             c->live.fetch_sub(1);
             if (b) backing_release(b);
@@ -2956,9 +2978,13 @@ HRESULT ensure_xa_scratch(CommandListRecord* l, uint64_t bytes, ID3D12Resource**
     rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     ID3D12Resource* buf = nullptr;
-    HRESULT hr = l->h.device->device->CreateCommittedResource(
-        &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource),
-        reinterpret_cast<void**>(&buf));
+    HRESULT hr = S_OK;
+    {
+        PoolTagScope tag_scope(l->h.device, pool->alloc_tag);
+        hr = l->h.device->device->CreateCommittedResource(
+            &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource),
+            reinterpret_cast<void**>(&buf));
+    }
     if (FAILED(hr) || !buf) return FAILED(hr) ? hr : E_UNEXPECTED;
     if (pool->xa_scratch) {
         auto* node = make_new<CommandPoolRecord::XaScratchNode>(pool->xa_scratch, pool->xa_scratch_retired);
@@ -4885,20 +4911,31 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
     if (!out) return E_INVALIDARG;
     *out = {};
     if (!c) return E_INVALIDARG;
-    const auto fill_backing = [out](const Backing* b) noexcept -> HRESULT {
+    const auto add_va = [out](D3DGPU_VIRTUAL_ADDRESS start, uint64_t size) noexcept {
+        if (out->va_count < kMaxDebugAllocations && start != 0 && size > 0 && size <= UINT64_MAX - start) {
+            out->va[out->va_count++] = {start, start + size};
+        }
+    };
+    const auto add_kmt = [out](D3DKMT_HANDLE allocation, uint64_t offset, uint64_t size) noexcept {
+        if (out->kmt_count < kMaxDebugAllocations && allocation != 0) {
+            out->kmt[out->kmt_count++] = {allocation, 0u, offset, size};
+        }
+    };
+    const auto fill_backing = [&](const Backing* b) noexcept -> HRESULT {
         if (!b) return E_INVALIDARG;
         if (!b->imported || b->memory.allocation == 0) return S_FALSE;
-        out->has_kmt = true;
-        out->kmt_allocation = b->memory.allocation;
-        out->kmt_offset = 0;
-        out->kmt_size = b->memory.byte_size;
-        if (b->memory.gpu_va != 0 && b->memory.byte_size > 0 &&
-            b->memory.byte_size <= UINT64_MAX - b->memory.gpu_va) {
-            out->has_va = true;
-            out->va_start = b->memory.gpu_va;
-            out->va_end = b->memory.gpu_va + b->memory.byte_size;
-        }
+        add_kmt(b->memory.allocation, 0, b->memory.byte_size);
+        add_va(b->memory.gpu_va, b->memory.byte_size);
         return S_OK;
+    };
+    const auto fill_internal = [&](const InternalCapturedAllocation* allocs, uint32_t count) noexcept -> HRESULT {
+        const uint32_t n = std::min(count, kMaxDebugAllocations);
+        for (uint32_t i = 0; i < n; ++i) {
+            const auto& a = allocs[i];
+            add_kmt(a.allocation, 0, a.byte_size);
+            add_va(a.gpu_va, a.byte_size);
+        }
+        return (out->kmt_count > 0 || out->va_count > 0) ? S_OK : S_FALSE;
     };
     switch (object.Type) {
     case D3D12DDI_HT_HEAP: {
@@ -4921,30 +4958,60 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
                 r->offset <= UINT64_MAX - b->memory.gpu_va) {
                 const uint64_t size = std::min(r->alloc_size, b->memory.byte_size - r->offset);
                 const D3DGPU_VIRTUAL_ADDRESS start = b->memory.gpu_va + r->offset;
-                if (size > 0 && size <= UINT64_MAX - start) {
-                    out->has_va = true;
-                    out->va_start = start;
-                    out->va_end = start + size;
-                    return S_OK;
-                }
+                add_va(start, size);
+                if (out->va_count > 0) return S_OK;
             }
             return S_FALSE;
         }
-        case ResourceKind::Reserved:
-            if (r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && r->h.engine && r->alloc_size > 0) {
+        case ResourceKind::Reserved: {
+            const uint32_t n = std::min(r->reserved_alloc_count, kMaxCapturedAllocations);
+            // Pass 1: emit captured VA reservations (allocation == 0), skipping any device-global internal BO
+            // lazily created on the first sparse resource (e.g. RADV's null_prt.bo).
+            for (uint32_t i = 0; i < n; ++i) {
+                const auto& a = r->reserved_allocs[i];
+                if (a.allocation == 0) add_va(a.gpu_va, a.byte_size);
+            }
+            // Pass 2: reserved buffer fallback when no reservation was captured (e.g. offline tests with no
+            // capture hook).
+            if (out->va_count == 0 && r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && r->h.engine &&
+                r->alloc_size > 0) {
                 const D3DGPU_VIRTUAL_ADDRESS va =
                     static_cast<ID3D12Resource*>(r->h.engine)->GetGPUVirtualAddress();
-                if (va != 0 && r->alloc_size <= UINT64_MAX - va) {
-                    out->has_va = true;
-                    out->va_start = va;
-                    out->va_end = va + r->alloc_size;
-                    return S_OK;
+                add_va(va, r->alloc_size);
+            }
+            // Pass 3: vkd3d-proton committed fallback for non-sparse reserved texture formats (no VA reservation
+            // issued, only a dedicated internal BO mapping); still report VA ranges only (kmt_count stays 0).
+            if (out->va_count == 0) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    const auto& a = r->reserved_allocs[i];
+                    if (a.allocation != 0) add_va(a.gpu_va, a.byte_size);
                 }
             }
-            return S_FALSE;
+            return out->va_count > 0 ? S_OK : S_FALSE;
+        }
         default:
             return E_INVALIDARG;
         }
+    }
+    case D3D12DDI_HT_DESCRIPTOR_HEAP: {
+        auto* dh = record_of<DescriptorHeapRecord>(object.Handle, Tag::DescriptorHeap, c);
+        if (!dh) return E_INVALIDARG;
+        return fill_internal(dh->allocs, std::min(dh->alloc_count, kMaxCapturedAllocations));
+    }
+    case D3D12DDI_HT_QUERY_HEAP: {
+        auto* qh = record_of<QueryHeapRecord>(object.Handle, Tag::QueryHeap, c);
+        if (!qh) return E_INVALIDARG;
+        return fill_internal(qh->allocs, std::min(qh->alloc_count, kMaxCapturedAllocations));
+    }
+    case D3D12DDI_HT_0040_COMMAND_POOL:
+    case D3D12DDI_HT_COMMAND_ALLOCATOR: {
+        auto* p = record_of<CommandPoolRecord>(object.Handle, Tag::CommandPool, c);
+        if (!p) return E_INVALIDARG;
+        if (Replay* rp = c->replay) replay_wait_pool_quiet(rp, p);
+        if (!c->alloc_tag_query || !p->alloc_tag) return S_FALSE;
+        InternalCapturedAllocation allocs[kMaxDebugAllocations]{};
+        const uint32_t count = c->alloc_tag_query(c->alloc_tag_ctx, p->alloc_tag, allocs, kMaxDebugAllocations);
+        return fill_internal(allocs, std::min(count, kMaxDebugAllocations));
     }
     default:
         return S_FALSE;
