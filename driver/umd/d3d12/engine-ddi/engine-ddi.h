@@ -420,12 +420,13 @@ HRESULT set_raytracing_tier12_commands(DeviceContext* context, bool on) noexcept
 using OverlayFormatHook = BOOL (APIENTRY*)(void* shell, DXGI_FORMAT format);
 HRESULT set_overlay_format_hook(DeviceContext* context, OverlayFormatHook hook) noexcept;
 
-// BD-455: synchronous capture of internal WDDM allocations created on the calling thread during an engine
-// object create (shader-visible descriptor heap or query heap), so D91 GetDebugAllocationInfo can report real
-// KMT handles and GPU VA ranges without exposing HostedDispatch to engine-ddi or changing residency ownership.
-// Plain data, zero heap allocation. When the hook is null (default, e.g. offline tests), creates run directly
-// with zero captured allocations. Call it like set_overlay_format_hook: after create_device_context, before the
-// context is used on another thread or by any DDI. E_INVALIDARG for a null context.
+// BD-455: synchronous capture of internal WDDM allocations and VA reservations created on the calling thread
+// during an engine object create (shader-visible descriptor heap, query heap, or reserved resource), so D91
+// GetDebugAllocationInfo can report real KMT handles and GPU VA ranges without exposing HostedDispatch to
+// engine-ddi or changing residency ownership. Plain data, zero heap allocation. When the hook is null (default,
+// e.g. offline tests), creates run directly with zero captured allocations. Call it like set_overlay_format_hook:
+// after create_device_context, before the context is used on another thread or by any DDI. E_INVALIDARG for a
+// null context.
 inline constexpr uint32_t kMaxDebugAllocations = 4;
 
 struct InternalCapturedAllocation {
@@ -849,8 +850,9 @@ HRESULT object_allocation(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE objec
 //       * Committed / Opened: KMT allocation and full backing GPU VA range when imported.
 //       * Placed: VA subrange [gpu_va + offset, gpu_va + offset + clamped_size) only (kmt_count = 0; the backing
 //         heap owns and reports the KM allocation).
-//       * Reserved: VA range [va, va + alloc_size) for reserved buffers with a non-zero GPU VA, kmt_count = 0;
-//         reserved textures report neither.
+//       * Reserved: captured GPU VA reservations (or GetGPUVirtualAddress() fallback for reserved buffers when
+//         no capture hook is installed, or mapped fallback VA for non-sparse reserved texture formats); always
+//         kmt_count = 0. Returns S_FALSE if no VA range was captured or queried.
 //   - D3D12DDI_HT_DESCRIPTOR_HEAP: captured internal KMT allocations and VA ranges for shader-visible descriptor
 //     heaps (up to kMaxDebugAllocations entries); CPU-only heaps capture none and return S_FALSE.
 //   - D3D12DDI_HT_QUERY_HEAP: captured internal KMT allocations and VA ranges (up to kMaxDebugAllocations entries);

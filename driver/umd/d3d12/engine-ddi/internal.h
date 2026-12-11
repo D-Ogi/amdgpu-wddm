@@ -546,6 +546,9 @@ struct ResourceRecord {
     uint32_t xa_row_pitch = 0;                  // RowMajor2D byte pitch per row of elements/blocks
     uint64_t xa_alloc_size = 0;                 // total backing buffer size in bytes
     uint64_t alloc_size = 0;                    // resource byte size in its backing or reserved VA range
+    // BD-455: GPU VA reservations captured synchronously during CreateReservedResource for D91 GetDebugAllocationInfo.
+    uint32_t reserved_alloc_count = 0;
+    InternalCapturedAllocation reserved_allocs[kMaxDebugAllocations]{};
 };
 
 // The record's copy of a create's castable formats: S_OK with *out null for none, E_INVALIDARG for a count without a

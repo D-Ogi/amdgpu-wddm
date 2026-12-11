@@ -156,6 +156,22 @@ void HostedDispatch::capture_destroyed(D3DKMT_HANDLE handle) noexcept {
         }
     }
 }
+void HostedDispatch::capture_reserved(UINT64 va,UINT64 bytes) noexcept {
+    if(!va || !bytes || !capture_ || capture_->target!=this || capture_->count>=capture_->capacity)return;
+    capture_->entries[capture_->count++]={0,va,bytes};
+}
+void HostedDispatch::capture_freed_reservation(UINT64 va,UINT64 bytes) noexcept {
+    if(!va || !capture_ || capture_->target!=this)return;
+    for(uint32_t i=0;i<capture_->count;++i){
+        if(capture_->entries[i].handle==0 && capture_->entries[i].va==va && capture_->entries[i].bytes==bytes){
+            for(uint32_t j=i+1;j<capture_->count;++j)
+                capture_->entries[j-1]=capture_->entries[j];
+            --capture_->count;
+            capture_->entries[capture_->count]={};
+            return;
+        }
+    }
+}
 HostedDispatch::Allocation* HostedDispatch::find(D3DKMT_HANDLE handle) noexcept {
     if(!handle)return nullptr;
     for(auto record=allocations_;record;record=record->next)
@@ -674,7 +690,9 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         range->base=va;range->bytes=a.Size;
         held.release();
         if(hr!=S_OK || !free_extent)return remove_device();
-        a.VirtualAddress=va;a.PagingFenceValue=b.PagingFenceValue;return S_OK;
+        a.VirtualAddress=va;a.PagingFenceValue=b.PagingFenceValue;
+        capture_reserved(va,a.Size);
+        return S_OK;
     }
     case BC250_HOST_CreateAllocation2:{
         auto& a=*static_cast<D3DKMT_CREATEALLOCATION*>(argument);
@@ -821,15 +839,18 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
             reservation->busy=reservation->freeing=true;held.release();
             HRESULT hr=KT_CALL(FreeGpuVirtualAddress,&b);
             held.acquire();reservation->busy=reservation->freeing=false;
-            if(hr==S_OK){unlink(reservation);held.release();delete reservation;return hr;}
+            const UINT64 res_base=reservation->base;
+            const UINT64 res_bytes=reservation->bytes;
+            if(hr==S_OK){unlink(reservation);held.release();delete reservation;capture_freed_reservation(res_base,res_bytes);return hr;}
             // Refused: the runtime may have freed the range inside the callback. The bridge stops claiming
             // it and everything the ICD placed in it - owned() ignores the reservation and every mapping
             // inside it, containing() no longer finds it, so a view or an update in that range is refused,
             // and lost_range() refuses every fixed request over it. The retry above is the way back.
             if(!reservation->lost){
-                reservation->lost=true;const UINT64 lost=reservation->bytes;held.release();
+                reservation->lost=true;held.release();
+                capture_freed_reservation(res_base,res_bytes);
                 lost_ranges_.fetch_add(1,std::memory_order_relaxed);
-                lost_bytes_.fetch_add(lost,std::memory_order_relaxed);
+                lost_bytes_.fetch_add(res_bytes,std::memory_order_relaxed);
                 ddi_chain_failure("hosted-free-lost-reservation",hr,BC250_HOST_FreeGpuVirtualAddress);
             }
             return hr;

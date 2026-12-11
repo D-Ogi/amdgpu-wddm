@@ -111,6 +111,8 @@ class HostedDispatch final {
     void capture_mapped(D3DKMT_HANDLE handle,UINT64 va,UINT64 bytes) noexcept;
     void capture_unmapped(D3DKMT_HANDLE handle) noexcept;
     void capture_destroyed(D3DKMT_HANDLE handle) noexcept;
+    void capture_reserved(UINT64 va,UINT64 bytes) noexcept;
+    void capture_freed_reservation(UINT64 va,UINT64 bytes) noexcept;
     Allocation* find(D3DKMT_HANDLE handle) noexcept;
     Reservation* containing(UINT64 base,UINT64 bytes) noexcept;
     // BD-201: a reservation whose own free was refused, which overlaps this extent. Such a range and

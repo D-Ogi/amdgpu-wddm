@@ -824,9 +824,27 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             // Reserved: no heap and no base resource (engine-ddi.h, "Reserved resources"). No memory is allocated.
             // Tight ROW_MAJOR reserved buffers are valid. Swizzled tight layouts
             // have already been rejected by to_api_desc; the engine owns sparse sizing.
+            struct ReserveCall {
+                DeviceContext* c;
+                const D3D12_RESOURCE_DESC1* desc;
+                D3D12DDI_BARRIER_LAYOUT layout;
+                const D3D12DDI_CLEAR_VALUES* clear;
+                UINT castable_count;
+                const DXGI_FORMAT* castable;
+                ID3D12Resource** out;
+                static HRESULT APIENTRY run(void* ctx) {
+                    auto* call = static_cast<ReserveCall*>(ctx);
+                    return reserve(call->c, *call->desc, call->layout, call->clear, call->castable_count,
+                                   call->castable, call->out);
+                }
+            };
             ID3D12Resource* engine = nullptr;
-            HRESULT hr = reserve(c, desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
-                                 res_desc->pCastableFormats, &engine);
+            ReserveCall call{c, &desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
+                             res_desc->pCastableFormats, &engine};
+            InternalCapturedAllocation reserved_allocs[kMaxDebugAllocations]{};
+            uint32_t reserved_alloc_count = 0;
+            HRESULT hr = capture_internal_allocations(c, ReserveCall::run, &call, reserved_allocs,
+                                                      kMaxDebugAllocations, &reserved_alloc_count);
             log_untiled_reserved(c, desc, hr);
             if (FAILED(hr)) return hr;
             uint64_t reserved_size = 0;
@@ -840,9 +858,12 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
                     reserved_size = (desc.Width + 65535ull) & ~65535ull;
                 }
             }
-            construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, nullptr, 0, desc, rt,
+            auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
+            construct_resource(record, c, engine, nullptr, 0, desc, rt,
                                ResourceKind::Reserved, res_desc->Format, res_desc->NumCastableFormats, owned.take(),
                                reserved_size);
+            record->reserved_alloc_count = reserved_alloc_count;
+            for (uint32_t i = 0; i < reserved_alloc_count; ++i) record->reserved_allocs[i] = reserved_allocs[i];
             return S_OK;
         }
         if (!base->backing) return E_INVALIDARG;        // a reserved resource names no heap memory
@@ -2090,6 +2111,7 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
             free_castable(r->castable);
             r->castable = nullptr;
             r->castable_count = 0;
+            r->reserved_alloc_count = 0;
             poison(r->h);
             c->live.fetch_sub(1);
             if (b) backing_release(b);
@@ -4937,14 +4959,32 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
             }
             return S_FALSE;
         }
-        case ResourceKind::Reserved:
-            if (r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && r->h.engine && r->alloc_size > 0) {
+        case ResourceKind::Reserved: {
+            const uint32_t n = std::min(r->reserved_alloc_count, kMaxDebugAllocations);
+            // Pass 1: emit captured VA reservations (allocation == 0), skipping any device-global internal BO
+            // lazily created on the first sparse resource (e.g. RADV's null_prt.bo).
+            for (uint32_t i = 0; i < n; ++i) {
+                const auto& a = r->reserved_allocs[i];
+                if (a.allocation == 0) add_va(a.gpu_va, a.byte_size);
+            }
+            // Pass 2: reserved buffer fallback when no reservation was captured (e.g. offline tests with no
+            // capture hook).
+            if (out->va_count == 0 && r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && r->h.engine &&
+                r->alloc_size > 0) {
                 const D3DGPU_VIRTUAL_ADDRESS va =
                     static_cast<ID3D12Resource*>(r->h.engine)->GetGPUVirtualAddress();
                 add_va(va, r->alloc_size);
-                if (out->va_count > 0) return S_OK;
             }
-            return S_FALSE;
+            // Pass 3: vkd3d-proton committed fallback for non-sparse reserved texture formats (no VA reservation
+            // issued, only a dedicated internal BO mapping); still report VA ranges only (kmt_count stays 0).
+            if (out->va_count == 0) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    const auto& a = r->reserved_allocs[i];
+                    if (a.allocation != 0) add_va(a.gpu_va, a.byte_size);
+                }
+            }
+            return out->va_count > 0 ? S_OK : S_FALSE;
+        }
         default:
             return E_INVALIDARG;
         }

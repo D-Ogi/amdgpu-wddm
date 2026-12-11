@@ -102,7 +102,7 @@ static HRESULT APIENTRY reuse_free(HANDLE device,const D3DDDICB_FREEGPUVIRTUALAD
 // capacity without overrun, and saves/restores across nested scopes.
 static std::atomic<D3DKMT_HANDLE> cap_next_handle{500};
 static std::atomic<UINT64> cap_next_va{UINT64_C(0x600000000)};
-static bool cap_fail_alloc=false,cap_fail_dealloc=false;
+static bool cap_fail_alloc=false,cap_fail_dealloc=false,cap_fail_reserve=false,cap_fail_free=false;
 static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
  struct FakeRuntime {
   static HRESULT APIENTRY alloc(D3D12DDI_HRTDEVICE device,D3D12DDICB_ALLOCATE_0022* a){
@@ -117,6 +117,7 @@ static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
   }
   static HRESULT APIENTRY reserve(HANDLE device,D3DDDI_RESERVEGPUVIRTUALADDRESS* a){
    assert(device==device_handle && a->Size);
+   if(cap_fail_reserve)return E_OUTOFMEMORY;
    a->VirtualAddress=a->BaseAddress?a->BaseAddress:cap_next_va.fetch_add(UINT64_C(0x100000));
    a->PagingFenceValue=0;
    return S_OK;
@@ -129,7 +130,7 @@ static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
   }
   static HRESULT APIENTRY unmap(HANDLE device,const D3DDDICB_FREEGPUVIRTUALADDRESS* a){
    assert(device==device_handle && a->BaseAddress && a->Size);
-   return S_OK;
+   return cap_fail_free?E_FAIL:S_OK;
   }
  };
  D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 cap_um{};
@@ -380,6 +381,60 @@ static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
   D3DKMT_FREEGPUVIRTUALADDRESS free_res{};free_res.BaseAddress=res.VirtualAddress;free_res.Size=res.Size;
   assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&free_res)==0);
   destroy_bo(d1,h_live);destroy_bo(d1,h_pre);
+ }
+
+ // (l) BD-455 reserved resource VA capture: ReserveGpuVirtualAddress records {handle=0, va, size},
+ //     FreeGpuVirtualAddress (both S_OK and refused free) compacts it out, failed ReserveGpuVirtualAddress
+ //     is ignored, and reservations do not interfere with ordinary BO entries.
+ {
+  HostedDispatch::CapturedAllocation buf[HostedDispatch::kMaxCapturedAllocations]{};
+  uint32_t count=0;
+  UINT64 r1=0,r2=0,r3=0;
+  D3DKMT_HANDLE h_bo=0;UINT64 va_bo=0;
+  {
+   HostedDispatch::AllocationCaptureScope cap_scope(d1,buf,HostedDispatch::kMaxCapturedAllocations,&count);
+   // 1. Failed ReserveGpuVirtualAddress is ignored.
+   cap_fail_reserve=true;
+   D3DDDI_RESERVEGPUVIRTUALADDRESS fail_r{};fail_r.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&fail_r)<0);
+   cap_fail_reserve=false;
+   assert(cap_scope.count()==0);
+
+   // 2. Two reservations (e.g. low VA + high PRT alias) + one ordinary BO (e.g. null_prt.bo).
+   D3DDDI_RESERVEGPUVIRTUALADDRESS res1{};res1.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&res1)==0 && res1.VirtualAddress);
+   r1=res1.VirtualAddress;
+   create_and_map(d1,4,h_bo,va_bo);
+   D3DDDI_RESERVEGPUVIRTUALADDRESS res2{};res2.Size=131072;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&res2)==0 && res2.VirtualAddress);
+   r2=res2.VirtualAddress;
+   assert(cap_scope.count()==3);
+
+   // 3. Free first reservation (S_OK): compacts out ONLY r1, keeping h_bo and r2 intact.
+   D3DKMT_FREEGPUVIRTUALADDRESS fr1{};fr1.BaseAddress=r1;fr1.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fr1)==0);
+   assert(cap_scope.count()==2);
+
+   // 4. Reserve r3, then refuse FreeGpuVirtualAddress(r3): disowned lost reservation is removed cleanly.
+   D3DDDI_RESERVEGPUVIRTUALADDRESS res3{};res3.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_ReserveGpuVirtualAddress,&res3)==0 && res3.VirtualAddress);
+   r3=res3.VirtualAddress;
+   assert(cap_scope.count()==3);
+   cap_fail_free=true;
+   D3DKMT_FREEGPUVIRTUALADDRESS fr3{};fr3.BaseAddress=r3;fr3.Size=65536;
+   assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fr3)<0);
+   cap_fail_free=false;
+   assert(cap_scope.count()==2);
+  }
+  assert(count==2);
+  assert(buf[0].handle==h_bo && buf[0].va==va_bo && buf[0].bytes==4*4096ULL);
+  assert(buf[1].handle==0 && buf[1].va==r2 && buf[1].bytes==131072ULL);
+  assert(buf[2].handle==0 && buf[2].va==0 && buf[2].bytes==0);
+  D3DKMT_FREEGPUVIRTUALADDRESS fr2{};fr2.BaseAddress=r2;fr2.Size=131072;
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fr2)==0);
+  D3DKMT_FREEGPUVIRTUALADDRESS fr3_retry{};fr3_retry.BaseAddress=r3;fr3_retry.Size=65536;
+  assert(HostedDispatch::dispatch(&d1,BC250_HOST_FreeGpuVirtualAddress,&fr3_retry)==0);
+  destroy_bo(d1,h_bo);
  }
 
  assert(HostedDispatch::dispatch(&d1,BC250_HOST_DESTROY_PAGING,&pg1)==0);
