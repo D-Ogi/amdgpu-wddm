@@ -340,7 +340,7 @@ static __inline int Bc250DesktopDxvkAdmitted(int Read, unsigned long Value)
     switch (Read) {
     case BC250_KILL_SWITCH_READ_ABSENT: return 1;
     case BC250_KILL_SWITCH_READ_VALUE: return Value != 0;
-    case BC250_KILL_SWITCH_READ_OTHER_TYPE: return 0;
+    case BC250_KILL_SWITCH_READ_OTHER_TYPE:
     default: return 0;
     }
 }
