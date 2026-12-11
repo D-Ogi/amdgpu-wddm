@@ -91,6 +91,9 @@ error during Repair:
   your EFI System Partition.
 - Continue from **Step 3** above: open "Settings > System > Recovery > Reset this PC" (keeping the PC booting through
   Nagi EFI with `F11` or `Del` if needed). Then run the installer again after the reset.
+- If setup stops after the reset with `state prepare failed (exit 13)`, open a command prompt as administrator, run
+  `sc delete bc250kmd`, and run the installer again. Windows kept the old service entry while switching the GPU back to
+  BasicDisplay, and no Windows reinstall is needed.
 
 ### 3. Updating a PC that already completed CKS + Reset this PC
 

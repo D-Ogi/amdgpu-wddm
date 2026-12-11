@@ -31,7 +31,9 @@ Windows Test Mode is no longer supported.
 3. Open "Settings > System > Recovery > Reset this PC" once so Windows trusts the CKS policy with Secure Boot on.
    Tap `F11` (Boot Menu) on restarts during and after the reset to keep the PC starting through Nagi EFI.
 4. After the reset finishes and Windows starts through Nagi EFI, run the setup program again. After the restart, Nagi
-   Control App shows the driver, the clocks, the temperature and the fan.
+   Control App shows the driver, the clocks, the temperature and the fan. If setup stops after the reset with
+   `state prepare failed (exit 13)`, open a command prompt as administrator, run `sc delete bc250kmd`, and run setup
+   again.
 
 Updates on a PC that already completed CKS and "Reset this PC" need no reset: open Nagi Control App and select
 "Install update", or run the setup program directly. The installer stops on a computer that is not a BC-250 and changes
