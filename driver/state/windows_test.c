@@ -324,6 +324,40 @@ static void UnfinishedTest(void)
     RegCloseKey(meta);RegCloseKey(gen);RegCloseKey(gens);RegCloseKey(root);
     CHECK(RegDeleteTreeW(Fixture,L"StateV2")==0 && !HasStateV2());
 }
+static void SourceVersionTest(HKEY generation)
+{
+    AMDGPU_WINDOWS_STATE *state=NULL;DWORD error=0;char version[32];HKEY meta=NULL;
+    AMDGPU_TRANSFER_HEADER h={0};BYTE shortBlob[8]={0};
+    CHECK(AmdgpuWindowsStateOpen(&state,0,&error)==0 && state);if(!state)return;
+    // Missing Migration key is incomplete and leaves version zeroed.
+    CHECK(AmdgpuWindowsStateSourceVersion(state,version,&error)==AMDGPU_STATE_INCOMPLETE && !version[0]);
+    meta=Child(generation,L"Migration");
+    // Missing Transfer value is incomplete.
+    CHECK(AmdgpuWindowsStateSourceVersion(state,version,&error)==AMDGPU_STATE_INCOMPLETE && !version[0]);
+    // Truncated Transfer value is refused as schema error.
+    CHECK(RegSetValueExW(meta,L"Transfer",0,REG_BINARY,shortBlob,sizeof(shortBlob))==0);
+    CHECK(AmdgpuWindowsStateSourceVersion(state,version,&error)==AMDGPU_STATE_SCHEMA && error==ERROR_INVALID_DATA && !version[0]);
+    // Valid receipt matching the active generation returns destination_version.
+    h.magic=AMDGPU_TRANSFER_MAGIC;h.version=AMDGPU_TRANSFER_VERSION;
+    memset(h.transaction,0x11,16);strcpy_s(h.destination_version,32,"0.7.216.115");
+    CHECK(RegSetValueExW(meta,L"Transfer",0,REG_BINARY,(const BYTE*)&h,sizeof(h))==0);
+    CHECK(AmdgpuWindowsStateSourceVersion(state,version,&error)==AMDGPU_STATE_OK && !error && !strcmp(version,"0.7.216.115"));
+    // Mismatched transaction is refused.
+    h.transaction[0]=0x22;
+    CHECK(RegSetValueExW(meta,L"Transfer",0,REG_BINARY,(const BYTE*)&h,sizeof(h))==0);
+    CHECK(AmdgpuWindowsStateSourceVersion(state,version,&error)==AMDGPU_STATE_SCHEMA && !version[0]);
+    // Invalid destination_version quad is refused.
+    h.transaction[0]=0x11;ZeroMemory(h.destination_version,sizeof(h.destination_version));strcpy_s(h.destination_version,32,"not-a-quad");
+    CHECK(RegSetValueExW(meta,L"Transfer",0,REG_BINARY,(const BYTE*)&h,sizeof(h))==0);
+    CHECK(AmdgpuWindowsStateSourceVersion(state,version,&error)==AMDGPU_STATE_SCHEMA && !version[0]);
+    // Bad magic is refused.
+    strcpy_s(h.destination_version,32,"0.7.216.115");h.magic^=1;
+    CHECK(RegSetValueExW(meta,L"Transfer",0,REG_BINARY,(const BYTE*)&h,sizeof(h))==0);
+    CHECK(AmdgpuWindowsStateSourceVersion(state,version,&error)==AMDGPU_STATE_SCHEMA && !version[0]);
+    RegCloseKey(meta);
+    CHECK(RegDeleteTreeW(generation,L"Migration")==0);
+    AmdgpuWindowsStateClose(state);
+}
 #ifdef AMDGPU_STATE_GUI_FIXTURE
 static HKEY GuiRoot,GuiGenerations,GuiGeneration,GuiData;
 static WCHAR GuiPath[160];
@@ -380,6 +414,7 @@ int wmain(int argc,WCHAR **argv)
     Number(generation,L"Ready",AmdgpuStateSchema());
     for(i=0;i<65;i++) id[i]=(unsigned char)AmdgpuStateCatalogId()[i];
     String(generation,L"CatalogId",id);
+    SourceVersionTest(generation);
     DataTest(root,generation,data);
     SourceTest(root,generation,data);
     RetireTest(root,generation);
