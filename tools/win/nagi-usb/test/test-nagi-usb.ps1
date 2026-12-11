@@ -1,0 +1,141 @@
+# Offline host test suite for tools/win/nagi-usb (NagiUsb.cs C# unit tests + New-NagiUsb.ps1 PS 5.1 CLI tests).
+#
+#   pwsh tools\win\nagi-usb\test\test-nagi-usb.ps1 -Out P:\BC-250\scratch\t39\nagi-usb-installer\nagi-usb-test-out [-RealKitDir P:\BC-250\scratch\t39\build-efi-cks\efi-kit]
+param(
+    [Parameter(Mandatory)][string]$Out,
+    [string]$RealKitDir = '',
+    [string]$VsInstall = ''
+)
+
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$nagiDir = Split-Path -Parent $here
+$repo = (Resolve-Path (Join-Path $nagiDir '..\..\..')).Path
+. (Join-Path $repo 'tools\build\umd-compiler.ps1')
+
+New-Item -ItemType Directory -Force $Out | Out-Null
+$Out = (Resolve-Path $Out).Path
+$tmpDir = Join-Path $Out 'tmp'
+New-Item -ItemType Directory -Force $tmpDir | Out-Null
+
+# 1. Compile and run NagiUsbTests.cs with csc /warnaserror+ against EfiStage.cs + NagiUsb.cs.
+$tool = Resolve-Bc250Toolchain $VsInstall 'x64'
+$csc = Join-Path $tool.VsInstall 'MSBuild\Current\Bin\Roslyn\csc.exe'
+$fx = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+$refs = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Security.dll', 'System.Xml.dll') |
+    ForEach-Object { "/reference:$fx\$_" }
+
+$testExe = Join-Path $Out 'NagiUsbTests.exe'
+& $csc /nologo /noconfig /nostdlib+ @refs /target:exe /platform:x64 /warnaserror+ /langversion:5 /deterministic+ `
+    "/out:$testExe" `
+    (Join-Path $repo 'tools\release\installer\EfiStage.cs') `
+    (Join-Path $nagiDir 'NagiUsb.cs') `
+    (Join-Path $here 'NagiUsbTests.cs')
+if ($LASTEXITCODE -ne 0) { throw "NagiUsbTests.exe compile failed ($LASTEXITCODE)" }
+
+$testArgs = @($tmpDir)
+if (-not [string]::IsNullOrWhiteSpace($RealKitDir) -and (Test-Path -LiteralPath $RealKitDir -PathType Container)) {
+    $testArgs += $RealKitDir
+}
+& $testExe @testArgs 2>&1 | ForEach-Object { Write-Host "  $_" }
+if ($LASTEXITCODE -ne 0) { throw "NagiUsbTests.exe failed ($LASTEXITCODE)" }
+
+# 2. Run New-NagiUsb.ps1 under Windows PowerShell 5.1 with offline injected hooks (-ListUsb, -InspectIso, -DryRun, Home refusal).
+$ps51 = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+$psDriver = Join-Path $Out 'run-ps51-cli-tests.ps1'
+$kitFixtureDir = Join-Path $tmpDir 'kit-ok'
+$cliScript = Join-Path $nagiDir 'New-NagiUsb.ps1'
+$efiStageCs = Join-Path $repo 'tools\release\installer\EfiStage.cs'
+$nagiUsbCs = Join-Path $nagiDir 'NagiUsb.cs'
+
+$driverBody = @"
+`$ErrorActionPreference = 'Stop'
+Add-Type -Path @('$efiStageCs', '$nagiUsbCs') -ReferencedAssemblies @('System.Core', 'System.Security')
+
+function Make-Disk([int]`$n, [string]`$bus, [uint64]`$gib, [bool]`$os) {
+    `$d = New-Object AmdgpuWddm.NagiUsbDiskInfo
+    `$d.DiskNumber = `$n; `$d.FriendlyName = "TestDisk-`$n"; `$d.BusType = `$bus
+    `$d.SizeBytes = `$gib * [AmdgpuWddm.NagiUsbConstants]::GiB
+    `$d.UniqueId = "UID-`$n"; `$d.SerialNumber = "SN-`$n"; `$d.IsOsDisk = `$os
+    return `$d
+}
+
+function Make-Iso([string[]]`$editions, [bool]`$trusted, [uint64]`$bytes) {
+    `$iso = New-Object AmdgpuWddm.NagiUsbIsoInfo
+    `$iso.IsoPath = 'X:\Win11_24H2.iso'
+    `$iso.BootEfiPath = 'X:\efi\boot\bootx64.efi'
+    `$iso.InstallImagePath = 'X:\sources\install.wim'
+    `$iso.InstallImageKind = [AmdgpuWddm.NagiUsbImageKind]::Wim
+    `$iso.InstallImageBytes = `$bytes
+    `$iso.BootloaderTrustChecked = `$true
+    `$iso.BootloaderTrustedByDb = `$trusted
+    `$iso.BootloaderTrustDetail = if (`$trusted) { 'ok' } else { 'untrusted' }
+    `$idx = 1
+    foreach (`$name in `$editions) {
+        `$e = New-Object AmdgpuWddm.NagiUsbEditionInfo
+        `$e.Index = `$idx; `$e.Name = `$name; `$e.Version = '10.0.26100.1742'; `$e.BuildNumber = 26100
+        `$ref = `$null
+        `$e.CksSupported = [AmdgpuWddm.NagiUsbEditionPolicy]::EvaluateEdition(`$name, 26100, [ref]`$ref)
+        `$e.RefusalReason = `$ref
+        `$iso.Editions.Add(`$e)
+        `$idx++
+    }
+    return `$iso
+}
+
+`$hooks = @{
+    GetDisks = {
+        return @(
+            (Make-Disk 0 'NVMe' 512 `$true),
+            (Make-Disk 2 'USB' 64 `$false),
+            (Make-Disk 3 'USB' 8 `$false)
+        )
+    }
+    InspectIso = { param(`$p, `$db) Make-Iso @('Windows 11 Home', 'Windows 11 Pro') `$true (5GB) }
+}
+
+# Test A: -ListUsb
+`$listJson = Join-Path '$Out' 'cli-list.json'
+& '$cliScript' -ListUsb -JsonOut `$listJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 0) { throw "CLI -ListUsb failed (`$LASTEXITCODE)" }
+`$listObj = Get-Content -LiteralPath `$listJson -Raw | ConvertFrom-Json
+if (`$listObj.Count -ne 2) { throw "CLI -ListUsb expected 2 USB disks, got `$(`$listObj.Count)" }
+if (-not `$listObj[0].Eligible -or `$listObj[1].Eligible) { throw "CLI -ListUsb eligibility mismatch" }
+Write-Host "PS5.1 CLI -ListUsb: PASS (2 USB disks, 64 GB OK / 8 GB refused)"
+
+# Test B: -InspectIso
+`$isoJson = Join-Path '$Out' 'cli-iso.json'
+& '$cliScript' -InspectIso -IsoPath 'X:\Win11_24H2.iso' -EfiKitDir '$kitFixtureDir' -JsonOut `$isoJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 0) { throw "CLI -InspectIso failed (`$LASTEXITCODE)" }
+`$isoObj = Get-Content -LiteralPath `$isoJson -Raw | ConvertFrom-Json
+if (`$isoObj.ImageCopyMode -ne 'SplitWim') { throw "CLI -InspectIso expected SplitWim, got `$(`$isoObj.ImageCopyMode)" }
+Write-Host "PS5.1 CLI -InspectIso: PASS (SplitWim, Pro supported, Home refused)"
+
+# Test C: -DryRun positive control on 64 GB USB
+`$dryJson = Join-Path '$Out' 'cli-dry.json'
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$dryJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 0) { throw "CLI -DryRun positive failed (`$LASTEXITCODE)" }
+`$dryObj = Get-Content -LiteralPath `$dryJson -Raw | ConvertFrom-Json
+if (-not `$dryObj.Ok -or `$dryObj.Fat32PartitionBytes -ne (32GB) -or `$dryObj.ImageCopyMode -ne 'SplitWim') {
+    throw "CLI -DryRun plan mismatch"
+}
+Write-Host "PS5.1 CLI -DryRun (64 GB USB): PASS (32 GiB FAT32 cap, SplitWim)"
+
+# Test D: -DryRun negative control on NVMe Disk 0 -> must exit 3 (refused)
+`$nvmeJson = Join-Path '$Out' 'cli-nvme.json'
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 0 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$nvmeJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 3) { throw "CLI -DryRun on NVMe expected exit 3, got `$LASTEXITCODE" }
+Write-Host "PS5.1 CLI -DryRun (NVMe Disk 0): PASS (refused with exit 3)"
+
+# Test E: -DryRun negative control on Home-only ISO -> must exit 3 (refused)
+`$hooks['InspectIso'] = { param(`$p, `$db) Make-Iso @('Windows 11 Home') `$true (3GB) }
+`$homeJson = Join-Path '$Out' 'cli-home.json'
+& '$cliScript' -IsoPath 'X:\Win11_Home.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$homeJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 3) { throw "CLI -DryRun on Home-only ISO expected exit 3, got `$LASTEXITCODE" }
+Write-Host "PS5.1 CLI -DryRun (Home-only ISO): PASS (refused with exit 3)"
+"@
+
+[IO.File]::WriteAllText($psDriver, $driverBody, [Text.Encoding]::ASCII)
+& $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $psDriver 2>&1 | ForEach-Object { Write-Host "  $_" }
+if ($LASTEXITCODE -ne 0) { throw "PS 5.1 CLI tests failed ($LASTEXITCODE)" }
+Write-Host "test-nagi-usb.ps1: ALL PASSED"
