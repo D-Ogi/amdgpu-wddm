@@ -93,7 +93,7 @@
     "flags": 1
   },
   "sources": {
-    "kmd": "bc250-win dbbb37b03a43edaa27828de64b65c0058e1716e2 (KMD 0.7.216.65): the tester.39v4 KMD, both flavours built by the release set at that commit; the rows of payload/kmd/bc250kmd.sys name the recipe and its arguments.",
+    "kmd": "bc250-win fc85567c9b9fd15d2e2a45cd0453c9df0c792570 (KMD 0.7.216.65): the tester.39v4 KMD, both flavours built by the release set at that commit; the rows of payload/kmd/bc250kmd.sys name the recipe and its arguments.",
     "d3d12_shell": "Current tester.39v4 payload sources. release payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm dbbb37b03a43edaa27828de64b65c0058e1716e2; lab payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm dbbb37b03a43edaa27828de64b65c0058e1716e2. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d12_engine": "Current tester.39v4 payload sources. release payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton 29004cd231014ce0a4ac2d19dde731d75dacf079; lab payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton 29004cd231014ce0a4ac2d19dde731d75dacf079. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d12_icd": "Current tester.39v4 payload sources. release payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b3316cb5598154f7d0fbe7e3bc67e6f48c638b40; lab payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm b3316cb5598154f7d0fbe7e3bc67e6f48c638b40. File rows retain exact recipes, hashes, dependencies and validation limits.",
@@ -120,7 +120,7 @@
       "sha256": "CC1FB8EB648DEC633640A4D066AD6BABB4F64623FCBF1A2BCF50571BD0002511",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "fc85567c9b9fd15d2e2a45cd0453c9df0c792570",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -144,10 +144,10 @@
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
       "source": "scratch/t39/release/set-39v4/artifacts/release/kmd-rel/bc250kmd.sys",
-      "sha256": "973B319AEB6C4344E1DD715886E0AB17579FB502F1340F789ACC8FE4B8D6C73E",
+      "sha256": "9C0C7FAD5568BE0361F65185B0B38F78032961F3A4FBE40235732AD435CA386E",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "fc85567c9b9fd15d2e2a45cd0453c9df0c792570",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -165,18 +165,18 @@
         "unsigned_output": "bc250kmd.unsigned.sys"
       },
       "size": 1429904,
-      "unsigned_sha256": "1FCE564CA5859EDA3E8E95A3953A42D894AA5649368F7BA4FB2D428DC9DAF166",
-      "authenticode_sha256": "0384A5CDAB47D5CAAE091B7DF44058BE613F01B34D0B286BAB3BBDE98CB2E5F8",
+      "unsigned_sha256": "040EFF5BF92E0D3DF64B72F88ECDFDF72914B93EC8BFBC0B4DDC8D82AD4011B6",
+      "authenticode_sha256": "183BDA78440555D95011D827269B809F7016D18F4A55675E9A86A89F6297BF36",
       "flavour": "release"
     },
     {
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
       "source": "scratch/t39/release/set-39v4/artifacts/lab/kmd-lab/bc250kmd.sys",
-      "sha256": "A22B03CB370AF6B65A2EC44A4EF62A0335A37142D921EC08E003774E65A76F3E",
+      "sha256": "746EF0004DA665CF79031A426176B302AA027B200C12ABB0A8DA34AC1B4C8092",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "fc85567c9b9fd15d2e2a45cd0453c9df0c792570",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -194,8 +194,8 @@
         "unsigned_output": "bc250kmd.unsigned.sys"
       },
       "size": 1525136,
-      "unsigned_sha256": "8A2C0E28C240102BA1D8FB2111F2C2F4EA7D77565FFA6D9D322773608B6038B4",
-      "authenticode_sha256": "8AE4AD898DE23C812257CA3A36D17B6FAF59B48950C87B060339EF3E99F2038B",
+      "unsigned_sha256": "801A46A042F0571C09EDC6D8A4EDC25B9F28C8335873AFB63F9C1376CB8785B9",
+      "authenticode_sha256": "17625A3929F4B08D9C2330841941002375AB3D5F879DD3097C41EEB33D4789EC",
       "flavour": "lab"
     },
     {
@@ -2879,7 +2879,7 @@
       "sha256": "32F6006423A666B1EE6E84742E3B0FEB995EA23E8CC808F83D2ECEC84E563900",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+        "commit": "fc85567c9b9fd15d2e2a45cd0453c9df0c792570",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",

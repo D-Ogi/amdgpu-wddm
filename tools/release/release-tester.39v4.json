@@ -844,7 +844,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "fc85567c9b9fd15d2e2a45cd0453c9df0c792570",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
@@ -890,7 +890,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+      "commit": "fc85567c9b9fd15d2e2a45cd0453c9df0c792570",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
