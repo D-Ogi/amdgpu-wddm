@@ -1539,3 +1539,40 @@ efi.bootorder.done|mt|67d83553|Ordem de inicialização UEFI atualizada.
 efi.bootorder.restored|mt|36e62a29|Ordem de inicialização UEFI anterior restaurada.
 efi.bootorder.failed|mt|1076d3c9|A atualização da ordem de inicialização UEFI não foi concluída.
 efi.bootorder.load-failed|mt|ca56f4b6|Não foi possível carregar a ordem de inicialização UEFI.
+
+# Criador de USB de instalação do Windows 11
+usb.title|mt|e5dbd86e|USB de instalação do Windows 11
+usb.intro|mt|6fc6c4c5|Cria um pendrive inicializável do Windows 11 com o estágio de inicialização Nagi, política Secure Boot, suporte a TPM e pacote de driver prontos antes da primeira inicialização.
+usb.policy|mt|e6f11da6|Requer Windows 11 Pro, Enterprise, Education, Pro for Workstations ou IoT Enterprise (24H2 ou mais recente). O Windows 11 Home não é compatível.
+usb.btn.open|mt|9ec3161a|Criar USB do Windows 11...
+usb.dialog.title|mt|03ebd89f|Criar USB de instalação do Windows 11
+usb.dialog.intro|mt|6947e184|Selecione uma imagem ISO do Windows 11 e uma unidade USB de destino (12 GiB ou maior). Apenas a unidade USB selecionada será apagada.
+usb.field.iso|mt|a769c835|Arquivo ISO do Windows 11
+usb.btn.browse|mt|147898b2|Procurar ISO...
+usb.browse.title|mt|b3cfbb45|Selecione uma imagem ISO do Windows 11
+usb.browse.filter|mt|90cb6d35|Imagens ISO (*.iso)|*.iso
+usb.field.drive|mt|4eb59457|Unidade USB de destino
+usb.drive.none|mt|42cbe53c|Nenhuma unidade USB qualificada encontrada
+usb.btn.refresh|mt|8609b0ea|Atualizar unidades USB
+usb.field.preflight|mt|753be251|Verificação prévia
+usb.preflight.idle|mt|acd34709|Selecione uma imagem ISO e uma unidade USB para verificar a prontidão.
+usb.preflight.checking|mt|0cfcdcb8|Inspecionando imagem ISO e verificando confiança de inicialização...
+usb.preflight.ready|mt|7b3e6c23|Pronto: partição FAT32 de {0} GiB, {1} edição(ões) compatível(is), modo de imagem: {2}.
+usb.preflight.skipped-home|mt|10a7c5a3|{0} edição(ões) incompatível(is) (como Home) será(ão) ignorada(s).
+usb.preflight.blocked|mt|f05ff313|Não é possível criar o USB: {0}
+usb.preflight.unknown-error|mt|fa2284b0|Verifique a ISO selecionada, a unidade USB e os arquivos do kit de inicialização.
+usb.copy.direct|mt|c101e598|cópia direta
+usb.copy.split-wim|mt|87710967|imagem dividida (partes de 3800 MB)
+usb.copy.split-esd|mt|35bbb5ff|exportar e dividir imagem (partes de 3800 MB)
+usb.copy.pre-split|mt|2344d15a|partes pré-divididas da imagem
+usb.copy.unknown|mt|b23a6a84|desconhecido
+usb.erase.ack|mt|f56a1be2|Entendo que todos os dados na unidade USB selecionada serão apagados permanentemente.
+usb.btn.create|mt|64e0509b|Criar USB
+usb.confirm.title|mt|16b23271|Confirmar apagamento e criação do USB
+usb.confirm.erase|mt|30e220bd|Apagar e formatar {0} como um pendrive inicializável do Windows 11.
+usb.confirm.stage|mt|c2576b8d|Copiar o Windows 11, o estágio de inicialização Nagi, a política Secure Boot e o pacote de driver para o pendrive.
+usb.confirm.note|mt|ad4f9871|Todos os arquivos atualmente nesta unidade USB serão perdidos. Unidades internas não são modificadas.
+usb.building|mt|6c831843|Criando USB de instalação do Windows 11... Isso pode levar alguns minutos.
+usb.done|mt|f6978d80|USB de instalação do Windows 11 criado com sucesso.
+usb.failed|mt|be6e1522|Não foi possível criar o USB de instalação do Windows 11.
+usb.err.no-builder|mt|3db81b1c|O script criador de USB está ausente nesta instalação.

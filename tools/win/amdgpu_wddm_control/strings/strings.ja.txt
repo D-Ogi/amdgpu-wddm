@@ -1523,3 +1523,40 @@ efi.bootorder.done|mt|67d83553|UEFI 起動順序を更新しました。
 efi.bootorder.restored|mt|36e62a29|以前の UEFI 起動順序を復元しました。
 efi.bootorder.failed|mt|1076d3c9|UEFI 起動順序の更新が完了しませんでした。
 efi.bootorder.load-failed|mt|ca56f4b6|UEFI 起動順序を読み込めませんでした。
+
+# Windows 11 インストーラー USB 作成ツール
+usb.title|mt|e5dbd86e|Windows 11 インストーラー USB
+usb.intro|mt|6fc6c4c5|Nagi 起動ステージ、Secure Boot ポリシー、TPM サポート、およびドライバーパッケージを初回起動前に組み込んだ起動可能な Windows 11 USB メモリを作成します。
+usb.policy|mt|e6f11da6|Windows 11 Pro、Enterprise、Education、Pro for Workstations、または IoT Enterprise（24H2 以降）が必要です。Windows 11 Home には対応していません。
+usb.btn.open|mt|9ec3161a|Windows 11 USB を作成...
+usb.dialog.title|mt|03ebd89f|Windows 11 インストーラー USB の作成
+usb.dialog.intro|mt|6947e184|Windows 11 ISO イメージと対象の USB ドライブ（12 GiB 以上）を選択してください。選択した USB ドライブのみが消去されます。
+usb.field.iso|mt|a769c835|Windows 11 ISO ファイル
+usb.btn.browse|mt|147898b2|ISO を参照...
+usb.browse.title|mt|b3cfbb45|Windows 11 ISO イメージを選択
+usb.browse.filter|mt|90cb6d35|ISO イメージ (*.iso)|*.iso
+usb.field.drive|mt|4eb59457|対象の USB ドライブ
+usb.drive.none|mt|42cbe53c|対象となる USB ドライブが見つかりません
+usb.btn.refresh|mt|8609b0ea|USB ドライブを更新
+usb.field.preflight|mt|753be251|事前確認
+usb.preflight.idle|mt|acd34709|ISO イメージと USB ドライブを選択して準備状態を確認してください。
+usb.preflight.checking|mt|0cfcdcb8|ISO イメージの検査と起動信頼性の確認を実行中...
+usb.preflight.ready|mt|7b3e6c23|準備完了: {0} GiB FAT32 パーティション、対応エディション {1} 件、イメージ方式: {2}。
+usb.preflight.skipped-home|mt|10a7c5a3|非対応エディション（Home など）{0} 件はスキップされます。
+usb.preflight.blocked|mt|f05ff313|USB を作成できません: {0}
+usb.preflight.unknown-error|mt|fa2284b0|選択した ISO、USB ドライブ、および起動キットのファイルを確認してください。
+usb.copy.direct|mt|c101e598|直接コピー
+usb.copy.split-wim|mt|87710967|イメージ分割（3800 MB 単位）
+usb.copy.split-esd|mt|35bbb5ff|イメージ出力と分割（3800 MB 単位）
+usb.copy.pre-split|mt|2344d15a|分割済みイメージ
+usb.copy.unknown|mt|b23a6a84|不明
+usb.erase.ack|mt|f56a1be2|選択した USB ドライブ上のすべてのデータが完全に消去されることを理解しました。
+usb.btn.create|mt|64e0509b|USB を作成
+usb.confirm.title|mt|16b23271|USB 消去と作成の確認
+usb.confirm.erase|mt|30e220bd|{0} を消去し、起動可能な Windows 11 USB メモリとしてフォーマットします。
+usb.confirm.stage|mt|c2576b8d|Windows 11、Nagi 起動ステージ、Secure Boot ポリシー、ドライバーパッケージを USB メモリにコピーします。
+usb.confirm.note|mt|ad4f9871|この USB ドライブ上の現在のファイルはすべて失われます。内蔵ドライブは変更されません。
+usb.building|mt|6c831843|Windows 11 インストーラー USB を作成中... 数分かかる場合があります。
+usb.done|mt|f6978d80|Windows 11 インストーラー USB を正常に作成しました。
+usb.failed|mt|be6e1522|Windows 11 インストーラー USB を作成できませんでした。
+usb.err.no-builder|mt|3db81b1c|このインストールに USB 作成スクリプトが見つかりません。
