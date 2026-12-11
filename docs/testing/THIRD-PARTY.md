@@ -14,7 +14,7 @@ and NOTICE in the package root).
 | File (`payload\`) | Source |
 |---|---|
 | `adl\atiadlxx.dll`, `wow64\adl\atiadlxy.dll` | amdgpu-wddm `0b80967d2a384962d2b6eccef1a0f13cfa3cdf6a` (`driver/umd/adl`), public ADL subset. Both DriverStore members retain their unique ADL load names |
-| `kmd\bc250kmd.sys`, `kmd\bc250kmd.inf` | amdgpu-wddm `6882eff722452c4bc85e57f2c5eff0da5a1e3b60`. The .sys also contains the Linux amdgpu code of the next table |
+| `kmd\bc250kmd.sys`, `kmd\bc250kmd.inf` | amdgpu-wddm `b7b5b53a66d1fbab2666b97a7774884f82d82a90`. The .sys also contains the Linux amdgpu code of the next table |
 | `d3d12\amdgpu_wddm_d3d12.dll` | amdgpu-wddm `6882eff722452c4bc85e57f2c5eff0da5a1e3b60` (`driver/umd/d3d12`), against the `src/util` host contract of Mesa `b3316cb5598154f7d0fbe7e3bc67e6f48c638b40` |
 | `desktop\bc250d3d_router.dll` | amdgpu-wddm `6882eff722452c4bc85e57f2c5eff0da5a1e3b60` (`driver/umd/router`) |
 | `d3d11\amdgpu_wddm_d3d11.dll`, `d3d11\amdgpu_wddm_d3d11.config` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`driver/umd/dxvk`). The config is the record from `tools/build/write-umd-config.py` at `97b0f39ebc04f8c23c1b2110b9ee0d15034713f6` |
@@ -24,7 +24,7 @@ and NOTICE in the package root).
 | `tools\bc250kmd_cli.exe`, `control\bc250control.dll`, `tools\bc250control.dll` | amdgpu-wddm `08c289c889c7b8123e308fb90abac22dc38b8c20` (the CLI and the control DLL from one build of `tools/win/bc250kmd_cli`) |
 | `mft\amdgpu_wddm_mft_h264.dll` | amdgpu-wddm `8b93ad86ce61e80821a385741687448ace9dd3e4` (`driver/umd/mft-h264`) |
 | `tools\amdgpu_wddm_d3d12caps.exe` | amdgpu-wddm `8b93ad86ce61e80821a385741687448ace9dd3e4` (`tools/win/d3d12caps`) |
-| `kmd\amdgpu-state.bin`, `tools\amdgpu-state-installer.exe`, `tools\state-reader.ps1` | amdgpu-wddm `driver/state` and `tools/release/installer`: the state file from the kernel driver build at `6882eff722452c4bc85e57f2c5eff0da5a1e3b60`, the state installer at `6882eff722452c4bc85e57f2c5eff0da5a1e3b60` |
+| `kmd\amdgpu-state.bin`, `tools\amdgpu-state-installer.exe`, `tools\state-reader.ps1` | amdgpu-wddm `driver/state` and `tools/release/installer`: the state file from the kernel driver build at `b7b5b53a66d1fbab2666b97a7774884f82d82a90`, the state installer at `6882eff722452c4bc85e57f2c5eff0da5a1e3b60` |
 | `tools\d3d11bench.exe` | amdgpu-wddm `8b93ad86ce61e80821a385741687448ace9dd3e4` (`tools/win/d3d11bench`) |
 | `tools\hip\amdhip64.dll`, `tools\hip\vadd.exe`, `tools\hip\bc250hipblas.dll` | amdgpu-wddm `6115ab3527d2e79ae0287dd91d003e9def8dc375` (`compute/hip`: the runtime and the sample, and `compute/hipblas`), experimental |
 | `tools\hip\rocm\amdhip64_7.dll`, `tools\hip\rocm\libhipblaslt.dll`, `tools\hip\rocm\attach-rocm-venv.ps1`, `tools\hip\rocm\rocm-files.ps1`, `tools\hip\rocm\payload.json` | amdgpu-wddm `c434348f41daa358e896483116b486b5bbf9e271` (`compute/hip`, `tools/release/installer`: the AMD ABI face, hipBLASLt front and venv attach step), experimental |

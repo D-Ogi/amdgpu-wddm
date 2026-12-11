@@ -835,6 +835,16 @@
         "@recipe:desktop-x64-lab"
       ],
       "note": "The radv and zink-umd option sets link the static C runtime (-Db_vscrt=mt) and build-mesa.ps1 refuses a target that imports a C or C++ runtime DLL: dwm.exe loads the desktop RADV and the Zink UMD"
+    },
+    {
+      "defect": "BD-223",
+      "repo": "amdgpu-wddm",
+      "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
+      "rows": [
+        "kmd-rel",
+        "kmd-lab"
+      ],
+      "note": "kmd: suppress MPO ScaledPlane when Parameters DwmUseDxvk is 0/invalid or DwmForceCpu is set (safe Zink/CPU desktop fallback)"
     }
   ],
   "rows": [
@@ -844,7 +854,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
@@ -890,7 +900,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "b7b5b53a66d1fbab2666b97a7774884f82d82a90",
       "tree": "shared",
       "recipe": "driver/kmd/build.ps1",
       "args": [
