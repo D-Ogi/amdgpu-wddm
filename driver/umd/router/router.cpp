@@ -33,12 +33,11 @@
 //                                    shipped, byte for byte, and is this feature's bisect switch; any other
 //                                    value kind = invalid, which is also off
 //     FrontWddm13         REG_DWORD  BD-223: the interface the front publishes besides D3D11_1. Absent = follow
-//                                    the kernel driver: D3DWDDM1_3 and its DXGI1_3 table (the overlay entries of
-//                                    WDDM 1.3) only on a start whose scan-out caps trailer admits an overlay
-//                                    plane (front-adapter.h FrontOverlayAdmitted); 1 = on every start that has
-//                                    the front; 0 = the D3D11_1 front alone, this feature's bisect switch; any
-//                                    other value kind = 0. Read with DirectFlipFront and only when the front is
-//                                    on; the front's own log names the level (installed ... level=)
+//                                    (stays on D3D11_1: the legacy Zink front is permanently MPO-inert because
+//                                    DXVK WDDM 2.9 is the sole MPO3 compositor); 1 = diagnostic override to publish
+//                                    D3DWDDM1_3 and its DXGI1_3 table while keeping MPO caps inert (BD-198 S_OK);
+//                                    0 = D3D11_1 front alone; any other value kind = 0. Read with DirectFlipFront
+//                                    and only when the front is on; the front's own log names the level (installed ... level=)
 //   HKLM\SOFTWARE\amdgpu-wddm\AppRouter      (applications only; never read for dwm.exe or a HostedClients entry)
 //     Mode                REG_SZ     cpu | allowlist | gpu-default. Absent = cpu (the application kill switch); any
 //                                    other string or value kind = invalid, which routes like cpu

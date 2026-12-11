@@ -152,13 +152,13 @@ HRESULT APIENTRY ReclaimResources(DXGI_DDI_ARG_RECLAIMRESOURCES *args)
 }
 
 // The multiplane-overlay entries. The build version does not exclude them (the note at the head of this
-// file). DXGI_ERROR_UNSUPPORTED is what our own UMD answers for the same entries
-// (driver/umd/dxvk/ddi-dxgi-table.h), and it is the one answer a caller can tell from "this driver is
-// broken".
-//   BD-223: the caps come from the caps trailer of the device's adapter and from the plane constants of
-// bc250_scanout_caps.h (docs/design/mpo.md). They are advisory: the kernel driver checks every plane set
-// (DxgkDdiCheckMultiPlaneOverlaySupport2) and refuses what its stage cannot show, and DWM composes such a set.
-// So the user-mode side decides nothing per plane; it reports the bound and carries the present.
+// file).
+//   BD-198: d3d11.dll 10.0.26100 treats any non-S_OK return from GetMultiplaneOverlayCaps or
+// GetMultiplaneOverlayGroupCaps as DriverInternalError (device removal), which drives DWM into a
+// CreateDevice/DestroyDevice black-screen loop. Match driver/umd/dxvk/ddi-dxgi-table.h: report "no overlay
+// capability" in the output struct and return S_OK.
+//   BD-223: the legacy WDDM 1.3 Zink front (bc250d3d_zink.dll) implements legacy DXGI1_3 MPO1 only and is
+// permanently MPO-inert (FrontOverlayAdmitted is always false). DXVK WDDM 2.9 is the sole MPO3 compositor.
 //   The DXGI hDevice is the hDrvDevice.pDrvPrivate of the device (the hosted driver's CastDevice relies on the
 // same), so the front's record is found from it as from any device entry.
 static Device *DxgiDevice(DXGI_DDI_HDEVICE hDevice)
@@ -168,22 +168,13 @@ static Device *DxgiDevice(DXGI_DDI_HDEVICE hDevice)
     return DeviceOf(device);
 }
 
-// True when the device's kernel driver admits an overlay plane now, with the trailer it read and the device's
-// record (null for a handle the front does not know).
-static bool OverlayAdmitted(DXGI_DDI_HDEVICE hDevice, bc250_scanout_caps *caps, Device **device)
+// Reads the device's scan-out caps trailer for diagnostics (zeroed on an unknown device or failed query).
+static void ReadDxgiCaps(DXGI_DDI_HDEVICE hDevice, bc250_scanout_caps *caps, Device **device)
 {
     memset(caps, 0, sizeof(*caps));
     Device *dev = DxgiDevice(hDevice);
     *device = dev;
-    if (!dev || FAILED(ReadScanoutCaps(dev->adapter, caps))) return false;
-    return FrontOverlayAdmitted(*caps);
-}
-
-// The planes a start offers: the kernel driver's own count (DXGK_DRIVERCAPS MaxOverlayPlanes), from the same
-// trailer bits. The arms of 2026-10-29 had 2 in the kernel driver and 1 here, and dxgkrnl made no check call.
-static UINT OverlayPlanes(const bc250_scanout_caps &caps)
-{
-    return bc250_scanout_mpo_planes(caps.flags);
+    if (dev) (void)ReadScanoutCaps(dev->adapter, caps);
 }
 
 // Each caps entry logs its answer when the answer changes (CapsAnswer, front-adapter.cpp). DWM asks these
@@ -194,29 +185,29 @@ HRESULT APIENTRY GetMultiplaneOverlayCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS 
     if (!args) return E_INVALIDARG;
     bc250_scanout_caps caps;
     Device *dev;
-    if (!OverlayAdmitted(args->hDevice, &caps, &dev)) {
-        FRONT_DXGI_REFUSE_ONCE("dxgi pfnGetMultiplaneOverlayCaps: the kernel driver admits no overlay plane");
-        CapsAnswer(dev, "pfnGetMultiplaneOverlayCaps", &last, DXGI_ERROR_UNSUPPORTED, 0, caps.flags);
-        return DXGI_ERROR_UNSUPPORTED;
-    }
-    args->MultiplaneOverlayCaps.MaxPlanes = OverlayPlanes(caps);
-    args->MultiplaneOverlayCaps.NumCapabilityGroups = 1;
-    CapsAnswer(dev, "pfnGetMultiplaneOverlayCaps", &last, S_OK, args->MultiplaneOverlayCaps.MaxPlanes, caps.flags);
+    ReadDxgiCaps(args->hDevice, &caps, &dev);
+    // BD-198 + BD-223: always report 1 plane and 0 capability groups with S_OK so the legacy Zink fallback
+    // stays MPO-inert and never triggers d3d11.dll DriverInternalError even when KMD sets BC250_SCANOUT_CAPS_MPO.
+    ZeroMemory(&args->MultiplaneOverlayCaps, sizeof(args->MultiplaneOverlayCaps));
+    args->MultiplaneOverlayCaps.MaxPlanes = 1;
+    args->MultiplaneOverlayCaps.NumCapabilityGroups = 0;
+    CapsAnswer(dev, "pfnGetMultiplaneOverlayCaps", &last, S_OK, 0, caps.flags);
     return S_OK;
 }
 
 HRESULT APIENTRY GetMultiplaneOverlayFilterRange(void *args)
 {
     (void)args;
-    FRONT_DXGI_REFUSE_ONCE("dxgi pfnGetMultiplaneOverlayFilterRange: the kernel driver has no overlay DDI");
-    return DXGI_ERROR_UNSUPPORTED;
+    // Reserved by the DXGI DDI; answer S_OK (BD-198) rather than DXGI_ERROR_UNSUPPORTED.
+    return S_OK;
 }
 
 HRESULT APIENTRY CheckMultiplaneOverlaySupport(DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYSUPPORT *args)
 {
-    (void)args;
-    FRONT_DXGI_REFUSE_ONCE("dxgi pfnCheckMultiplaneOverlaySupport: the kernel driver has no overlay DDI");
-    return DXGI_ERROR_UNSUPPORTED;
+    if (!args) return E_INVALIDARG;
+    // BD-198: answer unsupported via Supported = FALSE and S_OK, never DXGI_ERROR_UNSUPPORTED.
+    args->Supported = FALSE;
+    return S_OK;
 }
 
 // The overlay present is one present to dxgkrnl, and the hosted driver makes it: its own flush, present
@@ -236,34 +227,17 @@ HRESULT APIENTRY PresentMultiplaneOverlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY 
     return dev->adapter->hosted_present_mpo(args);
 }
 
-// BD-223: the WDDM 1.3 slot that took the filter range's place. One capability group: every plane the
-// kernel driver has, 8-bit RGB and RGB10A2, scaled up by at most BC250_MPO_MAX_STRETCH_MILLI / 1000 and down
-// by at most BC250_MPO_MAX_SHRINK_MILLI / 1000 with a filter better than bilinear (the DSCL scaler), no YUV
-// and no stereo.
+// BD-198 + BD-223: the WDDM 1.3 slot that took the filter range's place. The legacy Zink front advertises
+// zero overlay capability groups, so zero the output struct cleanly and return S_OK.
 HRESULT APIENTRY GetMultiplaneOverlayGroupCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS *args)
 {
     static volatile LONG last = 0;
     if (!args) return E_INVALIDARG;
     bc250_scanout_caps caps;
     Device *dev;
-    if (!OverlayAdmitted(args->hDevice, &caps, &dev)) {
-        FRONT_DXGI_REFUSE_ONCE("dxgi pfnGetMultiplaneOverlayGroupCaps: the kernel driver admits no overlay plane");
-        CapsAnswer(dev, "pfnGetMultiplaneOverlayGroupCaps", &last, DXGI_ERROR_UNSUPPORTED, 0, caps.flags);
-        return DXGI_ERROR_UNSUPPORTED;
-    }
-    if (args->GroupIndex != 0) {
-        CapsAnswer(dev, "pfnGetMultiplaneOverlayGroupCaps", &last, E_INVALIDARG, 0, caps.flags);
-        return E_INVALIDARG;
-    }
-    CapsAnswer(dev, "pfnGetMultiplaneOverlayGroupCaps", &last, S_OK, OverlayPlanes(caps), caps.flags);
-    DXGI_DDI_MULTIPLANE_OVERLAY_GROUP_CAPS &group = args->MultiplaneOverlayGroupCaps;
-    group.NumPlanes = OverlayPlanes(caps);
-    group.MaxStretchFactor = (float)BC250_MPO_MAX_STRETCH_MILLI / 1000.0f;
-    group.MaxShrinkFactor = (float)BC250_MPO_MAX_SHRINK_MILLI / 1000.0f;
-    group.OverlayCaps = DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_RGB |
-                        DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_BILINEAR_FILTER |
-                        DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_HIGH_FILTER;
-    group.StereoCaps = 0;
+    ReadDxgiCaps(args->hDevice, &caps, &dev);
+    ZeroMemory(&args->MultiplaneOverlayGroupCaps, sizeof(args->MultiplaneOverlayGroupCaps));
+    CapsAnswer(dev, "pfnGetMultiplaneOverlayGroupCaps", &last, S_OK, 0, caps.flags);
     return S_OK;
 }
 
