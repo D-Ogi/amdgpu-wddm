@@ -73,24 +73,21 @@ enum class FrontLevel { D3D11_1, Wddm1_3 };
 // which is the front of the release before, as every switch of the router fails safe.
 enum class FrontWddm13 { Follow, On, Off };
 
-// What Follow means: the WDDM 1.3 table rides only a start whose kernel driver admits an overlay plane.
-// The compositor then has a reason to ask the overlay entries, and a start without that admission keeps
-// exactly the table it had before BD-223. The kernel driver says so with BC250_SCANOUT_CAPS_MPO, which it
-// sets only together with DIRECT_FLIP (bc250_scanout_caps.h, docs/design/mpo.md). The same test gates the
-// overlay caps the DXGI entries answer (front-dxgi.cpp).
+// The legacy WDDM 1.3 Zink front (bc250d3d_zink.dll) implements legacy DXGI1_3 MPO1 only and rejects
+// 0-enabled-plane presents with E_INVALIDARG. DXVK WDDM 2.9 (amdgpu_wddm_d3d11.dll) is the default desktop
+// compositor and the sole MPO3 compositor. The legacy Zink front is therefore permanently MPO-inert even
+// when the kernel driver advertises BC250_SCANOUT_CAPS_MPO.
 inline bool FrontOverlayAdmitted(const bc250_scanout_caps &caps)
 {
-    return (caps.flags & BC250_SCANOUT_CAPS_MPO) && (caps.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP);
+    (void)caps;
+    return false;
 }
 
-// BD-223 (docs/design/mpo.md, gate 2): the format bit the compositor's device adds for an overlay plane. The hosted
-// frontend never sets D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY (Mesa d3d10umd Device.cpp, CheckFormatSupport), so
-// without it no format of DWM's device is a format for a plane. The bit goes to a format that plane 0 can scan out
-// under this trailer, only while the kernel driver admits an overlay plane: the shared rule
-// bc250_scanout_mpo_format, which the D3D12 shell calls too. A pure function of the trailer, so that the host gate
-// drives the production rule (CheckFormatSupport13).
+// BD-223: the legacy Zink front never advertises D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY because
+// FrontOverlayAdmitted is permanently false. Kept as a pure function of the trailer for the host gate.
 inline UINT FrontOverlayFormatSupport(const bc250_scanout_caps &caps, unsigned int format)
 {
+    if (!FrontOverlayAdmitted(caps)) return 0u;
     return bc250_scanout_mpo_format(&caps, amdgpu_wddm_surface_format_by_dxgi(format))
                ? (UINT)D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY
                : 0u;

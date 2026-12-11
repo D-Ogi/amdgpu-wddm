@@ -1332,8 +1332,9 @@ static void FrontTableTests13()
     CHECK(front13->pfnCheckFormatSupport && !isCopy((void *)front13->pfnCheckFormatSupport) &&
               isCopy((void *)front11.pfnCheckFormatSupport),
           "pfnCheckFormatSupport: the WDDM 1.3 table must have the front's body and the D3D11_1 table the hosted entry");
-    // The rule of that body, over the trailer: the bit only with MPO and DIRECT_FLIP, and only for a row the plane
-    // scans out under the same flags (RGB10A2 only with SOURCE_MODE_10BIT, BD-224).
+    // The legacy Zink front is permanently MPO-inert (BD-223 / BD-198): FrontOverlayFormatSupport returns 0
+    // for every format even when the KMD scan-out caps trailer sets MPO, DIRECT_FLIP, PLANE_FORMATS and
+    // SOURCE_MODE_10BIT.
     {
         bc250_scanout_caps c = {};
         c.magic = BC250_SCANOUT_CAPS_MAGIC;
@@ -1341,24 +1342,15 @@ static void FrontTableTests13()
         c.size = BC250_SCANOUT_CAPS_BYTES;
         c.post_width = 1920;
         c.post_height = 1200;
-        const UINT bit = D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY;
-        c.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_PLANE_FORMATS;
-        CHECK(FrontOverlayFormatSupport(c, DXGI_FORMAT_B8G8R8A8_UNORM) == 0, "the overlay bit without MPO");
-        c.flags |= BC250_SCANOUT_CAPS_MPO;
-        CHECK(FrontOverlayFormatSupport(c, DXGI_FORMAT_B8G8R8A8_UNORM) == bit &&
-                  FrontOverlayFormatSupport(c, DXGI_FORMAT_R8G8B8A8_UNORM) == bit,
-              "the 8-bit plane formats have no overlay bit");
-        CHECK(FrontOverlayFormatSupport(c, DXGI_FORMAT_R10G10B10A2_UNORM) == 0,
-              "RGB10A2 has the overlay bit under an 8-bit source mode");
-        CHECK(FrontOverlayFormatSupport(c, DXGI_FORMAT_R16G16B16A16_FLOAT) == 0 &&
+        c.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_PLANE_FORMATS | BC250_SCANOUT_CAPS_MPO |
+                  BC250_SCANOUT_CAPS_MPO_PLANE1 | BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
+        CHECK(FrontOverlayFormatSupport(c, DXGI_FORMAT_B8G8R8A8_UNORM) == 0 &&
+                  FrontOverlayFormatSupport(c, DXGI_FORMAT_R8G8B8A8_UNORM) == 0 &&
+                  FrontOverlayFormatSupport(c, DXGI_FORMAT_R10G10B10A2_UNORM) == 0 &&
+                  FrontOverlayFormatSupport(c, DXGI_FORMAT_R16G16B16A16_FLOAT) == 0 &&
                   FrontOverlayFormatSupport(c, DXGI_FORMAT_R32_FLOAT) == 0 &&
                   FrontOverlayFormatSupport(c, DXGI_FORMAT_UNKNOWN) == 0,
-              "a format the plane does not scan out has the overlay bit");
-        c.flags |= BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
-        CHECK(FrontOverlayFormatSupport(c, DXGI_FORMAT_R10G10B10A2_UNORM) == bit,
-              "RGB10A2 has no overlay bit under a 10-bit source mode");
-        c.flags = BC250_SCANOUT_CAPS_MPO;
-        CHECK(FrontOverlayFormatSupport(c, DXGI_FORMAT_B8G8R8A8_UNORM) == 0, "the overlay bit without DIRECT_FLIP");
+              "the legacy Zink front advertised MULTIPLANE_OVERLAY format support");
     }
     CHECK((void *)front13->pfnRelocateDeviceFuncs != (void *)front11.pfnRelocateDeviceFuncs,
           "pfnRelocateDeviceFuncs at WDDM 1.3 is the D3D11_1 body, which fills only the shorter table");
@@ -1488,20 +1480,39 @@ static void FrontTableTests13()
               !duration.ClosestLargerDuration,
           "pfnCheckPresentDurationSupport answered %u and %u, expected 0 and 0", duration.ClosestSmallerDuration,
           duration.ClosestLargerDuration);
-    // The overlay block over a handle the front never published: no device, so no trailer that admits a plane.
-    // The caps answer DXGI_ERROR_UNSUPPORTED, the present refuses the handle, and a null argument is refused.
+    // BD-198 + BD-223: the overlay caps entries never return DXGI_ERROR_UNSUPPORTED (d3d11.dll treats any
+    // non-S_OK return as DriverInternalError). They report MaxPlanes=1 / NumCapabilityGroups=0 or zeroed
+    // group caps with S_OK, CheckMultiplaneOverlaySupport sets Supported=FALSE with S_OK, and FilterRange
+    // answers S_OK. A null argument is still refused with E_INVALIDARG.
     CHECK(live.pfnGetMultiplaneOverlayCaps(nullptr) == E_INVALIDARG, "a null pfnGetMultiplaneOverlayCaps argument");
     DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS mpoCaps;
-    memset(&mpoCaps, 0, sizeof(mpoCaps));
+    memset(&mpoCaps, 0xA5, sizeof(mpoCaps));
     mpoCaps.hDevice = 0x7A10;
-    CHECK(live.pfnGetMultiplaneOverlayCaps(&mpoCaps) == DXGI_ERROR_UNSUPPORTED && !mpoCaps.MultiplaneOverlayCaps.MaxPlanes,
-          "pfnGetMultiplaneOverlayCaps over an unknown device");
+    CHECK(live.pfnGetMultiplaneOverlayCaps(&mpoCaps) == S_OK && mpoCaps.MultiplaneOverlayCaps.MaxPlanes == 1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups == 0,
+          "pfnGetMultiplaneOverlayCaps over an unknown device: planes=%u groups=%u",
+          mpoCaps.MultiplaneOverlayCaps.MaxPlanes, mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups);
     DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS groupCaps;
-    memset(&groupCaps, 0, sizeof(groupCaps));
+    memset(&groupCaps, 0xA5, sizeof(groupCaps));
     groupCaps.hDevice = 0x7A10;
+    groupCaps.GroupIndex = 0;
     CHECK(live.pfnGetMultiplaneOverlayGroupCaps(nullptr) == E_INVALIDARG &&
-              live.pfnGetMultiplaneOverlayGroupCaps(&groupCaps) == DXGI_ERROR_UNSUPPORTED,
+              live.pfnGetMultiplaneOverlayGroupCaps(&groupCaps) == S_OK &&
+              groupCaps.MultiplaneOverlayGroupCaps.NumPlanes == 0 &&
+              groupCaps.MultiplaneOverlayGroupCaps.OverlayCaps == 0 &&
+              groupCaps.MultiplaneOverlayGroupCaps.StereoCaps == 0 &&
+              groupCaps.MultiplaneOverlayGroupCaps.MaxStretchFactor == 0.0f &&
+              groupCaps.MultiplaneOverlayGroupCaps.MaxShrinkFactor == 0.0f,
           "pfnGetMultiplaneOverlayGroupCaps over an unknown device");
+    DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYSUPPORT mpoCheck;
+    memset(&mpoCheck, 0, sizeof(mpoCheck));
+    mpoCheck.hDevice = 0x7A10;
+    mpoCheck.Supported = TRUE;
+    CHECK(dxgi12.pfnCheckMultiplaneOverlaySupport(nullptr) == E_INVALIDARG &&
+              dxgi12.pfnCheckMultiplaneOverlaySupport(&mpoCheck) == S_OK && mpoCheck.Supported == FALSE,
+          "pfnCheckMultiplaneOverlaySupport did not answer S_OK with Supported=FALSE");
+    CHECK(dxgi12.pfnGetMultiplaneOverlayFilterRange(nullptr) == S_OK,
+          "pfnGetMultiplaneOverlayFilterRange did not answer S_OK");
     CHECK(live.pfnReserved1(nullptr) == DXGI_ERROR_UNSUPPORTED, "pfnReserved1");
     DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY mpoPresent;
     memset(&mpoPresent, 0, sizeof(mpoPresent));
@@ -1512,9 +1523,9 @@ static void FrontTableTests13()
     CHECK(live.pfnReserved2(nullptr) == DXGI_ERROR_UNSUPPORTED, "pfnReserved2");
     CHECK(PresentCalls == 2, "an overlay entry reached the hosted pfnPresent");
 
-    // The interface level of an adapter. On and Off are the registry's word. Follow takes WDDM 1.3 only when
-    // the kernel driver admits an overlay plane: BC250_SCANOUT_CAPS_MPO, which comes with DIRECT_FLIP. MPO
-    // without DIRECT_FLIP is a trailer no kernel driver writes, and it admits nothing.
+    // The interface level of an adapter. On and Off are the registry's word. Follow stays on D3D11_1 even
+    // when the kernel driver sets BC250_SCANOUT_CAPS_MPO: DXVK WDDM 2.9 is the sole MPO3 compositor, and
+    // the legacy Zink fallback is permanently MPO-inert.
     bc250_scanout_caps none;
     memset(&none, 0, sizeof(none));
     bc250_scanout_caps all = none;
@@ -1531,14 +1542,16 @@ static void FrontTableTests13()
     mpoOnly.flags = BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1;
     mpo.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO;
     CHECK(!FrontOverlayAdmitted(none) && !FrontOverlayAdmitted(flipOnly) && !FrontOverlayAdmitted(mpoOnly) &&
-              FrontOverlayAdmitted(mpo) && FrontOverlayAdmitted(all),
-          "FrontOverlayAdmitted is not MPO together with DIRECT_FLIP");
+              !FrontOverlayAdmitted(mpo) && !FrontOverlayAdmitted(all),
+          "FrontOverlayAdmitted must stay false on the legacy Zink front");
     CHECK(FrontLevelFor(FrontWddm13::Follow, flipOnly) == FrontLevel::D3D11_1,
           "Follow gave WDDM 1.3 to a start without the MPO bit");
     CHECK(FrontLevelFor(FrontWddm13::Follow, mpoOnly) == FrontLevel::D3D11_1,
           "Follow gave WDDM 1.3 to an MPO bit without DIRECT_FLIP");
-    CHECK(FrontLevelFor(FrontWddm13::Follow, mpo) == FrontLevel::Wddm1_3,
-          "Follow did not give WDDM 1.3 to a start that admits an overlay plane");
+    CHECK(FrontLevelFor(FrontWddm13::Follow, mpo) == FrontLevel::D3D11_1,
+          "Follow promoted legacy Zink to WDDM 1.3 under KMD MPO3");
+    CHECK(FrontLevelFor(FrontWddm13::Follow, all) == FrontLevel::D3D11_1,
+          "Follow promoted legacy Zink to WDDM 1.3 with all flags set");
     CHECK(FrontLevelFor(FrontWddm13::Off, mpo) == FrontLevel::D3D11_1, "Off did not win over the MPO bit");
 }
 
@@ -2468,59 +2481,45 @@ static void FrontWddm13Checks(const Opened &o, bool admitted, const char *(*reco
     CHECK(dxgi.pfnCheckPresentDurationSupport(&duration) == S_OK && !duration.ClosestSmallerDuration &&
               !duration.ClosestLargerDuration,
           "pfnCheckPresentDurationSupport did not answer zero and zero");
-    // The overlay caps follow the trailer at every question: no MPO bit, then the bit with plane 0 alone, then
-    // with the overlay plane on pipe 1, then the bit without DIRECT_FLIP, which no kernel driver writes.
+    // BD-198 + BD-223: even under explicit FrontWddm13=1 and with BC250_SCANOUT_CAPS_MPO set in the KMD
+    // trailer, the legacy Zink front stays permanently MPO-inert and BD-198-compliant (S_OK, MaxPlanes=1,
+    // NumCapabilityGroups=0, zeroed group caps, no MULTIPLANE_OVERLAY format bit).
     const unsigned savedFlags = ScanoutFlags;
     DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS overlayCaps;
-    memset(&overlayCaps, 0, sizeof(overlayCaps));
+    memset(&overlayCaps, 0xCC, sizeof(overlayCaps));
     overlayCaps.hDevice = (DXGI_DDI_HDEVICE)hDevice.pDrvPrivate;
     DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS groupCaps;
-    memset(&groupCaps, 0, sizeof(groupCaps));
+    memset(&groupCaps, 0xCC, sizeof(groupCaps));
     groupCaps.hDevice = overlayCaps.hDevice;
-    ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP;
-    CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps) == DXGI_ERROR_UNSUPPORTED &&
-              dxgi.pfnGetMultiplaneOverlayGroupCaps(&groupCaps) == DXGI_ERROR_UNSUPPORTED,
-          "the overlay caps did not answer DXGI_ERROR_UNSUPPORTED without the MPO bit");
-    ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO;
-    CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps) == S_OK && overlayCaps.MultiplaneOverlayCaps.MaxPlanes == 1 &&
-              overlayCaps.MultiplaneOverlayCaps.NumCapabilityGroups == 1,
-          "plane 0 alone: %u planes in %u groups", overlayCaps.MultiplaneOverlayCaps.MaxPlanes,
-          overlayCaps.MultiplaneOverlayCaps.NumCapabilityGroups);
-    ScanoutFlags |= BC250_SCANOUT_CAPS_MPO_PLANE1;
-    CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps) == S_OK && overlayCaps.MultiplaneOverlayCaps.MaxPlanes == 2,
-          "with the pipe 1 plane: %u planes", overlayCaps.MultiplaneOverlayCaps.MaxPlanes);
-    CHECK(dxgi.pfnGetMultiplaneOverlayGroupCaps(&groupCaps) == S_OK, "the group caps of group 0 failed");
-    const DXGI_DDI_MULTIPLANE_OVERLAY_GROUP_CAPS &group = groupCaps.MultiplaneOverlayGroupCaps;
-    const UINT wantCaps = DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_RGB |
-                          DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_BILINEAR_FILTER |
-                          DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_HIGH_FILTER;
-    // The factors are the shared rule's (bc250_scanout_mpo_geometry): S2 admits a downscale on the plane.
-    CHECK(group.NumPlanes == 2 && group.MaxStretchFactor == (float)BC250_MPO_MAX_STRETCH_MILLI / 1000.0f &&
-              group.MaxShrinkFactor == (float)BC250_MPO_MAX_SHRINK_MILLI / 1000.0f &&
-              group.OverlayCaps == wantCaps && group.StereoCaps == 0,
-          "group 0: %u planes, stretch %.3f, shrink %.3f, caps %08x, stereo %08x", group.NumPlanes,
-          group.MaxStretchFactor, group.MaxShrinkFactor, group.OverlayCaps, group.StereoCaps);
-    groupCaps.GroupIndex = 1;
-    CHECK(dxgi.pfnGetMultiplaneOverlayGroupCaps(&groupCaps) == E_INVALIDARG, "group 1 of one group was not refused");
     groupCaps.GroupIndex = 0;
-    ScanoutFlags = BC250_SCANOUT_CAPS_MPO;
-    CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps) == DXGI_ERROR_UNSUPPORTED,
-          "the MPO bit without DIRECT_FLIP admitted a plane");
-    // The front's count is the kernel driver's (DXGK_DRIVERCAPS MaxOverlayPlanes = bc250_scanout_mpo_planes of the
-    // same trailer bits, WddmMpoFlags in wddm.c): the arms of 2026-10-29 had 2 there and 1 here.
-    for (unsigned flags : {BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO,
-                           BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1}) {
+    for (unsigned flags : {BC250_SCANOUT_CAPS_DIRECT_FLIP,
+                           BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO,
+                           BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1,
+                           BC250_SCANOUT_CAPS_MPO}) {
         ScanoutFlags = flags;
+        overlayCaps.MultiplaneOverlayCaps.MaxPlanes = 99;
+        overlayCaps.MultiplaneOverlayCaps.NumCapabilityGroups = 99;
         CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps) == S_OK &&
-                  overlayCaps.MultiplaneOverlayCaps.MaxPlanes == bc250_scanout_mpo_planes(flags) &&
-                  dxgi.pfnGetMultiplaneOverlayGroupCaps(&groupCaps) == S_OK &&
-                  groupCaps.MultiplaneOverlayGroupCaps.NumPlanes == bc250_scanout_mpo_planes(flags),
-              "flags %02x: the front reports %u and %u planes, the kernel driver %u", flags,
-              overlayCaps.MultiplaneOverlayCaps.MaxPlanes, groupCaps.MultiplaneOverlayGroupCaps.NumPlanes,
-              bc250_scanout_mpo_planes(flags));
+                  overlayCaps.MultiplaneOverlayCaps.MaxPlanes == 1 &&
+                  overlayCaps.MultiplaneOverlayCaps.NumCapabilityGroups == 0,
+              "flags %02x: overlay caps answered planes=%u groups=%u", flags,
+              overlayCaps.MultiplaneOverlayCaps.MaxPlanes, overlayCaps.MultiplaneOverlayCaps.NumCapabilityGroups);
+        memset(&groupCaps.MultiplaneOverlayGroupCaps, 0x5A, sizeof(groupCaps.MultiplaneOverlayGroupCaps));
+        groupCaps.GroupIndex = 0;
+        CHECK(dxgi.pfnGetMultiplaneOverlayGroupCaps(&groupCaps) == S_OK &&
+                  groupCaps.MultiplaneOverlayGroupCaps.NumPlanes == 0 &&
+                  groupCaps.MultiplaneOverlayGroupCaps.OverlayCaps == 0 &&
+                  groupCaps.MultiplaneOverlayGroupCaps.StereoCaps == 0 &&
+                  groupCaps.MultiplaneOverlayGroupCaps.MaxStretchFactor == 0.0f &&
+                  groupCaps.MultiplaneOverlayGroupCaps.MaxShrinkFactor == 0.0f,
+              "flags %02x: group 0 was not zeroed with S_OK", flags);
+        groupCaps.GroupIndex = 1;
+        CHECK(dxgi.pfnGetMultiplaneOverlayGroupCaps(&groupCaps) == S_OK &&
+                  groupCaps.MultiplaneOverlayGroupCaps.NumPlanes == 0,
+              "flags %02x: group 1 did not answer S_OK with zeroed caps", flags);
     }
     // Each caps answer is one line in the front log: DWM asks again at each composition rebuild, and only a change
-    // of the answer writes a line.
+    // of the trailer writes a new line.
     {
         const std::wstring logPath = Layout + L"\\routelogs\\front-" + ExeBase() + L"-" +
                                      std::to_wstring(GetCurrentProcessId()) + L".log";
@@ -2531,6 +2530,9 @@ static void FrontWddm13Checks(const Opened &o, bool admitted, const char *(*reco
             for (size_t at = log.find(key); at != std::string::npos; at = log.find(key, at + 1)) ++n;
             return n;
         };
+        ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1;
+        dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps);
+        dxgi.pfnGetMultiplaneOverlayGroupCaps(&groupCaps);
         const size_t capsBefore = answers("pfnGetMultiplaneOverlayCaps");
         const size_t groupBefore = answers("pfnGetMultiplaneOverlayGroupCaps");
         for (int i = 0; i < 100; ++i) {
@@ -2547,36 +2549,35 @@ static void FrontWddm13Checks(const Opened &o, bool admitted, const char *(*reco
               answers("pfnGetMultiplaneOverlayCaps") - capsBefore);
         ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP;
         for (int i = 0; i < 20; ++i) dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps);
-        CHECK(answers("pfnGetMultiplaneOverlayCaps") == capsBefore + 2, "a refusal wrote %Iu lines in all, expected 2",
+        CHECK(answers("pfnGetMultiplaneOverlayCaps") == capsBefore + 2,
+              "a second trailer change wrote %Iu lines in all, expected 2",
               answers("pfnGetMultiplaneOverlayCaps") - capsBefore);
         const std::string log = ReadAll(logPath);
-        CHECK(Has(log, "dxgi caps answer pfnGetMultiplaneOverlayCaps hr=00000000 planes=2 trailer=0x00000019") &&
-                  Has(log, "dxgi caps answer pfnGetMultiplaneOverlayCaps hr=00000000 planes=1 trailer=0x00000009") &&
-                  Has(log, "dxgi caps answer pfnGetMultiplaneOverlayGroupCaps hr=80070057 planes=0"),
-              "the caps answers are not in the front log: %s", log.c_str());
+        CHECK(Has(log, "dxgi caps answer pfnGetMultiplaneOverlayCaps hr=00000000 planes=0 trailer=0x00000019") &&
+                  Has(log, "dxgi caps answer pfnGetMultiplaneOverlayCaps hr=00000000 planes=0 trailer=0x00000009"),
+              "the inert S_OK caps answers are not in the front log: %s", log.c_str());
     }
-    // Gate 2: the format support of the compositor's device. The hosted answer (7 from the double) gets the overlay
-    // bit for a plane format while the trailer has MPO, and is the hosted answer unchanged otherwise.
+    // CheckFormatSupport stays strictly the hosted answer (7 from the double) and never adds
+    // D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY even with MPO, PLANE_FORMATS and SOURCE_MODE_10BIT set.
     {
-        const UINT bit = D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY;
         UINT fmt = 0;
-        ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_PLANE_FORMATS | BC250_SCANOUT_CAPS_MPO;
+        ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_PLANE_FORMATS | BC250_SCANOUT_CAPS_MPO |
+                       BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
         recordReset();
         dev.pfnCheckFormatSupport(hDevice, DXGI_FORMAT_B8G8R8A8_UNORM, &fmt);
-        CHECK(fmt == (7u | bit) && strstr(record(), "check-format format=87") != nullptr,
+        CHECK(fmt == 7u && strstr(record(), "check-format format=87") != nullptr,
               "BGRA8 under MPO answered %08x: %s", fmt, record());
-        dev.pfnCheckFormatSupport(hDevice, DXGI_FORMAT_R16G16B16A16_FLOAT, &fmt);
-        CHECK(fmt == 7u, "FP16, which the plane does not scan out, answered %08x", fmt);
+        dev.pfnCheckFormatSupport(hDevice, DXGI_FORMAT_R8G8B8A8_UNORM, &fmt);
+        CHECK(fmt == 7u, "RGBA8 under MPO answered %08x", fmt);
         dev.pfnCheckFormatSupport(hDevice, DXGI_FORMAT_R10G10B10A2_UNORM, &fmt);
-        CHECK(fmt == 7u, "RGB10A2 under an 8-bit source mode answered %08x", fmt);
+        CHECK(fmt == 7u, "RGB10A2 under MPO answered %08x", fmt);
+        dev.pfnCheckFormatSupport(hDevice, DXGI_FORMAT_R16G16B16A16_FLOAT, &fmt);
+        CHECK(fmt == 7u, "FP16 answered %08x", fmt);
         dev.pfnCheckFormatSupport(hDevice, DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM, &fmt);
         CHECK(fmt == (UINT)D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED, "a NOT_SUPPORTED answer became %08x", fmt);
-        ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_PLANE_FORMATS;
-        dev.pfnCheckFormatSupport(hDevice, DXGI_FORMAT_B8G8R8A8_UNORM, &fmt);
-        CHECK(fmt == 7u, "BGRA8 without MPO answered %08x", fmt);
         const std::string log = frontLog();
-        CHECK(Has(log, "check_format_support adds MULTIPLANE_OVERLAY fmt=87"),
-              "the first overlay format bit is not in the front log: %s", log.c_str());
+        CHECK(!Has(log, "check_format_support adds MULTIPLANE_OVERLAY"),
+              "the legacy Zink front added MULTIPLANE_OVERLAY: %s", log.c_str());
     }
     ScanoutFlags = savedFlags;
     // The present reaches the hosted driver's own overlay present with the runtime's argument, and only it:
@@ -3134,7 +3135,7 @@ static void Child(const std::string &s)
         // D3D11_1_DDI_SUPPORTED exactly (build version 0). With FrontWddm13 1 it is two longer, and
         // D3DWDDM1_3_DDI_SUPPORTED is last (BD-223).
         const bool on = !strcmp(wantColumn, "front=on");
-        const bool wddm13 = s == "front-wddm13" || s == "front-wddm13-follow";
+        const bool wddm13 = s == "front-wddm13";
         if (entry10) {
             // The D3D10.0 entry has no GetSupportedVersions and no GetCaps, and the front needs both: the
             // route is unchanged and CalcPrivateDeviceSize is the hosted driver's own, with no front record
@@ -3179,7 +3180,6 @@ static void Child(const std::string &s)
             const std::string installLog = ReadAll(Layout + L"\\routelogs\\front-" + ExeBase() + L"-" +
                                                    std::to_wstring(GetCurrentProcessId()) + L".log");
             const char *wantLevel = s == "front-wddm13" ? "wddm13=on level=wddm1_3"
-                                    : s == "front-wddm13-follow" ? "wddm13=follow level=wddm1_3"
                                     : s == "front-wddm13-zero" || s == "front-wddm13-wrong-type"
                                         ? "wddm13=off level=d3d11_1"
                                         : "wddm13=follow level=d3d11_1";
@@ -3561,17 +3561,28 @@ static void Child(const std::string &s)
                                            std::to_wstring(GetCurrentProcessId()) + L".log");
         CHECK(Has(bltLog, "pfnBlt1 dropped a source rectangle"),
               "the dropped source rectangle is not in the front log: %s", bltLog.c_str());
-        // The overlay caps over this device answer DXGI_ERROR_UNSUPPORTED, not E_NOTIMPL: the start has no
-        // MPO bit in its trailer. The line reaches the file through the process-wide log.
+        // BD-198 + BD-223: the overlay caps over this device answer S_OK with MaxPlanes=1 and
+        // NumCapabilityGroups=0 (never DXGI_ERROR_UNSUPPORTED), CheckMultiplaneOverlaySupport answers S_OK
+        // with Supported=FALSE, and FilterRange answers S_OK.
         DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS overlayCaps;
-        memset(&overlayCaps, 0, sizeof(overlayCaps));
+        memset(&overlayCaps, 0xCC, sizeof(overlayCaps));
         overlayCaps.hDevice = (DXGI_DDI_HDEVICE)create.hDrvDevice.pDrvPrivate;
-        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps) == DXGI_ERROR_UNSUPPORTED,
-              "pfnGetMultiplaneOverlayCaps did not answer DXGI_ERROR_UNSUPPORTED without the MPO bit");
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&overlayCaps) == S_OK &&
+                  overlayCaps.MultiplaneOverlayCaps.MaxPlanes == 1 &&
+                  overlayCaps.MultiplaneOverlayCaps.NumCapabilityGroups == 0,
+              "pfnGetMultiplaneOverlayCaps did not answer S_OK with 1 plane and 0 groups");
+        DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYSUPPORT overlayCheck;
+        memset(&overlayCheck, 0, sizeof(overlayCheck));
+        overlayCheck.hDevice = overlayCaps.hDevice;
+        overlayCheck.Supported = TRUE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlaySupport(&overlayCheck) == S_OK && overlayCheck.Supported == FALSE,
+              "pfnCheckMultiplaneOverlaySupport did not answer S_OK with Supported=FALSE");
+        CHECK(dxgi.pfnGetMultiplaneOverlayFilterRange(nullptr) == S_OK,
+              "pfnGetMultiplaneOverlayFilterRange did not answer S_OK");
         const std::string mpoLog = ReadAll(Layout + L"\\routelogs\\front-" + ExeBase() + L"-" +
                                            std::to_wstring(GetCurrentProcessId()) + L".log");
-        CHECK(Has(mpoLog, "refused dxgi pfnGetMultiplaneOverlayCaps"),
-              "a DXGI refusal did not reach the front log: %s", mpoLog.c_str());
+        CHECK(Has(mpoLog, "dxgi caps answer pfnGetMultiplaneOverlayCaps hr=00000000 planes=0"),
+              "a DXGI caps answer did not reach the front log: %s", mpoLog.c_str());
 
         // What the front forwards, and what it does not. ClearView with no rectangle list is the whole-view
         // clear the D3D10.0 DDI has; with a rectangle list it cannot be expressed and is counted, not faked.
@@ -4250,6 +4261,88 @@ static void Child(const std::string &s)
         CHECK(Has(log, "route=hosted reason=hosted fallback=0 hosted_hr=00000000 hr=00000000") &&
               Has(log, "front=on record=published kmd=gpu-0 ") && Has(log, wantDxvk),
               "route log: %s", log.c_str());
+    } else if (s == "dwm-dxvk-zero-mpo") {
+        // BD-198 + BD-223: DWM opt-out to legacy Zink (DwmUseDxvk=0) while the KMD scan-out caps trailer
+        // advertises MPO3 (BC250_SCANOUT_CAPS_MPO). Zink must stay on D3D11_1 (no WDDM 1.3 promotion),
+        // report MaxPlanes=1 / NumCapabilityGroups=0 with S_OK (never DXGI_ERROR_UNSUPPORTED), answer
+        // CheckMultiplaneOverlaySupport with Supported=FALSE / S_OK, and never advertise
+        // D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY.
+        RouterBase(false); Switches(true, true);
+        SetDw(RouterKey, L"DwmUseDxvk", 0);
+        SetSz(RouterKey, DxvkUmdPathName, Layout + L"\\app\\amdgpu_wddm_d3d11.dll");
+        SetSz(RouterKey, L"RouteLogDirectory", Layout + L"\\routelogs");
+        ScanoutTrailer = true;
+        ScanoutWidth = 1920;
+        ScanoutHeight = 1200;
+        ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1 |
+                       BC250_SCANOUT_CAPS_PLANE_FORMATS | BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
+        OverrideHklm();
+        CHECK(!_wcsicmp(ExeBase().c_str(), L"dwm.exe"), "not running as dwm.exe");
+        Opened o = Open(LoadAt(L"router\\bc250d3d_router.dll"), "OpenAdapter10_2");
+        CHECK(o.hr == S_OK && o.tag == HostedTag102, "hr=%08lx tag=%llu", o.hr, (unsigned long long)o.tag);
+        CHECK(Loaded(HostedUmdRel) && !Loaded(L"app\\amdgpu_wddm_d3d11.dll"), "modules");
+        // Must stay on D3D11_1 (no D3DWDDM1_3_DDI_SUPPORTED in the version list).
+        UINT32 count = 0;
+        CHECK(o.funcs.pfnGetSupportedVersions(o.adapter, &count, nullptr) == S_OK && count == 3,
+              "supported version count=%u, expected 3 (hosted 2 + D3D11_1)", count);
+        UINT64 versions[8] = {};
+        UINT32 n = ARRAYSIZE(versions);
+        CHECK(o.funcs.pfnGetSupportedVersions(o.adapter, &n, versions) == S_OK && n == 3, "fill versions");
+        for (UINT32 i = 0; i < n; ++i)
+            CHECK(versions[i] != D3DWDDM1_3_DDI_SUPPORTED, "Zink fallback offered WDDM 1.3 under KMD MPO3");
+        // Create D3D11_1 device and verify BD-198 S_OK + MPO-inert answers under live KMD MPO trailer.
+        D3D10DDIARG_CALCPRIVATEDEVICESIZE sizeArgs = {};
+        sizeArgs.Interface = D3D11_1_DDI_INTERFACE_VERSION;
+        sizeArgs.Version = D3D11_1_DDI_SUPPORTED & 0xFFFFFFFF;
+        const SIZE_T devSize = o.funcs.pfnCalcPrivateDeviceSize(o.adapter, &sizeArgs);
+        CHECK(devSize > 0, "CalcPrivateDeviceSize returned 0");
+        std::vector<BYTE> block(devSize + 64, 0x33);
+        D3D11_1DDI_DEVICEFUNCS dev = {};
+        DXGI1_2_DDI_BASE_FUNCTIONS dxgi = {};
+        D3D10DDI_CORELAYER_DEVICECALLBACKS um = {};
+        PFND3D10DDI_RETRIEVESUBOBJECT retrieve = nullptr;
+        D3D10DDIARG_CREATEDEVICE create = {};
+        create.hRTDevice.handle = (HANDLE)(UINT_PTR)0x7B01;
+        create.Interface = D3D11_1_DDI_INTERFACE_VERSION;
+        create.Version = D3D11_1_DDI_SUPPORTED & 0xFFFFFFFF;
+        create.p11_1DeviceFuncs = &dev;
+        create.hDrvDevice.pDrvPrivate = block.data();
+        create.DXGIBaseDDI.pDXGIDDIBaseFunctions3 = &dxgi;
+        create.pUMCallbacks = &um;
+        create.ppfnRetrieveSubObject = &retrieve;
+        const HRESULT createHr = o.funcs.pfnCreateDevice(o.adapter, &create);
+        CHECK(SUCCEEDED(createHr), "D3D11_1 CreateDevice failed hr=%08lx", (unsigned long)createHr);
+        if (SUCCEEDED(createHr)) {
+            DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS mpoCaps;
+            memset(&mpoCaps, 0xCC, sizeof(mpoCaps));
+            mpoCaps.hDevice = (DXGI_DDI_HDEVICE)create.hDrvDevice.pDrvPrivate;
+            CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps) == S_OK &&
+                      mpoCaps.MultiplaneOverlayCaps.MaxPlanes == 1 &&
+                      mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups == 0,
+                  "DwmUseDxvk=0 under KMD MPO: planes=%u groups=%u",
+                  mpoCaps.MultiplaneOverlayCaps.MaxPlanes, mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups);
+            DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYSUPPORT mpoCheck;
+            memset(&mpoCheck, 0, sizeof(mpoCheck));
+            mpoCheck.hDevice = mpoCaps.hDevice;
+            mpoCheck.Supported = TRUE;
+            CHECK(dxgi.pfnCheckMultiplaneOverlaySupport(&mpoCheck) == S_OK && mpoCheck.Supported == FALSE,
+                  "DwmUseDxvk=0 CheckMultiplaneOverlaySupport did not answer S_OK + FALSE");
+            CHECK(dxgi.pfnGetMultiplaneOverlayFilterRange(nullptr) == S_OK,
+                  "DwmUseDxvk=0 FilterRange did not answer S_OK");
+            for (DXGI_FORMAT fmt : {DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                    DXGI_FORMAT_R10G10B10A2_UNORM}) {
+                UINT capsBits = 0;
+                dev.pfnCheckFormatSupport(create.hDrvDevice, fmt, &capsBits);
+                CHECK((capsBits & D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY) == 0,
+                      "DwmUseDxvk=0 advertised MULTIPLANE_OVERLAY for fmt=%u (%08x)", (unsigned)fmt, capsBits);
+            }
+            dev.pfnDestroyDevice(create.hDrvDevice);
+        }
+        if (o.funcs.pfnCloseAdapter) CHECK(o.funcs.pfnCloseAdapter(o.adapter) == S_OK, "CloseAdapter");
+        const std::string frontLog = ReadAll(Layout + L"\\routelogs\\front-" + ExeBase() + L"-" +
+                                             std::to_wstring(GetCurrentProcessId()) + L".log");
+        CHECK(Has(frontLog, "wddm13=follow level=d3d11_1"), "front log: %s", frontLog.c_str());
+        ScanoutTrailer = false;
     } else if (s == "dwm-dxvk-on") {
         RouterBase(false); Switches(true, true);
         SetDw(RouterKey, L"DwmUseDxvk", 1);
@@ -4750,6 +4843,7 @@ static int RunAll(const std::wstring &out)
         {"stack-app-real", nullptr, {}}, {"stack-app-real-noconfig", nullptr, {}}, {"stack-app-real-no-identity", nullptr, {}},
         // DWM-on-DXVK routing: switch states, precedence, 2-tier fallback, observer latch, package resolution, real stack.
         {"dwm-dxvk-absent", "dwm\\dwm.exe", {}}, {"dwm-dxvk-zero", "dwm\\dwm.exe", {}},
+        {"dwm-dxvk-zero-mpo", "dwm\\dwm.exe", {}},
         {"dwm-dxvk-wrong-type", "dwm\\dwm.exe", {}}, {"dwm-dxvk-on", "dwm\\dwm.exe", {}},
         {"dwm-dxvk-kill-switch", "dwm\\dwm.exe", {}}, {"dwm-dxvk-switches-off", "dwm\\dwm.exe", {}},
         {"dwm-dxvk-openadapter10", "dwm\\dwm.exe", {}}, {"dwm-dxvk-hosted-client", nullptr, {}},

@@ -20,7 +20,14 @@ def function(signature):
 def between(first,last):
     start=once(first)
     return s[start:once(last)]
+dcn_source=a.source.with_name('dcn.c').read_text()
+def function_from(src,path,signature):
+    count=src.count(signature)
+    if count!=1: raise SystemExit(f'anchor occurs {count} times in {path}, not once: {signature!r}')
+    start=src.index(signature)
+    return src[start:src.index('\n}\n',start)+3]
 body='\n'.join([
+    function_from(dcn_source,a.source.with_name('dcn.c'),'BOOLEAN DcnFlipIsAddressOnly('),
     between('typedef struct _BC250_WDDM_NOTIFY {','// The pairing counters'),
     # Shared CHECK bit and start policy, plus lab selector helpers and the planes clamp.
     between('// BD-223: the shared plane-0 path is compiled in both flavours.',

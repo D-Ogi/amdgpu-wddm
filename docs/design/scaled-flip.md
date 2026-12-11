@@ -5,12 +5,15 @@ This is BD-223. It is the first part of stage C of [display-modes.md](display-mo
 The MPO3 request and flip implementation is compiled in both flavours. For a display IP row that proves scaled
 plane 0 (`dcn_caps.h`, `BC250_DCN_SCALED_PLANE0_PROVEN`), `WddmScaledPlaneStart` enables single-plane scaled MPO3
 by default in both flavours when the DirectFlip handshake is open and the start runs at WDDM 2.1 or later
-(`CHECK` at 2.1, `CHECK | STRETCH_CAPS` from 2.2). On DCN 2.01 (`Bc250DcnCaps201`), `ScaledPlane0` stays
-`BC250_DCN_SCALED_PLANE0_WITNESS` (default 0 in both flavours, explicit `LabScaledPlane` opt-in in lab builds)
-because live unit A testing on Windows 11 26200 at WDDM 2.9 measured `SupportMultiPlaneOverlay` working with the
-WDDM 2.9 DXVK compositor (`DwmUseDxvk`) while causing a DWM `DestroyDevice` loop with the WDDM 1.3
-`bc250d3d_zink` fallback compositor. At WDDM 2.0 release keeps `ScaledPlane` at 0 because release has no MPO1, MPO2 or MPO3
-DDI. The MPO2 entry points and two-plane group preflight remain lab-only.
+(`CHECK` at 2.1, `CHECK | STRETCH_CAPS` from 2.2). On DCN 2.01 (`Bc250DcnCaps201`), `ScaledPlane0` is
+`BC250_DCN_SCALED_PLANE0_PROVEN`: DXVK WDDM 2.9 (`DwmUseDxvk`) is the default desktop compositor, and the legacy
+WDDM 1.3 `bc250d3d_zink` fallback front is permanently BD-198-compliant and MPO-inert (`MaxPlanes = 1`,
+`NumCapabilityGroups = 0`, `S_OK`, no `D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY`) even when the kernel driver
+sets `BC250_SCANOUT_CAPS_MPO`. When `SupportMultiPlaneOverlay` is active at WDDM 2.1 or later and
+`FlipCaps.FlipImmediateMmIo` is set, the kernel driver also sets `SupportMultiPlaneOverlayImmediateFlip` (and
+`DXGK_MULTIPLANEOVERLAYCAPS.Immediate` from WDDM 2.2), while `MaxQueuedMultiPlaneOverlayFlipVSync` stays 0. At
+WDDM 2.0 release keeps `ScaledPlane` at 0 because release has no MPO1, MPO2 or MPO3 DDI. The MPO2 entry points
+and two-plane group preflight remain lab-only.
 
 ## The problem
 
@@ -53,10 +56,10 @@ requirements page.
 `LabScaledPlane` is a REG_DWORD under the driver's Parameters key. The lab KMD reads it once at `DriverEntry`, and
 `WddmStart` latches it. It is open only while the DirectFlip handshake is on and the display IP row is `WITNESS` or
 `PROVEN` (`Bc250DcnCapsScaledPlane0State`), because the plane needs the flip path and the scan-out rule. On a
-`WITNESS` row (DCN 2.01 today), an absent `LabScaledPlane` keeps `ScaledPlane` at `0` in both flavours and an
-explicit `LabScaledPlane` opts in on lab builds. On a `PROVEN` row, absent `LabScaledPlane` uses the release default
-(`0x9` from WDDM 2.2, `0x1` at 2.1, `0` at 2.0) and an explicit `LabScaledPlane = 0` overrides it to `0` for A/B
-controls. The release flavour never reads `LabScaledPlane`.
+`WITNESS` row, an absent `LabScaledPlane` keeps `ScaledPlane` at `0` in both flavours and an explicit
+`LabScaledPlane` opts in on lab builds. On a `PROVEN` row (DCN 2.01), absent `LabScaledPlane` uses the release
+default (`0x9` from WDDM 2.2, `0x1` at 2.1, `0` at 2.0) and an explicit `LabScaledPlane = 0` overrides it to `0`
+for A/B controls. The release flavour never reads `LabScaledPlane`.
 
 The switch is not a setting of the state catalog (`driver/state/catalog.json`), for the same reason as
 `LabGdiHwAccel`. A new catalog entry changes the catalog identity, and `DriverStateInit` refuses a KMD image whose
@@ -212,7 +215,7 @@ The HLK MPO tests are not expected to pass at this stage. These are the known ga
 | Any `SrcRect` | The whole allocation only |
 | Any pitch of the plane | Any pitch from stage S2 |
 | A plane at any VSTARTUP | The committed VSTARTUP and VUPDATE offset only (`global-sync`). DML gives them for every plane of this stage on the lab timing |
-| MPO immediate flip | Not in WDDM 2.0. `FlipImmediate` follows the M15.14 rules of plane 0 |
+| MPO immediate flip | Enabled at WDDM 2.1+ when `SupportMultiPlaneOverlay` and `FlipImmediateMmIo` are set (`WddmMpoImmediateFlipSupported`). Address-only flips execute immediate. Any shape, display-plan, pitch or format change demotes to next-VSync (`WddmFlipTransaction` and `DcnFlipSourceAddressShaped`) with `HsyncInterruptCompletion` at WDDM 2.2+ |
 | `ClipRect` that cuts `DstRect` | Refused (`clip`) |
 
 Each refusal is a "not supported" answer of Check, so DWM composes that case as before. Only a plane that Check
@@ -223,9 +226,11 @@ approved reaches the hardware.
 The KMD part alone does not give a game the scaled flip. The user-mode half is the contract in
 [mpo.md](mpo.md):
 
-- The UMD router refuses the DXGI 1.3 MPO entries (`pfnGetMultiplaneOverlayCaps`,
-  `pfnPresentMultiplaneOverlay`) in `front-dxgi.cpp`. DWM asks the UMD caps before it asks the KMD. The front
-  publishes them while the caps trailer has `BC250_SCANOUT_CAPS_MPO`, which the lab KMD sets with bit 0.
+- The default desktop compositor is the DXVK WDDM 2.9 D3D11 UMD (`driver/umd/dxvk/ddi-dxgi-table.h`), which
+  publishes MPO3 capabilities while the KMD scan-out caps trailer has `BC250_SCANOUT_CAPS_MPO`. The legacy WDDM
+  1.3 Zink fallback front (`front-dxgi.cpp`) is permanently BD-198-compliant and MPO-inert (`MaxPlanes = 1`,
+  `NumCapabilityGroups = 0`, `S_OK`, no `D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY`) so `DwmUseDxvk = 0` never
+  breaks when the KMD advertises MPO3.
 - The shells ask for scan-out only for a swap chain of a source mode's size. `Bc250ScanoutAdmit` refuses an
   application allocation that did not ask for scan-out (`not-requested`). `bc250_scanout_primary_rule` admits a
   1920x1080 chain on the 1920x1200 mode while the trailer has `MPO` (`bc250_scanout_mpo_geometry`). The shells

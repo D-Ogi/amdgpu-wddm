@@ -383,6 +383,8 @@ static BOOLEAN DcnPlaneShapeAdmit(BC250_DEVICE *d, const BC250_SCALER_PLAN *shap
 }
 static BOOLEAN DcnPlaneShapeIs(const BC250_DEVICE *d, const BC250_SCALER_PLAN *shape)
 { (void)d; return shape_model.last == shape; }
+static BOOLEAN DcnPlaneOnPipe(const BC250_DEVICE *d, const BC250_SCALER_PLAN *shape, ULONG pitch)
+{ (void)d; return shape_model.last == shape && shape_model.pitch == pitch; }
 static void DcnCursorPlaneChanged(BC250_DEVICE *d)
 {
     CHECK(!(d->DcnSurfaceSequence & 1));
@@ -1152,6 +1154,72 @@ static void ShapedSourceAddress(void)
     CHECK(DcnFlipSourceAddressShaped(&d, 0x101000, 256, BC250_PLANE_FORMAT_ARGB8888, 2048, FALSE, &shape,
                                      &physical, &wrote) == STATUS_IO_TIMEOUT);
     CHECK(wrote && model.address_writes == 0 && model.triggers == 0 && !model.locked && d.DcnFlipRefused == 1);
+    /* BD-223: address-only guard for immediate flips. Same shape, pitch and format keeps Immediate TRUE;
+       any shape, pitch or format change demotes Immediate to FALSE (next-VSync). */
+    SourceDevice(&d); memset(&shape_model, 0, sizeof(shape_model)); shape_model.admit = TRUE;
+    /* 1. Unscaled -> scaled with Immediate=TRUE: shape changed -> demoted to VSync. */
+    model.flip = HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK;
+    CHECK(DcnFlipSourceAddressShaped(&d, 0x101000, 256, BC250_PLANE_FORMAT_ARGB8888, 2048, TRUE, &shape,
+                                     &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) == 0 &&
+          d.DcnImmediateFlips == 0 && d.DcnCurrentPitch == 256);
+    /* 2. Steady-state same scaled shape, same pitch, same format, new address with Immediate=TRUE: stays immediate. */
+    model.writes = 0; model.address_writes = 0; model.flip = 0;
+    CHECK(DcnFlipSourceAddressShaped(&d, 0x102000, 256, BC250_PLANE_FORMAT_ARGB8888, 2048, TRUE, &shape,
+                                     &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) != 0 &&
+          d.DcnImmediateFlips == 1);
+    /* 3. Same scaled shape, pitch change 256 -> 512 with Immediate=TRUE: pitch changed -> demoted to VSync. */
+    model.writes = 0; model.address_writes = 0; model.flip = HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK;
+    CHECK(DcnFlipSourceAddressShaped(&d, 0x103000, 512, BC250_PLANE_FORMAT_ARGB8888, 4096, TRUE, &shape,
+                                     &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) == 0 &&
+          d.DcnImmediateFlips == 1 && d.DcnCurrentPitch == 512);
+    /* 4. Same scaled shape, same pitch 512, format change ARGB8888 -> ABGR8888 with Immediate=TRUE: demoted to VSync. */
+    model.writes = 0; model.address_writes = 0; model.flip = HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK;
+    CHECK(DcnFlipSourceAddressShaped(&d, 0x104000, 512, BC250_PLANE_FORMAT_ABGR8888, 4096, TRUE, &shape,
+                                     &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) == 0 &&
+          d.DcnImmediateFlips == 1);
+    /* 5. Scaled -> full-size restore with Immediate=TRUE: shape changed -> demoted to VSync. */
+    model.writes = 0; model.address_writes = 0; model.flip = HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK;
+    CHECK(DcnFlipSourceAddress(&d, 0x105000, 256, BC250_PLANE_FORMAT_ARGB8888, 4096, TRUE,
+                               &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) == 0 &&
+          d.DcnImmediateFlips == 1 && shape_model.last == NULL);
+    /* 6. Unscaled steady-state address-only with Immediate=TRUE: stays immediate. */
+    model.writes = 0; model.address_writes = 0; model.flip = 0;
+    CHECK(DcnFlipSourceAddress(&d, 0x106000, 256, BC250_PLANE_FORMAT_ARGB8888, 4096, TRUE,
+                               &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) != 0 &&
+          d.DcnImmediateFlips == 2);
+    /* 7. Retained D3/D0 resume state: DcnPlaneFormat == BC250_PLANE_FORMAT_NONE while DcnPlaneFormats is TRUE.
+       Immediate=TRUE must demote to VSync so the format reprogram never tears, and the next flip stays immediate. */
+    d.DcnPlaneFormat = BC250_PLANE_FORMAT_NONE;
+    model.writes = 0; model.address_writes = 0; model.flip = HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK;
+    CHECK(!DcnFlipIsAddressOnly(&d, NULL, 256, BC250_PLANE_FORMAT_ARGB8888));
+    CHECK(DcnFlipSourceAddress(&d, 0x107000, 256, BC250_PLANE_FORMAT_ARGB8888, 4096, TRUE,
+                               &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) == 0 &&
+          d.DcnImmediateFlips == 2 && d.DcnPlaneFormat == BC250_PLANE_FORMAT_ARGB8888);
+    model.writes = 0; model.address_writes = 0; model.flip = 0;
+    CHECK(DcnFlipIsAddressOnly(&d, NULL, 256, BC250_PLANE_FORMAT_ARGB8888));
+    CHECK(DcnFlipSourceAddress(&d, 0x108000, 256, BC250_PLANE_FORMAT_ARGB8888, 4096, TRUE,
+                               &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) != 0 &&
+          d.DcnImmediateFlips == 3);
+    /* 8. SF1: DcnPlaneOnPipe mismatch (same scaled shape, requestor pitch differs from DcnCurrentPitch):
+       DcnFlipIsAddressOnly must return FALSE and demote to VSync. */
+    model.writes = 0; model.address_writes = 0; model.flip = HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK;
+    CHECK(DcnFlipSourceAddressShaped(&d, 0x109000, 256, BC250_PLANE_FORMAT_ARGB8888, 2048, FALSE, &shape,
+                                     &physical, &wrote) == STATUS_SUCCESS);
+    shape_model.pitch = 512; /* simulate requestor pitch != DcnCurrentPitch (256) */
+    CHECK(!DcnFlipIsAddressOnly(&d, &shape, 256, BC250_PLANE_FORMAT_ARGB8888));
+    model.writes = 0; model.address_writes = 0; model.flip = HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK;
+    CHECK(DcnFlipSourceAddressShaped(&d, 0x10A000, 256, BC250_PLANE_FORMAT_ARGB8888, 2048, TRUE, &shape,
+                                     &physical, &wrote) == STATUS_SUCCESS);
+    CHECK(wrote && (model.flip & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_TYPE_MASK) == 0 &&
+          d.DcnImmediateFlips == 3);
     CHECK(protected_logs == 0);
     protected_call = 0;
     memset(&shape_model, 0, sizeof(shape_model));

@@ -2076,6 +2076,30 @@ void DcnPipeConnectorPlan(_Inout_ BC250_DEVICE* Device, ULONG DetPlane1)
 // BD-223: Shape, when not NULL, is a multiplane-overlay plane 0 of its own size (Shape->SourceWidth and
 // SourceHeight): the surface checks below use that size, every pipe rule stays (the pitch included), and
 // DcnPlaneShapeAdmit holds the plan to the source mode before anything is written.
+// BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: single authoritative hardware predicate for whether
+// programming (Shape, Pitch, PlaneFormat) changes only the physical surface address (no scaler, requestor,
+// global sync, pitch, or pixel-format reprogram). Inside L.
+//   - Shape != NULL: DcnPlaneOnPipe(Device, Shape, Pitch) matches DcnPlaneShapeLocked's exact no-op test.
+//   - Shape == NULL: DcnPlaneShapeIs(Device, NULL) matches DcnPlaneShapeLocked's exact no-op test.
+//   - Pitch: matches the hardware pipe's current pitch (DcnCurrentPitch, else RuntimePost.Pitch or
+//     DcnFirmwarePitch / Post.Pitch).
+//   - Format: matches the hardware pipe's current format (DcnPlaneFormats ? DcnPlaneFormat : ARGB8888).
+//     After retained D3/D0 resume DcnPlaneFormat is BC250_PLANE_FORMAT_NONE, which never equals a valid
+//     PlaneFormat, so the first flip after resume always demotes to next-VSync.
+BOOLEAN DcnFlipIsAddressOnly(_In_ const BC250_DEVICE* Device, _In_opt_ const BC250_SCALER_PLAN* Shape,
+                             ULONG Pitch, ULONG PlaneFormat)
+{
+    const BOOLEAN pipeMatches = Shape ? DcnPlaneOnPipe(Device, Shape, Pitch) : DcnPlaneShapeIs(Device, NULL);
+    const ULONG currentPitch = Device->DcnCurrentPitch ? Device->DcnCurrentPitch :
+        (InterlockedCompareExchange((volatile LONG*)&Device->RuntimeDisplayChanged, 0, 0)
+             ? Device->RuntimePost.Pitch
+             : (Device->DcnFirmwareKnown ? Device->DcnFirmwarePitch : Device->Post.Pitch));
+    const ULONG currentFormat = Device->DcnPlaneFormats ? Device->DcnPlaneFormat : BC250_PLANE_FORMAT_ARGB8888;
+    return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && PlaneFormat == currentFormat)
+               ? TRUE
+               : FALSE;
+}
+
 NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddress, ULONG Pitch,
     ULONG PlaneFormat, ULONGLONG AllocationBytes, BOOLEAN Immediate, _In_opt_ const BC250_SCALER_PLAN* Shape,
     _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote)
@@ -2141,6 +2165,11 @@ NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG Card
     // desktop is up - MmioDcnWrite's per-write GuardLog was sized for the escape's occasional calls, not this.
     // Only compact counters change here. The caller emits diagnostics after leaving the interrupt section.
     cursorPlaneChanged = !DcnPlaneShapeIs(Device, Shape);
+    // BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: consult the same hardware address-only predicate as
+    // WddmFlipTransaction so direct callers (and any shape, display-plan, pitch, or format reprogram) demote
+    // to next-VSync consistently and never tear mid-scanout.
+    if (Immediate && !DcnFlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat))
+        Immediate = FALSE;
     InterlockedIncrement(&Device->DcnSurfaceSequence);
     // BD-170 r6: from here on a failure is not proof that nothing was written (an MMIO failure is unknown).
     *Wrote = TRUE;

@@ -91,11 +91,10 @@ typedef struct BC250_DCN_CAPS {
 // docs/facts M844 on the inherited mode, M909 also on a runtime mode.
 // Primary64: none. No owner plans a 64-bit plane (docs/design/fp16-scanout.md).
 // SetTimings: proven on DCN 2.01 (BD-425, HLK 600982b2).
-// ScaledPlane0: witness on DCN 2.01 (BD-223 Part S). Live unit A measurement on Windows 11 26200
-// at WDDM 2.9 showed SupportMultiPlaneOverlay works with the WDDM 2.9 DXVK compositor (DwmUseDxvk)
-// but triggers a DWM DestroyDevice black-screen loop with the default WDDM 1.3 bc250d3d_zink UMD.
-// Stays WITNESS (off by default in release and lab; lab opt-in via LabScaledPlane) until WDDM 2.9
-// DWM becomes the default compositor.
+// ScaledPlane0: proven on DCN 2.01 (BD-223 Part S). DXVK WDDM 2.9 is the default desktop compositor
+// and the legacy WDDM 1.3 bc250d3d_zink fallback is permanently BD-198-compliant and MPO-inert, so
+// single-plane scaled MPO3 (and SupportMultiPlaneOverlayImmediateFlip) enables by default in both
+// flavours from WDDM 2.1+.
 static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_2_01, 4u, 2u, 1u, 1u, 1u,
     64u, 16383u, 16383u, 256u, 65536u,
@@ -103,7 +102,7 @@ static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_NV12_WITNESS,
     BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
     BC250_DCN_SET_TIMINGS_PROVEN,
-    BC250_DCN_SCALED_PLANE0_WITNESS,
+    BC250_DCN_SCALED_PLANE0_PROVEN,
 };
 
 // PCI vendor/device to the DC version, as resource_parse_asic_id does for
