@@ -902,10 +902,35 @@ public:
     std::atomic<uint32_t> identifiers{0};
     D3D12_SERIALIZED_DATA_TYPE identifier_type{};
     D3D12_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER identifier{};
-    // CreateStateObject: the subobject types and the flags of the pipeline config it was given (below FakeProperties).
+    // CreateStateObject / AddToStateObject capture (BD-496).
+    struct CapturedAssoc {
+        D3D12_STATE_SUBOBJECT_TYPE type{};
+        const void* root = nullptr;
+        std::vector<std::wstring> names;
+    };
+    struct CapturedImport {
+        const void* collection = nullptr;
+        std::vector<std::pair<std::wstring, std::wstring>> exports;
+    };
+    struct CapturedStateObject {
+        D3D12_STATE_OBJECT_TYPE type{};
+        const void* parent = nullptr;
+        bool is_addition = false;
+        UINT num_subobjects = 0;
+        const D3D12_STATE_SUBOBJECT* raw_subobjects = nullptr;
+        std::vector<const void*> globals;
+        std::vector<const void*> locals;
+        std::vector<UINT> configs;
+        std::vector<CapturedImport> imports;
+        std::vector<CapturedAssoc> associations;
+        std::vector<D3D12_RAYTRACING_SHADER_CONFIG> shader_configs;
+        std::vector<D3D12_RAYTRACING_PIPELINE_CONFIG1> pipeline_configs;
+    };
     std::atomic<uint32_t> state_objects{0};
     std::vector<UINT> state_object_types;
     UINT pipeline_flags = 0;
+    CapturedStateObject last_so;
+    void record_state_object(const D3D12_STATE_OBJECT_DESC* desc, ID3D12StateObject* parent, bool is_addition);
     // CreateStateObject of an EXECUTABLE: the work graph description it was given (describe_graph) and the object it
     // handed out (FakeWorkGraph), and how many of those are alive.
     std::string graph_desc;
@@ -988,11 +1013,14 @@ public:
     }
     UINT STDMETHODCALLTYPE GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE) override { return kDescriptor; }
     Thing root_signature;                                   // what CreateRootSignature hands out (BD-046)
+    Thing* next_root_signature = nullptr;
     HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID, void** out) override {
         if (!out) return E_INVALIDARG;
-        root_signature.id = 900;
-        root_signature.AddRef();
-        *out = &root_signature;
+        Thing* rs = next_root_signature ? next_root_signature : &root_signature;
+        next_root_signature = nullptr;
+        if (rs == &root_signature) root_signature.id = 900;
+        rs->AddRef();
+        *out = rs;
         return S_OK;
     }
     void STDMETHODCALLTYPE CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC*,
@@ -1173,10 +1201,8 @@ public:
         return odd(E_NOTIMPL);
     }
     // ID3D12Device7
-    HRESULT STDMETHODCALLTYPE AddToStateObject(const D3D12_STATE_OBJECT_DESC*, ID3D12StateObject*, REFIID,
-                                               void** out) override {
-        return none(out);
-    }
+    HRESULT STDMETHODCALLTYPE AddToStateObject(const D3D12_STATE_OBJECT_DESC* desc, ID3D12StateObject* parent,
+                                               REFIID riid, void** out) override;
     HRESULT STDMETHODCALLTYPE CreateProtectedResourceSession1(const D3D12_PROTECTED_RESOURCE_SESSION_DESC1*, REFIID,
                                                               void** out) override {
         return none(out);
@@ -1447,16 +1473,62 @@ public:
     }
 };
 
-HRESULT FakeDevice::CreateStateObject(const D3D12_STATE_OBJECT_DESC* desc, REFIID riid, void** out) {
-    ++state_objects;
-    *out = nullptr;
+void FakeDevice::record_state_object(const D3D12_STATE_OBJECT_DESC* desc, ID3D12StateObject* parent, bool is_addition) {
     state_object_types.clear();
+    last_so = CapturedStateObject{};
+    last_so.type = desc->Type;
+    last_so.parent = parent;
+    last_so.is_addition = is_addition;
+    last_so.num_subobjects = desc->NumSubobjects;
+    last_so.raw_subobjects = desc->pSubobjects;
+    auto root_of = [](const D3D12_STATE_SUBOBJECT& s) -> const void* {
+        if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE)
+            return static_cast<const D3D12_GLOBAL_ROOT_SIGNATURE*>(s.pDesc)->pGlobalRootSignature;
+        if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE)
+            return static_cast<const D3D12_LOCAL_ROOT_SIGNATURE*>(s.pDesc)->pLocalRootSignature;
+        return nullptr;
+    };
     for (UINT k = 0; k < desc->NumSubobjects; ++k) {
         const D3D12_STATE_SUBOBJECT& s = desc->pSubobjects[k];
         state_object_types.push_back(static_cast<UINT>(s.Type));
-        if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1)
-            pipeline_flags = static_cast<UINT>(static_cast<const D3D12_RAYTRACING_PIPELINE_CONFIG1*>(s.pDesc)->Flags);
+        if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG) {
+            last_so.configs.push_back(static_cast<UINT>(static_cast<const D3D12_STATE_OBJECT_CONFIG*>(s.pDesc)->Flags));
+        } else if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE) {
+            last_so.globals.push_back(root_of(s));
+        } else if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE) {
+            last_so.locals.push_back(root_of(s));
+        } else if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG) {
+            last_so.shader_configs.push_back(*static_cast<const D3D12_RAYTRACING_SHADER_CONFIG*>(s.pDesc));
+        } else if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1) {
+            const auto& pc = *static_cast<const D3D12_RAYTRACING_PIPELINE_CONFIG1*>(s.pDesc);
+            pipeline_flags = static_cast<UINT>(pc.Flags);
+            last_so.pipeline_configs.push_back(pc);
+        } else if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) {
+            const auto& ec = *static_cast<const D3D12_EXISTING_COLLECTION_DESC*>(s.pDesc);
+            CapturedImport imp{ec.pExistingCollection, {}};
+            for (UINT e = 0; e < ec.NumExports; ++e) {
+                imp.exports.emplace_back(ec.pExports[e].Name ? ec.pExports[e].Name : L"",
+                                         ec.pExports[e].ExportToRename ? ec.pExports[e].ExportToRename : L"");
+            }
+            last_so.imports.push_back(std::move(imp));
+        } else if (s.Type == D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION) {
+            const auto& assoc = *static_cast<const D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION*>(s.pDesc);
+            CapturedAssoc copy{};
+            if (assoc.pSubobjectToAssociate) {
+                copy.type = assoc.pSubobjectToAssociate->Type;
+                copy.root = root_of(*assoc.pSubobjectToAssociate);
+            }
+            for (UINT e = 0; e < assoc.NumExports; ++e)
+                copy.names.emplace_back(assoc.pExports[e] ? assoc.pExports[e] : L"");
+            last_so.associations.push_back(std::move(copy));
+        }
     }
+}
+
+HRESULT FakeDevice::CreateStateObject(const D3D12_STATE_OBJECT_DESC* desc, REFIID riid, void** out) {
+    ++state_objects;
+    *out = nullptr;
+    record_state_object(desc, nullptr, false);
     if (riid != __uuidof(ID3D12StateObject)) return E_NOINTERFACE;
     if (desc->Type == D3D12_STATE_OBJECT_TYPE_EXECUTABLE) {
         graph_desc.clear();
@@ -1475,6 +1547,16 @@ HRESULT FakeDevice::CreateStateObject(const D3D12_STATE_OBJECT_DESC* desc, REFII
         *out = static_cast<ID3D12StateObject*>(graph);
         return S_OK;
     }
+    *out = static_cast<ID3D12StateObject*>(new FakeStateObject);
+    return S_OK;
+}
+
+HRESULT FakeDevice::AddToStateObject(const D3D12_STATE_OBJECT_DESC* desc, ID3D12StateObject* parent, REFIID riid,
+                                     void** out) {
+    ++state_objects;
+    *out = nullptr;
+    record_state_object(desc, parent, true);
+    if (riid != __uuidof(ID3D12StateObject)) return E_NOINTERFACE;
     *out = static_cast<ID3D12StateObject*>(new FakeStateObject);
     return S_OK;
 }
@@ -4962,6 +5044,393 @@ int main() {
         f.context.hooks.adopt_memory = nullptr;
         f.context.hooks.free_memory = nullptr;
         DepthEngineLayoutHarness::s_active = nullptr;
+    }
+
+    // 25. BD-496: state objects - EXISTING_COLLECTION with NumExports != 0, empty COLLECTION / RTPSO and
+    //     AddToStateObject growth, inherited subobject materialization for local exports (surviving DDI root
+    //     signature and parent destruction + empty_local_root_signature interaction), and NULL root signatures.
+    {
+        Fixture f;
+        f.context.device5 = static_cast<ID3D12Device5*>(&f.device);
+        f.context.device7 = static_cast<ID3D12Device7*>(&f.device);
+        f.context.raytracing = true;
+
+        auto alloc_so = [&]() {
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 dummy{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 0, nullptr};
+            const SIZE_T sz = g_core.pfnCalcPrivateStateObjectSize(f.hdevice, &dummy);
+            return std::vector<std::max_align_t>(sz / sizeof(std::max_align_t) + 1);
+        };
+        auto create_rs = [&](Thing& backing, std::vector<std::max_align_t>& mem, D3D12DDI_ROOT_SIGNATURE_FLAGS flags) {
+            D3D12DDI_ROOT_SIGNATURE_0013 desc{0, nullptr, 0, nullptr, flags};
+            D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013 args{};
+            args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_1;
+            args.pRootSignature_1_1 = &desc;
+            const SIZE_T sz = g_core.pfnCalcPrivateRootSignatureSize(f.hdevice, &args);
+            mem.assign(sz / sizeof(std::max_align_t) + 1, std::max_align_t{});
+            f.device.next_root_signature = &backing;
+            return g_core.pfnCreateRootSignature(f.hdevice, &args, D3D12DDI_HROOTSIGNATURE{mem.data()});
+        };
+        auto find_assoc = [&](D3D12_STATE_SUBOBJECT_TYPE type, const void* root) -> const FakeDevice::CapturedAssoc* {
+            for (const auto& a : f.device.last_so.associations)
+                if (a.type == type && (!root || a.root == root)) return &a;
+            return nullptr;
+        };
+
+        const auto live0 = f.context.live.load();
+        Thing g1_engine, l1_engine;
+        g1_engine.id = 901;
+        l1_engine.id = 902;
+        std::vector<std::max_align_t> g1_mem, l1_mem;
+        const HRESULT hr_g1 = create_rs(g1_engine, g1_mem, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE);
+        const HRESULT hr_l1 = create_rs(l1_engine, l1_mem, D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE);
+        check(hr_g1 == S_OK && hr_l1 == S_OK && g1_engine.refs.load() == 2 && l1_engine.refs.load() == 2,
+              "BD-496 setup: two distinct root signatures created");
+
+        // 25a. Empty COLLECTION and empty RAYTRACING_PIPELINE (0 subobjects, and with empty summary), plus
+        //      AddToStateObject growing an empty ALLOW_STATE_OBJECT_ADDITIONS RTPSO.
+        {
+            auto mem_ec = alloc_so(), mem_ep = alloc_so(), mem_ep2 = alloc_so(), mem_grow = alloc_so();
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 empty_col{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 0, nullptr};
+            const HRESULT hr_ec =
+                g_core.pfnCreateStateObject(f.hdevice, &empty_col, D3D12DDI_HSTATEOBJECT_0054{mem_ec.data()}, {});
+            const bool ec_ok = hr_ec == S_OK && f.device.last_so.type == D3D12_STATE_OBJECT_TYPE_COLLECTION &&
+                               f.device.last_so.num_subobjects == 0 && f.device.last_so.raw_subobjects == nullptr;
+
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 empty_pipe{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 0,
+                                                                  nullptr};
+            const HRESULT hr_ep =
+                g_core.pfnCreateStateObject(f.hdevice, &empty_pipe, D3D12DDI_HSTATEOBJECT_0054{mem_ep.data()}, {});
+            const bool ep_ok = hr_ep == S_OK && f.device.last_so.type == D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE &&
+                               f.device.last_so.num_subobjects == 0 && f.device.last_so.raw_subobjects == nullptr;
+
+            const D3D12DDI_STATE_OBJECT_CONFIG_0054 add_cfg{D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS};
+            const D3D12DDI_FUNCTION_SUMMARY_0054 empty_sum{0, nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 ep2_subs[2] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &add_cfg},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &empty_sum},
+            };
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 empty_add_pipe{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 2,
+                                                                      ep2_subs};
+            const HRESULT hr_ep2 =
+                g_core.pfnCreateStateObject(f.hdevice, &empty_add_pipe, D3D12DDI_HSTATEOBJECT_0054{mem_ep2.data()}, {});
+            const bool ep2_ok = hr_ep2 == S_OK && f.device.last_so.num_subobjects == 1 &&
+                                f.device.last_so.configs.size() == 1 &&
+                                f.device.last_so.configs[0] == D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS;
+
+            // Grow the empty ALLOW_STATE_OBJECT_ADDITIONS RTPSO with a hit group and pipeline config (no config subobject
+            // -> engine-ddi synthesizes ALLOW_STATE_OBJECT_ADDITIONS).
+            const D3D12DDI_HIT_GROUP_DESC_0054 hg{L"HG_grown", D3D12DDI_HIT_GROUP_TYPE_TRIANGLES, nullptr, L"chs",
+                                                  nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_RAYTRACING_PIPELINE_CONFIG_0075 pcfg{1, D3D12DDI_RAYTRACING_PIPELINE_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 grow_subs[2] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP, &hg},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pcfg},
+            };
+            const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 grow_args{
+                D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 2, grow_subs,
+                D3D12DDI_HSTATEOBJECT_0054{mem_ep2.data()}};
+            const HRESULT hr_grow =
+                g_core.pfnAddToStateObject(f.hdevice, &grow_args, D3D12DDI_HSTATEOBJECT_0054{mem_grow.data()}, {});
+            const bool grow_ok = hr_grow == S_OK && f.device.last_so.is_addition && f.device.last_so.parent != nullptr &&
+                                 f.device.last_so.configs.size() == 1 &&
+                                 f.device.last_so.configs[0] == D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS;
+
+            check(ec_ok && ep_ok && ep2_ok && grow_ok,
+                  "BD-496 25a: empty COLLECTION (%d), empty RTPSO (%d), empty ALLOW_ADDITIONS RTPSO (%d), and "
+                  "AddToStateObject growth (%d)",
+                  ec_ok, ep_ok, ep2_ok, grow_ok);
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_grow.data()});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ep2.data()});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ep.data()});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ec.data()});
+        }
+
+        // 25b. NULL global & local root signatures admitted; non-null invalid/dead handles still refused.
+        {
+            auto mem_null = alloc_so(), mem_bad = alloc_so();
+            const D3D12DDI_GLOBAL_ROOT_SIGNATURE_0054 null_g{D3D12DDI_HROOTSIGNATURE{nullptr}};
+            const D3D12DDI_LOCAL_ROOT_SIGNATURE_0054 null_l{D3D12DDI_HROOTSIGNATURE{nullptr}};
+            const D3D12DDI_STATE_SUBOBJECT_0054 subs[2] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &null_g},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &null_l},
+            };
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 2, subs};
+            const HRESULT hr_null =
+                g_core.pfnCreateStateObject(f.hdevice, &args, D3D12DDI_HSTATEOBJECT_0054{mem_null.data()}, {});
+            const bool null_ok = hr_null == S_OK && f.device.last_so.globals.size() == 1 &&
+                                 f.device.last_so.globals[0] == nullptr && f.device.last_so.locals.size() == 1 &&
+                                 f.device.last_so.locals[0] == nullptr;
+
+            // Create and destroy a root signature, then pass its dead non-null handle -> refused before engine.
+            Thing dead_engine;
+            dead_engine.id = 903;
+            std::vector<std::max_align_t> dead_mem;
+            const HRESULT hr_dead_rs = create_rs(dead_engine, dead_mem, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE);
+            g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{dead_mem.data()});
+            const D3D12DDI_GLOBAL_ROOT_SIGNATURE_0054 dead_g{D3D12DDI_HROOTSIGNATURE{dead_mem.data()}};
+            const D3D12DDI_STATE_SUBOBJECT_0054 bad_g_sub{D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &dead_g};
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 bad_g_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 1, &bad_g_sub};
+            const uint32_t before = f.device.state_objects.load();
+            const HRESULT hr_bad_g =
+                g_core.pfnCreateStateObject(f.hdevice, &bad_g_args, D3D12DDI_HSTATEOBJECT_0054{mem_bad.data()}, {});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_bad.data()});
+            const D3D12DDI_LOCAL_ROOT_SIGNATURE_0054 dead_l{D3D12DDI_HROOTSIGNATURE{dead_mem.data()}};
+            const D3D12DDI_STATE_SUBOBJECT_0054 bad_l_sub{D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &dead_l};
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 bad_l_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 1, &bad_l_sub};
+            const HRESULT hr_bad_l =
+                g_core.pfnCreateStateObject(f.hdevice, &bad_l_args, D3D12DDI_HSTATEOBJECT_0054{mem_bad.data()}, {});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_bad.data()});
+            const bool bad_refused = hr_dead_rs == S_OK && hr_bad_g == E_OUTOFMEMORY && hr_bad_l == E_OUTOFMEMORY &&
+                                     f.device.state_objects.load() == before && dead_engine.refs.load() == 1;
+
+            check(null_ok && bad_refused,
+                  "BD-496 25b: NULL global/local root signatures forwarded as nullptr (%d); dead non-null handles "
+                  "refused before engine (%d)",
+                  null_ok, bad_refused);
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_null.data()});
+        }
+
+        // 25c. EXISTING_COLLECTION with NumExports > 0: filtering, renaming, hit-group import with component shader
+        //      in summary, pure collection link materializing 0 subobjects/associations, and invalid list refusals.
+        {
+            auto mem_col = alloc_so(), mem_filt = alloc_so(), mem_ren = alloc_so(), mem_ren2 = alloc_so(),
+                 mem_hg = alloc_so(), mem_bad = alloc_so();
+            const D3D12DDI_GLOBAL_ROOT_SIGNATURE_0054 g1{D3D12DDI_HROOTSIGNATURE{g1_mem.data()}};
+            const D3D12DDI_LOCAL_ROOT_SIGNATURE_0054 l1{D3D12DDI_HROOTSIGNATURE{l1_mem.data()}};
+            const D3D12DDI_RAYTRACING_SHADER_CONFIG_0054 sc{16, 8};
+            const D3D12DDI_RAYTRACING_PIPELINE_CONFIG_0075 pc{2, D3D12DDI_RAYTRACING_PIPELINE_FLAG_NONE};
+            const D3D12DDI_HIT_GROUP_DESC_0054 hg{L"HitGroupA", D3D12DDI_HIT_GROUP_TYPE_TRIANGLES, nullptr,
+                                                  L"ClosestA", nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_HIT_GROUP_DESC_0054 dummy_rgs{L"RaygenA", D3D12DDI_HIT_GROUP_TYPE_TRIANGLES, nullptr,
+                                                         nullptr, nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_HIT_GROUP_DESC_0054 dummy_chs{L"ClosestA", D3D12DDI_HIT_GROUP_TYPE_TRIANGLES, nullptr,
+                                                         nullptr, nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            D3D12DDI_FUNCTION_SUMMARY_NODE_0054 col_nodes[2]{};
+            D3D12DDI_FUNCTION_SUMMARY_0054 col_sum{2, col_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 col_subs[8] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &g1},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &l1},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, &sc},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pc},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP, &hg},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP, &dummy_rgs},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP, &dummy_chs},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &col_sum},
+            };
+            const D3D12DDI_STATE_SUBOBJECT_0054* rgs_assoc[3] = {&col_subs[0], &col_subs[2], &col_subs[3]};
+            const D3D12DDI_STATE_SUBOBJECT_0054* chs_assoc[4] = {&col_subs[0], &col_subs[1], &col_subs[2], &col_subs[3]};
+            col_nodes[0] = {L"RaygenA", L"\x01?RaygenA@@YAXXZ", 3, rgs_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            col_nodes[1] = {L"ClosestA", L"\x01?ClosestA@@YAXXZ", 4, chs_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 col_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 8, col_subs};
+            const HRESULT hr_col =
+                g_core.pfnCreateStateObject(f.hdevice, &col_args, D3D12DDI_HSTATEOBJECT_0054{mem_col.data()}, {});
+
+            // Filtering: import only RaygenA.
+            D3D12DDI_EXPORT_DESC_0054 filt_exp{L"RaygenA", nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+            const D3D12DDI_EXISTING_COLLECTION_DESC_0054 filt_ec{D3D12DDI_HSTATEOBJECT_0054{mem_col.data()}, 1,
+                                                                 &filt_exp};
+            D3D12DDI_FUNCTION_SUMMARY_NODE_0054 filt_node = col_nodes[0];
+            D3D12DDI_FUNCTION_SUMMARY_0054 filt_sum{1, &filt_node, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 filt_subs[3] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &filt_ec},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pc},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &filt_sum},
+            };
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 filt_args{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 3,
+                                                                 filt_subs};
+            const HRESULT hr_filt =
+                g_core.pfnCreateStateObject(f.hdevice, &filt_args, D3D12DDI_HSTATEOBJECT_0054{mem_filt.data()}, {});
+            const bool filt_ok = hr_filt == S_OK && f.device.last_so.imports.size() == 1 &&
+                                 f.device.last_so.imports[0].exports.size() == 1 &&
+                                 f.device.last_so.imports[0].exports[0].first == L"RaygenA" &&
+                                 f.device.last_so.imports[0].exports[0].second.empty() &&
+                                 f.device.last_so.associations.empty() && f.device.last_so.locals.empty();
+
+            // Renaming: import RaygenA as RaygenRenamed into a COLLECTION, then link that collection whole.
+            D3D12DDI_EXPORT_DESC_0054 ren_exp{L"RaygenRenamed", L"RaygenA", D3D12DDI_EXPORT_FLAG_NONE};
+            const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ren_ec{D3D12DDI_HSTATEOBJECT_0054{mem_col.data()}, 1,
+                                                                &ren_exp};
+            D3D12DDI_FUNCTION_SUMMARY_NODE_0054 ren_node{L"RaygenRenamed", nullptr, 3, rgs_assoc,
+                                                         D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            D3D12DDI_FUNCTION_SUMMARY_0054 ren_sum{1, &ren_node, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 ren_subs[2] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ren_ec},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &ren_sum},
+            };
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 ren_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 2, ren_subs};
+            const HRESULT hr_ren =
+                g_core.pfnCreateStateObject(f.hdevice, &ren_args, D3D12DDI_HSTATEOBJECT_0054{mem_ren.data()}, {});
+            const bool ren_ok = hr_ren == S_OK && f.device.last_so.imports.size() == 1 &&
+                                f.device.last_so.imports[0].exports.size() == 1 &&
+                                f.device.last_so.imports[0].exports[0].first == L"RaygenRenamed" &&
+                                f.device.last_so.imports[0].exports[0].second == L"RaygenA" &&
+                                f.device.last_so.associations.empty();
+            // Verify mem_ren exposes RaygenRenamed (not RaygenA) to a downstream importer.
+            const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ren2_ec{D3D12DDI_HSTATEOBJECT_0054{mem_ren.data()}, 0, nullptr};
+            const D3D12DDI_STATE_SUBOBJECT_0054 ren2_subs[2] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ren2_ec},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &ren_sum},
+            };
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 ren2_args{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 2,
+                                                                 ren2_subs};
+            const HRESULT hr_ren2 =
+                g_core.pfnCreateStateObject(f.hdevice, &ren2_args, D3D12DDI_HSTATEOBJECT_0054{mem_ren2.data()}, {});
+
+            // Hit-group import with internal component shader ClosestA listed in SHADER_EXPORT_SUMMARY.
+            D3D12DDI_EXPORT_DESC_0054 hg_exp{L"HitGroupA", nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+            const D3D12DDI_EXISTING_COLLECTION_DESC_0054 hg_ec{D3D12DDI_HSTATEOBJECT_0054{mem_col.data()}, 1, &hg_exp};
+            D3D12DDI_FUNCTION_SUMMARY_NODE_0054 hg_node = col_nodes[1]; // ClosestA (component shader of HitGroupA)
+            D3D12DDI_FUNCTION_SUMMARY_0054 hg_sum{1, &hg_node, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 hg_subs[3] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &hg_ec},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pc},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &hg_sum},
+            };
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 hg_args{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 3,
+                                                               hg_subs};
+            const HRESULT hr_hg =
+                g_core.pfnCreateStateObject(f.hdevice, &hg_args, D3D12DDI_HSTATEOBJECT_0054{mem_hg.data()}, {});
+            const bool hg_ok = hr_hg == S_OK && f.device.last_so.imports.size() == 1 &&
+                               f.device.last_so.imports[0].exports.size() == 1 &&
+                               f.device.last_so.imports[0].exports[0].first == L"HitGroupA" &&
+                               f.device.last_so.associations.empty() && f.device.last_so.locals.empty();
+
+            // Invalid EXISTING_COLLECTION export lists refused before the engine.
+            const uint32_t before = f.device.state_objects.load();
+            const D3D12DDI_EXISTING_COLLECTION_DESC_0054 bad_null_arr{D3D12DDI_HSTATEOBJECT_0054{mem_col.data()}, 1,
+                                                                      nullptr};
+            D3D12DDI_EXPORT_DESC_0054 bad_null_name_exp{nullptr, nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+            const D3D12DDI_EXISTING_COLLECTION_DESC_0054 bad_null_name{D3D12DDI_HSTATEOBJECT_0054{mem_col.data()}, 1,
+                                                                       &bad_null_name_exp};
+            const D3D12DDI_STATE_SUBOBJECT_0054 bad1{D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &bad_null_arr};
+            const D3D12DDI_STATE_SUBOBJECT_0054 bad2{D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &bad_null_name};
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 bad1_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 1, &bad1};
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 bad2_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 1, &bad2};
+            const HRESULT hr_b1 =
+                g_core.pfnCreateStateObject(f.hdevice, &bad1_args, D3D12DDI_HSTATEOBJECT_0054{mem_bad.data()}, {});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_bad.data()});
+            const HRESULT hr_b2 =
+                g_core.pfnCreateStateObject(f.hdevice, &bad2_args, D3D12DDI_HSTATEOBJECT_0054{mem_bad.data()}, {});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_bad.data()});
+            const bool bad_ec_ok = hr_b1 == E_OUTOFMEMORY && hr_b2 == E_OUTOFMEMORY &&
+                                   f.device.state_objects.load() == before;
+
+            check(hr_col == S_OK && filt_ok && ren_ok && hr_ren2 == S_OK && hg_ok && bad_ec_ok,
+                  "BD-496 25c: EXISTING_COLLECTION NumExports > 0: filter (%d), rename (%d -> %d), hit-group + "
+                  "component summary (%d), invalid lists refused (%d)",
+                  filt_ok, ren_ok, hr_ren2 == S_OK, hg_ok, bad_ec_ok);
+
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_hg.data()});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ren2.data()});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ren.data()});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_filt.data()});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_col.data()});
+        }
+
+        // 25d. Inherited subobject materialization for local exports: survives destroying original DDI root signatures
+        //      and parent state object, deduplicates materialized subobjects, and triggers empty_local_root_signature
+        //      when a materialized local root signature coexists with an unassociated local export.
+        {
+            auto mem_parent = alloc_so(), mem_add1 = alloc_so(), mem_add2 = alloc_so();
+            const D3D12DDI_STATE_OBJECT_CONFIG_0054 add_cfg{D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS};
+            const D3D12DDI_GLOBAL_ROOT_SIGNATURE_0054 g1{D3D12DDI_HROOTSIGNATURE{g1_mem.data()}};
+            const D3D12DDI_LOCAL_ROOT_SIGNATURE_0054 l1{D3D12DDI_HROOTSIGNATURE{l1_mem.data()}};
+            const D3D12DDI_RAYTRACING_SHADER_CONFIG_0054 sc{24, 12};
+            const D3D12DDI_RAYTRACING_PIPELINE_CONFIG_0075 pc{3, D3D12DDI_RAYTRACING_PIPELINE_FLAG_NONE};
+            const D3D12DDI_HIT_GROUP_DESC_0054 base_hg{L"BaseHG", D3D12DDI_HIT_GROUP_TYPE_TRIANGLES, nullptr, nullptr,
+                                                       nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 p_subs[6] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &add_cfg},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &g1},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &l1},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, &sc},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pc},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP, &base_hg},
+            };
+            const D3D12DDIARG_CREATE_STATE_OBJECT_0054 p_args{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 6, p_subs};
+            const HRESULT hr_p =
+                g_core.pfnCreateStateObject(f.hdevice, &p_args, D3D12DDI_HSTATEOBJECT_0054{mem_parent.data()}, {});
+
+            // Destroy the original DDI root signatures BEFORE AddToStateObject!
+            g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{g1_mem.data()});
+            g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{l1_mem.data()});
+            const bool rs_still_held = g1_engine.refs.load() == 2 && l1_engine.refs.load() == 2;
+
+            // AddToStateObject adds two local hit groups with NO root signatures or configs in its own DDI array:
+            // LocalHG1 associates with parent's G1, L1, SC, PC; LocalHG2 associates with parent's G1, SC, PC only.
+            const D3D12DDI_HIT_GROUP_DESC_0054 local_hg1{L"LocalHG1", D3D12DDI_HIT_GROUP_TYPE_TRIANGLES, nullptr,
+                                                         nullptr, nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_HIT_GROUP_DESC_0054 local_hg2{L"LocalHG2", D3D12DDI_HIT_GROUP_TYPE_TRIANGLES, nullptr,
+                                                         nullptr, nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054* hg1_assoc[4] = {&p_subs[1], &p_subs[2], &p_subs[3], &p_subs[4]};
+            const D3D12DDI_STATE_SUBOBJECT_0054* hg2_assoc[3] = {&p_subs[1], &p_subs[3], &p_subs[4]};
+            D3D12DDI_FUNCTION_SUMMARY_NODE_0054 add1_nodes[2] = {
+                {L"LocalHG1", nullptr, 4, hg1_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                {L"LocalHG2", nullptr, 3, hg2_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+            };
+            D3D12DDI_FUNCTION_SUMMARY_0054 add1_sum{2, add1_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 add1_subs[3] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP, &local_hg1},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP, &local_hg2},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &add1_sum},
+            };
+            const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 add1_args{
+                D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 3, add1_subs,
+                D3D12DDI_HSTATEOBJECT_0054{mem_parent.data()}};
+            const HRESULT hr_add1 =
+                g_core.pfnAddToStateObject(f.hdevice, &add1_args, D3D12DDI_HSTATEOBJECT_0054{mem_add1.data()}, {});
+
+            const auto* assoc_g = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &g1_engine);
+            const auto* assoc_l = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &l1_engine);
+            const auto* assoc_sc = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, nullptr);
+            const auto* assoc_pc = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1, nullptr);
+            const auto* assoc_empty =
+                find_assoc(D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &f.device.root_signature);
+            const bool mat1_ok =
+                hr_p == S_OK && rs_still_held && hr_add1 == S_OK && f.device.last_so.globals.size() == 1 &&
+                f.device.last_so.globals[0] == &g1_engine && f.device.last_so.locals.size() == 2 &&
+                f.device.last_so.locals[0] == &l1_engine && f.device.last_so.locals[1] == &f.device.root_signature &&
+                f.device.last_so.shader_configs.size() == 1 &&
+                f.device.last_so.shader_configs[0].MaxPayloadSizeInBytes == 24 &&
+                f.device.last_so.shader_configs[0].MaxAttributeSizeInBytes == 12 &&
+                f.device.last_so.pipeline_configs.size() == 1 &&
+                f.device.last_so.pipeline_configs[0].MaxTraceRecursionDepth == 3 && assoc_g &&
+                assoc_g->names.size() == 2 && assoc_g->names[0] == L"LocalHG1" && assoc_g->names[1] == L"LocalHG2" &&
+                assoc_l && assoc_l->names.size() == 1 && assoc_l->names[0] == L"LocalHG1" && assoc_sc &&
+                assoc_sc->names.size() == 2 && assoc_pc && assoc_pc->names.size() == 2 && assoc_empty &&
+                assoc_empty->names.empty();
+
+            // Destroy the original parent BEFORE a second chained AddToStateObject from add1 referencing p_subs[1]!
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_parent.data()});
+            const D3D12DDI_HIT_GROUP_DESC_0054 local_hg3{L"LocalHG3", D3D12DDI_HIT_GROUP_TYPE_TRIANGLES, nullptr,
+                                                         nullptr, nullptr, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054* hg3_assoc[1] = {&p_subs[1]};
+            D3D12DDI_FUNCTION_SUMMARY_NODE_0054 add2_node{L"LocalHG3", nullptr, 1, hg3_assoc,
+                                                          D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            D3D12DDI_FUNCTION_SUMMARY_0054 add2_sum{1, &add2_node, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+            const D3D12DDI_STATE_SUBOBJECT_0054 add2_subs[2] = {
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP, &local_hg3},
+                {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &add2_sum},
+            };
+            const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 add2_args{
+                D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 2, add2_subs,
+                D3D12DDI_HSTATEOBJECT_0054{mem_add1.data()}};
+            const HRESULT hr_add2 =
+                g_core.pfnAddToStateObject(f.hdevice, &add2_args, D3D12DDI_HSTATEOBJECT_0054{mem_add2.data()}, {});
+            const auto* assoc_g2 = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &g1_engine);
+            const bool mat2_ok = hr_add2 == S_OK && f.device.last_so.globals.size() == 1 &&
+                                 f.device.last_so.globals[0] == &g1_engine && f.device.last_so.locals.empty() &&
+                                 assoc_g2 && assoc_g2->names.size() == 1 && assoc_g2->names[0] == L"LocalHG3";
+
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_add2.data()});
+            g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_add1.data()});
+            const bool refs_clean = g1_engine.refs.load() == 1 && l1_engine.refs.load() == 1 &&
+                                    f.context.live.load() == live0 && !f.shell.device_errors && !f.device.unexpected;
+            check(mat1_ok && mat2_ok && refs_clean,
+                  "BD-496 25d: inherited subobject materialization after DDI RS destroy + empty_local guard (%d), "
+                  "chained AddToStateObject after parent destroy (%d), refcounts & live clean (%d)",
+                  mat1_ok, mat2_ok, refs_clean);
+        }
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

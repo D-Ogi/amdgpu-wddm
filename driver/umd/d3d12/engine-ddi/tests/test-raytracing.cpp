@@ -529,10 +529,11 @@ void test_raytracing(Env& env) {
 //   7. A collection-only executable: a COLLECTION of the library, then a pipeline in the DDI form the runtime gives it
 //      (fact M837): EXISTING_COLLECTION of all its exports, the pipeline configuration, and a summary whose
 //      associations point into the collection's own DDI array. The description handed to the engine: the
-//      collection's engine object with NumExports 0, no library, no root signature and no association. The same
-//      import with an export list (temporarily unsupported, INTEGRATION.md) and a summary association into an array
-//      neither held nor imported are refused before the engine: E_OUTOFMEMORY to the runtime, the real code on one
-//      refusal line. The executable's record holds one public reference to the collection's engine object, and the
+//      collection's engine object with NumExports 0, no library, no root signature and no association. Restricted
+//      import lists (NumExports > 0: filtering, renaming, and importing a hit group whose component shader appears in
+//      the summary) forward their export array and resolve cleanly; invalid export lists and a summary association into
+//      an array neither held nor imported are refused before the engine: E_OUTOFMEMORY to the runtime, the real code on
+//      one refusal line. The executable's record holds one public reference to the collection's engine object, and the
 //      collection's DDI object is destroyed before the executable is used: a dispatch through its table writes its
 //      own constant on every hit and 2 on every miss, the 64 words exact.
 //  7b. The UE 4.26 shape (The Ascent, lab trial 465; D3D12RHI of 4.26.1-release, and the runtime's DDI form measured
@@ -1513,15 +1514,88 @@ void test_raytracing_pipeline(Env& env) {
                what, static_cast<unsigned long>(real), static_cast<unsigned long>(hr_bad), logged);
     };
     {
-        // A restricted import list: valid input, temporarily unsupported (the pinned engine's deferred import loop,
-        // INTEGRATION.md).
-        ImportDesc restricted;
-        describe_import(restricted, gathered, collection_storage);
-        D3D12DDI_EXPORT_DESC_0054 only{L"raygen", nullptr, D3D12DDI_EXPORT_FLAG_NONE};
-        restricted.collection.NumExports = 1;
-        restricted.collection.pExports = &only;
-        refused_import("an import of the collection with an export list, temporarily unsupported", restricted,
-                       E_NOTIMPL);
+        // Positive EXISTING_COLLECTION tests with NumExports > 0: filtering, renaming, and hit-group import with
+        // internal component shader in the summary. Each temporary state object is destroyed before the reference-count
+        // check below.
+        {
+            ImportDesc filtered;
+            describe_import(filtered, gathered, collection_storage);
+            D3D12DDI_EXPORT_DESC_0054 only{L"raygen", nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+            filtered.collection.NumExports = 1;
+            filtered.collection.pExports = &only;
+            filtered.summary.NumExportedFunctions = 1;
+            void* s_filt = nullptr;
+            int rt_filt = 0;
+            const HRESULT hr_filt = create_state_object(env, device, filtered.args, &s_filt, &rt_filt);
+            const Captured filt_seen = capture.captured;
+            const bool filt_ids =
+                hr_filt == S_OK &&
+                env.core.pfnGetShaderIdentifier(D3D12DDI_HSTATEOBJECT_0054{s_filt}, L"raygen") != nullptr &&
+                env.core.pfnGetShaderIdentifier(D3D12DDI_HSTATEOBJECT_0054{s_filt}, L"miss") == nullptr;
+            if (s_filt) env.core.pfnDestroyStateObject(device.h(), D3D12DDI_HSTATEOBJECT_0054{s_filt});
+            checkf(hr_filt == S_OK && filt_ids && filt_seen.complete && filt_seen.imports.size() == 1 &&
+                       filt_seen.imports[0].collection == collection_engine && filt_seen.imports[0].exports == 1 &&
+                       filt_seen.associations.empty() && filt_seen.locals.empty() && !device.shell.device_errors,
+                   "raytracing pipeline: EXISTING_COLLECTION filtering (NumExports 1: raygen): S_OK, raygen found, "
+                   "miss excluded, 0 associations (hr %08lx)",
+                   static_cast<unsigned long>(hr_filt));
+        }
+        {
+            ImportDesc renamed;
+            describe_import(renamed, gathered, collection_storage);
+            D3D12DDI_EXPORT_DESC_0054 ren{L"raygen_renamed", L"raygen", D3D12DDI_EXPORT_FLAG_NONE};
+            renamed.collection.NumExports = 1;
+            renamed.collection.pExports = &ren;
+            renamed.nodes[0].ExportNameUnmangled = L"raygen_renamed";
+            renamed.nodes[0].ExportNameMangled = nullptr;
+            renamed.summary.NumExportedFunctions = 1;
+            void* s_ren = nullptr;
+            int rt_ren = 0;
+            const HRESULT hr_ren = create_state_object(env, device, renamed.args, &s_ren, &rt_ren);
+            const Captured ren_seen = capture.captured;
+            const bool ren_ids =
+                hr_ren == S_OK &&
+                env.core.pfnGetShaderIdentifier(D3D12DDI_HSTATEOBJECT_0054{s_ren}, L"raygen_renamed") != nullptr &&
+                env.core.pfnGetShaderIdentifier(D3D12DDI_HSTATEOBJECT_0054{s_ren}, L"raygen") == nullptr;
+            if (s_ren) env.core.pfnDestroyStateObject(device.h(), D3D12DDI_HSTATEOBJECT_0054{s_ren});
+            checkf(hr_ren == S_OK && ren_ids && ren_seen.complete && ren_seen.imports.size() == 1 &&
+                       ren_seen.imports[0].collection == collection_engine && ren_seen.imports[0].exports == 1 &&
+                       ren_seen.associations.empty() && !device.shell.device_errors,
+                   "raytracing pipeline: EXISTING_COLLECTION renaming (raygen -> raygen_renamed): S_OK, new name "
+                   "found, old name absent (hr %08lx)",
+                   static_cast<unsigned long>(hr_ren));
+        }
+        {
+            ImportDesc hg_only;
+            describe_import(hg_only, gathered, collection_storage);
+            D3D12DDI_EXPORT_DESC_0054 hg{L"hitgroup", nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+            hg_only.collection.NumExports = 1;
+            hg_only.collection.pExports = &hg;
+            // D3D12Core.dll lists the internal component shader ("closest") in SHADER_EXPORT_SUMMARY.
+            hg_only.nodes[0] = hg_only.nodes[2];
+            hg_only.summary.NumExportedFunctions = 1;
+            void* s_hg = nullptr;
+            int rt_hg = 0;
+            const HRESULT hr_hg = create_state_object(env, device, hg_only.args, &s_hg, &rt_hg);
+            const Captured hg_seen = capture.captured;
+            const bool hg_ids =
+                hr_hg == S_OK &&
+                env.core.pfnGetShaderIdentifier(D3D12DDI_HSTATEOBJECT_0054{s_hg}, L"hitgroup") != nullptr;
+            if (s_hg) env.core.pfnDestroyStateObject(device.h(), D3D12DDI_HSTATEOBJECT_0054{s_hg});
+            checkf(hr_hg == S_OK && hg_ids && hg_seen.complete && hg_seen.imports.size() == 1 &&
+                       hg_seen.imports[0].collection == collection_engine && hg_seen.imports[0].exports == 1 &&
+                       hg_seen.associations.empty() && hg_seen.locals.empty() && !device.shell.device_errors,
+                   "raytracing pipeline: EXISTING_COLLECTION hit-group import with internal component shader in "
+                   "summary: S_OK, hitgroup found, 0 associations (hr %08lx)",
+                   static_cast<unsigned long>(hr_hg));
+        }
+        // Invalid restricted export list (NumExports > 0 with null pExports) is refused before the engine.
+        ImportDesc bad_exports;
+        describe_import(bad_exports, gathered, collection_storage);
+        bad_exports.collection.NumExports = 1;
+        bad_exports.collection.pExports = nullptr;
+        refused_import("an import of the collection with NumExports > 0 and no export array", bad_exports,
+                       E_INVALIDARG);
         // A summary association into a description that this create neither holds nor imports.
         PipelineDesc stranger;
         describe(stranger, rs.global, rs.local, library.code.data(), true);
