@@ -270,6 +270,30 @@ void Pixel(const char* path, bool required)
     if (r)
         Check(Parse(c.bytes).isg == WithoutRepeats(original.isg), what + "ISG1 = the original rows without repeats");
 
+    // BD-480: a consuming stage reading a sub-component (.y or .zw) of a multi-component DXIL element must still
+    // take the element's metadata name instead of falling back to BC250_R.
+    if (input.size() >= 2 && original.isg.size() >= 2 && (input[1].Mask & 0xfu) == 0xfu)
+    {
+        for (BYTE submask : { BYTE(0x2), BYTE(0xc) })
+        {
+            std::vector<Entry> sub = input;
+            sub[1].Mask = submask;
+            sc::ProgramDesc d;
+            d.code = original.program.data();
+            d.codeCapacity = original.program.size();
+            d.slot = sc::Slot::Standard;
+            d.input = { sub.data(), UINT(sub.size()) };
+            d.output = { output.data(), UINT(output.size()) };
+            sc::Container sc_out;
+            const sc::Result sr = sc::BuildContainer(d, &sc_out);
+            const Parsed sp = sr ? Parse(sc_out.bytes) : Parsed{};
+            Check(bool(sr) && sp.isg.size() >= 2 && sp.isg[1].name == original.isg[1].name
+                      && sp.isg[1].index == original.isg[1].index,
+                  what + "BD-480 sub-component mask " + std::to_string(submask) + " keeps metadata semantic "
+                      + original.isg[1].name + std::to_string(original.isg[1].index));
+        }
+    }
+
     // A copy of row 0 that the metadata does not prove (the element has one index): refused.
     std::vector<Entry> repeated = input;
     for (UINT i = 0; i < 4; i++)
@@ -381,6 +405,44 @@ void Rule()
         const size_t got = dropped ? out.size() : c.entries.size();
         Check(got == c.expected && dropped == (c.expected < c.entries.size()),
                 std::string("rule: ") + c.what + " (" + std::to_string(got) + ")");
+    }
+
+    // BD-480: MetadataNames sub-component range matching, packed-register non-collision, and canonical SV_* names.
+    auto userEntry = [](UINT reg, BYTE mask, BYTE stream = 0) {
+        Entry e = {};
+        e.SystemValue = D3D10_SB_NAME_UNDEFINED;
+        e.Register = reg;
+        e.Mask = mask;
+        e.Stream = stream;
+        e.RegisterComponentType = D3D10_SB_REGISTER_COMPONENT_FLOAT32;
+        return e;
+    };
+    {
+        const std::vector<engine_ddi::shader_container::dxil::Element> packed = {
+            element("TEXCOORD", { 0 }, 1, 1, 0, 2),
+            element("COLOR", { 3 }, 1, 1, 2, 2),
+            element("DATA", { 5 }, 1, 2, 0, 4),
+        };
+        const sc::Semantic a_y = sc::ResolveMetadataSignatureName(userEntry(1, 0x2), false, packed);
+        const sc::Semantic b_z = sc::ResolveMetadataSignatureName(userEntry(1, 0x4), false, packed);
+        const sc::Semantic b_w = sc::ResolveMetadataSignatureName(userEntry(1, 0x8), false, packed);
+        const sc::Semantic d_zw = sc::ResolveMetadataSignatureName(userEntry(2, 0xc), false, packed);
+        Check(a_y.name == "TEXCOORD" && a_y.index == 0, "BD-480: packed .y matches [0,2) TEXCOORD0");
+        Check(b_z.name == "COLOR" && b_z.index == 3, "BD-480: packed .z matches [2,4) COLOR3");
+        Check(b_w.name == "COLOR" && b_w.index == 3, "BD-480: packed .w matches [2,4) COLOR3 without collision");
+        Check(d_zw.name == "DATA" && d_zw.index == 5, "BD-480: sub-component .zw matches [0,4) DATA5");
+    }
+    {
+        const std::vector<engine_ddi::shader_container::dxil::Element> convPos = {
+            element("POSITION", { 0 }, 1, 0, 0, 4),
+        };
+        const std::vector<engine_ddi::shader_container::dxil::Element> emptyPos = {
+            element("", { 0 }, 1, 0, 0, 4),
+        };
+        const sc::Semantic s1 = sc::ResolveMetadataSignatureName(entry(0, 0xf), false, convPos);
+        const sc::Semantic s2 = sc::ResolveMetadataSignatureName(entry(0, 0xc), false, emptyPos);
+        Check(s1.name == "SV_Position" && s1.index == 0, "BD-480: dxilconv POSITION metadata keeps canonical SV_Position");
+        Check(s2.name == "SV_Position" && s2.index == 0, "BD-480: empty metadata on sub-component keeps canonical SV_Position");
     }
 }
 

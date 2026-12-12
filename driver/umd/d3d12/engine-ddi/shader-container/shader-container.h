@@ -170,6 +170,11 @@ struct Semantic
     UINT index = 0;
 };
 
+// BD-480: resolves the semantic name and index that BuildContainer writes for one DXIL signature entry given its
+// dx.entryPoints metadata elements. Exposed for offline unit tests (test/mesh-repeat-test.cpp).
+Semantic ResolveMetadataSignatureName(const D3D12DDIARG_SIGNATURE_ENTRY_0012& entry, bool pixelOutput,
+        const std::vector<dxil::Element>& elements);
+
 // The semantic of the vertex input element on inputRegister (D3D12DDIARG_INPUT_ELEMENT_DESC::InputRegister), for a
 // D3D12_INPUT_ELEMENT_DESC of the engine: the input signature entry on that register with the lowest component.
 Result InputLayoutSemantic(const SignatureView& vertexInput, UINT inputRegister, Semantic* semantic);
