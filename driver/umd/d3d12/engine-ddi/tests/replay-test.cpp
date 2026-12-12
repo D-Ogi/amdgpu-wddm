@@ -44,6 +44,7 @@
 //      rule, only that bit, only on an answer with support bits.
 #include "internal.h"
 #include "replay.h"
+#include "fixture-raylib.h"
 #include "../../../contract/bc250_shared_resource_alloc.h"
 #include <atomic>
 #include <cstdarg>
@@ -5430,6 +5431,166 @@ int main() {
                   "BD-496 25d: inherited subobject materialization after DDI RS destroy + empty_local guard (%d), "
                   "chained AddToStateObject after parent destroy (%d), refcounts & live clean (%d)",
                   mat1_ok, mat2_ok, refs_clean);
+        }
+
+        // 25e. Overloaded shader exports in listed DXIL libraries (HLK MakeSharedCollection / ComplexStateObject):
+        //      (1) Two DXIL libraries listing unmangled L"Foo" (carriers[plain] == 2, distinct unique mangled names)
+        //          disambiguate cleanly to their unique mangled names and preserve per-overload associations.
+        //      (2) Mixed listing where Library A lists unmangled L"Foo" and Library B lists mangled L"\x01?Foo@@YAXM@Z"
+        //          selects the strictly more specific mangled name (both for 2-overload and single-export summaries).
+        //      (3) Truly un-disambiguatable duplicates (null mangled, or identical mangled) remain refused.
+        {
+            std::vector<UINT> lib_words((sizeof(g_fixture_raylib) + sizeof(UINT) - 1) / sizeof(UINT), 0);
+            std::memcpy(lib_words.data(), g_fixture_raylib, sizeof(g_fixture_raylib));
+
+            Thing og_engine, ol1_engine, ol2_engine;
+            og_engine.id = 910;
+            ol1_engine.id = 911;
+            ol2_engine.id = 912;
+            std::vector<std::max_align_t> og_mem, ol1_mem, ol2_mem;
+            const HRESULT hr_og = create_rs(og_engine, og_mem, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE);
+            const HRESULT hr_ol1 = create_rs(ol1_engine, ol1_mem, D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE);
+            const HRESULT hr_ol2 = create_rs(ol2_engine, ol2_mem, D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE);
+            const D3D12DDI_GLOBAL_ROOT_SIGNATURE_0054 og{D3D12DDI_HROOTSIGNATURE{og_mem.data()}};
+            const D3D12DDI_LOCAL_ROOT_SIGNATURE_0054 ol1{D3D12DDI_HROOTSIGNATURE{ol1_mem.data()}};
+            const D3D12DDI_LOCAL_ROOT_SIGNATURE_0054 ol2{D3D12DDI_HROOTSIGNATURE{ol2_mem.data()}};
+            const D3D12DDI_RAYTRACING_SHADER_CONFIG_0054 sc{16, 8};
+            const D3D12DDI_RAYTRACING_PIPELINE_CONFIG_0075 pc{1, D3D12DDI_RAYTRACING_PIPELINE_FLAG_NONE};
+
+            constexpr LPCWSTR kFoo = L"Foo";
+            constexpr LPCWSTR kFooInt = L"\x01?Foo@@YAXH@Z";
+            constexpr LPCWSTR kFooFloat = L"\x01?Foo@@YAXM@Z";
+
+            // (1) Two libraries listing unmangled L"Foo", distinct unique mangled names and distinct local RS.
+            {
+                auto mem_ov = alloc_so();
+                D3D12DDI_EXPORT_DESC_0054 exp1{kFoo, nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+                D3D12DDI_EXPORT_DESC_0054 exp2{kFoo, nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 lib1{lib_words.data(), 1, &exp1};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 lib2{lib_words.data(), 1, &exp2};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 nodes[2]{};
+                D3D12DDI_FUNCTION_SUMMARY_0054 sum{2, nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 subs[8] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &lib1},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &lib2},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &og},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol1},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol2},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, &sc},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pc},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &sum},
+                };
+                const D3D12DDI_STATE_SUBOBJECT_0054* a0[4] = {&subs[2], &subs[3], &subs[5], &subs[6]};
+                const D3D12DDI_STATE_SUBOBJECT_0054* a1[4] = {&subs[2], &subs[4], &subs[5], &subs[6]};
+                nodes[0] = {kFoo, kFooInt, 4, a0, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                nodes[1] = {kFoo, kFooFloat, 4, a1, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 8, subs};
+                const HRESULT hr_ov =
+                    g_core.pfnCreateStateObject(f.hdevice, &args, D3D12DDI_HSTATEOBJECT_0054{mem_ov.data()}, {});
+                const auto* ag = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &og_engine);
+                const auto* al1 = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol1_engine);
+                const auto* al2 = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol2_engine);
+                const bool ov_ok = hr_og == S_OK && hr_ol1 == S_OK && hr_ol2 == S_OK && hr_ov == S_OK && ag &&
+                                   ag->names.size() == 2 && ag->names[0] == kFooInt && ag->names[1] == kFooFloat &&
+                                   al1 && al1->names.size() == 1 && al1->names[0] == kFooInt && al2 &&
+                                   al2->names.size() == 1 && al2->names[0] == kFooFloat;
+                check(ov_ok,
+                      "BD-496 25e(1): overloaded unmangled listed exports across two libraries disambiguate to "
+                      "distinct mangled names and preserve per-overload associations (%d)",
+                      ov_ok);
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ov.data()});
+            }
+
+            // (2) Mixed listing: Library A lists unmangled L"Foo", Library B lists mangled L"\x01?Foo@@YAXM@Z".
+            {
+                auto mem_mix2 = alloc_so(), mem_mix1 = alloc_so();
+                D3D12DDI_EXPORT_DESC_0054 exp_a{kFoo, nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+                D3D12DDI_EXPORT_DESC_0054 exp_b{kFooFloat, nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 lib_a{lib_words.data(), 1, &exp_a};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 lib_b{lib_words.data(), 1, &exp_b};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 nodes[2]{};
+                D3D12DDI_FUNCTION_SUMMARY_0054 sum{2, nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 subs[5] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &lib_a},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &lib_b},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &og},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol2},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &sum},
+                };
+                const D3D12DDI_STATE_SUBOBJECT_0054* a0[1] = {&subs[2]};
+                const D3D12DDI_STATE_SUBOBJECT_0054* a1[2] = {&subs[2], &subs[3]};
+                nodes[0] = {kFoo, kFooInt, 1, a0, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                nodes[1] = {kFoo, kFooFloat, 2, a1, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 args2{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 5, subs};
+                const HRESULT hr_m2 =
+                    g_core.pfnCreateStateObject(f.hdevice, &args2, D3D12DDI_HSTATEOBJECT_0054{mem_mix2.data()}, {});
+                const auto* ag2 = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &og_engine);
+                const auto* al2 = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol2_engine);
+                const bool m2_ok = hr_m2 == S_OK && ag2 && ag2->names.size() == 2 && ag2->names[0] == kFooInt &&
+                                   ag2->names[1] == kFooFloat && al2 && al2->names.size() == 1 &&
+                                   al2->names[0] == kFooFloat;
+
+                // Single node carrying both listed plain L"Foo" and listed mangled kFooFloat -> picks kFooFloat.
+                D3D12DDI_FUNCTION_SUMMARY_0054 sum1{1, &nodes[1], D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                D3D12DDI_STATE_SUBOBJECT_0054 subs1[5];
+                std::memcpy(subs1, subs, sizeof(subs1));
+                subs1[4].pDesc = &sum1;
+                const D3D12DDI_STATE_SUBOBJECT_0054* a1_single[2] = {&subs1[2], &subs1[3]};
+                nodes[1].ppAssociatedSubobjects = a1_single;
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 args1{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 5, subs1};
+                const HRESULT hr_m1 =
+                    g_core.pfnCreateStateObject(f.hdevice, &args1, D3D12DDI_HSTATEOBJECT_0054{mem_mix1.data()}, {});
+                const auto* al1_single = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol2_engine);
+                const bool m1_ok = hr_m1 == S_OK && al1_single && al1_single->names.size() == 1 &&
+                                   al1_single->names[0] == kFooFloat;
+
+                check(m2_ok && m1_ok,
+                      "BD-496 25e(2): mixed unmangled + mangled listing selects mangled cleanly (2-node %d, 1-node %d)",
+                      m2_ok, m1_ok);
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_mix1.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_mix2.data()});
+            }
+
+            // (3) Negative controls: truly un-disambiguatable duplicates (null mangled, or identical mangled) refused.
+            {
+                auto mem_bad1 = alloc_so(), mem_bad2 = alloc_so();
+                D3D12DDI_EXPORT_DESC_0054 exp_a{kFoo, nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 lib_a{lib_words.data(), 1, &exp_a};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 nodes[2]{};
+                D3D12DDI_FUNCTION_SUMMARY_0054 sum{2, nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &lib_a},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &og},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &sum},
+                };
+                const D3D12DDI_STATE_SUBOBJECT_0054* a0[1] = {&subs[1]};
+                const uint32_t before = f.device.state_objects.load();
+                nodes[0] = {kFoo, kFooInt, 1, a0, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                nodes[1] = {kFoo, nullptr, 1, a0, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 3, subs};
+                const HRESULT hr_null_m =
+                    g_core.pfnCreateStateObject(f.hdevice, &args, D3D12DDI_HSTATEOBJECT_0054{mem_bad1.data()}, {});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_bad1.data()});
+
+                nodes[1] = {kFoo, kFooInt, 1, a0, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const HRESULT hr_same_m =
+                    g_core.pfnCreateStateObject(f.hdevice, &args, D3D12DDI_HSTATEOBJECT_0054{mem_bad2.data()}, {});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_bad2.data()});
+
+                const bool neg_ok = hr_null_m == E_OUTOFMEMORY && hr_same_m == E_OUTOFMEMORY &&
+                                    f.device.state_objects.load() == before;
+                check(neg_ok,
+                      "BD-496 25e(3): un-disambiguatable duplicates (null mangled, identical mangled) still refused "
+                      "before engine (%d)",
+                      neg_ok);
+            }
+
+            g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{ol2_mem.data()});
+            g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{ol1_mem.data()});
+            g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{og_mem.data()});
+            check(og_engine.refs.load() == 1 && ol1_engine.refs.load() == 1 && ol2_engine.refs.load() == 1 &&
+                      f.context.live.load() == live0 && !f.shell.device_errors && !f.device.unexpected,
+                  "BD-496 25e cleanup: root signature refcounts and live count clean");
         }
     }
 

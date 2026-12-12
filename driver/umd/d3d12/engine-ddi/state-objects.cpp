@@ -439,6 +439,35 @@ HRESULT count_associations(const D3D12DDIARG_CREATE_STATE_OBJECT_0054& a, const 
     return S_OK;
 }
 
+// Formats a wide export name into a bounded ASCII-safe buffer for refusal logs, escaping control and non-ASCII code
+// units (such as DXIL's leading 0x01 mangling prefix) so logs stay single-line and printable.
+const char* format_export_name(LPCWSTR src, char* dst, size_t cap) noexcept {
+    if (!cap) return "";
+    if (!src) {
+        std::snprintf(dst, cap, "<null>");
+        return dst;
+    }
+    size_t out = 0;
+    for (const wchar_t* p = src; *p && out + 1 < cap; ++p) {
+        const unsigned ch = static_cast<unsigned>(*p);
+        if (ch >= 0x20u && ch < 0x7Fu) {
+            dst[out++] = static_cast<char>(ch);
+        } else if (ch <= 0xFFu) {
+            if (out + 4 >= cap) break;
+            const int n = std::snprintf(dst + out, cap - out, "\\x%02x", ch);
+            if (n <= 0) break;
+            out += static_cast<size_t>(n);
+        } else {
+            if (out + 6 >= cap) break;
+            const int n = std::snprintf(dst + out, cap - out, "\\u%04x", ch & 0xFFFFu);
+            if (n <= 0) break;
+            out += static_cast<size_t>(n);
+        }
+    }
+    dst[out] = '\0';
+    return dst;
+}
+
 // How the association name of a summary export was chosen (resolve_exports).
 enum Identity : size_t { kAlias, kMangled, kUnmangled, kIdentities };
 
@@ -450,12 +479,14 @@ enum Identity : size_t { kAlias, kMangled, kUnmangled, kIdentities };
 // gives both names (H:7843-7850, Raytracing.md:9611-9619) and promises neither unique: overloads share an unmangled
 // name, and one function may be exported several times under renames (Raytracing.md:3497, D3D12_EXPORT_DESC). So, per
 // export:
-//   1. its unmangled or mangled name when a library, hit group, or imported collection lists it (an exposed alias,
-//      kept as listed);
-//   2. else, for a filtered EXISTING_COLLECTION (NumExports != 0), a name exposed by that collection (accepting
-//      internal hit-group component shaders D3D12Core.dll includes in the summary);
-//   3. else its unmangled name, when no other export carries that name;
-//   4. else its mangled name, when no other export carries that one;
+//   1. its mangled name when listed by a library or imported collection and unique among summary exports (most
+//      specific, resolving mixed unmangled/mangled listings);
+//   2. else its unmangled name when listed by a library, hit group, or imported collection and unique;
+//   3. else, when its unmangled name is listed (overloaded export) or some library exposes every export, its unique
+//      mangled name;
+//   4. else, for a filtered EXISTING_COLLECTION (NumExports != 0), the same uniqueness preference over names exposed
+//      by that collection (accepting internal hit-group component shaders D3D12Core.dll includes in the summary);
+//   5. else, when a library exposes every export, its unique unmangled name, else its unique mangled name;
 // and E_INVALIDARG before any engine call otherwise, or when no library exposes every export and the export is not
 // listed, or when two exports come to one name: a name shared by two exports would associate both, with the other's
 // subobjects. An export with one name only goes by it, under the same uniqueness. The listed names of every library
@@ -533,50 +564,83 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
         const bool plain_imported = plain && imported_aliases.count(plain),
                    mangled_imported = mangled && imported_aliases.count(mangled);
         const bool plain_listed = plain_local || plain_imported, mangled_listed = mangled_local || mangled_imported;
+        const bool plain_unique = plain && carriers[plain] == 1, mangled_unique = mangled && carriers[mangled] == 1;
         LPCWSTR chosen = nullptr;
         Identity kind = kAlias;
         bool is_local = false;
-        if (plain_listed && mangled_listed && std::wstring_view(plain) != mangled) {
-            chosen = nullptr;                   // two listed exports in one: ambiguous
+        if (mangled_listed && mangled_unique) {
+            chosen = mangled;
+            is_local = mangled_local;
+        } else if (plain_listed && plain_unique) {
+            chosen = plain;
+            is_local = plain_local;
+        } else if (plain_listed && mangled_unique) {
+            chosen = mangled;
+            kind = kMangled;
+            is_local = plain_local || (!plain_imported && export_all);
         } else if (plain_listed || mangled_listed) {
-            chosen = plain_listed ? plain : mangled;
-            is_local = plain_listed ? plain_local : mangled_local;
+            chosen = nullptr;                   // listed export shares names and cannot be disambiguated
         } else if (!export_all) {
             const bool plain_internal = plain && collection_internal.count(plain),
                        mangled_internal = mangled && collection_internal.count(mangled);
-            if (plain_internal && mangled_internal && std::wstring_view(plain) != mangled) {
-                chosen = nullptr;               // ambiguous internal collection export
-            } else if (plain_internal || mangled_internal) {
-                chosen = plain_internal ? plain : mangled;
+            if (mangled_internal && mangled_unique) {
+                chosen = mangled;
                 is_local = false;
-            } else {
-                log_refusal("CreateStateObject: summary export %zu: not among the exports the libraries list", k);
+            } else if (plain_internal && plain_unique) {
+                chosen = plain;
+                is_local = false;
+            } else if (plain_internal && mangled_unique) {
+                chosen = mangled;
+                kind = kMangled;
+                is_local = false;
+            } else if (!plain_internal && !mangled_internal) {
+                char plain_buf[96], mangled_buf[96];
+                log_refusal(
+                    "CreateStateObject: summary export %zu (plain=%s mangled=%s): not among the exports the "
+                    "libraries list",
+                    k, format_export_name(plain, plain_buf, sizeof(plain_buf)),
+                    format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
                 return E_INVALIDARG;
             }
         } else {
             const bool plain_comp = plain && collection_components.count(plain),
                        mangled_comp = mangled && collection_components.count(mangled);
-            if (plain_comp && mangled_comp && std::wstring_view(plain) != mangled) {
-                chosen = nullptr;
-            } else if (plain_comp || mangled_comp) {
-                chosen = plain_comp ? plain : mangled;
+            if (mangled_comp && mangled_unique) {
+                chosen = mangled;
                 is_local = false;
-            } else if (plain && carriers[plain] == 1) {
+            } else if (plain_comp && plain_unique) {
+                chosen = plain;
+                is_local = false;
+            } else if (plain_comp && mangled_unique) {
+                chosen = mangled;
+                kind = kMangled;
+                is_local = false;
+            } else if (plain_comp || mangled_comp) {
+                chosen = nullptr;
+            } else if (plain_unique) {
                 chosen = plain;
                 kind = kUnmangled;
                 is_local = true;
-            } else if (mangled && carriers[mangled] == 1) {
+            } else if (mangled_unique) {
                 chosen = mangled;
                 kind = kMangled;
                 is_local = true;
             }
         }
         if (!chosen || !taken.insert(chosen).second) {
-            log_refusal("CreateStateObject: summary export %zu: its names are shared with another export", k);
+            char plain_buf[96], mangled_buf[96];
+            log_refusal(
+                "CreateStateObject: summary export %zu (plain=%s mangled=%s): its names are shared with another export",
+                k, format_export_name(plain, plain_buf, sizeof(plain_buf)),
+                format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
             return E_INVALIDARG;
         }
         if ((plain && inherited.count(plain)) || (mangled && inherited.count(mangled))) {
-            log_refusal("CreateStateObject: summary export %zu: named like an export of the parent", k);
+            char plain_buf[96], mangled_buf[96];
+            log_refusal(
+                "CreateStateObject: summary export %zu (plain=%s mangled=%s): named like an export of the parent", k,
+                format_export_name(plain, plain_buf, sizeof(plain_buf)),
+                format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
             return E_INVALIDARG;
         }
         identity[k] = chosen;
