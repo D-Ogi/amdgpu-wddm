@@ -606,6 +606,10 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
     // The engine device's own work graph tier. The engine reports tier 1.0 only in a process where work graphs are
     // on (vkd3d-proton device.c, d3d12_device_supports_workgraphs: the descriptor heap path and the work graph
     // switch), so a device of any other process keeps the state object slot and the caps answer as before.
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
+    c->raytracing = SUCCEEDED(c->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5,
+                                                             sizeof(options5))) &&
+                    options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0;
     D3D12_FEATURE_DATA_D3D12_OPTIONS21 options21{};
     c->work_graphs = SUCCEEDED(c->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS21, &options21,
                                                               sizeof(options21))) &&
@@ -785,7 +789,7 @@ D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS APIENTRY unrecognized_identifier(
     D3D12DDI_HDEVICE device, D3D12DDI_SERIALIZED_DATA_TYPE type,
     const D3D12DDI_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER_0054* identifier) {
     DeviceContext* c = identifier ? resolve(device) : nullptr;
-    if (!c || !c->omm) return D3D12DDI_DRIVER_MATCHING_IDENTIFIER_UNRECOGNIZED;
+    if (!c || !c->raytracing) return D3D12DDI_DRIVER_MATCHING_IDENTIFIER_UNRECOGNIZED;
     return static_cast<D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS>(c->device5->CheckDriverMatchingIdentifier(
         static_cast<D3D12_SERIALIZED_DATA_TYPE>(type),
         reinterpret_cast<const D3D12_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER*>(identifier)));

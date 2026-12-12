@@ -926,14 +926,16 @@ bool valid_inputs(const DeviceContext& c, const DdiInputs& in) noexcept {
     return true;
 }
 
-// The engine writes the three sizes it knows (acceleration_structure.c, write_postbuild_info) and a zero for the
-// tools visualization, which is refused here rather than answered with that zero.
-HRESULT postbuild_type(D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_TYPE type) noexcept {
+// Admits the four DXR postbuild info types: COMPACTED_SIZE, SERIALIZATION, CURRENT_SIZE, and (when the engine
+// supports raytracing) TOOLS_VISUALIZATION.
+HRESULT postbuild_type(const DeviceContext& c,
+                       D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_TYPE type) noexcept {
     switch (type) {
     case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE:
     case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_SERIALIZATION:
     case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_CURRENT_SIZE: return S_OK;
-    case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_TOOLS_VISUALIZATION: return E_NOTIMPL;
+    case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_TOOLS_VISUALIZATION:
+        return c.raytracing ? S_OK : E_NOTIMPL;
     default: return E_INVALIDARG;
     }
 }
@@ -974,7 +976,7 @@ void APIENTRY build_acceleration_structure(D3D12DDI_HCOMMANDLIST h,
         (!args->NumPostbuildInfoDescs || args->pPostbuildInfoDescs)) {
         hr = S_OK;
         for (UINT i = 0; SUCCEEDED(hr) && i < args->NumPostbuildInfoDescs; ++i)
-            hr = postbuild_type(args->pPostbuildInfoDescs[i].InfoType);
+            hr = postbuild_type(*l->h.device, args->pPostbuildInfoDescs[i].InfoType);
     }
     if (refused(l, kSlot, hr) || !args) return;
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
@@ -1030,7 +1032,7 @@ void APIENTRY emit_postbuild_info(D3D12DDI_HCOMMANDLIST h,
     if (!l) return;
     HRESULT hr = E_INVALIDARG;
     if (args && (!args->NumSourceAccelerationStructures || args->pSourceAccelerationStructureData))
-        hr = postbuild_type(args->Desc.InfoType);
+        hr = postbuild_type(*l->h.device, args->Desc.InfoType);
     if (refused(l, kSlot, hr) || !args || !args->NumSourceAccelerationStructures ||
         !args->pSourceAccelerationStructureData)
         return;
@@ -1046,11 +1048,8 @@ void APIENTRY emit_postbuild_info(D3D12DDI_HCOMMANDLIST h,
                in(args->pSourceAccelerationStructureData, sources));
 }
 
-// L62. Clone and compaction always. SERIALIZE and DESERIALIZE only with tier 1.2 in the slots: an engine at tier 1_2
-// serializes and deserializes (acceleration_structure.c, vkd3d_acceleration_structure_copy; command.c for
-// DESERIALIZE) and owns the identifier that D109 then forwards to it. Without it they are refused with E_NOTIMPL
-// (engine-ddi serializes nothing: CheckDriverMatchingIdentifier answers UNRECOGNIZED). The tools visualization is
-// refused with E_NOTIMPL either way.
+// L62. Clone and compaction always. SERIALIZE, DESERIALIZE, and VISUALIZATION_DECODE_FOR_TOOLS whenever the engine
+// supports raytracing (Tier 1.0+, including GFX12 Tier 1.1 where OMM/Tier 1.2 is off).
 void APIENTRY copy_acceleration_structure(D3D12DDI_HCOMMANDLIST h,
                                           const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054* args) {
     constexpr const char* kSlot = "CopyRaytracingAccelerationStructure";
@@ -1063,9 +1062,9 @@ void APIENTRY copy_acceleration_structure(D3D12DDI_HCOMMANDLIST h,
         case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT: hr = S_OK; break;
         case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_SERIALIZE:
         case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_DESERIALIZE:
-            hr = l->h.device->omm ? S_OK : E_NOTIMPL;
+        case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_VISUALIZATION_DECODE_FOR_TOOLS:
+            hr = l->h.device->raytracing ? S_OK : E_NOTIMPL;
             break;
-        case D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_VISUALIZATION_DECODE_FOR_TOOLS: hr = E_NOTIMPL; break;
         default: break;
         }
     }

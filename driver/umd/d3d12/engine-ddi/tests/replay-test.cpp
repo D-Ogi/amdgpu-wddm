@@ -3705,6 +3705,7 @@ int main() {
               "engine (%llu calls)", refused_off, ull(engine_off));
         f.close(off);
 
+        f.context.raytracing = true;
         f.context.omm = true;
         ListBox& a = f.list();
         ListBox& b = f.list();
@@ -3790,13 +3791,68 @@ int main() {
             omm_array(x);
             s.d.array.pOmmHistogram = nullptr;
         });
-        const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 tools{
-            0x920000, 0x930000, D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_VISUALIZATION_DECODE_FOR_TOOLS};
-        g_list.pfnCopyRaytracingAccelerationStructure(r.h, &tools);
+        const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 invalid_mode{
+            0x920000, 0x930000, static_cast<D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE>(99)};
+        g_list.pfnCopyRaytracingAccelerationStructure(r.h, &invalid_mode);
         check(f.shell.list_errors == errors + 8 && r.engine.calls.load() == calls,
               "tier 1.2 on: ALLOW_DATA_ACCESS, a geometry without its linkage or its triangles, an unknown format, "
-              "level 13, an array without a description or without its histogram, and the tools copy are refused "
+              "level 13, an array without a description or without its histogram, and an unknown copy mode are refused "
               "(%u), no engine call", f.shell.list_errors.load() - errors);
+
+        // BD-488: TOOLS_VISUALIZATION postbuild info and VISUALIZATION_DECODE_FOR_TOOLS / SERIALIZE / DESERIALIZE
+        // copies are gated on c->raytracing (independent of c->omm / Tier 1.2, so GFX12 Tier 1.1 works too).
+        {
+            const D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC_0054 tv_desc{
+                0x940000, D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_TOOLS_VISUALIZATION};
+            const D3D12_GPU_VIRTUAL_ADDRESS tv_src = 0x950000;
+            const D3D12DDIARG_EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_0054 emit_tv{tv_desc, 1, &tv_src};
+            const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 copy_tv{
+                0x960000, 0x950000, D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_VISUALIZATION_DECODE_FOR_TOOLS};
+            const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 copy_ser{
+                0x970000, 0x950000, D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_SERIALIZE};
+            const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 copy_deser{
+                0x980000, 0x970000, D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_DESERIALIZE};
+
+            // Tier 1.1 (raytracing = true, omm = false): all four admitted and forwarded to engine.
+            f.context.raytracing = true;
+            f.context.omm = false;
+            const uint32_t err_t11 = f.shell.list_errors.load();
+            const uint64_t call_t11 = r.engine.calls.load();
+            g_list.pfnEmitRaytracingAccelerationStructurePostbuildInfo(r.h, &emit_tv);
+            g_list.pfnCopyRaytracingAccelerationStructure(r.h, &copy_tv);
+            g_list.pfnCopyRaytracingAccelerationStructure(r.h, &copy_ser);
+            g_list.pfnCopyRaytracingAccelerationStructure(r.h, &copy_deser);
+            drain_list(const_cast<CommandListRecord*>(&r.record), Drain::Teardown);
+            check(f.shell.list_errors.load() == err_t11 && r.engine.calls.load() == call_t11 + 4,
+                  "BD-488 tier 1.1 (raytracing=1, omm=0): TOOLS_VISUALIZATION + VISUALIZATION_DECODE_FOR_TOOLS + "
+                  "SERIALIZE + DESERIALIZE admitted (%llu calls)", ull(r.engine.calls.load() - call_t11));
+
+            // Tier 1.2 (raytracing = true, omm = true): also admitted.
+            f.context.omm = true;
+            const uint32_t err_t12 = f.shell.list_errors.load();
+            const uint64_t call_t12 = r.engine.calls.load();
+            g_list.pfnEmitRaytracingAccelerationStructurePostbuildInfo(r.h, &emit_tv);
+            g_list.pfnCopyRaytracingAccelerationStructure(r.h, &copy_tv);
+            drain_list(const_cast<CommandListRecord*>(&r.record), Drain::Teardown);
+            check(f.shell.list_errors.load() == err_t12 && r.engine.calls.load() == call_t12 + 2,
+                  "BD-488 tier 1.2 (raytracing=1, omm=1): TOOLS_VISUALIZATION + VISUALIZATION_DECODE_FOR_TOOLS admitted");
+
+            // Negative control (raytracing = false, omm = false): all four refused with E_NOTIMPL.
+            f.context.raytracing = false;
+            f.context.omm = false;
+            const uint32_t err_no_rt = f.shell.list_errors.load();
+            const uint64_t call_no_rt = r.engine.calls.load();
+            g_list.pfnEmitRaytracingAccelerationStructurePostbuildInfo(r.h, &emit_tv);
+            g_list.pfnCopyRaytracingAccelerationStructure(r.h, &copy_tv);
+            g_list.pfnCopyRaytracingAccelerationStructure(r.h, &copy_ser);
+            g_list.pfnCopyRaytracingAccelerationStructure(r.h, &copy_deser);
+            check(f.shell.list_errors.load() == err_no_rt + 4 && f.shell.list_error.load() == E_NOTIMPL &&
+                      r.engine.calls.load() == call_no_rt,
+                  "BD-488 negative control (raytracing=0): TOOLS_VISUALIZATION + tools/ser/deser copies refused "
+                  "with E_NOTIMPL");
+            f.context.raytracing = true;
+            f.context.omm = true;
+        }
         f.close(r);
         check(!off.engine.unexpected && !a.engine.unexpected && !b.engine.unexpected && !r.engine.unexpected &&
                   !b.engine.crossed && !b.engine.stale && !f.device.unexpected,
@@ -3921,17 +3977,22 @@ int main() {
         }
         f.device.prebuild_log = nullptr;
 
-        // D109.
+        // D109: gated on c->raytracing (not c->omm) so Tier 1.1 (GFX12) and Tier 1.2 both forward to engine.
         D3D12DDI_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER_0054 id{};
         for (size_t k = 0; k < sizeof(id); ++k) reinterpret_cast<uint8_t*>(&id)[k] = static_cast<uint8_t>(k * 7 + 3);
         auto identify = [&](const D3D12DDI_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER_0054* given) {
             return g_core.pfnCheckDriverMatchingIdentifier(
                 f.hdevice, D3D12DDI_SERIALIZED_DATA_RAYTRACING_ACCELERATION_STRUCTURE, given);
         };
+        f.context.raytracing = false;
         f.context.omm = false;
         const D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS off_answer = identify(&id);
         check(off_answer == D3D12DDI_DRIVER_MATCHING_IDENTIFIER_UNRECOGNIZED && f.device.identifiers == 0,
-              "D109 tier 1.2 off: UNRECOGNIZED (%d), no engine call", static_cast<int>(off_answer));
+              "D109 raytracing off: UNRECOGNIZED (%d), no engine call", static_cast<int>(off_answer));
+        f.context.raytracing = true;
+        f.context.omm = false;
+        f.device.identifier_answer = D3D12_DRIVER_MATCHING_IDENTIFIER_COMPATIBLE_WITH_DEVICE;
+        const D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS t11_compatible = identify(&id);
         f.context.omm = true;
         f.device.identifier_answer = D3D12_DRIVER_MATCHING_IDENTIFIER_COMPATIBLE_WITH_DEVICE;
         const D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS compatible = identify(&id);
@@ -3940,12 +4001,13 @@ int main() {
         const bool given = f.device.identifier_type == D3D12_SERIALIZED_DATA_RAYTRACING_ACCELERATION_STRUCTURE &&
                            std::memcmp(&f.device.identifier, &id, sizeof(id)) == 0;
         const D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS none = identify(nullptr);
-        check(compatible == D3D12DDI_DRIVER_MATCHING_IDENTIFIER_COMPATIBLE_WITH_DEVICE &&
+        check(t11_compatible == D3D12DDI_DRIVER_MATCHING_IDENTIFIER_COMPATIBLE_WITH_DEVICE &&
+                  compatible == D3D12DDI_DRIVER_MATCHING_IDENTIFIER_COMPATIBLE_WITH_DEVICE &&
                   incompatible == D3D12DDI_DRIVER_MATCHING_IDENTIFIER_INCOMPATIBLE_VERSION && given &&
-                  none == D3D12DDI_DRIVER_MATCHING_IDENTIFIER_UNRECOGNIZED && f.device.identifiers == 2,
-              "D109 tier 1.2 on: the engine's answer (%d, %d) for the type and identifier given, UNRECOGNIZED (%d) "
-              "for no identifier without an engine call", static_cast<int>(compatible), static_cast<int>(incompatible),
-              static_cast<int>(none));
+                  none == D3D12DDI_DRIVER_MATCHING_IDENTIFIER_UNRECOGNIZED && f.device.identifiers == 3,
+              "D109 raytracing on (Tier 1.1 & 1.2): the engine's answer (%d, %d, %d) for the type and identifier "
+              "given, UNRECOGNIZED (%d) for no identifier without an engine call", static_cast<int>(t11_compatible),
+              static_cast<int>(compatible), static_cast<int>(incompatible), static_cast<int>(none));
 
         // D106: a pipeline whose one subobject is its configuration (the _0075 layout), which reaches the engine as a
         // RAYTRACING_PIPELINE_CONFIG1.

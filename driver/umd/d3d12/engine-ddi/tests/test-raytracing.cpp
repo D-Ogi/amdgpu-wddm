@@ -420,10 +420,10 @@ void test_raytracing(Env& env) {
     t.pfnResetCommandList(rec.hlist(), &reset);
     refused("postbuild info with no argument", E_INVALIDARG,
             [&] { t.pfnEmitRaytracingAccelerationStructurePostbuildInfo(rec.hlist(), nullptr); });
-    const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 serialize{
-        clone_va, blas_va, D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_SERIALIZE};
-    refused("a serializing copy (engine-ddi serializes nothing)", E_NOTIMPL,
-            [&] { t.pfnCopyRaytracingAccelerationStructure(rec.hlist(), &serialize); });
+    const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 invalid_copy{
+        clone_va, blas_va, static_cast<D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE>(99)};
+    refused("an unknown copy mode", E_INVALIDARG,
+            [&] { t.pfnCopyRaytracingAccelerationStructure(rec.hlist(), &invalid_copy); });
     t.pfnCloseCommandList(rec.hlist());
     {
         const uint32_t before = device.shell.device_errors;

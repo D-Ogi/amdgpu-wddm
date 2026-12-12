@@ -278,6 +278,10 @@ public:
     BC250_VKD3D_ENGINE_FUNCS funcs{};
     uint32_t ddi_interface = 0;
     uint32_t ddi_version = 0;
+    // Engine device reports D3D12_FEATURE_D3D12_OPTIONS5::RaytracingTier >= D3D12_RAYTRACING_TIER_1_0 at
+    // create_device_context: admits SERIALIZE, DESERIALIZE, TOOLS_VISUALIZATION postbuild info,
+    // VISUALIZATION_DECODE_FOR_TOOLS copy, and CheckDriverMatchingIdentifier independently of Tier 1.2 OMMs.
+    bool raytracing = false;
     // set_raytracing_tier12_commands turned tier 1.2 on and the engine device's own raytracing tier is 1_2: the
     // acceleration structure slots read opacity micromap inputs and the state object slot admits
     // ALLOW_OPACITY_MICROMAPS. False until set_raytracing_tier12_commands.
