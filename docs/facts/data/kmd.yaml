@@ -2216,3 +2216,13 @@ facts:
     evidence: "[Early restart arms](../evidence/windows/2026-11-12-early-restart-marks/README.md)"
     edges:
       - {"type": "uses", "to": "M961"}
+  - id: M982
+    status: MEASURED
+    date: "2026-12-11"
+    claim: "On unit A (Windows 11 25H2 build 26200, releases 0.7.216.116-tester.39v4 and 0.7.216.117-tester.39v5), Nagi EFI (`bc250-stage.efi`) and the signed Custom Kernel Signers (CKS) policy load `bc250kmd.sys` with Secure Boot on and Windows Test Mode off, while the packaged TPM 2.0 runtime servicer (`tpmserv.sys` and `Bc250TpmCore`) reports `TpmPresent = True` and `TpmReady = True`"
+    status_text: "MEASURED (unit A, Windows 11 26200, release verify exit 0)"
+    detail: "First-time CKS setup on an existing Windows 11 install requires one Reset this PC after placing the signed policy on the EFI System Partition so Windows trusts the custom signing certificate under Secure Boot. Subsequent release upgrades preserve CKS trust with no reset. Release verify passes with D3D12 FL 12_1, Vulkan 1.4 x64 and x86, OpenGL 4.6 ICD and H.264 encoder MFT active"
+    evidence: "[tester.39v5 release notes](testing/release-notes/0.7.216.117-tester.39v5.md), [tester.39v4 release notes](testing/release-notes/0.7.216.116-tester.39v4.md)"
+    edges:
+      - {"type": "uses", "to": "M870"}
+      - {"type": "uses", "to": "M974"}

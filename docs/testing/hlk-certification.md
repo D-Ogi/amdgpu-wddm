@@ -188,6 +188,57 @@ Two log items are not driver defects:
 The highest CPU temperature (Tctl) was 86.25 C, 18 s after a client restart by HLK. The KMD thermal policy then limited
 the GPU clock to 800 MHz, and the guard did not stop the client. Later jobs start only when Tctl is below 70 C.
 
+## Attestation campaign status, 2026-12-12
+
+The attestation campaign runs on Windows 11, version 25H2 (build 26200) on one ASRock BC-250 with HLK `10.1.26100.8328`.
+The active release package is `0.7.216.117-tester.39v5` (Windows driver version `40.7.216.117`).
+HLK selects 1,422 tests for the adapter from the official 25H2 compatibility playlist.
+
+Route and feature policy for this campaign:
+
+- `cks` route (1,386 tests): Secure Boot on with Custom Kernel Signers and Windows Test Mode off. This route is the
+  active campaign target.
+- `testsign` route (36 tests): deferred for later. In an earlier `tester.39` run, 33 of those 36 tests passed and 3 have
+  not run yet.
+- Output protection (6 `OPM` and `HDCP` tests under Video): excluded for attestation by deselecting
+  `Device.Graphics.WDDM.DisplayRender.OutputProtection`.
+
+The table below combines the active `0.7.216.117-tester.39v5` project with earlier release passes from the `tester.39`
+series (`tester.39`, `39v3`, `39v4` and `39v5`, snapshot `2026-12-12`). Earlier failures are not carried over into the
+failed column and stay in `Not run` until rerun on `39v5` or a later release.
+
+| Area | Total | Passed (`tester.39` series) | Failed on `39v5` | Deferred | Not run |
+| --- | --- | --- | --- | --- | --- |
+| Kernel, WDDM and DXGI | 281 | 110 | 0 | 21 | 150 |
+| D3D12 | 576 | 84 | 14 | 0 | 478 |
+| D3D11 | 103 | 7 | 0 | 0 | 96 |
+| Direct2D | 176 | 7 | 0 | 0 | 169 |
+| Video | 26 | 4 | 0 | 15 | 7 |
+| Legacy DX9 and other | 260 | 55 | 0 | 7 | 198 |
+| **Total** | **1,422** | **267** | **14** | **43** | **1,098** |
+
+Status of shipped `39v5` results against development branches:
+
+- **Shipped in `0.7.216.117-tester.39v5`**: 267 tests have passed across the `tester.39` release series (234 on `cks`
+  and 33 on `testsign`), with 54 passed on final `39v5` release bytes so far. Those 54 final-byte passes cover
+  `TestFlipModes`, `WGF11 Async`, `WGF11 Blend`, `WGF11 Input Assembler`, `WGF11 Precision`, `WGF11 Tessellation`
+  (Microsoft errata `306820`), `WGF11 Vertex Shader`, `WGF11 Viewports`, 44 DXIL `SM 6.2` and `Wave` suites,
+  `D3D12 - Raytracing Barriers` (errata `310537` and `321941`) and `D3D12 - Raytracing Barycentric`. Earlier
+  `tester.39` passes on identical D3D12 UMD bytes include `WGF11 Clipping`, `WGF11 Compute Shader`,
+  `WGF11 Compute Shader - PSO Cache` and `D3D12 - Allocation Info` (errata `310537` and `321941`).
+- **Fixed on development branches (awaiting the next tester release)**: 7 of the 14 failing `39v5` D3D12 suites pass on
+  swapped development builds on hardware (`WGF11 Fill Rules`, `WGF11 Multisample`, `WGF11 Rasterizer`,
+  `WGF11 Render Targets`, `WGF11 Streamout` and `WGF11 Resource Access` pass raw, and `WGF11 TiledResources` passes
+  final with 0 unfiltered failures and 20 Microsoft errata `4925` `CopyTiles` cases). Two more suites have partial fixes
+  on development branches (`WGF11 Filter` clears 1,949 or more failures with 84 mipmapped depth-stencil cases left, and
+  `WGF11 Shader 5x` with its `PSO Cache` twin clears the compiler crash and 194 pipeline failures). Four D3D12
+  raytracing suites (`D3D12 - Raytracing`, `Raytracing Any Hit Tests`, `Raytracing Command List State` and
+  `Raytracing DXR 1.1 Followup`) are in active fix work.
+- **Admission rule**: development-build passes do not count as HLK admission results. Each fixed suite must pass again
+  on final release bytes in the next package.
+- **Deferred (43)**: 19 jobs need special configuration, 11 are manual tests, 11 XVP jobs need supplemental media, 1 is
+  an OS-setup job and 1 multihead job is out of scope for the single-output BC-250.
+
 ## Blockers from the documentation
 
 Review date: 2026-10-13, with the G1 row updated on 2026-11-05. The first HLK results above supersede the setup

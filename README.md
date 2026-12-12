@@ -14,16 +14,19 @@ Nagi is an open Windows driver for AMD GPUs. It is built first and hardware-veri
 Skillfish APU, gfx1013), with a multi-GPU architecture expanding to PlayStation 5 (AMD Oberon) and newer AMD GPUs. The
 Windows desktop, Direct3D 12, Direct3D 11 and Vulkan games run on the GPU of the board. Inside, the kernel driver uses
 AMD's own amdgpu code, and Mesa RADV, DXVK and vkd3d-proton work behind the standard Windows runtimes. The driver is
-experimental and has a test signature. Not affiliated with or endorsed by AMD, ASRock, Sony or Microsoft.
+experimental and uses a custom signing certificate trusted through Custom Kernel Signers, not a WHQL signature. Not
+affiliated with or endorsed by AMD, ASRock, Sony or Microsoft.
 
 <img src="docs/media/control-app.webp" width="860" alt="The control application: Home with the guide character Nagi, the clock and fan pages, the ray tracing benchmark, and the languages">
 
 ## Install
 
-You need an ASRock BC-250 with Windows 11 Pro or Enterprise (24H2 or newer, x64) and an internet connection.
+You need an ASRock BC-250 with Windows 11 Pro or Enterprise (24H2 or newer, x64, tested on 24H2, 25H2 build `26200` and
+build `26300`) and an internet connection.
 
-Nagi uses **Nagi EFI**, **Secure Boot**, **Custom Kernel Signers (CKS)** and **TPM 2.0** (no Windows Test Mode).
-Windows Test Mode is no longer supported.
+The latest release is `v0.7.216.117-tester.39v5` (Windows reports driver version `40.7.216.117`). Nagi uses
+**Nagi EFI**, **Secure Boot**, **Custom Kernel Signers (CKS)** and **TPM 2.0** (no Windows Test Mode). Windows Test
+Mode is no longer supported.
 
 1. Install Windows 11 Pro or Enterprise (24H2 or newer, x64).
 2. Download and run the setup program from the [latest release](https://github.com/D-Ogi/amdgpu-wddm/releases/latest).
@@ -34,6 +37,10 @@ Windows Test Mode is no longer supported.
    Control App shows the driver, the clocks, the temperature and the fan. If setup stops after the reset with
    `state prepare failed (exit 13)`, open a command prompt as administrator, run `sc delete bc250kmd`, and run setup
    again.
+
+An experimental preview of the Nagi USB Windows 11 builder is also in Nagi Control App ("Driver > Create Nagi Windows
+11 USB") and `New-NagiUsb.ps1`. It pre-stages Nagi EFI and the CKS policy from your own official Microsoft ISO so a
+clean install needs no "Reset this PC". Host tests pass, and live blank-drive WinPE boot is still pending.
 
 Updates on a PC that already completed CKS and "Reset this PC" need no reset: open Nagi Control App and select
 "Install update", or run the setup program directly. The installer stops on a computer that is not a BC-250 and changes
@@ -52,17 +59,21 @@ and attach the support file that the installer or the control app makes.
 
 <!-- /status-map -->
 
+The table below describes what ships in `v0.7.216.117-tester.39v5`. Unreleased fixes verified on development branches
+are listed separately under [HLK attestation status](#hlk-attestation-status).
+
 | Area | Works | Not yet |
 |---|---|---|
-| Desktop | DWM composes on the GPU, also on the sign-in screen. WDDM 2.9 with overlay planes. Hardware acceleration for supported GDI drawing operations. DisplayPort, and HDMI through a passive adapter | Modes above 300 MHz pixel clock (144 Hz and more at 1440p). A GPU hang that the driver cannot reset on one queue still stops Windows. Resume from hibernation |
-| Direct3D 12 | System runtime, feature level 12_1. The Windows 11 23H2 runtime gets shader model 6.6 and DXR 1.1. The Witcher 3 Remaster with ray tracing. FSR 4 in games that include it | Conformance suites |
+| Desktop | DWM composes on the GPU through the WDDM 2.9 DXVK driver by default with smooth drop shadows. It falls back to hosted Zink and then CPU. Single-plane scaled MPO3 immediate flips, hardware GDI acceleration, DisplayPort and passive-adapter HDMI | Modes above 300 MHz pixel clock (144 Hz and more at 1440p). Cold boot with the monitor off or asleep (`BD-341`). A GPU hang that the driver cannot reset on one queue still stops Windows. Resume from hibernation |
+| Direct3D 12 | System runtime, feature level 12_1. The Windows 11 23H2 runtime gets shader model 6.6 and DXR 1.1. The Witcher 3 Remaster with ray tracing. FSR 4 in games that include it | Full HLK conformance (campaign active on 25H2, see below) |
 | Direct3D 12 with Agility SDK 1.619 / 1.721 | Shader model 6.9, shader execution reordering and DXR 1.2 with opacity micromaps. Mesh and amplification shaders, work graphs tier 1.0, enhanced barriers. Partial graphics programs (driver interface 0122) | Full conformance. Work graphs in 32-bit programs, measured |
-| Direct3D 11 | System runtime, feature level 12_1. Direct3D 10.0 and 10.1 programs also run on the GPU | - |
-| Direct3D 9 | D3D9On12 of Windows on our Direct3D 12 driver, for 64-bit and 32-bit programs | - |
-| Vulkan | Mesa RADV with ray tracing. Quake II RTX path-traces | Full conformance (CTS) run |
+| Direct3D 11 | System runtime, feature level 12_1. Direct3D 10.0 and 10.1 programs also run on the GPU | Full HLK D3D11 pass (campaign active) |
+| Direct3D 9 | D3D9On12 of Windows on our Direct3D 12 driver, for 64-bit and 32-bit programs | DXVA-HD video processing over D3D9On12 |
+| Vulkan | Vulkan 1.4 through Mesa RADV with ray tracing. Quake II RTX path-traces | Full conformance (CTS) run |
 | OpenGL | OpenGL 4.6 on the GPU for 64-bit programs, through Zink | 32-bit programs (they get the software OpenGL of Windows) |
 | Compute | Separate Vulkan and Direct3D 12 compute queues. Vulkan compute (llama.cpp). A HIP runtime of our own (llama.cpp, experimental PyTorch). OpenCL through Microsoft's Compatibility Pack | Full HIP compatibility |
-| Video | H.264 encoding through Media Foundation | Recording by a standard Windows application, measured |
+| Video | H.264 encoding through Media Foundation (MFT) | Hardware video decoding (VCN decode is not enabled). Recording by a standard Windows application, measured |
+| Platform and security | Nagi EFI stage with Secure Boot, Custom Kernel Signers (CKS) and Windows TPM 2.0 servicer (no Test Mode). UEFI boot order controls in Nagi Control App | WHQL signing. Live blank-drive test of the Nagi USB Windows 11 installer preview |
 | AMD application interfaces | ADL for 64-bit and 32-bit programs that use AMD AGS: adapter, memory, driver and screen information | Other AMD software features |
 | Clocks and cooling | Automatic GPU clock up to 2000 MHz, fan control, unlock of all 40 compute units, a processor temperature limit | - |
 | Other AMD GPUs | Multi-GPU device profiles and PlayStation 5 (AMD Oberon) kernel and HDMI bridge support are host-tested on development branches. Capability-driven DirectX 12 Ultimate (feature level 12_2, VRS Tier 2, Sampler Feedback) is also ready there | Landing the multi-GPU branches onto main, hardware bring-up on a PlayStation 5, and bring-up on discrete RDNA 2+ AMD GPUs. Released packages install only on an ASRock BC-250 today |
@@ -72,6 +83,41 @@ Each change takes effect after a restart. The driver starts with 24 compute unit
 
 Each measured result and its evidence: [facts](docs/facts.md). The milestone criteria and their state:
 [reconciliation](docs/m15-reconciliation.md). The changes of each release: [release notes](docs/testing/release-notes/).
+
+## HLK attestation status
+
+We run the official Windows 11 25H2 (build `26200`) HLK compatibility playlist (`1,422` tests selected for the BC-250
+adapter) on the `cks` route (Secure Boot on with Custom Kernel Signers, `1,386` tests). The `testsign` route (`36`
+tests, `33` passed earlier and `3` not run) is deferred for later. Output protection (`OPM` and `HDCP`, `6` tests) is
+deselected for attestation. Snapshot date: `2026-12-12`.
+
+| Area | Total | Passed (`tester.39` series) | Failed on `39v5` | Deferred | Not run |
+|---|---|---|---|---|---|
+| Kernel, WDDM and DXGI | 281 | 110 | 0 | 21 | 150 |
+| D3D12 | 576 | 84 | 14 | 0 | 478 |
+| D3D11 | 103 | 7 | 0 | 0 | 96 |
+| Direct2D | 176 | 7 | 0 | 0 | 169 |
+| Video | 26 | 4 | 0 | 15 | 7 |
+| Legacy DX9 and other | 260 | 55 | 0 | 7 | 198 |
+| **Total** | **1,422** | **267** | **14** | **43** | **1,098** |
+
+- **Shipped in `v0.7.216.117-tester.39v5`**: `267` tests have passed across the `tester.39` release series (`234` on
+  `cks` and `33` on `testsign`), including `54` passes on final `39v5` release bytes so far. Those `54` final-byte
+  passes cover `TestFlipModes`, `WGF11 Async`, `WGF11 Blend`, `WGF11 Input Assembler`, `WGF11 Precision`,
+  `WGF11 Tessellation` (errata `306820`), `WGF11 Vertex Shader`, `WGF11 Viewports`, `44` DXIL `SM 6.2` and `Wave`
+  suites, `D3D12 - Raytracing Barriers` (errata `310537` and `321941`) and `D3D12 - Raytracing Barycentric`. Earlier
+  `tester.39` passes on identical D3D12 UMD bytes include `WGF11 Clipping`, `WGF11 Compute Shader`,
+  `WGF11 Compute Shader - PSO Cache` and `D3D12 - Allocation Info`. `14` D3D12 tests failed on shipped `39v5` bytes.
+- **Verified on development branches (awaiting the next tester release)**: `7` of those `14` D3D12 suites now pass on
+  hardware development builds (`WGF11 Fill Rules`, `WGF11 Multisample`, `WGF11 Rasterizer`, `WGF11 Render Targets`,
+  `WGF11 Streamout` and `WGF11 Resource Access` pass raw, and `WGF11 TiledResources` passes final with `0` unfiltered
+  failures and `20` Microsoft errata `4925` cases). `WGF11 Filter` clears `1,949` or more failures (`84` mipmapped
+  depth-stencil cases remain), and `WGF11 Shader 5x` clears its compiler crash and `194` pipeline failures. Four D3D12
+  raytracing suites are under active fix work. Development-build passes do not count as HLK admission results until
+  rerun on final release bytes.
+- **Deferred (`43`) and not run (`1,098`)**: `43` jobs are manual, require special configuration or supplemental media,
+  or require two monitors. `Not run` includes the `6` deselected `OPM` and `HDCP` tests and earlier failures waiting for
+  a rerun on `39v5` or later. Full route details and history: [HLK certification plan and status](docs/testing/hlk-certification.md).
 
 ## For developers
 

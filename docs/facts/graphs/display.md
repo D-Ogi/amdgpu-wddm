@@ -199,9 +199,12 @@ flowchart LR
   M710["M710"]
   M719["M719"]
   M720["M720"]
+  M771["M771"]
   M898["M898"]
   M901["M901"]
   M916["M916"]
+  M981["M981"]
+  M983["M983<br/>d3d"]
   M68 --> M67
   M202 --> M190
   M408 --> M407
@@ -216,8 +219,10 @@ flowchart LR
   M720 --> M719
   M901 --> M119
   M916 --> M898
+  M981 --> M771
   M586 --> M585
+  M983 --> M981
   classDef other stroke-dasharray:4 3
-  class M67,M190,M575,M586 other
+  class M67,M190,M575,M586,M983 other
 ```
 

@@ -1131,3 +1131,12 @@ facts:
     status_text: "HYPOTHESIS (static reading of dxgkrnl 10.0.26100.9974 and featurecheck.dll 10.0.26100.8328 with public symbols, development PC; dxgmms2 not read, no lab run of this driver with the bit)"
     detail: "All 45 accesses of the stored caps (`DXGADAPTER+0x9d4`) were read; no other reader of bit 4 exists. `DXGKARG_CREATEALLOCATION` carries no cross-adapter flag, so the describe call is the one place where the kernel driver learns that an allocation is cross-adapter. In D3D12 tier 1 is a buffer placed in a `SHARED|SHARED_CROSS_ADAPTER` heap: the debug layer on a tier 1 driver of another vendor refuses a committed cross-adapter buffer (TEXTURE2D only, which needs row-major, tier 2). The same driver passes every step of the cross-adapter probe. The driver answers the describe call from `cross_adapter.h`. The lab check is the probe and the HLK job on the next build, and the `describe allocation` summary line, whose cross-adapter count stays 0 on the desktop and in games"
     evidence: "[Cross-adapter tier 1 reading](../evidence/windows/2026-11-25-cross-adapter-tier1/README.txt)"
+  - id: M981
+    status: MEASURED
+    date: "2026-12-11"
+    claim: "On unit A (Windows 11 25H2 build 26200, release 0.7.216.117-tester.39v5, KMD 40.7.216.117), DWM composes on the GPU through the WDDM 2.9 DXVK D3D11 driver by default with smooth drop shadows, single-plane scaled MPO3 passes HLK TestFlipModes on final release bytes, and opting out to hosted Zink (`DwmUseDxvk = 0`) suppresses SupportMultiPlaneOverlay cleanly"
+    status_text: "MEASURED (unit A, Windows 11 26200, Secure Boot and CKS on)"
+    detail: "Default desktop composition loads `bc250d3d_router.dll`, `amdgpu_wddm_d3d11.dll`, `amdgpu_wddm_dxvk.dll` and `amdgpu_wddm_radv_d3d11.dll` with zero `bc250d3d_zink.dll` load. DCN 2.01 single-plane scaled MPO3 (`ScaledPlane0 = PROVEN`) passes HLK `TestFlipModes` (`3612c39c`, result 4339) on final 39v5 release bytes. Setting `DesktopRouter\\DwmUseDxvk = 0` and `Services\\bc250kmd\\Parameters\\DwmUseDxvk = 0` falls back to hosted Zink with MPO suppressed and non-black desktop output"
+    evidence: "[tester.39v5 release notes](testing/release-notes/0.7.216.117-tester.39v5.md), [tester.39v4 release notes](testing/release-notes/0.7.216.116-tester.39v4.md)"
+    edges:
+      - {"type": "uses", "to": "M771"}

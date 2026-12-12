@@ -100,7 +100,6 @@ flowchart LR
   M19["M19"]
   M24["M24<br/>linux"]
   M25["M25"]
-  M30["M30"]
   M33["M33"]
   M34["M34"]
   M36["M36"]
@@ -112,11 +111,8 @@ flowchart LR
   M48["M48<br/>linux"]
   M54["M54<br/>linux"]
   M55["M55<br/>linux"]
-  M57["M57"]
   M58["M58"]
   M59["M59"]
-  M60["M60"]
-  M81["M81<br/>kmd"]
   M776["M776<br/>games"]
   M785["M785"]
   M789["M789"]
@@ -148,7 +144,12 @@ flowchart LR
   M964["M964<br/>kmd"]
   M971["M971"]
   M972["M972"]
+  M973["M973"]
+  M974["M974"]
   M977["M977"]
+  M978["M978"]
+  M979["M979"]
+  M982["M982<br/>kmd"]
   M3 --> M4
   M18 --> M4
   M18 --> M5
@@ -190,15 +191,16 @@ flowchart LR
   M962 --> M961
   M971 --> M47
   M972 --> M971
+  M974 --> M973
   M977 --> M4
+  M978 --> M973
+  M979 --> M978
   M37 --> M33
   M37 --> M39
-  M81 --> M30
-  M81 --> M57
-  M81 --> M60
   M833 --> M817
   M963 --> M961
   M964 --> M961
+  M982 --> M974
   M928 --> M865
   M24 --> M25
   M41 --> M25
@@ -206,7 +208,7 @@ flowchart LR
   M55 --> M44
   M805 --> M47
   classDef other stroke-dasharray:4 3
-  class M5,M24,M37,M41,M48,M54,M55,M81,M776,M805,M833,M847,M867,M871,M928,M963,M964 other
+  class M5,M24,M37,M41,M48,M54,M55,M776,M805,M833,M847,M867,M871,M928,M963,M964,M982 other
 ```
 
 ### Part 2
@@ -220,6 +222,7 @@ flowchart LR
   M20["M20"]
   M21["M21"]
   M22["M22"]
+  M30["M30"]
   M31["M31"]
   M35["M35"]
   M40["M40<br/>linux"]
@@ -227,7 +230,10 @@ flowchart LR
   M46["M46<br/>linux"]
   M52["M52"]
   M53["M53<br/>linux"]
+  M57["M57"]
+  M60["M60"]
   M79["M79"]
+  M81["M81<br/>kmd"]
   M85["M85<br/>display"]
   M95["M95"]
   M106["M106<br/>display"]
@@ -261,10 +267,6 @@ flowchart LR
   M959["M959<br/>kmd"]
   M967["M967"]
   M968["M968<br/>tooling"]
-  M973["M973"]
-  M974["M974"]
-  M978["M978"]
-  M979["M979"]
   M2 --> M1
   M35 --> M333
   M43 --> M40
@@ -286,9 +288,9 @@ flowchart LR
   M936 --> M17
   M937 --> M17
   M967 --> M968
-  M974 --> M973
-  M978 --> M973
-  M979 --> M978
+  M81 --> M30
+  M81 --> M57
+  M81 --> M60
   M894 --> M896
   M914 --> M31
   M959 --> M938
@@ -298,6 +300,6 @@ flowchart LR
   M118 --> M31
   M816 --> M52
   classDef other stroke-dasharray:4 3
-  class M17,M40,M46,M53,M85,M106,M117,M118,M333,M348,M801,M816,M822,M887,M894,M914,M959,M968 other
+  class M17,M40,M46,M53,M81,M85,M106,M117,M118,M333,M348,M801,M816,M822,M887,M894,M914,M959,M968 other
 ```
 
