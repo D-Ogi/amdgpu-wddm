@@ -44,6 +44,7 @@
 //      rule, only that bit, only on an answer with support bits.
 #include "internal.h"
 #include "replay.h"
+#include "../../../contract/bc250_shared_resource_alloc.h"
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -2257,6 +2258,144 @@ BOOL APIENTRY overlay_rule(void* shell, DXGI_FORMAT format) {
     g_overlay.last = format;
     return format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_R10G10B10A2_UNORM;
 }
+
+struct DepthEngineLayoutHarness {
+    struct OwnedThing final : IUnknown {
+        std::atomic<ULONG> refs{1};
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** out) override {
+            if (out) *out = nullptr;
+            return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+        ULONG STDMETHODCALLTYPE Release() override {
+            const ULONG n = --refs;
+            if (!n) delete this;
+            return n;
+        }
+    };
+
+    uint64_t next_va = 0x20000000ull;
+    uint32_t alloc_calls = 0, adopt_calls = 0, free_calls = 0;
+    uint32_t last_alloc_flags = 0, last_el_bytes = 0;
+    BC250_SHARED_RESOURCE last_s26r{};
+    DXGI_FORMAT last_query_fmt = DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT last_place_fmt = DXGI_FORMAT_UNKNOWN;
+    uint32_t query_calls = 0, place_calls = 0;
+
+    static HRESULT APIENTRY query_linear(void* /*dev*/, const D3D12_RESOURCE_DESC1* desc,
+                                         BC250_VKD3D_LINEAR_IMAGE_INFO* info,
+                                         BC250_VKD3D_LINEAR_IMAGE_CREATE* create, UINT32 count,
+                                         BC250_VKD3D_SUBRESOURCE_LAYOUT* layouts) noexcept {
+        if (!s_active || !desc || !info || !create || !layouts) return E_INVALIDARG;
+        ++s_active->query_calls;
+        s_active->last_query_fmt = desc->Format;
+        uint32_t vk_fmt = 0, bpp = 0;
+        if (desc->Format == DXGI_FORMAT_R32_FLOAT) {
+            vk_fmt = 100u; // VK_FORMAT_R32_SFLOAT
+            bpp = 4u;
+        } else if (desc->Format == DXGI_FORMAT_R16_UNORM) {
+            vk_fmt = 70u; // VK_FORMAT_R16_UNORM
+            bpp = 2u;
+        } else {
+            return E_NOTIMPL;
+        }
+        const uint32_t mips = desc->MipLevels ? desc->MipLevels : 1u;
+        const uint32_t layers = desc->DepthOrArraySize ? desc->DepthOrArraySize : 1u;
+        if (count != mips * layers) return E_INVALIDARG;
+        uint64_t off = 0;
+        for (uint32_t layer = 0; layer < layers; ++layer) {
+            for (uint32_t mip = 0; mip < mips; ++mip) {
+                const uint32_t w = static_cast<uint32_t>(std::max<UINT64>(1ull, desc->Width >> mip));
+                const uint32_t h = std::max<uint32_t>(1u, desc->Height >> mip);
+                const uint64_t row = (uint64_t{w} * bpp + 255ull) & ~255ull;
+                const uint64_t sz = row * h;
+                auto& l = layouts[layer * mips + mip];
+                l.Offset = off;
+                l.Size = sz;
+                l.RowPitch = row;
+                l.ArrayPitch = sz;
+                l.DepthPitch = sz;
+                off += sz;
+            }
+        }
+        info->Offset = 0;
+        info->RowPitch = layouts[0].RowPitch;
+        info->LayoutSize = off;
+        info->MemorySize = (off + 4095ull) & ~4095ull;
+        info->MemoryAlignment = 4096ull;
+        info->MemoryTypeBits = 0x1u;
+        create->CreateFlags = 0;
+        create->CreateUsage = 0x3u;
+        create->VkFormat = vk_fmt;
+        return S_OK;
+    }
+    static HRESULT APIENTRY place_linear(void* dev, void* /*heap*/, UINT64 /*offset*/,
+                                         const D3D12_RESOURCE_DESC1* desc, UINT32 /*state*/,
+                                         const D3D12_CLEAR_VALUE* /*clear*/, REFIID /*riid*/, void** out,
+                                         BC250_VKD3D_LINEAR_IMAGE_INFO* info,
+                                         BC250_VKD3D_LINEAR_IMAGE_CREATE* create, UINT32 count,
+                                         BC250_VKD3D_SUBRESOURCE_LAYOUT* layouts) noexcept {
+        if (!s_active || !desc || !out) return E_INVALIDARG;
+        ++s_active->place_calls;
+        s_active->last_place_fmt = desc->Format;
+        const HRESULT hr = query_linear(dev, desc, info, create, count, layouts);
+        if (FAILED(hr)) return hr;
+        auto* obj = new (std::nothrow) OwnedThing();
+        if (!obj) return E_OUTOFMEMORY;
+        *out = obj;
+        return S_OK;
+    }
+    static HRESULT APIENTRY heap_from_mem(void* /*dev*/, const BC250_VKD3D_IMPORTED_MEMORY* /*mem*/,
+                                          const D3D12_HEAP_DESC* /*hd*/, REFIID /*riid*/, void** out) noexcept {
+        if (!out) return E_INVALIDARG;
+        auto* obj = new (std::nothrow) OwnedThing();
+        if (!obj) return E_OUTOFMEMORY;
+        *out = obj;
+        return S_OK;
+    }
+    static HRESULT APIENTRY alloc_mem(void* /*shell*/, const MemoryRequest* req, ImportedMemory* mem) noexcept {
+        auto* h = s_active;
+        if (!h) return E_UNEXPECTED;
+        ++h->alloc_calls;
+        h->last_alloc_flags = req->flags;
+        h->last_el_bytes = req->engine_layout_bytes;
+        h->last_s26r = BC250_SHARED_RESOURCE{};
+        if (req->engine_layout_record && req->engine_layout_bytes == sizeof(BC250_SHARED_RESOURCE))
+            std::memcpy(&h->last_s26r, req->engine_layout_record, sizeof(BC250_SHARED_RESOURCE));
+        const uint64_t align = std::max<uint64_t>(4096ull, req->alignment);
+        h->next_va = (h->next_va + align - 1ull) & ~(align - 1ull);
+        *mem = ImportedMemory{};
+        mem->size = sizeof(*mem);
+        mem->byte_size = req->byte_size;
+        mem->memory_type_index = 0;
+        mem->gpu_va = h->next_va;
+        mem->allocation = 0x100u + h->alloc_calls;
+        mem->memory = reinterpret_cast<VkDeviceMemory>(static_cast<uintptr_t>(0x100u + h->alloc_calls));
+        h->next_va += req->byte_size + 65536ull;
+        return S_OK;
+    }
+    static HRESULT APIENTRY adopt_mem(void* /*shell*/, const AdoptRequest* req, ImportedMemory* mem) noexcept {
+        auto* h = s_active;
+        if (!h) return E_UNEXPECTED;
+        ++h->adopt_calls;
+        const uint64_t align = std::max<uint64_t>(4096ull, req->alignment);
+        h->next_va = (h->next_va + align - 1ull) & ~(align - 1ull);
+        *mem = ImportedMemory{};
+        mem->size = sizeof(*mem);
+        mem->byte_size = req->byte_size;
+        mem->memory_type_index = 0;
+        mem->gpu_va = h->next_va;
+        mem->allocation = req->allocation;
+        mem->memory = reinterpret_cast<VkDeviceMemory>(static_cast<uintptr_t>(0x200u + h->adopt_calls));
+        h->next_va += req->byte_size + 65536ull;
+        return S_OK;
+    }
+    static HRESULT APIENTRY free_mem(void* /*shell*/, const ImportedMemory* /*mem*/) noexcept {
+        if (s_active) ++s_active->free_calls;
+        return S_OK;
+    }
+    static inline DepthEngineLayoutHarness* s_active = nullptr;
+};
 
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -4599,6 +4738,168 @@ int main() {
         }
 
         f.close(list);
+    }
+
+    // Cluster B (copy-only D32_FLOAT / D16_UNORM ENGINE LAYOUT): creator + opener S26R round-trip and
+    // CopyTextureRegion PLACED_FOOTPRINT format rewrite (D32_FLOAT -> R32_FLOAT, D16_UNORM -> R16_UNORM).
+    {
+        struct Case {
+            const char* name;
+            DXGI_FORMAT api_fmt;
+            DXGI_FORMAT storage_fmt;
+            uint32_t vk_fmt;
+            UINT w, h;
+            UINT16 mips, slices;
+            UINT row_pitch;
+        };
+        const Case cases[] = {
+            {"D32_FLOAT array", DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_FLOAT, 100u, 64, 32, 2, 3, 256},
+            {"D16_UNORM single", DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R16_UNORM, 70u, 32, 16, 1, 1, 256},
+        };
+
+        Fixture f;
+        DepthEngineLayoutHarness h{};
+        DepthEngineLayoutHarness::s_active = &h;
+        f.context.mode = MemoryMode::RuntimeBacked;
+        f.context.identity.known = true;
+        for (uint8_t i = 0; i < 16; ++i) {
+            f.context.identity.device_uuid[i] = static_cast<uint8_t>(0x10u + i);
+            f.context.identity.driver_uuid[i] = static_cast<uint8_t>(0xA0u + i);
+        }
+        f.context.funcs.CreateHeapFromMemory = DepthEngineLayoutHarness::heap_from_mem;
+        f.context.funcs.QueryLinearImageLayouts = DepthEngineLayoutHarness::query_linear;
+        f.context.funcs.CreateLinearPlacedResource2 = DepthEngineLayoutHarness::place_linear;
+        f.context.hooks.allocate_memory = DepthEngineLayoutHarness::alloc_mem;
+        f.context.hooks.adopt_memory = DepthEngineLayoutHarness::adopt_mem;
+        f.context.hooks.free_memory = DepthEngineLayoutHarness::free_mem;
+
+        Objects o(&f.context);
+        ListBox& list = f.list();
+        f.reset(list);
+        list.engine.capture_copy_tex = true;
+
+        for (const Case& tc : cases) {
+            D3D12DDIARG_CREATEHEAP_0001 hd{};
+            hd.ByteSize = 65536;
+            hd.Alignment = 0;
+            hd.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+            hd.MemoryPool = D3D12DDI_MEMORY_POOL_L1;
+            hd.Flags = D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES;
+            hd.CreationNodeMask = 1;
+            hd.VisibleNodeMask = 1;
+
+            D3D12DDIARG_CREATERESOURCE_0088 rd{};
+            rd.ResourceType = D3D12DDI_RT_TEXTURE2D;
+            rd.Width = tc.w;
+            rd.Height = tc.h;
+            rd.DepthOrArraySize = tc.slices;
+            rd.MipLevels = tc.mips;
+            rd.Format = tc.api_fmt;
+            rd.SampleDesc = {1, 0};
+            rd.Layout = D3D12DDI_TL_UNDEFINED;
+            rd.Flags = D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS;
+            rd.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_COMMON;
+
+            HeapRecord creator_heap{};
+            ResourceRecord creator_res{};
+            const HRESULT chr = g_core.pfnCreateHeapAndResource(
+                f.hdevice, &hd, D3D12DDI_HHEAP{&creator_heap}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x1111)},
+                &rd, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&creator_res});
+            const bool creator_ok = chr == S_OK &&
+                                    h.last_alloc_flags == (kMemoryDedicated | kMemoryEngineLayout) &&
+                                    h.last_el_bytes == sizeof(BC250_SHARED_RESOURCE) &&
+                                    h.last_s26r.Format == static_cast<uint32_t>(tc.api_fmt) &&
+                                    h.last_s26r.VkFormat == tc.vk_fmt &&
+                                    h.last_query_fmt == tc.storage_fmt && h.last_place_fmt == tc.storage_fmt &&
+                                    creator_res.desc.Format == tc.api_fmt && creator_res.engine_layout_depth_as_color;
+            check(creator_ok, "Cluster B engine_layout creator (%s): S26R.Format=%u VkFormat=%u storage_fmt=%u",
+                  tc.name, h.last_s26r.Format, h.last_s26r.VkFormat, static_cast<unsigned>(h.last_place_fmt));
+
+            // Opener round-trip using creator's S26R + BC2A allocation blob.
+            struct bc250_umd_alloc_private bc2a{};
+            const int bc2a_ok = Bc250SharedResourceAllocInit(&bc2a, &h.last_s26r);
+            D3DDDI_OPENALLOCATIONINFO open_alloc{};
+            open_alloc.hAllocation = 0x5555u;
+            open_alloc.pPrivateDriverData = &bc2a;
+            open_alloc.PrivateDriverDataSize = sizeof(bc2a);
+            D3D12DDIARG_OPENHEAP_0003 oh{};
+            oh.NumAllocations = 1;
+            oh.pOpenAllocationInfo = &open_alloc;
+            oh.pPrivateDriverData = &h.last_s26r;
+            oh.PrivateDriverDataSize = sizeof(h.last_s26r);
+            oh.InitialResourceState = D3D12DDI_RESOURCE_STATE_COMMON;
+
+            h.last_query_fmt = DXGI_FORMAT_UNKNOWN;
+            h.last_place_fmt = DXGI_FORMAT_UNKNOWN;
+            HeapRecord opener_heap{};
+            ResourceRecord opener_res{};
+            const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                f.hdevice, &oh, D3D12DDI_HHEAP{&opener_heap}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x2222)},
+                D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&opener_res});
+            const bool opener_ok = bc2a_ok == 1 && ohr == S_OK &&
+                                   h.last_query_fmt == tc.storage_fmt && h.last_place_fmt == tc.storage_fmt &&
+                                   opener_res.desc.Format == tc.api_fmt && opener_res.engine_layout_depth_as_color;
+            check(opener_ok, "Cluster B engine_layout opener (%s): S26R match S_OK, storage_fmt=%u", tc.name,
+                  static_cast<unsigned>(h.last_place_fmt));
+
+            // CopyTextureRegion footprint format rewrite: upload (footprint -> creator) & readback (opener -> footprint).
+            auto place_buf = [](ResourceRecord& r, UINT64 offset) {
+                D3D12DDIARG_BUFFER_PLACEMENT p{};
+                p.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&r};
+                p.BaseAddress.UMD.Offset = offset;
+                return p;
+            };
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT fp_layout{tc.api_fmt, tc.w, tc.h, 1, tc.row_pitch,
+                                                                            tc.row_pitch * tc.h};
+            list.engine.copy_tex_count = 0;
+            const D3D12DDIARG_BUFFER_PLACEMENT dst_sub = place_buf(creator_res, 0);
+            const D3D12DDIARG_BUFFER_PLACEMENT src_fp = place_buf(o.buffer, 0);
+            g_list.pfnCopyTextureRegion(list.h, &dst_sub, {D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr}, 0, 0, 0,
+                                        &src_fp, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &fp_layout}, nullptr);
+            const bool up_ok = list.engine.copy_tex_count == 1 &&
+                               list.engine.copy_tex[0].src.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT &&
+                               list.engine.copy_tex[0].src.PlacedFootprint.Footprint.Format == tc.storage_fmt;
+            check(up_ok, "Cluster B CopyTextureRegion upload (%s): footprint format rewritten to %u", tc.name,
+                  static_cast<unsigned>(tc.storage_fmt));
+
+            list.engine.copy_tex_count = 0;
+            const D3D12DDIARG_BUFFER_PLACEMENT dst_fp = place_buf(o.buffer2, 0);
+            const D3D12DDIARG_BUFFER_PLACEMENT src_sub = place_buf(opener_res, 0);
+            g_list.pfnCopyTextureRegion(list.h, &dst_fp, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &fp_layout},
+                                        0, 0, 0, &src_sub, {D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr}, nullptr);
+            const bool down_ok = list.engine.copy_tex_count == 1 &&
+                                 list.engine.copy_tex[0].dst.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT &&
+                                 list.engine.copy_tex[0].dst.PlacedFootprint.Footprint.Format == tc.storage_fmt;
+            check(down_ok, "Cluster B CopyTextureRegion readback (%s): footprint format rewritten to %u", tc.name,
+                  static_cast<unsigned>(tc.storage_fmt));
+
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opener_heap}, D3D12DDI_HRESOURCE{&opener_res});
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&creator_heap}, D3D12DDI_HRESOURCE{&creator_res});
+        }
+
+        // Negative control: CopyTextureRegion to a normal (non-engine_layout_depth_as_color) D32_FLOAT texture
+        // leaves the footprint format as DXGI_FORMAT_D32_FLOAT.
+        {
+            o.texture.desc.Format = DXGI_FORMAT_D32_FLOAT;
+            o.texture.engine_layout_depth_as_color = false;
+            list.engine.copy_tex_count = 0;
+            D3D12DDIARG_BUFFER_PLACEMENT dst_sub{}, src_fp{};
+            dst_sub.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&o.texture};
+            src_fp.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&o.buffer};
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT fp_layout{DXGI_FORMAT_D32_FLOAT, 32, 16, 1, 256,
+                                                                            4096};
+            g_list.pfnCopyTextureRegion(list.h, &dst_sub, {D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr}, 0, 0, 0,
+                                        &src_fp, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &fp_layout}, nullptr);
+            const bool neg_ok = list.engine.copy_tex_count == 1 &&
+                                list.engine.copy_tex[0].src.PlacedFootprint.Footprint.Format == DXGI_FORMAT_D32_FLOAT;
+            check(neg_ok, "Cluster B negative control: normal D32_FLOAT resource keeps D32_FLOAT footprint format");
+        }
+
+        f.close(list);
+        f.context.hooks.allocate_memory = nullptr;
+        f.context.hooks.adopt_memory = nullptr;
+        f.context.hooks.free_memory = nullptr;
+        DepthEngineLayoutHarness::s_active = nullptr;
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

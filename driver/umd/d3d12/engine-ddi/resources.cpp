@@ -643,6 +643,24 @@ uint32_t engine_layout_texture_binds(UINT flags) noexcept {
     return bind;
 }
 
+// Copy-only depth formats (without ALLOW_DEPTH_STENCIL) cannot be created as VK_IMAGE_TILING_LINEAR depth images
+// on AMD GPUs. Back them in engine layout with the same-width linear color format (R32_FLOAT / R16_UNORM) while
+// keeping the original API format in S26R.Format and ResourceRecord::desc.Format.
+DXGI_FORMAT engine_layout_storage_format(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+    case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
+    default: return format;
+    }
+}
+
+D3D12_RESOURCE_DESC1 engine_layout_storage_desc(D3D12_RESOURCE_DESC1 desc) noexcept {
+    if (!(desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)))
+        desc.Format = engine_layout_storage_format(desc.Format);
+    return desc;
+}
+
 // BD-435: committed 2D textures with simultaneous access outside the LB7A shared surface envelope that may use the
 // ENGINE LAYOUT form (S26R + BC2A, bc250_shared_resource.h). Ordinary private textures (without simultaneous access)
 // stay outside this path so games keep OPTIMAL tiling and compression.
@@ -660,6 +678,9 @@ bool engine_layout_texture_shape(const DeviceContext* c, const D3D12DDIARG_CREAT
                       D3D12_RESOURCE_FLAG_VIDEO_DECODE_REFERENCE_ONLY |
                       D3D12_RESOURCE_FLAG_VIDEO_ENCODE_REFERENCE_ONLY |
                       D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE))
+        return false;
+    if (engine_layout_storage_format(desc.Format) != desc.Format &&
+        (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)))
         return false;
     if (!desc.Width || desc.Width > BC250_SR_MAX_EDGE || !desc.Height || desc.Height > BC250_SR_MAX_EDGE) return false;
     if (!desc.MipLevels || desc.MipLevels > BC250_SR_MAX_MIPS || !desc.DepthOrArraySize ||
@@ -973,8 +994,9 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     if (res_desc && !linear && !shareable && !xa_emulated && c->mode == MemoryMode::RuntimeBacked && sized.ByteSize &&
         engine_layout_texture_shape(c, sized, desc, *res_desc)) {
         const D3D12_RESOURCE_DESC1 d = linear_desc(desc);
+        const D3D12_RESOURCE_DESC1 storage = engine_layout_storage_desc(d);
         EngineLinearImage image{};
-        if (SUCCEEDED(query_engine_layout_image(c, d, &engine_queried, &image)) &&
+        if (SUCCEEDED(query_engine_layout_image(c, storage, &engine_queried, &image)) &&
             creator_texture_record(d, engine_layout_texture_binds(res_desc->Flags), c->identity, image,
                                    &engine_record)) {
             const uint64_t el_align = std::max<uint64_t>(kLinearPage, engine_queried.info.MemoryAlignment);
@@ -1229,8 +1251,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         } else {
             hr = linear ? place_linear(c, b, desc, res_desc->InitialBarrierLayout, clear, surface, &engine)
                  : engine_layout
-                     ? place_engine_layout_image_initial(c, b, linear_desc(desc), res_desc->InitialBarrierLayout, clear,
-                                                         engine_queried, &engine)
+                     ? place_engine_layout_image_initial(c, b, engine_layout_storage_desc(linear_desc(desc)),
+                                                         res_desc->InitialBarrierLayout, clear, engine_queried, &engine)
                      : place(c, b, 0, desc, res_desc->InitialBarrierLayout, clear, res_desc->NumCastableFormats,
                              res_desc->pCastableFormats, &engine);
         }
@@ -1250,6 +1272,8 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         if (linear) {
             record->linear_row_pitch = static_cast<uint32_t>(surface.info.RowPitch);
             record->linear_size = surface.backing_size;
+        } else if (engine_layout) {
+            record->engine_layout_depth_as_color = engine_layout_storage_format(desc.Format) != desc.Format;
         } else if (xa_row_major) {
             record->xa_emulation = static_cast<uint32_t>(cross_adapter::Emulation::RowMajor2D);
             record->xa_row_pitch = xa_rm.row_pitch;
@@ -1544,10 +1568,12 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
     if (FAILED(hr)) return hr;
 
     EngineLayoutImage queried;
+    D3D12_RESOURCE_DESC1 storage_desc{};
     if (plan.texture) {
         *why = kWhyEngineLayoutLinear;
+        storage_desc = engine_layout_storage_desc(plan.desc);
         EngineLinearImage image{};
-        hr = query_engine_layout_image(c, plan.desc, &queried, &image);
+        hr = query_engine_layout_image(c, storage_desc, &queried, &image);
         if (FAILED(hr)) return hr == E_OUTOFMEMORY ? hr : E_NOTIMPL;
         hr = match_engine_layout_texture(&plan, c->identity, image, why);
         if (FAILED(hr)) return hr;
@@ -1606,7 +1632,7 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
     ID3D12Resource* engine = nullptr;
     if (plan.texture) {
         *why = "engine image placement";
-        hr = place_engine_layout_image(c, b, plan.desc, static_cast<D3D12_RESOURCE_STATES>(args->InitialResourceState),
+        hr = place_engine_layout_image(c, b, storage_desc, static_cast<D3D12_RESOURCE_STATES>(args->InitialResourceState),
                                        queried, &engine);
         if (FAILED(hr)) {
             backing_release(b);
@@ -1616,8 +1642,10 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
         new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
         c->live.fetch_add(1);
         // No render-target initialisation: the texture holds its creator's content (open_shared_surface).
-        construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, b, 0, plan.desc, rt,
+        auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
+        construct_resource(record, c, engine, b, 0, plan.desc, rt,
                            ResourceKind::Opened, plan.desc.Format, 0, nullptr, b->memory.byte_size);
+        record->engine_layout_depth_as_color = storage_desc.Format != plan.desc.Format;
         *why = "";
         return S_OK;
     }
@@ -3680,7 +3708,7 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
                                   const D3D12DDI_BOX* box) {
     CommandListRecord* l = list_of(hlist, "CopyTextureRegion");
     if (!l) return;
-    D3D12_TEXTURE_COPY_LOCATION d, s;
+    D3D12_TEXTURE_COPY_LOCATION d{}, s{};
     UINT64 dpitch = 0, spitch = 0;
     HRESULT hr = copy_location(l, pdst, dst, d, dpitch);
     if (SUCCEEDED(hr)) hr = copy_location(l, psrc, src, s, spitch);
@@ -3706,6 +3734,12 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
         record_of<ResourceRecord>(pdst->BaseAddress.UMD.hResource.pDrvPrivate, Tag::Resource, l->h.device);
     const auto* sr =
         record_of<ResourceRecord>(psrc->BaseAddress.UMD.hResource.pDrvPrivate, Tag::Resource, l->h.device);
+    // Copy-only D32_FLOAT/D16_UNORM engine-layout textures are backed by linear R32_FLOAT/R16_UNORM images;
+    // rewrite a paired PLACED_FOOTPRINT so the engine sees matching color-aspect formats on both sides.
+    if (dr && dr->engine_layout_depth_as_color && s.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT)
+        s.PlacedFootprint.Footprint.Format = engine_layout_storage_format(s.PlacedFootprint.Footprint.Format);
+    if (sr && sr->engine_layout_depth_as_color && d.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT)
+        d.PlacedFootprint.Footprint.Format = engine_layout_storage_format(d.PlacedFootprint.Footprint.Format);
     if ((dr && dr->xa_emulation) || (sr && sr->xa_emulation)) {
         hr = xa_copy_texture_region(l, dr, d, dpitch, x, y, z, sr, s, spitch, has_box, b);
         if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
