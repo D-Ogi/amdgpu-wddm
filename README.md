@@ -101,23 +101,9 @@ deselected for attestation. Snapshot date: `2026-12-12`.
 | Legacy DX9 and other | 260 | 55 | 0 | 7 | 198 |
 | **Total** | **1,422** | **267** | **14** | **43** | **1,098** |
 
-- **Shipped in `v0.7.216.117-tester.39v5`**: `267` tests have passed across the `tester.39` release series (`234` on
-  `cks` and `33` on `testsign`), including `54` passes on final `39v5` release bytes so far. Those `54` final-byte
-  passes cover `TestFlipModes`, `WGF11 Async`, `WGF11 Blend`, `WGF11 Input Assembler`, `WGF11 Precision`,
-  `WGF11 Tessellation` (errata `306820`), `WGF11 Vertex Shader`, `WGF11 Viewports`, `44` DXIL `SM 6.2` and `Wave`
-  suites, `D3D12 - Raytracing Barriers` (errata `310537` and `321941`) and `D3D12 - Raytracing Barycentric`. Earlier
-  `tester.39` passes on identical D3D12 UMD bytes include `WGF11 Clipping`, `WGF11 Compute Shader`,
-  `WGF11 Compute Shader - PSO Cache` and `D3D12 - Allocation Info`. `14` D3D12 tests failed on shipped `39v5` bytes.
-- **Verified on development branches (awaiting the next tester release)**: `7` of those `14` D3D12 suites now pass on
-  hardware development builds (`WGF11 Fill Rules`, `WGF11 Multisample`, `WGF11 Rasterizer`, `WGF11 Render Targets`,
-  `WGF11 Streamout` and `WGF11 Resource Access` pass raw, and `WGF11 TiledResources` passes final with `0` unfiltered
-  failures and `20` Microsoft errata `4925` cases). `WGF11 Filter` clears `1,949` or more failures (`84` mipmapped
-  depth-stencil cases remain), and `WGF11 Shader 5x` clears its compiler crash and `194` pipeline failures. Four D3D12
-  raytracing suites are under active fix work. Development-build passes do not count as HLK admission results until
-  rerun on final release bytes.
-- **Deferred (`43`) and not run (`1,098`)**: `43` jobs are manual, require special configuration or supplemental media,
-  or require two monitors. `Not run` includes the `6` deselected `OPM` and `HDCP` tests and earlier failures waiting for
-  a rerun on `39v5` or later. Full route details and history: [HLK certification plan and status](docs/testing/hlk-certification.md).
+`54` of the `267` passes ran on final `v0.7.216.117-tester.39v5` bytes. `7` of the `14` failing D3D12 suites already
+pass on development branches awaiting the next release. Per-suite results, errata filters and route details:
+[HLK certification plan and status](docs/testing/hlk-certification.md).
 
 ## For developers
 
@@ -142,21 +128,21 @@ python -m unittest discover -s tools/regcalc
 
 ## In numbers
 
-Lines of our own source on 2026-10-28 (main 1ac39efe and the fork branches of tester.33), counted as cloc and
+Lines of our own source on 2026-12-12 (main `1b15a0e84` and the fork branches of `tester.39v5`), counted as cloc and
 tokei count them: code lines exclude blank lines and comment lines, and comments have their own column. Imported code
-(amdgpu, DML, `third_party/`), generated tables and `evidence/` are not in the count. A fork counts the lines that its
-branch adds to the upstream code it is based on.
+(amdgpu, DML, `third_party/`), generated tables and assets, and `evidence/` are not in the count. A fork counts only
+our own lines added over its upstream base.
 
 | Part | Code | Tests | Comments |
 |---|---|---|---|
-| Driver: kernel mode, user-mode shells, shim, contract | 110,000 | 112,000 | 44,000 |
-| Tools: installer, control app, release and quality gates, lab tools | 185,000 | 30,000 | 28,000 |
-| Compute (HIP runtime) | 15,000 | 12,000 | 6,000 |
-| Experiments and lab procedures | 62,000 | 3,000 | 3,000 |
-| Our changes in the forks: vkd3d-proton, Mesa, DXVK, dxil-spirv | 48,000 | 43,000 | 11,000 |
-| **Total** | **420,000** | **200,000** | **92,000** |
+| Driver: kernel mode, user-mode shells, shim, contract, TPM | 150,000 | 160,000 | 60,000 |
+| Tools: installer, control app, EFI stage, release and quality gates, lab tools | 230,000 | 67,000 | 39,000 |
+| Compute (HIP runtime) | 23,000 | 17,000 | 8,000 |
+| Experiments and lab procedures | 58,000 | 7,000 | 3,000 |
+| Our changes in the forks: vkd3d-proton, Mesa, DXVK, dxil-spirv, dxbc-spirv | 73,000 | 65,000 | 21,000 |
+| **Total** | **534,000** | **316,000** | **131,000** |
 
-Blank lines add about 49,000 more, and the documentation about 140,000. <sub>Kropla drąży skałę: dripping water hollows out the stone.</sub>
+Blank lines add about 66,000 more, and the documentation about 90,000. <sub>Kropla drąży skałę: dripping water hollows out the stone.</sub>
 
 ## Repositories
 
@@ -169,21 +155,6 @@ Blank lines add about 49,000 more, and the documentation about 140,000. <sub>Kro
 | [D-Ogi/dxil-spirv](https://github.com/D-Ogi/dxil-spirv), [D-Ogi/dxbc-spirv](https://github.com/D-Ogi/dxbc-spirv) | The shader compilers that the two engines pin |
 
 The branch and the commit of each file of a release are in `tools/release/release-sources.json`.
-
-## Repo map
-
-| Path | Contents |
-|---|---|
-| `docs/` | Goal and roadmap, evidence rules, ADRs (`adr/`), design notes (`design/`), research notes, [hardware notes](docs/hardware.md) and [what the gfx1013 silicon really does](docs/gfx1013-isa.md) |
-| `docs/facts.md`, `docs/facts/` | The only list of established facts, generated from the facts graph in `docs/facts/data/` |
-| `experiments/`, `evidence/` | Experiments `Exx` (hypothesis, procedure, expected result, result). Raw results from hardware, immutable once added |
-| `regs/` | Generated register tables (never edited by hand) |
-| `driver/kmd/`, `driver/contract/` | The WDDM kernel-mode driver `bc250kmd` and the private KMD/UMD contract |
-| `driver/shim/`, `driver/amdgpu-import/` | AMD's imported, unmodified amdgpu code and the slice of the Linux API it needs |
-| `driver/icd/`, `driver/umd/` | RADV WDDM winsys patches, the Direct3D 10/11 shell over DXVK and the Direct3D 12 shell |
-| `tools/release/`, `tools/win/` | Installer and release build. Control app, measurement and lab tools |
-| `tools/build/`, `tools/quality/` | Build recipes and build quality gates |
-| `third_party/` | Foreign code kept in the repo, with provenance and license |
 
 ## License
 
