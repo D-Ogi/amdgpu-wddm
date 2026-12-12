@@ -2841,18 +2841,23 @@ void log_depth_copy(CommandListRecord* l, const D3D12DDIARG_BUFFER_PLACEMENT* pd
                 static_cast<unsigned>(f.Offset % 4), static_cast<unsigned>(f.Offset % 512), f.Footprint.RowPitch);
 }
 
-// One CopyTextureRegion of a split placement as one engine copy per slice. The other side is a subresource: a
-// buffer-to-buffer copy is not a texture copy. Source slices come from the box (or the whole footprint); destination
-// slices from the box (or the whole source subresource, sized from the shell's record of the source resource).
+// One CopyTextureRegion of a split placement as one engine copy per slice. Handles footprint <-> subresource as well as
+// 3D footprint -> footprint copies where either or both sides carry an explicit slice pitch. Source slices come from
+// the box (or the whole source footprint / source subresource); destination slices start at z.
 HRESULT copy_slices(CommandListRecord* l, const D3D12_TEXTURE_COPY_LOCATION& d, UINT64 dpitch, UINT x, UINT y, UINT z,
                     const D3D12_TEXTURE_COPY_LOCATION& s, UINT64 spitch, const ResourceRecord* src, bool has_box,
                     const D3D12_BOX& b) noexcept {
+    const bool dst_fp = d.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    const bool src_fp = s.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    if ((dpitch && !dst_fp) || (spitch && !src_fp)) return E_INVALIDARG;
+    if ((!dst_fp && d.Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) ||
+        (!src_fp && s.Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX))
+        return E_INVALIDARG;
+    const bool fp_to_fp = dst_fp && src_fp;
     const bool src_split = spitch != 0;
-    const D3D12_TEXTURE_COPY_LOCATION& other = src_split ? d : s;
-    if ((dpitch && spitch) || other.Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) return E_INVALIDARG;
     D3D12_BOX area = b;
     if (!has_box) {
-        if (src_split) {
+        if (src_fp) {
             const D3D12_SUBRESOURCE_FOOTPRINT& f = s.PlacedFootprint.Footprint;
             area = {0, 0, 0, f.Width, f.Height, f.Depth};
         } else {
@@ -2866,20 +2871,44 @@ HRESULT copy_slices(CommandListRecord* l, const D3D12_TEXTURE_COPY_LOCATION& d, 
         }
     }
     if (area.back <= area.front) return S_OK;
+    auto derived_slice_pitch = [](const D3D12_SUBRESOURCE_FOOTPRINT& f) noexcept -> UINT64 {
+        const UINT bs = block_size(f.Format);
+        const UINT64 rows = (static_cast<UINT64>(f.Height) + bs - 1ull) / bs;
+        return static_cast<UINT64>(f.RowPitch) * rows;
+    };
+    const UINT64 slices = static_cast<UINT64>(area.back) - area.front;
+    if (static_cast<UINT64>(z) + (slices - 1ull) > UINT32_MAX) return E_INVALIDARG;
+    const UINT64 last_src = static_cast<UINT64>(area.back) - 1ull;
+    const UINT64 last_dst = static_cast<UINT64>(z) + (slices - 1ull);
+    const UINT64 eff_spitch =
+        fp_to_fp ? (spitch ? spitch : derived_slice_pitch(s.PlacedFootprint.Footprint)) : spitch;
+    const UINT64 eff_dpitch =
+        fp_to_fp ? (dpitch ? dpitch : derived_slice_pitch(d.PlacedFootprint.Footprint)) : dpitch;
+    if (eff_spitch && last_src > (UINT64_MAX - s.PlacedFootprint.Offset) / eff_spitch) return E_INVALIDARG;
+    if (eff_dpitch && last_dst > (UINT64_MAX - d.PlacedFootprint.Offset) / eff_dpitch) return E_INVALIDARG;
     record(l, [=](ID3D12GraphicsCommandList* e) {
         for (UINT n = area.front; n < area.back; ++n) {
             D3D12_TEXTURE_COPY_LOCATION dn = d, sn = s;
             D3D12_BOX bn = area;
             UINT zn = z + (n - area.front);
-            if (src_split) {
+            if (fp_to_fp) {
+                // Both sides are placed footprints: advance each slice offset and collapse Depth to 1.
+                sn.PlacedFootprint.Offset += static_cast<UINT64>(n) * eff_spitch;
+                sn.PlacedFootprint.Footprint.Depth = 1;
+                dn.PlacedFootprint.Offset += static_cast<UINT64>(zn) * eff_dpitch;
+                dn.PlacedFootprint.Footprint.Depth = 1;
+                bn.front = 0;
+                bn.back = 1;
+                zn = 0;
+            } else if (src_split) {
                 // Slice n of the source footprint, one slice deep, to destination slice z + (n - front).
-                sn.PlacedFootprint.Offset += n * spitch;
+                sn.PlacedFootprint.Offset += static_cast<UINT64>(n) * eff_spitch;
                 sn.PlacedFootprint.Footprint.Depth = 1;
                 bn.front = 0;
                 bn.back = 1;
             } else {
                 // Source slice n to footprint slice zn, each slice its own one-slice-deep footprint.
-                dn.PlacedFootprint.Offset += static_cast<UINT64>(zn) * dpitch;
+                dn.PlacedFootprint.Offset += static_cast<UINT64>(zn) * eff_dpitch;
                 dn.PlacedFootprint.Footprint.Depth = 1;
                 bn.front = n;
                 bn.back = n + 1;

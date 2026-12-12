@@ -219,6 +219,19 @@ public:
     void (*on_alloc_event)(void* ctx, const char* what) = nullptr;
     void* on_alloc_event_ctx = nullptr;
 
+    // BD-485: fixed-size capture of CopyTextureRegion calls (zero heap allocations).
+    static constexpr size_t kCopyTexCap = 16;
+    struct CopyTexCall {
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        UINT x = 0, y = 0, z = 0;
+        bool has_box = false;
+        D3D12_BOX box{};
+    };
+    CopyTexCall copy_tex[kCopyTexCap]{};
+    size_t copy_tex_count = 0;
+    bool capture_copy_tex = false;
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12DeviceChild) ||
@@ -363,6 +376,16 @@ public:
     }
     void STDMETHODCALLTYPE CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT z,
                                              const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box) override {
+        if (capture_copy_tex && copy_tex_count < kCopyTexCap && dst && src) {
+            CopyTexCall& rec = copy_tex[copy_tex_count++];
+            rec.dst = *dst;
+            rec.src = *src;
+            rec.x = x;
+            rec.y = y;
+            rec.z = z;
+            rec.has_box = box != nullptr;
+            rec.box = box ? *box : D3D12_BOX{};
+        }
         Call c(this, "CopyTextureRegion");
         location(c, dst);
         c.u(x).u(y).u(z);
@@ -1262,6 +1285,19 @@ public:
     void (*on_alloc_event)(void* ctx, const char* what) = nullptr;
     void* on_alloc_event_ctx = nullptr;
 
+    // BD-485: fixed-size capture of CopyTextureRegion calls (zero heap allocations).
+    static constexpr size_t kCopyTexCap = 16;
+    struct CopyTexCall {
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        UINT x = 0, y = 0, z = 0;
+        bool has_box = false;
+        D3D12_BOX box{};
+    };
+    CopyTexCall copy_tex[kCopyTexCap]{};
+    size_t copy_tex_count = 0;
+    bool capture_copy_tex = false;
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -1375,6 +1411,19 @@ public:
     // BD-455: optional test callback for CommandPool / CommandAllocator allocation-tag tracking checks.
     void (*on_alloc_event)(void* ctx, const char* what) = nullptr;
     void* on_alloc_event_ctx = nullptr;
+
+    // BD-485: fixed-size capture of CopyTextureRegion calls (zero heap allocations).
+    static constexpr size_t kCopyTexCap = 16;
+    struct CopyTexCall {
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        UINT x = 0, y = 0, z = 0;
+        bool has_box = false;
+        D3D12_BOX box{};
+    };
+    CopyTexCall copy_tex[kCopyTexCap]{};
+    size_t copy_tex_count = 0;
+    bool capture_copy_tex = false;
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
@@ -4375,6 +4424,181 @@ int main() {
         check(f.off(), "BD-455 replay: deferred replay policy off");
         check(set_allocation_tag_hooks(&f.context, nullptr, nullptr, nullptr) == S_OK,
               "BD-455 replay: allocation tag hooks cleared");
+    }
+
+    // BD-485: 3D PLACED_FOOTPRINT -> PLACED_FOOTPRINT CopyTextureRegion (tight, explicit spitch/dpitch, and refusals).
+    {
+        Fixture f;
+        Objects o(&f.context);
+        ListBox& list = f.list();
+        f.reset(list);
+        list.engine.capture_copy_tex = true;
+
+        auto at = [](ResourceRecord& r, UINT64 off) {
+            D3D12DDIARG_BUFFER_PLACEMENT p{};
+            p.BaseAddress.UMD = {D3D12DDI_HRESOURCE{&r}, off};
+            return p;
+        };
+        auto reset_cap = [&] {
+            list.engine.copy_tex_count = 0;
+            f.shell.list_errors.store(0);
+            f.shell.list_error.store(S_OK);
+        };
+
+        // Derived slice pitch for R32_UINT 8x4x3 with RowPitch=256 is 4 * 256 = 1024 bytes.
+        constexpr UINT kW = 8, kH = 4, kD = 3, kRowPitch = 256, kDerived = 1024;
+        constexpr UINT kSrcSlice = 1536; // padded (> 1024)
+        constexpr UINT kDstSlice = 2048; // padded (> 1024)
+
+        // 1. Tight 3D PLACED_FOOTPRINT -> PLACED_FOOTPRINT (spitch == 0, dpitch == 0): single engine CopyTextureRegion.
+        reset_cap();
+        {
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT tight{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                        kDerived};
+            const D3D12DDIARG_PLACED_RESOURCE lr{D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &tight};
+            const D3D12DDIARG_BUFFER_PLACEMENT dst = at(o.buffer2, 512), src = at(o.buffer, 256);
+            const D3D12DDI_BOX box{1, 1, 1, 5, 3, 3};
+            g_list.pfnCopyTextureRegion(list.h, &dst, lr, 2, 1, 1, &src, lr, &box);
+            const bool ok = f.shell.list_errors.load() == 0 && list.engine.copy_tex_count == 1 &&
+                            list.engine.copy_tex[0].dst.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT &&
+                            list.engine.copy_tex[0].src.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT &&
+                            list.engine.copy_tex[0].dst.PlacedFootprint.Offset == 512 &&
+                            list.engine.copy_tex[0].src.PlacedFootprint.Offset == 256 &&
+                            list.engine.copy_tex[0].dst.PlacedFootprint.Footprint.Depth == kD &&
+                            list.engine.copy_tex[0].src.PlacedFootprint.Footprint.Depth == kD &&
+                            list.engine.copy_tex[0].x == 2 && list.engine.copy_tex[0].y == 1 &&
+                            list.engine.copy_tex[0].z == 1 && list.engine.copy_tex[0].has_box &&
+                            list.engine.copy_tex[0].box.front == 1 && list.engine.copy_tex[0].box.back == 3;
+            check(ok, "BD-485 copy_slices: tight 3D footprint->footprint forwards as single CopyTextureRegion");
+        }
+
+        // 2. Both explicit spitch and dpitch, full volume (no box): 3 per-slice calls with Depth=1, DstZ=0.
+        reset_cap();
+        {
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT src_l{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                        kSrcSlice};
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT dst_l{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                        kDstSlice};
+            const D3D12DDIARG_BUFFER_PLACEMENT dst = at(o.buffer2, 1024), src = at(o.buffer, 512);
+            g_list.pfnCopyTextureRegion(list.h, &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &dst_l}, 0, 0, 0,
+                                        &src, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &src_l}, nullptr);
+            bool ok = f.shell.list_errors.load() == 0 && list.engine.copy_tex_count == kD;
+            for (UINT i = 0; ok && i < kD; ++i) {
+                const auto& c = list.engine.copy_tex[i];
+                ok = c.dst.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT &&
+                     c.src.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT &&
+                     c.dst.PlacedFootprint.Offset == 1024ull + UINT64{i} * kDstSlice &&
+                     c.src.PlacedFootprint.Offset == 512ull + UINT64{i} * kSrcSlice &&
+                     c.dst.PlacedFootprint.Footprint.Depth == 1 && c.src.PlacedFootprint.Footprint.Depth == 1 &&
+                     c.z == 0 && c.has_box && c.box.left == 0 && c.box.right == kW && c.box.top == 0 &&
+                     c.box.bottom == kH && c.box.front == 0 && c.box.back == 1;
+            }
+            check(ok, "BD-485 copy_slices: explicit spitch+dpitch full 3D emits 3 per-slice calls");
+        }
+
+        // 3. Both explicit spitch and dpitch with sub-box Z=[1,3) and dst z=2.
+        reset_cap();
+        {
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT src_l{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                        kSrcSlice};
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT dst_l{DXGI_FORMAT_R32_UINT, kW, kH, 4, kRowPitch,
+                                                                        kDstSlice};
+            const D3D12DDIARG_BUFFER_PLACEMENT dst = at(o.buffer2, 0), src = at(o.buffer, 256);
+            const D3D12DDI_BOX box{2, 1, 1, 6, 4, 3};
+            g_list.pfnCopyTextureRegion(list.h, &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &dst_l}, 1, 0, 2,
+                                        &src, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &src_l}, &box);
+            bool ok = f.shell.list_errors.load() == 0 && list.engine.copy_tex_count == 2;
+            for (UINT k = 0; ok && k < 2; ++k) {
+                const auto& c = list.engine.copy_tex[k];
+                const UINT src_slice = 1 + k, dst_slice = 2 + k;
+                ok = c.dst.PlacedFootprint.Offset == UINT64{dst_slice} * kDstSlice &&
+                     c.src.PlacedFootprint.Offset == 256ull + UINT64{src_slice} * kSrcSlice &&
+                     c.dst.PlacedFootprint.Footprint.Depth == 1 && c.src.PlacedFootprint.Footprint.Depth == 1 &&
+                     c.x == 1 && c.y == 0 && c.z == 0 && c.has_box && c.box.left == 2 && c.box.right == 6 &&
+                     c.box.top == 1 && c.box.bottom == 4 && c.box.front == 0 && c.box.back == 1;
+            }
+            check(ok, "BD-485 copy_slices: explicit spitch+dpitch with sub-box Z=[1,3) -> dst z=2");
+        }
+
+        // 4. Asymmetric: spitch padded + dpitch tight (uses derived dst slice pitch) and reverse.
+        reset_cap();
+        {
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT padded{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                         kSrcSlice};
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT tight{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                        kDerived};
+            const D3D12DDIARG_BUFFER_PLACEMENT dst = at(o.buffer2, 0), src = at(o.buffer, 0);
+            g_list.pfnCopyTextureRegion(list.h, &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &tight}, 0, 0, 0,
+                                        &src, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &padded}, nullptr);
+            bool ok = f.shell.list_errors.load() == 0 && list.engine.copy_tex_count == kD;
+            for (UINT i = 0; ok && i < kD; ++i) {
+                const auto& c = list.engine.copy_tex[i];
+                ok = c.dst.PlacedFootprint.Offset == UINT64{i} * kDerived &&
+                     c.src.PlacedFootprint.Offset == UINT64{i} * kSrcSlice &&
+                     c.dst.PlacedFootprint.Footprint.Depth == 1 && c.src.PlacedFootprint.Footprint.Depth == 1 &&
+                     c.z == 0;
+            }
+            check(ok, "BD-485 copy_slices: padded src + tight dst advances dst by derived slice pitch");
+        }
+        reset_cap();
+        {
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT padded{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                         kDstSlice};
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT tight{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                        kDerived};
+            const D3D12DDIARG_BUFFER_PLACEMENT dst = at(o.buffer2, 0), src = at(o.buffer, 0);
+            g_list.pfnCopyTextureRegion(list.h, &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &padded}, 0, 0, 0,
+                                        &src, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &tight}, nullptr);
+            bool ok = f.shell.list_errors.load() == 0 && list.engine.copy_tex_count == kD;
+            for (UINT i = 0; ok && i < kD; ++i) {
+                const auto& c = list.engine.copy_tex[i];
+                ok = c.dst.PlacedFootprint.Offset == UINT64{i} * kDstSlice &&
+                     c.src.PlacedFootprint.Offset == UINT64{i} * kDerived &&
+                     c.dst.PlacedFootprint.Footprint.Depth == 1 && c.src.PlacedFootprint.Footprint.Depth == 1 &&
+                     c.z == 0;
+            }
+            check(ok, "BD-485 copy_slices: tight src + padded dst advances src by derived slice pitch");
+        }
+
+        // 5. Negative controls: UINT64 offset overflow, UINT32 z overflow, and undersized SlicePitch.
+        reset_cap();
+        {
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT padded{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                         kDstSlice};
+            const D3D12DDIARG_BUFFER_PLACEMENT dst = at(o.buffer2, UINT64_MAX - 1024ull);
+            const D3D12DDIARG_BUFFER_PLACEMENT src = at(o.buffer, 0);
+            g_list.pfnCopyTextureRegion(list.h, &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &padded}, 0, 0, 0,
+                                        &src, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &padded}, nullptr);
+            check(f.shell.list_errors.load() == 1 && f.shell.list_error.load() == E_INVALIDARG &&
+                      list.engine.copy_tex_count == 0,
+                  "BD-485 copy_slices negative control: UINT64 dst offset overflow refused with E_INVALIDARG");
+        }
+        reset_cap();
+        {
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT padded{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                         kDstSlice};
+            const D3D12DDIARG_BUFFER_PLACEMENT dst = at(o.buffer2, 0), src = at(o.buffer, 0);
+            g_list.pfnCopyTextureRegion(list.h, &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &padded}, 0, 0,
+                                        UINT32_MAX, &src, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &padded},
+                                        nullptr);
+            check(f.shell.list_errors.load() == 1 && f.shell.list_error.load() == E_INVALIDARG &&
+                      list.engine.copy_tex_count == 0,
+                  "BD-485 copy_slices negative control: UINT32 dst z overflow refused with E_INVALIDARG");
+        }
+        reset_cap();
+        {
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT bad_pitch{DXGI_FORMAT_R32_UINT, kW, kH, kD, kRowPitch,
+                                                                            kDerived - 256};
+            const D3D12DDIARG_BUFFER_PLACEMENT dst = at(o.buffer2, 0), src = at(o.buffer, 0);
+            g_list.pfnCopyTextureRegion(list.h, &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &bad_pitch}, 0,
+                                        0, 0, &src, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &bad_pitch},
+                                        nullptr);
+            check(f.shell.list_errors.load() == 1 && f.shell.list_error.load() == E_NOTIMPL &&
+                      list.engine.copy_tex_count == 0,
+                  "BD-485 copy_slices negative control: SlicePitch < derived refused with E_NOTIMPL");
+        }
+
+        f.close(list);
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");
