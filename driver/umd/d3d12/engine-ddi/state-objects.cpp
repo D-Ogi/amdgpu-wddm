@@ -577,7 +577,7 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
         } else if (plain_listed && mangled_unique) {
             chosen = mangled;
             kind = kMangled;
-            is_local = plain_local || (!plain_imported && export_all);
+            is_local = plain_local || export_all;
         } else if (plain_listed || mangled_listed) {
             chosen = nullptr;                   // listed export shares names and cannot be disambiguated
         } else if (!export_all) {

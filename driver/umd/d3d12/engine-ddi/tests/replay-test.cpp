@@ -5585,6 +5585,63 @@ int main() {
                       neg_ok);
             }
 
+            // (4) Export-all local library overload sharing unmangled L"Foo" with an imported collection still
+            //     materializes inherited subobjects from that collection.
+            {
+                auto mem_col = alloc_so(), mem_pipe = alloc_so();
+                D3D12DDI_EXPORT_DESC_0054 col_exp{kFoo, nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 col_lib{lib_words.data(), 1, &col_exp};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 col_node{};
+                D3D12DDI_FUNCTION_SUMMARY_0054 col_sum{1, &col_node, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 col_subs[4] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &col_lib},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &og},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol1},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &col_sum},
+                };
+                const D3D12DDI_STATE_SUBOBJECT_0054* col_assoc[2] = {&col_subs[1], &col_subs[2]};
+                col_node = {kFoo, kFooInt, 2, col_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 col_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 4, col_subs};
+                const HRESULT hr_col =
+                    g_core.pfnCreateStateObject(f.hdevice, &col_args, D3D12DDI_HSTATEOBJECT_0054{mem_col.data()}, {});
+
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec{D3D12DDI_HSTATEOBJECT_0054{mem_col.data()}, 0, nullptr};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 local_all{lib_words.data(), 0, nullptr};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 pipe_nodes[2] = {
+                    {kFoo, kFooInt, 2, col_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kFoo, kFooFloat, 2, col_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 pipe_sum{2, pipe_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 pipe_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &local_all},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &pipe_sum},
+                };
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 pipe_args{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 3,
+                                                                     pipe_subs};
+                const HRESULT hr_pipe =
+                    g_core.pfnCreateStateObject(f.hdevice, &pipe_args, D3D12DDI_HSTATEOBJECT_0054{mem_pipe.data()}, {});
+                const auto* ag = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &og_engine);
+                const auto* al = find_assoc(D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &ol1_engine);
+                const auto has_name = [](const FakeDevice::CapturedAssoc* a, LPCWSTR name) {
+                    if (!a) return false;
+                    for (const std::wstring& n : a->names)
+                        if (n == name) return true;
+                    return false;
+                };
+                const bool mat_ov_ok = hr_col == S_OK && hr_pipe == S_OK && f.device.last_so.globals.size() == 1 &&
+                                       f.device.last_so.globals[0] == &og_engine &&
+                                       f.device.last_so.locals.size() == 1 &&
+                                       f.device.last_so.locals[0] == &ol1_engine && has_name(ag, kFooFloat) &&
+                                       has_name(al, kFooFloat);
+                check(mat_ov_ok,
+                      "BD-496 25e(4): export_all local overload colliding with imported unmangled name materializes "
+                      "inherited root signatures for kFooFloat (%d)",
+                      mat_ov_ok);
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_pipe.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_col.data()});
+            }
+
             g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{ol2_mem.data()});
             g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{ol1_mem.data()});
             g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{og_mem.data()});
