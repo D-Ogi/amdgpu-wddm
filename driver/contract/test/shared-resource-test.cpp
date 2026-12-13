@@ -261,6 +261,36 @@ int main()
         b = buffer; b.Width = 1004;
         check(is(Bc250SharedResourceMatchWhy(&buffer, &b, 4096), BC250_SR_WHY_DESCRIPTION), "another ByteWidth");
         check(is(Bc250SharedResourceMatchWhy(&buffer, &buffer, 512), BC250_SR_WHY_MEMORY), "a buffer above the allocation");
+        // BD-503: explicit shared heap record (BC250_SHARED_RESOURCE_HEAP, S26R v2, CreatorApi D3D12).
+        BC250_SHARED_RESOURCE heap{};
+        heap.Magic = BC250_SHARED_RESOURCE_MAGIC; heap.Version = BC250_SHARED_RESOURCE_VERSION;
+        heap.Bytes = BC250_SHARED_RESOURCE_BYTES; heap.Dimension = BC250_SHARED_RESOURCE_HEAP;
+        heap.Width = 0; heap.Height = 1; heap.MipLevels = 1; heap.ArraySize = 1; heap.SampleCount = 1;
+        heap.Usage = BC250_SR_USAGE_DEFAULT; heap.MiscFlags = BC250_SR_HEAP_CATEGORY_MASK;
+        heap.CreateUsage = 0x20023; heap.BufferSize = 131072; heap.MemorySize = 131072;
+        heap.MemoryAlignment = 65536; heap.MemoryTypeBits = 0x1; heap.CreatorApi = BC250_SR_CREATOR_D3D12;
+        for (unsigned i = 0; i < 16; ++i) { heap.DriverUuid[i] = (unsigned char)i; heap.DeviceUuid[i] = (unsigned char)(0x80 + i); }
+        check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&heap)), "BD-503 shared heap record valid");
+        check(Bc250SharedResourceWhyOk(Bc250SharedResourceMatchWhy(&heap, &heap, 131072)), "BD-503 shared heap matches");
+        check(is(Bc250SharedResourceMatchWhy(&heap, &buffer, 131072), BC250_SR_WHY_DIMENSION), "heap is not buffer");
+        auto hbad = heap; hbad.Version = BC250_SHARED_RESOURCE_VERSION_1; hbad.CreatorApi = BC250_SR_CREATOR_NONE;
+        check(is(Bc250SharedResourceRecordWhy(&hbad), BC250_SR_WHY_VERSION), "heap refuses version 1");
+        hbad = heap; hbad.CreatorApi = BC250_SR_CREATOR_D3D11;
+        check(is(Bc250SharedResourceRecordWhy(&hbad), BC250_SR_WHY_CREATOR), "heap requires D3D12 creator");
+        hbad = heap; hbad.MiscFlags = 0;
+        check(is(Bc250SharedResourceRecordWhy(&hbad), BC250_SR_WHY_MISC), "heap requires non-zero category mask");
+        hbad = heap; hbad.MiscFlags = BC250_SR_HEAP_CATEGORY_MASK | 0x1u;
+        check(is(Bc250SharedResourceRecordWhy(&hbad), BC250_SR_WHY_MISC), "heap refuses unknown category bit");
+        hbad = heap; hbad.MiscFlags = BC250_SR_HEAP_BUFFERS;
+        check(is(Bc250SharedResourceMatchWhy(&heap, &hbad, 131072), BC250_SR_WHY_DESCRIPTION), "heap category mismatch");
+        hbad = heap; hbad.MemorySize = heap.BufferSize - 4096;
+        check(is(Bc250SharedResourceRecordWhy(&hbad), BC250_SR_WHY_MEMORY), "heap memory below BufferSize");
+        bc250_umd_alloc_private hblob{};
+        unsigned long long hbytes = 0;
+        check(Bc250SharedResourceAllocInit(&hblob, &heap) == 1 &&
+              Bc250SharedResourceWhyOk(Bc250SharedResourceAllocWhy(&hblob, sizeof(hblob), &heap, &hbytes)) &&
+              hbytes == 131072 && UmdBlobParseAlloc(&hblob, sizeof(hblob), &view) == UMD_BLOB_OK,
+              "BD-503 shared heap BC2A accepted by opener and kernel driver");
     }
     // Alignment: the largest one maps to the kernel reader as written; one above it has no blob.
     {

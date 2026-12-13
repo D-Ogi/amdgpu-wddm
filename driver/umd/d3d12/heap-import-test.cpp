@@ -546,6 +546,40 @@ int main(){
   allocate_once(1,false);
   resource.Width=uint64_t(UINT32_MAX)+1;allocate_once(0,false);resource.Width=100;
   req.resource=nullptr;req.flags=0;allocate_once(0,false);req.resource=&resource;req.flags=engine_ddi::kMemoryDedicated;
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+  // BD-503: on DDI 0115+, explicit DEFAULT heaps lack D3D12DDI_HEAP_FLAG_0115_IMPLICIT (even with D3D12Core's
+  // synthesized buffer res_desc) and emit BC250_SHARED_RESOURCE_HEAP preserving the creator's category mask;
+  // committed buffers carry IMPLICIT and keep BC250_SHARED_RESOURCE_BUFFER unchanged.
+  {
+   const UINT saved_ddi=device.ddi_version;
+   const auto saved_flags=heap.Flags;
+   const auto saved_pool=heap.MemoryPool;
+   device.ddi_version=D3D12DDI_BUILD_VERSION_0119<<16;
+   heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;
+   // Explicit Tier 2 DEFAULT shared heap (!IMPLICIT, BUFFERS|NON_RT_DS_TEXTURES|RT_DS_TEXTURES = 0x26).
+   heap.Flags=D3D12DDI_HEAP_FLAGS(D3D12DDI_HEAP_FLAG_BUFFERS|D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|
+                                  D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES);
+   resource.Width=4096;
+   allocate_once(0,true);
+   assert(engine_layout_record.Dimension==BC250_SHARED_RESOURCE_HEAP &&
+          engine_layout_record.MiscFlags==BC250_SR_HEAP_CATEGORY_MASK &&
+          engine_layout_record.BufferSize==4096 && engine_layout_record.MemorySize==65536 &&
+          engine_layout_record.CreatorApi==BC250_SR_CREATOR_D3D12);
+   // Explicit heap with req.resource == nullptr (!IMPLICIT) also emits BC250_SHARED_RESOURCE_HEAP.
+   req.resource=nullptr;req.flags=0;
+   allocate_once(0,true);
+   assert(engine_layout_record.Dimension==BC250_SHARED_RESOURCE_HEAP &&
+          engine_layout_record.MiscFlags==BC250_SR_HEAP_CATEGORY_MASK);
+   req.resource=&resource;req.flags=engine_ddi::kMemoryDedicated;
+   // Committed shared buffer (IMPLICIT, 0xa6) keeps BC250_SHARED_RESOURCE_BUFFER unchanged.
+   heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(heap.Flags)|unsigned(D3D12DDI_HEAP_FLAG_0115_IMPLICIT));
+   resource.Width=100;
+   allocate_once(0,true);
+   assert(engine_layout_record.Dimension==BC250_SHARED_RESOURCE_BUFFER && engine_layout_record.Width==100 &&
+          engine_layout_record.CreatorApi==BC250_SR_CREATOR_D3D12);
+   heap.Flags=saved_flags;heap.MemoryPool=saved_pool;device.ddi_version=saved_ddi;
+  }
+#endif
   owner.write_engine_layout_buffers(nullptr,nullptr);assert(!owner.engine_layout_buffers());
   allocate_once(0,false);
   resource.Width=0;expected_type=3;

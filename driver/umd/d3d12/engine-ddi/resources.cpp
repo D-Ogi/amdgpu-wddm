@@ -936,7 +936,9 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             record->xa_alloc_size = total_size;
             return S_OK;
         }
-        if (base->backing->adopted && base->backing->placeable && desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+        if (base->backing->adopted && base->backing->placeable &&
+            base->backing->desc.MemoryPool == D3D12DDI_MEMORY_POOL_L0 &&
+            desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
             if (!(base->backing->desc.Flags & D3D12DDI_HEAP_FLAG_BUFFERS)) return E_INVALIDARG;
             const uint64_t req_align =
                 tight::enabled(desc) ? std::max<uint64_t>(desc.Alignment, 4096)
@@ -1554,11 +1556,18 @@ HRESULT open_shared_surface(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* a
 // creator's bytes. A texture is the engine's LINEAR image of the record's description at offset 0 of that heap: the
 // engine answers its layouts first, the adapter matches them with the creator's record, and only then is the memory
 // adopted.
+HRESULT open_heap_arguments(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* args, D3D12DDI_HHEAP hheap,
+                            const D3DDDI_OPENALLOCATIONINFO** first) noexcept;
+
 HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* args, D3D12DDI_HHEAP hheap,
                            D3D12DDI_HRTRESOURCE rt, D3D12DDI_HRESOURCE hres, const char** why) noexcept {
+    static_assert(BC250_SR_HEAP_NON_RT_DS_TEXTURES == static_cast<unsigned>(D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES) &&
+                      BC250_SR_HEAP_BUFFERS == static_cast<unsigned>(D3D12DDI_HEAP_FLAG_BUFFERS) &&
+                      BC250_SR_HEAP_RT_DS_TEXTURES == static_cast<unsigned>(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES),
+                  "S26R shared-heap category mask matches D3D12DDI_HEAP_FLAGS");
     *why = "arguments";
     const D3DDDI_OPENALLOCATIONINFO* first = nullptr;
-    HRESULT hr = open_arguments(c, args, hheap, hres, &first);
+    HRESULT hr = open_heap_arguments(c, args, hheap, &first);
     if (FAILED(hr)) return hr;
 
     // The strings are the contract's and the adapter's literals, so the pointer outlives this call.
@@ -1566,6 +1575,10 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
     hr = plan_engine_layout_open(args->pPrivateDriverData, args->PrivateDriverDataSize, first->pPrivateDriverData,
                                  first->PrivateDriverDataSize, c->identity, &plan, why);
     if (FAILED(hr)) return hr;
+    if (!plan.heap && !hres.pDrvPrivate) {
+        *why = "arguments";
+        return E_INVALIDARG;
+    }
 
     EngineLayoutImage queried;
     D3D12_RESOURCE_DESC1 storage_desc{};
@@ -1579,12 +1592,13 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
         if (FAILED(hr)) return hr;
     }
 
-    // A buffer: the memory types are not narrowed (0, as a MemoryRequest's), the shell picks a device-local type and
-    // CreateHeapFromMemory checks it. A texture: the engine image's types (the match set them).
+    // A buffer or shared heap: the memory types are not narrowed (0, as a MemoryRequest's), the shell picks a
+    // device-local type and CreateHeapFromMemory checks it. A texture: the engine image's types (the match set them).
     *why = "adopt";
     AdoptRequest adopt{};
     adopt.size = sizeof(adopt);
-    adopt.flags = kMemoryDedicated | kMemoryShareable | (plan.texture ? kMemoryLinearSurface : 0u);
+    adopt.flags = plan.heap ? kMemoryShareable
+                            : (kMemoryDedicated | kMemoryShareable | (plan.texture ? kMemoryLinearSurface : 0u));
     adopt.rt_owner = rt;
     adopt.allocation = first->hAllocation;
     adopt.memory_type_bits = plan.memory_type_bits;
@@ -1598,10 +1612,11 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
     *why = "engine heap";
     D3D12DDIARG_CREATEHEAP_0001 heap_desc{};
     heap_desc.ByteSize = plan.allocation_bytes;
-    heap_desc.Alignment = 0;
+    heap_desc.Alignment = plan.heap ? D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT : 0;
     heap_desc.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
     heap_desc.MemoryPool = D3D12DDI_MEMORY_POOL_L1;
-    heap_desc.Flags = static_cast<D3D12DDI_HEAP_FLAGS>(category_of(plan.desc));
+    heap_desc.Flags = plan.heap ? static_cast<D3D12DDI_HEAP_FLAGS>(plan.heap_categories)
+                                : static_cast<D3D12DDI_HEAP_FLAGS>(category_of(plan.desc));
     heap_desc.CreationNodeMask = 1;
     heap_desc.VisibleNodeMask = 1;
     D3D12_HEAP_DESC hd{};
@@ -1626,8 +1641,9 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
     }
     b->imported = true;
     b->memory = memory;
-    b->dedicated = true;
+    b->dedicated = !plan.heap;
     b->adopted = true;
+    b->placeable = plan.heap;
 
     ID3D12Resource* engine = nullptr;
     if (plan.texture) {
@@ -1650,20 +1666,31 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
         return S_OK;
     }
 
+    if (plan.heap && !hres.pDrvPrivate) {
+        heap->AddRef();
+        new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
+        c->live.fetch_add(1);
+        *why = "";
+        return S_OK;
+    }
+
     // Not place(): its fit check uses the engine's allocation info, which rounds a buffer up to 64 KiB, and the
     // allocation of a shared buffer can be a few pages. The engine's own check is the one that applies: offset 0 +
     // Width <= the heap size (shared-resource.h, kOpenerBufferAlignment), which the match rule already proved.
-    *why = "engine buffer placement";
-    hr = c->device8->CreatePlacedResource1(heap, 0, &plan.desc,
-                                           static_cast<D3D12_RESOURCE_STATES>(args->InitialResourceState), nullptr,
-                                           __uuidof(ID3D12Resource), reinterpret_cast<void**>(&engine));
-    if (SUCCEEDED(hr) && !engine) hr = E_UNEXPECTED;
-    if (FAILED(hr)) {
-        log_line("engine layout open: the engine refused the buffer of %llu bytes on a heap of %llu bytes: %08lx",
-                 static_cast<unsigned long long>(plan.desc.Width),
-                 static_cast<unsigned long long>(plan.allocation_bytes), static_cast<unsigned long>(hr));
-        backing_release(b);
-        return hr;
+    // A texture-only shared heap denies buffers, so its base resource record carries no engine buffer.
+    if (!plan.heap || (plan.heap_categories & BC250_SR_HEAP_BUFFERS)) {
+        *why = "engine buffer placement";
+        hr = c->device8->CreatePlacedResource1(heap, 0, &plan.desc,
+                                               static_cast<D3D12_RESOURCE_STATES>(args->InitialResourceState), nullptr,
+                                               __uuidof(ID3D12Resource), reinterpret_cast<void**>(&engine));
+        if (SUCCEEDED(hr) && !engine) hr = E_UNEXPECTED;
+        if (FAILED(hr)) {
+            log_line("engine layout open: the engine refused the buffer of %llu bytes on a heap of %llu bytes: %08lx",
+                     static_cast<unsigned long long>(plan.desc.Width),
+                     static_cast<unsigned long long>(plan.allocation_bytes), static_cast<unsigned long>(hr));
+            backing_release(b);
+            return hr;
+        }
     }
     heap->AddRef();
     new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};

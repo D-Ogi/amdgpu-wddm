@@ -196,6 +196,22 @@ struct AllocationRequest final {
         args.pPrivateDriverData=&engine_record;args.PrivateDriverDataSize=sizeof(engine_record);
         return S_OK;
     }
+    // BD-503: an explicit DEFAULT shared heap of the ENGINE LAYOUT form (S26R BC250_SHARED_RESOURCE_HEAP + BC2A).
+    HRESULT prepare_engine_layout_heap(const BC250_SHARED_RESOURCE& record,uint64_t bytes,uint64_t alignment,
+                                       HANDLE runtimeOwner) noexcept {
+        HRESULT hr=prepare(bytes,alignment,AllocationAccess::GpuOnly,runtimeOwner);
+        if(FAILED(hr))return hr;
+        if(record.Dimension!=BC250_SHARED_RESOURCE_HEAP ||
+           !Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&record)) ||
+           alignment>BC250_SHARED_RESOURCE_MAX_ALIGNMENT || alignment<record.MemoryAlignment ||
+           blob.alloc_size<record.MemorySize){
+            blob={};info={};args={};held=0;return E_INVALIDARG;
+        }
+        blob.flags=BC250_UMD_A_SHARED;
+        engine_record=record;
+        args.pPrivateDriverData=&engine_record;args.PrivateDriverDataSize=sizeof(engine_record);
+        return S_OK;
+    }
     // The primary: the 32-byte LB7A v1 description, which the kernel driver and the compositor's
     // opener read, under the 12-byte E26R v1 resource record. pitch and size are the bound image's,
     // never chosen here. By default the allocation is a primary of no video present source: it is

@@ -882,6 +882,36 @@ int main() {
         // Every other form leaves the record zero.
         CHECK(req.prepare(4096,4096,AllocationAccess::GpuOnly)==S_OK && !req.engine_record.Magic && !req.args.pPrivateDriverData);
     }
+    // BD-503: explicit DEFAULT shared heap (S26R BC250_SHARED_RESOURCE_HEAP + BC2A v2 with BC250_UMD_A_SHARED).
+    {
+        EngineLayoutHeapCreate hc{};
+        hc.byte_size=131072;hc.heap_categories=BC250_SR_HEAP_CATEGORY_MASK;
+        hc.create_usage=0x20023u;hc.memory_size=131072;hc.memory_alignment=65536;hc.memory_type_bits=0x7;
+        for(unsigned i=0;i<16;++i){hc.device_uuid[i]=uint8_t(0x21+i);hc.driver_uuid[i]=uint8_t(0x61+i);}
+        BC250_SHARED_RESOURCE hrec{};
+        CHECK(engine_layout_heap_record(hc,&hrec));
+        CHECK(hrec.Dimension==BC250_SHARED_RESOURCE_HEAP && hrec.Width==0 && hrec.BufferSize==131072 &&
+              hrec.MiscFlags==BC250_SR_HEAP_CATEGORY_MASK && hrec.CreatorApi==BC250_SR_CREATOR_D3D12);
+        AllocationRequest req;
+        CHECK(req.prepare_engine_layout_heap(hrec,131072,65536,reinterpret_cast<HANDLE>(uintptr_t(0x88)))==S_OK);
+        CHECK(req.args.pPrivateDriverData==&req.engine_record && req.args.PrivateDriverDataSize==BC250_SHARED_RESOURCE_BYTES);
+        CHECK(req.blob.flags==BC250_UMD_A_SHARED && req.blob.alloc_size==131072 && req.held==131072);
+        BC250_SHARED_RESOURCE decoded{};
+        CHECK(Bc250SharedResourceWhyOk(Bc250SharedResourceDecodeWhy(req.args.pPrivateDriverData,
+                                                                    req.args.PrivateDriverDataSize,&decoded)));
+        unsigned long long alloc=0;
+        CHECK(Bc250SharedResourceWhyOk(Bc250SharedResourceAllocWhy(req.info.pPrivateDriverData,
+                                                                   req.info.PrivateDriverDataSize,&decoded,&alloc)) &&
+              alloc==131072);
+        // Refusals: wrong dimension, zero/invalid categories, alignment > 64 KiB.
+        BC250_SHARED_RESOURCE bad=hrec;bad.Dimension=BC250_SHARED_RESOURCE_BUFFER;
+        CHECK(req.prepare_engine_layout_heap(bad,131072,65536,nullptr)==E_INVALIDARG && !req.held);
+        CHECK(req.prepare_engine_layout_heap(hrec,131072,131072,nullptr)==E_INVALIDARG && !req.held);
+        EngineLayoutHeapCreate bad_hc=hc;bad_hc.heap_categories=0;
+        CHECK(!engine_layout_heap_record(bad_hc,&hrec) && !hrec.Magic);
+        bad_hc=hc;bad_hc.heap_categories=BC250_SR_HEAP_CATEGORY_MASK|0x1u;
+        CHECK(!engine_layout_heap_record(bad_hc,&hrec) && !hrec.Magic);
+    }
     // BD-435: ENGINE LAYOUT 2D texture (S26R v2 + BC2A v2 with BC250_UMD_A_SHARED).
     {
         BC250_SHARED_RESOURCE trec{};

@@ -67,6 +67,12 @@ struct EngineLayoutOpen {
     uint32_t memory_type_bits;
     // True for a TEXTURE2D record. The plan is then not complete: the match needs the engine's image.
     bool texture;
+    // True for a HEAP record (BD-503): an explicit DEFAULT shared heap for placed resources. heap_categories holds
+    // the creator's D3D12DDI_HEAP_FLAGS category bits (subset of BC250_SR_HEAP_CATEGORY_MASK), and heap_bytes holds
+    // the creator's 64-bit heap ByteSize.
+    bool heap;
+    uint32_t heap_categories;
+    uint64_t heap_bytes;
     // The decoded record of the creator (the match of a texture needs it).
     BC250_SHARED_RESOURCE received;
 };
@@ -105,6 +111,10 @@ D3D12_RESOURCE_FLAGS opened_resource_flags(uint32_t d3d11_bind, bool buffer) noe
 // rule does not compare it. CreatorApi is BC250_SR_CREATOR_D3D12, the UUIDs are identity's.
 BC250_SHARED_RESOURCE opener_buffer_record(const BC250_SHARED_RESOURCE& received,
                                            const OpenerIdentity& identity) noexcept;
+
+// BD-503: the opener's own record of a received explicit shared-heap record (BC250_SHARED_RESOURCE_HEAP).
+BC250_SHARED_RESOURCE opener_heap_record(const BC250_SHARED_RESOURCE& received,
+                                         const OpenerIdentity& identity) noexcept;
 
 // The opener's own record of a received texture record: the record of the LINEAR image that this engine gives for
 // the same description. The description is the received one. The create info and the memory are image's: its

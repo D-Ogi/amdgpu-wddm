@@ -76,4 +76,52 @@ inline bool engine_layout_buffer_record(const EngineLayoutBufferCreate& c, BC250
     return true;
 }
 
+// BD-503: explicit DEFAULT shared heap in the ENGINE LAYOUT form (BC250_SHARED_RESOURCE_HEAP). Carries the
+// creator's D3D12 heap category mask (BC250_SR_HEAP_*) in MiscFlags and the 64-bit heap ByteSize in BufferSize so a
+// same-adapter D3D12 opener reconstructs a placeable ID3D12Heap admitting the same resource categories.
+struct EngineLayoutHeapCreate {
+    uint64_t byte_size;            // D3D12 heap ByteSize
+    uint32_t heap_categories;      // subset of BC250_SR_HEAP_CATEGORY_MASK
+    uint32_t create_usage;         // VkBufferCreateInfo::usage of the probe
+    uint64_t memory_size;          // what the allocation holds for the heap
+    uint64_t memory_alignment;     // VkMemoryRequirements::alignment
+    uint32_t memory_type_bits;     // the memory types the import can take
+    uint8_t device_uuid[16];       // VkPhysicalDeviceIDProperties of the creator's device
+    uint8_t driver_uuid[16];
+};
+
+inline bool engine_layout_heap_record(const EngineLayoutHeapCreate& c, BC250_SHARED_RESOURCE* out) noexcept {
+    if (!out) return false;
+    *out = BC250_SHARED_RESOURCE{};
+    if (!c.byte_size || c.byte_size > BC250_SR_MEMORY_MAX) return false;
+    if (!c.heap_categories || (c.heap_categories & ~BC250_SR_HEAP_CATEGORY_MASK)) return false;
+    BC250_SHARED_RESOURCE r{};
+    r.Magic = BC250_SHARED_RESOURCE_MAGIC;
+    r.Version = BC250_SHARED_RESOURCE_VERSION;
+    r.Bytes = BC250_SHARED_RESOURCE_BYTES;
+    r.Dimension = BC250_SHARED_RESOURCE_HEAP;
+    r.Width = 0;
+    r.Height = 1;
+    r.MipLevels = 1;
+    r.ArraySize = 1;
+    r.SampleCount = 1;
+    r.Usage = BC250_SR_USAGE_DEFAULT;
+    r.BindFlags = 0;
+    r.MiscFlags = c.heap_categories;
+    r.CreateUsage = c.create_usage;
+    r.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+    r.BufferSize = c.byte_size;
+    r.MemorySize = c.memory_size;
+    r.MemoryAlignment = c.memory_alignment;
+    r.MemoryTypeBits = c.memory_type_bits;
+    r.CreatorApi = BC250_SR_CREATOR_D3D12;
+    std::memcpy(r.DriverUuid, c.driver_uuid, sizeof(r.DriverUuid));
+    std::memcpy(r.DeviceUuid, c.device_uuid, sizeof(r.DeviceUuid));
+    bool identity = false;
+    for (const uint8_t byte : r.DeviceUuid) identity = identity || byte != 0;
+    if (!identity || !Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&r))) return false;
+    *out = r;
+    return true;
+}
+
 } // namespace native12

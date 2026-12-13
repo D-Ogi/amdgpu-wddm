@@ -527,6 +527,72 @@ int main() {
         check(!engine_ddi::is_engine_layout_record(nullptr, 240), "dispatch: no data does not");
     }
 
+    // BD-503: explicit DEFAULT shared heap (BC250_SHARED_RESOURCE_HEAP) open plan and refusals.
+    {
+        auto make_heap = [&](uint64_t size, uint32_t categories) {
+            BC250_SHARED_RESOURCE h{};
+            h.Magic = BC250_SHARED_RESOURCE_MAGIC;
+            h.Version = BC250_SHARED_RESOURCE_VERSION;
+            h.Bytes = BC250_SHARED_RESOURCE_BYTES;
+            h.Dimension = BC250_SHARED_RESOURCE_HEAP;
+            h.Width = 0;
+            h.Height = h.MipLevels = h.ArraySize = h.SampleCount = 1;
+            h.Usage = BC250_SR_USAGE_DEFAULT;
+            h.MiscFlags = categories;
+            h.CreateUsage = engine_ddi::kOpenerBufferUsage;
+            h.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+            h.BufferSize = size;
+            h.MemorySize = size;
+            h.MemoryAlignment = 65536;
+            h.MemoryTypeBits = 0x7;
+            h.CreatorApi = BC250_SR_CREATOR_D3D12;
+            std::memcpy(h.DriverUuid, kDriver, sizeof(kDriver));
+            std::memcpy(h.DeviceUuid, kDevice, sizeof(kDevice));
+            return h;
+        };
+        const BC250_SHARED_RESOURCE tier2 = make_heap(262144, BC250_SR_HEAP_CATEGORY_MASK);
+        const bc250_umd_alloc_private hblob = blob_of(tier2);
+        const Result r = plan(tier2, hblob, identity);
+        check(r.hr == S_OK && same(r.why, BC250_SR_WHY_OK) && r.plan.heap && !r.plan.texture &&
+                  r.plan.heap_categories == BC250_SR_HEAP_CATEGORY_MASK && r.plan.heap_bytes == 262144 &&
+                  r.plan.allocation_bytes == 262144 && r.plan.address_alignment == 65536 &&
+                  r.plan.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && r.plan.desc.Width == 262144,
+              "BD-503 shared heap: Tier 2 category mask and 64-bit size planned");
+        // Committed buffer keeps plan.heap == false.
+        const BC250_SHARED_RESOURCE buf = d3d11_buffer(4096, 4096);
+        const Result br = plan(buf, blob_of(buf), identity);
+        check(br.hr == S_OK && !br.plan.heap && !br.plan.texture && br.plan.heap_categories == 0,
+              "BD-503 committed buffer: plan.heap stays false");
+        // 64-bit heap size above 4 GiB is preserved in BufferSize / heap_bytes.
+        const uint64_t big_size = (1ull << 32) + 65536ull;
+        const BC250_SHARED_RESOURCE big = make_heap(big_size, BC250_SR_HEAP_BUFFERS | BC250_SR_HEAP_NON_RT_DS_TEXTURES);
+        const Result big_r = plan(big, blob_of(big), identity);
+        check(big_r.hr == S_OK && big_r.plan.heap && big_r.plan.heap_bytes == big_size &&
+                  big_r.plan.heap_categories == (BC250_SR_HEAP_BUFFERS | BC250_SR_HEAP_NON_RT_DS_TEXTURES),
+              "BD-503 shared heap: >4 GiB heap size and subset category mask preserved");
+        // Refusals: different adapter DeviceUuid, version 1, D3D11 creator, zero/unknown category mask, bad alloc.
+        engine_ddi::OpenerIdentity other = identity;
+        other.device_uuid[0] ^= 1;
+        refused(plan(tier2, hblob, other), E_INVALIDARG, BC250_SR_WHY_IDENTITY, "BD-503 heap: other DeviceUuid");
+        BC250_SHARED_RESOURCE bad = tier2;
+        bad.Version = BC250_SHARED_RESOURCE_VERSION_1;
+        bad.CreatorApi = BC250_SR_CREATOR_NONE;
+        refused(plan(bad, hblob, identity), E_INVALIDARG, BC250_SR_WHY_VERSION, "BD-503 heap: version 1");
+        bad = tier2;
+        bad.CreatorApi = BC250_SR_CREATOR_D3D11;
+        refused(plan(bad, hblob, identity), E_INVALIDARG, BC250_SR_WHY_CREATOR, "BD-503 heap: D3D11 creator");
+        bad = tier2;
+        bad.MiscFlags = 0;
+        refused(plan(bad, hblob, identity), E_INVALIDARG, BC250_SR_WHY_MISC, "BD-503 heap: zero category mask");
+        bad = tier2;
+        bad.MiscFlags = BC250_SR_HEAP_CATEGORY_MASK | 0x1u;
+        refused(plan(bad, hblob, identity), E_INVALIDARG, BC250_SR_WHY_MISC, "BD-503 heap: unknown category bit");
+        bc250_umd_alloc_private small_blob = hblob;
+        small_blob.alloc_size = small_blob.va_size = 65536;
+        refused(plan(tier2, small_blob, identity), E_INVALIDARG, BC250_SR_WHY_ALLOCATION_RECORD,
+                "BD-503 heap: allocation smaller than heap");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;
 }

@@ -1009,14 +1009,42 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         hr=allocation.prepare_cross_adapter_heap(bytes,alignment,access,request->rt_owner.handle);
         if(FAILED(hr))return hr;
     } else {
-    // BD-373 step 5 (the default, engine-layout-buffers-off turns it off): a committed buffer on a GPU-only heap carries the ENGINE
-    // LAYOUT record, so that a D3D12 opener can open it if the application shares it. The DDI does not say which
-    // buffers are shared, so every such buffer gets it; a heap for placed resources has no resource and gets none.
+    // BD-373 step 5 & BD-503 (the default, engine-layout-buffers-off turns it off): committed GPU-only buffers carry
+    // BC250_SHARED_RESOURCE_BUFFER so a D3D12 opener can open them as buffers. On DDI 0115+, D3D12Core sets
+    // D3D12DDI_HEAP_FLAG_0115_IMPLICIT only on committed resources' implicit heaps; explicit CreateHeap calls omit
+    // IMPLICIT (even when D3D12Core synthesizes a buffer res_desc) and carry the app's real heap category mask, so
+    // explicit DEFAULT heaps emit BC250_SHARED_RESOURCE_HEAP preserving their category mask for OpenSharedHandle.
+    static_assert(BC250_SR_HEAP_NON_RT_DS_TEXTURES==unsigned(D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES) &&
+                  BC250_SR_HEAP_BUFFERS==unsigned(D3D12DDI_HEAP_FLAG_BUFFERS) &&
+                  BC250_SR_HEAP_RT_DS_TEXTURES==unsigned(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES),
+                  "S26R shared-heap category mask matches D3D12DDI_HEAP_FLAGS");
     BC250_SHARED_RESOURCE engine_record{};
-    const bool engine_layout=engine_layout_buffers_ && access==AllocationAccess::GpuOnly && request->resource &&
-        request->resource->ResourceType==D3D12DDI_RT_BUFFER && (request->flags&engine_ddi::kMemoryDedicated) &&
-        request->rt_owner.handle;
-    if(engine_layout){
+    const bool engine_layout_eligible=engine_layout_buffers_ && access==AllocationAccess::GpuOnly &&
+        request->rt_owner.handle &&
+        ((request->resource && request->resource->ResourceType==D3D12DDI_RT_BUFFER &&
+          (request->flags&engine_ddi::kMemoryDedicated)) ||
+         (!request->resource && !(request->flags&engine_ddi::kMemoryDedicated)));
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+    const bool ddi_has_implicit=owner_ && (owner_->ddi_version>>16)>=D3D12DDI_BUILD_VERSION_0115;
+    const bool explicit_shared_heap=engine_layout_eligible && ddi_has_implicit &&
+        !(heap.Flags&D3D12DDI_HEAP_FLAG_0115_IMPLICIT);
+#else
+    const bool explicit_shared_heap=false;
+#endif
+    const bool committed_shared_buffer=engine_layout_eligible && !explicit_shared_heap &&
+        request->resource && request->resource->ResourceType==D3D12DDI_RT_BUFFER &&
+        (request->flags&engine_ddi::kMemoryDedicated);
+    if(explicit_shared_heap){
+        EngineLayoutHeapCreate create{};
+        create.byte_size=request->byte_size;
+        create.heap_categories=unsigned(heap.Flags)&BC250_SR_HEAP_CATEGORY_MASK;
+        create.create_usage=kBufferProbeUsage;create.memory_size=bytes;
+        create.memory_alignment=needs.alignment;create.memory_type_bits=bits;
+        std::memcpy(create.device_uuid,device_uuid_,sizeof(create.device_uuid));
+        std::memcpy(create.driver_uuid,driver_uuid_,sizeof(create.driver_uuid));
+        if(alignment>BC250_SHARED_RESOURCE_MAX_ALIGNMENT || !engine_layout_heap_record(create,&engine_record))
+            engine_record={};
+    } else if(committed_shared_buffer){
         EngineLayoutBufferCreate create{};
         create.width=request->resource->Width;
         create.unordered_access=(request->resource->Flags&D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS)!=0;
@@ -1029,8 +1057,11 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         if(alignment>BC250_SHARED_RESOURCE_MAX_ALIGNMENT || !engine_layout_buffer_record(create,&engine_record))
             engine_record={};
     }
-    hr=engine_record.Magic?allocation.prepare_engine_layout_buffer(engine_record,bytes,alignment,request->rt_owner.handle)
-                          :allocation.prepare(bytes,alignment,access,request->rt_owner.handle,share_probe);
+    hr=engine_record.Magic
+           ?(engine_record.Dimension==BC250_SHARED_RESOURCE_HEAP
+                 ?allocation.prepare_engine_layout_heap(engine_record,bytes,alignment,request->rt_owner.handle)
+                 :allocation.prepare_engine_layout_buffer(engine_record,bytes,alignment,request->rt_owner.handle))
+           :allocation.prepare(bytes,alignment,access,request->rt_owner.handle,share_probe);
     if(FAILED(hr))return hr;
     }
     }

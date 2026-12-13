@@ -121,9 +121,11 @@ HRESULT engine_resource_record_desc(const BC250_SHARED_RESOURCE &r,EngineResourc
     if (r.Dimension==BC250_SHARED_RESOURCE_BUFFER) {
         d.buffer=true;
         d.buffer_desc={r.Width,D3D11_USAGE(r.Usage),r.BindFlags,r.CpuAccessFlags,r.MiscFlags,r.StructureByteStride};
-    } else {
+    } else if (r.Dimension==BC250_SHARED_RESOURCE_TEXTURE2D) {
         d.texture={r.Width,r.Height,r.MipLevels,r.ArraySize,DXGI_FORMAT(r.Format),{r.SampleCount,r.SampleQuality},
             D3D11_USAGE(r.Usage),r.BindFlags,r.CpuAccessFlags,r.MiscFlags,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+    } else {
+        return E_NOTIMPL;
     }
     out=d; return S_OK;
 }
