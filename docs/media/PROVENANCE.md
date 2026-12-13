@@ -12,6 +12,9 @@ by the licensor's decision.
 - `nagi-mark.svg`, `nagi-lockup-dark.svg`, `nagi-lockup-light.svg`: the Nagi logo ("horizon": a ring, a calm sea
   line and an amber sun) and its lockup with the wordmark and the 凪 badge, from the project's brand sheet. The
   letters are outlines of M PLUS Rounded 1c (SIL Open Font License 1.1), so no font is needed to show them.
+- `arch-01-overview.svg`, `arch-02-multi-gpu.svg`, `arch-03-frame-pipeline.svg`, `arch-04-trust-and-quality.svg`:
+  executive and technical vector architecture diagrams for `docs/architecture.md` in the Nagi Horizon brand palette,
+  published by the licensor's decision on 2026-12-13.
 - `control-app.webp`: an animation of the control application, recorded on the test board.
 - `sac-1-blocked.webp`, `sac-2-app-browser.webp`, `sac-3-settings.webp`, `sac-4-confirm.webp`, `sac-5-off.webp`,
   `smartscreen-1-protected.webp`, `smartscreen-2-run-anyway.webp`: screenshots of Smart App Control, Windows

@@ -1,0 +1,223 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="840" viewBox="0 0 1440 840" role="img" aria-label="Native Frame Execution Path - From Draw Call to Display Scanout">
+  <title>Native Frame Execution Path - From Draw Call to Display Scanout</title>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#080D1A"/>
+      <stop offset="55%" stop-color="#0D1528"/>
+      <stop offset="100%" stop-color="#091022"/>
+    </linearGradient>
+    <radialGradient id="auraCyan" cx="12%" cy="8%" r="48%">
+      <stop offset="0%" stop-color="#52D6E6" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#52D6E6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraGold" cx="90%" cy="10%" r="42%">
+      <stop offset="0%" stop-color="#F2D27A" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#F2D27A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hdrLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F2D27A" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#52D6E6" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.25"/>
+    </linearGradient>
+    <linearGradient id="goldFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#272116"/>
+      <stop offset="100%" stop-color="#15192B"/>
+    </linearGradient>
+    <linearGradient id="cyanFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#102739"/>
+      <stop offset="100%" stop-color="#0F1B32"/>
+    </linearGradient>
+    <linearGradient id="coralFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2C1623"/>
+      <stop offset="100%" stop-color="#16182C"/>
+    </linearGradient>
+    <linearGradient id="greenFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F2A24"/>
+      <stop offset="100%" stop-color="#0F1B30"/>
+    </linearGradient>
+    <linearGradient id="indigoFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1A2045"/>
+      <stop offset="100%" stop-color="#111A33"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="0.9" fill="#52D6E6" fill-opacity="0.08"/>
+    </pattern>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#52D6E6"/>
+    </marker>
+    <marker id="arrowGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#F2D27A"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4ADE80"/>
+    </marker>
+    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#F87171"/>
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#818CF8"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1440" height="840" rx="18" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1440" height="840" rx="18" fill="url(#auraCyan)"/>
+  <rect x="0" y="0" width="1440" height="840" rx="18" fill="url(#auraGold)"/>
+  <rect x="0" y="0" width="1440" height="840" rx="18" fill="url(#dotGrid)"/>
+  <rect x="1" y="1" width="1438" height="838" rx="17" fill="none" stroke="#223359" stroke-width="1.5"/>
+  <g transform="translate(30 18) scale(0.56)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="50" cy="50" r="40" stroke="#F2D27A" stroke-width="6.5"/>
+    <circle cx="61" cy="36" r="7.5" fill="#E39A3B"/>
+    <path d="M20 58 C 30 51.5, 40 51.5, 50 58 S 70 64.5, 80 58" stroke="#52D6E6" stroke-width="6.5"/>
+    <path d="M32 71 H 68" stroke="#52D6E6" stroke-width="4.2" stroke-opacity="0.6"/>
+  </g>
+  <text x="102" y="34" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="2.2" fill="#52D6E6">NAGI ARCHITECTURE  /  03 OF 04</text>
+  <text x="102" y="61" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="25" font-weight="700" fill="#F4F7FC">Native Frame Execution Path - From Draw Call to Display Scanout</text>
+  <text x="102" y="81" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9AA8C7">How a Direct3D 12, Direct3D 11, or Ray-Traced frame travels end-to-end with zero app modification and minimal overhead</text>
+  <rect x="1076" y="25" width="278" height="30" rx="15" fill="#14203B" stroke="#344D82" stroke-width="1"/>
+  <circle cx="1096" cy="40" r="4" fill="#F2D27A"/>
+  <text x="1110" y="44.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2" fill="#F2D27A">END-TO-END DATA FLOW</text>
+  <rect x="1368" y="20" width="40" height="40" rx="10" fill="#14203B" stroke="#52D6E6" stroke-opacity="0.55" stroke-width="1.4"/>
+  <text x="1388" y="47" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="700" fill="#52D6E6">凪</text>
+  <rect x="30" y="96" width="1380" height="2" fill="url(#hdrLine)"/>
+  <rect x="30" y="122" width="252" height="434" rx="12" fill="url(#cyanFill)" stroke="#52D6E6" stroke-width="1.4"/>
+  <rect x="31" y="123" width="250" height="3.5" rx="2" fill="#52D6E6"/>
+  <rect x="44" y="138" width="24" height="20" rx="5" fill="#52D6E6" fill-opacity="0.18" stroke="#52D6E6" stroke-width="1"/>
+  <text x="56" y="152" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#52D6E6">01</text>
+  <text x="78" y="152.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#52D6E6">APP &amp; OS RUNTIME</text>
+  <text x="44" y="180" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="800" fill="#F4F7FC">Game or Desktop App</text>
+  <text x="44" y="200" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">Calls standard Windows graphics</text>
+  <text x="44" y="216" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">APIs with zero driver awareness.</text>
+  <rect x="44" y="248" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="44" y="262" width="3.5" height="46" rx="1.8" fill="#52D6E6"/>
+  <text x="56" y="279" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">D3D12 / DXR / Mesh</text>
+  <text x="56" y="301" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#52D6E6">D3D12Core.dll + Agility 1.619</text>
+  <rect x="44" y="334" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="44" y="348" width="3.5" height="46" rx="1.8" fill="#52D6E6"/>
+  <text x="56" y="365" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">D3D11 / DWM Desktop</text>
+  <text x="56" y="387" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#52D6E6">d3d11.dll + dxgi.dll</text>
+  <rect x="44" y="420" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="44" y="434" width="3.5" height="46" rx="1.8" fill="#52D6E6"/>
+  <text x="56" y="451" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">Vulkan 1.4 / OpenGL</text>
+  <text x="56" y="473" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#52D6E6">vulkan-1.dll ICD loader</text>
+  <rect x="44" y="518" width="224" height="26" rx="13.0" fill="#0A1122" stroke="#52D6E6" stroke-width="1"/><text x="156.0" y="534.7" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" font-weight="600" fill="#52D6E6">API -&gt; System32</text>
+  <line x1="282" y1="337" x2="310" y2="337" stroke="#F2D27A" stroke-width="2.4" marker-end="url(#arrowGold)"/>
+  <rect x="312" y="122" width="252" height="434" rx="12" fill="url(#goldFill)" stroke="#F2D27A" stroke-width="1.4"/>
+  <rect x="313" y="123" width="250" height="3.5" rx="2" fill="#F2D27A"/>
+  <rect x="326" y="138" width="24" height="20" rx="5" fill="#F2D27A" fill-opacity="0.18" stroke="#F2D27A" stroke-width="1"/>
+  <text x="338" y="152" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#F2D27A">02</text>
+  <text x="360" y="152.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#F2D27A">NAGI SHELL + ENGINE</text>
+  <text x="326" y="180" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="800" fill="#F4F7FC">DDI &amp; Shader Translation</text>
+  <text x="326" y="200" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">Translates WDDM DDI &amp; DXIL/DXBC</text>
+  <text x="326" y="216" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">cleanly inside the adapter UMD.</text>
+  <rect x="326" y="248" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="326" y="262" width="3.5" height="46" rx="1.8" fill="#F2D27A"/>
+  <text x="338" y="279" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">D3D12 Shell + Engine</text>
+  <text x="338" y="301" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F2D27A">engine-ddi (ABI 1.13) + vkd3d</text>
+  <rect x="326" y="334" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="326" y="348" width="3.5" height="46" rx="1.8" fill="#F2D27A"/>
+  <text x="338" y="365" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">DXIL -&gt; SPIR-V</text>
+  <text x="338" y="387" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F2D27A">dxil-spirv (SM 6.9 + DXR)</text>
+  <rect x="326" y="420" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="326" y="434" width="3.5" height="46" rx="1.8" fill="#F2D27A"/>
+  <text x="338" y="451" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">D3D11 Router + DXVK</text>
+  <text x="338" y="473" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F2D27A">Async PSO &amp; deferred replay</text>
+  <rect x="326" y="518" width="224" height="26" rx="13.0" fill="#0A1122" stroke="#F2D27A" stroke-width="1"/><text x="438.0" y="534.7" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" font-weight="600" fill="#F2D27A">DXIL / DXBC -&gt; SPIR-V</text>
+  <line x1="564" y1="337" x2="592" y2="337" stroke="#F2D27A" stroke-width="2.4" marker-end="url(#arrowGold)"/>
+  <rect x="594" y="122" width="252" height="434" rx="12" fill="url(#indigoFill)" stroke="#818CF8" stroke-width="1.4"/>
+  <rect x="595" y="123" width="250" height="3.5" rx="2" fill="#818CF8"/>
+  <rect x="608" y="138" width="24" height="20" rx="5" fill="#818CF8" fill-opacity="0.18" stroke="#818CF8" stroke-width="1"/>
+  <text x="620" y="152" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#818CF8">03</text>
+  <text x="642" y="152.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#818CF8">HOSTED RADV + ACO</text>
+  <text x="608" y="180" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="800" fill="#F4F7FC">Native RDNA Compilation</text>
+  <text x="608" y="200" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">Compiles SPIR-V to tuned AMD</text>
+  <text x="608" y="216" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">machine code and PM4 packets.</text>
+  <rect x="608" y="248" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="608" y="262" width="3.5" height="46" rx="1.8" fill="#818CF8"/>
+  <text x="620" y="279" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">ACO Shader Compiler</text>
+  <text x="620" y="301" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#818CF8">SPIR-V -&gt; NIR -&gt; RDNA ISA</text>
+  <rect x="608" y="334" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="608" y="348" width="3.5" height="46" rx="1.8" fill="#818CF8"/>
+  <text x="620" y="365" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">Command Encoding</text>
+  <text x="620" y="387" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#818CF8">PM4 indirect buffers (IBs)</text>
+  <rect x="608" y="420" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="608" y="434" width="3.5" height="46" rx="1.8" fill="#818CF8"/>
+  <text x="620" y="451" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">Memory &amp; Descriptors</text>
+  <text x="620" y="473" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#818CF8">Unified heaps, BDA, BVH4/8</text>
+  <rect x="608" y="518" width="224" height="26" rx="13.0" fill="#0A1122" stroke="#818CF8" stroke-width="1"/><text x="720.0" y="534.7" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" font-weight="600" fill="#818CF8">SPIR-V -&gt; PM4 + ISA</text>
+  <line x1="846" y1="337" x2="874" y2="337" stroke="#F2D27A" stroke-width="2.4" marker-end="url(#arrowGold)"/>
+  <rect x="876" y="122" width="252" height="434" rx="12" fill="url(#greenFill)" stroke="#4ADE80" stroke-width="1.4"/>
+  <rect x="877" y="123" width="250" height="3.5" rx="2" fill="#4ADE80"/>
+  <rect x="890" y="138" width="24" height="20" rx="5" fill="#4ADE80" fill-opacity="0.18" stroke="#4ADE80" stroke-width="1"/>
+  <text x="902" y="152" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#4ADE80">04</text>
+  <text x="924" y="152.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#4ADE80">WDDM KERNEL</text>
+  <text x="890" y="180" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="800" fill="#F4F7FC">Scheduling &amp; Residency</text>
+  <text x="890" y="200" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">Windows dxgkrnl + bc250kmd.sys</text>
+  <text x="890" y="216" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">arbitrate GPU queues safely.</text>
+  <rect x="890" y="248" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="890" y="262" width="3.5" height="46" rx="1.8" fill="#4ADE80"/>
+  <text x="902" y="279" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">VidMm &amp; GPUVA</text>
+  <text x="902" y="301" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#4ADE80">Page tables &amp; residency lock</text>
+  <rect x="890" y="334" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="890" y="348" width="3.5" height="46" rx="1.8" fill="#4ADE80"/>
+  <text x="902" y="365" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">VidSch + HW Rings</text>
+  <text x="902" y="387" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#4ADE80">GFX, Compute &amp; SDMA submit</text>
+  <rect x="890" y="420" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="890" y="434" width="3.5" height="46" rx="1.8" fill="#4ADE80"/>
+  <text x="902" y="451" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">Sync &amp; Preemption</text>
+  <text x="902" y="473" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#4ADE80">Monitored fences, TDR guard</text>
+  <rect x="890" y="518" width="224" height="26" rx="13.0" fill="#0A1122" stroke="#4ADE80" stroke-width="1"/><text x="1002.0" y="534.7" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" font-weight="600" fill="#4ADE80">DxgkDdiSubmitCommand</text>
+  <line x1="1128" y1="337" x2="1156" y2="337" stroke="#F2D27A" stroke-width="2.4" marker-end="url(#arrowGold)"/>
+  <rect x="1158" y="122" width="252" height="434" rx="12" fill="url(#coralFill)" stroke="#F87171" stroke-width="1.4"/>
+  <rect x="1159" y="123" width="250" height="3.5" rx="2" fill="#F87171"/>
+  <rect x="1172" y="138" width="24" height="20" rx="5" fill="#F87171" fill-opacity="0.18" stroke="#F87171" stroke-width="1"/>
+  <text x="1184" y="152" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#F87171">05</text>
+  <text x="1206" y="152.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#F87171">AMD SILICON &amp; DCN</text>
+  <text x="1172" y="180" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="800" fill="#F4F7FC">Execution &amp; Scanout</text>
+  <text x="1172" y="200" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">GPU executes shaders and flips</text>
+  <text x="1172" y="216" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">pixels straight to the monitor.</text>
+  <rect x="1172" y="248" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="1172" y="262" width="3.5" height="46" rx="1.8" fill="#F87171"/>
+  <text x="1184" y="279" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">GFX + Compute CUs</text>
+  <text x="1184" y="301" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F87171">Raster, Compute, HW Ray Trace</text>
+  <rect x="1172" y="334" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="1172" y="348" width="3.5" height="46" rx="1.8" fill="#F87171"/>
+  <text x="1184" y="365" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">MPO3 / IFlip Scanout</text>
+  <text x="1184" y="387" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F87171">Zero-copy fullscreen &amp; DWM</text>
+  <rect x="1172" y="420" width="224" height="74" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1"/>
+  <rect x="1172" y="434" width="3.5" height="46" rx="1.8" fill="#F87171"/>
+  <text x="1184" y="451" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F4F7FC">DCN + SMU Telemetry</text>
+  <text x="1184" y="473" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F87171">HW VSync, clocks, temp, fan</text>
+  <rect x="1172" y="518" width="224" height="26" rx="13.0" fill="#0A1122" stroke="#F87171" stroke-width="1"/><text x="1284.0" y="534.7" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" font-weight="600" fill="#F87171">HDMI / DP -&gt; Display</text>
+  <rect x="30" y="578" width="678" height="180" rx="12" fill="#101A30" stroke="#52D6E6" stroke-width="1.2"/>
+  <rect x="31" y="579" width="676" height="3.5" rx="2" fill="#52D6E6"/>
+  <rect x="46" y="592" width="24" height="20" rx="5" fill="#52D6E6" fill-opacity="0.18" stroke="#52D6E6" stroke-width="1"/>
+  <text x="58" y="606" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#52D6E6">DP</text>
+  <text x="80" y="606.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#52D6E6">WINDOWS 11 DISPLAY &amp; DWM COMPOSITION PATH</text>
+  <circle cx="56" cy="633" r="4.5" fill="#4ADE80"/>
+  <text x="70" y="637" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.8" font-weight="700" fill="#F4F7FC">Desktop Window Manager (dwm.exe)</text>
+  <text x="70" y="654" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9AA8C7">Default GPU composition via DXVK -&gt; hosted RADV (smooth shadows, MPO3/IFlip); safe Zink &amp; llvmpipe fallback on toggle.</text>
+  <circle cx="56" cy="677" r="4.5" fill="#52D6E6"/>
+  <text x="70" y="681" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.8" font-weight="700" fill="#F4F7FC">Zero-Copy Direct Flip (IFlip / MPO3)</text>
+  <text x="70" y="698" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9AA8C7">Fullscreen &amp; borderless games flip swapchain buffers straight onto DCN hardware planes without extra GPU blit copies.</text>
+  <circle cx="56" cy="721" r="4.5" fill="#F2D27A"/>
+  <text x="70" y="725" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.8" font-weight="700" fill="#F4F7FC">Exact VSync &amp; Frame Statistics</text>
+  <text x="70" y="742" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9AA8C7">Interrupt-driven DCN VSync feeds WDDM Present/FrameStats, passing Windows HLK FlipModes &amp; Presentation Rate suites.</text>
+  <rect x="732" y="578" width="678" height="180" rx="12" fill="#101A30" stroke="#F2D27A" stroke-width="1.2"/>
+  <rect x="733" y="579" width="676" height="3.5" rx="2" fill="#F2D27A"/>
+  <rect x="748" y="592" width="24" height="20" rx="5" fill="#F2D27A" fill-opacity="0.18" stroke="#F2D27A" stroke-width="1"/>
+  <text x="760" y="606" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#F2D27A">PF</text>
+  <text x="782" y="606.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#F2D27A">PERFORMANCE TARGET: MATCH OR OUTPERFORM LINUX ON IDENTICAL SILICON</text>
+  <circle cx="758" cy="633" r="4.5" fill="#F2D27A"/>
+  <text x="772" y="637" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.8" font-weight="700" fill="#F4F7FC">Parallel Deferred Command Replay</text>
+  <text x="772" y="654" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9AA8C7">Multi-threaded D3D12 command lists record lock-free and replay concurrently across worker pools with async PSO compilation.</text>
+  <circle cx="758" cy="677" r="4.5" fill="#818CF8"/>
+  <text x="772" y="681" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.8" font-weight="700" fill="#F4F7FC">Unified Memory &amp; Zero Redundant Copies</text>
+  <text x="772" y="698" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9AA8C7">Direct CPU-visible VRAM heaps and exact copy-only linear storage eliminate host staging bottlenecks on unified-memory APUs.</text>
+  <circle cx="758" cy="721" r="4.5" fill="#F87171"/>
+  <text x="772" y="725" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.8" font-weight="700" fill="#F4F7FC">Native Hardware Observability</text>
+  <text x="772" y="742" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9AA8C7">Nagi Control App exposes live clocks, voltage, fan curves, temperatures, and one-click support bundles with zero overhead.</text>
+  <rect x="30" y="776" width="1380" height="44" rx="10" fill="#101A30" stroke="#223359" stroke-width="1.2"/>
+  <rect x="30" y="776" width="5" height="44" rx="2.5" fill="#F2D27A"/>
+  <rect x="48" y="787" width="108" height="22" rx="11.0" fill="#241F17" stroke="#F2D27A" stroke-width="1"/><text x="102.0" y="801.6" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" fill="#F2D27A">KEY TAKEAWAY</text>
+  <text x="170" y="802.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="500" fill="#F4F7FC">Nagi delivers a clean, zero-copy WDDM graphics pipeline with native ACO compilation, MPO3/IFlip scanout, and Linux-parity ambition.</text>
+  <text x="1394" y="802.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.8" fill="#6E7FA3">D3D12 FL 12_1  |  DXR 1.1  |  ACO  |  MPO3</text>
+</svg>

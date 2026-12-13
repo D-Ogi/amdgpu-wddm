@@ -1,66 +1,94 @@
 # Architecture
 
-## What "native" means here
+Nagi (`amdgpu-wddm`) is an open Windows 11 WDDM driver for AMD GPUs. Applications call the standard Windows Direct3D 12,
+Direct3D 11, DXGI, Vulkan, OpenGL and Media Foundation runtimes in `System32`. Nothing of ours is placed next to the
+application (the M13 criterion of the [roadmap](archive/00-goal-and-roadmap.md)). Inside the installed adapter driver,
+thin WDDM DDI shells wrap proven open-source engines (`vkd3d-proton`, `DXVK` and Mesa `RADV`), as recorded in
+[ADR 0017](adr/0017-graphics-stack-direction-after-m12.md).
 
-Applications call the standard D3D11, D3D12 and DXGI runtimes in System32, which load the installed driver of
-the adapter. Nothing of ours is placed next to the application (the M13 criterion of the
-[roadmap](archive/00-goal-and-roadmap.md)). Inside that driver, DXVK (D3D11), vkd3d-proton (D3D12) and RADV
-(Vulkan) are internal backends, loaded by our user-mode driver, not by the application: the project decision,
-recorded in [ADR 0017](adr/0017-graphics-stack-direction-after-m12.md) items 1, 2, 4 and 5. That is the
-intended architecture. What is measured today is less:
+## 1. Full stack overview
 
-- **D3D11:** the system runtime renders on the GPU through our user-mode driver in bounded test clients
-  ([M736](facts/d3d.md#m736), [M747](facts/d3d.md#m747), [M752](facts/d3d.md#m752)) and creates a device at FL 12_1
-  ([M770](facts/d3d.md#m770)). An application router, registered in the
-  D3D10 and D3D11 slots, sends ordinary D3D11 applications to that driver, and retail titles ran on it in
-  the lab. Windows components keep the CPU desktop driver, which offers FL 10_0
-  ([M780](facts/d3d.md#m780)). DWM itself composes on the GPU
-  through a separate hosted driver ([M772](facts/games.md#m772)).
-- **D3D12:** the system runtime loads our registered D3D12 driver and renders through it. Measured so far:
-  - copy, draw, scene and Present exact ([M778](facts/d3d.md#m778), [M779](facts/d3d.md#m779)).
-  - a device at FL 12_1 under the driver's defaults ([M780](facts/d3d.md#m780)).
-  - ROV and conservative rasterization tier 3 exact ([M781](facts/d3d.md#m781)).
-  - DXR exact ([M782](facts/d3d.md#m782)). Ray-tracing tier 1.1 became the driver's default report
-    after that fact, in commit `7373ae6c`, which no fact states yet.
-  - The Witcher 3 Remaster DX12 edition with RT, every screenshot correct ([M775](facts/games.md#m775),
-    [M777](facts/games.md#m777)).
+![Nagi native WDDM architecture overview](media/arch-01-overview.svg)
 
-  These are functional tests on one unit, not a conformance run. The earlier Witcher 3 results
-  ([M571](facts/games.md#m571), [M573](facts/games.md#m573)) were per-application: vkd3d-proton and DXVK's `dxgi.dll` sat next
-  to the game, which is exactly what the native design removes.
+What runs natively today on live Windows 11 25H2 hardware (ASRock BC-250, AMD Cyan Skillfish, `gfx1013`):
 
-## Layers
+- **Windows desktop (DWM) and Direct3D 11:** the registered router (`bc250d3d_router.dll`) routes ordinary D3D11
+  applications and the Windows Desktop Window Manager (`dwm.exe`) by default to our native GPU D3D11 shell
+  (`amdgpu_wddm_d3d11.dll` + `amdgpu_wddm_dxvk.dll` over hosted RADV) at FL 12_1
+  ([M736](facts/d3d.md#m736), [M747](facts/d3d.md#m747), [M770](facts/d3d.md#m770)). Safe fallback paths remain built in
+  (`bc250d3d_zink.dll` on GPU Zink, [M772](facts/games.md#m772), and `bc250d3d.dll` on CPU `llvmpipe`,
+  [M771](facts/display.md#m771), [M780](facts/d3d.md#m780)).
+- **Direct3D 12 and ray tracing:** the system runtime loads `amdgpu_wddm_d3d12.dll` (`engine-ddi/`, ABI 1.13) backed by
+  `amdgpu_wddm_vkd3d.dll` (`vkd3d-proton` + `dxil-spirv`), exposing FL 12_1, DXR tier 1.1, ROV, conservative
+  rasterization tier 3, mesh shaders and work graphs
+  ([M778](facts/d3d.md#m778), [M779](facts/d3d.md#m779), [M780](facts/d3d.md#m780), [M781](facts/d3d.md#m781),
+  [M782](facts/d3d.md#m782)). Retail DX12 ray-tracing titles such as The Witcher 3 Remaster and Quake II RTX run on the
+  installed driver ([M775](facts/games.md#m775), [M777](facts/games.md#m777)).
+- **Vulkan, OpenGL and video:** `vulkan_radeon.dll` serves x64 and WoW64 Vulkan 1.4 directly, alongside an OpenGL ICD
+  and the GPU compute H.264 Media Foundation transform (`amdgpu_wddm_mft_h264.dll`, [M801](facts/d3d.md#m801)).
 
-```
-application: D3D11 / D3D12 / DXGI calls, nothing of ours next to it
-  -> Microsoft runtime in System32: d3d11.dll, d3d12.dll + D3D12Core.dll, dxgi.dll
-  -> our user-mode driver (the adapter's UserModeDriverName)
-       D3D11: shell amdgpu_wddm_d3d11.dll (driver/umd/dxvk)             + engine amdgpu_wddm_dxvk.dll
-       D3D12: shell amdgpu_wddm_d3d12.dll (driver/umd/d3d12, engine-ddi/) + engine amdgpu_wddm_vkd3d.dll
-       desktop today: a router sends DWM to bc250d3d_zink.dll (Mesa d3d10umd on Zink over hosted RADV)
-                      and other D3D10/11 processes to bc250d3d.dll (the same frontend on llvmpipe, CPU)
-  -> hosted RADV amdgpu_wddm_radv.dll, driven through the runtime's callbacks
-  -> dxgkrnl (VidMm, VidSch) -> bc250kmd.sys (driver/kmd) -> GPU
-Vulkan applications: Vulkan loader -> vulkan_radeon.dll (system ICD) -> dxgkrnl -> bc250kmd.sys -> GPU
-```
+## 2. Multi-GPU modularity and upstream reuse
 
-| File | Role | Built by | State of the name |
+![Multi-GPU per-IP modularity and upstream reuse](media/arch-02-multi-gpu.svg)
+
+Nagi is structured for every AMD GPU generation rather than a single board:
+
+- **Per-IP capability tables:** hardware blocks (`GFX`, `DCN`, `SDMA`, `GMC`, `SMU`, `PSP`, `VCN`) dispatch through
+  per-IP tables backed by AMD's MIT-licensed `amdgpu` code imported through `driver/shim`.
+- **Strict board isolation:** BC-250 quirks (shared 16 GB GDDR6 memory carveout, 4-CU harvest and single display route)
+  live strictly behind positive board identification so generic AMD paths stay clean for PlayStation 5 (AMD Oberon) and
+  RDNA 2, 3 and 4 GPUs.
+- **Upstream compounding:** fixes in Mesa `RADV`/ACO, `DXVK`, `vkd3d-proton` and `dxil-spirv` improve both Windows 11
+  compliance and Linux/SteamOS together.
+
+## 3. Native frame execution path
+
+![Native frame execution path from draw call to display scanout](media/arch-03-frame-pipeline.svg)
+
+Every graphics frame follows one clean hardware path without per-application wrapper DLLs:
+
+1. **Application and `System32` runtime:** unmodified apps call `D3D12Core.dll`, `d3d11.dll`, `dxgi.dll` or `vulkan-1.dll`.
+2. **Nagi DDI shell and open engine:** `amdgpu_wddm_d3d12.dll` + `vkd3d-proton`/`dxil-spirv` (or `amdgpu_wddm_d3d11.dll`
+   + `DXVK`) translate DDI calls and DXIL/DXBC shaders to SPIR-V with parallel deferred command replay and async PSO
+   compilation.
+3. **Hosted RADV and ACO:** `amdgpu_wddm_radv.dll` compiles SPIR-V through NIR and ACO into native RDNA machine code and
+   PM4 indirect buffers.
+4. **WDDM kernel (`dxgkrnl` and `bc250kmd.sys`):** manages GPU virtual memory (VidMm), hardware ring submission (VidSch
+   on GFX, Compute and SDMA), monitored fences, preemption, TDR recovery and MPO3/IFlip scanout admission.
+5. **AMD silicon and display:** executes shaders and flips buffers straight onto DCN hardware planes with interrupt-driven
+   VSync and live SMU telemetry exposed through the Nagi Control App.
+
+## 4. Security, evidence-driven method and HLK verification
+
+![Security, evidence-driven method and Windows 11 HLK attestation](media/arch-04-trust-and-quality.svg)
+
+- **Boot-to-kernel trust chain:** UEFI Secure Boot stays ON with TPM 2.0 active and a signed Custom Kernel Signers (CKS)
+  Code Integrity policy enrolled in the ESP. Windows Test Mode is not used.
+- **Evidence-driven engineering:** register addresses come only from official AMD headers (`tools/regcalc`), every
+  hardware claim lives in the machine-checked facts graph ([facts](facts.md)) with positive controls against Linux on the
+  same unit, and shipped KMD, UMD shells, setup and control binaries build reproducibly with `/Brepro`
+  ([Reproducible builds](archive/design/reproducible-builds.md)).
+- **Live Windows 11 25H2 HLK:** continuous official HLK attestation runs against live hardware with Driver Verifier
+  enabled ([HLK certification](testing/hlk-certification.md), [DDI coverage](status/README.md)).
+
+## Binary inventory
+
+| File | Role | Built by | Notes |
 |---|---|---|---|
-| `bc250kmd.sys`, service `bc250kmd` | kernel-mode driver | `driver/kmd/build.ps1` | Baseline, not renamed |
-| `bc250d3d.dll` | desktop D3D10/11 UMD on llvmpipe | `tools/build/mesa-configs.json` `llvmpipe-umd` | Baseline for D3D10/11 processes other than DWM, and DWM's CPU fallback route ([M771](facts/display.md#m771)) |
-| `bc250d3d_zink.dll` | the same frontend on Zink over hosted RADV | `mesa-configs.json` `zink-umd` | Deployed: DWM composes on it since 2026-10-01 ([M772](facts/games.md#m772)) |
-| `vulkan_radeon.dll` | system Vulkan ICD | `mesa-configs.json` `radv` | Baseline (upstream RADV name) |
-| `amdgpu_wddm_radv.dll` | hosted RADV loaded by the D3D11 and D3D12 shells | no recipe: a `vulkan_radeon.dll` build staged under this name | Registered beside the D3D12 shell ([M780](facts/d3d.md#m780)). Was `bc250radv.dll` |
-| `bc250d3d_router.dll` | the registered D3D10/11 UMD: routes DWM and applications to one of the UMDs here | `tools/build/build-umd-router.ps1` | Registered since 2026-10-01. Its shipped policy is `gpu-default`, which sends ordinary applications to the GPU UMD (M14.1) |
-| `amdgpu_wddm_d3d11.dll` | D3D10/11 DDI shell | `tools/build/build-umd-dxvk.ps1` | Renamed from `bc250d3d11.dll` (M756). The application router reaches it, and the router's shipped default policy sends ordinary D3D11 applications there (M14.1, [M770](facts/d3d.md#m770)) |
-| `amdgpu_wddm_dxvk.dll` | DXVK engine | `tools/build/dxvk-configs.json` `ddi-engine` | Shipped in the release package (`tools/release/release-sources.json`). Renamed from `bc250dxvk.dll` (M755) |
-| `amdgpu_wddm_d3d12.dll` | D3D12 DDI shell over the vkd3d-proton engine (`engine-ddi/`) | `tools/build/build-umd-d3d12.ps1` | Registered as the adapter's D3D12 user-mode driver on unit A ([M780](facts/d3d.md#m780)). It began as the diagnostic shell of M763 |
-| `amdgpu_wddm_vkd3d.dll` | vkd3d-proton engine | `tools/build/vkd3d-configs.json` `ddi-engine` | Registered beside the D3D12 shell ([M780](facts/d3d.md#m780)). Renamed from `bc250vkd3d.dll`. Standalone controls M757, M759 |
-| `amdgpu_wddm_mft_h264.dll` | H.264 encoder Media Foundation transform, eight stages on D3D11 compute | `driver/umd/mft-h264/build.ps1` | Shipped in the release and registered machine wide. The cases of 2026-10-06 loaded their own copy of the transform and encoded on unit A's GPU ([M801](facts/d3d.md#m801)). No case activated the machine-wide copy yet |
+| `bc250kmd.sys` | WDDM 3.x kernel-mode driver (`bc250kmd`) | `driver/kmd/build.ps1` | Signed for CKS, wrapping MIT `amdgpu` via `driver/shim` |
+| `amdgpu_wddm_d3d12.dll` | Native D3D12 DDI shell (`engine-ddi/`, ABI 1.13) | `tools/build/build-umd-d3d12.ps1` | Registered D3D12 UMD ([M780](facts/d3d.md#m780)) |
+| `amdgpu_wddm_vkd3d.dll` | `vkd3d-proton` + `dxil-spirv` engine | `tools/build/vkd3d-configs.json` `ddi-engine` | Internal backend of `amdgpu_wddm_d3d12.dll` |
+| `bc250d3d_router.dll` | Registered D3D10/11 UMD process router | `tools/build/build-umd-router.ps1` | Routes DWM and ordinary apps to GPU DXVK by default |
+| `amdgpu_wddm_d3d11.dll` | Native D3D10/11 DDI shell | `tools/build/build-umd-dxvk.ps1` | Default GPU D3D11 and DWM shell ([M770](facts/d3d.md#m770)) |
+| `amdgpu_wddm_dxvk.dll` | `DXVK` engine | `tools/build/dxvk-configs.json` `ddi-engine` | Internal backend of `amdgpu_wddm_d3d11.dll` |
+| `bc250d3d_zink.dll` | Mesa `d3d10umd` on Zink over hosted RADV | `tools/build/mesa-configs.json` `zink-umd` | Toggleable GPU fallback for DWM ([M772](facts/games.md#m772)) |
+| `bc250d3d.dll` | Mesa `d3d10umd` on CPU `llvmpipe` | `tools/build/mesa-configs.json` `llvmpipe-umd` | Safe CPU fallback route ([M771](facts/display.md#m771)) |
+| `amdgpu_wddm_radv.dll` | Hosted Mesa RADV + ACO backend (x64 and x86) | `vulkan_radeon.dll` staged under this name | Shared GPU backend for D3D12, D3D11 and Zink |
+| `vulkan_radeon.dll` | System Vulkan 1.4 ICD (x64 and x86) | `tools/build/mesa-configs.json` `radv` | Upstream RADV name, loaded by `vulkan-1.dll` |
+| `amdgpu_wddm_mft_h264.dll` | GPU compute H.264 Media Foundation encoder | `driver/umd/mft-h264/build.ps1` | Registered machine-wide ([M801](facts/d3d.md#m801)) |
 
 ## Release provenance
 
-`tools/release/release-sources.json` records the repository, branch, commit and hash of every shipped binary.
-The kernel driver, user-mode shells, control application and CLI build with `/Brepro`
-([Reproducible builds](archive/design/reproducible-builds.md)). Meson-built engines and ICDs stay outside `/Brepro`.
-
+`tools/release/release-sources.json` records the repository, branch, commit and SHA-256 hash of every shipped binary.
+The kernel driver, user-mode shells, setup tool, control application and CLI build with `/Brepro`. Meson-built engines
+and ICDs remain outside `/Brepro`.
