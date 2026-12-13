@@ -71,7 +71,7 @@
   </g>
   <text x="102" y="34" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="2.2" fill="#52D6E6">NAGI ARCHITECTURE  /  01 OF 04</text>
   <text x="102" y="61" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="25" font-weight="700" fill="#F4F7FC">Nagi Native WDDM Architecture - Full Stack Blueprint</text>
-  <text x="102" y="81" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9AA8C7">Unmodified Windows 11 apps and desktop running natively on AMD silicon through a single open-source WDDM driver</text>
+  <text x="102" y="81" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9AA8C7">Unmodified Windows 11 apps and desktop running natively on AMD silicon through a modular native WDDM driver</text>
   <rect x="1076" y="25" width="278" height="30" rx="15" fill="#14203B" stroke="#344D82" stroke-width="1"/>
   <circle cx="1096" cy="40" r="4" fill="#F2D27A"/>
   <text x="1110" y="44.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2" fill="#F2D27A">EXECUTIVE + SYSTEM BLUEPRINT</text>
@@ -116,7 +116,7 @@
   <rect x="30" y="298" width="1040" height="254" rx="12" fill="url(#goldFill)" stroke="#F2D27A" stroke-width="1.5"/>
   <rect x="46" y="310" width="24" height="20" rx="5" fill="#F2D27A" fill-opacity="0.18" stroke="#F2D27A" stroke-width="1"/>
   <text x="58" y="324" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#F2D27A">L3</text>
-  <text x="80" y="324.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#F2D27A">NAGI NATIVE WDDM USER-MODE DRIVER  (OWNED DDI SHELLS + UPSTREAM OPEN-SOURCE ENGINES)</text>
+  <text x="80" y="324.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#F2D27A">NAGI NATIVE WDDM USER-MODE DRIVER  (OWNED DDI SHELLS + UPSTREAM GRAPHICS ENGINES)</text>
   <rect x="46" y="338" width="336" height="126" rx="10" fill="#14203B" stroke="#F2D27A" stroke-width="1.2"/>
   <rect x="47" y="339" width="334" height="3.5" rx="2" fill="#F2D27A"/>
   <text x="60" y="362" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="700" fill="#F4F7FC">Direct3D 12 Native UMD</text>
@@ -163,7 +163,7 @@
   <text x="566" y="638" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#F4F7FC">Memory Manager</text>
   <text x="566" y="653" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" fill="#9AA8C7">Unified VRAM/GTT, GPUVA, residency</text>
   <rect x="811" y="623" width="242" height="37" rx="7" fill="#14203B" stroke="#255748" stroke-width="1"/>
-  <text x="821" y="638" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#F4F7FC">AMD MIT amdgpu Core</text>
+  <text x="821" y="638" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#F4F7FC">AMD amdgpu Core</text>
   <text x="821" y="653" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" fill="#9AA8C7">Imported via driver/shim (not retyped)</text>
   <rect x="902" y="595" width="152" height="22" rx="11.0" fill="#0A1122" stroke="#4ADE80" stroke-width="1"/><text x="978.0" y="609.8" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.5" font-weight="600" fill="#4ADE80">bc250kmd.sys</text>
   <line x1="210" y1="670" x2="210" y2="688" stroke="#F87171" stroke-width="1.8" marker-end="url(#arrowCoral)"/>
@@ -208,13 +208,13 @@
   <rect x="1108" y="604" width="286" height="140" rx="10" fill="url(#goldFill)" stroke="#F2D27A" stroke-width="1.1"/>
   <text x="1122" y="627" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.4" fill="#F2D27A">WHY IT MATTERS</text>
   <text x="1122" y="649" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">- Standard OS install: no game patching</text>
-  <text x="1122" y="668" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">- Reuses proven MIT Linux &amp; Mesa code</text>
+  <text x="1122" y="668" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">- Reuses upstream amdgpu &amp; Mesa code</text>
   <text x="1122" y="687" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">- Full WDDM desktop + 3D + RT + video</text>
   <text x="1122" y="706" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">- Built for multi-gen AMD GPUs, not 1 SKU</text>
   <text x="1122" y="725" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">- Reproducible /Brepro builds &amp; SBOM</text>
   <rect x="30" y="776" width="1380" height="44" rx="10" fill="#101A30" stroke="#223359" stroke-width="1.2"/>
   <rect x="30" y="776" width="5" height="44" rx="2.5" fill="#F2D27A"/>
   <rect x="48" y="787" width="108" height="22" rx="11.0" fill="#241F17" stroke="#F2D27A" stroke-width="1"/><text x="102.0" y="801.6" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" fill="#F2D27A">KEY TAKEAWAY</text>
-  <text x="170" y="802.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="500" fill="#F4F7FC">Nagi turns mature open-source Linux graphics engines into a signed, native Windows 11 WDDM driver with zero per-app hacks.</text>
+  <text x="170" y="802.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="500" fill="#F4F7FC">Nagi turns mature upstream Linux graphics engines into a signed, native Windows 11 WDDM driver with zero per-app hacks.</text>
   <text x="1394" y="802.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.8" fill="#6E7FA3">D-Ogi/amdgpu-wddm  |  WDDM 3.x  |  2026-12</text>
 </svg>

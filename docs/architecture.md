@@ -34,7 +34,7 @@ What runs natively today on live Windows 11 25H2 hardware (ASRock BC-250, AMD Cy
 Nagi is structured for every AMD GPU generation rather than a single board:
 
 - **Per-IP capability tables:** hardware blocks (`GFX`, `DCN`, `SDMA`, `GMC`, `SMU`, `PSP`, `VCN`) dispatch through
-  per-IP tables backed by AMD's MIT-licensed `amdgpu` code imported through `driver/shim`.
+  per-IP tables backed by upstream AMD `amdgpu` code imported through `driver/shim`.
 - **Strict board isolation (temporary BC-250 layer):** BC-250 platform bring-up quirks (shared 16 GB GDDR6 memory
   carveout, 4-CU harvest, single display route and pre-OS firmware helpers) live strictly behind positive board
   identification. Standard AMD GPUs on regular PCs (RDNA 2, 3 and 4) do not need this BC-250 layer.
@@ -77,7 +77,7 @@ Every graphics frame follows one clean hardware path without per-application wra
 
 | File | Role | Built by | Notes |
 |---|---|---|---|
-| `bc250kmd.sys` | WDDM 3.x kernel-mode driver (`bc250kmd`) | `driver/kmd/build.ps1` | Signed for CKS, wrapping MIT `amdgpu` via `driver/shim` |
+| `bc250kmd.sys` | WDDM 3.x kernel-mode driver (`bc250kmd`) | `driver/kmd/build.ps1` | Signed for CKS, wrapping upstream `amdgpu` via `driver/shim` |
 | `amdgpu_wddm_d3d12.dll` | Native D3D12 DDI shell (`engine-ddi/`, ABI 1.13) | `tools/build/build-umd-d3d12.ps1` | Registered D3D12 UMD ([M780](facts/d3d.md#m780)) |
 | `amdgpu_wddm_vkd3d.dll` | `vkd3d-proton` + `dxil-spirv` engine | `tools/build/vkd3d-configs.json` `ddi-engine` | Internal backend of `amdgpu_wddm_d3d12.dll` |
 | `bc250d3d_router.dll` | Registered D3D10/11 UMD process router | `tools/build/build-umd-router.ps1` | Routes DWM and ordinary apps to GPU DXVK by default |

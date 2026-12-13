@@ -116,7 +116,7 @@
   <text x="526" y="240" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#F4F7FC">Official AMD Register Headers</text>
   <rect x="774" y="226" width="140" height="20" rx="10.0" fill="#0A1122" stroke="#F2D27A" stroke-width="1"/><text x="844.0" y="239.3" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="9.2" font-weight="600" fill="#F2D27A">SOC15_REG_OFFSET</text>
   <text x="526" y="259" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">Zero hand-computed hex offsets; generated via</text>
-  <text x="526" y="273" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">tools/regcalc over AMD MIT headers.</text>
+  <text x="526" y="273" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">tools/regcalc over official AMD headers.</text>
   <rect x="514" y="294" width="412" height="66" rx="9" fill="#101A30" stroke="#344D82" stroke-width="1.2"/>
   <text x="526" y="316" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#F4F7FC">Linux Positive Controls</text>
   <rect x="774" y="302" width="140" height="20" rx="10.0" fill="#0A1122" stroke="#F2D27A" stroke-width="1"/><text x="844.0" y="315.3" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="9.2" font-weight="600" fill="#F2D27A">evidence/ immutable</text>
@@ -188,9 +188,9 @@
   <text x="62" y="731" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.3" fill="#9AA8C7">Agility SDK conformance across 23H2-25H2+.</text>
   <rect x="728" y="670" width="666" height="74" rx="9" fill="#14203B" stroke="#223359" stroke-width="1.2"/>
   <rect x="728" y="680" width="4" height="54" rx="2" fill="#F87171"/>
-  <text x="744" y="694" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F4F7FC">AMD Hardware &amp; Open-Source Synergy</text>
-  <text x="744" y="714" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.3" fill="#9AA8C7">Strict adherence to AMD MIT amdgpu headers, clean GFX10-GFX12 per-IP abstraction, and direct</text>
-  <text x="744" y="731" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.3" fill="#9AA8C7">upstream fixes to Mesa, DXVK, and vkd3d-proton.</text>
+  <text x="744" y="694" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F4F7FC">AMD Hardware &amp; Upstream Synergy</text>
+  <text x="744" y="714" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.3" fill="#9AA8C7">Strict adherence to official AMD amdgpu headers, clean GFX10-GFX12 per-IP abstraction, and</text>
+  <text x="744" y="731" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.3" fill="#9AA8C7">direct upstream fixes to Mesa, DXVK, and vkd3d-proton.</text>
   <rect x="30" y="776" width="1380" height="44" rx="10" fill="#101A30" stroke="#223359" stroke-width="1.2"/>
   <rect x="30" y="776" width="5" height="44" rx="2.5" fill="#F2D27A"/>
   <rect x="48" y="787" width="108" height="22" rx="11.0" fill="#241F17" stroke="#F2D27A" stroke-width="1"/><text x="102.0" y="801.6" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" fill="#F2D27A">KEY TAKEAWAY</text>
