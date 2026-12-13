@@ -196,6 +196,17 @@ struct StateObjectTranslation {
         Desc desc;
     };
     std::vector<SavedSubobject> saved;
+    // Exports received through EXISTING_COLLECTION (directly, or transitively from imported collections and the
+    // parent). Each entry names the collection's engine object (also retained in `held` so its pointer address cannot
+    // be reused while this state object lives) and one (source -> exposed) export mapping contributed by it. Used by
+    // AddToStateObject (resolve_exports) to recognize an identical re-import of a collection already present in the
+    // parent while still refusing colliding exports from new local libraries, hit groups, or different collections.
+    struct ImportedExport {
+        ID3D12StateObject* collection;
+        std::wstring source;
+        std::wstring exposed;
+    };
+    std::vector<ImportedExport> imported_exports;
     // The state object allows additions: its state object configuration has ALLOW_STATE_OBJECT_ADDITIONS, given by
     // the runtime or synthesized (translate). A link of collections that all have it may get it synthesized.
     bool additions = false;
@@ -471,6 +482,40 @@ const char* format_export_name(LPCWSTR src, char* dst, size_t cap) noexcept {
 // How the association name of a summary export was chosen (resolve_exports).
 enum Identity : size_t { kAlias, kMangled, kUnmangled, kIdentities };
 
+struct ImportedExportKey {
+    ID3D12StateObject* collection;
+    std::wstring_view source;
+    std::wstring_view exposed;
+    bool operator==(const ImportedExportKey&) const noexcept = default;
+};
+
+struct ImportedExportKeyHash {
+    size_t operator()(const ImportedExportKey& k) const noexcept {
+        constexpr size_t kMix =
+            sizeof(size_t) >= 8 ? static_cast<size_t>(0x9e3779b97f4a7c15ull) : static_cast<size_t>(0x9e3779b9u);
+        size_t h = std::hash<ID3D12StateObject*>{}(k.collection);
+        h ^= std::hash<std::wstring_view>{}(k.source) + kMix + (h << 6) + (h >> 2);
+        h ^= std::hash<std::wstring_view>{}(k.exposed) + kMix + (h << 6) + (h >> 2);
+        return h;
+    }
+};
+
+using ImportedExportSet = std::unordered_set<ImportedExportKey, ImportedExportKeyHash>;
+
+// True when (collection, source -> exposed_name) was already imported into parent, either directly from the same
+// collection engine object or transitively from an inner collection that both collection and parent imported under the
+// same (inner_collection, inner_source -> exposed_name) mapping.
+bool matches_parent_import(const ImportedExportSet& parent_imported, const StateObjectRecord* collection,
+                           std::wstring_view source, std::wstring_view exposed_name) noexcept {
+    auto* const col_engine = static_cast<ID3D12StateObject*>(collection->h.engine);
+    if (parent_imported.count({col_engine, source, exposed_name})) return true;
+    for (const StateObjectTranslation::ImportedExport& inner : collection->translation->imported_exports) {
+        if (inner.exposed == source && parent_imported.count({inner.collection, inner.source, exposed_name}))
+            return true;
+    }
+    return false;
+}
+
 // The name each summary export goes by in the synthesized associations, one per export in summary order, into
 // identity, and whether each export belongs to a local declaration of a (DXIL_LIBRARY or HIT_GROUP) rather than solely
 // to an imported collection, into local_export. The engine matches an association name against an export's plain and
@@ -492,16 +537,23 @@ enum Identity : size_t { kAlias, kMangled, kUnmangled, kIdentities };
 // subobjects. An export with one name only goes by it, under the same uniqueness. The listed names of every library
 // count, whatever the other libraries do: a library that exposes every export beside one that lists a mangled name
 // leaves that name the only one the engine knows the listed export by (dxil.c:2367-2407).
-// parent is the exposed names of the state object an addition grows from: an export of the addition, or a hit group,
-// that carries one of them is E_INVALIDARG (Raytracing.md:3785-3786, exports must not collide), before any engine
-// call; the engine checks none.
+// parent is the translation of the state object an addition grows from: an export of the addition, or a hit group,
+// that carries one of parent's exposed names is E_INVALIDARG (Raytracing.md:3785-3786, exports must not collide)
+// before any engine call, unless the export comes solely from an identical EXISTING_COLLECTION export already
+// imported by parent (Raytracing.md: AddToStateObject deduplicates identical subobjects).
 HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& a,
-                        const std::vector<std::wstring>* parent, std::vector<LPCWSTR>& identity,
+                        const StateObjectTranslation* parent, std::vector<LPCWSTR>& identity,
                         std::vector<bool>& local_export, size_t (&kinds)[kIdentities]) {
     std::unordered_set<std::wstring_view> local_aliases, imported_aliases, collection_internal, collection_components,
-        inherited;
-    if (parent)
-        for (const std::wstring& name : *parent) inherited.insert(name);
+        inherited, reimported_aliases, new_imported_aliases, reimported_internal, new_imported_internal;
+    ImportedExportSet parent_imported;
+    if (parent) {
+        inherited.reserve(parent->exposed.size());
+        for (const std::wstring& name : parent->exposed) inherited.insert(name);
+        parent_imported.reserve(parent->imported_exports.size());
+        for (const StateObjectTranslation::ImportedExport& ie : parent->imported_exports)
+            parent_imported.insert({ie.collection, ie.source, ie.exposed});
+    }
     bool export_all = false;                    // some library exposes every export (NumExports 0)
     for (UINT i = 0; i < a.NumSubobjects; ++i) {
         if (a.pSubobjects[i].Type == D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP) {
@@ -518,14 +570,32 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
         if (a.pSubobjects[i].Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) {
             const auto& in = *static_cast<const D3D12DDI_EXISTING_COLLECTION_DESC_0054*>(a.pSubobjects[i].pDesc);
             if (const StateObjectRecord* collection = collection_of(c, a.pSubobjects[i].pDesc)) {
+                const auto classify_imported = [&](std::wstring_view source, std::wstring_view exposed_name) {
+                    imported_aliases.insert(exposed_name);
+                    if (parent && matches_parent_import(parent_imported, collection, source, exposed_name))
+                        reimported_aliases.insert(exposed_name);
+                    else
+                        new_imported_aliases.insert(exposed_name);
+                };
                 if (!in.NumExports) {
-                    for (const std::wstring& name : collection->translation->exposed) imported_aliases.insert(name);
+                    for (const std::wstring& name : collection->translation->exposed) classify_imported(name, name);
                 } else {
-                    for (UINT e = 0; e < in.NumExports; ++e)
-                        if (in.pExports[e].Name) imported_aliases.insert(in.pExports[e].Name);
-                    for (const std::wstring& name : collection->translation->exposed) collection_internal.insert(name);
-                    for (const std::wstring& name : collection->translation->hit_group_shaders)
+                    for (UINT e = 0; e < in.NumExports; ++e) {
+                        if (!in.pExports[e].Name) continue;
+                        const LPCWSTR src =
+                            in.pExports[e].ExportToRename ? in.pExports[e].ExportToRename : in.pExports[e].Name;
+                        classify_imported(src, in.pExports[e].Name);
+                    }
+                    for (const std::wstring& name : collection->translation->exposed) {
+                        collection_internal.insert(name);
+                        if (parent && matches_parent_import(parent_imported, collection, name, name))
+                            reimported_internal.insert(name);
+                    }
+                    for (const std::wstring& name : collection->translation->hit_group_shaders) {
                         collection_components.insert(name);
+                        if (parent && !matches_parent_import(parent_imported, collection, name, name))
+                            new_imported_internal.insert(name);
+                    }
                 }
             }
             continue;
@@ -568,6 +638,7 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
         LPCWSTR chosen = nullptr;
         Identity kind = kAlias;
         bool is_local = false;
+        bool from_internal = false;
         if (mangled_listed && mangled_unique) {
             chosen = mangled;
             is_local = mangled_local;
@@ -586,13 +657,16 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
             if (mangled_internal && mangled_unique) {
                 chosen = mangled;
                 is_local = false;
+                from_internal = true;
             } else if (plain_internal && plain_unique) {
                 chosen = plain;
                 is_local = false;
+                from_internal = true;
             } else if (plain_internal && mangled_unique) {
                 chosen = mangled;
                 kind = kMangled;
                 is_local = false;
+                from_internal = true;
             } else if (!plain_internal && !mangled_internal) {
                 char plain_buf[96], mangled_buf[96];
                 log_refusal(
@@ -608,13 +682,16 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
             if (mangled_comp && mangled_unique) {
                 chosen = mangled;
                 is_local = false;
+                from_internal = true;
             } else if (plain_comp && plain_unique) {
                 chosen = plain;
                 is_local = false;
+                from_internal = true;
             } else if (plain_comp && mangled_unique) {
                 chosen = mangled;
                 kind = kMangled;
                 is_local = false;
+                from_internal = true;
             } else if (plain_comp || mangled_comp) {
                 chosen = nullptr;
             } else if (plain_unique) {
@@ -635,13 +712,24 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
                 format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
             return E_INVALIDARG;
         }
-        if ((plain && inherited.count(plain)) || (mangled && inherited.count(mangled))) {
-            char plain_buf[96], mangled_buf[96];
-            log_refusal(
-                "CreateStateObject: summary export %zu (plain=%s mangled=%s): named like an export of the parent", k,
-                format_export_name(plain, plain_buf, sizeof(plain_buf)),
-                format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
-            return E_INVALIDARG;
+        const auto is_reimported = [&](std::wstring_view name) noexcept {
+            if (local_aliases.count(name) || new_imported_aliases.count(name)) return false;
+            if (!from_internal) return reimported_aliases.count(name) != 0;
+            return reimported_internal.count(name) != 0 && new_imported_internal.count(name) == 0;
+        };
+        const bool plain_inherited = plain && inherited.count(plain);
+        const bool mangled_inherited = mangled && inherited.count(mangled);
+        if (plain_inherited || mangled_inherited) {
+            const bool plain_ok = !plain_inherited || is_reimported(plain);
+            const bool mangled_ok = !mangled_inherited || is_reimported(mangled);
+            if (is_local || !plain_ok || !mangled_ok) {
+                char plain_buf[96], mangled_buf[96];
+                log_refusal(
+                    "CreateStateObject: summary export %zu (plain=%s mangled=%s): named like an export of the parent",
+                    k, format_export_name(plain, plain_buf, sizeof(plain_buf)),
+                    format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
+                return E_INVALIDARG;
+            }
         }
         identity[k] = chosen;
         local_export[k] = is_local;
@@ -798,6 +886,18 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
     // The DDI arrays and saved associable subobjects of every imported collection (pass 1 refuses an import of
     // anything else) and of the parent, transitively. t keeps them with its own for a later importer or child.
     std::vector<DdiRange> inherited;
+    const auto collect_described = [&](const std::vector<DdiRange>& ranges) {
+        for (const DdiRange& r : ranges) {
+            bool dup = false;
+            for (const DdiRange& existing : inherited) {
+                if (existing.base == r.base && existing.count == r.count) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) inherited.push_back(r);
+        }
+    };
     std::vector<StateObjectTranslation::SavedSubobject> inherited_saved;
     std::unordered_set<const D3D12DDI_STATE_SUBOBJECT_0054*> seen_saved;
     const auto collect_saved = [&](const std::vector<StateObjectTranslation::SavedSubobject>& src) {
@@ -807,12 +907,11 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
     for (UINT i = 0; i < n; ++i)
         if (a.pSubobjects[i].Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION && a.pSubobjects[i].pDesc)
             if (const StateObjectRecord* collection = collection_of(c, a.pSubobjects[i].pDesc)) {
-                inherited.insert(inherited.end(), collection->translation->described.begin(),
-                                 collection->translation->described.end());
+                collect_described(collection->translation->described);
                 collect_saved(collection->translation->saved);
             }
     if (parent) {
-        inherited.insert(inherited.end(), parent->translation->described.begin(), parent->translation->described.end());
+        collect_described(parent->translation->described);
         collect_saved(parent->translation->saved);
     }
     SavedMap saved_map;
@@ -881,7 +980,7 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
     std::vector<bool> local_export;
     size_t kinds[kIdentities]{};
     const HRESULT hr_names =
-        resolve_exports(c, a, parent ? &parent->translation->exposed : nullptr, identity, local_export, kinds);
+        resolve_exports(c, a, parent ? parent->translation : nullptr, identity, local_export, kinds);
     if (FAILED(hr_names)) {
         text.add("; summary %zu exports (by listed name %zu, mangled %zu, unmangled %zu)", exports, kinds[kAlias],
                  kinds[kMangled], kinds[kUnmangled]);
@@ -903,7 +1002,7 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
              kinds[kAlias], kinds[kMangled], kinds[kUnmangled], names);
     if (!materialized.empty()) text.add(", %zu materialized", materialized.size());
     // The names the new state object exposes: its summary exports' and hit groups', then what its imports and its
-    // parent expose, each once.
+    // parent expose, each once; and the transitive EXISTING_COLLECTION export provenance for later AddToStateObject.
     std::unordered_set<std::wstring_view> exposed;
     const auto expose = [&](std::wstring_view name) {
         if (exposed.insert(name).second) t.exposed.emplace_back(name);
@@ -912,7 +1011,30 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
     const auto track_hg_shader = [&](LPCWSTR name) {
         if (name && hg_shaders.insert(name).second) t.hit_group_shaders.emplace_back(name);
     };
-    for (LPCWSTR name : identity) expose(name);
+    std::unordered_set<std::wstring_view> nonlocal_summary, explicit_imported;
+    for (size_t k = 0; k < identity.size(); ++k) {
+        expose(identity[k]);
+        if (!local_export[k] && identity[k]) nonlocal_summary.insert(identity[k]);
+    }
+    for (UINT i = 0; i < n; ++i) {
+        const D3D12DDI_STATE_SUBOBJECT_0054& s = a.pSubobjects[i];
+        if (s.Type != D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) continue;
+        const auto& in = *static_cast<const D3D12DDI_EXISTING_COLLECTION_DESC_0054*>(s.pDesc);
+        if (const StateObjectRecord* collection = collection_of(c, s.pDesc)) {
+            if (!in.NumExports) {
+                for (const std::wstring& name : collection->translation->exposed) explicit_imported.insert(name);
+            } else {
+                for (UINT e = 0; e < in.NumExports; ++e)
+                    if (in.pExports[e].Name) explicit_imported.insert(in.pExports[e].Name);
+            }
+        }
+    }
+    ImportedExportSet seen_imports;
+    const auto record_import = [&](ID3D12StateObject* col_engine, std::wstring_view source,
+                                   std::wstring_view exposed_name) {
+        if (col_engine && seen_imports.insert({col_engine, source, exposed_name}).second)
+            t.imported_exports.push_back({col_engine, std::wstring(source), std::wstring(exposed_name)});
+    };
     for (UINT i = 0; i < n; ++i) {
         const D3D12DDI_STATE_SUBOBJECT_0054& s = a.pSubobjects[i];
         if (s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP) {
@@ -924,19 +1046,48 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
         } else if (s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) {
             const auto& in = *static_cast<const D3D12DDI_EXISTING_COLLECTION_DESC_0054*>(s.pDesc);
             if (const StateObjectRecord* collection = collection_of(c, s.pDesc)) {
+                auto* const col_engine = static_cast<ID3D12StateObject*>(collection->h.engine);
                 if (in.NumExports) {
-                    for (UINT e = 0; e < in.NumExports; ++e)
-                        if (in.pExports[e].Name) expose(in.pExports[e].Name);
+                    for (UINT e = 0; e < in.NumExports; ++e) {
+                        if (!in.pExports[e].Name) continue;
+                        const std::wstring_view exposed_name = in.pExports[e].Name;
+                        const std::wstring_view source_name = in.pExports[e].ExportToRename
+                                                                  ? std::wstring_view(in.pExports[e].ExportToRename)
+                                                                  : exposed_name;
+                        expose(exposed_name);
+                        record_import(col_engine, source_name, exposed_name);
+                        for (const StateObjectTranslation::ImportedExport& ie :
+                             collection->translation->imported_exports)
+                            if (ie.exposed == source_name) record_import(ie.collection, ie.source, exposed_name);
+                    }
+                    // Internal component shaders pulled in by an imported hit group (and listed non-locally in the
+                    // summary without being explicitly exported by another collection) belong to this collection so a
+                    // later re-import of the same hit group recognizes them.
+                    for (const std::wstring& name : collection->translation->exposed) {
+                        if (!nonlocal_summary.count(name) || explicit_imported.count(name)) continue;
+                        record_import(col_engine, name, name);
+                        for (const StateObjectTranslation::ImportedExport& ie :
+                             collection->translation->imported_exports)
+                            if (ie.exposed == name) record_import(ie.collection, ie.source, name);
+                    }
                 } else {
-                    for (const std::wstring& name : collection->translation->exposed) expose(name);
+                    for (const std::wstring& name : collection->translation->exposed) {
+                        expose(name);
+                        record_import(col_engine, name, name);
+                    }
+                    for (const StateObjectTranslation::ImportedExport& ie : collection->translation->imported_exports)
+                        record_import(ie.collection, ie.source, ie.exposed);
                 }
                 for (const std::wstring& name : collection->translation->hit_group_shaders)
                     track_hg_shader(name.c_str());
             }
         }
     }
-    if (parent)
+    if (parent) {
         for (const std::wstring& name : parent->translation->exposed) expose(name);
+        for (const StateObjectTranslation::ImportedExport& ie : parent->translation->imported_exports)
+            record_import(ie.collection, ie.source, ie.exposed);
+    }
     // ALLOW_STATE_OBJECT_ADDITIONS where the runtime gave no state object configuration. The engine makes a pipeline
     // that allows additions as a library and a link of it (raytracing_pipeline.c:2528-2642), so it must know at the
     // create, and it grows only a parent with the flag and only by an addition with the flag (:2890-2907).
@@ -954,15 +1105,18 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
     // A pipeline with libraries or hit groups of its own keeps what the runtime gives (INFERENCE: unit A's runtime keeps
     // the configuration where an export of the description is associated with it, as for a collection).
     const bool executable = a.Type == D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE;
-    const bool synthesize = executable && !configs && c->device7 &&
-                            (parent || (imports && !libraries && !groups && imports_allow_additions));
+    const bool has_additions = (config_flags & D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS) != 0;
+    const bool synthesize = executable && c->device7 &&
+                            ((parent && !has_additions) ||
+                             (!configs && imports && !libraries && !groups && imports_allow_additions));
     if (synthesize) text.add("; state object configuration allowing additions synthesized");
-    t.additions = synthesize || (config_flags & D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS);
+    t.additions = synthesize || has_additions;
     const auto hold = [&](IUnknown* object) {
         if (!object) return;
         t.held.push_back(object);
         object->AddRef();
     };
+    std::unordered_set<IUnknown*> held_collections;
     t.held.reserve(size_t{imports} + (parent ? 1 : 0) + inherited_saved.size());
     size_t targets = 0;                        // counts[i] <= kMaxAssociatedNames, within an association's UINT
     for (size_t k : counts) targets += k ? 1 : 0;
@@ -1015,7 +1169,9 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
             s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY ? &t.libraries[library++] : nullptr;
         hr = translate_one(c, s, i, d, type, container, text);
         if (FAILED(hr)) return hr;
-        if (s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) hold(d.collection.pExistingCollection);
+        if (s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION &&
+            held_collections.insert(d.collection.pExistingCollection).second)
+            hold(d.collection.pExistingCollection);
         if (association_kind(s.Type) == 1) {
             t.saved.push_back({&a.pSubobjects[i], type, d});
             hold(saved_object(t.saved.back()));
@@ -1039,6 +1195,8 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
         d.config.Flags = D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS;
         t.subobjects[out++] = {D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &d};
     }
+    for (const StateObjectTranslation::ImportedExport& ie : t.imported_exports)
+        if (held_collections.insert(ie.collection).second) hold(ie.collection);
     if (parent) hold(parent->h.engine);
     std::vector<size_t> cursor(n, 0);
     size_t next = 0;
