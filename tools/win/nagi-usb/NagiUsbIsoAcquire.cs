@@ -583,6 +583,7 @@ namespace AmdgpuWddm
 
         static PartMeta ReadMeta(string metaPath)
         {
+            if (IsReparsePoint(metaPath)) return null;
             if (!File.Exists(metaPath)) return null;
             try
             {
@@ -609,6 +610,7 @@ namespace AmdgpuWddm
 
         static void WriteMeta(string metaPath, PartMeta meta)
         {
+            if (IsReparsePoint(metaPath)) return;
             try
             {
                 var sb = new StringBuilder();
@@ -618,6 +620,23 @@ namespace AmdgpuWddm
                 File.WriteAllText(metaPath, sb.ToString(), new UTF8Encoding(false));
             }
             catch (Exception) { }
+        }
+
+        public static bool IsReparsePoint(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                FileAttributes attrs = File.GetAttributes(path);
+                return (attrs & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (Exception)
+            {
+                // Fail closed if attributes cannot be read for an existing path.
+                return true;
+            }
         }
 
         public static bool TryParseContentRange(string header, out long start, out long end, out long total)
@@ -727,10 +746,18 @@ namespace AmdgpuWddm
                 return res;
             }
 
+            if (IsReparsePoint(partPath) || IsReparsePoint(metaPath) || IsReparsePoint(finalPath))
+            {
+                res.RefusalCode = "download-dir-invalid";
+                res.Detail = "refused reparse point at download target";
+                return res;
+            }
+
             ConfigureTls();
             Report(onProgress, 0L, 0L, 0.0, "connecting");
 
             bool retriedRange = false;
+            HttpWebRequest activeReq = null;
             HttpWebResponse response = null;
             long resumeOffset = 0L;
             PartMeta savedMeta = null;
@@ -746,13 +773,27 @@ namespace AmdgpuWddm
                         var fi = new FileInfo(partPath);
                         if (fi.Length > 0L)
                         {
-                            resumeOffset = fi.Length;
-                            savedMeta = ReadMeta(metaPath);
+                            PartMeta meta = ReadMeta(metaPath);
+                            bool hasValidator = meta != null &&
+                                (!string.IsNullOrEmpty(meta.ETag) || !string.IsNullOrEmpty(meta.LastModified));
+                            if (hasValidator)
+                            {
+                                resumeOffset = fi.Length;
+                                savedMeta = meta;
+                            }
+                            else
+                            {
+                                // Orphaned .part without ETag/Last-Modified: never splice
+                                // across a potentially refreshed ISO; restart cleanly at 0.
+                                TryDelete(partPath);
+                                TryDelete(metaPath);
+                            }
                         }
                     }
 
                     Uri hopUri = currentUri;
                     int hops = 0;
+                    activeReq = null;
                     response = null;
 
                     while (true)
@@ -781,14 +822,12 @@ namespace AmdgpuWddm
                         req.Timeout = _options.ConnectTimeoutMs;
                         req.ReadWriteTimeout = _options.ReadWriteTimeoutMs;
                         req.UserAgent = "NagiSetup/1.0";
-                        if (resumeOffset > 0L)
+                        if (resumeOffset > 0L && savedMeta != null &&
+                            (!string.IsNullOrEmpty(savedMeta.ETag) || !string.IsNullOrEmpty(savedMeta.LastModified)))
                         {
                             req.AddRange(resumeOffset);
-                            if (savedMeta != null)
-                            {
-                                if (!string.IsNullOrEmpty(savedMeta.ETag)) req.Headers["If-Range"] = savedMeta.ETag;
-                                else if (!string.IsNullOrEmpty(savedMeta.LastModified)) req.Headers["If-Range"] = savedMeta.LastModified;
-                            }
+                            if (!string.IsNullOrEmpty(savedMeta.ETag)) req.Headers["If-Range"] = savedMeta.ETag;
+                            else req.Headers["If-Range"] = savedMeta.LastModified;
                         }
 
                         HttpWebResponse resp = null;
@@ -844,6 +883,7 @@ namespace AmdgpuWddm
                             continue;
                         }
 
+                        activeReq = req;
                         response = resp;
                         break;
                     }
@@ -932,10 +972,19 @@ namespace AmdgpuWddm
                     return res;
                 }
 
+                if (IsReparsePoint(partPath) || IsReparsePoint(metaPath) || IsReparsePoint(finalPath))
+                {
+                    res.RefusalCode = "download-dir-invalid";
+                    res.Detail = "refused reparse point at download target";
+                    return res;
+                }
+
+                string respEtag = response.Headers["ETag"];
+                string respLastMod = response.Headers["Last-Modified"];
                 WriteMeta(metaPath, new PartMeta
                 {
-                    ETag = response.Headers["ETag"],
-                    LastModified = response.Headers["Last-Modified"],
+                    ETag = !string.IsNullOrEmpty(respEtag) ? respEtag : (appending && savedMeta != null ? savedMeta.ETag : null),
+                    LastModified = !string.IsNullOrEmpty(respLastMod) ? respLastMod : (appending && savedMeta != null ? savedMeta.LastModified : null),
                     TotalBytes = totalBytes
                 });
 
@@ -946,7 +995,6 @@ namespace AmdgpuWddm
                 byte[] buffer = new byte[256 * 1024];
 
                 using (Stream netStream = response.GetResponseStream())
-                using (var fs = new FileStream(partPath, appending ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024))
                 {
                     if (netStream == null)
                     {
@@ -954,17 +1002,24 @@ namespace AmdgpuWddm
                         res.Detail = "empty HTTP response stream";
                         return res;
                     }
-                    while (true)
+                    if (cancel.IsCancellationRequested)
                     {
-                        if (cancel.IsCancellationRequested)
-                        {
-                            res.Cancelled = true;
-                            res.RefusalCode = "cancelled";
-                            return res;
-                        }
-                        int read;
-                        try { read = netStream.Read(buffer, 0, buffer.Length); }
-                        catch (Exception ex)
+                        res.Cancelled = true;
+                        res.RefusalCode = "cancelled";
+                        return res;
+                    }
+                    HttpWebResponse cancelResp = response;
+                    HttpWebRequest cancelReq = activeReq;
+                    Stream cancelStream = netStream;
+                    using (cancel.Register(() =>
+                    {
+                        try { cancelStream.Close(); } catch (Exception) { }
+                        try { cancelResp.Close(); } catch (Exception) { }
+                        try { if (cancelReq != null) cancelReq.Abort(); } catch (Exception) { }
+                    }))
+                    using (var fs = new FileStream(partPath, appending ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024))
+                    {
+                        while (true)
                         {
                             if (cancel.IsCancellationRequested)
                             {
@@ -972,29 +1027,40 @@ namespace AmdgpuWddm
                                 res.RefusalCode = "cancelled";
                                 return res;
                             }
-                            res.RefusalCode = "network-error";
-                            res.Detail = ex.Message;
-                            return res;
+                            int read;
+                            try { read = netStream.Read(buffer, 0, buffer.Length); }
+                            catch (Exception ex)
+                            {
+                                if (cancel.IsCancellationRequested)
+                                {
+                                    res.Cancelled = true;
+                                    res.RefusalCode = "cancelled";
+                                    return res;
+                                }
+                                res.RefusalCode = "network-error";
+                                res.Detail = ex.Message;
+                                return res;
+                            }
+                            if (read <= 0) break;
+                            fs.Write(buffer, 0, read);
+                            received += read;
+                            sessionBytes += read;
+                            if (received > totalBytes)
+                            {
+                                res.RefusalCode = "size-too-large";
+                                res.Detail = "response exceeded declared Content-Length";
+                                return res;
+                            }
+                            long elapsedMs = sw.ElapsedMilliseconds;
+                            if (elapsedMs - lastReportMs >= 200L || received == totalBytes)
+                            {
+                                lastReportMs = elapsedMs;
+                                double mbps = elapsedMs > 0L ? (sessionBytes / (1024.0 * 1024.0)) / (elapsedMs / 1000.0) : 0.0;
+                                Report(onProgress, received, totalBytes, mbps, "downloading");
+                            }
                         }
-                        if (read <= 0) break;
-                        fs.Write(buffer, 0, read);
-                        received += read;
-                        sessionBytes += read;
-                        if (received > totalBytes)
-                        {
-                            res.RefusalCode = "size-too-large";
-                            res.Detail = "response exceeded declared Content-Length";
-                            return res;
-                        }
-                        long elapsedMs = sw.ElapsedMilliseconds;
-                        if (elapsedMs - lastReportMs >= 200L || received == totalBytes)
-                        {
-                            lastReportMs = elapsedMs;
-                            double mbps = elapsedMs > 0L ? (sessionBytes / (1024.0 * 1024.0)) / (elapsedMs / 1000.0) : 0.0;
-                            Report(onProgress, received, totalBytes, mbps, "downloading");
-                        }
+                        fs.Flush();
                     }
-                    fs.Flush();
                 }
 
                 response.Close();
@@ -1036,7 +1102,13 @@ namespace AmdgpuWddm
                     return res;
                 }
 
-                // Atomic replace/rename .part -> .iso.
+                // Atomic replace/rename .part -> .iso (re-check reparse points right before replace).
+                if (IsReparsePoint(partPath) || IsReparsePoint(finalPath))
+                {
+                    res.RefusalCode = "download-dir-invalid";
+                    res.Detail = "refused reparse point at download target";
+                    return res;
+                }
                 if (File.Exists(finalPath)) File.Delete(finalPath);
                 File.Move(partPath, finalPath);
                 TryDelete(metaPath);
@@ -1114,7 +1186,11 @@ namespace AmdgpuWddm
 
         static void TryDelete(string path)
         {
-            try { if (!string.IsNullOrEmpty(path) && File.Exists(path)) File.Delete(path); }
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && !IsReparsePoint(path) && File.Exists(path))
+                    File.Delete(path);
+            }
             catch (Exception) { }
         }
     }

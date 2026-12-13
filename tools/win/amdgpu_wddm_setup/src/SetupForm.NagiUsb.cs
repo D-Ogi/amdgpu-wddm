@@ -608,6 +608,12 @@ namespace AmdgpuWddmSetup
             var assets = EnsureUsbAssets();
             var payload = NagiUsbHost.LoadEfiPayloadFromDirectory(assets.EfiKitDir, PackageVersion(_ownPackage) ?? Program.VersionText);
             _usbPlan = NagiUsbPlanner.BuildPlan(disk, _usbIsoInfo, payload, false);
+            if (_usbPlan.Ok && (string.IsNullOrEmpty(assets.WinPeExe) || !File.Exists(assets.WinPeExe)))
+            {
+                _usbPlan.Ok = false;
+                _usbPlan.RefusalCode = "winpe-missing";
+                _usbPlan.Refusal = "USB deployment helper is missing from this release package.";
+            }
         }
 
         void BrowseUsbIso()

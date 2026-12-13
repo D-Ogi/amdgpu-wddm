@@ -720,6 +720,8 @@ static class NagiUsbTests
         string payloadSha = EfiStage.Sha256Bytes(payload);
         string lastRangeSeen = null;
         string lastIfRangeSeen = null;
+        var releaseStall = new ManualResetEventSlim(false);
+        var stallReached = new ManualResetEventSlim(false);
 
         using (var listener = new HttpListener())
         {
@@ -765,6 +767,17 @@ static class NagiUsbTests
                             ctx.Response.ContentLength64 = payload.Length;
                             ctx.Response.OutputStream.Write(payload, 0, payload.Length);
                             ctx.Response.Close();
+                        }
+                        else if (path == "/stalled.iso")
+                        {
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.Headers["ETag"] = "\"stall-1\"";
+                            ctx.Response.ContentLength64 = payload.Length;
+                            ctx.Response.OutputStream.Write(payload, 0, 1024);
+                            ctx.Response.OutputStream.Flush();
+                            stallReached.Set();
+                            releaseStall.Wait(15000);
+                            try { ctx.Response.Close(); } catch (Exception) { }
                         }
                         else if (path == "/Win11_Test.iso")
                         {
@@ -854,17 +867,124 @@ static class NagiUsbTests
                 string dirC = Path.Combine(dlDir, "case-c");
                 Directory.CreateDirectory(dirC);
                 File.WriteAllBytes(Path.Combine(dirC, "no-range-200.iso.part"), new byte[1234]);
+                File.WriteAllText(Path.Combine(dirC, "no-range-200.iso.part.meta"), "ETag=\"v1\"\r\nTotalBytes=" + payload.Length + "\r\n");
+                lastRangeSeen = null;
+                lastIfRangeSeen = null;
                 var resC = dl.Download(baseUrl + "no-range-200.iso", dirC, payloadSha, null, CancellationToken.None);
-                Check(resC.Ok && resC.ComputedSha256 == payloadSha && new FileInfo(resC.FinalPath).Length == payload.Length,
-                    "downloader: 200 OK fallback cleanly restarts from byte 0");
+                Check(resC.Ok && resC.ComputedSha256 == payloadSha && new FileInfo(resC.FinalPath).Length == payload.Length &&
+                      lastRangeSeen == "bytes=1234-" && lastIfRangeSeen == "\"v1\"",
+                    "downloader: 200 OK fallback sends Range + If-Range and cleanly restarts from byte 0");
 
                 // D. Bogus Content-Range on 206 -> fail closed (range-mismatch)
                 string dirD = Path.Combine(dlDir, "case-d");
                 Directory.CreateDirectory(dirD);
                 File.WriteAllBytes(Path.Combine(dirD, "bad-range.iso.part"), new byte[4096]);
+                File.WriteAllText(Path.Combine(dirD, "bad-range.iso.part.meta"), "ETag=\"bad-1\"\r\nTotalBytes=" + payload.Length + "\r\n");
+                lastRangeSeen = null;
                 var resD = dl.Download(baseUrl + "bad-range.iso", dirD, null, null, CancellationToken.None);
-                Check(!resD.Ok && resD.RefusalCode == "range-mismatch",
+                Check(!resD.Ok && resD.RefusalCode == "range-mismatch" && lastRangeSeen == "bytes=4096-",
                     "downloader: mismatched Content-Range on 206 fails closed");
+
+                // I. Orphaned .part without .part.meta (or without ETag/Last-Modified) MUST NOT send Range; restarts cleanly from byte 0
+                string dirI = Path.Combine(dlDir, "case-i");
+                Directory.CreateDirectory(dirI);
+                byte[] garbage = new byte[4096];
+                for (int i = 0; i < garbage.Length; i++) garbage[i] = 0xAA;
+                File.WriteAllBytes(Path.Combine(dirI, "Win11_Test.iso.part"), garbage);
+                lastRangeSeen = null;
+                lastIfRangeSeen = null;
+                var resI = dl.Download(baseUrl + "Win11_Test.iso", dirI, payloadSha, null, CancellationToken.None);
+                Check(resI.Ok && resI.ComputedSha256 == payloadSha && lastRangeSeen == null && lastIfRangeSeen == null,
+                    "downloader: orphaned .part without .part.meta restarts from byte 0 with no Range header");
+
+                string dirI2 = Path.Combine(dlDir, "case-i2");
+                Directory.CreateDirectory(dirI2);
+                File.WriteAllBytes(Path.Combine(dirI2, "Win11_Test.iso.part"), garbage);
+                File.WriteAllText(Path.Combine(dirI2, "Win11_Test.iso.part.meta"), "TotalBytes=" + payload.Length + "\r\n");
+                lastRangeSeen = null;
+                lastIfRangeSeen = null;
+                var resI2 = dl.Download(baseUrl + "Win11_Test.iso", dirI2, payloadSha, null, CancellationToken.None);
+                Check(resI2.Ok && resI2.ComputedSha256 == payloadSha && lastRangeSeen == null && lastIfRangeSeen == null,
+                    "downloader: .part.meta without ETag/Last-Modified restarts from byte 0 with no Range header");
+
+                // J. Prompt cancellation during stalled netStream.Read() aborts immediately (< 3 s, not 60 s read timeout)
+                string dirJ = Path.Combine(dlDir, "case-j");
+                Directory.CreateDirectory(dirJ);
+                using (var ctsJ = new CancellationTokenSource())
+                {
+                    var swJ = System.Diagnostics.Stopwatch.StartNew();
+                    var cancelThread = new Thread(() =>
+                    {
+                        if (stallReached.Wait(5000))
+                        {
+                            Thread.Sleep(100);
+                            ctsJ.Cancel();
+                        }
+                    });
+                    cancelThread.IsBackground = true;
+                    cancelThread.Start();
+                    var resJ = dl.Download(baseUrl + "stalled.iso", dirJ, null, null, ctsJ.Token);
+                    swJ.Stop();
+                    releaseStall.Set();
+                    cancelThread.Join(2000);
+                    Check(!resJ.Ok && resJ.Cancelled && resJ.RefusalCode == "cancelled" && swJ.ElapsedMilliseconds < 3000L,
+                        "downloader: cancel during stalled netStream.Read aborts promptly (" + swJ.ElapsedMilliseconds + " ms)");
+                }
+
+                // K. Reparse point at .part or .part.meta target fails closed before opening for write
+                string dirK = Path.Combine(dlDir, "case-k");
+                string targetK = Path.Combine(dlDir, "case-k-target");
+                Directory.CreateDirectory(dirK);
+                Directory.CreateDirectory(targetK);
+                string junctionPart = Path.Combine(dirK, "Win11_Test.iso.part");
+                var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = "/c mklink /J \"" + junctionPart + "\" \"" + targetK + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                });
+                mk.WaitForExit(5000);
+                try
+                {
+                    Check(ResumableIsoDownloader.IsReparsePoint(junctionPart),
+                        "downloader: IsReparsePoint detects directory junction at .part");
+                    var resK = dl.Download(baseUrl + "Win11_Test.iso", dirK, null, null, CancellationToken.None);
+                    Check(!resK.Ok && resK.RefusalCode == "download-dir-invalid" &&
+                          ResumableIsoDownloader.IsReparsePoint(junctionPart),
+                        "downloader: reparse point at .part fails closed without touching target");
+                }
+                finally
+                {
+                    try { if (Directory.Exists(junctionPart)) Directory.Delete(junctionPart, false); } catch (Exception) { }
+                }
+
+                string dirK2 = Path.Combine(dlDir, "case-k2");
+                Directory.CreateDirectory(dirK2);
+                string junctionMeta = Path.Combine(dirK2, "Win11_Test.iso.part.meta");
+                var mk2 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = "/c mklink /J \"" + junctionMeta + "\" \"" + targetK + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                });
+                mk2.WaitForExit(5000);
+                try
+                {
+                    var resK2 = dl.Download(baseUrl + "Win11_Test.iso", dirK2, null, null, CancellationToken.None);
+                    Check(!resK2.Ok && resK2.RefusalCode == "download-dir-invalid" &&
+                          ResumableIsoDownloader.IsReparsePoint(junctionMeta),
+                        "downloader: reparse point at .part.meta fails closed without touching target");
+                }
+                finally
+                {
+                    try { if (Directory.Exists(junctionMeta)) Directory.Delete(junctionMeta, false); } catch (Exception) { }
+                }
 
                 // E. Redirect to non-Microsoft host -> fail closed (url-host-not-allowed)
                 string dirE = Path.Combine(dlDir, "case-e");
@@ -903,6 +1023,7 @@ static class NagiUsbTests
             }
             finally
             {
+                releaseStall.Set();
                 stopServer = true;
                 try { listener.Stop(); } catch (Exception) { }
             }
