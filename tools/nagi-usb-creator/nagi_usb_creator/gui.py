@@ -380,6 +380,10 @@ def launch_gui(platform_name: Optional[str] = None) -> int:
                 preflight_var.set("REFUSED: EFI kit not found in selected release bundle.")
                 next3_btn.configure(state="disabled")
                 return
+            if not assets.winpe_exe_path:
+                preflight_var.set("REFUSED: nagi-winpe.exe not found in selected release bundle.")
+                next3_btn.configure(state="disabled")
+                return
             iso_info = inspect_iso(state["iso_path"], db_esl_path=payload.db_esl_path)
             plan = plan_build(disk, iso_info, payload)
             if not plan.ok:
@@ -461,7 +465,10 @@ def launch_gui(platform_name: Optional[str] = None) -> int:
 
         def _worker() -> None:
             def _prog(pct: int, stage: str, msg: str) -> None:
-                root.after(0, lambda: (build_prog_var.set(float(pct)), build_status_var.set(f"[{pct}%] {msg}")))
+                root.after(
+                    0,
+                    lambda p=pct, m=msg: (build_prog_var.set(float(p)), build_status_var.set(f"[{p}%] {m}")),
+                )
 
             try:
                 if plat == "darwin":
@@ -489,7 +496,11 @@ def launch_gui(platform_name: Optional[str] = None) -> int:
                         progress_cb=_prog,
                     )
             except Exception as exc:
-                root.after(0, lambda: (create_btn.configure(state="normal"), build_status_var.set(f"Error: {exc}")))
+                err_msg = str(exc)
+                root.after(
+                    0,
+                    lambda m=err_msg: (create_btn.configure(state="normal"), build_status_var.set(f"Error: {m}")),
+                )
                 return
 
             def _finish() -> None:

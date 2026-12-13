@@ -77,18 +77,26 @@ def _require_cmd(runner: CommandRunner, cmd: List[str]) -> None:
         raise RuntimeError(f"command failed ({' '.join(cmd)}, exit {proc.returncode}): {detail}")
 
 
+def device_matches_partition(mount_dev: str, device_path: str) -> bool:
+    """Match exact block device or its numbered partitions (/dev/sdb -> /dev/sdb1, NOT /dev/sdba1 or /dev/nvme0n10)."""
+    if not mount_dev or not device_path:
+        return False
+    suffix = r"(?:p\d+)?" if device_path[-1].isdigit() else r"(?:\d+)?"
+    return bool(re.match(rf"^{re.escape(device_path)}{suffix}$", mount_dev))
+
+
 def _unmount_all_partitions(device_path: str, mountpoints: List[str], runner: CommandRunner) -> None:
     # Unmount any known mountpoints deepest-first.
     for mp in sorted(mountpoints, key=len, reverse=True):
         if mp:
             runner(["umount", mp])
-    # Also unmount any /dev/sdX* partitions reported by /proc/mounts.
+    # Also unmount any exact partitions of device_path reported by /proc/mounts.
     if os.path.isfile("/proc/mounts"):
         try:
             with open("/proc/mounts", "r", encoding="utf-8", errors="ignore") as fh:
                 for line in fh:
                     cols = line.split()
-                    if cols and cols[0].startswith(device_path):
+                    if cols and device_matches_partition(cols[0], device_path):
                         runner(["umount", cols[0]])
         except OSError:
             pass
@@ -208,7 +216,7 @@ def execute_linux_usb_build(
         usb_mounted = False
         iso_mounted = False
         try:
-            _require_cmd(run_cmd, ["mount", "-t", "vfat", "-o", "rw,utf8,shortname=mixed", part1, usb_mnt])
+            _require_cmd(run_cmd, ["mount", "-t", "vfat", "-o", "rw,utf8,shortname=mixed,quiet", part1, usb_mnt])
             usb_mounted = True
 
             if os.path.isdir(iso_path):

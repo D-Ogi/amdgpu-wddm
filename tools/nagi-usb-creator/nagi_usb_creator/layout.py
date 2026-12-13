@@ -554,6 +554,8 @@ def resolve_release_assets(
         if not temp_work_dir:
             raise ValueError("temp_work_dir is required to extract release_zip")
         extract_root = os.path.join(temp_work_dir, "release-unpacked")
+        if os.path.exists(extract_root):
+            shutil.rmtree(extract_root, ignore_errors=True)
         safe_extract_zip(release_zip, extract_root)
         # Unwrap single top-level directory if the zip contains one folder.
         top_entries = [e for e in os.listdir(extract_root) if e != "__MACOSX"]
@@ -653,6 +655,28 @@ def _find_ci_file(root: str, parts: Tuple[str, ...]) -> Optional[str]:
     return cur if os.path.isfile(cur) else None
 
 
+def _prepare_usb_dest(dst: str) -> None:
+    """Ensure an existing file on FAT32/POSIX is writable and removed before overwriting."""
+    if os.path.lexists(dst):
+        try:
+            os.chmod(dst, 0o644)
+        except OSError:
+            pass
+        os.unlink(dst)
+
+
+def _copy_file_to_usb(src: str, dst: str) -> None:
+    """Copy file contents onto FAT32 without preserving read-only ISO modes or chflags."""
+    _prepare_usb_dest(dst)
+    shutil.copyfile(src, dst)
+
+
+def _write_bytes_to_usb(dst: str, data: bytes) -> None:
+    """Write raw bytes onto FAT32, clearing any pre-existing read-only destination first."""
+    _prepare_usb_dest(dst)
+    Path(dst).write_bytes(data)
+
+
 def _copy_tree_excluding(src_root: str, dst_root: str, exclude_basenames_lower: frozenset) -> None:
     for dirpath, dirnames, filenames in os.walk(src_root):
         rel = os.path.relpath(dirpath, src_root)
@@ -663,7 +687,7 @@ def _copy_tree_excluding(src_root: str, dst_root: str, exclude_basenames_lower: 
                 continue
             src_f = os.path.join(dirpath, fname)
             dst_f = os.path.join(target_dir, fname)
-            shutil.copy2(src_f, dst_f)
+            _copy_file_to_usb(src_f, dst_f)
 
 
 def verify_staged_manifest(usb_root: str) -> Tuple[bool, str]:
@@ -798,36 +822,36 @@ def stage_usb_tree(
     os.makedirs(usb_ms_boot, exist_ok=True)
     os.makedirs(usb_efi_boot, exist_ok=True)
 
-    shutil.copy2(iso_boot_efi, os.path.join(usb_ms_boot, "bootmgfw.efi"))
-    shutil.copy2(payload.stage_file_path, os.path.join(usb_efi_boot, "bootx64.efi"))
-    shutil.copy2(payload.pk_esl_path, os.path.join(usb_efi_boot, PK_ESL_FILENAME))
-    shutil.copy2(payload.kek_esl_path, os.path.join(usb_efi_boot, KEK_ESL_FILENAME))
-    shutil.copy2(payload.db_esl_path, os.path.join(usb_efi_boot, DB_ESL_FILENAME))
-    shutil.copy2(payload.dbx_esl_path, os.path.join(usb_efi_boot, DBX_ESL_FILENAME))
-    Path(os.path.join(usb_efi_boot, STAGE_CFG_FILENAME)).write_bytes(plan.usb_stage_cfg_text.encode("ascii"))
+    _copy_file_to_usb(iso_boot_efi, os.path.join(usb_ms_boot, "bootmgfw.efi"))
+    _copy_file_to_usb(payload.stage_file_path, os.path.join(usb_efi_boot, "bootx64.efi"))
+    _copy_file_to_usb(payload.pk_esl_path, os.path.join(usb_efi_boot, PK_ESL_FILENAME))
+    _copy_file_to_usb(payload.kek_esl_path, os.path.join(usb_efi_boot, KEK_ESL_FILENAME))
+    _copy_file_to_usb(payload.db_esl_path, os.path.join(usb_efi_boot, DB_ESL_FILENAME))
+    _copy_file_to_usb(payload.dbx_esl_path, os.path.join(usb_efi_boot, DBX_ESL_FILENAME))
+    _write_bytes_to_usb(os.path.join(usb_efi_boot, STAGE_CFG_FILENAME), plan.usb_stage_cfg_text.encode("ascii"))
 
     # 4. Stage /nagi-usb/efi/* (NVMe payload + CKS .cip), nagi-winpe.exe, winpe-launch.cmd, nagi-usb.json, autounattend.xml.
     usb_payload = os.path.join(usb_root, USB_PAYLOAD_REL_DIR)
     usb_payload_efi = os.path.join(usb_payload, "efi")
     os.makedirs(usb_payload_efi, exist_ok=True)
 
-    shutil.copy2(payload.stage_file_path, os.path.join(usb_payload_efi, STAGE_FILENAME))
-    shutil.copy2(payload.pk_esl_path, os.path.join(usb_payload_efi, PK_ESL_FILENAME))
-    shutil.copy2(payload.kek_esl_path, os.path.join(usb_payload_efi, KEK_ESL_FILENAME))
-    shutil.copy2(payload.db_esl_path, os.path.join(usb_payload_efi, DB_ESL_FILENAME))
-    shutil.copy2(payload.dbx_esl_path, os.path.join(usb_payload_efi, DBX_ESL_FILENAME))
-    shutil.copy2(payload.cks_policy_path, os.path.join(usb_payload_efi, plan.cks_policy_filename))
-    Path(os.path.join(usb_payload_efi, STAGE_CFG_FILENAME)).write_bytes(plan.nvme_stage_cfg_text.encode("ascii"))
-    Path(os.path.join(usb_payload_efi, STAGE_META_FILENAME)).write_bytes(plan.nvme_stage_metadata_json.encode("utf-8"))
+    _copy_file_to_usb(payload.stage_file_path, os.path.join(usb_payload_efi, STAGE_FILENAME))
+    _copy_file_to_usb(payload.pk_esl_path, os.path.join(usb_payload_efi, PK_ESL_FILENAME))
+    _copy_file_to_usb(payload.kek_esl_path, os.path.join(usb_payload_efi, KEK_ESL_FILENAME))
+    _copy_file_to_usb(payload.db_esl_path, os.path.join(usb_payload_efi, DB_ESL_FILENAME))
+    _copy_file_to_usb(payload.dbx_esl_path, os.path.join(usb_payload_efi, DBX_ESL_FILENAME))
+    _copy_file_to_usb(payload.cks_policy_path, os.path.join(usb_payload_efi, plan.cks_policy_filename))
+    _write_bytes_to_usb(os.path.join(usb_payload_efi, STAGE_CFG_FILENAME), plan.nvme_stage_cfg_text.encode("ascii"))
+    _write_bytes_to_usb(os.path.join(usb_payload_efi, STAGE_META_FILENAME), plan.nvme_stage_metadata_json.encode("utf-8"))
 
-    shutil.copy2(winpe_exe_path, os.path.join(usb_payload, USB_WINPE_EXE_FILENAME))
+    _copy_file_to_usb(winpe_exe_path, os.path.join(usb_payload, USB_WINPE_EXE_FILENAME))
     if winpe_launcher_path and os.path.isfile(winpe_launcher_path):
-        shutil.copy2(winpe_launcher_path, os.path.join(usb_payload, USB_WINPE_LAUNCHER_FILENAME))
+        _copy_file_to_usb(winpe_launcher_path, os.path.join(usb_payload, USB_WINPE_LAUNCHER_FILENAME))
     else:
-        Path(os.path.join(usb_payload, USB_WINPE_LAUNCHER_FILENAME)).write_bytes(build_winpe_launch_cmd().encode("ascii"))
+        _write_bytes_to_usb(os.path.join(usb_payload, USB_WINPE_LAUNCHER_FILENAME), build_winpe_launch_cmd().encode("ascii"))
 
-    Path(os.path.join(usb_payload, USB_MANIFEST_FILENAME)).write_bytes(plan.manifest_json.encode("utf-8"))
-    Path(os.path.join(usb_root, AUTOUNATTEND_FILENAME)).write_bytes(plan.autounattend_xml.encode("utf-8"))
+    _write_bytes_to_usb(os.path.join(usb_payload, USB_MANIFEST_FILENAME), plan.manifest_json.encode("utf-8"))
+    _write_bytes_to_usb(os.path.join(usb_root, AUTOUNATTEND_FILENAME), plan.autounattend_xml.encode("utf-8"))
 
     # 5. Stage /nagi-usb/amdgpu-wddm-setup/ driver package when present.
     if driver_package_dir and os.path.isdir(driver_package_dir):

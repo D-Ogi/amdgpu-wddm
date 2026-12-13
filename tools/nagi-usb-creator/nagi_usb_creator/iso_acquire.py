@@ -20,6 +20,7 @@ import http.client
 import ipaddress
 import os
 from pathlib import Path
+import re
 import shutil
 import ssl
 import subprocess
@@ -349,29 +350,115 @@ def resolve_user_downloads_dir(
     return home / "Downloads"
 
 
+_SAFE_USERNAME_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9._-]*$")
+
+
+def _resolve_invoking_desktop_user(
+    env_map: Dict[str, str],
+    uid_resolver: Optional[Callable[[int], Optional[str]]] = None,
+    name_validator: Optional[Callable[[str], bool]] = None,
+) -> Optional[str]:
+    """Resolve and validate the invoking non-root desktop username (SUDO_USER or PKEXEC_UID)."""
+    sudo_user = env_map.get("SUDO_USER", "").strip()
+    pkexec_uid = env_map.get("PKEXEC_UID", "").strip()
+
+    candidate: Optional[str] = None
+    if sudo_user and sudo_user != "root":
+        candidate = sudo_user
+    elif pkexec_uid and pkexec_uid.isdigit():
+        uid_int = int(pkexec_uid, 10)
+        if uid_int > 0:
+            if uid_resolver is not None:
+                candidate = uid_resolver(uid_int)
+            else:
+                try:
+                    import pwd  # type: ignore[import-not-found]
+
+                    candidate = pwd.getpwuid(uid_int).pw_name
+                except (ImportError, KeyError, ValueError):
+                    candidate = None
+
+    if not candidate or candidate == "root" or not _SAFE_USERNAME_RE.match(candidate):
+        return None
+
+    if name_validator is not None:
+        return candidate if name_validator(candidate) else None
+
+    try:
+        import pwd  # type: ignore[import-not-found]
+
+        pwd.getpwnam(candidate)
+        return candidate
+    except ImportError:
+        return candidate
+    except KeyError:
+        return None
+
+
+def _chown_to_invoking_user(path: str, env: Optional[Dict[str, str]] = None) -> None:
+    """When running elevated as root on POSIX, hand ownership of downloaded files back to the invoking user."""
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0 and hasattr(os, "chown")):
+        return
+    env_map = env if env is not None else dict(os.environ)
+    uid: Optional[int] = None
+    gid: Optional[int] = None
+
+    sudo_uid = env_map.get("SUDO_UID", "").strip()
+    sudo_gid = env_map.get("SUDO_GID", "").strip()
+    pkexec_uid = env_map.get("PKEXEC_UID", "").strip()
+
+    if sudo_uid.isdigit():
+        uid = int(sudo_uid, 10)
+        if sudo_gid.isdigit():
+            gid = int(sudo_gid, 10)
+    elif pkexec_uid.isdigit():
+        uid = int(pkexec_uid, 10)
+
+    if uid is None or uid <= 0:
+        return
+    if gid is None:
+        try:
+            import pwd  # type: ignore[import-not-found]
+
+            gid = pwd.getpwuid(uid).pw_gid
+        except (ImportError, KeyError, ValueError):
+            gid = -1
+    try:
+        os.chown(path, uid, gid)
+    except OSError:
+        pass
+
+
 def open_microsoft_download_page(
     platform_name: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
     runner: Optional[Callable[[List[str]], None]] = None,
+    is_root_fn: Optional[Callable[[], bool]] = None,
+    uid_resolver: Optional[Callable[[int], Optional[str]]] = None,
+    name_validator: Optional[Callable[[str], bool]] = None,
 ) -> Tuple[bool, str]:
     """Open Microsoft's official Windows 11 download page in the visible default browser.
 
-    Never uses a headless browser or web scraper. Honors SUDO_USER on Linux/macOS so the
-    browser launches in the desktop user's session rather than as root.
+    Never uses a headless browser or web scraper. Honors SUDO_USER and PKEXEC_UID on
+    Linux/macOS so the browser launches in the desktop user's session rather than as root.
     """
     plat = platform_name or sys.platform
     env_map = env if env is not None else dict(os.environ)
-    sudo_user = env_map.get("SUDO_USER", "").strip()
-    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    is_root = is_root_fn() if is_root_fn is not None else (hasattr(os, "geteuid") and os.geteuid() == 0)
+    desktop_user = (
+        _resolve_invoking_desktop_user(env_map, uid_resolver=uid_resolver, name_validator=name_validator)
+        if is_root
+        else None
+    )
 
     if plat == "darwin":
         cmd = ["open", MICROSOFT_DOWNLOAD_PAGE_URL]
-        if is_root and sudo_user:
-            cmd = ["sudo", "-u", sudo_user, "open", MICROSOFT_DOWNLOAD_PAGE_URL]
+        if desktop_user:
+            cmd = ["sudo", "-u", desktop_user, "--", "open", MICROSOFT_DOWNLOAD_PAGE_URL]
     elif plat.startswith("linux"):
         cmd = ["xdg-open", MICROSOFT_DOWNLOAD_PAGE_URL]
-        if is_root and sudo_user:
-            cmd = ["sudo", "-u", sudo_user, "xdg-open", MICROSOFT_DOWNLOAD_PAGE_URL]
+        if desktop_user:
+            cmd = ["sudo", "-u", desktop_user, "--", "xdg-open", MICROSOFT_DOWNLOAD_PAGE_URL]
     else:
         if runner is None:
             try:
@@ -606,18 +693,33 @@ def _read_part_meta(meta_path: str) -> Optional[_PartMeta]:
         return None
 
 
-def _write_part_meta(meta_path: str, meta: _PartMeta) -> None:
+def _open_nofollow(path: str, append: bool = False):
+    """Open a regular file for binary writing without following symlinks (O_NOFOLLOW on POSIX)."""
+    if os.path.islink(path):
+        raise PermissionError(f"refusing to write through symlink: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o644)
     try:
-        lines: List[str] = []
-        if meta.etag:
-            lines.append(f"ETag={meta.etag}\n")
-        if meta.last_modified:
-            lines.append(f"LastModified={meta.last_modified}\n")
-        lines.append(f"TotalBytes={meta.total_bytes}\n")
-        with open(meta_path, "w", encoding="utf-8") as fh:
-            fh.writelines(lines)
-    except OSError:
-        pass
+        return os.fdopen(fd, "ab" if append else "wb")
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _write_part_meta(meta_path: str, meta: _PartMeta) -> None:
+    if os.path.islink(meta_path):
+        raise PermissionError(f"refusing to write metadata through symlink: {meta_path}")
+    lines: List[str] = []
+    if meta.etag:
+        lines.append(f"ETag={meta.etag}\n")
+    if meta.last_modified:
+        lines.append(f"LastModified={meta.last_modified}\n")
+    lines.append(f"TotalBytes={meta.total_bytes}\n")
+    with _open_nofollow(meta_path, append=False) as fh:
+        fh.write("".join(lines).encode("utf-8"))
+    _chown_to_invoking_user(meta_path)
 
 
 def parse_content_range(header: Optional[str]) -> Optional[Tuple[int, int, int]]:
@@ -773,11 +875,19 @@ def download_iso_resumable(
         res.refusal_code = "download-dir-invalid"
         res.detail = "destination directory is missing"
         return res
+    if os.path.islink(destination_directory):
+        res.refusal_code = "symlink-refused"
+        res.detail = "refusing to write into symlinked destination directory"
+        return res
     try:
         os.makedirs(destination_directory, exist_ok=True)
     except OSError as exc:
         res.refusal_code = "download-dir-invalid"
         res.detail = str(exc)
+        return res
+    if os.path.islink(destination_directory):
+        res.refusal_code = "symlink-refused"
+        res.detail = "refusing to write into symlinked destination directory"
         return res
 
     try:
@@ -789,21 +899,59 @@ def download_iso_resumable(
         res.detail = str(exc)
         return res
 
+    for candidate_path in (final_path, part_path, meta_path):
+        if os.path.islink(candidate_path):
+            res.refusal_code = "symlink-refused"
+            res.detail = f"refusing symlinked download target: {os.path.basename(candidate_path)}"
+            return res
+
     _report_progress(on_progress, 0, 0, 0.0, "connecting")
 
     conn: Optional[http.client.HTTPConnection] = None
     resp: Optional[http.client.HTTPResponse] = None
     retried_range = False
+    active_conn_lock = threading.Lock()
+    active_conn_ref: List[Optional[http.client.HTTPConnection]] = [None]
+    watcher_stop = threading.Event()
+
+    def _set_active_conn(c: Optional[http.client.HTTPConnection]) -> None:
+        with active_conn_lock:
+            active_conn_ref[0] = c
+
+    def _cancel_watcher() -> None:
+        assert cancel_event is not None
+        while not watcher_stop.is_set():
+            if cancel_event.wait(0.1):
+                with active_conn_lock:
+                    c = active_conn_ref[0]
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                return
+
+    if cancel_event is not None:
+        threading.Thread(target=_cancel_watcher, daemon=True).start()
 
     try:
         while True:
             resume_offset = 0
             saved_meta: Optional[_PartMeta] = None
+            if os.path.islink(part_path) or os.path.islink(meta_path):
+                res.refusal_code = "symlink-refused"
+                res.detail = "refusing symlinked partial download file"
+                return res
             if os.path.isfile(part_path):
                 size_on_disk = os.path.getsize(part_path)
-                if size_on_disk > 0:
+                cand_meta = _read_part_meta(meta_path)
+                # Only resume with Range when we have a validator (ETag or Last-Modified) for If-Range.
+                if size_on_disk > 0 and cand_meta is not None and (cand_meta.etag or cand_meta.last_modified):
                     resume_offset = size_on_disk
-                    saved_meta = _read_part_meta(meta_path)
+                    saved_meta = cand_meta
+                else:
+                    _try_unlink(part_path)
+                    _try_unlink(meta_path)
 
             hop_url = current_url
             hops = 0
@@ -824,18 +972,18 @@ def download_iso_resumable(
                     return res
 
                 req_headers = {"User-Agent": USER_AGENT}
-                if resume_offset > 0:
+                if resume_offset > 0 and saved_meta is not None and (saved_meta.etag or saved_meta.last_modified):
                     req_headers["Range"] = f"bytes={resume_offset}-"
-                    if saved_meta is not None:
-                        if saved_meta.etag:
-                            req_headers["If-Range"] = saved_meta.etag
-                        elif saved_meta.last_modified:
-                            req_headers["If-Range"] = saved_meta.last_modified
+                    if saved_meta.etag:
+                        req_headers["If-Range"] = saved_meta.etag
+                    elif saved_meta.last_modified:
+                        req_headers["If-Range"] = saved_meta.last_modified
 
                 try:
                     hop_conn, hop_resp = _open_http_request(
                         checked_url, req_headers, opts.timeout_seconds, opts.ssl_context
                     )
+                    _set_active_conn(hop_conn)
                 except OSError as exc:
                     if cancel_event is not None and cancel_event.is_set():
                         res.cancelled = True
@@ -847,10 +995,7 @@ def download_iso_resumable(
 
                 if hop_resp.status in _REDIRECT_STATUSES:
                     location = hop_resp.getheader("Location")
-                    try:
-                        hop_resp.read()
-                    except Exception:
-                        pass
+                    _set_active_conn(None)
                     hop_conn.close()
                     if not location or not location.strip():
                         res.refusal_code = "redirect-invalid"
@@ -869,10 +1014,7 @@ def download_iso_resumable(
                 break
 
             if resp.status == 416 and not retried_range:
-                try:
-                    resp.read()
-                except Exception:
-                    pass
+                _set_active_conn(None)
                 conn.close()
                 conn = None
                 resp = None
@@ -938,22 +1080,36 @@ def download_iso_resumable(
             res.detail = "insufficient free disk space for ISO download"
             return res
 
-        _write_part_meta(
-            meta_path,
-            _PartMeta(
-                etag=resp.getheader("ETag"),
-                last_modified=resp.getheader("Last-Modified"),
-                total_bytes=total_bytes,
-            ),
-        )
+        try:
+            _write_part_meta(
+                meta_path,
+                _PartMeta(
+                    etag=resp.getheader("ETag"),
+                    last_modified=resp.getheader("Last-Modified"),
+                    total_bytes=total_bytes,
+                ),
+            )
+        except PermissionError as exc:
+            res.refusal_code = "symlink-refused"
+            res.detail = str(exc)
+            return res
 
         received = resume_offset
         session_bytes = 0
         start_time = time.monotonic()
         last_report = start_time - 1.0
-        mode = "ab" if appending else "wb"
 
-        with open(part_path, mode) as fh:
+        try:
+            fh_ctx = _open_nofollow(part_path, append=appending)
+        except (PermissionError, OSError) as exc:
+            if os.path.islink(part_path) or getattr(exc, "errno", None) == getattr(os, "ELOOP", -1):
+                res.refusal_code = "symlink-refused"
+                res.detail = str(exc)
+                return res
+            raise
+
+        with fh_ctx as fh:
+            _chown_to_invoking_user(part_path)
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     res.cancelled = True
@@ -986,6 +1142,7 @@ def download_iso_resumable(
                     _report_progress(on_progress, received, total_bytes, mbps, "downloading")
             fh.flush()
 
+        _set_active_conn(None)
         conn.close()
         conn = None
         resp = None
@@ -1015,7 +1172,12 @@ def download_iso_resumable(
             res.detail = "downloaded file checksum did not match expected value"
             return res
 
+        if os.path.islink(final_path) or os.path.islink(part_path):
+            res.refusal_code = "symlink-refused"
+            res.detail = "refusing atomic rename involving symlink"
+            return res
         os.replace(part_path, final_path)
+        _chown_to_invoking_user(final_path)
         _try_unlink(meta_path)
         res.ok = True
         res.final_path = final_path
@@ -1029,6 +1191,8 @@ def download_iso_resumable(
         res.detail = str(exc)
         return res
     finally:
+        watcher_stop.set()
+        _set_active_conn(None)
         if conn is not None:
             try:
                 conn.close()

@@ -434,14 +434,19 @@ def verify_bootloader_trusted_by_db(
         res.detail = "sbverify failed: bootloader is tampered or not signed by any certificate in db.esl"
         return res
 
-    # Fallback: check whether any db.esl certificate DER is present or chains via openssl.
+    # Fallback when sbverify is unavailable (e.g. macOS): check CA chain match against db.esl,
+    # keeping integrity_valid=False because full PE Authenticode digest verification requires sbverify
+    # (runtime enforcement still occurs in bc250-stage.efi on boot).
     db_hashes = {sha256_bytes(c): c for c in db_certs}
     for sha, cert_der in db_hashes.items():
         if cert_der in pkcs7:
-            res.integrity_valid = True
+            res.integrity_valid = False
             res.trusted_by_db = True
             res.matched_cert_sha256 = sha
-            res.detail = f"bootloader embedded signer matches db.esl ({sha[:12]})"
+            res.detail = (
+                f"bootloader embedded signer matches db.esl ({sha[:12]}); "
+                "full PE Authenticode digest check requires sbverify (enforced at boot by bc250-stage.efi)"
+            )
             return res
 
     openssl = openssl_bin if openssl_bin is not None else shutil.which("openssl")
@@ -483,9 +488,12 @@ def verify_bootloader_trusted_by_db(
                         text=True,
                     )
                     if ver.returncode == 0:
-                        res.integrity_valid = True
+                        res.integrity_valid = False
                         res.trusted_by_db = True
-                        res.detail = "openssl verified bootloader signer chain against db.esl"
+                        res.detail = (
+                            "openssl verified bootloader signer chain against db.esl; "
+                            "full PE Authenticode digest check requires sbverify (enforced at boot by bc250-stage.efi)"
+                        )
                         return res
 
     res.detail = "bootloader signer chain does not match any certificate in db.esl (install sbsigntools/openssl for full verification)"

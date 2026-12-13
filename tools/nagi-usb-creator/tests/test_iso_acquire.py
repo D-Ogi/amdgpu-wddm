@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -128,6 +129,53 @@ class TestIsoUrlAndChecksum(unittest.TestCase):
         )
         self.assertTrue(ok_mac)
         self.assertEqual(seen[-1], ["open", MICROSOFT_DOWNLOAD_PAGE_URL])
+
+    def test_open_microsoft_download_page_sudo_and_pkexec_uid(self) -> None:
+        seen = []
+        # Root + SUDO_USER drops privileges with '--' separator.
+        ok1, _ = open_microsoft_download_page(
+            platform_name="linux",
+            env={"SUDO_USER": "alice"},
+            runner=lambda cmd: seen.append(cmd),
+            is_root_fn=lambda: True,
+            name_validator=lambda u: u == "alice",
+        )
+        self.assertTrue(ok1)
+        self.assertEqual(seen[-1], ["sudo", "-u", "alice", "--", "xdg-open", MICROSOFT_DOWNLOAD_PAGE_URL])
+
+        # Root + PKEXEC_UID resolves user via uid_resolver and drops privileges with '--'.
+        ok2, _ = open_microsoft_download_page(
+            platform_name="linux",
+            env={"PKEXEC_UID": "1000"},
+            runner=lambda cmd: seen.append(cmd),
+            is_root_fn=lambda: True,
+            uid_resolver=lambda uid: "bob" if uid == 1000 else None,
+            name_validator=lambda u: u == "bob",
+        )
+        self.assertTrue(ok2)
+        self.assertEqual(seen[-1], ["sudo", "-u", "bob", "--", "xdg-open", MICROSOFT_DOWNLOAD_PAGE_URL])
+
+        # macOS root + SUDO_USER uses '--' before 'open'.
+        ok3, _ = open_microsoft_download_page(
+            platform_name="darwin",
+            env={"SUDO_USER": "alice"},
+            runner=lambda cmd: seen.append(cmd),
+            is_root_fn=lambda: True,
+            name_validator=lambda u: u == "alice",
+        )
+        self.assertTrue(ok3)
+        self.assertEqual(seen[-1], ["sudo", "-u", "alice", "--", "open", MICROSOFT_DOWNLOAD_PAGE_URL])
+
+        # Unsafe SUDO_USER value with leading dash or unknown user is rejected (never passed to sudo -u).
+        ok4, _ = open_microsoft_download_page(
+            platform_name="linux",
+            env={"SUDO_USER": "-evil"},
+            runner=lambda cmd: seen.append(cmd),
+            is_root_fn=lambda: True,
+            name_validator=lambda _u: True,
+        )
+        self.assertTrue(ok4)
+        self.assertEqual(seen[-1], ["xdg-open", MICROSOFT_DOWNLOAD_PAGE_URL])
 
 
 class TestDownloadsWatcher(unittest.TestCase):
@@ -300,22 +348,40 @@ class TestResumableDownloader(unittest.TestCase):
                 self.assertEqual(seen_headers["if_range"], '"nagi-etag-1"')
                 self.assertEqual(Path(r2.final_path or "").read_bytes(), payload)
 
-                # 3. 206 bad Content-Range start fails closed.
+                # 3. 206 bad Content-Range start fails closed (with valid .part.meta so Range+If-Range is sent).
                 d3 = os.path.join(td, "badrange")
                 os.makedirs(d3)
                 Path(os.path.join(d3, "bad-range.iso.part")).write_bytes(payload[:2048])
+                Path(os.path.join(d3, "bad-range.iso.part.meta")).write_text(
+                    f'ETag="v1"\nTotalBytes={len(payload)}\n', encoding="utf-8"
+                )
                 r3 = download_iso_resumable(f"{base_url}/bad-range.iso", d3, options=opts)
                 self.assertFalse(r3.ok)
                 self.assertEqual(r3.refusal_code, "range-mismatch")
                 self.assertFalse(os.path.exists(os.path.join(d3, "bad-range.iso")))
 
-                # 4. 200 OK fallback when resuming from partial file cleanly restarts from 0.
+                # 4. 200 OK fallback when resuming with valid .part.meta cleanly restarts from 0.
                 d4 = os.path.join(td, "fallback200")
                 os.makedirs(d4)
                 Path(os.path.join(d4, "no-range-200.iso.part")).write_bytes(b"\x00" * 4096)
+                Path(os.path.join(d4, "no-range-200.iso.part.meta")).write_text(
+                    f'ETag="v1"\nTotalBytes={len(payload)}\n', encoding="utf-8"
+                )
                 r4 = download_iso_resumable(f"{base_url}/no-range-200.iso", d4, expected_sha256=payload_sha, options=opts)
                 self.assertTrue(r4.ok)
                 self.assertEqual(Path(r4.final_path or "").read_bytes(), payload)
+
+                # 4b. Orphaned .part WITHOUT .part.meta (no ETag/Last-Modified) MUST NOT send Range; restarts cleanly from 0!
+                d4b = os.path.join(td, "orphan-no-meta")
+                os.makedirs(d4b)
+                Path(os.path.join(d4b, "Win11_Test.iso.part")).write_bytes(b"\xFF" * 4096)
+                seen_headers["range"] = "SENTINEL"
+                seen_headers["if_range"] = "SENTINEL"
+                r4b = download_iso_resumable(f"{base_url}/Win11_Test.iso", d4b, expected_sha256=payload_sha, options=opts)
+                self.assertTrue(r4b.ok, f"orphan restart failed: {r4b.refusal_code} {r4b.detail}")
+                self.assertIsNone(seen_headers["range"])
+                self.assertIsNone(seen_headers["if_range"])
+                self.assertEqual(Path(r4b.final_path or "").read_bytes(), payload)
 
                 # 5. Redirect to allowed target succeeds.
                 d5 = os.path.join(td, "redir-ok")
@@ -356,6 +422,16 @@ class TestResumableDownloader(unittest.TestCase):
                 r9 = download_iso_resumable(f"{base_url}/Win11_Test.iso", d9, options=low_opts)
                 self.assertFalse(r9.ok)
                 self.assertEqual(r9.refusal_code, "disk-space-low")
+
+                # 10. Symlink targets (destination_directory, .part, .part.meta, .iso) fail closed!
+                d10 = os.path.join(td, "symlink-check")
+                os.makedirs(d10)
+                for suffix in ("", "Win11_Test.iso.part", "Win11_Test.iso.part.meta", "Win11_Test.iso"):
+                    target_sym = d10 if suffix == "" else os.path.abspath(os.path.join(d10, suffix))
+                    with patch("os.path.islink", side_effect=lambda p, t=target_sym: os.path.abspath(p) == os.path.abspath(t)):
+                        r_sym = download_iso_resumable(f"{base_url}/Win11_Test.iso", d10, options=opts)
+                    self.assertFalse(r_sym.ok, f"expected symlink refusal for {suffix or 'dir'}")
+                    self.assertEqual(r_sym.refusal_code, "symlink-refused")
         finally:
             srv.shutdown()
             srv.server_close()

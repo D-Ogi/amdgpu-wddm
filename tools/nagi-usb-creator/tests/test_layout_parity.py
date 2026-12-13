@@ -304,6 +304,78 @@ class TestWindowsContractParity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 resolve_release_assets(release_zip=str(evil_zip), temp_work_dir=str(root / "work-evil"))
 
+    def test_readonly_iso_files_stage_and_overwrite_cleanly(self) -> None:
+        """Regression test (audit MUST-FIX-1): 0o444 ISO files including bootx64.efi must overwrite cleanly."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_dir = _make_synthetic_efi_kit(root / "efi-kit")
+            payload = load_efi_payload(str(kit_dir))
+            assert payload is not None
+
+            iso_dir = root / "iso-ro"
+            (iso_dir / "EFI" / "Boot").mkdir(parents=True)
+            (iso_dir / "sources").mkdir(parents=True)
+            ro_boot = iso_dir / "EFI" / "Boot" / "bootx64.efi"
+            ro_wim = iso_dir / "sources" / "install.wim"
+            ro_boot.write_bytes(b"ISO_RO_BOOTX64")
+            ro_wim.write_bytes(b"SMALL_INSTALL_WIM")
+            os.chmod(ro_boot, 0o444)
+            os.chmod(ro_wim, 0o444)
+
+            winpe_exe = root / "nagi-winpe.exe"
+            winpe_exe.write_bytes(b"MZ_WINPE")
+
+            usb_disk = UsbDiskInfo(
+                device_path="/dev/sdb",
+                name="sdb",
+                model="SanDisk",
+                size_bytes=16 * GIB,
+                bus_type="USB",
+                removable=True,
+            )
+            iso_info = IsoInfo(
+                iso_path=str(iso_dir),
+                has_boot_wim=True,
+                boot_efi_path=str(ro_boot),
+                install_image_path=str(ro_wim),
+                install_image_kind="Wim",
+                install_image_bytes=len(b"SMALL_INSTALL_WIM"),
+                editions=[
+                    EditionInfo(index=1, name="Windows 11 Pro", edition_id="Professional", version="10.0.26100", build_number=26100),
+                ],
+                bootloader_trust_checked=True,
+                bootloader_trusted_by_db=True,
+            )
+            plan = plan_build(usb_disk, iso_info, payload)
+            self.assertTrue(plan.ok, plan.refusal)
+
+            usb_out = root / "usb-ro-out"
+            usb_out.mkdir()
+            try:
+                stage_usb_tree(
+                    usb_root=str(usb_out),
+                    iso_root_dir=str(iso_dir),
+                    plan=plan,
+                    payload=payload,
+                    winpe_exe_path=str(winpe_exe),
+                )
+                self.assertEqual((usb_out / "EFI" / "Microsoft" / "Boot" / "bootmgfw.efi").read_bytes(), b"ISO_RO_BOOTX64")
+                self.assertEqual((usb_out / "EFI" / "Boot" / "bootx64.efi").read_bytes(), b"MZ_STAGE_BINARY_PAYLOAD")
+                # Also simulate re-overwriting a read-only file already on the USB target.
+                os.chmod(usb_out / "EFI" / "Boot" / "bootx64.efi", 0o444)
+                stage_usb_tree(
+                    usb_root=str(usb_out),
+                    iso_root_dir=str(iso_dir),
+                    plan=plan,
+                    payload=payload,
+                    winpe_exe_path=str(winpe_exe),
+                )
+                self.assertEqual((usb_out / "EFI" / "Boot" / "bootx64.efi").read_bytes(), b"MZ_STAGE_BINARY_PAYLOAD")
+            finally:
+                for p in (ro_boot, ro_wim, usb_out / "EFI" / "Boot" / "bootx64.efi"):
+                    if p.exists():
+                        os.chmod(p, 0o644)
+
 
 if __name__ == "__main__":
     unittest.main()

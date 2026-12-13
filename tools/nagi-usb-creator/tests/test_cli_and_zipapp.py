@@ -16,7 +16,11 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from build_zipapp import build_zipapp
-from nagi_usb_creator.backend_linux import build_linux_format_commands, execute_linux_usb_build
+from nagi_usb_creator.backend_linux import (
+    build_linux_format_commands,
+    device_matches_partition,
+    execute_linux_usb_build,
+)
 from nagi_usb_creator.backend_macos import build_macos_format_commands, execute_macos_usb_build
 from nagi_usb_creator.cli import run_cli
 from nagi_usb_creator.iso_inspect import EditionInfo, IsoInfo, build_x509_esl
@@ -188,6 +192,16 @@ class TestCliAndBackends(unittest.TestCase):
             self.assertFalse(r_toctou.ok)
             self.assertEqual(r_toctou.refusal_code, "disk-toctou")
             self.assertEqual(ran, [])
+
+    def test_linux_partition_matcher_no_prefix_collision(self) -> None:
+        """Regression test (audit SHOULD-FIX-3): /dev/sdb must NOT match /dev/sdba or /dev/sdba1."""
+        self.assertTrue(device_matches_partition("/dev/sdb", "/dev/sdb"))
+        self.assertTrue(device_matches_partition("/dev/sdb1", "/dev/sdb"))
+        self.assertTrue(device_matches_partition("/dev/sdb12", "/dev/sdb"))
+        self.assertFalse(device_matches_partition("/dev/sdba", "/dev/sdb"))
+        self.assertFalse(device_matches_partition("/dev/sdba1", "/dev/sdb"))
+        self.assertTrue(device_matches_partition("/dev/nvme0n1p1", "/dev/nvme0n1"))
+        self.assertFalse(device_matches_partition("/dev/nvme0n10", "/dev/nvme0n1"))
 
 
 class TestZipappBuildAndSmoke(unittest.TestCase):
