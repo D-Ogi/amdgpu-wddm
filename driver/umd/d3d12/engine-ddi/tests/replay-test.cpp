@@ -233,9 +233,16 @@ public:
     CopyTexCall copy_tex[kCopyTexCap]{};
     size_t copy_tex_count = 0;
     bool capture_copy_tex = false;
+    bool refuse_list1 = false;
+    bool refuse_list7 = false;
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
+        if ((refuse_list1 && riid == __uuidof(ID3D12GraphicsCommandList1)) ||
+            (refuse_list7 && riid == __uuidof(ID3D12GraphicsCommandList7))) {
+            *out = nullptr;
+            return E_NOINTERFACE;
+        }
         if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12DeviceChild) ||
             riid == __uuidof(ID3D12CommandList) || riid == __uuidof(ID3D12GraphicsCommandList) ||
             riid == __uuidof(ID3D12GraphicsCommandList1) || riid == __uuidof(ID3D12GraphicsCommandList2) ||
@@ -565,15 +572,19 @@ public:
             .u(count_offset);
     }
     // ID3D12GraphicsCommandList1
-    void STDMETHODCALLTYPE AtomicCopyBufferUINT(ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT,
-                                                ID3D12Resource* const*,
-                                                const D3D12_SUBRESOURCE_RANGE_UINT64*) override {
-        odd("AtomicCopyBufferUINT");
+    void STDMETHODCALLTYPE AtomicCopyBufferUINT(ID3D12Resource* dst, UINT64 dst_offset, ID3D12Resource* src,
+                                                UINT64 src_offset, UINT dependent_count,
+                                                ID3D12Resource* const* dependent_resources,
+                                                const D3D12_SUBRESOURCE_RANGE_UINT64* dependent_ranges) override {
+        Call(this, "AtomicCopyBufferUINT").obj(dst).u(dst_offset).obj(src).u(src_offset).u(dependent_count)
+            .u(dependent_resources != nullptr).u(dependent_ranges != nullptr);
     }
-    void STDMETHODCALLTYPE AtomicCopyBufferUINT64(ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT,
-                                                  ID3D12Resource* const*,
-                                                  const D3D12_SUBRESOURCE_RANGE_UINT64*) override {
-        odd("AtomicCopyBufferUINT64");
+    void STDMETHODCALLTYPE AtomicCopyBufferUINT64(ID3D12Resource* dst, UINT64 dst_offset, ID3D12Resource* src,
+                                                  UINT64 src_offset, UINT dependent_count,
+                                                  ID3D12Resource* const* dependent_resources,
+                                                  const D3D12_SUBRESOURCE_RANGE_UINT64* dependent_ranges) override {
+        Call(this, "AtomicCopyBufferUINT64").obj(dst).u(dst_offset).obj(src).u(src_offset).u(dependent_count)
+            .u(dependent_resources != nullptr).u(dependent_ranges != nullptr);
     }
     void STDMETHODCALLTYPE OMSetDepthBounds(FLOAT low, FLOAT high) override {
         Call(this, "OMSetDepthBounds").f(low).f(high);
@@ -1602,7 +1613,8 @@ void APIENTRY replay_log(void* shell, const char* line) {
 }
 
 D3D12DDI_DEVICE_FUNCS_CORE_0088 g_core{};
-D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_list{};             // the graphics table
+D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_compute_list{};     // the compute/copy table (table_index == 0)
+D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_list{};             // the graphics table (table_index == 1)
 PFND3D12DDI_BARRIER_0094 g_barrier94 = nullptr;            // L68 of the graphics table at 0094 (make_list_0094)
 D3D12DDI_RENDER_PASS_FUNCS_0053 g_pass{};                 // the render pass table (fill_render_pass)
 DeviceContext* APIENTRY resolve_device(D3D12DDI_HDEVICE device) {
@@ -1904,7 +1916,8 @@ struct Sources {
 constexpr const char* kMethods[] = {
     "DrawInstanced", "DrawIndexedInstanced", "Dispatch", "ClearUnorderedAccessViewUint",
     "ClearUnorderedAccessViewFloat", "ClearRenderTargetView", "ClearDepthStencilView", "DiscardResource",
-    "CopyTextureRegion", "CopyResource", "CopyTiles", "CopyBufferRegion", "ResolveSubresource", "ExecuteIndirect",
+    "CopyTextureRegion", "CopyResource", "CopyTiles", "CopyBufferRegion", "AtomicCopyBufferUINT",
+    "AtomicCopyBufferUINT64", "ResolveSubresource", "ExecuteIndirect",
     "ResourceBarrier", "BeginQuery", "EndQuery", "ResolveQueryData", "SetPredication", "IASetPrimitiveTopology",
     "RSSetViewports", "RSSetScissorRects", "OMSetBlendFactor", "OMSetStencilRef", "SetPipelineState",
     "SetDescriptorHeaps", "SetComputeRootSignature", "SetGraphicsRootSignature", "SetComputeRootDescriptorTable",
@@ -1918,7 +1931,7 @@ constexpr const char* kMethods[] = {
     "DispatchRays", "RSSetShadingRate", "RSSetShadingRateImage", "DispatchMesh", "Barrier", "WriteBufferImmediate",
     "BeginRenderPass", "EndRenderPass",
 };
-static_assert(std::size(kMethods) == 60, "converted engine methods");
+static_assert(std::size(kMethods) == 62, "converted engine methods");
 
 // Every converted recording slot, some twice (with and without the optional pointers), on one list. Each call gets
 // fresh sources, garbled as soon as the slot returns.
@@ -1977,6 +1990,8 @@ void sequence(const ListBox& l, Objects& o, Sources& s) {
                             D3D12DDI_TILE_COPY_FLAG_NONE);
     });
     step([&] { g_list.pfnCopyBufferRegion(h, at(o.buffer2, 16), at(o.buffer, 32), 64 + n); });
+    step([&] { g_list.pfnAtomicCopyBufferRegion(h, at(o.buffer2, 12), at(o.buffer, 20), 4); });
+    step([&] { g_list.pfnAtomicCopyBufferRegion(h, at(o.buffer2, 24), at(o.buffer, 40), 8); });
     step([&] {
         g_list.pfnResourceResolveSubresource(h, res(o.texture2), 0, res(o.texture), 1, DXGI_FORMAT_R8G8B8A8_UNORM);
     });
@@ -2499,6 +2514,7 @@ int main() {
 
     const FillInfo fill{sizeof(FillInfo), resolve_device};
     check(fill_device_core(&g_core, sizeof(g_core), &fill) == S_OK &&
+              fill_command_list(&g_compute_list, sizeof(g_compute_list), 0, &fill) == S_OK &&
               fill_command_list(&g_list, sizeof(g_list), 1, &fill) == S_OK &&
               fill_render_pass(&g_pass, sizeof(g_pass), &fill) == S_OK && g_pass.pfnBeginRenderPass &&
               g_pass.pfnEndRenderPass,
@@ -6385,6 +6401,257 @@ int main() {
                   "filtered/renamed/hit-group (%d), collision refusals (%d), synth config (%d), nested transitive (%d), "
                   "overloaded plain+mangled (%d), post-destroy lifetime & cleanup (%d)",
                   grown_ok, filt_reimport_ok, neg_all_ok, synth_cfg_ok, nested_ok, overload_reimport_ok, life_clean);
+        }
+    }
+
+    // 26. BD-500: L51 pfnAtomicCopyBufferRegion and legacy D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED.
+    {
+        Fixture f;
+        Objects o(&f.context);
+        auto make_placement = [](ResourceRecord* r, UINT64 offset) {
+            D3D12DDIARG_BUFFER_PLACEMENT p{};
+            p.BaseAddress.UMD.hResource.pDrvPrivate = r;
+            p.BaseAddress.UMD.Offset = offset;
+            return p;
+        };
+
+        // 26a. 4-byte and 8-byte AtomicCopyBufferRegion across Direct (table 1), Compute (table 0), and Copy (table 0),
+        // verified both with deferred replay off and on.
+        const struct QueueCase {
+            const char* name;
+            D3D12_COMMAND_LIST_TYPE type;
+            const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table;
+        } queue_cases[] = {
+            {"direct", D3D12_COMMAND_LIST_TYPE_DIRECT, &g_list},
+            {"compute", D3D12_COMMAND_LIST_TYPE_COMPUTE, &g_compute_list},
+            {"copy", D3D12_COMMAND_LIST_TYPE_COPY, &g_compute_list},
+        };
+        for (const QueueCase& qc : queue_cases) {
+            std::string logs[2];
+            bool ok = true;
+            for (int mode = 0; mode < 2; ++mode) {
+                if (mode == 1 && !f.on()) ok = false;
+                ListBox& l = f.list(qc.type);
+                l.record.table = qc.table == &g_list ? 1u : 0u;
+                f.reset(l);
+                qc.table->pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 12), make_placement(&o.buffer, 20), 4);
+                qc.table->pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 24), make_placement(&o.buffer, 40), 8);
+                f.close(l);
+                const std::vector<std::string> lines = lines_of(l.engine.log);
+                const std::string want4 =
+                    "AtomicCopyBufferUINT(#" +
+                    std::to_string(o.buffer2.h.engine ? static_cast<Thing*>(o.buffer2.h.engine)->id : 0) + ",12,#" +
+                    std::to_string(o.buffer.h.engine ? static_cast<Thing*>(o.buffer.h.engine)->id : 0) + ",20,0,0,0,)";
+                const std::string want8 =
+                    "AtomicCopyBufferUINT64(#" +
+                    std::to_string(o.buffer2.h.engine ? static_cast<Thing*>(o.buffer2.h.engine)->id : 0) + ",24,#" +
+                    std::to_string(o.buffer.h.engine ? static_cast<Thing*>(o.buffer.h.engine)->id : 0) + ",40,0,0,0,)";
+                const bool has4 = lines.size() >= 4 && lines[1] == want4;
+                const bool has8 = lines.size() >= 4 && lines[2] == want8;
+                ok = ok && has4 && has8 && !l.engine.unexpected && l.engine.refs.load() == 1;
+                logs[mode] = l.engine.log;
+                if (mode == 1 && !f.off()) ok = false;
+            }
+            check(ok && logs[0] == logs[1] && !f.shell.list_errors,
+                  "BD-500 26a (%s): L51 pfnAtomicCopyBufferRegion dispatches UINT(4) and UINT64(8) with exact offsets "
+                  "and matches under replay",
+                  qc.name);
+        }
+
+        // 26b. Negative controls for L51: invalid byte counts, misaligned offsets, missing resources, missing List1.
+        {
+            ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_COPY);
+            l.record.table = 0;
+            f.reset(l);
+            const uint64_t quiet = l.engine.calls.load();
+            const auto expect_err = [&](const char* what, HRESULT want_hr, auto call) {
+                f.shell.list_error = S_OK;
+                const uint64_t before = f.shell.list_errors.load();
+                call();
+                check(f.shell.list_error == want_hr && f.shell.list_errors == before + 1 &&
+                          l.engine.calls.load() == quiet && l.engine.refs.load() == 1,
+                      "BD-500 26b: L51 %s refused with %08lx and no engine call", what,
+                      static_cast<unsigned long>(f.shell.list_error.load()));
+            };
+            expect_err("bytes=0", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 0), make_placement(&o.buffer, 0), 0);
+            });
+            expect_err("bytes=16", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 0), make_placement(&o.buffer, 0), 16);
+            });
+            expect_err("4-byte misaligned dst offset", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 2), make_placement(&o.buffer, 8), 4);
+            });
+            expect_err("4-byte misaligned src offset", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 8), make_placement(&o.buffer, 6), 4);
+            });
+            expect_err("8-byte misaligned dst offset", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 4), make_placement(&o.buffer, 16), 8);
+            });
+            expect_err("8-byte misaligned src offset", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 16), make_placement(&o.buffer, 12), 8);
+            });
+            expect_err("null dst resource", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(nullptr, 0), make_placement(&o.buffer, 0), 4);
+            });
+            expect_err("null src resource", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 0), make_placement(nullptr, 0), 8);
+            });
+            l.engine.refuse_list1 = true;
+            expect_err("missing ID3D12GraphicsCommandList1", E_NOINTERFACE, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 8), make_placement(&o.buffer, 8), 8);
+            });
+            l.engine.refuse_list1 = false;
+            f.close(l);
+        }
+
+        // 26c. Legacy D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED: standalone ATOMIC_COPY / BEGIN_ONLY / END_ONLY / NONE,
+        // RANGED|ALIASING kept as aliasing, mixed ordering with adjacent transitions (direct + replay), and refusals.
+        {
+            const auto make_ranged = [&](ResourceRecord* r, UINT flags) {
+                D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
+                b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED;
+                b.Flags = static_cast<D3D12DDI_RESOURCE_BARRIER_FLAGS>(flags);
+                b.Ranged.hResource.pDrvPrivate = r;
+                return b;
+            };
+            const auto make_transition = [&](ResourceRecord* r, D3D12DDI_RESOURCE_STATES before,
+                                             D3D12DDI_RESOURCE_STATES after) {
+                D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
+                b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b.Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
+                b.Transition.hResource.pDrvPrivate = r;
+                b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                b.Transition.StateBefore = before;
+                b.Transition.StateAfter = after;
+                return b;
+            };
+
+            const UINT ranged_flags[] = {
+                D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY | D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY,
+                D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY | D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY,
+                D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY,
+                D3D12DDI_RESOURCE_BARRIER_FLAG_NONE,
+            };
+            bool standalone_ok = true;
+            for (const UINT flags : ranged_flags) {
+                ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_COPY);
+                l.record.table = 0;
+                f.reset(l);
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 rb = make_ranged(&o.buffer, flags);
+                g_compute_list.pfnResourceBarrier(l.h, 1, &rb);
+                f.close(l);
+                const std::vector<std::string> lines = lines_of(l.engine.log);
+                const bool one_global = lines.size() == 3 && lines[1] == "Barrier(1,0,1,1,1,0,0,)" &&
+                                        l.engine.barrier_calls.load() == 1 &&
+                                        l.engine.barrier_global[0] == static_cast<unsigned>(D3D12_BARRIER_SYNC_ALL) &&
+                                        l.engine.barrier_global[1] == static_cast<unsigned>(D3D12_BARRIER_SYNC_ALL) &&
+                                        l.engine.barrier_global[2] == static_cast<unsigned>(D3D12_BARRIER_ACCESS_COMMON) &&
+                                        l.engine.barrier_global[3] == static_cast<unsigned>(D3D12_BARRIER_ACCESS_COMMON) &&
+                                        l.engine.refs.load() == 1;
+                standalone_ok = standalone_ok && one_global;
+            }
+            check(standalone_ok,
+                  "BD-500 26c: legacy RANGED (ATOMIC_COPY, BEGIN_ONLY, END_ONLY, NONE) emits enhanced global barrier "
+                  "SYNC_ALL/ACCESS_COMMON on Copy lists");
+
+            // RANGED with ALIASING flag stays a legacy aliasing barrier.
+            {
+                ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                f.reset(l);
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 alias = make_ranged(
+                    &o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING | D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY);
+                g_list.pfnResourceBarrier(l.h, 1, &alias);
+                f.close(l);
+                const std::vector<std::string> lines = lines_of(l.engine.log);
+                check(lines.size() == 3 && starts(lines[1], "ResourceBarrier(1,1,1,") &&
+                          l.engine.barrier_calls.load() == 0 && l.engine.refs.load() == 1,
+                      "BD-500 26c: legacy RANGED|ALIASING stays a legacy aliasing ResourceBarrier");
+            }
+
+            // Interleaved legacy transitions and non-aliasing RANGED barriers preserve exact call order (direct + replay).
+            {
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 mixed[7] = {
+                    make_transition(&o.buffer, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_SOURCE),
+                    make_transition(&o.buffer2, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST),
+                    make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY |
+                                               D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY),
+                    make_ranged(&o.buffer2, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY |
+                                                D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY),
+                    make_transition(&o.texture, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST),
+                    make_ranged(&o.buffer2, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY |
+                                                D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY),
+                    make_transition(&o.buffer2, D3D12DDI_RESOURCE_STATE_COPY_DEST, D3D12DDI_RESOURCE_STATE_COMMON),
+                };
+                std::string logs[2];
+                bool order_ok = true;
+                for (int mode = 0; mode < 2; ++mode) {
+                    if (mode == 1 && !f.on()) order_ok = false;
+                    ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                    f.reset(l);
+                    g_list.pfnResourceBarrier(l.h, 7, mixed);
+                    f.close(l);
+                    const std::vector<std::string> lines = lines_of(l.engine.log);
+                    // Expect: Reset, ResourceBarrier(2), Barrier(global), ResourceBarrier(1), Barrier(global),
+                    // ResourceBarrier(1), Close.
+                    const bool seq_ok = lines.size() == 7 && starts(lines[1], "ResourceBarrier(2,") &&
+                                        lines[2] == "Barrier(1,0,1,1,1,0,0,)" &&
+                                        starts(lines[3], "ResourceBarrier(1,") &&
+                                        lines[4] == "Barrier(1,0,1,1,1,0,0,)" &&
+                                        starts(lines[5], "ResourceBarrier(1,") &&
+                                        l.engine.barrier_calls.load() == 2 && l.engine.refs.load() == 1;
+                    order_ok = order_ok && seq_ok;
+                    logs[mode] = l.engine.log;
+                    if (mode == 1 && !f.off()) order_ok = false;
+                }
+                check(order_ok && logs[0] == logs[1],
+                      "BD-500 26c: interleaved transitions and legacy RANGED barriers preserve exact ordering "
+                      "(direct and deferred replay)");
+            }
+
+            // Refusals: invalid barrier after a valid RANGED barrier, invalid RANGED resource, and missing List7 must
+            // all report an error and emit zero engine calls.
+            {
+                ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                f.reset(l);
+                const uint64_t quiet = l.engine.calls.load();
+
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 trailing_bad[3] = {
+                    make_transition(&o.buffer, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST),
+                    make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY),
+                    make_transition(nullptr, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_SOURCE),
+                };
+                f.shell.list_error = S_OK;
+                uint64_t errs = f.shell.list_errors.load();
+                g_list.pfnResourceBarrier(l.h, 3, trailing_bad);
+                check(f.shell.list_error == E_INVALIDARG && f.shell.list_errors == errs + 1 &&
+                          l.engine.calls.load() == quiet && l.engine.refs.load() == 1,
+                      "BD-500 26c: invalid barrier after RANGED reports E_INVALIDARG with zero engine calls");
+
+                D3D12DDIARG_RESOURCE_BARRIER_0022 bad_ranged =
+                    make_ranged(nullptr, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY);
+                bad_ranged.Ranged.hResource.pDrvPrivate = &o.graphics;   // wrong record tag
+                f.shell.list_error = S_OK;
+                errs = f.shell.list_errors.load();
+                g_list.pfnResourceBarrier(l.h, 1, &bad_ranged);
+                check(f.shell.list_error == E_INVALIDARG && f.shell.list_errors == errs + 1 &&
+                          l.engine.calls.load() == quiet && l.engine.refs.load() == 1,
+                      "BD-500 26c: RANGED with invalid resource reports E_INVALIDARG with zero engine calls");
+
+                l.engine.refuse_list7 = true;
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 mixed_no7[2] = {
+                    make_transition(&o.buffer, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST),
+                    make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY),
+                };
+                f.shell.list_error = S_OK;
+                errs = f.shell.list_errors.load();
+                g_list.pfnResourceBarrier(l.h, 2, mixed_no7);
+                l.engine.refuse_list7 = false;
+                check(f.shell.list_error == E_NOINTERFACE && f.shell.list_errors == errs + 1 &&
+                          l.engine.calls.load() == quiet && l.engine.refs.load() == 1,
+                      "BD-500 26c: RANGED without ID3D12GraphicsCommandList7 reports E_NOINTERFACE with zero engine calls");
+                f.close(l);
+            }
         }
     }
 

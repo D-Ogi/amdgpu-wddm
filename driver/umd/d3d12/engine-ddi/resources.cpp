@@ -2725,6 +2725,32 @@ void APIENTRY copy_buffer_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDIARG_BUFFER
     record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyBufferRegion(d, dst_offset, s, src_offset, bytes); });
 }
 
+// L51 pfnAtomicCopyBufferRegion (PFND3D12DDI_COPYBUFFERREGION_0003). The runtime lowers
+// AtomicCopyBufferUINT / AtomicCopyBufferUINT64 to a 4- or 8-byte call surrounded by RANGED barriers
+// (with D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY or D3D12DDI_RANGED_BARRIER_FLAG_*_0094).
+void APIENTRY atomic_copy_buffer_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDIARG_BUFFER_PLACEMENT dst,
+                                        D3D12DDIARG_BUFFER_PLACEMENT src, UINT64 bytes) {
+    CommandListRecord* l = list_of(hlist, "AtomicCopyBufferRegion");
+    if (!l) return;
+    ID3D12Resource* d = engine_resource(l, dst.BaseAddress.UMD.hResource);
+    ID3D12Resource* s = engine_resource(l, src.BaseAddress.UMD.hResource);
+    const UINT64 dst_offset = dst.BaseAddress.UMD.Offset, src_offset = src.BaseAddress.UMD.Offset;
+    if (!d || !s || (bytes != 4 && bytes != 8) || (dst_offset & (bytes - 1)) != 0 ||
+        (src_offset & (bytes - 1)) != 0) {
+        l->h.device->report_list(l->rt, E_INVALIDARG);
+        return;
+    }
+    auto* l1 = list_as<ID3D12GraphicsCommandList1>(l);
+    if (!l1) return;                                    // reported as E_NOINTERFACE by list_as
+    record(l, [=](ID3D12GraphicsCommandList*) {
+        if (bytes == 4)
+            l1->AtomicCopyBufferUINT(d, dst_offset, s, src_offset, 0, nullptr, nullptr);
+        else
+            l1->AtomicCopyBufferUINT64(d, dst_offset, s, src_offset, 0, nullptr, nullptr);
+        l1->Release();
+    });
+}
+
 UINT block_size(DXGI_FORMAT f) noexcept {
     return ((f >= DXGI_FORMAT_BC1_TYPELESS && f <= DXGI_FORMAT_BC5_SNORM) ||
             (f >= DXGI_FORMAT_BC6H_TYPELESS && f <= DXGI_FORMAT_BC7_UNORM_SRGB))
@@ -3858,6 +3884,60 @@ constexpr D3D12_BARRIER_ACCESS sanitize_xa_barrier_access(D3D12_BARRIER_ACCESS a
     return static_cast<D3D12_BARRIER_ACCESS>(static_cast<UINT>(a) & ~texture_only);
 }
 
+// Translates one legacy DDI barrier. Returns false on invalid arguments (caller reports E_INVALIDARG).
+// Sets is_ranged_global for a non-aliasing RANGED barrier (emitted as an enhanced global barrier so split
+// BEGIN_ONLY/END_ONLY acquire/release barriers and Copy-queue barriers are never dropped by legacy UAV paths).
+// Sets skip for a no-op cross-adapter emulation transition.
+bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_BARRIER_0022& b,
+                              D3D12_RESOURCE_BARRIER& a, bool& skip, bool& is_ranged_global) noexcept {
+    skip = false;
+    is_ranged_global = false;
+    a = D3D12_RESOURCE_BARRIER{};
+    a.Flags = static_cast<D3D12_RESOURCE_BARRIER_FLAGS>(
+        b.Flags & (D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY | D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY));
+    switch (b.Type) {
+    case D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION: {
+        auto* rec = record_of<ResourceRecord>(b.Transition.hResource.pDrvPrivate, Tag::Resource, l->h.device);
+        a.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        a.Transition.pResource = rec ? static_cast<ID3D12Resource*>(rec->h.engine) : nullptr;
+        a.Transition.Subresource = b.Transition.Subresource;
+        a.Transition.StateBefore = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateBefore);
+        a.Transition.StateAfter = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateAfter);
+        if (!a.Transition.pResource) return false;
+        if (rec->xa_emulation) {
+            a.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            a.Transition.StateBefore = sanitize_xa_buffer_state(a.Transition.StateBefore);
+            a.Transition.StateAfter = sanitize_xa_buffer_state(a.Transition.StateAfter);
+            if (a.Transition.StateBefore == a.Transition.StateAfter) skip = true;
+        }
+        return true;
+    }
+    case D3D12DDI_RESOURCE_BARRIER_TYPE_UAV:
+        a.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        a.UAV.pResource = b.UAV.hResource.pDrvPrivate ? engine_resource(l, b.UAV.hResource) : nullptr;
+        return !b.UAV.hResource.pDrvPrivate || a.UAV.pResource != nullptr;
+    case D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING:
+    case D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED: {
+        // RANGED with the aliasing flag, or the deprecated aliasing type: an aliasing barrier that activates the
+        // resource. Any other RANGED barrier (ATOMIC_COPY or plain ranged, with BEGIN_ONLY, END_ONLY, or NONE) is
+        // emitted as an enhanced D3D12_GLOBAL_BARRIER (SYNC_ALL, ACCESS_COMMON) on all queue types, Copy included.
+        ID3D12Resource* r = b.Ranged.hResource.pDrvPrivate ? engine_resource(l, b.Ranged.hResource) : nullptr;
+        if (b.Ranged.hResource.pDrvPrivate && !r) return false;
+        if (b.Type == D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING ||
+            (b.Flags & D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING)) {
+            a.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+            a.Aliasing.pResourceBefore = nullptr;
+            a.Aliasing.pResourceAfter = r;
+        } else {
+            is_ranged_global = true;
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3D12DDIARG_RESOURCE_BARRIER_0022* ddi) {
     CommandListRecord* l = list_of(hlist, "ResourceBarrier");
     if (!l) return;
@@ -3865,73 +3945,86 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
         l->h.device->report_list(l->rt, E_INVALIDARG);
         return;
     }
+    if (!count) return;
     InlineArray<D3D12_RESOURCE_BARRIER, 64> out;
     if (!out.reserve(count)) {
         l->h.device->report_list(l->rt, E_OUTOFMEMORY);
         return;
     }
     UINT out_count = 0;
+    UINT first_ranged = count;
     for (UINT i = 0; i < count; ++i) {
-        const D3D12DDIARG_RESOURCE_BARRIER_0022& b = ddi[i];
         D3D12_RESOURCE_BARRIER a{};
-        a.Flags = static_cast<D3D12_RESOURCE_BARRIER_FLAGS>(
-            b.Flags & (D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY | D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY));
-        switch (b.Type) {
-        case D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION: {
-            auto* rec = record_of<ResourceRecord>(b.Transition.hResource.pDrvPrivate, Tag::Resource, l->h.device);
-            a.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            a.Transition.pResource = rec ? static_cast<ID3D12Resource*>(rec->h.engine) : nullptr;
-            a.Transition.Subresource = b.Transition.Subresource;
-            a.Transition.StateBefore = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateBefore);
-            a.Transition.StateAfter = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateAfter);
-            if (!a.Transition.pResource) {
-                l->h.device->report_list(l->rt, E_INVALIDARG);
-                return;
-            }
-            if (rec->xa_emulation) {
-                a.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                a.Transition.StateBefore = sanitize_xa_buffer_state(a.Transition.StateBefore);
-                a.Transition.StateAfter = sanitize_xa_buffer_state(a.Transition.StateAfter);
-                if (a.Transition.StateBefore == a.Transition.StateAfter) continue;
-            }
-            break;
-        }
-        case D3D12DDI_RESOURCE_BARRIER_TYPE_UAV:
-            a.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            a.UAV.pResource = b.UAV.hResource.pDrvPrivate ? engine_resource(l, b.UAV.hResource) : nullptr;
-            if (b.UAV.hResource.pDrvPrivate && !a.UAV.pResource) {
-                l->h.device->report_list(l->rt, E_INVALIDARG);
-                return;
-            }
-            break;
-        case D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING:
-        case D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED: {
-            // RANGED with the aliasing flag, or the deprecated aliasing type: an aliasing barrier that activates
-            // the resource. RANGED alone: a UAV-style barrier on the whole resource (INFERENCE on its runtime use).
-            ID3D12Resource* r = b.Ranged.hResource.pDrvPrivate ? engine_resource(l, b.Ranged.hResource) : nullptr;
-            if (b.Ranged.hResource.pDrvPrivate && !r) {
-                l->h.device->report_list(l->rt, E_INVALIDARG);
-                return;
-            }
-            if (b.Type == D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING || (b.Flags & D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING)) {
-                a.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
-                a.Aliasing.pResourceBefore = nullptr;
-                a.Aliasing.pResourceAfter = r;
-            } else {
-                a.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                a.UAV.pResource = r;
-            }
-            break;
-        }
-        default:
+        bool skip = false, is_ranged = false;
+        if (!translate_legacy_barrier(l, ddi[i], a, skip, is_ranged)) {
             l->h.device->report_list(l->rt, E_INVALIDARG);
             return;
         }
-        out.data()[out_count++] = a;
+        if (is_ranged) {
+            first_ranged = i;
+            break;
+        }
+        if (!skip) out.data()[out_count++] = a;
     }
-    if (out_count)
-        record(l, [=](ID3D12GraphicsCommandList* e, const D3D12_RESOURCE_BARRIER* b) { e->ResourceBarrier(out_count, b); },
-               in(out.data(), out_count));
+    if (first_ranged == count) {
+        if (out_count)
+            record(l,
+                   [=](ID3D12GraphicsCommandList* e, const D3D12_RESOURCE_BARRIER* b) {
+                       e->ResourceBarrier(out_count, b);
+                   },
+                   in(out.data(), out_count));
+        return;
+    }
+    // At least one non-aliasing RANGED barrier is present. Validate and translate the entire array before recording
+    // any engine call, recording each ranged barrier's position relative to the legacy barrier array so ordering is
+    // strictly preserved when legacy and enhanced global barriers are interleaved.
+    InlineArray<UINT, 64> ranged_at;
+    if (!ranged_at.reserve(count - first_ranged)) {
+        l->h.device->report_list(l->rt, E_OUTOFMEMORY);
+        return;
+    }
+    UINT ranged_count = 0;
+    ranged_at.data()[ranged_count++] = out_count;
+    for (UINT i = first_ranged + 1; i < count; ++i) {
+        D3D12_RESOURCE_BARRIER a{};
+        bool skip = false, is_ranged = false;
+        if (!translate_legacy_barrier(l, ddi[i], a, skip, is_ranged)) {
+            l->h.device->report_list(l->rt, E_INVALIDARG);
+            return;
+        }
+        if (is_ranged) {
+            // Adjacent non-aliasing ranged barriers with no intervening legacy barrier share one global barrier.
+            if (ranged_at.data()[ranged_count - 1] != out_count) ranged_at.data()[ranged_count++] = out_count;
+        } else if (!skip) {
+            out.data()[out_count++] = a;
+        }
+    }
+    auto* l7 = list_as<ID3D12GraphicsCommandList7>(l);
+    if (!l7) return;                                    // reported as E_NOINTERFACE by list_as
+    record(l,
+           [=](ID3D12GraphicsCommandList* e, const D3D12_RESOURCE_BARRIER* b, const UINT* at) {
+               D3D12_GLOBAL_BARRIER global{};
+               global.SyncBefore = D3D12_BARRIER_SYNC_ALL;
+               global.SyncAfter = D3D12_BARRIER_SYNC_ALL;
+               global.AccessBefore = D3D12_BARRIER_ACCESS_COMMON;
+               global.AccessAfter = D3D12_BARRIER_ACCESS_COMMON;
+               D3D12_BARRIER_GROUP group{};
+               group.Type = D3D12_BARRIER_TYPE_GLOBAL;
+               group.NumBarriers = 1;
+               group.pGlobalBarriers = &global;
+               UINT emitted = 0;
+               for (UINT r = 0; r < ranged_count; ++r) {
+                   const UINT pos = at[r];
+                   if (b && pos > emitted) {
+                       e->ResourceBarrier(pos - emitted, b + emitted);
+                       emitted = pos;
+                   }
+                   l7->Barrier(1, &group);
+               }
+               if (b && out_count > emitted) e->ResourceBarrier(out_count - emitted, b + emitted);
+               l7->Release();
+           },
+           in(out_count ? out.data() : nullptr, out_count), in(ranged_at.data(), ranged_count));
 }
 
 // ---- L68 pfnBarrier: enhanced barriers --------------------------------------------------------------------------
@@ -4178,8 +4271,7 @@ bool api_barrier_layout(D3D12DDI_BARRIER_LAYOUT in, D3D12_BARRIER_LAYOUT* out) n
 // flush and synchronisation at the scope of the whole queue, a superset of that range, and it changes no layout
 // either. It is therefore a conservative answer and not a refusal, which matters because this slot also receives
 // the runtime's translation of legacy ResourceBarrier calls: refusing would cost an application its device the
-// first time a ranged barrier arrived. Nothing here claims atomic copy support - L51 pfnAtomicCopyBufferRegion is
-// still a fail-safe and 1006 reports no such capability. false for a type the DDI does not define.
+// first time a ranged barrier arrived. false for a type the DDI does not define.
 bool api_barrier_type(D3D12DDI_BARRIER_TYPE in, D3D12_BARRIER_TYPE* out) noexcept {
     switch (in) {
     case D3D12DDI_BARRIER_TYPE_GLOBAL:
@@ -4205,8 +4297,8 @@ bool api_barrier_type(D3D12DDI_BARRIER_TYPE in, D3D12_BARRIER_TYPE* out) noexcep
 // each build has its own entry over this one implementation.
 // A 0094 ranged barrier becomes a global barrier of the widest scopes: SYNC_ALL before and after, ACCESS_COMMON
 // before and after, which the engine makes a dependency of all commands on all memory reads and writes
-// (vkd3d-proton command.c, d3d12_command_list_process_enhanced_barrier_global). That over-synchronises a range;
-// it does not make atomic copy supported, which 1006 still does not report and L51 still refuses.
+// (vkd3d-proton command.c, d3d12_command_list_process_enhanced_barrier_global), including on Copy queues. That
+// over-synchronises a range conservatively so acquire/release atomic-copy barriers never drop visibility.
 static_assert(offsetof(D3D12DDIARG_BARRIER_0094, GlobalBarrier) == offsetof(D3D12DDIARG_BARRIER_0088, GlobalBarrier) &&
                   offsetof(D3D12DDIARG_BARRIER_0094, TextureBarrier) ==
                       offsetof(D3D12DDIARG_BARRIER_0088, TextureBarrier) &&
@@ -5103,6 +5195,7 @@ void fill_core_resources(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {
 
 void fill_list_resources(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t) noexcept {
     t->pfnCopyBufferRegion = copy_buffer_region;
+    t->pfnAtomicCopyBufferRegion = atomic_copy_buffer_region;
     t->pfnCopyTextureRegion = copy_texture_region;
     t->pfnResourceCopy = resource_copy;
     t->pfnDiscardResource = discard_resource;

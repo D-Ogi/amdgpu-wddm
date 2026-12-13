@@ -24,8 +24,9 @@ its output and leaves the device alone. D83 `pfnRetrieveShaderComment` has an `H
 caller's mistake.
 
 The phase of a slot says which milestone made it necessary, not whether it is filled. These slots at P4 carry an
-implementation today: D64, D65, D83, D85, D86, D87, D88, D89, D90, D91, D114, D117, D118, D119, L49, L53, L54, L55, L57,
-L65, L66 and L69. L52 is filled as well, and
+implementation today: D64, D65, D83, D85, D86, D87, D88, D89, D90, D91, D114, D117, D118, D119, L49, L51, L53, L54, L55, L57,
+L65, L66 and L69. L51 `pfnAtomicCopyBufferRegion` is filled in both command list tables, forwarding 4- and 8-byte
+copies to `ID3D12GraphicsCommandList1::AtomicCopyBufferUINT` and `AtomicCopyBufferUINT64`. L52 is filled as well, and
 1006 reports `DepthBoundsTestSupported` from the engine's answer. `ViewInstancingTier` is 2 only when the
 engine reports full-domain contract revision 1 and OPTIONS3 tier 2 or 3. Older engines report 0 (INTEGRATION.md).
 L56 `pfnWriteBufferImmediate` is filled in both
@@ -46,8 +47,9 @@ reading of a range. Neither is refused, because reporting `EnhancedBarriersSuppo
 legacy `ResourceBarrier` call through this slot too, and a refusal there would cost the device on the first one.
 At DDI 0094 the slot takes `D3D12DDIARG_BARRIER_0094`, whose ranged member has a flag (NONE, ATOMIC_COPY,
 ACQUIRE, RELEASE) but no scopes, and whose array stride differs. The shell sets the entry of the build the runtime
-negotiated (`select_barrier`). A 0094 ranged barrier becomes a global barrier `SYNC_ALL`, `ACCESS_COMMON` before
-and after. That over-synchronises a range and does not make atomic copy supported.
+negotiated (`select_barrier`). A 0094 ranged barrier, and a non-aliasing legacy `D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED`
+barrier in L17 `pfnResourceBarrier`, become an enhanced global barrier `SYNC_ALL`, `ACCESS_COMMON` before and after
+so acquire/release atomic-copy barriers preserve ordering and visibility on Direct, Compute, and Copy queues.
 
 D76 `pfnCheckSubresourceInfo` answers the two shapes whose memory layout is known here, a buffer and the linear
 primary, from the description the resource was created with and the row pitch of its linear surface. Any other
@@ -290,7 +292,7 @@ runs only after GPU retirement, on a DDI thread.
 | L48 | 0x180 | `pfnOMSetRenderTargets` | engine-ddi | P1 |
 | L49 | 0x188 | `pfnSetMarker` | engine-ddi | P4 |
 | L50 | 0x190 | `pfnClearRootArguments` | engine-ddi | P1 |
-| L51 | 0x198 | `pfnAtomicCopyBufferRegion` | engine-ddi | P4 |
+| L51 | 0x198 | `pfnAtomicCopyBufferRegion` | engine-ddi, forwards 4/8-byte copies to `ID3D12GraphicsCommandList1::AtomicCopyBufferUINT`/`UINT64` (`resources.cpp`) | P4 |
 | L52 | 0x1A0 | `pfnOMSetDepthBounds` | engine-ddi | P2 |
 | L53 | 0x1A8 | `pfnSetSamplePositions` | engine-ddi | P4 |
 | L54 | 0x1B0 | `pfnResourceResolveSubresourceRegion` | engine-ddi, forwards standard modes plus sampler feedback encode/decode (`4`/`5`) when supported | P4 |
