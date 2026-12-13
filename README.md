@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/media/nagi-banner.webp" width="860" alt="Nagi (amdgpu-wddm): an open AMD GPU driver for Windows 11"></p>
+<p align="center"><img src="docs/media/nagi-banner.png" width="860" alt="Nagi (amdgpu-wddm): an open AMD GPU driver for Windows 11"></p>
 
 <h1 align="center">
   <picture>
@@ -86,24 +86,15 @@ Each measured result and its evidence: [facts](docs/facts.md). The milestone cri
 
 ## HLK attestation status
 
-We run the official Windows 11 25H2 (build `26200`) HLK compatibility playlist (`1,422` tests selected for the BC-250
-adapter) on the `cks` route (Secure Boot on with Custom Kernel Signers, `1,386` tests). The `testsign` route (`36`
-tests, `33` passed earlier and `3` not run) is deferred for later. Output protection (`OPM` and `HDCP`, `6` tests) is
-deselected for attestation. Snapshot date: `2026-12-12`.
+<p align="center"><img src="docs/media/hlk-status-25h2.png" width="860" alt="Windows 11 25H2 HLK attestation progress across driver areas"></p>
 
-| Area | Total | Passed (`tester.39` series) | Failed on `39v5` | Deferred | Not run |
-|---|---|---|---|---|---|
-| Kernel, WDDM and DXGI | 281 | 110 | 0 | 21 | 150 |
-| D3D12 | 576 | 84 | 14 | 0 | 478 |
-| D3D11 | 103 | 7 | 0 | 0 | 96 |
-| Direct2D | 176 | 7 | 0 | 0 | 169 |
-| Video | 26 | 4 | 0 | 15 | 7 |
-| Legacy DX9 and other | 260 | 55 | 0 | 7 | 198 |
-| **Total** | **1,422** | **267** | **14** | **43** | **1,098** |
+- `PASS`: suites passed on the `tester.39` release series (`cks` and `testsign` routes).
+- `DEV`: suites verified on development branches with zero driver errors, awaiting the next release.
+- `FL`: open failures.
+- `LFT`: remaining suites (not run plus deferred).
+- `TOT`: selected suites in the Windows 11 25H2 (build `26200`) HLK playlist.
 
-`54` of the `267` passes ran on final `v0.7.216.117-tester.39v5` bytes. `7` of the `14` failing D3D12 suites already
-pass on development branches awaiting the next release. Per-suite results, errata filters and route details:
-[HLK certification plan and status](docs/testing/hlk-certification.md).
+Per-suite results, errata filters and route details: [HLK certification plan and status](docs/testing/hlk-certification.md).
 
 ## For developers
 
