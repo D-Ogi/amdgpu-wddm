@@ -2,6 +2,7 @@
 #include "heap-import.h"
 #include "device-state.h"
 #include "allocation-request.h"
+#include "heap-access.h"
 #include "present-copy.h"
 #include "ddi-trace.h"
 #include "scanout-mode.h"
@@ -725,7 +726,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     const bool engine_layout_texture=request->flags==engine_layout_flags;
     const bool cross_adapter_res=request->flags==cross_adapter_flags;
     const bool cross_adapter_heap=!surface && !engine_layout_texture && !cross_adapter_res &&
-        (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)!=0;
+        (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)!=0 &&
+        heap.MemoryPool==D3D12DDI_MEMORY_POOL_L0;
     // BD-133: a surface request that names no runtime resource is one the driver asked for itself (engine-ddi
     // resources.cpp, make_present_copy). Two things follow: its release names no owner (release_owned), and it
     // is never scanned out, whichever form it took - see the scan-out clause below.
@@ -947,21 +949,14 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // runtime refuses for a resource created shared, and only that refusal gives the answer above. The Vulkan
     // side of the request does not change: the heap is GPU-only and the import is device-local.
     const bool share_probe=envelope && envelope_==EnvelopeCreate::Probe && texture;
-    AllocationAccess access{};VkMemoryPropertyFlags want{};
-    switch(heap.CPUPageProperty){
-    case D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE:access=AllocationAccess::GpuOnly;want=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;break;
-    case D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE:access=AllocationAccess::CpuWriteCombined;want=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;break;
-    case D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK:access=AllocationAccess::CpuCached;want=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;break;
-    default:return refuse("cpu page property",E_NOTIMPL,*request);
-    }
-    if(heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE){
-        // The admitted adapter supplies coherent GTT aperture mappings on L0.
-        // Cross-adapter heaps may use NOT_AVAILABLE (Vulkan DEVICE_LOCAL on aperture backing),
-        // WRITE_COMBINE, or WRITE_BACK; L1 systemwide coherency remains refused.
-        if(heap.MemoryPool!=D3D12DDI_MEMORY_POOL_L0)
-            return refuse("systemwide coherency",E_NOTIMPL,*request);
-        if(access!=AllocationAccess::GpuOnly)want|=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    }
+    // The memory of the heap from its pool and CPU page property (heap-access.h): the BC2A domain and CPU intent,
+    // and the Vulkan memory property flags to require and avoid.
+    const HeapAccess selected=heap_access(heap.MemoryPool,heap.CPUPageProperty,
+                                          (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)!=0);
+    if(selected.refusal)return refuse(selected.refusal,E_NOTIMPL,*request);
+    const AllocationAccess access=selected.access;
+    const VkMemoryPropertyFlags want=selected.want;
+    const VkMemoryPropertyFlags avoid=selected.avoid;
     AllocationRequest allocation;HRESULT hr=S_OK;uint64_t alignment=0;uint32_t bits=0;
     if(surface){
         report_.stage=ImportStage::Surface;
@@ -1040,9 +1035,17 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     }
     }
     report_.stage=ImportStage::MemoryType;report_.bytes=allocation.held;report_.alignment=alignment;
+    // The first admitted type that has `want` and none of `avoid`; only if there is none, the first that has `want`
+    // (heap-access.h). Two passes, so the order the ICD reports its types in does not decide the memory of a heap.
     uint32_t type=UINT32_MAX;
-    for(uint32_t i=0;i<properties_.memoryTypeCount;++i)if((bits&(1u<<i)) &&
-        (properties_.memoryTypes[i].propertyFlags&want)==want){type=i;break;}
+    for(uint32_t pass=0;pass<2 && type==UINT32_MAX;++pass){
+        const VkMemoryPropertyFlags reject=pass?0u:avoid;
+        for(uint32_t i=0;i<properties_.memoryTypeCount;++i){
+            const VkMemoryPropertyFlags flags=properties_.memoryTypes[i].propertyFlags;
+            if((bits&(1u<<i)) && (flags&want)==want && !(flags&reject)){type=i;break;}
+        }
+        if(!avoid)break;
+    }
     if(type==UINT32_MAX)return E_INVALIDARG;
     report_.memory_type=type;report_.stage=ImportStage::PagingQueue;
     if(!paging_open_.load(std::memory_order_acquire)){

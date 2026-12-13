@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <type_traits>
 #include "heap-import.h"
+#include "heap-access.h"
 #include "device-state.h"
 #include "allocation-request.h"
 #include "scanout-mode.h"
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <cstdio>
 #include <initializer_list>
+#include <optional>
 #include <utility>
 #include <string>
 #include <tuple>
@@ -92,6 +94,14 @@ static uint32_t shared_width=256,shared_height=64,shared_pitch=1024,shared_dxgi=
 static uint64_t shared_size=65536;
 static unsigned creates=0,makes_resident=0,evictions=0,waits=0,probes=0;
 static uint32_t expected_type=0;
+// BD-405 / BD-502: what the allocation blob asks the kernel driver for (allocation-request.h).
+static std::optional<AllocationAccess> named_access;
+static AllocationAccess expected_access(){
+ if(named_access)return *named_access;
+ return expected_type==0?AllocationAccess::GpuOnly:
+        expected_type==1?AllocationAccess::CpuWriteCombined:
+        expected_type==4?AllocationAccess::CpuWriteCombinedLocal:AllocationAccess::CpuCached;
+}
 static void* identity=handle<void*>(0x5432);
 static RuntimeHeapImports* imports;
 // The device-wide progress source of the release gate (device-progress.h), as the hosted dispatch
@@ -216,9 +226,12 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
       ?uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED|AMDGPU_GEM_CREATE_CPU_GTT_USWC)
       :uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED)));
  } else {
-  assert(blob->preferred_heap==uint32_t(expected_type?AMDGPU_GEM_DOMAIN_GTT:AMDGPU_GEM_DOMAIN_VRAM));
-  assert(blob->gem_flags==(expected_type==0?uint64_t(expect_cpu_view?0:AMDGPU_GEM_CREATE_NO_CPU_ACCESS):
-      expected_type==1?uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED|AMDGPU_GEM_CREATE_CPU_GTT_USWC):
+  const AllocationAccess access=expected_access();
+  assert(blob->preferred_heap==uint32_t(access==AllocationAccess::GpuOnly ||
+      access==AllocationAccess::CpuWriteCombinedLocal?AMDGPU_GEM_DOMAIN_VRAM:AMDGPU_GEM_DOMAIN_GTT));
+  assert(blob->gem_flags==(access==AllocationAccess::GpuOnly?uint64_t(expect_cpu_view?0:AMDGPU_GEM_CREATE_NO_CPU_ACCESS):
+      access==AllocationAccess::CpuWriteCombined?
+          uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED|AMDGPU_GEM_CREATE_CPU_GTT_USWC):
       uint64_t(AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED)));
  }
  events+='A';
@@ -310,12 +323,24 @@ static HRESULT APIENTRY order_wait_cb(HANDLE d,const D3DDDICB_WAITFORSYNCHRONIZA
 }
 static HRESULT APIENTRY lock_actual(HANDLE,D3DDDICB_LOCK2* a){events+='L';if(fail_lock)return E_FAIL;a->pData=mapped;return S_OK;}
 static HRESULT APIENTRY unlock_cb(HANDLE,const D3DDDICB_UNLOCK2*){events+='N';return fail_unlock?E_FAIL:S_OK;}
+// BD-405 / BD-502: alternate memory-type orders to prove dynamic selection respects want + avoid.
+static bool local_types_first=false;
+static bool cached_local_first=false;
 static void VKAPI_CALL memory_properties(VkPhysicalDevice d,VkPhysicalDeviceMemoryProperties* out){
- assert(d==handle<VkPhysicalDevice>(3));*out={};out->memoryTypeCount=4;
+ assert(d==handle<VkPhysicalDevice>(3));*out={};out->memoryTypeCount=cached_local_first?6:5;
+ constexpr VkMemoryPropertyFlags host_coherent=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+ constexpr VkMemoryPropertyFlags local_visible=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|host_coherent;
+ constexpr VkMemoryPropertyFlags local_cached=local_visible|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
  out->memoryTypes[0].propertyFlags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
- out->memoryTypes[1].propertyFlags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
- out->memoryTypes[2].propertyFlags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+ out->memoryTypes[1].propertyFlags=local_types_first?local_visible:host_coherent;
+ out->memoryTypes[2].propertyFlags=host_coherent|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
  out->memoryTypes[3].propertyFlags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+ if(cached_local_first){
+  out->memoryTypes[4].propertyFlags=local_cached;
+  out->memoryTypes[5].propertyFlags=local_visible;
+ } else {
+  out->memoryTypes[4].propertyFlags=local_types_first?host_coherent:local_visible;
+ }
 }
 // The size every probe must have: the request's 4096 bytes, or (BD-373) the adopted allocation of an opened buffer.
 static UINT64 probe_size=4096;
@@ -325,7 +350,8 @@ static VkResult VKAPI_CALL buffer_create(VkDevice d,const VkBufferCreateInfo* in
 static void VKAPI_CALL buffer_destroy(VkDevice,VkBuffer,const VkAllocationCallbacks*){}
 // The size a probe buffer needs: 64 KiB, or (BD-373) one page for the one-page buffer the D3D11 shell shares.
 static UINT64 probe_need=65536;
-static void VKAPI_CALL buffer_requirements(VkDevice,VkBuffer,VkMemoryRequirements* out){*out={probe_need,65536,15};}
+static uint32_t probe_bits=15;
+static void VKAPI_CALL buffer_requirements(VkDevice,VkBuffer,VkMemoryRequirements* out){*out={probe_need,65536,probe_bits};}
 static VkResult VKAPI_CALL memory_allocate(VkDevice d,const VkMemoryAllocateInfo* info,const VkAllocationCallbacks*,VkDeviceMemory* out){
  assert(d==handle<VkDevice>(4) && info->allocationSize==held_bytes() && info->memoryTypeIndex==expected_type);
  auto flags=static_cast<const VkMemoryAllocateFlagsInfo*>(info->pNext);
@@ -385,6 +411,106 @@ int main(){
  if(expected_type){D3DKMT_LOCK2 lock{};lock.hAllocation=memory.allocation;assert(owner.dispatch(BC250_HOST_Lock2,&lock)==S_OK && lock.pData==mapped);unlock_on_free=true;}
  assert(owner.free(&memory)==S_OK);assert(events==(expected_type?"AMZIELVNUD":"AMZIEVUD"));unlock_on_free=false;
  assert(!owner.owns_allocation(memory.allocation) && owner.free(&memory)==E_INVALIDARG);
+ }
+ {
+  // BD-405 / BD-502: GPU upload / BAR1 heap (CUSTOM, pool L1, WRITE_COMBINE, with or without COHERENT_SYSTEMWIDE).
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L1,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE,false).access==
+                AllocationAccess::CpuWriteCombinedLocal);
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L1,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE,true).access==
+                AllocationAccess::CpuWriteCombinedLocal);
+  static_assert(!heap_access(D3D12DDI_MEMORY_POOL_L1,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE,true).refusal);
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L1,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE,true).want==
+                (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|
+                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L1,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE,true).avoid==
+                VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L0,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE,false).avoid==
+                (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L0,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK,false).avoid==
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L1,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK,false).refusal!=nullptr);
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L1,D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK,true).refusal!=nullptr);
+  static_assert(heap_access(D3D12DDI_MEMORY_POOL_L1,D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE,true).refusal!=nullptr);
+  static_assert(!heap_access(D3D12DDI_MEMORY_POOL_L0,D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE,true).refusal);
+  probe_bits=31;heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+  expected_type=4;events.clear();
+  assert(owner.allocate(&req,&memory)==S_OK && events=="AMZIE" && memory.memory_type_index==4);
+  {D3DKMT_LOCK2 lock{};lock.hAllocation=memory.allocation;
+   assert(owner.dispatch(BC250_HOST_Lock2,&lock)==S_OK && lock.pData==mapped);}
+  unlock_on_free=true;assert(owner.free(&memory)==S_OK && events=="AMZIELVNUD");unlock_on_free=false;
+  // With COHERENT_SYSTEMWIDE and all resource categories (heap flags 0x2e, as D3D12Core passes for BAR1/GPU upload).
+  {
+   const auto saved_flags=heap.Flags;
+   heap.Flags=D3D12DDI_HEAP_FLAGS(D3D12DDI_HEAP_FLAG_BUFFERS|D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|
+       D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE);
+   assert(unsigned(heap.Flags)==0x2eu);
+   events.clear();
+   assert(owner.allocate(&req,&memory)==S_OK && events=="AMZIE" && memory.memory_type_index==4);
+   assert(!owner.last_report().refusal);
+   assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
+   // L1 + NOT_AVAILABLE + COHERENT_SYSTEMWIDE stays refused before any probe.
+   heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;events.clear();
+   const auto unchanged=next_allocation;
+   assert(owner.allocate(&req,&memory)==E_NOTIMPL && events.empty() && next_allocation==unchanged &&
+          !std::strcmp(owner.last_report().refusal,"systemwide coherency"));
+   heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;heap.Flags=saved_flags;
+  }
+  // Adapter without a DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT type refuses without allocating.
+  probe_bits=15;events.clear();const auto before=next_allocation;
+  assert(owner.allocate(&req,&memory)==E_INVALIDARG && !memory.memory && events.empty() && next_allocation==before);
+  probe_bits=31;
+  // L1 + WRITE_BACK is refused before any probe.
+  heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;events.clear();
+  assert(owner.allocate(&req,&memory)==E_NOTIMPL && events.empty() && next_allocation==before &&
+         !std::strcmp(owner.last_report().refusal,"L1 write-back"));
+  // Dynamic selection avoids HOST_CACHED local type in favor of non-cached DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT.
+  cached_local_first=true;
+  {
+   const unsigned queues_before=creates;
+   RuntimeHeapImports cached_local(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),
+                                   gipa,identity,ImportReleasePolicy::off());
+   assert(cached_local.initialize()==S_OK);
+   probe_bits=63;
+   heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+   expected_type=5;named_access=AllocationAccess::CpuWriteCombinedLocal;events.clear();
+   assert(cached_local.allocate(&req,&memory)==S_OK && memory.memory_type_index==5);
+   assert(cached_local.free(&memory)==S_OK && events=="AMZIEVUD");
+   // Fallback: if only the cached local type is admitted, it still succeeds.
+   probe_bits=1u<<4;expected_type=4;events.clear();
+   assert(cached_local.allocate(&req,&memory)==S_OK && memory.memory_type_index==4);
+   assert(cached_local.free(&memory)==S_OK && events=="AMZIEVUD");
+   assert(creates==queues_before+1);
+   assert(cached_local.close_after_engine_retirement()==S_OK && cached_local.discard_metadata()==0);
+   creates=queues_before;
+  }
+  cached_local_first=false;
+  // Dynamic selection when local visible type precedes plain host-coherent type.
+  local_types_first=true;
+  {
+   const unsigned queues_before=creates;
+   RuntimeHeapImports swapped(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),
+                              gipa,identity,ImportReleasePolicy::off());
+   assert(swapped.initialize()==S_OK);
+   probe_bits=31;
+   heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+   expected_type=4;named_access=AllocationAccess::CpuWriteCombined;events.clear();
+   assert(swapped.allocate(&req,&memory)==S_OK && memory.memory_type_index==4);
+   assert(swapped.free(&memory)==S_OK && events=="AMZIEVUD");
+   heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;expected_type=1;
+   named_access=AllocationAccess::CpuWriteCombinedLocal;events.clear();
+   assert(swapped.allocate(&req,&memory)==S_OK && memory.memory_type_index==1);
+   assert(swapped.free(&memory)==S_OK && events=="AMZIEVUD");
+   // Fallback: L0 write-combine when only the local visible type is admitted still asks for GTT.
+   heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;probe_bits=1u<<1;expected_type=1;
+   named_access=AllocationAccess::CpuWriteCombined;events.clear();
+   assert(swapped.allocate(&req,&memory)==S_OK && memory.memory_type_index==1);
+   assert(swapped.free(&memory)==S_OK && events=="AMZIEVUD");
+   assert(creates==queues_before+1);
+   assert(swapped.close_after_engine_retirement()==S_OK && swapped.discard_metadata()==0);
+   creates=queues_before;
+  }
+  local_types_first=false;probe_bits=15;named_access.reset();
+  heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;expected_type=0;
  }
  {
   // BD-373 step 5, the ENGINE LAYOUT record (the default, set by device-engine.cpp): a committed buffer on a GPU-only heap carries the ENGINE
@@ -512,9 +638,12 @@ int main(){
  expected_type=0;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;events.clear();
  assert(owner.allocate(&req,&memory)==S_OK && events=="AMZIE" && memory.memory_type_index==0);
  assert(owner.free(&memory)==S_OK && events=="AMZIEVUD");
- heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;
  heap.MemoryPool=D3D12DDI_MEMORY_POOL_L1;reject_before_probe("systemwide coherency");
+ heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;
+ reject_before_probe("L1 write-back");
  heap.MemoryPool=static_cast<D3D12DDI_MEMORY_POOL>(2);reject_before_probe("systemwide coherency");
+ heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;reject_before_probe("systemwide coherency");
+ heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;
  heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;
  heap.CreationNodeMask=2;reject_before_probe("node mask");heap.CreationNodeMask=1;
  heap.VisibleNodeMask=2;reject_before_probe("node mask");heap.VisibleNodeMask=1;
@@ -2053,8 +2182,10 @@ int main(){
                               identity,ImportReleasePolicy::off());
    assert(refused.initialize()==S_OK);
    const auto saved_type=expected_type;const auto saved_page=heap.CPUPageProperty;
+   const auto saved_pool=heap.MemoryPool;
    auto* saved_imports=imports;imports=&refused;
    expected_type=1;heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+   heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;
    engine_ddi::ImportedMemory failed{};
    lock_on_import=true;fail_unlock=true;fail_evict=true;events.clear();
    assert(refused.allocate(&req,&failed)==E_FAIL && !failed.memory && !failed.cookie && events=="AMZILEVNN");
@@ -2064,7 +2195,7 @@ int main(){
    fail_unlock=false;fail_evict=false;events.clear();
    assert(refused.close_after_engine_retirement()==S_OK && events=="NEUDP");
    assert(!refused.owns_allocation(next_allocation) && refused.discard_metadata()==0);
-   expected_type=saved_type;heap.CPUPageProperty=saved_page;imports=saved_imports;
+   expected_type=saved_type;heap.CPUPageProperty=saved_page;heap.MemoryPool=saved_pool;imports=saved_imports;
   }
   // A failed hand-back never publishes a heap. If its deallocation also fails,
   // the driver retains the owned record and retries that cleanup at close.

@@ -11,7 +11,10 @@
 #include <cstdint>
 #include <limits>
 namespace native12 {
-enum class AllocationAccess { GpuOnly, CpuWriteCombined, CpuCached };
+// CpuWriteCombinedLocal: local memory (the VRAM domain) that the CPU maps write-combined, the memory of a GPU upload
+// or BAR1 heap (pool L1, WRITE_COMBINE; heap-access.h). The kernel driver gives it a CPU view because the blob does
+// not say NO_CPU_ACCESS (driver/kmd/umd_blob.c, UmdBlobAllocCpuVisible), and places it in the local segment.
+enum class AllocationAccess { GpuOnly, CpuWriteCombined, CpuCached, CpuWriteCombinedLocal };
 // The LB7A v1 allocation description on the wire, as the kernel driver defines it
 // (driver/kmd/gdi_private.h, BC250_WDDM_ALLOCATION_PRIVATE): 32 bytes, little endian.
 struct Lb7aSurface {
@@ -137,6 +140,8 @@ struct AllocationRequest final {
             flags=AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED|AMDGPU_GEM_CREATE_CPU_GTT_USWC;break;
         case AllocationAccess::CpuCached:
             heap=AMDGPU_GEM_DOMAIN_GTT;flags=AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;break;
+        case AllocationAccess::CpuWriteCombinedLocal:
+            heap=AMDGPU_GEM_DOMAIN_VRAM;flags=AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;break;
         default:return E_INVALIDARG;
         }
         blob.magic=BC250_UMD_ALLOC_MAGIC;

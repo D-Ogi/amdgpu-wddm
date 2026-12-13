@@ -116,6 +116,24 @@ int main() {
         CHECK(UmdBlobAllocCpuCached(&view)==(access==AllocationAccess::CpuCached));
         CHECK(view.heap==(access==AllocationAccess::GpuOnly?UMD_BLOB_HEAP_VRAM:UMD_BLOB_HEAP_GTT));
     }
+    {
+        // BD-405 / BD-502: GPU upload / BAR1 heap (pool L1, WRITE_COMBINE) against driver/kmd/umd_blob.c.
+        // A VRAM blob without NO_CPU_ACCESS is CPU-visible, uncached (VidMm maps it write-combined), placed in
+        // the local segment, and keeps its create-time CPU view (not CpuVisibleOnDemand).
+        CHECK(r.prepare(65536,65536,AllocationAccess::CpuWriteCombinedLocal,owner)==S_OK);
+        CHECK(r.blob.preferred_heap==AMDGPU_GEM_DOMAIN_VRAM && r.blob.gem_flags==AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED);
+        umd_alloc_view view{};
+        CHECK(UmdBlobParseAlloc(r.info.pPrivateDriverData,r.info.PrivateDriverDataSize,&view)==UMD_BLOB_OK);
+        CHECK(view.heap==UMD_BLOB_HEAP_VRAM && view.cache_policy_valid && !view.scanout);
+        CHECK(UmdBlobAllocCpuVisible(&view) && !UmdBlobAllocCpuCached(&view));
+        CHECK(UmdBlobCpuViewClass(&view)==1ul);   // BC250_CPU_VIEW_UMD_MAPPABLE
+        umd_placement placement{};
+        CHECK(!UmdBlobPlacement(&view,1,2,0,&placement) && placement.preferred[0]==1 && !placement.preferred[1] &&
+              placement.supported==1ul);
+        CHECK(!UmdBlobAllocCpuVisibleOnDemand(&view,placement.supported,1ul<<1));
+        CHECK(r.prepare(65536,65536,AllocationAccess::CpuWriteCombinedLocal,owner,true)==E_INVALIDARG &&
+              !r.args.pAllocationInfo && !r.blob.magic);
+    }
     // private-tiled (heap-import.h, EnvelopeCreate::Probe): the GPU-only request with a CPU view. To the kernel
     // driver's own parser the two forms differ in CpuVisible alone: the same heap, the same size, no cached view.
     for(const bool cpuView:{false,true}) {
