@@ -1,7 +1,7 @@
 PROVENANCE: the images of the README and of the installation guide, owned by the licensor named in `NOTICE` and published here
 by the licensor's decision.
 
-- `nagi-banner.png`: the seasonal 64-color pixel-art project banner (`320x160` integer-scaled 4x to `1280x640`, lossless
+- `nagi-banner.png`: the seasonal 64-color pixel-art project banner (`320x180` integer-scaled 4x to `1280x720`, lossless
   indexed PNG without metadata), updated by the licensor's decision on 2026-12-13.
 - `hlk-status-25h2.png`: the seasonal 64-color pixel-art Windows 11 25H2 HLK attestation progress chart (`320x240`
   integer-scaled 4x to `1280x960`, lossless indexed PNG without metadata), rendered from live campaign results on
