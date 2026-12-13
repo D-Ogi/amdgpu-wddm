@@ -5992,6 +5992,313 @@ int main() {
                 g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_fp.data()});
             }
 
+            // (5) ALLOW_STATE_OBJECT_ADDITIONS synthesis when configs > 0 on AddToStateObject (runtime forwarded
+            //     collection STATE_OBJECT_CONFIGs with Flags=0 / ALLOW_LOCAL_DEPENDENCIES without ALLOW_ADDITIONS).
+            bool synth_cfg_ok = false;
+            {
+                auto mem_sc = alloc_so();
+                const D3D12DDI_STATE_OBJECT_CONFIG_0054 cfg_none{D3D12DDI_STATE_OBJECT_FLAG_NONE};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 sc_nodes[3] = {
+                    {kOrigin, kOriginM, 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kHit, kHitM, 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kRayB, kRayBM, 4, col_b.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 sc_sum{3, sc_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 sc_subs[5] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_shared},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_b},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_none},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_loc},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &sc_sum},
+                };
+                const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 sc_args{
+                    D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 5, sc_subs,
+                    D3D12DDI_HSTATEOBJECT_0054{mem_parent.data()}};
+                const HRESULT hr_sc =
+                    g_core.pfnAddToStateObject(f.hdevice, &sc_args, D3D12DDI_HSTATEOBJECT_0054{mem_sc.data()}, {});
+                synth_cfg_ok =
+                    hr_sc == S_OK && f.device.last_so.configs.size() == 3 &&
+                    f.device.last_so.configs[0] == D3D12_STATE_OBJECT_FLAG_NONE &&
+                    f.device.last_so.configs[1] ==
+                        D3D12_STATE_OBJECT_FLAG_ALLOW_LOCAL_DEPENDENCIES_ON_EXTERNAL_DEFINITIONS &&
+                    f.device.last_so.configs[2] == D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS;
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_sc.data()});
+            }
+
+            // (6) Nested transitive collection imports (unfiltered and renamed):
+            //     Wrapper1(SharedCol) -> ParentNested(Wrapper1), then AddToStateObject re-importing SharedCol directly,
+            //     Wrapper1 directly, or diamond Wrapper2(SharedCol); plus WrapperRen(SharedCol[Origin->NestedOrigin])
+            //     -> ParentRen -> AddToStateObject(SharedCol[Origin->NestedOrigin]) S_OK and mismatched rename refused.
+            bool nested_ok = false;
+            {
+                auto mem_w1 = alloc_so(), mem_w2 = alloc_so(), mem_pn = alloc_so(), mem_gn1 = alloc_so(),
+                     mem_gn2 = alloc_so(), mem_gn3 = alloc_so(), mem_wren = alloc_so(), mem_pren = alloc_so(),
+                     mem_gren = alloc_so();
+                D3D12DDI_EXPORT_DESC_0054 w1_exp{L"WrapA", nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 w1_lib{lib_words.data(), 1, &w1_exp};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 w1_nodes[3] = {
+                    {kOrigin, kOriginM, 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kHit, kHitM, 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {L"WrapA", L"\x01?WrapA@@YAXXZ", 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 w1_sum{3, w1_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 w1_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_shared},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &w1_lib},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &w1_sum},
+                };
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 w1_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 3, w1_subs};
+                const HRESULT hr_w1 =
+                    g_core.pfnCreateStateObject(f.hdevice, &w1_args, D3D12DDI_HSTATEOBJECT_0054{mem_w1.data()}, {});
+
+                D3D12DDI_EXPORT_DESC_0054 w2_exp{L"WrapB", nullptr, D3D12DDI_EXPORT_FLAG_NONE};
+                const D3D12DDI_DXIL_LIBRARY_DESC_0054 w2_lib{lib_words.data(), 1, &w2_exp};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 w2_nodes[3] = {
+                    {kOrigin, kOriginM, 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kHit, kHitM, 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {L"WrapB", L"\x01?WrapB@@YAXXZ", 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 w2_sum{3, w2_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 w2_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_shared},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &w2_lib},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &w2_sum},
+                };
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 w2_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 3, w2_subs};
+                const HRESULT hr_w2 =
+                    g_core.pfnCreateStateObject(f.hdevice, &w2_args, D3D12DDI_HSTATEOBJECT_0054{mem_w2.data()}, {});
+
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec_w1{D3D12DDI_HSTATEOBJECT_0054{mem_w1.data()}, 0,
+                                                                   nullptr};
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec_w2{D3D12DDI_HSTATEOBJECT_0054{mem_w2.data()}, 0,
+                                                                   nullptr};
+                const D3D12DDI_STATE_SUBOBJECT_0054 pn_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_w1},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &w1_sum},
+                };
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 pn_args{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 3,
+                                                                   pn_subs};
+                const HRESULT hr_pn =
+                    g_core.pfnCreateStateObject(f.hdevice, &pn_args, D3D12DDI_HSTATEOBJECT_0054{mem_pn.data()}, {});
+
+                // 6a: Re-import inner SharedCol directly + ColB.
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 gn1_nodes[3] = {
+                    {kOrigin, kOriginM, 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kHit, kHitM, 3, shared_assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kRayB, kRayBM, 4, col_b.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 gn1_sum{3, gn1_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 gn1_subs[4] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_shared},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_b},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &gn1_sum},
+                };
+                const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 gn1_args{
+                    D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 4, gn1_subs,
+                    D3D12DDI_HSTATEOBJECT_0054{mem_pn.data()}};
+                const HRESULT hr_gn1 =
+                    g_core.pfnAddToStateObject(f.hdevice, &gn1_args, D3D12DDI_HSTATEOBJECT_0054{mem_gn1.data()}, {});
+
+                // 6b: Re-import outer Wrapper1 + ColB.
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 gn2_nodes[4] = {
+                    w1_nodes[0], w1_nodes[1], w1_nodes[2],
+                    {kRayB, kRayBM, 4, col_b.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 gn2_sum{4, gn2_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 gn2_subs[4] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_w1},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_b},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &gn2_sum},
+                };
+                const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 gn2_args{
+                    D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 4, gn2_subs,
+                    D3D12DDI_HSTATEOBJECT_0054{mem_pn.data()}};
+                const HRESULT hr_gn2 =
+                    g_core.pfnAddToStateObject(f.hdevice, &gn2_args, D3D12DDI_HSTATEOBJECT_0054{mem_gn2.data()}, {});
+
+                // 6c: Diamond Wrapper2 (which also imported SharedCol) onto ParentNested -> S_OK.
+                const D3D12DDI_STATE_SUBOBJECT_0054 gn3_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_w2},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &w2_sum},
+                };
+                const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 gn3_args{
+                    D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 3, gn3_subs,
+                    D3D12DDI_HSTATEOBJECT_0054{mem_pn.data()}};
+                const HRESULT hr_gn3 =
+                    g_core.pfnAddToStateObject(f.hdevice, &gn3_args, D3D12DDI_HSTATEOBJECT_0054{mem_gn3.data()}, {});
+
+                // 6d: Renamed nested collection (SharedCol[ComputeRayOrigin0 -> NestedOrigin] inside WrapperRen).
+                constexpr LPCWSTR kNestedOrig = L"NestedOrigin";
+                D3D12DDI_EXPORT_DESC_0054 ren_in{kNestedOrig, kOrigin, D3D12DDI_EXPORT_FLAG_NONE};
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec_sren{D3D12DDI_HSTATEOBJECT_0054{mem_shared.data()}, 1,
+                                                                     &ren_in};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 nren_node{kNestedOrig, nullptr, 3, shared_assoc,
+                                                              D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                D3D12DDI_FUNCTION_SUMMARY_0054 nren_sum{1, &nren_node, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 wren_subs[2] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_sren},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &nren_sum},
+                };
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 wren_args{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 2,
+                                                                     wren_subs};
+                const HRESULT hr_wren = g_core.pfnCreateStateObject(
+                    f.hdevice, &wren_args, D3D12DDI_HSTATEOBJECT_0054{mem_wren.data()}, {});
+
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec_wren{D3D12DDI_HSTATEOBJECT_0054{mem_wren.data()}, 0,
+                                                                     nullptr};
+                const D3D12DDI_STATE_SUBOBJECT_0054 pren_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_wren},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &nren_sum},
+                };
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 pren_args{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 3,
+                                                                     pren_subs};
+                const HRESULT hr_pren = g_core.pfnCreateStateObject(
+                    f.hdevice, &pren_args, D3D12DDI_HSTATEOBJECT_0054{mem_pren.data()}, {});
+
+                const D3D12DDI_STATE_SUBOBJECT_0054 gren_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_sren},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &nren_sum},
+                };
+                const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 gren_args{
+                    D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 3, gren_subs,
+                    D3D12DDI_HSTATEOBJECT_0054{mem_pren.data()}};
+                const HRESULT hr_gren = g_core.pfnAddToStateObject(
+                    f.hdevice, &gren_args, D3D12DDI_HSTATEOBJECT_0054{mem_gren.data()}, {});
+
+                const uint32_t before_nren_bad = f.device.state_objects.load();
+                D3D12DDI_EXPORT_DESC_0054 ren_bad{kNestedOrig, kHit, D3D12DDI_EXPORT_FLAG_NONE};
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec_sren_bad{D3D12DDI_HSTATEOBJECT_0054{mem_shared.data()},
+                                                                         1, &ren_bad};
+                const D3D12DDI_STATE_SUBOBJECT_0054 gren_bad_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_sren_bad},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &nren_sum},
+                };
+                const bool nren_bad_refused = expect_refused_add(gren_bad_subs, 3, mem_pren.data()) &&
+                                              f.device.state_objects.load() == before_nren_bad;
+
+                nested_ok = hr_w1 == S_OK && hr_w2 == S_OK && hr_pn == S_OK && hr_gn1 == S_OK && hr_gn2 == S_OK &&
+                            hr_gn3 == S_OK && hr_wren == S_OK && hr_pren == S_OK && hr_gren == S_OK &&
+                            nren_bad_refused;
+
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_gren.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_pren.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_wren.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_gn3.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_gn2.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_gn1.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_pn.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_w2.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_w1.data()});
+            }
+
+            // (7) Overloaded plain + mangled re-import (both plain L"OvFunc" and mangled kOvInt in parent->exposed):
+            //     OvCol1 lists plain L"OvFunc", OvCol2 lists mangled kOvFloat; Parent imports OvCol1 + OvCol2
+            //     (exposing kOvInt, kOvFloat and L"OvFunc"). Re-importing OvCol1 alone or OvCol1 + OvCol2 succeeds;
+            //     importing a different collection OvCol3 listing L"OvFunc" is refused before the engine.
+            bool overload_reimport_ok = false;
+            {
+                constexpr LPCWSTR kOvPlain = L"OvFunc";
+                constexpr LPCWSTR kOvInt = L"\x01?OvFunc@@YAXH@Z";
+                constexpr LPCWSTR kOvFloat = L"\x01?OvFunc@@YAXM@Z";
+                constexpr LPCWSTR kOvDouble = L"\x01?OvFunc@@YAXN@Z";
+
+                SingleCol ov1, ov2, ov3;
+                const HRESULT hr_ov1 = make_single_col(ov1, kOvPlain, kOvInt);
+                const HRESULT hr_ov2 = make_single_col(ov2, kOvFloat, kOvFloat);
+                const HRESULT hr_ov3 = make_single_col(ov3, kOvPlain, kOvDouble);
+                auto mem_ovp = alloc_so(), mem_ovg1 = alloc_so(), mem_ovg2 = alloc_so();
+
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec_ov1{D3D12DDI_HSTATEOBJECT_0054{ov1.mem.data()}, 0,
+                                                                    nullptr};
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec_ov2{D3D12DDI_HSTATEOBJECT_0054{ov2.mem.data()}, 0,
+                                                                    nullptr};
+                const D3D12DDI_EXISTING_COLLECTION_DESC_0054 ec_ov3{D3D12DDI_HSTATEOBJECT_0054{ov3.mem.data()}, 0,
+                                                                    nullptr};
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 ovp_nodes[2] = {
+                    {kOvPlain, kOvInt, 4, ov1.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kOvPlain, kOvFloat, 4, ov2.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 ovp_sum{2, ovp_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 ovp_subs[4] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_ov1},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_ov2},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &ovp_sum},
+                };
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 ovp_args{D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 4,
+                                                                    ovp_subs};
+                const HRESULT hr_ovp =
+                    g_core.pfnCreateStateObject(f.hdevice, &ovp_args, D3D12DDI_HSTATEOBJECT_0054{mem_ovp.data()}, {});
+
+                // 7a: Re-import OvCol1 alone + ColB (node carries both plain kOvPlain and mangled kOvInt in parent).
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 ovg1_nodes[2] = {
+                    {kOvPlain, kOvInt, 4, ov1.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kRayB, kRayBM, 4, col_b.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 ovg1_sum{2, ovg1_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 ovg1_subs[4] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_ov1},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_b},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &ovg1_sum},
+                };
+                const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 ovg1_args{
+                    D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 4, ovg1_subs,
+                    D3D12DDI_HSTATEOBJECT_0054{mem_ovp.data()}};
+                const HRESULT hr_ovg1 =
+                    g_core.pfnAddToStateObject(f.hdevice, &ovg1_args, D3D12DDI_HSTATEOBJECT_0054{mem_ovg1.data()}, {});
+
+                // 7b: Re-import BOTH OvCol1 + OvCol2 + ColB (disambiguates OvCol1 to kMangled kOvInt via plain_listed).
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 ovg2_nodes[3] = {
+                    {kOvPlain, kOvInt, 4, ov1.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kOvPlain, kOvFloat, 4, ov2.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                    {kRayB, kRayBM, 4, col_b.assoc, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE},
+                };
+                D3D12DDI_FUNCTION_SUMMARY_0054 ovg2_sum{3, ovg2_nodes, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 ovg2_subs[5] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_ov1},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_ov2},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_b},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &ovg2_sum},
+                };
+                const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 ovg2_args{
+                    D3D12DDI_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 5, ovg2_subs,
+                    D3D12DDI_HSTATEOBJECT_0054{mem_ovp.data()}};
+                const HRESULT hr_ovg2 =
+                    g_core.pfnAddToStateObject(f.hdevice, &ovg2_args, D3D12DDI_HSTATEOBJECT_0054{mem_ovg2.data()}, {});
+
+                // 7c: Negative control - different collection OvCol3 exporting L"OvFunc" refused before engine.
+                const uint32_t before_ov_bad = f.device.state_objects.load();
+                D3D12DDI_FUNCTION_SUMMARY_NODE_0054 ov_bad_node{kOvPlain, kOvDouble, 4, ov3.assoc,
+                                                                D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                D3D12DDI_FUNCTION_SUMMARY_0054 ov_bad_sum{1, &ov_bad_node, D3D12DDI_EXPORT_SUMMARY_FLAG_NONE};
+                const D3D12DDI_STATE_SUBOBJECT_0054 ov_bad_subs[3] = {
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION, &ec_ov3},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_add},
+                    {D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY, &ov_bad_sum},
+                };
+                const bool ov_bad_refused = expect_refused_add(ov_bad_subs, 3, mem_ovp.data()) &&
+                                            f.device.state_objects.load() == before_ov_bad;
+
+                overload_reimport_ok = hr_ov1 == S_OK && hr_ov2 == S_OK && hr_ov3 == S_OK && hr_ovp == S_OK &&
+                                       hr_ovg1 == S_OK && hr_ovg2 == S_OK && ov_bad_refused;
+
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ovg2.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ovg1.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ovp.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{ov3.mem.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{ov2.mem.data()});
+                g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{ov1.mem.data()});
+            }
+
             // (4) Lifetime safety: destroy parent and ColA before chained AddToStateObject(mem_grown, SharedCol + ColC),
             //     then destroy SharedCol's DDI handle and verify a subsequent AddToStateObject onto mem_grown2 with
             //     a different collection exporting ComputeRayOrigin0 is still refused (no dangling StateObjectRecord*,
@@ -6072,10 +6379,12 @@ int main() {
             const bool life_clean = hr_grown2 == S_OK && hr_cd == S_OK && hr_grown3 == S_OK && post_destroy_refused &&
                                     sg_engine.refs.load() == 1 && sl_engine.refs.load() == 1 &&
                                     f.context.live.load() == live0 && !f.shell.device_errors && !f.device.unexpected;
-            check(grown_ok && filt_reimport_ok && neg_all_ok && life_clean,
+            check(grown_ok && filt_reimport_ok && neg_all_ok && synth_cfg_ok && nested_ok && overload_reimport_ok &&
+                      life_clean,
                   "BD-497 25f: AddToStateObject identical EXISTING_COLLECTION re-import: unfiltered (%d), "
-                  "filtered/renamed/hit-group (%d), collision refusals (%d), post-destroy lifetime & cleanup (%d)",
-                  grown_ok, filt_reimport_ok, neg_all_ok, life_clean);
+                  "filtered/renamed/hit-group (%d), collision refusals (%d), synth config (%d), nested transitive (%d), "
+                  "overloaded plain+mangled (%d), post-destroy lifetime & cleanup (%d)",
+                  grown_ok, filt_reimport_ok, neg_all_ok, synth_cfg_ok, nested_ok, overload_reimport_ok, life_clean);
         }
     }
 
