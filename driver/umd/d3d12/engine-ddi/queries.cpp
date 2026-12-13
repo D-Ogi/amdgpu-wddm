@@ -45,8 +45,14 @@ SIZE_T APIENTRY calc_query_heap(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATE_QUERY
 HRESULT APIENTRY create_query_heap(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_QUERY_HEAP_0001* args,
                                    D3D12DDI_HQUERYHEAP h) {
     DeviceContext* c = resolve(device);
-    if (!c || !args || !h.pDrvPrivate || !args->Count || args->NodeMask > 1) return E_INVALIDARG;
-    if (!supported_heap_type(args->Type)) return E_NOTIMPL;
+    if (!c || !args || !h.pDrvPrivate || !args->Count || args->NodeMask > 1)
+        return admitted_create_failure(E_INVALIDARG);
+    if (!supported_heap_type(args->Type)) {
+        const HRESULT admitted = admitted_create_failure(E_NOTIMPL);
+        log_refusal("CreateQueryHeap: unsupported type %u (count %u), reported as %08lx",
+                    static_cast<unsigned>(args->Type), args->Count, static_cast<unsigned long>(admitted));
+        return admitted;
+    }
     D3D12_QUERY_HEAP_DESC desc{static_cast<D3D12_QUERY_HEAP_TYPE>(args->Type), args->Count, 0};
     struct CreateCall {
         ID3D12Device* device;
@@ -63,7 +69,14 @@ HRESULT APIENTRY create_query_heap(D3D12DDI_HDEVICE device, const D3D12DDIARG_CR
     InternalCapturedAllocation allocs[kMaxCapturedAllocations]{};
     uint32_t alloc_count = 0;
     HRESULT hr = capture_internal_allocations(c, CreateCall::run, &call, allocs, kMaxCapturedAllocations, &alloc_count);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr) || !heap) {
+        const HRESULT raw = FAILED(hr) ? hr : E_UNEXPECTED;
+        const HRESULT admitted = admitted_create_failure(raw);
+        log_refusal("CreateQueryHeap: type %u count %u failed (%08lx reported as %08lx)",
+                    static_cast<unsigned>(args->Type), args->Count, static_cast<unsigned long>(raw),
+                    static_cast<unsigned long>(admitted));
+        return admitted;
+    }
     auto* r = new (h.pDrvPrivate) QueryHeapRecord{{Tag::QueryHeap, 0, heap, c}, desc.Type, desc.Count, alloc_count, {}};
     for (uint32_t i = 0; i < alloc_count; ++i) r->allocs[i] = allocs[i];
     c->live.fetch_add(1);

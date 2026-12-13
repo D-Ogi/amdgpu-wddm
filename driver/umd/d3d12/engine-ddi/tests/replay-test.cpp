@@ -6491,6 +6491,22 @@ int main() {
             expect_err("8-byte misaligned src offset", E_INVALIDARG, [&] {
                 g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 16), make_placement(&o.buffer, 12), 8);
             });
+            expect_err("4-byte dst offset wrap", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, UINT64_MAX - 3),
+                                                         make_placement(&o.buffer, 8), 4);
+            });
+            expect_err("4-byte src offset wrap", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 8),
+                                                         make_placement(&o.buffer, UINT64_MAX - 3), 4);
+            });
+            expect_err("8-byte dst offset wrap", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, UINT64_MAX - 7),
+                                                         make_placement(&o.buffer, 16), 8);
+            });
+            expect_err("8-byte src offset wrap", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 16),
+                                                         make_placement(&o.buffer, UINT64_MAX - 7), 8);
+            });
             expect_err("null dst resource", E_INVALIDARG, [&] {
                 g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(nullptr, 0), make_placement(&o.buffer, 0), 4);
             });

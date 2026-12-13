@@ -492,7 +492,8 @@ template<class Policy> class DdiEntryTables final {
         static constexpr bool allow_out_of_memory=ddi_same_name(Name::name(),"pfnCreateHeapAndResource") ||
             ddi_same_name(Name::name(),"pfnOpenHeapAndResource") ||
             ddi_same_name(Name::name(),"pfnCreateStateObject") ||
-            ddi_same_name(Name::name(),"pfnAddToStateObject");
+            ddi_same_name(Name::name(),"pfnAddToStateObject") ||
+            ddi_same_name(Name::name(),"pfnCreateQueryHeap");
         static auto original() noexcept {
             using Fn=std::remove_reference_t<decltype(CoreStore<C>::core.*Member)>;
             return CoreStore<C>::ready.load(std::memory_order_acquire)?CoreStore<C>::core.*Member:Fn{};

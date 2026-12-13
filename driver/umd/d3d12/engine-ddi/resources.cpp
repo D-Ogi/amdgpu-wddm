@@ -2736,7 +2736,7 @@ void APIENTRY atomic_copy_buffer_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDIARG
     ID3D12Resource* s = engine_resource(l, src.BaseAddress.UMD.hResource);
     const UINT64 dst_offset = dst.BaseAddress.UMD.Offset, src_offset = src.BaseAddress.UMD.Offset;
     if (!d || !s || (bytes != 4 && bytes != 8) || (dst_offset & (bytes - 1)) != 0 ||
-        (src_offset & (bytes - 1)) != 0) {
+        (src_offset & (bytes - 1)) != 0 || dst_offset > UINT64_MAX - bytes || src_offset > UINT64_MAX - bytes) {
         l->h.device->report_list(l->rt, E_INVALIDARG);
         return;
     }

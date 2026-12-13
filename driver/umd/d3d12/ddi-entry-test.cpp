@@ -591,6 +591,12 @@ int main() {
     assert(observed_core.pfnCreateStateObject(hb,&state_object,{},{})==E_OUTOFMEMORY);
     assert(b.last_error.load()==E_UNEXPECTED);b.allowed=true;
     assert(observed_core.pfnCreateStateObject({},&state_object,{},{})==E_OUTOFMEMORY);
+    // BD-501: CreateQueryHeap belongs to the AllowOutOfMemory category too.
+    const D3D12DDIARG_CREATE_QUERY_HEAP_0001 query_heap{};
+    b.allowed=false;
+    assert(observed_core.pfnCreateQueryHeap(hb,&query_heap,{})==E_OUTOFMEMORY);
+    assert(b.last_error.load()==E_UNEXPECTED);b.allowed=true;
+    assert(observed_core.pfnCreateQueryHeap({},&query_heap,{})==E_OUTOFMEMORY);
     assert(native12::ddi_admitted_create_failure(DXGI_ERROR_DEVICE_REMOVED)==native12::kDdiDriverDeviceRemoved);
     assert(native12::ddi_admitted_create_failure(E_OUTOFMEMORY)==E_OUTOFMEMORY);
     assert(native12::ddi_admitted_create_failure(S_FALSE)==S_FALSE);
