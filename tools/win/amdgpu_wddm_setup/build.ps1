@@ -78,12 +78,19 @@ New-Item -ItemType Directory -Force $Out, $obj | Out-Null
 $exe = Join-Path $Out 'amdgpu_wddm_setup.exe'
 
 $refs = 'mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll',
-    'System.IO.Compression.FileSystem.dll', 'System.Web.Extensions.dll' | ForEach-Object { "/reference:$fx\$_" }
+    'System.IO.Compression.FileSystem.dll', 'System.Web.Extensions.dll', 'System.Management.dll', 'System.Security.dll' | ForEach-Object { "/reference:$fx\$_" }
+$sharedUsb = @(
+    (Join-Path $repo 'tools\release\installer\EfiStage.cs'),
+    (Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs'),
+    (Join-Path $repo 'tools\win\nagi-usb\NagiUsbHost.cs'),
+    (Join-Path $repo 'tools\win\nagi-usb\NagiUsbIsoAcquire.cs')
+)
 $pure = 'Strings.cs', 'Json.cs', 'EngineModel.cs', 'PlanText.cs', 'SetupArgs.cs', 'NoInternals.cs', 'Redactor.cs', 'SmallScreen.cs', 'InstallFlow.cs', 'Payload.cs', 'HelpCards.cs', 'ApplyUpdate.cs' | ForEach-Object { Join-Path $here "src\$_" }
 # The order of the start: the loading window before every slow step (LoadingWindow.cs).
 $pure += 'StartSequence.cs' | ForEach-Object { Join-Path $here "src\$_" }
 # What the progress screen shows, and which engine events change it in place (WorkingView.cs).
 $pure += 'WorkingView.cs' | ForEach-Object { Join-Path $here "src\$_" }
+$pure += $sharedUsb
 
 # 1. Unit tests of the pure parts.
 & $csc /nologo /noconfig /nostdlib+ @refs /target:exe /platform:x64 /warnaserror+ /langversion:7.3 /deterministic+ `
@@ -163,7 +170,7 @@ Push-Location -LiteralPath $Out
 try {
     & $csc /nologo /noconfig /nostdlib+ @refs /target:winexe /platform:x64 /optimize+ /warnaserror+ /langversion:7.3 /deterministic+ `
         /debug:portable /pdb:amdgpu_wddm_setup.pdb `
-        @csFlavour "/win32manifest:$here\app.manifest" "/win32icon:$icon" "/out:amdgpu_wddm_setup.exe" @resources @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object)
+        @csFlavour "/win32manifest:$here\app.manifest" "/win32icon:$icon" "/out:amdgpu_wddm_setup.exe" @resources @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) @sharedUsb
 } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { throw "csc failed ($LASTEXITCODE)" }
 # The flavour (BD-167): the variable's name, a UTF-16 literal in the image's user string heap, is there in a lab build

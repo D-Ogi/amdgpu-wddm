@@ -19,6 +19,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using AmdgpuWddm;
 
 namespace AmdgpuWddmSetup
 {
@@ -104,7 +105,20 @@ namespace AmdgpuWddmSetup
             var name = SetupArgs.HandoverPrefix + Guid.NewGuid().ToString("N");
             try { _handover = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\" + name); }
             catch (Exception) { _handover = null; }
-            var argv = _handover != null ? _argv.Concat(new[] { "--loading-handover", name }).ToArray() : _argv;
+            var argList = new List<string>(_argv);
+            if (_handover != null) { argList.Add("--loading-handover"); argList.Add(name); }
+            // Preserve the invoking (non-elevated) user's real Downloads folder across UAC so the elevated
+            // USB wizard watches and downloads into the person's own Downloads folder, not an admin account's.
+            if (_args.UserDownloads == null)
+            {
+                string dl = NagiUsbIsoAcquire.ResolveKnownDownloadsFolder();
+                if (!string.IsNullOrEmpty(dl) && Path.IsPathRooted(dl))
+                {
+                    argList.Add("--user-downloads");
+                    argList.Add(dl);
+                }
+            }
+            var argv = argList.ToArray();
             var owner = _loading.Handle;
             Task.Run(() => Native.RelaunchElevated(argv, owner)).ContinueWith(t =>
             {

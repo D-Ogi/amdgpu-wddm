@@ -391,3 +391,131 @@ result.restart-efi-revert.body|src|-|Nagi EFI was removed so setup can use Windo
 result.efi-stage-failed.title|src|-|Could not set up Nagi EFI
 result.efi-stage-failed.body|src|-|Setup could not write Nagi EFI or its security policy to the system partition. Check that the selected disk has an accessible EFI system partition, or turn off Nagi EFI to use Windows test mode.
 efi.boot-order.reminder|src|-|UEFI boot order: on internal NVMe, BC-250 EFI Stage is set first automatically. On a removable USB drive, set BC-250 EFI Stage or the USB drive as Boot Option #1 in BIOS setup (not one-shot F11), because some boards reset USB boot order on a cold restart.
+
+# ---- Create Nagi Windows 11 USB & non-BC-250 flow ----
+rail.usb.setup|src|-|USB setup
+rail.usb.create|src|-|Create USB
+guide.usb|src|-|Choose an official Windows 11 ISO and a USB drive. Only the USB drive you pick is erased.
+guide.usb-working|src|-|I am working on your Windows 11 USB. Keep this PC on and leave the USB drive plugged in.
+guide.usb-done|src|-|Your Nagi Windows 11 USB is ready! Plug it into your BC-250 and press F11 at startup.
+welcome.usb-link|src|-|Create Nagi Windows 11 USB...
+welcome.non-bc250.title|src|-|Create a Nagi Windows 11 USB for your BC-250
+welcome.non-bc250.notice|src|-|No ASRock BC-250 graphics chip was found on this PC. The graphics driver cannot be installed here, but you can create a bootable Windows 11 USB installer for your BC-250.
+welcome.non-bc250.promise.usb|src|-|Creates a bootable Windows 11 USB stick ready for the ASRock BC-250.
+welcome.non-bc250.promise.efi|src|-|Includes Nagi startup support, security policy, and the graphics driver.
+welcome.non-bc250.promise.safe|src|-|Changes nothing on this PC. Only the USB drive you choose is erased.
+usb.welcome.cta|src|-|Create Nagi Windows 11 USB
+usb.title|src|-|Create Nagi Windows 11 USB
+usb.policy|src|-|Requires Windows 11 Pro, Enterprise, Education, Pro for Workstations, or IoT Enterprise (24H2 or newer). Windows 11 Home is not supported.
+usb.iso.card.title|src|-|Windows 11 ISO image
+usb.iso.btn.browse|src|-|Choose ISO file...
+usb.iso.btn.get|src|-|Get official Windows 11 ISO...
+usb.iso.idle|src|-|Choose an existing Windows 11 ISO file, or get an official copy from Microsoft.
+usb.iso.checking|src|-|Checking the Windows 11 ISO file and startup trust...
+usb.iso.ready|src|-|Ready: {0} supported edition(s) found ({1}).
+usb.iso.skipped-home|src|-|{0} unsupported edition(s) (such as Home) will be skipped.
+usb.browse.title|src|-|Select a Windows 11 ISO image
+usb.browse.filter|src|-|ISO images (*.iso)|*.iso
+usb.drive.card.title|src|-|Target USB drive
+usb.drive.none|src|-|No removable USB drive found
+usb.drive.btn.refresh|src|-|Refresh USB drives
+usb.drive.hint|src|-|Plug in a USB flash drive (12 GB or larger) and select Refresh USB drives.
+usb.preflight.ready|src|-|Ready to create USB ({0} GB FAT32 startup partition).
+usb.preflight.need-iso|src|-|Select or download a Windows 11 ISO above to check readiness.
+usb.btn.continue|src|-|Continue
+usb.getiso.title|src|-|Get an official Windows 11 ISO
+usb.getiso.intro|src|-|Download an official Windows 11 disk image directly from Microsoft, then let Nagi Setup detect it automatically or paste the copied link below.
+usb.getiso.browser.title|src|-|Option 1: Download in your browser (recommended)
+usb.getiso.browser.step1|src|-|1. Open the official Microsoft Windows 11 download page in your browser.
+usb.getiso.browser.step2|src|-|2. Under Download Windows 11 Disk Image (ISO), choose Windows 11 and select your language.
+usb.getiso.browser.step3|src|-|3. Start the 64-bit download. Nagi Setup watches your Downloads folder and selects the file automatically when it finishes.
+usb.getiso.browser.btn|src|-|Open Microsoft download page
+usb.getiso.browser.open-failed|src|-|Your browser did not open automatically. Visit microsoft.com/software-download/windows11 in your browser and download the 64-bit ISO to your Downloads folder.
+usb.getiso.watch.waiting|src|-|Watching your Downloads folder for a finished Windows 11 ISO...
+usb.getiso.watch.in-progress|src|-|A download is in progress in your Downloads folder. Waiting for it to finish...
+usb.getiso.link.title|src|-|Option 2: Download from a copied Microsoft link
+usb.getiso.link.hint|src|-|If you copied a direct 64-bit download link from the Microsoft page, paste it below. Setup saves the file to your Downloads folder and can resume if interrupted.
+usb.getiso.link.url-label|src|-|Microsoft ISO download link
+usb.getiso.link.checksum-label|src|-|Optional verification checksum (leave blank to skip)
+usb.getiso.link.btn|src|-|Download ISO
+usb.download.title|src|-|Downloading Windows 11 ISO
+usb.download.body|src|-|Downloading from Microsoft to your Downloads folder. You can cancel and resume later with the same link.
+usb.download.status.title|src|-|Download progress
+usb.download.connecting|src|-|Connecting to Microsoft...
+usb.download.progress|src|-|{0} GB of {1} GB ({2}%) - {3} MB/s
+usb.download.verifying|src|-|Checking downloaded file integrity...
+usb.download.cancel|src|-|Cancel download
+usb.download.cancelled|src|-|Download paused. Start again with the same link to resume where you left off.
+usb.confirm.title|src|-|Confirm erasing this USB drive
+usb.confirm.warning|src|-|All files on the selected USB drive will be permanently erased. Your internal drives will not be changed.
+usb.confirm.summary.title|src|-|USB summary
+usb.confirm.drive|src|-|USB drive to erase: {0}
+usb.confirm.iso|src|-|Windows 11 ISO: {0}
+usb.confirm.plan|src|-|Creates a {0} GB FAT32 startup partition with {1} supported edition(s) ({2}), Nagi startup files, and the graphics driver.
+usb.confirm.ack|src|-|I understand that all data on {0} will be permanently erased.
+usb.confirm.go|src|-|Erase and create USB
+usb.progress.title|src|-|Creating Nagi Windows 11 USB
+usb.progress.body|src|-|Please wait. Do not unplug the USB drive or turn off this PC.
+usb.progress.steps.title|src|-|Steps
+usb.progress.close-blocked|src|-|USB creation is in progress. Wait until it finishes before closing this window.
+usb.step.verify|src|-|Checking the USB drive and setup files
+usb.step.format|src|-|Formatting the USB drive
+usb.step.copy-iso|src|-|Copying Windows 11 files
+usb.step.split-image|src|-|Preparing the Windows install image
+usb.step.stage-efi|src|-|Adding Nagi startup and security files
+usb.step.stage-driver|src|-|Adding the Nagi graphics driver package
+usb.done.title|src|-|Your Nagi Windows 11 USB is ready
+usb.done.body|src|-|Safely remove the USB drive when you are ready, then install Windows 11 on your ASRock BC-250:
+usb.done.steps.title|src|-|Next steps on your BC-250
+usb.done.step1|src|-|1. Plug this USB drive into your ASRock BC-250 and turn it on.
+usb.done.step2|src|-|2. Press F11 during startup and select this USB drive from the boot menu.
+usb.done.step3|src|-|3. Choose your internal drive and Windows 11 edition on screen. After Windows finishes setup, Nagi Setup installs the graphics driver automatically.
+usb.done.another|src|-|Create another USB
+usb.failed.title|src|-|Could not create the USB drive
+usb.failed.hint|src|-|Check the USB drive connection and try again.
+usb.copy.direct|src|-|direct copy
+usb.copy.split-wim|src|-|split image
+usb.copy.split-esd|src|-|export and split image
+usb.copy.pre-split|src|-|pre-split image
+usb.copy.unknown|src|-|standard copy
+usb.refuse.unknown|src|-|Check the selected ISO file, USB drive, and setup files, then try again.
+usb.refuse.disk-missing|src|-|No valid target USB drive is selected.
+usb.refuse.disk-system|src|-|The selected drive is a system or operating system disk and cannot be erased.
+usb.refuse.disk-not-usb|src|-|Only removable USB drives are allowed. Internal drives cannot be erased.
+usb.refuse.disk-offline|src|-|The selected USB drive is offline. Bring it online before continuing.
+usb.refuse.disk-readonly|src|-|The selected USB drive is read-only.
+usb.refuse.disk-too-small|src|-|The selected USB drive is smaller than 12 GB.
+usb.refuse.disk-too-large|src|-|The selected USB drive is larger than the 128 GB safety limit.
+usb.refuse.disk-toctou|src|-|The selected USB drive changed before erase started. Refresh the list and try again.
+usb.refuse.efi-kit-missing|src|-|The Nagi startup stage files are missing from this release package.
+usb.refuse.efi-dbx-invalid|src|-|The Secure Boot revocation database file is missing or invalid.
+usb.refuse.efi-db-invalid|src|-|The Secure Boot trust database contains no valid certificates.
+usb.refuse.efi-cks-missing|src|-|The signed kernel policy file is missing from this release package.
+usb.refuse.iso-missing|src|-|Select a valid Windows 11 ISO file first.
+usb.refuse.iso-bootloader-untrusted|src|-|The Windows 11 ISO startup loader failed signature or Secure Boot trust verification.
+usb.refuse.iso-no-supported-edition|src|-|The ISO has no supported Windows 11 24H2 or newer edition (Pro, Enterprise, Education, Pro for Workstations, or IoT Enterprise). Home editions are not supported.
+usb.refuse.iso-image-invalid|src|-|The Windows 11 ISO does not contain a readable Windows install image.
+usb.refuse.temp-space|src|-|Not enough free space in the temporary folder to prepare the Windows install image.
+usb.refuse.winpe-missing|src|-|The USB deployment helper is missing from this release package.
+usb.refuse.url-empty|src|-|Paste a direct Microsoft Windows 11 ISO download link first.
+usb.refuse.url-invalid|src|-|This link is not a valid web address. Copy the full 64-bit download link from the Microsoft page.
+usb.refuse.url-not-https|src|-|Only secure HTTPS links from Microsoft are allowed.
+usb.refuse.url-userinfo|src|-|This link format is not allowed. Copy a plain download link from the Microsoft page.
+usb.refuse.url-fragment|src|-|Remove the trailing section anchor from the link and try again.
+usb.refuse.url-port|src|-|Only standard Microsoft HTTPS download links are allowed.
+usb.refuse.url-host-not-allowed|src|-|Only official Microsoft download links are allowed. Open the Microsoft page above to get a link.
+usb.refuse.url-not-iso|src|-|This link does not point to a Windows 11 ISO file.
+usb.refuse.url-expired|src|-|This Microsoft download link has expired. Open the Microsoft page to generate a fresh link.
+usb.refuse.checksum-invalid|src|-|The verification checksum must be 64 hexadecimal characters (spaces and hyphens are allowed).
+usb.refuse.checksum-mismatch|src|-|The downloaded file did not match the verification checksum and was removed for safety. Try downloading again.
+usb.refuse.checksum-failed|src|-|Setup could not verify the downloaded file. Try downloading again.
+usb.refuse.disk-space-low|src|-|Not enough free disk space in your Downloads folder for this ISO image.
+usb.refuse.size-too-small|src|-|The file at this link is too small to be a Windows 11 ISO image.
+usb.refuse.size-too-large|src|-|The file at this link is larger than expected for a Windows 11 ISO image.
+usb.refuse.redirect-invalid|src|-|The download link redirected to an invalid address. Generate a fresh link from Microsoft.
+usb.refuse.redirect-limit|src|-|The download link redirected too many times. Generate a fresh link from Microsoft.
+usb.refuse.range-mismatch|src|-|Could not resume the partial download cleanly. Try starting the download again.
+usb.refuse.http-error|src|-|Microsoft refused or could not serve this link. Generate a fresh link from the Microsoft page.
+usb.refuse.network-error|src|-|A network problem interrupted the download. Check your internet connection and try again to resume.
+usb.refuse.download-incomplete|src|-|The download ended before the whole file arrived. Try again to resume.
+usb.refuse.download-dir-invalid|src|-|Setup could not access your Downloads folder.

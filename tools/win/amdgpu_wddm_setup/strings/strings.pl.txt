@@ -391,3 +391,131 @@ result.restart-efi-revert.body|mt|b120237c|Usunięto Nagi EFI, aby instalator m�
 result.efi-stage-failed.title|mt|a27982ab|Nie udało się skonfigurować Nagi EFI
 result.efi-stage-failed.body|mt|7a833e81|Instalator nie mógł zapisać Nagi EFI ani polityki bezpieczeństwa na partycji systemowej. Sprawdź, czy wybrany dysk ma dostępną partycję systemową EFI, lub wyłącz Nagi EFI, aby użyć trybu testowego Windows.
 efi.boot-order.reminder|mt|a25f2713|Kolejność rozruchu UEFI: na wewnętrznym dysku NVMe wpis BC-250 EFI Stage jest ustawiany jako pierwszy automatycznie. Na wymiennym dysku USB ustaw BC-250 EFI Stage lub dysk USB jako Boot Option #1 w ustawieniach BIOS (nie jednorazowe F11), ponieważ część płyt resetuje kolejność rozruchu USB po zimnym restarcie.
+
+# ---- Create Nagi Windows 11 USB & non-BC-250 flow ----
+rail.usb.setup|mt|7f2d9d2d|Konfiguracja USB
+rail.usb.create|mt|64e0509b|Tworzenie USB
+guide.usb|mt|c857311f|Wybierz oficjalny obraz ISO Windows 11 i dysk USB. Wykasowany zostanie tylko wybrany dysk USB.
+guide.usb-working|mt|1fe2550e|Przygotowuję nośnik USB z Windows 11. Nie wyłączaj komputera i nie odłączaj dysku USB.
+guide.usb-done|mt|5981f527|Nośnik USB Nagi z Windows 11 jest gotowy! Podłącz go do BC-250 i naciśnij F11 podczas uruchamiania.
+welcome.usb-link|mt|ef49e615|Utwórz nośnik USB Nagi z Windows 11...
+welcome.non-bc250.title|mt|d483ca04|Utwórz nośnik USB Nagi z Windows 11 dla BC-250
+welcome.non-bc250.notice|mt|f2b184b6|Na tym komputerze nie wykryto układu graficznego ASRock BC-250. Sterownika graficznego nie można tu zainstalować, ale możesz utworzyć rozruchowy nośnik USB z Windows 11 dla swojego BC-250.
+welcome.non-bc250.promise.usb|mt|7524e11e|Tworzy rozruchowy pendrive z Windows 11 gotowy dla ASRock BC-250.
+welcome.non-bc250.promise.efi|mt|a88d6b8e|Zawiera obsługę rozruchu Nagi, politykę bezpieczeństwa i sterownik graficzny.
+welcome.non-bc250.promise.safe|mt|95b7978a|Nic nie zmienia na tym komputerze. Wykasowany zostanie tylko wybrany dysk USB.
+usb.welcome.cta|mt|f988da3d|Utwórz nośnik USB Nagi z Windows 11
+usb.title|mt|f988da3d|Utwórz nośnik USB Nagi z Windows 11
+usb.policy|mt|e6f11da6|Wymaga Windows 11 Pro, Enterprise, Education, Pro for Workstations lub IoT Enterprise (24H2 lub nowszy). Windows 11 Home nie jest obsługiwany.
+usb.iso.card.title|mt|efca291b|Obraz ISO Windows 11
+usb.iso.btn.browse|mt|9f80c34c|Wybierz plik ISO...
+usb.iso.btn.get|mt|67982792|Pobierz oficjalne ISO Windows 11...
+usb.iso.idle|mt|09841c9c|Wybierz istniejący plik ISO Windows 11 lub pobierz oficjalną kopię od Microsoft.
+usb.iso.checking|mt|16402837|Sprawdzanie pliku ISO Windows 11 i zaufania rozruchowego...
+usb.iso.ready|mt|63d4f580|Gotowe: znaleziono {0} obsługiwanych edycji ({1}).
+usb.iso.skipped-home|mt|10a7c5a3|Pominiętych zostanie {0} nieobsługiwanych edycji (takich jak Home).
+usb.browse.title|mt|b3cfbb45|Wybierz obraz ISO Windows 11
+usb.browse.filter|mt|90cb6d35|Obrazy ISO (*.iso)|*.iso
+usb.drive.card.title|mt|4eb59457|Docelowy dysk USB
+usb.drive.none|mt|44139c5f|Nie znaleziono wymiennego dysku USB
+usb.drive.btn.refresh|mt|8609b0ea|Odśwież dyski USB
+usb.drive.hint|mt|76498e35|Podłącz pendrive USB (12 GB lub większy) i wybierz Odśwież dyski USB.
+usb.preflight.ready|mt|81ef07a0|Gotowe do utworzenia USB (partycja startowa FAT32 {0} GB).
+usb.preflight.need-iso|mt|3e62208c|Wybierz lub pobierz obraz ISO Windows 11 powyżej, aby sprawdzić gotowość.
+usb.btn.continue|mt|31fbef16|Dalej
+usb.getiso.title|mt|199176ba|Pobierz oficjalne ISO Windows 11
+usb.getiso.intro|mt|7fa1c013|Pobierz oficjalny obraz dysku Windows 11 bezpośrednio od Microsoft, a następnie pozwól Nagi Setup wykryć go automatycznie lub wklej skopiowany link poniżej.
+usb.getiso.browser.title|mt|5a8dc8b7|Opcja 1: Pobierz w przeglądarce (zalecane)
+usb.getiso.browser.step1|mt|d3b5417b|1. Otwórz oficjalną stronę pobierania Windows 11 firmy Microsoft w przeglądarce.
+usb.getiso.browser.step2|mt|db2cd656|2. W sekcji Pobieranie obrazu dysku (ISO) Windows 11 wybierz Windows 11 oraz język.
+usb.getiso.browser.step3|mt|23e4afd4|3. Rozpocznij pobieranie wersji 64-bitowej. Nagi Setup obserwuje folder Pobrane i wybierze plik automatycznie po zakończeniu.
+usb.getiso.browser.btn|mt|cf861d30|Otwórz stronę pobierania Microsoft
+usb.getiso.browser.open-failed|mt|1dbcd6e2|Przeglądarka nie otworzyła się automatycznie. Odwiedź microsoft.com/software-download/windows11 w przeglądarce i pobierz 64-bitowy plik ISO do folderu Pobrane.
+usb.getiso.watch.waiting|mt|0b47b919|Obserwowanie folderu Pobrane w oczekiwaniu na pobrany obraz ISO Windows 11...
+usb.getiso.watch.in-progress|mt|22f05c5d|Trwa pobieranie w folderze Pobrane. Oczekiwanie na zakończenie...
+usb.getiso.link.title|mt|56697178|Opcja 2: Pobierz ze skopiowanego linku Microsoft
+usb.getiso.link.hint|mt|85e91833|Jeśli skopiowałeś bezpośredni 64-bitowy link pobierania ze strony Microsoft, wklej go poniżej. Instalator zapisze plik w folderze Pobrane i może wznowić pobieranie po przerwaniu.
+usb.getiso.link.url-label|mt|d80f18e1|Link pobierania ISO firmy Microsoft
+usb.getiso.link.checksum-label|mt|813e274c|Opcjonalna suma kontrolna weryfikacji (pozostaw puste, aby pominąć)
+usb.getiso.link.btn|mt|9b80ed77|Pobierz ISO
+usb.download.title|mt|68e56a5a|Pobieranie ISO Windows 11
+usb.download.body|mt|fba9db2f|Pobieranie od Microsoft do folderu Pobrane. Możesz anulować i wznowić później tym samym linkiem.
+usb.download.status.title|mt|984b84c2|Postęp pobierania
+usb.download.connecting|mt|f6cf571c|Łączenie z Microsoft...
+usb.download.progress|mt|a47af1c9|{0} GB z {1} GB ({2}%) - {3} MB/s
+usb.download.verifying|mt|3dc4c82e|Sprawdzanie integralności pobranego pliku...
+usb.download.cancel|mt|de5b23e6|Anuluj pobieranie
+usb.download.cancelled|mt|319f7274|Pobieranie wstrzymane. Uruchom ponownie tym samym linkiem, aby wznowić od miejsca przerwania.
+usb.confirm.title|mt|a0defba0|Potwierdź wykasowanie dysku USB
+usb.confirm.warning|mt|85056aca|Wszystkie pliki na wybranym dysku USB zostaną trwale usunięte. Dyski wewnętrzne nie zostaną zmienione.
+usb.confirm.summary.title|mt|d64c7c06|Podsumowanie USB
+usb.confirm.drive|mt|87aebb96|Dysk USB do wykasowania: {0}
+usb.confirm.iso|mt|aa19f055|Obraz ISO Windows 11: {0}
+usb.confirm.plan|mt|c80d1149|Tworzy partycję startową FAT32 {0} GB z {1} obsługiwanymi edycjami ({2}), plikami rozruchowymi Nagi oraz sterownikiem graficznym.
+usb.confirm.ack|mt|5de1e554|Rozumiem, że wszystkie dane na {0} zostaną trwale usunięte.
+usb.confirm.go|mt|65e7e645|Wymaż i utwórz USB
+usb.progress.title|mt|96a13754|Tworzenie nośnika USB Nagi z Windows 11
+usb.progress.body|mt|c6d84b06|Proszę czekać. Nie odłączaj dysku USB i nie wyłączaj tego komputera.
+usb.progress.steps.title|mt|1de3df70|Kroki
+usb.progress.close-blocked|mt|f9d01fb6|Trwa tworzenie nośnika USB. Poczekaj na zakończenie przed zamknięciem tego okna.
+usb.step.verify|mt|e94637f4|Sprawdzanie dysku USB i plików instalacyjnych
+usb.step.format|mt|a8590045|Formatowanie dysku USB
+usb.step.copy-iso|mt|3f55b78d|Kopiowanie plików Windows 11
+usb.step.split-image|mt|59a667d7|Przygotowywanie obrazu instalacyjnego Windows
+usb.step.stage-efi|mt|d2fc2570|Dodawanie plików rozruchowych i bezpieczeństwa Nagi
+usb.step.stage-driver|mt|02ac6a82|Dodawanie pakietu sterownika graficznego Nagi
+usb.done.title|mt|173e9dd2|Nośnik USB Nagi z Windows 11 jest gotowy
+usb.done.body|mt|e7dbbc81|Bezpiecznie odłącz dysk USB, a następnie zainstaluj Windows 11 na swoim ASRock BC-250:
+usb.done.steps.title|mt|9a07f125|Kolejne kroki na BC-250
+usb.done.step1|mt|bfbc906c|1. Podłącz ten dysk USB do ASRock BC-250 i włącz go.
+usb.done.step2|mt|4ef5393b|2. Naciśnij F11 podczas uruchamiania i wybierz ten dysk USB z menu rozruchu.
+usb.done.step3|mt|afceaada|3. Wybierz dysk wewnętrzny i edycję Windows 11 na ekranie. Po zakończeniu konfiguracji Windows, Nagi Setup zainstaluje sterownik graficzny automatycznie.
+usb.done.another|mt|d678e43a|Utwórz kolejny USB
+usb.failed.title|mt|4aa429c6|Nie udało się utworzyć nośnika USB
+usb.failed.hint|mt|cf8a4a09|Sprawdź połączenie dysku USB i spróbuj ponownie.
+usb.copy.direct|mt|c101e598|kopiowanie bezpośrednie
+usb.copy.split-wim|mt|597ff59c|podział obrazu
+usb.copy.split-esd|mt|8d67bf5f|eksport i podział obrazu
+usb.copy.pre-split|mt|5a8c3ea9|wstępnie podzielony obraz
+usb.copy.unknown|mt|3614a542|kopiowanie standardowe
+usb.refuse.unknown|mt|96cd571d|Sprawdź wybrany plik ISO, dysk USB i pliki instalacyjne, a następnie spróbuj ponownie.
+usb.refuse.disk-missing|mt|6ff1b33b|Nie wybrano prawidłowego docelowego dysku USB.
+usb.refuse.disk-system|mt|c216d2d3|Wybrany dysk jest dyskiem systemowym i nie może zostać wymazany.
+usb.refuse.disk-not-usb|mt|dee94a95|Dozwolone są tylko wymienne dyski USB. Dysków wewnętrznych nie można wymazać.
+usb.refuse.disk-offline|mt|382acdf5|Wybrany dysk USB jest offline. Przełącz go w tryb online przed kontynuacją.
+usb.refuse.disk-readonly|mt|290fea25|Wybrany dysk USB jest tylko do odczytu.
+usb.refuse.disk-too-small|mt|bc40962b|Wybrany dysk USB jest mniejszy niż 12 GB.
+usb.refuse.disk-too-large|mt|703766db|Wybrany dysk USB przekracza limit bezpieczeństwa 128 GB.
+usb.refuse.disk-toctou|mt|9b4b69ff|Wybrany dysk USB zmienił się przed rozpoczęciem wymazywania. Odśwież listę i spróbuj ponownie.
+usb.refuse.efi-kit-missing|mt|01cc72ec|W tym pakiecie wydania brakuje plików rozruchowych Nagi.
+usb.refuse.efi-dbx-invalid|mt|80dde822|Plik bazy odwołań Secure Boot jest nieobecny lub nieprawidłowy.
+usb.refuse.efi-db-invalid|mt|42cbac3c|Baza zaufania Secure Boot nie zawiera prawidłowych certyfikatów.
+usb.refuse.efi-cks-missing|mt|e3f6b4bb|W tym pakiecie wydania brakuje podpisanego pliku polityki jądra.
+usb.refuse.iso-missing|mt|a3e2626f|Wybierz najpierw prawidłowy plik ISO Windows 11.
+usb.refuse.iso-bootloader-untrusted|mt|fe413790|Program rozruchowy ISO Windows 11 nie przeszedł weryfikacji podpisu lub zaufania Secure Boot.
+usb.refuse.iso-no-supported-edition|mt|4c97ee83|Obraz ISO nie zawiera obsługiwanej edycji Windows 11 24H2 lub nowszej (Pro, Enterprise, Education, Pro for Workstations lub IoT Enterprise). Edycje Home nie są obsługiwane.
+usb.refuse.iso-image-invalid|mt|31f8eb04|Obraz ISO Windows 11 nie zawiera czytelnego obrazu instalacyjnego Windows.
+usb.refuse.temp-space|mt|ff388487|Brak wystarczającej ilości wolnego miejsca w folderze tymczasowym do przygotowania obrazu instalacyjnego Windows.
+usb.refuse.winpe-missing|mt|51877fd2|W tym pakiecie wydania brakuje pomocnika wdrażania USB.
+usb.refuse.url-empty|mt|19255a03|Wklej najpierw bezpośredni link pobierania ISO Windows 11 firmy Microsoft.
+usb.refuse.url-invalid|mt|22460246|Ten link nie jest prawidłowym adresem internetowym. Skopiuj pełny 64-bitowy link pobierania ze strony Microsoft.
+usb.refuse.url-not-https|mt|5d7c1e68|Dozwolone są tylko bezpieczne linki HTTPS od Microsoft.
+usb.refuse.url-userinfo|mt|8df15b08|Ten format linku jest niedozwolony. Skopiuj zwykły link pobierania ze strony Microsoft.
+usb.refuse.url-fragment|mt|34e3f662|Usuń końcową kotwicę sekcji z linku i spróbuj ponownie.
+usb.refuse.url-port|mt|a6a777b3|Dozwolone są tylko standardowe linki pobierania HTTPS firmy Microsoft.
+usb.refuse.url-host-not-allowed|mt|16b9a0ab|Dozwolone są tylko oficjalne linki pobierania Microsoft. Otwórz stronę Microsoft powyżej, aby uzyskać link.
+usb.refuse.url-not-iso|mt|035f0c88|Ten link nie wskazuje na plik ISO Windows 11.
+usb.refuse.url-expired|mt|a5d28a26|Ten link pobierania Microsoft wygasł. Otwórz stronę Microsoft, aby wygenerować nowy link.
+usb.refuse.checksum-invalid|mt|d96a8c37|Suma kontrolna weryfikacji musi składać się z 64 znaków szesnastkowych (spacje i myślniki są dozwolone).
+usb.refuse.checksum-mismatch|mt|27dfcb21|Pobrany plik nie zgadza się z sumą kontrolną weryfikacji i został usunięty dla bezpieczeństwa. Spróbuj pobrać ponownie.
+usb.refuse.checksum-failed|mt|d758ed41|Instalator nie mógł zweryfikować pobranego pliku. Spróbuj pobrać ponownie.
+usb.refuse.disk-space-low|mt|2b2defbb|Brak wystarczającej ilości wolnego miejsca w folderze Pobrane na ten obraz ISO.
+usb.refuse.size-too-small|mt|930382c4|Plik pod tym linkiem jest zbyt mały, aby być obrazem ISO Windows 11.
+usb.refuse.size-too-large|mt|33527920|Plik pod tym linkiem jest większy niż oczekiwano dla obrazu ISO Windows 11.
+usb.refuse.redirect-invalid|mt|9ceb531c|Link pobierania przekierował na nieprawidłowy adres. Wygeneruj nowy link ze strony Microsoft.
+usb.refuse.redirect-limit|mt|3b9bcf8b|Link pobierania przekierował zbyt wiele razy. Wygeneruj nowy link ze strony Microsoft.
+usb.refuse.range-mismatch|mt|81559c25|Nie udało się wznowić częściowego pobierania. Spróbuj rozpocząć pobieranie od nowa.
+usb.refuse.http-error|mt|d9964833|Microsoft odrzucił lub nie mógł obsłużyć tego linku. Wygeneruj nowy link ze strony Microsoft.
+usb.refuse.network-error|mt|ee0228cf|Problem z siecią przerwał pobieranie. Sprawdź połączenie z internetem i spróbuj ponownie, aby wznowić.
+usb.refuse.download-incomplete|mt|4fdaa54e|Pobieranie zakończyło się przed pobraniem całego pliku. Spróbuj ponownie, aby wznowić.
+usb.refuse.download-dir-invalid|mt|347a950c|Instalator nie mógł uzyskać dostępu do folderu Pobrane.

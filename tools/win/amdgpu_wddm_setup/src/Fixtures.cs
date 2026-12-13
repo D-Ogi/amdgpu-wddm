@@ -21,6 +21,10 @@ namespace AmdgpuWddmSetup
         public string PreparedDir, PreparedProblem, PreparedVersion, PrepareDestination, PrepareFirmware, SupportSaved;
         // The turn of the Working screen's tips (SetupGuide.TipId): 1 draws the second tip, the name of Nagi.
         public int TipTurn;
+        // Non-BC-250 Welcome screen and Create Nagi Windows 11 USB fixtures.
+        public bool NonBc250;
+        public UsbSubState UsbState;
+        public bool UsbBuildOk = true;
     }
 
     public static class Fixtures
@@ -208,6 +212,14 @@ namespace AmdgpuWddmSetup
                 new Fixture { Name = "prepare-firmware", Flow = "prepare", RunKind = "prepare", Screen = Screen.Prepare, PrepareDestination = @"E:\amdgpu-wddm-offline", PrepareFirmware = @"E:\firmware" },
                 new Fixture { Name = "prepare-working", Flow = "prepare", RunKind = "prepare", Screen = Screen.Working, Events = RunEvents("copy", false, false, "prepare-offline") },
                 new Fixture { Name = "prepare-done", Flow = "prepare", RunKind = "prepare", Screen = Screen.Result, Events = RunEvents("finish", false, false, "prepare-offline"), Result = ResultJson("prepare-offline", "prepared", 0, "result.offline-prepared", false) },
+                // Non-BC-250 home PC welcome screen + Create Nagi Windows 11 USB wizard screens.
+                new Fixture { Name = "non-bc250-usb", Flow = "install", Screen = Screen.Welcome, NonBc250 = true },
+                new Fixture { Name = "usb-select", Flow = "usb", Screen = Screen.CreateUsb, UsbState = UsbSubState.Select },
+                new Fixture { Name = "usb-get-iso", Flow = "usb", Screen = Screen.CreateUsb, UsbState = UsbSubState.GetIso },
+                new Fixture { Name = "usb-downloading", Flow = "usb", Screen = Screen.CreateUsb, UsbState = UsbSubState.Downloading },
+                new Fixture { Name = "usb-confirm", Flow = "usb", Screen = Screen.CreateUsb, UsbState = UsbSubState.Confirm },
+                new Fixture { Name = "usb-progress", Flow = "usb", Screen = Screen.CreateUsb, UsbState = UsbSubState.Progress },
+                new Fixture { Name = "usb-done", Flow = "usb", Screen = Screen.CreateUsb, UsbState = UsbSubState.Done, UsbBuildOk = true },
             };
         }
     }

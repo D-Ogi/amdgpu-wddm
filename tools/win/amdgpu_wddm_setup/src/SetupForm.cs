@@ -14,12 +14,15 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
+using AmdgpuWddm;
 
 namespace AmdgpuWddmSetup
 {
-    public enum Screen { Welcome, Checking, Plan, Working, Restart, Result, Prepare }
+    public enum Screen { Welcome, Checking, Plan, Working, Restart, Result, Prepare, CreateUsb }
 
-    public sealed class SetupForm : Form
+    public enum UsbSubState { Select, GetIso, Downloading, Confirm, Progress, Done }
+
+    public sealed partial class SetupForm : Form
     {
         public const int DesignWidth = 1160, DesignHeight = 740, RailWidth = 220, GuideWidth = 300, ChromeHeight = 48, ButtonBarHeight = 76;
 
@@ -32,6 +35,7 @@ namespace AmdgpuWddmSetup
         // Only a render fixture sets this: whether this setup.exe has its own package beside it. null = ask the disk.
         bool? _ownPackagePresent;
         readonly bool _showNagi;
+        bool _isBc250 = true;
         bool _small;                    // the answer of the small-screen rule the frame in the window was built with
 
         public Screen Current { get; private set; }
@@ -114,6 +118,7 @@ namespace AmdgpuWddmSetup
             // On unless the control app's setting says 0 (Native.ShowNagi). A headless render asks nothing of this
             // PC's registry, so it takes the same default and --no-nagi draws the panel without her.
             _showNagi = smoke ? !args.NoNagi : Native.ShowNagi();
+            _isBc250 = smoke ? true : NagiUsbHost.HasBc250Hardware();
             Text = Strings.T("ui.window-title");
             SetWindowIcon();
             AutoScaleMode = AutoScaleMode.None;
@@ -131,6 +136,7 @@ namespace AmdgpuWddmSetup
             if (args.Mode == "repair") _flow = "repair";
             else if (args.Mode == "continue") _flow = "continue";
             else if (args.Mode == "prepare-offline") _flow = "prepare";
+            else if (args.Mode == "create-usb") _flow = "usb";
             if (!smoke)
             {
                 _timer = new Timer { Interval = 250 };
@@ -240,17 +246,27 @@ namespace AmdgpuWddmSetup
         {
             if (_flow == "continue") { RunInstall(); return; }
             if (_flow == "prepare") { _prepFromWelcome = false; Show(Screen.Prepare); return; }
+            if (_flow == "usb") { _usbFromWelcome = false; EnterCreateUsb(); return; }
             Show(Screen.Welcome);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             // The engine is never left running without its window: closing waits until it ends.
-            if (_client != null && !_client.Finished && e.CloseReason == CloseReason.UserClosing)
+            if (e.CloseReason == CloseReason.UserClosing)
             {
-                e.Cancel = true;
-                SetGuideNote(Strings.T("working.close-blocked"));
-                return;
+                if (_client != null && !_client.Finished)
+                {
+                    e.Cancel = true;
+                    SetGuideNote(Strings.T("working.close-blocked"));
+                    return;
+                }
+                if (_usbBuilding || _usbDownloading)
+                {
+                    e.Cancel = true;
+                    SetGuideNote(Strings.T("usb.progress.close-blocked"));
+                    return;
+                }
             }
             base.OnFormClosing(e);
         }
@@ -292,6 +308,7 @@ namespace AmdgpuWddmSetup
             if (disposing)
             {
                 Strings.LanguageChanged -= OnLanguageChanged;
+                DisposeUsb();
                 foreach (var t in new[] { _timer, _anim, _countdown })
                     if (t != null) { t.Stop(); t.Dispose(); }
                 _timer = _anim = _countdown = null;
@@ -485,14 +502,22 @@ namespace AmdgpuWddmSetup
         // step that is done, and the same mark on the step that still waits reads as "already finished".
         static readonly string[] StepGlyphs = { Icons.Welcome, Icons.Shield, Icons.Info, Icons.Download, Icons.Flag };
         static readonly string[] PrepareGlyphs = { Icons.Folder, Icons.Download, Icons.Flag };
+        static readonly string[] UsbGlyphs = { Icons.Download, Icons.Gear, Icons.Flag };
 
         void BuildRail()
         {
             ClearAndDispose(_rail);
             bool prepare = _flow == "prepare";
-            var steps = prepare ? new[] { "rail.folder", "rail.prepare", "rail.finish" } : new[] { "rail.welcome", "rail.check", "rail.plan", "rail.install", "rail.finish" };
-            var glyphs = prepare ? PrepareGlyphs : StepGlyphs;
-            var states = Rail.States(steps.Length, RailIndex(), Current == Screen.Result ? _view : null, _runKind);
+            bool usb = _flow == "usb";
+            var steps = prepare ? new[] { "rail.folder", "rail.prepare", "rail.finish" }
+                      : usb ? new[] { "rail.usb.setup", "rail.usb.create", "rail.finish" }
+                      : new[] { "rail.welcome", "rail.check", "rail.plan", "rail.install", "rail.finish" };
+            var glyphs = prepare ? PrepareGlyphs : usb ? UsbGlyphs : StepGlyphs;
+            ResultView railView = Current == Screen.Result ? _view
+                                : (usb && Current == Screen.CreateUsb && _usbState == UsbSubState.Done && !_usbBuildOk)
+                                    ? new ResultView { Kind = ViewKind.Problem }
+                                    : null;
+            var states = Rail.States(steps.Length, RailIndex(), railView, _runKind);
             var stack = Ui.Stack(Theme.S(RailWidth));
             stack.Location = new Point(0, _rail.Padding.Top);
             for (int i = 0; i < steps.Length; i++)
@@ -508,6 +533,8 @@ namespace AmdgpuWddmSetup
         {
             if (_flow == "prepare")
                 switch (Current) { case Screen.Prepare: return 0; case Screen.Working: return 1; default: return 2; }
+            if (_flow == "usb")
+                switch (_usbState) { case UsbSubState.Progress: return 1; case UsbSubState.Done: return 2; default: return 0; }
             switch (Current)
             {
                 case Screen.Welcome: return 0;
@@ -585,6 +612,7 @@ namespace AmdgpuWddmSetup
             _noteRow = _waitingRow = null;
             _cancel = null;
             _checkCard = null;
+            ClearUsbUiRefs();
             _centreContent = false;
             // Every control of the screen that leaves is disposed below, the countdown's line among them: its timer
             // stops here, and BuildRestart starts a new one when the restart screen is built again.
@@ -609,6 +637,7 @@ namespace AmdgpuWddmSetup
                 case Screen.Restart: BuildRestart(); break;
                 case Screen.Result: BuildResult(); break;
                 case Screen.Prepare: BuildPrepare(); break;
+                case Screen.CreateUsb: BuildCreateUsb(); break;
             }
             if (strip != null && strip.Parent == null) strip.Dispose();
             // The space below the screen is the last control's bottom margin: a spacer panel after a label took the
@@ -726,6 +755,12 @@ namespace AmdgpuWddmSetup
         void BuildWelcome()
         {
             bool repair = _flow == "repair";
+            bool ownMissing = _ownPackagePresent.HasValue ? !_ownPackagePresent.Value : !HasPackage(_ownPackage);
+            if (!repair && !_isBc250)
+            {
+                BuildWelcomeNonBc250(ownMissing);
+                return;
+            }
             Title(Strings.T(repair ? "welcome.repair.title" : "welcome.title"));
             var version = PackageVersion(_ownPackage);
             if (version != null) Status(Strings.T("welcome.version", version), StatusLine.State.Info);
@@ -735,7 +770,6 @@ namespace AmdgpuWddmSetup
             // zip viewer. Say so in words instead of letting the install run fail on a missing script.
             // A prepared folder brings its own files, so the sentence appears only while the package beside setup.exe
             // is the chosen source; otherwise it would contradict a valid folder and an enabled check button.
-            bool ownMissing = _ownPackagePresent.HasValue ? !_ownPackagePresent.Value : !HasPackage(_ownPackage);
             if (ownMissing && !_usePrepared) Line(Icons.Warning, Theme.Warn, Strings.T("welcome.files-missing"), Theme.Warn);
             // The hero promises: what the release brings, in three lines a reader takes in at a glance.
             Line(Icons.Chip, Theme.Teal, Strings.T("welcome.promise.driver"));
@@ -776,8 +810,12 @@ namespace AmdgpuWddmSetup
             own.CheckedChanged += (s, e) => { if (own.Checked && _usePrepared) { _usePrepared = false; _package = _ownPackage; ShowSoon(Screen.Welcome); } };
             prepared.CheckedChanged += (s, e) => { if (prepared.Checked && !_usePrepared) { _usePrepared = true; _package = _preparedProblem == null && _preparedDir != null ? _preparedDir : _ownPackage; ShowSoon(Screen.Welcome); } };
 
-            // Preparing a folder for another PC copies this package, so it needs the files too.
-            if (!repair && !ownMissing) _content.Controls.Add(Ui.Quiet(Strings.T("welcome.prepare-link"), Icons.Folder, (s, e) => { _prepFromWelcome = true; _flow = "prepare"; Show(Screen.Prepare); }));
+            // Preparing a folder for another PC or creating a bootable Windows 11 USB copies this package, so both need the files too.
+            if (!repair && !ownMissing)
+            {
+                _content.Controls.Add(Ui.Quiet(Strings.T("welcome.usb-link"), Icons.Download, (s, e) => { _usbFromWelcome = true; _flow = "usb"; EnterCreateUsb(); }));
+                _content.Controls.Add(Ui.Quiet(Strings.T("welcome.prepare-link"), Icons.Folder, (s, e) => { _prepFromWelcome = true; _flow = "prepare"; Show(Screen.Prepare); }));
+            }
 
             var check = AddButton("welcome.check", (s, e) => RunPlan(), true, true);
             check.Enabled = _usePrepared ? (_preparedDir != null && _preparedProblem == null) : !ownMissing;
@@ -1316,6 +1354,8 @@ namespace AmdgpuWddmSetup
             // it carries no chevron even when it is the default.
             if (v.OfferRepair) AddButton("result.repair", (s, e) => { _flow = "repair"; RunPlan(); }, repairFirst, true);
             if (v.OfferRetry) AddButton("result.retry", (s, e) => { if (_flow == "prepare") Show(Screen.Prepare); else RunPlan(); }, retryFirst, true);
+            if (v.FailedChecks.Contains("gpu.missing") && _flow != "repair" && _flow != "prepare" && HasPackage(_ownPackage))
+                AddButton("usb.welcome.cta", (s, e) => { _usbFromWelcome = true; _flow = "usb"; EnterCreateUsb(); }, false, true);
             CancelButton = AddButton("ui.close", (s, e) => Close(), !repairFirst && !retryFirst);
             if (v.Kind != ViewKind.Success || _flow == "prepare") AddButton("result.save-support", (s, e) => SaveSupport());
         }
@@ -1570,6 +1610,11 @@ namespace AmdgpuWddmSetup
                     else if (_view != null && _view.Kind == ViewKind.Success && _result != null && _result.Outcome == "verified") causes.Add(SetupCause.UpgradeDone);
                     else causes.Add(SetupCause.PageTip);
                     break;
+                case Screen.CreateUsb:
+                    if (_usbState == UsbSubState.Downloading || _usbState == UsbSubState.Progress) causes.Add(SetupCause.WorkInProgress);
+                    else if (_usbState == UsbSubState.Done) causes.Add(_usbBuildOk ? SetupCause.UpgradeDone : SetupCause.InstallStopped);
+                    else causes.Add(SetupCause.Welcome);
+                    break;
             }
             var cause = SetupGuide.Pick(causes);
             // On a small screen there is no panel to fill: the cause is still picked and kept, so that a move to a
@@ -1578,7 +1623,20 @@ namespace AmdgpuWddmSetup
             // The words first, then the picture: the tip's height decides how much room is left for her.
             // The checks take less than a minute; an installation can take minutes. The guide says the same as the page.
             if (_guideBubble != null)
-                _guideBubble.Say(GuideText(cause == SetupCause.Welcome && _flow == "prepare" ? "guide.prepare" : cause == SetupCause.WorkInProgress && Current == Screen.Checking ? "guide.checking" : SetupGuide.TipId(cause, Current == Screen.Working ? _tipTurn : 0)));
+            {
+                string tipId;
+                if (Current == Screen.CreateUsb)
+                {
+                    tipId = _usbState == UsbSubState.Downloading || _usbState == UsbSubState.Progress ? "guide.usb-working"
+                          : _usbState == UsbSubState.Done ? (_usbBuildOk ? "guide.usb-done" : "guide.install-stopped")
+                          : "guide.usb";
+                }
+                else if (Current == Screen.Welcome && !_isBc250 && _flow == "install") tipId = "guide.usb";
+                else if (cause == SetupCause.Welcome && _flow == "prepare") tipId = "guide.prepare";
+                else if (cause == SetupCause.WorkInProgress && Current == Screen.Checking) tipId = "guide.checking";
+                else tipId = SetupGuide.TipId(cause, Current == Screen.Working ? _tipTurn : 0);
+                _guideBubble.Say(GuideText(tipId));
+            }
             ShowGuideArt(cause);
             GuideCause = cause;
         }
@@ -1617,7 +1675,7 @@ namespace AmdgpuWddmSetup
             if (_guideArt == null || _guideCard == null) return;
             // Never wider than the card's inner width: the slot of the two lowest scales was 4 to 5 px wider than the
             // panel it sits in and its right edge was clipped.
-            int box = Math.Min(_guideInner, SetupGuide.ArtBox(Theme.Scale, Current == Screen.Welcome || Current == Screen.Prepare));
+            int box = Math.Min(_guideInner, SetupGuide.ArtBox(Theme.Scale, Current == Screen.Welcome || Current == Screen.Prepare || (Current == Screen.CreateUsb && _usbState == UsbSubState.Select)));
             int size = SetupGuide.ArtSize(Theme.Scale);
             var expression = SetupGuide.Expression(cause);
             var img = _showNagi && NagiArt.Has(expression, size) ? NagiArt.Load(expression, size) : null;
@@ -1873,6 +1931,7 @@ namespace AmdgpuWddmSetup
         public void ShowFixture(Fixture f)
         {
             _flow = f.Flow;
+            _isBc250 = !f.NonBc250;
             _runKind = f.RunKind;
             _usePrepared = f.PreparedDir != null;
             _preparedDir = f.PreparedDir;
@@ -1902,6 +1961,7 @@ namespace AmdgpuWddmSetup
                 _view = ResultView.For(_result, _active);
             }
             else if (f.NoResult) { _result = null; _view = ResultView.For(null, _active); }
+            if (f.Screen == Screen.CreateUsb) LoadUsbFixture(f);
             Show(f.Screen);
         }
 
@@ -2169,7 +2229,7 @@ namespace AmdgpuWddmSetup
             var first = reachable.OrderBy(TabPath, StringComparer.Ordinal).FirstOrDefault();
             if (first != null && Inside(_chrome, first) && reachable.Any(c => !Inside(_chrome, c)))
                 problems.Add(Current + ": the first control in the tab order is in the title bar (" + Describe(first) + ")");
-            bool working = Current == Screen.Working || Current == Screen.Checking;
+            bool working = Current == Screen.Working || Current == Screen.Checking || (Current == Screen.CreateUsb && _usbState == UsbSubState.Progress);
             if (!working && AcceptButton == null) problems.Add(Current + ": no default button for Enter");
             if (!working && CancelButton == null) problems.Add(Current + ": no button for Escape");
             return problems;

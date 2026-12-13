@@ -22,7 +22,7 @@ New-Item -ItemType Directory -Force $tmpDir | Out-Null
 $tool = Resolve-Bc250Toolchain $VsInstall 'x64'
 $csc = Join-Path $tool.VsInstall 'MSBuild\Current\Bin\Roslyn\csc.exe'
 $fx = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
-$refs = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Security.dll', 'System.Xml.dll') |
+$refs = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Security.dll', 'System.Xml.dll', 'System.Management.dll', 'System.Web.Extensions.dll') |
     ForEach-Object { "/reference:$fx\$_" }
 
 $testExe = Join-Path $Out 'NagiUsbTests.exe'
@@ -30,6 +30,8 @@ $testExe = Join-Path $Out 'NagiUsbTests.exe'
     "/out:$testExe" `
     (Join-Path $repo 'tools\release\installer\EfiStage.cs') `
     (Join-Path $nagiDir 'NagiUsb.cs') `
+    (Join-Path $nagiDir 'NagiUsbHost.cs') `
+    (Join-Path $nagiDir 'NagiUsbIsoAcquire.cs') `
     (Join-Path $here 'NagiUsbTests.cs')
 if ($LASTEXITCODE -ne 0) { throw "NagiUsbTests.exe compile failed ($LASTEXITCODE)" }
 

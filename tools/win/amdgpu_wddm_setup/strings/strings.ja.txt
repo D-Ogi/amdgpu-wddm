@@ -389,3 +389,131 @@ result.restart-efi-revert.body|mt|b120237c|Windows のテスト モードを代�
 result.efi-stage-failed.title|mt|a27982ab|Nagi EFI を設定できませんでした
 result.efi-stage-failed.body|mt|7a833e81|セットアップは Nagi EFI またはセキュリティ ポリシーをシステム パーティションに書き込めませんでした。選択したディスクにアクセス可能な EFI システム パーティションがあるか確認するか、Nagi EFI をオフにして Windows のテスト モードを使用してください。
 efi.boot-order.reminder|mt|a25f2713|UEFI 起動順序: 内蔵 NVMe では BC-250 EFI Stage が自動的に先頭へ設定されます。リムーバブル USB ドライブでは、一部のボードがコールド リスタート時に USB の起動順序をリセットするため、一時的な F11 ではなく BIOS 設定で BC-250 EFI Stage またはその USB ドライブを Boot Option #1 に設定してください。
+
+# ---- Create Nagi Windows 11 USB & non-BC-250 flow ----
+rail.usb.setup|mt|7f2d9d2d|USB 準備
+rail.usb.create|mt|64e0509b|USB 作成
+guide.usb|mt|c857311f|公式の Windows 11 ISO と USB ドライブを選択してください。選択した USB ドライブのみが消去されます。
+guide.usb-working|mt|1fe2550e|Windows 11 USB を作成しています。この PC の電源を切らず、USB ドライブを接続したままにしてください。
+guide.usb-done|mt|5981f527|Nagi Windows 11 USB の準備ができました。BC-250 に接続し、起動時に F11 を押してください。
+welcome.usb-link|mt|ef49e615|Nagi Windows 11 USB を作成...
+welcome.non-bc250.title|mt|d483ca04|BC-250 用の Nagi Windows 11 USB を作成
+welcome.non-bc250.notice|mt|f2b184b6|この PC には ASRock BC-250 グラフィックスチップが見つかりませんでした。ここにドライバーをインストールすることはできませんが、BC-250 用の起動可能な Windows 11 USB インストーラーを作成できます。
+welcome.non-bc250.promise.usb|mt|7524e11e|ASRock BC-250 用の起動可能な Windows 11 USB メモリを作成します。
+welcome.non-bc250.promise.efi|mt|a88d6b8e|Nagi 起動サポート、セキュリティポリシー、グラフィックスドライバーを含みます。
+welcome.non-bc250.promise.safe|mt|95b7978a|この PC の内容は変更しません。選択した USB ドライブのみを消去します。
+usb.welcome.cta|mt|f988da3d|Nagi Windows 11 USB を作成
+usb.title|mt|f988da3d|Nagi Windows 11 USB を作成
+usb.policy|mt|e6f11da6|Windows 11 Pro、Enterprise、Education、Pro for Workstations、または IoT Enterprise (24H2 以降) が必要です。Windows 11 Home は非対応です。
+usb.iso.card.title|mt|efca291b|Windows 11 ISO イメージ
+usb.iso.btn.browse|mt|9f80c34c|ISO ファイルを選択...
+usb.iso.btn.get|mt|67982792|公式 Windows 11 ISO を入手...
+usb.iso.idle|mt|09841c9c|既存の Windows 11 ISO ファイルを選択するか、Microsoft から公式版を入手してください。
+usb.iso.checking|mt|16402837|Windows 11 ISO ファイルと起動の信頼性を確認しています...
+usb.iso.ready|mt|63d4f580|準備完了: {0} 個の対応エディションが見つかりました ({1})。
+usb.iso.skipped-home|mt|10a7c5a3|{0} 個の非対応エディション (Home など) はスキップされます。
+usb.browse.title|mt|b3cfbb45|Windows 11 ISO イメージを選択
+usb.browse.filter|mt|90cb6d35|ISO イメージ (*.iso)|*.iso
+usb.drive.card.title|mt|4eb59457|書き込み先 USB ドライブ
+usb.drive.none|mt|44139c5f|リムーバブル USB ドライブが見つかりません
+usb.drive.btn.refresh|mt|8609b0ea|USB ドライブを更新
+usb.drive.hint|mt|76498e35|12 GB 以上の USB フラッシュドライブを接続し、USB ドライブを更新を選択してください。
+usb.preflight.ready|mt|81ef07a0|USB を作成する準備ができました ({0} GB FAT32 起動パーティション)。
+usb.preflight.need-iso|mt|3e62208c|準備状況を確認するため、上で Windows 11 ISO を選択またはダウンロードしてください。
+usb.btn.continue|mt|31fbef16|次へ
+usb.getiso.title|mt|199176ba|公式 Windows 11 ISO を入手
+usb.getiso.intro|mt|7fa1c013|Microsoft から公式の Windows 11 ディスクイメージを直接ダウンロードし、Nagi Setup で自動検出するか、コピーしたリンクを下に貼り付けてください。
+usb.getiso.browser.title|mt|5a8dc8b7|方法 1: ブラウザーでダウンロード (推奨)
+usb.getiso.browser.step1|mt|d3b5417b|1. ブラウザーで Microsoft 公式の Windows 11 ダウンロードページを開きます。
+usb.getiso.browser.step2|mt|db2cd656|2. Windows 11 ディスクイメージ (ISO) をダウンロードする で Windows 11 と言語を選択します。
+usb.getiso.browser.step3|mt|23e4afd4|3. 64 ビット版のダウンロードを開始します。Nagi Setup がダウンロードフォルダーを監視し、完了すると自動的に選択します。
+usb.getiso.browser.btn|mt|cf861d30|Microsoft ダウンロードページを開く
+usb.getiso.browser.open-failed|mt|1dbcd6e2|ブラウザーを自動で開けませんでした。ブラウザーで microsoft.com/software-download/windows11 を開き、64 ビット版 ISO をダウンロードフォルダーに保存してください。
+usb.getiso.watch.waiting|mt|0b47b919|完了した Windows 11 ISO が保存されるのをダウンロードフォルダーで待っています...
+usb.getiso.watch.in-progress|mt|22f05c5d|ダウンロードフォルダーでダウンロードが進行中です。完了を待っています...
+usb.getiso.link.title|mt|56697178|方法 2: コピーした Microsoft のリンクからダウンロード
+usb.getiso.link.hint|mt|85e91833|Microsoft のページから 64 ビット版の直接ダウンロードリンクをコピーした場合は下に貼り付けてください。ダウンロードフォルダーに保存し、中断しても再開できます。
+usb.getiso.link.url-label|mt|d80f18e1|Microsoft ISO ダウンロードリンク
+usb.getiso.link.checksum-label|mt|813e274c|任意の検証チェックサム (省略する場合は空欄)
+usb.getiso.link.btn|mt|9b80ed77|ISO をダウンロード
+usb.download.title|mt|68e56a5a|Windows 11 ISO をダウンロード中
+usb.download.body|mt|fba9db2f|Microsoft からダウンロードフォルダーへ保存しています。キャンセルして同じリンクで後から再開できます。
+usb.download.status.title|mt|984b84c2|ダウンロードの進行状況
+usb.download.connecting|mt|f6cf571c|Microsoft に接続しています...
+usb.download.progress|mt|a47af1c9|{0} GB / {1} GB ({2}%) - {3} MB/s
+usb.download.verifying|mt|3dc4c82e|ダウンロードしたファイルの整合性を確認しています...
+usb.download.cancel|mt|de5b23e6|ダウンロードをキャンセル
+usb.download.cancelled|mt|319f7274|ダウンロードを一時停止しました。同じリンクでもう一度開始すると続きから再開できます。
+usb.confirm.title|mt|a0defba0|この USB ドライブの消去を確認
+usb.confirm.warning|mt|85056aca|選択した USB ドライブ内のすべてのファイルが完全に消去されます。内蔵ドライブは変更されません。
+usb.confirm.summary.title|mt|d64c7c06|USB の概要
+usb.confirm.drive|mt|87aebb96|消去する USB ドライブ: {0}
+usb.confirm.iso|mt|aa19f055|Windows 11 ISO: {0}
+usb.confirm.plan|mt|c80d1149|{0} GB の FAT32 起動パーティションを作成し、{1} 個の対応エディション ({2})、Nagi 起動ファイル、グラフィックスドライバーを配置します。
+usb.confirm.ack|mt|5de1e554|{0} 上のすべてのデータが完全に消去されることを理解しました。
+usb.confirm.go|mt|65e7e645|消去して USB を作成
+usb.progress.title|mt|96a13754|Nagi Windows 11 USB を作成中
+usb.progress.body|mt|c6d84b06|しばらくお待ちください。USB ドライブを抜いたり PC の電源を切ったりしないでください。
+usb.progress.steps.title|mt|1de3df70|手順
+usb.progress.close-blocked|mt|f9d01fb6|USB の作成が進行中です。完了するまでこのウィンドウを閉じないでください。
+usb.step.verify|mt|e94637f4|USB ドライブとセットアップファイルを確認中
+usb.step.format|mt|a8590045|USB ドライブをフォーマット中
+usb.step.copy-iso|mt|3f55b78d|Windows 11 ファイルをコピー中
+usb.step.split-image|mt|59a667d7|Windows インストールイメージを準備中
+usb.step.stage-efi|mt|d2fc2570|Nagi 起動ファイルとセキュリティファイルを追加中
+usb.step.stage-driver|mt|02ac6a82|Nagi グラフィックスドライバーパッケージを追加中
+usb.done.title|mt|173e9dd2|Nagi Windows 11 USB の準備が完了しました
+usb.done.body|mt|e7dbbc81|準備ができたら USB ドライブを安全に取り外し、ASRock BC-250 に Windows 11 をインストールしてください:
+usb.done.steps.title|mt|9a07f125|BC-250 での次の手順
+usb.done.step1|mt|bfbc906c|1. この USB ドライブを ASRock BC-250 に接続して電源を入れます。
+usb.done.step2|mt|4ef5393b|2. 起動時に F11 を押し、起動メニューからこの USB ドライブを選択します。
+usb.done.step3|mt|afceaada|3. 画面の指示に従って内蔵ドライブと Windows 11 エディションを選択します。Windows の設定が終わると、Nagi Setup が自動的にグラフィックスドライバーをインストールします。
+usb.done.another|mt|d678e43a|別の USB を作成
+usb.failed.title|mt|4aa429c6|USB ドライブを作成できませんでした
+usb.failed.hint|mt|cf8a4a09|USB ドライブの接続を確認してから、もう一度お試しください。
+usb.copy.direct|mt|c101e598|直接コピー
+usb.copy.split-wim|mt|597ff59c|分割イメージ
+usb.copy.split-esd|mt|8d67bf5f|変換して分割
+usb.copy.pre-split|mt|5a8c3ea9|分割済みイメージ
+usb.copy.unknown|mt|3614a542|標準コピー
+usb.refuse.unknown|mt|96cd571d|選択した ISO ファイル、USB ドライブ、セットアップファイルを確認してから、もう一度お試しください。
+usb.refuse.disk-missing|mt|6ff1b33b|有効な書き込み先 USB ドライブが選択されていません。
+usb.refuse.disk-system|mt|c216d2d3|選択されたドライブはシステムディスクのため消去できません。
+usb.refuse.disk-not-usb|mt|dee94a95|リムーバブル USB ドライブのみ使用できます。内蔵ドライブは消去できません。
+usb.refuse.disk-offline|mt|382acdf5|選択された USB ドライブがオフラインです。続行する前にオンラインにしてください。
+usb.refuse.disk-readonly|mt|290fea25|選択された USB ドライブは読み取り専用です。
+usb.refuse.disk-too-small|mt|bc40962b|選択された USB ドライブは 12 GB 未満です。
+usb.refuse.disk-too-large|mt|703766db|選択された USB ドライブは 128 GB の安全上限を超えています。
+usb.refuse.disk-toctou|mt|9b4b69ff|消去開始前に選択された USB ドライブが変更されました。一覧を更新してやり直してください。
+usb.refuse.efi-kit-missing|mt|01cc72ec|このリリースパッケージに Nagi 起動ステージファイルが含まれていません。
+usb.refuse.efi-dbx-invalid|mt|80dde822|Secure Boot 失効データベースファイルが見つからないか無効です。
+usb.refuse.efi-db-invalid|mt|42cbac3c|Secure Boot 信頼データベースに有効な証明書が含まれていません。
+usb.refuse.efi-cks-missing|mt|e3f6b4bb|このリリースパッケージに署名済みカーネルポリシーファイルが含まれていません。
+usb.refuse.iso-missing|mt|a3e2626f|先に有効な Windows 11 ISO ファイルを選択してください。
+usb.refuse.iso-bootloader-untrusted|mt|fe413790|Windows 11 ISO の起動ローダーが署名または Secure Boot 信頼検証に合格しませんでした。
+usb.refuse.iso-no-supported-edition|mt|4c97ee83|この ISO には対応する Windows 11 24H2 以降のエディション (Pro、Enterprise、Education、Pro for Workstations、IoT Enterprise) が含まれていません。Home エディションは非対応です。
+usb.refuse.iso-image-invalid|mt|31f8eb04|この Windows 11 ISO には読み取り可能な Windows インストールイメージが含まれていません。
+usb.refuse.temp-space|mt|ff388487|Windows インストールイメージを準備するための一時フォルダーの空き容量が不足しています。
+usb.refuse.winpe-missing|mt|51877fd2|このリリースパッケージに USB 展開ヘルパーが含まれていません。
+usb.refuse.url-empty|mt|19255a03|先に Microsoft の Windows 11 ISO 直接ダウンロードリンクを貼り付けてください。
+usb.refuse.url-invalid|mt|22460246|このリンクは有効な Web アドレスではありません。Microsoft のページから 64 ビット版の完全なリンクをコピーしてください。
+usb.refuse.url-not-https|mt|5d7c1e68|Microsoft の安全な HTTPS リンクのみ使用できます。
+usb.refuse.url-userinfo|mt|8df15b08|この形式のリンクは使用できません。Microsoft のページから通常のダウンロードリンクをコピーしてください。
+usb.refuse.url-fragment|mt|34e3f662|リンク末尾のセクションアンカーを削除してやり直してください。
+usb.refuse.url-port|mt|a6a777b3|標準の Microsoft HTTPS ダウンロードリンクのみ使用できます。
+usb.refuse.url-host-not-allowed|mt|16b9a0ab|Microsoft 公式のダウンロードリンクのみ使用できます。上の Microsoft のページを開いてリンクを取得してください。
+usb.refuse.url-not-iso|mt|035f0c88|このリンクは Windows 11 ISO ファイルを指していません。
+usb.refuse.url-expired|mt|a5d28a26|この Microsoft ダウンロードリンクは有効期限切れです。Microsoft のページを開いて新しいリンクを作成してください。
+usb.refuse.checksum-invalid|mt|d96a8c37|検証チェックサムは 64 文字の 16 進数である必要があります (空白とハイフンは使用できます)。
+usb.refuse.checksum-mismatch|mt|27dfcb21|ダウンロードしたファイルが検証チェックサムと一致しなかったため、安全のため削除しました。もう一度ダウンロードしてください。
+usb.refuse.checksum-failed|mt|d758ed41|ダウンロードしたファイルを検証できませんでした。もう一度ダウンロードしてください。
+usb.refuse.disk-space-low|mt|2b2defbb|この ISO イメージを保存するための空き容量がダウンロードフォルダーに不足しています。
+usb.refuse.size-too-small|mt|930382c4|このリンクのファイルは Windows 11 ISO イメージとしては小さすぎます。
+usb.refuse.size-too-large|mt|33527920|このリンクのファイルは Windows 11 ISO イメージの想定サイズを超えています。
+usb.refuse.redirect-invalid|mt|9ceb531c|ダウンロードリンクが無効なアドレスにリダイレクトされました。Microsoft で新しいリンクを作成してください。
+usb.refuse.redirect-limit|mt|3b9bcf8b|ダウンロードリンクのリダイレクト回数が多すぎます。Microsoft で新しいリンクを作成してください。
+usb.refuse.range-mismatch|mt|81559c25|途中までのダウンロードを正しく再開できませんでした。最初からダウンロードし直してください。
+usb.refuse.http-error|mt|d9964833|Microsoft がこのリンクを拒否したか提供できませんでした。Microsoft のページで新しいリンクを作成してください。
+usb.refuse.network-error|mt|ee0228cf|ネットワークの問題でダウンロードが中断されました。インターネット接続を確認し、もう一度試して再開してください。
+usb.refuse.download-incomplete|mt|4fdaa54e|ファイル全体が届く前にダウンロードが終了しました。もう一度試して再開してください。
+usb.refuse.download-dir-invalid|mt|347a950c|ダウンロードフォルダーにアクセスできませんでした。

@@ -108,7 +108,8 @@ $pure += 'SelfUpdate.cs' | ForEach-Object { Join-Path $here "src\$_" }
 $routeSwitch = Join-Path $repo 'tools\release\installer\RouteSwitch.cs'
 $efiStageLib = Join-Path $repo 'tools\release\installer\EfiStage.cs'
 $nagiUsbLib = Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs'
-$pure += $routeSwitch, $efiStageLib, $nagiUsbLib
+$nagiUsbHostLib = Join-Path $repo 'tools\win\nagi-usb\NagiUsbHost.cs'
+$pure += $routeSwitch, $efiStageLib, $nagiUsbLib, $nagiUsbHostLib
 
 # Build the capability fixture from the actual provider and shipping shim tables, without adapter access.
 $providerOut = Join-Path $obj 'board-provider'
@@ -282,7 +283,7 @@ if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "application ico
 $resources += "/resource:$icon,nagi.ico"
 $csFlavour = @(if ($Lab) { '/define:AMDGPU_WDDM_LAB_FLAVOUR' })
 # One list of sources for both compiles: this one and, in a release build, the lab twin below.
-$appSources = @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) + $routeSwitch + $efiStageLib + $nagiUsbLib
+$appSources = @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) + $routeSwitch + $efiStageLib + $nagiUsbLib + $nagiUsbHostLib
 # /debug:portable: the application ships, so it gets a portable PDB, which the release archives beside the
 # candidate and the manifest names by the GUID of the exe's own debug directory. csc has no /PDBALTPATH, and it
 # records the full path of the PDB even when it is given a relative name. /pathmap replaces the output directory with

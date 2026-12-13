@@ -4,6 +4,7 @@
 //   amdgpu_wddm_setup.exe --continue          after a restart (RunOnce): the engine continues at once
 //   amdgpu_wddm_setup.exe --repair            from the control app's Help (Release\RepairSetup): repair
 //   amdgpu_wddm_setup.exe --prepare-offline   prepare a folder for a PC without internet (no administrator needed)
+//   amdgpu_wddm_setup.exe --create-usb        open directly into Create Nagi Windows 11 USB wizard (works on any PC)
 //   amdgpu_wddm_setup.exe --apply <dir> [--wait-pid <n>]
 //                                             from the control app's update check (docs/design/self-update.md): install
 //                                             the checked update in <dir> after process <n> has ended (ApplyUpdate.cs)
@@ -57,6 +58,8 @@ namespace AmdgpuWddmSetup
         public string PayloadPackage;
         // The event of the copy that started this one as administrator (--loading-handover); null when none did.
         public string Handover;
+        // The invoking user's Downloads folder forwarded across UAC elevation (--user-downloads); null when not passed.
+        public string UserDownloads;
         public const string HandoverPrefix = "amdgpu-wddm-setup-loading-";
         public bool DryRun, ApplySystemTuning;
         // The two shortcut options of the plan screen, both on unless a switch states otherwise.
@@ -127,6 +130,11 @@ namespace AmdgpuWddmSetup
                     case "--continue": a.SetMode("continue"); break;
                     case "--repair": a.SetMode("repair"); break;
                     case "--prepare-offline": a.SetMode("prepare-offline"); break;
+                    case "--create-usb": a.SetMode("create-usb"); break;
+                    case "--user-downloads":
+                        a.UserDownloads = next();
+                        if (a.UserDownloads == null || !System.IO.Path.IsPathRooted(a.UserDownloads)) a.Error = "--user-downloads needs the full path of a folder";
+                        break;
                     case "--apply":
                         a.SetMode("apply");
                         a.UpdateDir = next();
@@ -214,6 +222,7 @@ namespace AmdgpuWddmSetup
             if (a.Error == null && a.HighContrast && a.Mode != "smoke-render") a.Error = "--high-contrast only with --smoke-render";
             if (a.Error == null && a.WorkWidth > 0 && a.Mode != "smoke-render") a.Error = "--work-area only with --smoke-render";
             if (a.Error == null && a.Handover != null && a.Headless) a.Error = "--loading-handover only with a window";
+            if (a.Error == null && a.UserDownloads != null && a.Headless) a.Error = "--user-downloads only with a window";
             if (a.Error == null && a.WaitPid > 0 && a.Mode != "apply") a.Error = "--wait-pid only with --apply";
             if (a.Error == null && a.Mode == "apply" && (a.DryRun || a.Handover != null)) a.Error = "--apply takes no --dry-run and no --loading-handover";
             return a;

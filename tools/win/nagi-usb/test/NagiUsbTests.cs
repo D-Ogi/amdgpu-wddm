@@ -3,11 +3,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading;
 using System.Xml;
 using AmdgpuWddm;
 
@@ -509,8 +512,400 @@ static class NagiUsbTests
         TestEditionPolicy();
         TestEslAndBootloaderTrust(tmpDir, realKitDir);
         TestPlannerAndConfigs(tmpDir);
+        TestHostHelpers(tmpDir);
+        TestIsoUrlAndChecksumValidation();
+        TestIsoDownloadsWatcher(tmpDir);
+        TestResumableIsoDownloader(tmpDir);
 
         Console.WriteLine("NagiUsbTests: " + _passed + " passed, " + _failed + " failed");
         return _failed == 0 ? 0 : 1;
+    }
+
+    static void TestHostHelpers(string tmpDir)
+    {
+        // 1. Win32 quoting
+        Check(NagiUsbHost.QuoteWin32Arg("") == "\"\"", "host: QuoteWin32Arg empty");
+        Check(NagiUsbHost.QuoteWin32Arg(@"C:\dir\") == "\"C:\\dir\\\\\"", "host: QuoteWin32Arg trailing backslash");
+        Check(NagiUsbHost.QuoteWin32Arg("a\"b\\") == "\"a\\\"b\\\\\"", "host: QuoteWin32Arg embedded quote");
+
+        // 2. Progress line parsing
+        int pct;
+        string stage;
+        Check(NagiUsbHost.ParseProgressLine("NAGI-PROGRESS:55:split-image", out pct, out stage) && pct == 55 && stage == "split-image",
+            "host: ParseProgressLine parses valid marker");
+        Check(NagiUsbHost.ParseProgressLine("  NAGI-PROGRESS:100:done  ", out pct, out stage) && pct == 100 && stage == "done",
+            "host: ParseProgressLine trims whitespace");
+        Check(!NagiUsbHost.ParseProgressLine("Copying ISO files...", out pct, out stage),
+            "host: ParseProgressLine ignores non-progress text");
+
+        // 3. FilterRemovableUsbDrives skips fixed/system/boot/OS/<8GiB disks
+        var nvme = MakeUsb(0, 512UL); nvme.BusType = "NVMe";
+        var osUsb = MakeUsb(1, 64UL); osUsb.IsOsDisk = true;
+        var sysUsb = MakeUsb(2, 64UL); sysUsb.IsSystem = true;
+        var tinyUsb = MakeUsb(3, 4UL);
+        var okUsb = MakeUsb(4, 32UL);
+        var filtered = NagiUsbHost.FilterRemovableUsbDrives(new List<NagiUsbDiskInfo> { nvme, osUsb, sysUsb, tinyUsb, okUsb });
+        Check(filtered.Count == 1 && filtered[0].DiskNumber == 4,
+            "host: FilterRemovableUsbDrives keeps only safe >= 8 GiB non-OS USB disks");
+
+        // 4. SFX unpacked layout staging resolution: Payload.Extract() returns <unpackedRoot>\files,
+        // while setup.exe sits in <unpackedRoot>\setup.exe alongside files\.
+        string sfxRoot = Path.Combine(tmpDir, "sfx-unpacked");
+        string sfxFiles = Path.Combine(sfxRoot, "files");
+        string sfxEfi = Path.Combine(sfxFiles, "payload", "efi");
+        string sfxUsb = Path.Combine(sfxFiles, "payload", "control", "nagi-usb");
+        Directory.CreateDirectory(sfxEfi);
+        Directory.CreateDirectory(sfxUsb);
+        File.WriteAllBytes(Path.Combine(sfxRoot, "setup.exe"), Encoding.ASCII.GetBytes("MZ"));
+        File.WriteAllText(Path.Combine(sfxFiles, "manifest.json"), "{\"version\":\"0.7.216\"}");
+        File.WriteAllBytes(Path.Combine(sfxEfi, "bc250-stage.efi"), Encoding.ASCII.GetBytes("STAGE"));
+        File.WriteAllBytes(Path.Combine(sfxUsb, "nagi-winpe.exe"), Encoding.ASCII.GetBytes("WINPE"));
+        File.WriteAllText(Path.Combine(sfxUsb, "New-NagiUsb.ps1"), "# builder");
+
+        var assets = NagiUsbHost.ResolveAssets(sfxRoot, sfxFiles, Path.Combine(sfxRoot, "setup.exe"));
+        Check(string.Equals(assets.PackageDir, sfxRoot, StringComparison.OrdinalIgnoreCase),
+            "host: ResolveAssets resolves <unpackedRoot> containing setup.exe + files\\ (" + (assets.PackageDir ?? "null") + ")");
+        Check(string.Equals(assets.EfiKitDir, sfxEfi, StringComparison.OrdinalIgnoreCase),
+            "host: ResolveAssets resolves files\\payload\\efi");
+        Check(string.Equals(assets.WinPeExe, Path.Combine(sfxUsb, "nagi-winpe.exe"), StringComparison.OrdinalIgnoreCase),
+            "host: ResolveAssets resolves files\\payload\\control\\nagi-usb\\nagi-winpe.exe");
+        Check(string.Equals(assets.BuilderScript, Path.Combine(sfxUsb, "New-NagiUsb.ps1"), StringComparison.OrdinalIgnoreCase),
+            "host: ResolveAssets resolves files\\payload\\control\\nagi-usb\\New-NagiUsb.ps1");
+
+        // 5. Inspect & Build JSON parsers
+        bool bOk;
+        string bCode, bRoot;
+        Check(NagiUsbHost.TryParseBuildOutJson("{\"Ok\":true,\"UsbRoot\":\"E:\\\\\"}", out bOk, out bCode, out bRoot) &&
+              bOk && bRoot == @"E:\", "host: TryParseBuildOutJson parses success + UsbRoot");
+        NagiUsbIsoInfo parsedIso;
+        string parseErr;
+        string sampleIsoJson = "{\"InstallImageKind\":\"Wim\",\"InstallImageBytes\":5368709120,\"BootloaderTrustChecked\":true,\"BootloaderTrustedByDb\":true,\"Editions\":[{\"Index\":1,\"Name\":\"Windows 11 Pro\",\"EditionId\":\"Professional\",\"Version\":\"10.0.26100.1742\",\"CksSupported\":true,\"RefusalReason\":\"\"}]}";
+        Check(NagiUsbHost.TryParseInspectIsoJson(sampleIsoJson, @"D:\Win11.iso", out parsedIso, out parseErr) &&
+              parsedIso.InstallImageKind == NagiUsbImageKind.Wim && parsedIso.Editions.Count == 1 && parsedIso.Editions[0].BuildNumber == 26100,
+            "host: TryParseInspectIsoJson parses edition and build");
+    }
+
+    static void TestIsoUrlAndChecksumValidation()
+    {
+        var now = new DateTime(2026, 12, 13, 12, 0, 0, DateTimeKind.Utc);
+        Uri uri;
+        string fileName, code;
+
+        // Valid official Microsoft ISO URLs
+        string[] validUrls =
+        {
+            "https://software.download.prss.microsoft.com/dbazure/Win11_24H2_English_x64.iso?t=abc&P1=1900000000",
+            "https://software-static.download.prss.microsoft.com/db/Win11_24H2_Polish_x64.iso",
+            "https://software.download.microsoft.com/pr/Win11_24H2.ISO",
+            "https://download.microsoft.com/download/Win11_24H2_x64.iso"
+        };
+        for (int i = 0; i < validUrls.Length; i++)
+        {
+            Check(NagiUsbIsoAcquire.ValidateOfficialMicrosoftIsoUrl(validUrls[i], now, out uri, out fileName, out code) &&
+                  uri != null && fileName != null && fileName.EndsWith(".iso", StringComparison.OrdinalIgnoreCase),
+                "iso-url: valid Microsoft URL accepted: " + validUrls[i]);
+        }
+
+        // Strict negative controls
+        string[][] invalidCases =
+        {
+            new[] { "", "url-empty" },
+            new[] { "   ", "url-empty" },
+            new[] { "http://software.download.microsoft.com/Win11_24H2.iso", "url-not-https" },
+            new[] { "ftp://software.download.microsoft.com/Win11_24H2.iso", "url-not-https" },
+            new[] { "https://user:pass@software.download.microsoft.com/Win11_24H2.iso", "url-userinfo" },
+            new[] { "https://software.download.microsoft.com/Win11_24H2.iso#frag", "url-fragment" },
+            new[] { "https://software.download.microsoft.com:8443/Win11_24H2.iso", "url-port" },
+            new[] { "https://evil-microsoft.com/Win11_24H2.iso", "url-host-not-allowed" },
+            new[] { "https://microsoft.com.attacker.tld/Win11_24H2.iso", "url-host-not-allowed" },
+            new[] { "https://software.download.microsoft.com.evil.com/Win11_24H2.iso", "url-host-not-allowed" },
+            new[] { "https://microsoft.com/Win11_24H2.iso", "url-host-not-allowed" },
+            new[] { "https://127.0.0.1/Win11_24H2.iso", "url-host-not-allowed" },
+            new[] { "https://software.download.microsoft.com/Win11_24H2.exe", "url-not-iso" },
+            new[] { "https://software.download.microsoft.com/a/..%2fWin11_24H2.iso", "url-not-iso" },
+            new[] { "https://software.download.microsoft.com/a/..%5cWin11_24H2.iso", "url-not-iso" },
+            new[] { "https://software.download.prss.microsoft.com/db/Win11_24H2.iso?P1=1700000000", "url-expired" }
+        };
+        for (int i = 0; i < invalidCases.Length; i++)
+        {
+            bool ok = NagiUsbIsoAcquire.ValidateOfficialMicrosoftIsoUrl(invalidCases[i][0], now, out uri, out fileName, out code);
+            Check(!ok && code == invalidCases[i][1],
+                "iso-url: refused '" + invalidCases[i][0] + "' with code=" + invalidCases[i][1] + " (got " + (code ?? "null") + ")");
+        }
+
+        // SHA-256 input normalization
+        string hex64;
+        string rawGood = "  ab-cd-ef-01 23456789 " + new string('a', 48) + "  ";
+        Check(NagiUsbIsoAcquire.NormalizeSha256Input(rawGood, out hex64) && hex64.Length == 64 && hex64.StartsWith("ABCDEF01", StringComparison.Ordinal),
+            "checksum: NormalizeSha256Input strips whitespace/dashes and uppercases");
+        Check(!NagiUsbIsoAcquire.NormalizeSha256Input(new string('a', 63), out hex64), "checksum: 63 hex chars refused");
+        Check(!NagiUsbIsoAcquire.NormalizeSha256Input(new string('a', 65), out hex64), "checksum: 65 hex chars refused");
+        Check(!NagiUsbIsoAcquire.NormalizeSha256Input(new string('g', 64), out hex64), "checksum: non-hex refused");
+        Check(!NagiUsbIsoAcquire.NormalizeSha256Input("", out hex64), "checksum: empty refused");
+    }
+
+    static void TestIsoDownloadsWatcher(string tmpDir)
+    {
+        string dlDir = Path.Combine(tmpDir, "watch-dl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dlDir);
+        string existingIso = Path.Combine(dlDir, "OldWin11.iso");
+        File.WriteAllBytes(existingIso, new byte[4096]);
+
+        var watcher = new IsoDownloadsWatcher(dlDir, 2048L, null);
+        watcher.TakeBaseline();
+
+        string ready;
+        Check(!watcher.Poll(out ready), "watcher: baseline existing ISO is ignored");
+
+        // Temp browser files ignored + reported as in-progress
+        string tempCr = Path.Combine(dlDir, "Win11_24H2.iso.crdownload");
+        File.WriteAllBytes(tempCr, new byte[4096]);
+        Check(!watcher.Poll(out ready) && watcher.HasInProgressDownload, "watcher: .crdownload temp file ignored and marks in-progress");
+
+        // New ISO that is too small -> ignored
+        string smallIso = Path.Combine(dlDir, "Tiny.iso");
+        File.WriteAllBytes(smallIso, new byte[512]);
+        Check(!watcher.Poll(out ready), "watcher: ISO smaller than minIsoBytes ignored");
+        File.Delete(smallIso);
+
+        // New ISO with matching .crdownload sibling -> ignored until temp file gone
+        string newIso = Path.Combine(dlDir, "Win11_24H2.iso");
+        File.WriteAllBytes(newIso, new byte[4096]);
+        Check(!watcher.Poll(out ready) && watcher.HasInProgressDownload, "watcher: ISO with .crdownload sibling ignored");
+        File.Delete(tempCr);
+
+        // Poll 1: first observation (not yet stable across 2 consecutive polls)
+        Check(!watcher.Poll(out ready), "watcher: first stable poll waits for second consecutive poll");
+
+        // Size change resets stability counter
+        File.WriteAllBytes(newIso, new byte[8192]);
+        Check(!watcher.Poll(out ready), "watcher: growing file resets stability counter");
+
+        // Hold exclusive write lock -> second poll with same size must still refuse until handle closes!
+        using (var lockFs = new FileStream(newIso, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Check(!watcher.Poll(out ready), "watcher: file locked for writing is not selected");
+        }
+
+        // Now unlocked and stable -> auto-selected!
+        Check(watcher.Poll(out ready) && string.Equals(ready, newIso, StringComparison.OrdinalIgnoreCase),
+            "watcher: stable unlocked ISO auto-selected after consecutive identical polls");
+    }
+
+    static int PickLoopbackPort()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        int port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return port;
+    }
+
+    static void TestResumableIsoDownloader(string tmpDir)
+    {
+        // 1. Production default validator strictly refuses non-HTTPS / non-MS URLs before any network I/O.
+        string dlDir = Path.Combine(tmpDir, "dl-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dlDir);
+        var prodDl = new ResumableIsoDownloader();
+        var prodRefused = prodDl.Download("http://127.0.0.1:8080/Win11.iso", dlDir, null, null, CancellationToken.None);
+        Check(!prodRefused.Ok && prodRefused.RefusalCode == "url-not-https",
+            "downloader: default production validator refuses http:// loopback");
+
+        // 2. Offline loopback HttpListener test covering 200 OK, 206 resume, 200 fallback, Content-Range mismatch,
+        //    redirect-to-non-MS fail-closed, redirect-limit fail-closed, SHA-256 mismatch fail-closed, and low free space.
+        int port = PickLoopbackPort();
+        string baseUrl = "http://127.0.0.1:" + port.ToString() + "/";
+        byte[] payload = new byte[128 * 1024];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 31 + 7) & 0xFF);
+        string payloadSha = EfiStage.Sha256Bytes(payload);
+        string lastRangeSeen = null;
+        string lastIfRangeSeen = null;
+
+        using (var listener = new HttpListener())
+        {
+            listener.Prefixes.Add(baseUrl);
+            listener.Start();
+            bool stopServer = false;
+            var serverThread = new Thread(() =>
+            {
+                while (!stopServer)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch (Exception) { break; }
+                    try
+                    {
+                        string path = ctx.Request.Url.AbsolutePath;
+                        lastRangeSeen = ctx.Request.Headers["Range"];
+                        lastIfRangeSeen = ctx.Request.Headers["If-Range"];
+                        if (path == "/redirect-evil.iso")
+                        {
+                            ctx.Response.StatusCode = 302;
+                            ctx.Response.Headers["Location"] = "https://evil.example/Win11.iso";
+                            ctx.Response.Close();
+                        }
+                        else if (path == "/redirect-loop.iso")
+                        {
+                            ctx.Response.StatusCode = 302;
+                            ctx.Response.Headers["Location"] = baseUrl + "redirect-loop.iso";
+                            ctx.Response.Close();
+                        }
+                        else if (path == "/bad-range.iso")
+                        {
+                            ctx.Response.StatusCode = 206;
+                            ctx.Response.Headers["Content-Range"] = "bytes 0-100/" + payload.Length;
+                            ctx.Response.ContentLength64 = 101;
+                            ctx.Response.OutputStream.Write(payload, 0, 101);
+                            ctx.Response.Close();
+                        }
+                        else if (path == "/no-range-200.iso")
+                        {
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.Headers["ETag"] = "\"v1\"";
+                            ctx.Response.ContentLength64 = payload.Length;
+                            ctx.Response.OutputStream.Write(payload, 0, payload.Length);
+                            ctx.Response.Close();
+                        }
+                        else if (path == "/Win11_Test.iso")
+                        {
+                            ctx.Response.Headers["ETag"] = "\"nagi-etag-1\"";
+                            if (!string.IsNullOrEmpty(lastRangeSeen) && lastRangeSeen.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string spec = lastRangeSeen.Substring(6).TrimEnd('-');
+                                int start = int.Parse(spec);
+                                int len = payload.Length - start;
+                                ctx.Response.StatusCode = 206;
+                                ctx.Response.Headers["Content-Range"] = "bytes " + start + "-" + (payload.Length - 1) + "/" + payload.Length;
+                                ctx.Response.ContentLength64 = len;
+                                ctx.Response.OutputStream.Write(payload, start, len);
+                                ctx.Response.Close();
+                            }
+                            else
+                            {
+                                ctx.Response.StatusCode = 200;
+                                ctx.Response.ContentLength64 = payload.Length;
+                                ctx.Response.OutputStream.Write(payload, 0, payload.Length);
+                                ctx.Response.Close();
+                            }
+                        }
+                        else
+                        {
+                            ctx.Response.StatusCode = 404;
+                            ctx.Response.Close();
+                        }
+                    }
+                    catch (Exception) { }
+                }
+            });
+            serverThread.IsBackground = true;
+            serverThread.Start();
+
+            try
+            {
+                // Validator for loopback transport tests: allows 127.0.0.1 ONLY, delegates all other hosts to production validator!
+                IsoUrlValidator loopbackValidator = delegate(string u, DateTime utcNow, out Uri parsed, out string safeName, out string refusal)
+                {
+                    Uri tmp;
+                    if (Uri.TryCreate(u, UriKind.Absolute, out tmp) && tmp.Host == "127.0.0.1")
+                    {
+                        parsed = tmp;
+                        safeName = NagiUsbIsoAcquire.SanitizeIsoFileName(Path.GetFileName(tmp.AbsolutePath));
+                        refusal = safeName == null ? "url-not-iso" : null;
+                        return safeName != null;
+                    }
+                    return NagiUsbIsoAcquire.ValidateOfficialMicrosoftIsoUrl(u, utcNow, out parsed, out safeName, out refusal);
+                };
+
+                var opts = new IsoDownloadOptions
+                {
+                    MinIsoBytes = 1024L,
+                    MaxIsoBytes = 10L * 1024L * 1024L,
+                    FreeSpaceBufferBytes = 1024L,
+                    UrlValidator = loopbackValidator,
+                    FreeSpaceProvider = d => 100L * 1024L * 1024L
+                };
+                var dl = new ResumableIsoDownloader(opts);
+
+                // A. Fresh 200 OK download + matching SHA-256
+                string dirA = Path.Combine(dlDir, "case-a");
+                int progressHits = 0;
+                var resA = dl.Download(baseUrl + "Win11_Test.iso", dirA, payloadSha, p => progressHits++, CancellationToken.None);
+                Check(resA.Ok && resA.ComputedSha256 == payloadSha && File.Exists(resA.FinalPath) &&
+                      !File.Exists(resA.FinalPath + ".part") && progressHits > 0,
+                    "downloader: fresh 200 OK + SHA-256 match + atomic rename");
+
+                // B. Resume 206 Partial Content with Range + If-Range
+                string dirB = Path.Combine(dlDir, "case-b");
+                Directory.CreateDirectory(dirB);
+                string partB = Path.Combine(dirB, "Win11_Test.iso.part");
+                string metaB = Path.Combine(dirB, "Win11_Test.iso.part.meta");
+                byte[] half = new byte[payload.Length / 2];
+                Array.Copy(payload, 0, half, 0, half.Length);
+                File.WriteAllBytes(partB, half);
+                File.WriteAllText(metaB, "ETag=\"nagi-etag-1\"\r\nTotalBytes=" + payload.Length + "\r\n");
+                lastRangeSeen = null;
+                lastIfRangeSeen = null;
+                var resB = dl.Download(baseUrl + "Win11_Test.iso", dirB, payloadSha, null, CancellationToken.None);
+                Check(resB.Ok && resB.ComputedSha256 == payloadSha &&
+                      lastRangeSeen == ("bytes=" + half.Length + "-") && lastIfRangeSeen == "\"nagi-etag-1\"",
+                    "downloader: 206 Partial Content resume sends Range + If-Range and completes cleanly");
+
+                // C. Server ignores Range and replies 200 OK -> restarts from 0 cleanly
+                string dirC = Path.Combine(dlDir, "case-c");
+                Directory.CreateDirectory(dirC);
+                File.WriteAllBytes(Path.Combine(dirC, "no-range-200.iso.part"), new byte[1234]);
+                var resC = dl.Download(baseUrl + "no-range-200.iso", dirC, payloadSha, null, CancellationToken.None);
+                Check(resC.Ok && resC.ComputedSha256 == payloadSha && new FileInfo(resC.FinalPath).Length == payload.Length,
+                    "downloader: 200 OK fallback cleanly restarts from byte 0");
+
+                // D. Bogus Content-Range on 206 -> fail closed (range-mismatch)
+                string dirD = Path.Combine(dlDir, "case-d");
+                Directory.CreateDirectory(dirD);
+                File.WriteAllBytes(Path.Combine(dirD, "bad-range.iso.part"), new byte[4096]);
+                var resD = dl.Download(baseUrl + "bad-range.iso", dirD, null, null, CancellationToken.None);
+                Check(!resD.Ok && resD.RefusalCode == "range-mismatch",
+                    "downloader: mismatched Content-Range on 206 fails closed");
+
+                // E. Redirect to non-Microsoft host -> fail closed (url-host-not-allowed)
+                string dirE = Path.Combine(dlDir, "case-e");
+                var resE = dl.Download(baseUrl + "redirect-evil.iso", dirE, null, null, CancellationToken.None);
+                Check(!resE.Ok && resE.RefusalCode == "url-host-not-allowed",
+                    "downloader: redirect to non-Microsoft host fails closed");
+
+                // F. Redirect loop > MaxRedirects -> fail closed (redirect-limit)
+                string dirF = Path.Combine(dlDir, "case-f");
+                var resF = dl.Download(baseUrl + "redirect-loop.iso", dirF, null, null, CancellationToken.None);
+                Check(!resF.Ok && resF.RefusalCode == "redirect-limit",
+                    "downloader: redirect loop refused at MaxRedirects");
+
+                // G. SHA-256 mismatch -> fail closed, .part deleted, .iso NEVER created!
+                string dirG = Path.Combine(dlDir, "case-g");
+                string wrongSha = new string('0', 64);
+                var resG = dl.Download(baseUrl + "Win11_Test.iso", dirG, wrongSha, null, CancellationToken.None);
+                Check(!resG.Ok && resG.RefusalCode == "checksum-mismatch" &&
+                      !File.Exists(Path.Combine(dirG, "Win11_Test.iso")) &&
+                      !File.Exists(Path.Combine(dirG, "Win11_Test.iso.part")),
+                    "downloader: SHA-256 mismatch fails closed, deletes .part, never renames to .iso");
+
+                // H. Insufficient free disk space -> fail closed BEFORE writing .part!
+                var lowSpaceOpts = new IsoDownloadOptions
+                {
+                    MinIsoBytes = 1024L,
+                    MaxIsoBytes = 10L * 1024L * 1024L,
+                    FreeSpaceBufferBytes = 64L * 1024L,
+                    UrlValidator = loopbackValidator,
+                    FreeSpaceProvider = d => 32L * 1024L
+                };
+                string dirH = Path.Combine(dlDir, "case-h");
+                var resH = new ResumableIsoDownloader(lowSpaceOpts).Download(baseUrl + "Win11_Test.iso", dirH, null, null, CancellationToken.None);
+                Check(!resH.Ok && resH.RefusalCode == "disk-space-low" && !File.Exists(Path.Combine(dirH, "Win11_Test.iso.part")),
+                    "downloader: insufficient free space fails closed before writing");
+            }
+            finally
+            {
+                stopServer = true;
+                try { listener.Stop(); } catch (Exception) { }
+            }
+        }
     }
 }

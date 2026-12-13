@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
-using System.Web.Script.Serialization;
 using AmdgpuWddm;
 
 namespace AmdgpuWddmControl
@@ -47,35 +46,10 @@ namespace AmdgpuWddmControl
 
         public static readonly string[] ValidVerbs = { "list-usb", "inspect-iso", "build" };
 
-        // MUST-FIX-5: Proper Win32 CommandLineToArgvW argument quoting (doubles backslashes before '"' and at end).
+        // MUST-FIX-5: Proper Win32 CommandLineToArgvW argument quoting (shared with NagiUsbHost).
         public static string QuoteWin32Arg(string s)
         {
-            if (string.IsNullOrEmpty(s)) return "\"\"";
-            var sb = new StringBuilder();
-            sb.Append('"');
-            int backslashes = 0;
-            for (int i = 0; i < s.Length; i++)
-            {
-                char c = s[i];
-                if (c == '\\')
-                {
-                    backslashes++;
-                }
-                else if (c == '"')
-                {
-                    sb.Append('\\', backslashes * 2 + 1);
-                    sb.Append('"');
-                    backslashes = 0;
-                }
-                else
-                {
-                    if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
-                    sb.Append(c);
-                }
-            }
-            if (backslashes > 0) sb.Append('\\', backslashes * 2);
-            sb.Append('"');
-            return sb.ToString();
+            return NagiUsbHost.QuoteWin32Arg(s);
         }
 
         public static bool TryParseCli(string[] args, out NagiUsbCliRequest req, out string error)
@@ -243,23 +217,8 @@ namespace AmdgpuWddmControl
 
         public static bool TryParseBuildOutJson(string json, out bool ok, out string refusalCode)
         {
-            ok = false;
-            refusalCode = null;
-            if (string.IsNullOrWhiteSpace(json)) return false;
-            try
-            {
-                var ser = new JavaScriptSerializer();
-                var map = ser.DeserializeObject(json) as Dictionary<string, object>;
-                if (map == null) return false;
-                object okObj;
-                if (map.TryGetValue("Ok", out okObj) && okObj != null)
-                    ok = Convert.ToBoolean(okObj, CultureInfo.InvariantCulture);
-                object codeObj;
-                if (map.TryGetValue("RefusalCode", out codeObj) && codeObj != null)
-                    refusalCode = Convert.ToString(codeObj, CultureInfo.InvariantCulture);
-                return true;
-            }
-            catch (Exception) { return false; }
+            string ignoredRoot;
+            return NagiUsbHost.TryParseBuildOutJson(json, out ok, out refusalCode, out ignoredRoot);
         }
 
         public static List<NagiUsbDiskInfo> FixtureDisks()

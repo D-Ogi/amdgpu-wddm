@@ -456,6 +456,7 @@ if (-not $recheck.Ok) {
 }
 
 # BLOCKER-2: Guard Clear-Disk on RAW disks; use -UseMaximumSize on sticks < 32 GiB and 32 GiB - 1 MiB on >= 32 GiB.
+Write-Host "NAGI-PROGRESS:10:format"
 Write-Host "Erasing and formatting Disk $DiskNumber (MBR FAT32 LBA)..."
 if ($null -ne $TestHooks -and $TestHooks.ContainsKey('FormatUsb')) {
     $usbRoot = & $TestHooks['FormatUsb'] $freshDisk $plan
@@ -486,6 +487,7 @@ try {
         $mountedByUsLive = $mLive.MountedByUs
     }
 
+    Write-Host "NAGI-PROGRESS:25:copy-iso"
     Write-Host "Copying ISO files to $usbRoot ..."
     $excludeInstall = ($plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::SplitWim -or
                        $plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::ExportAndSplitEsd)
@@ -501,6 +503,7 @@ try {
     if ($plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::SplitWim) {
         $srcWim = Join-Path $isoRoot 'sources\install.wim'
         $dstSwm = Join-Path $usbSources 'install.swm'
+        Write-Host "NAGI-PROGRESS:55:split-image"
         Write-Host "Splitting >4 GiB install.wim into $($plan.SplitChunkMb) MB .swm chunks..."
         & dism.exe /Split-Image ("/ImageFile:" + $srcWim) ("/SWMFile:" + $dstSwm) ("/FileSize:" + $plan.SplitChunkMb)
         if ($LASTEXITCODE -ne 0) { throw "dism /Split-Image failed (exit $LASTEXITCODE)" }
@@ -508,6 +511,7 @@ try {
         $srcEsd = Join-Path $isoRoot 'sources\install.esd'
         $tmpWim = Join-Path $env:TEMP ("nagi-usb-export-" + [Guid]::NewGuid().ToString('N') + '.wim')
         try {
+            Write-Host "NAGI-PROGRESS:55:split-image"
             Write-Host "Exporting >4 GiB install.esd to temporary WIM for supported editions..."
             foreach ($ed in $plan.SupportedEditions) {
                 & dism.exe /Export-Image ("/SourceImageFile:" + $srcEsd) ("/SourceIndex:" + $ed.Index) ("/DestinationImageFile:" + $tmpWim) /Compress:max /CheckIntegrity
@@ -524,6 +528,7 @@ try {
 
     # USB boot layout: copy ISO \efi\boot\bootx64.efi -> \EFI\Microsoft\Boot\bootmgfw.efi,
     # install signed bc250-stage.efi as \EFI\Boot\bootx64.efi + ESLs + USB bc250-stage.cfg.
+    Write-Host "NAGI-PROGRESS:80:stage-efi"
     $usbMsBootDir = Join-Path $usbRoot 'EFI\Microsoft\Boot'
     $usbEfiBootDir = Join-Path $usbRoot 'EFI\Boot'
     New-Item -ItemType Directory -Force -Path $usbMsBootDir, $usbEfiBootDir | Out-Null
@@ -554,12 +559,14 @@ try {
     [IO.File]::WriteAllText((Join-Path $usbRoot 'autounattend.xml'), $plan.AutounattendXml, (New-Object Text.UTF8Encoding($false)))
 
     if (-not [string]::IsNullOrWhiteSpace($PackageDir) -and (Test-Path -LiteralPath $PackageDir -PathType Container)) {
+        Write-Host "NAGI-PROGRESS:90:stage-driver"
         $dstPkg = Join-Path $usbRoot 'nagi-usb\amdgpu-wddm-setup'
         New-Item -ItemType Directory -Force -Path $dstPkg | Out-Null
         & robocopy.exe (Format-RobocopyPath $PackageDir) (Format-RobocopyPath $dstPkg) /E /R:1 /W:1 /NFL /NDL /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy driver package copy failed (exit $LASTEXITCODE)" }
     }
 
+    Write-Host "NAGI-PROGRESS:100:done"
     Write-Host "Nagi Windows 11 Installer USB created successfully on $usbRoot (Disk $DiskNumber)."
     Write-JsonOut ([pscustomobject]@{ Ok = $true; UsbRoot = $usbRoot; DiskNumber = $DiskNumber })
     exit 0

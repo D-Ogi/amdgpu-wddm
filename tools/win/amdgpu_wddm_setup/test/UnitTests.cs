@@ -52,6 +52,7 @@ static partial class UnitTests
             Redaction();
             SupportFileTests();
             ApplyTests(repo);
+            CreateUsbTests(repo);
         }
         catch (Exception e) { _failed++; Console.WriteLine("FAIL exception: " + e); }
         Console.WriteLine(_passed + " passed, " + _failed + " failed");
@@ -1289,6 +1290,59 @@ static partial class UnitTests
         finally
         {
             try { Directory.Delete(work, true); } catch (Exception) { }
+        }
+    }
+
+    static void CreateUsbTests(string repo)
+    {
+        // 1. SetupArgs: --create-usb and --user-downloads positive & negative controls.
+        var aUsb = SetupArgs.Parse(new[] { "--create-usb" });
+        Check(aUsb.Error == null && aUsb.Mode == "create-usb" && !aUsb.Headless, "create-usb: --create-usb selects create-usb mode");
+
+        var aDl = SetupArgs.Parse(new[] { "--create-usb", "--user-downloads", @"C:\Users\Tester\Downloads" });
+        Check(aDl.Error == null && aDl.Mode == "create-usb" && aDl.UserDownloads == @"C:\Users\Tester\Downloads",
+            "create-usb: --user-downloads forwards rooted path across UAC");
+
+        Check(SetupArgs.Parse(new[] { "--user-downloads", @"relative\Downloads" }).Error != null,
+            "create-usb: --user-downloads refuses relative path");
+        Check(SetupArgs.Parse(new[] { "--user-downloads" }).Error != null,
+            "create-usb: --user-downloads refuses missing folder");
+        Check(SetupArgs.Parse(new[] { "--smoke-loading", "d", "--user-downloads", @"C:\Users\Tester\Downloads" }).Error != null,
+            "create-usb: --user-downloads refused with headless mode");
+        Check(SetupArgs.Parse(new[] { "--create-usb", "--repair" }).Error != null,
+            "create-usb: --create-usb combined with --repair refused");
+
+        // 2. Non-BC-250 local-OS driver install refusal remains strictly enforced!
+        var gpuMissing = V("refused", 2, "result.preflight-refused", false, ",\"failed_checks\":[\"gpu.missing\"]");
+        Check(gpuMissing.Kind == ViewKind.Problem && gpuMissing.NothingChanged && !gpuMissing.RetryHelps &&
+              gpuMissing.FailedChecks.Contains("gpu.missing"),
+            "create-usb: non-BC-250 local-OS driver install refusal (gpu.missing) stays strictly enforced");
+
+        string usbFormSrc = File.ReadAllText(Path.Combine(repo, "tools", "win", "amdgpu_wddm_setup", "src", "SetupForm.NagiUsb.cs"));
+        int b0 = usbFormSrc.IndexOf("void BuildWelcomeNonBc250(", StringComparison.Ordinal);
+        int b1 = b0 >= 0 ? usbFormSrc.IndexOf("void BuildCreateUsb()", b0, StringComparison.Ordinal) : -1;
+        string nonBc250Body = b0 >= 0 && b1 > b0 ? usbFormSrc.Substring(b0, b1 - b0) : "";
+        Check(nonBc250Body.Length > 0 && !nonBc250Body.Contains("RunPlan") && !nonBc250Body.Contains("RunInstall") &&
+              nonBc250Body.Contains("usb.welcome.cta"),
+            "create-usb: non-BC-250 welcome screen never offers local driver install and offers Create Nagi Windows 11 USB");
+
+        // 3. LoadingWindow forwards --user-downloads across UAC elevation.
+        string loadingSrc = File.ReadAllText(Path.Combine(repo, "tools", "win", "amdgpu_wddm_setup", "src", "LoadingWindow.cs"));
+        Check(loadingSrc.Contains("--user-downloads") && loadingSrc.Contains("ResolveKnownDownloadsFolder"),
+            "create-usb: LoadingWindow forwards real user Downloads folder across UAC");
+
+        // 4. All usb.* string tables pass G-NOINT and have translations across all 6 languages.
+        foreach (var lang in Strings.Languages)
+        {
+            int usbCount = 0;
+            foreach (var kv in Strings.Tables[lang].Entries)
+            {
+                if (!kv.Key.StartsWith("usb.", StringComparison.Ordinal)) continue;
+                usbCount++;
+                var hits = NoInternals.Find(kv.Value.Text);
+                Check(hits.Count == 0, "create-usb G-NOINT: " + lang + " " + kv.Key + " (" + string.Join(",", hits) + ")");
+            }
+            Check(usbCount >= 100, "create-usb: " + lang + " has all usb.* strings (" + usbCount + ")");
         }
     }
 }

@@ -60,6 +60,7 @@ param(
     [switch]$RebuildCheck,                       # also rebuild every payload file that claims a bit-identical rebuild (slow)
     [switch]$ReuseOut,                           # build into an -Out that already holds files (an incremental rebuild of the same version)
     [string]$EfiKitDir,                          # optional signed Nagi EFI + CKS kit folder (package-efi-kit.ps1 output) staged into payload\efi\
+    [switch]$RequireEfiKit,                      # fail closed unless -EfiKitDir and all payload\control\nagi-usb\ assets are staged (required for USB-enabled release installers)
     [string]$UpdateMinInstalled                  # the oldest installed release that may take this update (nagi-update.json min_installed); default: release-sources.json supersedes.release
 )
 # Release and provenance rebuilds always execute the gates, including nested analysis.
@@ -93,6 +94,10 @@ function Assert-EfiKitDir([string]$Dir) {
     if ($allCips.Count -gt 1) {
         throw "-EfiKitDir must contain exactly 1 {GUID}.cip policy file, found $($allCips.Count): $(($allCips | ForEach-Object { $_.Name }) -join ', ')"
     }
+    $dbxSize = (Get-Item -LiteralPath (Join-Path $Dir 'dbx.esl')).Length
+    if ($dbxSize -lt 76) {
+        throw "-EfiKitDir dbx.esl is smaller than 76 bytes ($dbxSize bytes; BD-386 non-empty invariant violated)"
+    }
     $stageSrc = Join-Path $Dir 'bc250-stage.efi'
     $stageSig = Get-AuthenticodeSignature -LiteralPath $stageSrc
     if (-not $stageSig -or -not $stageSig.SignerCertificate -or
@@ -100,6 +105,9 @@ function Assert-EfiKitDir([string]$Dir) {
         throw "-EfiKitDir bc250-stage.efi must carry a sound Authenticode signature (status=$($stageSig.Status)): $stageSrc"
     }
     return $allCips[0]
+}
+if ($RequireEfiKit -and [string]::IsNullOrWhiteSpace($EfiKitDir)) {
+    throw '-RequireEfiKit requires -EfiKitDir (signed Nagi EFI + Secure Boot ESL + CKS .cip kit) so setup.exe can create Nagi Windows 11 USB sticks'
 }
 if ($EfiKitDir) {
     $EfiKitDir = [IO.Path]::GetFullPath($EfiKitDir)
@@ -412,6 +420,17 @@ if (Test-Path -LiteralPath (Join-Path $pkg 'payload\control')) {
             }
         }
     }
+    if ($RequireEfiKit) {
+        $missingUsb = @()
+        foreach ($reqUsb in @('New-NagiUsb.ps1', 'NagiUsb.cs', 'EfiStage.cs', 'winpe-launch.cmd', 'nagi-winpe.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $nagiUsbDest $reqUsb) -PathType Leaf)) { $missingUsb += $reqUsb }
+        }
+        if ($missingUsb.Count) {
+            throw "-RequireEfiKit: payload\control\nagi-usb is missing required USB installer asset(s): $($missingUsb -join ', ')"
+        }
+    }
+} elseif ($RequireEfiKit) {
+    throw '-RequireEfiKit: payload\control is missing; cannot bundle payload\control\nagi-usb assets'
 }
 Copy-Item -LiteralPath (Join-Path $repo 'docs\testing\INSTALL.md') -Destination (Join-Path $pkg 'INSTALL.md')
 # TESTERS.md is not shipped any more. It named one package version of its own ("0.7.199.100-tester.11") in every
