@@ -24,7 +24,7 @@ What runs natively today on live Windows 11 25H2 hardware (ASRock BC-250, AMD Cy
   ([M778](facts/d3d.md#m778), [M779](facts/d3d.md#m779), [M780](facts/d3d.md#m780), [M781](facts/d3d.md#m781),
   [M782](facts/d3d.md#m782)). Retail DX12 ray-tracing titles such as The Witcher 3 Remaster and Quake II RTX run on the
   installed driver ([M775](facts/games.md#m775), [M777](facts/games.md#m777)).
-- **Vulkan, OpenGL and video:** `vulkan_radeon.dll` serves x64 and WoW64 Vulkan 1.4 directly, alongside an OpenGL ICD
+- **Vulkan, OpenGL and video:** the system Vulkan 1.4 ICD (x64 and WoW64) runs alongside an OpenGL ICD
   and the GPU compute H.264 Media Foundation transform (`amdgpu_wddm_mft_h264.dll`, [M801](facts/d3d.md#m801)).
 
 ## 2. Multi-GPU modularity and upstream reuse
@@ -37,9 +37,9 @@ Nagi is structured for every AMD GPU generation rather than a single board:
   per-IP tables backed by upstream AMD `amdgpu` code imported through `driver/shim`.
 - **Strict board isolation (temporary BC-250 layer):** BC-250 hardware specifics (shared 16 GB GDDR6 memory carveout,
   4-CU harvest and single display route) live strictly behind positive board identification. Standard AMD GPUs on
-  regular PCs (RDNA 2, 3 and 4) do not use this BC-250 layer.
+  regular PCs (`GFX10.3`, `GFX11` and `GFX12`) do not use this BC-250 layer.
 - **Upstream compounding:** fixes in Mesa `RADV`/ACO, `DXVK`, `vkd3d-proton` and `dxil-spirv` improve both Windows 11
-  compliance and Linux/SteamOS together.
+  compliance and the Linux graphics stack together.
 
 ## 3. Native frame execution path
 
@@ -51,7 +51,7 @@ Every graphics frame follows one clean hardware path without per-application wra
 2. **Nagi DDI shell and open engine:** `amdgpu_wddm_d3d12.dll` + `vkd3d-proton`/`dxil-spirv` (or `amdgpu_wddm_d3d11.dll`
    + `DXVK`) translate DDI calls and DXIL/DXBC shaders to SPIR-V with parallel deferred command replay and async PSO
    compilation.
-3. **Hosted RADV and ACO:** `amdgpu_wddm_radv.dll` compiles SPIR-V through NIR and ACO into native RDNA machine code and
+3. **Hosted RADV and ACO:** `amdgpu_wddm_radv.dll` compiles SPIR-V through NIR and ACO into native GPU machine code and
    PM4 indirect buffers.
 4. **WDDM kernel (`dxgkrnl` and `bc250kmd.sys`):** manages GPU virtual memory (VidMm), hardware ring submission (VidSch
    on GFX, Compute and SDMA), monitored fences, preemption, TDR recovery and MPO3/IFlip scanout admission.

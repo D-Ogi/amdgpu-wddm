@@ -104,7 +104,7 @@
   <text x="58" y="530" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#F4F7FC">Strictly outside the WDDM driver package.</text>
   <text x="58" y="547" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9AA8C7">The GPU driver never provides UEFI or TPM services.</text>
   <text x="58" y="564" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9AA8C7">Optional standalone BC-250 setup tools stay separate;</text>
-  <text x="58" y="581" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F2D27A">standard AMD PCs install the standard INF only.</text>
+  <text x="58" y="581" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F2D27A">standard GFX10-12 PCs install the standard INF.</text>
   <rect x="498" y="120" width="444" height="488" rx="12" fill="url(#goldFill)" stroke="#F2D27A" stroke-width="1.2"/>
   <rect x="499" y="121" width="442" height="3.5" rx="2" fill="#F2D27A"/>
   <rect x="514" y="136" width="24" height="20" rx="5" fill="#F2D27A" fill-opacity="0.18" stroke="#F2D27A" stroke-width="1"/>
