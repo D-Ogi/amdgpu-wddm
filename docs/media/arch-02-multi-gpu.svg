@@ -137,11 +137,11 @@
   <text x="718" y="394" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#F4F7FC">PSP / VCN</text>
   <text x="718" y="412" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">Firmware load, secure init, video codec</text>
   <rect x="718" y="422" width="180" height="21" rx="10.5" fill="#0A1122" stroke="#4ADE80" stroke-width="1"/><text x="808.0" y="436.0" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="9.8" font-weight="600" fill="#4ADE80">IP-gated hooks</text>
-  <rect x="488" y="468" width="422" height="92" rx="10" fill="#2B1622" stroke="#F87171" stroke-width="1.2"/>
-  <text x="502" y="491" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="800" letter-spacing="1.2" fill="#F87171">HARD ARCHITECTURAL RULE: ZERO SKU LEAKAGE</text>
-  <text x="502" y="512" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">BC-250 quirks (shared GDDR6 carveout, 4-CU harvest, single</text>
-  <text x="502" y="530" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">display route) live strictly behind positive PCI/board ID.</text>
-  <text x="502" y="549" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.2" fill="#F2D27A">Clean generic paths remain untouched for all future AMD GPUs.</text>
+  <rect x="488" y="468" width="422" height="92" rx="10" fill="#2B1622" stroke="#F87171" stroke-width="1.3" stroke-dasharray="6 4"/>
+  <text x="502" y="490" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.1" fill="#F87171">OPTIONAL BC-250 BRING-UP LAYER (TEMPORARY)</text>
+  <text x="502" y="510" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#F4F7FC">Only BC-250 needs board quirks (shared GDDR6 carveout,</text>
+  <text x="502" y="528" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#F4F7FC">4-CU harvest, pre-OS firmware glue) behind PCI/board ID.</text>
+  <text x="502" y="548" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.1" fill="#F2D27A">Not required on standard RDNA 2 / 3 / 4 PC GPUs at all.</text>
   <line x1="926" y1="230" x2="958" y2="230" stroke="#F87171" stroke-width="2" marker-end="url(#arrowCoral)"/>
   <line x1="926" y1="345" x2="958" y2="345" stroke="#F87171" stroke-width="2" marker-end="url(#arrowCoral)"/>
   <line x1="926" y1="460" x2="958" y2="460" stroke="#F87171" stroke-width="2" marker-end="url(#arrowCoral)"/>

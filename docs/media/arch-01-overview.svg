@@ -152,7 +152,7 @@
   <rect x="30" y="586" width="1040" height="84" rx="12" fill="url(#greenFill)" stroke="#4ADE80" stroke-width="1.4"/>
   <rect x="46" y="597" width="24" height="20" rx="5" fill="#4ADE80" fill-opacity="0.18" stroke="#4ADE80" stroke-width="1"/>
   <text x="58" y="611" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#4ADE80">L4</text>
-  <text x="80" y="611.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#4ADE80">NAGI WDDM 3.x KERNEL-MODE DRIVER  (SIGNED VIA SECURE BOOT + CUSTOM KERNEL SIGNERS)</text>
+  <text x="80" y="611.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#4ADE80">NAGI WDDM 3.x KERNEL-MODE DRIVER  (PURE WDDM KMD - RUNS ON SIGNED WINDOWS 11 WITHOUT TEST MODE)</text>
   <rect x="46" y="623" width="242" height="37" rx="7" fill="#14203B" stroke="#255748" stroke-width="1"/>
   <text x="56" y="638" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#F4F7FC">WDDM DDI &amp; VidPn</text>
   <text x="56" y="653" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" fill="#9AA8C7">Display modes, MPO3 / IFlip, VSync</text>
@@ -172,14 +172,14 @@
   <rect x="30" y="690" width="1040" height="70" rx="12" fill="url(#coralFill)" stroke="#F87171" stroke-width="1.4"/>
   <rect x="46" y="701" width="24" height="20" rx="5" fill="#F87171" fill-opacity="0.18" stroke="#F87171" stroke-width="1"/>
   <text x="58" y="715" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="700" fill="#F87171">L5</text>
-  <text x="80" y="715.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#F87171">AMD GPU SILICON  (PER-IP CAPABILITY TABLES - PROVEN ON BC-250, SCALING ACROSS RDNA)</text>
-  <text x="46" y="741" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#F4F7FC">Verified Hardware: ASRock BC-250 (AMD Cyan Skillfish, gfx1013)</text>
-  <text x="508" y="741" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#9AA8C7">|   Expanding via IP tables: PlayStation 5 Oberon, RDNA 2 / 3 / 4</text>
+  <text x="80" y="715.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6" fill="#F87171">AMD GPU SILICON  (GENERIC PER-IP ARCHITECTURE - BC-250 BRING-UP LAYER IS ISOLATED &amp; TEMPORARY)</text>
+  <text x="46" y="741" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#F4F7FC">First Hardware Proof: ASRock BC-250 (gfx1013)</text>
+  <text x="386" y="741" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#9AA8C7">|   Direct generic path for RDNA 2 / 3 / 4 (no BC-250 quirks needed)</text>
   <rect x="882" y="722" width="172" height="24" rx="12.0" fill="#0A1122" stroke="#F87171" stroke-width="1"/><text x="968.0" y="737.6" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="600" fill="#F87171">GFX / SDMA / DCN / SMU</text>
   <rect x="1092" y="114" width="318" height="646" rx="12" fill="#101A30" stroke="#344D82" stroke-width="1.3"/>
   <rect x="1093" y="115" width="316" height="3.5" rx="2" fill="#F2D27A"/>
-  <text x="1110" y="142" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="800" letter-spacing="1.8" fill="#F2D27A">MEASURED PROOF POINTS</text>
-  <text x="1110" y="160" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">Verified on live Windows 11 25H2 hardware</text>
+  <text x="1110" y="142" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="800" letter-spacing="1.8" fill="#F2D27A">DRIVER SNAPSHOT</text>
+  <text x="1110" y="160" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">Pure GPU driver scope on Windows 11 25H2</text>
   <rect x="1108" y="178" width="286" height="74" rx="10" fill="#14203B" stroke="#223359" stroke-width="1"/>
   <rect x="1108" y="190" width="4" height="50" rx="2" fill="#F2D27A"/>
   <text x="1124" y="210" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#F2D27A">94.0%</text>
@@ -194,17 +194,17 @@
   <rect x="1108" y="358" width="4" height="50" rx="2" fill="#4ADE80"/>
   <text x="1124" y="378" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#4ADE80">429 / 1,422</text>
   <text x="1124" y="396" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#F4F7FC">Windows 11 25H2 HLK</text>
-  <text x="1124" y="411" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">Zero-error suites (30.2%, active CKS)</text>
+  <text x="1124" y="411" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">Zero-error suites (30.2%, active run)</text>
   <rect x="1108" y="430" width="286" height="74" rx="10" fill="#14203B" stroke="#223359" stroke-width="1"/>
-  <rect x="1108" y="442" width="4" height="50" rx="2" fill="#818CF8"/>
-  <text x="1124" y="462" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#818CF8">ZERO</text>
-  <text x="1124" y="480" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#F4F7FC">Per-App Wrapper DLLs</text>
-  <text x="1124" y="495" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">Standard System32 runtimes only</text>
+  <rect x="1108" y="442" width="4" height="50" rx="2" fill="#E39A3B"/>
+  <text x="1124" y="462" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#E39A3B">FL 12_1 + DXR</text>
+  <text x="1124" y="480" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#F4F7FC">Modern Graphics Feature Set</text>
+  <text x="1124" y="495" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">D3D12, D3D11, Vulkan 1.4, H.264</text>
   <rect x="1108" y="514" width="286" height="74" rx="10" fill="#14203B" stroke="#223359" stroke-width="1"/>
-  <rect x="1108" y="526" width="4" height="50" rx="2" fill="#4ADE80"/>
-  <text x="1124" y="546" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#4ADE80">ON</text>
-  <text x="1124" y="564" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#F4F7FC">Secure Boot &amp; TPM 2.0</text>
-  <text x="1124" y="579" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">Custom Kernel Signers, no Test Mode</text>
+  <rect x="1108" y="526" width="4" height="50" rx="2" fill="#818CF8"/>
+  <text x="1124" y="546" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#818CF8">ZERO</text>
+  <text x="1124" y="564" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#F4F7FC">Per-App Wrapper DLLs</text>
+  <text x="1124" y="579" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#9AA8C7">Standard System32 runtimes only</text>
   <rect x="1108" y="604" width="286" height="140" rx="10" fill="url(#goldFill)" stroke="#F2D27A" stroke-width="1.1"/>
   <text x="1122" y="627" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.4" fill="#F2D27A">WHY IT MATTERS</text>
   <text x="1122" y="649" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.8" fill="#F4F7FC">- Standard OS install: no game patching</text>
