@@ -406,7 +406,10 @@ void put_common_state(SubobjectStream& stream, const D3D12DDIARG_CREATE_PIPELINE
     else stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, depth_stencil1(depth));
     D3D12_RT_FORMAT_ARRAY formats{};
     formats.NumRenderTargets = a.NumRenderTargets;
-    for (UINT i = 0; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) formats.RTFormats[i] = a.RTVFormats[i];
+    const UINT rt_count = a.NumRenderTargets < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT
+                              ? a.NumRenderTargets
+                              : D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
+    for (UINT i = 0; i < rt_count; ++i) formats.RTFormats[i] = a.RTVFormats[i];
     stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, formats);
     stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, a.DSVFormat);
     stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, a.SampleDesc);

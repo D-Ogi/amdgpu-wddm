@@ -454,13 +454,19 @@ void MetadataNames(const std::vector<dxil::Element>& elements, std::vector<Named
         const uint32_t first = FirstComponent(n.entry.Mask);
         for (const dxil::Element& e : elements)
         {
-            if (e.startRow < 0 || e.startCol != int32_t(first) || e.stream != n.entry.Stream
-                    || n.entry.Register < uint32_t(e.startRow) || n.entry.Register - uint32_t(e.startRow) >= e.rows)
+            if (e.startRow < 0 || e.startCol < 0 || int32_t(first) < e.startCol
+                    || int32_t(first) >= e.startCol + int32_t(e.cols) || e.stream != n.entry.Stream
+                    || n.entry.Register < uint32_t(e.startRow)
+                    || n.entry.Register - uint32_t(e.startRow) >= e.rows)
                 continue;
             const uint32_t row = n.entry.Register - uint32_t(e.startRow);
             if (row >= e.indices.size())
                 continue;
-            n.name = e.name;
+            // Keep canonical SV_* names for system values and pixel targets: dxilconv from D3DAssemble may
+            // record non-canonical names (such as "POSITION" or "") while NameSignature already assigned the
+            // canonical SV_* name from the DDI SystemValue.
+            if (n.entry.SystemValue == D3D10_SB_NAME_UNDEFINED && n.d3dName != D3D_NAME_TARGET && !e.name.empty())
+                n.name = e.name;
             n.index = e.indices[row];
             break;
         }
@@ -587,11 +593,15 @@ Result DxilOutputSemantic(const Container& container, const Entry& entry, Semant
     uint32_t first = FirstComponent(entry.Mask);
     for (const dxil::Element& e : signatures.output)
     {
-        if (e.startRow < 0 || e.stream != entry.Stream || e.startCol != int32_t(first)
+        if (e.startRow < 0 || e.startCol < 0 || e.stream != entry.Stream
+                || int32_t(first) < e.startCol || int32_t(first) >= e.startCol + int32_t(e.cols)
                 || entry.Register < uint32_t(e.startRow) || entry.Register - uint32_t(e.startRow) >= e.rows)
             continue;
+        const uint32_t row = entry.Register - uint32_t(e.startRow);
+        if (row >= e.indices.size())
+            continue;
         semantic->name = e.name;
-        semantic->index = e.indices[entry.Register - uint32_t(e.startRow)];
+        semantic->index = e.indices[row];
         return {};
     }
     return Fail(Status::InvalidArgument, "no DXIL output element on register " + std::to_string(entry.Register)
@@ -806,6 +816,16 @@ bool MergeRepeatedSignatureEntries(const SignatureView& view, const std::vector<
         std::vector<Entry>* out)
 {
     return MergeRepeatedEntries(view, elements, out);
+}
+
+Semantic ResolveMetadataSignatureName(const Entry& entry, bool pixelOutput,
+        const std::vector<dxil::Element>& elements)
+{
+    std::vector<Named> named = NameSignature(&entry, 1, pixelOutput);
+    MetadataNames(elements, named);
+    if (named.empty())
+        return {};
+    return { std::move(named[0].name), named[0].index };
 }
 
 void DxbcChecksum(const uint8_t* data, size_t size, uint8_t digest[16])

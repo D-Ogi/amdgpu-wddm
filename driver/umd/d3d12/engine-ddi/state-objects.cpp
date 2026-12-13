@@ -13,15 +13,14 @@
 // d3d12_state_object_parse_subobject):
 //   STATE_OBJECT_CONFIG, NODE_MASK, RAYTRACING_SHADER_CONFIG  copied; a STATE_OBJECT_CONFIG allowing additions is
 //                          added when the runtime of unit A drops it from a link or an addition (fact M839, translate);
-//   GLOBAL_ and LOCAL_ROOT_SIGNATURE  the engine root signature of the handle, a live one of this device;
+//   GLOBAL_ and LOCAL_ROOT_SIGNATURE  the engine root signature of the handle (a live one of this device, or NULL);
 //   DXIL_LIBRARY  a container rebuilt by shader-container BuildLibraryContainer; the export array in place;
 //   RAYTRACING_PIPELINE_CONFIG  read as _0075 and passed as the API's PIPELINE_CONFIG1 (type 12);
 //   HIT_GROUP  copied field by field, without SummaryFlags;
 //   SHADER_EXPORT_SUMMARY  not passed on: one SUBOBJECT_TO_EXPORTS_ASSOCIATION per associated root signature or
 //                          configuration, naming every export the summary gives it by the name resolve_exports
 //                          chooses (a listed name, else a unique unmangled one, else a unique mangled one);
-//   EXISTING_COLLECTION  the engine object of a live COLLECTION of this device, NumExports 0 only (an export list is
-//                        E_NOTIMPL for now, translate);
+//   EXISTING_COLLECTION  the engine object of a live COLLECTION of this device, with its export array in place;
 //   WORK_GRAPH  in an EXECUTABLE only: the API description that work-graphs.cpp rebuilds (translate_work_graph);
 // any other type is E_INVALIDARG, never passed through.
 // An EXECUTABLE with a WORK_GRAPH subobject comes here; every other EXECUTABLE is a generic program
@@ -167,13 +166,15 @@ struct StateObjectTranslation {
     // them before it releases the engine object.
     std::unique_ptr<WorkGraphPrograms> programs;
 #endif
-    // One engine reference to each imported collection and to the parent of a grown state object, released after the
-    // engine's own object (DestroyStateObject releases that first).
+    // Engine references to imported collections, the parent of a grown state object, and non-null root signatures
+    // retained for saved subobjects; released after the engine's own object (DestroyStateObject releases that first).
     std::vector<IUnknown*> held;
     // The names this state object's shader exports are known to the engine by: the name resolve_exports chose for
     // each summary export, every hit group's, and what an imported collection or the parent exposed. engine-ddi's own
     // copies, read by a later import or growth (never a pointer into runtime memory or another record).
     std::vector<std::wstring> exposed;
+    // Component shader names imported by HIT_GROUP subobjects in this state object and its imported collections.
+    std::vector<std::wstring> hit_group_shaders;
     // The DDI subobject arrays the runtime described this state object with: its own create's, then those of every
     // collection it imported and of the parent it grew from, transitively. The runtime keeps each alive while this
     // state object lives (its own: Raytracing.md:9555; an imported collection's: :9661; a parent's creation
@@ -185,6 +186,16 @@ struct StateObjectTranslation {
         UINT count;
     };
     std::vector<DdiRange> described;
+    // Translated associable subobjects (global/local root signatures, shader/pipeline configs) declared by this state
+    // object or inherited from its collections/parent, keyed by their DDI subobject address. When a later importer or
+    // addition associates a local export with an inherited subobject, it materializes that SavedSubobject directly
+    // without depending on the original DDI root signature handle or parent state object remaining alive.
+    struct SavedSubobject {
+        const D3D12DDI_STATE_SUBOBJECT_0054* ddi;
+        D3D12_STATE_SUBOBJECT_TYPE type;
+        Desc desc;
+    };
+    std::vector<SavedSubobject> saved;
     // The state object allows additions: its state object configuration has ALLOW_STATE_OBJECT_ADDITIONS, given by
     // the runtime or synthesized (translate). A link of collections that all have it may get it synthesized.
     bool additions = false;
@@ -342,34 +353,83 @@ HRESULT empty_local_root_signature(DeviceContext* c, ID3D12RootSignature** out) 
     return hr;
 }
 
-// Pass 1 over one summary: every export named, every association within the description or an inherited one and of
-// a type that takes one. counts[i] grows by the exports associated with subobject i, total by all of them, unlocal by
-// the exports associated with no local root signature. An inherited association is counted nowhere: the engine has it
-// already, in the imported collection's engine object (raytracing_pipeline.c, d3d12_state_object_add_collection: the
-// library path inherits the collection's configurations, the deferred path copies its associations, explicit ones
-// staying explicit). An inherited local root signature still makes its export local.
-HRESULT count_associations(const D3D12DDIARG_CREATE_STATE_OBJECT_0054& a, const std::vector<DdiRange>& inherited,
-                           UINT index, std::vector<size_t>& counts, size_t& total, size_t& unlocal) noexcept {
+IUnknown* saved_object(const StateObjectTranslation::SavedSubobject& s) noexcept {
+    if (s.type == D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE) return s.desc.global.pGlobalRootSignature;
+    if (s.type == D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE) return s.desc.local.pLocalRootSignature;
+    return nullptr;
+}
+
+// Pass 1a validation of one summary header and node bounds before export resolution.
+HRESULT validate_summary(const D3D12DDIARG_CREATE_STATE_OBJECT_0054& a, UINT index, size_t& exports) noexcept {
     const auto& f = *static_cast<const D3D12DDI_FUNCTION_SUMMARY_0054*>(a.pSubobjects[index].pDesc);
     if (f.NumExportedFunctions > kMaxCount || (f.NumExportedFunctions && !f.pSummaries))
         return refuse(index, "summary export count out of range, or no array", E_INVALIDARG);
+    if (exports + f.NumExportedFunctions > kMaxCount)
+        return refuse(index, "more summary exports than the bound", E_INVALIDARG);
     for (UINT e = 0; e < f.NumExportedFunctions; ++e) {
         const D3D12DDI_FUNCTION_SUMMARY_NODE_0054& node = f.pSummaries[e];
         if (!node.ExportNameUnmangled && !node.ExportNameMangled)
             return refuse(index, "summary export without a name", E_INVALIDARG);
         if (node.NumAssociatedSubobjects > kMaxCount || (node.NumAssociatedSubobjects && !node.ppAssociatedSubobjects))
             return refuse(index, "summary association count out of range, or no array", E_INVALIDARG);
+    }
+    exports += f.NumExportedFunctions;
+    return S_OK;
+}
+
+using SavedMap =
+    std::unordered_map<const D3D12DDI_STATE_SUBOBJECT_0054*, const StateObjectTranslation::SavedSubobject*>;
+using MaterializedMap = std::unordered_map<const D3D12DDI_STATE_SUBOBJECT_0054*, size_t>;
+
+// Pass 1c over one summary: every association within the description or an inherited one and of a type that takes one.
+// counts[i] grows by the exports associated with subobject i, total by all emitted association names, unlocal by the
+// exports associated with no local root signature. For an export coming solely from an imported collection, an
+// inherited association is already in the collection's engine object and is counted nowhere. For a local export of a
+// (from a's DXIL_LIBRARY or HIT_GROUP), an inherited associable subobject is deduplicated into materialized so Pass 2
+// emits it and associates the local export with it. An inherited local root signature still makes its export local,
+// and materializing one increments locals so the empty_local_root_signature guard stays active.
+HRESULT count_associations(const D3D12DDIARG_CREATE_STATE_OBJECT_0054& a, const std::vector<DdiRange>& inherited,
+                           const SavedMap& saved_map, UINT index, const std::vector<bool>& local_export,
+                           size_t* export_cursor, std::vector<size_t>& counts,
+                           std::vector<const StateObjectTranslation::SavedSubobject*>& materialized,
+                           MaterializedMap& materialized_index, std::vector<size_t>& materialized_counts, UINT& locals,
+                           size_t& total, size_t& unlocal) {
+    const auto& f = *static_cast<const D3D12DDI_FUNCTION_SUMMARY_0054*>(a.pSubobjects[index].pDesc);
+    for (UINT e = 0; e < f.NumExportedFunctions; ++e) {
+        const D3D12DDI_FUNCTION_SUMMARY_NODE_0054& node = f.pSummaries[e];
+        const bool is_local = local_export[(*export_cursor)++];
         bool local = false;
         for (UINT k = 0; k < node.NumAssociatedSubobjects; ++k) {
             const D3D12DDI_STATE_SUBOBJECT_0054* found = nullptr;
             const UINT target = subobject_index(a, inherited, node.ppAssociatedSubobjects[k], &found);
-            if (target == UINT_MAX)
+            if (target == UINT_MAX || !found)
                 return refuse(index, "summary association outside the description and every imported one", E_INVALIDARG);
             const int kind = association_kind(found->Type);
             if (kind < 0) return refuse(index, "summary association with a subobject that takes none", E_INVALIDARG);
             if (!kind) continue;
             local = local || found->Type == D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE;
-            if (target == kInherited) continue;
+            if (target == kInherited) {
+                if (!is_local) continue;
+                const auto saved_it = saved_map.find(found);
+                if (saved_it == saved_map.end() || !saved_it->second)
+                    return refuse(index, "summary association with an inherited subobject without a saved translation",
+                                  E_INVALIDARG);
+                size_t m = 0;
+                const auto mat_it = materialized_index.find(found);
+                if (mat_it == materialized_index.end()) {
+                    m = materialized.size();
+                    materialized.push_back(saved_it->second);
+                    materialized_counts.push_back(0);
+                    materialized_index.emplace(found, m);
+                    if (saved_it->second->type == D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE) ++locals;
+                } else {
+                    m = mat_it->second;
+                }
+                if (total == kMaxAssociatedNames) return refuse(index, "more associations than the bound", E_INVALIDARG);
+                ++materialized_counts[m];
+                ++total;
+                continue;
+            }
             if (total == kMaxAssociatedNames) return refuse(index, "more associations than the bound", E_INVALIDARG);
             ++counts[target];
             ++total;
@@ -379,33 +439,67 @@ HRESULT count_associations(const D3D12DDIARG_CREATE_STATE_OBJECT_0054& a, const 
     return S_OK;
 }
 
+// Formats a wide export name into a bounded ASCII-safe buffer for refusal logs, escaping control and non-ASCII code
+// units (such as DXIL's leading 0x01 mangling prefix) so logs stay single-line and printable.
+const char* format_export_name(LPCWSTR src, char* dst, size_t cap) noexcept {
+    if (!cap) return "";
+    if (!src) {
+        std::snprintf(dst, cap, "<null>");
+        return dst;
+    }
+    size_t out = 0;
+    for (const wchar_t* p = src; *p && out + 1 < cap; ++p) {
+        const unsigned ch = static_cast<unsigned>(*p);
+        if (ch >= 0x20u && ch < 0x7Fu) {
+            dst[out++] = static_cast<char>(ch);
+        } else if (ch <= 0xFFu) {
+            if (out + 4 >= cap) break;
+            const int n = std::snprintf(dst + out, cap - out, "\\x%02x", ch);
+            if (n <= 0) break;
+            out += static_cast<size_t>(n);
+        } else {
+            if (out + 6 >= cap) break;
+            const int n = std::snprintf(dst + out, cap - out, "\\u%04x", ch & 0xFFFFu);
+            if (n <= 0) break;
+            out += static_cast<size_t>(n);
+        }
+    }
+    dst[out] = '\0';
+    return dst;
+}
+
 // How the association name of a summary export was chosen (resolve_exports).
 enum Identity : size_t { kAlias, kMangled, kUnmangled, kIdentities };
 
 // The name each summary export goes by in the synthesized associations, one per export in summary order, into
-// identity. The engine matches an association name against an export's plain and its mangled name
-// (libs/vkd3d/state_object_common.c, vkd3d_export_equal); an export listed by a library is known to it by that
-// listed name alone, with no mangled name (libs/vkd3d-shader/dxil.c, the NumExports branch). The summary gives both
-// names (H:7843-7850, Raytracing.md:9611-9619) and promises neither unique: overloads share an unmangled name, and one
-// function may be exported several times under renames (Raytracing.md:3497, D3D12_EXPORT_DESC). So, per export:
-//   1. its unmangled or mangled name when a library lists it (an exposed alias, kept as listed) or a hit group
-//      has it as its name;
-//   2. else its unmangled name, when no other export carries that name;
-//   3. else its mangled name, when no other export carries that one;
+// identity, and whether each export belongs to a local declaration of a (DXIL_LIBRARY or HIT_GROUP) rather than solely
+// to an imported collection, into local_export. The engine matches an association name against an export's plain and
+// its mangled name (libs/vkd3d/state_object_common.c, vkd3d_export_equal); an export listed by a library is known to
+// it by that listed name alone, with no mangled name (libs/vkd3d-shader/dxil.c, the NumExports branch). The summary
+// gives both names (H:7843-7850, Raytracing.md:9611-9619) and promises neither unique: overloads share an unmangled
+// name, and one function may be exported several times under renames (Raytracing.md:3497, D3D12_EXPORT_DESC). So, per
+// export:
+//   1. its mangled name when listed by a library or imported collection and unique among summary exports (most
+//      specific, resolving mixed unmangled/mangled listings);
+//   2. else its unmangled name when listed by a library, hit group, or imported collection and unique;
+//   3. else, when its unmangled name is listed (overloaded export) or some library exposes every export, its unique
+//      mangled name;
+//   4. else, for a filtered EXISTING_COLLECTION (NumExports != 0), the same uniqueness preference over names exposed
+//      by that collection (accepting internal hit-group component shaders D3D12Core.dll includes in the summary);
+//   5. else, when a library exposes every export, its unique unmangled name, else its unique mangled name;
 // and E_INVALIDARG before any engine call otherwise, or when no library exposes every export and the export is not
 // listed, or when two exports come to one name: a name shared by two exports would associate both, with the other's
 // subobjects. An export with one name only goes by it, under the same uniqueness. The listed names of every library
 // count, whatever the other libraries do: a library that exposes every export beside one that lists a mangled name
 // leaves that name the only one the engine knows the listed export by (dxil.c:2367-2407).
-// An imported collection (all of it: pass 1 admits no import list) is a listing source too: the names it exposed at
-// its own create (StateObjectTranslation::exposed), which the engine copies into the importer
-// (raytracing_pipeline.c:2330-2349), never names reconstructed from the summary. parent is the exposed names of the
-// state object an addition grows from: an export of the addition, or a hit group, that carries one of them is
-// E_INVALIDARG (Raytracing.md:3785-3786, exports must not collide), before any engine call; the engine checks none.
+// parent is the exposed names of the state object an addition grows from: an export of the addition, or a hit group,
+// that carries one of them is E_INVALIDARG (Raytracing.md:3785-3786, exports must not collide), before any engine
+// call; the engine checks none.
 HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& a,
                         const std::vector<std::wstring>* parent, std::vector<LPCWSTR>& identity,
-                        size_t (&kinds)[kIdentities]) {
-    std::unordered_set<std::wstring_view> aliases, inherited;
+                        std::vector<bool>& local_export, size_t (&kinds)[kIdentities]) {
+    std::unordered_set<std::wstring_view> local_aliases, imported_aliases, collection_internal, collection_components,
+        inherited;
     if (parent)
         for (const std::wstring& name : *parent) inherited.insert(name);
     bool export_all = false;                    // some library exposes every export (NumExports 0)
@@ -418,12 +512,22 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
                 log_refusal("CreateStateObject: subobject %u: a hit group named like an export of the parent", i);
                 return E_INVALIDARG;
             }
-            if (group.HitGroupExport) aliases.insert(group.HitGroupExport);
+            if (group.HitGroupExport) local_aliases.insert(group.HitGroupExport);
             continue;
         }
         if (a.pSubobjects[i].Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) {
-            if (const StateObjectRecord* collection = collection_of(c, a.pSubobjects[i].pDesc))
-                for (const std::wstring& name : collection->translation->exposed) aliases.insert(name);
+            const auto& in = *static_cast<const D3D12DDI_EXISTING_COLLECTION_DESC_0054*>(a.pSubobjects[i].pDesc);
+            if (const StateObjectRecord* collection = collection_of(c, a.pSubobjects[i].pDesc)) {
+                if (!in.NumExports) {
+                    for (const std::wstring& name : collection->translation->exposed) imported_aliases.insert(name);
+                } else {
+                    for (UINT e = 0; e < in.NumExports; ++e)
+                        if (in.pExports[e].Name) imported_aliases.insert(in.pExports[e].Name);
+                    for (const std::wstring& name : collection->translation->exposed) collection_internal.insert(name);
+                    for (const std::wstring& name : collection->translation->hit_group_shaders)
+                        collection_components.insert(name);
+                }
+            }
             continue;
         }
         if (a.pSubobjects[i].Type != D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY) continue;
@@ -434,7 +538,7 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
         }
         if (library.NumExports > kMaxCount || !library.pExports) continue;  // translate_one refuses these
         for (UINT e = 0; e < library.NumExports; ++e)
-            if (library.pExports[e].Name) aliases.insert(library.pExports[e].Name);
+            if (library.pExports[e].Name) local_aliases.insert(library.pExports[e].Name);
     }
     std::vector<const D3D12DDI_FUNCTION_SUMMARY_NODE_0054*> nodes;
     std::unordered_map<std::wstring_view, size_t> carriers;     // exports carrying each name
@@ -451,54 +555,125 @@ HRESULT resolve_exports(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_
         }
     }
     identity.assign(nodes.size(), nullptr);
+    local_export.assign(nodes.size(), false);
     std::unordered_set<std::wstring_view> taken;
     for (size_t k = 0; k < nodes.size(); ++k) {
         const LPCWSTR plain = nodes[k]->ExportNameUnmangled, mangled = nodes[k]->ExportNameMangled;
-        const bool plain_listed = plain && aliases.count(plain), mangled_listed = mangled && aliases.count(mangled);
+        const bool plain_local = plain && local_aliases.count(plain),
+                   mangled_local = mangled && local_aliases.count(mangled);
+        const bool plain_imported = plain && imported_aliases.count(plain),
+                   mangled_imported = mangled && imported_aliases.count(mangled);
+        const bool plain_listed = plain_local || plain_imported, mangled_listed = mangled_local || mangled_imported;
+        const bool plain_unique = plain && carriers[plain] == 1, mangled_unique = mangled && carriers[mangled] == 1;
         LPCWSTR chosen = nullptr;
         Identity kind = kAlias;
-        if (plain_listed && mangled_listed && std::wstring_view(plain) != mangled) {
-            chosen = nullptr;                   // two listed exports in one: ambiguous
-        } else if (plain_listed || mangled_listed) {
-            chosen = plain_listed ? plain : mangled;
-        } else if (!export_all) {
-            log_refusal("CreateStateObject: summary export %zu: not among the exports the libraries list", k);
-            return E_INVALIDARG;
-        } else if (plain && carriers[plain] == 1) {
+        bool is_local = false;
+        if (mangled_listed && mangled_unique) {
+            chosen = mangled;
+            is_local = mangled_local;
+        } else if (plain_listed && plain_unique) {
             chosen = plain;
-            kind = kUnmangled;
-        } else if (mangled && carriers[mangled] == 1) {
+            is_local = plain_local;
+        } else if (plain_listed && mangled_unique) {
             chosen = mangled;
             kind = kMangled;
+            is_local = plain_local || export_all;
+        } else if (plain_listed || mangled_listed) {
+            chosen = nullptr;                   // listed export shares names and cannot be disambiguated
+        } else if (!export_all) {
+            const bool plain_internal = plain && collection_internal.count(plain),
+                       mangled_internal = mangled && collection_internal.count(mangled);
+            if (mangled_internal && mangled_unique) {
+                chosen = mangled;
+                is_local = false;
+            } else if (plain_internal && plain_unique) {
+                chosen = plain;
+                is_local = false;
+            } else if (plain_internal && mangled_unique) {
+                chosen = mangled;
+                kind = kMangled;
+                is_local = false;
+            } else if (!plain_internal && !mangled_internal) {
+                char plain_buf[96], mangled_buf[96];
+                log_refusal(
+                    "CreateStateObject: summary export %zu (plain=%s mangled=%s): not among the exports the "
+                    "libraries list",
+                    k, format_export_name(plain, plain_buf, sizeof(plain_buf)),
+                    format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
+                return E_INVALIDARG;
+            }
+        } else {
+            const bool plain_comp = plain && collection_components.count(plain),
+                       mangled_comp = mangled && collection_components.count(mangled);
+            if (mangled_comp && mangled_unique) {
+                chosen = mangled;
+                is_local = false;
+            } else if (plain_comp && plain_unique) {
+                chosen = plain;
+                is_local = false;
+            } else if (plain_comp && mangled_unique) {
+                chosen = mangled;
+                kind = kMangled;
+                is_local = false;
+            } else if (plain_comp || mangled_comp) {
+                chosen = nullptr;
+            } else if (plain_unique) {
+                chosen = plain;
+                kind = kUnmangled;
+                is_local = true;
+            } else if (mangled_unique) {
+                chosen = mangled;
+                kind = kMangled;
+                is_local = true;
+            }
         }
         if (!chosen || !taken.insert(chosen).second) {
-            log_refusal("CreateStateObject: summary export %zu: its names are shared with another export", k);
+            char plain_buf[96], mangled_buf[96];
+            log_refusal(
+                "CreateStateObject: summary export %zu (plain=%s mangled=%s): its names are shared with another export",
+                k, format_export_name(plain, plain_buf, sizeof(plain_buf)),
+                format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
             return E_INVALIDARG;
         }
         if ((plain && inherited.count(plain)) || (mangled && inherited.count(mangled))) {
-            log_refusal("CreateStateObject: summary export %zu: named like an export of the parent", k);
+            char plain_buf[96], mangled_buf[96];
+            log_refusal(
+                "CreateStateObject: summary export %zu (plain=%s mangled=%s): named like an export of the parent", k,
+                format_export_name(plain, plain_buf, sizeof(plain_buf)),
+                format_export_name(mangled, mangled_buf, sizeof(mangled_buf)));
             return E_INVALIDARG;
         }
         identity[k] = chosen;
+        local_export[k] = is_local;
         ++kinds[kind];
     }
     return S_OK;
 }
 
 // Pass 2 over one summary: the export names, into each association's slice of names (cursor[i] is the next free
-// entry of subobject i's slice). identity holds the name of every summary export, from export *next on for this
-// summary. Pass 1 has validated everything read here.
+// entry of subobject i's slice, mat_cursor[m] is the next free entry of materialized subobject m's slice). identity
+// holds the name of every summary export, from export *next on for this summary. Pass 1 has validated everything
+// read here.
 void fill_associations(const D3D12DDIARG_CREATE_STATE_OBJECT_0054& a, const std::vector<DdiRange>& inherited,
-                       UINT index, std::vector<size_t>& cursor, const std::vector<LPCWSTR>& identity, size_t* next,
-                       std::vector<LPCWSTR>& names) noexcept {
+                       UINT index, std::vector<size_t>& cursor, const MaterializedMap& materialized_index,
+                       std::vector<size_t>& mat_cursor, const std::vector<LPCWSTR>& identity,
+                       const std::vector<bool>& local_export, size_t* next, std::vector<LPCWSTR>& names) noexcept {
     const auto& f = *static_cast<const D3D12DDI_FUNCTION_SUMMARY_0054*>(a.pSubobjects[index].pDesc);
     for (UINT e = 0; e < f.NumExportedFunctions; ++e) {
         const D3D12DDI_FUNCTION_SUMMARY_NODE_0054& node = f.pSummaries[e];
-        const LPCWSTR name = identity[(*next)++];
+        const size_t export_idx = (*next)++;
+        const LPCWSTR name = identity[export_idx];
+        const bool is_local = local_export[export_idx];
         for (UINT k = 0; k < node.NumAssociatedSubobjects; ++k) {
             const D3D12DDI_STATE_SUBOBJECT_0054* found = nullptr;
             const UINT target = subobject_index(a, inherited, node.ppAssociatedSubobjects[k], &found);
-            if (target != kInherited && association_kind(found->Type) > 0) names[cursor[target]++] = name;
+            if (!found || association_kind(found->Type) <= 0) continue;
+            if (target != kInherited) {
+                names[cursor[target]++] = name;
+            } else if (is_local) {
+                const auto it = materialized_index.find(found);
+                if (it != materialized_index.end()) names[mat_cursor[it->second]++] = name;
+            }
         }
     }
 }
@@ -516,15 +691,27 @@ HRESULT translate_one(DeviceContext* c, const D3D12DDI_STATE_SUBOBJECT_0054& s, 
         d.config.Flags = static_cast<D3D12_STATE_OBJECT_FLAGS>(in.Flags);
         return S_OK;
     }
-    case D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE:
-        d.global.pGlobalRootSignature =
-            root_signature(c, static_cast<const D3D12DDI_GLOBAL_ROOT_SIGNATURE_0054*>(s.pDesc)->hGlobalRootSignature);
+    case D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE: {
+        const D3D12DDI_HROOTSIGNATURE h =
+            static_cast<const D3D12DDI_GLOBAL_ROOT_SIGNATURE_0054*>(s.pDesc)->hGlobalRootSignature;
+        if (!h.pDrvPrivate) {
+            d.global.pGlobalRootSignature = nullptr;
+            return S_OK;
+        }
+        d.global.pGlobalRootSignature = root_signature(c, h);
         return d.global.pGlobalRootSignature ? S_OK
                                              : refuse(index, "not a root signature of this device", E_INVALIDARG);
-    case D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE:
-        d.local.pLocalRootSignature =
-            root_signature(c, static_cast<const D3D12DDI_LOCAL_ROOT_SIGNATURE_0054*>(s.pDesc)->hLocalRootSignature);
+    }
+    case D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE: {
+        const D3D12DDI_HROOTSIGNATURE h =
+            static_cast<const D3D12DDI_LOCAL_ROOT_SIGNATURE_0054*>(s.pDesc)->hLocalRootSignature;
+        if (!h.pDrvPrivate) {
+            d.local.pLocalRootSignature = nullptr;
+            return S_OK;
+        }
+        d.local.pLocalRootSignature = root_signature(c, h);
         return d.local.pLocalRootSignature ? S_OK : refuse(index, "not a root signature of this device", E_INVALIDARG);
+    }
     case D3D12DDI_STATE_SUBOBJECT_TYPE_NODE_MASK: {
         const UINT mask = static_cast<const D3D12DDI_NODE_MASK_0054*>(s.pDesc)->NodeMask;
         if (mask > 1) return refuse(index, "node mask of another node", E_INVALIDARG);
@@ -582,11 +769,16 @@ HRESULT translate_one(DeviceContext* c, const D3D12DDI_STATE_SUBOBJECT_0054& s, 
         return S_OK;
     }
     case D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION: {
-        // The collection's engine object, every export (pass 1 admits no import list); translate takes the reference.
+        const auto& in = *static_cast<const D3D12DDI_EXISTING_COLLECTION_DESC_0054*>(s.pDesc);
         const StateObjectRecord* collection = collection_of(c, s.pDesc);
         if (!collection) return refuse(index, "not a live collection of this device", E_INVALIDARG);
-        d.collection = {static_cast<ID3D12StateObject*>(collection->h.engine), 0, nullptr};
-        text.add("; collection import");
+        if (in.NumExports > kMaxCount || (in.NumExports && !in.pExports))
+            return refuse(index, "collection export count out of range, or no array", E_INVALIDARG);
+        for (UINT e = 0; e < in.NumExports; ++e)
+            if (!in.pExports[e].Name) return refuse(index, "collection export without a name", E_INVALIDARG);
+        d.collection = {static_cast<ID3D12StateObject*>(collection->h.engine), in.NumExports,
+                        in.NumExports ? reinterpret_cast<const D3D12_EXPORT_DESC*>(in.pExports) : nullptr};
+        text.add("; collection import (%u exports)", in.NumExports);
         return S_OK;
     }
     default:
@@ -603,21 +795,33 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
         log_refusal("CreateStateObject: %u subobjects, array %s: refused", n, a.pSubobjects ? "given" : "null");
         return E_INVALIDARG;
     }
-    // The DDI arrays of every imported collection (pass 1 refuses an import of anything else) and of the parent, with
-    // what each of them inherited: a summary association into one of them is the imported object's own, already the
-    // engine's. t keeps them with its own array (described) for a later importer or child.
+    // The DDI arrays and saved associable subobjects of every imported collection (pass 1 refuses an import of
+    // anything else) and of the parent, transitively. t keeps them with its own for a later importer or child.
     std::vector<DdiRange> inherited;
+    std::vector<StateObjectTranslation::SavedSubobject> inherited_saved;
+    std::unordered_set<const D3D12DDI_STATE_SUBOBJECT_0054*> seen_saved;
+    const auto collect_saved = [&](const std::vector<StateObjectTranslation::SavedSubobject>& src) {
+        for (const auto& entry : src)
+            if (seen_saved.insert(entry.ddi).second) inherited_saved.push_back(entry);
+    };
     for (UINT i = 0; i < n; ++i)
         if (a.pSubobjects[i].Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION && a.pSubobjects[i].pDesc)
-            if (const StateObjectRecord* collection = collection_of(c, a.pSubobjects[i].pDesc))
+            if (const StateObjectRecord* collection = collection_of(c, a.pSubobjects[i].pDesc)) {
                 inherited.insert(inherited.end(), collection->translation->described.begin(),
                                  collection->translation->described.end());
-    if (parent)
+                collect_saved(collection->translation->saved);
+            }
+    if (parent) {
         inherited.insert(inherited.end(), parent->translation->described.begin(), parent->translation->described.end());
+        collect_saved(parent->translation->saved);
+    }
+    SavedMap saved_map;
+    saved_map.reserve(inherited_saved.size());
+    for (const auto& entry : inherited_saved) saved_map.emplace(entry.ddi, &entry);
     t.described.reserve(1 + inherited.size());
     t.described.push_back({a.pSubobjects, n});
     t.described.insert(t.described.end(), inherited.begin(), inherited.end());
-    // Pass 1: types, and what the summaries associate.
+    // Pass 1a: types, collection export lists, and summary headers.
     std::vector<size_t> counts(n, 0);
     size_t names = 0, exports = 0, unlocal = 0;
     UINT summaries = 0, libraries = 0, locals = 0, imports = 0, groups = 0, configs = 0, config_flags = 0, graphs = 0;
@@ -640,23 +844,22 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
         case D3D12DDI_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG: break;
         case D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE: ++locals; break;
         case D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY: ++libraries; break;
-        case D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION:
-            if (!collection_of(c, s.pDesc)) return refuse(i, "not a live collection of this device", E_INVALIDARG);
-            // A restricted import list (NumExports != 0) is valid input, temporarily unsupported: the pinned engine
-            // indexes that list with the wrong loop variable for a deferred collection (raytracing_pipeline.c:714-720,
-            // d3d12_state_object_add_collection_deferred). Until an engine with the fix is pinned, only an import of
-            // every export reaches it.
-            if (static_cast<const D3D12DDI_EXISTING_COLLECTION_DESC_0054*>(s.pDesc)->NumExports)
-                return refuse(i, "a restricted import list, temporarily unsupported", E_NOTIMPL);
+        case D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION: {
+            const StateObjectRecord* collection = collection_of(c, s.pDesc);
+            if (!collection) return refuse(i, "not a live collection of this device", E_INVALIDARG);
+            const auto& in = *static_cast<const D3D12DDI_EXISTING_COLLECTION_DESC_0054*>(s.pDesc);
+            if (in.NumExports > kMaxCount || (in.NumExports && !in.pExports))
+                return refuse(i, "collection export count out of range, or no array", E_INVALIDARG);
+            for (UINT e = 0; e < in.NumExports; ++e)
+                if (!in.pExports[e].Name) return refuse(i, "collection export without a name", E_INVALIDARG);
             ++imports;
-            imports_allow_additions = imports_allow_additions && collection_of(c, s.pDesc)->translation->additions;
+            imports_allow_additions = imports_allow_additions && collection->translation->additions;
             break;
+        }
         case D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY: {
             ++summaries;
-            const HRESULT hr = count_associations(a, inherited, i, counts, names, unlocal);
+            const HRESULT hr = validate_summary(a, i, exports);
             if (FAILED(hr)) return hr;
-            exports += static_cast<const D3D12DDI_FUNCTION_SUMMARY_0054*>(s.pDesc)->NumExportedFunctions;
-            if (exports > kMaxCount) return refuse(i, "more summary exports than the bound", E_INVALIDARG);
             break;
         }
 #if defined(D3D12DDI_BUILD_VERSION_0119)
@@ -673,28 +876,63 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
         log_refusal("CreateStateObject: an executable without a work graph: refused");
         return E_INVALIDARG;
     }
+    // Pass 1b: resolve summary export names and classify local vs collection-imported exports.
     std::vector<LPCWSTR> identity;
+    std::vector<bool> local_export;
     size_t kinds[kIdentities]{};
     const HRESULT hr_names =
-        resolve_exports(c, a, parent ? &parent->translation->exposed : nullptr, identity, kinds);
+        resolve_exports(c, a, parent ? &parent->translation->exposed : nullptr, identity, local_export, kinds);
+    if (FAILED(hr_names)) {
+        text.add("; summary %zu exports (by listed name %zu, mangled %zu, unmangled %zu)", exports, kinds[kAlias],
+                 kinds[kMangled], kinds[kUnmangled]);
+        return hr_names;
+    }
+    // Pass 1c: count associations and collect inherited subobjects that must be materialized for local exports.
+    std::vector<const StateObjectTranslation::SavedSubobject*> materialized;
+    MaterializedMap materialized_index;
+    std::vector<size_t> materialized_counts;
+    size_t export_cursor = 0;
+    for (UINT i = 0; i < n; ++i) {
+        if (a.pSubobjects[i].Type != D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY) continue;
+        const HRESULT hr = count_associations(a, inherited, saved_map, i, local_export, &export_cursor, counts,
+                                              materialized, materialized_index, materialized_counts, locals, names,
+                                              unlocal);
+        if (FAILED(hr)) return hr;
+    }
     text.add("; summary %zu exports (by listed name %zu, mangled %zu, unmangled %zu), %zu associated names", exports,
              kinds[kAlias], kinds[kMangled], kinds[kUnmangled], names);
-    if (FAILED(hr_names)) return hr_names;
+    if (!materialized.empty()) text.add(", %zu materialized", materialized.size());
     // The names the new state object exposes: its summary exports' and hit groups', then what its imports and its
     // parent expose, each once.
     std::unordered_set<std::wstring_view> exposed;
     const auto expose = [&](std::wstring_view name) {
         if (exposed.insert(name).second) t.exposed.emplace_back(name);
     };
+    std::unordered_set<std::wstring_view> hg_shaders;
+    const auto track_hg_shader = [&](LPCWSTR name) {
+        if (name && hg_shaders.insert(name).second) t.hit_group_shaders.emplace_back(name);
+    };
     for (LPCWSTR name : identity) expose(name);
     for (UINT i = 0; i < n; ++i) {
         const D3D12DDI_STATE_SUBOBJECT_0054& s = a.pSubobjects[i];
         if (s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_HIT_GROUP) {
-            if (const LPCWSTR group = static_cast<const D3D12DDI_HIT_GROUP_DESC_0054*>(s.pDesc)->HitGroupExport)
-                expose(group);
+            const auto& g = *static_cast<const D3D12DDI_HIT_GROUP_DESC_0054*>(s.pDesc);
+            if (g.HitGroupExport) expose(g.HitGroupExport);
+            track_hg_shader(g.AnyHitShaderImport);
+            track_hg_shader(g.ClosestHitShaderImport);
+            track_hg_shader(g.IntersectionShaderImport);
         } else if (s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) {
-            if (const StateObjectRecord* collection = collection_of(c, s.pDesc))
-                for (const std::wstring& name : collection->translation->exposed) expose(name);
+            const auto& in = *static_cast<const D3D12DDI_EXISTING_COLLECTION_DESC_0054*>(s.pDesc);
+            if (const StateObjectRecord* collection = collection_of(c, s.pDesc)) {
+                if (in.NumExports) {
+                    for (UINT e = 0; e < in.NumExports; ++e)
+                        if (in.pExports[e].Name) expose(in.pExports[e].Name);
+                } else {
+                    for (const std::wstring& name : collection->translation->exposed) expose(name);
+                }
+                for (const std::wstring& name : collection->translation->hit_group_shaders)
+                    track_hg_shader(name.c_str());
+            }
         }
     }
     if (parent)
@@ -720,7 +958,12 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
                             (parent || (imports && !libraries && !groups && imports_allow_additions));
     if (synthesize) text.add("; state object configuration allowing additions synthesized");
     t.additions = synthesize || (config_flags & D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS);
-    t.held.reserve(size_t{imports} + (parent ? 1 : 0));
+    const auto hold = [&](IUnknown* object) {
+        if (!object) return;
+        t.held.push_back(object);
+        object->AddRef();
+    };
+    t.held.reserve(size_t{imports} + (parent ? 1 : 0) + inherited_saved.size());
     size_t targets = 0;                        // counts[i] <= kMaxAssociatedNames, within an association's UINT
     for (size_t k : counts) targets += k ? 1 : 0;
     // An executable pipeline or work graph declaring a local root signature, with a summary export associated with
@@ -735,9 +978,10 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
         if (FAILED(hr)) return hr;
     }
 
-    // Pass 2: the API subobjects, then one association per associated subobject, then the empty local root signature
-    // and its default association.
-    const size_t total = size_t{n} - summaries + targets + (empty_local ? 2 : 0) + (synthesize ? 1 : 0);
+    // Pass 2: the API subobjects, materialized inherited subobjects, optional synthesized config, then one association
+    // per associated local and materialized subobject, then the empty local root signature and its default association.
+    const size_t total = size_t{n} - summaries + materialized.size() + targets + materialized.size() +
+                         (empty_local ? 2 : 0) + (synthesize ? 1 : 0);
     t.descs.resize(total);
     t.subobjects.resize(total);
     t.names.resize(names);
@@ -771,22 +1015,31 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
             s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY ? &t.libraries[library++] : nullptr;
         hr = translate_one(c, s, i, d, type, container, text);
         if (FAILED(hr)) return hr;
-        if (s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) {
-            t.held.push_back(d.collection.pExistingCollection);         // within the reserved capacity
-            d.collection.pExistingCollection->AddRef();
+        if (s.Type == D3D12DDI_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) hold(d.collection.pExistingCollection);
+        if (association_kind(s.Type) == 1) {
+            t.saved.push_back({&a.pSubobjects[i], type, d});
+            hold(saved_object(t.saved.back()));
         }
         t.subobjects[out] = {type, &d};
         api[i] = out++;
+    }
+    for (const auto& entry : inherited_saved) {
+        t.saved.push_back(entry);
+        hold(saved_object(entry));
+    }
+    std::vector<size_t> mat_api(materialized.size(), SIZE_MAX);
+    for (size_t m = 0; m < materialized.size(); ++m) {
+        StateObjectTranslation::Desc& d = t.descs[out];
+        d = materialized[m]->desc;
+        t.subobjects[out] = {materialized[m]->type, &d};
+        mat_api[m] = out++;
     }
     if (synthesize) {
         StateObjectTranslation::Desc& d = t.descs[out];
         d.config.Flags = D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS;
         t.subobjects[out++] = {D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &d};
     }
-    if (parent) {
-        t.held.push_back(parent->h.engine);
-        parent->h.engine->AddRef();
-    }
+    if (parent) hold(parent->h.engine);
     std::vector<size_t> cursor(n, 0);
     size_t next = 0;
     for (UINT i = 0; i < n; ++i) {
@@ -796,6 +1049,14 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
         t.subobjects[out++] = {D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION, &d};
         cursor[i] = next;
         next += counts[i];
+    }
+    std::vector<size_t> mat_cursor(materialized.size(), 0);
+    for (size_t m = 0; m < materialized.size(); ++m) {
+        StateObjectTranslation::Desc& d = t.descs[out];
+        d.association = {&t.subobjects[mat_api[m]], static_cast<UINT>(materialized_counts[m]), &t.names[next]};
+        t.subobjects[out++] = {D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION, &d};
+        mat_cursor[m] = next;
+        next += materialized_counts[m];
     }
     if (empty_local) {
         StateObjectTranslation::Desc& local = t.descs[out];
@@ -809,8 +1070,9 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
     size_t named = 0;
     for (UINT i = 0; i < n; ++i)
         if (a.pSubobjects[i].Type == D3D12DDI_STATE_SUBOBJECT_TYPE_SHADER_EXPORT_SUMMARY)
-            fill_associations(a, inherited, i, cursor, identity, &named, t.names);
-    return out == total && named == identity.size() ? S_OK : E_UNEXPECTED;
+            fill_associations(a, inherited, i, cursor, materialized_index, mat_cursor, identity, local_export, &named,
+                              t.names);
+    return out == total && next == names && named == identity.size() ? S_OK : E_UNEXPECTED;
 } catch (const std::bad_alloc&) {
     return E_OUTOFMEMORY;
 }
@@ -877,7 +1139,8 @@ HRESULT create_record(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_00
     ID3D12StateObjectProperties* properties = nullptr;
     if (SUCCEEDED(hr)) {
         const D3D12_STATE_OBJECT_DESC desc{static_cast<D3D12_STATE_OBJECT_TYPE>(args.Type),
-                                           static_cast<UINT>(t->subobjects.size()), t->subobjects.data()};
+                                           static_cast<UINT>(t->subobjects.size()),
+                                           t->subobjects.empty() ? nullptr : t->subobjects.data()};
         auto* const parent_engine = parent ? static_cast<ID3D12StateObject*>(parent->h.engine) : nullptr;
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
         if (const StateObjectObserver observe = state_object_observer.load())

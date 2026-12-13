@@ -278,6 +278,10 @@ public:
     BC250_VKD3D_ENGINE_FUNCS funcs{};
     uint32_t ddi_interface = 0;
     uint32_t ddi_version = 0;
+    // Engine device reports D3D12_FEATURE_D3D12_OPTIONS5::RaytracingTier >= D3D12_RAYTRACING_TIER_1_0 at
+    // create_device_context: admits SERIALIZE, DESERIALIZE, TOOLS_VISUALIZATION postbuild info,
+    // VISUALIZATION_DECODE_FOR_TOOLS copy, and CheckDriverMatchingIdentifier independently of Tier 1.2 OMMs.
+    bool raytracing = false;
     // set_raytracing_tier12_commands turned tier 1.2 on and the engine device's own raytracing tier is 1_2: the
     // acceleration structure slots read opacity micromap inputs and the state object slot admits
     // ALLOW_OPACITY_MICROMAPS. False until set_raytracing_tier12_commands.
@@ -557,6 +561,7 @@ struct ResourceRecord {
     uint32_t xa_row_pitch = 0;                  // RowMajor2D byte pitch per row of elements/blocks
     uint64_t xa_alloc_size = 0;                 // total backing buffer size in bytes
     uint64_t alloc_size = 0;                    // resource byte size in its backing or reserved VA range
+    bool engine_layout_depth_as_color = false;  // copy-only D32_FLOAT/D16_UNORM linear image backed by R32_FLOAT/R16_UNORM
     // BD-455: GPU VA reservations captured synchronously during CreateReservedResource for D91 GetDebugAllocationInfo.
     uint32_t reserved_alloc_count = 0;
     InternalCapturedAllocation reserved_allocs[kMaxCapturedAllocations]{};
@@ -593,8 +598,6 @@ inline const StoredFormat* stored_format(DXGI_FORMAT f) noexcept {
         {DXGI_FORMAT_YUY2, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
         {DXGI_FORMAT_Y210, DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_UNORM, 2},
         {DXGI_FORMAT_Y216, DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_UNORM, 2},
-        {DXGI_FORMAT_R8G8_B8G8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
-        {DXGI_FORMAT_G8R8_G8B8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 2},
         {DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM, DXGI_FORMAT_R10G10B10A2_TYPELESS, DXGI_FORMAT_R10G10B10A2_UNORM, 1},
     };
     for (const StoredFormat& s : kStored)
@@ -603,10 +606,9 @@ inline const StoredFormat* stored_format(DXGI_FORMAT f) noexcept {
 }
 
 // Formats backed by bit-compatible storage solely for mandatory FL11+ copy/staging textures without altering their
-// CheckFormatSupport advertisement (XR_BIAS stays NOT_SUPPORTED, 4:2:2 RGB keeps engine_format's answer).
+// CheckFormatSupport advertisement (XR_BIAS stays NOT_SUPPORTED).
 inline constexpr bool is_copy_stored_format(DXGI_FORMAT f) noexcept {
-    return f == DXGI_FORMAT_R8G8_B8G8_UNORM || f == DXGI_FORMAT_G8R8_G8B8_UNORM ||
-           f == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
+    return f == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM;
 }
 
 // The format a view of r is created with: the view format of a stored video format named by the view, or by the

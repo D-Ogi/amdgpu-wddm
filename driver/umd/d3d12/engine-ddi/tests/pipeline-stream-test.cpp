@@ -1263,6 +1263,30 @@ int main() {
         g_core.pfnDestroyPipelineState(f.h, pso);
     }
 
+    // BD-480: d3d11on12 may leave stale non-UNKNOWN formats in inactive RTVFormats[i] (i >= NumRenderTargets).
+    // put_common_state must leave inactive slots as DXGI_FORMAT_UNKNOWN so vkd3d-proton accepts the PSO.
+    {
+        Fixture f;
+        D3D12DDIARG_CREATE_PIPELINE_STATE_0075 a = graphics_args(f, FALSE);
+        a.NumRenderTargets = 1;
+        a.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        a.RTVFormats[1] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        a.RTVFormats[7] = DXGI_FORMAT_R16G16_FLOAT;
+        D3D12DDI_HPIPELINESTATE pso{};
+        const HRESULT hr = create(f, a, pso);
+        Stream s;
+        s.parse(f.device.last_stream);
+        const auto formats =
+            s.value<D3D12_RT_FORMAT_ARRAY>(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS);
+        bool inactive_unknown = true;
+        for (UINT i = a.NumRenderTargets; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
+            inactive_unknown = inactive_unknown && formats.RTFormats[i] == DXGI_FORMAT_UNKNOWN;
+        check(SUCCEEDED(hr) && s.ok && formats.NumRenderTargets == 1 &&
+                  formats.RTFormats[0] == DXGI_FORMAT_R8G8B8A8_UNORM && inactive_unknown,
+              "BD-480: inactive RTVFormats slots >= NumRenderTargets are scrubbed to DXGI_FORMAT_UNKNOWN");
+        g_core.pfnDestroyPipelineState(f.h, pso);
+    }
+
     // 4. A state with DepthBoundsTestEnable: this create used to answer E_NOTIMPL (L52).
     {
         Fixture f;
