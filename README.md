@@ -38,33 +38,6 @@ affiliated with or endorsed by AMD, ASRock, Sony or Microsoft.
 
 <!-- /status-map -->
 
-The table below describes what ships in `v0.7.216.117-tester.39v5`. Unreleased fixes verified on development branches
-are listed separately under [HLK attestation status](#hlk-attestation-status).
-
-| Area | Works | Not yet |
-|---|---|---|
-| Desktop | DWM composes on the GPU through the WDDM 2.9 DXVK driver by default with smooth drop shadows. It falls back to hosted Zink and then CPU. Single-plane scaled MPO3 immediate flips, hardware GDI acceleration, DisplayPort and passive-adapter HDMI | Modes above 300 MHz pixel clock (144 Hz and more at 1440p). Cold boot with the monitor off or asleep (`BD-341`). A GPU hang that the driver cannot reset on one queue still stops Windows. Resume from hibernation |
-| Direct3D 12 | System runtime, feature level 12_1. The Windows 11 23H2 runtime gets shader model 6.6 and DXR 1.1. The Witcher 3 Remaster with ray tracing. FSR 4 in games that include it | Full HLK conformance (campaign active on 25H2, see below) |
-| Direct3D 12 with Agility SDK 1.619 / 1.721 | Shader model 6.9, shader execution reordering and DXR 1.2 with opacity micromaps. Mesh and amplification shaders, work graphs tier 1.0, enhanced barriers. Partial graphics programs (driver interface 0122) | Full conformance. Work graphs in 32-bit programs, measured |
-| Direct3D 11 | System runtime, feature level 12_1. Direct3D 10.0 and 10.1 programs also run on the GPU | Full HLK D3D11 pass (campaign active) |
-| Direct3D 9 | D3D9On12 of Windows on our Direct3D 12 driver, for 64-bit and 32-bit programs | DXVA-HD video processing over D3D9On12 |
-| Vulkan | Vulkan 1.4 through Mesa RADV with ray tracing. Quake II RTX path-traces | Full conformance (CTS) run |
-| OpenGL | OpenGL 4.6 on the GPU for 64-bit programs, through Zink | 32-bit programs (they get the software OpenGL of Windows) |
-| Compute | Separate Vulkan and Direct3D 12 compute queues. Vulkan compute (llama.cpp). A HIP runtime of our own (llama.cpp, experimental PyTorch). OpenCL through Microsoft's Compatibility Pack | Full HIP compatibility |
-| Video | H.264 encoding through Media Foundation (MFT) | Hardware video decoding (VCN decode is not enabled). Recording by a standard Windows application, measured |
-| Platform and security | Nagi EFI stage with Secure Boot, Custom Kernel Signers (CKS) and Windows TPM 2.0 servicer (no Test Mode). UEFI boot order controls in Nagi Control App | WHQL signing. Live blank-drive test of the Nagi USB Windows 11 installer preview |
-| AMD application interfaces | ADL for 64-bit and 32-bit programs that use AMD AGS: adapter, memory, driver and screen information | Other AMD software features |
-| Clocks and cooling | Automatic GPU clock up to 2000 MHz, fan control, unlock of all 40 compute units, a processor temperature limit | - |
-| Other AMD GPUs | Multi-GPU device profiles and PlayStation 5 (AMD Oberon) kernel and HDMI bridge support are host-tested on development branches. Capability-driven DirectX 12 Ultimate (feature level 12_2, VRS Tier 2, Sampler Feedback) is also ready there | Landing the multi-GPU branches onto main, hardware bring-up on a PlayStation 5, and bring-up on discrete RDNA 2+ AMD GPUs. Released packages install only on an ASRock BC-250 today |
-
-GDI acceleration and the separate compute queue are on by default. You can turn either off in Nagi Control App.
-Each change takes effect after a restart. The driver starts with 24 compute units. The control app lets you unlock more.
-
-Each measured result and its evidence: [facts](docs/facts.md). The milestone criteria and their state:
-[reconciliation](docs/m15-reconciliation.md). The changes of each release: [release notes](docs/testing/release-notes/).
-
-## HLK attestation status
-
 <p align="center"><img src="docs/media/hlk-status-25h2.png" width="860" alt="Windows 11 25H2 HLK attestation progress across driver areas"></p>
 
 - `PASS`: suites passed on the `tester.39` release series (`cks` and `testsign` routes).
@@ -73,7 +46,7 @@ Each measured result and its evidence: [facts](docs/facts.md). The milestone cri
 - `LFT`: remaining suites (not run plus deferred).
 - `TOT`: selected suites in the Windows 11 25H2 (build `26200`) HLK playlist.
 
-Per-suite results, errata filters and route details: [HLK certification plan and status](docs/testing/hlk-certification.md).
+Details: [DDI coverage](docs/status/README.md), [HLK certification](docs/testing/hlk-certification.md), [facts](docs/facts.md), [reconciliation](docs/m15-reconciliation.md) and [release notes](docs/testing/release-notes/).
 
 ## For developers
 
