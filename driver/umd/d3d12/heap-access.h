@@ -24,10 +24,6 @@ struct HeapAccess {
     const char* refusal;          // non-null: the heap is refused under this name, and the other fields mean nothing
 };
 
-constexpr bool gpu_upload_heap(D3D12DDI_MEMORY_POOL pool, D3D12DDI_CPU_PAGE_PROPERTY page) noexcept {
-    return pool == D3D12DDI_MEMORY_POOL_L1 && page != D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
-}
-
 constexpr HeapAccess heap_access(D3D12DDI_MEMORY_POOL pool, D3D12DDI_CPU_PAGE_PROPERTY page,
                                  bool coherent_systemwide) noexcept {
     // Pool L0 is system memory on a non-UMA adapter, and its CPU heaps are GTT blobs (allocation-request.h).

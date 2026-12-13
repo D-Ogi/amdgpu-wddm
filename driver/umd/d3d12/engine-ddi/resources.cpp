@@ -1680,9 +1680,10 @@ HRESULT open_engine_layout(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* ar
     // A texture-only shared heap denies buffers, so its base resource record carries no engine buffer.
     if (!plan.heap || (plan.heap_categories & BC250_SR_HEAP_BUFFERS)) {
         *why = "engine buffer placement";
-        hr = c->device8->CreatePlacedResource1(heap, 0, &plan.desc,
-                                               static_cast<D3D12_RESOURCE_STATES>(args->InitialResourceState), nullptr,
-                                               __uuidof(ID3D12Resource), reinterpret_cast<void**>(&engine));
+        const D3D12_RESOURCE_STATES state =
+            plan.heap ? D3D12_RESOURCE_STATE_COMMON : static_cast<D3D12_RESOURCE_STATES>(args->InitialResourceState);
+        hr = c->device8->CreatePlacedResource1(heap, 0, &plan.desc, state, nullptr, __uuidof(ID3D12Resource),
+                                               reinterpret_cast<void**>(&engine));
         if (SUCCEEDED(hr) && !engine) hr = E_UNEXPECTED;
         if (FAILED(hr)) {
             log_line("engine layout open: the engine refused the buffer of %llu bytes on a heap of %llu bytes: %08lx",
@@ -2219,6 +2220,7 @@ D3D12DDI_GPU_VIRTUAL_ADDRESS APIENTRY check_resource_virtual_address(D3D12DDI_HD
         return 0;
     }
     if (r->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) return 0;
+    if (!r->h.engine) return 0;
     if (r->backing && r->backing->imported && !r->backing->memory.gpu_va) {
         c->report(E_INVALIDARG);                        // no completed mapping (engine-ddi.h, gpu_va)
         return 0;

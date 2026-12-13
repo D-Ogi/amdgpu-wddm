@@ -956,6 +956,7 @@ public:
     bool allow_placed = false;
     uint32_t placed_calls = 0;
     UINT64 last_placed_offset = 0;
+    D3D12_RESOURCE_STATES last_placed_state = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_DESC1 last_placed_desc{};
 
     template <class T> T odd(T value) {
@@ -1238,7 +1239,7 @@ public:
         return none(out);
     }
     HRESULT STDMETHODCALLTYPE CreatePlacedResource1(ID3D12Heap*, UINT64 offset, const D3D12_RESOURCE_DESC1* desc,
-                                                    D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID,
+                                                    D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE*, REFIID,
                                                     void** out) override {
         if (allow_placed && out && desc) {
             struct PlacedObj final : Child<ID3D12Resource> {
@@ -1261,6 +1262,7 @@ public:
             };
             ++placed_calls;
             last_placed_offset = offset;
+            last_placed_state = state;
             last_placed_desc = *desc;
             auto* obj = new (std::nothrow) PlacedObj();
             if (!obj) return E_OUTOFMEMORY;
@@ -6952,6 +6954,154 @@ int main() {
             check(phr == E_OUTOFMEMORY,
                   "BD-503 27b negative control: CreatePlacedResource on opened committed buffer refused");
             g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap}, D3D12DDI_HRESOURCE{&opened_buf});
+        }
+
+        // 27c. Restricted-category shared heaps: buffers-only refuses textures, and texture-only with non-null hres
+        //      carries null engine buffer, returns 0 from CheckResourceVirtualAddress, admits non-RT/DS textures, and
+        //      refuses placed buffers.
+        {
+            auto make_heap_rec = [&](uint32_t categories) {
+                BC250_SHARED_RESOURCE rec{};
+                rec.Magic = BC250_SHARED_RESOURCE_MAGIC;
+                rec.Version = BC250_SHARED_RESOURCE_VERSION;
+                rec.Bytes = BC250_SHARED_RESOURCE_BYTES;
+                rec.Dimension = BC250_SHARED_RESOURCE_HEAP;
+                rec.Width = 0;
+                rec.Height = rec.MipLevels = rec.ArraySize = rec.SampleCount = 1;
+                rec.Usage = BC250_SR_USAGE_DEFAULT;
+                rec.MiscFlags = categories;
+                rec.CreateUsage = kOpenerBufferUsage;
+                rec.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+                rec.BufferSize = 131072;
+                rec.MemorySize = 131072;
+                rec.MemoryAlignment = 65536;
+                rec.MemoryTypeBits = 0x7;
+                rec.CreatorApi = BC250_SR_CREATOR_D3D12;
+                std::memcpy(rec.DeviceUuid, f.context.identity.device_uuid, 16);
+                std::memcpy(rec.DriverUuid, f.context.identity.driver_uuid, 16);
+                return rec;
+            };
+
+            // Buffers-only shared heap (BC250_SR_HEAP_BUFFERS).
+            {
+                const BC250_SHARED_RESOURCE rec = make_heap_rec(BC250_SR_HEAP_BUFFERS);
+                bc250_umd_alloc_private bc2a{};
+                D3DDDI_OPENALLOCATIONINFO oa{};
+                D3D12DDIARG_OPENHEAP_0003 oh{};
+                make_open(rec, bc2a, oa, oh);
+                oh.InitialResourceState = D3D12DDI_RESOURCE_STATE_RENDER_TARGET;   // ignored for heap base buffer
+
+                HeapRecord opened_heap{};
+                ResourceRecord opened_base{};
+                const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                    f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
+                    D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4020)}, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{},
+                    D3D12DDI_HRESOURCE{&opened_base});
+                check(ohr == S_OK && h.last_heap_desc.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS &&
+                          f.device.last_placed_state == D3D12_RESOURCE_STATE_COMMON &&
+                          opened_heap.backing && opened_heap.backing->placeable && opened_base.h.engine != nullptr,
+                      "BD-503 27c: buffers-only shared heap opens with ALLOW_ONLY_BUFFERS and COMMON state");
+
+                D3D12DDIARG_CREATERESOURCE_0088 buf_desc{};
+                buf_desc.ResourceType = D3D12DDI_RT_BUFFER;
+                buf_desc.Width = 4096;
+                buf_desc.Height = 1;
+                buf_desc.DepthOrArraySize = 1;
+                buf_desc.MipLevels = 1;
+                buf_desc.SampleDesc = {1, 0};
+                buf_desc.Layout = D3D12DDI_TL_ROW_MAJOR;
+                buf_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED;
+                buf_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+                ResourceRecord placed_buf{};
+                const HRESULT bhr = g_core.pfnCreateHeapAndResource(
+                    f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4021)},
+                    &buf_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&placed_buf});
+                check(bhr == S_OK, "BD-503 27c: buffers-only shared heap admits placed buffer");
+
+                D3D12DDIARG_CREATERESOURCE_0088 tex_desc{};
+                tex_desc.ResourceType = D3D12DDI_RT_TEXTURE2D;
+                tex_desc.Width = 64;
+                tex_desc.Height = 64;
+                tex_desc.DepthOrArraySize = 1;
+                tex_desc.MipLevels = 1;
+                tex_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                tex_desc.SampleDesc = {1, 0};
+                tex_desc.Layout = D3D12DDI_TL_UNDEFINED;
+                tex_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_DEST;
+                tex_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+                ResourceRecord refused_tex{};
+                const HRESULT thr = g_core.pfnCreateHeapAndResource(
+                    f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4022)},
+                    &tex_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&refused_tex});
+                check(thr == E_OUTOFMEMORY, "BD-503 27c: buffers-only shared heap refuses placed texture");
+
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&placed_buf});
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap},
+                                                 D3D12DDI_HRESOURCE{&opened_base});
+            }
+
+            // Texture-only shared heap (BC250_SR_HEAP_NON_RT_DS_TEXTURES) opened with non-null hres.
+            {
+                const BC250_SHARED_RESOURCE rec = make_heap_rec(BC250_SR_HEAP_NON_RT_DS_TEXTURES);
+                bc250_umd_alloc_private bc2a{};
+                D3DDDI_OPENALLOCATIONINFO oa{};
+                D3D12DDIARG_OPENHEAP_0003 oh{};
+                make_open(rec, bc2a, oa, oh);
+
+                HeapRecord opened_heap{};
+                ResourceRecord opened_base{};
+                const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                    f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
+                    D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4030)}, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{},
+                    D3D12DDI_HRESOURCE{&opened_base});
+                const uint32_t errs_before = f.shell.device_errors.load();
+                const D3D12DDI_GPU_VIRTUAL_ADDRESS base_va =
+                    g_core.pfnCheckResourceVirtualAddress(f.hdevice, D3D12DDI_HRESOURCE{&opened_base});
+                check(ohr == S_OK && h.last_heap_desc.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES &&
+                          opened_heap.backing && opened_heap.backing->placeable && opened_base.h.engine == nullptr &&
+                          base_va == 0 && f.shell.device_errors.load() == errs_before,
+                      "BD-503 27c: texture-only shared heap with non-null hres has null engine buffer and "
+                      "CheckResourceVirtualAddress returns 0 without error");
+
+                D3D12DDIARG_CREATERESOURCE_0088 tex_desc{};
+                tex_desc.ResourceType = D3D12DDI_RT_TEXTURE2D;
+                tex_desc.Width = 64;
+                tex_desc.Height = 64;
+                tex_desc.DepthOrArraySize = 1;
+                tex_desc.MipLevels = 1;
+                tex_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                tex_desc.SampleDesc = {1, 0};
+                tex_desc.Layout = D3D12DDI_TL_UNDEFINED;
+                tex_desc.Flags = static_cast<D3D12DDI_RESOURCE_FLAGS_0003>(D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE);
+                tex_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_DEST;
+                tex_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+                ResourceRecord placed_tex{};
+                const HRESULT thr = g_core.pfnCreateHeapAndResource(
+                    f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4031)},
+                    &tex_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&placed_tex});
+                check(thr == S_OK && placed_tex.kind == ResourceKind::Placed,
+                      "BD-503 27c: texture-only shared heap admits placed non-RT/DS texture");
+
+                D3D12DDIARG_CREATERESOURCE_0088 buf_desc{};
+                buf_desc.ResourceType = D3D12DDI_RT_BUFFER;
+                buf_desc.Width = 4096;
+                buf_desc.Height = 1;
+                buf_desc.DepthOrArraySize = 1;
+                buf_desc.MipLevels = 1;
+                buf_desc.SampleDesc = {1, 0};
+                buf_desc.Layout = D3D12DDI_TL_ROW_MAJOR;
+                buf_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED;
+                buf_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+                ResourceRecord refused_buf{};
+                const HRESULT bhr = g_core.pfnCreateHeapAndResource(
+                    f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4032)},
+                    &buf_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&refused_buf});
+                check(bhr == E_OUTOFMEMORY, "BD-503 27c: texture-only shared heap refuses placed buffer");
+
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&placed_tex});
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap},
+                                                 D3D12DDI_HRESOURCE{&opened_base});
+            }
         }
 
         f.context.hooks.adopt_memory = nullptr;
