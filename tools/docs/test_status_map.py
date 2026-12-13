@@ -243,5 +243,107 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(sm.version_label("WIN8"), "WIN8")
 
 
+class SummaryChartAndReadmeTests(unittest.TestCase):
+    @staticmethod
+    def slot(name, done, cls="applicable", targeted=True, func=None, since=None):
+        s = {
+            "name": name,
+            "done": done,
+            "reason": "r",
+            "targeted": targeted,
+            "applicability": {"class": cls, "reason": "why", "source": "doc"},
+        }
+        if func is not None:
+            s["function"] = func
+        if since is not None:
+            s["since"] = since
+        return s
+
+    def sample_metrics(self):
+        s = self.slot
+        kmd = {
+            "id": "kmd-ddi",
+            "title": "Kernel-mode DDI",
+            "declared_label": "WDDM 2.9",
+            "header": {"wdk": "10.0.26100.0"},
+            "interface_versions": {"values": {"WDDM2_9": 1, "WDDM3_0": 2}},
+            "groups": [
+                {"name": "Memory & paging", "slots": [s("DxgkDdiMemA", True), s("DxgkDdiMemB", True)]},
+                {"name": "Display", "slots": [s("DxgkDdiDispA", True), s("DxgkDdiDispB", True),
+                                              s("DxgkDdiDispC", True), s("DxgkDdiDispD", False)]},
+                {"name": "Present", "slots": [s("DxgkDdiPresA", True), s("DxgkDdiPresB", False)]},
+                {"name": "Recovery", "slots": [s("DxgkDdiRecA", False), s("DxgkDdiRecB", False),
+                                               s("DxgkDdiOpt", False, cls="optional"),
+                                               s("DxgkDdiNa", False, cls="not-applicable"),
+                                               s("DxgkDdiNew", False, cls="optional", targeted=False, since="WDDM3_0")]},
+                {"name": "Virtualization", "slots": [s("DxgkDdiVirt", False, cls="not-applicable")]},
+            ],
+        }
+        umd = {
+            "id": "d3d12-ddi",
+            "title": "D3D12 user-mode DDI",
+            "build": "0122",
+            "header": {"wdk": "10.0.28000.0"},
+            "groups": [
+                {"name": "Device core", "struct": "D3D12DDI_DEVICE_FUNCS_CORE_0088",
+                 "slots": [s("pfnDevA", True), s("pfnDevB", True)]},
+                {"name": "Command list", "struct": "D3D12DDI_COMMAND_LIST_FUNCS_3D_0092",
+                 "slots": [s("pfnCmdA", True), s("pfnCmdB", False, func="FailSafe"),
+                           s("pfnOpt", False, cls="optional")]},
+            ],
+        }
+        return kmd, umd
+
+    def test_summary_chart_is_deterministic_and_excludes_zero_applicable_groups(self):
+        kmd, _ = self.sample_metrics()
+        svg = sm.summary_chart_svg(kmd)
+        self.assertEqual(svg, sm.summary_chart_svg(kmd))
+        self.assertIn("Kernel-Mode WDDM DDI Coverage", svg)
+        self.assertIn("60.0%", svg)
+        self.assertIn("6 / 10 required", svg)
+        self.assertNotIn("Virtualization", svg)
+        self.assertIn("Memory &amp; paging", svg)
+        self.assertNotIn("&amp;amp;", svg)
+
+    def test_summary_chart_order_colors_pills_and_footer(self):
+        kmd, _ = self.sample_metrics()
+        svg = sm.summary_chart_svg(kmd)
+        # Sorted by percentage descending: Memory (100%) -> Display (75%) -> Present (50%) -> Recovery (0%)
+        self.assertLess(svg.index("Memory &amp; paging"), svg.index("Display"))
+        self.assertLess(svg.index("Display"), svg.index("Present"))
+        self.assertLess(svg.index("Present"), svg.index("Recovery"))
+        # Color thresholds: emerald 100%, cyan >=75%, gold >=50%, amber <50%
+        self.assertIn("#4ADE80", svg)
+        self.assertIn("#52D6E6", svg)
+        self.assertIn("#F2D27A", svg)
+        self.assertIn("#E39A3B", svg)
+        # Pills and transparency footer
+        self.assertIn(">DONE</text>", svg)
+        self.assertIn(">-1 left</text>", svg)
+        self.assertIn(">-2 left</text>", svg)
+        self.assertIn("Raw WDK total: 6/13 (46.2%) - 1 optional, 2 not applicable, 1 newer than WDDM 2.9", svg)
+
+    def test_summary_chart_has_no_forbidden_terms(self):
+        kmd, umd = self.sample_metrics()
+        for metric in (kmd, umd):
+            svg = sm.summary_chart_svg(metric)
+            for forbidden in ("MIT", "Radeon", "RDNA", "&amp;amp;", "hack", "bypass", "glue"):
+                self.assertNotIn(forbidden, svg)
+
+    def test_status_readme_structure_and_details(self):
+        kmd, umd = self.sample_metrics()
+        md = sm.status_readme(kmd, umd)
+        self.assertIn("| Direct3D 12 UMD | **75.0%** (3 / 4) | 1 slot | 60.0% (3 / 5) |", md)
+        self.assertIn("| Kernel-mode WDDM | **60.0%** (6 / 10) | 4 slots | 46.2% (6 / 13) |", md)
+        self.assertIn('<img src="d3d12-ddi-summary.svg" width="860"', md)
+        self.assertIn('<img src="kmd-ddi-summary.svg" width="860"', md)
+        self.assertIn('<img src="d3d12-ddi.svg" width="860"', md)
+        self.assertIn('<img src="kmd-ddi.svg" width="860"', md)
+        self.assertIn("<details>", md)
+        self.assertIn("`pfnCmdB`", md)
+        self.assertIn("`DxgkDdiDispD`", md)
+        self.assertIn("## Counting rules", md)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,8 +21,9 @@ applicable slots. The script stops when a slot has no class or a class names no 
 reviewed decision.
 
 Outputs (all under docs/status/): status.json (every slot, its function, source line, verdict and class), one
-treemap SVG per metric, two badge SVGs per metric (raw and applicable), README.md with the maps and the rule, and the
-badge block between the status-map markers of the repository's README.md.
+summary chart SVG and one treemap SVG per metric, two badge SVGs per metric (raw and applicable), README.md with the
+summary charts, remaining-slot breakdowns, treemaps and counting rules, and the badge block between the status-map
+markers of the repository's README.md.
 
   python tools/docs/status_map.py --kits <WDK nuget dir>     write the outputs
   python tools/docs/status_map.py --kits <dir> --check       exit 1 when a committed output differs from a fresh run
@@ -1306,6 +1307,258 @@ def treemap_svg(metric: dict, width: int = 860, map_h: int = 330) -> str:
             + "\n".join(parts) + "\n" + legend + extra + "\n</svg>\n")
 
 
+NAGI_THEME = {
+    "bg_top": "#080D1A",
+    "bg_mid": "#0D1528",
+    "bg_bot": "#090E1C",
+    "card": "#101A30",
+    "row_alt": "#131F38",
+    "track": "#090E1C",
+    "track_stroke": "#1F3056",
+    "border": "#223359",
+    "border_hi": "#344D82",
+    "divider": "#1B2B4B",
+    "text": "#F4F7FC",
+    "muted": "#9AA8C7",
+    "dim": "#6E7FA3",
+    "gold": "#F2D27A",
+    "cyan": "#52D6E6",
+    "emerald": "#4ADE80",
+    "emerald_bg": "#0F2A24",
+    "amber": "#E39A3B",
+    "pill_bg": "#14203B",
+    "pill_text": "#C8D4EC",
+    "indigo": "#818CF8",
+}
+NAGI_SANS = "'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif"
+NAGI_MONO = "'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace"
+
+
+def pct1(done: int, total: int) -> str:
+    return f"{100.0 * done / total:.1f}%" if total else "n/a"
+
+
+def summary_chart_svg(metric: dict, width: int = 860) -> str:
+    """Nagi-Horizon-styled horizontal subsystem bar chart of required (applicable) DDI slots."""
+    esc = html.escape
+    c = NAGI_THEME
+    mid = metric.get("id", "")
+    adone, atotal, _ = counts(metric, applicable=True)
+    raw_done, raw_total, _ = counts(metric)
+    _, all_total, _ = counts(metric, every=True)
+    cc = class_counts(metric)
+    newer_n = max(0, all_total - raw_total)
+    remaining = max(0, atotal - adone)
+
+    if mid == "kmd-ddi":
+        title = "Kernel-Mode WDDM DDI Coverage"
+        decl = metric.get("declared_label", "")
+        kicker = f"NAGI WDDM KMD  /  {decl.upper()}" if decl else "NAGI WDDM KMD"
+        scope_note = f"Required WDDM slots up to {decl}" if decl else "Required WDDM slots"
+    elif mid == "d3d12-ddi":
+        title = "Direct3D 12 User-Mode DDI Coverage"
+        bld = metric.get("build", "")
+        kicker = f"NAGI DIRECT3D 12 UMD  /  DDI BUILD {bld}" if bld else "NAGI DIRECT3D 12 UMD"
+        scope_note = "Required Direct3D 12 DDI table slots"
+    else:
+        title = metric.get("title", "DDI Coverage")
+        kicker = "NAGI DDI COVERAGE"
+        scope_note = "Required DDI slots"
+
+    if atotal == 0:
+        subtitle = f"{scope_note} - no required slots"
+    elif remaining == 0:
+        subtitle = f"{scope_note} - all required slots implemented"
+    else:
+        slot_word = "slot" if remaining == 1 else "slots"
+        subtitle = f"{scope_note} - {remaining} required {slot_word} remaining"
+
+    rows = []
+    for g in metric["groups"]:
+        app = [s for s in g["slots"] if targeted(s) and slot_class(s) == "applicable"]
+        if not app:
+            continue
+        gd = sum(1 for s in app if s["done"])
+        gt = len(app)
+        rows.append((g["name"], gd, gt, gt - gd))
+    rows.sort(key=lambda r: (-(r[1] / r[2]), -r[2], r[0]))
+
+    def bar_color(done: int, total: int) -> str:
+        if total <= 0:
+            return c["muted"]
+        if done >= total:
+            return c["emerald"]
+        ratio = done / total
+        if ratio >= 0.75:
+            return c["cyan"]
+        if ratio >= 0.50:
+            return c["gold"]
+        return c["amber"]
+
+    hero_ratio = (adone / atotal) if atotal else 0.0
+    hero_color = (c["emerald"] if atotal and adone >= atotal
+                  else c["gold"] if hero_ratio >= 0.90
+                  else c["cyan"] if hero_ratio >= 0.75
+                  else c["amber"])
+
+    pad = 24
+    inner_w = width - 2 * pad
+    head_h = 90
+    panel_y = head_h + 14
+    col_head_h = 28
+    row_h = 40
+    body_h = col_head_h + max(1, len(rows)) * row_h + 6
+    foot_y = panel_y + body_h + 12
+    foot_h = 36
+    height = foot_y + foot_h + 20
+
+    # Column geometry (scaled proportionally if width != 860)
+    label_x = pad + 16
+    bar_x = pad + 232
+    pill_w = 72
+    pill_x = width - pad - 16 - pill_w
+    pct_x = pill_x - 14
+    frac_x = pct_x - 62
+    bar_w = max(80, frac_x - 62 - bar_x)
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" '
+        f'aria-label="{esc(title)}: {adone} of {atotal} required ({pct1(adone, atotal)})">',
+        f'  <title>{esc(title)}: {adone} of {atotal} required ({pct1(adone, atotal)})</title>',
+        '  <defs>',
+        '    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">',
+        f'      <stop offset="0%" stop-color="{c["bg_top"]}"/>',
+        f'      <stop offset="55%" stop-color="{c["bg_mid"]}"/>',
+        f'      <stop offset="100%" stop-color="{c["bg_bot"]}"/>',
+        '    </linearGradient>',
+        '    <radialGradient id="auraCyan" cx="12%" cy="10%" r="50%">',
+        f'      <stop offset="0%" stop-color="{c["cyan"]}" stop-opacity="0.11"/>',
+        f'      <stop offset="100%" stop-color="{c["cyan"]}" stop-opacity="0"/>',
+        '    </radialGradient>',
+        '    <radialGradient id="auraGold" cx="90%" cy="12%" r="44%">',
+        f'      <stop offset="0%" stop-color="{c["gold"]}" stop-opacity="0.10"/>',
+        f'      <stop offset="100%" stop-color="{c["gold"]}" stop-opacity="0"/>',
+        '    </radialGradient>',
+        '    <linearGradient id="hdrLine" x1="0%" y1="0%" x2="100%" y2="0%">',
+        f'      <stop offset="0%" stop-color="{c["gold"]}" stop-opacity="0.85"/>',
+        f'      <stop offset="50%" stop-color="{c["cyan"]}" stop-opacity="0.75"/>',
+        f'      <stop offset="100%" stop-color="{c["indigo"]}" stop-opacity="0.25"/>',
+        '    </linearGradient>',
+        '    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">',
+        f'      <circle cx="1.5" cy="1.5" r="0.85" fill="{c["cyan"]}" fill-opacity="0.07"/>',
+        '    </pattern>',
+        '  </defs>',
+        f'  <rect x="0" y="0" width="{width}" height="{height}" rx="12" fill="url(#bgGrad)"/>',
+        f'  <rect x="0" y="0" width="{width}" height="{height}" rx="12" fill="url(#auraCyan)"/>',
+        f'  <rect x="0" y="0" width="{width}" height="{height}" rx="12" fill="url(#auraGold)"/>',
+        f'  <rect x="0" y="0" width="{width}" height="{height}" rx="12" fill="url(#dotGrid)"/>',
+        f'  <rect x="0.75" y="0.75" width="{fmt(width - 1.5)}" height="{fmt(height - 1.5)}" rx="11.25" '
+        f'fill="none" stroke="{c["border"]}" stroke-width="1.5"/>',
+        # Nagi Horizon vector mark
+        f'  <g transform="translate({pad} 20) scale(0.5)" fill="none" stroke-linecap="round" stroke-linejoin="round">',
+        f'    <circle cx="50" cy="50" r="40" stroke="{c["gold"]}" stroke-width="6.5"/>',
+        f'    <circle cx="61" cy="36" r="7.5" fill="{c["amber"]}"/>',
+        f'    <path d="M20 58 C 30 51.5, 40 51.5, 50 58 S 70 64.5, 80 58" stroke="{c["cyan"]}" stroke-width="6.5"/>',
+        f'    <path d="M32 71 H 68" stroke="{c["cyan"]}" stroke-width="4.2" stroke-opacity="0.6"/>',
+        '  </g>',
+        # Header text + hero KPI
+        f'  <text x="{pad + 62}" y="33" font-family="{NAGI_SANS}" font-size="10.5" font-weight="700" '
+        f'letter-spacing="1.8" fill="{c["cyan"]}">{esc(kicker)}</text>',
+        f'  <text x="{pad + 62}" y="57" font-family="{NAGI_SANS}" font-size="21" font-weight="700" '
+        f'fill="{c["text"]}">{esc(title)}</text>',
+        f'  <text x="{pad + 62}" y="75" font-family="{NAGI_SANS}" font-size="12" '
+        f'fill="{c["muted"]}">{esc(subtitle)}</text>',
+        f'  <text x="{width - pad}" y="53" text-anchor="end" font-family="{NAGI_SANS}" font-size="34" '
+        f'font-weight="800" fill="{hero_color}">{esc(pct1(adone, atotal))}</text>',
+        f'  <text x="{width - pad}" y="73" text-anchor="end" font-family="{NAGI_MONO}" font-size="12" '
+        f'font-weight="600" fill="{c["muted"]}">{adone} / {atotal} required</text>',
+        f'  <rect x="{pad}" y="{head_h}" width="{inner_w}" height="2" fill="url(#hdrLine)"/>',
+        # Body panel
+        f'  <rect x="{pad}" y="{panel_y}" width="{inner_w}" height="{body_h}" rx="10" '
+        f'fill="{c["card"]}" stroke="{c["border"]}" stroke-width="1"/>',
+        f'  <text x="{label_x}" y="{panel_y + 18}" font-family="{NAGI_SANS}" font-size="10" font-weight="700" '
+        f'letter-spacing="1.4" fill="{c["dim"]}">SUBSYSTEM</text>',
+        f'  <text x="{bar_x}" y="{panel_y + 18}" font-family="{NAGI_SANS}" font-size="10" font-weight="700" '
+        f'letter-spacing="1.4" fill="{c["dim"]}">REQUIRED COVERAGE</text>',
+        f'  <text x="{frac_x}" y="{panel_y + 18}" text-anchor="end" font-family="{NAGI_SANS}" font-size="10" '
+        f'font-weight="700" letter-spacing="1.4" fill="{c["dim"]}">SLOTS</text>',
+        f'  <text x="{pct_x}" y="{panel_y + 18}" text-anchor="end" font-family="{NAGI_SANS}" font-size="10" '
+        f'font-weight="700" letter-spacing="1.4" fill="{c["dim"]}">DONE</text>',
+        f'  <text x="{fmt(pill_x + pill_w / 2)}" y="{panel_y + 18}" text-anchor="middle" font-family="{NAGI_SANS}" '
+        f'font-size="10" font-weight="700" letter-spacing="1.4" fill="{c["dim"]}">STATUS</text>',
+        f'  <line x1="{pad + 1}" y1="{panel_y + col_head_h}" x2="{width - pad - 1}" y2="{panel_y + col_head_h}" '
+        f'stroke="{c["divider"]}" stroke-width="1"/>',
+    ]
+
+    for idx, (name, gd, gt, miss) in enumerate(rows):
+        ry = panel_y + col_head_h + idx * row_h
+        cy = ry + row_h / 2
+        col = bar_color(gd, gt)
+        rpct = pct1(gd, gt)
+        tip = f"{name}: {gd}/{gt} required ({rpct})" + (f", {miss} remaining" if miss else ", complete")
+        parts.append(f'  <g><title>{esc(tip)}</title>')
+        if idx % 2 == 1:
+            parts.append(f'    <rect x="{pad + 1}" y="{ry}" width="{inner_w - 2}" height="{row_h}" '
+                         f'fill="{c["row_alt"]}"/>')
+        if idx > 0:
+            parts.append(f'    <line x1="{pad + 12}" y1="{ry}" x2="{width - pad - 12}" y2="{ry}" '
+                         f'stroke="{c["divider"]}" stroke-width="0.75"/>')
+        parts.append(f'    <text x="{label_x}" y="{fmt(cy + 4.5)}" font-family="{NAGI_SANS}" font-size="13" '
+                     f'font-weight="600" fill="{c["text"]}">{esc(name)}</text>')
+        track_stroke = c["amber"] if gd == 0 else c["track_stroke"]
+        track_op = ' stroke-opacity="0.45"' if gd == 0 else ""
+        parts.append(f'    <rect x="{bar_x}" y="{fmt(cy - 5)}" width="{bar_w}" height="10" rx="5" '
+                     f'fill="{c["track"]}" stroke="{track_stroke}" stroke-width="1"{track_op}/>')
+        if gd > 0:
+            fw = max(8.0, bar_w * gd / gt)
+            parts.append(f'    <rect x="{bar_x}" y="{fmt(cy - 5)}" width="{fmt(fw)}" height="10" rx="5" '
+                         f'fill="{col}"/>')
+        parts.append(f'    <text x="{frac_x}" y="{fmt(cy + 4.5)}" text-anchor="end" font-family="{NAGI_MONO}" '
+                     f'font-size="12" font-weight="600" fill="{c["text"]}">{gd}/{gt}</text>')
+        parts.append(f'    <text x="{pct_x}" y="{fmt(cy + 4.5)}" text-anchor="end" font-family="{NAGI_MONO}" '
+                     f'font-size="12" font-weight="700" fill="{col}">{esc(rpct)}</text>')
+        if miss == 0:
+            parts.append(f'    <rect x="{pill_x}" y="{fmt(cy - 11)}" width="{pill_w}" height="22" rx="11" '
+                         f'fill="{c["emerald_bg"]}" stroke="{c["emerald"]}" stroke-opacity="0.7" stroke-width="1"/>')
+            parts.append(f'    <text x="{fmt(pill_x + pill_w / 2)}" y="{fmt(cy + 3.5)}" text-anchor="middle" '
+                         f'font-family="{NAGI_MONO}" font-size="10" font-weight="700" letter-spacing="0.8" '
+                         f'fill="{c["emerald"]}">DONE</text>')
+        else:
+            pill_stroke = c["amber"] if (gd / gt) < 0.5 else c["border_hi"]
+            pill_text = c["amber"] if (gd / gt) < 0.5 else c["pill_text"]
+            parts.append(f'    <rect x="{pill_x}" y="{fmt(cy - 11)}" width="{pill_w}" height="22" rx="11" '
+                         f'fill="{c["pill_bg"]}" stroke="{pill_stroke}" stroke-opacity="0.75" stroke-width="1"/>')
+            parts.append(f'    <text x="{fmt(pill_x + pill_w / 2)}" y="{fmt(cy + 3.5)}" text-anchor="middle" '
+                         f'font-family="{NAGI_MONO}" font-size="10" font-weight="700" '
+                         f'fill="{pill_text}">-{miss} left</text>')
+        parts.append('  </g>')
+
+    # Footer transparency strip
+    foot_note = (f"Raw WDK total: {raw_done}/{raw_total} ({pct1(raw_done, raw_total)}) - "
+                 f"{cc['optional']} optional, {cc['not-applicable']} not applicable")
+    if newer_n > 0:
+        decl_label = metric.get("declared_label") or "declared version"
+        foot_note += f", {newer_n} newer than {decl_label}"
+    wdk_tag = ""
+    hdr_wdk = metric.get("header", {}).get("wdk", "")
+    if hdr_wdk:
+        wdk_tag = f"WDK {hdr_wdk[:-2] if hdr_wdk.endswith('.0') else hdr_wdk}"
+
+    parts.extend([
+        f'  <rect x="{pad}" y="{foot_y}" width="{inner_w}" height="{foot_h}" rx="8" '
+        f'fill="{c["card"]}" stroke="{c["border"]}" stroke-width="1"/>',
+        f'  <rect x="{pad}" y="{foot_y}" width="4" height="{foot_h}" rx="2" fill="{c["gold"]}"/>',
+        f'  <text x="{pad + 16}" y="{foot_y + 22}" font-family="{NAGI_SANS}" font-size="11.5" '
+        f'fill="{c["muted"]}">{esc(foot_note)}</text>',
+    ])
+    if wdk_tag:
+        parts.append(f'  <text x="{width - pad - 14}" y="{foot_y + 22}" text-anchor="end" '
+                     f'font-family="{NAGI_MONO}" font-size="10.5" fill="{c["dim"]}">{esc(wdk_tag)}</text>')
+    parts.append('</svg>\n')
+    return "\n".join(parts)
+
+
 def badge_svg(label: str, value: float, text: str) -> str:
     color = ("#e05d44" if value < 25 else "#fe7d37" if value < 50 else "#dfb317" if value < 75
              else "#a4a61d" if value < 90 else "#4c1")
@@ -1370,74 +1623,115 @@ def class_sentence(metric: dict, every: bool = False) -> str:
     return (f'{c["applicable"]} applicable, {c["optional"]} optional and {c["not-applicable"]} not applicable')
 
 
+def remaining_required_lines(metric: dict) -> list[str]:
+    """Bullet lines grouping remaining targeted applicable slots by subsystem."""
+    groups = []
+    for g in metric["groups"]:
+        miss = [s["name"] for s in g["slots"] if targeted(s) and slot_class(s) == "applicable" and not s["done"]]
+        if miss:
+            groups.append((g["name"], miss))
+    groups.sort(key=lambda item: (-len(item[1]), item[0]))
+    if not groups:
+        return ["All required slots are implemented."]
+    return [f"- **{name} ({len(slots)}):** " + ", ".join(f"`{s}`" for s in slots) for name, slots in groups]
+
+
 def status_readme(kmd: dict, umd: dict) -> str:
-    """docs/status/README.md: the two maps and the counting rule behind the badges of the README."""
+    """docs/status/README.md: executive summary, subsystem bar charts, remaining slots and treemaps."""
     kd, kt, kp = counts(kmd)
     ud, ut, up = counts(umd)
     ad, at, _ = counts(kmd, every=True)
     kad, kat, _ = counts(kmd, applicable=True)
     uad, uat, _ = counts(umd, applicable=True)
-    aad, aat, _ = counts(kmd, every=True, applicable=True)
+    krem = kat - kad
+    urem = uat - uad
     first = sorted({s["since"] for g in kmd["groups"] for s in g["slots"] if not targeted(s)},
                    key=lambda v: kmd["interface_versions"]["values"][v])
     fs = sum(1 for g in umd["groups"] for s in g["slots"] if s.get("function") == "FailSafe")
     tables = ", ".join(f'`{g["struct"]}`' for g in umd["groups"])
     rel = APPLICABILITY.relative_to(REPO).as_posix()
+    umd_rem_lines = remaining_required_lines(umd)
+    kmd_rem_lines = remaining_required_lines(kmd)
+    umd_rem_groups = sum(1 for g in umd["groups"]
+                         if any(targeted(s) and slot_class(s) == "applicable" and not s["done"] for s in g["slots"]))
+    kmd_rem_groups = sum(1 for g in kmd["groups"]
+                         if any(targeted(s) and slot_class(s) == "applicable" and not s["done"] for s in g["slots"]))
+    umd_sub_word = "subsystem" if umd_rem_groups == 1 else "subsystems"
+    kmd_sub_word = "subsystem" if kmd_rem_groups == 1 else "subsystems"
+    umd_slot_word = "slot" if urem == 1 else "slots"
+    kmd_slot_word = "slot" if krem == 1 else "slots"
+    later_label = version_label(first[0]) if first else "later versions"
     return "\n".join([
         "# DDI coverage",
         "",
         "Generated by `tools/docs/status_map.py` from the source. Do not edit.",
         "",
-        "Each map has two figures. The raw figure counts every slot of the tables, so that nothing is hidden. "
-        "The applicable figure counts only the slots that this driver must implement (see "
-        "[Applicable to this driver](#applicable-to-this-driver)).",
+        "Required slots cover what this driver must implement for its declared feature set. "
+        "Raw WDK totals include optional and not-applicable slots for transparency.",
         "",
-        f"## Kernel-mode DDI: {kd} of {kt} slots ({pct(kd, kt)}), applicable {kad} of {kat} ({pct(kad, kat)})",
+        "| Layer | Required coverage | Remaining | Raw WDK total | Scope |",
+        "|---|---:|---:|---:|---|",
+        f"| Direct3D 12 UMD | **{pct1(uad, uat)}** ({uad} / {uat}) | {urem} {umd_slot_word} | "
+        f"{pct1(ud, ut)} ({ud} / {ut}) | DDI build {umd['build']} (WDK {UMD_WDK_VERSION[:-2]}) |",
+        f"| Kernel-mode WDDM | **{pct1(kad, kat)}** ({kad} / {kat}) | {krem} {kmd_slot_word} | "
+        f"{pct1(kd, kt)} ({kd} / {kt}) | Up to {kmd['declared_label']} (WDK {WDK_VERSION[:-2]}) |",
         "",
-        '<img src="kmd-ddi.svg" width="860" alt="Treemap of the kernel-mode DDI slots">',
+        "## Direct3D 12 user-mode DDI",
         "",
-        f"Slots of `DRIVER_INITIALIZATION_DATA` (`{KMD_HEADER}`, WDK {WDK_VERSION[:-2]}) up to "
-        f"{kmd['declared_label']}, the version that `WddmBuildTable` declares. "
-        f"The {at - kt} slots of {version_label(first[0]) if first else 'later versions'} "
-        f"and later are not counted: hatched cells, or cross-hatched cells when not applicable. All versions: {ad} of {at} ({pct(ad, at)}), applicable {aad} of {aat} "
-        f"({pct(aad, aat)}). Classes of the {kt} counted slots: {class_sentence(kmd)}.",
+        '<img src="d3d12-ddi-summary.svg" width="860" '
+        f'alt="Direct3D 12 user-mode DDI coverage: {uad} of {uat} required slots ({pct1(uad, uat)})">',
         "",
-        f"## D3D12 user-mode DDI: {ud} of {ut} slots ({pct(ud, ut)}), applicable {uad} of {uat} ({pct(uad, uat)})",
+        "<details>",
+        f"<summary>Remaining required slots ({urem} across {umd_rem_groups} {umd_sub_word})</summary>",
+        "",
+        *umd_rem_lines,
+        "",
+        "</details>",
+        "",
+        "<details>",
+        f"<summary>Full WDK treemap and table details ({ud} / {ut} raw slots)</summary>",
         "",
         '<img src="d3d12-ddi.svg" width="860" alt="Treemap of the D3D12 user-mode DDI slots">',
         "",
-        f"Tables at DDI build {umd['build']}: {tables} (for command lists, the graphics table). "
-        f"{fs} of the missing slots hold a fail-safe entry of engine-ddi. "
+        f"Tables at DDI build {umd['build']}: {tables} (graphics command-list table). "
+        f"{fs} missing slots hold a fail-safe entry of `engine-ddi`. "
         f"Classes of the {ut} slots: {class_sentence(umd)}.",
         "",
-        "## Applicable to this driver",
+        "</details>",
         "",
-        f"Each slot has one class, with a reason and a source, in `{rel}`:",
+        "## Kernel-mode WDDM DDI",
         "",
-        "- Applicable: the driver must implement the slot for its declared feature set on the BC-250 and on later "
-        "AMD GPUs. Only these slots are in the applicable figure.",
-        "- Optional: a real feature that the driver can implement later, for example hardware scheduling, "
-        "native fences, multiplane overlays, runtime power states or content protection.",
-        "- Not applicable: not relevant to a WDDM 2.x driver with GPU virtual addressing on this class of "
-        "hardware. Examples: GPU partitioning and live migration, the physical-address Render and Patch path, "
-        "legacy video overlays, 8 bpp palettes and swizzling ranges.",
+        '<img src="kmd-ddi-summary.svg" width="860" '
+        f'alt="Kernel-mode WDDM DDI coverage: {kad} of {kat} required slots ({pct1(kad, kat)})">',
         "",
-        "The decisions come from the WDK headers and the Microsoft documents: the driver documents, the DDI "
-        "reference and the DirectX specifications. The file names their revisions. A slot is applicable when the "
-        "documents make it mandatory for a WDDM version or for a capability that the driver reports. A slot "
-        "without a clear answer is also applicable. The script stops when a slot has no class or a class names "
-        "no slot. Thus a new WDK slot needs a decision. In the maps, an optional slot that is not done is dotted, "
-        "and a not-applicable slot is grey and cross-hatched. The README shows the applicable figure as a second "
-        "badge next to the raw one. The figure is not only in the alt text, because a reader must see both "
-        "figures.",
+        "<details>",
+        f"<summary>Remaining required slots ({krem} across {kmd_rem_groups} {kmd_sub_word})</summary>",
         "",
-        "## Counting rule",
+        *kmd_rem_lines,
         "",
-        "A slot is done when its function can return success and does work. "
-        "Logs, counters, error reports, zero writes and a failure constant on every path are not work. "
-        f"{kp} kernel-mode and {up} user-mode done slots refuse some inputs. "
-        "The script reads the source and does not run the driver: done means that the code exists, "
-        "not that a test passed. `status.json` gives each slot with its function, source line, reason and class.",
+        "</details>",
+        "",
+        "<details>",
+        f"<summary>Full WDK treemap and version details ({kd} / {kt} raw slots)</summary>",
+        "",
+        '<img src="kmd-ddi.svg" width="860" alt="Treemap of the kernel-mode DDI slots">',
+        "",
+        f"`DRIVER_INITIALIZATION_DATA` (`{KMD_HEADER}`, WDK {WDK_VERSION[:-2]}) up to {kmd['declared_label']}. "
+        f"The {at - kt} slots of {later_label} and later stay outside counts "
+        f"(all versions: {ad} / {at}, {pct1(ad, at)}). "
+        f"Classes of the {kt} counted slots: {class_sentence(kmd)}.",
+        "",
+        "</details>",
+        "",
+        "## Counting rules",
+        "",
+        f"- **Done:** the table stores a function that returns success and does work "
+        f"({kp} kernel-mode and {up} user-mode done slots refuse some inputs).",
+        "- **Not done:** stubs that only log, count, zero memory, return failure constants or use `FailSafe` or `NULL`.",
+        f"- **Applicability:** `{rel}` classifies every slot as `applicable`, `optional` or `not-applicable` "
+        "with WDK and Microsoft documentation sources.",
+        "- **Static audit:** the script reads source code only and writes every slot to `docs/status/status.json`. "
+        "Done means implemented, not lab-tested.",
         "",
     ])
 
@@ -1474,6 +1768,7 @@ def build(kits: Path | None) -> dict[Path, str]:
             metric["summary"]["all_versions"] = figures(metric, True)
         doc["metrics"].append({k: v for k, v in metric.items() if k != "subtitle"})
         out[OUT_DIR / f'{metric["id"]}.svg'] = treemap_svg(metric)
+        out[OUT_DIR / f'{metric["id"]}-summary.svg'] = summary_chart_svg(metric)
         s = metric["summary"]
         out[OUT_DIR / f'badge-{metric["id"]}.svg'] = badge_svg(label, s["percent"], pct(s["done"], s["total"]))
         a = s["applicable"]

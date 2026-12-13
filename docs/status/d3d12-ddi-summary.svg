@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="486" viewBox="0 0 860 486" role="img" aria-label="Direct3D 12 User-Mode DDI Coverage: 188 of 200 required (94.0%)">
+  <title>Direct3D 12 User-Mode DDI Coverage: 188 of 200 required (94.0%)</title>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#080D1A"/>
+      <stop offset="55%" stop-color="#0D1528"/>
+      <stop offset="100%" stop-color="#090E1C"/>
+    </linearGradient>
+    <radialGradient id="auraCyan" cx="12%" cy="10%" r="50%">
+      <stop offset="0%" stop-color="#52D6E6" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#52D6E6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraGold" cx="90%" cy="12%" r="44%">
+      <stop offset="0%" stop-color="#F2D27A" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#F2D27A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hdrLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F2D27A" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#52D6E6" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.25"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="0.85" fill="#52D6E6" fill-opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="860" height="486" rx="12" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="860" height="486" rx="12" fill="url(#auraCyan)"/>
+  <rect x="0" y="0" width="860" height="486" rx="12" fill="url(#auraGold)"/>
+  <rect x="0" y="0" width="860" height="486" rx="12" fill="url(#dotGrid)"/>
+  <rect x="0.75" y="0.75" width="858.5" height="484.5" rx="11.25" fill="none" stroke="#223359" stroke-width="1.5"/>
+  <g transform="translate(24 20) scale(0.5)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="50" cy="50" r="40" stroke="#F2D27A" stroke-width="6.5"/>
+    <circle cx="61" cy="36" r="7.5" fill="#E39A3B"/>
+    <path d="M20 58 C 30 51.5, 40 51.5, 50 58 S 70 64.5, 80 58" stroke="#52D6E6" stroke-width="6.5"/>
+    <path d="M32 71 H 68" stroke="#52D6E6" stroke-width="4.2" stroke-opacity="0.6"/>
+  </g>
+  <text x="86" y="33" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="1.8" fill="#52D6E6">NAGI DIRECT3D 12 UMD  /  DDI BUILD 0122</text>
+  <text x="86" y="57" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#F4F7FC">Direct3D 12 User-Mode DDI Coverage</text>
+  <text x="86" y="75" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#9AA8C7">Required Direct3D 12 DDI table slots - 12 required slots remaining</text>
+  <text x="836" y="53" text-anchor="end" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="34" font-weight="800" fill="#F2D27A">94.0%</text>
+  <text x="836" y="73" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#9AA8C7">188 / 200 required</text>
+  <rect x="24" y="90" width="812" height="2" fill="url(#hdrLine)"/>
+  <rect x="24" y="104" width="812" height="314" rx="10" fill="#101A30" stroke="#223359" stroke-width="1"/>
+  <text x="40" y="122" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">SUBSYSTEM</text>
+  <text x="256" y="122" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">REQUIRED COVERAGE</text>
+  <text x="672" y="122" text-anchor="end" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">SLOTS</text>
+  <text x="734" y="122" text-anchor="end" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">DONE</text>
+  <text x="784" y="122" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">STATUS</text>
+  <line x1="25" y1="132" x2="835" y2="132" stroke="#1B2B4B" stroke-width="1"/>
+  <g><title>Device core: 111/111 required (100.0%), complete</title>
+    <text x="40" y="156.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Device core</text>
+    <rect x="256" y="147" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="147" width="354" height="10" rx="5" fill="#4ADE80"/>
+    <text x="672" y="156.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">111/111</text>
+    <text x="734" y="156.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#4ADE80">100.0%</text>
+    <rect x="748" y="141" width="72" height="22" rx="11" fill="#0F2A24" stroke="#4ADE80" stroke-opacity="0.7" stroke-width="1"/>
+    <text x="784" y="155.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8" fill="#4ADE80">DONE</text>
+  </g>
+  <g><title>Command queue: 5/5 required (100.0%), complete</title>
+    <rect x="25" y="172" width="810" height="40" fill="#131F38"/>
+    <line x1="36" y1="172" x2="824" y2="172" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="196.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Command queue</text>
+    <rect x="256" y="187" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="187" width="354" height="10" rx="5" fill="#4ADE80"/>
+    <text x="672" y="196.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">5/5</text>
+    <text x="734" y="196.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#4ADE80">100.0%</text>
+    <rect x="748" y="181" width="72" height="22" rx="11" fill="#0F2A24" stroke="#4ADE80" stroke-opacity="0.7" stroke-width="1"/>
+    <text x="784" y="195.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8" fill="#4ADE80">DONE</text>
+  </g>
+  <g><title>Render pass: 2/2 required (100.0%), complete</title>
+    <line x1="36" y1="212" x2="824" y2="212" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="236.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Render pass</text>
+    <rect x="256" y="227" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="227" width="354" height="10" rx="5" fill="#4ADE80"/>
+    <text x="672" y="236.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">2/2</text>
+    <text x="734" y="236.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#4ADE80">100.0%</text>
+    <rect x="748" y="221" width="72" height="22" rx="11" fill="#0F2A24" stroke="#4ADE80" stroke-opacity="0.7" stroke-width="1"/>
+    <text x="784" y="235.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8" fill="#4ADE80">DONE</text>
+  </g>
+  <g><title>Command list: 63/66 required (95.5%), 3 remaining</title>
+    <rect x="25" y="252" width="810" height="40" fill="#131F38"/>
+    <line x1="36" y1="252" x2="824" y2="252" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="276.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Command list</text>
+    <rect x="256" y="267" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="267" width="337.91" height="10" rx="5" fill="#52D6E6"/>
+    <text x="672" y="276.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">63/66</text>
+    <text x="734" y="276.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#52D6E6">95.5%</text>
+    <rect x="748" y="261" width="72" height="22" rx="11" fill="#14203B" stroke="#344D82" stroke-opacity="0.75" stroke-width="1"/>
+    <text x="784" y="275.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" fill="#C8D4EC">-3 left</text>
+  </g>
+  <g><title>Adapter: 7/8 required (87.5%), 1 remaining</title>
+    <line x1="36" y1="292" x2="824" y2="292" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="316.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Adapter</text>
+    <rect x="256" y="307" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="307" width="309.75" height="10" rx="5" fill="#52D6E6"/>
+    <text x="672" y="316.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">7/8</text>
+    <text x="734" y="316.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#52D6E6">87.5%</text>
+    <rect x="748" y="301" width="72" height="22" rx="11" fill="#14203B" stroke="#344D82" stroke-opacity="0.75" stroke-width="1"/>
+    <text x="784" y="315.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" fill="#C8D4EC">-1 left</text>
+  </g>
+  <g><title>Extended features: 0/4 required (0.0%), 4 remaining</title>
+    <rect x="25" y="332" width="810" height="40" fill="#131F38"/>
+    <line x1="36" y1="332" x2="824" y2="332" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="356.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Extended features</text>
+    <rect x="256" y="347" width="354" height="10" rx="5" fill="#090E1C" stroke="#E39A3B" stroke-width="1" stroke-opacity="0.45"/>
+    <text x="672" y="356.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">0/4</text>
+    <text x="734" y="356.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#E39A3B">0.0%</text>
+    <rect x="748" y="341" width="72" height="22" rx="11" fill="#14203B" stroke="#E39A3B" stroke-opacity="0.75" stroke-width="1"/>
+    <text x="784" y="355.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" fill="#E39A3B">-4 left</text>
+  </g>
+  <g><title>Extended features 0096: 0/4 required (0.0%), 4 remaining</title>
+    <line x1="36" y1="372" x2="824" y2="372" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="396.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Extended features 0096</text>
+    <rect x="256" y="387" width="354" height="10" rx="5" fill="#090E1C" stroke="#E39A3B" stroke-width="1" stroke-opacity="0.45"/>
+    <text x="672" y="396.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">0/4</text>
+    <text x="734" y="396.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#E39A3B">0.0%</text>
+    <rect x="748" y="381" width="72" height="22" rx="11" fill="#14203B" stroke="#E39A3B" stroke-opacity="0.75" stroke-width="1"/>
+    <text x="784" y="395.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" fill="#E39A3B">-4 left</text>
+  </g>
+  <rect x="24" y="430" width="812" height="36" rx="8" fill="#101A30" stroke="#223359" stroke-width="1"/>
+  <rect x="24" y="430" width="4" height="36" rx="2" fill="#F2D27A"/>
+  <text x="40" y="452" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">Raw WDK total: 191/215 (88.8%) - 14 optional, 1 not applicable</text>
+  <text x="822" y="452" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.5" fill="#6E7FA3">WDK 10.0.28000</text>
+</svg>

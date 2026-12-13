@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="486" viewBox="0 0 860 486" role="img" aria-label="Kernel-Mode WDDM DDI Coverage: 62 of 77 required (80.5%)">
+  <title>Kernel-Mode WDDM DDI Coverage: 62 of 77 required (80.5%)</title>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#080D1A"/>
+      <stop offset="55%" stop-color="#0D1528"/>
+      <stop offset="100%" stop-color="#090E1C"/>
+    </linearGradient>
+    <radialGradient id="auraCyan" cx="12%" cy="10%" r="50%">
+      <stop offset="0%" stop-color="#52D6E6" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#52D6E6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraGold" cx="90%" cy="12%" r="44%">
+      <stop offset="0%" stop-color="#F2D27A" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#F2D27A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hdrLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F2D27A" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#52D6E6" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.25"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="0.85" fill="#52D6E6" fill-opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="860" height="486" rx="12" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="860" height="486" rx="12" fill="url(#auraCyan)"/>
+  <rect x="0" y="0" width="860" height="486" rx="12" fill="url(#auraGold)"/>
+  <rect x="0" y="0" width="860" height="486" rx="12" fill="url(#dotGrid)"/>
+  <rect x="0.75" y="0.75" width="858.5" height="484.5" rx="11.25" fill="none" stroke="#223359" stroke-width="1.5"/>
+  <g transform="translate(24 20) scale(0.5)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="50" cy="50" r="40" stroke="#F2D27A" stroke-width="6.5"/>
+    <circle cx="61" cy="36" r="7.5" fill="#E39A3B"/>
+    <path d="M20 58 C 30 51.5, 40 51.5, 50 58 S 70 64.5, 80 58" stroke="#52D6E6" stroke-width="6.5"/>
+    <path d="M32 71 H 68" stroke="#52D6E6" stroke-width="4.2" stroke-opacity="0.6"/>
+  </g>
+  <text x="86" y="33" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="1.8" fill="#52D6E6">NAGI WDDM KMD  /  WDDM 2.9</text>
+  <text x="86" y="57" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#F4F7FC">Kernel-Mode WDDM DDI Coverage</text>
+  <text x="86" y="75" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#9AA8C7">Required WDDM slots up to WDDM 2.9 - 15 required slots remaining</text>
+  <text x="836" y="53" text-anchor="end" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="34" font-weight="800" fill="#52D6E6">80.5%</text>
+  <text x="836" y="73" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#9AA8C7">62 / 77 required</text>
+  <rect x="24" y="90" width="812" height="2" fill="url(#hdrLine)"/>
+  <rect x="24" y="104" width="812" height="314" rx="10" fill="#101A30" stroke="#223359" stroke-width="1"/>
+  <text x="40" y="122" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">SUBSYSTEM</text>
+  <text x="256" y="122" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">REQUIRED COVERAGE</text>
+  <text x="672" y="122" text-anchor="end" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">SLOTS</text>
+  <text x="734" y="122" text-anchor="end" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">DONE</text>
+  <text x="784" y="122" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.4" fill="#6E7FA3">STATUS</text>
+  <line x1="25" y1="132" x2="835" y2="132" stroke="#1B2B4B" stroke-width="1"/>
+  <g><title>Device and power: 11/11 required (100.0%), complete</title>
+    <text x="40" y="156.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Device and power</text>
+    <rect x="256" y="147" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="147" width="354" height="10" rx="5" fill="#4ADE80"/>
+    <text x="672" y="156.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">11/11</text>
+    <text x="734" y="156.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#4ADE80">100.0%</text>
+    <rect x="748" y="141" width="72" height="22" rx="11" fill="#0F2A24" stroke="#4ADE80" stroke-opacity="0.7" stroke-width="1"/>
+    <text x="784" y="155.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8" fill="#4ADE80">DONE</text>
+  </g>
+  <g><title>Memory and paging: 9/9 required (100.0%), complete</title>
+    <rect x="25" y="172" width="810" height="40" fill="#131F38"/>
+    <line x1="36" y1="172" x2="824" y2="172" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="196.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Memory and paging</text>
+    <rect x="256" y="187" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="187" width="354" height="10" rx="5" fill="#4ADE80"/>
+    <text x="672" y="196.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">9/9</text>
+    <text x="734" y="196.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#4ADE80">100.0%</text>
+    <rect x="748" y="181" width="72" height="22" rx="11" fill="#0F2A24" stroke="#4ADE80" stroke-opacity="0.7" stroke-width="1"/>
+    <text x="784" y="195.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8" fill="#4ADE80">DONE</text>
+  </g>
+  <g><title>Interrupt: 4/4 required (100.0%), complete</title>
+    <line x1="36" y1="212" x2="824" y2="212" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="236.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Interrupt</text>
+    <rect x="256" y="227" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="227" width="354" height="10" rx="5" fill="#4ADE80"/>
+    <text x="672" y="236.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">4/4</text>
+    <text x="734" y="236.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#4ADE80">100.0%</text>
+    <rect x="748" y="221" width="72" height="22" rx="11" fill="#0F2A24" stroke="#4ADE80" stroke-opacity="0.7" stroke-width="1"/>
+    <text x="784" y="235.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8" fill="#4ADE80">DONE</text>
+  </g>
+  <g><title>Scheduling and submission: 12/15 required (80.0%), 3 remaining</title>
+    <rect x="25" y="252" width="810" height="40" fill="#131F38"/>
+    <line x1="36" y1="252" x2="824" y2="252" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="276.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Scheduling and submission</text>
+    <rect x="256" y="267" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="267" width="283.2" height="10" rx="5" fill="#52D6E6"/>
+    <text x="672" y="276.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">12/15</text>
+    <text x="734" y="276.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#52D6E6">80.0%</text>
+    <rect x="748" y="261" width="72" height="22" rx="11" fill="#14203B" stroke="#344D82" stroke-opacity="0.75" stroke-width="1"/>
+    <text x="784" y="275.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" fill="#C8D4EC">-3 left</text>
+  </g>
+  <g><title>Display and VidPN: 17/24 required (70.8%), 7 remaining</title>
+    <line x1="36" y1="292" x2="824" y2="292" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="316.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Display and VidPN</text>
+    <rect x="256" y="307" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="307" width="250.75" height="10" rx="5" fill="#F2D27A"/>
+    <text x="672" y="316.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">17/24</text>
+    <text x="734" y="316.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#F2D27A">70.8%</text>
+    <rect x="748" y="301" width="72" height="22" rx="11" fill="#14203B" stroke="#344D82" stroke-opacity="0.75" stroke-width="1"/>
+    <text x="784" y="315.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" fill="#C8D4EC">-7 left</text>
+  </g>
+  <g><title>Recovery and diagnostics: 6/9 required (66.7%), 3 remaining</title>
+    <rect x="25" y="332" width="810" height="40" fill="#131F38"/>
+    <line x1="36" y1="332" x2="824" y2="332" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="356.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Recovery and diagnostics</text>
+    <rect x="256" y="347" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="347" width="236" height="10" rx="5" fill="#F2D27A"/>
+    <text x="672" y="356.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">6/9</text>
+    <text x="734" y="356.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#F2D27A">66.7%</text>
+    <rect x="748" y="341" width="72" height="22" rx="11" fill="#14203B" stroke="#344D82" stroke-opacity="0.75" stroke-width="1"/>
+    <text x="784" y="355.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" fill="#C8D4EC">-3 left</text>
+  </g>
+  <g><title>Present and flip: 3/5 required (60.0%), 2 remaining</title>
+    <line x1="36" y1="372" x2="824" y2="372" stroke="#1B2B4B" stroke-width="0.75"/>
+    <text x="40" y="396.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#F4F7FC">Present and flip</text>
+    <rect x="256" y="387" width="354" height="10" rx="5" fill="#090E1C" stroke="#1F3056" stroke-width="1"/>
+    <rect x="256" y="387" width="212.4" height="10" rx="5" fill="#F2D27A"/>
+    <text x="672" y="396.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" fill="#F4F7FC">3/5</text>
+    <text x="734" y="396.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="700" fill="#F2D27A">60.0%</text>
+    <rect x="748" y="381" width="72" height="22" rx="11" fill="#14203B" stroke="#344D82" stroke-opacity="0.75" stroke-width="1"/>
+    <text x="784" y="395.5" text-anchor="middle" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10" font-weight="700" fill="#C8D4EC">-2 left</text>
+  </g>
+  <rect x="24" y="430" width="812" height="36" rx="8" fill="#101A30" stroke="#223359" stroke-width="1"/>
+  <rect x="24" y="430" width="4" height="36" rx="2" fill="#F2D27A"/>
+  <text x="40" y="452" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#9AA8C7">Raw WDK total: 69/147 (46.9%) - 54 optional, 16 not applicable, 34 newer than WDDM 2.9</text>
+  <text x="822" y="452" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.5" fill="#6E7FA3">WDK 10.0.26100</text>
+</svg>
