@@ -22,14 +22,14 @@ driver.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | D3D12, DXR and DXIL | 222 | +22 | 2 | 330 | 576 |
 | Kernel, WDDM and DXGI | 79 | - | 0 | 168 | 247 |
-| D3D11 and WGF11 | 8 | - | 0 | 95 | 103 |
+| D3D11 and WGF11 | 9 | - | 0 | 94 | 103 |
 | Direct2D | 7 | - | 0 | 169 | 176 |
 | DX9 and other | 53 | - | 0 | 205 | 258 |
 | Video and H.264 | 4 | - | 0 | 22 | 26 |
 | Testsign route | 33 | - | 0 | 3 | 36 |
-| **Total** | **406** | **+22** | **2** | **992** | **1,422** |
+| **Total** | **407** | **+22** | **2** | **991** | **1,422** |
 
-- **Official release passes (406)**: includes `G8` DXIL Core (`37/42` on `39v5`, with the remaining 5 fixed in Batch 14),
+- **Official release passes (407)**: includes `G8` DXIL Core (`37/42` on `39v5`, with the remaining 5 fixed in Batch 14),
   `G9` DXIL single-instruction (`52/52` pass), `G7` DXIL 16-bit types (`46/46` pass) plus `WGF11 Multi-threading`
   one-way stress, `TestFlipModes`, `WGF11 Async`, `Blend`, `Clipping`, `Compute Shader`, `Input Assembler`,
   `Precision`, `Tessellation` (errata `306820`), `Vertex Shader`, `Viewports`, and `GDIHW_Functional` (x64 and WoW64).

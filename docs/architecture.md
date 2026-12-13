@@ -35,9 +35,9 @@ Nagi is structured for every AMD GPU generation rather than a single board:
 
 - **Per-IP capability tables:** hardware blocks (`GFX`, `DCN`, `SDMA`, `GMC`, `SMU`, `PSP`, `VCN`) dispatch through
   per-IP tables backed by upstream AMD `amdgpu` code imported through `driver/shim`.
-- **Strict board isolation (temporary BC-250 layer):** BC-250 platform bring-up quirks (shared 16 GB GDDR6 memory
-  carveout, 4-CU harvest, single display route and pre-OS firmware helpers) live strictly behind positive board
-  identification. Standard AMD GPUs on regular PCs (RDNA 2, 3 and 4) do not need this BC-250 layer.
+- **Strict board isolation (temporary BC-250 layer):** BC-250 hardware specifics (shared 16 GB GDDR6 memory carveout,
+  4-CU harvest and single display route) live strictly behind positive board identification. Standard AMD GPUs on
+  regular PCs (RDNA 2, 3 and 4) do not use this BC-250 layer.
 - **Upstream compounding:** fixes in Mesa `RADV`/ACO, `DXVK`, `vkd3d-proton` and `dxil-spirv` improve both Windows 11
   compliance and Linux/SteamOS together.
 
@@ -62,10 +62,11 @@ Every graphics frame follows one clean hardware path without per-application wra
 
 ![Signing compatibility, evidence-driven method and Windows 11 HLK attestation](media/arch-04-trust-and-quality.svg)
 
-- **Windows security compatibility:** the GPU driver does not provide TPM or UEFI features. It ships as a signed WDDM
-  driver (Custom Kernel Signers today, WHQL path for production) that runs on Windows 11 with Secure Boot and TPM 2.0
-  untouched and without Windows Test Mode. Pre-OS helpers such as `bc250-stage.efi` exist only as a temporary bring-up
-  layer for non-standard ASRock BC-250 board firmware and are not needed on standard AMD GPUs.
+- **WHQL and Windows security compliance:** the WDDM driver is a standard INF package (`bc250kmd.sys` and UMD DLLs) built
+  for HVCI, NX pool compliance, Driver Verifier and UEFI Secure Boot without Windows Test Mode. Preview releases use
+  Microsoft's documented Custom Kernel Signers (CKS) mechanism while full Windows 11 25H2 HLK and Static Tools Logo
+  (DVL) work proceeds toward Microsoft WHQL signing. Standalone board-setup utilities for the ASRock BC-250 remain
+  strictly separate from the WDDM driver package and are not used on standard AMD PCs.
 - **Evidence-driven engineering:** register addresses come only from official AMD headers (`tools/regcalc`), every
   hardware claim lives in the machine-checked facts graph ([facts](facts.md)) with positive controls against Linux on the
   same unit, and shipped KMD, UMD shells, setup and control binaries build reproducibly with `/Brepro`

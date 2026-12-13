@@ -140,7 +140,7 @@
   <rect x="488" y="468" width="422" height="92" rx="10" fill="#2B1622" stroke="#F87171" stroke-width="1.3" stroke-dasharray="6 4"/>
   <text x="502" y="490" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.1" fill="#F87171">OPTIONAL BC-250 BRING-UP LAYER (TEMPORARY)</text>
   <text x="502" y="510" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#F4F7FC">Only BC-250 needs board quirks (shared GDDR6 carveout,</text>
-  <text x="502" y="528" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#F4F7FC">4-CU harvest, pre-OS firmware glue) behind PCI/board ID.</text>
+  <text x="502" y="528" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#F4F7FC">4-CU harvest, single display route) behind PCI/board ID.</text>
   <text x="502" y="548" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.1" fill="#F2D27A">Not required on standard RDNA 2 / 3 / 4 PC GPUs at all.</text>
   <line x1="926" y1="230" x2="958" y2="230" stroke="#F87171" stroke-width="2" marker-end="url(#arrowCoral)"/>
   <line x1="926" y1="345" x2="958" y2="345" stroke="#F87171" stroke-width="2" marker-end="url(#arrowCoral)"/>
@@ -196,6 +196,6 @@
   <rect x="30" y="776" width="1380" height="44" rx="10" fill="#101A30" stroke="#223359" stroke-width="1.2"/>
   <rect x="30" y="776" width="5" height="44" rx="2.5" fill="#F2D27A"/>
   <rect x="48" y="787" width="108" height="22" rx="11.0" fill="#241F17" stroke="#F2D27A" stroke-width="1"/><text x="102.0" y="801.6" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="700" fill="#F2D27A">KEY TAKEAWAY</text>
-  <text x="170" y="802.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="500" fill="#F4F7FC">Per-IP capability tables and upstream Mesa/DXVK/vkd3d reuse make Nagi a scalable multi-gen AMD Windows platform, not a 1-board hack.</text>
+  <text x="170" y="802.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="500" fill="#F4F7FC">Per-IP capability tables and upstream Mesa/DXVK/vkd3d reuse make Nagi a scalable multi-gen AMD Windows platform, not a single-board port.</text>
   <text x="1394" y="802.5" text-anchor="end" font-family="'Cascadia Code', 'Consolas', 'SFMono-Regular', Menlo, monospace" font-size="10.8" fill="#6E7FA3">Per-IP Tables  |  Board ID  |  Upstream Reuse</text>
 </svg>

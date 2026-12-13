@@ -13,9 +13,10 @@
 Nagi is an open Windows driver for AMD GPUs. It is built first and hardware-verified on the ASRock BC-250 (AMD Cyan
 Skillfish APU, gfx1013), with a multi-GPU architecture expanding to PlayStation 5 (AMD Oberon) and newer AMD GPUs. The
 Windows desktop, Direct3D 12, Direct3D 11 and Vulkan games run on the GPU of the board. Inside, the kernel driver uses
-AMD's own amdgpu code, and Mesa RADV, DXVK and vkd3d-proton work behind the standard Windows runtimes. The driver is
-experimental and uses a custom signing certificate trusted through Custom Kernel Signers, not a WHQL signature. Not
-affiliated with or endorsed by AMD, ASRock, Sony or Microsoft.
+AMD's own amdgpu code, and Mesa RADV, DXVK and vkd3d-proton work behind the standard Windows runtimes. Preview releases
+are catalog-signed and run with UEFI Secure Boot on and Windows Test Mode off through Microsoft Custom Kernel Signers
+while full Windows 11 25H2 HLK verification proceeds toward WHQL signing. Not affiliated with or endorsed by AMD, ASRock,
+Sony or Microsoft.
 
 <img src="docs/media/control-app.webp" width="860" alt="The control application: Home with the guide character Nagi, the clock and fan pages, the ray tracing benchmark, and the languages">
 
