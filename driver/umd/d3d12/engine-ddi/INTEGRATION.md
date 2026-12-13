@@ -5,7 +5,7 @@ is `engine-ddi.h`, revision 3.
 
 This page describes the default WDK 26100 build through DDI 0094.
 The explicit WDK 28000 build adds the typed versions and caps in
-[DDI version negotiation through 0119](../../../../docs/design/d3d12-ddi-ladder.md).
+[DDI version negotiation through 0119](../../../../docs/archive/design/d3d12-ddi-ladder.md).
 That document also states the bytecode ownership and validation limits.
 
 ## Build and dependencies

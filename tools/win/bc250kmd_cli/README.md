@@ -99,7 +99,6 @@ The monitor observes at least 60 seconds of fresh progress before issuing
 for that observation interval. Confirmation checks the live generation/epoch,
 readiness, age and native registry flush result. The separate `confirm` command
 records an explicit human decision and does not claim automatic health proof.
-See [startup confirmation](../../../docs/design/wddm-start-confirmation.md).
 
 ## How the adapter is found
 

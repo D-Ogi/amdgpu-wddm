@@ -9,7 +9,7 @@ by train b20: the two escapes, the shim policy, the host tests, the command-line
 application. **No value in it is measured on unit A yet.** Every CPU message semantic and every CPU range is
 REPORTED by community projects, so the driver refuses every CPU setter until a queue 3 getter has answered in the
 same start, and the lab plan reads before it writes
-([`../design/tuner.md`](../design/tuner.md), "What the lab must answer first").
+([`../archive/design/tuner.md`](../archive/design/tuner.md), "What the lab must answer first").
 
 ## Context
 

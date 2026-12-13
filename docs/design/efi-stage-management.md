@@ -3,7 +3,7 @@
 The Installer and the Control App put the signed EFI stage and the pre-OS TPM state on the EFI System
 Partition (ESP), keep them current, and remove them. They do this on a Windows disk with a GPT layout (NVMe)
 and on the lab stick with an MBR layout (USB). This page gives the design and the trust model. The stage
-itself, its modules and its load options are in [the resident stage page](efi-resident-stage.md). The pre-OS
+itself, its modules and its load options are in [the resident stage page](../archive/design/efi-resident-stage.md). The pre-OS
 TPM is in [the pre-OS TPM page](tpm-preos.md).
 
 ## Goal

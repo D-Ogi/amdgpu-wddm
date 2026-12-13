@@ -49,7 +49,7 @@ Full WDDM repair immediately after M8 and a desktop sub-roadmap were requested. 
 bring-up and backend feasibility work may therefore proceed before M12 closes. This supersedes the
 ordering restriction in point3 and the timing clause in this ADR's status line. It does not select a
 GPU backend or close M9-M12. The native hardware D3D and accelerated DWM goals remain unchanged.
-[M13.1-M13.7](../m13-accelerated-desktop-roadmap.md) define measurable intermediate gates. Software
+[M13.1-M13.7](../archive/m13-accelerated-desktop-roadmap.md) define measurable intermediate gates. Software
 rendering is an explicitly temporary control. Backend selection still requires an experiment and ADR update.
 
 ## Route discussion, 2026-09-26

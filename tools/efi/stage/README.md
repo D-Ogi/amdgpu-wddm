@@ -3,8 +3,8 @@
 `bc250-stage.efi` is a standalone, OS-agnostic UEFI application for the BC-250. It prepares the board (8C/16T CPU
 unlock, IOMMU, ACPI repair, pre-OS TPM 2.0, and Secure Boot verification) and then chainloads the configured boot
 loader (Windows Boot Manager, Linux `systemd-boot`, `GRUB`, `shim`, or any EFI stub). It requires no Windows driver or
-Control App to run at full capability. [The design page](../../../docs/design/efi-resident-stage.md) gives the
-modules, the modes and the open questions. [The core unlock page](../../../docs/design/efi-core-unlock.md) gives the
+Control App to run at full capability. [The design page](../../../docs/archive/design/efi-resident-stage.md) gives the
+modules, the modes and the open questions. [The core unlock page](../../../docs/archive/design/efi-core-unlock.md) gives the
 decision table of the first module.
 
 ## Build

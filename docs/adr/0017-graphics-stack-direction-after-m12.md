@@ -1,8 +1,8 @@
 # ADR 0017: graphics stack direction after M12 (hosted ICD for M13, system D3D11 on DXVK, native D3D12 on vkd3d-proton)
 
 Date: 2026-09-26. Status: accepted direction. Amends ADR 0009 point 2 (candidate routes) and point 3 (how the
-route is recorded). M13's acceptance criteria in the [main roadmap](../00-goal-and-roadmap.md) and the
-[M13.1-M13.7 gates](../m13-accelerated-desktop-roadmap.md) are unchanged. Nothing in this ADR is a measured
+route is recorded). M13's acceptance criteria in the [main roadmap](../archive/00-goal-and-roadmap.md) and the
+[M13.1-M13.7 gates](../archive/m13-accelerated-desktop-roadmap.md) are unchanged. Nothing in this ADR is a measured
 result unless it cites a `facts.md` row.
 
 ## Context

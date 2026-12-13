@@ -117,7 +117,7 @@ stderr anyone reads.
 
 Asynchronous pipeline compilation is on by default as well, read once per device.
 The experiment `async-pso-off` takes it back, and
-[docs/design/per-app-graphics-settings.md](../../../docs/design/per-app-graphics-settings.md)
+[docs/design/per-app-graphics-settings.md](../../../docs/archive/design/per-app-graphics-settings.md)
 says how a tester writes it for one game. On, `pfnCreatePipelineState` keeps every
 check and every refusal on the calling thread, copies all the description's bytes
 that the engine create reads, and returns `S_OK`. The engine's create, which holds
@@ -229,7 +229,7 @@ with `D3D12_HEAP_FLAG_SHARED`, `ID3D12CompatibilityDevice::CreateSharedResource`
 The opt-in lab experiment `private-tiled` (class Lab, ignored by release builds) lets a private texture in this envelope
 keep its tiled layout. The shell first asks for an ordinary allocation with a
 CPU view. If the runtime refuses it with `E_INVALIDARG`, the shell retries with
-a linear surface. See [D3D12 shared resources](../../../docs/d3d12-shared-resources.md)
+a linear surface. See [D3D12 shared resources](../../../docs/archive/d3d12-shared-resources.md)
 for the evidence and limits of this check.
 
 The open also reads the ENGINE LAYOUT form (`driver/contract/bc250_shared_resource.h`,
@@ -268,7 +268,7 @@ in it: the kernel object is the runtime's and the driver only consumes two GPU
 addresses. What the wire format is, what each half does, what the kernel driver,
 the engine and the ICD need (nothing), and why the runtime still reports
 `SharedResourceCompatibilityTier` 2, are in
-[docs/d3d12-shared-resources.md](../../../docs/d3d12-shared-resources.md).
+[docs/d3d12-shared-resources.md](../../../docs/archive/d3d12-shared-resources.md).
 
 A separate KT paging queue maps the allocation. The importer waits at most two
 seconds for a pending map and requires a completed, aligned GPU VA before

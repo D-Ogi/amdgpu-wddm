@@ -1,6 +1,6 @@
 # engine-ddi slot ownership (boundary r3)
 
-The [DDI ladder](../../../../docs/design/d3d12-ddi-ladder.md) lists the typed adapters and new callbacks above 0094.
+The [DDI ladder](../../../../docs/archive/design/d3d12-ddi-ladder.md) lists the typed adapters and new callbacks above 0094.
 The base slot ownership below remains unchanged.
 
 Who fills each DDI 0092 slot. `engine-ddi` slots are filled by `fill_device_core` / `fill_command_list`; `shell` slots

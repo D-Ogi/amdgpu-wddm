@@ -117,7 +117,7 @@ For example, value 2 on a stock firmware reads `Average.CurrentSocketPower` from
 ## Admission bounds
 
 These are parser bounds, not permitted hardware settings.
-[Hardware limits](../hardware.md) and the [DPM table](dpm.md) still constrain every clock or voltage request.
+[Hardware limits](../hardware.md) and the [DPM table](../archive/design/dpm.md) still constrain every clock or voltage request.
 
 | Value | Accepted range | Basis |
 |---|---|---|

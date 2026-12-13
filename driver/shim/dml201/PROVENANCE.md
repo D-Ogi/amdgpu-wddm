@@ -81,7 +81,7 @@ when luma is 1:1. The numerical AMD files remain unchanged.
 `dml201_nv12_test.c` includes the real adapter for mapping controls and tests
 the public group entry with real scaler preparation. It does not establish
 NV12 surface addresses, chroma siting, CSC correctness or hardware admission.
-See the [MPO requirements](../../../docs/design/multiplane-overlay-requirements.md)
+See the [MPO requirements](../../../docs/archive/design/mpo.md)
 for results and the remaining integration work.
 
 The single-pipe entry `Bc250Dml201Plan` has a source format input. Zero is the 32-bit format (`dm_444_32`),
@@ -91,7 +91,7 @@ The pitch of a 64-bit row is a multiple of 32 pixels, which is one 256-byte bloc
 The group entry refuses the 64-bit format, because each of its planes names its own storage.
 `dml201_fp16_test.c` compares the two plans at four timings and holds their values.
 It does not establish a 64-bit surface format, a colour pipeline or a hardware admission.
-See the [FP16 scan-out design](../../../docs/design/fp16-scanout.md) for the use of this input.
+See the [FP16 scan-out design](../../../docs/archive/design/fp16-scanout.md) for the use of this input.
 
 ## Hardware application
 

@@ -138,7 +138,7 @@ assembler, and each word survives into the linked code object.
   have no GPU reset ([M53](facts/linux.md#m53)).
 - The image instructions that PS5 code uses and no public tool names, and the other leads from the
   PS5 shader decoders of AnyPS5, KytyPS5 and sharpemu:
-  [gfx1013 ISA leads from PS5 shader decoders](research/gfx1013-isa-leads-ps5-decoders.md).
+  [gfx1013 ISA leads from PS5 shader decoders](archive/research/gfx1013-isa-leads-ps5-decoders.md).
   They are leads, not facts.
 - The 18 image instructions that AMD's ISA XML describes and LLVM and the PDF guides do not:
   [GFX10 image instructions that only AMD's ISA XML describes](gfx10-image-ops-amd-xml.md).

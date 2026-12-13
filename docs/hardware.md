@@ -97,12 +97,12 @@ Things marked TBD are filled in from the first diagnostic run (E01). Community k
   which the DSDT drives under an ACPI mutex a kernel driver cannot take. `EnableHwmon` is 1 from 0.7.213, so
   the reader runs by default. `EnableHwmon` 0 takes every port access away again. The window has no arbiter,
   so a measured session needs the preflight check of
-  [`design/fan.md`](design/fan.md). `HwmonBasePort` admits exactly three values: `0x0A20` (the default, also
+  [`design/fan.md`](archive/design/fan.md). `HwmonBasePort` admits exactly three values: `0x0A20` (the default, also
   selected by 0), `0x0A00` and `0x0A10`, the three windows the DSDT declares on this board. Every other value
   is refused before a port is touched, because this reader writes three latch bytes to read one register, and
   a mistyped base such as `0x0CF8` (the PCI configuration address port) or `0x0CD0` (the FCH power-management
   index pair) would take those writes.
-- The case fan control (Part B of [`design/fan.md`](design/fan.md), 2026-10-06). The driver takes fan
+- The case fan control (Part B of [`design/fan.md`](archive/design/fan.md), 2026-10-06). The driver takes fan
   index 1 from the BIOS curve while it runs and gives it back to the chip's automatic mode on every exit path.
   The BIOS "Fan Setting" stays unchanged. The driver writes three EC registers and no other: the configuration
   request `0x0A01`, bit 1 of the mode mask `0x0A00` and the duty target `0x0A29`, inside the handshake that

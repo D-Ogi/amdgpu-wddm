@@ -1,8 +1,7 @@
 # atiadlxx.dll and atiadlxy.dll - the open ADL subset
 
 An AMD Display Library (ADL) for adapters that run our driver. It answers the ADL calls of AMD AGS 6.3 with the
-facts that Windows gives for these adapters, so that `agsInitialize` succeeds. The design, the AGS contract and the
-packaging proposal are in [docs/design/adl-subset.md](../../../docs/design/adl-subset.md).
+facts that Windows gives for these adapters, so that `agsInitialize` succeeds.
 
 PROVENANCE: the structure layouts, constants and function signatures follow GPUOpen-LibrariesAndSDKs/display-library
 `include/adl_sdk.h`, `adl_defines.h` and `adl_structures.h` @ 84c881cb2136f04287eb3af12de00a9e2867aa9e (MIT, notice

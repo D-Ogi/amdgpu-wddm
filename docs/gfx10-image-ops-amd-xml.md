@@ -14,7 +14,7 @@ Eighteen MIMG opcodes of the GFX10 generation have a name and a description in o
 | The same package, `amdgpu_isa_rdna3.xml` | Gives six of the slots (0x42, 0x43, 0x4a, 0x4b, 0x62, 0x63) to other instructions |
 | "RDNA" ISA reference guide (25 September 2020, both editions) and "RDNA 2" ISA reference guide (30 November 2020), the public PDF documents | Not in their MIMG opcode tables and not in their text. The RDNA 2 table goes from 97 `IMAGE_GATHER4H` to 128 `IMAGE_MSAA_LOAD` |
 | LLVM 22.1.8, AMDGPU assembler and disassembler | Knows none of the 18 names for any target. It refuses the words for gfx1013 |
-| AnyPS5, a PS5 shader decoder | Decodes all 18 with the same names ([PS5 decoder leads](research/gfx1013-isa-leads-ps5-decoders.md)) |
+| AnyPS5, a PS5 shader decoder | Decodes all 18 with the same names ([PS5 decoder leads](archive/research/gfx1013-isa-leads-ps5-decoders.md)) |
 
 The XML package is MIT-licensed, and the licence is in each file. Get it from
 <https://gpuopen.com/download/machine-readable-isa/latest/>. The PDF documents are on

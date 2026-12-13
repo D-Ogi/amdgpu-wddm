@@ -7,7 +7,7 @@ reason, so that the next reader does not repeat the examination and a refusal ne
 This page lists rejected routes. It is not a list of open questions. For open questions see
 [`../linux-session-wishlist.md`](../linux-session-wishlist.md). For the rules that these decisions
 follow, see [`../hardware.md`](../hardware.md) ("Limits for our experiments") and
-[`dpm.md`](dpm.md) ("SMU allowlist").
+[`dpm.md`](../archive/design/dpm.md) ("SMU allowlist").
 
 PROVENANCE: facts below come from community repositories. We cite their findings. We copy no code and
 no text from them, and no AMD or ASRock firmware image goes near our tree.

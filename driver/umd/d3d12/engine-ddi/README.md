@@ -10,7 +10,7 @@ the shell calls and when. The engine ABI header is included by path from the pin
 
 This directory translates D3D12 DDI 0092 slots into calls on the engine's ordinary `ID3D12Device`,
 `ID3D12GraphicsCommandList` and `ID3D12CommandQueue` objects. The engine is `amdgpu_wddm_vkd3d.dll`; see
-[the engine design note](../../../../docs/design/d3d12-ddi-engine.md).
+[the engine design note](../../../../docs/archive/design/d3d12-ddi-engine.md).
 
 The work is split between engine-ddi and the native12 shell in this directory's parent:
 - **engine-ddi** handles resources, descriptors, root signatures, shaders and pipelines, command pools and lists,

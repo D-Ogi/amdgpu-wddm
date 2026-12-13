@@ -64,8 +64,7 @@ no code from Microsoft's MS-PL sample.
   `DxgkDdiStartDevice`. At 2 the driver refuses to start and Windows falls back to the Basic Display driver.
   A value written to the raw `Services\bc250kmd\Parameters` key has no effect on the count. To reset it, use
   `bc250kmd_cli state set UnconfirmedStarts 0` or the control app's "Enable the driver".
-  Under the full table a start is confirmed through its health witness (`start_health.c`,
-  [docs/design/wddm-start-confirmation.md](../../docs/design/wddm-start-confirmation.md)): the monitor watches
+  Under the full table a start is confirmed through its health witness (`start_health.c`): the monitor watches
   60 s of fresh completed-primary flips for one start identity, then asks `health confirm <generation> <epoch>`,
   and the kernel checks that identity before it writes 0 and flushes the key (M457). The display-only table keeps
   the older rule (`LastStage` 61 and 60 s up). By hand it is `bc250kmd_cli confirm` (`tools/win/bc250kmd_cli`)
@@ -98,13 +97,11 @@ no code from Microsoft's MS-PL sample.
   change it between 8192 and 12288 MiB, through the `RUN_BOARD_MEMORY` escape. A change needs an
   administrator. It runs as a guarded transaction over a protected backup. Every other board answers that the
   control is not supported, and has no board-specific hardware access. A change takes effect at the next
-  start. The running segments are not resized. See
-  [docs/design/uma-reservation.md](../../docs/design/uma-reservation.md).
+  start. The running segments are not resized.
 - **Board memory transport** (0.7.216.29, BD-116). The board memory service reads and writes the ABL block
   through the fixed extended-CMOS index and data ports 0x72/0x73, indices 0x90 to 0xAB, transport
   identifier 3, after the board and firmware identity checks. The HAL forms of 0.7.216.28 returned no block
   on the lab, so that driver refused every change. A backup of the legacy identifiers 1 and 2 is refused.
-  See [docs/design/uma-reservation.md](../../docs/design/uma-reservation.md).
 - **Board provider and one adapter owner** (0.7.216.29). Board operations (the EC and fan, the SMU limits, the
   board memory) need a positive identification of a BC-250 board before the first access, and an unknown
   board gets none of them. `RUN_BOARD_CAPS`, command 33, gives the control application and the tools one
@@ -469,8 +466,7 @@ REG_DWORD under the service's `Parameters` key. The INF and the release installe
 means 1. At 1 and with the VidPN flip path open, the start reads the firmware's three format registers
 (`HUBP0_DCSURF_SURFACE_CONFIG`, `HUBPRET0_HUBPRET_CONTROL`, `CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT`). If
 they hold ARGB8888, the driver can flip RGBA8 and RGB10A2 surfaces as well as BGRA8. It then sets
-`BC250_SCANOUT_CAPS_PLANE_FORMATS` in the scan-out caps trailer. The encodings are in `plane_format.h`, and
-the design is in [scan-out admission](../../docs/design/scanout-admission.md#plane-pixel-formats-0721620).
+`BC250_SCANOUT_CAPS_PLANE_FORMATS` in the scan-out caps trailer. The encodings are in `plane_format.h`.
 
 The flag follows the flip path at the time of each query (`DcnPlaneFormatsOpen`, BD-197). A fixed inherited
 pipe takes ARGB8888 only, so the flag is clear while it is on screen. An enabled connector that keeps its
@@ -507,7 +503,7 @@ Absent means 0, and the installer does not write it. Bit 0 offers the multiplane
 and the Check answer for one plane 0 that is smaller than the source mode and that DSCL0 scales up. Bit 1 reports
 the VSync as the MPO type. Bit 2 says `MaxOverlayPlanes` 2. Bit 3 makes the two caps DDIs answer the stretch caps
 (16.0 and 4.0). The start keeps only these four bits (mask 0xF). The switch is open only while the DirectFlip handshake
-is on. The design is in [scaled-flip.md](../../docs/design/scaled-flip.md). The start log says which way it went:
+is on. The start log says which way it went:
 
 ```
 lab: scaled plane selector read (read only; value 0x1, 0x00000000)

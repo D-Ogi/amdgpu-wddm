@@ -3,8 +3,8 @@
 The GDI hardware acceleration page of the WDDM documentation asks the driver to report that support
 "only if the cache-coherent GPU aperture segment exists and there's no significant performance
 penalty when the CPU accesses GPU memory". The first half is a fact of our segment description. The
-second half is a measurement, and this is the client that takes it. It is trial 5 of
-[docs/testing/gdi-hw-accel-lab.md](../../../docs/testing/gdi-hw-accel-lab.md).
+second half is a measurement, and this is the client that takes it (see
+[docs/archive/design/gdi-hw-accel.md](../../../docs/archive/design/gdi-hw-accel.md)).
 
 ## What it measures
 
