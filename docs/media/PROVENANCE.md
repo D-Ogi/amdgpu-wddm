@@ -6,6 +6,9 @@ by the licensor's decision.
 - `hlk-status-25h2.png`: the seasonal 64-color pixel-art Windows 11 25H2 HLK attestation progress chart (`320x240`
   integer-scaled 4x to `1280x960`, lossless indexed PNG without metadata), rendered from live campaign results on
   2026-12-13.
+- `install-top.png`, `install-btn-release.png`, `install-btn-guide.png`, `install-btn-issues.png`: the seasonal
+  64-color pixel-art Install card and its three bottom link slices (`640x656` integer-scaled 2x to `1280x1312`,
+  lossless indexed PNG without metadata), published by the licensor's decision on 2026-12-13.
 - `nagi-mark.svg`, `nagi-lockup-dark.svg`, `nagi-lockup-light.svg`: the Nagi logo ("horizon": a ring, a calm sea
   line and an amber sun) and its lockup with the wordmark and the 凪 badge, from the project's brand sheet. The
   letters are outlines of M PLUS Rounded 1c (SIL Open Font License 1.1), so no font is needed to show them.

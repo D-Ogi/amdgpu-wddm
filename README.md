@@ -21,32 +21,11 @@ affiliated with or endorsed by AMD, ASRock, Sony or Microsoft.
 
 ## Install
 
-You need an ASRock BC-250 with Windows 11 Pro or Enterprise (24H2 or newer, x64, tested on 24H2, 25H2 build `26200` and
-build `26300`) and an internet connection.
+<p align="center"><img src="docs/media/install-top.png" width="860" alt="Install Nagi via Nagi USB (Windows, Linux, macOS) or existing Windows 11"><br><a href="https://github.com/D-Ogi/amdgpu-wddm/releases/latest"><img src="docs/media/install-btn-release.png" width="301" alt="Latest Release"></a><a href="docs/testing/INSTALL.md"><img src="docs/media/install-btn-guide.png" width="280" alt="Install Guide"></a><a href="https://github.com/D-Ogi/amdgpu-wddm/issues"><img src="docs/media/install-btn-issues.png" width="279" alt="Report an Issue"></a></p>
 
-The latest release is `v0.7.216.117-tester.39v5` (Windows reports driver version `40.7.216.117`). Nagi uses
-**Nagi EFI**, **Secure Boot**, **Custom Kernel Signers (CKS)** and **TPM 2.0** (no Windows Test Mode). Windows Test
-Mode is no longer supported.
-
-1. Install Windows 11 Pro or Enterprise (24H2 or newer, x64).
-2. Download and run the setup program from the [latest release](https://github.com/D-Ogi/amdgpu-wddm/releases/latest).
-   It checks the board, puts Nagi EFI and the signed CKS policy on the EFI System Partition, and restarts the computer.
-3. Open "Settings > System > Recovery > Reset this PC" once so Windows trusts the CKS policy with Secure Boot on.
-   Tap `F11` (Boot Menu) on restarts during and after the reset to keep the PC starting through Nagi EFI.
-4. After the reset finishes and Windows starts through Nagi EFI, run the setup program again. After the restart, Nagi
-   Control App shows the driver, the clocks, the temperature and the fan. If setup stops after the reset with
-   `state prepare failed (exit 13)`, open a command prompt as administrator, run `sc delete bc250kmd`, and run setup
-   again.
-
-An experimental preview of the Nagi USB Windows 11 builder is also in Nagi Control App ("Driver > Create Nagi Windows
-11 USB") and `New-NagiUsb.ps1`. It pre-stages Nagi EFI and the CKS policy from your own official Microsoft ISO so a
-clean install needs no "Reset this PC". Host tests pass, and live blank-drive WinPE boot is still pending.
-
-Updates on a PC that already completed CKS and "Reset this PC" need no reset: open Nagi Control App and select
-"Install update", or run the setup program directly. The installer stops on a computer that is not a BC-250 and changes
-nothing there. Full instructions, continuing after Code 52, removal and settings:
-[installation guide](docs/testing/INSTALL.md). Report a problem in [Issues](https://github.com/D-Ogi/amdgpu-wddm/issues)
-and attach the support file that the installer or the control app makes.
+- **Exit 13 (`state prepare failed`) recovery command** (administrator command prompt): `sc delete bc250kmd`
+- **Linux and macOS Nagi USB creator**: [tools/nagi-usb-creator](tools/nagi-usb-creator/README.md) (pure Python 3.9+ standard library, CLI and Tkinter wizard).
+- **Full guide and troubleshooting**: [installation guide](docs/testing/INSTALL.md) (Code 52 recovery, uninstall, settings) and [Issues](https://github.com/D-Ogi/amdgpu-wddm/issues).
 
 ## Status
 
