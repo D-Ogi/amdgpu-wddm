@@ -81,6 +81,12 @@ If Microsoft Defender SmartScreen shows **Windows protected your PC**, select **
 
 ![The same message after More info, with the buttons Run anyway and Don't run](../media/smartscreen-2-run-anyway.webp)
 
+## Settings
+
+- **Graphics cores: the driver uses 24 of the 40 compute units of the GPU** after a normal install. Switch between
+  **Standard (24)** and **All (40)** in **Nagi Control App** on its Graphics page, or pass `install.cmd -CuMode 40` (or
+  `24`) from an administrator command prompt. Details: [CU mode design](../archive/design/cu-mode.md).
+
 ## Troubleshooting
 
 - **`state prepare failed (exit 13)` after Reset this PC**: open Command Prompt as administrator, run:
