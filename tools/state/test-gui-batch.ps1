@@ -28,6 +28,10 @@ $sources=@((Get-ChildItem "$gui\src\*.cs").FullName | Where-Object { [IO.Path]::
 $sources+="$repo\tools\release\installer\RouteSwitch.cs"
 $sources+="$repo\tools\release\installer\EfiStage.cs"
 $sources+="$repo\tools\win\nagi-usb\NagiUsb.cs"
+# NagiUsbActions.cs and NagiUsbControl.cs use NagiUsbHost and NagiUsbBuildRequest, which the control app compiles in
+# from tools/win/nagi-usb (build.ps1 $nagiUsbHostLib). This list must keep every file of build.ps1 $appSources that is
+# not in src\.
+$sources+="$repo\tools\win\nagi-usb\NagiUsbHost.cs"
 $fx="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $refs='mscorlib.dll','System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.IO.Compression.dll','System.Management.dll','System.Web.Extensions.dll','System.Security.dll' |
     ForEach-Object {"/reference:$fx\$_"}
