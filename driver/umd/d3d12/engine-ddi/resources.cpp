@@ -2243,7 +2243,7 @@ void no_additional_data(D3D12DDI_RESOURCE_ALLOCATION_INFO_0022* out) noexcept {
 // refuses that (a small-alignment request). For a single-sample colour texture with an unresolved layout when the
 // adapter exposes surface equations (V16, ABI 1.12), resolves the device-dependent layout from QueryImageSurface.
 HRESULT allocation_info(DeviceContext* c, D3D12_RESOURCE_DESC1 desc, D3D12DDI_RESOURCE_ALLOCATION_INFO_0022* out,
-                        UINT castable_count = 0, const DXGI_FORMAT* castable = nullptr, bool stored = false) noexcept {
+                        UINT castable_count = 0, const DXGI_FORMAT* castable = nullptr) noexcept {
     D3D12_RESOURCE_ALLOCATION_INFO info = engine_allocation_info(c, desc, desc.Alignment, castable_count, castable);
     if (info.SizeInBytes == UINT64_MAX && desc.Alignment && !tight::enabled(desc)) {
         desc.Alignment = 0;
@@ -2256,7 +2256,7 @@ HRESULT allocation_info(DeviceContext* c, D3D12_RESOURCE_DESC1 desc, D3D12DDI_RE
         out->Layout = D3D12DDI_TL_ROW_MAJOR;
     } else {
         out->Layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(desc.Layout);
-        if (!stored && !castable_count && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && desc.SampleDesc.Count <= 1 &&
+        if (!castable_count && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && desc.SampleDesc.Count <= 1 &&
             c->funcs.QueryImageSurface && !c->surface_layouts.empty()) {
             BC250_VKD3D_IMAGE_SURFACE surf{};
             surf.Size = sizeof(surf);
@@ -2352,8 +2352,7 @@ void APIENTRY check_resource_allocation_info(D3D12DDI_HDEVICE device, const D3D1
             hr = linear_allocation_info(c, desc, out);
         } else {
             desc.Alignment = alignment_restriction;
-            hr = allocation_info(c, desc, out, in->NumCastableFormats, in->pCastableFormats,
-                                 stored_format(in->Format) != nullptr);
+            hr = allocation_info(c, desc, out, in->NumCastableFormats, in->pCastableFormats);
         }
     }
     if (FAILED(hr)) {
@@ -2432,7 +2431,7 @@ void APIENTRY check_subresource_info(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE
         out->DepthStride = uint64_t{r->linear_row_pitch} * r->desc.Height;
         return;
     }
-    if (!r->castable_count && r->stored_from == DXGI_FORMAT_UNKNOWN && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+    if (!r->castable_count && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
         r->desc.SampleDesc.Count <= 1 && c->funcs.QueryImageSurface && !c->surface_layouts.empty()) {
         BC250_VKD3D_IMAGE_SURFACE surf{};
         surf.Size = sizeof(surf);
@@ -2480,8 +2479,7 @@ void APIENTRY check_existing_resource_allocation_info(D3D12DDI_HDEVICE device, D
         } else {
             hr = r->linear_row_pitch
                      ? linear_allocation_info(c, r->desc, out)
-                     : allocation_info(c, r->desc, out, r->castable_count, r->castable,
-                                       r->stored_from != DXGI_FORMAT_UNKNOWN);
+                     : allocation_info(c, r->desc, out, r->castable_count, r->castable);
         }
     }
     if (FAILED(hr)) {

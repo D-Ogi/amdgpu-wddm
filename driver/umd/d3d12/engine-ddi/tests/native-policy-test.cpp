@@ -553,6 +553,76 @@ int main() {
         check(g_reported == S_OK && sub_none.Offset == 0 && sub_none.RowStride == 0,
               "V16 CheckSubresourceInfo: E_NOTIMPL from QueryImageSurface falls back to zeros with no error");
 
+        // kStored[] formats (XR_BIAS, AYUV, Y410, Y416, YUY2, Y210, Y216) also resolve
+        // device-dependent layouts and exact subresource info via QueryImageSurface.
+        s_query_hr = S_OK;
+        s_tile_swizzle = 0;
+        const DXGI_FORMAT stored_formats[] = {
+            DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM, DXGI_FORMAT_AYUV, DXGI_FORMAT_Y410, DXGI_FORMAT_Y416,
+            DXGI_FORMAT_YUY2, DXGI_FORMAT_Y210, DXGI_FORMAT_Y216,
+        };
+        for (DXGI_FORMAT fmt : stored_formats) {
+            const engine_ddi::StoredFormat* sf = engine_ddi::stored_format(fmt);
+            D3D12DDIARG_CREATERESOURCE_0088 sres{};
+            sres.ResourceType = D3D12DDI_RT_TEXTURE2D;
+            sres.Width = 256;
+            sres.Height = 256;
+            sres.DepthOrArraySize = 1;
+            sres.MipLevels = 1;
+            sres.Format = fmt;
+            sres.SampleDesc = {1, 0};
+            sres.Layout = D3D12DDI_TL_UNDEFINED;
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 salloc{};
+            core.pfnCheckResourceAllocationInfo(device, &sres, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &salloc);
+            check(salloc.ResourceDataSize == 65536 && salloc.Layout == D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0,
+                  "V16 CheckResourceAllocationInfo: kStored format %u resolves to 0x100 (layout 0x%x)",
+                  static_cast<unsigned>(fmt), static_cast<unsigned>(salloc.Layout));
+
+            ResourceRecord stored_rec{};
+            stored_rec.h = buffer.h;
+            stored_rec.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            stored_rec.desc.Width = sf ? (256u / sf->pixels) : 256u;
+            stored_rec.desc.Height = 256;
+            stored_rec.desc.DepthOrArraySize = 1;
+            stored_rec.desc.MipLevels = 1;
+            stored_rec.desc.Format = sf ? sf->storage : fmt;
+            stored_rec.desc.SampleDesc = {1, 0};
+            stored_rec.desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+            stored_rec.stored_from = fmt;
+
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 existing{};
+            g_reported = S_OK;
+            core.pfnCheckExistingResourceAllocationInfo(device, D3D12DDI_HRESOURCE{&stored_rec}, &existing);
+            check(g_reported == S_OK && existing.ResourceDataSize == 65536 &&
+                      existing.Layout == D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0,
+                  "V16 CheckExistingResourceAllocationInfo: kStored format %u resolves to 0x100 (layout 0x%x)",
+                  static_cast<unsigned>(fmt), static_cast<unsigned>(existing.Layout));
+
+            const D3D12DDI_SUBRESOURCE_INFO ssub = subresource_info(&stored_rec, 0);
+            check(g_reported == S_OK && ssub.Offset == 0 && ssub.RowStride == 131072ull && ssub.DepthStride == 0,
+                  "V16 CheckSubresourceInfo: kStored format %u returns exact stride (row %llu, hr %08lx)",
+                  static_cast<unsigned>(fmt), static_cast<unsigned long long>(ssub.RowStride),
+                  static_cast<unsigned long>(g_reported));
+        }
+
+        // Unsupported odd width for 4:2:2 kStored format (YUY2) is still safely refused.
+        {
+            D3D12DDIARG_CREATERESOURCE_0088 bad_yuy2{};
+            bad_yuy2.ResourceType = D3D12DDI_RT_TEXTURE2D;
+            bad_yuy2.Width = 255;
+            bad_yuy2.Height = 256;
+            bad_yuy2.DepthOrArraySize = 1;
+            bad_yuy2.MipLevels = 1;
+            bad_yuy2.Format = DXGI_FORMAT_YUY2;
+            bad_yuy2.SampleDesc = {1, 0};
+            bad_yuy2.Layout = D3D12DDI_TL_UNDEFINED;
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 bad_alloc{};
+            core.pfnCheckResourceAllocationInfo(device, &bad_yuy2, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1,
+                                                &bad_alloc);
+            check(bad_alloc.ResourceDataSize == UINT64_MAX,
+                  "V16 CheckResourceAllocationInfo: odd-width YUY2 safely refused (UINT64_MAX)");
+        }
+
         g_context.device = nullptr;
         g_context.funcs.QueryImageSurface = nullptr;
         g_context.surface_layouts.clear();
