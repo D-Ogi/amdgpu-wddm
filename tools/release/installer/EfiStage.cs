@@ -2979,7 +2979,14 @@ namespace AmdgpuWddm
                 chk.Detail = signer + ", UEFI db could not be read: " + ex.Message;
                 return chk;
             }
-            chk.TrustedByDb = db != null && db.Bytes != null && EfiStage.BytesContainPattern(db.Bytes, der);
+            if (db == null || db.Bytes == null)
+            {
+                // A read that failed (no privilege, no UEFI, no db variable) says nothing about the certificate.
+                chk.Detail = signer + ", UEFI db could not be read (" +
+                    (db == null ? "no result" : "Win32 error " + db.Win32Error.ToString(CultureInfo.InvariantCulture)) + ")";
+                return chk;
+            }
+            chk.TrustedByDb = EfiStage.BytesContainPattern(db.Bytes, der);
             chk.Detail = signer + (chk.TrustedByDb ? ", certificate present in UEFI db" : ", certificate NOT found in UEFI db");
             return chk;
         }

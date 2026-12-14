@@ -601,11 +601,20 @@ try {
             return $x
         }
         $throwFw = New-Object AmdgpuWddm.DelegateFirmwareVariableProvider ([Func[string, string, AmdgpuWddm.FirmwareVariableResult]]{ param($n, $g) throw 'simulated UEFI read failure' })
+        # A db read that returns an error, as the native provider does without the privilege (1314): the reason says that
+        # db could not be read, not that the certificate is missing from it.
+        $failFw = New-Object AmdgpuWddm.DelegateFirmwareVariableProvider ([Func[string, string, AmdgpuWddm.FirmwareVariableResult]]{
+            param($n, $g)
+            $r = New-Object AmdgpuWddm.FirmwareVariableResult
+            $r.Win32Error = 1314
+            return $r
+        })
         foreach ($case in @(
                 @{ name = 'no Authenticode reader'; read = $null; fw = (New-FakeFwProvider 'p6-user-project-trusted'); want = 'no Authenticode reader' },
                 @{ name = 'no firmware provider'; read = $readSigned; fw = $null; want = 'no UEFI variable provider' },
                 @{ name = 'a reader that throws'; read = ([Func[string, AmdgpuWddm.StageAuthenticodeReading]]{ param([string]$p) throw 'simulated read failure' }); fw = (New-FakeFwProvider 'p6-user-project-trusted'); want = 'could not be read: simulated read failure' },
-                @{ name = 'a db read that throws'; read = $readSigned; fw = $throwFw; want = 'UEFI db could not be read: simulated UEFI read failure' })) {
+                @{ name = 'a db read that throws'; read = $readSigned; fw = $throwFw; want = 'UEFI db could not be read: simulated UEFI read failure' },
+                @{ name = 'a db read that fails'; read = $readSigned; fw = $failFw; want = 'UEFI db could not be read (Win32 error 1314)' })) {
             $c = $case
             $g = Invoke-Guarded { (New-Object AmdgpuWddm.FirmwareDbSignatureVerifier -ArgumentList @($c.read, $c.fw)).Verify($liveStage, $fwTrusted) }
             Check ($null -eq $g.thrown -and -not $g.result.TrustedByDb -and $g.result.Detail -match [regex]::Escape($c.want)) `
@@ -614,6 +623,25 @@ try {
         $g = Invoke-Guarded { (New-Object AmdgpuWddm.FirmwareDbSignatureVerifier -ArgumentList @($readSigned, (New-FakeFwProvider 'p6-user-project-trusted'))).Verify($liveStage, $fwTrusted) }
         Check ($null -eq $g.thrown -and $g.result.Signed -and $g.result.TrustedByDb) "FirmwareDbSignatureVerifier trusts a signer that UEFI db holds ($($g.thrown))"
     }
+    # The verifier as install.ps1 builds it: no -FirmwareProvider, so db is read through the native provider of this
+    # host (the branch of the variable that was $null in 39v5). The stand-in reader reports a signed stage, so the db
+    # read is reached. This host has no project certificate in db, and a test without elevation cannot read db: no
+    # trust and a reason, never an exception.
+    function Invoke-DefaultProviderVerify {
+        function Get-AuthenticodeSignature {
+            param([string]$LiteralPath, $ErrorAction)
+            return [pscustomobject]@{
+                Status = [System.Management.Automation.SignatureStatus]::Valid
+                SignerCertificate = [pscustomobject]@{ RawData = $stageCertDer }
+            }
+        }
+        $verifier = New-LiveStageSignatureVerifier
+        return (Invoke-Guarded { $verifier.Verify($liveStage, $fwTrusted) })
+    }
+    $g = Invoke-DefaultProviderVerify
+    Check ($null -eq $g.thrown -and $g.result.Signed -and -not $g.result.TrustedByDb `
+        -and $g.result.Detail -match '^signed by [0-9A-Fa-f]{12}, (UEFI db could not be read \(Win32 error \d+\)|certificate NOT found in UEFI db)$') `
+        "the live verifier with the native db reader of this host: signed, no trust, a reason, no exception ($(Get-Outcome $g 'Detail'))"
 
     # 15d. bcdedit in the language of Windows. bcdedit translates the label of the identifier line and the headings
     # (bcdedit.exe.mui holds "identifier              %1"); the element names come from bcdedit.exe and stay English.
