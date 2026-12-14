@@ -61,6 +61,7 @@ static void ClearAlloc(struct umd_alloc_view* out)
     out->gem_flags = 0;
     out->cache_policy_valid = 0;
     out->scanout = 0;
+    out->history_buffer = 0;
     out->scanout_width = 0;
     out->scanout_height = 0;
     out->scanout_pitch = 0;
@@ -97,7 +98,8 @@ int UmdBlobParseAlloc(const void* bytes, unsigned len, struct umd_alloc_view* ou
     unsigned long magic, version, size, flags, heap;
     unsigned long long allocSize, align, requested;
     unsigned long scanoutWidth = 0, scanoutHeight = 0, scanoutPitch = 0, scanoutFormat = 0;
-    int scanout = 0;
+    unsigned long long gemFlags = 0;
+    int scanout = 0, historyBuffer = 0;
 
     ClearAlloc(out);
     if (p == 0 || len < UMD_BLOB_ALLOC_BYTES) return UMD_BLOB_TOO_SMALL;
@@ -113,6 +115,7 @@ int UmdBlobParseAlloc(const void* bytes, unsigned len, struct umd_alloc_view* ou
     allocSize = Rd64(p + 16);
     align = Rd64(p + 24);
     heap = Rd32(p + 32);
+    gemFlags = Rd64(p + 40);
     requested = Rd64(p + 48);
     if (allocSize == 0 || allocSize > UMD_BLOB_ALLOC_MAX) return UMD_BLOB_BAD_SIZE;
     if (heap != UMD_BLOB_HEAP_GTT && heap != UMD_BLOB_HEAP_VRAM) return UMD_BLOB_BAD_HEAP;
@@ -139,6 +142,17 @@ int UmdBlobParseAlloc(const void* bytes, unsigned len, struct umd_alloc_view* ou
         if ((unsigned long long)scanoutPitch * scanoutHeight > allocSize) return UMD_BLOB_BAD_SCANOUT;
         scanout = 1;
     }
+    // BD-506: WDDM HistoryBuffer allocation (DXGK_ALLOCATIONINFOFLAGS_WDDM2_0::HistoryBuffer).
+    // WDK contract: must reside in cache-coherent aperture (GTT), be CPU-visible and Cached, with
+    // all other WDDM2 flags zero (never scan-out, never shared, never NO_CPU_ACCESS/USWC).
+    if ((flags & UMD_BLOB_A_HISTORY_BUFFER) != 0)
+    {
+        if (version < UMD_BLOB_ALLOC_VERSION_HISTORY_BUFFER || heap != UMD_BLOB_HEAP_GTT ||
+            (flags & (UMD_BLOB_A_SCANOUT | UMD_BLOB_A_SHARED)) != 0 ||
+            (gemFlags & (UMD_BLOB_GEM_NO_CPU_ACCESS | UMD_BLOB_GEM_GTT_USWC)) != 0)
+            return UMD_BLOB_BAD_FLAGS;
+        historyBuffer = 1;
+    }
     if (out != 0)
     {
         out->bytes = allocSize;
@@ -147,10 +161,11 @@ int UmdBlobParseAlloc(const void* bytes, unsigned len, struct umd_alloc_view* ou
         out->heap = heap;
         out->flags = flags;
         out->version = version;
-        out->gem_flags = Rd64(p + 40);
+        out->gem_flags = gemFlags;
         out->cache_policy_valid = version >= 2;
         out->exact_va = (flags & UMD_BLOB_A_EXACT_VA) != 0;
         out->scanout = scanout;
+        out->history_buffer = historyBuffer;
         out->scanout_width = scanoutWidth;
         out->scanout_height = scanoutHeight;
         out->scanout_pitch = scanoutPitch;
@@ -189,7 +204,8 @@ int UmdBlobAllocCpuVisible(const struct umd_alloc_view* allocation)
 // no view to defer; everything else is LEGACY and keeps the create-time view.
 unsigned long UmdBlobCpuViewClass(const struct umd_alloc_view* allocation)
 {
-    if (allocation == 0 || !allocation->cache_policy_valid || allocation->scanout) return BC250_CPU_VIEW_LEGACY;
+    if (allocation == 0 || !allocation->cache_policy_valid || allocation->scanout || allocation->history_buffer)
+        return BC250_CPU_VIEW_LEGACY;
     if (!UmdBlobAllocCpuVisible(allocation)) return BC250_CPU_VIEW_GPU_ONLY;
     if ((allocation->flags & UMD_BLOB_A_SHARED) != 0) return BC250_CPU_VIEW_LEGACY;
     return BC250_CPU_VIEW_UMD_MAPPABLE;

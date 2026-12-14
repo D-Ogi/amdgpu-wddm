@@ -18,6 +18,7 @@
 
 #define UMD_BLOB_ALLOC_BYTES    192u          // version 1, the whole struct
 #define UMD_BLOB_ALLOC_VERSION_SCANOUT 3u     // the version that put scanout_* in the reserved tail
+#define UMD_BLOB_ALLOC_VERSION_HISTORY_BUFFER 4u // the version that reads UMD_BLOB_A_HISTORY_BUFFER (BD-506)
 #define UMD_BLOB_ALLOC_SCANOUT_AT 148u        // offset of scanout_width; the four words follow it
 #define UMD_BLOB_CONTEXT_V1     64u           // version 1 ended here; node_ordinal starts at this offset
 #define UMD_BLOB_CONTEXT_BYTES  80u           // version 2, and version 3: that version appends no field
@@ -52,6 +53,7 @@
 #define UMD_BLOB_A_USERPTR      0x00000004u
 #define UMD_BLOB_A_SHARED       0x00000008u
 #define UMD_BLOB_A_SCANOUT      0x00000010u
+#define UMD_BLOB_A_HISTORY_BUFFER 0x00000020u
 
 // bc250_umd_context_private::flags. BD-127: a compute runtime says so here, because GFX1013 has no compute
 // ring and every context of both kinds asks for GFX on node 0 (fact M50). The DPM governor reads the count of
@@ -98,6 +100,7 @@ struct umd_alloc_view {
     // Whether such a surface may reach HUBP0 is scanout_admit.h's decision, against the POST mode
     // the firmware left and the segment VidMm placed the allocation in.
     int scanout;
+    int history_buffer;
     unsigned long scanout_width, scanout_height, scanout_pitch, scanout_format;
 };
 

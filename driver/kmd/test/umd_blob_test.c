@@ -60,6 +60,8 @@ static void CheckContract(void)
     CHECK(offsetof(struct bc250_umd_alloc_private, scanout_format) == UMD_BLOB_ALLOC_SCANOUT_AT + 12);
     CHECK(BC250_UMD_A_SCANOUT == UMD_BLOB_A_SCANOUT);
     CHECK(BC250_UMD_ALLOC_VERSION_SCANOUT == UMD_BLOB_ALLOC_VERSION_SCANOUT);
+    CHECK(BC250_UMD_A_HISTORY_BUFFER == UMD_BLOB_A_HISTORY_BUFFER);
+    CHECK(BC250_UMD_ALLOC_VERSION_HISTORY_BUFFER == UMD_BLOB_ALLOC_VERSION_HISTORY_BUFFER);
     CHECK(offsetof(struct bc250_umd_ib, va_start) == 0);
     CHECK(offsetof(struct bc250_umd_ib, ib_bytes) == 8);
     CHECK(offsetof(struct bc250_umd_ib, ip_type) == 12);
@@ -554,6 +556,39 @@ int main(void)
         // Every on-demand allocation lives in the aperture alone: the flag never meets the local segment.
         CHECK(!UmdBlobAllocCpuVisibleOnDemand(&av, 0x3ul, 0x2ul) && !UmdBlobAllocCpuVisibleOnDemand(&av, 0x1ul, 0x2ul));
         printf("placement: 16 heap/scan-out/discardable/switch cases and the parser-fed ones\n");
+    }
+
+    // BD-506: WDDM HistoryBuffer allocation contract
+    {
+        struct bc250_umd_alloc_private halloc;
+        struct umd_alloc_view hav;
+        struct umd_placement hpl;
+
+        FillAlloc(&halloc, AMDGPU_GEM_DOMAIN_GTT);
+        halloc.version = BC250_UMD_ALLOC_VERSION_HISTORY_BUFFER;
+        halloc.flags = BC250_UMD_A_HISTORY_BUFFER;
+        halloc.gem_flags = 0;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_OK && hav.history_buffer == 1);
+        CHECK(UmdBlobAllocCpuVisible(&hav) && UmdBlobAllocCpuCached(&hav));
+        CHECK(UmdBlobCpuViewClass(&hav) == BC250_CPU_VIEW_LEGACY);
+        CHECK(UmdBlobPlacement(&hav, 1, 2, 1, &hpl) == 0 && hpl.supported == 0x2 && hpl.preferred[0] == 2);
+        CHECK(!UmdBlobAllocCpuVisibleOnDemand(&hav, hpl.supported, 0x2ul));
+
+        // Refusals: version < 4, VRAM heap, SHARED, SCANOUT, NO_CPU_ACCESS, USWC
+        halloc.version = BC250_UMD_ALLOC_VERSION_SCANOUT;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS && hav.history_buffer == 0);
+        halloc.version = BC250_UMD_ALLOC_VERSION_HISTORY_BUFFER;
+        halloc.preferred_heap = AMDGPU_GEM_DOMAIN_VRAM;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS);
+        halloc.preferred_heap = AMDGPU_GEM_DOMAIN_GTT;
+        halloc.flags = BC250_UMD_A_HISTORY_BUFFER | BC250_UMD_A_SHARED;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS);
+        halloc.flags = BC250_UMD_A_HISTORY_BUFFER;
+        halloc.gem_flags = AMDGPU_GEM_CREATE_NO_CPU_ACCESS;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS);
+        halloc.gem_flags = AMDGPU_GEM_CREATE_CPU_GTT_USWC;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS);
+        printf("history_buffer: 6 contract cases passed\n");
     }
 
     CHECK(strcmp(UmdBlobStatusText(UMD_BLOB_OK), "ok") == 0);

@@ -17,6 +17,7 @@
 #include "hip_journal.h"
 #include "umd_caps.h"
 #include "gpu_clock.h"            // BD-056: the SMUIO TSC read and its pairing with the QPC
+#include "history_buffer.h"       // BD-506: WDDM history buffer precision & formatting
 #include "firmware_metadata.h"
 #include "gfx_completion_queue.h"
 #include "gfx_blt.h"
@@ -6282,12 +6283,19 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
                                (1u << BC250_WDDM_NODE_3D) | (1u << BC250_WDDM_NODE_COMPUTE));
         break;
     case DXGKQAITYPE_HISTORYBUFFERPRECISION:
-        // ASSUMPTION: zero bits is how a driver without a GPU timestamp counter says it has none. Nothing in the
-        // documentation names a floor, and FormatHistoryBuffer logs it if dxgkrnl asks anyway.
-        if (QueryAdapterInfo->OutputDataSize < sizeof(DXGKARG_HISTORYBUFFERPRECISION)) { status = STATUS_BUFFER_TOO_SMALL; break; }
-        ((DXGKARG_HISTORYBUFFERPRECISION*)QueryAdapterInfo->pOutputData)->PrecisionBits = 0;
-        status = STATUS_SUCCESS;
+    {
+        // BD-506: report 64-bit GPU timestamp precision (matching DxgkDdiCalibrateGpuClock's
+        // 64-bit SMUIO golden TSC domain) for every node slot in the output array.
+        const int hasInput = (QueryAdapterInfo->pInputData != NULL &&
+                              QueryAdapterInfo->InputDataSize >= sizeof(DXGK_QUERYHISTORYBUFFERPRECISIONIN));
+        const unsigned adapterIndex = hasInput ?
+            ((const DXGK_QUERYHISTORYBUFFERPRECISIONIN*)QueryAdapterInfo->pInputData)->PhysicalAdapterIndex : 0u;
+        const int r = Bc250HistoryPrecisionFill(BC250_HISTORY_PRECISION_64, QueryAdapterInfo->pOutputData,
+                                                QueryAdapterInfo->OutputDataSize, hasInput, adapterIndex);
+        status = (r == BC250_HIST_OK) ? STATUS_SUCCESS :
+                 (r == BC250_HIST_TOO_SMALL) ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
         break;
+    }
     case DXGKQAITYPE_UMDRIVERPRIVATE:
     {
         struct bc250_umd_firmware firmware;
@@ -7103,6 +7111,13 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         // CPU-accessible GTT requires cached backing store. VidMm supplies
         // CacheCoherent PTEs, which the encoder maps to AMDGPU_PTE_SNOOPED.
         info->FlagsWddm2.Cached = (UINT)UmdBlobAllocCpuCached(&view);
+        if (view.history_buffer) {
+            // BD-506: WDK DXGK_ALLOCATIONINFOFLAGS_WDDM2_0::HistoryBuffer requires CpuVisible=1,
+            // Cached=1 (cache-coherent aperture) and every other WDDM2 flag strictly 0.
+            WddmCpuVisibleAllocationFlags(&info->FlagsWddm2);
+            info->FlagsWddm2.Cached = 1;
+            info->FlagsWddm2.HistoryBuffer = 1;
+        }
         info->AllocationPriority = D3DDDI_ALLOCATIONPRIORITY_NORMAL;
         if (wddm != NULL && !info->FlagsWddm2.CpuVisible) {
             InterlockedIncrement(&wddm->UmdAllocsGpuOnly);
@@ -10260,10 +10275,20 @@ static DXGKDDI_FORMATHISTORYBUFFER Bc250WddmFormatHistoryBuffer;
 static NTSTATUS Bc250WddmFormatHistoryBuffer(_In_ const HANDLE hContext, _In_ DXGKARG_FORMATHISTORYBUFFER* pFormatData)
 {
     BC250_WDDM_OBJECT* context = WddmObject(hContext, BC250_WDDM_MAGIC_CONTEXT);
+    unsigned outCount = 0, outPrec = BC250_HISTORY_PRECISION_64, nextOffset = 0;
+    int r;
 
-    // HISTORYBUFFERPRECISION answers zero bits, so this should never be reached. If it is, that is worth knowing:
-    // there is nothing to format, and nothing is written into the formatted buffer.
-    if (context != NULL && WddmFirstCalls((BC250_WDDM*)context->Device->Wddm, WddmDdiFormatHistoryBuffer))
+    if (context == NULL || pFormatData == NULL) return STATUS_INVALID_PARAMETER;
+    r = Bc250HistoryFormat64(pFormatData->pHistoryBuffer, pFormatData->HistoryBufferSize,
+                             pFormatData->pFormattedBuffer, pFormatData->FormattedBufferSize,
+                             pFormatData->Offset, &outCount, &outPrec, &nextOffset);
+    if (r != BC250_HIST_OK)
+        return (r == BC250_HIST_TOO_SMALL) ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
+
+    pFormatData->NumTimestamps = outCount;
+    pFormatData->Precision.PrecisionBits = outPrec;
+    pFormatData->Offset = nextOffset;
+    if (WddmFirstCalls((BC250_WDDM*)context->Device->Wddm, WddmDdiFormatHistoryBuffer))
         GuardLog("wddm: FormatHistoryBuffer %u timestamps, %u bits", pFormatData->NumTimestamps,
                  pFormatData->Precision.PrecisionBits);
     return STATUS_SUCCESS;

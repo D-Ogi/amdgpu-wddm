@@ -51,6 +51,9 @@ extern "C" {
 /* 3: same wire size again. The four scanout_* words below are read, and only then, so a version 2
  * producer keeps its zeroed reserved tail and its old meaning. M15.14. */
 #define BC250_UMD_ALLOC_VERSION_SCANOUT 3u
+/* 4: same wire size again. BC250_UMD_A_HISTORY_BUFFER is read only from version 4+, requesting a
+ * cache-coherent aperture WDDM HistoryBuffer allocation (DXGK_ALLOCATIONINFOFLAGS_WDDM2_0). BD-506. */
+#define BC250_UMD_ALLOC_VERSION_HISTORY_BUFFER 4u
 /* 2: version 1 plus node_ordinal, appended - ADR 0013's node layout, see the struct below. */
 #define BC250_UMD_CONTEXT_VERSION   2u
 /* 3: same wire size as version 2. BC250_UMD_C_COMPUTE is read, and only then, so a version 2 producer's
@@ -97,6 +100,11 @@ extern "C" {
                                                   * is a request, never a permission - the kernel
                                                   * driver re-derives every one of these facts and
                                                   * refuses the flip otherwise (M15.14). */
+#define BC250_UMD_A_HISTORY_BUFFER  0x00000020u  /* WDDM HistoryBuffer allocation (BD-506): requires
+                                                  * BC250_UMD_ALLOC_VERSION_HISTORY_BUFFER, GTT heap,
+                                                  * CPU-visible cached backing (no NO_CPU_ACCESS/USWC),
+                                                  * and neither SHARED nor SCANOUT. KMD sets only
+                                                  * HistoryBuffer, CpuVisible, and Cached in WDDM2 flags. */
 
 struct bc250_umd_alloc_private {
     __u32 magic;                        /* BC250_UMD_ALLOC_MAGIC */
