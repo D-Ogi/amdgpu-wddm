@@ -59,8 +59,19 @@ function Get-DriverSetRankDecision {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$StagedInfText, [Parameter(Mandatory)][string]$StagedInfSha, $Bound)
     function Out([bool]$Ok, [string]$Id, [string]$Detail) { return [pscustomobject]@{ ok = $Ok; id = $Id; detail = $Detail } }
     try { $staged = Get-InfDriverIdentity $StagedInfText } catch { return Out $false 'unreadable' "the INF of this package: $($_.Exception.Message)" }
+    # BC250Display can match the same PCI ID with FeatureScore F8 and the same signer score.
+    # Guard against losing the DriverVer tie-break without assuming all third-party ranks are equal.
+    $displayOnly = $Bound -and -not $Bound.ours -and $Bound.service -ieq 'BC250Display'
+    if ($displayOnly) {
+        try { $other = Get-InfDriverIdentity ([string]$Bound.inf_text) }
+        catch { return Out $false 'unreadable' "cannot compare the installed BC250Display INF ($($Bound.inf)) with this package. Check the installed driver before retrying." }
+        if (-not (Test-DriverVerAbove $staged $other)) {
+            return Out $false 'not-above' ("BC250Display ($($Bound.inf), DriverVer $($other.date),$($other.quad)) may remain selected at restart if the ranks match. " +
+                "This package has DriverVer $($staged.date),$($staged.quad). Use a package with a later DriverVer.")
+        }
+    }
     if (-not $Bound -or -not $Bound.ours) {
-        return Out $true 'ok' "the GPU uses $(if ($Bound -and $Bound.service) { "the service '$($Bound.service)'" } else { 'no driver service' }), not a package of ours: this package (DriverVer $($staged.date),$($staged.quad)) becomes its driver at the restart"
+        return Out $true 'ok' "the GPU uses $(if ($Bound -and $Bound.service) { "the service '$($Bound.service)'" } else { 'no driver service' }). Windows selects the best matching driver at restart."
     }
     $remedy = 'Uninstall the driver (uninstall.cmd), restart, and install this package again.'
     if (-not $Bound.inf -or -not $Bound.inf_sha256 -or $null -eq $Bound.inf_text) {
@@ -70,21 +81,24 @@ function Get-DriverSetRankDecision {
         return Out $true 'ok' "the GPU uses this package already ($($Bound.inf), DriverVer $($staged.date),$($staged.quad))"
     }
     try { $installed = Get-InfDriverIdentity ([string]$Bound.inf_text) } catch { return Out $false 'unreadable' "the INF of the installed package $($Bound.inf): $($_.Exception.Message). $remedy" }
-    $sd = ConvertTo-DriverDate $staged.date; $bd = ConvertTo-DriverDate $installed.date
-    $above = ($sd -gt $bd) -or ($sd -eq $bd -and (ConvertTo-DriverQuad $staged.quad) -gt (ConvertTo-DriverQuad $installed.quad))
-    if ($above) { return Out $true 'ok' "this package (DriverVer $($staged.date),$($staged.quad)) ranks above the installed $($Bound.inf) ($($installed.date),$($installed.quad))" }
+    if (Test-DriverVerAbove $staged $installed) { return Out $true 'ok' "this package (DriverVer $($staged.date),$($staged.quad)) ranks above the installed $($Bound.inf) ($($installed.date),$($installed.quad))" }
     return Out $false 'not-above' ("the GPU uses $($Bound.inf) with DriverVer $($installed.date),$($installed.quad), and this package has DriverVer $($staged.date),$($staged.quad), " +
         'which does not rank above it. Windows would keep the GPU on the installed package at the restart, and that driver would not start ' +
         "with the settings that this install hands over (BD-227). $remedy")
 }
 
-# The package of ours that the GPU uses now, for Get-DriverSetRankDecision: the device's service, and when it is ours
+function Test-DriverVerAbove($Staged, $Installed) {
+    $sd = ConvertTo-DriverDate $Staged.date; $bd = ConvertTo-DriverDate $Installed.date
+    return ($sd -gt $bd) -or ($sd -eq $bd -and (ConvertTo-DriverQuad $Staged.quad) -gt (ConvertTo-DriverQuad $Installed.quad))
+}
+
+# Read the device service and, for our package or BC250Display,
 # the published INF (oem<n>.inf, a byte copy of the driver-store INF) with its SHA256 and text. Read only.
 function Read-DriverSetBinding {
     param([Parameter(Mandatory)][string]$InstanceId, [Parameter(Mandatory)][string]$ServiceName)
     $svc = Get-DeviceServiceName -InstanceId $InstanceId
     $r = [ordered]@{ service = $svc; ours = ([string]$svc -ieq $ServiceName); inf = $null; inf_sha256 = $null; inf_text = $null }
-    if ($r.ours) {
+    if ($r.ours -or $svc -ieq 'BC250Display') {
         $name = Get-DeviceDriverPackage -InstanceId $InstanceId
         $r.inf = $name
         if ($name -match '\Aoem[0-9]+\.inf\z') {

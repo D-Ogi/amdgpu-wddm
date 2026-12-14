@@ -132,6 +132,15 @@ $d = Get-Rank (New-RankInf '10/23/2026,40.7.216.103' 'C35DCDD0') (New-Bound $r5c
 Check (-not $d.ok -and $d.id -eq 'not-above') 'a lower version on the same date (a downgrade) refuses'
 $d = Get-Rank (New-RankInf '10/23/2026,40.7.216.9' 'C35DCDD0') (New-Bound (New-RankInf '10/23/2026,40.7.216.10' 'CDE214D4'))
 Check (-not $d.ok) 'versions compare as numbers, not as text (40.7.216.9 is below 40.7.216.10)'
+$display = New-Bound "[Version]`r`nDriverVer = 11/22/2026,5.28.24.416`r`n" 'BC250Display'
+$d = Get-Rank (New-RankInf '10/22/2026,40.7.216.113' 'C35DCDD0') $display
+Check (-not $d.ok -and $d.id -eq 'not-above' -and $d.detail -match 'BC250Display' -and $d.detail -notmatch 'uninstall.cmd') 'a later BC250Display date can win despite the lower version'
+$d = Get-Rank (New-RankInf '11/22/2026,5.28.24.416' 'C35DCDD0') $display
+Check (-not $d.ok -and $d.id -eq 'not-above') 'BC250Display with equal DriverVer can stay bound'
+$d = Get-Rank (New-RankInf '11/22/2026,40.7.216.113' 'C35DCDD0') $display
+Check ($d.ok) 'a higher version on the same date passes the BC250Display guard'
+$d = Get-Rank $r6 (New-Bound $null 'BC250Display')
+Check (-not $d.ok -and $d.id -eq 'unreadable') 'an unreadable BC250Display INF cannot establish DriverVer'
 $d = Get-Rank $r6 (New-Bound $null 'BasicDisplay' $null)
 Check ($d.ok -and $d.id -eq 'ok') 'a GPU on another driver (Microsoft Basic Display) passes'
 $d = Get-Rank $r6 $null
