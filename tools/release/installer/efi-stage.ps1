@@ -144,43 +144,35 @@ function New-LiveEfiBcdRunner {
     return (New-Object AmdgpuWddm.DelegateBcdRunner $fn)
 }
 
+# The stage signature verifier: Get-AuthenticodeSignature reads the signature, and AmdgpuWddm.FirmwareDbSignatureVerifier
+# checks the signer certificate against UEFI db through the firmware provider that it keeps. The script block runs
+# when C# calls it, after this function has returned, so it uses only its parameter and its own variables (a variable
+# of this function is not visible then; the delegate-scope gate, tools\quality\check-delegate-scope.ps1, checks it).
 function New-LiveStageSignatureVerifier {
     param($FirmwareProvider = $null)
     Initialize-EfiStage
-    $fwProv = $FirmwareProvider
-    if ($null -eq $fwProv) { $fwProv = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
-    $fn = [Func[string, AmdgpuWddm.FirmwareSecureBootReading, AmdgpuWddm.StageSignatureCheck]]{
-        param([string]$stageFilePath, [AmdgpuWddm.FirmwareSecureBootReading]$firmware)
-        $chk = New-Object AmdgpuWddm.StageSignatureCheck
+    $firmwareVariables = $FirmwareProvider
+    if ($null -eq $firmwareVariables) { $firmwareVariables = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
+    $readSignature = [Func[string, AmdgpuWddm.StageAuthenticodeReading]]{
+        param([string]$stageFilePath)
+        $reading = New-Object AmdgpuWddm.StageAuthenticodeReading
         try {
             $sig = Get-AuthenticodeSignature -LiteralPath $stageFilePath -ErrorAction Stop
         } catch {
-            $chk.Detail = "Get-AuthenticodeSignature failed: $($_.Exception.Message)"
-            return $chk
+            $reading.Detail = "Get-AuthenticodeSignature failed: $($_.Exception.Message)"
+            return $reading
         }
         if ($null -eq $sig -or $null -eq $sig.SignerCertificate) {
-            $chk.Detail = 'stage image has no Authenticode signature'
-            return $chk
+            $reading.Detail = 'stage image has no Authenticode signature'
+            return $reading
         }
-        $der = $sig.SignerCertificate.RawData
-        $chk.Signed = ($sig.Status -ne [System.Management.Automation.SignatureStatus]::NotSigned -and
-                       $sig.Status -ne [System.Management.Automation.SignatureStatus]::HashMismatch)
-        $chk.SignerSha256 = [AmdgpuWddm.EfiStage]::Sha256Bytes($der)
-        if (-not $chk.Signed) {
-            $chk.Detail = "Authenticode status $($sig.Status)"
-            return $chk
-        }
-        $db = $fwProv.Read('db', [AmdgpuWddm.EfiStageConstants]::EfiImageSecurityDatabaseGuid)
-        if ($null -ne $db -and $null -ne $db.Bytes -and [AmdgpuWddm.EfiStage]::BytesContainPattern($db.Bytes, $der)) {
-            $chk.TrustedByDb = $true
-            $chk.Detail = "signed by $($chk.SignerSha256.Substring(0, 12)), certificate present in UEFI db"
-        } else {
-            $chk.TrustedByDb = $false
-            $chk.Detail = "signed by $($chk.SignerSha256.Substring(0, 12)), certificate NOT found in UEFI db"
-        }
-        return $chk
+        $reading.SignerCertificateDer = $sig.SignerCertificate.RawData
+        $reading.Signed = ($sig.Status -ne [System.Management.Automation.SignatureStatus]::NotSigned -and
+                           $sig.Status -ne [System.Management.Automation.SignatureStatus]::HashMismatch)
+        if (-not $reading.Signed) { $reading.Detail = "Authenticode status $($sig.Status)" }
+        return $reading
     }
-    return (New-Object AmdgpuWddm.DelegateSignatureVerifier $fn)
+    return (New-Object AmdgpuWddm.FirmwareDbSignatureVerifier $readSignature, $firmwareVariables)
 }
 
 function New-LiveSecureBootKeyWriter {
