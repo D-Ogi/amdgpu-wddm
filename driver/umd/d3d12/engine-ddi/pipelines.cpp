@@ -617,7 +617,9 @@ HRESULT create_pipeline_impl(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_P
     if (!c || !args || !h.pDrvPrivate || args->NodeMask > 1) return E_INVALIDARG;
     constexpr UINT dynamic_flags = D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS |
                                    D3D12_PIPELINE_STATE_FLAG_DYNAMIC_INDEX_BUFFER_STRIP_CUT;
-    if (flags & ~dynamic_flags) return E_INVALIDARG;
+    constexpr UINT debug_break_flags = native12::sm610::kPipelineFlagDebugBreakMask;
+    if (flags & ~(dynamic_flags | debug_break_flags)) return E_INVALIDARG;
+    if (native12::sm610::debug_break_flags_conflict(flags, debug_break_flags)) return E_INVALIDARG;
     // A LibraryReference that names a library turns this create into a load out of it, under the name of its
     // PipelineIndex (D85-D90, "Pipeline libraries"). A handle that is not a live library of this device is the
     // same mistake as any other bad handle in this payload.
@@ -636,7 +638,7 @@ HRESULT create_pipeline_impl(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_P
                           args->hDomainShader.pDrvPrivate || args->hHullShader.pDrvPrivate ||
                           args->hGeometryShader.pDrvPrivate;
     if (graphics == (args->hComputeShader.pDrvPrivate != nullptr)) return E_INVALIDARG;    // exactly one kind
-    if (!graphics && flags) return E_INVALIDARG;
+    if (!graphics && (flags & dynamic_flags)) return E_INVALIDARG;
     auto* rs = record_of<RootSignatureRecord>(args->hRootSignature.pDrvPrivate, Tag::RootSignature, c);
     if (!rs) return E_INVALIDARG;
     auto* root = static_cast<ID3D12RootSignature*>(rs->h.engine);
@@ -647,7 +649,10 @@ HRESULT create_pipeline_impl(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_P
                        : graphics ? graphics_plan(c, *args, root, plan)
                                   : compute_plan(c, *args, root, plan);
     if (FAILED(hr)) return hr;
-    if (flags) plan.stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, static_cast<D3D12_PIPELINE_STATE_FLAGS>(flags));
+    if (flags) {
+        if (plan.compute) plan.compute_desc.Flags = static_cast<D3D12_PIPELINE_STATE_FLAGS>(flags);
+        else plan.stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, static_cast<D3D12_PIPELINE_STATE_FLAGS>(flags));
+    }
     ID3D12PipelineState* pso = nullptr;
     PsoJob* job = nullptr;
     if (!target.library && c->pso) job = pso_submit(c, std::move(plan));

@@ -3993,9 +3993,34 @@ int main() {
         check(b.engine.log.find("null") == std::string::npos,
               "tier 1.2 on: every OMM_TRIANGLES geometry reached the engine with its triangles and its linkage");
 
-        // The refusals that stay with tier 1.2 on: ALLOW_DATA_ACCESS, an OMM_TRIANGLES geometry without its linkage,
-        // a histogram entry of an unknown format or above subdivision level 12, an array without its description,
-        // the tools visualization copy.
+        // SM 6.10: ALLOW_DATA_ACCESS (0x100) is admitted on BOTTOM_LEVEL (triangle position fetch) and refused on
+        // TOP_LEVEL and OPACITY_MICROMAP_ARRAY.
+        {
+            ListBox& r = f.list();
+            r.engine.caller = self;
+            f.reset(r);
+            const uint32_t errors = f.shell.list_errors.load();
+            const uint64_t calls = r.engine.calls.load();
+            s.prepare(1);
+            D3D12DDIARG_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_0054 blas_da{};
+            blas_da.DestAccelerationStructureData = 0x900000;
+            blas_da.Inputs.Type = D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+            blas_da.Inputs.Flags = static_cast<D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS>(
+                rt12::kBuildAllowDataAccess);
+            blas_da.Inputs.NumDescs = 1;
+            blas_da.Inputs.DescsLayout = D3D12DDI_ELEMENTS_LAYOUT_ARRAY;
+            blas_da.Inputs.pGeometryDescs = &s.d.geometries[1];
+            blas_da.ScratchAccelerationStructureData = 0x910000;
+            g_list.pfnBuildRaytracingAccelerationStructure(r.h, &blas_da);
+            f.close(r);
+            check(f.shell.list_errors == errors && r.engine.calls.load() == calls + 2 &&
+                      r.engine.log.find("BuildRaytracingAccelerationStructure(") != std::string::npos,
+                  "tier 1.2 + SM 6.10: ALLOW_DATA_ACCESS on BOTTOM_LEVEL reaches the engine cleanly");
+        }
+
+        // The refusals that stay with tier 1.2 on: ALLOW_DATA_ACCESS on TOP_LEVEL / OMM_ARRAY, an OMM_TRIANGLES
+        // geometry without its linkage, a histogram entry of an unknown format or above subdivision level 12,
+        // an array without its description, and an unknown copy mode.
         ListBox& r = f.list();
         r.engine.caller = self;
         f.reset(r);
@@ -4014,6 +4039,7 @@ int main() {
             g_list.pfnBuildRaytracingAccelerationStructure(r.h, &x);
         };
         build([&](auto& x) {
+            x.Inputs.Type = D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
             x.Inputs.Flags = static_cast<D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS>(
                 rt12::kBuildAllowDataAccess);
         });
@@ -4030,6 +4056,11 @@ int main() {
             x.Inputs.NumDescs = 1;
             rt12::set_array_desc(x.Inputs, &s.d.array);
         };
+        build([&](auto& x) {
+            omm_array(x);
+            x.Inputs.Flags = static_cast<D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS>(
+                rt12::kBuildAllowDataAccess);
+        });
         build([&](auto& x) {
             omm_array(x);
             s.d.histogram[1].Format = 3;
@@ -4049,10 +4080,10 @@ int main() {
         const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 invalid_mode{
             0x920000, 0x930000, static_cast<D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE>(99)};
         g_list.pfnCopyRaytracingAccelerationStructure(r.h, &invalid_mode);
-        check(f.shell.list_errors == errors + 8 && r.engine.calls.load() == calls,
-              "tier 1.2 on: ALLOW_DATA_ACCESS, a geometry without its linkage or its triangles, an unknown format, "
-              "level 13, an array without a description or without its histogram, and an unknown copy mode are refused "
-              "(%u), no engine call", f.shell.list_errors.load() - errors);
+        check(f.shell.list_errors == errors + 9 && r.engine.calls.load() == calls,
+              "tier 1.2 on: ALLOW_DATA_ACCESS on TLAS/OMM_ARRAY, a geometry without its linkage or its triangles, "
+              "an unknown format, level 13, an array without a description or without its histogram, and an unknown "
+              "copy mode are refused (%u), no engine call", f.shell.list_errors.load() - errors);
 
         // BD-488: TOOLS_VISUALIZATION postbuild info and VISUALIZATION_DECODE_FOR_TOOLS / SERIALIZE / DESERIALIZE
         // copies are gated on c->raytracing (independent of c->omm / Tier 1.2, so GFX12 Tier 1.1 works too).
@@ -4226,9 +4257,20 @@ int main() {
                       p.engine.log == ref.engine.log && p.engine.log.find("null") == std::string::npos,
                   "D108 tier 1.2 on: OMM_TRIANGLES from an array and from pointers and an OMM array reach the engine "
                   "with every structure they point to, and the engine's answer comes back");
-            const auto d = prebuild(plain);
-            check(f.shell.device_errors == errors + 1 && f.device.prebuilds == before + 3 && same(d, 0, 0, 0),
-                  "D108 tier 1.2 on: ALLOW_DATA_ACCESS is refused, the answer zeroed, no engine call");
+            const auto d_blas = prebuild(plain);
+            check(f.shell.device_errors == errors && f.device.prebuilds == before + 4 &&
+                      same(d_blas, 0x12345, 0x6789, 0xABC),
+                  "D108 tier 1.2 + SM 6.10: ALLOW_DATA_ACCESS on BOTTOM_LEVEL reaches the engine");
+            D3D12DDI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0054 tlas_da = plain;
+            tlas_da.Type = D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+            const auto d_tlas = prebuild(tlas_da);
+            D3D12DDI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0054 omm_da = omm_array();
+            omm_da.Flags = static_cast<D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS>(
+                rt12::kBuildAllowDataAccess);
+            const auto d_omm = prebuild(omm_da);
+            check(f.shell.device_errors == errors + 2 && f.device.prebuilds == before + 4 &&
+                      same(d_tlas, 0, 0, 0) && same(d_omm, 0, 0, 0),
+                  "D108 tier 1.2 on: ALLOW_DATA_ACCESS on TLAS and OMM_ARRAY is refused, answers zeroed, no engine call");
         }
         f.device.prebuild_log = nullptr;
 
@@ -5312,6 +5354,36 @@ int main() {
                   "BD-496 25a: empty COLLECTION (%d), empty RTPSO (%d), empty ALLOW_ADDITIONS RTPSO (%d), and "
                   "AddToStateObject growth (%d)",
                   ec_ok, ep_ok, ep2_ok, grow_ok);
+            // Agility 1.621 DebugBreak state object flags: 0x80 and 0x100 forward cleanly; 0x80|0x100 conflict is refused.
+            {
+                auto mem_db1 = alloc_so(), mem_db2 = alloc_so(), mem_db_bad = alloc_so();
+                const D3D12DDI_STATE_OBJECT_CONFIG_0054 cfg_brk{static_cast<D3D12DDI_STATE_OBJECT_FLAGS>(
+                    native12::sm610::kStateObjectFlagDebugBreakAlwaysBreak)};
+                const D3D12DDI_STATE_OBJECT_CONFIG_0054 cfg_nop{static_cast<D3D12DDI_STATE_OBJECT_FLAGS>(
+                    native12::sm610::kStateObjectFlagDebugBreakForceNop)};
+                const D3D12DDI_STATE_OBJECT_CONFIG_0054 cfg_both{static_cast<D3D12DDI_STATE_OBJECT_FLAGS>(
+                    native12::sm610::kStateObjectFlagDebugBreakMask)};
+                const D3D12DDI_STATE_SUBOBJECT_0054 sub_brk{D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_brk};
+                const D3D12DDI_STATE_SUBOBJECT_0054 sub_nop{D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_nop};
+                const D3D12DDI_STATE_SUBOBJECT_0054 sub_both{D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &cfg_both};
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 a_brk{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 1, &sub_brk};
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 a_nop{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 1, &sub_nop};
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 a_both{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 1, &sub_both};
+                const HRESULT hr1 = g_core.pfnCreateStateObject(f.hdevice, &a_brk, D3D12DDI_HSTATEOBJECT_0054{mem_db1.data()}, {});
+                const bool ok1 = hr1 == S_OK && f.device.last_so.configs.size() == 1 &&
+                                 f.device.last_so.configs[0] == native12::sm610::kStateObjectFlagDebugBreakAlwaysBreak;
+                const HRESULT hr2 = g_core.pfnCreateStateObject(f.hdevice, &a_nop, D3D12DDI_HSTATEOBJECT_0054{mem_db2.data()}, {});
+                const bool ok2 = hr2 == S_OK && f.device.last_so.configs.size() == 1 &&
+                                 f.device.last_so.configs[0] == native12::sm610::kStateObjectFlagDebugBreakForceNop;
+                const uint32_t before_bad = f.device.state_objects.load();
+                const HRESULT hr_bad = g_core.pfnCreateStateObject(f.hdevice, &a_both, D3D12DDI_HSTATEOBJECT_0054{mem_db_bad.data()}, {});
+                const bool ok_bad = FAILED(hr_bad) && f.device.state_objects.load() == before_bad;
+                check(ok1 && ok2 && ok_bad,
+                      "Agility 1.621 DebugBreak SO flags: ALWAYS_BREAK (0x80) %d, FORCE_NOP (0x100) %d, conflict refused %d",
+                      ok1, ok2, ok_bad);
+                if (hr2 == S_OK) g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_db2.data()});
+                if (hr1 == S_OK) g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_db1.data()});
+            }
             g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_grow.data()});
             g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ep2.data()});
             g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_ep.data()});

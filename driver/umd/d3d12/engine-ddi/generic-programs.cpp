@@ -211,7 +211,12 @@ HRESULT snapshot(DeviceContext* c, const D3D12DDI_STATE_SUBOBJECT_0054& in, std:
     case D3D12DDI_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT: s->value = static_cast<const D3D12DDI_DEPTH_STENCIL_FORMAT_0084*>(in.pDesc)->DepthStencilFormat; break;
     case D3D12DDI_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE: s->value = *static_cast<const D3D12DDI_INDEX_BUFFER_STRIP_CUT_VALUE*>(in.pDesc); break;
     case D3D12DDI_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY: s->value = *static_cast<const D3D12DDI_PRIMITIVE_TOPOLOGY_TYPE*>(in.pDesc); break;
-    case D3D12DDI_STATE_SUBOBJECT_TYPE_FLAGS: s->value = *static_cast<const D3D12DDI_PIPELINE_STATE_FLAGS*>(in.pDesc); break;
+    case D3D12DDI_STATE_SUBOBJECT_TYPE_FLAGS: {
+        const UINT pso_flags = static_cast<UINT>(*static_cast<const D3D12DDI_PIPELINE_STATE_FLAGS*>(in.pDesc));
+        if (native12::sm610::debug_break_flags_conflict(pso_flags, native12::sm610::kPipelineFlagDebugBreakMask))
+            return E_INVALIDARG;
+        s->value = pso_flags; break;
+    }
     default: return E_NOTIMPL;
     }
     out = std::move(s); return S_OK;
@@ -223,6 +228,7 @@ struct GenericStateObject {
     bool executable = false;
     bool additions = false;
     UINT node_mask = 0;
+    UINT debug_break_flags = 0;                 // mapped from STATE_OBJECT_FLAG_DEBUG_BREAK_* to PSO bits
     gp::CompilationPolicy compilation = gp::CompilationPolicy::Default;
     std::map<const void*, std::shared_ptr<gp::State>> states;
     std::map<std::wstring, gp::Export> exports;
@@ -331,10 +337,14 @@ HRESULT compile(GenericStateObject& object, const D3D12DDI_GENERIC_PROGRAM_DESC_
         if (!shaders[0] || !partial::preraster_linkage_matches_pixel(linkage->linkage, shaders[0]->metadata))
             return E_INVALIDARG;
     auto p = std::make_shared<Program>(); p->device = object.device;
+    const UINT pso_flags = value(D3D12DDI_STATE_SUBOBJECT_TYPE_FLAGS, 0) | object.debug_break_flags;
+    if (native12::sm610::debug_break_flags_conflict(pso_flags, native12::sm610::kPipelineFlagDebugBreakMask))
+        return E_INVALIDARG;
     if (shaders[5]) {
         if (linked) return E_INVALIDARG;
         if (desc.NumExports != 1) return E_INVALIDARG;
         D3D12_COMPUTE_PIPELINE_STATE_DESC d{}; d.pRootSignature = root; d.NodeMask = object.node_mask;
+        d.Flags = static_cast<D3D12_PIPELINE_STATE_FLAGS>(pso_flags);
         d.CS = {shaders[5]->container.bytes.data(), shaders[5]->container.bytes.size()};
         HRESULT hr = object.device->device->CreateComputePipelineState(&d, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&p->pipeline));
         if (FAILED(hr)) return hr;
@@ -391,7 +401,7 @@ HRESULT compile(GenericStateObject& object, const D3D12DDI_GENERIC_PROGRAM_DESC_
         stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, static_cast<DXGI_FORMAT>(value(D3D12DDI_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT_UNKNOWN)));
         stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, samples ? samples->samples : DXGI_SAMPLE_DESC{1, 0});
         stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK, object.node_mask);
-        stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, static_cast<D3D12_PIPELINE_STATE_FLAGS>(value(D3D12DDI_STATE_SUBOBJECT_TYPE_FLAGS, 0)));
+        stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, static_cast<D3D12_PIPELINE_STATE_FLAGS>(pso_flags));
         stream.put(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE, static_cast<D3D12_INDEX_BUFFER_STRIP_CUT_VALUE>(value(D3D12DDI_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE, 0)));
         const UINT topology = value(D3D12DDI_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
                 partial_pixel ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE : 0);
@@ -985,10 +995,16 @@ HRESULT create_generic_state(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OB
 #endif
                 constexpr UINT allowed = D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS |
                     D3D12DDI_STATE_OBJECT_FLAG_ALLOW_LOCAL_DEPENDENCIES_ON_EXTERNAL_DEFINITIONS |
-                    D3D12DDI_STATE_OBJECT_FLAG_ALLOW_EXTERNAL_DEPENDENCIES_ON_LOCAL_DEFINITIONS | gp::compilation_mask;
+                    D3D12DDI_STATE_OBJECT_FLAG_ALLOW_EXTERNAL_DEPENDENCIES_ON_LOCAL_DEFINITIONS |
+                    gp::compilation_mask | native12::sm610::kStateObjectFlagDebugBreakMask;
                 if (flags & ~allowed) return E_NOTIMPL;
                 const HRESULT policy_hr=gp::compilation_admission(static_cast<UINT>(flags),executable,object->compilation);
                 if (FAILED(policy_hr)) return policy_hr;
+                const UINT mapped_debug_break = native12::sm610::state_object_debug_break_to_pipeline(static_cast<UINT>(flags));
+                if (native12::sm610::debug_break_flags_conflict(
+                        object->debug_break_flags | mapped_debug_break, native12::sm610::kPipelineFlagDebugBreakMask))
+                    return E_INVALIDARG;
+                object->debug_break_flags |= mapped_debug_break;
                 validated_configs.insert(&s);
                 object->additions = !!(flags & D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS); break;
             }

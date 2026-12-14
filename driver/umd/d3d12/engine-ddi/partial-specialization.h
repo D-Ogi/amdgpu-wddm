@@ -9,9 +9,11 @@
 
 namespace engine_ddi::gp {
 enum class CompilationPolicy { Default, Full, Minimal, Background };
-// Agility 1.721 public flags. The pinned SDK check accompanies the focused tests;
+// Agility 1.621/1.721 public flags. The pinned SDK check accompanies the focused tests;
 // the stable WDK DDI header does not yet name the additional flag bits.
-inline constexpr UINT full_flag=0x8, minimal_flag=0x200, background_flag=0x400;
+inline constexpr UINT full_flag=0x8, debug_break_always_flag=0x80, debug_break_nop_flag=0x100;
+inline constexpr UINT minimal_flag=0x200, background_flag=0x400;
+inline constexpr UINT debug_break_mask=debug_break_always_flag|debug_break_nop_flag;
 inline constexpr UINT compilation_mask=full_flag|minimal_flag|background_flag;
 inline CompilationPolicy compilation_policy(UINT flags) noexcept {
     // FULL asks for the fully specialized result before return. Otherwise the
@@ -20,7 +22,8 @@ inline CompilationPolicy compilation_policy(UINT flags) noexcept {
         flags&minimal_flag ? CompilationPolicy::Minimal : CompilationPolicy::Default;
 }
 inline HRESULT compilation_admission(UINT flags,bool executable,CompilationPolicy& policy) noexcept {
-    if (flags & ~(compilation_mask | 0x7u)) return E_NOTIMPL;
+    if (flags & ~(compilation_mask | debug_break_mask | 0x7u)) return E_NOTIMPL;
+    if ((flags & debug_break_mask) == debug_break_mask) return E_INVALIDARG;
     if (!executable && (flags & (minimal_flag | background_flag))) return E_INVALIDARG;
     policy=compilation_policy(flags);
     return S_OK;

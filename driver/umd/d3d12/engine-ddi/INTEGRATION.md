@@ -315,8 +315,9 @@ Slots (`set_raytracing_tier12_commands`), when the switch is on and the engine d
 - An OMM_TRIANGLES geometry must have both pTriangles and pOmmLinkage: the engine reads both without a check
   (`libs/vkd3d/opacity_micromap.c`). An array must have its description, a histogram for a nonzero count, and in
   every histogram entry a format OC1_2_STATE or OC1_4_STATE and a subdivision level from 0 to 12.
-- ALLOW_DATA_ACCESS (0x100) stays refused. The DDI defines it, the API of Agility 1.619 does not, and the engine
-  translates no such flag.
+- ALLOW_DATA_ACCESS (0x100) is admitted on a bottom level acceleration structure and refused on a top level and on
+  an opacity micromap array. The engine translates it to the Vulkan data access bit. The section "Agility SDK 1.621
+  and shader model 6.10" below carries the source of the value and of the rule.
 - With deferred replay on, a build's inputs are one deep copy (replay.h, `BuildInputs`): the geometry descriptions,
   the triangles and the linkage of each OMM_TRIANGLES geometry, the array description and its histogram.
 - L62 takes SERIALIZE and DESERIALIZE (the engine's `vkd3d_acceleration_structure_copy`), and D109
@@ -328,8 +329,9 @@ Slots (`set_raytracing_tier12_commands`), when the switch is on and the engine d
 
 With the switch off, or with an engine below 1_2, the slots are as at tier 1.1. They refuse the opacity micromap
 array, OMM_TRIANGLES geometry, SERIALIZE and DESERIALIZE, and ALLOW_OPACITY_MICROMAPS, and D109 answers UNRECOGNIZED.
-The build flags are not checked in that state: ALLOW_OMM_UPDATE, ALLOW_DISABLE_OMMS and ALLOW_DATA_ACCESS (0x40, 0x80,
-0x100) reach the engine as before tier 1.2 (`valid_inputs` in commands.cpp).
+The opacity micromap build flags are not checked in that state: ALLOW_OMM_UPDATE and ALLOW_DISABLE_OMMS (0x40 and
+0x80) reach the engine as before tier 1.2. The ALLOW_DATA_ACCESS check is not part of the switch. It refuses that
+flag on anything but a bottom level in every state (`valid_inputs` in commands.cpp).
 
 What the runtime does, read on the development PC from the disassembly of the D3D12 cores of Agility 1.619.6 and
 1.721.3 and of the inbox cores 10.0.26100.9549 and 10.0.22621.5415:
@@ -375,6 +377,93 @@ Development PC witness:
   raytracing-tier12.h, compiled against d3d12.h of Agility SDK 1.619.6 and d3d12umddi.h of WDK 10.0.28000.
 
 Not yet measured on unit A.
+
+### Agility SDK 1.621 and shader model 6.10
+
+`sm610-agility621.h` holds the values and payload layouts of Agility SDK 1.621 and shader model 6.10. The build
+defaults to the WDK 10.0.28000 and Agility 1.619.6 headers, which stop at shader model 6.9 (`0x00060095`) and
+declare none of the caps IDs, the feature number or the table type below. This section records where each value
+comes from, in the form of the "Raytracing tier 1.2" section above.
+
+The binary and the header of the analysis are the retail Agility SDK package of the workspace,
+`toolchain\nuget\microsoft.direct3d.d3d12.1.621.0\build\native`:
+
+| File of that directory | Version | SHA-256 |
+| --- | --- | --- |
+| `bin\x64\D3D12Core.dll` | 1.621.0.0.20261130.2 | `156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF` |
+| `bin\x64\D3D12Core.pdb` | the matching symbols | `1F1AE5E930BB9CD478BFAF98DA5D4BC9C3AB8064FB48C91058CECBAC92B8A33A` |
+| `include\d3d12.h` | Agility SDK 1.621.0 | `639CA5F21E0F12E3EC8F38DA7DA33E3AF24DBAB288B7270AA72DFAF695544ACA` |
+
+#### The values that the API header gives, and that the build checks
+
+With `D3D12_SDK_VERSION >= 621` on the include path, the static_assert block at the end of `sm610-agility621.h`
+compares these values with that header, and `sm610-agility621-header-test.cpp` compiles exactly that way
+(build-engine-ddi.ps1, step 1, with the 1.621 include directory and the WDK `d3d12umddi.h`, for the architecture
+of the build). The values and their place in the header:
+
+- The API feature numbers 72, 74, 77, 78, 80 and 81 (`:2780-2787`).
+- `D3D_SHADER_MODEL_6_10 = 0x6a` (`:3010`), which is the API value and not the DDI release value below.
+- The group shared memory minima 32768, 32768 and 28672 bytes (`:969`, `:813`, `:1320`).
+- The linear algebra tiers 0 and 0x10 (`:42660-42661`).
+- The DebugBreak bits: the pipeline state flags 0x20 and 0x40 (`:2591-2592`) and the state object flags 0x80 and
+  0x100 (`:15437-15438`). All four are in the retail API enumerations.
+- The layout, size and member offsets of four payloads against the public structs: VariableGroupSharedLimits (12
+  bytes), DebugBreak (12), UavOfDepthStencil (8) and LinearAlgebraSupport (4). The build compares these with
+  `sizeof` and `offsetof` of the retail structs, so the four sizes are a header fact.
+
+The query forms payload (24 bytes) has no public struct to compare with. Its size and its six fields come from the
+binary read below.
+
+#### The values that only the binary gives, with the read written up here
+
+The read was done on the development PC, from `D3D12Core.dll` of the table above with the public symbols of its
+matching `D3D12Core.pdb`, with no runtime and no device:
+
+- Extended feature 15 (`LINEAR_ALGEBRA`), accepted on every DDI build from 0115 up, for the feature versions 2 to
+  5. Version 5 is the target of the shell, because at that version the payloads are byte for byte the public
+  structs of the retail `d3d12.h`.
+- Table type 29 (`0x1d`), 16 bytes, two function slots:
+  `pfnGetLinearAlgebraMatrixConversionDestinationInfo` at `+0x00` and `pfnConvertLinearAlgebraMatrix` at `+0x08`.
+- The payload of each cap at version 5: `0x456` (1110) 4 bytes, one UINT32 tier. `0x45b` (1115) 24 bytes, six
+  UINT32 bitmasks (MatrixConstruction, WaveMatrixMultiply, ThreadGroupMatrixMultiply, ThreadVectorMatrixMultiply,
+  ThreadOuterProduct, AtomicAccumulateStore), each 0 (none), 1 (granular), 2 (enumeration) or 3 (both), where a
+  value of 4 or more is a driver error. `0x45a` (1114) a 16 byte header of operation type, entry count and entry
+  pointer, with the entry sizes 36, 36, 48, 20, 8 and 12 bytes for the operation types 0 to 5. `0x457` (1111) 40
+  bytes, asked only where the query form of the operation has the granular bit.
+- The barrier sync bit `D3D12DDI_BARRIER_SYNC_CONVERT_LINEAR_ALGEBRA_MATRIX = 0x20000000`, which the core admits
+  on DIRECT and COMPUTE and refuses on COPY and the video queues.
+
+#### The values that rest on a reading with no write-up
+
+These are in the header and in the shell, and no record of this repository says how they were read. They are a
+static reading of a retail binary, not a measurement, and no lab run has confirmed any of them:
+
+- The GetCaps type numbers `0x450` (1104), `0x452` (1106) and `0x454` (1108), and their minimum negotiated build
+  0122 (`kCaps*MinDdi`). The payload sizes of these three are a header fact, the numbers and the floor are not.
+- The minimum negotiated build 0115 of the linear algebra GetCaps types.
+- The shader model release value `0x000600A5` and the rule that a runtime takes it only from DDI build 0120 up.
+  The index comparison of "Raytracing tier 1.2" above was read on the 1.619.6 core, where 0120 is the single index
+  of that comparison, which is a different core and a different value. The preview value `0x000600A0` is never
+  advertised.
+- That the DDI carries the same DebugBreak bit values as the API, both for a pipeline state and for a state
+  object.
+
+A wrong floor costs a capability and not an answer: a runtime that asks one of these types at an earlier
+negotiated build gets E_INVALIDARG from the shell, which reads as a missing capability.
+
+`ALLOW_DATA_ACCESS` has a different source again. It is not in the retail API header at all. It is the DDI value
+`D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_DATA_ACCESS_0110 = 0x100` of WDK 10.0.28000
+`d3d12umddi.h:8098`. The shell admits it on a bottom level acceleration structure only, in every state of the
+raytracing tier 1.2 switch (commands.cpp, `valid_inputs`). That rule comes from the Vulkan bit the engine translates
+it
+to, `VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_DATA_ACCESS_BIT_KHR` (acceleration_structure.c), which is the read of the
+triangle positions of a bottom level. It does not come from a core analysis.
+
+#### Not measured on unit A
+
+Before a tester release carries an engine that answers 6_10, the lab has to check what the retail runtimes do with
+`0x000600A5` at DDI 0120 and later: Agility 1.619, Agility 1.621 and the system runtime of the unit. Every value
+of this section is a static reading of a binary or a header.
 
 ### Memory architecture policy
 

@@ -88,6 +88,11 @@ struct Answers {
     D3D12_FEATURE_DATA_D3D12_OPTIONS21 options21;
     D3D12_FEATURE_DATA_SERIALIZATION serialization;
     D3D12_FEATURE_DATA_SHADER_CACHE shader_cache;   // zero: an engine whose process has no disk cache
+    native12::sm610::VariableGroupSharedLimitsData variable_groupshared;
+    native12::sm610::DebugBreakData debug_break;
+    native12::sm610::LinearAlgebraSupportData linear_algebra;
+    native12::sm610::UavOfDepthStencilData uav_of_depth_stencil;
+    bool sm610_features_unsupported;                // simulates an older ABI 1.14 engine without features 72/74/77/81
     BC250_VKD3D_VRS_CONTRACT vrs_contract;
     bool vrs_contract_unsupported;                  // simulates an older ABI 1.12 engine
     const BC250_VKD3D_SURFACE_EQUATION* surface_equations;
@@ -185,6 +190,22 @@ HRESULT APIENTRY stub_query(const BC250_VKD3D_DEVICE_CREATE_INFO* info, UINT32 c
         }
         if (q.Feature == BC250_VKD3D_FEATURE_VRS_CONTRACT) {
             if (!a.vrs_contract_unsupported && a.vrs_contract.Revision) answer(q, a.vrs_contract);
+            continue;
+        }
+        if (q.Feature == native12::sm610::kFeatureVariableGroupSharedLimits) {
+            if (!a.sm610_features_unsupported) answer(q, a.variable_groupshared);
+            continue;
+        }
+        if (q.Feature == native12::sm610::kFeatureDebugBreak) {
+            if (!a.sm610_features_unsupported) answer(q, a.debug_break);
+            continue;
+        }
+        if (q.Feature == native12::sm610::kFeatureLinearAlgebraSupport) {
+            if (!a.sm610_features_unsupported) answer(q, a.linear_algebra);
+            continue;
+        }
+        if (q.Feature == native12::sm610::kFeatureUavOfDepthStencil) {
+            if (!a.sm610_features_unsupported) answer(q, a.uav_of_depth_stencil);
             continue;
         }
         if (q.Feature == BC250_VKD3D_FEATURE_SURFACE_EQUATIONS) {
@@ -391,10 +412,17 @@ void test_no_engine_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
               engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_3DPIPELINESUPPORT) &&
               engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_0011_SHADER_MODELS) &&
               engine_ddi::caps_type_reads_engine(1099) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsVariableGroupSharedLimits) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsDebugBreak) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsUavOfDepthStencil) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraSupport) &&
               !engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_EXECUTECOMMANDLISTS_PARALLELISM) &&
               !engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_TEXTURE_LAYOUT_SETS) &&
-              !engine_ddi::caps_type_reads_engine(1110) && !engine_ddi::caps_type_reads_engine(1100),
-          "caps_type_reads_engine: 1074, 1007, 1012 and 1099 read the engine; 1069, 1003, 1110 and 1100 do not");
+              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraMatrixOperationSupport) &&
+              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraOperationEnumeration) &&
+              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraQueryForms) &&
+              !engine_ddi::caps_type_reads_engine(1100),
+          "caps_type_reads_engine: 1074, 1007, 1012, 1099, 1104/1106/1108/1110 read the engine; 1069, 1003, 1100 and _0115_2+ do not");
 }
 
 void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
@@ -412,13 +440,14 @@ void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     engine_ddi::AdapterCaps* caps = query_stub(a12_0, info, "FL12_0 engine");
     if (!caps) return;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
-    check(g_queries == 26, "one batch of 26 features including OPTIONS6, OPTIONS10, VRS contract, tight alignment, OPTIONS19 and surface equations (%u)",
+    check(g_queries == 30, "one batch of 30 features including OPTIONS6, OPTIONS10, VRS contract, tight alignment, OPTIONS19, Agility 1.621 (72/74/77/81) and surface equations (%u)",
           g_queries);
 #else
-    check(g_queries == 24, "one batch of 24 features including OPTIONS6, OPTIONS10, VRS contract, view contract and surface equations (%u)",
+    check(g_queries == 28, "one batch of 28 features including OPTIONS6, OPTIONS10, VRS contract, view contract, Agility 1.621 (72/74/77/81) and surface equations (%u)",
           g_queries);
 #endif
-    check(g_model_asked == D3D_SHADER_MODEL_6_9, "SHADER_MODEL is asked with 6_9 as the highest model (%x)",
+    check(g_model_asked == static_cast<D3D_SHADER_MODEL>(native12::sm610::kApiShaderModel),
+          "SHADER_MODEL is asked with 6_10 (0x6a) as the highest model (%x)",
           static_cast<unsigned>(g_model_asked));
 
     // The two calls of M768, exact sizes.
@@ -1206,12 +1235,12 @@ void test_enhanced_barriers(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     }
 }
 
-// 1012 as a list, read into a buffer of 12 entries: S_OK, the count, and the entries in order.
-struct ModelList { HRESULT hr; UINT count; D3D12DDI_SHADER_MODEL models[12]; };
+// 1012 as a list, read into a buffer of 16 entries: S_OK, the count, and the entries in order.
+struct ModelList { HRESULT hr; UINT count; D3D12DDI_SHADER_MODEL models[16]; };
 ModelList model_list(const engine_ddi::AdapterCaps* caps, uint32_t ddi = kDdi) {
     ModelList l;
     std::memset(&l, 0xEE, sizeof(l));
-    l.count = 12;
+    l.count = static_cast<UINT>(std::size(l.models));
     D3D12DDI_D3D12_SHADER_MODELS_DATA_0011 d{&l.count, l.models};
     D3D12DDIARG_GETCAPS request{D3D12DDICAPS_TYPE_0011_SHADER_MODELS, nullptr, &d, sizeof(d)};
     l.hr = engine_ddi::build_caps(caps, ddi, &request);
@@ -1224,7 +1253,8 @@ bool list_is(const ModelList& l, D3D12DDI_SHADER_MODEL highest) {
         D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011, D3D12DDI_SHADER_MODEL_6_0_RELEASE_0011, D3D12DDI_SHADER_MODEL_6_1_RELEASE_0033,
         D3D12DDI_SHADER_MODEL_6_2_RELEASE_0042, D3D12DDI_SHADER_MODEL_6_3_RELEASE_0054, D3D12DDI_SHADER_MODEL_6_4_RELEASE_0062,
         D3D12DDI_SHADER_MODEL_6_5_RELEASE_0071, D3D12DDI_SHADER_MODEL_6_6_RELEASE_0082, D3D12DDI_SHADER_MODEL_6_7_RELEASE_0093,
-        D3D12DDI_SHADER_MODEL_6_8_RELEASE_0108, static_cast<D3D12DDI_SHADER_MODEL>(engine_ddi::rt12::kDdiShaderModel)};
+        D3D12DDI_SHADER_MODEL_6_8_RELEASE_0108, static_cast<D3D12DDI_SHADER_MODEL>(engine_ddi::rt12::kDdiShaderModel),
+        static_cast<D3D12DDI_SHADER_MODEL>(native12::sm610::kDdiShaderModelRelease)};
     UINT n = 0;
     while (n < std::size(all) && all[n] <= highest) ++n;
     if (l.hr != S_OK || l.count != n) return false;
@@ -1367,13 +1397,17 @@ void test_shader_model(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         const HRESULT h69 = engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_9);
         const bool at69 = list_is(model_list(caps), D3D12DDI_SHADER_MODEL_6_8_RELEASE_0108);
         check(h69 == S_OK && at69, "ceiling 6_9 accepted; with the tier 1.2 switch off the list still ends at 6_8");
+        const HRESULT h6a = engine_ddi::set_shader_model_ceiling(
+            caps, static_cast<D3D_SHADER_MODEL>(native12::sm610::kApiShaderModel));
+        check(h6a == S_OK && list_is(model_list(caps), D3D12DDI_SHADER_MODEL_6_8_RELEASE_0108),
+              "ceiling 6_10 accepted; with the tier 1.2 switch off the list still ends at 6_8");
         engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_8);
-        const HRESULT bad6a = engine_ddi::set_shader_model_ceiling(caps, static_cast<D3D_SHADER_MODEL>(0x6A));
+        const HRESULT bad6b = engine_ddi::set_shader_model_ceiling(caps, static_cast<D3D_SHADER_MODEL>(0x6B));
         const HRESULT bad0 = engine_ddi::set_shader_model_ceiling(caps, static_cast<D3D_SHADER_MODEL>(0));
         const HRESULT null_caps = engine_ddi::set_shader_model_ceiling(nullptr, D3D_SHADER_MODEL_6_6);
-        check(bad52 == E_INVALIDARG && bad6a == E_INVALIDARG && bad0 == E_INVALIDARG && null_caps == E_INVALIDARG &&
+        check(bad52 == E_INVALIDARG && bad6b == E_INVALIDARG && bad0 == E_INVALIDARG && null_caps == E_INVALIDARG &&
                   list_is(model_list(caps), D3D12DDI_SHADER_MODEL_6_8_RELEASE_0108),
-              "ceiling refused: 0x52, 0x6A, 0 and a null caps; the ceiling held before stays");
+              "ceiling refused: 0x52, 0x6B, 0 and a null caps; the ceiling held before stays");
         engine_ddi::free_adapter_caps(caps);
     }
 
@@ -1386,8 +1420,8 @@ void test_shader_model(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         engine_ddi::free_adapter_caps(caps);
     }
 
-    // An engine answer that is not an answer to the request: above 6_9, below 5_1, or between two models.
-    const UINT bad_answers[] = {0x50, 0x52, 0x6A};
+    // An engine answer that is not an answer to the request: above 6_10, below 5_1, or between two models.
+    const UINT bad_answers[] = {0x50, 0x52, 0x6B};
     for (const UINT bad : bad_answers) {
         Answers b = engine_at(D3D_SHADER_MODEL_6_8);
         b.raw_model = bad;
@@ -1606,7 +1640,15 @@ void test_ladder_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         {D3D12DDI_APPLICATION_SPECIFIC_DRIVER_STATE_113,
             sizeof(D3D12DDI_FEATURE_DATA_APPLICATION_SPECIFIC_DRIVER_STATE_113), 113},
         {D3D12DDICAPS_TYPE_OPTIONS_0118, sizeof(D3D12DDI_OPTIONS_DATA_0118), 118},
-        {static_cast<D3D12DDICAPS_TYPE>(1110), sizeof(UINT32), 115},
+        {static_cast<D3D12DDICAPS_TYPE>(native12::sm610::kCapsVariableGroupSharedLimits),
+            sizeof(native12::sm610::VariableGroupSharedLimitsData),
+            native12::sm610::kCapsVariableGroupSharedLimitsMinDdi},
+        {static_cast<D3D12DDICAPS_TYPE>(native12::sm610::kCapsDebugBreak),
+            sizeof(native12::sm610::DebugBreakData), native12::sm610::kCapsDebugBreakMinDdi},
+        {static_cast<D3D12DDICAPS_TYPE>(native12::sm610::kCapsUavOfDepthStencil),
+            sizeof(native12::sm610::UavOfDepthStencilData), native12::sm610::kCapsUavOfDepthStencilMinDdi},
+        {static_cast<D3D12DDICAPS_TYPE>(native12::sm610::kCapsLinearAlgebraSupport),
+            sizeof(native12::sm610::LinearAlgebraSupportData), native12::sm610::kCapsLinearAlgebraSupportMinDdi},
     };
     for (const Row& row : rows) {
         alignas(16) unsigned char bytes[64];
@@ -1614,11 +1656,12 @@ void test_ladder_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         D3D12DDIARG_GETCAPS r{row.type, nullptr, bytes, row.size};
         const bool old_refused = engine_ddi::build_caps(caps, row.first - 1, &r) == E_INVALIDARG
             && untouched(bytes, sizeof(bytes));
+        const uint32_t valid_ddi = row.first > 119u ? row.first : 119u;
         r.DataSize = row.size - 1;
-        const bool short_refused = engine_ddi::build_caps(caps, 119, &r) == E_INVALIDARG
+        const bool short_refused = engine_ddi::build_caps(caps, valid_ddi, &r) == E_INVALIDARG
             && untouched(bytes, sizeof(bytes));
         r.DataSize = row.size + 1;
-        const bool long_refused = engine_ddi::build_caps(caps, 119, &r) == E_INVALIDARG
+        const bool long_refused = engine_ddi::build_caps(caps, valid_ddi, &r) == E_INVALIDARG
             && untouched(bytes, sizeof(bytes));
         r.DataSize = row.size;
         const bool first_answered = engine_ddi::build_caps(caps, row.first, &r) == S_OK
@@ -1648,11 +1691,11 @@ void test_ladder_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         r.pData = nullptr;
         check(engine_ddi::build_caps(caps, 119, &r) == E_INVALIDARG,
               "Agility 721 linear algebra refuses a null payload");
-        for (const UINT type : {1100u, 1102u, 0xffffu}) {
-            unsigned char bytes[24]; std::memset(bytes, 0xEE, sizeof(bytes));
-            for (const UINT size : {0u, 7u, 8u, 9u}) {
+        for (const UINT type : {1100u, 1102u, 1111u, 1114u, 1115u, 0xffffu}) {
+            unsigned char bytes[64]; std::memset(bytes, 0xEE, sizeof(bytes));
+            for (const UINT size : {0u, 8u, 16u, 24u, 40u, 48u}) {
                 r = {static_cast<D3D12DDICAPS_TYPE>(type), nullptr, bytes + 8, size};
-                check(engine_ddi::build_caps(caps, 119, &r) == E_NOTIMPL && untouched(bytes, sizeof(bytes)),
+                check(engine_ddi::build_caps(caps, kDdi, &r) == E_NOTIMPL && untouched(bytes, sizeof(bytes)),
                       "unsupported caps %u size %u refuse without writes", type, size);
             }
         }
@@ -2800,6 +2843,212 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     }
 }
 
+// Agility SDK 1.621 and shader model 6.10: caps 0x450/0x452/0x454/0x456, the DDI version gates (kDdiMax == 122),
+// the fallback for an older engine, and per-IP profiles of two GPUs with different answers.
+void test_sm610_agility621(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
+    namespace sm = native12::sm610;
+    static_assert(sizeof(sm::VariableGroupSharedLimitsData) == 12u, "0x450 is 12 B");
+    static_assert(sizeof(sm::DebugBreakData) == 12u, "0x452 is 12 B");
+    static_assert(sizeof(sm::UavOfDepthStencilData) == 8u, "0x454 is 8 B");
+    static_assert(sizeof(sm::LinearAlgebraSupportData) == 4u, "0x456 is 4 B");
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+    static_assert(native12::kDdiMax == 122u, "kDdiMax stays 122");
+#endif
+    constexpr auto kApiSm610 = static_cast<D3D_SHADER_MODEL>(sm::kApiShaderModel);
+    constexpr auto kDdiSm69 = static_cast<D3D12DDI_SHADER_MODEL>(engine_ddi::rt12::kDdiShaderModel);
+    constexpr auto kDdiSm610 = static_cast<D3D12DDI_SHADER_MODEL>(sm::kDdiShaderModelRelease);
+
+    auto make_profile = [&](D3D_SHADER_MODEL sm_max, UINT cs_tgsm, UINT as_tgsm, UINT ms_tgsm, UINT linalg_tier) {
+        Answers a = fl12_0();
+        a.max_model = sm_max;
+        a.options5.RaytracingTier = static_cast<D3D12_RAYTRACING_TIER>(engine_ddi::rt12::kTier);
+        a.variable_groupshared = {cs_tgsm, as_tgsm, ms_tgsm};
+        a.debug_break = {FALSE, FALSE, FALSE};
+        a.uav_of_depth_stencil = {FALSE, FALSE};
+        a.linear_algebra = {linalg_tier};
+        return a;
+    };
+
+    // 1. Multi-GPU Profile A: GFX10 (gfx1013 BC-250) / GFX10.3 - SM 6.10 baseline, 64K/64K/28K TGSM, LinAlg NOT_SUPPORTED.
+    {
+        const Answers gfx10 = make_profile(kApiSm610, 65536u, 65536u, 28672u, sm::kLinearAlgebraTierNotSupported);
+        engine_ddi::AdapterCaps* caps = query_stub(gfx10, info, "SM6.10 GFX10 (gfx1013) profile");
+        if (caps) {
+            check(g_model_asked == kApiSm610,
+                  "query_adapter_caps requests SHADER_MODEL 0x6a (SM 6.10) from engine (got 0x%x)",
+                  static_cast<unsigned>(g_model_asked));
+            // Library default (tier 1.2 switch off): clamps at 6_8.
+            check(list_is(model_list(caps, kDdi), D3D12DDI_SHADER_MODEL_6_8_RELEASE_0108),
+                  "SM6.10 GFX10: tier 1.2 switch off keeps 1012 at 6_8");
+            check(engine_ddi::set_raytracing_tier12_reporting(caps, true) == S_OK,
+                  "SM6.10 GFX10: set_raytracing_tier12_reporting(true)");
+            // At DDI 0094..0119: 1012 clamps SM 6.10 down to SM 6.9 release (0x00060095).
+            check(list_is(model_list(caps, D3D12DDI_BUILD_VERSION_0094), kDdiSm69),
+                  "SM6.10 GFX10: at DDI 0094, 1012 lists up to SM 6.9 (0x00060095)");
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+            check(list_is(model_list(caps, 119u), kDdiSm69),
+                  "SM6.10 GFX10: at DDI 0119, 1012 lists up to SM 6.9 (0x00060095)");
+            // At DDI 0120..0122: 1012 advertises SM 6.10 release (0x000600A5), never preview (0x000600A0).
+            for (const uint32_t ver : {120u, 121u, 122u}) {
+                const ModelList l = model_list(caps, ver);
+                check(list_is(l, kDdiSm610) && l.count == 12u && l.models[11] == kDdiSm610,
+                      "SM6.10 GFX10: at DDI %u, 1012 lists SM 6.10 release 0x000600A5 (count %u)", ver, l.count);
+            }
+            // Shader model ceiling 6_9 falls back cleanly to 6_9 (0x00060095).
+            check(engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_9) == S_OK &&
+                      list_is(model_list(caps, 122u), kDdiSm69),
+                  "SM6.10 GFX10: ceiling 6_9 falls back to SM 6.9 (0x00060095)");
+            check(engine_ddi::set_shader_model_ceiling(caps, kApiSm610) == S_OK &&
+                      list_is(model_list(caps, 122u), kDdiSm610),
+                  "SM6.10 GFX10: restoring ceiling 6_10 restores SM 6.10 (0x000600A5)");
+
+            // Caps 0x450, 0x452, 0x454, 0x456 exact payloads and guarded boundaries.
+            struct { uint32_t before; sm::VariableGroupSharedLimitsData v; uint32_t after; } tgsm{
+                0xEEEEEEEEu, {0xEEEEEEEEu, 0xEEEEEEEEu, 0xEEEEEEEEu}, 0xEEEEEEEEu};
+            D3D12DDIARG_GETCAPS r{static_cast<D3D12DDICAPS_TYPE>(sm::kCapsVariableGroupSharedLimits), nullptr, &tgsm.v,
+                                  sizeof(tgsm.v)};
+            check(engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
+                      tgsm.v.MaxGroupSharedMemoryPerGroupCS == 65536u &&
+                      tgsm.v.MaxGroupSharedMemoryPerGroupAS == 65536u &&
+                      tgsm.v.MaxGroupSharedMemoryPerGroupMS == 28672u &&
+                      tgsm.before == 0xEEEEEEEEu && tgsm.after == 0xEEEEEEEEu,
+                  "SM6.10 GFX10: 0x450 (1104, 12 B) reports 65536/65536/28672 with canaries intact");
+
+            struct { uint32_t before; sm::DebugBreakData v; uint32_t after; } dbg{
+                0xEEEEEEEEu, {static_cast<BOOL>(0xEEEEEEEEu), static_cast<BOOL>(0xEEEEEEEEu), static_cast<BOOL>(0xEEEEEEEEu)},
+                0xEEEEEEEEu};
+            r = {static_cast<D3D12DDICAPS_TYPE>(sm::kCapsDebugBreak), nullptr, &dbg.v, sizeof(dbg.v)};
+            check(engine_ddi::build_caps(caps, 122u, &r) == S_OK && !dbg.v.HaltSupported &&
+                      !dbg.v.LiveDebuggingSupported && !dbg.v.CpuSupported &&
+                      dbg.before == 0xEEEEEEEEu && dbg.after == 0xEEEEEEEEu,
+                  "SM6.10 GFX10: 0x452 (1106, 12 B) reports {0,0,0} with canaries intact");
+
+            struct { uint32_t before; sm::UavOfDepthStencilData v; uint32_t after; } uavds{
+                0xEEEEEEEEu, {static_cast<BOOL>(0xEEEEEEEEu), static_cast<BOOL>(0xEEEEEEEEu)}, 0xEEEEEEEEu};
+            r = {static_cast<D3D12DDICAPS_TYPE>(sm::kCapsUavOfDepthStencil), nullptr, &uavds.v, sizeof(uavds.v)};
+            check(engine_ddi::build_caps(caps, 122u, &r) == S_OK && !uavds.v.UAVOfDepthStencilSupported &&
+                      !uavds.v.D32S8Interleaved && uavds.before == 0xEEEEEEEEu && uavds.after == 0xEEEEEEEEu,
+                  "SM6.10 GFX10: 0x454 (1108, 8 B) reports {0,0} with canaries intact");
+
+            struct { uint32_t before; sm::LinearAlgebraSupportData v; uint32_t after; } la{
+                0xEEEEEEEEu, {0xEEEEEEEEu}, 0xEEEEEEEEu};
+            r = {static_cast<D3D12DDICAPS_TYPE>(sm::kCapsLinearAlgebraSupport), nullptr, &la.v, sizeof(la.v)};
+            check(engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
+                      la.v.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported &&
+                      la.before == 0xEEEEEEEEu && la.after == 0xEEEEEEEEu,
+                  "SM6.10 GFX10: 0x456 (1110, 4 B) reports NOT_SUPPORTED (0)");
+            // Linear Algebra reporting on never raises this GPU above the engine's NOT_SUPPORTED.
+            check(engine_ddi::set_linear_algebra_reporting(caps, true) == S_OK &&
+                      engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
+                      la.v.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
+                  "SM6.10 GFX10: 0x456 stays NOT_SUPPORTED even with linear algebra reporting enabled");
+
+            // Non-null pInfo rejection on all four caps (buffers untouched).
+            UINT dummy_info = 0;
+            uint8_t raw[16];
+            std::memset(raw, 0xEE, sizeof(raw));
+            const struct { UINT type; UINT size; } pinfo_cases[] = {
+                {sm::kCapsVariableGroupSharedLimits, 12u},
+                {sm::kCapsDebugBreak, 12u},
+                {sm::kCapsUavOfDepthStencil, 8u},
+                {sm::kCapsLinearAlgebraSupport, 4u},
+            };
+            bool pinfo_all_rejected = true;
+            for (const auto& pc : pinfo_cases) {
+                D3D12DDIARG_GETCAPS bad{static_cast<D3D12DDICAPS_TYPE>(pc.type), &dummy_info, raw, pc.size};
+                pinfo_all_rejected &= (engine_ddi::build_caps(caps, 122u, &bad) == E_INVALIDARG);
+            }
+            check(pinfo_all_rejected && untouched(raw, sizeof(raw)),
+                  "SM6.10 caps 0x450/0x452/0x454/0x456 reject non-null pInfo with E_INVALIDARG and no writes");
+#endif
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+
+    // 2. Fallback when engine/GPU lacks SM 6.10 prerequisites (e.g. without VK_KHR_ray_tracing_position_fetch -> SM 6.9).
+    {
+        const Answers no_posfetch = make_profile(D3D_SHADER_MODEL_6_9, 65536u, 65536u, 28672u,
+                                                 sm::kLinearAlgebraTierNotSupported);
+        engine_ddi::AdapterCaps* caps = query_stub(no_posfetch, info, "SM6.10 fallback (no position fetch -> SM 6.9)");
+        if (caps) {
+            check(engine_ddi::set_raytracing_tier12_reporting(caps, true) == S_OK &&
+                      list_is(model_list(caps, kDdi), kDdiSm69),
+                  "SM6.10 fallback: engine at 6_9 cleanly lists SM 6.9 release (0x00060095), not 6.10");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+
+    // 3. Older ABI 1.14 engine without features 72/74/77/81: 0x450 returns D3D12 baseline minima 32768/32768/28672.
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+    {
+        Answers legacy = make_profile(D3D_SHADER_MODEL_6_9, 0u, 0u, 0u, 0u);
+        legacy.sm610_features_unsupported = true;
+        engine_ddi::AdapterCaps* caps = query_stub(legacy, info, "older ABI 1.14 engine without features 72/74/77/81");
+        if (caps) {
+            sm::VariableGroupSharedLimitsData tgsm{};
+            sm::DebugBreakData dbg{TRUE, TRUE, TRUE};
+            sm::UavOfDepthStencilData uavds{TRUE, TRUE};
+            sm::LinearAlgebraSupportData la{0xFFu};
+            check(get(caps, static_cast<D3D12DDICAPS_TYPE>(sm::kCapsVariableGroupSharedLimits), tgsm) == S_OK &&
+                      tgsm.MaxGroupSharedMemoryPerGroupCS == sm::kMinGroupSharedBytesCS &&
+                      tgsm.MaxGroupSharedMemoryPerGroupAS == sm::kMinGroupSharedBytesAS &&
+                      tgsm.MaxGroupSharedMemoryPerGroupMS == sm::kMinGroupSharedBytesMS &&
+                      get(caps, static_cast<D3D12DDICAPS_TYPE>(sm::kCapsDebugBreak), dbg) == S_OK &&
+                      !dbg.HaltSupported && !dbg.LiveDebuggingSupported && !dbg.CpuSupported &&
+                      get(caps, static_cast<D3D12DDICAPS_TYPE>(sm::kCapsUavOfDepthStencil), uavds) == S_OK &&
+                      !uavds.UAVOfDepthStencilSupported && !uavds.D32S8Interleaved &&
+                      get(caps, static_cast<D3D12DDICAPS_TYPE>(sm::kCapsLinearAlgebraSupport), la) == S_OK &&
+                      la.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
+                  "older engine fallback: 0x450 reports 32768/32768/28672 minima, 0x452/0x454/0x456 report zeros");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+
+    // 4. Multi-GPU Profile B: GFX11 / GFX12 / GFX13 - SM 6.10 + engine reports LinearAlgebraTier = TIER_1_0 (0x10).
+    // With report_linear_algebra false, its default, 0x456 safely stays NOT_SUPPORTED (0).
+    // After set_linear_algebra_reporting(true), 0x456 reports TIER_1_0 at DDI 0120+ with SM 6.10, and
+    // zeroes back to NOT_SUPPORTED if SM < 6.10 or DDI < 0120.
+    {
+        Answers gfx12 = make_profile(kApiSm610, 65536u, 65536u, 28672u, sm::kLinearAlgebraTier1_0);
+        gfx12.uav_of_depth_stencil = {TRUE, TRUE};
+        gfx12.debug_break = {TRUE, FALSE, FALSE};
+        engine_ddi::AdapterCaps* caps = query_stub(gfx12, info, "SM6.10 GFX11/12/13 profile");
+        if (caps) {
+            check(engine_ddi::set_raytracing_tier12_reporting(caps, true) == S_OK, "GFX11/12/13: tier 1.2 switch on");
+            sm::LinearAlgebraSupportData la{0xFFu};
+            D3D12DDIARG_GETCAPS r{static_cast<D3D12DDICAPS_TYPE>(sm::kCapsLinearAlgebraSupport), nullptr, &la, sizeof(la)};
+            check(engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
+                      la.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
+                  "GFX11/12/13 default: 0x456 stays NOT_SUPPORTED until table 29 is published");
+            check(engine_ddi::set_linear_algebra_reporting(caps, true) == S_OK &&
+                      engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
+                      la.LinearAlgebraTier == sm::kLinearAlgebraTier1_0,
+                  "GFX11/12/13 reporting on: 0x456 reports TIER_1_0 (0x10) at DDI 0122 with SM 6.10");
+            // Below DDI 0120, SM 6.10 is not listed so 0x456 clamps to NOT_SUPPORTED.
+            check(engine_ddi::build_caps(caps, 119u, &r) == S_OK &&
+                      la.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
+                  "GFX11/12/13 reporting on: 0x456 clamps to NOT_SUPPORTED at DDI 0119 (below SM 6.10 min DDI 0120)");
+            // With ceiling lowered to SM 6.9, 0x456 clamps to NOT_SUPPORTED even at DDI 0122.
+            check(engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_9) == S_OK &&
+                      engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
+                      la.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
+                  "GFX11/12/13 reporting on: 0x456 clamps to NOT_SUPPORTED when SM ceiling is 6.9");
+            // Engine-supplied DebugBreak and UavOfDepthStencil propagate cleanly when reported.
+            sm::DebugBreakData dbg{};
+            sm::UavOfDepthStencilData uavds{};
+            check(get(caps, static_cast<D3D12DDICAPS_TYPE>(sm::kCapsDebugBreak), dbg) == S_OK &&
+                      dbg.HaltSupported == TRUE && !dbg.LiveDebuggingSupported && !dbg.CpuSupported &&
+                      get(caps, static_cast<D3D12DDICAPS_TYPE>(sm::kCapsUavOfDepthStencil), uavds) == S_OK &&
+                      uavds.UAVOfDepthStencilSupported == TRUE && uavds.D32S8Interleaved == TRUE,
+                  "GFX11/12/13: 0x452 and 0x454 forward engine-supplied capability flags cleanly");
+            engine_ddi::free_adapter_caps(caps);
+        }
+        check(engine_ddi::set_linear_algebra_reporting(nullptr, true) == E_INVALIDARG,
+              "set_linear_algebra_reporting(nullptr) returns E_INVALIDARG");
+    }
+#endif
+}
+
 int wmain(int argc, wchar_t** argv) {
     // engine-ddi's log sink is stderr here (log_line, AMDGPU_WDDM_LOG=stderr). The refusals this test provokes log
     // there by design; they are expected output, not failures, so they go to stdout in order with the ok/FAIL lines.
@@ -2840,6 +3089,7 @@ int wmain(int argc, wchar_t** argv) {
         test_enhanced_barriers(info);
         test_shader_model(info);
         test_raytracing_tier12(info);
+        test_sm610_agility621(info);
         test_surface_layouts(info);
         test_dx12_ultimate_profiles(info);
 #if defined(D3D12DDI_BUILD_VERSION_0119)

@@ -163,9 +163,10 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         amdgpu_wddm_log::print("d3d12-caps experiment raytracing-tier-off result=%08lx\n",static_cast<unsigned long>(hr));
         amdgpu_wddm_log::flush();
     }
-    // Raytracing tier 1.2 and shader model 6.9 (engine-ddi set_raytracing_tier12_reporting): on, each only where the
-    // engine has it. In a lab build the experiment raytracing-tier12-off keeps 1_1 and 6_8, the answers of the
-    // shells before it; a release build has no switch.
+    // Raytracing tier 1.2, shader model 6.9, and shader model 6.10 (engine-ddi set_raytracing_tier12_reporting): on,
+    // each only where the engine has it (SM 6.10 release 0x000600A5 at DDI 0120+, clean fallback to 6.9/6.8 when
+    // prerequisites are absent). In a lab build raytracing-tier12-off keeps 1_1 and 6_8. A release build has no
+    // switch.
     if(SUCCEEDED(hr)){
         const bool off=ddi_experiment("raytracing-tier12-off");
         hr=engine_ddi::set_raytracing_tier12_reporting(owner.caps,!off);
@@ -174,7 +175,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
             amdgpu_wddm_log::flush();
         }
     }
-    // The shader model is the engine's, at most 6_8 (engine-ddi). For a bisect, shader-model-68-off reports 6_7 at
+    // The shader model is the engine's, at most 6_10 (engine-ddi). For a bisect, shader-model-68-off reports 6_7 at
     // most and shader-model-67-off 6_6 at most, the answer of every shell before 2026-10-07.
     if(SUCCEEDED(hr)){
         const bool off67=ddi_experiment_off("shader-model-67");

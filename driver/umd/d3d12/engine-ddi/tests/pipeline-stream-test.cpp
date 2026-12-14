@@ -459,6 +459,7 @@ public:
     FakePipeline pipeline;
     FakePipelineLibrary library;
     unsigned streams = 0, graphics_descs = 0, compute_descs = 0, unexpected = 0, misaligned = 0;
+    D3D12_PIPELINE_STATE_FLAGS last_compute_flags = D3D12_PIPELINE_STATE_FLAG_NONE;
     unsigned library_creates = 0;
     const void* last_library_blob = nullptr;
     SIZE_T last_library_blob_size = 0;
@@ -520,9 +521,10 @@ public:
         ++graphics_descs;
         return hand_out_pipeline(riid, out);
     }
-    HRESULT STDMETHODCALLTYPE CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID riid,
+    HRESULT STDMETHODCALLTYPE CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid,
                                                          void** out) override {
         ++compute_descs;
+        last_compute_flags = desc ? desc->Flags : D3D12_PIPELINE_STATE_FLAG_NONE;
         return hand_out_pipeline(riid, out);
     }
     HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID riid, void** out) override {
@@ -2627,6 +2629,70 @@ int main() {
               "BD-180 unused failed compute: one producer record with process/device/thread/job/QPC, raw HRESULT "
               "and known stage digest, no retry at destroy");
     }
+
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+    // 9. Agility SDK 1.621 DebugBreak PSO flags (0x20 ALWAYS_BREAK, 0x40 FORCE_NOP): accepted on graphics and
+    //    compute pipelines via fill_modern_pipelines; conflicting 0x60 and graphics-only dynamic flags on compute
+    //    are refused with E_INVALIDARG before any engine call.
+    {
+        Fixture f;
+        native12::ModernCoreEntries modern{};
+        fill_modern_pipelines(&modern);
+        check(modern.pipeline_create != nullptr, "fill_modern_pipelines provides modern pipeline_create");
+        if (modern.pipeline_create) {
+            const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 gfx = graphics_args(f, FALSE);
+            D3D12DDIARG_CREATE_PIPELINE_STATE_0075 cs{};
+            cs.hRootSignature = f.root_signature();
+            cs.hComputeShader = f.shader(D3D11_SB_COMPUTE_SHADER);
+            const SIZE_T bytes = g_core.pfnCalcPrivatePipelineStateSize(f.h, &gfx);
+            auto run_modern = [&](const D3D12DDIARG_CREATE_PIPELINE_STATE_0075& a, UINT fl,
+                                  D3D12DDI_HPIPELINESTATE& out_h) {
+                auto storage = std::make_unique<std::max_align_t[]>((bytes + sizeof(std::max_align_t) - 1) /
+                                                                    sizeof(std::max_align_t));
+                out_h = {storage.get()};
+                const HRESULT hr = modern.pipeline_create(f.h, &a, out_h, D3D12DDI_HRTPIPELINESTATE{storage.get()}, fl);
+                if (SUCCEEDED(hr)) g_core.pfnDestroyPipelineState(f.h, out_h);
+                return hr;
+            };
+            D3D12DDI_HPIPELINESTATE h{};
+            // Graphics with ALWAYS_BREAK (0x20) + DYNAMIC_DEPTH_BIAS
+            const UINT gfx_flags = D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS |
+                                   native12::sm610::kPipelineFlagDebugBreakAlwaysBreak;
+            const HRESULT hr_g1 = run_modern(gfx, gfx_flags, h);
+            Stream s1; s1.parse(f.device.last_stream);
+            const bool g1_ok = hr_g1 == S_OK && s1.ok && s1.has(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS) &&
+                               static_cast<UINT>(s1.value<D3D12_PIPELINE_STATE_FLAGS>(
+                                   D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS)) == gfx_flags;
+            // Graphics with FORCE_NOP (0x40)
+            const HRESULT hr_g2 = run_modern(gfx, native12::sm610::kPipelineFlagDebugBreakForceNop, h);
+            Stream s2; s2.parse(f.device.last_stream);
+            const bool g2_ok = hr_g2 == S_OK && s2.ok && s2.has(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS) &&
+                               static_cast<UINT>(s2.value<D3D12_PIPELINE_STATE_FLAGS>(
+                                   D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS)) ==
+                                   native12::sm610::kPipelineFlagDebugBreakForceNop;
+            // Graphics with conflicting 0x20|0x40 -> E_INVALIDARG, no engine call
+            const unsigned streams_before = f.device.streams;
+            const HRESULT hr_gbad = run_modern(gfx, native12::sm610::kPipelineFlagDebugBreakMask, h);
+            const bool gbad_ok = hr_gbad == E_INVALIDARG && f.device.streams == streams_before;
+            // Compute with ALWAYS_BREAK (0x20) and FORCE_NOP (0x40)
+            const HRESULT hr_c1 = run_modern(cs, native12::sm610::kPipelineFlagDebugBreakAlwaysBreak, h);
+            const bool c1_ok = hr_c1 == S_OK && static_cast<UINT>(f.device.last_compute_flags) ==
+                                                    native12::sm610::kPipelineFlagDebugBreakAlwaysBreak;
+            const HRESULT hr_c2 = run_modern(cs, native12::sm610::kPipelineFlagDebugBreakForceNop, h);
+            const bool c2_ok = hr_c2 == S_OK && static_cast<UINT>(f.device.last_compute_flags) ==
+                                                    native12::sm610::kPipelineFlagDebugBreakForceNop;
+            // Compute with conflicting 0x60 or graphics-only DYNAMIC_DEPTH_BIAS -> E_INVALIDARG, no engine call
+            const unsigned cs_before = f.device.compute_descs;
+            const HRESULT hr_cbad1 = run_modern(cs, native12::sm610::kPipelineFlagDebugBreakMask, h);
+            const HRESULT hr_cbad2 = run_modern(cs, D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS, h);
+            const bool cbad_ok = hr_cbad1 == E_INVALIDARG && hr_cbad2 == E_INVALIDARG &&
+                                 f.device.compute_descs == cs_before;
+            check(g1_ok && g2_ok && gbad_ok && c1_ok && c2_ok && cbad_ok,
+                  "Agility 1.621 DebugBreak PSO flags: gfx(0x20=%d, 0x40=%d, conflict=%d) cs(0x20=%d, 0x40=%d, bad=%d)",
+                  g1_ok, g2_ok, gbad_ok, c1_ok, c2_ok, cbad_ok);
+        }
+    }
+#endif
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;

@@ -49,6 +49,8 @@
 
 // Raytracing tier 1.2 (opacity micromaps) and shader model 6.9: the values and layouts that the 26100 headers lack.
 #include "raytracing-tier12.h"
+// Agility SDK 1.621 and shader model 6.10: the DDI constants and POD capability structs, each with its source.
+#include "../sm610-agility621.h"
 
 // BD-133: the shell's synchronization records of a Present copy (present-copy-sync.h), named here by reference only.
 namespace native12 {
@@ -967,22 +969,31 @@ HRESULT set_memory_architecture_policy(AdapterCaps* caps, const MemoryArchitectu
 // Same calling rule as set_memory_architecture_policy. E_INVALIDARG for a null caps.
 HRESULT set_raytracing_tier_reporting(AdapterCaps* caps, bool report) noexcept;
 
-// Raytracing tier 1.2 and shader model 6.9, OFF in the library; the shell turns them on, and only a lab-flavour
-// shell has an off switch, the experiment raytracing-tier12-off. With `report` true, 1012 lists 6_9 when the
-// engine answers 6_9 and its WaveOps, Int64ShaderOps and Native16BitShaderOpsSupported are all TRUE, and 1006
-// answers 1_2 when, in addition, the engine's tier is 1_2 and raytracing reporting is on. Both only at a negotiated
-// build version of 94 or higher: at 92 and 93 the answers are 6_8 and 1_1 at most (a runtime that negotiates no
-// higher than 92 refuses opacity micromap pipelines). With `report` false the answers are 6_8 and 1_1 at most.
+// Raytracing tier 1.2, shader model 6.9, and shader model 6.10, off in the library. The shell turns them on, and
+// only a lab-flavour shell has an off switch, the experiment raytracing-tier12-off. With `report` true, 1012 lists
+// 6_9 at DDI 0094+ and 6_10 release (0x000600A5) at DDI 0120+ when the engine answers them and its WaveOps,
+// Int64ShaderOps and Native16BitShaderOpsSupported are all TRUE, and 1006 answers 1_2 when, in addition, the
+// engine's tier is 1_2 and raytracing reporting is on. Below DDI 0120, 6_10 clamps to 6_9. At 92 and 93 the answers
+// are 6_8 and 1_1 at most. With `report` false the answers are 6_8 and 1_1 at most.
 // E_INVALIDARG for a null caps. Same calling rule as set_memory_architecture_policy.
 HRESULT set_raytracing_tier12_reporting(AdapterCaps* caps, bool report) noexcept;
 
 // The shader model build_caps reports (1012, and 1091 for 6_8 and higher) is the engine's answer to SHADER_MODEL
-// asked with 6_9, clamped to a ceiling that is 6_9 by default. 6_9 is reported only under
+// asked with 6_10 (0x6a), clamped to a ceiling that is 6_10 by default. 6_9 and 6_10 are reported only under
 // set_raytracing_tier12_reporting; else the answer is 6_8 at most. This lowers the ceiling, for the experiments
 // shader-model-68-off (6_7) and shader-model-67-off (6_6, the answer before 2026-10-07); the engine's answer is
-// never raised. E_INVALIDARG for a null caps or a ceiling that is not a release model from 5_1 to 6_9. Same calling
+// never raised. E_INVALIDARG for a null caps or a ceiling that is not a release model from 5_1 to 6_10. Same calling
 // rule as set_memory_architecture_policy.
 HRESULT set_shader_model_ceiling(AdapterCaps* caps, D3D_SHADER_MODEL ceiling) noexcept;
+
+// Linear Algebra tier reporting for GetCaps 0x456 (1110), off until the shell publishes extended feature 15
+// (_0115_2+) and table 29 (0x1d). When `report` is false, 0x456 always reports NOT_SUPPORTED (0). When
+// `report` is true, 0x456 forwards TIER_1_0 (0x10) only when SM 6.10 is listed at the negotiated build version and
+// the engine reports TIER_1_0 for the GPU. A GPU whose engine answer is NOT_SUPPORTED keeps the tier at 0.
+// No production code calls this switch yet. It is the staged switch of the reporting: the shell turns it on in the
+// work that publishes the feature and the table, and the host tests drive it with both answers until then.
+// Same calling rule as set_memory_architecture_policy. E_INVALIDARG for a null caps.
+HRESULT set_linear_algebra_reporting(AdapterCaps* caps, bool report) noexcept;
 
 // Subtractive DX12 Ultimate bisect controls (all default ON; reporting still requires genuine engine/hardware support).
 // Same calling rule as set_memory_architecture_policy. E_INVALIDARG for a null caps.

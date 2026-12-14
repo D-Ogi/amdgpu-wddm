@@ -152,6 +152,12 @@ try {
     }
     $rt12Flags = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/MT', '/DNOMINMAX', '/Brepro', '/FC', "/d1trimfile:$repo",
                    '/external:W0', "/external:I$rt12Api", "/external:I$rt12Ddi", "/external:I$wdk\..\shared", "/I$src")
+    $sm610Api = Join-Path $root 'toolchain\nuget\microsoft.direct3d.d3d12.1.621.0\build\native\include'
+    foreach ($h in @((Join-Path $sm610Api 'd3d12.h'), (Join-Path $rt12Ddi 'd3d12umddi.h'))) {
+        if (-not (Test-Path -LiteralPath $h)) { throw "sm610 agility 1.621 header test: $h does not exist" }
+    }
+    $sm610Flags = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/MT', '/DNOMINMAX', '/Brepro', '/FC', "/d1trimfile:$repo",
+                    '/external:W0', "/external:I$sm610Api", "/external:I$rt12Ddi", "/external:I$wdk\..\shared", "/I$src")
     if($DdiInclude){$flags=@("/external:I$DdiInclude")+$flags}
     if($ApiInclude){$flags=@("/external:I$ApiInclude")+$flags}
     $nativeFlags=$flags
@@ -159,6 +165,7 @@ try {
     # The test is user-mode code like the library, so the same explicit compiler builds it. /external:I comes before
     # the %INCLUDE% roots in the search order, so d3d12.h of the Agility SDK hides the one of the 26100 SDK.
     if($Compiler -eq 'clang-cl'){$rt12Flags=ConvertTo-Bc250ClangFlags $rt12Flags $Arch @($repo)}
+    if($Compiler -eq 'clang-cl'){$sm610Flags=ConvertTo-Bc250ClangFlags $sm610Flags $Arch @($repo)}
     $harnessFlag = '/DAMDGPU_WDDM_ENGINE_DDI_HARNESS'
 
     # A native step's verdict is its exit code. Windows PowerShell 5.1 turns every stderr line of a native command
@@ -208,6 +215,11 @@ try {
                 /Fe:raytracing-tier12-header-test.exe (Join-Path $src 'tests\raytracing-tier12-header-test.cpp')
         }
         Invoke-Step 'raytracing tier 1.2 header test' { & .\raytracing-tier12-header-test.exe }
+        Invoke-Step 'sm610 agility 1.621 header test build' {
+            Invoke-Bc250UmdCompiler $compilerExe @sm610Flags /Fo:native\ /Fd:native\ `
+                /Fe:sm610-agility621-header-test.exe (Join-Path $src 'tests\sm610-agility621-header-test.cpp')
+        }
+        Invoke-Step 'sm610 agility 1.621 header test' { & .\sm610-agility621-header-test.exe }
 
         Invoke-Step 'generic DXIL signature oracle' {
             & "$PSScriptRoot\build-generic-signature-test.ps1" -OutputDir (Join-Path $OutputDir 'generic-signatures') `
