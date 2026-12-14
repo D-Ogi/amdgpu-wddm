@@ -16,6 +16,7 @@
 #include "ddi-format.h"
 #include "ddi-direct-flip.h"
 #include "ddi-resource.h"
+#include "ddi-map.h"
 #include "engine-abi.h"
 #include "scanout-primary.h"
 #include <cstddef>
@@ -353,6 +354,7 @@ void device_table() {
     const auto t=make_wddm2_0_device_table();
     const auto b=make_render_device_table();
     const size_t retyped[]={offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnFlush),offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnRelocateDeviceFuncs),
+        offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCreateResource),
         offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCalcPrivateShaderResourceViewSize),offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCreateShaderResourceView),
         offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCalcPrivateRenderTargetViewSize),offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCreateRenderTargetView),
         offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCalcPrivateRasterizerStateSize),offsetof(D3DWDDM2_0DDI_DEVICEFUNCS,pfnCreateRasterizerState),
@@ -370,8 +372,9 @@ void device_table() {
         else if (isRetyped) { CHECK(slots[i] && slots[i]!=baseSlots[i]); ++changed; }
         else CHECK(slots[i]==baseSlots[i]);
     }
-    CHECK(changed==14 && appended==13);
+    CHECK(changed==15 && appended==13);
     CHECK(t.pfnCheckFormatSupport && t.pfnCheckFormatSupport!=b.pfnCheckFormatSupport);
+    CHECK(t.pfnCreateResource && t.pfnCreateResource!=b.pfnCreateResource);
     // Every entry the D3D11.1 table fills is filled here too, and the WDDM 2.0 relocation rebuilds this table.
     D3DWDDM2_0DDI_DEVICEFUNCS moved{}; std::memset(&moved,0xA5,sizeof(moved));
     DeviceOwner owner; owner.runtime().UMCallbacks.pfnSetErrorCb=count_error;
@@ -1307,6 +1310,276 @@ void mpo_present_ddi_status() {
     tex->Release(); mpoCtx->Release(); mpoDev->Release(); mpoCtx=nullptr; mpoDev=nullptr;
     FreeLibrary(mod);
 }
+// WDDM 2.0 MapOnDefaultTextures: TextureLayout conversion, pfnGetResourceLayout, and NULL-output Map semantics.
+void map_default_texture_ddi() {
+    // 1. convert_texture_layout and convert_resource(wddm2_0=false vs true).
+    D3D11_TEXTURE_LAYOUT tl=D3D11_TEXTURE_LAYOUT_UNDEFINED;
+    CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_UNDEFINED,tl)==S_OK && tl==D3D11_TEXTURE_LAYOUT_UNDEFINED);
+    CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_ROW_MAJOR,tl)==S_OK && tl==D3D11_TEXTURE_LAYOUT_ROW_MAJOR);
+    CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE,tl)==S_OK &&
+          tl==D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE);
+    CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0,tl)==DXGI_DDI_ERR_UNSUPPORTED);
+    CHECK(convert_texture_layout(static_cast<D3DWDDM2_0DDI_TEXTURE_LAYOUT>(2),tl)==DXGI_DDI_ERR_UNSUPPORTED);
+
+    D3D10DDI_MIPINFO mip2d{32,16,1,32,16,1};
+    D3D11DDIARG_CREATERESOURCE arg{};
+    arg.pMipInfoList=&mip2d; arg.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D;
+    arg.Usage=D3D10_DDI_USAGE_DEFAULT; arg.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE|D3D10_DDI_BIND_RENDER_TARGET;
+    arg.MapFlags=D3D10_DDI_CPU_ACCESS_READ|D3D10_DDI_CPU_ACCESS_WRITE;
+    arg.Format=DXGI_FORMAT_R8G8B8A8_UNORM; arg.SampleDesc={1,0}; arg.MipLevels=1; arg.ArraySize=1;
+    arg.TextureLayout=static_cast<D3DWDDM2_0DDI_TEXTURE_LAYOUT>(0xcccccccc);
+    ResourceDescription rd{};
+    // D3D11.1 path must never touch TextureLayout.
+    CHECK(convert_resource(arg,rd,false)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_UNDEFINED);
+    // WDDM 2.0 path reads and validates TextureLayout.
+    CHECK(convert_resource(arg,rd,true)==DXGI_DDI_ERR_UNSUPPORTED);
+    arg.TextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
+    CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR &&
+          rd.texture2d.BindFlags==(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET));
+    arg.TextureLayout=D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE;
+    CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE);
+    arg.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
+    CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_UNDEFINED);
+    // 3D texture honors TextureLayout on WDDM 2.0 too.
+    D3D10DDI_MIPINFO mip3d{16,8,4,16,8,4};
+    arg.pMipInfoList=&mip3d; arg.ResourceDimension=D3D10DDIRESOURCE_TEXTURE3D;
+    arg.TextureLayout=D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE;
+    CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE);
+    // Buffer ignores TextureLayout even on WDDM 2.0.
+    D3D10DDI_MIPINFO mipBuf{256,1,1,256,1,1};
+    arg.pMipInfoList=&mipBuf; arg.ResourceDimension=D3D10DDIRESOURCE_BUFFER;
+    arg.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE; arg.Format=DXGI_FORMAT_UNKNOWN;
+    arg.TextureLayout=D3DWDDM2_0DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0;
+    CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_UNDEFINED);
+
+    // 2. pfnGetResourceLayout on the WDDM 2.0 device table.
+    const auto t=make_wddm2_0_device_table();
+    CHECK(t.pfnGetResourceLayout!=nullptr);
+    DeviceOwner owner; owner.runtime().UMCallbacks.pfnSetErrorCb=count_error;
+    DdiDeviceHandle devHandle{&owner}; D3D10DDI_HDEVICE hDev{}; hDev.pDrvPrivate=&devHandle;
+    reported=0;
+
+    // Mappable DEFAULT + UNDEFINED 2D texture with 2 mips and 2 array slices -> ROW_MAJOR with exact pitches.
+    DdiResource tex2d{};
+    tex2d.dimension=D3D10DDIRESOURCE_TEXTURE2D; tex2d.format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    tex2d.width=32; tex2d.height=16; tex2d.depth=1; tex2d.mip_levels=2; tex2d.array_size=2;
+    tex2d.usage=D3D11_USAGE_DEFAULT; tex2d.cpu_access=D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE;
+    tex2d.texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
+    D3D10DDI_HRESOURCE hRes{}; hRes.pDrvPrivate=&tex2d;
+    D3DKMT_HANDLE alloc=77; D3DWDDM2_0DDI_TEXTURE_LAYOUT layout=D3DWDDM2_0DDI_TL_UNDEFINED;
+    UINT mipTransition=99;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT subs[4]{};
+    t.pfnGetResourceLayout(hDev,hRes,4,&alloc,&layout,&mipTransition,subs);
+    CHECK(reported==0 && alloc==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR && mipTransition==0);
+    CHECK(subs[0].BaseOffset==0 && subs[0].RowPitch==128 && subs[0].DepthPitch==2048);
+    CHECK(subs[1].BaseOffset==0 && subs[1].RowPitch==64 && subs[1].DepthPitch==512);
+    CHECK(subs[2].BaseOffset==0 && subs[2].RowPitch==128 && subs[2].DepthPitch==2048);
+    CHECK(subs[3].BaseOffset==0 && subs[3].RowPitch==64 && subs[3].DepthPitch==512);
+    CHECK(!subs[0].PreswizzleOffsets.RowByteOffset && !subs[0].PreswizzleOffsets.ColumnOffset &&
+          !subs[0].PreswizzleOffsets.DepthOffset);
+    // Optional pSubresourceLayout == nullptr succeeds cleanly.
+    t.pfnGetResourceLayout(hDev,hRes,4,&alloc,&layout,&mipTransition,nullptr);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR);
+
+    // Block-compressed BC1 texture (10x6 -> 3x2 blocks, 8 bytes/block -> RowPitch=24, DepthPitch=48).
+    DdiResource bc1{};
+    bc1.dimension=D3D10DDIRESOURCE_TEXTURE2D; bc1.format=DXGI_FORMAT_BC1_UNORM;
+    bc1.width=10; bc1.height=6; bc1.depth=1; bc1.mip_levels=1; bc1.array_size=1;
+    bc1.usage=D3D11_USAGE_DEFAULT; bc1.cpu_access=D3D11_CPU_ACCESS_WRITE;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT bc1Sub{};
+    hRes.pDrvPrivate=&bc1;
+    t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&bc1Sub);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR && bc1Sub.RowPitch==24 && bc1Sub.DepthPitch==48);
+
+    // Planar NV12 texture (16x8): plane 0 at offset 0 (RowPitch=16, DepthPitch=128), plane 1 at offset 128 (RowPitch=16, DepthPitch=64).
+    DdiResource nv12{};
+    nv12.dimension=D3D10DDIRESOURCE_TEXTURE2D; nv12.format=DXGI_FORMAT_NV12;
+    nv12.width=16; nv12.height=8; nv12.depth=1; nv12.mip_levels=1; nv12.array_size=1;
+    nv12.usage=D3D11_USAGE_DEFAULT; nv12.cpu_access=D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT nv12Subs[2]{};
+    hRes.pDrvPrivate=&nv12;
+    t.pfnGetResourceLayout(hDev,hRes,2,&alloc,&layout,&mipTransition,nv12Subs);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR);
+    CHECK(nv12Subs[0].BaseOffset==0 && nv12Subs[0].RowPitch==16 && nv12Subs[0].DepthPitch==128);
+    CHECK(nv12Subs[1].BaseOffset==128 && nv12Subs[1].RowPitch==16 && nv12Subs[1].DepthPitch==64);
+
+    // Non-mappable DEFAULT + UNDEFINED texture stays TL_UNDEFINED without error.
+    DdiResource gpuOnly=tex2d; gpuOnly.cpu_access=0;
+    hRes.pDrvPrivate=&gpuOnly;
+    t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,nullptr);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_UNDEFINED);
+
+    // RuntimeSurface reports its kernel allocation and pitch.
+    RuntimeSurface rs{}; rs.pitch=256; rs.desc.Height=12;
+    DdiResource rtRes{}; rtRes.runtime_surface=&rs; rtRes.present_allocation=0x42;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT rtSub{};
+    hRes.pDrvPrivate=&rtRes;
+    t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&rtSub);
+    CHECK(reported==0 && alloc==0x42 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR &&
+          rtSub.RowPitch==256 && rtSub.DepthPitch==3072);
+
+    // NULL resource reports DEVICEREMOVED without crashing.
+    hRes.pDrvPrivate=nullptr;
+    t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&rtSub);
+    CHECK(reported==1 && lastReported==D3DDDIERR_DEVICEREMOVED);
+
+    // 3. dispatch_resource_map / dispatch_resource_unmap: NULL output, non-NULL output, and planar plane 1.
+    struct MapStubContext final : ID3D11DeviceContext {
+        unsigned mapCalls=0,unmapCalls=0;
+        UINT lastSub=UINT(-1),lastUnmapSub=UINT(-1);
+        D3D11_MAP lastType{}; UINT lastFlags=0;
+        bool lastMappedNonNull=false;
+        HRESULT nextHr=S_OK;
+        unsigned char backing[256]{};
+        UINT retRowPitch=16,retDepthPitch=192;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void **) override { return E_NOINTERFACE; }
+        ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+        ULONG STDMETHODCALLTYPE Release() override { return 1; }
+        void STDMETHODCALLTYPE GetDevice(ID3D11Device **) override {}
+        HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,UINT *,void *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,UINT,const void *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID,const IUnknown *) override { return E_NOTIMPL; }
+        void STDMETHODCALLTYPE VSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+        void STDMETHODCALLTYPE PSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+        void STDMETHODCALLTYPE PSSetShader(ID3D11PixelShader *,ID3D11ClassInstance *const *,UINT) override {}
+        void STDMETHODCALLTYPE PSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+        void STDMETHODCALLTYPE VSSetShader(ID3D11VertexShader *,ID3D11ClassInstance *const *,UINT) override {}
+        void STDMETHODCALLTYPE DrawIndexed(UINT,UINT,INT) override {}
+        void STDMETHODCALLTYPE Draw(UINT,UINT) override {}
+        HRESULT STDMETHODCALLTYPE Map(ID3D11Resource *,UINT sub,D3D11_MAP mapType,UINT mapFlags,
+            D3D11_MAPPED_SUBRESOURCE *mapped) override {
+            ++mapCalls; lastSub=sub; lastType=mapType; lastFlags=mapFlags;
+            lastMappedNonNull=(mapped!=nullptr);
+            if (FAILED(nextHr)) return nextHr;
+            if (mapped) { mapped->pData=backing; mapped->RowPitch=retRowPitch; mapped->DepthPitch=retDepthPitch; }
+            return S_OK;
+        }
+        void STDMETHODCALLTYPE Unmap(ID3D11Resource *,UINT sub) override { ++unmapCalls; lastUnmapSub=sub; }
+        void STDMETHODCALLTYPE PSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+        void STDMETHODCALLTYPE IASetInputLayout(ID3D11InputLayout *) override {}
+        void STDMETHODCALLTYPE IASetVertexBuffers(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+        void STDMETHODCALLTYPE IASetIndexBuffer(ID3D11Buffer *,DXGI_FORMAT,UINT) override {}
+        void STDMETHODCALLTYPE DrawIndexedInstanced(UINT,UINT,UINT,INT,UINT) override {}
+        void STDMETHODCALLTYPE DrawInstanced(UINT,UINT,UINT,UINT) override {}
+        void STDMETHODCALLTYPE GSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+        void STDMETHODCALLTYPE GSSetShader(ID3D11GeometryShader *,ID3D11ClassInstance *const *,UINT) override {}
+        void STDMETHODCALLTYPE IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY) override {}
+        void STDMETHODCALLTYPE VSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+        void STDMETHODCALLTYPE VSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+        void STDMETHODCALLTYPE Begin(ID3D11Asynchronous *) override {}
+        void STDMETHODCALLTYPE End(ID3D11Asynchronous *) override {}
+        HRESULT STDMETHODCALLTYPE GetData(ID3D11Asynchronous *,void *,UINT,UINT) override { return S_OK; }
+        void STDMETHODCALLTYPE SetPredication(ID3D11Predicate *,BOOL) override {}
+        void STDMETHODCALLTYPE GSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+        void STDMETHODCALLTYPE GSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+        void STDMETHODCALLTYPE OMSetRenderTargets(UINT,ID3D11RenderTargetView *const *,ID3D11DepthStencilView *) override {}
+        void STDMETHODCALLTYPE OMSetRenderTargetsAndUnorderedAccessViews(UINT,ID3D11RenderTargetView *const *,
+            ID3D11DepthStencilView *,UINT,UINT,ID3D11UnorderedAccessView *const *,const UINT *) override {}
+        void STDMETHODCALLTYPE OMSetBlendState(ID3D11BlendState *,const FLOAT[4],UINT) override {}
+        void STDMETHODCALLTYPE OMSetDepthStencilState(ID3D11DepthStencilState *,UINT) override {}
+        void STDMETHODCALLTYPE SOSetTargets(UINT,ID3D11Buffer *const *,const UINT *) override {}
+        void STDMETHODCALLTYPE DrawAuto() override {}
+        void STDMETHODCALLTYPE DrawIndexedInstancedIndirect(ID3D11Buffer *,UINT) override {}
+        void STDMETHODCALLTYPE DrawInstancedIndirect(ID3D11Buffer *,UINT) override {}
+        void STDMETHODCALLTYPE Dispatch(UINT,UINT,UINT) override {}
+        void STDMETHODCALLTYPE DispatchIndirect(ID3D11Buffer *,UINT) override {}
+        void STDMETHODCALLTYPE RSSetState(ID3D11RasterizerState *) override {}
+        void STDMETHODCALLTYPE RSSetViewports(UINT,const D3D11_VIEWPORT *) override {}
+        void STDMETHODCALLTYPE RSSetScissorRects(UINT,const D3D11_RECT *) override {}
+        void STDMETHODCALLTYPE CopySubresourceRegion(ID3D11Resource *,UINT,UINT,UINT,UINT,ID3D11Resource *,UINT,const D3D11_BOX *) override {}
+        void STDMETHODCALLTYPE CopyResource(ID3D11Resource *,ID3D11Resource *) override {}
+        void STDMETHODCALLTYPE UpdateSubresource(ID3D11Resource *,UINT,const D3D11_BOX *,const void *,UINT,UINT) override {}
+        void STDMETHODCALLTYPE CopyStructureCount(ID3D11Buffer *,UINT,ID3D11UnorderedAccessView *) override {}
+        void STDMETHODCALLTYPE ClearRenderTargetView(ID3D11RenderTargetView *,const FLOAT[4]) override {}
+        void STDMETHODCALLTYPE ClearUnorderedAccessViewUint(ID3D11UnorderedAccessView *,const UINT[4]) override {}
+        void STDMETHODCALLTYPE ClearUnorderedAccessViewFloat(ID3D11UnorderedAccessView *,const FLOAT[4]) override {}
+        void STDMETHODCALLTYPE ClearDepthStencilView(ID3D11DepthStencilView *,UINT,FLOAT,UINT8) override {}
+        void STDMETHODCALLTYPE GenerateMips(ID3D11ShaderResourceView *) override {}
+        void STDMETHODCALLTYPE SetResourceMinLOD(ID3D11Resource *,FLOAT) override {}
+        FLOAT STDMETHODCALLTYPE GetResourceMinLOD(ID3D11Resource *) override { return 0.f; }
+        void STDMETHODCALLTYPE ResolveSubresource(ID3D11Resource *,UINT,ID3D11Resource *,UINT,DXGI_FORMAT) override {}
+        void STDMETHODCALLTYPE ExecuteCommandList(ID3D11CommandList *,BOOL) override {}
+        void STDMETHODCALLTYPE HSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+        void STDMETHODCALLTYPE HSSetShader(ID3D11HullShader *,ID3D11ClassInstance *const *,UINT) override {}
+        void STDMETHODCALLTYPE HSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+        void STDMETHODCALLTYPE HSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+        void STDMETHODCALLTYPE DSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+        void STDMETHODCALLTYPE DSSetShader(ID3D11DomainShader *,ID3D11ClassInstance *const *,UINT) override {}
+        void STDMETHODCALLTYPE DSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+        void STDMETHODCALLTYPE DSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+        void STDMETHODCALLTYPE CSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+        void STDMETHODCALLTYPE CSSetUnorderedAccessViews(UINT,UINT,ID3D11UnorderedAccessView *const *,const UINT *) override {}
+        void STDMETHODCALLTYPE CSSetShader(ID3D11ComputeShader *,ID3D11ClassInstance *const *,UINT) override {}
+        void STDMETHODCALLTYPE CSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+        void STDMETHODCALLTYPE CSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+        void STDMETHODCALLTYPE VSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+        void STDMETHODCALLTYPE PSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+        void STDMETHODCALLTYPE PSGetShader(ID3D11PixelShader **,ID3D11ClassInstance **,UINT *) override {}
+        void STDMETHODCALLTYPE PSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+        void STDMETHODCALLTYPE VSGetShader(ID3D11VertexShader **,ID3D11ClassInstance **,UINT *) override {}
+        void STDMETHODCALLTYPE PSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+        void STDMETHODCALLTYPE IAGetInputLayout(ID3D11InputLayout **) override {}
+        void STDMETHODCALLTYPE IAGetVertexBuffers(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+        void STDMETHODCALLTYPE IAGetIndexBuffer(ID3D11Buffer **,DXGI_FORMAT *,UINT *) override {}
+        void STDMETHODCALLTYPE GSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+        void STDMETHODCALLTYPE GSGetShader(ID3D11GeometryShader **,ID3D11ClassInstance **,UINT *) override {}
+        void STDMETHODCALLTYPE IAGetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY *) override {}
+        void STDMETHODCALLTYPE VSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+        void STDMETHODCALLTYPE VSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+        void STDMETHODCALLTYPE GetPredication(ID3D11Predicate **,BOOL *) override {}
+        void STDMETHODCALLTYPE GSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+        void STDMETHODCALLTYPE GSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+        void STDMETHODCALLTYPE OMGetRenderTargets(UINT,ID3D11RenderTargetView **,ID3D11DepthStencilView **) override {}
+        void STDMETHODCALLTYPE OMGetRenderTargetsAndUnorderedAccessViews(UINT,ID3D11RenderTargetView **,
+            ID3D11DepthStencilView **,UINT,UINT,ID3D11UnorderedAccessView **) override {}
+        void STDMETHODCALLTYPE OMGetBlendState(ID3D11BlendState **,FLOAT[4],UINT *) override {}
+        void STDMETHODCALLTYPE OMGetDepthStencilState(ID3D11DepthStencilState **,UINT *) override {}
+        void STDMETHODCALLTYPE SOGetTargets(UINT,ID3D11Buffer **) override {}
+        void STDMETHODCALLTYPE RSGetState(ID3D11RasterizerState **) override {}
+        void STDMETHODCALLTYPE RSGetViewports(UINT *,D3D11_VIEWPORT *) override {}
+        void STDMETHODCALLTYPE RSGetScissorRects(UINT *,D3D11_RECT *) override {}
+        void STDMETHODCALLTYPE HSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+        void STDMETHODCALLTYPE HSGetShader(ID3D11HullShader **,ID3D11ClassInstance **,UINT *) override {}
+        void STDMETHODCALLTYPE HSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+        void STDMETHODCALLTYPE HSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+        void STDMETHODCALLTYPE DSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+        void STDMETHODCALLTYPE DSGetShader(ID3D11DomainShader **,ID3D11ClassInstance **,UINT *) override {}
+        void STDMETHODCALLTYPE DSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+        void STDMETHODCALLTYPE DSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+        void STDMETHODCALLTYPE CSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+        void STDMETHODCALLTYPE CSGetUnorderedAccessViews(UINT,UINT,ID3D11UnorderedAccessView **) override {}
+        void STDMETHODCALLTYPE CSGetShader(ID3D11ComputeShader **,ID3D11ClassInstance **,UINT *) override {}
+        void STDMETHODCALLTYPE CSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+        void STDMETHODCALLTYPE CSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+        void STDMETHODCALLTYPE ClearState() override {}
+        void STDMETHODCALLTYPE Flush() override {}
+        D3D11_DEVICE_CONTEXT_TYPE STDMETHODCALLTYPE GetType() override { return D3D11_DEVICE_CONTEXT_IMMEDIATE; }
+        UINT STDMETHODCALLTYPE GetContextFlags() override { return 0; }
+        HRESULT STDMETHODCALLTYPE FinishCommandList(BOOL,ID3D11CommandList **) override { return E_NOTIMPL; }
+    } stubCtx;
+
+    tex2d.object=reinterpret_cast<ID3D11Resource *>(1);
+    // NULL output (D3D11.3 DEFAULT + UNDEFINED) forwards nullptr to engine and succeeds.
+    CHECK(dispatch_resource_map(stubCtx,tex2d,2,D3D10_DDI_MAP_READ,0,nullptr)==S_OK);
+    CHECK(stubCtx.mapCalls==1 && stubCtx.lastSub==2 && !stubCtx.lastMappedNonNull && stubCtx.lastType==D3D11_MAP_READ);
+    // Non-NULL output forwards &result and returns pointer + pitches.
+    D3D10DDI_MAPPED_SUBRESOURCE mapped{};
+    CHECK(dispatch_resource_map(stubCtx,tex2d,0,D3D10_DDI_MAP_WRITE,0,&mapped)==S_OK);
+    CHECK(stubCtx.mapCalls==2 && stubCtx.lastMappedNonNull && mapped.pData==stubCtx.backing &&
+          mapped.RowPitch==16 && mapped.DepthPitch==192);
+    // DO_NOT_WAIT -> DXGI_DDI_ERR_WASSTILLDRAWING.
+    stubCtx.nextHr=DXGI_ERROR_WAS_STILL_DRAWING;
+    CHECK(dispatch_resource_map(stubCtx,tex2d,0,D3D10_DDI_MAP_READ,D3D10_DDI_MAP_FLAG_DONOTWAIT,nullptr)==
+          DXGI_DDI_ERR_WASSTILLDRAWING);
+    stubCtx.nextHr=S_OK;
+    // Planar NV12 plane 1 (subresource 1) maps base subresource 0 and offsets pData by 128.
+    nv12.object=reinterpret_cast<ID3D11Resource *>(2);
+    mapped={};
+    CHECK(dispatch_resource_map(stubCtx,nv12,1,D3D10_DDI_MAP_READWRITE,0,&mapped)==S_OK);
+    CHECK(stubCtx.lastSub==0 && mapped.pData==stubCtx.backing+128 && mapped.RowPitch==16 && mapped.DepthPitch==64);
+    dispatch_resource_unmap(stubCtx,nv12,1);
+    CHECK(stubCtx.unmapCalls==1 && stubCtx.lastUnmapSub==0);
+}
 void test_wddm2_0_ddi() {
     negotiation();
     direct_flip_rule();
@@ -1317,7 +1590,8 @@ void test_wddm2_0_ddi() {
     planar_views();
     plane_from_view_format();
     device_table();
+    map_default_texture_ddi();
     dxgi_table();
     adapter_policy();
-    std::cout << "PASS WDDM 2.0 DDI: negotiation, device and DXGI 1.4 tables, sparse policy gate, direct-flip rule, scan-out primary, plane views, plane from the view format, tiled entries (no GPU)\n";
+    std::cout << "PASS WDDM 2.0 DDI: negotiation, device and DXGI 1.4 tables, sparse policy gate, direct-flip rule, scan-out primary, plane views, plane from the view format, map default texture, tiled entries (no GPU)\n";
 }

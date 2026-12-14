@@ -69,7 +69,6 @@ bool buffer(D3D10DDI_HRESOURCE h,ID3D11Buffer *&out) {
     out=static_cast<ID3D11Buffer *>(r); return true;
 }
 constexpr char kSetHardwareProtection[]="SetHardwareProtection";
-constexpr char kGetResourceLayout[]="GetResourceLayout";
 constexpr char kRetrieveShaderComment[]="RetrieveShaderComment";
 constexpr char kSetHardwareProtectionState[]="SetHardwareProtectionState";
 
@@ -244,6 +243,22 @@ void APIENTRY resize_tile_pool(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE pool,UINT64
 // MARKER caps report no marker type: the runtime has nothing to record.
 void APIENTRY set_marker(D3D10DDI_HDEVICE) {}
 void APIENTRY set_marker_mode(D3D10DDI_HDEVICE,D3DWDDM1_3DDI_MARKER_TYPE,UINT) {}
+// WDDM 2.0 MapOnDefaultTextures: describe the linear staging layout the DXVK engine exposes on Map.
+void APIENTRY get_resource_layout(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hResource,UINT subresourceCount,
+    D3DKMT_HANDLE *phAllocation,D3DWDDM2_0DDI_TEXTURE_LAYOUT *pTextureLayout,
+    UINT *pMipLevelSwizzleTransition,D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT *pSubresourceLayout) {
+    if (phAllocation) *phAllocation=0;
+    if (pTextureLayout) *pTextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
+    if (pMipLevelSwizzleTransition) *pMipLevelSwizzleTransition=0;
+    if (pSubresourceLayout && subresourceCount)
+        std::memset(pSubresourceLayout,0,sizeof(*pSubresourceLayout)*subresourceCount);
+    const auto *s=static_cast<const DdiResource *>(hResource.pDrvPrivate);
+    if (!s) {
+        if (h.pDrvPrivate) reject(h,DdiErrorClass::removed_only);
+        return;
+    }
+    fill_resource_layout(*s,subresourceCount,phAllocation,pTextureLayout,pMipLevelSwizzleTransition,pSubresourceLayout);
+}
 
 // DXGI 1.4
 static_assert(offsetof(DXGI1_4_DDI_BASE_FUNCTIONS,pfnReclaimResources)==offsetof(DXGI1_2_DDI_BASE_FUNCTIONS,pfnReclaimResources));
@@ -356,14 +371,15 @@ D3DWDDM2_0DDI_DEVICEFUNCS make_wddm2_0_device_table() {
     t.pfnCalcPrivateQuerySize=query_size; t.pfnCreateQuery=query_create;
     install_fixed_state_wddm2_0_ddi(t);
     install_format_wddm2_0_ddi(t);
+    install_resource_wddm2_0_ddi(t);
     t.pfnCheckMultisampleQualityLevels=samples;
     t.pfnUpdateTileMappings=update_tile_mappings; t.pfnCopyTileMappings=copy_tile_mappings;
     t.pfnCopyTiles=copy_tiles; t.pfnUpdateTiles=update_tiles; t.pfnTiledResourceBarrier=tiled_barrier;
     t.pfnGetMipPacking=mip_packing; t.pfnResizeTilePool=resize_tile_pool;
     t.pfnSetMarker=set_marker; t.pfnSetMarkerMode=set_marker_mode;
-    // No content protection or texture layouts are advertised (TEXTURE_LAYOUT caps are zero).
+    t.pfnGetResourceLayout=get_resource_layout;
+    // No content protection or device-dependent swizzle layouts are advertised.
     t.pfnSetHardwareProtection=Unexpected<PFND3DWDDM2_0DDI_SETHARDWAREPROTECTION,kSetHardwareProtection>::call;
-    t.pfnGetResourceLayout=Unexpected<PFND3DWDDM2_0DDI_GETRESOURCELAYOUT,kGetResourceLayout>::call;
     t.pfnRetrieveShaderComment=Unexpected<PFND3DWDDM2_0DDI_RETRIEVE_SHADER_COMMENT,kRetrieveShaderComment>::call;
     t.pfnSetHardwareProtectionState=Unexpected<PFND3DWDDM2_0DDI_SETHARDWAREPROTECTIONSTATE,kSetHardwareProtectionState>::call;
     return t;

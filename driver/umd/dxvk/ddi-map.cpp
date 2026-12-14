@@ -18,27 +18,66 @@ HRESULT convert_map(D3D10_DDI_MAP type,UINT flags,D3D11_MAP &outType,UINT &outFl
     return S_OK;
 }
 namespace {
+UINT map_base_subresource(const DdiResource &resource,UINT subresource,UINT &plane) {
+    plane=0;
+    const UINT planes=format_plane_count(resource.format);
+    if (planes<=1 || !resource.mip_levels || !resource.array_size) return subresource;
+    const UINT planeStride=resource.mip_levels*resource.array_size;
+    if (subresource<planeStride) return subresource;
+    plane=subresource/planeStride;
+    return subresource%planeStride;
+}
+}
+HRESULT dispatch_resource_map(ID3D11DeviceContext &context,const DdiResource &resource,UINT subresource,
+    D3D10_DDI_MAP type,UINT flags,D3D10DDI_MAPPED_SUBRESOURCE *output) {
+    if (output) *output={};
+    if (!resource.object) return D3DDDIERR_DEVICEREMOVED;
+    D3D11_MAP mappedType{}; UINT mappedFlags=0;
+    HRESULT hr=convert_map(type,flags,mappedType,mappedFlags);
+    if (FAILED(hr)) return D3DDDIERR_DEVICEREMOVED;
+    UINT plane=0;
+    const UINT baseSub=map_base_subresource(resource,subresource,plane);
+    D3D11_MAPPED_SUBRESOURCE result{};
+    // Pass NULL to the engine when the runtime passes NULL (D3D11.3 DEFAULT + UNDEFINED
+    // map contract); pass &result only when the runtime asks for the mapped pointer.
+    hr=ddi_map_status(context.Map(resource.object,baseSub,mappedType,mappedFlags,output ? &result : nullptr),
+        (flags & D3D10_DDI_MAP_FLAG_DONOTWAIT)!=0);
+    // Translate API status to DDI status. Do not retry a
+    // DO_NOT_WAIT request or expose a stale pointer on failure.
+    if (FAILED(hr)) return hr;
+    if (!output) return S_OK;
+    if (!result.pData) { context.Unmap(resource.object,baseSub); return D3DDDIERR_DEVICEREMOVED; }
+    if (plane>0) {
+        D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT planeLayout{};
+        if (!compute_subresource_layout(resource,subresource,planeLayout)) {
+            context.Unmap(resource.object,baseSub); return D3DDDIERR_DEVICEREMOVED;
+        }
+        output->pData=static_cast<unsigned char *>(result.pData)+planeLayout.BaseOffset;
+        output->RowPitch=UINT(planeLayout.RowPitch);
+        output->DepthPitch=UINT(planeLayout.DepthPitch);
+    } else {
+        output->pData=result.pData; output->RowPitch=result.RowPitch; output->DepthPitch=result.DepthPitch;
+    }
+    return S_OK;
+}
+void dispatch_resource_unmap(ID3D11DeviceContext &context,const DdiResource &resource,UINT subresource) {
+    UINT plane=0;
+    const UINT baseSub=map_base_subresource(resource,subresource,plane);
+    context.Unmap(resource.object,baseSub);
+}
+namespace {
 void APIENTRY map(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource,
     D3D10_DDI_MAP type,UINT flags,D3D10DDI_MAPPED_SUBRESOURCE *output) {
     if (output) *output={};
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
         auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
-        if (!output || !s || !s->object) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing); return; }
-        D3D11_MAP mappedType{}; UINT mappedFlags=0;
-        HRESULT hr=convert_map(type,flags,mappedType,mappedFlags);
-        if (FAILED(hr)) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing); return; }
-        D3D11_MAPPED_SUBRESOURCE result{};
-        hr=ddi_map_status(context.Map(s->object,subresource,mappedType,mappedFlags,&result),
-            (flags & D3D10_DDI_MAP_FLAG_DONOTWAIT)!=0);
-        // Translate API status to DDI status. Do not retry a
-        // DO_NOT_WAIT request or expose a stale pointer on failure.
+        if (!s || !s->object) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing); return; }
+        const HRESULT hr=dispatch_resource_map(context,*s,subresource,type,flags,output);
         if (FAILED(hr)) {
             if (hr==D3DDDIERR_DEVICEREMOVED) latch_device_lost(owner.bridge());
-            report_ddi_error(owner,hr,DdiErrorClass::still_drawing); return;
+            report_ddi_error(owner,hr,DdiErrorClass::still_drawing);
         }
-        if (!result.pData) { context.Unmap(s->object,subresource); report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing); return; }
-        output->pData=result.pData; output->RowPitch=result.RowPitch; output->DepthPitch=result.DepthPitch;
     },DdiErrorClass::still_drawing);
 }
 void APIENTRY unmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource) {
@@ -46,7 +85,7 @@ void APIENTRY unmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresourc
         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
         auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
         if (!s || !s->object) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED); return; }
-        context.Unmap(s->object,subresource);
+        dispatch_resource_unmap(context,*s,subresource);
     });
 }
 }

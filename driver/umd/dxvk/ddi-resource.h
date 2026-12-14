@@ -40,6 +40,12 @@ struct DdiResource {
     // gets no EndOffer (no map of memory without backing), a later offer is a hint, and a later reclaim reports
     // NOT_COMMITTED again without a kernel call.
     bool engine_decommitted=false;
+    // WDDM 2.0 resource layout metadata (pfnGetResourceLayout and planar Map/Unmap).
+    DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
+    UINT width=0,height=0,depth=0,mip_levels=0,array_size=0;
+    D3D11_USAGE usage=D3D11_USAGE_DEFAULT;
+    UINT cpu_access=0;
+    D3D11_TEXTURE_LAYOUT texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
 };
 struct ResourceDescription {
     D3D10DDIRESOURCE_TYPE dimension{};
@@ -47,6 +53,7 @@ struct ResourceDescription {
     D3D11_TEXTURE1D_DESC texture1d{};
     D3D11_TEXTURE2D_DESC texture2d{};
     D3D11_TEXTURE3D_DESC texture3d{};
+    D3D11_TEXTURE_LAYOUT texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
     std::vector<D3D11_SUBRESOURCE_DATA> initial;
 };
 // The UMD logging mapping of a resource with a runtime surface (umd-etw.h): the hResource of the DDI, which is this
@@ -60,7 +67,16 @@ inline etw::AllocationMapping runtime_surface_mapping(const DdiResource &resourc
     return {umd_etw_resource(resource),UINT64(surface.allocation.allocation),0,surface.bytes,etw::usage::none,
             etw::AllocationSemantic::none};
 }
-HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &input,ResourceDescription &output);
+HRESULT convert_texture_layout(D3DWDDM2_0DDI_TEXTURE_LAYOUT layout,D3D11_TEXTURE_LAYOUT &output);
+HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &input,ResourceDescription &output,bool wddm2_0=false);
+// Pure WDDM 2.0 subresource layout query matching DXVK's linear staging buffer layout for
+// MapOnDefaultTextures (pfnGetResourceLayout and planar Map/Unmap).
+UINT format_plane_count(DXGI_FORMAT format);
+bool compute_subresource_layout(const DdiResource &resource,UINT subresource,
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT &output);
+void fill_resource_layout(const DdiResource &resource,UINT subresourceCount,D3DKMT_HANDLE *phAllocation,
+    D3DWDDM2_0DDI_TEXTURE_LAYOUT *pTextureLayout,UINT *pMipLevelSwizzleTransition,
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT *pSubresourceLayout);
 // The status that CreateResource reports when it does not complete `desc` after the failure `hr`
 // (ddi_create_resource_status): DXGI_DDI_ERR_UNSUPPORTED only for a primary, never device removal for a refusal.
 HRESULT create_refusal(const D3D11DDIARG_CREATERESOURCE &desc,HRESULT hr);
@@ -102,4 +118,5 @@ HRESULT convert_engine_resource(const D3D11DDIARG_CREATERESOURCE &,EngineResourc
     const char **why);
 bool engine_layout_open(const D3D10DDIARG_OPENRESOURCE &);
 void install_resource_ddi(D3D11_1DDI_DEVICEFUNCS &table);
+void install_resource_wddm2_0_ddi(D3DWDDM2_0DDI_DEVICEFUNCS &table);
 }
