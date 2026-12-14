@@ -574,7 +574,11 @@ int main(void)
         CHECK(UmdBlobPlacement(&hav, 1, 2, 1, &hpl) == 0 && hpl.supported == 0x2 && hpl.preferred[0] == 2);
         CHECK(!UmdBlobAllocCpuVisibleOnDemand(&hav, hpl.supported, 0x2ul));
 
-        // Refusals: version < 4, VRAM heap, SHARED, SCANOUT, NO_CPU_ACCESS, USWC
+        // Forward compatibility: version > 4 accepted cleanly
+        halloc.version = BC250_UMD_ALLOC_VERSION_HISTORY_BUFFER + 1u;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_OK && hav.history_buffer == 1);
+
+        // Refusals: version < 4, VRAM heap, SHARED, SCANOUT (GTT & VRAM), NO_CPU_ACCESS, USWC
         halloc.version = BC250_UMD_ALLOC_VERSION_SCANOUT;
         CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS && hav.history_buffer == 0);
         halloc.version = BC250_UMD_ALLOC_VERSION_HISTORY_BUFFER;
@@ -583,12 +587,23 @@ int main(void)
         halloc.preferred_heap = AMDGPU_GEM_DOMAIN_GTT;
         halloc.flags = BC250_UMD_A_HISTORY_BUFFER | BC250_UMD_A_SHARED;
         CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS);
+        halloc.flags = BC250_UMD_A_HISTORY_BUFFER | BC250_UMD_A_SCANOUT;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_SCANOUT);
+        halloc.preferred_heap = AMDGPU_GEM_DOMAIN_VRAM;
+        halloc.alloc_size = 64ull * 64ull * 4ull;
+        halloc.scanout_width = 64u;
+        halloc.scanout_height = 64u;
+        halloc.scanout_pitch = 256u;
+        halloc.scanout_format = 21u;
+        CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS);
+        FillAlloc(&halloc, AMDGPU_GEM_DOMAIN_GTT);
+        halloc.version = BC250_UMD_ALLOC_VERSION_HISTORY_BUFFER;
         halloc.flags = BC250_UMD_A_HISTORY_BUFFER;
         halloc.gem_flags = AMDGPU_GEM_CREATE_NO_CPU_ACCESS;
         CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS);
         halloc.gem_flags = AMDGPU_GEM_CREATE_CPU_GTT_USWC;
         CHECK(UmdBlobParseAlloc(&halloc, sizeof(halloc), &hav) == UMD_BLOB_BAD_FLAGS);
-        printf("history_buffer: 6 contract cases passed\n");
+        printf("history_buffer: 9 contract cases passed\n");
     }
 
     CHECK(strcmp(UmdBlobStatusText(UMD_BLOB_OK), "ok") == 0);

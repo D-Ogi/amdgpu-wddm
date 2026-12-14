@@ -2,7 +2,7 @@
 # plus a compile-check with kernel flags (/kernel /W4 /WX).
 param(
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
-    [string]$Out = "$Root\scratch\t39\hlk-batch18\out-history-buffer",
+    [string]$Out = "$Root\scratch\history-buffer",
     [string]$Kits = "$Root\toolchain\nuget",
     [string]$KitVersion = '10.0.26100.0'
 )
@@ -44,9 +44,18 @@ Write-Host 'run'
 & "$Out\history_buffer_test.exe"
 $code = $LASTEXITCODE
 
-Write-Host 'compile-check (kernel flags, header alone)'
+Write-Host 'compile-check (kernel flags, header functions)'
 $probe = Join-Path $Out 'history_buffer_kernel.c'
-Set-Content -Path $probe -Value '#include <ntddk.h>', '#include "history_buffer.h"', 'int HistoryBufferProbe(void) { return (int)BC250_HISTORY_PRECISION_64; }' -Encoding ascii
+Set-Content -Path $probe -Value @(
+    '#include <ntddk.h>',
+    '#include "history_buffer.h"',
+    'int HistoryBufferProbe(void* out, unsigned outSz, const void* raw, unsigned rawSz, void* fmt, unsigned fmtSz) {',
+    '    unsigned n = 0, p = 0, next = 0;',
+    '    int r1 = Bc250HistoryPrecisionFill(BC250_HISTORY_PRECISION_64, out, outSz, 1, 0u);',
+    '    int r2 = Bc250HistoryFormat64(raw, rawSz, fmt, fmtSz, 0u, &n, &p, &next);',
+    '    return r1 + r2 + (int)(n + p + next);',
+    '}'
+) -Encoding ascii
 Invoke-Tool (Join-Path $bin 'cl.exe') (@('/nologo', '/c', '/TC', '/kernel', '/GS-', '/W4', '/WX', '/O2', '/Zp8',
     '/D_AMD64_', '/DAMD64', '/D_WIN64', '/DWINNT=1', '/DNTDDI_VERSION=0x0A00000C', '/D_WIN32_WINNT=0x0A00', '/DNDEBUG',
     "/I$wdk\Include\$KitVersion\km", "/I$wdk\Include\$KitVersion\km\crt", "/I$wdk\Include\$KitVersion\shared",

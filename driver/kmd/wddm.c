@@ -18,6 +18,12 @@
 #include "umd_caps.h"
 #include "gpu_clock.h"            // BD-056: the SMUIO TSC read and its pairing with the QPC
 #include "history_buffer.h"       // BD-506: WDDM history buffer precision & formatting
+
+C_ASSERT(sizeof(DXGK_HISTORY_BUFFER_HEADER) == BC250_HISTORY_HEADER_BYTES);
+C_ASSERT(FIELD_OFFSET(DXGK_HISTORY_BUFFER_HEADER, NumTimestamps) == 4u);
+C_ASSERT(FIELD_OFFSET(DXGK_HISTORY_BUFFER_HEADER, PrivateDataSize) == 8u);
+C_ASSERT(FIELD_OFFSET(DXGK_HISTORY_BUFFER, DriverPrivateData) == BC250_HISTORY_HEADER_BYTES);
+C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "firmware_metadata.h"
 #include "gfx_completion_queue.h"
 #include "gfx_blt.h"
@@ -6286,8 +6292,13 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     {
         // BD-506: report 64-bit GPU timestamp precision (matching DxgkDdiCalibrateGpuClock's
         // 64-bit SMUIO golden TSC domain) for every node slot in the output array.
-        const int hasInput = (QueryAdapterInfo->pInputData != NULL &&
-                              QueryAdapterInfo->InputDataSize >= sizeof(DXGK_QUERYHISTORYBUFFERPRECISIONIN));
+        if (QueryAdapterInfo->InputDataSize != 0u &&
+            (QueryAdapterInfo->pInputData == NULL ||
+             QueryAdapterInfo->InputDataSize < sizeof(DXGK_QUERYHISTORYBUFFERPRECISIONIN))) {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        const int hasInput = (QueryAdapterInfo->InputDataSize != 0u);
         const unsigned adapterIndex = hasInput ?
             ((const DXGK_QUERYHISTORYBUFFERPRECISIONIN*)QueryAdapterInfo->pInputData)->PhysicalAdapterIndex : 0u;
         const int r = Bc250HistoryPrecisionFill(BC250_HISTORY_PRECISION_64, QueryAdapterInfo->pOutputData,
@@ -6901,6 +6912,12 @@ static void WddmCpuVisibleAllocationFlags(DXGK_ALLOCATIONINFOFLAGS_WDDM2_0* Flag
     Flags->DisableLargePageMapping = 0;
     Flags->Overlay = 0;
     Flags->Capture = 0;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_1)
+    Flags->CreateInVpr = 0;
+#endif
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_9)
+    Flags->MapApertureCpuVisible = 0;
+#endif
     Flags->HistoryBuffer = 0;
     Flags->AccessedPhysically = 0;
     Flags->ExplicitResidencyNotification = 0;
@@ -7027,7 +7044,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         // gets 64 bytes for a scan-out surface too, and the flip of it is refused after the OS has taken
         // SharedPrimaryTransition: a blank output, not a fallback to composition.
         align = (UINT)Bc250ScanoutBlobAlignment(view.scanout ? 1 : 0, view.alignment);
-        if ((view.flags & UMD_BLOB_A_SHARED) != 0 && align < PAGE_SIZE) align = PAGE_SIZE;
+        if (((view.flags & UMD_BLOB_A_SHARED) != 0 || view.history_buffer) && align < PAGE_SIZE) align = PAGE_SIZE;
         info->hAllocation = object;
         info->Size = (SIZE_T)ROUND_TO_PAGES((SIZE_T)view.bytes);
         // With the large page layout, a VRAM allocation of 2 MiB or more starts on a 2 MiB segment offset, so that
@@ -7074,7 +7091,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         // 64 KiB; the user-mode driver maps its own size, which is a prefix. An allocation below 64 KiB keeps
         // 4 KB pages, and so does a VRAM-only one. VidMm fills and transfers the grown size: UmdVidMmBytes.
         if (device->SystemSizes64K && info->Size >= BC250_VIDMM_PAGE_64K_BYTES &&
-            (placement.supported & (1ul << (BC250_WDDM_SEGMENT_APERTURE - 1))) != 0) {
+            (placement.supported & (1ul << (BC250_WDDM_SEGMENT_APERTURE - 1))) != 0 && !view.history_buffer) {
             unsigned long long size = info->Size;
             unsigned long alignment = info->Alignment;
             const int changed = PagingHostPage64KSize(&size, &alignment);
@@ -10276,19 +10293,26 @@ static NTSTATUS Bc250WddmFormatHistoryBuffer(_In_ const HANDLE hContext, _In_ DX
 {
     BC250_WDDM_OBJECT* context = WddmObject(hContext, BC250_WDDM_MAGIC_CONTEXT);
     unsigned outCount = 0, outPrec = BC250_HISTORY_PRECISION_64, nextOffset = 0;
+    BOOLEAN firstCall = FALSE;
     int r;
 
+    if (context != NULL)
+        firstCall = WddmFirstCalls((BC250_WDDM*)context->Device->Wddm, WddmDdiFormatHistoryBuffer);
     if (context == NULL || pFormatData == NULL) return STATUS_INVALID_PARAMETER;
     r = Bc250HistoryFormat64(pFormatData->pHistoryBuffer, pFormatData->HistoryBufferSize,
                              pFormatData->pFormattedBuffer, pFormatData->FormattedBufferSize,
                              pFormatData->Offset, &outCount, &outPrec, &nextOffset);
-    if (r != BC250_HIST_OK)
+    if (r != BC250_HIST_OK) {
+        if (firstCall)
+            GuardLog("wddm: FormatHistoryBuffer refused (r=%d, hist=%u, fmt=%u, off=%u)", r,
+                     pFormatData->HistoryBufferSize, pFormatData->FormattedBufferSize, pFormatData->Offset);
         return (r == BC250_HIST_TOO_SMALL) ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
+    }
 
     pFormatData->NumTimestamps = outCount;
     pFormatData->Precision.PrecisionBits = outPrec;
     pFormatData->Offset = nextOffset;
-    if (WddmFirstCalls((BC250_WDDM*)context->Device->Wddm, WddmDdiFormatHistoryBuffer))
+    if (firstCall)
         GuardLog("wddm: FormatHistoryBuffer %u timestamps, %u bits", pFormatData->NumTimestamps,
                  pFormatData->Precision.PrecisionBits);
     return STATUS_SUCCESS;

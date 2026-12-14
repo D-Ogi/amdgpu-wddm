@@ -33,9 +33,13 @@ static void TestPrecisionFill(void)
     // Non-zero PhysicalAdapterIndex refused
     CHECK(Bc250HistoryPrecisionFill(64u, out, sizeof(uint32_t), 1, 1u) == BC250_HIST_INVALID_PARAM);
 
-    // Too small and NULL checks
+    // Too small, non-multiple-of-4 size, and NULL checks
     CHECK(Bc250HistoryPrecisionFill(64u, out, 3u, 0, 0u) == BC250_HIST_TOO_SMALL);
+    CHECK(Bc250HistoryPrecisionFill(64u, NULL, 0u, 0, 0u) == BC250_HIST_TOO_SMALL);
     CHECK(Bc250HistoryPrecisionFill(64u, NULL, 4u, 0, 0u) == BC250_HIST_INVALID_PARAM);
+    memset(out, 0x55, sizeof(out));
+    CHECK(Bc250HistoryPrecisionFill(64u, out, 6u, 0, 0u) == BC250_HIST_OK);
+    CHECK(out[0] == 64u && out[1] == 0x55555555u);
 }
 
 static void WriteHeader(unsigned char* buf, uint32_t seq, uint32_t count, uint32_t priv, uint32_t res)
@@ -108,11 +112,29 @@ static void TestFormatHistoryBuffer(void)
     CHECK(Bc250HistoryFormat64(raw, sizeof(raw), formatted, 4u, 0u,
                                 &outCount, &outPrec, &nextOff) == BC250_HIST_TOO_SMALL);
 
-    // Short raw buffer and NULLs rejected
+    // Short raw buffer, exact-fit PrivateDataSize (0 timestamps left), InOffset >= total, and NULLs
+    WriteHeader(raw, 1u, 3u, 0u, 0u);
+    CHECK(Bc250HistoryFormat64(raw, sizeof(raw), formatted, sizeof(formatted), 3u,
+                                &outCount, &outPrec, &nextOff) == BC250_HIST_OK);
+    CHECK(outCount == 0u && outPrec == 64u && nextOff == 0u);
+
+    WriteHeader(raw, 1u, 1u, sizeof(raw) - BC250_HISTORY_HEADER_BYTES, 0u);
+    CHECK(Bc250HistoryFormat64(raw, sizeof(raw), formatted, sizeof(formatted), 0u,
+                                &outCount, &outPrec, &nextOff) == BC250_HIST_OK);
+    CHECK(outCount == 0u && outPrec == 64u && nextOff == 0u);
+
     CHECK(Bc250HistoryFormat64(raw, 12u, formatted, sizeof(formatted), 0u,
                                 &outCount, &outPrec, &nextOff) == BC250_HIST_INVALID_PARAM);
     CHECK(Bc250HistoryFormat64(NULL, sizeof(raw), formatted, sizeof(formatted), 0u,
                                 &outCount, &outPrec, &nextOff) == BC250_HIST_INVALID_PARAM);
+    CHECK(Bc250HistoryFormat64(raw, sizeof(raw), NULL, sizeof(formatted), 0u,
+                                &outCount, &outPrec, &nextOff) == BC250_HIST_INVALID_PARAM);
+    CHECK(Bc250HistoryFormat64(raw, sizeof(raw), formatted, sizeof(formatted), 0u,
+                                NULL, &outPrec, &nextOff) == BC250_HIST_INVALID_PARAM);
+    CHECK(Bc250HistoryFormat64(raw, sizeof(raw), formatted, sizeof(formatted), 0u,
+                                &outCount, NULL, &nextOff) == BC250_HIST_INVALID_PARAM);
+    CHECK(Bc250HistoryFormat64(raw, sizeof(raw), formatted, sizeof(formatted), 0u,
+                                &outCount, &outPrec, NULL) == BC250_HIST_INVALID_PARAM);
 }
 
 int main(void)

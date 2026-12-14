@@ -631,6 +631,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  # an independent pixel oracle, plus the shipped asset's own self-check and its size budget.
  Check 'boot-logo' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_boot_logo.ps1" -Root $Workspace -Out "$Out\boot-logo" -Kits "$Kits" }
  Check 'gpu-clock' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_gpu_clock.ps1" -Root $Workspace -Out "$Out\gpu-clock" -Kits "$Kits" }
+ Check 'history-buffer' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_history_buffer.ps1" -Root $Workspace -Out "$Out\history-buffer" -Kits "$Kits" }
  # BD-404: the performance data of QueryAdapterInfo (perf_data.h): the input words, the units, the main fan, the names.
  Check 'perf-data' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_perf_data.ps1" -Root $Workspace -Out "$Out\perf-data" -Kits "$Kits" }
  # The installer owns version mapping; KMD must not rewrite OS device properties.
