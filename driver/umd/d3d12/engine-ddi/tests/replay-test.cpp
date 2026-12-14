@@ -6659,18 +6659,47 @@ int main() {
                   "BD-500 26c: legacy RANGED (ATOMIC_COPY, BEGIN_ONLY, END_ONLY, NONE) emits enhanced global barrier "
                   "SYNC_ALL/ACCESS_COMMON on Copy lists");
 
-            // RANGED with ALIASING flag stays a legacy aliasing barrier.
+            // RANGED|ALIASING and legacy TYPE_ALIASING (with resource, NULL, or BEGIN_ONLY) emit an enhanced
+            // global barrier SYNC_ALL/ACCESS_COMMON so committed resources are not dropped and placed textures
+            // receive full cache invalidation (direct + deferred replay).
             {
-                ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
-                f.reset(l);
-                const D3D12DDIARG_RESOURCE_BARRIER_0022 alias = make_ranged(
-                    &o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING | D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY);
-                g_list.pfnResourceBarrier(l.h, 1, &alias);
-                f.close(l);
-                const std::vector<std::string> lines = lines_of(l.engine.log);
-                check(lines.size() == 3 && starts(lines[1], "ResourceBarrier(1,1,1,") &&
-                          l.engine.barrier_calls.load() == 0 && l.engine.refs.load() == 1,
-                      "BD-500 26c: legacy RANGED|ALIASING stays a legacy aliasing ResourceBarrier");
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 cases[3] = {
+                    make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING |
+                                               D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY),
+                    [&]() {
+                        D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
+                        b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING;
+                        b.Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
+                        b.Ranged.hResource.pDrvPrivate = &o.texture;
+                        return b;
+                    }(),
+                    [&]() {
+                        D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
+                        b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING;
+                        b.Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
+                        return b;
+                    }(),
+                };
+                bool alias_ok = true;
+                for (const auto& alias : cases) {
+                    std::string logs[2];
+                    for (int mode = 0; mode < 2; ++mode) {
+                        if (mode == 1 && !f.on()) alias_ok = false;
+                        ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                        f.reset(l);
+                        g_list.pfnResourceBarrier(l.h, 1, &alias);
+                        f.close(l);
+                        const std::vector<std::string> lines = lines_of(l.engine.log);
+                        alias_ok = alias_ok && lines.size() == 3 && lines[1] == "Barrier(1,0,1,1,1,0,0,)" &&
+                                   l.engine.barrier_calls.load() == 1 && l.engine.refs.load() == 1;
+                        logs[mode] = l.engine.log;
+                        if (mode == 1 && !f.off()) alias_ok = false;
+                    }
+                    alias_ok = alias_ok && logs[0] == logs[1];
+                }
+                check(alias_ok,
+                      "BD-500 26c: legacy RANGED|ALIASING and TYPE_ALIASING emit enhanced global barrier "
+                      "SYNC_ALL/ACCESS_COMMON (direct and deferred replay)");
             }
 
             // Interleaved legacy transitions and non-aliasing RANGED barriers preserve exact call order (direct + replay).

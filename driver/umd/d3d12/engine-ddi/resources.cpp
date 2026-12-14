@@ -3973,19 +3973,16 @@ bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_B
         return !b.UAV.hResource.pDrvPrivate || a.UAV.pResource != nullptr;
     case D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING:
     case D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED: {
-        // RANGED with the aliasing flag, or the deprecated aliasing type: an aliasing barrier that activates the
-        // resource. Any other RANGED barrier (ATOMIC_COPY or plain ranged, with BEGIN_ONLY, END_ONLY, or NONE) is
-        // emitted as an enhanced D3D12_GLOBAL_BARRIER (SYNC_ALL, ACCESS_COMMON) on all queue types, Copy included.
+        // Both D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING and D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED (with or without
+        // FLAG_0022_ALIASING / FLAG_0022_ATOMIC_COPY) carry a single resource handle or NULL. Routing them through a
+        // legacy aliasing barrier with pResourceAfter = r causes vkd3d-proton to drop the barrier on committed
+        // resources and omit dst cache invalidation on placed textures, and BEGIN_ONLY would skip the memory barrier.
+        // Emit an enhanced D3D12_GLOBAL_BARRIER (SYNC_ALL, ACCESS_COMMON) on all queue types (Direct, Compute, Copy)
+        // so ordering, cache flushes/invalidations, deferred clear flushes, copy tracking, and linear staging updates
+        // are always honored.
         ID3D12Resource* r = b.Ranged.hResource.pDrvPrivate ? engine_resource(l, b.Ranged.hResource) : nullptr;
         if (b.Ranged.hResource.pDrvPrivate && !r) return false;
-        if (b.Type == D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING ||
-            (b.Flags & D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING)) {
-            a.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
-            a.Aliasing.pResourceBefore = nullptr;
-            a.Aliasing.pResourceAfter = r;
-        } else {
-            is_ranged_global = true;
-        }
+        is_ranged_global = true;
         return true;
     }
     default:
