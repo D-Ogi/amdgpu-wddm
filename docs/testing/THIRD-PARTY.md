@@ -28,8 +28,8 @@ and NOTICE in the package root).
 | `tools\d3d11bench.exe` | amdgpu-wddm `8b93ad86ce61e80821a385741687448ace9dd3e4` (`tools/win/d3d11bench`) |
 | `tools\hip\amdhip64.dll`, `tools\hip\vadd.exe`, `tools\hip\bc250hipblas.dll` | amdgpu-wddm `6115ab3527d2e79ae0287dd91d003e9def8dc375` (`compute/hip`: the runtime and the sample, and `compute/hipblas`), experimental |
 | `tools\hip\rocm\amdhip64_7.dll`, `tools\hip\rocm\libhipblaslt.dll`, `tools\hip\rocm\attach-rocm-venv.ps1`, `tools\hip\rocm\rocm-files.ps1`, `tools\hip\rocm\payload.json` | amdgpu-wddm `c434348f41daa358e896483116b486b5bbf9e271` (`compute/hip`, `tools/release/installer`: the AMD ABI face, hipBLASLt front and venv attach step), experimental |
-| `control\amdgpu_wddm_control.exe` | amdgpu-wddm `6882eff722452c4bc85e57f2c5eff0da5a1e3b60` (`tools/win/amdgpu_wddm_control`) |
-| `control\nagi-usb\nagi-winpe.exe` | amdgpu-wddm `6882eff722452c4bc85e57f2c5eff0da5a1e3b60` (`tools/win/nagi-usb/winpe`) |
+| `control\amdgpu_wddm_control.exe` | amdgpu-wddm `d3a4a306aad87bc20e3bbbe3c2dd3f829e85a294` (`tools/win/amdgpu_wddm_control`) |
+| `control\nagi-usb\nagi-winpe.exe` | amdgpu-wddm `d3a4a306aad87bc20e3bbbe3c2dd3f829e85a294` (`tools/win/nagi-usb/winpe`) |
 | `efi\bc250-stage.efi` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`tools/efi/stage`). Also links the libtpms and OpenSSL code of the next table |
 | `tpm\driver\tpmserv.sys`, `tpm\driver\tpmserv.inf` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`driver/tpm/filter`) |
 | `tpm\tpmcored.exe` | amdgpu-wddm `a34d1463256fe54fe4c97973bb79af4e827accaf` (`driver/tpm/core`). Also links the libtpms and OpenSSL code of the next table |
