@@ -60,7 +60,6 @@ the survey text does not carry these corrections. Read the check before you act 
 | `design/cu-mode.md` | 24 and 40 CU mode design and controls | Completed feature spec, 2026-11 |
 | `design/d3d12-ddi-engine.md` | vkd3d-proton D3D12 DDI engine bring-up note | Completed bring-up note, 2026-09 |
 | `design/d3d12-ddi-ladder.md` | D3D12 DDI version negotiation ladder through 0119 | Completed DDI spec, 2026-11 |
-| `design/dpm.md` | Load-driven GPU clock and voltage governor (KMD 0.7.175) | Completed subsystem spec, 2026-11 |
 | `design/efi-core-unlock.md` | EFI core unlock module design | Completed subsystem spec, 2026-11 |
 | `design/efi-resident-stage.md` | Resident EFI stage architecture | Completed subsystem spec, 2026-11 |
 | `design/fan.md` | Case fan control and NCT6686D hardware monitor | Completed subsystem spec, 2026-11 |
@@ -72,7 +71,6 @@ the survey text does not carry these corrections. Read the check before you act 
 | `design/per-app-graphics-settings.md` | Per-application graphics settings contract | Completed subsystem spec, 2026-11 |
 | `design/reproducible-builds.md` | Reproducible builds for KMD and D3D shells (M15.10) | Completed milestone spec, 2026-11 |
 | `design/set-timings-from-vidpn.md` | SetTimingsFromVidPn and connection change queue | Completed subsystem spec, 2026-12 |
-| `design/tuner.md` | GPU voltage curve, CPU undervolt and core mask tuner | Completed subsystem spec, 2026-11 |
 | `design/vidpn-flip.md` | SetVidPnSourceAddress flip design (E22) | Completed subsystem spec, 2026-11 |
 | `design/vulkan-wsi-dxgi.md` | Vulkan WSI presentation through DXGI on D3D12 | Completed subsystem spec, 2026-10 |
 | `research/bd180-time-spy-device-loss-and-timeout.md` | BD-180 Time Spy device loss and timeout investigation | Investigation record, 2026-10 (facts M911-M915) |
