@@ -1753,6 +1753,11 @@ namespace AmdgpuWddm
 
                 if (idLow == "{bootmgr}" || idLow == "{9dea862c-5cdd-4e70-acc1-f32b344d4795}")
                 {
+                    // Windows Boot Manager always has a path. Without one, the element names of this output are not the
+                    // ones this parser knows (a bcdedit that translates them), and a stage entry would not be found
+                    // either: a missing entry must not look like "no stage entry" to the callers.
+                    if (string.IsNullOrEmpty(path))
+                        return new EfiFirmwareBootState { Readable = false, Error = "unexpected bcdedit /enum firmware output: the Windows Boot Manager object has no path element" };
                     st.BootMgrGuid = idLow;
                     st.BootMgrPath = path;
                     continue;

@@ -653,7 +653,11 @@ try {
             @{ name = 'two identifiers on the line'; text = $good.Replace($bmLine, $bmLine + ' {current}') },
             @{ name = 'an empty line under the dashes'; text = $good.Replace($bmLine, $bmLine.Replace("`r`n", "`r`n`r`n")) },
             @{ name = 'dashes at the end'; text = ($good + "`r`n`r`nX`r`n---") },
-            @{ name = 'no output'; text = '' })) {
+            @{ name = 'no output'; text = '' },
+            # Windows Boot Manager always has a path. Without one the element names are not the ones the parser knows
+            # (a bcdedit that translates them), and a stage entry would not be found either.
+            @{ name = 'a Windows Boot Manager without its path'; text = $good.Replace("path                    \EFI\Microsoft\Boot\bootmgfw.efi`r`n", '') },
+            @{ name = 'translated element names'; text = $good.Replace("`npath  ", "`nsciezka") })) {
         $st = [AmdgpuWddm.EfiStage]::ParseBcdFirmwareEnum($case.text)
         Check (-not $st.Readable -and $st.Error -match 'unexpected bcdedit /enum firmware output') "bcdedit /enum firmware with $($case.name) is unreadable ($($st.Error))"
     }
