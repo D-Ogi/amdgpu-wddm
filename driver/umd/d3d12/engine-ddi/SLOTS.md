@@ -3,7 +3,7 @@
 The [DDI ladder](../../../../docs/archive/design/d3d12-ddi-ladder.md) lists the typed adapters and new callbacks above 0094.
 The base slot ownership below remains unchanged.
 
-Who fills each DDI 0092 slot. `engine-ddi` slots are filled by `fill_device_core` / `fill_command_list`; `shell` slots
+Who fills each DDI 0092 slot. `engine-ddi` slots are filled by `fill_device_core` / `fill_command_list`, and `shell` slots
 by the native12 shell. A mixed slot names the owner and the boundary call it makes. Phase: P0 first pixel, P1 FL 11_x
 rendering, P2 FL 12_0/12_1 (tiled, conservative raster, ROV), P3 DXR, P4 other (fail-safe until needed). Until a slot
 is implemented, its entry is the fail-safe of `engine-ddi.h`. No slot is left NULL once the table is published.
@@ -89,7 +89,7 @@ advertisement belongs with the first engine that answers a tier.
 program with its length in DWORD 1, plus register-only signature entries. That the buffer holds exactly that many
 DWORDs is an inference from the SAL annotation `_In_reads_(pShaderCode[1])`, not a measurement. Each create
 rebuilds the container the engine compiles with [shader-container](shader-container/README.md), within that
-length; pipelines name input elements and stream-output entries from the rebuilt signatures, a gap in a
+length. Pipelines name input elements and stream-output entries from the rebuilt signatures, a gap in a
 stream-output declaration as a NULL SemanticName, which the pinned r4 engine takes. A mesh and an amplification
 program take the same route, with their signature entries named from the program's own DXIL metadata, because the
 engine links a mesh pipeline's stages by semantic name. `pfnCreatePipelineState` then writes a subobject stream
@@ -103,7 +103,7 @@ when the engine's own `D3D12_FEATURE_D3D12_OPTIONS7` answer does.
 - A placed resource uses its heap's memory and never allocates.
 - The runtime owner in the request is the call's `D3D12DDI_HRTRESOURCE` argument.
 
-A reserved resource (D60 with neither a heap description nor a base resource) makes no `allocate_memory` call; its
+A reserved resource (D60 with neither a heap description nor a base resource) makes no `allocate_memory` call. Its
 tiles are bound to heaps through Q3 and Q4, whose slots are the shell's (the queue table) and whose engine parts are
 `update_tile_mappings` and `copy_tile_mappings` (INTEGRATION.md, "Tiled resources").
 
@@ -129,20 +129,20 @@ runs only after GPU retirement, on a DDI thread.
 | D12 | 0x060 | `pfnCalcPrivateRasterizerStateSize` | engine-ddi | P1 |
 | D13 | 0x068 | `pfnCreateRasterizerState` | engine-ddi | P1 |
 | D14 | 0x070 | `pfnDestroyRasterizerState` | engine-ddi | P1 |
-| D15 | 0x078 | `pfnCalcPrivateShaderSize` | engine-ddi; native via shader-container | P1 |
-| D16 | 0x080 | `pfnCreateVertexShader` | engine-ddi; native via shader-container | P1 |
-| D17 | 0x088 | `pfnCreatePixelShader` | engine-ddi; native via shader-container | P1 |
-| D18 | 0x090 | `pfnCreateGeometryShader` | engine-ddi; native via shader-container | P1 |
-| D19 | 0x098 | `pfnCreateComputeShader` | engine-ddi; native via shader-container | P1 |
-| D20 | 0x0A0 | `pfnCalcPrivateGeometryShaderWithStreamOutput` | engine-ddi; native via shader-container | P1 |
-| D21 | 0x0A8 | `pfnCreateGeometryShaderWithStreamOutput` | engine-ddi; native via shader-container | P1 |
-| D22 | 0x0B0 | `pfnCalcPrivateTessellationShaderSize` | engine-ddi; native via shader-container | P1 |
-| D23 | 0x0B8 | `pfnCreateHullShader` | engine-ddi; native via shader-container | P1 |
-| D24 | 0x0C0 | `pfnCreateDomainShader` | engine-ddi; native via shader-container | P1 |
+| D15 | 0x078 | `pfnCalcPrivateShaderSize` | engine-ddi, native via shader-container | P1 |
+| D16 | 0x080 | `pfnCreateVertexShader` | engine-ddi, native via shader-container | P1 |
+| D17 | 0x088 | `pfnCreatePixelShader` | engine-ddi, native via shader-container | P1 |
+| D18 | 0x090 | `pfnCreateGeometryShader` | engine-ddi, native via shader-container | P1 |
+| D19 | 0x098 | `pfnCreateComputeShader` | engine-ddi, native via shader-container | P1 |
+| D20 | 0x0A0 | `pfnCalcPrivateGeometryShaderWithStreamOutput` | engine-ddi, native via shader-container | P1 |
+| D21 | 0x0A8 | `pfnCreateGeometryShaderWithStreamOutput` | engine-ddi, native via shader-container | P1 |
+| D22 | 0x0B0 | `pfnCalcPrivateTessellationShaderSize` | engine-ddi, native via shader-container | P1 |
+| D23 | 0x0B8 | `pfnCreateHullShader` | engine-ddi, native via shader-container | P1 |
+| D24 | 0x0C0 | `pfnCreateDomainShader` | engine-ddi, native via shader-container | P1 |
 | D25 | 0x0C8 | `pfnDestroyShader` | engine-ddi | P1 |
-| D26 | 0x0D0 | `pfnCalcPrivateCommandQueueSize` | shell; calls create_engine_queue | P0 |
-| D27 | 0x0D8 | `pfnCreateCommandQueue` | shell; calls create_engine_queue | P0 |
-| D28 | 0x0E0 | `pfnDestroyCommandQueue` | shell; calls destroy_engine_queue | P0 |
+| D26 | 0x0D0 | `pfnCalcPrivateCommandQueueSize` | shell, calls create_engine_queue | P0 |
+| D27 | 0x0D8 | `pfnCreateCommandQueue` | shell, calls create_engine_queue | P0 |
+| D28 | 0x0E0 | `pfnDestroyCommandQueue` | shell, calls destroy_engine_queue | P0 |
 | D29 | 0x0E8 | `pfnCalcPrivateCommandPoolSize` | engine-ddi | P0 |
 | D30 | 0x0F0 | `pfnCreateCommandPool` | engine-ddi | P0 |
 | D31 | 0x0F8 | `pfnDestroyCommandPool` | engine-ddi | P0 |
@@ -151,7 +151,7 @@ runs only after GPU retirement, on a DDI thread.
 | D34 | 0x110 | `pfnCreatePipelineState` | engine-ddi (compute, graphics, or a mesh pipeline when the mesh handle is set) | P1 |
 | D35 | 0x118 | `pfnDestroyPipelineState` | engine-ddi | P1 |
 | D36 | 0x120 | `pfnCalcPrivateCommandListSize` | engine-ddi | P0 |
-| D37 | 0x128 | `pfnCreateCommandList` | engine-ddi; calls bind_list_table | P0 |
+| D37 | 0x128 | `pfnCreateCommandList` | engine-ddi, calls bind_list_table | P0 |
 | D38 | 0x130 | `pfnDestroyCommandList` | engine-ddi | P0 |
 | D39 | 0x138 | `pfnCalcPrivateFenceSize` | shell | P0 |
 | D40 | 0x140 | `pfnCreateFence` | shell | P0 |
@@ -174,12 +174,12 @@ runs only after GPU retirement, on a DDI thread.
 | D57 | 0x1C8 | `pfnMapHeap` | engine-ddi | P0 |
 | D58 | 0x1D0 | `pfnUnmapHeap` | engine-ddi | P0 |
 | D59 | 0x1D8 | `pfnCalcPrivateHeapAndResourceSizes` | engine-ddi | P0 |
-| D60 | 0x1E0 | `pfnCreateHeapAndResource` | engine-ddi; heap or committed: one allocate_memory; placed: none | P0 |
-| D61 | 0x1E8 | `pfnDestroyHeapAndResource` | engine-ddi; free_memory after retirement | P0 |
+| D60 | 0x1E0 | `pfnCreateHeapAndResource` | engine-ddi, heap or committed: one allocate_memory, placed: none | P0 |
+| D61 | 0x1E8 | `pfnDestroyHeapAndResource` | engine-ddi, free_memory after retirement | P0 |
 | D62 | 0x1F0 | `pfnMakeResident` | shell | P1 |
 | D63 | 0x1F8 | `pfnEvict` | shell | P1 |
-| D64 | 0x200 | `pfnCalcPrivateOpenedHeapAndResourceSizes` | engine-ddi; the records a create builds | P4 |
-| D65 | 0x208 | `pfnOpenHeapAndResource` | engine-ddi; opens a shared linear surface, refuses every other shape with E_OUTOFMEMORY | P4 |
+| D64 | 0x200 | `pfnCalcPrivateOpenedHeapAndResourceSizes` | engine-ddi, the records a create builds | P4 |
+| D65 | 0x208 | `pfnOpenHeapAndResource` | engine-ddi, opens a shared linear surface, refuses every other shape with E_OUTOFMEMORY | P4 |
 | D66 | 0x210 | `pfnCopyDescriptors` | engine-ddi | P1 |
 | D67 | 0x218 | `pfnCopyDescriptorsSimple` | engine-ddi | P1 |
 | D68 | 0x220 | `pfnCalcPrivateQueryHeapSize` | engine-ddi | P1 |
@@ -198,7 +198,7 @@ runs only after GPU retirement, on a DDI thread.
 | D81 | 0x288 | `pfnGetPresentPrivateDriverDataSize` | shell | P0 |
 | D82 | 0x290 | `pfnQueryNodeMap` | shell | P0 |
 | D83 | 0x298 | `pfnRetrieveShaderComment` | engine-ddi, the empty comment: one terminator, no status out of a query | P4 |
-| D84 | 0x2A0 | `pfnCheckResourceAllocationHandle` | engine-ddi; from the RuntimeBacked record | P0 |
+| D84 | 0x2A0 | `pfnCheckResourceAllocationHandle` | engine-ddi, from the RuntimeBacked record | P0 |
 | D85 | 0x2A8 | `pfnCalcPrivatePipelineLibrarySize` | engine-ddi, the library record | P4 |
 | D86 | 0x2B0 | `pfnCreatePipelineLibrary` | engine-ddi, the engine's `ID3D12PipelineLibrary1` over `pInitialData` | P4 |
 | D87 | 0x2B8 | `pfnDestroyPipelineLibrary` | engine-ddi | P4 |
@@ -230,10 +230,10 @@ runs only after GPU retirement, on a DDI thread.
 | D113 | 0x388 | `pfnSetPipelineStackSize` | engine-ddi | P3 |
 | D114 | 0x390 | `pfnSetBackgroundProcessingMode` | shell, accepted and dropped, no further measurements wanted | P4 |
 | D115 | 0x398 | `pfnCalcPrivateAddToStateObjectSize` | engine-ddi | P3 |
-| D116 | 0x3A0 | `pfnAddToStateObject` | engine-ddi; E_NOTIMPL without the engine's ID3D12Device7 | P3 |
+| D116 | 0x3A0 | `pfnAddToStateObject` | engine-ddi, E_NOTIMPL without the engine's ID3D12Device7 | P3 |
 | D117 | 0x3A8 | `pfnCreateSamplerFeedbackUnorderedAccessView` | engine-ddi, forwards to `ID3D12Device8::CreateSamplerFeedbackUnorderedAccessView` (`descriptors.cpp`) | P4 |
-| D118 | 0x3B0 | `pfnCreateAmplificationShader` | engine-ddi; native via shader-container (DXIL kind 14) | P4 |
-| D119 | 0x3B8 | `pfnCreateMeshShader` | engine-ddi; native via shader-container (DXIL kind 13) | P4 |
+| D118 | 0x3B0 | `pfnCreateAmplificationShader` | engine-ddi, native via shader-container (DXIL kind 14) | P4 |
+| D119 | 0x3B8 | `pfnCreateMeshShader` | engine-ddi, native via shader-container (DXIL kind 13) | P4 |
 | D120 | 0x3C0 | `pfnCalcPrivateMeshShaderSize` | engine-ddi | P4 |
 | D121 | 0x3C8 | `pfnImplicitShaderCacheControl` | engine-ddi | P4 |
 
@@ -260,7 +260,7 @@ runs only after GPU retirement, on a DDI thread.
 | L16 | 0x080 | `pfnExecuteIndirect` | engine-ddi | P1 |
 | L17 | 0x088 | `pfnResourceBarrier` | engine-ddi | P0 |
 | L18 | 0x090 | `pfnBlt` | engine-ddi | P1 |
-| L19 | 0x098 | `pfnPresent` | shell overrides; calls resource_allocation | P0 |
+| L19 | 0x098 | `pfnPresent` | shell overrides, calls resource_allocation | P0 |
 | L20 | 0x0A0 | `pfnBeginQuery` | engine-ddi | P1 |
 | L21 | 0x0A8 | `pfnEndQuery` | engine-ddi | P1 |
 | L22 | 0x0B0 | `pfnResolveQueryData` | engine-ddi | P1 |
@@ -316,11 +316,11 @@ runs only after GPU retirement, on a DDI thread.
 
 | Slot | Offset | Member | Owner | Phase |
 |---|---|---|---|---|
-| Q0 | 0x000 | `pfnExecuteCommandLists` | shell; calls execute_command_lists | P0 |
+| Q0 | 0x000 | `pfnExecuteCommandLists` | shell, calls execute_command_lists | P0 |
 | Q1 | 0x008 | `pfnUnused` | shell | P4 |
 | Q2 | 0x010 | `pfnUnused2` | shell | P4 |
-| Q3 | 0x018 | `pfnUpdateTileMappings` | shell; calls update_tile_mappings | P2 |
-| Q4 | 0x020 | `pfnCopyTileMappings` | shell; calls copy_tile_mappings | P2 |
+| Q3 | 0x018 | `pfnUpdateTileMappings` | shell, calls update_tile_mappings | P2 |
+| Q4 | 0x020 | `pfnCopyTileMappings` | shell, calls copy_tile_mappings | P2 |
 | Q5 | 0x028 | `pfnSignalFence` | shell | P0 |
 | Q6 | 0x030 | `pfnWaitForFence` | shell | P0 |
 
