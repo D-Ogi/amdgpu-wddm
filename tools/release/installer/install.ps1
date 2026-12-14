@@ -2949,19 +2949,26 @@ if (-not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage)
         $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
         $efiDesc = "manage EFI stage bc250-stage.efi on ESP (Layer 1 files; boot entry=$efiEnableBoot, cks=$efiInstallCks, disk=$EfiTargetDisk, keys=$([bool]$EnrollSecureBootKeys))"
         $efiRes = $null
-        if ($script:DryRunMode) {
-            [void](Invoke-Change $efiDesc { })
-            $efiRes = Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
-                -PromoteBootEntry ($efiEnableBoot -and $efiInstallCks) -EnableMbrUsbFallback $efiEnableBoot `
-                -InstallCksPolicy $efiInstallCks -TargetDisk $EfiTargetDisk `
-                -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $true
-        } else {
-            $efiRes = Invoke-Change $efiDesc {
-                Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
+        # The driver is in place when phase 2 gets here. An exception of the EFI step is a refusal like the others: the
+        # warning below names it and the install completes. Thrown on to the trap, it would end the install in
+        # install-incomplete, and every repair would stop at this step again.
+        try {
+            if ($script:DryRunMode) {
+                [void](Invoke-Change $efiDesc { })
+                $efiRes = Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
                     -PromoteBootEntry ($efiEnableBoot -and $efiInstallCks) -EnableMbrUsbFallback $efiEnableBoot `
                     -InstallCksPolicy $efiInstallCks -TargetDisk $EfiTargetDisk `
-                    -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
+                    -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $true
+            } else {
+                $efiRes = Invoke-Change $efiDesc {
+                    Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
+                        -PromoteBootEntry ($efiEnableBoot -and $efiInstallCks) -EnableMbrUsbFallback $efiEnableBoot `
+                        -InstallCksPolicy $efiInstallCks -TargetDisk $EfiTargetDisk `
+                        -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
+                }
             }
+        } catch {
+            $efiRes = [pscustomobject]@{ ok = $false; refusal = "the EFI step stopped with an error: $($_.Exception.Message)" }
         }
         $phase2EfiRes = $efiRes
         if ($efiRes -and $efiRes.ok) {
