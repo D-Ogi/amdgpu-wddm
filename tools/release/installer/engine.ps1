@@ -37,6 +37,10 @@ $script:OnStop         = $null          # clean-up before a stop point ends the 
 # written next to the installer's log and named in the result. $null when nothing was collected, which is the
 # normal case: it exists only for a run whose verify found a driver that did not start.
 $script:EngineDiagnostics = $null
+# The result's 'warnings': the ids of the parts of a run that did not complete while the run itself completed (for
+# example 'efi-stage.not-staged': the driver is installed, the Nagi EFI step refused or stopped with an error). The
+# window shows its words for each id; the event of that part and the log hold the reason. Add-EngineWarning adds one.
+$script:EngineWarnings = @()
 $script:HoldWindow     = $false         # install.ps1 -HoldWindow: wait for Enter before the console closes
 
 function Initialize-Engine {
@@ -314,6 +318,11 @@ function Start-EngineTestChild {
 }
 
 # ---- the terminal result ----------------------------------------------------------------------------------------
+# One id in the result's 'warnings', once.
+function Add-EngineWarning([string]$Id) {
+    if ($Id -and -not ($script:EngineWarnings -contains $Id)) { $script:EngineWarnings = @($script:EngineWarnings) + @($Id) }
+}
+
 # The process exit code of a run that ends at a restart boundary (BD-093): never 0, but Get-RestartExitCode
 # (common.ps1). In a -Gui run the engine never starts the restart, so the code is 3010 there. The other
 # restart-required codes keep their meaning: 5 (test signing not active after the restart) and 7 (the boundary of an
@@ -352,6 +361,7 @@ function Exit-Engine {
         restart = $restart
         consents_needed = @($script:EngineConsents)
         failed_checks = @($script:EngineFailedChecks)
+        warnings = @($script:EngineWarnings)
         message_id = $MessageId
         step = $(if ($Step) { $Step } else { $null })
         detail = $Detail

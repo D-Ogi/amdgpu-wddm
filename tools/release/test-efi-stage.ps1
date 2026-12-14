@@ -1003,8 +1003,11 @@ try {
     # 21b. Phase 2 runs the EFI step after the driver is in place. An exception of that step (EfiStage.cs or one of its
     # collaborators) is handled like a refusal: one warning that names the error, the recorded EFI stage stays as it
     # was, and the install goes on to complete. The exception must not reach the trap, which ends the install in
-    # install-incomplete and makes every repair run stop at the same step. The block of install.ps1 runs here with the
-    # EFI step replaced by a stand-in; the refusal case is the control.
+    # install-incomplete and makes every repair run stop at the same step. A step that did not complete is a record of
+    # the engine, not only a console line: an 'efi-stage' event with staged=false, the outcome ('refused' or 'error')
+    # and the reason, and the warning id 'efi-stage.not-staged' of the result, which the setup window shows. In a dry
+    # run an exception is a failed step: the dry run is the check that the step works. The block of install.ps1 runs
+    # here with the EFI step replaced by a stand-in; the refusal and the staged cases are the controls.
     $phase2EfiMatch = [regex]::Match($installText, '(?ms)^\$phase2EfiRes = \$null\r?\n.*?(?=^# Auto-repair on upgrade)')
     Check $phase2EfiMatch.Success 'install.ps1 contains the Phase 2 EFI stage block'
     if ($phase2EfiMatch.Success) {
@@ -1024,9 +1027,12 @@ try {
                 $state = [pscustomobject]@{ efi_stage = $recorded }
                 $warnings = New-Object System.Collections.ArrayList
                 $calls = New-Object System.Collections.ArrayList
+                $events = New-Object System.Collections.ArrayList
+                $warningIds = New-Object System.Collections.ArrayList
                 function Write-Info([string]$Msg) { }
                 function Write-Warn2([string]$Msg) { [void]$warnings.Add($Msg) }
-                function Write-EngineEvent([string]$Kind, $Data) { }
+                function Write-EngineEvent([string]$Type, $Data) { [void]$events.Add([pscustomobject]@{ type = $Type; data = $Data }) }
+                function Add-EngineWarning([string]$Id) { [void]$warningIds.Add($Id) }
                 function Invoke-Change([string]$Desc, [scriptblock]$Body) { if (-not $script:DryRunMode) { & $Body } }
                 function Resolve-EfiSbWindowsValue { param($ExplicitSbWindows, $EfiEnableBoot, $HasFullSbKit, $SecureBoot, $State, $EspRoot) return '1' }
                 function Get-EfiSecureBootKeyPayloads { param($KeysDir) return $null }
@@ -1035,15 +1041,26 @@ try {
                         $EnrollKeys, $BitLockerMode, $KeyPayloads, $DryRun)
                     [void]$calls.Add([bool]$DryRun)
                     if ($Mode -eq 'throw') { throw 'simulated EfiStage.cs failure' }
+                    if ($Mode -eq 'null') { return $null }
+                    if ($Mode -eq 'staged') {
+                        return [pscustomobject]@{ ok = $true; media_route = 'gpt-nvme'; esp_identity = 'GPT:test'; disk_number = 0
+                            firmware_kind = 'StockNoSecureBoot'; refusal = $null; cks_policy = [pscustomobject]@{ Ok = $true }
+                            layer2 = [pscustomobject]@{ Ok = $true; StageGuid = '{bbbbbbbb-1111-2222-3333-444444444444}' } }
+                    }
                     return [pscustomobject]@{ ok = $false; refusal = 'simulated refusal' }
                 }
                 $thrown = $null
                 try { . ([scriptblock]::Create($phase2EfiMatch.Value)) } catch { $thrown = $_.Exception.Message }
                 $res = $(if (Test-Path variable:phase2EfiRes) { $phase2EfiRes } else { $null })
                 return [pscustomobject]@{ thrown = $thrown; warnings = @($warnings.ToArray()); calls = @($calls.ToArray())
+                    events = @($events.ToArray() | Where-Object { $_.type -ceq 'efi-stage' }); warningIds = @($warningIds.ToArray())
                     kept = [object]::ReferenceEquals($state.efi_stage, $recorded) -and $recorded.version -ceq '0.0.0-before'
+                    newVersion = [string]$state.efi_stage.version
                     refused = ($null -ne $res -and -not $res.ok) }
             })
+        }
+        function Get-EfiEventText($Run) {
+            return (@($Run.events | ForEach-Object { "staged=$($_.data['staged']) outcome=$($_.data['outcome']) detail=$($_.data['detail'])" }) -join ' | ')
         }
         # The block sets script variables that efi-stage.ps1 reads too ($script:DryRunMode): the later sections get the
         # values back.
@@ -1054,15 +1071,31 @@ try {
             if ($null -ne $sv) { $p2Saved[$nm] = $sv.Value }
         }
         foreach ($case in @(
-                @{ mode = 'refuse'; dry = $false; want = 'simulated refusal' },
-                @{ mode = 'throw'; dry = $false; want = 'simulated EfiStage.cs failure' },
-                @{ mode = 'throw'; dry = $true; want = 'simulated EfiStage.cs failure' })) {
+                @{ mode = 'refuse'; dry = $false; want = 'simulated refusal'; outcome = 'refused' },
+                @{ mode = 'refuse'; dry = $true; want = 'simulated refusal'; outcome = 'refused' },
+                @{ mode = 'null'; dry = $false; want = 'the EFI step gave no result'; outcome = 'refused' },
+                @{ mode = 'throw'; dry = $false; want = 'simulated EfiStage.cs failure'; outcome = 'error' })) {
             $p2 = Invoke-MockPhase2Efi $case.mode $case.dry
             $p2Warn = @($p2.warnings | Where-Object { $_ -match ('^EFI stage management did not complete: .*' + [regex]::Escape($case.want) + '.*The driver installation is not affected') })
+            $p2What = "phase 2, EFI step $($case.mode)$(if ($case.dry) { ' (dry run)' })"
             Check ($null -eq $p2.thrown -and @($p2.calls).Count -eq 1 -and [bool]@($p2.calls)[0] -eq $case.dry -and @($p2.warnings).Count -eq 1 `
-                -and $p2Warn.Count -eq 1 -and $p2.kept -and $p2.refused) `
-                "phase 2, EFI step $($case.mode)$(if ($case.dry) { ' (dry run)' }): one warning, the recorded EFI stage kept, no exception (thrown: $($p2.thrown); warnings: $(@($p2.warnings) -join ' | '))"
+                -and $p2Warn.Count -eq 1 -and $p2.kept) `
+                "$p2What`: one warning, the recorded EFI stage kept, no exception (thrown: $($p2.thrown); warnings: $(@($p2.warnings) -join ' | '))"
+            Check (@($p2.events).Count -eq 1 -and @($p2.events)[0].data['staged'] -eq $false -and [string]@($p2.events)[0].data['outcome'] -ceq $case.outcome `
+                -and [string]@($p2.events)[0].data['detail'] -match [regex]::Escape($case.want) -and (@($p2.warningIds) -join ',') -ceq 'efi-stage.not-staged') `
+                "$p2What`: one efi-stage event (staged=false, outcome $($case.outcome), the reason) and the result warning efi-stage.not-staged (events: $(Get-EfiEventText $p2); warning ids: $(@($p2.warningIds) -join ','))"
         }
+        # A dry run fails on an exception of the EFI step: the exception reaches the trap (exit 6, the step named) after
+        # the engine recorded it.
+        $p2 = Invoke-MockPhase2Efi 'throw' $true
+        Check ($p2.thrown -ceq 'simulated EfiStage.cs failure' -and @($p2.warnings).Count -eq 1 -and $p2.kept -and @($p2.events).Count -eq 1 `
+            -and [string]@($p2.events)[0].data['outcome'] -ceq 'error' -and (@($p2.warningIds) -join ',') -ceq 'efi-stage.not-staged') `
+            "phase 2, EFI step throw (dry run): recorded as an error, then the dry run fails with the exception (thrown: $($p2.thrown); events: $(Get-EfiEventText $p2))"
+        # Control: a staged step writes the new record, one efi-stage event with staged=true, and no warning.
+        $p2 = Invoke-MockPhase2Efi 'staged' $false
+        Check ($null -eq $p2.thrown -and @($p2.warnings).Count -eq 0 -and -not $p2.kept -and $p2.newVersion -ceq '0.0.0-new' -and @($p2.events).Count -eq 1 `
+            -and @($p2.events)[0].data['staged'] -eq $true -and @($p2.warningIds).Count -eq 0) `
+            "phase 2, EFI step staged: the new record, staged=true, no warning (thrown: $($p2.thrown); events: $(Get-EfiEventText $p2); warnings: $(@($p2.warnings) -join ' | '))"
         foreach ($nm in $p2Names) {
             if ($p2Saved.ContainsKey($nm)) { Set-Variable -Name $nm -Scope Script -Value $p2Saved[$nm] }
             else { Remove-Variable -Name $nm -Scope Script -ErrorAction SilentlyContinue }

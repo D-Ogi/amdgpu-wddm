@@ -324,7 +324,8 @@ if ($hasComponents) {
 [void]$wave1.Add((New-Ps51Spec 'install-walkthrough' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage')))
 [void]$wave1.Add((New-Ps51Spec 'install-no-vc-no-vk' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-NoEfiStage', '-NoDesktopShortcut', '-NoWallpaper', '-NoBootLogo') @{ AMDGPU_WDDM_TEST_VCRUNTIME = 'missing'; AMDGPU_WDDM_TEST_SAC = 'evaluation'; AMDGPU_WDDM_TEST_VULKANLOADER = 'missing' }))
 foreach ($c in $upgradeCases) {
-    [void]$wave1.Add((New-Ps51Spec $c.id (@($installScript, '-DryRun', '-DryRunIgnoreBoard') + $c.extra) @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
+    $engineFiles = @('-EventsFile', (Join-Path $c.dir 'events.jsonl'), '-ResultFile', (Join-Path $c.dir 'result.json'))
+    [void]$wave1.Add((New-Ps51Spec $c.id (@($installScript, '-DryRun', '-DryRunIgnoreBoard') + $c.extra + $engineFiles) @{ AMDGPU_WDDM_TEST_STATE_DIR = $c.dir }))
 }
 [void]$wave1.Add((New-Ps51Spec 'bd089-upgrade' @($installScript, '-DryRun', '-DryRunIgnoreBoard') @{ AMDGPU_WDDM_TEST_STATE_DIR = $bd089Dir }))
 [void]$wave1.Add((New-Ps51Spec 'bd089-repair' @($installScript, '-DryRun', '-DryRunIgnoreBoard', '-Repair') @{ AMDGPU_WDDM_TEST_STATE_DIR = $bd089RepairDir }))
@@ -885,6 +886,17 @@ foreach ($c in $upgradeCases) {
         Check ($r.text -notmatch 'would: bcdedit /set') "$($c.name): phase 1 (test signing) is not repeated"
         Check ($r.text -match "would: RunOnce entry 'amdgpu-wddm-installer' -> .*powershell\.exe`" -NoProfile -ExecutionPolicy Bypass -File `"[^`"]*\\installer\\install\.ps1`" -HoldWindow -Verify") "$($c.name): RunOnce verify armed again (Windows PowerShell, no cmd.exe)"
         Check ($r.text -match 'would: .*\\Release: Version') "$($c.name): Release\Version rewritten"
+        # The EFI step of phase 2 leaves a record for every reader: one efi-stage event, and when it did not stage, a
+        # refusal (an exception fails the dry run with exit 6) and the result's warning efi-stage.not-staged.
+        if (Test-Path -LiteralPath (Join-Path $Package 'payload\efi\bc250-stage.efi') -PathType Leaf) {
+            $evFile = Join-Path $c.dir 'events.jsonl'; $resFile = Join-Path $c.dir 'result.json'
+            $efiEv = @($(if (Test-Path -LiteralPath $evFile) { Get-Content -LiteralPath $evFile | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq 'efi-stage' } }))
+            $res = $(if (Test-Path -LiteralPath $resFile) { Get-Content -LiteralPath $resFile -Raw | ConvertFrom-Json } else { $null })
+            $warned = [bool]($res -and @($res.warnings) -contains 'efi-stage.not-staged')
+            $recorded = ($efiEv.Count -eq 1) -and $res -and (($efiEv[0].staged -eq $true -and -not $warned) -or
+                ($efiEv[0].staged -eq $false -and $efiEv[0].outcome -eq 'refused' -and $efiEv[0].detail -and $warned))
+            Check $recorded "$($c.name): the EFI step is recorded (events: $(@($efiEv | ForEach-Object { "staged=$($_.staged) outcome=$($_.outcome) detail=$($_.detail)" }) -join ' | '); result warnings: $(if ($res) { @($res.warnings) -join ',' } else { 'no result' }))"
+        }
     } else {
         Check ($r.text -notmatch 'would: copy payload|would: pnputil') "$($c.name): nothing is installed"
     }
