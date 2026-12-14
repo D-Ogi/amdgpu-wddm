@@ -716,6 +716,14 @@ try {
     Check ($null -eq $unCfg.thrown -and -not $unCfg.result.Ok -and -not $unCfg.result.Mutated -and $unCfg.result.Refusal -match 'cannot read firmware boot entries' `
         -and @(Get-BcdWrites).Count -eq 0 -and (Test-Path -LiteralPath $liveCfgFile) -and (Get-FileHash -LiteralPath $liveCfgFile).Hash -eq $cfgBefore) `
         "unreadable bcdedit output: a change of the stage options refuses before it writes the ESP or the entry ($(Get-Outcome $unCfg 'Refusal'))"
+    # An unreadable reading does not show that no entry starts the stage. With the stage on the ESP, Layer 1 takes the
+    # branch of an active entry: BitLocker on is suspended before the stage is replaced (PCR 0). Layer 2 still refuses.
+    $blTrack.state = 'on'; $blTrack.suspends = 0
+    $unUpd = Invoke-Guarded { Invoke-EfiStageInstall @locArgs }
+    $blTrack.state = 'off'
+    Check ($null -eq $unUpd.thrown -and $unUpd.result.layer1 -and ($unUpd.result.layer1.Steps -contains 'suspend BitLocker for 1 restart before updating bc250-stage.efi (PCR 0)') `
+        -and $blTrack.suspends -ge 1 -and -not $unUpd.result.ok -and $unUpd.result.refusal -match 'cannot read firmware boot entries' -and @(Get-BcdWrites).Count -eq 0) `
+        "unreadable bcdedit output: with BitLocker on and the stage on the ESP, Layer 1 suspends BitLocker before the update (PCR 0) and Layer 2 still refuses ($(Get-Outcome $unUpd 'refusal'); layer 1: $(if ($unUpd.result.layer1) { $unUpd.result.layer1.Steps -join ' | ' }))"
     Reset-FakeBcd
 
     # 16. Full Stock BIOS + Nagi EFI + CKS kit (pk/kek/db/dbx.esl + {PolicyID}.cip + bc250-stage.cfg preserving ui.*).

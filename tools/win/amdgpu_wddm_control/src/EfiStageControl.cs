@@ -428,11 +428,13 @@ namespace AmdgpuWddmControl
                 case "update-files":
                 {
                     var payload = loadPayload != null ? loadPayload(req.SourceDir) : null;
+                    // A reading of the firmware entries that is not readable does not show that no entry starts the
+                    // stage: it counts as an entry, so that the update suspends BitLocker first (PCR 0).
                     bool activeEntry = false;
                     if (esp.MediaRoute != "mbr-usb")
                     {
                         var bs = EfiStage.ReadFirmwareBootState(bcd);
-                        activeEntry = bs.Readable && bs.StageEntry != null;
+                        activeEntry = !bs.Readable || bs.StageEntry != null;
                     }
                     var l1 = EfiStage.ApplyLayer1Files(esp.Selected.VolumeRoot, payload, opts, esp.MediaRoute, req.DryRun, activeEntry, bl, "");
                     if (l1.Ok && payload != null && !string.IsNullOrEmpty(payload.CksPolicyPath))

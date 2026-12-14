@@ -413,9 +413,12 @@ function Invoke-EfiStageInstall {
     $bl = $BitLockerSuspender
     if ($null -eq $bl) { $bl = New-LiveEfiBitLockerSuspender }
 
-    # Determine if an active stage boot entry already exists (update then changes PCR 0).
+    # Can a boot entry start the stage that this update replaces (PCR 0 then changes)? A reading of the firmware
+    # entries that is not readable does not show that no entry does, so it counts as an entry: Layer 1 then takes the
+    # safe branch (BitLocker suspension) and Layer 2 refuses on the same reading. The MBR USB route has no reading.
+    $entryMayStartStage = [bool]($status.boot -and (-not $status.boot.Readable -or $status.boot.StageEntry))
     $hasActiveStageEntry = [bool](
-        ($status.boot -and $status.boot.Readable -and $status.boot.StageEntry -and $status.files -and $status.files.StagePresent) -or
+        ($entryMayStartStage -and $status.files -and $status.files.StagePresent) -or
         ($status.files -and $status.files.MbrBootX64Staged)
     )
 

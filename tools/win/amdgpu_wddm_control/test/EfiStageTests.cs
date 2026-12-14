@@ -527,6 +527,16 @@ static partial class UnitTests
                 d => EfiStageControl.LoadPayloadFromDirectory(d, "0.7.216.116-tester.39v4"));
             Check(updRes.Ok && File.Exists(stagedCip), "efi-stage: update-files stages CKS .cip policy");
 
+            // An unreadable reading of the firmware entries does not show that no entry starts the stage: the update
+            // of the stage on the ESP suspends BitLocker first, as for an active entry (PCR 0).
+            int unreadSuspends = 0;
+            var unreadBl = new DelegateBitLockerSuspender(() => "on", n => { unreadSuspends++; return ""; });
+            var unreadBcd = new DelegateBcdRunner(a => new EfiBcdRun { ExitCode = 1, Output = "" });
+            var unreadRes = EfiStageControl.ExecuteAction(updReq, actEspRes, actOpts, actFw, null, actSig, unreadBcd, unreadBl,
+                d => EfiStageControl.LoadPayloadFromDirectory(d, "0.7.216.116-tester.39v4"));
+            Check(unreadRes.Ok && unreadSuspends == 1 && unreadRes.Steps.Contains("suspend BitLocker for 1 restart before updating bc250-stage.efi (PCR 0)"),
+                "efi-stage: update-files with an unreadable boot entry reading suspends BitLocker before the stage update (" + unreadSuspends + " suspends)");
+
             // CRITICAL #2: --efi-stage enable-boot --dry-run MUST pass dryRun=true and promoteDisplayOrder=false (zero mutating BCD calls).
             actBcdCalls.Clear();
             EfiStageCliRequest enDryReq;
