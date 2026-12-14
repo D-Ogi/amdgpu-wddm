@@ -4236,6 +4236,26 @@ int main() {
                       same(d, 0x12345, 0x6789, 0xABC) && p.engine.log == ref.engine.log,
                   "D108 tier 1.2 off: TRIANGLES with the OMM build flags and ALLOW_DATA_ACCESS reach the engine "
                   "unchecked, as before tier 1.2, with the engine's answer");
+            // Tier 1.1 (c.omm == false) rejects ALLOW_DATA_ACCESS on TOP_LEVEL consistently with Tier 1.2.
+            D3D12DDI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0054 tlas_da = plain;
+            tlas_da.Type = D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+            const auto d_tlas_off = prebuild(tlas_da);
+            check(f.shell.device_errors == errors + 4 && f.device.prebuilds == before + 1 &&
+                      same(d_tlas_off, 0, 0, 0),
+                  "D108 tier 1.2 off: ALLOW_DATA_ACCESS on TOP_LEVEL is refused, answer zeroed, no engine call");
+            // BuildRaytracingAccelerationStructure with c.omm == false also refuses ALLOW_DATA_ACCESS on TOP_LEVEL.
+            ListBox& tlas_list = f.list();
+            tlas_list.engine.caller = self;
+            f.reset(tlas_list);
+            const uint32_t list_errs_before = f.shell.list_errors.load();
+            const uint64_t list_calls_before = tlas_list.engine.calls.load();
+            D3D12DDIARG_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_0054 build_tlas_da{};
+            build_tlas_da.DestAccelerationStructureData = 0x900000;
+            build_tlas_da.ScratchAccelerationStructureData = 0x910000;
+            build_tlas_da.Inputs = tlas_da;
+            g_list.pfnBuildRaytracingAccelerationStructure(tlas_list.h, &build_tlas_da);
+            check(f.shell.list_errors == list_errs_before + 1 && tlas_list.engine.calls.load() == list_calls_before,
+                  "L60 tier 1.2 off: ALLOW_DATA_ACCESS on TOP_LEVEL is refused before any engine call");
         }
 
         f.context.omm = true;
@@ -5378,9 +5398,17 @@ int main() {
                 const uint32_t before_bad = f.device.state_objects.load();
                 const HRESULT hr_bad = g_core.pfnCreateStateObject(f.hdevice, &a_both, D3D12DDI_HSTATEOBJECT_0054{mem_db_bad.data()}, {});
                 const bool ok_bad = FAILED(hr_bad) && f.device.state_objects.load() == before_bad;
-                check(ok1 && ok2 && ok_bad,
-                      "Agility 1.621 DebugBreak SO flags: ALWAYS_BREAK (0x80) %d, FORCE_NOP (0x100) %d, conflict refused %d",
-                      ok1, ok2, ok_bad);
+                // Multi-config conflict: subobject 0 has ALWAYS_BREAK (0x80) and subobject 1 has FORCE_NOP (0x100).
+                auto mem_db_multi = alloc_so();
+                const D3D12DDI_STATE_SUBOBJECT_0054 multi_subs[2] = {sub_brk, sub_nop};
+                const D3D12DDIARG_CREATE_STATE_OBJECT_0054 a_multi{D3D12DDI_STATE_OBJECT_TYPE_COLLECTION, 2, multi_subs};
+                const HRESULT hr_multi =
+                    g_core.pfnCreateStateObject(f.hdevice, &a_multi, D3D12DDI_HSTATEOBJECT_0054{mem_db_multi.data()}, {});
+                const bool ok_multi = FAILED(hr_multi) && f.device.state_objects.load() == before_bad;
+                check(ok1 && ok2 && ok_bad && ok_multi,
+                      "Agility 1.621 DebugBreak SO flags: ALWAYS_BREAK (0x80) %d, FORCE_NOP (0x100) %d, "
+                      "single-config conflict refused %d, multi-config conflict refused %d",
+                      ok1, ok2, ok_bad, ok_multi);
                 if (hr2 == S_OK) g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_db2.data()});
                 if (hr1 == S_OK) g_core.pfnDestroyStateObject(f.hdevice, D3D12DDI_HSTATEOBJECT_0054{mem_db1.data()});
             }

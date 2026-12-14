@@ -4822,7 +4822,7 @@
       {
        "name": "pfnCalcPrivateStateObjectSize",
        "function": "calc_state_object",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1275",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1280",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4834,7 +4834,7 @@
       {
        "name": "pfnCreateStateObject",
        "function": "create_state_object",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1390",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1395",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4846,7 +4846,7 @@
       {
        "name": "pfnDestroyStateObject",
        "function": "destroy_state_object",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1419",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1424",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4858,7 +4858,7 @@
       {
        "name": "pfnGetRaytracingAccelerationStructurePrebuildInfo",
        "function": "get_prebuild_info",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:959",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:957",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4882,7 +4882,7 @@
       {
        "name": "pfnGetShaderIdentifier",
        "function": "get_shader_identifier",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1463",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1468",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4894,7 +4894,7 @@
       {
        "name": "pfnGetShaderStackSize",
        "function": "get_shader_stack_size",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1468",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1473",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4906,7 +4906,7 @@
       {
        "name": "pfnGetPipelineStackSize",
        "function": "get_pipeline_stack_size",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1474",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1479",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4918,7 +4918,7 @@
       {
        "name": "pfnSetPipelineStackSize",
        "function": "set_pipeline_stack_size",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1481",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1486",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4942,7 +4942,7 @@
       {
        "name": "pfnCalcPrivateAddToStateObjectSize",
        "function": "calc_add_to_state_object",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1401",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1406",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4954,7 +4954,7 @@
       {
        "name": "pfnAddToStateObject",
        "function": "add_to_state_object",
-       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1408",
+       "source": "driver/umd/d3d12/engine-ddi/state-objects.cpp:1413",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6106,7 +6106,7 @@
       {
        "name": "pfnBuildRaytracingAccelerationStructure",
        "function": "build_acceleration_structure",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:972",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:970",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6118,7 +6118,7 @@
       {
        "name": "pfnEmitRaytracingAccelerationStructurePostbuildInfo",
        "function": "emit_postbuild_info",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1031",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1029",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6130,7 +6130,7 @@
       {
        "name": "pfnCopyRaytracingAccelerationStructure",
        "function": "copy_acceleration_structure",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1056",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1054",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -6143,7 +6143,7 @@
       {
        "name": "pfnSetPipelineState1",
        "function": "set_pipeline_state1",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1087",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1085",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6155,7 +6155,7 @@
       {
        "name": "pfnDispatchRays",
        "function": "dispatch_rays",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1105",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1103",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6191,7 +6191,7 @@
       {
        "name": "pfnDispatchMesh",
        "function": "dispatch_mesh",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1123",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1121",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6348,7 +6348,7 @@
       {
        "name": "pfnBeginRenderPass",
        "function": "begin_render_pass",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1291",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1289",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6360,7 +6360,7 @@
       {
        "name": "pfnEndRenderPass",
        "function": "end_render_pass",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1371",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1369",
        "done": true,
        "reason": "does work",
        "applicability": {

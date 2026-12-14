@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <windows.h>
+#include "../sm610-agility621.h"           // the one definition of the DebugBreak state object flags
 #include <atomic>
 #include <functional>
 #include <cstdio>
@@ -9,11 +10,12 @@
 
 namespace engine_ddi::gp {
 enum class CompilationPolicy { Default, Full, Minimal, Background };
-// Agility 1.621/1.721 public flags. The pinned SDK check accompanies the focused tests;
-// the stable WDK DDI header does not yet name the additional flag bits.
-inline constexpr UINT full_flag=0x8, debug_break_always_flag=0x80, debug_break_nop_flag=0x100;
+// Agility 1.621 and 1.721 public flags. The pinned SDK check accompanies the focused tests, because the stable
+// WDK DDI header does not yet name the additional flag bits. The two DebugBreak bits have one definition, in
+// sm610-agility621.h, which also checks them against the retail Agility header.
+inline constexpr UINT full_flag=0x8;
 inline constexpr UINT minimal_flag=0x200, background_flag=0x400;
-inline constexpr UINT debug_break_mask=debug_break_always_flag|debug_break_nop_flag;
+inline constexpr UINT debug_break_mask=native12::sm610::kStateObjectFlagDebugBreakMask;
 inline constexpr UINT compilation_mask=full_flag|minimal_flag|background_flag;
 inline CompilationPolicy compilation_policy(UINT flags) noexcept {
     // FULL asks for the fully specialized result before return. Otherwise the

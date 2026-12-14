@@ -615,8 +615,7 @@ HRESULT create_pipeline_impl(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_P
                              D3D12DDI_HPIPELINESTATE h, D3D12DDI_HRTPIPELINESTATE rt, UINT flags) try {
     DeviceContext* c = resolve(device);
     if (!c || !args || !h.pDrvPrivate || args->NodeMask > 1) return E_INVALIDARG;
-    constexpr UINT dynamic_flags = D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS |
-                                   D3D12_PIPELINE_STATE_FLAG_DYNAMIC_INDEX_BUFFER_STRIP_CUT;
+    constexpr UINT dynamic_flags = kGraphicsOnlyPipelineFlags;
     constexpr UINT debug_break_flags = native12::sm610::kPipelineFlagDebugBreakMask;
     if (flags & ~(dynamic_flags | debug_break_flags)) return E_INVALIDARG;
     if (native12::sm610::debug_break_flags_conflict(flags, debug_break_flags)) return E_INVALIDARG;

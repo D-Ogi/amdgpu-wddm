@@ -343,6 +343,10 @@ HRESULT compile(GenericStateObject& object, const D3D12DDI_GENERIC_PROGRAM_DESC_
     if (shaders[5]) {
         if (linked) return E_INVALIDARG;
         if (desc.NumExports != 1) return E_INVALIDARG;
+        // A compute pipeline takes no graphics-only flag. create_pipeline_impl (pipelines.cpp) refuses the same
+        // bits on a compute create, so a generic program cannot reach the engine with a state an ordinary create
+        // would have been refused for.
+        if (pso_flags & kGraphicsOnlyPipelineFlags) return E_INVALIDARG;
         D3D12_COMPUTE_PIPELINE_STATE_DESC d{}; d.pRootSignature = root; d.NodeMask = object.node_mask;
         d.Flags = static_cast<D3D12_PIPELINE_STATE_FLAGS>(pso_flags);
         d.CS = {shaders[5]->container.bytes.data(), shaders[5]->container.bytes.size()};
@@ -525,6 +529,7 @@ HRESULT schedule_specialization(GenericStateObject& object,
     // Program map. Imported library owners keep every shader library alive.
     auto snapshot=std::make_shared<GenericStateObject>();
     snapshot->device=object.device; snapshot->node_mask=object.node_mask;
+    snapshot->debug_break_flags=object.debug_break_flags;
     snapshot->compilation=CompilationPolicy::Full;
     snapshot->states=object.states; snapshot->exports=object.exports;
     std::wstring name=desc.ProgramName;
@@ -687,6 +692,7 @@ HRESULT compile_linked_exports(GenericStateObject& object, const D3D12DDI_GENERI
     }
     GenericStateObject resolved;
     resolved.device = object.device; resolved.node_mask = object.node_mask;
+    resolved.debug_break_flags = object.debug_break_flags;
     resolved.compilation = object.compilation;
     std::vector<std::shared_ptr<Program>> libraries;
     std::map<D3D12DDI_STATE_SUBOBJECT_TYPE, std::shared_ptr<State>> states;
@@ -968,7 +974,8 @@ HRESULT create_generic_state(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OB
         // Graphics subobjects of every new generic program must be local to this description. Only shader
         // definitions, their owned root associations and already compiled programs are inherited by additions.
         if (parent) { object->exports = parent->exports; object->programs = parent->programs;
-            object->partial_programs = parent->partial_programs; object->node_mask = parent->node_mask; }
+            object->partial_programs = parent->partial_programs; object->node_mask = parent->node_mask;
+            object->debug_break_flags = parent->debug_break_flags; }
         std::shared_ptr<gp::State> default_root;
         bool ambiguous_root = false;
         std::vector<const D3D12DDI_GENERIC_PROGRAM_DESC_0108*> programs;
@@ -1000,7 +1007,8 @@ HRESULT create_generic_state(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OB
                 if (flags & ~allowed) return E_NOTIMPL;
                 const HRESULT policy_hr=gp::compilation_admission(static_cast<UINT>(flags),executable,object->compilation);
                 if (FAILED(policy_hr)) return policy_hr;
-                const UINT mapped_debug_break = native12::sm610::state_object_debug_break_to_pipeline(static_cast<UINT>(flags));
+                const UINT mapped_debug_break =
+                    native12::sm610::state_object_debug_break_to_pipeline(static_cast<UINT>(flags));
                 if (native12::sm610::debug_break_flags_conflict(
                         object->debug_break_flags | mapped_debug_break, native12::sm610::kPipelineFlagDebugBreakMask))
                     return E_INVALIDARG;

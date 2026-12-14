@@ -908,12 +908,10 @@ bool valid_omm_array(const DdiInputs& in) noexcept {
 bool valid_inputs(const DeviceContext& c, const DdiInputs& in) noexcept {
     const bool array = in.DescsLayout == D3D12DDI_ELEMENTS_LAYOUT_ARRAY;
     if (!array && in.DescsLayout != D3D12DDI_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS) return false;
-    if (c.omm) {
-        if ((static_cast<UINT>(in.Flags) & rt12::kBuildAllowDataAccess) &&
-            in.Type != D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL)
-            return false;
-        if (static_cast<UINT>(in.Type) == rt12::kOmmArrayType) return valid_omm_array(in);
-    }
+    if ((static_cast<UINT>(in.Flags) & rt12::kBuildAllowDataAccess) &&
+        in.Type != D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL)
+        return false;
+    if (c.omm && static_cast<UINT>(in.Type) == rt12::kOmmArrayType) return valid_omm_array(in);
     if (in.Type == D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) return true;
     if (in.Type != D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL) return false;
     if (in.NumDescs && (array ? !in.pGeometryDescs : !in.ppGeometryDescs)) return false;

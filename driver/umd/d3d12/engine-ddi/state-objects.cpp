@@ -1003,6 +1003,11 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
         default: return refuse(i, "unknown subobject type", E_INVALIDARG);
         }
     }
+    if (native12::sm610::debug_break_flags_conflict(config_flags, native12::sm610::kStateObjectFlagDebugBreakMask)) {
+        log_refusal("CreateStateObject: conflicting debug break state object flags across STATE_OBJECT_CONFIG "
+                    "subobjects (0x%x)", config_flags);
+        return E_INVALIDARG;
+    }
     if (a.Type == D3D12DDI_STATE_OBJECT_TYPE_EXECUTABLE && !graphs) {
         log_refusal("CreateStateObject: an executable without a work graph: refused");
         return E_INVALIDARG;

@@ -248,6 +248,8 @@ try {
         Invoke-Step 'caps test (stub engine)' { & .\caps-test.exe }
         Invoke-Step 'pipeline stream test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:pipeline-stream-test.exe (Join-Path $src 'tests\pipeline-stream-test.cpp') engine-ddi.lib }
         Invoke-Step 'pipeline stream test' { & .\pipeline-stream-test.exe }
+        Invoke-Step 'generic debug break test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:generic-debug-break-test.exe (Join-Path $src 'tests\generic-debug-break-test.cpp') engine-ddi.lib }
+        Invoke-Step 'generic debug break test' { & .\generic-debug-break-test.exe }
         Invoke-Step 'release gate test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:release-gate-test.exe (Join-Path $src 'tests\release-gate-test.cpp') engine-ddi.lib }
         Invoke-Step 'release gate test' { & .\release-gate-test.exe }
         Invoke-Step 'replay test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:replay-test.exe (Join-Path $src 'tests\replay-test.cpp') engine-ddi.lib }
