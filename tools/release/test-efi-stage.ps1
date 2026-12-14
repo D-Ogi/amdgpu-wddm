@@ -1177,7 +1177,10 @@ try {
     Check (-not [AmdgpuWddm.EfiStage]::IsValidCksPolicyFileName(($cipName + "`n"))) 'IsValidCksPolicyFileName rejects trailing newline (\z anchor)'
 
     # uninstall.cmd uses setlocal disabledelayedexpansion before capturing paths and enabledelayedexpansion inside block.
-    $uninstCmdText = [IO.File]::ReadAllText((Join-Path $Installer 'uninstall.cmd'), [Text.Encoding]::ASCII)
+    # The repository keeps uninstall.cmd in the installer folder; a package puts it one level up, beside that folder.
+    $uninstCmdPath = Join-Path $Installer 'uninstall.cmd'
+    if (-not (Test-Path -LiteralPath $uninstCmdPath)) { $uninstCmdPath = Join-Path (Split-Path $Installer -Parent) 'uninstall.cmd' }
+    $uninstCmdText = [IO.File]::ReadAllText($uninstCmdPath, [Text.Encoding]::ASCII)
     $iDisable = $uninstCmdText.IndexOf('setlocal disabledelayedexpansion')
     $iPs1Var = $uninstCmdText.IndexOf('set "AMDGPU_WDDM_PS1=%~dp0installer\uninstall.ps1"')
     $iDelayed = $uninstCmdText.IndexOf('setlocal enabledelayedexpansion')

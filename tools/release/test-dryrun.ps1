@@ -207,6 +207,7 @@ $diagWork = Add-CleanupDir (Join-Path $WorkBase ('diagnostics-' + $runStamp))
 $consoleWork = Add-CleanupDir (Join-Path $WorkBase ('console-' + $runStamp))
 $filesafeWork = Add-CleanupDir (Join-Path $WorkBase ('filesafe-' + $runStamp))
 $filesafeTrapWork = Add-CleanupDir "$filesafeWork-trap"
+$efiWork = Add-CleanupDir (Join-Path $WorkBase ('efi-stage-' + $runStamp))
 
 $upgradeCases = @(
     @{ id = 'state-1'; name = 'upgrade from verify-failed'; phase = 'verify-failed'; version = '0.7.197.100-tester.2'; extra = @(); expect = "upgrading 0\.7\.197\.100-tester\.2 -> $([regex]::Escape($pkgVersion)) \(installed phase verify-failed\)"; phase2 = $true }
@@ -309,6 +310,7 @@ if ($hasComponents) {
 [void]$wave1.Add((New-Ps51Spec 'verify-desktop-session' @((Join-Path $PSScriptRoot 'test-verify-desktop-session.ps1'), '-Installer', $installerDir)))
 [void]$wave1.Add((New-Ps51Spec 'driver-store-locale' @((Join-Path $PSScriptRoot 'test-driver-store-locale.ps1'), '-Installer', $installerDir)))
 [void]$wave1.Add((New-Ps51Spec 'boot-locale' @((Join-Path $PSScriptRoot 'test-boot-locale.ps1'), '-Installer', $installerDir)))
+[void]$wave1.Add((New-Ps51Spec 'efi-stage' @((Join-Path $PSScriptRoot 'test-efi-stage.ps1'), '-Installer', $installerDir, '-WorkRoot', $efiWork) @{} 600))
 [void]$wave1.Add((New-Ps51Spec 'cli-commands' $cliArgs))
 [void]$wave1.Add((New-Ps51Spec 'start-confirm-probe' @((Join-Path $Package 'payload\tools\start-confirm.ps1'), '-Probe')))
 
@@ -1096,6 +1098,11 @@ $r = $w1['boot-locale']
 Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) 'boot and BitLocker locale regression checks pass'
+'EFI stage: ESP files, boot entry, live stage verifier, bcdedit in other languages, phase-2 refusal (test-efi-stage.ps1 under 5.1)'
+$r = $w1['efi-stage']
+Show-ChildLine $r
+$r.text
+Check ($r.code -eq 0) "EFI stage management checks pass: exit $($r.code)"
 
 'engine units: RunOnce command line, closure, repair set, witness, compatibility record, lock (test-engine-units.ps1 under 5.1)'
 $r = $w1['engine-units']
