@@ -10,6 +10,8 @@
 <p align="center"><b>Nagi's AMD Graphics Infrastructure</b>, the driver project also known as amdgpu-wddm.<br>
 <sub>Yes, the N is Nagi again. We borrowed the recursive acronym from GNU and took it to Windows. Linux fans, please send complaints to /dev/null (here it is called NUL).</sub></p>
 
+<p align="center"><a href="https://discord.gg/NY9c4ETnDm"><b>Discord</b></a> | <a href="https://github.com/D-Ogi/amdgpu-wddm/releases/latest">Latest Release</a> | <a href="docs/testing/INSTALL.md">Install Guide</a> | <a href="https://github.com/D-Ogi/amdgpu-wddm/issues">Issues</a></p>
+
 Nagi is an open Windows driver for AMD GPUs. It is built first and hardware-verified on the ASRock BC-250 (AMD Cyan
 Skillfish APU, gfx1013), with a multi-GPU architecture expanding to PlayStation 5 (AMD Oberon) and newer AMD GPUs. The
 Windows desktop, Direct3D 12, Direct3D 11 and Vulkan games run on the GPU of the board. Inside, the kernel driver uses
