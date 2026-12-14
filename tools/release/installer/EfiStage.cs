@@ -710,6 +710,13 @@ namespace AmdgpuWddm
     public static class EfiStage
     {
         static readonly Regex GuidRegex = new Regex(@"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}");
+        // The identifier line of a bcdedit object: a label in the language of Windows, white space, and one identifier
+        // in braces ({bootmgr}, {fwbootmgr} or a GUID) at the end of the line.
+        static readonly Regex BcdIdentifierLineRegex = new Regex(@"^\S.*?\s(?<id>\{[^{}\s]+\})\s*\z", RegexOptions.CultureInvariant);
+        static readonly Regex BcdBracedTokenRegex = new Regex(@"\{[^{}]*\}", RegexOptions.CultureInvariant);
+        // An element line: the element name, which bcdedit does not translate, white space and the value. bcdedit pads
+        // the name to 24 characters, so the separator can be one space.
+        static readonly Regex BcdElementLineRegex = new Regex(@"^(?<k>[A-Za-z][A-Za-z0-9_:]*)\s+(?<v>\S.*)\z", RegexOptions.CultureInvariant);
         static readonly Regex CksPolicyNameRegex = new Regex(@"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip\z");
 
         public static bool IsValidCksPolicyFileName(string fileName)
@@ -1623,27 +1630,46 @@ namespace AmdgpuWddm
                    low == "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}";   // GUID_FIRMWARE_BOOTMGR
         }
 
-        // Locale-independent parser of `bcdedit /enum firmware` (property names and GUIDs/paths are not translated).
+        // Parser of `bcdedit /enum firmware`. Each object is a heading, a line of dashes and element lines, and the
+        // first line under the dashes is the identifier of the object. bcdedit translates the label of that line (the
+        // en-US resource string is "identifier              %1") and the headings. It does not translate the element
+        // names (path, description, displayorder, bootsequence, loadoptions) or the values (GUIDs, the well-known
+        // aliases, paths). So the parser finds the identifier by its position and its value, never by its label. When
+        // the line under the dashes is not one identifier, the whole reading is unreadable: no caller may act on a
+        // partial list of firmware entries, because a missing entry looks like "no stage entry" to the callers.
         public static EfiFirmwareBootState ParseBcdFirmwareEnum(string output)
         {
-            var st = new EfiFirmwareBootState { Readable = true };
-            var blocks = new List<Dictionary<string, List<string>>>();
+            var blocks = new List<KeyValuePair<string, Dictionary<string, List<string>>>>();
             Dictionary<string, List<string>> cur = null;
+            bool expectIdentifier = false;
             string lastKey = null;
+            int lineNumber = 0;
 
             foreach (var raw in (output ?? "").Replace("\r", "").Split('\n'))
             {
+                lineNumber++;
                 if (string.IsNullOrWhiteSpace(raw))
                 {
+                    if (expectIdentifier) return UnreadableBootState(lineNumber, "an empty line where the object identifier must be");
                     cur = null;
                     lastKey = null;
                     continue;
                 }
                 if (raw.StartsWith("---", StringComparison.Ordinal))
                 {
+                    if (expectIdentifier) return UnreadableBootState(lineNumber, "a second line of dashes where the object identifier must be");
                     cur = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-                    blocks.Add(cur);
+                    expectIdentifier = true;
                     lastKey = null;
+                    continue;
+                }
+                if (expectIdentifier)
+                {
+                    var idLine = BcdIdentifierLineRegex.Match(raw);
+                    if (!idLine.Success || BcdBracedTokenRegex.Matches(raw).Count != 1)
+                        return UnreadableBootState(lineNumber, "the line under the dashes is not one object identifier");
+                    blocks.Add(new KeyValuePair<string, Dictionary<string, List<string>>>(idLine.Groups["id"].Value.ToLowerInvariant(), cur));
+                    expectIdentifier = false;
                     continue;
                 }
                 if (cur == null) continue;
@@ -1652,22 +1678,24 @@ namespace AmdgpuWddm
                     if (lastKey != null) cur[lastKey].Add(raw.Trim());
                     continue;
                 }
-                var m = Regex.Match(raw, @"^(?<k>[A-Za-z][A-Za-z0-9_]*)\s{2,}(?<v>\S.*)$");
-                if (m.Success)
+                var m = BcdElementLineRegex.Match(raw);
+                if (!m.Success)
                 {
-                    lastKey = m.Groups["k"].Value;
-                    if (!cur.ContainsKey(lastKey)) cur[lastKey] = new List<string>();
-                    cur[lastKey].Add(m.Groups["v"].Value.Trim());
+                    lastKey = null;
+                    continue;
                 }
+                lastKey = m.Groups["k"].Value;
+                if (!cur.ContainsKey(lastKey)) cur[lastKey] = new List<string>();
+                cur[lastKey].Add(m.Groups["v"].Value.Trim());
             }
+            if (expectIdentifier) return UnreadableBootState(lineNumber, "the output ends where the object identifier must be");
+            if (blocks.Count == 0) return UnreadableBootState(lineNumber, "no firmware object");
 
+            var st = new EfiFirmwareBootState { Readable = true };
             for (int i = 0; i < blocks.Count; i++)
             {
-                var b = blocks[i];
-                List<string> idList;
-                if (!b.TryGetValue("identifier", out idList) || idList.Count == 0) continue;
-                string id = idList[0].Trim();
-                string idLow = id.ToLowerInvariant();
+                string idLow = blocks[i].Key;
+                var b = blocks[i].Value;
 
                 if (idLow == "{fwbootmgr}" || idLow == "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}")
                 {
@@ -1718,6 +1746,15 @@ namespace AmdgpuWddm
                 }
             }
             return st;
+        }
+
+        static EfiFirmwareBootState UnreadableBootState(int lineNumber, string why)
+        {
+            return new EfiFirmwareBootState
+            {
+                Readable = false,
+                Error = "unexpected bcdedit /enum firmware output at line " + lineNumber.ToString(CultureInfo.InvariantCulture) + ": " + why
+            };
         }
 
         public static EfiFirmwareBootState ReadFirmwareBootState(IEfiBcdRunner bcd)
@@ -2079,6 +2116,19 @@ namespace AmdgpuWddm
                 res.Refusal = "invalid EFI stage configuration: " + optErr;
                 return res;
             }
+            // The firmware entry carries the same options as its load options. Read it before the first write: when
+            // the reading fails, nothing changes, so the ESP files and the entry cannot get different options.
+            EfiBootEntryInfo stageEntry = null;
+            if (!string.Equals(mediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase) && bcd != null)
+            {
+                var bootState = ReadFirmwareBootState(bcd);
+                if (!bootState.Readable)
+                {
+                    res.Refusal = "cannot read firmware boot entries: " + bootState.Error;
+                    return res;
+                }
+                if (bootState.StageEntry != null && !IsReservedBcdId(bootState.StageEntry.Guid)) stageEntry = bootState.StageEntry;
+            }
             string loadOpts = options.ToLoadOptions();
             string cfgPath = Path.Combine(files.StageDir, EfiStageConstants.StageCfgFileName);
             string metaPath = Path.Combine(files.StageDir, EfiStageConstants.MetadataFileName);
@@ -2110,24 +2160,20 @@ namespace AmdgpuWddm
                 else File.Move(tmp, metaPath);
                 res.Mutated = true;
             }
-            if (!string.Equals(mediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase) && bcd != null)
+            if (stageEntry != null)
             {
-                var bootState = ReadFirmwareBootState(bcd);
-                if (bootState.Readable && bootState.StageEntry != null && !IsReservedBcdId(bootState.StageEntry.Guid))
+                res.StageGuid = stageEntry.Guid;
+                try
                 {
-                    res.StageGuid = bootState.StageEntry.Guid;
-                    try
-                    {
-                        if (!string.IsNullOrEmpty(loadOpts))
-                            RunBcdStep(bcd, "/set " + res.StageGuid + " loadoptions \"" + loadOpts + "\"", dryRun, res);
-                        else
-                            RunBcdStep(bcd, "/deletevalue " + res.StageGuid + " loadoptions", dryRun, res);
-                    }
-                    catch (Exception ex)
-                    {
-                        res.Refusal = ex.Message;
-                        return res;
-                    }
+                    if (!string.IsNullOrEmpty(loadOpts))
+                        RunBcdStep(bcd, "/set " + res.StageGuid + " loadoptions \"" + loadOpts + "\"", dryRun, res);
+                    else
+                        RunBcdStep(bcd, "/deletevalue " + res.StageGuid + " loadoptions", dryRun, res);
+                }
+                catch (Exception ex)
+                {
+                    res.Refusal = ex.Message;
+                    return res;
                 }
             }
             res.Ok = true;
