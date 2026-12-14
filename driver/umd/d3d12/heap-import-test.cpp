@@ -2281,6 +2281,50 @@ int main(){
    assert(!kept.residency_releases());
    events.clear();assert(kept.free(&old)==S_OK && events=="VEUD" && evictions==before+1);
    assert(!kept.residency_releases());          // the unmap's Evict is not a hand-back
+   // Adopted imports NEVER hold residency past adopt_import, even under residency_hold == true:
+   // teardown skips Evict on borrowed handles, so holding residency would leak a VidMm ref past
+   // D3DKMTDestroyAllocation2 (e.g. OpenExistingHeapFromAddress VirtualFree).
+   {
+    const auto saved_probe_size=probe_size,saved_probe_need=probe_need,saved_held=held_override;
+    const auto saved_expected=expected_type;
+    const auto saved_msaa=msaa_alignment;
+    probe_size=4096;probe_need=4096;held_override=4096;msaa_alignment=65536;expected_type=2;
+    engine_ddi::AdoptRequest open_cpu{};open_cpu.size=sizeof(open_cpu);
+    open_cpu.flags=engine_ddi::kMemoryShareable|engine_ddi::kMemoryCpuVisible;
+    open_cpu.rt_owner={handle<void*>(2)};open_cpu.allocation=++next_allocation;
+    open_cpu.byte_size=4096;open_cpu.alignment=65536;
+    engine_ddi::ImportedMemory mem_cpu{};
+    const auto m0=makes_resident,e0=evictions;
+    events.clear();
+    assert(kept.adopt(&open_cpu,&mem_cpu)==S_OK && events=="SMZIE" &&
+           makes_resident==m0+1 && evictions==e0+1 && kept.residency_releases()==1);
+    // Teardown releases mapping cleanly with zero leaked residency refs.
+    events.clear();
+    assert(kept.free(&mem_cpu)==S_OK && events=="VU" && evictions==e0+1);
+    // Failed adopt after make_resident/wait_ready (e.g. vkAllocateMemory failure) must also evict
+    // the live adopted handle inside adopt_import so zero residency refs leak.
+    open_cpu.allocation=++next_allocation;
+    engine_ddi::ImportedMemory failed_import{};
+    fail_import=true;events.clear();
+    assert(kept.adopt(&open_cpu,&failed_import)==E_OUTOFMEMORY && !failed_import.memory &&
+           events=="SMZIEU" && makes_resident==m0+2 && evictions==e0+2);
+    fail_import=false;
+    assert(!kept.owns_allocation(open_cpu.allocation));
+    // Surface adopt under residency_hold == true also releases residency before adopt returns.
+    probe_size=saved_probe_size;probe_need=saved_probe_need;held_override=saved_held;
+    expected_type=0;msaa_alignment=0;
+    engine_ddi::AdoptRequest open_surf{};open_surf.size=sizeof(open_surf);
+    open_surf.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable|engine_ddi::kMemoryLinearSurface;
+    open_surf.rt_owner={handle<void*>(2)};open_surf.allocation=++next_allocation;
+    open_surf.byte_size=65536;open_surf.alignment=128;open_surf.memory_type_bits=1;
+    engine_ddi::ImportedMemory mem_surf{};
+    events.clear();
+    assert(kept.adopt(&open_surf,&mem_surf)==S_OK && events=="MZIE" &&
+           makes_resident==m0+3 && evictions==e0+3 && kept.residency_releases()==2);
+    events.clear();
+    assert(kept.free(&mem_surf)==S_OK && events=="VU" && evictions==e0+3);
+    expected_type=saved_expected;msaa_alignment=saved_msaa;
+   }
    assert(kept.close_after_engine_retirement()==S_OK && kept.discard_metadata()==0);
   }
   // BD-454 / BD-453: adopt CPU-visible ExistingHeap / cross-adapter heap (kMemoryShareable|kMemoryCpuVisible)

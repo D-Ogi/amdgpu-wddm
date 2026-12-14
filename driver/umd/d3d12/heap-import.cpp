@@ -358,11 +358,12 @@ void RuntimeHeapImports::drain(bool all) noexcept {
 // and the only release behaviour is the hold, which the first runtime MakeResident or Evict of the allocation ends
 // (BD-313, end_residency_hold).
 HRESULT RuntimeHeapImports::release_import_residency(Record& record) noexcept {
-    if(policy_.residency_hold)return S_OK;
+    if(policy_.residency_hold && !record.adopted)return S_OK;
     // This runs inside allocate/adopt, before the creation/open DDI returns. Even
     // an adopted handle is live here, so return the increment this import took.
-    // The borrowed-handle exception belongs to teardown after runtime destruction
-    // (BD-075); applying it here would retain a residency increment until destroy.
+    // Never hold residency on record.adopted: teardown skips pfnEvictCb on borrowed
+    // handles (BD-075), so holding a residency ref past adopt_import leaks it past
+    // D3DKMTDestroyAllocation2 (e.g. OpenExistingHeapFromAddress VirtualFree).
     const HRESULT hr=paging_.release_residency(record.mapping);
     return hr==S_FALSE?S_OK:hr;
 }
@@ -453,7 +454,7 @@ HRESULT RuntimeHeapImports::order_internal_submission(HANDLE context) noexcept {
 // The record is retired and not in a callback. The calling thread takes it for the release (free()
 // may have done so already, under the same hold that retired it); on failure it gives it back, on
 // success the caller erases it.
-HRESULT RuntimeHeapImports::release(Record& record) noexcept {
+HRESULT RuntimeHeapImports::release(Record& record,bool handle_live) noexcept {
     const DWORD self=GetCurrentThreadId();
     VkDeviceMemory memory=VK_NULL_HANDLE;
     bool proved=true;
@@ -466,7 +467,7 @@ HRESULT RuntimeHeapImports::release(Record& record) noexcept {
         proved=!record.unproved;
     }
     HRESULT hr=release_import(record,memory);
-    if(hr==S_OK)hr=release_owned(record,proved);
+    if(hr==S_OK)hr=release_owned(record,proved,handle_live);
     if(hr!=S_OK){Exclusive held(lock_);record.releasing=0;}
     return hr;
 }
@@ -501,7 +502,7 @@ HRESULT RuntimeHeapImports::unlock_for_release(Record& record) noexcept {
     record.locked=false;free_report_.unlocked=true;
     return S_OK;
 }
-HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved) noexcept {
+HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved,bool handle_live) noexcept {
     // BD-312: the allocation goes now, and with it any offer of it; the handle value may come back for another one.
     if(owner_)forget_offered(*owner_,record.handle);
     free_report_.stage=FreeStage::Unmap;
@@ -532,10 +533,11 @@ HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved) noexcept {
         return deferred;
     }
     // BD-052: a complete import holds no residency reference by now (release_import_residency gave it back
-    // inside the creation DDI), so the unmap's Evict is made only for an import whose creation failed after
-    // the residency operation and, under the hold (the default), for engine memory and for a heap that no runtime
-    // residency operation named (BD-313).
-    HRESULT hr=paging_.unmap_after_gpu_retirement(record.mapping,record.adopted);
+    // inside the creation/open DDI), so the unmap's Evict is made only for an import whose creation failed after
+    // the residency operation and, under the hold (the default), for non-adopted engine memory and for a heap
+    // that no runtime residency operation named (BD-313). When handle_live is true (still inside the open DDI
+    // that failed before release_import_residency), evict the live adopted handle rather than leaking residency.
+    HRESULT hr=paging_.unmap_after_gpu_retirement(record.mapping,record.adopted && !handle_live);
     if(hr!=S_OK)return hr;
     free_report_.stage=FreeStage::Deallocate;
     if(record.adopted){
@@ -1338,7 +1340,12 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
             (void)release_import(*record,imported);
         }
     }
-    if(release(*record)==S_OK)erase(record);
+    // If adopt_import failed after make_resident/wait_ready but before release_import_residency (e.g.
+    // AddressAlignment or Import), the opened handle is still live on this thread so release() must evict
+    // our residency increment before unmapping. When release_import_residency itself failed (Resident), Evict
+    // was already attempted; when MapReady failed, the paging fence is still pending for later close.
+    const bool adopt_handle_live=report_.stage!=ImportStage::Resident && report_.stage!=ImportStage::MapReady;
+    if(release(*record,adopt_handle_live)==S_OK)erase(record);
     return hr;
 }
 HRESULT RuntimeHeapImports::free(const engine_ddi::ImportedMemory* memory) noexcept {

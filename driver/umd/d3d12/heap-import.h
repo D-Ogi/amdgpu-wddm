@@ -255,12 +255,13 @@ class RuntimeHeapImports final {
     // The requirements of a buffer of bytes bytes on this device, with the usage the engine's buffers need here:
     // the memory types and the alignment of a buffer import (allocate, and adopt of a buffer). No memory exists.
     HRESULT probe_buffer(uint64_t bytes,VkMemoryRequirements* needs) const noexcept;
-    HRESULT release(Record&) noexcept;
+    HRESULT release(Record&,bool handle_live=false) noexcept;
     HRESULT release_import(Record&,VkDeviceMemory) noexcept;    // the Vulkan import alone
     HRESULT unlock_for_release(Record&) noexcept;               // a CPU lock the ICD left on it
     // The mapping and the runtime allocation. proved false is BD-201 R v2's release through the OS, for a
-    // teardown release whose device-wide progress proof failed: see the definition.
-    HRESULT release_owned(Record&,bool proved=true) noexcept;
+    // teardown release whose device-wide progress proof failed: see the definition. handle_live true is for
+    // an adopted allocation still inside the DDI that opened it, before that DDI returns.
+    HRESULT release_owned(Record&,bool proved=true,bool handle_live=false) noexcept;
     void detach(Record*) noexcept;                // out of records_, under lock_
     void deposit(Record*) noexcept;               // into the quarantine, under lock_
     void drain(bool all) noexcept;                // never under lock_

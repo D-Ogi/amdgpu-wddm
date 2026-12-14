@@ -222,17 +222,33 @@ void DeviceContext::release(PendingRelease* node) noexcept {
         }
         // Freeze the destroy's targets. Resnapshotting here chases unrelated new submissions and
         // can exhaust the bound even though all work preceding this destroy has finished.
-        while (!unsignalled && !node->stuck && node->mask && GetTickCount64() - began < in_ddi_bound_ms) {
+        // Re-read each queue's state inside the loop so a transient submit window (bit 0 set while
+        // another thread is issuing its private Signal) clears without bailing on iteration 0,
+        // while a permanently failed Signal still returns promptly under unsignalled_bound_ms.
+        const uint32_t unsignalled_bound_ms = in_ddi_bound_ms < 50 ? in_ddi_bound_ms : 50;
+        while (!node->stuck && node->mask) {
+            const ULONGLONG elapsed = GetTickCount64() - began;
+            if (elapsed >= (unsignalled ? unsignalled_bound_ms : in_ddi_bound_ms)) break;
             ReleaseSRWLockExclusive(&lock);
             Sleep(1);
             AcquireSRWLockExclusive(&lock);
+            unsignalled = false;
             for (uint32_t s = 0; s < kMaxEngineQueues; ++s) {
                 const uint64_t bit = uint64_t{1} << s;
                 if (!(node->mask & bit)) continue;
                 const uint64_t done = wait.fences[s]->GetCompletedValue();
                 wait.done[s] = done;
-                if (done == kFenceRemoved) node->stuck = true;
-                else if (done >= node->marks[s]) node->mask &= ~bit;
+                if (done == kFenceRemoved) {
+                    node->stuck = true;
+                    continue;
+                }
+                if (done >= node->marks[s]) {
+                    node->mask &= ~bit;
+                    continue;
+                }
+                if ((queue_mask & bit) && queues[s]->id == wait.ids[s])
+                    wait.states[s] = queues[s]->state.load();
+                unsignalled |= (wait.states[s] & 1) && (wait.states[s] >> 1) < node->marks[s];
             }
         }
         late = node->mask != 0;
