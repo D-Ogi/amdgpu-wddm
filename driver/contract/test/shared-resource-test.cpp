@@ -243,6 +243,25 @@ int main()
         m = record; m.LayoutHash ^= 1; check(is(match(m), BC250_SR_WHY_LAYOUT), "another layout");
         m = record; m.VkFormat = 44; check(is(match(m), BC250_SR_WHY_VK_FORMAT), "another VkFormat");
         m = record; m.Format = 29; check(is(match(m), BC250_SR_WHY_DESCRIPTION), "another DXGI format");
+        // Valid CpuAccessFlags on DEFAULT TEXTURE2D are admitted; unknown bits and non-TEXTURE2D/non-DEFAULT are refused.
+        {
+            auto cpu = record;
+            cpu.CpuAccessFlags = BC250_SR_CPU_ACCESS_WRITE;
+            check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&cpu)), "TEXTURE2D CPU WRITE");
+            check(is(match(cpu), BC250_SR_WHY_DESCRIPTION), "CpuAccessFlags mismatch in MatchWhy");
+            check(Bc250SharedResourceWhyOk(Bc250SharedResourceMatchWhy(&cpu, &cpu, alloc)), "CPU WRITE matches self");
+            cpu.CpuAccessFlags = BC250_SR_CPU_ACCESS_READ;
+            check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&cpu)), "TEXTURE2D CPU READ");
+            cpu.CpuAccessFlags = BC250_SR_CPU_ACCESS_READ | BC250_SR_CPU_ACCESS_WRITE;
+            check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&cpu)), "TEXTURE2D CPU READ|WRITE");
+            cpu.CpuAccessFlags = BC250_SR_CPU_ACCESS_WRITE | 0x40000u;
+            check(is(Bc250SharedResourceRecordWhy(&cpu), BC250_SR_WHY_USAGE), "unknown CpuAccessFlags bit refused");
+            cpu.CpuAccessFlags = 0x1u;
+            check(is(Bc250SharedResourceRecordWhy(&cpu), BC250_SR_WHY_USAGE), "low unknown CpuAccessFlags bit refused");
+            cpu.CpuAccessFlags = BC250_SR_CPU_ACCESS_READ;
+            cpu.Usage = 1u; /* IMMUTABLE */
+            check(is(Bc250SharedResourceRecordWhy(&cpu), BC250_SR_WHY_USAGE), "IMMUTABLE + CPU refused");
+        }
         m = record; m.BindFlags = BC250_SR_BIND_SHADER_RESOURCE | BC250_SR_BIND_RENDER_TARGET | BC250_SR_BIND_UNORDERED_ACCESS;
         check(is(match(m), BC250_SR_WHY_DESCRIPTION), "another bind");
         m = record; m.MipLevels = m.VkMipLevels = 8; check(is(match(m), BC250_SR_WHY_DESCRIPTION), "another mip count");
@@ -260,6 +279,8 @@ int main()
               "a buffer of another engine size and usage");
         b = buffer; b.Width = 1004;
         check(is(Bc250SharedResourceMatchWhy(&buffer, &b, 4096), BC250_SR_WHY_DESCRIPTION), "another ByteWidth");
+        b = buffer; b.CpuAccessFlags = BC250_SR_CPU_ACCESS_WRITE;
+        check(is(Bc250SharedResourceRecordWhy(&b), BC250_SR_WHY_USAGE), "buffer + CPU refused");
         check(is(Bc250SharedResourceMatchWhy(&buffer, &buffer, 512), BC250_SR_WHY_MEMORY), "a buffer above the allocation");
         // BD-503: explicit shared heap record (BC250_SHARED_RESOURCE_HEAP, S26R v2, CreatorApi D3D12).
         BC250_SHARED_RESOURCE heap{};
@@ -285,6 +306,8 @@ int main()
         check(is(Bc250SharedResourceMatchWhy(&heap, &hbad, 131072), BC250_SR_WHY_DESCRIPTION), "heap category mismatch");
         hbad = heap; hbad.MemorySize = heap.BufferSize - 4096;
         check(is(Bc250SharedResourceRecordWhy(&hbad), BC250_SR_WHY_MEMORY), "heap memory below BufferSize");
+        hbad = heap; hbad.CpuAccessFlags = BC250_SR_CPU_ACCESS_READ;
+        check(is(Bc250SharedResourceRecordWhy(&hbad), BC250_SR_WHY_USAGE), "heap + CPU refused");
         bc250_umd_alloc_private hblob{};
         unsigned long long hbytes = 0;
         check(Bc250SharedResourceAllocInit(&hblob, &heap) == 1 &&

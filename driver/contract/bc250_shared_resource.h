@@ -86,6 +86,9 @@ extern "C" {
 
 /* D3D11 wire numbers (d3d11.h). */
 #define BC250_SR_USAGE_DEFAULT            0u
+#define BC250_SR_CPU_ACCESS_WRITE         0x10000u
+#define BC250_SR_CPU_ACCESS_READ          0x20000u
+#define BC250_SR_CPU_ACCESS_MASK          (BC250_SR_CPU_ACCESS_WRITE | BC250_SR_CPU_ACCESS_READ)
 #define BC250_SR_BIND_VERTEX_BUFFER       0x1u
 #define BC250_SR_BIND_INDEX_BUFFER        0x2u
 #define BC250_SR_BIND_CONSTANT_BUFFER     0x4u
@@ -245,16 +248,18 @@ static __inline int Bc250SharedResourceWhyOk(const char *Why)
 }
 
 /* The D3D11 sharing rule for a description of this form. BC250_SR_WHY_OK when the description may be shared in
- * the ENGINE LAYOUT form. The shells refuse what this refuses. Excluded by D3D11: usage other than DEFAULT, CPU access,
- * multisampling, depth stencil, cube, RESOURCE_CLAMP. Excluded by this form: texture dimensions other than 2D (D3D11
- * shares Texture2D only), GENERATE_MIPS without both shader resource and render target binds. */
+ * the ENGINE LAYOUT form. The shells refuse what this refuses. Excluded by D3D11: usage other than DEFAULT,
+ * CPU access on buffers/heaps or unknown CPU access bits on Texture2D, multisampling, depth stencil, cube,
+ * RESOURCE_CLAMP. Excluded by this form: texture dimensions other than 2D (D3D11 shares Texture2D only),
+ * GENERATE_MIPS without both shader resource and render target binds. */
 static __inline const char *Bc250SharedResourceDescWhy(const BC250_SHARED_RESOURCE *R)
 {
     unsigned int edge, chain = 1;
     if (!R) return BC250_SR_WHY_ARGUMENTS;
-    if (R->Usage != BC250_SR_USAGE_DEFAULT || R->CpuAccessFlags) return BC250_SR_WHY_USAGE;
+    if (R->Usage != BC250_SR_USAGE_DEFAULT) return BC250_SR_WHY_USAGE;
     if (R->SampleCount != 1 || R->SampleQuality) return BC250_SR_WHY_SAMPLES;
     if (R->Dimension == BC250_SHARED_RESOURCE_BUFFER) {
+        if (R->CpuAccessFlags) return BC250_SR_WHY_USAGE;
         if (!R->Width || R->Height != 1) return BC250_SR_WHY_EXTENT;
         if (R->MipLevels != 1 || R->ArraySize != 1) return BC250_SR_WHY_SUBRESOURCES;
         if (R->Format) return BC250_SR_WHY_FORMAT;
@@ -267,6 +272,7 @@ static __inline const char *Bc250SharedResourceDescWhy(const BC250_SHARED_RESOUR
         return BC250_SR_WHY_OK;
     }
     if (R->Dimension == BC250_SHARED_RESOURCE_HEAP) {
+        if (R->CpuAccessFlags) return BC250_SR_WHY_USAGE;
         if (R->Width || R->Height != 1) return BC250_SR_WHY_EXTENT;
         if (R->MipLevels != 1 || R->ArraySize != 1) return BC250_SR_WHY_SUBRESOURCES;
         if (R->Format) return BC250_SR_WHY_FORMAT;
@@ -276,6 +282,7 @@ static __inline const char *Bc250SharedResourceDescWhy(const BC250_SHARED_RESOUR
         return BC250_SR_WHY_OK;
     }
     if (R->Dimension != BC250_SHARED_RESOURCE_TEXTURE2D) return BC250_SR_WHY_DIMENSION;
+    if (R->CpuAccessFlags & ~BC250_SR_CPU_ACCESS_MASK) return BC250_SR_WHY_USAGE;
     if (!R->Width || !R->Height || R->Width > BC250_SR_MAX_EDGE || R->Height > BC250_SR_MAX_EDGE)
         return BC250_SR_WHY_EXTENT;
     for (edge = R->Width > R->Height ? R->Width : R->Height; edge > 1; edge >>= 1) ++chain;

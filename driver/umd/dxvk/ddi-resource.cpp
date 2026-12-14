@@ -324,7 +324,7 @@ void set_layout_from_shared_record(DdiResource &s,const BC250_SHARED_RESOURCE &r
         s.array_size=record.ArraySize ? record.ArraySize : 1u;
     }
     s.usage=static_cast<D3D11_USAGE>(record.Usage);
-    s.cpu_access=0;
+    s.cpu_access=record.CpuAccessFlags;
     s.texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
 }
 }

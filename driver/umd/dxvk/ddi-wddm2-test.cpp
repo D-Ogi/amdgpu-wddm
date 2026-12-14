@@ -1340,7 +1340,7 @@ void map_default_texture_ddi() {
     CHECK(convert_resource(arg,rd,true)==DXGI_DDI_ERR_UNSUPPORTED);
     arg.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
     CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_UNDEFINED);
-    // Shared engine_layout path validates TextureLayout on WDDM 2.0+.
+    // Shared engine_layout path validates TextureLayout and CPU access on WDDM 2.0+.
     {
         auto shared=arg;
         shared.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED;
@@ -1354,6 +1354,28 @@ void map_default_texture_ddi() {
               !std::strcmp(why,BC250_SR_WHY_MISC));
         shared.TextureLayout=D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE;
         CHECK(convert_engine_resource(shared,ed,cd,&why,true)==DXGI_DDI_ERR_UNSUPPORTED);
+        // Single-mip single-array DEFAULT shared + CPU-accessible UNDEFINED, ROW_MAJOR, and NV12 route through S26R.
+        shared.MipLevels=1; shared.ArraySize=1; shared.pMipInfoList=&mipsShared[0];
+        shared.Usage=D3D10_DDI_USAGE_DEFAULT;
+        shared.MapFlags=D3D10_DDI_CPU_ACCESS_READ|D3D10_DDI_CPU_ACCESS_WRITE;
+        shared.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
+        CHECK(engine_layout_resource(shared) && convert_engine_resource(shared,ed,cd,&why,true)==S_OK &&
+              !ed.buffer && ed.texture.CPUAccessFlags==(D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE) &&
+              ed.texture.TextureLayout==D3D11_TEXTURE_LAYOUT_UNDEFINED);
+        shared.TextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
+        CHECK(engine_layout_resource(shared) && convert_engine_resource(shared,ed,cd,&why,true)==S_OK &&
+              !ed.buffer && ed.texture.TextureLayout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR &&
+              ed.texture.CPUAccessFlags==(D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE));
+        // Shared CPU-accessible NV12 routes to S26R (not LB7A).
+        auto sharedNv12=shared;
+        sharedNv12.Format=DXGI_FORMAT_NV12; sharedNv12.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE;
+        sharedNv12.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
+        CHECK(engine_layout_resource(sharedNv12) && convert_engine_resource(sharedNv12,ed,cd,&why,true)==S_OK &&
+              ed.texture.Format==DXGI_FORMAT_NV12 &&
+              ed.texture.CPUAccessFlags==(D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE));
+        // Negative: IMMUTABLE + CPU refused.
+        auto immCpu=shared; immCpu.Usage=D3D10_DDI_USAGE_IMMUTABLE; immCpu.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
+        CHECK(engine_layout_resource(immCpu) && FAILED(convert_engine_resource(immCpu,ed,cd,&why,true)));
     }
     // 3D texture honors TextureLayout validation on WDDM 2.0 too.
     D3D10DDI_MIPINFO mip3d{16,8,4,16,8,4};

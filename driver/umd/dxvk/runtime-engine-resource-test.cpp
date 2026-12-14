@@ -36,8 +36,16 @@ void VKAPI_CALL image_destroy(VkDevice,VkImage image,const VkAllocationCallbacks
     ++imageDestroys; check(image==(VkImage)(uintptr_t(0x20)),"destroy names the image");
 }
 // A LINEAR layout: layers of 32 KiB, mips inside a layer one after another. layoutSalt moves one mip of one layer,
-// as a driver of another version could.
+// as a driver of another version could. For NV12 (2-plane), plane 0 and plane 1 report distinct offsets/pitches.
 void VKAPI_CALL image_layout(VkDevice,VkImage,const VkImageSubresource *sub,VkSubresourceLayout *out) {
+    if (sub->aspectMask==VK_IMAGE_ASPECT_PLANE_0_BIT) {
+        *out={UINT64(sub->arrayLayer)*65536u+UINT64(sub->mipLevel)*16384u,16384u,256u,65536u,0};
+        return;
+    }
+    if (sub->aspectMask==VK_IMAGE_ASPECT_PLANE_1_BIT) {
+        *out={UINT64(sub->arrayLayer)*65536u+32768u+UINT64(sub->mipLevel)*8192u+layoutSalt,8192u,256u,65536u,0};
+        return;
+    }
     check(sub->aspectMask==VK_IMAGE_ASPECT_COLOR_BIT,"color aspect");
     const UINT64 pitch=256u>>sub->mipLevel;
     *out={UINT64(sub->arrayLayer)*32768u+UINT64(sub->mipLevel)*8192u+(sub->mipLevel==2 && sub->arrayLayer==1 ? layoutSalt : 0),
@@ -147,7 +155,11 @@ int main() {
     BC250_SHARED_RESOURCE r{};
     check(Bc250SharedResourceWhyOk(engine_resource_desc_why(texture,r)),"a mip chain array is shareable");
     auto refused=[&](EngineResourceDesc d,const char *want) { BC250_SHARED_RESOURCE x{}; return is(engine_resource_desc_why(d,x),want); };
-    { auto d=texture; d.texture.CPUAccessFlags=D3D11_CPU_ACCESS_READ; check(refused(d,BC250_SR_WHY_USAGE),"CPU access"); }
+    { auto d=texture; d.texture.CPUAccessFlags=D3D11_CPU_ACCESS_READ; check(Bc250SharedResourceWhyOk(engine_resource_desc_why(d,r)) && r.CpuAccessFlags==D3D11_CPU_ACCESS_READ,"DEFAULT texture CPU READ"); }
+    { auto d=texture; d.texture.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE; check(Bc250SharedResourceWhyOk(engine_resource_desc_why(d,r)) && r.CpuAccessFlags==D3D11_CPU_ACCESS_WRITE,"DEFAULT texture CPU WRITE"); }
+    { auto d=texture; d.texture.CPUAccessFlags=D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE; check(Bc250SharedResourceWhyOk(engine_resource_desc_why(d,r)),"DEFAULT texture CPU READ|WRITE"); }
+    { auto d=texture; d.texture.CPUAccessFlags=0x40000u; check(refused(d,BC250_SR_WHY_USAGE),"unknown CPU access bit"); }
+    { auto d=texture; d.texture.Usage=D3D11_USAGE_IMMUTABLE; d.texture.CPUAccessFlags=D3D11_CPU_ACCESS_READ; check(refused(d,BC250_SR_WHY_USAGE),"IMMUTABLE + CPU"); }
     { auto d=texture; d.texture.Usage=D3D11_USAGE_DYNAMIC; check(refused(d,BC250_SR_WHY_USAGE),"DYNAMIC"); }
     { auto d=texture; d.texture.SampleDesc={4,0}; check(refused(d,BC250_SR_WHY_SAMPLES),"MSAA"); }
     { auto d=texture; d.texture.BindFlags|=D3D11_BIND_DEPTH_STENCIL; check(refused(d,BC250_SR_WHY_BIND),"depth stencil"); }
@@ -157,7 +169,15 @@ int main() {
     { auto d=texture; d.texture.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS; d.texture.BindFlags=D3D11_BIND_SHADER_RESOURCE;
       check(refused(d,BC250_SR_WHY_MISC),"GENERATE_MIPS without RT"); }
     { auto d=texture; d.texture.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS; check(Bc250SharedResourceWhyOk(engine_resource_desc_why(d,r)),"GENERATE_MIPS with SRV+RT"); }
-    { auto d=texture; d.texture.TextureLayout=D3D11_TEXTURE_LAYOUT_ROW_MAJOR; check(refused(d,BC250_SR_WHY_MISC),"a texture layout"); }
+    { auto d=texture; d.texture.TextureLayout=D3D11_TEXTURE_LAYOUT_ROW_MAJOR; check(refused(d,BC250_SR_WHY_MISC),"ROW_MAJOR with mips/array refused"); }
+    { auto d=texture; d.texture.MipLevels=1; d.texture.ArraySize=1; d.texture.TextureLayout=D3D11_TEXTURE_LAYOUT_ROW_MAJOR;
+      d.texture.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE|D3D11_CPU_ACCESS_READ;
+      check(Bc250SharedResourceWhyOk(engine_resource_desc_why(d,r)),"single-mip single-array ROW_MAJOR + CPU"); }
+    { auto d=texture; d.texture.MipLevels=1; d.texture.ArraySize=1; d.texture.TextureLayout=D3D11_TEXTURE_LAYOUT_ROW_MAJOR;
+      d.texture.Format=DXGI_FORMAT_D32_FLOAT;
+      check(refused(d,BC250_SR_WHY_MISC),"ROW_MAJOR depth format refused"); }
+    { auto d=texture; d.texture.MipLevels=1; d.texture.ArraySize=1; d.texture.TextureLayout=D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE;
+      check(refused(d,BC250_SR_WHY_MISC),"64K_STANDARD_SWIZZLE refused"); }
     { auto d=texture; d.texture.MipLevels=8; check(refused(d,BC250_SR_WHY_SUBRESOURCES),"more mips than the chain"); }
     { auto d=texture; d.texture.Format=DXGI_FORMAT_UNKNOWN; check(refused(d,BC250_SR_WHY_FORMAT),"no format"); }
     EngineResourceDesc buffer{}; buffer.buffer=true;
@@ -285,12 +305,40 @@ int main() {
       check(match_engine_resource(runtime,device,dispatch,x,allocBytes,o,&why)==E_INVALIDARG && is(why,BC250_SR_WHY_MAGIC) &&
             imageCreates==created,"an E26R record is not this form"); }
 
+    // Planar NV12 (VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) prepares and hashes PLANE_0 + PLANE_1 cleanly,
+    // while other planar formats stay refused.
+    {
+        EngineResourceDesc nv12{};
+        nv12.texture={64,32,1,1,DXGI_FORMAT_NV12,{1,0},D3D11_USAGE_DEFAULT,
+            D3D11_BIND_SHADER_RESOURCE,D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE,0,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+        RuntimeEngineResource nv12Res{};
+        describedFormat=VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+        check(prepare_engine_resource(runtime,device,dispatch,nv12,nv12Res,&why)==S_OK && Bc250SharedResourceWhyOk(why),
+              "NV12 CPU-accessible prepares");
+        UINT64 nvHash=BC250_SR_FNV_BASIS;
+        nvHash=Bc250SharedResourceLayoutAdd(nvHash,0,256,65536,0);
+        nvHash=Bc250SharedResourceLayoutAdd(nvHash,32768,256,65536,0);
+        check(nv12Res.record.VkFormat==UINT(VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) &&
+              nv12Res.record.CpuAccessFlags==(D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE) &&
+              nv12Res.record.LayoutHash==nvHash,"NV12 plane0+plane1 LayoutHash");
+        RuntimeEngineResource nv12Open{};
+        check(match_engine_resource(runtime,device,dispatch,nv12Res.record,allocBytes,nv12Open,&why)==S_OK,
+              "NV12 opener matches");
+        destroy_engine_resource(device,dispatch,nv12Open);
+        layoutSalt=64;
+        check(match_engine_resource(runtime,device,dispatch,nv12Res.record,allocBytes,nv12Open,&why)==E_INVALIDARG &&
+              is(why,BC250_SR_WHY_LAYOUT),"NV12 plane1 offset change mismatches");
+        layoutSalt=0;
+        destroy_engine_resource(device,dispatch,nv12Res);
+        describedFormat=VK_FORMAT_R8G8B8A8_UNORM;
+    }
+
     // Refusals of the creator, each before an image exists or with the image destroyed.
     {
         RuntimeEngineResource x{}; const unsigned created=imageCreates;
-        describedFormat=VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+        describedFormat=VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
         check(prepare_engine_resource(runtime,device,dispatch,texture,x,&why)==E_NOTIMPL && is(why,"planar format") &&
-              imageCreates==created,"planar");
+              imageCreates==created,"other planar format refused");
         describedFormat=VK_FORMAT_R8G8B8A8_UNORM;
         linearSupported=false;
         check(prepare_engine_resource(runtime,device,dispatch,texture,x,&why)==E_NOTIMPL &&
