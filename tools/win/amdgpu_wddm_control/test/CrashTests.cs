@@ -17,7 +17,7 @@ static partial class UnitTests
     static void CrashTests(string root)
     {
         // Below the build's own temporary directory: no test run writes into a real profile.
-        Crash.DirectoryForTests = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "crash-" + Guid.NewGuid().ToString("N"));
+        Crash.DirectoryForTests = NewTempDir("crash-");
         var utc = new DateTime(2026, 10, 14, 6, 30, 43, DateTimeKind.Utc);
         var record = Crash.Record("map cell click", new InvalidOperationException("the control is disposed"), utc, "0.7.0.0");
         Check(record.Contains("2026-10-14T06:30:43Z") && record.Contains("map cell click") && record.Contains("0.7.0.0") &&

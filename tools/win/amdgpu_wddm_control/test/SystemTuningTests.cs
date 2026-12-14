@@ -96,6 +96,7 @@ static partial class UnitTests
         Check(!string.IsNullOrEmpty(path), "system tuning: Core-emitted fake fixtures supplied by the build");
         if (!string.IsNullOrEmpty(path))
         {
+            path = ExtendedPath(path);
             var machine = SystemTuning.Parse(File.ReadAllText(Path.Combine(path, "list-machine.json")));
             var user = SystemTuning.Parse(File.ReadAllText(Path.Combine(path, "list-user.json")), "User");
             Check(machine.Ok && machine.Items.Count == 12 && machine.Items.Count(x => x.Recommended) == 5,

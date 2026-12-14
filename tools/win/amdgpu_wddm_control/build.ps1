@@ -142,8 +142,10 @@ $env:AMDGPU_WDDM_SYSTEM_TUNING_FIXTURES = Join-Path $obj 'system-tuning-fixtures
 & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass `
     -File (Join-Path $repo 'tools\win\system-tuning\test-system-tuning.ps1') -Out $env:AMDGPU_WDDM_SYSTEM_TUNING_FIXTURES
 if ($LASTEXITCODE -ne 0) { throw 'system tuning fake-system tests failed' }
+# The unit tests compile the app's AssemblyInfo.cs, so they run under the same runtime rules as the app. The .NET
+# Framework 4.8 path rules let the tests use their paths below $Out in the extended-length form (test\TestPaths.cs).
 & $csc /nologo /noconfig /nostdlib+ @refs /target:exe /platform:x64 /warnaserror+ /langversion:7.3 /deterministic+ `
-    /define:AMDGPU_WDDM_LAB_FLAVOUR "/out:$obj\unit-tests.exe" @pure (Get-ChildItem "$here\test\*.cs").FullName
+    /define:AMDGPU_WDDM_LAB_FLAVOUR "/out:$obj\unit-tests.exe" @pure "$here\src\AssemblyInfo.cs" (Get-ChildItem "$here\test\*.cs").FullName
 if ($LASTEXITCODE -ne 0) { throw "unit test compile failed ($LASTEXITCODE)" }
 $unitArgs = @($repo) + @(if ($StartConfirmCore) { (Resolve-Path $StartConfirmCore).Path })
 & "$obj\unit-tests.exe" @unitArgs | ForEach-Object { Write-Host "  $_" }

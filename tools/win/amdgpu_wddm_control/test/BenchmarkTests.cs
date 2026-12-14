@@ -473,7 +473,7 @@ static partial class UnitTests
         Equal(PassOutcome.Cancelled, kept[0].Pass(RtApi.Query).Outcome, "benchmark: the sound run keeps its reasons");
 
         // The file itself, in a directory of this test's own.
-        var dir = Path.Combine(Path.GetTempPath(), "amdgpu-wddm-bench-test-" + Guid.NewGuid().ToString("N"));
+        var dir = NewTempDir("amdgpu-wddm-bench-test-");
         var over = Environment.GetEnvironmentVariable("AMDGPU_WDDM_CONTROL_STATE");
         try
         {
