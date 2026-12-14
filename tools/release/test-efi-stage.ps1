@@ -1045,6 +1045,14 @@ try {
                     refused = ($null -ne $res -and -not $res.ok) }
             })
         }
+        # The block sets script variables that efi-stage.ps1 reads too ($script:DryRunMode): the later sections get the
+        # values back.
+        $p2Names = @('DryRunMode', 'EfiStageSelected', 'SecureBoot', 'EfiStageProbeEspRoot', 'EfiStagePayload')
+        $p2Saved = @{}
+        foreach ($nm in $p2Names) {
+            $sv = Get-Variable -Name $nm -Scope Script -ErrorAction SilentlyContinue
+            if ($null -ne $sv) { $p2Saved[$nm] = $sv.Value }
+        }
         foreach ($case in @(
                 @{ mode = 'refuse'; dry = $false; want = 'simulated refusal' },
                 @{ mode = 'throw'; dry = $false; want = 'simulated EfiStage.cs failure' },
@@ -1054,6 +1062,10 @@ try {
             Check ($null -eq $p2.thrown -and @($p2.calls).Count -eq 1 -and [bool]@($p2.calls)[0] -eq $case.dry -and @($p2.warnings).Count -eq 1 `
                 -and $p2Warn.Count -eq 1 -and $p2.kept -and $p2.refused) `
                 "phase 2, EFI step $($case.mode)$(if ($case.dry) { ' (dry run)' }): one warning, the recorded EFI stage kept, no exception (thrown: $($p2.thrown); warnings: $(@($p2.warnings) -join ' | '))"
+        }
+        foreach ($nm in $p2Names) {
+            if ($p2Saved.ContainsKey($nm)) { Set-Variable -Name $nm -Scope Script -Value $p2Saved[$nm] }
+            else { Remove-Variable -Name $nm -Scope Script -ErrorAction SilentlyContinue }
         }
     }
 
