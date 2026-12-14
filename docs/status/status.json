@@ -3557,7 +3557,7 @@
       {
        "name": "pfnCheckFormatSupport",
        "function": "check_format_support",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2677",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2706",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -3569,7 +3569,7 @@
       {
        "name": "pfnCheckMultisampleQualityLevels",
        "function": "check_multisample_quality_levels",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2613",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2642",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4243,7 +4243,7 @@
       {
        "name": "pfnMapHeap",
        "function": "map_heap",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2164",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2192",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4255,7 +4255,7 @@
       {
        "name": "pfnUnmapHeap",
        "function": "unmap_heap",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2178",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2206",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4327,7 +4327,7 @@
       {
        "name": "pfnCalcPrivateOpenedHeapAndResourceSizes",
        "function": "calc_opened_heap_and_resource",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1360",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:1362",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4400,7 +4400,7 @@
       {
        "name": "pfnDestroyQueryHeap",
        "function": "destroy_query_heap",
-       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:73",
+       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:86",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4448,7 +4448,7 @@
       {
        "name": "pfnCheckResourceVirtualAddress",
        "function": "check_resource_virtual_address",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2186",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2214",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4460,7 +4460,7 @@
       {
        "name": "pfnCheckResourceAllocationInfo",
        "function": "check_resource_allocation_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2283",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2312",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4472,7 +4472,7 @@
       {
        "name": "pfnCheckSubresourceInfo",
        "function": "check_subresource_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2367",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2396",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4484,7 +4484,7 @@
       {
        "name": "pfnCheckExistingResourceAllocationInfo",
        "function": "check_existing_resource_allocation_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2430",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2459",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4568,7 +4568,7 @@
       {
        "name": "pfnCheckResourceAllocationHandle",
        "function": "check_resource_allocation_handle",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2634",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2663",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -5493,7 +5493,7 @@
       {
        "name": "pfnDiscardResource",
        "function": "discard_resource",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3814",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3869",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5505,7 +5505,7 @@
       {
        "name": "pfnCopyTextureRegion",
        "function": "copy_texture_region",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3705",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3760",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5517,7 +5517,7 @@
       {
        "name": "pfnResourceCopy",
        "function": "resource_copy",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3777",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3832",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5541,7 +5541,7 @@
       {
        "name": "pfnCopyBufferRegion",
        "function": "copy_buffer_region",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2714",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2743",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5589,7 +5589,7 @@
       {
        "name": "pfnResourceBarrier",
        "function": "resource_barrier",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3861",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3970",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5625,7 +5625,7 @@
       {
        "name": "pfnBeginQuery",
        "function": "begin_query",
-       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:98",
+       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:111",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5637,7 +5637,7 @@
       {
        "name": "pfnEndQuery",
        "function": "end_query",
-       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:107",
+       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:120",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5649,7 +5649,7 @@
       {
        "name": "pfnResolveQueryData",
        "function": "resolve_query_data",
-       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:116",
+       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:129",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5996,10 +5996,10 @@
       },
       {
        "name": "pfnAtomicCopyBufferRegion",
-       "function": "FailSafe",
-       "done": false,
-       "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:898",
+       "function": "atomic_copy_buffer_region",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2760",
+       "done": true,
+       "reason": "does work",
        "applicability": {
         "class": "applicable",
         "reason": "AtomicCopyBufferUINT and AtomicCopyBufferUINT64 of the command list.",
@@ -6203,7 +6203,7 @@
       {
        "name": "pfnBarrier",
        "function": "barrier",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4411",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4532",
        "done": true,
        "reason": "forwards to barrier_of: does work",
        "applicability": {
@@ -6525,15 +6525,15 @@
     }
    ],
    "summary": {
-    "done": 191,
+    "done": 192,
     "total": 215,
     "partial": 9,
-    "percent": 88.84,
+    "percent": 89.3,
     "applicable": {
-     "done": 188,
+     "done": 189,
      "total": 200,
      "partial": 8,
-     "percent": 94.0
+     "percent": 94.5
     },
     "classes": {
      "applicable": 200,

@@ -6,29 +6,29 @@ Required slots cover what this driver must implement for its declared feature se
 
 | Layer | Required coverage | Remaining | Raw WDK total | Scope |
 |---|---:|---:|---:|---|
-| Direct3D 12 UMD | **94.0%** (188 / 200) | 12 slots | 88.8% (191 / 215) | DDI build 0122 (WDK 10.0.28000) |
+| Direct3D 12 UMD | **94.5%** (189 / 200) | 11 slots | 89.3% (192 / 215) | DDI build 0122 (WDK 10.0.28000) |
 | Kernel-mode WDDM | **80.5%** (62 / 77) | 15 slots | 46.9% (69 / 147) | Up to WDDM 2.9 (WDK 10.0.26100) |
 
 ## Direct3D 12 user-mode DDI
 
-<img src="d3d12-ddi-summary.svg" width="860" alt="Direct3D 12 user-mode DDI coverage: 188 of 200 required slots (94.0%)">
+<img src="d3d12-ddi-summary.svg" width="860" alt="Direct3D 12 user-mode DDI coverage: 189 of 200 required slots (94.5%)">
 
 <details>
-<summary>Remaining required slots (12 across 4 subsystems)</summary>
+<summary>Remaining required slots (11 across 4 subsystems)</summary>
 
 - **Extended features (4):** `pfnGetSupportedExtendedFeatures`, `pfnGetSupportedExtendedFeatureVersions`, `pfnEnableExtendedFeature`, `pfnSetExtendedFeatureCallbacks`
 - **Extended features 0096 (4):** `pfnGetSupportedExtendedFeatures`, `pfnGetSupportedExtendedFeatureVersions`, `pfnEnableExtendedFeature`, `pfnSetExtendedFeatureCallbacks`
-- **Command list (3):** `pfnBlt`, `pfnSetMarker`, `pfnAtomicCopyBufferRegion`
+- **Command list (2):** `pfnBlt`, `pfnSetMarker`
 - **Adapter (1):** `pfnGetOptionalDDITables`
 
 </details>
 
 <details>
-<summary>Full WDK treemap and table details (191 / 215 raw slots)</summary>
+<summary>Full WDK treemap and table details (192 / 215 raw slots)</summary>
 
 <img src="d3d12-ddi.svg" width="860" alt="Treemap of the D3D12 user-mode DDI slots">
 
-Tables at DDI build 0122: `D3D12DDI_ADAPTERFUNCS`, `D3D12DDI_DEVICE_FUNCS_CORE_0088`, `D3D12DDI_COMMAND_LIST_FUNCS_3D_0092`, `D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001`, `D3D12DDI_RENDER_PASS_FUNCS_0053`, `D3D12DDI_EXTENDED_FEATURES_FUNCS_0021`, `D3D12DDI_EXTENDED_FEATURES_FUNCS_0096` (graphics command-list table). 9 missing slots hold a fail-safe entry of `engine-ddi`. Classes of the 215 slots: 200 applicable, 14 optional and 1 not applicable.
+Tables at DDI build 0122: `D3D12DDI_ADAPTERFUNCS`, `D3D12DDI_DEVICE_FUNCS_CORE_0088`, `D3D12DDI_COMMAND_LIST_FUNCS_3D_0092`, `D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001`, `D3D12DDI_RENDER_PASS_FUNCS_0053`, `D3D12DDI_EXTENDED_FEATURES_FUNCS_0021`, `D3D12DDI_EXTENDED_FEATURES_FUNCS_0096` (graphics command-list table). 8 missing slots hold a fail-safe entry of `engine-ddi`. Classes of the 215 slots: 200 applicable, 14 optional and 1 not applicable.
 
 </details>
 

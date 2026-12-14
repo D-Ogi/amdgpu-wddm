@@ -34,8 +34,8 @@ Sony or Microsoft.
 
 <a href="docs/status/README.md"><img src="docs/status/badge-kmd-ddi.svg" alt="kernel-mode DDI: 46.94%">
 <img src="docs/status/badge-kmd-ddi-applicable.svg" alt="kernel-mode DDI, applicable to this driver: 80.52%">
-<img src="docs/status/badge-d3d12-ddi.svg" alt="D3D12 DDI: 88.84%">
-<img src="docs/status/badge-d3d12-ddi-applicable.svg" alt="D3D12 DDI, applicable to this driver: 94.00%"></a>
+<img src="docs/status/badge-d3d12-ddi.svg" alt="D3D12 DDI: 89.30%">
+<img src="docs/status/badge-d3d12-ddi-applicable.svg" alt="D3D12 DDI, applicable to this driver: 94.50%"></a>
 
 <!-- /status-map -->
 
