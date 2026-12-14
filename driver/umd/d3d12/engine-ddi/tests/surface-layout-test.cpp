@@ -145,15 +145,17 @@ int main() {
 
     SurfaceLayoutTable table;
     check(table.build(eqs, 7), "build succeeds on mixed valid, duplicate and rejected equations");
-    check(table.layout_count() == 3 && table.swizzle_count() == 3 && table.raw_equation_count() == 7,
-          "table has 3 unique layouts (2 tiled + 1 LINEAR), got %u/%u", table.layout_count(), table.swizzle_count());
+    // 3 unique patterns (2D tiled 0, 3D thick 1, LINEAR 2); 3 1-plane layouts + 2 2D pairs (0,2) and (2,0) = 5 layouts.
+    check(table.layout_count() == 5 && table.swizzle_count() == 3 && table.raw_equation_count() == 7,
+          "table has 5 layouts (3 single + 2 planar 2D pairs) and 3 unique patterns, got %u/%u",
+          table.layout_count(), table.swizzle_count());
     check(table.has_layout(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0) &&
-              table.has_layout(static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + 2)) &&
-              !table.has_layout(static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + 3)) &&
+              table.has_layout(static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + 4)) &&
+              !table.has_layout(static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + 5)) &&
               !table.has_layout(D3D12DDI_TL_UNDEFINED) && !table.has_layout(D3D12DDI_TL_ROW_MAJOR),
-          "has_layout admits exactly 0x100..0x102");
+          "has_layout admits exactly 0x100..0x104");
 
-    // 3. fill_layout_patterns returns 18 valid swizzle pattern IDs per layout
+    // 3. fill_layout_patterns returns 18 valid swizzle pattern IDs per layout (1-plane 0..2, 2-plane 3..4)
     {
         D3D12DDI_SWIZZLE_PATTERN pats[18]{};
         bool all_ok = true;
@@ -163,8 +165,14 @@ int main() {
             for (const auto p : pats)
                 if (p != expected) all_ok = false;
         }
-        check(all_ok && !table.fill_layout_patterns(3, pats),
-              "fill_layout_patterns fills all 18 entries with D3D12DDI_SP_DEVICE_DEPENDENT_0 + i and rejects >= count");
+        // Layout 3 = (0, 2): plane 0 slots 0..5 -> 0x100, plane 1/2 slots 6..17 -> 0x102.
+        if (!table.fill_layout_patterns(3, pats)) all_ok = false;
+        for (uint32_t j = 0; j < 6; ++j)
+            if (pats[j] != D3D12DDI_SP_DEVICE_DEPENDENT_0) all_ok = false;
+        for (uint32_t j = 6; j < 18; ++j)
+            if (pats[j] != static_cast<D3D12DDI_SWIZZLE_PATTERN>(D3D12DDI_SP_DEVICE_DEPENDENT_0 + 2)) all_ok = false;
+        check(all_ok && !table.fill_layout_patterns(5, pats),
+              "fill_layout_patterns fills 1-plane and 2-plane plane-major slots and rejects >= count");
     }
 
     // 4. resolve_layout: duplicate equations map to the same layout; rejected equations and non-zero TileSwizzle fail
@@ -341,6 +349,102 @@ int main() {
             check(got == expected, "SimpleSwizzle matches LINEAR 2D array (%llx vs %llx)",
                   static_cast<unsigned long long>(got), static_cast<unsigned long long>(expected));
         }
+    }
+
+    // 7. Planar 2-plane (NV12/P010/P016) and 3-plane YUV layout resolution and per-plane CheckSubresourceInfo.
+    {
+        // Two distinct 2D 64KB equations (e.g. 1B Y plane and 2B UV plane).
+        BC250_VKD3D_SURFACE_EQUATION eq_y = gfx1013_64kb_r_x_4b();
+        BC250_VKD3D_SURFACE_EQUATION eq_uv = gfx1013_64kb_r_x_4b();
+        eq_uv.Terms[0][7] = {1, 1, 3, 0};
+        eq_uv.Terms[0][12] = {1, 0, 4, 0};
+        BC250_VKD3D_SURFACE_EQUATION planar_eqs[2] = {eq_y, eq_uv};
+
+        SurfaceLayoutTable ptab;
+        check(ptab.build(planar_eqs, 2) && ptab.swizzle_count() == 3 && ptab.layout_count() == 9,
+              "planar table: 3 patterns (Y, UV, LINEAR) -> 9 layouts (3 single + 6 pairs), got %u/%u",
+              ptab.layout_count(), ptab.swizzle_count());
+
+        BC250_VKD3D_IMAGE_SURFACE planes[2]{};
+        for (int p = 0; p < 2; ++p) {
+            planes[p].Size = sizeof(planes[p]);
+            planes[p].Revision = BC250_VKD3D_SURFACE_REVISION;
+            planes[p].SwizzleMode = 25;
+            planes[p].ResourceType = 1;
+            planes[p].ElementBytes = p == 0 ? 1u : 2u;
+            planes[p].EquationIndex = static_cast<uint32_t>(p);
+            planes[p].BlockWidth = p == 0 ? 256u : 256u;
+            planes[p].BlockHeight = p == 0 ? 256u : 128u;
+            planes[p].BlockSlices = 1;
+            planes[p].FirstMipInTail = 1;
+            planes[p].LevelCount = 1;
+            planes[p].SliceCount = 2;
+            planes[p].SliceSize = 0x20000;
+            planes[p].SurfaceOffset = p == 0 ? 0ull : 0x40000ull;
+            planes[p].Levels[0].MacroBlockOffset = 0;
+            planes[p].Levels[0].Pitch = 512;
+            planes[p].Levels[0].Height = p == 0 ? 256u : 128u;
+            planes[p].Levels[0].Depth = 1;
+        }
+        D3D12DDI_TEXTURE_LAYOUT resolved = D3D12DDI_TL_UNDEFINED;
+        uint8_t transitions[2]{};
+        check(ptab.resolve_planes_layout(planes, 2, &resolved, transitions) &&
+                  resolved >= static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + 3) &&
+                  transitions[0] == 1 && transitions[1] == UINT8_MAX,
+              "planar 2-plane (Y, UV) resolves to pair layout 0x%x with PlaneSliceSwizzleTransition={1,255}",
+              static_cast<unsigned>(resolved));
+
+        // Verify 1060 pattern table for the resolved pair layout maps slot 0..5 -> 0x100, slot 6..17 -> 0x101.
+        D3D12DDI_SWIZZLE_PATTERN slot_pats[18]{};
+        const uint32_t pair_idx = static_cast<uint32_t>(resolved) - static_cast<uint32_t>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0);
+        bool slots_ok = ptab.fill_layout_patterns(pair_idx, slot_pats);
+        for (uint32_t i = 0; i < 6; ++i)
+            if (slot_pats[i] != D3D12DDI_SP_DEVICE_DEPENDENT_0) slots_ok = false;
+        for (uint32_t i = 6; i < 18; ++i)
+            if (slot_pats[i] != static_cast<D3D12DDI_SWIZZLE_PATTERN>(D3D12DDI_SP_DEVICE_DEPENDENT_0 + 1)) slots_ok = false;
+        check(slots_ok, "planar pair layout 0x%x maps plane 0 -> pat 0 and plane 1 -> pat 1",
+              static_cast<unsigned>(resolved));
+
+        // Subresource indexing: per_plane = 1 mip * 2 slices = 2.
+        // sub 0 -> plane 0 slice 0 (Offset 0); sub 1 -> plane 0 slice 1 (Offset 0x20000);
+        // sub 2 -> plane 1 slice 0 (Offset 0x40000); sub 3 -> plane 1 slice 1 (Offset 0x60000); sub 4 -> OOB.
+        D3D12DDI_SUBRESOURCE_INFO s0{}, s2{}, s3{}, soob{};
+        bool oob = false;
+        check(ptab.planes_subresource_info(planes, 2, 0, &s0, &oob) && !oob &&
+                  s0.Offset == 0 && s0.RowStride == 2ull * 65536ull && s0.DepthPreSwizzleOffset == 0,
+              "planar subresource 0 (plane 0 slice 0) offset=0x%llx row=%llu",
+              static_cast<unsigned long long>(s0.Offset), static_cast<unsigned long long>(s0.RowStride));
+        check(ptab.planes_subresource_info(planes, 2, 2, &s2, &oob) && !oob &&
+                  s2.Offset == 0x40000ull && s2.RowStride == 2ull * 65536ull && s2.DepthPreSwizzleOffset == 0,
+              "planar subresource 2 (plane 1 slice 0) includes SurfaceOffset 0x%llx",
+              static_cast<unsigned long long>(s2.Offset));
+        check(ptab.planes_subresource_info(planes, 2, 3, &s3, &oob) && !oob &&
+                  s3.Offset == 0x60000ull && s3.RowStride == 2ull * 65536ull && s3.DepthPreSwizzleOffset == 1,
+              "planar subresource 3 (plane 1 slice 1) includes SurfaceOffset + SliceSize 0x%llx",
+              static_cast<unsigned long long>(s3.Offset));
+        check(!ptab.planes_subresource_info(planes, 2, 4, &soob, &oob) && oob,
+              "planar subresource 4 (out of range for 2 planes * 2 slices) flags OOB");
+
+        // Same-pattern 2-plane (e.g. both LINEAR) reuses 1-plane layout with transitions {255, 255}.
+        BC250_VKD3D_IMAGE_SURFACE lin2[2]{};
+        for (int p = 0; p < 2; ++p) {
+            lin2[p].Size = sizeof(lin2[p]);
+            lin2[p].Revision = BC250_VKD3D_SURFACE_REVISION;
+            lin2[p].SwizzleMode = 0;
+            lin2[p].ResourceType = 1;
+            lin2[p].ElementBytes = p == 0 ? 1u : 2u;
+            lin2[p].EquationIndex = BC250_VKD3D_SURFACE_NO_EQUATION;
+            lin2[p].LevelCount = 1;
+            lin2[p].SliceCount = 1;
+            lin2[p].SurfaceOffset = p == 0 ? 0ull : 0x10000ull;
+            lin2[p].Levels[0].Pitch = 256;
+            lin2[p].Levels[0].Height = p == 0 ? 256u : 128u;
+            lin2[p].Levels[0].Depth = 1;
+        }
+        check(ptab.resolve_planes_layout(lin2, 2, &resolved, transitions) &&
+                  resolved == static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + ptab.linear_layout()) &&
+                  transitions[0] == UINT8_MAX && transitions[1] == UINT8_MAX,
+              "same-pattern 2-plane LINEAR reuses single-plane LINEAR layout with transitions {255,255}");
     }
 
     std::printf("surface-layout-test: %s (%d failures)\n", g_failures ? "FAILED" : "PASSED", g_failures);

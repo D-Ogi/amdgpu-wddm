@@ -72,6 +72,58 @@ template <class T> bool all_filled(const T& table) {
         if (!s) return false;
     return true;
 }
+HRESULT APIENTRY stub_query_image_planes(void*, const D3D12_RESOURCE_DESC1* desc, UINT32 capacity,
+                                         UINT32* plane_count, BC250_VKD3D_IMAGE_SURFACE* planes) {
+    if (!desc || !plane_count || !planes || capacity == 0) return E_INVALIDARG;
+    for (UINT32 i = 0; i < capacity; ++i) {
+        if (planes[i].Size < sizeof(BC250_VKD3D_IMAGE_SURFACE) || planes[i].Revision != BC250_VKD3D_SURFACE_REVISION)
+            return E_INVALIDARG;
+    }
+    if (FAILED(g_stub_surface_hr)) return g_stub_surface_hr;
+    const bool planar = desc->Format == DXGI_FORMAT_NV12 || desc->Format == DXGI_FORMAT_P010 ||
+                        desc->Format == DXGI_FORMAT_P016;
+    if (!planar) {
+        *plane_count = 1u;
+        return stub_query_image_surface(nullptr, desc, &planes[0]);
+    }
+    *plane_count = 2u;
+    if (capacity < 2u) return S_FALSE;
+    const UINT32 y_bpe = desc->Format == DXGI_FORMAT_NV12 ? 1u : 2u;
+    const UINT32 uv_bpe = desc->Format == DXGI_FORMAT_NV12 ? 2u : 4u;
+    for (UINT32 p = 0; p < 2u; ++p) {
+        BC250_VKD3D_IMAGE_SURFACE& s = planes[p];
+        s.SwizzleMode = 25;
+        s.ResourceType = 1;
+        s.ElementBytes = p == 0 ? y_bpe : uv_bpe;
+        s.ElementWidth = 1;
+        s.ElementHeight = 1;
+        s.EquationIndex = p; // distinct 2D patterns 0 (luma) and 1 (chroma)
+        s.TileSwizzle = g_stub_tile_swizzle;
+        s.BlockWidth = 128;
+        s.BlockHeight = p == 0 ? 128u : 64u;
+        s.BlockSlices = 1;
+        s.FirstMipInTail = 1;
+        s.LevelCount = desc->MipLevels;
+        s.SliceCount = desc->DepthOrArraySize;
+        s.SliceSize = 0x50000;
+        s.SurfaceOffset = p == 0 ? 0ull : 0x100000ull;
+        s.Levels[0].MacroBlockOffset = 0;
+        s.Levels[0].Pitch = 256;
+        s.Levels[0].Height = p == 0 ? 256u : 128u;
+        s.Levels[0].Depth = 1;
+        if (desc->MipLevels > 1) {
+            s.Levels[1].MacroBlockOffset = 0x40000;
+            s.Levels[1].Pitch = 128;
+            s.Levels[1].Height = p == 0 ? 128u : 64u;
+            s.Levels[1].Depth = 1;
+            s.Levels[1].MipTailOffset = 0x100;
+            s.Levels[1].MipTailX = 16;
+            s.Levels[1].MipTailY = 8;
+            s.Levels[1].MipTailZ = 0;
+        }
+    }
+    return S_OK;
+}
 } // namespace
 
 int main() {
@@ -412,13 +464,17 @@ int main() {
         check(engine_ddi::set_surface_layouts(nullptr, nullptr) == E_INVALIDARG,
               "V16 set_surface_layouts: null context and caps refused");
 
-        // Build a 1-equation + LINEAR layout table in g_context.
-        BC250_VKD3D_SURFACE_EQUATION eq{};
-        eq.NumBits = 16;
-        for (UINT32 b = 0; b < 16; ++b)
-            eq.Terms[0][b] = {1, static_cast<UINT8>(b < 8 ? 0 : 1), static_cast<UINT8>(b < 8 ? b : b - 8), 0};
-        check(g_context.surface_layouts.build(&eq, 1) && g_context.surface_layouts.layout_count() == 2,
-              "V16 surface layouts: test table built (2 layouts: tiled 0 + LINEAR 1)");
+        // Build a 2-equation + LINEAR layout table in g_context (3 patterns: 0, 1, LINEAR 2; 9 layouts: 3 single + 6 pairs).
+        BC250_VKD3D_SURFACE_EQUATION eqs[2]{};
+        for (UINT32 e = 0; e < 2; ++e) {
+            eqs[e].NumBits = 16;
+            for (UINT32 b = 0; b < 16; ++b)
+                eqs[e].Terms[0][b] = {1, static_cast<UINT8>(b < 8 ? 0 : 1), static_cast<UINT8>(b < 8 ? b : b - 8), 0};
+            if (e == 1) eqs[e].Terms[1][15] = {1, 2, 0, 0};
+        }
+        check(g_context.surface_layouts.build(eqs, 2) && g_context.surface_layouts.swizzle_count() == 3 &&
+                  g_context.surface_layouts.layout_count() == 9,
+              "V16 surface layouts: test table built (9 layouts, 3 patterns: eq0 + eq1 + LINEAR)");
 
         struct StubAllocDevice final : ID3D12Device {
             HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
@@ -623,8 +679,105 @@ int main() {
                   "V16 CheckResourceAllocationInfo: odd-width YUY2 safely refused (UINT64_MAX)");
         }
 
+        // ABI 1.14 QueryImagePlanes: planar YUV (NV12, P010, P016) resolves pair layout with
+        // PlaneSliceSwizzleTransition[0] = 1 and returns exact per-plane subresource info with SurfaceOffset.
+        g_context.funcs.QueryImagePlanes = stub_query_image_planes;
+        s_query_hr = S_OK;
+        s_tile_swizzle = 0;
+        const DXGI_FORMAT planar_formats[] = {DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_FORMAT_P016};
+        for (DXGI_FORMAT pfmt : planar_formats) {
+            D3D12DDIARG_CREATERESOURCE_0088 pres{};
+            pres.ResourceType = D3D12DDI_RT_TEXTURE2D;
+            pres.Width = 256;
+            pres.Height = 256;
+            pres.DepthOrArraySize = 2;
+            pres.MipLevels = 1;
+            pres.Format = pfmt;
+            pres.SampleDesc = {1, 0};
+            pres.Layout = D3D12DDI_TL_UNDEFINED;
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 palloc{};
+            core.pfnCheckResourceAllocationInfo(device, &pres, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &palloc);
+            const D3D12DDI_TEXTURE_LAYOUT expected_pair =
+                static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + 3);
+            check(palloc.ResourceDataSize == 65536 && palloc.Layout == expected_pair &&
+                      palloc.PlaneSliceSwizzleTransition[0] == 1 &&
+                      palloc.PlaneSliceSwizzleTransition[1] == UINT8_MAX &&
+                      palloc.MipLevelSwizzleTransition[0] == UINT8_MAX,
+                  "V16 ABI 1.14 CheckResourceAllocationInfo: planar format %u resolves pair layout 0x%x "
+                  "with PlaneSliceSwizzleTransition={%u,%u}",
+                  static_cast<unsigned>(pfmt), static_cast<unsigned>(palloc.Layout),
+                  palloc.PlaneSliceSwizzleTransition[0], palloc.PlaneSliceSwizzleTransition[1]);
+
+            // Passing the resolved planar layout back is accepted.
+            pres.Layout = expected_pair;
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 palloc2{};
+            core.pfnCheckResourceAllocationInfo(device, &pres, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1,
+                                                &palloc2);
+            check(palloc2.ResourceDataSize == 65536 && palloc2.Layout == expected_pair,
+                  "V16 ABI 1.14 CheckResourceAllocationInfo: planar layout 0x%x accepted on create query (fmt %u)",
+                  static_cast<unsigned>(palloc2.Layout), static_cast<unsigned>(pfmt));
+
+            ResourceRecord prec{};
+            prec.h = buffer.h;
+            prec.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            prec.desc.Width = 256;
+            prec.desc.Height = 256;
+            prec.desc.DepthOrArraySize = 2;
+            prec.desc.MipLevels = 1;
+            prec.desc.Format = pfmt;
+            prec.desc.SampleDesc = {1, 0};
+            prec.desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 pexisting{};
+            g_reported = S_OK;
+            core.pfnCheckExistingResourceAllocationInfo(device, D3D12DDI_HRESOURCE{&prec}, &pexisting);
+            check(g_reported == S_OK && pexisting.Layout == expected_pair &&
+                      pexisting.PlaneSliceSwizzleTransition[0] == 1 &&
+                      pexisting.PlaneSliceSwizzleTransition[1] == UINT8_MAX,
+                  "V16 ABI 1.14 CheckExistingResourceAllocationInfo: planar format %u returns 0x%x",
+                  static_cast<unsigned>(pfmt), static_cast<unsigned>(pexisting.Layout));
+
+            // per_plane = 1 mip * 2 slices = 2:
+            // sub 0 = plane 0 slice 0 (Offset 0); sub 2 = plane 1 slice 0 (Offset 0x100000);
+            // sub 3 = plane 1 slice 1 (Offset 0x150000, preZ 1); sub 4 = out of range (E_INVALIDARG).
+            const D3D12DDI_SUBRESOURCE_INFO psub0 = subresource_info(&prec, 0);
+            const D3D12DDI_SUBRESOURCE_INFO psub2 = subresource_info(&prec, 2);
+            const D3D12DDI_SUBRESOURCE_INFO psub3 = subresource_info(&prec, 3);
+            check(g_reported == S_OK && psub0.Offset == 0 && psub0.RowStride == 131072ull &&
+                      psub2.Offset == 0x100000ull && psub2.RowStride == 131072ull &&
+                      psub3.Offset == 0x150000ull && psub3.DepthPreSwizzleOffset == 1,
+                  "V16 ABI 1.14 CheckSubresourceInfo: planar format %u plane 0/1 offsets (0x%llx / 0x%llx / 0x%llx)",
+                  static_cast<unsigned>(pfmt), static_cast<unsigned long long>(psub0.Offset),
+                  static_cast<unsigned long long>(psub2.Offset), static_cast<unsigned long long>(psub3.Offset));
+            const D3D12DDI_SUBRESOURCE_INFO psub_oob = subresource_info(&prec, 4);
+            check(g_reported == E_INVALIDARG && psub_oob.Offset == 0 && psub_oob.RowStride == 0,
+                  "V16 ABI 1.14 CheckSubresourceInfo: planar format %u out-of-range subresource 4 reports E_INVALIDARG",
+                  static_cast<unsigned>(pfmt));
+        }
+
+        // ABI 1.12/1.13 fallback: when QueryImagePlanes is NULL, single-plane QueryImageSurface still resolves.
+        g_context.funcs.QueryImagePlanes = nullptr;
+        {
+            D3D12DDIARG_CREATERESOURCE_0088 fb{};
+            fb.ResourceType = D3D12DDI_RT_TEXTURE2D;
+            fb.Width = 256;
+            fb.Height = 256;
+            fb.DepthOrArraySize = 1;
+            fb.MipLevels = 1;
+            fb.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            fb.SampleDesc = {1, 0};
+            fb.Layout = D3D12DDI_TL_UNDEFINED;
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 fballoc{};
+            core.pfnCheckResourceAllocationInfo(device, &fb, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &fballoc);
+            check(fballoc.Layout == D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 &&
+                      fballoc.PlaneSliceSwizzleTransition[0] == UINT8_MAX,
+                  "V16 ABI 1.12/1.13 fallback: NULL QueryImagePlanes uses QueryImageSurface (layout 0x%x)",
+                  static_cast<unsigned>(fballoc.Layout));
+        }
+
         g_context.device = nullptr;
         g_context.funcs.QueryImageSurface = nullptr;
+        g_context.funcs.QueryImagePlanes = nullptr;
         g_context.surface_layouts.clear();
     }
 

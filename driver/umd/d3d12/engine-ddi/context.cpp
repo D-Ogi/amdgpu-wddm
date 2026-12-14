@@ -571,6 +571,8 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
     // 1.3 V13: the linear image entries, which only runtime memory uses.
     // 1.12 V16: QueryImageSurface for device-dependent surface layouts.
     // 1.13 V17 adds optional QueryAdapterCaps VRS provenance only (unchanged function table), so 1.12 stays valid.
+    // 1.14 V16 planar adds optional QueryImagePlanes; when absent (ABI 1.12/1.13), resources.cpp falls back to
+    // QueryImageSurface.
     constexpr uint32_t kAbiMin = (1u << 16) | 12u;
     const BC250_VKD3D_ENGINE_FUNCS& f = *info->engine_funcs;
     if (f.AbiVersion < kAbiMin || !f.MapHeap || !f.UnmapHeap ||

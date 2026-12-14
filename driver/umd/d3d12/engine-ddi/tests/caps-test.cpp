@@ -2072,7 +2072,8 @@ void test_surface_layouts(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         if (xor_ch <= 2) eq.Terms[1][bits - 1] = {1, xor_ch, xor_idx, 0};
         return eq;
     };
-    // 3 equations: eq 0 and eq 1 identical, eq 2 distinct -> 2 tiled + 1 LINEAR = 3 layouts/patterns.
+    // 3 equations: eq 0 and eq 1 identical, eq 2 distinct -> 2 tiled 2D + 1 LINEAR = 3 patterns,
+    // plus 3*2 = 6 2-plane (pat0, pat1) pairs = 9 device-dependent layouts.
     BC250_VKD3D_SURFACE_EQUATION eqs[3] = {make_eq(12, 2, 0), make_eq(12, 2, 0), make_eq(16, 2, 1)};
     Answers a = fl12_0();
     a.surface_equations = eqs;
@@ -2083,10 +2084,10 @@ void test_surface_layouts(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         D3D12DDI_TEXTURE_LAYOUT_CAPS_0026 lc{};
         std::memset(&lc, 0xEE, sizeof(lc));
         const HRESULT hr = get(caps, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, lc);
-        check(hr == S_OK && lc.DeviceDependentLayoutCount == 3 && lc.DeviceDependentSwizzleCount == 3 &&
+        check(hr == S_OK && lc.DeviceDependentLayoutCount == 9 && lc.DeviceDependentSwizzleCount == 3 &&
                   !lc.IndexableSwizzlePatterns && !lc.SupportsRowMajorTexture,
-              "surface layouts: 1060 reports 3 layouts and 3 patterns, IndexableSwizzlePatterns FALSE "
-              "(hr %08lx, layouts %u, swizzles %u)",
+              "surface layouts: 1060 reports 9 layouts (3 single + 6 planar pairs) and 3 patterns, "
+              "IndexableSwizzlePatterns FALSE (hr %08lx, layouts %u, swizzles %u)",
               static_cast<unsigned long>(hr), lc.DeviceDependentLayoutCount, lc.DeviceDependentSwizzleCount);
         for (UINT i = 0; i < 3; ++i) {
             D3D12DDI_SWIZZLE_PATTERN sp[18]{};
@@ -2095,7 +2096,7 @@ void test_surface_layouts(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
             bool sp_ok = hrl == S_OK;
             for (const auto p : sp)
                 if (p != static_cast<D3D12DDI_SWIZZLE_PATTERN>(D3D12DDI_SP_DEVICE_DEPENDENT_0 + i)) sp_ok = false;
-            check(sp_ok, "surface layouts: 1060 pInfo=%u fills 18 entries with 0x%x (hr %08lx)", i,
+            check(sp_ok, "surface layouts: 1060 1-plane pInfo=%u fills 18 entries with 0x%x (hr %08lx)", i,
                   static_cast<unsigned>(D3D12DDI_SP_DEVICE_DEPENDENT_0 + i), static_cast<unsigned long>(hrl));
 
             D3D12DDI_SWIZZLE_PATTERN_DESC_0022 desc{};
@@ -2106,14 +2107,34 @@ void test_surface_layouts(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
                   "surface layouts: 1061 pInfo=%u returns valid DESC_0022 (hr %08lx)", i,
                   static_cast<unsigned long>(hrp));
         }
-        UINT bad = 3;
+        // Verify 2-plane pair layouts 3..8 map plane 0 (slots 0..5) and plane 1 (slots 6..17) to distinct valid patterns.
+        bool pairs_ok = true;
+        for (UINT i = 3; i < 9; ++i) {
+            D3D12DDI_SWIZZLE_PATTERN sp[18]{};
+            std::memset(sp, 0xEE, sizeof(sp));
+            if (get(caps, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, sp, &i) != S_OK) {
+                pairs_ok = false;
+                continue;
+            }
+            const D3D12DDI_SWIZZLE_PATTERN p0 = sp[0];
+            const D3D12DDI_SWIZZLE_PATTERN p1 = sp[6];
+            if (p0 == p1) pairs_ok = false;
+            for (UINT j = 0; j < 6; ++j)
+                if (sp[j] != p0) pairs_ok = false;
+            for (UINT j = 6; j < 18; ++j)
+                if (sp[j] != p1) pairs_ok = false;
+        }
+        check(pairs_ok, "surface layouts: 1060 planar pair layouts 3..8 map distinct plane 0 / plane 1 patterns");
+        UINT bad_layout = 9;
         D3D12DDI_SWIZZLE_PATTERN sp[18]{};
         std::memset(sp, 0xEE, sizeof(sp));
-        check(get(caps, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, sp, &bad) == E_INVALIDARG && untouched(sp, sizeof(sp)),
+        check(get(caps, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, sp, &bad_layout) == E_INVALIDARG &&
+                  untouched(sp, sizeof(sp)),
               "surface layouts: 1060 out-of-range index refused untouched");
+        UINT bad_pat = 3;
         D3D12DDI_SWIZZLE_PATTERN_DESC_0022 desc{};
         std::memset(&desc, 0xEE, sizeof(desc));
-        check(get(caps, D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN, desc, &bad) == E_INVALIDARG &&
+        check(get(caps, D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN, desc, &bad_pat) == E_INVALIDARG &&
                   untouched(&desc, sizeof(desc)) &&
                   get(caps, D3D12DDICAPS_TYPE_0022_SWIZZLE_PATTERN, desc, nullptr) == E_INVALIDARG &&
                   untouched(&desc, sizeof(desc)),
@@ -2136,9 +2157,10 @@ void test_surface_layouts(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     D3D12DDI_TEXTURE_LAYOUT_CAPS_0026 lc_many{};
     const HRESULT hr_lc = caps_many ? get(caps_many, D3D12DDICAPS_TYPE_0022_TEXTURE_LAYOUT, lc_many) : E_FAIL;
     check(hr_many == S_OK && caps_many && g_calls == 2 && hr_lc == S_OK &&
-              lc_many.DeviceDependentLayoutCount == 3 && lc_many.DeviceDependentSwizzleCount == 3,
-          "surface layouts: >256 equations retries once after S_FALSE and captures equation 259 (hr %08lx, calls %d, layouts %u)",
-          static_cast<unsigned long>(hr_many), g_calls, lc_many.DeviceDependentLayoutCount);
+              lc_many.DeviceDependentLayoutCount == 9 && lc_many.DeviceDependentSwizzleCount == 3,
+          "surface layouts: >256 equations retries once after S_FALSE and captures equation 259 (hr %08lx, calls %d, layouts %u, swizzles %u)",
+          static_cast<unsigned long>(hr_many), g_calls, lc_many.DeviceDependentLayoutCount,
+          lc_many.DeviceDependentSwizzleCount);
     engine_ddi::free_adapter_caps(caps_many);
 }
 

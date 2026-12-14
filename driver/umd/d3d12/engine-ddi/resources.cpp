@@ -2239,9 +2239,37 @@ void no_additional_data(D3D12DDI_RESOURCE_ALLOCATION_INFO_0022* out) noexcept {
     out->AdditionalDataAlignment = out->ResourceDataAlignment;
 }
 
+// Queries 1..BC250_VKD3D_SURFACE_MAX_PLANES surface descriptors via ABI 1.14 QueryImagePlanes when present,
+// falling back to ABI 1.12 QueryImageSurface on older engines.
+bool query_image_planes(DeviceContext* c, const D3D12_RESOURCE_DESC1& desc,
+                        BC250_VKD3D_IMAGE_SURFACE (&planes)[BC250_VKD3D_SURFACE_MAX_PLANES],
+                        uint32_t& plane_count) noexcept {
+    plane_count = 0;
+    for (BC250_VKD3D_IMAGE_SURFACE& p : planes) {
+        p = BC250_VKD3D_IMAGE_SURFACE{};
+        p.Size = sizeof(p);
+        p.Revision = BC250_VKD3D_SURFACE_REVISION;
+    }
+    if (c->funcs.QueryImagePlanes) {
+        UINT32 count = 0;
+        const HRESULT hr = c->funcs.QueryImagePlanes(c->device, &desc, BC250_VKD3D_SURFACE_MAX_PLANES, &count, planes);
+        if (hr == S_OK && count >= 1u && count <= BC250_VKD3D_SURFACE_MAX_PLANES) {
+            plane_count = count;
+            return true;
+        }
+        return false;
+    }
+    if (c->funcs.QueryImageSurface && SUCCEEDED(c->funcs.QueryImageSurface(c->device, &desc, &planes[0]))) {
+        plane_count = 1u;
+        return true;
+    }
+    return false;
+}
+
 // The engine's size and alignment for desc and its castable formats, with desc.Alignment first and 0 if the engine
 // refuses that (a small-alignment request). For a single-sample colour texture with an unresolved layout when the
-// adapter exposes surface equations (V16, ABI 1.12), resolves the device-dependent layout from QueryImageSurface.
+// adapter exposes surface equations (V16, ABI 1.12/1.14), resolves the device-dependent layout from QueryImagePlanes
+// (or QueryImageSurface on ABI 1.12/1.13).
 HRESULT allocation_info(DeviceContext* c, D3D12_RESOURCE_DESC1 desc, D3D12DDI_RESOURCE_ALLOCATION_INFO_0022* out,
                         UINT castable_count = 0, const DXGI_FORMAT* castable = nullptr) noexcept {
     D3D12_RESOURCE_ALLOCATION_INFO info = engine_allocation_info(c, desc, desc.Alignment, castable_count, castable);
@@ -2257,16 +2285,17 @@ HRESULT allocation_info(DeviceContext* c, D3D12_RESOURCE_DESC1 desc, D3D12DDI_RE
     } else {
         out->Layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(desc.Layout);
         if (!castable_count && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && desc.SampleDesc.Count <= 1 &&
-            c->funcs.QueryImageSurface && !c->surface_layouts.empty()) {
-            BC250_VKD3D_IMAGE_SURFACE surf{};
-            surf.Size = sizeof(surf);
-            surf.Revision = BC250_VKD3D_SURFACE_REVISION;
+            (c->funcs.QueryImagePlanes || c->funcs.QueryImageSurface) && !c->surface_layouts.empty()) {
+            BC250_VKD3D_IMAGE_SURFACE planes[BC250_VKD3D_SURFACE_MAX_PLANES]{};
+            uint32_t plane_count = 0;
             D3D12DDI_TEXTURE_LAYOUT resolved = D3D12DDI_TL_UNDEFINED;
-            if (SUCCEEDED(c->funcs.QueryImageSurface(c->device, &desc, &surf)) &&
-                c->surface_layouts.resolve_layout(surf, &resolved)) {
+            uint8_t plane_transitions[2]{UINT8_MAX, UINT8_MAX};
+            if (query_image_planes(c, desc, planes, plane_count) &&
+                c->surface_layouts.resolve_planes_layout(planes, plane_count, &resolved, plane_transitions)) {
                 out->Layout = resolved;
                 std::memset(out->MipLevelSwizzleTransition, UINT8_MAX, sizeof(out->MipLevelSwizzleTransition));
-                std::memset(out->PlaneSliceSwizzleTransition, UINT8_MAX, sizeof(out->PlaneSliceSwizzleTransition));
+                out->PlaneSliceSwizzleTransition[0] = plane_transitions[0];
+                out->PlaneSliceSwizzleTransition[1] = plane_transitions[1];
             }
         }
     }
@@ -2432,16 +2461,14 @@ void APIENTRY check_subresource_info(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE
         return;
     }
     if (!r->castable_count && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
-        r->desc.SampleDesc.Count <= 1 && c->funcs.QueryImageSurface && !c->surface_layouts.empty()) {
-        BC250_VKD3D_IMAGE_SURFACE surf{};
-        surf.Size = sizeof(surf);
-        surf.Revision = BC250_VKD3D_SURFACE_REVISION;
-        if (SUCCEEDED(c->funcs.QueryImageSurface(c->device, &r->desc, &surf))) {
-            const uint32_t mips = surf.LevelCount;
-            const uint32_t slices = surf.ResourceType == 2u ? 1u : surf.SliceCount;
-            if (mips && slices && uint64_t{subresource} >= uint64_t{mips} * slices)
-                return c->report(E_INVALIDARG);
-            if (c->surface_layouts.subresource_info(surf, subresource, out)) return;
+        r->desc.SampleDesc.Count <= 1 && (c->funcs.QueryImagePlanes || c->funcs.QueryImageSurface) &&
+        !c->surface_layouts.empty()) {
+        BC250_VKD3D_IMAGE_SURFACE planes[BC250_VKD3D_SURFACE_MAX_PLANES]{};
+        uint32_t plane_count = 0;
+        if (query_image_planes(c, r->desc, planes, plane_count)) {
+            bool oob = false;
+            if (c->surface_layouts.planes_subresource_info(planes, plane_count, subresource, out, &oob)) return;
+            if (oob) return c->report(E_INVALIDARG);
         }
     }
     if (g_subresource_info_refusals.insert(static_cast<uint32_t>(r->desc.Format)))

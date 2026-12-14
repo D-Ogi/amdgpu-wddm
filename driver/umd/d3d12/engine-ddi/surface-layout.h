@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // engine-ddi: device-dependent texture layouts and D3D12DDI_SWIZZLE_PATTERN_DESC_0022 patterns built from the
-// adapter's address equations (engine ABI 1.12, V16, BD-430).
+// adapter's address equations (engine ABI 1.12 single-plane and ABI 1.14 planar V16, BD-430).
 #pragma once
 #include <windows.h>
 #include <d3d12.h>
@@ -13,12 +13,19 @@
 namespace engine_ddi {
 
 inline constexpr uint32_t kNoSurfaceLayout = UINT32_MAX;
+inline constexpr uint32_t kMaxSurfaceLayouts = 1024u;
 
 class SurfaceLayoutTable {
 public:
+    struct LayoutEntry {
+        uint32_t plane0;
+        uint32_t plane1;
+    };
+
     void clear() noexcept {
         patterns_.clear();
-        equation_to_layout_.clear();
+        layouts_.clear();
+        equation_to_pattern_.clear();
         linear_layout_ = kNoSurfaceLayout;
         raw_equation_count_ = 0;
     }
@@ -26,9 +33,11 @@ public:
     bool copy_from(const SurfaceLayoutTable& other) noexcept {
         try {
             std::vector<D3D12DDI_SWIZZLE_PATTERN_DESC_0022> patterns = other.patterns_;
-            std::vector<uint32_t> eq_map = other.equation_to_layout_;
+            std::vector<LayoutEntry> layouts = other.layouts_;
+            std::vector<uint32_t> eq_map = other.equation_to_pattern_;
             patterns_ = std::move(patterns);
-            equation_to_layout_ = std::move(eq_map);
+            layouts_ = std::move(layouts);
+            equation_to_pattern_ = std::move(eq_map);
             linear_layout_ = other.linear_layout_;
             raw_equation_count_ = other.raw_equation_count_;
             return true;
@@ -85,12 +94,29 @@ public:
         return p;
     }
 
+    static uint32_t pattern_block_bits(const D3D12DDI_SWIZZLE_PATTERN_DESC_0022& pat) noexcept {
+        uint32_t bits = 0;
+        while (bits < 32 && pat.InterleavePatternSourceBits[bits].Valid) ++bits;
+        return bits;
+    }
+
+    // Planar YUV textures (NV12, P010, P016, etc.) are 2D surfaces; 3D thick patterns (Z in the primary
+    // interleave bits) never participate in multi-plane layouts.
+    static bool is_2d_pattern(const D3D12DDI_SWIZZLE_PATTERN_DESC_0022& pat) noexcept {
+        const uint32_t bits = pattern_block_bits(pat);
+        if (bits == 0) return false;
+        for (uint32_t b = 0; b < bits; ++b) {
+            if (pat.InterleavePatternSourceBits[b].ChannelIndex == 2u) return false;
+        }
+        return true;
+    }
+
     bool build(const BC250_VKD3D_SURFACE_EQUATION* equations, uint32_t count) noexcept {
         clear();
         if (!count || !equations) return true;
         try {
-            equation_to_layout_.assign(count, kNoSurfaceLayout);
-            auto add_unique = [&](const D3D12DDI_SWIZZLE_PATTERN_DESC_0022& pat) -> uint32_t {
+            equation_to_pattern_.assign(count, kNoSurfaceLayout);
+            auto add_unique_pattern = [&](const D3D12DDI_SWIZZLE_PATTERN_DESC_0022& pat) -> uint32_t {
                 for (uint32_t j = 0; j < static_cast<uint32_t>(patterns_.size()); ++j) {
                     if (std::memcmp(&patterns_[j], &pat, sizeof(pat)) == 0) return j;
                 }
@@ -100,10 +126,38 @@ public:
             };
             for (uint32_t e = 0; e < count; ++e) {
                 D3D12DDI_SWIZZLE_PATTERN_DESC_0022 pat{};
-                if (equation_to_pattern(equations[e], pat)) equation_to_layout_[e] = add_unique(pat);
+                if (equation_to_pattern(equations[e], pat)) equation_to_pattern_[e] = add_unique_pattern(pat);
             }
-            linear_layout_ = add_unique(linear_pattern());
+            linear_layout_ = add_unique_pattern(linear_pattern());
             raw_equation_count_ = count;
+
+            // 1. Single-plane layouts occupy indices 0..patterns_.size()-1 so 1-plane indices stay stable.
+            const uint32_t pat_count = static_cast<uint32_t>(patterns_.size());
+            layouts_.reserve(pat_count);
+            for (uint32_t i = 0; i < pat_count; ++i) layouts_.push_back({i, i});
+
+            // 2. Append distinct 2-plane (plane0, plane1) layouts for 2D patterns, prioritizing same block-size
+            // pairs (typical NV12/P010/P016) before mixed block-size pairs (e.g. tiled + linear), bounded by
+            // kMaxSurfaceLayouts with zero duplicates.
+            std::vector<uint32_t> pats_2d;
+            std::vector<uint32_t> bits_2d;
+            for (uint32_t i = 0; i < pat_count; ++i) {
+                if (is_2d_pattern(patterns_[i])) {
+                    pats_2d.push_back(i);
+                    bits_2d.push_back(pattern_block_bits(patterns_[i]));
+                }
+            }
+            for (int pass = 0; pass < 2; ++pass) {
+                const bool want_same_bits = (pass == 0);
+                for (size_t a = 0; a < pats_2d.size(); ++a) {
+                    for (size_t b = 0; b < pats_2d.size(); ++b) {
+                        if (a == b) continue;
+                        if ((bits_2d[a] == bits_2d[b]) != want_same_bits) continue;
+                        if (layouts_.size() >= kMaxSurfaceLayouts) break;
+                        layouts_.push_back({pats_2d[a], pats_2d[b]});
+                    }
+                }
+            }
             return true;
         } catch (...) {
             clear();
@@ -111,7 +165,7 @@ public:
         }
     }
 
-    uint32_t layout_count() const noexcept { return static_cast<uint32_t>(patterns_.size()); }
+    uint32_t layout_count() const noexcept { return static_cast<uint32_t>(layouts_.size()); }
     uint32_t swizzle_count() const noexcept { return static_cast<uint32_t>(patterns_.size()); }
     uint32_t raw_equation_count() const noexcept { return raw_equation_count_; }
     uint32_t linear_layout() const noexcept { return linear_layout_; }
@@ -127,18 +181,22 @@ public:
         return index < patterns_.size() ? &patterns_[index] : nullptr;
     }
 
-    // One layout uses one swizzle pattern across all mips and planes (GFX10 keeps one equation for every mip).
+    // 3x6 plane-major swizzle pattern array (DirectX-Specs ResourceHeaps.md):
+    // plane slice 0 -> slots 0..5, plane slice 1 -> slots 6..11, plane slice 2 -> slots 12..17.
     bool fill_layout_patterns(uint32_t layout_index, D3D12DDI_SWIZZLE_PATTERN (&out)[18]) const noexcept {
-        if (layout_index >= patterns_.size()) return false;
-        const auto sp = static_cast<D3D12DDI_SWIZZLE_PATTERN>(
-            static_cast<uint32_t>(D3D12DDI_SP_DEVICE_DEPENDENT_0) + layout_index);
-        for (D3D12DDI_SWIZZLE_PATTERN& entry : out) entry = sp;
+        if (layout_index >= layouts_.size()) return false;
+        const LayoutEntry& entry = layouts_[layout_index];
+        const auto sp0 = static_cast<D3D12DDI_SWIZZLE_PATTERN>(
+            static_cast<uint32_t>(D3D12DDI_SP_DEVICE_DEPENDENT_0) + entry.plane0);
+        const auto sp1 = static_cast<D3D12DDI_SWIZZLE_PATTERN>(
+            static_cast<uint32_t>(D3D12DDI_SP_DEVICE_DEPENDENT_0) + entry.plane1);
+        for (uint32_t i = 0; i < 6; ++i) out[i] = sp0;
+        for (uint32_t i = 6; i < 18; ++i) out[i] = sp1;
         return true;
     }
 
-    bool resolve_layout(const BC250_VKD3D_IMAGE_SURFACE& surface, D3D12DDI_TEXTURE_LAYOUT* out_layout,
-                        uint32_t* out_pattern_index = nullptr) const noexcept {
-        if (empty() || !out_layout) return false;
+    bool resolve_pattern(const BC250_VKD3D_IMAGE_SURFACE& surface, uint32_t* out_pattern_index) const noexcept {
+        if (empty() || !out_pattern_index) return false;
         // A per-resource pipe/bank XOR cannot be stated in a layout-level DESC_0022 pattern (design f.2).
         if (surface.TileSwizzle != 0) return false;
         if (surface.LevelCount == 0 || surface.LevelCount > BC250_VKD3D_SURFACE_MAX_LEVELS) return false;
@@ -147,24 +205,67 @@ public:
         if (surface.SwizzleMode == 0) {
             idx = linear_layout_;
         } else {
-            if (surface.EquationIndex >= equation_to_layout_.size()) return false;
+            if (surface.EquationIndex >= equation_to_pattern_.size()) return false;
             if (surface.BlockWidth == 0 || surface.BlockHeight == 0 || surface.BlockSlices == 0) return false;
-            idx = equation_to_layout_[surface.EquationIndex];
+            idx = equation_to_pattern_[surface.EquationIndex];
         }
         if (idx == kNoSurfaceLayout || idx >= patterns_.size()) return false;
+        *out_pattern_index = idx;
+        return true;
+    }
+
+    bool resolve_layout(const BC250_VKD3D_IMAGE_SURFACE& surface, D3D12DDI_TEXTURE_LAYOUT* out_layout,
+                        uint32_t* out_pattern_index = nullptr) const noexcept {
+        if (!out_layout) return false;
+        uint32_t idx = kNoSurfaceLayout;
+        if (!resolve_pattern(surface, &idx)) return false;
         *out_layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(
             static_cast<uint32_t>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0) + idx);
         if (out_pattern_index) *out_pattern_index = idx;
         return true;
     }
 
+    // Resolves a 1..3 plane surface description to a device-dependent layout index and PlaneSliceSwizzleTransition.
+    bool resolve_planes_layout(const BC250_VKD3D_IMAGE_SURFACE* planes, uint32_t plane_count,
+                               D3D12DDI_TEXTURE_LAYOUT* out_layout,
+                               uint8_t (&out_plane_transitions)[2]) const noexcept {
+        out_plane_transitions[0] = UINT8_MAX;
+        out_plane_transitions[1] = UINT8_MAX;
+        if (empty() || !planes || !out_layout || plane_count == 0 || plane_count > BC250_VKD3D_SURFACE_MAX_PLANES)
+            return false;
+        uint32_t pats[BC250_VKD3D_SURFACE_MAX_PLANES]{};
+        for (uint32_t p = 0; p < plane_count; ++p) {
+            if (!resolve_pattern(planes[p], &pats[p])) return false;
+        }
+        const uint32_t p0 = pats[0];
+        if (plane_count == 1u || (plane_count == 2u && pats[1] == p0) ||
+            (plane_count == 3u && pats[1] == p0 && pats[2] == p0)) {
+            *out_layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(
+                static_cast<uint32_t>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0) + p0);
+            return true;
+        }
+        // Two-plane (pat0, pat1) or three-plane YUV where chroma planes share pat1 == pat2.
+        if (plane_count == 3u && pats[1] != pats[2]) return false;
+        const uint32_t p1 = pats[1];
+        const uint32_t first_pair = static_cast<uint32_t>(patterns_.size());
+        for (uint32_t i = first_pair; i < static_cast<uint32_t>(layouts_.size()); ++i) {
+            if (layouts_[i].plane0 == p0 && layouts_[i].plane1 == p1) {
+                *out_layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(
+                    static_cast<uint32_t>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0) + i);
+                out_plane_transitions[0] = 1u;
+                out_plane_transitions[1] = UINT8_MAX;
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool subresource_info(const BC250_VKD3D_IMAGE_SURFACE& surface, uint32_t subresource,
                           D3D12DDI_SUBRESOURCE_INFO* out) const noexcept {
         if (out) *out = D3D12DDI_SUBRESOURCE_INFO{};
         if (!out || surface.ResourceType > 2u) return false;
-        D3D12DDI_TEXTURE_LAYOUT layout = D3D12DDI_TL_UNDEFINED;
         uint32_t pat_idx = kNoSurfaceLayout;
-        if (!resolve_layout(surface, &layout, &pat_idx)) return false;
+        if (!resolve_pattern(surface, &pat_idx)) return false;
 
         const bool is_3d = surface.ResourceType == 2u;
         const uint32_t mips = surface.LevelCount;
@@ -182,8 +283,7 @@ public:
         }
 
         const D3D12DDI_SWIZZLE_PATTERN_DESC_0022& pat = patterns_[pat_idx];
-        uint32_t block_bits = 0;
-        while (block_bits < 32 && pat.InterleavePatternSourceBits[block_bits].Valid) ++block_bits;
+        const uint32_t block_bits = pattern_block_bits(pat);
         if (block_bits == 0 || block_bits > BC250_VKD3D_SURFACE_EQUATION_BITS) return false;
 
         const bool thin = surface.BlockSlices == 1u;
@@ -204,9 +304,36 @@ public:
         return true;
     }
 
+    // Resolves CheckSubresourceInfo for a 1..3 plane image. Sets *out_oob when subresource >= per_plane * plane_count.
+    bool planes_subresource_info(const BC250_VKD3D_IMAGE_SURFACE* planes, uint32_t plane_count, uint32_t subresource,
+                                 D3D12DDI_SUBRESOURCE_INFO* out, bool* out_oob = nullptr) const noexcept {
+        if (out) *out = D3D12DDI_SUBRESOURCE_INFO{};
+        if (out_oob) *out_oob = false;
+        if (!out || !planes || plane_count == 0 || plane_count > BC250_VKD3D_SURFACE_MAX_PLANES) return false;
+        const uint32_t mips = planes[0].LevelCount;
+        const uint32_t slices = planes[0].ResourceType == 2u ? 1u : planes[0].SliceCount;
+        if (mips == 0 || slices == 0) return false;
+        for (uint32_t p = 1; p < plane_count; ++p) {
+            const uint32_t p_slices = planes[p].ResourceType == 2u ? 1u : planes[p].SliceCount;
+            if (planes[p].LevelCount != mips || p_slices != slices) return false;
+        }
+        const uint64_t per_plane = uint64_t{mips} * slices;
+        if (uint64_t{subresource} >= per_plane * plane_count) {
+            if (out_oob) *out_oob = true;
+            return false;
+        }
+        D3D12DDI_TEXTURE_LAYOUT resolved = D3D12DDI_TL_UNDEFINED;
+        uint8_t transitions[2]{};
+        if (!resolve_planes_layout(planes, plane_count, &resolved, transitions)) return false;
+        const uint32_t plane = static_cast<uint32_t>(subresource / per_plane);
+        const uint32_t plane_sub = static_cast<uint32_t>(subresource % per_plane);
+        return subresource_info(planes[plane], plane_sub, out);
+    }
+
 private:
     std::vector<D3D12DDI_SWIZZLE_PATTERN_DESC_0022> patterns_;
-    std::vector<uint32_t> equation_to_layout_;
+    std::vector<LayoutEntry> layouts_;
+    std::vector<uint32_t> equation_to_pattern_;
     uint32_t linear_layout_ = kNoSurfaceLayout;
     uint32_t raw_equation_count_ = 0;
 };
