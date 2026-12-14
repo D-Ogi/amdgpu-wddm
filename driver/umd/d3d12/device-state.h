@@ -2,6 +2,7 @@
 #pragma once
 #include "queue-registry.h"
 #include "memory-registry.h"
+#include "extended-features.h"
 #include <atomic>
 #include "adapter-contract.h"
 #include "ddi-trace.h"
@@ -42,6 +43,11 @@ struct Adapter {
     // The D3D12DDIARG_CREATEDEVICE_0003 Version (build << 16) this adapter's devices use, 0 until a CreateDevice
     // passed its checks (adopt_ddi_version). FillDDITable selects the L68 argument layout from it.
     std::atomic<UINT> ddi_version{0};
+    // The extended features of the devices of this adapter (extended-features.h). Null is the driver's own table,
+    // extended_feature_registry(). A host test sets a table of its own. feature_versions holds the version of each
+    // feature that a device of this adapter enabled, and FillDDITable fills the tables of the feature in its layout.
+    const ExtendedFeatureRegistry* feature_registry{};
+    EnabledExtendedFeatures feature_versions;
 };
 // The first device that passes CreateDevice's checks sets the adapter's version, and it stays for the adapter's
 // life, also when that device's engine then fails: L68 of a published table has one argument layout. A later
@@ -85,6 +91,9 @@ struct Device {
     // of this module is taken under it, and only the runtime's offer and reclaim callbacks are called under it.
     SRWLOCK offer_lock=SRWLOCK_INIT;
     std::vector<D3DKMT_HANDLE> offered;
+    // The version of each extended feature that this device enabled (extended-features.h). The callback tables of a
+    // feature reach the device only after the device enabled the feature.
+    EnabledExtendedFeatures feature_versions;
     // The per-application settings this device applies: those of an application-specific driver state blob that
     // CreateDevice used, or else the process settings (app-settings.h).
     const amdgpu_wddm::app_settings::Settings& settings() const noexcept {

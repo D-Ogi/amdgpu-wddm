@@ -1020,11 +1020,11 @@ def umd_metric(kits: Path | None, prior: dict | None) -> dict:
                               ("Extended features 0096", "D3D12DDI_TABLE_TYPE_0096_EXTENDED_FEATURES")):
         ext_struct = case_type[table_type]
         fills = [f for f in index.get("fill_native_extended_table", [])
-                 if f.src.rel == "driver/umd/d3d12/native-queue-ddi.cpp" and re.search(r"\b" + ext_struct + r"\b",
-                                                                                      f.params)]
+                 if f.src.rel == "driver/umd/d3d12/extended-features.cpp" and re.search(r"\b" + ext_struct + r"\b",
+                                                                                       f.params)]
         if len(fills) != 1:
             raise SystemExit(f"status_map: {len(fills)} fill_native_extended_table for {ext_struct} in "
-                             "driver/umd/d3d12/native-queue-ddi.cpp; the source layout changed, update this script")
+                             "driver/umd/d3d12/extended-features.cpp; the source layout changed, update this script")
         ext_fill = fills[0]
         ext_agg = re.search(r"\*\s*output\s*=\s*\{([^{}]+)\}", ext_fill.body).group(1)
         per_table[label] = {}

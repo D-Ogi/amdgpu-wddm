@@ -152,32 +152,6 @@ void APIENTRY native_copy_tiles(D3D12DDI_HCOMMANDQUEUE h, D3D12DDI_HRESOURCE dst
     const HRESULT hr = engine_queues(*device)->copy_tiles(*slot_of(h), dst, dst_start, src, src_start, size, flags);
     if (hr != S_OK) device->remove();
 }
-HRESULT APIENTRY extended_features(D3D12DDI_HDEVICE h, UINT32* count, D3D12DDI_FEATURE_0020*) {
-    if (!count) return E_INVALIDARG;
-    const HRESULT hr = device_status(h); if (hr != S_OK) return hr;
-    *count = 0; return S_OK; // No extended-feature table is advertised.
-}
-#if defined(D3D12DDI_BUILD_VERSION_0119)
-// WDK 28000.2526 d3d12umddi.h:12029: 0096 adds an enumeration upper bound.
-// The empty feature set fits every bound. Preserve the original validation
-// and never write to the feature buffer, even with a nonzero input capacity.
-HRESULT APIENTRY extended_features_0096(D3D12DDI_HDEVICE h, D3D12DDI_FEATURE_0020,
-    UINT32* count, D3D12DDI_FEATURE_0020* features) {
-    return extended_features(h, count, features);
-}
-#endif
-HRESULT APIENTRY extended_versions(D3D12DDI_HDEVICE h, D3D12DDI_FEATURE_0020, UINT32* count, UINT32*) {
-    if (!count) return E_INVALIDARG;
-    const HRESULT hr = device_status(h); if (hr != S_OK) return hr;
-    *count = 0; return E_NOTIMPL;
-}
-HRESULT APIENTRY extended_enable(D3D12DDI_HDEVICE h, D3D12DDI_FEATURE_0020, UINT32) {
-    const HRESULT hr = device_status(h); return hr == S_OK ? E_NOTIMPL : hr;
-}
-HRESULT APIENTRY extended_callbacks(D3D12DDI_HDEVICE h, D3D12DDI_TABLE_TYPE, const void* table, SIZE_T size) {
-    if (size && !table) return E_INVALIDARG;
-    const HRESULT hr = device_status(h); return hr == S_OK ? E_NOTIMPL : hr;
-}
 } // namespace
 Device* resolve_queue_device(D3D12DDI_HCOMMANDQUEUE h) noexcept {
     auto slot = slot_of(h);
@@ -207,16 +181,4 @@ HRESULT fill_native_queue_table(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001* output, 
     // pfnUnused/pfnUnused2 are reserved void* entries, not callable slots.
     *output = candidate; return S_OK;
 }
-HRESULT fill_native_extended_table(D3D12DDI_EXTENDED_FEATURES_FUNCS_0021* output, SIZE_T size) noexcept {
-    if (!output || size != sizeof(*output)) return E_INVALIDARG;
-    *output = {extended_features, extended_versions, extended_enable, extended_callbacks};
-    return S_OK;
-}
-#if defined(D3D12DDI_BUILD_VERSION_0119)
-HRESULT fill_native_extended_table(D3D12DDI_EXTENDED_FEATURES_FUNCS_0096* output, SIZE_T size) noexcept {
-    if (!output || size != sizeof(*output)) return E_INVALIDARG;
-    *output = {extended_features_0096, extended_versions, extended_enable, extended_callbacks};
-    return S_OK;
-}
-#endif
 } // namespace native12

@@ -14,6 +14,7 @@
 #include "entry-owner.h"
 #include "fence-ddi.h"
 #include "shell-core-ddi.h"
+#include "extended-features.h"
 #include "native-queue-ddi.h"
 #include "native-residency-ddi.h"
 #include "present-outputs.h"
@@ -494,6 +495,9 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
     UINT number,D3D12DDI_HRTTABLE runtime) noexcept {
     if(!output)return E_INVALIDARG;
     const engine_ddi::FillInfo fill{sizeof(fill),resolve_engine};
+    // The cases of this switch are the shell's own fill, and kNativeFilledTableTypes (native-tables.h) is the same
+    // list as data: extended_features_valid refuses a registry entry for a type of that list, so no table type can
+    // have two answers. A new case here gets its type in that list, which the host test of the registry walks.
     switch(type){
     case D3D12DDI_TABLE_TYPE_DEVICE_CORE:{
         using Core=D3D12DDI_DEVICE_FUNCS_CORE_0088;
@@ -595,7 +599,7 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
     // render pass tier, the engine's own answer: with no tier the runtime emulates render passes and never asks
     // for the table, so the cap and the table cannot disagree. The slots are engine-ddi's own, as the direct
     // entries of the graphics table are, so no entry thunk wraps them. Render pass is also an extended feature
-    // (D3D12DDI_FEATURE_0043_RENDER_PASS), which extended_features (native-queue-ddi.cpp) does not advertise yet;
+    // (D3D12DDI_FEATURE_0043_RENDER_PASS), which kExtendedFeatures (extended-features.cpp) does not offer yet.
     // SLOTS.md carries that open step.
     case D3D12DDI_TABLE_TYPE_0043_RENDER_PASS:{
         using Pass=D3D12DDI_RENDER_PASS_FUNCS_0053;
@@ -634,7 +638,8 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
         *static_cast<Extended96*>(output)=wrapped;return S_OK;
     }
 #endif
-    default:return E_NOTIMPL;
+    // Every other table type belongs to an extended feature, or to nothing (E_NOTIMPL): extended-features.h.
+    default:return fill_extended_feature_table(adapter,type,output,size,number,runtime);
     }
 }
 }
