@@ -714,6 +714,9 @@ namespace AmdgpuWddm
         // in braces ({bootmgr}, {fwbootmgr} or a GUID) at the end of the line.
         static readonly Regex BcdIdentifierLineRegex = new Regex(@"^\S.*?\s(?<id>\{[^{}\s]+\})\s*\z", RegexOptions.CultureInvariant);
         static readonly Regex BcdBracedTokenRegex = new Regex(@"\{[^{}]*\}", RegexOptions.CultureInvariant);
+        // Format characters (Unicode Cf), for example the direction marks that a label in a right-to-left language can
+        // bring next to the identifier. They print nothing and are never part of an identifier, name or value.
+        static readonly Regex FormatCharRegex = new Regex(@"\p{Cf}", RegexOptions.CultureInvariant);
         // An element line: the element name, which bcdedit does not translate, white space and the value. bcdedit pads
         // the name to 24 characters, so the separator can be one space.
         static readonly Regex BcdElementLineRegex = new Regex(@"^(?<k>[A-Za-z][A-Za-z0-9_:]*)\s+(?<v>\S.*)\z", RegexOptions.CultureInvariant);
@@ -1670,8 +1673,9 @@ namespace AmdgpuWddm
             string lastKey = null;
             int lineNumber = 0;
 
-            foreach (var raw in (output ?? "").Replace("\r", "").Split('\n'))
+            foreach (var printed in (output ?? "").Replace("\r", "").Split('\n'))
             {
+                string raw = FormatCharRegex.Replace(printed, "");
                 lineNumber++;
                 if (string.IsNullOrWhiteSpace(raw))
                 {

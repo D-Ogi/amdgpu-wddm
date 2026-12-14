@@ -648,6 +648,18 @@ try {
     $good = New-BcdEnumText 'identifier' '{fwbootmgr}' '{bootmgr}'
     $bmLine = "-----------`r`nidentifier" + (' ' * 14) + '{bootmgr}'
     Check ($good.Contains($bmLine + "`r`n") -and [AmdgpuWddm.EfiStage]::ParseBcdFirmwareEnum($good).Readable) 'fail-closed fixture: the English reading is readable'
+    # A label in a right-to-left language can come with direction marks (format characters, which print nothing) next
+    # to the identifier. They are not part of the identifier: the reading is the same as without them.
+    $lrm = [string][char]0x200E; $rlm = [string][char]0x200F
+    foreach ($case in @(
+            @{ name = 'a left-to-right mark before the identifier'; text = $good.Replace($bmLine, $bmLine.Replace('{bootmgr}', $lrm + '{bootmgr}')) },
+            @{ name = 'a right-to-left mark after the identifier'; text = $good.Replace($bmLine, $bmLine + $rlm) },
+            @{ name = 'direction marks around the label'; text = $good.Replace($bmLine, $bmLine.Replace('identifier', $rlm + 'identifier' + $lrm)) })) {
+        $st = [AmdgpuWddm.EfiStage]::ParseBcdFirmwareEnum($case.text)
+        # -cne compares with the culture, which ignores the marks: an ordinal compare shows that the fixture has them.
+        Check (-not [string]::Equals($case.text, $good, [StringComparison]::Ordinal) -and $st.Readable -and $st.BootMgrGuid -ceq '{bootmgr}' -and $null -ne $st.StageEntry -and $st.StageEntry.Guid -ceq $stageId) `
+            "bcdedit /enum firmware with $($case.name): same reading as without it ($($st.Error))"
+    }
     foreach ($case in @(
             @{ name = 'no identifier line'; text = $good.Replace($bmLine + "`r`n", "-----------`r`n") },
             @{ name = 'two identifiers on the line'; text = $good.Replace($bmLine, $bmLine + ' {current}') },
