@@ -7,7 +7,7 @@ Required slots cover what this driver must implement for its declared feature se
 | Layer | Required coverage | Remaining | Raw WDK total | Scope |
 |---|---:|---:|---:|---|
 | Direct3D 12 UMD | **94.5%** (189 / 200) | 11 slots | 89.3% (192 / 215) | DDI build 0122 (WDK 10.0.28000) |
-| Kernel-mode WDDM | **80.5%** (62 / 77) | 15 slots | 46.9% (69 / 147) | Up to WDDM 2.9 (WDK 10.0.26100) |
+| Kernel-mode WDDM | **81.8%** (63 / 77) | 14 slots | 47.6% (70 / 147) | Up to WDDM 2.9 (WDK 10.0.26100) |
 
 ## Direct3D 12 user-mode DDI
 
@@ -34,24 +34,24 @@ Tables at DDI build 0122: `D3D12DDI_ADAPTERFUNCS`, `D3D12DDI_DEVICE_FUNCS_CORE_0
 
 ## Kernel-mode WDDM DDI
 
-<img src="kmd-ddi-summary.svg" width="860" alt="Kernel-mode WDDM DDI coverage: 62 of 77 required slots (80.5%)">
+<img src="kmd-ddi-summary.svg" width="860" alt="Kernel-mode WDDM DDI coverage: 63 of 77 required slots (81.8%)">
 
 <details>
-<summary>Remaining required slots (15 across 4 subsystems)</summary>
+<summary>Remaining required slots (14 across 4 subsystems)</summary>
 
 - **Display and VidPN (7):** `DxgkDdiRecommendFunctionalVidPn`, `DxgkDdiRecommendVidPnTopology`, `DxgkDdiGetChildContainerId`, `DxgkDdiControlModeBehavior`, `DxgkDdiUpdateMonitorLinkInfo`, `DxgkDdiSetTargetGamma`, `DxgkDdiExchangePreStartInfo`
 - **Recovery and diagnostics (3):** `DxgkDdiCollectDbgInfo`, `DxgkDdiQueryDiagnosticTypesSupport`, `DxgkDdiControlDiagnosticReporting`
-- **Scheduling and submission (3):** `DxgkDdiQueryCurrentFence`, `DxgkDdiRenderKm`, `DxgkDdiFormatHistoryBuffer`
 - **Present and flip (2):** `DxgkDdiCreatePeriodicFrameNotification`, `DxgkDdiDestroyPeriodicFrameNotification`
+- **Scheduling and submission (2):** `DxgkDdiQueryCurrentFence`, `DxgkDdiRenderKm`
 
 </details>
 
 <details>
-<summary>Full WDK treemap and version details (69 / 147 raw slots)</summary>
+<summary>Full WDK treemap and version details (70 / 147 raw slots)</summary>
 
 <img src="kmd-ddi.svg" width="860" alt="Treemap of the kernel-mode DDI slots">
 
-`DRIVER_INITIALIZATION_DATA` (`km/dispmprt.h`, WDK 10.0.26100) up to WDDM 2.9. The 34 slots of WDDM 3.0 and later stay outside counts (all versions: 69 / 181, 38.1%). Classes of the 147 counted slots: 77 applicable, 54 optional and 16 not applicable.
+`DRIVER_INITIALIZATION_DATA` (`km/dispmprt.h`, WDK 10.0.26100) up to WDDM 2.9. The 34 slots of WDDM 3.0 and later stay outside counts (all versions: 70 / 181, 38.7%). Classes of the 147 counted slots: 77 applicable, 54 optional and 16 not applicable.
 
 </details>
 
