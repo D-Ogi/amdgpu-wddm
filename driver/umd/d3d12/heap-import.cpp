@@ -1310,6 +1310,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
         else if(!bc250_hosted_va_importable(address,request->byte_size))
             hr=refuse_address("address range",E_INVALIDARG,request->byte_size,alignment,address);
     }
+    bool residency_evict_attempted=false;
     if(hr==S_OK){
         report_.stage=ImportStage::Import;
         bc250_host_import host{};host.sType=BC250_HOST_IMPORT_FLAGS_STYPE;host.identity=identity_;
@@ -1326,6 +1327,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
             // BD-052, as in allocate(): the reference goes back before the record is published and before
             // this DDI returns. The runtime has not yet returned this open handle
             // to the application, so the Evict here names the live allocation.
+            residency_evict_attempted=true;
             hr=release_import_residency(*record);
             if(hr==S_OK){
                 Exclusive held(lock_);
@@ -1340,11 +1342,12 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
             (void)release_import(*record,imported);
         }
     }
-    // If adopt_import failed after make_resident/wait_ready but before release_import_residency (e.g.
-    // AddressAlignment or Import), the opened handle is still live on this thread so release() must evict
-    // our residency increment before unmapping. When release_import_residency itself failed (Resident), Evict
-    // was already attempted; when MapReady failed, the paging fence is still pending for later close.
-    const bool adopt_handle_live=report_.stage!=ImportStage::Resident && report_.stage!=ImportStage::MapReady;
+    // If adopt_import failed while our mapping holds residency (e.g. make_resident returned E_UNEXPECTED
+    // after marking resident, or AddressAlignment/Import failed before release_import_residency), the opened
+    // handle is still live on this thread so release() must evict our residency increment before unmapping.
+    // Skip when release_import_residency already attempted Evict (residency_evict_attempted) or when
+    // MapReady failed with a still-pending paging fence for later close.
+    const bool adopt_handle_live=!residency_evict_attempted && report_.stage!=ImportStage::MapReady;
     if(release(*record,adopt_handle_live)==S_OK)erase(record);
     return hr;
 }

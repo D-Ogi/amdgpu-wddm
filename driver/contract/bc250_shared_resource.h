@@ -34,8 +34,9 @@
  * OPTIMAL with explicit metadata handling (for example a DRM format modifier without DCC); the Tiling field is
  * there for it.
  *
- * The rules of which descriptions may have this form are D3D11's for shared resources (direct3d-11-1-features.md,
- * "Extended support for shared Texture2D resources"): DEFAULT usage, no CPU access, no multisampling, no depth
+ * The rules of which descriptions may have this form follow D3D11 shared resources (direct3d-11-1-features.md,
+ * "Extended support for shared Texture2D resources", plus WDDM 2.0 map-on-default textures): DEFAULT usage,
+ * valid READ/WRITE CPU access on Texture2D only (none on buffers or heaps), no multisampling, no depth
  * stencil, no cube, no RESOURCE_CLAMP. Bc250SharedResourceDescWhy is that rule; the shells refuse what it refuses.
  *
  * Plain integers and no API headers. The D3D11 and Vulkan numbers below are the wire's; a consumer with the SDK and

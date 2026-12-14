@@ -3940,8 +3940,8 @@ constexpr D3D12_BARRIER_ACCESS sanitize_xa_barrier_access(D3D12_BARRIER_ACCESS a
 }
 
 // Translates one legacy DDI barrier. Returns false on invalid arguments (caller reports E_INVALIDARG).
-// Sets is_ranged_global for a non-aliasing RANGED barrier (emitted as an enhanced global barrier so split
-// BEGIN_ONLY/END_ONLY acquire/release barriers and Copy-queue barriers are never dropped by legacy UAV paths).
+// Sets is_ranged_global for an ALIASING or RANGED barrier (emitted as an enhanced global barrier so committed
+// resources, placed textures, split BEGIN_ONLY/END_ONLY barriers, and Copy-queue barriers are always honored).
 // Sets skip for a no-op cross-adapter emulation transition.
 bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_BARRIER_0022& b,
                               D3D12_RESOURCE_BARRIER& a, bool& skip, bool& is_ranged_global) noexcept {
@@ -4027,9 +4027,9 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
                    in(out.data(), out_count));
         return;
     }
-    // At least one non-aliasing RANGED barrier is present. Validate and translate the entire array before recording
-    // any engine call, recording each ranged barrier's position relative to the legacy barrier array so ordering is
-    // strictly preserved when legacy and enhanced global barriers are interleaved.
+    // At least one RANGED or ALIASING barrier is present. Validate and translate the entire array before recording
+    // any engine call, recording each ranged/aliasing barrier's position relative to the legacy barrier array so
+    // ordering is strictly preserved when legacy and enhanced global barriers are interleaved.
     InlineArray<UINT, 64> ranged_at;
     if (!ranged_at.reserve(count - first_ranged)) {
         l->h.device->report_list(l->rt, E_OUTOFMEMORY);
@@ -4045,7 +4045,7 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
             return;
         }
         if (is_ranged) {
-            // Adjacent non-aliasing ranged barriers with no intervening legacy barrier share one global barrier.
+            // Adjacent ranged/aliasing barriers with no intervening legacy barrier share one global barrier.
             if (ranged_at.data()[ranged_count - 1] != out_count) ranged_at.data()[ranged_count++] = out_count;
         } else if (!skip) {
             out.data()[out_count++] = a;

@@ -261,22 +261,25 @@ int main() {
         check(f.shell.freed == 1, "BD-221: subsequent proven engine signal can retire retained memory");
     }
     // Transient unsignalled window (submit_locked bit 0 clears as Signal completes): re-read queue state
-    // inside the bounded in_ddi wait loop instead of bailing on iteration 0.
+    // inside the bounded in_ddi wait loop instead of bailing on iteration 0. Clear queue.state at reads == 3
+    // while fence->value is still 0 so the state re-read clears unsignalled on a still-pending fence, then
+    // complete fence->value at reads >= 5.
     {
         Fixture f;
         f.context.in_ddi_bound_ms = 500;
         f.queue.state.store(1);
         f.fence.user = &f.queue;
         f.fence.on_read = [](Fence* fence) {
-            if (fence->reads >= 3) {
+            if (fence->reads == 3)
                 static_cast<engine_ddi::EngineQueue*>(fence->user)->state.store(2);
+            if (fence->reads >= 5)
                 fence->value = 1;
-            }
         };
         f.context.release(f.node(true));
-        check(f.shell.freed == 1 && !f.shell.errors && !f.context.pending.load() && f.fence.refs == 1,
-              "in_ddi wait retries transient unsignalled window and completes in-DDI (freed %u, pending %u)",
-              f.shell.freed, f.context.pending.load());
+        check(f.shell.freed == 1 && !f.shell.errors && !f.context.pending.load() && f.fence.refs == 1 &&
+                  f.fence.reads >= 5,
+              "in_ddi wait retries transient unsignalled window and completes in-DDI (freed %u, pending %u, reads %u)",
+              f.shell.freed, f.context.pending.load(), f.fence.reads);
     }
     // Suppression is specific to a deferred in-DDI owner expiration, not arbitrary free failures.
     for (unsigned arm = 0; arm < 4; ++arm) {
