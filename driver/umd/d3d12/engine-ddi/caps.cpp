@@ -1011,17 +1011,20 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
         if (ddi_version < native12::sm610::kCapsVariableGroupSharedLimitsMinDdi || r.pInfo) return E_INVALIDARG;
         auto* d = payload<native12::sm610::VariableGroupSharedLimitsData>(r);
         if (!d) return E_INVALIDARG;
-        // Enforce D3D12 baseline TGSM minima (32768/32768/28672) when an older engine did not answer feature 72.
+        // Enforce the D3D12 baseline TGSM minima (32768/32768/28672). A limit above the baseline is reported only
+        // with SM 6.10.
+        const bool sm610_on =
+            static_cast<UINT>(listed_shader_model(c, ddi_version)) >= native12::sm610::kApiShaderModel;
         d->MaxGroupSharedMemoryPerGroupCS =
-            c.variable_groupshared.MaxGroupSharedMemoryPerGroupCS >= native12::sm610::kMinGroupSharedBytesCS
+            sm610_on && c.variable_groupshared.MaxGroupSharedMemoryPerGroupCS >= native12::sm610::kMinGroupSharedBytesCS
                 ? c.variable_groupshared.MaxGroupSharedMemoryPerGroupCS
                 : native12::sm610::kMinGroupSharedBytesCS;
         d->MaxGroupSharedMemoryPerGroupAS =
-            c.variable_groupshared.MaxGroupSharedMemoryPerGroupAS >= native12::sm610::kMinGroupSharedBytesAS
+            sm610_on && c.variable_groupshared.MaxGroupSharedMemoryPerGroupAS >= native12::sm610::kMinGroupSharedBytesAS
                 ? c.variable_groupshared.MaxGroupSharedMemoryPerGroupAS
                 : native12::sm610::kMinGroupSharedBytesAS;
         d->MaxGroupSharedMemoryPerGroupMS =
-            c.variable_groupshared.MaxGroupSharedMemoryPerGroupMS >= native12::sm610::kMinGroupSharedBytesMS
+            sm610_on && c.variable_groupshared.MaxGroupSharedMemoryPerGroupMS >= native12::sm610::kMinGroupSharedBytesMS
                 ? c.variable_groupshared.MaxGroupSharedMemoryPerGroupMS
                 : native12::sm610::kMinGroupSharedBytesMS;
         return S_OK;

@@ -2894,10 +2894,15 @@ void test_sm610_agility621(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
                 check(list_is(l, kDdiSm610) && l.count == 12u && l.models[11] == kDdiSm610,
                       "SM6.10 GFX10: at DDI %u, 1012 lists SM 6.10 release 0x000600A5 (count %u)", ver, l.count);
             }
-            // Shader model ceiling 6_9 falls back cleanly to 6_9 (0x00060095).
+            // Shader model ceiling 6_9 falls back cleanly to 6_9 (0x00060095) and clamps 0x450 to D3D12 minima.
+            sm::VariableGroupSharedLimitsData tgsm_69{};
             check(engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_9) == S_OK &&
-                      list_is(model_list(caps, 122u), kDdiSm69),
-                  "SM6.10 GFX10: ceiling 6_9 falls back to SM 6.9 (0x00060095)");
+                      list_is(model_list(caps, 122u), kDdiSm69) &&
+                      get(caps, static_cast<D3D12DDICAPS_TYPE>(sm::kCapsVariableGroupSharedLimits), tgsm_69) == S_OK &&
+                      tgsm_69.MaxGroupSharedMemoryPerGroupCS == sm::kMinGroupSharedBytesCS &&
+                      tgsm_69.MaxGroupSharedMemoryPerGroupAS == sm::kMinGroupSharedBytesAS &&
+                      tgsm_69.MaxGroupSharedMemoryPerGroupMS == sm::kMinGroupSharedBytesMS,
+                  "SM6.10 GFX10: ceiling 6_9 falls back to SM 6.9 (0x00060095) and clamps 0x450 to 32768/32768/28672");
             check(engine_ddi::set_shader_model_ceiling(caps, kApiSm610) == S_OK &&
                       list_is(model_list(caps, 122u), kDdiSm610),
                   "SM6.10 GFX10: restoring ceiling 6_10 restores SM 6.10 (0x000600A5)");
