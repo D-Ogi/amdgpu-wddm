@@ -106,7 +106,7 @@ function New-Package([string]$Dir, $Secrets = $publisher, [switch]$Update, [stri
         Write-Bytes (Join-Path $files 'payload\kmd\amdgpu-state.bin') $state
         $nagi = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer\nagi-update.ps1'))
         $pinned = "`$script:NagiPinnedSigners = @('$Pin')"
-        $nagi2 = [regex]::Replace($nagi, '(?m)^\$script:NagiPinnedSigners = @\([^)]*\)', [Text.RegularExpressions.MatchEvaluator] { param($m) $pinned })
+        $nagi2 = [regex]::Replace($nagi, '(?m)^\$script:NagiPinnedSigners = @\([^)]*\)', $pinned.Replace('$', '$$'))
         if ($nagi2 -eq $nagi) { throw 'the fixture could not set the pinned signer of installer\nagi-update.ps1' }
         Write-Bytes (Join-Path $files 'installer\nagi-update.ps1') ([Text.UTF8Encoding]::new($true).GetBytes($nagi2))
         $extra = @{ kmd_abi = '0x000700D8'; kmd_version = '40.7.216.999'; built_utc = '2026-11-04T12:00:00Z'

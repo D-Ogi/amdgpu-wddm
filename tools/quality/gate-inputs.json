@@ -2022,6 +2022,9 @@
     "function-alias": {
       "timeout": 300
     },
+    "delegate-scope": {
+      "timeout": 300
+    },
     "rocm-attach": {
       "timeout": 600
     },
