@@ -13,7 +13,7 @@
 namespace engine_ddi {
 
 inline constexpr uint32_t kNoSurfaceLayout = UINT32_MAX;
-inline constexpr uint32_t kMaxSurfaceLayouts = 1024u;
+inline constexpr uint32_t kMaxSurfaceLayouts = 4096u;
 
 class SurfaceLayoutTable {
 public:
@@ -136,9 +136,11 @@ public:
             layouts_.reserve(pat_count);
             for (uint32_t i = 0; i < pat_count; ++i) layouts_.push_back({i, i});
 
-            // 2. Append distinct 2-plane (plane0, plane1) layouts for 2D patterns, prioritizing same block-size
-            // pairs (typical NV12/P010/P016) before mixed block-size pairs (e.g. tiled + linear), bounded by
-            // kMaxSurfaceLayouts with zero duplicates.
+            // 2. Append distinct 2-plane (plane0, plane1) layouts for 2D patterns:
+            //    Pass 0: near-index same-block-size pairs (|a - b| <= 2), guaranteeing every swizzle mode's
+            //            adjacent bpp pairs (e.g. 1B Y + 2B UV, 2B Y + 4B UV) are admitted even on large tables.
+            //    Pass 1: remaining same-block-size pairs.
+            //    Pass 2: mixed-block-size pairs (e.g. tiled + linear).
             std::vector<uint32_t> pats_2d;
             std::vector<uint32_t> bits_2d;
             for (uint32_t i = 0; i < pat_count; ++i) {
@@ -147,13 +149,16 @@ public:
                     bits_2d.push_back(pattern_block_bits(patterns_[i]));
                 }
             }
-            for (int pass = 0; pass < 2; ++pass) {
-                const bool want_same_bits = (pass == 0);
-                for (size_t a = 0; a < pats_2d.size(); ++a) {
-                    for (size_t b = 0; b < pats_2d.size(); ++b) {
+            for (int pass = 0; pass < 3 && layouts_.size() < kMaxSurfaceLayouts; ++pass) {
+                for (size_t a = 0; a < pats_2d.size() && layouts_.size() < kMaxSurfaceLayouts; ++a) {
+                    for (size_t b = 0; b < pats_2d.size() && layouts_.size() < kMaxSurfaceLayouts; ++b) {
                         if (a == b) continue;
-                        if ((bits_2d[a] == bits_2d[b]) != want_same_bits) continue;
-                        if (layouts_.size() >= kMaxSurfaceLayouts) break;
+                        const bool same_bits = (bits_2d[a] == bits_2d[b]);
+                        const size_t diff = a > b ? (a - b) : (b - a);
+                        const bool near_same = same_bits && diff <= 2;
+                        if (pass == 0 && !near_same) continue;
+                        if (pass == 1 && (!same_bits || near_same)) continue;
+                        if (pass == 2 && same_bits) continue;
                         layouts_.push_back({pats_2d[a], pats_2d[b]});
                     }
                 }
@@ -312,10 +317,13 @@ public:
         if (!out || !planes || plane_count == 0 || plane_count > BC250_VKD3D_SURFACE_MAX_PLANES) return false;
         const uint32_t mips = planes[0].LevelCount;
         const uint32_t slices = planes[0].ResourceType == 2u ? 1u : planes[0].SliceCount;
-        if (mips == 0 || slices == 0) return false;
+        if (mips == 0 || mips > BC250_VKD3D_SURFACE_MAX_LEVELS || slices == 0 || planes[0].ResourceType > 2u)
+            return false;
         for (uint32_t p = 1; p < plane_count; ++p) {
             const uint32_t p_slices = planes[p].ResourceType == 2u ? 1u : planes[p].SliceCount;
-            if (planes[p].LevelCount != mips || p_slices != slices) return false;
+            if (planes[p].ResourceType != planes[0].ResourceType || planes[p].LevelCount != mips ||
+                p_slices != slices)
+                return false;
         }
         const uint64_t per_plane = uint64_t{mips} * slices;
         if (uint64_t{subresource} >= per_plane * plane_count) {

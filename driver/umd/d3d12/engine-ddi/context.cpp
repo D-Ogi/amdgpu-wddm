@@ -558,8 +558,12 @@ bool hooks_valid(const ShellHooks& h, MemoryMode mode) noexcept {
 HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out) noexcept {
     if (!out) return E_INVALIDARG;
     *out = nullptr;
+    const size_t min_funcs_size =
+        (info && info->engine_funcs && info->engine_funcs->AbiVersion >= BC250_VKD3D_ENGINE_ABI_VERSION)
+            ? sizeof(BC250_VKD3D_ENGINE_FUNCS)
+            : BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
     if (!info || info->size != sizeof(ContextCreateInfo) || info->boundary_revision != kBoundaryRevision ||
-        !info->engine_device || !info->engine_funcs || info->engine_funcs->Size < sizeof(BC250_VKD3D_ENGINE_FUNCS) ||
+        !info->engine_device || !info->engine_funcs || info->engine_funcs->Size < min_funcs_size ||
         info->engine_funcs->AbiVersion < 0x00010001u || !info->engine_funcs->CreateCommandQueue)
         return E_INVALIDARG;
     if (info->memory_mode != MemoryMode::RuntimeBacked && info->memory_mode != MemoryMode::EnginePrivateTest)
@@ -602,7 +606,11 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
         c->device12 = nullptr;
     c->mode = info->memory_mode;
     c->hooks = info->hooks;
-    c->funcs = *info->engine_funcs;
+    c->funcs = BC250_VKD3D_ENGINE_FUNCS{};
+    const size_t copy_bytes =
+        info->engine_funcs->Size < sizeof(c->funcs) ? info->engine_funcs->Size : sizeof(c->funcs);
+    std::memcpy(&c->funcs, info->engine_funcs, copy_bytes);
+    if (c->funcs.AbiVersion < BC250_VKD3D_ENGINE_ABI_VERSION) c->funcs.QueryImagePlanes = nullptr;
     c->ddi_interface = info->ddi_interface;
     c->ddi_version = info->ddi_version;
     // The engine device's own work graph tier. The engine reports tier 1.0 only in a process where work graphs are

@@ -5,7 +5,7 @@
   "header_revision": "V16 planar QueryImagePlanes (r12-draft), ABI 1.14",
   "repository": "vkd3d-proton fork of this project",
   "branch": "t39/hlk-batch18",
-  "commit": "2bd376ae935cb24e7982bcbb97ed9087c9d580a2",
+  "commit": "2df08c67c44237e63f72e2584e8ec7fca8821513",
   "source_checkout": "scratch/forksync/vkd3d-proton",
   "header_path": "libs/ddi/bc250_vkd3d_engine.h",
   "header_sha256": "e02ef1f7babfd58df3eae44c966dda30ce07e414538ab0d8ab98244d2a602e45",

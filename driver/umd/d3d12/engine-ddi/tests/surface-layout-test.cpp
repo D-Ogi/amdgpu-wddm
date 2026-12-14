@@ -445,6 +445,53 @@ int main() {
                   resolved == static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + ptab.linear_layout()) &&
                   transitions[0] == UINT8_MAX && transitions[1] == UINT8_MAX,
               "same-pattern 2-plane LINEAR reuses single-plane LINEAR layout with transitions {255,255}");
+
+        // 3-plane shared-chroma (I420-style: Y uses pat 0, U and V both use pat 1) resolves cleanly and maps plane 2.
+        BC250_VKD3D_IMAGE_SURFACE yuv3[3]{planes[0], planes[1], planes[1]};
+        yuv3[2].SurfaceOffset = 0x80000ull;
+        check(ptab.resolve_planes_layout(yuv3, 3, &resolved, transitions) &&
+                  transitions[0] == 1 && transitions[1] == UINT8_MAX,
+              "3-plane shared-chroma (Y, U, V) resolves with PlaneSliceSwizzleTransition={1,255}");
+        D3D12DDI_SUBRESOURCE_INFO s4{};
+        check(ptab.planes_subresource_info(yuv3, 3, 4, &s4, &oob) && !oob && s4.Offset == 0x80000ull,
+              "3-plane subresource 4 (plane 2 slice 0) offset=0x%llx",
+              static_cast<unsigned long long>(s4.Offset));
+
+        // 3-plane with 3 distinct patterns (Y=pat 0, U=pat 1, V=LINEAR) must be refused cleanly.
+        BC250_VKD3D_IMAGE_SURFACE yuv3_bad[3]{planes[0], planes[1], lin2[1]};
+        yuv3_bad[2].SliceCount = 2;
+        check(!ptab.resolve_planes_layout(yuv3_bad, 3, &resolved, transitions),
+              "3-plane with 3 distinct patterns refused");
+
+        // Malformed LevelCount > BC250_VKD3D_SURFACE_MAX_LEVELS rejected before per_plane * plane_count multiply.
+        BC250_VKD3D_IMAGE_SURFACE bad_mips[2]{planes[0], planes[1]};
+        bad_mips[0].LevelCount = UINT32_MAX;
+        bad_mips[1].LevelCount = UINT32_MAX;
+        bad_mips[0].SliceCount = UINT32_MAX;
+        bad_mips[1].SliceCount = UINT32_MAX;
+        check(!ptab.planes_subresource_info(bad_mips, 2, 0, &s0, &oob) && !oob,
+              "overflow-risk LevelCount > MAX_LEVELS refused cleanly without false OOB");
+
+        // Large multi-GPU table (>64 distinct 2D 64KB patterns): high-index adjacent pair (62, 63) must NOT be starved
+        // by kMaxSurfaceLayouts cap, and total layouts stay <= kMaxSurfaceLayouts.
+        std::vector<BC250_VKD3D_SURFACE_EQUATION> many(68);
+        for (uint32_t i = 0; i < 68; ++i) {
+            many[i] = gfx1013_64kb_r_x_4b();
+            // Vary XOR bits cleanly on valid channels 0..1 / indices 0..15 to produce 68 distinct 2D 16-bit patterns.
+            many[i].Terms[1][10] = {1, static_cast<uint8_t>(i & 1u), static_cast<uint8_t>((i >> 1) & 15u), 0};
+            many[i].Terms[1][11] = {1, static_cast<uint8_t>((i >> 5) & 1u), static_cast<uint8_t>(((i >> 1) + 3u) & 15u), 0};
+        }
+        SurfaceLayoutTable bigtab;
+        check(bigtab.build(many.data(), static_cast<uint32_t>(many.size())) &&
+                  bigtab.swizzle_count() >= 65 && bigtab.layout_count() <= engine_ddi::kMaxSurfaceLayouts,
+              "large 68-pattern table stays bounded (layouts=%u <= %u, swizzles=%u)",
+              bigtab.layout_count(), engine_ddi::kMaxSurfaceLayouts, bigtab.swizzle_count());
+        BC250_VKD3D_IMAGE_SURFACE hi_pair[2]{planes[0], planes[1]};
+        hi_pair[0].EquationIndex = 66;
+        hi_pair[1].EquationIndex = 67;
+        check(bigtab.resolve_planes_layout(hi_pair, 2, &resolved, transitions) &&
+                  transitions[0] == 1 && transitions[1] == UINT8_MAX,
+              "high-index adjacent pair (66, 67) is prioritized and never starved by kMaxSurfaceLayouts cap");
     }
 
     std::printf("surface-layout-test: %s (%d failures)\n", g_failures ? "FAILED" : "PASSED", g_failures);

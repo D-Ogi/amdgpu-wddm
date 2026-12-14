@@ -2259,7 +2259,7 @@ bool query_image_planes(DeviceContext* c, const D3D12_RESOURCE_DESC1& desc,
         }
         return false;
     }
-    if (c->funcs.QueryImageSurface && SUCCEEDED(c->funcs.QueryImageSurface(c->device, &desc, &planes[0]))) {
+    if (c->funcs.QueryImageSurface && c->funcs.QueryImageSurface(c->device, &desc, &planes[0]) == S_OK) {
         plane_count = 1u;
         return true;
     }

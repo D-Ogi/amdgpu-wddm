@@ -133,10 +133,17 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         return contract_hr;
     }
     BC250_VKD3D_ENGINE_FUNCS funcs{};funcs.Size=sizeof(funcs);
-    // ABI 1.12 minimum; ABI 1.13 adds optional QueryAdapterCaps VRS provenance only (1.12 engines fail closed).
-    constexpr UINT32 abi=(1u<<16)|12u;
-    HRESULT hr=getter(abi,&funcs);if(FAILED(hr))return hr;
-    if(funcs.Size<sizeof(funcs) || (funcs.AbiVersion>>16)!=1 || funcs.AbiVersion<abi || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
+    // Prefer ABI 1.14 (optional QueryImagePlanes for planar YUV surface layouts); fall back to ABI 1.12
+    // when an older 1.12/1.13 engine DLL is paired (QueryImagePlanes stays nullptr -> QueryImageSurface).
+    constexpr UINT32 abi_min=(1u<<16)|12u;
+    HRESULT hr=getter(BC250_VKD3D_ENGINE_ABI_VERSION,&funcs);
+    if(hr==E_NOINTERFACE){
+        funcs={};funcs.Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
+        hr=getter(abi_min,&funcs);
+    }
+    if(FAILED(hr))return hr;
+    const size_t min_funcs_size=(funcs.AbiVersion>=BC250_VKD3D_ENGINE_ABI_VERSION)?sizeof(funcs):BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
+    if(funcs.Size<min_funcs_size || (funcs.AbiVersion>>16)!=1 || funcs.AbiVersion<abi_min || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
     hr=resolve_instance_policy(adapter,owner);if(FAILED(hr))return hr;
     AdapterQueryScope scope(get,adapter.contract.luid,adapter.instance_policy);if(!scope.entered())return E_UNEXPECTED;
     // These are admission-only placeholders. QueryAdapterCaps cannot call them;
@@ -144,7 +151,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
     unsigned queue_calls=0;
     BC250_VKD3D_SHELL_SERVICES services{sizeof(services),&queue_calls,refuse_queue,no_queue};
     LUID luid{};std::memcpy(&luid,&adapter.contract.luid,sizeof(luid));
-    BC250_VKD3D_DEVICE_CREATE_INFO info{sizeof(info),abi,scope.entry(),luid,D3D_FEATURE_LEVEL_11_0,
+    BC250_VKD3D_DEVICE_CREATE_INFO info{sizeof(info),funcs.AbiVersion,scope.entry(),luid,D3D_FEATURE_LEVEL_11_0,
         BC250_VKD3D_QUEUE_MODE_INLINE,&services,BC250_VKD3D_INSTANCE_MODE_PRIVATE};
     hr=engine_ddi::query_adapter_caps(&funcs,&info,&owner.caps);
     if(SUCCEEDED(hr) && (!scope.completed() || queue_calls))return E_UNEXPECTED;

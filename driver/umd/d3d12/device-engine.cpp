@@ -390,7 +390,7 @@ public:
         HostedInstanceBootstrap::Scope hosted(bootstrap_);
         if(!hosted.entered())return E_UNEXPECTED;
         BC250_VKD3D_DEVICE_CREATE_INFO info{};
-        info.Size=sizeof(info);info.AbiVersion=(1u<<16)|12u;
+        info.Size=sizeof(info);info.AbiVersion=access_.functions.AbiVersion?access_.functions.AbiVersion:((1u<<16)|12u);
         info.GetInstanceProcAddr=hosted.entry();
         std::memcpy(&info.AdapterLuid,&adapter_.contract.luid,sizeof(info.AdapterLuid));
         info.MinimumFeatureLevel=D3D_FEATURE_LEVEL_11_0;
