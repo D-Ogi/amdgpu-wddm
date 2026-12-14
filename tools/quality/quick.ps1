@@ -105,6 +105,11 @@ try {
  # must not get worse, and a document outside it must be clean. The baseline is debt to pay (BD-375):
  # a change to a document with a baseline line brings that document to zero. docs\archive is outside the gate.
  Check 'doclint' { & python "$repo\tools\quality\doclint.py" --root $repo --out "$Out\doclint" }
+ # No tracked file names the old path of a record that moved to docs\archive (tools\quality\archived_doc_paths.py).
+ # doclint reads the words of a document and not its paths: the archive move of 47d8f3198 left the old paths in
+ # code, and the unit test step of the control application stopped at a file that was not there. The planted
+ # controls are in test_archived_doc_paths.py (quality-controls). It reads the file list of git: no inputs.
+ Check 'archived-doc-paths' { & python "$repo\tools\quality\archived_doc_paths.py" --root $repo --out "$Out\archived-doc-paths" }
  # Status maps and release tool controls run in Full (required by build-release.ps1), not KmdPackage.
  Check 'status-map' { & python "$repo\tools\quality\kmd_status_profile.py" --repo $repo --profile $Profile --kits $Kits --out "$Out\status-map"; if($LASTEXITCODE -eq 0){ & python -m unittest discover -s "$repo\tools\docs" -p 'test_*.py' } }
  Check 'chip-table' { & python "$repo\tools\hwinfo\gen_chip_table.py" --linux-src (Join-Path $Workspace 'ref\linux-src') --check "$repo\driver\kmd\chip_table_gen.h" }
