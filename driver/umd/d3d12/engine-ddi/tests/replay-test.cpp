@@ -233,9 +233,16 @@ public:
     CopyTexCall copy_tex[kCopyTexCap]{};
     size_t copy_tex_count = 0;
     bool capture_copy_tex = false;
+    bool refuse_list1 = false;
+    bool refuse_list7 = false;
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
+        if ((refuse_list1 && riid == __uuidof(ID3D12GraphicsCommandList1)) ||
+            (refuse_list7 && riid == __uuidof(ID3D12GraphicsCommandList7))) {
+            *out = nullptr;
+            return E_NOINTERFACE;
+        }
         if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12DeviceChild) ||
             riid == __uuidof(ID3D12CommandList) || riid == __uuidof(ID3D12GraphicsCommandList) ||
             riid == __uuidof(ID3D12GraphicsCommandList1) || riid == __uuidof(ID3D12GraphicsCommandList2) ||
@@ -565,15 +572,19 @@ public:
             .u(count_offset);
     }
     // ID3D12GraphicsCommandList1
-    void STDMETHODCALLTYPE AtomicCopyBufferUINT(ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT,
-                                                ID3D12Resource* const*,
-                                                const D3D12_SUBRESOURCE_RANGE_UINT64*) override {
-        odd("AtomicCopyBufferUINT");
+    void STDMETHODCALLTYPE AtomicCopyBufferUINT(ID3D12Resource* dst, UINT64 dst_offset, ID3D12Resource* src,
+                                                UINT64 src_offset, UINT dependent_count,
+                                                ID3D12Resource* const* dependent_resources,
+                                                const D3D12_SUBRESOURCE_RANGE_UINT64* dependent_ranges) override {
+        Call(this, "AtomicCopyBufferUINT").obj(dst).u(dst_offset).obj(src).u(src_offset).u(dependent_count)
+            .u(dependent_resources != nullptr).u(dependent_ranges != nullptr);
     }
-    void STDMETHODCALLTYPE AtomicCopyBufferUINT64(ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT,
-                                                  ID3D12Resource* const*,
-                                                  const D3D12_SUBRESOURCE_RANGE_UINT64*) override {
-        odd("AtomicCopyBufferUINT64");
+    void STDMETHODCALLTYPE AtomicCopyBufferUINT64(ID3D12Resource* dst, UINT64 dst_offset, ID3D12Resource* src,
+                                                  UINT64 src_offset, UINT dependent_count,
+                                                  ID3D12Resource* const* dependent_resources,
+                                                  const D3D12_SUBRESOURCE_RANGE_UINT64* dependent_ranges) override {
+        Call(this, "AtomicCopyBufferUINT64").obj(dst).u(dst_offset).obj(src).u(src_offset).u(dependent_count)
+            .u(dependent_resources != nullptr).u(dependent_ranges != nullptr);
     }
     void STDMETHODCALLTYPE OMSetDepthBounds(FLOAT low, FLOAT high) override {
         Call(this, "OMSetDepthBounds").f(low).f(high);
@@ -878,7 +889,7 @@ private:
 // query and the three ID3D12Device5 entries of raytracing tier 1.2 (prebuild, driver matching identifier, state
 // object). Anything else counts as unexpected.
 class FakeWorkGraph;
-class FakeDevice final : public Object<ID3D12Device8> {
+class FakeDevice final : public Object<ID3D12Device10> {
 public:
     // CreateSamplerFeedbackUnorderedAccessView (Profile F3)
     std::atomic<uint32_t> sf_uav_calls{0};
@@ -941,6 +952,12 @@ public:
     std::atomic<uint64_t> copies{0}, unexpected{0};
     FakeAllocator allocators[64];
     std::atomic<uint32_t> allocators_made{0};
+    // BD-503: opt-in placed resource stubbing for OpenHeapAndResource + CreatePlacedResource tests.
+    bool allow_placed = false;
+    uint32_t placed_calls = 0;
+    UINT64 last_placed_offset = 0;
+    D3D12_RESOURCE_STATES last_placed_state = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_DESC1 last_placed_desc{};
 
     template <class T> T odd(T value) {
         ++unexpected;
@@ -1058,6 +1075,7 @@ public:
     }
     D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT,
                                                                                const D3D12_RESOURCE_DESC*) override {
+        if (allow_placed) return {65536, 65536};
         return odd(D3D12_RESOURCE_ALLOCATION_INFO{});
     }
     D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override {
@@ -1211,6 +1229,7 @@ public:
     // ID3D12Device8
     D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo2(
         UINT, UINT, const D3D12_RESOURCE_DESC1*, D3D12_RESOURCE_ALLOCATION_INFO1*) override {
+        if (allow_placed) return {65536, 65536};
         return odd(D3D12_RESOURCE_ALLOCATION_INFO{});
     }
     HRESULT STDMETHODCALLTYPE CreateCommittedResource2(const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS,
@@ -1219,9 +1238,48 @@ public:
                                                        REFIID, void** out) override {
         return none(out);
     }
-    HRESULT STDMETHODCALLTYPE CreatePlacedResource1(ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC1*,
-                                                    D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID,
+    HRESULT STDMETHODCALLTYPE CreatePlacedResource1(ID3D12Heap*, UINT64 offset, const D3D12_RESOURCE_DESC1* desc,
+                                                    D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE*, REFIID,
                                                     void** out) override {
+        if (allow_placed && out && desc) {
+            struct PlacedObj final : Child<ID3D12Resource> {
+                D3D12_RESOURCE_DESC d{};
+                D3D12_GPU_VIRTUAL_ADDRESS va = 0;
+                HRESULT STDMETHODCALLTYPE Map(UINT, const D3D12_RANGE*, void**) override { return E_NOTIMPL; }
+                void STDMETHODCALLTYPE Unmap(UINT, const D3D12_RANGE*) override {}
+                D3D12_RESOURCE_DESC STDMETHODCALLTYPE GetDesc() override { return d; }
+                D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE GetGPUVirtualAddress() override { return va; }
+                HRESULT STDMETHODCALLTYPE WriteToSubresource(UINT, const D3D12_BOX*, const void*, UINT, UINT) override {
+                    return E_NOTIMPL;
+                }
+                HRESULT STDMETHODCALLTYPE ReadFromSubresource(void*, UINT, UINT, UINT, const D3D12_BOX*) override {
+                    return E_NOTIMPL;
+                }
+                HRESULT STDMETHODCALLTYPE GetHeapProperties(D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS*) override {
+                    return E_NOTIMPL;
+                }
+                void final_release() override { delete this; }
+            };
+            ++placed_calls;
+            last_placed_offset = offset;
+            last_placed_state = state;
+            last_placed_desc = *desc;
+            auto* obj = new (std::nothrow) PlacedObj();
+            if (!obj) return E_OUTOFMEMORY;
+            obj->d.Dimension = desc->Dimension;
+            obj->d.Alignment = desc->Alignment;
+            obj->d.Width = desc->Width;
+            obj->d.Height = desc->Height;
+            obj->d.DepthOrArraySize = desc->DepthOrArraySize;
+            obj->d.MipLevels = desc->MipLevels;
+            obj->d.Format = desc->Format;
+            obj->d.SampleDesc = desc->SampleDesc;
+            obj->d.Layout = desc->Layout;
+            obj->d.Flags = desc->Flags;
+            obj->va = desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? (0x20000000ull + offset) : 0ull;
+            *out = static_cast<ID3D12Resource*>(obj);
+            return S_OK;
+        }
         return none(out);
     }
     void STDMETHODCALLTYPE CreateSamplerFeedbackUnorderedAccessView(ID3D12Resource* targeted, ID3D12Resource* feedback,
@@ -1235,6 +1293,36 @@ public:
                                                   D3D12_PLACED_SUBRESOURCE_FOOTPRINT*, UINT*, UINT64*,
                                                   UINT64*) override {
         odd(0);
+    }
+    // ID3D12Device9
+    HRESULT STDMETHODCALLTYPE CreateShaderCacheSession(const D3D12_SHADER_CACHE_SESSION_DESC*, REFIID,
+                                                       void** out) override {
+        return none(out);
+    }
+    HRESULT STDMETHODCALLTYPE ShaderCacheControl(D3D12_SHADER_CACHE_KIND_FLAGS,
+                                                 D3D12_SHADER_CACHE_CONTROL_FLAGS) override {
+        return odd(E_NOTIMPL);
+    }
+    HRESULT STDMETHODCALLTYPE CreateCommandQueue1(const D3D12_COMMAND_QUEUE_DESC*, REFIID, REFIID,
+                                                  void** out) override {
+        return none(out);
+    }
+    // ID3D12Device10
+    HRESULT STDMETHODCALLTYPE CreateCommittedResource3(const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS,
+                                                       const D3D12_RESOURCE_DESC1*, D3D12_BARRIER_LAYOUT,
+                                                       const D3D12_CLEAR_VALUE*, ID3D12ProtectedResourceSession*,
+                                                       UINT32, const DXGI_FORMAT*, REFIID, void** out) override {
+        return none(out);
+    }
+    HRESULT STDMETHODCALLTYPE CreatePlacedResource2(ID3D12Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC1* desc,
+                                                    D3D12_BARRIER_LAYOUT, const D3D12_CLEAR_VALUE* cv, UINT32,
+                                                    const DXGI_FORMAT*, REFIID riid, void** out) override {
+        return CreatePlacedResource1(heap, offset, desc, D3D12_RESOURCE_STATE_COMMON, cv, riid, out);
+    }
+    HRESULT STDMETHODCALLTYPE CreateReservedResource2(const D3D12_RESOURCE_DESC*, D3D12_BARRIER_LAYOUT,
+                                                      const D3D12_CLEAR_VALUE*, ID3D12ProtectedResourceSession*,
+                                                      UINT32, const DXGI_FORMAT*, REFIID, void** out) override {
+        return none(out);
     }
 };
 
@@ -1602,7 +1690,8 @@ void APIENTRY replay_log(void* shell, const char* line) {
 }
 
 D3D12DDI_DEVICE_FUNCS_CORE_0088 g_core{};
-D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_list{};             // the graphics table
+D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_compute_list{};     // the compute/copy table (table_index == 0)
+D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_list{};             // the graphics table (table_index == 1)
 PFND3D12DDI_BARRIER_0094 g_barrier94 = nullptr;            // L68 of the graphics table at 0094 (make_list_0094)
 D3D12DDI_RENDER_PASS_FUNCS_0053 g_pass{};                 // the render pass table (fill_render_pass)
 DeviceContext* APIENTRY resolve_device(D3D12DDI_HDEVICE device) {
@@ -1904,7 +1993,8 @@ struct Sources {
 constexpr const char* kMethods[] = {
     "DrawInstanced", "DrawIndexedInstanced", "Dispatch", "ClearUnorderedAccessViewUint",
     "ClearUnorderedAccessViewFloat", "ClearRenderTargetView", "ClearDepthStencilView", "DiscardResource",
-    "CopyTextureRegion", "CopyResource", "CopyTiles", "CopyBufferRegion", "ResolveSubresource", "ExecuteIndirect",
+    "CopyTextureRegion", "CopyResource", "CopyTiles", "CopyBufferRegion", "AtomicCopyBufferUINT",
+    "AtomicCopyBufferUINT64", "ResolveSubresource", "ExecuteIndirect",
     "ResourceBarrier", "BeginQuery", "EndQuery", "ResolveQueryData", "SetPredication", "IASetPrimitiveTopology",
     "RSSetViewports", "RSSetScissorRects", "OMSetBlendFactor", "OMSetStencilRef", "SetPipelineState",
     "SetDescriptorHeaps", "SetComputeRootSignature", "SetGraphicsRootSignature", "SetComputeRootDescriptorTable",
@@ -1918,7 +2008,7 @@ constexpr const char* kMethods[] = {
     "DispatchRays", "RSSetShadingRate", "RSSetShadingRateImage", "DispatchMesh", "Barrier", "WriteBufferImmediate",
     "BeginRenderPass", "EndRenderPass",
 };
-static_assert(std::size(kMethods) == 60, "converted engine methods");
+static_assert(std::size(kMethods) == 62, "converted engine methods");
 
 // Every converted recording slot, some twice (with and without the optional pointers), on one list. Each call gets
 // fresh sources, garbled as soon as the slot returns.
@@ -1977,6 +2067,8 @@ void sequence(const ListBox& l, Objects& o, Sources& s) {
                             D3D12DDI_TILE_COPY_FLAG_NONE);
     });
     step([&] { g_list.pfnCopyBufferRegion(h, at(o.buffer2, 16), at(o.buffer, 32), 64 + n); });
+    step([&] { g_list.pfnAtomicCopyBufferRegion(h, at(o.buffer2, 12), at(o.buffer, 20), 4); });
+    step([&] { g_list.pfnAtomicCopyBufferRegion(h, at(o.buffer2, 24), at(o.buffer, 40), 8); });
     step([&] {
         g_list.pfnResourceResolveSubresource(h, res(o.texture2), 0, res(o.texture), 1, DXGI_FORMAT_R8G8B8A8_UNORM);
     });
@@ -2359,7 +2451,8 @@ struct DepthEngineLayoutHarness {
 
     uint64_t next_va = 0x20000000ull;
     uint32_t alloc_calls = 0, adopt_calls = 0, free_calls = 0;
-    uint32_t last_alloc_flags = 0, last_el_bytes = 0;
+    uint32_t last_alloc_flags = 0, last_adopt_flags = 0, last_el_bytes = 0;
+    D3D12_HEAP_DESC last_heap_desc{};
     BC250_SHARED_RESOURCE last_s26r{};
     DXGI_FORMAT last_query_fmt = DXGI_FORMAT_UNKNOWN;
     DXGI_FORMAT last_place_fmt = DXGI_FORMAT_UNKNOWN;
@@ -2429,8 +2522,9 @@ struct DepthEngineLayoutHarness {
         return S_OK;
     }
     static HRESULT APIENTRY heap_from_mem(void* /*dev*/, const BC250_VKD3D_IMPORTED_MEMORY* /*mem*/,
-                                          const D3D12_HEAP_DESC* /*hd*/, REFIID /*riid*/, void** out) noexcept {
+                                          const D3D12_HEAP_DESC* hd, REFIID /*riid*/, void** out) noexcept {
         if (!out) return E_INVALIDARG;
+        if (s_active && hd) s_active->last_heap_desc = *hd;
         auto* obj = new (std::nothrow) OwnedThing();
         if (!obj) return E_OUTOFMEMORY;
         *out = obj;
@@ -2461,6 +2555,7 @@ struct DepthEngineLayoutHarness {
         auto* h = s_active;
         if (!h) return E_UNEXPECTED;
         ++h->adopt_calls;
+        h->last_adopt_flags = req->flags;
         const uint64_t align = std::max<uint64_t>(4096ull, req->alignment);
         h->next_va = (h->next_va + align - 1ull) & ~(align - 1ull);
         *mem = ImportedMemory{};
@@ -2499,6 +2594,7 @@ int main() {
 
     const FillInfo fill{sizeof(FillInfo), resolve_device};
     check(fill_device_core(&g_core, sizeof(g_core), &fill) == S_OK &&
+              fill_command_list(&g_compute_list, sizeof(g_compute_list), 0, &fill) == S_OK &&
               fill_command_list(&g_list, sizeof(g_list), 1, &fill) == S_OK &&
               fill_render_pass(&g_pass, sizeof(g_pass), &fill) == S_OK && g_pass.pfnBeginRenderPass &&
               g_pass.pfnEndRenderPass,
@@ -6386,6 +6482,631 @@ int main() {
                   "overloaded plain+mangled (%d), post-destroy lifetime & cleanup (%d)",
                   grown_ok, filt_reimport_ok, neg_all_ok, synth_cfg_ok, nested_ok, overload_reimport_ok, life_clean);
         }
+    }
+
+    // 26. BD-500: L51 pfnAtomicCopyBufferRegion and legacy D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED.
+    {
+        Fixture f;
+        Objects o(&f.context);
+        auto make_placement = [](ResourceRecord* r, UINT64 offset) {
+            D3D12DDIARG_BUFFER_PLACEMENT p{};
+            p.BaseAddress.UMD.hResource.pDrvPrivate = r;
+            p.BaseAddress.UMD.Offset = offset;
+            return p;
+        };
+
+        // 26a. 4-byte and 8-byte AtomicCopyBufferRegion across Direct (table 1), Compute (table 0), and Copy (table 0),
+        // verified both with deferred replay off and on.
+        const struct QueueCase {
+            const char* name;
+            D3D12_COMMAND_LIST_TYPE type;
+            const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table;
+        } queue_cases[] = {
+            {"direct", D3D12_COMMAND_LIST_TYPE_DIRECT, &g_list},
+            {"compute", D3D12_COMMAND_LIST_TYPE_COMPUTE, &g_compute_list},
+            {"copy", D3D12_COMMAND_LIST_TYPE_COPY, &g_compute_list},
+        };
+        for (const QueueCase& qc : queue_cases) {
+            std::string logs[2];
+            bool ok = true;
+            for (int mode = 0; mode < 2; ++mode) {
+                if (mode == 1 && !f.on()) ok = false;
+                ListBox& l = f.list(qc.type);
+                l.record.table = qc.table == &g_list ? 1u : 0u;
+                f.reset(l);
+                qc.table->pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 12), make_placement(&o.buffer, 20), 4);
+                qc.table->pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 24), make_placement(&o.buffer, 40), 8);
+                f.close(l);
+                const std::vector<std::string> lines = lines_of(l.engine.log);
+                const std::string want4 =
+                    "AtomicCopyBufferUINT(#" +
+                    std::to_string(o.buffer2.h.engine ? static_cast<Thing*>(o.buffer2.h.engine)->id : 0) + ",12,#" +
+                    std::to_string(o.buffer.h.engine ? static_cast<Thing*>(o.buffer.h.engine)->id : 0) + ",20,0,0,0,)";
+                const std::string want8 =
+                    "AtomicCopyBufferUINT64(#" +
+                    std::to_string(o.buffer2.h.engine ? static_cast<Thing*>(o.buffer2.h.engine)->id : 0) + ",24,#" +
+                    std::to_string(o.buffer.h.engine ? static_cast<Thing*>(o.buffer.h.engine)->id : 0) + ",40,0,0,0,)";
+                const bool has4 = lines.size() >= 4 && lines[1] == want4;
+                const bool has8 = lines.size() >= 4 && lines[2] == want8;
+                ok = ok && has4 && has8 && !l.engine.unexpected && l.engine.refs.load() == 1;
+                logs[mode] = l.engine.log;
+                if (mode == 1 && !f.off()) ok = false;
+            }
+            check(ok && logs[0] == logs[1] && !f.shell.list_errors,
+                  "BD-500 26a (%s): L51 pfnAtomicCopyBufferRegion dispatches UINT(4) and UINT64(8) with exact offsets "
+                  "and matches under replay",
+                  qc.name);
+        }
+
+        // 26b. Negative controls for L51: invalid byte counts, misaligned offsets, missing resources, missing List1.
+        {
+            ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_COPY);
+            l.record.table = 0;
+            f.reset(l);
+            const uint64_t quiet = l.engine.calls.load();
+            const auto expect_err = [&](const char* what, HRESULT want_hr, auto call) {
+                f.shell.list_error = S_OK;
+                const uint64_t before = f.shell.list_errors.load();
+                call();
+                check(f.shell.list_error == want_hr && f.shell.list_errors == before + 1 &&
+                          l.engine.calls.load() == quiet && l.engine.refs.load() == 1,
+                      "BD-500 26b: L51 %s refused with %08lx and no engine call", what,
+                      static_cast<unsigned long>(f.shell.list_error.load()));
+            };
+            expect_err("bytes=0", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 0), make_placement(&o.buffer, 0), 0);
+            });
+            expect_err("bytes=16", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 0), make_placement(&o.buffer, 0), 16);
+            });
+            expect_err("4-byte misaligned dst offset", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 2), make_placement(&o.buffer, 8), 4);
+            });
+            expect_err("4-byte misaligned src offset", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 8), make_placement(&o.buffer, 6), 4);
+            });
+            expect_err("8-byte misaligned dst offset", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 4), make_placement(&o.buffer, 16), 8);
+            });
+            expect_err("8-byte misaligned src offset", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 16), make_placement(&o.buffer, 12), 8);
+            });
+            expect_err("4-byte dst offset wrap", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, UINT64_MAX - 3),
+                                                         make_placement(&o.buffer, 8), 4);
+            });
+            expect_err("4-byte src offset wrap", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 8),
+                                                         make_placement(&o.buffer, UINT64_MAX - 3), 4);
+            });
+            expect_err("8-byte dst offset wrap", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, UINT64_MAX - 7),
+                                                         make_placement(&o.buffer, 16), 8);
+            });
+            expect_err("8-byte src offset wrap", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 16),
+                                                         make_placement(&o.buffer, UINT64_MAX - 7), 8);
+            });
+            expect_err("null dst resource", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(nullptr, 0), make_placement(&o.buffer, 0), 4);
+            });
+            expect_err("null src resource", E_INVALIDARG, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 0), make_placement(nullptr, 0), 8);
+            });
+            l.engine.refuse_list1 = true;
+            expect_err("missing ID3D12GraphicsCommandList1", E_NOINTERFACE, [&] {
+                g_compute_list.pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 8), make_placement(&o.buffer, 8), 8);
+            });
+            l.engine.refuse_list1 = false;
+            f.close(l);
+        }
+
+        // 26c. Legacy D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED: standalone ATOMIC_COPY / BEGIN_ONLY / END_ONLY / NONE,
+        // RANGED|ALIASING kept as aliasing, mixed ordering with adjacent transitions (direct + replay), and refusals.
+        {
+            const auto make_ranged = [&](ResourceRecord* r, UINT flags) {
+                D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
+                b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED;
+                b.Flags = static_cast<D3D12DDI_RESOURCE_BARRIER_FLAGS>(flags);
+                b.Ranged.hResource.pDrvPrivate = r;
+                return b;
+            };
+            const auto make_transition = [&](ResourceRecord* r, D3D12DDI_RESOURCE_STATES before,
+                                             D3D12DDI_RESOURCE_STATES after) {
+                D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
+                b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b.Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
+                b.Transition.hResource.pDrvPrivate = r;
+                b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                b.Transition.StateBefore = before;
+                b.Transition.StateAfter = after;
+                return b;
+            };
+
+            const UINT ranged_flags[] = {
+                D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY | D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY,
+                D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY | D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY,
+                D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY,
+                D3D12DDI_RESOURCE_BARRIER_FLAG_NONE,
+            };
+            bool standalone_ok = true;
+            for (const UINT flags : ranged_flags) {
+                ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_COPY);
+                l.record.table = 0;
+                f.reset(l);
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 rb = make_ranged(&o.buffer, flags);
+                g_compute_list.pfnResourceBarrier(l.h, 1, &rb);
+                f.close(l);
+                const std::vector<std::string> lines = lines_of(l.engine.log);
+                const bool one_global = lines.size() == 3 && lines[1] == "Barrier(1,0,1,1,1,0,0,)" &&
+                                        l.engine.barrier_calls.load() == 1 &&
+                                        l.engine.barrier_global[0] == static_cast<unsigned>(D3D12_BARRIER_SYNC_ALL) &&
+                                        l.engine.barrier_global[1] == static_cast<unsigned>(D3D12_BARRIER_SYNC_ALL) &&
+                                        l.engine.barrier_global[2] == static_cast<unsigned>(D3D12_BARRIER_ACCESS_COMMON) &&
+                                        l.engine.barrier_global[3] == static_cast<unsigned>(D3D12_BARRIER_ACCESS_COMMON) &&
+                                        l.engine.refs.load() == 1;
+                standalone_ok = standalone_ok && one_global;
+            }
+            check(standalone_ok,
+                  "BD-500 26c: legacy RANGED (ATOMIC_COPY, BEGIN_ONLY, END_ONLY, NONE) emits enhanced global barrier "
+                  "SYNC_ALL/ACCESS_COMMON on Copy lists");
+
+            // RANGED with ALIASING flag stays a legacy aliasing barrier.
+            {
+                ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                f.reset(l);
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 alias = make_ranged(
+                    &o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING | D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY);
+                g_list.pfnResourceBarrier(l.h, 1, &alias);
+                f.close(l);
+                const std::vector<std::string> lines = lines_of(l.engine.log);
+                check(lines.size() == 3 && starts(lines[1], "ResourceBarrier(1,1,1,") &&
+                          l.engine.barrier_calls.load() == 0 && l.engine.refs.load() == 1,
+                      "BD-500 26c: legacy RANGED|ALIASING stays a legacy aliasing ResourceBarrier");
+            }
+
+            // Interleaved legacy transitions and non-aliasing RANGED barriers preserve exact call order (direct + replay).
+            {
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 mixed[7] = {
+                    make_transition(&o.buffer, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_SOURCE),
+                    make_transition(&o.buffer2, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST),
+                    make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY |
+                                               D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY),
+                    make_ranged(&o.buffer2, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY |
+                                                D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY),
+                    make_transition(&o.texture, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST),
+                    make_ranged(&o.buffer2, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY |
+                                                D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY),
+                    make_transition(&o.buffer2, D3D12DDI_RESOURCE_STATE_COPY_DEST, D3D12DDI_RESOURCE_STATE_COMMON),
+                };
+                std::string logs[2];
+                bool order_ok = true;
+                for (int mode = 0; mode < 2; ++mode) {
+                    if (mode == 1 && !f.on()) order_ok = false;
+                    ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                    f.reset(l);
+                    g_list.pfnResourceBarrier(l.h, 7, mixed);
+                    f.close(l);
+                    const std::vector<std::string> lines = lines_of(l.engine.log);
+                    // Expect: Reset, ResourceBarrier(2), Barrier(global), ResourceBarrier(1), Barrier(global),
+                    // ResourceBarrier(1), Close.
+                    const bool seq_ok = lines.size() == 7 && starts(lines[1], "ResourceBarrier(2,") &&
+                                        lines[2] == "Barrier(1,0,1,1,1,0,0,)" &&
+                                        starts(lines[3], "ResourceBarrier(1,") &&
+                                        lines[4] == "Barrier(1,0,1,1,1,0,0,)" &&
+                                        starts(lines[5], "ResourceBarrier(1,") &&
+                                        l.engine.barrier_calls.load() == 2 && l.engine.refs.load() == 1;
+                    order_ok = order_ok && seq_ok;
+                    logs[mode] = l.engine.log;
+                    if (mode == 1 && !f.off()) order_ok = false;
+                }
+                check(order_ok && logs[0] == logs[1],
+                      "BD-500 26c: interleaved transitions and legacy RANGED barriers preserve exact ordering "
+                      "(direct and deferred replay)");
+            }
+
+            // Refusals: invalid barrier after a valid RANGED barrier, invalid RANGED resource, and missing List7 must
+            // all report an error and emit zero engine calls.
+            {
+                ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                f.reset(l);
+                const uint64_t quiet = l.engine.calls.load();
+
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 trailing_bad[3] = {
+                    make_transition(&o.buffer, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST),
+                    make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY),
+                    make_transition(nullptr, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_SOURCE),
+                };
+                f.shell.list_error = S_OK;
+                uint64_t errs = f.shell.list_errors.load();
+                g_list.pfnResourceBarrier(l.h, 3, trailing_bad);
+                check(f.shell.list_error == E_INVALIDARG && f.shell.list_errors == errs + 1 &&
+                          l.engine.calls.load() == quiet && l.engine.refs.load() == 1,
+                      "BD-500 26c: invalid barrier after RANGED reports E_INVALIDARG with zero engine calls");
+
+                D3D12DDIARG_RESOURCE_BARRIER_0022 bad_ranged =
+                    make_ranged(nullptr, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY);
+                bad_ranged.Ranged.hResource.pDrvPrivate = &o.graphics;   // wrong record tag
+                f.shell.list_error = S_OK;
+                errs = f.shell.list_errors.load();
+                g_list.pfnResourceBarrier(l.h, 1, &bad_ranged);
+                check(f.shell.list_error == E_INVALIDARG && f.shell.list_errors == errs + 1 &&
+                          l.engine.calls.load() == quiet && l.engine.refs.load() == 1,
+                      "BD-500 26c: RANGED with invalid resource reports E_INVALIDARG with zero engine calls");
+
+                l.engine.refuse_list7 = true;
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 mixed_no7[2] = {
+                    make_transition(&o.buffer, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_DEST),
+                    make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY),
+                };
+                f.shell.list_error = S_OK;
+                errs = f.shell.list_errors.load();
+                g_list.pfnResourceBarrier(l.h, 2, mixed_no7);
+                l.engine.refuse_list7 = false;
+                check(f.shell.list_error == E_NOINTERFACE && f.shell.list_errors == errs + 1 &&
+                          l.engine.calls.load() == quiet && l.engine.refs.load() == 1,
+                      "BD-500 26c: RANGED without ID3D12GraphicsCommandList7 reports E_NOINTERFACE with zero engine calls");
+                f.close(l);
+            }
+        }
+    }
+
+    // 27. BD-503: explicit shared ID3D12Heap (S26R BC250_SHARED_RESOURCE_HEAP) open + CreatePlacedResource for both
+    //     buffers and textures, heap-only open (hres == nullptr), category enforcement, and negative control keeping
+    //     committed shared buffers (BC250_SHARED_RESOURCE_BUFFER) non-placeable.
+    {
+        Fixture f;
+        DepthEngineLayoutHarness h{};
+        DepthEngineLayoutHarness::s_active = &h;
+        f.context.mode = MemoryMode::RuntimeBacked;
+        f.context.device8 = static_cast<ID3D12Device8*>(&f.device);
+        f.context.device10 = static_cast<ID3D12Device10*>(&f.device);
+        f.device.allow_placed = true;
+        f.context.identity.known = true;
+        for (uint8_t i = 0; i < 16; ++i) {
+            f.context.identity.device_uuid[i] = static_cast<uint8_t>(0x30u + i);
+            f.context.identity.driver_uuid[i] = static_cast<uint8_t>(0xB0u + i);
+        }
+        f.context.funcs.CreateHeapFromMemory = DepthEngineLayoutHarness::heap_from_mem;
+        f.context.hooks.adopt_memory = DepthEngineLayoutHarness::adopt_mem;
+        f.context.hooks.free_memory = DepthEngineLayoutHarness::free_mem;
+
+        auto make_open = [&](const BC250_SHARED_RESOURCE& rec, bc250_umd_alloc_private& bc2a,
+                             D3DDDI_OPENALLOCATIONINFO& oa, D3D12DDIARG_OPENHEAP_0003& oh) {
+            const int ok = Bc250SharedResourceAllocInit(&bc2a, &rec);
+            check(ok == 1, "BD-503 fixture: Bc250SharedResourceAllocInit");
+            oa = {};
+            oa.hAllocation = 0x7777u;
+            oa.pPrivateDriverData = &bc2a;
+            oa.PrivateDriverDataSize = sizeof(bc2a);
+            oh = {};
+            oh.NumAllocations = 1;
+            oh.pOpenAllocationInfo = &oa;
+            oh.pPrivateDriverData = const_cast<BC250_SHARED_RESOURCE*>(&rec);
+            oh.PrivateDriverDataSize = sizeof(rec);
+            oh.InitialResourceState = D3D12DDI_RESOURCE_STATE_COMMON;
+        };
+
+        // 27a. Tier 2 explicit shared heap: BUFFERS | NON_RT_DS_TEXTURES | RT_DS_TEXTURES.
+        {
+            BC250_SHARED_RESOURCE rec{};
+            rec.Magic = BC250_SHARED_RESOURCE_MAGIC;
+            rec.Version = BC250_SHARED_RESOURCE_VERSION;
+            rec.Bytes = BC250_SHARED_RESOURCE_BYTES;
+            rec.Dimension = BC250_SHARED_RESOURCE_HEAP;
+            rec.Width = 0;
+            rec.Height = rec.MipLevels = rec.ArraySize = rec.SampleCount = 1;
+            rec.Usage = BC250_SR_USAGE_DEFAULT;
+            rec.MiscFlags = BC250_SR_HEAP_CATEGORY_MASK;
+            rec.CreateUsage = kOpenerBufferUsage;
+            rec.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+            rec.BufferSize = 131072;
+            rec.MemorySize = 131072;
+            rec.MemoryAlignment = 65536;
+            rec.MemoryTypeBits = 0x7;
+            rec.CreatorApi = BC250_SR_CREATOR_D3D12;
+            std::memcpy(rec.DeviceUuid, f.context.identity.device_uuid, 16);
+            std::memcpy(rec.DriverUuid, f.context.identity.driver_uuid, 16);
+
+            bc250_umd_alloc_private bc2a{};
+            D3DDDI_OPENALLOCATIONINFO oa{};
+            D3D12DDIARG_OPENHEAP_0003 oh{};
+            make_open(rec, bc2a, oa, oh);
+
+            HeapRecord opened_heap{};
+            ResourceRecord opened_base{};
+            const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4001)},
+                D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&opened_base});
+            check(ohr == S_OK && h.last_adopt_flags == kMemoryShareable &&
+                      h.last_heap_desc.Flags == D3D12_HEAP_FLAG_NONE &&
+                      opened_heap.backing != nullptr && opened_heap.backing->adopted &&
+                      opened_heap.backing->placeable && !opened_heap.backing->dedicated &&
+                      opened_heap.backing->desc.Flags ==
+                          static_cast<D3D12DDI_HEAP_FLAGS>(BC250_SR_HEAP_CATEGORY_MASK),
+                  "BD-503 27a: Tier 2 shared heap opens as placeable with full category mask (D3D12_HEAP_FLAG_NONE)");
+
+            // Place a buffer (offset 0, UAV/SRV) on the opened shared heap.
+            D3D12DDIARG_CREATERESOURCE_0088 buf_desc{};
+            buf_desc.ResourceType = D3D12DDI_RT_BUFFER;
+            buf_desc.Width = 4096;
+            buf_desc.Height = 1;
+            buf_desc.DepthOrArraySize = 1;
+            buf_desc.MipLevels = 1;
+            buf_desc.SampleDesc = {1, 0};
+            buf_desc.Layout = D3D12DDI_TL_ROW_MAJOR;
+            buf_desc.Flags = static_cast<D3D12DDI_RESOURCE_FLAGS_0003>(
+                D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE | D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS);
+            buf_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED;
+            buf_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+            buf_desc.ReuseBufferGPUVA.BaseAddress.UMD.Offset = 0;
+            ResourceRecord placed_buf{};
+            const HRESULT bhr = g_core.pfnCreateHeapAndResource(
+                f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4002)},
+                &buf_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&placed_buf});
+            check(bhr == S_OK && placed_buf.kind == ResourceKind::Placed && placed_buf.backing == opened_heap.backing &&
+                      f.device.last_placed_desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER &&
+                      f.device.last_placed_offset == 0,
+                  "BD-503 27a: placed buffer on opened shared heap succeeds");
+
+            // Place a 2D RTV/SRV texture (offset 0, aliasing) on the opened shared heap.
+            D3D12DDIARG_CREATERESOURCE_0088 rt_desc{};
+            rt_desc.ResourceType = D3D12DDI_RT_TEXTURE2D;
+            rt_desc.Width = 64;
+            rt_desc.Height = 64;
+            rt_desc.DepthOrArraySize = 1;
+            rt_desc.MipLevels = 1;
+            rt_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            rt_desc.SampleDesc = {1, 0};
+            rt_desc.Layout = D3D12DDI_TL_UNDEFINED;
+            rt_desc.Flags = static_cast<D3D12DDI_RESOURCE_FLAGS_0003>(
+                D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE | D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET);
+            rt_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_DEST;
+            rt_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+            rt_desc.ReuseBufferGPUVA.BaseAddress.UMD.Offset = 0;
+            ResourceRecord placed_rt{};
+            const HRESULT rhr = g_core.pfnCreateHeapAndResource(
+                f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4003)},
+                &rt_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&placed_rt});
+            check(rhr == S_OK && placed_rt.kind == ResourceKind::Placed && placed_rt.backing == opened_heap.backing &&
+                      f.device.last_placed_desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                      (f.device.last_placed_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0,
+                  "BD-503 27a: placed RTV/SRV 2D texture on opened shared heap succeeds");
+
+            // Place a 2D DSV texture (offset 65536) on the opened shared heap.
+            D3D12DDIARG_CREATERESOURCE_0088 ds_desc = rt_desc;
+            ds_desc.Format = DXGI_FORMAT_D32_FLOAT;
+            ds_desc.Flags = static_cast<D3D12DDI_RESOURCE_FLAGS_0003>(D3D12DDI_RESOURCE_FLAG_0003_DEPTH_STENCIL);
+            ds_desc.ReuseBufferGPUVA.BaseAddress.UMD.Offset = 65536;
+            ResourceRecord placed_ds{};
+            const HRESULT dhr = g_core.pfnCreateHeapAndResource(
+                f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4004)},
+                &ds_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&placed_ds});
+            check(dhr == S_OK && placed_ds.kind == ResourceKind::Placed && f.device.last_placed_offset == 65536,
+                  "BD-503 27a: placed DSV 2D texture at offset 64 KiB on opened shared heap succeeds");
+
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&placed_ds});
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&placed_rt});
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&placed_buf});
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap}, D3D12DDI_HRESOURCE{&opened_base});
+
+            // Heap-only open (hres.pDrvPrivate == nullptr) succeeds too.
+            HeapRecord heap_only{};
+            const HRESULT ho_hr = g_core.pfnOpenHeapAndResource(
+                f.hdevice, &oh, D3D12DDI_HHEAP{&heap_only}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4005)},
+                D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{});
+            check(ho_hr == S_OK && heap_only.backing && heap_only.backing->placeable && !heap_only.backing->dedicated,
+                  "BD-503 27a: heap-only open (hres == nullptr) succeeds");
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&heap_only}, D3D12DDI_HRESOURCE{});
+        }
+
+        // 27b. Negative control: committed shared buffer (BC250_SHARED_RESOURCE_BUFFER) stays non-placeable.
+        {
+            BC250_SHARED_RESOURCE brec{};
+            brec.Magic = BC250_SHARED_RESOURCE_MAGIC;
+            brec.Version = BC250_SHARED_RESOURCE_VERSION;
+            brec.Bytes = BC250_SHARED_RESOURCE_BYTES;
+            brec.Dimension = BC250_SHARED_RESOURCE_BUFFER;
+            brec.Width = 65536;
+            brec.Height = brec.MipLevels = brec.ArraySize = brec.SampleCount = 1;
+            brec.Usage = BC250_SR_USAGE_DEFAULT;
+            brec.BindFlags = BC250_SR_BIND_SHADER_RESOURCE | BC250_SR_BIND_UNORDERED_ACCESS;
+            brec.CreateUsage = kOpenerBufferUsage;
+            brec.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+            brec.BufferSize = 65536;
+            brec.MemorySize = 65536;
+            brec.MemoryAlignment = 65536;
+            brec.MemoryTypeBits = 0x7;
+            brec.CreatorApi = BC250_SR_CREATOR_D3D12;
+            std::memcpy(brec.DeviceUuid, f.context.identity.device_uuid, 16);
+            std::memcpy(brec.DriverUuid, f.context.identity.driver_uuid, 16);
+
+            bc250_umd_alloc_private bc2a{};
+            D3DDDI_OPENALLOCATIONINFO oa{};
+            D3D12DDIARG_OPENHEAP_0003 oh{};
+            make_open(brec, bc2a, oa, oh);
+
+            HeapRecord opened_heap{};
+            ResourceRecord opened_buf{};
+            const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4010)},
+                D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&opened_buf});
+            check(ohr == S_OK && h.last_heap_desc.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS &&
+                      opened_heap.backing && opened_heap.backing->adopted &&
+                      !opened_heap.backing->placeable && opened_heap.backing->dedicated,
+                  "BD-503 27b: committed shared buffer opens as non-placeable dedicated ALLOW_ONLY_BUFFERS");
+
+            D3D12DDIARG_CREATERESOURCE_0088 placed_try{};
+            placed_try.ResourceType = D3D12DDI_RT_BUFFER;
+            placed_try.Width = 4096;
+            placed_try.Height = 1;
+            placed_try.DepthOrArraySize = 1;
+            placed_try.MipLevels = 1;
+            placed_try.SampleDesc = {1, 0};
+            placed_try.Layout = D3D12DDI_TL_ROW_MAJOR;
+            placed_try.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED;
+            placed_try.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_buf};
+            placed_try.ReuseBufferGPUVA.BaseAddress.UMD.Offset = 0;
+            ResourceRecord refused_res{};
+            const HRESULT phr = g_core.pfnCreateHeapAndResource(
+                f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4011)},
+                &placed_try, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&refused_res});
+            check(phr == E_OUTOFMEMORY,
+                  "BD-503 27b negative control: CreatePlacedResource on opened committed buffer refused");
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap}, D3D12DDI_HRESOURCE{&opened_buf});
+        }
+
+        // 27c. Restricted-category shared heaps: buffers-only refuses textures, and texture-only with non-null hres
+        //      carries null engine buffer, returns 0 from CheckResourceVirtualAddress, admits non-RT/DS textures, and
+        //      refuses placed buffers.
+        {
+            auto make_heap_rec = [&](uint32_t categories) {
+                BC250_SHARED_RESOURCE rec{};
+                rec.Magic = BC250_SHARED_RESOURCE_MAGIC;
+                rec.Version = BC250_SHARED_RESOURCE_VERSION;
+                rec.Bytes = BC250_SHARED_RESOURCE_BYTES;
+                rec.Dimension = BC250_SHARED_RESOURCE_HEAP;
+                rec.Width = 0;
+                rec.Height = rec.MipLevels = rec.ArraySize = rec.SampleCount = 1;
+                rec.Usage = BC250_SR_USAGE_DEFAULT;
+                rec.MiscFlags = categories;
+                rec.CreateUsage = kOpenerBufferUsage;
+                rec.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+                rec.BufferSize = 131072;
+                rec.MemorySize = 131072;
+                rec.MemoryAlignment = 65536;
+                rec.MemoryTypeBits = 0x7;
+                rec.CreatorApi = BC250_SR_CREATOR_D3D12;
+                std::memcpy(rec.DeviceUuid, f.context.identity.device_uuid, 16);
+                std::memcpy(rec.DriverUuid, f.context.identity.driver_uuid, 16);
+                return rec;
+            };
+
+            // Buffers-only shared heap (BC250_SR_HEAP_BUFFERS).
+            {
+                const BC250_SHARED_RESOURCE rec = make_heap_rec(BC250_SR_HEAP_BUFFERS);
+                bc250_umd_alloc_private bc2a{};
+                D3DDDI_OPENALLOCATIONINFO oa{};
+                D3D12DDIARG_OPENHEAP_0003 oh{};
+                make_open(rec, bc2a, oa, oh);
+                oh.InitialResourceState = D3D12DDI_RESOURCE_STATE_RENDER_TARGET;   // ignored for heap base buffer
+
+                HeapRecord opened_heap{};
+                ResourceRecord opened_base{};
+                const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                    f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
+                    D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4020)}, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{},
+                    D3D12DDI_HRESOURCE{&opened_base});
+                check(ohr == S_OK && h.last_heap_desc.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS &&
+                          f.device.last_placed_state == D3D12_RESOURCE_STATE_COMMON &&
+                          opened_heap.backing && opened_heap.backing->placeable && opened_base.h.engine != nullptr,
+                      "BD-503 27c: buffers-only shared heap opens with ALLOW_ONLY_BUFFERS and COMMON state");
+
+                D3D12DDIARG_CREATERESOURCE_0088 buf_desc{};
+                buf_desc.ResourceType = D3D12DDI_RT_BUFFER;
+                buf_desc.Width = 4096;
+                buf_desc.Height = 1;
+                buf_desc.DepthOrArraySize = 1;
+                buf_desc.MipLevels = 1;
+                buf_desc.SampleDesc = {1, 0};
+                buf_desc.Layout = D3D12DDI_TL_ROW_MAJOR;
+                buf_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED;
+                buf_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+                ResourceRecord placed_buf{};
+                const HRESULT bhr = g_core.pfnCreateHeapAndResource(
+                    f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4021)},
+                    &buf_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&placed_buf});
+                check(bhr == S_OK, "BD-503 27c: buffers-only shared heap admits placed buffer");
+
+                D3D12DDIARG_CREATERESOURCE_0088 tex_desc{};
+                tex_desc.ResourceType = D3D12DDI_RT_TEXTURE2D;
+                tex_desc.Width = 64;
+                tex_desc.Height = 64;
+                tex_desc.DepthOrArraySize = 1;
+                tex_desc.MipLevels = 1;
+                tex_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                tex_desc.SampleDesc = {1, 0};
+                tex_desc.Layout = D3D12DDI_TL_UNDEFINED;
+                tex_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_DEST;
+                tex_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+                ResourceRecord refused_tex{};
+                const HRESULT thr = g_core.pfnCreateHeapAndResource(
+                    f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4022)},
+                    &tex_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&refused_tex});
+                check(thr == E_OUTOFMEMORY, "BD-503 27c: buffers-only shared heap refuses placed texture");
+
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&placed_buf});
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap},
+                                                 D3D12DDI_HRESOURCE{&opened_base});
+            }
+
+            // Texture-only shared heap (BC250_SR_HEAP_NON_RT_DS_TEXTURES) opened with non-null hres.
+            {
+                const BC250_SHARED_RESOURCE rec = make_heap_rec(BC250_SR_HEAP_NON_RT_DS_TEXTURES);
+                bc250_umd_alloc_private bc2a{};
+                D3DDDI_OPENALLOCATIONINFO oa{};
+                D3D12DDIARG_OPENHEAP_0003 oh{};
+                make_open(rec, bc2a, oa, oh);
+
+                HeapRecord opened_heap{};
+                ResourceRecord opened_base{};
+                const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                    f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
+                    D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4030)}, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{},
+                    D3D12DDI_HRESOURCE{&opened_base});
+                const uint32_t errs_before = f.shell.device_errors.load();
+                const D3D12DDI_GPU_VIRTUAL_ADDRESS base_va =
+                    g_core.pfnCheckResourceVirtualAddress(f.hdevice, D3D12DDI_HRESOURCE{&opened_base});
+                check(ohr == S_OK && h.last_heap_desc.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES &&
+                          opened_heap.backing && opened_heap.backing->placeable && opened_base.h.engine == nullptr &&
+                          base_va == 0 && f.shell.device_errors.load() == errs_before,
+                      "BD-503 27c: texture-only shared heap with non-null hres has null engine buffer and "
+                      "CheckResourceVirtualAddress returns 0 without error");
+
+                D3D12DDIARG_CREATERESOURCE_0088 tex_desc{};
+                tex_desc.ResourceType = D3D12DDI_RT_TEXTURE2D;
+                tex_desc.Width = 64;
+                tex_desc.Height = 64;
+                tex_desc.DepthOrArraySize = 1;
+                tex_desc.MipLevels = 1;
+                tex_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                tex_desc.SampleDesc = {1, 0};
+                tex_desc.Layout = D3D12DDI_TL_UNDEFINED;
+                tex_desc.Flags = static_cast<D3D12DDI_RESOURCE_FLAGS_0003>(D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE);
+                tex_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_DEST;
+                tex_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+                ResourceRecord placed_tex{};
+                const HRESULT thr = g_core.pfnCreateHeapAndResource(
+                    f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4031)},
+                    &tex_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&placed_tex});
+                check(thr == S_OK && placed_tex.kind == ResourceKind::Placed,
+                      "BD-503 27c: texture-only shared heap admits placed non-RT/DS texture");
+
+                D3D12DDIARG_CREATERESOURCE_0088 buf_desc{};
+                buf_desc.ResourceType = D3D12DDI_RT_BUFFER;
+                buf_desc.Width = 4096;
+                buf_desc.Height = 1;
+                buf_desc.DepthOrArraySize = 1;
+                buf_desc.MipLevels = 1;
+                buf_desc.SampleDesc = {1, 0};
+                buf_desc.Layout = D3D12DDI_TL_ROW_MAJOR;
+                buf_desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED;
+                buf_desc.ReuseBufferGPUVA.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&opened_base};
+                ResourceRecord refused_buf{};
+                const HRESULT bhr = g_core.pfnCreateHeapAndResource(
+                    f.hdevice, nullptr, D3D12DDI_HHEAP{}, D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4032)},
+                    &buf_desc, nullptr, D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&refused_buf});
+                check(bhr == E_OUTOFMEMORY, "BD-503 27c: texture-only shared heap refuses placed buffer");
+
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&placed_tex});
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap},
+                                                 D3D12DDI_HRESOURCE{&opened_base});
+            }
+        }
+
+        f.context.hooks.adopt_memory = nullptr;
+        f.context.hooks.free_memory = nullptr;
+        DepthEngineLayoutHarness::s_active = nullptr;
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

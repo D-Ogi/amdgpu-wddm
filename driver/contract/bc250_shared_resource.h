@@ -63,6 +63,15 @@ extern "C" {
 
 #define BC250_SHARED_RESOURCE_BUFFER     1u
 #define BC250_SHARED_RESOURCE_TEXTURE2D  2u
+#define BC250_SHARED_RESOURCE_HEAP       3u
+
+/* D3D12 shared-heap category bits carried in MiscFlags when Dimension == BC250_SHARED_RESOURCE_HEAP
+ * (same bit positions as D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES, _BUFFERS and _RT_DS_TEXTURES). */
+#define BC250_SR_HEAP_NON_RT_DS_TEXTURES 0x2u
+#define BC250_SR_HEAP_BUFFERS            0x4u
+#define BC250_SR_HEAP_RT_DS_TEXTURES     0x20u
+#define BC250_SR_HEAP_CATEGORY_MASK      (BC250_SR_HEAP_NON_RT_DS_TEXTURES | BC250_SR_HEAP_BUFFERS | \
+                                          BC250_SR_HEAP_RT_DS_TEXTURES)
 
 /* The view formats of a mutable image, as the engine lists them. DXVK lists the formats of one family. */
 #define BC250_SHARED_RESOURCE_VIEW_FORMATS 12u
@@ -147,7 +156,7 @@ typedef struct _BC250_SHARED_RESOURCE {
     unsigned int Magic;               /* BC250_SHARED_RESOURCE_MAGIC */
     unsigned int Version;             /* BC250_SHARED_RESOURCE_VERSION */
     unsigned int Bytes;               /* BC250_SHARED_RESOURCE_BYTES */
-    unsigned int Dimension;           /* BC250_SHARED_RESOURCE_BUFFER or _TEXTURE2D */
+    unsigned int Dimension;           /* BC250_SHARED_RESOURCE_BUFFER, _TEXTURE2D or _HEAP */
 
     /* The D3D11 description (D3D11_BUFFER_DESC or D3D11_TEXTURE2D_DESC1 without the layout), without the
      * sharing flags. A buffer has its ByteWidth in Width, 1 in Height, MipLevels and ArraySize, 0 in Format. */
@@ -257,6 +266,15 @@ static __inline const char *Bc250SharedResourceDescWhy(const BC250_SHARED_RESOUR
             return BC250_SR_WHY_STRIDE;
         return BC250_SR_WHY_OK;
     }
+    if (R->Dimension == BC250_SHARED_RESOURCE_HEAP) {
+        if (R->Width || R->Height != 1) return BC250_SR_WHY_EXTENT;
+        if (R->MipLevels != 1 || R->ArraySize != 1) return BC250_SR_WHY_SUBRESOURCES;
+        if (R->Format) return BC250_SR_WHY_FORMAT;
+        if (R->BindFlags) return BC250_SR_WHY_BIND;
+        if (!R->MiscFlags || (R->MiscFlags & ~BC250_SR_HEAP_CATEGORY_MASK)) return BC250_SR_WHY_MISC;
+        if (R->StructureByteStride) return BC250_SR_WHY_STRIDE;
+        return BC250_SR_WHY_OK;
+    }
     if (R->Dimension != BC250_SHARED_RESOURCE_TEXTURE2D) return BC250_SR_WHY_DIMENSION;
     if (!R->Width || !R->Height || R->Width > BC250_SR_MAX_EDGE || R->Height > BC250_SR_MAX_EDGE)
         return BC250_SR_WHY_EXTENT;
@@ -295,6 +313,13 @@ static __inline const char *Bc250SharedResourceRecordWhy(const BC250_SHARED_RESO
             R->BufferSize < R->Width) return BC250_SR_WHY_CREATE_INFO;
         if (R->ViewFormatCount) return BC250_SR_WHY_VIEW_FORMATS;
         if (R->LayoutHash) return BC250_SR_WHY_CREATE_INFO;
+    } else if (R->Dimension == BC250_SHARED_RESOURCE_HEAP) {
+        if (R->Version != BC250_SHARED_RESOURCE_VERSION) return BC250_SR_WHY_VERSION;
+        if (R->ImageType || R->VkFormat || R->ExtentWidth || R->ExtentHeight || R->ExtentDepth ||
+            R->VkMipLevels || R->VkArrayLayers || R->VkSamples || R->Tiling || R->InitialLayout ||
+            !R->BufferSize || R->BufferSize > BC250_SR_MEMORY_MAX) return BC250_SR_WHY_CREATE_INFO;
+        if (R->ViewFormatCount) return BC250_SR_WHY_VIEW_FORMATS;
+        if (R->LayoutHash) return BC250_SR_WHY_CREATE_INFO;
     } else {
         if (R->ImageType != BC250_SR_VK_IMAGE_TYPE_2D || !R->VkFormat || R->ExtentWidth != R->Width ||
             R->ExtentHeight != R->Height || R->ExtentDepth != 1 || R->VkMipLevels != R->MipLevels ||
@@ -308,10 +333,13 @@ static __inline const char *Bc250SharedResourceRecordWhy(const BC250_SHARED_RESO
     for (i = 0; i < R->ViewFormatCount; ++i)
         if (!R->ViewFormats[i]) return BC250_SR_WHY_VIEW_FORMATS;
     if (!R->MemorySize || R->MemorySize > BC250_SR_MEMORY_MAX || !R->MemoryTypeBits ||
-        !Bc250SharedResourcePowerOfTwo(R->MemoryAlignment) || R->MemoryAlignment > BC250_SHARED_RESOURCE_MAX_ALIGNMENT)
+        !Bc250SharedResourcePowerOfTwo(R->MemoryAlignment) || R->MemoryAlignment > BC250_SHARED_RESOURCE_MAX_ALIGNMENT ||
+        (R->Dimension == BC250_SHARED_RESOURCE_HEAP && R->MemorySize < R->BufferSize))
         return BC250_SR_WHY_MEMORY;
     if (R->Version == BC250_SHARED_RESOURCE_VERSION_1) {
         if (R->CreatorApi != BC250_SR_CREATOR_NONE) return BC250_SR_WHY_RESERVED;
+    } else if (R->Dimension == BC250_SHARED_RESOURCE_HEAP) {
+        if (R->CreatorApi != BC250_SR_CREATOR_D3D12) return BC250_SR_WHY_CREATOR;
     } else if (R->CreatorApi != BC250_SR_CREATOR_D3D11 && R->CreatorApi != BC250_SR_CREATOR_D3D12) {
         return BC250_SR_WHY_CREATOR;
     }

@@ -1070,7 +1070,23 @@ int main() {
                       engine_ddi::object_debug_allocation_info(&g_context, {qh_fail_mem, D3D12DDI_HT_QUERY_HEAP},
                                                                &out) == E_INVALIDARG,
                   "BD-455 failed CreateQueryHeap: returns error and leaves record uncommitted");
+            // BD-501: CreateQueryHeap is AllowOutOfMemory; raw engine E_INVALIDARG / E_FAIL / unsupported type /
+            // invalid arguments clamp to E_OUTOFMEMORY and device-removed maps to kDriverDeviceRemoved.
+            fake_dev.qh_hr = E_INVALIDARG;
+            check(core.pfnCreateQueryHeap(device, &qh_args, {qh_fail_mem}) == E_OUTOFMEMORY &&
+                      engine_ddi::object_debug_allocation_info(&g_context, {qh_fail_mem, D3D12DDI_HT_QUERY_HEAP},
+                                                               &out) == E_INVALIDARG,
+                  "BD-501 CreateQueryHeap: engine E_INVALIDARG clamps to E_OUTOFMEMORY");
+            fake_dev.qh_hr = DXGI_ERROR_DEVICE_REMOVED;
+            check(core.pfnCreateQueryHeap(device, &qh_args, {qh_fail_mem}) == engine_ddi::kDriverDeviceRemoved,
+                  "BD-501 CreateQueryHeap: engine DXGI_ERROR_DEVICE_REMOVED maps to kDriverDeviceRemoved");
             fake_dev.qh_hr = S_OK;
+            D3D12DDIARG_CREATE_QUERY_HEAP_0001 qh_bad_count{D3D12DDI_QUERY_HEAP_TYPE_TIMESTAMP, 0, 0};
+            check(core.pfnCreateQueryHeap(device, &qh_bad_count, {qh_fail_mem}) == E_OUTOFMEMORY,
+                  "BD-501 CreateQueryHeap: Count == 0 clamps to E_OUTOFMEMORY");
+            D3D12DDIARG_CREATE_QUERY_HEAP_0001 qh_bad_type{static_cast<D3D12DDI_QUERY_HEAP_TYPE>(99), 4, 0};
+            check(core.pfnCreateQueryHeap(device, &qh_bad_type, {qh_fail_mem}) == E_OUTOFMEMORY,
+                  "BD-501 CreateQueryHeap: unsupported type clamps to E_OUTOFMEMORY");
 
             // Reserved Texture2D via CreateHeapAndResource captures VA reservations and reports kmt_count == 0.
             cap_state.yield_count = 2;

@@ -468,10 +468,15 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
     // pfnDispatchMesh, the mesh and amplification shader slots and mesh pipelines are implemented
     // (pipelines.cpp, commands.cpp; SLOTS.md L67, D118-D120).
     o.MeshShaderTier = mesh_shaders(c) ? D3D12DDI_MESH_SHADER_TIER_1 : D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED;
-    // Both fields are only meaningful with mesh shaders. The first is the engine's OPTIONS9 answer; the second has
-    // no engine answer at all (no D3D12_FEATURE field carries it) and stays FALSE.
+    // Both fields are only meaningful with mesh shaders. The first is the engine's OPTIONS9 answer; the second
+    // forwards OPTIONS12's MSPrimitivesPipelineStatisticIncludesCulledPrimitives tri-state (TRUE only when mesh
+    // shaders are supported and the engine reports D3D12_TRI_STATE_TRUE; FALSE otherwise).
     o.MeshShaderSupportsFullRangeRenderTargetArrayIndex =
         mesh_shaders(c) && c.options9.MeshShaderSupportsFullRangeRenderTargetArrayIndex;
+    o.MSPrimitivesPipelineStatisticIncludesCulledPrimitives =
+        (mesh_shaders(c) &&
+         c.options12.MSPrimitivesPipelineStatisticIncludesCulledPrimitives == D3D12_TRI_STATE_TRUE)
+        ? TRUE : FALSE;
     o.SamplerFeedbackTier = effective_sampler_feedback_tier(c);
     o.ProgrammableSamplePositionsTier = D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED;
     // Older engines report a tier despite rejecting valid repeated-layer PSOs.

@@ -81,6 +81,17 @@ BC250_SHARED_RESOURCE opener_buffer_record(const BC250_SHARED_RESOURCE& received
     return mine;
 }
 
+BC250_SHARED_RESOURCE opener_heap_record(const BC250_SHARED_RESOURCE& received,
+                                         const OpenerIdentity& identity) noexcept {
+    BC250_SHARED_RESOURCE mine = opener_record_head(received, BC250_SHARED_RESOURCE_HEAP, identity);
+    mine.CreateUsage = kOpenerBufferUsage;
+    mine.BufferSize = received.BufferSize;
+    mine.MemorySize = received.BufferSize;
+    mine.MemoryAlignment = kOpenerBufferAlignment;
+    mine.MemoryTypeBits = UINT32_MAX;
+    return mine;
+}
+
 BC250_SHARED_RESOURCE opener_texture_record(const BC250_SHARED_RESOURCE& received, const OpenerIdentity& identity,
                                             const EngineLinearImage& image) noexcept {
     BC250_SHARED_RESOURCE mine = opener_record_head(received, BC250_SHARED_RESOURCE_TEXTURE2D, identity);
@@ -202,6 +213,32 @@ HRESULT plan_engine_layout_open(const void* resource_data, uint32_t resource_byt
         plan.desc = opened_texture_desc(received);
         plan.allocation_bytes = allocation;
         plan.texture = true;
+        plan.received = received;
+        *out = plan;
+        return S_OK;
+    }
+
+    if (received.Dimension == BC250_SHARED_RESOURCE_HEAP) {
+        const BC250_SHARED_RESOURCE mine = opener_heap_record(received, identity);
+        *reason = Bc250SharedResourceMatchWhy(&received, &mine, allocation);
+        if (!Bc250SharedResourceWhyOk(*reason)) return E_INVALIDARG;
+
+        EngineLayoutOpen plan{};
+        plan.heap = true;
+        plan.heap_categories = received.MiscFlags;
+        plan.heap_bytes = received.BufferSize;
+        plan.desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        plan.desc.Alignment = 0;
+        plan.desc.Width = received.BufferSize;
+        plan.desc.Height = 1;
+        plan.desc.DepthOrArraySize = 1;
+        plan.desc.MipLevels = 1;
+        plan.desc.Format = DXGI_FORMAT_UNKNOWN;
+        plan.desc.SampleDesc = {1, 0};
+        plan.desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        plan.desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+        plan.allocation_bytes = allocation;
+        plan.address_alignment = mine.MemoryAlignment;
         plan.received = received;
         *out = plan;
         return S_OK;

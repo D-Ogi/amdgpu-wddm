@@ -355,6 +355,22 @@ int main() {
         check(match_engine_resource(runtime,device,dispatch,x,98304,o,&why)==S_OK && Bc250SharedResourceWhyOk(why),
               "another engine's buffer size");
         destroy_engine_resource(device,dispatch,o); check(bufferDestroys==2,"opener buffer destroyed again");
+        // BD-503: D3D12 explicit shared heaps (BC250_SHARED_RESOURCE_HEAP) have no D3D11 equivalent and must be
+        // refused with E_NOTIMPL rather than falling into the TEXTURE2D path.
+        BC250_SHARED_RESOURCE heapRec{};
+        heapRec.Magic=BC250_SHARED_RESOURCE_MAGIC; heapRec.Version=BC250_SHARED_RESOURCE_VERSION;
+        heapRec.Bytes=BC250_SHARED_RESOURCE_BYTES; heapRec.Dimension=BC250_SHARED_RESOURCE_HEAP;
+        heapRec.Height=1; heapRec.MipLevels=1; heapRec.ArraySize=1; heapRec.SampleCount=1;
+        heapRec.Usage=BC250_SR_USAGE_DEFAULT; heapRec.MiscFlags=BC250_SR_HEAP_CATEGORY_MASK;
+        heapRec.CreateUsage=brec.CreateUsage; heapRec.SharingMode=BC250_SR_VK_SHARING_EXCLUSIVE;
+        heapRec.BufferSize=65536; heapRec.MemorySize=65536; heapRec.MemoryAlignment=65536;
+        heapRec.MemoryTypeBits=brec.MemoryTypeBits; heapRec.CreatorApi=BC250_SR_CREATOR_D3D12;
+        std::memcpy(heapRec.DeviceUuid,brec.DeviceUuid,16); std::memcpy(heapRec.DriverUuid,brec.DriverUuid,16);
+        EngineResourceDesc heapDesc{};
+        check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&heapRec)),"BD-503 heap record valid");
+        check(engine_resource_record_desc(heapRec,heapDesc)==E_NOTIMPL,"BD-503 DXVK record_desc refuses HEAP");
+        check(match_engine_resource(runtime,device,dispatch,heapRec,65536,o,&why)==E_NOTIMPL &&
+              !o.image && !o.buffer,"BD-503 DXVK match_engine_resource refuses HEAP with E_NOTIMPL");
     }
     expectBufferMemory=true;
     check(bind_engine_resource(runtime,device,dispatch,properties,imported,sharedBuffer)==S_OK && bufferBinds==1 &&

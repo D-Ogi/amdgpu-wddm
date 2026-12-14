@@ -2,6 +2,7 @@
 #include "heap-import.h"
 #include "device-state.h"
 #include "allocation-request.h"
+#include "heap-access.h"
 #include "present-copy.h"
 #include "ddi-trace.h"
 #include "scanout-mode.h"
@@ -725,7 +726,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     const bool engine_layout_texture=request->flags==engine_layout_flags;
     const bool cross_adapter_res=request->flags==cross_adapter_flags;
     const bool cross_adapter_heap=!surface && !engine_layout_texture && !cross_adapter_res &&
-        (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)!=0;
+        (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)!=0 &&
+        heap.MemoryPool==D3D12DDI_MEMORY_POOL_L0;
     // BD-133: a surface request that names no runtime resource is one the driver asked for itself (engine-ddi
     // resources.cpp, make_present_copy). Two things follow: its release names no owner (release_owned), and it
     // is never scanned out, whichever form it took - see the scan-out clause below.
@@ -947,21 +949,14 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // runtime refuses for a resource created shared, and only that refusal gives the answer above. The Vulkan
     // side of the request does not change: the heap is GPU-only and the import is device-local.
     const bool share_probe=envelope && envelope_==EnvelopeCreate::Probe && texture;
-    AllocationAccess access{};VkMemoryPropertyFlags want{};
-    switch(heap.CPUPageProperty){
-    case D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE:access=AllocationAccess::GpuOnly;want=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;break;
-    case D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE:access=AllocationAccess::CpuWriteCombined;want=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;break;
-    case D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK:access=AllocationAccess::CpuCached;want=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;break;
-    default:return refuse("cpu page property",E_NOTIMPL,*request);
-    }
-    if(heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE){
-        // The admitted adapter supplies coherent GTT aperture mappings on L0.
-        // Cross-adapter heaps may use NOT_AVAILABLE (Vulkan DEVICE_LOCAL on aperture backing),
-        // WRITE_COMBINE, or WRITE_BACK; L1 systemwide coherency remains refused.
-        if(heap.MemoryPool!=D3D12DDI_MEMORY_POOL_L0)
-            return refuse("systemwide coherency",E_NOTIMPL,*request);
-        if(access!=AllocationAccess::GpuOnly)want|=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    }
+    // The memory of the heap from its pool and CPU page property (heap-access.h): the BC2A domain and CPU intent,
+    // and the Vulkan memory property flags to require and avoid.
+    const HeapAccess selected=heap_access(heap.MemoryPool,heap.CPUPageProperty,
+                                          (heap.Flags&D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE)!=0);
+    if(selected.refusal)return refuse(selected.refusal,E_NOTIMPL,*request);
+    const AllocationAccess access=selected.access;
+    const VkMemoryPropertyFlags want=selected.want;
+    const VkMemoryPropertyFlags avoid=selected.avoid;
     AllocationRequest allocation;HRESULT hr=S_OK;uint64_t alignment=0;uint32_t bits=0;
     if(surface){
         report_.stage=ImportStage::Surface;
@@ -1014,14 +1009,42 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         hr=allocation.prepare_cross_adapter_heap(bytes,alignment,access,request->rt_owner.handle);
         if(FAILED(hr))return hr;
     } else {
-    // BD-373 step 5 (the default, engine-layout-buffers-off turns it off): a committed buffer on a GPU-only heap carries the ENGINE
-    // LAYOUT record, so that a D3D12 opener can open it if the application shares it. The DDI does not say which
-    // buffers are shared, so every such buffer gets it; a heap for placed resources has no resource and gets none.
+    // BD-373 step 5 & BD-503 (the default, engine-layout-buffers-off turns it off): committed GPU-only buffers carry
+    // BC250_SHARED_RESOURCE_BUFFER so a D3D12 opener can open them as buffers. On DDI 0115+, D3D12Core sets
+    // D3D12DDI_HEAP_FLAG_0115_IMPLICIT only on committed resources' implicit heaps; explicit CreateHeap calls omit
+    // IMPLICIT (even when D3D12Core synthesizes a buffer res_desc) and carry the app's real heap category mask, so
+    // explicit DEFAULT heaps emit BC250_SHARED_RESOURCE_HEAP preserving their category mask for OpenSharedHandle.
+    static_assert(BC250_SR_HEAP_NON_RT_DS_TEXTURES==unsigned(D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES) &&
+                  BC250_SR_HEAP_BUFFERS==unsigned(D3D12DDI_HEAP_FLAG_BUFFERS) &&
+                  BC250_SR_HEAP_RT_DS_TEXTURES==unsigned(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES),
+                  "S26R shared-heap category mask matches D3D12DDI_HEAP_FLAGS");
     BC250_SHARED_RESOURCE engine_record{};
-    const bool engine_layout=engine_layout_buffers_ && access==AllocationAccess::GpuOnly && request->resource &&
-        request->resource->ResourceType==D3D12DDI_RT_BUFFER && (request->flags&engine_ddi::kMemoryDedicated) &&
-        request->rt_owner.handle;
-    if(engine_layout){
+    const bool engine_layout_eligible=engine_layout_buffers_ && access==AllocationAccess::GpuOnly &&
+        request->rt_owner.handle &&
+        ((request->resource && request->resource->ResourceType==D3D12DDI_RT_BUFFER &&
+          (request->flags&engine_ddi::kMemoryDedicated)) ||
+         (!request->resource && !(request->flags&engine_ddi::kMemoryDedicated)));
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+    const bool ddi_has_implicit=owner_ && (owner_->ddi_version>>16)>=D3D12DDI_BUILD_VERSION_0115;
+    const bool explicit_shared_heap=engine_layout_eligible && ddi_has_implicit &&
+        !(heap.Flags&D3D12DDI_HEAP_FLAG_0115_IMPLICIT);
+#else
+    const bool explicit_shared_heap=false;
+#endif
+    const bool committed_shared_buffer=engine_layout_eligible && !explicit_shared_heap &&
+        request->resource && request->resource->ResourceType==D3D12DDI_RT_BUFFER &&
+        (request->flags&engine_ddi::kMemoryDedicated);
+    if(explicit_shared_heap){
+        EngineLayoutHeapCreate create{};
+        create.byte_size=request->byte_size;
+        create.heap_categories=unsigned(heap.Flags)&BC250_SR_HEAP_CATEGORY_MASK;
+        create.create_usage=kBufferProbeUsage;create.memory_size=bytes;
+        create.memory_alignment=needs.alignment;create.memory_type_bits=bits;
+        std::memcpy(create.device_uuid,device_uuid_,sizeof(create.device_uuid));
+        std::memcpy(create.driver_uuid,driver_uuid_,sizeof(create.driver_uuid));
+        if(alignment>BC250_SHARED_RESOURCE_MAX_ALIGNMENT || !engine_layout_heap_record(create,&engine_record))
+            engine_record={};
+    } else if(committed_shared_buffer){
         EngineLayoutBufferCreate create{};
         create.width=request->resource->Width;
         create.unordered_access=(request->resource->Flags&D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS)!=0;
@@ -1034,15 +1057,26 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         if(alignment>BC250_SHARED_RESOURCE_MAX_ALIGNMENT || !engine_layout_buffer_record(create,&engine_record))
             engine_record={};
     }
-    hr=engine_record.Magic?allocation.prepare_engine_layout_buffer(engine_record,bytes,alignment,request->rt_owner.handle)
-                          :allocation.prepare(bytes,alignment,access,request->rt_owner.handle,share_probe);
+    hr=engine_record.Magic
+           ?(engine_record.Dimension==BC250_SHARED_RESOURCE_HEAP
+                 ?allocation.prepare_engine_layout_heap(engine_record,bytes,alignment,request->rt_owner.handle)
+                 :allocation.prepare_engine_layout_buffer(engine_record,bytes,alignment,request->rt_owner.handle))
+           :allocation.prepare(bytes,alignment,access,request->rt_owner.handle,share_probe);
     if(FAILED(hr))return hr;
     }
     }
     report_.stage=ImportStage::MemoryType;report_.bytes=allocation.held;report_.alignment=alignment;
+    // The first admitted type that has `want` and none of `avoid`; only if there is none, the first that has `want`
+    // (heap-access.h). Two passes, so the order the ICD reports its types in does not decide the memory of a heap.
     uint32_t type=UINT32_MAX;
-    for(uint32_t i=0;i<properties_.memoryTypeCount;++i)if((bits&(1u<<i)) &&
-        (properties_.memoryTypes[i].propertyFlags&want)==want){type=i;break;}
+    for(uint32_t pass=0;pass<2 && type==UINT32_MAX;++pass){
+        const VkMemoryPropertyFlags reject=pass?0u:avoid;
+        for(uint32_t i=0;i<properties_.memoryTypeCount;++i){
+            const VkMemoryPropertyFlags flags=properties_.memoryTypes[i].propertyFlags;
+            if((bits&(1u<<i)) && (flags&want)==want && !(flags&reject)){type=i;break;}
+        }
+        if(!avoid)break;
+    }
     if(type==UINT32_MAX)return E_INVALIDARG;
     report_.memory_type=type;report_.stage=ImportStage::PagingQueue;
     if(!paging_open_.load(std::memory_order_acquire)){
