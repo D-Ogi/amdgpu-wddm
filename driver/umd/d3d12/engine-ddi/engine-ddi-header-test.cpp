@@ -223,6 +223,15 @@ static_assert(std::is_same_v<PFND3D12DDI_COPYTILEMAPPINGS,
 static_assert(BC250_VKD3D_ENGINE_ABI_VERSION == ((1u << 16) | 13u), "engine ABI 1.13 VRS provenance contract");
 static_assert(sizeof(BC250_VKD3D_VRS_CONTRACT) == 32 && offsetof(BC250_VKD3D_VRS_CONTRACT, EmulatedVrs) == 24,
               "ABI 1.13 V17 VRS contract layout");
+#if BC250_VKD3D_VRS_CONTRACT_REVISION >= 2u
+static_assert(offsetof(BC250_VKD3D_VRS_CONTRACT, ProvenanceFlags) == 28 &&
+                  BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER1 == (1u << 0) &&
+                  BC250_VKD3D_VRS_FLAG_NOOP_STUB == (1u << 1),
+              "VRS contract rev 2 ProvenanceFlags layout and flags");
+#else
+static_assert(offsetof(BC250_VKD3D_VRS_CONTRACT, Reserved) == 28,
+              "VRS contract rev 1 offset-28 tail layout");
+#endif
 static_assert(sizeof(BC250_VKD3D_SUBRESOURCE_LAYOUT) == 40 && sizeof(BC250_VKD3D_LINEAR_IMAGE_CREATE) == 16,
               "ABI 1.11 V15 structures");
 static_assert(sizeof(BC250_VKD3D_SURFACE_EQUATION) == 408 && sizeof(BC250_VKD3D_IMAGE_SURFACE) == 88 + 17 * 48,

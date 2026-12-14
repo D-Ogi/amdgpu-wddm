@@ -98,7 +98,33 @@ HRESULT record_batch(DeviceContext* c, size_t* index) noexcept {
     }
     ID3D12GraphicsCommandList* list = c->init_lists[i].list;
     while (ResourceRecord* r = c->init_head) {
-        list->DiscardResource(static_cast<ID3D12Resource*>(r->h.engine), nullptr);
+        auto* engine_res = static_cast<ID3D12Resource*>(r->h.engine);
+        list->DiscardResource(engine_res, nullptr);
+        // vkd3d-proton DiscardResource transitions non-GENERAL RT/DS images from UNDEFINED to the attachment
+        // layout (COLOR_ATTACHMENT_OPTIMAL or the depth-stencil layout). Transition to the resource's actual
+        // D3D12 initial state when it differs, so non-unified-layout GPUs start in the layout the engine expects.
+        if (r->init_has_target_state && !(r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) &&
+            !r->linear_row_pitch && r->desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR) {
+            D3D12_RESOURCE_STATES discard_state = D3D12_RESOURCE_STATE_COMMON;
+            bool has_discard_state = false;
+            if (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
+                discard_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                has_discard_state = true;
+            } else if (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+                discard_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                has_discard_state = true;
+            }
+            if (has_discard_state && r->init_target_state != discard_state) {
+                D3D12_RESOURCE_BARRIER barrier{};
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+                barrier.Transition.pResource = engine_res;
+                barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                barrier.Transition.StateBefore = discard_state;
+                barrier.Transition.StateAfter = r->init_target_state;
+                list->ResourceBarrier(1, &barrier);
+            }
+        }
         unlink(c, r, kInitRecorded);
     }
     *index = i;
@@ -106,8 +132,12 @@ HRESULT record_batch(DeviceContext* c, size_t* index) noexcept {
 }
 } // namespace
 
-void queue_initialization(DeviceContext* c, ResourceRecord* r) noexcept {
+void queue_initialization(DeviceContext* c, ResourceRecord* r, D3D12DDI_BARRIER_LAYOUT initial_layout) noexcept {
+    D3D12_RESOURCE_STATES target = D3D12_RESOURCE_STATE_COMMON;
+    const bool has_target = initial_layout_to_resource_state(initial_layout, &target);
     AcquireSRWLockExclusive(&c->init_lock);
+    r->init_target_state = target;
+    r->init_has_target_state = has_target;
     r->init_state = kInitQueued;
     r->init_prev = nullptr;
     r->init_next = c->init_head;

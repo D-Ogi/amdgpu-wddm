@@ -79,6 +79,13 @@ static_assert(D3D12DDI_RENDER_PASS_TIER_NOT_SUPPORTED == static_cast<int>(D3D12_
                   D3D12DDI_RENDER_PASS_TIER_1 == static_cast<int>(D3D12_RENDER_PASS_TIER_1) &&
                   D3D12DDI_RENDER_PASS_TIER_2 == static_cast<int>(D3D12_RENDER_PASS_TIER_2),
               "render pass tier");
+static_assert(D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED ==
+                  static_cast<int>(D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED) &&
+              D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_1 ==
+                  static_cast<int>(D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_1) &&
+              D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2 ==
+                  static_cast<int>(D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2),
+              "programmable sample positions tier");
 // The engine answers which list types take an immediate write as a D3D12_COMMAND_LIST_SUPPORT_FLAGS mask, one bit
 // per D3D12_COMMAND_LIST_TYPE; the DDI field is a queue-flag mask (H:11091, values H:1435-1445), so the two are
 // mapped bit by bit in write_buffer_immediate_queues below.
@@ -95,7 +102,7 @@ public:
     D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT gpu_va;
     D3D12_FEATURE_DATA_D3D12_OPTIONS options;
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1;
-    D3D12_FEATURE_DATA_D3D12_OPTIONS2 options2;   // DepthBoundsTestSupported (ProgrammableSamplePositionsTier: E)
+    D3D12_FEATURE_DATA_D3D12_OPTIONS2 options2;   // DepthBoundsTestSupported, ProgrammableSamplePositionsTier
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 options3;
     BC250_VKD3D_VIEW_INSTANCING_CONTRACT view_contract;
     D3D12_FEATURE_DATA_D3D12_OPTIONS4 options4;
@@ -233,18 +240,42 @@ bool mesh_shaders(const AdapterCaps& c) noexcept {
            reported_shader_model(c) >= D3D_SHADER_MODEL_6_5;
 }
 
+#ifndef BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER1
+#define BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER1 (1u << 0)
+#endif
+#ifndef BC250_VKD3D_VRS_FLAG_NOOP_STUB
+#define BC250_VKD3D_VRS_FLAG_NOOP_STUB (1u << 1)
+#endif
+
+// Reads offset 28 of BC250_VKD3D_VRS_CONTRACT (Reserved in rev 1 headers, ProvenanceFlags in rev 2 headers).
+uint32_t vrs_contract_provenance_flags(const BC250_VKD3D_VRS_CONTRACT& v) noexcept {
+#if BC250_VKD3D_VRS_CONTRACT_REVISION >= 2u
+    return v.ProvenanceFlags;
+#else
+    return v.Reserved;
+#endif
+}
+
 bool valid_vrs_tile_size(UINT s) noexcept { return s == 8u || s == 16u || s == 32u; }
 
-// M922-guarded native VRS tier derivation (zero PCI-ID checks). Fails closed on older ABI 1.12 engines
-// (zeroed vrs_contract) and whenever EmulatedVrs != 0 or NativePipelineShadingRate == 0.
+// M922-guarded VRS tier derivation (zero PCI-ID checks). Accepts contract revision 1 (ABI 1.13 native engines) or
+// revision 2 (native HW or software Tier 1). Fails closed on older ABI 1.12 engines (zeroed vrs_contract),
+// EmulatedVrs != 0, or revision 2 NOOP_STUB. When NativePipelineShadingRate == 0, admits TIER_1 only if revision 2
+// SOFTWARE_TIER1 is set and OPTIONS6 >= TIER_1 (never Tier 2 and never FL 12_2).
 D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noexcept {
     if (!c.report_vrs) return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
-    if (c.vrs_contract.Revision != BC250_VKD3D_VRS_CONTRACT_REVISION)
-        return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
-    if (c.vrs_contract.EmulatedVrs != 0u || c.vrs_contract.NativePipelineShadingRate == 0u)
+    const uint32_t rev = c.vrs_contract.Revision;
+    if (rev != 1u && rev != 2u) return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    const uint32_t provenance = rev >= 2u ? vrs_contract_provenance_flags(c.vrs_contract) : 0u;
+    if (c.vrs_contract.EmulatedVrs != 0u || (provenance & BC250_VKD3D_VRS_FLAG_NOOP_STUB) != 0u)
         return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
     if (c.options6.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_1)
         return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    if (c.vrs_contract.NativePipelineShadingRate == 0u) {
+        if (rev >= 2u && (provenance & BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER1) != 0u)
+            return D3D12DDI_VARIABLE_SHADING_RATE_TIER_1;
+        return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    }
     if (c.options6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 &&
         c.vrs_contract.NativePrimitiveShadingRate != 0u &&
         c.vrs_contract.NativeAttachmentShadingRate != 0u &&
@@ -378,6 +409,17 @@ D3D12DDI_RENDER_PASS_TIER render_pass_tier(const AdapterCaps& c) noexcept {
                                                       : c.options5.RenderPassesTier);
 }
 
+// 1006 ProgrammableSamplePositionsTier: the engine's own OPTIONS2 answer, clamped to TIER_2, the highest tier
+// defined by D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER. pfnSetSamplePositions (L53) and
+// pfnResourceResolveSubresourceRegion (L54) are wired in commands.cpp; an engine that does not answer OPTIONS2
+// leaves the zeroed structure, which is NOT_SUPPORTED.
+D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER programmable_sample_positions_tier(const AdapterCaps& c) noexcept {
+    return static_cast<D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER>(
+        c.options2.ProgrammableSamplePositionsTier > D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2
+            ? D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2
+            : c.options2.ProgrammableSamplePositionsTier);
+}
+
 // 1006 WriteBufferImmediateQueueFlags: the queue types whose command lists take pfnWriteBufferImmediate (L56,
 // commands.cpp). The engine's OPTIONS3 answer is a list-type mask (vkd3d-proton device.c,
 // d3d12_device_caps_init_feature_options3: DIRECT, COMPUTE, COPY and BUNDLE, with no condition); the DDI field is
@@ -419,12 +461,11 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
     // structure, which is FALSE.
     o.DepthBoundsTestSupported = c.options2.DepthBoundsTestSupported;
     // Documented constants (INTEGRATION.md, "GetCaps"). Gated while the DDI slots behind them are fail-safes:
-    //   ProgrammableSamplePositionsTier (pfnSetSamplePositions forwards, but the engine behind it is a stub),
     //   RaytracingTier (restricted collection imports
     //   refuse, indirect DispatchRays needs the
     //   fork's engine fix; the state object description is unmeasured, INTEGRATION.md "Ray tracing state objects").
     //   VRS (L65/L66) and SamplerFeedbackTier (D117/L54/GetCaps 1070) are wired dynamically below and gated by
-    //   M922 native provenance / engine options / subtractive bisect switches.
+    //   M922 provenance / engine options / subtractive bisect switches.
     //   BackgroundProcessingSupported: the engine answers FALSE itself and its SetBackgroundProcessingMode is a
     //   stub that returns E_NOTIMPL (vkd3d-proton device.c, d3d12_device_SetBackgroundProcessingMode and
     //   d3d12_device_caps_init_feature_options6), so there is no mode to apply; D114 is the shell's slot and
@@ -478,7 +519,7 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
          c.options12.MSPrimitivesPipelineStatisticIncludesCulledPrimitives == D3D12_TRI_STATE_TRUE)
         ? TRUE : FALSE;
     o.SamplerFeedbackTier = effective_sampler_feedback_tier(c);
-    o.ProgrammableSamplePositionsTier = D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED;
+    o.ProgrammableSamplePositionsTier = programmable_sample_positions_tier(c);
     // Older engines report a tier despite rejecting valid repeated-layer PSOs.
     // Require the optional full-domain contract as well as this adapter's OPTIONS3.
     // The draw fallback implements Tier 2; it does not promise Tier 3's work sharing.
@@ -752,12 +793,13 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
              static_cast<unsigned>(c->shader_model.HighestShaderModel), c->options14.AdvancedTextureOpsSupported,
              c->options14.WriteableMSAATexturesSupported, c->options21.SampleCmpGradientAndBiasSupported,
              c->options21.ExtendedCommandInfoSupported);
-    log_line("QueryAdapterCaps: DX12U FL=%x(1074=%d) RT=%d Mesh=%d VRS=%d(rev=%u,pipe=%u,emu=%u,tile=%u) SF=%d",
+    log_line("QueryAdapterCaps: DX12U FL=%x(1074=%d) RT=%d Mesh=%d VRS=%d(rev=%u,pipe=%u,emu=%u,tile=%u,flags=%#x) SF=%d",
              static_cast<unsigned>(c->levels.MaxSupportedFeatureLevel), static_cast<int>(driver_level(*c)),
              static_cast<int>(c->options5.RaytracingTier), mesh_shaders(*c) ? 1 : 0,
              static_cast<int>(effective_vrs_tier(*c)), c->vrs_contract.Revision,
              c->vrs_contract.NativePipelineShadingRate, c->vrs_contract.EmulatedVrs,
-             c->vrs_contract.ShadingRateImageTileSize, static_cast<int>(effective_sampler_feedback_tier(*c)));
+             c->vrs_contract.ShadingRateImageTileSize, vrs_contract_provenance_flags(c->vrs_contract),
+             static_cast<int>(effective_sampler_feedback_tier(*c)));
     *out = c;
     return S_OK;
 }

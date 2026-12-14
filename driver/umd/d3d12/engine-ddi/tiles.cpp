@@ -144,10 +144,24 @@ void APIENTRY copy_tiles(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE htiled,
     constexpr UINT to_tiles = D3D12DDI_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE;
     constexpr UINT to_buffer = D3D12DDI_TILE_COPY_FLAG_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER;
     const UINT f = static_cast<UINT>(flags);
-    ResourceRecord* tiled = reserved_of(htiled, l->h.device);
+    auto* tiled_rec = record_of<ResourceRecord>(htiled.pDrvPrivate, Tag::Resource, l->h.device);
+    ResourceRecord* tiled = (tiled_rec && tiled_rec->kind == ResourceKind::Reserved) ? tiled_rec : nullptr;
     auto* buffer = record_of<ResourceRecord>(hbuffer.pDrvPrivate, Tag::Resource, l->h.device);
+    const bool bad_flags = (f & ~(D3D12DDI_TILE_COPY_FLAG_NO_HAZARD | to_tiles | to_buffer)) != 0 ||
+                           ((f & to_tiles) && (f & to_buffer));
     if (!tiled || !buffer || buffer->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || !start || !size ||
-        (f & ~(D3D12DDI_TILE_COPY_FLAG_NO_HAZARD | to_tiles | to_buffer)) || ((f & to_tiles) && (f & to_buffer))) {
+        bad_flags) {
+        const char* reason = !tiled_rec                                                  ? "tiled-handle"
+                             : !tiled                                                    ? "tiled-not-reserved"
+                             : !buffer                                                   ? "buffer-handle"
+                             : buffer->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ? "buffer-not-buffer"
+                             : !start                                                    ? "null-start"
+                             : !size                                                     ? "null-size"
+                                                                                         : "bad-flags";
+        log_refusal("CopyTiles: refused (%s; flags 0x%x, tiled kind %u, buffer dim %u, start %s, size %s)", reason, f,
+                    tiled_rec ? static_cast<unsigned>(tiled_rec->kind) : 0u,
+                    buffer ? static_cast<unsigned>(buffer->desc.Dimension) : 0u, start ? "set" : "null",
+                    size ? "set" : "null");
         l->h.device->report_list(l->rt, E_INVALIDARG);
         return;
     }
@@ -206,12 +220,13 @@ HRESULT copy_tile_mappings(EngineQueue* q, D3D12DDI_HRESOURCE hdst, const D3D12D
     DeviceContext* c = q->context;
     ResourceRecord* dst = reserved_of(hdst, c);
     ResourceRecord* src = reserved_of(hsrc, c);
-    if (!dst || !src || !dst_start || !src_start || !size || !size->NumTiles ||
+    if (!dst || !src || !dst_start || !src_start || !size ||
         (static_cast<UINT>(flags) & ~static_cast<UINT>(D3D12DDI_TILE_MAPPING_FLAG_NO_HAZARD))) {
         log_line("CopyTileMappings: refused");
         c->report(E_INVALIDARG);
         return E_INVALIDARG;
     }
+    if (!size->NumTiles) return S_OK;
     return map_on_queue(q, [&](ID3D12CommandQueue* queue) {
         queue->CopyTileMappings(static_cast<ID3D12Resource*>(dst->h.engine),
                                 reinterpret_cast<const D3D12_TILED_RESOURCE_COORDINATE*>(dst_start),

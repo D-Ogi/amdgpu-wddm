@@ -1285,10 +1285,11 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             record->xa_alloc_size = need;
         }
         // A committed render target or depth-stencil texture starts in VK_IMAGE_LAYOUT_UNDEFINED: engine-ddi
-        // discards it before any work of the device runs (queue.cpp, INTEGRATION.md "Committed render targets").
+        // discards it and transitions it to its initial state before any work of the device runs (queue.cpp,
+        // INTEGRATION.md "Committed render targets").
         if (!xa_emulated && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
             (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
-            queue_initialization(c, record);
+            queue_initialization(c, record, res_desc->InitialBarrierLayout);
     }
     return S_OK;
 }

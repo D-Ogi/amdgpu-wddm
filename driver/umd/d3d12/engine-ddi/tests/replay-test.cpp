@@ -235,6 +235,9 @@ public:
     bool capture_copy_tex = false;
     bool refuse_list1 = false;
     bool refuse_list7 = false;
+    uint32_t discard_calls = 0;
+    uint32_t legacy_transition_count = 0;
+    D3D12_RESOURCE_TRANSITION_BARRIER last_transition{};
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
@@ -439,10 +442,12 @@ public:
         for (UINT k = 0; k < n; ++k) {
             const D3D12_RESOURCE_BARRIER& b = barriers[k];
             c.u(b.Type).u(b.Flags);
-            if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION)
+            if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
+                ++legacy_transition_count;
+                last_transition = b.Transition;
                 c.obj(b.Transition.pResource).u(b.Transition.Subresource).u(b.Transition.StateBefore)
                     .u(b.Transition.StateAfter);
-            else if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING)
+            } else if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING)
                 c.obj(b.Aliasing.pResourceBefore).obj(b.Aliasing.pResourceAfter);
             else
                 c.obj(b.UAV.pResource);
@@ -543,6 +548,7 @@ public:
             .u(n).raw(rects, n * sizeof(*rects));
     }
     void STDMETHODCALLTYPE DiscardResource(ID3D12Resource* resource, const D3D12_DISCARD_REGION* region) override {
+        ++discard_calls;
         Call c(this, "DiscardResource");
         c.obj(resource);
         if (!region) c.s("whole");
@@ -1346,7 +1352,7 @@ public:
 class FakeQueue final : public Child<ID3D12CommandQueue> {
 public:
     uint64_t calls_at_execute = UINT64_MAX;
-    uint32_t execute_calls = 0, signal_calls = 0, fail_signal_at = 0;
+    uint32_t execute_calls = 0, signal_calls = 0, fail_signal_at = 0, copy_tile_mappings_calls = 0;
     HRESULT signal_failure = E_FAIL;
     void STDMETHODCALLTYPE UpdateTileMappings(ID3D12Resource*, UINT, const D3D12_TILED_RESOURCE_COORDINATE*,
                                               const D3D12_TILE_REGION_SIZE*, ID3D12Heap*, UINT,
@@ -1354,7 +1360,9 @@ public:
                                               D3D12_TILE_MAPPING_FLAGS) override {}
     void STDMETHODCALLTYPE CopyTileMappings(ID3D12Resource*, const D3D12_TILED_RESOURCE_COORDINATE*, ID3D12Resource*,
                                             const D3D12_TILED_RESOURCE_COORDINATE*, const D3D12_TILE_REGION_SIZE*,
-                                            D3D12_TILE_MAPPING_FLAGS) override {}
+                                            D3D12_TILE_MAPPING_FLAGS) override {
+        ++copy_tile_mappings_calls;
+    }
     void STDMETHODCALLTYPE ExecuteCommandLists(UINT n, ID3D12CommandList* const* lists) override {
         ++execute_calls;
         if (n) calls_at_execute = static_cast<FakeList*>(lists[0])->calls.load();
@@ -7107,6 +7115,176 @@ int main() {
         f.context.hooks.adopt_memory = nullptr;
         f.context.hooks.free_memory = nullptr;
         DepthEngineLayoutHarness::s_active = nullptr;
+    }
+
+    // 28. Batch 17 G5: committed RT/DS initial layout post-discard transitions and UMH tile hardening.
+    {
+        // 28a: Committed RT/DS post-discard transitions match initial state and skip redundant barriers.
+        struct InitCase {
+            const char* name;
+            D3D12_RESOURCE_FLAGS flags;
+            uint32_t linear_pitch;
+            D3D12DDI_BARRIER_LAYOUT layout;
+            bool expect_barrier;
+            D3D12_RESOURCE_STATES expect_before;
+            D3D12_RESOURCE_STATES expect_after;
+        };
+        const InitCase cases[] = {
+            {"RT COMMON", D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 0, D3D12DDI_BARRIER_LAYOUT_COMMON, true,
+             D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON},
+            {"RT LEGACY_COPY_DEST", D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 0, D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_DEST,
+             true, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST},
+            {"RT UNORDERED_ACCESS", D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+             0, D3D12DDI_BARRIER_LAYOUT_UNORDERED_ACCESS, true, D3D12_RESOURCE_STATE_RENDER_TARGET,
+             D3D12_RESOURCE_STATE_UNORDERED_ACCESS},
+            {"RT LEGACY_SHADER_RESOURCE", D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 0,
+             D3D12DDI_BARRIER_LAYOUT_LEGACY_SHADER_RESOURCE, true, D3D12_RESOURCE_STATE_RENDER_TARGET,
+             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
+            {"RT LEGACY_PIXEL_SHADER_RESOURCE", D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 0,
+             D3D12DDI_BARRIER_LAYOUT_LEGACY_PIXEL_SHADER_RESOURCE, true, D3D12_RESOURCE_STATE_RENDER_TARGET,
+             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE},
+            {"RT RENDER_TARGET (zero barrier)", D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 0,
+             D3D12DDI_BARRIER_LAYOUT_RENDER_TARGET, false, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON},
+            {"RT SIMULTANEOUS COMMON (zero barrier)",
+             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS, 0,
+             D3D12DDI_BARRIER_LAYOUT_COMMON, false, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON},
+            {"RT linear COMMON (zero barrier)", D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 256,
+             D3D12DDI_BARRIER_LAYOUT_COMMON, false, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON},
+            {"RT UNDEFINED (zero barrier)", D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 0,
+             D3D12DDI_BARRIER_LAYOUT_UNDEFINED, false, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON},
+            {"DS COMMON", D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, 0, D3D12DDI_BARRIER_LAYOUT_COMMON, true,
+             D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COMMON},
+            {"DS DEPTH_STENCIL_WRITE (zero barrier)", D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, 0,
+             D3D12DDI_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, false, D3D12_RESOURCE_STATE_COMMON,
+             D3D12_RESOURCE_STATE_COMMON},
+            {"DS DEPTH_STENCIL_READ", D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, 0,
+             D3D12DDI_BARRIER_LAYOUT_DEPTH_STENCIL_READ, true, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+             D3D12_RESOURCE_STATE_DEPTH_READ},
+            {"DS LEGACY_COPY_DEST", D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, 0, D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_DEST,
+             true, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_DEST},
+        };
+        for (const InitCase& tc : cases) {
+            Fixture f;
+            Objects objects(&f.context);
+            objects.texture.kind = ResourceKind::Committed;
+            objects.texture.desc.Flags = tc.flags;
+            objects.texture.linear_row_pitch = tc.linear_pitch;
+            FakeQueue queue;
+            FakeFence fence, init_fence;
+            FakeAllocator allocator;
+            FakeList init_list;
+            init_list.caller = self;
+            EngineQueue q{};
+            q.context = &f.context; q.queue = &queue; q.fence = &fence;
+            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            f.context.queues[0] = &q; f.context.queue_mask = 1;
+            f.context.init_fence = &init_fence;
+            f.context.init_lists.push_back({&allocator, &init_list, 0});
+            ListBox& application = f.list();
+            f.reset(application); f.close(application);
+            queue_initialization(&f.context, &objects.texture, tc.layout);
+            const HRESULT hr = execute_command_lists(&q, 1, &application.h);
+            const bool barrier_ok =
+                tc.expect_barrier
+                    ? (init_list.legacy_transition_count == 1 &&
+                       init_list.last_transition.pResource == static_cast<ID3D12Resource*>(objects.texture.h.engine) &&
+                       init_list.last_transition.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES &&
+                       init_list.last_transition.StateBefore == tc.expect_before &&
+                       init_list.last_transition.StateAfter == tc.expect_after)
+                    : (init_list.legacy_transition_count == 0);
+            check(hr == S_OK && init_list.discard_calls == 1 && barrier_ok,
+                  "28a init layout (%s): hr=%08lx discards=%u transitions=%u (before=%#x after=%#x)",
+                  tc.name, static_cast<unsigned long>(hr), init_list.discard_calls, init_list.legacy_transition_count,
+                  static_cast<unsigned>(init_list.last_transition.StateBefore),
+                  static_cast<unsigned>(init_list.last_transition.StateAfter));
+            release_initialization(&f.context);
+            f.context.queues[0] = nullptr; f.context.queue_mask = 0;
+        }
+        // Pure mapping edge cases.
+        {
+            D3D12_RESOURCE_STATES st = D3D12_RESOURCE_STATE_COMMON;
+            check(!initial_layout_to_resource_state(D3D12DDI_BARRIER_LAYOUT_UNDEFINED, &st) &&
+                      !initial_layout_to_resource_state(static_cast<D3D12DDI_BARRIER_LAYOUT>(0x800000ffu), &st) &&
+                      initial_layout_to_resource_state(D3D12DDI_BARRIER_LAYOUT_DIRECT_QUEUE_COPY_SOURCE, &st) &&
+                      st == D3D12_RESOURCE_STATE_COPY_SOURCE &&
+                      initial_layout_to_resource_state(D3D12DDI_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE, &st) &&
+                      st == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE &&
+                      initial_layout_to_resource_state(D3D12DDI_BARRIER_LAYOUT_RESOLVE_DEST, &st) &&
+                      st == D3D12_RESOURCE_STATE_RESOLVE_DEST &&
+                      initial_layout_to_resource_state(D3D12DDI_BARRIER_LAYOUT_SHADING_RATE_SOURCE, &st) &&
+                      st == D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,
+                  "28a initial_layout_to_resource_state covers queue-specific, resolve, shading rate, and invalid");
+        }
+
+        // 28b: CopyTileMappings zero-tile no-op and CopyTiles refusal diagnostics.
+        {
+            Fixture f;
+            Objects objects(&f.context);
+            ResourceRecord tiled2{};
+            tiled2.h = objects.header(&f.context, Tag::Resource);
+            tiled2.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            tiled2.kind = ResourceKind::Reserved;
+            FakeQueue queue;
+            FakeFence fence;
+            EngineQueue q{};
+            q.context = &f.context; q.queue = &queue; q.fence = &fence;
+            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            const D3D12DDI_TILED_RESOURCE_COORDINATE origin{0, 0, 0, 0};
+            const D3D12DDI_TILE_REGION_SIZE zero_tiles{0, FALSE, 0, 0, 0};
+            const D3D12DDI_TILE_REGION_SIZE two_tiles{2, FALSE, 0, 0, 0};
+
+            auto hres = [](ResourceRecord& r) { return D3D12DDI_HRESOURCE{&r}; };
+
+            // Zero-tile CopyTileMappings on valid reserved resources is a valid no-op.
+            const HRESULT hr_noop = copy_tile_mappings(&q, hres(tiled2), &origin, hres(objects.tiled), &origin,
+                                                       &zero_tiles, D3D12DDI_TILE_MAPPING_FLAG_NONE);
+            check(hr_noop == S_OK && queue.copy_tile_mappings_calls == 0 && queue.signal_calls == 0 &&
+                      f.shell.device_errors == 0,
+                  "28b CopyTileMappings NumTiles==0 is a S_OK no-op (hr=%08lx, calls=%u, signals=%u, errs=%u)",
+                  static_cast<unsigned long>(hr_noop), queue.copy_tile_mappings_calls, queue.signal_calls,
+                  f.shell.device_errors.load());
+
+            // Validation still fires before the zero-tile early return.
+            const HRESULT hr_bad_src = copy_tile_mappings(&q, hres(tiled2), &origin, hres(objects.texture), &origin,
+                                                          &zero_tiles, D3D12DDI_TILE_MAPPING_FLAG_NONE);
+            const HRESULT hr_bad_flag = copy_tile_mappings(
+                &q, hres(tiled2), &origin, hres(objects.tiled), &origin, &zero_tiles,
+                static_cast<D3D12DDI_TILE_MAPPING_FLAGS>(0x80));
+            check(hr_bad_src == E_INVALIDARG && hr_bad_flag == E_INVALIDARG && queue.copy_tile_mappings_calls == 0 &&
+                      f.shell.device_errors == 2,
+                  "28b CopyTileMappings validates handles and flags even when NumTiles==0");
+
+            // Non-zero CopyTileMappings forwards and signals the queue.
+            const HRESULT hr_copy = copy_tile_mappings(&q, hres(tiled2), &origin, hres(objects.tiled), &origin,
+                                                       &two_tiles, D3D12DDI_TILE_MAPPING_FLAG_NONE);
+            check(hr_copy == S_OK && queue.copy_tile_mappings_calls == 1 && queue.signal_calls == 1 &&
+                      f.shell.device_errors == 2,
+                  "28b CopyTileMappings NumTiles==2 forwards to queue and signals");
+
+            // CopyTiles refusals report list error E_INVALIDARG without forwarding to backend.
+            ListBox& l = f.list();
+            f.reset(l);
+            const uint64_t calls_before = l.engine.calls.load();
+            const uint32_t list_errs_before = f.shell.list_errors.load();
+            g_list.pfnCopyTiles(l.h, hres(objects.texture), &origin, &two_tiles, hres(objects.buffer), 0,
+                                D3D12DDI_TILE_COPY_FLAG_NONE);
+            g_list.pfnCopyTiles(l.h, hres(objects.tiled), &origin, &two_tiles, hres(objects.texture), 0,
+                                D3D12DDI_TILE_COPY_FLAG_NONE);
+            g_list.pfnCopyTiles(l.h, hres(objects.tiled), nullptr, &two_tiles, hres(objects.buffer), 0,
+                                D3D12DDI_TILE_COPY_FLAG_NONE);
+            g_list.pfnCopyTiles(l.h, hres(objects.tiled), &origin, nullptr, hres(objects.buffer), 0,
+                                D3D12DDI_TILE_COPY_FLAG_NONE);
+            g_list.pfnCopyTiles(l.h, hres(objects.tiled), &origin, &two_tiles, hres(objects.buffer), 0,
+                                static_cast<D3D12DDI_TILE_COPY_FLAGS>(0x80));
+            g_list.pfnCopyTiles(
+                l.h, hres(objects.tiled), &origin, &two_tiles, hres(objects.buffer), 0,
+                static_cast<D3D12DDI_TILE_COPY_FLAGS>(
+                    D3D12DDI_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE |
+                    D3D12DDI_TILE_COPY_FLAG_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER));
+            check(l.engine.calls.load() == calls_before && f.shell.list_errors.load() == list_errs_before + 6 &&
+                      f.shell.list_error == E_INVALIDARG,
+                  "28b CopyTiles refuses all 6 invalid argument combinations with E_INVALIDARG and zero backend calls");
+        }
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

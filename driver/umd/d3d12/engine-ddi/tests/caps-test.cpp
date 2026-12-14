@@ -528,8 +528,9 @@ void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
           "neither, and an engine without VK_EXT_mesh_shader gets no mesh shader tier");
     check(o.ViewInstancingTier == D3D12DDI_VIEW_INSTANCING_TIER_NOT_SUPPORTED &&
               o.ProgrammableSamplePositionsTier == D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED,
-          "1006: an engine that reports no depth bounds test and no view instancing gets neither, and sample "
-          "positions stay off whatever the engine says (tier %d)", static_cast<int>(o.ViewInstancingTier));
+          "1006: an engine that reports no depth bounds test, no view instancing, and no sample positions gets none "
+          "(view tier %d, sample tier %d)",
+          static_cast<int>(o.ViewInstancingTier), static_cast<int>(o.ProgrammableSamplePositionsTier));
 
     D3D12DDI_SHADER_CAPS_0084 s;
     std::memset(&s, 0xEE, sizeof(s));
@@ -880,17 +881,13 @@ void test_depth_bounds(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     {
         Answers a = fl12_0();
         a.options2.DepthBoundsTestSupported = TRUE;
-        // The engine's sample position tier is raised at the same time, to show that engine-ddi reports the one
-        // field of OPTIONS2 it has implemented and not the other.
-        a.options2.ProgrammableSamplePositionsTier = D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2;
         engine_ddi::AdapterCaps* caps = query_stub(a, info, "engine with a depth bounds test");
         if (!caps) return;
         const PipelineCapAnswer p = pipeline_cap_answer(caps);
         check(p.hr == S_OK && p.depth_bounds &&
                   p.sample_positions == D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED &&
                   p.level == D3D12DDI_3DPIPELINELEVEL_12_0 && rest_of_1006_same(p, floor),
-              "depth bounds, engine at TRUE: 1006 reports TRUE and nothing else of 1006 moved, the engine's "
-              "sample position tier 2 is still not reported, 1074 stays 12_0");
+              "depth bounds, engine at TRUE: 1006 reports TRUE and nothing else of 1006 moved, 1074 stays 12_0");
         engine_ddi::free_adapter_caps(caps);
     }
     {
@@ -902,6 +899,59 @@ void test_depth_bounds(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         const PipelineCapAnswer p = pipeline_cap_answer(caps);
         check(p.hr == S_OK && !p.depth_bounds && rest_of_1006_same(p, floor),
               "depth bounds, engine without an OPTIONS2 answer: the zeroed structure is FALSE");
+        engine_ddi::free_adapter_caps(caps);
+    }
+}
+
+// 1006 ProgrammableSamplePositionsTier forwards OPTIONS2 clamped to TIER_2, returns NOT_SUPPORTED when OPTIONS2 is
+// unanswered, and moves nothing else in 1006 or 1074.
+void test_programmable_sample_positions(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
+    PipelineCapAnswer floor{};
+    {
+        engine_ddi::AdapterCaps* caps = query_stub(fl12_0(), info, "sample positions floor");
+        if (!caps) return;
+        floor = pipeline_cap_answer(caps);
+        check(floor.hr == S_OK &&
+                  floor.sample_positions == D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED &&
+                  floor.level == D3D12DDI_3DPIPELINELEVEL_12_0,
+              "sample positions, engine at NOT_SUPPORTED: 1006 reports NOT_SUPPORTED");
+        engine_ddi::free_adapter_caps(caps);
+    }
+    auto rest_same = [&](PipelineCapAnswer p) {
+        p.options.ProgrammableSamplePositionsTier = D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED;
+        return !std::memcmp(&p.options, &floor.options, sizeof(p.options));
+    };
+    const struct {
+        D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER engine;
+        D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER want;
+        const char* label;
+    } cases[] = {
+        {D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_1, D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_1, "tier 1"},
+        {D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2, D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2, "tier 2"},
+        {static_cast<D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER>(3), D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2,
+         "tier > 2 clamped to tier 2"},
+    };
+    for (const auto& tc : cases) {
+        Answers a = fl12_0();
+        a.options2.ProgrammableSamplePositionsTier = tc.engine;
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, tc.label);
+        if (!caps) return;
+        const PipelineCapAnswer p = pipeline_cap_answer(caps);
+        check(p.hr == S_OK && p.sample_positions == tc.want && p.level == D3D12DDI_3DPIPELINELEVEL_12_0 && rest_same(p),
+              "sample positions (%s): 1006 reports %d (want %d), nothing else of 1006 moved, 1074 stays 12_0",
+              tc.label, static_cast<int>(p.sample_positions), static_cast<int>(tc.want));
+        engine_ddi::free_adapter_caps(caps);
+    }
+    {
+        Answers a = fl12_0();
+        a.options2.ProgrammableSamplePositionsTier = D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_1;
+        a.unsupported = D3D12_FEATURE_D3D12_OPTIONS2;
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "sample positions without OPTIONS2");
+        if (!caps) return;
+        const PipelineCapAnswer p = pipeline_cap_answer(caps);
+        check(p.hr == S_OK && p.sample_positions == D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED &&
+                  rest_same(p),
+              "sample positions without OPTIONS2: zeroed structure reports NOT_SUPPORTED");
         engine_ddi::free_adapter_caps(caps);
     }
 }
@@ -2560,6 +2610,105 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     run_e("E6 (unanswered OPTIONS6)", [](Answers& a) { a.unsupported = D3D12_FEATURE_D3D12_OPTIONS6; },
           D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
 
+    // ---- Profile E7: VRS Contract Revision 1 & 2 (Native HW + Software Tier 1 + NOOP_STUB fail-closed) ----
+    constexpr uint32_t kVrsFlagSoftwareTier1 = 1u << 0;
+    constexpr uint32_t kVrsFlagNoopStub = 1u << 1;
+    {
+        // E7a0: Rev 1 native HW stays backwards-compatible (Tier 2 and FL 12_2).
+        Answers a = profile_c1();
+        a.vrs_contract = {1u, 1, 1, 1, 1, 8, 0, 0};
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7a0 (Rev 1 native HW Tier 2)");
+        if (caps) {
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hr4 == S_OK && hro == S_OK && o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                      o.ShadingRateImageTileSize == 8 && l4 == D3D12DDI_3DPIPELINELEVEL_12_2,
+                  "Profile E7a0 (Rev 1 native HW): VRS Tier 2, tile 8, FL 12_2 backwards-compatible");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    {
+        // E7a: Rev 2 native HW keeps full Tier 2 and FL 12_2 admission.
+        Answers a = profile_c1();
+        a.vrs_contract = {2u, 1, 1, 1, 1, 8, 0, 0};
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7a (Rev 2 native HW Tier 2)");
+        if (caps) {
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hr4 == S_OK && hro == S_OK && o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                      o.ShadingRateImageTileSize == 8 && l4 == D3D12DDI_3DPIPELINELEVEL_12_2,
+                  "Profile E7a (Rev 2 native HW): VRS Tier 2, tile 8, FL 12_2 preserved");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    run_e("E7b (Rev 2 SW Tier 1 with OPTIONS6 Tier 1 -> Tier 1 only, FL 12_1)",
+          [](Answers& a) {
+              a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_1;
+              a.options6.AdditionalShadingRatesSupported = FALSE;
+              a.options6.ShadingRateImageTileSize = 0;
+              a.vrs_contract = {2u, 0, 0, 0, 0, 0, 0, kVrsFlagSoftwareTier1};
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7c (Rev 2 SW Tier 1 never admits Tier 2 or FL 12_2 even if OPTIONS6=Tier 2)",
+          [](Answers& a) {
+              a.vrs_contract = {2u, 0, 1, 1, 1, 8, 0, kVrsFlagSoftwareTier1};
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7d (Rev 2 SW Tier 1 with OPTIONS6=NOT_SUPPORTED -> NOT_SUPPORTED)",
+          [](Answers& a) {
+              a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+              a.vrs_contract = {2u, 0, 0, 0, 0, 0, 0, kVrsFlagSoftwareTier1};
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7e (Rev 2 NOOP_STUB -> NOT_SUPPORTED)",
+          [](Answers& a) {
+              a.vrs_contract = {2u, 0, 0, 0, 0, 0, 0, kVrsFlagNoopStub};
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7f (Rev 2 NOOP_STUB overrides SOFTWARE_TIER1 and NativePipeline)",
+          [](Answers& a) {
+              a.vrs_contract = {2u, 1, 1, 1, 1, 8, 0, kVrsFlagSoftwareTier1 | kVrsFlagNoopStub};
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7g (Rev 2 EmulatedVrs=1 overrides SOFTWARE_TIER1)",
+          [](Answers& a) {
+              a.vrs_contract = {2u, 0, 0, 0, 0, 0, 1, kVrsFlagSoftwareTier1};
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7h (Rev 1 ignores offset-28 SOFTWARE_TIER1 flag -> NOT_SUPPORTED)",
+          [](Answers& a) {
+              a.vrs_contract = {1u, 0, 0, 0, 0, 0, 0, kVrsFlagSoftwareTier1};
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7i (Unknown Rev 3 -> NOT_SUPPORTED)",
+          [](Answers& a) {
+              a.vrs_contract = {3u, 1, 1, 1, 1, 8, 0, kVrsFlagSoftwareTier1};
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    {
+        // E7j: vrs-tier-off disables Rev 2 SW Tier 1.
+        Answers a = profile_c1();
+        a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_1;
+        a.options6.AdditionalShadingRatesSupported = FALSE;
+        a.options6.ShadingRateImageTileSize = 0;
+        a.vrs_contract = {2u, 0, 0, 0, 0, 0, 0, kVrsFlagSoftwareTier1};
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7j (Rev 2 SW Tier 1 + vrs-tier-off)");
+        if (caps) {
+            const HRESULT hrs = engine_ddi::set_vrs_reporting(caps, false);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hrs == S_OK && hro == S_OK &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
+                      !o.AdditionalShadingRatesSupported && o.ShadingRateImageTileSize == 0,
+                  "Profile E7j (Rev 2 SW Tier 1 + vrs-tier-off): reports NOT_SUPPORTED");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+
     // ---- Profile F1 & F2: GetCaps(1070) Sampler Feedback ----
     {
         // F1: disabled -> E_NOTIMPL and caller buffer sentinel untouched
@@ -2661,6 +2810,7 @@ int wmain(int argc, wchar_t** argv) {
         test_raytracing_tier_reporting(info);
         test_mesh_shader_tier(info);
         test_depth_bounds(info);
+        test_programmable_sample_positions(info);
         test_driver_managed_shader_cache(info);
         test_view_instancing(info);
         test_render_pass(info);

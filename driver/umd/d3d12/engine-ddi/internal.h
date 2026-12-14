@@ -264,6 +264,76 @@ inline HRESULT legacy_initial_state(D3D12DDI_BARRIER_LAYOUT layout, D3D12_RESOUR
     }
 }
 
+// Maps a create's D3D12DDI_BARRIER_LAYOUT (legacy DDI-only or 0088 shared layout) to the D3D12_RESOURCE_STATES
+// the committed resource starts in. Returns false for D3D12DDI_BARRIER_LAYOUT_UNDEFINED (no defined initial
+// layout; caller must transition from UNDEFINED) or an unrecognised value.
+inline bool initial_layout_to_resource_state(D3D12DDI_BARRIER_LAYOUT layout, D3D12_RESOURCE_STATES* out) noexcept {
+    if (!out) return false;
+    D3D12_RESOURCE_STATES legacy = D3D12_RESOURCE_STATE_COMMON;
+    const HRESULT hr = legacy_initial_state(layout, &legacy);
+    if (hr == S_OK) {
+        *out = legacy;
+        return true;
+    }
+    if (FAILED(hr) || layout == D3D12DDI_BARRIER_LAYOUT_UNDEFINED) return false;
+    switch (layout) {
+    case D3D12DDI_BARRIER_LAYOUT_COMMON:
+    case D3D12DDI_BARRIER_LAYOUT_DIRECT_QUEUE_COMMON:
+    case D3D12DDI_BARRIER_LAYOUT_COMPUTE_QUEUE_COMMON:
+    case D3D12DDI_BARRIER_LAYOUT_VIDEO_QUEUE_COMMON:
+        *out = D3D12_RESOURCE_STATE_COMMON;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_GENERIC_READ:
+    case D3D12DDI_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ:
+    case D3D12DDI_BARRIER_LAYOUT_COMPUTE_QUEUE_GENERIC_READ:
+        *out = D3D12_RESOURCE_STATE_GENERIC_READ;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_RENDER_TARGET:
+        *out = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_UNORDERED_ACCESS:
+    case D3D12DDI_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS:
+    case D3D12DDI_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS:
+        *out = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE:
+        *out = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_DEPTH_STENCIL_READ:
+        *out = D3D12_RESOURCE_STATE_DEPTH_READ;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_SHADER_RESOURCE:
+    case D3D12DDI_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE:
+        *out = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE:
+        *out = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_COPY_SOURCE:
+    case D3D12DDI_BARRIER_LAYOUT_DIRECT_QUEUE_COPY_SOURCE:
+    case D3D12DDI_BARRIER_LAYOUT_COMPUTE_QUEUE_COPY_SOURCE:
+        *out = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_COPY_DEST:
+    case D3D12DDI_BARRIER_LAYOUT_DIRECT_QUEUE_COPY_DEST:
+    case D3D12DDI_BARRIER_LAYOUT_COMPUTE_QUEUE_COPY_DEST:
+        *out = D3D12_RESOURCE_STATE_COPY_DEST;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_RESOLVE_SOURCE:
+        *out = D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_RESOLVE_DEST:
+        *out = D3D12_RESOURCE_STATE_RESOLVE_DEST;
+        return true;
+    case D3D12DDI_BARRIER_LAYOUT_SHADING_RATE_SOURCE:
+        *out = D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE;
+        return true;
+    default:
+        *out = D3D12_RESOURCE_STATE_COMMON;
+        return true;
+    }
+}
+
 class DeviceContext {
 public:
     ID3D12Device* device = nullptr;             // one reference each
@@ -562,6 +632,9 @@ struct ResourceRecord {
     uint64_t xa_alloc_size = 0;                 // total backing buffer size in bytes
     uint64_t alloc_size = 0;                    // resource byte size in its backing or reserved VA range
     bool engine_layout_depth_as_color = false;  // copy-only D32_FLOAT/D16_UNORM linear image backed by R32_FLOAT/R16_UNORM
+    // Target D3D12 initial state for committed RT/DS post-discard layout transition (queue.cpp).
+    D3D12_RESOURCE_STATES init_target_state = D3D12_RESOURCE_STATE_COMMON;
+    bool init_has_target_state = false;
     // BD-455: GPU VA reservations captured synchronously during CreateReservedResource for D91 GetDebugAllocationInfo.
     uint32_t reserved_alloc_count = 0;
     InternalCapturedAllocation reserved_allocs[kMaxCapturedAllocations]{};
@@ -626,7 +699,8 @@ inline constexpr uint32_t kInitRecorded = 2;    // named by a batch that may sti
 // batch names the resource, which must then outlive the batch's retirement. flush_initializations runs at the start
 // of execute_command_lists: it submits the pending discards and writes the init_fence value the executing queue
 // must wait for (0: none). A failed batch returns its first HRESULT on every later execute, before application work.
-void queue_initialization(DeviceContext* context, ResourceRecord* resource) noexcept;
+void queue_initialization(DeviceContext* context, ResourceRecord* resource,
+                          D3D12DDI_BARRIER_LAYOUT initial_layout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED) noexcept;
 bool cancel_initialization(DeviceContext* context, ResourceRecord* resource) noexcept;
 HRESULT flush_initializations(DeviceContext* context, EngineQueue* queue, uint64_t* value) noexcept;
 void release_initialization(DeviceContext* context) noexcept;       // context destroy: the internal objects
