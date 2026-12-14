@@ -9109,6 +9109,41 @@
         }
       ],
       "workspace_from_kits": false
+    },
+    {
+      "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
+      "commit": "d3a4a306aad87bc20e3bbbe3c2dd3f829e85a294",
+      "bindings": {
+        "tools/win/amdgpu_wddm_control/build.ps1": "c7be38484480a906b373364c2408453824136fff",
+        "tools/build": "4bde7e3096c964d62a312c45378fbcc09a63c2ac",
+        "tools/quality": "baea4439080b34ce737bc0b6fb376dcaf4828083",
+        "tools/release/installer": "b431964268c91d39da33db4032c675564b730a13",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699",
+        "driver/kmd/test": "3109822cfb3609b0bf95d7f31da6c57af907426a",
+        "driver/state": "6cca67eee2f13a8b8813a9c8e29038ea449961b4",
+        "tools/win/bc250kmd_cli": "38352c2680383118031feb7f45b0bd8ea42c4743",
+        "tools/win/amdgpu_wddm_control": "7799b22fd669698db1d6da48a1bf3bd1deb8029b",
+        "tools/win/nagi-usb": "aa4c091f2fb2d2fdae22bc49ec294eda7c9b69dd"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        }
+      ],
+      "workspace_from_kits": true
     }
   ]
 }
