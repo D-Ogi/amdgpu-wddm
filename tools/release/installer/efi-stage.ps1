@@ -422,9 +422,14 @@ function Invoke-EfiStageInstall {
         ($status.files -and $status.files.MbrBootX64Staged)
     )
 
+    # The stage signature check: Layer 1 runs it on the new stage when a boot entry can start that stage, Layer 2
+    # before it writes an entry. With the keys of this run (Layer 3) after Layer 1, Layer 1 asks for a signature only.
+    $sig = $SignatureVerifier
+    if ($null -eq $sig) { $sig = New-LiveStageSignatureVerifier -FirmwareProvider $FirmwareProvider }
+
     $l1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files(
         $status.esp.Selected.VolumeRoot, $Payload, $Options, $status.esp.MediaRoute,
-        $effectiveDryRun, $hasActiveStageEntry, $bl, $BitLockerMode)
+        $effectiveDryRun, $hasActiveStageEntry, $bl, $BitLockerMode, $status.firmware, $sig, $EnrollKeys)
     $out.layer1 = $l1
     if (-not $l1.Ok) {
         $out.refusal = $l1.Refusal
@@ -463,8 +468,6 @@ function Invoke-EfiStageInstall {
     # Layer 2 (optional, consented): NVRAM one-time boot entry on GPT NVMe/GPT USB, or safe \EFI\Boot\bootx64.efi
     # fallback on clean Windows MBR USB (zero NVRAM writes, refuses GRUB lab sticks).
     if ($EnableBootEntry) {
-        $sig = $SignatureVerifier
-        if ($null -eq $sig) { $sig = New-LiveStageSignatureVerifier -FirmwareProvider $FirmwareProvider }
         if ($status.esp.MediaRoute -eq 'mbr-usb' -and $EnableMbrUsbFallback) {
             $l2 = [AmdgpuWddm.EfiStage]::EnableMbrUsbBootLoader(
                 $status.esp.Selected.VolumeRoot, $Options, $status.firmware,

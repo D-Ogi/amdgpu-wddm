@@ -726,6 +726,83 @@ try {
         "unreadable bcdedit output: with BitLocker on and the stage on the ESP, Layer 1 suspends BitLocker before the update (PCR 0) and Layer 2 still refuses ($(Get-Outcome $unUpd 'refusal'); layer 1: $(if ($unUpd.result.layer1) { $unUpd.result.layer1.Steps -join ' | ' }))"
     Reset-FakeBcd
 
+    # 15e. A boot entry starts the stage on the ESP and Secure Boot is on: the new stage passes its signature check
+    # before anything changes. A refusal keeps the stage that starts now: no BitLocker suspension, no ESP write, no
+    # bcdedit write, in a real run and in a dry run.
+    $oldStageBytes = [Text.Encoding]::ASCII.GetBytes('MZ-OLD-STAGE-THAT-STARTS-NOW')
+    $f3Args = @{
+        Payload = $payload; Options = (New-EfiStageOptions); EnableBootEntry = $true; EspCandidates = @($liveCand)
+        FirmwareProvider = (New-FakeFwProvider 'p6-user-project-trusted'); TpmWitnessProvider = (New-FakeWitnessProvider 'absent')
+        BcdRunner = $bcdRunner; BitLockerSuspender = $blSuspender
+    }
+    foreach ($case in @(
+            @{ name = 'an unsigned new stage'; sig = (New-FakeSigVerifier $false $false); dry = $false },
+            @{ name = 'a new stage whose signer is not in db'; sig = (New-FakeSigVerifier $true $false); dry = $false },
+            @{ name = 'an unsigned new stage, dry run'; sig = (New-FakeSigVerifier $false $false); dry = $true })) {
+        [IO.File]::WriteAllBytes($liveStage, $oldStageBytes)
+        $oldHash = (Get-FileHash -LiteralPath $liveStage).Hash
+        Reset-FakeBcd
+        $bcdState.stageGuid = '{bbbbbbbb-1111-2222-3333-444444444444}'; $bcdState.stagePath = '\EFI\BC250\bc250-stage.efi'
+        $blTrack.state = 'on'; $blTrack.suspends = 0
+        $c = $case
+        $g = Invoke-Guarded { Invoke-EfiStageInstall @f3Args -SignatureVerifier $c.sig -DryRun $c.dry }
+        $blTrack.state = 'off'
+        Check ($null -eq $g.thrown -and -not $g.result.ok -and $g.result.layer1 -and -not $g.result.layer1.Ok `
+            -and $g.result.refusal -match 'not signed by a certificate trusted in UEFI db.*the stage that a boot entry starts is kept' `
+            -and (Get-FileHash -LiteralPath $liveStage).Hash -eq $oldHash -and $blTrack.suspends -eq 0 -and @(Get-BcdWrites).Count -eq 0) `
+            "Secure Boot on, an entry starts the stage, $($c.name): refused before BitLocker, the ESP and bcdedit, the old stage stays ($(Get-Outcome $g 'refusal'); suspends $($blTrack.suspends))"
+    }
+    # The control: a trusted new stage replaces the old one, after the BitLocker suspension.
+    [IO.File]::WriteAllBytes($liveStage, $oldStageBytes)
+    Reset-FakeBcd
+    $bcdState.stageGuid = '{bbbbbbbb-1111-2222-3333-444444444444}'; $bcdState.stagePath = '\EFI\BC250\bc250-stage.efi'
+    $blTrack.state = 'on'; $blTrack.suspends = 0
+    $g = Invoke-Guarded { Invoke-EfiStageInstall @f3Args -SignatureVerifier (New-FakeSigVerifier $true $true) -DryRun $false }
+    $blTrack.state = 'off'
+    Check ($null -eq $g.thrown -and $g.result.layer1 -and $g.result.layer1.Ok -and $blTrack.suspends -ge 1 `
+        -and (Get-FileHash -LiteralPath $liveStage).Hash -eq $payload.StageSha256) `
+        "Secure Boot on, an entry starts the stage, a trusted new stage: Layer 1 suspends BitLocker and replaces the stage ($(Get-Outcome $g 'refusal'))"
+    Reset-FakeBcd
+
+    # The rule of ApplyLayer1Files itself: the check runs only when an entry can start the stage and Secure Boot is on;
+    # with the keys of the same run after Layer 1 a signature is enough; the file that the check read is the file
+    # that is staged.
+    $f3Esp = Join-Path $work 'esp-f3'
+    $f3Src = Join-Path $work 'pkg-f3'
+    [void][IO.Directory]::CreateDirectory($f3Src)
+    $f3Stage = Join-Path $f3Src 'bc250-stage.efi'
+    $f3EspStage = Join-Path $f3Esp 'EFI\BC250\bc250-stage.efi'
+    $f3Payload = New-Object AmdgpuWddm.EfiStagePayload
+    $f3Payload.StageFilePath = $f3Stage; $f3Payload.DbEslPath = $payload.DbEslPath; $f3Payload.DbxEslPath = $payload.DbxEslPath
+    $f3Payload.Version = '0.7.250-f3.1'
+    $fwOff = [AmdgpuWddm.EfiStage]::InspectFirmware((New-FakeFwProvider 'stock'), '', $null, $null, $null)
+    $changeSig = New-Object AmdgpuWddm.DelegateSignatureVerifier ([Func[string, AmdgpuWddm.FirmwareSecureBootReading, AmdgpuWddm.StageSignatureCheck]]{
+        param($path, $fw)
+        [IO.File]::WriteAllBytes($path, [Text.Encoding]::ASCII.GetBytes('MZ-SWAPPED-DURING-CHECK'))
+        $x = New-Object AmdgpuWddm.StageSignatureCheck
+        $x.Signed = $true; $x.TrustedByDb = $true; $x.Detail = 'signed and in db'
+        return $x
+    })
+    foreach ($case in @(
+            @{ name = 'signed, not in db, keys follow'; entry = $true; fw = $fwTrusted; sig = (New-FakeSigVerifier $true $false); keys = $true; ok = $true; want = '' },
+            @{ name = 'unsigned, keys follow'; entry = $true; fw = $fwTrusted; sig = (New-FakeSigVerifier $false $false); keys = $true; ok = $false; want = 'bc250-stage.efi is not signed \(' },
+            @{ name = 'signed, not in db, no keys'; entry = $true; fw = $fwTrusted; sig = (New-FakeSigVerifier $true $false); keys = $false; ok = $false; want = 'not signed by a certificate trusted in UEFI db' },
+            @{ name = 'no verifier'; entry = $true; fw = $fwTrusted; sig = $null; keys = $false; ok = $false; want = 'no signature verifier is available' },
+            @{ name = 'untrusted, no entry (Layer 2 checks it)'; entry = $false; fw = $fwTrusted; sig = (New-FakeSigVerifier $false $false); keys = $false; ok = $true; want = '' },
+            @{ name = 'untrusted, Secure Boot off'; entry = $true; fw = $fwOff; sig = (New-FakeSigVerifier $false $false); keys = $false; ok = $true; want = '' },
+            @{ name = 'a source changed during its check'; entry = $true; fw = $fwTrusted; sig = $changeSig; keys = $false; ok = $false; want = 'changed during its signature check' })) {
+        if (Test-Path -LiteralPath $f3Esp) { Remove-Item -LiteralPath $f3Esp -Recurse -Force }
+        [void][IO.Directory]::CreateDirectory((Split-Path $f3EspStage))
+        [IO.File]::WriteAllBytes($f3EspStage, $oldStageBytes)
+        [IO.File]::WriteAllBytes($f3Stage, [Text.Encoding]::ASCII.GetBytes('MZ-NEW-STAGE-F3'))
+        $c = $case
+        $g = Invoke-Guarded { [AmdgpuWddm.EfiStage]::ApplyLayer1Files($f3Esp, $f3Payload, (New-EfiStageOptions), 'gpt-nvme', $false, $c.entry, $null, '', $c.fw, $c.sig, $c.keys) }
+        $espNow = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f3EspStage))
+        $good = $(if ($c.ok) { $null -eq $g.thrown -and $g.result.Ok -and $espNow -ceq 'MZ-NEW-STAGE-F3' }
+                  else { $null -eq $g.thrown -and -not $g.result.Ok -and -not $g.result.Mutated -and $g.result.Refusal -match $c.want -and $espNow -ceq 'MZ-OLD-STAGE-THAT-STARTS-NOW' })
+        Check $good "ApplyLayer1Files, $($c.name): $(if ($c.ok) { 'staged' } else { 'refused, the old stage stays' }) ($(Get-Outcome $g 'Refusal'); ESP: $espNow)"
+    }
+
     # 16. Full Stock BIOS + Nagi EFI + CKS kit (pk/kek/db/dbx.esl + {PolicyID}.cip + bc250-stage.cfg preserving ui.*).
     $fullPkgDir = Join-Path $work 'pkg-full'
     $gptUsbDir = Join-Path $work 'esp-gpt-usb'
@@ -1170,7 +1247,7 @@ try {
     [void][IO.Directory]::CreateDirectory($legacyBc250)
     [IO.File]::WriteAllText((Join-Path $legacyBc250 'bc250-stage.cfg'), "ui.timeout_ms=2500`nui.holiday=1`n", [Text.Encoding]::ASCII)
     [IO.File]::WriteAllText((Join-Path $legacyBc250 'bc250-stage.json'), '{"schema":1,"version":"0.7.216.115-tester.39v3"}', (New-Object Text.UTF8Encoding $false))
-    $legacyL1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($legacyUpdEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '')
+    $legacyL1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($legacyUpdEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '', $null, $null, $false)
     $legacyCfgAfter = [IO.File]::ReadAllText((Join-Path $legacyBc250 'bc250-stage.cfg'), [Text.Encoding]::ASCII)
     Check ($legacyL1.Ok -and $legacyCfgAfter -match '(?m)^ui\.timeout_ms=4000$' -and $legacyCfgAfter -match '(?m)^ui\.holiday=1$') 'ApplyLayer1Files upgrades 39v3 ui.timeout_ms=2500 to 4000 while keeping ui.holiday=1'
 
@@ -1182,7 +1259,7 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $cksRevEsp 'EFI\BC250\tpm\state-a.bin'), [Text.Encoding]::ASCII.GetBytes('TPM-KEEP'))
     $otherCip = Join-Path $cksRevEsp 'EFI\Microsoft\Boot\CiPolicies\Active\{99999999-9999-9999-9999-999999999999}.cip'
     [IO.File]::WriteAllBytes($otherCip, [Text.Encoding]::ASCII.GetBytes('OTHER-POLICY'))
-    $l1Cks = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($cksRevEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '')
+    $l1Cks = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($cksRevEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '', $null, $null, $false)
     $apCks = [AmdgpuWddm.EfiStage]::ApplyCksPolicy($cksRevEsp, $fullPayload, $false)
     $inspCks = [AmdgpuWddm.EfiStage]::InspectEspFiles($cksRevEsp)
     $stagedCipPath = Join-Path $cksRevEsp ("EFI\Microsoft\Boot\CiPolicies\Active\" + $cipName)

@@ -155,11 +155,11 @@ static partial class UnitTests
             };
 
             // Dry run writes nothing.
-            var dry = EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", true, false, null, "");
+            var dry = EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", true, false, null, "", null, null, false);
             Check(dry.Ok && !dry.Mutated && !File.Exists(Path.Combine(fakeEsp, @"EFI\BC250\bc250-stage.efi")), "efi-stage: Layer 1 dry-run writes nothing");
 
             // Real Layer 1 install.
-            var l1 = EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", false, false, null, "");
+            var l1 = EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", false, false, null, "", null, null, false);
             Check(l1.Ok && l1.Mutated, "efi-stage: Layer 1 applies cleanly");
             var inspected = EfiStage.InspectEspFiles(fakeEsp);
             Check(inspected.FilesHealthy && inspected.InstalledVersion == "0.7.250-test" && inspected.TpmStateAPresent, "efi-stage: Layer 1 verified and TPM state preserved");
@@ -167,12 +167,12 @@ static partial class UnitTests
             // Update with BitLocker on suspends BitLocker for PCR 0.
             int blSuspendCount = 0;
             var blProv = new DelegateBitLockerSuspender(() => "on", r => { blSuspendCount++; return ""; });
-            var l1Upd = EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", false, true, blProv, "");
+            var l1Upd = EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", false, true, blProv, "", null, null, false);
             Check(l1Upd.Ok && blSuspendCount == 1, "efi-stage: active stage update suspends BitLocker for PCR 0");
 
             // Bad manifest hash refuses before touching disk.
             var badPayload = new EfiStagePayload { Version = "0.7.251", StageFilePath = srcStage, StageSha256 = new string('0', 64) };
-            Check(!EfiStage.ApplyLayer1Files(fakeEsp, badPayload, new EfiStageOptions(), "gpt-nvme", false, false, null, "").Ok, "efi-stage: manifest SHA-256 mismatch refused");
+            Check(!EfiStage.ApplyLayer1Files(fakeEsp, badPayload, new EfiStageOptions(), "gpt-nvme", false, false, null, "", null, null, false).Ok, "efi-stage: manifest SHA-256 mismatch refused");
 
             // Revert Layer 1 removes stage files but PRESERVES \EFI\BC250\tpm\state-a.bin!
             var rev = EfiStage.RevertLayer1Files(fakeEsp, false);
@@ -183,7 +183,7 @@ static partial class UnitTests
             Check(EfiStage.RemoveTpmState(fakeEsp, true, false).Ok && !Directory.Exists(tpmDir), "efi-stage: TPM state removal succeeds with explicit confirm");
 
             // Re-stage for Layer 2 tests.
-            Check(EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", false, false, null, "").Ok, "efi-stage: re-staged for Layer 2");
+            Check(EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", false, false, null, "", null, null, false).Ok, "efi-stage: re-staged for Layer 2");
 
             // 7. Layer 2 boot entry tests (consent, MBR refusal, SB db trust check, one-time -> promote, repair, remove).
             string fakeBcdEnum =
@@ -536,6 +536,22 @@ static partial class UnitTests
                 d => EfiStageControl.LoadPayloadFromDirectory(d, "0.7.216.116-tester.39v4"));
             Check(unreadRes.Ok && unreadSuspends == 1 && unreadRes.Steps.Contains("suspend BitLocker for 1 restart before updating bc250-stage.efi (PCR 0)"),
                 "efi-stage: update-files with an unreadable boot entry reading suspends BitLocker before the stage update (" + unreadSuspends + " suspends)");
+
+            // Secure Boot on and an entry that can start the stage: an untrusted new stage is refused before BitLocker
+            // is suspended and before the stage on the ESP changes.
+            string ctrlEspStage = Path.Combine(actEsp, @"EFI\BC250\bc250-stage.efi");
+            byte[] ctrlStagedBytes = File.ReadAllBytes(ctrlEspStage);
+            File.WriteAllBytes(ctrlEspStage, Encoding.ASCII.GetBytes("MZ-CTRL-OLD"));
+            int sbSuspends = 0;
+            var sbBl = new DelegateBitLockerSuspender(() => "on", n => { sbSuspends++; return ""; });
+            var sbOnFw = new FirmwareSecureBootReading { SecureBootOn = true };
+            var unsignedSig = new DelegateSignatureVerifier((f, fw) => new StageSignatureCheck { Signed = false, TrustedByDb = false, Detail = "unsigned" });
+            var sbRes = EfiStageControl.ExecuteAction(updReq, actEspRes, actOpts, sbOnFw, null, unsignedSig, unreadBcd, sbBl,
+                d => EfiStageControl.LoadPayloadFromDirectory(d, "0.7.216.116-tester.39v4"));
+            Check(!sbRes.Ok && !sbRes.Mutated && sbSuspends == 0 && File.ReadAllText(ctrlEspStage) == "MZ-CTRL-OLD" &&
+                  sbRes.Refusal != null && sbRes.Refusal.Contains("the stage that a boot entry starts is kept"),
+                "efi-stage: update-files with Secure Boot on refuses an untrusted new stage before BitLocker and the ESP change (" + sbRes.Refusal + ")");
+            File.WriteAllBytes(ctrlEspStage, ctrlStagedBytes);   // the staged file again, for the boot entry cases below
 
             // CRITICAL #2: --efi-stage enable-boot --dry-run MUST pass dryRun=true and promoteDisplayOrder=false (zero mutating BCD calls).
             actBcdCalls.Clear();

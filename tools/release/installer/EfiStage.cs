@@ -1274,6 +1274,11 @@ namespace AmdgpuWddm
 
         // Layer 1: Stages, updates, or repairs bc250-stage.efi, db.esl, dbx.esl, and bc250-stage.json on the ESP.
         // Preserves \EFI\BC250\tpm\ unconditionally and rolls back previous stage files if verification fails.
+        // isUpdateWithActiveBootEntry: a boot entry can start the stage that this call replaces (or the reading of the
+        // entries could not tell). Then BitLocker is suspended first (PCR 0), and with Secure Boot on the new stage
+        // must pass the signature check of firmware and sigVerifier before anything changes, so that a refusal keeps
+        // the stage that starts now. secureBootKeysFollow: the Secure Boot keys of the same run are written after this
+        // call (Layer 3), so the new stage must be signed here and Layer 2 checks its db trust after the keys.
         public static EfiActionResult ApplyLayer1Files(
             string espRoot,
             EfiStagePayload payload,
@@ -1282,7 +1287,10 @@ namespace AmdgpuWddm
             bool dryRun,
             bool isUpdateWithActiveBootEntry,
             IBitLockerSuspender bitLocker,
-            string bitLockerRequestedMode)
+            string bitLockerRequestedMode,
+            FirmwareSecureBootReading firmware,
+            IStageSignatureVerifier sigVerifier,
+            bool secureBootKeysFollow)
         {
             var res = new EfiActionResult { Action = "layer1-apply", DryRun = dryRun };
             if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot))
@@ -1341,6 +1349,23 @@ namespace AmdgpuWddm
             {
                 res.Refusal = "source dbx.esl SHA-256 does not match manifest";
                 return res;
+            }
+
+            if (isUpdateWithActiveBootEntry)
+            {
+                string untrusted = RefuseUntrustedStage(firmware, sigVerifier, payload.StageFilePath, !secureBootKeysFollow);
+                if (untrusted != null)
+                {
+                    res.Refusal = untrusted + "; the stage that a boot entry starts is kept";
+                    return res;
+                }
+                // The copy below checks its bytes against this hash, so the file that the check read is the file
+                // that is staged.
+                if (!string.Equals(Sha256File(payload.StageFilePath), sourceStageSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    res.Refusal = "source bc250-stage.efi changed during its signature check";
+                    return res;
+                }
             }
 
             // If replacing an active stage binary, PCR 0 changes on the next boot -> suspend BitLocker first.
@@ -1786,24 +1811,29 @@ namespace AmdgpuWddm
 
         // Secure Boot safety check (docs/design/efi-stage-management.md lines 71-74): with Secure Boot on, the stage
         // may start only when its image is signed and UEFI db trusts the signer certificate. Returns null when the
-        // stage may start, otherwise the refusal.
-        static string RefuseUntrustedStage(FirmwareSecureBootReading firmware, IStageSignatureVerifier sigVerifier, string stageDir)
+        // stage may start, otherwise the refusal. requireDbTrust false: the image must be signed, and its db trust is
+        // checked later, after the Secure Boot keys of the same run (Layer 3) are written.
+        static string RefuseUntrustedStage(FirmwareSecureBootReading firmware, IStageSignatureVerifier sigVerifier, string imagePath, bool requireDbTrust)
         {
             if (firmware == null || firmware.SecureBootOn != true) return null;
             if (sigVerifier == null) return "Secure Boot is on, but no signature verifier is available to confirm db trust";
             StageSignatureCheck sig;
             try
             {
-                sig = sigVerifier.Verify(Path.Combine(stageDir, EfiStageConstants.StageFileName), firmware);
+                sig = sigVerifier.Verify(imagePath, firmware);
             }
             catch (Exception ex)
             {
                 return "Secure Boot is on, and the signature check of bc250-stage.efi failed: " + ex.Message;
             }
-            if (sig == null || !sig.Signed || !sig.TrustedByDb)
+            if (sig == null || !sig.Signed)
             {
-                return "Secure Boot is on and bc250-stage.efi is not signed by a certificate trusted in UEFI db (" +
-                       (sig == null ? "no verdict" : sig.Detail) + ")";
+                return "Secure Boot is on and bc250-stage.efi is not signed" + (requireDbTrust ? " by a certificate trusted in UEFI db" : "") +
+                       " (" + (sig == null ? "no verdict" : sig.Detail) + ")";
+            }
+            if (requireDbTrust && !sig.TrustedByDb)
+            {
+                return "Secure Boot is on and bc250-stage.efi is not signed by a certificate trusted in UEFI db (" + sig.Detail + ")";
             }
             return null;
         }
@@ -1921,7 +1951,7 @@ namespace AmdgpuWddm
                 return res;
             }
 
-            string untrusted = RefuseUntrustedStage(firmware, sigVerifier, files.StageDir);
+            string untrusted = RefuseUntrustedStage(firmware, sigVerifier, Path.Combine(files.StageDir, EfiStageConstants.StageFileName), true);
             if (untrusted != null)
             {
                 res.Refusal = untrusted;
@@ -2377,7 +2407,7 @@ namespace AmdgpuWddm
                 res.Refusal = "invalid stage load options: " + optErr;
                 return res;
             }
-            string untrusted = RefuseUntrustedStage(firmware, sigVerifier, files.StageDir);
+            string untrusted = RefuseUntrustedStage(firmware, sigVerifier, Path.Combine(files.StageDir, EfiStageConstants.StageFileName), true);
             if (untrusted != null)
             {
                 res.Refusal = untrusted;

@@ -436,7 +436,7 @@ namespace AmdgpuWddmControl
                         var bs = EfiStage.ReadFirmwareBootState(bcd);
                         activeEntry = !bs.Readable || bs.StageEntry != null;
                     }
-                    var l1 = EfiStage.ApplyLayer1Files(esp.Selected.VolumeRoot, payload, opts, esp.MediaRoute, req.DryRun, activeEntry, bl, "");
+                    var l1 = EfiStage.ApplyLayer1Files(esp.Selected.VolumeRoot, payload, opts, esp.MediaRoute, req.DryRun, activeEntry, bl, "", fw, sig, false);
                     if (l1.Ok && payload != null && !string.IsNullOrEmpty(payload.CksPolicyPath))
                     {
                         var cks = EfiStage.ApplyCksPolicy(esp.Selected.VolumeRoot, payload, req.DryRun);
