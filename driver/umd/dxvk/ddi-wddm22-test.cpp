@@ -187,6 +187,9 @@ void device_table() {
         else CHECK(slots[i]==baseSlots[i]);
     }
     CHECK(changed==1 && appended==6);
+    CHECK(t.pfnCreateResource==b.pfnCreateResource &&
+          t.pfnCreateResource!=make_render_device_table().pfnCreateResource &&
+          t.pfnGetResourceLayout==b.pfnGetResourceLayout && t.pfnGetResourceLayout!=nullptr);
     CHECK(t.pfnCheckFormatSupport==b.pfnCheckFormatSupport &&
           t.pfnCheckFormatSupport!=make_render_device_table().pfnCheckFormatSupport);
     // The six appended entries are the two sync tokens and the four shader-cache sessions, in that order.

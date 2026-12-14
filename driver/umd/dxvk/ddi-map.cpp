@@ -18,25 +18,81 @@ HRESULT convert_map(D3D10_DDI_MAP type,UINT flags,D3D11_MAP &outType,UINT &outFl
     return S_OK;
 }
 namespace {
-UINT map_base_subresource(const DdiResource &resource,UINT subresource,UINT &plane) {
-    plane=0;
+bool decode_planar_subresource(const DdiResource &resource,UINT subresource,UINT &baseSub,UINT &plane) {
+    baseSub=subresource; plane=0;
     const UINT planes=format_plane_count(resource.format);
-    if (planes<=1 || !resource.mip_levels || !resource.array_size) return subresource;
-    const UINT planeStride=resource.mip_levels*resource.array_size;
-    if (subresource<planeStride) return subresource;
-    plane=subresource/planeStride;
-    return subresource%planeStride;
+    if (planes<=1) return true;
+    if (!resource.mip_levels || !resource.array_size) return false;
+    const UINT64 planeStride=UINT64(resource.mip_levels)*resource.array_size;
+    if (!planeStride || UINT64(subresource)>=planeStride*planes) return false;
+    plane=UINT(subresource/planeStride);
+    baseSub=UINT(subresource%planeStride);
+    return plane<planes;
+}
+DdiResource::PlanarMapEntry *find_planar_map(DdiResource &resource,UINT baseSub) noexcept {
+    if (!resource.planar_maps) return nullptr;
+    for (auto &entry:*resource.planar_maps)
+        if (entry.base_subresource==baseSub) return &entry;
+    return nullptr;
 }
 }
-HRESULT dispatch_resource_map(ID3D11DeviceContext &context,const DdiResource &resource,UINT subresource,
+HRESULT dispatch_resource_map(ID3D11DeviceContext &context,DdiResource &resource,UINT subresource,
     D3D10_DDI_MAP type,UINT flags,D3D10DDI_MAPPED_SUBRESOURCE *output) {
     if (output) *output={};
     if (!resource.object) return D3DDDIERR_DEVICEREMOVED;
     D3D11_MAP mappedType{}; UINT mappedFlags=0;
     HRESULT hr=convert_map(type,flags,mappedType,mappedFlags);
     if (FAILED(hr)) return D3DDDIERR_DEVICEREMOVED;
-    UINT plane=0;
-    const UINT baseSub=map_base_subresource(resource,subresource,plane);
+
+    const bool planar=format_plane_count(resource.format)>1;
+    UINT baseSub=subresource,plane=0;
+    if (!decode_planar_subresource(resource,subresource,baseSub,plane)) return D3DDDIERR_DEVICEREMOVED;
+
+    if (planar) {
+        D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT planeLayout{};
+        if (!compute_subresource_layout(resource,subresource,planeLayout)) return D3DDDIERR_DEVICEREMOVED;
+        const UINT planeBit=1u<<plane;
+        if (auto *active=find_planar_map(resource,baseSub)) {
+            if ((active->plane_mask & planeBit)!=0) return D3DDDIERR_DEVICEREMOVED;
+            if (output && !active->base_data) return D3DDDIERR_DEVICEREMOVED;
+            active->plane_mask|=planeBit;
+            if (output) {
+                output->pData=static_cast<unsigned char *>(active->base_data)+planeLayout.BaseOffset;
+                output->RowPitch=UINT(planeLayout.RowPitch);
+                output->DepthPitch=UINT(planeLayout.DepthPitch);
+            }
+            return S_OK;
+        }
+        // When both CPU read and write are enabled on a planar resource, open DXVK's shared
+        // staging buffer with READ_WRITE on the first mapped plane so a concurrent second plane
+        // map neither triggers a second ReadbackImageBuffer nor loses writes on final Unmap.
+        D3D11_MAP engineMapType=mappedType;
+        const UINT rwMask=D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE;
+        if ((resource.cpu_access & rwMask)==rwMask &&
+            (resource.usage==D3D11_USAGE_DEFAULT || resource.usage==D3D11_USAGE_STAGING) &&
+            (mappedType==D3D11_MAP_READ || mappedType==D3D11_MAP_WRITE)) {
+            engineMapType=D3D11_MAP_READ_WRITE;
+        }
+        D3D11_MAPPED_SUBRESOURCE result{};
+        hr=ddi_map_status(context.Map(resource.object,baseSub,engineMapType,mappedFlags,output ? &result : nullptr),
+            (flags & D3D10_DDI_MAP_FLAG_DONOTWAIT)!=0);
+        if (FAILED(hr)) return hr;
+        if (output && !result.pData) { context.Unmap(resource.object,baseSub); return D3DDDIERR_DEVICEREMOVED; }
+        try {
+            if (!resource.planar_maps) resource.planar_maps=new std::vector<DdiResource::PlanarMapEntry>;
+            resource.planar_maps->push_back({baseSub,planeBit,output ? result.pData : nullptr});
+        } catch (...) {
+            context.Unmap(resource.object,baseSub);
+            return D3DDDIERR_DEVICEREMOVED;
+        }
+        if (output) {
+            output->pData=static_cast<unsigned char *>(result.pData)+planeLayout.BaseOffset;
+            output->RowPitch=UINT(planeLayout.RowPitch);
+            output->DepthPitch=UINT(planeLayout.DepthPitch);
+        }
+        return S_OK;
+    }
+
     D3D11_MAPPED_SUBRESOURCE result{};
     // Pass NULL to the engine when the runtime passes NULL (D3D11.3 DEFAULT + UNDEFINED
     // map contract); pass &result only when the runtime asks for the mapped pointer.
@@ -47,22 +103,27 @@ HRESULT dispatch_resource_map(ID3D11DeviceContext &context,const DdiResource &re
     if (FAILED(hr)) return hr;
     if (!output) return S_OK;
     if (!result.pData) { context.Unmap(resource.object,baseSub); return D3DDDIERR_DEVICEREMOVED; }
-    if (plane>0) {
-        D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT planeLayout{};
-        if (!compute_subresource_layout(resource,subresource,planeLayout)) {
-            context.Unmap(resource.object,baseSub); return D3DDDIERR_DEVICEREMOVED;
-        }
-        output->pData=static_cast<unsigned char *>(result.pData)+planeLayout.BaseOffset;
-        output->RowPitch=UINT(planeLayout.RowPitch);
-        output->DepthPitch=UINT(planeLayout.DepthPitch);
-    } else {
-        output->pData=result.pData; output->RowPitch=result.RowPitch; output->DepthPitch=result.DepthPitch;
-    }
+    output->pData=result.pData; output->RowPitch=result.RowPitch; output->DepthPitch=result.DepthPitch;
     return S_OK;
 }
-void dispatch_resource_unmap(ID3D11DeviceContext &context,const DdiResource &resource,UINT subresource) {
-    UINT plane=0;
-    const UINT baseSub=map_base_subresource(resource,subresource,plane);
+void dispatch_resource_unmap(ID3D11DeviceContext &context,DdiResource &resource,UINT subresource) {
+    const bool planar=format_plane_count(resource.format)>1;
+    UINT baseSub=subresource,plane=0;
+    if (!decode_planar_subresource(resource,subresource,baseSub,plane)) return;
+    if (planar) {
+        if (!resource.planar_maps) return;
+        const UINT planeBit=1u<<plane;
+        for (auto it=resource.planar_maps->begin();it!=resource.planar_maps->end();++it) {
+            if (it->base_subresource!=baseSub) continue;
+            it->plane_mask&=~planeBit;
+            if (it->plane_mask!=0) return;
+            resource.planar_maps->erase(it);
+            if (resource.planar_maps->empty()) clear_planar_maps(resource);
+            context.Unmap(resource.object,baseSub);
+            return;
+        }
+        return;
+    }
     context.Unmap(resource.object,baseSub);
 }
 namespace {

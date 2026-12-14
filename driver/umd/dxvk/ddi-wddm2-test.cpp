@@ -1310,14 +1310,14 @@ void mpo_present_ddi_status() {
     tex->Release(); mpoCtx->Release(); mpoDev->Release(); mpoCtx=nullptr; mpoDev=nullptr;
     FreeLibrary(mod);
 }
-// WDDM 2.0 MapOnDefaultTextures: TextureLayout conversion, pfnGetResourceLayout, and NULL-output Map semantics.
+// WDDM 2.0 MapOnDefaultTextures: TextureLayout conversion, pfnGetResourceLayout, and NULL-output / planar Map semantics.
 void map_default_texture_ddi() {
     // 1. convert_texture_layout and convert_resource(wddm2_0=false vs true).
     D3D11_TEXTURE_LAYOUT tl=D3D11_TEXTURE_LAYOUT_UNDEFINED;
     CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_UNDEFINED,tl)==S_OK && tl==D3D11_TEXTURE_LAYOUT_UNDEFINED);
     CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_ROW_MAJOR,tl)==S_OK && tl==D3D11_TEXTURE_LAYOUT_ROW_MAJOR);
-    CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE,tl)==S_OK &&
-          tl==D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE);
+    // Supports64KStandardSwizzle is FALSE and DeviceDependentLayoutCount is 0 -> refused directly.
+    CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE,tl)==DXGI_DDI_ERR_UNSUPPORTED);
     CHECK(convert_texture_layout(D3DWDDM2_0DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0,tl)==DXGI_DDI_ERR_UNSUPPORTED);
     CHECK(convert_texture_layout(static_cast<D3DWDDM2_0DDI_TEXTURE_LAYOUT>(2),tl)==DXGI_DDI_ERR_UNSUPPORTED);
 
@@ -1337,14 +1337,31 @@ void map_default_texture_ddi() {
     CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR &&
           rd.texture2d.BindFlags==(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET));
     arg.TextureLayout=D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE;
-    CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE);
+    CHECK(convert_resource(arg,rd,true)==DXGI_DDI_ERR_UNSUPPORTED);
     arg.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
     CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_UNDEFINED);
-    // 3D texture honors TextureLayout on WDDM 2.0 too.
+    // Shared engine_layout path validates TextureLayout on WDDM 2.0+.
+    {
+        auto shared=arg;
+        shared.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED;
+        shared.MapFlags=0;
+        shared.MipLevels=2;
+        D3D10DDI_MIPINFO mipsShared[2]={{32,16,1,32,16,1},{16,8,1,16,8,1}};
+        shared.pMipInfoList=mipsShared;
+        shared.TextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
+        EngineResourceDesc ed{}; ResourceDescription cd{}; const char *why=nullptr;
+        CHECK(convert_engine_resource(shared,ed,cd,&why,true)==E_NOTIMPL &&
+              !std::strcmp(why,BC250_SR_WHY_MISC));
+        shared.TextureLayout=D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE;
+        CHECK(convert_engine_resource(shared,ed,cd,&why,true)==DXGI_DDI_ERR_UNSUPPORTED);
+    }
+    // 3D texture honors TextureLayout validation on WDDM 2.0 too.
     D3D10DDI_MIPINFO mip3d{16,8,4,16,8,4};
     arg.pMipInfoList=&mip3d; arg.ResourceDimension=D3D10DDIRESOURCE_TEXTURE3D;
     arg.TextureLayout=D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE;
-    CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE);
+    CHECK(convert_resource(arg,rd,true)==DXGI_DDI_ERR_UNSUPPORTED);
+    arg.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
+    CHECK(convert_resource(arg,rd,true)==S_OK && rd.texture_layout==D3D11_TEXTURE_LAYOUT_UNDEFINED);
     // Buffer ignores TextureLayout even on WDDM 2.0.
     D3D10DDI_MIPINFO mipBuf{256,1,1,256,1,1};
     arg.pMipInfoList=&mipBuf; arg.ResourceDimension=D3D10DDIRESOURCE_BUFFER;
@@ -1381,6 +1398,61 @@ void map_default_texture_ddi() {
     t.pfnGetResourceLayout(hDev,hRes,4,&alloc,&layout,&mipTransition,nullptr);
     CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR);
 
+    // Texture1D, Texture3D, Buffer, YUY2, R8G8_B8G8_UNORM, P010, P016, BC1.
+    DdiResource tex1d{};
+    tex1d.dimension=D3D10DDIRESOURCE_TEXTURE1D; tex1d.format=DXGI_FORMAT_R32_FLOAT;
+    tex1d.width=16; tex1d.height=1; tex1d.depth=1; tex1d.mip_levels=2; tex1d.array_size=1;
+    tex1d.usage=D3D11_USAGE_DEFAULT; tex1d.cpu_access=D3D11_CPU_ACCESS_READ;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT t1Subs[2]{};
+    hRes.pDrvPrivate=&tex1d;
+    t.pfnGetResourceLayout(hDev,hRes,2,&alloc,&layout,&mipTransition,t1Subs);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR &&
+          t1Subs[0].RowPitch==64 && t1Subs[0].DepthPitch==64 &&
+          t1Subs[1].RowPitch==32 && t1Subs[1].DepthPitch==32);
+
+    DdiResource tex3d{};
+    tex3d.dimension=D3D10DDIRESOURCE_TEXTURE3D; tex3d.format=DXGI_FORMAT_R16G16_UNORM;
+    tex3d.width=8; tex3d.height=4; tex3d.depth=2; tex3d.mip_levels=2; tex3d.array_size=1;
+    tex3d.usage=D3D11_USAGE_DEFAULT; tex3d.cpu_access=D3D11_CPU_ACCESS_WRITE;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT t3Subs[2]{};
+    hRes.pDrvPrivate=&tex3d;
+    t.pfnGetResourceLayout(hDev,hRes,2,&alloc,&layout,&mipTransition,t3Subs);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR &&
+          t3Subs[0].RowPitch==32 && t3Subs[0].DepthPitch==128 &&
+          t3Subs[1].RowPitch==16 && t3Subs[1].DepthPitch==32);
+
+    DdiResource bufRes{};
+    bufRes.dimension=D3D10DDIRESOURCE_BUFFER; bufRes.width=512; bufRes.height=1; bufRes.depth=1;
+    bufRes.mip_levels=1; bufRes.array_size=1; bufRes.usage=D3D11_USAGE_DEFAULT; bufRes.cpu_access=D3D11_CPU_ACCESS_READ;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT bufSub{};
+    hRes.pDrvPrivate=&bufRes;
+    t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&bufSub);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR && bufSub.RowPitch==512 && bufSub.DepthPitch==512);
+
+    for (DXGI_FORMAT fmt422:{DXGI_FORMAT_YUY2,DXGI_FORMAT_R8G8_B8G8_UNORM}) {
+        DdiResource yuy{};
+        yuy.dimension=D3D10DDIRESOURCE_TEXTURE2D; yuy.format=fmt422;
+        yuy.width=12; yuy.height=6; yuy.depth=1; yuy.mip_levels=1; yuy.array_size=1;
+        yuy.usage=D3D11_USAGE_DEFAULT; yuy.cpu_access=D3D11_CPU_ACCESS_READ;
+        D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT ySub{};
+        hRes.pDrvPrivate=&yuy;
+        t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&ySub);
+        CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR && ySub.RowPitch==24 && ySub.DepthPitch==144);
+    }
+
+    for (DXGI_FORMAT fmtP01x:{DXGI_FORMAT_P010,DXGI_FORMAT_P016}) {
+        DdiResource p01x{};
+        p01x.dimension=D3D10DDIRESOURCE_TEXTURE2D; p01x.format=fmtP01x;
+        p01x.width=16; p01x.height=8; p01x.depth=1; p01x.mip_levels=1; p01x.array_size=1;
+        p01x.usage=D3D11_USAGE_DEFAULT; p01x.cpu_access=D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE;
+        D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT pSubs[2]{};
+        hRes.pDrvPrivate=&p01x;
+        t.pfnGetResourceLayout(hDev,hRes,2,&alloc,&layout,&mipTransition,pSubs);
+        CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR &&
+              pSubs[0].BaseOffset==0 && pSubs[0].RowPitch==32 && pSubs[0].DepthPitch==256 &&
+              pSubs[1].BaseOffset==256 && pSubs[1].RowPitch==32 && pSubs[1].DepthPitch==128);
+    }
+
     // Block-compressed BC1 texture (10x6 -> 3x2 blocks, 8 bytes/block -> RowPitch=24, DepthPitch=48).
     DdiResource bc1{};
     bc1.dimension=D3D10DDIRESOURCE_TEXTURE2D; bc1.format=DXGI_FORMAT_BC1_UNORM;
@@ -1390,6 +1462,13 @@ void map_default_texture_ddi() {
     hRes.pDrvPrivate=&bc1;
     t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&bc1Sub);
     CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR && bc1Sub.RowPitch==24 && bc1Sub.DepthPitch==48);
+
+    // Unknown format or out-of-range subresourceCount falls back to TL_UNDEFINED with zeroed layouts.
+    DdiResource badFmt=bc1; badFmt.format=DXGI_FORMAT_UNKNOWN;
+    bc1Sub.RowPitch=99;
+    hRes.pDrvPrivate=&badFmt;
+    t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&bc1Sub);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_UNDEFINED && bc1Sub.RowPitch==0 && bc1Sub.DepthPitch==0);
 
     // Planar NV12 texture (16x8): plane 0 at offset 0 (RowPitch=16, DepthPitch=128), plane 1 at offset 128 (RowPitch=16, DepthPitch=64).
     DdiResource nv12{};
@@ -1409,7 +1488,7 @@ void map_default_texture_ddi() {
     t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,nullptr);
     CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_UNDEFINED);
 
-    // RuntimeSurface reports its kernel allocation and pitch.
+    // RuntimeSurface (RGB and linear NV12) reports kernel allocation and per-plane pitches/offsets.
     RuntimeSurface rs{}; rs.pitch=256; rs.desc.Height=12;
     DdiResource rtRes{}; rtRes.runtime_surface=&rs; rtRes.present_allocation=0x42;
     D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT rtSub{};
@@ -1417,6 +1496,18 @@ void map_default_texture_ddi() {
     t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&rtSub);
     CHECK(reported==0 && alloc==0x42 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR &&
           rtSub.RowPitch==256 && rtSub.DepthPitch==3072);
+
+    RuntimeSurface nvRs{};
+    nvRs.nv12.Surface.Version=BC250_WDDM_NV12_VERSION;
+    nvRs.nv12.Surface.Width=64; nvRs.nv12.Surface.Height=16; nvRs.nv12.Surface.Pitch=256;
+    nvRs.nv12.SurfaceOffset=0; nvRs.nv12.ChromaOffset=4096; nvRs.nv12.ChromaPitch=256;
+    DdiResource rtNv12{}; rtNv12.runtime_surface=&nvRs; rtNv12.present_allocation=0x43;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT rtNvSubs[2]{};
+    hRes.pDrvPrivate=&rtNv12;
+    t.pfnGetResourceLayout(hDev,hRes,2,&alloc,&layout,&mipTransition,rtNvSubs);
+    CHECK(reported==0 && alloc==0x43 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR &&
+          rtNvSubs[0].BaseOffset==0 && rtNvSubs[0].RowPitch==256 && rtNvSubs[0].DepthPitch==4096 &&
+          rtNvSubs[1].BaseOffset==4096 && rtNvSubs[1].RowPitch==256 && rtNvSubs[1].DepthPitch==2048);
 
     // NULL resource reports DEVICEREMOVED without crashing.
     hRes.pDrvPrivate=nullptr;
@@ -1572,13 +1663,27 @@ void map_default_texture_ddi() {
     CHECK(dispatch_resource_map(stubCtx,tex2d,0,D3D10_DDI_MAP_READ,D3D10_DDI_MAP_FLAG_DONOTWAIT,nullptr)==
           DXGI_DDI_ERR_WASSTILLDRAWING);
     stubCtx.nextHr=S_OK;
-    // Planar NV12 plane 1 (subresource 1) maps base subresource 0 and offsets pData by 128.
+    // Planar NV12: out-of-range subresource 2 is rejected cleanly with zero engine Map calls.
     nv12.object=reinterpret_cast<ID3D11Resource *>(2);
-    mapped={};
-    CHECK(dispatch_resource_map(stubCtx,nv12,1,D3D10_DDI_MAP_READWRITE,0,&mapped)==S_OK);
-    CHECK(stubCtx.lastSub==0 && mapped.pData==stubCtx.backing+128 && mapped.RowPitch==16 && mapped.DepthPitch==64);
+    const unsigned mapsBefore=stubCtx.mapCalls;
+    CHECK(dispatch_resource_map(stubCtx,nv12,2,D3D10_DDI_MAP_READ,0,&mapped)==D3DDDIERR_DEVICEREMOVED &&
+          stubCtx.mapCalls==mapsBefore);
+    // Planar NV12 concurrent plane 0 + plane 1: plane 0 gets exact plane-0 DepthPitch (128, not combined 192),
+    // first Map opens DXVK with READ_WRITE, second concurrent plane reuses the mapping with zero extra Map calls,
+    // and Unmap calls context.Unmap once when the final plane unmaps.
+    D3D10DDI_MAPPED_SUBRESOURCE mapped0{},mapped1{};
+    CHECK(dispatch_resource_map(stubCtx,nv12,0,D3D10_DDI_MAP_READ,0,&mapped0)==S_OK);
+    CHECK(stubCtx.mapCalls==mapsBefore+1 && stubCtx.lastSub==0 && stubCtx.lastType==D3D11_MAP_READ_WRITE &&
+          mapped0.pData==stubCtx.backing && mapped0.RowPitch==16 && mapped0.DepthPitch==128);
+    CHECK(dispatch_resource_map(stubCtx,nv12,1,D3D10_DDI_MAP_WRITE,0,&mapped1)==S_OK);
+    CHECK(stubCtx.mapCalls==mapsBefore+1 &&
+          mapped1.pData==stubCtx.backing+128 && mapped1.RowPitch==16 && mapped1.DepthPitch==64);
+    // Re-mapping an already-mapped plane fails cleanly.
+    CHECK(dispatch_resource_map(stubCtx,nv12,1,D3D10_DDI_MAP_WRITE,0,&mapped1)==D3DDDIERR_DEVICEREMOVED);
+    dispatch_resource_unmap(stubCtx,nv12,0);
+    CHECK(stubCtx.unmapCalls==0);
     dispatch_resource_unmap(stubCtx,nv12,1);
-    CHECK(stubCtx.unmapCalls==1 && stubCtx.lastUnmapSub==0);
+    CHECK(stubCtx.unmapCalls==1 && stubCtx.lastUnmapSub==0 && nv12.planar_maps==nullptr);
 }
 void test_wddm2_0_ddi() {
     negotiation();

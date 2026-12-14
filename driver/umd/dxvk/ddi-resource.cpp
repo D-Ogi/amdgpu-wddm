@@ -58,8 +58,8 @@ HRESULT convert_texture_layout(D3DWDDM2_0DDI_TEXTURE_LAYOUT layout,D3D11_TEXTURE
         out=D3D11_TEXTURE_LAYOUT_UNDEFINED; return S_OK;
     case D3DWDDM2_0DDI_TL_ROW_MAJOR:
         out=D3D11_TEXTURE_LAYOUT_ROW_MAJOR; return S_OK;
+    // Adapter GetCaps reports Supports64KStandardSwizzle = FALSE and 0 device-dependent layouts.
     case D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE:
-        out=D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE; return S_OK;
     default:
         return DXGI_DDI_ERR_UNSUPPORTED;
     }
@@ -281,15 +281,81 @@ UINT format_plane_count(DXGI_FORMAT format) {
         return 1;
     }
 }
+void clear_planar_maps(DdiResource &resource) noexcept {
+    delete resource.planar_maps;
+    resource.planar_maps=nullptr;
+}
+namespace {
+void set_layout_from_desc(DdiResource &s,const ResourceDescription &d) noexcept {
+    s.texture_layout=d.texture_layout;
+    switch (d.dimension) {
+    case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX:
+        s.format=DXGI_FORMAT_UNKNOWN; s.width=d.buffer.ByteWidth; s.height=1; s.depth=1;
+        s.mip_levels=1; s.array_size=1; s.usage=d.buffer.Usage; s.cpu_access=d.buffer.CPUAccessFlags; break;
+    case D3D10DDIRESOURCE_TEXTURE1D:
+        s.format=d.texture1d.Format; s.width=d.texture1d.Width; s.height=1; s.depth=1;
+        s.mip_levels=d.texture1d.MipLevels; s.array_size=d.texture1d.ArraySize;
+        s.usage=d.texture1d.Usage; s.cpu_access=d.texture1d.CPUAccessFlags; break;
+    case D3D10DDIRESOURCE_TEXTURE2D: case D3D10DDIRESOURCE_TEXTURECUBE:
+        s.format=d.texture2d.Format; s.width=d.texture2d.Width; s.height=d.texture2d.Height; s.depth=1;
+        s.mip_levels=d.texture2d.MipLevels; s.array_size=d.texture2d.ArraySize;
+        s.usage=d.texture2d.Usage; s.cpu_access=d.texture2d.CPUAccessFlags; break;
+    case D3D10DDIRESOURCE_TEXTURE3D:
+        s.format=d.texture3d.Format; s.width=d.texture3d.Width; s.height=d.texture3d.Height;
+        s.depth=d.texture3d.Depth; s.mip_levels=d.texture3d.MipLevels; s.array_size=1;
+        s.usage=d.texture3d.Usage; s.cpu_access=d.texture3d.CPUAccessFlags; break;
+    default: break;
+    }
+}
+void set_layout_from_surface(DdiResource &s,const RuntimeSurface &surface) noexcept {
+    s.format=surface.desc.Format; s.width=surface.desc.Width; s.height=surface.desc.Height;
+    s.depth=1; s.mip_levels=surface.desc.MipLevels ? surface.desc.MipLevels : 1u;
+    s.array_size=surface.desc.ArraySize ? surface.desc.ArraySize : 1u;
+    s.usage=surface.desc.Usage; s.cpu_access=surface.desc.CPUAccessFlags;
+    s.texture_layout=surface.desc.TextureLayout;
+}
+void set_layout_from_shared_record(DdiResource &s,const BC250_SHARED_RESOURCE &record) noexcept {
+    if (record.Dimension==BC250_SHARED_RESOURCE_BUFFER) {
+        s.format=DXGI_FORMAT_UNKNOWN; s.width=record.Width; s.height=1; s.depth=1;
+        s.mip_levels=1; s.array_size=1;
+    } else {
+        s.format=static_cast<DXGI_FORMAT>(record.Format); s.width=record.Width; s.height=record.Height;
+        s.depth=1; s.mip_levels=record.MipLevels ? record.MipLevels : 1u;
+        s.array_size=record.ArraySize ? record.ArraySize : 1u;
+    }
+    s.usage=static_cast<D3D11_USAGE>(record.Usage);
+    s.cpu_access=0;
+    s.texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
+}
+}
 bool compute_subresource_layout(const DdiResource &resource,UINT subresource,
     D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT &out) {
     out={};
-    if (resource.runtime_surface && resource.runtime_surface->pitch) {
-        if (subresource!=0) return false;
-        out.BaseOffset=0;
-        out.RowPitch=resource.runtime_surface->pitch;
-        out.DepthPitch=UINT64(resource.runtime_surface->pitch)*resource.runtime_surface->desc.Height;
-        return true;
+    if (resource.runtime_surface) {
+        const RuntimeSurface &rs=*resource.runtime_surface;
+        if (rs.nv12.Surface.Version==BC250_WDDM_NV12_VERSION) {
+            if (!rs.nv12.Surface.Pitch || !rs.nv12.ChromaPitch || !rs.nv12.Surface.Height) return false;
+            if (subresource==0) {
+                out.BaseOffset=rs.nv12.SurfaceOffset;
+                out.RowPitch=rs.nv12.Surface.Pitch;
+                out.DepthPitch=UINT64(rs.nv12.Surface.Pitch)*rs.nv12.Surface.Height;
+                return true;
+            }
+            if (subresource==1) {
+                out.BaseOffset=rs.nv12.ChromaOffset;
+                out.RowPitch=rs.nv12.ChromaPitch;
+                out.DepthPitch=UINT64(rs.nv12.ChromaPitch)*(rs.nv12.Surface.Height/2u);
+                return true;
+            }
+            return false;
+        }
+        if (rs.pitch) {
+            if (subresource!=0 || !rs.desc.Height) return false;
+            out.BaseOffset=0;
+            out.RowPitch=rs.pitch;
+            out.DepthPitch=UINT64(rs.pitch)*rs.desc.Height;
+            return true;
+        }
     }
     const bool isBuffer=resource.dimension==D3D10DDIRESOURCE_BUFFER || resource.dimension==D3D11DDIRESOURCE_BUFFEREX;
     if (isBuffer) {
@@ -301,11 +367,12 @@ bool compute_subresource_layout(const DdiResource &resource,UINT subresource,
     }
     if (!resource.width || !resource.mip_levels || !resource.array_size) return false;
     const UINT planes=format_plane_count(resource.format);
-    const UINT planeStride=resource.mip_levels*resource.array_size;
-    if (subresource>=planeStride*planes) return false;
-    const UINT plane=subresource/planeStride;
-    const UINT baseSub=subresource%planeStride;
+    const UINT64 planeStride=UINT64(resource.mip_levels)*resource.array_size;
+    if (!planeStride || UINT64(subresource)>=planeStride*planes) return false;
+    const UINT plane=UINT(subresource/planeStride);
+    const UINT baseSub=UINT(subresource%planeStride);
     const UINT mip=baseSub%resource.mip_levels;
+    if (mip>=32u) return false;
     const UINT mipW=std::max(1u,resource.width>>mip);
     const UINT mipH=resource.dimension==D3D10DDIRESOURCE_TEXTURE1D ? 1u : std::max(1u,resource.height>>mip);
     const UINT mipD=resource.dimension==D3D10DDIRESOURCE_TEXTURE3D ? std::max(1u,resource.depth>>mip) : 1u;
@@ -337,19 +404,38 @@ void fill_resource_layout(const DdiResource &resource,UINT subresourceCount,D3DK
     if (pMipLevelSwizzleTransition) *pMipLevelSwizzleTransition=0;
     if (pSubresourceLayout && subresourceCount)
         std::memset(pSubresourceLayout,0,sizeof(*pSubresourceLayout)*subresourceCount);
-    if (resource.runtime_surface && resource.runtime_surface->pitch) {
+    const bool linearRuntime=resource.runtime_surface &&
+        (resource.runtime_surface->pitch!=0 ||
+         resource.runtime_surface->nv12.Surface.Version==BC250_WDDM_NV12_VERSION);
+    if (linearRuntime) {
         if (phAllocation) *phAllocation=resource.present_allocation;
-        if (pTextureLayout) *pTextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
-        if (pSubresourceLayout && subresourceCount) compute_subresource_layout(resource,0,pSubresourceLayout[0]);
+        bool ok=true;
+        for (UINT i=0;i<subresourceCount;++i) {
+            D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT tmp{};
+            if (!compute_subresource_layout(resource,i,tmp)) { ok=false; break; }
+            if (pSubresourceLayout) pSubresourceLayout[i]=tmp;
+        }
+        if (ok) {
+            if (pTextureLayout) *pTextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
+        } else if (pSubresourceLayout && subresourceCount) {
+            std::memset(pSubresourceLayout,0,sizeof(*pSubresourceLayout)*subresourceCount);
+        }
         return;
     }
     const bool isBuffer=resource.dimension==D3D10DDIRESOURCE_BUFFER || resource.dimension==D3D11DDIRESOURCE_BUFFEREX;
     const bool linearMapped=isBuffer || resource.texture_layout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR ||
         (resource.usage==D3D11_USAGE_DEFAULT && resource.cpu_access!=0);
-    if (pTextureLayout) *pTextureLayout=linearMapped ? D3DWDDM2_0DDI_TL_ROW_MAJOR : D3DWDDM2_0DDI_TL_UNDEFINED;
-    if (pSubresourceLayout && subresourceCount) {
-        for (UINT i=0;i<subresourceCount;++i)
-            (void)compute_subresource_layout(resource,i,pSubresourceLayout[i]);
+    if (!linearMapped) return;
+    bool ok=true;
+    for (UINT i=0;i<subresourceCount;++i) {
+        D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT tmp{};
+        if (!compute_subresource_layout(resource,i,tmp)) { ok=false; break; }
+        if (pSubresourceLayout) pSubresourceLayout[i]=tmp;
+    }
+    if (ok) {
+        if (pTextureLayout) *pTextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
+    } else if (pSubresourceLayout && subresourceCount) {
+        std::memset(pSubresourceLayout,0,sizeof(*pSubresourceLayout)*subresourceCount);
     }
 }
 // BD-373 step 3: the LINEAR SURFACE shape (convert_runtime_resource): a single-mip, single-layer, single-sample 2D
@@ -368,7 +454,7 @@ bool engine_layout_resource(const D3D11DDIARG_CREATERESOURCE &s) {
     return !linear;
 }
 HRESULT convert_engine_resource(const D3D11DDIARG_CREATERESOURCE &input,EngineResourceDesc &out,
-    ResourceDescription &converted,const char **why) {
+    ResourceDescription &converted,const char **why,bool wddm2_0) {
     const char *ignored=nullptr; if (!why) why=&ignored;
     *why=BC250_SR_WHY_DIMENSION;
     const bool buffer=input.ResourceDimension==D3D10DDIRESOURCE_BUFFER || input.ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
@@ -379,7 +465,7 @@ HRESULT convert_engine_resource(const D3D11DDIARG_CREATERESOURCE &input,EngineRe
     // by convert_resource: this driver has no protected content.
     auto ordinary=input;
     ordinary.MiscFlags&=~UINT(D3D10_DDI_RESOURCE_MISC_SHARED|D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER);
-    HRESULT hr=convert_resource(ordinary,converted);
+    HRESULT hr=convert_resource(ordinary,converted,wddm2_0);
     if (FAILED(hr)) { *why=BC250_SR_WHY_DESCRIPTION; return hr; }
     EngineResourceDesc d{};
     if (buffer) {
@@ -387,7 +473,7 @@ HRESULT convert_engine_resource(const D3D11DDIARG_CREATERESOURCE &input,EngineRe
     } else {
         const auto &t=converted.texture2d;
         d.texture={t.Width,t.Height,t.MipLevels,t.ArraySize,t.Format,t.SampleDesc,t.Usage,t.BindFlags,t.CPUAccessFlags,
-            t.MiscFlags,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+            t.MiscFlags,converted.texture_layout};
     }
     BC250_SHARED_RESOURCE record{};
     *why=engine_resource_desc_why(d,record);
@@ -775,7 +861,8 @@ void engine_layout_note(const char *entry,const char *step,const char *why,HRESU
         unsigned(hr),unsigned(reported),dimension,format,width,height,mips,array,bind,misc,usage,
         (unsigned long)GetCurrentThreadId());
 }
-void create_engine_layout(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &desc,HANDLE runtime,DdiResource &s) {
+void create_engine_layout(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &desc,HANDLE runtime,DdiResource &s,
+    bool wddm2_0) {
     const auto *m=desc.pMipInfoList;
     auto refuse=[&](const char *step,const char *why,HRESULT hr) {
         const HRESULT reported=FAILED(hr) ? create_refusal(desc,hr) : D3DDDIERR_DEVICEREMOVED;
@@ -785,7 +872,7 @@ void create_engine_layout(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &d
         report_ddi_error(owner,reported,DdiErrorClass::unsupported);
     };
     EngineResourceDesc engineDesc{}; ResourceDescription converted; const char *why=nullptr;
-    HRESULT hr=convert_engine_resource(desc,engineDesc,converted,&why);
+    HRESULT hr=convert_engine_resource(desc,engineDesc,converted,&why,wddm2_0);
     if (FAILED(hr)) { refuse("convert",why,hr); return; }
     if (!runtime) { refuse("convert","runtime handle",E_INVALIDARG); return; }
     RuntimeSurface *surface=nullptr;
@@ -798,6 +885,7 @@ void create_engine_layout(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &d
     }
     s.runtime_surface=surface; s.object=surface->resource(); s.dimension=desc.ResourceDimension;
     s.runtime_resource=runtime;
+    set_layout_from_desc(s,converted);
     // The initial content of a DEFAULT resource, one subresource after another in the runtime's order (mip first).
     for (UINT i=0;i<UINT(converted.initial.size());++i) {
         const auto &initial=converted.initial[i];
@@ -831,6 +919,7 @@ void open_engine_layout(DeviceOwner &owner,const D3D10DDIARG_OPENRESOURCE &args,
     s.runtime_surface=surface; s.object=surface->resource();
     s.dimension=record.Dimension==BC250_SHARED_RESOURCE_BUFFER ? D3D11DDIRESOURCE_BUFFEREX : D3D10DDIRESOURCE_TEXTURE2D;
     s.runtime_resource=runtime;
+    set_layout_from_shared_record(s,record);
     if (auto *log=etw::process_allocation_log()) (void)log->map(runtime_surface_mapping(s));
 }
 // BD-407: a multisampled blt-model buffer is an engine texture. The shell keeps no allocation for it; each Present
@@ -855,6 +944,7 @@ void create_multisampled_present_buffer(DeviceOwner &owner,const D3D11DDIARG_CRE
     (void)opt_out_multisampled_scanout(desc);
     s.object=texture; s.dimension=D3D10DDIRESOURCE_TEXTURE2D; s.runtime_resource=runtime;
     s.blt_model_buffer=true; s.resolve_on_present=true;
+    set_layout_from_desc(s,d);
     track_engine_memory(owner,s,true);
 }
 // DXVK leaves DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM unmapped (VK_FORMAT_UNDEFINED), while FL 11.0+
@@ -900,7 +990,7 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
         if (!s || !desc || !owner.device()) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return; }
         if (engine_layout_resource(*desc)) {
-            create_engine_layout(owner,*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),*s); return;
+            create_engine_layout(owner,*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),*s,wddm2_0); return;
         }
         if (multisampled_present_buffer(*desc)) { create_multisampled_present_buffer(owner,*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),*s); return; }
         if (desc->pPrimaryDesc || (desc->BindFlags&D3D10_DDI_BIND_PRESENT) ||
@@ -954,9 +1044,7 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
             s->present_allocation=surface->allocation.allocation; s->present_subresource=0;
             s->blt_model_buffer=(desc->BindFlags&D3D10_DDI_BIND_PRESENT) && !request.primary && !request.shared &&
                 !request.displayable;
-            s->format=surface->desc.Format; s->width=surface->desc.Width; s->height=surface->desc.Height;
-            s->depth=1; s->mip_levels=1; s->array_size=1; s->usage=surface->desc.Usage;
-            s->cpu_access=surface->desc.CPUAccessFlags; s->texture_layout=surface->desc.TextureLayout;
+            set_layout_from_surface(*s,*surface);
             if (desc->pInitialDataUP) {
                 const auto &initial=desc->pInitialDataUP[0];
                 owner.context()->UpdateSubresource(s->object,0,nullptr,initial.pSysMem,initial.SysMemPitch,initial.SysMemSlicePitch);
@@ -1024,25 +1112,7 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
         } else if (!s->object) report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported);
         else {
             s->dimension=d.dimension; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
-            s->texture_layout=d.texture_layout;
-            switch(d.dimension) {
-            case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX:
-                s->width=d.buffer.ByteWidth; s->height=1; s->depth=1; s->mip_levels=1; s->array_size=1;
-                s->usage=d.buffer.Usage; s->cpu_access=d.buffer.CPUAccessFlags; break;
-            case D3D10DDIRESOURCE_TEXTURE1D:
-                s->format=d.texture1d.Format; s->width=d.texture1d.Width; s->height=1; s->depth=1;
-                s->mip_levels=d.texture1d.MipLevels; s->array_size=d.texture1d.ArraySize;
-                s->usage=d.texture1d.Usage; s->cpu_access=d.texture1d.CPUAccessFlags; break;
-            case D3D10DDIRESOURCE_TEXTURE2D: case D3D10DDIRESOURCE_TEXTURECUBE:
-                s->format=d.texture2d.Format; s->width=d.texture2d.Width; s->height=d.texture2d.Height; s->depth=1;
-                s->mip_levels=d.texture2d.MipLevels; s->array_size=d.texture2d.ArraySize;
-                s->usage=d.texture2d.Usage; s->cpu_access=d.texture2d.CPUAccessFlags; break;
-            case D3D10DDIRESOURCE_TEXTURE3D:
-                s->format=d.texture3d.Format; s->width=d.texture3d.Width; s->height=d.texture3d.Height;
-                s->depth=d.texture3d.Depth; s->mip_levels=d.texture3d.MipLevels; s->array_size=1;
-                s->usage=d.texture3d.Usage; s->cpu_access=d.texture3d.CPUAccessFlags; break;
-            default: break;
-            }
+            set_layout_from_desc(*s,d);
             track_engine_memory(owner,*s,true);
         }
     },DdiErrorClass::unsupported);
@@ -1119,6 +1189,7 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
         s->runtime_surface=surface; s->object=surface->resource();
         s->dimension=D3D10DDIRESOURCE_TEXTURE2D; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
         s->present_allocation=surface->allocation.allocation;
+        set_layout_from_surface(*s,*surface);
         // UMD logging: the opened resource holds the whole allocation it opened, as a created one does.
         if (auto *log=etw::process_allocation_log()) (void)log->map(runtime_surface_mapping(*s));
     },DdiErrorClass::open_resource);
@@ -1126,6 +1197,7 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
 void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle) {
     enter_context(h,[&](ID3D11DeviceContext4 &) {
         auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
+        if (s) clear_planar_maps(*s);
         if (s && s->runtime_surface) {
             auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
             // UMD logging: the resource stops using its allocation now, also when the allocation itself lives on

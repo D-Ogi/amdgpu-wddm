@@ -38,6 +38,12 @@ void device_table() {
     CHECK(t.pfnCheckFormatSupport==b.pfnCheckFormatSupport &&
           t.pfnCheckFormatSupport==make_wddm2_0_device_table().pfnCheckFormatSupport &&
           t.pfnCheckFormatSupport!=make_render_device_table().pfnCheckFormatSupport);
+    CHECK(t.pfnCreateResource==b.pfnCreateResource &&
+          t.pfnCreateResource==make_wddm2_0_device_table().pfnCreateResource &&
+          t.pfnCreateResource!=make_render_device_table().pfnCreateResource &&
+          t.pfnGetResourceLayout==b.pfnGetResourceLayout &&
+          t.pfnGetResourceLayout==make_wddm2_0_device_table().pfnGetResourceLayout &&
+          t.pfnGetResourceLayout!=nullptr);
     static_assert(offsetof(D3DWDDM2_6DDI_DEVICEFUNCS,pfnQueryScanoutCaps)==sizeof(D3DWDDM2_2DDI_DEVICEFUNCS) &&
         offsetof(D3DWDDM2_6DDI_DEVICEFUNCS,pfnPrepareScanoutTransformation)+sizeof(void *)==sizeof(D3DWDDM2_6DDI_DEVICEFUNCS));
 

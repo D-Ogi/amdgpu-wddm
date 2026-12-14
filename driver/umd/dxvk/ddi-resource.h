@@ -46,6 +46,14 @@ struct DdiResource {
     D3D11_USAGE usage=D3D11_USAGE_DEFAULT;
     UINT cpu_access=0;
     D3D11_TEXTURE_LAYOUT texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
+    // Active per-base-subresource planar map tracking (lazily allocated for planar resources only,
+    // cleared on last-plane Unmap and in destroy()).
+    struct PlanarMapEntry {
+        UINT base_subresource=0;
+        UINT plane_mask=0;
+        void *base_data=nullptr;
+    };
+    std::vector<PlanarMapEntry> *planar_maps=nullptr;
 };
 struct ResourceDescription {
     D3D10DDIRESOURCE_TYPE dimension{};
@@ -114,8 +122,9 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &,BC250_WDDM_ALLOCAT
 // makes its engine description (without the sharing flags) or refuses it with *why (a BC250_SR_WHY_* string).
 // engine_layout_open is true for an OpenResource whose record is an S26R record (bc250_shared_resource.h).
 bool engine_layout_resource(const D3D11DDIARG_CREATERESOURCE &);
+void clear_planar_maps(DdiResource &resource) noexcept;
 HRESULT convert_engine_resource(const D3D11DDIARG_CREATERESOURCE &,EngineResourceDesc &,ResourceDescription &,
-    const char **why);
+    const char **why,bool wddm2_0=false);
 bool engine_layout_open(const D3D10DDIARG_OPENRESOURCE &);
 void install_resource_ddi(D3D11_1DDI_DEVICEFUNCS &table);
 void install_resource_wddm2_0_ddi(D3DWDDM2_0DDI_DEVICEFUNCS &table);
