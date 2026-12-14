@@ -228,7 +228,8 @@ void test_draw_path(Env& env, Device& device);
 void test_retirement(Env& env);
 void test_retire_handoff(Env& env);
 void test_device_queries(Env& env, Device& device);
-// The once-only diagnostic lines, on a device of its own; it runs before any other test makes their cases.
+// The diagnostic lines of log_refusal, on a device of its own: the once-only lines (it runs before any other test
+// makes their cases) and the line of each refused root signature.
 void test_log_lines(Env& env);
 void test_runtime_backed(Env& env);
 void test_tiled(Env& env);

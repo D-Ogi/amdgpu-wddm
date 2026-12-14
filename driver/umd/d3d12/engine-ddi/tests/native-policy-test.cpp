@@ -235,9 +235,11 @@ int main() {
               "memory refusal line: the request's size, alignment, request flags and DDI heap flags (%s)", text);
     }
 
-    // A refused root signature reaches the runtime as E_OUTOFMEMORY, so its line gives the real code and the shape:
-    // the parameters of each type and the root cost (a table 1 DWORD, a root CBV, SRV or UAV 2, root constants 1 for
-    // each value). The shape costs more than the API's 64 DWORDs: 2 tables, 3 root descriptors and 100 values, 108.
+    // A refused root signature reaches the runtime as an admitted code, so its line gives the real code and the
+    // description: the flags, the parameters of each type and the root cost (a table 1 DWORD, a root CBV, SRV or UAV
+    // 2, root constants 1 for each value). The shape costs more than the API's 64 DWORDs: 2 tables, 3 root descriptors
+    // and 100 values, 108. The same shape as a local root signature gets no root cost, and a null description is not
+    // an empty one.
     {
         D3D12DDI_ROOT_PARAMETER_0013 parameters[7]{};
         parameters[0].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -249,16 +251,36 @@ int main() {
         parameters[5].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         parameters[5].Constants.Num32BitValues = 40;
         parameters[6].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        char text[512] = {};
-        engine_ddi::root_signature_refusal_text(text, sizeof(text), E_INVALIDARG, 1, 7, parameters, 3);
-        check(std::strstr(text, "version 1.1 refused with hr 80070057") &&
-                  std::strstr(text, "7 parameters (2 descriptor tables, 1 root CBVs, 1 root SRVs, 1 root UAVs, "
-                                    "2 root constant parameters with 100 values, 0 of an unknown type)") &&
-                  std::strstr(text, "root cost 108 DWORDs (the driver limit is 128), 3 static samplers"),
-              "root signature refusal line: the real code, the parameters of each type and the root cost (%s)", text);
-        engine_ddi::root_signature_refusal_text(text, sizeof(text), E_INVALIDARG, 2, 7, nullptr, 0);
-        check(std::strstr(text, "version 1.2 refused with hr 80070057: 7 parameters, no parameter array"),
-              "root signature refusal line: a description without its parameter array (%s)", text);
+        const char* shape = "7 parameters (2 descriptor tables, 1 root CBVs, 1 root SRVs, 1 root UAVs, 2 root constant "
+                            "parameters with 100 values, 0 of an unknown type)";
+        char text[512] = {}, want[512] = {};
+        const D3D12DDI_ROOT_SIGNATURE_0013 global{7, parameters, 3, nullptr,
+                                                  D3D12DDI_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+        engine_ddi::root_signature_refusal_text(text, sizeof(text), E_INVALIDARG, &global);
+        std::snprintf(want, sizeof(want), "CreateRootSignature: version 1.1 refused with hr 80070057: flags 0x1, %s, "
+                      "root cost 108 DWORDs (the driver limit is 128), 3 static samplers", shape);
+        check(!std::strcmp(text, want),
+              "root signature refusal line: the real code, the flags, the parameters of each type and the root cost "
+              "(%s)", text);
+        static_assert(D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE == 0x80, "d3d12umddi.h");
+        const D3D12DDI_ROOT_SIGNATURE_0013 local{7, parameters, 3, nullptr,
+                                                 D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE};
+        engine_ddi::root_signature_refusal_text(text, sizeof(text), E_INVALIDARG, &local);
+        std::snprintf(want, sizeof(want), "CreateRootSignature: version 1.1 refused with hr 80070057: flags 0x80, %s, "
+                      "a local root signature (the root cost limit does not apply), 3 static samplers", shape);
+        check(!std::strcmp(text, want), "root signature refusal line: a local root signature, with no root cost (%s)",
+              text);
+        engine_ddi::root_signature_refusal_text(text, sizeof(text), E_INVALIDARG,
+                                                static_cast<const D3D12DDI_ROOT_SIGNATURE_0013*>(nullptr));
+        check(!std::strcmp(text, "CreateRootSignature: version 1.1 refused with hr 80070057: no description"),
+              "root signature refusal line: no description, not an empty root signature (%s)", text);
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+        const D3D12DDI_ROOT_SIGNATURE_0100 unlisted{7, nullptr, 0, nullptr, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE};
+        engine_ddi::root_signature_refusal_text(text, sizeof(text), E_INVALIDARG, &unlisted);
+        check(!std::strcmp(text, "CreateRootSignature: version 1.2 refused with hr 80070057: flags 0x0, 7 parameters, "
+                                 "no parameter array, 0 static samplers"),
+              "root signature refusal line: a 1.2 description without its parameter array (%s)", text);
+#endif
     }
 
     // D64 and D65 are this module's slots now, not fail-safes. The device handle resolves to nothing here, so

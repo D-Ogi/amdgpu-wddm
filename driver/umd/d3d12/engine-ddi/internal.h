@@ -24,12 +24,16 @@ void log_refusal(const char* format, ...) noexcept;
 // agrees with the shell's "heap import refused" line of the same call (BD-430). Returns what snprintf returns.
 int memory_refusal_text(char* out, size_t size, HRESULT hr, const MemoryRequest& request) noexcept;
 // The refusal line of a root signature that its serialization or the engine refused with hr (root-signature.cpp).
-// The runtime sees only an admitted code (admitted_create_failure), so the line gives the real code and the shape of
-// the root signature as the runtime passed it: the number of parameters of each type, the root cost in DWORDs and
-// the number of static samplers. minor_version is 1 for version 1.1 and 2 for version 1.2. Returns what snprintf
-// returns.
-int root_signature_refusal_text(char* out, size_t size, HRESULT hr, UINT minor_version, UINT parameter_count,
-                                const D3D12DDI_ROOT_PARAMETER_0013* parameters, UINT static_sampler_count) noexcept;
+// The runtime sees only an admitted code (admitted_create_failure), so the line gives the real code and the
+// description as the runtime passed it: the version (1.1 for D3D12DDI_ROOT_SIGNATURE_0013, 1.2 for
+// D3D12DDI_ROOT_SIGNATURE_0100), the flags, the number of parameters of each type, the root cost in DWORDs and the
+// number of static samplers. A local root signature gets no root cost, because its limit is the size of a shader
+// record. A null description gives "no description". The longest line is shorter than 400 characters. Returns what
+// snprintf returns.
+int root_signature_refusal_text(char* out, size_t size, HRESULT hr, const D3D12DDI_ROOT_SIGNATURE_0013* desc) noexcept;
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+int root_signature_refusal_text(char* out, size_t size, HRESULT hr, const D3D12DDI_ROOT_SIGNATURE_0100* desc) noexcept;
+#endif
 // The adapter's device-dependent surface layout table (caps.cpp, engine ABI 1.12, V16).
 const SurfaceLayoutTable* adapter_surface_layouts(const AdapterCaps* caps) noexcept;
 

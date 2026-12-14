@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-// The once-only diagnostic lines of engine-ddi (log_refusal, so that a game run's debugger log has them), on a device
-// of their own: each is written for the first case of its kind and not again, and says what that case was. The lines
-// are written once a process, so they are counted over the whole run (refusal_lines).
+// The diagnostic lines of engine-ddi (log_refusal, so that a game run's debugger log has them), on a device of their
+// own. A once-only line is written for the first case of its kind and not again, and says what that case was; it is
+// written once a process, so it is counted over the whole run (refusal_lines). A refused root signature gets a line
+// each time, so those lines are counted by their increase.
 #include "harness.h"
+#include "modern-core-harness.h"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -375,6 +377,92 @@ void untiled_reserved(Env& env, Device& device) {
     destroy_buffer(env, device, second);
     destroy_buffer(env, device, first);
 }
+
+// The expected line of a refused root signature of one constants parameter (root_signature_refusal_text).
+std::string constants_refusal(UINT minor_version, HRESULT hr, D3D12DDI_ROOT_SIGNATURE_FLAGS flags, UINT values) {
+    char limit[96];
+    if (flags & D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE)
+        std::snprintf(limit, sizeof(limit), "a local root signature (the root cost limit does not apply)");
+    else
+        std::snprintf(limit, sizeof(limit), "root cost %u DWORDs (the driver limit is %u)", values,
+                      static_cast<unsigned>(D3D12DDI_MAX_ROOT_COST));
+    char line[480];
+    std::snprintf(line, sizeof(line),
+                  "CreateRootSignature: version 1.%u refused with hr %08lx: flags 0x%x, 1 parameters (0 descriptor "
+                  "tables, 0 root CBVs, 0 root SRVs, 0 root UAVs, 1 root constant parameters with %u values, 0 of an "
+                  "unknown type), %s, 0 static samplers",
+                  minor_version, static_cast<unsigned long>(hr), static_cast<unsigned>(flags), values, limit);
+    return line;
+}
+
+// Root signatures that the engine refuses, each through a create slot as the runtime calls it: one constants
+// parameter of D3D12DDI_MAX_ROOT_COST + 1 values, more than any engine accepts, through the 1.1 slot of the CORE
+// table and the 1.2 slot of the modern CORE table; and a local root signature of 1024 values, which with the 32-byte
+// shader identifier is more than the 4096 bytes of a shader record. Each refused create writes one line with the
+// engine's code, the flags and the parameters, also when the slot returns an admitted code (the modern CORE table,
+// creation_status). The slots make no record, which the live count of test_log_lines checks.
+void refused_root_signatures(Env& env, Device& device) {
+    const char* prefix = "CreateRootSignature: version 1.";
+    // The line that the calls since a count of before lines wrote, or how many they wrote when that is not one.
+    const auto new_line = [&](size_t before) {
+        const std::vector<std::string> lines = refusal_lines(prefix);
+        return lines.size() == before + 1 ? lines.back() : std::to_string(lines.size() - before) + " new lines";
+    };
+    // A create through the 1.1 slot: the slot's code, and in line what new_line gives.
+    const auto create = [&](const D3D12DDI_ROOT_SIGNATURE_0013& desc, std::string& line) {
+        D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013 args{};
+        args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_1;
+        args.pRootSignature_1_1 = &desc;
+        const size_t before = refusal_lines(prefix).size();
+        void* storage = env.storage.alloc(env.core.pfnCalcPrivateRootSignatureSize(device.h(), &args));
+        HRESULT hr = E_OUTOFMEMORY;
+        if (storage) hr = env.core.pfnCreateRootSignature(device.h(), &args, D3D12DDI_HROOTSIGNATURE{storage});
+        line = new_line(before);
+        return hr;
+    };
+    const UINT values = D3D12DDI_MAX_ROOT_COST + 1;
+    D3D12DDI_ROOT_PARAMETER_0013 constants{};
+    constants.ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    constants.Constants = {0, 0, values};
+    constants.ShaderVisibility = D3D12DDI_SHADER_VISIBILITY_ALL;
+    std::string line;
+    const D3D12DDI_ROOT_SIGNATURE_0013 global{1, &constants, 0, nullptr, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE};
+    const HRESULT hr = create(global, line);
+    checkf(FAILED(hr) && line == constants_refusal(1, hr, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE, values),
+           "log lines: a 1.1 root signature of %u root constants refused by the engine (hr %08lx), one line with "
+           "the engine's code: \"%s\"",
+           values, static_cast<unsigned long>(hr), line.c_str());
+
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+    D3D12DDI_DEVICE_FUNCS_CORE_0119 modern{};
+    const bool table = modern_core_table(env, modern);
+    const D3D12DDI_ROOT_SIGNATURE_0100 modern_desc{1, &constants, 0, nullptr, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE};
+    D3D12DDIARG_CREATE_ROOT_SIGNATURE_0100 modern_args{};
+    modern_args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_2;
+    modern_args.pRootSignature_1_2 = &modern_desc;
+    const size_t before = refusal_lines(prefix).size();
+    void* storage =
+        table ? env.storage.alloc(modern.pfnCalcPrivateRootSignatureSize(device.h(), &modern_args)) : nullptr;
+    HRESULT admitted = E_OUTOFMEMORY;
+    if (storage) admitted = modern.pfnCreateRootSignature(device.h(), &modern_args, D3D12DDI_HROOTSIGNATURE{storage});
+    line = new_line(before);
+    checkf(storage && FAILED(admitted) && admitted == native12::ddi_admitted_create_failure(hr) &&
+               line == constants_refusal(2, hr, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE, values),
+           "log lines: the same root signature in version 1.2 through the modern CORE table, admitted as %08lx, one "
+           "line with the engine's code %08lx: \"%s\"",
+           static_cast<unsigned long>(admitted), static_cast<unsigned long>(hr), line.c_str());
+#endif
+
+    D3D12DDI_ROOT_PARAMETER_0013 record = constants;
+    record.Constants.Num32BitValues = 1024;
+    const D3D12DDI_ROOT_SIGNATURE_0013 local{1, &record, 0, nullptr, D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE};
+    const HRESULT hr_local = create(local, line);
+    checkf(FAILED(hr_local) &&
+               line == constants_refusal(1, hr_local, D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE, 1024),
+           "log lines: a local root signature of 1024 root constants refused by the engine (hr %08lx), one line with "
+           "its flags and no root cost: \"%s\"",
+           static_cast<unsigned long>(hr_local), line.c_str());
+}
 } // namespace
 
 void test_log_lines(Env& env) {
@@ -386,6 +474,7 @@ void test_log_lines(Env& env) {
     const uint32_t device_errors = allocation_refusals(env, device);
     const uint32_t list_errors = depth_copies(env, device);
     untiled_reserved(env, device);
+    refused_root_signatures(env, device);
     uint32_t live = UINT32_MAX;
     hr = engine_ddi::destroy_device_context(device.context, &live);
     checkf(hr == S_OK && live == 0 && device.shell.device_errors == device_errors &&

@@ -125,51 +125,74 @@ HRESULT serialize_root_signature_modern(const D3D12DDIARG_CREATE_ROOT_SIGNATURE_
 }
 #endif
 
+namespace {
+// The text of root_signature_refusal_text for both description versions. They have the same parameter type
+// (D3D12DDI_ROOT_PARAMETER_0013) and differ only in the static sampler type, and the text reads no sampler.
 // The root cost is the one of DirectX-Specs d3d/ResourceBinding.md, "Root Argument Limits": a descriptor table costs
 // 1 DWORD, a root CBV, SRV or UAV 2 DWORDs, root constants 1 DWORD for each value. A driver gets root signatures of
 // up to D3D12DDI_MAX_ROOT_COST DWORDs (d3d12umddi.h), not the API's 64: debug instrumentation adds root arguments of
-// its own ("Additional Root Argument Capacity For System Instrumentation").
-int root_signature_refusal_text(char* out, size_t size, HRESULT hr, UINT minor_version, UINT parameter_count,
-                                const D3D12DDI_ROOT_PARAMETER_0013* parameters, UINT static_sampler_count) noexcept {
-    if (parameter_count && !parameters)
+// its own ("Additional Root Argument Capacity For System Instrumentation"). The arguments of a local root signature
+// go into a shader record, which has a size limit of its own, so its line gives no root cost.
+template<class Root>
+int refusal_text(char* out, size_t size, HRESULT hr, UINT minor_version, const Root* desc) noexcept {
+    const unsigned long code = static_cast<unsigned long>(hr);
+    if (!desc)
+        return std::snprintf(out, size, "CreateRootSignature: version 1.%u refused with hr %08lx: no description",
+                             minor_version, code);
+    const unsigned flags = static_cast<unsigned>(desc->Flags);
+    if (desc->NumParameters && !desc->pRootParameters)
         return std::snprintf(out, size,
-                             "CreateRootSignature: version 1.%u refused with hr %08lx: %u parameters, no parameter "
-                             "array, %u static samplers",
-                             minor_version, static_cast<unsigned long>(hr), parameter_count, static_sampler_count);
+                             "CreateRootSignature: version 1.%u refused with hr %08lx: flags 0x%x, %u parameters, no "
+                             "parameter array, %u static samplers",
+                             minor_version, code, flags, desc->NumParameters, desc->NumStaticSamplers);
     UINT tables = 0, cbvs = 0, srvs = 0, uavs = 0, constants = 0, unknown = 0;
     uint64_t values = 0;
-    for (UINT i = 0; i < parameter_count; ++i) {
-        switch (parameters[i].ParameterType) {
+    for (UINT i = 0; i < desc->NumParameters; ++i) {
+        const D3D12DDI_ROOT_PARAMETER_0013& p = desc->pRootParameters[i];
+        switch (p.ParameterType) {
         case D3D12DDI_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE: ++tables; break;
         case D3D12DDI_ROOT_PARAMETER_TYPE_CBV: ++cbvs; break;
         case D3D12DDI_ROOT_PARAMETER_TYPE_SRV: ++srvs; break;
         case D3D12DDI_ROOT_PARAMETER_TYPE_UAV: ++uavs; break;
         case D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
             ++constants;
-            values += parameters[i].Constants.Num32BitValues;
+            values += p.Constants.Num32BitValues;
             break;
         default: ++unknown; break;
         }
     }
-    const uint64_t cost = tables + uint64_t{2} * (uint64_t{cbvs} + srvs + uavs) + values;
+    char limit[96];
+    if (desc->Flags & D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE) {
+        std::snprintf(limit, sizeof(limit), "a local root signature (the root cost limit does not apply)");
+    } else {
+        const uint64_t cost = tables + uint64_t{2} * (uint64_t{cbvs} + srvs + uavs) + values;
+        std::snprintf(limit, sizeof(limit), "root cost %llu DWORDs (the driver limit is %u)",
+                      static_cast<unsigned long long>(cost), static_cast<unsigned>(D3D12DDI_MAX_ROOT_COST));
+    }
     return std::snprintf(out, size,
-                         "CreateRootSignature: version 1.%u refused with hr %08lx: %u parameters (%u descriptor "
-                         "tables, %u root CBVs, %u root SRVs, %u root UAVs, %u root constant parameters with %llu "
-                         "values, %u of an unknown type), root cost %llu DWORDs (the driver limit is %u), %u static "
-                         "samplers",
-                         minor_version, static_cast<unsigned long>(hr), parameter_count, tables, cbvs, srvs, uavs,
-                         constants, static_cast<unsigned long long>(values), unknown,
-                         static_cast<unsigned long long>(cost), static_cast<unsigned>(D3D12DDI_MAX_ROOT_COST),
-                         static_sampler_count);
+                         "CreateRootSignature: version 1.%u refused with hr %08lx: flags 0x%x, %u parameters (%u "
+                         "descriptor tables, %u root CBVs, %u root SRVs, %u root UAVs, %u root constant parameters "
+                         "with %llu values, %u of an unknown type), %s, %u static samplers",
+                         minor_version, code, flags, desc->NumParameters, tables, cbvs, srvs, uavs, constants,
+                         static_cast<unsigned long long>(values), unknown, limit, desc->NumStaticSamplers);
 }
+} // namespace
+
+int root_signature_refusal_text(char* out, size_t size, HRESULT hr, const D3D12DDI_ROOT_SIGNATURE_0013* desc) noexcept {
+    return refusal_text(out, size, hr, 1, desc);
+}
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+int root_signature_refusal_text(char* out, size_t size, HRESULT hr, const D3D12DDI_ROOT_SIGNATURE_0100* desc) noexcept {
+    return refusal_text(out, size, hr, 2, desc);
+}
+#endif
 
 namespace {
 // A refused root signature, once for each refused create: the runtime sees an admitted code only, so the real code
-// and the shape go to the log (root_signature_refusal_text).
-template<class Root> void log_root_signature_refusal(HRESULT hr, UINT minor_version, const Root* rs) noexcept {
-    char text[400];
-    root_signature_refusal_text(text, sizeof(text), hr, minor_version, rs ? rs->NumParameters : 0,
-                                rs ? rs->pRootParameters : nullptr, rs ? rs->NumStaticSamplers : 0);
+// and the description go to the log (root_signature_refusal_text).
+template<class Root> void log_root_signature_refusal(HRESULT hr, const Root* desc) noexcept {
+    char text[480];
+    root_signature_refusal_text(text, sizeof(text), hr, desc);
     log_refusal("%s", text);
 }
 
@@ -197,7 +220,7 @@ HRESULT APIENTRY create_root_signature(D3D12DDI_HDEVICE device, const D3D12DDIAR
         hr = c->device->CreateRootSignature(0, blob.data(), blob.size(), __uuidof(ID3D12RootSignature),
                                             reinterpret_cast<void**>(&rs));
     if (FAILED(hr)) {
-        log_root_signature_refusal(hr, 1, args->pRootSignature_1_1);
+        log_root_signature_refusal(hr, args->pRootSignature_1_1);
         return hr;
     }
     const D3D12DDI_ROOT_SIGNATURE_0013& desc = *args->pRootSignature_1_1;
@@ -230,7 +253,7 @@ HRESULT APIENTRY create_root_modern(D3D12DDI_HDEVICE device, const D3D12DDIARG_C
     if (SUCCEEDED(hr))
         hr = c->device->CreateRootSignature(0, blob.data(), blob.size(), __uuidof(ID3D12RootSignature), reinterpret_cast<void**>(&rs));
     if (FAILED(hr)) {
-        log_root_signature_refusal(hr, 2, &desc);
+        log_root_signature_refusal(hr, &desc);
         return hr;
     }
     auto* r = new (h.pDrvPrivate) RootSignatureRecord{{Tag::RootSignature, 0, rs, c}, desc.NumParameters, desc.NumParameters};

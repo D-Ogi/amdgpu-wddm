@@ -3629,11 +3629,9 @@ int main() {
               root_lines == expected ? "" : "; got\n", root_lines == expected ? "" : root_lines.c_str());
     }
 
-    // A root signature that the engine refuses: the slot returns the engine's code, makes no record and writes one
-    // refusal line with the shape (root_signature_refusal_text). The release flavour gives no stderr output, so the
-    // line is in the output of a lab-flavour build only (build-engine-ddi.ps1 -Lab): "CreateRootSignature: version
-    // 1.1 refused with hr 80070057: 1 parameters (... 1 root constant parameters with 129 values ...), root cost 129
-    // DWORDs".
+    // A root signature that the engine refuses: the slot calls the engine and returns the engine's code, which this
+    // case checks. engine-ddi-harness (test-log-lines.cpp) checks the refusal line of the slot through the lines of
+    // log_refusal, and native-policy-test checks its text.
     {
         Fixture f;
         D3D12DDI_ROOT_PARAMETER_0013 param{};
