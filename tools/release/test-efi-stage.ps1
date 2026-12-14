@@ -1,6 +1,8 @@
 # Host unit tests for EFI stage management in the Installer (docs/design/efi-stage-management.md).
 # Runs 100% offline under Windows PowerShell 5.1 with fake ESP directories, fake BCD store, fake UEFI firmware
-# variables, fake TPM servicer witness, and fake BitLocker state. Never touches real ESP, BCD, BIOS, or NVRAM.
+# variables, fake TPM servicer witness, and fake BitLocker state. Never writes to the real ESP, BCD, BIOS, or NVRAM.
+# One check reads the UEFI variable db of the host through the native provider, as the installer does (a read only;
+# without elevation or on a PC without UEFI the read fails, and the check accepts that result).
 #
 #   powershell -NoProfile -File tools\release\test-efi-stage.ps1 [-Installer <installer folder>] [-WorkRoot <scratch folder>]
 # test-dryrun.ps1 runs it on the installer folder of a package. The fake ESP folders go below -WorkRoot (default: %TEMP%).
