@@ -40,6 +40,12 @@ static int32_t lines_since_mark(){return lines_mark-ddi_refusal_budget.load();}
 static unsigned fail_deallocate_count=0;      // the next N deallocate callbacks fail, then they succeed again
 static bool fail_lock=false,fail_unlock=false;  // BD-045: the kernel refuses Lock2 or Unlock2
 static HRESULT resident_result=S_OK;
+// The accept-then-fail window of PagingDomain::make_resident (paging.h): the callback accepts the request, so the
+// video memory manager holds the reference, and then the wrapper refuses the answer, after it has marked the
+// mapping resident. CountChanged answers with another allocation count, PendingWithoutFence answers E_PENDING
+// without a paging fence value.
+enum class ResidentAnswer{Normal,CountChanged,PendingWithoutFence};
+static ResidentAnswer resident_answer=ResidentAnswer::Normal;
 // BD-313 edge test: free() of a record while its residency hand-back runs. The Evict callback re-enters on
 // the same thread after the notice dropped lock_ (heap-import.cpp, end_residency_hold); the borrowed record
 // must answer E_PENDING. The hook fires once, for the named allocation.
@@ -289,6 +295,8 @@ static HRESULT APIENTRY make_cb(HANDLE d,D3DDDI_MAKERESIDENT* a){
  assert(a->AllocationList[0]==next_allocation && a->Flags.Value==1 && a->Flags.CantTrimFurther && !a->PriorityList);
  ++makes_resident;events+='Z';
  if(resident_result!=S_OK)return resident_result;
+ if(resident_answer==ResidentAnswer::CountChanged){a->NumAllocations=2;return S_OK;}
+ if(resident_answer==ResidentAnswer::PendingWithoutFence){a->PagingFenceValue=0;return E_PENDING;}
  if(resident_pending){a->PagingFenceValue=30;return E_PENDING;}
  return S_OK;
 }
@@ -2267,6 +2275,36 @@ int main(){
    fail_evict=false;fail_free=false;events.clear();
    assert(refused.close_after_engine_retirement()==S_OK && events=="UP" && evictions==refused_evictions);
    assert(!refused.owns_allocation(open.allocation) && refused.discard_metadata()==0);
+  }
+  // A failed open in the accept-then-fail window of make_resident. The callback has accepted, so the video memory
+  // manager holds a residency reference for the opened allocation, but the wrapper refuses the answer and the open
+  // fails at its Resident stage, before release_import_residency gives the reference back. The opened handle is
+  // still live on this thread (the runtime has not returned it to the application yet), so the teardown of the
+  // open must make the Evict. A guard that treats every Resident-stage failure as "Evict already attempted" skips
+  // it, and the reference then outlives the runtime's destruction of the allocation.
+  for(const ResidentAnswer answer:{ResidentAnswer::CountChanged,ResidentAnswer::PendingWithoutFence}){
+   RuntimeHeapImports refused(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,
+                              identity,ImportReleasePolicy::off());
+   assert(refused.initialize()==S_OK);
+   engine_ddi::AdoptRequest open{};open.size=sizeof(open);
+   open.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable|engine_ddi::kMemoryLinearSurface;
+   open.rt_owner={handle<void*>(2)};open.allocation=++next_allocation;
+   open.byte_size=65536;open.alignment=128;open.memory_type_bits=1;
+   engine_ddi::ImportedMemory failed{};
+   const auto calls_before=makes_resident,evicts_before=evictions;
+   resident_answer=answer;events.clear();
+   const HRESULT opened=refused.adopt(&open,&failed);
+   resident_answer=ResidentAnswer::Normal;
+   if(events!="MZEU")std::fprintf(stderr,"accept-then-fail open (%s): events %s, wanted MZEU\n",
+       answer==ResidentAnswer::CountChanged?"count changed":"pending without fence",events.c_str());
+   assert(opened==E_UNEXPECTED && !failed.memory && !failed.cookie);
+   assert(refused.last_report().stage==ImportStage::Resident && makes_resident==calls_before+1);
+   // Map, the accepted make-resident, then the teardown: the Evict of that reference and the VA free. No import.
+   assert(events=="MZEU" && evictions==evicts_before+1);
+   assert(!refused.owns_allocation(open.allocation) && !refused.residency_releases());
+   events.clear();
+   assert(refused.close_after_engine_retirement()==S_OK && evictions==evicts_before+1);
+   assert(refused.discard_metadata()==0);
   }
   // The hold (the default, ImportReleasePolicy::residency_hold) with no runtime residency operation: the import
   // keeps the reference for the heap's whole life, and the Evict comes from the unmap of the release.
