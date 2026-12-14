@@ -422,11 +422,14 @@ void APIENTRY set_marker(D3D12DDI_HCOMMANDLIST h, UINT64) { (void)list_of(h, "Se
 // argument of each bound signature is set to zero through the engine's own calls, in parameter order: constants to
 // 0, root descriptors to VA 0 (a null descriptor in the engine), tables to handle 0. Otherwise the arguments set
 // before the ClearState stay, and a root descriptor keeps naming a buffer the application may destroy after it.
+// The runtime gives a driver root signatures of up to D3D12DDI_MAX_ROOT_COST DWORDs, not the API's
+// D3D12_MAX_ROOT_COST (d3d12umddi.h; DirectX-Specs d3d/ResourceBinding.md, "Additional Root Argument Capacity For
+// System Instrumentation"): one constants parameter can hold more than 64 values.
 void APIENTRY clear_root_arguments(D3D12DDI_HCOMMANDLIST h) {
     using List = ID3D12GraphicsCommandList;
     CommandListRecord* l = list_of(h, "ClearRootArguments");
     if (!l) return;
-    static constexpr UINT kZeros[D3D12_MAX_ROOT_COST] = {};
+    static constexpr UINT kZeros[D3D12DDI_MAX_ROOT_COST] = {};
     for (int graphics = 0; graphics < 2; ++graphics) {
         const auto* r = record_of<RootSignatureRecord>(l->root_signatures[graphics], Tag::RootSignature, l->h.device);
         if (!r) continue;
@@ -434,7 +437,7 @@ void APIENTRY clear_root_arguments(D3D12DDI_HCOMMANDLIST h) {
             const RootParameterShape p = r->shape()[i];
             switch (p.type) {
             case D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS: {
-                const UINT n = p.constants < D3D12_MAX_ROOT_COST ? p.constants : D3D12_MAX_ROOT_COST;
+                const UINT n = p.constants < D3D12DDI_MAX_ROOT_COST ? p.constants : D3D12DDI_MAX_ROOT_COST;
                 if (graphics)
                     record(l, [=](List* e, const UINT* d) { e->SetGraphicsRoot32BitConstants(i, n, d, 0); }, in(kZeros, n));
                 else

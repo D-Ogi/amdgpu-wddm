@@ -3585,6 +3585,43 @@ int main() {
         check(root_lines[1] == root_lines[0], "clear root arguments: the same calls with the replay policy on");
     }
 
+    // ClearRootArguments on a root signature above the API's cost: the runtime gives a driver root signatures of up
+    // to D3D12DDI_MAX_ROOT_COST DWORDs, so one constants parameter can hold more than D3D12_MAX_ROOT_COST values.
+    // Every value is set to zero, not only the first 64.
+    {
+        constexpr UINT kConstants = D3D12DDI_MAX_ROOT_COST - 28;
+        static_assert(kConstants > D3D12_MAX_ROOT_COST, "a constants parameter above the API's cost");
+        Fixture f;
+        D3D12DDI_ROOT_PARAMETER_0013 param{};
+        param.ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        param.Constants.Num32BitValues = kConstants;
+        D3D12DDI_ROOT_SIGNATURE_0013 desc{};
+        desc.NumParameters = 1;
+        desc.pRootParameters = &param;
+        D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013 args{};
+        args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_1;
+        args.pRootSignature_1_1 = &desc;
+        const SIZE_T size = g_core.pfnCalcPrivateRootSignatureSize(f.hdevice, &args);
+        std::vector<uint64_t> storage((size + 7) / 8);
+        const D3D12DDI_HROOTSIGNATURE rs{storage.data()};
+        check(g_core.pfnCreateRootSignature(f.hdevice, &args, rs) == S_OK,
+              "clear root arguments above the API cost: a signature of %u root constants", kConstants);
+        ListBox& l = f.list();
+        f.reset(l);
+        g_list.pfnSetComputeRootSignature(l.h, rs);
+        g_list.pfnClearRootArguments(l.h);
+        f.close(l);
+        std::string root_lines;
+        for (const std::string& line : lines_of(l.engine.log))
+            if (line.find("Root") != std::string::npos) root_lines += line + "\n";
+        g_core.pfnDestroyRootSignature(f.hdevice, rs);
+        const std::string expected = "SetComputeRootSignature(#900,)\nSetComputeRoot32BitConstants(0," +
+                                     std::to_string(kConstants) + ",[" + std::string(kConstants * 8, '0') +
+                                     "],0,)\n";
+        check(root_lines == expected, "clear root arguments above the API cost: all %u constants zeroed%s%s", kConstants,
+              root_lines == expected ? "" : "; got\n", root_lines == expected ? "" : root_lines.c_str());
+    }
+
     // 9. Diagnostics and priority. A recording thread at ABOVE_NORMAL; the drain after its Close waits while the
     //    worker is held at the list's gate, and the opener keeps it there 30 ms after the drain parks. The engine
     //    Close is the list's last replay entry, so the wait is the fixture's own drain (teardown), not a Close.
