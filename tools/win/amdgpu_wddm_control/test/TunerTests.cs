@@ -607,13 +607,13 @@ static partial class UnitTests
     // The design document is the contract this page implements: it has to name the numbers the code uses.
     static void TunerDesignDoc(string root)
     {
-        var path = Path.Combine(root, @"docs\design\tuner.md");
-        Check(File.Exists(path), "docs/design/tuner.md exists");
+        var path = Path.Combine(root, @"docs\archive\design\tuner.md");
+        Check(File.Exists(path), "docs/archive/design/tuner.md exists");
         if (!File.Exists(path)) return;
         var doc = File.ReadAllText(path);
         foreach (var want in new[] { Tuner.Points.ToString(), Tuner.BandMv + " mV", Tuner.FloorMv + " mV", Tuner.CeilingMv + " mV",
             CpuTuning.MinMHz.ToString(), CpuTuning.MaxMHz.ToString(), CpuTuning.MaxSteps.ToString(), CpuTuning.RefuseMv + " mV" })
-            Check(doc.Contains(want), "docs/design/tuner.md names " + want);
-        Check(!doc.Contains("—"), "docs/design/tuner.md has no em dash");
+            Check(doc.Contains(want), "docs/archive/design/tuner.md names " + want);
+        Check(!doc.Contains("—"), "docs/archive/design/tuner.md has no em dash");
     }
 }
