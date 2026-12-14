@@ -23,15 +23,9 @@ if(([regex]::Matches($production,[regex]::Escape($log))).Count -ne 1){throw 'GUI
 # sink is removed: this fixture emits stdout and cannot write ProgramData.
 [IO.File]::WriteAllText("$Out\RecoveryActions.fixture.cs",$production.Replace($log,'// Fixture: stdout only.'))
 $sources=@((Get-ChildItem "$gui\src\*.cs").FullName | Where-Object { [IO.Path]::GetFileName($_) -ne 'RecoveryActions.cs' })
-# BD-296: Recovery.cs writes both copies of DwmForceCpu through the installer's RouteSwitch (namespace AmdgpuWddm),
-# which the control app compiles in from tools/release/installer (build.ps1 $routeSwitch).
-$sources+="$repo\tools\release\installer\RouteSwitch.cs"
-$sources+="$repo\tools\release\installer\EfiStage.cs"
-$sources+="$repo\tools\win\nagi-usb\NagiUsb.cs"
-# NagiUsbActions.cs and NagiUsbControl.cs use NagiUsbHost and NagiUsbBuildRequest, which the control app compiles in
-# from tools/win/nagi-usb (build.ps1 $nagiUsbHostLib). This list must keep every file of build.ps1 $appSources that is
-# not in src\.
-$sources+="$repo\tools\win\nagi-usb\NagiUsbHost.cs"
+# The C# files from outside src\ that the control app compiles (RouteSwitch, EfiStage, NagiUsb and NagiUsbHost):
+# the one list in tools\win\amdgpu_wddm_control\shared-sources.txt, which its build.ps1 reads too.
+$sources+=@(Get-Content -LiteralPath "$gui\shared-sources.txt" | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object { Join-Path $repo $_ })
 $fx="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $refs='mscorlib.dll','System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.IO.Compression.dll','System.Management.dll','System.Web.Extensions.dll','System.Security.dll' |
     ForEach-Object {"/reference:$fx\$_"}

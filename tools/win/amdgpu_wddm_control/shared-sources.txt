@@ -1,0 +1,11 @@
+# The C# files from outside src\ that the control app compiles, in compile order, relative to the repository root.
+# build.ps1 compiles them into the app and into its unit tests. tools\state\test-gui-batch.ps1 compiles them into the
+# GUI batch fixture. Both read this list, so the fixture compiles what the app compiles. A line that starts with # is
+# a comment.
+#
+# The one writer of the desktop route's kill switch (BD-296). It lives with the installer, which compiles the same
+# file with Add-Type, so the app and the installer write DwmForceCpu with the same code.
+tools\release\installer\RouteSwitch.cs
+tools\release\installer\EfiStage.cs
+tools\win\nagi-usb\NagiUsb.cs
+tools\win\nagi-usb\NagiUsbHost.cs
