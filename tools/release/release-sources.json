@@ -3069,8 +3069,8 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/amdhip64_7.dll",
-      "source": "scratch/t39/release/set-39v5/artifacts/release/extra-rocm-release/amdhip64_7.dll",
-      "sha256": "7590CBA7239213032612492B20F2AF0FBE33E83C060946D8948F72A27B8C2794",
+      "source": "scratch/t39/release/set-39v6/artifacts/release/extra-rocm-release/amdhip64_7.dll",
+      "sha256": "3E737AC928232894E589A16EA2B57D33653FF26FA2F8191B7F3BC25BEAEFDFFB",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "c434348f41daa358e896483116b486b5bbf9e271",
@@ -3083,7 +3083,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "release",
           "-Root",
@@ -3111,15 +3111,15 @@
         "output": "rocm/amdhip64_7.dll"
       },
       "size": 360960,
-      "authenticode_sha256": "E33123DCF25AE9040DB45E652ECAA8617C390D6E9F3316927D3E41E8D342BB4A",
+      "authenticode_sha256": "A0C7BB51ABB589EAA62C6A4437801B4155CF74BCE05B6D4E6F7E8E506BF4BD39",
       "unverified": "The host tests pass; cross-directory byte-identical rebuilds are not claimed.",
       "flavour": "release"
     },
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/libhipblaslt.dll",
-      "source": "scratch/t39/release/set-39v5/artifacts/release/extra-rocm-release/libhipblaslt.dll",
-      "sha256": "FE3069648D7C923785520D84DDE6ED7EF3855CF5EE1886AB1DA485738EACE889",
+      "source": "scratch/t39/release/set-39v6/artifacts/release/extra-rocm-release/libhipblaslt.dll",
+      "sha256": "5626495159346F969073AEDBB6C1EF2BAC0FAFF3BAD222549824DDF62BD398C3",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "c434348f41daa358e896483116b486b5bbf9e271",
@@ -3132,7 +3132,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "release",
           "-Root",
@@ -3160,14 +3160,14 @@
         "output": "rocm/libhipblaslt.dll"
       },
       "size": 204288,
-      "authenticode_sha256": "A24396E4794921D4303DC76E1295D6B131DADB9E56B41B5533C76BCD1C73D2B3",
+      "authenticode_sha256": "C17B181E0C8C5F5A06082CA1D791617B29B59BAE7A32F5BB4A77D08129769220",
       "unverified": "The host tests pass; cross-directory byte-identical rebuilds are not claimed.",
       "flavour": "release"
     },
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/attach-rocm-venv.ps1",
-      "source": "scratch/t39/release/set-39v5/artifacts/release/extra-rocm-release/attach-rocm-venv.ps1",
+      "source": "scratch/t39/release/set-39v6/artifacts/release/extra-rocm-release/attach-rocm-venv.ps1",
       "sha256": "970D64F06F8F56671B96C21CB0D8C6A57E88B92F43BA7E81F3E63AFE6EC50781",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3181,7 +3181,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "release",
           "-Root",
@@ -3215,8 +3215,8 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/payload.json",
-      "source": "scratch/t39/release/set-39v5/artifacts/release/extra-rocm-release/payload.json",
-      "sha256": "726F0F37A8ED50F20E3FCC484DFB96DE1C120D537525E0DB6595F1FA3CBE915D",
+      "source": "scratch/t39/release/set-39v6/artifacts/release/extra-rocm-release/payload.json",
+      "sha256": "7D7E5EB4C9001516B0EB76F3704E10C05F751E7738CAA9A1796C759BACF32B0C",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "c434348f41daa358e896483116b486b5bbf9e271",
@@ -3229,7 +3229,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "release",
           "-Root",
@@ -3263,7 +3263,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/rocm-files.ps1",
-      "source": "scratch/t39/release/set-39v5/artifacts/release/extra-rocm-release/rocm-files.ps1",
+      "source": "scratch/t39/release/set-39v6/artifacts/release/extra-rocm-release/rocm-files.ps1",
       "sha256": "603E6AE80CC3B05619BF416D89DD59D7F289916A82C08CDBE8E79DACEBC1E53B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3277,7 +3277,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "release",
           "-Root",
@@ -3311,8 +3311,8 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/amdhip64_7.dll",
-      "source": "scratch/t39/release/set-39v5/artifacts/lab/extra-rocm-lab/amdhip64_7.dll",
-      "sha256": "FBA34AF3CFBB3B26147429F0884057ED865A3CD8F8AE0D9BB2E0E09118F4BC60",
+      "source": "scratch/t39/release/set-39v6/artifacts/lab/extra-rocm-lab/amdhip64_7.dll",
+      "sha256": "EDD506568497988E6DB15F4FE88D3057202FB7416DFF820A37F6D5795B4A581D",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "c434348f41daa358e896483116b486b5bbf9e271",
@@ -3325,7 +3325,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "lab",
           "-Root",
@@ -3353,15 +3353,15 @@
         "output": "rocm/amdhip64_7.dll"
       },
       "size": 367616,
-      "authenticode_sha256": "3D2ECA563C200CE3A9A267D07642B9404992CE5DEF7D06EAD5F03F8F0F4DB571",
+      "authenticode_sha256": "3E5A83DA6B321F1A7685CE526B096ED1D97EB4D7041A6C23833FBF93C66131A5",
       "unverified": "The host tests pass; cross-directory byte-identical rebuilds are not claimed.",
       "flavour": "lab"
     },
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/libhipblaslt.dll",
-      "source": "scratch/t39/release/set-39v5/artifacts/lab/extra-rocm-lab/libhipblaslt.dll",
-      "sha256": "7941070DFCADB6BA1353DA41CB04576CD7B501580513C2B970389FA7769B8278",
+      "source": "scratch/t39/release/set-39v6/artifacts/lab/extra-rocm-lab/libhipblaslt.dll",
+      "sha256": "2CB622AA4A03ED00A4D5CD5BBEDB4870721F4A06543162A3657E62DC81366C29",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "c434348f41daa358e896483116b486b5bbf9e271",
@@ -3374,7 +3374,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "lab",
           "-Root",
@@ -3402,14 +3402,14 @@
         "output": "rocm/libhipblaslt.dll"
       },
       "size": 211456,
-      "authenticode_sha256": "2E48F33BEFD48D009BF94D97181E94BD71C86C0C06D19A5ABF7A088468509721",
+      "authenticode_sha256": "F5B096191B83C3CDDFDE03066E8FC65791991845964F908CF8BD22FE4B4CB0F3",
       "unverified": "The host tests pass; cross-directory byte-identical rebuilds are not claimed.",
       "flavour": "lab"
     },
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/attach-rocm-venv.ps1",
-      "source": "scratch/t39/release/set-39v5/artifacts/lab/extra-rocm-lab/attach-rocm-venv.ps1",
+      "source": "scratch/t39/release/set-39v6/artifacts/lab/extra-rocm-lab/attach-rocm-venv.ps1",
       "sha256": "970D64F06F8F56671B96C21CB0D8C6A57E88B92F43BA7E81F3E63AFE6EC50781",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3423,7 +3423,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "lab",
           "-Root",
@@ -3457,8 +3457,8 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/payload.json",
-      "source": "scratch/t39/release/set-39v5/artifacts/lab/extra-rocm-lab/payload.json",
-      "sha256": "1A2AFE127B38BEA3E3AA877388606DA0C26F0855E9282A4AF18B5F1E2698F4D5",
+      "source": "scratch/t39/release/set-39v6/artifacts/lab/extra-rocm-lab/payload.json",
+      "sha256": "B5F20F73C370099BB1CF0C01C555C23E507A5B3475A336494BE393D19DACD784",
       "built_from": {
         "repo": "amdgpu-wddm",
         "commit": "c434348f41daa358e896483116b486b5bbf9e271",
@@ -3471,7 +3471,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "lab",
           "-Root",
@@ -3505,7 +3505,7 @@
     {
       "component": "tool",
       "path": "payload/tools/hip/rocm/rocm-files.ps1",
-      "source": "scratch/t39/release/set-39v5/artifacts/lab/extra-rocm-lab/rocm-files.ps1",
+      "source": "scratch/t39/release/set-39v6/artifacts/lab/extra-rocm-lab/rocm-files.ps1",
       "sha256": "603E6AE80CC3B05619BF416D89DD59D7F289916A82C08CDBE8E79DACEBC1E53B",
       "built_from": {
         "repo": "amdgpu-wddm",
@@ -3519,7 +3519,7 @@
           "-Compiler",
           "clang-cl",
           "-Version",
-          "0.7.216.117-tester.39v5",
+          "0.7.216.118-tester.39v6",
           "-Flavour",
           "lab",
           "-Root",
