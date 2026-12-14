@@ -67,7 +67,6 @@ the survey text does not carry these corrections. Read the check before you act 
 | `design/fp16-scanout.md` | FP16 64-bit scan-out design (BD-407) | Unimplemented design record, 2026-12 |
 | `design/gdi-hw-accel.md` | Kernel GDI hardware acceleration (HLK gap G1) | Completed subsystem spec, 2026-11 |
 | `design/hang-recovery.md` | Soft hang recovery in ResetEngine (M15.12 stage 1) | Completed subsystem spec, 2026-11 |
-| `design/m16-hip-route-b.md` | M16 route B HIP runtime design | Completed milestone spec, 2026-11 |
 | `design/mpo.md` | Multiplane overlay contract (display-modes stage C) | Completed subsystem spec, 2026-12 |
 | `design/per-app-graphics-settings.md` | Per-application graphics settings contract | Completed subsystem spec, 2026-11 |
 | `design/reproducible-builds.md` | Reproducible builds for KMD and D3D shells (M15.10) | Completed milestone spec, 2026-11 |
