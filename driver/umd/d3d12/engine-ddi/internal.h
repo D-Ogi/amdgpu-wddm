@@ -23,6 +23,13 @@ void log_refusal(const char* format, ...) noexcept;
 // the request as the shell received it (byte size, alignment, request flags and the DDI heap flags), so that it
 // agrees with the shell's "heap import refused" line of the same call (BD-430). Returns what snprintf returns.
 int memory_refusal_text(char* out, size_t size, HRESULT hr, const MemoryRequest& request) noexcept;
+// The refusal line of a root signature that its serialization or the engine refused with hr (root-signature.cpp).
+// The runtime sees only an admitted code (admitted_create_failure), so the line gives the real code and the shape of
+// the root signature as the runtime passed it: the number of parameters of each type, the root cost in DWORDs and
+// the number of static samplers. minor_version is 1 for version 1.1 and 2 for version 1.2. Returns what snprintf
+// returns.
+int root_signature_refusal_text(char* out, size_t size, HRESULT hr, UINT minor_version, UINT parameter_count,
+                                const D3D12DDI_ROOT_PARAMETER_0013* parameters, UINT static_sampler_count) noexcept;
 // The adapter's device-dependent surface layout table (caps.cpp, engine ABI 1.12, V16).
 const SurfaceLayoutTable* adapter_surface_layouts(const AdapterCaps* caps) noexcept;
 

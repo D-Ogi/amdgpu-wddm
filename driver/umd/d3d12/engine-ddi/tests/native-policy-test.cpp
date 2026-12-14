@@ -235,6 +235,32 @@ int main() {
               "memory refusal line: the request's size, alignment, request flags and DDI heap flags (%s)", text);
     }
 
+    // A refused root signature reaches the runtime as E_OUTOFMEMORY, so its line gives the real code and the shape:
+    // the parameters of each type and the root cost (a table 1 DWORD, a root CBV, SRV or UAV 2, root constants 1 for
+    // each value). The shape costs more than the API's 64 DWORDs: 2 tables, 3 root descriptors and 100 values, 108.
+    {
+        D3D12DDI_ROOT_PARAMETER_0013 parameters[7]{};
+        parameters[0].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameters[1].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameters[1].Constants.Num32BitValues = 60;
+        parameters[2].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_CBV;
+        parameters[3].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_SRV;
+        parameters[4].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_UAV;
+        parameters[5].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameters[5].Constants.Num32BitValues = 40;
+        parameters[6].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        char text[512] = {};
+        engine_ddi::root_signature_refusal_text(text, sizeof(text), E_INVALIDARG, 1, 7, parameters, 3);
+        check(std::strstr(text, "version 1.1 refused with hr 80070057") &&
+                  std::strstr(text, "7 parameters (2 descriptor tables, 1 root CBVs, 1 root SRVs, 1 root UAVs, "
+                                    "2 root constant parameters with 100 values, 0 of an unknown type)") &&
+                  std::strstr(text, "root cost 108 DWORDs (the driver limit is 128), 3 static samplers"),
+              "root signature refusal line: the real code, the parameters of each type and the root cost (%s)", text);
+        engine_ddi::root_signature_refusal_text(text, sizeof(text), E_INVALIDARG, 2, 7, nullptr, 0);
+        check(std::strstr(text, "version 1.2 refused with hr 80070057: 7 parameters, no parameter array"),
+              "root signature refusal line: a description without its parameter array (%s)", text);
+    }
+
     // D64 and D65 are this module's slots now, not fail-safes. The device handle resolves to nothing here, so
     // the open refuses at its first argument check; a fail-safe would answer E_NOTIMPL and remove the device.
     const D3D12DDI_HDEVICE no_device{};

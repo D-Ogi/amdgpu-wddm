@@ -1038,8 +1038,15 @@ public:
     UINT STDMETHODCALLTYPE GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE) override { return kDescriptor; }
     Thing root_signature;                                   // what CreateRootSignature hands out (BD-046)
     Thing* next_root_signature = nullptr;
+    HRESULT root_signature_refusal = S_OK;                  // a failure here: the engine refuses the next one
     HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID, void** out) override {
         if (!out) return E_INVALIDARG;
+        if (FAILED(root_signature_refusal)) {
+            const HRESULT hr = root_signature_refusal;
+            root_signature_refusal = S_OK;
+            *out = nullptr;
+            return hr;
+        }
         Thing* rs = next_root_signature ? next_root_signature : &root_signature;
         next_root_signature = nullptr;
         if (rs == &root_signature) root_signature.id = 900;
@@ -3620,6 +3627,30 @@ int main() {
                                      "],0,)\n";
         check(root_lines == expected, "clear root arguments above the API cost: all %u constants zeroed%s%s", kConstants,
               root_lines == expected ? "" : "; got\n", root_lines == expected ? "" : root_lines.c_str());
+    }
+
+    // A root signature that the engine refuses: the slot returns the engine's code, makes no record and writes one
+    // refusal line with the shape (root_signature_refusal_text). The release flavour gives no stderr output, so the
+    // line is in the output of a lab-flavour build only (build-engine-ddi.ps1 -Lab): "CreateRootSignature: version
+    // 1.1 refused with hr 80070057: 1 parameters (... 1 root constant parameters with 129 values ...), root cost 129
+    // DWORDs".
+    {
+        Fixture f;
+        D3D12DDI_ROOT_PARAMETER_0013 param{};
+        param.ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        param.Constants.Num32BitValues = D3D12DDI_MAX_ROOT_COST + 1;
+        D3D12DDI_ROOT_SIGNATURE_0013 desc{};
+        desc.NumParameters = 1;
+        desc.pRootParameters = &param;
+        D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013 args{};
+        args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_1;
+        args.pRootSignature_1_1 = &desc;
+        const SIZE_T size = g_core.pfnCalcPrivateRootSignatureSize(f.hdevice, &args);
+        std::vector<uint64_t> storage((size + 7) / 8);
+        f.device.root_signature_refusal = E_INVALIDARG;
+        const HRESULT hr = g_core.pfnCreateRootSignature(f.hdevice, &args, D3D12DDI_HROOTSIGNATURE{storage.data()});
+        check(hr == E_INVALIDARG && f.device.root_signature_refusal == S_OK,
+              "refused root signature: the engine's code %08lx comes back from the slot", static_cast<unsigned long>(hr));
     }
 
     // 9. Diagnostics and priority. A recording thread at ABOVE_NORMAL; the drain after its Close waits while the
