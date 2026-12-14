@@ -60,6 +60,9 @@ namespace AmdgpuWddmSetup
         public int ExitCode;
         public bool DryRun, Mutated, NothingChanged, RestartRequired;
         public string[] ConsentsNeeded = new string[0], FailedChecks = new string[0];
+        // The parts of the run that did not complete while the run itself completed (ids, for example
+        // efi-stage.not-staged). The reason of each is in the events and the log, not here.
+        public string[] Warnings = new string[0];
 
         // The result file, believed only when it carries this window's invocation id and the known schema.
         public static EngineResult Read(string text, string invocation, out string problem)
@@ -85,6 +88,7 @@ namespace AmdgpuWddmSetup
                 RestartRequired = Json.Bool(restart, "required"), RestartReason = Json.Str(restart, "reason_id"),
                 ContinuationCommand = Json.Str(cont, "command"),
                 ConsentsNeeded = Json.Strs(o, "consents_needed"), FailedChecks = Json.Strs(o, "failed_checks"),
+                Warnings = Json.Strs(o, "warnings"),
             };
         }
     }
@@ -239,6 +243,7 @@ namespace AmdgpuWddmSetup
         public string PackageVersion;
         public string[] FailedChecks = new string[0];
         public string[] ConsentsNeeded = new string[0];
+        public string[] Warnings = new string[0];   // the result's warning ids; WarningTextId gives the words of each
 
         // The engine outcomes that end a run without stopping it. The stage screen is drawn once more after the
         // engine wrote its result and before its process ends: the stage the run reached is done for these, and only
@@ -275,6 +280,23 @@ namespace AmdgpuWddmSetup
 
         public static IEnumerable<string> KnownMessageIds { get { return Known; } }
 
+        // The warning ids of the engine (install.ps1 Add-EngineWarning) that have words of their own. An id newer than
+        // this window gets the general words.
+        static readonly HashSet<string> KnownWarnings = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "efi-stage.not-staged",
+        };
+
+        public static IEnumerable<string> KnownWarningIds { get { return KnownWarnings; } }
+
+        public static string WarningTextId(string id)
+        {
+            return id != null && KnownWarnings.Contains(id) ? "warning." + id : "warning.other";
+        }
+
+        // The text ids of a result's warnings, in order, each once.
+        public IEnumerable<string> WarningTextIds() { return Warnings.Select(WarningTextId).Distinct(); }
+
         public static ResultView For(EngineResult r, EngineRun run)
         {
             if (r == null)
@@ -285,7 +307,7 @@ namespace AmdgpuWddmSetup
                 };
             var v = new ResultView
             {
-                FailedChecks = r.FailedChecks, ConsentsNeeded = r.ConsentsNeeded,
+                FailedChecks = r.FailedChecks, ConsentsNeeded = r.ConsentsNeeded, Warnings = r.Warnings,
                 NothingChanged = r.NothingChanged && !r.Mutated,
                 ChangesMade = r.Mutated,
             };

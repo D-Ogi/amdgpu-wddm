@@ -297,6 +297,8 @@ result.changes-made|mt|b7ee935f|Algumas alterações foram feitas antes de o Set
 result.changes-unknown|mt|88bf7384|O Setup não sabe dizer se algo foi alterado. Inicie o Setup de novo; ele continua onde puder.
 result.support|mt|3e9e40b3|O arquivo de suporte tem os detalhes para um relato de problema. Nada é enviado automaticamente.
 result.support.diagnostics|mt|a739d1a9|Os detalhes do chip gráfico que não iniciou foram coletados para você. Eles estão nesse arquivo.
+warning.efi-stage.not-staged|mt|984157bf|Não foi possível configurar o Nagi EFI. O driver está instalado. Para tentar de novo mais tarde, abra o Nagi Control App e escolha Estagio de inicializacao.
+warning.other|mt|1a13f523|Uma parte da instalação não foi concluída.
 result.support.saved|mt|73cd7e8c|Salvo: {0}
 result.support.failed|mt|d2f9f531|Não foi possível salvar o arquivo de suporte. Escolha outro lugar.
 result.save-support|mt|884d47cb|Salvar arquivo de suporte...

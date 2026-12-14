@@ -178,6 +178,9 @@ namespace AmdgpuWddmSetup
                 new Fixture { Name = "working-reinstalled", Screen = Screen.Working, Events = RunEvents("files", false, true, repaired: true) },
                 new Fixture { Name = "restart-reinstalled", Screen = Screen.Restart, Events = RunEvents("finish", false, true, repaired: true),
                     Result = ResultJson("run", "restart-required", 3010, "result.installed-restart", true) },
+                // The driver is installed and the Nagi EFI step did not complete: the result's warning gives one line.
+                new Fixture { Name = "restart-efi-not-staged", Screen = Screen.Restart, Events = RunEvents("finish", false, true),
+                    Result = ResultJson("run", "restart-required", 3010, "result.installed-restart", true, ",\"warnings\":[\"efi-stage.not-staged\"]") },
                 new Fixture { Name = "working-cancel", Screen = Screen.Working, Events = RunEvents("preflight", true, false) },
                 new Fixture { Name = "continue", Flow = "continue", Screen = Screen.Working, Events = RunEvents("driver", false, true) },
                 // The stage screen after the engine wrote its result and before its process ended: a restart is a

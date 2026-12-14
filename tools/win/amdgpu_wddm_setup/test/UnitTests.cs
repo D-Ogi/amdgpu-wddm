@@ -153,6 +153,13 @@ static partial class UnitTests
             Check(Strings.Has(id + ".title"), id + ".title has words");
             Check(Strings.Has(id + ".body"), id + ".body has words");
         }
+        // Every warning id the engine can put in its result is one the window knows, with words of its own.
+        var warningIds = Regex.Matches(install + prepare + engine, @"Add-EngineWarning\s+'([^']*)'").Cast<Match>().Select(m => m.Groups[1].Value).Distinct().ToList();
+        Check(warningIds.Contains("efi-stage.not-staged"), "engine contract: the warning ids of the scripts are found (" + string.Join(",", warningIds) + ")");
+        var knownWarnings = new HashSet<string>(ResultView.KnownWarningIds);
+        foreach (var id in warningIds) Check(knownWarnings.Contains(id), "engine contract: warning " + id + " is one the window knows");
+        foreach (var id in knownWarnings) Check(Strings.Has("warning." + id), "engine contract: warning." + id + " has words");
+        Check(Strings.Has("warning.other"), "engine contract: warning.other has words");
         foreach (Match m in Regex.Matches(install, @"Exit-Engine\s+-Code\s+(\d+)\s+-Outcome\s+'([a-z-]+)'"))
         {
             var outcome = m.Groups[2].Value;
@@ -237,6 +244,10 @@ static partial class UnitTests
         var d = EngineResult.Read(Result(Id, "verify-failed", 3, "result.verify-failed", false, ",\"diagnostics\":\"C:\\\\ProgramData\\\\amdgpu-wddm\\\\installer\\\\diagnostics-x.txt\""), Id, out problem);
         Check(d.Diagnostics == @"C:\ProgramData\amdgpu-wddm\installer\diagnostics-x.txt", "A2: the diagnostics path of a failed start is read");
         Check(EngineResult.Read(Result(Id, "verified", 0, "result.verified", false), Id, out problem).Diagnostics == null, "A2: a run that collected nothing names no diagnostics file");
+        // The parts of a completed run that did not complete: their ids are read, and a result without them has none.
+        var w = EngineResult.Read(Result(Id, "restart-required", 3010, "result.installed-restart", true, ",\"warnings\":[\"efi-stage.not-staged\"]"), Id, out problem);
+        Check(w != null && w.Warnings.SequenceEqual(new[] { "efi-stage.not-staged" }), "A2: the warnings of the result are read");
+        Check(EngineResult.Read(Result(Id, "verified", 0, "result.verified", false), Id, out problem).Warnings.Length == 0, "A2: a result without warnings has none");
     }
 
     static ResultView V(string outcome, int exit, string message, bool mutated, string extra = "")
@@ -293,6 +304,13 @@ static partial class UnitTests
         Check(!V("already", 0, "result.already", false, ",\"action\":\"already\"").AlreadyInstalled, "already: the already result has its own title");
         Check(!V("refused", 2, "result.preflight-refused", false, ",\"action\":\"install\"").AlreadyInstalled, "already: not for an install");
         Check(Strings.Has("result.already-installed"), "already: result.already-installed has words");
+
+        // A warning does not change what the screen is: the driver is installed and the restart is offered. Each id
+        // gives one line; an id newer than the window gives the general words, once.
+        v = V("restart-required", 3010, "result.installed-restart", true, ",\"warnings\":[\"efi-stage.not-staged\"]");
+        Check(v.Kind == ViewKind.Restart && v.OfferRestart && v.WarningTextIds().SequenceEqual(new[] { "warning.efi-stage.not-staged" }), "warnings: the EFI step that did not complete gives its line on the restart screen");
+        Check(V("completed", 0, "result.dry-run-complete", false, ",\"warnings\":[\"x.future\",\"y.future\"]").WarningTextIds().SequenceEqual(new[] { "warning.other" }), "warnings: unknown ids give the general words once");
+        Check(!V("verified", 0, "result.verified", false).WarningTextIds().Any(), "warnings: a result without warnings gives no line");
     }
 
     static string Rails(RailState[] s) { return string.Join(",", s.Select(x => x.ToString())); }

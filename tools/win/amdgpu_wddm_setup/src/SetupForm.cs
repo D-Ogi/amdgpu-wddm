@@ -1203,6 +1203,7 @@ namespace AmdgpuWddmSetup
             Para(Strings.T(_view.BodyId), Theme.Dim);
             PendingRemovalNotice();
             EfiBootOrderNotice();
+            WarningNotices();
             if (_restartError != null) Line(Icons.Warning, Theme.Warn, Strings.T("restart.failed"), Theme.Warn);
             if (_restartLater)
             {
@@ -1289,6 +1290,7 @@ namespace AmdgpuWddmSetup
             Para(Strings.T(v.BodyId), Theme.Dim);
             PendingRemovalNotice();
             EfiBootOrderNotice();
+            WarningNotices();
             if (v.FailedChecks.Length > 0)
             {
                 var card = Card(Strings.T("result.failed-checks"), Icons.Shield);
@@ -1336,6 +1338,14 @@ namespace AmdgpuWddmSetup
         {
             if (ShouldShowEfiBootOrderNotice())
                 Line(Icons.Shield, Theme.Teal, Strings.T("efi.boot-order.reminder"), Theme.Dim);
+        }
+
+        // A part of the run that did not complete while the run itself completed (the result's warnings): one line
+        // each. The reason is in the support file.
+        void WarningNotices()
+        {
+            if (_view == null) return;
+            foreach (var id in _view.WarningTextIds()) Line(Icons.Warning, Theme.Warn, Strings.T(id));
         }
 
         bool ShouldShowEfiBootOrderNotice()
@@ -1710,7 +1720,8 @@ namespace AmdgpuWddmSetup
             if (_plan != null && _plan.Settings != null)
                 foreach (var r in _plan.Settings.Rows) w.AppendLine("  setting " + r.Group + "\\" + r.Name + ": " + r.Decision + ", current " + Json.Show(r.Current) + ", value " + Json.Show(r.Value) + ", default " + Json.Show(r.Default));
             if (_result != null)
-                w.AppendLine("result: " + _result.Outcome + " exit " + _result.ExitCode + " " + _result.MessageId + ", mutated " + _result.Mutated + ", step " + (_result.Step ?? "-") + ", detail " + (_result.Detail ?? "-"));
+                w.AppendLine("result: " + _result.Outcome + " exit " + _result.ExitCode + " " + _result.MessageId + ", mutated " + _result.Mutated + ", step " + (_result.Step ?? "-") + ", detail " + (_result.Detail ?? "-") +
+                    ", warnings " + (_result.Warnings.Length > 0 ? string.Join(",", _result.Warnings) : "-"));
             if (_active != null)
             {
                 foreach (var c in _active.Checks) w.AppendLine("  check " + c.Id + " " + c.Result + ": " + c.Detail);
