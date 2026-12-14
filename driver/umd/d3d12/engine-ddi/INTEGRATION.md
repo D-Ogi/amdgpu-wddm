@@ -599,7 +599,8 @@ shared-resource plan in `docs/d3d12-shared-resources.md` names the audit.
   `D3D12DDI_TABLE_TYPE_0043_RENDER_PASS` (H:2507) goes to `fill_render_pass`. The shell asks for it only while the
   adapter's own RenderPassTier is above NOT_SUPPORTED (`adapter_render_pass_supported`). Below that the table
   returns E_NOTIMPL and the runtime emulates render passes. OPEN: the table is also an extended feature
-  (`D3D12DDI_FEATURE_0043_RENDER_PASS`, H:4069), which the shell's queue DDI module does not yet advertise.
+  (`D3D12DDI_FEATURE_0043_RENDER_PASS`, H:4069), which the shell's extended-feature table (`kExtendedFeatures`,
+  `extended-features.cpp`) does not offer yet.
 - CreateDevice: the engine's `CreateDevice` with the adapter's create info, then `create_device_context`
   (`MemoryMode::RuntimeBacked`, the shell's hooks, the engine's ABI 1.2 function table: it refuses one without
   CreateHeapFromMemory, MapHeap and UnmapHeap). Ordering: the context is created and registered, so that the

@@ -75,7 +75,14 @@ claim kernel object reclamation, and destructors never retry expired callbacks.
 | Device core | `D3D12DDI_DEVICE_FUNCS_CORE_0088` | Engine functions plus typed shell entries |
 | Command lists | `D3D12DDI_COMMAND_LIST_FUNCS_3D_0092` | Separate compute and graphics indices, with retained runtime table handles |
 | Command queue | `D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001` | Execution, signal selection and explicit unsupported-operation handlers |
-| Extended features | `D3D12DDI_EXTENDED_FEATURES_FUNCS_0021` | Empty supported-feature list. Feature enabling is unsupported |
+| Extended features | `D3D12DDI_EXTENDED_FEATURES_FUNCS_0021` and `_0096` | Answers from the extended-feature table. The table is empty, so the supported-feature list is empty and feature enabling is unsupported |
+
+`extended-features.cpp` holds the extended-feature table, `kExtendedFeatures`. One entry describes one feature: the
+feature identifier, the first DDI build, the versions, the adapter capability gate, and the DDI tables and callback
+tables of the feature. `ExtendedFeatureRegistry` answers the enumeration, the version query, the enable, the
+callback tables and `FillDDITable` for the table types of the entries. Thus a new feature is one entry and its
+functions, with no change to the DDI entry points. `extended-features-test.cpp` checks the empty table and a
+synthetic table.
 
 Composition checks the requested size and index before publishing the table.
 `ddi-0092-layout.h` checks the WDK layouts. `ddi-entry.h` provides exact typed
