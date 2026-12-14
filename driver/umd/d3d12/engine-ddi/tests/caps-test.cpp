@@ -726,18 +726,21 @@ bool rest_of_1006_unchanged(const MeshAnswer& m, const MeshAnswer& floor) {
     D3D12DDI_D3D12_OPTIONS_DATA_0089 rest = m.options;
     rest.MeshShaderTier = D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED;
     rest.MeshShaderSupportsFullRangeRenderTargetArrayIndex = FALSE;
+    rest.MSPrimitivesPipelineStatisticIncludesCulledPrimitives = FALSE;
     return !std::memcmp(&rest, &floor.options, sizeof(rest));
 }
 
 // The mesh shader tier: 1006 reports tier 1 exactly when the engine's OPTIONS7 answers tier 1 or higher and the
-// reported shader model reaches 6_5, with 1006's full range render target array index and 1004's mesh derivatives
-// behind the same condition. A higher tier of a later engine is reported as 1 (the only tier at 0092), an
-// unanswered OPTIONS7 is NOT_SUPPORTED, and the tier moves neither the rest of 1006 nor the feature level.
+// reported shader model reaches 6_5, with 1006's full range render target array index, 1006's culled-primitives
+// statistic flag (when OPTIONS12 answers D3D12_TRI_STATE_TRUE), and 1004's mesh derivatives behind the same
+// condition. A higher tier of a later engine is reported as 1 (the only tier at 0092), an unanswered OPTIONS7 is
+// NOT_SUPPORTED, and the tier moves neither the rest of 1006 nor the feature level.
 void test_mesh_shader_tier(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     const auto engine_with = [](D3D12_MESH_SHADER_TIER tier) {
         Answers a = fl12_0();                 // OPTIONS9 derivatives are already TRUE there
         a.options7.MeshShaderTier = tier;
         a.options9.MeshShaderSupportsFullRangeRenderTargetArrayIndex = TRUE;
+        a.options12.MSPrimitivesPipelineStatisticIncludesCulledPrimitives = D3D12_TRI_STATE_TRUE;
         return a;
     };
 
@@ -750,8 +753,9 @@ void test_mesh_shader_tier(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         floor = mesh_answer(caps);
         check(floor.hr == S_OK && floor.tier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED && !floor.full_range &&
                   !floor.culled_primitives && !floor.derivatives && floor.level == D3D12DDI_3DPIPELINELEVEL_12_0,
-              "mesh shaders, engine at NOT_SUPPORTED: 1006 reports no tier and no full range render target array "
-              "index, 1004 no derivatives, 1074 still 12_0 (tier %d)", static_cast<int>(floor.tier));
+              "mesh shaders, engine at NOT_SUPPORTED: 1006 reports no tier, no full range render target array "
+              "index and no culled primitives flag, 1004 no derivatives, 1074 still 12_0 (tier %d)",
+              static_cast<int>(floor.tier));
         engine_ddi::free_adapter_caps(caps);
     }
 
@@ -760,15 +764,33 @@ void test_mesh_shader_tier(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         engine_ddi::AdapterCaps* caps = query_stub(engine_with(engine), info, what);
         if (!caps) return;
         const MeshAnswer m = mesh_answer(caps);
-        check(m.hr == S_OK && m.tier == D3D12DDI_MESH_SHADER_TIER_1 && m.full_range && !m.culled_primitives &&
+        check(m.hr == S_OK && m.tier == D3D12DDI_MESH_SHADER_TIER_1 && m.full_range && m.culled_primitives &&
                   m.derivatives && m.level == D3D12DDI_3DPIPELINELEVEL_12_0 && rest_of_1006_unchanged(m, floor),
-              "mesh shaders, %s: 1006 reports tier 1 with the full range render target array index of OPTIONS9 and "
-              "nothing else of 1006 moved, 1004 reports the derivatives of OPTIONS9, 1074 stays 12_0 (tier %d)",
+              "mesh shaders, %s: 1006 reports tier 1 with full range render target array index of OPTIONS9 and "
+              "culled primitives flag of OPTIONS12 and nothing else of 1006 moved, 1004 reports the derivatives of "
+              "OPTIONS9, 1074 stays 12_0 (tier %d)",
               what, static_cast<int>(m.tier));
         engine_ddi::free_adapter_caps(caps);
     };
     reports_tier_1(D3D12_MESH_SHADER_TIER_1, "engine at tier 1");
     reports_tier_1(static_cast<D3D12_MESH_SHADER_TIER>(20), "engine at a tier above 1");
+
+    // MSPrimitivesPipelineStatisticIncludesCulledPrimitives is TRUE only for D3D12_TRI_STATE_TRUE; FALSE and
+    // UNKNOWN (and an unanswered OPTIONS12) map to FALSE without moving the rest of the mesh shader caps.
+    const auto culled_primitives_off = [&](D3D12_TRI_STATE tri, const char* what) {
+        Answers a = engine_with(D3D12_MESH_SHADER_TIER_1);
+        a.options12.MSPrimitivesPipelineStatisticIncludesCulledPrimitives = tri;
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, what);
+        if (!caps) return;
+        const MeshAnswer m = mesh_answer(caps);
+        check(m.hr == S_OK && m.tier == D3D12DDI_MESH_SHADER_TIER_1 && m.full_range && !m.culled_primitives &&
+                  m.derivatives && m.level == D3D12DDI_3DPIPELINELEVEL_12_0 && rest_of_1006_unchanged(m, floor),
+              "mesh shaders, %s: 1006 reports culled primitives FALSE while tier 1 and full range stay TRUE",
+              what);
+        engine_ddi::free_adapter_caps(caps);
+    };
+    culled_primitives_off(D3D12_TRI_STATE_FALSE, "OPTIONS12 culled primitives FALSE");
+    culled_primitives_off(D3D12_TRI_STATE_UNKNOWN, "OPTIONS12 culled primitives UNKNOWN");
 
     // An engine that does not answer OPTIONS7 at all: the zeroed structure, which is NOT_SUPPORTED.
     {
@@ -777,10 +799,10 @@ void test_mesh_shader_tier(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         engine_ddi::AdapterCaps* caps = query_stub(a, info, "engine without an OPTIONS7 answer");
         if (!caps) return;
         const MeshAnswer m = mesh_answer(caps);
-        check(m.hr == S_OK && m.tier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED && !m.full_range && !m.derivatives &&
-                  rest_of_1006_unchanged(m, floor),
+        check(m.hr == S_OK && m.tier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED && !m.full_range &&
+                  !m.culled_primitives && !m.derivatives && rest_of_1006_unchanged(m, floor),
               "mesh shaders, engine without an OPTIONS7 answer: no tier, no full range render target array index, "
-              "no derivatives (tier %d)", static_cast<int>(m.tier));
+              "no culled primitives flag, no derivatives (tier %d)", static_cast<int>(m.tier));
         engine_ddi::free_adapter_caps(caps);
     }
 
@@ -795,11 +817,12 @@ void test_mesh_shader_tier(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         const HRESULT h65 = engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_5);
         const MeshAnswer at = mesh_answer(caps);
         check(h64 == S_OK && h65 == S_OK && below.hr == S_OK && at.hr == S_OK &&
-                  below.tier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED && !below.full_range && !below.derivatives &&
-                  rest_of_1006_unchanged(below, floor) && at.tier == D3D12DDI_MESH_SHADER_TIER_1 && at.full_range &&
+                  below.tier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED && !below.full_range &&
+                  !below.culled_primitives && !below.derivatives && rest_of_1006_unchanged(below, floor) &&
+                  at.tier == D3D12DDI_MESH_SHADER_TIER_1 && at.full_range && at.culled_primitives &&
                   at.derivatives,
-              "mesh shaders, ceiling 6_4 on an engine at tier 1: no tier, no full range render target array index "
-              "and no derivatives; a ceiling of 6_5 reports tier 1 again (tiers %d then %d)",
+              "mesh shaders, ceiling 6_4 on an engine at tier 1: no tier, no full range render target array index, "
+              "no culled primitives flag and no derivatives; a ceiling of 6_5 reports them again (tiers %d then %d)",
               static_cast<int>(below.tier), static_cast<int>(at.tier));
         engine_ddi::free_adapter_caps(caps);
     }
