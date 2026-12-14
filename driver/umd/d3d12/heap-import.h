@@ -79,7 +79,7 @@ struct ImportReleasePolicy {
     uint32_t quarantine_age_ms{};
     uint64_t quarantine_byte_cap{};
     bool progress_gate{};
-    // BD-052, and not part of the release gate: an imported heap keeps the driver's own residency reference
+    // BD-052, and not part of the release gate: imports other than explicit local heaps keep the residency reference
     // past its creation DDI (release_import_residency). The default since tester.36 (the 3DMark CPG fault). Since
     // BD-313 the hold ends at the first runtime MakeResident or Evict of the allocation (end_residency_hold), so it
     // lasts the whole life of engine memory only, which the runtime never names.
@@ -88,7 +88,7 @@ struct ImportReleasePolicy {
     static ImportReleasePolicy off() noexcept {return {};}
     // The driver's defaults, with the experiment switches of ddi-trace.h applied: import-progress-gate-off
     // and import-quarantine-off (both default on), and import-residency-release-on (default off: the hold is on;
-    // lab builds only, BD-361: a release build always keeps the hold).
+    // lab builds only, BD-361: a release build uses the scoped hold).
     static ImportReleasePolicy from_switches() noexcept;
 };
 // A linear primary's release reached the shell outside the DDI of its runtime resource. No runtime
@@ -268,12 +268,10 @@ class RuntimeHeapImports final {
     // BD-052: gives the paging domain's residency reference of this import back, inside the creation DDI
     // that took it, before that DDI returns. Called by the creating thread for its own record, outside
     // lock_, exactly where map() and make_resident() are called for the same mapping, so no runtime
-    // callback is ever made under lock_ and the leaf rule above still holds. Unconditional: no gate, no
-    // progress source may leave a heap resident when the creation DDI returns, which is the whole
-    // requirement (DirectX-Specs ResourceHeaps.md, Residency DDIs, line 1011). It runs only in the arm
-    // import-residency-release-on, a lab switch that a release build drops; by default ImportReleasePolicy::residency_hold keeps the reference until the
-    // first runtime residency operation of the allocation (BD-313, end_residency_hold).
-    HRESULT release_import_residency(Record&) noexcept;
+    // callback is ever made under lock_ and the leaf rule above still holds. An explicit local heap
+    // gives back its reference regardless of device progress. For other imports the BD-313 hold
+    // applies unless the lab build selects import-residency-release-on.
+    HRESULT release_import_residency(Record&,bool explicit_local_heap) noexcept;
 public:
     RuntimeHeapImports(Device&,bc250::umd::RuntimeDomain&,VkPhysicalDevice,VkDevice,
                        VkInstance,PFN_vkGetInstanceProcAddr,void* host_identity,
