@@ -492,7 +492,7 @@ namespace AmdgpuWddmControl
             // fan-boost-on and fan-boost-off are the card's one registry switch (FanLoadBoost, fan.md rule 10).
             "fan-auto", "fan-curve", "fan-test", "fan-boost-on", "fan-boost-off",
             // The picture on the start screen (BootLogoSetting.cs).
-            "boot-logo-on", "boot-logo-off",
+            BootLogoSetting.ActionOn, BootLogoSetting.ActionOff,
             // The graphics settings for all games (the Graphics page); a game's own ones go with game-profile.
             "graphics-defaults",
             // How long Windows waits for the graphics before it resets them (TdrSetting.cs, BD-079).
@@ -1950,8 +1950,8 @@ namespace AmdgpuWddmControl
                     break;
                 }
 
-                case "boot-logo-on":
-                case "boot-logo-off":
+                case BootLogoSetting.ActionOn:
+                case BootLogoSetting.ActionOff:
                 {
                     var why = BootLogoSetting.Fill(action, s, p);
                     if (why != null) return Refuse(p, why);
