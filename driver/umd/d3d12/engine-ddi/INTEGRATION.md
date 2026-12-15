@@ -416,8 +416,10 @@ binary read below.
 
 #### The values that only the binary gives, with the read written up here
 
-The read was done on the development PC, from `D3D12Core.dll` of the table above with the public symbols of its
-matching `D3D12Core.pdb`, with no runtime and no device:
+The read is of `D3D12Core.dll` of the table above and of the public symbols of its matching `D3D12Core.pdb`. It is
+a static reading of those bytes and not a measurement. The method of each value below is the same: a scan of the
+executable sections for the instruction form of the value, the symbol of the containing function from the PDB, and
+a disassembly of the instructions around it. Nothing was run, and no device was opened.
 
 - Extended feature 15 (`LINEAR_ALGEBRA`), accepted on every DDI build from 0115 up, for the feature versions 2 to
   5. Version 5 is the target of the shell, because at that version the payloads are byte for byte the public
@@ -433,23 +435,57 @@ matching `D3D12Core.pdb`, with no runtime and no device:
 - The barrier sync bit `D3D12DDI_BARRIER_SYNC_CONVERT_LINEAR_ALGEBRA_MATRIX = 0x20000000`, which the core admits
   on DIRECT and COMPUTE and refuses on COPY and the video queues.
 
-#### The values that rest on a reading with no write-up
+The negotiated DDI build is one byte of the device data, at `+0x08` of `VersionedDeviceData`. That byte is an
+index into the version table of the core and not the build number. Each entry of that table is 32 bytes: the index
+at `+0x00`, the interface version `0x000C0050` at `+0x04`, the build number at `+0x08` and the pointer to the name
+string at `+0x18`. The entries give index `0x4B` for build 0115 (`0x180393D80`), `0x4F` for 0119, `0x50` for 0120
+(`0x180393E20`) and `0x51` for 0122 (`0x180393E40`). Build 0121 is absent from the table, and that is why the two
+indexes `0x50` and `0x51` are next to each other. The names are the string table at `0x18037E030` and up, with
+`D3D12DDI_BUILD_VERSION_0120` at `0x18037F388` and `D3D12DDI_BUILD_VERSION_0122` at `0x18037F3C0`. A second place
+gives build 0122 for index `0x51` on its own: the message of a refused query of the same group names
+`D3D12DDI_D3D12_OPTIONS_0122::Max1DDispatchSize` (`0x180404480`).
 
-These are in the header and in the shell, and no record of this repository says how they were read. They are a
-static reading of a retail binary, not a measurement, and no lab run has confirmed any of them:
+The caps types, each with the function, the instruction that carries the type number and the gate:
 
-- The GetCaps type numbers `0x450` (1104), `0x452` (1106) and `0x454` (1108), and their minimum negotiated build
-  0122 (`kCaps*MinDdi`). The payload sizes of these three are a header fact, the numbers and the floor are not.
-- The minimum negotiated build 0115 of the linear algebra GetCaps types.
-- The shader model release value `0x000600A5` and the rule that a runtime takes it only from DDI build 0120 up.
-  The index comparison of "Raytracing tier 1.2" above was read on the 1.619.6 core, where 0120 is the single index
-  of that comparison, which is a different core and a different value. The preview value `0x000600A0` is never
-  advertised.
-- That the DDI carries the same DebugBreak bit values as the API, both for a pipeline state and for a state
-  object.
+| Caps type | Payload | Floor | Function and instructions |
+| --- | --- | --- | --- |
+| `0x450` (1104) | 12 bytes | index `0x51` (0122) | `VersionedDeviceData::GetOptionsVGSM` (`0x1801D30EC`). Gate `cmpb 0x51, 0x08(rcx)` at `0x1801D30F7`, size in `r9d` at `0x1801D3119`, type in `ecx` at `0x1801D312E`, call at `0x1801D3135`. Below the gate it writes the defaults 32768 and 28672 (`0x1801D313F`), which are two of the group shared memory minima of the API header. |
+| `0x452` (1106) | 12 bytes | index `0x51` (0122) | `CDevice::LLOCompleteLayerConstruction` (`0x180051384`). Gate at `0x180051C6C`, size at `0x180051C7F`, type at `0x180051C88`, call at `0x180051C94`. The message of the refusal path names the type, `GetCaps (D3D12DDICAPS_TYPE_DEBUG_BREAK)` (`0x1804044D8`, taken at `0x180051CA6`). |
+| `0x454` (1108) | 8 bytes | index `0x51` (0122) | The same function. Gate at `0x180051B98`, size at `0x180051BAB`, type at `0x180051BB6`, call at `0x180051BBE`. |
+| `0x456` (1110) | 4 bytes | index `0x4B` (0115) | The same function. Gate at `0x1800519C0`, size at `0x1800519D3`, type at `0x1800519DE`, call at `0x1800519E6`. |
+| `0x45B` (1115) | 24 bytes | the 0115 structures | `VersionedDeviceData::GetLinalgQueryFormsAndEnumeration` (`0x1801D27C4`), type at `0x1801D2903`. The message of the refusal path names `D3D12DDICAPS_TYPE_LINEAR_ALGEBRA_QUERY_FORMS` (`0x180403DB0`). |
+| `0x457` (1111) | 40 bytes | the 0115 structures | `VersionedDeviceData::QueryLinearAlgebraOperationSupport`, type at `0x1801D2D62`, `0x1801D2E3E` and `0x1801D2FFF`. |
+| `0x45A` (1114) | 16 byte header | the 0115 structures | Seven instances of the template `FetchLinalgEnumeration` hold the type. Each holds it at two places, 14 in all, from `0x1801D337B` to `0x1801D39FE`. Six instances are of the entry types of feature version 2. These are matrix construction, wave matrix multiply, threadgroup matrix multiply, thread vector matrix multiply, thread outer product and atomic accumulate store. The seventh is the matrix construction of version 3, and it is the instance at `0x1801D337B`. |
+
+The build 0115 of the four linear algebra types is in the type names of the PDB, which carry that build. The query
+forms payload is `D3D12DDI_LINEAR_ALGEBRA_QUERY_FORMS_0115_2` and `..._0115_3`, and an enumeration entry is
+`D3D12DDI_LINEAR_ALGEBRA_MATRIX_CONSTRUCTION_ENUMERATION_ENTRY_0115_2` and `..._0115_3`. The `_2` and `_3` are the
+feature versions, and `GetLinalgQueryFormsAndEnumeration` selects between the two on the version it is given.
+
+The shader model: `VersionedDeviceData::GetD3D12ShaderModel` (`0x1801D1664`) asks caps type 1012 (`0x3F4`, which
+its own message names `D3D12DDICAPS_TYPE_0011_SHADER_MODELS`) and compares each value of the answer with its list
+of release values. That list is the 48 byte constant from `0x1804320D0` to `0x1804320FF`, which the function
+copies to the stack in three parts of 16 bytes. The stored order is three groups of four, each group falling:
+`0x00060025`, `0x00060015`, `0x00060005` and `0x00050015`, then `0x00060065` down to `0x00060035`, then
+`0x000600A5`, `0x00060095`, `0x00060085` and `0x00060075` in the last 16 bytes from `0x1804320F0`. The function
+maps `0x000600A0` or `0x000600A5` to the API value `0x6A`, and it holds the maximum at `0x00060085` (shader model
+6.8) when the negotiated index is below `0x50`. The release value `0x000600A5` therefore needs index `0x50`, which
+the version table above gives as build 0120. The preview value `0x000600A0` has its own bit in the mask that the
+function returns, but it is not in the release list.
 
 A wrong floor costs a capability and not an answer: a runtime that asks one of these types at an earlier
 negotiated build gets E_INVALIDARG from the shell, which reads as a missing capability.
+
+#### The values that rest on a reading with no write-up
+
+One group of values of the header is not in the records: the DebugBreak bit values on the DDI side. The API values
+are a header fact above. The core asks a driver for its DebugBreak support with caps type `0x452`, but this read
+did not find the place where the runtime puts the API flags of a pipeline state or of a state object into the DDI
+argument. The shell therefore takes the DDI bit values from the API values, which is an assumption. The comment at
+the DebugBreak constants of `sm610-agility621.h` says the same. The argument structure of
+`CDevice::VersionedCreatePipelineState` is `D3D12DDIARG_CREATE_PIPELINE_STATE_0119`, so the pipeline state
+argument of the DDI did not change for 1.621, which is one reason to hold the assumption until a reading replaces
+it.
 
 `ALLOW_DATA_ACCESS` has a different source again. It is not in the retail API header at all. It is the DDI value
 `D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_DATA_ACCESS_0110 = 0x100` of WDK 10.0.28000

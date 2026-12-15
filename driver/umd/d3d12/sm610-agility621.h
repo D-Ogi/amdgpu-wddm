@@ -2,8 +2,10 @@
 // Agility SDK 1.621 (D3D12SDKVersion=621) and Shader Model 6.10 DDI constants and POD capability payloads.
 //
 // The build defaults to WDK 10.0.28000 (DDI 0119) and Agility SDK 1.619.6 headers, which stop at Shader Model 6.9
-// and do not declare the 1.621 / SM 6.10 caps IDs or structs. Every constant and byte size below is verified from
-// retail Agility SDK 1.621.0 (d3d12.h / d3d12.idl and D3D12Core.dll static analysis):
+// and do not declare the 1.621 / SM 6.10 caps IDs or structs. Every constant and byte size below comes from retail
+// Agility SDK 1.621.0 (d3d12.h / d3d12.idl, and a static read of D3D12Core.dll with its PDB). engine-ddi/
+// INTEGRATION.md, section "Agility SDK 1.621 and shader model 6.10", records the source of each one, function by
+// function and address by address. The DDI DebugBreak bit values are the one assumption left (see below):
 //   - kDdiMax stays 122 (EDDIVersion 0x51). Do not raise it to 0123..0128, because 0124 grows 3D_CMDLIST from
 //     0x258 to 0x268 bytes.
 //   - D3D12DDI_SHADER_MODEL_6_10_RELEASE = 0x000600A5, which the runtime takes from DDI 0120 on. The value
@@ -30,6 +32,8 @@ namespace native12::sm610 {
 // ---- DDI ladder ceiling and Shader Model 6.10 constants ------------------------------------------------------------
 // DDI 0122 carries the SM 6.10 release value and every cap below, and does not grow 3D_CMDLIST the way 0124 does.
 inline constexpr uint32_t kRequiredDdiMax = 122u;
+// VersionedDeviceData::GetD3D12ShaderModel of D3D12Core 1.621 holds the maximum at 0x00060085 (SM 6.8) when the
+// negotiated index is below 0x50, and the version table of that core gives index 0x50 for DDI build 0120.
 inline constexpr uint32_t kShaderModelMinDdi = 120u;          // D3D12Core 1.621 gates 0x000600A5 at DDI 0120
 
 inline constexpr UINT kApiShaderModel = 0x6au;                // D3D_SHADER_MODEL_6_10
@@ -47,6 +51,9 @@ inline constexpr UINT kFeatureLinearAlgebraOperationEnumeration = 80u;
 inline constexpr UINT kFeatureUavOfDepthStencil = 81u;                      // D3D12_FEATURE_UAV_OF_DEPTH_STENCIL
 
 // ---- D3D12 DDI GetCaps IDs and minimum negotiated DDI builds -------------------------------------------------------
+// Each minimum below is the gate of D3D12Core 1.621 on the negotiated index: index 0x51 is DDI build 0122 and index
+// 0x4B is DDI build 0115, from the version table of that core. 1104 is gated in VersionedDeviceData::GetOptionsVGSM,
+// and 1106, 1108 and 1110 in CDevice::LLOCompleteLayerConstruction.
 inline constexpr UINT kCapsVariableGroupSharedLimits = 0x450u;              // 1104, 12 B
 inline constexpr uint32_t kCapsVariableGroupSharedLimitsMinDdi = 122u;
 
@@ -79,6 +86,11 @@ inline constexpr UINT kLinearAlgebraTierNotSupported = 0x00u; // D3D12_LINEAR_AL
 inline constexpr UINT kLinearAlgebraTier1_0 = 0x10u;          // D3D12_LINEAR_ALGEBRA_TIER_1_0
 
 // ---- Shader DebugBreak pipeline state and state object flags -------------------------------------------------------
+// The four bit values below are the API values of retail d3d12.h, and the static_assert block compares them with it.
+// That the DDI carries the same four values is an assumption, not a read value. D3D12Core 1.621 asks a driver for its
+// DebugBreak support with GetCaps 0x452, but the read of that core did not find the place where the runtime puts the
+// API flags of a pipeline state or of a state object into the DDI argument. The argument structure is still
+// D3D12DDIARG_CREATE_PIPELINE_STATE_0119 in 1.621, so nothing of the pipeline state argument changed for it.
 // 0x20 is D3D12_PIPELINE_STATE_FLAG_DEBUG_BREAK_ALWAYS_BREAK.
 inline constexpr UINT kPipelineFlagDebugBreakAlwaysBreak = 0x20u;
 inline constexpr UINT kPipelineFlagDebugBreakForceNop = 0x40u;        // D3D12_PIPELINE_STATE_FLAG_DEBUG_BREAK_FORCE_NOP
