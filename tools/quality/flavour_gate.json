@@ -3967,6 +3967,20 @@
    }
   },
   {
+   "name": "RADV_BC250_SW_VRS",
+   "where": "mesa-wddm src/amd/vulkan/radv_physical_device.c (BC250_ENV_BOOL, hosted ICD)",
+   "does": "switch of the GFX1013 software VRS Tier 1 route, on by default: the release flavour has no lookup and takes the code default",
+   "lab": {
+    "every": [
+     "d3d11/amdgpu_wddm_radv.dll",
+     "d3d12/amdgpu_wddm_radv.dll",
+     "wow64/d3d11/amdgpu_wddm_radv.dll",
+     "wow64/d3d12/amdgpu_wddm_radv.dll"
+    ],
+    "note": "desktop/amdgpu_wddm_radv.dll, vulkan/vulkan_radeon.dll, wow64/vulkan/vulkan_radeon.dll do not hold RADV_BC250_SW_VRS in either flavour: their build lines have no lookup of it. That is by build line, not by flavour"
+   }
+  },
+  {
    "name": "LABGDIHWACCEL",
    "where": "bc250-win driver/kmd/guard.c GuardLabReadGdiHwAccel (lab flavour only), a REG_DWORD value under the driver's Parameters key; the KMD holds the CamelCase name as a UTF-16LE string",
    "does": "GDI hardware acceleration swap arm: 1 opens the GDI gate whatever EnableGdiHwAccel says, 2 opens it with the engine path only (no compute dispatch); the release flavour has only EnableGdiHwAccel",
@@ -4338,6 +4352,31 @@
    "name": "BC250_SPLIT_BATCH",
    "where": "mesa-wddm src/amd/vulkan/radv_bc250.c (hosted ICD)",
    "reason": "not an environment input: bc250_split_batch is the NIR label of the split-batch setup shader (both flavours), and BC250_SPLIT_BATCH is the tag of the lab split-batch trace, which the release flavour compiles out"
+  },
+  {
+   "name": "BC250_SLICE_INDICES",
+   "where": "mesa-wddm src/amd/vulkan/radv_bc250.c:3782 at 46464220f (hosted ICD)",
+   "reason": "not an environment input: bc250_slice_indices is the NIR label of the shared-memory index array of a split mesh slice (nir_variable_create, nir_var_mem_shared), in both flavours"
+  },
+  {
+   "name": "BC250_SLICE_CULL",
+   "where": "mesa-wddm src/amd/vulkan/radv_bc250.c:3785 at 46464220f (hosted ICD)",
+   "reason": "not an environment input: bc250_slice_cull is the NIR label of the shared-memory cull flag array of a split mesh slice (nir_variable_create, nir_var_mem_shared), in both flavours"
+  },
+  {
+   "name": "BC250_SLICE_ATTR",
+   "where": "mesa-wddm src/amd/vulkan/radv_bc250.c:3789 at 46464220f (hosted ICD)",
+   "reason": "not an environment input: bc250_slice_attr is the NIR label of the shared-memory attribute arrays of a split mesh slice (nir_variable_create, nir_var_mem_shared), in both flavours"
+  },
+  {
+   "name": "BC250_SPLIT_PRE_CULL_PRIMS",
+   "where": "mesa-wddm src/amd/vulkan/radv_bc250.c:3799 at 46464220f (hosted ICD)",
+   "reason": "not an environment input: bc250_split_pre_cull_prims is the NIR label of the shared-memory counter of the primitives before the cull of a split mesh (nir_variable_create, nir_var_mem_shared), in both flavours"
+  },
+  {
+   "name": "BC250_SLICE_CULL_INIT",
+   "where": "mesa-wddm src/amd/vulkan/radv_bc250.c:3814 at 46464220f (hosted ICD)",
+   "reason": "not an environment input: bc250_slice_cull_init is the NIR label of the local loop index that clears the cull flags of a split mesh slice (nir_local_variable_create), in both flavours"
   },
   {
    "name": "BC250_DXVK_ENGINE_FUNCS",
