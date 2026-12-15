@@ -1,0 +1,77 @@
+# MSVC /analyze ratchet baseline of the kernel-mode driver: the findings of the day the gate started to read
+# wddm.c (BD-555). The gate: tools/quality/msvc_analysis.py --msvc-baseline, run by tools/quality/quick.ps1
+# (kmd-analysis). The WDK and SDK headers are external (not analysed).
+#
+# One line a finding kind: <count><tab><code><tab><file><tab><key><tab><message>. The key is a hash of the code,
+# the quoted symbols of the message and the text of the source line, so a line move keeps the finding in its
+# line, and the language of the compiler messages does not change it. The message column is for the reader
+# only. The gate fails when a key has more findings than its count. --msvc-prune lowers counts after a fix;
+# --msvc-accept writes the findings of today, and the reviewer of that change reads each new line.
+1	C28023	driver/kmd/wddm.c	0a94c701a531e84d	KSYNCHRONIZE_ROUTINE | section = WddmSection(Device, WddmMpo3KeepLocked, &keep);
+1	C28023	driver/kmd/wddm.c	126630a91db28663	KSYNCHRONIZE_ROUTINE | status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle, WddmNotifyRoutine, &notify, 0, &returned);
+1	C28023	driver/kmd/wddm.c	30b2a4e2e38762ec	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterEndLocked, &w);
+1	C28023	driver/kmd/wddm.c	56437351b32bc67a	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterResumeLocked, &w);
+2	C28023	driver/kmd/wddm.c	5ed464cb22f58d20	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmDestroyTakeLocked, &d);
+1	C28023	driver/kmd/wddm.c	807619d1278829fa	KSYNCHRONIZE_ROUTINE | const NTSTATUS section = WddmSection(device, WddmFlipLocked, &flip);
+1	C28023	driver/kmd/wddm.c	807817eed68c8017	KSYNCHRONIZE_ROUTINE | if (WddmOf(Device) == NULL || !NT_SUCCESS(WddmSection(Device, WddmCommitBlankClearLocked, Device)))
+1	C28023	driver/kmd/wddm.c	98ea8797f9b12b91	KSYNCHRONIZE_ROUTINE | return NT_SUCCESS(WddmSection(Device, WddmWuCopyLocked, &s));
+1	C28023	driver/kmd/wddm.c	bd7ac5b176bece29	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterRetiredLocked, &w);
+1	C28023	driver/kmd/wddm.c	cf9953bff2eefa74	KSYNCHRONIZE_ROUTINE | (void)WddmSection(Device, WddmWriterRecoveryLocked, Device);
+1	C28023	driver/kmd/wddm.c	db1bfc37faa7066c	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterBeginLocked, &w);
+1	C28023	driver/kmd/wddm.c	dd249eae0f4d809d	KSYNCHRONIZE_ROUTINE | if (!NT_SUCCESS(WddmSection(Device, WddmFlipFlushedLocked, &w))) InterlockedIncrement(&wddm->WriterSyncFailed);
+1	C28197	driver/kmd/wddm.c	83b2aabd0c391a91	buckets | buckets=(void**)ExAllocatePool2(POOL_FLAG_NON_PAGED,BC250_OBJECT_INDEX_BYTES,BC250_WDDM_TAG);
+1	C28250	driver/kmd/wddm.c	0cb4d8c44e9d5c5b	Bc250WddmOpenAllocation, DXGKDDI_OPENALLOCATIONINFO | static NTSTATUS Bc250WddmOpenAllocation(_In_ const HANDLE hDevice, _In_ const DXGKARG_OPENALLOCATION* pOpenAllocation)
+1	C28250	driver/kmd/wddm.c	12cd4bda0f7c1090	Bc250WddmDestroyDevice, DXGKDDI_DESTROYDEVICE | static NTSTATUS Bc250WddmDestroyDevice(_In_ const HANDLE hDevice)
+1	C28250	driver/kmd/wddm.c	1c4eb67f2352cdc9	Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3, DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 | static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	3c496b2c4db51fd3	Bc250WddmGetMultiplaneOverlayCaps, DXGKDDI_GETMULTIPLANEOVERLAYCAPS | static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	3ceb7885d1c35657	Bc250WddmQueryDependentEngineGroup, DXGKDDI_QUERYDEPENDENTENGINEGROUP | static NTSTATUS Bc250WddmQueryDependentEngineGroup(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	423f998420976d27	Bc250WddmPostMultiPlaneOverlayPresent, DXGKDDI_POSTMULTIPLANEOVERLAYPRESENT | static NTSTATUS Bc250WddmPostMultiPlaneOverlayPresent(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	49466aacf9c1befb	Bc250WddmQueryEngineStatus, DXGKDDI_QUERYENGINESTATUS | static NTSTATUS Bc250WddmQueryEngineStatus(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_QUERYENGINESTATUS* pQueryEngineSt
+1	C28250	driver/kmd/wddm.c	4e8b29cd817e3128	Bc250WddmCreateDevice, DXGKDDI_CREATEDEVICE | static NTSTATUS Bc250WddmCreateDevice(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_CREATEDEVICE* pCreateDevice)
+1	C28250	driver/kmd/wddm.c	4fce6418d72cd6f8	Bc250WddmQueryDeviceDescriptor, DXGKDDI_QUERY_DEVICE_DESCRIPTOR | static NTSTATUS Bc250WddmQueryDeviceDescriptor(_In_ const PVOID Context, _In_ ULONG ChildUid, _Inout_ PDXGK_DEVICE_DESCR
+1	C28250	driver/kmd/wddm.c	500c4d854d182b77	Bc250WddmControlInterrupt, DXGKDDI_CONTROLINTERRUPT | static NTSTATUS Bc250WddmControlInterrupt(_In_ const HANDLE hAdapter, _In_ const DXGK_INTERRUPT_TYPE InterruptType,
+1	C28250	driver/kmd/wddm.c	5188f14b68fc4ffe	Bc250WddmGetScanLine, DXGKDDI_GETSCANLINE | static NTSTATUS Bc250WddmGetScanLine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_GETSCANLINE* pGetScanLine)
+1	C28250	driver/kmd/wddm.c	522921af5cecaf21	Bc250WddmPresent, DXGKDDI_PRESENT | static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
+1	C28250	driver/kmd/wddm.c	56b0b7f8a068e75b	Bc250WddmResetEngine, DXGKDDI_RESETENGINE | static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_RESETENGINE* pResetEngine)
+1	C28250	driver/kmd/wddm.c	64e5b918a0e2fc06	Bc250WddmCheckMultiPlaneOverlaySupport3, DXGKDDI_CHECKMULTIPLANEOVERLAYSUPPORT3 | static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	6870758f82e66d6e	Bc250WddmDestroyAllocation, DXGKDDI_DESTROYALLOCATION | static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	6be0067cbbac9ae9	Bc250WddmGetStandardAllocationDriverData, DXGKDDI_GETSTANDARDALLOCATIONDRIVERDATA | static NTSTATUS Bc250WddmGetStandardAllocationDriverData(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	6ff8508013ddc788	Bc250WddmCreateContext, DXGKDDI_CREATECONTEXT | static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext)
+1	C28250	driver/kmd/wddm.c	7185e00a70b61b7b	Bc250WddmQueryChildStatus, DXGKDDI_QUERY_CHILD_STATUS | static NTSTATUS Bc250WddmQueryChildStatus(_In_ const PVOID Context, _Inout_ PDXGK_CHILD_STATUS ChildStatus, _In_ BOOLEAN
+1	C28250	driver/kmd/wddm.c	74755bca91560202	Bc250WddmSetVidPnSourceAddress, DXGKDDI_SETVIDPNSOURCEADDRESS | static NTSTATUS Bc250WddmSetVidPnSourceAddress(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	753eb9c9ca520496	Bc250WddmControlInterrupt2, DXGKDDI_CONTROLINTERRUPT2 | static NTSTATUS Bc250WddmControlInterrupt2(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	77d8a61c9a8effd6	Bc250WddmGetPostCompositionCaps, DXGKDDI_GETPOSTCOMPOSITIONCAPS | static NTSTATUS Bc250WddmGetPostCompositionCaps(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	84427cc68c35e43f	Bc250WddmRenderGdi, DXGKDDI_RENDERGDI | static NTSTATUS Bc250WddmRenderGdi(_In_ const HANDLE hContext, _Inout_ DXGKARG_RENDERGDI* pRenderGdi)
+1	C28250	driver/kmd/wddm.c	8d69b760e1c86992	Bc250WddmQueryAdapterInfo, DXGKDDI_QUERYADAPTERINFO | static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const DXGKARG_QUERYADAPTERINFO* QueryAdapterI
+1	C28250	driver/kmd/wddm.c	9fa531af9cc9e99a	Bc250WddmCalibrateGpuClock, DXGKDDI_CALIBRATEGPUCLOCK | static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT32 NodeOrdinal, _In_ UINT32 EngineOrdina
+1	C28250	driver/kmd/wddm.c	ac4932a87662c229	Bc250WddmGetRootPageTableSize, DXGKDDI_GETROOTPAGETABLESIZE | static SIZE_T Bc250WddmGetRootPageTableSize(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_GETROOTPAGETABLESIZE* pArgs)
+1	C28250	driver/kmd/wddm.c	b1aa75e25346919f	Bc250UpdateMonitorLinkInfo, DXGKDDI_UPDATEMONITORLINKINFO | static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_UPDATEMONITORLINKINFO* pArgs)
+1	C28250	driver/kmd/wddm.c	b2055f26061aa8db	Bc250WddmSetStablePowerState, DXGKDDI_SETSTABLEPOWERSTATE | static VOID Bc250WddmSetStablePowerState(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SETSTABLEPOWERSTATE* pArgs)
+1	C28250	driver/kmd/wddm.c	b2699f4ae5de67c2	Bc250WddmResetFromTimeout, DXGKDDI_RESETFROMTIMEOUT | static NTSTATUS Bc250WddmResetFromTimeout(_In_ const HANDLE hAdapter)
+1	C28250	driver/kmd/wddm.c	b32f74f8fc061702	Bc250WddmCollectDbgInfo, DXGKDDI_COLLECTDBGINFO | static NTSTATUS Bc250WddmCollectDbgInfo(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COLLECTDBGINFO* pCollectDbgInfo)
+1	C28250	driver/kmd/wddm.c	b6114983cbf10054	Bc250WddmPreemptCommand, DXGKDDI_PREEMPTCOMMAND | static NTSTATUS Bc250WddmPreemptCommand(_In_ const HANDLE hAdapter, _In_ const DXGKARG_PREEMPTCOMMAND* pPreemptCommand)
+1	C28250	driver/kmd/wddm.c	b852abc90a5fb55f	Bc250WddmSubmitCommandVirtual, DXGKDDI_SUBMITCOMMANDVIRTUAL | static NTSTATUS Bc250WddmSubmitCommandVirtual(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SUBMITCOMMANDVIRTUAL* pSubm
+1	C28250	driver/kmd/wddm.c	c358f92c445e10f1	Bc250WddmSetRootPageTable, DXGKDDI_SETROOTPAGETABLE | static VOID Bc250WddmSetRootPageTable(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SETROOTPAGETABLE* pSetPageTable)
+1	C28250	driver/kmd/wddm.c	c378990c76c163f4	Bc250WddmDestroyContext, DXGKDDI_DESTROYCONTEXT | static NTSTATUS Bc250WddmDestroyContext(_In_ const HANDLE hContext)
+1	C28250	driver/kmd/wddm.c	d07f0bb92a091b09	Bc250WddmCloseAllocation, DXGKDDI_CLOSEALLOCATION | static NTSTATUS Bc250WddmCloseAllocation(_In_ const HANDLE hDevice, _In_ const DXGKARG_CLOSEALLOCATION* pCloseAllocation
+1	C28250	driver/kmd/wddm.c	d2337403e76dec2c	Bc250WddmFormatHistoryBuffer, DXGKDDI_FORMATHISTORYBUFFER | static NTSTATUS Bc250WddmFormatHistoryBuffer(_In_ const HANDLE hContext, _In_ DXGKARG_FORMATHISTORYBUFFER* pFormatData)
+1	C28250	driver/kmd/wddm.c	df4708afc4d98598	Bc250WddmRenderKm, DXGKDDI_RENDERKM | static NTSTATUS Bc250WddmRenderKm(_In_ const HANDLE hContext, _Inout_ DXGKARG_RENDER* pRenderKm)
+1	C28250	driver/kmd/wddm.c	e625139892b52522	Bc250WddmSubmitCommand, DXGKDDI_SUBMITCOMMAND | static NTSTATUS Bc250WddmSubmitCommand(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SUBMITCOMMAND* pSubmitCommand)
+1	C28250	driver/kmd/wddm.c	ed5802dfbbfb71b2	Bc250WddmRestartFromTimeout, DXGKDDI_RESTARTFROMTIMEOUT | static NTSTATUS Bc250WddmRestartFromTimeout(_In_ const HANDLE hAdapter)
+1	C28250	driver/kmd/wddm.c	ee73b21b15b50f90	Bc250WddmCreateProcess, DXGKDDI_CREATEPROCESS | static NTSTATUS Bc250WddmCreateProcess(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_CREATEPROCESS* pArgs)
+1	C28250	driver/kmd/wddm.c	f21325cb6bef8027	Bc250WddmGetNodeMetadata, DXGKDDI_GETNODEMETADATA | static NTSTATUS Bc250WddmGetNodeMetadata(_In_ const HANDLE hAdapter, UINT NodeOrdinalAndAdapterIndex,
+1	C28250	driver/kmd/wddm.c	f8b8c2689d8e9fa4	Bc250WddmCreateAllocation, DXGKDDI_CREATEALLOCATION | static NTSTATUS Bc250WddmCreateAllocation(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_CREATEALLOCATION* pCreateAllocatio
+1	C28250	driver/kmd/wddm.c	fb286edd81ba10c4	Bc250WddmDescribeAllocation, DXGKDDI_DESCRIBEALLOCATION | static NTSTATUS Bc250WddmDescribeAllocation(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	fd706d6c74dc5780	Bc250WddmDestroyProcess, DXGKDDI_DESTROYPROCESS | static NTSTATUS Bc250WddmDestroyProcess(_In_ const HANDLE hAdapter, _In_ const HANDLE hKmdProcess)
+1	C28253	driver/kmd/wddm.c	37ca5ef48d72a869	Bc250WddmQueryChildRelations, DXGKDDI_QUERY_CHILD_RELATIONS | static NTSTATUS Bc250WddmQueryChildRelations(_In_ const PVOID Context, _Inout_updates_bytes_(Size) PDXGK_CHILD_DESCRIPTO
+1	C28301	driver/kmd/wddm.c	0528134895f5265f	WddmFailSubmission | static void WddmFailSubmission(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT Node)
+1	C28301	driver/kmd/wddm.c	950d022d03d80fa9	WddmPresentBlit | static void WddmPresentBlit(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXGKARG_PRESENT* Present)
+1	C28301	driver/kmd/wddm.c	b4e4cf7c04a6afa0	WddmSubmitPagingHardwareRoot | static BOOLEAN WddmSubmitPagingHardwareRoot(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+1	C6011	driver/kmd/wddm.c	8247366ebe418679	pData->pCreateGdiSurfaceData | pData->pCreateGdiSurfaceData->Pitch = answer.Surface.Pitch;
+1	C6011	driver/kmd/wddm.c	998cd453da767b1d	pData->pCreateStagingSurfaceData | pData->pCreateStagingSurfaceData->Pitch = answer.Surface.Pitch;
+1	C6011	driver/kmd/wddm.c	a0a6e3fc37b84324	pData->pCreateShadowSurfaceData | pData->pCreateShadowSurfaceData->Pitch = answer.Surface.Pitch;
+1	C6101	driver/kmd/wddm.c	32e588faf3010f9e	*Address | static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
+1	C6101	driver/kmd/wddm.c	3ba65801117a2212	*Token | static BOOLEAN WddmSubmitProgress(_Inout_ BC250_DEVICE* Device, _Out_ ULONGLONG* Token)
+1	C6101	driver/kmd/wddm.c	44f6b9af1d681add	*Address | static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, _Out_ PHYSICAL_ADDRESS* Address)
+1	C6101	driver/kmd/wddm.c	635115909cca0d01	*Sequence | static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
+1	C6320	driver/kmd/wddm.c	1d832fc85850da08	- | __except (EXCEPTION_EXECUTE_HANDLER)

@@ -1,16 +1,19 @@
-# Static checks of the kernel-mode driver: kmd-tidy and kmd-ism
+# Static checks of the kernel-mode driver: kmd-tidy, kmd-ism and kmd-analysis
 
-Two gates of `tools/quality/quick.ps1` read the C code of `driver/kmd` and `driver/shim` with clang. Both read the
-compile database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands.json`). Both replay the cl.exe
-commands of `driver/kmd/build.ps1` with clang-cl (`tools/quality/kmd_clang.py`).
+Three gates of `tools/quality/quick.ps1` read the C code of the kernel-mode driver. The three gates read the
+compile database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands.json`). `kmd-tidy` and `kmd-ism`
+read `driver/kmd` and `driver/shim` with clang: they replay the cl.exe commands of `driver/kmd/build.ps1` with
+clang-cl (`tools/quality/kmd_clang.py`). `kmd-analysis` runs the cl.exe commands of `umd_blob.c` and `wddm.c` with
+MSVC `/analyze`.
 
 | Gate | Tool | What it reports | Baseline |
 |---|---|---|---|
 | `kmd-tidy` | `tools/quality/kmd_tidy.py` | clang-tidy findings of the checks in `driver/kmd/.clang-tidy` | `tools/quality/kmd_tidy_baseline.txt` |
 | `kmd-ism` | `tools/quality/kmd_ism.py` | candidates for an implicit state machine | `tools/quality/kmd_ism_baseline.txt` |
+| `kmd-analysis` | `tools/quality/msvc_analysis.py` | MSVC `/analyze` findings of `umd_blob.c` and `wddm.c` | `tools/quality/msvc_kmd_baseline.txt` |
 
-Both gates are ratchets. The baseline records the findings of the day that the gate started. A finding that is
-not in the baseline fails the gate. A finding in the baseline does not fail the gate. No key contains a line
+The three gates are ratchets. The baseline records the findings of the day that the gate started. A finding that
+is not in the baseline fails the gate. A finding in the baseline does not fail the gate. No key contains a line
 number, so an edit above a finding does not move the finding out of its baseline line.
 
 ## Run a gate by hand
@@ -18,8 +21,10 @@ number, so an edit above a finding does not move the finding out of its baseline
 1. Write the compile database: `pwsh driver/kmd/build.ps1 -Kits <kits> -Out <dir> -ExportCommandsOnly`.
 2. Run clang-tidy: `python tools/quality/kmd_tidy.py --database <dir>/compile_commands.json --out <report dir>`.
 3. Run the detector: `python tools/quality/kmd_ism.py --database <dir>/compile_commands.json --out <report dir>`.
+4. Run the MSVC analysis: `python tools/quality/msvc_analysis.py --database <dir>/compile_commands.json --match
+   "/driver/kmd/(umd_blob|wddm)\.c$" --out <report dir> --msvc-baseline tools/quality/msvc_kmd_baseline.txt`.
 
-The `--jobs` option sets the number of clang processes. The default is 4.
+The `--jobs` option of `kmd_tidy.py` and `kmd_ism.py` sets the number of clang processes. The default is 4.
 
 ## Read a kmd-tidy finding
 
@@ -53,6 +58,28 @@ are out of scope for `dead`, because readers outside the driver read them.
 
 Each candidate is a question for a person, not a defect. The tools find candidates. People judge them.
 
+## Read a kmd-analysis finding
+
+When a finding kind has more findings than its count in the baseline, the gate fails. It writes `new-findings.txt`
+in the output directory. That file gives the code, the file and the key of each new kind, and the line and the
+message of each of its findings.
+
+The WDK and SDK headers come in with angle brackets. The gate reads each header that comes in with angle brackets
+as an external header (`/external:anglebrackets`), so `/analyze` does not analyse it. Before this rule, a finding
+in `wdm.h` stopped the analysis of `wddm.c` (BD-555). The rule also puts the AMD register headers that
+`driver/shim` includes with angle brackets outside the analysis: `<navi10_enum.h>` and `<nbio_2_3_*.h>` of
+`third_party/linux-amdgpu`, and `<oss/...>` of `driver/shim/include`. These headers hold only register offsets,
+masks and enums, and no code that `/analyze` can examine (no function and no inline function on 2026-12-15).
+
+A finding in a quoted header counts one time for all the units that include the header.
+
+The key of a finding has the code, the quoted symbols of the message and the text of the source line. The key has
+no message text, because the compiler translates its messages.
+
+`kmd-analysis-control` (`tools/quality/kmd_analysis_control.py`) adds one NULL dereference to a copy of `wddm.c`.
+The gate must refuse the copy with exactly that one new finding. If it does not, the gate cannot see a new finding
+in `wddm.c`.
+
 ## Positive controls of kmd-ism
 
 `tools/quality/kmd_ism_controls.txt` lists candidates that a person examined and found to be hidden state. The gate fails when
@@ -67,12 +94,13 @@ with loose fields, and the detector must report one candidate of each kind.
 
 Fix the code first. Accept a finding only when the code is right as it is.
 
-1. Run the gate with `--accept`. The tool writes each finding of today into its baseline.
+1. Run the gate with `--accept` (`--msvc-accept` for `kmd-analysis`). The tool writes each finding of today into
+   its baseline.
 2. Read the difference of the baseline file in the change. Each new line must be a finding that you examined.
 3. Write the reason in the commit message.
 
-After a fix, run the gate with `--prune`. The tool removes the lines that the code does not have any more. A
-baseline line that the code does not have is a note, not a failure.
+After a fix, run the gate with `--prune` (`--msvc-prune` for `kmd-analysis`). The tool removes the lines that the
+code does not have any more. A baseline line that the code does not have is a note, not a failure.
 
 ## Findings that a person examined
 

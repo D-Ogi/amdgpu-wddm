@@ -744,8 +744,14 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
    { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_umd_blob.ps1" -Out "$Out\blob-abi-producer" -Kits "$Kits" -ProducerRoot $icd }
  CheckUmd 'surface-control' @("$umdSource\src\gallium\auxiliary\util\u_inlines.h") { & python "$PSScriptRoot\check_surface.py" --mesa "$umdSource" --out "$Out\surface-control" }
  # kmd-analysis reads the database the kmd-compile gate of this same run writes, so it has no missing-input case:
- # a gate that ran before it in this profile either wrote the file or failed itself.
- Check 'kmd-analysis' { & python "$PSScriptRoot\msvc_analysis.py" --database "$Out\kmd\compile_commands.json" --match '/umd_blob.c$' --out "$Out\analysis-kmd" }
+ # a gate that ran before it in this profile either wrote the file or failed itself. It runs MSVC /analyze on
+ # umd_blob.c and wddm.c, with the WDK and SDK headers external (BD-555: before, a WDK finding stopped wddm.c, so the
+ # gate read umd_blob.c only). It is a ratchet: msvc_kmd_baseline.txt holds the 69 findings of wddm.c of 2026-12-15
+ # (docs/testing/kmd-static-checks.md). wddm.c took 9 s to 12 s alone (2026-12-15); the deadline of each unit is
+ # 300 s and of the gate 360 s (gate-inputs.json), for a run beside a release set build (BD-532).
+ # kmd-analysis-control adds one NULL dereference to a copy of wddm.c: the gate must refuse it with that one finding.
+ Check 'kmd-analysis' { & python "$PSScriptRoot\msvc_analysis.py" --database "$Out\kmd\compile_commands.json" --match '/driver/kmd/(umd_blob|wddm)\.c$' --out "$Out\analysis-kmd" --msvc-baseline "$PSScriptRoot\msvc_kmd_baseline.txt" --timeout 300 }
+ Check 'kmd-analysis-control' { & python "$PSScriptRoot\kmd_analysis_control.py" --database "$Out\kmd\compile_commands.json" --msvc-baseline "$PSScriptRoot\msvc_kmd_baseline.txt" --out "$Out\kmd-analysis-control" --timeout 300 }
  # kmd-tidy and kmd-ism read the same database (docs/testing/kmd-static-checks.md). kmd-tidy runs clang-tidy with the
  # checks of driver\kmd\.clang-tidy; kmd-ism lists implicit-state-machine candidates (flag clusters, dead and sticky
  # fields, integers that hold phases, switches without a case for each enum value) and holds its positive controls

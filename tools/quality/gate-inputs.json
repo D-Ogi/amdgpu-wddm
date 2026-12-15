@@ -860,7 +860,17 @@
       ],
       "depends": [
         "kmd-compile"
-      ]
+      ],
+      "timeout": 360
+    },
+    "kmd-analysis-control": {
+      "inputs": [
+        "host"
+      ],
+      "depends": [
+        "kmd-compile"
+      ],
+      "timeout": 360
     },
     "kmd-tidy": {
       "inputs": [
