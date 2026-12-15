@@ -1980,6 +1980,46 @@ int main(){
   // The first version of this fix gated the hand-back on that progress and therefore left the heap resident
   // in exactly this configuration, while its own test ran with ImportReleasePolicy::off(); the gate belongs
   // to the release quarantine, and no gate may postpone this hand-back.
+  // Issue #31: the runtime never calls MakeResident for CREATE_NOT_RESIDENT. An explicit
+  // local heap must therefore give back its temporary reference before allocate returns.
+  {
+   const auto real=ImportReleasePolicy::from_switches();
+   RuntimeHeapImports r(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,identity,real);
+   assert(r.initialize()==S_OK);
+   auto local=req;local.resource=nullptr;local.flags=0;
+   const unsigned made=makes_resident,evicted=evictions;
+   engine_ddi::ImportedMemory deferred{},normal{};
+   events.clear();assert(r.allocate(&local,&deferred)==S_OK && events=="AMZIE");
+   assert(makes_resident==made+1 && evictions==evicted+1);
+   assert(r.free(&deferred)==S_OK);
+   // A normal explicit heap does get a runtime MakeResident. Neither notice owes a second hand-back.
+   events.clear();assert(r.allocate(&local,&normal)==S_OK && events=="AMZIE");
+   D3DKMT_HANDLE handles[]={normal.allocation};
+   events.clear();r.note_runtime_residency(handles,1);r.note_runtime_eviction(handles,1);
+   assert(events.empty() && !r.hold_handbacks() && !r.hold_forgotten());
+   assert(r.free(&normal)==S_OK);
+   assert(r.close_after_engine_retirement()==S_OK && r.discard_metadata()==0);
+   assert(makes_resident==made+2 && evictions==evicted+2);
+  }
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+  // DDI 0115+ can supply the same buffer description for CreateHeap and a committed
+  // buffer. Only the latter has IMPLICIT. The residency decision is independent of S26R.
+  {
+   const auto saved_ddi=device.ddi_version;
+   const auto saved_flags=heap.Flags;
+   device.ddi_version=D3D12DDI_BUILD_VERSION_0119<<16;
+   RuntimeHeapImports r(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,identity,
+                        ImportReleasePolicy::from_switches());
+   assert(r.initialize()==S_OK);
+   engine_ddi::ImportedMemory synthetic{},committed{};
+   events.clear();assert(r.allocate(&req,&synthetic)==S_OK && events=="AMZIE");
+   heap.Flags=D3D12DDI_HEAP_FLAGS(unsigned(saved_flags)|unsigned(D3D12DDI_HEAP_FLAG_0115_IMPLICIT));
+   events.clear();assert(r.allocate(&req,&committed)==S_OK && events=="AMZI");
+   assert(r.free(&synthetic)==S_OK && r.free(&committed)==S_OK);
+   assert(r.close_after_engine_retirement()==S_OK && r.discard_metadata()==0);
+   heap.Flags=saved_flags;device.ddi_version=saved_ddi;
+  }
+#endif
   // ---- BD-313: under the shipped hold, the first runtime residency operation of a heap ends the import's hold ----
   // The policy is the real one (from_switches: residency_hold since tester.36). VidMm's count of an allocation is
   // the import's (makes - evictions of ours) plus the runtime's MakeResident minus the runtime's Evict, both of which

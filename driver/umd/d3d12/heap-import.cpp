@@ -149,7 +149,7 @@ ImportReleasePolicy ImportReleasePolicy::from_switches() noexcept {
     }
     // tester.36: the hold is the default again. The hand-back of BD-052 let VidMm evict an import in the paging
     // batch that created it, and a CP write to it 7 ms later faulted (3DMark 0x116, KMD paging journal records
-    // 23798-23811 of boot-20261102T232052Z). The hand-back at creation stays the opt-in arm. BD-313 limits the
+    // 23798-23811 of boot-20261102T232052Z). Except for explicit local heaps (#31), BD-313 limits the
     // hold instead: it ends at the first runtime MakeResident or Evict of the allocation (end_residency_hold), so
     // only engine memory, which no runtime object names, keeps it for life. import-residency-hold-on is still
     // accepted (a no-op). The opt-in arm is a lab switch, so a release build drops the name.
@@ -354,11 +354,10 @@ void RuntimeHeapImports::drain(bool all) noexcept {
 // before the VA leaves this module. After the DDI the residency of an application's heap is the runtime's,
 // which is what the residency DDIs are for, and a heap the runtime never makes resident is a heap the
 // application asked not to have committed.
-//   This hand-back is the arm import-residency-release-on (ddi-trace.h), in lab builds only (BD-361). The default
-// and the only release behaviour is the hold, which the first runtime MakeResident or Evict of the allocation ends
-// (BD-313, end_residency_hold).
-HRESULT RuntimeHeapImports::release_import_residency(Record& record) noexcept {
-    if(policy_.residency_hold)return S_OK;
+//   Explicit local heaps cannot wait for a runtime notice (#31). Other imports retain the BD-313 hold
+// unless the lab build selects import-residency-release-on.
+HRESULT RuntimeHeapImports::release_import_residency(Record& record,bool explicit_local_heap) noexcept {
+    if(policy_.residency_hold && !explicit_local_heap)return S_OK;
     // This runs inside allocate/adopt, before the creation/open DDI returns. Even
     // an adopted handle is live here, so return the increment this import took.
     // The borrowed-handle exception belongs to teardown after runtime destruction
@@ -383,7 +382,7 @@ void RuntimeHeapImports::note_runtime_eviction(const D3DKMT_HANDLE* allocations,
     runtime_evictions_.fetch_add(1,std::memory_order_relaxed);
     end_residency_hold(allocations,count,true);
 }
-// BD-313. Under the shipped policy (residency_hold, tester.36: the 3DMark CPG fault of BD-052) the import keeps the
+// BD-313. Outside the explicit local heap path, the shipped policy (tester.36: the 3DMark CPG fault) keeps the
 // reference its creation DDI took, so that memory the runtime never makes resident - the engine's own - is never
 // paged out under the engine. An application's heap is different: the runtime makes it resident through
 // pfnMakeResident and evicts it through pfnEvict, and while the import also holds it, the application's Evict
@@ -958,6 +957,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     const VkMemoryPropertyFlags want=selected.want;
     const VkMemoryPropertyFlags avoid=selected.avoid;
     AllocationRequest allocation;HRESULT hr=S_OK;uint64_t alignment=0;uint32_t bits=0;
+    bool explicit_local_heap=false;
     if(surface){
         report_.stage=ImportStage::Surface;
         // The image's own requirements, from engine-ddi: no buffer is ever bound to this memory, and
@@ -1019,18 +1019,23 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
                   BC250_SR_HEAP_RT_DS_TEXTURES==unsigned(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES),
                   "S26R shared-heap category mask matches D3D12DDI_HEAP_FLAGS");
     BC250_SHARED_RESOURCE engine_record{};
-    const bool engine_layout_eligible=engine_layout_buffers_ && access==AllocationAccess::GpuOnly &&
+    const bool runtime_buffer_or_heap=access==AllocationAccess::GpuOnly &&
         request->rt_owner.handle &&
         ((request->resource && request->resource->ResourceType==D3D12DDI_RT_BUFFER &&
           (request->flags&engine_ddi::kMemoryDedicated)) ||
          (!request->resource && !(request->flags&engine_ddi::kMemoryDedicated)));
+    const bool engine_layout_eligible=engine_layout_buffers_ && runtime_buffer_or_heap;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
     const bool ddi_has_implicit=owner_ && (owner_->ddi_version>>16)>=D3D12DDI_BUILD_VERSION_0115;
-    const bool explicit_shared_heap=engine_layout_eligible && ddi_has_implicit &&
-        !(heap.Flags&D3D12DDI_HEAP_FLAG_0115_IMPLICIT);
+    const bool explicit_heap=ddi_has_implicit ? !(heap.Flags&D3D12DDI_HEAP_FLAG_0115_IMPLICIT) : !request->resource;
+    const bool explicit_shared_heap=engine_layout_eligible && ddi_has_implicit && explicit_heap;
 #else
+    const bool explicit_heap=!request->resource;
     const bool explicit_shared_heap=false;
 #endif
+    // On older DDIs only a heap-only request is unambiguous. Keep the hold for committed
+    // resources, internal allocations and imports outside this ordinary GPU-only path.
+    explicit_local_heap=runtime_buffer_or_heap && explicit_heap && heap.MemoryPool==D3D12DDI_MEMORY_POOL_L1;
     const bool committed_shared_buffer=engine_layout_eligible && !explicit_shared_heap &&
         request->resource && request->resource->ResourceType==D3D12DDI_RT_BUFFER &&
         (request->flags&engine_ddi::kMemoryDedicated);
@@ -1117,9 +1122,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // runtime never sees, so its VA must not leave here before the allocation is resident and its
     // page table entries are written: trial 153 faulted on exactly that window (REPORT-153).
     // BD-052: this reference is taken for that window only, and the wait below is what closes the window
-    // (the map and the residency operation have completed when wait_ready returns). It is given back before
-    // this DDI returns (release_import_residency below), so the application's Evict is the only reference
-    // that is left to drop and a heap created non-resident does not stay resident.
+    // (the map and the residency operation have completed when wait_ready returns). Explicit local heaps
+    // give it back before this DDI returns so a heap created non-resident does not stay resident.
     if(hr==S_OK){report_.stage=ImportStage::Resident;hr=paging_.make_resident(record->mapping);}
     UINT64 address=0;
     if(hr==S_OK){report_.stage=ImportStage::MapReady;hr=paging_.wait_ready(record->mapping,&address);}
@@ -1157,8 +1161,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
             // above is the last of it); the runtime owns the residency of the heap from now on, and a heap
             // the application asked to be created non-resident gets no pfnMakeResident at all (CONTRACT:
             // ResourceHeaps.md line 1011, and D3D12DDI_HEAP_FLAGS has no CREATE_NOT_RESIDENT bit).
-            // Unconditional: no gate and no policy may leave it resident here.
-            hr=release_import_residency(*record);
+            hr=release_import_residency(*record,explicit_local_heap);
             if(hr==S_OK){
                 // Read before the record is published: after that the engine's release may run on any thread.
                 const unsigned returned_flags=record->allocation.returned_flags();
@@ -1324,7 +1327,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
             // BD-052, as in allocate(): the reference goes back before the record is published and before
             // this DDI returns. The runtime has not yet returned this open handle
             // to the application, so the Evict here names the live allocation.
-            hr=release_import_residency(*record);
+            hr=release_import_residency(*record,false);
             if(hr==S_OK){
                 Exclusive held(lock_);
                 record->imported={sizeof(engine_ddi::ImportedMemory),type,imported,host.size,host.allocation,0,address,record};
