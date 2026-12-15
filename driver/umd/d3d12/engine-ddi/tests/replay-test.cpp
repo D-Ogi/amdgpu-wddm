@@ -2562,7 +2562,9 @@ struct DepthEngineLayoutHarness {
         mem->memory_type_index = 0;
         mem->gpu_va = h->next_va;
         mem->allocation = 0x100u + h->alloc_calls;
-        mem->memory = reinterpret_cast<VkDeviceMemory>(static_cast<uintptr_t>(0x100u + h->alloc_calls));
+        // A non-dispatchable handle is a pointer in a 64-bit process and a uint64_t in a 32-bit one
+        // (vulkan_core.h). The C cast converts the integer in both, reinterpret_cast only in the first.
+        mem->memory = (VkDeviceMemory)(uintptr_t)(0x100u + h->alloc_calls);
         h->next_va += req->byte_size + 65536ull;
         return S_OK;
     }
@@ -2579,7 +2581,7 @@ struct DepthEngineLayoutHarness {
         mem->memory_type_index = 0;
         mem->gpu_va = h->next_va;
         mem->allocation = req->allocation;
-        mem->memory = reinterpret_cast<VkDeviceMemory>(static_cast<uintptr_t>(0x200u + h->adopt_calls));
+        mem->memory = (VkDeviceMemory)(uintptr_t)(0x200u + h->adopt_calls);
         h->next_va += req->byte_size + 65536ull;
         return S_OK;
     }
