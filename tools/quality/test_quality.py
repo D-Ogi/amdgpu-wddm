@@ -95,6 +95,111 @@ class QualityControls(unittest.TestCase):
             self.assertIn(b'C6001', logs)
             self.assertFalse(list(args.out.glob('*/pass.json')))
 
+    @unittest.skipUnless(shutil.which('cl'), 'MSVC cl.exe is not on PATH: run from a Visual Studio developer '
+                         'environment (tools/build/common.ps1 Import-VsDevEnvironment)')
+    @patch.dict(os.environ, {'BC250_GATE_NOCACHE': '0'})
+    def test_analysis_baseline_and_external_headers(self):
+        """BD-555. A header that comes in with angle brackets is external: its finding is not read, so it cannot
+        stop the analysis of the source. The baseline is a ratchet: a finding that it counts passes, also after a
+        line move; a new finding fails and is named; --msvc-prune lowers the count after a fix. A compiler warning
+        fails without /WX too."""
+        cl = find_cl()
+        if not cl:
+            self.skipTest('no cl.exe on PATH and none under the Visual Studio installation vswhere reports: '
+                          'this control runs the compiler it checks')
+        with tempfile.TemporaryDirectory(dir=OUT) as d:
+            root = Path(d); ext = root / 'ext'; ext.mkdir()
+            (ext / 'ext.h').write_text('static __inline int ExtRead(int* headerPointer)\n'
+                                       '{ return headerPointer ? 0 : *headerPointer; }\n')
+            source = root / 'control.c'
+            kept = 'int f(void) { int* keptPointer = 0; return *keptPointer; }\n'
+            tail = 'int g(int* p) { return ExtRead(p); }\n'
+            db = root / 'compile_commands.json'
+
+            def database(wx=True):
+                argv = [cl, '/nologo', '/c', '/W4', *(['/WX'] if wx else []), '/I' + str(ext), str(source)]
+                db.write_text(json.dumps([{'directory': str(root), 'file': str(source), 'arguments': argv}]))
+
+            database()
+            baseline = root / 'baseline.txt'
+            args = argparse.Namespace(database=db, match='control.c$', out=root / 'results', timeout=60, force=False,
+                                      clang_baseline=None, msvc_baseline=None, msvc_accept=False, msvc_prune=False)
+
+            def check(**flags):
+                for k in ('msvc_accept', 'msvc_prune'):
+                    setattr(args, k, flags.get(k, False))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    run(args)
+                return json.loads((args.out / 'summary.json').read_text())[0]['status']
+
+            def report():
+                path = args.out / 'new-findings.txt'
+                return path.read_text() if path.is_file() else ''
+
+            # Positive control: the same header with quotes is analysed, and its finding fails.
+            source.write_text('#include "ext.h"\n' + kept + tail)
+            with self.assertRaises(RuntimeError):
+                check()
+            self.assertIn('headerPointer', report())
+            # With angle brackets it is external. Without a baseline the finding of the source fails.
+            source.write_text('#include <ext.h>\n' + kept + tail)
+            with self.assertRaises(RuntimeError):
+                check()
+            self.assertIn('keptPointer', report())
+            self.assertNotIn('headerPointer', report())
+            self.assertFalse(list(args.out.glob('*/pass.json')))
+            # --msvc-accept writes it into the baseline; then the gate passes, and a cached unit passes too.
+            args.msvc_baseline = baseline
+            self.assertEqual(check(msvc_accept=True), 'PASS')
+            rows = [r for r in baseline.read_text().splitlines() if r and not r.startswith('#')]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].split('\t')[:3], ['1', 'C6011', 'control.c'])
+            self.assertEqual(check(), 'CACHED')
+            # A line move keeps the finding in the baseline.
+            source.write_text('#include <ext.h>\n/* a line above */\n' + kept + tail)
+            self.assertEqual(check(), 'PASS')
+            # A new finding fails, and only the new one is named.
+            source.write_text('#include <ext.h>\n' + kept + tail + 'int h(void) { int* newPointer = 0; return *newPointer; }\n')
+            with self.assertRaises(RuntimeError):
+                check()
+            self.assertIn('newPointer', report())
+            self.assertNotIn('keptPointer', report())
+            # After the fix of the kept finding the gate passes, and --msvc-prune lowers the baseline to zero lines.
+            source.write_text('#include <ext.h>\n' + tail)
+            self.assertEqual(check(), 'PASS')
+            self.assertEqual(check(msvc_prune=True), 'CACHED')
+            self.assertEqual([r for r in baseline.read_text().splitlines() if r and not r.startswith('#')], [])
+            # A compiler warning (C4101, an unused local) fails also when the build has no /WX.
+            database(wx=False)
+            source.write_text('#include <ext.h>\nint u(void) { int unused; return 0; }\n' + tail)
+            with self.assertRaises(RuntimeError) as caught:
+                check()
+            self.assertIn('C4101', str(caught.exception))
+
+    def test_analysis_finding_key(self):
+        """The key of a finding has no line number and no message prose, which the compiler translates: the same
+        finding in English and in Polish (bytes of cl 14.44 with the 1045 resources, 2026-12-15) has one key. Another
+        symbol or another source line is another key. A warning line that is not an analysis finding fails."""
+        from msvc_analysis import msvc_findings
+        with tempfile.TemporaryDirectory(dir=OUT) as d:
+            root = Path(d)
+            (root / 'probe.c').write_text('int f(void) { int* pointerName = 0; return *pointerName; }\n'
+                                          '\n'
+                                          'int g(void) { int* other = 0; return *other; }\n')
+            polish = (b'probe.c(1) : warning C6011: Wy\xc5\x82uskanie wska\xc5\xbanika NULL '
+                      b'\xe2\x80\x9epointerName\xe2\x80\x9d. : Lines: 1')
+            english = b"probe.c(1) : warning C6011: Dereferencing NULL pointer 'pointerName'. : Lines: 1, 2"
+            moved = b"probe.c(2) : warning C6011: Dereferencing NULL pointer 'pointerName'."
+            other = b"probe.c(3) : warning C6011: Dereferencing NULL pointer 'other'."
+            keys = [msvc_findings(log, root)[0]['key'] for log in (polish, english, moved, other)]
+            self.assertEqual(keys[0], keys[1])
+            self.assertEqual(len(set(keys)), 3)
+            finding = msvc_findings(english, root)[0]
+            self.assertEqual((finding['file'], finding['line'], finding['code']), ('probe.c', 1, 'C6011'))
+            for line in (b"cl : Command line warning D9025 : overriding '/W4' with '/W3'",
+                         b"probe.c(1) : warning C4101: 'unused': unreferenced local variable"):
+                with self.assertRaises(RuntimeError):
+                    msvc_findings(line, root)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--out',required=True,type=Path);a=p.parse_args()
