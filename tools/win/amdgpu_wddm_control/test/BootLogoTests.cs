@@ -1,7 +1,7 @@
 // Host tests of the picture on the start screen (src/BootLogoSetting.cs): the rule by which the driver reads the
 // value (driver/kmd/display.c) and the state catalog, the line under the check box, a value that the snapshot could
-// not read, a snapshot that read no value of the driver state, the one write of each action, the refusals, the plain
-// sentence of a write, and the texts in every language.
+// not read, a snapshot that read no value of the driver state, where the card stands, the one write of each action,
+// the refusals, the plain sentence of a write, and the texts in every language.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -83,6 +83,15 @@ static partial class UnitTests
         }
         Check(!LogoSnapshot(null, true).StoreUnreadable(), "a failed read of this value alone is not a failed read of the store");
         Check(!new RecoverySnapshot { UnreadableValues = new List<string>() }.StoreUnreadable(), "a computer without the driver is not a failed read");
+        // ---- where the card stands -----------------------------------------------------------------------------------
+        Check(BootLogoSetting.Shown(LogoSnapshot(null)) && BootLogoSetting.Shown(LogoSnapshot(null, true)), "the card stands wherever the driver is installed");
+        Check(!BootLogoSetting.Shown(new RecoverySnapshot { UnreadableValues = new List<string>() }) && !BootLogoSetting.Shown(null),
+            "a computer without the driver has no card, so no line says that a picture is shown");
+        foreach (var t in storeShapes) Check(BootLogoSetting.Shown(t.Item2), t.Item1 + ": the card stands and says that the setting cannot be read");
+        var pages = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\MainForm.Pages.cs")), @"//[^\n]*", "");
+        Check(pages.Contains("if (BootLogoSetting.Shown(_snap)) p.Controls.Add(BuildBootLogo(width));") && Regex.Matches(pages, @"BuildBootLogo\(").Count == 1,
+            "the Display page builds the card only where it stands");
+
         var probe = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\RecoveryActions.cs")), @"//[^\n]*", "");
         Check(probe.Contains("s.UnreadableValues.Add(RecoverySnapshot.StoreUnreadableMarker); s.ReadFailed = true;"),
             "the probe marks a store that it cannot open or list with the marker line");

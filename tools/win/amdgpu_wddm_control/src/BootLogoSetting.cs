@@ -40,6 +40,11 @@ namespace AmdgpuWddmControl
         // the driver state (RecoverySnapshot.Unreadable).
         public static bool Unreadable(RecoverySnapshot s) { return s.Unreadable(ValueName); }
 
+        // The card stands wherever the driver is installed, as the hardware pointer row does (HardwarePointerSetting.Shown):
+        // a computer without the driver has no setting to show. A snapshot that read no value of the driver state does
+        // not know whether the driver is installed, so the card stands and says that the setting cannot be read.
+        public static bool Shown(RecoverySnapshot s) { return s != null && (s.DriverInstalled || s.StoreUnreadable()); }
+
         // The line under the check box: the value that is stored now.
         public static string StateText(RecoverySnapshot s)
         {
