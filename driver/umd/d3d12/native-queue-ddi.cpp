@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "native-queue-ddi.h"
 #include "device-engine.h"
+#include "device-state.h"
 #include "fence-ddi.h"
 #include "ddi-trace.h"
 #include <atomic>
@@ -14,10 +15,6 @@ namespace {
 QueueEngineSlot* slot_of(D3D12DDI_HCOMMANDQUEUE h) noexcept {
     if (!h.pDrvPrivate || reinterpret_cast<uintptr_t>(h.pDrvPrivate) % alignof(QueueEngineSlot)) return nullptr;
     return static_cast<QueueEngineSlot*>(h.pDrvPrivate);
-}
-HRESULT device_status(D3D12DDI_HDEVICE h) noexcept {
-    if (!h.pDrvPrivate) return E_INVALIDARG;
-    return static_cast<Device*>(h.pDrvPrivate)->lost.load() ? D3DDDIERR_DEVICEREMOVED : S_OK;
 }
 void queue_failure(D3D12DDI_HCOMMANDQUEUE h) noexcept {
     // The runtime guarantees private-storage lifetime. Do not use an invalid

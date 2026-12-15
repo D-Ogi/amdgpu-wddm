@@ -76,7 +76,7 @@ HRESULT ExtendedFeatureRegistry::supported_features(const Device& device, UINT32
             bool offered = false;
             const HRESULT hr = offered_on(entry, device.adapter, device.ddi_version, &offered);
             if (FAILED(hr)) return hr;
-            // A gate answers the same each time (ExtendedFeatureGate); the bound keeps a changed answer in the buffer.
+            // A gate answers the same each time (ExtendedFeatureGate). The bound keeps a changed answer in the buffer.
             if (offered && written < offered_count) features[written++] = entry.feature;
         }
     }
@@ -169,10 +169,6 @@ HRESULT fill_extended_feature_table(Adapter& adapter, D3D12DDI_TABLE_TYPE type, 
 }
 
 namespace {
-HRESULT device_status(D3D12DDI_HDEVICE h) noexcept {
-    if (!h.pDrvPrivate) return E_INVALIDARG;
-    return static_cast<Device*>(h.pDrvPrivate)->lost.load() ? D3DDDIERR_DEVICEREMOVED : S_OK;
-}
 // The 0020 form has no upper bound. min_ddi_build keeps a feature of a later DDI build from an older device.
 HRESULT APIENTRY extended_features(D3D12DDI_HDEVICE h, UINT32* count, D3D12DDI_FEATURE_0020* features) {
     if (!count) return E_INVALIDARG;

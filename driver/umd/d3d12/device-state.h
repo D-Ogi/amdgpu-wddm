@@ -114,6 +114,13 @@ struct Device {
         }
     }
 };
+// The status a shell entry point reports before it touches the device: a handle with no private storage is
+// E_INVALIDARG, and a device that lost itself is D3DDDIERR_DEVICEREMOVED. One definition serves every table of the
+// shell, because two copies of the rule drift apart.
+inline HRESULT device_status(D3D12DDI_HDEVICE h) noexcept {
+    if(!h.pDrvPrivate)return E_INVALIDARG;
+    return static_cast<Device*>(h.pDrvPrivate)->lost.load()?D3DDDIERR_DEVICEREMOVED:S_OK;
+}
 // BD-312: an allocation that is about to be destroyed leaves the offered list, so that a later allocation with the same
 // handle value is not taken for an offered one. A destroyed allocation cannot be reclaimed any more; the kernel forgets
 // its offer with it. No memory is allocated, so this cannot fail.
