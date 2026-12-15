@@ -130,11 +130,23 @@ namespace AmdgpuWddmControl
             return Features != null && Features.TryGetValue(name, out v) ? (uint?)(uint)v : null;
         }
 
-        // True when the snapshot could not read the value of that name (UnreadableValues). A recorded snapshot without
-        // the list reads as one that read every value.
+        // The marker line of UnreadableValues when the probe cannot open or list the driver state (RecoveryProbe.Read).
+        public const string StoreUnreadableMarker = "(the driver's settings key cannot be read)";
+
+        // True when the snapshot read no value of the driver state, so that no value is known, its absence included:
+        // the probe failed before the driver state (WindowReading.Read: ReadFailed, no driver, no list), or it could
+        // not open or list the store (ReadFailed and the marker line).
+        public bool StoreUnreadable()
+        {
+            return ReadFailed && (!DriverInstalled || (UnreadableValues != null && UnreadableValues.Contains(StoreUnreadableMarker)));
+        }
+
+        // True when the snapshot could not read the value of that name: the name is in UnreadableValues, or no value
+        // of the store was read (StoreUnreadable). A recorded snapshot without the list and without ReadFailed reads as
+        // one that read every value.
         public bool Unreadable(string name)
         {
-            return UnreadableValues != null && UnreadableValues.Contains(name);
+            return StoreUnreadable() || (UnreadableValues != null && UnreadableValues.Contains(name));
         }
 
         public CuStored StoredCu()

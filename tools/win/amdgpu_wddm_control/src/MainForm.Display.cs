@@ -61,7 +61,7 @@ namespace AmdgpuWddmControl
         CardPanel BuildBootLogo(int width)
         {
             var card = new CardPanel(Strings.T("display.boot-logo.title"), width);
-            // A value that cannot be read is not "on": the driver draws no picture then, and the app does not change it.
+            // A value that cannot be read is not shown as "on", and the app does not change it (BootLogoSetting.Fill).
             bool unreadable = BootLogoSetting.Unreadable(_snap);
             bool on = !unreadable && BootLogoSetting.On(_snap.P(BootLogoSetting.ValueName));
             var box = Ui.Check(Strings.T("display.boot-logo"), card.Inner - Theme.S(40));

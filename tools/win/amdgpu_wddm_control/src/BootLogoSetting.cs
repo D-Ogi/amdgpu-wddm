@@ -13,6 +13,11 @@
 // snapshot could not read is not "on" here: the row says that the setting cannot be read, and the app does not
 // change it, because the helper cannot back up a value that it cannot read.
 //
+// Two failed reads give two lines. When only this value fails, the driver state refused it, and the driver refuses
+// it in the same way, so the line also says that the driver draws no picture. When the snapshot read no value of
+// the driver state (RecoverySnapshot.StoreUnreadable), the driver can still read it, so the line says only that the
+// setting cannot be read.
+//
 // Pure: no registry access here. RecoveryProbe reads the value into the snapshot, Recovery.Plan plans the write,
 // and the elevated helper writes it.
 namespace AmdgpuWddmControl
@@ -31,12 +36,14 @@ namespace AmdgpuWddmControl
         // The stored value read as a yes or no, the way the driver reads it: absent or 1 is on, every other value is off.
         public static bool On(uint? stored) { return stored == null || stored.Value == OnValue; }
 
-        // True when the snapshot could not read the stored value (RecoveryProbe.Read).
+        // True when the snapshot could not read the stored value: this value failed, or the snapshot read no value of
+        // the driver state (RecoverySnapshot.Unreadable).
         public static bool Unreadable(RecoverySnapshot s) { return s.Unreadable(ValueName); }
 
         // The line under the check box: the value that is stored now.
         public static string StateText(RecoverySnapshot s)
         {
+            if (s.StoreUnreadable()) return Strings.T("display.boot-logo.store-unreadable");
             if (Unreadable(s)) return Strings.T("display.boot-logo.unreadable");
             return Strings.T(On(s.P(ValueName)) ? "display.boot-logo.state-on" : "display.boot-logo.state-off");
         }

@@ -1320,6 +1320,7 @@ display.boot-logo.state-off|src|-|The start screen stays as Windows draws it.
 display.boot-logo.refuse.on-already|src|-|The picture is shown while Windows starts already.
 display.boot-logo.refuse.off-already|src|-|The picture is not shown while Windows starts already.
 display.boot-logo.unreadable|src|-|The stored setting cannot be read. The driver does not show the picture.
+display.boot-logo.store-unreadable|src|-|The stored setting cannot be read.
 display.boot-logo.refuse.unreadable|src|-|The stored setting cannot be read, so it is not changed.
 plan.line.boot-logo-on|src|-|The picture is drawn on the screen while Windows starts.
 plan.line.boot-logo-off|src|-|The start screen stays as Windows draws it.

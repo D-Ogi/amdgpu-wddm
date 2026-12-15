@@ -1303,6 +1303,7 @@ display.boot-logo.state-off|mt|225caa0e|Ekran startowy zostaje taki, jaki rysuje
 display.boot-logo.refuse.on-already|mt|bc05af2f|Obrazek jest już pokazywany podczas uruchamiania Windows.
 display.boot-logo.refuse.off-already|mt|7a148b33|Obrazek już nie jest pokazywany podczas uruchamiania Windows.
 display.boot-logo.unreadable|mt|f773d1fa|Nie można odczytać zapisanego ustawienia. Sterownik nie pokazuje obrazka.
+display.boot-logo.store-unreadable|mt|d945441d|Nie można odczytać zapisanego ustawienia.
 display.boot-logo.refuse.unreadable|mt|d6227d77|Nie można odczytać zapisanego ustawienia, więc nie zostanie zmienione.
 plan.line.boot-logo-on|mt|a13a3df6|Obrazek jest rysowany na ekranie podczas uruchamiania Windows.
 plan.line.boot-logo-off|mt|225caa0e|Ekran startowy zostaje taki, jaki rysuje go Windows.

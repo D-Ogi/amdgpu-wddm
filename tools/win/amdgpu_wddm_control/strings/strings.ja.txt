@@ -1301,6 +1301,7 @@ display.boot-logo.state-off|mt|225caa0e|起動画面は Windows が描画する�
 display.boot-logo.refuse.on-already|mt|bc05af2f|画像はすでに Windows の起動中に表示されています。
 display.boot-logo.refuse.off-already|mt|7a148b33|画像はすでに Windows の起動中に表示されていません。
 display.boot-logo.unreadable|mt|f773d1fa|保存されている設定を読み取れません。ドライバーは画像を表示しません。
+display.boot-logo.store-unreadable|mt|d945441d|保存されている設定を読み取れません。
 display.boot-logo.refuse.unreadable|mt|d6227d77|保存されている設定を読み取れないため、変更しません。
 plan.line.boot-logo-on|mt|a13a3df6|Windows の起動中に画面へ画像を描画します。
 plan.line.boot-logo-off|mt|225caa0e|起動画面は Windows が描画するままになります。

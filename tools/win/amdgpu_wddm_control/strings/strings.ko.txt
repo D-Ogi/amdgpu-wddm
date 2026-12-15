@@ -1301,6 +1301,7 @@ display.boot-logo.state-off|mt|225caa0e|시작 화면은 Windows가 그리는 �
 display.boot-logo.refuse.on-already|mt|bc05af2f|그림이 이미 Windows 시작 중에 표시됩니다.
 display.boot-logo.refuse.off-already|mt|7a148b33|그림이 이미 Windows 시작 중에 표시되지 않습니다.
 display.boot-logo.unreadable|mt|f773d1fa|저장된 설정을 읽을 수 없습니다. 드라이버는 그림을 표시하지 않습니다.
+display.boot-logo.store-unreadable|mt|d945441d|저장된 설정을 읽을 수 없습니다.
 display.boot-logo.refuse.unreadable|mt|d6227d77|저장된 설정을 읽을 수 없으므로 변경하지 않습니다.
 plan.line.boot-logo-on|mt|a13a3df6|Windows가 시작하는 동안 화면에 그림을 그립니다.
 plan.line.boot-logo-off|mt|225caa0e|시작 화면은 Windows가 그리는 그대로 유지됩니다.

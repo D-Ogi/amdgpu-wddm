@@ -1,6 +1,7 @@
 // Host tests of the picture on the start screen (src/BootLogoSetting.cs): the rule by which the driver reads the
 // value (driver/kmd/display.c) and the state catalog, the line under the check box, a value that the snapshot could
-// not read, the one write of each action, the refusals, the plain sentence of a write, and the texts in every language.
+// not read, a snapshot that read no value of the driver state, the one write of each action, the refusals, the plain
+// sentence of a write, and the texts in every language.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -54,6 +55,41 @@ static partial class UnitTests
         var old = LogoSnapshot(null); old.UnreadableValues = null;
         Check(!BootLogoSetting.Unreadable(old), "a recorded snapshot without the list reads as readable");
 
+        // ---- a snapshot that read no value of the driver state ------------------------------------------------------
+        // Three shapes: the probe failed before the driver state (WindowReading.Read), the store could not be opened,
+        // and the store opened but could not be listed (RecoveryProbe.Read). The KMD can still read the value then, so
+        // the line says only that the setting cannot be read, and both actions are refused.
+        var probeFailed = new RecoverySnapshot { DriverError = "unreadable", ReadFailed = true };
+        var notOpened = new RecoverySnapshot { UnreadableValues = new List<string> { RecoverySnapshot.StoreUnreadableMarker }, ReadFailed = true };
+        var notListed = LogoSnapshot(null); notListed.UnreadableValues.Add(RecoverySnapshot.StoreUnreadableMarker); notListed.ReadFailed = true;
+        var storeShapes = new[] { Tuple.Create("the probe failed", probeFailed), Tuple.Create("the store could not be opened", notOpened),
+            Tuple.Create("the store could not be listed", notListed) };
+        foreach (var t in storeShapes)
+        {
+            var s = t.Item2;
+            Check(s.StoreUnreadable() && BootLogoSetting.Unreadable(s), t.Item1 + ": the value is unreadable, not absent");
+            Equal(Strings.T("display.boot-logo.store-unreadable"), BootLogoSetting.StateText(s), t.Item1 + ": the line says only that the setting cannot be read");
+            foreach (var a in BootLogoSetting.Actions)
+            {
+                var p = new ActionPlan { Action = a };
+                Check(BootLogoSetting.Fill(a, s, p) != null && p.Writes.Count == 0 && p.PlainRefusal == Strings.T("display.boot-logo.refuse.unreadable"),
+                    t.Item1 + ": " + a + " is refused, and the refusal says why");
+            }
+        }
+        foreach (var a in BootLogoSetting.Actions)
+        {
+            var p = Recovery.Plan(a, notListed);
+            Check(p.Refused && p.Writes.Count == 0 && PlainPlan.Refusal(p) == Strings.T("display.boot-logo.refuse.unreadable"), "the store could not be listed: the plan of " + a + " is refused");
+        }
+        Check(!LogoSnapshot(null, true).StoreUnreadable(), "a failed read of this value alone is not a failed read of the store");
+        Check(!new RecoverySnapshot { UnreadableValues = new List<string>() }.StoreUnreadable(), "a computer without the driver is not a failed read");
+        var probe = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\RecoveryActions.cs")), @"//[^\n]*", "");
+        Check(probe.Contains("s.UnreadableValues.Add(RecoverySnapshot.StoreUnreadableMarker); s.ReadFailed = true;"),
+            "the probe marks a store that it cannot open or list with the marker line");
+        var reading = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\WindowReading.cs")), @"//[^\n]*", "");
+        Check(reading.Contains("r.Snapshot = new RecoverySnapshot { DriverError = \"unreadable\", ReadFailed = true };"),
+            "the window's failed probe has the shape that this test reads");
+
         // ---- the line under the check box ------------------------------------------------------------------------
         Equal(Strings.T("display.boot-logo.state-on"), BootLogoSetting.StateText(LogoSnapshot(null)), "nothing stored: on");
         Equal(Strings.T("display.boot-logo.state-on"), BootLogoSetting.StateText(LogoSnapshot(1)), "a stored 1: on");
@@ -98,10 +134,12 @@ static partial class UnitTests
         var card = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\MainForm.Display.cs")), @"//[^\n]*", "");
         Check(card.Contains("BootLogoSetting.Unreadable(_snap)") && card.Contains("BootLogoSetting.StateText(_snap)"),
             "the card shows the line of the setting and knows a value that cannot be read");
+        Check(Regex.IsMatch(card, @"bool on = !unreadable && BootLogoSetting\.On\(") && card.Contains("box.Checked = on;") && card.Contains("box.Enabled = !unreadable;"),
+            "a value that cannot be read leaves the box unchecked and disabled");
 
         // ---- the window's texts in every language name no internals ---------------------------------------------
         var ids = new[] { "display.boot-logo.title", "display.boot-logo", "display.boot-logo.help", "display.boot-logo.state-on", "display.boot-logo.state-off",
-            "display.boot-logo.unreadable", "display.boot-logo.refuse.on-already", "display.boot-logo.refuse.off-already", "display.boot-logo.refuse.unreadable",
+            "display.boot-logo.unreadable", "display.boot-logo.store-unreadable", "display.boot-logo.refuse.on-already", "display.boot-logo.refuse.off-already", "display.boot-logo.refuse.unreadable",
             "plan.line.boot-logo-on", "plan.line.boot-logo-off" };
         // Strings.In falls back to English and shows an unknown id as [id], so the tables are asked directly.
         foreach (var lang in Strings.Languages)

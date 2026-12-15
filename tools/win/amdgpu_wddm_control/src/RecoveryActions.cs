@@ -78,7 +78,7 @@ namespace AmdgpuWddmControl
                     }
                 }
             }
-            catch (Exception) { s.UnreadableValues.Add("(the driver's settings key cannot be read)"); s.ReadFailed = true; }
+            catch (Exception) { s.UnreadableValues.Add(RecoverySnapshot.StoreUnreadableMarker); s.ReadFailed = true; }
             // The driver's own switches (DriverFeatures.cs): what this start wrote under Features. A failed read
             // leaves them out, which hides the switches; it is not a failure of the snapshot.
             try
