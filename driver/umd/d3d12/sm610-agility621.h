@@ -13,12 +13,16 @@
 //   - GetCaps 0x450 (1104): Variable GroupShared limits, 12 B, min DDI 0122.
 //   - GetCaps 0x452 (1106): Shader DebugBreak support, 12 B, min DDI 0122.
 //   - GetCaps 0x454 (1108): UAV of Depth/Stencil support, 8 B, min DDI 0122.
-//   - GetCaps 0x456 (1110): Linear Algebra tier, 4 B, min DDI 0115 (runtime zeroes unless SM 6.10 is reported).
-//   - Linear Algebra _0115_2+ extended caps (table 29 / 0x1d, 16 B):
-//       0x457 (1111, 48 B ver 3..4 / 40 B ver >= 5), 0x45a (1114, 16 B header), 0x45b (1115, 24 B).
+//   - GetCaps 0x456 (1110): Linear Algebra tier, 4 B, min DDI 0115. The core leaves the tier at zero after a failed
+//     query and clamps an answer above 0x10 to 0x10 (the 0x456 row of the section).
+//   - Linear Algebra _0115_2+ extended caps (table 29 / 0x1d, two function slots):
+//       0x457 (1111, 48 B ver 3..4 / 40 B ver >= 5), 0x45a (1114, header of two UINTs and an entry pointer),
+//       0x45b (1115, 24 B).
 //
 // When compiled against Agility SDK 1.621+ d3d12.h (D3D12_SDK_VERSION >= 621), the static_assert block at the end
-// verifies every enum value, flag bit, struct size, and field offset directly against Microsoft's header.
+// compares the API values and the five public payloads with Microsoft's header. The caps IDs, the DDI floors, the
+// release value 0x000600A5 and the 24 B query forms payload have no public declaration to compare with: their
+// source is the section of INTEGRATION.md named above.
 #pragma once
 #include <windows.h>
 #include <d3d12.h>
@@ -68,13 +72,12 @@ inline constexpr uint32_t kCapsLinearAlgebraSupportMinDdi = 115u;
 
 // Linear Algebra _0115_2+ extended feature, table, and caps IDs.
 inline constexpr UINT kLinearAlgebraFeatureId = 15u;                        // D3D12DDI_FEATURE_0115_LINEAR_ALGEBRA
-inline constexpr UINT kLinearAlgebraTableType = 29u;                        // 0x1d, 16 B
+inline constexpr UINT kLinearAlgebraTableType = 29u;                        // 0x1d, two function slots
 inline constexpr UINT kCapsLinearAlgebraMatrixOperationSupport = 0x457u;    // 1111, 48 B (ver 3..4) / 40 B (ver >= 5)
-inline constexpr UINT kCapsLinearAlgebraOperationEnumeration = 0x45au;      // 1114, 16 B header
+inline constexpr UINT kCapsLinearAlgebraOperationEnumeration = 0x45au;      // 1114, header of 16 B (x64) / 12 B (x86)
 inline constexpr UINT kCapsLinearAlgebraQueryForms = 0x45bu;                // 1115, 24 B
 inline constexpr size_t kLinearAlgebraMatrixOpSizeV3 = 48u;
 inline constexpr size_t kLinearAlgebraMatrixOpSizeV5 = 40u;
-inline constexpr size_t kLinearAlgebraOperationEnumHeaderSize = 16u;
 
 // ---- Baseline D3D12 Variable GroupShared memory minimum limits (bytes) ---------------------------------------------
 inline constexpr UINT kMinGroupSharedBytesCS = 32768u;        // D3D12_CS_TGSM_BYTES_MINIMUM_SUPPORT
@@ -89,8 +92,8 @@ inline constexpr UINT kLinearAlgebraTier1_0 = 0x10u;          // D3D12_LINEAR_AL
 // The four bit values below are the API values of retail d3d12.h, and the static_assert block compares them with it.
 // That the DDI carries the same four values is an assumption, not a read value. D3D12Core 1.621 asks a driver for its
 // DebugBreak support with GetCaps 0x452, but the read of that core did not find the place where the runtime puts the
-// API flags of a pipeline state or of a state object into the DDI argument. The argument structure is still
-// D3D12DDIARG_CREATE_PIPELINE_STATE_0119 in 1.621, so nothing of the pipeline state argument changed for it.
+// API flags of a pipeline state or of a state object into the DDI argument. The argument of
+// CDevice::VersionedCreatePipelineState keeps its D3D12DDIARG_CREATE_PIPELINE_STATE_0119 type in 1.621.
 // 0x20 is D3D12_PIPELINE_STATE_FLAG_DEBUG_BREAK_ALWAYS_BREAK.
 inline constexpr UINT kPipelineFlagDebugBreakAlwaysBreak = 0x20u;
 inline constexpr UINT kPipelineFlagDebugBreakForceNop = 0x40u;        // D3D12_PIPELINE_STATE_FLAG_DEBUG_BREAK_FORCE_NOP
@@ -145,11 +148,27 @@ struct LinearAlgebraQueryFormsData {
     UINT Reserved[6];
 };
 
+// Cap 0x45a (1114): the header of the Linear Algebra _0115_2+ operation enumeration. It is the one payload of this
+// file that holds a pointer, so its size follows the architecture: 16 bytes on x64 and 12 bytes on x86. A constant
+// of 16 would be wrong for the 32-bit build, so the size comes from the structure itself.
+struct LinearAlgebraOperationEnumerationHeader {
+    UINT OperationType;
+    UINT NumEntries;
+    void* pEntries;
+};
+
+inline constexpr size_t kLinearAlgebraOperationEnumHeaderSize = sizeof(LinearAlgebraOperationEnumerationHeader);
+
 static_assert(sizeof(VariableGroupSharedLimitsData) == 12u, "0x450 (1104) VariableGroupSharedLimitsData is 12 bytes");
 static_assert(sizeof(DebugBreakData) == 12u, "0x452 (1106) DebugBreakData is 12 bytes");
 static_assert(sizeof(UavOfDepthStencilData) == 8u, "0x454 (1108) UavOfDepthStencilData is 8 bytes");
 static_assert(sizeof(LinearAlgebraSupportData) == 4u, "0x456 (1110) LinearAlgebraSupportData is 4 bytes");
 static_assert(sizeof(LinearAlgebraQueryFormsData) == 24u, "0x45b (1115) LinearAlgebraQueryFormsData is 24 bytes");
+static_assert(offsetof(LinearAlgebraOperationEnumerationHeader, NumEntries) == 4u &&
+                  offsetof(LinearAlgebraOperationEnumerationHeader, pEntries) == 8u,
+              "0x45a (1114) enumeration header: two UINTs, then the entry pointer");
+static_assert(kLinearAlgebraOperationEnumHeaderSize == (sizeof(void*) == 8u ? 16u : 12u),
+              "0x45a (1114) enumeration header is 16 bytes on x64 and 12 bytes on x86");
 
 static_assert(std::is_trivially_copyable_v<VariableGroupSharedLimitsData> &&
                   std::is_trivially_copyable_v<DebugBreakData> &&
@@ -218,6 +237,17 @@ static_assert(sizeof(LinearAlgebraSupportData) == sizeof(D3D12_FEATURE_DATA_LINE
                   offsetof(LinearAlgebraSupportData, LinearAlgebraTier) ==
                       offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT, LinearAlgebraTier),
               "LinearAlgebraSupportData layout matches Agility 1.621 d3d12.h");
+// The public payload of feature 80 gives the size of the enumeration header for the architecture of the build: its
+// third member is a union of entry pointers, where ours is one void pointer.
+static_assert(sizeof(LinearAlgebraOperationEnumerationHeader) ==
+                      sizeof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_OPERATION_ENUMERATION) &&
+                  offsetof(LinearAlgebraOperationEnumerationHeader, OperationType) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_OPERATION_ENUMERATION, OperationType) &&
+                  offsetof(LinearAlgebraOperationEnumerationHeader, NumEntries) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_OPERATION_ENUMERATION, NumEntries) &&
+                  offsetof(LinearAlgebraOperationEnumerationHeader, pEntries) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_OPERATION_ENUMERATION, MatrixConstruction),
+              "LinearAlgebraOperationEnumerationHeader layout matches Agility 1.621 d3d12.h");
 #endif
 
 } // namespace native12::sm610

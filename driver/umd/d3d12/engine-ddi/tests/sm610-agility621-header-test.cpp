@@ -29,6 +29,15 @@ static_assert(sizeof(native12::sm610::UavOfDepthStencilData) == 8u, "0x454 paylo
 static_assert(sizeof(native12::sm610::LinearAlgebraSupportData) == 4u, "0x456 payload size");
 static_assert(sizeof(native12::sm610::LinearAlgebraQueryFormsData) == 24u, "0x45b payload size");
 
+// The 0x45a (1114) enumeration header holds the pointer to the entry array, so its size follows the architecture:
+// 16 bytes on x64 and 12 bytes on x86. This test compiles for the architecture of the build, so a constant of 16
+// fails the 32-bit build here.
+static_assert(sizeof(native12::sm610::LinearAlgebraOperationEnumerationHeader) ==
+                  native12::sm610::kLinearAlgebraOperationEnumHeaderSize,
+              "0x45a header size constant must be sizeof of the header structure");
+static_assert(native12::sm610::kLinearAlgebraOperationEnumHeaderSize == (sizeof(void*) == 8u ? 16u : 12u),
+              "0x45a header is 16 bytes on x64 and 12 bytes on x86");
+
 // DebugBreak flag mapping helpers.
 static_assert(!native12::sm610::debug_break_flags_conflict(
                   native12::sm610::kPipelineFlagDebugBreakAlwaysBreak, native12::sm610::kPipelineFlagDebugBreakMask) &&
@@ -46,7 +55,8 @@ static_assert(native12::sm610::state_object_debug_break_to_pipeline(
 
 int main() {
     std::printf("PASSED: sm610-agility621.h values and layouts checked against Agility 1.621 d3d12.h, kDdiMax==122, "
-                "and DDI build 0119 present in d3d12umddi.h (%u-bit)\n",
-                static_cast<unsigned>(sizeof(void*) * 8));
+                "and DDI build 0119 present in d3d12umddi.h (%u-bit, 0x45a header %u B)\n",
+                static_cast<unsigned>(sizeof(void*) * 8),
+                static_cast<unsigned>(native12::sm610::kLinearAlgebraOperationEnumHeaderSize));
     return 0;
 }
