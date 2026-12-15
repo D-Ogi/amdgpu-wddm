@@ -4206,7 +4206,7 @@
       {
        "name": "pfnCalcPrivateRootSignatureSize",
        "function": "calc_root_signature",
-       "source": "driver/umd/d3d12/engine-ddi/root-signature.cpp:136",
+       "source": "driver/umd/d3d12/engine-ddi/root-signature.cpp:207",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4218,7 +4218,7 @@
       {
        "name": "pfnCreateRootSignature",
        "function": "create_root_signature",
-       "source": "driver/umd/d3d12/engine-ddi/root-signature.cpp:140",
+       "source": "driver/umd/d3d12/engine-ddi/root-signature.cpp:211",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -4231,7 +4231,7 @@
       {
        "name": "pfnDestroyRootSignature",
        "function": "destroy_root_signature",
-       "source": "driver/umd/d3d12/engine-ddi/root-signature.cpp:193",
+       "source": "driver/umd/d3d12/engine-ddi/root-signature.cpp:270",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4412,7 +4412,7 @@
       {
        "name": "pfnCalcPrivateCommandSignatureSize",
        "function": "calc_command_signature",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:530",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:533",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4424,7 +4424,7 @@
       {
        "name": "pfnCreateCommandSignature",
        "function": "create_command_signature",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:545",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:548",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4436,7 +4436,7 @@
       {
        "name": "pfnDestroyCommandSignature",
        "function": "destroy_command_signature",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:618",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:621",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4750,7 +4750,7 @@
       {
        "name": "pfnEnumerateMetaCommands",
        "function": "enumerate_no_meta_commands",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:809",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:825",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -4764,7 +4764,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:849",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:865",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4776,7 +4776,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:849",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:865",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4788,7 +4788,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:849",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:865",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4800,7 +4800,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:849",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:865",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4812,7 +4812,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:849",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:865",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4858,7 +4858,7 @@
       {
        "name": "pfnGetRaytracingAccelerationStructurePrebuildInfo",
        "function": "get_prebuild_info",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:956",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:959",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5015,7 +5015,7 @@
       {
        "name": "pfnImplicitShaderCacheControl",
        "function": "implicit_shader_cache_control",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:831",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:847",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5553,7 +5553,7 @@
       {
        "name": "pfnResourceResolveSubresource",
        "function": "resolve_subresource",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:654",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:657",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5577,7 +5577,7 @@
       {
        "name": "pfnExecuteIndirect",
        "function": "execute_indirect",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:633",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:636",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5589,7 +5589,7 @@
       {
        "name": "pfnResourceBarrier",
        "function": "resource_barrier",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3996",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3993",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5603,7 +5603,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:908",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:924",
        "applicability": {
         "class": "applicable",
         "reason": "The DXGI Blt was ported to D3D12 command lists.",
@@ -5985,7 +5985,7 @@
       {
        "name": "pfnClearRootArguments",
        "function": "clear_root_arguments",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:425",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:428",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6033,7 +6033,7 @@
       {
        "name": "pfnResourceResolveSubresourceRegion",
        "function": "resolve_subresource_region",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:669",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:672",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -6046,7 +6046,7 @@
       {
        "name": "pfnSetProtectedResourceSession",
        "function": "set_protected_session",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:472",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:475",
        "done": false,
        "reason": "refuses every call",
        "applicability": {
@@ -6084,7 +6084,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:908",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:924",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -6096,7 +6096,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:908",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:924",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -6106,7 +6106,7 @@
       {
        "name": "pfnBuildRaytracingAccelerationStructure",
        "function": "build_acceleration_structure",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:969",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:972",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6118,7 +6118,7 @@
       {
        "name": "pfnEmitRaytracingAccelerationStructurePostbuildInfo",
        "function": "emit_postbuild_info",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1028",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1031",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6130,7 +6130,7 @@
       {
        "name": "pfnCopyRaytracingAccelerationStructure",
        "function": "copy_acceleration_structure",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1053",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1056",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -6143,7 +6143,7 @@
       {
        "name": "pfnSetPipelineState1",
        "function": "set_pipeline_state1",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1084",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1087",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6155,7 +6155,7 @@
       {
        "name": "pfnDispatchRays",
        "function": "dispatch_rays",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1102",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1105",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6167,7 +6167,7 @@
       {
        "name": "pfnRSSetShadingRate",
        "function": "rs_set_shading_rate",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:477",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:480",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6179,7 +6179,7 @@
       {
        "name": "pfnRSSetShadingRateImage",
        "function": "rs_set_shading_rate_image",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:492",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:495",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6191,7 +6191,7 @@
       {
        "name": "pfnDispatchMesh",
        "function": "dispatch_mesh",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1120",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1123",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6203,7 +6203,7 @@
       {
        "name": "pfnBarrier",
        "function": "barrier",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4558",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4555",
        "done": true,
        "reason": "forwards to barrier_of: does work",
        "applicability": {
@@ -6215,7 +6215,7 @@
       {
        "name": "pfnOmSetAlphaBlendFactor",
        "function": "om_set_alpha_blend_factor",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:469",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:472",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -6348,7 +6348,7 @@
       {
        "name": "pfnBeginRenderPass",
        "function": "begin_render_pass",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1288",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1291",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6360,7 +6360,7 @@
       {
        "name": "pfnEndRenderPass",
        "function": "end_render_pass",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1368",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1371",
        "done": true,
        "reason": "does work",
        "applicability": {
