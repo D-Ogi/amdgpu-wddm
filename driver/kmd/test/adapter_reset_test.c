@@ -1,5 +1,5 @@
 /* TDR recovery S1 host control: the pure decisions behind DxgkDdiResetFromTimeout and DxgkDdiRestartFromTimeout
- * (adapter_reset.h, docs/design/tdr-recovery-s1.md). The register reads, the fence reads and the wave kill touch
+ * (adapter_reset.h). The register reads, the fence reads and the wave kill touch
  * hardware and run on the lab behind AdapterRecoveryMode; this test fixes the switch, the idle witnesses (every
  * sample, every register, the SDMA0 pointers only while the paging ring is in use), the all-or-nothing begin of the
  * reset on every node, the fence advance of an adapter-wide reset, the window outcome at the restart, the record's

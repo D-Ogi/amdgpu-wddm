@@ -7,7 +7,7 @@ default), the module gate that keeps the DXGI route away from processes with an 
 d3d12.dll or d3d12core.dll, and the LB7A checks of the D3D12 shared-resource import. The test source
 (src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_wsi_route_test.c) is compiled with cl /W4 /WX on its own; no Mesa build
 and no GPU are involved. It runs twice: as is (every case must pass) and with --negative-control, which inverts every
-expectation and must fail every case. design: docs/design/vulkan-wsi-dxgi.md.
+expectation and must fail every case. design: docs/archive/design/vulkan-wsi-dxgi.md.
 
 Usage: radv-wsi-route-test.py --source SRC --output NEW_DIR
 """

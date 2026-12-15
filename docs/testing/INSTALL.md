@@ -85,7 +85,7 @@ If Microsoft Defender SmartScreen shows **Windows protected your PC**, select **
 
 - **Graphics cores: the driver uses 24 of the 40 compute units of the GPU** after a normal install. Switch between
   **Standard (24)** and **All (40)** in **Nagi Control App** on its Graphics page, or pass `install.cmd -CuMode 40` (or
-  `24`) from an administrator command prompt. Details: [CU mode design](../archive/design/cu-mode.md).
+  `24`) from an administrator command prompt. Details: [CU mode design](../design/cu-mode.md).
 
 ## Troubleshooting
 

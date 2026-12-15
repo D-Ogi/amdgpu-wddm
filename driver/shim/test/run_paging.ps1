@@ -1,4 +1,4 @@
-# Builds and runs the paging-node packet check (ADR 0008 stage D, docs/design/paging-node.md): does
+# Builds and runs the paging-node packet check (ADR 0008 stage D): does
 # bc250_sdma_paging.c write exactly what bc250_sdma_emit_copy_linear()/emit_fill() would for a
 # TRANSFER_VIRTUAL/FILL_VIRTUAL operation, and does the room check answer
 # BC250_SDMA_PAGING_INSUFFICIENT - writing nothing - when the buffer is too small. Host-side only:

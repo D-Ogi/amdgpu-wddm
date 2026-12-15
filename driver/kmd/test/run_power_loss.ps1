@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $Out | Out-Null
-# BD-188 D-2 (docs/design/power-loss.md). power_loss_test.c checks the pure rules of power_loss.h. The host cannot
+# BD-188 D-2. power_loss_test.c checks the pure rules of power_loss.h. The host cannot
 # compile wddm.c, ih.c, gfx.c or pnp.c, so five of their properties are read from the text (the pattern of run_adapter_reset.ps1). Each
 # negative control changes a copy of the text and must fail by a source check:
 #   -NoPowerLostRule        ResetEngine no longer refuses a job that the power took, so the kill and the queue reset

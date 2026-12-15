@@ -106,8 +106,8 @@ A ring that does not drain is refused, and the OS then resets the adapter (0x116
 The wave kill (`SQ_CMD`) names a VMID, not a ring. Thus it also ends the waves of that VMID on the gfx ring. One
 VMID is one page-table root, which is one process, and dxgkrnl removes that process's device after a TDR.
 
-A fault of node 2 closes node 2 only. Node 2 does not witness the start (wddm-start-confirmation.md), so a compute
-fault leaves the start health as it is.
+A fault of node 2 closes node 2 only. Node 2 does not witness the start (`GfxComputeClose` in `driver/kmd/gfx.c`),
+so a compute fault leaves the start health as it is.
 
 A CP privilege or decode fault carries a ring id. The driver decodes it as `gfx_v10_0_handle_priv_fault` does: ME 0
 is the gfx ring, and ME 1 and 2 are the MEC queues. A MEC fault closes node 2 when node 2 exists, otherwise node 0.

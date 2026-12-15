@@ -10,7 +10,7 @@ submission, synchronisation - and `bc250_umd_submit.h` is the shape it produces.
 **Status: the kernel reads the three blobs** (`driver/kmd/umd_blob.c`, nodes 0 and 2, host-tested).
 GFX work runs on node 0 and COMPUTE work on node 2 (`docs/design/compute-node.md`).
 The winsys that fills them is `driver/icd/mesa-wddm2-bc250.patch` (RADV's wddm2 winsys, not yet
-run on unit A). A busy gfx ring is waited out by bc250kmd 0.7.42; more than one IB is still
+run on unit A). A busy gfx ring is waited out by bc250kmd 0.7.42. More than one IB is still
 packed into one by that winsys, because the ring runs one.
 
 ## Scope: what a compute-only workload on GFX1013 actually touches
@@ -25,18 +25,17 @@ Narrowing this hard is what makes the surface tractable:
   (`evidence/linux/2026-09-21-E14-vulkan-compute-reference/cs/`). `bc250_umd_submit.h` sizes its
   IB array at 16 for headroom, not at the measured `max_submitted_ibs[GFX]` of 192.
 - **No video, no display, no sparse-heavy paths.** Every video IP answered `HW_IP_INFO` with a
-  zero word; there is no KMS to integrate with.
+  zero word. There is no KMS to integrate with.
 - Preemption and TMZ are both off (measured `ids_flags` = `0x11`, neither bit set), so
   `AMDGPU_IB_FLAG_PREEMPT` and `AMDGPU_IB_FLAGS_SECURE` never appear.
 - **Node 1 (SDMA0, the ADR 0013 copy/paging node) is not exposed as a queue family in M8.** ADR
   0013 point 3 wrote "the ICD exposes node 1 as its transfer queue family" before
-  `docs/design/paging-node.md` decided that node 1's hardware path carries only physical MC
+  the paging node design decided that node 1's hardware path carries only physical MC
   addresses and never reprograms a VMID - which means it cannot run a UMD-submitted, GPU-VA-
   addressed buffer at all today (`Bc250WddmSubmitCommandVirtual` explicitly excludes node 1 from
-  its hardware path; a context opened there would have every fence completed in software, silently,
-  without reaching the GPU). `docs/design/umd-contract-stage-d.md` section 1a has the full
-  reasoning and the recommendation: RADV uses the gfx ring only, which costs nothing RADV would
-  notice, since fact M50 already has it dropping compute queues and running everything on the gfx
+  its hardware path. A context opened there would have every fence completed in software, silently,
+  without reaching the GPU). The recommendation: RADV uses the gfx ring only, which costs nothing
+  RADV would notice, since fact M50 already has it dropping compute queues and running everything on the gfx
   ring on this chip. The caps blob's `submittable_node_mask` (version 3) says so in a form a winsys
   can check rather than assume: bit 1 (node 1) is clear until a VMID-addressed submit path for it
   exists. Bit 2 is set while node 2, the compute node, is open (`docs/design/compute-node.md`).
@@ -54,7 +53,7 @@ offers.
 | `ac_drm_device_initialize` (`winsys.c:231`) | open `/dev/dri/renderD128` | `OpenAdapterFromLuid` + `CreateDevice` | |
 | `ac_query_gpu_info` (`winsys.c:341-342`) | `INFO_DEV_INFO`, `INFO_HW_IP_INFO`, `INFO_FW_VERSION`, `INFO_MEMORY` | caps blob | **done**, see `README.md` |
 | `ac_drm_read_mm_registers` (`winsys.c:81`) | `INFO_READ_MMR_REG` | caps blob `tiling.gb_addr_config` | **done** - and see `README.md` point 3, this one is not a register read |
-| `ac_drm_query_heap_info` (`winsys.c:52,397`) | `INFO_MEMORY` | `QueryVideoMemoryInfo` | **not** the blob: RADV re-queries this live for `VK_EXT_memory_budget`. The blob's totals are fixed; the `heap_usage` / `max_allocation` fields move, and VidMm owns them on Windows |
+| `ac_drm_query_heap_info` (`winsys.c:52,397`) | `INFO_MEMORY` | `QueryVideoMemoryInfo` | **not** the blob: RADV re-queries this live for `VK_EXT_memory_budget`. The blob's totals are fixed. The `heap_usage` / `max_allocation` fields move, and VidMm owns them on Windows |
 | `ac_drm_query_info(TIMESTAMP)` (`winsys.c:40`) | `INFO_TIMESTAMP` | `DxgkDdiCalibrateGpuClock` | live GPU clock for `VK_EXT_calibrated_timestamps`, not a caps value |
 | `ac_drm_query_info` counters (`winsys.c:43,46,49`) | `INFO_NUM_BYTES_MOVED`, `_NUM_EVICTIONS`, `_NUM_VRAM_CPU_PAGE_FAULTS` | `QueryStatistics`, or an escape | live residency counters, reported through `VK_EXT_memory_budget` and RGP |
 | `ac_drm_query_info(GPUVM_FAULT)` (`winsys.c:91`) | `INFO_GPUVM_FAULT` | escape, after a TDR | returns addr/status/vmhub of the last VM fault for device-lost reporting. Needs the KMD to latch the fault, since dxgkrnl resets the engine before the UMD asks |
@@ -83,7 +82,7 @@ offers.
 | `ac_drm_bo_va_op_raw2` (`bo.c:65`) | `GEM_VA` with an out-fence | the paging queue's monitored fence | `raw2` takes a syncobj + timeline point and `bo.c:73` then waits on it - structurally the same as waiting on a WDDM paging fence |
 | PRT / sparse (`bo.c:173,237`) | `VA_OP_MAP` with `AMDGPU_VM_PAGE_PRT` | `ReserveGpuVirtualAddress` then `MapGpuVirtualAddress` with `hAllocation == 0`, `Protection.Zero = 1` | confirms m7 section 4.3's reading |
 
-**`ac_drm_va_range_alloc` issues no ioctl.** It is a user-space allocator inside libdrm/`ac_drm`;
+**`ac_drm_va_range_alloc` issues no ioctl.** It is a user-space allocator inside libdrm/`ac_drm`.
 RADV chooses every GPU virtual address itself and only then tells the kernel to map there. The
 address is baked into descriptors before the kernel has heard of it, so "VidMm picked a different
 address" is not a recoverable outcome - it is a corrupt descriptor set.
@@ -98,13 +97,13 @@ is the reason the allocation blob carries `requested_va` at all.
 Two consequences of section 3.2 that the winsys has to absorb, both of them ours to handle
 because RADV will not:
 
-- **Reserve wants 64 KB alignment and a 64 KB size multiple; Map wants only 4 KB** (`m7:734-735`).
+- **Reserve wants 64 KB alignment and a 64 KB size multiple. Map wants only 4 KB** (`m7:734-735`).
   RADV's allocator aligns to `vm_alignment` / `virt_alignment`, which is page-sized in the general
   case. So the windows we Reserve must be rounded out to 64 KB even when RADV's own range is not,
   and the winsys - not the KMD - has to own that rounding.
 - **`VirtualAddress` must be read back.** Learn promises only that the call fails when the address
   cannot be honoured, never that `VirtualAddress == BaseAddress` (`m7:749-751`). A winsys that
-  assumes the identity silently corrupts descriptors on the day the assumption breaks; one that
+  assumes the identity silently corrupts descriptors on the day the assumption breaks. One that
   compares and hard-fails turns it into a clean error. `BC250_UMD_A_EXACT_VA` should be read as
   "fail the call rather than relocate", not as "trust me".
 
@@ -114,13 +113,13 @@ Section 3.2 establishes (`m7:722-728`) that `D3DDDI_MAPGPUVIRTUALADDRESS.DriverP
 range. That is a per-PTE hook from the ICD to our page-table code, which is precisely what
 `AMDGPU_VM_PAGE_READABLE` / `WRITEABLE` / `EXECUTABLE` / `PRT` / `MTYPE_*` need and what the
 standard `D3DDDIGPUVIRTUALADDRESS_PROTECTION_TYPE` enum cannot express. `bc250_umd_alloc_private`
-carries `va_flags` as well, which is now redundant for the map path; it is kept for the
+carries `va_flags` as well, which is now redundant for the map path. It is kept for the
 create-time record of intent, but **the map path should use `DriverProtection`**, since it is
 per-range rather than per-allocation and survives `UpdateGpuVirtualAddress`.
 
 **The VA space is per process, not per device** (`m7:738-741`). amdgpu's is per `drm_file` / VM,
 so a process that opened two devices would get two independent VA spaces on Linux and one shared
-space on Windows. Irrelevant for a single-device compute job; it would matter for multi-GPU, and
+space on Windows. Irrelevant for a single-device compute job. It would matter for multi-GPU, and
 RADV's fixed heap layout is what would collide.
 
 ### Contexts
@@ -144,25 +143,25 @@ name a monitored fence - the GPU VA the IB itself writes and the value it writes
 (`D3DDDI_MONITORED_FENCE`, created through `CreateSynchronizationObject2`) - and the winsys reads
 it back with zero syscalls, as the Submission section below describes. The KMD separately keeps a
 small, fixed number of hardware fence-page slots per ring for its own bookkeeping
-(`BC250_PAGING_FENCE_SLOT`, `BC250_SUBMIT_FENCE_SLOT`, `docs/design/paging-node.md` section 5) -
-these are never named in any contract blob and a UMD has no business knowing they exist; they are
+(`BC250_PAGING_FENCE_SLOT`, `BC250_SUBMIT_FENCE_SLOT`) -
+these are never named in any contract blob and a UMD has no business knowing they exist. They are
 how the KMD polls hardware completion, not how a UMD waits for one.
 
 | RADV call | amdgpu ioctl | WDDM carrier | Notes |
 |---|---|---|---|
-| `ac_drm_cs_create_syncobj2` (`cs.c:1579`) | `SYNCOBJ_CREATE` | `CreateSynchronizationObject2`, type `D3DDDI_MONITORED_FENCE` | RADV passes `DRM_SYNCOBJ_CREATE_SIGNALED` for the per-ring queue syncobj; the WDDM equivalent is an initial fence value, not a flag |
+| `ac_drm_cs_create_syncobj2` (`cs.c:1579`) | `SYNCOBJ_CREATE` | `CreateSynchronizationObject2`, type `D3DDDI_MONITORED_FENCE` | RADV passes `DRM_SYNCOBJ_CREATE_SIGNALED` for the per-ring queue syncobj. The WDDM equivalent is an initial fence value, not a flag |
 | `ac_drm_cs_destroy_syncobj` (`cs.c:1565`) | `SYNCOBJ_DESTROY` | `DestroySynchronizationObject` | |
 | `ac_drm_cs_syncobj_timeline_wait` (`bo.c:73`) | `SYNCOBJ_TIMELINE_WAIT` | `WaitForSynchronizationObjectFromCpu` | comparison is `>=`, and `hAsyncEvent` is the only way to get a timeout (`m7:792-793`) |
-| `ac_drm_cs_syncobj_query2` (`cs.c:1198`) | `SYNCOBJ_QUERY` | read `FenceValueCPUVirtualAddress` | no syscall; the mapping is read-only by contract (`m7:774-775`) |
-| `ac_drm_cs_syncobj_transfer` (`cs.c:1223,1239`) | `SYNCOBJ_TRANSFER` | no equivalent | RADV uses it to move a point between timelines; on WDDM this has to become a CPU-side signal |
+| `ac_drm_cs_syncobj_query2` (`cs.c:1198`) | `SYNCOBJ_QUERY` | read `FenceValueCPUVirtualAddress` | no syscall. The mapping is read-only by contract (`m7:774-775`) |
+| `ac_drm_cs_syncobj_transfer` (`cs.c:1223,1239`) | `SYNCOBJ_TRANSFER` | no equivalent | RADV uses it to move a point between timelines. On WDDM this has to become a CPU-side signal |
 | `ac_drm_cs_syncobj_export_sync_file` (`cs.c:1173,1179,1190`) | `SYNCOBJ_EXPORT_SYNC_FILE` | `ShareObjects` | only for `VK_KHR_external_semaphore_win32`, not for compute |
 | `ac_drm_cs_syncobj_import_sync_file` (`cs.c:1210,1232`) | `SYNCOBJ_IMPORT_SYNC_FILE` | `OpenSyncObjectFromNtHandle2` | as above |
 
 `syncobj_transfer` is the only genuine gap. It has no WDDM primitive, and RADV uses it in
 `radv_amdgpu_cs_submit`'s semaphore plumbing rather than in an extension path, so it cannot simply
 be declared out of scope the way the sync-file pair can. The likely shape is a CPU wait on the
-source point followed by a `SignalSynchronizationObjectFromCpu` on the destination, which is
-correct but synchronous - worth measuring before assuming it is acceptable.
+source point followed by a `SignalSynchronizationObjectFromCpu` on the destination, which
+works but is synchronous - worth measuring before assuming it is acceptable.
 
 ### Submission
 
@@ -203,7 +202,7 @@ Three constraints on `bc250_umd_submit_private` that come from the WDDM side, no
   Anything genuinely bidirectional needs an escape, whose private data *is* in/out (`m7:797-798`).
 - **The size is capped by `DXGK_CONTEXTINFO`**, not by us: the call fails if the private data
   exceeds what the KMD requested at context creation (`m7:761`). `BC250_UMD_SUBMIT_SIZE_V1` is
-  576 bytes and the header asserts `<= 1024`; that ceiling is arbitrary today and must be
+  576 bytes and the header asserts `<= 1024`. That ceiling is arbitrary today and must be
   reconciled with whatever the KMD advertises.
 - **There is no `hContext` member** (`m7:756-757`). The target context is `BroadcastContext[0]`
   with `BroadcastContextCount = 1`, and `NumPrimaries = 0` for compute. The blob does not need a
@@ -237,29 +236,29 @@ Three constraints on `bc250_umd_submit_private` that come from the WDDM side, no
    reserve nothing, then walk the space.
 4. **userptr.** `ac_drm_create_bo_from_user_mem` wraps existing user pages in a BO. RADV uses it
    for `VK_EXT_external_memory_host`. There is no obvious WDDM equivalent for a render device.
-   Not needed for a first compute workload; needs an answer before that extension is claimed.
+   Not needed for a first compute workload. It needs an answer before that extension is claimed.
 5. **`vm_reserve_vmid` has no equivalent, and probably needs none.** RADV asks for a dedicated
-   VMID; on Windows VidMm owns VMID assignment entirely. The likely answer is that the request is
+   VMID. On Windows VidMm owns VMID assignment entirely. The likely answer is that the request is
    recorded and ignored, but "likely" is why this is a question.
 6. **GDS and OA.** `bo.c:590-592` can allocate from `AMDGPU_GEM_DOMAIN_GDS` and `_OA`. We
    measured a real GDS (64 KiB, `gws_per_compute_partition` 64, `oa_per_compute_partition` 16),
-   but WDDM segments do not naturally express them. Probably out of scope for compute; listed so
+   but WDDM segments do not naturally express them. Probably out of scope for compute. It is listed so
    it is not discovered late.
 7. **Implicit versus explicit sync.** `AMDGPU_GEM_CREATE_EXPLICIT_SYNC` (`bo.c:603`) opts a BO out
    of implicit fence tracking. WDDM has no implicit sync to opt out of, so the flag is
    meaningless - but confirming it is meaningless rather than assuming so is one read of the
    dma-resv path.
 8. **Validation.** `DxgkDdiSubmitCommandVirtual` is the only DDI permitted to reject malformed
-   private data - Learn contrasts it with `DxgkDdiSubmitCommand`, "where no error is allowed to be
-   returned due to the ability to validate the data in a prior `DxgkDdiRender` call" (`m7:915-919`).
+   private data - Learn contrasts it with `DxgkDdiSubmitCommand`, which may return no error, because a prior
+   `DxgkDdiRender` call can check the data (`m7:915-919`).
    We have no `DxgkDdiRender` and no UMD, so this is the only validation hook that exists.
    `bc250_umd_submit_private.size` is specified to be checked against `num_ibs` there. What else
-   must be validated - that every `ib[].va_start` is mapped, that `ip_type` matches the context -
+   must be checked - that every `ib[].va_start` is mapped, that `ip_type` matches the context -
    is undecided.
 9. **Address-space restore on every submit, which Linux never asks for.** The same Learn page
-   (`m7:920-921`): "The GPU might have previously worked with a different address space ... The
-   driver is responsible for making sure the correct address space is restored ahead of submitting
-   a particular DMA buffer." On Linux amdgpu's scheduler owns VMID allocation and VM switching, so
+   (`m7:920-921`) says that the GPU can have worked with a different address space before, and that
+   the driver must make sure that the right address space is restored before it submits a
+   particular DMA buffer. On Linux amdgpu's scheduler owns VMID allocation and VM switching, so
    nothing in the RADV winsys has an opinion about it and there is no field to map. On WDDM it is
    our obligation, discharged in `DxgkDdiSubmitCommandVirtual` before the ring write. Whether the
    KMD can infer the address space from the context handle alone, or whether the submit blob has
@@ -285,6 +284,6 @@ Five things to carry back:
   (`bo.c:213` passes `RADEON_FLAG_GL2_BYPASS` per BO), so a per-allocation field would not have
   been sufficient anyway.
 - **Open question O4 can be narrowed.** It was posed as "will VidMm honour
-  `BaseAddress` for every allocation". The RADV side shows the failure mode is not relocation but
+  `BaseAddress` for every allocation". On the RADV side, the failure mode is not relocation but
   allocation failure at a fixed heap base, which makes it a question about VidMm's own
   reservations rather than about pass-through fidelity, and answerable without any AMD hardware.

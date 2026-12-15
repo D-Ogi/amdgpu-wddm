@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * The write test of two free sectors (docs/design/p6-flash.md, the measurements on unit A). Pure code.
+ * The write test of two free sectors. Pure code.
  *
  * The test is the first write of a unit through the flash protocol. S is the sector that the load option names, and
  * N is the next sector. The test calls each function of the protocol, and after each call that can change a sector

@@ -46,8 +46,8 @@ namespace AmdgpuWddmControl
         public const uint Full = 1, Ready = 2, Visible = 4, Confirmed = 8, Quiet = 16, NoOutput = 32;
     }
 
-    // BC250_ESCAPE_CU_MODE (driver/kmd/cumode.c, docs/design/cu-mode.md): the CU mode of the start this describes.
-    // Applied=40 is a mode, not proof of 40 active cores: the count is ActiveCus.
+    // BC250_ESCAPE_CU_MODE (driver/kmd/cumode.c, docs/design/cu-mode.md): the CU mode of the start this
+    // describes. Applied=40 is a mode, not proof of 40 active cores: the count is ActiveCus.
     public sealed class CuModeState
     {
         public uint Version, Flags, Requested, Applied, Reason, ActiveCus, DisableMask, PciId;
@@ -60,7 +60,7 @@ namespace AmdgpuWddmControl
         public bool Has(uint flag) { return (Flags & flag) != 0; }
     }
 
-    // BC250_ESCAPE_HWMON (driver/kmd/hwmon.c, docs/design/fan.md): what the board's own hardware monitor says
+    // BC250_ESCAPE_HWMON (driver/kmd/hwmon.c, docs/archive/design/fan.md): what the board's own hardware monitor says
     // about the case fan. Read only, and only the chip's own numbers: the fan still follows the BIOS curve.
     // Reading means the reader is online AND the sample is fresh; everything else is "No reading", never a guess.
     public sealed class HwmonState
@@ -143,8 +143,8 @@ namespace AmdgpuWddmControl
         public bool Has(uint flag) { return (Flags & flag) != 0; }
     }
 
-    // BC250_ESCAPE_FAN (272 bytes, driver/kmd/fan.c, docs/design/fan.md Part B): who runs the case fan now, the curve
-    // in force, the choice stored for every start, and why the driver gave the fan back to the board last time.
+    // BC250_ESCAPE_FAN (272 bytes, driver/kmd/fan.c, docs/archive/design/fan.md Part B): who runs the case fan now, the
+    // curve in force, the choice stored for every start, and why the driver gave the fan back to the board last time.
     // State, Mode, Profile, Reason and Error are the enumerations of driver/shim/include/bc250_fan.h.
     public sealed class FanState
     {

@@ -183,7 +183,7 @@ struct AppDecision {
 //          sign-in: a lock without the curtain still shows LogonUI.exe, and a failed prompt fails that one request.
 //          LockApp.exe cannot write HKLM or HKCU, so for it the latch is best effort.
 // A gated image takes the application GPU UMD only on a start that DWM itself would take to the GPU, that the kernel
-// driver confirmed or that is the provisional first start of a boot (StartHealthOf), and whose fault latch is clear (docs/design/logon-gpu-route.md). Otherwise the CPU UMD with a
+// driver confirmed or that is the provisional first start of a boot (StartHealthOf), and whose fault latch is clear. Otherwise the CPU UMD with a
 // reason that names the gate. After the gates, the image follows the AppRouter policy like any other image.
 enum class ProtectedKind { None, Never, GatedLatchRequired, GatedLatchBestEffort };
 
@@ -213,7 +213,7 @@ inline bool DesktopAdmitsGpu(const Inputs &desktop, DesktopRecord record)
 
 // The start gate, from two values of the kernel driver's state that every process can read
 // (driver/kmd/guard.c): Parameters UnconfirmedStarts (incremented at every StartDevice, written 0 by the start
-// confirmation, docs/design/wddm-start-confirmation.md) and the volatile GuardBoot\Confirmed (1 after a durable
+// confirmation) and the volatile GuardBoot\Confirmed (1 after a durable
 // confirmation in this boot).
 //   Confirmed    0 unconfirmed starts and a confirmation in this boot.
 //   Provisional  1 unconfirmed start and no confirmation in this boot: the first start of a boot, after a start

@@ -701,7 +701,7 @@ Done:
     return status;
 }
 
-// BD-188 D-2 (docs/design/power-loss.md section 5): the witness proved a power loss, so the PSP knows no ring and no
+// BD-188 D-2: the witness proved a power loss, so the PSP knows no ring and no
 // TMR, and no firmware is loaded. The software takes the state of a successful retained unload, from which
 // PspSetPowerRetained(TRUE) loads the retained images again. Under GartLock, as the unload.
 void PspPowerLost(BC250_DEVICE* Device)

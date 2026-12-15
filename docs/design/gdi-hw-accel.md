@@ -44,8 +44,8 @@ what was not.
 
 Nothing of this has run on the lab. The host tests run the kernels' own source text on this
 processor, which proves the arithmetic and the addressing and says nothing about the instructions
-the compiler chose. The lab plan is
-[docs/testing/gdi-hw-accel-lab.md](../testing/gdi-hw-accel-lab.md).
+the compiler chose. The lab results of the plan are the facts
+[M926](../facts/kmd.md#m926) and [M927](../facts/kmd.md#m927).
 
 ## Two contract sentences that shape the design
 
@@ -794,7 +794,7 @@ producer the scope above does not cover:
 
 - `GdiRenderPeakCommandLength` records the largest `CommandLength` the field ever sends, so the
   bound becomes a measured number rather than a guess. Trial 3 of
-  [the lab plan](../testing/gdi-hw-accel-lab.md) reports it.
+  the lab plan reports it ([M926](../facts/kmd.md#m926)).
 - A call whose command buffer is larger than the bound is counted in `GdiRenderCapacityShort` and
   logged with its length and the capacity it got, and it raises `GdiCmdBytesWanted` for the GDI
   contexts created afterwards. What that can and cannot do is in "What happens above the bound": it
@@ -1028,7 +1028,7 @@ A segment that is cache coherent for correctness can still be slow for the proce
 So the condition is recorded here as an assumption with a measurement attached: the lab plan
 measures the processor's write rate into a CPU-visible GDI staging surface and compares it with a
 plain system-memory write of the same size
-([docs/testing/gdi-hw-accel-lab.md](../testing/gdi-hw-accel-lab.md), trial 5). The client of that
+(trial 5 of the lab plan, [M927](../facts/kmd.md#m927)). The client of that
 trial is [tools/win/gdi-cpuwrite](../../tools/win/gdi-cpuwrite/gdi-cpuwrite.c). It asks this driver
 for a type-2 surface through the LB7A private data, because no user-mode process can ask dxgkrnl for
 a standard GDI surface. The placement is therefore the same `WddmGdiAllocationPolicy` answer the
@@ -1063,7 +1063,7 @@ Three things stay where they are.
 
 The desktop present path does not change. A Blt present of the compositor still goes through
 `DxgkDdiPresent`, the BGP1 record and the GPU copy of
-[docs/design/gpu-dwm-interop-switches.md](gpu-dwm-interop-switches.md). GDI acceleration is a
+[driver/kmd/interop.c](../../driver/kmd/interop.c). GDI acceleration is a
 different interface with a different command buffer.
 
 Every GDI operation that the driver drops falls back to nothing. GDI has no second path once the

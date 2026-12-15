@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* BD-188 D-2: a retained way down that fails while the bus really takes the power (docs/design/power-loss.md).
+/* BD-188 D-2: a retained way down that fails while the bus really takes the power.
  * Pure decisions, no hardware access, so driver/kmd/test/power_loss_test.c checks them on the host.
  *
  * 1. Bc250PowerLossExpected: may a failed step of the way down go on in the forced form (power.c)? Only when the
@@ -33,8 +33,7 @@ static __inline int Bc250PowerLossExpected(unsigned target, unsigned action)
 
 /* The witness registers. */
 #define BC250_POWER_WITNESS_NONE            0u
-#define BC250_POWER_WITNESS_GC_SCRATCH_REG1 1u  /* GC mmSCRATCH_REG1: no driver step and no ring test writes it
-                                                 * (the producer check of docs/design/power-loss.md) */
+#define BC250_POWER_WITNESS_GC_SCRATCH_REG1 1u  /* GC mmSCRATCH_REG1: no driver step and no ring test writes it */
 
 /* The pattern: bits in both halves, not 0 (the power-on value) and not all ones (a read that the bus refused). */
 #define BC250_POWER_WITNESS_PATTERN 0x5AC3A53Cu
@@ -72,7 +71,7 @@ static __inline unsigned Bc250PowerWitnessVerdict(int armed, int readOk, unsigne
 
 /* ResetEngine: the head job of the node was on its ring when the power went (lostSeq, the newest ring sequence of
  * the node at the forced pause, 0 for none), so no wave or queue of the restored engine holds it. The wave kill and
- * the queue reset cannot recover it; the adapter reset can (docs/design/power-loss.md section 6). Sequences wrap,
+ * the queue reset cannot recover it; the adapter reset can. Sequences wrap,
  * so the comparison is a signed difference. */
 static __inline int Bc250HangPowerLost(int onRing, unsigned headSeq, unsigned lostSeq)
 {

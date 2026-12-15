@@ -822,7 +822,7 @@ tuner.note.curve-risk|mt|28bb65b2|Menos tensão deixa o chip gráfico mais frio 
 tuner.note.cpu-risk|mt|0e0c4e70|Esses números do processador vêm de placas de outras pessoas. Uma velocidade alta demais ou uma tensão baixa demais aparece como o computador travando. O aplicativo só reduz a tensão e a lê de volta depois de cada alteração.
 tuner.note.cores-risk|mt|9540b34f|Oito núcleos geram mais calor e consomem mais energia do que seis. Os outros dois núcleos foram testados em apenas uma placa.
 
-# ---- case fan control (docs/design/fan.md Part B) ----
+# ---- case fan control (docs/archive/design/fan.md Part B) ----
 perf.fan.title|mt|5c8d61f3|Ventoinha do gabinete
 perf.fan.intro|mt|a21739ad|A ventoinha do gabinete pode seguir a configuração da própria placa (BIOS) ou uma curva do driver. Sua escolha é salva e vale a cada inicialização.
 perf.fan.no-control|mt|fd9e9d33|Este driver não consegue controlar a ventoinha. A placa a controla pela configuração da BIOS.
@@ -924,7 +924,7 @@ tuner.cpu.settings.title|mt|74a883a0|Configurações
 tuner.cpu.choose|mt|53eca097|Novas configurações para testar
 tuner.cpu.choose.help|mt|f60a34ae|Só são oferecidos valores que o driver aceita. O teste muda apenas os valores que você alterou; os outros ficam como estão.
 
-# ---- the case fan card: chart, modes, rules and the short test (docs/design/fan.md) ----
+# ---- the case fan card: chart, modes, rules and the short test (docs/archive/design/fan.md) ----
 perf.fan.apply.board|mt|00e4d22f|Devolver a ventoinha à placa
 perf.fan.undo|mt|3ce707f0|Voltar à configuração anterior
 perf.fan.mode.board|mt|7f4437f3|A placa gira a ventoinha pela curva da BIOS. O driver só lê a velocidade.
@@ -1308,7 +1308,7 @@ launch.starting|mt|ff3dab00|Iniciando. O aplicativo verifica este computador pri
 launch.slow|mt|653d44fd|A inicialização está demorando mais que o normal, porque o Windows está respondendo devagar. O aplicativo abre quando tiver as respostas. Você também pode fechar esta janela.
 launch.close|mt|7d9eb7ac|Fechar
 
-# ---- the picture on the start screen (BootLogoSetting.cs, docs/design/boot-logo.md) ----
+# ---- the picture on the start screen (BootLogoSetting.cs) ------------------------------
 display.boot-logo.title|mt|a6b69697|Tela de inicialização
 display.boot-logo|mt|a3ca25a1|Mostrar a imagem enquanto o Windows inicia
 display.boot-logo.help|mt|33890302|Enquanto o Windows inicia, a tela mostra um anel girando sobre fundo preto. Com esta opção ligada, o driver desenha a imagem da Nagi acima do anel, uma vez, e a imagem some assim que a área de trabalho aparece. Uma nova configuração vale depois que você reiniciar o Windows.
@@ -1346,7 +1346,7 @@ search.graphics.gdi|mt|1cea1d53|Aceleração por hardware do desenho clássico
 search.graphics.gdi.terms|mt|e9dfeb26|gdi|aceleração por hardware|aceleração|2d|clássico|desenho|texto|janelas|windows
 help.setting.compute|mt|9c34d158|Permite que jogos e aplicativos Vulkan façam cálculos em uma segunda fila de hardware do chip gráfico enquanto desenham, o que pode deixá-los mais rápidos. Vem ligado de fábrica. Desligue se um jogo Vulkan parar de responder ou mostrar imagens erradas; uma nova configuração vale depois que você reiniciar o Windows.
 help.setting.gdi|mt|57b5fd27|Permite que o chip gráfico faça o desenho clássico do Windows de muitos programas: as janelas, os textos e as imagens deles. O processador fica com menos trabalho. Vem ligado de fábrica. Desligue se as janelas ou o texto de um programa parecerem errados; uma nova configuração vale depois que você reiniciar o Windows.
-# ---- the hardware mouse pointer (HardwarePointerSetting.cs, docs/design/hardware-pointer.md) ----
+# ---- the hardware mouse pointer (HardwarePointerSetting.cs) -------------------------------------
 graphics.hw-pointer|mt|a49c1648|Ponteiro do mouse por hardware
 graphics.hw-pointer.help|mt|d0b780b8|O mecanismo de vídeo desenha o ponteiro do mouse, não o Windows. Vem ligado de fábrica. Desligue se o ponteiro piscar ou tiver cores erradas. Uma nova configuração vale depois que você reiniciar o Windows.
 graphics.hw-pointer.now.default|mt|7f1b617f|Configuração salva: ligado (o padrão).

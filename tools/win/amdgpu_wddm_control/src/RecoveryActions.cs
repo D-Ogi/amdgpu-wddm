@@ -1486,7 +1486,7 @@ namespace AmdgpuWddmControl
             return Done;
         }
 
-        // The fan card (docs/design/fan.md Part B). The request is stored by the driver (Store 1) and applied at its next
+        // The fan card (docs/archive/design/fan.md Part B). The request is stored by the driver (Store 1) and applied at its next
         // step, at most a second later; the reply already carries the choice in force and the stored one.
         static int RunFan(ActionPlan plan)
         {

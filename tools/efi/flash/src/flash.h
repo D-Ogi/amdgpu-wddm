@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * The firmware image of the BC-250 as the flash job of the stage reads it (docs/design/p6-flash.md).
+ * The firmware image of the BC-250 as the flash job of the stage reads it.
  *
  * The image is the 16 MiB of the SPI flash of the board. Four parts of it are named here:
  *

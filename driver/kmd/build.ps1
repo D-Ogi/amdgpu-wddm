@@ -70,7 +70,7 @@ if ((-not $ExportCommandsOnly) -and (Test-Path $obj)) { Remove-Item "$obj\*.obj"
 # E440D4D7..., a second build into it 4A294E0D..., a third 698169EC... The package build of the respin
 # removes its whole output directory first, which is why its driver reproduces; a caller that does not
 # would get a different hash from the same sources, and the reproducibility claim of
-# docs/design/reproducible-builds.md would be about the directory instead of the source.
+# docs/archive/design/reproducible-builds.md would be about the directory instead of the source.
 if (-not $ExportCommandsOnly) {
     Remove-Item "$obj\cl.pdb", "$obj\*.ilk", "$Out\bc250kmd.pdb", "$Out\bc250kmd.map" `
         -Force -ErrorAction SilentlyContinue

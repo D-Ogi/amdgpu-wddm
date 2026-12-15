@@ -352,7 +352,7 @@ namespace AmdgpuWddmControl
             Button clear = null;
             clear = Ui.Button(Strings.T("settings.recent.clear"), (s, e) =>
             {
-                // The lock may take up to 2 s (docs/design/recent-launches.md): off the UI thread.
+                // The lock may take up to 2 s: off the UI thread.
                 clear.Enabled = false;
                 clearResult.Text = "";
                 Crash.Background(Crash.ClearRecentGames, () =>

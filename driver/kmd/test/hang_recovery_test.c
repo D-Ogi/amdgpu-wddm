@@ -1,6 +1,6 @@
 /* M15.12 host control: the pure decisions behind DxgkDdiResetEngine's stage-1 soft recovery (hang_recovery.h).
  * The wave kill (SQ_CMD) and the bounded fence poll touch hardware and are exercised on the lab behind the
- * HangRecoveryMode switch (docs/design/hang-recovery.md); this test fixes the gate, the 0x119 fence-range guard
+ * HangRecoveryMode switch (docs/archive/design/hang-recovery.md); this test fixes the gate, the 0x119 fence-range guard
  * (including 32-bit fence wrap, and its lower bound read per node with node 0 and node 1 fence ids interleaved, the
  * defect of lab trial D), the VMID guard the VMID pool made necessary, the pre-kill verdict, the kill loop over a
  * model of the register path (the table that holds SQ_CMD, a refused kill never counted: the defect of lab trial

@@ -55,7 +55,7 @@
 //                                    and before Deny; the environment variable AMDGPU_WDDM_RENDER_ON_CPU wins over
 //                                    the application key, which wins over the global key. It adds to Deny, which
 //                                    keeps working as before; 0 never moves an application off the CPU UMD.
-//     ProtectedGpu        REG_DWORD  the logon images' GPU route (docs/design/logon-gpu-route.md). Absent or 1 = on:
+//     ProtectedGpu        REG_DWORD  the logon images' GPU route. Absent or 1 = on:
 //                                    LogonUI.exe, consent.exe, LockApp.exe and CredentialUIBroker.exe pass the
 //                                    gates below and then follow Mode, Allow, Deny and RenderOnCpu like any image.
 //                                    0 or any other value or kind = off: they stay on the CPU UMD (app-protected),

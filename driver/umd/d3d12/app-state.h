@@ -3,7 +3,7 @@
 // blob that a capture tool such as PIX reads from a device with GetApplicationSpecificDriverState and gives back to
 // the runtime at replay with SetApplicationSpecificDriverState. The runtime then hands it to the driver through
 // QueryAdapterInfoCb2 (D3DDDI_QUERYADAPTERTYPE_APPLICATIONSPECIFICDRIVERBLOB), and the replay device behaves as the
-// device of the captured application. Design: docs/design/app-specific-driver-state.md.
+// device of the captured application.
 //
 // The state of this driver is the profile that the device applies: the per-application settings of the control
 // application (app-settings-core.h, the values and their sources, with the image name they were read for) and the

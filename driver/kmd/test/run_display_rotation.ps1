@@ -1,5 +1,5 @@
 # Host test for driver\kmd\display_rotation.h: the path rotations the driver shows, the rotation support it states
-# and the rotated bugcheck copy (BD-247, docs/design/display-rotation.md). The test includes the production header,
+# and the rotated bugcheck copy (BD-247). The test includes the production header,
 # so there is nothing to extract.
 #
 #   pwsh driver\kmd\test\run_display_rotation.ps1

@@ -1,6 +1,6 @@
 # amdhip64.dll: layer 2 of the BC-250 HIP runtime
 
-Milestone M16, gate G5, route B. The design is [`docs/design/m16-hip-route-b.md`](../../../docs/archive/design/m16-hip-route-b.md),
+Milestone M16, gate G5, route B. The design is [`docs/design/m16-hip-route-b.md`](../../../docs/design/m16-hip-route-b.md),
 sections 4 and 5. This directory holds the HIP application binary interface: registration,
 launch, memory, streams, events, errors and device properties. It calls
 [`compute/hip/include/bc250hsa.h`](../include/bc250hsa.h) and nothing else of the submission

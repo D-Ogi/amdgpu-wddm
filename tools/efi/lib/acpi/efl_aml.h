@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * A name scan of one DSDT or SSDT, for the read-only report (docs/design/efi-core-unlock.md, "The report") and for
- * the ACPI repair (docs/design/efi-resident-stage.md). It is
+ * A name scan of one DSDT or SSDT, for the read-only report (docs/archive/design/efi-core-unlock.md, "The report") and
+ * for the ACPI repair (docs/design/efi-resident-stage.md). It is
  * not an AML interpreter: it executes nothing and resolves no reference. It follows the encodings of the ACPI
  * Specification 6.5 chapter 20 that open a named scope (Scope, Device, Processor, ThermalZone, PowerResource) and
  * the two that define a name (Name, Method), and it skips the data objects whose bytes could look like a name

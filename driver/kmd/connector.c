@@ -756,7 +756,7 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
     if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
         // BD-341: no firmware display, so no inherited pipe to keep, no timing to plan from and nothing on the wire.
         // The connector writes nothing and arms nothing: a sink found now could only be lit by a cold mode set, which
-        // this driver does not have yet (docs/design/wddm-startup.md, "Start without a firmware display"). The child
+        // this driver does not have yet. The child
         // reports a polled child with no monitor (ConnectorChildHpd, ConnectorChildConnected). The
         // HPD line is logged as it is, read only, as the evidence for that later stage.
         int sense=0;

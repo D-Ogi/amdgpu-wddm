@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * The core unlock as a module of the BC-250 stage (docs/design/efi-core-unlock.md, docs/design/efi-resident-stage.md).
- * It enables the two CPU cores that the BC-250 is sold without, and then resets the board. This file is the UEFI
- * binding only: it gives cu_run() its operations. The decision is cu_decide.c, the steps are cu_run.c, the message
- * is cu_smu.c over the driver's own transport and policy. The board identity comes from the core of the stage.
+ * The core unlock as a module of the BC-250 stage (docs/archive/design/efi-core-unlock.md,
+ * docs/design/efi-resident-stage.md). It enables the two CPU cores that the BC-250 is sold without, and then
+ * resets the board. This file is the UEFI binding only: it gives cu_run() its operations. The decision is cu_decide.c,
+ * the steps are cu_run.c, the message is cu_smu.c over the driver's own transport and policy. The board identity comes
+ * from the core of the stage.
  *
  * Nothing of this module stays in memory after its run.
  */

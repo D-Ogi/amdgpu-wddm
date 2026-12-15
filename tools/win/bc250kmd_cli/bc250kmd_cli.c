@@ -1054,10 +1054,10 @@ BC250_CONTROL_API LONG WINAPI Bc250Hwmon(BC250_ESCAPE_HWMON *data, ULONG bytes)
     return 0;
 }
 
-// The case fan control (BC250_ESCAPE_RUN_FAN, docs/design/fan.md Part B): READ for anybody, and BOARD, CURVE, FIXED
-// and RENEW for an administrator with the Generation of a READ of the same start. Every operation is adapter-owned
-// software state answered with NoAdapterSynchronization alone: a write leaves a request that the governor thread
-// applies at its next step, so no escape of this surface touches a port. A driver that does not know command 30
+// The case fan control (BC250_ESCAPE_RUN_FAN, docs/archive/design/fan.md Part B): READ for anybody, and BOARD, CURVE,
+// FIXED and RENEW for an administrator with the Generation of a READ of the same start. Every operation is
+// adapter-owned software state answered with NoAdapterSynchronization alone: a write leaves a request that the governor
+// thread applies at its next step, so no escape of this surface touches a port. A driver that does not know command 30
 // answers UNKNOWN_COMMAND, mapped to 0xC00000BB as for the other snapshots. A refused request returns its NtStatus,
 // and the reply's Error names the rule (enum bc250_fan_error) even then.
 BC250_CONTROL_API LONG WINAPI Bc250Fan(const BC250_FAN_REQUEST *request, BC250_ESCAPE_FAN *data, ULONG bytes)
@@ -1445,7 +1445,7 @@ BC250_CONTROL_API LONG WINAPI Bc250LogRead(ULONG from, BC250_ESCAPE_LOG *data, U
     return 0;
 }
 
-// ---- fan: the board's hardware monitor (BC250_ESCAPE_RUN_HWMON, docs/design/fan.md) ----------------------------
+// ---- fan: the board's hardware monitor (BC250_ESCAPE_RUN_HWMON, docs/archive/design/fan.md) --------------------
 //
 // One line per sample, in the same key=value shape the lab samplers already parse. The fan speed is the fastest
 // tachometer that turns, because the chip exposes five channels on this board and only one of them has a fan on
@@ -2237,8 +2237,8 @@ static int Ih(const WCHAR *opText)
            h.InterruptIsMessage ? "message (MSI)" : "line", h.InterruptVector, h.InterruptCount, h.LastMessageNumber);
     printf("ring         %s, %lu interrupts taken as ours, %lu DPCs, %lu vectors consumed, %lu overflows, rptr 0x%lX wptr 0x%lX\n",
            h.Active ? "ENABLED" : "off", h.OurInterrupts, h.DpcCount, h.EntryCount, h.OverflowCount, h.Rptr, h.Wptr);
-    printf("status       IH_STATUS: idle %s, input_idle %s, bif_interrupt_line %s (docs/design/vsync-interrupt-route.md:\n"
-           "             input_idle clear would mean some client has something pending at IH's own input; bif_interrupt_line\n"
+    printf("status       IH_STATUS: idle %s, input_idle %s, bif_interrupt_line %s\n"
+           "             (input_idle clear would mean some client has something pending at IH's own input; bif_interrupt_line\n"
            "             set would mean NBIO/BIF itself sees the host interrupt line asserted right now)\n",
            h.Idle ? "yes" : "no", h.InputIdle ? "yes" : "no", h.BifInterruptLine ? "SET" : "clear");
     for (unsigned long i = 0; i < h.KindCount && i < BC250_IH_MAX_KINDS; i++)
@@ -2399,7 +2399,7 @@ static int Dcn(void)
            d.Otg0HTotal, d.Otg0VTotal, d.Otg0HTotal + 1, d.Otg0VTotal + 1);
     printf("             vblank interrupt enable (GLOBAL_SYNC_STATUS bit 12) %s (no Linux reference for this bit alone)\n",
            d.Otg0VblankIntEnabled ? "on" : "off");
-    printf("             vblank event occurred (GLOBAL_SYNC_STATUS bit 14) %s (docs/design/vsync-interrupt-route.md: latches\n"
+    printf("             vblank event occurred (GLOBAL_SYNC_STATUS bit 14) %s (latches\n"
            "             regardless of the enable bit above - a lone way to tell \"never fires\" from \"fires, never arrives\")\n",
            d.Otg0VupdateEventOccurred ? "SET" : "clear");
     printf("             vupdate int_status (GLOBAL_SYNC_STATUS bit 15) %s (empirical, not read by amdgpu's own source:\n"
@@ -2930,7 +2930,7 @@ static int Log(const WCHAR *fromText, int summary)
     return 0;
 }
 
-// ---- journal: the paging journal (BC250_ESCAPE_GET_PAGING_JOURNAL, docs/design/paging-journal.md) ---------------
+// ---- journal: the paging journal (BC250_ESCAPE_GET_PAGING_JOURNAL) ----------------------------------------------
 //
 // "journal [from]" prints the driver's paging journal from record index `from` (default: the oldest record still
 // held), one line per record: index, driver time in seconds since boot (interrupt time), kind, page table
@@ -4191,7 +4191,7 @@ static int Dpm(int argc, WCHAR **argv)
     return 0;
 }
 
-// ---- interop: the GPU DWM interop switches (BC250_ESCAPE_RUN_INTEROP, docs/design/gpu-dwm-interop-switches.md) --
+// ---- interop: the GPU DWM interop switches (BC250_ESCAPE_RUN_INTEROP) -------------------------------------------
 //
 // One line of what the start decided: which switches were requested (EnableGpuPresentBlit "blit",
 // EnableCddDwmInterop "cdd"), which are effective, the reason, and whether the driver closed them itself after an
@@ -4396,7 +4396,7 @@ static void DpAudioPrintObserve(const BC250_ESCAPE_DPAUDIO *d)
     DpAudioCheck("CLK4_CLK2_CURRENT_CNT", DPA_OK(REFCLK_COUNT), DPA(REFCLK_COUNT), "5000..7000",
                  DPA(REFCLK_COUNT) >= 5000 && DPA(REFCLK_COUNT) <= 7000, detail);
     // Step 4's container ID, as the two ELD words hold it now. Linux DC's constant says that no container ID has
-    // reached the endpoint yet (docs/design/dp-audio.md, "The container ID").
+    // reached the endpoint yet.
     for (n = 0; n < 2; n++) {
         unsigned long low = n ? BC250_DPAUDIO_OBS_EP1_SINK_INFO2 : BC250_DPAUDIO_OBS_EP0_SINK_INFO2;
         unsigned long high = n ? BC250_DPAUDIO_OBS_EP1_SINK_INFO3 : BC250_DPAUDIO_OBS_EP0_SINK_INFO3;
@@ -4667,14 +4667,14 @@ int wmain(int argc, wchar_t **argv)
                         "       bc250kmd_cli dpm [count [interval ms]] | dpm confirm   (clock governor, docs/design/dpm.md)\n"
                         "       bc250kmd_cli dpm trace SECONDS [MS]   (the governor as CSV, default every 50 ms, BD-329)\n"
                         "       bc250kmd_cli dpm tune [<up> <target> <down> [hold ms] | reset] | dpm floor <MHz|off>\n"
-                        "       bc250kmd_cli fan [count [interval ms]]    (the board's hardware monitor, docs/design/fan.md)\n"
+                        "       bc250kmd_cli fan [count [interval ms]]    (the board's hardware monitor, docs/archive/design/fan.md)\n"
                         "       bc250kmd_cli fan auto [store] | fan curve [standard|quiet|performance] [store]\n"
                         "       bc250kmd_cli fan set <percent> <seconds> | fan renew <seconds>    (admin; the fan control)\n"
                         "       bc250kmd_cli dpm curve [set <mV>... | offset <mV> | preset mild|medium|deep | keep | cancel | reset]\n"
                         "       bc250kmd_cli cpu [readback | set [clock <MHz>] [uv <steps>] [temp <C>] [window <ms>] | keep | cancel | reset]\n"
                         "       bc250kmd_cli cpu cores 6|8 | cpu search [steps] | cpu step   (docs/design/tuner.md)\n"
-                        "       bc250kmd_cli interop                      (GPU DWM interop switches, docs/design/gpu-dwm-interop-switches.md)\n"
-                        "       bc250kmd_cli journal [from]               (the paging journal, docs/design/paging-journal.md)\n"
+                        "       bc250kmd_cli interop                      (GPU DWM interop switches)\n"
+                        "       bc250kmd_cli journal [from]               (the paging journal)\n"
                         "       bc250kmd_cli journal follow SECONDS [MS]  (one process printing new records every MS, default 1000)\n"
                         "       default hardware id: %ls\n", BC250_DEFAULT_HWID);
         return 2;

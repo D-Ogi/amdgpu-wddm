@@ -8,12 +8,11 @@
 //     EnableGpuSubmit  REG_DWORD  1 = GfxSubmitIb() may write the gfx ring (ADR 0008 stage C). Needs EnableGfx and a
 //                                 bring-up that reached stage 8, i.e. EnableIh as well. Default 0.
 //     EnableVmidPool   REG_DWORD  0 = every WDDM job at VMID 1, a job of another root waits for the ring to drain
-//                                 (0.7.213.1). Absent or 1 = a VMID per page-table root from a pool (vmid_pool.h,
-//                                 docs/design/gfx-submit-root-serialization.md). Default 1 from 0.7.214.1.
+//                                 (0.7.213.1). Absent or 1 = a VMID per page-table root from a pool (vmid_pool.h).
+//                                 Default 1 from 0.7.214.1.
 //     EnableRingVmFlush  REG_DWORD  Absent or 1 = a job's root write and invalidation are packets in front of its
-//                                 frame (option (b) of docs/design/gfx-submit-root-serialization.md), on the gfx
-//                                 ring's own invalidation engine. 0 = the MMIO flush ahead of the frame, byte for
-//                                 byte as 0.7.216.24: the rollback. Default 1 from train b31.
+//                                 frame, on the gfx ring's own invalidation engine. 0 = the MMIO flush ahead of the
+//                                 frame, byte for byte as 0.7.216.24: the rollback. Default 1 from train b31.
 //
 // One escape (BC250_ESCAPE_RUN_GFX), four operations:
 //   PLAN    set up (allocates memory and zeroes it, the GART table untouched; reads registers), run stages 1..LastStage against the real registers
@@ -127,7 +126,7 @@ static const struct { const char* Name; BC250_GFX_STAGE_FUNCTION Run; } g_Stages
 #define BC250_GFX_LAB_HANG_VALUE 0x51u
 #endif
 
-// ADR 0008 stage D (docs/design/paging-node.md): node 1, DXGK_ENGINE_TYPE_COPY on SDMA0, the paging node.
+// ADR 0008 stage D: node 1, DXGK_ENGINE_TYPE_COPY on SDMA0, the paging node.
 // Its own fence slot on the SDMA fence page (BC250_SDMA_FENCE_SLOTS = 16, bc250_sdma.h): 0/1 are the ring
 // tests', 2/3 are SdmaCopyEscape's and GfxFenceEscape's SDMA arm's - one past what the escapes use.
 #define BC250_PAGING_FENCE_SLOT 4u
@@ -147,7 +146,7 @@ typedef struct _BC250_GFX {
     BOOLEAN PagingCpuBootstrap;     // one-way close before first RUN, under GfxPagingLock
     BOOLEAN SetUp;                  // bc250_gfx_setup and bc250_sdma_setup have allocated
     BOOLEAN PowerSuspended;         // hardware halted, owners retained; under GartLock
-    // BD-188 D-2 (docs/design/power-loss.md), under GartLock: the retained halt failed (it set Failed and
+    // BD-188 D-2, under GartLock: the retained halt failed (it set Failed and
     // GpuStopUnconfirmed), and GfxPowerLost found jobs in flight that went with the power. Only the witness of a
     // power loss (GfxPowerLost) uses them: the first lets Failed go, the second lets the restore run with those jobs
     // in flight, for the adapter reset after D0 to retire.
@@ -189,7 +188,7 @@ typedef struct _BC250_GFX {
     // first, and IhStop() clears Active and drains the DPCs, so by the time TearDown() releases the fence page no
     // consumer of this field can still be running.
     struct amdgpu_device* SubmitAdev;
-    // The VMID pool (vmid_pool.h, docs/design/gfx-submit-root-serialization.md). Vmid.Root is the page directory
+    // The VMID pool (vmid_pool.h). Vmid.Root is the page directory
     // root each VMID was last given (the VmidRoot array of 0.7.213.1); the rest of Vmid says which job last ran at
     // each VMID and for whom. The MMIO invalidation still runs on every job. Index 0 is unused: VMID 0 is the GART
     // aperture and has no root of ours. Every change happens under GartLock; a change of Root, of a tenant field or
@@ -197,7 +196,7 @@ typedef struct _BC250_GFX {
     // and the FLUSH_TLB builder (GfxPagingLock, never GartLock) take to read them. Both resets of the table run
     // with GfxAccessClose done and GfxPagingLock held exclusively, so they need no VmidLock.
     BOOLEAN VmidPoolGate;           // EnableVmidPool, read once at GfxStart; absent = on
-    // Option (b) of docs/design/gfx-submit-root-serialization.md: the root change and the invalidation of a job
+    // The ring VM flush: the root change and the invalidation of a job
     // whose root differs from the VMID's current root go into the command stream instead of MMIO ahead of it.
     // Read once at GfxStart; 0 = the MMIO flush of 0.7.216.24, byte for byte (the rollback). The admission decision
     // (Bc250VmidAdmit) does not change with the gate: only how the root reaches the register.
@@ -236,7 +235,7 @@ typedef struct _BC250_GFX {
     struct bc250_mem SdmaCopyIb; // retained until retirement, including after a diagnostic timeout
     struct bc250_mem SdmaVaTables, SdmaVaData; // unpublished VMID2 control backing
 
-    // ---- ADR 0008 stage D: node 1, the paging node on SDMA0 (docs/design/paging-node.md) ----
+    // ---- ADR 0008 stage D: node 1, the paging node on SDMA0 ---------------------------------
     BOOLEAN PagingGate;                   // EnablePagingNode, read once at GfxStart
     // GfxEscape's RUN arm has captured PagingRing/PagingDevicePtr. Read with no lock by
     // GfxPagingBuild (PASSIVE_LEVEL, BuildPagingBuffer - under GfxPagingLock, this field's own
@@ -334,8 +333,8 @@ static int StageSdma(struct amdgpu_device* adev)
     if (result != 0) return result;
     gfx->SdmaFencePage = TRUE;
     // Sdma0RingLock, narrowly around the push, exactly as every other writer of the live SDMA0 ring takes it
-    // (the ring-test escape, GfxFenceEscape's SDMA arm, SdmaCopyEscape, GfxSubmitPaging) - docs/design/
-    // paging-node.md section 4 already claimed this stage took it and it did not (E24 run 001, "What run 001
+    // (the ring-test escape, GfxFenceEscape's SDMA arm, SdmaCopyEscape, GfxSubmitPaging) - the
+    // paging node design already claimed this stage took it and it did not (E24 run 001, "What run 001
     // hung on"). Node 1 cannot be ready this early in the same RUN (PagingReady is only ever set after stage 8,
     // below this stage in GfxEscape's loop), so nothing contends for it here today; taking it anyway is what
     // makes "every writer, no exceptions" true by construction instead of by an argument about call order that
@@ -852,7 +851,7 @@ static void GfxExecute(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* D
                 (void)DcnVsyncEnable(Device, TRUE);
                 GuardLog("gfx: hardware vsync re-armed after the interrupt sources");
             }
-            // ADR 0008 stage D (docs/design/paging-node.md section 4): the first RUN to reach stage 8 with the
+            // ADR 0008 stage D: the first RUN to reach stage 8 with the
             // gate open captures what GfxSubmitPaging needs at DISPATCH_LEVEL - a live ring pointer and the
             // engine state - the same place as ih.c's DpcAdev. Once, not
             // on every call: PagingReady stays set until the next TearDown, which clears it first of everything
@@ -1164,7 +1163,7 @@ void GfxRetireSignal(_Inout_ BC250_DEVICE* Device)
     KeSetEvent(&Device->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
 }
 
-// M15.12 stage 1 (docs/design/hang-recovery.md). Drain only: the WDDM reset transaction
+// M15.12 stage 1 (docs/archive/design/hang-recovery.md). Drain only: the WDDM reset transaction
 // reopens both gates together later. Called from DxgkDdiResetEngine at PASSIVE_LEVEL,
 // with WDDM submission admission frozen and active submitters drained, under HangRecoveryMode,
 // never on the normal path, after the caller has put a pending
@@ -1562,7 +1561,7 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
 //     take PagingSubmitSeq instead, and VidMm purges what the lost jobs were to move.
 //   - amdgpu uses its scheduler's lock. Here node 1 is closed (GfxPagingSubmitClose) before this runs, GartLock holds
 //     every other register sequence off, and Sdma0RingLock is taken around the ring-test push, as for every direct
-//     writer of the live SDMA0 ring (paging-node.md section 4).
+//     writer of the live SDMA0 ring.
 // SDMA1 is not touched: it carries no WDDM node.
 ULONG GfxPagingQueueReset(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Step, _Out_ ULONG* Micros)
 {
@@ -2719,8 +2718,8 @@ void GfxFenceEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FENCE* Da
     LARGE_INTEGER frequency, start;
     ULONG i, waited, vram, gtt, flags = Data->Interrupt == BC250_FENCE_MODE_INTERRUPT ? AMDGPU_FENCE_FLAG_INT : 0;
     BOOLEAN sdma = Data->Ring >= BC250_FENCE_RING_SDMA0;
-    // ADR 0008 stage D: SDMA0 specifically, not "any SDMA ring" - node 1 only ever touches instance 0
-    // (docs/design/paging-node.md section 4), so only this ring's escape traffic needs Sdma0RingLock.
+    // ADR 0008 stage D: SDMA0 specifically, not "any SDMA ring" - node 1 only ever touches instance 0,
+    // so only this ring's escape traffic needs Sdma0RingLock.
     BOOLEAN sdma0 = Data->Ring == BC250_FENCE_RING_SDMA0;
     BOOLEAN dispatch = Data->Interrupt == BC250_FENCE_MODE_DISPATCH;
     BOOLEAN compute = Data->Ring >= BC250_FENCE_RING_COMPUTE0 && Data->Ring < BC250_FENCE_RING_COMPUTE0 + 8;
@@ -3404,7 +3403,7 @@ Done:
 #endif /* AMDGPU_WDDM_LAB_FLAVOUR (SdmaPteStartupControl, SdmaVaStartupControl) */
 
 
-// ---- ADR 0008 stage D: node 1, the paging node on SDMA0 (docs/design/paging-node.md) ---------------------------
+// ---- ADR 0008 stage D: node 1, the paging node on SDMA0 --------------------------------------------------------
 //
 // PASSIVE_LEVEL builder emits into OS-owned per-buffer nonpaged private records.
 // DISPATCH_LEVEL submit validates those records, then copies selected words into
@@ -5373,7 +5372,7 @@ NTSTATUS GfxSetPowerRetained(_Inout_ BC250_DEVICE* Device, BOOLEAN Resume)
     return status;
 }
 
-// ---- BD-188 D-2: a way down that the power ended (docs/design/power-loss.md) --------------------------------------
+// ---- BD-188 D-2: a way down that the power ended ------------------------------------------------------------------
 
 C_ASSERT(BC250_GFX_POWER_WITNESS_SCRATCH_REG1 == BC250_POWER_WITNESS_GC_SCRATCH_REG1);
 
@@ -5497,7 +5496,7 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     // while the device runs would be a path nobody had decided to open.
     //   EnableGpuSubmit  REG_DWORD  1 = GfxSubmitIb may write the gfx ring. Needs EnableGfx and EnableIh (stage 8).
     gfx->SubmitGate = (GuardReadSetting(L"EnableGpuSubmit", 0) == 1);
-    // ADR 0008 stage D (docs/design/paging-node.md). Read once, like every other gate: node 1's existence for
+    // ADR 0008 stage D. Read once, like every other gate: node 1's existence for
     // this device start is decided here and nowhere else.
     //   EnablePagingNode  REG_DWORD  1 = node 1 (SDMA0, the paging node) exists in the table and may submit.
     //                                 Needs EnableGpuSubmit's own preconditions (EnableGfx, EnableIh at stage 8).
@@ -5512,9 +5511,8 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     //                              pool submit, the pool is VMID 1 alone.
     gfx->VmidPoolGate = (GuardReadSetting(L"EnableVmidPool", 1) != 0);
     //   EnableRingVmFlush  REG_DWORD  Absent or any value but 0 = the root write and the invalidation of a job are
-    //                                 packets in front of its frame (option (b) of
-    //                                 docs/design/gfx-submit-root-serialization.md). 0 = the MMIO flush of
-    //                                 0.7.216.24 ahead of the frame, byte for byte: the rollback. Independent of
+    //                                 packets in front of its frame. 0 = the MMIO flush of 0.7.216.24 ahead of the
+    //                                 frame, byte for byte: the rollback. Independent of
     //                                 EnableVmidPool; both on is the recommended pair and the default.
     gfx->RingVmFlushGate = (GuardReadSetting(L"EnableRingVmFlush", 1) != 0);
     // Node 2, the compute ring (docs/design/compute-node.md). EnableComputeQueue is the person's switch, in both

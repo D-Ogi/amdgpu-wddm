@@ -39,7 +39,7 @@ runtime without a descriptor the runtime rejects, so this client does not try. T
 class the stage-1 kill is for: live waves, which `SQ_CMD` `CMD=KILL` stops, after which the end-of-pipe
 fires and the fence retires. Whether the same kill drains `MEM_VIOL` waves that have already stopped on gfx1013 is
 an open question, and `docs/linux-session-wishlist.md` row L43 is how to settle it. A pass here is therefore not a claim
-about the reports' class - that limit is written down in `docs/design/hang-recovery.md`.
+about the reports' class - that limit is written down in `docs/archive/design/hang-recovery.md`.
 
 Nie wszystko złoto, co się świeci - not all that glitters is gold: a recovered device is not a recovered
 hang class.

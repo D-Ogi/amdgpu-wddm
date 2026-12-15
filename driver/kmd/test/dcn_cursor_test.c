@@ -1,4 +1,4 @@
-/* Host test for driver\kmd\dcn_cursor_shape.h (docs/design/hardware-pointer.md): the conversion of the three WDDM
+/* Host test for driver\kmd\dcn_cursor_shape.h: the conversion of the three WDDM
  * pointer formats into the DCN cursor surface, the hot spot rule, the placement with its negative clamp and its
  * edges, the destination offset, and the rotation, checked against display_rotation.h's pixel map. The test includes
  * the production headers, so there is nothing to extract. run_dcn_cursor.ps1 builds it, and with -Mutation all it

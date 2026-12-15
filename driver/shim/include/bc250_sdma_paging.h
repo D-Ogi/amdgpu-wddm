@@ -5,7 +5,7 @@
 #include "amdgpu.h"
 
 /*
- * ADR 0008 stage D / ADR 0013 (docs/design/paging-node.md section 4a): the portable half of
+ * ADR 0008 stage D / ADR 0013: the portable half of
  * BuildPagingBuffer's DXGK_OPERATION_VIRTUAL_TRANSFER/VIRTUAL_FILL packet building. Physical (MC)
  * addresses in, SDMA0 packets out - no DXGK type, no VidMmTranslate() and no hSystemContext lookup
  * in reach of this file, which is what makes it host-testable the way bc250_sdma_copy.c already is

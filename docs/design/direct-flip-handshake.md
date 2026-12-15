@@ -1,7 +1,7 @@
 # The DirectFlip handshake: a D3D11_1 front in the desktop router
 
 M15.14 asks that a fullscreen or borderless game is scanned out from its own swap-chain buffer, so that
-the compositor does not compose its frames. `docs/design/scanout-admission.md` holds the kernel side of
+the compositor does not compose its frames. `driver/kmd/scanout_admit.h` holds the kernel side of
 that: which allocation may be a scan-out candidate, and which address may reach HUBP0. This document
 holds the user-mode side, which is the part that was missing.
 
@@ -170,8 +170,9 @@ the swizzle can only be changed at every VSync interval, ensure that the *CheckD
 parameter does not have a value of **D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE**"
 (`ref/ddi-display/d3d10umddi.md:8833-8838`). This hardware latches the plane's pixel format, its
 red/blue crossbar and the flip address together at VUPDATE and at no other moment, so two rows of
-different `d3dddi` swizzle cannot answer an immediate question. `docs/design/scanout-admission.md`
-holds the format side of the same rule.
+different `d3dddi` swizzle cannot answer an immediate question. The header comment of
+`driver/contract/bc250_direct_flip.h` holds the format side of the same rule: a cross-format pair is admitted,
+except when `BC250_DIRECT_FLIP_CHECK_IMMEDIATE` is set.
 
 The rule assumes no display mode. The geometry of the `source-geometry` clause comes from the scan-out
 caps trailer, which the front reads again at every question. In `main`, `display.c` offers the POST mode
@@ -400,9 +401,10 @@ The rollback ladder, in order. Each rung assumes less than the one above it:
 - **10-bit and HDR.** The shared table has a `SCANOUT_PRIMARY` row for RGB10A2, but every user-mode reader
   admits it only with the trailer flag `BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT`, which no kernel driver sets
   yet: under the 8-bit desktop mode of the lab's Windows 11 23H2 dxgkrnl sent no flip of a 10-bit primary,
-  and a 10-bit chain that was admitted blanked the output twice a second (BD-224, `scanout-admission.md`).
-  The rule compares the
-  storage row, so it refuses a 10-bit pair honestly until a 10-bit mode is committed and measured.
+  and a 10-bit chain that was admitted blanked the output twice a second (BD-224,
+  `BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT` and `bc250_scanout_format_admitted` in
+  `driver/contract/bc250_scanout_caps.h`). The rule compares the storage row, so it refuses a 10-bit pair
+  honestly until a 10-bit mode is committed and measured.
 - **The interval bound.** `FlipInterval` is not declared. `FlipImmediateMmIo` is declared since BD-170
   (2026-10-14, `vidpn-flip.md` section 7.1), so a flip at present interval 0 is an MMIO flip with
   `Flags.FlipImmediate`. The driver programs it with the immediate flip type and does not wait for a vsync.

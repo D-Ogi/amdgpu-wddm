@@ -169,8 +169,8 @@ void DcnEscape(_In_ const BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_DCN* Data)
     // name here is this escape's own, to compare against the Linux reference's timing, not a claim about AMD's.
     Data->Otg0VblankIntEnabled = (syncStatus & OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK) ? 1 : 0;
     // Bit 14, VUPDATE_NO_LOCK_EVENT_OCCURRED: latched by hardware whether or not _INT_EN is set, so this is the
-    // one field that can tell "event never happens" and "event happens but never reaches the IH ring/MSI" apart
-    // (docs/design/vsync-interrupt-route.md). Same register as the enable bit above, no extra read.
+    // one field that can tell "event never happens" and "event happens but never reaches the IH ring/MSI" apart.
+    // Same register as the enable bit above, no extra read.
     Data->Otg0VupdateEventOccurred = (syncStatus & OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK) ? 1 : 0;
     // Bit 15, VUPDATE_NO_LOCK_INT_STATUS: not read by amdgpu's own source anywhere (irq_service_dcn20.c's generic
     // path only writes this register), so this is an empirical field - M92 vs M103 (docs/design/vsync-interrupt-
@@ -526,7 +526,7 @@ void DcnCaptureFirmwareFormat(_Inout_ BC250_DEVICE* Device)
     Device->DcnPlaneFormats = TRUE;
     // BD-407: the 64-bit plan class of this start, from the same row. It needs the decoded format too: a format
     // of 8 bytes a pixel restores to the firmware's values as each other format does. The third input is the lab
-    // switch of the witness (docs/design/fp16-scanout.md). The switch is not built, so no start is a witness.
+    // switch of the witness (docs/archive/design/fp16-scanout.md). The switch is not built, so no start is a witness.
     Device->DcnPrimary64 = (BOOLEAN)Bc250DcnCapsPrimaryPlanned(Bc250DcnCapsForPciId(Device->PciId), 8u, 0);
 }
 

@@ -1,4 +1,4 @@
-# Display modes, stage A lab helper (docs/design/display-modes.md, "The lab plan for stage A").
+# Display modes, stage A lab helper.
 #
 # Runs in the console session (modes-trial.ps1 starts it there as a scheduled task; SSH runs in session 0, where
 # ChangeDisplaySettingsEx has no desktop). Never writes the registry: every mode is set without CDS_UPDATEREGISTRY,

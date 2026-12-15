@@ -1,6 +1,6 @@
 /* Host control of connection_change.h: the queue of DxgkDdiQueryConnectionChange
- * (docs/design/set-timings-from-vidpn.md, "The connection change queue"). The queue is plain C, so each rule runs
- * here with made-up targets.
+ * (docs/archive/design/set-timings-from-vidpn.md, "The connection change queue"). The queue is plain C, so each rule
+ * runs here with made-up targets.
  *
  * The cases: the identifiers start above the seed, are never 0 and increase with each change, also over a start
  * reset; the query returns the oldest change first and then nothing; a monitor change equal to the last one of its

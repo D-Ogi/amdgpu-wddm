@@ -1,6 +1,6 @@
 # Host test for driver\kmd\dcn_cursor.c: the life of the hardware pointer (prepare, caps, shapes before a pipe, in the
 # gap of a mode change and on a ready pipe, the two surfaces and the latch wait, the cursor TTU of the inherited pipe,
-# a failed register write, the stop, the quiet off and the release; docs/design/hardware-pointer.md). The production
+# a failed register write, the stop, the quiet off and the release). The production
 # body is compiled unchanged, without its bc250kmd.h include, against the host model of dcn_cursor_life_test.c.
 #
 #   pwsh driver\kmd\test\run_dcn_cursor_life.ps1

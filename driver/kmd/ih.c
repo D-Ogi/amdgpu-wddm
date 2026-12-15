@@ -576,7 +576,7 @@ static NTSTATUS IhPowerRetainedLocked(BC250_DEVICE* Device, BC250_IH* Ih,
     return STATUS_SUCCESS;
 }
 
-// BD-188 D-2 (docs/design/power-loss.md section 5): the witness proved a power loss, so the controller is at its
+// BD-188 D-2: the witness proved a power loss, so the controller is at its
 // power-on state with delivery disabled. Interrupt admission closes if the way down left it open (a refused halt),
 // and the software takes the state of a successful retained halt, from which IhSetPowerRetained(TRUE) restores.
 // The witness proves the chip state only, not that the OS stopped calling the ISR. IhQuiet therefore becomes TRUE

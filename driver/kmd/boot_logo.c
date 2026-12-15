@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* The boot-screen mascot: see boot_logo.h for the contract and docs/design/boot-logo.md for the design.
+/* The boot-screen mascot: see boot_logo.h for the contract.
  * Plain C, no WDK header, no allocation, no floating point, no division by a value this file did not check. */
 #include "boot_logo.h"
 #include "boot_logo_asset.inc"      /* generated; the only place it may be included */

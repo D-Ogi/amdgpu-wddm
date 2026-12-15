@@ -299,8 +299,10 @@ the `k_bin_bcast` set and half of the `mul_mat_q` set, which is defect BD-110 an
 no model ran in part 3B. Section 7.1 of the header is the answer: the packet goes at the end of the
 kernel argument buffer the caller already allocates for each dispatch, it states that dispatch and
 nothing else, and the two registers hold its address. The queue pointer and dispatch id remain refused. ABI 1.3 supplies fixed-private scratch,
-flat scratch init and the DWORD-rounded private segment size. The implementation contract and
-validation limits are in [m16-fixed-private-scratch.md](m16-fixed-private-scratch.md).
+flat scratch init and the DWORD-rounded private segment size. The scratch descriptor is
+built in `compute/hip/bc250hsa/pm4_dispatch.c`, and `submit.c` keeps the scratch of each ring slot.
+`compute/hip/tests/host/check_scratch_contract.py` compares the descriptor fields with the pinned
+Mesa fixture.
 
 The private segment buffer is a requirement even when `PRIVATE_SEGMENT_FIXED_SIZE` is 0, because
 clang always requests it. Layer 1 points it at one zeroed, resident 4 KiB allocation per device. RADV
@@ -479,6 +481,10 @@ This text is the contract between the two layers. The file in the repository,
 `compute/hip/build.ps1 -CheckDoc` compares the two and fails the build when they differ, in the style
 of the constant checks in `tools/win/monfence/build.ps1`.
 
+Revision of 2026-12-14: this copy is the header at ABI 1.12. The header got the versions 1.9 to 1.12
+from 2026-10-30 to 2026-11-02, and this copy did not. The other sections of this document were not
+checked again for these four versions.
+
 ```c
 /* bc250hsa.h - the gfx1013 compute submission layer of the BC-250 Windows driver.
  *
@@ -527,7 +533,7 @@ extern "C" {
  * that reports another major value. bc250hsa_abi_version() returns the value that the
  * library was built with. */
 #define BC250HSA_ABI_VERSION_MAJOR 1u
-#define BC250HSA_ABI_VERSION_MINOR 8u   /* 1.1 added section 8.1, batching;
+#define BC250HSA_ABI_VERSION_MINOR 12u  /* 1.1 added section 8.1, batching;
                                          * 1.2 added section 7.1, the AQL dispatch packet
                                          * that ENABLE_SGPR_DISPATCH_PTR needs;
                                          * 1.3 adds fixed-private scratch PM4 environments;
@@ -548,7 +554,18 @@ extern "C" {
                                          * bc250hsa_copy_unretired,
                                          * bc250hsa_count_cpu_copy_exclusion_refusal,
                                          * and the counters after
-                                         * cpu_copy_fallback_ticks */
+                                         * cpu_copy_fallback_ticks;
+                                         * 1.9 adds bc250hsa_memory_budget_read and
+                                         * the target alias of section 6,
+                                         * bc250hsa_target_alias_set;
+                                         * 1.10 adds bc250hsa_wait_spin_set (section 9);
+                                         * 1.11 adds aggregate device memory:
+                                         * bc250hsa_memory_access,
+                                         * bc250hsa_copy_device_cpu and
+                                         * bc250hsa_fill_device_cpu (section 5);
+                                         * 1.12 adds bc250hsa_memory_part_get, and
+                                         * the parts of a split allocation follow
+                                         * the local budget (section 5) */
 
 uint32_t bc250hsa_abi_version_major(void);
 uint32_t bc250hsa_abi_version_minor(void);
@@ -848,6 +865,25 @@ bc250hsa_status bc250hsa_alloc(bc250hsa_device* dev, uint64_t bytes, uint64_t al
 /* Frees the allocation. The caller must know that no submission still reads it. */
 bc250hsa_status bc250hsa_free(bc250hsa_device* dev, bc250hsa_mem* mem);
 
+/* The budget and the use of this process in the two segment groups of the adapter, as
+ * D3DKMTQueryVideoMemoryInfo states them now. bc250hsa_alloc places device-local memory
+ * in the local group while its budget holds the request and in the non-local group after
+ * that, so the two together are what this process can allocate. A group whose query
+ * failed has its bit clear in `valid` and its two numbers 0. */
+#define BC250HSA_BUDGET_LOCAL     0x1u
+#define BC250HSA_BUDGET_NON_LOCAL 0x2u
+
+typedef struct bc250hsa_memory_budget {
+    uint32_t struct_bytes;   /* sizeof(bc250hsa_memory_budget) */
+    uint32_t valid;          /* BC250HSA_BUDGET_* */
+    uint64_t local_budget;
+    uint64_t local_used;
+    uint64_t non_local_budget;
+    uint64_t non_local_used;
+} bc250hsa_memory_budget;
+
+bc250hsa_status bc250hsa_memory_budget_read(bc250hsa_device* dev, bc250hsa_memory_budget* out);
+
 /* A host mapping for an allocation made without one. Refuses BC250HSA_MEM_DEVICE
  * without BC250HSA_MEM_MAPPABLE, with BC250HSA_EUNSUPPORTED.
  *
@@ -865,14 +901,64 @@ bc250hsa_status bc250hsa_unmap(bc250hsa_device* dev, bc250hsa_mem* mem);
  * allocation and before the submission that reads it. */
 void bc250hsa_write_barrier(void);
 
-/* Host to device and device to host copies through the host mapping. They refuse an
- * allocation with no mapping, with BC250HSA_EUNSUPPORTED: a copy engine and a copy
- * kernel are later work, named in the design. */
+/* Large device memory (BD-117). VidMm refuses one allocation above 0xFFFF0000 bytes, so a
+ * device-local allocation (BC250HSA_MEM_DEVICE or BC250HSA_MEM_MAPPABLE) above 0xFFFC0000
+ * bytes is several allocations behind one GPU address range. va and bytes describe the whole
+ * range, kernels and the calls of section 5.1 use it as one range, and host stays NULL: there
+ * is no contiguous host view, and bc250hsa_map refuses one with BC250HSA_EUNSUPPORTED. With
+ * BC250HSA_MEM_MAPPABLE the library keeps one host view per part, and the host-processor
+ * calls below reach every byte through them. A host-visible or executable allocation is never
+ * split.
+ *
+ * bc250hsa_memory_access says which host-processor route an allocation has:
+ *   BC250HSA_ACCESS_NONE     none; only the calls of section 5.1 move its bytes
+ *   BC250HSA_ACCESS_DIRECT   the mapping in mem->host (after bc250hsa_alloc or bc250hsa_map)
+ *   BC250HSA_ACCESS_SCATTER  no mapping to hand out, and the host-processor calls of this
+ *                            section work
+ * An allocation whose free started (a bc250hsa_free that failed part way) is refused by every
+ * call of this section with BC250HSA_EINVAL; only a second bc250hsa_free is accepted. */
+#define BC250HSA_ACCESS_NONE    0u
+#define BC250HSA_ACCESS_DIRECT  1u
+#define BC250HSA_ACCESS_SCATTER 2u
+
+bc250hsa_status bc250hsa_memory_access(bc250hsa_device* dev, const bc250hsa_mem* mem,
+                                       uint32_t* access);
+
+/* The parts of an allocation, for diagnostics (1.12). Part `index` of a split allocation is one
+ * VidMm allocation: its offset from mem->va, its size, and 1 in carve_out when it is in the
+ * carve-out, 0 when it is in system memory. The parts are in offset order and fill the range
+ * without a gap; the library sizes them from the local budget, so they need not be equal. An
+ * allocation that is not split has one part. An index past the last part, and an allocation
+ * whose free started, give BC250HSA_EINVAL. */
+typedef struct bc250hsa_memory_part {
+    uint64_t offset;
+    uint64_t bytes;
+    uint32_t carve_out;
+    uint32_t reserved;
+} bc250hsa_memory_part;
+
+bc250hsa_status bc250hsa_memory_part_get(bc250hsa_device* dev, const bc250hsa_mem* mem,
+                                         uint32_t index, bc250hsa_memory_part* out);
+
+/* Host to device and device to host copies through the host mapping or the host views of a
+ * split allocation. They refuse an allocation with neither, with BC250HSA_EUNSUPPORTED: a copy
+ * engine and a copy kernel are later work, named in the design. */
 bc250hsa_status bc250hsa_copy_to_device(bc250hsa_device* dev, const bc250hsa_mem* dst,
                                         uint64_t dst_offset, const void* src, uint64_t bytes);
 bc250hsa_status bc250hsa_copy_from_device(bc250hsa_device* dev, void* dst,
                                           const bc250hsa_mem* src, uint64_t src_offset,
                                           uint64_t bytes);
+
+/* A device-to-device copy and a byte fill with the host processor, through the same views,
+ * for an allocation with BC250HSA_ACCESS_DIRECT or BC250HSA_ACCESS_SCATTER. Each is a flush
+ * point of section 8.1, and the wait for work that reads or writes the ranges stays the
+ * caller's, as for the two copies above. The result of a copy between overlapping ranges is
+ * undefined. */
+bc250hsa_status bc250hsa_copy_device_cpu(bc250hsa_device* dev, const bc250hsa_mem* dst,
+                                         uint64_t dst_offset, const bc250hsa_mem* src,
+                                         uint64_t src_offset, uint64_t bytes);
+bc250hsa_status bc250hsa_fill_device_cpu(bc250hsa_device* dev, const bc250hsa_mem* dst,
+                                         uint64_t dst_offset, uint8_t value, uint64_t bytes);
 
 /* ---------------------------------------------------------------------------------
  * 5.1 The GPU copy and fill
@@ -1168,6 +1254,17 @@ bc250hsa_status bc250hsa_unbundle(const void* fatbin, size_t fatbin_bytes,
                                   const char* target_id,
                                   const void** image, size_t* image_bytes);
 
+/* The target alias. gfx1010 is gfx1013 without the GFX10_A encoding feature (LLVM
+ * AMDGPU.td: FeatureISAVersion10_1_Common, and gfx1013 adds FeatureGFX10_AEncoding), so
+ * a gfx1010 code object holds only instructions that gfx1013 also runs. A runtime that
+ * loads prebuilt gfx1010 code, such as the ROCm user libraries, sets this flag before its
+ * first load; then bc250hsa_module_load takes e_flags mach gfx1010 and logs each such
+ * load. Without the flag such an object is BC250HSA_EWRONGTARGET, as before. */
+#define BC250HSA_TARGET_ALIAS_GFX1010 0x1u
+
+void     bc250hsa_target_alias_set(uint32_t flags);
+uint32_t bc250hsa_target_alias_get(void);
+
 /* Loads one ELF code object onto the device: checks the header, allocates one
  * executable range that covers every PT_LOAD segment, copies p_filesz and zeroes the
  * rest of p_memsz, applies the R_AMDGPU_RELATIVE64 relocations, reads the
@@ -1370,6 +1467,12 @@ bc250hsa_status bc250hsa_dispatch_submit_recorded(bc250hsa_device* dev,
  * Nothing a program can observe stays behind an open batch: every read of the device
  * goes through one of the flush points above.
  *
+ * MEASURED, unit A, 2026-10-31 04:08Z (evidence/windows/2026-10-31-hip-wait-spin): a ramp
+ * that sent the first buffer after an idle GPU with one dispatch and each later one with
+ * four times more, up to max_dispatches, made llama-bench tg64 of qwen2.5-1.5B Q4_K_M
+ * slower, 186.77 against 190.22 and 189.73 tokens a second without it. It is not in the
+ * library.
+ *
  * A submission that fails with an open batch loses work this library already promised.
  * It therefore marks the device lost, where the next call reports it, instead of
  * returning an error to a caller that did not make that dispatch.
@@ -1501,6 +1604,18 @@ bc250hsa_status bc250hsa_wait(bc250hsa_device* dev, uint64_t value,
  * caller that never uses section 5.1 never needs it. */
 bc250hsa_status bc250hsa_wait_policy_set(bc250hsa_device* dev, uint32_t slice_ms,
                                          uint32_t total_ms);
+
+/* The spin of a wait. A wait whose value the fence mapping does not hold yet reads the
+ * mapping again for up to spin_us microseconds before it asks the operating system to wake
+ * it. The operating system wakes a waiter one fence interrupt, one DPC and one thread
+ * switch after the GPU wrote the value, and the GPU has nothing to do until the waiter
+ * submits again. The spin covers bc250hsa_wait and the waits this library performs for
+ * itself. A wait the spin answers is not one of waits_fast: its time goes to
+ * waits_other_ticks. 0, the default of a
+ * device, turns it off; layer 2 sets the process's number at device open (rule 6). The
+ * spin never extends a wait: it ends at spin_us, and the sliced wait above takes over with
+ * its own bound. */
+bc250hsa_status bc250hsa_wait_spin_set(bc250hsa_device* dev, uint32_t spin_us);
 
 /* ---------------------------------------------------------------------------------
  * 10. Diagnosis

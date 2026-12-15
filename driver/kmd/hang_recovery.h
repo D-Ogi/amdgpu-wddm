@@ -1,4 +1,4 @@
-/* M15.12 hang recovery (docs/design/hang-recovery.md): the pure decisions behind DxgkDdiResetEngine's stage-1
+/* M15.12 hang recovery (docs/archive/design/hang-recovery.md): the pure decisions behind DxgkDdiResetEngine's stage-1
  * soft recovery, in a header so wddm.c, guard.c, gfx.c and the host test (test/hang_recovery_test.c,
  * run_hang_recovery.ps1) share one definition. No kernel types, no I/O: the gate, the fence-range guard, the
  * VMID guard, the kill loop and the verdicts of the sticky record. The wave kill itself (SQ_CMD), the register
@@ -64,7 +64,7 @@ static __inline int Bc250KillVmidValid(unsigned vmid)
     return vmid < BC250_VMID_COUNT && vmid != BC250_VMID_GART && vmid != BC250_VMID_SDMA_PAGING;
 }
 
-/* The verdict of one ResetEngine call that reached stage 1 (the record, docs/design/hang-recovery.md). guard.c
+/* The verdict of one ResetEngine call that reached stage 1 (the record, docs/archive/design/hang-recovery.md). guard.c
  * GuardRecordHangRecovery writes it, flushed, to the non-volatile HangRecovery state records, because the
  * KMD log ring (about 1024 lines, in memory) does not outlive the 0x116 and the reboot that follow a refusal. */
 #define BC250_HANG_VERDICT_PENDING          0u  /* on disk before the first kill; still 0 after a reboot = the
@@ -80,7 +80,7 @@ static __inline int Bc250KillVmidValid(unsigned vmid)
                                                    between the watchdog and the TDR, and the ring is already idle */
 #define BC250_HANG_VERDICT_ADMISSION_GUARD  8u  /* no reset transaction began; LastSeq is the reason mask below,
                                                    not a hardware sequence. LastFence/Kills/Micros are zero */
-/* TDR recovery S1 (adapter_reset.h, docs/design/tdr-recovery-s1.md): the adapter path, DxgkDdiResetFromTimeout.
+/* TDR recovery S1 (adapter_reset.h): the adapter path, DxgkDdiResetFromTimeout.
  * Its call writes PENDING first (with LastPath 2), before any wave kill, and then one of these two. LastFence is
  * node 0's advanced fence, LastKills the wave kills of the call, LastMicros the time of the whole call. */
 #define BC250_HANG_VERDICT_ADAPTER_RESET    9u  /* every witness idle: success returned, render nodes closed until

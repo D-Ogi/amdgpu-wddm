@@ -239,8 +239,8 @@ static void SessionLifecycles(void)
     BOOT();
     CHECK(got.effective == BC250_INTEROP_ALL && got.flags == 0);
 
-    // A power loss while asleep (S3) with DWM alive: the marker went at the sleep, so it reads as clean. Recorded
-    // in docs/design/gpu-dwm-interop-switches.md: the path is not in use in S3/S4.
+    // A power loss while asleep (S3) with DWM alive: the marker went at the sleep, so it reads as clean: the path is
+    // not in use in S3/S4.
     FRESH();
     Event(&r, &s, BC250_INTEROP_EVENT_BEGIN, &lastEnd);
     Event(&r, &s, BC250_INTEROP_EVENT_SYSTEM_DOWN, &lastEnd);

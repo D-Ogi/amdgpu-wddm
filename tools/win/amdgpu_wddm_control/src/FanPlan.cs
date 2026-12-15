@@ -1,5 +1,5 @@
-// The case fan card of the Performance page (docs/design/fan.md Part B): the four choices, the curve rules and the
-// plans of the card's two actions.
+// The case fan card of the Performance page (docs/archive/design/fan.md Part B): the four choices, the curve rules and
+// the plans of the card's two actions.
 //
 // The capability query supplies the admitted range and preset vectors. The driver checks each
 // request again; an absent or malformed capability reply makes this page read-only.
@@ -188,7 +188,7 @@ namespace AmdgpuWddmControl
         public static uint[] ShownC(FanState f) { return f == null ? null : f.CurveC.Take((int)Math.Min(f.Points, MaxPoints)).ToArray(); }
         public static uint[] ShownPct(FanState f) { return f == null ? null : f.CurvePct.Take((int)Math.Min(f.Points, MaxPoints)).ToArray(); }
 
-        // Full speed under a sustained heavy load (docs/design/fan.md rule 10, the driver's FanLoadBoost). The
+        // Full speed under a sustained heavy load (docs/archive/design/fan.md rule 10, the driver's FanLoadBoost). The
         // driver reads the value at its start and treats anything but 1 as off; nothing stored means on, so a
         // machine that never touched the switch has nothing in the registry. The argument is the registry value.
         public static bool BoostOn(uint? stored) { return stored == null || stored.Value == 1; }
@@ -346,8 +346,8 @@ namespace AmdgpuWddmControl
             return null;
         }
 
-        // A short test: one duty under a lease, then the choice in force again (docs/design/fan.md Part B, rule 9: a
-        // lease that runs out gives the fan to the board, so the helper sends the choice back itself at the end).
+        // A short test: one duty under a lease, then the choice in force again (docs/archive/design/fan.md Part B, rule
+        // 9: a lease that runs out gives the fan to the board, so the helper sends the choice back itself at the end).
         static string Test(FanState f, Recovery.PlanArgs more, ActionPlan p)
         {
             p.Title = "Test the fan at one speed";

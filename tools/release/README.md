@@ -246,20 +246,20 @@ no administrator rights in a setup-window run), 3 verification failed, 4 not con
 6 a step failed (run again), 7 `verify` before the pending restart, 8 stopped at a safe point (cancelled, or past `-DeadlineUtc`),
 9 another install action holds the engine lock, 10 handed to an elevated window.
 
-Setup window and engine (`docs/gui/interfaces-setup.md`): the setup window runs `install.ps1` with `-Gui` (events
-and a terminal result bound to its invocation id, cancel at safe points, no prompts) and `-Plan` (read only: checks,
-decision, settings-impact plan). Restarts are planned, never forced: on the command line `install.ps1` asks "Restart
-now?" and then asks Windows for a normal restart (ExitWindowsEx with a planned reason. Programs may keep unsaved
-work). The setup window asks the same in its own words. Each install stages a continuation closure (the whole package
-and its firmware folder) in the installer's state folder. RunOnce runs the closure's setup window with `--continue`,
-or, for a command-line run, Windows PowerShell directly with the closure's `installer\install.ps1 -HoldWindow` (no
-cmd.exe, so a folder such as `C:\AMD&GPU` is safe). After completion the closure stays as the repair set (this release and
-the previous one) and `Release\RepairSetup` names its setup window. `prepare-offline.cmd` makes a folder with the
-package and the firmware for a BC-250 without internet. `build-release.ps1` writes `compatibility.json` (engine
-contract, the INF `Reboot` directive, firmware list, settings table schema, the continuation) and refuses a package
-whose record does not pass the check. It takes the release notes from `docs/testing/release-notes/<version>.md` (sections New,
-Fixed, Known issues, Settings affected required) as `RELEASE-NOTES.md`. Lines written before the release that
-carries them wait in `docs/testing/release-notes/pending/`, under those same four headings. Fold each file into
+Setup window and engine (`docs/gui/interfaces-setup.md`): the setup window runs `install.ps1` with `-Gui`
+(events and a terminal result bound to its invocation id, cancel at safe points, no prompts) and `-Plan` (read only:
+checks, decision, settings-impact plan). Restarts are planned, never forced: on the command line `install.ps1` asks
+"Restart now?" and then asks Windows for a normal restart (ExitWindowsEx with a planned reason. Programs may keep
+unsaved work). The setup window asks the same in its own words. Each install stages a continuation closure (the whole
+package and its firmware folder) in the installer's state folder. RunOnce runs the closure's setup window with
+`--continue`, or, for a command-line run, Windows PowerShell directly with the closure's `installer\install.ps1
+-HoldWindow` (no cmd.exe, so a folder such as `C:\AMD&GPU` is safe). After completion the closure stays as the repair
+set (this release and the previous one) and `Release\RepairSetup` names its setup window. `prepare-offline.cmd` makes a
+folder with the package and the firmware for a BC-250 without internet. `build-release.ps1` writes `compatibility.json`
+(engine contract, the INF `Reboot` directive, firmware list, settings table schema, the continuation) and refuses a
+package whose record does not pass the check. It takes the release notes from `docs/testing/release-notes/<version>.md`
+(sections New, Fixed, Known issues, Settings affected required) as `RELEASE-NOTES.md`. Lines written before the release
+that carries them wait in `docs/testing/release-notes/pending/`, under those same four headings. Fold each file into
 `<version>.md` and remove the file before a release build: nothing else reads that folder, so lines left there
 reach no tester. `build-release.ps1` names every file still waiting. `verify` and the `start-confirm` task write the
 running-release witness `%ProgramData%\amdgpu-wddm\installer\running-release.json` (the loaded KMD image, its reply
@@ -316,7 +316,7 @@ the system line and the hosted line. The wow64 and desktop lines are not paired 
 
 Each `files` entry of `release-sources.json` records where its bytes come from. `provenance.py` reads that record,
 and the release build fails when the record does not agree with the files. The reasons and the measurements are in
-`docs/design/reproducible-builds.md`.
+`docs/archive/design/reproducible-builds.md`.
 
 | Field | Content |
 |---|---|

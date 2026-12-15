@@ -11,7 +11,7 @@
 #include <vector>
 #include <algorithm>
 namespace native12 {
-// The application-specific driver state of one device (app-state.h, docs/design/app-specific-driver-state.md):
+// The application-specific driver state of one device (app-state.h):
 // what CreateDevice found and, when the runtime gave a blob of this build, the profile of that blob. blob_status
 // holds a D3D12DDI_APPLICATION_SPECIFIC_DRIVER_BLOB_STATUS value; the 26100 header has no such type.
 struct DeviceAppState {

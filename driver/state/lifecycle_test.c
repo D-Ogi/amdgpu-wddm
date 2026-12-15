@@ -430,9 +430,9 @@ static void RootAclCases(void)
     writes=shared_security_writes;CHECK(InitReadOnly()==STATUS_ACCESS_DENIED);
     CHECK(shared_security_writes==writes && !DriverStateReady());NoLeaks();
 }
-// The hang recovery record (docs/design/hang-recovery.md, "The record") is the only evidence of the GPU state before
-// a 0x116. It is a set of records in the state store, so the transfers of the installer carry it: an update in place
-// reads it from the old generation when the new package first starts, and an uninstall puts it into the removal
+// The hang recovery record (docs/archive/design/hang-recovery.md, "The record") is the only evidence of the GPU state
+// before a 0x116. It is a set of records in the state store, so the transfers of the installer carry it: an update in
+// place reads it from the old generation when the new package first starts, and an uninstall puts it into the removal
 // archive, which the next install hands to the driver. HangAttempts is the count that the capture gives.
 static ULONG HangAttempts;
 static const ULONGLONG HangTime=0x01DD4729A1B2C3D4ull;

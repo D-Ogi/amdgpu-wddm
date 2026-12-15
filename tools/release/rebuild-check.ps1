@@ -33,8 +33,8 @@
 # still be read; -Keep keeps the trees and outputs too.
 #
 # -Twice builds each group a second time from new work trees in <recipe>-<hash>\bb (other paths, another path
-# length) and compares the two builds too: this is the determinism measurement of docs/design/reproducible-builds.md.
-# -Plan prints the builds and their expanded arguments and builds nothing.
+# length) and compares the two builds too: this is the determinism measurement of
+# docs/archive/design/reproducible-builds.md. -Plan prints the builds and their expanded arguments and builds nothing.
 # Exit 0 when every entry that claims a bit-identical rebuild matches (or, for a signed file, matches as an image),
 # and with -Twice also when the two builds agree; 1 otherwise. An unverified entry that matches is reported, so its
 # "unverified" field can go.

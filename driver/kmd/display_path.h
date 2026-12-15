@@ -1,7 +1,7 @@
 #ifndef BC250_DISPLAY_PATH_H
 #define BC250_DISPLAY_PATH_H
 
-// The types of the commit interface of the display path (docs/design/fp16-scanout.md, "The commit interface of
+// The types of the commit interface of the display path (docs/archive/design/fp16-scanout.md, "The commit interface of
 // the display path"). A DDI adapter reads the arguments of one DDI entry. It gives the functional VidPN and one
 // BC250_PATH_INPUT for each path to DisplayPathCommit (display.c), and it gets one BC250_PATH_RESULT for each
 // path. The path commit owns the route, the admission, the committed state, the start-health record and the
@@ -33,8 +33,8 @@ typedef struct _BC250_PATH_INPUT {
 #define BC250_PATH_OWNER_STATIC     1u  // the firmware's pipe: the fixed pipe, or the scaler of the static route
 #define BC250_PATH_OWNER_CONNECTOR  2u  // the connector route: the planner and the link
 
-// The outcome of one path commit (docs/design/fp16-scanout.md, revision 4). The first five have a success status;
-// the last four have a failure status. An adapter selects its own answer from the outcome and Picture.
+// The outcome of one path commit (docs/archive/design/fp16-scanout.md, revision 4). The first five have a success
+// status; the last four have a failure status. An adapter selects its own answer from the outcome and Picture.
 typedef enum _BC250_PATH_OUTCOME {
     BC250_PATH_UNCHANGED,     // a success with no change; the timing and the plan are those of before the call
     BC250_PATH_PLANE_PLAN,    // the plan of the planes changed; the timing on the wire did not

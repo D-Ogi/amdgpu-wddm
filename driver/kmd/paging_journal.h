@@ -2,7 +2,7 @@
 // The paging journal: the last BC250_PAGING_JOURNAL_ENTRIES page table updates, virtual fills and transfers,
 // TLB flushes and allocation destructions VidMm asked this driver for, in one fixed-layout nonpaged ring
 // (g_PagingJournal) that a kernel dump reader finds through the map symbol and that `bc250kmd_cli journal`
-// reads live through BC250_ESCAPE_GET_PAGING_JOURNAL (docs/design/paging-journal.md). Records are written by
+// reads live through BC250_ESCAPE_GET_PAGING_JOURNAL. Records are written by
 // BuildPagingBuffer (PASSIVE_LEVEL) and DestroyAllocation, stamped with the OS fence by SubmitCommand and with
 // the SDMA sequence by the paging submit under wddm->Lock (DISPATCH_LEVEL). The journal's spin lock is a leaf:
 // nothing is taken under it, and every walk is bounded by the ring.

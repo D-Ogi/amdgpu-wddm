@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * Packet check for driver/shim/bc250_sdma_paging.c (ADR 0008 stage D, docs/design/paging-node.md
- * section 4a): does bc250_sdma_paging_copy()/bc250_sdma_paging_fill() write exactly what
+ * Packet check for driver/shim/bc250_sdma_paging.c (ADR 0008 stage D): does
+ * bc250_sdma_paging_copy()/bc250_sdma_paging_fill() write exactly what
  * bc250_sdma_emit_copy_linear()/emit_fill() would (already checked against AMD's own field macros
  * by driver/shim/test/sdma_copy_packets.c, M95) into a plain caller-owned buffer, and does the room
  * check answer BC250_SDMA_PAGING_INSUFFICIENT - writing nothing - when the buffer is too small for

@@ -782,7 +782,7 @@ static void failed_disable_generation(void)
     CHECK(ConnectorLinkDisable(&device,8)==STATUS_SUCCESS && !link.Active && link.Generation==8);balanced();
     reset(BC250_SINK_HDMI);
 }
-/* The hardware pointer (docs/design/hardware-pointer.md): the plan budgets its cursor, a timing that DML refuses with
+/* The hardware pointer: the plan budgets its cursor, a timing that DML refuses with
  * the cursor is planned again without it, the cursor goes off before the pipe changes and comes back on the new
  * pipe, and the inherited pipe gets the plan's cursor TTU from the cursor. */
 static void hardware_pointer(void)

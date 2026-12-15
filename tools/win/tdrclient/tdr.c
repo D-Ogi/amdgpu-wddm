@@ -1,4 +1,4 @@
-/* bc250tdr: a controlled TDR on the BC-250 adapter, for the TDR recovery trials (docs/design/tdr-recovery-s1.md).
+/* bc250tdr: a controlled TDR on the BC-250 adapter, for the TDR recovery trials.
  *
  * It sends one D3DKMT_ESCAPE_TDRDBGCTRL escape to the adapter with PCI 1002:13FE (D3DKMTEnumAdapters2 and
  * KMTQAITYPE_PHYSICALADAPTERDEVICEIDS). dxgkrnl then runs its timeout path as if the GPU had hung:

@@ -34,7 +34,7 @@ no code from Microsoft's MS-PL sample.
 | `gfx_recovery.h` | the SDMA0 recovery admission at start-up (internal, not an escape) |
 | `dcn.c`, `dcn_translate.c/.h` | ADR 0011: the read-only DCN 2.0.1 register dump, the gated flip, the scan-out dump (`fbdump`) and the flip address conversion (host-tested) |
 | `display_timing.h`, `display_timing_snapshot.h`, `display_tmds.h` | read-only decoding of the firmware timing and measurement of an inherited TMDS clock |
-| `smu.c`, `smu.h` | the native SMU owner behind `EnableNativeSmu`: the fixed clock transaction only, after the legacy writer has handed over (`docs/design/startup-clock-ownership.md`) |
+| `smu.c`, `smu.h` | the native SMU owner behind `EnableNativeSmu`: the fixed clock transaction only, after the legacy writer has handed over |
 | `power.c` | adapter power coordination |
 | `startup.c/.h`, `start_health.c/.h` | device-owned initialisation with phase bits, and the start-up health witness the monitor confirms (see below) |
 | `umd_blob.c/.h` | the reader of the three private-data blobs a user-mode driver hands the KMD (`driver/contract/bc250_umd_submit.h`), host-tested |
@@ -71,7 +71,7 @@ no code from Microsoft's MS-PL sample.
   or `mon.py action kmd.confirm`, recorded as a human decision. Installing the package resets the counter.
 - **Hang evidence** (0.7.172). `g_Bc250Progress` records entries and exits of the ISR, DPCs and submission
   paths, and `EnableHangBugcheck=1` arms a test-only detector that bugchecks with `0xBC250BAD` when ordinary
-  threads stop running. Default off. See `docs/design/hang-detector.md`.
+  threads stop running. Default off.
 - **Hang recovery** (0.7.216.13, M15.12 stage 1). `HangRecoveryMode` lets `DxgkDdiResetEngine` kill the waves
   of a hung node-0 job, on that job's own VMID, and, if its fence then retires, report the engine reset as done
   instead of refusing it, so that only the guilty process loses its device. Every call leaves a flushed verdict
@@ -92,7 +92,7 @@ no code from Microsoft's MS-PL sample.
   the latch never closed gets the new epoch too, so no measured interval spans a hang. Every other fault, and a
   refusal on node 0, still keep the witness closed for the rest of the device start, and the CU-mode and DPM
   request of a start that needed a reset stay pending.
-  See `docs/design/hang-recovery.md`.
+  See `docs/archive/design/hang-recovery.md`.
 - **Board memory size** (0.7.216.28). A positively identified BC-250 can report its memory reservation, and
   change it between 8192 and 12288 MiB, through the `RUN_BOARD_MEMORY` escape. A change needs an
   administrator. It runs as a guarded transaction over a protected backup. Every other board answers that the
@@ -122,7 +122,7 @@ no code from Microsoft's MS-PL sample.
   the fence, ring read pointer and `CP_IB*` fetcher registers. Activity changes can extend its window, but an
   alternating token need not represent useful progress. Activity, Prime, Gap and TimerRearms are separate
   counters. The head high water is sampled software-head age, not measured GPU execution time. See
-  `docs/design/hang-recovery.md` for recovery guards and remaining refusal cases.
+  `docs/archive/design/hang-recovery.md` for recovery guards and remaining refusal cases.
 - **Breadcrumbs.** `LastStage` (a `BC250_STAGE` number) and `StageHistory` in the same key are written and
   flushed at every step of start-up and at the first commit and first present. After a hang and a power
   cycle they say how far the driver got. `bc250mon`'s bc250kmd panel and `bc250kmd_cli stages` read them and
@@ -395,7 +395,7 @@ this rule such a start offered the two other formats, and the flip refused them.
 `A16B16G16R16F` (`R16G16B16A16_FLOAT`) has no source mode. From 0.7.201 until the fix of BD-407 the list
 held it, and a full-screen swap chain of that format failed in `SetFullscreenState`. The UMDs present a
 buffer of that format through composition, as before. The plan that gives the format a source mode again
-is `docs/design/fp16-scanout.md`.
+is `docs/archive/design/fp16-scanout.md`.
 
 `CommitVidPn` and `IsSupportedVidPn` accept a pinned source mode only in a format of the list.
 `CommitVidPn` writes one log line when the committed format changes:
@@ -411,8 +411,8 @@ not write this value, and the default is 1.
 ## Scan-out admission (M15.14, 0.7.207.1)
 
 `SetVidPnSourceAddress` may program the plane with an application's own swap-chain buffer when the
-buffer's creator asked for scan-out and described it. The rule is `scanout_admit.h`, the design note is
-`docs/design/scanout-admission.md`, and the gates are `scanout-admit` and `vidpn-flip`.
+buffer's creator asked for scan-out and described it. The rule is `scanout_admit.h`, and the gates are
+`scanout-admit` and `vidpn-flip`.
 
 To turn it off, set the REG_DWORD `EnableScanoutAdmit` to 0 under the service's `Parameters` key and
 restart the adapter. A candidate that asks for scan-out is then refused with the status `gated`, every
@@ -577,8 +577,7 @@ absent value is also on. The driver reads it once, when the adapter starts.
 With the value at 1, each page-table root gets its own VMID from a pool. A root keeps its VMID while it
 submits. A new root takes the VMID that was used least recently, but only if the last job of that VMID has
 retired. When no VMID is free, the submission waits, as before. The driver never changes the root of a VMID
-whose last job has not retired. The design and the host tests are in
-`docs/design/gfx-submit-root-serialization.md`.
+whose last job has not retired. The rules are in `vmid_pool.h`, and the `vmid-pool` gate tests them.
 
 The pool is VMIDs 1 and 3 to 15. VMID 0 (the GART aperture) and VMID 2 (the paging node) are never in it.
 Before the first job, the driver reads the page-table base of all 16 VMIDs. A VMID in 3 to 15 that is not

@@ -171,7 +171,7 @@ static partial class UnitTests
 
     static RecentListState StateOf(byte[] data) { return RecentLaunches.Parse(data).State; }
 
-    // A4 on stream C's file contract (docs/design/recent-launches.md v1): strict whole-list parse in file order, up to
+    // A4 on stream C's file contract (recent-launch.h, version 1): strict whole-list parse in file order, up to
     // 64, the API bit, path identity without case, Clear under the lock with its bounded retry.
     static void RecentLaunchRecords()
     {

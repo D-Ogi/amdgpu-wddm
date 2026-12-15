@@ -1,4 +1,4 @@
-# Lab probe of the logon images' GPU route (docs/design/logon-gpu-route.md). Windows PowerShell 5.1, run elevated
+# Lab probe of the logon images' GPU route. Windows PowerShell 5.1, run elevated
 # over SSH (session 0). No interactive input. Every action is bounded and writes one text report to -Out.
 #
 #   snapshot        state only: kernel driver start state, AppRouter values, the latch stores, the processes

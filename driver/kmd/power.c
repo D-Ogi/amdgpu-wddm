@@ -9,7 +9,7 @@ C_ASSERT(PowerDeviceD3 == BC250_POWER_DEVICE_D3);
 C_ASSERT(PowerActionSleep == BC250_POWER_ACTION_SLEEP);
 C_ASSERT(PowerActionHibernate == BC250_POWER_ACTION_HIBERNATE);
 
-// BD-188 D-2 (docs/design/power-loss.md section 4): the last act of a way down whose power goes. The pattern goes
+// BD-188 D-2: the last act of a way down whose power goes. The pattern goes
 // into the witness register and is read back; only a read-back that matches arms the witness. A device without a
 // witness (power_loss.h) is never armed, so its D0 verdict is "no proof".
 static void PowerWitnessArm(BC250_DEVICE* Device)
@@ -62,7 +62,6 @@ static BOOLEAN PowerDownStepFailed(NTSTATUS Status, ULONG Step, ULONG* Failed, N
 // sync kept), before an engine resumes. This start cannot take the pipe over: its geometry would change under the OS
 // handles, and a stop and start of the adapter is not a request that a WDDM miniport can make (dxgkrnl owns the PnP
 // IRPs and has no DDI for IRP_MN_QUERY_PNP_DEVICE_STATE). The next start of the adapter finds the pipe and keeps it.
-// docs/design/wddm-startup.md, "Start without a firmware display", and docs/design/cold-modeset.md.
 static void PowerHoldFirmwarePipe(BC250_DEVICE* Device, NTSTATUS Status, const DXGK_DISPLAY_INFORMATION* Post)
 {
     BOOLEAN touched=FALSE;
@@ -129,7 +128,7 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
         }
     }
     // BD-341: a start without a firmware display kept no inherited mode, so there is no geometry to compare and no
-    // timing to validate. Post stays zero for the whole start, as the start contract says (docs/design/wddm-startup.md).
+    // timing to validate. Post stays zero for the whole start.
     if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
         PowerHoldFirmwarePipe(Device, status, &post);
         Device->SourceVisible=FALSE;    // as after every D0: the OS asks for visibility again
@@ -182,7 +181,7 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
         if (State==PowerDeviceD0) return STATUS_INSUFFICIENT_RESOURCES;
     }
     if (State!=PowerDeviceD0) {
-        // BD-188 D-2 (docs/design/power-loss.md section 3). When the power goes all the same (power_loss.h), a
+        // BD-188 D-2. When the power goes all the same (power_loss.h), a
         // failed step no longer ends the way down: each later step still runs, in the form that its own module
         // allows after the earlier failure (a refused WDDM pause becomes the forced pause; PSP and GART refuse by
         // their own preconditions after a GFX halt that did not happen). The phase is then SUSPENDED_UNSAVED and the
@@ -226,7 +225,7 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
     }
     // Action on D0 is not authoritative: use the retained down-transition state.
     InterlockedExchange(&Device->RetainedPowerPhase,BC250_POWER_RESTORING);
-    // BD-188 D-2 (docs/design/power-loss.md section 5): the witness first, before the SMU starts and before any restore step.
+    // BD-188 D-2: the witness first, before the SMU starts and before any restore step.
     // After an unsaved way down only "power lost" allows the restore: each block then takes its power-on software
     // state, and the normal restore below runs with the normal failure rule. Kept or no proof: FAILED, as before.
     if (PowerWitnessTake(Device,unsaved)!=BC250_POWER_WITNESS_LOST && unsaved) {

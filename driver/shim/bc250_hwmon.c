@@ -2,7 +2,7 @@
 /*
  * BC-250 hardware monitor read policy, and the one write primitive of the fan control (bc250_fan.c owns the
  * handshake and every decision). See include/bc250_hwmon.h for the contract and the access
- * sequence, and bc250-win docs/design/fan.md for the design. Pure: the only outside world this file
+ * sequence, and bc250-win docs/archive/design/fan.md for the design. Pure: the only outside world this file
  * knows is the eight-bit port vtable it is given, so driver/shim/test/hwmon_test.c drives exactly
  * what the miniport drives.
  *

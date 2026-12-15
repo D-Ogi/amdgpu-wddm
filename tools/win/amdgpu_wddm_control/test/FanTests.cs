@@ -388,7 +388,7 @@ static partial class UnitTests
         Check(!rs.Refused && !rs.TuneSteps.Any(t => t.Kind.StartsWith("fan-", StringComparison.Ordinal)), "reset-defaults leaves the standard curve alone");
     }
 
-    // The one registry switch of the card: full fan speed under a sustained heavy load (docs/design/fan.md rule
+    // The one registry switch of the card: full fan speed under a sustained heavy load (docs/archive/design/fan.md rule
     // 10, the driver's FanLoadBoost). It is on unless somebody switched it off, so "on" removes the value, and
     // the driver reads it when it starts.
     static void FanBoostPlans(string header)

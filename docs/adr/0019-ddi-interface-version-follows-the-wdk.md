@@ -44,7 +44,7 @@ move. That method carries over.
 - `driver/kmd/bc250kmd.h`'s `C_ASSERT` on 2.0 becomes an assert on the target, and its comment moves from "why
   2.0 is safe for the display-only path" to "which members moved between 2.0 and the target and what the driver
   does about each".
-- The contract matrix (`docs/wddm_contract_matrix.md`) gains the DDIs the target version adds. The ABI gates of
+- The contract matrix (`tools/wddm_contract_check/check.py --markdown`) gains the DDIs the target version adds. The ABI gates of
   E35 (facts M537/M538) are re-run at the target before any promotion.
 - Windows on unit A (the lab's Windows 11 build) must actually offer the target version to a driver. If it caps
   lower, that cap is the measured, temporary pin of point 1.

@@ -204,7 +204,7 @@ ULONGLONG GpuMemDoorbellBase(_In_ const BC250_DEVICE* Device)
     return mem != NULL ? (ULONGLONG)mem->DoorbellPhysical.QuadPart : 0;
 }
 
-// ADR 0008 stage D (docs/design/paging-node.md section 4): node 1's own doorbell ring, reached directly from
+// ADR 0008 stage D: node 1's own doorbell ring, reached directly from
 // Device with no BC250_SEQUENCE and no adev involved, so it may be called at DISPATCH_LEVEL, where MemOf()'s
 // adev->backend read is not safe (backend is only ever set up and torn down under GartLock, at APC_LEVEL).
 // Same store bc250_shim_wdoorbell64 makes below and the same bounds; DoorbellCount/Doorbells is a sequence's

@@ -1,4 +1,4 @@
-/* TDR recovery stage S1 (docs/design/tdr-recovery-s1.md): the pure decisions behind DxgkDdiResetFromTimeout, in a
+/* TDR recovery stage S1: the pure decisions behind DxgkDdiResetFromTimeout, in a
  * header so wddm.c and the host test (test/adapter_reset_test.c, run_adapter_reset.ps1) share one definition. No
  * kernel types, no I/O: the switch, the busy reasons of the idle witnesses, the begin of the reset on every node
  * and the fence advance of an adapter-wide reset. The register reads, the fence reads and the wave kill are in

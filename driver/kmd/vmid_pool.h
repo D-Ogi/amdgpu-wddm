@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* vmid_pool.h - which hardware VMID a graphics job runs at (docs/design/gfx-submit-root-serialization.md).
+/* vmid_pool.h - which hardware VMID a graphics job runs at.
  *
  * Up to 0.7.213.1 every application job ran at VMID 1, and gfx.c refused a job of another page-table root while a
  * job was in flight, because the root of VMID 1 is changed by MMIO from the CPU and a root change must not redirect

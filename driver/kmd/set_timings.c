@@ -1,5 +1,5 @@
 // DDI adapter for DxgkDdiSetTimingsFromVidPn over DisplayPathCommit
-// (docs/design/set-timings-from-vidpn.md, docs/design/fp16-scanout.md revision 4).
+// (docs/archive/design/set-timings-from-vidpn.md, docs/archive/design/fp16-scanout.md revision 4).
 //
 // PASSIVE_LEVEL, no lock held across DisplayPathCommit. No dynamic pool allocation.
 #include "bc250kmd.h"

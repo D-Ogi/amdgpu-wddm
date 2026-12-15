@@ -1,6 +1,6 @@
-// What the processor pays to reach the memory this driver gives a CPU-visible surface. Trial 5 of
-// docs\testing\gdi-hw-accel-lab.md: the kernel GDI fallback and every staging copy of the CDD run on the
-// processor, so the design page may not call that memory "shared DRAM" without a number beside it.
+// What the processor pays to reach the memory this driver gives a CPU-visible surface. Trial 5 of the GDI
+// hardware acceleration trials (evidence/windows/2026-10-26-gdi-c15-r6): the kernel GDI fallback and every staging
+// copy of the CDD run on the processor, so no document may call that memory "shared DRAM" without a number beside it.
 //
 // Three memory classes, one process, one run:
 //   sysmem  ordinary committed pages (VirtualAlloc). The baseline, write-back cached.

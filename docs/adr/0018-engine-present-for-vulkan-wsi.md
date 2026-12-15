@@ -57,7 +57,7 @@ still there.
 - The WSI side can be built and tested against the current KMD first: the software packet still copies on the
   CPU inside the kernel, so that control measures the WSI side only and the KMD blit counter must then advance
   once per present. The KMD side removes the last copy. Acceptance needs both.
-- `docs/00-goal-and-roadmap.md`: the M10 row's "a present path that copies through the CPU is acceptable" was
+- `docs/archive/00-goal-and-roadmap.md`: the M10 row's "a present path that copies through the CPU is acceptable" was
   true for M10 only and is annotated so. The M12 row gains the presentation requirement of point 5.
 - PresentMon becomes usable for the port once presents go through dxgkrnl (facts M577 explains why it saw nothing
   on the GDI path). The in-stack present log of E43 stays as the finer instrument.

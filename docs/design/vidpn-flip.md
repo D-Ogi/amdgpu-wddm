@@ -2,7 +2,7 @@
 
 Design decisions taken while implementing `EnableVidPnFlip`, 2026-09-22, against bc250kmd 0.7.23 (no version
 bump). Every claim carries a `file:line`. Lines marked **DECISION** are this note's own choice, not something
-measured. Style follows `docs/design/paging-node.md`.
+measured.
 
 ## 1. What this adds and what it reuses
 
@@ -537,7 +537,7 @@ start.
 New counters (`Device->DcnFlipsHardware`, `DcnFlipRefused`, `DcnVsyncArmed`, `DcnVsyncTicks`, `DcnVsyncRefused`,
 `DcnVsyncDeferred`, `bc250kmd.h`) are reset to 0 in `MmioStart` (`mmio.c`) and reported by `WddmSummaryOf`
 (`wddm.c`) next to the existing vsync/flip lines, following the same "0 with the gate closed" convention as
-node 1's own counters (`docs/design/paging-node.md` section 6). **DECISION**: these do not go through
+node 1's own counters. **DECISION**: these do not go through
 `BC250_ESCAPE`'s `Reserved[]` wire array - `Reserved[2]` is already fully used by `Blits`/`Flips`
 (`bc250kmd_escape.h:64`'s own comment: reusing those two words is why the struct did not need
 `BC250_KMD_VERSION` to move) - so exposing the new counts through `GET_INFO` would grow the struct and bump the
@@ -548,7 +548,7 @@ same as every stage-behind-a-gate counter that came before a wire-struct change 
 (all gate-checked at their own top), `WddmDcnVsync` (`Device->VidPnFlipEnabled` checked first), and
 `WddmVSyncArm`'s hardware branch. Every counter above stays 0, `Bc250InterruptRoutine` and `Bc250DpcRoutine`
 still call the new functions every time (so the *call* is not gated, only its effect is) - the same "new
-branches, not edited ones" bar `paging-node.md` section 6 sets, verified here by the unchanged EXACT MATCH
+branches, not edited ones" bar of the paging node work, verified here by the unchanged EXACT MATCH
 verdict of every `driver/shim/test/*.ps1` replay (none of which touch `dcn.c`/`wddm.c`/`mmio.c`/`pnp.c` at all)
 and by `tools/wddm_contract_check/check.py` staying 34 OK / 4 n/a.
 

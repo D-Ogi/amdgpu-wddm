@@ -1,4 +1,4 @@
-// The board's hardware monitor as the miniport keeps it (hwmon.c, docs/design/fan.md): the EC window, the
+// The board's hardware monitor as the miniport keeps it (hwmon.c, docs/archive/design/fan.md): the EC window, the
 // identity the start proved, the sampler's own state and the published snapshot. The policy is
 // driver/shim/bc250_hwmon.c, which has no Windows in it; this is the part that does.
 #pragma once
@@ -69,7 +69,7 @@ typedef struct _BC250_HWMON_PORTS {
     KIRQL Irql;
 } BC250_HWMON_PORTS;
 
-// The fan control's transport (fan.c, Part B of docs/design/fan.md): the read transport plus the data port and a
-// microsecond stall for the handshake's polls. Lockless is for the bugcheck path only, where the other processors
+// The fan control's transport (fan.c, Part B of docs/archive/design/fan.md): the read transport plus the data port and
+// a microsecond stall for the handshake's polls. Lockless is for the bugcheck path only, where the other processors
 // are frozen and a spin lock could be held by one of them forever.
 void HwmonWriteIo(BC250_HWMON_PORTS* Ports, BC250_HWMON_OWNER* Owner, struct bc250_hwmon_io* Io, BOOLEAN Lockless);

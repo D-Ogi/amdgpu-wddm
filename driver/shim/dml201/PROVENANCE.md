@@ -81,7 +81,7 @@ when luma is 1:1. The numerical AMD files remain unchanged.
 `dml201_nv12_test.c` includes the real adapter for mapping controls and tests
 the public group entry with real scaler preparation. It does not establish
 NV12 surface addresses, chroma siting, CSC correctness or hardware admission.
-See the [MPO requirements](../../../docs/archive/design/mpo.md)
+See the [MPO requirements](../../../docs/design/mpo.md)
 for results and the remaining integration work.
 
 The single-pipe entry `Bc250Dml201Plan` has a source format input. Zero is the 32-bit format (`dm_444_32`),

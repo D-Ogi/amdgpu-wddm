@@ -305,8 +305,8 @@ typedef struct _BC250_DEVICE {
     DXGK_DISPLAY_INFORMATION Post;
     // BD-341: the display-start state of this start (display_start.h, BC250_DISPLAY_START_*). NO_POST: the firmware
     // handed over no display, for example a monitor in standby at power-on or a unit with no monitor. Post is then
-    // all zero, nothing is mapped, no inherited timing exists and the child reports no monitor
-    // (docs/design/wddm-startup.md, "Start without a firmware display"). Set by StartDevice, constant until stop.
+    // all zero, nothing is mapped, no inherited timing exists and the child reports no monitor. Set by
+    // StartDevice, constant until stop.
     ULONG DisplayStart;
     // BD-341, NO_POST only: the bytes at VRAM offset 0 that the firmware can still scan out of, by amdgpu's rule
     // (modeset.c ModesetReadColdPipe). VramFramebufferExtent gives them as the firmware range. 0 otherwise.
@@ -866,8 +866,8 @@ extern int bc250_ring_boundary_pad;                     // shim/bc250_ring.c, 0 
 // DriverEntry; absent is 1); the release flavour uses this constant.
 #define BC250_PAGING_BOUNDARY_RELEASE_MODE 1u
 ULONG GuardPagingBoundaryMode(void);    // any IRQL: a value fixed at DriverEntry
-// GDI hardware acceleration (docs/design/gdi-hw-accel.md): TRUE only in the lab flavour with LabGdiHwAccel 1; the
-// release flavour always returns FALSE. Any IRQL: a value fixed at DriverEntry.
+// GDI hardware acceleration (docs/design/gdi-hw-accel.md): TRUE only in the lab flavour with LabGdiHwAccel 1;
+// the release flavour always returns FALSE. Any IRQL: a value fixed at DriverEntry.
 BOOLEAN GuardLabGdiHwAccel(void);
 // TRUE only in the lab flavour with LabGdiHwAccel 2: RenderGdi submits no compute dispatch. Any IRQL.
 BOOLEAN GuardLabGdiEngineOnly(void);
@@ -960,7 +960,7 @@ BOOLEAN GuardKeepActive(void);  // BD-195: KeepLog set, PASSIVE_LEVEL and specia
 // Where the ring and its cursor live, for hang.c's dump pages. Static storage: no lock, any IRQL.
 void GuardLogDumpRegion(_Outptr_ const void** Ring, _Out_ SIZE_T* RingBytes, _Outptr_ const void** Cursor);
 
-// hang.c: progress records and the test-only hang detector (docs/design/hang-detector.md). The recorders take no
+// hang.c: progress records and the test-only hang detector. The recorders take no
 // lock, allocate nothing, touch no register and never log: callable at any IRQL, the interrupt routine's included.
 extern BC250_PROGRESS g_Bc250Progress;
 void ProgressEnter(BC250_PROGRESS_SITE_ID Site);
@@ -1116,7 +1116,7 @@ BOOLEAN DcnPlaneShapeCurrent(_In_ const BC250_DEVICE* Device, _Out_ BC250_SCALER
 BOOLEAN DcnFlipIsAddressOnly(_In_ const BC250_DEVICE* Device, _In_opt_ const BC250_SCALER_PLAN* Shape,
                              ULONG Pitch, ULONG PlaneFormat);
 
-// dcn_cursor.c: the hardware pointer of pipe 0 (docs/design/hardware-pointer.md). Lock order: the connector's
+// dcn_cursor.c: the hardware pointer of pipe 0. Lock order: the connector's
 // transaction, then the cursor's shape mutex, then its spin lock.
 // BC250_CURSOR_PIPE, what a pipe gives the cursor, is in the plain header.
 #include "dcn_cursor_shape.h"
@@ -1288,7 +1288,7 @@ NTSTATUS PowerAdapterDown(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POWER_
 // BD-293: after a D0 that ends in BC250_POWER_FAILED, the SMU owner again for the CPU surface alone.
 void PowerFailedThermal(BC250_DEVICE* Device);
 NTSTATUS GfxSetPowerRetained(BC250_DEVICE* Device, BOOLEAN Resume);
-// BD-188 D-2 (docs/design/power-loss.md). The witness register of power_loss.h (Id BC250_POWER_WITNESS_*), through
+// BD-188 D-2. The witness register of power_loss.h (Id BC250_POWER_WITNESS_*), through
 // the GFX sequence's register table. PASSIVE_LEVEL, takes GartLock.
 NTSTATUS GfxPowerWitnessWrite(BC250_DEVICE* Device, ULONG Id, ULONG Value);
 NTSTATUS GfxPowerWitnessRead(BC250_DEVICE* Device, ULONG Id, _Out_ ULONG* Value);
@@ -1407,8 +1407,8 @@ BOOLEAN GfxSubmitReady(_In_ const BC250_DEVICE* Device);
 BOOLEAN GfxSubmitBusy(_In_ const BC250_DEVICE* Device);
 void GfxSubmitClose(_Inout_ BC250_DEVICE* Device);
 void GfxSubmitFail(_Inout_ BC250_DEVICE* Device);
-//   GfxSoftRecover   M15.12 stage 1 (docs/design/hang-recovery.md). PASSIVE_LEVEL, from DxgkDdiResetEngine only,
-//                    under the HangRecoveryMode switch: kill the waves on Vmid (amdgpu's
+//   GfxSoftRecover   M15.12 stage 1 (docs/archive/design/hang-recovery.md). PASSIVE_LEVEL, from DxgkDdiResetEngine
+//                    only, under the HangRecoveryMode switch: kill the waves on Vmid (amdgpu's
 //                    gfx_v10_0_ring_soft_recovery) until the newest sequence on the ring retires, for at most 10 ms.
 //                    Vmid is the hung job's own VMID, which the caller reads out of the completion-queue entry
 //                    (since the VMID pool of 0.7.214 there is no single application VMID to assume).
@@ -1463,7 +1463,7 @@ BOOLEAN GfxComputeFenceObserved(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Value
 BOOLEAN GfxComputeReopenAfterAbort(_Inout_ BC250_DEVICE* Device);
 BOOLEAN GfxComputeNodeGate(_In_ const BC250_DEVICE* Device);
 BOOLEAN GfxComputeNodeOffBySetting(_In_ const BC250_DEVICE* Device);
-// TDR recovery S1 (docs/design/tdr-recovery-s1.md), for DxgkDdiResetFromTimeout and DxgkDdiRestartFromTimeout:
+// TDR recovery S1, for DxgkDdiResetFromTimeout and DxgkDdiRestartFromTimeout:
 //   GfxRingsRetired            the software witnesses (adapter_reset.h): the newest sequence of each ring retired.
 //                              Fence memory reads only.
 //   GfxPagingSubmitClose       GfxPagingSubmitFail without a StartHealth fault: the temporary close of the reset.
@@ -1479,7 +1479,7 @@ ULONG GfxHotSubmitLinesSkipped(_In_ const BC250_DEVICE* Device);
 // stand for them (log_rate.h). One moment of the three, under the rate limit's own lock.
 void GfxPagingLogCounts(_In_ const BC250_DEVICE* Device, _Out_ ULONG* Submits, _Out_ ULONG* Skipped,
                         _Out_ ULONG* Summaries);
-// KMD214, the VMID pool (docs/design/gfx-submit-root-serialization.md). GfxVmidReport logs who ran at Vmid now and
+// KMD214, the VMID pool. GfxVmidReport logs who ran at Vmid now and
 // before it, with Who as the line's prefix: for a fault latch (ih.c) or a timeout (wddm.c). GfxVmidCounters is
 // the pool's state for the wddm summary. Both <= DISPATCH_LEVEL.
 typedef struct _BC250_GFX_VMID_COUNTERS {
@@ -1487,14 +1487,14 @@ typedef struct _BC250_GFX_VMID_COUNTERS {
     USHORT Members;             // the pool, a VMID bit mask
     USHORT Excluded;            // found programmed at bring-up
     ULONG Claims, Reuses, Busy, RuleRefusals, Flushes, FlushVmids;
-    BOOLEAN RingFlushGate;      // EnableRingVmFlush, absent = on, 0 = off (gfx-submit-root-serialization.md section 3)
+    BOOLEAN RingFlushGate;      // EnableRingVmFlush, absent = on, 0 = off (the ring VM flush, bc250_gfx.h)
     ULONG RingFlushes;          // jobs whose root write and invalidation were packets, not MMIO
     ULONG RingFlushSame;        // of those, the jobs whose VMID already held the root
 } BC250_GFX_VMID_COUNTERS;
 void GfxVmidReport(_In_ const BC250_DEVICE* Device, _In_z_ const char* Who, ULONG Vmid);
 void GfxVmidCounters(_In_ const BC250_DEVICE* Device, _Out_ BC250_GFX_VMID_COUNTERS* Counters);
 
-// ADR 0008 stage D (docs/design/paging-node.md): node 1, DXGK_ENGINE_TYPE_COPY on SDMA0, the paging node. A
+// ADR 0008 stage D: node 1, DXGK_ENGINE_TYPE_COPY on SDMA0, the paging node. A
 // second, parallel channel to the four above, not a generalization of them: SubmitCommand (the paging buffer's
 // DDI) is _IRQL_requires_(DISPATCH_LEVEL), exactly, so this path may never take Device->GartLock and never
 // touches the shim's register-sequence machinery. It writes straight into the live SDMA0 ring (adev captured
@@ -1641,7 +1641,7 @@ void GfxPagingSubmitFail(_Inout_ BC250_DEVICE* Device);
 BOOLEAN GfxPagingNodeGate(_In_ const BC250_DEVICE* Device);
 // gpumem.c: one doorbell write reached directly from Device, with no amdgpu_device/backend involved - what
 // GfxSubmitPaging needs at DISPATCH_LEVEL, where bc250_shim_wdoorbell64's adev->backend dependency (gpumem.c,
-// MemOf()) cannot be used (docs/design/paging-node.md section 4). Same store bc250_shim_wdoorbell64 makes,
+// MemOf()) cannot be used. Same store bc250_shim_wdoorbell64 makes,
 // same bounds; DoorbellCount is not touched, this path is not one of the sequences' own doorbell budgets.
 void GpuMemDoorbellWrite(_In_ const BC250_DEVICE* Device, ULONG Index, ULONGLONG Value);
 
@@ -1785,7 +1785,7 @@ NTSTATUS WddmSuspendRetained(_Inout_ BC250_DEVICE* Device);
 NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device);
 // BD-188 D-2: the pause of WddmSuspendRetained after it refused, for a way down whose power goes all the same. The
 // pending records stay as they are; nothing completes and nothing is freed. The jobs on the rings are recorded as lost
-// work, which only the adapter reset after D0 ends (docs/design/power-loss.md section 6). PASSIVE_LEVEL.
+// work, which only the adapter reset after D0 ends. PASSIVE_LEVEL.
 void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device);
 void WddmDpc(_Inout_ BC250_DEVICE* Device);
 // ADR 0011 point 3 step 3 (0.7.24): the hardware vsync's own DPC-side report - CRTC_VSYNC once per DPC run that
@@ -1796,7 +1796,7 @@ void WddmDpc(_Inout_ BC250_DEVICE* Device);
 void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
 void WddmGpuFence(_Inout_ BC250_DEVICE* Device);    // stage C: has the packet in flight finished? <= DISPATCH_LEVEL
 // ADR 0008 stage D: node 1's own twin of WddmGpuFence above, same call sites, same IRQL bound - see pnp.c's
-// Bc250DpcRoutine and docs/design/paging-node.md section 5.
+// Bc250DpcRoutine.
 void WddmGpuFencePaging(_Inout_ BC250_DEVICE* Device);
 void WddmGpuFenceCompute(_Inout_ BC250_DEVICE* Device);  // node 2's WddmGpuFence, from the same DPC
 // vidmm.c: VidMm's page tables (ADR 0008 stage B). EnableGpuVa 0 = plan and log, 1 = write the entries.

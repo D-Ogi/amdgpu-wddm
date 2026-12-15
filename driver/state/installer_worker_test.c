@@ -124,7 +124,7 @@ DWORD AmdgpuStateWriterLock(HANDLE *lock){lock_depth++;*lock=(HANDLE)1;return 0;
 void AmdgpuStateWriterUnlock(HANDLE lock){if(lock)lock_depth--;}
 UINT AmdgpuWindowsStateRetire(AMDGPU_WINDOWS_STATE *s,const BYTE tx[16],DWORD *error)
 {(void)s;(void)tx;CHECK(restores && !enabled);*error=retire_error;if(*error)return AMDGPU_STATE_IO;retired++;origin=AMDGPU_TRANSFER_LEGACY;return 0;}
-// The installed generation holds the hang recovery record of an earlier 0x116 (docs/design/hang-recovery.md):
+// The installed generation holds the hang recovery record of an earlier 0x116 (docs/archive/design/hang-recovery.md):
 // LastVerdict 2 and a pre-kill wave snapshot. Every transfer of an installed generation carries it.
 static void HangWaves(BYTE out[64]){UINT i;for(i=0;i<64;i++)out[i]=(BYTE)(i*7+3);}
 static UINT Fetch(void *context,UINT source,const AMDGPU_STATE_SPEC *spec,AMDGPU_STATE_VALUE *v,void *data,UINT capacity)

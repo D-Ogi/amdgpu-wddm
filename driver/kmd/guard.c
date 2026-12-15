@@ -492,10 +492,10 @@ void GuardLabReadPagingRingStart(_In_ PDRIVER_OBJECT DriverObject)
 }
 
 // The GDI hardware acceleration selector, lab flavour only, not a catalog setting: a lab arm swaps the KMD image
-// only, and the installed catalog stays that of the installed package (docs/design/gdi-hw-accel.md). LabGdiHwAccel
-// (REG_DWORD, Parameters, read only at DriverEntry): 1 opens the GDI gate whatever EnableGdiHwAccel says. 2 opens it
-// too, with the engine path only: no compute dispatch is submitted (the bisection arm of the GDI timeouts). Absent
-// or any other value leaves the gate to EnableGdiHwAccel. The selector can open the gate, never close it.
+// only, and the installed catalog stays that of the installed package (docs/design/gdi-hw-accel.md).
+// LabGdiHwAccel (REG_DWORD, Parameters, read only at DriverEntry): 1 opens the GDI gate whatever EnableGdiHwAccel says.
+// 2 opens it too, with the engine path only: no compute dispatch is submitted (the bisection arm of the GDI timeouts).
+// Absent or any other value leaves the gate to EnableGdiHwAccel. The selector can open the gate, never close it.
 static BOOLEAN g_LabGdiHwAccel = FALSE;
 static BOOLEAN g_LabGdiEngineOnly = FALSE;
 
@@ -1490,7 +1490,7 @@ NTSTATUS GuardVolatileStore(_In_z_ PCWSTR Subkey, _In_z_ PCWSTR Name, ULONG Valu
     return status;
 }
 
-// ---- the M15.12 hang-recovery record (docs/design/hang-recovery.md) -----------------------------------------------
+// ---- the M15.12 hang-recovery record (docs/archive/design/hang-recovery.md) ---------------------------------------
 //
 //   HangRecovery records of the state store   non-volatile, written and flushed by DxgkDdiResetEngine (wddm.c) and,
 //                                             since TDR recovery S1, by DxgkDdiResetFromTimeout and

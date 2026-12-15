@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * BC-250 case fan control. See include/bc250_fan.h for the contract and the rules, and bc250-win
- * docs/design/fan.md for the design. Pure: the only outside world this file knows is the port vtable it is
+ * docs/archive/design/fan.md for the design. Pure: the only outside world this file knows is the port vtable it is
  * given, so driver/shim/test/fan_test.c drives exactly what the miniport drives.
  *
  * The handshake follows the sequence that M803 measured on unit A, which is the out-of-tree nct6687d sequence

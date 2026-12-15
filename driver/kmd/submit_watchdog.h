@@ -1,6 +1,6 @@
 /* BD-114: the private submit watchdog of node 0, as pure decisions (scratch\bd114\ANALYSIS.md, sections 7.1,
- * 7.2, 7.3 and 7.7; docs/design/hang-recovery.md, "The private submit watchdog"). No kernel types and no I/O, so
- * wddm.c and the host test (test/submit_watchdog_test.c, run_submit_watchdog.ps1) compile one definition.
+ * 7.2, 7.3 and 7.7; docs/archive/design/hang-recovery.md, "The private submit watchdog"). No kernel types and no I/O,
+ * so wddm.c and the host test (test/submit_watchdog_test.c, run_submit_watchdog.ps1) compile one definition.
  *
  * Why this file exists at all. Until 0.7.216.27 the watchdog was one constant, 500 ms, measured from the moment
  * the packet was written to the ring. Two kernel dumps of 2026-10-10 (q27 02:55Z, g12 03:14Z) show what that

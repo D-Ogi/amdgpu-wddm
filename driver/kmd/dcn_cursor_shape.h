@@ -1,7 +1,7 @@
 #ifndef BC250_DCN_CURSOR_SHAPE_H
 #define BC250_DCN_CURSOR_SHAPE_H
 
-// The hardware pointer of pipe 0 (dcn_cursor.c, docs/design/hardware-pointer.md): the conversion of a WDDM pointer
+// The hardware pointer of pipe 0 (dcn_cursor.c): the conversion of a WDDM pointer
 // shape into the DCN 2.0.1 cursor surface, and the placement of that surface on the plane. Plain integers and no WDK
 // header, like display_rotation.h, so that the host test (test/dcn_cursor_test.c, gate "dcn-cursor") compiles this
 // text and not a copy of it. No allocation, no lock, no floating point: the placement runs under a spin lock.

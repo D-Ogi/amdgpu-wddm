@@ -2,8 +2,6 @@
 // part of the driver that depends on it reads this one value: the start sequence (pnp.c), the memory layout (vram.c),
 // the connector and its child reports (connector.c), the DCN stop (dcn.c), the D0 restore (power.c), the PnP release
 // and the start record (guard.c, value DisplayStart). No reader tests the POST geometry for zeros instead.
-// docs/design/wddm-startup.md, "Start without a firmware display", has the contract, and docs/design/cold-modeset.md
-// the plan for the cold mode set.
 //
 // Plain C with no WDK types, so that the host tests include it as it is.
 #pragma once
@@ -38,7 +36,7 @@ static __inline unsigned long Bc250DisplayStartClassify(long AcquireStatus, unsi
 // - INTERRUPTIBLE: the connector is enabled, HPD is armed, and the hotplug worker calls DxgkCbIndicateChildStatus.
 // - POLLED: a start without a firmware display. Nothing is armed, so no indication comes; dxgkrnl learns the state
 //   only from QueryChildStatus. In stage A that answer is "not connected" every time, because this driver cannot
-//   light a pipe that the firmware did not light (docs/design/cold-modeset.md). A later stage that can light one
+//   light a pipe that the firmware did not light. A later stage that can light one
 //   answers the HPD sense there, and the report stays POLLED until HPD is armed.
 // - ALWAYS_CONNECTED: the static inherited path, which keeps the firmware's display for the whole start.
 #define BC250_CHILD_HPD_ALWAYS_CONNECTED 1ul

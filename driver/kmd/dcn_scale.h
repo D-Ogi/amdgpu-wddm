@@ -15,7 +15,6 @@
 //   hubp/dcn10/dcn10_hubp.c min_set_viewport; dce/dce_scl_filters.c get_filter_4tap_64p (the table of the ratio,
 //   through ../shim/bc250_scaler_filter.h; filter_4tap_64p_upscale is also kept as scl_filter_4tap_64p_upscale.inc
 //   for the test).
-// docs/design/display-modes.md has the design and the deviations.
 #pragma once
 #include "display_io.h"
 

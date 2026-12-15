@@ -1,4 +1,4 @@
-// Hang evidence (docs/design/hang-detector.md): progress records that a kernel dump can be searched for, and a
+// Hang evidence: progress records that a kernel dump can be searched for, and a
 // test-only detector that turns a machine whose threads stopped running into a bugcheck with a dump.
 //
 //   <service key>\Parameters

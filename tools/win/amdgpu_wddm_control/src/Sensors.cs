@@ -2,11 +2,11 @@
 // driver gives no value, never a guessed one. Power comes from KMD 0.7.215 on (the SMU metrics table, RUN_DPM ABI 3);
 // an older driver has none, so that row says "No reading" there. Voltage goes only into the support report.
 //
-// The fan row became a real reading with KMD 0.7.213.1, from the board's own hardware monitor (docs/design/fan.md).
-// The board still turns the fan from its BIOS curve; the driver only reads it. Two rules this row keeps: a reading
-// needs the reader online AND the sample fresh, and the duty percentage appears only where a lab trial has proved
-// the read-back (HwmonDutyProven), because at E01 the chip reported 96 % duty while the fan turned at about half
-// of this board's measured full speed.
+// The fan row became a real reading with KMD 0.7.213.1, from the board's own hardware monitor
+// (docs/archive/design/fan.md). The board still turns the fan from its BIOS curve; the driver only reads it. Two rules
+// this row keeps: a reading needs the reader online AND the sample fresh, and the duty percentage appears only where a
+// lab trial has proved the read-back (HwmonDutyProven), because at E01 the chip reported 96 % duty while the fan turned
+// at about half of this board's measured full speed.
 using System;
 using System.Collections.Generic;
 using System.Globalization;

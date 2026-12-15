@@ -1,6 +1,7 @@
-// The case fan control (Part B of docs/design/fan.md). The board's NCT6686D turns fan 1 from the BIOS "Fan Setting"
-// curve. The driver may take the fan from that curve while it runs, on two conditions: the BIOS setting stays as it is, and the driver gives the fan back to the chip's own automatic mode on
-// every exit path. This file is those exit paths, the gate and the escape. The decisions are in the shim.
+// The case fan control (Part B of docs/archive/design/fan.md). The board's NCT6686D turns fan 1 from the BIOS "Fan
+// Setting" curve. The driver may take the fan from that curve while it runs, on two conditions: the BIOS setting stays
+// as it is, and the driver gives the fan back to the chip's own automatic mode on every exit path. This file is those
+// exit paths, the gate and the escape. The decisions are in the shim.
 //
 // Where the parts live:
 //   driver/shim/bc250_fan.c     the policy: the handshake, the restore record, the curve, doubt, the emergency, the

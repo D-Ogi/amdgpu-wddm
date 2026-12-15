@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// The shell's DDI entries of the application-specific driver state (CORE 0113; app-state.h has the blob and
-// docs/design/app-specific-driver-state.md the design): the three CORE 0113 slots, the type 1 answer of
+// The shell's DDI entries of the application-specific driver state (CORE 0113; app-state.h has the blob): the
+// three CORE 0113 slots, the type 1 answer of
 // CheckDriverMatchingIdentifier, and the read of the runtime's blob at CreateDevice.
 #pragma once
 #include "app-state.h"

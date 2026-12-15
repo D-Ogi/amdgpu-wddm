@@ -1,5 +1,5 @@
 // GPU DWM interop switches: EnableGpuPresentBlit and EnableCddDwmInterop, on unless set to 0, closed by the
-// driver itself after a boot that died with the path in use (docs/design/gpu-dwm-interop-switches.md).
+// driver itself after a boot that died with the path in use.
 //
 // What lives where:
 //   interop_policy.c   the start decision (host-tested, test/interop_policy_test.c)

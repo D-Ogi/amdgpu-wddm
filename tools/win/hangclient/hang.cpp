@@ -3,7 +3,7 @@
 // bc250hang - M15.12 deliberate-hang client for the BC-250 Windows driver (tools/win/hangclient).
 //
 // Purpose: give the lab a controlled way to prove the KMD's stage-1 hang recovery
-// (HangRecoveryMode=1, docs/design/hang-recovery.md). It runs a GPU compute dispatch whose
+// (HangRecoveryMode=1, docs/archive/design/hang-recovery.md). It runs a GPU compute dispatch whose
 // wall-clock length is set by a root constant:
 //
 //   --short : a loop calibrated to finish in ~300 ms, under the KMD's 500 ms submit

@@ -206,7 +206,7 @@ int main(void){BC250_DEVICE d;
  // A D0 without report memory changes nothing.
  setup(&d);CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,3)==0);resetTrace();allocFail=1;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==STATUS_INSUFFICIENT_RESOURCES&&d.RetainedPowerPhase==2&&!pos);allocFail=0;
- // ---- BD-188 D-2 (docs/design/power-loss.md section 7) ----
+ // ---- BD-188 D-2 ------------------------------------------
  // A saved way down to D3 arms the witness as its last act and the D0 only logs it (lab row A3): power kept here.
  setup(&d);d.PowerWitness=BC250_POWER_WITNESS_GC_SCRATCH_REG1;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,3)==0&&d.RetainedPowerPhase==2&&d.PowerWitnessArmed);
