@@ -710,6 +710,16 @@ namespace AmdgpuWddm
     public static class EfiStage
     {
         static readonly Regex GuidRegex = new Regex(@"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}");
+        // The identifier line of a bcdedit object: a label in the language of Windows, white space, and one identifier
+        // in braces ({bootmgr}, {fwbootmgr} or a GUID) at the end of the line.
+        static readonly Regex BcdIdentifierLineRegex = new Regex(@"^\S.*?\s(?<id>\{[^{}\s]+\})\s*\z", RegexOptions.CultureInvariant);
+        static readonly Regex BcdBracedTokenRegex = new Regex(@"\{[^{}]*\}", RegexOptions.CultureInvariant);
+        // Format characters (Unicode Cf), for example the direction marks that a label in a right-to-left language can
+        // bring next to the identifier. They print nothing and are never part of an identifier, name or value.
+        static readonly Regex FormatCharRegex = new Regex(@"\p{Cf}", RegexOptions.CultureInvariant);
+        // An element line: the element name, which bcdedit does not translate, white space and the value. bcdedit pads
+        // the name to 24 characters, so the separator can be one space.
+        static readonly Regex BcdElementLineRegex = new Regex(@"^(?<k>[A-Za-z][A-Za-z0-9_:]*)\s+(?<v>\S.*)\z", RegexOptions.CultureInvariant);
         static readonly Regex CksPolicyNameRegex = new Regex(@"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip\z");
 
         public static bool IsValidCksPolicyFileName(string fileName)
@@ -1267,6 +1277,11 @@ namespace AmdgpuWddm
 
         // Layer 1: Stages, updates, or repairs bc250-stage.efi, db.esl, dbx.esl, and bc250-stage.json on the ESP.
         // Preserves \EFI\BC250\tpm\ unconditionally and rolls back previous stage files if verification fails.
+        // isUpdateWithActiveBootEntry: a boot entry can start the stage that this call replaces (or the reading of the
+        // entries could not tell). Then BitLocker is suspended first (PCR 0), and with Secure Boot on the new stage
+        // must pass the signature check of firmware and sigVerifier before anything changes, so that a refusal keeps
+        // the stage that starts now. secureBootKeysFollow: the Secure Boot keys of the same run are written after this
+        // call (Layer 3), so the new stage must be signed here and Layer 2 checks its db trust after the keys.
         public static EfiActionResult ApplyLayer1Files(
             string espRoot,
             EfiStagePayload payload,
@@ -1275,7 +1290,10 @@ namespace AmdgpuWddm
             bool dryRun,
             bool isUpdateWithActiveBootEntry,
             IBitLockerSuspender bitLocker,
-            string bitLockerRequestedMode)
+            string bitLockerRequestedMode,
+            FirmwareSecureBootReading firmware,
+            IStageSignatureVerifier sigVerifier,
+            bool secureBootKeysFollow)
         {
             var res = new EfiActionResult { Action = "layer1-apply", DryRun = dryRun };
             if (string.IsNullOrEmpty(espRoot) || !Directory.Exists(espRoot))
@@ -1336,17 +1354,39 @@ namespace AmdgpuWddm
                 return res;
             }
 
+            if (isUpdateWithActiveBootEntry)
+            {
+                string untrusted = RefuseUntrustedStage(firmware, sigVerifier, payload.StageFilePath, !secureBootKeysFollow);
+                if (untrusted != null)
+                {
+                    res.Refusal = untrusted + "; the stage that a boot entry starts is kept";
+                    return res;
+                }
+                // The copy below checks its bytes against this hash, so the file that the check read is the file
+                // that is staged.
+                if (!string.Equals(Sha256File(payload.StageFilePath), sourceStageSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    res.Refusal = "source bc250-stage.efi changed during its signature check";
+                    return res;
+                }
+            }
+
             // If replacing an active stage binary, PCR 0 changes on the next boot -> suspend BitLocker first.
             if (isUpdateWithActiveBootEntry && bitLocker != null)
             {
-                var bl = PlanBitLocker(bitLocker.ReadState(), bitLockerRequestedMode, EfiBitLockerChangeKind.StageUpdatePcr0);
+                string blState, blErr;
+                if (!ReadBitLockerState(bitLocker, out blState, out blErr))
+                {
+                    res.Refusal = blErr;
+                    return res;
+                }
+                var bl = PlanBitLocker(blState, bitLockerRequestedMode, EfiBitLockerChangeKind.StageUpdatePcr0);
                 if (bl.SuspendRequired)
                 {
                     res.Steps.Add("suspend BitLocker for 1 restart before updating bc250-stage.efi (PCR 0)");
                     if (!dryRun)
                     {
-                        string blErr;
-                        if (!bitLocker.Suspend(bl.RebootCount, out blErr))
+                        if (!SuspendBitLocker(bitLocker, bl.RebootCount, out blErr))
                         {
                             res.Refusal = "failed to suspend BitLocker before stage update: " + blErr;
                             return res;
@@ -1618,27 +1658,47 @@ namespace AmdgpuWddm
                    low == "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}";   // GUID_FIRMWARE_BOOTMGR
         }
 
-        // Locale-independent parser of `bcdedit /enum firmware` (property names and GUIDs/paths are not translated).
+        // Parser of `bcdedit /enum firmware`. Each object is a heading, a line of dashes and element lines, and the
+        // first line under the dashes is the identifier of the object. bcdedit translates the label of that line (the
+        // en-US resource string is "identifier              %1") and the headings. It does not translate the element
+        // names (path, description, displayorder, bootsequence, loadoptions) or the values (GUIDs, the well-known
+        // aliases, paths). So the parser finds the identifier by its position and its value, never by its label. When
+        // the line under the dashes is not one identifier, the whole reading is unreadable: no caller may act on a
+        // partial list of firmware entries, because a missing entry looks like "no stage entry" to the callers.
         public static EfiFirmwareBootState ParseBcdFirmwareEnum(string output)
         {
-            var st = new EfiFirmwareBootState { Readable = true };
-            var blocks = new List<Dictionary<string, List<string>>>();
+            var blocks = new List<KeyValuePair<string, Dictionary<string, List<string>>>>();
             Dictionary<string, List<string>> cur = null;
+            bool expectIdentifier = false;
             string lastKey = null;
+            int lineNumber = 0;
 
-            foreach (var raw in (output ?? "").Replace("\r", "").Split('\n'))
+            foreach (var printed in (output ?? "").Replace("\r", "").Split('\n'))
             {
+                string raw = FormatCharRegex.Replace(printed, "");
+                lineNumber++;
                 if (string.IsNullOrWhiteSpace(raw))
                 {
+                    if (expectIdentifier) return UnreadableBootState(lineNumber, "an empty line where the object identifier must be");
                     cur = null;
                     lastKey = null;
                     continue;
                 }
                 if (raw.StartsWith("---", StringComparison.Ordinal))
                 {
+                    if (expectIdentifier) return UnreadableBootState(lineNumber, "a second line of dashes where the object identifier must be");
                     cur = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-                    blocks.Add(cur);
+                    expectIdentifier = true;
                     lastKey = null;
+                    continue;
+                }
+                if (expectIdentifier)
+                {
+                    var idLine = BcdIdentifierLineRegex.Match(raw);
+                    if (!idLine.Success || BcdBracedTokenRegex.Matches(raw).Count != 1)
+                        return UnreadableBootState(lineNumber, "the line under the dashes is not one object identifier");
+                    blocks.Add(new KeyValuePair<string, Dictionary<string, List<string>>>(idLine.Groups["id"].Value.ToLowerInvariant(), cur));
+                    expectIdentifier = false;
                     continue;
                 }
                 if (cur == null) continue;
@@ -1647,22 +1707,24 @@ namespace AmdgpuWddm
                     if (lastKey != null) cur[lastKey].Add(raw.Trim());
                     continue;
                 }
-                var m = Regex.Match(raw, @"^(?<k>[A-Za-z][A-Za-z0-9_]*)\s{2,}(?<v>\S.*)$");
-                if (m.Success)
+                var m = BcdElementLineRegex.Match(raw);
+                if (!m.Success)
                 {
-                    lastKey = m.Groups["k"].Value;
-                    if (!cur.ContainsKey(lastKey)) cur[lastKey] = new List<string>();
-                    cur[lastKey].Add(m.Groups["v"].Value.Trim());
+                    lastKey = null;
+                    continue;
                 }
+                lastKey = m.Groups["k"].Value;
+                if (!cur.ContainsKey(lastKey)) cur[lastKey] = new List<string>();
+                cur[lastKey].Add(m.Groups["v"].Value.Trim());
             }
+            if (expectIdentifier) return UnreadableBootState(lineNumber, "the output ends where the object identifier must be");
+            if (blocks.Count == 0) return UnreadableBootState(lineNumber, "no firmware object");
 
+            var st = new EfiFirmwareBootState { Readable = true };
             for (int i = 0; i < blocks.Count; i++)
             {
-                var b = blocks[i];
-                List<string> idList;
-                if (!b.TryGetValue("identifier", out idList) || idList.Count == 0) continue;
-                string id = idList[0].Trim();
-                string idLow = id.ToLowerInvariant();
+                string idLow = blocks[i].Key;
+                var b = blocks[i].Value;
 
                 if (idLow == "{fwbootmgr}" || idLow == "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}")
                 {
@@ -1695,6 +1757,11 @@ namespace AmdgpuWddm
 
                 if (idLow == "{bootmgr}" || idLow == "{9dea862c-5cdd-4e70-acc1-f32b344d4795}")
                 {
+                    // Windows Boot Manager always has a path. Without one, the element names of this output are not the
+                    // ones this parser knows (a bcdedit that translates them), and a stage entry would not be found
+                    // either: a missing entry must not look like "no stage entry" to the callers.
+                    if (string.IsNullOrEmpty(path))
+                        return new EfiFirmwareBootState { Readable = false, Error = "unexpected bcdedit /enum firmware output: the Windows Boot Manager object has no path element" };
                     st.BootMgrGuid = idLow;
                     st.BootMgrPath = path;
                     continue;
@@ -1715,10 +1782,27 @@ namespace AmdgpuWddm
             return st;
         }
 
+        static EfiFirmwareBootState UnreadableBootState(int lineNumber, string why)
+        {
+            return new EfiFirmwareBootState
+            {
+                Readable = false,
+                Error = "unexpected bcdedit /enum firmware output at line " + lineNumber.ToString(CultureInfo.InvariantCulture) + ": " + why
+            };
+        }
+
         public static EfiFirmwareBootState ReadFirmwareBootState(IEfiBcdRunner bcd)
         {
             if (bcd == null) return new EfiFirmwareBootState { Readable = false, Error = "no bcdedit runner" };
-            var r = bcd.Run("/enum firmware");
+            EfiBcdRun r;
+            try
+            {
+                r = bcd.Run("/enum firmware");
+            }
+            catch (Exception ex)
+            {
+                return new EfiFirmwareBootState { Readable = false, Error = "the bcdedit runner failed: " + ex.Message };
+            }
             if (r == null || r.ExitCode != 0)
             {
                 return new EfiFirmwareBootState
@@ -1728,6 +1812,68 @@ namespace AmdgpuWddm
                 };
             }
             return ParseBcdFirmwareEnum(r.Output);
+        }
+
+        // The bcdedit runner, the signature verifier, the BitLocker suspender and the key writer are host code: in the
+        // installer they are PowerShell script blocks. When one of them throws, the step ends with a refusal that names
+        // it, so the layer methods report the failure in their result and do not throw past their caller.
+
+        // Secure Boot safety check (docs/design/efi-stage-management.md lines 71-74): with Secure Boot on, the stage
+        // may start only when its image is signed and UEFI db trusts the signer certificate. Returns null when the
+        // stage may start, otherwise the refusal. requireDbTrust false: the image must be signed, and its db trust is
+        // checked later, after the Secure Boot keys of the same run (Layer 3) are written.
+        static string RefuseUntrustedStage(FirmwareSecureBootReading firmware, IStageSignatureVerifier sigVerifier, string imagePath, bool requireDbTrust)
+        {
+            if (firmware == null || firmware.SecureBootOn != true) return null;
+            if (sigVerifier == null) return "Secure Boot is on, but no signature verifier is available to confirm db trust";
+            StageSignatureCheck sig;
+            try
+            {
+                sig = sigVerifier.Verify(imagePath, firmware);
+            }
+            catch (Exception ex)
+            {
+                return "Secure Boot is on, and the signature check of bc250-stage.efi failed: " + ex.Message;
+            }
+            if (sig == null || !sig.Signed)
+            {
+                return "Secure Boot is on and bc250-stage.efi is not signed" + (requireDbTrust ? " by a certificate trusted in UEFI db" : "") +
+                       " (" + (sig == null ? "no verdict" : sig.Detail) + ")";
+            }
+            if (requireDbTrust && !sig.TrustedByDb)
+            {
+                return "Secure Boot is on and bc250-stage.efi is not signed by a certificate trusted in UEFI db (" + sig.Detail + ")";
+            }
+            return null;
+        }
+
+        static bool ReadBitLockerState(IBitLockerSuspender bitLocker, out string state, out string error)
+        {
+            state = null;
+            error = null;
+            try
+            {
+                state = bitLocker.ReadState();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "the BitLocker state could not be read: " + ex.Message;
+                return false;
+            }
+        }
+
+        static bool SuspendBitLocker(IBitLockerSuspender bitLocker, int rebootCount, out string error)
+        {
+            try
+            {
+                return bitLocker.Suspend(rebootCount, out error);
+            }
+            catch (Exception ex)
+            {
+                error = "the BitLocker suspender failed: " + ex.Message;
+                return false;
+            }
         }
 
         static string RunBcdStep(IEfiBcdRunner bcd, string args, bool dryRun, EfiActionResult res)
@@ -1814,23 +1960,11 @@ namespace AmdgpuWddm
                 return res;
             }
 
-            // Secure Boot safety check (docs/design/efi-stage-management.md lines 71-74):
-            // Before starting the stage with Secure Boot on, verify the image is signed and db trusts its certificate.
-            if (firmware != null && firmware.SecureBootOn == true)
+            string untrusted = RefuseUntrustedStage(firmware, sigVerifier, Path.Combine(files.StageDir, EfiStageConstants.StageFileName), true);
+            if (untrusted != null)
             {
-                if (sigVerifier == null)
-                {
-                    res.Refusal = "Secure Boot is on, but no signature verifier is available to confirm db trust";
-                    return res;
-                }
-                string stageFile = Path.Combine(files.StageDir, EfiStageConstants.StageFileName);
-                var sig = sigVerifier.Verify(stageFile, firmware);
-                if (sig == null || !sig.Signed || !sig.TrustedByDb)
-                {
-                    res.Refusal = "Secure Boot is on and bc250-stage.efi is not signed by a certificate trusted in UEFI db (" +
-                                  (sig == null ? "no verdict" : sig.Detail) + ")";
-                    return res;
-                }
+                res.Refusal = untrusted;
+                return res;
             }
 
             var bootState = ReadFirmwareBootState(bcd);
@@ -1848,14 +1982,19 @@ namespace AmdgpuWddm
             // First start through the stage changes measured boot path -> suspend BitLocker if on.
             if (bitLocker != null)
             {
-                var bl = PlanBitLocker(bitLocker.ReadState(), bitLockerRequestedMode, EfiBitLockerChangeKind.FirstBootThroughStage);
+                string blState, blErr;
+                if (!ReadBitLockerState(bitLocker, out blState, out blErr))
+                {
+                    res.Refusal = blErr;
+                    return res;
+                }
+                var bl = PlanBitLocker(blState, bitLockerRequestedMode, EfiBitLockerChangeKind.FirstBootThroughStage);
                 if (bl.SuspendRequired)
                 {
                     res.Steps.Add("suspend BitLocker for 1 restart before first start through the EFI stage");
                     if (!dryRun)
                     {
-                        string blErr;
-                        if (!bitLocker.Suspend(bl.RebootCount, out blErr))
+                        if (!SuspendBitLocker(bitLocker, bl.RebootCount, out blErr))
                         {
                             res.Refusal = "failed to suspend BitLocker before boot-entry change: " + blErr;
                             return res;
@@ -2016,6 +2155,19 @@ namespace AmdgpuWddm
                 res.Refusal = "invalid EFI stage configuration: " + optErr;
                 return res;
             }
+            // The firmware entry carries the same options as its load options. Read it before the first write: when
+            // the reading fails, nothing changes, so the ESP files and the entry cannot get different options.
+            EfiBootEntryInfo stageEntry = null;
+            if (!string.Equals(mediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase) && bcd != null)
+            {
+                var bootState = ReadFirmwareBootState(bcd);
+                if (!bootState.Readable)
+                {
+                    res.Refusal = "cannot read firmware boot entries: " + bootState.Error;
+                    return res;
+                }
+                if (bootState.StageEntry != null && !IsReservedBcdId(bootState.StageEntry.Guid)) stageEntry = bootState.StageEntry;
+            }
             string loadOpts = options.ToLoadOptions();
             string cfgPath = Path.Combine(files.StageDir, EfiStageConstants.StageCfgFileName);
             string metaPath = Path.Combine(files.StageDir, EfiStageConstants.MetadataFileName);
@@ -2047,24 +2199,20 @@ namespace AmdgpuWddm
                 else File.Move(tmp, metaPath);
                 res.Mutated = true;
             }
-            if (!string.Equals(mediaRoute, "mbr-usb", StringComparison.OrdinalIgnoreCase) && bcd != null)
+            if (stageEntry != null)
             {
-                var bootState = ReadFirmwareBootState(bcd);
-                if (bootState.Readable && bootState.StageEntry != null && !IsReservedBcdId(bootState.StageEntry.Guid))
+                res.StageGuid = stageEntry.Guid;
+                try
                 {
-                    res.StageGuid = bootState.StageEntry.Guid;
-                    try
-                    {
-                        if (!string.IsNullOrEmpty(loadOpts))
-                            RunBcdStep(bcd, "/set " + res.StageGuid + " loadoptions \"" + loadOpts + "\"", dryRun, res);
-                        else
-                            RunBcdStep(bcd, "/deletevalue " + res.StageGuid + " loadoptions", dryRun, res);
-                    }
-                    catch (Exception ex)
-                    {
-                        res.Refusal = ex.Message;
-                        return res;
-                    }
+                    if (!string.IsNullOrEmpty(loadOpts))
+                        RunBcdStep(bcd, "/set " + res.StageGuid + " loadoptions \"" + loadOpts + "\"", dryRun, res);
+                    else
+                        RunBcdStep(bcd, "/deletevalue " + res.StageGuid + " loadoptions", dryRun, res);
+                }
+                catch (Exception ex)
+                {
+                    res.Refusal = ex.Message;
+                    return res;
                 }
             }
             res.Ok = true;
@@ -2268,32 +2416,27 @@ namespace AmdgpuWddm
                 res.Refusal = "invalid stage load options: " + optErr;
                 return res;
             }
-            if (firmware != null && firmware.SecureBootOn == true)
+            string untrusted = RefuseUntrustedStage(firmware, sigVerifier, Path.Combine(files.StageDir, EfiStageConstants.StageFileName), true);
+            if (untrusted != null)
             {
-                if (sigVerifier == null)
-                {
-                    res.Refusal = "Secure Boot is on, but no signature verifier is available to confirm db trust";
-                    return res;
-                }
-                string stageFile = Path.Combine(files.StageDir, EfiStageConstants.StageFileName);
-                var sig = sigVerifier.Verify(stageFile, firmware);
-                if (sig == null || !sig.Signed || !sig.TrustedByDb)
-                {
-                    res.Refusal = "Secure Boot is on and bc250-stage.efi is not signed by a certificate trusted in UEFI db (" +
-                                  (sig == null ? "no verdict" : sig.Detail) + ")";
-                    return res;
-                }
+                res.Refusal = untrusted;
+                return res;
             }
             if (bitLocker != null)
             {
-                var bl = PlanBitLocker(bitLocker.ReadState(), bitLockerRequestedMode, EfiBitLockerChangeKind.FirstBootThroughStage);
+                string blState, blErr;
+                if (!ReadBitLockerState(bitLocker, out blState, out blErr))
+                {
+                    res.Refusal = blErr;
+                    return res;
+                }
+                var bl = PlanBitLocker(blState, bitLockerRequestedMode, EfiBitLockerChangeKind.FirstBootThroughStage);
                 if (bl.SuspendRequired)
                 {
                     res.Steps.Add("suspend BitLocker for 1 restart before activating USB MBR EFI stage");
                     if (!dryRun)
                     {
-                        string blErr;
-                        if (!bitLocker.Suspend(bl.RebootCount, out blErr))
+                        if (!SuspendBitLocker(bitLocker, bl.RebootCount, out blErr))
                         {
                             res.Refusal = "failed to suspend BitLocker before USB MBR activation: " + blErr;
                             return res;
@@ -2516,7 +2659,13 @@ namespace AmdgpuWddm
             bool dryRun)
         {
             var res = new EfiActionResult { Action = "layer3-enroll-keys", DryRun = dryRun };
-            string blState = bitLocker != null ? bitLocker.ReadState() : "off";
+            string blState = "off";
+            string blErr;
+            if (bitLocker != null && !ReadBitLockerState(bitLocker, out blState, out blErr))
+            {
+                res.Refusal = blErr;
+                return res;
+            }
             var plan = PlanKeyEnrollment(firmware, consentGranted, blState, bitLockerRequestedMode);
             if (!plan.Allowed)
             {
@@ -2548,8 +2697,7 @@ namespace AmdgpuWddm
                 res.Steps.Add("suspend BitLocker for 1 restart before Secure Boot key enrollment (PCR 7)");
                 if (!dryRun)
                 {
-                    string blErr;
-                    if (!bitLocker.Suspend(1, out blErr))
+                    if (!SuspendBitLocker(bitLocker, 1, out blErr))
                     {
                         res.Refusal = "failed to suspend BitLocker before key enrollment: " + blErr;
                         return res;
@@ -2567,7 +2715,17 @@ namespace AmdgpuWddm
                         return res;
                     }
                     string wErr;
-                    if (!keyWriter.WriteVariable(varName, keyPayloads[varName], out wErr))
+                    bool written;
+                    try
+                    {
+                        written = keyWriter.WriteVariable(varName, keyPayloads[varName], out wErr);
+                    }
+                    catch (Exception ex)
+                    {
+                        written = false;
+                        wErr = "the key writer failed: " + ex.Message;
+                    }
+                    if (!written)
                     {
                         res.Refusal = "failed writing UEFI variable " + varName + ": " + wErr;
                         return res;
@@ -2747,6 +2905,91 @@ namespace AmdgpuWddm
         readonly Func<string, FirmwareSecureBootReading, StageSignatureCheck> _fn;
         public DelegateSignatureVerifier(Func<string, FirmwareSecureBootReading, StageSignatureCheck> fn) { _fn = fn; }
         public StageSignatureCheck Verify(string stageFilePath, FirmwareSecureBootReading firmware) { return _fn(stageFilePath, firmware); }
+    }
+
+    // What an Authenticode reader reports about one file: whether the file carries an intact signature, and the DER
+    // bytes of the signer certificate. Windows certificate trust does not matter here: UEFI db decides.
+    public sealed class StageAuthenticodeReading
+    {
+        public bool Signed { get; set; }
+        public byte[] SignerCertificateDer { get; set; }
+        public string Detail { get; set; }
+    }
+
+    // Stage signature verifier with UEFI db as the trust root. The host gives the Authenticode reader (the installer
+    // gives Get-AuthenticodeSignature); this class reads db through its own firmware variable provider. It keeps both
+    // collaborators itself, so the reader needs no state of the code that made it. A PowerShell script block finds a
+    // variable of the function that made it only while that function runs, and the verifier runs later.
+    public sealed class FirmwareDbSignatureVerifier : IStageSignatureVerifier
+    {
+        readonly Func<string, StageAuthenticodeReading> _readSignature;
+        readonly IFirmwareVariableProvider _firmwareVariables;
+
+        public FirmwareDbSignatureVerifier(Func<string, StageAuthenticodeReading> readSignature, IFirmwareVariableProvider firmwareVariables)
+        {
+            _readSignature = readSignature;
+            _firmwareVariables = firmwareVariables;
+        }
+
+        public StageSignatureCheck Verify(string stageFilePath, FirmwareSecureBootReading firmware)
+        {
+            var chk = new StageSignatureCheck();
+            if (_readSignature == null)
+            {
+                chk.Detail = "no Authenticode reader is available";
+                return chk;
+            }
+            if (_firmwareVariables == null)
+            {
+                chk.Detail = "no UEFI variable provider is available to read db";
+                return chk;
+            }
+            StageAuthenticodeReading sig;
+            try
+            {
+                sig = _readSignature(stageFilePath);
+            }
+            catch (Exception ex)
+            {
+                chk.Detail = "the Authenticode signature could not be read: " + ex.Message;
+                return chk;
+            }
+            if (sig == null)
+            {
+                chk.Detail = "the Authenticode reader gave no result";
+                return chk;
+            }
+            byte[] der = sig.SignerCertificateDer;
+            bool hasCertificate = der != null && der.Length > 0;
+            if (hasCertificate) chk.SignerSha256 = EfiStage.Sha256Bytes(der);
+            chk.Signed = sig.Signed && hasCertificate;
+            if (!chk.Signed)
+            {
+                chk.Detail = string.IsNullOrEmpty(sig.Detail) ? "stage image has no Authenticode signature" : sig.Detail;
+                return chk;
+            }
+            string signer = "signed by " + chk.SignerSha256.Substring(0, 12);
+            FirmwareVariableResult db;
+            try
+            {
+                db = _firmwareVariables.Read("db", EfiStageConstants.EfiImageSecurityDatabaseGuid);
+            }
+            catch (Exception ex)
+            {
+                chk.Detail = signer + ", UEFI db could not be read: " + ex.Message;
+                return chk;
+            }
+            if (db == null || db.Bytes == null)
+            {
+                // A read that failed (no privilege, no UEFI, no db variable) says nothing about the certificate.
+                chk.Detail = signer + ", UEFI db could not be read (" +
+                    (db == null ? "no result" : "Win32 error " + db.Win32Error.ToString(CultureInfo.InvariantCulture)) + ")";
+                return chk;
+            }
+            chk.TrustedByDb = EfiStage.BytesContainPattern(db.Bytes, der);
+            chk.Detail = signer + (chk.TrustedByDb ? ", certificate present in UEFI db" : ", certificate NOT found in UEFI db");
+            return chk;
+        }
     }
 
     public sealed class DelegateKeyWriter : ISecureBootKeyWriter

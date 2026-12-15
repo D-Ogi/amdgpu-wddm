@@ -296,6 +296,8 @@ result.changes-made|mt|b7ee935f|セットアップが停止する前に一部の
 result.changes-unknown|mt|88bf7384|何かが変更されたかどうかを判断できません。セットアップをもう一度起動してください。可能なところから続行します。
 result.support|mt|3e9e40b3|サポート ファイルには問題の報告に必要な詳細が含まれます。自動的に送信されることはありません。
 result.support.diagnostics|mt|a739d1a9|起動しなかったグラフィック チップの詳細はすでに収集されています。そのファイルに含まれています。
+warning.efi-stage.not-staged|mt|984157bf|Nagi EFI を設定できませんでした。ドライバーはインストールされています。後でもう一度試すには、Nagi Control App を開いて [起動ステージ] を選んでください。
+warning.other|mt|1a13f523|セットアップの一部が完了しませんでした。
 result.support.saved|mt-safe|73cd7e8c|保存しました: {0}
 result.support.failed|mt|d2f9f531|サポート ファイルを保存できませんでした。別の場所を選んでください。
 result.save-support|mt|884d47cb|サポート ファイルを保存...

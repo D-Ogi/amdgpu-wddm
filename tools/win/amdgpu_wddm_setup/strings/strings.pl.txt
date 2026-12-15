@@ -298,6 +298,8 @@ result.changes-made|mt|b7ee935f|Instalator wprowadził część zmian, zanim si�
 result.changes-unknown|rev|88bf7384|Instalator nie potrafi ustalić, czy cokolwiek zostało zmienione. Uruchom go ponownie; podejmie pracę tam, gdzie to możliwe.
 result.support|rev|3e9e40b3|Plik diagnostyczny zawiera szczegóły potrzebne do zgłoszenia problemu. Nic nie jest wysyłane automatycznie.
 result.support.diagnostics|rev|a739d1a9|Szczegóły układu graficznego, który się nie uruchomił, zostały już zebrane. Są w tym pliku.
+warning.efi-stage.not-staged|mt|984157bf|Nie udało się skonfigurować Nagi EFI. Sterownik jest zainstalowany. Aby spróbować ponownie później, otwórz Nagi Control App i wybierz Etap rozruchu.
+warning.other|mt|1a13f523|Jedna część instalacji nie została ukończona.
 result.support.saved|rev|73cd7e8c|Zapisano: {0}
 result.support.failed|rev|d2f9f531|Nie udało się zapisać pliku diagnostycznego. Wybierz inne miejsce.
 result.save-support|rev|884d47cb|Zapisz plik diagnostyczny...

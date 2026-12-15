@@ -455,6 +455,12 @@ Check 'ledger-call' { & pwsh -NoProfile -File "$repo\tools\release\test-ledger-c
  # 'function Cli' ran Clear-Item). The fixed list is powershell-builtin-aliases.txt; the planted controls are in
  # test_check_function_alias.py (quality-controls). Like variable-case it reads the file list of git: no inputs.
  Check 'function-alias' { & pwsh -NoProfile -File "$repo\tools\quality\check-function-alias.ps1" -Repo $repo }
+ # No script block that a function converts to a .NET delegate reads a variable of that function
+ # (tools\quality\check-delegate-scope.ps1): C# calls the delegate after the function returned, and PowerShell then
+ # finds $null or a caller's variable of the same name. The stage signature verifier of the installer stopped every
+ # upgrade with Secure Boot on that way. The planted controls are in test_check_delegate_scope.py (quality-controls).
+ # Like function-alias it reads the file list of git: no inputs.
+ Check 'delegate-scope' { & pwsh -NoProfile -File "$repo\tools\quality\check-delegate-scope.ps1" -Repo $repo }
  # Every read of one of the four lab-only settings in the control application's sources is inside its flavour
  # guard (tools\quality\flavour_sources.py). The build proves the same thing on the built image; this names the
  # file and the line without a compiler. Both gates' planted controls run in quality-controls.

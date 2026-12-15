@@ -144,43 +144,35 @@ function New-LiveEfiBcdRunner {
     return (New-Object AmdgpuWddm.DelegateBcdRunner $fn)
 }
 
+# The stage signature verifier: Get-AuthenticodeSignature reads the signature, and AmdgpuWddm.FirmwareDbSignatureVerifier
+# checks the signer certificate against UEFI db through the firmware provider that it keeps. The script block runs
+# when C# calls it, after this function has returned, so it uses only its parameter and its own variables (a variable
+# of this function is not visible then; the delegate-scope gate, tools\quality\check-delegate-scope.ps1, checks it).
 function New-LiveStageSignatureVerifier {
     param($FirmwareProvider = $null)
     Initialize-EfiStage
-    $fwProv = $FirmwareProvider
-    if ($null -eq $fwProv) { $fwProv = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
-    $fn = [Func[string, AmdgpuWddm.FirmwareSecureBootReading, AmdgpuWddm.StageSignatureCheck]]{
-        param([string]$stageFilePath, [AmdgpuWddm.FirmwareSecureBootReading]$firmware)
-        $chk = New-Object AmdgpuWddm.StageSignatureCheck
+    $firmwareVariables = $FirmwareProvider
+    if ($null -eq $firmwareVariables) { $firmwareVariables = New-Object AmdgpuWddm.NativeFirmwareVariableProvider }
+    $readSignature = [Func[string, AmdgpuWddm.StageAuthenticodeReading]]{
+        param([string]$stageFilePath)
+        $reading = New-Object AmdgpuWddm.StageAuthenticodeReading
         try {
             $sig = Get-AuthenticodeSignature -LiteralPath $stageFilePath -ErrorAction Stop
         } catch {
-            $chk.Detail = "Get-AuthenticodeSignature failed: $($_.Exception.Message)"
-            return $chk
+            $reading.Detail = "Get-AuthenticodeSignature failed: $($_.Exception.Message)"
+            return $reading
         }
         if ($null -eq $sig -or $null -eq $sig.SignerCertificate) {
-            $chk.Detail = 'stage image has no Authenticode signature'
-            return $chk
+            $reading.Detail = 'stage image has no Authenticode signature'
+            return $reading
         }
-        $der = $sig.SignerCertificate.RawData
-        $chk.Signed = ($sig.Status -ne [System.Management.Automation.SignatureStatus]::NotSigned -and
-                       $sig.Status -ne [System.Management.Automation.SignatureStatus]::HashMismatch)
-        $chk.SignerSha256 = [AmdgpuWddm.EfiStage]::Sha256Bytes($der)
-        if (-not $chk.Signed) {
-            $chk.Detail = "Authenticode status $($sig.Status)"
-            return $chk
-        }
-        $db = $fwProv.Read('db', [AmdgpuWddm.EfiStageConstants]::EfiImageSecurityDatabaseGuid)
-        if ($null -ne $db -and $null -ne $db.Bytes -and [AmdgpuWddm.EfiStage]::BytesContainPattern($db.Bytes, $der)) {
-            $chk.TrustedByDb = $true
-            $chk.Detail = "signed by $($chk.SignerSha256.Substring(0, 12)), certificate present in UEFI db"
-        } else {
-            $chk.TrustedByDb = $false
-            $chk.Detail = "signed by $($chk.SignerSha256.Substring(0, 12)), certificate NOT found in UEFI db"
-        }
-        return $chk
+        $reading.SignerCertificateDer = $sig.SignerCertificate.RawData
+        $reading.Signed = ($sig.Status -ne [System.Management.Automation.SignatureStatus]::NotSigned -and
+                           $sig.Status -ne [System.Management.Automation.SignatureStatus]::HashMismatch)
+        if (-not $reading.Signed) { $reading.Detail = "Authenticode status $($sig.Status)" }
+        return $reading
     }
-    return (New-Object AmdgpuWddm.DelegateSignatureVerifier $fn)
+    return (New-Object AmdgpuWddm.FirmwareDbSignatureVerifier $readSignature, $firmwareVariables)
 }
 
 function New-LiveSecureBootKeyWriter {
@@ -421,15 +413,23 @@ function Invoke-EfiStageInstall {
     $bl = $BitLockerSuspender
     if ($null -eq $bl) { $bl = New-LiveEfiBitLockerSuspender }
 
-    # Determine if an active stage boot entry already exists (update then changes PCR 0).
+    # Can a boot entry start the stage that this update replaces (PCR 0 then changes)? A reading of the firmware
+    # entries that is not readable does not show that no entry does, so it counts as an entry: Layer 1 then takes the
+    # safe branch (BitLocker suspension) and Layer 2 refuses on the same reading. The MBR USB route has no reading.
+    $entryMayStartStage = [bool]($status.boot -and (-not $status.boot.Readable -or $status.boot.StageEntry))
     $hasActiveStageEntry = [bool](
-        ($status.boot -and $status.boot.Readable -and $status.boot.StageEntry -and $status.files -and $status.files.StagePresent) -or
+        ($entryMayStartStage -and $status.files -and $status.files.StagePresent) -or
         ($status.files -and $status.files.MbrBootX64Staged)
     )
 
+    # The stage signature check: Layer 1 runs it on the new stage when a boot entry can start that stage, Layer 2
+    # before it writes an entry. With the keys of this run (Layer 3) after Layer 1, Layer 1 asks for a signature only.
+    $sig = $SignatureVerifier
+    if ($null -eq $sig) { $sig = New-LiveStageSignatureVerifier -FirmwareProvider $FirmwareProvider }
+
     $l1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files(
         $status.esp.Selected.VolumeRoot, $Payload, $Options, $status.esp.MediaRoute,
-        $effectiveDryRun, $hasActiveStageEntry, $bl, $BitLockerMode)
+        $effectiveDryRun, $hasActiveStageEntry, $bl, $BitLockerMode, $status.firmware, $sig, $EnrollKeys)
     $out.layer1 = $l1
     if (-not $l1.Ok) {
         $out.refusal = $l1.Refusal
@@ -468,8 +468,6 @@ function Invoke-EfiStageInstall {
     # Layer 2 (optional, consented): NVRAM one-time boot entry on GPT NVMe/GPT USB, or safe \EFI\Boot\bootx64.efi
     # fallback on clean Windows MBR USB (zero NVRAM writes, refuses GRUB lab sticks).
     if ($EnableBootEntry) {
-        $sig = $SignatureVerifier
-        if ($null -eq $sig) { $sig = New-LiveStageSignatureVerifier -FirmwareProvider $FirmwareProvider }
         if ($status.esp.MediaRoute -eq 'mbr-usb' -and $EnableMbrUsbFallback) {
             $l2 = [AmdgpuWddm.EfiStage]::EnableMbrUsbBootLoader(
                 $status.esp.Selected.VolumeRoot, $Options, $status.firmware,

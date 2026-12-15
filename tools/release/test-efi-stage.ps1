@@ -1,11 +1,17 @@
 # Host unit tests for EFI stage management in the Installer (docs/design/efi-stage-management.md).
 # Runs 100% offline under Windows PowerShell 5.1 with fake ESP directories, fake BCD store, fake UEFI firmware
-# variables, fake TPM servicer witness, and fake BitLocker state. Never touches real ESP, BCD, BIOS, or NVRAM.
+# variables, fake TPM servicer witness, and fake BitLocker state. Never writes to the real ESP, BCD, BIOS, or NVRAM.
+# One check reads the UEFI variable db of the host through the native provider, as the installer does (a read only;
+# without elevation or on a PC without UEFI the read fails, and the check accepts that result).
 #
-#   powershell -NoProfile -File tools\release\test-efi-stage.ps1
-param([string]$Installer = (Join-Path $PSScriptRoot 'installer'))
+#   powershell -NoProfile -File tools\release\test-efi-stage.ps1 [-Installer <installer folder>] [-WorkRoot <scratch folder>]
+# test-dryrun.ps1 runs it on the installer folder of a package. The fake ESP folders go below -WorkRoot (default: %TEMP%).
+param([string]$Installer = (Join-Path $PSScriptRoot 'installer'), [string]$WorkRoot = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+# Started from PowerShell 7, Windows PowerShell 5.1 inherits the 7.x module folders and cannot load its own
+# Get-AuthenticodeSignature, which one check below runs for real.
+$env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:WINDIR\system32\WindowsPowerShell\v1.0\Modules"
 
 $script:Passed = 0
 $script:Failed = 0
@@ -39,7 +45,7 @@ Initialize-EfiStage
 Check ([bool]('AmdgpuWddm.EfiStage' -as [type])) 'EfiStage.cs compiles via Add-Type'
 
 # Helper factories for fake fixtures.
-$work = Join-Path ([IO.Path]::GetTempPath()) ('bc250-efi-stage-test-' + [Guid]::NewGuid().ToString('N'))
+$work = Join-Path $(if ($WorkRoot) { $WorkRoot } else { [IO.Path]::GetTempPath() }) ('bc250-efi-stage-test-' + [Guid]::NewGuid().ToString('N'))
 $gptEspDir = Join-Path $work 'esp-gpt'
 $mbrEspDir = Join-Path $work 'esp-mbr'
 $pkgDir = Join-Path $work 'pkg'
@@ -198,13 +204,20 @@ try {
         return (New-Object AmdgpuWddm.DelegateSignatureVerifier $fn)
     }
 
-    # Stateful fake BCD store.
+    # Stateful fake BCD store. bcdedit prints the label of the identifier line and the object headings in the language
+    # of Windows; idLabel and heading stand in for them (a test sets them to text that is not English). The element
+    # names stay English in every language. layout 'no-identifier' prints a block without its identifier line.
     $bcdState = [hashtable]@{
         stageGuid = $null
         stagePath = $null
         stageOpts = $null
         displayOrder = @('{bootmgr}')
         bootSequence = @()
+        idLabel = 'identifier'
+        fwHeading = 'Firmware Boot Manager'
+        heading = 'Windows Boot Manager'
+        copyText = 'The entry was successfully copied to {0}.'
+        layout = 'normal'
         calls = New-Object System.Collections.ArrayList
     }
     $bcdRunner = New-Object AmdgpuWddm.DelegateBcdRunner ([Func[string, AmdgpuWddm.EfiBcdRun]]{
@@ -213,10 +226,11 @@ try {
         $r = New-Object AmdgpuWddm.EfiBcdRun
         $r.ExitCode = 0
         if ($arg -eq '/enum firmware') {
+            $idLine = $bcdState.idLabel + (' ' * [Math]::Max(1, 24 - $bcdState.idLabel.Length))
             $lines = @(
-                'Firmware Boot Manager',
-                '---------------------',
-                'identifier              {fwbootmgr}'
+                $bcdState.fwHeading,
+                ('-' * $bcdState.fwHeading.Length),
+                ($idLine + '{fwbootmgr}')
             )
             if ($bcdState.displayOrder.Count -gt 0) {
                 $lines += ('displayorder            ' + $bcdState.displayOrder[0])
@@ -225,31 +239,41 @@ try {
             if ($bcdState.bootSequence.Count -gt 0) {
                 $lines += ('bootsequence            ' + $bcdState.bootSequence[0])
             }
+            $lines += @('timeout                 1', '', $bcdState.heading, ('-' * $bcdState.heading.Length))
+            if ($bcdState.layout -ne 'no-identifier') { $lines += ($idLine + '{bootmgr}') }
             $lines += @(
-                '',
-                'Windows Boot Manager',
-                '--------------------',
-                'identifier              {bootmgr}',
+                'device                  partition=\Device\HarddiskVolume1',
                 'path                    \EFI\Microsoft\Boot\bootmgfw.efi',
-                'description             Windows Boot Manager'
+                'description             Windows Boot Manager',
+                'inherit                 {globalsettings}',
+                'default                 {current}',
+                'resumeobject            {cccccccc-1111-2222-3333-444444444444}',
+                'displayorder            {current}',
+                'timeout                 30'
             )
             if ($bcdState.stageGuid) {
+                # The stage entry is a copy of {bootmgr}, so it keeps the elements of {bootmgr} that hold identifiers.
                 $lines += @(
                     '',
                     'Firmware Application (101fffff)',
                     '-------------------------------',
-                    ('identifier              ' + $bcdState.stageGuid),
+                    ($idLine + $bcdState.stageGuid),
+                    'device                  partition=\Device\HarddiskVolume1',
                     ('path                    ' + $bcdState.stagePath),
-                    'description             BC-250 EFI Stage'
+                    'description             BC-250 EFI Stage',
+                    'inherit                 {globalsettings}',
+                    'default                 {current}',
+                    'resumeobject            {cccccccc-1111-2222-3333-444444444444}',
+                    'displayorder            {current}'
                 )
                 if ($bcdState.stageOpts) { $lines += ('loadoptions             ' + $bcdState.stageOpts) }
             }
-            $r.Output = $lines -join "`n"
+            $r.Output = $lines -join "`r`n"
             return $r
         }
         if ($arg -like '/copy {bootmgr}*') {
             $bcdState.stageGuid = '{bbbbbbbb-1111-2222-3333-444444444444}'
-            $r.Output = "The entry was successfully copied to $($bcdState.stageGuid)."
+            $r.Output = $bcdState.copyText -f $bcdState.stageGuid
             return $r
         }
         if ($arg -match '^/set (\{[^\}]+\}) device partition=(.+)$') {
@@ -439,10 +463,391 @@ try {
     Check (-not $blHaveKey.SuspendRequired -and $blHaveKey.Action -ceq 'have-key') 'BitLocker HaveKey keeps protection active'
 
     # 15. Cold-start Windows PowerShell 5.1 child process: Invoke-EfiStageRevert must bind cleanly before Initialize-EfiStage runs.
-    $efiScript = Join-Path $PSScriptRoot 'installer\efi-stage.ps1'
+    $efiScript = Join-Path $Installer 'efi-stage.ps1'
     $coldCmd = ". '$efiScript'; `$r = Invoke-EfiStageRevert -DryRun `$true -EspCandidates @(); if (`$null -eq `$r) { exit 2 }; exit 0"
     $coldOut = & powershell.exe -NoProfile -NonInteractive -Command $coldCmd 2>&1
     Check ($LASTEXITCODE -eq 0) "cold-start PS 5.1 Invoke-EfiStageRevert binds without TypeNotFound (exit=$LASTEXITCODE, out=$($coldOut -join ' '))"
+
+    # Shared by 15b-15d: one GPT ESP, a reset of the fake BCD store, and a call that reports an exception as data.
+    $liveEspDir = Join-Path $work 'esp-live'
+    [void][IO.Directory]::CreateDirectory((Join-Path $liveEspDir 'EFI\Microsoft\Boot'))
+    $liveCand = New-Object AmdgpuWddm.EspCandidate
+    $liveCand.VolumeRoot = $liveEspDir
+    $liveCand.Identity = [AmdgpuWddm.EfiVolumeIdentity]::FromGpt([Guid]'77777777-8888-9999-AAAA-BBBBBBBBBBBB')
+    $liveCand.PartitionStyle = 'GPT'
+    $liveCand.PartitionTypeGuid = [AmdgpuWddm.EfiStageConstants]::GptEspPartitionTypeGuid
+    $liveCand.FileSystem = 'FAT32'
+    $liveCand.BusType = 'NVMe'
+    $liveCand.IsSystem = $true
+    $liveCand.IsBoot = $true
+    $liveCand.IsOsBootDisk = $true
+    $liveCand.HasWindowsBootManager = $true
+    $liveStage = Join-Path $liveEspDir 'EFI\BC250\bc250-stage.efi'
+    # Synthetic text that is not English, not a copy of a Windows translation: three Hangul syllables.
+    $nonLatin = [string][char]0xAC00 + [char]0xB098 + [char]0xB2E4
+
+    function Reset-FakeBcd([string]$Label = 'identifier', [string]$Layout = 'normal', [switch]$Localized) {
+        $bcdState.stageGuid = $null; $bcdState.stagePath = $null; $bcdState.stageOpts = $null
+        $bcdState.displayOrder = @('{bootmgr}'); $bcdState.bootSequence = @(); $bcdState.calls.Clear()
+        $bcdState.idLabel = $Label; $bcdState.layout = $Layout
+        if ($Localized) {
+            $bcdState.fwHeading = $nonLatin + ' 1'; $bcdState.heading = $nonLatin + ' 2'
+            $bcdState.copyText = $nonLatin + ' {0} ' + $nonLatin
+        } else {
+            $bcdState.fwHeading = 'Firmware Boot Manager'; $bcdState.heading = 'Windows Boot Manager'
+            $bcdState.copyText = 'The entry was successfully copied to {0}.'
+        }
+    }
+    function Invoke-Guarded([scriptblock]$Call) {
+        try {
+            return [pscustomobject]@{ result = (& $Call); thrown = $null }
+        } catch {
+            return [pscustomobject]@{ result = $null; thrown = $_.Exception.Message }
+        }
+    }
+    function Get-BcdWrites { return @($bcdState.calls | Where-Object { $_ -ne '/enum firmware' }) }
+    function Get-Outcome($Guarded, [string]$Field) {
+        if ($null -ne $Guarded.thrown) { return 'thrown: ' + $Guarded.thrown }
+        if ($null -eq $Guarded.result) { return 'no result' }
+        return [string]$Guarded.result.$Field
+    }
+
+    # 15b. The live stage signature verifier, built the way install.ps1 builds it (no -SignatureVerifier). With Secure
+    # Boot on and a signed stage, a variable of the code that made it was $null when it ran, and the install stopped
+    # with "You cannot call a method on a null-valued expression". The only stand-in is Get-AuthenticodeSignature: a function of the calling scope takes its
+    # place. $FakeAuthenticodeStatus is the status it reports ('throw': the read fails); the name is unique because the
+    # function finds it through the scopes of the code that calls it, and Invoke-EfiStageInstall has a $status.
+    function Invoke-LiveVerifierInstall([string]$FwMode, [string]$FakeAuthenticodeStatus) {
+        function Get-AuthenticodeSignature {
+            param([string]$LiteralPath, $ErrorAction)
+            if ($FakeAuthenticodeStatus -eq 'throw') { throw 'simulated Authenticode read failure' }
+            return [pscustomobject]@{
+                Status = [System.Management.Automation.SignatureStatus]$FakeAuthenticodeStatus
+                SignerCertificate = [pscustomobject]@{ RawData = $stageCertDer }
+            }
+        }
+        return (Invoke-Guarded {
+            Invoke-EfiStageInstall -Payload $payload -Options (New-EfiStageOptions) -EnableBootEntry $true -PromoteBootEntry $true `
+                -DryRun $false -EspCandidates @($liveCand) -FirmwareProvider (New-FakeFwProvider $FwMode) `
+                -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner -BitLockerSuspender $blSuspender
+        })
+    }
+    $blTrack.state = 'off'; $blTrack.failSuspend = $false
+    Reset-FakeBcd
+    $live = Invoke-LiveVerifierInstall 'p6-user-project-trusted' 'UnknownError'
+    Check ($null -eq $live.thrown -and $live.result.ok -and $live.result.layer2.Ok -and $bcdState.stageGuid `
+        -and ($bcdState.calls -contains ('/set {fwbootmgr} bootsequence ' + $bcdState.stageGuid))) `
+        "live verifier, Secure Boot on, stage signed and in db: the boot entry is written ($(Get-Outcome $live 'refusal'))"
+    foreach ($case in @(
+            @{ fw = 'p6-user-project-missing-db'; status = 'UnknownError'; want = 'certificate NOT found in UEFI db' },
+            @{ fw = 'p6-user-project-trusted'; status = 'HashMismatch'; want = 'Authenticode status HashMismatch' },
+            @{ fw = 'p6-user-project-trusted'; status = 'NotSigned'; want = 'Authenticode status NotSigned' },
+            @{ fw = 'p6-user-project-trusted'; status = 'throw'; want = 'Get-AuthenticodeSignature failed: simulated' })) {
+        Reset-FakeBcd
+        $refused = Invoke-LiveVerifierInstall $case.fw $case.status
+        Check ($null -eq $refused.thrown -and -not $refused.result.ok -and $refused.result.refusal -match [regex]::Escape($case.want) `
+            -and @(Get-BcdWrites).Count -eq 0) "live verifier, $($case.fw), status $($case.status): refused before any bcdedit write ($(Get-Outcome $refused 'refusal'))"
+    }
+    # The real Get-AuthenticodeSignature on the unsigned test stage: a refusal, not an exception.
+    Reset-FakeBcd
+    $realRead = Invoke-Guarded {
+        Invoke-EfiStageInstall -Payload $payload -Options (New-EfiStageOptions) -EnableBootEntry $true -DryRun $false `
+            -EspCandidates @($liveCand) -FirmwareProvider (New-FakeFwProvider 'p6-user-project-trusted') `
+            -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner -BitLockerSuspender $blSuspender
+    }
+    Check ($null -eq $realRead.thrown -and -not $realRead.result.ok -and $realRead.result.refusal -match 'trusted in UEFI db \(stage image has no Authenticode signature\)' `
+        -and @(Get-BcdWrites).Count -eq 0) "live verifier with the real Get-AuthenticodeSignature refuses the unsigned test stage ($(Get-Outcome $realRead 'refusal'))"
+
+    # 15c. A collaborator that throws ends the step with a refusal that names it, and nothing is written.
+    $fwTrusted = [AmdgpuWddm.EfiStage]::InspectFirmware((New-FakeFwProvider 'p6-user-project-trusted'), $projectPkHash, $null, $null, $stageCertDer)
+    Check ($fwTrusted.SecureBootOn -eq $true -and (Test-Path -LiteralPath $liveStage)) 'collaborator fixture: Secure Boot on, stage staged'
+    $sigOk = New-FakeSigVerifier $true $true
+    $throwSig = New-Object AmdgpuWddm.DelegateSignatureVerifier ([Func[string, AmdgpuWddm.FirmwareSecureBootReading, AmdgpuWddm.StageSignatureCheck]]{
+        param($path, $fw) throw 'simulated verifier failure' })
+    $throwBcd = New-Object AmdgpuWddm.DelegateBcdRunner ([Func[string, AmdgpuWddm.EfiBcdRun]]{ param($a) throw 'simulated runner failure' })
+    $throwBlRead = New-Object AmdgpuWddm.DelegateBitLockerSuspender ([Func[string]]{ throw 'simulated BitLocker read failure' }),
+        ([Func[int, string]]{ param([int]$n) '' })
+    $throwBlSuspend = New-Object AmdgpuWddm.DelegateBitLockerSuspender ([Func[string]]{ 'on' }),
+        ([Func[int, string]]{ param([int]$n) throw 'simulated BitLocker suspend failure' })
+    foreach ($case in @(
+            @{ name = 'signature verifier'; sig = $throwSig; bcd = $bcdRunner; bl = $null; want = 'signature check of bc250-stage.efi failed: simulated verifier failure' },
+            @{ name = 'bcdedit runner'; sig = $sigOk; bcd = $throwBcd; bl = $null; want = 'the bcdedit runner failed: simulated runner failure' },
+            @{ name = 'BitLocker state'; sig = $sigOk; bcd = $bcdRunner; bl = $throwBlRead; want = 'the BitLocker state could not be read: simulated' },
+            @{ name = 'BitLocker suspension'; sig = $sigOk; bcd = $bcdRunner; bl = $throwBlSuspend; want = 'the BitLocker suspender failed: simulated' })) {
+        Reset-FakeBcd
+        $c = $case
+        $g = Invoke-Guarded { [AmdgpuWddm.EfiStage]::EnableBootEntryOneTime($liveEspDir, 'gpt-nvme', (New-EfiStageOptions), $fwTrusted, $c.sig, $c.bcd, $c.bl, '', $true, $false) }
+        Check ($null -eq $g.thrown -and -not $g.result.Ok -and $g.result.Refusal -match [regex]::Escape($c.want) -and @(Get-BcdWrites).Count -eq 0) `
+            "a $($c.name) that throws gives a refusal that names it, no bcdedit write ($(Get-Outcome $g 'Refusal'))"
+    }
+    $fwSetup = [AmdgpuWddm.EfiStage]::InspectFirmware((New-FakeFwProvider 'p6-setup'), $projectPkHash, $null, $null, $stageCertDer)
+    $throwKeys = New-Object AmdgpuWddm.DelegateKeyWriter ([Func[string, [byte[]], string]]{ param([string]$n, [byte[]]$d) throw 'simulated key write failure' })
+    $blTrack.state = 'off'; $blTrack.failSuspend = $false
+    foreach ($case in @(
+            @{ name = 'Secure Boot key writer'; kw = $throwKeys; bl = $blSuspender; want = 'the key writer failed: simulated key write failure' },
+            @{ name = 'BitLocker state before key enrollment'; kw = $keyWriter; bl = $throwBlRead; want = 'the BitLocker state could not be read: simulated' })) {
+        $c = $case
+        $keyWrites.Clear()
+        $g = Invoke-Guarded { [AmdgpuWddm.EfiStage]::ApplyKeyEnrollment($fwSetup, $true, $keyPayloads, $c.kw, $c.bl, '', $false) }
+        Check ($null -eq $g.thrown -and -not $g.result.Ok -and $g.result.Refusal -match [regex]::Escape($c.want) -and $keyWrites.Count -eq 0) `
+            "a $($c.name) that throws gives a refusal that names it ($(Get-Outcome $g 'Refusal'))"
+    }
+    # A library without FirmwareDbSignatureVerifier fails this check instead of stopping the test run.
+    $dbVerifierType = 'AmdgpuWddm.FirmwareDbSignatureVerifier' -as [type]
+    Check ($null -ne $dbVerifierType) 'EfiStage.cs has FirmwareDbSignatureVerifier, the stage verifier with UEFI db as trust root'
+    if ($null -ne $dbVerifierType) {
+        $readSigned = [Func[string, AmdgpuWddm.StageAuthenticodeReading]]{
+            param([string]$p)
+            $x = New-Object AmdgpuWddm.StageAuthenticodeReading
+            $x.Signed = $true; $x.SignerCertificateDer = [Text.Encoding]::ASCII.GetBytes('PROJECT-STAGE-SIGNER-CERT')
+            return $x
+        }
+        $throwFw = New-Object AmdgpuWddm.DelegateFirmwareVariableProvider ([Func[string, string, AmdgpuWddm.FirmwareVariableResult]]{ param($n, $g) throw 'simulated UEFI read failure' })
+        # A db read that returns an error, as the native provider does without the privilege (1314): the reason says that
+        # db could not be read, not that the certificate is missing from it.
+        $failFw = New-Object AmdgpuWddm.DelegateFirmwareVariableProvider ([Func[string, string, AmdgpuWddm.FirmwareVariableResult]]{
+            param($n, $g)
+            $r = New-Object AmdgpuWddm.FirmwareVariableResult
+            $r.Win32Error = 1314
+            return $r
+        })
+        foreach ($case in @(
+                @{ name = 'no Authenticode reader'; read = $null; fw = (New-FakeFwProvider 'p6-user-project-trusted'); want = 'no Authenticode reader' },
+                @{ name = 'no firmware provider'; read = $readSigned; fw = $null; want = 'no UEFI variable provider' },
+                @{ name = 'a reader that throws'; read = ([Func[string, AmdgpuWddm.StageAuthenticodeReading]]{ param([string]$p) throw 'simulated read failure' }); fw = (New-FakeFwProvider 'p6-user-project-trusted'); want = 'could not be read: simulated read failure' },
+                @{ name = 'a db read that throws'; read = $readSigned; fw = $throwFw; want = 'UEFI db could not be read: simulated UEFI read failure' },
+                @{ name = 'a db read that fails'; read = $readSigned; fw = $failFw; want = 'UEFI db could not be read (Win32 error 1314)' })) {
+            $c = $case
+            $g = Invoke-Guarded { (New-Object AmdgpuWddm.FirmwareDbSignatureVerifier -ArgumentList @($c.read, $c.fw)).Verify($liveStage, $fwTrusted) }
+            Check ($null -eq $g.thrown -and -not $g.result.TrustedByDb -and $g.result.Detail -match [regex]::Escape($c.want)) `
+                "FirmwareDbSignatureVerifier with $($c.name): no trust, a reason, no exception ($(Get-Outcome $g 'Detail'))"
+        }
+        $g = Invoke-Guarded { (New-Object AmdgpuWddm.FirmwareDbSignatureVerifier -ArgumentList @($readSigned, (New-FakeFwProvider 'p6-user-project-trusted'))).Verify($liveStage, $fwTrusted) }
+        Check ($null -eq $g.thrown -and $g.result.Signed -and $g.result.TrustedByDb) "FirmwareDbSignatureVerifier trusts a signer that UEFI db holds ($($g.thrown))"
+    }
+    # The verifier as install.ps1 builds it: no -FirmwareProvider, so db is read through the native provider of this
+    # host (the branch of the variable that was $null in 39v5). The stand-in reader reports a signed stage, so the db
+    # read is reached. This host has no project certificate in db, and a test without elevation cannot read db: no
+    # trust and a reason, never an exception.
+    function Invoke-DefaultProviderVerify {
+        function Get-AuthenticodeSignature {
+            param([string]$LiteralPath, $ErrorAction)
+            return [pscustomobject]@{
+                Status = [System.Management.Automation.SignatureStatus]::Valid
+                SignerCertificate = [pscustomobject]@{ RawData = $stageCertDer }
+            }
+        }
+        $verifier = New-LiveStageSignatureVerifier
+        return (Invoke-Guarded { $verifier.Verify($liveStage, $fwTrusted) })
+    }
+    $g = Invoke-DefaultProviderVerify
+    Check ($null -eq $g.thrown -and $g.result.Signed -and -not $g.result.TrustedByDb `
+        -and $g.result.Detail -match '^signed by [0-9A-Fa-f]{12}, (UEFI db could not be read \(Win32 error \d+\)|certificate NOT found in UEFI db)$') `
+        "the live verifier with the native db reader of this host: signed, no trust, a reason, no exception ($(Get-Outcome $g 'Detail'))"
+
+    # 15d. bcdedit in the language of Windows. bcdedit translates the label of the identifier line and the headings
+    # (bcdedit.exe.mui holds "identifier              %1"); the element names come from bcdedit.exe and stay English.
+    # The labels here are synthetic: Latin letters that are not English, Hangul syllables, and a label longer than the
+    # 24-character column of bcdedit, so that one space follows it. Each one with aliases and with the GUIDs of /v.
+    function New-BcdEnumText([string]$Label, [string]$FwId, [string]$BmId) {
+        $pad = $Label + (' ' * [Math]::Max(1, 24 - $Label.Length))
+        return (@(
+            ($nonLatin + ' 1'), '-----------', ($pad + $FwId),
+            ('displayorder            ' + $BmId), '                        {dddddddd-1111-2222-3333-444444444444}',
+            'bootsequence            {dddddddd-1111-2222-3333-444444444444}', 'timeout                 1', '',
+            ($nonLatin + ' 2'), '-----------', ($pad + $BmId),
+            'path                    \EFI\Microsoft\Boot\bootmgfw.efi', 'default                 {current}',
+            'resumeobject            {cccccccc-1111-2222-3333-444444444444}', 'displayorder            {current}', '',
+            ($nonLatin + ' 3'), '-----------', ($pad + '{dddddddd-1111-2222-3333-444444444444}'),
+            'path                    \EFI\BC250\bc250-stage.efi', 'description             BC-250 EFI Stage',
+            'default                 {current}', 'resumeobject            {cccccccc-1111-2222-3333-444444444444}',
+            'loadoptions             unlock=1 tpm=1') -join "`r`n")
+    }
+    $stageId = '{dddddddd-1111-2222-3333-444444444444}'
+    foreach ($label in @('identifier', 'Kennung-Probe', $nonLatin, ('x' * 30))) {
+        foreach ($ids in @(@('{fwbootmgr}', '{bootmgr}'), @('{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}', '{9dea862c-5cdd-4e70-acc1-f32b344d4795}'))) {
+            $st = [AmdgpuWddm.EfiStage]::ParseBcdFirmwareEnum((New-BcdEnumText $label $ids[0] $ids[1]))
+            Check ($st.Readable -and $st.BootMgrGuid -ceq $ids[1] -and $st.BootMgrPath -ceq '\EFI\Microsoft\Boot\bootmgfw.efi' `
+                -and ($st.DisplayOrder -join ',') -ceq ($ids[1] + ',' + $stageId) -and ($st.BootSequence -join ',') -ceq $stageId `
+                -and $null -ne $st.StageEntry -and $st.StageEntry.Guid -ceq $stageId -and $st.StageEntry.LoadOptions -ceq 'unlock=1 tpm=1' `
+                -and $st.StageEntry.Description -ceq 'BC-250 EFI Stage') `
+                "bcdedit /enum firmware with identifier label of $($label.Length) characters ($(if ($label -match '^[ -~]+$') { $label } else { 'non-Latin' })), $($ids[1]): same reading as English (error: $($st.Error))"
+        }
+    }
+    # Fail closed: a block without exactly one identifier under its dashes makes the whole reading unreadable.
+    $good = New-BcdEnumText 'identifier' '{fwbootmgr}' '{bootmgr}'
+    $bmLine = "-----------`r`nidentifier" + (' ' * 14) + '{bootmgr}'
+    Check ($good.Contains($bmLine + "`r`n") -and [AmdgpuWddm.EfiStage]::ParseBcdFirmwareEnum($good).Readable) 'fail-closed fixture: the English reading is readable'
+    # A label in a right-to-left language can come with direction marks (format characters, which print nothing) next
+    # to the identifier. They are not part of the identifier: the reading is the same as without them.
+    $lrm = [string][char]0x200E; $rlm = [string][char]0x200F
+    foreach ($case in @(
+            @{ name = 'a left-to-right mark before the identifier'; text = $good.Replace($bmLine, $bmLine.Replace('{bootmgr}', $lrm + '{bootmgr}')) },
+            @{ name = 'a right-to-left mark after the identifier'; text = $good.Replace($bmLine, $bmLine + $rlm) },
+            @{ name = 'direction marks around the label'; text = $good.Replace($bmLine, $bmLine.Replace('identifier', $rlm + 'identifier' + $lrm)) })) {
+        $st = [AmdgpuWddm.EfiStage]::ParseBcdFirmwareEnum($case.text)
+        # -cne compares with the culture, which ignores the marks: an ordinal compare shows that the fixture has them.
+        Check (-not [string]::Equals($case.text, $good, [StringComparison]::Ordinal) -and $st.Readable -and $st.BootMgrGuid -ceq '{bootmgr}' -and $null -ne $st.StageEntry -and $st.StageEntry.Guid -ceq $stageId) `
+            "bcdedit /enum firmware with $($case.name): same reading as without it ($($st.Error))"
+    }
+    foreach ($case in @(
+            @{ name = 'no identifier line'; text = $good.Replace($bmLine + "`r`n", "-----------`r`n") },
+            @{ name = 'two identifiers on the line'; text = $good.Replace($bmLine, $bmLine + ' {current}') },
+            @{ name = 'an empty line under the dashes'; text = $good.Replace($bmLine, $bmLine.Replace("`r`n", "`r`n`r`n")) },
+            @{ name = 'dashes at the end'; text = ($good + "`r`n`r`nX`r`n---") },
+            @{ name = 'no output'; text = '' },
+            # Windows Boot Manager always has a path. Without one the element names are not the ones the parser knows
+            # (a bcdedit that translates them), and a stage entry would not be found either.
+            @{ name = 'a Windows Boot Manager without its path'; text = $good.Replace("path                    \EFI\Microsoft\Boot\bootmgfw.efi`r`n", '') },
+            @{ name = 'translated element names'; text = $good.Replace("`npath  ", "`nsciezka") })) {
+        $st = [AmdgpuWddm.EfiStage]::ParseBcdFirmwareEnum($case.text)
+        Check (-not $st.Readable -and $st.Error -match 'unexpected bcdedit /enum firmware output') "bcdedit /enum firmware with $($case.name) is unreadable ($($st.Error))"
+    }
+
+    # The consumers on a Windows in another language: install writes the entry once, the status sees it (the input of
+    # the PCR 0 BitLocker decision of Layer 1), a second install does not copy {bootmgr} again, the confirmation promotes
+    # it, and the revert deletes it before it deletes the stage files.
+    Reset-FakeBcd -Label $nonLatin -Localized
+    $blTrack.state = 'off'
+    $locArgs = @{
+        Payload = $payload; Options = (New-EfiStageOptions); EnableBootEntry = $true; DryRun = $false; EspCandidates = @($liveCand)
+        FirmwareProvider = (New-FakeFwProvider 'stock'); TpmWitnessProvider = (New-FakeWitnessProvider 'absent')
+        SignatureVerifier = (New-FakeSigVerifier $false $false); BcdRunner = $bcdRunner; BitLockerSuspender = $blSuspender
+    }
+    $loc = Invoke-Guarded { Invoke-EfiStageInstall @locArgs }
+    Check ($null -eq $loc.thrown -and $loc.result.ok -and $bcdState.stageGuid -and ($bcdState.bootSequence -contains $bcdState.stageGuid)) `
+        "bcdedit in another language: install writes the stage boot entry ($(Get-Outcome $loc 'refusal'))"
+    $locStatus = Get-EfiStageStatus -EspCandidates @($liveCand) -FirmwareProvider (New-FakeFwProvider 'stock') `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner
+    Check ($locStatus.boot.Readable -and $null -ne $locStatus.boot.StageEntry -and $locStatus.boot.StageEntry.Guid -ceq $bcdState.stageGuid) `
+        'bcdedit in another language: the status reads the existing stage entry'
+    $bcdState.calls.Clear()
+    $blTrack.state = 'on'
+    $locAgain = Invoke-Guarded { Invoke-EfiStageInstall @locArgs }
+    $blTrack.state = 'off'
+    Check ($null -eq $locAgain.thrown -and $locAgain.result.ok -and @($bcdState.calls | Where-Object { $_ -like '/copy*' }).Count -eq 0) `
+        'bcdedit in another language: a second install updates the entry and does not copy {bootmgr} again'
+    Check ($null -eq $locAgain.thrown -and $locAgain.result.layer1 -and ($locAgain.result.layer1.Steps -contains 'suspend BitLocker for 1 restart before updating bc250-stage.efi (PCR 0)')) `
+        'bcdedit in another language: with BitLocker on, the update of an active stage suspends BitLocker first (PCR 0)'
+    $locPromo = Invoke-Guarded { Invoke-EfiStageConfirmAndPromote -DryRun $false -EspCandidates @($liveCand) `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'confirmed' $liveCand.Identity) -BcdRunner $bcdRunner }
+    Check ($null -eq $locPromo.thrown -and $locPromo.result.Ok -and $bcdState.displayOrder[0] -ceq $bcdState.stageGuid) `
+        'bcdedit in another language: the confirmation promotes the stage entry'
+    $locCfg = Invoke-Guarded { [AmdgpuWddm.EfiStage]::ConfigureStageOptions($liveEspDir, 'gpt-nvme', (New-EfiStageOptions -CoreUnlock $false), $bcdRunner, $false) }
+    Check ($null -eq $locCfg.thrown -and $locCfg.result.Ok -and $bcdState.stageOpts -match 'unlock=0') `
+        "bcdedit in another language: a change of the stage options reaches the load options of the entry ($(Get-Outcome $locCfg 'Refusal'))"
+    $locEntry = $bcdState.stageGuid
+    $locRev = Invoke-Guarded { Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -DryRun $false -EspCandidates @($liveCand) `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner }
+    Check ($null -eq $locRev.thrown -and $locRev.result.ok -and ($bcdState.calls -contains ('/delete ' + $locEntry + ' /f')) `
+        -and $null -eq $bcdState.stageGuid -and -not (Test-Path -LiteralPath $liveStage)) `
+        'bcdedit in another language: the revert deletes the stage entry, then the stage files'
+
+    # An unreadable reading stops every consumer before its first bcdedit write, and the revert keeps the stage files.
+    Reset-FakeBcd -Layout 'no-identifier'
+    $bcdState.stageGuid = '{bbbbbbbb-1111-2222-3333-444444444444}'; $bcdState.stagePath = '\EFI\BC250\bc250-stage.efi'
+    $unInst = Invoke-Guarded { Invoke-EfiStageInstall @locArgs }
+    $unPromo = Invoke-Guarded { Invoke-EfiStageConfirmAndPromote -DryRun $false -EspCandidates @($liveCand) `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'confirmed' $liveCand.Identity) -BcdRunner $bcdRunner }
+    $unRev = Invoke-Guarded { Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -DryRun $false -EspCandidates @($liveCand) `
+        -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner }
+    Check ($null -eq $unInst.thrown -and -not $unInst.result.ok -and $unInst.result.refusal -match 'cannot read firmware boot entries' `
+        -and $null -eq $unPromo.thrown -and -not $unPromo.result.Ok -and $unPromo.result.Refusal -match 'cannot read firmware boot entries' `
+        -and $null -eq $unRev.thrown -and -not $unRev.result.ok -and $unRev.result.refusal -match 'cannot read firmware boot entries' `
+        -and @(Get-BcdWrites).Count -eq 0 -and (Test-Path -LiteralPath $liveStage)) `
+        "unreadable bcdedit output: install, confirmation and revert refuse with no bcdedit write, and the stage files stay ($($unInst.thrown)$($unPromo.thrown)$($unRev.thrown))"
+    $liveCfgFile = Join-Path $liveEspDir 'EFI\BC250\bc250-stage.cfg'
+    $cfgBefore = $(if (Test-Path -LiteralPath $liveCfgFile) { (Get-FileHash -LiteralPath $liveCfgFile).Hash } else { 'missing' })
+    $unCfg = Invoke-Guarded { [AmdgpuWddm.EfiStage]::ConfigureStageOptions($liveEspDir, 'gpt-nvme', (New-EfiStageOptions -PreOsTpm $false), $bcdRunner, $false) }
+    Check ($null -eq $unCfg.thrown -and -not $unCfg.result.Ok -and -not $unCfg.result.Mutated -and $unCfg.result.Refusal -match 'cannot read firmware boot entries' `
+        -and @(Get-BcdWrites).Count -eq 0 -and (Test-Path -LiteralPath $liveCfgFile) -and (Get-FileHash -LiteralPath $liveCfgFile).Hash -eq $cfgBefore) `
+        "unreadable bcdedit output: a change of the stage options refuses before it writes the ESP or the entry ($(Get-Outcome $unCfg 'Refusal'))"
+    # An unreadable reading does not show that no entry starts the stage. With the stage on the ESP, Layer 1 takes the
+    # branch of an active entry: BitLocker on is suspended before the stage is replaced (PCR 0). Layer 2 still refuses.
+    $blTrack.state = 'on'; $blTrack.suspends = 0
+    $unUpd = Invoke-Guarded { Invoke-EfiStageInstall @locArgs }
+    $blTrack.state = 'off'
+    Check ($null -eq $unUpd.thrown -and $unUpd.result.layer1 -and ($unUpd.result.layer1.Steps -contains 'suspend BitLocker for 1 restart before updating bc250-stage.efi (PCR 0)') `
+        -and $blTrack.suspends -ge 1 -and -not $unUpd.result.ok -and $unUpd.result.refusal -match 'cannot read firmware boot entries' -and @(Get-BcdWrites).Count -eq 0) `
+        "unreadable bcdedit output: with BitLocker on and the stage on the ESP, Layer 1 suspends BitLocker before the update (PCR 0) and Layer 2 still refuses ($(Get-Outcome $unUpd 'refusal'); layer 1: $(if ($unUpd.result.layer1) { $unUpd.result.layer1.Steps -join ' | ' }))"
+    Reset-FakeBcd
+
+    # 15e. A boot entry starts the stage on the ESP and Secure Boot is on: the new stage passes its signature check
+    # before anything changes. A refusal keeps the stage that starts now: no BitLocker suspension, no ESP write, no
+    # bcdedit write, in a real run and in a dry run.
+    $oldStageBytes = [Text.Encoding]::ASCII.GetBytes('MZ-OLD-STAGE-THAT-STARTS-NOW')
+    $f3Args = @{
+        Payload = $payload; Options = (New-EfiStageOptions); EnableBootEntry = $true; EspCandidates = @($liveCand)
+        FirmwareProvider = (New-FakeFwProvider 'p6-user-project-trusted'); TpmWitnessProvider = (New-FakeWitnessProvider 'absent')
+        BcdRunner = $bcdRunner; BitLockerSuspender = $blSuspender
+    }
+    foreach ($case in @(
+            @{ name = 'an unsigned new stage'; sig = (New-FakeSigVerifier $false $false); dry = $false },
+            @{ name = 'a new stage whose signer is not in db'; sig = (New-FakeSigVerifier $true $false); dry = $false },
+            @{ name = 'an unsigned new stage, dry run'; sig = (New-FakeSigVerifier $false $false); dry = $true })) {
+        [IO.File]::WriteAllBytes($liveStage, $oldStageBytes)
+        $oldHash = (Get-FileHash -LiteralPath $liveStage).Hash
+        Reset-FakeBcd
+        $bcdState.stageGuid = '{bbbbbbbb-1111-2222-3333-444444444444}'; $bcdState.stagePath = '\EFI\BC250\bc250-stage.efi'
+        $blTrack.state = 'on'; $blTrack.suspends = 0
+        $c = $case
+        $g = Invoke-Guarded { Invoke-EfiStageInstall @f3Args -SignatureVerifier $c.sig -DryRun $c.dry }
+        $blTrack.state = 'off'
+        Check ($null -eq $g.thrown -and -not $g.result.ok -and $g.result.layer1 -and -not $g.result.layer1.Ok `
+            -and $g.result.refusal -match 'not signed by a certificate trusted in UEFI db.*the stage that a boot entry starts is kept' `
+            -and (Get-FileHash -LiteralPath $liveStage).Hash -eq $oldHash -and $blTrack.suspends -eq 0 -and @(Get-BcdWrites).Count -eq 0) `
+            "Secure Boot on, an entry starts the stage, $($c.name): refused before BitLocker, the ESP and bcdedit, the old stage stays ($(Get-Outcome $g 'refusal'); suspends $($blTrack.suspends))"
+    }
+    # The control: a trusted new stage replaces the old one, after the BitLocker suspension.
+    [IO.File]::WriteAllBytes($liveStage, $oldStageBytes)
+    Reset-FakeBcd
+    $bcdState.stageGuid = '{bbbbbbbb-1111-2222-3333-444444444444}'; $bcdState.stagePath = '\EFI\BC250\bc250-stage.efi'
+    $blTrack.state = 'on'; $blTrack.suspends = 0
+    $g = Invoke-Guarded { Invoke-EfiStageInstall @f3Args -SignatureVerifier (New-FakeSigVerifier $true $true) -DryRun $false }
+    $blTrack.state = 'off'
+    Check ($null -eq $g.thrown -and $g.result.layer1 -and $g.result.layer1.Ok -and $blTrack.suspends -ge 1 `
+        -and (Get-FileHash -LiteralPath $liveStage).Hash -eq $payload.StageSha256) `
+        "Secure Boot on, an entry starts the stage, a trusted new stage: Layer 1 suspends BitLocker and replaces the stage ($(Get-Outcome $g 'refusal'))"
+    Reset-FakeBcd
+
+    # The rule of ApplyLayer1Files itself: the check runs only when an entry can start the stage and Secure Boot is on;
+    # with the keys of the same run after Layer 1 a signature is enough; the file that the check read is the file
+    # that is staged.
+    $f3Esp = Join-Path $work 'esp-f3'
+    $f3Src = Join-Path $work 'pkg-f3'
+    [void][IO.Directory]::CreateDirectory($f3Src)
+    $f3Stage = Join-Path $f3Src 'bc250-stage.efi'
+    $f3EspStage = Join-Path $f3Esp 'EFI\BC250\bc250-stage.efi'
+    $f3Payload = New-Object AmdgpuWddm.EfiStagePayload
+    $f3Payload.StageFilePath = $f3Stage; $f3Payload.DbEslPath = $payload.DbEslPath; $f3Payload.DbxEslPath = $payload.DbxEslPath
+    $f3Payload.Version = '0.7.250-f3.1'
+    $fwOff = [AmdgpuWddm.EfiStage]::InspectFirmware((New-FakeFwProvider 'stock'), '', $null, $null, $null)
+    $changeSig = New-Object AmdgpuWddm.DelegateSignatureVerifier ([Func[string, AmdgpuWddm.FirmwareSecureBootReading, AmdgpuWddm.StageSignatureCheck]]{
+        param($path, $fw)
+        [IO.File]::WriteAllBytes($path, [Text.Encoding]::ASCII.GetBytes('MZ-SWAPPED-DURING-CHECK'))
+        $x = New-Object AmdgpuWddm.StageSignatureCheck
+        $x.Signed = $true; $x.TrustedByDb = $true; $x.Detail = 'signed and in db'
+        return $x
+    })
+    foreach ($case in @(
+            @{ name = 'signed, not in db, keys follow'; entry = $true; fw = $fwTrusted; sig = (New-FakeSigVerifier $true $false); keys = $true; ok = $true; want = '' },
+            @{ name = 'unsigned, keys follow'; entry = $true; fw = $fwTrusted; sig = (New-FakeSigVerifier $false $false); keys = $true; ok = $false; want = 'bc250-stage.efi is not signed \(' },
+            @{ name = 'signed, not in db, no keys'; entry = $true; fw = $fwTrusted; sig = (New-FakeSigVerifier $true $false); keys = $false; ok = $false; want = 'not signed by a certificate trusted in UEFI db' },
+            @{ name = 'no verifier'; entry = $true; fw = $fwTrusted; sig = $null; keys = $false; ok = $false; want = 'no signature verifier is available' },
+            @{ name = 'untrusted, no entry (Layer 2 checks it)'; entry = $false; fw = $fwTrusted; sig = (New-FakeSigVerifier $false $false); keys = $false; ok = $true; want = '' },
+            @{ name = 'untrusted, Secure Boot off'; entry = $true; fw = $fwOff; sig = (New-FakeSigVerifier $false $false); keys = $false; ok = $true; want = '' },
+            @{ name = 'a source changed during its check'; entry = $true; fw = $fwTrusted; sig = $changeSig; keys = $false; ok = $false; want = 'changed during its signature check' })) {
+        if (Test-Path -LiteralPath $f3Esp) { Remove-Item -LiteralPath $f3Esp -Recurse -Force }
+        [void][IO.Directory]::CreateDirectory((Split-Path $f3EspStage))
+        [IO.File]::WriteAllBytes($f3EspStage, $oldStageBytes)
+        [IO.File]::WriteAllBytes($f3Stage, [Text.Encoding]::ASCII.GetBytes('MZ-NEW-STAGE-F3'))
+        $c = $case
+        $g = Invoke-Guarded { [AmdgpuWddm.EfiStage]::ApplyLayer1Files($f3Esp, $f3Payload, (New-EfiStageOptions), 'gpt-nvme', $false, $c.entry, $null, '', $c.fw, $c.sig, $c.keys) }
+        $espNow = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f3EspStage))
+        $good = $(if ($c.ok) { $null -eq $g.thrown -and $g.result.Ok -and $espNow -ceq 'MZ-NEW-STAGE-F3' }
+                  else { $null -eq $g.thrown -and -not $g.result.Ok -and -not $g.result.Mutated -and $g.result.Refusal -match $c.want -and $espNow -ceq 'MZ-OLD-STAGE-THAT-STARTS-NOW' })
+        Check $good "ApplyLayer1Files, $($c.name): $(if ($c.ok) { 'staged' } else { 'refused, the old stage stays' }) ($(Get-Outcome $g 'Refusal'); ESP: $espNow)"
+    }
 
     # 16. Full Stock BIOS + Nagi EFI + CKS kit (pk/kek/db/dbx.esl + {PolicyID}.cip + bc250-stage.cfg preserving ui.*).
     $fullPkgDir = Join-Path $work 'pkg-full'
@@ -726,6 +1131,108 @@ try {
         Check ($p1Result.Count -eq 1 -and $p1Result[0] -ceq 'bcdedit.exe /set {current} testsigning off') 'Phase 1 Disable-TestSigningForCks fires on WMI null + TestSigningActive true and avoids duplicate bcdedit calls'
     }
 
+    # 21b. Phase 2 runs the EFI step after the driver is in place. An exception of that step (EfiStage.cs or one of its
+    # collaborators) is handled like a refusal: one warning that names the error, the recorded EFI stage stays as it
+    # was, and the install goes on to complete. The exception must not reach the trap, which ends the install in
+    # install-incomplete and makes every repair run stop at the same step. A step that did not complete is a record of
+    # the engine, not only a console line: an 'efi-stage' event with staged=false, the outcome ('refused' or 'error')
+    # and the reason, and the warning id 'efi-stage.not-staged' of the result, which the setup window shows. In a dry
+    # run an exception is a failed step: the dry run is the check that the step works. The block of install.ps1 runs
+    # here with the EFI step replaced by a stand-in; the refusal and the staged cases are the controls.
+    $phase2EfiMatch = [regex]::Match($installText, '(?ms)^\$phase2EfiRes = \$null\r?\n.*?(?=^# Auto-repair on upgrade)')
+    Check $phase2EfiMatch.Success 'install.ps1 contains the Phase 2 EFI stage block'
+    if ($phase2EfiMatch.Success) {
+        function Invoke-MockPhase2Efi([string]$Mode, [bool]$DryRun) {
+            return (& {
+                $SkipEfiStage = $false; $NoEfiStage = $false; $revertedPendingEfiStage = $false; $Repair = $false
+                $EnableEfiStageBoot = $false; $EfiStage = $false; $InstallCksPolicy = $false; $EfiSbMode = ''; $EfiSbWindows = ''
+                $EfiTargetDisk = -1; $DisableCoreUnlock = $false; $DisablePreOsTpm = $false; $DisableIommu = $false
+                $EnrollSecureBootKeys = $false; $BitLocker = ''; $EfiKeysDir = ''; $EfiStageDir = ''; $package = $work
+                $script:DryRunMode = $DryRun
+                $script:EfiStageSelected = $true
+                $script:SecureBoot = 'on'
+                $script:EfiStageProbeEspRoot = $liveEspDir
+                $script:EfiStagePayload = [pscustomobject]@{ Version = '0.0.0-new'; CksPolicyPath = 'policy.cip'
+                    PkEslPath = 'pk.esl'; KekEslPath = 'kek.esl'; DbEslPath = 'db.esl'; DbxEslPath = 'dbx.esl' }
+                $recorded = [ordered]@{ version = '0.0.0-before'; media_route = 'gpt-nvme'; boot_entry_permanent = $true }
+                $state = [pscustomobject]@{ efi_stage = $recorded }
+                $warnings = New-Object System.Collections.ArrayList
+                $calls = New-Object System.Collections.ArrayList
+                $events = New-Object System.Collections.ArrayList
+                $warningIds = New-Object System.Collections.ArrayList
+                function Write-Info([string]$Msg) { }
+                function Write-Warn2([string]$Msg) { [void]$warnings.Add($Msg) }
+                function Write-EngineEvent([string]$Type, $Data) { [void]$events.Add([pscustomobject]@{ type = $Type; data = $Data }) }
+                function Add-EngineWarning([string]$Id) { [void]$warningIds.Add($Id) }
+                function Invoke-Change([string]$Desc, [scriptblock]$Body) { if (-not $script:DryRunMode) { & $Body } }
+                function Resolve-EfiSbWindowsValue { param($ExplicitSbWindows, $EfiEnableBoot, $HasFullSbKit, $SecureBoot, $State, $EspRoot) return '1' }
+                function Get-EfiSecureBootKeyPayloads { param($KeysDir) return $null }
+                function Invoke-EfiStageInstall {
+                    param($Payload, $Options, $EnableBootEntry, $PromoteBootEntry, $EnableMbrUsbFallback, $InstallCksPolicy, $TargetDisk,
+                        $EnrollKeys, $BitLockerMode, $KeyPayloads, $DryRun)
+                    [void]$calls.Add([bool]$DryRun)
+                    if ($Mode -eq 'throw') { throw 'simulated EfiStage.cs failure' }
+                    if ($Mode -eq 'null') { return $null }
+                    if ($Mode -eq 'staged') {
+                        return [pscustomobject]@{ ok = $true; media_route = 'gpt-nvme'; esp_identity = 'GPT:test'; disk_number = 0
+                            firmware_kind = 'StockNoSecureBoot'; refusal = $null; cks_policy = [pscustomobject]@{ Ok = $true }
+                            layer2 = [pscustomobject]@{ Ok = $true; StageGuid = '{bbbbbbbb-1111-2222-3333-444444444444}' } }
+                    }
+                    return [pscustomobject]@{ ok = $false; refusal = 'simulated refusal' }
+                }
+                $thrown = $null
+                try { . ([scriptblock]::Create($phase2EfiMatch.Value)) } catch { $thrown = $_.Exception.Message }
+                $res = $(if (Test-Path variable:phase2EfiRes) { $phase2EfiRes } else { $null })
+                return [pscustomobject]@{ thrown = $thrown; warnings = @($warnings.ToArray()); calls = @($calls.ToArray())
+                    events = @($events.ToArray() | Where-Object { $_.type -ceq 'efi-stage' }); warningIds = @($warningIds.ToArray())
+                    kept = [object]::ReferenceEquals($state.efi_stage, $recorded) -and $recorded.version -ceq '0.0.0-before'
+                    newVersion = [string]$state.efi_stage.version
+                    refused = ($null -ne $res -and -not $res.ok) }
+            })
+        }
+        function Get-EfiEventText($Run) {
+            return (@($Run.events | ForEach-Object { "staged=$($_.data['staged']) outcome=$($_.data['outcome']) detail=$($_.data['detail'])" }) -join ' | ')
+        }
+        # The block sets script variables that efi-stage.ps1 reads too ($script:DryRunMode): the later sections get the
+        # values back.
+        $p2Names = @('DryRunMode', 'EfiStageSelected', 'SecureBoot', 'EfiStageProbeEspRoot', 'EfiStagePayload')
+        $p2Saved = @{}
+        foreach ($nm in $p2Names) {
+            $sv = Get-Variable -Name $nm -Scope Script -ErrorAction SilentlyContinue
+            if ($null -ne $sv) { $p2Saved[$nm] = $sv.Value }
+        }
+        foreach ($case in @(
+                @{ mode = 'refuse'; dry = $false; want = 'simulated refusal'; outcome = 'refused' },
+                @{ mode = 'refuse'; dry = $true; want = 'simulated refusal'; outcome = 'refused' },
+                @{ mode = 'null'; dry = $false; want = 'the EFI step gave no result'; outcome = 'refused' },
+                @{ mode = 'throw'; dry = $false; want = 'simulated EfiStage.cs failure'; outcome = 'error' })) {
+            $p2 = Invoke-MockPhase2Efi $case.mode $case.dry
+            $p2Warn = @($p2.warnings | Where-Object { $_ -match ('^EFI stage management did not complete: .*' + [regex]::Escape($case.want) + '.*The driver installation is not affected') })
+            $p2What = "phase 2, EFI step $($case.mode)$(if ($case.dry) { ' (dry run)' })"
+            Check ($null -eq $p2.thrown -and @($p2.calls).Count -eq 1 -and [bool]@($p2.calls)[0] -eq $case.dry -and @($p2.warnings).Count -eq 1 `
+                -and $p2Warn.Count -eq 1 -and $p2.kept) `
+                "$p2What`: one warning, the recorded EFI stage kept, no exception (thrown: $($p2.thrown); warnings: $(@($p2.warnings) -join ' | '))"
+            Check (@($p2.events).Count -eq 1 -and @($p2.events)[0].data['staged'] -eq $false -and [string]@($p2.events)[0].data['outcome'] -ceq $case.outcome `
+                -and [string]@($p2.events)[0].data['detail'] -match [regex]::Escape($case.want) -and (@($p2.warningIds) -join ',') -ceq 'efi-stage.not-staged') `
+                "$p2What`: one efi-stage event (staged=false, outcome $($case.outcome), the reason) and the result warning efi-stage.not-staged (events: $(Get-EfiEventText $p2); warning ids: $(@($p2.warningIds) -join ','))"
+        }
+        # A dry run fails on an exception of the EFI step: the exception reaches the trap (exit 6, the step named) after
+        # the engine recorded it.
+        $p2 = Invoke-MockPhase2Efi 'throw' $true
+        Check ($p2.thrown -ceq 'simulated EfiStage.cs failure' -and @($p2.warnings).Count -eq 1 -and $p2.kept -and @($p2.events).Count -eq 1 `
+            -and [string]@($p2.events)[0].data['outcome'] -ceq 'error' -and (@($p2.warningIds) -join ',') -ceq 'efi-stage.not-staged') `
+            "phase 2, EFI step throw (dry run): recorded as an error, then the dry run fails with the exception (thrown: $($p2.thrown); events: $(Get-EfiEventText $p2))"
+        # Control: a staged step writes the new record, one efi-stage event with staged=true, and no warning.
+        $p2 = Invoke-MockPhase2Efi 'staged' $false
+        Check ($null -eq $p2.thrown -and @($p2.warnings).Count -eq 0 -and -not $p2.kept -and $p2.newVersion -ceq '0.0.0-new' -and @($p2.events).Count -eq 1 `
+            -and @($p2.events)[0].data['staged'] -eq $true -and @($p2.warningIds).Count -eq 0) `
+            "phase 2, EFI step staged: the new record, staged=true, no warning (thrown: $($p2.thrown); events: $(Get-EfiEventText $p2); warnings: $(@($p2.warnings) -join ' | '))"
+        foreach ($nm in $p2Names) {
+            if ($p2Saved.ContainsKey($nm)) { Set-Variable -Name $nm -Scope Script -Value $p2Saved[$nm] }
+            else { Remove-Variable -Name $nm -Scope Script -ErrorAction SilentlyContinue }
+        }
+    }
+
     # 19. Uninstall ordering and resilience: EFI stage revert runs BEFORE Remove-PathOrSchedule $root
     #     (so EfiStage.cs still exists when uninstall.ps1 runs out of $InstallRoot\installer\), and a
     #     failing Invoke-EfiStageRevert logs a warning without aborting Certificate / Test signing steps.
@@ -786,7 +1293,7 @@ try {
     [void][IO.Directory]::CreateDirectory($legacyBc250)
     [IO.File]::WriteAllText((Join-Path $legacyBc250 'bc250-stage.cfg'), "ui.timeout_ms=2500`nui.holiday=1`n", [Text.Encoding]::ASCII)
     [IO.File]::WriteAllText((Join-Path $legacyBc250 'bc250-stage.json'), '{"schema":1,"version":"0.7.216.115-tester.39v3"}', (New-Object Text.UTF8Encoding $false))
-    $legacyL1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($legacyUpdEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '')
+    $legacyL1 = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($legacyUpdEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '', $null, $null, $false)
     $legacyCfgAfter = [IO.File]::ReadAllText((Join-Path $legacyBc250 'bc250-stage.cfg'), [Text.Encoding]::ASCII)
     Check ($legacyL1.Ok -and $legacyCfgAfter -match '(?m)^ui\.timeout_ms=4000$' -and $legacyCfgAfter -match '(?m)^ui\.holiday=1$') 'ApplyLayer1Files upgrades 39v3 ui.timeout_ms=2500 to 4000 while keeping ui.holiday=1'
 
@@ -798,7 +1305,7 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $cksRevEsp 'EFI\BC250\tpm\state-a.bin'), [Text.Encoding]::ASCII.GetBytes('TPM-KEEP'))
     $otherCip = Join-Path $cksRevEsp 'EFI\Microsoft\Boot\CiPolicies\Active\{99999999-9999-9999-9999-999999999999}.cip'
     [IO.File]::WriteAllBytes($otherCip, [Text.Encoding]::ASCII.GetBytes('OTHER-POLICY'))
-    $l1Cks = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($cksRevEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '')
+    $l1Cks = [AmdgpuWddm.EfiStage]::ApplyLayer1Files($cksRevEsp, $fullPayload, $cksOpts, 'gpt-nvme', $false, $false, $null, '', $null, $null, $false)
     $apCks = [AmdgpuWddm.EfiStage]::ApplyCksPolicy($cksRevEsp, $fullPayload, $false)
     $inspCks = [AmdgpuWddm.EfiStage]::InspectEspFiles($cksRevEsp)
     $stagedCipPath = Join-Path $cksRevEsp ("EFI\Microsoft\Boot\CiPolicies\Active\" + $cipName)
@@ -834,7 +1341,10 @@ try {
     Check (-not [AmdgpuWddm.EfiStage]::IsValidCksPolicyFileName(($cipName + "`n"))) 'IsValidCksPolicyFileName rejects trailing newline (\z anchor)'
 
     # uninstall.cmd uses setlocal disabledelayedexpansion before capturing paths and enabledelayedexpansion inside block.
-    $uninstCmdText = [IO.File]::ReadAllText((Join-Path $Installer 'uninstall.cmd'), [Text.Encoding]::ASCII)
+    # The repository keeps uninstall.cmd in the installer folder; a package puts it one level up, beside that folder.
+    $uninstCmdPath = Join-Path $Installer 'uninstall.cmd'
+    if (-not (Test-Path -LiteralPath $uninstCmdPath)) { $uninstCmdPath = Join-Path (Split-Path $Installer -Parent) 'uninstall.cmd' }
+    $uninstCmdText = [IO.File]::ReadAllText($uninstCmdPath, [Text.Encoding]::ASCII)
     $iDisable = $uninstCmdText.IndexOf('setlocal disabledelayedexpansion')
     $iPs1Var = $uninstCmdText.IndexOf('set "AMDGPU_WDDM_PS1=%~dp0installer\uninstall.ps1"')
     $iDelayed = $uninstCmdText.IndexOf('setlocal enabledelayedexpansion')

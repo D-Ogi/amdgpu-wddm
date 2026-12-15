@@ -298,6 +298,8 @@ result.changes-made|src|-|Some changes were made before setup stopped, and they 
 result.changes-unknown|src|-|Setup cannot tell whether anything was changed. Start setup again; it continues where it can.
 result.support|src|-|The support file has the details for a problem report. Nothing is sent automatically.
 result.support.diagnostics|src|-|The details of the graphics chip that did not start were collected for you. They are in that file.
+warning.efi-stage.not-staged|src|-|Nagi EFI could not be set up. The driver is installed. To try again later, open Nagi Control App and choose Boot stage.
+warning.other|src|-|One part of setup did not complete.
 result.support.saved|src|-|Saved: {0}
 result.support.failed|src|-|The support file could not be saved. Choose another place.
 result.save-support|src|-|Save support file...

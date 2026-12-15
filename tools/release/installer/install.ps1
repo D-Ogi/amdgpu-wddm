@@ -2949,19 +2949,29 @@ if (-not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage)
         $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
         $efiDesc = "manage EFI stage bc250-stage.efi on ESP (Layer 1 files; boot entry=$efiEnableBoot, cks=$efiInstallCks, disk=$EfiTargetDisk, keys=$([bool]$EnrollSecureBootKeys))"
         $efiRes = $null
-        if ($script:DryRunMode) {
-            [void](Invoke-Change $efiDesc { })
-            $efiRes = Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
-                -PromoteBootEntry ($efiEnableBoot -and $efiInstallCks) -EnableMbrUsbFallback $efiEnableBoot `
-                -InstallCksPolicy $efiInstallCks -TargetDisk $EfiTargetDisk `
-                -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $true
-        } else {
-            $efiRes = Invoke-Change $efiDesc {
-                Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
+        $efiError = $null
+        # The driver is in place when phase 2 gets here. An exception of the EFI step is a refusal like the others: the
+        # warning below names it and the install completes. Thrown on to the trap, it would end the install in
+        # install-incomplete, and every repair would stop at this step again. A dry run is the check that the step
+        # works, so there the exception goes on to the trap after the engine recorded it.
+        try {
+            if ($script:DryRunMode) {
+                [void](Invoke-Change $efiDesc { })
+                $efiRes = Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
                     -PromoteBootEntry ($efiEnableBoot -and $efiInstallCks) -EnableMbrUsbFallback $efiEnableBoot `
                     -InstallCksPolicy $efiInstallCks -TargetDisk $EfiTargetDisk `
-                    -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
+                    -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $true
+            } else {
+                $efiRes = Invoke-Change $efiDesc {
+                    Invoke-EfiStageInstall -Payload $efiPayload -Options $efiOpts -EnableBootEntry $efiEnableBoot `
+                        -PromoteBootEntry ($efiEnableBoot -and $efiInstallCks) -EnableMbrUsbFallback $efiEnableBoot `
+                        -InstallCksPolicy $efiInstallCks -TargetDisk $EfiTargetDisk `
+                        -EnrollKeys ([bool]$EnrollSecureBootKeys) -BitLockerMode $BitLocker -KeyPayloads $efiKeys -DryRun $false
+                }
             }
+        } catch {
+            $efiError = $_
+            $efiRes = [pscustomobject]@{ ok = $false; refusal = "the EFI step stopped with an error: $($_.Exception.Message)" }
         }
         $phase2EfiRes = $efiRes
         if ($efiRes -and $efiRes.ok) {
@@ -2986,8 +2996,14 @@ if (-not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage)
                 load_options = $efiOpts.ToLoadOptions()
             })
             Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$efiRes.media_route })
-        } elseif ($efiRes) {
-            Write-Warn2 "EFI stage management did not complete: $($efiRes.refusal). The driver installation is not affected."
+        } else {
+            # A step that did not complete is a record of the engine: the event names the outcome and the reason, the
+            # result's warning makes the setup window say it.
+            $efiWhy = $(if ($efiRes -and $efiRes.refusal) { [string]$efiRes.refusal } else { 'the EFI step gave no result' })
+            Write-Warn2 "EFI stage management did not complete: $efiWhy. The driver installation is not affected."
+            Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $false; outcome = $(if ($efiError) { 'error' } else { 'refused' }); detail = $efiWhy })
+            Add-EngineWarning 'efi-stage.not-staged'
+            if ($efiError -and $script:DryRunMode) { throw $efiError }
         }
     }
 }
