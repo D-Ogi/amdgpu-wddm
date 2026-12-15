@@ -1,5 +1,5 @@
 // BD-029: separate a private allocation's CPU view from its device
-// page addresses. See docs/design/iommu-dma-remapping.md (M448).
+// page addresses (M448).
 // ADL consumption gives the OS path a typed device-address layer.
 // Full remapping support still needs caps, domain lifetime and
 // nonidentity acceptance (steps after this source-only preparation).

@@ -13,7 +13,7 @@ the replay method are described in `driver/shim/README.md`. This file covers the
 | `run_sdma_faults.ps1` | `sdma_faults.c` | what the SDMA bring-up does when things fail. |
 | `run_sdma_copy.ps1` | `sdma_copy_packets.c` | ADR 0013: does `bc250_sdma_copy.c` write the same copy/fill packets amdgpu's `sdma_v5_0_emit_copy_buffer()`/`emit_fill_buffer()` would, dword for dword, split where they would split? |
 | `run_paging.ps1` | `paging_packets.c` | ADR 0008 stage D: does `bc250_sdma_paging.c` write the same TRANSFER_VIRTUAL/FILL_VIRTUAL packets into a caller-owned buffer? Does the room check answer `BC250_SDMA_PAGING_INSUFFICIENT` - writing nothing - when the buffer is too small? |
-| `run_gfx_vm_flush.ps1` | `gfx_vm_flush.c` | `docs/design/gfx-submit-root-serialization.md` option (b). Is the gfx job frame the same 23 dwords as 0.7.216.24? Are the 29 dwords in front of it what `gmc_v10_0_emit_flush_gpu_tlb()` emits, per VMID and per engine? `-WrongAckMask` is its negative control. |
+| `run_gfx_vm_flush.ps1` | `gfx_vm_flush.c` | The VM flush on the ring. Is the gfx job frame the same 23 dwords as 0.7.216.24? Are the 29 dwords in front of it what `gmc_v10_0_emit_flush_gpu_tlb()` emits, per VMID and per engine? `-WrongAckMask` is its negative control. |
 
 The five replays all ask one question - does the shim write what unit A's Linux driver wrote, in that
 order - and they ask it on the path where everything works. Their verdict is EXACT MATCH or nothing.
@@ -77,7 +77,7 @@ files `driver/kmd/build.ps1` compiles into the miniport for this - with its own 
 
 ## `run_paging.ps1` - the paging-node packets (ADR 0008 stage D)
 
-The packet-shape half of `docs/design/paging-node.md` section 4a: `bc250_sdma_paging.c` wraps a
+The packet-shape half of the paging node (ADR 0008 stage D): `bc250_sdma_paging.c` wraps a
 throwaway `struct amdgpu_ring` around a caller-owned buffer and calls the already-checked
 `bc250_sdma_emit_copy_linear()`/`emit_fill()` (M95, `run_sdma_copy.ps1` above) on it, so this suite
 checks two things beyond what that one already covers: a `DXGK_OPERATION_VIRTUAL_TRANSFER` of 3 pages

@@ -1,6 +1,6 @@
 # BD-341: the firmware scan-out size that a start without a firmware display keeps clear at the bottom of VRAM, on the
 # host. The production bodies of modeset.c ModesetFirmwareScanoutBytes and vram.c VramFramebufferExtent are compiled
-# unchanged against cold_scanout_test.c (docs/design/wddm-startup.md, "Start without a firmware display").
+# unchanged against cold_scanout_test.c.
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_cold_scanout.ps1 -Root <workspace> -Out <dir>
 param(

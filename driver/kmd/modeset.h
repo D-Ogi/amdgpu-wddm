@@ -1,7 +1,7 @@
 // Display modes, stage A, as the miniport keeps them (modeset.c): the monitor's EDID read once at start, the
 // monitor descriptor dxgkrnl asks for, the list of source modes display.c offers, and the source size and scaling
 // that pipe 0 shows now. The OTG timing never changes: every mode is scanned out at the timing the firmware lit,
-// through the DCN scaler (dcn_scale.c). docs/design/display-modes.md has the design. Included by bc250kmd.h after
+// through the DCN scaler (dcn_scale.c). Included by bc250kmd.h after
 // the WDK headers.
 #pragma once
 #include "../shim/bc250_ddc.h"

@@ -420,7 +420,7 @@ int Bc250HdmiAudioSinkFromEdid(const BC250_EDID_INFO* Info, BC250_DPAUDIO_SINK* 
     return 1;
 }
 
-// The container ID half of step 4 (docs/design/dp-audio.md). Not in Linux: no Windows DM supplies DC with a port
+// The container ID half of step 4. Not in Linux: no Windows DM supplies DC with a port
 // ID, so DC writes its two constants. The identity is taken from the operating system only where the EDID gave
 // none, because the EDID is the primary source for both and the two must not disagree without a word in the log.
 int Bc250DpAudioSinkContainer(BC250_DPAUDIO_SINK* Sink, unsigned long long PortId, unsigned long Manufacturer,

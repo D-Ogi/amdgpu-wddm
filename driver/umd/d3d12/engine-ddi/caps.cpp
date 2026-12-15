@@ -1327,7 +1327,7 @@ static HRESULT build_shell_caps(uint32_t ddi_version, const D3D12DDIARG_GETCAPS&
         auto* d = payload<D3D12DDI_FEATURE_DATA_APPLICATION_SPECIFIC_DRIVER_STATE_113>(r);
         if (!d) return E_INVALIDARG;
         // The shell gives the three CORE 0113 slots and type 1 of CheckDriverMatchingIdentifier
-        // (driver/umd/d3d12/app-state-ddi.h, docs/design/app-specific-driver-state.md).
+        // (driver/umd/d3d12/app-state-ddi.h).
         d->Supported = TRUE;
         return S_OK;
     }

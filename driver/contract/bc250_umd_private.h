@@ -169,8 +169,7 @@ extern "C" {
  * moved or removed, so a version-1 or version-2 reader still finds every field it knows where it
  * expects it; it just stops short. Bumped while nothing consumed the blob yet, which was the
  * cheapest moment. bc250kmd copies these bytes from QueryAdapterInfo (driver/kmd/umd_caps.c).
- * ADR 0013 (docs/adr/0013-node-layout-3d-plus-sdma.md), stage D contract review:
- * docs/design/umd-contract-stage-d.md. */
+ * ADR 0013 (docs/adr/0013-node-layout-3d-plus-sdma.md). */
 #define BC250_UMD_PRIVATE_VERSION   3u
 
 /* Sized by the UAPI so a future IP type does not silently fall off the end. */
@@ -258,16 +257,16 @@ struct bc250_umd_private {
      *
      * Node 1 (SDMA0 / DXGK_ENGINE_TYPE_COPY) does NOT have bit 1 set in this version, even though
      * DxgkDdiCreateContext already accepts NodeOrdinal == BC250_WDDM_NODE_COPY once the adapter
-     * reports two nodes (wddm.c, ADR 0008 stage D). docs/design/paging-node.md deliberately built
-     * node 1's hardware path as physical-MC-address-only, with no VMID (section 2: "the paging
-     * node's SDMA submissions carry only physical addresses and never reprogram a VMID"), reachable
+     * reports two nodes (wddm.c, ADR 0008 stage D). Node 1's hardware path was built on purpose
+     * as physical-MC-address-only, with no VMID: the paging
+     * node's SDMA submissions carry only physical addresses and never reprogram a VMID. It is reachable
      * only from BuildPagingBuffer/DxgkDdiSubmitCommand - VidMm's own paging queue. Bc250WddmSubmit-
      * CommandVirtual (wddm.c) explicitly excludes node 1 from its hardware path for exactly this
      * reason: a context opened on node 1 today would have every fence completed in software,
      * silently, without ever reaching the GPU. A UMD MUST check this mask before calling
      * D3DKMTCreateContextVirtual for anything but node 0; GetNodeMetadata/DRIVERCAPS describe
      * topology (that node 1 exists and is DXGK_ENGINE_TYPE_COPY), not whether it is safe to submit
-     * to from user mode. See docs/design/umd-contract-stage-d.md for the recommendation this
+     * to from user mode. The recommendation this
      * follows: node 1 is not exposed to RADV as a queue family (ADR 0013 point 3 deferred) until a
      * VMID-addressed SubmitCommandVirtual path for it exists, symmetric to node 0's.
      *

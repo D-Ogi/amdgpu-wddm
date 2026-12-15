@@ -125,10 +125,10 @@ SEQUENCES = [
       ("GC", "mmCP_HQD_IB_BASE_ADDR_HI", "not traced: queue reset witness, read only"),
       ("GC", "mmCP_HQD_IB_RPTR", "not traced: queue reset witness, read only"),
       ("GC", "mmCP_HQD_DEQUEUE_STATUS", "not traced: queue reset witness, read only"),
-      # BD-188 D-2 (docs/design/power-loss.md section 4): the power-loss witness. Written with a pattern as the last act
+      # BD-188 D-2: the power-loss witness. Written with a pattern as the last act
       # of a way down whose power goes and read at D0 before any restore. No driver step, ring test or UMD writes it
       # (the producer check of that section); E07 already used it as a scratch control.
-      ("GC", "mmSCRATCH_REG1", "not traced: power-loss witness, docs/design/power-loss.md, E07")]
+      ("GC", "mmSCRATCH_REG1", "not traced: power-loss witness, E07")]
      + VMID_PAGE_TABLE_BASE),
     # M6: navi10_ih_irq_init() on unit A, 0.252832 to 0.252845 s: the IH ring's registers, the dummy read address and
     # the bus master bit of the interrupt controller, the IH doorbell range. 19 accesses, nothing else in the window.
@@ -137,10 +137,10 @@ SEQUENCES = [
     ("Ih", "E12", r"^(OSSSYS\.IH_|NBIO\.(INTERRUPT_CNTL2?|BIF_IH_DOORBELL_RANGE)$|GC\.GCVM_INVALIDATE_ENG17_(REQ|ACK)$|"
                   r"MMHUB\.MMVM_INVALIDATE_ENG17_(REQ|ACK|SEM)$)", [(0.2495, 0.25290)],
      # Not traced: amdgpu's own bring-up (navi10_ih_irq_init) never reads this status register, so E12's window
-     # never captured it. Added read-only for docs/design/vsync-interrupt-route.md's diagnostic dump: IDLE,
+     # never captured it. Added read-only for the IH diagnostic dump: IDLE,
      # INPUT_IDLE and BIF_INTERRUPT_LINE are IH's own view of whether anything is incoming, distinct from the
      # ring's rptr/wptr (which only reflect an entry already written into the ring).
-     [("OSSSYS", "mmIH_STATUS", "not traced: read-only diagnostic, docs/design/vsync-interrupt-route.md")]),
+     [("OSSSYS", "mmIH_STATUS", "not traced: read-only diagnostic of the IH escape")]),
 ]
 
 # (ip, register, experiment that put it here, why it is safe)
@@ -209,7 +209,7 @@ NAMED = [("NBIO", "mmRCC_DEV0_EPF0_RCC_CONFIG_MEMSIZE"), ("GC", "mmSCRATCH_REG0"
          ("DMU", "mmHUBPREQ0_DCSURF_SURFACE_INUSE"), ("DMU", "mmOTG0_OTG_STATUS_FRAME_COUNT"),
          ("DMU", "mmHUBPREQ0_DCSURF_FLIP_CONTROL"), ("DMU", "mmHUBPREQ0_DCSURF_SURFACE_CONTROL"),
          ("DMU", "mmOTG0_OTG_MASTER_UPDATE_LOCK"), ("DMU", "mmOTG0_OTG_TRIGA_MANUAL_TRIG"),
-         # dcn.c: DcnEscape's vsync-interrupt-route diagnostics (docs/design/vsync-interrupt-route.md). Already
+         # dcn.c: DcnEscape's vsync-interrupt-route diagnostics. Already
          # on DCN_REGISTERS (the _DCN_OTG list below) as part of the 75-register dump; named here as well so the
          # decoded summary can read it and log its own field (OTG_MASTER_UPDATE_LOCK_VUPDATE_KEEPOUT_EN, bit 31)
          # by name instead of pulling it back out of Regs[].
@@ -440,7 +440,7 @@ AUDIO_IX_WRITE = ([_AZ + "CHANNEL_SPEAKER"] + [f"{_AZ}AUDIO_DESCRIPTOR{i}" for i
 AUDIO_IX_READ = AUDIO_IX_WRITE + [_AZ + r for r in ("UNSOLICITED_RESPONSE", "RESPONSE_PIN_SENSE", "WIDGET_CONTROL",
                                                     "RESPONSE_CONFIGURATION_DEFAULT")]
 
-# ---- Display modes (docs/design/display-modes.md, stage A): the EDID over DP AUX and pipe 0's scaler -------------
+# ---- Display modes (stage A): the EDID over DP AUX and pipe 0's scaler -------------------------------------------
 # dpaux.c reads the monitor's EDID through the DP AUX engine of the connector the firmware lit. On unit A that is
 # AUX0 on the DDC1 pads: amdgpu's whole EDID read in the E03 trace goes through DP_AUX0_* and DC_GPIO_DDC1_MASK /
 # DC_GPIO_AUX_CTRL_5 (evidence/linux/2026-09-21-E03-init-trace/amdgpu-events.txt), in the sequence of Linux

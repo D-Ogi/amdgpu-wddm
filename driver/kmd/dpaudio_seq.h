@@ -120,7 +120,7 @@ void Bc250DpAudioSinkDefault(BC250_DPAUDIO_SINK* Sink);
 // The sink from a parsed EDID: identity and name as Linux takes them, and of the LPCM short audio descriptors the one
 // with the most channels (is_audio_format_supported), capped at 8. Returns 1 and FromEdid 1 when the EDID is usable
 // and has an LPCM descriptor; else 0 and the fixed set (a deviation: Linux gives such a sink no audio at all, this
-// driver keeps the endpoint it had before step 4, docs/design/dp-audio.md step 4).
+// driver keeps the endpoint it had before step 4).
 int Bc250DpAudioSinkFromEdid(const BC250_EDID_INFO* Info, BC250_DPAUDIO_SINK* Sink);
 // HDMI requires a checksum-validated HDMI VSDB and LPCM SAD or Basic Audio.
 // This stream implementation offers stereo 16-bit at the sink's 32/44.1/48 kHz rates.

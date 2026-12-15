@@ -1,4 +1,4 @@
-// Display modes, stage A (docs/design/display-modes.md): the EDID over DP AUX at start, the monitor descriptor, the
+// Display modes, stage A: the EDID over DP AUX at start, the monitor descriptor, the
 // source modes, and the commit that puts a source mode on pipe 0 through the scaler at the unchanged native timing.
 // The register work is in plain C files that the host tests compile as they are: dpaux.c (AUX and EDID), edid.c
 // (parser and mode list), dcn_scale.c (scaler math and register sequence), display_io.c (the checked accessors).
@@ -180,7 +180,7 @@ ULONG ModesetFirmwareScanoutBytes(ULONG D1VgaControl, ULONG ViewportDimension, U
 // BD-341: the pipe as the firmware left it when it handed over no display. The same read-only snapshot as an
 // inherited start (Bc250InheritedPipeRead) plus the two timing generators and the VGA control, so that the record of
 // a start without a monitor tells a never-lit pipe from a lit one with no surface. That is the input of a later cold
-// mode set (docs/design/wddm-startup.md, "Start without a firmware display"). Writes nothing.
+// mode set. Writes nothing.
 // It returns the bytes at VRAM offset 0 that the firmware can still scan out of, by the rule amdgpu applies on this
 // part (ModesetFirmwareScanoutBytes). When a read fails, the answer is unknown, and the VGA allocation is the floor.
 ULONG ModesetReadColdPipe(BC250_DEVICE* Device)

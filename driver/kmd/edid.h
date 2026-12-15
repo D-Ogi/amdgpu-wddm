@@ -5,7 +5,7 @@
 // driver uses: the identity (manufacturer, product, monitor name), the preferred detailed timing, the sizes of the
 // detailed, standard and established timings and of the CTA video data block, the range limits, and the audio data
 // (short audio descriptors and the speaker allocation) that DP audio step 4 programs into the Azalia endpoint.
-// docs/design/display-modes.md has the design; modeset.c is the owner in the miniport.
+// modeset.c is the owner in the miniport.
 #pragma once
 
 #define BC250_EDID_BLOCK 128ul

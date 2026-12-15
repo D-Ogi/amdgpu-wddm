@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * Packet check for the gfx job frame and for the VM flush on the ring: option (b) of
- * docs/design/gfx-submit-root-serialization.md.
+ * Packet check for the gfx job frame and for the VM flush on the ring.
  *
  * Two questions, and the first one is the more important of the two:
  *
@@ -515,8 +514,7 @@ int main(int argc, char **argv)
 		if (strcmp(argv[i], "-v") == 0)
 			g_verbose = 1;
 
-	printf("The gfx job frame and the VM flush on the ring (option (b) of\n");
-	printf("docs/design/gfx-submit-root-serialization.md): driver/shim/bc250_gfx.c against the\n");
+	printf("The gfx job frame and the VM flush on the ring: driver/shim/bc250_gfx.c against the\n");
 	printf("frozen frame of 0.7.216.24 and against gmc_v10_0_emit_flush_gpu_tlb().\n");
 
 	hub_init();

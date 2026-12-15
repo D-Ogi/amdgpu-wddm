@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The fault latch of the logon images (router-policy.h ProtectedKindOf, docs/design/logon-gpu-route.md).
+// The fault latch of the logon images (router-policy.h ProtectedKindOf).
 //
 // A logon image that takes the application GPU UMD leaves a marker before the GPU open and removes it when its
 // process ends through ExitProcess (DLL_PROCESS_DETACH with a non-null reserved argument). A process that ends any

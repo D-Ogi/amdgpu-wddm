@@ -12,8 +12,6 @@
  *
  * Nothing here reads the destination outside the rectangle it places, and nothing writes outside it. An asset
  * that does not verify, or a surface the picture does not fit in, draws no pixel at all.
- *
- * docs/design/boot-logo.md has the design and the contract this sits under.
  */
 #pragma once
 

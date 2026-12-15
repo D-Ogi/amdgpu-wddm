@@ -1,7 +1,7 @@
 /* BD-114 host control: the private submit watchdog's decisions and the aborted-fence report
  * (submit_watchdog.h, hang_recovery.h; scratch\bd114\ANALYSIS.md sections 7.1, 7.2, 7.3, 7.4 and 7.7;
- * docs/design/hang-recovery.md, "The private submit watchdog"). Run by run_submit_watchdog.ps1, which also reads
- * wddm.c by text, because this test cannot compile it.
+ * docs/archive/design/hang-recovery.md, "The private submit watchdog"). Run by run_submit_watchdog.ps1, which also
+ * reads wddm.c by text, because this test cannot compile it.
  *
  * What this file is for. Until 0.7.216.27 the watchdog was one constant, 500 ms, counted from the moment the
  * packet was written to the ring. Two kernel dumps of 2026-10-10 show the price: a dense 512-token LLM prefill

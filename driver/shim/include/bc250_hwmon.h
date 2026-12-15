@@ -2,7 +2,7 @@
 /*
  * BC-250 hardware monitor (Nuvoton NCT6686D) read path. Pure policy: no OS call, no lock of its
  * own, no time source. The miniport (driver/kmd/hwmon.c) owns the ports, the lock, the gate and
- * the published snapshot; bc250-win docs/design/fan.md is the design.
+ * the published snapshot; bc250-win docs/archive/design/fan.md is the design.
  *
  * The chip has two access paths. The Super I/O configuration pair 0x2E/0x2F finds the EC base on
  * every other board. WE NEVER USE IT: the DSDT drives the same pair under ACPI mutex
@@ -23,7 +23,7 @@
  * control, limit or duty register. The host test (test/hwmon_test.c) asserts that the mock EC saw no
  * write outside the page and index ports for every read.
  *
- * The WRITE path (Part B, docs/design/fan.md, driver/shim/bc250_fan.c) is one function,
+ * The WRITE path (Part B, docs/archive/design/fan.md, driver/shim/bc250_fan.c) is one function,
  * bc250_hwmon_write8(), and it writes exactly three EC registers: the fan configuration request at
  * 0x0A01, the manual-mode mask at 0x0A00 and the duty target of the one fan that turns, 0x0A28 + 1.
  * bc250_hwmon_write_allowed() is that list as code. The write needs a data-port writer in the io

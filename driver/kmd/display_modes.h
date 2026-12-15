@@ -27,7 +27,7 @@
 // chain that mode, and SetFullscreenState failed (HLK FSPresentMS). RGBA16F is a COMPOSED row only, so it has
 // no source mode now, and such a buffer is presented through composition as before. It gets a source mode when
 // the plane can show it: a SCANOUT_PRIMARY row, a plane encoding, and the 64-bit plan class from the display
-// plan of docs/design/fp16-scanout.md.
+// plan of docs/archive/design/fp16-scanout.md.
 //
 // The plan classes. The display plan of a pipe depends on the pixel size of its plane and not on the format:
 // AMD's bandwidth model has dm_444_32 for each format of 4 bytes a pixel and dm_444_64 for 8 bytes

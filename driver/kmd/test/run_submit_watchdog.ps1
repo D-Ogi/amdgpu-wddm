@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Out 'tmp';$env:TMP=$env:TEMP; New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 New-Item -ItemType Directory -Force $Out | Out-Null
-# BD-114 (scratch\bd114\ANALYSIS.md 7.1, 7.2, 7.3, 7.4, 7.7; docs/design/hang-recovery.md). The headers and the
+# BD-114 (scratch\bd114\ANALYSIS.md 7.1, 7.2, 7.3, 7.4, 7.7; docs/archive/design/hang-recovery.md). The headers and the
 # test under test are copied next to the build, so a negative control changes the copy and never the tree (the
 # pattern of run_hang_recovery.ps1 and run_vmid_pool.ps1). Each control must fail by a CHECK or a source check,
 # not by a build error, or it proves nothing.

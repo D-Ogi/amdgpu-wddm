@@ -1,7 +1,7 @@
-/* The decision of one path of DxgkDdiSetTimingsFromVidPn (docs/design/set-timings-from-vidpn.md, "The DDI adapter" and
- * "The mapping of the path fields"): the request to the commit interface, and the TargetState, the glitch values and
- * the output flags that the outcome of that request gives. Plain C without WDK types and with no kernel call, so the
- * rules are tested on the development PC (driver/kmd/test/set_timings_test.c, the 'set-timings' gates of
+/* The decision of one path of DxgkDdiSetTimingsFromVidPn (docs/archive/design/set-timings-from-vidpn.md, "The DDI
+ * adapter" and "The mapping of the path fields"): the request to the commit interface, and the TargetState, the glitch
+ * values and the output flags that the outcome of that request gives. Plain C without WDK types and with no kernel
+ * call, so the rules are tested on the development PC (driver/kmd/test/set_timings_test.c, the 'set-timings' gates of
  * tools/quality/quick.ps1). The decision is for every display core: the commit interface of the core does the work
  * and returns an outcome record; nothing here knows a register or a board.
  *

@@ -626,7 +626,7 @@ void bc250_gfx_soft_recover_vmid(struct amdgpu_device *adev, u32 vmid)
  bc250_gfx_rlc_safe_exit(adev, requested);
 }
 
-/* BD-188 D-2 (docs/design/power-loss.md section 4): the power-loss witness register of the KMD's per-IP data
+/* BD-188 D-2: the power-loss witness register of the KMD's per-IP data
  * (driver/kmd/power_loss.h). Not an amdgpu sequence: amdgpu has no witness of this kind. The id names the
  * register, and the offset comes from the GC register base of this device (SOC15_REG_OFFSET), never from a constant
  * of the KMD. Through the caller's backend, so the GFX sequence's register table decides the access. 0, or BC250_EINVAL
@@ -1853,7 +1853,7 @@ int bc250_gfx_submit_ib(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u
 #define BC250_JOB_FRAME_DWORDS (2u + 3u + 2u + 4u + 2u + 2u)
 
 /* ---------------------------------------------------------------------------------------------
- * The VM flush on the ring: option (b) of docs/design/gfx-submit-root-serialization.md
+ * The VM flush on the ring
  *
  * PROVENANCE: Linux amdgpu (MIT), gmc_v10_0_emit_flush_gpu_tlb() and gfx_v10_0_ring_emit_vm_flush()
  * (driver/amdgpu-import/reference/gmc_v10_0.c:374, reference/gfx_v10_0.c:8767) at v6.18, commit

@@ -1,8 +1,8 @@
 #include "bc250_board_envelope.h"
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * BC-250 case fan control (Part B of bc250-win docs/design/fan.md). Pure policy: no OS call, no lock of its own,
- * no time source. The miniport (driver/kmd/fan.c) owns the gate, the timers, the escape and the exit paths, and
+ * BC-250 case fan control (Part B of bc250-win docs/archive/design/fan.md). Pure policy: no OS call, no lock of its
+ * own, no time source. The miniport (driver/kmd/fan.c) owns the gate, the timers, the escape and the exit paths, and
  * calls in here once a second from the governor thread.
  *
  * The rule: the driver may take the fan from the BIOS curve while it runs, the BIOS "Fan
@@ -33,7 +33,7 @@
  *   7. The curve output rises at once and falls only after 10 s below, by 10 points at most every 2 s.
  *   8. A leased mode (a fixed duty, or a curve that was not stored) ends with the fan given back to the board.
  *   9. A sustained heavy load drives the fan to full speed before the curve gets there (the load feed-forward,
- *      rule 10 in docs/design/fan.md, whose list counts a refusal by the chip as a rule of its own: under such
+ *      rule 10 in docs/archive/design/fan.md, whose list counts a refusal by the chip as a rule of its own: under such
  *      a load the driver works out by itself that the fan has to run at full power). The
  *      feed-forward only ever RAISES the duty above the curve, it needs the governor's load feed, and the
  *      FanLoadBoost setting switches it off.
@@ -210,7 +210,7 @@ enum bc250_fan_error {
  *   - NONE is set only by a restore that succeeded (bc250_fan_handback, the fault retry, bc250_fan_settle).
  *   - bc250_fan_init keeps it, as it keeps the restore record.
  *   - A start settles it before the first step (bc250_fan_settle): one restore, also under EnableFanControl 0,
- *     because a restore is the direction the fan hand-back rule (docs/design/fan.md) asks for. The restore needs the reader online and the
+ *     because a restore is the direction the fan hand-back rule (docs/archive/design/fan.md) asks for. The restore needs the reader online and the
  *     board identified. Without them the start keeps the debt and says so: the fault is set, so the state is
  *     FAULT and not BOARD. `controlling` stays clear in that case, so no exit path tries a chip the gate closed.
  */

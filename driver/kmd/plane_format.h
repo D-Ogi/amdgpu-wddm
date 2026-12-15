@@ -37,7 +37,7 @@
 // Where FP16 slots in, and why it is not admitted yet. A16B16G16R16F would be BC250_PLANE_FORMAT_ABGR16161616F
 // with SURFACE_PIXEL_FORMAT 24, CNVC 25 and the crossbar swap, at 8 bytes a pixel (the pitch field counts
 // pixels, which DcnFlipWriteSequence already divides by the plane's bytes per pixel). Two things block it, and
-// both are named follow-ups in docs/design/scanout-admission.md:
+// both are follow-ups:
 //   1. Bandwidth. dcn20_fpu.c:1703 maps it to dm_444_64. DML then gives other request sizes and swath heights
 //      (HUBP0_DCHUBP_REQ_SIZE_CONFIG), other deadlines (HUBPREQ0 DLG/TTU) and other watermarks. The pipe keeps
 //      the firmware's 32-bit values or a connector commit's plan for a 32-bit surface; neither describes a

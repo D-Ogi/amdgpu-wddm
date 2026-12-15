@@ -11,8 +11,8 @@ driver of its own. At every `OpenAdapter10` / `OpenAdapter10_2` call it picks on
   `consent.exe`, `CredentialUIBroker.exe`) take the GPU UMD only on a start that the kernel driver confirmed, with
   the desktop on the GPU route and a clear fault latch, and then follow the policy like any image. Each closed gate
   has its reason (`app-protected-desktop-cpu`, `-unconfirmed`, `-faulted`, `-reset`, `-unlatched`), the route line
-  ends with `protected=`, and `AppRouter\ProtectedGpu` = 0 keeps all four on the CPU UMD (`app-protected`). The
-  design and the recovery are in `docs/design/logon-gpu-route.md`. `winlogon.exe` always stays on the CPU UMD.
+  ends with `protected=`, and `AppRouter\ProtectedGpu` = 0 keeps all four on the CPU UMD (`app-protected`).
+  `winlogon.exe` always stays on the CPU UMD.
   In `gpu-default` mode (the
   installer's default since 2026-10-04) Windows components - images below the Windows directory and packaged apps
   under `WindowsApps\Microsoft*` - take the GPU UMD like any other image since train b20. Until then they stayed on
@@ -76,11 +76,11 @@ In `dwm.exe`, the router also reports each desktop decision to the kernel driver
 `router-compositor.h`): the escape `BC250_ESCAPE_SET_DESKTOP_COMPOSITOR` with the same route word, on a CPU route
 before the CPU UMD opens the adapter, on the GPU route after the hosted open. With a CPU route the kernel driver
 gives new standard GDI textures a CPU view, so that the CPU UMD can show the window contents
-(`docs/design/gdi-hw-accel.md`). The report never changes the route or its HRESULT. Its answer is the last column of
-the route line, after `record=`: `kmd=cpu-<n>`, `kmd=gpu-<n>`, `kmd=cpu-noaperture-<n>`, `kmd=refused-<reason>`,
-`kmd=identity-<hr>`, `kmd=open-<status>`, `kmd=escape-<status>` or `kmd=none`. The test builds of the router
-(`BC250_ROUTER_STATE_FIXTURE`) send the report to an adapter double, so that no host test reaches a real adapter.
-The `compositor` suite drives every answer of `ReportCompositor` with injected D3DKMT functions.
+(`docs/design/gdi-hw-accel.md`). The report never changes the route or its HRESULT. Its answer is the last
+column of the route line, after `record=`: `kmd=cpu-<n>`, `kmd=gpu-<n>`, `kmd=cpu-noaperture-<n>`,
+`kmd=refused-<reason>`, `kmd=identity-<hr>`, `kmd=open-<status>`, `kmd=escape-<status>` or `kmd=none`. The test builds
+of the router (`BC250_ROUTER_STATE_FIXTURE`) send the report to an adapter double, so that no host test reaches a real
+adapter. The `compositor` suite drives every answer of `ReportCompositor` with injected D3DKMT functions.
 
 The registry interface (`HKLM\SOFTWARE\amdgpu-wddm\DesktopRouter`, `...\AppRouter` and the KMD's
 `InteropLastState`) is documented value by value at the top of `router.cpp`. The decisions themselves are free of
@@ -151,5 +151,5 @@ The doubles and `test-router.exe` (`CCB5EBE8`) compare the same way. A build wit
 itself reproducible, but it would not be `674AD261`.
 
 The recipe now uses `/Brepro` on the compiler and the linker and `/FC /d1trimfile:<repo>` on the compiler
-(`docs/design/reproducible-builds.md`). Two builds of one commit in two directories give the same bytes. The
+(`docs/archive/design/reproducible-builds.md`). Two builds of one commit in two directories give the same bytes. The
 comparison above stays the method for `674AD261` and for the other routers that came before this change.

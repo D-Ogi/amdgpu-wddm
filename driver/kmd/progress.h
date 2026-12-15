@@ -1,4 +1,4 @@
-// Progress records for hang evidence (hang.c, docs/design/hang-detector.md). One static instance in the driver
+// Progress records for hang evidence (hang.c). One static instance in the driver
 // image, written with interlocked operations only, read from a kernel dump by its signature. No WDK type here:
 // the layout and the two pure decisions below are compiled on the host by test/hang_progress_test.c as well.
 #pragma once

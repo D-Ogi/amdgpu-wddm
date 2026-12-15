@@ -1,5 +1,5 @@
 // Connection change queue owner, detection control and query DDIs of WDDM 2.2
-// (docs/design/set-timings-from-vidpn.md).
+// (docs/archive/design/set-timings-from-vidpn.md).
 //
 // Locking and IRQL:
 // - Device->ConnectionChange.Lock is a leaf KSPIN_LOCK below StartHealth and Connector.Operation.

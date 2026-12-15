@@ -246,7 +246,7 @@ int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, 
 			 u64 fence_addr, u64 seq, unsigned int flags);
 
 /* ---------------------------------------------------------------------------------------------
- * The VM flush on the ring (option (b) of docs/design/gfx-submit-root-serialization.md)
+ * The VM flush on the ring
  *
  * bc250_gfx_submit_job() above expects the caller to have pointed the VMID at the page-directory
  * root and invalidated it by MMIO before the call (bc250_gmc_set_vmid_pd()). The two calls here do

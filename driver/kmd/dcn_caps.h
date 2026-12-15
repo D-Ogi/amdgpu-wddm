@@ -39,7 +39,7 @@ enum BC250_DCN_PRIMARY {
     BC250_DCN_PRIMARY_PROVEN,     // a passed hardware witness: the start may program it and offer its modes
 };
 
-// WDDM 2.2 SetTimingsFromVidPn and its connection-change pair (docs/design/set-timings-from-vidpn.md).
+// WDDM 2.2 SetTimingsFromVidPn and its connection-change pair (docs/archive/design/set-timings-from-vidpn.md).
 // NONE caps a start of that display IP row at WDDM 2.1; WITNESS wires the three DDIs in the lab flavour only;
 // PROVEN wires them in both flavours. A device with no display IP row (NULL) is not capped.
 enum BC250_DCN_SET_TIMINGS {
@@ -89,7 +89,7 @@ typedef struct BC250_DCN_CAPS {
 // the pipe of a connector commit (plane_format.h). The witness of the class on
 // unit A is an R8G8B8A8 swap chain that the pipe scans out by independent flip:
 // docs/facts M844 on the inherited mode, M909 also on a runtime mode.
-// Primary64: none. No owner plans a 64-bit plane (docs/design/fp16-scanout.md).
+// Primary64: none. No owner plans a 64-bit plane (docs/archive/design/fp16-scanout.md).
 // SetTimings: proven on DCN 2.01 (BD-425, HLK 600982b2).
 // ScaledPlane0: proven on DCN 2.01 (BD-223 Part S). DXVK WDDM 2.9 is the default desktop compositor
 // and the legacy WDDM 1.3 bc250d3d_zink fallback is permanently BD-198-compliant and MPO-inert, so
@@ -131,7 +131,7 @@ static inline const BC250_DCN_CAPS* Bc250DcnCapsForPciId(unsigned long PciId)
 // other than the firmware's: the row proves the plan class, or the row admits
 // the class for the lab witness and the start is one of the witness (Witness
 // is not 0). A device with no row has none, and so does a pixel size with no
-// state. Witness is the lab switch of docs/design/fp16-scanout.md. The release
+// state. Witness is the lab switch of docs/archive/design/fp16-scanout.md. The release
 // flavour has no such switch, so it reads a proven class only.
 static inline int Bc250DcnCapsPrimaryPlanned(const BC250_DCN_CAPS* Caps, unsigned BytesPerPixel, int Witness)
 {

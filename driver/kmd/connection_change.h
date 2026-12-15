@@ -1,6 +1,6 @@
 /* The queue of connection changes of the WDDM 2.2 model: DxgkDdiQueryConnectionChange reads it, and the TargetState of
- * DxgkDdiSetTimingsFromVidPn copies from it (docs/design/set-timings-from-vidpn.md, "The connection change queue").
- * Plain C without WDK types, no lock and no kernel call, so the rules are tested on the development PC
+ * DxgkDdiSetTimingsFromVidPn copies from it (docs/archive/design/set-timings-from-vidpn.md, "The connection change
+ * queue"). Plain C without WDK types, no lock and no kernel call, so the rules are tested on the development PC
  * (driver/kmd/test/connection_change_test.c, the 'connection-change' gates of tools/quality/quick.ps1). The caller
  * holds its queue lock around each function. The queue is for every display core: it knows targets by their
  * identifier and holds no hardware state.

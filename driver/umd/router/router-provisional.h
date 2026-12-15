@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// The provisional start of the logon images (router-policy.h StartHealth::Provisional, docs/design/logon-gpu-route.md).
+// The provisional start of the logon images (router-policy.h StartHealth::Provisional).
 //
 // The first start of a boot counts UnconfirmedStarts from 0 to 1 (driver/kmd/guard.c GuardCheckAndCountStart), and
-// the confirmation that writes 0 comes at least 60 s later (docs/design/wddm-start-confirmation.md). A count of 1 with
+// the confirmation that writes 0 comes at least 60 s later. A count of 1 with
 // no confirmation in this boot is therefore the normal first start after a boot whose start was confirmed, and the
 // logon images may take the GPU UMD on it: the sign-in screen of a cold boot draws on the GPU from its first frame.
 // A start after an unconfirmed one reads 2 and stays on the CPU UMD. This record stops a loop in which the provisional

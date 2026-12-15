@@ -31,7 +31,7 @@
 // or a read-back that differs anywhere runs the stop sequence at once: the stream off, then AUDIO_ENABLED 0. No
 // OTG, HUBP or link register is written here.
 //
-// Entry points (docs/design/dp-audio.md): DpAudioStart from Bc250StartDevice after DisplayPrepareInheritedTiming,
+// Entry points: DpAudioStart from Bc250StartDevice after DisplayPrepareInheritedTiming,
 // the seamless-boot point at which Linux adds audio to a stream it did not train (link_dpms.c:2520-2527);
 // DpAudioStop from Bc250StopDevice before WddmStop and DcnStop, and on the way to D3, so the next owner (Basic
 // Display, the next start) inherits the stream off and AUDIO_ENABLED 0; DpAudioResume on the way back to D0;
@@ -560,7 +560,7 @@ void DpAudioPathPower(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
     }
 }
 
-// Step 4's container ID (docs/design/dp-audio.md). dxgkrnl calls DxgkDdiGetChildContainerId for the one child
+// Step 4's container ID. dxgkrnl calls DxgkDdiGetChildContainerId for the one child
 // after DxgkDdiStartDevice has returned, so the port ID always arrives after the start that configured the
 // endpoint. The port ID is kept for every later start, and the ELD of a running endpoint is refreshed at once:
 // read first, written only when it differs, and bracketed by a presence cycle so that the HD Audio class driver

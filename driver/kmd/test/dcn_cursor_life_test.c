@@ -1,4 +1,4 @@
-/* Host test for driver\kmd\dcn_cursor.c (docs/design/hardware-pointer.md): the life of the hardware pointer around
+/* Host test for driver\kmd\dcn_cursor.c: the life of the hardware pointer around
  * the shape conversion that dcn_cursor_test.c tests. The production body is compiled unchanged against a host model
  * of the kernel calls, the registers and the connector: the prepare, the caps, a shape before any pipe, on a ready
  * pipe and in the gap of a mode change, the two surfaces and the latch wait, the pipe going and coming back with the

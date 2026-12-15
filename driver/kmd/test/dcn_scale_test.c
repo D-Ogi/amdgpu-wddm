@@ -2,8 +2,8 @@
 // and the register sequence against a register file of pipe 0 (display modes, stage A). Built with no WDK header
 // by run_modeset.ps1.
 //
-// Positive controls: hand-computed layouts and fixed-point values for the lab's 1920x1200 (the examples of
-// docs/design/display-modes.md), the 1:1 bypass shape amdgpu programs (E03: DSCL_MODE 0, LB_MEMORY_CTRL 0x3F01),
+// Positive controls: hand-computed layouts and fixed-point values for the lab's 1920x1200, the 1:1 bypass shape
+// amdgpu programs (E03: DSCL_MODE 0, LB_MEMORY_CTRL 0x3F01),
 // every mode of the lab's mode list in every scaling the level offers, and the filter table (each phase sums to
 // 1.0). Negative controls: sizes the scaler must refuse, every pipe shape the precondition must refuse, a lock that
 // is never acknowledged, a stall budget of 0, and a register write that fails in the middle of the sequence.

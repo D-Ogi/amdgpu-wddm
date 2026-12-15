@@ -1290,10 +1290,9 @@ bc250hsa_status bc250hsa_wait_internal(struct bc250hsa_device* dev, uint64_t val
  * then on HipJournalBind refuses a buffer of that context that no uploaded record names.
  * A copy has no dispatch to record, and journal ABI 1 has no record for anything else
  * (Bc250HipRecordValid wants an entry address, a descriptor and a grid). A context that
- * never uploads keeps its journal off, which docs/design/hip-dispatch-journal.md states
- * for a standalone layer-1 client: "Standalone layer-1 clients can still use that API on
- * separate contexts". Both contexts belong to this device, so the buffer sees the same
- * address space, residency and monitored fence.
+ * never uploads keeps its journal off, like a standalone layer-1 client, which can still use
+ * that API on separate contexts. Both contexts belong to this device, so the buffer sees the
+ * same address space, residency and monitored fence.
  *
  * A context the operating system would not create is said once, and every later copy is
  * refused with BC250HSA_EOS and nothing submitted, which layer 2 answers with the

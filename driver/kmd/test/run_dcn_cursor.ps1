@@ -1,6 +1,6 @@
 # Host test for driver\kmd\dcn_cursor_shape.h: the conversion of the WDDM pointer shapes into the DCN cursor surface,
 # the hot spot rule, the placement with its negative clamp, its edges and its destination offset, and the rotation
-# against display_rotation.h (docs/design/hardware-pointer.md). The test includes the production headers, so there is
+# against display_rotation.h. The test includes the production headers, so there is
 # nothing to extract.
 #
 #   pwsh driver\kmd\test\run_dcn_cursor.ps1

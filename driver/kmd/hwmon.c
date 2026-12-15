@@ -1,4 +1,4 @@
-// The board's hardware monitor, read only (docs/design/fan.md). The ASRock BC-250 carries a Nuvoton NCT6686D
+// The board's hardware monitor, read only (docs/archive/design/fan.md). The ASRock BC-250 carries a Nuvoton NCT6686D
 // Super I/O. Its embedded controller turns the case fan from the BIOS "Fan Setting" curve (Standard Mode), and
 // that setting stays as it is. Until this file existed nothing in Windows could read the
 // chip, so the control application said "The driver cannot read it yet" and a session record held no fan speed.
@@ -35,7 +35,7 @@
 //     its own kernel helper. Two readers can interleave the latch writes and read each other's register, and
 //     no lock of ours can prevent it. So every sample is checked for plausibility, a window that does not
 //     answer like this chip is refused before anything is believed, and a measured session still needs the
-//     preflight check of docs/design/fan.md.
+//     preflight check of docs/archive/design/fan.md.
 //
 //  4. THE START NEVER FAILS BECAUSE OF THIS. MmioStart and HangDetectorStart set the precedent. A refusal sets
 //     Online FALSE, writes one log line with every value it read, publishes an empty snapshot, and the desktop

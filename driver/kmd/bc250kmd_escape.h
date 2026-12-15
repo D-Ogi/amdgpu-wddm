@@ -52,7 +52,7 @@
                                             //
                                             // Revision 215 (INF 0.7.215.1, on 214.1): the b21 train driver.
                                             // Two escapes are new, and that is why this word moves:
-                                            // BC250_ESCAPE_RUN_FAN (30, fan.c, docs/design/fan.md Part B)
+                                            // BC250_ESCAPE_RUN_FAN (30, fan.c, docs/archive/design/fan.md Part B)
                                             // and BC250_ESCAPE_RUN_DPAUDIO (31, dpaudio.c, steps 0 and 1).
                                             // No older escape changes its layout. EnableFanControl,
                                             // EnableDpAudio and EnableDpAudioEndpoint are 1 by default; 0
@@ -70,8 +70,7 @@
                                             // word stays 0x000700D7.
                                             //
                                             // Revision 214 (INF 0.7.214.1, on 213.1): the VMID pool
-                                            // (kmd/vmid-pool, gfx.c, vmid_pool.h,
-                                            // docs/design/gfx-submit-root-serialization.md). Each page-table
+                                            // (kmd/vmid-pool, gfx.c, vmid_pool.h). Each page-table
                                             // root gets a VMID of its own from VMIDs 1 and 3..15, so a job of
                                             // another process no longer waits for the ring to drain. No escape
                                             // grows or changes its layout. One field changes its meaning, and
@@ -804,7 +803,7 @@ typedef struct _BC250_ESCAPE_DPM_TUNE {
     unsigned long Reserved3;                // zero in, zero out
 } BC250_ESCAPE_DPM_TUNE; // 184 bytes on Windows, ABI 3 (the first 152 are ABI 2, the first 120 ABI 1)
 
-// The board's hardware monitor (driver/kmd/hwmon.c, driver/shim/bc250_hwmon.c, docs/design/fan.md). The
+// The board's hardware monitor (driver/kmd/hwmon.c, driver/shim/bc250_hwmon.c, docs/archive/design/fan.md). The
 // ASRock BC-250 carries a Nuvoton NCT6686D Super I/O. Its embedded controller turns the case fan from the
 // BIOS "Fan Setting" curve; this escape only reports what the chip says. Adapter-owned software snapshot,
 // published by the governor thread once a second: the escape reads no port and sends no message, so it takes
@@ -1053,8 +1052,8 @@ typedef struct _BC250_ESCAPE_CPU {
     unsigned long Reserved[2];              // zero in, zero out
 } BC250_ESCAPE_CPU; // 296 bytes on Windows, ABI 1
 
-// The case fan control (driver/kmd/fan.c, driver/shim/bc250_fan.c, docs/design/fan.md Part B). The driver takes fan 1
-// from the BIOS curve while it runs and gives it back to the chip's own automatic mode on every exit path.
+// The case fan control (driver/kmd/fan.c, driver/shim/bc250_fan.c, docs/archive/design/fan.md Part B). The driver takes
+// fan 1 from the BIOS curve while it runs and gives it back to the chip's own automatic mode on every exit path.
 // Software state only: the escape reads the controller's published snapshot, and a write operation
 // leaves a request that the governor thread applies at its next hardware-monitor step (at most one second later).
 // No port is touched here, so every operation takes NoAdapterSynchronization=1 and every other D3DDDI_ESCAPEFLAGS bit
@@ -1145,7 +1144,7 @@ typedef struct _BC250_ESCAPE_FAN {
     unsigned long Reserved[2];              // zero in, zero out
 } BC250_ESCAPE_FAN; // 272 bytes on Windows, ABI 1
 
-// GPU DWM interop switches (driver/kmd/interop.c, docs/design/gpu-dwm-interop-switches.md). Adapter-owned
+// GPU DWM interop switches (driver/kmd/interop.c). Adapter-owned
 // software snapshot decided once per start (both switches are start-latched): no BAR access, so READ takes
 // NoAdapterSynchronization=1 and every other D3DDDI_ESCAPEFLAGS bit zero, and is open to every caller. There is no
 // write operation: the operator changes EnableGpuPresentBlit/EnableCddDwmInterop in the registry and restarts.
@@ -1389,7 +1388,7 @@ typedef struct _BC250_ESCAPE_IH {
     unsigned long EntryCount;               // out: vectors consumed from the ring
     unsigned long OverflowCount;
     unsigned long Rptr, Wptr;
-    // docs/design/vsync-interrupt-route.md: IH_STATUS, read best-effort (0 with EnableIh closed, like every other
+    // IH_STATUS, read best-effort (0 with EnableIh closed, like every other
     // field above). Rptr/Wptr only show an entry already written into the ring; these three are IH's own view of
     // whether anything is incoming or queued, from the other end of the same register.
     unsigned long Idle;                     // IH_STATUS.IDLE: the whole block (ring, input side, write-back) is idle
@@ -1440,7 +1439,7 @@ typedef struct _BC250_ESCAPE_DCN {
     unsigned long Otg0HTotal, Otg0VTotal;
     unsigned long Otg0VblankIntEnabled;     // OTG_GLOBAL_SYNC_STATUS bit 12 (AMD's own name for this field in
                                             // dcn_2_0_1_sh_mask.h is VUPDATE_NO_LOCK_INT_EN, not "vblank")
-    // docs/design/vsync-interrupt-route.md: whether the hardware event VUPDATE_NO_LOCK_INT_EN gates an
+    // Whether the hardware event VUPDATE_NO_LOCK_INT_EN gates an
     // interrupt on ever actually latches, and whether anything holds the OTG update lock or the vupdate
     // keepout window open across it - the open question a lab run with gart/psp/gfx/ih up (E22 run 004, M98,
     // M99) needs these four for, which run 001/002's display-only dumps (M92, M94) never had a reason to read.
@@ -1456,8 +1455,7 @@ typedef struct _BC250_ESCAPE_DCN {
                                             // moved with the enable bit, not with EVENT_OCCURRED (already 1 in
                                             // both): reads as EVENT_OCCURRED qualified by INT_EN, i.e. "this
                                             // occurrence is actually armed to raise the interrupt", one register,
-                                            // same read as the two fields above, no extra MmioDcnRead call
-                                            // (docs/design/vsync-interrupt-route.md section 12).
+                                            // same read as the two fields above, no extra MmioDcnRead call.
     unsigned long Otg0MasterUpdateLocked;   // OTG_MASTER_UPDATE_LOCK.OTG_MASTER_UPDATE_LOCK field:
                                             // DcnFlipWriteSequence always unlocks (dcn.c), even on its error
                                             // path; 1 here between flips would mean something left it locked
@@ -1734,7 +1732,7 @@ typedef char BC250_ESCAPE_IH_SIZE_CHECK[(sizeof(BC250_ESCAPE_IH) == 2344) ? 1 : 
                                                                                       // fields, minus the 4 bytes
                                                                                       // of padding they absorbed
                                                                                       // before Last[] (was 2336 +
-                                                                                      // 12 - 4; vsync-interrupt-route.md)
+                                                                                      // 12 - 4)
 typedef char BC250_LOG_LINE_SIZE_CHECK[(sizeof(BC250_LOG_LINE) == 168) ? 1 : -1];
 typedef char BC250_ESCAPE_LOG_SIZE_CHECK[(sizeof(BC250_ESCAPE_LOG) == 10812) ? 1 : -1];
 typedef char BC250_ESCAPE_DCN_REG_SIZE_CHECK[(sizeof(BC250_ESCAPE_DCN_REG) == 56) ? 1 : -1];
@@ -1748,7 +1746,7 @@ typedef char BC250_ESCAPE_DCNFLIP_SIZE_CHECK[(sizeof(BC250_ESCAPE_DCNFLIP) == 16
 typedef char BC250_ESCAPE_SDMACOPY_SIZE_CHECK[(sizeof(BC250_ESCAPE_SDMACOPY) == 88) ? 1 : -1];
 typedef char BC250_ESCAPE_FBDUMP_SIZE_CHECK[(sizeof(BC250_ESCAPE_FBDUMP) == 524416) ? 1 : -1];
 
-// ---- the paging journal (paging_journal.c, docs/design/paging-journal.md) ---------------------------------------
+// ---- the paging journal (paging_journal.c) ----------------------------------------------------------------------
 // One record per BuildPagingBuffer slice, TLB flush and DestroyAllocation. The kernel dump reader decodes the same
 // layout from g_PagingJournal, so the record is plain fixed-width data with no pointers.
 #define BC250_PJ_UPDATE_CPU 1u                  // UPDATE_PAGE_TABLE, CPU_VIRTUAL: written at once, no paging buffer
@@ -1984,7 +1982,7 @@ typedef struct _BC250_ESCAPE_DPAUDIO {
     // ABI 3 from here (step 4's container ID): what DxgkDdiGetChildContainerId gave for the one child, and what
     // the ELD of the chosen endpoint carries. 0 until the operating system calls that DDI, which it does after
     // DxgkDdiStartDevice returns, so the first start of a boot writes Linux's constant port ID and the refresh
-    // below replaces it (docs/design/dp-audio.md, "The container ID").
+    // below replaces it.
     unsigned long long PortId;              // EldInfo.PortId of the child; 0 = the DDI has not been called yet
     unsigned long long PortIdInEld;         // SINK_INFO2 | SINK_INFO3 << 32 as the last write of the ELD left them
     unsigned long OsManufacturer, OsProduct;    // EldInfo.ManufacturerName and .ProductCode (0 = not called yet)

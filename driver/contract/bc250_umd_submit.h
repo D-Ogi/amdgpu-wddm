@@ -232,8 +232,7 @@ struct bc250_umd_context_private {
      * DDI's own NodeOrdinal and refuses DxgkDdiCreateContext (one of the DDIs allowed to fail;
      * ADR 0008 point 5's never-fail list does not include it) on a mismatch, catching a winsys
      * bug where ip_type (AMDGPU_HW_IP_GFX/_DMA, chosen from RADV's own IP type) and the node the
-     * caller actually opened have drifted apart - the two must name the same queue family. See
-     * docs/design/umd-contract-stage-d.md. */
+     * caller actually opened have drifted apart - the two must name the same queue family. */
     __u32 node_ordinal;                 /* 0 for GFX or 2 for COMPUTE (UmdBlobIpRunsOnNode),
                                          * matching the value the UMD is about to pass, or already
                                          * passed, to D3DKMTCreateContextVirtual's own NodeOrdinal. */

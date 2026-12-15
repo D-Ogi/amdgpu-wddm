@@ -1,4 +1,4 @@
-// GPU DWM interop switches of one adapter (interop.c, docs/design/gpu-dwm-interop-switches.md). The start
+// GPU DWM interop switches of one adapter (interop.c). The start
 // policy is interop_policy.c; this is what the miniport keeps around it: the session marker's life and the
 // snapshot the escape and the summary read.
 #pragma once

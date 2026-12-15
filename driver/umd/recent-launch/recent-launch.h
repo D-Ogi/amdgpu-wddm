@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The recent-launch record of the D3D12 shell and the D3D11 (DXVK) shell: after the first successful outer
 // CreateDevice of a process, one worker thread notes the application in the user's own list, which the control
-// application shows as "recently launched". Format, switch and lock: docs/design/recent-launches.md (version 1).
+// application shows as "recently launched". The format (version 1), the switch and the lock are below.
 //
 // The record is written only by the shells' adapter CreateDevice, after it succeeded: never by the hosted Vulkan
 // ICD below them, never in DllMain, on a submit or Present path, or on the thread that creates the device. The
@@ -419,7 +419,7 @@ private:
 };
 inline MarkHolder held_marks;
 
-// One launch note: the bounded commit protocol of docs/design/recent-launches.md.
+// One launch note: the bounded commit protocol.
 inline Outcome commit(const Inputs& in,uint32_t api) {
     if(in.exe.empty() || in.store_dir.empty())return Outcome::NoStore;
     if(!in.windows_dir.empty() && under_directory(in.exe,in.windows_dir))return Outcome::Excluded;

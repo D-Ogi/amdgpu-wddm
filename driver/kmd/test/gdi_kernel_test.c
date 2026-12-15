@@ -26,7 +26,7 @@
  * instructions the build extracted from the code object; it therefore says nothing about
  * instruction selection, wavefront behaviour or the real cache. tools/gpu/gdi_kernels.py gates the
  * code object's shape (no scratch, no LDS, no call, the argument layout, the work-group shape) and
- * docs/testing/gdi-hw-accel-lab.md is where the instructions themselves run.
+ * the GDI hardware acceleration trials on unit A are where the instructions themselves run.
  */
 
 #include <stdio.h>

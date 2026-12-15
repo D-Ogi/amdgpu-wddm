@@ -128,7 +128,7 @@ C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WDDM2_9 && BC250
 // Device->WddmApertureRequest, and Device->WddmAperture.bytes is what the GART capture granted.
 #define BC250_WDDM_SEGMENT_SET(id) (1u << ((id) - 1))
 #define BC250_WDDM_NODE_3D 0u
-// ADR 0008 stage D (docs/design/paging-node.md): node 1, DXGK_ENGINE_TYPE_COPY on SDMA0, the paging node,
+// ADR 0008 stage D: node 1, DXGK_ENGINE_TYPE_COPY on SDMA0, the paging node,
 // behind EnablePagingNode. BC250_WDDM_NODE_COUNT is no longer a compile-time fact - wddm->NodeCount (1 or 2,
 // WddmStart) is what every bound check and caps answer below now reads; the macro stays only as the value that
 // field is initialized to with the gate closed, so that a grep for "how many nodes" still finds one definition.
@@ -658,7 +658,7 @@ typedef struct _BC250_WDDM {
     KSPIN_LOCK Lock;                    // taken at <= DISPATCH_LEVEL, never held across a call into dxgkrnl
     BOOLEAN Stopping;
     BOOLEAN RetainedPowerPause; // Stopping also closes private work during retained suspend
-    // BD-188 D-2 (docs/design/power-loss.md): per IB node, the newest ring sequence that was on the ring when a forced
+    // BD-188 D-2: per IB node, the newest ring sequence that was on the ring when a forced
     // pause let the power go (WddmPauseForPowerLoss), 0 for none. ResetEngine refuses a head job at or below it
     // (Bc250HangPowerLost); the adapter-reset commit clears it. PowerLostWork: the busy mask of that pause, which
     // WddmResumeRetained accepts in place of idle, and then clears.
@@ -712,7 +712,7 @@ typedef struct _BC250_WDDM {
                                          // one node's fences. "The last completed fence ID" dxgkrnl checks against
                                          // is per node: LastReportedFence[node] (hang-recovery.md, 0.7.216.16)
     UINT NodeCount;                     // 1 with EnablePagingNode closed, 2 open, 3 with node 2 too; WddmStart
-    // M15.12 (docs/design/hang-recovery.md): the hang-recovery switch, read once. 0 = refusal
+    // M15.12 (docs/archive/design/hang-recovery.md): the hang-recovery switch, read once. 0 = refusal
     // (ResetEngine refuses, ResetFromTimeout fails, 0x116). 1 or absent = a node-0 soft
     // recovery (kill the hung job's VMID waves, wait for the fence). Start-latched like EnablePagingNode.
     BOOLEAN HangRecoveryMode;
@@ -722,7 +722,7 @@ typedef struct _BC250_WDDM {
     ULONG QueueResetCaps;
     ULONG ApertureNonLocalBudgetGroup; // 1 = split (BC-250 default), 0 = unified UMA (PS5 default)
     volatile LONG SoftRecoveries;      // ResetEngine soft recoveries that drained the ring (reported as aborted)
-    // TDR recovery S1 (docs/design/tdr-recovery-s1.md, adapter_reset.h). AdapterRecovery is BC250_ADAPTER_RECOVERY_*,
+    // TDR recovery S1 (adapter_reset.h). AdapterRecovery is BC250_ADAPTER_RECOVERY_*,
     // start-latched from AdapterRecoveryMode. AdapterResetWindow is 1 from a successful DxgkDdiResetFromTimeout to
     // its DxgkDdiRestartFromTimeout; written under Lock, read without it by the window diagnostics. What dxgkrnl
     // does in that window is not measured on this part, so it is counted: DDI calls (WindowDdiCalls) and, per
@@ -749,7 +749,7 @@ typedef struct _BC250_WDDM {
     BOOLEAN ReportAgain;
     KDPC ReportDpc;
 
-    // ADR 0008 stage D (docs/design/paging-node.md section 5): node 1's own hardware channel, parallel to stage
+    // ADR 0008 stage D: node 1's own hardware channel, parallel to stage
     // C's node-0 one below and never touching it - the two nodes fail independently, on their own hardware.
     BC250_PAGING_JOB* PagingHead;
     BC250_PAGING_JOB* PagingTail;
@@ -1929,7 +1929,7 @@ static void WddmPreemptFence(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT No
 //   - BC250_WDDM_HOLD_DEADLINE_MS bounds a CPU wait inside SubmitCommandVirtual, on a dxgkrnl worker thread.
 //     Letting it grow to a ten-second budget would block that thread for ten seconds, which is a different
 //     hazard from the one this change removes. A held submission that runs out still closes the node, so this
-//     is a remaining instance of the same class, recorded in docs/design/hang-recovery.md.
+//     is a remaining instance of the same class, recorded in docs/archive/design/hang-recovery.md.
 //   - BC250_WDDM_STOP_DRAIN_MS bounds the drain of WddmStop. A device stop must not wait out a long budget.
 #define BC250_WDDM_HOLD_DEADLINE_MS 500
 #define BC250_WDDM_STOP_DRAIN_MS 600
@@ -2880,7 +2880,7 @@ static void WddmRingHeadLocked(_Inout_ BC250_WDDM* Wddm, UINT Node)
     else WddmGfxHeadLocked(Wddm);
 }
 
-// ---- ADR 0008 stage D: node 1's own hardware channel (docs/design/paging-node.md section 5) ---------------------
+// ---- ADR 0008 stage D: node 1's own hardware channel ------------------------------------------------------------
 //
 // A parallel channel to stage C's above, not a generalization of it: WddmSubmitPagingHardware runs at
 // DISPATCH_LEVEL (Bc250WddmSubmitCommand, exactly, design note section 4), where WddmSubmitHardware runs at
@@ -3881,7 +3881,7 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->Lb7aAllocsGpuOnly, (long long)(Wddm->Lb7aGpuOnlyBytes >> 20),
              Wddm->Lb7aAllocs-Wddm->Lb7aAllocsGpuOnly, (long long)(Wddm->Lb7aCpuVisibleBytes >> 20),
              Wddm->Lb7aNoCpuAccess);
-    // ADR 0008 stage D (docs/design/paging-node.md section 7): node 1 exists in this line whether or not the
+    // ADR 0008 stage D: node 1 exists in this line whether or not the
     // gate is open - every counter stays 0 with it closed, same as every other stage-behind-a-gate counter here.
     GuardLog("wddm profile: umd calls %ld, elapsed ticks %lld, QPC frequency %lld",
              Wddm->UmdProfileCalls, Wddm->UmdSubmitTicks, Wddm->UmdProfileFrequency.QuadPart);
@@ -4054,9 +4054,8 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
     // (BD-070). The first line keeps the text the scan-out trial parses, word for word. The second
     // line carries the refusals and is 158 of the 159 characters a log line holds, so two reason
     // names are short, "geom" and "align". scanout_admit.h gives all ten status names in full and
-    // in the order of this line. docs/design/scanout-admission.md explains the rules, in the order
-    // the admission function applies them, which is not this one: it tests alignment before
-    // segment.
+    // in the order of this line. The admission function applies the rules in another order: it
+    // tests alignment before segment.
     //
     // WddmSummary also runs while the adapter runs (the overlay polls it), so the twelve counters
     // go into locals first. Read once per GuardLog call they would be two samples, and the
@@ -4930,7 +4929,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     KeInitializeTimer(&wddm->SubmitTimer);
     KeInitializeDpc(&wddm->ComputeDpc, WddmComputeDpcRoutine, Device);
     KeInitializeTimer(&wddm->ComputeTimer);
-    // ADR 0008 stage D (docs/design/paging-node.md). Read once, like EnableGpuSubmit's own read in gfx.c: node 1's
+    // ADR 0008 stage D. Read once, like EnableGpuSubmit's own read in gfx.c: node 1's
     // existence for this whole device start is decided here. gfx.c's own gate (GfxStart) decides separately
     // whether GfxSubmitPaging itself may ever run; this one decides whether the table admits the node at all.
     wddm->NodeCount = (GuardReadSetting(L"EnablePagingNode", 0) == 1) ? BC250_WDDM_NODE_COPY + 1u : BC250_WDDM_NODE_COUNT;
@@ -4952,7 +4951,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         if (!NT_SUCCESS(written))
             GuardLog("wddm: Features\\ComputeQueue %lu not written (0x%08X)", feature, written);
     }
-    // M15.12: start-latched hang-recovery switch (docs/design/hang-recovery.md). On by default from 0.7.216.18
+    // M15.12: start-latched hang-recovery switch (docs/archive/design/hang-recovery.md). On by default from 0.7.216.18
     // (absent = 1, lab-proven in trial D1 of 0.7.216.17); 0 is the switch-off and leaves every TDR DDI exactly as
     // it was before 0.7.216.13. Any other value is on, as for the other finished features (EnableVmidPool).
     wddm->HangRecoveryMode = (GuardReadSetting(L"HangRecoveryMode", 1) != 0);
@@ -4963,7 +4962,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
                  "Parameters\\HangRecovery");
     else
         GuardLog("wddm: HangRecoveryMode 0: ResetEngine refuses every engine reset, as before 0.7.216.13");
-    // TDR recovery S1 (docs/design/tdr-recovery-s1.md): ResetFromTimeout may return success when every engine is
+    // TDR recovery S1: ResetFromTimeout may return success when every engine is
     // proven idle. Start-latched. 0, or HangRecoveryMode 0, keeps the failure of every earlier version (0x116).
     wddm->AdapterRecovery = Bc250AdapterRecoveryMode(wddm->HangRecoveryMode,
                                                      GuardReadSetting(L"AdapterRecoveryMode", BC250_ADAPTER_RECOVERY_KILL));
@@ -5267,8 +5266,8 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device)
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     if (!wddm) return STATUS_DEVICE_NOT_READY;
     // BD-188 D-2: after a forced pause the jobs that were on the rings went with the power. The rings restarted
-    // empty, so those jobs keep the normal readiness answer false until the adapter reset after D0 retires them
-    // (docs/design/power-loss.md section 5); only the restored engines are checked then.
+    // empty, so those jobs keep the normal readiness answer false until the adapter reset after D0 retires them.
+    // Only the restored engines are checked then.
     lost=wddm->PowerLostWork;
     if (Device->SourceVisible || !Device->DcnBlanked ||
         (lost==0 && (!GfxSubmitReady(Device) || !GfxPagingSubmitReady(Device))) ||
@@ -6033,7 +6032,7 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // CrossAdapter and describes each such allocation (Bc250WddmDescribeAllocation). Tiers 2 and 3 (texture, scan-out)
     // stay clear: they need row-major textures and cross-adapter scan-out, which this driver does not have.
     caps->MemoryManagementCaps.CrossAdapterResource = Bc250CrossAdapterCap(Device->WddmLevel);
-    // ADR 0008 stage D (docs/design/paging-node.md section 6): with EnablePagingNode open, node 1 (SDMA0) is the
+    // ADR 0008 stage D: with EnablePagingNode open, node 1 (SDMA0) is the
     // paging node, exactly what ADR 0013 point 2 asks for; closed, paging still rides on node 0, byte-for-byte
     // as before.
     caps->MemoryManagementCaps.PagingNode = (nodeCount > BC250_WDDM_NODE_COPY) ? BC250_WDDM_NODE_COPY : BC250_WDDM_NODE_3D;
@@ -6074,7 +6073,7 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
         WddmMpoImmediateFlipSupported(caps->SupportMultiPlaneOverlay, caps->FlipCaps.FlipImmediateMmIo,
                                       Device->WddmLevel);
 
-    // The hardware pointer (dcn_cursor.c, docs/design/hardware-pointer.md): only when this start reserved the cursor
+    // The hardware pointer (dcn_cursor.c): only when this start reserved the cursor
     // surfaces and a pipe that this driver programs, with a 256-wide cursor in its plan, is on the screen. Otherwise
     // MaxPointerWidth/Height stay 0 and dxgkrnl draws the cursor into the image it presents, as in the display-only
     // build. 256 is the DCN 2.0 cursor's own limit (dcn_cursor_shape.h); all three pointer kinds are converted.
@@ -6438,7 +6437,7 @@ static NTSTATUS Bc250WddmGetNodeMetadata(_In_ const HANDLE hAdapter, UINT NodeOr
 
     // "Must return STATUS_INVALID_PARAMETER for NodeOrdinal >= GetNumNodes(), and all calls for in-range ordinals
     // must be successful." GetNumNodes is what DRIVERCAPS reported, so the bound is the same value (ADR 0008
-    // stage D: wddm->NodeCount, not the compile-time constant, docs/design/paging-node.md section 6).
+    // stage D: wddm->NodeCount, not the compile-time constant).
     if (node >= nodeCount || adapter != 0) return STATUS_INVALID_PARAMETER;
 
     // At interface 0xE003 the member after FriendlyName is DXGK_NODEMETADATA_FLAGS (a reserved UINT32 at 2.0).
@@ -9445,7 +9444,7 @@ static NTSTATUS Bc250WddmPreemptCommand(_In_ const HANDLE hAdapter, _In_ const D
     return STATUS_SUCCESS;
 }
 
-// ---- TDR recovery S1: the adapter-wide pair (docs/design/tdr-recovery-s1.md, adapter_reset.h) ----------------------
+// ---- TDR recovery S1: the adapter-wide pair (adapter_reset.h) ------------------------------------------------------
 //
 // The contract (windows-driver-docs 110f60ea, windows-driver-docs-ddi 7515063):
 //   - DxgkDdiResetFromTimeout must leave the GPU reading and writing no memory when it returns success. A failure
@@ -9935,8 +9934,8 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
     BC250_WDDM* wddm = WddmOf(hAdapter);
     (void)WddmFirstCalls(wddm, WddmDdiResetEngine);
 
-    // M15.12 stage 1 (docs/design/hang-recovery.md), behind HangRecoveryMode, for the two IB nodes: node 0 (3D) and
-    // node 2 (compute), each on its own ring, queue and fence. Node 1 (paging) is never soft-recovered: dxgkrnl
+    // M15.12 stage 1 (docs/archive/design/hang-recovery.md), behind HangRecoveryMode, for the two IB nodes: node 0 (3D)
+    // and node 2 (compute), each on its own ring, queue and fence. Node 1 (paging) is never soft-recovered: dxgkrnl
     // follows a successful paging-packet reset with an adapter-wide reset (TDR changes in Windows 8, step 9), which
     // on this part is the 0x116 path anyway, and the hang class never involves node 1.
     if (wddm != NULL && Bc250SoftRecoveryWanted(wddm->HangRecoveryMode, pResetEngine->NodeOrdinal))
@@ -9979,7 +9978,7 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
         if (onRing) { hungFence = head->Fence; vmid = head->Vmid; }
         // BD-188 D-2: a head job that was on the ring when the power went (WddmPauseForPowerLoss). The restored engine
         // holds no wave and no queue state of it, so neither stage can recover it: refused, and the adapter reset
-        // that dxgkrnl calls next retires it (docs/design/power-loss.md section 6).
+        // that dxgkrnl calls next retires it.
         if (onRing) headSeq = head->Seq;
         lostSeq = wddm->PowerLostSeq[node];
         powerLost = Bc250HangPowerLost(onRing, headSeq, lostSeq);
@@ -11247,7 +11246,7 @@ static unsigned int WddmGdiSubRectCount(const UCHAR* Buffer, UINT Bytes, UINT* C
 // stopped it: BatchRefused counts the calls, OmittedSubRects the sub-rectangles lost with them, and
 // ScopeRefused the drops of a command buffer inside the input scope the design read. The caller
 // counts which of the drops it was. Nonzero ScopeRefused is a correctness result and not an
-// observation about the operating system's capacity (docs/testing/gdi-hw-accel-lab.md, trial 3).
+// observation about the operating system's capacity.
 static void WddmGdiDropCall(_Inout_ BC250_WDDM* Wddm, LONG64 Call, _In_z_ const char* Why,
                             UINT Bytes, unsigned int Planned, unsigned int Needed,
                             unsigned int Capacity, unsigned int Ahead)
@@ -11831,7 +11830,7 @@ static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRE
     // neither can turn a rectangle. Before BD-247 such a call was refused by the GPU producer's flags check or,
     // with both producers off, dropped with STATUS_SUCCESS. It is now refused in every case and counted. The
     // compositor draws a rotated desktop itself (display_rotation.h), so this asks for the rare blt to the primary
-    // without composition; a rotating compute copy is the follow-up of docs/design/display-rotation.md.
+    // without composition; a rotating compute copy would be a later step.
     if (pPresent->Flags.Blt && pPresent->Flags.Rotate) {
         const LONG refused = context != NULL ?
             InterlockedIncrement(&((BC250_WDDM*)context->Device->Wddm)->RotatedPresentsRefused) : 1;
@@ -14229,7 +14228,7 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     Data->DxgkDdiQueryDeviceDescriptor = Bc250WddmQueryDeviceDescriptor;
     // WDDM 1.2, inside the WDDM 2.0 block this table fills (the assert near WddmCheckReserved says so). It keeps
     // dxgkrnl's default container ID and takes the child's port ID for the ELD of the DP audio endpoint
-    // (pnp.c Bc250GetChildContainerId, docs/design/dp-audio.md step 4).
+    // (pnp.c Bc250GetChildContainerId).
     Data->DxgkDdiGetChildContainerId = Bc250WddmGetChildContainerId;
     Data->DxgkDdiSetPowerState = Bc250SetPowerState;
     Data->DxgkDdiUnload = Bc250Unload;
@@ -14341,7 +14340,7 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
 
 #if BC250_WDDM_REPORTED_LEVEL >= 0x2200 && \
     (BC250_DCN_SET_TIMINGS_ANY_PROVEN || (BC250_DCN_SET_TIMINGS_ANY_WITNESS && defined(AMDGPU_WDDM_LAB_FLAVOUR)))
-    // WDDM 2.2 path-commit and connection-change DDIs (docs/design/set-timings-from-vidpn.md). Lab flavour only
+    // WDDM 2.2 path-commit and connection-change DDIs (docs/archive/design/set-timings-from-vidpn.md). Lab flavour only
     // while the display IP row is WITNESS (dcn_caps.h); both flavours once a lab run promotes the row to PROVEN.
     // tools/wddm_contract_check rule R55 holds all three together from 2.2.
     Data->DxgkDdiSetTimingsFromVidPn = Bc250WddmTracedSetTimingsFromVidPn;

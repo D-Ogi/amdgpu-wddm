@@ -83,7 +83,7 @@ rl::Inputs inputs(const std::wstring& store,const std::wstring& exe,uint32_t pid
 }
 void delete_switch() {RegDeleteKeyValueW(HKEY_CURRENT_USER,g_switch_key.c_str(),rl::kSwitchValue);}
 void set_switch(DWORD v) {RegSetKeyValueW(HKEY_CURRENT_USER,g_switch_key.c_str(),rl::kSwitchValue,REG_DWORD,&v,sizeof(v));}
-// The control application's Clear, as docs/design/recent-launches.md specifies it: optionally turn the list off
+// The control application's Clear (RecentLaunches.cs): optionally turn the list off
 // first, then delete the list under the lock (never the lock file), waiting up to two seconds.
 bool clear(const std::wstring& store,bool off) {
     if(off)set_switch(0);

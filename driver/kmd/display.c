@@ -152,7 +152,7 @@ static void DisplayLogBootLogoScanout(_In_ BC250_DEVICE* Device)
              (blank & OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK) ? 1u : 0u, blank);
 }
 
-// The boot-screen mascot, drawn once in DxgkDdiStartDevice and nowhere else (boot_logo.h, docs/design/boot-logo.md).
+// The boot-screen mascot, drawn once in DxgkDdiStartDevice and nowhere else (boot_logo.h).
 //
 // The window it is in the surface is between this point and the first present: the firmware's display pipe is
 // still scanning out the surface the GOP left, and this driver has not yet committed a VidPN. After the first
@@ -1167,7 +1167,8 @@ static NTSTATUS FillSignalInfo(_In_ const BC250_DEVICE* Device, _Out_ D3DKMDT_VI
 // answer comes from the plane format rule of the flip (plane_format.h): the flip admission and the scan-out
 // capabilities read that rule at the moment of the flip (dcn.c DcnPlaneFormatsOpen), and this function reads it
 // for each steady state of the start. It is the body of DisplayPathSourceFormats of
-// docs/design/fp16-scanout.md. On the connector route the target timing is an input too: ConnectorTargetPlanned.
+// docs/archive/design/fp16-scanout.md. On the connector route the target timing is an input too:
+// ConnectorTargetPlanned.
 static ULONG DisplaySourcePlanned(const BC250_DEVICE* Device)
 {
     return Bc250SourcePlanClasses(Device->ComposedSourceModes, Device->DcnPlaneFormats,

@@ -1,6 +1,6 @@
 /* Host control of set_timings.h: the decision of one path of DxgkDdiSetTimingsFromVidPn
- * (docs/design/set-timings-from-vidpn.md, "The DDI adapter" and "The mapping of the path fields"). The decision is
- * plain C, so each row of the mapping table runs here with a made-up outcome of the commit interface.
+ * (docs/archive/design/set-timings-from-vidpn.md, "The DDI adapter" and "The mapping of the path fields"). The decision
+ * is plain C, so each row of the mapping table runs here with a made-up outcome of the commit interface.
  *
  * The oracle is what dxgkrnl 26100.9974 does after a successful call (read in the binary, design page "What dxgkrnl
  * checks after each call" and "The visibility after the call"): TargetState must have an identifier other than 0

@@ -43,7 +43,7 @@ static int failures;
 
 // ---------------------------------------------------------------- policy (pure)
 
-// The logon images (router-policy.h ProtectedKindOf, docs/design/logon-gpu-route.md): winlogon.exe never takes the GPU
+// The logon images (router-policy.h ProtectedKindOf): winlogon.exe never takes the GPU
 // UMD; LogonUI.exe, consent.exe, LockApp.exe and CredentialUIBroker.exe take it only past the desktop, start and latch
 // gates, and then follow the AppRouter policy like any image.
 static void ProtectedTests()
@@ -4825,7 +4825,7 @@ static int RunAll(const std::wstring &out)
         {"app-dialog-host-builtin", "pickerhost\\PickerHost.exe", {}},
         {"app-dialog-host-allow", "pickerhost\\PickerHost.exe", {}},
         {"protected-logonui", "logonui\\logonui.exe", {}},
-        // The logon images' GPU route (docs/design/logon-gpu-route.md): gates, latch and the clean exit.
+        // The logon images' GPU route: gates, latch and the clean exit.
         {"protected-confirmed", "logonui\\logonui.exe", {}}, {"protected-lockapp", "lockapp\\LockApp.exe", {}},
         {"protected-consent", "consent\\consent.exe", {}}, {"protected-gates", "logonui\\logonui.exe", {}},
         {"protected-latch-dead", "logonui\\logonui.exe", {}}, {"protected-latch-reused", "logonui\\logonui.exe", {}},

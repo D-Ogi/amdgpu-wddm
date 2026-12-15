@@ -216,7 +216,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // the driver keeps. BD-341: a firmware that found no monitor at POST lights nothing, and Windows then hands over
     // no display (a failure or a zero geometry). That is not a reason to fail the start: the GPU is still there, and
     // Windows needs a started adapter to see a monitor that arrives later. The start then continues with no inherited
-    // timing and no framebuffer (docs/design/wddm-startup.md, "Start without a firmware display").
+    // timing and no framebuffer.
     GuardStartStep(L"AcquirePostDisplayOwnership");
     status = device->Dxgk.DxgkCbAcquirePostDisplayOwnership(device->Dxgk.DeviceHandle, &device->Post);
     // Its own step: the firmware answered, and what it answered may have no display in it. That is a BIOS or
@@ -832,7 +832,7 @@ NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_
 //
 // What the driver does take is the EldInfo next to it: the port ID the operating system made for this child and
 // the monitor's manufacturer and product. DP audio writes the port ID into the ELD of the Azalia endpoint, so
-// that the audio endpoint and the monitor land in one device container (docs/design/dp-audio.md step 4).
+// that the audio endpoint and the monitor land in one device container.
 NTSTATUS Bc250GetChildContainerId(_In_ const PVOID MiniportDeviceContext, _In_ ULONG ChildUid,
                                   _Inout_ PDXGK_CHILD_CONTAINER_ID ContainerId)
 {

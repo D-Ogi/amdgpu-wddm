@@ -1,4 +1,4 @@
-/* Host test for driver\kmd\display_rotation.h (BD-247, docs/design/display-rotation.md): which path rotations the
+/* Host test for driver\kmd\display_rotation.h (BD-247): which path rotations the
  * driver shows, the rotation support it states, and the rotated bugcheck copy. The test includes the production
  * header, so there is nothing to extract. run_display_rotation.ps1 builds it, and with -Mutation all it also
  * builds each negative control, which must fail. */

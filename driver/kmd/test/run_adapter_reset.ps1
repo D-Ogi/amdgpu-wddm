@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $Out | Out-Null
-# TDR recovery S1 (docs/design/tdr-recovery-s1.md). The header under test is copied next to the build, so that a
+# TDR recovery S1. The header under test is copied next to the build, so that a
 # negative control changes the copy and never the tree (the pattern of run_hang_recovery.ps1). Each control must
 # fail by a check, not by a build error, or it proves nothing:
 #   -LastSampleOnly          the witnesses look at the last register sample only, so a busy first sample passes.

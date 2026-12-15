@@ -1,5 +1,5 @@
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\set-timings",[switch]$WriteSeamless,[switch]$CopyOnNoWrite)
-# Host control of set_timings.h: the decision of one path of DxgkDdiSetTimingsFromVidPn (docs/design/set-timings-from-vidpn.md).
+# Host control of set_timings.h: the decision of one path of DxgkDdiSetTimingsFromVidPn (docs/archive/design/set-timings-from-vidpn.md).
 # The header under test is copied next to the build, so that a negative control changes the copy and never the tree
 # (/I$Out comes first, so the copy wins). connection_change.h comes from the tree.
 # -WriteSeamless: a write reports glitch cause 255, as if nothing changed on the screen.

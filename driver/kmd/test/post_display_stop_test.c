@@ -200,7 +200,7 @@ static unsigned hwmonStops;
    DpmStop has joined that thread, and before the SMU owner goes offline. */
 static void HwmonStop(BOARD_BLOCK*h){CHECK(h->BoardAllowed && model.dpm==1 && model.smu==0);hwmonStops++;}
 /* The case fan goes back to the board after DpmStop (no fan step runs any more) and before the reader it
-   reads its inputs from closes, while the SMU owner is still online (fan.c, docs/design/fan.md Part B). */
+   reads its inputs from closes, while the SMU owner is still online (fan.c, docs/archive/design/fan.md Part B). */
 #define BC250_FAN_REASON_STOP 2u
 static unsigned fanStops;
 static void FanStop(BC250_DEVICE*d,unsigned r){(void)d;CHECK(r==BC250_FAN_REASON_STOP && model.dpm==1 && model.smu==0 && hwmonStops==fanStops && metricsStops==fanStops+1);fanStops++;}

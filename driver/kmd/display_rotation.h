@@ -1,7 +1,7 @@
 #ifndef BC250_DISPLAY_ROTATION_H
 #define BC250_DISPLAY_ROTATION_H
 
-// BD-247: display rotation (portrait, landscape flipped, portrait flipped). docs/design/display-rotation.md.
+// BD-247: display rotation (portrait, landscape flipped, portrait flipped).
 //
 // The route. The scan-out pipe does not rotate. The compositor does: the shared primary of a rotated path keeps
 // the physical (unrotated) size of the source mode, and DWM, which is rotation-aware, draws its content already

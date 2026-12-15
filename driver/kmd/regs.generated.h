@@ -1989,7 +1989,7 @@ static const unsigned long g_MmioGfxAllow[BC250_MMIO_GFX_ALLOW_COUNT] = {
     0x0CCF8ul,   // GC.GDS_OA_VMID14
     0x0CCFCul,   // GC.GDS_OA_VMID15
     0x30100ul,   // GC.SCRATCH_REG0
-    0x30104ul,   // GC.SCRATCH_REG1 (not traced: power-loss witness, docs/design/power-loss.md, E07)
+    0x30104ul,   // GC.SCRATCH_REG1 (not traced: power-loss witness, E07)
     0x30800ul,   // GC.GRBM_GFX_INDEX
     0x30900ul,   // GC.VGT_ESGS_RING_SIZE_UMD
     0x30A04ul,   // GC.PA_SC_LINE_STIPPLE_STATE
@@ -2040,7 +2040,7 @@ static const unsigned long g_MmioIhAllow[BC250_MMIO_IH_ALLOW_COUNT] = {
     0x04494ul,   // OSSSYS.IH_RB_WPTR_ADDR_HI
     0x04498ul,   // OSSSYS.IH_RB_WPTR_ADDR_LO
     0x0449Cul,   // OSSSYS.IH_DOORBELL_RPTR
-    0x04588ul,   // OSSSYS.IH_STATUS (not traced: read-only diagnostic, docs/design/vsync-interrupt-route.md)
+    0x04588ul,   // OSSSYS.IH_STATUS (not traced: read-only diagnostic of the IH escape)
     0x0A2D0ul,   // GC.GCVM_INVALIDATE_ENG17_REQ
     0x0A318ul,   // GC.GCVM_INVALIDATE_ENG17_ACK
     0x69B88ul,   // MMHUB.MMVM_INVALIDATE_ENG17_SEM
