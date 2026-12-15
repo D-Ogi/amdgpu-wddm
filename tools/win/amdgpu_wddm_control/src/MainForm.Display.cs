@@ -73,7 +73,7 @@ namespace AmdgpuWddmControl
                 RunAction(box.Checked ? BootLogoSetting.ActionOn : BootLogoSetting.ActionOff);
             };
             card.Add(box);
-            Mark("display.boot-logo", box);
+            Mark(BootLogoSetting.SearchId, box);
             card.Add(Ui.Dim(Strings.T("display.boot-logo.help"), card.Inner));
             card.Add(Ui.Label(BootLogoSetting.StateText(_snap), null, unreadable ? Theme.Warn : (System.Drawing.Color?)null, card.Inner));
             return card;

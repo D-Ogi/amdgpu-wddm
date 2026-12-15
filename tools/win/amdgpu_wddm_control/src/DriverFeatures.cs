@@ -79,11 +79,12 @@ namespace AmdgpuWddmControl
             return Shown(s, f) && On(s.P(f.ValueName)) != (v == FeatureOn);
         }
 
-        // Whether settings search may list the entry: the entry of a switch goes only where the window shows the
-        // switch, so that no search leads to a page without it. Every other entry stays.
+        // Whether settings search may list the entry: the entry of a switch or of the start screen card goes only where
+        // the window shows it, so that no search leads to a page without it. Every other entry stays.
         public static bool Searchable(RecoverySnapshot s, string entryId)
         {
             if (entryId == "graphics." + HardwarePointerSetting.Id) return HardwarePointerSetting.Shown(s);
+            if (entryId == BootLogoSetting.SearchId) return BootLogoSetting.Shown(s);
             return !All.Any(f => entryId == "graphics." + f.Id && !(s != null && Shown(s, f)));
         }
 

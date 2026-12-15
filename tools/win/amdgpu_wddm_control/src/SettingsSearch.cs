@@ -41,8 +41,8 @@ namespace AmdgpuWddmControl
             E("games.undo", "games"), E("games.add", "games"),
             E("display.resolution", "display"), E("display.scaling", "display"), E("display.identify", "display"), E("display.scale", "display"),
             // The picture on the start screen (BootLogoSetting.cs): a person looks for "boot" or "logo", which are
-            // not the words of the card itself.
-            E("display.boot-logo", "display"),
+            // not the words of the card itself. The entry is listed only where the card stands (DriverFeatures.Searchable).
+            E(BootLogoSetting.SearchId, "display"),
             E("perf.sensors", "performance"), E("perf.fan", "performance"), E("perf.cache", "performance"),
             // Full fan speed under a heavy load (fan.md rule 10): on the fan card, and the words a person types
             // about it ("loud", "noise") are not the words of the card itself.

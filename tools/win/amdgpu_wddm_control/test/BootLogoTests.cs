@@ -91,6 +91,18 @@ static partial class UnitTests
         var pages = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\MainForm.Pages.cs")), @"//[^\n]*", "");
         Check(pages.Contains("if (BootLogoSetting.Shown(_snap)) p.Controls.Add(BuildBootLogo(width));") && Regex.Matches(pages, @"BuildBootLogo\(").Count == 1,
             "the Display page builds the card only where it stands");
+        // Settings search lists the card only where it stands, so that no search leads to a Display page without it.
+        const string search = BootLogoSetting.SearchId;
+        Check(SettingsSearch.Index.Any(e => e.Id == search && e.Page == "display" && !e.ComingLater), "the card is searchable on the Display page");
+        Check(SettingsSearch.Find("logo", "en").Any(h => h.Entry.Id == search), "a search for the logo finds the card");
+        Check(DriverFeatures.Searchable(LogoSnapshot(null), search) && DriverFeatures.Searchable(LogoSnapshot(null, true), search),
+            "the search lists the card wherever the driver is installed");
+        foreach (var t in storeShapes) Check(DriverFeatures.Searchable(t.Item2, search), t.Item1 + ": the search lists the card, which stands");
+        Check(!DriverFeatures.Searchable(new RecoverySnapshot { UnreadableValues = new List<string>() }, search) && !DriverFeatures.Searchable(null, search),
+            "a computer without the driver: no search leads to the card");
+        var displayPage = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\MainForm.Display.cs")), @"//[^\n]*", "");
+        Check(displayPage.Contains("Mark(BootLogoSetting.SearchId, box);") && !displayPage.Contains("Mark(\"display.boot-logo\""),
+            "the check box carries the mark of the search entry, by the same constant");
 
         var probe = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\RecoveryActions.cs")), @"//[^\n]*", "");
         Check(probe.Contains("s.UnreadableValues.Add(RecoverySnapshot.StoreUnreadableMarker); s.ReadFailed = true;"),

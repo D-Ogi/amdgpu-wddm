@@ -27,6 +27,9 @@ namespace AmdgpuWddmControl
         public const string ValueName = "BootLogo";
         public const string ActionOn = "boot-logo-on", ActionOff = "boot-logo-off";
 
+        // The entry of settings search (SettingsSearch.Index) and the mark of the check box on the Display page.
+        public const string SearchId = "display.boot-logo";
+
         // The one stored value with which the driver draws the picture (BC250_BOOT_LOGO_DEFAULT, driver/kmd/display.c).
         public const uint OnValue = 1;
 
