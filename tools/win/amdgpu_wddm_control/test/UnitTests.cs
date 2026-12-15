@@ -962,7 +962,7 @@ static partial class UnitTests
 
         // The log while the task writes it: File.AppendAllText holds it for writing and shares Read only. The reader
         // shares ReadWrite | Delete, so it reads; File.ReadAllLines (the old reader) is refused by that writer.
-        var dir = Path.Combine(Path.GetTempPath(), "amdgpu-wddm-bd141-" + Guid.NewGuid().ToString("N"));
+        var dir = NewTempDir("amdgpu-wddm-bd141-");
         Directory.CreateDirectory(dir);
         try
         {

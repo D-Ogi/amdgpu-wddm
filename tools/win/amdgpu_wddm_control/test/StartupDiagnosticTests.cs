@@ -70,7 +70,7 @@ static partial class UnitTests
         ms = 0;
         for (int i = 0; i < 40; i++) d.Add(new string('語', 200000));
         Check(d.Bytes < StartupDiagnosticData.Limit && Encoding.UTF8.GetByteCount(writer.ToString()) == d.Bytes, "aggregate 4 MiB bound after encoding");
-        string dir = Path.Combine(Path.GetTempPath(), "startup-diag-tests");
+        string dir = ExtendedTempPath("startup-diag-tests");
         Directory.CreateDirectory(dir);
         string file = Path.Combine(dir, "setup-fixture.log");
         File.WriteAllText(file, setup, Encoding.Unicode);

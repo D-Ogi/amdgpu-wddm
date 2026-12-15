@@ -35,7 +35,7 @@ static partial class UnitTests
         Check(!plan.RedirectStandardOutput && !plan.RedirectStandardError && !plan.RedirectStandardInput, "start window: no redirection");
 
         // ---- three runs with a stand-in script ----------------------------------------------------------------------
-        string dir = Path.Combine(Path.GetTempPath(), "start-window-host-" + Guid.NewGuid().ToString("N"));
+        string dir = NewTempDir("start-window-host-");
         Directory.CreateDirectory(dir);
         try
         {

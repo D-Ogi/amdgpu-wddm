@@ -103,13 +103,10 @@ $pure = 'KmdReply.cs', 'Profiles.cs', 'Redactor.cs', 'ManifestCheck.cs', 'Recove
 $pure += 'SingleInstance.cs', 'LaunchSequence.cs' | ForEach-Object { Join-Path $here "src\$_" }
 # Install update: the manifest, its signature, the plan and the download (docs/design/self-update.md).
 $pure += 'SelfUpdate.cs' | ForEach-Object { Join-Path $here "src\$_" }
-# The one writer of the desktop route's kill switch (BD-296). It lives with the installer, which compiles the same
-# file with Add-Type, so the app and the installer write DwmForceCpu with the same code.
-$routeSwitch = Join-Path $repo 'tools\release\installer\RouteSwitch.cs'
-$efiStageLib = Join-Path $repo 'tools\release\installer\EfiStage.cs'
-$nagiUsbLib = Join-Path $repo 'tools\win\nagi-usb\NagiUsb.cs'
-$nagiUsbHostLib = Join-Path $repo 'tools\win\nagi-usb\NagiUsbHost.cs'
-$pure += $routeSwitch, $efiStageLib, $nagiUsbLib, $nagiUsbHostLib
+# The C# files from outside src\: shared-sources.txt, the one list that tools\state\test-gui-batch.ps1 reads too.
+$sharedSources = @(Get-Content -LiteralPath (Join-Path $here 'shared-sources.txt') |
+    Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object { Join-Path $repo $_ })
+$pure += $sharedSources
 
 # Build the capability fixture from the actual provider and shipping shim tables, without adapter access.
 $providerOut = Join-Path $obj 'board-provider'
@@ -142,8 +139,10 @@ $env:AMDGPU_WDDM_SYSTEM_TUNING_FIXTURES = Join-Path $obj 'system-tuning-fixtures
 & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass `
     -File (Join-Path $repo 'tools\win\system-tuning\test-system-tuning.ps1') -Out $env:AMDGPU_WDDM_SYSTEM_TUNING_FIXTURES
 if ($LASTEXITCODE -ne 0) { throw 'system tuning fake-system tests failed' }
+# The unit tests compile the app's AssemblyInfo.cs, so they run under the same runtime rules as the app. The .NET
+# Framework 4.8 path rules let the tests use their paths below $Out in the extended-length form (test\TestPaths.cs).
 & $csc /nologo /noconfig /nostdlib+ @refs /target:exe /platform:x64 /warnaserror+ /langversion:7.3 /deterministic+ `
-    /define:AMDGPU_WDDM_LAB_FLAVOUR "/out:$obj\unit-tests.exe" @pure (Get-ChildItem "$here\test\*.cs").FullName
+    /define:AMDGPU_WDDM_LAB_FLAVOUR "/out:$obj\unit-tests.exe" @pure "$here\src\AssemblyInfo.cs" (Get-ChildItem "$here\test\*.cs").FullName
 if ($LASTEXITCODE -ne 0) { throw "unit test compile failed ($LASTEXITCODE)" }
 $unitArgs = @($repo) + @(if ($StartConfirmCore) { (Resolve-Path $StartConfirmCore).Path })
 & "$obj\unit-tests.exe" @unitArgs | ForEach-Object { Write-Host "  $_" }
@@ -283,7 +282,7 @@ if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "application ico
 $resources += "/resource:$icon,nagi.ico"
 $csFlavour = @(if ($Lab) { '/define:AMDGPU_WDDM_LAB_FLAVOUR' })
 # One list of sources for both compiles: this one and, in a release build, the lab twin below.
-$appSources = @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) + $routeSwitch + $efiStageLib + $nagiUsbLib + $nagiUsbHostLib
+$appSources = @((Get-ChildItem "$here\src\*.cs").FullName | Sort-Object) + $sharedSources
 # /debug:portable: the application ships, so it gets a portable PDB, which the release archives beside the
 # candidate and the manifest names by the GUID of the exe's own debug directory. csc has no /PDBALTPATH, and it
 # records the full path of the PDB even when it is given a relative name. /pathmap replaces the output directory with

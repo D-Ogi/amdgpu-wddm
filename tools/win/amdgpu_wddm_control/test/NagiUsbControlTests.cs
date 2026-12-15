@@ -66,7 +66,7 @@ static partial class UnitTests
               "nagi-usb: TryParseBuildOutJson extracts RefusalCode");
 
         // 5. Preflight summary positive & negative controls + localized refusal formatting.
-        string tmpDir = Path.Combine(Path.GetTempPath(), "nagi-usb-ctrl-ut-" + Guid.NewGuid().ToString("N"));
+        string tmpDir = NewTempDir("nagi-usb-ctrl-ut-");
         Directory.CreateDirectory(tmpDir);
         try
         {

@@ -15,6 +15,7 @@ commits gate when no checkout does (BD-285).
 BC250_TEST_OUT, when set, holds the temporary trees (quick.ps1 keeps them off drive C:).
 """
 import copy
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -1928,6 +1929,11 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         cls.signed_efi = Path(cls.fixture_tmp) / "signed.efi"
         cls.unsigned_efi = Path(cls.fixture_tmp) / "unsigned.efi"
         cls.tampered_efi = Path(cls.fixture_tmp) / "signed_tampered.efi"
+        # The tool that package-efi-kit.ps1 makes the .esl files of a kit with.
+        spec = importlib.util.spec_from_file_location(
+            "bc250_mkesl", HERE.parents[1] / "tools" / "efi" / "secure-boot" / "tools" / "mkesl.py")
+        cls.mkesl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mkesl)
 
     @classmethod
     def tearDownClass(cls):
@@ -1943,9 +1949,12 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         d = Path(self.tmp) / name
         d.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(stage_src or self.signed_efi, d / "bc250-stage.efi")
-        for fn in ("pk.esl", "kek.esl", "db.esl", "dbx.esl",
+        for fn in ("pk.esl", "kek.esl", "db.esl",
                    "{11111111-2222-3333-4444-555555555555}.cip", "bc250-stage.cfg"):
             (d / fn).write_bytes(b"fixture-" + fn.encode("ascii"))
+        # build-release.ps1 refuses a dbx.esl without an entry (fewer than 76 bytes). The kit gets the dbx.esl that
+        # package-efi-kit.ps1 stages: one list with one image digest of 32 zero bytes, which forbids nothing.
+        (d / "dbx.esl").write_bytes(self.mkesl.forbids_nothing())
         return d
 
     def test_build_release_set_declares_and_forwards_efi_kit_dir(self):
@@ -2044,6 +2053,15 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
             code, out = runner(kit_bad_cip)
             self.assertNotEqual(code, 0)
             self.assertIn("malformed .cip filename", out)
+
+        # A dbx.esl without an entry (the list header only, 28 bytes) fails fast in build-release.ps1. The
+        # -Package path of build-release-set.ps1 has no such check, so only build-release.ps1 runs here.
+        kit_empty_dbx = self.make_complete_kit("kit-empty-dbx")
+        (kit_empty_dbx / "dbx.esl").write_bytes(self.mkesl.empty_list())
+        code, out = run_build_release(kit_empty_dbx)
+        self.assertNotEqual(code, 0)
+        self.assertIn("dbx.esl is smaller than 76 bytes", out)
+        self.assertIn("28 bytes", out)
 
         # Unsigned (NotSigned) bc250-stage.efi fails fast in both scripts.
         kit_unsigned = self.make_complete_kit("kit-unsigned", stage_src=self.unsigned_efi)

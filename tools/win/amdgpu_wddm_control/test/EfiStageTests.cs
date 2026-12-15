@@ -125,7 +125,7 @@ static partial class UnitTests
         Check(sbOffStr.Contains("sb.windows=off") && !sbOffStr.Contains("sb.mode="), "efi-stage: sb.windows=off omits sb.mode");
 
         // 6. Layer 1 filesystem staging, repair, rollback, and revert preserving \EFI\BC250\tpm.
-        string tmp = Path.Combine(Path.GetTempPath(), "efi-stage-ut-" + Guid.NewGuid().ToString("N"));
+        string tmp = NewTempDir("efi-stage-ut-");
         string fakeEsp = Path.Combine(tmp, "esp");
         string pkgDir = Path.Combine(tmp, "pkg");
         Directory.CreateDirectory(fakeEsp);
@@ -430,7 +430,7 @@ static partial class UnitTests
         finally { Strings.Language = savedLang; }
 
         // 12. Control App CLI action dispatch & payload loading (EfiStageControl.LoadPayloadFromDirectory + ExecuteAction).
-        string actTmp = Path.Combine(Path.GetTempPath(), "efi-stage-act-ut-" + Guid.NewGuid().ToString("N"));
+        string actTmp = NewTempDir("efi-stage-act-ut-");
         string actEsp = Path.Combine(actTmp, "esp");
         string actSrc = Path.Combine(actTmp, "src");
         string actDupSrc = Path.Combine(actTmp, "src-dup");

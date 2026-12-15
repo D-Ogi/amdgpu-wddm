@@ -228,7 +228,7 @@ static partial class UnitTests
         Equal(ClearResult.Cleared, RecentLaunches.Clear(files, ms => { }), "A4: clear once the lock is free");
         Check(files.List == null && files.Deletes == 1 && !files.Locked, "A4: the list is deleted under the lock and the lock released");
 
-        var dir = Path.Combine(Path.GetTempPath(), "amdgpu-wddm-recent-test-" + Guid.NewGuid().ToString("N"));
+        var dir = NewTempDir("amdgpu-wddm-recent-test-");
         try
         {
             var local = new LocalRecentFiles(dir);
@@ -522,7 +522,7 @@ static partial class UnitTests
     // F-CACHE: the D3D12 and D3D11 engine caches and the Mesa cache counted from their directories.
     static void Caches()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "amdgpu-wddm-cache-test-" + Guid.NewGuid().ToString("N"));
+        var dir = NewTempDir("amdgpu-wddm-cache-test-");
         Directory.CreateDirectory(dir);
         try
         {

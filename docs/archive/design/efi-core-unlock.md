@@ -2,7 +2,7 @@
 
 The code: [`tools/efi/core-unlock/`](../../tools/efi/core-unlock/). The build and the installation steps:
 [the README of the stage](../../tools/efi/stage/README.md). The route it uses:
-[the core mask in the tuner page](tuner.md) and the facts M961 and M962.
+[the core mask in the tuner page](../../design/tuner.md) and the facts M961 and M962.
 
 The core unlock is the first module of the EFI stage, `bc250-stage.efi`. [The stage page](efi-resident-stage.md)
 describes the core, the other modules and the load options of all modules. In this page, "the application" is the
