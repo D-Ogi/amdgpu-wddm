@@ -1439,6 +1439,7 @@ static partial class UnitTests
         OcUnlockTests();
         DriverFeatureTests(args[0]);
         HardwarePointerTests(args[0]);
+        BootLogoTests(args[0]);
         RouteSwitchTests(args[0]);
         EfiStageTests(args[0]);
         NagiUsbControlTests();

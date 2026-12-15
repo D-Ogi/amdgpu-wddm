@@ -130,6 +130,13 @@ namespace AmdgpuWddmControl
             return Features != null && Features.TryGetValue(name, out v) ? (uint?)(uint)v : null;
         }
 
+        // True when the snapshot could not read the value of that name (UnreadableValues). A recorded snapshot without
+        // the list reads as one that read every value.
+        public bool Unreadable(string name)
+        {
+            return UnreadableValues != null && UnreadableValues.Contains(name);
+        }
+
         public CuStored StoredCu()
         {
             if (UnreadableValues != null && UnreadableValues.Count > 0) return new CuStored { Unreadable = true };

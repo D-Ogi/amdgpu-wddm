@@ -1,0 +1,114 @@
+// Host tests of the picture on the start screen (src/BootLogoSetting.cs): the rule by which the driver reads the
+// value (driver/kmd/display.c) and the state catalog, the line under the check box, a value that the snapshot could
+// not read, the one write of each action, the refusals, the plain sentence of a write, and the texts in every language.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using AmdgpuWddmControl;
+
+static partial class UnitTests
+{
+    // A snapshot of an installed driver with the given stored value (null: nothing stored). unreadable: the read of
+    // the value failed, as RecoveryProbe.Read records it.
+    static RecoverySnapshot LogoSnapshot(uint? stored, bool unreadable = false)
+    {
+        var s = Open();
+        s.UnreadableValues = new List<string>();
+        s.Parameters.Remove(BootLogoSetting.ValueName);
+        if (stored != null) s.Parameters[BootLogoSetting.ValueName] = stored.Value;
+        if (unreadable) { s.UnreadableValues.Add(BootLogoSetting.ValueName); s.ReadFailed = true; }
+        return s;
+    }
+
+    static void BootLogoTests(string root)
+    {
+        Strings.Language = "en";
+        const string name = BootLogoSetting.ValueName;
+
+        // ---- the contract with the KMD and the state catalog ----------------------------------------------------
+        var display = File.ReadAllText(Path.Combine(root, @"driver\kmd\display.c"));
+        Check(Regex.IsMatch(display, @"#define BC250_BOOT_LOGO_DEFAULT " + BootLogoSetting.OnValue + @"ul\b"), "the KMD's default is the one value that draws");
+        Check(Regex.IsMatch(display, @"GuardReadSetting\(L""" + name + @""",\s*BC250_BOOT_LOGO_DEFAULT\)\s*!=\s*" + BootLogoSetting.OnValue + @"\b"),
+            "the KMD draws the picture only when it reads " + BootLogoSetting.OnValue);
+        var guard = File.ReadAllText(Path.Combine(root, @"driver\kmd\guard.c"));
+        Check(Regex.IsMatch(guard, @"if\(status==STATUS_OBJECT_NAME_NOT_FOUND\)return Default;[^}]*return 0;", RegexOptions.Singleline),
+            "the KMD uses 0 after a failed read, so a value it cannot read draws no picture");
+        var catalog = File.ReadAllText(Path.Combine(root, @"driver\state\catalog.json"));
+        var entry = Regex.Match(catalog, @"""name"":\s*""" + name + @""".*?\}", RegexOptions.Singleline).Value;
+        Check(Regex.IsMatch(entry, @"""allowed"":\s*\[\s*0,\s*1\s*\]"), "the catalog allows 0 and 1 only");
+        Check(Regex.IsMatch(entry, @"""code"":\s*" + BootLogoSetting.OnValue + @"\b"), "the catalog's code default is the value that draws");
+        Check(Recovery.ParameterNames.Contains(name) && DriverStateKey.IsStateValue(Recovery.ParametersPath, name), name + " goes through the state client");
+        foreach (var a in BootLogoSetting.Actions) Check(Recovery.Actions.Contains(a), "the action list has " + a);
+
+        // ---- the stored value as the driver reads it ---------------------------------------------------------
+        Check(BootLogoSetting.On(null) && BootLogoSetting.On(1), "absent and 1 are on");
+        Check(!BootLogoSetting.On(0) && !BootLogoSetting.On(2) && !BootLogoSetting.On(uint.MaxValue), "every value other than 1 is off, as in the KMD");
+
+        // ---- a value that the snapshot could not read ----------------------------------------------------------
+        Check(BootLogoSetting.Unreadable(LogoSnapshot(null, true)) && LogoSnapshot(null, true).Unreadable(name), "a failed read is unreadable");
+        Check(!BootLogoSetting.Unreadable(LogoSnapshot(null)) && !BootLogoSetting.Unreadable(LogoSnapshot(0)), "absent and a stored 0 are readable");
+        var other = LogoSnapshot(null); other.UnreadableValues.Add("CuMode");
+        Check(!BootLogoSetting.Unreadable(other), "a failed read of another value leaves this one readable");
+        var old = LogoSnapshot(null); old.UnreadableValues = null;
+        Check(!BootLogoSetting.Unreadable(old), "a recorded snapshot without the list reads as readable");
+
+        // ---- the line under the check box ------------------------------------------------------------------------
+        Equal(Strings.T("display.boot-logo.state-on"), BootLogoSetting.StateText(LogoSnapshot(null)), "nothing stored: on");
+        Equal(Strings.T("display.boot-logo.state-on"), BootLogoSetting.StateText(LogoSnapshot(1)), "a stored 1: on");
+        Equal(Strings.T("display.boot-logo.state-off"), BootLogoSetting.StateText(LogoSnapshot(0)), "a stored 0: off");
+        Equal(Strings.T("display.boot-logo.state-off"), BootLogoSetting.StateText(LogoSnapshot(2)), "a stored 2: off, as in the KMD");
+        Equal(Strings.T("display.boot-logo.unreadable"), BootLogoSetting.StateText(LogoSnapshot(null, true)), "a failed read: cannot be read, not on");
+
+        // ---- the plans --------------------------------------------------------------------------------------------
+        var off = Recovery.Plan(BootLogoSetting.ActionOff, LogoSnapshot(null));
+        Check(!off.Refused && Writes(off, name + "=0"), "off writes " + name + " 0: " + off.Refusal);
+        Check(off.Writes[0].Path == Recovery.ParametersPath && off.Writes[0].Kind == "DWord", "the write is a DWORD of the Parameters path");
+        Check(off.OfferRestart && off.Undoable && off.Effect == "at the next restart of Windows", "off: at the next restart, undoable");
+        var on = Recovery.Plan(BootLogoSetting.ActionOn, LogoSnapshot(0));
+        Check(!on.Refused && Writes(on, name + "-"), "on removes the value, so the driver's default is in force: " + on.Refusal);
+        var onFromTwo = Recovery.Plan(BootLogoSetting.ActionOn, LogoSnapshot(2));
+        Check(!onFromTwo.Refused && Writes(onFromTwo, name + "-"), "on over a stored 2, which draws nothing: the value goes: " + onFromTwo.Refusal);
+        var offFromTwo = Recovery.Plan(BootLogoSetting.ActionOff, LogoSnapshot(2));
+        Check(offFromTwo.Refused && offFromTwo.Writes.Count == 0 && PlainPlan.Refusal(offFromTwo) == Strings.T("display.boot-logo.refuse.off-already"),
+            "off over a stored 2: refused, it is off already");
+        var onAlready = Recovery.Plan(BootLogoSetting.ActionOn, LogoSnapshot(null));
+        Check(onAlready.Refused && onAlready.Writes.Count == 0 && PlainPlan.Refusal(onAlready) == Strings.T("display.boot-logo.refuse.on-already"),
+            "on refused when it is on already");
+        var offAlready = Recovery.Plan(BootLogoSetting.ActionOff, LogoSnapshot(0));
+        Check(offAlready.Refused && PlainPlan.Refusal(offAlready) == Strings.T("display.boot-logo.refuse.off-already"), "off refused when it is off already");
+        foreach (var a in BootLogoSetting.Actions)
+        {
+            var unreadable = Recovery.Plan(a, LogoSnapshot(null, true));
+            Check(unreadable.Refused && unreadable.Writes.Count == 0 && PlainPlan.Refusal(unreadable) == Strings.T("display.boot-logo.refuse.unreadable"),
+                a + ": a value that the app cannot read is not changed, and the refusal says why");
+        }
+        foreach (var p in new[] { off, on })
+        {
+            var d = PlainPlan.Describe(p);
+            Check(d.Changes.SequenceEqual(new[] { Strings.T("plan.line." + p.Action) }), p.Action + ": one sentence, the one of the action");
+            Check(PlainPlan.LineId(p.Writes[0]) == "plan.line." + p.Action, "G-PLAN: " + p.Action + " has its plain sentence");
+        }
+        // An undo writes back what a backup holds: the sentence follows the KMD's rule for that value too.
+        Equal("plan.line." + BootLogoSetting.ActionOn, PlainPlan.LineId(RegWrite.Dword(Recovery.ParametersPath, name, 1)), "an undo to 1 reads as on");
+        Equal("plan.line." + BootLogoSetting.ActionOff, PlainPlan.LineId(RegWrite.Dword(Recovery.ParametersPath, name, 2)), "an undo to 2 reads as off, as in the KMD");
+
+        // ---- the card reads its state from the setting --------------------------------------------------------------
+        var card = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\MainForm.Display.cs")), @"//[^\n]*", "");
+        Check(card.Contains("BootLogoSetting.Unreadable(_snap)") && card.Contains("BootLogoSetting.StateText(_snap)"),
+            "the card shows the line of the setting and knows a value that cannot be read");
+
+        // ---- the window's texts in every language name no internals ---------------------------------------------
+        var ids = new[] { "display.boot-logo.title", "display.boot-logo", "display.boot-logo.help", "display.boot-logo.state-on", "display.boot-logo.state-off",
+            "display.boot-logo.unreadable", "display.boot-logo.refuse.on-already", "display.boot-logo.refuse.off-already", "display.boot-logo.refuse.unreadable",
+            "plan.line.boot-logo-on", "plan.line.boot-logo-off" };
+        // Strings.In falls back to English and shows an unknown id as [id], so the tables are asked directly.
+        foreach (var lang in Strings.Languages)
+            foreach (var id in ids)
+            {
+                Check(Strings.Tables[lang].Entries.ContainsKey(id), lang + " has its own text for " + id);
+                foreach (var x in PlainWords.Findings(new[] { Strings.In(lang, id) })) Check(false, "G-NOINT: " + lang + " " + id + ": " + x);
+            }
+    }
+}

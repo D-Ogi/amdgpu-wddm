@@ -1316,6 +1316,8 @@ display.boot-logo.state-on|mt|7399a125|A imagem é mostrada enquanto o Windows i
 display.boot-logo.state-off|mt|225caa0e|A tela de inicialização fica como o Windows a desenha.
 display.boot-logo.refuse.on-already|mt|bc05af2f|A imagem já é mostrada enquanto o Windows inicia.
 display.boot-logo.refuse.off-already|mt|7a148b33|A imagem já não é mostrada enquanto o Windows inicia.
+display.boot-logo.unreadable|mt|f773d1fa|Não é possível ler a configuração salva. O driver não mostra a imagem.
+display.boot-logo.refuse.unreadable|mt|d6227d77|Não é possível ler a configuração salva, então ela não é alterada.
 plan.line.boot-logo-on|mt|a13a3df6|A imagem é desenhada na tela enquanto o Windows inicia.
 plan.line.boot-logo-off|mt|225caa0e|A tela de inicialização fica como o Windows a desenha.
 search.display.boot-logo|mt|778d098c|Imagem na tela de inicialização

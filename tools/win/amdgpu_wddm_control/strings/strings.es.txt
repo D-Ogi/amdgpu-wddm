@@ -1317,6 +1317,8 @@ display.boot-logo.state-on|mt|7399a125|La imagen se muestra mientras Windows ini
 display.boot-logo.state-off|mt|225caa0e|La pantalla de inicio queda como la dibuja Windows.
 display.boot-logo.refuse.on-already|mt|bc05af2f|La imagen ya se muestra mientras Windows inicia.
 display.boot-logo.refuse.off-already|mt|7a148b33|Ya está configurado que la imagen no se muestre mientras Windows inicia.
+display.boot-logo.unreadable|mt|f773d1fa|No se puede leer la configuración guardada. El controlador no muestra la imagen.
+display.boot-logo.refuse.unreadable|mt|d6227d77|No se puede leer la configuración guardada, así que no se cambia.
 plan.line.boot-logo-on|mt|a13a3df6|La imagen se dibuja en la pantalla mientras Windows inicia.
 plan.line.boot-logo-off|mt|225caa0e|La pantalla de inicio queda como la dibuja Windows.
 search.display.boot-logo|mt|778d098c|Imagen en la pantalla de inicio
