@@ -418,7 +418,8 @@ def read_facts_text(wddm_text, header_text="", inf_text="", build_text="", level
             facts.segment = facts.segments[0]["members"]
         for member, (value, line) in assignments(body, "out").items():
             facts.segment_out[member] = {
-                "raw": value, "value": constants.fold(value), "line": base + line - 1}
+                "raw": value, "value": constants.fold(value), "values": constants.fold_all(value),
+                "line": base + line - 1}
         match = re.search(r"OutputDataSize\s*<\s*sizeof\(([^)]*)\)", body)
         facts.size_checks["WddmQuerySegment4"] = match.group(1) if match else None
 
@@ -592,21 +593,28 @@ def predicate(facts: Facts, pred: dict):
             return False, "%s: %s" % (where, "; ".join(bad))
         return True, "%s: %s" % (where, "; ".join(good))
 
-    # The same rule where the driver names one segment by id rather than by a set.
+    # The same rule where the driver names one segment by id rather than by a set. A conditional answer has to
+    # be legal in both arms, as for a set.
     if "segment_id_aperture" in pred:
         where = pred["segment_id_aperture"]
         entry = facts.segment_out.get(where)
-        if entry is None or entry["value"] is None:
+        values = (entry.get("values") or [entry["value"]]) if entry else [None]
+        if any(v is None for v in values):
             return None, "%s is %s, which this checker cannot fold to a number" % (
                 where, entry["raw"] if entry else "never set")
-        segment_id = entry["value"]
-        if segment_id == 0:
-            return True, "%s = 0 (system memory)" % where
-        if segment_id > len(facts.segments):
-            return False, "%s = %d, which is not a declared segment" % (where, segment_id)
-        flags = facts.segments[segment_id - 1]["flags"]
-        return truthy(flags.get("Aperture")), "%s = %d, Flags.Aperture %s" % (
-            where, segment_id, "set" if truthy(flags.get("Aperture")) else "clear")
+        bad, good = [], []
+        for segment_id in values:
+            if segment_id == 0:
+                good.append("0 (system memory)")
+            elif segment_id > len(facts.segments):
+                bad.append("%d, which is not a declared segment" % segment_id)
+            elif truthy(facts.segments[segment_id - 1]["flags"].get("Aperture")):
+                good.append("%d, Flags.Aperture set" % segment_id)
+            else:
+                bad.append("%d, Flags.Aperture clear" % segment_id)
+        if bad:
+            return False, "%s = %s" % (where, "; ".join(bad))
+        return True, "%s = %s" % (where, "; ".join(good))
 
     if "aperture_segment_declared" in pred:
         found = [s["id"] for s in facts.segments if truthy(s["flags"].get("Aperture"))]

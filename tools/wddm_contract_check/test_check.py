@@ -386,6 +386,18 @@ class NegativeFixtures(unittest.TestCase):
         result, _ = statuses(wddm=wddm)
         self.assertEqual(check.OK, result["R34-PAGINGBUFFER-SEGMENT"])
 
+    def test_paging_buffer_id_from_a_condition(self):
+        """The shape of 5621e8fe5: 'count>1 ? <id> : 0'. A conditional answer has to be legal in both arms, as
+        for a segment set: 0 always passes, and the other arm must name an aperture segment."""
+        wddm = GOOD_WDDM.replace("out->PagingBufferSegmentId = 0;",
+                                 "out->PagingBufferSegmentId = count>1 ? BC250_WDDM_SEGMENT_VRAM : 0;")
+        result, _ = statuses(wddm=wddm)
+        self.assertOnlyViolation(result, "R34-PAGINGBUFFER-SEGMENT")
+        wddm = wddm.replace("descriptor->Flags.CpuVisible = 1;",
+                            "descriptor->Flags.CpuVisible = 1;\n    descriptor->Flags.Aperture = 1;")
+        result, _ = statuses(wddm=wddm)
+        self.assertEqual(check.OK, result["R34-PAGINGBUFFER-SEGMENT"])
+
     def test_aperture_segment_outside_the_non_local_group(self):
         """0.7.182.1's shape: an aperture segment in no non-local group. dxgkrnl then folded the shared
         system memory into the local budget (local 11339 MiB, non-local 0, trial 211)."""
