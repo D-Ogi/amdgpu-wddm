@@ -181,7 +181,20 @@ void test_rules() {
         const ExtendedFeatureEntry pin[] = {{D3D12DDI_FEATURE_0076_PIN_RESOURCES, 0u, one, cache_gate, {}, {}}};
         assert(!extended_features_valid(early) && extended_features_valid(from96) && extended_features_valid(pin));
     }
-    std::puts("PASSED: extended feature table rules: gate, versions, unique features and table types, DDI 0096 floor");
+    {   // A table type that fill_native_tables answers itself. Two answers for one type would leave the runtime with
+        // whichever the call order gave it, so the registry must not hold such an entry. The control is the same entry
+        // with a type the shell does not fill.
+        for (const D3D12DDI_TABLE_TYPE type : native12::kNativeFilledTableTypes) {
+            const ExtendedFeatureTable tables[] = {{type, fill_linalg}};
+            const ExtendedFeatureEntry entries[] = {{kCache, 0u, one, cache_gate, tables, {}}};
+            assert(!extended_features_valid(entries));
+        }
+        const ExtendedFeatureTable own[] = {{kLinearAlgebraTable, fill_linalg}};
+        const ExtendedFeatureEntry control[] = {{kCache, 0u, one, cache_gate, own, {}}};
+        assert(extended_features_valid(control));
+    }
+    std::puts("PASSED: extended feature table rules: gate, versions, unique features and table types, DDI 0096 floor, "
+              "no table type of the shell's own fill");
 }
 
 void test_synthetic(const Tables& t) {

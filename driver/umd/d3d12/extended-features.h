@@ -2,6 +2,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d12umddi.h>
+#include "native-tables.h"                 // kNativeFilledTableTypes, the types the shell fills itself
 #include <cstddef>
 #include <span>
 #include <utility>
@@ -22,9 +23,9 @@
 //
 // The header specifies the arguments of these calls, not their failure codes. These answers are the choices of this
 // driver, and no lab trial has measured how the runtime reacts to them:
-// - an output buffer that is too small: E_INVALIDARG, and the call writes no output;
-// - a version that the feature does not list: E_INVALIDARG;
-// - a listed version other than the version the adapter already uses: DXGI_ERROR_UNSUPPORTED;
+// - an output buffer that is too small: E_INVALIDARG, and the call writes no output.
+// - a version that the feature does not list: E_INVALIDARG.
+// - a listed version other than the version the adapter already uses: DXGI_ERROR_UNSUPPORTED.
 // - a callback table or a DDI table of a feature that is not enabled: E_NOTIMPL. This assumes that the runtime
 //   enables a feature before it asks for the tables of the feature.
 namespace native12 {
@@ -87,6 +88,8 @@ constexpr size_t type_count(std::span<const ExtendedFeatureEntry> entries,
 // - Each entry has a gate and one or more versions. No version is 0, and no version occurs two times in an entry.
 // - A feature, a DDI table type and a callback table type occur one time only in the table. Each DDI table has its
 //   fill function and each callback table has its set function.
+// - No DDI table has a type that fill_native_tables answers itself (kNativeFilledTableTypes, native-tables.h). The
+//   shell would hold two answers for one type and the runtime would get whichever the call order gave it.
 // - d3d12umddi.h says that a feature value after the values of DDI 0020 is "only accepted by DDI version 0096 and
 //   later". The last value of the header before that note is D3D12DDI_FEATURE_0076_PIN_RESOURCES. Thus an entry
 //   with a higher value has a min_ddi_build of D3D12DDI_BUILD_VERSION_0096 or higher. The note names
@@ -110,8 +113,11 @@ constexpr bool extended_features_valid(std::span<const ExtendedFeatureEntry> ent
         }
         for (size_t j = 0; j < i; ++j)
             if (entries[j].feature == entry.feature) return false;
-        for (const auto& table : entry.tables)
+        for (const auto& table : entry.tables) {
             if (!table.fill || type_count(entries, &ExtendedFeatureEntry::tables, table.type) != 1) return false;
+            for (const D3D12DDI_TABLE_TYPE shell_filled : kNativeFilledTableTypes)
+                if (table.type == shell_filled) return false;
+        }
         for (const auto& callbacks : entry.callbacks)
             if (!callbacks.set || type_count(entries, &ExtendedFeatureEntry::callbacks, callbacks.type) != 1)
                 return false;

@@ -81,9 +81,9 @@ of its own with two slots at 0053, `pfnBeginRenderPass` and `pfnEndRenderPass`. 
 reports a render pass tier, which is the engine's own `OPTIONS5` answer. The pinned engine answers tier 0 with the
 comment "Currently not supported" although it implements both calls, so nothing is reported today and the runtime
 keeps emulating render passes. **Open:** render pass is also an extended feature
-(`D3D12DDI_FEATURE_0043_RENDER_PASS`, versions 1 at 0043 and 2 at 0053), and the shell's `extended_features` still
-advertises none. Which of the two routes the runtime takes to ask for the table is unmeasured, so the
-advertisement belongs with the first engine that answers a tier.
+(`D3D12DDI_FEATURE_0043_RENDER_PASS`, versions 1 at 0043 and 2 at 0053), which the shell's extended-feature table
+(`kExtendedFeatures`, `extended-features.cpp`) does not offer yet. Which of the two routes the runtime takes to ask
+for the table is unmeasured, so the advertisement belongs with the first engine that answers a tier.
 
 "native via shader-container" marks the shader slots. The payload shape is known from the WDK header: a bare
 program with its length in DWORD 1, plus register-only signature entries. That the buffer holds exactly that many
