@@ -305,7 +305,7 @@
                   {"function_matches": {"function": "WddmNotifyRoutine",
                                         "all": ["if\\s*\\(\\s*!\\s*WddmMpo3Notify\\s*\\([^;]*\\)\\s*\\)\\s*WddmNotifyCall\\s*\\("]}},
                   {"function_matches": {"function": "Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3",
-                                        "all": ["WddmFlipEntry\\s*\\([^;]*\\bTRUE\\s*,\\s*plane->PresentId\\s*\\)",
+                                        "all": ["WddmFlipEntry(?:Ex)?\\s*\\([^;]*\\bTRUE\\s*,\\s*plane->PresentId\\s*[,)]",
                                                 "WddmMpo3Keep\\s*\\([^;]*\\bTRUE\\s*,\\s*plane->PresentId\\s*\\)"]}}]
     },
     {

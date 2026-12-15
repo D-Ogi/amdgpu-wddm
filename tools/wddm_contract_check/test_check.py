@@ -757,6 +757,18 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
             result, _ = statuses(wddm=wddm.replace(old, new))
             self.assertOnlyViolation(result, "R48-MPO3-FLIP-RETIRED-BY-PRESENTID")
 
+    def test_mpo3_flip_through_the_entry_that_returns_the_mode(self):
+        """The shape of 225733e60: the MPO3 flip calls WddmFlipEntryEx, which also returns the mode that the
+        transaction used. The PresentId still goes on; the same call without it is still a violation."""
+        old = "return WddmFlipEntry(hAdapter, &flip, NULL, TRUE, plane->PresentId);"
+        new = "return WddmFlipEntryEx(hAdapter, &flip, NULL, TRUE, plane->PresentId, &effectiveImmediate);"
+        wddm = self.wddm29()
+        self.assertIn(old, wddm)
+        result, _ = statuses(wddm=wddm.replace(old, new))
+        self.assertEqual(check.OK, result["R48-MPO3-FLIP-RETIRED-BY-PRESENTID"])
+        result, _ = statuses(wddm=wddm.replace(old, new.replace("plane->PresentId", "0")))
+        self.assertOnlyViolation(result, "R48-MPO3-FLIP-RETIRED-BY-PRESENTID")
+
     def test_display_table_without_query_interface(self):
         """BD-410: a display+render table with no DxgkDdiQueryInterface has no OPM interface for dxgkrnl."""
         result, _ = statuses(wddm=drop(GOOD_WDDM, "Data->DxgkDdiQueryInterface"))
