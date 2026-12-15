@@ -31,6 +31,9 @@ tools/quality/doclint_baseline.txt text eol=lf
 tools/quality/claim_shares_baseline.txt text eol=lf
 # The vendored STE linter and its licence are hash pinned in tools/quality/third_party/PROVENANCE.md
 tools/quality/third_party/LICENSE-asd-ste100-skill.txt text eol=lf
+# A byte copy of License.txt of microsoft/secureboot_objects (git blob e6cbb9c0, CRLF line endings); release-sources.json
+# pins its SHA-256, so no checkout may rewrite a byte.
+docs/testing/licenses/secureboot_objects-BSD-2-Clause-Patent.txt -text
 # The vendored RapidCheck sources are hash pinned in third_party/rapidcheck/PROVENANCE.md against the upstream
 # blobs. Its .hpp and .cpp extensions have no rule above, so the whole directory is held to LF here.
 third_party/rapidcheck/** text eol=lf

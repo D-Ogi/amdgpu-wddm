@@ -4013,6 +4013,14 @@
       "path": "LICENSE.txt",
       "ref": "openssl-3.5.9",
       "sha256": "7D5450CB2D142651B8AFA315B5F238EFC805DAD827D91BA367D8516BC9D49E7A"
+    },
+    {
+      "file": "secureboot_objects-BSD-2-Clause-Patent.txt",
+      "source": "docs/testing/licenses/secureboot_objects-BSD-2-Clause-Patent.txt",
+      "repository": "microsoft/secureboot_objects",
+      "path": "License.txt",
+      "ref": "81b51ff1a4bcbba9f61464df6c2d9413b86f687d",
+      "sha256": "840A8918B28FF140FA720BD3D1B4845A74047914D16883EA74DF6977234845FB"
     }
   ],
   "build_artifacts": [
