@@ -116,6 +116,9 @@ struct ReleasePayload {
     // The memory of a linear primary: the shell may release it only inside the destroy that ends it, so
     // that destroy waits for retirement, within in_ddi_bound_ms, instead of recording the release at once.
     bool in_ddi = false;
+    // Borrowed memory (Backing::adopted, BD-075): an allocation that the runtime opened. Its release is in_ddi too,
+    // and each one writes a log line (borrowed_release_line, context.cpp).
+    bool borrowed = false;
 };
 
 // One pending release. It is allocated together with the heap it belongs to, while creation can still fail, so
@@ -132,6 +135,7 @@ struct PendingRelease {
     uint32_t phase;
     uint32_t queues[2];                         // slots that held a mark in each phase
     uint64_t snapshot_qpc[2];
+    uint64_t destroy_qpc;                       // the destroy of a borrowed release, for its log line only
 };
 
 // Pending releases of one device, an intrusive list: no call allocates. Not thread-safe: the owner holds its lock

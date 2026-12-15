@@ -4572,7 +4572,7 @@ void backing_release(Backing* b) noexcept {
     // allocation as soon as pfnDestroyHeapAndResource returns, so a release recorded for later would unmap a handle
     // that is no longer ours.
     node->payload = ReleasePayload{{b->retained, b->heap}, b->imported, b->memory, b->id,
-                                   b->linear || b->adopted};                    // resource first
+                                   b->linear || b->adopted, b->adopted};        // resource first
     delete b;
     c->release(node);
 }

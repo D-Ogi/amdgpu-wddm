@@ -184,6 +184,77 @@ uint64_t now_qpc() noexcept {
     QueryPerformanceCounter(&now);
     return static_cast<uint64_t>(now.QuadPart);
 }
+
+// The release of borrowed memory (ReleasePayload::borrowed, an allocation that the runtime opened). The runtime
+// destroys that allocation as soon as the destroy DDI returns, and the application may then free the memory under it
+// (OpenExistingHeapFromAddress: VirtualFree, which fails while a kernel allocation over the range exists). So a reader
+// of a recording must see what each such release did: it ran inside its destroy, it left its destroy with its work
+// pending or unproven, or a later call ran it; with the shell's status (HLK batch 22, d3cc07b7 #3). One line for each
+// of these, in both flavours. The lines of releases inside their destroy with status 0 are the common case and have
+// a budget of their own, so that an application that opens and closes shared memory in every frame does not fill
+// the file with them. The other outcomes are rare and each one is a finding, so their budget is larger. A budget is
+// spent only while a line has somewhere to go, so a recording that starts late still gets its lines.
+enum class BorrowedOutcome { InDestroy, LeftPending, LeftUnproven, Later };
+constexpr int kBorrowedRoutineLines = 256;
+constexpr int kBorrowedOtherLines = 4096;
+std::atomic<int> borrowed_routine_budget{kBorrowedRoutineLines};
+std::atomic<int> borrowed_other_budget{kBorrowedOtherLines};
+
+uint64_t elapsed_us(uint64_t from_qpc, uint64_t to_qpc) noexcept {
+    static const uint64_t frequency = []() noexcept {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return static_cast<uint64_t>(f.QuadPart);
+    }();
+    if (!frequency || to_qpc < from_qpc) return 0;
+    const uint64_t ticks = to_qpc - from_qpc;
+    return ticks / frequency * 1000000 + ticks % frequency * 1000000 / frequency;
+}
+
+void borrowed_release_line(uint64_t id, const ImportedMemory& memory, BorrowedOutcome outcome, uint64_t destroy_qpc,
+                           HRESULT hr) noexcept {
+    if (!amdgpu_wddm_log::enabled() && !debugger_lines()) return;
+    const bool routine = outcome == BorrowedOutcome::InDestroy && hr == S_OK;
+    std::atomic<int>& budget = routine ? borrowed_routine_budget : borrowed_other_budget;
+    if (budget.load(std::memory_order_relaxed) < 0) return;
+    const int left = budget.fetch_sub(1, std::memory_order_relaxed);
+    if (left <= 0) {
+        if (left == 0)
+            log_line(routine ? "borrowed releases: %d lines of releases inside their destroy with status 0 are "
+                               "written; later ones are not"
+                             : "borrowed releases: %d lines of the other outcomes are written; later ones are not",
+                     routine ? kBorrowedRoutineLines : kBorrowedOtherLines);
+        return;
+    }
+    const unsigned long long us = elapsed_us(destroy_qpc, now_qpc());
+    SYSTEMTIME t{};
+    GetSystemTime(&t);
+    char utc[16];
+    std::snprintf(utc, sizeof(utc), "%02u:%02u:%02u.%03u", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    const auto rid = static_cast<unsigned long long>(id);
+    const auto va = static_cast<unsigned long long>(memory.gpu_va);
+    const auto bytes = static_cast<unsigned long long>(memory.byte_size);
+    const auto status = static_cast<unsigned long>(hr);
+    switch (outcome) {
+    case BorrowedOutcome::InDestroy:
+        log_line("borrowed release %llu: va 0x%llx, %llu bytes, released inside its destroy in %llu us, status %08lx, "
+                 "utc %s", rid, va, bytes, us, status, utc);
+        break;
+    case BorrowedOutcome::LeftPending:
+        log_line("borrowed release %llu: va 0x%llx, %llu bytes, left its destroy after %llu us with its work pending; "
+                 "the import stays until a later call releases it, utc %s", rid, va, bytes, us, utc);
+        break;
+    case BorrowedOutcome::LeftUnproven:
+        log_line("borrowed release %llu: va 0x%llx, %llu bytes, left its destroy after %llu us with its retirement "
+                 "unproven (removed device or lost queue); the import stays for the life of the device, utc %s",
+                 rid, va, bytes, us, utc);
+        break;
+    case BorrowedOutcome::Later:
+        log_line("borrowed release %llu: va 0x%llx, %llu bytes, released at a later call %llu us after its destroy, "
+                 "status %08lx, utc %s", rid, va, bytes, us, status, utc);
+        break;
+    }
+}
 } // namespace
 
 void DeviceContext::release(PendingRelease* node) noexcept {
@@ -191,6 +262,11 @@ void DeviceContext::release(PendingRelease* node) noexcept {
     bool recorded = false;
     bool late = false;
     const ULONGLONG began = GetTickCount64();
+    // For the line of a borrowed release only, at this destroy and at a later call (borrowed_release_line).
+    const bool borrowed = node->payload.borrowed;
+    const uint64_t borrowed_qpc = borrowed ? now_qpc() : 0;
+    node->destroy_qpc = borrowed_qpc;
+    const ImportedMemory borrowed_memory = node->payload.memory;
     // The two-phase gate (set_release_policy) takes the destroy's snapshot as phase 1 and records the node
     // even with no mark, so that the second phase covers a submission that races this destroy. The memory
     // of a linear primary keeps its single bounded phase inside this DDI.
@@ -296,6 +372,11 @@ void DeviceContext::release(PendingRelease* node) noexcept {
         // invalidate the current API operation. The queued node retains the allocation until its
         // marks retire. ERROR_TIMEOUT is not an admitted runtime error callback code.
     }
+    // A borrowed release is in_ddi, so it is recorded only when it is stuck or late (never by the two-phase gate).
+    // The node may already be retired by another thread: only the copies above are read.
+    if (recorded && borrowed)
+        borrowed_release_line(id, borrowed_memory, stuck ? BorrowedOutcome::LeftUnproven : BorrowedOutcome::LeftPending,
+                              borrowed_qpc, S_OK);
     if (recorded) {
         // Instrumentation item 5 of the trial 245 report: the release's identity and the first phase's
         // marks, at powers of two of the recorded count, so a game adds a line per doubling and no more.
@@ -310,6 +391,7 @@ void DeviceContext::release(PendingRelease* node) noexcept {
     delete node;
     HRESULT hr = run_release(hooks, payload);
     releases_run.fetch_add(1);
+    if (borrowed) borrowed_release_line(id, borrowed_memory, BorrowedOutcome::InDestroy, borrowed_qpc, hr);
     notify(payload, false, hr);
 }
 
@@ -363,8 +445,11 @@ void DeviceContext::process_retired() noexcept {
         const uint32_t first = n->queues[0];
         const uint32_t second = n->queues[1];
         const uint64_t destroy_qpc = n->snapshot_qpc[0];
+        const uint64_t borrowed_qpc = n->destroy_qpc;
         delete n;
         HRESULT hr = run_release(hooks, payload, true);
+        if (payload.borrowed)
+            borrowed_release_line(payload.id, payload.memory, BorrowedOutcome::Later, borrowed_qpc, hr);
         if (payload.in_ddi && hr == HRESULT_FROM_WIN32(ERROR_INVALID_OWNER)) {
             const uint64_t expired = releases_owner_expired.fetch_add(1) + 1;
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
