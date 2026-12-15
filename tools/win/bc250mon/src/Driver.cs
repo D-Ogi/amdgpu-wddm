@@ -147,7 +147,7 @@ namespace Bc250Mon
     // BC250_ESCAPE_HWMON, ABI 1, 216 bytes (driver/kmd/bc250kmd_escape.h; test_telemetry.py keeps the two
     // layouts equal). What the board's own Nuvoton hardware monitor says about the case fan: the tachometers,
     // the duty read-back and the chip's own temperatures. A published snapshot, so no port access and no BAR
-    // access happen in this escape; the fan itself still follows the BIOS curve (docs/design/fan.md).
+    // access happen in this escape; the fan itself still follows the BIOS curve (docs/archive/design/fan.md).
     [StructLayout(LayoutKind.Sequential)]
     public struct HwmonSnapshot
     {

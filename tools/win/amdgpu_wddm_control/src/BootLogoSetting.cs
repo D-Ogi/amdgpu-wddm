@@ -1,5 +1,5 @@
 // The picture on the start screen: the driver draws the mascot into the firmware's framebuffer while Windows
-// starts, so the start screen is not only a spinning ring on black (docs/design/boot-logo.md, the driver's
+// starts, so the start screen is not only a spinning ring on black (the driver's
 // BootLogo value under HKLM\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters).
 //
 // The driver reads the value when it starts, so a change applies at the next restart of Windows. On is the

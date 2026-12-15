@@ -525,7 +525,7 @@ if (-not $NoSmoke) {
         # StateSchema 2 resets clear overrides, including an override equal to the default; test that below.
         # TunerStandardSteps and TunerResetCpuTune cover the stored tuning settings and legacy reset cases.
         'reset-defaults' = @(0, "!$params CpuTune", 'at the next restart of Windows')
-        # The fan card (docs/design/fan.md Part B): the driver runs the standard curve with nothing stored.
+        # The fan card (docs/archive/design/fan.md Part B): the driver runs the standard curve with nothing stored.
         'fan-auto'    = @(0, 'tuning request fan-board', 'takes effect: at once', 'undo: no')
         'fan-curve'   = @(0, 'tuning request fan-curve, fan profile quiet', 'takes effect: at once')
         # The card's short test: one speed under a lease, then the standard curve in force again, nothing stored.

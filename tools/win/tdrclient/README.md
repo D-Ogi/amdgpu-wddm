@@ -1,8 +1,8 @@
 # tdrclient - a controlled TDR for the TDR recovery trials
 
 `bc250tdr.exe` asks dxgkrnl for a TDR on the BC-250 adapter (PCI `1002:13FE`), without a GPU hang. It is the
-stage S0 tool of `docs/design/tdr-recovery-plan.md`: a trial of the adapter path (`DxgkDdiResetFromTimeout`,
-`docs/design/tdr-recovery-s1.md`) must be able to start that path on an idle GPU, where the expected result is
+stage S0 tool of the TDR recovery: a trial of the adapter path (`DxgkDdiResetFromTimeout`,
+`driver/kmd/adapter_reset.h`) must be able to start that path on an idle GPU, where the expected result is
 known.
 
 ```

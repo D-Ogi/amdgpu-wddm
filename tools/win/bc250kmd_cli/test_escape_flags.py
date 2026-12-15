@@ -19,7 +19,7 @@ RUN_START_HEALTH's CONFIRM and RUN_CPU's KEEP, which write the registry and touc
 NoAdapterSynchronization and keep their old word admitted for one release; RUN_CPU's other writes send mailbox
 messages and stay HardwareAccess. The schedule rule has no exception left: the last one was the overlay's graphics
 panel, which polled `log summary only` every 5 s and now reads the ring with `log 0` and asks for a summary only
-when an operator does (tools/win/bc250mon/src/GraphicsPipelineProvider.cs, docs/design/paging-journal.md). The client
+when an operator does (tools/win/bc250mon/src/GraphicsPipelineProvider.cs). The client
 half of that move is pinned here as well (LEGACY_RETRIES): a driver up to 0.7.212 refuses the new word, so every
 sender of those two operations sends the request once more with the old word and remembers it for the process, which
 is what keeps a start confirmed and a CPU trial kept while a release defers the device restart (C57). The behavioural

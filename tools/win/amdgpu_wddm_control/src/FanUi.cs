@@ -1,7 +1,7 @@
-// The fan curve chart of the Case fan card (docs/design/fan.md Part B). X is the guard temperature from 20 to 95 C,
-// Y the fan speed from 0 to 100 %. It draws the two limits the driver keeps whatever the curve says - the 20 % floor
-// and full speed from 87 C - the curve the card shows, the curve in force when it differs, and a ring where the fan
-// runs now. It holds no driver state: every move goes through FanCurves.Move, so a curve edited here is always one
+// The fan curve chart of the Case fan card (docs/archive/design/fan.md Part B). X is the guard temperature from 20 to
+// 95 C, Y the fan speed from 0 to 100 %. It draws the two limits the driver keeps whatever the curve says - the 20 %
+// floor and full speed from 87 C - the curve the card shows, the curve in force when it differs, and a ring where the
+// fan runs now. It holds no driver state: every move goes through FanCurves.Move, so a curve edited here is always one
 // the driver accepts, and the page rebuilds from the values it takes back.
 //
 // Accessibility (G-A11Y): the chart takes the keyboard. Left and right (Home, End) select a point, up and down change

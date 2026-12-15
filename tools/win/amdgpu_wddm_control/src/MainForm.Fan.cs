@@ -1,8 +1,8 @@
-// The case fan card of the Performance page (docs/design/fan.md Part B): who runs the fan, how fast it turns, and the
-// four choices - the board's own BIOS setting, the driver's curve (the default), Quiet and Performance - plus a curve
-// the person edits on a chart or point by point. The window edits points and asks; the driver checks every rule again,
-// stores the choice and runs the fan at full speed from 87 C whatever the curve says. A short test runs one speed under
-// the driver's lease and then puts the choice in force back.
+// The case fan card of the Performance page (docs/archive/design/fan.md Part B): who runs the fan, how fast it turns,
+// and the four choices - the board's own BIOS setting, the driver's curve (the default), Quiet and Performance - plus a
+// curve the person edits on a chart or point by point. The window edits points and asks; the driver checks every rule
+// again, stores the choice and runs the fan at full speed from 87 C whatever the curve says. A short test runs one
+// speed under the driver's lease and then puts the choice in force back.
 using System;
 using System.Collections.Generic;
 using System.Drawing;

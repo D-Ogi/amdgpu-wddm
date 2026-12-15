@@ -59,7 +59,7 @@ if ($Compiler -eq 'clang-cl') { $env:CL = $null; $env:_CL_ = $null }
 # __FILE__ and the name that MSVC gives an anonymous namespace (a hash of the source path) see only the path below the
 # repository. clang-cl: -ffile-prefix-map over the repository in place of those two, the BD-268 compile switches, and
 # lld-link with /pdbsourcepath (Get-Bc250ToolFlags). The products are compiled and linked in -Out with paths relative
-# to it. Two builds of one commit in two directories give the same bytes (docs/design/reproducible-builds.md).
+# to it. Two builds of one commit in two directories give the same bytes (docs/archive/design/reproducible-builds.md).
 $repro = @('/Brepro', '/FC', "/d1trimfile:$repo")
 $link = @('/Brepro') + @((Get-Bc250ReproducibleFlags $Compiler).Link)
 function Get-Flags([string[]]$Own) { return @(Get-Bc250ToolFlags $Compiler ($repro + $Own) $Arch @($repo)) }

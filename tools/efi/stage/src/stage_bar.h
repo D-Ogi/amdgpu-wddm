@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * The identification of the register BAR (BAR5) of the GPU function, for every module that reads or writes a
- * register (docs/design/efi-core-unlock.md, "The register BAR"). Pure code: no firmware call. stage_reg.c collects
- * what the firmware says, and test/stage_test.c runs the same functions on test data.
+ * register (docs/archive/design/efi-core-unlock.md, "The register BAR"). Pure code: no firmware call. stage_reg.c
+ * collects what the firmware says, and test/stage_test.c runs the same functions on test data.
  *
  * Two proofs, as driver/kmd/mmio.c does it: the address that the configuration header gives for BAR5, and a known
  * register value read through the access path to that address. The resource descriptors of the firmware only

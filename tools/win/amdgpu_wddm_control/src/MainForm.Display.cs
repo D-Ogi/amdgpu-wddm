@@ -56,7 +56,7 @@ namespace AmdgpuWddmControl
         }
 
         // The rows of one monitor's card: resolution, refresh rate, scaling, and Apply / Discard for this monitor.
-        // The picture on the start screen (BootLogoSetting.cs, docs/design/boot-logo.md). The driver reads the
+        // The picture on the start screen (BootLogoSetting.cs). The driver reads the
         // setting when it starts, so the card says that a new choice works after the next restart of Windows.
         CardPanel BuildBootLogo(int width)
         {

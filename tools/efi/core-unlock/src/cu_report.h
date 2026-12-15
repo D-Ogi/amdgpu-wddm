@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * The read-only report (docs/design/efi-core-unlock.md, "The report"): the text of what the firmware shows before
- * Windows starts. This module only formats. The UEFI binding (report_uefi.c) collects the input: the MP Services
+ * The read-only report (docs/archive/design/efi-core-unlock.md, "The report"): the text of what the firmware shows
+ * before Windows starts. This module only formats. The UEFI binding (report_uefi.c) collects the input: the MP Services
  * counts, one register sample per processor, the GOP modes. The ACPI part is read here through the parsers of
  * efl_acpi.c and efl_aml.c, over the caller's map function, so the host tests give it stored tables.
  */

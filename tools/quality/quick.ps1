@@ -632,7 +632,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'link-command-import' { & python -B "$repo\tools\import\extract_link_commands.py" --check }
  Check 'link-register-import' { & python -B "$repo\tools\import\extract_link_regs.py" --check }
  Check 'blit-plan' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_blit_plan.ps1" -Root $Workspace -Out "$Out\blit-plan" -Kits "$Kits" }
- # The boot-screen mascot (docs/design/boot-logo.md): the run-length decoder, the placement and the blend, against
+ # The boot-screen mascot: the run-length decoder, the placement and the blend, against
  # an independent pixel oracle, plus the shipped asset's own self-check and its size budget.
  Check 'boot-logo' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_boot_logo.ps1" -Root $Workspace -Out "$Out\boot-logo" -Kits "$Kits" }
  Check 'gpu-clock' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_gpu_clock.ps1" -Root $Workspace -Out "$Out\gpu-clock" -Kits "$Kits" }
@@ -897,7 +897,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # POST answer keeps the engines suspended on the connector path), one control each.
   @{n='power-coordinator-old-display-gate';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-OldDisplayGate');Fails=$true}
   @{n='power-coordinator-old-post-gate';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-OldPostGate');Fails=$true}
-  # BD-188 D-2 (docs/design/power-loss.md section 7): a forced way down for D1 without a sleep action, a restore that
+  # BD-188 D-2: a forced way down for D1 without a sleep action, a restore that
   # ignores the witness, a failed restore that ends ACTIVE, and the power-lost state taken before the witness proves it.
   @{n='power-coordinator-forced-d1';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-ForcedD1');Fails=$true}
   @{n='power-coordinator-witness-ignored';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-WitnessIgnored');Fails=$true}
@@ -1019,7 +1019,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='cross-adapter-every-level';s='driver\kmd\test\run_cross_adapter.ps1';a=@('-Root',$Workspace,'-EveryLevel');Fails=$true}
   @{n='cross-adapter-truncate';s='driver\kmd\test\run_cross_adapter.ps1';a=@('-Root',$Workspace,'-Truncate');Fails=$true}
   # The WDDM 2.2 connection change model: the queue of DxgkDdiQueryConnectionChange (connection_change.h) and the decision
-  # of one path of DxgkDdiSetTimingsFromVidPn (set_timings.h), docs/design/set-timings-from-vidpn.md.
+  # of one path of DxgkDdiSetTimingsFromVidPn (set_timings.h), docs/archive/design/set-timings-from-vidpn.md.
   @{n='connection-change';s='driver\kmd\test\run_connection_change.ps1';a=@('-Root',$Workspace)}
   @{n='connection-change-counter-reset';s='driver\kmd\test\run_connection_change.ps1';a=@('-Root',$Workspace,'-CounterReset');Fails=$true}
   @{n='connection-change-keep-last-states';s='driver\kmd\test\run_connection_change.ps1';a=@('-Root',$Workspace,'-KeepLastStates');Fails=$true}
@@ -1117,7 +1117,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='paging-window';s='driver\kmd\test\run_paging_window.ps1';a=@('-Kits',$Kits)}
   @{n='shim-replay';s='driver\shim\test\run.ps1';a=@('-Kits',$Kits)}
   @{n='shim-gfx';s='driver\shim\test\run_gfx.ps1';a=@('-Kits',$Kits)}
-  # The frozen gfx job frame and the VM flush on the ring (docs/design/gfx-submit-root-serialization.md).
+  # The frozen gfx job frame and the VM flush on the ring.
   @{n='gfx-vm-flush';s='driver\shim\test\run_gfx_vm_flush.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   @{n='gfx-vm-flush-wrong-ack';s='driver\shim\test\run_gfx_vm_flush.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-WrongAckMask');Fails=$true}
   @{n='queue-reset';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}

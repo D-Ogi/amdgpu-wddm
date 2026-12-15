@@ -37,8 +37,8 @@ namespace AmdgpuWddmControl
                 // Full fan speed under heavy load (fan.md rule 10). On is the driver's default, so the delete form
                 // is the "on" sentence here, the other way round from the switches above.
                 case "FanLoadBoost": return w.Delete || w.Number == 1 ? "plan.line.fan-boost-on" : "plan.line.fan-boost-off";
-                // The picture on the start screen (boot-logo.md). On is the driver's default, so the delete form
-                // is the "on" sentence here as well.
+                // The picture on the start screen (BootLogo in driver/kmd/display.c, DisplayDrawBootLogo). On is the
+                // driver's default, so the delete form is the "on" sentence here as well.
                 case "BootLogo": return w.Delete || w.Number != 0 ? "plan.line.boot-logo-on" : "plan.line.boot-logo-off";
                 // The driver's own switches (DriverFeatures.cs). On is the installation default, so the delete form
                 // is the "on" sentence here as well.

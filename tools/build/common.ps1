@@ -407,7 +407,7 @@ function Add-MesonVariants([string[]]$Options, $ConfigsFile, [string]$Compiler, 
 }
 
 # The MSVC switches that make a meson build give the same bytes from the same commit in another directory
-# (docs/design/reproducible-builds.md). /Brepro: no clock in the objects and the image. /PDBALTPATH:%_PDB%: the
+# (docs/archive/design/reproducible-builds.md). /Brepro: no clock in the objects and the image. /PDBALTPATH:%_PDB%: the
 # CodeView record names the PDB file only. /FC with /d1trimfile: __FILE__ and the hash in the name of an anonymous
 # namespace start below the source or the build directory, not at the drive. The switches go at the end of an option
 # the set already has, because a second -D for the same option replaces the first. The configure gate then compares

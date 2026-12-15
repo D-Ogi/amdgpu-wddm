@@ -57,8 +57,8 @@ namespace Bc250Mon
             state.SetPanel(p);
         }
 
-        // The case fan, from the board's own hardware monitor (docs/design/fan.md). Its own try/catch: the fan is
-        // information, and an old control DLL or a closed gate must not cost the panel its temperature row. The
+        // The case fan, from the board's own hardware monitor (docs/archive/design/fan.md). Its own try/catch: the fan
+        // is information, and an old control DLL or a closed gate must not cost the panel its temperature row. The
         // driver still does not turn the fan - the BIOS curve does, and that setting stays as it is.
         void AddFanRow(Panel p)
         {

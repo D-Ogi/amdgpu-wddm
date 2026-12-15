@@ -45,7 +45,7 @@ enum efl_acpi_result efl_acpi_reset_register(const struct efl_acpi *acpi, struct
  * when the table has no Local APIC entry. Firmware that lists a processor in both forms is not double counted. */
 enum efl_acpi_result efl_acpi_madt_processors(const struct efl_acpi *acpi, unsigned *processors);
 
-/* ---- the read-only report (docs/design/efi-core-unlock.md, "The report") ----------------------------- */
+/* ---- the read-only report (docs/archive/design/efi-core-unlock.md, "The report") ----------------------------- */
 
 /* One table of the root table, or the DSDT that the FADT names. */
 struct efl_acpi_table {

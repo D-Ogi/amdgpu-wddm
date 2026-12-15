@@ -1,5 +1,5 @@
 # Runs modes.ps1 in the console session of unit A from an SSH session (session 0), and prints its output.
-# Lab plan: docs/design/display-modes.md, "The lab plan for stage A". One call is one bounded step: the task gets
+# One call is one bounded step: the task gets
 # an execution limit, the wait has a bound, and the task is removed in every case. When the wait runs out, a second
 # task sends the desktop back to the registry mode.
 #

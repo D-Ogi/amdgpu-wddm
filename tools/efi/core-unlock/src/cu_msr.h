@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * The model-specific registers that the read-only report reads, and the CPUID check that guards each read
- * (docs/design/efi-core-unlock.md, "The report"). This module only reads. It has no write primitive, and the image
- * has no WRMSR instruction.
+ * (docs/archive/design/efi-core-unlock.md, "The report"). This module only reads. It has no write primitive, and the
+ * image has no WRMSR instruction.
  *
  * The source of every MSR number, name and field is the AMD "Processor Programming Reference (PPR) for AMD Family
  * 17h Model 71h, Revision B0 Processors", publication 56176, revision 3.06, 17 July 2019. That PPR is of family

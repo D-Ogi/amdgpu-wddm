@@ -482,7 +482,7 @@ namespace AmdgpuWddmControl
             // The case fan card of the Performance page: one escape each, and the driver stores the choice.
             // fan-boost-on and fan-boost-off are the card's one registry switch (FanLoadBoost, fan.md rule 10).
             "fan-auto", "fan-curve", "fan-test", "fan-boost-on", "fan-boost-off",
-            // The picture on the start screen (BootLogoSetting.cs, docs/design/boot-logo.md).
+            // The picture on the start screen (BootLogoSetting.cs).
             "boot-logo-on", "boot-logo-off",
             // The graphics settings for all games (the Graphics page); a game's own ones go with game-profile.
             "graphics-defaults",

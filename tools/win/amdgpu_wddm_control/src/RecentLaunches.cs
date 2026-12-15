@@ -1,7 +1,7 @@
 // Recent launches (A4, WU-007, WU-012, WU-075): the list that the D3D12 and D3D11 shells write, read and cleared here.
-// The contract is docs/design/recent-launches.md (format version 1, stream C; docs/gui/interfaces.md section 3). Per
-// user, local only. The app never writes the list and never invents a launch: a list that is not valid as a whole
-// shows no entries, never a part. Labels say "launched", never "played".
+// The contract is driver/umd/recent-launch/recent-launch.h (format version 1, stream C;
+// docs/gui/interfaces.md section 3). Per user, local only. The app never writes the list and never invents a
+// launch: a list that is not valid as a whole shows no entries, never a part. Labels say "launched", never "played".
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -126,7 +126,7 @@ namespace AmdgpuWddmControl
 
         static readonly Encoding Utf8Strict = new UTF8Encoding(false, true);
 
-        // Strict parse of a whole list (docs/design/recent-launches.md "Format"). Anything that is not one valid version 1
+        // Strict parse of a whole list. Anything that is not one valid version 1
         // list is Invalid or, for another version's header, OtherVersion; neither has entries.
         public static RecentList Parse(byte[] data)
         {
@@ -190,7 +190,7 @@ namespace AmdgpuWddmControl
             catch (Exception) { return new RecentList { State = RecentListState.Invalid }; }
         }
 
-        // "Clear the list" (docs/design/recent-launches.md "Clear and Off"): the lock, retried every 20 ms for up to
+        // "Clear the list": the lock, retried every 20 ms for up to
         // 2 s, then the list and the temporary file go. Run it off the UI thread. Busy: nothing was removed.
         public static ClearResult Clear(IRecentFiles files, Action<int> sleep = null)
         {
@@ -209,7 +209,7 @@ namespace AmdgpuWddmControl
     }
 
     // What a recorded launch is, as far as its path tells (BD-140). The list records every program that created a
-    // Direct3D device on this driver (docs/design/recent-launches.md: "launched", not "a game"), so a web browser's
+    // Direct3D device on this driver ("launched", not "a game"), so a web browser's
     // GPU process, a web view inside another program and a Windows tool such as the Snipping Tool are in it too. The
     // window offers only Game as a game; the others stay in the list, hidden unless the person asks for them.
     public enum LaunchKind { Game, Browser, Windows, Launcher, OwnTool }

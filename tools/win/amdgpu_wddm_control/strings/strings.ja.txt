@@ -805,7 +805,7 @@ tuner.note.curve-risk|mt|28bb65b2|電圧を下げると、同じ速度でもグ�
 tuner.note.cpu-risk|mt|0e0c4e70|これらのプロセッサーの数値は他の人のボードから得られたものです。速度が高すぎたり電圧が低すぎたりすると、コンピューターのフリーズとして現れます。アプリは電圧を下げるだけで、変更のたびに読み戻します。
 tuner.note.cores-risk|mt|9540b34f|8 コアは 6 コアより発熱が多く、消費電力も大きくなります。残りの 2 コアは 1 枚のボードでのみ試験されています。
 
-# ---- case fan control (docs/design/fan.md Part B) ----
+# ---- case fan control (docs/archive/design/fan.md Part B) ----
 perf.fan.title|mt|5c8d61f3|ケース ファン
 perf.fan.intro|mt|a21739ad|ケース ファンは、ボードの設定 (BIOS) かドライバーのカーブに従って回ります。選んだ設定は保存され、起動するたびに使われます。
 perf.fan.no-control|mt|fd9e9d33|このドライバーはファンを制御できません。ボードが BIOS の設定に従って回します。
@@ -907,7 +907,7 @@ tuner.cpu.settings.title|mt|74a883a0|設定
 tuner.cpu.choose|mt|53eca097|テストする新しい設定
 tuner.cpu.choose.help|mt|f60a34ae|ドライバーが受け付ける値だけを表示しています。テストで変わるのは選び直した値だけで、ほかの値はそのままです。
 
-# ---- the case fan card: chart, modes, rules and the short test (docs/design/fan.md) ----
+# ---- the case fan card: chart, modes, rules and the short test (docs/archive/design/fan.md) ----
 perf.fan.apply.board|mt|00e4d22f|ファンをボードに任せる
 perf.fan.undo|mt|3ce707f0|前の設定に戻す
 perf.fan.mode.board|mt|7f4437f3|ボードが BIOS のカーブでファンを回します。ドライバーは速度を読み取るだけです。
@@ -1292,7 +1292,7 @@ launch.starting|mt|ff3dab00|起動しています。最初にこのコンピュ�
 launch.slow|mt|653d44fd|Windows の応答が遅いため、起動にいつもより時間がかかっています。応答がそろうとアプリが開きます。このウィンドウを閉じることもできます。
 launch.close|mt|7d9eb7ac|閉じる
 
-# ---- the picture on the start screen (BootLogoSetting.cs, docs/design/boot-logo.md) ----
+# ---- the picture on the start screen (BootLogoSetting.cs) ------------------------------
 display.boot-logo.title|mt-safe|a6b69697|起動画面
 display.boot-logo|mt|a3ca25a1|Windows の起動中に画像を表示する
 display.boot-logo.help|mt|33890302|Windows の起動中、画面には黒い背景に回転するリングが表示されます。これを有効にすると、ドライバーがリングの上に Nagi の画像を一度だけ描画し、デスクトップが表示されると画像は消えます。新しい設定は Windows を再起動した後に有効になります。
@@ -1330,7 +1330,7 @@ search.graphics.gdi|mt-safe|1cea1d53|従来の描画のハードウェア アク
 search.graphics.gdi.terms|mt-safe|e9dfeb26|gdi|ハードウェア アクセラレーション|アクセラレーション|描画|テキスト|ウィンドウ|2d
 help.setting.compute|mt|9c34d158|Vulkan のゲームやアプリが、描画中にグラフィックス チップの 2 つ目のハードウェア キューで計算を行えるようにします。これにより速くなる場合があります。最初から有効です。Vulkan のゲームが応答しなくなったり、正しくない画像が表示されたりする場合は無効にしてください。新しい設定は Windows を再起動した後に有効になります。
 help.setting.gdi|mt|57b5fd27|多くのプログラムの従来の Windows 描画 (ウィンドウ、テキスト、画像) をグラフィックス チップが行えるようにします。その分、プロセッサーの負担が減ります。最初から有効です。プログラムのウィンドウやテキストが正しく表示されない場合は無効にしてください。新しい設定は Windows を再起動した後に有効になります。
-# ---- the hardware mouse pointer (HardwarePointerSetting.cs, docs/design/hardware-pointer.md) ----
+# ---- the hardware mouse pointer (HardwarePointerSetting.cs) -------------------------------------
 graphics.hw-pointer|mt-safe|a49c1648|ハードウェア マウス ポインター
 graphics.hw-pointer.help|mt|d0b780b8|マウス ポインターを Windows ではなくディスプレイ エンジンが描画します。最初から有効です。ポインターがちらついたり、色が正しくなかったりする場合は無効にしてください。新しい設定は Windows を再起動した後に有効になります。
 graphics.hw-pointer.now.default|mt|7f1b617f|保存されている設定: 有効 (既定)。

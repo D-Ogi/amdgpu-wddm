@@ -822,7 +822,7 @@ tuner.note.curve-risk|mt|28bb65b2|Menos voltaje hace que el chip gráfico esté 
 tuner.note.cpu-risk|mt|0e0c4e70|Estos valores del procesador provienen de placas de otras personas. Una velocidad demasiado alta o un voltaje demasiado bajo se nota porque el equipo se congela. La aplicación solo reduce el voltaje y lo vuelve a leer después de cada cambio.
 tuner.note.cores-risk|mt|9540b34f|Ocho núcleos generan más calor y consumen más energía que seis. Los otros dos núcleos se han probado en una sola placa.
 
-# ---- case fan control (docs/design/fan.md Part B) ----
+# ---- case fan control (docs/archive/design/fan.md Part B) ----
 perf.fan.title|mt|5c8d61f3|Ventilador del gabinete
 perf.fan.intro|mt|a21739ad|El ventilador del gabinete puede seguir la configuración propia de la placa (BIOS) o una curva del controlador. Su elección se guarda y funciona después de cada inicio.
 perf.fan.no-control|mt|fd9e9d33|Este controlador no puede manejar el ventilador. La placa lo maneja según su configuración de BIOS.
@@ -924,7 +924,7 @@ tuner.cpu.settings.title|mt-safe|74a883a0|Configuración
 tuner.cpu.choose|mt|53eca097|Nueva configuración para probar
 tuner.cpu.choose.help|mt|f60a34ae|Solo se ofrecen valores que el controlador acepta. La prueba cambia solo los valores que usted ajustó; los demás quedan como están.
 
-# ---- the case fan card: chart, modes, rules and the short test (docs/design/fan.md) ----
+# ---- the case fan card: chart, modes, rules and the short test (docs/archive/design/fan.md) ----
 perf.fan.apply.board|mt|00e4d22f|Devolver el ventilador a la placa
 perf.fan.undo|mt|3ce707f0|Volver a la configuración anterior
 perf.fan.mode.board|mt|7f4437f3|La placa mueve el ventilador según la curva de su BIOS. El controlador solo lee la velocidad.
@@ -1309,7 +1309,7 @@ launch.starting|mt|ff3dab00|Iniciando. La aplicación primero revisa este equipo
 launch.slow|mt|653d44fd|El inicio tarda más de lo habitual, porque Windows responde con lentitud. La aplicación se abre cuando tiene las respuestas. También puede cerrar esta ventana.
 launch.close|mt-safe|7d9eb7ac|Cerrar
 
-# ---- the picture on the start screen (BootLogoSetting.cs, docs/design/boot-logo.md) ----
+# ---- the picture on the start screen (BootLogoSetting.cs) ------------------------------
 display.boot-logo.title|mt|a6b69697|Pantalla de inicio
 display.boot-logo|mt|a3ca25a1|Mostrar la imagen mientras Windows inicia
 display.boot-logo.help|mt|33890302|Mientras Windows inicia, la pantalla muestra un anillo giratorio sobre negro. Con esto activado, el controlador dibuja la imagen de Nagi sobre el anillo, una vez, y la imagen desaparece en cuanto aparece el escritorio. Una nueva configuración funciona después de reiniciar Windows.
@@ -1347,7 +1347,7 @@ search.graphics.gdi|mt|1cea1d53|Aceleración por hardware del dibujo clásico
 search.graphics.gdi.terms|mt|e9dfeb26|gdi|aceleración por hardware|aceleración|2d|clásico|dibujo|texto|ventanas|windows
 help.setting.compute|mt|9c34d158|Permite que los juegos y aplicaciones Vulkan hagan cálculos en una segunda cola de hardware del chip gráfico mientras dibujan, lo que puede hacerlos más rápidos. Está activado desde el principio. Desactívelo si un juego Vulkan deja de responder o muestra imágenes incorrectas; una nueva configuración funciona después de reiniciar Windows.
 help.setting.gdi|mt|57b5fd27|Permite que el chip gráfico haga el dibujo clásico de Windows de muchos programas: sus ventanas, texto e imágenes. Así el procesador tiene menos trabajo. Está activado desde el principio. Desactívelo si las ventanas o el texto de un programa se ven mal; una nueva configuración funciona después de reiniciar Windows.
-# ---- the hardware mouse pointer (HardwarePointerSetting.cs, docs/design/hardware-pointer.md) ----
+# ---- the hardware mouse pointer (HardwarePointerSetting.cs) -------------------------------------
 graphics.hw-pointer|mt|a49c1648|Puntero del mouse por hardware
 graphics.hw-pointer.help|mt|d0b780b8|El motor de pantalla dibuja el puntero del mouse, no Windows. Está activado desde el principio. Desactívelo si el puntero parpadea o tiene colores incorrectos. Una nueva configuración funciona después de reiniciar Windows.
 graphics.hw-pointer.now.default|mt|7f1b617f|Configuración guardada: activado (predeterminado).

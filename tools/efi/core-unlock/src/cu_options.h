@@ -7,8 +7,8 @@
 #define CU_OPTIONS_H
 #include "stage_options.h"
 
-/* The reset after the message (docs/design/efi-core-unlock.md, "The reset"). Which one keeps the core mask is not
- * measured. */
+/* The reset after the message (docs/archive/design/efi-core-unlock.md, "The reset"). Which one keeps the core mask is
+ * not measured. */
 enum cu_reset_method {
 	CU_RESET_WARM = 0,	/* the runtime service ResetSystem with EfiResetWarm: the default */
 	CU_RESET_FADT = 1,	/* the FADT reset register with the FADT reset value */

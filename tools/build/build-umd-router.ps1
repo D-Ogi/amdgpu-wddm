@@ -31,7 +31,7 @@
 # INCLUDE; /O2 /MD /W4 /WX /Zi, linked /DEBUG /OPT:REF /OPT:ICF with /PDBALTPATH:%_PDB%, so the DLL names its PDB
 # by file name only and carries no build path. Since build/release-from-branches the recipe also gives cl and link
 # /Brepro and gives cl /FC with /d1trimfile:<repo>, so two builds of one commit in two directories give the same
-# bytes (docs/design/reproducible-builds.md). The registered 674AD261 and the routers of b21 came before that: a
+# bytes (docs/archive/design/reproducible-builds.md). The registered 674AD261 and the routers of b21 came before that: a
 # rebuild differs from them in the PE and debug-directory timestamps and the PDB signature (pe_compare.py).
 param([string]$OutputDir, [string]$VsInstall, [ValidateSet('x64', 'x86')][string]$Arch = 'x64',
       # BD-166: the version resource this build writes into the file it ships, as its last step. -Version is the

@@ -66,7 +66,7 @@ if (Test-Path -LiteralPath $previous) {
 $env:INCLUDE = ''; $env:LIB = ''
 # /Brepro on cl and link: a content hash where they write a time. /FC with /d1trimfile: __FILE__ and the name that
 # MSVC gives an anonymous namespace (a hash of the source path) see only the path below the repository. Two builds
-# of one commit in two directories give the same bytes (docs/design/reproducible-builds.md).
+# of one commit in two directories give the same bytes (docs/archive/design/reproducible-builds.md).
 $repro = @('/Brepro', '/FC', "/d1trimfile:$((Resolve-Path (Join-Path $here '..\..\..')).Path)")
 # BD-167: the release flavour compiles with NDEBUG, so an assert() added later is gone from the release and live in
 # the lab build.

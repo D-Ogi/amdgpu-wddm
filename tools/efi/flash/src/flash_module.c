@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * The flash job of the BC-250 stage (docs/design/p6-flash.md). The load option flash=<job> names the job. Without
+ * The flash job of the BC-250 stage. The load option flash=<job> names the job. Without
  * the option the module does nothing.
  *
  * Job read: the module reads the firmware image of the board through the flash protocol of the firmware. It writes
@@ -41,7 +41,7 @@
 #define FLASH_MS_UNKNOWN	(~0ull)
 
 /* The flash protocol of the firmware: the FlashDriver of the stock image. Its functions take the address of the
- * flash in the ROM window of the processor (docs/design/p6-flash.md). */
+ * flash in the ROM window of the processor. */
 static const EFI_GUID flash_protocol_guid = { 0x755B6596, 0x6896, 0x4BA3, { 0xB3, 0xDD, 0x1C, 0x62, 0x9F, 0xD1, 0xEA, 0x88 } };
 typedef EFI_STATUS (EFIAPI *FLASH_READ)(UINTN address, UINTN bytes, VOID *data);
 typedef EFI_STATUS (EFIAPI *FLASH_ERASE)(UINTN address, UINTN bytes);

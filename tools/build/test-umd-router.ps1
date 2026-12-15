@@ -22,8 +22,8 @@
 # FALSE of a start without the trailer. 82 scenarios, 0 failed on 2026-10-07 with the tester.20 hosted UMD, CPU UMD
 # and D3D11 package.
 #
-# The per-application RenderOnCpu setting (docs/design/per-app-graphics-settings.md) adds six hive scenarios: the
-# application key, the global key, an application 0 over a global 1, the environment over the registry, ignored
+# The per-application RenderOnCpu setting (docs/design/per-app-graphics-settings.md) adds six hive scenarios:
+# the application key, the global key, an application 0 over a global 1, the environment over the registry, ignored
 # values (out of range, a wrong type) and the Deny list over an application 0. 88 scenarios, 0 failed on 2026-10-08
 # with the same tester.20 binaries.
 #
@@ -52,7 +52,7 @@
 # The front must be on. 102 scenarios, 0 failed on 2026-10-30 with the tester.34 release set; the router before
 # the fix fails front-no-key and nothing else.
 #
-# The logon images' GPU route (docs/design/logon-gpu-route.md) adds ten scenarios that run the harness as
+# The logon images' GPU route adds ten scenarios that run the harness as
 # LogonUI.exe, LockApp.exe, consent.exe and winlogon.exe: a confirmed start takes the GPU UMD and the clean exit
 # removes the latch marker (the parent reads the hive after the child ended), each closed gate gives its reason, a
 # stale marker, a reused process id, a set latch and an adapter restart after the base each give the CPU UMD, a failed
@@ -125,7 +125,7 @@ Placeholder 'icd-alt\alt-icd.dll'
 Put "$Build\bc250d3d_router-test.dll" 'umd-router\bc250d3d_router.dll'
 Put "$Build\test-router.exe" 'dwm\dwm.exe'
 Put "$Build\test-router.exe" 'logonui\logonui.exe'
-# The logon images' GPU route (docs/design/logon-gpu-route.md): the harness under the names of the gated images and
+# The logon images' GPU route: the harness under the names of the gated images and
 # of winlogon.exe, which never takes the GPU UMD.
 Put "$Build\test-router.exe" 'lockapp\LockApp.exe'
 Put "$Build\test-router.exe" 'consent\consent.exe'

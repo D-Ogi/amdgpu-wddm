@@ -337,7 +337,7 @@
         "gfx: VMID pool on (EnableVmidPool)",
         "gfx: VM flush on the ring (EnableRingVmFlush), engine 1"
       ],
-      "note": "From train b31 the VM flush on the gfx ring is the release default (EnableRingVmFlush absent = on, 0 = the rollback; docs/design/gfx-submit-root-serialization.md section 3). A registry value only says what was asked; the GfxStart lines say what the running driver did, so the arm fails when the driver came up on the MMIO flush (engine 17) or without the VMID pool.",
+      "note": "From train b31 the VM flush on the gfx ring is the release default (EnableRingVmFlush absent = on, 0 = the rollback). A registry value only says what was asked; the GfxStart lines say what the running driver did, so the arm fails when the driver came up on the MMIO flush (engine 17) or without the VMID pool.",
       "depends_on": [
         "restart-2"
       ],

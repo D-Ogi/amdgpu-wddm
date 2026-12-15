@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * What core-unlock does at one start, as a pure function of four observations (docs/design/efi-core-unlock.md,
+ * What core-unlock does at one start, as a pure function of four observations (docs/archive/design/efi-core-unlock.md,
  * "The decision table"). No firmware call, no time, no state: test/host_test.c runs it with every combination.
  */
 #ifndef CU_DECIDE_H

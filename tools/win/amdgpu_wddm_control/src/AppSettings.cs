@@ -1,8 +1,8 @@
-// The app's own preferences: HKCU\Software\amdgpu-wddm\Control (docs/gui/interfaces.md section 5). App state only;
-// the installer never writes them, so they survive updates (WU-049, C19). Rule R4: every preference is worded so that
-// its default is "value absent"; checking a box writes one value, unchecking it removes the value, and reading never
-// writes. The two owner exceptions are on while absent: D2 (update check at start) writes 0 when turned off and removes
-// the value when turned on; D3 (recent launches, read by the shells) writes 1 or 0 on every change.
+// The app's own preferences: HKCU\Software\amdgpu-wddm\Control (docs/gui/interfaces.md section 5). App state
+// only; the installer never writes them, so they survive updates (WU-049, C19). Rule R4: every preference is worded so
+// that its default is "value absent"; checking a box writes one value, unchecking it removes the value, and reading
+// never writes. The two owner exceptions are on while absent: D2 (update check at start) writes 0 when turned off and
+// removes the value when turned on; D3 (recent launches, read by the shells) writes 1 or 0 on every change.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -99,7 +99,7 @@ namespace AmdgpuWddmControl
         public bool ShowSupportOptions { get { return Flag("ShowSupportOptions"); } set { SetFlag("ShowSupportOptions", value); } }
         public bool GettingStartedDismissed { get { return Flag("GettingStartedDismissed"); } set { SetFlag("GettingStartedDismissed", value); } }
         public bool UpdateCheckAtStart { get { return OnUnlessZero("UpdateCheckAtStart"); } set { SetOnUnlessZero("UpdateCheckAtStart", value); } }
-        // D3, read by the shells (docs/design/recent-launches.md "Switch"): absent or 1 = on, 0 = off, anything else
+        // D3, read by the shells: absent or 1 = on, 0 = off, anything else
         // records nothing and shows as off, "not valid". A change writes 1 or 0.
         public RecentSwitch RecentLaunchesSwitch
         {

@@ -110,7 +110,7 @@ absent, the 64-bit ICD presents through DXGI (`dxgi`, "Fast (flip)"). That is th
 the default again since BD-197, after the route presented on the lab (Quake II RTX and vkcube). `gdi`
 ("Compatible") is the rollback that a person stores, and a stored `gdi` stays `gdi`. A DXGI swapchain that fails,
 or that does not present its first frame in time, goes to GDI by itself, for that swapchain only
-(docs/design/vulkan-wsi-dxgi.md, "The switch and the fallback").
+(docs/archive/design/vulkan-wsi-dxgi.md, "The switch and the fallback").
 `MemoryOverflow` is not offered (`GraphicsSettings.AwaitingIcd`): the system Vulkan ICD does not read it, only the RADV
 inside the D3D11 and D3D12 drivers reads it. A control that does nothing, or that works only for some programs, is not
 shown. So the window has no row and the search no entry for it, and `--gfx` refuses its name. The support report
@@ -165,9 +165,9 @@ The Performance page carries a card that measures how fast the card traces light
 copy of Quake II RTX that the person already has. The package never holds the game and never downloads it.
 
 Where the game is. The card takes the folder the person chose (`BenchmarkFolder`, section 5 of
-`docs/gui/interfaces.md`) when there is one. Otherwise it reads `SteamPath` of `HKCU\Software\Valve\Steam`, every
-library of `steamapps\libraryfolders.vdf`, and the manifest `steamapps\appmanifest_1089130.acf` of each library, and
-takes `steamapps\common\<installdir>` of the first library whose manifest names application 1089130. The app parses
+`docs/gui/interfaces.md`) when there is one. Otherwise it reads `SteamPath` of `HKCU\Software\Valve\Steam`,
+every library of `steamapps\libraryfolders.vdf`, and the manifest `steamapps\appmanifest_1089130.acf` of each library,
+and takes `steamapps\common\<installdir>` of the first library whose manifest names application 1089130. The app parses
 that Valve key-value text itself (`Vdf` in `src/Benchmark.cs`). It never reads text that Windows translated. A folder
 counts as a usable copy only with `q2rtx.exe` in it and `demos/q2demo1.dm2` in the directory of `baseq2\pak0.pak`,
 which is the scene the test runs. Without the scene the card says so and offers nothing to measure. With no copy at
@@ -212,10 +212,10 @@ that run (`BenchState.Id`): the way that measures now, "You stopped the test." f
 is finished." for a run of this session, and the saved line for a run read back from the history after a new start of
 the application. "Earlier runs" lists the saved runs before the run above it (`BenchHistory.Earlier`), so no run
 appears twice. The newest ten runs are kept
-in `%LOCALAPPDATA%\amdgpu-wddm\benchmarks\q2rtx-history.json` (section 7 of `docs/gui/interfaces.md`). On a board the
-app has positively identified as a BC-250 (the identification of the board memory card) the card also displays what this
-release measured on the project's own board, for comparison: 57.8 to 69.7 pictures a second at 1280x720, with the
-release those numbers were measured with named in the same sentence. The number is a band because twenty passes of
+in `%LOCALAPPDATA%\amdgpu-wddm\benchmarks\q2rtx-history.json` (section 7 of `docs/gui/interfaces.md`). On a
+board the app has positively identified as a BC-250 (the identification of the board memory card) the card also displays
+what this release measured on the project's own board, for comparison: 57.8 to 69.7 pictures a second at 1280x720, with
+the release those numbers were measured with named in the same sentence. The number is a band because twenty passes of
 the two ways over two lab rounds landed inside it, with the two samples of the validation suite, and a pass follows
 the clock the chip reached in a scene of about ten seconds. The card says that in one line under the band.
 

@@ -55,7 +55,7 @@ bc250kmd_cli interop                              the GPU DWM interop switches t
 bc250kmd_cli dpaudio [state]                      DP audio: the step 0 check table, the decision a start would take
                                                   now, and the record of the last start with the stream state
                                                   (driver/kmd/dpaudio.c, ABI 2 from 0.7.216, ABI 1 before)
-bc250kmd_cli journal [from]                       the paging journal (docs/design/paging-journal.md)
+bc250kmd_cli journal [from]                       the paging journal
 bc250kmd_cli journal follow SECONDS [MS]          one process, one held adapter, new records every MS (default 1000)
 ```
 
@@ -211,7 +211,7 @@ runs the complete serialized clock policy and verifies readback. The native
 `bc250control.dll` built beside this CLI exports the same path to the monitor
 and reader compatibility CLI. No raw SMU message passthrough or bc250rd fallback.
 The KMD must have completed native-owner handover before these calls can succeed.
-An offline owner returns DEVICE_NOT_READY. See `docs/design/startup-clock-ownership.md`.
+An offline owner returns DEVICE_NOT_READY.
 
 ## Telemetry exports
 
