@@ -397,6 +397,11 @@ class NegativeFixtures(unittest.TestCase):
                             "descriptor->Flags.CpuVisible = 1;\n    descriptor->Flags.Aperture = 1;")
         result, _ = statuses(wddm=wddm)
         self.assertEqual(check.OK, result["R34-PAGINGBUFFER-SEGMENT"])
+        # An arm that does not fold to a number is not known: the other arm being 0 does not make the answer legal.
+        wddm = GOOD_WDDM.replace("out->PagingBufferSegmentId = 0;",
+                                 "out->PagingBufferSegmentId = count>1 ? Bc250PickSegment(count) : 0;")
+        result, _ = statuses(wddm=wddm)
+        self.assertEqual(check.UNKNOWN, result["R34-PAGINGBUFFER-SEGMENT"])
 
     def test_aperture_segment_outside_the_non_local_group(self):
         """0.7.182.1's shape: an aperture segment in no non-local group. dxgkrnl then folded the shared
