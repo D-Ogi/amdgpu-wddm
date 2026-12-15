@@ -297,7 +297,7 @@ void test_synthetic(const Tables& t) {
     assert(t.ext.pfnSetExtendedFeatureCallbacks(h, kCacheCallbacks, &cache_table, sizeof(cache_table)) == E_NOTIMPL &&
         !g_callbacks.calls);
 
-    // The enable records the version on the adapter and on the device. The same version again is accepted; another
+    // The enable records the version on the adapter and on the device. The same version again is accepted. Another
     // listed version is not, and the record stays.
     assert(t.ext.pfnEnableExtendedFeature(h, kLinearAlgebra, 5u) == S_OK);
     assert(adapter.feature_versions.version_of(kLinearAlgebra) == 5u &&
@@ -321,7 +321,7 @@ void test_synthetic(const Tables& t) {
         E_NOTIMPL && g_fill.calls == 2);
     g_linalg.offered = true;
 
-    // Callbacks: a null table with a size is refused; an enabled feature gets the table at its version.
+    // Callbacks: a null table with a size is refused. An enabled feature gets the table at its version.
     assert(t.ext.pfnSetExtendedFeatureCallbacks(h, kCacheCallbacks, nullptr, sizeof(cache_table)) == E_INVALIDARG);
     assert(t.ext.pfnEnableExtendedFeature(h, kCache, 1u) == S_OK);
     assert(t.ext.pfnSetExtendedFeatureCallbacks(h, kUnknownTable, &cache_table, sizeof(cache_table)) == E_NOTIMPL);

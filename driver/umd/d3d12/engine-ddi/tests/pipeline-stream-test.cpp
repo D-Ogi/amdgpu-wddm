@@ -2632,7 +2632,7 @@ int main() {
 
 #if defined(D3D12DDI_BUILD_VERSION_0119)
     // 9. Agility SDK 1.621 DebugBreak PSO flags (0x20 ALWAYS_BREAK, 0x40 FORCE_NOP): accepted on graphics and
-    //    compute pipelines via fill_modern_pipelines; conflicting 0x60 and graphics-only dynamic flags on compute
+    //    compute pipelines via fill_modern_pipelines. Conflicting 0x60 and graphics-only dynamic flags on compute
     //    are refused with E_INVALIDARG before any engine call.
     {
         Fixture f;

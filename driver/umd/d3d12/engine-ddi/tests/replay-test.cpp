@@ -5374,7 +5374,8 @@ int main() {
                   "BD-496 25a: empty COLLECTION (%d), empty RTPSO (%d), empty ALLOW_ADDITIONS RTPSO (%d), and "
                   "AddToStateObject growth (%d)",
                   ec_ok, ep_ok, ep2_ok, grow_ok);
-            // Agility 1.621 DebugBreak state object flags: 0x80 and 0x100 forward cleanly; 0x80|0x100 conflict is refused.
+            // Agility 1.621 DebugBreak state object flags. 0x80 and 0x100 forward cleanly. The conflict
+            // 0x80|0x100 is refused.
             {
                 auto mem_db1 = alloc_so(), mem_db2 = alloc_so(), mem_db_bad = alloc_so();
                 const D3D12DDI_STATE_OBJECT_CONFIG_0054 cfg_brk{static_cast<D3D12DDI_STATE_OBJECT_FLAGS>(
