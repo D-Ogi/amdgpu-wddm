@@ -55,7 +55,7 @@ namespace AmdgpuWddmControl
         // without recording (the dry run).
         public static RecoverySnapshot Read(string observer = null, DriverStateBatch batch = null)
         {
-            var s = new RecoverySnapshot { CuBadValues = new List<string>() };
+            var s = new RecoverySnapshot { UnreadableValues = new List<string>() };
             try
             {
                 using (var k = batch == null ? DriverStateKey.Open() : batch.Open())
@@ -70,15 +70,15 @@ namespace AmdgpuWddmControl
                             {
                                 object value = k.GetValue(name);
                                 if (value is int) s.Parameters[name] = (uint)(int)value;
-                                else if (value != null && CuMode.ValueNames.Contains(name)) s.CuBadValues.Add(name);
+                                else if (value != null && CuMode.ValueNames.Contains(name)) s.UnreadableValues.Add(name);
                                 object raw = k.GetOverride(name);
                                 if (raw is int) s.ParameterOverrides[name] = (uint)(int)raw;
                             }
-                            catch (Exception) { s.CuBadValues.Add(name); s.ReadFailed = true; }
+                            catch (Exception) { s.UnreadableValues.Add(name); s.ReadFailed = true; }
                     }
                 }
             }
-            catch (Exception) { s.CuBadValues.Add("(the driver's settings key cannot be read)"); s.ReadFailed = true; }
+            catch (Exception) { s.UnreadableValues.Add("(the driver's settings key cannot be read)"); s.ReadFailed = true; }
             // The driver's own switches (DriverFeatures.cs): what this start wrote under Features. A failed read
             // leaves them out, which hides the switches; it is not a failure of the snapshot.
             try

@@ -16,7 +16,7 @@ static partial class UnitTests
         s.DefaultRouter = new Dictionary<string, long> { { "DwmForceCpu", 0 }, { "RequireKmdSwitches", 1 } };
         s.DefaultApplications = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "witcher3.exe", "present-noprimary,present-cached,raytracing-tier-off,recording-bind-off,retire-handoff-off,deferred-replay-off" } };
         s.GameProfiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "witcher3.exe", "raytracing-tier-off" }, { "game.exe", "deferred-replay-off" } };
-        s.CuBadValues = new List<string>();
+        s.UnreadableValues = new List<string>();
         return s;
     }
 
@@ -75,7 +75,7 @@ static partial class UnitTests
         p = Recovery.Plan("cu-mode", driver24, more: new Recovery.PlanArgs { Cu = 24 });
         Check(!p.Refused && p.Cu.Steps.Any(x => x.Kind == "remove-closed"), "cu-mode 24 over the driver's own 24: the record goes");
         Check(Recovery.Plan("cu-mode", WithDefaults()).Refused, "cu-mode without a choice: refused");
-        var bad = WithDefaults(); bad.CuBadValues.Add("CuMode");
+        var bad = WithDefaults(); bad.UnreadableValues.Add("CuMode");
         Check(Recovery.Plan("cu-mode", bad, more: new Recovery.PlanArgs { Cu = 40 }).Refusal == "The stored setting cannot be read.", "cu-mode with a non-DWORD value: refused");
         Check(bad.StoredCu().Unreadable && CuMode.Predict(bad.StoredCu()) == CuNext.Unknown, "a non-DWORD CU value is unreadable, never absent");
 

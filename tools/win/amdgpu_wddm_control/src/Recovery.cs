@@ -92,10 +92,12 @@ namespace AmdgpuWddmControl
         // its time and the value written (null: removed). A backup alone is an attempt, not a write.
         public string RouteWrittenUtc { get; set; }
         public long? RouteWrittenValue { get; set; }
-        // The CU snapshot of this start (null: READ failed) and the CU values that exist with another type than
-        // REG_DWORD (Parameters lists DWORDs only), so that such a value is unreadable, never absent.
+        // The CU snapshot of this start (null: READ failed).
         public CuModeState Cu { get; set; }
-        public List<string> CuBadValues { get; set; }
+        // The values of the driver state that the snapshot could not read, so that such a value is unreadable, never
+        // absent (Parameters lists readable DWORDs only): every value whose read failed, a CU value that exists with
+        // another type than REG_DWORD, and one marker line when the whole store cannot be read (RecoveryProbe.Read).
+        public List<string> UnreadableValues { get; set; }
         // The tuning surfaces of this start (null: the read failed). Both are read on every poll, because a trial's
         // countdown runs in the driver and the window only reports what it reads.
         public CurveState Curve { get; set; }
@@ -130,7 +132,7 @@ namespace AmdgpuWddmControl
 
         public CuStored StoredCu()
         {
-            if (CuBadValues != null && CuBadValues.Count > 0) return new CuStored { Unreadable = true };
+            if (UnreadableValues != null && UnreadableValues.Count > 0) return new CuStored { Unreadable = true };
             return new CuStored { Mode = P("CuMode"), Disable = P("CuDisableWgp"), Confirmed = P("CuModeConfirmed"), Pending = P("CuModePending"),
                 Closed = P("CuModeClosedReason"), Chosen = P("CuModeChosen"), NotDurable = CuNotDurable };
         }
