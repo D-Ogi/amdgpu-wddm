@@ -87,6 +87,41 @@ If Microsoft Defender SmartScreen shows **Windows protected your PC**, select **
   **Standard (24)** and **All (40)** in **Nagi Control App** on its Graphics page, or pass `install.cmd -CuMode 40` (or
   `24`) from an administrator command prompt. Details: [CU mode design](../design/cu-mode.md).
 
+## GPU firmware
+
+The release does not contain the AMD GPU firmware. At each installation and update, the installer downloads eight
+firmware files and the AMD licence text `LICENSE.amdgpu` from the linux-firmware project at commit
+`2b8daaf611fbade74f26a5b58ec1defe6a02f5e0`. It checks the SHA256 of each file before it stages the driver. A missing
+or changed file stops the installation before any change.
+
+The installer tries the first address of each file, then the second (3 tries each):
+
+- `https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/<path>?id=2b8daaf611fbade74f26a5b58ec1defe6a02f5e0`
+- `https://gitlab.com/kernel-firmware/linux-firmware/-/raw/2b8daaf611fbade74f26a5b58ec1defe6a02f5e0/<path>`
+
+| File | `<path>` | SHA256 |
+|---|---|---|
+| `cyan_skillfish2_ce.bin` | `amdgpu/cyan_skillfish2_ce.bin` | `5946efbf7e46ccfe7e9f965da56c35b1187469d1c1a49c8a9eff433eb3ab4723` |
+| `cyan_skillfish2_me.bin` | `amdgpu/cyan_skillfish2_me.bin` | `d4ed4d968de0d7720f7c8215d42fdae727bf99cdf43cee6f8f864dc2584b17e2` |
+| `cyan_skillfish2_mec.bin` | `amdgpu/cyan_skillfish2_mec.bin` | `b1c1f843a8faaa2de537d6ba05052a3776b5a1b73f8a3c3f5ed9d568489776a4` |
+| `cyan_skillfish2_mec2.bin` | `amdgpu/cyan_skillfish2_mec2.bin` | `b1c1f843a8faaa2de537d6ba05052a3776b5a1b73f8a3c3f5ed9d568489776a4` |
+| `cyan_skillfish2_pfp.bin` | `amdgpu/cyan_skillfish2_pfp.bin` | `50e56dc1913571ff589425d2b059bddfc5e8a2b4bc22d3eb78cac75d1e0479a1` |
+| `cyan_skillfish2_rlc.bin` | `amdgpu/cyan_skillfish2_rlc.bin` | `20acefdb6128a36275f4382425a109a7c9927f6053eab685bb51164ff1d18cfb` |
+| `cyan_skillfish2_sdma.bin` | `amdgpu/cyan_skillfish2_sdma.bin` | `15d0d3626da7f2513f03b13bb7e02eeeeccab276276ae27d0b6067b5f25e9e95` |
+| `cyan_skillfish2_sdma1.bin` | `amdgpu/cyan_skillfish2_sdma1.bin` | `bd1c0b0f6a6a4f17ede034f2c844b6553fc444e08915c7bb500c09fde59d6255` |
+| `LICENSE.amdgpu` | `LICENSES/LICENSE.amdgpu` | `572872598565dc3513470de971a32bf9db301f47afeef3636345eadae33b2eee` |
+
+The same list is in `manifest.json` (section `firmware`). `install.cmd -DryRun` shows the addresses and the SHA256
+values and downloads nothing.
+
+If the BC-250 has no internet connection:
+
+1. On a computer with internet, download the nine files from the addresses above (replace `<path>`). Keep the file
+   names of the first column.
+2. Copy the files to one folder on the BC-250, for example `C:\amdgpu-wddm-firmware`.
+3. From an administrator command prompt, run `install.cmd -FirmwareDir C:\amdgpu-wddm-firmware`. The installer checks
+   the SHA256 of each file in the same way.
+
 ## Troubleshooting
 
 - **`state prepare failed (exit 13)` after Reset this PC**: open Command Prompt as administrator, run:
