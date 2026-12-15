@@ -139,7 +139,7 @@ time (rule 4 of section 1 then fails). A missing `state.json`, or one with anoth
 
 ## 3. `Recent launches` (written by the D3D12 and D3D11 shells, stream C)
 
-The contract is `docs/design/recent-launches.md` (format version 1, stream C, branch `gui/p1-recent-launch` until it
+The contract is `driver/umd/recent-launch/recent-launch.h` (format version 1, stream C, branch `gui/p1-recent-launch` until it
 is merged). The app follows its reader, Clear and switch rules. In short:
 
 - List `%LOCALAPPDATA%\amdgpu-wddm\recent-launches.txt`, read with `FileShare.ReadWrite | FileShare.Delete`, at most

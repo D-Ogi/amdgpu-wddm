@@ -2,7 +2,7 @@
 
 The code: [`tools/efi/`](../../tools/efi/). The build and the installation steps:
 [the README of the stage](../../tools/efi/stage/README.md). The first module has its own page:
-[the EFI core unlock](efi-core-unlock.md).
+[the EFI core unlock](../archive/design/efi-core-unlock.md).
 
 ## What it is
 
@@ -16,7 +16,7 @@ jobs in sequence, and then it starts the Windows Boot Manager.
 The stage writes no NVRAM variable and no CMOS byte. Its UEFI header has no typed `SetVariable`. Every change that
 it makes is in RAM and is gone at the next restart, with one exception: a flash job. The job `read` reads the flash
 and writes no byte of it. The job `test` writes one sector behind the last file of the outer volume and the next
-sector, and sets both back to `FF` at the end ([the flash page](p6-flash.md)).
+sector, and sets both back to `FF` at the end ([the flash module](../../tools/efi/flash/src/flash.h)).
 
 ## The sources
 
@@ -51,7 +51,7 @@ The stage has a core, three modules and a shared library. Each directory is one 
 | `core-unlock/` | module `core-unlock` | the two CPU cores, with the warm reset |
 | `acpi-repair/` | module `acpi` | the corrected ACPI tables |
 | `secure-boot/` | module `secure-boot` | the image check |
-| `flash/` | module `flash` | the flash job: the read of the firmware image of the board, and the write test of two free sectors ([the flash page](p6-flash.md)) |
+| `flash/` | module `flash` | the flash job: the read of the firmware image of the board, and the write test of two free sectors ([the flash module](../../tools/efi/flash/src/flash.h)) |
 | `lib/` | shared library | the UEFI header, the small C library, text and device paths, SMBIOS, SHA-256, the RSA signature check |
 | `lib/acpi/` | shared ACPI table library | the root table walk, the AML name scan, the AML writer |
 
@@ -63,7 +63,7 @@ functions.
 | Function | When the core calls it |
 |---|---|
 | `run` | once, before Windows starts. This is the work of the module |
-| `probe` | in place of `run`, when the module is off and `probe=1` is set. It says which protocols the firmware has for the module, and it changes nothing. The probe of the core unlock also identifies the register BAR and reads one named register (refer to [the core unlock page](efi-core-unlock.md)) |
+| `probe` | in place of `run`, when the module is off and `probe=1` is set. It says which protocols the firmware has for the module, and it changes nothing. The probe of the core unlock also identifies the register BAR and reads one named register (refer to [the core unlock page](../archive/design/efi-core-unlock.md)) |
 | `gate` | once, with the bytes of the next image. The answer is pass, bind or deny |
 | `loaded` | after the firmware loaded that image, with the status |
 | `unwind` | when the image did not start or returned |
@@ -121,8 +121,8 @@ An option is `name=value`. An option that no module understands is counted on th
 | `sb.mode=audit`, `sb.mode=enforce` | `audit` | report each verdict, or refuse an image that is not allowed |
 | `sb.windows=1`, `sb.windows=off` | 0 | the operating system reads a Secure Boot state from this stage (see "The reported mode: sb.windows"). `1` needs `sb.mode=enforce`, and the stage ignores it in every other mode. `off` is the state "Secure Boot is off" on a firmware that has Secure Boot on |
 | `acpi.apply=0` | 1 | the ACPI module builds and checks its tables, and installs and removes none |
-| `flash=read` | no job | the flash module reads the firmware image of the board and writes it beside the stage image ([the flash page](p6-flash.md)) |
-| `flash=test` | no job | the flash module runs the write test on the free sector that `flash.sector=<hex>` names ([the flash page](p6-flash.md)) |
+| `flash=read` | no job | the flash module reads the firmware image of the board and writes it beside the stage image ([the flash module](../../tools/efi/flash/src/flash.h)) |
+| `flash=test` | no job | the flash module runs the write test on the free sector that `flash.sector=<hex>` names ([the flash module](../../tools/efi/flash/src/flash.h)) |
 | `flash.reset=1` | 0 | with a flash job: the stage restarts the board after the job, and Windows does not start in this boot |
 | `probe=1` | 0 | a module that is off says which protocols the firmware has for it. The core unlock also gives its register BAR lines |
 | `log=0`, `log=1`, `log=line` | `1` | the log file: none, written before the next image starts, or written after each line |
@@ -438,7 +438,7 @@ firmware.
 | shared library | SHA-256 against the vectors of the standard. The AML writer against the AML name scan |
 | core | the load options: claimed, not understood, dropped |
 | core, log | the log file against the console of the model: before the next image starts, after each line, behind an earlier start, and before a restart. A console of more than 60 KiB with `log=line` and with `log=1`. A volume that takes no write or stops in the middle, and a file above its bound. A line for the console only |
-| core unlock | the tests of [the core unlock page](efi-core-unlock.md), unchanged |
+| core unlock | the tests of [the core unlock page](../archive/design/efi-core-unlock.md), unchanged |
 | ACPI module, unit A | the plan and both tables from the ACPI dump of unit A outside the repository. The test says SKIP when the dump is not there |
 | ACPI module, changed tables | 16 processors in pairs and not in pairs. A shorter stock table and one changed byte. A table that defines the target, and a second run |
 | ACPI module, table set | a wrong checksum in a definition block, and a block that does not scan. A root table that did not give each table. In each case nothing is built |

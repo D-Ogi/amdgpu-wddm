@@ -54,25 +54,16 @@ the survey text does not carry these corrections. Read the check before you act 
 | `prior-art-vs-hardware.md` | Prior-art claims compared with the measurements on unit A under Linux 6.18.52 | Comparison, 2026-09-21 (facts M1-M15) |
 | `00-goal-and-roadmap.md` | Initial M0-M13 project goal and milestone roadmap | Completed milestone roadmap, 2026-09 |
 | `m13-accelerated-desktop-roadmap.md` | M13.1-M13.7 accelerated Windows desktop gates | Completed planning checkpoint, 2026-09 |
-| `d3d12-shared-resources.md` | D3D12 shared resource wire contract and BD-075/BD-408 plan | Completed design record, 2026-12 |
-| `gui/interfaces.md` | GUI phase 1 shared files and values (GUI-PLAN-v7) | Completed phase-1 spec, 2026-11 |
-| `gui/interfaces-setup.md` | GUI phase 1 setup window and install engine interface | Completed phase-1 spec, 2026-11 |
-| `design/cu-mode.md` | 24 and 40 CU mode design and controls | Completed feature spec, 2026-11 |
 | `design/d3d12-ddi-engine.md` | vkd3d-proton D3D12 DDI engine bring-up note | Completed bring-up note, 2026-09 |
 | `design/d3d12-ddi-ladder.md` | D3D12 DDI version negotiation ladder through 0119 | Completed DDI spec, 2026-11 |
 | `design/dpm.md` | Load-driven GPU clock and voltage governor (KMD 0.7.175) | Completed subsystem spec, 2026-11 |
 | `design/efi-core-unlock.md` | EFI core unlock module design | Completed subsystem spec, 2026-11 |
-| `design/efi-resident-stage.md` | Resident EFI stage architecture | Completed subsystem spec, 2026-11 |
 | `design/fan.md` | Case fan control and NCT6686D hardware monitor | Completed subsystem spec, 2026-11 |
 | `design/fp16-scanout.md` | FP16 64-bit scan-out design (BD-407) | Unimplemented design record, 2026-12 |
-| `design/gdi-hw-accel.md` | Kernel GDI hardware acceleration (HLK gap G1) | Completed subsystem spec, 2026-11 |
 | `design/hang-recovery.md` | Soft hang recovery in ResetEngine (M15.12 stage 1) | Completed subsystem spec, 2026-11 |
-| `design/mpo.md` | Multiplane overlay contract (display-modes stage C) | Completed subsystem spec, 2026-12 |
-| `design/per-app-graphics-settings.md` | Per-application graphics settings contract | Completed subsystem spec, 2026-11 |
 | `design/reproducible-builds.md` | Reproducible builds for KMD and D3D shells (M15.10) | Completed milestone spec, 2026-11 |
 | `design/set-timings-from-vidpn.md` | SetTimingsFromVidPn and connection change queue | Completed subsystem spec, 2026-12 |
 | `design/tuner.md` | GPU voltage curve, CPU undervolt and core mask tuner | Completed subsystem spec, 2026-11 |
-| `design/vidpn-flip.md` | SetVidPnSourceAddress flip design (E22) | Completed subsystem spec, 2026-11 |
 | `design/vulkan-wsi-dxgi.md` | Vulkan WSI presentation through DXGI on D3D12 | Completed subsystem spec, 2026-10 |
 | `research/bd180-time-spy-device-loss-and-timeout.md` | BD-180 Time Spy device loss and timeout investigation | Investigation record, 2026-10 (facts M911-M915) |
 | `research/gfx1013-isa-leads-ps5-decoders.md` | M16 gfx1013 ISA leads from PS5 shader decoders | Desk research, 2026-10 |

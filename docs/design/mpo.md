@@ -1,6 +1,6 @@
 # Multiplane overlay
 
-This is stage C of [display-modes.md](display-modes.md) and the contract between the KMD and the user-mode drivers
+This is stage C of the display modes work and the contract between the KMD and the user-mode drivers
 for BD-223. The target is the Microsoft MPO minimum and the HLK MPO tests. Part S wires single-plane scaled plane 0
 through MPO3 in both flavours once a display IP row reaches `BC250_DCN_SCALED_PLANE0_PROVEN` at WDDM 2.1 or later
 ([scaled-flip.md](scaled-flip.md)). On DCN 2.01, `ScaledPlane0` stays `WITNESS` (default 0 in release and lab,
@@ -280,7 +280,7 @@ YUV tests are a known failure.
 
 ## Corrections from the requirements audit
 
-The requirements audit ([multiplane-overlay-requirements.md](multiplane-overlay-requirements.md)) found these
+The requirements audit found these
 points. They apply to every step:
 
 - Windows `LayerIndex` 0 is the top plane. Keep it separate from the hardware pipe number, the desktop role and
@@ -404,5 +404,4 @@ to S4. None of them is called by a DDI or admits hardware. They are ported onto 
 - The linear and NV12 surface layout and its locked write (`dcn_surface_layout.c`, `dcn_surface_write.c`).
 - DML201 runs for two planes, grouped requestors and mixed NV12 and RGB (`dml201_group_test.c`,
   `dml201_mpo_test.c`, `dml201_nv12_test.c`).
-- A bounded lab latch probe for the update lock (`dcn_latch_probe.c`) and the requirements matrix
-  (`multiplane-overlay-requirements.md`).
+- A bounded lab latch probe for the update lock (`dcn_latch_probe.c`) and the requirements matrix.

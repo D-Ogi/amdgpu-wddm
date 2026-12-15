@@ -3,7 +3,7 @@
 `bc250-stage.efi` is a standalone, OS-agnostic UEFI application for the BC-250. It prepares the board (8C/16T CPU
 unlock, IOMMU, ACPI repair, pre-OS TPM 2.0, and Secure Boot verification) and then chainloads the configured boot
 loader (Windows Boot Manager, Linux `systemd-boot`, `GRUB`, `shim`, or any EFI stub). It requires no Windows driver or
-Control App to run at full capability. [The design page](../../../docs/archive/design/efi-resident-stage.md) gives the
+Control App to run at full capability. [The design page](../../../docs/design/efi-resident-stage.md) gives the
 modules, the modes and the open questions. [The core unlock page](../../../docs/archive/design/efi-core-unlock.md) gives the
 decision table of the first module.
 
@@ -42,7 +42,7 @@ image alone. The Secure Boot tests read two signed images of the Windows install
 | `sb.mode=enforce` | no | do not start an image that the databases do not allow. A defect in `db.esl` or `dbx.esl` refuses each image |
 | `sb.windows=1` | no | with `sb.mode=enforce`: Windows reads Secure Boot as on, with the four databases of the kit |
 | `sb.windows=off` | no | on a firmware that has Secure Boot on: Windows reads Secure Boot as off for this start. The module does not check in that start |
-| `flash=read` | no job | the flash module reads the firmware image of the board and writes it beside the stage image ([the flash page](../../docs/design/p6-flash.md)) |
+| `flash=read` | no job | the flash module reads the firmware image of the board and writes it beside the stage image |
 | `flash=test` | no job | the flash module runs the write test on the sector of `flash.sector=` and on the next sector. It calls `Open`, `Read`, `Erase`, `Write`, `EraseWrite` and `Close`, with a read after each call that can change a sector. Both sectors must be free, and they are `FF` again at the end |
 | `flash.sector=<hex>` | none | with `flash=test`: the image offset of one sector of 4096 bytes. Without it, and for a sector that is not free, the job writes nothing |
 | `flash.reset=1` | 0 | with a flash job: the stage restarts the board after the job, and Windows does not start in this boot |
@@ -136,7 +136,7 @@ step 3.
    count of the next start.
 
 CAUTION: Do not use hibernation while the entry is installed. A resume of a session that was saved with a different
-processor count is not measured (`docs/design/efi-core-unlock.md`, "Hibernation and Fast Startup").
+processor count is not measured (`docs/archive/design/efi-core-unlock.md`, "Hibernation and Fast Startup").
 
 To change an option, remove the entry and create it again with the new options.
 
