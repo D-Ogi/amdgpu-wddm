@@ -109,6 +109,8 @@ try {
  # doclint reads the words of a document and not its paths: the archive move of 47d8f3198 left the old paths in
  # code, and the unit test step of the control application stopped at a file that was not there. The planted
  # controls are in test_archived_doc_paths.py (quality-controls). It reads the file list of git: no inputs.
+ # Its deadline is 600 s in gate-inputs.json: 7.5 s alone and 15.5 s in one quick Full of 2026-12-15, but 143 s
+ # in another of that night under the load of other lanes, 79 per cent of the default 180 s. 600 s is 4.2x that run.
  Check 'archived-doc-paths' { & python "$repo\tools\quality\archived_doc_paths.py" --root $repo --out "$Out\archived-doc-paths" }
  # Status maps and release tool controls run in Full (required by build-release.ps1), not KmdPackage.
  Check 'status-map' { & python "$repo\tools\quality\kmd_status_profile.py" --repo $repo --profile $Profile --kits $Kits --out "$Out\status-map"; if($LASTEXITCODE -eq 0){ & python -m unittest discover -s "$repo\tools\docs" -p 'test_*.py' } }

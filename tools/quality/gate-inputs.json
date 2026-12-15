@@ -1999,6 +1999,9 @@
     "facts": {
       "timeout": 600
     },
+    "archived-doc-paths": {
+      "timeout": 600
+    },
     "flip-state-controls": {
       "timeout": 600
     },
