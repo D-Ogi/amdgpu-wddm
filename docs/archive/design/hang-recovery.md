@@ -677,7 +677,7 @@ Five properties hold by construction:
 
 ## Stage 2
 
-Stage 2 is the KIQ queue reset of [queue-reset.md](queue-reset.md). It runs after a stage-1 kill loop that did not
+Stage 2 is the KIQ queue reset of [queue-reset.md](../../design/queue-reset.md). It runs after a stage-1 kill loop that did not
 drain. It does not bring the KIQ up again and it does not reset the GPU, so M44, M53 and M55 do not apply to it
 (queue-reset.md section 3). Node 2 takes it in both flavours since M959: three of three compute hangs that
 stage 1 could not drain ended in a reported engine reset. Node 0 takes it in both flavours since tester.38
