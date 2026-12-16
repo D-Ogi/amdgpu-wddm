@@ -44,7 +44,7 @@ Sony or Microsoft.
 <p align="center"><img src="docs/media/hlk-status-25h2.png" width="860" alt="Windows 11 25H2 HLK attestation progress across driver areas"></p>
 
 - `PASS`: suites passed on the `tester.39` release series (`cks` and `testsign` routes).
-- `DEV`: suites verified on development branches with zero driver errors, awaiting the next release.
+- `DEV`: suites that passed on development bytes with zero driver errors. They count when they pass again on release bytes.
 - `FL`: open failures.
 - `LFT`: remaining suites (not run plus deferred).
 - `TOT`: selected suites in the Windows 11 25H2 (build `26200`) HLK playlist.
