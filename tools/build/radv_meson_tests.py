@@ -92,11 +92,20 @@ def judge(selected, programs, ninja_exit, results, missing_libs=()):
     not build), None (no program to build: a script). ninja_exit: the exit code of ninja over the selected targets.
     results: name -> the meson result of this run. missing_libs: the RADV shared libraries that did not build.
 
-    The rule of the batch gate scripts before BD-567: a test whose program did not build is left out, and the tests
-    that ran decide."""
-    failures = [f'the RADV library {lib} did not build' for lib in missing_libs]
+    The rule (BD-567): every selected test builds, runs and passes. The batch gate scripts before BD-567 left out a
+    test whose program did not build, and the tests that ran decided: 6 programs did not build for three batches,
+    and every gate passed. A failed ninja run fails the gate also when every program file exists, because an
+    earlier build can leave a program file. An empty selection fails: a gate that runs no test proves nothing."""
+    if not selected:
+        return ['no test is selected']
+    failures = []
+    if ninja_exit != 0:
+        failures.append(f'ninja exit {ninja_exit}: a selected program or a RADV library did not build '
+                        '(a program file can be left from an earlier build)')
+    failures += [f'the RADV library {lib} did not build' for lib in missing_libs]
     for name in selected:
         if programs.get(name) is False:
+            failures.append(f'{name}: the program did not build')
             continue
         result = results.get(name)
         if result is None:
