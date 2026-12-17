@@ -6727,47 +6727,84 @@ int main() {
                   "BD-500 26c: legacy RANGED (ATOMIC_COPY, BEGIN_ONLY, END_ONLY, NONE) emits enhanced global barrier "
                   "SYNC_ALL/ACCESS_COMMON on Copy lists");
 
-            // RANGED|ALIASING and legacy TYPE_ALIASING (with resource, NULL, or BEGIN_ONLY) emit an enhanced
-            // global barrier SYNC_ALL/ACCESS_COMMON so committed resources are not dropped and placed textures
-            // receive full cache invalidation (direct + deferred replay).
+            // BD-574: RANGED|ALIASING and legacy TYPE_ALIASING (with resource, NULL, or BEGIN_ONLY/END_ONLY) stay
+            // batched in legacy ResourceBarrier as D3D12_RESOURCE_BARRIER_TYPE_ALIASING without escalating to
+            // enhanced GLOBAL SYNC_ALL/HOST_BIT (direct + deferred replay).
             {
-                const D3D12DDIARG_RESOURCE_BARRIER_0022 cases[3] = {
-                    make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING |
-                                               D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY),
-                    [&]() {
-                        D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
-                        b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING;
-                        b.Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
-                        b.Ranged.hResource.pDrvPrivate = &o.texture;
-                        return b;
-                    }(),
-                    [&]() {
-                        D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
-                        b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING;
-                        b.Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
-                        return b;
-                    }(),
+                struct AliasCase {
+                    D3D12DDIARG_RESOURCE_BARRIER_0022 barrier;
+                    const char* expected_prefix;
+                };
+                const AliasCase cases[3] = {
+                    {make_ranged(&o.buffer, D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING |
+                                                D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY),
+                     "ResourceBarrier(1,1,1,0,"},
+                    {[&]() {
+                         D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
+                         b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING;
+                         b.Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
+                         b.Ranged.hResource.pDrvPrivate = &o.texture;
+                         return b;
+                     }(),
+                     "ResourceBarrier(1,1,0,0,"},
+                    {[&]() {
+                         D3D12DDIARG_RESOURCE_BARRIER_0022 b{};
+                         b.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING;
+                         b.Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
+                         return b;
+                     }(),
+                     "ResourceBarrier(1,1,0,0,0,)"},
                 };
                 bool alias_ok = true;
-                for (const auto& alias : cases) {
+                for (const auto& tc : cases) {
                     std::string logs[2];
                     for (int mode = 0; mode < 2; ++mode) {
                         if (mode == 1 && !f.on()) alias_ok = false;
                         ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
                         f.reset(l);
-                        g_list.pfnResourceBarrier(l.h, 1, &alias);
+                        g_list.pfnResourceBarrier(l.h, 1, &tc.barrier);
                         f.close(l);
                         const std::vector<std::string> lines = lines_of(l.engine.log);
-                        alias_ok = alias_ok && lines.size() == 3 && lines[1] == "Barrier(1,0,1,1,1,0,0,)" &&
-                                   l.engine.barrier_calls.load() == 1 && l.engine.refs.load() == 1;
+                        alias_ok = alias_ok && lines.size() == 3 && starts(lines[1], tc.expected_prefix) &&
+                                   l.engine.barrier_calls.load() == 0 && l.engine.refs.load() == 1;
                         logs[mode] = l.engine.log;
                         if (mode == 1 && !f.off()) alias_ok = false;
                     }
                     alias_ok = alias_ok && logs[0] == logs[1];
                 }
                 check(alias_ok,
-                      "BD-500 26c: legacy RANGED|ALIASING and TYPE_ALIASING emit enhanced global barrier "
-                      "SYNC_ALL/ACCESS_COMMON (direct and deferred replay)");
+                      "BD-574 26c: legacy RANGED|ALIASING and TYPE_ALIASING emit legacy ALIASING ResourceBarrier "
+                      "without enhanced Barrier escalation (direct and deferred replay)");
+
+                // Verify ALIASING and RANGED|ALIASING stay batched with adjacent TRANSITION and UAV barriers in
+                // one ResourceBarrier(4,...) call (zero enhanced Barrier splits).
+                D3D12DDIARG_RESOURCE_BARRIER_0022 uav{};
+                uav.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_UAV;
+                uav.UAV.hResource.pDrvPrivate = &o.buffer;
+                const D3D12DDIARG_RESOURCE_BARRIER_0022 batched[4] = {
+                    make_transition(&o.buffer, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_SOURCE),
+                    cases[1].barrier,
+                    cases[0].barrier,
+                    uav,
+                };
+                bool batch_ok = true;
+                std::string batch_logs[2];
+                for (int mode = 0; mode < 2; ++mode) {
+                    if (mode == 1 && !f.on()) batch_ok = false;
+                    ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                    f.reset(l);
+                    g_list.pfnResourceBarrier(l.h, 4, batched);
+                    f.close(l);
+                    const std::vector<std::string> lines = lines_of(l.engine.log);
+                    batch_ok = batch_ok && lines.size() == 3 && starts(lines[1], "ResourceBarrier(4,0,0,") &&
+                               l.engine.barrier_calls.load() == 0 && l.engine.refs.load() == 1;
+                    batch_logs[mode] = l.engine.log;
+                    if (mode == 1 && !f.off()) batch_ok = false;
+                }
+                batch_ok = batch_ok && batch_logs[0] == batch_logs[1];
+                check(batch_ok,
+                      "BD-574 26c: TRANSITION + TYPE_ALIASING + RANGED|ALIASING + UAV stay batched in one "
+                      "ResourceBarrier(4,...) call (direct and deferred replay)");
             }
 
             // Interleaved legacy transitions and non-aliasing RANGED barriers preserve exact call order (direct + replay).

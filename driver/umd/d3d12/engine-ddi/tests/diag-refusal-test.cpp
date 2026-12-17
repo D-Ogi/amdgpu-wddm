@@ -438,7 +438,8 @@ int main() {
               "ResourceBarrier logs first-loop refusal");
 
         D3D12DDIARG_RESOURCE_BARRIER_0022 b2[2]{};
-        b2[0].Type = D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING;
+        b2[0].Type = D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED;
+        b2[0].Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ATOMIC_COPY;
         b2[1].Type = static_cast<D3D12DDI_RESOURCE_BARRIER_TYPE>(99);
         b2[1].Flags = D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY;
         graphics_table.pfnResourceBarrier(hdirect, 2, b2);

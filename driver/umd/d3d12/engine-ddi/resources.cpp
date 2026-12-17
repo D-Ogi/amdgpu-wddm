@@ -4051,9 +4051,10 @@ constexpr D3D12_BARRIER_ACCESS sanitize_xa_barrier_access(D3D12_BARRIER_ACCESS a
 }
 
 // Translates one legacy DDI barrier. Returns false on invalid arguments (caller reports E_INVALIDARG).
-// Sets is_ranged_global for an ALIASING or RANGED barrier (emitted as an enhanced global barrier so committed
-// resources, placed textures, split BEGIN_ONLY/END_ONLY barriers, and Copy-queue barriers are always honored).
-// Sets skip for a no-op cross-adapter emulation transition.
+// Routes D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING and RANGED with FLAG_0022_ALIASING to batched legacy
+// D3D12_RESOURCE_BARRIER_TYPE_ALIASING (BD-574). Sets is_ranged_global for non-aliasing RANGED barriers
+// (ATOMIC_COPY or plain ranged, across BEGIN_ONLY/END_ONLY/NONE, BD-500). Sets skip for a no-op cross-adapter
+// emulation transition.
 bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_BARRIER_0022& b,
                               D3D12_RESOURCE_BARRIER& a, bool& skip, bool& is_ranged_global,
                               const char** why = nullptr) noexcept {
@@ -4089,16 +4090,22 @@ bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_B
         return (!b.UAV.hResource.pDrvPrivate || a.UAV.pResource != nullptr) ? true : fail("uav invalid resource");
     case D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING:
     case D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED: {
-        // Both D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING and D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED (with or without
-        // FLAG_0022_ALIASING / FLAG_0022_ATOMIC_COPY) carry a single resource handle or NULL. Routing them through a
-        // legacy aliasing barrier with pResourceAfter = r causes vkd3d-proton to drop the barrier on committed
-        // resources and omit dst cache invalidation on placed textures, and BEGIN_ONLY would skip the memory barrier.
-        // Emit an enhanced D3D12_GLOBAL_BARRIER (SYNC_ALL, ACCESS_COMMON) on all queue types (Direct, Compute, Copy)
-        // so ordering, cache flushes/invalidations, deferred clear flushes, copy tracking, and linear staging updates
-        // are always honored.
+        // RANGED with the aliasing flag, or the legacy aliasing type: translate to a batched
+        // D3D12_RESOURCE_BARRIER_TYPE_ALIASING (preserving BEGIN_ONLY/END_ONLY Flags) so aliasing stays
+        // batched with adjacent transitions and UAV barriers without escalating to enhanced GLOBAL
+        // SYNC_ALL/ACCESS_COMMON (which triggers HOST_BIT in RADV, BD-574). Non-aliasing RANGED barriers
+        // (ATOMIC_COPY or plain ranged, across BEGIN_ONLY/END_ONLY/NONE) stay routed to enhanced
+        // D3D12_GLOBAL_BARRIER(SYNC_ALL, ACCESS_COMMON) so BD-500 remains intact.
         ID3D12Resource* r = b.Ranged.hResource.pDrvPrivate ? engine_resource(l, b.Ranged.hResource) : nullptr;
         if (b.Ranged.hResource.pDrvPrivate && !r) return fail("ranged/aliasing invalid resource");
-        is_ranged_global = true;
+        if (b.Type == D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING ||
+            (b.Flags & D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING)) {
+            a.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+            a.Aliasing.pResourceBefore = nullptr;
+            a.Aliasing.pResourceAfter = r;
+        } else {
+            is_ranged_global = true;
+        }
         return true;
     }
     default:
