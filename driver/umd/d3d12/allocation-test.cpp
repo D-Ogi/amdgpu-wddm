@@ -5,6 +5,8 @@
 #include <cstring>
 static unsigned allocations,frees;
 static bool failAllocation,failFree,byOwner,retired;
+static unsigned expectedOwnerFlags=unsigned(D3D12DDI_DEALLOCATE_FLAGS_0022_ASSUME_NOT_IN_USE)|
+    unsigned(D3D12DDI_DEALLOCATE_FLAGS_0022_SYNCHRONOUS_DESTROY);
 static D3D12DDI_HRTDEVICE seen{};
 static HANDLE resource=reinterpret_cast<HANDLE>(UINT_PTR(77));
 static HRESULT APIENTRY allocate(D3D12DDI_HRTDEVICE device,D3D12DDICB_ALLOCATE_0022* a) {
@@ -18,10 +20,9 @@ static HRESULT APIENTRY allocate(D3D12DDI_HRTDEVICE device,D3D12DDICB_ALLOCATE_0
 static HRESULT APIENTRY deallocate(D3D12DDI_HRTDEVICE device,const D3D12DDICB_DEALLOCATE_0022* a) {
     ++frees;seen=device;
     if(byOwner){
-        // The owner form: the runtime resource, no handle, the resident object's two flags.
+        // The owner form: the runtime resource, no handle, and the expected deallocate flags.
         assert(a->hResource==resource && !a->NumAllocations && !a->HandleList);
-        assert(unsigned(a->Flags)==(unsigned(D3D12DDI_DEALLOCATE_FLAGS_0022_ASSUME_NOT_IN_USE)|
-            unsigned(D3D12DDI_DEALLOCATE_FLAGS_0022_SYNCHRONOUS_DESTROY)));
+        assert(unsigned(a->Flags)==expectedOwnerFlags);
         return failFree?E_FAIL:S_OK;
     }
     assert(a->NumAllocations==1 && *a->HandleList>=100);
@@ -63,6 +64,40 @@ int main() {
         // The handle form with the proof carries both flags; without it, none (checked above).
         retired=true;assert(expired.close(ReleaseForm::Handle,Retirement::Retired)==S_OK && !expired.handle() && frees==count+1);
         retired=false;
+        // d3cc07b7: adopted (opened) allocations retain rt_owner and call pfnDeallocateCb on ReleaseForm::Owner
+        // (Retired -> flags 3, Unknown -> flags 0, NotInUse -> refused, null rt_owner -> HandleList fallback),
+        // while ReleaseForm::Handle forgets the borrowed handle without calling pfnDeallocateCb.
+        native12::RuntimeAllocation adopted(device,cb);
+        assert(adopted.adopt(0,resource)==E_INVALIDARG && !adopted.handle());
+        assert(adopted.adopt(201,resource)==S_OK && adopted.handle()==201 && adopted.owner_known());
+        assert(adopted.adopt(202,resource)==E_UNEXPECTED);
+        byOwner=true;expectedOwnerFlags=3u;count=frees;
+        assert(adopted.close(ReleaseForm::Owner,Retirement::NotInUse)==E_UNEXPECTED && adopted.handle()==201 && frees==count);
+        failFree=true;
+        assert(adopted.close(ReleaseForm::Owner,Retirement::Retired)==E_FAIL && adopted.handle()==201 && adopted.owner_known() && frees==count+1);
+        failFree=false;
+        assert(adopted.close(ReleaseForm::Owner,Retirement::Retired)==S_OK && !adopted.handle() && !adopted.owner_known() && frees==count+2);
+        // Adopted owner close with Retirement::Unknown uses flags NONE.
+        native12::RuntimeAllocation adopted_unproved(device,cb);
+        assert(adopted_unproved.adopt(202,resource)==S_OK && adopted_unproved.owner_known());
+        expectedOwnerFlags=0u;count=frees;
+        assert(adopted_unproved.close(ReleaseForm::Owner,Retirement::Unknown)==S_OK && !adopted_unproved.handle() && frees==count+1);
+        expectedOwnerFlags=3u;byOwner=false;
+        // Defensive fallback when rt_owner is null: ReleaseForm::Owner uses HandleList with the requested flags.
+        native12::RuntimeAllocation adopted_null_rt(device,cb);
+        assert(adopted_null_rt.adopt(203,nullptr)==S_OK && !adopted_null_rt.owner_known());
+        retired=true;count=frees;
+        assert(adopted_null_rt.close(ReleaseForm::Owner,Retirement::Retired)==S_OK && !adopted_null_rt.handle() && frees==count+1);
+        retired=false;
+        native12::RuntimeAllocation adopted_null_rt_unproved(device,cb);
+        assert(adopted_null_rt_unproved.adopt(204,nullptr)==S_OK);
+        count=frees;
+        assert(adopted_null_rt_unproved.close(ReleaseForm::Owner,Retirement::Unknown)==S_OK && !adopted_null_rt_unproved.handle() && frees==count+1);
+        // Failed-open rollback / DestroyDevice teardown: ReleaseForm::Handle forgets without calling pfnDeallocateCb.
+        native12::RuntimeAllocation adopted_forget(device,cb);
+        assert(adopted_forget.adopt(205,resource)==S_OK && adopted_forget.owner_known());
+        count=frees;
+        assert(adopted_forget.close(ReleaseForm::Handle,Retirement::Retired)==S_OK && !adopted_forget.handle() && !adopted_forget.owner_known() && frees==count);
     }
     cb.pfnDeallocateCb=nullptr;native12::RuntimeAllocation bad(device,cb);count=allocations;
     assert(bad.open(args)==E_INVALIDARG && allocations==count);

@@ -246,12 +246,10 @@ struct MemoryRequest {
 struct AdoptRequest {
     uint32_t size;                              // sizeof(AdoptRequest)
     uint32_t flags;                             // MemoryRequestFlags
-    // The runtime owner as the open DDI supplied it: the fourth argument of pfnOpenHeapAndResource. It names the
-    // resource, not an allocation to release, so the shell deliberately keeps no owner for it: the record's
-    // authority stays 0 and RuntimeAllocation::adopt names no resource, which is what makes the owner release form
-    // impossible for a borrowed allocation. The field is here because the request carries the whole shape of the
-    // open for the shell's refusal lines and traces, not because anything is recorded from it. The sentence this
-    // replaces said "the shell records it", which it never did (BD-075 review, 2026-10-06).
+    // The runtime owner as the open DDI supplied it: the fourth argument of pfnOpenHeapAndResource. The shell
+    // records it on the adopted allocation so pfnDestroyHeapAndResource can call pfnDeallocateCb with it
+    // (d3cc07b7, ResourceHeaps.md "DestroyHeap"), while failed-open rollbacks and device teardown forget the
+    // handle without calling pfnDeallocateCb.
     D3D12DDI_HRTRESOURCE rt_owner;
     D3DKMT_HANDLE allocation;                   // pOpenAllocationInfo[0].hAllocation; never ours to destroy
     uint32_t memory_type_bits;                  // the image's memoryTypeBits, or 0 for a buffer (above)
@@ -778,6 +776,14 @@ HRESULT present_allocation(DeviceContext* context, D3D12DDI_HRESOURCE resource,
 // device at stage 4 (BD-075 review, 2026-10-06).
 HRESULT present_destination_allocation(DeviceContext* context, D3D12DDI_HRESOURCE resource,
                                        D3DKMT_HANDLE* allocation) noexcept;
+// Owner scope target for pfnDestroyHeapAndResource (d3cc07b7): resolves the allocation handle and shell cookie
+// for either a created linear surface (Committed + linear) or an adopted opened heap/resource (Backing::adopted).
+// Inspects both heap and resource handles so heap-only opens (OpenExistingHeapFromAddress) and placed resources
+// on adopted heaps authorize the exact shell record (by cookie) on the destroy call that releases the backing.
+// Returns S_OK when an owner-scoped allocation is resolved, S_FALSE when neither handle names one, and
+// E_INVALIDARG when context or an output pointer is null.
+HRESULT destroy_owner_allocation(DeviceContext* context, D3D12DDI_HHEAP heap, D3D12DDI_HRESOURCE resource,
+                                 D3DKMT_HANDLE* allocation, void** cookie) noexcept;
 // BD-133: the Present source that present_allocation refuses - an ordinary texture of this device, which is what
 // a D3D9On12 back buffer is. The DDI "copies content from source allocations to a primary surface"
 // (ref\ddi-display\d3d12umddi.md:14693) and the runtime hands pfnPresent a command list that it closes and

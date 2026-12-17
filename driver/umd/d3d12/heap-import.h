@@ -52,7 +52,7 @@ enum class FreeStage : uint32_t { Done,Request,Record,VulkanFree,Unmap,Deallocat
 struct FreeReport {
     FreeStage stage{};
     bool surface{};
-    bool adopted{};                             // an opened shared surface: borrowed, so no deallocate callback
+    bool adopted{};                             // an opened shared surface or heap (pfnOpenHeapAndResource)
     bool driver_surface{};                      // BD-133: a linear surface of ours with no runtime resource
     bool owner_expired{};                       // a linear primary outside its resource's own DDI
     // The import this free() named, for the trace that has to meet the kernel's paging journal by address
@@ -154,8 +154,11 @@ class RuntimeHeapImports final {
     // Per thread: its caller reads a report right after the call that wrote it, on the same thread.
     inline static thread_local ImportReport report_{};
     inline static thread_local FreeReport free_report_{};
-    // The owner scope of the calling thread: the imports whose resource DDI runs on it, if any.
+    // The owner scope of the calling thread: the imports whose resource DDI runs on it, if any, and the
+    // destroy target (allocation handle and optional shell cookie) for pfnDestroyHeapAndResource.
     inline static thread_local const RuntimeHeapImports* scope_owner_{};
+    inline static thread_local D3DKMT_HANDLE scope_destroyed_{};
+    inline static thread_local const void* scope_destroyed_cookie_{};
     D3D12DDI_HRTDEVICE runtime_{};
     D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 callbacks_{};
     D3DDDI_DEVICECALLBACKS kernel_{};
@@ -368,23 +371,24 @@ public:
     uint64_t hold_forgotten() const noexcept {return hold_forgotten_.load();}
     uint64_t hold_failures() const noexcept {return hold_failures_.load();}
     HRESULT allocate(const engine_ddi::MemoryRequest*,engine_ddi::ImportedMemory*) noexcept;
-    // BD-075: the open half. The allocation already exists, so this call makes no allocate callback: it maps
-    // the handle the runtime opened, makes it resident, waits for the address, checks the alignment and imports
-    // it into the engine's VkDevice, exactly as allocate() does after its callback. The record it leaves is
-    // borrowed: free() releases the import and the mapping and makes no deallocate callback, because the runtime
-    // destroys the allocation itself when the opened resource goes.
+    // BD-075 / d3cc07b7: the open half. The allocation already exists, so this call makes no allocate callback:
+    // it maps the handle the runtime opened, makes it resident, waits for the address, checks the alignment and
+    // imports it into the engine's VkDevice, exactly as allocate() does after its callback. The record keeps
+    // request->rt_owner so free() inside pfnDestroyHeapAndResource calls pfnDeallocateCb with that HRTRESOURCE,
+    // while failed-open rollbacks and device teardown forget the handle without calling pfnDeallocateCb.
     HRESULT adopt(const engine_ddi::AdoptRequest*,engine_ddi::ImportedMemory*) noexcept;
     const ImportReport& last_report() const noexcept {return report_;}
     const FreeReport& last_free_report() const noexcept {return free_report_;}
-    HRESULT free(const engine_ddi::ImportedMemory*) noexcept;
-    // The owner scope: the span of one pfnCreateHeapAndResource or pfnDestroyHeapAndResource, on the
-    // thread that runs it. Only inside it, and on that thread, may a linear primary be released, by its
-    // runtime resource: one created in this span, or the one the span destroys (its allocation handle,
-    // 0 for any other resource). Leaving the span takes the authority from every record it gave one,
-    // whatever happened inside. Spans of different threads run at once, as their DDIs do (resource
-    // creation is free-threaded). Spans do not nest on one thread: a second begin while one is open
-    // there is refused (false) and changes nothing, and only the caller whose begin was admitted may end.
-    bool begin_owner_scope(D3DKMT_HANDLE destroyed) noexcept;
+    HRESULT free(const engine_ddi::ImportedMemory*,bool proved=true) noexcept;
+    // The owner scope: the span of one pfnCreateHeapAndResource, pfnOpenHeapAndResource or
+    // pfnDestroyHeapAndResource, on the thread that runs it. Only inside it, and on that thread, may a linear
+    // primary or an adopted opened heap/resource be released by its runtime resource: one created in this span,
+    // or the one the span destroys (its allocation handle and optional shell cookie, 0/null for any other
+    // resource). Leaving the span takes the authority from every record it gave one, whatever happened inside.
+    // Spans of different threads run at once, as their DDIs do (resource creation and destruction are
+    // free-threaded). Spans do not nest on one thread: a second begin while one is open there is refused
+    // (false) and changes nothing, and only the caller whose begin was admitted may end.
+    bool begin_owner_scope(D3DKMT_HANDLE destroyed,const void* cookie=nullptr) noexcept;
     void end_owner_scope() noexcept;
     // Only these two operations are provided for RADV's borrowed allocation map.
     bool owns_allocation(D3DKMT_HANDLE) const noexcept;
@@ -405,8 +409,8 @@ class OwnerScope final {
     RuntimeHeapImports* imports_{};
     bool entered_{};
 public:
-    OwnerScope(RuntimeHeapImports* imports,D3DKMT_HANDLE destroyed) noexcept:imports_(imports) {
-        entered_=imports_ && imports_->begin_owner_scope(destroyed);
+    OwnerScope(RuntimeHeapImports* imports,D3DKMT_HANDLE destroyed,const void* cookie=nullptr) noexcept:imports_(imports) {
+        entered_=imports_ && imports_->begin_owner_scope(destroyed,cookie);
     }
     ~OwnerScope() noexcept {if(entered_)imports_->end_owner_scope();}
     OwnerScope(const OwnerScope&)=delete;
@@ -422,8 +426,14 @@ template<class Engine> HRESULT create_in_owner_scope(RuntimeHeapImports* imports
     return engine();
 }
 template<class Engine> HRESULT destroy_in_owner_scope(RuntimeHeapImports* imports,D3DKMT_HANDLE primary,
+                                                      const void* cookie,Engine&& engine) noexcept {
+    OwnerScope scope(imports,primary,cookie);
+    if(scope.refused())return E_UNEXPECTED;
+    engine();return S_OK;
+}
+template<class Engine> HRESULT destroy_in_owner_scope(RuntimeHeapImports* imports,D3DKMT_HANDLE primary,
                                                       Engine&& engine) noexcept {
-    OwnerScope scope(imports,primary);
+    OwnerScope scope(imports,primary,nullptr);
     if(scope.refused())return E_UNEXPECTED;
     engine();return S_OK;
 }

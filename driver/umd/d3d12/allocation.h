@@ -29,9 +29,10 @@ class RuntimeAllocation final {
     D3DKMT_HANDLE allocation_{};
     HANDLE resource_{};                         // the runtime owner the allocation was created with
     D3DGPU_VIRTUAL_ADDRESS address_{};
-    // BD-075: the allocation came from the runtime already made (pfnOpenHeapAndResource), so no allocate
-    // callback created it and no deallocate callback may destroy it. The runtime destroys it itself when the
-    // open's resource goes.
+    // BD-075 / d3cc07b7: the allocation came from the runtime already opened (pfnOpenHeapAndResource), so no
+    // allocate callback created it. Per DirectX-Specs ResourceHeaps.md ("DestroyHeap"), pfnDestroyHeapAndResource
+    // still calls pfnDeallocateCb with the resource's HRTRESOURCE (ReleaseForm::Owner); failed-open rollbacks and
+    // device teardown forget it without calling pfnDeallocateCb (ReleaseForm::Handle).
     bool borrowed_{};
     // What the allocate callback left in the two fields that this driver sends as zero: the information flags of
     // the allocation and the reserved hKMResource. Kept as numbers for a diagnostic line (heap-import.cpp,
@@ -77,33 +78,36 @@ public:
         returned_flags_=static_cast<unsigned>(info.Flags);returned_resource_=args.hKMResource;
         return S_OK;
     }
-    // BD-075: adopts an allocation the runtime opened for this device. There is no callback and nothing to
-    // release later; the record exists so that the mapping and the Vulkan import have the same owner as a
-    // created allocation's. A borrowed allocation never names a runtime resource as its release owner.
-    HRESULT adopt(D3DKMT_HANDLE allocation) noexcept {
+    // BD-075 / d3cc07b7: adopts an allocation the runtime opened for this device, keeping its HRTRESOURCE so
+    // pfnDestroyHeapAndResource can release the kernel DXGRESOURCE/DXGALLOCATION via pfnDeallocateCb.
+    HRESULT adopt(D3DKMT_HANDLE allocation,HANDLE rt_resource=nullptr) noexcept {
         if(allocation_) return E_UNEXPECTED;
         if(!allocation) return E_INVALIDARG;
-        allocation_=allocation;address_=0;resource_=nullptr;borrowed_=true;
+        allocation_=allocation;address_=0;resource_=rt_resource;borrowed_=true;
         return S_OK;
     }
     HRESULT close(ReleaseForm form=ReleaseForm::Handle,Retirement retirement=Retirement::Unknown) noexcept {
         if(!allocation_) return S_OK;
-        // A borrowed allocation is forgotten, not deallocated: this driver never created it. The owner form
-        // would name a runtime resource for a destruction that is not ours to ask for, so it is refused
-        // rather than silently turned into the handle form.
-        if(borrowed_){
-            if(form==ReleaseForm::Owner) return E_UNEXPECTED;
+        // A borrowed allocation is forgotten without pfnDeallocateCb on failed-open rollback and device teardown
+        // (ReleaseForm::Handle). Inside pfnDestroyHeapAndResource (ReleaseForm::Owner) it calls pfnDeallocateCb
+        // with its HRTRESOURCE (or HandleList fallback if rt_owner was null), with ASSUME_NOT_IN_USE|SYNCHRONOUS_DESTROY
+        // when retired or NONE when retirement is unknown.
+        if(borrowed_ && form==ReleaseForm::Handle){
             allocation_=0;address_=0;resource_=nullptr;
             return S_OK;
         }
         if(!deallocate_) return E_UNEXPECTED;
         const bool by_resource=form==ReleaseForm::Owner;
-        if(by_resource && (!resource_ || retirement!=Retirement::Retired)) return E_UNEXPECTED;
+        if(borrowed_){
+            if(retirement==Retirement::NotInUse) return E_UNEXPECTED;
+        } else {
+            if(by_resource && (!resource_ || retirement!=Retirement::Retired)) return E_UNEXPECTED;
+        }
         static_assert(D3D12DDI_DEALLOCATE_FLAGS_0022_ASSUME_NOT_IN_USE==0x1,
                       "d3d12umddi.h: ASSUME_NOT_IN_USE is the AssumeNotInUse bit of D3DDDICB_DESTROYALLOCATION2FLAGS");
         D3D12DDICB_DEALLOCATE_0022 args{};
-        if(by_resource)args.hResource=resource_;
-        else {args.NumAllocations=1;args.HandleList=&allocation_;}  // this allocation only
+        if(by_resource && resource_)args.hResource=resource_;
+        else {args.NumAllocations=1;args.HandleList=&allocation_;}  // this allocation only (or defensive fallback)
         // A resident object's allocation (DirectX-Specs, ResourceHeaps.md, "Resident Object
         // Destruction Requirements"): not in use, destroyed before the call returns. Without the
         // caller's proof of retirement the flags stay NONE.

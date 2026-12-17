@@ -246,13 +246,14 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
  if(refuse_shareable_create)return refuse_shareable_status;
  a->pAllocationInfo->hAllocation=++next_allocation;return S_OK;
 }
-// D: by handle list, with the resident object's two flags. R: by the runtime resource, which has no other
-// form. O: by handle list with flags NONE, which is BD-201 R v2's release through the OS - the destruction
-// the video memory manager defers behind the work queued before the request.
+// D: by handle list, with the resident object's two flags. R: by the runtime resource with both flags (retired).
+// r: by the runtime resource with flags NONE (unproved). O: by handle list with flags NONE (BD-201 R v2).
+static void* expected_rt_owner=handle<void*>(2);
 static HRESULT APIENTRY deallocate_cb(D3D12DDI_HRTDEVICE,const D3D12DDICB_DEALLOCATE_0022* a){
  if(a->hResource){
-  assert(a->hResource==handle<void*>(2) && !a->NumAllocations && !a->HandleList && unsigned(a->Flags)==3u);
-  events+='R';return fail_deallocate?E_FAIL:S_OK;
+  assert(a->hResource==expected_rt_owner && !a->NumAllocations && !a->HandleList &&
+         (unsigned(a->Flags)==3u || !unsigned(a->Flags)));
+  events+=unsigned(a->Flags)?'R':'r';return fail_deallocate?E_FAIL:S_OK;
  }
  assert(a->NumAllocations==1 && a->HandleList && (unsigned(a->Flags)==3u || !unsigned(a->Flags)));
  events+=unsigned(a->Flags)?'D':'O';
@@ -1255,8 +1256,9 @@ int main(){
    driver_surface_request=false;target.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
    surface_format=D3DDDIFMT_A8R8G8B8;shared_dxgi=DXGI_FORMAT_B8G8R8A8_UNORM;
   }
-  // 4. The open path. The allocation exists, the runtime opened it for this device and destroys it itself:
-  // no allocate callback runs, and the record that holds the mapping and the import is borrowed.
+  // 4. The open path. The allocation exists, the runtime opened it for this device: no allocate callback runs,
+  // and destroying the opened resource inside pfnDestroyHeapAndResource calls pfnDeallocateCb with rt_owner
+  // (d3cc07b7, ResourceHeaps.md "DestroyHeap"). Failed-open rollbacks and DestroyDevice teardown do not.
   engine_ddi::AdoptRequest adopt{};adopt.size=sizeof(adopt);adopt.flags=shared_flags;
   adopt.rt_owner={handle<void*>(2)};adopt.byte_size=65536;adopt.alignment=128;adopt.memory_type_bits=1;
   {
@@ -1272,36 +1274,120 @@ int main(){
    // In the store like any other allocation, so the ICD's Lock2/Unlock2 reach this record and its own state
    // checks (owns_allocation). No view is ever placed beside the opened image.
    assert(owner.owns_allocation(borrowed.allocation) && !owner.borrow_backing(borrowed.allocation));
-   // The same handle adopted twice: two records, two imports, two independent releases. An application may call
-   // OpenSharedHandle twice on one device, and nothing promises that dxgkrnl answers with two handles. The store
-   // tells the two imports apart by the cookie each one carries, not by the handle.
+   // The same handle adopted twice with distinct rt_owners: two records, two imports, two independent releases.
+   // destroy_in_owner_scope identifies each record by its cookie so each destroy deallocates its own rt_owner.
    {
+    engine_ddi::AdoptRequest adopt2=adopt;adopt2.rt_owner={handle<void*>(3)};
     engine_ddi::ImportedMemory again{};events.clear();
-    // The stub's vkAllocateMemory answers with a handle derived from the allocation, so the two imports share
-    // their VkDeviceMemory value here; the cookie is the field that tells the two records apart, and it is the
-    // field free() now looks at.
-    assert(owner.adopt(&adopt,&again)==S_OK && events=="MZIE" && again.allocation==adopt.allocation &&
+    assert(owner.adopt(&adopt2,&again)==S_OK && events=="MZIE" && again.allocation==adopt.allocation &&
            again.cookie && again.cookie!=borrowed.cookie);
     assert(makes_resident==adopted_makes+2 && evictions==adopted_evicts+2);
     assert(owner.owns_allocation(again.allocation));
-    // Each import is released on its own, and neither release touches the other's record.
-    events.clear();assert(owner.free(&again)==S_OK && events=="VU");
+    // A scope naming borrowed's cookie does not authorize again's deallocate callback.
+    events.clear();
+    {OwnerScope wrong(&owner,borrowed.allocation,borrowed.cookie);
+     assert(owner.free(&again)==S_OK && events=="VU");}
     assert(owner.last_free_report().adopted && owner.last_free_report().stage==FreeStage::Done);
     assert(owner.free(&again)==E_INVALIDARG && owner.owns_allocation(borrowed.allocation));
+    // Re-adopt with distinct rt_owner and destroy inside its own cookie scope -> calls pfnDeallocateCb(rt_owner=3).
+    events.clear();assert(owner.adopt(&adopt2,&again)==S_OK && events=="MZIE");
+    expected_rt_owner=handle<void*>(3);events.clear();
+    assert(destroy_in_owner_scope(&owner,again.allocation,again.cookie,[&]() noexcept {
+     assert(owner.free(&again)==S_OK && events=="VUR");
+    })==S_OK);
+    expected_rt_owner=handle<void*>(2);
+    assert(owner.owns_allocation(borrowed.allocation));
    }
-   // The release returns the mapping and the import and makes no deallocate callback in either form. No Evict
-   // either ('E' is absent): the runtime destroys a borrowed allocation as soon as its destroy returns, so a
-   // callback naming that handle could evict an allocation dxgkrnl has since recycled.
+   // Destroying an adopted allocation inside its destroy owner scope calls pfnDeallocateCb with rt_owner
+   // and ASSUME_NOT_IN_USE | SYNCHRONOUS_DESTROY ('R'), releasing the kernel DXGRESOURCE/DXGALLOCATION
+   // before pfnDestroyHeapAndResource returns (d3cc07b7, ResourceHeaps.md).
    const unsigned evicted_before=evictions;
-   events.clear();assert(owner.free(&borrowed)==S_OK && events=="VU" && evictions==evicted_before);
+   events.clear();
+   assert(destroy_in_owner_scope(&owner,borrowed.allocation,borrowed.cookie,[&]() noexcept {
+    assert(owner.free(&borrowed)==S_OK && events=="VUR" && evictions==evicted_before);
+   })==S_OK);
    assert(owner.last_free_report().adopted && owner.last_free_report().surface &&
           owner.last_free_report().stage==FreeStage::Done && !owner.last_free_report().owner_expired);
    assert(!owner.owns_allocation(borrowed.allocation) && owner.free(&borrowed)==E_INVALIDARG);
+   // d3cc07b7: adopted allocation destroyed inside destroy_in_owner_scope with proved == false calls
+   // pfnDeallocateCb with hResource = rt_owner and flags NONE ('r'), releasing mapping to OS (no 'U', no 'E').
+   {
+    engine_ddi::AdoptRequest unp=adopt;unp.allocation=++next_allocation;
+    engine_ddi::ImportedMemory mem_unp{};events.clear();
+    assert(owner.adopt(&unp,&mem_unp)==S_OK && events=="MZIE");
+    events.clear();
+    assert(destroy_in_owner_scope(&owner,mem_unp.allocation,mem_unp.cookie,[&]() noexcept {
+     assert(owner.free(&mem_unp,false)==S_OK && events=="Vr");
+    })==S_OK);
+    assert(owner.last_free_report().adopted && owner.last_free_report().stage==FreeStage::Done &&
+           !owner.last_free_report().owner_expired);
+    assert(!owner.owns_allocation(mem_unp.allocation));
+   }
+   // Defensive fallback when rt_owner is null: destroy_in_owner_scope calls pfnDeallocateCb by HandleList.
+   {
+    engine_ddi::AdoptRequest null_rt=adopt;null_rt.rt_owner={};null_rt.allocation=++next_allocation;
+    engine_ddi::ImportedMemory mem_null{};events.clear();
+    assert(owner.adopt(&null_rt,&mem_null)==S_OK && events=="MZIE");
+    events.clear();
+    assert(destroy_in_owner_scope(&owner,mem_null.allocation,mem_null.cookie,[&]() noexcept {
+     assert(owner.free(&mem_null)==S_OK && events=="VUD");
+    })==S_OK);
+    assert(!owner.owns_allocation(mem_null.allocation));
+   }
+   // Failed-open rollback inside create_in_owner_scope (as when CreateHeapFromMemory/CreatePlacedResource1 fails
+   // after adopt_memory succeeds) must NOT call pfnDeallocateCb (zero double-free).
+   {
+    engine_ddi::AdoptRequest rollback=adopt;rollback.allocation=++next_allocation;
+    engine_ddi::ImportedMemory mem_rb{};events.clear();
+    assert(create_in_owner_scope(&owner,[&]() noexcept {
+     assert(owner.adopt(&rollback,&mem_rb)==S_OK && events=="MZIE");
+     events.clear();
+     assert(owner.free(&mem_rb)==S_OK && events=="VU");
+     return E_OUTOFMEMORY;
+    })==E_OUTOFMEMORY);
+    assert(!owner.owns_allocation(rollback.allocation));
+   }
+   // Placed resource + adopted heap refcount order (res-then-heap and heap-then-res): an earlier
+   // destroy_in_owner_scope that drops refs without freeing the backing does NOT revoke rt_owner; the
+   // final destroy_in_owner_scope that drops refs to 0 calls pfnDeallocateCb exactly once ('R').
+   for(int order=0;order<2;++order){
+    engine_ddi::AdoptRequest placed_heap=adopt;placed_heap.allocation=++next_allocation;
+    engine_ddi::ImportedMemory mem_ph{};events.clear();
+    assert(owner.adopt(&placed_heap,&mem_ph)==S_OK && events=="MZIE");
+    // First destroy call (placed resource in order 0, heap in order 1): refs remain > 0, no free().
+    events.clear();
+    assert(destroy_in_owner_scope(&owner,mem_ph.allocation,mem_ph.cookie,[&]() noexcept {})==S_OK);
+    assert(events.empty() && owner.owns_allocation(mem_ph.allocation));
+    // Second destroy call (heap in order 0, placed resource in order 1): refs reach 0, free() runs once.
+    events.clear();
+    assert(destroy_in_owner_scope(&owner,mem_ph.allocation,mem_ph.cookie,[&]() noexcept {
+     assert(owner.free(&mem_ph)==S_OK && events=="VUR");
+    })==S_OK);
+    assert(!owner.owns_allocation(mem_ph.allocation));
+   }
+   // DestroyDevice teardown (close_after_engine_retirement outside destroy_in_owner_scope) after a failed
+   // pfnDeallocateCb inside destroy_in_owner_scope forgets the borrowed record without calling pfnDeallocateCb again.
+   {
+    RuntimeHeapImports teardown(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),
+                                gipa,identity,ImportReleasePolicy::off());
+    assert(teardown.initialize()==S_OK);
+    engine_ddi::AdoptRequest td=adopt;td.allocation=++next_allocation;
+    engine_ddi::ImportedMemory mem_td{};events.clear();
+    assert(teardown.adopt(&td,&mem_td)==S_OK && events=="MZIE");
+    fail_deallocate=true;events.clear();
+    assert(destroy_in_owner_scope(&teardown,mem_td.allocation,mem_td.cookie,[&]() noexcept {
+     assert(teardown.free(&mem_td)==E_FAIL && events=="VUR");
+    })==S_OK);
+    fail_deallocate=false;
+    assert(teardown.owns_allocation(td.allocation));
+    events.clear();
+    assert(teardown.close_after_engine_retirement()==S_OK && events=="P");
+    assert(!teardown.owns_allocation(td.allocation) && teardown.discard_metadata()==0);
+   }
   }
   // BD-373, the open of a buffer in the ENGINE LAYOUT form: kMemoryDedicated|kMemoryShareable alone and no memory
   // types. The types and the alignment come from a probe buffer of the whole allocation, as allocate() takes them;
-  // the rest is the surface's open: no allocate callback, a borrowed record that is not a surface, and no
-  // deallocate and no Evict at the release.
+  // destroy inside its destroy owner scope calls pfnDeallocateCb with rt_owner ('R') and no Evict.
   {
    engine_ddi::AdoptRequest open=adopt;open.flags=shareable_flags;open.memory_type_bits=0;open.alignment=65536;
    open.allocation=++next_allocation;
@@ -1317,7 +1403,9 @@ int main(){
    assert(makes_resident==makes+1 && evictions==evicts+1);
    assert(owner.owns_allocation(borrowed.allocation) && !owner.borrow_backing(borrowed.allocation));
    const unsigned evicted_before=evictions;
-   events.clear();assert(owner.free(&borrowed)==S_OK && events=="VU" && evictions==evicted_before);
+   events.clear();
+   {OwnerScope destroy(&owner,borrowed.allocation,borrowed.cookie);
+    assert(owner.free(&borrowed)==S_OK && events=="VUR" && evictions==evicted_before);}
    assert(owner.last_free_report().adopted && !owner.last_free_report().surface &&
           owner.last_free_report().stage==FreeStage::Done && !owner.last_free_report().owner_expired);
    // An allocation smaller than a buffer of this device over it needs (the stub's buffers need 64 KiB) is refused
@@ -1342,8 +1430,10 @@ int main(){
     assert(one_page.byte_size==4096 && one_page.gpu_va==aligned_va && !(one_page.gpu_va&65535) &&
            one_page.gpu_va>=reserve_base && one_page.gpu_va+4096<=reserve_base+reserved_span);
     assert(owner.last_report().stage==ImportStage::Done && owner.last_report().address==one_page.gpu_va);
-    // One free of the whole reservation, and no Evict and no deallocate of the borrowed allocation.
-    events.clear();assert(owner.free(&one_page)==S_OK && events=="VU");
+    // One free of the whole reservation, and pfnDeallocateCb via rt_owner inside destroy scope, no Evict.
+    events.clear();
+    {OwnerScope destroy(&owner,one_page.allocation,one_page.cookie);
+     assert(owner.free(&one_page)==S_OK && events=="VUR");}
     probe_need=65536;held_override=0;reserve_base=saved_base;
    }
    msaa_alignment=0;probe_size=4096;
@@ -1403,13 +1493,17 @@ int main(){
    engine_ddi::AdoptRequest open=adopt;open.allocation=++next_allocation;
    engine_ddi::ImportedMemory borrowed{};
    events.clear();assert(held.adopt(&open,&borrowed)==S_OK && events=="MZIE");
-   events.clear();assert(held.free(&borrowed)==S_OK && events=="VU" && !held.held_count() && !held.held_bytes());
+   events.clear();
+   {OwnerScope destroy(&held,borrowed.allocation,borrowed.cookie);
+    assert(held.free(&borrowed)==S_OK && events=="VUR" && !held.held_count() && !held.held_bytes());}
    assert(held.last_free_report().adopted && held.last_free_report().stage==FreeStage::Done);
    // BD-373: an opened buffer is adopted without being a surface, and is not held either.
    engine_ddi::AdoptRequest buffer=open;buffer.flags=shareable_flags;buffer.memory_type_bits=0;buffer.alignment=65536;
    buffer.allocation=++next_allocation;probe_size=65536;msaa_alignment=65536;
    events.clear();assert(held.adopt(&buffer,&borrowed)==S_OK && events=="SMZIE");
-   events.clear();assert(held.free(&borrowed)==S_OK && events=="VU" && !held.held_count() && !held.held_bytes());
+   events.clear();
+   {OwnerScope destroy(&held,borrowed.allocation,borrowed.cookie);
+    assert(held.free(&borrowed)==S_OK && events=="VUR" && !held.held_count() && !held.held_bytes());}
    assert(held.last_free_report().adopted && !held.last_free_report().surface);
    probe_size=4096;msaa_alignment=0;
    assert(held.close_after_engine_retirement()==S_OK && held.discard_metadata()==0);
@@ -2336,11 +2430,12 @@ int main(){
     events.clear();
     assert(kept.adopt(&open_cpu,&mem_cpu)==S_OK && events=="SMZIE" &&
            makes_resident==m0+1 && evictions==e0+1 && kept.residency_releases()==1);
-    // Teardown releases mapping cleanly with zero leaked residency refs.
+    // Teardown inside destroy owner scope releases mapping and calls pfnDeallocateCb with zero leaked residency refs.
     events.clear();
-    assert(kept.free(&mem_cpu)==S_OK && events=="VU" && evictions==e0+1);
+    {OwnerScope destroy(&kept,mem_cpu.allocation,mem_cpu.cookie);
+     assert(kept.free(&mem_cpu)==S_OK && events=="VUR" && evictions==e0+1);}
     // Failed adopt after make_resident/wait_ready (e.g. vkAllocateMemory failure) must also evict
-    // the live adopted handle inside adopt_import so zero residency refs leak.
+    // the live adopted handle inside adopt_import so zero residency refs leak, without calling pfnDeallocateCb.
     open_cpu.allocation=++next_allocation;
     engine_ddi::ImportedMemory failed_import{};
     fail_import=true;events.clear();
@@ -2360,7 +2455,8 @@ int main(){
     assert(kept.adopt(&open_surf,&mem_surf)==S_OK && events=="MZIE" &&
            makes_resident==m0+3 && evictions==e0+3 && kept.residency_releases()==2);
     events.clear();
-    assert(kept.free(&mem_surf)==S_OK && events=="VU" && evictions==e0+3);
+    {OwnerScope destroy(&kept,mem_surf.allocation,mem_surf.cookie);
+     assert(kept.free(&mem_surf)==S_OK && events=="VUR" && evictions==e0+3);}
     expected_type=saved_expected;msaa_alignment=saved_msaa;
    }
    assert(kept.close_after_engine_retirement()==S_OK && kept.discard_metadata()==0);
@@ -2384,7 +2480,8 @@ int main(){
    expected_type=2;events.clear();
    assert(xa.adopt(&open_cpu,&mem_cpu)==S_OK && mem_cpu.memory_type_index==2 && mem_cpu.byte_size==4096 &&
           events=="SMZIE");
-   events.clear();assert(xa.free(&mem_cpu)==S_OK && events=="VU");
+   events.clear();
+   {OwnerScope destroy(&xa,mem_cpu.allocation,mem_cpu.cookie);assert(xa.free(&mem_cpu)==S_OK && events=="VUR");}
 
    probe_size=65536;probe_need=65536;held_override=65536;msaa_alignment=65536;
    engine_ddi::AdoptRequest open_gpu{};open_gpu.size=sizeof(open_gpu);
@@ -2395,7 +2492,8 @@ int main(){
    expected_type=0;events.clear();
    assert(xa.adopt(&open_gpu,&mem_gpu)==S_OK && mem_gpu.memory_type_index==0 && mem_gpu.byte_size==65536 &&
           events=="SMZIE");
-   events.clear();assert(xa.free(&mem_gpu)==S_OK && events=="VU");
+   events.clear();
+   {OwnerScope destroy(&xa,mem_gpu.allocation,mem_gpu.cookie);assert(xa.free(&mem_gpu)==S_OK && events=="VUR");}
 
    // Cross-adapter texture-only heap (COHERENT_SYSTEMWIDE + NON_RT_DS_TEXTURES, no resource).
    msaa_alignment=0;probe_size=65536;probe_need=65536;held_override=65536;
@@ -2441,8 +2539,8 @@ int main(){
   "release gate off reproducing adapter106 and on in all five shapes (depth, count cap, byte cap, age bound, device progress whose unproved teardown release goes through the OS: no evict, no VA free, deallocate flags 0, an ordinary mapping's range left to the destroy and a reservation kept and counted; after its deallocate fails, the teardown walk releases it with flags 0 again), "
   "BD-075/BD-217 shared resources (the shareable envelope unchanged, positive LB7A selection before an ordinary allocation, "
   "private-tiled: the probe with a CPU view, a tiled texture when the runtime accepts it and kShareRequired for E_INVALIDARG alone, the shared surface's "
-  "LB7A and E26R v3 records with the three view flags and every refusal by name, and an adopted allocation that is borrowed: no allocate or deallocate "
-  "callback, no quarantine, no backing to lend, one record per allocation handle; BD-373 the adopted buffer of the "
+  "LB7A and E26R v3 records with the three view flags and every refusal by name, and an adopted allocation: no allocate "
+  "callback, pfnDeallocateCb via rt_owner inside destroy_in_owner_scope (flags 3 when retired, 0 when unproved, HandleList fallback on null rt_owner), none on failed-open rollback or DestroyDevice teardown, no quarantine, no backing to lend, cookie-scoped records per handle; BD-373 the adopted buffer of the "
   "ENGINE LAYOUT form with the memory types of a probe buffer, and an allocation too small for it refused by name), "
   "BD-101 (the 4 MiB MSAA placement alignment: one reservation of held+alignment, the map at its aligned offset, "
   "the whole reservation freed with the import, a refused reservation and a wrong answer both giving it back, and "

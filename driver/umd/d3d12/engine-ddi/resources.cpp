@@ -4818,6 +4818,39 @@ HRESULT present_destination_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres
     return linear_surface_allocation(c, hres, true, allocation);
 }
 
+HRESULT destroy_owner_allocation(DeviceContext* c, D3D12DDI_HHEAP hheap, D3D12DDI_HRESOURCE hres,
+                                 D3DKMT_HANDLE* allocation, void** cookie) noexcept {
+    if (!allocation || !cookie) return E_INVALIDARG;
+    *allocation = 0;
+    *cookie = nullptr;
+    if (!c) return E_INVALIDARG;
+    if (c->mode != MemoryMode::RuntimeBacked) return S_FALSE;
+    Backing* b = nullptr;
+    if (hres.pDrvPrivate) {
+        if (auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c)) {
+            if (r->backing && r->backing->imported && r->backing->memory.allocation) {
+                if (r->backing->adopted) {
+                    b = r->backing;
+                } else if (r->kind == ResourceKind::Committed && r->backing->linear && !r->offset &&
+                           r->linear_row_pitch) {
+                    b = r->backing;
+                }
+            }
+        }
+    }
+    if (!b && hheap.pDrvPrivate) {
+        if (auto* h = record_of<HeapRecord>(hheap.pDrvPrivate, Tag::Heap, c)) {
+            if (h->backing && h->backing->imported && h->backing->adopted && h->backing->memory.allocation) {
+                b = h->backing;
+            }
+        }
+    }
+    if (!b) return S_FALSE;
+    *allocation = b->memory.allocation;
+    *cookie = b->memory.cookie;
+    return S_OK;
+}
+
 // ---- BD-133: the Present copy ------------------------------------------------------------------------------------
 // present_allocation above answers for the one source the kernel present can read without help. This is the other
 // source: an ordinary texture of this device, which is what a D3D9On12 back buffer is. engine-ddi.h states the

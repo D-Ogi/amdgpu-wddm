@@ -238,6 +238,13 @@ int main() {
                       static_cast<unsigned long long>(id));
         check(count_substr(read_log(), expect_open) == 1, "adopted open line recorded: %s", expect_open);
 
+        D3DKMT_HANDLE owner_alloc = 0;
+        void* owner_cookie = nullptr;
+        check(engine_ddi::destroy_owner_allocation(&context, hheap, {}, &owner_alloc, &owner_cookie) == S_OK &&
+                  owner_alloc == 0x1234 && owner_cookie == heap_rec.backing->memory.cookie,
+              "destroy_owner_allocation resolves adopted heap-only backing (alloc=0x%x)",
+              static_cast<unsigned>(owner_alloc));
+
         core.pfnDestroyHeapAndResource(hdev, hheap, {});
         char expect_destroy[160];
         std::snprintf(expect_destroy, sizeof(expect_destroy),
@@ -268,6 +275,15 @@ int main() {
         context.live.fetch_add(1);
 
         const unsigned freed_before = shell.freed;
+        D3DKMT_HANDLE owner_alloc = 0;
+        void* owner_cookie = nullptr;
+        check(engine_ddi::destroy_owner_allocation(&context, hheap, {}, &owner_alloc, &owner_cookie) == S_OK &&
+                  owner_alloc == 0x2345 && owner_cookie == b->memory.cookie,
+              "destroy_owner_allocation resolves adopted heap before placed resource");
+        check(engine_ddi::destroy_owner_allocation(&context, {}, D3D12DDI_HRESOURCE{&res_rec}, &owner_alloc,
+                                                   &owner_cookie) == S_OK &&
+                  owner_alloc == 0x2345 && owner_cookie == b->memory.cookie,
+              "destroy_owner_allocation resolves placed resource on adopted heap");
         core.pfnDestroyHeapAndResource(hdev, hheap, {});
         char expect_heap[160];
         std::snprintf(expect_heap, sizeof(expect_heap),
@@ -297,6 +313,12 @@ int main() {
         heap_obj.AddRef();
         engine_ddi::HeapRecord heap_rec{{engine_ddi::Tag::Heap, 0, &heap_obj, &context}, b};
         context.live.fetch_add(1);
+        D3DKMT_HANDLE owner_alloc = 1;
+        void* owner_cookie = &heap_rec;
+        check(engine_ddi::destroy_owner_allocation(&context, D3D12DDI_HHEAP{&heap_rec}, {}, &owner_alloc,
+                                                   &owner_cookie) == S_FALSE &&
+                  owner_alloc == 0 && owner_cookie == nullptr,
+              "destroy_owner_allocation returns S_FALSE for non-adopted heap");
         core.pfnDestroyHeapAndResource(hdev, D3D12DDI_HHEAP{&heap_rec}, {});
         check(count_substr(read_log(), "id=99999 ") == 0, "non-adopted heap destroy logs no adopted line");
     }

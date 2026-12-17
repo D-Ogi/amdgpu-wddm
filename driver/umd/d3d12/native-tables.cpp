@@ -238,10 +238,8 @@ HRESULT APIENTRY create_heap_and_resource(D3D12DDI_HDEVICE handle,const D3D12DDI
     }));
 }
 // The open slot, in the same scope as the create (BD-075 review, 2026-10-06). An adopted record takes no
-// authority of its own - begin_owner_scope skips it, because a borrowed allocation names no runtime resource - so
-// the scope adds no permission here; what it adds is the refusal of a resource DDI entered from inside another one
-// of this device, which the create has and the open had not, and the clamp outside the scope for the scope's own
-// refusals. Without it the open was the one resource DDI of this table that could nest.
+// authority from create_in_owner_scope (scope_destroyed_ == 0), so failed-open rollbacks inside this DDI forget
+// the borrowed handle without calling pfnDeallocateCb; the scope refuses nested resource DDIs and clamps refusals.
 HRESULT APIENTRY open_heap_and_resource(D3D12DDI_HDEVICE handle,const D3D12DDIARG_OPENHEAP_0003* args,
     D3D12DDI_HHEAP driver_heap,D3D12DDI_HRTRESOURCE runtime,D3D12DDI_HPROTECTEDRESOURCESESSION_0030 session,
     D3D12DDI_HRESOURCE driver_resource) {
@@ -257,8 +255,13 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE handle,D3D12DDI_HHEAP h
     const auto device=static_cast<Device*>(handle.pDrvPrivate);
     if(!engine || !device){if(device)report_device_error(*device,E_UNEXPECTED);return;}
     D3DKMT_HANDLE primary=0;
-    // Not a linear primary, or no resource at all: the scope names no record.
-    if(resource.pDrvPrivate && engine_ddi::present_allocation(engine_context(*device),resource,&primary)!=S_OK)primary=0;
+    void* cookie=nullptr;
+    // Linear surface created by this device, or an adopted opened heap/resource (d3cc07b7): authorize its exact
+    // shell record (by cookie) so pfnDestroyHeapAndResource calls pfnDeallocateCb with its HRTRESOURCE.
+    if((heap.pDrvPrivate || resource.pDrvPrivate) &&
+       engine_ddi::destroy_owner_allocation(engine_context(*device),heap,resource,&primary,&cookie)!=S_OK){
+        primary=0;cookie=nullptr;
+    }
     // BD-133: a source presented by copying it has a pool of copy surfaces, which kernel presents on the device's
     // present context read and which go with this resource. The engine holds a release for this device's queues only,
     // so the present context proves first, on the CPU and bounded, that each surface's last copy completed and its
@@ -275,7 +278,8 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE handle,D3D12DDI_HHEAP h
         if(retired!=S_OK)report_device_error(*device,retired);
     }
     // Refused: nothing is destroyed, the objects stay with the device, and the device error says so.
-    const HRESULT hr=destroy_in_owner_scope(engine_imports(*device),primary,[&]() noexcept {engine(handle,heap,resource);});
+    const HRESULT hr=destroy_in_owner_scope(engine_imports(*device),primary,cookie,
+                                            [&]() noexcept {engine(handle,heap,resource);});
     if(hr!=S_OK)report_device_error(*device,hr);
 }
 // BD-133: what present_source (present-outputs.h) calls for stage 3 and stage 6, and what the copy's sequence

@@ -102,7 +102,7 @@ struct RuntimeHeapImports::Record {
     // see release_owned.
     bool driver_surface{};
     bool no_cpu_access{};                      // v4 private GPU group, never forwarded to Lock2
-    bool adopted{};                             // BD-075: opened by the runtime, borrowed, never deallocated here
+    bool adopted{};                             // BD-075 / d3cc07b7: opened by the runtime (pfnOpenHeapAndResource)
     DWORD authority{};                          // the thread whose runtime resource DDI runs (0: none)
     bool destroyed{};                           // that DDI destroys the resource
     DWORD releasing{};                          // the thread inside release() (0: none)
@@ -505,21 +505,30 @@ HRESULT RuntimeHeapImports::unlock_for_release(Record& record) noexcept {
 HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved,bool handle_live) noexcept {
     // BD-312: the allocation goes now, and with it any offer of it; the handle value may come back for another one.
     if(owner_)forget_offered(*owner_,record.handle);
+    // d3cc07b7: an adopted opened heap/resource is authorized for pfnDeallocateCb only inside the
+    // pfnDestroyHeapAndResource scope naming this exact record (by cookie when provided, else handle).
+    // Thread-local scope state supports concurrent destroys of placed resources and heaps on one backing,
+    // and keeps failed-open rollbacks (scope_destroyed_ == 0) and DestroyDevice teardown (scope_owner_ == nullptr)
+    // strictly unauthorized so they never double-free.
+    const auto adopted_authorized=[&]() noexcept -> bool {
+        if(scope_owner_!=this || !scope_destroyed_)return false;
+        if(scope_destroyed_cookie_)
+            return scope_destroyed_cookie_==static_cast<const void*>(&record) && scope_destroyed_==record.handle;
+        return scope_destroyed_==record.handle;
+    };
     free_report_.stage=FreeStage::Unmap;
     if(!proved){
         // BD-201 R v2, the release through the OS. The caller could not prove that the GPU has stopped
         // reading this import, so nothing here may take effect at once: no Evict, no explicit VA free
         // (paging.h, release_mapping_to_os), and the allocation is destroyed with flags NONE, which VidMm
         // defers behind the work handed to it before the request. The kept reservation is counted.
-        // The runtime-resource form is the one release that cannot be deferred: close() refuses it without
-        // a proof of retirement (allocation.h), and the runtime destroys a linear primary's allocation with
-        // its own resource anyway, so such a record is kept and counted instead of released.
+        // A created linear primary's runtime-resource form is refused without proof (allocation.h), so it
+        // returns kOwnerExpired; an adopted opened heap/resource inside its destroy scope releases via
+        // ReleaseForm::Owner with flags NONE (deferred by VidMm), and outside that scope forgets cleanly.
         // The mark comes first: if this release fails, the record goes back to records_, and a later release
         // of it must not ask for the retired form (Record::unproved).
         {Exclusive held(lock_);record.unproved=true;}
-        // A borrowed record (BD-373: an opened buffer is adopted without being a surface) takes the branch of the
-        // opened surface, so every borrowed allocation has one rule here.
-        if((record.surface || record.adopted) && !record.driver_surface){free_report_.owner_expired=true;return kOwnerExpired;}
+        if(record.surface && !record.adopted && !record.driver_surface){free_report_.owner_expired=true;return kOwnerExpired;}
         free_report_.adopted=record.adopted;free_report_.driver_surface=record.driver_surface;
         UINT64 reservation=0,reservation_bytes=0;
         paging_.release_mapping_to_os(record.mapping,&reservation,&reservation_bytes);
@@ -528,7 +537,8 @@ HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved,bool handle
             leaked_reservation_bytes_.fetch_add(reservation_bytes,std::memory_order_relaxed);
         }
         free_report_.stage=FreeStage::Deallocate;
-        const HRESULT deferred=record.allocation.close(ReleaseForm::Handle,Retirement::Unknown);
+        const ReleaseForm form=(record.adopted && adopted_authorized())?ReleaseForm::Owner:ReleaseForm::Handle;
+        const HRESULT deferred=record.allocation.close(form,Retirement::Unknown);
         if(deferred==S_OK)free_report_.stage=FreeStage::Done;
         return deferred;
     }
@@ -541,11 +551,13 @@ HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved,bool handle
     if(hr!=S_OK)return hr;
     free_report_.stage=FreeStage::Deallocate;
     if(record.adopted){
-        // BD-075: the memory of an opened shared surface. The mapping above was this driver's; the allocation
-        // never was, so there is no deallocate callback to make and no owner to prove. close() forgets the
-        // handle and calls nothing, and the runtime destroys the allocation when the opened resource goes.
+        // d3cc07b7 (ResourceHeaps.md, "DestroyHeap"): inside pfnDestroyHeapAndResource, call pfnDeallocateCb
+        // with rt_owner and ASSUME_NOT_IN_USE|SYNCHRONOUS_DESTROY so kernel DXGRESOURCE/DXGALLOCATION and
+        // VidMm MmSecureVirtualMemory are released before pfnDestroyHeapAndResource returns. Outside that
+        // destroy scope (failed-open rollback or DestroyDevice teardown), forget without calling pfnDeallocateCb.
         free_report_.adopted=true;
-        hr=record.allocation.close(ReleaseForm::Handle,Retirement::Retired);
+        const ReleaseForm form=adopted_authorized()?ReleaseForm::Owner:ReleaseForm::Handle;
+        hr=record.allocation.close(form,Retirement::Retired);
     } else if(record.surface && record.driver_surface){
         // BD-133: a surface this driver allocated for itself. There is no runtime resource to release it by and
         // no DDI of such a resource to be inside: the runtime made the allocation on our request alone and
@@ -566,13 +578,21 @@ HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved,bool handle
     if(hr==S_OK)free_report_.stage=FreeStage::Done;
     return hr;
 }
-bool RuntimeHeapImports::begin_owner_scope(D3DKMT_HANDLE destroyed) noexcept {
+bool RuntimeHeapImports::begin_owner_scope(D3DKMT_HANDLE destroyed,const void* cookie) noexcept {
     if(!active_.load() || scope_owner_)return false;
     scope_owner_=this;
+    scope_destroyed_=destroyed;
+    scope_destroyed_cookie_=cookie;
     const DWORD self=GetCurrentThreadId();
     Exclusive held(lock_);
     // Another thread's authority over the same record is never taken over.
-    if(auto record=find(destroyed);record && record->surface && record->allocation.owner_known() &&
+    Record* record=nullptr;
+    if(cookie){
+        for(auto r=records_;r;r=r->next)if(static_cast<const void*>(r)==cookie && r->handle==destroyed){record=r;break;}
+    } else {
+        record=find(destroyed);
+    }
+    if(record && record->surface && !record->adopted && record->allocation.owner_known() &&
        (!record->authority || record->authority==self)){
         record->authority=self;record->destroyed=true;
     }
@@ -581,6 +601,8 @@ bool RuntimeHeapImports::begin_owner_scope(D3DKMT_HANDLE destroyed) noexcept {
 void RuntimeHeapImports::end_owner_scope() noexcept {
     if(scope_owner_!=this)return;
     scope_owner_=nullptr;
+    scope_destroyed_=0;
+    scope_destroyed_cookie_=nullptr;
     const DWORD self=GetCurrentThreadId();
     Exclusive held(lock_);
     for(auto record=records_;record;record=record->next){
@@ -1266,18 +1288,19 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
     }
     auto record=new(std::nothrow) Record(runtime_,callbacks_);if(!record)return E_OUTOFMEMORY;
     record->busy=true;record->surface=surface;record->adopted=true;
-    // A borrowed allocation names no release owner: its authority is the runtime's, not a resource of ours.
+    // Adopted records authorize pfnDeallocateCb via the calling thread's destroy owner scope (not create scope),
+    // so failed-open rollbacks inside pfnOpenHeapAndResource never call pfnDeallocateCb.
     record->authority=0;
     // Several records may hold one borrowed handle. An application may call OpenSharedHandle twice on one device
     // for the same NT handle, and nothing we can read promises that dxgkrnl answers with two different allocation
     // handles; engine-ddi asks the shell once per open either way, so the second open must get its own import, not
     // a refusal (BD-075 review, 2026-10-06; before it, that second open failed with E_OUTOFMEMORY while the
     // boundary's own test asserted it succeeds). What the store needed instead was to stop identifying an import
-    // by its handle: free() finds the record by the cookie the import carries (find_import), and every lookup left
-    // that is keyed by the handle gives the same answer for any adopted record of it - Lock2/Unlock2 reach a
-    // borrowed record's own state checks, borrow_backing refuses one, begin_owner_scope skips one because it names
-    // no runtime resource. A handle this driver created itself is a different matter and still refused: that would
-    // be the store corruption the first form of this check was written for.
+    // by its handle: free() and destroy_in_owner_scope identify the exact record by the cookie the import carries,
+    // and every lookup left that is keyed by the handle gives the same answer for any adopted record of it -
+    // Lock2/Unlock2 reach a borrowed record's own state checks and borrow_backing refuses one. A handle this
+    // driver created itself is a different matter and still refused: that would be the store corruption the first
+    // form of this check was written for.
     // The check and the insert are one hold, so two threads adopting the same handle cannot both pass it.
     bool ours=false;
     {
@@ -1290,7 +1313,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
         report_.refusal="the allocation is one this driver created";
         return E_INVALIDARG;
     }
-    HRESULT hr=record->allocation.adopt(request->allocation);
+    HRESULT hr=record->allocation.adopt(request->allocation,request->rt_owner.handle);
     {Exclusive held(lock_);record->busy=false;if(hr==S_OK)record->handle=record->allocation.handle();}
     // The creator chose the placement of the allocation (BD-373, lab 2026-11-13: a 100-byte D3D11 shared buffer, one
     // page, mapped at a 4 KiB address that the 64 KiB check refused). The opener needs the heap alignment, so it
@@ -1351,7 +1374,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
     if(release(*record,adopt_handle_live)==S_OK)erase(record);
     return hr;
 }
-HRESULT RuntimeHeapImports::free(const engine_ddi::ImportedMemory* memory) noexcept {
+HRESULT RuntimeHeapImports::free(const engine_ddi::ImportedMemory* memory,bool proved) noexcept {
     free_report_={};free_report_.stage=FreeStage::Request;
     if(!active_.load() || !domain_.entered())return E_UNEXPECTED;
     if(!memory || memory->size!=sizeof(*memory))return E_INVALIDARG;
@@ -1372,15 +1395,14 @@ HRESULT RuntimeHeapImports::free(const engine_ddi::ImportedMemory* memory) noexc
         if(record->borrowed || record->busy)return E_PENDING;
         // Retired and taken for the release in one hold: no other thread's call starts on it in between.
         record->retired=true;record->releasing=GetCurrentThreadId();
+        if(!proved)record->unproved=true;
         free_report_.surface=record->surface;free_report_.adopted=record->adopted;
         free_report_.driver_surface=record->driver_surface;
         // A linear primary is never quarantined: only its own runtime resource may release it, inside the
-        // destroy that ends it (release_owned), which a later drain is no longer inside. Nor is an opened
-        // shared surface (BD-075): the runtime destroys its allocation as soon as the destroy returns, so a
-        // mapping of it held past that destroy would name memory that is no longer the opener's.
-        // The two reasons above are different reasons, so both terms stay: an opened buffer (BD-373) is adopted
-        // without being a surface, and it must never be quarantined either. heap-import-test pins both.
-        quarantine=policy_.holds() && !record->surface && !record->adopted;
+        // destroy that ends it (release_owned), which a later drain is no longer inside. Nor is an adopted
+        // opened heap/resource (BD-075 / d3cc07b7): pfnDestroyHeapAndResource must call pfnDeallocateCb before
+        // returning so the kernel allocation and VidMm virtual-memory locks are released synchronously.
+        quarantine=proved && policy_.holds() && !record->surface && !record->adopted;
         if(quarantine){imported=record->imported.memory;record->imported.memory=VK_NULL_HANDLE;}
     }
     if(!quarantine){
