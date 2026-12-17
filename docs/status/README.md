@@ -6,25 +6,25 @@ Required slots cover what this driver must implement for its declared feature se
 
 | Layer | Required coverage | Remaining | Raw WDK total | Scope |
 |---|---:|---:|---:|---|
-| Direct3D 12 UMD | **94.5%** (189 / 200) | 11 slots | 89.3% (192 / 215) | DDI build 0122 (WDK 10.0.28000) |
+| Direct3D 12 UMD | **95.0%** (190 / 200) | 10 slots | 89.8% (193 / 215) | DDI build 0122 (WDK 10.0.28000) |
 | Kernel-mode WDDM | **81.8%** (63 / 77) | 14 slots | 47.6% (70 / 147) | Up to WDDM 2.9 (WDK 10.0.26100) |
 
 ## Direct3D 12 user-mode DDI
 
-<img src="d3d12-ddi-summary.svg" width="860" alt="Direct3D 12 user-mode DDI coverage: 189 of 200 required slots (94.5%)">
+<img src="d3d12-ddi-summary.svg" width="860" alt="Direct3D 12 user-mode DDI coverage: 190 of 200 required slots (95.0%)">
 
 <details>
-<summary>Remaining required slots (11 across 4 subsystems)</summary>
+<summary>Remaining required slots (10 across 4 subsystems)</summary>
 
 - **Extended features (4):** `pfnGetSupportedExtendedFeatures`, `pfnGetSupportedExtendedFeatureVersions`, `pfnEnableExtendedFeature`, `pfnSetExtendedFeatureCallbacks`
 - **Extended features 0096 (4):** `pfnGetSupportedExtendedFeatures`, `pfnGetSupportedExtendedFeatureVersions`, `pfnEnableExtendedFeature`, `pfnSetExtendedFeatureCallbacks`
-- **Command list (2):** `pfnBlt`, `pfnSetMarker`
 - **Adapter (1):** `pfnGetOptionalDDITables`
+- **Command list (1):** `pfnBlt`
 
 </details>
 
 <details>
-<summary>Full WDK treemap and table details (192 / 215 raw slots)</summary>
+<summary>Full WDK treemap and table details (193 / 215 raw slots)</summary>
 
 <img src="d3d12-ddi.svg" width="860" alt="Treemap of the D3D12 user-mode DDI slots">
 
