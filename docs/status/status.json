@@ -4291,7 +4291,7 @@
       {
        "name": "pfnDestroyHeapAndResource",
        "function": "destroy_heap_and_resource",
-       "source": "driver/umd/d3d12/native-tables.cpp:255",
+       "source": "driver/umd/d3d12/native-tables.cpp:253",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4339,7 +4339,7 @@
       {
        "name": "pfnOpenHeapAndResource",
        "function": "open_heap_and_resource",
-       "source": "driver/umd/d3d12/native-tables.cpp:245",
+       "source": "driver/umd/d3d12/native-tables.cpp:243",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5613,7 +5613,7 @@
       {
        "name": "pfnPresent",
        "function": "present",
-       "source": "driver/umd/d3d12/native-tables.cpp:404",
+       "source": "driver/umd/d3d12/native-tables.cpp:408",
        "done": true,
        "reason": "does work",
        "applicability": {
