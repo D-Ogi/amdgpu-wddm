@@ -1376,6 +1376,32 @@ void map_default_texture_ddi() {
         // Negative: IMMUTABLE + CPU refused.
         auto immCpu=shared; immCpu.Usage=D3D10_DDI_USAGE_IMMUTABLE; immCpu.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
         CHECK(engine_layout_resource(immCpu) && FAILED(convert_engine_resource(immCpu,ed,cd,&why,true)));
+        // c9edf01d: shared ROW_MAJOR D32_FLOAT with BindFlags == 0 is admitted; BIND_DEPTH_STENCIL stays refused.
+        auto sharedD32=shared;
+        sharedD32.Format=DXGI_FORMAT_D32_FLOAT;
+        sharedD32.BindFlags=0;
+        sharedD32.MapFlags=D3D10_DDI_CPU_ACCESS_READ|D3D10_DDI_CPU_ACCESS_WRITE;
+        sharedD32.TextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
+        CHECK(engine_layout_resource(sharedD32) && convert_engine_resource(sharedD32,ed,cd,&why,true)==S_OK &&
+              ed.texture.Format==DXGI_FORMAT_D32_FLOAT && ed.texture.BindFlags==0 &&
+              ed.texture.TextureLayout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR);
+        sharedD32.BindFlags=D3D10_DDI_BIND_DEPTH_STENCIL;
+        CHECK(convert_engine_resource(sharedD32,ed,cd,&why,true)==E_NOTIMPL && !std::strcmp(why,BC250_SR_WHY_MISC));
+    }
+    // c9edf01d: STAGING + TL_ROW_MAJOR succeeds for both 2D and 3D textures on WDDM 2.0.
+    {
+        D3D11DDIARG_CREATERESOURCE stg{};
+        stg.pMipInfoList=&mip2d; stg.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D;
+        stg.Usage=D3D10_DDI_USAGE_STAGING; stg.BindFlags=0;
+        stg.MapFlags=D3D10_DDI_CPU_ACCESS_READ|D3D10_DDI_CPU_ACCESS_WRITE;
+        stg.Format=DXGI_FORMAT_R8G8B8A8_UNORM; stg.SampleDesc={1,0}; stg.MipLevels=1; stg.ArraySize=1;
+        stg.TextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
+        CHECK(convert_resource(stg,rd,true)==S_OK && rd.texture2d.Usage==D3D11_USAGE_STAGING &&
+              rd.texture_layout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR);
+        D3D10DDI_MIPINFO mip3dStg{16,8,4,16,8,4};
+        stg.pMipInfoList=&mip3dStg; stg.ResourceDimension=D3D10DDIRESOURCE_TEXTURE3D;
+        CHECK(convert_resource(stg,rd,true)==S_OK && rd.texture3d.Usage==D3D11_USAGE_STAGING &&
+              rd.texture_layout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR);
     }
     // 3D texture honors TextureLayout validation on WDDM 2.0 too.
     D3D10DDI_MIPINFO mip3d{16,8,4,16,8,4};
@@ -1509,6 +1535,25 @@ void map_default_texture_ddi() {
     hRes.pDrvPrivate=&gpuOnly;
     t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,nullptr);
     CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_UNDEFINED);
+
+    // c9edf01d: STAGING + UNDEFINED textures (2D and 3D) report TL_ROW_MAJOR with exact linear pitches.
+    DdiResource stg2d=tex2d;
+    stg2d.usage=D3D11_USAGE_STAGING; stg2d.texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
+    stg2d.mip_levels=1; stg2d.array_size=1;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT stg2dSub{};
+    hRes.pDrvPrivate=&stg2d;
+    t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&stg2dSub);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR &&
+          stg2dSub.RowPitch==128 && stg2dSub.DepthPitch==2048);
+
+    DdiResource stg3d=tex3d;
+    stg3d.usage=D3D11_USAGE_STAGING; stg3d.texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
+    stg3d.mip_levels=1;
+    D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT stg3dSub{};
+    hRes.pDrvPrivate=&stg3d;
+    t.pfnGetResourceLayout(hDev,hRes,1,&alloc,&layout,&mipTransition,&stg3dSub);
+    CHECK(reported==0 && layout==D3DWDDM2_0DDI_TL_ROW_MAJOR &&
+          stg3dSub.RowPitch==32 && stg3dSub.DepthPitch==128);
 
     // RuntimeSurface (RGB and linear NV12) reports kernel allocation and per-plane pitches/offsets.
     RuntimeSurface rs{}; rs.pitch=256; rs.desc.Height=12;

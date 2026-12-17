@@ -174,8 +174,11 @@ int main() {
       d.texture.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE|D3D11_CPU_ACCESS_READ;
       check(Bc250SharedResourceWhyOk(engine_resource_desc_why(d,r)),"single-mip single-array ROW_MAJOR + CPU"); }
     { auto d=texture; d.texture.MipLevels=1; d.texture.ArraySize=1; d.texture.TextureLayout=D3D11_TEXTURE_LAYOUT_ROW_MAJOR;
-      d.texture.Format=DXGI_FORMAT_D32_FLOAT;
-      check(refused(d,BC250_SR_WHY_MISC),"ROW_MAJOR depth format refused"); }
+      d.texture.Format=DXGI_FORMAT_D32_FLOAT; d.texture.BindFlags=0;
+      check(Bc250SharedResourceWhyOk(engine_resource_desc_why(d,r)),"ROW_MAJOR D32_FLOAT with BindFlags==0 admitted"); }
+    { auto d=texture; d.texture.MipLevels=1; d.texture.ArraySize=1; d.texture.TextureLayout=D3D11_TEXTURE_LAYOUT_ROW_MAJOR;
+      d.texture.Format=DXGI_FORMAT_D32_FLOAT; d.texture.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+      check(refused(d,BC250_SR_WHY_MISC),"ROW_MAJOR with BIND_DEPTH_STENCIL refused"); }
     { auto d=texture; d.texture.MipLevels=1; d.texture.ArraySize=1; d.texture.TextureLayout=D3D11_TEXTURE_LAYOUT_64K_STANDARD_SWIZZLE;
       check(refused(d,BC250_SR_WHY_MISC),"64K_STANDARD_SWIZZLE refused"); }
     { auto d=texture; d.texture.MipLevels=8; check(refused(d,BC250_SR_WHY_SUBRESOURCES),"more mips than the chain"); }

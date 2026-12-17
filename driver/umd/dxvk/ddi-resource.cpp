@@ -424,6 +424,7 @@ void fill_resource_layout(const DdiResource &resource,UINT subresourceCount,D3DK
     }
     const bool isBuffer=resource.dimension==D3D10DDIRESOURCE_BUFFER || resource.dimension==D3D11DDIRESOURCE_BUFFEREX;
     const bool linearMapped=isBuffer || resource.texture_layout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR ||
+        resource.usage==D3D11_USAGE_STAGING ||
         (resource.usage==D3D11_USAGE_DEFAULT && resource.cpu_access!=0);
     if (!linearMapped) return;
     bool ok=true;

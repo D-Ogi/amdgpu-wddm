@@ -42,23 +42,6 @@ bool planar_format(VkFormat format) {
     return (f>=unsigned(VK_FORMAT_G8B8G8R8_422_UNORM) && f<=unsigned(VK_FORMAT_G16_B16_R16_3PLANE_444_UNORM)) ||
         (f>=unsigned(VK_FORMAT_G8_B8R8_2PLANE_444_UNORM) && f<=unsigned(VK_FORMAT_G16_B16R16_2PLANE_444_UNORM));
 }
-bool depth_stencil_format(DXGI_FORMAT format) {
-    switch (format) {
-    case DXGI_FORMAT_D16_UNORM:
-    case DXGI_FORMAT_D24_UNORM_S8_UINT:
-    case DXGI_FORMAT_D32_FLOAT:
-    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-    case DXGI_FORMAT_R24G8_TYPELESS:
-    case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
-    case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
-    case DXGI_FORMAT_R32G8X24_TYPELESS:
-    case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
-    case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
-        return true;
-    default:
-        return false;
-    }
-}
 bool vulkan_ready(const EngineResourceVulkan &vk,bool buffer) {
     if (buffer) return vk.create_buffer && vk.destroy_buffer && vk.buffer_requirements && vk.bind_buffer && vk.image &&
         vk.image->memory.allocate && vk.image->memory.free;
@@ -150,7 +133,7 @@ const char *engine_resource_desc_why(const EngineResourceDesc &desc,BC250_SHARED
         r.BindFlags=t.BindFlags; r.CpuAccessFlags=t.CPUAccessFlags; r.MiscFlags=t.MiscFlags;
         if (t.TextureLayout==D3D11_TEXTURE_LAYOUT_ROW_MAJOR) {
             if (t.MipLevels!=1 || t.ArraySize!=1 || t.SampleDesc.Count!=1 || t.SampleDesc.Quality ||
-                (t.BindFlags&D3D11_BIND_DEPTH_STENCIL) || depth_stencil_format(t.Format))
+                (t.BindFlags&D3D11_BIND_DEPTH_STENCIL))
                 return BC250_SR_WHY_MISC;
         } else if (t.TextureLayout!=D3D11_TEXTURE_LAYOUT_UNDEFINED) {
             return BC250_SR_WHY_MISC;
