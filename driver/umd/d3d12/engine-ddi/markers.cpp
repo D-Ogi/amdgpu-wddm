@@ -57,6 +57,7 @@ struct CommandListMarkers {
     // Bundle-only relative slot bookkeeping (read-only after bundle Close, safe for repeated ExecuteBundle).
     uint32_t bundle_marker_count = 0;
     uint32_t bundle_committed_slots = 0;
+    uint32_t bundle_max_slots = 0;
 };
 
 struct QueueHistorySlot {
@@ -226,13 +227,15 @@ void free_slot_buffer(DeviceContext* c, QueueHistorySlot& slot, bool retired) no
 }
 
 void destroy_slot(DeviceContext* c, QueueHistorySlot& slot, bool retired) noexcept {
-    release_slot_retained(c, slot);
     if (retired) {
+        release_slot_retained(c, slot);
         if (slot.prologue_list) slot.prologue_list->Release();
         if (slot.prologue_alloc) slot.prologue_alloc->Release();
         if (slot.epilogue_list) slot.epilogue_list->Release();
         if (slot.epilogue_alloc) slot.epilogue_alloc->Release();
         if (slot.sub_heap) slot.sub_heap->Release();
+    } else {
+        slot.retained_chunks.clear();
     }
     slot.prologue_list = nullptr;
     slot.prologue_alloc = nullptr;
@@ -407,6 +410,7 @@ void markers_on_reset(CommandListRecord* l, uint32_t command_list_flags) noexcep
     m->pending_bundle_markers = 0;
     m->bundle_marker_count = 0;
     m->bundle_committed_slots = 0;
+    m->bundle_max_slots = 0;
     if (m->submitted) {
         // Previously submitted chunks may still be read by GPU ResolveQueryData; release list's refs only.
         for (auto& ch : m->chunks) chunk_release(c, ch.chunk);
@@ -448,6 +452,7 @@ void markers_before_gpu_op_slow(CommandListRecord* l) noexcept {
         const uint32_t rel_top = m->bundle_committed_slots;
         m->pending_top = true;
         m->pending_slot = rel_top;
+        m->bundle_max_slots = std::max(m->bundle_max_slots, rel_top + 1u);
         record(l, [write_ts, rel_top](ID3D12GraphicsCommandList* e) { write_ts(e, nullptr, rel_top, TRUE); });
         return;
     }
@@ -479,12 +484,14 @@ void markers_set_marker(CommandListRecord* l, UINT64 api_seq) noexcept {
                 const uint32_t rel_eop = m->pending_slot + 1u;
                 m->pending_top = false;
                 m->bundle_committed_slots = m->pending_slot + 2u;
+                m->bundle_max_slots = std::max(m->bundle_max_slots, m->bundle_committed_slots);
                 ++m->bundle_marker_count;
                 record(l, [write_ts, rel_eop](ID3D12GraphicsCommandList* e) { write_ts(e, nullptr, rel_eop, FALSE); });
             } else {
                 const uint32_t rel_top = m->bundle_committed_slots;
                 const uint32_t rel_eop = rel_top + 1u;
                 m->bundle_committed_slots += 2u;
+                m->bundle_max_slots = std::max(m->bundle_max_slots, m->bundle_committed_slots);
                 ++m->bundle_marker_count;
                 record(l, [write_ts, rel_top, rel_eop](ID3D12GraphicsCommandList* e) {
                     write_ts(e, nullptr, rel_top, TRUE);
@@ -494,6 +501,7 @@ void markers_set_marker(CommandListRecord* l, UINT64 api_seq) noexcept {
         } else {
             const uint32_t rel_eop = m->bundle_committed_slots;
             m->bundle_committed_slots += 1u;
+            m->bundle_max_slots = std::max(m->bundle_max_slots, m->bundle_committed_slots);
             ++m->bundle_marker_count;
             record(l, [write_ts, rel_eop](ID3D12GraphicsCommandList* e) { write_ts(e, nullptr, rel_eop, FALSE); });
         }
@@ -568,7 +576,8 @@ void markers_set_marker(CommandListRecord* l, UINT64 api_seq) noexcept {
 void markers_execute_bundle(CommandListRecord* parent, CommandListRecord* bundle) noexcept {
     DeviceContext* c = parent->h.device;
     const bool bundle_has_ops =
-        bundle->marker_flags != 0 && bundle->markers && bundle->markers->bundle_marker_count > 0;
+        bundle->marker_flags != 0 && bundle->markers &&
+        (bundle->markers->bundle_marker_count > 0 || bundle->markers->bundle_max_slots > 0);
 
     if (!parent->marker_flags || !markers_runtime_ready(c)) {
         if (bundle_has_ops && c->funcs.ExecuteBundleWithTimestamps) {
@@ -610,9 +619,11 @@ void markers_execute_bundle(CommandListRecord* parent, CommandListRecord* bundle
         return;
     }
 
-    // Reserve [eb_top, eb_eop, bundle_slot_0 .. bundle_slot_(N*spm - 1)] contiguously in one chunk so the
-    // entire parent list resolves strictly sequentially with one ResolveQueryData per chunk.
-    const uint32_t total_slots = spm + bundle_slots;
+    // Reserve [eb_top, eb_eop, bundle_slot_0 .. bundle_slot_(max_slots - 1)] contiguously in one chunk so the
+    // entire parent list resolves strictly sequentially with one ResolveQueryData per chunk, and any dangling
+    // uncommitted bundle ToP write before Close still lands strictly inside chunk->capacity.
+    const uint32_t reserve_bundle_slots = std::max(bundle_slots, bundle->markers->bundle_max_slots);
+    const uint32_t total_slots = spm + reserve_bundle_slots;
     uint32_t ci = 0;
     uint32_t eb_slot = 0;
     if (!reserve_contiguous_slots(c, parent, pm, total_slots, &ci, &eb_slot)) {

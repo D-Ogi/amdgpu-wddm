@@ -70,7 +70,8 @@ class AdapterQueryScope final {
                 if(enum_pd(instance,&count,nullptr)==VK_SUCCESS && count>0){
                     VkPhysicalDevice devices[16]{};
                     if(count>16)count=16;
-                    if(enum_pd(instance,&count,devices)==VK_SUCCESS){
+                    const VkResult eres=enum_pd(instance,&count,devices);
+                    if(eres==VK_SUCCESS || eres==VK_INCOMPLETE){
                         for(uint32_t i=0;i<count;++i){
                             VkPhysicalDeviceIDProperties id{};
                             id.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;

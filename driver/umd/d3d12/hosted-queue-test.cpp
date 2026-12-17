@@ -26,6 +26,7 @@ struct Fixture {
  UINT last_seq{};
  D3DDDI_MARKERLOGTYPE last_marker_log_type{D3DDDIMLT_NONE};
  UINT last_batched_count{};
+ UINT last_batched_seq_count{};
  UINT last_history_count{};
  D3DKMT_HANDLE last_history_handle{};
  uint32_t* watched_header_seq{};
@@ -50,6 +51,7 @@ struct Fixture {
    f->last_seq=a->RenderCBSequence;
    f->last_marker_log_type=a->MarkerLogType;
    f->last_batched_count=(a->MarkerLogType==D3DDDIMLT_BATCHED)?a->BatchedMarkerDataCount:0u;
+   f->last_batched_seq_count=(a->MarkerLogType==D3DDDIMLT_BATCHED && a->BatchedMarkerDataCount && a->pBatchedMarkerData)?a->pBatchedMarkerData[0].CompletedAPISequenceNumberLowSize:0u;
    f->last_history_count=a->NumHistoryBuffers;
    f->last_history_handle=(a->NumHistoryBuffers && a->HistoryBufferArray)?a->HistoryBufferArray[0]:0u;
    if(f->watched_header_seq)f->header_seq_at_submit=*f->watched_header_seq;
@@ -58,7 +60,7 @@ struct Fixture {
     for(UINT i=0;i<a->BatchedMarkerDataCount;++i){
      assert(a->pBatchedMarkerData[i].hRTCommandListHandle!=nullptr);
      assert(a->pBatchedMarkerData[i].pCompletedAPISequenceNumberLow!=nullptr);
-     assert(a->pBatchedMarkerData[i].CompletedAPISequenceNumberLowSize>0 && (a->pBatchedMarkerData[i].CompletedAPISequenceNumberLowSize%4u)==0);
+     assert(a->pBatchedMarkerData[i].CompletedAPISequenceNumberLowSize>0);
     }
    }
    ++f->submits;
@@ -192,13 +194,15 @@ void submit_command_ex_tests(){
  ex.marker_log_type=D3DDDIMLT_BATCHED;ex.batched_marker_count=1;ex.history_buffer_count=1;
  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==S_OK);
  assert(f.last_seq==0x80000002u && header_seq==0x80000002u && f.header_seq_at_submit==0x80000002u);
- assert(f.last_marker_log_type==D3DDDIMLT_BATCHED && f.last_batched_count==1 && f.last_history_count==1 && f.last_history_handle==hist_handle);
+ // WDK D3DDDI_BATCHEDMARKERDATA::CompletedAPISequenceNumberLowSize is an element count (3 UINT32s), not byte size (12).
+ assert(f.last_marker_log_type==D3DDDIMLT_BATCHED && f.last_batched_count==1 && f.last_batched_seq_count==3u &&
+        f.last_history_count==1 && f.last_history_handle==hist_handle);
  // 3. Heap fallback path (>16 batched markers).
  bc250_host_submit_batched_marker many[20]{};
  for(UINT i=0;i<20;++i)many[i]={reinterpret_cast<void*>(UINT_PTR{0xCAFE1000u+i}),seqs,0u,sizeof(seqs)};
  ex.batched_markers=many;ex.batched_marker_count=20;
  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==S_OK);
- assert(f.last_seq==0x80000003u && header_seq==0x80000003u && f.last_batched_count==20);
+ assert(f.last_seq==0x80000003u && header_seq==0x80000003u && f.last_batched_count==20 && f.last_batched_seq_count==3u);
  // 4. Wrap-around skips 0 (0xFFFFFFFF -> 0x80000001).
  f.device.render_cb_sequence_.store(0xFFFFFFFFu,std::memory_order_relaxed);
  ex.batched_markers=&marker;ex.batched_marker_count=1;

@@ -177,7 +177,8 @@ HRESULT APIENTRY HostedQueue::pinned(void* user,const QueueBindingView* view){
                     return E_INVALIDARG;
                 marker_data[i].hRTCommandListHandle=src.rt_command_list;
                 marker_data[i].FirstAPISequenceNumberHigh=src.first_api_seq_high;
-                marker_data[i].CompletedAPISequenceNumberLowSize=src.completed_seq_low_size;
+                // WDK D3DDDI_BATCHEDMARKERDATA::CompletedAPISequenceNumberLowSize is an element count (UINT32s), not bytes.
+                marker_data[i].CompletedAPISequenceNumberLowSize=src.completed_seq_low_size/sizeof(UINT);
                 marker_data[i].pCompletedAPISequenceNumberLow=src.completed_seq_low;
             }
         }
