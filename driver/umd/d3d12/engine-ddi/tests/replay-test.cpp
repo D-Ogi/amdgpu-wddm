@@ -7381,6 +7381,59 @@ int main() {
             check(l.engine.calls.load() == calls_before && f.shell.list_errors.load() == list_errs_before + 6 &&
                       f.shell.list_error == E_INVALIDARG,
                   "28b CopyTiles refuses all 6 invalid argument combinations with E_INVALIDARG and zero backend calls");
+
+            // BD-558: CopyTiles admits Reserved, Placed/Committed buffers, and Placed/Committed 64KB-swizzled
+            // textures (with xa_emulation == 0), while refusing UNKNOWN/ROW_MAJOR textures, xa_emulation, and Opened.
+            auto make_target = [&](ResourceKind kind, D3D12_RESOURCE_DIMENSION dim, D3D12_TEXTURE_LAYOUT layout,
+                                   uint32_t xa = 0) {
+                ResourceRecord r{};
+                r.h = objects.header(&f.context, Tag::Resource);
+                r.kind = kind;
+                r.desc.Dimension = dim;
+                r.desc.Layout = layout;
+                r.xa_emulation = xa;
+                return r;
+            };
+            ResourceRecord admitted[5] = {
+                make_target(ResourceKind::Placed, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_TEXTURE_LAYOUT_ROW_MAJOR),
+                make_target(ResourceKind::Placed, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                            D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE),
+                make_target(ResourceKind::Placed, D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+                            D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE),
+                make_target(ResourceKind::Committed, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                            D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE),
+                make_target(ResourceKind::Committed, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_TEXTURE_LAYOUT_ROW_MAJOR),
+            };
+            const uint64_t ok_calls_before = l.engine.calls.load();
+            const uint32_t ok_errs_before = f.shell.list_errors.load();
+            for (ResourceRecord& target : admitted) {
+                g_list.pfnCopyTiles(l.h, hres(target), &origin, &two_tiles, hres(objects.buffer), 0,
+                                    D3D12DDI_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+            }
+            check(l.engine.calls.load() == ok_calls_before + 5 && f.shell.list_errors.load() == ok_errs_before,
+                  "BD-558 CopyTiles admits Placed/Committed buffers and 64KB-swizzled 2D/3D textures (calls=%llu, errs=%u)",
+                  static_cast<unsigned long long>(l.engine.calls.load() - ok_calls_before),
+                  f.shell.list_errors.load() - ok_errs_before);
+
+            ResourceRecord refused[5] = {
+                make_target(ResourceKind::Placed, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_UNKNOWN),
+                make_target(ResourceKind::Committed, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_UNKNOWN),
+                make_target(ResourceKind::Placed, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_TEXTURE_LAYOUT_ROW_MAJOR),
+                make_target(ResourceKind::Placed, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                            D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE, 1u),
+                make_target(ResourceKind::Opened, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_TEXTURE_LAYOUT_ROW_MAJOR),
+            };
+            const uint64_t bad_calls_before = l.engine.calls.load();
+            const uint32_t bad_errs_before = f.shell.list_errors.load();
+            for (ResourceRecord& target : refused) {
+                g_list.pfnCopyTiles(l.h, hres(target), &origin, &two_tiles, hres(objects.buffer), 0,
+                                    D3D12DDI_TILE_COPY_FLAG_NONE);
+            }
+            check(l.engine.calls.load() == bad_calls_before && f.shell.list_errors.load() == bad_errs_before + 5 &&
+                      f.shell.list_error == E_INVALIDARG,
+                  "BD-558 CopyTiles still refuses UNKNOWN/ROW_MAJOR textures, xa_emulation and Opened (calls=%llu, errs=%u)",
+                  static_cast<unsigned long long>(l.engine.calls.load() - bad_calls_before),
+                  f.shell.list_errors.load() - bad_errs_before);
         }
     }
 

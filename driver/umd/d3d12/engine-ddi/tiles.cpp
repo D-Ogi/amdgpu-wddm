@@ -51,6 +51,20 @@ ResourceRecord* reserved_of(D3D12DDI_HRESOURCE h, const DeviceContext* c) noexce
     return (r && r->kind == ResourceKind::Reserved) ? r : nullptr;
 }
 
+bool is_64kb_swizzled_texture(const ResourceRecord* r) noexcept {
+    return r && r->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
+           (r->desc.Layout == D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE ||
+            r->desc.Layout == D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE);
+}
+
+bool is_copy_tiles_target(const ResourceRecord* r) noexcept {
+    if (!r) return false;
+    if (r->kind == ResourceKind::Reserved) return true;
+    if (r->kind != ResourceKind::Placed && r->kind != ResourceKind::Committed) return false;
+    if (r->xa_emulation != 0) return false;
+    return r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER || is_64kb_swizzled_texture(r);
+}
+
 // The tiles of all regions of an UpdateTileMappings call. Without sizes each region is one tile, and a single region
 // without a start is the whole resource (the API's defaults, which vkd3d-proton applies the same way).
 uint64_t region_tiles(ID3D12Device* device, ID3D12Resource* resource, UINT region_count,
@@ -111,7 +125,7 @@ template <class Call> HRESULT map_on_queue(EngineQueue* q, Call call) noexcept {
 // ---- D2 pfnGetMipPacking ------------------------------------------------------------------------------------------
 // The packed part of the engine's GetResourceTiling. The runtime derives the rest of the API's GetResourceTiling
 // (standard tile shapes, tiles per subresource) itself (INFERENCE: the DDI has no other tiling query). A resource
-// that is not reserved has nothing packed: 0 and 0, not an error.
+// that is neither reserved nor a 64KB-swizzled texture has nothing packed: 0 and 0, not an error.
 void APIENTRY get_mip_packing(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE hres, UINT* packed_mips,
                               UINT* packed_tiles) {
     if (packed_mips) *packed_mips = 0;
@@ -123,7 +137,10 @@ void APIENTRY get_mip_packing(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE hres, 
         c->report(E_INVALIDARG);
         return;
     }
-    if (r->kind != ResourceKind::Reserved) return;
+    const bool tiled_texture = r->kind == ResourceKind::Reserved ||
+                               ((r->kind == ResourceKind::Placed || r->kind == ResourceKind::Committed) &&
+                                r->xa_emulation == 0 && is_64kb_swizzled_texture(r));
+    if (!tiled_texture) return;
     D3D12_PACKED_MIP_INFO packed{};
     UINT no_subresources = 0;
     D3D12_SUBRESOURCE_TILING unused{};
@@ -134,8 +151,9 @@ void APIENTRY get_mip_packing(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE hres, 
 }
 
 // ---- L12 pfnCopyTiles -----------------------------------------------------------------------------------------------
-// The tiled resource must be reserved and the other one a buffer, both of the list's device. At most one direction
-// flag: none copies from the tiles to the buffer, as the API does.
+// The tiled target may be a reserved resource, or a placed/committed non-emulated buffer or 64KB-swizzled texture,
+// and the linear operand must be a buffer, both of the list's device. At most one direction flag: none copies from
+// the tiles to the buffer, as the API does.
 void APIENTRY copy_tiles(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE htiled,
                          const D3D12DDI_TILED_RESOURCE_COORDINATE* start, const D3D12DDI_TILE_REGION_SIZE* size,
                          D3D12DDI_HRESOURCE hbuffer, UINT64 buffer_offset, D3D12DDI_TILE_COPY_FLAGS flags) {
@@ -145,21 +163,25 @@ void APIENTRY copy_tiles(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE htiled,
     constexpr UINT to_buffer = D3D12DDI_TILE_COPY_FLAG_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER;
     const UINT f = static_cast<UINT>(flags);
     auto* tiled_rec = record_of<ResourceRecord>(htiled.pDrvPrivate, Tag::Resource, l->h.device);
-    ResourceRecord* tiled = (tiled_rec && tiled_rec->kind == ResourceKind::Reserved) ? tiled_rec : nullptr;
+    ResourceRecord* tiled = is_copy_tiles_target(tiled_rec) ? tiled_rec : nullptr;
     auto* buffer = record_of<ResourceRecord>(hbuffer.pDrvPrivate, Tag::Resource, l->h.device);
     const bool bad_flags = (f & ~(D3D12DDI_TILE_COPY_FLAG_NO_HAZARD | to_tiles | to_buffer)) != 0 ||
                            ((f & to_tiles) && (f & to_buffer));
     if (!tiled || !buffer || buffer->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || !start || !size ||
         bad_flags) {
         const char* reason = !tiled_rec                                                  ? "tiled-handle"
-                             : !tiled                                                    ? "tiled-not-reserved"
+                             : !tiled                                                    ? "tiled-unsupported"
                              : !buffer                                                   ? "buffer-handle"
                              : buffer->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ? "buffer-not-buffer"
                              : !start                                                    ? "null-start"
                              : !size                                                     ? "null-size"
                                                                                          : "bad-flags";
-        log_refusal("CopyTiles: refused (%s; flags 0x%x, tiled kind %u, buffer dim %u, start %s, size %s)", reason, f,
-                    tiled_rec ? static_cast<unsigned>(tiled_rec->kind) : 0u,
+        log_refusal("CopyTiles: refused (%s; flags 0x%x, tiled kind %u dim %u layout %u xa %u, buffer dim %u, start %s, "
+                    "size %s)",
+                    reason, f, tiled_rec ? static_cast<unsigned>(tiled_rec->kind) : 0u,
+                    tiled_rec ? static_cast<unsigned>(tiled_rec->desc.Dimension) : 0u,
+                    tiled_rec ? static_cast<unsigned>(tiled_rec->desc.Layout) : 0u,
+                    tiled_rec ? tiled_rec->xa_emulation : 0u,
                     buffer ? static_cast<unsigned>(buffer->desc.Dimension) : 0u, start ? "set" : "null",
                     size ? "set" : "null");
         l->h.device->report_list(l->rt, E_INVALIDARG);
