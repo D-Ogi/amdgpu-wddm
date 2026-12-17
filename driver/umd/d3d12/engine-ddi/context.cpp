@@ -41,6 +41,8 @@ std::atomic<void*> log_observer_user{nullptr};
 #endif
 } // namespace
 
+bool log_line_active() noexcept { return amdgpu_wddm_log::enabled() || debugger_lines(); }
+
 void log_line(const char* format, ...) noexcept {
     char text[512];
     va_list args;
@@ -213,7 +215,7 @@ uint64_t elapsed_us(uint64_t from_qpc, uint64_t to_qpc) noexcept {
 
 void borrowed_release_line(uint64_t id, const ImportedMemory& memory, BorrowedOutcome outcome, uint64_t destroy_qpc,
                            HRESULT hr) noexcept {
-    if (!amdgpu_wddm_log::enabled() && !debugger_lines()) return;
+    if (!log_line_active()) return;
     const bool routine = outcome == BorrowedOutcome::InDestroy && hr == S_OK;
     std::atomic<int>& budget = routine ? borrowed_routine_budget : borrowed_other_budget;
     if (budget.load(std::memory_order_relaxed) < 0) return;
@@ -785,8 +787,13 @@ void report_command_list_error(D3D12DDI_HCOMMANDLIST list,HRESULT hr) noexcept {
     if(r && r->h.device)r->h.device->report_list(r->rt,hr);
 }
 
-bool reject_in_compute_table(const CommandListRecord* list) noexcept {
+bool reject_in_compute_table(const CommandListRecord* list, const char* slot) noexcept {
     if (list->table != 0) return false;
+    static std::atomic<int> budget{32};
+    if (budget.load(std::memory_order_relaxed) > 0 && budget.fetch_sub(1, std::memory_order_relaxed) > 0)
+        log_refusal("%s: rejected on compute table (list type=%u table=%u): hr=%08lx",
+                    slot ? slot : "graphics-only slot", static_cast<unsigned>(list->type), list->table,
+                    static_cast<unsigned long>(E_INVALIDARG));
     list->h.device->report_list(list->rt, E_INVALIDARG);
     return true;
 }
@@ -863,6 +870,18 @@ template <class R, class... A, char Table, size_t Offset> struct FailSafe<R(APIE
     // Graphics-only command-list slot in the compute table.
     static R APIENTRY graphics_only(A... args) noexcept {
         static_assert(std::is_void_v<R>, "command-list slots return void");
+        static std::atomic<int> budget{8};
+        if (budget.load(std::memory_order_relaxed) > 0 && budget.fetch_sub(1, std::memory_order_relaxed) > 0) {
+            unsigned list_type = ~0u, list_table = ~0u;
+            if constexpr (std::is_same_v<First, D3D12DDI_HCOMMANDLIST>) {
+                if (const CommandListRecord* l = list_of(std::get<0>(std::tuple<A...>(args...)), nullptr)) {
+                    list_type = static_cast<unsigned>(l->type);
+                    list_table = l->table;
+                }
+            }
+            log_refusal("graphics-only slot %c+0x%03zx called on compute table (list type=%u table=%u): hr=%08lx",
+                        Table, Offset, list_type, list_table, static_cast<unsigned long>(E_INVALIDARG));
+        }
         report(E_INVALIDARG, args...);
     }
     // Private-storage size of a fail-safe create: a header's worth, never used.

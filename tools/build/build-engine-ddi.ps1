@@ -241,6 +241,8 @@ try {
         Invoke-Step 'release gate test' { & .\release-gate-test.exe }
         Invoke-Step 'borrowed release line test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:borrowed-release-test.exe (Join-Path $src 'tests\borrowed-release-test.cpp') engine-ddi.lib }
         Invoke-Step 'borrowed release line test' { & .\borrowed-release-test.exe }
+        Invoke-Step 'diagnostic refusal line test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:diag-refusal-test.exe (Join-Path $src 'tests\diag-refusal-test.cpp') engine-ddi.lib }
+        Invoke-Step 'diagnostic refusal line test' { & .\diag-refusal-test.exe }
         Invoke-Step 'replay test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:replay-test.exe (Join-Path $src 'tests\replay-test.cpp') engine-ddi.lib }
         Invoke-Step 'replay test' { & .\replay-test.exe }
 

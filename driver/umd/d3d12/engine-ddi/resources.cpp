@@ -1813,6 +1813,38 @@ HRESULT open_heap_arguments(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* a
     return S_OK;
 }
 
+// Bounded lifecycle lines for adopted heaps (open_placeable_heap / destroy_heap_and_resource), in both release and
+// lab flavours, so recordings show open refcounts and whether destroy triggered backing release (d3cc07b7 #3).
+constexpr int kAdoptedLifecycleLines = 32;
+std::atomic<int> adopted_lifecycle_budget{kAdoptedLifecycleLines};
+
+bool take_adopted_lifecycle_line() noexcept {
+    if (!log_line_active()) return false;
+    if (adopted_lifecycle_budget.load(std::memory_order_relaxed) < 0) return false;
+    const int left = adopted_lifecycle_budget.fetch_sub(1, std::memory_order_relaxed);
+    if (left <= 0) {
+        if (left == 0)
+            log_line("adopted heap lifecycle: %d lines are written; later ones are not", kAdoptedLifecycleLines);
+        return false;
+    }
+    return true;
+}
+
+void adopted_open_line(uint64_t id, D3DKMT_HANDLE alloc, bool has_heap, bool has_res, uint64_t byte_size,
+                       uint32_t refs) noexcept {
+    if (!take_adopted_lifecycle_line()) return;
+    log_line("adopted heap open: id=%llu alloc=0x%x hheap=%u hres=%u bytes=%llu refs=%u",
+             static_cast<unsigned long long>(id), static_cast<unsigned>(alloc), has_heap ? 1u : 0u,
+             has_res ? 1u : 0u, static_cast<unsigned long long>(byte_size), static_cast<unsigned>(refs));
+}
+
+void adopted_destroy_line(const char* kind, uint64_t id, bool has_heap, bool has_res, uint32_t post_refs) noexcept {
+    if (!take_adopted_lifecycle_line()) return;
+    log_line("adopted heap destroy (%s): id=%llu hheap=%u hres=%u refs=%u release=%u", kind,
+             static_cast<unsigned long long>(id), has_heap ? 1u : 0u, has_res ? 1u : 0u,
+             static_cast<unsigned>(post_refs), post_refs == 0 ? 1u : 0u);
+}
+
 // Opens a placeable CPU-visible or cross-adapter heap (ExistingHeapFromAddress/FromFileMapping, WARP-created
 // cross-adapter heap via GDI1 Type 7/8 Format=0, or same-adapter BC2A cross-adapter heap).
 // Supports both heap-only (hres null) and heap+implicit-buffer (hres non-null).
@@ -1906,6 +1938,8 @@ HRESULT open_placeable_heap(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* a
         c->live.fetch_add(1);
         construct_resource(static_cast<ResourceRecord*>(hres.pDrvPrivate), c, engine, b, 0, buf, rt,
                            ResourceKind::Opened, DXGI_FORMAT_UNKNOWN, 0, nullptr, b->memory.byte_size);
+        adopted_open_line(b->id, allocation->hAllocation, hheap.pDrvPrivate != nullptr, true, byte_size,
+                          b->refs.load(std::memory_order_relaxed));
         *why = "";
         return S_OK;
     }
@@ -1913,6 +1947,8 @@ HRESULT open_placeable_heap(DeviceContext* c, const D3D12DDIARG_OPENHEAP_0003* a
     heap->AddRef();
     new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
     c->live.fetch_add(1);
+    adopted_open_line(b->id, allocation->hAllocation, hheap.pDrvPrivate != nullptr, false, byte_size,
+                      b->refs.load(std::memory_order_relaxed));
     *why = "";
     return S_OK;
 }
@@ -2156,6 +2192,8 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
     if (hres.pDrvPrivate) {
         if (auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c)) {
             Backing* b = r->backing;
+            const bool adopted = b && b->adopted;
+            const uint64_t bid = adopted ? b->id : 0;
             // BD-133: the copy surfaces of a presented source go with the source, those the shell proved idle;
             // the others are kept (release_present_copy). drain_all above has already made every pending entry of
             // every ring replay, so no recorded copy still names the image of one that goes.
@@ -2171,7 +2209,10 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
             r->reserved_alloc_count = 0;
             poison(r->h);
             c->live.fetch_sub(1);
-            if (b) backing_release(b);
+            if (b) {
+                const uint32_t post_refs = backing_release(b);
+                if (adopted) adopted_destroy_line("res", bid, hheap.pDrvPrivate != nullptr, true, post_refs);
+            }
         } else {
             c->report(E_INVALIDARG);
         }
@@ -2179,10 +2220,13 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
     if (hheap.pDrvPrivate) {
         if (auto* h = record_of<HeapRecord>(hheap.pDrvPrivate, Tag::Heap, c)) {
             Backing* b = h->backing;
+            const bool adopted = b && b->adopted;
+            const uint64_t bid = adopted ? b->id : 0;
             release_engine(h->h);
             poison(h->h);
             c->live.fetch_sub(1);
-            backing_release(b);
+            const uint32_t post_refs = backing_release(b);
+            if (adopted) adopted_destroy_line("heap", bid, true, hres.pDrvPrivate != nullptr, post_refs);
         } else {
             c->report(E_INVALIDARG);
         }
@@ -2839,15 +2883,19 @@ HRESULT pitched_slices(const char* kind, DXGI_FORMAT format, UINT width, UINT he
 }
 
 HRESULT copy_location(CommandListRecord* l, const D3D12DDIARG_BUFFER_PLACEMENT* p, const D3D12DDIARG_PLACED_RESOURCE& r,
-                      D3D12_TEXTURE_COPY_LOCATION& out, UINT64& split_pitch) noexcept {
+                      D3D12_TEXTURE_COPY_LOCATION& out, UINT64& split_pitch, const char** why = nullptr) noexcept {
+    auto fail = [why](const char* reason, HRESULT hr) noexcept {
+        if (why) *why = reason;
+        return hr;
+    };
     split_pitch = 0;
-    if (!p) return E_INVALIDARG;
+    if (!p) return fail("null placement", E_INVALIDARG);
     out = D3D12_TEXTURE_COPY_LOCATION{};
     out.pResource = engine_resource(l, p->BaseAddress.UMD.hResource);
-    if (!out.pResource) return E_INVALIDARG;
+    if (!out.pResource) return fail("invalid resource", E_INVALIDARG);
     switch (r.Layout) {
     case D3D12DDI_RL_SELECT_SUBRESOURCE:
-        if (p->BaseAddress.UMD.Offset > UINT32_MAX) return E_INVALIDARG;
+        if (p->BaseAddress.UMD.Offset > UINT32_MAX) return fail("subresource index overflow", E_INVALIDARG);
         out.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         out.SubresourceIndex = static_cast<UINT>(p->BaseAddress.UMD.Offset);
         return S_OK;
@@ -2857,11 +2905,11 @@ HRESULT copy_location(CommandListRecord* l, const D3D12DDIARG_BUFFER_PLACEMENT* 
         // texels explain (32 blocks a row would need 32 rows, 8192 bytes a slice). Multiplied by the block size it
         // was a footprint four times too wide and too high: clamped to the image in 2D, a fourfold slice pitch in 3D.
         const auto* f = static_cast<const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT*>(r.pLayout);
-        if (!f) return E_INVALIDARG;
+        if (!f) return fail("null physical layout", E_INVALIDARG);
         const UINT bs = block_size(f->Format);
         HRESULT hr = pitched_slices("physical", f->Format, f->PhysicalWidth, f->PhysicalHeight, f->PhysicalDepth,
                                     f->Pitch, f->SlicePitch, (f->PhysicalHeight + bs - 1) / bs, split_pitch);
-        if (FAILED(hr)) return hr;
+        if (FAILED(hr)) return fail("physical pitched_slices", hr);
         out.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         out.PlacedFootprint.Offset = p->BaseAddress.UMD.Offset;
         out.PlacedFootprint.Footprint = {f->Format, f->PhysicalWidth, f->PhysicalHeight, f->PhysicalDepth, f->Pitch};
@@ -2869,19 +2917,19 @@ HRESULT copy_location(CommandListRecord* l, const D3D12DDIARG_BUFFER_PLACEMENT* 
     }
     case D3D12DDI_RL_PLACED_VIRTUAL_SUBRESOURCE_PITCHED: {
         const auto* f = static_cast<const D3D12DDIARG_VIRTUAL_SUBRESOURCE_PITCHED_LAYOUT*>(r.pLayout);
-        if (!f) return E_INVALIDARG;
+        if (!f) return fail("null virtual layout", E_INVALIDARG);
         // The footprint is the virtual size; the engine's rows of blocks follow from its height.
         const UINT bs = block_size(f->Format);
         HRESULT hr = pitched_slices("virtual", f->Format, f->VirtualWidth, f->VirtualHeight, f->VirtualDepth,
                                     f->Pitch, f->SlicePitch, (f->VirtualHeight + bs - 1) / bs, split_pitch);
-        if (FAILED(hr)) return hr;
+        if (FAILED(hr)) return fail("virtual pitched_slices", hr);
         out.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         out.PlacedFootprint.Offset = p->BaseAddress.UMD.Offset;
         out.PlacedFootprint.Footprint = {f->Format, f->VirtualWidth, f->VirtualHeight, f->VirtualDepth, f->Pitch};
         return S_OK;
     }
     default:
-        return E_INVALIDARG;
+        return fail("unknown placement layout", E_INVALIDARG);
     }
 }
 
@@ -2955,13 +3003,17 @@ void log_depth_copy(CommandListRecord* l, const D3D12DDIARG_BUFFER_PLACEMENT* pd
 // the box (or the whole source footprint / source subresource); destination slices start at z.
 HRESULT copy_slices(CommandListRecord* l, const D3D12_TEXTURE_COPY_LOCATION& d, UINT64 dpitch, UINT x, UINT y, UINT z,
                     const D3D12_TEXTURE_COPY_LOCATION& s, UINT64 spitch, const ResourceRecord* src, bool has_box,
-                    const D3D12_BOX& b) noexcept {
+                    const D3D12_BOX& b, const char** why = nullptr) noexcept {
+    auto fail = [why](const char* reason, HRESULT hr) noexcept {
+        if (why) *why = reason;
+        return hr;
+    };
     const bool dst_fp = d.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     const bool src_fp = s.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    if ((dpitch && !dst_fp) || (spitch && !src_fp)) return E_INVALIDARG;
+    if ((dpitch && !dst_fp) || (spitch && !src_fp)) return fail("split pitch on non-footprint", E_INVALIDARG);
     if ((!dst_fp && d.Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) ||
         (!src_fp && s.Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX))
-        return E_INVALIDARG;
+        return fail("invalid copy location type", E_INVALIDARG);
     const bool fp_to_fp = dst_fp && src_fp;
     const bool src_split = spitch != 0;
     D3D12_BOX area = b;
@@ -2970,7 +3022,7 @@ HRESULT copy_slices(CommandListRecord* l, const D3D12_TEXTURE_COPY_LOCATION& d, 
             const D3D12_SUBRESOURCE_FOOTPRINT& f = s.PlacedFootprint.Footprint;
             area = {0, 0, 0, f.Width, f.Height, f.Depth};
         } else {
-            if (!src) return E_INVALIDARG;
+            if (!src) return fail("null source record", E_INVALIDARG);
             const D3D12_RESOURCE_DESC1& desc = src->desc;
             const UINT mips = desc.MipLevels ? desc.MipLevels : 1;
             const UINT mip = s.SubresourceIndex % mips;
@@ -2986,15 +3038,17 @@ HRESULT copy_slices(CommandListRecord* l, const D3D12_TEXTURE_COPY_LOCATION& d, 
         return static_cast<UINT64>(f.RowPitch) * rows;
     };
     const UINT64 slices = static_cast<UINT64>(area.back) - area.front;
-    if (static_cast<UINT64>(z) + (slices - 1ull) > UINT32_MAX) return E_INVALIDARG;
+    if (static_cast<UINT64>(z) + (slices - 1ull) > UINT32_MAX) return fail("dst z overflow", E_INVALIDARG);
     const UINT64 last_src = static_cast<UINT64>(area.back) - 1ull;
     const UINT64 last_dst = static_cast<UINT64>(z) + (slices - 1ull);
     const UINT64 eff_spitch =
         fp_to_fp ? (spitch ? spitch : derived_slice_pitch(s.PlacedFootprint.Footprint)) : spitch;
     const UINT64 eff_dpitch =
         fp_to_fp ? (dpitch ? dpitch : derived_slice_pitch(d.PlacedFootprint.Footprint)) : dpitch;
-    if (eff_spitch && last_src > (UINT64_MAX - s.PlacedFootprint.Offset) / eff_spitch) return E_INVALIDARG;
-    if (eff_dpitch && last_dst > (UINT64_MAX - d.PlacedFootprint.Offset) / eff_dpitch) return E_INVALIDARG;
+    if (eff_spitch && last_src > (UINT64_MAX - s.PlacedFootprint.Offset) / eff_spitch)
+        return fail("src slice offset overflow", E_INVALIDARG);
+    if (eff_dpitch && last_dst > (UINT64_MAX - d.PlacedFootprint.Offset) / eff_dpitch)
+        return fail("dst slice offset overflow", E_INVALIDARG);
     record(l, [=](ID3D12GraphicsCommandList* e) {
         for (UINT n = area.front; n < area.back; ++n) {
             D3D12_TEXTURE_COPY_LOCATION dn = d, sn = s;
@@ -3783,6 +3837,43 @@ HRESULT xa_copy_texture_region(CommandListRecord* l, const ResourceRecord* dst_r
     return S_OK;
 }
 
+void log_copy_texture_refusal(CommandListRecord* l, const char* side, const char* why, HRESULT hr,
+                              const D3D12DDIARG_BUFFER_PLACEMENT* pdst, const D3D12DDIARG_PLACED_RESOURCE& dst,
+                              const D3D12DDIARG_BUFFER_PLACEMENT* psrc, const D3D12DDIARG_PLACED_RESOURCE& src) noexcept {
+    static std::atomic<int> budget{32};
+    if (budget.load(std::memory_order_relaxed) <= 0 || budget.fetch_sub(1, std::memory_order_relaxed) <= 0) return;
+    const auto* dr =
+        pdst ? record_of<ResourceRecord>(pdst->BaseAddress.UMD.hResource.pDrvPrivate, Tag::Resource, l->h.device)
+             : nullptr;
+    const auto* sr =
+        psrc ? record_of<ResourceRecord>(psrc->BaseAddress.UMD.hResource.pDrvPrivate, Tag::Resource, l->h.device)
+             : nullptr;
+    char reason[96];
+    if (side)
+        std::snprintf(reason, sizeof(reason), "%s: %s", side, why ? why : "unknown");
+    else
+        std::snprintf(reason, sizeof(reason), "%s", why ? why : "unknown");
+    log_refusal("CopyTextureRegion refused (%s): hr=%08lx list_type=%u dst(layout=%u dim=%u fmt=%u flags=0x%x) "
+                "src(layout=%u dim=%u fmt=%u flags=0x%x)",
+                reason, static_cast<unsigned long>(hr), static_cast<unsigned>(l->type),
+                static_cast<unsigned>(dst.Layout), dr ? static_cast<unsigned>(dr->desc.Dimension) : 0u,
+                dr ? static_cast<unsigned>(dr->desc.Format) : 0u, dr ? static_cast<unsigned>(dr->desc.Flags) : 0u,
+                static_cast<unsigned>(src.Layout), sr ? static_cast<unsigned>(sr->desc.Dimension) : 0u,
+                sr ? static_cast<unsigned>(sr->desc.Format) : 0u, sr ? static_cast<unsigned>(sr->desc.Flags) : 0u);
+}
+
+void log_copy_slices_refusal(CommandListRecord* l, const char* why, HRESULT hr, const D3D12_TEXTURE_COPY_LOCATION& d,
+                             UINT64 dpitch, const D3D12_TEXTURE_COPY_LOCATION& s, UINT64 spitch,
+                             const ResourceRecord* sr, UINT z) noexcept {
+    static std::atomic<int> budget{32};
+    if (budget.load(std::memory_order_relaxed) <= 0 || budget.fetch_sub(1, std::memory_order_relaxed) <= 0) return;
+    log_refusal("CopyTextureRegion copy_slices refused (%s): hr=%08lx list_type=%u dst_type=%u dpitch=%llu "
+                "src_type=%u spitch=%llu src_dim=%u z=%u",
+                why ? why : "unknown", static_cast<unsigned long>(hr), static_cast<unsigned>(l->type),
+                static_cast<unsigned>(d.Type), static_cast<unsigned long long>(dpitch), static_cast<unsigned>(s.Type),
+                static_cast<unsigned long long>(spitch), sr ? static_cast<unsigned>(sr->desc.Dimension) : 0u, z);
+}
+
 void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG_BUFFER_PLACEMENT* pdst,
                                   D3D12DDIARG_PLACED_RESOURCE dst, UINT x, UINT y, UINT z,
                                   const D3D12DDIARG_BUFFER_PLACEMENT* psrc, D3D12DDIARG_PLACED_RESOURCE src,
@@ -3791,8 +3882,15 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
     if (!l) return;
     D3D12_TEXTURE_COPY_LOCATION d{}, s{};
     UINT64 dpitch = 0, spitch = 0;
-    HRESULT hr = copy_location(l, pdst, dst, d, dpitch);
-    if (SUCCEEDED(hr)) hr = copy_location(l, psrc, src, s, spitch);
+    const char* side = nullptr;
+    const char* why = nullptr;
+    HRESULT hr = copy_location(l, pdst, dst, d, dpitch, &why);
+    if (FAILED(hr)) {
+        side = "dst";
+    } else {
+        hr = copy_location(l, psrc, src, s, spitch, &why);
+        if (FAILED(hr)) side = "src";
+    }
     if (SUCCEEDED(hr)) {
         // Diagnostic lines, before the box is checked: they describe the call as the slot received it.
         log_virtual_placement("destination", pdst, dst, box);
@@ -3800,9 +3898,12 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
         log_depth_copy(l, pdst, d, psrc, s);
     }
     if (SUCCEEDED(hr) && box && (box->Left < 0 || box->Top < 0 || box->Front < 0 || box->Right < box->Left ||
-                                 box->Bottom < box->Top || box->Back < box->Front))
+                                 box->Bottom < box->Top || box->Back < box->Front)) {
         hr = E_INVALIDARG;
+        why = "invalid box";
+    }
     if (FAILED(hr)) {
+        log_copy_texture_refusal(l, side, why, hr, pdst, dst, psrc, src);
         l->h.device->report_list(l->rt, hr);
         return;
     }
@@ -3823,7 +3924,10 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
         d.PlacedFootprint.Footprint.Format = engine_layout_storage_format(d.PlacedFootprint.Footprint.Format);
     if ((dr && dr->xa_emulation) || (sr && sr->xa_emulation)) {
         hr = xa_copy_texture_region(l, dr, d, dpitch, x, y, z, sr, s, spitch, has_box, b);
-        if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
+        if (FAILED(hr)) {
+            log_copy_texture_refusal(l, nullptr, "xa_copy_texture_region", hr, pdst, dst, psrc, src);
+            l->h.device->report_list(l->rt, hr);
+        }
         return;
     }
     // A 4:2:2 copy starts on an even pixel (the format's 2 x 1 block); a source box ending on an odd one, at the
@@ -3844,12 +3948,19 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
         (s.PlacedFootprint.Footprint.RowPitch % 12u) != 0;
     if (dst_12_unaligned || src_12_unaligned) {
         hr = copy_12bpp_unaligned_footprint(l, dr, d, dpitch, x, y, z, sr, s, spitch, has_box, b);
-        if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
+        if (FAILED(hr)) {
+            log_copy_texture_refusal(l, nullptr, "copy_12bpp_unaligned_footprint", hr, pdst, dst, psrc, src);
+            l->h.device->report_list(l->rt, hr);
+        }
         return;
     }
     if (dpitch || spitch) {
-        hr = copy_slices(l, d, dpitch, x, y, z, s, spitch, sr, has_box, b);
-        if (FAILED(hr)) l->h.device->report_list(l->rt, hr);
+        const char* slice_why = nullptr;
+        hr = copy_slices(l, d, dpitch, x, y, z, s, spitch, sr, has_box, b, &slice_why);
+        if (FAILED(hr)) {
+            log_copy_slices_refusal(l, slice_why, hr, d, dpitch, s, spitch, sr, z);
+            l->h.device->report_list(l->rt, hr);
+        }
         return;
     }
     record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyTextureRegion(&d, x, y, z, &s, has_box ? &b : nullptr); });
@@ -3944,7 +4055,12 @@ constexpr D3D12_BARRIER_ACCESS sanitize_xa_barrier_access(D3D12_BARRIER_ACCESS a
 // resources, placed textures, split BEGIN_ONLY/END_ONLY barriers, and Copy-queue barriers are always honored).
 // Sets skip for a no-op cross-adapter emulation transition.
 bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_BARRIER_0022& b,
-                              D3D12_RESOURCE_BARRIER& a, bool& skip, bool& is_ranged_global) noexcept {
+                              D3D12_RESOURCE_BARRIER& a, bool& skip, bool& is_ranged_global,
+                              const char** why = nullptr) noexcept {
+    auto fail = [why](const char* reason) noexcept {
+        if (why) *why = reason;
+        return false;
+    };
     skip = false;
     is_ranged_global = false;
     a = D3D12_RESOURCE_BARRIER{};
@@ -3958,7 +4074,7 @@ bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_B
         a.Transition.Subresource = b.Transition.Subresource;
         a.Transition.StateBefore = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateBefore);
         a.Transition.StateAfter = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateAfter);
-        if (!a.Transition.pResource) return false;
+        if (!a.Transition.pResource) return fail("transition invalid resource");
         if (rec->xa_emulation) {
             a.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             a.Transition.StateBefore = sanitize_xa_buffer_state(a.Transition.StateBefore);
@@ -3970,7 +4086,7 @@ bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_B
     case D3D12DDI_RESOURCE_BARRIER_TYPE_UAV:
         a.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         a.UAV.pResource = b.UAV.hResource.pDrvPrivate ? engine_resource(l, b.UAV.hResource) : nullptr;
-        return !b.UAV.hResource.pDrvPrivate || a.UAV.pResource != nullptr;
+        return (!b.UAV.hResource.pDrvPrivate || a.UAV.pResource != nullptr) ? true : fail("uav invalid resource");
     case D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING:
     case D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED: {
         // Both D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING and D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED (with or without
@@ -3981,25 +4097,46 @@ bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_B
         // so ordering, cache flushes/invalidations, deferred clear flushes, copy tracking, and linear staging updates
         // are always honored.
         ID3D12Resource* r = b.Ranged.hResource.pDrvPrivate ? engine_resource(l, b.Ranged.hResource) : nullptr;
-        if (b.Ranged.hResource.pDrvPrivate && !r) return false;
+        if (b.Ranged.hResource.pDrvPrivate && !r) return fail("ranged/aliasing invalid resource");
         is_ranged_global = true;
         return true;
     }
     default:
-        return false;
+        return fail("unknown barrier type");
     }
+}
+
+void log_barrier_refusal(CommandListRecord* l, const char* why, HRESULT hr, UINT index, UINT count,
+                         const D3D12DDIARG_RESOURCE_BARRIER_0022* b) noexcept {
+    static std::atomic<int> budget{32};
+    if (budget.load(std::memory_order_relaxed) <= 0 || budget.fetch_sub(1, std::memory_order_relaxed) <= 0) return;
+    if (!b) {
+        log_refusal("ResourceBarrier refused (%s): hr=%08lx count=%u list_type=%u", why ? why : "unknown",
+                    static_cast<unsigned long>(hr), count, static_cast<unsigned>(l->type));
+        return;
+    }
+    const bool trans = b->Type == D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION;
+    log_refusal("ResourceBarrier refused (%s): hr=%08lx index=%u/%u type=%u flags=0x%x list_type=%u before=0x%x "
+                "after=0x%x sub=%u",
+                why ? why : "unknown", static_cast<unsigned long>(hr), index, count, static_cast<unsigned>(b->Type),
+                static_cast<unsigned>(b->Flags), static_cast<unsigned>(l->type),
+                trans ? static_cast<unsigned>(b->Transition.StateBefore) : 0u,
+                trans ? static_cast<unsigned>(b->Transition.StateAfter) : 0u,
+                trans ? static_cast<unsigned>(b->Transition.Subresource) : 0u);
 }
 
 void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3D12DDIARG_RESOURCE_BARRIER_0022* ddi) {
     CommandListRecord* l = list_of(hlist, "ResourceBarrier");
     if (!l) return;
     if (count && !ddi) {
+        log_barrier_refusal(l, "null barrier array", E_INVALIDARG, 0, count, nullptr);
         l->h.device->report_list(l->rt, E_INVALIDARG);
         return;
     }
     if (!count) return;
     InlineArray<D3D12_RESOURCE_BARRIER, 64> out;
     if (!out.reserve(count)) {
+        log_barrier_refusal(l, "out array allocation failed", E_OUTOFMEMORY, 0, count, nullptr);
         l->h.device->report_list(l->rt, E_OUTOFMEMORY);
         return;
     }
@@ -4008,7 +4145,9 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
     for (UINT i = 0; i < count; ++i) {
         D3D12_RESOURCE_BARRIER a{};
         bool skip = false, is_ranged = false;
-        if (!translate_legacy_barrier(l, ddi[i], a, skip, is_ranged)) {
+        const char* why = nullptr;
+        if (!translate_legacy_barrier(l, ddi[i], a, skip, is_ranged, &why)) {
+            log_barrier_refusal(l, why, E_INVALIDARG, i, count, &ddi[i]);
             l->h.device->report_list(l->rt, E_INVALIDARG);
             return;
         }
@@ -4032,6 +4171,7 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
     // ordering is strictly preserved when legacy and enhanced global barriers are interleaved.
     InlineArray<UINT, 64> ranged_at;
     if (!ranged_at.reserve(count - first_ranged)) {
+        log_barrier_refusal(l, "ranged index array allocation failed", E_OUTOFMEMORY, first_ranged, count, nullptr);
         l->h.device->report_list(l->rt, E_OUTOFMEMORY);
         return;
     }
@@ -4040,7 +4180,9 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
     for (UINT i = first_ranged + 1; i < count; ++i) {
         D3D12_RESOURCE_BARRIER a{};
         bool skip = false, is_ranged = false;
-        if (!translate_legacy_barrier(l, ddi[i], a, skip, is_ranged)) {
+        const char* why = nullptr;
+        if (!translate_legacy_barrier(l, ddi[i], a, skip, is_ranged, &why)) {
+            log_barrier_refusal(l, why, E_INVALIDARG, i, count, &ddi[i]);
             l->h.device->report_list(l->rt, E_INVALIDARG);
             return;
         }
@@ -4563,8 +4705,9 @@ void APIENTRY barrier_0094(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, const D3D1
 // ---- Backing lifetime -------------------------------------------------------------------------------------------
 void backing_acquire(Backing* b) noexcept { b->refs.fetch_add(1); }
 
-void backing_release(Backing* b) noexcept {
-    if (b->refs.fetch_sub(1) != 1) return;
+uint32_t backing_release(Backing* b) noexcept {
+    const uint32_t prev = b->refs.fetch_sub(1);
+    if (prev != 1) return prev - 1;
     DeviceContext* c = b->device;
     PendingRelease* node = b->release_node;
     // in_ddi: a linear surface's memory, and borrowed memory of either kind (BD-075), is released inside the destroy
@@ -4575,6 +4718,7 @@ void backing_release(Backing* b) noexcept {
                                    b->linear || b->adopted, b->adopted};        // resource first
     delete b;
     c->release(node);
+    return 0;
 }
 
 // ---- RuntimeBacked import (engine-ddi.h: memory request and validation) -----------------------------------------

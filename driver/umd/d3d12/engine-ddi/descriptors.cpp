@@ -556,7 +556,7 @@ void APIENTRY set_descriptor_heaps(D3D12DDI_HCOMMANDLIST hlist, UINT count, D3D1
 void APIENTRY clear_rtv(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_CPU_DESCRIPTOR_HANDLE view, const FLOAT color[4],
                         UINT rect_count, const D3D12DDI_RECT* rects) {
     CommandListRecord* l = list_of(hlist, "ClearRenderTargetView");
-    if (!l || reject_in_compute_table(l)) return;
+    if (!l || reject_in_compute_table(l, "ClearRenderTargetView")) return;
     if (!view.ptr || !color || (rect_count && !rects)) {
         l->h.device->report_list(l->rt, E_INVALIDARG);
         return;
@@ -608,7 +608,7 @@ void APIENTRY clear_uav_float(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_GPU_DESCRIPT
 void APIENTRY clear_dsv(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_CPU_DESCRIPTOR_HANDLE view, UINT flags, FLOAT depth,
                         UINT8 stencil, UINT rect_count, const D3D12DDI_RECT* rects) {
     CommandListRecord* l = list_of(hlist, "ClearDepthStencilView");
-    if (!l || reject_in_compute_table(l)) return;
+    if (!l || reject_in_compute_table(l, "ClearDepthStencilView")) return;
     constexpr UINT known = D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL;
     if (!view.ptr || !flags || (flags & ~known) || (rect_count && !rects)) {
         l->h.device->report_list(l->rt, E_INVALIDARG);

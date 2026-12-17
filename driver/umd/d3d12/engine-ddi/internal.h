@@ -17,6 +17,8 @@ namespace engine_ddi {
 
 // One line on the AMDGPU_WDDM_LOG sink (stdio-log.h: nothing, stderr or a file), prefixed "engine-ddi: ".
 void log_line(const char* format, ...) noexcept;
+// True when log_line has an active sink (the recording file or lab trace mode 2), so budgets are spent only when read.
+bool log_line_active() noexcept;
 // A refusal: the same line, also on the debugger's output. A game's stderr goes nowhere, and refusals are rare.
 void log_refusal(const char* format, ...) noexcept;
 // The refusal line of create_heap_and_resource when the shell refused its memory request with hr (BD-101). It prints
@@ -562,7 +564,8 @@ struct Backing {
                                                 // batch: released with the heap, before it, after retirement
 };
 void backing_acquire(Backing* backing) noexcept;
-void backing_release(Backing* backing) noexcept;
+// Drops one reference and returns the post-subtraction reference count (0 when release() was triggered).
+uint32_t backing_release(Backing* backing) noexcept;
 
 // RuntimeBacked import (engine-ddi.h, placement rules, Vulkan part). import_memory calls allocate_memory once and
 // validates the result; on a validation failure it hands the memory straight back through run_release and returns
@@ -966,8 +969,8 @@ void fill_core_tiles(D3D12DDI_DEVICE_FUNCS_CORE_0088* table) noexcept;
 void fill_core_state_objects(D3D12DDI_DEVICE_FUNCS_CORE_0088* table) noexcept;
 void fill_list_tiles(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 
-// Graphics-only slot in the compute table: reports E_INVALIDARG through report_list_error.
-bool reject_in_compute_table(const CommandListRecord* list) noexcept;
+// Graphics-only slot in the compute table: logs the refusal and reports E_INVALIDARG through report_list_error.
+bool reject_in_compute_table(const CommandListRecord* list, const char* slot = nullptr) noexcept;
 // Resolves a command list handle; logs and returns null for a record that is not a live command list.
 CommandListRecord* list_of(D3D12DDI_HCOMMANDLIST list, const char* slot) noexcept;
 

@@ -657,7 +657,7 @@ void APIENTRY execute_indirect(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HCOMMANDSIG
 void APIENTRY resolve_subresource(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE dst, UINT dst_subresource,
                                   D3D12DDI_HRESOURCE src, UINT src_subresource, DXGI_FORMAT format) {
     CommandListRecord* l = list_of(hlist, "ResourceResolveSubresource");
-    if (!l || reject_in_compute_table(l)) return;
+    if (!l || reject_in_compute_table(l, "ResourceResolveSubresource")) return;
     DeviceContext* c = l->h.device;
     auto* d = record_of<ResourceRecord>(dst.pDrvPrivate, Tag::Resource, c);
     auto* s = record_of<ResourceRecord>(src.pDrvPrivate, Tag::Resource, c);
@@ -684,7 +684,7 @@ void APIENTRY resolve_subresource_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_H
                   "sampler feedback resolve modes");
     static_assert(sizeof(D3D12DDI_RECT) == sizeof(D3D12_RECT), "rectangle");
     CommandListRecord* l = list_of(hlist, "ResourceResolveSubresourceRegion");
-    if (!l || reject_in_compute_table(l)) return;
+    if (!l || reject_in_compute_table(l, "ResourceResolveSubresourceRegion")) return;
     DeviceContext* c = l->h.device;
     if (mode == D3D12DDI_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK_0073 ||
         mode == D3D12DDI_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK_0073) {
