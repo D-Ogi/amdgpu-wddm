@@ -9,6 +9,7 @@
 #include "instance-policy.h"
 #include "ddi-trace.h"
 #include "engine-ddi/engine-ddi.h"
+#include "../app-settings/app-settings.h"
 #include "../dxvk/module-pin.h"
 #include <memory>
 #include <string>
@@ -20,13 +21,30 @@ struct AdapterCapsOwner {
     engine_ddi::AdapterCaps* caps{};
     D3DKMT_HANDLE unresolved_adapter{};
     AdapterEngineAccess access{};
+#ifdef AMDGPU_WDDM_D3D12_HOST_TEST
+    bool host_test_caps{};
+#endif
     ~AdapterCapsOwner() {
+#ifdef AMDGPU_WDDM_D3D12_HOST_TEST
+        if(!host_test_caps)engine_ddi::free_adapter_caps(caps);
+#else
         engine_ddi::free_adapter_caps(caps);
+#endif
         if(icd)FreeLibrary(icd);
         if(engine)FreeLibrary(engine);
     }
 };
 namespace {
+#ifdef AMDGPU_WDDM_D3D12_HOST_TEST
+HostTestCapsLoader g_host_test_caps_loader{};
+#endif
+template<class Fn> HRESULT with_caps_env(Fn&& fn) {
+    namespace as=amdgpu_wddm::app_settings;
+    const as::ScopedEnv linalg_emu("BC250_LINEAR_ALGEBRA_EMU",
+        as::vkd3d_linear_algebra_emu(as::process_settings()),
+        as::ScopedEnv::Mode::IfUnset);
+    return fn();
+}
 const int module_anchor=0;
 HRESULT APIENTRY refuse_queue(void* count,void*,VkQueue){++*static_cast<unsigned*>(count);return E_NOTIMPL;}
 void APIENTRY no_queue(void* count,void*,VkQueue){++*static_cast<unsigned*>(count);}
@@ -95,6 +113,18 @@ HRESULT apply_memory_policy(Adapter& adapter,AdapterCapsOwner& owner) noexcept {
     return hr;
 }
 HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
+#ifdef AMDGPU_WDDM_D3D12_HOST_TEST
+    if(g_host_test_caps_loader){
+        AdapterEngineAccess access{};
+        const HRESULT hr=with_caps_env([&]{ return g_host_test_caps_loader(adapter,&access); });
+        if(SUCCEEDED(hr)){
+            owner.access=access;
+            owner.host_test_caps=true;
+            owner.caps=reinterpret_cast<engine_ddi::AdapterCaps*>(uintptr_t(1));
+        }
+        return hr;
+    }
+#endif
     HMODULE module{};
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         reinterpret_cast<LPCWSTR>(&module_anchor),&module))return HRESULT_FROM_WIN32(GetLastError());
@@ -153,7 +183,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
     LUID luid{};std::memcpy(&luid,&adapter.contract.luid,sizeof(luid));
     BC250_VKD3D_DEVICE_CREATE_INFO info{sizeof(info),funcs.AbiVersion,scope.entry(),luid,D3D_FEATURE_LEVEL_11_0,
         BC250_VKD3D_QUEUE_MODE_INLINE,&services,BC250_VKD3D_INSTANCE_MODE_PRIVATE};
-    hr=engine_ddi::query_adapter_caps(&funcs,&info,&owner.caps);
+    hr=with_caps_env([&]{ return engine_ddi::query_adapter_caps(&funcs,&info,&owner.caps); });
     if(SUCCEEDED(hr) && (!scope.completed() || queue_calls))return E_UNEXPECTED;
     if(SUCCEEDED(hr))hr=apply_memory_policy(adapter,owner);
     // The raytracing tier the engine computed is what the adapter reports; engine-ddi clamps it to 1_1 and
@@ -221,6 +251,7 @@ HRESULT ensure_caps(Adapter& adapter, AdapterCapsOwner** out) noexcept {
                 amdgpu_wddm_log::print("d3d12-caps unresolved query adapter retained\n");amdgpu_wddm_log::flush();
             }
         } catch(const std::bad_alloc&) {adapter.caps_status=E_OUTOFMEMORY;}
+        catch(...) {adapter.caps_status=E_UNEXPECTED;}
     }
     const HRESULT status=adapter.caps_status;
     auto owner=adapter.engine_caps;
@@ -273,4 +304,7 @@ HRESULT get_adapter_engine(Adapter& adapter, AdapterEngineAccess* access) noexce
 void close_adapter_caps(Adapter& adapter) noexcept {
     delete adapter.engine_caps;adapter.engine_caps=nullptr;
 }
+#ifdef AMDGPU_WDDM_D3D12_HOST_TEST
+void host_test_set_caps_loader(HostTestCapsLoader loader) noexcept {g_host_test_caps_loader=loader;}
+#endif
 }

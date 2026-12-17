@@ -963,10 +963,12 @@ search.graphics.af.terms|mt|ef806f34|AF|anisotrópica|anisotropic|filtragem|filt
 search.display.scaling.terms|mt|4245cba4|escala|ajuste de escala|upscaling|escala inteira|proporção|esticar|escala da GPU|escala da tela|centralizar|centro|scaling
 search.graphics.overlay.terms|mt|72342a7f|contador de FPS|tempo de quadro|frame time|overlay|sobreposição|quadros por segundo|HUD|OSD|overlay de desempenho
 search.graphics.fsr4.terms|mt|096e626c|FSR|FSR 4|FidelityFX|upscaling|super resolução|AMD|qualidade de imagem|escala
+search.graphics.linalg-emu.terms|mt|3ee69083|álgebra linear|matriz|WMMA|matriz cooperativa|SM 6.10|emulação|DirectX 12
 search.graphics.latency|mt|f3bcef3c|Baixa latência
 search.graphics.latency.terms|mt|5b07cf0e|latência|input lag|atraso de entrada|quadros adiantados|fila de renderização|Anti-Lag|Reflex|latência máxima de quadros
 search.graphics.overlay|mt|37d49e6c|Overlay de desempenho
 search.graphics.fsr4|mt|72fac2c4|Permitir FSR 4 nos jogos que o incluem
+search.graphics.linalg-emu|mt|72c41e9c|Emulação de álgebra linear (SM 6.10)
 search.graphics.vk-present|mt|cdee9cc4|Apresentação Vulkan
 search.graphics.vk-present.terms|mt|f2d57cd4|Vulkan|apresentação|present|tela preta|imagem congelada|compatibilidade|compatível|rápido|flip
 search.graphics.vk-memory|mt|542ed595|Quando a memória de vídeo está cheia
@@ -979,6 +981,7 @@ search.display.scaling|mt|22b1cb79|Escala da GPU
 help.setting.latency|mt|4d3900ab|Quantos quadros o processador pode preparar à frente do chip gráfico. Menos quadros fazem o jogo responder mais rápido ao mouse e ao teclado, mas podem reduzir a taxa de quadros. Funciona em jogos DirectX 11, DirectX 12, Vulkan e OpenGL de 64 bits. Um jogo que já mantém menos quadros à frente fica como está.
 help.setting.overlay|mt|78ee0e43|Mostra a taxa de quadros e os tempos de quadro em um canto do jogo. Por enquanto funciona em jogos DirectX 11.
 help.setting.fsr4|mt|cf7167d8|Permite que um jogo que inclui FSR 4 o use. Só jogos que trazem seus próprios arquivos de FSR 4 recebem isso; um jogo com FSR 3 ou anterior mantém o que tem. Jogos com proteção anti-cheat nunca recebem isso, mesmo com esta opção ligada. Reinicie o jogo depois de uma alteração.
+help.setting.linalg-emu|mt|e90dd6bb|Ativa a emulação por software para álgebra linear do DirectX 12 Shader Model 6.10 em chips gráficos sem hardware nativo de matrizes. Deixe desligado, a menos que um aplicativo precise; chips gráficos com hardware nativo de matrizes não precisam de emulação. Entra em vigor ao reiniciar o aplicativo.
 help.setting.vk-present|mt|31f80141|Como os jogos Vulkan mostram seus quadros, para todos os jogos de uma vez. Rápido (flip) é o padrão: a placa de vídeo copia cada quadro, e um jogo em tela cheia vai direto para a tela. Compatível copia cada quadro pelo processador. É mais lento, mas funciona onde Rápido (flip) não funciona. Se um jogo Vulkan mostrar uma imagem preta ou congelada, escolha Compatível.
 help.setting.vk-memory|mt|50303e03|O que um jogo DirectX 11 ou DirectX 12 recebe quando a memória de vídeo está cheia, para um jogo ou para todos os jogos. Não se aplica a jogos Vulkan. "Usar memória do sistema" mantém o jogo rodando, porém mais lento. "Informar falta de memória" avisa o jogo, para que ele possa reduzir as configurações.
 help.setting.sm|mt|f3b2ff18|O modelo de shader mais alto que o driver informa a um jogo DirectX 12. 6.8 é o padrão. Alguns jogos falham com um modelo de shader mais novo; para um jogo assim, escolha 6.7 ou 6.6.
@@ -1013,6 +1016,7 @@ gfx.origin.stored|mt|2b5c4aeb|Salvo para todos os jogos.
 gfx.origin.global|mt|6617fcee|Das configurações para todos os jogos: {0}.
 gfx.note.overlay|mt|a4263f23|Por enquanto funciona em jogos DirectX 11.
 gfx.note.fsr4|mt|f3f48859|Só para jogos que incluem FSR 4. Jogos com proteção anti-cheat ficam de fora.
+gfx.note.linalg-emu|mt|cabe196b|Para chips gráficos sem hardware nativo de matrizes. Entra em vigor ao reiniciar o aplicativo.
 gfx.note.cpu-render|mt|bf2a9aa1|Muito mais lento, e só com o nível de recurso 10_0 do Direct3D: a maioria dos jogos lançados depois de 2012 não inicia com isso. Um último recurso para um jogo DirectX 11 mais antigo que falha no chip gráfico.
 gfx.note.vk-present|mt|87500394|Se um jogo Vulkan mostrar uma imagem preta ou congelada, escolha Compatível. Um jogo em que Rápido (flip) não funciona usa Compatível sozinho.
 gfx.note.sm|mt|3efcfd20|Alguns jogos falham com um modelo de shader mais novo. Escolha um mais baixo só para um jogo assim.

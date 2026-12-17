@@ -4109,6 +4109,16 @@
    "reason": "user feature: the per-process override of the registry value FsrUpgrade, which the Games page of the control application writes (GraphicsSettings.cs); the D3D12 shell sends it to the KMD (fsr-identity.h)"
   },
   {
+   "name": "AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION",
+   "where": "bc250-win driver/umd/app-settings/app-settings-core.h (D3D11 and D3D12 shells, router)",
+   "reason": "user feature: the per-process override of the registry value LinearAlgebraEmulation, which the control application writes (GraphicsSettings.cs)"
+  },
+  {
+   "name": "BC250_LINEAR_ALGEBRA_EMU",
+   "where": "bc250-win driver/umd/d3d12/device-engine.cpp, adapter-caps.cpp; vkd3d-proton libs/vkd3d/device_workarounds.c",
+   "reason": "user feature: carries LinearAlgebraEmulation=1 from the D3D12 shell to the vkd3d-proton engine for opt-in SM 6.10 linear algebra software emulation on GPUs without native cooperative matrix hardware; off by default"
+  },
+  {
    "name": "AMDGPU_WDDM_VK_MEM_OVERFLOW",
    "where": "mesa-wddm src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c (triplet line)",
    "reason": "user feature: the per-process override of the registry value MemoryOverflow, which the Games page of the control application writes (GraphicsSettings.cs)"

@@ -26,12 +26,14 @@ using native12::Adapter;
 using native12::Device;
 // The per-application settings this shell applies (docs/design/per-app-graphics-settings.md). PerformanceOverlay
 // is D3D11 only, RenderOnCpu is the router's: a set value of those shows as not applied. FsrUpgrade goes to the KMD
-// (send_fsr_setting below).
+// (send_fsr_setting below). LinearAlgebraEmulation enables opt-in SM 6.10 software emulation in vkd3d-proton on
+// non-WMMA GPUs unless the caller already set BC250_LINEAR_ALGEBRA_EMU.
 constexpr unsigned kAppliedSettings=amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::FrameRateLimit) |
     amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::VSync) |
     amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::Anisotropy) |
     amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::MaxFrameLatency) |
-    amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::FsrUpgrade);
+    amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::FsrUpgrade) |
+    amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::LinearAlgebraEmulation);
 // The DDI builds this shell offers, newest first; the runtime states the one it picked in CreateDevice's Version.
 // Measured on unit A (2026-10-23): the 22631 inbox runtime picks 0092. Agility SDK 1.619.6 picks the newest build
 // offered; with 0093 as the newest it asked caps type 1079 and reported no enhanced barriers, with 0094 it reports
@@ -146,8 +148,9 @@ HRESULT APIENTRY create_device(D3D12DDI_HADAPTER h,const D3D12DDIARG_CREATEDEVIC
         amdgpu_wddm_log::flush();
     }
 #endif
-    // The per-application settings: once per process, the effective values in the log; Anisotropy as the
-    // vkd3d-proton fork's VKD3D_SAMPLER_ANISOTROPY, which the engine reads when it creates this device.
+    // The per-application settings: once per process, the effective values in the log. Anisotropy and
+    // LinearAlgebraEmulation are scoped inside adapter-caps.cpp (query_adapter_caps) and device-engine.cpp
+    // (owner->open, after adapter.caps_lock is released) to preserve the adapter.caps_lock -> env_lock() order.
     namespace as=amdgpu_wddm::app_settings;
     const as::Settings& settings=device->settings();
     as::log_once(settings,"d3d12",kAppliedSettings,[](const char* line) {
@@ -156,14 +159,7 @@ HRESULT APIENTRY create_device(D3D12DDI_HADAPTER h,const D3D12DDIARG_CREATEDEVIC
         OutputDebugStringA(text);
         amdgpu_wddm_log::print("%s",text);
     });
-    HRESULT hr=E_OUTOFMEMORY;
-    try {
-        const as::ScopedEnv anisotropy("VKD3D_SAMPLER_ANISOTROPY",as::vkd3d_anisotropy(settings),
-            as::ScopedEnv::Mode::Replace);
-        hr=native12::create_device_engine(*device);
-    } catch(...) {
-        hr=E_OUTOFMEMORY;
-    }
+    const HRESULT hr=native12::create_device_engine(*device);
     if(FAILED(hr)){device->~Device();trace("CreateDevice-engine-failed",static_cast<unsigned>(hr));return hr;}
     ++adapter->devices;
     send_fsr_setting(*adapter,settings);

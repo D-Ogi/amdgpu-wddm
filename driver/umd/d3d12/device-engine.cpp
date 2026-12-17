@@ -11,6 +11,7 @@
 #include "frame-latency.h"
 #include "replay-log.h"
 #include "engine-ddi/engine-ddi.h"
+#include "../app-settings/app-settings.h"
 #include <d3dkmthk.h>
 #include <algorithm>
 #include <atomic>
@@ -624,7 +625,20 @@ HRESULT create_device_engine(Device& device) noexcept {
     device.trace_mode=ddi_trace_mode();device.recording=nullptr;
     auto owner=new(std::nothrow) DeviceEngine(device,access);if(!owner)return E_OUTOFMEMORY;
     device.engine=owner;
-    result=owner->open();
+    // Scope engine environment variables strictly around owner->open() AFTER get_adapter_engine() has returned
+    // and released adapter.caps_lock, keeping lock order strictly adapter.caps_lock -> env_lock() with no nesting.
+    {
+        namespace as=amdgpu_wddm::app_settings;
+        const as::Settings& settings=device.settings();
+        try {
+            const as::ScopedEnvPair engine_env(
+                "VKD3D_SAMPLER_ANISOTROPY",as::vkd3d_anisotropy(settings),as::ScopedEnv::Mode::Replace,
+                "BC250_LINEAR_ALGEBRA_EMU",as::vkd3d_linear_algebra_emu(settings),as::ScopedEnv::Mode::IfUnset);
+            result=owner->open();
+        } catch(...) {
+            result=E_OUTOFMEMORY;
+        }
+    }
     if(result==S_OK){
         // The device handle reaches the runtime only after this DDI returns, so no entry sees it change.
         // Lever L2 is on unless the experiment recording-bind-off says otherwise. S_FALSE here is the full
