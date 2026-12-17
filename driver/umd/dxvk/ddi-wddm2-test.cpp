@@ -1707,6 +1707,128 @@ void map_default_texture_ddi() {
     dispatch_resource_unmap(stubCtx,nv12,1);
     CHECK(stubCtx.unmapCalls==1 && stubCtx.lastUnmapSub==0 && nv12.planar_maps==nullptr);
 }
+void create_resource_refused_diag() {
+    // Process-wide budget starts at 16 lines per process.
+    CHECK(create_refused_note_budget().load()==16u);
+
+    // 1. step=engine, Texture2D, wddm2_0=true with ROW_MAJOR layout and MSAA/CPU flags.
+    D3D10DDI_MIPINFO tex2dMips[2]={{64,32,1,64,32,1},{32,16,1,32,16,1}};
+    D3D11DDIARG_CREATERESOURCE desc2d{};
+    desc2d.pMipInfoList=tex2dMips;
+    desc2d.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D;
+    desc2d.Usage=D3D10_DDI_USAGE_DEFAULT;
+    desc2d.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE|D3D10_DDI_BIND_RENDER_TARGET;
+    desc2d.MapFlags=D3D10_DDI_CPU_ACCESS_READ|D3D10_DDI_CPU_ACCESS_WRITE;
+    desc2d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc2d.SampleDesc={4,2};
+    desc2d.MipLevels=2;
+    desc2d.ArraySize=3;
+    desc2d.TextureLayout=D3DWDDM2_0DDI_TL_ROW_MAJOR;
+    ResourceDescription conv2d{};
+    CHECK(convert_resource(desc2d,conv2d,true)==S_OK);
+    char line[640]{};
+    const int n2d=format_create_refused_note(line,sizeof(line),"engine",E_INVALIDARG,
+        create_refusal(desc2d,E_INVALIDARG),true,desc2d,&conv2d,4242ul);
+    const char *expect2d=
+        "BC250: CreateResource refused: step=engine hr=80070057 reported=8007000E wddm2_0=1 dimension=3 format=28 "
+        "64x32x1 mips=2 array=3 samples=4/2 usage=0 bind=00000028 cpu=00030000 misc=00000000 layout=1 tid=4242\n";
+    CHECK(n2d>0 && std::strcmp(line,expect2d)==0);
+
+    // 2. step=engine, Texture3D (WxHxD), wddm2_0=true.
+    D3D10DDI_MIPINFO tex3dMips[2]={{16,8,4,16,8,4},{8,4,2,8,4,2}};
+    D3D11DDIARG_CREATERESOURCE desc3d{};
+    desc3d.pMipInfoList=tex3dMips;
+    desc3d.ResourceDimension=D3D10DDIRESOURCE_TEXTURE3D;
+    desc3d.Usage=D3D10_DDI_USAGE_DEFAULT;
+    desc3d.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE;
+    desc3d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc3d.SampleDesc={1,0};
+    desc3d.MipLevels=2;
+    desc3d.ArraySize=1;
+    desc3d.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
+    ResourceDescription conv3d{};
+    CHECK(convert_resource(desc3d,conv3d,true)==S_OK);
+    const int n3d=format_create_refused_note(line,sizeof(line),"engine",E_INVALIDARG,
+        create_refusal(desc3d,E_INVALIDARG),true,desc3d,&conv3d,99ul);
+    const char *expect3d=
+        "BC250: CreateResource refused: step=engine hr=80070057 reported=8007000E wddm2_0=1 dimension=4 format=10 "
+        "16x8x4 mips=2 array=1 samples=1/0 usage=0 bind=00000008 cpu=00000000 misc=00000000 layout=0 tid=99\n";
+    CHECK(n3d>0 && std::strcmp(line,expect3d)==0);
+
+    // 3. step=engine, Texture1D, wddm2_0=false.
+    D3D10DDI_MIPINFO tex1dMip{128,1,1,128,1,1};
+    D3D11DDIARG_CREATERESOURCE desc1d{};
+    desc1d.pMipInfoList=&tex1dMip;
+    desc1d.ResourceDimension=D3D10DDIRESOURCE_TEXTURE1D;
+    desc1d.Usage=D3D10_DDI_USAGE_DYNAMIC;
+    desc1d.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE;
+    desc1d.MapFlags=D3D10_DDI_CPU_ACCESS_WRITE;
+    desc1d.Format=DXGI_FORMAT_R32_FLOAT;
+    desc1d.SampleDesc={1,0};
+    desc1d.MipLevels=1;
+    desc1d.ArraySize=2;
+    ResourceDescription conv1d{};
+    CHECK(convert_resource(desc1d,conv1d,false)==S_OK);
+    const int n1d=format_create_refused_note(line,sizeof(line),"engine",E_FAIL,
+        create_refusal(desc1d,E_FAIL),false,desc1d,&conv1d,7ul);
+    const char *expect1d=
+        "BC250: CreateResource refused: step=engine hr=80004005 reported=8007000E wddm2_0=0 dimension=2 format=41 "
+        "128x1x1 mips=1 array=2 samples=1/0 usage=2 bind=00000008 cpu=00010000 misc=00000000 layout=0 tid=7\n";
+    CHECK(n1d>0 && std::strcmp(line,expect1d)==0);
+
+    // 4. step=engine, Buffer (byteWidth).
+    D3D10DDI_MIPINFO bufMip{4096,1,1,4096,1,1};
+    D3D11DDIARG_CREATERESOURCE descBuf{};
+    descBuf.pMipInfoList=&bufMip;
+    descBuf.ResourceDimension=D3D10DDIRESOURCE_BUFFER;
+    descBuf.Usage=D3D10_DDI_USAGE_DEFAULT;
+    descBuf.BindFlags=D3D11_DDI_BIND_UNORDERED_ACCESS;
+    descBuf.MiscFlags=D3D11_DDI_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    descBuf.MipLevels=1;
+    descBuf.ArraySize=1;
+    ResourceDescription convBuf{};
+    CHECK(convert_resource(descBuf,convBuf,true)==S_OK);
+    const int nBuf=format_create_refused_note(line,sizeof(line),"engine",E_INVALIDARG,
+        create_refusal(descBuf,E_INVALIDARG),true,descBuf,&convBuf,15ul);
+    const char *expectBuf=
+        "BC250: CreateResource refused: step=engine hr=80070057 reported=8007000E wddm2_0=1 dimension=1 format=0 "
+        "byteWidth=4096 mips=1 array=1 samples=1/0 usage=0 bind=00000080 cpu=00000000 misc=00000020 layout=0 tid=15\n";
+    CHECK(nBuf>0 && std::strcmp(line,expectBuf)==0);
+
+    // 5. step=convert, wddm2_0=true with unsupported 64K standard swizzle layout.
+    auto badLayout=desc2d;
+    badLayout.TextureLayout=D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE;
+    const HRESULT hrLayout=convert_resource(badLayout,conv2d,true);
+    CHECK(hrLayout==DXGI_DDI_ERR_UNSUPPORTED);
+    const int nConv=format_create_refused_note(line,sizeof(line),"convert",hrLayout,
+        create_refusal(badLayout,hrLayout),true,badLayout,nullptr,77ul);
+    const char *expectConv=
+        "BC250: CreateResource refused: step=convert hr=887B0002 reported=8007000E wddm2_0=1 dimension=3 format=28 "
+        "64x32x1 mips=2 array=3 samples=4/2 usage=0 bind=00000028 cpu=00000003 misc=00000000 layout=3 tid=77\n";
+    CHECK(nConv>0 && std::strcmp(line,expectConv)==0);
+
+    // 6. step=convert, wddm2_0=false with nullptr pMipInfoList and poisoned TextureLayout (must not be read).
+    D3D11DDIARG_CREATERESOURCE badLegacy{};
+    badLegacy.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D;
+    badLegacy.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    badLegacy.TextureLayout=static_cast<D3DWDDM2_0DDI_TEXTURE_LAYOUT>(0xDEAD);
+    const int nLegacy=format_create_refused_note(line,sizeof(line),"convert",E_INVALIDARG,
+        create_refusal(badLegacy,E_INVALIDARG),false,badLegacy,nullptr,88ul);
+    const char *expectLegacy=
+        "BC250: CreateResource refused: step=convert hr=80070057 reported=8007000E wddm2_0=0 dimension=3 format=87 "
+        "0x0x0 mips=0 array=0 samples=0/0 usage=0 bind=00000000 cpu=00000000 misc=00000000 layout=0 tid=88\n";
+    CHECK(nLegacy>0 && std::strcmp(line,expectLegacy)==0);
+
+    // 7. Bounded emission: 16 lines decrement to 0 and saturate without underflow.
+    std::atomic_uint localBudget{16};
+    for (unsigned i=0;i<20;++i) {
+        create_refused_note(localBudget,"engine",E_INVALIDARG,E_OUTOFMEMORY,true,desc2d,&conv2d);
+        const unsigned expectedLeft=(i<16) ? (15u-i) : 0u;
+        CHECK(localBudget.load()==expectedLeft);
+    }
+    // Process-wide budget was untouched by the local-budget checks above.
+    CHECK(create_refused_note_budget().load()==16u);
+}
 void test_wddm2_0_ddi() {
     negotiation();
     direct_flip_rule();
@@ -1718,7 +1840,8 @@ void test_wddm2_0_ddi() {
     plane_from_view_format();
     device_table();
     map_default_texture_ddi();
+    create_resource_refused_diag();
     dxgi_table();
     adapter_policy();
-    std::cout << "PASS WDDM 2.0 DDI: negotiation, device and DXGI 1.4 tables, sparse policy gate, direct-flip rule, scan-out primary, plane views, plane from the view format, map default texture, tiled entries (no GPU)\n";
+    std::cout << "PASS WDDM 2.0 DDI: negotiation, device and DXGI 1.4 tables, sparse policy gate, direct-flip rule, scan-out primary, plane views, plane from the view format, map default texture, create-refused diagnostics, tiled entries (no GPU)\n";
 }

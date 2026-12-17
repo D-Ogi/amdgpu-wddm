@@ -88,6 +88,17 @@ void fill_resource_layout(const DdiResource &resource,UINT subresourceCount,D3DK
 // The status that CreateResource reports when it does not complete `desc` after the failure `hr`
 // (ddi_create_resource_status): DXGI_DDI_ERR_UNSUPPORTED only for a primary, never device removal for a refusal.
 HRESULT create_refusal(const D3D11DDIARG_CREATERESOURCE &desc,HRESULT hr);
+// Formats one diagnostic line for a refused non-shared CreateResource call (step "convert" or "engine").
+// When converted is non-null (step "engine"), the converted ResourceDescription fields are formatted;
+// when null (step "convert"), the raw D3D11DDIARG_CREATERESOURCE fields are formatted (reading TextureLayout
+// only when wddm2_0 is true).
+int format_create_refused_note(char *out,size_t outSize,const char *step,HRESULT hr,HRESULT reported,bool wddm2_0,
+    const D3D11DDIARG_CREATERESOURCE &desc,const ResourceDescription *converted,unsigned long tid) noexcept;
+// Emits one bounded diagnostic line through device_life_note while budget > 0.
+void create_refused_note(std::atomic_uint &budget,const char *step,HRESULT hr,HRESULT reported,bool wddm2_0,
+    const D3D11DDIARG_CREATERESOURCE &desc,const ResourceDescription *converted) noexcept;
+// Process-wide budget of non-shared CreateResource refusal lines (16 per process, exposed for host tests).
+std::atomic_uint &create_refused_note_budget() noexcept;
 // BD-058: the status that OpenResource reports on refusal (ddi_open_resource_status): preserves
 // D3DDDIERR_DEVICEREMOVED and real E_OUTOFMEMORY; maps all other refusals to D3DDDIERR_APPLICATIONERROR.
 HRESULT unopenable_resource(HRESULT hr);

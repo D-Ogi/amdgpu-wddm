@@ -616,6 +616,65 @@ void test_present_batches(){
             REQUIRE(owner2.surface_count()==0);
         }
 
+        // Non-shared CreateResource refusal diagnostics: success leaves budget untouched, while
+        // step=convert and step=engine failures report E_OUTOFMEMORY and consume one note each.
+        {
+            static unsigned diagErrors=0;
+            static HRESULT diagLastHr=S_OK;
+            diagErrors=0; diagLastHr=S_OK;
+            auto prevSetError=owner2.runtime().UMCallbacks.pfnSetErrorCb;
+            owner2.runtime().UMCallbacks.pfnSetErrorCb=[](D3D10DDI_HRTCORELAYER,HRESULT hr) {
+                ++diagErrors; diagLastHr=hr;
+            };
+            const unsigned noteBudgetBefore=create_refused_note_budget().load();
+            const unsigned ddiBudgetBefore=ddi_error_line_budget.load();
+            const auto wddm2Funcs=make_wddm2_0_device_table();
+
+            // Success path: zero refusal notes spent.
+            int okToken{}; DdiResource okSlot{};
+            D3D10DDI_MIPINFO okMip{16,16,1,16,16,1};
+            D3D11DDIARG_CREATERESOURCE okDesc{};
+            okDesc.pMipInfoList=&okMip; okDesc.MipLevels=1; okDesc.ArraySize=1;
+            okDesc.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D;
+            okDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            okDesc.SampleDesc={1,0}; okDesc.Usage=D3D10_DDI_USAGE_DEFAULT;
+            okDesc.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE;
+            okDesc.TextureLayout=D3DWDDM2_0DDI_TL_UNDEFINED;
+            wddm2Funcs.pfnCreateResource(hDev,&okDesc,D3D10DDI_HRESOURCE{&okSlot},D3D10DDI_HRTRESOURCE{&okToken});
+            REQUIRE(okSlot.object && diagErrors==0 && create_refused_note_budget().load()==noteBudgetBefore);
+            wddm2Funcs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&okSlot});
+
+            // step=convert failure (unsupported 64K standard swizzle layout on WDDM 2.0).
+            int convToken{}; DdiResource convSlot{};
+            auto badConv=okDesc;
+            badConv.TextureLayout=D3DWDDM2_0DDI_TL_STANDARD_SWIZZLE_64K_TILE;
+            wddm2Funcs.pfnCreateResource(hDev,&badConv,D3D10DDI_HRESOURCE{&convSlot},D3D10DDI_HRTRESOURCE{&convToken});
+            REQUIRE(!convSlot.object && diagErrors==1 && diagLastHr==E_OUTOFMEMORY &&
+                    create_refused_note_budget().load()==noteBudgetBefore-1u);
+
+            // step=engine failure (convert_resource accepts STAGING + RENDER_TARGET, engine rejects E_INVALIDARG).
+            int engToken{}; DdiResource engSlot{};
+            auto badEng=okDesc;
+            badEng.Usage=D3D10_DDI_USAGE_STAGING;
+            badEng.BindFlags=D3D10_DDI_BIND_RENDER_TARGET;
+            badEng.MapFlags=D3D10_DDI_CPU_ACCESS_READ;
+            ResourceDescription checkConv{};
+            REQUIRE(convert_resource(badEng,checkConv,true)==S_OK);
+            wddm2Funcs.pfnCreateResource(hDev,&badEng,D3D10DDI_HRESOURCE{&engSlot},D3D10DDI_HRTRESOURCE{&engToken});
+            REQUIRE(!engSlot.object && diagErrors==2 && diagLastHr==E_OUTOFMEMORY &&
+                    create_refused_note_budget().load()==noteBudgetBefore-2u);
+
+            // step=engine failure through the D3D11.1 table (wddm2_0=false).
+            int legToken{}; DdiResource legSlot{};
+            devFuncs.pfnCreateResource(hDev,&badEng,D3D10DDI_HRESOURCE{&legSlot},D3D10DDI_HRTRESOURCE{&legToken});
+            REQUIRE(!legSlot.object && diagErrors==3 && diagLastHr==E_OUTOFMEMORY &&
+                    create_refused_note_budget().load()==noteBudgetBefore-3u);
+
+            create_refused_note_budget().store(noteBudgetBefore);
+            ddi_error_line_budget.store(ddiBudgetBefore);
+            owner2.runtime().UMCallbacks.pfnSetErrorCb=prevSetError;
+        }
+
         {RuntimeDomain::Scope scope(owner2.runtime().domain);REQUIRE(owner2.close()==S_OK);}
         REQUIRE(rriEngine.refs==0 && !owner2.has_live_objects());
         ctx->Release(); dev->Release(); FreeLibrary(d3dMod);

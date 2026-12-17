@@ -815,6 +815,118 @@ HRESULT unopenable_resource(HRESULT hr) {
 HRESULT create_refusal(const D3D11DDIARG_CREATERESOURCE &desc,HRESULT hr) {
     return ddi_create_resource_status(hr,desc.pPrimaryDesc && (desc.BindFlags&D3D10_DDI_BIND_PRESENT));
 }
+int format_create_refused_note(char *out,size_t outSize,const char *step,HRESULT hr,HRESULT reported,bool wddm2_0,
+    const D3D11DDIARG_CREATERESOURCE &desc,const ResourceDescription *converted,unsigned long tid) noexcept {
+    if (!out || !outSize) return 0;
+    UINT dimension=unsigned(desc.ResourceDimension);
+    UINT format=unsigned(desc.Format);
+    const auto *m=desc.pMipInfoList;
+    UINT width=m ? m->TexelWidth : 0u;
+    UINT height=m ? m->TexelHeight : 0u;
+    UINT depth=m ? m->TexelDepth : 0u;
+    UINT mips=desc.MipLevels;
+    UINT array=desc.ArraySize;
+    UINT sampleCount=desc.SampleDesc.Count;
+    UINT sampleQuality=desc.SampleDesc.Quality;
+    UINT usage=unsigned(desc.Usage);
+    UINT bind=desc.BindFlags;
+    UINT cpu=desc.MapFlags;
+    UINT misc=desc.MiscFlags;
+    // D3D11.1 callers allocate a shorter D3D11DDIARG_CREATERESOURCE without TextureLayout;
+    // only read desc.TextureLayout when wddm2_0 is true.
+    UINT layout=wddm2_0 ? unsigned(desc.TextureLayout) : 0u;
+    if (converted) {
+        dimension=unsigned(converted->dimension);
+        layout=unsigned(converted->texture_layout);
+        switch (converted->dimension) {
+        case D3D10DDIRESOURCE_BUFFER:
+        case D3D11DDIRESOURCE_BUFFEREX:
+            format=unsigned(DXGI_FORMAT_UNKNOWN);
+            width=converted->buffer.ByteWidth;
+            height=1u;
+            depth=1u;
+            mips=1u;
+            array=1u;
+            sampleCount=1u;
+            sampleQuality=0u;
+            usage=unsigned(converted->buffer.Usage);
+            bind=converted->buffer.BindFlags;
+            cpu=converted->buffer.CPUAccessFlags;
+            misc=converted->buffer.MiscFlags;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE1D:
+            format=unsigned(converted->texture1d.Format);
+            width=converted->texture1d.Width;
+            height=1u;
+            depth=1u;
+            mips=converted->texture1d.MipLevels;
+            array=converted->texture1d.ArraySize;
+            sampleCount=1u;
+            sampleQuality=0u;
+            usage=unsigned(converted->texture1d.Usage);
+            bind=converted->texture1d.BindFlags;
+            cpu=converted->texture1d.CPUAccessFlags;
+            misc=converted->texture1d.MiscFlags;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE2D:
+        case D3D10DDIRESOURCE_TEXTURECUBE:
+            format=unsigned(converted->texture2d.Format);
+            width=converted->texture2d.Width;
+            height=converted->texture2d.Height;
+            depth=1u;
+            mips=converted->texture2d.MipLevels;
+            array=converted->texture2d.ArraySize;
+            sampleCount=converted->texture2d.SampleDesc.Count;
+            sampleQuality=converted->texture2d.SampleDesc.Quality;
+            usage=unsigned(converted->texture2d.Usage);
+            bind=converted->texture2d.BindFlags;
+            cpu=converted->texture2d.CPUAccessFlags;
+            misc=converted->texture2d.MiscFlags;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE3D:
+            format=unsigned(converted->texture3d.Format);
+            width=converted->texture3d.Width;
+            height=converted->texture3d.Height;
+            depth=converted->texture3d.Depth;
+            mips=converted->texture3d.MipLevels;
+            array=1u;
+            sampleCount=1u;
+            sampleQuality=0u;
+            usage=unsigned(converted->texture3d.Usage);
+            bind=converted->texture3d.BindFlags;
+            cpu=converted->texture3d.CPUAccessFlags;
+            misc=converted->texture3d.MiscFlags;
+            break;
+        default:
+            break;
+        }
+    }
+    const bool isBuffer=dimension==unsigned(D3D10DDIRESOURCE_BUFFER) || dimension==unsigned(D3D11DDIRESOURCE_BUFFEREX);
+    if (isBuffer) {
+        return std::snprintf(out,outSize,
+            "BC250: CreateResource refused: step=%s hr=%08X reported=%08X wddm2_0=%u dimension=%u format=%u "
+            "byteWidth=%u mips=%u array=%u samples=%u/%u usage=%u bind=%08X cpu=%08X misc=%08X layout=%u tid=%lu\n",
+            step ? step : "-",unsigned(hr),unsigned(reported),wddm2_0 ? 1u : 0u,dimension,format,width,mips,array,
+            sampleCount,sampleQuality,usage,bind,cpu,misc,layout,tid);
+    }
+    return std::snprintf(out,outSize,
+        "BC250: CreateResource refused: step=%s hr=%08X reported=%08X wddm2_0=%u dimension=%u format=%u "
+        "%ux%ux%u mips=%u array=%u samples=%u/%u usage=%u bind=%08X cpu=%08X misc=%08X layout=%u tid=%lu\n",
+        step ? step : "-",unsigned(hr),unsigned(reported),wddm2_0 ? 1u : 0u,dimension,format,width,height,depth,
+        mips,array,sampleCount,sampleQuality,usage,bind,cpu,misc,layout,tid);
+}
+void create_refused_note(std::atomic_uint &budget,const char *step,HRESULT hr,HRESULT reported,bool wddm2_0,
+    const D3D11DDIARG_CREATERESOURCE &desc,const ResourceDescription *converted) noexcept {
+    if (!budget.load(std::memory_order_relaxed)) return;
+    char text[640];
+    format_create_refused_note(text,sizeof(text),step,hr,reported,wddm2_0,desc,converted,
+        static_cast<unsigned long>(GetCurrentThreadId()));
+    device_life_note(budget,"%s",text);
+}
+std::atomic_uint &create_refused_note_budget() noexcept {
+    static std::atomic_uint notes{16};
+    return notes;
+}
 namespace {
 // BD-168: one line for each OpenResource that this shell refuses, in both flavours, at most 16 for each process. Every
 // non-OOM, non-device-lost refusal reaches the runtime as D3DDDIERR_APPLICATIONERROR (unopenable_resource, BD-058),
@@ -860,6 +972,13 @@ void engine_layout_note(const char *entry,const char *step,const char *why,HRESU
         "format=%u %ux%u mips=%u array=%u bind=%08X misc=%08X usage=%u thread=%lu\n",entry,step,why ? why : "-",
         unsigned(hr),unsigned(reported),dimension,format,width,height,mips,array,bind,misc,usage,
         (unsigned long)GetCurrentThreadId());
+}
+// One line for each non-shared CreateResource that fails descriptor conversion (step=convert) or engine
+// creation (step=engine), in both flavours, at most 16 for each process. create_refusal maps non-primary
+// refusals such as E_INVALIDARG to E_OUTOFMEMORY, so only this line records the raw status and description.
+void resource_create_refused_note(const char *step,HRESULT hr,HRESULT reported,bool wddm2_0,
+    const D3D11DDIARG_CREATERESOURCE &desc,const ResourceDescription *converted) noexcept {
+    create_refused_note(create_refused_note_budget(),step,hr,reported,wddm2_0,desc,converted);
 }
 void create_engine_layout(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &desc,HANDLE runtime,DdiResource &s,
     bool wddm2_0) {
@@ -1068,7 +1187,12 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
         }
         ResourceDescription d;
         HRESULT hr=convert_resource(*desc,d,wddm2_0);
-        if (FAILED(hr)) { report_ddi_error(owner,create_refusal(*desc,hr),DdiErrorClass::unsupported); return; }
+        if (FAILED(hr)) {
+            const HRESULT reported=create_refusal(*desc,hr);
+            resource_create_refused_note("convert",hr,reported,wddm2_0,*desc,nullptr);
+            report_ddi_error(owner,reported,DdiErrorClass::unsupported);
+            return;
+        }
         const auto *initial=d.initial.empty() ? nullptr : d.initial.data();
         switch(d.dimension) {
         case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX: {
@@ -1107,8 +1231,10 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
         }
         if (FAILED(hr)) {
             if (s->object) { s->object->Release(); s->object=nullptr; }
+            const HRESULT reported=create_refusal(*desc,hr);
+            resource_create_refused_note("engine",hr,reported,wddm2_0,*desc,&d);
             // The engine refuses a format or a flag combination it cannot build with E_INVALIDARG (BD-330).
-            report_ddi_error(owner,create_refusal(*desc,hr),DdiErrorClass::unsupported);
+            report_ddi_error(owner,reported,DdiErrorClass::unsupported);
         } else if (!s->object) report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported);
         else {
             s->dimension=d.dimension; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
