@@ -452,6 +452,20 @@ using AllocationTagQueryHook = uint32_t (APIENTRY*)(void* shell_ctx, uint32_t ta
 HRESULT set_allocation_tag_hooks(DeviceContext* context, AllocationTagSetHook set_hook,
                                  AllocationTagQueryHook query_hook, void* shell_ctx) noexcept;
 
+// BD-506: Shell-provided allocator for WDDM2 history-buffer VkDeviceMemory (cache-coherent GTT with KMD
+// HistoryBuffer flag). engine-ddi stays decoupled from Mesa headers; the shell queries
+// bc250QueryHistoryBufferSupport on the engine's VkDevice and supplies allocate/free callbacks.
+struct HistoryBufferMemory {
+    VkDeviceMemory memory;
+    uint32_t memory_type_index;
+    uint32_t reserved;
+    uint64_t byte_size;
+};
+using AllocateHistoryMemoryHook = HRESULT (APIENTRY*)(void* shell_ctx, uint64_t byte_size, HistoryBufferMemory* out);
+using FreeHistoryMemoryHook = void (APIENTRY*)(void* shell_ctx, VkDeviceMemory memory);
+HRESULT set_history_buffer_hooks(DeviceContext* context, AllocateHistoryMemoryHook alloc_hook,
+                                 FreeHistoryMemoryHook free_hook, void* shell_ctx) noexcept;
+
 // Deferred command-list replay. Off (enabled 0, the default) every recording slot calls the engine list on the
 // calling thread, as before this policy existed: no ring, no thread. On, a recording slot still validates,
 // translates and reports on the calling thread, then writes the engine call, with a copy of every array and
@@ -995,6 +1009,9 @@ HRESULT set_shader_model_ceiling(AdapterCaps* caps, D3D_SHADER_MODEL ceiling) no
 HRESULT set_vrs_reporting(AdapterCaps* caps, bool report) noexcept;
 HRESULT set_sampler_feedback_reporting(AdapterCaps* caps, bool report) noexcept;
 HRESULT set_feature_level_12_2_reporting(AdapterCaps* caps, bool report) noexcept;
+// BD-506: enables GetCaps 1071 (D3D12DDICAPS_TYPE_0073_SUPPORT_BATCHED_MARKERS) when the engine serves ABI 1.15
+// and hosted RADV reports calibrated history buffer support for the adapter's IP. Default false.
+HRESULT set_batched_markers_supported(AdapterCaps* caps, bool supported) noexcept;
 
 // Copies the adapter's device-dependent surface layout table (built by query_adapter_caps from
 // BC250_VKD3D_FEATURE_SURFACE_EQUATIONS, engine ABI 1.12, V16, BD-430) into context so that

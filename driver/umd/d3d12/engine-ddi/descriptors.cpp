@@ -6,6 +6,7 @@
 // GetCPU/GPUDescriptorHandleForHeapStart and GetDescriptorSizeInBytes return, and engine-ddi hands the result
 // back to the engine unchanged.
 #include "internal.h"
+#include "markers.h"
 #include "replay.h"
 #include "byte-offset-view.h"
 
@@ -562,6 +563,7 @@ void APIENTRY clear_rtv(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_CPU_DESCRIPTOR_HAN
         return;
     }
     const D3D12_CPU_DESCRIPTOR_HANDLE handle{view.ptr};
+    markers_before_gpu_op(l);
     record(l,
            [=](ID3D12GraphicsCommandList* e, const D3D12_CPU_DESCRIPTOR_HANDLE* v, const FLOAT* rgba,
                const D3D12DDI_RECT* r) { e->ClearRenderTargetView(*v, rgba, rect_count, r); },
@@ -583,6 +585,7 @@ void clear_uav(D3D12DDI_HCOMMANDLIST hlist, const char* slot, D3D12DDI_GPU_DESCR
     const D3D12_GPU_DESCRIPTOR_HANDLE visible{gpu.ptr};
     const D3D12_CPU_DESCRIPTOR_HANDLE handle{cpu.ptr};
     auto* target = static_cast<ID3D12Resource*>(r->h.engine);
+    markers_before_gpu_op(l);
     record(l,
            [=](ID3D12GraphicsCommandList* e, const D3D12_CPU_DESCRIPTOR_HANDLE* v, const Value* x,
                const D3D12DDI_RECT* rr) { (e->*clear)(visible, *v, target, x, rect_count, rr); },
@@ -615,6 +618,7 @@ void APIENTRY clear_dsv(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_CPU_DESCRIPTOR_HAN
         return;
     }
     const D3D12_CPU_DESCRIPTOR_HANDLE handle{view.ptr};
+    markers_before_gpu_op(l);
     record(l,
            [=](ID3D12GraphicsCommandList* e, const D3D12_CPU_DESCRIPTOR_HANDLE* v, const D3D12DDI_RECT* r) {
                e->ClearDepthStencilView(*v, static_cast<D3D12_CLEAR_FLAGS>(flags), depth, stencil, rect_count, r);

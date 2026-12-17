@@ -9,6 +9,7 @@
 // table keeps the fail-safe that rejects them.
 #include "internal.h"
 #include "entry.h"
+#include "markers.h"
 #include "replay.h"
 #include <cstring>
 
@@ -395,14 +396,18 @@ bool vertex_slots_ok(UINT start, UINT count) noexcept {
 
 void APIENTRY draw_instanced(D3D12DDI_HCOMMANDLIST hlist, UINT vertices, UINT instances, UINT first_vertex,
                              UINT first_instance) {
-    if (CommandListRecord* l = list_of(hlist, "DrawInstanced"))
+    if (CommandListRecord* l = list_of(hlist, "DrawInstanced")) {
+        markers_before_gpu_op(l);
         record(l, draw_instanced_op(vertices, instances, first_vertex, first_instance));
+    }
 }
 
 void APIENTRY draw_indexed_instanced(D3D12DDI_HCOMMANDLIST hlist, UINT indices, UINT instances, UINT first_index,
                                      INT base_vertex, UINT first_instance) {
-    if (CommandListRecord* l = list_of(hlist, "DrawIndexedInstanced"))
+    if (CommandListRecord* l = list_of(hlist, "DrawIndexedInstanced")) {
+        markers_before_gpu_op(l);
         record(l, draw_indexed_instanced_op(indices, instances, first_index, base_vertex, first_instance));
+    }
 }
 
 void APIENTRY ia_set_topology(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_PRIMITIVE_TOPOLOGY topology) {

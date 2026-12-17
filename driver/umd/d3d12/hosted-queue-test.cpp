@@ -23,6 +23,13 @@ struct Fixture {
  UINT tokens[2]{};
  unsigned creates{},destroys{},submits{},waits{},signals{},updates{},rewinds{};
  bool fail_submit{},reentrant{};
+ UINT last_seq{};
+ D3DDDI_MARKERLOGTYPE last_marker_log_type{D3DDDIMLT_NONE};
+ UINT last_batched_count{};
+ UINT last_history_count{};
+ D3DKMT_HANDLE last_history_handle{};
+ uint32_t* watched_header_seq{};
+ UINT header_seq_at_submit{};
  // The engine substitute's bind (make): the request a hosted ICD sends for the VkQueue it bound.
  enum Bind {BindGfx,BindCompute,BindNone,BindBadIp} bind{BindGfx};
  UINT last_node{UINT_MAX},last_ip{UINT_MAX},last_blob_node{UINT_MAX};
@@ -39,6 +46,21 @@ struct Fixture {
   device.kernel_callbacks.pfnSubmitCommandCb=[](HANDLE h,const D3DDDICB_SUBMITCOMMAND* a)->HRESULT{
    auto f=static_cast<Fixture*>(h);assert(a->BroadcastContextCount==1);unsigned index=a->BroadcastContext[0]==f->runtime[0].context?0:1;
    assert(a->BroadcastContext[0]==f->runtime[index].context && f->runtime[index].live && a->Commands==0x12340000 && a->CommandLength==16);
+   assert(a->RenderCBSequence>=0x80000001u);
+   f->last_seq=a->RenderCBSequence;
+   f->last_marker_log_type=a->MarkerLogType;
+   f->last_batched_count=(a->MarkerLogType==D3DDDIMLT_BATCHED)?a->BatchedMarkerDataCount:0u;
+   f->last_history_count=a->NumHistoryBuffers;
+   f->last_history_handle=(a->NumHistoryBuffers && a->HistoryBufferArray)?a->HistoryBufferArray[0]:0u;
+   if(f->watched_header_seq)f->header_seq_at_submit=*f->watched_header_seq;
+   if(a->MarkerLogType==D3DDDIMLT_BATCHED){
+    assert(a->BatchedMarkerDataCount>0 && a->pBatchedMarkerData!=nullptr);
+    for(UINT i=0;i<a->BatchedMarkerDataCount;++i){
+     assert(a->pBatchedMarkerData[i].hRTCommandListHandle!=nullptr);
+     assert(a->pBatchedMarkerData[i].pCompletedAPISequenceNumberLow!=nullptr);
+     assert(a->pBatchedMarkerData[i].CompletedAPISequenceNumberLowSize>0 && (a->pBatchedMarkerData[i].CompletedAPISequenceNumberLowSize%4u)==0);
+    }
+   }
    ++f->submits;
    if(f->reentrant){
     D3DKMT_DESTROYCONTEXT d{};d.hContext=f->tokens[index];bc250_host_queue_context w{f->slots[index].cookie,&d};
@@ -144,6 +166,74 @@ void compute_queues(){
  assert(g.registry.destroy(g.slots[0])==S_OK && g.destroys==5);
  unsigned unresolved=99;assert(g.registry.discard_retired_metadata(unresolved)==S_OK && !unresolved);
 }
+void submit_command_ex_tests(){
+ Fixture f;bc250::umd::RuntimeDomain::Scope scope(f.domain);
+ D3D12DDIARG_CREATECOMMANDQUEUE_0050 desc{};desc.QueueFlags=D3D12DDI_COMMAND_QUEUE_FLAG_3D;
+ assert(f.registry.create(desc,{&f.runtime[0]},f.slots[0])==S_OK);
+ // 1. Monotonic non-zero RenderCBSequence across SubmitCommand and SubmitCommandEx.
+ D3DKMT_SUBMITCOMMAND base{};base.BroadcastContextCount=1;base.BroadcastContext[0]=f.tokens[0];base.Commands=0x12340000;base.CommandLength=16;
+ assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommand,&base)==S_OK);
+ assert(f.last_seq==0x80000001u && f.last_marker_log_type==D3DDDIMLT_NONE && f.last_history_count==0);
+ // Old SubmitCommand must still refuse NumHistoryBuffers != 0 and PresentHistoryToken != 0.
+ base.NumHistoryBuffers=1;
+ assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommand,&base)==E_NOTIMPL);
+ base.NumHistoryBuffers=0;base.PresentHistoryToken=7;
+ assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommand,&base)==E_NOTIMPL);
+ base.PresentHistoryToken=0;
+ // 2. Valid SubmitCommandEx with batched markers, 1 history buffer, and history_header_seq stamped before submit.
+ const uint32_t seqs[3]={10u,11u,12u};
+ bc250_host_submit_batched_marker marker{reinterpret_cast<void*>(UINT_PTR{0xCAFE0001u}),seqs,2u,sizeof(seqs)};
+ const uint32_t hist_handle=0x4455u;
+ uint32_t header_seq=0;
+ f.watched_header_seq=&header_seq;
+ bc250_host_submit_ex ex{};
+ ex.version=BC250_HOST_SUBMIT_EX_VERSION;ex.size=sizeof(ex);ex.submit=&base;
+ ex.batched_markers=&marker;ex.history_buffers=&hist_handle;ex.history_header_seq=&header_seq;
+ ex.marker_log_type=D3DDDIMLT_BATCHED;ex.batched_marker_count=1;ex.history_buffer_count=1;
+ assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==S_OK);
+ assert(f.last_seq==0x80000002u && header_seq==0x80000002u && f.header_seq_at_submit==0x80000002u);
+ assert(f.last_marker_log_type==D3DDDIMLT_BATCHED && f.last_batched_count==1 && f.last_history_count==1 && f.last_history_handle==hist_handle);
+ // 3. Heap fallback path (>16 batched markers).
+ bc250_host_submit_batched_marker many[20]{};
+ for(UINT i=0;i<20;++i)many[i]={reinterpret_cast<void*>(UINT_PTR{0xCAFE1000u+i}),seqs,0u,sizeof(seqs)};
+ ex.batched_markers=many;ex.batched_marker_count=20;
+ assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==S_OK);
+ assert(f.last_seq==0x80000003u && header_seq==0x80000003u && f.last_batched_count==20);
+ // 4. Wrap-around skips 0 (0xFFFFFFFF -> 0x80000001).
+ f.device.render_cb_sequence_.store(0xFFFFFFFFu,std::memory_order_relaxed);
+ ex.batched_markers=&marker;ex.batched_marker_count=1;
+ assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==S_OK);
+ assert(f.last_seq==0xFFFFFFFFu && header_seq==0xFFFFFFFFu);
+ assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==S_OK);
+ assert(f.last_seq==0x80000001u && header_seq==0x80000001u);
+ f.watched_header_seq=nullptr;
+ // 5. Validation rejections (must not reach submit callback).
+ const unsigned before=f.submits;
+ {auto bad=ex;bad.version=2;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.size=sizeof(ex)-4;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.submit=nullptr;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.reserved=1;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.marker_log_type=D3DDDIMLT_PROFILE;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.marker_log_type=D3DDDIMLT_NONE;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.batched_markers=nullptr;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.batched_marker_count=0;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.history_buffers=nullptr;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;uint32_t zero_h=0;bad.history_buffers=&zero_h;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad=ex;bad.history_buffer_count=65;assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad_m=marker;bad_m.rt_command_list=nullptr;auto bad=ex;bad.batched_markers=&bad_m;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad_m=marker;bad_m.completed_seq_low=nullptr;auto bad=ex;bad.batched_markers=&bad_m;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad_m=marker;bad_m.completed_seq_low_size=6;auto bad=ex;bad.batched_markers=&bad_m;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_INVALIDARG);}
+ {auto bad_s=base;bad_s.PresentHistoryToken=1;auto bad=ex;bad.submit=&bad_s;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_NOTIMPL);}
+ {auto bad_s=base;bad_s.NumHistoryBuffers=1;auto bad=ex;bad.submit=&bad_s;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_NOTIMPL);}
+ assert(f.submits==before);
+ assert(f.registry.destroy(f.slots[0])==S_OK);
+ unsigned unresolved=99;assert(f.registry.discard_retired_metadata(unresolved)==S_OK && !unresolved);
+}
 int main(){
  Fixture f;int dummy=0;
  assert(native12::HostedQueue::dispatch(f.bridge.get(),99,&dummy)==E_INVALIDARG);
@@ -196,6 +286,7 @@ int main(){
  unsigned unresolved=99;assert(f.registry.discard_retired_metadata(unresolved)==S_OK && !unresolved);
  assert(f.bridge->discard_metadata()==0 && wrong.discard_metadata()==0);
  compute_queues();
+ submit_command_ex_tests();
  std::puts("PASS hosted application queues: two real registry owners, full-width KT context transport, alias-only close, reentrant pin safety, failed callback, wrong device/thread, stale token, no fabricated fence completion, address update by token, "
            "compute and copy queues opened at their bind on node 2 or node 0, a DIRECT queue refused on node 2, an engine queue that never binds, "
            "cross-node GPU wait and signal on one fence");

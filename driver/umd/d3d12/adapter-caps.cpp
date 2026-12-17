@@ -133,19 +133,26 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         return contract_hr;
     }
     BC250_VKD3D_ENGINE_FUNCS funcs{};funcs.Size=sizeof(funcs);
-    // Prefer ABI 1.14 (optional QueryImagePlanes for planar YUV surface layouts); fall back to ABI 1.12
-    // when an older 1.12/1.13 engine DLL is paired (QueryImagePlanes stays nullptr -> QueryImageSurface).
+    // Prefer ABI 1.15 (BD-506 batched markers & history buffers); fall back to 1.14 (planar QueryImagePlanes)
+    // and then 1.12 when an older engine DLL is paired.
+    constexpr UINT32 abi_1_14=(1u<<16)|14u;
     constexpr UINT32 abi_min=(1u<<16)|12u;
     HRESULT hr=getter(BC250_VKD3D_ENGINE_ABI_VERSION,&funcs);
+    if(hr==E_NOINTERFACE){
+        funcs={};funcs.Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14;
+        hr=getter(abi_1_14,&funcs);
+    }
     if(hr==E_NOINTERFACE){
         funcs={};funcs.Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
         hr=getter(abi_min,&funcs);
     }
     if(FAILED(hr))return hr;
-    const size_t min_funcs_size=(funcs.AbiVersion>=BC250_VKD3D_ENGINE_ABI_VERSION)?sizeof(funcs):BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
+    const size_t min_funcs_size=
+        (funcs.AbiVersion>=BC250_VKD3D_ENGINE_ABI_VERSION)?sizeof(funcs):
+        (funcs.AbiVersion>=abi_1_14)?BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14:BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
     if(funcs.Size<min_funcs_size || (funcs.AbiVersion>>16)!=1 || funcs.AbiVersion<abi_min || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
     hr=resolve_instance_policy(adapter,owner);if(FAILED(hr))return hr;
-    AdapterQueryScope scope(get,adapter.contract.luid,adapter.instance_policy);if(!scope.entered())return E_UNEXPECTED;
+    AdapterQueryScope scope(get,adapter.contract.luid,adapter.instance_policy,true);if(!scope.entered())return E_UNEXPECTED;
     // These are admission-only placeholders. QueryAdapterCaps cannot call them;
     // the device path will use its own live runtime services, never these.
     unsigned queue_calls=0;
@@ -156,6 +163,13 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
     hr=engine_ddi::query_adapter_caps(&funcs,&info,&owner.caps);
     if(SUCCEEDED(hr) && (!scope.completed() || queue_calls))return E_UNEXPECTED;
     if(SUCCEEDED(hr))hr=apply_memory_policy(adapter,owner);
+    // BD-506: GetCaps 1071 (SUPPORT_BATCHED_MARKERS) requires engine ABI 1.15 and calibrated history-buffer
+    // support reported by hosted RADV for this adapter's IP.
+    if(SUCCEEDED(hr)){
+        const bool abi115_ok=funcs.AbiVersion>=((1u<<16)|15u) && funcs.Size>=sizeof(BC250_VKD3D_ENGINE_FUNCS) &&
+            funcs.WriteTimestamp && funcs.ExecuteBundleWithTimestamps && funcs.ExecuteCommandListsWithMarkers;
+        hr=engine_ddi::set_batched_markers_supported(owner.caps,abi115_ok && scope.history_buffer_supported());
+    }
     // The raytracing tier the engine computed is what the adapter reports; engine-ddi clamps it to 1_1 and
     // answers NOT_SUPPORTED below that. raytracing-tier-off takes it back to NOT_SUPPORTED for a bisect.
     if(SUCCEEDED(hr) && ddi_experiment_off("raytracing-tier")){

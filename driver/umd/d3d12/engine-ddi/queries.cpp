@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // engine-ddi: query heaps (D68-D70) and the query slots of a command list (L20-L22).
 #include "internal.h"
+#include "markers.h"
 #include "replay.h"
 
 namespace engine_ddi {
@@ -139,6 +140,7 @@ void APIENTRY resolve_query_data(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HQUERYHEA
     }
     auto* heap = static_cast<ID3D12QueryHeap*>(r->h.engine);
     auto* buffer = static_cast<ID3D12Resource*>(d->h.engine);
+    markers_before_gpu_op(l);
     record(l, [=](ID3D12GraphicsCommandList* e) {
         e->ResolveQueryData(heap, static_cast<D3D12_QUERY_TYPE>(type), first, count, buffer, offset);
     });

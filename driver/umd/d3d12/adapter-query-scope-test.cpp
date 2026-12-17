@@ -2,6 +2,7 @@
 #include "adapter-query-scope.h"
 #include <cassert>
 #include <cstdio>
+#include <utility>
 namespace {
 unsigned creates{},destroys{},forwarded{};
 uint32_t expected_policy{};
@@ -33,6 +34,36 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL raw(VkInstance,const char* name){
     if(!std::strcmp(name,"vkCreateInstance"))return reinterpret_cast<PFN_vkVoidFunction>(create);
     if(!std::strcmp(name,"vkDestroyInstance"))return reinterpret_cast<PFN_vkVoidFunction>(destroy);
     ++forwarded;return nullptr;
+}
+UINT64 fake_pd_luid=42;
+uint32_t fake_history_supported=1;
+VkPhysicalDevice fake_pd=reinterpret_cast<VkPhysicalDevice>(&fake_pd_luid);
+VKAPI_ATTR VkResult VKAPI_CALL enum_pds(VkInstance,uint32_t* count,VkPhysicalDevice* out){
+    if(!out){*count=1;return VK_SUCCESS;}
+    if(*count>=1){out[0]=fake_pd;*count=1;}
+    return VK_SUCCESS;
+}
+VKAPI_ATTR void VKAPI_CALL get_pd_props2(VkPhysicalDevice,VkPhysicalDeviceProperties2* p){
+    if(p && p->pNext){
+        auto* id=static_cast<VkPhysicalDeviceIDProperties*>(p->pNext);
+        if(id->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES){
+            id->deviceLUIDValid=VK_TRUE;
+            std::memcpy(id->deviceLUID,&fake_pd_luid,sizeof(fake_pd_luid));
+        }
+    }
+}
+VKAPI_ATTR VkResult VKAPI_CALL query_pd_history(VkPhysicalDevice pd,bc250_history_buffer_support* out){
+    assert(pd==fake_pd && out && out->revision==BC250_HISTORY_BUFFER_SUPPORT_REVISION && out->size==sizeof(*out));
+    out->supported=fake_history_supported;out->reserved=0;return VK_SUCCESS;
+}
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL raw_history(VkInstance,const char* name){
+    if(!std::strcmp(name,"vkCreateInstance"))return reinterpret_cast<PFN_vkVoidFunction>(create);
+    if(!std::strcmp(name,"vkDestroyInstance"))return reinterpret_cast<PFN_vkVoidFunction>(destroy);
+    if(!std::strcmp(name,"vkEnumeratePhysicalDevices"))return reinterpret_cast<PFN_vkVoidFunction>(enum_pds);
+    if(!std::strcmp(name,"vkGetPhysicalDeviceProperties2"))return reinterpret_cast<PFN_vkVoidFunction>(get_pd_props2);
+    if(!std::strcmp(name,BC250_PHYSICAL_DEVICE_HISTORY_BUFFER_SUPPORT_QUERY_NAME))
+        return reinterpret_cast<PFN_vkVoidFunction>(query_pd_history);
+    return nullptr;
 }
 }
 int main(int argc,char** argv){
@@ -92,20 +123,38 @@ int main(int argc,char** argv){
       reinterpret_cast<PFN_vkDestroyInstance>(off.entry()(made,"vkDestroyInstance"))(made,nullptr);
       assert(off.completed() && creates==1 && destroys==1);
     }
-    expected_policy=BC250_HOST_POLICY_SPARSE;
-    native12::AdapterQueryScope scope(raw,42,expected_policy);assert(scope.entered());
-    // A backend that returned a cached instance without consulting this query's
-    // GIPA has not used this adapter authority, even if it reports query success.
-    assert(!scope.completed());
-    native12::AdapterQueryScope nested(raw,42,0);assert(!nested.entered());
-    auto gipa=scope.entry();const char* extension="engine-extension";
-    VkInstanceCreateInfo ci{};ci.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;ci.pNext=original_chain;
-    ci.enabledExtensionCount=1;ci.ppEnabledExtensionNames=&extension;
-    VkInstance instance{};
-    auto make=reinterpret_cast<PFN_vkCreateInstance>(gipa(VK_NULL_HANDLE,"vkCreateInstance"));
-    assert(make(&ci,nullptr,&instance)==VK_SUCCESS && !scope.completed());
-    assert(ci.pNext==original_chain);assert(!gipa(instance,"unknown-entry"));assert(forwarded==1);
-    auto drop=reinterpret_cast<PFN_vkDestroyInstance>(gipa(instance,"vkDestroyInstance"));drop(instance,nullptr);
-    assert(scope.completed() && creates==2 && destroys==2);
-    std::puts("adapter query scope: engine chain preserved, bound/query modes and the policy injected, lifetime closed");
+    {
+      expected_policy=BC250_HOST_POLICY_SPARSE;
+      native12::AdapterQueryScope scope(raw,42,expected_policy);assert(scope.entered());
+      // A backend that returned a cached instance without consulting this query's
+      // GIPA has not used this adapter authority, even if it reports query success.
+      assert(!scope.completed());
+      native12::AdapterQueryScope nested(raw,42,0);assert(!nested.entered());
+      auto gipa=scope.entry();const char* extension="engine-extension";
+      VkInstanceCreateInfo ci{};ci.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;ci.pNext=original_chain;
+      ci.enabledExtensionCount=1;ci.ppEnabledExtensionNames=&extension;
+      VkInstance instance{};
+      auto make=reinterpret_cast<PFN_vkCreateInstance>(gipa(VK_NULL_HANDLE,"vkCreateInstance"));
+      assert(make(&ci,nullptr,&instance)==VK_SUCCESS && !scope.completed());
+      assert(ci.pNext==original_chain);assert(!gipa(instance,"unknown-entry"));assert(forwarded==1);
+      auto drop=reinterpret_cast<PFN_vkDestroyInstance>(gipa(instance,"vkDestroyInstance"));drop(instance,nullptr);
+      assert(scope.completed() && creates==2 && destroys==2);
+    }
+    // BD-506: probe_history=true queries bc250QueryPhysicalDeviceHistoryBufferSupport for the matching LUID.
+    {
+      const char* extension="engine-extension";
+      VkInstanceCreateInfo ci{};ci.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;ci.pNext=original_chain;
+      ci.enabledExtensionCount=1;ci.ppEnabledExtensionNames=&extension;
+      for(const auto& tc:std::initializer_list<std::pair<UINT64,std::pair<uint32_t,bool>>>{
+          {42u,{1u,true}},{42u,{0u,false}},{99u,{1u,false}}
+      }){
+          fake_pd_luid=tc.first;fake_history_supported=tc.second.first;
+          native12::AdapterQueryScope hs(raw_history,42,expected_policy,true);assert(hs.entered());
+          VkInstance hi{};
+          assert(reinterpret_cast<PFN_vkCreateInstance>(hs.entry()(VK_NULL_HANDLE,"vkCreateInstance"))(&ci,nullptr,&hi)==VK_SUCCESS);
+          reinterpret_cast<PFN_vkDestroyInstance>(hs.entry()(hi,"vkDestroyInstance"))(hi,nullptr);
+          assert(hs.completed() && hs.history_buffer_supported()==tc.second.second);
+      }
+    }
+    std::puts("adapter query scope: engine chain preserved, bound/query modes and the policy injected, lifetime closed, history probe verified");
 }

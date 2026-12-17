@@ -445,6 +445,14 @@ HostedDispatch::Context* HostedDispatch::context(uint32_t token) noexcept {
     for(auto& ctx:contexts_)if(ctx.handle && ctx.token==token)return &ctx;
     return nullptr;
 }
+UINT32 HostedDispatch::next_render_cb_sequence() noexcept {
+    if(hooks_.next_sequence)return hooks_.next_sequence(hooks_.userdata);
+    UINT32 current=fallback_sequence_.load(std::memory_order_relaxed);
+    for(;;){
+        const UINT32 next=(current==0xFFFFFFFFu)?0x80000001u:(current+1u);
+        if(fallback_sequence_.compare_exchange_weak(current,next,std::memory_order_relaxed))return current;
+    }
+}
 HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
     auto delegate=[&]() noexcept {return hooks_.queue?hooks_.queue(hooks_.userdata,op,argument):E_NOTIMPL;};
 #define KT_QUEUE(name,args) (kernel_.pfn##name##Cb?kernel_.pfn##name##Cb(runtime_.handle,args):E_NOTIMPL)
@@ -557,6 +565,7 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
             held.acquire();for(UINT i=0;i<a.BroadcastContextCount;++i)give(*named[i]);
             return hr;
         }
+        b.RenderCBSequence=next_render_cb_sequence();
         hr=KT_QUEUE(SubmitCommand,&b);
         held.acquire();for(UINT i=0;i<a.BroadcastContextCount;++i)give(*named[i]);
         return hr;
@@ -666,6 +675,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     case BC250_HOST_CreateContextVirtual:case BC250_HOST_DestroyContext:
     case BC250_HOST_WaitForSynchronizationObjectFromGpu:case BC250_HOST_SignalSynchronizationObjectFromGpu:
     case BC250_HOST_SignalSynchronizationObjectFromGpu2:case BC250_HOST_SubmitCommand:
+    case BC250_HOST_SubmitCommandEx:
     case BC250_HOST_CreateHwQueue:case BC250_HOST_DestroyHwQueue:case BC250_HOST_SubmitCommandToHwQueue:
     case BC250_HOST_SubmitWaitForSyncObjectsToHwQueue:case BC250_HOST_SubmitSignalSyncObjectsToHwQueue:
         return internal_queue(op,argument);

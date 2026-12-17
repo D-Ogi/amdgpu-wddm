@@ -602,6 +602,10 @@ __forceinline bool record_direct(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, con
         timer.miss(DirectMiss::Record);
         return false;
     }
+    if (l->marker_flags) {
+        timer.miss(DirectMiss::Admission);
+        return false;
+    }
     DeviceContext* c = l->h.device;
     if (!c->direct.load(std::memory_order_relaxed)) {
         timer.miss(DirectMiss::Admission);

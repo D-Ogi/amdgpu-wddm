@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "hosted-queue.h"
 #include <d3dkmthk.h>
+#include <memory>
+#include <new>
 
 namespace native12 {
 struct HostedQueue::Call {HostedQueue* self;Alias* alias;uint32_t op;void* argument;};
@@ -50,6 +52,13 @@ HRESULT HostedQueue::invoke(uint32_t op,void* argument) noexcept {
     }else if(op==BC250_HOST_SubmitCommand){
         const auto& a=*static_cast<D3DKMT_SUBMITCOMMAND*>(payload);
         if(a.BroadcastContextCount!=1)return E_NOTIMPL;token=a.BroadcastContext[0];
+    }else if(op==BC250_HOST_SubmitCommandEx){
+        const auto& ex=*static_cast<const bc250_host_submit_ex*>(payload);
+        if(ex.version!=BC250_HOST_SUBMIT_EX_VERSION || ex.size!=sizeof(bc250_host_submit_ex) ||
+           !ex.submit || ex.reserved!=0)return E_INVALIDARG;
+        const auto& a=*static_cast<const D3DKMT_SUBMITCOMMAND*>(ex.submit);
+        if(a.BroadcastContextCount!=1)return E_NOTIMPL;
+        token=a.BroadcastContext[0];
     }else if(op==BC250_HOST_UpdateGpuVirtualAddress)token=static_cast<D3DKMT_UPDATEGPUVIRTUALADDRESS*>(payload)->hContext;
     else return E_NOTIMPL;
 
@@ -126,6 +135,70 @@ HRESULT APIENTRY HostedQueue::pinned(void* user,const QueueBindingView* view){
         b.pPrivateDriverData=a.pPrivateDriverData;b.PrivateDriverDataSize=a.PrivateDriverDataSize;
         b.BroadcastContextCount=1;b.BroadcastContext[0]=view->context;b.NumPrimaries=a.NumPrimaries;
         for(UINT i=0;i<a.NumPrimaries;++i)b.WrittenPrimaries[i]=a.WrittenPrimaries[i];
+        b.RenderCBSequence=self.device_.next_render_cb_sequence();
+        return self.submit_?self.submit_(self.runtime_device_,&b):E_NOTIMPL;
+    }
+    if(call.op==BC250_HOST_SubmitCommandEx){
+        const auto& ex=*static_cast<const bc250_host_submit_ex*>(call.argument);
+        const auto& a=*static_cast<const D3DKMT_SUBMITCOMMAND*>(ex.submit);
+        if(a.NumPrimaries>D3DDDI_MAX_WRITTEN_PRIMARIES || a.Flags.NullRendering || a.Flags.PresentRedirected ||
+           a.Flags.NoKmdAccess || a.Flags.Reserved || a.PresentHistoryToken || a.NumHistoryBuffers)return E_NOTIMPL;
+        if((a.PrivateDriverDataSize&&!a.pPrivateDriverData) || !a.Commands || !a.CommandLength)return E_INVALIDARG;
+        if(ex.marker_log_type!=D3DDDIMLT_NONE && ex.marker_log_type!=D3DDDIMLT_BATCHED)return E_INVALIDARG;
+        if(ex.marker_log_type==D3DDDIMLT_NONE && (ex.batched_marker_count!=0 || ex.batched_markers!=nullptr))
+            return E_INVALIDARG;
+        if(ex.marker_log_type==D3DDDIMLT_BATCHED && (!ex.batched_marker_count || !ex.batched_markers))
+            return E_INVALIDARG;
+        constexpr UINT kMaxHistoryBuffers=64u;
+        if(ex.history_buffer_count>kMaxHistoryBuffers ||
+           (ex.history_buffer_count && !ex.history_buffers))
+            return E_INVALIDARG;
+        D3DKMT_HANDLE history_handles[kMaxHistoryBuffers]{};
+        for(UINT i=0;i<ex.history_buffer_count;++i){
+            if(!ex.history_buffers[i])return E_INVALIDARG;
+            history_handles[i]=ex.history_buffers[i];
+        }
+        constexpr UINT kInlineMarkers=16u;
+        D3DDDI_BATCHEDMARKERDATA inline_markers[kInlineMarkers]{};
+        std::unique_ptr<D3DDDI_BATCHEDMARKERDATA[]> heap_markers;
+        D3DDDI_BATCHEDMARKERDATA* marker_data=nullptr;
+        if(ex.marker_log_type==D3DDDIMLT_BATCHED){
+            if(ex.batched_marker_count<=kInlineMarkers){
+                marker_data=inline_markers;
+            }else{
+                heap_markers.reset(new(std::nothrow) D3DDDI_BATCHEDMARKERDATA[ex.batched_marker_count]);
+                if(!heap_markers)return E_OUTOFMEMORY;
+                marker_data=heap_markers.get();
+            }
+            for(UINT i=0;i<ex.batched_marker_count;++i){
+                const auto& src=ex.batched_markers[i];
+                if(!src.rt_command_list || !src.completed_seq_low || !src.completed_seq_low_size ||
+                   (src.completed_seq_low_size%sizeof(UINT))!=0)
+                    return E_INVALIDARG;
+                marker_data[i].hRTCommandListHandle=src.rt_command_list;
+                marker_data[i].FirstAPISequenceNumberHigh=src.first_api_seq_high;
+                marker_data[i].CompletedAPISequenceNumberLowSize=src.completed_seq_low_size;
+                marker_data[i].pCompletedAPISequenceNumberLow=src.completed_seq_low;
+            }
+        }
+        D3DDDICB_SUBMITCOMMAND b{};b.Commands=a.Commands;b.CommandLength=a.CommandLength;
+        b.pPrivateDriverData=a.pPrivateDriverData;b.PrivateDriverDataSize=a.PrivateDriverDataSize;
+        b.BroadcastContextCount=1;b.BroadcastContext[0]=view->context;b.NumPrimaries=a.NumPrimaries;
+        for(UINT i=0;i<a.NumPrimaries;++i)b.WrittenPrimaries[i]=a.WrittenPrimaries[i];
+        b.MarkerLogType=static_cast<D3DDDI_MARKERLOGTYPE>(ex.marker_log_type);
+        b.RenderCBSequence=self.device_.next_render_cb_sequence();
+        if(ex.marker_log_type==D3DDDIMLT_BATCHED){
+            b.BatchedMarkerDataCount=ex.batched_marker_count;
+            b.pBatchedMarkerData=marker_data;
+        }
+        if(ex.history_buffer_count){
+            b.NumHistoryBuffers=ex.history_buffer_count;
+            b.HistoryBufferArray=history_handles;
+        }
+        if(ex.history_header_seq){
+            InterlockedExchange(reinterpret_cast<volatile LONG*>(ex.history_header_seq),
+                                static_cast<LONG>(b.RenderCBSequence));
+        }
         return self.submit_?self.submit_(self.runtime_device_,&b):E_NOTIMPL;
     }
     if(call.op==BC250_HOST_UpdateGpuVirtualAddress){

@@ -3,6 +3,7 @@
 // their tile slots are in tiles.cpp), resource_allocation, object_allocation, and the list slots that move data
 // between resources (L10, L13, L17).
 #include "internal.h"
+#include "markers.h"
 #include "replay.h"
 #include "format-list.h"
 #include "tight-alignment.h"
@@ -2821,6 +2822,7 @@ void APIENTRY copy_buffer_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDIARG_BUFFER
         return;
     }
     const UINT64 dst_offset = dst.BaseAddress.UMD.Offset, src_offset = src.BaseAddress.UMD.Offset;
+    markers_before_gpu_op(l);
     record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyBufferRegion(d, dst_offset, s, src_offset, bytes); });
 }
 
@@ -2841,6 +2843,7 @@ void APIENTRY atomic_copy_buffer_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDIARG
     }
     auto* l1 = list_as<ID3D12GraphicsCommandList1>(l);
     if (!l1) return;                                    // reported as E_NOINTERFACE by list_as
+    markers_before_gpu_op(l);
     record(l, [=](ID3D12GraphicsCommandList*) {
         if (bytes == 4)
             l1->AtomicCopyBufferUINT(d, dst_offset, s, src_offset, 0, nullptr, nullptr);
@@ -3922,6 +3925,7 @@ void APIENTRY copy_texture_region(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDIARG
         s.PlacedFootprint.Footprint.Format = engine_layout_storage_format(s.PlacedFootprint.Footprint.Format);
     if (sr && sr->engine_layout_depth_as_color && d.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT)
         d.PlacedFootprint.Footprint.Format = engine_layout_storage_format(d.PlacedFootprint.Footprint.Format);
+    markers_before_gpu_op(l);
     if ((dr && dr->xa_emulation) || (sr && sr->xa_emulation)) {
         hr = xa_copy_texture_region(l, dr, d, dpitch, x, y, z, sr, s, spitch, has_box, b);
         if (FAILED(hr)) {
@@ -3977,6 +3981,7 @@ void APIENTRY resource_copy(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE dst,
         l->h.device->report_list(l->rt, E_INVALIDARG);
         return;
     }
+    markers_before_gpu_op(l);
     if (dr->xa_emulation || sr->xa_emulation) {
         const D3D12_RESOURCE_DESC1& ref = dr->xa_emulation ? dr->desc : sr->desc;
         const UINT mips = ref.MipLevels ? ref.MipLevels : 1u;
@@ -4012,6 +4017,7 @@ void APIENTRY discard_resource(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE r
         l->h.device->report_list(l->rt, E_INVALIDARG);
         return;
     }
+    markers_before_gpu_op(l);
     if (!args) {
         record(l, [=](ID3D12GraphicsCommandList* e) { e->DiscardResource(r, nullptr); });
         return;
@@ -4165,12 +4171,14 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
         if (!skip) out.data()[out_count++] = a;
     }
     if (first_ranged == count) {
-        if (out_count)
+        if (out_count) {
+            markers_before_gpu_op(l);
             record(l,
                    [=](ID3D12GraphicsCommandList* e, const D3D12_RESOURCE_BARRIER* b) {
                        e->ResourceBarrier(out_count, b);
                    },
                    in(out.data(), out_count));
+        }
         return;
     }
     // At least one RANGED or ALIASING barrier is present. Validate and translate the entire array before recording
@@ -4202,6 +4210,7 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
     }
     auto* l7 = list_as<ID3D12GraphicsCommandList7>(l);
     if (!l7) return;                                    // reported as E_NOINTERFACE by list_as
+    markers_before_gpu_op(l);
     record(l,
            [=](ID3D12GraphicsCommandList* e, const D3D12_RESOURCE_BARRIER* b, const UINT* at) {
                D3D12_GLOBAL_BARRIER global{};
@@ -4676,6 +4685,7 @@ template <class Arg> void barrier_of(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, 
     }
     auto* l7 = list_as<ID3D12GraphicsCommandList7>(l);
     if (!l7) return;                                    // reported as E_NOINTERFACE by list_as
+    markers_before_gpu_op(l);
     record(l,
            [=](ID3D12GraphicsCommandList*, const BarrierRun* r, const D3D12_GLOBAL_BARRIER* g,
                const D3D12_TEXTURE_BARRIER* t, const D3D12_BUFFER_BARRIER* f) {

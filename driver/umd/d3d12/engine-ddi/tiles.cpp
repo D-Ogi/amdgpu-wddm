@@ -8,6 +8,7 @@
 // engine heap of a heap record: in RuntimeBacked mode that is the heap CreateHeapFromMemory made over the shell's
 // import of a runtime allocation (resources.cpp), so the tiles are bound to that memory.
 #include "internal.h"
+#include "markers.h"
 #include "replay.h"
 
 namespace engine_ddi {
@@ -189,6 +190,7 @@ void APIENTRY copy_tiles(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE htiled,
     }
     auto* tiled_resource = static_cast<ID3D12Resource*>(tiled->h.engine);
     auto* buffer_resource = static_cast<ID3D12Resource*>(buffer->h.engine);
+    markers_before_gpu_op(l);
     record(l,
            [=](ID3D12GraphicsCommandList* e, const D3D12_TILED_RESOURCE_COORDINATE* at, const D3D12_TILE_REGION_SIZE* n) {
                e->CopyTiles(tiled_resource, at, n, buffer_resource, buffer_offset, static_cast<D3D12_TILE_COPY_FLAGS>(f));

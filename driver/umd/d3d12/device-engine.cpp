@@ -11,6 +11,7 @@
 #include "frame-latency.h"
 #include "replay-log.h"
 #include "engine-ddi/engine-ddi.h"
+#include <amd/vulkan/radv_bc250_history.h>
 #include <d3dkmthk.h>
 #include <algorithm>
 #include <atomic>
@@ -110,6 +111,11 @@ class DeviceEngine final {
     // and whether the experiment is on for this device, read once at open.
     RecordingBinding recording_{};
     std::atomic<bool> recording_bind_{};
+    // BD-506: Vulkan handles for allocating WDDM2 history-buffer VkDeviceMemory on the engine's VkDevice.
+    VkDevice vk_device_{};
+    PFN_vkAllocateMemory vk_allocate_memory_{};
+    PFN_vkFreeMemory vk_free_memory_{};
+    uint32_t history_mem_type_{UINT32_MAX};
     static int32_t dispatch(void* owner,uint32_t operation,void* argument) noexcept {
         auto& self=*static_cast<DeviceEngine*>(owner);
         if(!self.active_.load(std::memory_order_acquire))return static_cast<int32_t>(0xc000000du);
@@ -267,6 +273,60 @@ class DeviceEngine final {
         }
         return total;
     }
+    static UINT32 next_sequence(void* owner) noexcept {
+        auto* self=static_cast<DeviceEngine*>(owner);
+        return self?self->device_.next_render_cb_sequence():0x80000001u;
+    }
+    static HRESULT APIENTRY allocate_history_memory(void* shell_ctx,uint64_t byte_size,
+                                                    engine_ddi::HistoryBufferMemory* out) {
+        if(!shell_ctx || !out || !byte_size)return E_INVALIDARG;
+        *out={};
+        auto* self=static_cast<DeviceEngine*>(shell_ctx);
+        if(!self->vk_device_ || !self->vk_allocate_memory_ || self->history_mem_type_==UINT32_MAX)return E_NOTIMPL;
+        bc250_history_buffer_memory_info hist{};
+        hist.sType=BC250_HISTORY_BUFFER_MEMORY_STYPE;
+        hist.version=BC250_HISTORY_BUFFER_MEMORY_VERSION;
+        hist.size=sizeof(hist);
+        VkMemoryAllocateFlagsInfo flags{};
+        flags.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+        flags.pNext=&hist;
+        flags.flags=VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+        VkMemoryAllocateInfo info{};
+        info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        info.pNext=&flags;
+        info.allocationSize=byte_size;
+        info.memoryTypeIndex=self->history_mem_type_;
+        VkDeviceMemory mem=VK_NULL_HANDLE;
+        const VkResult vr=self->vk_allocate_memory_(self->vk_device_,&info,nullptr,&mem);
+        if(vr!=VK_SUCCESS || !mem)return vk_result(vr);
+        out->memory=mem;
+        out->memory_type_index=self->history_mem_type_;
+        out->reserved=0;
+        out->byte_size=byte_size;
+        return S_OK;
+    }
+    static void APIENTRY free_history_memory(void* shell_ctx,VkDeviceMemory memory) {
+        auto* self=static_cast<DeviceEngine*>(shell_ctx);
+        if(!self || !self->vk_device_ || !self->vk_free_memory_ || !memory)return;
+        self->vk_free_memory_(self->vk_device_,memory,nullptr);
+    }
+    static uint32_t find_history_memory_type(PFN_vkGetInstanceProcAddr entry,VkInstance instance,
+                                             VkPhysicalDevice physical) noexcept {
+        const auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+            entry(instance,"vkGetPhysicalDeviceMemoryProperties"));
+        if(!get_props)return UINT32_MAX;
+        VkPhysicalDeviceMemoryProperties props{};
+        get_props(physical,&props);
+        constexpr VkMemoryPropertyFlags preferred=
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        constexpr VkMemoryPropertyFlags fallback=
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        for(uint32_t i=0;i<props.memoryTypeCount;++i)
+            if((props.memoryTypes[i].propertyFlags&preferred)==preferred)return i;
+        for(uint32_t i=0;i<props.memoryTypeCount;++i)
+            if((props.memoryTypes[i].propertyFlags&fallback)==fallback)return i;
+        return UINT32_MAX;
+    }
     static BOOL APIENTRY is_lost(void* shell) {
         auto& device=*static_cast<Device*>(shell);
         return !device.engine || device.lost.load() || device.engine->dispatch_.lost();
@@ -361,7 +421,7 @@ public:
     DeviceEngine(Device& device,const AdapterEngineAccess& access) noexcept
       :device_(device),adapter_(*device.adapter),access_(access),
        dispatch_(domain_,device.runtime,device.callbacks,device.kernel_callbacks,
-                 {this,nullptr,queue_dispatch,borrow_backing,return_backing,order_submission}),
+                 {this,nullptr,queue_dispatch,borrow_backing,return_backing,order_submission,next_sequence}),
        bootstrap_(access.driver_entry,device.adapter->contract.luid,this,this,dispatch,
                   device.adapter->instance_policy) {
         services_={sizeof(services_),this,bind,unbind};
@@ -472,6 +532,42 @@ public:
         result=engine_ddi::set_allocation_tag_hooks(context_,set_allocation_tag,query_tagged_allocations,this);
         stage("AllocTagHooks",result);
         if(result!=S_OK)return result;
+        // BD-506: wire WDDM2 history-buffer memory hooks when engine ABI 1.15 and hosted RADV both report support.
+        {
+            const bool abi115=access_.functions.AbiVersion>=((1u<<16)|15u) &&
+                access_.functions.Size>=sizeof(BC250_VKD3D_ENGINE_FUNCS) &&
+                access_.functions.WriteTimestamp && access_.functions.ExecuteBundleWithTimestamps &&
+                access_.functions.ExecuteCommandListsWithMarkers;
+            const auto get_dev_proc=reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+                hosted.entry()(instance,"vkGetDeviceProcAddr"));
+            const auto query_hist=get_dev_proc
+                ? reinterpret_cast<PFN_bc250_query_history_buffer_support>(
+                      get_dev_proc(device,BC250_HISTORY_BUFFER_SUPPORT_QUERY_NAME))
+                : reinterpret_cast<PFN_bc250_query_history_buffer_support>(
+                      hosted.entry()(instance,BC250_HISTORY_BUFFER_SUPPORT_QUERY_NAME));
+            bc250_history_buffer_support support{};
+            support.revision=BC250_HISTORY_BUFFER_SUPPORT_REVISION;
+            support.size=sizeof(support);
+            const bool supported=abi115 && query_hist && query_hist(device,&support)==VK_SUCCESS && support.supported==1u;
+            if(supported){
+                const auto alloc_fn=get_dev_proc
+                    ? reinterpret_cast<PFN_vkAllocateMemory>(get_dev_proc(device,"vkAllocateMemory"))
+                    : reinterpret_cast<PFN_vkAllocateMemory>(hosted.entry()(instance,"vkAllocateMemory"));
+                const auto free_fn=get_dev_proc
+                    ? reinterpret_cast<PFN_vkFreeMemory>(get_dev_proc(device,"vkFreeMemory"))
+                    : reinterpret_cast<PFN_vkFreeMemory>(hosted.entry()(instance,"vkFreeMemory"));
+                const uint32_t mem_type=find_history_memory_type(hosted.entry(),instance,physical);
+                if(alloc_fn && free_fn && mem_type!=UINT32_MAX){
+                    vk_device_=device;
+                    vk_allocate_memory_=alloc_fn;
+                    vk_free_memory_=free_fn;
+                    history_mem_type_=mem_type;
+                    result=engine_ddi::set_history_buffer_hooks(context_,allocate_history_memory,free_history_memory,this);
+                    stage("HistoryBufferHooks",result);
+                    if(result!=S_OK)return result;
+                }
+            }
+        }
         // Raytracing tier 1.2 in the slots, where the engine device has it; the caps half is in adapter-caps.cpp, and
         // the lab switch raytracing-tier12-off turns both off (a release build drops the name).
         result=engine_ddi::set_raytracing_tier12_commands(context_,!ddi_experiment("raytracing-tier12-off"));

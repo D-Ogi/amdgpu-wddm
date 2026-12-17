@@ -24,6 +24,8 @@ using HostedReturn = void (*)(void*,D3DKMT_HANDLE) noexcept;
 // once per named context before the submission reaches the kernel, and answers S_FALSE when nothing was
 // needed. A failure fails the submission: the ICD must not submit work this driver could not order.
 using HostedOrder = HRESULT (*)(void*,HANDLE) noexcept;
+// BD-506: device-wide monotonic non-zero RenderCBSequence allocator (0x80000001u..0xFFFFFFFFu).
+using HostedNextSequence = UINT32 (*)(void*) noexcept;
 struct HostedDispatchHooks {
     void* userdata{};
     HostedOperation paging{};
@@ -31,6 +33,7 @@ struct HostedDispatchHooks {
     HostedBorrow borrow{};
     HostedReturn give_back{};
     HostedOrder order{};
+    HostedNextSequence next_sequence{};
 };
 
 // Device-lifetime owner for internal ICD allocations. Callbacks arrive on every DDI thread of the
@@ -83,6 +86,8 @@ class HostedDispatch final {
     bool paging_busy_{};                        // the paging queue's create or destroy is in flight
     Context* context(uint32_t token) noexcept;
     HRESULT internal_queue(uint32_t op,void* argument) noexcept;
+    std::atomic<UINT32> fallback_sequence_{0x80000001u};
+    UINT32 next_render_cb_sequence() noexcept;
     std::atomic<bool> lost_{false};
     std::atomic<bool> active_{true};
     // BD-179: the check that the adapter of this device is still in the system (../dxvk/adapter-presence.h). A PnP

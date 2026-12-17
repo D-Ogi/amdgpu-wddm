@@ -21,6 +21,7 @@
 // (GetEntrypointRecordSizeInBytes), so SetProgram remembers the program for the list. The GPU inputs are addresses.
 #include "work-graphs.h"
 #if defined(D3D12DDI_BUILD_VERSION_0119)
+#include "markers.h"
 #include "replay.h"
 #include <climits>
 #include <cstring>
@@ -364,11 +365,13 @@ void APIENTRY dispatch_graph(D3D12DDI_HCOMMANDLIST h, const D3D12DDI_DISPATCH_GR
         D3D12_DISPATCH_GRAPH_DESC api{};
         api.Mode = static_cast<D3D12_DISPATCH_MODE>(desc->Mode);
         api.NodeGPUInput = desc->NodeGPUInput;           // the same member for both modes: an address
-        if (auto* l10 = list_as<ID3D12GraphicsCommandList10>(l))
+        if (auto* l10 = list_as<ID3D12GraphicsCommandList10>(l)) {
+            markers_before_gpu_op(l);
             record(l, [=](ID3D12GraphicsCommandList*) {
                 l10->DispatchGraph(&api);
                 l10->Release();
             });
+        }
         return;
     }
     case D3D12DDI_DISPATCH_MODE_NODE_CPU_INPUT_0108:
@@ -414,6 +417,7 @@ void APIENTRY dispatch_graph(D3D12DDI_HCOMMANDLIST h, const D3D12DDI_DISPATCH_GR
         }
         auto* l10 = list_as<ID3D12GraphicsCommandList10>(l);
         if (!l10) return;
+        markers_before_gpu_op(l);
         record(l, [=](ID3D12GraphicsCommandList*, const D3D12_NODE_CPU_INPUT* copied, const uint8_t* bytes) {
             auto* fixed = const_cast<D3D12_NODE_CPU_INPUT*>(copied);
             for (UINT i = 0; i < count; ++i)

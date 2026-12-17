@@ -326,8 +326,9 @@ void check_layout_sets(const engine_ddi::AdapterCaps* caps, const char* what) {
           what, sizeof(pattern));
 }
 
-// 1057 PROTECTED_RESOURCE_SESSION_SUPPORT (8 bytes, NodeIndex 0), 1069 EXECUTECOMMANDLISTS_PARALLELISM and 1071
-// SUPPORT_BATCHED_MARKERS (a BOOL each): the documented "none" answers.
+// 1057 PROTECTED_RESOURCE_SESSION_SUPPORT (8 bytes, NodeIndex 0), 1069 EXECUTECOMMANDLISTS_PARALLELISM (BOOL):
+// constant shell "none" answers; 1071 SUPPORT_BATCHED_MARKERS reads AdapterCaps (default FALSE when caps != null,
+// E_INVALIDARG when caps == null).
 void check_none_types(const engine_ddi::AdapterCaps* caps, const char* what) {
     D3D12DDI_PROTECTED_RESOURCE_SESSION_SUPPORT_DATA_0030 session;
     std::memset(&session, 0xEE, sizeof(session));
@@ -339,11 +340,12 @@ void check_none_types(const engine_ddi::AdapterCaps* caps, const char* what) {
     BOOL markers;
     std::memset(&markers, 0xEE, sizeof(markers));
     const HRESULT hr71 = get(caps, D3D12DDICAPS_TYPE_0073_SUPPORT_BATCHED_MARKERS, markers);
+    const bool ok71 = caps ? (hr71 == S_OK && markers == FALSE) : (hr71 == E_INVALIDARG && untouched(&markers, sizeof(markers)));
     check(hr57 == S_OK && session.NodeIndex == 0 &&
               session.Support == D3D12DDI_PROTECTED_RESOURCE_SESSION_SUPPORT_FLAG_0030_NONE && hr69 == S_OK &&
-              parallel == FALSE && hr71 == S_OK && markers == FALSE,
-          "%s: 1057 (%zu bytes, node 0) Support NONE; 1069 and 1071 (%zu bytes) FALSE", what, sizeof(session),
-          sizeof(BOOL));
+              parallel == FALSE && ok71,
+          "%s: 1057 (%zu bytes, node 0) Support NONE; 1069 (%zu bytes) FALSE; 1071 %s", what, sizeof(session),
+          sizeof(BOOL), caps ? "FALSE" : "E_INVALIDARG (no caps)");
 }
 
 HRESULT APIENTRY refusing_query(const BC250_VKD3D_DEVICE_CREATE_INFO*, UINT32, BC250_VKD3D_FEATURE_QUERY*) {
@@ -390,11 +392,12 @@ void test_no_engine_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     check(engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_0081_3DPIPELINESUPPORT1) &&
               engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_3DPIPELINESUPPORT) &&
               engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_0011_SHADER_MODELS) &&
+              engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_0073_SUPPORT_BATCHED_MARKERS) &&
               engine_ddi::caps_type_reads_engine(1099) &&
               !engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_EXECUTECOMMANDLISTS_PARALLELISM) &&
               !engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_TEXTURE_LAYOUT_SETS) &&
               !engine_ddi::caps_type_reads_engine(1110) && !engine_ddi::caps_type_reads_engine(1100),
-          "caps_type_reads_engine: 1074, 1007, 1012 and 1099 read the engine; 1069, 1003, 1110 and 1100 do not");
+          "caps_type_reads_engine: 1074, 1007, 1012, 1071 and 1099 read the engine; 1069, 1003, 1110 and 1100 do not");
 }
 
 void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
@@ -575,6 +578,15 @@ void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
           "1060 TEXTURE_LAYOUT, 1062 queue priority and 1067 scheduling: documented constants");
     check_layout_sets(caps, "FL12_0 engine");
     check_none_types(caps, "FL12_0 engine");
+    {
+        BOOL bm = FALSE;
+        check(engine_ddi::set_batched_markers_supported(caps, true) == S_OK &&
+                  get(caps, D3D12DDICAPS_TYPE_0073_SUPPORT_BATCHED_MARKERS, bm) == S_OK && bm == TRUE,
+              "1071 SUPPORT_BATCHED_MARKERS: TRUE after set_batched_markers_supported(true)");
+        check(engine_ddi::set_batched_markers_supported(caps, false) == S_OK &&
+                  get(caps, D3D12DDICAPS_TYPE_0073_SUPPORT_BATCHED_MARKERS, bm) == S_OK && bm == FALSE,
+              "1071 SUPPORT_BATCHED_MARKERS: FALSE after set_batched_markers_supported(false)");
+    }
 
     D3D12DDI_OPTIONS_DATA_0090 o90;
     std::memset(&o90, 0xEE, sizeof(o90));
@@ -2208,8 +2220,9 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
           "Phase3: caps_type_reads_engine(1070 SAMPLER_FEEDBACK_0073) is true");
     check(engine_ddi::set_vrs_reporting(nullptr, false) == E_INVALIDARG &&
               engine_ddi::set_sampler_feedback_reporting(nullptr, false) == E_INVALIDARG &&
-              engine_ddi::set_feature_level_12_2_reporting(nullptr, false) == E_INVALIDARG,
-          "Phase3: subtractive setters refuse null caps with E_INVALIDARG");
+              engine_ddi::set_feature_level_12_2_reporting(nullptr, false) == E_INVALIDARG &&
+              engine_ddi::set_batched_markers_supported(nullptr, true) == E_INVALIDARG,
+          "Phase3: subtractive and batched-marker setters refuse null caps with E_INVALIDARG");
 
     // ---- Profile A: BC-250 (GFX1013 Stock Regression Pin) ----
     {

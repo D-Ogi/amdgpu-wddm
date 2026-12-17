@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <vulkan/vulkan_core.h>
 #include "bc250_host_bootstrap.h"
+#include <amd/vulkan/radv_bc250_history.h>
 #include <cstring>
 namespace native12 {
 // One synchronous QueryAdapterCaps call. The engine must destroy its temporary
@@ -21,6 +22,8 @@ class AdapterQueryScope final {
     unsigned forbidden_{};
     bool entered_{};
     bool created_{};
+    bool probe_history_{};
+    bool history_buffer_supported_{};
     static int32_t dispatch(void* data,uint32_t operation,void*) noexcept {
         auto& scope=*static_cast<AdapterQueryScope*>(data);
         if(operation==BC250_HOST_CHECK_STATUS)return 0;
@@ -51,6 +54,44 @@ class AdapterQueryScope final {
         if(!current_)return;
         auto& scope=*current_;
         if(instance!=scope.instance_){++scope.forbidden_;return;}
+        // BD-506: when requested by adapter-caps.cpp, probe per-IP calibrated WDDM2 history buffer support
+        // before destroying the query instance. Absent on older ICDs (single GetInstanceProcAddr check).
+        const auto query_history=scope.probe_history_
+            ? reinterpret_cast<PFN_bc250_query_physical_device_history_buffer_support>(
+                  scope.real_(instance,BC250_PHYSICAL_DEVICE_HISTORY_BUFFER_SUPPORT_QUERY_NAME))
+            : nullptr;
+        if(query_history){
+            const auto enum_pd=reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+                scope.real_(instance,"vkEnumeratePhysicalDevices"));
+            const auto props2=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+                scope.real_(instance,"vkGetPhysicalDeviceProperties2"));
+            if(enum_pd && props2){
+                uint32_t count=0;
+                if(enum_pd(instance,&count,nullptr)==VK_SUCCESS && count>0){
+                    VkPhysicalDevice devices[16]{};
+                    if(count>16)count=16;
+                    if(enum_pd(instance,&count,devices)==VK_SUCCESS){
+                        for(uint32_t i=0;i<count;++i){
+                            VkPhysicalDeviceIDProperties id{};
+                            id.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+                            VkPhysicalDeviceProperties2 p{};
+                            p.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                            p.pNext=&id;
+                            props2(devices[i],&p);
+                            if(!id.deviceLUIDValid ||
+                               std::memcmp(id.deviceLUID,&scope.host_.adapter_luid,sizeof(scope.host_.adapter_luid))!=0)
+                                continue;
+                            bc250_history_buffer_support support{};
+                            support.revision=BC250_HISTORY_BUFFER_SUPPORT_REVISION;
+                            support.size=sizeof(support);
+                            if(query_history(devices[i],&support)==VK_SUCCESS && support.supported==1u)
+                                scope.history_buffer_supported_=true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         auto real=reinterpret_cast<PFN_vkDestroyInstance>(scope.real_(instance,"vkDestroyInstance"));
         if(!real){++scope.forbidden_;return;}
         real(instance,allocator);scope.instance_=VK_NULL_HANDLE;
@@ -71,7 +112,8 @@ class AdapterQueryScope final {
     }
 public:
     // policy_flags is the adapter's resolved instance policy, the one its devices are given too.
-    AdapterQueryScope(PFN_vkGetInstanceProcAddr real,UINT64 luid,uint32_t policy_flags) noexcept:real_(real) {
+    AdapterQueryScope(PFN_vkGetInstanceProcAddr real,UINT64 luid,uint32_t policy_flags,
+                      bool probe_history=false) noexcept:real_(real),probe_history_(probe_history) {
         if(current_ || !real || !luid)return;
         policy_={BC250_HOST_POLICY_STYPE,nullptr,BC250_HOST_POLICY_VERSION,sizeof(policy_),policy_flags,0};
         query_={BC250_HOST_ADAPTER_QUERY_STYPE,&policy_,BC250_HOST_ADAPTER_QUERY_VERSION,sizeof(query_)};
@@ -91,6 +133,7 @@ public:
     }
     bool entered() const noexcept{return entered_;}
     bool completed() const noexcept{return entered_ && created_ && !instance_ && !forbidden_;}
+    bool history_buffer_supported() const noexcept{return history_buffer_supported_;}
     PFN_vkGetInstanceProcAddr entry() const noexcept{return entered_?get:nullptr;}
 };
 }

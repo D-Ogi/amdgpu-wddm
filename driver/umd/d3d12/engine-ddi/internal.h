@@ -201,6 +201,9 @@ struct ReleaseEvent {
 using ReleaseObserver = void (*)(void* user, const ReleaseEvent* event);
 
 // ---- Device context and queues ----------------------------------------------------------------------------------
+struct QueueHistoryRing;                        // markers.cpp: per-queue WDDM2 history buffer ring (BD-506)
+struct CommandListMarkers;                      // markers.cpp: per-list timestamp query chunks and sequence list
+struct MarkerChunkPool;                         // markers.cpp: device-wide pool of retired timestamp query chunks
 struct EngineQueue {
     DeviceContext* context;
     ID3D12CommandQueue* queue;
@@ -215,6 +218,7 @@ struct EngineQueue {
     SRWLOCK submit_lock;                        // keeps ExecuteCommandLists and its Signal together
     uint64_t init_waited;                       // the init_fence value this queue last waited for; submit_lock
     bool closing;                               // destroy has begun: never borrowed again; DeviceContext::lock
+    QueueHistoryRing* history = nullptr;        // BD-506: lazily created on first marked submission; submit_lock
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
     std::atomic<uint64_t> harness_completed;    // nonzero: returned instead of the fence value
     std::atomic<bool> harness_fail_signal;      // the next retirement Signal is skipped and fails
@@ -383,6 +387,11 @@ public:
     AllocationTagSetHook alloc_tag_set = nullptr;
     AllocationTagQueryHook alloc_tag_query = nullptr;
     void* alloc_tag_ctx = nullptr;
+    // BD-506: shell-provided history buffer VkDeviceMemory hooks and device-wide marker query heap pool.
+    AllocateHistoryMemoryHook history_alloc = nullptr;
+    FreeHistoryMemoryHook history_free = nullptr;
+    void* history_ctx = nullptr;
+    MarkerChunkPool* marker_pool = nullptr;
     std::atomic<uint32_t> next_pool_tag{1};
     uint32_t next_alloc_tag() noexcept {
         for (;;) {
@@ -918,6 +927,9 @@ struct CommandListRecord {
     // BD-453: last bound graphics/compute PSO for state restore after internal cross-adapter swizzle dispatch.
     // Cleared on Reset, Destroy, SetPipelineState1, and SetProgram so a state object is never clobbered.
     ID3D12PipelineState* current_pso = nullptr;
+    // BD-506: WDDM2 batched marker flags (0 when tracing is off: zero heap allocation, single branch).
+    uint32_t marker_flags = 0;
+    CommandListMarkers* markers = nullptr;
     ID3D12GraphicsCommandList* list() const noexcept { return static_cast<ID3D12GraphicsCommandList*>(h.engine); }
 };
 

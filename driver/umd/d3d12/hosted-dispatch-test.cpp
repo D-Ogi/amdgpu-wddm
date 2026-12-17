@@ -933,7 +933,7 @@ int main(){
   HostedDispatch work(domain,{device_handle},um,kt),other(domain,{device_handle},um,kt);
   auto on=[](HostedDispatch& d,uint32_t op,void* a){return HostedDispatch::dispatch(&d,op,a);};
   assert(HostedDispatch::worker_admits(BC250_HOST_Lock2) && HostedDispatch::worker_admits(BC250_HOST_REPORT_LOST));
-  assert(!HostedDispatch::worker_admits(BC250_HOST_SubmitCommand) && !HostedDispatch::worker_admits(BC250_HOST_CREATE_QUEUE_CONTEXT));
+  assert(!HostedDispatch::worker_admits(BC250_HOST_SubmitCommand) && !HostedDispatch::worker_admits(BC250_HOST_SubmitCommandEx) && !HostedDispatch::worker_admits(BC250_HOST_CREATE_QUEUE_CONTEXT));
   const unsigned creates=context_creates,submits=submitted,reported=errors;
   std::thread([&]{
    bc250::umd::RuntimeDomain::Scope entered(domain);

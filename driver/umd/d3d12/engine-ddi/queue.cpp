@@ -3,6 +3,7 @@
 // execute_command_lists), the retirement fence of each engine queue, and the initialization of committed render
 // targets and depth-stencil resources.
 #include "internal.h"
+#include "markers.h"
 #include "replay.h"
 
 namespace engine_ddi {
@@ -316,6 +317,7 @@ QueueClose destroy_engine_queue(EngineQueue* q) noexcept {
                  "later releases stay pending",
                  static_cast<unsigned long long>(q->id), static_cast<unsigned long long>(done),
                  static_cast<unsigned long long>(state >> 1), static_cast<int>(state & 1));
+    destroy_queue_history(q, clean);
     q->fence->Release();
     delete q;
     c->process_retired();
@@ -351,12 +353,15 @@ HRESULT execute_command_lists(EngineQueue* q, UINT count, const D3D12DDI_HCOMMAN
         c->report(hr);
         return hr;
     }
+    const bool has_markers = lists_have_markers(c, count, lists);
     AcquireSRWLockExclusive(&q->submit_lock);
     if (init > q->init_waited) {
         hr = q->queue->Wait(c->init_fence, init);
         if (SUCCEEDED(hr)) q->init_waited = init;
     }
-    if (SUCCEEDED(hr)) hr = submit_locked(q, count, engine.data());
+    if (SUCCEEDED(hr))
+        hr = has_markers ? submit_with_markers_locked(q, count, lists, engine.data())
+                         : submit_locked(q, count, engine.data());
     ReleaseSRWLockExclusive(&q->submit_lock);
     if (FAILED(hr)) {
         c->report(hr);

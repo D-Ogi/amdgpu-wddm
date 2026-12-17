@@ -34,6 +34,7 @@
 // through pipeline_engine below, which waits for the job or runs it on its own thread.
 #include "shader-container/shader-container.h"      // first: it selects the D3D12 tokenized program format header
 #include "internal.h"
+#include "markers.h"
 #include "pso-async.h"
 #include "replay.h"
 #include <cstdio>
@@ -1198,7 +1199,10 @@ void APIENTRY set_compute_root_uav(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D1
 }
 
 void APIENTRY dispatch(D3D12DDI_HCOMMANDLIST hlist, UINT x, UINT y, UINT z) {
-    if (CommandListRecord* l = list_of(hlist, "Dispatch")) record(l, [=](List* e) { e->Dispatch(x, y, z); });
+    if (CommandListRecord* l = list_of(hlist, "Dispatch")) {
+        markers_before_gpu_op(l);
+        record(l, [=](List* e) { e->Dispatch(x, y, z); });
+    }
 }
 } // namespace
 

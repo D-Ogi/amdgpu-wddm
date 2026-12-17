@@ -96,7 +96,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $VulkanInclude 'vulkan\vulkan_core.h
 Write-Host "engine ABI $($pin.abi_version) $($pin.header_revision): $engineHeader (SHA-256 $headerSha)"
 
 # Object files are named after the source's leaf, so no two sources here may share one.
-$libSources = @('context.cpp', 'caps.cpp', 'queue.cpp', 'commands.cpp', 'resources.cpp', 'descriptors.cpp',
+$libSources = @('context.cpp', 'caps.cpp', 'queue.cpp', 'commands.cpp', 'markers.cpp', 'resources.cpp', 'descriptors.cpp',
                 'root-signature.cpp', 'pipelines.cpp', 'graphics.cpp', 'queries.cpp', 'tiles.cpp', 'state-objects.cpp', 'state-object-shell.cpp', 'generic-programs.cpp',
                 'work-graphs.cpp', 'replay.cpp', 'pso-async.cpp', 'entry.cpp', 'shader-container\shader-container.cpp', 'shader-container\dxil-metadata.cpp',
                 'shared-resource.cpp') | ForEach-Object { Join-Path $src $_ }
@@ -245,6 +245,8 @@ try {
         Invoke-Step 'diagnostic refusal line test' { & .\diag-refusal-test.exe }
         Invoke-Step 'replay test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:replay-test.exe (Join-Path $src 'tests\replay-test.cpp') engine-ddi.lib }
         Invoke-Step 'replay test' { & .\replay-test.exe }
+        Invoke-Step 'markers test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:markers-test.exe (Join-Path $src 'tests\markers-test.cpp') engine-ddi.lib }
+        Invoke-Step 'markers test' { & .\markers-test.exe }
 
         if (-not $NativeOnly) {
             Invoke-Step 'harness library explicit compiler' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags $harnessFlag /c /Fo:harness\ /Fd:harness\engine-ddi.pdb @libSources }

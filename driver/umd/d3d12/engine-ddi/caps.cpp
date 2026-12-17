@@ -130,6 +130,7 @@ public:
     bool report_vrs{true};                      // subtractive bisect control (vrs-tier-off)
     bool report_sampler_feedback{true};         // subtractive bisect control (sampler-feedback-off)
     bool report_feature_level_12_2{true};       // subtractive bisect control (feature-level-12-2-off)
+    bool batched_markers_supported{false};      // BD-506: set_batched_markers_supported (GetCaps 1071)
     // Tier 1.2 and shader model 6.9: off in the library, set_raytracing_tier12_reporting turns them on (the shell
     // does; only a lab-flavour shell has an off switch, the experiment raytracing-tier12-off). Off, the answers are
     // 6_8 and 1_1 at most.
@@ -871,6 +872,13 @@ HRESULT set_feature_level_12_2_reporting(AdapterCaps* caps, bool report) noexcep
     return S_OK;
 }
 
+HRESULT set_batched_markers_supported(AdapterCaps* caps, bool supported) noexcept {
+    if (!caps) return E_INVALIDARG;
+    caps->batched_markers_supported = supported;
+    log_line("batched markers support %s", supported ? "on" : "off");
+    return S_OK;
+}
+
 HRESULT set_memory_architecture_policy(AdapterCaps* caps, const MemoryArchitecturePolicy* policy) noexcept {
     if (!caps || !policy) return E_INVALIDARG;
     const MemoryArchitecturePolicy& p = *policy;
@@ -923,6 +931,7 @@ bool caps_type_reads_engine(UINT type) noexcept {
     case D3D12DDICAPS_TYPE_OPTIONS_0090:
     case D3D12DDICAPS_TYPE_OPTIONS_0091:
     case D3D12DDICAPS_TYPE_SAMPLER_FEEDBACK_0073:
+    case D3D12DDICAPS_TYPE_0073_SUPPORT_BATCHED_MARKERS:
 #if defined(D3D12DDI_BUILD_VERSION_0119)
     case D3D12DDICAPS_TYPE_OPTIONS_0102:
     case D3D12DDICAPS_TYPE_OPTIONS1_0103:
@@ -1077,6 +1086,12 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
         d->FeedbackMapSize.Height = (d->TargetedResource.Height - 1u) / d->Desc.LODRegion.Height + 1u;
         return S_OK;
     }
+    case D3D12DDICAPS_TYPE_0073_SUPPORT_BATCHED_MARKERS: {
+        auto* d = payload<BOOL>(r);                         // pData = BOOL (H:131)
+        if (!d) return E_INVALIDARG;
+        *d = c.batched_markers_supported ? TRUE : FALSE;
+        return S_OK;
+    }
 #if defined(D3D12DDI_BUILD_VERSION_0119)
     case D3D12DDICAPS_TYPE_OPTIONS_0102: {
         if (ddi_version < 102) return E_INVALIDARG;
@@ -1213,12 +1228,6 @@ static HRESULT build_shell_caps(uint32_t ddi_version, const D3D12DDIARG_GETCAPS&
         auto* d = payload<BOOL>(r);                         // pData = BOOL (H:128)
         if (!d) return E_INVALIDARG;
         *d = FALSE;                                         // not claimed: the queue table is the shell's
-        return S_OK;
-    }
-    case D3D12DDICAPS_TYPE_0073_SUPPORT_BATCHED_MARKERS: {
-        auto* d = payload<BOOL>(r);                         // pData = BOOL (H:131)
-        if (!d) return E_INVALIDARG;
-        *d = FALSE;                                         // no marker batching; pfnSetMarker accepts and drops
         return S_OK;
     }
     case D3D12DDICAPS_TYPE_0023_UMD_BASED_COMMAND_QUEUE_PRIORITY: {

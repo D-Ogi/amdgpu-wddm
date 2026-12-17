@@ -12,6 +12,7 @@
 #include <memory>
 #include <type_traits>
 #include "internal.h"
+#include "markers.h"
 #include "replay.h"
 
 namespace engine_ddi {
@@ -187,6 +188,7 @@ HRESULT APIENTRY create_list(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_C
         poison(r->h);
         return hr;
     }
+    markers_on_create(r, static_cast<uint32_t>(args->CommandListFlags));
     c->live.fetch_add(1);
     return S_OK;
 }
@@ -205,6 +207,7 @@ void APIENTRY destroy_list(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDLIST h) {
     // device here and keeps its copy surface (present-copy-sync.h, rule D): its present waits for that copy.
     l->present_copy.release();
     l->current_pso = nullptr;
+    markers_destroy(l);
     release_engine(l->h);
     poison(l->h);
     c->live.fetch_sub(1);
@@ -222,6 +225,7 @@ void APIENTRY close_list(D3D12DDI_HCOMMANDLIST h) {
     if (!l) return;
     const HRESULT earlier = l->close_hr.load(std::memory_order_relaxed);
     if (FAILED(earlier)) return l->h.device->report_list(l->rt, earlier);
+    markers_on_close(l);
     record(l, [hr = &l->close_hr](ID3D12GraphicsCommandList* e) noexcept {
         const HRESULT result = e->Close();
         if (FAILED(result)) hr->store(result, std::memory_order_relaxed);
@@ -287,6 +291,7 @@ void APIENTRY reset_list(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_RESETCOMMAND
     l->pool = p;
     l->pool_tag = p->alloc_tag;
     p->open_lists.fetch_add(1, std::memory_order_release);
+    markers_on_reset(l, static_cast<uint32_t>(args->CommandListFlags));
 }
 
 // ---- List state the runtime sets on every list ---------------------------------------------------------------------
@@ -375,7 +380,8 @@ void APIENTRY write_buffer_immediate(D3D12DDI_HCOMMANDLIST h, UINT count,
     CommandListRecord* l = list_of(h, "WriteBufferImmediate");
     if (!l) return;
     if (count && !params) return l->h.device->report_list(l->rt, E_INVALIDARG);
-    if (auto* l2 = list_as<ID3D12GraphicsCommandList2>(l))
+    if (auto* l2 = list_as<ID3D12GraphicsCommandList2>(l)) {
+        markers_before_gpu_op(l);
         record(l,
                [=](ID3D12GraphicsCommandList*, const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER* p,
                    const D3D12_WRITEBUFFERIMMEDIATE_MODE* m) {
@@ -384,6 +390,7 @@ void APIENTRY write_buffer_immediate(D3D12DDI_HCOMMANDLIST h, UINT count,
                },
                in(reinterpret_cast<const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER*>(params), params ? count : 0),
                in(reinterpret_cast<const D3D12_WRITEBUFFERIMMEDIATE_MODE*>(modes), modes ? count : 0));
+    }
 }
 
 // ---- L15 pfnExecuteBundle ---------------------------------------------------------------------------------------
@@ -408,13 +415,15 @@ void APIENTRY execute_bundle(D3D12DDI_HCOMMANDLIST h, D3D12DDI_HCOMMANDLIST hbun
     // could replace it with E_INVALIDARG. A healthy bundle must still be closed and its parent recording.
     if (!l->recording || b->recording) return l->h.device->report_list(l->rt, E_INVALIDARG);
     PoolTagScope tag_scope(l->h.device, l->pool_tag);
-    l->list()->ExecuteBundle(b->list());
+    markers_execute_bundle(l, b);
 }
 
 // ---- L49 pfnSetMarker -------------------------------------------------------------------------------------------
-// Accepted and dropped: a compatibility answer, not marker support. What the UINT64 means to a consumer of
-// markers is not established here, and nothing reaches the engine.
-void APIENTRY set_marker(D3D12DDI_HCOMMANDLIST h, UINT64) { (void)list_of(h, "SetMarker"); }
+// Records per-marker GPU timestamp pair (or single EoP in legacy mode) and API sequence number when marker
+// tracking is active on the list (CommandListFlags bit 0 or bit 1); no-op when tracking is off (BD-506).
+void APIENTRY set_marker(D3D12DDI_HCOMMANDLIST h, UINT64 api_seq) {
+    if (CommandListRecord* l = list_of(h, "SetMarker")) markers_set_marker(l, api_seq);
+}
 
 // BD-046. The runtime has no ClearState DDI: for CreateCommandList, Reset and the API's ClearState it calls the
 // individual state DDIs, and this one "to clear root arguments to 0" (DirectX-Specs d3d/CPUEfficiency.md). On a
@@ -648,6 +657,7 @@ void APIENTRY execute_indirect(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HCOMMANDSIG
     const UINT64 argument_offset = arguments.BaseAddress.UMD.Offset;
     ID3D12Resource* count_buffer = n ? static_cast<ID3D12Resource*>(n->h.engine) : nullptr;
     const UINT64 count_offset = n ? count.BaseAddress.UMD.Offset : 0;
+    markers_before_gpu_op(l);
     record(l, [=](ID3D12GraphicsCommandList* e) {
         e->ExecuteIndirect(signature, max_count, argument_buffer, argument_offset, count_buffer, count_offset);
     });
@@ -664,6 +674,7 @@ void APIENTRY resolve_subresource(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURC
     if (!d || !s) return c->report_list(l->rt, E_INVALIDARG);
     auto* dst_resource = static_cast<ID3D12Resource*>(d->h.engine);
     auto* src_resource = static_cast<ID3D12Resource*>(s->h.engine);
+    markers_before_gpu_op(l);
     record(l, [=](ID3D12GraphicsCommandList* e) {
         e->ResolveSubresource(dst_resource, dst_subresource, src_resource, src_subresource, format);
     });
@@ -697,7 +708,8 @@ void APIENTRY resolve_subresource_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_H
     if (!d || !s) return c->report_list(l->rt, E_INVALIDARG);
     auto* dst_resource = static_cast<ID3D12Resource*>(d->h.engine);
     auto* src_resource = static_cast<ID3D12Resource*>(s->h.engine);
-    if (auto* l1 = list_as<ID3D12GraphicsCommandList1>(l))
+    if (auto* l1 = list_as<ID3D12GraphicsCommandList1>(l)) {
+        markers_before_gpu_op(l);
         record(l,
                [=](ID3D12GraphicsCommandList*, const D3D12DDI_RECT* r) {
                    l1->ResolveSubresourceRegion(dst_resource, dst_subresource, x, y, src_resource, src_subresource,
@@ -705,6 +717,7 @@ void APIENTRY resolve_subresource_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_H
                    l1->Release();
                },
                in(rect, rect ? 1 : 0));
+    }
 }
 
 // ---- Acceleration structures (D108, L60-L62) and ray dispatch (L63, L64) ------------------------------------------
@@ -992,7 +1005,8 @@ void APIENTRY build_acceleration_structure(D3D12DDI_HCOMMANDLIST h,
     // OMM_TRIANGLES geometry and an opacity micromap array point at further CPU structures, which the engine reads
     // at the call.
     if (l->h.device->omm) {
-        if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l))
+        if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l)) {
+            markers_before_gpu_op(l);
             record(l,
                    [=](ID3D12GraphicsCommandList*, const ApiInputs* inputs, const ApiPostbuild* info) {
                        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC d = desc;
@@ -1003,6 +1017,7 @@ void APIENTRY build_acceleration_structure(D3D12DDI_HCOMMANDLIST h,
                    BuildInputs{api(&args->Inputs)},
                    in(postbuild ? reinterpret_cast<const ApiPostbuild*>(args->pPostbuildInfoDescs) : nullptr,
                       postbuild));
+        }
         return;
     }
     // A bottom level's geometry descriptions are CPU memory the engine reads at this call (an array, or an array of
@@ -1011,7 +1026,8 @@ void APIENTRY build_acceleration_structure(D3D12DDI_HCOMMANDLIST h,
     const bool pointers = desc.Inputs.DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS;
     const UINT geometries = bottom ? desc.Inputs.NumDescs : 0;
     using Geometry = D3D12_RAYTRACING_GEOMETRY_DESC;
-    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l))
+    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l)) {
+        markers_before_gpu_op(l);
         record(l,
                [=](ID3D12GraphicsCommandList*, const Geometry* array, const Geometry* const* gathered,
                    const ApiPostbuild* info) {
@@ -1025,6 +1041,7 @@ void APIENTRY build_acceleration_structure(D3D12DDI_HCOMMANDLIST h,
                Gather<Geometry>{bottom && pointers ? desc.Inputs.ppGeometryDescs : nullptr,
                                 bottom && pointers ? geometries : 0},
                in(postbuild ? reinterpret_cast<const ApiPostbuild*>(args->pPostbuildInfoDescs) : nullptr, postbuild));
+    }
 }
 
 // L61. With no source structure there is nothing to write, and the engine is not called.
@@ -1042,13 +1059,15 @@ void APIENTRY emit_postbuild_info(D3D12DDI_HCOMMANDLIST h,
     const ApiPostbuild desc{args->Desc.DestBuffer,
                             static_cast<D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_TYPE>(args->Desc.InfoType)};
     const UINT sources = args->NumSourceAccelerationStructures;
-    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l))
+    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l)) {
+        markers_before_gpu_op(l);
         record(l,
                [=](ID3D12GraphicsCommandList*, const D3D12_GPU_VIRTUAL_ADDRESS* source) {
                    l4->EmitRaytracingAccelerationStructurePostbuildInfo(&desc, sources, source);
                    l4->Release();
                },
                in(args->pSourceAccelerationStructureData, sources));
+    }
 }
 
 // L62. Clone and compaction always. SERIALIZE, DESERIALIZE, and VISUALIZATION_DECODE_FOR_TOOLS whenever the engine
@@ -1075,11 +1094,13 @@ void APIENTRY copy_acceleration_structure(D3D12DDI_HCOMMANDLIST h,
     const D3D12_GPU_VIRTUAL_ADDRESS dst = args->DestAccelerationStructureData;
     const D3D12_GPU_VIRTUAL_ADDRESS src = args->SourceAccelerationStructureData;
     const auto mode = static_cast<D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE>(args->Mode);
-    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l))
+    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l)) {
+        markers_before_gpu_op(l);
         record(l, [=](ID3D12GraphicsCommandList*) {
             l4->CopyRaytracingAccelerationStructure(dst, src, mode);
             l4->Release();
         });
+    }
 }
 
 // L63. A live ray tracing pipeline of the list's device (state-objects.cpp); a collection, an inert record or another
@@ -1107,13 +1128,15 @@ void APIENTRY dispatch_rays(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_DISPATCH_
     CommandListRecord* l = list_of(h, kSlot);
     if (!l) return;
     if (refused(l, kSlot, args ? S_OK : E_INVALIDARG) || !args) return;
-    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l))
+    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l)) {
+        markers_before_gpu_op(l);
         record(l,
                [=](ID3D12GraphicsCommandList*, const ApiDispatchRays* d) {
                    l4->DispatchRays(d);
                    l4->Release();
                },
                in(reinterpret_cast<const ApiDispatchRays*>(args), 1));
+    }
 }
 
 // L67. The thread group counts of one mesh dispatch, which the engine's ID3D12GraphicsCommandList6 takes
@@ -1123,11 +1146,13 @@ void APIENTRY dispatch_rays(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_DISPATCH_
 void APIENTRY dispatch_mesh(D3D12DDI_HCOMMANDLIST h, UINT x, UINT y, UINT z) {
     CommandListRecord* l = list_of(h, "DispatchMesh");
     if (!l) return;
-    if (auto* l6 = list_as<ID3D12GraphicsCommandList6>(l))
+    if (auto* l6 = list_as<ID3D12GraphicsCommandList6>(l)) {
+        markers_before_gpu_op(l);
         record(l, [=](ID3D12GraphicsCommandList*) {
             l6->DispatchMesh(x, y, z);
             l6->Release();
         });
+    }
 }
 
 // ---- The render pass table (D3D12DDI_TABLE_TYPE_0043_RENDER_PASS, H:2507) ----------------------------------------
@@ -1339,7 +1364,8 @@ void APIENTRY begin_render_pass(D3D12DDI_HCOMMANDLIST h, UINT count,
             return l->h.device->report_list(l->rt, E_INVALIDARG);
     }
     const auto api_flags = static_cast<D3D12_RENDER_PASS_FLAGS>(flags);
-    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l))
+    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l)) {
+        markers_before_gpu_op(l);
         record(l,
                [=](ID3D12GraphicsCommandList*, const D3D12_RENDER_PASS_RENDER_TARGET_DESC* t,
                    const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC* d, const D3D12_CPU_DESCRIPTOR_HANDLE* rv,
@@ -1366,16 +1392,19 @@ void APIENTRY begin_render_pass(D3D12DDI_HCOMMANDLIST h, UINT count,
                Snap{n ? rtvs : nullptr, n, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, FALSE},
                Snap{has_depth ? &dsv : nullptr, has_depth ? 1u : 0u, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, FALSE},
                in(total ? flat.data() : nullptr, static_cast<size_t>(total)));
+    }
 }
 
 void APIENTRY end_render_pass(D3D12DDI_HCOMMANDLIST h) {
     CommandListRecord* l = list_of(h, "EndRenderPass");
     if (!l) return;
-    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l))
+    if (auto* l4 = list_as<ID3D12GraphicsCommandList4>(l)) {
+        markers_before_gpu_op(l);
         record(l, [=](ID3D12GraphicsCommandList*) {
             l4->EndRenderPass();
             l4->Release();
         });
+    }
 }
 } // namespace
 

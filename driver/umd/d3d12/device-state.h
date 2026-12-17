@@ -85,6 +85,16 @@ struct Device {
     // of this module is taken under it, and only the runtime's offer and reclaim callbacks are called under it.
     SRWLOCK offer_lock=SRWLOCK_INIT;
     std::vector<D3DKMT_HANDLE> offered;
+    // BD-506: device-wide monotonic non-zero RenderCBSequence across all pfnSubmitCommandCb calls (application queues
+    // and internal contexts). Starts at 0x80000001u and wraps within 0x80000001u..0xFFFFFFFFu so it never returns 0.
+    std::atomic<UINT32> render_cb_sequence_{0x80000001u};
+    UINT32 next_render_cb_sequence() noexcept {
+        UINT32 current=render_cb_sequence_.load(std::memory_order_relaxed);
+        for(;;){
+            const UINT32 next=(current==0xFFFFFFFFu)?0x80000001u:(current+1u);
+            if(render_cb_sequence_.compare_exchange_weak(current,next,std::memory_order_relaxed))return current;
+        }
+    }
     // The per-application settings this device applies: those of an application-specific driver state blob that
     // CreateDevice used, or else the process settings (app-settings.h).
     const amdgpu_wddm::app_settings::Settings& settings() const noexcept {

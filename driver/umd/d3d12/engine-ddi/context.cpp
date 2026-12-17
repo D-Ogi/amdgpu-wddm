@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // engine-ddi: device context, resolver, table filling with fail-safes and the release sequence.
 #include "internal.h"
+#include "markers.h"
 #include "pso-async.h"
 #include "replay.h"
 #include <cstdarg>
@@ -634,6 +635,7 @@ template <class T> void release_ref(T*& p) noexcept {
 void destroy(DeviceContext* c) noexcept {
     replay_off(c);                              // the workers first: their pending calls name the engine device
     pso_off(c);                                 // then the compile pool: every pipeline of this device is gone
+    destroy_device_marker_pool(c);
     release_initialization(c);
     release_ref(c->xa_swizzle_pso);
     release_ref(c->xa_swizzle_rs);
@@ -664,7 +666,9 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
     const size_t min_funcs_size =
         (info && info->engine_funcs && info->engine_funcs->AbiVersion >= BC250_VKD3D_ENGINE_ABI_VERSION)
             ? sizeof(BC250_VKD3D_ENGINE_FUNCS)
-            : BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
+            : (info && info->engine_funcs && info->engine_funcs->AbiVersion >= ((1u << 16) | 14u))
+                  ? BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14
+                  : BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
     if (!info || info->size != sizeof(ContextCreateInfo) || info->boundary_revision != kBoundaryRevision ||
         !info->engine_device || !info->engine_funcs || info->engine_funcs->Size < min_funcs_size ||
         info->engine_funcs->AbiVersion < 0x00010001u || !info->engine_funcs->CreateCommandQueue)
@@ -713,7 +717,12 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
     const size_t copy_bytes =
         info->engine_funcs->Size < sizeof(c->funcs) ? info->engine_funcs->Size : sizeof(c->funcs);
     std::memcpy(&c->funcs, info->engine_funcs, copy_bytes);
-    if (c->funcs.AbiVersion < BC250_VKD3D_ENGINE_ABI_VERSION) c->funcs.QueryImagePlanes = nullptr;
+    if (c->funcs.AbiVersion < ((1u << 16) | 14u)) c->funcs.QueryImagePlanes = nullptr;
+    if (c->funcs.AbiVersion < ((1u << 16) | 15u)) {
+        c->funcs.WriteTimestamp = nullptr;
+        c->funcs.ExecuteBundleWithTimestamps = nullptr;
+        c->funcs.ExecuteCommandListsWithMarkers = nullptr;
+    }
     c->ddi_interface = info->ddi_interface;
     c->ddi_version = info->ddi_version;
     // The engine device's own work graph tier. The engine reports tier 1.0 only in a process where work graphs are
