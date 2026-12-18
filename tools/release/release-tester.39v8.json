@@ -2397,6 +2397,18 @@
     {
       "defect": "BD-568",
       "repo": "dxvk",
+      "commit": "cebe49ad68e5165301e06858562fbf9849b87e44",
+      "rows": [
+        "dxvk-x64-rel",
+        "dxvk-x86-rel",
+        "dxvk-x64-lab",
+        "dxvk-x86-lab"
+      ],
+      "note": "dxvk: flush deferred resource ops in WaitForResourceIdle (BD-561, BD-568, 98c61a9d)"
+    },
+    {
+      "defect": "BD-554",
+      "repo": "dxvk",
       "commit": "f6f4d60a6735f1151f9918c57886bb389f9af8e6",
       "rows": [
         "dxvk-x64-rel",
@@ -2404,10 +2416,10 @@
         "dxvk-x64-lab",
         "dxvk-x86-lab"
       ],
-      "note": "dxvk: align TextureLayout validation with D3D11.3 STAGING, DYNAMIC, 3D, and depth contracts (BD-568, c9edf01d, caa1894d)"
+      "note": "dxvk: align TextureLayout validation with D3D11.3 STAGING, DYNAMIC, 3D, and depth contracts (BD-554, c9edf01d, caa1894d)"
     },
     {
-      "defect": "BD-568",
+      "defect": "BD-554",
       "repo": "amdgpu-wddm",
       "commit": "fa936f5af47093f3e765582bd723ecad974fe737",
       "rows": [
@@ -2416,7 +2428,7 @@
         "d3d11-x64-lab",
         "d3d11-x86-lab"
       ],
-      "note": "d3d11: align shell layout reporting and DS format admission with D3D11.3 ROW_MAJOR contract (BD-568, c9edf01d)"
+      "note": "d3d11: align shell layout reporting and DS format admission with D3D11.3 ROW_MAJOR contract (BD-554, c9edf01d)"
     },
     {
       "defect": "BD-572",
@@ -2477,6 +2489,30 @@
         "hosted-x86-lab"
       ],
       "note": "hosted radv: compile BC-250 SW-VRS fragment shaders lazily for dynamic FSR (BD-574)"
+    },
+    {
+      "defect": "BD-574",
+      "repo": "mesa-amdgpu-wddm",
+      "commit": "9f6012d0ac1ac0c1b217591a065d0b79eb1142e2",
+      "rows": [
+        "hosted-x64-rel",
+        "hosted-x86-rel",
+        "hosted-x64-lab",
+        "hosted-x86-lab"
+      ],
+      "note": "hosted radv: eliminate unnecessary point-rounding CFG diamonds on GFX10/10.3 (BD-574)"
+    },
+    {
+      "defect": "BD-574",
+      "repo": "mesa-amdgpu-wddm",
+      "commit": "99b00a344bced654e98907be5fd8d7c6e5f77a68",
+      "rows": [
+        "hosted-x64-rel",
+        "hosted-x86-rel",
+        "hosted-x64-lab",
+        "hosted-x86-lab"
+      ],
+      "note": "hosted radv: guard null-shadow descriptor fallback with if (is_null) (BD-574)"
     },
     {
       "defect": "BD-574",

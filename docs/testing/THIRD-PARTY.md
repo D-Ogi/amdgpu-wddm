@@ -15,12 +15,12 @@ and NOTICE in the package root).
 |---|---|
 | `adl\atiadlxx.dll`, `wow64\adl\atiadlxy.dll` | amdgpu-wddm `0b80967d2a384962d2b6eccef1a0f13cfa3cdf6a` (`driver/umd/adl`), public ADL subset. Both DriverStore members retain their unique ADL load names |
 | `kmd\bc250kmd.sys`, `kmd\bc250kmd.inf` | amdgpu-wddm `bc865533dbb671a5a13d8f472ada90934611d3c0`. The .sys also contains the Linux amdgpu code of the next table |
-| `d3d12\amdgpu_wddm_d3d12.dll` | amdgpu-wddm `bc865533dbb671a5a13d8f472ada90934611d3c0` (`driver/umd/d3d12`), against the `src/util` host contract of Mesa `7f06809aa5fbfc9fc87ec1f04dcb9138f73463c3` |
+| `d3d12\amdgpu_wddm_d3d12.dll` | amdgpu-wddm `bc865533dbb671a5a13d8f472ada90934611d3c0` (`driver/umd/d3d12`), against the `src/util` host bootstrap and `src/amd/vulkan/radv_bc250_history.h` contracts of Mesa `7f06809aa5fbfc9fc87ec1f04dcb9138f73463c3` |
 | `desktop\bc250d3d_router.dll` | amdgpu-wddm `6882eff722452c4bc85e57f2c5eff0da5a1e3b60` (`driver/umd/router`) |
 | `d3d11\amdgpu_wddm_d3d11.dll`, `d3d11\amdgpu_wddm_d3d11.config` | amdgpu-wddm `bc865533dbb671a5a13d8f472ada90934611d3c0` (`driver/umd/dxvk`). The config is the record from `tools/build/write-umd-config.py` at `97b0f39ebc04f8c23c1b2110b9ee0d15034713f6` |
 | `wow64\desktop\bc250d3d_router.dll` | amdgpu-wddm `6882eff722452c4bc85e57f2c5eff0da5a1e3b60` (`driver/umd/router`), x86 build |
 | `wow64\d3d11\amdgpu_wddm_d3d11.dll`, `wow64\d3d11\amdgpu_wddm_d3d11.config` | amdgpu-wddm `bc865533dbb671a5a13d8f472ada90934611d3c0` (`driver/umd/dxvk`), x86 build with the `-Arch x86` recipe and the `.def` export of the same commit. The config is the record from `tools/build/write-umd-config.py` at `97b0f39ebc04f8c23c1b2110b9ee0d15034713f6` |
-| `wow64\d3d12\amdgpu_wddm_d3d12.dll` | amdgpu-wddm `bc865533dbb671a5a13d8f472ada90934611d3c0` (`driver/umd/d3d12`), x86 build with the `-Arch x86` recipe and the `.def` export of the same commit, against the `src/util` host contract of Mesa `7f06809aa5fbfc9fc87ec1f04dcb9138f73463c3` |
+| `wow64\d3d12\amdgpu_wddm_d3d12.dll` | amdgpu-wddm `bc865533dbb671a5a13d8f472ada90934611d3c0` (`driver/umd/d3d12`), x86 build with the `-Arch x86` recipe and the `.def` export of the same commit, against the `src/util` host bootstrap and `src/amd/vulkan/radv_bc250_history.h` contracts of Mesa `7f06809aa5fbfc9fc87ec1f04dcb9138f73463c3` |
 | `tools\bc250kmd_cli.exe`, `control\bc250control.dll`, `tools\bc250control.dll` | amdgpu-wddm `08c289c889c7b8123e308fb90abac22dc38b8c20` (the CLI and the control DLL from one build of `tools/win/bc250kmd_cli`) |
 | `mft\amdgpu_wddm_mft_h264.dll` | amdgpu-wddm `8b93ad86ce61e80821a385741687448ace9dd3e4` (`driver/umd/mft-h264`) |
 | `tools\amdgpu_wddm_d3d12caps.exe` | amdgpu-wddm `bc865533dbb671a5a13d8f472ada90934611d3c0` (`tools/win/d3d12caps`) |
