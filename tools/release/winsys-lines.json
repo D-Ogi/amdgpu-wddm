@@ -99,6 +99,17 @@
     { "marker": "BD-500", "on": "hosted", "missing": "system", "kind": "line-only",
       "reason": "radv_pipeline_query_suspend.h (vkGetPipelineQuerySuspendProcsBC250) is a private contract between the D3D12 shell's vkd3d-proton engine and the hosted ICD: it suspends the pipeline statistics queries around the engine's internal dispatches (HLK G5 Late Latch Atomic Copy). The suspend state that commit cbff863d adds to radv_query.c, radv_cmd_buffer.c, radv_cmd_buffer.h and meta/radv_meta.c serves only this contract. vulkan_radeon.dll serves Vulkan applications, which have no caller of it. The task query availability fix of the same commit is BD-501." },
     { "marker": "BD-501", "on": "hosted", "missing": "system", "kind": "open",
-      "reason": "The mesh shader pipeline statistics fixes (the task invocation availability bit in radv_query.c, ac_nir_lower_ngg_mesh.c; the split-mesh parts in radv_bc250.c are on the hosted line only) landed on the hosted line first for HLK G5 Mesh Shaders; not yet ported to the system ICD line." }
+      "reason": "The mesh shader pipeline statistics fixes (the task invocation availability bit in radv_query.c, ac_nir_lower_ngg_mesh.c; the split-mesh parts in radv_bc250.c are on the hosted line only) landed on the hosted line first for HLK G5 Mesh Shaders; not yet ported to the system ICD line." },
+    { "marker": "BD-049", "on": "hosted", "missing": "system", "kind": "equivalent",
+      "commits": ["c58a5d5c4db7c46b96900eba41b7f66e92f50d22", "59f90025e175c0948afb2f9c006f4756e41af322"],
+      "reason": "The 10-bit UNORM export rounding fix and its host test are already on the system line (c58a5d5c, 59f90025); the BD-550 generalisation on the hosted line only added a comment naming BD-049 in radv_unorm10_export_test.c." },
+    { "marker": "BD-506", "on": "hosted", "missing": "system", "kind": "line-only",
+      "reason": "radv_bc250_history.h (WDDM 2.0 history buffer allocations and batched marker submission through BC250_HOST_SubmitCommandEx) is a private contract between the D3D12 shell, vkd3d-proton engine and hosted ICD; vulkan_radeon.dll serves Vulkan applications, which have no caller of it." },
+    { "marker": "BD-564", "on": "hosted", "missing": "system", "kind": "open",
+      "reason": "Splitting oversized command submissions above IB_SIZE at CS boundaries (radv_wddm2_cs.c) landed on the hosted line first for D3D12 HLK workloads; not yet ported to the system ICD line." },
+    { "marker": "BD-577", "on": "hosted", "missing": "system", "kind": "open",
+      "reason": "Per-IB compute DGC chaining and gather chain-boundary splitting (radv_winsys_cs.h, radv_wddm2_winsys.c, radv_wddm2_cs.c) landed on the hosted line first for HLK D3D12 Indirect Dispatch Compute Queue (8537e7cf); not yet ported to the system ICD line." },
+    { "marker": "BD-578", "on": "hosted", "missing": "system", "kind": "open",
+      "reason": "BC-250 GFX10.1 SW-VRS Tier 1 helper-lane preservation at 1x1, fine-lane fragment shader exclusions and fallback-mode subgroup bailout (radv_nir_lower_sw_vrs.c, radv_shader_info.c, radv_shader_graphics.c) landed on the hosted line first for HLK SM 6.6 Helper Lanes in Wave Operations (b48c35c6); not yet ported to the system ICD line." }
   ]
 }
