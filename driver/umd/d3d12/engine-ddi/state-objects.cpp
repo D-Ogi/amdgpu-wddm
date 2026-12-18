@@ -233,7 +233,8 @@ constexpr size_t kMaxAssociatedNames = size_t{kMaxCount} * 16;
 constexpr size_t kMaxLibraryDwords = size_t{16} << 20;
 constexpr UINT kStateObjectFlags = D3D12DDI_STATE_OBJECT_FLAG_ALLOW_LOCAL_DEPENDENCIES_ON_EXTERNAL_DEFINITIONS |
                                    D3D12DDI_STATE_OBJECT_FLAG_ALLOW_EXTERNAL_DEPENDENCIES_ON_LOCAL_DEFINITIONS |
-                                   D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS;
+                                   D3D12DDI_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS |
+                                   native12::sm610::kStateObjectFlagDebugBreakMask;
 constexpr UINT kPipelineFlags = D3D12DDI_RAYTRACING_PIPELINE_FLAG_SKIP_TRIANGLES |
                                 D3D12DDI_RAYTRACING_PIPELINE_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
 // With tier 1.2 in the slots (DeviceContext::omm, set_raytracing_tier12_commands) a pipeline may also allow opacity
@@ -810,7 +811,10 @@ HRESULT translate_one(DeviceContext* c, const D3D12DDI_STATE_SUBOBJECT_0054& s, 
     switch (s.Type) {
     case D3D12DDI_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG: {
         const auto& in = *static_cast<const D3D12DDI_STATE_OBJECT_CONFIG_0054*>(s.pDesc);
-        if (static_cast<UINT>(in.Flags) & ~kStateObjectFlags) return refuse(index, "unknown state object flags", E_INVALIDARG);
+        const UINT flags = static_cast<UINT>(in.Flags);
+        if (flags & ~kStateObjectFlags) return refuse(index, "unknown state object flags", E_INVALIDARG);
+        if (native12::sm610::debug_break_flags_conflict(flags, native12::sm610::kStateObjectFlagDebugBreakMask))
+            return refuse(index, "conflicting debug break state object flags", E_INVALIDARG);
         d.config.Flags = static_cast<D3D12_STATE_OBJECT_FLAGS>(in.Flags);
         return S_OK;
     }
@@ -998,6 +1002,11 @@ HRESULT translate(DeviceContext* c, const D3D12DDIARG_CREATE_STATE_OBJECT_0054& 
 #endif
         default: return refuse(i, "unknown subobject type", E_INVALIDARG);
         }
+    }
+    if (native12::sm610::debug_break_flags_conflict(config_flags, native12::sm610::kStateObjectFlagDebugBreakMask)) {
+        log_refusal("CreateStateObject: conflicting debug break state object flags across STATE_OBJECT_CONFIG "
+                    "subobjects (0x%x)", config_flags);
+        return E_INVALIDARG;
     }
     if (a.Type == D3D12DDI_STATE_OBJECT_TYPE_EXECUTABLE && !graphs) {
         log_refusal("CreateStateObject: an executable without a work graph: refused");

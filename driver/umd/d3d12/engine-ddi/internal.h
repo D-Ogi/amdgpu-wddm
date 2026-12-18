@@ -790,6 +790,13 @@ struct RootSignatureRecord {
 // RecordHeader::flags of a state record whose create reported a failure: pipelines that name it are refused.
 inline constexpr uint32_t kRecordInvalid = 0x1;
 
+// The pipeline state flags that only a graphics pipeline accepts. A compute pipeline that carries one of them is
+// refused in create_pipeline_impl (pipelines.cpp) and in the generic program path (generic-programs.cpp): both
+// paths refuse it. The HRESULT is not the same on the two paths, because the state object path maps the refusal
+// to E_OUTOFMEMORY and create_pipeline returns E_INVALIDARG.
+inline constexpr UINT kGraphicsOnlyPipelineFlags =
+    D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS | D3D12_PIPELINE_STATE_FLAG_DYNAMIC_INDEX_BUFFER_STRIP_CUT;
+
 struct ShaderObject;                            // pipelines.cpp: the rebuilt container and what pipelines read
 struct ShaderRecord {
     RecordHeader h;

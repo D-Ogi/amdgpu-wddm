@@ -45,7 +45,7 @@ static partial class UnitTests
     // Every value of the contract: what is valid, how it reads and what it is called.
     static void GfxContract()
     {
-        Equal(8, GraphicsSettings.All.Length, "contract: eight settings offered");
+        Equal(9, GraphicsSettings.All.Length, "contract: nine settings offered");
         Equal(1, GraphicsSettings.AwaitingIcd.Length, "contract: one Vulkan setting waits for its ICD");
         Check(GraphicsSettings.AwaitingIcd.All(s => GraphicsSettings.Find(s.Name) == null && s.Root == GraphicsSettings.VulkanPath), "contract: a Vulkan setting that waits is not offered");
         var routeSetting = GraphicsSettings.Find("WsiRoute");
@@ -77,7 +77,7 @@ static partial class UnitTests
             Equal(n == 0 || n == 1, valid("VSync", n), "VSync " + n);
             Equal(n == 1 || n == 2 || n == 4 || n == 8 || n == 16, valid("Anisotropy", n), "Anisotropy " + n);
             Equal(n >= 1 && n <= 3, valid("MaxFrameLatency", n), "MaxFrameLatency " + n);
-            foreach (var b in new[] { "PerformanceOverlay", "RenderOnCpu", "FsrUpgrade" }) Equal(n == 0 || n == 1, valid(b, n), b + " " + n);
+            foreach (var b in new[] { "PerformanceOverlay", "RenderOnCpu", "FsrUpgrade", "LinearAlgebraEmulation" }) Equal(n == 0 || n == 1, valid(b, n), b + " " + n);
         }
         Check(!valid("FrameRateLimit", 0xFFFFFFFFL) && !valid("FrameRateLimit", -1), "FrameRateLimit: 0xFFFFFFFF and -1 are not valid");
         var fps = GraphicsSettings.Find("FrameRateLimit");
@@ -99,6 +99,15 @@ static partial class UnitTests
         Equal("Allow FSR 4 in games that include it", fsr.Title, "contract: FsrUpgrade title");
         Check(GraphicsSettings.Allowed(GraphicsSettings.GraphicsPath, "FsrUpgrade") && GraphicsSettings.Allowed(W3G, "FsrUpgrade") && !GraphicsSettings.Allowed(W3V, "FsrUpgrade"),
             "Allowed: FsrUpgrade for all games and one game, under Graphics only");
+        // LinearAlgebraEmulation: off when absent, offered for all games and per game, under Graphics only.
+        var linalg = GraphicsSettings.Find("LinearAlgebraEmulation");
+        Check(linalg != null && !linalg.GlobalOnly && !linalg.GameFirst && linalg.SameAsAbsent == "0" && linalg.DefaultMeans == "0" && Strings.T(linalg.AbsentTextId) == "Off",
+            "contract: LinearAlgebraEmulation is off when absent, for all games and per game");
+        Equal("Linear Algebra emulation (SM 6.10)", linalg.Title, "contract: LinearAlgebraEmulation title");
+        Check(GraphicsSettings.Allowed(GraphicsSettings.GraphicsPath, "LinearAlgebraEmulation") && GraphicsSettings.Allowed(W3G, "LinearAlgebraEmulation") && !GraphicsSettings.Allowed(W3V, "LinearAlgebraEmulation"),
+            "Allowed: LinearAlgebraEmulation for all games and one game, under Graphics only");
+        Check(SettingsSearch.Index.Any(e => e.Id == "graphics.linalg-emu" && e.Page == "graphics" && !e.ComingLater),
+            "search: LinearAlgebraEmulation is searchable on the Graphics page");
 
         // The Vulkan strings: case does not matter, an empty string is absent, dxgi-composition is valid but not offered.
         var route = AnySetting("WsiRoute");
@@ -318,6 +327,12 @@ static partial class UnitTests
         Equal(@"set HKLM\SOFTWARE\amdgpu-wddm\Graphics\Applications\new.exe RenderOnCpu = 1 (DWord)", plan("new.exe", new Dictionary<string, string> { { "RenderOnCpu", "1" } }), "plan: a new game key");
         Equal(@"set HKLM\SOFTWARE\amdgpu-wddm\Graphics\Applications\new.exe PerformanceOverlay = 0 (DWord)", plan("new.exe", new Dictionary<string, string> { { "PerformanceOverlay", "0" } }), "plan: Off for one game is written (it overrides On for all games)");
         Equal(@"set HKLM\SOFTWARE\amdgpu-wddm\Graphics\Applications\new.exe FsrUpgrade = 0 (DWord)", plan("new.exe", new Dictionary<string, string> { { "FsrUpgrade", "0" } }), "plan: FSR 4 off for one game is written");
+        Equal(@"set HKLM\SOFTWARE\amdgpu-wddm\Graphics LinearAlgebraEmulation = 1 (DWord)", plan(null, new Dictionary<string, string> { { "LinearAlgebraEmulation", "1" } }), "plan: LinearAlgebraEmulation on for all games is written");
+        Equal("", plan(null, new Dictionary<string, string> { { "LinearAlgebraEmulation", null } }), "plan: LinearAlgebraEmulation default off on absent writes nothing");
+        Equal(@"set HKLM\SOFTWARE\amdgpu-wddm\Graphics\Applications\new.exe LinearAlgebraEmulation = 0 (DWord)", plan("new.exe", new Dictionary<string, string> { { "LinearAlgebraEmulation", "0" } }), "plan: LinearAlgebraEmulation off for one game overrides global on");
+        var linalgStored = new List<GfxKey> { GKey(GraphicsSettings.GraphicsPath, 0, "LinearAlgebraEmulation", 1) };
+        Equal(@"delete HKLM\SOFTWARE\amdgpu-wddm\Graphics LinearAlgebraEmulation", WriteText(GraphicsSettings.PlanWrites(linalgStored, null, new Dictionary<string, string> { { "LinearAlgebraEmulation", null } })), "plan: LinearAlgebraEmulation back to default off removes stored 1");
+        Throws<ArgumentException>(() => GraphicsSettings.PlanWrites(keys, null, new Dictionary<string, string> { { "LinearAlgebraEmulation", "2" } }), "plan: LinearAlgebraEmulation 2 is refused");
         Equal("", plan("new.exe", new Dictionary<string, string> { { "VSync", null } }), "plan: Same as all games on a game without a key writes nothing");
         Throws<ArgumentException>(() => GraphicsSettings.PlanWrites(keys, "witcher3.exe", new Dictionary<string, string> { { "ReportAmdDriverVersion", "1" } }), "plan: ReportAmdDriverVersion is not per game");
         Throws<ArgumentException>(() => GraphicsSettings.PlanWrites(keys, null, new Dictionary<string, string> { { "FrameRateLimit", "19" } }), "plan: 19 fps is refused");

@@ -95,6 +95,8 @@ void range_tests() {
         {Setting::PerformanceOverlay,0,true},{Setting::PerformanceOverlay,1,true},{Setting::PerformanceOverlay,2,false},
         {Setting::RenderOnCpu,0,true},{Setting::RenderOnCpu,1,true},{Setting::RenderOnCpu,2,false},
         {Setting::FsrUpgrade,0,true},{Setting::FsrUpgrade,1,true},{Setting::FsrUpgrade,2,false},
+        {Setting::LinearAlgebraEmulation,0,true},{Setting::LinearAlgebraEmulation,1,true},
+        {Setting::LinearAlgebraEmulation,2,false},{Setting::LinearAlgebraEmulation,0xFFFFFFFFu,false},
     };
     for(const auto& c:cases)CHECK(as::valid(c.s,c.v)==c.ok);
     CHECK(!as::valid(Setting::Count,0));
@@ -106,9 +108,11 @@ void range_tests() {
     CHECK(!std::strcmp(as::descriptor(Setting::PerformanceOverlay).env,"AMDGPU_WDDM_PERFORMANCE_OVERLAY"));
     CHECK(!std::strcmp(as::descriptor(Setting::RenderOnCpu).env,"AMDGPU_WDDM_RENDER_ON_CPU"));
     CHECK(!std::strcmp(as::descriptor(Setting::FsrUpgrade).env,"AMDGPU_WDDM_FSR_UPGRADE"));
+    CHECK(!std::strcmp(as::descriptor(Setting::LinearAlgebraEmulation).env,"AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION"));
     CHECK(!std::wcscmp(as::descriptor(Setting::FrameRateLimit).value,L"FrameRateLimit"));
     CHECK(!std::wcscmp(as::descriptor(Setting::RenderOnCpu).value,L"RenderOnCpu"));
     CHECK(!std::wcscmp(as::descriptor(Setting::FsrUpgrade).value,L"FsrUpgrade"));
+    CHECK(!std::wcscmp(as::descriptor(Setting::LinearAlgebraEmulation).value,L"LinearAlgebraEmulation"));
 }
 
 void precedence_tests() {
@@ -119,6 +123,7 @@ void precedence_tests() {
         CHECK(!std::wcscmp(s.application,L"Game.EXE"));
         CHECK(!as::sync_override(s).valid && as::frame_rate_limit(s)==0 && as::max_frame_latency(s)==0);
         CHECK(!as::render_on_cpu(s) && as::dxvk_config(s).empty() && as::vkd3d_anisotropy(s).empty());
+        CHECK(as::vkd3d_linear_algebra_emu(s).empty());
     }
     {   // Global only.
         Fake f;f.dword(L"",L"FrameRateLimit",60);f.dword(L"",L"VSync",0);
@@ -155,6 +160,24 @@ void precedence_tests() {
         f.env["AMDGPU_WDDM_FSR_UPGRADE"]="1";
         const auto t=run(f);
         CHECK(t[Setting::FsrUpgrade].source==Source::Environment && t[Setting::FsrUpgrade].value==1);
+    }
+    {   // LinearAlgebraEmulation: default off; game 0 turns global 1 off; env wins over both keys.
+        Fake f;f.dword(L"",L"LinearAlgebraEmulation",1);
+        const auto g=run(f);
+        CHECK(g[Setting::LinearAlgebraEmulation].source==Source::Global && g[Setting::LinearAlgebraEmulation].value==1);
+        CHECK(as::vkd3d_linear_algebra_emu(g)=="1");
+        f.dword(L"game.exe",L"LinearAlgebraEmulation",0);
+        const auto a=run(f);
+        CHECK(a[Setting::LinearAlgebraEmulation].source==Source::Application && a[Setting::LinearAlgebraEmulation].value==0);
+        CHECK(as::vkd3d_linear_algebra_emu(a).empty());
+        f.env["AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION"]="1";
+        const auto e1=run(f);
+        CHECK(e1[Setting::LinearAlgebraEmulation].source==Source::Environment && e1[Setting::LinearAlgebraEmulation].value==1);
+        CHECK(as::vkd3d_linear_algebra_emu(e1)=="1");
+        f.env["AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION"]="0";
+        const auto e0=run(f);
+        CHECK(e0[Setting::LinearAlgebraEmulation].source==Source::Environment && e0[Setting::LinearAlgebraEmulation].value==0);
+        CHECK(as::vkd3d_linear_algebra_emu(e0).empty());
     }
     {   // An ignored value is as if absent: the next source is read, and one rejection is recorded per ignored value.
         Fake f;f.env["AMDGPU_WDDM_FRAME_RATE_LIMIT"]="5";f.dword(L"game.exe",L"FrameRateLimit",400);
@@ -200,6 +223,7 @@ void precedence_tests() {
             CHECK(f.asked[0]==L"game.exe|FrameRateLimit" && f.asked[1]==L"|FrameRateLimit");
             CHECK(f.asked[10]==L"game.exe|RenderOnCpu" && f.asked[11]==L"|RenderOnCpu");
             CHECK(f.asked[12]==L"game.exe|FsrUpgrade" && f.asked[13]==L"|FsrUpgrade");
+            CHECK(f.asked[14]==L"game.exe|LinearAlgebraEmulation" && f.asked[15]==L"|LinearAlgebraEmulation");
         }
     }
 }
@@ -210,7 +234,7 @@ void output_tests() {
     const auto s=run(f);
     const std::string all=effective(s);
     CHECK(has(all,"amdgpu-wddm settings: api=d3d11 app=Game.EXE FrameRateLimit=60/global VSync=1/global "
-                  "Anisotropy=16/application MaxFrameLatency=2/global PerformanceOverlay=1/environment RenderOnCpu=unset FsrUpgrade=unset"));
+                  "Anisotropy=16/application MaxFrameLatency=2/global PerformanceOverlay=1/environment RenderOnCpu=unset FsrUpgrade=unset LinearAlgebraEmulation=unset"));
     // A shell marks what it does not apply (the D3D12 shell: no overlay, and RenderOnCpu is the router's).
     const unsigned d3d12=as::kAll & ~as::bit(Setting::PerformanceOverlay) & ~as::bit(Setting::RenderOnCpu);
     const std::string part=effective(s,d3d12);
@@ -344,6 +368,51 @@ void env_tests() {
         uint32_t v=0;CHECK(!as::parse_decimal(value,&v));
         SetEnvironmentVariableA(name,nullptr);
     }
+    {   // Mode::IfUnset: propagates "1" only when unset; explicit env "0" wins over setting "1"; setting "0"/"" never mutates env.
+        const char* emu="BC250_LINEAR_ALGEBRA_EMU";
+        const char* aniso="VKD3D_SAMPLER_ANISOTROPY";
+        SetEnvironmentVariableA(emu,nullptr);
+        SetEnvironmentVariableA(aniso,nullptr);
+        {
+            as::ScopedEnv e(emu,"1",as::ScopedEnv::Mode::IfUnset);
+            CHECK(e.changed() && GetEnvironmentVariableA(emu,text,sizeof(text)) && !std::strcmp(text,"1"));
+        }
+        CHECK(!GetEnvironmentVariableA(emu,text,sizeof(text)) && GetLastError()==ERROR_ENVVAR_NOT_FOUND);
+        SetEnvironmentVariableA(emu,"0");
+        {
+            as::ScopedEnv e(emu,"1",as::ScopedEnv::Mode::IfUnset);
+            CHECK(!e.changed() && e.value()=="0");
+            CHECK(GetEnvironmentVariableA(emu,text,sizeof(text)) && !std::strcmp(text,"0"));
+        }
+        CHECK(GetEnvironmentVariableA(emu,text,sizeof(text)) && !std::strcmp(text,"0"));
+        {
+            as::ScopedEnv e(emu,"",as::ScopedEnv::Mode::IfUnset);
+            CHECK(!e.changed());
+            CHECK(GetEnvironmentVariableA(emu,text,sizeof(text)) && !std::strcmp(text,"0"));
+        }
+        // ScopedEnvPair: combines Replace (anisotropy) and IfUnset (linalg emu) under one lock without deadlock.
+        {
+            as::ScopedEnvPair p(aniso,"8",as::ScopedEnv::Mode::Replace,emu,"1",as::ScopedEnv::Mode::IfUnset);
+            CHECK(p.first_changed() && !p.second_changed());
+            CHECK(GetEnvironmentVariableA(aniso,text,sizeof(text)) && !std::strcmp(text,"8"));
+            CHECK(GetEnvironmentVariableA(emu,text,sizeof(text)) && !std::strcmp(text,"0"));
+        }
+        CHECK(!GetEnvironmentVariableA(aniso,text,sizeof(text)) && GetLastError()==ERROR_ENVVAR_NOT_FOUND);
+        CHECK(GetEnvironmentVariableA(emu,text,sizeof(text)) && !std::strcmp(text,"0"));
+        SetEnvironmentVariableA(emu,nullptr);
+        {
+            as::ScopedEnvPair p(aniso,"16",as::ScopedEnv::Mode::Replace,emu,"1",as::ScopedEnv::Mode::IfUnset);
+            CHECK(p.first_changed() && p.second_changed());
+            CHECK(GetEnvironmentVariableA(aniso,text,sizeof(text)) && !std::strcmp(text,"16"));
+            CHECK(GetEnvironmentVariableA(emu,text,sizeof(text)) && !std::strcmp(text,"1"));
+        }
+        CHECK(!GetEnvironmentVariableA(aniso,text,sizeof(text)) && GetLastError()==ERROR_ENVVAR_NOT_FOUND);
+        CHECK(!GetEnvironmentVariableA(emu,text,sizeof(text)) && GetLastError()==ERROR_ENVVAR_NOT_FOUND);
+        {
+            as::ScopedEnvPair p(aniso,"",as::ScopedEnv::Mode::Replace,emu,"",as::ScopedEnv::Mode::IfUnset);
+            CHECK(!p.first_changed() && !p.second_changed());
+        }
+    }
 }
 
 // The system reader on a private hive in place of HKEY_LOCAL_MACHINE: REG_DWORD, other types, the application key
@@ -367,6 +436,7 @@ void registry_tests() {
     RegSetValueExW(global,L"Anisotropy",0,REG_QWORD,reinterpret_cast<const BYTE*>(&qword),sizeof(qword));
     RegSetValueExW(app,L"PerformanceOverlay",0,REG_DWORD,reinterpret_cast<const BYTE*>(&one),sizeof(one));
     RegSetValueExW(app,L"RenderOnCpu",0,REG_DWORD,reinterpret_cast<const BYTE*>(&one),sizeof(one));
+    RegSetValueExW(global,L"LinearAlgebraEmulation",0,REG_DWORD,reinterpret_cast<const BYTE*>(&one),sizeof(one));
     RegCloseKey(global);RegCloseKey(app);
     st=RegOverridePredefKey(HKEY_LOCAL_MACHINE,root);
     CHECK(st==ERROR_SUCCESS);
@@ -385,6 +455,8 @@ void registry_tests() {
     CHECK(s[Setting::VSync].value==0 && s[Setting::VSync].source==Source::Environment);
     CHECK(!s[Setting::Anisotropy].set() && !s[Setting::MaxFrameLatency].set());
     CHECK(s[Setting::PerformanceOverlay].source==Source::Application && as::render_on_cpu(s));
+    CHECK(s[Setting::LinearAlgebraEmulation].source==Source::Global && s[Setting::LinearAlgebraEmulation].value==1 &&
+          as::vkd3d_linear_algebra_emu(s)=="1");
     CHECK(s.rejection_count==2);   // MaxFrameLatency 999 and the QWORD Anisotropy; VSync came from the environment
     RegOverridePredefKey(HKEY_LOCAL_MACHINE,nullptr);
     RegCloseKey(root);

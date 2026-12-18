@@ -24,4 +24,8 @@ HRESULT get_adapter_caps(Adapter& adapter,const D3D12DDIARG_GETCAPS* request) no
 // gives. False, with its HRESULT, when the caps cannot be read.
 HRESULT adapter_render_pass_supported(Adapter& adapter,bool* supported) noexcept;
 void close_adapter_caps(Adapter& adapter) noexcept;
+#ifdef AMDGPU_WDDM_D3D12_HOST_TEST
+using HostTestCapsLoader = HRESULT (*)(Adapter&, AdapterEngineAccess*);
+void host_test_set_caps_loader(HostTestCapsLoader loader) noexcept;
+#endif
 }

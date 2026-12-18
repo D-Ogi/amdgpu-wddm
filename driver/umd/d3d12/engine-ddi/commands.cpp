@@ -915,15 +915,16 @@ bool valid_omm_array(const DdiInputs& in) noexcept {
 // What the engine would read from the CPU: a known structure type and element layout, and for a bottom level every
 // geometry description of a known type. GPU addresses are the application's, as for every other slot. With tier 1.2
 // in the slots (DeviceContext::omm) also an opacity micromap array and OMM_TRIANGLES geometry with both of its
-// pointers (the engine reads both without a check, opacity_micromap.c), and never ALLOW_DATA_ACCESS: the API has no
-// such flag (it ends at ALLOW_DISABLE_OMMS) and the engine translates none. Without it, as at tier 1.1.
+// pointers (the engine reads both without a check, opacity_micromap.c). ALLOW_DATA_ACCESS (0x100, SM 6.10 triangle
+// position fetch) is admitted on BOTTOM_LEVEL acceleration structures (translated by the engine to
+// VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_DATA_ACCESS_BIT_KHR) and refused on TOP_LEVEL and OPACITY_MICROMAP_ARRAY.
 bool valid_inputs(const DeviceContext& c, const DdiInputs& in) noexcept {
     const bool array = in.DescsLayout == D3D12DDI_ELEMENTS_LAYOUT_ARRAY;
     if (!array && in.DescsLayout != D3D12DDI_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS) return false;
-    if (c.omm) {
-        if (static_cast<UINT>(in.Flags) & rt12::kBuildAllowDataAccess) return false;
-        if (static_cast<UINT>(in.Type) == rt12::kOmmArrayType) return valid_omm_array(in);
-    }
+    if ((static_cast<UINT>(in.Flags) & rt12::kBuildAllowDataAccess) &&
+        in.Type != D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL)
+        return false;
+    if (c.omm && static_cast<UINT>(in.Type) == rt12::kOmmArrayType) return valid_omm_array(in);
     if (in.Type == D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) return true;
     if (in.Type != D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL) return false;
     if (in.NumDescs && (array ? !in.pGeometryDescs : !in.ppGeometryDescs)) return false;

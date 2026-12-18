@@ -89,6 +89,7 @@ DXVK's DXGI serves both.
 | `PerformanceOverlay` | `AMDGPU_WDDM_PERFORMANCE_OVERLAY` | 0, 1 | works | not applied | not read |
 | `RenderOnCpu` | `AMDGPU_WDDM_RENDER_ON_CPU` | 0, 1 | works, also for D3D10 | no CPU route | not read |
 | `FsrUpgrade` | `AMDGPU_WDDM_FSR_UPGRADE` | 0, 1 | not applied | works | not read |
+| `LinearAlgebraEmulation` | `AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION` | 0, 1 | not applied | works | not read |
 
 "Works" in this table means that the host gates pass. The lab script `settings-lab.ps1` of the work directory
 checks each row on unit A.
@@ -266,6 +267,17 @@ and its sources are in [fsr4-identity.md](fsr4-identity.md).
 
 The D3D11 shell and the router read the value and do not apply it: the FSR 4 DLL is a D3D12 DLL.
 
+### LinearAlgebraEmulation
+
+The value 0 or no value leaves SM 6.10 linear algebra software emulation off (default, zero overhead). The value 1
+enables opt-in software emulation in `vkd3d-proton` on graphics chips without native cooperative matrix hardware by
+scoping `BC250_LINEAR_ALGEBRA_EMU=1` around the D3D12 adapter capability query and device creation when the caller has
+not already set `BC250_LINEAR_ALGEBRA_EMU` in the environment (an explicit `BC250_LINEAR_ALGEBRA_EMU=0` wins over
+the registry value). Graphics chips with native cooperative matrix hardware do not use software emulation. Changes
+take effect when the application restarts.
+
+The D3D11 shell and the router read the value and do not apply it.
+
 ### The system Vulkan ICD
 
 From tester.34 the system Vulkan ICD reads `FrameRateLimit`, `VSync`, `Anisotropy` and `MaxFrameLatency` by the
@@ -332,7 +344,7 @@ apply:
 
 ```
 amdgpu-wddm settings: api=d3d12 app=game.exe FrameRateLimit=60/application VSync=unset Anisotropy=16/global
-MaxFrameLatency=2/global PerformanceOverlay=unset RenderOnCpu=unset FsrUpgrade=unset
+MaxFrameLatency=2/global PerformanceOverlay=unset RenderOnCpu=unset FsrUpgrade=unset LinearAlgebraEmulation=unset
 ```
 
 The line above is one line in the log. An ignored value gives a line before it:

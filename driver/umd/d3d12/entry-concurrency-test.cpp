@@ -8,6 +8,7 @@
 // which gives a device an owner without the engine device (device-engine.h).
 #include <type_traits>
 #include "device-engine.h"
+#include "adapter-caps.h"
 #include "device-state.h"
 #include "heap-import.h"
 #include "ddi-entry.h"
@@ -482,8 +483,110 @@ void overlay_formats(){
     std::puts("PASS overlay formats: production hook installed, current adapter queried, invalid/absent/failed "
               "trailers and release without MPO refused, BGRA/RGBA only");
 }
+
+// Regression for env_lock() / adapter.caps_lock ordering: create_device_engine() on a fresh adapter triggers
+// ensure_caps() -> load_caps() (which scopes BC250_LINEAR_ALGEBRA_EMU under adapter.caps_lock -> env_lock())
+// and only AFTER adapter.caps_lock is released enters ScopedEnvPair around owner->open(). Holding env_lock()
+// across create_device_engine() would self-deadlock on the same thread and invert lock order against GetCaps.
+std::atomic<unsigned> env_caps_calls{},env_open_calls{},env_check_failures{};
+const char* env_expected_emu="1";
+Adapter* env_check_adapter{};
+HRESULT APIENTRY env_fake_get_vulkan_handles(void*,VkInstance*,VkPhysicalDevice*,VkDevice*,UINT32*){return E_NOTIMPL;}
+HRESULT APIENTRY env_fake_create_device(const BC250_VKD3D_DEVICE_CREATE_INFO*,REFIID,void**){
+    ++env_open_calls;
+    char aniso[32]{},emu[32]{};
+    const DWORD na=GetEnvironmentVariableA("VKD3D_SAMPLER_ANISOTROPY",aniso,sizeof(aniso));
+    const DWORD ne=GetEnvironmentVariableA("BC250_LINEAR_ALGEBRA_EMU",emu,sizeof(emu));
+    if(!na || std::strcmp(aniso,"16")!=0)++env_check_failures;
+    if(!ne || std::strcmp(emu,env_expected_emu)!=0)++env_check_failures;
+    if(env_check_adapter){
+        if(!TryAcquireSRWLockExclusive(&env_check_adapter->caps_lock))++env_check_failures;
+        else ReleaseSRWLockExclusive(&env_check_adapter->caps_lock);
+    }
+    return E_ABORT;
+}
+HRESULT env_fake_caps_loader(Adapter&,AdapterEngineAccess* access){
+    ++env_caps_calls;
+    char emu[32]{};
+    const DWORD ne=GetEnvironmentVariableA("BC250_LINEAR_ALGEBRA_EMU",emu,sizeof(emu));
+    if(!ne || std::strcmp(emu,env_expected_emu)!=0)++env_check_failures;
+    access->driver_entry=icd_gipa;
+    access->functions.AbiVersion=(1u<<16)|12u;
+    access->functions.CreateDevice=env_fake_create_device;
+    access->functions.GetVulkanHandles=env_fake_get_vulkan_handles;
+    return S_OK;
+}
+void create_device_engine_env_lock_order(){
+    assert(SetEnvironmentVariableA("AMDGPU_WDDM_ANISOTROPY","16"));
+    assert(SetEnvironmentVariableA("AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION","1"));
+    assert(SetEnvironmentVariableA("BC250_LINEAR_ALGEBRA_EMU",nullptr));
+    assert(SetEnvironmentVariableA("VKD3D_SAMPLER_ANISOTROPY",nullptr));
+    host_test_set_caps_loader(env_fake_caps_loader);
+
+    // 1. Fresh adapter: CreateDevice triggers first ensure_caps() with both Anisotropy=16 and LinearAlgebraEmulation=1.
+    {
+        Adapter a{};a.contract.luid=UINT64_C(0x0000000100000099);
+        Device d{};d.adapter=&a;d.runtime={handle<void*>(1)};
+        env_caps_calls=0;env_open_calls=0;env_check_failures=0;
+        env_expected_emu="1";env_check_adapter=&a;
+        assert(create_device_engine(d)==E_ABORT);
+        assert(!d.engine && env_caps_calls.load()==1 && env_open_calls.load()==1 && env_check_failures.load()==0);
+        char buf[32]{};
+        assert(!GetEnvironmentVariableA("VKD3D_SAMPLER_ANISOTROPY",buf,sizeof(buf)) && GetLastError()==ERROR_ENVVAR_NOT_FOUND);
+        assert(!GetEnvironmentVariableA("BC250_LINEAR_ALGEBRA_EMU",buf,sizeof(buf)) && GetLastError()==ERROR_ENVVAR_NOT_FOUND);
+        close_adapter_caps(a);
+    }
+    // 2. Explicit BC250_LINEAR_ALGEBRA_EMU=0 in environment wins over LinearAlgebraEmulation=1 at both hooks.
+    {
+        assert(SetEnvironmentVariableA("BC250_LINEAR_ALGEBRA_EMU","0"));
+        Adapter a{};a.contract.luid=UINT64_C(0x000000010000009A);
+        Device d{};d.adapter=&a;d.runtime={handle<void*>(1)};
+        env_caps_calls=0;env_open_calls=0;env_check_failures=0;
+        env_expected_emu="0";env_check_adapter=&a;
+        assert(create_device_engine(d)==E_ABORT);
+        assert(!d.engine && env_caps_calls.load()==1 && env_open_calls.load()==1 && env_check_failures.load()==0);
+        char buf[32]{};
+        assert(GetEnvironmentVariableA("BC250_LINEAR_ALGEBRA_EMU",buf,sizeof(buf)) && std::strcmp(buf,"0")==0);
+        assert(!GetEnvironmentVariableA("VKD3D_SAMPLER_ANISOTROPY",buf,sizeof(buf)) && GetLastError()==ERROR_ENVVAR_NOT_FOUND);
+        close_adapter_caps(a);
+        assert(SetEnvironmentVariableA("BC250_LINEAR_ALGEBRA_EMU",nullptr));
+    }
+    // 3. Concurrent create_device_engine + get_adapter_engine on fresh & shared adapters: no AB-BA deadlock.
+    {
+        env_expected_emu="1";env_check_adapter=nullptr;env_check_failures=0;
+        for(unsigned r=0;r<16;++r){
+            Adapter shared{};shared.contract.luid=UINT64_C(0x0000000200000000)+r;
+            std::thread t0([&]{
+                Device d{};d.adapter=&shared;d.runtime={handle<void*>(1)};
+                const HRESULT hr=create_device_engine(d);
+                if(hr!=E_ABORT || d.engine)++env_check_failures;
+            });
+            std::thread t1([&]{
+                AdapterEngineAccess access{};
+                if(get_adapter_engine(shared,&access)!=S_OK || !access.functions.CreateDevice)++env_check_failures;
+            });
+            std::thread t2([&]{
+                Adapter local{};local.contract.luid=UINT64_C(0x0000000300000000)+r;
+                Device d{};d.adapter=&local;d.runtime={handle<void*>(1)};
+                const HRESULT hr=create_device_engine(d);
+                if(hr!=E_ABORT || d.engine)++env_check_failures;
+                close_adapter_caps(local);
+            });
+            t0.join();t1.join();t2.join();
+            close_adapter_caps(shared);
+        }
+        assert(env_check_failures.load()==0);
+    }
+
+    host_test_set_caps_loader(nullptr);
+    assert(SetEnvironmentVariableA("AMDGPU_WDDM_ANISOTROPY",nullptr));
+    assert(SetEnvironmentVariableA("AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION",nullptr));
+    std::puts("PASS create_device_engine env/caps lock order: fresh adapter CreateDevice->ensure_caps->open "
+              "with Anisotropy=16 + LinearAlgebraEmulation=1, explicit env=0 precedence, and 4x16 concurrent stress");
+}
 }
 int main(){
+    create_device_engine_env_lock_order();
     overlay_formats();
     Adapter adapter{};adapter.contract.luid=UINT64_C(0x0000000100000042);
     Device device{},other{};

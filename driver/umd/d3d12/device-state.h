@@ -2,6 +2,7 @@
 #pragma once
 #include "queue-registry.h"
 #include "memory-registry.h"
+#include "extended-features.h"
 #include <atomic>
 #include "adapter-contract.h"
 #include "ddi-trace.h"
@@ -42,6 +43,11 @@ struct Adapter {
     // The D3D12DDIARG_CREATEDEVICE_0003 Version (build << 16) this adapter's devices use, 0 until a CreateDevice
     // passed its checks (adopt_ddi_version). FillDDITable selects the L68 argument layout from it.
     std::atomic<UINT> ddi_version{0};
+    // The extended features of the devices of this adapter (extended-features.h). Null is the driver's own table,
+    // extended_feature_registry(). A host test sets a table of its own. feature_versions holds the version of each
+    // feature that a device of this adapter enabled, and FillDDITable fills the tables of the feature in its layout.
+    const ExtendedFeatureRegistry* feature_registry{};
+    EnabledExtendedFeatures feature_versions;
 };
 // The first device that passes CreateDevice's checks sets the adapter's version, and it stays for the adapter's
 // life, also when that device's engine then fails: L68 of a published table has one argument layout. A later
@@ -95,6 +101,9 @@ struct Device {
             if(render_cb_sequence_.compare_exchange_weak(current,next,std::memory_order_relaxed))return current;
         }
     }
+    // The version of each extended feature that this device enabled (extended-features.h). The callback tables of a
+    // feature reach the device only after the device enabled the feature.
+    EnabledExtendedFeatures feature_versions;
     // The per-application settings this device applies: those of an application-specific driver state blob that
     // CreateDevice used, or else the process settings (app-settings.h).
     const amdgpu_wddm::app_settings::Settings& settings() const noexcept {
@@ -115,6 +124,13 @@ struct Device {
         }
     }
 };
+// The status a shell entry point reports before it touches the device: a handle with no private storage is
+// E_INVALIDARG, and a device that lost itself is D3DDDIERR_DEVICEREMOVED. One definition serves every table of the
+// shell, because two copies of the rule drift apart.
+inline HRESULT device_status(D3D12DDI_HDEVICE h) noexcept {
+    if(!h.pDrvPrivate)return E_INVALIDARG;
+    return static_cast<Device*>(h.pDrvPrivate)->lost.load()?D3DDDIERR_DEVICEREMOVED:S_OK;
+}
 // BD-312: an allocation that is about to be destroyed leaves the offered list, so that a later allocation with the same
 // handle value is not taken for an offered one. A destroyed allocation cannot be reclaimed any more; the kernel forgets
 // its offer with it. No memory is allocated, so this cannot fail.

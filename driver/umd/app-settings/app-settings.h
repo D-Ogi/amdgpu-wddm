@@ -156,47 +156,97 @@ inline std::string dxvk_config(const Settings& s) {
 inline std::string vkd3d_anisotropy(const Settings& s) {
     return s[Setting::Anisotropy].set() ? std::to_string(s[Setting::Anisotropy].value) : std::string();
 }
+// The value of BC250_LINEAR_ALGEBRA_EMU for the vkd3d-proton fork, or "" when off or unset (default off).
+inline std::string vkd3d_linear_algebra_emu(const Settings& s) {
+    const Value& v=s[Setting::LinearAlgebraEmulation];
+    return v.set() && v.value==1 ? std::string("1") : std::string();
+}
 
 // Sets an environment variable of the process for the life of the object, then puts the previous state back, so
 // that a child process never inherits it. The engines read it while the object lives (DXVK in its instance
-// constructor, vkd3d-proton at device creation). One object at a time in the process: env_lock().
+// constructor, vkd3d-proton at adapter capability query and device creation). One scope at a time in the process:
+// env_lock().
 inline std::mutex& env_lock() noexcept {static std::mutex lock;return lock;}
 class ScopedEnv {
 public:
-    enum class Mode {Replace,Append};   // Append: after a value already set, with ';' between (DXVK_CONFIG)
-    // value "": nothing is changed.
-    ScopedEnv(const char* name,const std::string& value,Mode mode) : name_(name) {
+    enum class Mode {Replace,Append,IfUnset};   // Append: after a value already set, with ';' between (DXVK_CONFIG);
+                                                // IfUnset: leave an existing environment value untouched.
+    // Non-locking single-variable helper shared by ScopedEnv and ScopedEnvPair; caller holds env_lock().
+    class Entry {
+    public:
+        Entry() noexcept=default;
+        void apply(const char* name,const std::string& value,Mode mode) {
+            name_=name;
+            if(!name || value.empty())return;
+            // The previous value whatever its length: it must come back unchanged.
+            for(DWORD need=GetEnvironmentVariableA(name,nullptr,0);need;){
+                std::string old(need,char{});
+                const DWORD n=GetEnvironmentVariableA(name,old.data(),need);
+                if(!n)break;                         // removed between the calls (or empty): absent
+                if(n<need){old.resize(n);old_=old;had_=true;break;}
+                need=n;                              // grew between the calls
+            }
+            if(mode==Mode::IfUnset && had_){
+                value_=old_;
+                return;
+            }
+            std::string next=value;
+            if(mode==Mode::Append && had_ && !old_.empty())next=old_+";"+value;
+            // DXVK reads at most MAX_PATH-1 characters of a variable (src/util/util_env.cpp); beyond that it would read
+            // nothing, so the settings alone are passed then.
+            if(next.size()>=MAX_PATH)next=value;
+            changed_=SetEnvironmentVariableA(name,next.c_str())!=FALSE;
+            value_=next;
+        }
+        ~Entry() {
+            if(!changed_)return;
+            SetEnvironmentVariableA(name_,had_ ? old_.c_str() : nullptr);
+        }
+        Entry(const Entry&)=delete;
+        Entry& operator=(const Entry&)=delete;
+        bool changed() const noexcept {return changed_;}
+        const std::string& value() const noexcept {return value_;}
+    private:
+        const char* name_=nullptr;
+        std::string old_,value_;
+        bool had_=false,changed_=false;
+    };
+    // value "": nothing is changed and env_lock() is not acquired.
+    ScopedEnv(const char* name,const std::string& value,Mode mode) {
         if(value.empty())return;
         lock_=std::unique_lock<std::mutex>(env_lock());
-        // The previous value whatever its length: it must come back unchanged.
-        for(DWORD need=GetEnvironmentVariableA(name,nullptr,0);need;){
-            std::string old(need,char{});
-            const DWORD n=GetEnvironmentVariableA(name,old.data(),need);
-            if(!n)break;                         // removed between the calls (or empty): absent
-            if(n<need){old.resize(n);old_=old;had_=true;break;}
-            need=n;                              // grew between the calls
-        }
-        std::string next=value;
-        if(mode==Mode::Append && had_ && !old_.empty())next=old_+";"+value;
-        // DXVK reads at most MAX_PATH-1 characters of a variable (src/util/util_env.cpp); beyond that it would read
-        // nothing, so the settings alone are passed then.
-        if(next.size()>=MAX_PATH)next=value;
-        changed_=SetEnvironmentVariableA(name,next.c_str())!=FALSE;
-        value_=next;
-    }
-    ~ScopedEnv() {
-        if(!changed_)return;
-        SetEnvironmentVariableA(name_,had_ ? old_.c_str() : nullptr);
+        entry_.apply(name,value,mode);
     }
     ScopedEnv(const ScopedEnv&)=delete;
     ScopedEnv& operator=(const ScopedEnv&)=delete;
-    bool changed() const noexcept {return changed_;}
-    const std::string& value() const noexcept {return value_;}
+    bool changed() const noexcept {return entry_.changed();}
+    const std::string& value() const noexcept {return entry_.value();}
 private:
-    const char* name_;
     std::unique_lock<std::mutex> lock_;
-    std::string old_,value_;
-    bool had_=false,changed_=false;
+    Entry entry_;
+};
+
+// Sets up to two environment variables under one env_lock() acquisition (avoiding self-deadlock when a shell passes
+// two variables to an engine), restoring both in reverse order before releasing env_lock().
+class ScopedEnvPair {
+public:
+    ScopedEnvPair(const char* name1,const std::string& value1,ScopedEnv::Mode mode1,
+                  const char* name2,const std::string& value2,ScopedEnv::Mode mode2) {
+        if(value1.empty() && value2.empty())return;
+        lock_=std::unique_lock<std::mutex>(env_lock());
+        first_.apply(name1,value1,mode1);
+        second_.apply(name2,value2,mode2);
+    }
+    ScopedEnvPair(const ScopedEnvPair&)=delete;
+    ScopedEnvPair& operator=(const ScopedEnvPair&)=delete;
+    bool first_changed() const noexcept {return first_.changed();}
+    bool second_changed() const noexcept {return second_.changed();}
+    const std::string& first_value() const noexcept {return first_.value();}
+    const std::string& second_value() const noexcept {return second_.value();}
+private:
+    std::unique_lock<std::mutex> lock_;
+    ScopedEnv::Entry first_;
+    ScopedEnv::Entry second_;
 };
 
 // ---- the frame rate limit ------------------------------------------------------------------------------------

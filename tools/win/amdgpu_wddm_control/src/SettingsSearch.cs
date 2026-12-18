@@ -32,7 +32,7 @@ namespace AmdgpuWddmControl
             // The settings for all games (GraphicsSettings.cs); a game's own ones are on the Games page.
             E("graphics.fps", "graphics"), E("graphics.vsync", "graphics"), E("graphics.af", "graphics"), E("graphics.latency", "graphics"),
             // graphics.vk-memory comes back with its row (GraphicsSettings.AwaitingIcd).
-            E("graphics.overlay", "graphics"), E("graphics.vk-present", "graphics"),
+            E("graphics.overlay", "graphics"), E("graphics.linalg-emu", "graphics"), E("graphics.vk-present", "graphics"),
             // The driver's own switches (DriverFeatures.cs). The card shows them only where the driver can use them.
             E("graphics.compute", "graphics"), E("graphics.gdi", "graphics"),
             // The hardware mouse pointer (HardwarePointerSetting.cs), in the same card wherever the driver is installed.

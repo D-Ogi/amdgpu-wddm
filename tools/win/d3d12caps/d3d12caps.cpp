@@ -390,11 +390,12 @@ void features(ID3D12Device* d, Json& out) {
         one(all + 2, ARRAYSIZE(all) - 2, j["list_9_1_to_12_2"]);
         for (const auto& fl : all) one(&fl, 1, j["single"][feature_level_name(fl)]);
     }
-    // SHADER_MODEL: probed from the newest the headers name down to 5_1; each attempt is kept.
+    // SHADER_MODEL: probed from 6_10 (Agility SDK 1.621) down to 5_1. Each attempt is kept.
     {
-        const D3D_SHADER_MODEL models[] = {D3D_SHADER_MODEL_6_9, D3D_SHADER_MODEL_6_8, D3D_SHADER_MODEL_6_7,
-            D3D_SHADER_MODEL_6_6, D3D_SHADER_MODEL_6_5, D3D_SHADER_MODEL_6_4, D3D_SHADER_MODEL_6_3,
-            D3D_SHADER_MODEL_6_2, D3D_SHADER_MODEL_6_1, D3D_SHADER_MODEL_6_0, D3D_SHADER_MODEL_5_1};
+        const D3D_SHADER_MODEL models[] = {static_cast<D3D_SHADER_MODEL>(0x6a), D3D_SHADER_MODEL_6_9,
+            D3D_SHADER_MODEL_6_8, D3D_SHADER_MODEL_6_7, D3D_SHADER_MODEL_6_6, D3D_SHADER_MODEL_6_5,
+            D3D_SHADER_MODEL_6_4, D3D_SHADER_MODEL_6_3, D3D_SHADER_MODEL_6_2, D3D_SHADER_MODEL_6_1,
+            D3D_SHADER_MODEL_6_0, D3D_SHADER_MODEL_5_1};
         Json& j = out["SHADER_MODEL"];
         bool found = false;
         for (auto m : models) {
@@ -406,6 +407,35 @@ void features(ID3D12Device* d, Json& out) {
             }
         }
         if (!found) j["HighestShaderModel"] = null_value();
+    }
+    // Agility SDK 1.621 / Shader Model 6.10 features (POD structs so this tool builds against older SDK headers too).
+    {
+        struct VariableGroupSharedLimits {
+            UINT MaxGroupSharedMemoryPerGroupCS;
+            UINT MaxGroupSharedMemoryPerGroupAS;
+            UINT MaxGroupSharedMemoryPerGroupMS;
+        } o{};
+        Json& j = out["VARIABLE_GROUPSHARED_LIMITS"];
+        if (query(d, static_cast<D3D12_FEATURE>(72), o, j)) {
+            N(MaxGroupSharedMemoryPerGroupCS); N(MaxGroupSharedMemoryPerGroupAS); N(MaxGroupSharedMemoryPerGroupMS);
+        }
+    }
+    {
+        struct DebugBreak { BOOL HaltSupported; BOOL LiveDebuggingSupported; BOOL CpuSupported; } o{};
+        Json& j = out["DEBUG_BREAK"];
+        if (query(d, static_cast<D3D12_FEATURE>(74), o, j)) {
+            B(HaltSupported); B(LiveDebuggingSupported); B(CpuSupported);
+        }
+    }
+    {
+        struct LinearAlgebraSupport { UINT LinearAlgebraTier; } o{};
+        Json& j = out["LINEAR_ALGEBRA_SUPPORT"];
+        if (query(d, static_cast<D3D12_FEATURE>(77), o, j)) { X(LinearAlgebraTier); }
+    }
+    {
+        struct UavOfDepthStencil { BOOL UAVOfDepthStencilSupported; BOOL D32S8Interleaved; } o{};
+        Json& j = out["UAV_OF_DEPTH_STENCIL"];
+        if (query(d, static_cast<D3D12_FEATURE>(81), o, j)) { B(UAVOfDepthStencilSupported); B(D32S8Interleaved); }
     }
     {
         const D3D_ROOT_SIGNATURE_VERSION versions[] = {D3D_ROOT_SIGNATURE_VERSION_1_2, D3D_ROOT_SIGNATURE_VERSION_1_1,
@@ -466,7 +496,7 @@ HRESULT raw_query(ID3D12Device* d, UINT feature, void* data, UINT size, bool* fa
     __except (EXCEPTION_EXECUTE_HANDLER) { *faulted = true; return E_UNEXPECTED; }
 }
 void raw_features(ID3D12Device* d, Json& out) {
-    for (UINT f = 54; f < 80; f++) {
+    for (UINT f = 54; f < 84; f++) {
         Json& j = out[key(f, "feature")];
         HRESULT hr = E_INVALIDARG;
         for (UINT size = 4; size <= 1024; size += 4) {

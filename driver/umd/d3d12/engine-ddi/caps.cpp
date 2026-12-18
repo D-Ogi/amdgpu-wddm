@@ -124,6 +124,10 @@ public:
     D3D12_FEATURE_DATA_D3D12_OPTIONS21 options21;   // 1091
     D3D12_FEATURE_DATA_SERIALIZATION serialization;
     D3D12_FEATURE_DATA_SHADER_CACHE shader_cache;   // AUTOMATIC_DISK_CACHE: DriverManagedShaderCachePresent
+    native12::sm610::VariableGroupSharedLimitsData variable_groupshared{};   // feature 72 / caps 0x450 (1104)
+    native12::sm610::DebugBreakData debug_break{};                           // feature 74 / caps 0x452 (1106)
+    native12::sm610::LinearAlgebraSupportData linear_algebra{};              // feature 77 / caps 0x456 (1110)
+    native12::sm610::UavOfDepthStencilData uav_of_depth_stencil{};           // feature 81 / caps 0x454 (1108)
     MemoryArchitecturePolicy memory_policy;     // all Default until set_memory_architecture_policy
     bool partial_graphics_programs{};
     bool report_raytracing_tier{true};          // the driver's default; set_raytracing_tier_reporting takes it back
@@ -131,11 +135,15 @@ public:
     bool report_sampler_feedback{true};         // subtractive bisect control (sampler-feedback-off)
     bool report_feature_level_12_2{true};       // subtractive bisect control (feature-level-12-2-off)
     bool batched_markers_supported{false};      // BD-506: set_batched_markers_supported (GetCaps 1071)
-    // Tier 1.2 and shader model 6.9: off in the library, set_raytracing_tier12_reporting turns them on (the shell
-    // does; only a lab-flavour shell has an off switch, the experiment raytracing-tier12-off). Off, the answers are
-    // 6_8 and 1_1 at most.
+    // Tier 1.2, shader model 6.9, and shader model 6.10: off in the library, set_raytracing_tier12_reporting turns
+    // them on, and only a lab-flavour shell has an off switch, the experiment raytracing-tier12-off.
+    // Off, the answers are 6_8 and 1_1 at most.
     bool report_raytracing_tier12{false};
-    D3D_SHADER_MODEL shader_model_ceiling{D3D_SHADER_MODEL_6_9};   // set_shader_model_ceiling lowers it
+    // Linear Algebra tier reporting for GetCaps 0x456 (1110): off until the shell publishes extended feature 15
+    // (_0115_2+) and table 29 (0x1d). On, it forwards the tier of every engine that reports one.
+    bool report_linear_algebra{false};
+    D3D_SHADER_MODEL shader_model_ceiling{
+        static_cast<D3D_SHADER_MODEL>(native12::sm610::kApiShaderModel)};    // set_shader_model_ceiling lowers it
     // V16 (BD-430): device-dependent texture layouts and DESC_0022 swizzle patterns built from
     // BC250_VKD3D_FEATURE_SURFACE_EQUATIONS (engine ABI 1.12). Empty when the ICD exposes no equations.
     SurfaceLayoutTable surface_layouts;
@@ -147,10 +155,10 @@ constexpr uint32_t kAbi12 = (1u << 16) | 2u;
 // no caps type and changes only the L68 barrier argument (H:11262-11301).
 constexpr uint32_t kDdiVersionMin = 92;                  // D3D12DDI_BUILD_VERSION_0092, H:11156
 #if defined(D3D12DDI_BUILD_VERSION_0119)
-// 0120 (ddi-ladder.h, no public header defines it) changes no caps payload of 0119: the newest build that the
-// ladder knows is the newest layout build_caps takes.
+// 0120..0122 (ddi-ladder.h, no public header defines them) keep kDdiMax == 122: 0124 expands 3D_CMDLIST from 0x258
+// to 0x268 bytes, while 0122 already carries the SM 6.10 release value and every Agility 1.621 cap the driver answers.
 constexpr uint32_t kDdiVersionMax = native12::kDdiMax;
-static_assert(kDdiVersionMax == 122, "both flavours implement the 0122 contract");
+static_assert(kDdiVersionMax == native12::sm610::kRequiredDdiMax, "both flavours implement the 0122 contract");
 #else
 constexpr uint32_t kDdiVersionMax = 94;                  // D3D12DDI_BUILD_VERSION_0094, H:11265
 #endif
@@ -164,12 +172,11 @@ static_assert(kTier12DdiVersion >= kDdiVersionMin && kTier12DdiVersion <= kDdiVe
 constexpr D3D_FEATURE_LEVEL kLevels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_12_0,
                                          D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_2};
 
-// The release value of every shader model from 5_1 to 6_8 (H:3478-3500). The suffix of a value names the DDI build
-// that defined it, not a version the driver must negotiate: the runtimes read in INTEGRATION.md "Shader model"
-// (M840) take the highest release value of the 1012 list that they know, whatever build the driver negotiated.
-// The 22621 system runtime knows release values up to 6_6 and ignores 6_7 and 6_8; runtime 26100 and the Agility
-// SDK cores 1.615 and 1.619 map both. The engine is asked with 6_9 as the highest model of interest; its answer is
-// what dxil-spirv implements on this adapter (vkd3d-proton device.c, d3d12_device_caps_init_shader_model).
+// The release value of every shader model from 5_1 to 6_10. The suffix of a value names the DDI build that defined
+// it, not a version the driver must negotiate: runtimes take the highest release value of the 1012 list that they
+// know. The engine is asked with 6_10 (0x6a) as the highest model of interest. An older engine clamps via min() to
+// their max_shader_model (6_9 or 6_8), and an engine returns 6_10 only when the prerequisites of that model hold
+// (VK_KHR_ray_tracing_position_fetch and the prerequisites of SM 6.9 among them).
 struct ShaderModel { D3D_SHADER_MODEL api; D3D12DDI_SHADER_MODEL ddi; };
 constexpr ShaderModel kShaderModels[] = {
     {D3D_SHADER_MODEL_5_1, D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011}, {D3D_SHADER_MODEL_6_0, D3D12DDI_SHADER_MODEL_6_0_RELEASE_0011},
@@ -177,12 +184,13 @@ constexpr ShaderModel kShaderModels[] = {
     {D3D_SHADER_MODEL_6_3, D3D12DDI_SHADER_MODEL_6_3_RELEASE_0054}, {D3D_SHADER_MODEL_6_4, D3D12DDI_SHADER_MODEL_6_4_RELEASE_0062},
     {D3D_SHADER_MODEL_6_5, D3D12DDI_SHADER_MODEL_6_5_RELEASE_0071}, {D3D_SHADER_MODEL_6_6, D3D12DDI_SHADER_MODEL_6_6_RELEASE_0082},
     {D3D_SHADER_MODEL_6_7, D3D12DDI_SHADER_MODEL_6_7_RELEASE_0093}, {D3D_SHADER_MODEL_6_8, D3D12DDI_SHADER_MODEL_6_8_RELEASE_0108},
-    // The release value 6_9_RELEASE_0118 (raytracing-tier12.h), which the 26100 header does not have. The Agility
-    // 1.619 core maps it only from a driver that negotiated 0120 or later (INTEGRATION.md, "Raytracing tier 1.2");
-    // listed_shader_model lists it only with the tier 1.2 switch on and at 0094.
+    // The release value 6_9_RELEASE_0118 (raytracing-tier12.h), listed with the tier 1.2 switch on from DDI 0094.
     {D3D_SHADER_MODEL_6_9, static_cast<D3D12DDI_SHADER_MODEL>(rt12::kDdiShaderModel)},
+    // The release value 6_10_RELEASE (0x000600A5, sm610-agility621.h): Agility SDK 1.621 gates it at DDI 0120.
+    {static_cast<D3D_SHADER_MODEL>(native12::sm610::kApiShaderModel),
+     static_cast<D3D12DDI_SHADER_MODEL>(native12::sm610::kDdiShaderModelRelease)},
 };
-constexpr D3D_SHADER_MODEL kHighestShaderModel = D3D_SHADER_MODEL_6_9;
+constexpr D3D_SHADER_MODEL kHighestShaderModel = static_cast<D3D_SHADER_MODEL>(native12::sm610::kApiShaderModel);
 static_assert(rt12::kShaderModel == D3D_SHADER_MODEL_6_9, "shader model 6.9");
 static_assert(kShaderModels[std::size(kShaderModels) - 1].api == kHighestShaderModel, "the table ends at the ceiling");
 
@@ -192,16 +200,16 @@ bool known_shader_model(D3D_SHADER_MODEL m) noexcept {
     return false;
 }
 
-// The shell's own floor under a 6_9 answer: the optional features that every shader model 6.9 program may use
-// without a check of its own (native 16-bit operations for the long vector types, 64-bit integers, wave
-// operations). The engine gives 6_9 for long vectors, maintenance9 and SER (vkd3d-proton device.c,
-// d3d12_device_caps_init_shader_model); this rule adds the three OPTIONS answers it reads elsewhere.
+// The shell's own floor under a 6_9 or 6_10 answer: the optional features that every shader model 6.9+ program may
+// use without a check of its own (native 16-bit operations for the long vector types, 64-bit integers, wave
+// operations). The engine gives 6_9 for long vectors, maintenance9 and SER and 6_10 when SM 6.10 baseline
+// prerequisites hold (vkd3d-proton device.c, d3d12_device_caps_init_shader_model).
 bool sm69_floor(const AdapterCaps& c) noexcept {
     return c.options1.WaveOps && c.options1.Int64ShaderOps && c.options4.Native16BitShaderOpsSupported;
 }
 
-// What 1012 and 1091 report: the engine's model, at most the shell's ceiling (6_9 unless lowered). 6_9 needs the
-// tier 1.2 switch and sm69_floor; else the answer is 6_8 at most.
+// What 1012 and 1091 report: the engine's model, at most the shell's ceiling (6_10 unless lowered). 6_9 and 6_10
+// need the tier 1.2 switch and sm69_floor. Without them the answer is 6_8 at most.
 D3D_SHADER_MODEL reported_shader_model(const AdapterCaps& c) noexcept {
     D3D_SHADER_MODEL m = c.shader_model.HighestShaderModel < c.shader_model_ceiling ? c.shader_model.HighestShaderModel
                                                                                     : c.shader_model_ceiling;
@@ -209,10 +217,27 @@ D3D_SHADER_MODEL reported_shader_model(const AdapterCaps& c) noexcept {
     return m;
 }
 
-// What 1012 lists at the negotiated build version: reported_shader_model, and 6_8 at most below kTier12DdiVersion.
+// What 1012 lists at the negotiated build version: reported_shader_model, clamped to 6_9 below DDI 0120, because
+// Agility 1.621 carries the SM 6.10 release value 0x000600A5 from 0120, and to 6_8 below kTier12DdiVersion (0094).
 D3D_SHADER_MODEL listed_shader_model(const AdapterCaps& c, uint32_t ddi_version) noexcept {
-    const D3D_SHADER_MODEL m = reported_shader_model(c);
-    return m >= D3D_SHADER_MODEL_6_9 && ddi_version < kTier12DdiVersion ? D3D_SHADER_MODEL_6_8 : m;
+    D3D_SHADER_MODEL m = reported_shader_model(c);
+    if (static_cast<UINT>(m) >= native12::sm610::kApiShaderModel && ddi_version < native12::sm610::kShaderModelMinDdi)
+        m = D3D_SHADER_MODEL_6_9;
+    if (m >= D3D_SHADER_MODEL_6_9 && ddi_version < kTier12DdiVersion) m = D3D_SHADER_MODEL_6_8;
+    return m;
+}
+
+// Effective Linear Algebra tier for GetCaps 0x456 (1110). report_linear_algebra stays false until the shell
+// publishes extended feature 15 (_0115_2+) and table 29 (0x1d). Even when it is on, TIER_1_0 needs both SM 6.10
+// listed at ddi_version, because D3D12Core zeroes LinearAlgebraTier unless SM 6.10 is reported, and an engine
+// that reports TIER_1_0 for this GPU. A GPU whose engine answer is NOT_SUPPORTED keeps the tier at 0.
+UINT effective_linear_algebra_tier(const AdapterCaps& c, uint32_t ddi_version) noexcept {
+    if (!c.report_linear_algebra) return native12::sm610::kLinearAlgebraTierNotSupported;
+    if (static_cast<UINT>(listed_shader_model(c, ddi_version)) < native12::sm610::kApiShaderModel)
+        return native12::sm610::kLinearAlgebraTierNotSupported;
+    if (c.linear_algebra.LinearAlgebraTier >= native12::sm610::kLinearAlgebraTier1_0)
+        return native12::sm610::kLinearAlgebraTier1_0;
+    return native12::sm610::kLinearAlgebraTierNotSupported;
 }
 
 // Raytracing tier 1.2: opacity micromaps and SER (DirectX-Specs Raytracing.md, tier 1.2). All of these:
@@ -371,6 +396,11 @@ const char* feature_name(D3D12_FEATURE f) noexcept {
     if (static_cast<UINT32>(f) == BC250_VKD3D_FEATURE_VIEW_INSTANCING_CONTRACT) return "VIEW_INSTANCING_CONTRACT";
     if (static_cast<UINT32>(f) == BC250_VKD3D_FEATURE_SURFACE_EQUATIONS) return "SURFACE_EQUATIONS";
     if (static_cast<UINT32>(f) == BC250_VKD3D_FEATURE_VRS_CONTRACT) return "VRS_CONTRACT";
+    if (static_cast<UINT32>(f) == native12::sm610::kFeatureVariableGroupSharedLimits)
+        return "VARIABLE_GROUPSHARED_LIMITS";
+    if (static_cast<UINT32>(f) == native12::sm610::kFeatureDebugBreak) return "DEBUG_BREAK";
+    if (static_cast<UINT32>(f) == native12::sm610::kFeatureLinearAlgebraSupport) return "LINEAR_ALGEBRA_SUPPORT";
+    if (static_cast<UINT32>(f) == native12::sm610::kFeatureUavOfDepthStencil) return "UAV_OF_DEPTH_STENCIL";
     switch (f) {
     case D3D12_FEATURE_FEATURE_LEVELS: return "FEATURE_LEVELS";
     case D3D12_FEATURE_SHADER_MODEL: return "SHADER_MODEL";
@@ -714,6 +744,14 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
         {D3D12_FEATURE_D3D12_OPTIONS21, &c->options21, sizeof(c->options21), false},
         {D3D12_FEATURE_SERIALIZATION, &c->serialization, sizeof(c->serialization), false},
         {D3D12_FEATURE_SHADER_CACHE, &c->shader_cache, sizeof(c->shader_cache), false},
+        {static_cast<D3D12_FEATURE>(native12::sm610::kFeatureVariableGroupSharedLimits), &c->variable_groupshared,
+            sizeof(c->variable_groupshared), false},
+        {static_cast<D3D12_FEATURE>(native12::sm610::kFeatureDebugBreak), &c->debug_break,
+            sizeof(c->debug_break), false},
+        {static_cast<D3D12_FEATURE>(native12::sm610::kFeatureLinearAlgebraSupport), &c->linear_algebra,
+            sizeof(c->linear_algebra), false},
+        {static_cast<D3D12_FEATURE>(native12::sm610::kFeatureUavOfDepthStencil), &c->uav_of_depth_stencil,
+            sizeof(c->uav_of_depth_stencil), false},
         {static_cast<D3D12_FEATURE>(BC250_VKD3D_FEATURE_SURFACE_EQUATIONS), &surface_eq, sizeof(surface_eq), false},
     };
     constexpr size_t kCount = std::size(entries);
@@ -804,6 +842,13 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
              c->vrs_contract.NativePipelineShadingRate, c->vrs_contract.EmulatedVrs,
              c->vrs_contract.ShadingRateImageTileSize, vrs_contract_provenance_flags(c->vrs_contract),
              static_cast<int>(effective_sampler_feedback_tier(*c)));
+    log_line("QueryAdapterCaps: Agility621 TGSM=%u/%u/%u DebugBreak=%d/%d/%d UavDS=%d/%d LinAlg=0x%x",
+             c->variable_groupshared.MaxGroupSharedMemoryPerGroupCS,
+             c->variable_groupshared.MaxGroupSharedMemoryPerGroupAS,
+             c->variable_groupshared.MaxGroupSharedMemoryPerGroupMS, c->debug_break.HaltSupported ? 1 : 0,
+             c->debug_break.LiveDebuggingSupported ? 1 : 0, c->debug_break.CpuSupported ? 1 : 0,
+             c->uav_of_depth_stencil.UAVOfDepthStencilSupported ? 1 : 0,
+             c->uav_of_depth_stencil.D32S8Interleaved ? 1 : 0, c->linear_algebra.LinearAlgebraTier);
     *out = c;
     return S_OK;
 }
@@ -845,6 +890,15 @@ HRESULT set_shader_model_ceiling(AdapterCaps* caps, D3D_SHADER_MODEL ceiling) no
     log_line("shader model ceiling %x (engine %x): reported %x", static_cast<unsigned>(ceiling),
              static_cast<unsigned>(caps->shader_model.HighestShaderModel),
              static_cast<unsigned>(reported_shader_model(*caps)));
+    return S_OK;
+}
+
+HRESULT set_linear_algebra_reporting(AdapterCaps* caps, bool report) noexcept {
+    if (!caps) return E_INVALIDARG;
+    caps->report_linear_algebra = report;
+    log_line("linear algebra reporting %s (engine tier 0x%x, effective at %u: 0x%x)", report ? "on" : "off",
+             caps->linear_algebra.LinearAlgebraTier, static_cast<unsigned>(kDdiVersionMax),
+             effective_linear_algebra_tier(*caps, kDdiVersionMax));
     return S_OK;
 }
 
@@ -916,7 +970,10 @@ HRESULT set_memory_architecture_policy(AdapterCaps* caps, const MemoryArchitectu
 // The types build_engine_caps answers from the engine's answers. Every other type is a constant of this shell
 // (build_shell_caps) and needs no AdapterCaps, so a failed engine query does not change its answer (BD-331).
 bool caps_type_reads_engine(UINT type) noexcept {
-    if (type == 1099) return true;
+    if (type == 1099 || type == native12::sm610::kCapsVariableGroupSharedLimits ||
+        type == native12::sm610::kCapsDebugBreak || type == native12::sm610::kCapsUavOfDepthStencil ||
+        type == native12::sm610::kCapsLinearAlgebraSupport)
+        return true;
     switch (static_cast<D3D12DDICAPS_TYPE>(type)) {
     case D3D12DDICAPS_TYPE_0081_3DPIPELINESUPPORT1:
     case D3D12DDICAPS_TYPE_3DPIPELINESUPPORT:
@@ -947,14 +1004,63 @@ bool caps_type_reads_engine(UINT type) noexcept {
 }
 
 static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, const D3D12DDIARG_GETCAPS& r) noexcept {
+    const UINT raw_type = static_cast<UINT>(r.Type);
     // Agility 1.721.3-preview: one UINT tier, no input payload. The adapter
     // implementation and the pinned ABI 1.9 engine jointly implement this tier.
-    if (static_cast<UINT>(r.Type) == 1099) {
+    if (raw_type == 1099) {
         if (ddi_version < 122 || r.pInfo || !r.pData || r.DataSize != sizeof(UINT)) return E_INVALIDARG;
         *static_cast<UINT*>(r.pData) = c.partial_graphics_programs ? 10u : 0u;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         log_line("PGP_PROBE caps1099 tier%u production partial-program contract", c.partial_graphics_programs ? 10u : 0u);
 #endif
+        return S_OK;
+    }
+    // Agility SDK 1.621 and shader model 6.10 capability queries, with the values of sm610-agility621.h.
+    if (raw_type == native12::sm610::kCapsVariableGroupSharedLimits) {
+        if (ddi_version < native12::sm610::kCapsVariableGroupSharedLimitsMinDdi || r.pInfo) return E_INVALIDARG;
+        auto* d = payload<native12::sm610::VariableGroupSharedLimitsData>(r);
+        if (!d) return E_INVALIDARG;
+        // Enforce the D3D12 baseline TGSM minima (32768/32768/28672). A limit above the baseline is reported only
+        // with SM 6.10.
+        const bool sm610_on =
+            static_cast<UINT>(listed_shader_model(c, ddi_version)) >= native12::sm610::kApiShaderModel;
+        d->MaxGroupSharedMemoryPerGroupCS =
+            sm610_on && c.variable_groupshared.MaxGroupSharedMemoryPerGroupCS >= native12::sm610::kMinGroupSharedBytesCS
+                ? c.variable_groupshared.MaxGroupSharedMemoryPerGroupCS
+                : native12::sm610::kMinGroupSharedBytesCS;
+        d->MaxGroupSharedMemoryPerGroupAS =
+            sm610_on && c.variable_groupshared.MaxGroupSharedMemoryPerGroupAS >= native12::sm610::kMinGroupSharedBytesAS
+                ? c.variable_groupshared.MaxGroupSharedMemoryPerGroupAS
+                : native12::sm610::kMinGroupSharedBytesAS;
+        d->MaxGroupSharedMemoryPerGroupMS =
+            sm610_on && c.variable_groupshared.MaxGroupSharedMemoryPerGroupMS >= native12::sm610::kMinGroupSharedBytesMS
+                ? c.variable_groupshared.MaxGroupSharedMemoryPerGroupMS
+                : native12::sm610::kMinGroupSharedBytesMS;
+        return S_OK;
+    }
+    if (raw_type == native12::sm610::kCapsDebugBreak) {
+        if (ddi_version < native12::sm610::kCapsDebugBreakMinDdi || r.pInfo) return E_INVALIDARG;
+        auto* d = payload<native12::sm610::DebugBreakData>(r);
+        if (!d) return E_INVALIDARG;
+        d->HaltSupported = c.debug_break.HaltSupported ? TRUE : FALSE;
+        d->LiveDebuggingSupported = c.debug_break.LiveDebuggingSupported ? TRUE : FALSE;
+        d->CpuSupported = c.debug_break.CpuSupported ? TRUE : FALSE;
+        return S_OK;
+    }
+    if (raw_type == native12::sm610::kCapsUavOfDepthStencil) {
+        if (ddi_version < native12::sm610::kCapsUavOfDepthStencilMinDdi || r.pInfo) return E_INVALIDARG;
+        auto* d = payload<native12::sm610::UavOfDepthStencilData>(r);
+        if (!d) return E_INVALIDARG;
+        d->UAVOfDepthStencilSupported = c.uav_of_depth_stencil.UAVOfDepthStencilSupported ? TRUE : FALSE;
+        d->D32S8Interleaved =
+            (d->UAVOfDepthStencilSupported && c.uav_of_depth_stencil.D32S8Interleaved) ? TRUE : FALSE;
+        return S_OK;
+    }
+    if (raw_type == native12::sm610::kCapsLinearAlgebraSupport) {
+        if (ddi_version < native12::sm610::kCapsLinearAlgebraSupportMinDdi || r.pInfo) return E_INVALIDARG;
+        auto* d = payload<native12::sm610::LinearAlgebraSupportData>(r);
+        if (!d) return E_INVALIDARG;
+        d->LinearAlgebraTier = effective_linear_algebra_tier(c, ddi_version);
         return S_OK;
     }
     switch (r.Type) {
@@ -1157,16 +1263,16 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
 }
 
 static HRESULT build_shell_caps(uint32_t ddi_version, const D3D12DDIARG_GETCAPS& r) noexcept {
-    if (static_cast<UINT>(r.Type) == 1110) {
-        // Agility 1.721.3-preview device-init query: linear algebra tier, one UINT32,
-        // gated at DDI 0115. Local SCOPE-721 section 2.3 records the runtime contract;
-        // WDK 28000.2526 has no named type. No later DDI structure is inferred here.
-        static_assert(sizeof(UINT32) == 4);
-        if (ddi_version < 115) return E_INVALIDARG;
-        auto* d = payload<UINT32>(r);
-        if (!d) return E_INVALIDARG;
-        *d = 0; // No linear algebra tier is implemented.
-        return S_OK;
+    const UINT raw_type = static_cast<UINT>(r.Type);
+    // Linear Algebra _0115_2+ extended caps (0x457 MATRIX_OPERATION_SUPPORT, 0x45a OPERATION_ENUMERATION,
+    // 0x45b QUERY_FORMS) answer only once the shell publishes extended feature 15 and table 29. Until then
+    // 0x456 reports NOT_SUPPORTED, so each of them is declined cleanly, without a write to pData.
+    if (raw_type == native12::sm610::kCapsLinearAlgebraMatrixOperationSupport ||
+        raw_type == native12::sm610::kCapsLinearAlgebraOperationEnumeration ||
+        raw_type == native12::sm610::kCapsLinearAlgebraQueryForms) {
+        log_line("GetCaps type %u (0x%x, DataSize %u): Linear Algebra _0115_2+ is not published", raw_type, raw_type,
+                 r.DataSize);
+        return E_NOTIMPL;
     }
     switch (r.Type) {
     case D3D12DDICAPS_TYPE_TEXTURE_LAYOUT_SETS: {
