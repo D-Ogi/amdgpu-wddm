@@ -1468,6 +1468,7 @@ int main(){
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=shareable_flags;});
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryShareable;});
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryShareable|engine_ddi::kMemoryCpuVisible;});
+   bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable|engine_ddi::kMemoryCpuVisible;});
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryCpuVisible;r.memory_type_bits=0;});
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryCrossAdapter;r.memory_type_bits=0;});
    bad_request([](engine_ddi::AdoptRequest& r){r.flags=engine_ddi::kMemoryDedicated;r.memory_type_bits=0;});
@@ -2480,6 +2481,10 @@ int main(){
    expected_type=2;events.clear();
    assert(xa.adopt(&open_cpu,&mem_cpu)==S_OK && mem_cpu.memory_type_index==2 && mem_cpu.byte_size==4096 &&
           events=="SMZIE");
+   // BD-576: placeable adopted CPU-visible heap admits borrow_backing and blocks free() until return_backing.
+   assert(xa.borrow_backing(mem_cpu.allocation));
+   assert(xa.free(&mem_cpu)==E_PENDING);
+   xa.return_backing(mem_cpu.allocation);
    events.clear();
    {OwnerScope destroy(&xa,mem_cpu.allocation,mem_cpu.cookie);assert(xa.free(&mem_cpu)==S_OK && events=="VUR");}
 
@@ -2492,8 +2497,63 @@ int main(){
    expected_type=0;events.clear();
    assert(xa.adopt(&open_gpu,&mem_gpu)==S_OK && mem_gpu.memory_type_index==0 && mem_gpu.byte_size==65536 &&
           events=="SMZIE");
+   // BD-576: placeable adopted GPU-only shared heap admits borrow_backing for UpdateTileMappings / vkQueueBindSparse.
+   assert(xa.borrow_backing(mem_gpu.allocation));
+   assert(xa.free(&mem_gpu)==E_PENDING);
+   xa.return_backing(mem_gpu.allocation);
    events.clear();
    {OwnerScope destroy(&xa,mem_gpu.allocation,mem_gpu.cookie);assert(xa.free(&mem_gpu)==S_OK && events=="VUR");}
+
+   // BD-576: dedicated CPU-visible cross-adapter texture (kMemoryDedicated|kMemoryShareable|kMemoryCpuVisible)
+   // adopts as CPU-visible but stays non-placeable (borrow_backing refused).
+   {
+    engine_ddi::AdoptRequest open_ded_cpu=open_gpu;
+    open_ded_cpu.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable|engine_ddi::kMemoryCpuVisible;
+    open_ded_cpu.allocation=++next_allocation;
+    engine_ddi::ImportedMemory mem_ded_cpu{};
+    expected_type=2;events.clear();
+    assert(xa.adopt(&open_ded_cpu,&mem_ded_cpu)==S_OK && mem_ded_cpu.memory_type_index==2 && events=="SMZIE");
+    assert(!xa.borrow_backing(mem_ded_cpu.allocation));
+    events.clear();
+    {OwnerScope destroy(&xa,mem_ded_cpu.allocation,mem_ded_cpu.cookie);
+     assert(xa.free(&mem_ded_cpu)==S_OK && events=="VUR");}
+   }
+
+   // BD-576: dual-open of one borrowed handle — return_backing scans past a newer unborrowed record, and
+   // borrow_backing scans past a newer non-placeable record to find the live placeable record.
+   {
+    const D3DKMT_HANDLE shared_h=++next_allocation;
+    engine_ddi::AdoptRequest r1=open_gpu;r1.allocation=shared_h;r1.rt_owner={handle<void*>(10)};
+    engine_ddi::AdoptRequest r2=open_gpu;r2.allocation=shared_h;r2.rt_owner={handle<void*>(11)};
+    engine_ddi::ImportedMemory m1{},m2{};
+    expected_type=0;
+    assert(xa.adopt(&r1,&m1)==S_OK && xa.borrow_backing(shared_h));
+    // Open second placeable record on the same handle (prepended at records_ head with borrowed == 0).
+    assert(xa.adopt(&r2,&m2)==S_OK);
+    // return_backing must find m1's active borrow behind m2 so both free cleanly without E_PENDING leak.
+    xa.return_backing(shared_h);
+    expected_rt_owner=r1.rt_owner.handle;
+    {OwnerScope d1(&xa,m1.allocation,m1.cookie);assert(xa.free(&m1)==S_OK);}
+    expected_rt_owner=r2.rt_owner.handle;
+    {OwnerScope d2(&xa,m2.allocation,m2.cookie);assert(xa.free(&m2)==S_OK);}
+
+    // Mixed dual-open: placeable m3 older, non-placeable dedicated buffer m4 newer (at records_ head).
+    const D3DKMT_HANDLE mixed_h=++next_allocation;
+    engine_ddi::AdoptRequest r3=open_gpu;r3.allocation=mixed_h;r3.rt_owner={handle<void*>(12)};
+    engine_ddi::AdoptRequest r4=open_gpu;
+    r4.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable;
+    r4.allocation=mixed_h;r4.rt_owner={handle<void*>(13)};
+    engine_ddi::ImportedMemory m3{},m4{};
+    assert(xa.adopt(&r3,&m3)==S_OK && xa.adopt(&r4,&m4)==S_OK);
+    assert(xa.borrow_backing(mixed_h));
+    assert(xa.free(&m3)==E_PENDING);
+    xa.return_backing(mixed_h);
+    expected_rt_owner=r3.rt_owner.handle;
+    {OwnerScope d3(&xa,m3.allocation,m3.cookie);assert(xa.free(&m3)==S_OK);}
+    expected_rt_owner=r4.rt_owner.handle;
+    {OwnerScope d4(&xa,m4.allocation,m4.cookie);assert(xa.free(&m4)==S_OK);}
+    expected_rt_owner=handle<void*>(2);
+   }
 
    // Cross-adapter texture-only heap (COHERENT_SYSTEMWIDE + NON_RT_DS_TEXTURES, no resource).
    msaa_alignment=0;probe_size=65536;probe_need=65536;held_override=65536;

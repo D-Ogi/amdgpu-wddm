@@ -103,6 +103,7 @@ struct RuntimeHeapImports::Record {
     bool driver_surface{};
     bool no_cpu_access{};                      // v4 private GPU group, never forwarded to Lock2
     bool adopted{};                             // BD-075 / d3cc07b7: opened by the runtime (pfnOpenHeapAndResource)
+    bool placeable{};                           // BD-576: adopted placeable heap (shared/ExistingHeap/cross-adapter)
     DWORD authority{};                          // the thread whose runtime resource DDI runs (0: none)
     bool destroyed{};                           // that DDI destroys the resource
     DWORD releasing{};                          // the thread inside release() (0: none)
@@ -229,17 +230,25 @@ bool RuntimeHeapImports::owns_allocation(D3DKMT_HANDLE handle) const noexcept {
     return known;
 }
 bool RuntimeHeapImports::borrow_backing(D3DKMT_HANDLE handle) noexcept {
-    if(!active_.load() || !domain_.entered())return false;
+    if(!active_.load() || !domain_.entered() || !handle)return false;
     Exclusive held(lock_);
-    auto record=find(handle);
-    // A linear surface's memory holds that one image, created or opened: nothing is placed beside it.
-    if(!record || record->retired || record->busy || record->surface || record->adopted ||
-       !record->imported.memory)return false;
-    ++record->borrowed;return true;
+    // A linear surface's memory, or a non-placeable adopted resource's memory, holds that one resource:
+    // nothing is placed or sparse-mapped beside it. An adopted placeable heap (BD-576) admits sparse tile
+    // backing. Scan records_ instead of find(handle) so dual-open of one borrowed handle still locates a live
+    // eligible record even when another record for the same handle is retired, busy, or non-placeable.
+    for(auto record=records_;record;record=record->next){
+        if(record->handle!=handle || record->retired || record->busy || record->surface ||
+           (record->adopted && !record->placeable) || !record->imported.memory)continue;
+        ++record->borrowed;return true;
+    }
+    return false;
 }
 void RuntimeHeapImports::return_backing(D3DKMT_HANDLE handle) noexcept {
+    if(!handle)return;
     Exclusive held(lock_);
-    if(auto record=find(handle);record && record->borrowed)--record->borrowed;
+    for(auto record=records_;record;record=record->next){
+        if(record->handle==handle && record->borrowed){--record->borrowed;return;}
+    }
 }
 void RuntimeHeapImports::erase(Record* record) noexcept {
     bool found=false;
@@ -1236,12 +1245,17 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
     constexpr uint32_t surface_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable|
         engine_ddi::kMemoryLinearSurface;
     constexpr uint32_t buffer_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable;
+    constexpr uint32_t cpu_buffer_flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryShareable|
+        engine_ddi::kMemoryCpuVisible;
     constexpr uint32_t cpu_heap_flags=engine_ddi::kMemoryShareable|engine_ddi::kMemoryCpuVisible;
     constexpr uint32_t gpu_heap_flags=engine_ddi::kMemoryShareable;
     const bool surface=request && request->flags==surface_flags;
+    const bool cpu_buffer=request && request->flags==cpu_buffer_flags;
     const bool cpu_heap=request && request->flags==cpu_heap_flags;
     const bool gpu_heap=request && request->flags==gpu_heap_flags;
-    const bool buffer=request && (request->flags==buffer_flags || cpu_heap || gpu_heap);
+    const bool cpu_visible=cpu_heap || cpu_buffer;
+    const bool placeable=cpu_heap || gpu_heap;
+    const bool buffer=request && (request->flags==buffer_flags || cpu_buffer || placeable);
     if(!request || !out || request->size!=sizeof(*request) || (!surface && !buffer) ||
        !request->allocation || (surface && !request->memory_type_bits) || (buffer && request->memory_type_bits) ||
        !request->byte_size || !request->alignment ||
@@ -1256,12 +1270,12 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
         const HRESULT probed=probe_buffer(request->byte_size,&needs);
         if(FAILED(probed))return probed;
         bits=needs.memoryTypeBits;alignment=std::max<uint64_t>(alignment,needs.alignment);
-        if(cpu_heap || gpu_heap)alignment=std::max<uint64_t>(65536,alignment);
+        if(placeable)alignment=std::max<uint64_t>(65536,alignment);
         if(needs.size>request->byte_size){report_.refusal="buffer needs more than the allocation";return E_INVALIDARG;}
     }
     report_.stage=ImportStage::MemoryType;report_.bytes=request->byte_size;report_.alignment=alignment;
     uint32_t type=UINT32_MAX;
-    if(cpu_heap){
+    if(cpu_visible){
         const VkMemoryPropertyFlags want_cached=
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
         const VkMemoryPropertyFlags want_coherent=
@@ -1287,7 +1301,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
         if(opened!=S_OK)return opened;
     }
     auto record=new(std::nothrow) Record(runtime_,callbacks_);if(!record)return E_OUTOFMEMORY;
-    record->busy=true;record->surface=surface;record->adopted=true;
+    record->busy=true;record->surface=surface;record->adopted=true;record->placeable=placeable;
     // Adopted records authorize pfnDeallocateCb via the calling thread's destroy owner scope (not create scope),
     // so failed-open rollbacks inside pfnOpenHeapAndResource never call pfnDeallocateCb.
     record->authority=0;
@@ -1297,8 +1311,8 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
     // a refusal (BD-075 review, 2026-10-06; before it, that second open failed with E_OUTOFMEMORY while the
     // boundary's own test asserted it succeeds). What the store needed instead was to stop identifying an import
     // by its handle: free() and destroy_in_owner_scope identify the exact record by the cookie the import carries,
-    // and every lookup left that is keyed by the handle gives the same answer for any adopted record of it -
-    // Lock2/Unlock2 reach a borrowed record's own state checks and borrow_backing refuses one. A handle this
+    // and every lookup left that is keyed by the handle handles multiple records -
+    // Lock2/Unlock2 reach a borrowed record's own state checks and borrow_backing admits only placeable adopted heaps. A handle this
     // driver created itself is a different matter and still refused: that would be the store corruption the first
     // form of this check was written for.
     // The check and the insert are one hold, so two threads adopting the same handle cannot both pass it.
@@ -1338,7 +1352,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
         report_.stage=ImportStage::Import;
         bc250_host_import host{};host.sType=BC250_HOST_IMPORT_FLAGS_STYPE;host.identity=identity_;
         host.allocation=record->allocation.handle();host.va=address;host.size=request->byte_size;
-        if(cpu_heap)host.flags=BC250_HOST_IMPORT_CPU_MAP;
+        if(cpu_visible)host.flags=BC250_HOST_IMPORT_CPU_MAP;
         VkMemoryAllocateFlagsInfo flags{};flags.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
         flags.flags=VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;flags.pNext=&host;
         VkMemoryAllocateInfo info{};info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;info.pNext=&flags;

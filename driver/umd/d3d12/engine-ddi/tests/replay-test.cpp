@@ -1360,11 +1360,16 @@ class FakeQueue final : public Child<ID3D12CommandQueue> {
 public:
     uint64_t calls_at_execute = UINT64_MAX;
     uint32_t execute_calls = 0, signal_calls = 0, fail_signal_at = 0, copy_tile_mappings_calls = 0;
+    uint32_t update_tile_mappings_calls = 0;
+    ID3D12Heap* last_tile_heap = nullptr;
     HRESULT signal_failure = E_FAIL;
     void STDMETHODCALLTYPE UpdateTileMappings(ID3D12Resource*, UINT, const D3D12_TILED_RESOURCE_COORDINATE*,
-                                              const D3D12_TILE_REGION_SIZE*, ID3D12Heap*, UINT,
+                                              const D3D12_TILE_REGION_SIZE*, ID3D12Heap* heap, UINT,
                                               const D3D12_TILE_RANGE_FLAGS*, const UINT*, const UINT*,
-                                              D3D12_TILE_MAPPING_FLAGS) override {}
+                                              D3D12_TILE_MAPPING_FLAGS) override {
+        ++update_tile_mappings_calls;
+        last_tile_heap = heap;
+    }
     void STDMETHODCALLTYPE CopyTileMappings(ID3D12Resource*, const D3D12_TILED_RESOURCE_COORDINATE*, ID3D12Resource*,
                                             const D3D12_TILED_RESOURCE_COORDINATE*, const D3D12_TILE_REGION_SIZE*,
                                             D3D12_TILE_MAPPING_FLAGS) override {
@@ -7243,6 +7248,114 @@ int main() {
                 g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&placed_tex});
                 g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap},
                                                  D3D12DDI_HRESOURCE{&opened_base});
+            }
+        }
+
+        // 27d. BD-576: UpdateTileMappings accepts opened placeable shared heaps and refuses non-placeable
+        //      opened dedicated shared buffers.
+        {
+            Objects objects(&f.context);
+            ResourceRecord reserved_buf{};
+            reserved_buf.h = objects.header(&f.context, Tag::Resource);
+            reserved_buf.desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            reserved_buf.desc.Width = 65536;
+            reserved_buf.kind = ResourceKind::Reserved;
+            FakeQueue queue;
+            FakeFence fence;
+            EngineQueue q{};
+            q.context = &f.context; q.queue = &queue; q.fence = &fence;
+            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            const D3D12DDI_TILED_RESOURCE_COORDINATE start{0, 0, 0, 0};
+            const D3D12DDI_TILE_REGION_SIZE size{1, FALSE, 0, 0, 0};
+            const D3D12DDI_TILE_RANGE_FLAGS range_flag = D3D12DDI_TILE_RANGE_FLAG_NONE;
+            const UINT heap_offset = 0;
+            const UINT tile_count = 1;
+
+            // Placeable opened shared heap -> UpdateTileMappings succeeds and forwards the engine heap.
+            {
+                BC250_SHARED_RESOURCE hrec{};
+                hrec.Magic = BC250_SHARED_RESOURCE_MAGIC;
+                hrec.Version = BC250_SHARED_RESOURCE_VERSION;
+                hrec.Bytes = BC250_SHARED_RESOURCE_BYTES;
+                hrec.Dimension = BC250_SHARED_RESOURCE_HEAP;
+                hrec.Width = 0;
+                hrec.Height = hrec.MipLevels = hrec.ArraySize = hrec.SampleCount = 1;
+                hrec.Usage = BC250_SR_USAGE_DEFAULT;
+                hrec.MiscFlags = BC250_SR_HEAP_CATEGORY_MASK;
+                hrec.CreateUsage = kOpenerBufferUsage;
+                hrec.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+                hrec.BufferSize = 131072;
+                hrec.MemorySize = 131072;
+                hrec.MemoryAlignment = 65536;
+                hrec.MemoryTypeBits = 0x7;
+                hrec.CreatorApi = BC250_SR_CREATOR_D3D12;
+                std::memcpy(hrec.DeviceUuid, f.context.identity.device_uuid, 16);
+                std::memcpy(hrec.DriverUuid, f.context.identity.driver_uuid, 16);
+                bc250_umd_alloc_private bc2a{};
+                D3DDDI_OPENALLOCATIONINFO oa{};
+                D3D12DDIARG_OPENHEAP_0003 oh{};
+                make_open(hrec, bc2a, oa, oh);
+                HeapRecord opened_heap{};
+                const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                    f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
+                    D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4040)},
+                    D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{});
+                check(ohr == S_OK && opened_heap.backing && opened_heap.backing->adopted &&
+                          opened_heap.backing->placeable,
+                      "BD-576 27d: placeable shared heap opens cleanly");
+                const uint32_t errs_before = f.shell.device_errors.load();
+                const HRESULT uhr = update_tile_mappings(
+                    &q, D3D12DDI_HRESOURCE{&reserved_buf}, 1, &start, &size, D3D12DDI_HHEAP{&opened_heap}, 1,
+                    &range_flag, &heap_offset, &tile_count, D3D12DDI_TILE_MAPPING_FLAG_NONE);
+                check(uhr == S_OK && queue.update_tile_mappings_calls == 1 &&
+                          queue.last_tile_heap == opened_heap.backing->heap &&
+                          f.shell.device_errors.load() == errs_before,
+                      "BD-576 27d: UpdateTileMappings accepts opened placeable shared heap");
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap}, D3D12DDI_HRESOURCE{});
+            }
+
+            // Non-placeable opened dedicated shared buffer -> UpdateTileMappings still refused.
+            {
+                BC250_SHARED_RESOURCE brec{};
+                brec.Magic = BC250_SHARED_RESOURCE_MAGIC;
+                brec.Version = BC250_SHARED_RESOURCE_VERSION;
+                brec.Bytes = BC250_SHARED_RESOURCE_BYTES;
+                brec.Dimension = BC250_SHARED_RESOURCE_BUFFER;
+                brec.Width = 65536;
+                brec.Height = brec.MipLevels = brec.ArraySize = brec.SampleCount = 1;
+                brec.Usage = BC250_SR_USAGE_DEFAULT;
+                brec.BindFlags = BC250_SR_BIND_SHADER_RESOURCE | BC250_SR_BIND_UNORDERED_ACCESS;
+                brec.CreateUsage = kOpenerBufferUsage;
+                brec.SharingMode = BC250_SR_VK_SHARING_EXCLUSIVE;
+                brec.BufferSize = 65536;
+                brec.MemorySize = 65536;
+                brec.MemoryAlignment = 65536;
+                brec.MemoryTypeBits = 0x7;
+                brec.CreatorApi = BC250_SR_CREATOR_D3D12;
+                std::memcpy(brec.DeviceUuid, f.context.identity.device_uuid, 16);
+                std::memcpy(brec.DriverUuid, f.context.identity.driver_uuid, 16);
+                bc250_umd_alloc_private bc2a{};
+                D3DDDI_OPENALLOCATIONINFO oa{};
+                D3D12DDIARG_OPENHEAP_0003 oh{};
+                make_open(brec, bc2a, oa, oh);
+                HeapRecord opened_heap{};
+                ResourceRecord opened_buf{};
+                const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                    f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
+                    D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4041)},
+                    D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&opened_buf});
+                check(ohr == S_OK && opened_heap.backing && opened_heap.backing->adopted &&
+                          !opened_heap.backing->placeable,
+                      "BD-576 27d: dedicated shared buffer opens non-placeable");
+                const uint32_t errs_before = f.shell.device_errors.load();
+                const HRESULT uhr = update_tile_mappings(
+                    &q, D3D12DDI_HRESOURCE{&reserved_buf}, 1, &start, &size, D3D12DDI_HHEAP{&opened_heap}, 1,
+                    &range_flag, &heap_offset, &tile_count, D3D12DDI_TILE_MAPPING_FLAG_NONE);
+                check(uhr == E_INVALIDARG && queue.update_tile_mappings_calls == 1 &&
+                          f.shell.device_errors.load() == errs_before + 1,
+                      "BD-576 27d negative control: UpdateTileMappings refuses non-placeable opened buffer");
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap},
+                                                 D3D12DDI_HRESOURCE{&opened_buf});
             }
         }
 

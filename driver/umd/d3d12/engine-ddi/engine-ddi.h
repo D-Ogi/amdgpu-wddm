@@ -235,14 +235,17 @@ struct MemoryRequest {
 
 // BD-075, the open half: an allocation the runtime opened for us (D3D12DDIARG_OPENHEAP_0003), which the shell
 // must map, make resident and import into the engine's VkDevice without allocating anything. The record it
-// builds is borrowed: the shell never deallocates it, because it never allocated it, and the runtime destroys
-// it as soon as pfnDestroyHeapAndResource returns. Two forms (BD-373):
+// builds is borrowed: the shell never deallocates it on rollback or teardown, and pfnDestroyHeapAndResource
+// releases it synchronously via pfnDeallocateCb(rt_owner). Four forms (BD-373, BD-454, BD-503, BD-576):
 //   - a linear surface (the LINEAR SURFACE form) or a LINEAR texture of the ENGINE LAYOUT form (engine ABI 1.11):
-//     flags kMemoryDedicated|kMemoryShareable|kMemoryLinearSurface, as the shareable create's second attempt is,
-//     so the shell applies the same rules; memory_type_bits and alignment are the engine image's.
-//   - a buffer (the ENGINE LAYOUT form): flags kMemoryDedicated|kMemoryShareable; memory_type_bits is 0, not
-//     narrowed, and the shell picks a device-local type a buffer can use; byte_size is the whole kernel allocation;
-//     alignment is the address alignment of the engine heap that allows buffers (64 KiB).
+//     flags kMemoryDedicated|kMemoryShareable|kMemoryLinearSurface; memory_type_bits and alignment are the engine
+//     image's; non-placeable (never admitted as sparse tile backing).
+//   - a dedicated buffer (the ENGINE LAYOUT buffer form) or dedicated cross-adapter 2D row-major texture:
+//     flags kMemoryDedicated|kMemoryShareable (with kMemoryCpuVisible when CPU-visible); memory_type_bits is 0,
+//     byte_size is the whole kernel allocation, alignment is 64 KiB; non-placeable (never admitted as sparse backing).
+//   - a placeable shared heap, ExistingHeap, or cross-adapter heap: flags kMemoryShareable (with kMemoryCpuVisible
+//     when CPU-visible) without kMemoryDedicated; memory_type_bits is 0; admits placed resources and sparse tile
+//     backing (UpdateTileMappings / BC250_HOST_UpdateGpuVirtualAddress).
 struct AdoptRequest {
     uint32_t size;                              // sizeof(AdoptRequest)
     uint32_t flags;                             // MemoryRequestFlags
