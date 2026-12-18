@@ -19,16 +19,14 @@ namespace AmdgpuWddmSetup
         // only blanket free-text replacement is skipped so tokens like "ASRock BC-250" or "BC-250 EFI Stage" survive.
         static readonly HashSet<string> GenericHostTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "BC-250", "BC250", "NAGI", "AMDGPU", "AMD", "GPU", "CPU", "EFI", "TPM", "WDDM",
+            "BC-250", "BC250", "ASROCK", "NAGI", "AMDGPU", "AMD", "GPU", "CPU", "EFI", "TPM", "WDDM",
             "D3D12", "D3D11", "VULKAN", "WINDOWS", "DESKTOP", "PC", "DISPLAY", "DRIVER",
             "SYSTEM", "KERNEL", "LOCAL", "HOST", "ADMIN", "USER", "TEST", "SETUP", "LOG", "ERROR", "OK"
         };
 
-        static bool IsGenericHostName(string computerName)
+        static bool IsGenericHostName(string host)
         {
-            if (string.IsNullOrEmpty(computerName)) return true;
-            var trimmed = computerName.Trim();
-            return trimmed.Length < 3 || GenericHostTokens.Contains(trimmed);
+            return string.IsNullOrEmpty(host) || host.Length < 3 || GenericHostTokens.Contains(host);
         }
 
         public Redactor(string userName, string computerName, string userProfile)
@@ -41,12 +39,13 @@ namespace AmdgpuWddmSetup
                 Rule(@"(?<=\\Users\\)" + Regex.Escape(userName) + @"(?=\\|\b)", "<user>");
                 Rule(@"(?<![A-Za-z0-9])" + Regex.Escape(userName) + @"(?![A-Za-z0-9])", "<user>");
             }
-            if (!string.IsNullOrEmpty(computerName) && computerName.Length >= 2)
+            var host = (computerName ?? "").Trim();
+            if (host.Length >= 2)
             {
-                var esc = Regex.Escape(computerName);
+                var esc = Regex.Escape(host);
                 Rule(@"(?<=\\\\)" + esc + @"(?=\\)", "<computer>");
-                Rule(@"(?<=\b(?:computer|machine|host)(?:\s*name)?""?\s*[:=]\s*""?)" + esc + @"(?![A-Za-z0-9_-])", "<computer>");
-                if (!IsGenericHostName(computerName))
+                Rule(@"(?<=\b(?:computer|machine|host)(?:[ \t_-]*name)?""?[ \t]*[:=][ \t]*""?)" + esc + @"(?![A-Za-z0-9_-])", "<computer>");
+                if (!IsGenericHostName(host))
                     Rule(@"(?<![A-Za-z0-9])" + esc + @"(?![A-Za-z0-9])", "<computer>");
             }
             // Lines that name a serial number or a machine id: keep the label, drop the value. The part before

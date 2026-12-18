@@ -1006,9 +1006,9 @@ function Invoke-Verify {
                 if ($missingAdl.Count) {
                     $packageProblems += ('ADL directory missing from machine PATH (' + ($missingAdl -join ', ') + ')')
                 }
+                $packageProblems += @(Get-LegacyUmdValues -InstallRoot $InstallRoot | ForEach-Object { "legacy UMD override or duplicate ICD: $($_.name)" })
             }
-            $packageProblems += @(Get-LegacyUmdValues -InstallRoot $InstallRoot | ForEach-Object { "legacy UMD override or duplicate ICD: $($_.name)" })
-            $umdOkText = if ($PreSettings) { 'INF registration and every installed member match the package manifest (ADL machine PATH skipped before settings stage)' } else { 'INF registration and every installed member match the package manifest' }
+            $umdOkText = if ($PreSettings) { 'INF registration and every installed member match the package manifest (ADL machine PATH and legacy UMD cleanup skipped before settings stage)' } else { 'INF registration and every installed member match the package manifest' }
             Add-Result 'DriverStore UMD set' ($packageProblems.Count -eq 0) $(if ($packageProblems.Count) { $packageProblems -join '; ' } else { $umdOkText })
         } catch { Add-Result 'DriverStore UMD set' $false $_.Exception.Message; $verifiedGraphicsRoot = $InstallRoot }
     }
@@ -1021,7 +1021,7 @@ function Invoke-Verify {
     # only: no 32-bit device is created here.
     if (-not $gpuSwKey) { Add-Result '32-bit D3D/Vulkan' $false 'no software key for the GPU' }
     else {
-        $wow = @(Test-WowRegistration -InstallRoot $InstallRoot -ClassKey $gpuSwKey)
+        $wow = @(Test-WowRegistration -InstallRoot $InstallRoot -ClassKey $gpuSwKey -SkipLegacyOverrides:$PreSettings)
         Add-Result '32-bit D3D/Vulkan' ($wow.Count -eq 0) $(if ($wow.Count) { $wow -join '; ' } else { 'UserModeDriverNameWow (D3D9: <> for D3D9On12; D3D10/11 router; D3D12), VulkanDriverNameWow, WOW6432Node Khronos entry, router Wow paths; x86 images in place' })
     }
 
@@ -1078,11 +1078,15 @@ function Invoke-Verify {
         }
     } catch { Add-Info 'H.264 encoder' "not checked: $($_.Exception.Message)" }
     if ($state -and (($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) -or ($state.PSObject.Properties['tpm_servicer'] -and $state.tpm_servicer))) {
-        try {
-            $tpmFinding = Get-TpmServicerVerifyFinding
-            if ($tpmFinding.status -eq 'warn') { Add-Warning 'TPM servicer' $tpmFinding.detail }
-            else { Add-Info 'TPM servicer' $tpmFinding.detail }
-        } catch { Add-Info 'TPM servicer' "not checked: $($_.Exception.Message)" }
+        if ($PreSettings) {
+            Add-Info 'TPM servicer' 'skipped: installation stopped before the settings/finish stages because the driver did not start'
+        } else {
+            try {
+                $tpmFinding = Get-TpmServicerVerifyFinding
+                if ($tpmFinding.status -eq 'warn') { Add-Warning 'TPM servicer' $tpmFinding.detail }
+                else { Add-Info 'TPM servicer' $tpmFinding.detail }
+            } catch { Add-Info 'TPM servicer' "not checked: $($_.Exception.Message)" }
+        }
     }
     $script:VerifyComplete = $true
     return $results

@@ -1109,7 +1109,7 @@ function Get-VerifyStartState {
         $reason = "the device reports problem code $ProblemCode"
         if ($Status -and $Status -ne 'OK') { $reason = "$reason and Windows reports it as $Status" }
         if ($ProblemCode -eq 52 -and $KernelTrust -eq 'custom-kernel-signers') {
-            $reason = "${reason}: Windows did not accept the driver signature under Custom Kernel Signers. On an existing Windows installation where Nagi EFI was added without resetting Windows, Custom Kernel Signers does not take effect until 'Reset this PC' (Keep my files) or a fresh install from a Nagi Windows 11 USB (otherwise switch to Windows Test Mode by uninstalling Nagi EFI and turning off Secure Boot); if Windows was already reset or cleanly installed, the active Code Integrity policy does not name the driver certificate as a kernel signer"
+            $reason = "${reason}: Windows did not accept the driver signature under Custom Kernel Signers. On an existing Windows installation where Nagi EFI was added without resetting Windows, Custom Kernel Signers does not take effect until 'Reset this PC' (Keep my files) or a fresh install from a Nagi Windows 11 USB (otherwise switch to Windows Test Mode by uninstalling Nagi EFI and turning off Secure Boot); if Windows was already reset or cleanly installed, the active Code Integrity policy does not name the driver certificate as a kernel signer (or Windows 11 Home is installed, which does not support Custom Kernel Signers)"
         }
     }
     return [pscustomobject]@{ started = $started; reason = $reason }
@@ -2596,7 +2596,7 @@ function Get-PeExportNames([string]$Path) {
 # The 32-bit registration as verify checks it; returns the problems found (none: registered).
 function Test-WowRegistration {
     param([Parameter(Mandatory)][string]$InstallRoot, [Parameter(Mandatory)][string]$ClassKey, [string]$KhronosKey = $script:KhronosKeyWow,
-        [string]$SoftwareKey = $script:SoftwareKey, [string[]]$Files = (Get-WowFiles $InstallRoot))
+        [string]$SoftwareKey = $script:SoftwareKey, [string[]]$Files = (Get-WowFiles $InstallRoot), [switch]$SkipLegacyOverrides)
     $problems = @()
     $c = Get-ItemProperty -LiteralPath $ClassKey -ErrorAction SilentlyContinue
     $legacyRoot = $InstallRoot
@@ -2615,14 +2615,18 @@ function Test-WowRegistration {
     if ((@($c.VulkanDriverNameWow) -join '|') -ne $icd) { $problems += "VulkanDriverNameWow is '$(@($c.VulkanDriverNameWow) -join ' | ')'" }
     $k = Get-Item -LiteralPath $KhronosKey -ErrorAction SilentlyContinue
     if ($driverRoot) {
-        foreach ($entry in @($icd, (Join-Path $legacyRoot 'wow64\vulkan\radeon_icd.json'))) {
-            if ($k -and $k.GetValueNames() -contains $entry) { $problems += "duplicate global Vulkan entry: $entry" }
+        if (-not $SkipLegacyOverrides) {
+            foreach ($entry in @($icd, (Join-Path $legacyRoot 'wow64\vulkan\radeon_icd.json'))) {
+                if ($k -and $k.GetValueNames() -contains $entry) { $problems += "duplicate global Vulkan entry: $entry" }
+            }
         }
     } elseif (-not $k -or $k.GetValue($icd) -ne 0) { $problems += "$KhronosKey has no '$icd' = 0" }
-    $cpu = (Get-ItemProperty -LiteralPath "$SoftwareKey\DesktopRouter" -Name CpuUmdPathWow -ErrorAction SilentlyContinue).CpuUmdPathWow
-    if (($driverRoot -and $cpu) -or (-not $driverRoot -and $cpu -ne (Join-Path $InstallRoot 'wow64\desktop\bc250d3d.dll'))) { $problems += "DesktopRouter CpuUmdPathWow is '$cpu'" }
-    $gpu = (Get-ItemProperty -LiteralPath "$SoftwareKey\AppRouter" -Name GpuUmdPathWow -ErrorAction SilentlyContinue).GpuUmdPathWow
-    if (($driverRoot -and $gpu) -or (-not $driverRoot -and $gpu -ne (Join-Path $InstallRoot 'wow64\d3d11\amdgpu_wddm_d3d11.dll'))) { $problems += "AppRouter GpuUmdPathWow is '$gpu'" }
+    if (-not ($driverRoot -and $SkipLegacyOverrides)) {
+        $cpu = (Get-ItemProperty -LiteralPath "$SoftwareKey\DesktopRouter" -Name CpuUmdPathWow -ErrorAction SilentlyContinue).CpuUmdPathWow
+        if (($driverRoot -and $cpu) -or (-not $driverRoot -and $cpu -ne (Join-Path $InstallRoot 'wow64\desktop\bc250d3d.dll'))) { $problems += "DesktopRouter CpuUmdPathWow is '$cpu'" }
+        $gpu = (Get-ItemProperty -LiteralPath "$SoftwareKey\AppRouter" -Name GpuUmdPathWow -ErrorAction SilentlyContinue).GpuUmdPathWow
+        if (($driverRoot -and $gpu) -or (-not $driverRoot -and $gpu -ne (Join-Path $InstallRoot 'wow64\d3d11\amdgpu_wddm_d3d11.dll'))) { $problems += "AppRouter GpuUmdPathWow is '$gpu'" }
+    }
     foreach ($f in $Files) {
         $m = Get-PeMachine $f
         if ($null -eq $m) { $problems += "$f missing or not an image" } elseif ($m -ne 0x14C) { $problems += ('{0} is not x86 (machine 0x{1:X})' -f $f, $m) }

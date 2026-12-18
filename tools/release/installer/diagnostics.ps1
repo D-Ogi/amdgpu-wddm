@@ -23,8 +23,8 @@
 #      StopDevice gives the driver no code for why Windows stopped the device;
 #   3. the GPU device: problem code with its name, status, driver version, INF, service;
 #   4. the event logs of THIS boot from Display, Microsoft-Windows-Kernel-PnP and the Service Control Manager in the
-#      System log and from Microsoft-Windows-DxgKrnl in its own two channels: errors and warnings, and DxgKrnl's
-#      information entries as well, bounded in count;
+#      System log, from Microsoft-Windows-DxgKrnl in its own two channels (errors, warnings, and information entries),
+#      and from Microsoft-Windows-CodeIntegrity/Operational (errors and warnings), bounded in count;
 #   5. the setupapi.dev.log sections whose header names the GPU's hardware id, the newest ones, bounded;
 #   6. the files of the service shared Logs directory, newest first, bounded.
 #

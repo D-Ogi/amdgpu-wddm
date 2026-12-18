@@ -49,20 +49,27 @@ namespace AmdgpuWddm {
 
 # Pure helpers for Windows 32-bit PnP driver rank (0xSSFFMMMM, lower numeric value wins) and OS-resolved
 # metadata of competing non-inbox OEM display drivers (oem<N>.inf). No third-party INF text is parsed.
-function Get-InfFeatureScore([string]$InfText) {
+function Get-InfFeatureScore([string]$InfText, [string]$InstallSection = '') {
+    $section = ''
+    $wantBase = if ($InstallSection) { ($InstallSection -split '\.', 2)[0] } else { '' }
     foreach ($line in ($InfText -split "`r?`n")) {
         $clean = ($line -replace ';.*$', '').Trim()
-        if ($clean -match '^FeatureScore\s*=\s*(?:0x)?([0-9A-Fa-f]{1,2})\s*$') {
+        if ($clean -match '^\[([^\]]+)\]$') { $section = $Matches[1].Trim(); continue }
+        if ($wantBase) {
+            $secBase = ($section -split '\.', 2)[0]
+            if ($section -ine $InstallSection -and $secBase -ine $wantBase) { continue }
+        }
+        if ($clean -match '^FeatureScore\s*=\s*(?:0x)?0*([0-9A-Fa-f]{1,2})\s*$') {
             return [uint32][Convert]::ToUInt32($Matches[1], 16)
         }
     }
     return [uint32]0xFF
 }
 
-function Get-InfHardwareIds([string]$InfText) {
+function Get-InfModelEntries([string]$InfText) {
     $section = ''
     $modelPrefixes = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
-    $ids = New-Object System.Collections.ArrayList
+    $entries = New-Object System.Collections.ArrayList
     foreach ($line in ($InfText -split "`r?`n")) {
         $clean = ($line -replace ';.*$', '').Trim()
         if ($clean -match '^\[([^\]]+)\]$') { $section = $Matches[1].Trim(); continue }
@@ -75,12 +82,23 @@ function Get-InfHardwareIds([string]$InfText) {
         $clean = ($line -replace ';.*$', '').Trim()
         if ($clean -match '^\[([^\]]+)\]$') { $section = $Matches[1].Trim(); continue }
         $baseSection = ($section -split '\.', 2)[0]
-        if ($modelPrefixes.Contains($baseSection) -and $clean -match '^[^=]+=\s*[^,]+,\s*(.+)$') {
-            foreach ($part in ($Matches[1] -split ',')) {
-                $tok = $part.Trim()
-                if ($tok) { [void]$ids.Add($tok) }
+        if ($modelPrefixes.Contains($baseSection) -and $clean -match '^[^=]+=\s*([^,\s]+)\s*,\s*(.+)$') {
+            $installSec = $Matches[1].Trim()
+            $parts = @($Matches[2] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            if ($parts.Count -ge 1) {
+                $compat = if ($parts.Count -gt 1) { @($parts[1..($parts.Count - 1)]) } else { @() }
+                [void]$entries.Add([pscustomobject]@{ section = $installSec; hw_id = $parts[0]; compat_ids = $compat })
             }
         }
+    }
+    return @($entries)
+}
+
+function Get-InfHardwareIds([string]$InfText) {
+    $ids = New-Object System.Collections.ArrayList
+    foreach ($entry in @(Get-InfModelEntries $InfText)) {
+        [void]$ids.Add($entry.hw_id)
+        foreach ($cid in @($entry.compat_ids)) { [void]$ids.Add($cid) }
     }
     return @($ids)
 }
@@ -90,44 +108,65 @@ function Get-ExpectedStagedDriverRank {
         [Parameter(Mandatory)][string]$StagedInfText,
         [AllowNull()][string[]]$DeviceHardwareIds,
         [AllowNull()][string[]]$DeviceCompatibleIds,
-        # Authenticode-signed TrustedPublisher package (installer imports Root + TrustedPublisher before staging).
-        [uint32]$SignerScore = 0x0F
+        # Top byte SS of DEVPKEY_Device_DriverRank (0xSSFFMMMM). In Windows 7/10/11, SS = 0x00 for all trusted
+        # signatures (WHQL, Inbox, and Authenticode signed by a TrustedPublisher, which the installer imports into
+        # LocalMachine\Root and TrustedPublisher before staging). This is distinct from SetupAPI's separate 32-bit
+        # SIGNERSCORE_AUTHENTICODE constant (0x0F000000).
+        [uint32]$SignatureScore = 0x00
     )
-    $feature = Get-InfFeatureScore $StagedInfText
-    $infIds = @(Get-InfHardwareIds $StagedInfText)
-    if (-not $infIds.Count) { return $null }
-    $bestMatch = $null
+    $entries = @(Get-InfModelEntries $StagedInfText)
+    if (-not $entries.Count) { return $null }
     $hwList = @($DeviceHardwareIds | Where-Object { $_ })
-    for ($i = 0; $i -lt $hwList.Count; $i++) {
-        $devId = [string]$hwList[$i]
-        if (@($infIds | Where-Object { $_ -ieq $devId }).Count) {
-            $bestMatch = [uint32]$i
-            break
+    $compatList = @($DeviceCompatibleIds | Where-Object { $_ })
+    $bestRank = $null
+    foreach ($entry in $entries) {
+        $matchScore = $null
+        for ($i = 0; $i -lt $hwList.Count; $i++) {
+            if ([string]$hwList[$i] -ieq $entry.hw_id) { $matchScore = [uint32]$i; break }
         }
-    }
-    if ($null -eq $bestMatch) {
-        $compatList = @($DeviceCompatibleIds | Where-Object { $_ })
-        for ($j = 0; $j -lt $compatList.Count; $j++) {
-            $devId = [string]$compatList[$j]
-            if (@($infIds | Where-Object { $_ -ieq $devId }).Count) {
-                $bestMatch = [uint32](0x2000 + $j)
-                break
+        if ($null -eq $matchScore -and $entry.compat_ids.Count) {
+            for ($i = 0; $i -lt $hwList.Count; $i++) {
+                $devId = [string]$hwList[$i]
+                if (@($entry.compat_ids | Where-Object { $_ -ieq $devId }).Count) {
+                    $matchScore = [uint32](0x1000 + $i)
+                    break
+                }
             }
         }
+        if ($null -eq $matchScore) {
+            for ($j = 0; $j -lt $compatList.Count; $j++) {
+                if ([string]$compatList[$j] -ieq $entry.hw_id) { $matchScore = [uint32](0x2000 + $j); break }
+            }
+        }
+        if ($null -eq $matchScore -and $entry.compat_ids.Count) {
+            for ($j = 0; $j -lt $compatList.Count; $j++) {
+                $devId = [string]$compatList[$j]
+                if (@($entry.compat_ids | Where-Object { $_ -ieq $devId }).Count) {
+                    $matchScore = [uint32](0x3000 + $j)
+                    break
+                }
+            }
+        }
+        if ($null -eq $matchScore) { continue }
+        $feature = Get-InfFeatureScore $StagedInfText $entry.section
+        $rank = [uint32]((([uint32]($SignatureScore -band 0xFF)) * [uint32]0x1000000) +
+                         (([uint32]($feature -band 0xFF)) * [uint32]0x10000) +
+                         [uint32]($matchScore -band 0xFFFF))
+        if ($null -eq $bestRank -or $rank -lt $bestRank) { $bestRank = $rank }
     }
-    if ($null -eq $bestMatch) { return $null }
-    return [uint32]((([uint32]($SignerScore -band 0xFF)) * [uint32]0x1000000) +
-                    (([uint32]($feature -band 0xFF)) * [uint32]0x10000) +
-                    [uint32]($bestMatch -band 0xFFFF))
+    return $bestRank
 }
 
 function ConvertTo-UInt32Rank($Value) {
     if ($null -eq $Value) { return $null }
     if ($Value -is [uint32]) { return [uint32]$Value }
     if ($Value -is [int32]) { return [BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$Value), 0) }
-    if ($Value -is [int64] -or $Value -is [uint64]) {
-        $n = [int64]$Value
-        if ($n -ge 0 -and $n -le 4294967295L) { return [uint32]$n }
+    if ($Value -is [int64]) {
+        if ($Value -ge 0L -and $Value -le 4294967295L) { return [uint32]$Value }
+        return $null
+    }
+    if ($Value -is [uint64]) {
+        if ($Value -le [uint64]4294967295) { return [uint32]$Value }
         return $null
     }
     $s = ([string]$Value).Trim()
@@ -193,7 +232,16 @@ function Get-DriverSetRankDecision {
     if (-not $Bound -or -not $Bound.ours) {
         $boundInf = [string](Get-BoundProp $Bound 'inf')
         $boundSvc = [string](Get-BoundProp $Bound 'service')
-        if (-not $Bound -or ($boundInf -notmatch '\Aoem[0-9]+\.inf\z')) {
+        $boundProvider = ([string](Get-BoundProp $Bound 'driver_provider')).Trim()
+        $providerNote = if ($boundProvider) { ", provider '$boundProvider'" } else { '' }
+        if (-not $Bound) {
+            return Out $true 'ok' "the GPU uses no driver service, not a non-inbox OEM package: this package (DriverVer $($staged.date),$($staged.quad)) becomes its driver at the restart"
+        }
+        if ($boundInf -notmatch '\Aoem[0-9]+\.inf\z') {
+            # Fail closed if a competing non-inbox service is bound but its published INF name could not be read.
+            if (-not $boundInf -and $boundSvc -and ($boundSvc -notin @('BasicDisplay', 'vgapnp'))) {
+                return Out $false 'third-party-unreadable' ("the GPU uses third-party display service '$boundSvc'$providerNote, but its published INF name could not be read, so it is not known whether Windows moves the GPU to this package at the restart. Remove the competing driver via Device Manager > Uninstall device with `"Attempt to remove the driver for this device`", restart the PC, and run setup again.")
+            }
             return Out $true 'ok' "the GPU uses $(if ($boundSvc) { "the service '$boundSvc'" } else { 'no driver service' }), not a non-inbox OEM package: this package (DriverVer $($staged.date),$($staged.quad)) becomes its driver at the restart"
         }
         $svcLabel = if ($boundSvc) { $boundSvc } else { 'unknown service' }
@@ -205,25 +253,25 @@ function Get-DriverSetRankDecision {
         $compatIds = @(Get-BoundProp $Bound 'compatible_ids')
         $stagedRank = Get-ExpectedStagedDriverRank -StagedInfText $StagedInfText -DeviceHardwareIds $hwIds -DeviceCompatibleIds $compatIds
         if ($null -eq $boundRank -or $null -eq $stagedRank -or $null -eq $boundDate -or $null -eq $boundVer) {
-            return Out $false 'third-party-unreadable' ("the GPU uses third-party OEM driver '$svcLabel' ($boundInf), but its Windows PnP DriverRank, date, version, or device IDs could not be read, so it is not known whether Windows moves the GPU to this package at the restart. $thirdPartyRemedy")
+            return Out $false 'third-party-unreadable' ("the GPU uses third-party OEM driver '$svcLabel' ($boundInf$providerNote), but its Windows PnP DriverRank, date, version, or device IDs could not be read, so it is not known whether Windows moves the GPU to this package at the restart. $thirdPartyRemedy")
         }
         $boundDateStr = $boundDate.ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
         $boundVerStr = $boundVer.ToString()
         $boundRankHex = '0x{0:X8}' -f $boundRank
         $stagedRankHex = '0x{0:X8}' -f $stagedRank
         if ($boundRank -lt $stagedRank) {
-            return Out $false 'third-party-blocks' ("the GPU uses third-party OEM driver '$svcLabel' ($boundInf, DriverRank $boundRankHex, DriverVer $boundDateStr,$boundVerStr), which outranks this package (expected DriverRank $stagedRankHex, DriverVer $($staged.date),$($staged.quad)). Windows would keep the existing driver at the restart. $thirdPartyRemedy")
+            return Out $false 'third-party-blocks' ("the GPU uses third-party OEM driver '$svcLabel' ($boundInf$providerNote, DriverRank $boundRankHex, DriverVer $boundDateStr,$boundVerStr), which outranks this package (expected DriverRank $stagedRankHex, DriverVer $($staged.date),$($staged.quad)). Windows would keep the existing driver at the restart. $thirdPartyRemedy")
         }
         if ($boundRank -gt $stagedRank) {
-            return Out $true 'ok' ("this package (expected DriverRank $stagedRankHex, DriverVer $($staged.date),$($staged.quad)) outranks the bound third-party OEM driver '$svcLabel' ($boundInf, DriverRank $boundRankHex, DriverVer $boundDateStr,$boundVerStr): Windows moves the GPU to this package at the restart")
+            return Out $true 'ok' ("this package (expected DriverRank $stagedRankHex, DriverVer $($staged.date),$($staged.quad)) outranks the bound third-party OEM driver '$svcLabel' ($boundInf$providerNote, DriverRank $boundRankHex, DriverVer $boundDateStr,$boundVerStr): Windows moves the GPU to this package at the restart")
         }
         $sd = ConvertTo-DriverDate $staged.date
         $sq = ConvertTo-DriverQuad $staged.quad
         $above = ($sd -gt $boundDate) -or ($sd -eq $boundDate -and $sq -gt $boundVer)
         if ($above) {
-            return Out $true 'ok' ("this package (DriverRank $stagedRankHex, DriverVer $($staged.date),$($staged.quad)) ranks above the bound third-party OEM driver '$svcLabel' ($boundInf, DriverVer $boundDateStr,$boundVerStr): Windows moves the GPU to this package at the restart")
+            return Out $true 'ok' ("this package (DriverRank $stagedRankHex, DriverVer $($staged.date),$($staged.quad)) ranks above the bound third-party OEM driver '$svcLabel' ($boundInf$providerNote, DriverVer $boundDateStr,$boundVerStr): Windows moves the GPU to this package at the restart")
         }
-        return Out $false 'third-party-blocks' ("the GPU uses third-party OEM driver '$svcLabel' ($boundInf, DriverRank $boundRankHex, DriverVer $boundDateStr,$boundVerStr), and this package (DriverVer $($staged.date),$($staged.quad)) does not rank above it. Windows would keep the existing driver at the restart. $thirdPartyRemedy")
+        return Out $false 'third-party-blocks' ("the GPU uses third-party OEM driver '$svcLabel' ($boundInf$providerNote, DriverRank $boundRankHex, DriverVer $boundDateStr,$boundVerStr), and this package (DriverVer $($staged.date),$($staged.quad)) does not rank above it. Windows would keep the existing driver at the restart. $thirdPartyRemedy")
     }
     $remedy = 'Uninstall the driver (uninstall.cmd), restart, and install this package again.'
     if (-not $Bound.inf -or -not $Bound.inf_sha256 -or $null -eq $Bound.inf_text) {
