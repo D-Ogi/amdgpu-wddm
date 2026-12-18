@@ -386,7 +386,7 @@ apply.failed.body|mt|f7d37c9d|La actualización se detuvo antes de terminar, y s
 plan.change.efi-cks|mt|cc2c364f|Nagi EFI se inicia antes de Windows para activar TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU. El modo de prueba de Windows permanece desactivado.
 efi.disk|mt|4ae850c9|Disco del sistema de destino para Nagi EFI
 result.restart-efi-cks.title|mt|89bbdc47|Reinicia Windows para activar Nagi EFI
-result.restart-efi-cks.body|mt|2dc5e00b|Nagi EFI activa TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU en el próximo inicio para que Windows cargue el controlador firmado sin el modo de prueba. Después de iniciar sesión de nuevo, la instalación continúa sola.
+result.restart-efi-cks.body|mt|5a195be8|Nagi EFI activa TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU en el próximo inicio para que Windows cargue el controlador firmado sin el modo de prueba. En una instalación existente de Windows, Custom Kernel Signers solo surte efecto tras "Restablecer este equipo" o una instalación limpia desde Nagi Windows 11 USB; de lo contrario, desactive Nagi EFI para usar el modo de prueba de Windows. Después de iniciar sesión de nuevo, la instalación continúa sola.
 result.restart-efi-revert.title|mt|da700fc0|Reinicia Windows para cambiar al modo de prueba
 result.restart-efi-revert.body|mt|b120237c|Se ha eliminado Nagi EFI para que la instalación use el modo de prueba de Windows en su lugar. Reinicia una vez para salir de Secure Boot; después de iniciar sesión de nuevo, la instalación continúa sola.
 result.efi-stage-failed.title|mt|a27982ab|No se pudo configurar Nagi EFI

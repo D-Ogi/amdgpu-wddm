@@ -1260,6 +1260,15 @@ static partial class UnitTests
             == "      sid: <sid>", "a security identifier goes");
         Check(r.Apply("      <Computer>SOMEBODY-ELSE-PC</Computer>")
             == "      <Computer><computer></Computer>", "the computer of an event entry goes");
+        // Generic hardware/product hostnames such as "BC-250" must not corrupt product tokens in diagnostics,
+        // while structured hostname fields (XML, UNC paths, labeled Host/Computer fields) are still redacted.
+        var generic = new Redactor("tester", "BC-250", @"C:\Users\tester");
+        Check(generic.Apply("found (ASRock BC-250), BC-250 EFI Stage, BC-250 GPU")
+            == "found (ASRock BC-250), BC-250 EFI Stage, BC-250 GPU",
+            "generic BC-250 hostname preserves technical product tokens");
+        Check(generic.Apply(@"\\BC-250\share <Computer>BC-250</Computer> {""host"":""BC-250""} ComputerName: BC-250")
+            == @"\\<computer>\share <Computer><computer></Computer> {""host"":""<computer>""} ComputerName: <computer>",
+            "generic BC-250 hostname still redacts UNC, XML and labeled host fields");
     }
 
     static void SupportFileTests()

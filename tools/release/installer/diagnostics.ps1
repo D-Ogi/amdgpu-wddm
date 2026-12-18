@@ -49,11 +49,12 @@ $script:DiagnosticsBudgetSeconds = 20
 # bc250kmd provider row could only ever answer "there is no such provider on this computer".
 # Host fixtures inject provider metadata and events; they never read host logs.
 $script:DiagnosticsEventSources = @(
-    [ordered]@{ log = 'System';                                levels = @(1, 2, 3);    provider = 'Display' }
-    [ordered]@{ log = 'Microsoft-Windows-DxgKrnl-Admin';        levels = @(1, 2, 3, 4); provider = 'Microsoft-Windows-DxgKrnl' }
-    [ordered]@{ log = 'Microsoft-Windows-DxgKrnl-Operational';  levels = @(1, 2, 3, 4); provider = 'Microsoft-Windows-DxgKrnl' }
-    [ordered]@{ log = 'System';                                levels = @(1, 2, 3);    provider = 'Microsoft-Windows-Kernel-PnP' }
-    [ordered]@{ log = 'System';                                levels = @(1, 2, 3);    provider = 'Service Control Manager' }
+    [ordered]@{ log = 'System';                                    levels = @(1, 2, 3);    provider = 'Display' }
+    [ordered]@{ log = 'Microsoft-Windows-DxgKrnl-Admin';            levels = @(1, 2, 3, 4); provider = 'Microsoft-Windows-DxgKrnl' }
+    [ordered]@{ log = 'Microsoft-Windows-DxgKrnl-Operational';      levels = @(1, 2, 3, 4); provider = 'Microsoft-Windows-DxgKrnl' }
+    [ordered]@{ log = 'System';                                    levels = @(1, 2, 3);    provider = 'Microsoft-Windows-Kernel-PnP' }
+    [ordered]@{ log = 'System';                                    levels = @(1, 2, 3);    provider = 'Service Control Manager' }
+    [ordered]@{ log = 'Microsoft-Windows-CodeIntegrity/Operational'; levels = @(1, 2, 3);  provider = 'Microsoft-Windows-CodeIntegrity' }
 )
 $script:DiagnosticsMaxEventsPerProvider = 60
 $script:DiagnosticsMaxSetupApiSections = 5

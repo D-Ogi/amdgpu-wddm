@@ -385,7 +385,7 @@ apply.failed.body|mt|f7d37c9d|更新は完了する前に停止しました。�
 plan.change.efi-cks|mt|cc2c364f|Nagi EFI は Windows の前に起動し、TPM 2.0、セキュア ブート、IOMMU、および全 CPU コアを有効にします。Windows のテスト モードはオフのままです。
 efi.disk|mt|4ae850c9|Nagi EFI の対象システム ディスク
 result.restart-efi-cks.title|mt|89bbdc47|Nagi EFI を有効にするため Windows を再起動してください
-result.restart-efi-cks.body|mt|2dc5e00b|次回の起動時に Nagi EFI が TPM 2.0、セキュア ブート、IOMMU、全 CPU コアを有効にし、テスト モードなしで署名済みドライバーを読み込めるようにします。サインイン後、セットアップは自動的に続行されます。
+result.restart-efi-cks.body|mt|5a195be8|次回の起動時に Nagi EFI が TPM 2.0、セキュア ブート、IOMMU、全 CPU コアを有効にし、テスト モードなしで署名済みドライバーを読み込めるようにします。既存の Windows 環境では、Custom Kernel Signers は「この PC を初期状態に戻す」または Nagi Windows 11 USB からのクリーン インストール後にのみ有効になります。それ以外の場合は Nagi EFI をオフにして Windows テスト モードを使用してください。サインイン後、セットアップは自動的に続行されます。
 result.restart-efi-revert.title|mt|da700fc0|テスト モードに切り替えるため Windows を再起動してください
 result.restart-efi-revert.body|mt|b120237c|Windows のテスト モードを代わりに使用するため、Nagi EFI を削除しました。セキュア ブートを終了するため一度再起動してください。サインイン後、セットアップは自動的に続行されます。
 result.efi-stage-failed.title|mt|a27982ab|Nagi EFI を設定できませんでした

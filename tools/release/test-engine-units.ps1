@@ -775,12 +775,14 @@ $r = ConvertFrom-CiPolicyList -Text ("CiTool output`r`n{`r`n  `"Policies`": [" +
 Check (($null -eq $r.error) -and (@($r.policies).Count -eq 1)) 'CiTool list after another line and across lines: read (the parser of the Smart App Control refresh)'
 $r = ConvertFrom-CiPolicyList -Text 'not json' -ExitCode 0
 Check (($null -eq $r.policies) -and ($r.error -match 'not JSON')) "CiTool text that is not JSON: $($r.error)"
-# The start state on that route: problem code 52 (CM_PROB_UNSIGNED_DRIVER) names the policy, not test signing.
+# The start state on that route: problem code 52 (CM_PROB_UNSIGNED_DRIVER) names the policy and existing-Windows reset requirement, not test signing.
 $s52 = Get-VerifyStartState -ProblemCode 52 -Status 'Error' -KernelTrust 'custom-kernel-signers'
-Check ((-not $s52.started) -and ($s52.reason -match 'problem code 52') -and ($s52.reason -match 'does not name the driver certificate')) "code 52 on the custom kernel signers route: $($s52.reason)"
+Check ((-not $s52.started) -and ($s52.reason -match 'problem code 52') -and ($s52.reason -match 'does not name the driver certificate') -and ($s52.reason -match 'Reset this PC') -and ($s52.reason -match 'Test Mode')) "code 52 on the custom kernel signers route: $($s52.reason)"
 $s52t = Get-VerifyStartState -ProblemCode 52 -Status 'Error' -KernelTrust 'testsigning'
 Check ((-not $s52t.started) -and ($s52t.reason -notmatch 'Code Integrity policy')) "negative control, code 52 on the test signing route: no policy text ($($s52t.reason))"
 $installText = [IO.File]::ReadAllText((Join-Path $Installer 'install.ps1'))
+Check ($installText -match 'Invoke-Verify -PreSettings') 'install.ps1: driver-not-started pre-settings verify passes -PreSettings'
+Check ($installText -notmatch "function Invoke-Verify \{\r?\n\s+Write-Step 'Verify'") 'install.ps1: Invoke-Verify does not print a duplicate Verify stage header after Enter-Stage'
 Check ($installText -match '\$script:KernelTrust = Read-KernelTrustRoute -SecureBoot \$sb') 'install.ps1: the preflight reads the route from the Secure Boot state it read'
 Check ($installText -match "'secureboot\.kernel-signers'") 'install.ps1: Secure Boot on with a policy is its own check id'
 Check ($installText -match "'testsigning\.not-needed'") 'install.ps1: the test signing line says that test mode is not needed on that route'

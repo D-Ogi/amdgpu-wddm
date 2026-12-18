@@ -1109,7 +1109,7 @@ function Get-VerifyStartState {
         $reason = "the device reports problem code $ProblemCode"
         if ($Status -and $Status -ne 'OK') { $reason = "$reason and Windows reports it as $Status" }
         if ($ProblemCode -eq 52 -and $KernelTrust -eq 'custom-kernel-signers') {
-            $reason = "${reason}: Windows did not accept the driver signature, so the active Code Integrity policy does not name the driver certificate as a kernel signer (sign a policy that does, put it on the ESP, then reset Windows)"
+            $reason = "${reason}: Windows did not accept the driver signature under Custom Kernel Signers. On an existing Windows installation where Nagi EFI was added without resetting Windows, Custom Kernel Signers does not take effect until 'Reset this PC' (Keep my files) or a fresh install from a Nagi Windows 11 USB (otherwise switch to Windows Test Mode by uninstalling Nagi EFI and turning off Secure Boot); if Windows was already reset or cleanly installed, the active Code Integrity policy does not name the driver certificate as a kernel signer"
         }
     }
     return [pscustomobject]@{ started = $started; reason = $reason }

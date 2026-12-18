@@ -13,6 +13,23 @@ namespace AmdgpuWddmControl
 
         const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Multiline;
 
+        // Hostnames that collide with common hardware, driver, or Windows tokens in diagnostic logs.
+        // Structured hostname positions (UNC paths, <Computer> XML, labeled Computer/Host fields) are still redacted;
+        // only blanket free-text replacement is skipped so tokens like "ASRock BC-250" or "BC-250 EFI Stage" survive.
+        static readonly HashSet<string> GenericHostTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "BC-250", "BC250", "NAGI", "AMDGPU", "AMD", "GPU", "CPU", "EFI", "TPM", "WDDM",
+            "D3D12", "D3D11", "VULKAN", "WINDOWS", "DESKTOP", "PC", "DISPLAY", "DRIVER",
+            "SYSTEM", "KERNEL", "LOCAL", "HOST", "ADMIN", "USER", "TEST", "SETUP", "LOG", "ERROR", "OK"
+        };
+
+        static bool IsGenericHostName(string computerName)
+        {
+            if (string.IsNullOrEmpty(computerName)) return true;
+            var trimmed = computerName.Trim();
+            return trimmed.Length < 3 || GenericHostTokens.Contains(trimmed);
+        }
+
         public Redactor(string userName, string computerName, string userProfile)
         {
             // Longest first: the profile path contains the user name.
@@ -24,7 +41,13 @@ namespace AmdgpuWddmControl
                 Rule(@"(?<![A-Za-z0-9])" + Regex.Escape(userName) + @"(?![A-Za-z0-9])", "<user>");
             }
             if (!string.IsNullOrEmpty(computerName) && computerName.Length >= 2)
-                Rule(@"(?<![A-Za-z0-9])" + Regex.Escape(computerName) + @"(?![A-Za-z0-9])", "<computer>");
+            {
+                var esc = Regex.Escape(computerName);
+                Rule(@"(?<=\\\\)" + esc + @"(?=\\)", "<computer>");
+                Rule(@"(?<=\b(?:computer|machine|host)(?:\s*name)?""?\s*[:=]\s*""?)" + esc + @"(?![A-Za-z0-9_-])", "<computer>");
+                if (!IsGenericHostName(computerName))
+                    Rule(@"(?<![A-Za-z0-9])" + esc + @"(?![A-Za-z0-9])", "<computer>");
+            }
             // Lines that name a serial number or a machine id: keep the label, drop the value. The part before
             // the keyword may carry colons of its own, because almost every line of a collected log has a
             // prefix with one: a setupapi line starts "     dvi: ", an event line with an ISO timestamp, a
