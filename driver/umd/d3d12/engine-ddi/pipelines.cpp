@@ -1098,26 +1098,18 @@ HRESULT APIENTRY serialize_library(D3D12DDI_HDEVICE device, D3D12DDI_HPIPELINELI
     return admitted_create_failure(hr);
 }
 
-// D83 (H:2726-2727). engine-ddi keeps no driver comment on a pipeline and the engine exposes none, so the answer
-// is the empty string: one character, the terminator alone. The slot's contract is read off its annotations,
-// because the reference documents no behaviour for it (ref\ddi-display, PFND3D12DDI_RETRIEVE_SHADER_COMMENT_0003:
-// declaration and parameter names only). The count is _Inout_, so it arrives as the buffer's capacity in
-// characters and leaves as the characters the answer needs including the terminator; pBuffer is _Out_writes_z_,
-// so a non-null buffer is written with a terminated string and never past that capacity. Two shapes the
-// annotations do not describe are answered anyway (INFERENCE): a null buffer is the size query an _Inout_ count
-// invites, and a non-null buffer with no room for even a terminator is refused with the needed count left in
-// place. This is an HRESULT query slot and not a creation function, so E_INVALIDARG stays E_INVALIDARG.
+// D83 (H:2726-2727). engine-ddi keeps no driver comment on a pipeline and the engine exposes none, so report
+// DXGI_ERROR_NOT_FOUND with a character count of zero (BD-582). The D3D12 runtime maps DXGI_ERROR_NOT_FOUND to
+// an absent WKPDID_CommentStringW comment and keeps the device healthy; returning S_OK with an empty L"\0" string
+// feeds two zero bytes into HLK's XML parser, and returning E_INVALIDARG fails the runtime's HRESULT filter for
+// this slot (which admits only S_OK, DXGI_ERROR_NOT_FOUND, and DXGI_ERROR_MORE_DATA) and removes the device.
 HRESULT APIENTRY retrieve_shader_comment(D3D12DDI_HDEVICE device, D3D12DDI_HPIPELINESTATE h, WCHAR* buffer,
                                          SIZE_T* characters) {
-    DeviceContext* c = resolve(device);
-    if (!c || !characters) return E_INVALIDARG;
-    if (!record_of<PipelineRecord>(h.pDrvPrivate, Tag::PipelineState, c)) return E_INVALIDARG;
-    const SIZE_T capacity = *characters;
-    *characters = 1;                                                // the empty comment: the terminator alone
-    if (!buffer) return S_OK;                                       // the size query
-    if (!capacity) return E_INVALIDARG;
-    buffer[0] = L'\0';
-    return S_OK;
+    (void)device;
+    (void)h;
+    (void)buffer;
+    if (characters) *characters = 0;
+    return DXGI_ERROR_NOT_FOUND;
 }
 
 // ---- Command-list slots -----------------------------------------------------------------------------------------

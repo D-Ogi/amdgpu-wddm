@@ -345,31 +345,39 @@ int main() {
           "D117 CreateSamplerFeedbackUnorderedAccessView: implemented slot refuses zero dest with E_INVALIDARG (reported %08lx)",
           static_cast<unsigned long>(g_reported));
 
-    // D83 RetrieveShaderComment: the empty comment, which is one character, the terminator alone. Not a creation
-    // slot, so a bad handle keeps E_INVALIDARG; the clamp of the category above did not spread to it.
+    // D83 RetrieveShaderComment (BD-582): engine-ddi carries no pipeline comment and returns DXGI_ERROR_NOT_FOUND
+    // with count 0 across all paths (size query, filled buffer, zero capacity, and invalid handles), leaving the
+    // caller buffer untouched and reporting no device error so D3D12Core's HRESULT filter never removes the device.
+    g_reported = S_OK;
     engine_ddi::PipelineRecord pipeline{};
     pipeline.h = engine_ddi::RecordHeader{engine_ddi::Tag::PipelineState, 0, nullptr, &g_context};
     const D3D12DDI_HPIPELINESTATE live_pipeline{&pipeline};
     WCHAR comment[4] = {L'x', L'x', L'x', L'x'};
     SIZE_T comment_chars = 4;
     const HRESULT wrote = core.pfnRetrieveShaderComment(device, live_pipeline, comment, &comment_chars);
-    check(wrote == S_OK && comment_chars == 1 && comment[0] == L'\0' && comment[1] == L'x',
-          "D83 RetrieveShaderComment: an empty comment is one character, written as the terminator alone and no "
-          "further byte (hr %08lx, count %zu)", static_cast<unsigned long>(wrote),
-          static_cast<size_t>(comment_chars));
-    comment_chars = 0;
+    check(wrote == DXGI_ERROR_NOT_FOUND && comment_chars == 0 && comment[0] == L'x' && comment[1] == L'x' &&
+              g_reported == S_OK,
+          "D83 RetrieveShaderComment: no comment returns DXGI_ERROR_NOT_FOUND with count 0 and leaves buffer untouched "
+          "(hr %08lx, count %zu, reported %08lx)", static_cast<unsigned long>(wrote),
+          static_cast<size_t>(comment_chars), static_cast<unsigned long>(g_reported));
+    comment_chars = 4;
     const HRESULT queried = core.pfnRetrieveShaderComment(device, live_pipeline, nullptr, &comment_chars);
     const SIZE_T queried_chars = comment_chars;
     comment_chars = 0;
     const HRESULT no_room = core.pfnRetrieveShaderComment(device, live_pipeline, comment, &comment_chars);
-    check(queried == S_OK && queried_chars == 1 && no_room == E_INVALIDARG && comment_chars == 1,
-          "D83: a null buffer is the size query, and a buffer with no room for the terminator is refused with the "
-          "needed count left in place (hr %08lx and %08lx)", static_cast<unsigned long>(queried),
-          static_cast<unsigned long>(no_room));
+    check(queried == DXGI_ERROR_NOT_FOUND && queried_chars == 0 && no_room == DXGI_ERROR_NOT_FOUND &&
+              comment_chars == 0 && g_reported == S_OK,
+          "D83: null buffer and zero-capacity buffer both return DXGI_ERROR_NOT_FOUND with count 0 (hr %08lx and %08lx)",
+          static_cast<unsigned long>(queried), static_cast<unsigned long>(no_room));
     comment_chars = 4;
-    check(core.pfnRetrieveShaderComment(device, no_pipeline, comment, &comment_chars) == E_INVALIDARG &&
-              core.pfnRetrieveShaderComment(device, live_pipeline, comment, nullptr) == E_INVALIDARG,
-          "D83: a handle that is no live pipeline of this device, and a missing count, are both E_INVALIDARG");
+    check(core.pfnRetrieveShaderComment(device, no_pipeline, comment, &comment_chars) == DXGI_ERROR_NOT_FOUND &&
+              comment_chars == 0 &&
+              core.pfnRetrieveShaderComment(device, live_pipeline, comment, nullptr) == DXGI_ERROR_NOT_FOUND &&
+              core.pfnRetrieveShaderComment(D3D12DDI_HDEVICE{}, live_pipeline, comment, &comment_chars) ==
+                  DXGI_ERROR_NOT_FOUND &&
+              comment_chars == 0 && g_reported == S_OK,
+          "D83: invalid device, invalid pipeline handle, and null count all return DXGI_ERROR_NOT_FOUND without device "
+          "error (reported %08lx)", static_cast<unsigned long>(g_reported));
 
     // D76 CheckSubresourceInfo (resources.cpp): the two shapes whose memory layout is known here, and the third
     // shape, which is answered with zeros and no error code at all. An E_NOTIMPL from this slot would be the

@@ -17,6 +17,4 @@
 #
 # To look at one document: python tools/quality/doclint.py --files <path>
 28	driver/contract/README.md
-29	driver/umd/d3d12/engine-ddi/README.md
-30	driver/umd/d3d12/engine-ddi/SLOTS.md
 28	driver/umd/d3d12/engine-ddi/shader-container/README.md

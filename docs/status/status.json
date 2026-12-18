@@ -4556,9 +4556,9 @@
       {
        "name": "pfnRetrieveShaderComment",
        "function": "retrieve_shader_comment",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1110",
-       "done": true,
-       "reason": "does work",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1106",
+       "done": false,
+       "reason": "every return is a failure constant",
        "applicability": {
         "class": "applicable",
         "reason": "Part of the D3D12 API that every D3D12 device exposes at the feature level and DDI build the driver reports.",
@@ -5433,7 +5433,7 @@
       {
        "name": "pfnDispatch",
        "function": "dispatch",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1205",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1197",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5733,7 +5733,7 @@
       {
        "name": "pfnSetPipelineState",
        "function": "set_pipeline_state",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1126",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1118",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5757,7 +5757,7 @@
       {
        "name": "pfnSetComputeRootSignature",
        "function": "set_compute_root_signature",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1153",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1145",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5781,7 +5781,7 @@
       {
        "name": "pfnSetComputeRootDescriptorTable",
        "function": "set_compute_root_table",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1166",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1158",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5805,7 +5805,7 @@
       {
        "name": "pfnSetComputeRoot32BitConstant",
        "function": "set_compute_root_constant",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1173",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1165",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5829,7 +5829,7 @@
       {
        "name": "pfnSetComputeRoot32BitConstants",
        "function": "set_compute_root_constants",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1178",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1170",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5853,7 +5853,7 @@
       {
        "name": "pfnSetComputeRootConstantBufferView",
        "function": "set_compute_root_cbv",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1190",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1182",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5877,7 +5877,7 @@
       {
        "name": "pfnSetComputeRootShaderResourceView",
        "function": "set_compute_root_srv",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1195",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1187",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5901,7 +5901,7 @@
       {
        "name": "pfnSetComputeRootUnorderedAccessView",
        "function": "set_compute_root_uav",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1200",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1192",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6525,15 +6525,15 @@
     }
    ],
    "summary": {
-    "done": 193,
+    "done": 192,
     "total": 215,
     "partial": 9,
-    "percent": 89.77,
+    "percent": 89.3,
     "applicable": {
-     "done": 190,
+     "done": 189,
      "total": 200,
      "partial": 8,
-     "percent": 95.0
+     "percent": 94.5
     },
     "classes": {
      "applicable": 200,

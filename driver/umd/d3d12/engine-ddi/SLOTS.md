@@ -20,8 +20,8 @@ either is the same: create a fresh empty library. A lab trial of the runtime's r
 clamp (`pipelines.cpp`, above `create_pipeline_library`). D89 `pfnCalcSerializedLibrarySize` is a
 size query that returns a `SIZE_T` and keeps the plain fail-safe. Its implementation answers 0 and reports nothing,
 because a status out of a query is the same BD-075 signature. D91 and D114 return nothing at all, so each answers
-its output and leaves the device alone. D83 `pfnRetrieveShaderComment` has an `HRESULT` and uses it only for a
-caller's mistake.
+its output and leaves the device alone. D83 `pfnRetrieveShaderComment` returns `DXGI_ERROR_NOT_FOUND` with a
+character count of 0 because engine-ddi keeps no pipeline comment (BD-582).
 
 The phase of a slot says which milestone made it necessary, not whether it is filled. These slots at P4 carry an
 implementation today: D64, D65, D83, D85, D86, D87, D88, D89, D90, D91, D114, D117, D118, D119, L49, L51, L53, L54, L55, L57,
@@ -197,7 +197,7 @@ runs only after GPU retirement, on a DDI thread.
 | D80 | 0x280 | `pfnGetImplicitPhysicalAdapterMask` | shell | P0 |
 | D81 | 0x288 | `pfnGetPresentPrivateDriverDataSize` | shell | P0 |
 | D82 | 0x290 | `pfnQueryNodeMap` | shell | P0 |
-| D83 | 0x298 | `pfnRetrieveShaderComment` | engine-ddi, the empty comment: one terminator, no status out of a query | P4 |
+| D83 | 0x298 | `pfnRetrieveShaderComment` | engine-ddi, returns `DXGI_ERROR_NOT_FOUND` with count 0 (no driver comment) | P4 |
 | D84 | 0x2A0 | `pfnCheckResourceAllocationHandle` | engine-ddi, from the RuntimeBacked record | P0 |
 | D85 | 0x2A8 | `pfnCalcPrivatePipelineLibrarySize` | engine-ddi, the library record | P4 |
 | D86 | 0x2B0 | `pfnCreatePipelineLibrary` | engine-ddi, the engine's `ID3D12PipelineLibrary1` over `pInitialData` | P4 |
