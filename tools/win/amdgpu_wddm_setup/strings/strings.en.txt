@@ -113,6 +113,8 @@ check.existing.no-state|src|-|The driver is installed without setup's records. U
 check.driver-rank.ok|src|-|Windows can change the graphics chip to the driver in this package.
 check.driver-rank.not-above|src|-|Windows would keep the driver that is installed now, because this package does not have a newer driver version. Uninstall the driver first, restart the PC, then start setup again.
 check.driver-rank.unreadable|src|-|Setup could not read which driver the graphics chip uses now. Uninstall the driver first, restart the PC, then start setup again.
+check.driver-rank.third-party-blocks|src|-|Windows would keep the third-party graphics driver installed now because it outranks or is newer than this package. Uninstall that driver in Device Manager (and select "Attempt to remove the driver for this device"), restart the PC, then start setup again.
+check.driver-rank.third-party-unreadable|src|-|Setup could not check whether Windows can replace the third-party graphics driver installed now. Uninstall that driver in Device Manager (and select "Attempt to remove the driver for this device"), restart the PC, then start setup again.
 check.prepare.destination-inside|src|-|The folder is inside the setup files. Choose a folder elsewhere.
 check.prepare.destination-file|src|-|A file has this name. Choose a folder.
 check.prepare.destination-not-empty|src|-|The folder is not empty. Choose an empty folder or a folder prepared earlier.
@@ -387,7 +389,7 @@ apply.failed.body|src|-|The update stopped before it was finished, and the versi
 plan.change.efi-cks|src|-|Nagi EFI starts before Windows to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores. Windows test mode stays off.
 efi.disk|src|-|Target system disk for Nagi EFI
 result.restart-efi-cks.title|src|-|Restart Windows to activate Nagi EFI
-result.restart-efi-cks.body|src|-|Nagi EFI enables TPM 2.0, Secure Boot, IOMMU, and full CPU cores at the next start so Windows can load the signed driver without test mode. After you log on again, setup continues by itself.
+result.restart-efi-cks.body|src|-|Nagi EFI enables TPM 2.0, Secure Boot, IOMMU, and full CPU cores at the next start so Windows can load the signed driver without test mode. On an existing Windows installation, Custom Kernel Signers takes effect only after "Reset this PC" or a fresh install from Nagi Windows 11 USB; otherwise turn off Nagi EFI to use Windows test mode. After you log on again, setup continues by itself.
 result.restart-efi-revert.title|src|-|Restart Windows to switch to test mode
 result.restart-efi-revert.body|src|-|Nagi EFI was removed so setup can use Windows test mode instead. Restart once to leave Secure Boot; after you log on again, setup continues by itself.
 result.efi-stage-failed.title|src|-|Could not set up Nagi EFI

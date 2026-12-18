@@ -23,8 +23,8 @@
 #      StopDevice gives the driver no code for why Windows stopped the device;
 #   3. the GPU device: problem code with its name, status, driver version, INF, service;
 #   4. the event logs of THIS boot from Display, Microsoft-Windows-Kernel-PnP and the Service Control Manager in the
-#      System log and from Microsoft-Windows-DxgKrnl in its own two channels: errors and warnings, and DxgKrnl's
-#      information entries as well, bounded in count;
+#      System log, from Microsoft-Windows-DxgKrnl in its own two channels (errors, warnings, and information entries),
+#      and from Microsoft-Windows-CodeIntegrity/Operational (errors and warnings), bounded in count;
 #   5. the setupapi.dev.log sections whose header names the GPU's hardware id, the newest ones, bounded;
 #   6. the files of the service shared Logs directory, newest first, bounded.
 #
@@ -49,11 +49,12 @@ $script:DiagnosticsBudgetSeconds = 20
 # bc250kmd provider row could only ever answer "there is no such provider on this computer".
 # Host fixtures inject provider metadata and events; they never read host logs.
 $script:DiagnosticsEventSources = @(
-    [ordered]@{ log = 'System';                                levels = @(1, 2, 3);    provider = 'Display' }
-    [ordered]@{ log = 'Microsoft-Windows-DxgKrnl-Admin';        levels = @(1, 2, 3, 4); provider = 'Microsoft-Windows-DxgKrnl' }
-    [ordered]@{ log = 'Microsoft-Windows-DxgKrnl-Operational';  levels = @(1, 2, 3, 4); provider = 'Microsoft-Windows-DxgKrnl' }
-    [ordered]@{ log = 'System';                                levels = @(1, 2, 3);    provider = 'Microsoft-Windows-Kernel-PnP' }
-    [ordered]@{ log = 'System';                                levels = @(1, 2, 3);    provider = 'Service Control Manager' }
+    [ordered]@{ log = 'System';                                    levels = @(1, 2, 3);    provider = 'Display' }
+    [ordered]@{ log = 'Microsoft-Windows-DxgKrnl-Admin';            levels = @(1, 2, 3, 4); provider = 'Microsoft-Windows-DxgKrnl' }
+    [ordered]@{ log = 'Microsoft-Windows-DxgKrnl-Operational';      levels = @(1, 2, 3, 4); provider = 'Microsoft-Windows-DxgKrnl' }
+    [ordered]@{ log = 'System';                                    levels = @(1, 2, 3);    provider = 'Microsoft-Windows-Kernel-PnP' }
+    [ordered]@{ log = 'System';                                    levels = @(1, 2, 3);    provider = 'Service Control Manager' }
+    [ordered]@{ log = 'Microsoft-Windows-CodeIntegrity/Operational'; levels = @(1, 2, 3);  provider = 'Microsoft-Windows-CodeIntegrity' }
 )
 $script:DiagnosticsMaxEventsPerProvider = 60
 $script:DiagnosticsMaxSetupApiSections = 5

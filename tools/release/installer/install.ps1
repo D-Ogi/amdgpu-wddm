@@ -340,6 +340,8 @@ function Invoke-Preflight {
     if ($rank) {
         if ($rank.ok) { Add-Check 'driver package rank' 'ok' $rank.detail 'driver-rank.ok' }
         elseif ($rank.id -eq 'not-above') { Add-Check 'driver package rank' 'fail' $rank.detail 'driver-rank.not-above' }
+        elseif ($rank.id -eq 'third-party-blocks') { Add-Check 'driver package rank' 'fail' $rank.detail 'driver-rank.third-party-blocks' }
+        elseif ($rank.id -eq 'third-party-unreadable') { Add-Check 'driver package rank' 'fail' $rank.detail 'driver-rank.third-party-unreadable' }
         else { Add-Check 'driver package rank' 'fail' $rank.detail 'driver-rank.unreadable' }
     }
 
@@ -665,7 +667,8 @@ function Invoke-VerifyDiagnostics {
 # ---- phase 3: verify -------------------------------------------------------------------------------------------
 $script:VerifyComplete = $false
 function Invoke-Verify {
-    Write-Step 'Verify'
+    param([switch]$PreSettings)
+    if ($script:VerifyAttempt -gt 1) { Write-Step "Verify (attempt $($script:VerifyAttempt))" }
     $results = New-Object System.Collections.ArrayList
     function Add-Result([string]$Name, [bool]$Ok, [string]$Detail) {
         [void]$results.Add([pscustomobject]@{ check = $Name; pass = $Ok; detail = $Detail })
@@ -996,11 +999,17 @@ function Invoke-Verify {
             $verifiedGraphicsRoot = Get-DriverPackageRoot -ClassKey $gpuSwKey
             if (-not $verifiedGraphicsRoot) { throw 'bound adapter has no DriverStore UMD package identity' }
             $packageProblems = @(Test-DriverPackageRegistration -Manifest $script:Manifest -ClassKey $gpuSwKey -Root $verifiedGraphicsRoot)
-            foreach ($adlPath in @(Get-AdlSearchPaths -Package $script:Manifest.driver_package -Root $verifiedGraphicsRoot)) {
-                if (-not (Test-PathEntry (Get-MachinePath).value $adlPath)) { $packageProblems += 'ADL directory missing from machine PATH' }
+            if (-not $PreSettings) {
+                $machinePath = (Get-MachinePath).value
+                $missingAdl = @(Get-AdlSearchPaths -Package $script:Manifest.driver_package -Root $verifiedGraphicsRoot |
+                    Where-Object { -not (Test-PathEntry $machinePath $_) })
+                if ($missingAdl.Count) {
+                    $packageProblems += ('ADL directory missing from machine PATH (' + ($missingAdl -join ', ') + ')')
+                }
+                $packageProblems += @(Get-LegacyUmdValues -InstallRoot $InstallRoot | ForEach-Object { "legacy UMD override or duplicate ICD: $($_.name)" })
             }
-            $packageProblems += @(Get-LegacyUmdValues -InstallRoot $InstallRoot | ForEach-Object { "legacy UMD override or duplicate ICD: $($_.name)" })
-            Add-Result 'DriverStore UMD set' ($packageProblems.Count -eq 0) $(if ($packageProblems.Count) { $packageProblems -join '; ' } else { 'INF registration and every installed member match the package manifest' })
+            $umdOkText = if ($PreSettings) { 'INF registration and every installed member match the package manifest (ADL machine PATH and legacy UMD cleanup skipped before settings stage)' } else { 'INF registration and every installed member match the package manifest' }
+            Add-Result 'DriverStore UMD set' ($packageProblems.Count -eq 0) $(if ($packageProblems.Count) { $packageProblems -join '; ' } else { $umdOkText })
         } catch { Add-Result 'DriverStore UMD set' $false $_.Exception.Message; $verifiedGraphicsRoot = $InstallRoot }
     }
     if (-not $gpuSwKey) { Add-Result 'D3D registration' $false 'no software key for the GPU' }
@@ -1012,7 +1021,7 @@ function Invoke-Verify {
     # only: no 32-bit device is created here.
     if (-not $gpuSwKey) { Add-Result '32-bit D3D/Vulkan' $false 'no software key for the GPU' }
     else {
-        $wow = @(Test-WowRegistration -InstallRoot $InstallRoot -ClassKey $gpuSwKey)
+        $wow = @(Test-WowRegistration -InstallRoot $InstallRoot -ClassKey $gpuSwKey -SkipLegacyOverrides:$PreSettings)
         Add-Result '32-bit D3D/Vulkan' ($wow.Count -eq 0) $(if ($wow.Count) { $wow -join '; ' } else { 'UserModeDriverNameWow (D3D9: <> for D3D9On12; D3D10/11 router; D3D12), VulkanDriverNameWow, WOW6432Node Khronos entry, router Wow paths; x86 images in place' })
     }
 
@@ -1048,7 +1057,9 @@ function Invoke-Verify {
     try {
         $mftSwitch = Get-MftReleaseSwitch -Manifest $script:Manifest -PackageRoot $null
         $mftInstalled = Join-Path $verifiedGraphicsRoot $mftSwitch.install_path
-        if (-not $mftSwitch.register) {
+        if ($PreSettings) {
+            Add-Info 'H.264 encoder' 'skipped: installation stopped before the settings stage because the driver did not start'
+        } elseif (-not $mftSwitch.register) {
             Add-Info 'H.264 encoder' "not registered by this release; keys of ours on this computer: $(@(Get-MftRegistrationKeysPresent -ClassesKey $script:ClassesKey).Count)"
         } elseif ($script:DryRunMode) {
             Add-Info 'H.264 encoder' "registered by this release: $($mftSwitch.clsid), $mftInstalled"
@@ -1067,11 +1078,15 @@ function Invoke-Verify {
         }
     } catch { Add-Info 'H.264 encoder' "not checked: $($_.Exception.Message)" }
     if ($state -and (($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) -or ($state.PSObject.Properties['tpm_servicer'] -and $state.tpm_servicer))) {
-        try {
-            $tpmFinding = Get-TpmServicerVerifyFinding
-            if ($tpmFinding.status -eq 'warn') { Add-Warning 'TPM servicer' $tpmFinding.detail }
-            else { Add-Info 'TPM servicer' $tpmFinding.detail }
-        } catch { Add-Info 'TPM servicer' "not checked: $($_.Exception.Message)" }
+        if ($PreSettings) {
+            Add-Info 'TPM servicer' 'skipped: installation stopped before the settings/finish stages because the driver did not start'
+        } else {
+            try {
+                $tpmFinding = Get-TpmServicerVerifyFinding
+                if ($tpmFinding.status -eq 'warn') { Add-Warning 'TPM servicer' $tpmFinding.detail }
+                else { Add-Info 'TPM servicer' $tpmFinding.detail }
+            } catch { Add-Info 'TPM servicer' "not checked: $($_.Exception.Message)" }
+        }
     }
     $script:VerifyComplete = $true
     return $results
@@ -1678,6 +1693,7 @@ if ($state.phase -eq 'new') {
             # directly into Secure Boot + CKS with Windows test signing OFF.
             Write-Host ''
             Write-Host '   Setting up Nagi EFI with TPM 2.0, Secure Boot, IOMMU and Custom Kernel Signers (no Windows Test Mode).' -ForegroundColor White
+            Write-Host '   Note: on an existing Windows installation, Custom Kernel Signers requires "Reset this PC" or a fresh Nagi USB install before Windows trusts the driver without Test Mode.' -ForegroundColor Yellow
             $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } else { 'enforce' }
             $resolvedSbWindows = Resolve-EfiSbWindowsValue -ExplicitSbWindows $EfiSbWindows -EfiEnableBoot $true `
                 -HasFullSbKit $true -SecureBoot ([string]$script:SecureBoot) -State $state -EspRoot $script:EfiStageProbeEspRoot
@@ -2216,7 +2232,7 @@ if (-not $script:DryRunMode) {
             $script:VerifyProvisional = $false
             $script:VerifyComplete = $false
             Enter-Stage 'verify' 'Verify'
-            $vr = Invoke-Verify
+            $vr = Invoke-Verify -PreSettings
             $vbad = @($vr | Where-Object { -not $_.pass })
             Write-Host ''
             Write-Host "The GPU driver did not start after the restart: $($txOutcome.reason)" -ForegroundColor Red

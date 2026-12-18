@@ -426,9 +426,12 @@ try {
         $sp = [string]$s.provider
         $sl = [string]$s.log
         Check ([bool]$sl) "$sp names the log it is read from"
-        $links = if($sp -eq 'Microsoft-Windows-DxgKrnl'){@('Microsoft-Windows-DxgKrnl-Admin','Microsoft-Windows-DxgKrnl-Operational')}else{@('System')}
+        $links = if($sp -eq 'Microsoft-Windows-DxgKrnl'){@('Microsoft-Windows-DxgKrnl-Admin','Microsoft-Windows-DxgKrnl-Operational')}
+                 elseif($sp -eq 'Microsoft-Windows-CodeIntegrity'){@('Microsoft-Windows-CodeIntegrity/Operational')}
+                 else{@('System')}
         Check ($links -contains $sl) "$sp selects its declared fixture channel $sl"
     }
+    Check (@($script:DiagnosticsEventSources | Where-Object { $_.log -eq 'Microsoft-Windows-CodeIntegrity/Operational' -and $_.provider -eq 'Microsoft-Windows-CodeIntegrity' }).Count -eq 1) 'CodeIntegrity/Operational is collected for Code 52 / CKS signature failures'
 
     '8. shared-state diagnostics retain typed failures'
     $sharedRunner={param($exe,$arguments) @{code=0;text='{"abi":1,"error":0,"items":[{"path":"StartRecord","name":"Result","kind":"record","record":{"status":"ok","type":1,"bytes":16,"value":"failed"}}]}'}}

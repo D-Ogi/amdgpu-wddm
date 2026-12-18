@@ -112,6 +112,8 @@ check.existing.no-state|mt|a46215ab|El controlador está instalado sin los regis
 check.driver-rank.ok|mt|e792821d|Windows puede cambiar el chip gráfico al controlador de este paquete.
 check.driver-rank.not-above|mt|39cb4710|Windows mantendría el controlador instalado ahora, porque este paquete no tiene una versión más nueva del controlador. Desinstale primero el controlador, reinicie la PC y luego inicie la instalación de nuevo.
 check.driver-rank.unreadable|mt|7961fbb0|La instalación no pudo leer qué controlador usa ahora el chip gráfico. Desinstale primero el controlador, reinicie la PC y luego inicie la instalación de nuevo.
+check.driver-rank.third-party-blocks|mt|1e8f915f|Windows mantendría el controlador gráfico de terceros instalado ahora porque tiene mayor prioridad o es más nuevo que este paquete. Desinstale ese controlador en el Administrador de dispositivos (marcando "Intentar quitar el controlador de este dispositivo"), reinicie la PC y luego inicie la instalación de nuevo.
+check.driver-rank.third-party-unreadable|mt|cf49d1fd|La instalación no pudo comprobar si Windows puede reemplazar el controlador gráfico de terceros instalado ahora. Desinstale ese controlador en el Administrador de dispositivos (marcando "Intentar quitar el controlador de este dispositivo"), reinicie la PC y luego inicie la instalación de nuevo.
 check.prepare.destination-inside|mt|08b96974|La carpeta está dentro de los archivos de instalación. Elija una carpeta en otro lugar.
 check.prepare.destination-file|mt|3d875a78|Ya existe un archivo con este nombre. Elija una carpeta.
 check.prepare.destination-not-empty|mt|5a6961d7|La carpeta no está vacía. Elija una carpeta vacía o una carpeta preparada antes.
@@ -386,7 +388,7 @@ apply.failed.body|mt|f7d37c9d|La actualización se detuvo antes de terminar, y s
 plan.change.efi-cks|mt|cc2c364f|Nagi EFI se inicia antes de Windows para activar TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU. El modo de prueba de Windows permanece desactivado.
 efi.disk|mt|4ae850c9|Disco del sistema de destino para Nagi EFI
 result.restart-efi-cks.title|mt|89bbdc47|Reinicia Windows para activar Nagi EFI
-result.restart-efi-cks.body|mt|2dc5e00b|Nagi EFI activa TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU en el próximo inicio para que Windows cargue el controlador firmado sin el modo de prueba. Después de iniciar sesión de nuevo, la instalación continúa sola.
+result.restart-efi-cks.body|mt|5a195be8|Nagi EFI activa TPM 2.0, Secure Boot, IOMMU y todos los núcleos de la CPU en el próximo inicio para que Windows cargue el controlador firmado sin el modo de prueba. En una instalación existente de Windows, Custom Kernel Signers solo surte efecto tras "Restablecer este equipo" o una instalación limpia desde Nagi Windows 11 USB; de lo contrario, desactiva Nagi EFI para usar el modo de prueba de Windows. Después de iniciar sesión de nuevo, la instalación continúa sola.
 result.restart-efi-revert.title|mt|da700fc0|Reinicia Windows para cambiar al modo de prueba
 result.restart-efi-revert.body|mt|b120237c|Se ha eliminado Nagi EFI para que la instalación use el modo de prueba de Windows en su lugar. Reinicia una vez para salir de Secure Boot; después de iniciar sesión de nuevo, la instalación continúa sola.
 result.efi-stage-failed.title|mt|a27982ab|No se pudo configurar Nagi EFI

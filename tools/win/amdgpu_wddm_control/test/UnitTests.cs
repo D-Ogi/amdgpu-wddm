@@ -417,6 +417,26 @@ static partial class UnitTests
             == "<Data Name=\"SerialNumber\"><redacted></Data><Data Name=\"Code\">43</Data>",
             "a serial in markup goes by itself, and the code beside it stays");
         Equal("", r.Apply(null), "null text");
+        // Generic hardware/product hostnames such as "BC-250" must not corrupt product tokens in diagnostics,
+        // while structured hostname fields (XML, UNC paths, labeled Machine/Host fields) are still redacted.
+        var generic = new Redactor("tester", "BC-250", @"C:\Users\tester");
+        Check(generic.Apply("found (ASRock BC-250), BC-250 EFI Stage, BC-250 GPU")
+            == "found (ASRock BC-250), BC-250 EFI Stage, BC-250 GPU",
+            "generic BC-250 hostname preserves technical product tokens");
+        Check(generic.Apply(@"\\BC-250\share <Computer>BC-250</Computer> {""host"":""BC-250""} {""host_name"":""BC-250""} {""machine-name"":""BC-250""} Machine name: BC-250")
+            == @"\\<computer>\share <Computer><computer></Computer> {""host"":""<computer>""} {""host_name"":""<computer>""} {""machine-name"":""<computer>""} Machine name: <computer>",
+            "generic BC-250 hostname still redacts UNC, XML and labeled/snake_case/kebab-case host fields");
+        Check(generic.Apply("host:\r\nBC-250 GPU") == "host:\r\nBC-250 GPU",
+            "labeled host rule does not cross newlines");
+        var padded = new Redactor("tester", " BC-250 ", @"C:\Users\tester");
+        Check(padded.Apply(@"\\BC-250\share ASRock BC-250") == @"\\<computer>\share ASRock BC-250",
+            "whitespace-padded generic hostname is trimmed before building rules");
+        var blanks = new Redactor("tester", "   ", @"C:\Users\tester");
+        Check(blanks.Apply(@"host:   keep") == @"host:   keep",
+            "whitespace-only hostname registers no host rules");
+        var asrock = new Redactor("tester", "ASRock", @"C:\Users\tester");
+        Check(asrock.Apply("found (ASRock BC-250) Machine name: ASRock") == "found (ASRock BC-250) Machine name: <computer>",
+            "ASRock generic hostname preserves product name while redacting labeled fields");
     }
 
     static void Manifest()

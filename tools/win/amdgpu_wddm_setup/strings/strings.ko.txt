@@ -111,6 +111,8 @@ check.existing.no-state|mt|a46215ab|드라이버가 설치 프로그램의 기�
 check.driver-rank.ok|mt|e792821d|Windows가 그래픽 칩을 이 패키지의 드라이버로 바꿀 수 있습니다.
 check.driver-rank.not-above|mt|39cb4710|이 패키지에 더 새로운 버전의 드라이버가 없으므로 Windows는 지금 설치된 드라이버를 그대로 사용합니다. 먼저 드라이버를 제거하고 PC를 다시 시작한 다음 설치 프로그램을 다시 시작하세요.
 check.driver-rank.unreadable|mt|7961fbb0|설치 프로그램이 그래픽 칩이 지금 사용하는 드라이버를 읽지 못했습니다. 먼저 드라이버를 제거하고 PC를 다시 시작한 다음 설치 프로그램을 다시 시작하세요.
+check.driver-rank.third-party-blocks|mt|1e8f915f|현재 설치된 타사 그래픽 드라이버가 이 패키지보다 우선순위가 높거나 더 최신이므로 Windows가 기존 드라이버를 유지합니다. 장치 관리자에서 해당 드라이버를 제거하고("이 장치의 드라이버 삭제 시도" 선택) PC를 다시 시작한 다음 설치 프로그램을 다시 시작하세요.
+check.driver-rank.third-party-unreadable|mt|cf49d1fd|설치 프로그램이 Windows에서 현재 설치된 타사 그래픽 드라이버를 교체할 수 있는지 확인하지 못했습니다. 장치 관리자에서 해당 드라이버를 제거하고("이 장치의 드라이버 삭제 시도" 선택) PC를 다시 시작한 다음 설치 프로그램을 다시 시작하세요.
 check.prepare.destination-inside|mt|08b96974|폴더가 설치 파일 안에 있습니다. 다른 위치의 폴더를 선택하세요.
 check.prepare.destination-file|mt|3d875a78|이 이름의 파일이 있습니다. 폴더를 선택하세요.
 check.prepare.destination-not-empty|mt|5a6961d7|폴더가 비어 있지 않습니다. 빈 폴더나 이전에 준비한 폴더를 선택하세요.
@@ -385,7 +387,7 @@ apply.failed.body|mt|f7d37c9d|업데이트가 완료되기 전에 중지되었�
 plan.change.efi-cks|mt|cc2c364f|Nagi EFI가 Windows보다 먼저 시작되어 TPM 2.0, 보안 부팅, IOMMU 및 모든 CPU 코어를 활성화합니다. Windows 테스트 모드는 꺼진 상태로 유지됩니다.
 efi.disk|mt|4ae850c9|Nagi EFI 대상 시스템 디스크
 result.restart-efi-cks.title|mt|89bbdc47|Nagi EFI를 활성화하려면 Windows를 다시 시작하세요
-result.restart-efi-cks.body|mt|2dc5e00b|다음 시작 시 Nagi EFI가 TPM 2.0, 보안 부팅, IOMMU 및 모든 CPU 코어를 활성화하여 테스트 모드 없이 서명된 드라이버를 로드할 수 있게 합니다. 다시 로그인하면 설치가 자동으로 계속됩니다.
+result.restart-efi-cks.body|mt|5a195be8|다음 시작 시 Nagi EFI가 TPM 2.0, 보안 부팅, IOMMU 및 모든 CPU 코어를 활성화하여 테스트 모드 없이 서명된 드라이버를 로드할 수 있게 합니다. 기존 Windows 설치에서는 "이 PC 초기화" 또는 Nagi Windows 11 USB로 새로 설치한 후에만 Custom Kernel Signers가 적용됩니다. 그렇지 않으면 Nagi EFI를 끄고 Windows 테스트 모드를 사용하세요. 다시 로그인하면 설치가 자동으로 계속됩니다.
 result.restart-efi-revert.title|mt|da700fc0|테스트 모드로 전환하려면 Windows를 다시 시작하세요
 result.restart-efi-revert.body|mt|b120237c|대신 Windows 테스트 모드를 사용할 수 있도록 Nagi EFI를 제거했습니다. 보안 부팅을 종료하려면 한 번 다시 시작하세요. 다시 로그인하면 설치가 자동으로 계속됩니다.
 result.efi-stage-failed.title|mt|a27982ab|Nagi EFI를 설정할 수 없습니다

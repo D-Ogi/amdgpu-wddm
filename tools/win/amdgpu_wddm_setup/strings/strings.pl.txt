@@ -113,6 +113,8 @@ check.existing.no-state|rev|a46215ab|Sterownik jest zainstalowany, ale instalato
 check.driver-rank.ok|mt|e792821d|Windows może przełączyć układ graficzny na sterownik z tego pakietu.
 check.driver-rank.not-above|mt|39cb4710|Windows zostawiłby obecnie zainstalowany sterownik, bo ten pakiet nie ma nowszej wersji sterownika. Najpierw odinstaluj sterownik, uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
 check.driver-rank.unreadable|mt|7961fbb0|Instalator nie mógł odczytać, którego sterownika używa teraz układ graficzny. Najpierw odinstaluj sterownik, uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
+check.driver-rank.third-party-blocks|mt|1e8f915f|Windows zostawiłby zainstalowany teraz sterownik graficzny innej firmy, ponieważ ma wyższy priorytet lub jest nowszy od tego pakietu. Odinstaluj ten sterownik w Menedżerze urządzeń (zaznaczając „Spróbuj usunąć sterownik dla tego urządzenia”), uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
+check.driver-rank.third-party-unreadable|mt|cf49d1fd|Instalator nie mógł sprawdzić, czy Windows może zastąpić zainstalowany teraz sterownik graficzny innej firmy. Odinstaluj ten sterownik w Menedżerze urządzeń (zaznaczając „Spróbuj usunąć sterownik dla tego urządzenia”), uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
 check.prepare.destination-inside|rev|08b96974|Folder jest wewnątrz plików instalatora. Wybierz folder w innym miejscu.
 check.prepare.destination-file|rev|3d875a78|Taką nazwę ma już plik. Wybierz folder.
 check.prepare.destination-not-empty|rev|5a6961d7|Folder nie jest pusty. Wybierz pusty folder albo folder przygotowany wcześniej.
@@ -387,7 +389,7 @@ apply.failed.body|mt|f7d37c9d|Aktualizacja zatrzymała się przed końcem, a na 
 plan.change.efi-cks|mt|cc2c364f|Nagi EFI uruchamia się przed systemem Windows, włączając TPM 2.0, Secure Boot, IOMMU i pełne rdzenie CPU. Tryb testowy Windows pozostaje wyłączony.
 efi.disk|mt|4ae850c9|Docelowy dysk systemowy dla Nagi EFI
 result.restart-efi-cks.title|mt|89bbdc47|Uruchom ponownie Windows, aby aktywować Nagi EFI
-result.restart-efi-cks.body|mt|2dc5e00b|Nagi EFI włączy TPM 2.0, Secure Boot, IOMMU i pełne rdzenie CPU przy następnym starcie, dzięki czemu Windows załaduje podpisany sterownik bez trybu testowego. Po ponownym zalogowaniu instalator wznowi pracę automatycznie.
+result.restart-efi-cks.body|mt|5a195be8|Nagi EFI włączy TPM 2.0, Secure Boot, IOMMU i pełne rdzenie CPU przy następnym starcie, dzięki czemu Windows załaduje podpisany sterownik bez trybu testowego. W istniejącej instalacji Windows Custom Kernel Signers zaczyna działać dopiero po opcji „Resetuj ustawienia do stanu początkowego” lub czystej instalacji z Nagi Windows 11 USB; w przeciwnym razie wyłącz Nagi EFI, aby użyć trybu testowego Windows. Po ponownym zalogowaniu instalator wznowi pracę automatycznie.
 result.restart-efi-revert.title|mt|da700fc0|Uruchom ponownie Windows, aby przełączyć na tryb testowy
 result.restart-efi-revert.body|mt|b120237c|Usunięto Nagi EFI, aby instalator mógł zamiast tego użyć trybu testowego Windows. Uruchom ponownie komputer, aby wyjść z Secure Boot; po ponownym zalogowaniu instalator wznowi pracę automatycznie.
 result.efi-stage-failed.title|mt|a27982ab|Nie udało się skonfigurować Nagi EFI
