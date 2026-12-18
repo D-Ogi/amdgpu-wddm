@@ -488,9 +488,9 @@ static NTSTATUS MmioRead(const BC250_DEVICE *d,ULONG offset,ULONG *value)
     return STATUS_ACCESS_DENIED;
 }
 static DXGKARGCB_NOTIFY_INTERRUPT_DATA fault_data;
-static unsigned arms,logs,stalls1,stalls10,delays,delay_release_at,delay_fault_at;
-static LONGLONG delay_qpc_step;
-static int qpc_frozen;
+static unsigned arms,logs,stalls1,stalls10,delays,stall_release_at,delay_release_at,delay_fault_at;
+static LONGLONG delay_qpc_step,qpc_jump_delta;
+static int qpc_frozen,qpc_jump_arm;
 static BC250_WDDM *delay_wddm;
 static NTSTATUS TestSync(HANDLE h,PKSYNCHRONIZE_ROUTINE routine,PVOID context,ULONG message,BOOLEAN *returned)
 {
@@ -624,7 +624,17 @@ static ULONG observe_outcome=BC250_DCN_IMMEDIATE_DONE,observed_flags;
 static LONGLONG observed_address,qpc=1000;
 /* One tick a call; frequency is 10 MHz when requested (WddmReadGpuClockDirql fallback). */
 static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *frequency)
-{LARGE_INTEGER now;if(frequency)frequency->QuadPart=10000000;if(!qpc_frozen)++qpc;now.QuadPart=qpc;return now;}
+{
+    LARGE_INTEGER now;
+    if(frequency)frequency->QuadPart=10000000;
+    if(qpc_jump_arm){
+        if(--qpc_jump_arm==0)qpc+=qpc_jump_delta;
+    } else if(!qpc_frozen){
+        ++qpc;
+    }
+    now.QuadPart=qpc;
+    return now;
+}
 /* BD-223: the pipe shape of dcn.c. A full-size write puts the 1:1 shape back (shape_on 0); a shaped write leaves
  * its shape on the pipe. Both are read only inside L, by the transaction. */
 static int shape_on;
@@ -835,12 +845,20 @@ static LONG writer_step;
 static void KeStallExecutionProcessor(ULONG us)
 {
     CHECK(!in_lock && (us==1 || us==10));
-    if(us==1)++stalls1;else ++stalls10;
+    if(us==1)++stalls1;
+    else {
+        ++stalls10;
+        if(delay_wddm && stall_release_at && stalls10==stall_release_at){
+            delay_wddm->WriterActive=FALSE;
+            delay_wddm->PrimarySequence++;
+            stall_release_at=0;
+        }
+    }
 }
-/* BD-575: PASSIVE_LEVEL relative sleep used by WddmPrimaryExclusiveBegin after its short fast spin. Never inside L. */
+/* BD-575: PASSIVE_LEVEL 1 ms relative sleep used by WddmPrimaryExclusiveBegin after its short fast spin. Never inside L. */
 static NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE mode,BOOLEAN alertable,const LARGE_INTEGER *interval)
 {
-    CHECK(!in_lock && irq==PASSIVE_LEVEL && mode==KernelMode && !alertable && interval!=NULL && interval->QuadPart<0);
+    CHECK(!in_lock && irq==PASSIVE_LEVEL && mode==KernelMode && !alertable && interval!=NULL && interval->QuadPart==-10000LL);
     ++delays;
     if(!qpc_frozen)qpc+=delay_qpc_step;
     if(delay_wddm && delay_release_at && delays==delay_release_at){
@@ -902,8 +920,8 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     reports=faults_notified=dpcs=0;reported=0;memset(&fault_data,0,sizeof(fault_data));
     history_n=0;plane_blanked=0;
     mpo_reports=mpo_empty=mpo_target=0;mpo_id=0;mpo_gpu_freq=0;mpo_gpu_counter=0;
-    arms=logs=stalls1=stalls10=delays=delay_release_at=delay_fault_at=0;
-    delay_qpc_step=1000;qpc_frozen=0;delay_wddm=NULL;
+    arms=logs=stalls1=stalls10=delays=stall_release_at=delay_release_at=delay_fault_at=0;
+    delay_qpc_step=1000;qpc_jump_delta=0;qpc_frozen=0;qpc_jump_arm=0;delay_wddm=NULL;
     freed=journaled=hardware=healthCompletions=pairedVsyncReports=0;healthSequence=0;
     hardware_result=STATUS_SUCCESS;
     hardware_wrote=pending=inject_update=inject_fallback_update=0;
@@ -1829,7 +1847,10 @@ static void Writers(int level)
     CHECK(w.WriterRefused==3 && w.WriterRefusedByKind[BC250_WRITER_HDMI_START]==1 && logs==4);
     CHECK(w.WriterRefusedSite==BC250_WRITER_REFUSED_IRQL && w.WriterHigh==1);
     irq=level?TEST_DIRQL:0;
-    /* BD-575: a contending writer (e.g., LINK_COMMIT after WddmDestroyRestore) waits out a 20 ms or 45 ms retirement. */
+    /* BD-575: a contending writer (for example, LINK_COMMIT after WddmDestroyRestore) waits out fast spin or 20/45 ms retirement. */
+    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_wddm=&w;stall_release_at=5;
+    CHECK(Begin(&d,&generation) && generation==6 && stalls10==5 && delays==0 && syncs==7 && bridge_writes==1);
+    CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && !w.WriterActive && w.PrimarySequence==8);
     Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_wddm=&w;delay_release_at=20;
     CHECK(Begin(&d,&generation) && generation==6 && stalls10==20 && delays==20 && syncs==42 && bridge_writes==1);
     CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && !w.WriterActive && w.PrimarySequence==8);
@@ -1840,10 +1861,17 @@ static void Writers(int level)
     Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_qpc_step=15625;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==7 && syncs==28 && bridge_writes==0);
     CHECK(w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY && w.WriterRefusedStatus==STATUS_DEVICE_BUSY);
-    /* A frozen or zero-frequency QPC still terminates via the bounded iteration cap. */
+    /* Backward QPC jump and huge overflow-threshold delta terminate immediately before sleeping. */
+    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;qpc_jump_arm=2;qpc_jump_delta=-10;
+    CHECK(!Begin(&d,&generation) && stalls10==20 && delays==0 && syncs==21 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
+    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;qpc_jump_arm=2;qpc_jump_delta=(0x7FFFFFFFFFFFFFFFLL/1000000LL)+100LL;
+    CHECK(!Begin(&d,&generation) && stalls10==20 && delays==0 && syncs==21 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
+    /* A frozen, zero-frequency, or negative-frequency QPC still terminates via the bounded iteration cap. */
     Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;qpc_frozen=1;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==100 && syncs==121 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
     Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;d.DcnQpcFrequency=0;
+    CHECK(!Begin(&d,&generation) && stalls10==20 && delays==100 && syncs==121 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
+    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;d.DcnQpcFrequency=-1;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==100 && syncs==121 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
     /* Transition to FAULTING while sleeping refuses on the next wake without finishing the retry budget. */
     Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_wddm=&w;delay_fault_at=5;

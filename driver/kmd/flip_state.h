@@ -104,7 +104,8 @@ static __inline unsigned Bc250FlipResult(unsigned Wrote, unsigned WriteOk, unsig
 }
 
 /* A writer's Begin, one try. A writer never starts in FAULTING (section 7.2, E5 step 6). Another writer's odd
- * generation is retried by the caller (200 tries 10 us apart, then refused). */
+ * generation is retried by the caller at PASSIVE_LEVEL outside L: 20 fast tries 10 us apart (200 us), then 1 ms
+ * sleeps capped at 100 ms QPC or 100 sleeps, then refused (BD-575). */
 typedef enum _BC250_WRITER_BEGIN {
     BC250_WRITER_BEGIN_TAKE = 0,
     BC250_WRITER_BEGIN_RETRY,

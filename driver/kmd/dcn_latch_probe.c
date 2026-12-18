@@ -10,10 +10,12 @@ typedef struct {
     BC250_DEVICE* Device;
     BC250_LATCH_PROBE_RESULT* Result;
     BC250_DISP_IO Io;
+    D3DKMDT_VIDEO_SIGNAL_INFO PreflightSignal;
     ULONG Generation, Width, Height, Pitch, PhaseMs;
+    ULONG PreflightWidth, PreflightHeight, PreflightPitch;
     ULONGLONG Bytes;
     LONGLONG Start, Frequency;
-    BOOLEAN LockOwned, Prepared;
+    BOOLEAN LockOwned, Prepared, HasConnectorSignal;
 } LATCH_CONTEXT;
 
 static long LatchRead(void* Context, unsigned long Offset, unsigned long* Value)
@@ -173,7 +175,7 @@ static NTSTATUS LatchWait(LATCH_CONTEXT* C, ULONGLONG Physical, BOOLEAN Held,
     return STATUS_IO_TIMEOUT;
 }
 
-static NTSTATUS LatchPrepare(LATCH_CONTEXT* C)
+static NTSTATUS LatchPrepare(LATCH_CONTEXT* C, BOOLEAN AfterBegin)
 {
     BC250_DEVICE* d=C->Device;
     D3DKMDT_VIDEO_SIGNAL_INFO signal;
@@ -192,8 +194,21 @@ static NTSTATUS LatchPrepare(LATCH_CONTEXT* C)
         C->Width>C->Pitch/4 || d->VramPhysical.QuadPart<0 ||
         d->RuntimeFramebufferPhysical.QuadPart<=0) return STATUS_NOT_SUPPORTED;
     if (InterlockedCompareExchange(&d->RuntimeDisplayChanged,0,0)) {
-        status=ConnectorLinkCurrentSignal(d,&signal);
-        if (!NT_SUCCESS(status)) return status;
+        // Never acquire Connector.Operation while holding WriterActive (lock order is Connector.Operation -> WriterActive).
+        if (!AfterBegin) {
+            status=ConnectorLinkCurrentSignal(d,&signal);
+            if (!NT_SUCCESS(status)) return status;
+            C->PreflightSignal=signal;
+            C->HasConnectorSignal=TRUE;
+            C->PreflightWidth=C->Width;
+            C->PreflightHeight=C->Height;
+            C->PreflightPitch=C->Pitch;
+        } else {
+            if (!C->HasConnectorSignal || C->Width!=C->PreflightWidth ||
+                C->Height!=C->PreflightHeight || C->Pitch!=C->PreflightPitch)
+                return STATUS_RETRY;
+            signal=C->PreflightSignal;
+        }
     } else {
         if (!d->InheritedSignalValid) return STATUS_NOT_SUPPORTED;
         signal=d->InheritedSignal;
@@ -256,7 +271,7 @@ long DcnLatchProbe(BC250_DEVICE* Device, unsigned long Arm, BC250_LATCH_PROBE_RE
         Result->Status=STATUS_INVALID_DEVICE_STATE;return Result->Status;
     }
     Result->QpcFrequency=(ULONGLONG)c.Frequency;
-    status=LatchPrepare(&c);
+    status=LatchPrepare(&c,FALSE);
     if (!NT_SUCCESS(status)) goto done;
     // Refuse a foreign lock/selector before Begin's bridge writes any register.
     status=(NTSTATUS)Bc250LatchSampleRead(&c.Io,&restore);
@@ -271,8 +286,8 @@ long DcnLatchProbe(BC250_DEVICE* Device, unsigned long Arm, BC250_LATCH_PROBE_RE
     acquired=TRUE;Result->Generation=c.Generation;
     status=WddmWriterResume(Device);
     if (!NT_SUCCESS(status)) goto cleanup;
-    // Preflight was not ownership. Revalidate after the bridge has retired.
-    status=LatchPrepare(&c);
+    // Preflight was not ownership. Revalidate after the bridge has retired without reacquiring Connector.Operation.
+    status=LatchPrepare(&c,TRUE);
     if (!NT_SUCCESS(status)) goto cleanup;
     c.Prepared=TRUE;
     status=LatchProgram(&c,Result->AddressA);

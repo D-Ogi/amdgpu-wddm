@@ -12265,7 +12265,7 @@ static LONGLONG WddmExclusiveElapsedUs(LONGLONG StartQpc, LONGLONG Frequency)
     if (Frequency <= 0) return 0;
     now = KeQueryPerformanceCounter(NULL);
     if (now.QuadPart < StartQpc) return -1;
-    delta = (ULONGLONG)(now.QuadPart - StartQpc);
+    delta = (ULONGLONG)now.QuadPart - (ULONGLONG)StartQpc;
     if (delta > (0x7FFFFFFFFFFFFFFFull / 1000000ull)) return (LONGLONG)BC250_WDDM_EXCLUSIVE_WAIT_US;
     return (LONGLONG)((delta * 1000000ull) / (ULONGLONG)Frequency);
 }
@@ -12317,6 +12317,7 @@ BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out
         WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_IRQL, STATUS_INVALID_DEVICE_STATE);
         return FALSE;
     }
+    const LONGLONG qpcFrequency = Device->DcnQpcFrequency;
     startQpc.QuadPart = 0;
     for (;;)
     {
@@ -12363,16 +12364,19 @@ BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out
             WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_FAULTING, w.Status);
             return FALSE;
         }
-        if (w.Answer != BC250_WRITER_BEGIN_RETRY) break;
+        if (w.Answer != BC250_WRITER_BEGIN_RETRY) {
+            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_SECTION, STATUS_INVALID_DEVICE_STATE);
+            return FALSE;
+        }
         if (fastTries < BC250_WDDM_EXCLUSIVE_FAST_TRIES) {
-            if (fastTries == 0 && Device->DcnQpcFrequency > 0) startQpc = KeQueryPerformanceCounter(NULL);
+            if (fastTries == 0 && qpcFrequency > 0) startQpc = KeQueryPerformanceCounter(NULL);
             fastTries++;
             KeStallExecutionProcessor(BC250_WDDM_EXCLUSIVE_STEP_US);
             continue;
         }
         if (delayTries >= BC250_WDDM_EXCLUSIVE_DELAY_TRIES) break;
-        if (Device->DcnQpcFrequency > 0) {
-            const LONGLONG elapsedUs = WddmExclusiveElapsedUs(startQpc.QuadPart, Device->DcnQpcFrequency);
+        if (qpcFrequency > 0) {
+            const LONGLONG elapsedUs = WddmExclusiveElapsedUs(startQpc.QuadPart, qpcFrequency);
             if (elapsedUs < 0 || elapsedUs >= (LONGLONG)BC250_WDDM_EXCLUSIVE_WAIT_US) break;
         }
         {

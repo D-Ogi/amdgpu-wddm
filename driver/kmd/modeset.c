@@ -568,7 +568,7 @@ NTSTATUS ModesetCommitResult(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG He
     {
         m->Busy++;
         ExReleaseFastMutex(&m->Lock);
-        GuardLog("display modes: commit %lux%lu refused: a flip held the primary transaction for 2 ms", Width, Height);
+        GuardLog("display modes: commit %lux%lu refused: primary transaction unavailable", Width, Height);
         out->Picture = BC250_PATH_PICTURE_UNKNOWN;
         out->Status = STATUS_DEVICE_BUSY;
         return STATUS_DEVICE_BUSY;

@@ -89,7 +89,7 @@ static ULONG DisplaySourceWidth(const BC250_DEVICE *d) {return d->Post.Width;}
 static ULONG DisplaySourceHeight(const BC250_DEVICE *d) {return d->Post.Height;}
 static int DcnOtgRunning(const BC250_DEVICE *d) {(void)d;return otg;}
 static NTSTATUS ConnectorLinkCurrentSignal(BC250_DEVICE *d,D3DKMDT_VIDEO_SIGNAL_INFO *s)
-{ *s=d->InheritedSignal;return signal_fail?STATUS_DEVICE_NOT_READY:STATUS_SUCCESS; }
+{ CHECK(!owner);*s=d->InheritedSignal;return signal_fail?STATUS_DEVICE_NOT_READY:STATUS_SUCCESS; }
 static NTSTATUS MmioDcnRead(BC250_DEVICE *d,ULONG offset,ULONG *v)
 {
     ++reads;
