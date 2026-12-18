@@ -206,6 +206,35 @@ FeatureScore = 0x00F8
 "@
 $compatRank = Get-ExpectedStagedDriverRank -StagedInfText $multiInf -DeviceHardwareIds $bc250HwIds -DeviceCompatibleIds $bc250CompatIds
 Check ($compatRank -eq [uint32]0x00F83001) ("multi-section INF compat-id match reads InstallB FeatureScore 0x00F8 and score 0x3001 (got 0x{0:X8})" -f $compatRank)
+# Compat-to-Compat 0x3000 + k*0x100 + j formula, empty hw-id slot, and exact-section FeatureScore precedence.
+$compatFormulaInf = @"
+[Version]
+DriverVer = 10/23/2026,40.7.216.104
+[Manufacturer]
+%Mfg% = Models,NTamd64
+[Models.NTamd64]
+%D1% = Sec.NTamd64, NO_MATCH, K0, K1
+[Sec]
+FeatureScore = F8
+[Sec.NTamd64]
+FeatureScore = D0
+"@
+$rCompatMin = Get-ExpectedStagedDriverRank -StagedInfText $compatFormulaInf -DeviceHardwareIds @('HW0') -DeviceCompatibleIds @('K1', 'K0')
+Check ($rCompatMin -eq [uint32]0x00D03001) ("exact section [Sec.NTamd64] D0 beats [Sec] F8 and 0x3000+k*0x100+j picks k=0,j=1 (got 0x{0:X8})" -f $rCompatMin)
+$rCompatK1 = Get-ExpectedStagedDriverRank -StagedInfText $compatFormulaInf -DeviceHardwareIds @('HW0') -DeviceCompatibleIds @('OTHER', 'K1')
+Check ($rCompatK1 -eq [uint32]0x00D03101) ("second INF compat-id k=1 at dev compat j=1 yields 0x00D03101 (got 0x{0:X8})" -f $rCompatK1)
+$emptyHwInf = @"
+[Version]
+DriverVer = 10/23/2026,40.7.216.104
+[Manufacturer]
+%Mfg% = Models,NTamd64
+[Models.NTamd64]
+%D1% = Sec, , PCI\VEN_1002&DEV_13FE
+[Sec]
+FeatureScore = F8
+"@
+$rEmptyHw = Get-ExpectedStagedDriverRank -StagedInfText $emptyHwInf -DeviceHardwareIds @('PCI\VEN_1002&DEV_13FE') -DeviceCompatibleIds @()
+Check ($rEmptyHw -eq [uint32]0x00F81000) ("empty hw-id slot preserves compat-id semantics 0x00F81000 (got 0x{0:X8})" -f $rEmptyHw)
 # Timezone check: local DateTime representing 2026-10-23T00:00:00Z must normalize to 2026-10-23 UTC, not shift by local offset.
 $utcMidnight = [DateTime]::new(2026, 10, 23, 0, 0, 0, [DateTimeKind]::Utc)
 $localCopy = $utcMidnight.ToLocalTime()

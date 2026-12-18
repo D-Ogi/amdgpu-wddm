@@ -52,17 +52,23 @@ namespace AmdgpuWddm {
 function Get-InfFeatureScore([string]$InfText, [string]$InstallSection = '') {
     $section = ''
     $wantBase = if ($InstallSection) { ($InstallSection -split '\.', 2)[0] } else { '' }
+    $exactScore = $null
+    $baseScore = $null
     foreach ($line in ($InfText -split "`r?`n")) {
         $clean = ($line -replace ';.*$', '').Trim()
         if ($clean -match '^\[([^\]]+)\]$') { $section = $Matches[1].Trim(); continue }
-        if ($wantBase) {
-            $secBase = ($section -split '\.', 2)[0]
-            if ($section -ine $InstallSection -and $secBase -ine $wantBase) { continue }
+        if ($clean -notmatch '^FeatureScore\s*=\s*(?:0x)?0*([0-9A-Fa-f]{1,2})\s*$') { continue }
+        $val = [uint32][Convert]::ToUInt32($Matches[1], 16)
+        if (-not $wantBase) { return $val }
+        if ($section -ieq $InstallSection) {
+            if ($null -eq $exactScore) { $exactScore = $val }
+            continue
         }
-        if ($clean -match '^FeatureScore\s*=\s*(?:0x)?0*([0-9A-Fa-f]{1,2})\s*$') {
-            return [uint32][Convert]::ToUInt32($Matches[1], 16)
-        }
+        $secBase = ($section -split '\.', 2)[0]
+        if ($secBase -ieq $wantBase -and $null -eq $baseScore) { $baseScore = $val }
     }
+    if ($null -ne $exactScore) { return $exactScore }
+    if ($null -ne $baseScore) { return $baseScore }
     return [uint32]0xFF
 }
 
@@ -84,10 +90,13 @@ function Get-InfModelEntries([string]$InfText) {
         $baseSection = ($section -split '\.', 2)[0]
         if ($modelPrefixes.Contains($baseSection) -and $clean -match '^[^=]+=\s*([^,\s]+)\s*,\s*(.+)$') {
             $installSec = $Matches[1].Trim()
-            $parts = @($Matches[2] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-            if ($parts.Count -ge 1) {
-                $compat = if ($parts.Count -gt 1) { @($parts[1..($parts.Count - 1)]) } else { @() }
-                [void]$entries.Add([pscustomobject]@{ section = $installSec; hw_id = $parts[0]; compat_ids = $compat })
+            # Keep empty first slot intact so compatible-id-only lines ("= Sec, , COMPAT") never promote compat to hw_id.
+            $raw = @($Matches[2] -split ',' | ForEach-Object { $_.Trim() })
+            $hwId = if ($raw.Count -ge 1) { [string]$raw[0] } else { '' }
+            $compat = [string[]]@()
+            if ($raw.Count -gt 1) { $compat = [string[]]@($raw[1..($raw.Count - 1)] | Where-Object { $_ }) }
+            if ($hwId -or $compat.Count) {
+                [void]$entries.Add([pscustomobject]@{ section = $installSec; hw_id = $hwId; compat_ids = $compat })
             }
         }
     }
@@ -97,7 +106,7 @@ function Get-InfModelEntries([string]$InfText) {
 function Get-InfHardwareIds([string]$InfText) {
     $ids = New-Object System.Collections.ArrayList
     foreach ($entry in @(Get-InfModelEntries $InfText)) {
-        [void]$ids.Add($entry.hw_id)
+        if ($entry.hw_id) { [void]$ids.Add($entry.hw_id) }
         foreach ($cid in @($entry.compat_ids)) { [void]$ids.Add($cid) }
     }
     return @($ids)
@@ -120,30 +129,35 @@ function Get-ExpectedStagedDriverRank {
     $compatList = @($DeviceCompatibleIds | Where-Object { $_ })
     $bestRank = $null
     foreach ($entry in $entries) {
+        $entryCompat = @($entry.compat_ids)
         $matchScore = $null
-        for ($i = 0; $i -lt $hwList.Count; $i++) {
-            if ([string]$hwList[$i] -ieq $entry.hw_id) { $matchScore = [uint32]$i; break }
+        if ($entry.hw_id) {
+            for ($i = 0; $i -lt $hwList.Count; $i++) {
+                if ([string]$hwList[$i] -ieq $entry.hw_id) { $matchScore = [uint32]$i; break }
+            }
         }
-        if ($null -eq $matchScore -and $entry.compat_ids.Count) {
+        if ($null -eq $matchScore -and $entryCompat.Count) {
             for ($i = 0; $i -lt $hwList.Count; $i++) {
                 $devId = [string]$hwList[$i]
-                if (@($entry.compat_ids | Where-Object { $_ -ieq $devId }).Count) {
+                if (@($entryCompat | Where-Object { $_ -ieq $devId }).Count) {
                     $matchScore = [uint32](0x1000 + $i)
                     break
                 }
             }
         }
-        if ($null -eq $matchScore) {
+        if ($null -eq $matchScore -and $entry.hw_id) {
             for ($j = 0; $j -lt $compatList.Count; $j++) {
                 if ([string]$compatList[$j] -ieq $entry.hw_id) { $matchScore = [uint32](0x2000 + $j); break }
             }
         }
-        if ($null -eq $matchScore -and $entry.compat_ids.Count) {
-            for ($j = 0; $j -lt $compatList.Count; $j++) {
-                $devId = [string]$compatList[$j]
-                if (@($entry.compat_ids | Where-Object { $_ -ieq $devId }).Count) {
-                    $matchScore = [uint32](0x3000 + $j)
-                    break
+        if ($null -eq $matchScore -and $entryCompat.Count) {
+            # Compat-to-Compat rank is 0x3000 + (infCompatIdx * 0x100) + devCompatIdx; outer loop on $k finds minimum.
+            for ($k = 0; $k -lt $entryCompat.Count -and $null -eq $matchScore; $k++) {
+                for ($j = 0; $j -lt $compatList.Count; $j++) {
+                    if ([string]$compatList[$j] -ieq [string]$entryCompat[$k]) {
+                        $matchScore = [uint32](0x3000 + ($k * 0x100) + $j)
+                        break
+                    }
                 }
             }
         }
