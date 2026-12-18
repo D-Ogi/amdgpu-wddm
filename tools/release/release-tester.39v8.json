@@ -2,7 +2,7 @@
   "schema": 1,
   "release": "tester.39v8",
   "version": "0.7.216.120-tester.39v8",
-  "note": "tester.39v8 release over tester.39v7 (0.7.216.119-tester.39v7): HLK batches 21 to 26 and BD-578 across the D3D12, D3D11, DXVK, vkd3d-proton and hosted RADV stacks, WDDM 2.0 history buffers and batched markers (BD-506 Layer B, engine ABI 1.15), Shader Model 6.10 baseline and Agility SDK 1.621 with default-off Linear Algebra emulation (BC250_LINEAR_ALGEBRA_EMU / Nagi Control toggle) and ACO v_mad_i32_i24 lowering, RotTR aliasing barrier and lazy SW-VRS performance fixes (BD-574), oversize IB1 submission splitting (BD-564), KMD bounded exclusive-writer wait (BD-575), and installer preflight and OS DriverRank hardening (Suggested-by: hernan-lc, PR #51). 26 rows move: hosted RADV rows move to mesa-amdgpu-wddm 7f06809aa5fb, engine12 rows to vkd3d-proton ab8da07b2ceb (dxil-spirv 124d2c2e10f0), dxvk rows to f6f4d60a6735, and kmd, d3d12, d3d11, control-exe and extra-caps rows to amdgpu-wddm bc865533dbb6. The d3d12 rows take engine headers from ab8da07b2ceb and mesa headers (bc250_host_bootstrap.h and radv_bc250_history.h) from 7f06809aa5fb; the d3d11 rows take dxvk f6f4d60a6735. The other 40 rows keep their tester.39v7 commits, reused from set-39v7 with a new version stamp where the row takes {version}.",
+  "note": "tester.39v8 release over tester.39v7 (0.7.216.119-tester.39v7): HLK batches 21 to 26 and BD-578, BD-579, BD-581, BD-582, BD-583 across the D3D12, D3D11, DXVK, vkd3d-proton and hosted RADV stacks, WDDM 2.0 history buffers and batched markers (BD-506 Layer B, engine ABI 1.15), Shader Model 6.10 baseline and Agility SDK 1.621 with default-off Linear Algebra emulation (BC250_LINEAR_ALGEBRA_EMU / Nagi Control toggle) and ACO v_mad_i32_i24 lowering, RotTR aliasing barrier and lazy SW-VRS performance fixes (BD-574), oversize IB1 submission splitting (BD-564), KMD bounded exclusive-writer wait (BD-575), and installer preflight and OS DriverRank hardening (Suggested-by: hernan-lc, PR #51). 26 rows move: hosted RADV rows move to mesa-amdgpu-wddm 7f06809aa5fb, engine12 rows to vkd3d-proton 673ea53721d6 (dxil-spirv 124d2c2e10f0), dxvk rows to f6f4d60a6735, d3d12 rows to amdgpu-wddm 1fb8b8bd38ae, and kmd, d3d11, control-exe and extra-caps rows to amdgpu-wddm bc865533dbb6. The d3d12 rows take engine headers from 673ea53721d6 and mesa headers (bc250_host_bootstrap.h and radv_bc250_history.h) from 7f06809aa5fb; the d3d11 rows take dxvk f6f4d60a6735. The other 40 rows keep their tester.39v7 commits, reused from set-39v7 with a new version stamp where the row takes {version}.",
   "recipe_repository": "amdgpu-wddm",
   "recipe_commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
   "repositories": {
@@ -2605,6 +2605,66 @@
         "hosted-x86-lab"
       ],
       "note": "hosted radv: preserve helper lanes at 1x1 and exclude fine-lane FS from BC-250 SW-VRS (BD-578)"
+    },
+    {
+      "defect": "BD-579",
+      "repo": "vkd3d-proton",
+      "commit": "9a20a37df46de827d41fb64ae2c59bef837efe3c",
+      "rows": [
+        "engine12-x64-rel",
+        "engine12-x86-rel",
+        "engine12-x64-lab",
+        "engine12-x86-lab"
+      ],
+      "note": "vkd3d: support R16_UINT/R16_SINT depth casting and guard comparison sampling (BD-579, e043f48a)"
+    },
+    {
+      "defect": "BD-579",
+      "repo": "amdgpu-wddm",
+      "commit": "24309b847570b529385f28ba3ba0532d1351099b",
+      "rows": [
+        "d3d12-x64-rel",
+        "d3d12-x86-rel",
+        "d3d12-x64-lab",
+        "d3d12-x86-lab"
+      ],
+      "note": "d3d12: map R16_UINT and R16_SINT to D16_UNORM in engine_depth_format (BD-579)"
+    },
+    {
+      "defect": "BD-581",
+      "repo": "vkd3d-proton",
+      "commit": "9a20a37df46de827d41fb64ae2c59bef837efe3c",
+      "rows": [
+        "engine12-x64-rel",
+        "engine12-x86-rel",
+        "engine12-x64-lab",
+        "engine12-x86-lab"
+      ],
+      "note": "vkd3d: cap VK_EXT_descriptor_heap sampler count by custom border color bank limit (BD-581, 94fce664, 97c9c6c9)"
+    },
+    {
+      "defect": "BD-582",
+      "repo": "amdgpu-wddm",
+      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
+      "rows": [
+        "d3d12-x64-rel",
+        "d3d12-x86-rel",
+        "d3d12-x64-lab",
+        "d3d12-x86-lab"
+      ],
+      "note": "d3d12: return DXGI_ERROR_NOT_FOUND from RetrieveShaderComment (BD-582, d6fd0912)"
+    },
+    {
+      "defect": "BD-583",
+      "repo": "vkd3d-proton",
+      "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
+      "rows": [
+        "engine12-x64-rel",
+        "engine12-x86-rel",
+        "engine12-x64-lab",
+        "engine12-x86-lab"
+      ],
+      "note": "vkd3d: ignore SampleMask on attachment-free single-sample UAV-only pipelines (BD-583, 50bec227, e83378bb)"
     }
   ],
   "rows": [
@@ -2697,7 +2757,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -2740,7 +2800,7 @@
         },
         "engine": {
           "repo": "vkd3d-proton",
-          "commit": "ab8da07b2ceb4a57be46c9ec8e81c3555ddaa26c",
+          "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
           "paths": [
             "libs/ddi"
           ]
@@ -2764,7 +2824,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -2807,7 +2867,7 @@
         },
         "engine": {
           "repo": "vkd3d-proton",
-          "commit": "ab8da07b2ceb4a57be46c9ec8e81c3555ddaa26c",
+          "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
           "paths": [
             "libs/ddi"
           ]
@@ -2831,7 +2891,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -2874,7 +2934,7 @@
         },
         "engine": {
           "repo": "vkd3d-proton",
-          "commit": "ab8da07b2ceb4a57be46c9ec8e81c3555ddaa26c",
+          "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
           "paths": [
             "libs/ddi"
           ]
@@ -2898,7 +2958,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -2941,7 +3001,7 @@
         },
         "engine": {
           "repo": "vkd3d-proton",
-          "commit": "ab8da07b2ceb4a57be46c9ec8e81c3555ddaa26c",
+          "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
           "paths": [
             "libs/ddi"
           ]
@@ -5284,7 +5344,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "vkd3d-proton",
-      "commit": "ab8da07b2ceb4a57be46c9ec8e81c3555ddaa26c",
+      "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
       "tree": "clone",
       "recipe": "tools/build/build-vkd3d.ps1",
       "args": [
@@ -5354,7 +5414,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "vkd3d-proton",
-      "commit": "ab8da07b2ceb4a57be46c9ec8e81c3555ddaa26c",
+      "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
       "tree": "clone",
       "recipe": "tools/build/build-vkd3d.ps1",
       "args": [
@@ -5424,7 +5484,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "vkd3d-proton",
-      "commit": "ab8da07b2ceb4a57be46c9ec8e81c3555ddaa26c",
+      "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
       "tree": "clone",
       "recipe": "tools/build/build-vkd3d.ps1",
       "args": [
@@ -5494,7 +5554,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "vkd3d-proton",
-      "commit": "ab8da07b2ceb4a57be46c9ec8e81c3555ddaa26c",
+      "commit": "673ea53721d6bd28290c6ffa37e8b694148c8b07",
       "tree": "clone",
       "recipe": "tools/build/build-vkd3d.ps1",
       "args": [
