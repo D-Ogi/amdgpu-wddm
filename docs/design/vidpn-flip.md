@@ -356,7 +356,7 @@ The whole flip section has its own elapsed-time measurement, including lab witne
 **`Begin` and the first transition.** `WddmPrimaryExclusiveBegin` first serializes admission under L.
 Another active writer causes a bounded PASSIVE retry or refusal, never a fault for normal contention.
 Under L it sets `WriterActive`, the odd generation and the BUSY gate before it programs a driver-owned bridge.
-Then it releases L and polls for retirement at PASSIVE_LEVEL, for at most 30 ms from the end of programming.
+Then it releases L and polls for retirement at PASSIVE_LEVEL, for at most 45 ms from the end of programming.
 The old primary remains retained during this interval. Immediate and next-VSync calls return BUSY.
 Destroy of the old primary also returns BUSY until retirement is proved.
 Short stalls outside L avoid a coarse timer wake that could skip the next VSync and the entire observation window.

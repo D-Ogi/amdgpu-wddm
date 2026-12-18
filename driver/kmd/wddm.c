@@ -12246,9 +12246,29 @@ static BOOLEAN WddmWriterRetiredLocked(_In_ PVOID Context)
 }
 
 // modeset.c's side of the primary transaction (bc250kmd.h says what it is for). PASSIVE_LEVEL. Another writer's odd
-// generation is tried again, at most 200 tries 10 us apart (2 ms) with the stall outside L; FAULTING refuses at once.
-#define BC250_WDDM_EXCLUSIVE_TRIES 200u
+// generation is tried again: first a brief spin (20 tries, 10 us apart = 200 us) for short uncontended transitions,
+// then passive 1 ms sleeps bounded by both BC250_WDDM_EXCLUSIVE_WAIT_US (100 ms QPC wall-clock) and
+// BC250_WDDM_EXCLUSIVE_DELAY_TRIES (100 sleeps, guarding a zero or frozen QPC). BD-575: the previous 2 ms spin lost
+// to WddmDestroyRestore holding the writer across a single-frame DcnWriterBridgeRetire (up to 45 ms at 24/30/60 Hz),
+// refusing SetTimingsFromVidPn with STATUS_DEVICE_BUSY and detaching the display. All waits run outside L; FAULTING
+// refuses at once.
+#define BC250_WDDM_EXCLUSIVE_FAST_TRIES 20u
 #define BC250_WDDM_EXCLUSIVE_STEP_US 10u
+#define BC250_WDDM_EXCLUSIVE_DELAY_US 1000u
+#define BC250_WDDM_EXCLUSIVE_WAIT_US 100000u
+#define BC250_WDDM_EXCLUSIVE_DELAY_TRIES 100u
+
+static LONGLONG WddmExclusiveElapsedUs(LONGLONG StartQpc, LONGLONG Frequency)
+{
+    LARGE_INTEGER now;
+    ULONGLONG delta;
+    if (Frequency <= 0) return 0;
+    now = KeQueryPerformanceCounter(NULL);
+    if (now.QuadPart < StartQpc) return -1;
+    delta = (ULONGLONG)(now.QuadPart - StartQpc);
+    if (delta > (0x7FFFFFFFFFFFFFFFull / 1000000ull)) return (LONGLONG)BC250_WDDM_EXCLUSIVE_WAIT_US;
+    return (LONGLONG)((delta * 1000000ull) / (ULONGLONG)Frequency);
+}
 
 // BD-195: where WddmPrimaryExclusiveBegin answered FALSE. 31v2's refused LINK_DISABLE (a bridge admission without a
 // write) left no counter and no line, only the caller's BUSY.
@@ -12282,7 +12302,9 @@ BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out
     BC250_WDDM* wddm = WddmOf(Device);
     BC250_WDDM_WRITER w;
     NTSTATUS status;
-    ULONG i;
+    LARGE_INTEGER startQpc;
+    ULONG fastTries = 0;
+    ULONG delayTries = 0;
 
     *Generation = 0;
     if (wddm == NULL) return TRUE;
@@ -12295,8 +12317,13 @@ BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out
         WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_IRQL, STATUS_INVALID_DEVICE_STATE);
         return FALSE;
     }
-    for (i = 0; i < BC250_WDDM_EXCLUSIVE_TRIES; i++)
+    startQpc.QuadPart = 0;
+    for (;;)
     {
+        w.Answer = 0;
+        w.Claimed = FALSE;
+        w.Wrote = FALSE;
+        w.Status = STATUS_SUCCESS;
         status = WddmSection(Device, WddmWriterBeginLocked, &w);
         if (!NT_SUCCESS(status))
         {
@@ -12336,7 +12363,24 @@ BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out
             WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_FAULTING, w.Status);
             return FALSE;
         }
-        KeStallExecutionProcessor(BC250_WDDM_EXCLUSIVE_STEP_US);
+        if (w.Answer != BC250_WRITER_BEGIN_RETRY) break;
+        if (fastTries < BC250_WDDM_EXCLUSIVE_FAST_TRIES) {
+            if (fastTries == 0 && Device->DcnQpcFrequency > 0) startQpc = KeQueryPerformanceCounter(NULL);
+            fastTries++;
+            KeStallExecutionProcessor(BC250_WDDM_EXCLUSIVE_STEP_US);
+            continue;
+        }
+        if (delayTries >= BC250_WDDM_EXCLUSIVE_DELAY_TRIES) break;
+        if (Device->DcnQpcFrequency > 0) {
+            const LONGLONG elapsedUs = WddmExclusiveElapsedUs(startQpc.QuadPart, Device->DcnQpcFrequency);
+            if (elapsedUs < 0 || elapsedUs >= (LONGLONG)BC250_WDDM_EXCLUSIVE_WAIT_US) break;
+        }
+        {
+            LARGE_INTEGER delay;
+            delay.QuadPart = -(LONGLONG)BC250_WDDM_EXCLUSIVE_DELAY_US * 10LL;
+            delayTries++;
+            (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+        }
     }
     WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY, STATUS_DEVICE_BUSY);
     return FALSE;

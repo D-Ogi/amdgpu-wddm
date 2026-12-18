@@ -29,7 +29,7 @@ param(
                  'section-result-ignored', 'begin-without-bridge', 'begin-ignores-bridge-failure',
                  'begin-refusal-faults', 'retirement-failure-ignored', 'retirement-ready-too-soon', 'destroy-before-retirement',
                  'resume-unlocked-fallback', 'recovery-without-section', 'recovery-request-dropped',
-                 'exclusive-refused-success', 'writer-refusal-uncounted',
+                 'exclusive-refused-success', 'writer-refusal-uncounted', 'writer-wait-no-delay', 'writer-wait-qpc-ignored',
                  'unsafe-next-vsync-deposit', 'unsafe-immediate-deposit',
                  'shape-not-a-change', 'null-drops-shape', 'shape-without-allocation',
                  'mpo3-report-off', 'mpo3-report-type', 'mpo3-legacy-kept', 'mpo3-refused-tracked', 'mpo3-not-converted',
@@ -171,6 +171,12 @@ $mutations = [ordered]@{
     'writer-refusal-uncounted' = @{ find = "        if (w.Answer == BC250_WRITER_BEGIN_REFUSED) {`n            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_BRIDGE, w.Status);"
         with = "        if (w.Answer == BC250_WRITER_BEGIN_REFUSED) {`n            (void)BC250_WRITER_REFUSED_BRIDGE;"
         why = 'a refused bridge admission (BD-195) leaves no count and no line, only the caller''s BUSY' }
+    'writer-wait-no-delay' = @{ find = '        if (delayTries >= BC250_WDDM_EXCLUSIVE_DELAY_TRIES) break;'
+        with = '        if (delayTries == 0 || delayTries >= BC250_WDDM_EXCLUSIVE_DELAY_TRIES) break;'
+        why = 'BD-575: Begin gives up after the fast spin without waiting for a contending writer to retire' }
+    'writer-wait-qpc-ignored' = @{ find = '            if (elapsedUs < 0 || elapsedUs >= (LONGLONG)BC250_WDDM_EXCLUSIVE_WAIT_US) break;'
+        with = '            if (elapsedUs < 0) break;'
+        why = 'BD-575: Begin ignores the 100 ms QPC wall-clock bound under coarse scheduler ticks' }
     'unsafe-next-vsync-deposit' = @{ find = "if (device->VidPnFlipEnabled) {`n            InterlockedIncrement(&wddm->WriterBusy);"
         with = "if (device->VidPnFlipEnabled && immediate) {`n            InterlockedIncrement(&wddm->WriterBusy);"
         why = 'a next-VSync request is accepted although the active writer can miss its target retrace' }

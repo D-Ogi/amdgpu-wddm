@@ -20,7 +20,7 @@ typedef int64_t LONG64;
 typedef unsigned char UCHAR, *PUCHAR;
 typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 typedef struct { ULONGLONG Physical; ULONG Pitch; LONGLONG ProgramEndQpc; BOOLEAN Retired; } BC250_DCN_WRITER_BRIDGE;
-#define BC250_DCN_WRITER_RETIRE_US 30000u
+#define BC250_DCN_WRITER_RETIRE_US 45000u
 #define PASSIVE_LEVEL 0
 /* BD-195: DcnLinkSurfaceAdopt's values (d3dukmdt.h, bc250kmd.h). */
 #define D3DDDIFMT_A8R8G8B8 21
@@ -876,11 +876,11 @@ static void WriterBridge(void)
     // A slow pre-write snapshot refuses admission without a write, and does not begin a second snapshot.
     BridgeDevice(&d);model.bridge_read_cost=250;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_IO_TIMEOUT && !wrote && model.writes==0 && model.qpc==500);
-    // A written bridge is not retirement. Pending and EARLIEST wait outside L at PASSIVE for at most 30 ms.
+    // A written bridge is not retirement. Pending and EARLIEST wait outside L at PASSIVE for at most 45 ms (BD-575).
     BridgeDevice(&d);model.pending_reads=~0u;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote);
     CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT);
-    CHECK(model.retire_stalls==600 && model.retire_samples==600 && model.qpc==300000);
+    CHECK(model.retire_stalls==900 && model.retire_samples==900 && model.qpc==450000);
     BridgeDevice(&d);model.latched=0x202000;model.pending_reads=~0u;
     model.flip=HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_PENDING_MASK;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote);
@@ -891,12 +891,20 @@ static void WriterBridge(void)
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote && model.earliest_reads==0);
     CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT);
     CHECK(model.primary==0x202000 && model.earliest_old==0x203000 && model.earliest_reads>0);
-    CHECK(model.retire_stalls==600 && model.qpc==300000);
-    // One full frame is a normal positive control, not a 50 us fault. Reads before 16.7 ms still return A.
+    CHECK(model.retire_stalls==900 && model.qpc==450000);
+    // One full frame at 60 Hz (16.7 ms), 30 Hz (33.4 ms) and 24 Hz (41.7 ms) are normal positive controls (BD-575).
     BridgeDevice(&d);model.earliest_ready_qpc=167000;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote && model.qpc==0);
     CHECK(BridgeRetire(&d,&bridge)==STATUS_SUCCESS);
     CHECK(model.qpc==167000 && model.retire_stalls==334 && model.earliest_reads==670);
+    BridgeDevice(&d);model.earliest_ready_qpc=334000;
+    CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote && model.qpc==0);
+    CHECK(BridgeRetire(&d,&bridge)==STATUS_SUCCESS);
+    CHECK(model.qpc==334000 && model.retire_stalls==668);
+    BridgeDevice(&d);model.earliest_ready_qpc=417000;
+    CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote && model.qpc==0);
+    CHECK(BridgeRetire(&d,&bridge)==STATUS_SUCCESS);
+    CHECK(model.qpc==417000 && model.retire_stalls==834);
     // Q remains required as well as EARLIEST. An old primary cannot pass with an already-new effective address.
     BridgeDevice(&d);model.primary_old=0x203000;model.primary_lag=~0u;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote);
@@ -904,26 +912,26 @@ static void WriterBridge(void)
     // A failing MMIO path and a frozen clock both terminate. No repeated physical programming occurs.
     BridgeDevice(&d);model.flip_read_fails=1;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote);
-    CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT && model.retire_samples==600 && model.triggers==1);
+    CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT && model.retire_samples==900 && model.triggers==1);
     BridgeDevice(&d);model.frozen=1;model.earliest_lag=~0u;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote);
-    CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT && model.retire_stalls==600 && model.qpc==0);
+    CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT && model.retire_stalls==900 && model.qpc==0);
     // No MMIO starts at the deadline, even when delayed entry or preemption consumed the budget.
     BridgeDevice(&d);
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS);
-    model.qpc=bridge.ProgramEndQpc+300000;
+    model.qpc=bridge.ProgramEndQpc+450000;
     CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT && model.retire_samples==0);
-    BridgeDevice(&d);model.earliest_lag=~0u;model.delay_cost=310000;
+    BridgeDevice(&d);model.earliest_lag=~0u;model.delay_cost=460000;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS);
     CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT && model.retire_stalls==1 && model.earliest_reads==2);
-    // A sample that ends after 30 ms is not retirement, even if all its values match.
-    BridgeDevice(&d);model.read_cost=300000;
+    // A sample that ends after 45 ms is not retirement, even if all its values match.
+    BridgeDevice(&d);model.read_cost=450000;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS);
     CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT && model.retire_samples==2 && model.retire_stalls==0);
-    BridgeDevice(&d);model.pending_reads=1;model.read_cost=299500;
+    BridgeDevice(&d);model.pending_reads=1;model.read_cost=449500;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS);
     CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT && model.retire_samples==1 && model.retire_stalls==1);
-    CHECK(model.qpc==300000 && model.earliest_reads==0);
+    CHECK(model.qpc==450000 && model.earliest_reads==0);
     // Generations are checked before and after the proof. A superseded writer cannot authorize destruction.
     BridgeDevice(&d);
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS);

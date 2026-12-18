@@ -30,7 +30,7 @@ if($Mutation) {
     $r='if (elapsed < 0 || elapsed >= (LONG)BC250_DCN_WRITER_RETIRE_US) break;'
     $z='if (elapsed < 0 || elapsed > (LONG)BC250_DCN_WRITER_RETIRE_US) break;'
     $i='if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;'
-    $f='#define BC250_DCN_WRITER_RETIRE_US 30000u'
+    $f='#define BC250_DCN_WRITER_RETIRE_US 45000u'
     # BD-195: a link writer that sets RuntimeDisplayChanged without adopting the reserved buffer (31v2's detach).
     $t='if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0) || !Device->RuntimeFramebuffer'
     # BD-407: a start that decodes the firmware's plane format with no proven row of the display IP (dcn_caps.h).
