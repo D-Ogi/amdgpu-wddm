@@ -655,7 +655,7 @@ HRESULT APIENTRY on_free_mem(void*, const engine_ddi::ImportedMemory*) { return 
 
 HRESULT APIENTRY on_alloc_hist(void*, uint64_t bytes, engine_ddi::HistoryBufferMemory* out) {
     auto a = std::make_unique<HistoryAlloc>();
-    a->handle = reinterpret_cast<VkDeviceMemory>(uintptr_t(0x8000u + g_eng->history_allocs.size() + 1u));
+    a->handle = (VkDeviceMemory)(uintptr_t)(0x8000u + g_eng->history_allocs.size() + 1u);
     a->bytes.resize(static_cast<size_t>(bytes), 0);
     out->memory = a->handle;
     out->memory_type_index = 2u;

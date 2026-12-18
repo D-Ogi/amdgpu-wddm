@@ -101,7 +101,8 @@ HRESULT check_ranges(const Backing* heap, uint64_t tiles_in_regions, UINT range_
         uint64_t tiles = counts ? counts[i] : tiles_in_regions;
         if ((flag & D3D12DDI_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) && tiles) tiles = 1;   // one heap tile, repeated
         const uint64_t start = starts ? starts[i] : 0;
-        if ((start + tiles) * kTileBytes > heap->desc.ByteSize) return E_INVALIDARG;
+        const uint64_t heap_tiles = heap->desc.ByteSize / kTileBytes;
+        if (tiles > heap_tiles || start > heap_tiles - tiles) return E_INVALIDARG;
     }
     return S_OK;
 }
@@ -210,10 +211,13 @@ HRESULT update_tile_mappings(EngineQueue* q, D3D12DDI_HRESOURCE hres, UINT regio
     DeviceContext* c = q->context;
     ResourceRecord* r = reserved_of(hres, c);
     const HeapRecord* h = hheap.pDrvPrivate ? record_of<HeapRecord>(hheap.pDrvPrivate, Tag::Heap, c) : nullptr;
-    // The memory of a linear primary or ENGINE LAYOUT texture holds that image alone, and an opened shared
-    // resource's borrowed memory holds the creator's resource alone: no tile is mapped from any of them.
+    // The memory of a linear primary or ENGINE LAYOUT texture holds that image alone, and a non-placeable
+    // opened shared resource's borrowed memory holds the creator's resource alone: no tile is mapped from any
+    // of them. An opened placeable heap (shared heap, ExistingHeap, or cross-adapter heap) admits sparse tile
+    // mappings just as it admits placed resources (resources.cpp, BD-503 / BD-576).
     HRESULT hr = (!r || (hheap.pDrvPrivate && !h) ||
-                  (h && (h->backing->linear || h->backing->engine_layout || h->backing->adopted)) ||
+                  (h && (h->backing->linear || h->backing->engine_layout ||
+                         (h->backing->adopted && !h->backing->placeable))) ||
                   (region_count && !region_starts && region_count != 1) ||
                   (static_cast<UINT>(flags) & ~static_cast<UINT>(D3D12DDI_TILE_MAPPING_FLAG_NO_HAZARD)))
                      ? E_INVALIDARG
@@ -222,8 +226,9 @@ HRESULT update_tile_mappings(EngineQueue* q, D3D12DDI_HRESOURCE hres, UINT regio
                                                  region_starts, region_sizes),
                                     range_count, range_flags, heap_range_starts, range_tile_counts);
     if (FAILED(hr)) {
-        log_line("UpdateTileMappings: refused (%u regions, %u ranges, heap %p)", region_count, range_count,
-                 hheap.pDrvPrivate);
+        log_line("UpdateTileMappings: refused (%u regions, %u ranges, heap %p, adopted %u, placeable %u)",
+                 region_count, range_count, hheap.pDrvPrivate,
+                 (h && h->backing->adopted) ? 1u : 0u, (h && h->backing->placeable) ? 1u : 0u);
         c->report(hr);
         return hr;
     }

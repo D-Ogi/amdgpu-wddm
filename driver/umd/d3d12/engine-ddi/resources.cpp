@@ -2018,7 +2018,10 @@ HRESULT open_cross_adapter_texture(DeviceContext* c, const D3D12DDIARG_OPENHEAP_
     *why = "adopt";
     AdoptRequest request{};
     request.size = sizeof(request);
-    request.flags = cpu_visible ? (kMemoryShareable | kMemoryCpuVisible) : kMemoryShareable;
+    // Dedicated backing for one cross-adapter row-major texture (b->dedicated = true, b->placeable = false):
+    // kMemoryDedicated marks it non-placeable in RuntimeHeapImports so borrow_backing refuses sparse tile binding.
+    request.flags = cpu_visible ? (kMemoryDedicated | kMemoryShareable | kMemoryCpuVisible)
+                                : (kMemoryDedicated | kMemoryShareable);
     request.rt_owner = rt;
     request.allocation = allocation->hAllocation;
     request.memory_type_bits = 0;
