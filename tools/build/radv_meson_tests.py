@@ -85,12 +85,13 @@ def read_testlog(path):
     return results
 
 
-def judge(selected, programs, ninja_exit, results, missing_libs=()):
+def judge(selected, programs, ninja_exit, results, missing_libs=(), meson_exit=0):
     """The failures of a run, as lines; no line is a pass.
 
     selected: the names of the selected tests. programs: name -> True (its program built), False (its program did
     not build), None (no program to build: a script). ninja_exit: the exit code of ninja over the selected targets.
     results: name -> the meson result of this run. missing_libs: the RADV shared libraries that did not build.
+    meson_exit: the exit code of meson test when at least one selected test ran.
 
     The rule (BD-567): every selected test builds, runs and passes. The batch gate scripts before BD-567 left out a
     test whose program did not build, and the tests that ran decided: 6 programs did not build for three batches,
@@ -103,6 +104,9 @@ def judge(selected, programs, ninja_exit, results, missing_libs=()):
         failures.append(f'ninja exit {ninja_exit}: a selected program or a RADV library did not build '
                         '(a program file can be left from an earlier build)')
     failures += [f'the RADV library {lib} did not build' for lib in missing_libs]
+    ran_any = any(programs.get(name) is not False for name in selected)
+    if ran_any and meson_exit is not None and meson_exit != 0:
+        failures.append(f'meson test exit {meson_exit}')
     for name in selected:
         if programs.get(name) is False:
             failures.append(f'{name}: the program did not build')
@@ -118,7 +122,9 @@ def judge(selected, programs, ninja_exit, results, missing_libs=()):
 def scrub_env(base, testenv):
     """The environment of the tests: no MESA_*, RADV_* or XDG_* variable of the caller, and LOCALAPPDATA, TEMP and
     TMP in the output directory, never the profile's."""
-    env = {k: v for k, v in base.items() if not k.upper().startswith(ENV_DROP)}
+    override_keys = {'LOCALAPPDATA', 'TEMP', 'TMP'}
+    env = {k: v for k, v in base.items()
+           if not k.upper().startswith(ENV_DROP) and k.upper() not in override_keys}
     local = testenv / 'LocalAppData'
     tmp = testenv / 'tmp'
     local.mkdir(parents=True, exist_ok=True)
@@ -139,12 +145,26 @@ def introspect(build, what):
 
 
 def radv_libraries(targets, build):
-    """The RADV shared libraries of the build (defined in src/amd/vulkan), as paths."""
+    """The RADV shared libraries of the build (defined in src/amd/vulkan), as resolved paths under build."""
+    root = Path(build).resolve()
     libs = []
     for t in targets:
         if t.get('type') == 'shared library' and re.search(r'src[\\/]amd[\\/]vulkan', t.get('defined_in', '')):
-            libs += [Path(f) for f in t.get('filename', [])]
+            for f in t.get('filename', []):
+                p = Path(f).resolve()
+                if root == p or root in p.parents:
+                    libs.append(p)
     return libs
+
+
+def parse_test_names(raw):
+    """Parse --tests into None (default selection) or a non-empty list of names."""
+    if raw == '':
+        return None
+    names = [n.strip() for n in raw.split(',') if n.strip()]
+    if not names:
+        raise ValueError('--tests gave no test name')
+    return names
 
 
 def relative_target(path, build):
@@ -167,7 +187,7 @@ def main(argv=None):
         print(f'setup: {out} exists: use a new output directory (results are immutable)')
         return 2
     try:
-        names = [n.strip() for n in a.tests.split(',') if n.strip()]
+        names = parse_test_names(a.tests)
         selected = select_tests(introspect(build, 'tests'), names)
         libs = radv_libraries(introspect(build, 'targets'), build)
     except (RuntimeError, ValueError) as e:
@@ -178,32 +198,41 @@ def main(argv=None):
     exes = {t['name']: program_of(t, build) for t in selected}
     targets = sorted({relative_target(e, build) for e in exes.values() if e} | {relative_target(l, build) for l in libs})
     print(f"selected {len(selected)}: {', '.join(t['name'] for t in selected)}")
-    with open(out / 'ninja.log', 'w', encoding='utf-8', errors='replace') as log:
-        ninja_exit = subprocess.run([a.ninja, '-C', str(build), '-k', '0', *targets], stdout=log,
-                                    stderr=subprocess.STDOUT).returncode
-    programs = {n: (None if e is None else e.is_file()) for n, e in exes.items()}
-    missing_libs = [relative_target(l, build) for l in libs if not l.is_file()]
-    not_built = [n for n, built in programs.items() if built is False]
-    print(f"ninja exit {ninja_exit}; programs not built {len(not_built)}: {', '.join(not_built) or '-'}")
-
-    to_run = [t['name'] for t in selected if programs[t['name']] is not False]
-    testlog = build / 'meson-logs' / 'testlog.json'
-    # The results must be of this run: an earlier testlog.json must not answer for a test that did not run now.
-    for stale in (testlog, testlog.with_suffix('.txt')):
-        if stale.exists():
-            stale.unlink()
+    ninja_exit = None
     meson_exit = None
-    if to_run:
-        env = scrub_env(os.environ, out / 'testenv')
-        r = subprocess.run(meson('test', '-C', str(build), '--no-rebuild', '--print-errorlogs', *to_run),
-                           capture_output=True, text=True, errors='replace', env=env)
-        meson_exit = r.returncode
-        lines = (r.stdout + r.stderr).splitlines()
-        masked = [ENV_LINE if line.startswith('>>> ') else line for line in lines]
-        (out / 'meson-test.log').write_text('\n'.join(masked) + '\n', encoding='utf-8')
-    results = read_testlog(testlog) if testlog.exists() else {}
+    programs = {}
+    missing_libs = []
+    results = {}
+    if selected:
+        if targets:
+            with open(out / 'ninja.log', 'w', encoding='utf-8', errors='replace') as log:
+                ninja_exit = subprocess.run([a.ninja, '-C', str(build), '-k', '0', *targets], stdout=log,
+                                            stderr=subprocess.STDOUT).returncode
+        else:
+            (out / 'ninja.log').write_text('no build targets for selected tests\n', encoding='utf-8')
+            ninja_exit = 0
+        programs = {n: (None if e is None else e.is_file()) for n, e in exes.items()}
+        missing_libs = [relative_target(l, build) for l in libs if not l.is_file()]
+        not_built = [n for n, built in programs.items() if built is False]
+        print(f"ninja exit {ninja_exit}; programs not built {len(not_built)}: {', '.join(not_built) or '-'}")
+
+        to_run = [t['name'] for t in selected if programs[t['name']] is not False]
+        testlog = build / 'meson-logs' / 'testlog.json'
+        # The results must be of this run: an earlier testlog.json must not answer for a test that did not run now.
+        for stale in (testlog, testlog.with_suffix('.txt')):
+            if stale.exists():
+                stale.unlink()
+        if to_run:
+            env = scrub_env(os.environ, out / 'testenv')
+            r = subprocess.run(meson('test', '-C', str(build), '--no-rebuild', '--print-errorlogs', '--', *to_run),
+                               capture_output=True, text=True, errors='replace', env=env)
+            meson_exit = r.returncode
+            lines = (r.stdout + r.stderr).splitlines()
+            masked = [ENV_LINE if line.startswith('>>> ') else line for line in lines]
+            (out / 'meson-test.log').write_text('\n'.join(masked) + '\n', encoding='utf-8')
+        results = read_testlog(testlog) if testlog.exists() else {}
     names_selected = [t['name'] for t in selected]
-    failures = judge(names_selected, programs, ninja_exit, results, missing_libs)
+    failures = judge(names_selected, programs, ninja_exit, results, missing_libs, meson_exit=meson_exit)
     verdict = 'FAIL' if failures else 'PASS'
     record = {
         'build': str(build),

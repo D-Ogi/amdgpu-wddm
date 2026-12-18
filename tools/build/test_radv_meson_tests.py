@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -22,10 +23,10 @@ NOT_BUILT = ['radv_bc250_dgc_push_test', 'radv_bc250_dgc_query_test', 'radv_bc25
 BUILT = [f'radv_built_{i:02}' for i in range(25)]
 
 
-def run(selected, programs=None, ninja_exit=0, results=None, missing_libs=()):
+def run(selected, programs=None, ninja_exit=0, results=None, missing_libs=(), meson_exit=0):
     programs = {n: True for n in selected} if programs is None else programs
     results = {n: 'OK' for n in selected} if results is None else results
-    return t.judge(selected, programs, ninja_exit, results, missing_libs)
+    return t.judge(selected, programs, ninja_exit, results, missing_libs, meson_exit=meson_exit)
 
 
 class Judge(unittest.TestCase):
@@ -70,6 +71,15 @@ class Judge(unittest.TestCase):
         self.assertEqual(run(['radv symbols check'], programs, 0, {'radv symbols check': 'OK'}), [])
         self.assertEqual(run(['radv symbols check'], programs, 0, {}), ['radv symbols check: no result of this run'])
 
+    def test_meson_exit_nonzero_fails(self):
+        failures = run(BUILT, meson_exit=1)
+        self.assertEqual(failures, ['meson test exit 1'])
+
+    def test_meson_exit_ignored_when_nothing_ran(self):
+        programs = {n: False for n in BUILT}
+        failures = run(BUILT, programs=programs, ninja_exit=1, results={}, meson_exit=2)
+        self.assertFalse(any(f.startswith('meson test exit') for f in failures), failures)
+
 
 class Inputs(unittest.TestCase):
     TESTS = [
@@ -110,6 +120,72 @@ class Inputs(unittest.TestCase):
             p.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
             self.assertEqual(t.read_testlog(p), {'ac_nir_tests': 'OK', 'radv symbols check': 'OK',
                                                  'radv_nggc_clip_cull_test': 'FAIL'})
+
+    def test_parse_test_names(self):
+        self.assertIsNone(t.parse_test_names(''))
+        self.assertEqual(t.parse_test_names(' a , b '), ['a', 'b'])
+        with self.assertRaises(ValueError):
+            t.parse_test_names(' , ')
+
+    def test_radv_libraries_resolves_and_filters_to_build(self):
+        with tempfile.TemporaryDirectory() as d:
+            build = Path(d) / 'build'
+            inside = build / 'src' / 'amd' / 'vulkan' / 'vulkan_radeon.dll'
+            outside = Path(d) / 'other' / 'vulkan_radeon.dll'
+            targets = [
+                {'type': 'shared library', 'defined_in': 'src/amd/vulkan/meson.build',
+                 'filename': [str(inside), str(outside)]},
+            ]
+            self.assertEqual(t.radv_libraries(targets, build), [inside.resolve()])
+
+    def test_scrub_env_deduplicates_mixed_case_overrides(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = {'LocalAppData': 'C:/bad', 'Temp': 'C:/t', 'tmp': 'C:/t2',
+                    'RADV_DEBUG': '1', 'PATH': 'ok'}
+            env = t.scrub_env(base, Path(d) / 'env')
+            upper_keys = [k.upper() for k in env]
+            self.assertEqual(len(upper_keys), len(set(upper_keys)))
+            self.assertNotIn('RADV_DEBUG', upper_keys)
+            self.assertEqual(env['PATH'], 'ok')
+
+
+class MainFlow(unittest.TestCase):
+    def test_empty_selection_skips_ninja_and_meson(self):
+        with tempfile.TemporaryDirectory() as d:
+            build = Path(d) / 'build'
+            build.mkdir()
+            (build / 'build.ninja').write_text('', encoding='utf-8')
+            out = Path(d) / 'out'
+            with mock.patch.object(t, 'introspect', side_effect=[[], []]), \
+                 mock.patch.object(t.subprocess, 'run') as sub_run:
+                rc = t.main(['--build', str(build), '--out', str(out)])
+            self.assertEqual(rc, 1)
+            sub_run.assert_not_called()
+            rec = json.loads((out / 'record.json').read_text(encoding='utf-8'))
+            self.assertEqual(rec['verdict'], 'FAIL')
+            self.assertEqual(rec['failures'], ['no test is selected'])
+            self.assertIsNone(rec['ninja_exit'])
+
+    def test_script_only_with_no_targets_skips_ninja(self):
+        with tempfile.TemporaryDirectory() as d:
+            build = Path(d) / 'build'
+            (build / 'meson-logs').mkdir(parents=True)
+            (build / 'build.ninja').write_text('', encoding='utf-8')
+            out = Path(d) / 'out'
+            tests = [{'name': 'radv symbols check', 'suite': ['mesa:amd'], 'cmd': ['python', 'check.py']}]
+            def fake_run(cmd, **kwargs):
+                (build / 'meson-logs' / 'testlog.json').write_text(
+                    json.dumps({'name': 'amd - mesa:radv symbols check', 'result': 'OK'}) + '\n',
+                    encoding='utf-8')
+                return mock.Mock(returncode=0, stdout='', stderr='')
+            with mock.patch.object(t, 'introspect', side_effect=[tests, []]), \
+                 mock.patch.object(t.subprocess, 'run', side_effect=fake_run) as sub_run:
+                rc = t.main(['--build', str(build), '--out', str(out)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(sub_run.call_count, 1)
+            cmd = sub_run.call_args.args[0]
+            self.assertIn('--', cmd)
+            self.assertEqual(cmd[-1], 'radv symbols check')
 
 
 if __name__ == '__main__':

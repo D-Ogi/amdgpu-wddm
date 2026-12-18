@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # The selected RADV meson host tests of a configured Mesa build directory (BD-567): radv_meson_tests.py in the Visual
 # Studio environment of the build's architecture, with ninja, glslangValidator, win_flex and win_bison on PATH and
 # meson from PYTHONPATH, as build-mesa.ps1 has them. A selected test that does not build, or does not run and pass,
@@ -27,16 +28,34 @@ $root = Get-Bc250Root $repo
 if (-not $Glslang) { $Glslang = Join-Path $root 'scratch\glslang\bin' }
 if (-not $FlexBison) { $FlexBison = Join-Path $root 'toolchain\winflexbison-2.5.25' }
 if (-not $PythonPath) { $PythonPath = Join-Path $root 'scratch\py' }
-$Build = [IO.Path]::GetFullPath($Build)
-$OutputDir = [IO.Path]::GetFullPath($OutputDir)
+$Build = [IO.Path]::GetFullPath($Build).TrimEnd('\', '/')
+$OutputDir = [IO.Path]::GetFullPath($OutputDir).TrimEnd('\', '/')
 if (Test-Path -LiteralPath $OutputDir) { throw 'Use a new output directory; previous results are immutable.' }
 $saved = Save-ProcessEnvironment
 try {
     # Keep compiler scratch separate from the new result directory.
     $tmp = "$OutputDir-tmp"
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     $env:TEMP = $tmp
     $env:TMP = $tmp
     $null = Import-VsDevEnvironment $VsInstall $tmp $Arch
+    $usesClangCl = $false
+    $recipePath = Join-Path $Build 'recipe.json'
+    if (Test-Path -LiteralPath $recipePath -PathType Leaf) {
+        try {
+            $recipe = Get-Content -LiteralPath $recipePath -Raw | ConvertFrom-Json
+            if ($recipe.compiler -eq 'clang-cl') { $usesClangCl = $true }
+        } catch {}
+    }
+    if (-not $usesClangCl) {
+        $compilersPath = Join-Path $Build 'meson-info\intro-compilers.json'
+        if (Test-Path -LiteralPath $compilersPath -PathType Leaf) {
+            if ((Get-Content -LiteralPath $compilersPath -Raw) -match 'clang-cl') { $usesClangCl = $true }
+        }
+    }
+    if ($usesClangCl) {
+        Remove-Item Env:CL, Env:_CL_ -ErrorAction SilentlyContinue
+    }
     Add-PathFront @(@($Glslang, $FlexBison) | Where-Object { Test-Path -LiteralPath $_ })
     $ninjaExe = Resolve-Tool $Ninja 'ninja'
     if (-not $ninjaExe) { throw 'ninja not found: put it on PATH or pass -Ninja' }
