@@ -2519,25 +2519,40 @@ int main(){
      assert(xa.free(&mem_ded_cpu)==S_OK && events=="VUR");}
    }
 
-   // BD-576: dual-open of one borrowed handle — return_backing scans past a newer unborrowed record, and
-   // borrow_backing scans past a newer non-placeable record to find the live placeable record.
+   // BD-576: dual-open of one borrowed handle - backing_borrowed protects every record sharing the handle,
+   // coalesces overlapping borrows onto one record, and scans past non-placeable or unborrowed records.
    {
+    // Case 1: adopt(r1) -> adopt(r2) -> borrow(H) must protect BOTH m1 and m2 against premature free().
     const D3DKMT_HANDLE shared_h=++next_allocation;
     engine_ddi::AdoptRequest r1=open_gpu;r1.allocation=shared_h;r1.rt_owner={handle<void*>(10)};
     engine_ddi::AdoptRequest r2=open_gpu;r2.allocation=shared_h;r2.rt_owner={handle<void*>(11)};
     engine_ddi::ImportedMemory m1{},m2{};
     expected_type=0;
-    assert(xa.adopt(&r1,&m1)==S_OK && xa.borrow_backing(shared_h));
-    // Open second placeable record on the same handle (prepended at records_ head with borrowed == 0).
-    assert(xa.adopt(&r2,&m2)==S_OK);
-    // return_backing must find m1's active borrow behind m2 so both free cleanly without E_PENDING leak.
+    assert(xa.adopt(&r1,&m1)==S_OK && xa.adopt(&r2,&m2)==S_OK);
+    assert(xa.borrow_backing(shared_h));
+    assert(xa.free(&m1)==E_PENDING && xa.free(&m2)==E_PENDING);
     xa.return_backing(shared_h);
     expected_rt_owner=r1.rt_owner.handle;
     {OwnerScope d1(&xa,m1.allocation,m1.cookie);assert(xa.free(&m1)==S_OK);}
     expected_rt_owner=r2.rt_owner.handle;
     {OwnerScope d2(&xa,m2.allocation,m2.cookie);assert(xa.free(&m2)==S_OK);}
 
-    // Mixed dual-open: placeable m3 older, non-placeable dedicated buffer m4 newer (at records_ head).
+    // Case 2: interleaved overlapping borrows stay coalesced on one record across return_backing().
+    const D3DKMT_HANDLE overlap_h=++next_allocation;
+    engine_ddi::AdoptRequest o1=open_gpu;o1.allocation=overlap_h;o1.rt_owner={handle<void*>(14)};
+    engine_ddi::AdoptRequest o2=open_gpu;o2.allocation=overlap_h;o2.rt_owner={handle<void*>(15)};
+    engine_ddi::ImportedMemory om1{},om2{};
+    assert(xa.adopt(&o1,&om1)==S_OK && xa.borrow_backing(overlap_h));
+    assert(xa.adopt(&o2,&om2)==S_OK && xa.borrow_backing(overlap_h));
+    xa.return_backing(overlap_h);
+    assert(xa.free(&om1)==E_PENDING && xa.free(&om2)==E_PENDING);
+    xa.return_backing(overlap_h);
+    expected_rt_owner=o1.rt_owner.handle;
+    {OwnerScope d1(&xa,om1.allocation,om1.cookie);assert(xa.free(&om1)==S_OK);}
+    expected_rt_owner=o2.rt_owner.handle;
+    {OwnerScope d2(&xa,om2.allocation,om2.cookie);assert(xa.free(&om2)==S_OK);}
+
+    // Case 3: mixed dual-open - placeable m3 older, non-placeable dedicated buffer m4 newer (at records_ head).
     const D3DKMT_HANDLE mixed_h=++next_allocation;
     engine_ddi::AdoptRequest r3=open_gpu;r3.allocation=mixed_h;r3.rt_owner={handle<void*>(12)};
     engine_ddi::AdoptRequest r4=open_gpu;
@@ -2546,7 +2561,7 @@ int main(){
     engine_ddi::ImportedMemory m3{},m4{};
     assert(xa.adopt(&r3,&m3)==S_OK && xa.adopt(&r4,&m4)==S_OK);
     assert(xa.borrow_backing(mixed_h));
-    assert(xa.free(&m3)==E_PENDING);
+    assert(xa.free(&m3)==E_PENDING && xa.free(&m4)==E_PENDING);
     xa.return_backing(mixed_h);
     expected_rt_owner=r3.rt_owner.handle;
     {OwnerScope d3(&xa,m3.allocation,m3.cookie);assert(xa.free(&m3)==S_OK);}

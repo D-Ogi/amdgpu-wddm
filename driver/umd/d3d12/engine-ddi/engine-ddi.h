@@ -188,7 +188,8 @@ enum MemoryRequestFlags : uint32_t {
     // 240-byte S26R record for the call's duration, memory_type_bits and alignment are the linear image's, and
     // byte_size is page-rounded to at least MemorySize.
     kMemoryEngineLayout = 0x10,
-    // BD-454, BD-453: CPU-visible adopted heap (OpenExistingHeapFrom* or CPU-visible cross-adapter heap).
+    // BD-454, BD-453, BD-576: CPU-visible adopted memory (OpenExistingHeapFrom*, CPU-visible cross-adapter heap,
+    // or dedicated CPU-visible cross-adapter 2D row-major texture).
     kMemoryCpuVisible = 0x20,
     // BD-453: committed cross-adapter resource backed by an aperture allocation (LB7A+E26R or shared GTT BC2A).
     kMemoryCrossAdapter = 0x40,
@@ -236,7 +237,8 @@ struct MemoryRequest {
 // BD-075, the open half: an allocation the runtime opened for us (D3D12DDIARG_OPENHEAP_0003), which the shell
 // must map, make resident and import into the engine's VkDevice without allocating anything. The record it
 // builds is borrowed: the shell never deallocates it on rollback or teardown, and pfnDestroyHeapAndResource
-// releases it synchronously via pfnDeallocateCb(rt_owner). Four forms (BD-373, BD-454, BD-503, BD-576):
+// releases it synchronously via pfnDeallocateCb(rt_owner). Three groups / five AdoptRequest::flags masks
+// (BD-373, BD-454, BD-503, BD-576):
 //   - a linear surface (the LINEAR SURFACE form) or a LINEAR texture of the ENGINE LAYOUT form (engine ABI 1.11):
 //     flags kMemoryDedicated|kMemoryShareable|kMemoryLinearSurface; memory_type_bits and alignment are the engine
 //     image's; non-placeable (never admitted as sparse tile backing).

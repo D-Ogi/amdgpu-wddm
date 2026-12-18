@@ -565,7 +565,7 @@ struct Backing {
     bool adopted;                               // BD-075: the allocation was opened by the runtime, not allocated
                                                 //   here. The release frees the import and the address mapping and
                                                 //   makes no deallocation callback (heap-import.h).
-    bool placeable = false;                     // BD-454/BD-453: adopted heap that admits CreatePlacedResource.
+    bool placeable = false;                     // BD-454/BD-453/BD-503/BD-576: adopted heap admitting placed resources and sparse tile backing.
     ImportedMemory memory;
     uint64_t id;
     PendingRelease* release_node;               // allocated with the backing, handed to the release sequence

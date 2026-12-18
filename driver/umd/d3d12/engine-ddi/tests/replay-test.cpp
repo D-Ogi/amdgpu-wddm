@@ -45,7 +45,9 @@
 #include "internal.h"
 #include "replay.h"
 #include "fixture-raylib.h"
+#include "../../../contract/amdgpu_wddm_surface_format.h"
 #include "../../../contract/bc250_shared_resource_alloc.h"
+#include "../../../contract/bc250_shared_surface.h"
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -7300,8 +7302,8 @@ int main() {
                     f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
                     D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4040)},
                     D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{});
-                check(ohr == S_OK && opened_heap.backing && opened_heap.backing->adopted &&
-                          opened_heap.backing->placeable,
+                check(ohr == S_OK && h.last_adopt_flags == kMemoryShareable && opened_heap.backing &&
+                          opened_heap.backing->adopted && opened_heap.backing->placeable,
                       "BD-576 27d: placeable shared heap opens cleanly");
                 const uint32_t errs_before = f.shell.device_errors.load();
                 const HRESULT uhr = update_tile_mappings(
@@ -7344,8 +7346,8 @@ int main() {
                     f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
                     D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(0x4041)},
                     D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&opened_buf});
-                check(ohr == S_OK && opened_heap.backing && opened_heap.backing->adopted &&
-                          !opened_heap.backing->placeable,
+                check(ohr == S_OK && h.last_adopt_flags == (kMemoryDedicated | kMemoryShareable) &&
+                          opened_heap.backing && opened_heap.backing->adopted && !opened_heap.backing->placeable,
                       "BD-576 27d: dedicated shared buffer opens non-placeable");
                 const uint32_t errs_before = f.shell.device_errors.load();
                 const HRESULT uhr = update_tile_mappings(
@@ -7356,6 +7358,54 @@ int main() {
                       "BD-576 27d negative control: UpdateTileMappings refuses non-placeable opened buffer");
                 g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap},
                                                  D3D12DDI_HRESOURCE{&opened_buf});
+            }
+
+            // Dedicated cross-adapter 2D row-major textures (CPU-visible and non-CPU-visible) pass kMemoryDedicated,
+            // open non-placeable, and are refused by UpdateTileMappings.
+            for (const bool cpu_vis : {true, false}) {
+                BC250_GDI_PRIVATE gdi{};
+                gdi.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC;
+                gdi.Surface.Version = 1;
+                gdi.Surface.Width = 64;
+                gdi.Surface.Height = 64;
+                gdi.Surface.Pitch = 256;
+                gdi.Surface.Format = AMDGPU_WDDM_D3DDDI_A8B8G8R8;
+                gdi.Surface.Size = 65536;
+                gdi.Magic = BC250_GDI_PRIVATE_MAGIC;
+                gdi.Type = cpu_vis ? BC250_GDISURFACE_TEXTURE_CPUVISIBLE_CROSSADAPTER
+                                   : BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+                D3DDDI_OPENALLOCATIONINFO oa{};
+                oa.hAllocation = cpu_vis ? 0x9003u : 0x9004u;
+                oa.pPrivateDriverData = &gdi;
+                oa.PrivateDriverDataSize = sizeof(gdi);
+                D3D12DDIARG_OPENHEAP_0003 oh{};
+                oh.NumAllocations = 1;
+                oh.pOpenAllocationInfo = &oa;
+                oh.pPrivateDriverData = nullptr;
+                oh.PrivateDriverDataSize = 0;
+                h.last_adopt_flags = 0;
+                HeapRecord opened_heap{};
+                ResourceRecord opened_tex{};
+                const HRESULT ohr = g_core.pfnOpenHeapAndResource(
+                    f.hdevice, &oh, D3D12DDI_HHEAP{&opened_heap},
+                    D3D12DDI_HRTRESOURCE{reinterpret_cast<void*>(static_cast<uintptr_t>(cpu_vis ? 0x4042u : 0x4043u))},
+                    D3D12DDI_HPROTECTEDRESOURCESESSION_0030{}, D3D12DDI_HRESOURCE{&opened_tex});
+                const uint32_t want_flags = cpu_vis ? (kMemoryDedicated | kMemoryShareable | kMemoryCpuVisible)
+                                                    : (kMemoryDedicated | kMemoryShareable);
+                check(ohr == S_OK && h.last_adopt_flags == want_flags && opened_heap.backing &&
+                          opened_heap.backing->adopted && !opened_heap.backing->placeable,
+                      "BD-576 27d: cross-adapter 2D texture (cpu_vis=%u) adopts with kMemoryDedicated and non-placeable",
+                      cpu_vis ? 1u : 0u);
+                const uint32_t errs_before = f.shell.device_errors.load();
+                const HRESULT uhr = update_tile_mappings(
+                    &q, D3D12DDI_HRESOURCE{&reserved_buf}, 1, &start, &size, D3D12DDI_HHEAP{&opened_heap}, 1,
+                    &range_flag, &heap_offset, &tile_count, D3D12DDI_TILE_MAPPING_FLAG_NONE);
+                check(uhr == E_INVALIDARG && queue.update_tile_mappings_calls == 1 &&
+                          f.shell.device_errors.load() == errs_before + 1,
+                      "BD-576 27d negative control: UpdateTileMappings refuses cross-adapter 2D texture (cpu_vis=%u)",
+                      cpu_vis ? 1u : 0u);
+                g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&opened_heap},
+                                                 D3D12DDI_HRESOURCE{&opened_tex});
             }
         }
 

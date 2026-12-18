@@ -101,7 +101,8 @@ HRESULT check_ranges(const Backing* heap, uint64_t tiles_in_regions, UINT range_
         uint64_t tiles = counts ? counts[i] : tiles_in_regions;
         if ((flag & D3D12DDI_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) && tiles) tiles = 1;   // one heap tile, repeated
         const uint64_t start = starts ? starts[i] : 0;
-        if ((start + tiles) * kTileBytes > heap->desc.ByteSize) return E_INVALIDARG;
+        const uint64_t heap_tiles = heap->desc.ByteSize / kTileBytes;
+        if (tiles > heap_tiles || start > heap_tiles - tiles) return E_INVALIDARG;
     }
     return S_OK;
 }

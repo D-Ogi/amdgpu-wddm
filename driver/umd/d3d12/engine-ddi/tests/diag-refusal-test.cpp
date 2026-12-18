@@ -93,7 +93,7 @@ HRESULT APIENTRY on_adopt_memory(void* shell, const engine_ddi::AdoptRequest* re
     ++s->adopted;
     *out = {};
     out->size = sizeof(*out);
-    out->memory = reinterpret_cast<VkDeviceMemory>(uintptr_t(0x2000 + s->adopted));
+    out->memory = (VkDeviceMemory)(uintptr_t)(0x2000u + s->adopted);
     out->allocation = req->allocation;
     out->byte_size = req->byte_size;
     out->memory_type_index = 0;
