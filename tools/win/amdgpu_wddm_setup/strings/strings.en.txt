@@ -113,6 +113,8 @@ check.existing.no-state|src|-|The driver is installed without setup's records. U
 check.driver-rank.ok|src|-|Windows can change the graphics chip to the driver in this package.
 check.driver-rank.not-above|src|-|Windows would keep the driver that is installed now, because this package does not have a newer driver version. Uninstall the driver first, restart the PC, then start setup again.
 check.driver-rank.unreadable|src|-|Setup could not read which driver the graphics chip uses now. Uninstall the driver first, restart the PC, then start setup again.
+check.driver-rank.third-party-blocks|src|-|Windows would keep the third-party graphics driver installed now because it outranks or is newer than this package. Uninstall that driver in Device Manager (and select "Attempt to remove the driver for this device"), restart the PC, then start setup again.
+check.driver-rank.third-party-unreadable|src|-|Setup could not check whether Windows can replace the third-party graphics driver installed now. Uninstall that driver in Device Manager (and select "Attempt to remove the driver for this device"), restart the PC, then start setup again.
 check.prepare.destination-inside|src|-|The folder is inside the setup files. Choose a folder elsewhere.
 check.prepare.destination-file|src|-|A file has this name. Choose a folder.
 check.prepare.destination-not-empty|src|-|The folder is not empty. Choose an empty folder or a folder prepared earlier.

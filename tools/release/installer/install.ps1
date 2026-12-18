@@ -340,6 +340,8 @@ function Invoke-Preflight {
     if ($rank) {
         if ($rank.ok) { Add-Check 'driver package rank' 'ok' $rank.detail 'driver-rank.ok' }
         elseif ($rank.id -eq 'not-above') { Add-Check 'driver package rank' 'fail' $rank.detail 'driver-rank.not-above' }
+        elseif ($rank.id -eq 'third-party-blocks') { Add-Check 'driver package rank' 'fail' $rank.detail 'driver-rank.third-party-blocks' }
+        elseif ($rank.id -eq 'third-party-unreadable') { Add-Check 'driver package rank' 'fail' $rank.detail 'driver-rank.third-party-unreadable' }
         else { Add-Check 'driver package rank' 'fail' $rank.detail 'driver-rank.unreadable' }
     }
 

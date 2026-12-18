@@ -144,12 +144,55 @@ $d = Get-Rank $r6 (New-Bound ($r5c -replace 'DriverVer   = [^\r]+\r\n', ''))
 Check (-not $d.ok -and $d.id -eq 'unreadable') 'a bound INF without a DriverVer refuses'
 $d = Get-Rank ($r6 -replace 'DriverVer   = [^\r]+\r\n', '') (New-Bound $r5c)
 Check (-not $d.ok -and $d.id -eq 'unreadable') 'a package INF without a DriverVer refuses'
+# Competing non-inbox OEM display drivers (any oem<N>.inf): OS-resolved DriverRank, Date, and Version decide.
+$bc250HwIds = @('PCI\VEN_1002&DEV_13FE&SUBSYS_13FE1002&REV_C1', 'PCI\VEN_1002&DEV_13FE&SUBSYS_13FE1002', 'PCI\VEN_1002&DEV_13FE&CC_030000', 'PCI\VEN_1002&DEV_13FE&CC_0300')
+$bc250CompatIds = @('PCI\VEN_1002&DEV_13FE&REV_C1', 'PCI\VEN_1002&DEV_13FE')
+$expectedRank = Get-ExpectedStagedDriverRank -StagedInfText $r6 -DeviceHardwareIds $bc250HwIds -DeviceCompatibleIds $bc250CompatIds
+Check ($expectedRank -eq [uint32]0x0FF82001) ("staged bc250kmd.inf expected rank is 0x0FF82001 (got 0x{0:X8})" -f $expectedRank)
+function New-ThirdPartyBound {
+    param([string]$Service = 'BC250Display', [string]$Inf = 'oem7.inf', $Rank = [uint32]0x0FF82001,
+          $Date = ([DateTime]::new(2026, 10, 22, 0, 0, 0, [DateTimeKind]::Utc)), [string]$Version = '32.0.12033.1030',
+          [string[]]$HwIds = $bc250HwIds, [string[]]$CompatIds = $bc250CompatIds)
+    return [pscustomobject]@{
+        service = $Service; ours = $false; inf = $Inf; inf_sha256 = $null; inf_text = $null
+        driver_rank = $Rank; driver_date = $Date; driver_version = $Version
+        hardware_ids = $HwIds; compatible_ids = $CompatIds
+    }
+}
+$d = Get-Rank $r6 (New-ThirdPartyBound -Inf 'display.inf' -Service 'BasicDisplay' -Rank $null -Date $null -Version $null)
+Check ($d.ok -and $d.id -eq 'ok') 'inbox display.inf passes without OEM rank check'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Rank ([uint32]0x0FF82001) -Date ([DateTime]::new(2026, 10, 22, 0, 0, 0, [DateTimeKind]::Utc)) -Version '99.0.0.1')
+Check ($d.ok -and $d.id -eq 'ok') 'equal rank and older third-party OEM date passes (smooth upgrade without manual uninstall)'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Rank ([uint32]0x0FF82001) -Date ([DateTime]::new(2026, 10, 23, 0, 0, 0, [DateTimeKind]::Utc)) -Version '40.7.216.103')
+Check ($d.ok -and $d.id -eq 'ok') 'equal rank, equal date, lower third-party OEM version passes'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Rank ([uint32]0x0FF82001) -Date ([DateTime]::new(2026, 10, 23, 0, 0, 0, [DateTimeKind]::Utc)) -Version '40.7.216.104')
+Check (-not $d.ok -and $d.id -eq 'third-party-blocks' -and $d.detail -match 'pnputil /delete-driver oem7\.inf /uninstall /force') 'equal rank and equal DriverVer on third-party OEM refuses with pnputil remedy'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Rank ([uint32]0x0FF82001) -Date ([DateTime]::new(2026, 10, 24, 0, 0, 0, [DateTimeKind]::Utc)) -Version '1.0.0.1')
+Check (-not $d.ok -and $d.id -eq 'third-party-blocks' -and $d.detail -match 'pnputil /delete-driver oem7\.inf /uninstall /force') 'equal rank and newer third-party OEM date refuses with pnputil remedy'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Service 'amdkmdag' -Inf 'oem12.inf' -Rank ([uint32]0x0DD00001) -Date ([DateTime]::new(2025, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)) -Version '31.0.0.1')
+Check (-not $d.ok -and $d.id -eq 'third-party-blocks' -and $d.detail -match '0x0DD00001' -and $d.detail -match 'pnputil /delete-driver oem12\.inf /uninstall /force') 'better OS DriverRank (WHQL/SUBSYS) on any OEM driver blocks even with older date'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Rank ([uint32]2163744769) -Date ([DateTime]::new(2028, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)) -Version '99.0.0.1')
+Check ($d.ok -and $d.id -eq 'ok') 'worse OS DriverRank (untrusted/unsigned third-party OEM) passes even with newer date'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Rank ([int32]-2131222527) -Date ([DateTime]::new(2028, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)) -Version '99.0.0.1')
+Check ($d.ok -and $d.id -eq 'ok' -and $d.detail -match '0x80F82001') 'signed int32 bit-pattern 0x80F82001 from PnP converts cleanly without overflow'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Rank 'not-a-rank')
+Check (-not $d.ok -and $d.id -eq 'third-party-unreadable') 'malformed third-party DriverRank fails closed as third-party-unreadable'
+$d = Get-Rank $r6 (New-ThirdPartyBound -Rank $null)
+Check (-not $d.ok -and $d.id -eq 'third-party-unreadable' -and $d.detail -match 'pnputil /delete-driver oem7\.inf /uninstall /force') 'missing third-party OS DriverRank fails closed as third-party-unreadable'
+$d = Get-Rank $r6 (New-ThirdPartyBound -HwIds @() -CompatIds @())
+Check (-not $d.ok -and $d.id -eq 'third-party-unreadable') 'missing device IDs for third-party rank comparison fails closed'
+# Timezone check: local DateTime representing 2026-10-23T00:00:00Z must normalize to 2026-10-23 UTC, not shift by local offset.
+$utcMidnight = [DateTime]::new(2026, 10, 23, 0, 0, 0, [DateTimeKind]::Utc)
+$localCopy = $utcMidnight.ToLocalTime()
+Check ((ConvertTo-OsDriverDate $localCopy) -eq (ConvertTo-DriverDate '10/23/2026')) 'local DateTime normalizes to UTC DriverDate without timezone day shift'
 # The wiring in install.ps1: the preflight runs the check before any change, -Force does not pass it, and the freeze of
 # the state handoff reads it again first.
 $installText = [IO.File]::ReadAllText((Join-Path $Installer 'install.ps1'))
 $preflightRank = "(?m)^\s+\`$rank = Test-DriverSetRank -InstallState \`$st\r?\n(?:\s+#[^\r\n]*\r?\n)?\s+if \(\`$rank\) \{\r?\n" +
     "\s+if \(\`$rank\.ok\) \{ Add-Check 'driver package rank' 'ok' \`$rank\.detail 'driver-rank\.ok' \}\r?\n" +
     "\s+elseif \(\`$rank\.id -eq 'not-above'\) \{ Add-Check 'driver package rank' 'fail' \`$rank\.detail 'driver-rank\.not-above' \}\r?\n" +
+    "\s+elseif \(\`$rank\.id -eq 'third-party-blocks'\) \{ Add-Check 'driver package rank' 'fail' \`$rank\.detail 'driver-rank\.third-party-blocks' \}\r?\n" +
+    "\s+elseif \(\`$rank\.id -eq 'third-party-unreadable'\) \{ Add-Check 'driver package rank' 'fail' \`$rank\.detail 'driver-rank\.third-party-unreadable' \}\r?\n" +
     "\s+else \{ Add-Check 'driver package rank' 'fail' \`$rank\.detail 'driver-rank\.unreadable' \}"
 Check ($installText -match $preflightRank) 'the preflight adds the rank check, as fail when it refuses, with no -Force exception, and one literal id per outcome'
 $freeze = $installText.IndexOf("Invoke-Change 'freeze state writers and publish the protected state handoff before INF staging'")

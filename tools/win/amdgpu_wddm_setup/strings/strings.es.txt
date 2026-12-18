@@ -112,6 +112,8 @@ check.existing.no-state|mt|a46215ab|El controlador está instalado sin los regis
 check.driver-rank.ok|mt|e792821d|Windows puede cambiar el chip gráfico al controlador de este paquete.
 check.driver-rank.not-above|mt|39cb4710|Windows mantendría el controlador instalado ahora, porque este paquete no tiene una versión más nueva del controlador. Desinstale primero el controlador, reinicie la PC y luego inicie la instalación de nuevo.
 check.driver-rank.unreadable|mt|7961fbb0|La instalación no pudo leer qué controlador usa ahora el chip gráfico. Desinstale primero el controlador, reinicie la PC y luego inicie la instalación de nuevo.
+check.driver-rank.third-party-blocks|mt|1e8f915f|Windows mantendría el controlador gráfico de terceros instalado ahora porque tiene mayor prioridad o es más nuevo que este paquete. Desinstale ese controlador en el Administrador de dispositivos (marcando "Intentar quitar el controlador de este dispositivo"), reinicie la PC y luego inicie la instalación de nuevo.
+check.driver-rank.third-party-unreadable|mt|cf49d1fd|La instalación no pudo comprobar si Windows puede reemplazar el controlador gráfico de terceros instalado ahora. Desinstale ese controlador en el Administrador de dispositivos (marcando "Intentar quitar el controlador de este dispositivo"), reinicie la PC y luego inicie la instalación de nuevo.
 check.prepare.destination-inside|mt|08b96974|La carpeta está dentro de los archivos de instalación. Elija una carpeta en otro lugar.
 check.prepare.destination-file|mt|3d875a78|Ya existe un archivo con este nombre. Elija una carpeta.
 check.prepare.destination-not-empty|mt|5a6961d7|La carpeta no está vacía. Elija una carpeta vacía o una carpeta preparada antes.

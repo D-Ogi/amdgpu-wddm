@@ -113,6 +113,8 @@ check.existing.no-state|rev|a46215ab|Sterownik jest zainstalowany, ale instalato
 check.driver-rank.ok|mt|e792821d|Windows może przełączyć układ graficzny na sterownik z tego pakietu.
 check.driver-rank.not-above|mt|39cb4710|Windows zostawiłby obecnie zainstalowany sterownik, bo ten pakiet nie ma nowszej wersji sterownika. Najpierw odinstaluj sterownik, uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
 check.driver-rank.unreadable|mt|7961fbb0|Instalator nie mógł odczytać, którego sterownika używa teraz układ graficzny. Najpierw odinstaluj sterownik, uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
+check.driver-rank.third-party-blocks|mt|1e8f915f|Windows zostawiłby zainstalowany teraz sterownik graficzny innej firmy, ponieważ ma wyższy priorytet lub jest nowszy od tego pakietu. Odinstaluj ten sterownik w Menedżerze urządzeń (zaznaczając „Spróbuj usunąć sterownik dla tego urządzenia”), uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
+check.driver-rank.third-party-unreadable|mt|cf49d1fd|Instalator nie mógł sprawdzić, czy Windows może zastąpić zainstalowany teraz sterownik graficzny innej firmy. Odinstaluj ten sterownik w Menedżerze urządzeń (zaznaczając „Spróbuj usunąć sterownik dla tego urządzenia”), uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
 check.prepare.destination-inside|rev|08b96974|Folder jest wewnątrz plików instalatora. Wybierz folder w innym miejscu.
 check.prepare.destination-file|rev|3d875a78|Taką nazwę ma już plik. Wybierz folder.
 check.prepare.destination-not-empty|rev|5a6961d7|Folder nie jest pusty. Wybierz pusty folder albo folder przygotowany wcześniej.
