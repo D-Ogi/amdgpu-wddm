@@ -2,7 +2,7 @@
   "schema": 1,
   "release": "tester.39v8",
   "version": "0.7.216.120-tester.39v8",
-  "note": "tester.39v8 release over tester.39v7 (0.7.216.119-tester.39v7): HLK batches 21 to 26 and BD-578, BD-579, BD-581, BD-582, BD-583 across the D3D12, D3D11, DXVK, vkd3d-proton and hosted RADV stacks, WDDM 2.0 history buffers and batched markers (BD-506 Layer B, engine ABI 1.15), Shader Model 6.10 baseline and Agility SDK 1.621 with default-off Linear Algebra emulation (BC250_LINEAR_ALGEBRA_EMU / Nagi Control toggle) and ACO v_mad_i32_i24 lowering, RotTR aliasing barrier and lazy SW-VRS performance fixes (BD-574), oversize IB1 submission splitting (BD-564), KMD bounded exclusive-writer wait (BD-575), and installer preflight and OS DriverRank hardening (Suggested-by: hernan-lc, PR #51). 26 rows move: hosted RADV rows move to mesa-amdgpu-wddm 7f06809aa5fb, engine12 rows to vkd3d-proton 673ea53721d6 (dxil-spirv 124d2c2e10f0), dxvk rows to f6f4d60a6735, d3d12 rows to amdgpu-wddm 1fb8b8bd38ae, and kmd, d3d11, control-exe and extra-caps rows to amdgpu-wddm bc865533dbb6. The d3d12 rows take engine headers from 673ea53721d6 and mesa headers (bc250_host_bootstrap.h and radv_bc250_history.h) from 7f06809aa5fb; the d3d11 rows take dxvk f6f4d60a6735. The other 40 rows keep their tester.39v7 commits, reused from set-39v7 with a new version stamp where the row takes {version}.",
+  "note": "tester.39v8 release over tester.39v7 (0.7.216.119-tester.39v7): HLK batches 21 to 26 and BD-578, BD-579, BD-581, BD-582, BD-583, BD-584 across the D3D12, D3D11, DXVK, vkd3d-proton and hosted RADV stacks, WDDM 2.0 history buffers and batched markers (BD-506 Layer B, engine ABI 1.15), Shader Model 6.10 baseline and Agility SDK 1.621 with default-off Linear Algebra emulation (BC250_LINEAR_ALGEBRA_EMU / Nagi Control toggle) and ACO v_mad_i32_i24 lowering, RotTR aliasing barrier and lazy SW-VRS performance fixes (BD-574), oversize IB1 submission splitting (BD-564), KMD bounded exclusive-writer wait (BD-575), and installer preflight and OS DriverRank hardening (Suggested-by: hernan-lc, PR #51). 26 rows move: hosted RADV rows move to mesa-amdgpu-wddm 7f06809aa5fb, engine12 rows to vkd3d-proton 673ea53721d6 (dxil-spirv 124d2c2e10f0), dxvk rows to f6f4d60a6735, d3d12 rows to amdgpu-wddm 47577e969106, and kmd, d3d11, control-exe and extra-caps rows to amdgpu-wddm bc865533dbb6. The d3d12 rows take engine headers from 673ea53721d6 and mesa headers (bc250_host_bootstrap.h and radv_bc250_history.h) from 7f06809aa5fb; the d3d11 rows take dxvk f6f4d60a6735. The other 40 rows keep their tester.39v7 commits, reused from set-39v7 with a new version stamp where the row takes {version}.",
   "recipe_repository": "amdgpu-wddm",
   "recipe_commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
   "repositories": {
@@ -2665,6 +2665,18 @@
         "engine12-x86-lab"
       ],
       "note": "vkd3d: ignore SampleMask on attachment-free single-sample UAV-only pipelines (BD-583, 50bec227, e83378bb)"
+    },
+    {
+      "defect": "BD-584",
+      "repo": "amdgpu-wddm",
+      "commit": "47577e9691065d6d6212b061ca21966581e1366d",
+      "rows": [
+        "d3d12-x64-rel",
+        "d3d12-x86-rel",
+        "d3d12-x64-lab",
+        "d3d12-x86-lab"
+      ],
+      "note": "d3d12: accept node-0-inclusive NodeMask in CreateRootSignature (BD-584, 0e53132e)"
     }
   ],
   "rows": [
@@ -2757,7 +2769,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
+      "commit": "47577e9691065d6d6212b061ca21966581e1366d",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -2824,7 +2836,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
+      "commit": "47577e9691065d6d6212b061ca21966581e1366d",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -2891,7 +2903,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
+      "commit": "47577e9691065d6d6212b061ca21966581e1366d",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
@@ -2958,7 +2970,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "1fb8b8bd38aeae5d92f0e9285f93bc22b12def69",
+      "commit": "47577e9691065d6d6212b061ca21966581e1366d",
       "tree": "shared",
       "recipe": "tools/build/build-umd-d3d12.ps1",
       "args": [
