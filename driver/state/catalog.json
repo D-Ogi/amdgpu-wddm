@@ -1228,7 +1228,7 @@
       "allowed": [],
       "max_bytes": 4,
       "factory": null,
-      "code": 1800,
+      "code": 2000,
       "legacy_absent": null,
       "group": "dpm",
       "access": "admin",

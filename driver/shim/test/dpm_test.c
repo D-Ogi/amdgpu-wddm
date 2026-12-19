@@ -3952,6 +3952,7 @@ static void test_burst_config(void)
 {
 	struct bc250_dpm_governor g;
 	const unsigned int l1800 = (unsigned int)bc250_dpm_level_of(1800);
+	const unsigned int ldef = (unsigned int)bc250_dpm_level_of(BC250_DPM_HIGH_ZONE_MHZ);
 
 	/* bc250_dpm_init leaves both rules off, so every case before BD-281 runs the rules it was written for. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
@@ -3973,13 +3974,13 @@ static void test_burst_config(void)
 	CHECK(g.high_mc == BC250_DPM_HIGH_ZONE_MC);
 	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 60000u, 1800u) == BC250_DPM_BURST_HIGH);
 	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 80000u, 1850u) == BC250_DPM_BURST_HIGH_MHZ);
-	CHECK(g.high_level == l1800);
+	CHECK(g.high_level == ldef);
 	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 80000u, 900u) == BC250_DPM_BURST_HIGH_MHZ);
-	CHECK(g.high_level == l1800);
+	CHECK(g.high_level == ldef);
 	/* The first refusal is the one reported; every refused value still gets its default. */
 	CHECK(bc250_dpm_burst_config(&g, 1u, 1u, 1u, 1u) == BC250_DPM_BURST_RATE);
 	CHECK(g.rate_mc_per_s == BC250_DPM_RATE_MC_PER_S && g.rate_from_mc == BC250_DPM_RATE_FROM_MC &&
-	      g.high_mc == BC250_DPM_HIGH_ZONE_MC && g.high_level == l1800);
+	      g.high_mc == BC250_DPM_HIGH_ZONE_MC && g.high_level == ldef);
 	/* An overclock clock is a valid level; the zone then acts only above it. */
 	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 80000u, 2200u) == BC250_DPM_BURST_OK);
 	CHECK(g.high_level == (unsigned int)bc250_dpm_level_of(2200));
@@ -4120,7 +4121,7 @@ static void test_burst_high_zone(void)
 	unsigned int i, released_ms = ~0u;
 
 	bc250_dpm_init(&g, top);
-	CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, BC250_DPM_HIGH_ZONE_MHZ) ==
+	CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, 1800u) ==
 	      BC250_DPM_BURST_OK);
 	g.level = top;
 	/* 79.5 C, in the band and under the threshold: the cap at the ceiling holds, the clock holds. */
@@ -4147,23 +4148,49 @@ static void test_burst_high_zone(void)
 
 	/* Under 1800 MHz the zone does nothing: a cap the hot rule left at 1500 MHz stays at the rules of 0.7.216. */
 	bc250_dpm_init(&g, top);
-	CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, BC250_DPM_HIGH_ZONE_MHZ) ==
+	CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, 1800u) ==
 	      BC250_DPM_BURST_OK);
 	g.thermal_cap = L(5);
 	g.level = L(5);
 	for (i = 0; i < 400u; i++) run_busy_mc(&g, 950, 84500, 25);
 	CHECK(g.thermal_cap == L(5) && g.high_steps == 0u && g.high_holds == 0u);
 
-	/* A ceiling of 1800 MHz (DpmMaxMHz): the zone never acts. */
+	/* A ceiling of 1800 MHz with an explicit 1800 MHz zone: the zone never acts at equality. */
 	bc250_dpm_init(&g, high);
-	CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, BC250_DPM_HIGH_ZONE_MHZ) ==
+	CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, 1800u) ==
 	      BC250_DPM_BURST_OK);
 	g.level = high;
 	for (i = 0; i < 400u; i++) run_busy_mc(&g, 950, 81500, 25);
 	CHECK(g.thermal_cap == high && g.high_steps == 0u);
 
-	/* An idle GPU at 81 C: no step (the zone's work gate). */
-	burst_init(&g, top);
+	/* Default 2000 MHz high-clock zone: does not cap a 2000 MHz ceiling, and steps an OC 2200 MHz tier down to 2000. */
+	bc250_dpm_init(&g, top);
+	CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, BC250_DPM_HIGH_ZONE_MHZ) ==
+	      BC250_DPM_BURST_OK);
+	g.level = top;
+	for (i = 0; i < 400u; i++) run_busy_mc(&g, 950, 81500, 25);
+	CHECK(g.thermal_cap == top && g.high_steps == 0u);
+	{
+		const unsigned int oc2200 = (unsigned int)bc250_dpm_level_of(2200);
+		bc250_dpm_init(&g, oc2200);
+		CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC,
+					     BC250_DPM_HIGH_ZONE_MHZ) == BC250_DPM_BURST_OK);
+		g.level = oc2200;
+		run_busy_mc(&g, 950, 80500, 25);
+		CHECK(g.thermal_cap == oc2200 - 1u && g.high_steps == 1u);
+		for (i = 0; i < g.tune.zone_step_ms / 25u; i++) run_busy_mc(&g, 950, 80500, 25);
+		CHECK(g.thermal_cap == top && g.high_steps == 2u);
+
+		/* An idle GPU at 81 C with thermal_cap > high_level: no step (the zone's work gate). */
+		burst_init(&g, oc2200);
+		for (i = 0; i < 400u; i++) run_mc(&g, 0, 81000, 25);
+		CHECK(g.thermal_cap == oc2200 && g.high_steps == 0u);
+	}
+
+	/* Same idle work-gate check with an explicit 1800 MHz zone on the 2000 MHz ceiling. */
+	bc250_dpm_init(&g, top);
+	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC,
+				     1800u) == BC250_DPM_BURST_OK);
 	for (i = 0; i < 400u; i++) run_mc(&g, 0, 81000, 25);
 	CHECK(g.thermal_cap == top && g.high_steps == 0u);
 }
@@ -4183,7 +4210,8 @@ struct burst_result {
 #define BURST_RULES_SHIPPED	0	/* tester.35: bc250_dpm_init, the soft zone on, no BD-281 rule */
 #define BURST_RULES_BD281	1	/* the release default of this change */
 #define BURST_RULES_RATE	2	/* the rate rule alone */
-#define BURST_RULES_HIGH	3	/* the high-clock zone alone */
+#define BURST_RULES_HIGH	3	/* the high-clock zone alone (1800 MHz explicit) */
+#define BURST_RULES_BD281_1800	4	/* BD-281 historical 1800 MHz high-clock zone + rate rule */
 
 static struct burst_result burst_plant(int rules, double w_scene, double w_burst, unsigned int ramp_ms,
 				       unsigned int hold_ms)
@@ -4206,8 +4234,11 @@ static struct burst_result burst_plant(int rules, double w_scene, double w_burst
 		CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, 0u, 1800u) ==
 		      BC250_DPM_BURST_OK);
 	else if (rules == BURST_RULES_HIGH)
-		CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC,
-					     BC250_DPM_HIGH_ZONE_MHZ) == BC250_DPM_BURST_OK);
+		CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, 1800u) ==
+		      BC250_DPM_BURST_OK);
+	else if (rules == BURST_RULES_BD281_1800)
+		CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC,
+					     1800u) == BC250_DPM_BURST_OK);
 	g.level = top;			/* the scene already runs at 2000 MHz, as in both BD-281 runs */
 	for (t = 0; t < t_end; t += 25u) {
 		unsigned int mhz = bc250_dpm_level_mhz(g.level), level;
@@ -4258,22 +4289,26 @@ static void test_burst281(void)
 	 * 85.9 -> 89.25 C in 2.7 s), and the shipped rules peak near 90 C. */
 	struct burst_result shipped = burst_plant(BURST_RULES_SHIPPED, 0.60, 1.30, 3000u, 4000u);
 	struct burst_result now = burst_plant(BURST_RULES_BD281, 0.60, 1.30, 3000u, 4000u);
+	struct burst_result now1800 = burst_plant(BURST_RULES_BD281_1800, 0.60, 1.30, 3000u, 4000u);
 	struct burst_result rate = burst_plant(BURST_RULES_RATE, 0.60, 1.30, 3000u, 4000u);
 	struct burst_result high = burst_plant(BURST_RULES_HIGH, 0.60, 1.30, 3000u, 4000u);
 	burst_print("tester.35:", &shipped);
-	burst_print("BD-281:", &now);
+	burst_print("BD-281 (2000):", &now);
+	burst_print("BD-281 (1800):", &now1800);
 	burst_print("rate rule only:", &rate);
-	burst_print("high zone only:", &high);
+	burst_print("high zone 1800:", &high);
 	/* The defect on the plant: from 2000 MHz the shipped rules let the burst pass 89 C. */
 	CHECK(shipped.stop && shipped.peak_mc >= 89000u && shipped.scene_mhz == 2000u);
-	/* The fix: no runner stop, no reading at 87 C, and the peak some 4 C lower. */
-	CHECK(!now.stop && now.peak_mc < 87000u && now.hold87_ms == 0u && now.peak_mc + 3000u <= shipped.peak_mc);
-	CHECK(now.rate_steps > 0u && now.high_steps > 0u);
+	/* The default 2000 MHz zone keeps 2000 MHz scenes and still clears the runner via the rate rule. */
+	CHECK(!now.stop && now.peak_mc < 88000u && now.hold87_ms <= 250u && now.peak_mc + 2000u <= shipped.peak_mc);
+	CHECK(now.rate_steps > 0u && now.scene_mhz == 2000u);
+	/* With an explicit 1800 MHz high-clock zone, no reading reaches 87 C and the scene sits at 1800 MHz. */
+	CHECK(!now1800.stop && now1800.peak_mc < 87000u && now1800.hold87_ms == 0u &&
+	      now1800.peak_mc + 3000u <= shipped.peak_mc);
+	CHECK(now1800.rate_steps > 0u && now1800.high_steps > 0u && now1800.scene_mhz == 1800u);
 	/* Each rule alone does part of it. The rate rule alone keeps the 2000 MHz scene and still keeps the runner clear. */
 	CHECK(!rate.stop && rate.peak_mc < shipped.peak_mc && rate.rate_steps > 0u && rate.scene_mhz == 2000u);
 	CHECK(high.peak_mc < shipped.peak_mc && high.high_steps > 0u && high.scene_mhz == 1800u);
-	/* What it costs: the scene at 1800 MHz instead of 2000 before the burst, because the high-clock zone holds 82.2 C. */
-	CHECK(now.scene_mhz == 1800u);
 
 	/* A sweep around those numbers: scene loads 0.55-0.65 (2000 MHz at 79.9-84.4 C), bursts of w 0.9-1.4 that come at
 	 * once or ramp over 3 or 6 s. The fix must stop the runner in no case, and its peak must never be more than 0.3 C
@@ -4296,7 +4331,7 @@ static void test_burst281(void)
 				}
 		printf("burst281 sweep: %u cases, runner stops %u with the tester.35 rules and %u with BD-281, %u cases worse, "
 		       "highest peak %u mC against %u mC\n", n, stops_old, stops_new, worse, worst_new, worst_old);
-		CHECK(n == 54u && stops_old > 0u && stops_new == 0u && worse == 0u && worst_new < 88000u);
+		CHECK(n == 54u && stops_old > 0u && stops_new == 0u && worse == 0u && worst_new < 88500u);
 	}
 }
 /* The recorded sessions of the soft zone (dpm_test_traces.h), replayed open loop at 2000 MHz with both BD-281 rules on:
@@ -4353,7 +4388,7 @@ static void test_burst_traces(void)
 /* The plants of the earlier thermal changes with the BD-281 rules on. Session 436 runs at a 1500 MHz ceiling, so the
  * high-clock zone never acts there and its rise is far under the rate threshold: every arm must give the same result as
  * the release default without the two rules. Session 367 runs to 2000 MHz: its bounds (the hot spot under 87 C, no
- * runner stop) must hold, and the cost is the clock above 1800 MHz while the die is at 80 C or more.
+ * runner stop) must hold with the BD-281 rules and default 2000 MHz high-clock zone active.
  *
  * BD-329, the ramp's fast lane, runs with the two rules and changes both plants under 78 C. The median start of 436
  * (70 C, 1500 MHz ceiling) reaches its ceiling in fewer steps: the same peak and no stop, with the mean clock not lower.
@@ -4413,7 +4448,7 @@ static void test_ramp_fast(void)
 	g.level = L(1);
 	CHECK(run_mc(&g, 1000, 73000, 25) == L(4) && g.ramp_fast_used && g.throttle == BC250_DPM_THROTTLE_NONE);
 	CHECK(run_mc(&g, 1000, 73000, 25) == l1800 && g.ramp_fast_raises == 2u && g.ramp_holds == 0u);
-	/* Above high_level the ramp holds: 1900 MHz one interval after the last raise, not before. */
+	/* Above the fast-lane top the ramp holds: 1900 MHz one interval after the last raise, not before. */
 	for (i = 1; i < bc250_dpm_ramp_interval_ms(73000) / 25u; i++) CHECK(run_mc(&g, 1000, 73000, 25) == l1800);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP && !g.ramp_fast_used);
 	(void)run_mc(&g, 1000, 73000, 25);
@@ -4519,9 +4554,9 @@ static void test_ramp_fast(void)
 		CHECK(level <= L(1) && g.ramp_fast_raises == 0u);
 	}
 
-	/* The BD-281 shape after a jump: the lane puts 1800 MHz on a die at 77 C, which then rises 3 C/s. The high-clock
-	 * band holds the clock at 1800 MHz, and the rate rule takes three levels off the cap within 1.5 s of 80 C, before the
-	 * reading reaches 85 C. The clock never goes above 1800 MHz. */
+	/* The BD-281 shape after a jump: the lane puts 1800 MHz on a die at 77 C, which then rises 3 C/s. Above the
+	 * 1800 MHz fast-lane top the thermal ramp holds raises while the rate rule takes three levels off the cap within
+	 * 1.5 s of 80 C, before the reading reaches 85 C. The clock never goes above 1800 MHz. */
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
 	g.level = L(1);
 	for (i = 0; i < 40u; i++) (void)run_mc(&g, 1000, 77000, 25);

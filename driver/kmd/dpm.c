@@ -53,7 +53,7 @@
 //   DpmThermalHighZoneMc  the high-clock zone (BD-281): while the cap is above DpmThermalHighZoneMHz, the cap steps
 //                   down from this lead reading, and goes above that clock again only 1 C under it. Absent = 80000,
 //                   0 turns the zone off, 70000..86000 otherwise.
-//   DpmThermalHighZoneMHz  the clock above which the high-clock zone acts. Absent = 1800, a grid clock from 1000 up.
+//   DpmThermalHighZoneMHz  the clock above which the high-clock zone acts. Absent = 2000, a grid clock from 1000 up.
 //                   Both BD-281 rules need the soft zone: DpmThermalZone 0 turns them off too. A refused value keeps
 //                   its rule on with the default, because these are safety rules.
 //   DpmComputeProfile  the compute threshold set (BD-127): absent or 1 runs it, which is the default, and 0 leaves the

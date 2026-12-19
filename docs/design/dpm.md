@@ -607,9 +607,9 @@ From BD-329 the ramp has a fast lane below 78 C (`BC250_DPM_RAMP_FAST_MAX_MC`). 
   high-clock zone (79 C).
 - In the lane, a raise from below the lane top goes to the level of the load. The lane top is the limit. The
   raise has no ramp interval. A raise from the lane top up keeps the ramp.
-- The top of the lane is the lower of the level of the high-clock zone (`DpmThermalHighZoneMHz`, 1800 MHz by
-  default) and `BC250_DPM_RAMP_FAST_TOP_MHZ` (1800 MHz). The analysis below measured the lane up to 1800 MHz. A zone
-  setting above 1800 MHz moves the zone, and the lane stays at 1800 MHz.
+- The top of the lane is the lower of the level of the high-clock zone (`DpmThermalHighZoneMHz`, 2000 MHz by
+  default) and `BC250_DPM_RAMP_FAST_TOP_MHZ` (1800 MHz). The analysis below measured the lane up to 1800 MHz. With the
+  2000 MHz default zone, the lane still stops at 1800 MHz and the ramp steps above it.
 - The ceiling, the thermal cap, the warm zone and the band of the high-clock zone come first. The lane widens none of
   them.
 - The lane has no setting. A new setting is a state catalog change, and the lab cannot swap a KMD of another catalog
@@ -771,14 +771,16 @@ too slow from 2000 MHz. Two rules are added for this case, and the 87 C, 89 C an
 rule fits the slope of the readings of the last 40 ticks (about 1 s). When the slope stays at 1.5 C/s or more for
 500 ms, and Tctl is 80 C or more, the rule takes three levels off the cap at once. The rule starts from the lower of
 the cap and the clock, and it does not go below the lab floor. It can do one step each second while the rise
-continues. The high-clock zone acts only while the cap is above 1800 MHz. From a lead reading of 80 C, it lowers the
-cap by one level at once, and then by one level each 1500 ms, down to 1800 MHz. The cap and the clock go above
-1800 MHz again only when the lead reading is less than 79 C. Both rules act only while the GPU has work, and
-`DpmThermalZone` 0 turns them off with the soft zone. The settings are `DpmThermalRate`, `DpmThermalRateFromMc`,
-`DpmThermalHighZoneMc` and `DpmThermalHighZoneMHz`, and 0 turns a rule off. On the burst plant of `dpm_test.c`, the
-tester.35 rules stop the lab runner in 15 of 54 cases and the new rules stop it in none. The highest peak goes from
-90.1 C to 87.7 C. The cost is 1800 MHz instead of 2000 MHz in a scene at 80 C or more. The plant is a model, so the
-lab must check the result.
+continues. The high-clock zone acts while the cap is above `DpmThermalHighZoneMHz` (2000 MHz by default, 1800 MHz
+when configured for the tighter BD-281 ceiling). From a lead reading of 80 C, it lowers a cap above that level by one
+level at once, and then by one level each 1500 ms, down to `DpmThermalHighZoneMHz`. The cap and the clock go above
+`DpmThermalHighZoneMHz` again only when the lead reading is less than 79 C. With the 2000 MHz default, scenes on the
+2000 MHz default ceiling stay uncapped at 80 C while overclock tiers above 2000 MHz step back toward 2000 MHz. Both
+rules act only while the GPU has work, and `DpmThermalZone` 0 turns them off with the soft zone. The settings are
+`DpmThermalRate`, `DpmThermalRateFromMc`, `DpmThermalHighZoneMc` and `DpmThermalHighZoneMHz`, and 0 turns a rule off.
+On the burst plant of `dpm_test.c`, the tester.35 rules stop the lab runner in 15 of 54 cases and the rules with the
+2000 MHz default stop it in none. The highest peak goes from 90.1 C to 88.3 C (87.7 C with `DpmThermalHighZoneMHz` at
+1800 MHz). The plant is a model, so the lab must check the result.
 
 ### The compute threshold set (BD-127)
 
@@ -986,7 +988,7 @@ keeps its busy gate for the same message.
 | `DpmThermalRate` | the rate rule (BD-281), in mC/s. Absent = 1500 (`BC250_DPM_RATE_MC_PER_S`), 0 turns the rule off, else 500 to 10000. A value that the governor refuses keeps the rule on with the default |
 | `DpmThermalRateFromMc` | the lowest raw reading at which the rate rule acts. Absent = 80000, range 70000 to 86000 |
 | `DpmThermalHighZoneMc` | the high-clock zone (BD-281): the lead reading from which it lowers a cap above `DpmThermalHighZoneMHz`. Absent = 80000, 0 turns the zone off, else 70000 to 86000. A value that the governor refuses keeps the zone on with the default |
-| `DpmThermalHighZoneMHz` | the clock above which the high-clock zone acts. Absent = 1800, a 100 MHz grid clock from 1000 to 2300. With `DpmMaxMHz` 1800 or less the zone never acts |
+| `DpmThermalHighZoneMHz` | the clock above which the high-clock zone acts. Absent = 2000, a 100 MHz grid clock from 1000 to 2300. With `DpmMaxMHz` 2000 or less the zone does not cap the default ceiling. Overclock tiers above 2000 MHz still step back toward 2000 MHz above `DpmThermalHighZoneMc` |
 | `DpmComputeProfile` | the compute threshold set (BD-127). Absent or any other value runs it, which is the default. 0 leaves the graphics thresholds in force at every tick. This switch always takes effect. A refused threshold value beside it does not hold the set on. The set is selected only while a compute context is open |
 | `DpmComputeUpPermille` | the compute set's raise threshold. Absent = 400 (`BC250_DPM_COMPUTE_UP_PERMILLE`) |
 | `DpmComputeTargetPermille` | the share a compute raise aims at. Absent = 300 (`BC250_DPM_COMPUTE_TARGET_PERMILLE`) |

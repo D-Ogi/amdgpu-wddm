@@ -118,9 +118,10 @@ static inline int bc250_board_supported(unsigned int provider_id)
  * rules stay the bound; docs/design/dpm.md lists what ends the recall. */
 #define BC250_DPM_RAMP_RECALL_MS	10000u
 /* BD-329: the ramp's fast lane (bc250_dpm.h has the reasons). Under this raw reading, and only while both BD-281 rules
- * are on, a raise goes to the high-clock zone's level in one step. 2 C under the shipped threshold of both BD-281 rules
- * (80 C): on the session 367 plant a jump from 78-79 C puts the hot spot at 86.4 C, from 77 C at 85.4 C. The lane also
- * ends under rate_from_mc when a setting moves the rate rule lower. */
+ * are on, a raise goes up to the lane top (min of the high-clock zone and BC250_DPM_RAMP_FAST_TOP_MHZ) in one step.
+ * 2 C under the shipped threshold of both BD-281 rules (80 C): on the session 367 plant a jump from 78-79 C puts the
+ * hot spot at 86.4 C, from 77 C at 85.4 C. The lane also ends under rate_from_mc when a setting moves the rate rule
+ * lower. */
 #define BC250_DPM_RAMP_FAST_MAX_MC	78000
 /* The highest clock of the lane: the clock its analysis measured (session 367 plant, rc3 replay). The lane also stops
  * at the high-clock zone's level when DpmThermalHighZoneMHz puts that lower; a higher zone setting stays the operator's
@@ -156,7 +157,7 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_DPM_RATE_MIN_FROM_MC	70000u
 #define BC250_DPM_RATE_MAX_FROM_MC	86000u
 #define BC250_DPM_HIGH_ZONE_MC		80000u	/* DpmThermalHighZoneMc absent: the threshold; 0: no high-clock zone */
-#define BC250_DPM_HIGH_ZONE_MHZ		1800u	/* DpmThermalHighZoneMHz absent: the zone acts while the cap is above this */
+#define BC250_DPM_HIGH_ZONE_MHZ		2000u	/* DpmThermalHighZoneMHz absent: the zone acts while the cap is above this */
 #define BC250_DPM_HIGH_ZONE_HYST_MC	1000u	/* the cap goes above HIGH_ZONE_MHZ again only under the threshold minus this */
 #define BC250_DPM_HIGH_ZONE_MIN_MC	70000u
 #define BC250_DPM_HIGH_ZONE_MAX_MC	86000u

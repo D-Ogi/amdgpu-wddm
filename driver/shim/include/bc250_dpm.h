@@ -695,11 +695,12 @@ void bc250_dpm_idle_leave(struct bc250_dpm_governor *g);
  * test_burst_traces), and on the BD-281 plant the two give the same peak. The rule does not touch cap_ms, for the
  * reason of finding 7 of the soft zone: the first step of the 87 C backstop must not wait for a rule above it.
  *
- * The high-clock zone. While the cap is above high_level (1800 MHz) and the lead reading (the soft zone's teff) is at
- * or above high_mc (80 C), the cap goes down one level at once and then one level per zone_step_ms, to high_level and
- * not below it. Under high_level the soft zone at 86 C and the other rules are unchanged. The cap goes above high_level
- * again only when the lead reading is under high_mc - BC250_DPM_HIGH_ZONE_HYST_MC (79 C); from that reading up, a raise
- * of the clock above high_level is also refused, so the clock's up side and the cap's up side agree.
+ * The high-clock zone. While the cap is above high_level (default 2000 MHz, configurable via DpmThermalHighZoneMHz;
+ * originally 1800 MHz in BD-281) and the lead reading (the soft zone's teff) is at or above high_mc (80 C), the cap
+ * goes down one level at once and then one level per zone_step_ms, to high_level and not below it. Under high_level
+ * the soft zone at 86 C and the other rules are unchanged. The cap goes above high_level again only when the lead
+ * reading is under high_mc - BC250_DPM_HIGH_ZONE_HYST_MC (79 C); from that reading up, a raise of the clock above
+ * high_level is also refused, so the clock's up side and the cap's up side agree.
  *
  * Both rules are off with the soft zone off (zone_delta_mc 0, DpmThermalZone 0), so the 0.7.212 rules of a bisect stay
  * exact. A throttle that one of the two rules causes reads BC250_DPM_THROTTLE_THERMAL_ZONE; the enum and the escape ABI
@@ -728,8 +729,9 @@ int bc250_dpm_rate_mc_per_s(const struct bc250_dpm_governor *g, int *available);
  * It was the only rule against a fast rise when it came: the session 367 jump to 2000 MHz at 75.7 C gave the hot spot
  * some 12 C in 5 s, and no rule of that KMD looked at anything but the reading of the tick. BD-281 added two rules
  * that do look at the rise: the rate rule (from 80 C raw, 1.5 C/s for 500 ms takes three levels off the cap) and the
- * high-clock zone (from a lead reading of 80 C the cap steps down to 1800 MHz, and from 79 C no clock or cap rises
- * above 1800 MHz). With both on, the ramp under 80 C guards against what those rules now catch, and it costs a game
+ * high-clock zone (originally 1800 MHz in BD-281, now 2000 MHz by default: from a lead reading of 80 C the cap steps
+ * down toward high_level, and from 79 C no clock or cap rises above high_level; BC250_DPM_RAMP_FAST_TOP_MHZ remains
+ * 1800 MHz). With both on, the ramp under 80 C guards against what those rules now catch, and it costs a game
  * that starts warm the whole climb: BD-329, rc3, Quake II RTX from 73.2 C at 1100 MHz with every tick at 900 permille
  * or more took 9.5 s to 1700 MHz, one level per 1.5-2 s, for 56 fps against 70.7 fps from a 64 C start.
  *
