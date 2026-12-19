@@ -71,10 +71,16 @@ class HostedDispatch final {
     HostedDispatchHooks hooks_{};
     SRWLOCK lock_=SRWLOCK_INIT;
     // Under lock_ from here to paging_busy_.
+    static constexpr uint32_t kAllocBuckets=256u;
+    static constexpr uint32_t kSyncBuckets=64u;
     Allocation* allocations_{};
+    Allocation* alloc_buckets_[kAllocBuckets]{};
     Reservation* reservations_{};
     Sync* syncs_{};
+    Sync* sync_buckets_[kSyncBuckets]{};
     uint64_t next_sync_{};                      // identity of each monitored fence (ProgressMark::sync)
+    void index_alloc(Allocation* record) noexcept;
+    void index_sync(Sync* sync) noexcept;
     Sync* find_sync(D3DKMT_HANDLE handle) noexcept;
     Sync* find_sync_id(uint64_t id) noexcept;
     // busy: its own create or destroy callback is in flight. borrowed: callbacks that name it, made by

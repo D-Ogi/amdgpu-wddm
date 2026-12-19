@@ -429,8 +429,9 @@ public:
     };
     std::vector<InitList> init_lists;           // grows only while every list still has a batch in flight
     ID3D12Fence* init_fence = nullptr;          // signalled after each batch, on the queue that ran it
-    uint64_t init_value = 0;                    // the last value signalled on init_fence
-    HRESULT init_failure = S_OK;               // first batch failure; no later batch or application submission
+    std::atomic<bool> init_pending{false};      // lock-free fast-check: true while init_head is non-empty or flushing
+    std::atomic<uint64_t> init_value{0};        // the last value signalled on init_fence
+    std::atomic<HRESULT> init_failure{S_OK};    // first batch failure; no later batch or application submission
 
     // The empty local root signature of ray tracing pipelines (state-objects.cpp): created by the first create that
     // needs it, one reference, released with the context. Guarded by empty_local_lock, which is taken alone.

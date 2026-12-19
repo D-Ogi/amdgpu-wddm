@@ -144,21 +144,32 @@ void queue_initialization(DeviceContext* c, ResourceRecord* r, D3D12DDI_BARRIER_
     r->init_next = c->init_head;
     if (c->init_head) c->init_head->init_prev = r;
     c->init_head = r;
+    if (SUCCEEDED(c->init_failure.load(std::memory_order_relaxed)))
+        c->init_pending.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&c->init_lock);
 }
 
 bool cancel_initialization(DeviceContext* c, ResourceRecord* r) noexcept {
     AcquireSRWLockExclusive(&c->init_lock);
-    if (r->init_state == kInitQueued) unlink(c, r, kInitNone);
+    if (r->init_state == kInitQueued) {
+        unlink(c, r, kInitNone);
+        if (!c->init_head) c->init_pending.store(false, std::memory_order_release);
+    }
     const bool recorded = r->init_state == kInitRecorded;
     ReleaseSRWLockExclusive(&c->init_lock);
     return recorded;
 }
 
 HRESULT flush_initializations(DeviceContext* c, EngineQueue* q, uint64_t* value) noexcept {
+    if (!c->init_pending.load(std::memory_order_acquire)) {
+        *value = c->init_value.load(std::memory_order_acquire);
+        return c->init_failure.load(std::memory_order_acquire);
+    }
     HRESULT failed = S_OK;
     AcquireSRWLockExclusive(&c->init_lock);
-    if (c->init_head && SUCCEEDED(c->init_failure)) {
+    HRESULT current_failure = c->init_failure.load(std::memory_order_relaxed);
+    uint64_t current_value = c->init_value.load(std::memory_order_relaxed);
+    if (c->init_head && SUCCEEDED(current_failure)) {
         EngineQueue* target = nullptr;
         if (q->type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
             target = q;
@@ -181,21 +192,25 @@ HRESULT flush_initializations(DeviceContext* c, EngineQueue* q, uint64_t* value)
                 ID3D12CommandList* list = c->init_lists[index].list;
                 hr = submit_locked(target, 1, &list);
             }
-            if (SUCCEEDED(hr)) hr = target->queue->Signal(c->init_fence, c->init_value + 1);
+            if (SUCCEEDED(hr)) hr = target->queue->Signal(c->init_fence, current_value + 1);
             if (SUCCEEDED(hr)) {
-                c->init_lists[index].value = ++c->init_value;
-                target->init_waited = c->init_value;
+                ++current_value;
+                c->init_lists[index].value = current_value;
+                c->init_value.store(current_value, std::memory_order_release);
+                target->init_waited = current_value;
             } else {
                 // The resources stay uninitialized, and no further batch is made.
-                c->init_failure = hr;
+                current_failure = hr;
+                c->init_failure.store(hr, std::memory_order_release);
                 failed = hr;
                 while (ResourceRecord* r = c->init_head) unlink(c, r, kInitNone);
             }
             ReleaseSRWLockExclusive(&target->submit_lock);
         }
     }
-    *value = c->init_value;
-    const HRESULT result = c->init_failure;
+    *value = current_value;
+    const HRESULT result = current_failure;
+    c->init_pending.store(c->init_head != nullptr && SUCCEEDED(current_failure), std::memory_order_release);
     ReleaseSRWLockExclusive(&c->init_lock);
     if (FAILED(failed)) {                               // hooks are never called under a lock of engine-ddi
         log_line("initialization of committed render targets failed (hr %08lx): later ones are not initialized",

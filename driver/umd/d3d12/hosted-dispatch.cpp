@@ -38,6 +38,22 @@ template<class Record> void unlink_from(Record*& head,Record* record) noexcept {
     auto link=&head;while(*link && *link!=record)link=&(*link)->next;
     if(*link)*link=record->next;
 }
+template<class Record> void link_dlist(Record*& head,Record* record) noexcept {
+    record->prev=nullptr;
+    record->next=head;
+    if(head)head->prev=record;
+    head=record;
+}
+template<class Record> void unlink_dlist(Record*& head,Record* record) noexcept {
+    if(record->prev)record->prev->next=record->next;
+    else if(head==record)head=record->next;
+    if(record->next)record->next->prev=record->prev;
+    record->prev=record->next=nullptr;
+}
+uint32_t hash_handle(D3DKMT_HANDLE h,uint32_t mask) noexcept {
+    const uint32_t x=static_cast<uint32_t>(h);
+    return (x ^ (x >> 8) ^ (x >> 16)) & mask;
+}
 // Only one thread at a time may work against an HCONTEXT (WDK, display/changes-from-direct3d-10.md).
 // Each internal context belongs to one RADV queue, whose submissions and bindings RADV makes under that
 // queue's lock, so the borrows of one context never overlap across threads. Such an overlap is noted
@@ -71,11 +87,14 @@ struct HostedDispatch::Reservation {
 };
 struct HostedDispatch::Allocation {
     RuntimeAllocation owner;
+    Allocation* prev{};
     Allocation* next{};
+    Allocation* hash_next{};
     D3DKMT_HANDLE handle{};                     // owner's handle, published under the lock once created
     UINT64 va{},bytes{};
     uint32_t owner_tag{};                       // BD-455: nonzero when owned by a tagged D3D12 object (e.g. CommandPool)
     unsigned borrowed{};                        // runtime callbacks in flight that name it
+    bool hash_indexed{};
     bool busy{},locked{};
     bool freeing{};                             // the free callback of va, or this record's own destroy callback,
                                                 // is in flight: va is no longer owned (owned())
@@ -93,13 +112,16 @@ struct HostedDispatch::Allocation {
         :owner(runtime,cb) {}
 };
 struct HostedDispatch::Sync {
+    Sync* prev{};
     Sync* next{};
+    Sync* hash_next{};
     D3DKMT_HANDLE handle{};
     uint64_t id{};                              // identity inside the device: a KMT handle may be reissued
     D3DDDI_SYNCHRONIZATIONOBJECT_TYPE type{};
     const volatile UINT64* cpu{};
     UINT64 published{};                         // the largest progress value published on it (any context)
     unsigned borrowed{};                        // progress publications in flight that name it
+    bool hash_indexed{};
     bool busy{};
 };
 HostedDispatch::HostedDispatch(bc250::umd::RuntimeDomain& domain,D3D12DDI_HRTDEVICE runtime,
@@ -112,15 +134,49 @@ unsigned HostedDispatch::discard_metadata() noexcept {
     while(allocations_){auto record=allocations_;allocations_=record->next;
         if(record->owner.handle())++unresolved;
         record->owner.invalidate_runtime();delete record;}
+    std::memset(alloc_buckets_,0,sizeof(alloc_buckets_));
     while(reservations_){auto range=reservations_;reservations_=range->next;++unresolved;delete range;}
     for(auto& ctx:contexts_){if(ctx.handle)++unresolved;ctx.reset();}
     while(syncs_){auto sync=syncs_;syncs_=sync->next;if(sync->handle)++unresolved;delete sync;}
+    std::memset(sync_buckets_,0,sizeof(sync_buckets_));
     if(paging_.queue)++unresolved;paging_={};paging_busy_=false;
     user_={};kernel_={};hooks_={};runtime_={};return unresolved;
 }
-void HostedDispatch::unlink(Allocation* record) noexcept {unlink_from(allocations_,record);}
+void HostedDispatch::index_alloc(Allocation* record) noexcept {
+    if(!record->handle || record->hash_indexed)return;
+    const uint32_t b=hash_handle(record->handle,kAllocBuckets-1u);
+    record->hash_next=alloc_buckets_[b];
+    alloc_buckets_[b]=record;
+    record->hash_indexed=true;
+}
+void HostedDispatch::index_sync(Sync* sync) noexcept {
+    if(!sync->handle || sync->hash_indexed)return;
+    const uint32_t b=hash_handle(sync->handle,kSyncBuckets-1u);
+    sync->hash_next=sync_buckets_[b];
+    sync_buckets_[b]=sync;
+    sync->hash_indexed=true;
+}
+void HostedDispatch::unlink(Allocation* record) noexcept {
+    if(record->hash_indexed){
+        auto link=&alloc_buckets_[hash_handle(record->handle,kAllocBuckets-1u)];
+        while(*link && *link!=record)link=&(*link)->hash_next;
+        if(*link)*link=record->hash_next;
+        record->hash_next=nullptr;
+        record->hash_indexed=false;
+    }
+    unlink_dlist(allocations_,record);
+}
 void HostedDispatch::unlink(Reservation* range) noexcept {unlink_from(reservations_,range);}
-void HostedDispatch::unlink(Sync* sync) noexcept {unlink_from(syncs_,sync);}
+void HostedDispatch::unlink(Sync* sync) noexcept {
+    if(sync->hash_indexed){
+        auto link=&sync_buckets_[hash_handle(sync->handle,kSyncBuckets-1u)];
+        while(*link && *link!=sync)link=&(*link)->hash_next;
+        if(*link)*link=sync->hash_next;
+        sync->hash_next=nullptr;
+        sync->hash_indexed=false;
+    }
+    unlink_dlist(syncs_,sync);
+}
 void HostedDispatch::capture_created(D3DKMT_HANDLE handle) noexcept {
     if(!handle || !capture_ || capture_->target!=this || capture_->count>=capture_->capacity)return;
     capture_->entries[capture_->count++]={handle,0,0};
@@ -186,7 +242,7 @@ uint32_t HostedDispatch::query_tagged_allocations(uint32_t tag,CapturedAllocatio
 }
 HostedDispatch::Allocation* HostedDispatch::find(D3DKMT_HANDLE handle) noexcept {
     if(!handle)return nullptr;
-    for(auto record=allocations_;record;record=record->next)
+    for(auto record=alloc_buckets_[hash_handle(handle,kAllocBuckets-1u)];record;record=record->hash_next)
         if(record->handle==handle)return record;
     return nullptr;
 }
@@ -310,7 +366,8 @@ HRESULT HostedDispatch::update(void* argument) noexcept {
 }
 HostedDispatch::Sync* HostedDispatch::find_sync(D3DKMT_HANDLE handle) noexcept {
     if(!handle)return nullptr;
-    for(auto sync=syncs_;sync;sync=sync->next)if(sync->handle==handle)return sync;
+    for(auto sync=sync_buckets_[hash_handle(handle,kSyncBuckets-1u)];sync;sync=sync->hash_next)
+        if(sync->handle==handle)return sync;
     return nullptr;
 }
 HostedDispatch::Sync* HostedDispatch::find_sync_id(uint64_t id) noexcept {
@@ -734,7 +791,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(input.hAllocation || input.Flags.Value || (input.PrivateDriverDataSize&&!input.pPrivateDriverData))return E_INVALIDARG;
         auto record=new(std::nothrow) Allocation(runtime_,user_);if(!record)return E_OUTOFMEMORY;
         // Tracking storage exists before the runtime may allocate anything.
-        {Held held(lock_);record->busy=true;record->next=allocations_;allocations_=record;}
+        {Held held(lock_);record->busy=true;link_dlist(allocations_,record);}
         D3D12DDI_ALLOCATION_INFO_0022 info{};
         info.pSystemMem=input.pSystemMem;info.pPrivateDriverData=input.pPrivateDriverData;
         info.PrivateDriverDataSize=input.PrivateDriverDataSize;info.VidPnSourceId=input.VidPnSourceId;info.Priority=input.Priority;
@@ -744,6 +801,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         Held held(lock_);record->busy=false;
         if(FAILED(hr)){unlink(record);held.release();delete record;return hr;}
         record->handle=record->owner.handle();
+        index_alloc(record);
         if(tag_target_==this && tag_value_!=0)record->owner_tag=tag_value_;
         const D3DKMT_HANDLE handle=record->handle;const auto address=record->owner.address();
         held.release();
@@ -946,13 +1004,14 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(a.Info.Flags.Shared || a.Info.Flags.NtSecuritySharing)return E_NOTIMPL;
         if(a.hSyncObject)return E_INVALIDARG;
         auto sync=new(std::nothrow) Sync;if(!sync)return E_OUTOFMEMORY;
-        {Held held(lock_);sync->busy=true;sync->next=syncs_;syncs_=sync;}
+        {Held held(lock_);sync->busy=true;link_dlist(syncs_,sync);}
         D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 b{};b.Info=a.Info;
         HRESULT hr=KT_CALL(CreateSynchronizationObject2,&b);
         Held held(lock_);sync->busy=false;
         if(hr!=S_OK){unlink(sync);held.release();delete sync;return hr;}
         const bool duplicate=find_sync(b.hSyncObject)!=nullptr;
         sync->handle=b.hSyncObject;sync->type=b.Info.Type;sync->id=++next_sync_;
+        if(!duplicate)index_sync(sync);
         if(sync->type==D3DDDI_MONITORED_FENCE)sync->cpu=static_cast<const volatile UINT64*>(b.Info.MonitoredFence.FenceValueCPUVirtualAddress);
         const bool malformed=!sync->handle || duplicate || (sync->type==D3DDDI_MONITORED_FENCE && !sync->cpu);
         held.release();
