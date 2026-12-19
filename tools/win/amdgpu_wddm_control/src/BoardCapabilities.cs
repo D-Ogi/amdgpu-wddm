@@ -6,16 +6,28 @@ namespace AmdgpuWddmControl
 {
     public sealed class BoardCapabilities
     {
-        public const int Bytes = 768;
+        public const int Bytes = 1280;
+        public const int Abi3Bytes = 768;
         public const uint Fan = 2, Gpu = 4, Cpu = 8, Memory = 16;
         readonly uint[] words;
         BoardCapabilities(uint[] value) { words = value; }
-        public static BoardCapabilities Current { get; private set; } = new BoardCapabilities(new uint[192]);
-        public static void Replace(BoardCapabilities value) { Current = value ?? new BoardCapabilities(new uint[192]); }
+        public static BoardCapabilities Current { get; private set; } = new BoardCapabilities(new uint[320]);
+        public static void Replace(BoardCapabilities value) { Current = value ?? new BoardCapabilities(new uint[320]); }
         public uint this[int i] { get { return words[i]; } }
         public bool Allows(uint permission) { return words[5] == 1 && words[7] == 0 && (words[6] & (1 | permission)) == (1 | permission); }
+        // V/F curve anchor points (100 MHz grid from the lab floor up, matching BC250_ESCAPE_DPM_CURVE).
         public uint[] GpuVoltages { get { return Enumerable.Range(0, (int)words[12]).Where(i => words[38 + i * 3] >= words[9]).Select(i => words[39 + i * 3]).ToArray(); } }
-        public uint[] GpuClocks { get { return Enumerable.Range(0, (int)words[12]).Where(i => words[38 + i * 3] >= words[9]).Select(i => words[38 + i * 3]).ToArray(); } }
+        // Qualified GPU clocks from the lab floor up: ABI 4 fine grid (50 MHz) when advertised, else ABI 1..3 100 MHz grid.
+        public uint[] GpuClocks
+        {
+            get
+            {
+                if (words[4] >= 4 && words[193] > 0)
+                    return Enumerable.Range(0, (int)words[193]).Where(i => words[196 + i * 3] >= words[9]).Select(i => words[196 + i * 3]).ToArray();
+                return Enumerable.Range(0, (int)words[12]).Where(i => words[38 + i * 3] >= words[9]).Select(i => words[38 + i * 3]).ToArray();
+            }
+        }
+        public uint GpuFineStepMHz { get { return words[4] >= 4 && words[192] > 0 ? words[192] : words[11]; } }
         public bool FanPreset(uint profile, out uint[] c, out uint[] pct)
         {
             c = pct = null;
@@ -39,14 +51,19 @@ namespace AmdgpuWddmControl
         static void Require(bool condition) { if (!condition) throw new FormatException("Invalid board capabilities"); }
         public static BoardCapabilities Parse(byte[] b)
         {
-            Require(b != null && b.Length == Bytes);
-            var w = new uint[192];
-            for (int i = 0; i < w.Length; ++i) w[i] = BitConverter.ToUInt32(b, i * 4);
+            Require(b != null && (b.Length == Bytes || b.Length == Abi3Bytes));
+            int nWords = b.Length / 4;
+            var w = new uint[320];
+            for (int i = 0; i < nWords; ++i) w[i] = BitConverter.ToUInt32(b, i * 4);
             // ABI 1 is a driver older than the overclock tiers: words 139 and up are zero. ABI 2 carries them
             // (driver/kmd/bc250kmd_escape.h, OcTier .. OcCpuMinUvSteps) and keeps 171 and up zero. ABI 3 adds the
-            // default CPU temperature cap in word 171 (CpuDefaultTempC) and keeps 172 and up zero.
-            Require(w[0] == KmdReply.Magic && w[1] == 33 && w[2] == 0 && w[3] == 0 && w[4] >= 1 && w[4] <= 3);
-            Require((w[6] & ~31u) == 0 && w[7] <= 2 && w.Skip(w[4] == 1 ? 139 : w[4] == 2 ? 171 : 172).All(x => x == 0));
+            // default CPU temperature cap in word 171 (CpuDefaultTempC) and keeps 172 and up zero. ABI 4 appends the
+            // 50 MHz fine GPU clock grid at word 192 (bytes 768..1279) while keeping words 172..191 zero.
+            Require(w[0] == KmdReply.Magic && w[1] == 33 && w[2] == 0 && w[3] == 0 && w[4] >= 1 && w[4] <= 4);
+            Require(b.Length == Bytes || w[4] <= 3);
+            Require((w[6] & ~31u) == 0 && w[7] <= 2);
+            if (w[4] < 4) Require(w.Skip(w[4] == 1 ? 139 : w[4] == 2 ? 171 : 172).All(x => x == 0));
+            else Require(w.Skip(172).Take(20).All(x => x == 0));
             if (w[5] == 0) { Require(w[6] == 0 && w[7] == 1 && w.Skip(8).All(x => x == 0)); return new BoardCapabilities(w); }
             Require(w[5] == 1 && (w[6] & 1) != 0 && w[7] != 1 && (w[7] == 0 || w[6] == 1));
             Require(w[8] > 0 && w[8] <= w[9] && w[9] <= w[10] && w[11] > 0 && w[12] > 0 && w[12] <= 16);
@@ -67,7 +84,8 @@ namespace AmdgpuWddmControl
             Require(w[38 + ((int)w[12]-1)*3] == w[10] && w[137] >= w[9] && w[137] <= w[10] && (w[137] - w[8]) % w[11] == 0 && (w[9] - w[8]) % w[11] == 0);
             if (w[4] >= 2) ParseOverclock(w);
             // The cap that the driver applies when no CpuTempC is stored: a value of the band above.
-            if (w[4] == 3) Require(w[171] >= w[22] && w[171] <= w[23]);
+            if (w[4] >= 3) Require(w[171] >= w[22] && w[171] <= w[23]);
+            if (w[4] == 4) ParseFineGrid(w);
             for (int p = 0; p < 3; p++) {
                 Require(w[86+p] >= w[33] && w[86+p] <= w[34]);
                 for (int i = 0; i < 8; i++) {
@@ -78,6 +96,49 @@ namespace AmdgpuWddmControl
                 }
             }
             return new BoardCapabilities(w);
+        }
+
+        // ABI 4 fine GPU clock grid (words 192..319): FineGpuStepMHz, FineGpuPointCount, FineOcPointCount,
+        // FineReserved0, FineGpuPoints[32], FineOcPoints[8], ReservedV4[4].
+        static void ParseFineGrid(uint[] w)
+        {
+            Require(w[195] == 0 && w[316] == 0 && w[317] == 0 && w[318] == 0 && w[319] == 0);
+            Require(w[192] > 0 && w[192] <= w[11] && w[11] % w[192] == 0);
+            Require(w[193] > 0 && w[193] <= 32 && w[194] > 0 && w[194] <= 8);
+            Require((w[9] - w[8]) % w[192] == 0 && (w[137] - w[8]) % w[192] == 0);
+            uint stride = w[11] / w[192];
+            Require((w[12] - 1) * stride + 1 == w[193] && 3 * stride == w[194]);
+            for (int i = 0; i < 32; i++) {
+                int o = 196 + i * 3;
+                if (i >= w[193]) { Require(w[o] == 0 && w[o+1] == 0 && w[o+2] == 0); continue; }
+                Require(w[o] == (ulong)w[8] + (ulong)i * w[192] && w[o] <= w[10] && w[o+1] >= w[13] && w[o+1] <= w[14]);
+                Require(w[o+2] == (1550 - w[o+1]) * 160 / 1000);
+                if (i != 0) Require(w[o+1] >= w[o-2]);
+            }
+            Require(w[196 + ((int)w[193] - 1) * 3] == w[10]);
+            for (int i = 0; i < (int)w[12]; i++) {
+                int a = 38 + i * 3, f = 196 + i * (int)stride * 3;
+                Require(w[f] == w[a] && w[f+1] == w[a+1] && w[f+2] == w[a+2]);
+            }
+            for (int i = 0; i < 8; i++) {
+                int o = 292 + i * 3;
+                if (i >= w[194]) { Require(w[o] == 0 && w[o+1] == 0 && w[o+2] == 0); continue; }
+                uint before = i == 0 ? w[197 + ((int)w[193] - 1) * 3] : w[o - 2];
+                Require(w[o] == (ulong)w[10] + (ulong)(i + 1) * w[192] && w[o+1] >= before && w[o+1] <= 1550);
+                Require(w[o+2] == (1550 - w[o+1]) * 160 / 1000);
+            }
+            Require(w[292 + ((int)w[194] - 1) * 3] == w[162]);
+            for (int i = 0; i < 3; i++) {
+                int a = 156 + i * 3, f = 292 + ((i + 1) * (int)stride - 1) * 3;
+                Require(w[f] == w[a] && w[f+1] == w[a+1] && w[f+2] == w[a+2]);
+            }
+            for (int t = 1; t < 3; t++) {
+                int o = 144 + t * 4;
+                if (w[o] > w[10]) {
+                    Require((w[o] - w[10]) % w[192] == 0);
+                    Require(w[292 + ((int)((w[o] - w[10]) / w[192]) - 1) * 3 + 1] <= w[o+1]);
+                }
+            }
         }
 
         // The overclock words of ABI 2 (OcUnlock.cs): the tier of this start, the three envelopes (tier 0 is the

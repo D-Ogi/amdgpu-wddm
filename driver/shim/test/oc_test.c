@@ -17,13 +17,13 @@ static void test_envelopes(void)
 	unsigned int t;
 	/* The tier none is the plain envelope: the defaults of every start before the tiers. */
 	CHECK(bc250_oc_envelope_of(BC250_OC_TIER_NONE, &e) && e.tier == BC250_OC_TIER_NONE);
-	CHECK(e.gpu_max_mhz == 2000u && e.gpu_max_mv == 1000u && e.gpu_max_level == 15u);
+	CHECK(e.gpu_max_mhz == 2000u && e.gpu_max_mv == 1000u && e.gpu_max_level == 30u);
 	CHECK(e.cpu_max_mhz == 3500u && e.cpu_uv_max_steps == 16u);
 	CHECK(bc250_oc_envelope_of(BC250_OC_TIER_AIR, &e) && e.tier == BC250_OC_TIER_AIR);
-	CHECK(e.gpu_max_mhz == 2200u && e.gpu_max_mv == 1050u && e.gpu_max_level == 17u);
+	CHECK(e.gpu_max_mhz == 2200u && e.gpu_max_mv == 1050u && e.gpu_max_level == 34u);
 	CHECK(e.cpu_max_mhz == 3900u && e.cpu_uv_max_steps == 40u);
 	CHECK(bc250_oc_envelope_of(BC250_OC_TIER_AIO, &e) && e.tier == BC250_OC_TIER_AIO);
-	CHECK(e.gpu_max_mhz == 2300u && e.gpu_max_mv == 1075u && e.gpu_max_level == 18u);
+	CHECK(e.gpu_max_mhz == 2300u && e.gpu_max_mv == 1075u && e.gpu_max_level == 36u);
 	CHECK(e.cpu_max_mhz == 4100u && e.cpu_uv_max_steps == 40u);
 	/* An unknown tier gets the plain envelope and says so. */
 	for (t = BC250_OC_TIER_COUNT; t < 300u; t++) {

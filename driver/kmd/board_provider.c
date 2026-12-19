@@ -3,7 +3,7 @@
 #include "bc250_board_envelope.h"
 #include "bc250_oc.h"
 
-C_ASSERT(sizeof(BC250_ESCAPE_BOARD_CAPS) == 768);
+C_ASSERT(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1280);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, GpuPoints) == 152);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FanPresetCounts) == 344);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FanPresets) == 356);
@@ -13,8 +13,17 @@ C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, OcPoints) == 624);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, OcCpuMinUvSteps) == 660);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, CpuDefaultTempC) == 684);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, Reserved) == 688);
+C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FineGpuStepMHz) == BC250_BOARD_CAPS_ABI3_SIZE);
+C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FineGpuPoints) == 784);
+C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FineOcPoints) == 1168);
+C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, ReservedV4) == 1264);
 C_ASSERT(BC250_CPU_TEMP_DEFAULT_C >= BC250_CPU_TEMP_MIN_C && BC250_CPU_TEMP_DEFAULT_C <= BC250_CPU_TEMP_MAX_C);
-C_ASSERT(BC250_OC_TIER_COUNT == 3 && BC250_CLOCK_OC_LEVELS == 3);
+C_ASSERT(BC250_OC_TIER_COUNT == 3 && BC250_CLOCK_OC_LEVELS == 6);
+C_ASSERT(BC250_CLOCK_LEVELS <= BC250_BOARD_CAPS_FINE_GPU_MAX);
+C_ASSERT(BC250_CLOCK_OC_LEVELS <= BC250_BOARD_CAPS_FINE_OC_MAX);
+C_ASSERT(BC250_CURVE_STRIDE == 2u);
+C_ASSERT((BC250_CLOCK_LEVELS - 1u) / BC250_CURVE_STRIDE + 1u == 16u);
+C_ASSERT(BC250_CLOCK_OC_LEVELS / BC250_CURVE_STRIDE == 3u);
 
 void BoardProviderBind(BC250_DEVICE* device)
 {
@@ -32,22 +41,45 @@ void BoardProviderUnbind(BC250_DEVICE* device)
     InterlockedExchange(&device->Smu.OcTier, 0);
     device->OcTier = 0;
 }
-void BoardProviderCaps(BC250_DEVICE* device, BC250_ESCAPE_BOARD_CAPS* data, ULONG flags)
+void BoardProviderCaps(BC250_DEVICE* device, void* raw, ULONG bytes, ULONG flags)
 {
-    BC250_ESCAPE_BOARD_CAPS request = *data, canonical = {0};
+    BC250_ESCAPE_BOARD_CAPS* data = (BC250_ESCAPE_BOARD_CAPS*)raw;
+    const ULONG* words = (const ULONG*)raw;
     D3DDDI_ESCAPEFLAGS wanted = {0};
-    ULONG i, j;
-    canonical.Magic = BC250_ESCAPE_MAGIC;
-    canonical.Command = BC250_ESCAPE_RUN_BOARD_CAPS;
-    canonical.Status = BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;
-    // An older reader gets the reply of the ABI it names: ABI 1 (no overclock words) and ABI 2 (no default cap).
-    canonical.AbiVersion = (request.AbiVersion == BC250_BOARD_CAPS_ABI_V1 ||
-                            request.AbiVersion == BC250_BOARD_CAPS_ABI_V2) ? request.AbiVersion : BC250_BOARD_CAPS_ABI;
-    *data = canonical;
-    data->Status = BC250_ESCAPE_STATUS_REFUSED;
-    data->NtStatus = (ULONG)STATUS_INVALID_PARAMETER;
+    ULONG reqMagic, reqCommand, reqStatus, reqNtStatus, reqAbi, expectedAbi, wordCount, i, j;
+    BOOLEAN clean = TRUE;
+
+    if (bytes != sizeof(BC250_ESCAPE_BOARD_CAPS) && bytes != BC250_BOARD_CAPS_ABI3_SIZE) return;
+    wordCount = bytes / sizeof(ULONG);
+    reqMagic = words[0];
+    reqCommand = words[1];
+    reqStatus = words[2];
+    reqNtStatus = words[3];
+    reqAbi = words[4];
+    // An older reader sends 768 bytes and names ABI 1, 2 or 3; an ABI 4 reader sends 1280 bytes and names ABI 4.
+    if (bytes == sizeof(BC250_ESCAPE_BOARD_CAPS)) {
+        expectedAbi = BC250_BOARD_CAPS_ABI;
+    } else {
+        expectedAbi = (reqAbi == BC250_BOARD_CAPS_ABI_V1 || reqAbi == BC250_BOARD_CAPS_ABI_V2 ||
+                       reqAbi == BC250_BOARD_CAPS_ABI_V3) ? reqAbi : BC250_BOARD_CAPS_ABI_V3;
+    }
     wanted.NoAdapterSynchronization = 1;
-    if (flags != wanted.Value || RtlCompareMemory(&request, &canonical, sizeof(request)) != sizeof(request)) return;
+    if (flags != wanted.Value || reqMagic != BC250_ESCAPE_MAGIC || reqCommand != BC250_ESCAPE_RUN_BOARD_CAPS ||
+        reqStatus != BC250_ESCAPE_STATUS_UNKNOWN_COMMAND || reqNtStatus != 0 || reqAbi != expectedAbi) {
+        clean = FALSE;
+    }
+    for (i = 5; clean && i < wordCount; ++i) {
+        if (words[i] != 0) clean = FALSE;
+    }
+    RtlZeroMemory(raw, bytes);
+    data->Magic = BC250_ESCAPE_MAGIC;
+    data->Command = BC250_ESCAPE_RUN_BOARD_CAPS;
+    data->AbiVersion = expectedAbi;
+    if (!clean) {
+        data->Status = BC250_ESCAPE_STATUS_REFUSED;
+        data->NtStatus = (ULONG)STATUS_INVALID_PARAMETER;
+        return;
+    }
     data->Status = BC250_ESCAPE_STATUS_DONE;
     data->NtStatus = STATUS_SUCCESS;
     data->Reason = BC250_BOARD_CAPS_REASON_BOARD;
@@ -62,9 +94,11 @@ void BoardProviderCaps(BC250_DEVICE* device, BC250_ESCAPE_BOARD_CAPS* data, ULON
         data->Flags |= BC250_BOARD_CAPS_FAN | BC250_BOARD_CAPS_GPU | BC250_BOARD_CAPS_CPU;
         data->Reason = BC250_BOARD_CAPS_REASON_NONE;
     }
+    // The 768-byte prefix keeps the 100 MHz anchor grid (16 qualified + 3 OC points) so ABI 1..3 readers and
+    // the 11-point V/F curve contract remain bit-identical.
     data->GpuMinMHz=BC250_CLOCK_MIN_MHZ; data->GpuFloorMHz=BC250_CLOCK_FLOOR_MHZ;
-    data->GpuMaxMHz=BC250_CLOCK_CEILING_MHZ; data->GpuStepMHz=BC250_CLOCK_STEP_MHZ;
-    data->GpuPointCount=BC250_CLOCK_LEVELS; data->GpuMinMv=BC250_CLOCK_FLOOR_MV;
+    data->GpuMaxMHz=BC250_CLOCK_CEILING_MHZ; data->GpuStepMHz=BC250_CURVE_STEP_MHZ;
+    data->GpuPointCount=16u; data->GpuMinMv=BC250_CLOCK_FLOOR_MV;
     data->GpuMaxMv=BC250_CLOCK_CEILING_MV; data->GpuUndervoltMv=BC250_CURVE_UNDERVOLT_MV;
     data->GpuHotMc=BC250_CLOCK_HOT_MC;
     data->GpuDefaultMaxMHz=BC250_DPM_DEFAULT_MAX_MHZ; data->CpuStockCoreCount=BC250_BOARD_CPU_STOCK_CORES;
@@ -79,13 +113,14 @@ void BoardProviderCaps(BC250_DEVICE* device, BC250_ESCAPE_BOARD_CAPS* data, ULON
     data->FanPointMin=BC250_FAN_POINTS_MIN; data->FanPointMax=BC250_FAN_POINTS_MAX;
     data->FanLeaseMinMs=BC250_FAN_LEASE_MIN_MS; data->FanLeaseMaxMs=BC250_FAN_LEASE_MAX_MS;
     data->FanLeaseDefaultMs=BC250_FAN_LEASE_DEFAULT_MS;
-    for(i=0;i<BC250_CLOCK_LEVELS;++i) {
-        data->GpuPoints[i].MHz=bc250_clock_points[i].mhz;
-        data->GpuPoints[i].Mv=bc250_clock_points[i].mv;
-        data->GpuPoints[i].Vid=bc250_clock_points[i].vid;
+    for(i=0;i<16u;++i) {
+        ULONG idx = i * BC250_CURVE_STRIDE;
+        data->GpuPoints[i].MHz=bc250_clock_points[idx].mhz;
+        data->GpuPoints[i].Mv=bc250_clock_points[idx].mv;
+        data->GpuPoints[i].Vid=bc250_clock_points[idx].vid;
     }
-    if (canonical.AbiVersion == BC250_BOARD_CAPS_ABI) data->CpuDefaultTempC=BC250_CPU_TEMP_DEFAULT_C;
-    if (canonical.AbiVersion != BC250_BOARD_CAPS_ABI_V1) {
+    if (expectedAbi >= BC250_BOARD_CAPS_ABI_V3) data->CpuDefaultTempC=BC250_CPU_TEMP_DEFAULT_C;
+    if (expectedAbi != BC250_BOARD_CAPS_ABI_V1) {
         data->OcTier=device->OcTier; data->OcStoredTier=device->OcStoredTier;
         data->OcReason=device->OcReason; data->OcBoard=device->OcBoard;
         data->OcTierCount=BC250_OC_TIER_COUNT;
@@ -95,10 +130,11 @@ void BoardProviderCaps(BC250_DEVICE* device, BC250_ESCAPE_BOARD_CAPS* data, ULON
             data->OcTiers[i].GpuMaxMHz=e.gpu_max_mhz; data->OcTiers[i].GpuMaxMv=e.gpu_max_mv;
             data->OcTiers[i].CpuMaxMHz=e.cpu_max_mhz; data->OcTiers[i].CpuUvMaxSteps=e.cpu_uv_max_steps;
         }
-        for(i=0;i<BC250_CLOCK_OC_LEVELS;++i) {
-            data->OcPoints[i].MHz=bc250_clock_points[BC250_CLOCK_LEVELS+i].mhz;
-            data->OcPoints[i].Mv=bc250_clock_points[BC250_CLOCK_LEVELS+i].mv;
-            data->OcPoints[i].Vid=bc250_clock_points[BC250_CLOCK_LEVELS+i].vid;
+        for(i=0;i<3u;++i) {
+            ULONG idx = BC250_CLOCK_LEVELS + (i + 1u) * BC250_CURVE_STRIDE - 1u;
+            data->OcPoints[i].MHz=bc250_clock_points[idx].mhz;
+            data->OcPoints[i].Mv=bc250_clock_points[idx].mv;
+            data->OcPoints[i].Vid=bc250_clock_points[idx].vid;
         }
         for(i=0;i<ARRAYSIZE(data->OcCpuMinUvSteps);++i)
             data->OcCpuMinUvSteps[i]=bc250_oc_cpu_min_uv_steps(BC250_OC_TIER_AIO,3600u+100u*i);
@@ -110,6 +146,21 @@ void BoardProviderCaps(BC250_DEVICE* device, BC250_ESCAPE_BOARD_CAPS* data, ULON
         for(j=0;j<curve.points;++j) {
             data->FanPresets[i][j].TempC=curve.p[j].c;
             data->FanPresets[i][j].DutyPct=curve.p[j].pct;
+        }
+    }
+    if (expectedAbi == BC250_BOARD_CAPS_ABI) {
+        data->FineGpuStepMHz = BC250_CLOCK_STEP_MHZ;
+        data->FineGpuPointCount = BC250_CLOCK_LEVELS;
+        data->FineOcPointCount = BC250_CLOCK_OC_LEVELS;
+        for (i = 0; i < BC250_CLOCK_LEVELS; ++i) {
+            data->FineGpuPoints[i].MHz = bc250_clock_points[i].mhz;
+            data->FineGpuPoints[i].Mv = bc250_clock_points[i].mv;
+            data->FineGpuPoints[i].Vid = bc250_clock_points[i].vid;
+        }
+        for (i = 0; i < BC250_CLOCK_OC_LEVELS; ++i) {
+            data->FineOcPoints[i].MHz = bc250_clock_points[BC250_CLOCK_LEVELS + i].mhz;
+            data->FineOcPoints[i].Mv = bc250_clock_points[BC250_CLOCK_LEVELS + i].mv;
+            data->FineOcPoints[i].Vid = bc250_clock_points[BC250_CLOCK_LEVELS + i].vid;
         }
     }
 }

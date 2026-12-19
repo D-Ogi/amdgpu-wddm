@@ -28,7 +28,7 @@ static partial class UnitTests
         Strings.Language = "en";
         var raw = File.ReadAllBytes(Environment.GetEnvironmentVariable("AMDGPU_WDDM_BOARD_FIXTURE"));
         var fixture = BoardCapabilities.Parse(raw);
-        Equal(3u, fixture[4], "the provider fixture is ABI 3, which keeps the overclock words of ABI 2");
+        Equal(4u, fixture[4], "the provider fixture is ABI 4, which keeps the overclock words of ABI 2/3 and adds the 50 MHz fine grid");
         Equal(3u, fixture[143], "three tiers");
         // The envelopes as the driver compiles them (driver/shim/include/bc250_board_envelope.h).
         BoardCapabilities.Replace(fixture);
@@ -53,12 +53,13 @@ static partial class UnitTests
         // Air and liquid: the ranges of the two controls grow to the tier, the defaults do not move.
         BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 1, 1, 1, 0x1234)));
         Equal(2200u, DpmSettings.HardMaxMHz, "air: 2200 MHz ceiling");
-        Check(DpmSettings.IsValidCeiling(2100) && DpmSettings.IsValidCeiling(2200) && !DpmSettings.IsValidCeiling(2300), "air: 2100 and 2200 MHz");
+        Check(DpmSettings.IsValidCeiling(2050) && DpmSettings.IsValidCeiling(2100) && DpmSettings.IsValidCeiling(2150) &&
+              DpmSettings.IsValidCeiling(2200) && !DpmSettings.IsValidCeiling(2250) && !DpmSettings.IsValidCeiling(2300), "air: 2050..2200 MHz in 50 MHz steps");
         Equal(3900u, CpuTuning.MaxMHz, "air: 3900 MHz processor limit");
         Equal(2000u, DpmSettings.DefaultMaxMHz, "air: the default ceiling stays 2000 MHz");
         BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 2, 2, 1, 0x1234)));
         Equal(2300u, DpmSettings.HardMaxMHz, "liquid: 2300 MHz ceiling");
-        Check(DpmSettings.IsValidCeiling(2300) && !DpmSettings.IsValidCeiling(2400), "liquid: up to 2300 MHz");
+        Check(DpmSettings.IsValidCeiling(2250) && DpmSettings.IsValidCeiling(2300) && !DpmSettings.IsValidCeiling(2400), "liquid: up to 2300 MHz in 50 MHz steps");
         Equal(4100u, CpuTuning.MaxMHz, "liquid: 4100 MHz processor limit"); Equal(40u, CpuTuning.MaxSteps, "liquid: 40 steps");
         var liquidClocks = CpuTuning.ClockChoices();
         Equal(CpuTuning.MinMHz, liquidClocks[0], "liquid: the processor list starts at the lowest admitted clock");
@@ -85,7 +86,8 @@ static partial class UnitTests
         BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 2, 2, 1, 0x1234)));
 
         // A driver older than the tiers (ABI 1): no unlock, the plain ranges.
-        var abi1 = (byte[])raw.Clone();
+        var abi1 = new byte[BoardCapabilities.Abi3Bytes];
+        Array.Copy(raw, abi1, BoardCapabilities.Abi3Bytes);
         Array.Copy(BitConverter.GetBytes(1u), 0, abi1, 16, 4);
         for (int i = 139; i < 192; i++) Array.Copy(BitConverter.GetBytes(0u), 0, abi1, i * 4, 4);
         BoardCapabilities.Replace(BoardCapabilities.Parse(abi1));

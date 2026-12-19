@@ -159,8 +159,8 @@ namespace AmdgpuWddmControl
     }
 
     // DPM settings under HKLM\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters (docs/design/dpm.md, "Settings and
-    // boot guard"): DpmMode 0 fixed / 1 dpm, DpmMaxMHz 1000-2000 on the 100 MHz grid, absent = 2000. Read by the KMD
-    // at device start only.
+    // boot guard"): DpmMode 0 fixed / 1 dpm, DpmMaxMHz 1000-2000 on the board clock grid (50 MHz on ABI 4, 100 MHz on
+    // older ABIs), absent = 2000. Read by the KMD at device start only.
     public static class DpmSettings
     {
         public const string RegistryPath = @"SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters";

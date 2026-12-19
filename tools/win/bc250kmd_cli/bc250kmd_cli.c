@@ -716,25 +716,32 @@ static const char *const g_OcReasonNames[] = { "none", "ok", "invalid", "unsuppo
 static const char *const g_OcTierNames[] = { "none", "air", "liquid" };
 
 // Query-only provider envelope. No old-driver fallback and no hardware escape.
-static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c)
+static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c, ULONG bytes)
 {
-    ULONG i, j;
+    ULONG i, j, wordCount;
     const ULONG *words = (const ULONG *)c;
+    if (bytes != sizeof(*c) && bytes != BC250_BOARD_CAPS_ABI3_SIZE) return 0;
+    wordCount = bytes / sizeof(ULONG);
     if (c->Magic != BC250_ESCAPE_MAGIC || c->Command != BC250_ESCAPE_RUN_BOARD_CAPS ||
         c->Status != BC250_ESCAPE_STATUS_DONE || c->NtStatus ||
-        (c->AbiVersion != BC250_BOARD_CAPS_ABI && c->AbiVersion != BC250_BOARD_CAPS_ABI_V2 &&
-         c->AbiVersion != BC250_BOARD_CAPS_ABI_V1) ||
+        (c->AbiVersion != BC250_BOARD_CAPS_ABI && c->AbiVersion != BC250_BOARD_CAPS_ABI_V3 &&
+         c->AbiVersion != BC250_BOARD_CAPS_ABI_V2 && c->AbiVersion != BC250_BOARD_CAPS_ABI_V1) ||
+        (bytes == BC250_BOARD_CAPS_ABI3_SIZE && c->AbiVersion >= BC250_BOARD_CAPS_ABI) ||
         (c->Flags & ~31u) || c->Reason > BC250_BOARD_CAPS_REASON_INACTIVE) return 0;
     for (i = 0; i < ARRAYSIZE(c->Reserved); ++i) if (c->Reserved[i]) return 0;
     // An ABI 1 reply (a driver older than the overclock tiers) has no overclock words at all.
     if (c->AbiVersion == BC250_BOARD_CAPS_ABI_V1)
-        for (i = FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, OcTier) / sizeof(ULONG); i < sizeof(*c) / sizeof(ULONG); ++i)
+        for (i = FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, OcTier) / sizeof(ULONG); i < wordCount; ++i)
             if (words[i]) return 0;
     // An ABI 2 reply (a driver older than the default CPU temperature cap) has no default cap.
-    if (c->AbiVersion != BC250_BOARD_CAPS_ABI && c->CpuDefaultTempC) return 0;
+    if (c->AbiVersion < BC250_BOARD_CAPS_ABI_V3 && c->CpuDefaultTempC) return 0;
+    // Any reply before ABI 4 keeps the ABI 4 fine-grid tail zeroed.
+    if (c->AbiVersion < BC250_BOARD_CAPS_ABI && bytes == sizeof(*c))
+        for (i = BC250_BOARD_CAPS_ABI3_SIZE / sizeof(ULONG); i < wordCount; ++i)
+            if (words[i]) return 0;
     if (!c->ProviderId) {
         if (c->Flags || c->Reason != BC250_BOARD_CAPS_REASON_BOARD) return 0;
-        for (i = 8; i < sizeof(*c) / sizeof(ULONG); ++i) if (words[i]) return 0;
+        for (i = 8; i < wordCount; ++i) if (words[i]) return 0;
         return 1;
     }
     if (c->ProviderId != 1 || !(c->Flags & BC250_BOARD_CAPS_SUPPORTED) ||
@@ -753,8 +760,8 @@ static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c)
         !c->CpuStepMHz || c->CpuTempMinC > c->CpuTempMaxC || !c->CpuRefuseMv ||
         !c->CpuStockMask || (c->CpuStockMask & ~c->CpuFullMask) || !c->CpuCoreCount || c->CpuCoreCount > 32 ||
         !c->CpuStockCoreCount || c->CpuStockCoreCount > c->CpuCoreCount) return 0;
-    // ABI 3: the cap a start applies with no CpuTempC stored, a value of the band of the same reply.
-    if (c->AbiVersion == BC250_BOARD_CAPS_ABI &&
+    // ABI 3+: the cap a start applies with no CpuTempC stored, a value of the band of the same reply.
+    if (c->AbiVersion >= BC250_BOARD_CAPS_ABI_V3 &&
         (c->CpuDefaultTempC < c->CpuTempMinC || c->CpuDefaultTempC > c->CpuTempMaxC)) return 0;
     if (c->FanMinC >= c->FanMaxC || c->FanFloorPct > c->FanFullPct || c->FanFullPct > 100 ||
         !c->FanEmergencyMc || c->FanPointMin < 2 || c->FanPointMin > c->FanPointMax || c->FanPointMax > 8 ||
@@ -790,6 +797,49 @@ static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c)
         for (i = 1; i < ARRAYSIZE(c->OcCpuMinUvSteps); ++i)
             if (c->OcCpuMinUvSteps[i] < c->OcCpuMinUvSteps[i-1]) return 0;
     }
+    if (c->AbiVersion == BC250_BOARD_CAPS_ABI) {
+        ULONG stride;
+        if (c->FineReserved0) return 0;
+        for (i = 0; i < ARRAYSIZE(c->ReservedV4); ++i) if (c->ReservedV4[i]) return 0;
+        if (!c->FineGpuStepMHz || c->FineGpuStepMHz > c->GpuStepMHz || (c->GpuStepMHz % c->FineGpuStepMHz) ||
+            !c->FineGpuPointCount || c->FineGpuPointCount > ARRAYSIZE(c->FineGpuPoints) ||
+            !c->FineOcPointCount || c->FineOcPointCount > ARRAYSIZE(c->FineOcPoints) ||
+            (c->GpuFloorMHz - c->GpuMinMHz) % c->FineGpuStepMHz ||
+            (c->GpuDefaultMaxMHz - c->GpuMinMHz) % c->FineGpuStepMHz) return 0;
+        stride = c->GpuStepMHz / c->FineGpuStepMHz;
+        if ((c->GpuPointCount - 1u) * stride + 1u != c->FineGpuPointCount ||
+            ARRAYSIZE(c->OcPoints) * stride != c->FineOcPointCount) return 0;
+        for (i = 0; i < ARRAYSIZE(c->FineGpuPoints); ++i) {
+            const BC250_BOARD_GPU_POINT *p = &c->FineGpuPoints[i];
+            if (i >= c->FineGpuPointCount) { if (p->MHz || p->Mv || p->Vid) return 0; continue; }
+            if (p->MHz != (ULONGLONG)c->GpuMinMHz + (ULONGLONG)i * c->FineGpuStepMHz || p->MHz > c->GpuMaxMHz ||
+                p->Mv < c->GpuMinMv || p->Mv > c->GpuMaxMv || p->Vid != (1550u - p->Mv) * 160u / 1000u ||
+                (i && p->Mv < c->FineGpuPoints[i - 1].Mv)) return 0;
+        }
+        if (c->FineGpuPoints[c->FineGpuPointCount - 1].MHz != c->GpuMaxMHz) return 0;
+        for (i = 0; i < c->GpuPointCount; ++i) {
+            const BC250_BOARD_GPU_POINT *a = &c->GpuPoints[i], *f = &c->FineGpuPoints[i * stride];
+            if (f->MHz != a->MHz || f->Mv != a->Mv || f->Vid != a->Vid) return 0;
+        }
+        for (i = 0; i < ARRAYSIZE(c->FineOcPoints); ++i) {
+            const BC250_BOARD_GPU_POINT *p = &c->FineOcPoints[i];
+            const ULONG before = i ? c->FineOcPoints[i - 1].Mv : c->FineGpuPoints[c->FineGpuPointCount - 1].Mv;
+            if (i >= c->FineOcPointCount) { if (p->MHz || p->Mv || p->Vid) return 0; continue; }
+            if (p->MHz != (ULONGLONG)c->GpuMaxMHz + (ULONGLONG)(i + 1) * c->FineGpuStepMHz || p->Mv < before ||
+                p->Mv > 1550 || p->Vid != (1550u - p->Mv) * 160u / 1000u) return 0;
+        }
+        if (c->FineOcPoints[c->FineOcPointCount - 1].MHz != c->OcPoints[ARRAYSIZE(c->OcPoints) - 1].MHz) return 0;
+        for (i = 0; i < ARRAYSIZE(c->OcPoints); ++i) {
+            const BC250_BOARD_GPU_POINT *a = &c->OcPoints[i], *f = &c->FineOcPoints[(i + 1u) * stride - 1u];
+            if (f->MHz != a->MHz || f->Mv != a->Mv || f->Vid != a->Vid) return 0;
+        }
+        for (i = 1; i < ARRAYSIZE(c->OcTiers); ++i) {
+            const BC250_BOARD_OC_TIER *t = &c->OcTiers[i];
+            if (t->GpuMaxMHz > c->GpuMaxMHz &&
+                ((t->GpuMaxMHz - c->GpuMaxMHz) % c->FineGpuStepMHz ||
+                 c->FineOcPoints[(t->GpuMaxMHz - c->GpuMaxMHz) / c->FineGpuStepMHz - 1].Mv > t->GpuMaxMv)) return 0;
+        }
+    }
     for (i = 0; i < 3; ++i) {
         if (c->FanPresetCounts[i] < c->FanPointMin || c->FanPresetCounts[i] > c->FanPointMax) return 0;
         for (j = 0; j < 8; ++j) {
@@ -801,38 +851,55 @@ static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c)
     }
     return 1;
 }
-// One capability request of the named ABI.
-static NTSTATUS BoardCapabilitiesAsk(BC250_ESCAPE_BOARD_CAPS *data, ULONG abi)
+// One capability request of the named ABI and byte size.
+static NTSTATUS BoardCapabilitiesAsk(BC250_ESCAPE_BOARD_CAPS *data, ULONG reqBytes, ULONG totalBytes, ULONG abi)
 {
-    memset(data, 0, sizeof(*data));
+    memset(data, 0, totalBytes);
     data->Magic = BC250_ESCAPE_MAGIC;
     data->Command = BC250_ESCAPE_RUN_BOARD_CAPS;
     data->Status = BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;
     data->AbiVersion = abi;
-    return TelemetryEscape(data, sizeof(*data));
+    return TelemetryEscape(data, reqBytes);
 }
 BC250_CONTROL_API LONG WINAPI Bc250BoardCapabilities(BC250_ESCAPE_BOARD_CAPS *data, ULONG bytes)
 {
     NTSTATUS status;
-    typedef char BoardCapsAbiSizeCheck[(sizeof(BC250_ESCAPE_BOARD_CAPS) == 768) ? 1 : -1];
+    int needV3Fallback = 0;
+    typedef char BoardCapsAbiSizeCheck[(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1280) ? 1 : -1];
     (void)sizeof(BoardCapsAbiSizeCheck);
-    if (!data || bytes != sizeof(*data)) return (LONG)0xC000000D;
-    status = BoardCapabilitiesAsk(data, BC250_BOARD_CAPS_ABI);
-    if (!NT_SUCCESS(status)) return status;
-    if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
-    // A driver older than the default CPU temperature cap refuses ABI 3, and one older than the overclock tiers
-    // refuses ABI 2 as well: ask again, one ABI lower each time.
-    if (data->Status == BC250_ESCAPE_STATUS_REFUSED) {
-        status = BoardCapabilitiesAsk(data, BC250_BOARD_CAPS_ABI_V2);
-        if (!NT_SUCCESS(status)) return status;
+    if (!data || (bytes != sizeof(*data) && bytes != BC250_BOARD_CAPS_ABI3_SIZE)) return (LONG)0xC000000D;
+    if (bytes == sizeof(*data)) {
+        status = BoardCapabilitiesAsk(data, sizeof(*data), bytes, BC250_BOARD_CAPS_ABI);
+        if (status == (NTSTATUS)0xC000000D) {
+            needV3Fallback = 1;
+        } else if (!NT_SUCCESS(status)) {
+            return status;
+        } else if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) {
+            return (LONG)0xC00000BB;
+        } else if (data->Status == BC250_ESCAPE_STATUS_REFUSED) {
+            needV3Fallback = 1;
+        }
+    } else {
+        needV3Fallback = 1;
     }
-    if (data->Status == BC250_ESCAPE_STATUS_REFUSED) {
-        status = BoardCapabilitiesAsk(data, BC250_BOARD_CAPS_ABI_V1);
+    // A driver older than ABI 4 refuses 1280 bytes (STATUS_INVALID_PARAMETER or REFUSED); step down through the
+    // 768-byte ABI 3, ABI 2 and ABI 1 requests, leaving bytes 768..1279 zeroed when the caller passed 1280 bytes.
+    if (needV3Fallback) {
+        status = BoardCapabilitiesAsk(data, BC250_BOARD_CAPS_ABI3_SIZE, bytes, BC250_BOARD_CAPS_ABI_V3);
         if (!NT_SUCCESS(status)) return status;
+        if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
+        if (data->Status == BC250_ESCAPE_STATUS_REFUSED) {
+            status = BoardCapabilitiesAsk(data, BC250_BOARD_CAPS_ABI3_SIZE, bytes, BC250_BOARD_CAPS_ABI_V2);
+            if (!NT_SUCCESS(status)) return status;
+        }
+        if (data->Status == BC250_ESCAPE_STATUS_REFUSED) {
+            status = BoardCapabilitiesAsk(data, BC250_BOARD_CAPS_ABI3_SIZE, bytes, BC250_BOARD_CAPS_ABI_V1);
+            if (!NT_SUCCESS(status)) return status;
+        }
     }
     if (data->Status != BC250_ESCAPE_STATUS_DONE || data->NtStatus)
         return (LONG)data->NtStatus < 0 ? (LONG)data->NtStatus : (LONG)0xC00000A3;
-    return BoardCapabilitiesValid(data) ? 0 : (LONG)0xC000000D;
+    return BoardCapabilitiesValid(data, bytes) ? 0 : (LONG)0xC000000D;
 }
 static NTSTATUS BoardCapabilityRequired(ULONG flag)
 {
@@ -3477,8 +3544,21 @@ static void TuneExplain(const BC250_ESCAPE_DPM_TUNE *t, unsigned long up)
     switch (t->Error) {
     case 1: printf("  every threshold is 100..1000 permille\n"); break;
     case 2: printf("  the order is down < target < up\n"); break;
-    case 3: printf("  invariant 1: (down + 1) x 1100 <= up x 1000, so a step down never lands at or above up; with up %lu, "
-                   "down at most %lu\n", up, up * 10ul / 11ul >= 1 ? up * 10ul / 11ul - 1ul : 0ul); break;
+    case 3: {
+        unsigned long floor = 1000ul, step = 50ul, maxDown;
+        BC250_ESCAPE_BOARD_CAPS caps;
+        if (Bc250BoardCapabilities(&caps, sizeof(caps)) == 0 && caps.Status == BC250_ESCAPE_STATUS_DONE &&
+            caps.GpuFloorMHz && caps.GpuStepMHz) {
+            floor = caps.GpuFloorMHz;
+            step = (caps.AbiVersion >= BC250_BOARD_CAPS_ABI && caps.FineGpuStepMHz)
+                ? caps.FineGpuStepMHz : caps.GpuStepMHz;
+        }
+        maxDown = (unsigned long)(((ULONGLONG)up * floor) / (floor + step));
+        if (maxDown >= 1ul) maxDown -= 1ul;
+        printf("  invariant 1: (down + 1) x %lu <= up x %lu, so a step down never lands at or above up; with up %lu, "
+               "down at most %lu\n", floor + step, floor, up, maxDown);
+        break;
+    }
     case 4: printf("  invariant 2: a raise from some clock would land below down; raise target or lower down\n"); break;
     case 5: printf("  the hold is 100..5000 ms\n"); break;
     case 6: printf("  the floor must be on the board clock grid (board-caps), at or below this start's ceiling, %lu MHz\n",
@@ -3724,8 +3804,12 @@ static int CurveWrite(unsigned long op, const unsigned long *mv, unsigned long w
                c.Error < CURVE_ERRORS ? g_CurveError[c.Error] : "?");
         if (c.Error) {
             BC250_ESCAPE_BOARD_CAPS caps;
-            if (Bc250BoardCapabilities(&caps, sizeof(caps)) >= 0 && c.ErrorLevel < caps.GpuPointCount)
-                printf(" at %lu MHz", caps.GpuPoints[c.ErrorLevel].MHz);
+            if (Bc250BoardCapabilities(&caps, sizeof(caps)) >= 0) {
+                if (caps.AbiVersion >= BC250_BOARD_CAPS_ABI && c.ErrorLevel < caps.FineGpuPointCount)
+                    printf(" at %lu MHz", caps.FineGpuPoints[c.ErrorLevel].MHz);
+                else if (c.ErrorLevel < caps.GpuPointCount)
+                    printf(" at %lu MHz", caps.GpuPoints[c.ErrorLevel].MHz);
+            }
         }
         printf("\n");
         if (c.NtStatus == 0xC0000184ul)
@@ -4530,6 +4614,13 @@ static int BoardCapsCommand(void)
         c.GpuMinMv, c.GpuMaxMv, c.GpuHotMc, c.GpuUndervoltMv);
     for (ULONG i = 0; i < c.GpuPointCount; ++i)
         printf("gpu-point index=%lu mhz=%lu mv=%lu vid=%lu\n", i, c.GpuPoints[i].MHz, c.GpuPoints[i].Mv, c.GpuPoints[i].Vid);
+    if (c.AbiVersion >= BC250_BOARD_CAPS_ABI) {
+        printf("gpu-fine step_mhz=%lu points=%lu oc_points=%lu\n", c.FineGpuStepMHz, c.FineGpuPointCount, c.FineOcPointCount);
+        for (ULONG i = 0; i < c.FineGpuPointCount; ++i)
+            printf("gpu-fine-point index=%lu mhz=%lu mv=%lu vid=%lu\n", i, c.FineGpuPoints[i].MHz, c.FineGpuPoints[i].Mv, c.FineGpuPoints[i].Vid);
+        for (ULONG i = 0; i < c.FineOcPointCount; ++i)
+            printf("oc-fine-point index=%lu mhz=%lu mv=%lu vid=%lu\n", i, c.FineOcPoints[i].MHz, c.FineOcPoints[i].Mv, c.FineOcPoints[i].Vid);
+    }
     printf("cpu min_mhz=%lu max_mhz=%lu lab_max_mhz=%lu step_mhz=%lu uv_max_steps=%lu temp_min_c=%lu temp_max_c=%lu refuse_mv=%lu stock_mask=0x%lX full_mask=0x%lX\n",
         c.CpuMinMHz, c.CpuMaxMHz, c.CpuLabMaxMHz, c.CpuStepMHz, c.CpuUvMaxSteps,
         c.CpuTempMinC, c.CpuTempMaxC, c.CpuRefuseMv, c.CpuStockMask, c.CpuFullMask);
@@ -4588,6 +4679,11 @@ static int OcCommand(void)
                c.OcTiers[i].GpuMaxMHz, c.OcTiers[i].GpuMaxMv, c.OcTiers[i].CpuMaxMHz, c.OcTiers[i].CpuUvMaxSteps);
     for (ULONG i = 0; i < ARRAYSIZE(c.OcPoints); ++i)
         printf("oc-point mhz=%lu mv=%lu vid=%lu\n", c.OcPoints[i].MHz, c.OcPoints[i].Mv, c.OcPoints[i].Vid);
+    if (c.AbiVersion >= BC250_BOARD_CAPS_ABI) {
+        for (ULONG i = 0; i < c.FineOcPointCount && i < ARRAYSIZE(c.FineOcPoints); ++i)
+            printf("oc-fine-point mhz=%lu mv=%lu vid=%lu\n",
+                   c.FineOcPoints[i].MHz, c.FineOcPoints[i].Mv, c.FineOcPoints[i].Vid);
+    }
     return 0;
 }
 

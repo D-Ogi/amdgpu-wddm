@@ -4,8 +4,8 @@
 #define BC250_CLOCK_MIN_MHZ 500u        /* the table's lowest clock: the idle point, below the lab floor */
 #define BC250_CLOCK_FLOOR_MHZ 1000u     /* the lab point, and the lowest clock the load may ask for */
 #define BC250_CLOCK_CEILING_MHZ 2000u
-#define BC250_CLOCK_STEP_MHZ 100u
-#define BC250_CLOCK_LEVELS 16u
+#define BC250_CLOCK_STEP_MHZ 50u
+#define BC250_CLOCK_LEVELS 31u
 #define BC250_CLOCK_FLOOR_MV 820u
 #define BC250_CLOCK_CEILING_MV 1000u
 #define BC250_CLOCK_HOT_MC 87000     /* no raise of clock or voltage at or above this (since 2026-10-01; was 85000) */
@@ -51,12 +51,12 @@
 #define BC250_FAN_LEASE_MIN_MS		5000u
 #define BC250_FAN_LEASE_MAX_MS		300000u
 #define BC250_FAN_LEASE_DEFAULT_MS	30000u
-#define BC250_DPM_FLOOR_LEVEL	5u
-#define BC250_DPM_THERMAL_FLOOR_LEVEL	3u
+#define BC250_DPM_FLOOR_LEVEL	10u
+#define BC250_DPM_THERMAL_FLOOR_LEVEL	6u
 #define BC250_DPM_IDLE_LEVEL	0u
 #define BC250_DPM_HOT_MC		BC250_CLOCK_HOT_MC	/* 87 C: one step down, no raise */
 #define BC250_DPM_WARM_MC		BC250_DPM_HOT_MC
-#define BC250_DPM_HOT_STEP_MS		500u	/* the default hot step: at most one step down per this */
+#define BC250_DPM_HOT_STEP_MS		250u	/* the default hot step: at most one 50 MHz step down per this */
 
 static inline int bc250_board_supported(unsigned int provider_id)
 { return provider_id == 1u; }
@@ -81,9 +81,10 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_OC_AIO_GPU_MAX_MHZ	2300u
 #define BC250_OC_AIO_GPU_MAX_MV		1075u
 #define BC250_OC_AIO_CPU_MAX_MHZ	4100u
-/* Three operating points above the qualified table, in the same array (bc250_board_gpu_points.inc). Only a tier
- * that admits a point makes it reachable; BC250_CLOCK_LEVELS stays the qualified table of 16 points. */
-#define BC250_CLOCK_OC_LEVELS		3u
+/* Six operating points above the qualified table (2050..2300 MHz at 50 MHz step), in the same array
+ * (bc250_board_gpu_points.inc). Only a tier that admits a point makes it reachable; BC250_CLOCK_LEVELS stays the
+ * qualified table of 31 points (500..2000 MHz). */
+#define BC250_CLOCK_OC_LEVELS		6u
 #define BC250_CLOCK_ALL_LEVELS		(BC250_CLOCK_LEVELS + BC250_CLOCK_OC_LEVELS)
 #define BC250_CLOCK_OC_CEILING_MHZ	2300u
 #define BC250_CLOCK_OC_CEILING_MV	1075u	/* 54 mV under amdgpu's overdrive maximum of 1129 mV */
@@ -110,8 +111,8 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_DPM_COMPUTE_DOWN_PERMILLE		200u
 #define BC250_DPM_COMPUTE_PROFILE		1u	/* DpmComputeProfile absent: the set is on */
 #define BC250_DPM_RAMP_KNEE_MC		70000
-#define BC250_DPM_RAMP_MIN_MS		1000u
-#define BC250_DPM_RAMP_MAX_MS		4000u
+#define BC250_DPM_RAMP_MIN_MS		500u
+#define BC250_DPM_RAMP_MAX_MS		2000u
 /* BD-228: the ramp lets a raise go back at once to the highest level that a confirmed transaction set within this
  * window. A heuristic: a load that comes back after a short stall is taken to be the load that held the level. A
  * stall of about a second in a game cost 30-36 s at a reduced clock with the ramp alone (OWN3, 80 C). The thermal
@@ -129,11 +130,11 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_DPM_RAMP_FAST_TOP_MHZ	1800u
 #define BC250_DPM_CRITICAL_MC		90000
 #define BC250_DPM_RELEASE_MC		82000	/* below: the thermal cap rises again (HOT_MC - 5 C) */
-#define BC250_DPM_RELEASE_STEP_MS	1000u	/* one level per this, while below RELEASE_MC */
+#define BC250_DPM_RELEASE_STEP_MS	500u	/* one 50 MHz level per this, while below RELEASE_MC */
 #define BC250_DPM_SOFT_DELTA_MC		4000u	/* HOT_MC - this = 83.0 C; 0: no soft release */
-#define BC250_DPM_SOFT_STEP_MS		4000u
+#define BC250_DPM_SOFT_STEP_MS		2000u
 #define BC250_DPM_ZONE_DELTA_MC		1000u	/* HOT_MC - this = 86.0 C: the zone's step-down threshold; 0: no zone */
-#define BC250_DPM_ZONE_STEP_MS		1500u
+#define BC250_DPM_ZONE_STEP_MS		750u
 #define BC250_DPM_ZONE_LEAD_MS		15000u	/* 0: no lead, every threshold on the raw reading */
 #define BC250_DPM_ZONE_SLOPE_MS		5000u	/* the window the slope is measured over; fixed, not a tune field */
 #define BC250_DPM_ZONE_SLOPE_SLOTS	20u
@@ -150,7 +151,7 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_DPM_RATE_TICKS		40u	/* the rate is fitted over the readings of the last 40 ticks: about 1 s */
 #define BC250_DPM_RATE_MAX_SPAN_MS	2000u	/* a wider or older ring gives no rate */
 #define BC250_DPM_RATE_CONFIRM_MS	500u	/* the rate must stay at the threshold this long before a step */
-#define BC250_DPM_RATE_LEVELS		3u	/* one rate step takes this many levels off the cap */
+#define BC250_DPM_RATE_LEVELS		10u	/* 500 MHz off the cap per rate step (preserves < 88.5 C burst ceiling with 50 MHz hot steps and 2000 MHz default high zone) */
 #define BC250_DPM_RATE_STEP_MS		1000u	/* at most one rate step per this */
 #define BC250_DPM_RATE_MIN_MC_PER_S	500u
 #define BC250_DPM_RATE_MAX_MC_PER_S	10000u

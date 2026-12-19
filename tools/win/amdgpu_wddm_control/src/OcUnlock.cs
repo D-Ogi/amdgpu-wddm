@@ -39,11 +39,13 @@ namespace AmdgpuWddmControl
         public static uint CpuMaxMHz(uint tier) { return Abi2 && tier < 3 ? C[146 + (int)tier * 4] : C[18]; }
         public static uint CpuUvMaxSteps(uint tier) { return Abi2 && tier < 3 ? C[147 + (int)tier * 4] : C[21]; }
 
-        // The clock points above the plain ceiling that a tier admits, lowest first.
+        // The clock points above the plain ceiling that a tier admits, lowest first: ABI 4 fine grid when present.
         public static uint[] GpuClocks(uint tier)
         {
             if (!Abi2) return new uint[0];
             uint top = GpuMaxMHz(tier);
+            if (C[4] >= 4 && C[194] > 0)
+                return Enumerable.Range(0, (int)C[194]).Select(i => C[292 + i * 3]).Where(mhz => mhz > C[10] && mhz <= top).ToArray();
             return Enumerable.Range(0, 3).Select(i => C[156 + i * 3]).Where(mhz => mhz > C[10] && mhz <= top).ToArray();
         }
 

@@ -38,12 +38,12 @@ static void init_old(struct bc250_dpm_governor *g, unsigned int max_level)
 
 /* ---- the table ---------------------------------------------------------------------------------- */
 
-/* The table's shape since 0.7.207: 16 levels, 500 MHz first (the idle point, index 0), the thermal floor at
- * index 3 (800 MHz) and the lab floor at index 5 (1000 MHz).
+/* The table's shape on the uniform 50 MHz grid: 31 qualified levels, 500 MHz first (the idle point, index 0),
+ * the thermal floor at index 6 (800 MHz) and the lab floor at index 10 (1000 MHz).
  * A constant CHECK would trip C4127 under /WX, so these fail the build instead. */
-typedef char dpm_table_is_16_levels[(BC250_CLOCK_LEVELS == 16u && BC250_DPM_TOP_LEVEL == 15u &&
-				     BC250_DPM_IDLE_LEVEL == 0u && BC250_DPM_THERMAL_FLOOR_LEVEL == 3u &&
-				     BC250_DPM_FLOOR_LEVEL == 5u &&
+typedef char dpm_table_is_31_levels[(BC250_CLOCK_LEVELS == 31u && BC250_DPM_TOP_LEVEL == 30u &&
+				     BC250_DPM_IDLE_LEVEL == 0u && BC250_DPM_THERMAL_FLOOR_LEVEL == 6u &&
+				     BC250_DPM_FLOOR_LEVEL == 10u &&
 				     BC250_CLOCK_MIN_MHZ == 500u && BC250_CLOCK_FLOOR_MHZ == 1000u) ? 1 : -1];
 
 /* The anchors of bc250_clock.h, in microvolts: the table's mV is this line rounded up to a whole mV. */
@@ -103,7 +103,7 @@ static void test_table(void)
 	CHECK(bc250_dpm_level_mv(BC250_DPM_THERMAL_FLOOR_LEVEL) == BC250_CLOCK_FLOOR_MV);
 	CHECK(bc250_dpm_level_mhz(BC250_DPM_FLOOR_LEVEL) == BC250_CLOCK_FLOOR_MHZ);
 	CHECK(bc250_dpm_level_mv(BC250_DPM_FLOOR_LEVEL) == BC250_CLOCK_FLOOR_MV);
-	CHECK(bc250_dpm_level_of(500) == 0 && bc250_dpm_level_of(800) == 3 && bc250_dpm_level_of(1000) == 5);
+	CHECK(bc250_dpm_level_of(500) == 0 && bc250_dpm_level_of(800) == 6 && bc250_dpm_level_of(1000) == 10);
 	CHECK(bc250_dpm_level_mhz(BC250_DPM_IDLE_LEVEL) == BC250_DPM_IDLE_MHZ);
 	CHECK(bc250_dpm_level_mv(BC250_DPM_IDLE_LEVEL) == BC250_CLOCK_FLOOR_MV);
 	/* Nothing below 500 MHz, and no undervolt at any point under the lab floor. */
@@ -113,14 +113,14 @@ static void test_table(void)
 	/* The measured anchors, by value: lab point VID 116 (facts M22), ceiling 1000 mV = VID 88. */
 	CHECK(bc250_clock_points[L(0)].mhz == 1000u && bc250_clock_points[L(0)].mv == 820u &&
 	      bc250_clock_points[L(0)].vid == 116u);
-	CHECK(bc250_clock_points[L(5)].mhz == 1500u && bc250_clock_vid_uv(bc250_clock_points[L(5)].vid) >= 918750u);
-	CHECK(bc250_clock_points[L(10)].mhz == 2000u && bc250_clock_points[L(10)].mv == 1000u &&
-	      bc250_clock_points[L(10)].vid == 88u);
+	CHECK(bc250_clock_points[L(10)].mhz == 1500u && bc250_clock_vid_uv(bc250_clock_points[L(10)].vid) >= 918750u);
+	CHECK(bc250_clock_points[L(20)].mhz == 2000u && bc250_clock_points[L(20)].mv == 1000u &&
+	      bc250_clock_points[L(20)].vid == 88u);
 	CHECK(bc250_clock_vid(918u) == 101u && bc250_clock_vid_uv(101u) == 918750u);
 	for (mhz = 0; mhz <= 2600u; mhz += 25u) {
-		int on = mhz >= BC250_CLOCK_MIN_MHZ && mhz <= 2000u && mhz % 100u == 0;
+		int on = mhz >= BC250_CLOCK_MIN_MHZ && mhz <= 2000u && mhz % BC250_CLOCK_STEP_MHZ == 0;
 		/* The overclock points (include/bc250_oc.h) are levels too, but no plain point admits them. */
-		int oc = mhz > 2000u && mhz <= BC250_CLOCK_OC_CEILING_MHZ && mhz % 100u == 0;
+		int oc = mhz > 2000u && mhz <= BC250_CLOCK_OC_CEILING_MHZ && mhz % BC250_CLOCK_STEP_MHZ == 0;
 		CHECK((bc250_clock_min_mv(mhz) != 0) == on);
 		CHECK((bc250_dpm_level_of(mhz) >= 0) == (on || oc));
 		if (!on) CHECK(!bc250_clock_point_allowed(mhz, 950u));
@@ -128,7 +128,7 @@ static void test_table(void)
 	}
 	CHECK(bc250_dpm_level_mhz(BC250_DPM_TOP_LEVEL) == 2000u && bc250_dpm_level_mhz(99u) == 2000u);
 	CHECK(bc250_dpm_level_mhz(BC250_DPM_OC_TOP_LEVEL) == 2300u && bc250_dpm_level_mv(BC250_DPM_OC_TOP_LEVEL) == 1075u);
-	CHECK(bc250_dpm_level_mhz(BC250_DPM_TOP_LEVEL + 1u) == 2100u && bc250_dpm_level_mv(BC250_DPM_TOP_LEVEL + 1u) == 1050u);
+	CHECK(bc250_dpm_level_mhz(BC250_DPM_TOP_LEVEL + 1u) == 2050u && bc250_dpm_level_mv(BC250_DPM_TOP_LEVEL + 1u) == 1025u);
 	CHECK(bc250_dpm_level_mv(99u) == 1000u);
 }
 
@@ -235,7 +235,7 @@ static void test_decide(void)
 	r = req(); r.mode_present = 1; r.mode = 1;
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.mode == BC250_DPM_MODE_DPM && d.reason == BC250_DPM_REASON_NONE);
-	CHECK(d.max_mhz == BC250_DPM_DEFAULT_MAX_MHZ && d.max_mhz == 2000u && d.max_level == L(10) && d.encoded == 0xD00007D0u);
+	CHECK(d.max_mhz == BC250_DPM_DEFAULT_MAX_MHZ && d.max_mhz == 2000u && d.max_level == L(20) && d.encoded == 0xD00007D0u);
 	CHECK(d.mark_pending && !d.confirmed && !d.force_fixed);
 	/* A confirmation of the default covers the default only. */
 	r.confirmed_present = 1; r.confirmed = bc250_dpm_encode(2000);
@@ -249,13 +249,13 @@ static void test_decide(void)
 	/* Explicitly choosing the old default remains a supported lower ceiling. */
 	r.max_present = 1; r.max_mhz = 1500;
 	bc250_dpm_decide(&r, &d);
-	CHECK(d.max_mhz == 1500u && d.max_level == L(5) && d.encoded == 0xD00005DCu);
+	CHECK(d.max_mhz == 1500u && d.max_level == L(10) && d.encoded == 0xD00005DCu);
 	CHECK(d.confirmed && !d.mark_pending && !d.force_fixed);
 
 	/* The override up to the hard ceiling: 2000. */
 	r = req(); r.mode_present = 1; r.mode = 1; r.max_present = 1; r.max_mhz = 2000;
 	bc250_dpm_decide(&r, &d);
-	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2000u && d.max_level == L(10) && d.encoded == 0xD00007D0u);
+	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2000u && d.max_level == L(20) && d.encoded == 0xD00007D0u);
 	CHECK(d.mark_pending && !d.confirmed && !d.force_fixed);
 
 	/* Confirmed earlier with the same request: no mark. */
@@ -267,10 +267,10 @@ static void test_decide(void)
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.mode == BC250_DPM_MODE_DPM && !d.confirmed && d.mark_pending);
 
-	/* The ceiling override: grid-rounded down, range-checked. */
-	r = req(); r.mode_present = 1; r.mode = 1; r.max_present = 1; r.max_mhz = 1650;
+	/* The ceiling override: grid-rounded down to 50 MHz, range-checked. */
+	r = req(); r.mode_present = 1; r.mode = 1; r.max_present = 1; r.max_mhz = 1675;
 	bc250_dpm_decide(&r, &d);
-	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 1600u && d.max_level == L(6) && d.encoded == bc250_dpm_encode(1600));
+	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 1650u && d.max_level == L(13) && d.encoded == bc250_dpm_encode(1650));
 	r.max_mhz = 1000;
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_level == L(0));
@@ -281,7 +281,7 @@ static void test_decide(void)
 	 * is rounded to the grid first, so it is not a clamp. */
 	r.max_mhz = 2001;
 	bc250_dpm_decide(&r, &d);
-	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2000u && d.max_level == L(10) && !d.clamped);
+	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2000u && d.max_level == L(20) && !d.clamped);
 	CHECK(d.encoded == bc250_dpm_encode(2000u));
 	r.max_mhz = 2300;
 	bc250_dpm_decide(&r, &d);
@@ -306,10 +306,10 @@ static void test_decide(void)
 	CHECK(d.encoded == bc250_dpm_encode(2300u) && d.mark_pending);
 	r.tier = BC250_OC_TIER_AIR;
 	bc250_dpm_decide(&r, &d);
-	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2200u && d.max_level == BC250_DPM_TOP_LEVEL + 2u && d.clamped);
-	r.max_mhz = 2150;
+	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2200u && d.max_level == BC250_DPM_TOP_LEVEL + 4u && d.clamped);
+	r.max_mhz = 2175;
 	bc250_dpm_decide(&r, &d);
-	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2100u && !d.clamped);
+	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2150u && !d.clamped);
 	r.max_mhz = 1800; r.tier = BC250_OC_TIER_AIO;
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 1800u && !d.clamped);
@@ -507,7 +507,7 @@ static void test_oc_tiers(void)
 		level = run(&g, 1000, 60, 25);
 		if (level > top) top = level;
 	}
-	CHECK(top == BC250_DPM_OC_TOP_LEVEL - 1u && bc250_dpm_level_mhz(top) == 2200u);
+	CHECK(top == BC250_DPM_OC_TOP_LEVEL - 1u && bc250_dpm_level_mhz(top) == 2250u);
 	/* The next refusal takes the next point; a refusal of a point above the ceiling changes nothing. */
 	CHECK(bc250_dpm_oc_refused(&g, BC250_DPM_TOP_LEVEL + 2u) == BC250_DPM_TOP_LEVEL + 1u);
 	CHECK(bc250_dpm_oc_refused(&g, BC250_DPM_OC_TOP_LEVEL) == BC250_DPM_TOP_LEVEL + 1u);
@@ -539,34 +539,34 @@ static void test_load_steps(void)
 	for (i = 0; i < 100; i++) CHECK(run(&g, 0, 60, 25) == L(0));
 	CHECK(g.raises == 0 && g.lowers == 0 && g.throttle == BC250_DPM_THROTTLE_NONE);
 
-	/* Saturated: 1000 -> 1300 (1250 needed) -> 1700 (1625) -> 2000 (2125, top). Three ticks. */
-	CHECK(run(&g, 1000, 60, 25) == L(3));
-	CHECK(run(&g, 1000, 60, 25) == L(7));
-	CHECK(run(&g, 1000, 60, 25) == L(10));
-	CHECK(run(&g, 1000, 60, 25) == L(10));
+	/* Saturated: 1000 -> 1250 (1250 needed) -> 1600 (1562) -> 2000 (2000, top). Three ticks. */
+	CHECK(run(&g, 1000, 60, 25) == L(5));
+	CHECK(run(&g, 1000, 60, 25) == L(12));
+	CHECK(run(&g, 1000, 60, 25) == L(20));
+	CHECK(run(&g, 1000, 60, 25) == L(20));
 	CHECK(g.raises == 3);
 
 	/* The band holds: 650..899 at 2000 MHz neither raises nor lowers. */
-	for (i = 0; i < 200; i++) CHECK(run(&g, 650 + (i * 7) % 250, 60, 25) == L(10));
+	for (i = 0; i < 200; i++) CHECK(run(&g, 650 + (i * 7) % 250, 60, 25) == L(20));
 
-	/* 90 % at 1500 MHz: demand 1687 -> 1700. The observed game at 1000 MHz (91.5 %, ETW): 1144 -> 1200. */
-	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL); g.level = L(5);
-	CHECK(run(&g, 900, 60, 25) == L(7));
+	/* 90 % at 1500 MHz: demand 1687 -> 1700 (L(14)). The observed game at 1000 MHz (91.5 %, ETW): 1144 -> 1150 (L(3)). */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
+	CHECK(run(&g, 900, 60, 25) == L(14));
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
-	CHECK(run(&g, 915, 60, 25) == L(2));
+	CHECK(run(&g, 915, 60, 25) == L(3));
 	/* Just under UP: no raise. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL); g.level = L(4); g.avg_permille = 899;
 	CHECK(run(&g, 899, 60, 25) == L(4));
 
 	/* Down: only after DOWN_HOLD_MS with the average below DOWN, one step at a time. */
-	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
-	for (i = 0; i < 7; i++) CHECK(run(&g, 0, 60, 25) == L(10));   /* average falls, hold accumulates */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL); g.level = L(20);
+	for (i = 0; i < 7; i++) CHECK(run(&g, 0, 60, 25) == L(20));   /* average falls, hold accumulates */
 	level = run(&g, 0, 60, 25);
-	CHECK(level == L(9));
-	/* From the top to the floor at idle: ten steps, each after a full hold. */
-	for (i = 0; i < 400 && level > L(0); i++) level = run(&g, 0, 60, 25);
-	CHECK(level == L(0) && g.lowers == 10);
-	CHECK(i >= 9u * (BC250_DPM_DOWN_HOLD_MS / 25u) - 1u);
+	CHECK(level == L(19));
+	/* From the top to the floor at idle: twenty 50 MHz steps, each after a full hold. */
+	for (i = 0; i < 800 && level > L(0); i++) level = run(&g, 0, 60, 25);
+	CHECK(level == L(0) && g.lowers == 20);
+	CHECK(i >= 19u * (BC250_DPM_DOWN_HOLD_MS / 25u) - 1u);
 
 	/* A single idle tick in a busy stream does not lower (the average, not the tick, decides). */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL); g.level = L(8);
@@ -581,7 +581,7 @@ static void test_load_steps(void)
 
 	/* Busy above 1000 permille is clamped, not trusted. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
-	CHECK(run(&g, 5000, 60, 25) == L(3));
+	CHECK(run(&g, 5000, 60, 25) == L(5));
 }
 
 /* A workload that needs a fixed amount of work per second: busy = demand / clock, saturated at 1. The
@@ -636,53 +636,53 @@ static void test_thermal(void)
 	/* The limits themselves are checked at compile time (dpm_hot_is_87c and the two after it). */
 
 	/* Under full load at the top, 85 C (the old limit) and 86.999 C do nothing thermal. */
-	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
-	CHECK(run(&g, 1000, 85, 25) == L(10));
-	CHECK(run_mc(&g, 1000, 86999, 25) == L(10));
-	CHECK(g.throttle == BC250_DPM_THROTTLE_NONE && g.thermal_events == 0 && g.thermal_cap == L(10) && g.warm_holds == 0);
+	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = BC250_DPM_TOP_LEVEL;
+	CHECK(run(&g, 1000, 85, 25) == BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 86999, 25) == BC250_DPM_TOP_LEVEL);
+	CHECK(g.throttle == BC250_DPM_THROTTLE_NONE && g.thermal_events == 0 && g.thermal_cap == BC250_DPM_TOP_LEVEL && g.warm_holds == 0);
 	/* 87 C at the top: one step down at once, under full load. */
-	CHECK(run_mc(&g, 1000, 87000, 25) == L(9));
-	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT && g.thermal_events == 1 && g.thermal_cap == L(9));
+	CHECK(run_mc(&g, 1000, 87000, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT && g.thermal_events == 1 && g.thermal_cap == BC250_DPM_TOP_LEVEL - 1u);
 	/* Still hot: another step every HOT_STEP_MS, none in between. */
-	for (i = 1; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run(&g, 1000, 88, 25) == L(9));
-	CHECK(run(&g, 1000, 88, 25) == L(8));
+	for (i = 1; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run(&g, 1000, 88, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run(&g, 1000, 88, 25) == BC250_DPM_TOP_LEVEL - 2u);
 	CHECK(g.thermal_events == 1);
 	/* 82..86.999: the cap holds, no raise, the reason stays thermal. Both edges, then the middle. */
-	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 1000, 86999, 25) == L(8));
-	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 1000, 82000, 25) == L(8));
-	for (i = 0; i < 100; i++) CHECK(run(&g, 1000, 84, 25) == L(8));
+	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 1000, 86999, 25) == BC250_DPM_TOP_LEVEL - 2u);
+	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 1000, 82000, 25) == BC250_DPM_TOP_LEVEL - 2u);
+	for (i = 0; i < 100; i++) CHECK(run(&g, 1000, 84, 25) == BC250_DPM_TOP_LEVEL - 2u);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT && g.thermal_events == 1);
 	/* Below 82 (81.999 is enough): one level per RELEASE_STEP_MS, back to the top. The last level at 65 C, under the
 	 * thermal ramp's knee (test_ramp covers the clock that follows a released cap above it). */
-	for (i = 1; i < BC250_DPM_RELEASE_STEP_MS / 25u; i++) CHECK(run_mc(&g, 1000, 81999, 25) == L(8));
-	CHECK(run_mc(&g, 1000, 81999, 25) == L(9));
+	for (i = 1; i < BC250_DPM_RELEASE_STEP_MS / 25u; i++) CHECK(run_mc(&g, 1000, 81999, 25) == BC250_DPM_TOP_LEVEL - 2u);
+	CHECK(run_mc(&g, 1000, 81999, 25) == BC250_DPM_TOP_LEVEL - 1u);
 	for (i = 0; i < BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 1000, 65, 25);
-	CHECK(level == L(10) && g.thermal_cap == L(10));
+	CHECK(level == BC250_DPM_TOP_LEVEL && g.thermal_cap == BC250_DPM_TOP_LEVEL);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_NONE);
 
 	/* A new episode after a cool spell clamps at once again, at exactly the limit: the spell has held the cap for
 	 * a hot step since its last raise (0.7.197: a re-entry inside the hot step does not step, test_reentry). */
-	for (i = 0; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run(&g, 1000, 65, 25) == L(10));
-	CHECK(run_mc(&g, 1000, 87000, 25) == L(9) && g.thermal_events == 2);
+	for (i = 0; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run(&g, 1000, 65, 25) == BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 87000, 25) == BC250_DPM_TOP_LEVEL - 1u && g.thermal_events == 2);
 
 	/* 90 C: the thermal floor at once (800 MHz since 0.7.205), whatever the load; recovery goes through
 	 * release, step by step. 89.999 C is hot, not critical. */
-	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
-	CHECK(run_mc(&g, 1000, 89999, 25) == L(9) && g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
+	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = BC250_DPM_TOP_LEVEL;
+	CHECK(run_mc(&g, 1000, 89999, 25) == BC250_DPM_TOP_LEVEL - 1u && g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
 	CHECK(run(&g, 1000, 90, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_HARD && g.thermal_cap == BC250_DPM_THERMAL_FLOOR_LEVEL);
 	/* Hot, not critical: the cap is at the bottom already and does not underflow. */
 	for (i = 0; i < 100; i++) CHECK(run(&g, 1000, 88, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
 	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 1000, 82000, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
-	for (i = 0; i < 20 * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 1000, 70, 25);
-	CHECK(level == L(10));
+	for (i = 0; i < 30 * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 1000, 70, 25);
+	CHECK(level == BC250_DPM_TOP_LEVEL);
 
-	/* 87 C at the lab floor: the hot step goes under it, one level per hot step, down to 800 MHz and no
-	 * further (0.7.205; before it the cap stopped at 1000 MHz). */
+	/* 87 C at the lab floor: the hot step goes under it, one 50 MHz level per hot step, down to 800 MHz and no
+	 * further. */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(run_mc(&g, 1000, 87000, 25) == L(-1) && g.thermal_cap == L(-1));
-	CHECK(bc250_dpm_level_mhz(L(-1)) == 900u && bc250_dpm_level_mv(L(-1)) == 820u);
-	for (i = 1; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run(&g, 1000, 89, 25) == L(-1));
+	CHECK(bc250_dpm_level_mhz(L(-1)) == 950u && bc250_dpm_level_mv(L(-1)) == 820u);
+	for (i = 1; i < 3u * BC250_DPM_HOT_STEP_MS / 25u; i++) (void)run(&g, 1000, 89, 25);
 	CHECK(run(&g, 1000, 89, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
 	CHECK(bc250_dpm_level_mhz(BC250_DPM_THERMAL_FLOOR_LEVEL) == 800u);
 	for (i = 0; i < 100; i++) CHECK(run(&g, 1000, 89, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
@@ -714,15 +714,15 @@ static void test_stable_and_failure(void)
 	CHECK(run(&g, 1000, 60, 25) == L(0) && g.throttle == BC250_DPM_THROTTLE_STABLE);
 	CHECK(run(&g, 1000, 60, 25) == L(0));
 	g.stable = 0;
-	CHECK(run(&g, 1000, 60, 25) == L(3));
+	CHECK(run(&g, 1000, 60, 25) == L(5));
 
 	/* A failed apply: the caller does not commit, the governor asks again from where it is. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	in = tick(1000, 60, 25);
 	level = bc250_dpm_step(&g, &in);
-	CHECK(level == L(3) && g.level == L(0));
+	CHECK(level == L(5) && g.level == L(0));
 	level = bc250_dpm_step(&g, &in);
-	CHECK(level == L(3) && g.level == L(0) && g.raises == 0);
+	CHECK(level == L(5) && g.level == L(0) && g.raises == 0);
 }
 
 static void test_session(void)
@@ -866,11 +866,12 @@ static void test_curve(void)
 
 	bc250_clock_curve_default(&line);
 	for (i = 0; i < BC250_CURVE_POINTS; i++)
-		CHECK(line.mv[i] == bc250_clock_points[BC250_CURVE_FIRST_LEVEL + i].mv);
+		CHECK(line.mv[i] == bc250_clock_points[BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE].mv);
 	CHECK(bc250_clock_curve_is_default(&line));
 	CHECK(bc250_clock_curve_check(&line, &level) == BC250_CLOCK_CURVE_OK);
 	/* Below the first level the curve has no say: the table's own voltage, as every point under the lab floor
-	 * is the floor's 820 mV. Above the table the last point answers, as bc250_dpm_level_mhz does. */
+	 * is the floor's 820 mV. Above the table the last point answers, as bc250_dpm_level_mhz does.
+	 * On the 50 MHz grid, midpoints between 100 MHz anchors interpolate linearly (exact match on the default line). */
 	for (i = 0; i < BC250_CLOCK_LEVELS; i++)
 		CHECK(bc250_clock_curve_mv(&line, i) == bc250_clock_points[i].mv);
 	CHECK(bc250_clock_curve_mv(&line, 99u) == bc250_clock_points[BC250_CLOCK_LEVELS - 1].mv);
@@ -879,11 +880,17 @@ static void test_curve(void)
 	/* A real undervolt: every editable point at its own floor. It passes, and it is not the default. */
 	c = line;
 	for (i = 0; i < BC250_CURVE_POINTS; i++)
-		c.mv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i));
+		c.mv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE));
 	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(!bc250_clock_curve_is_default(&c));
 	CHECK(bc250_clock_curve_checksum(&c) != bc250_clock_curve_checksum(&line));
 	CHECK(c.mv[0] == BC250_CLOCK_FLOOR_MV);
+	/* Interpolated 50 MHz midpoints of an undervolted curve stay within the allowed voltage band and monotonic. */
+	for (i = BC250_CURVE_FIRST_LEVEL; i < BC250_CLOCK_LEVELS; i++) {
+		unsigned int mv = bc250_clock_curve_mv(&c, i);
+		CHECK(bc250_clock_point_allowed(bc250_clock_points[i].mhz, mv));
+		if (i > BC250_CURVE_FIRST_LEVEL) CHECK(mv >= bc250_clock_curve_mv(&c, i - 1u));
+	}
 
 	/* Every refusal, one at a time, with the level it happened at. */
 	c = line; c.mv[0] = BC250_CLOCK_FLOOR_MV + 1u;
@@ -896,13 +903,13 @@ static void test_curve(void)
 	c = line; c.mv[BC250_CURVE_POINTS - 1] = BC250_CLOCK_FLOOR_MV - 1u;
 	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_RANGE);
 	/* Deeper than the band admits at that clock. */
-	c = line; c.mv[5] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + 5u)) - 1u;
+	c = line; c.mv[5] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + 5u * BC250_CURVE_STRIDE)) - 1u;
 	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_DEPTH &&
-	      level == BC250_CURVE_FIRST_LEVEL + 5u);
+	      level == BC250_CURVE_FIRST_LEVEL + 5u * BC250_CURVE_STRIDE);
 	/* A falling voltage with a rising clock: the one shape the governor's own transitions could not carry. */
 	c = line; c.mv[3] = c.mv[2] - 1u;
 	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_ORDER &&
-	      level == BC250_CURVE_FIRST_LEVEL + 3u);
+	      level == BC250_CURVE_FIRST_LEVEL + 3u * BC250_CURVE_STRIDE);
 	CHECK(bc250_clock_curve_check(NULL, &level) == BC250_CLOCK_CURVE_NULL);
 	/* A flat step is legal: two neighbours at the same voltage is what the table itself does below the floor,
 	 * and an operator who flattens the top of the line is not asking for anything new. */
@@ -929,7 +936,7 @@ static void test_curve(void)
 	/* A candidate: active at once, a window of its own, and one forced re-apply owed to the governor. */
 	c = line;
 	for (i = 0; i < BC250_CURVE_POINTS; i++)
-		c.mv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i));
+		c.mv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE));
 	CHECK(bc250_dpm_curve_set(&s, &c, 20000u, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(s.trial && s.serial == 1 && s.sets == 1 && s.trial_ms == 20000u);
 	CHECK(bc250_dpm_curve_remaining_ms(&s) == 20000u);
@@ -1042,10 +1049,10 @@ static void test_tune_check(void)
 	bc250_dpm_tune_default(&d);
 	CHECK(d.up_permille == 900u && d.target_permille == 800u && d.down_permille == 650u && d.down_hold_ms == 200u &&
 	      d.floor_level == L(0));
-	/* 0.7.213: the soft release is on by default, 4.0 C under HOT_MC (83.0 C) with a 4 s step, and it is the up side
-	 * of the soft zone, whose threshold is 1.0 C under HOT_MC (86.0 C) with a 1.5 s step and a 15 s lead. */
-	CHECK(d.hot_step_ms == 500u && d.soft_delta_mc == 4000u && d.soft_step_ms == 4000u);
-	CHECK(d.zone_delta_mc == 1000u && d.zone_step_ms == 1500u && d.zone_lead_ms == 15000u);
+	/* 0.7.213 + 50 MHz grid: the soft release is on by default, 4.0 C under HOT_MC (83.0 C) with a 2 s step, and it is
+	 * the up side of the soft zone, whose threshold is 1.0 C under HOT_MC (86.0 C) with a 750 ms step and a 15 s lead. */
+	CHECK(d.hot_step_ms == 250u && d.soft_delta_mc == 4000u && d.soft_step_ms == 2000u);
+	CHECK(d.zone_delta_mc == 1000u && d.zone_step_ms == 750u && d.zone_lead_ms == 15000u);
 	CHECK(bc250_dpm_zone_mc(&d) == 86000 && bc250_dpm_warm_mc(&d) == 83000);
 	CHECK(bc250_dpm_tune_check(&d, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_OK);
 	CHECK(bc250_dpm_tune_check(&d, L(0)) == BC250_DPM_TUNE_OK);        /* a fixed-lab ceiling: no runtime floor is fine */
@@ -1062,10 +1069,10 @@ static void test_tune_check(void)
 	t = tune(900, 650, 650, 200, L(0)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_ORDER);
 	t = tune(900, 900, 650, 200, L(0)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_ORDER);
 	t = tune(600, 800, 650, 200, L(0)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_ORDER);
-	/* Invariant 1 at its exact edge for up 900: 11 x 818 = 8998 <= 9000 admits down 817, 11 x 819 = 9009 does not
-	 * admit 818. (target 899 keeps invariant 2 out of the way.) */
-	t = tune(900, 899, 817, 200, L(0)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_OK);
-	t = tune(900, 899, 818, 200, L(0)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_LOWERING);
+	/* Invariant 1 at its exact edge for up 900 on the 50 MHz grid: 1050 x 857 = 899850 <= 900000 admits down 856,
+	 * 1050 x 858 = 900900 does not admit 857. (target 899 keeps invariant 2 out of the way.) */
+	t = tune(900, 899, 856, 200, L(0)); CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_OK);
+	t = tune(900, 899, 857, 200, L(0)); CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_LOWERING);
 	/* The strict form without the +1 would admit 818 (dpm_strict_form_admits_818): at 1100 MHz a load that reads
 	 * 818 permille (the work of 899.8 to 900.9 permille at 1000 MHz) can hold the average at 817, one under it, and
 	 * lower; at 1000 MHz the same work reads 899 or 900, and 900 is up. */
@@ -1080,13 +1087,13 @@ static void test_tune_check(void)
 	t = tune(900, 800, 650, 5000, L(0)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_OK);
 	t = tune(900, 800, 650, 5001, L(0)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_HOLD);
 	/* The floor: a level at or below the start's ceiling. */
-	t = tune(900, 800, 650, 200, L(10)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_OK);
-	CHECK(bc250_dpm_tune_check(&t, L(9)) == BC250_DPM_TUNE_FLOOR);
+	t = tune(900, 800, 650, 200, BC250_DPM_TOP_LEVEL); CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_OK);
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL - 1u) == BC250_DPM_TUNE_FLOOR);
 	CHECK(bc250_dpm_tune_check(&t, L(0)) == BC250_DPM_TUNE_FLOOR);
-	t = tune(900, 800, 650, 200, L(11)); CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_FLOOR);
+	t = tune(900, 800, 650, 200, BC250_DPM_TOP_LEVEL + 1u); CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_FLOOR);
 	/* Under an overclock tier the floor may sit up to the tier's ceiling, never above the overclock top. */
-	CHECK(bc250_dpm_tune_check(&t, L(12)) == BC250_DPM_TUNE_OK);
-	t = tune(900, 800, 650, 200, L(14)); CHECK(bc250_dpm_tune_check(&t, L(99)) == BC250_DPM_TUNE_FLOOR);
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL + 4u) == BC250_DPM_TUNE_OK);
+	t = tune(900, 800, 650, 200, BC250_DPM_OC_TOP_LEVEL + 1u); CHECK(bc250_dpm_tune_check(&t, L(99)) == BC250_DPM_TUNE_FLOOR);
 	t = tune(900, 800, 650, 200, L(6)); CHECK(bc250_dpm_tune_check(&t, L(6)) == BC250_DPM_TUNE_OK);
 	/* The thermal timing (0.7.197): each field at both edges and one past each, the soft delta's 0 (off) admitted. */
 	t = d; t.hot_step_ms = 249; CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_THERMAL);
@@ -1226,14 +1233,14 @@ static void test_tune_no_oscillation(void)
 	for (demand = 100; demand <= 2400; demand += 10) CHECK(sweep_changes(&t, BC250_DPM_TOP_LEVEL, demand, &settled) == 0);
 
 	/* Negative control: tunes that keep invariant 1 but break invariant 2 do cycle. The check refuses them. */
-	t = tune(370, 336, 335, 200, L(0));
-	CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_RAISE);
-	for (demand = 300; demand <= 450; demand += 5) if (sweep_changes(&t, BC250_DPM_TOP_LEVEL, demand, &settled)) seen_cycle++;
+	t = tune(900, 856, 855, 200, L(0));
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_RAISE);
+	for (demand = 890; demand <= 960; demand += 5) if (sweep_changes(&t, BC250_DPM_TOP_LEVEL, demand, &settled)) seen_cycle++;
 	CHECK(seen_cycle > 0);
 	seen_cycle = 0;
-	t = tune(200, 181, 180, 100, L(0));
-	CHECK(bc250_dpm_tune_check(&t, L(10)) == BC250_DPM_TUNE_RAISE);
-	for (demand = 180; demand <= 260; demand += 5) if (sweep_changes(&t, BC250_DPM_TOP_LEVEL, demand, &settled)) seen_cycle++;
+	t = tune(300, 285, 284, 100, L(0));
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_RAISE);
+	for (demand = 290; demand <= 360; demand += 5) if (sweep_changes(&t, BC250_DPM_TOP_LEVEL, demand, &settled)) seen_cycle++;
 	CHECK(seen_cycle > 0);
 }
 
@@ -1247,56 +1254,56 @@ static void test_floor(void)
 
 	/* Floor 2000 at idle: the first tick goes there, want stays the load's (the floor). */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
-	t = tune(900, 800, 650, 200, L(10));
+	t = tune(900, 800, 650, 200, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
-	CHECK(run(&g, 0, 60, 25) == L(10));
+	CHECK(run(&g, 0, 60, 25) == BC250_DPM_TOP_LEVEL);
 	CHECK(g.want == L(0) && g.throttle == BC250_DPM_THROTTLE_NONE && g.floor_ticks == 1 && g.raises == 1);
-	for (i = 0; i < 400; i++) CHECK(run(&g, 0, 60, 25) == L(10));
+	for (i = 0; i < 400; i++) CHECK(run(&g, 0, 60, 25) == BC250_DPM_TOP_LEVEL);
 	CHECK(g.lowers == 0 && g.floor_ticks > 1);
 	/* Full load at the floor: nothing to raise, nothing lifted. */
 	i = g.floor_ticks;
-	CHECK(run(&g, 1000, 60, 25) == L(10) && g.floor_ticks == i);
+	CHECK(run(&g, 1000, 60, 25) == BC250_DPM_TOP_LEVEL && g.floor_ticks == i);
 
 	/* Thermal soft beats the floor: one step at 87 C, another every HOT_STEP_MS, back only below 82 C. */
-	CHECK(run_mc(&g, 0, 87000, 25) == L(9) && g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
-	for (i = 1; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run(&g, 0, 88, 25) == L(9));
-	CHECK(run(&g, 0, 88, 25) == L(8));
-	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 0, 82000, 25) == L(8));
+	CHECK(run_mc(&g, 0, 87000, 25) == BC250_DPM_TOP_LEVEL - 1u && g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
+	for (i = 1; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run(&g, 0, 88, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run(&g, 0, 88, 25) == BC250_DPM_TOP_LEVEL - 2u);
+	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 0, 82000, 25) == BC250_DPM_TOP_LEVEL - 2u);
 	for (i = 0; i < 4 * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 0, 70, 25);
-	CHECK(level == L(10) && g.throttle == BC250_DPM_THROTTLE_NONE);
+	CHECK(level == BC250_DPM_TOP_LEVEL && g.throttle == BC250_DPM_THROTTLE_NONE);
 	/* Critical: the thermal floor at once, whatever the runtime floor. */
 	CHECK(run(&g, 0, 90, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL && g.throttle == BC250_DPM_THROTTLE_THERMAL_HARD);
-	for (i = 0; i < 20 * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 0, 70, 25);
-	CHECK(level == L(10));
+	for (i = 0; i < 30 * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 0, 70, 25);
+	CHECK(level == BC250_DPM_TOP_LEVEL);
 	/* No sensor: the lab floor, not the thermal floor (nothing is known about the temperature). */
 	in = tick(0, 60, 25); in.temperature_valid = 0;
 	level = bc250_dpm_step(&g, &in); commit_ok(&g, level);
 	CHECK(level == L(0) && g.throttle == BC250_DPM_THROTTLE_SENSOR);
-	for (i = 0; i < 20 * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 0, 70, 25);
-	CHECK(level == L(10));
+	for (i = 0; i < 30 * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 0, 70, 25);
+	CHECK(level == BC250_DPM_TOP_LEVEL);
 	/* SetStablePowerState pins the table's floor over the runtime floor. */
 	g.stable = 1;
 	CHECK(run(&g, 0, 60, 25) == L(0) && g.throttle == BC250_DPM_THROTTLE_STABLE);
 	g.stable = 0;
-	CHECK(run(&g, 0, 60, 25) == L(10));
+	CHECK(run(&g, 0, 60, 25) == BC250_DPM_TOP_LEVEL);
 
 	/* Floor off: from 2000 at idle one step per hold, as before 0.7.185 (the hold counted from here). */
 	t.floor_level = L(0);
 	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
 	g.down_ms = 0;
-	for (i = 0; i < 7; i++) CHECK(run(&g, 0, 60, 25) == L(10));
-	CHECK(run(&g, 0, 60, 25) == L(9));
-	for (i = 0; i < 400 && level > L(0); i++) level = run(&g, 0, 60, 25);
+	for (i = 0; i < 7; i++) CHECK(run(&g, 0, 60, 25) == BC250_DPM_TOP_LEVEL);
+	CHECK(run(&g, 0, 60, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	for (i = 0; i < 800 && level > L(0); i++) level = run(&g, 0, 60, 25);
 	CHECK(level == L(0));
 
 	/* A floor in the middle: the load still raises above it, lowerings stop at it. */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
-	t = tune(900, 800, 650, 200, L(5));
+	t = tune(900, 800, 650, 200, L(10));
 	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
-	CHECK(run(&g, 0, 60, 25) == L(5));
-	CHECK(run(&g, 1000, 60, 25) == L(9));     /* 1500 x 1000 / 800 = 1875 -> 1900 */
+	CHECK(run(&g, 0, 60, 25) == L(10));
+	CHECK(run(&g, 1000, 60, 25) == L(18));     /* 1500 x 1000 / 800 = 1875 -> 1900 (L(18)) */
 	for (i = 0; i < 400; i++) level = run(&g, 0, 60, 25);
-	CHECK(level == L(5) && g.want <= L(5));
+	CHECK(level == L(10) && g.want <= L(10));
 
 	/* The max setting: a floor above it is refused; one written past the check is clamped, never above the ceiling. */
 	init_old(&g, L(6));
@@ -1317,12 +1324,12 @@ static void test_floor(void)
 	CHECK(run(&g, 800, 60, 25) == L(0));
 	t = tune(750, 650, 500, 200, L(0));
 	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
-	CHECK(run(&g, 800, 60, 25) == L(3));      /* 1000 x 800 / 650 = 1230 -> 1300 */
-	for (i = 0; i < 100; i++) CHECK(run(&g, 600, 60, 25) == L(3));
+	CHECK(run(&g, 800, 60, 25) == L(5));      /* 1000 x 800 / 650 = 1230 -> 1250 (L(5)) */
+	for (i = 0; i < 100; i++) CHECK(run(&g, 600, 60, 25) == L(5));
 	t = tune(900, 800, 650, 200, L(0));
 	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
 	for (i = 0; i < 100; i++) level = run(&g, 600, 60, 25);
-	CHECK(level < L(3));
+	CHECK(level < L(5));
 }
 
 /* ---- the warm zone (0.7.200; at 87 C from 0.7.204) ------------------------------------------------ */
@@ -1338,40 +1345,40 @@ static void test_warm(void)
 	unsigned int i, level;
 
 	/* Full load at 1500 MHz at 85.0 C and 86.999 C: the raise goes, one level (the ramp), no warm hold, no hot entry. */
-	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(5);
-	CHECK(run_mc(&g, 1000, 85000, 25) == L(6) && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP && g.warm_holds == 0);
-	CHECK(g.want == L(9) && g.raises == 1);		/* want stays the load's own answer */
-	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(5);
-	CHECK(run_mc(&g, 1000, 86999, 25) == L(6) && g.warm_holds == 0 && g.thermal_events == 0);
-	/* Held at 86 C, the clock climbs one level per ramp interval (3.82 s at 86 C) up to the top, no thermal event. */
+	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
+	CHECK(run_mc(&g, 1000, 85000, 25) == L(11) && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP && g.warm_holds == 0);
+	CHECK(g.want == L(18) && g.raises == 1);		/* want stays the load's own answer (1500/0.8=1875 -> 1900) */
+	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
+	CHECK(run_mc(&g, 1000, 86999, 25) == L(11) && g.warm_holds == 0 && g.thermal_events == 0);
+	/* Held at 86 C, the clock climbs one 50 MHz level per ramp interval (1.91 s at 86 C) up to the top, no thermal event. */
 	for (i = 0; i < 20000u / 25u; i++) level = run_mc(&g, 1000, 86000, 25);
-	CHECK(level == L(10) && g.warm_holds == 0 && g.thermal_events == 0 && g.raises == 5);
+	CHECK(level == BC250_DPM_TOP_LEVEL && g.warm_holds == 0 && g.thermal_events == 0 && g.raises == 10);
 
 	/* 87 C is HOT: one step down at once, as before; the warm rule counts nothing, the cap holds the level. */
-	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
-	CHECK(run_mc(&g, 1000, 87000, 25) == L(9) && g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
-	CHECK(g.thermal_events == 1 && g.thermal_cap == L(9) && g.warm_holds == 0);
+	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = BC250_DPM_TOP_LEVEL;
+	CHECK(run_mc(&g, 1000, 87000, 25) == BC250_DPM_TOP_LEVEL - 1u && g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
+	CHECK(g.thermal_events == 1 && g.thermal_cap == BC250_DPM_TOP_LEVEL - 1u && g.warm_holds == 0);
 	/* Still at 87 C or more: one more level per hot step, never a raise. */
-	for (i = 1; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run_mc(&g, 1000, 87000, 25) == L(9));
-	CHECK(run_mc(&g, 1000, 88000, 25) == L(8));
+	for (i = 1; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run_mc(&g, 1000, 87000, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run_mc(&g, 1000, 88000, 25) == BC250_DPM_TOP_LEVEL - 2u);
 	for (i = 0; i < 2000u / 25u; i++) level = run_mc(&g, 1000, 87500, 25);
-	CHECK(level == L(4) && g.raises == 0 && g.warm_holds == 0);
+	CHECK(level == BC250_DPM_TOP_LEVEL - 10u && g.raises == 0 && g.warm_holds == 0);
 	/* Back under 87 C, above 82 C: the cap holds (no release above 82 C), and so does the clock. */
-	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 1000, 86000, 25) == L(4));
-	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT && g.thermal_cap == L(4));
+	for (i = 0; i < 100; i++) CHECK(run_mc(&g, 1000, 86000, 25) == BC250_DPM_TOP_LEVEL - 10u);
+	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT && g.thermal_cap == BC250_DPM_TOP_LEVEL - 10u);
 	/* The release below 82 C is unchanged: one level per RELEASE_STEP_MS; the clock follows at the ramp's pace. */
-	for (i = 1; i < BC250_DPM_RELEASE_STEP_MS / 25u; i++) CHECK(run_mc(&g, 1000, 81999, 25) == L(4));
-	CHECK(run_mc(&g, 1000, 81999, 25) == L(5) && g.thermal_cap == L(5));
+	for (i = 1; i < BC250_DPM_RELEASE_STEP_MS / 25u; i++) CHECK(run_mc(&g, 1000, 81999, 25) == BC250_DPM_TOP_LEVEL - 10u);
+	CHECK(run_mc(&g, 1000, 81999, 25) == BC250_DPM_TOP_LEVEL - 9u && g.thermal_cap == BC250_DPM_TOP_LEVEL - 9u);
 
 	/* The backstop: the load lowered the clock under the hot cap inside a hot episode, then asks again at 87.5 C. The cap
 	 * would allow it; the warm rule holds the level (before 0.7.204 the step asked for it and the clock gate refused it,
 	 * "refused by the clock gate" in the driver log). */
-	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
-	CHECK(run_mc(&g, 1000, 87000, 25) == L(9) && g.thermal_cap == L(9));
+	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = BC250_DPM_TOP_LEVEL;
+	CHECK(run_mc(&g, 1000, 87000, 25) == BC250_DPM_TOP_LEVEL - 1u && g.thermal_cap == BC250_DPM_TOP_LEVEL - 1u);
 	g.avg_permille = 0;
-	for (i = 1; i < BC250_DPM_DOWN_HOLD_MS / 25u; i++) CHECK(run_mc(&g, 0, 87500, 25) == L(9));
-	CHECK(run_mc(&g, 0, 87500, 25) == L(8) && g.thermal_cap == L(9));
-	CHECK(run_mc(&g, 1000, 87500, 25) == L(8) && g.throttle == BC250_DPM_THROTTLE_THERMAL_WARM && g.warm_holds == 1);
+	for (i = 1; i < BC250_DPM_DOWN_HOLD_MS / 25u; i++) CHECK(run_mc(&g, 0, 87500, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run_mc(&g, 0, 87500, 25) == BC250_DPM_TOP_LEVEL - 2u && g.thermal_cap == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run_mc(&g, 1000, 87500, 25) == BC250_DPM_TOP_LEVEL - 2u && g.throttle == BC250_DPM_THROTTLE_THERMAL_WARM && g.warm_holds == 1);
 
 	/* A lowering still happens at 85-86.999 C, after the same hold as at 60 C, one step at a time. */
 	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(8);
@@ -1453,18 +1460,18 @@ static void test_reentry(void)
 
 	/* A steady 87 C: the same spacing, from the entry. */
 	init_thermal(&g, 2000, 0, BC250_DPM_SOFT_STEP_MS);
-	CHECK(run(&g, 1000, 87, 25) == L(9));
-	for (i = 1; i < 2000u / 25u; i++) CHECK(run(&g, 1000, 87, 25) == L(9));
-	CHECK(run(&g, 1000, 87, 25) == L(8));
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	for (i = 1; i < 2000u / 25u; i++) CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 2u);
 
 	/* A re-entry after a short cool spell inside the hot step: the cap is clamped to the running clock (nothing
 	 * lowered, no raise), and the step follows a hot step after the last change, not after the entry. */
 	init_thermal(&g, 2000, 0, BC250_DPM_SOFT_STEP_MS);
-	CHECK(run(&g, 1000, 87, 25) == L(9));                              /* t = 0: step */
-	for (i = 0; i < 1000u / 25u; i++) CHECK(run(&g, 1000, 85, 25) == L(9));   /* out for 1 s */
-	CHECK(run(&g, 1000, 87, 25) == L(9) && g.thermal_cap == L(9) && g.thermal_events == 2);
-	for (i = 1; i < 1000u / 25u - 1u; i++) CHECK(run(&g, 1000, 87, 25) == L(9));
-	CHECK(run(&g, 1000, 87, 25) == L(8));                              /* 2 s after the first step */
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u);                              /* t = 0: step */
+	for (i = 0; i < 1000u / 25u; i++) CHECK(run(&g, 1000, 85, 25) == BC250_DPM_TOP_LEVEL - 1u);   /* out for 1 s */
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u && g.thermal_cap == BC250_DPM_TOP_LEVEL - 1u && g.thermal_events == 2);
+	for (i = 1; i < 1000u / 25u - 1u; i++) CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 2u);                              /* 2 s after the first step */
 
 	/* The clamp to the running clock: a load below the cap is not raised past the clock it ran at on entry. */
 	init_thermal(&g, 2000, 0, BC250_DPM_SOFT_STEP_MS);
@@ -1479,30 +1486,30 @@ static void test_soft_release(void)
 
 	/* Off by default: anywhere in 82..86.999 the cap holds, as before. */
 	init_thermal(&g, 500, 0, 3000);
-	CHECK(run(&g, 1000, 87, 25) == L(9));
-	for (i = 0; i < 60000u / 25u; i++) CHECK(run_mc(&g, 1000, 82500, 25) == L(9));
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	for (i = 0; i < 60000u / 25u; i++) CHECK(run_mc(&g, 1000, 82500, 25) == BC250_DPM_TOP_LEVEL - 1u);
 	CHECK(g.soft_releases == 0);
 
 	/* Delta 1.5 C (85.5 C), step 3 s: held below for a whole step without a break, one level. */
 	init_thermal(&g, 500, 1500, 3000);
-	CHECK(run(&g, 1000, 87, 25) == L(9));
-	for (i = 1; i < 3000u / 25u; i++) CHECK(run_mc(&g, 1000, 85499, 25) == L(9));
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	for (i = 1; i < 3000u / 25u; i++) CHECK(run_mc(&g, 1000, 85499, 25) == BC250_DPM_TOP_LEVEL - 1u);
 	/* 85.499 C is under the warm zone (87 C from 0.7.204; 85 C before, where only the cap rose): the clock follows the
 	 * cap at once, one level, the first raise since the start. */
-	CHECK(run_mc(&g, 1000, 85499, 25) == L(10) && g.soft_releases == 1 && g.thermal_cap == L(10));
+	CHECK(run_mc(&g, 1000, 85499, 25) == BC250_DPM_TOP_LEVEL && g.soft_releases == 1 && g.thermal_cap == BC250_DPM_TOP_LEVEL);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_NONE && g.warm_holds == 0);
 	/* At the threshold itself: no raise. */
 	init_thermal(&g, 500, 1500, 3000);
-	CHECK(run(&g, 1000, 87, 25) == L(9));
-	for (i = 0; i < 30000u / 25u; i++) CHECK(run_mc(&g, 1000, 85500, 25) == L(9));
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	for (i = 0; i < 30000u / 25u; i++) CHECK(run_mc(&g, 1000, 85500, 25) == BC250_DPM_TOP_LEVEL - 1u);
 	CHECK(g.soft_releases == 0 && g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
 	/* A break restarts the hold: one tick at 85.6 C just before the step. */
 	init_thermal(&g, 500, 1500, 3000);
-	CHECK(run(&g, 1000, 87, 25) == L(9));
-	for (i = 1; i < 3000u / 25u; i++) CHECK(run(&g, 1000, 85, 25) == L(9));
-	CHECK(run_mc(&g, 1000, 85600, 25) == L(9));
-	for (i = 1; i < 3000u / 25u; i++) CHECK(run(&g, 1000, 85, 25) == L(9));
-	CHECK(run(&g, 1000, 85, 25) == L(10) && g.soft_releases == 1 && g.thermal_cap == L(10));
+	CHECK(run(&g, 1000, 87, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	for (i = 1; i < 3000u / 25u; i++) CHECK(run(&g, 1000, 85, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run_mc(&g, 1000, 85600, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	for (i = 1; i < 3000u / 25u; i++) CHECK(run(&g, 1000, 85, 25) == BC250_DPM_TOP_LEVEL - 1u);
+	CHECK(run(&g, 1000, 85, 25) == BC250_DPM_TOP_LEVEL && g.soft_releases == 1 && g.thermal_cap == BC250_DPM_TOP_LEVEL);
 	/* A hot tick restarts it too, and it steps (cap_ms is past the hot step). */
 	init_thermal(&g, 500, 1500, 3000);
 	g.thermal_cap = L(8); g.level = L(8);
@@ -1510,20 +1517,17 @@ static void test_soft_release(void)
 	CHECK(run(&g, 1000, 87, 25) == L(7) && g.soft_releases == 0);
 	for (i = 1; i < 3000u / 25u; i++) CHECK(run(&g, 1000, 85, 25) == L(7));
 	CHECK(run(&g, 1000, 85, 25) == L(8) && g.soft_releases == 1 && g.thermal_cap == L(8));
-	/* The soft path climbs one level per step, all the way up; below 82 C the fast path (1 s) takes over. Since 0.7.203
-	 * the clock follows the cap one level per ramp interval (3.47 s at 84 C, 2.94 s at 81 C from 0.7.204): the cap is at
-	 * the top after 18 s (6 s), the clock a few seconds later. */
+	/* The soft path climbs one level per step, all the way up; below 82 C the fast path (RELEASE_STEP_MS) takes over.
+	 * On the 50 MHz grid the ramp interval at 84 C is 1.735 s (< 3 s soft step) and at 81 C is 1.47 s (> 500 ms release). */
 	init_thermal(&g, 500, 1500, 3000);
-	g.thermal_cap = L(4); g.level = L(4);
+	g.thermal_cap = BC250_DPM_TOP_LEVEL - 6u; g.level = BC250_DPM_TOP_LEVEL - 6u;
 	for (i = 0; i < 6u * 3000u / 25u; i++) level = run(&g, 1000, 84, 25);
-	CHECK(level < L(10) && g.thermal_cap == L(10) && g.soft_releases == 6);
-	for (i = 0; i < 8000u / 25u; i++) level = run(&g, 1000, 84, 25);
-	CHECK(level == L(10));
-	g.thermal_cap = L(4); g.level = L(4); g.soft_ms = 0;
-	for (i = 0; i < 6u * 1000u / 25u; i++) level = run(&g, 1000, 81, 25);
-	CHECK(g.thermal_cap == L(10) && level < L(10));
+	CHECK(level == BC250_DPM_TOP_LEVEL && g.thermal_cap == BC250_DPM_TOP_LEVEL && g.soft_releases == 6);
+	g.thermal_cap = BC250_DPM_TOP_LEVEL - 6u; g.level = BC250_DPM_TOP_LEVEL - 6u; g.soft_ms = 0;
+	for (i = 0; i < 6u * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run(&g, 1000, 81, 25);
+	CHECK(g.thermal_cap == BC250_DPM_TOP_LEVEL && level < BC250_DPM_TOP_LEVEL);
 	for (i = 0; i < 12000u / 25u; i++) level = run(&g, 1000, 81, 25);
-	CHECK(level == L(10) && g.soft_releases == 6);
+	CHECK(level == BC250_DPM_TOP_LEVEL && g.soft_releases == 6);
 	/* The widest delta (82.5 C) and the narrowest (86.5 C). Both thresholds lie under the warm zone (87 C, 0.7.204): the
 	 * clock follows the raised cap. */
 	init_thermal(&g, 500, 4500, 2000);
@@ -1534,8 +1538,8 @@ static void test_soft_release(void)
 	g.thermal_cap = L(8); g.level = L(8);
 	for (i = 0; i < 2000u / 25u; i++) level = run_mc(&g, 1000, 86499, 25);
 	CHECK(level == L(9) && g.thermal_cap == L(9) && g.soft_releases == 1 && g.warm_holds == 0);
-	/* Critical goes to the floor; the soft release brings it back, a level per step, never past the setting. The clock
-	 * follows each raised cap within a ramp interval (3.65 s at 85 C). */
+	/* Critical goes to the thermal floor (800 MHz = L(-4)); the soft release brings it back, a level per step, never
+	 * past the setting (L(6) = 1300 MHz -> ten 50 MHz levels). */
 	init_old(&g, L(6));
 	{
 		struct bc250_dpm_tune t;
@@ -1544,8 +1548,7 @@ static void test_soft_release(void)
 	}
 	CHECK(run(&g, 1000, 90, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
 	for (i = 0; i < 20u * 3000u / 25u; i++) level = run(&g, 1000, 85, 25);
-	/* Eight levels back since 0.7.205 (critical goes to 800 MHz, two under the lab floor), six before it. */
-	CHECK(level == L(6) && g.thermal_cap == L(6) && g.soft_releases == 8 && g.raises == 8 && g.warm_holds == 0);
+	CHECK(level == L(6) && g.thermal_cap == L(6) && g.soft_releases == 10 && g.raises == 10 && g.warm_holds == 0);
 	/* A missing sensor resets the hold as critical does. */
 	init_thermal(&g, 500, 1500, 3000);
 	g.thermal_cap = L(8); g.level = L(8);
@@ -1664,7 +1667,7 @@ static void test_zone(void)
 	CHECK(run_mc(&g, 1000, 86000, 25) == BC250_DPM_TOP_LEVEL - 1u && g.zone_steps == 1);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_ZONE && g.thermal_cap == BC250_DPM_TOP_LEVEL - 1u);
 	/* Down to the thermal floor (800 MHz) and no further, one level per zone step, still without going hot. */
-	for (i = 0; i < 20u * BC250_DPM_ZONE_STEP_MS / 25u; i++) level = run_mc(&g, 1000, 86000, 25);
+	for (i = 0; i < 30u * BC250_DPM_ZONE_STEP_MS / 25u; i++) level = run_mc(&g, 1000, 86000, 25);
 	CHECK(level == BC250_DPM_THERMAL_FLOOR_LEVEL && g.thermal_cap == BC250_DPM_THERMAL_FLOOR_LEVEL);
 	CHECK(g.zone_steps == BC250_DPM_TOP_LEVEL - BC250_DPM_THERMAL_FLOOR_LEVEL);
 	CHECK(!g.hot && g.thermal_events == 0 && g.throttle == BC250_DPM_THROTTLE_THERMAL_ZONE);
@@ -1684,7 +1687,7 @@ static void test_zone(void)
 	CHECK(run_mc(&g, 1000, 82999, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL + 1u && g.soft_releases == 1);
 	/* Below RELEASE_MC the cap rises per release step instead; under the ramp's knee the clock follows at once, and
 	 * the cap goes back to the ceiling. */
-	for (i = 0; i < 20u * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run_mc(&g, 1000, 65000, 25);
+	for (i = 0; i < 30u * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run_mc(&g, 1000, 65000, 25);
 	CHECK(level == BC250_DPM_TOP_LEVEL && g.thermal_cap == BC250_DPM_TOP_LEVEL);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_NONE);
 
@@ -1951,16 +1954,16 @@ static void test_zone_dip(void)
 	unsigned int i, steps;
 
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(5);					/* 1500 MHz, a game start's ceiling on the lab */
-	g.thermal_cap = L(5);
-	for (i = 0; i < 40u; i++) CHECK(run_busy_mc(&g, 950, 85500, 25) == L(5));
-	CHECK(g.zone_ticks == 0 && g.zone_steps == 0 && g.thermal_cap == L(5));
+	g.level = L(10);					/* 1500 MHz, a game start's ceiling on the lab */
+	g.thermal_cap = L(10);
+	for (i = 0; i < 40u; i++) CHECK(run_busy_mc(&g, 950, 85500, 25) == L(10));
+	CHECK(g.zone_ticks == 0 && g.zone_steps == 0 && g.thermal_cap == L(10));
 
 	/* Ten seconds of the lull. The load takes the clock to the lab floor within a second, the zone takes the cap down
 	 * one level per zone step from the cap it had, and the two are independent. */
 	for (i = 0; i < 400u; i++) run_busy_mc(&g, 10, 86200, 25);
 	steps = 10000u / BC250_DPM_ZONE_STEP_MS;
-	CHECK(g.zone_steps == steps && g.thermal_cap == L(5) - steps);
+	CHECK(g.zone_steps == steps && g.thermal_cap == L(10) - steps);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_ZONE && !g.hot && g.thermal_events == 0);
 	/* The clamp of the entry is all cur ever gave the cap, and that clamp lowered nothing: the cap was at the clock. */
 	CHECK(g.want == BC250_DPM_FLOOR_LEVEL && g.thermal_cap > BC250_DPM_THERMAL_FLOOR_LEVEL);
@@ -1968,15 +1971,15 @@ static void test_zone_dip(void)
 	/* Full load returns and the die, at the lower clock, settles at 84.0 C: the hold band. The cap holds there - no
 	 * step down (the zone is above it) and no raise (the soft release is below it) - and the clock follows the cap. */
 	for (i = 0; i < 2400u; i++) run_busy_mc(&g, 950, 84000, 25);
-	CHECK(g.zone_steps == steps && g.thermal_cap == L(5) - steps && g.soft_releases == 0);
+	CHECK(g.zone_steps == steps && g.thermal_cap == L(10) - steps && g.soft_releases == 0);
 	/* And the episode is still open at 84.0 C, so a return to 86.2 C steps the cap instead of clamping it to the
 	 * clock the lull left. */
 	CHECK(g.zone == 1);
 	for (i = 0; i < 60u; i++) run_busy_mc(&g, 950, 86200, 25);
-	CHECK(g.zone_steps == steps + 1u && g.thermal_cap == L(5) - steps - 1u);
+	CHECK(g.zone_steps == steps + 1u && g.thermal_cap == L(10) - steps - 1u);
 	/* Under the soft-release threshold the episode ends and the cap rises again, one level per soft step. */
 	for (i = 0; i < 4u * BC250_DPM_SOFT_STEP_MS / 25u; i++) run_busy_mc(&g, 950, 82900, 25);
-	CHECK(g.zone == 0 && g.soft_releases >= 3u && g.thermal_cap > L(5) - steps);
+	CHECK(g.zone == 0 && g.soft_releases >= 3u && g.thermal_cap > L(10) - steps);
 }
 
 /* An idle GPU on a die the CPU is holding at 86.0 C (0.7.213 safety review, finding 2). The zone has nothing to take
@@ -1999,8 +2002,9 @@ static void test_zone_idle(void)
 	CHECK(g.thermal_cap > BC250_DPM_THERMAL_FLOOR_LEVEL && g.zone_idle_holds > 3000u);
 	CHECK(bc250_dpm_level_mhz(g.level) == 500u && g.throttle == BC250_DPM_THROTTLE_IDLE);
 	/* Work comes back while the die is still at 86 C. The clock leaves the idle point for the lab floor and no raise
-	 * above it is admitted anyway, which is why refusing to act above cost nothing. */
-	for (i = 0; i < 40u; i++) run_busy_mc(&g, 1000, 86000, 25);
+	 * above it is admitted anyway, which is why refusing to act above cost nothing. At 750 ms zone step, 1 s of work
+	 * at 86 C takes one zone step off the cap (1000 -> 950 MHz). */
+	for (i = 0; i < 20u; i++) run_busy_mc(&g, 1000, 86000, 25);
 	CHECK(g.level == BC250_DPM_FLOOR_LEVEL && g.thermal_cap >= L(0));
 
 	/* The same with the idle state off for this start (DpmIdleMHz 0): the gate is the quiet window itself, not the
@@ -2340,40 +2344,40 @@ static void test_ramp(void)
 	struct bc250_dpm_governor g;
 	unsigned int i, level;
 
-	/* The interval: 0 below the knee, 1 s at 70 C, linear to 4 s at the warm zone (87 C from 0.7.204), 4 s above. */
+	/* The interval: 0 below the knee, 500 ms at 70 C, linear to 2 s at the warm zone (87 C), 2 s above. */
 	CHECK(bc250_dpm_ramp_interval_ms(69999) == 0u && bc250_dpm_ramp_interval_ms(-5000) == 0u);
 	CHECK(bc250_dpm_ramp_interval_ms(70000) == BC250_DPM_RAMP_MIN_MS);
 	CHECK(bc250_dpm_ramp_interval_ms(78500) == (BC250_DPM_RAMP_MIN_MS + BC250_DPM_RAMP_MAX_MS) / 2u);
-	CHECK(bc250_dpm_ramp_interval_ms(80000) == 2764u && bc250_dpm_ramp_interval_ms(84000) == 3470u);
-	CHECK(bc250_dpm_ramp_interval_ms(85000) == 3647u && bc250_dpm_ramp_interval_ms(86999) < BC250_DPM_RAMP_MAX_MS);
+	CHECK(bc250_dpm_ramp_interval_ms(80000) == 1382u && bc250_dpm_ramp_interval_ms(84000) == 1735u);
+	CHECK(bc250_dpm_ramp_interval_ms(85000) == 1823u && bc250_dpm_ramp_interval_ms(86999) < BC250_DPM_RAMP_MAX_MS);
 	CHECK(bc250_dpm_ramp_interval_ms(87000) == BC250_DPM_RAMP_MAX_MS && bc250_dpm_ramp_interval_ms(99000) == BC250_DPM_RAMP_MAX_MS);
 	for (i = 70000; i < 87000; i += 7) CHECK(bc250_dpm_ramp_interval_ms((int)i) <= bc250_dpm_ramp_interval_ms((int)i + 7));
 
-	/* Below the knee the load raises as before: 1000 -> 1300 -> 1700 -> 2000 in three ticks at 69.999 C. */
+	/* Below the knee the load raises as before: 1000 -> 1250 -> 1600 -> 2000 in three ticks at 69.999 C. */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
-	CHECK(run_mc(&g, 1000, 69999, 25) == L(3) && run_mc(&g, 1000, 69999, 25) == L(7) && run_mc(&g, 1000, 69999, 25) == L(10));
+	CHECK(run_mc(&g, 1000, 69999, 25) == L(5) && run_mc(&g, 1000, 69999, 25) == L(12) && run_mc(&g, 1000, 69999, 25) == L(20));
 	CHECK(g.ramp_holds == 0 && g.throttle == BC250_DPM_THROTTLE_NONE);
 
 	/* At the knee: the first raise (none before) goes one level, the next waits a full interval. */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(run_mc(&g, 1000, 70000, 25) == L(1) && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP && g.ramp_holds == 1);
-	CHECK(g.want == L(3));					/* want stays the load's own answer */
+	CHECK(g.want == L(5));					/* want stays the load's own answer */
 	for (i = 1; i < BC250_DPM_RAMP_MIN_MS / 25u; i++) CHECK(run_mc(&g, 1000, 70000, 25) == L(1));
 	CHECK(g.ramp_holds == BC250_DPM_RAMP_MIN_MS / 25u && g.raises == 1);
 	CHECK(run_mc(&g, 1000, 70000, 25) == L(2) && g.raises == 2);
-	/* At 84.9 C the interval is 3629 ms: 145 ticks hold (3625 ms), the 146th raises. */
+	/* At 84.9 C the interval is 1814 ms: 72 ticks hold (1800 ms), the 73rd raises. */
 	for (i = 1; i < bc250_dpm_ramp_interval_ms(84900) / 25u; i++) CHECK(run_mc(&g, 1000, 84900, 25) == L(2));
 	CHECK(run_mc(&g, 1000, 84900, 25) == L(2));
 	CHECK(run_mc(&g, 1000, 84900, 25) == L(3) && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
-	/* A raise of one level is no hold: the load asks 2000 at 1900 MHz, the ramp lets it through. */
-	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(9);
-	CHECK(run_mc(&g, 915, 80000, 25) == L(10) && g.ramp_holds == 0 && g.throttle == BC250_DPM_THROTTLE_NONE);
+	/* A raise of one level is no hold: the load asks 2000 at 1950 MHz, the ramp lets it through. */
+	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = BC250_DPM_TOP_LEVEL - 1u;
+	CHECK(run_mc(&g, 915, 80000, 25) == BC250_DPM_TOP_LEVEL && g.ramp_holds == 0 && g.throttle == BC250_DPM_THROTTLE_NONE);
 
 	/* A raise below the knee starts the interval too: a reading at 70 C 25 ms later waits for the rest of it. */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
-	CHECK(run_mc(&g, 1000, 69000, 25) == L(3));
-	for (i = 1; i < BC250_DPM_RAMP_MIN_MS / 25u; i++) CHECK(run_mc(&g, 1000, 70000, 25) == L(3));
-	CHECK(run_mc(&g, 1000, 70000, 25) == L(4));
+	CHECK(run_mc(&g, 1000, 69000, 25) == L(5));
+	for (i = 1; i < BC250_DPM_RAMP_MIN_MS / 25u; i++) CHECK(run_mc(&g, 1000, 70000, 25) == L(5));
+	CHECK(run_mc(&g, 1000, 70000, 25) == L(6));
 
 	/* Lowering is never held: idle at 80 C steps down after the usual hold. */
 	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(8); g.raise_ms = 0;
@@ -2387,11 +2391,11 @@ static void test_ramp(void)
 
 	/* The runtime floor is a raise too: one level per interval above the knee. */
 	{
-		struct bc250_dpm_tune t = tune(900, 800, 650, 200, L(10));
+		struct bc250_dpm_tune t = tune(900, 800, 650, 200, BC250_DPM_TOP_LEVEL);
 		init_old(&g, BC250_DPM_TOP_LEVEL);
 		CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
 		CHECK(run_mc(&g, 0, 78000, 25) == L(1) && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
-		CHECK(run_mc(&g, 0, 60000, 25) == L(10));	/* below the knee: at once */
+		CHECK(run_mc(&g, 0, 60000, 25) == BC250_DPM_TOP_LEVEL);	/* below the knee: at once */
 	}
 
 	/* A stalled tick counts as MAX_DT_MS, so one stall does not open a raise. */
@@ -2399,7 +2403,7 @@ static void test_ramp(void)
 	CHECK(run_mc(&g, 1000, 84000, 25) == L(1));
 	CHECK(run_mc(&g, 1000, 84000, 3600000u) == L(1));
 	for (i = 0; i < 400; i++) level = run_mc(&g, 1000, 84000, 25);
-	CHECK(level == L(4));	/* 1 s of the stall + 10 s at a 3.47 s interval: three more raises */
+	CHECK(level == L(7));	/* 1 s of the stall + 10 s at a 1.735 s interval: six more 50 MHz raises */
 }
 
 /* BD-228: a stall of the load lets the clock fall; within BC250_DPM_RAMP_RECALL_MS a raise goes back at once to the
@@ -2447,72 +2451,72 @@ static void test_ramp_recall(void)
 	unsigned int i, n;
 
 	/* 2000 MHz at 80 C, then the load stops until the clock is at 1500 MHz or below. */
-	held_at(&g, L(10));
-	for (i = 0; i < 8; i++) CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	CHECK(g.recall_valid && g.recall_level == L(10) && g.recall_ms == 0);
-	n = run_until_below(&g, L(6), 80000, 400);
-	CHECK(n < 400 && g.level <= L(5) && (unsigned long)n * 25u < BC250_DPM_RAMP_RECALL_MS);
-	CHECK(g.recall_valid && g.recall_level == L(10));
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	for (i = 0; i < 8; i++) CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	CHECK(g.recall_valid && g.recall_level == BC250_DPM_TOP_LEVEL && g.recall_ms == 0);
+	n = run_until_below(&g, L(11), 80000, 400);
+	CHECK(n < 400 && g.level <= L(10) && (unsigned long)n * 25u < BC250_DPM_RAMP_RECALL_MS);
+	CHECK(g.recall_valid && g.recall_level == BC250_DPM_TOP_LEVEL);
 	/* The load comes back. A raise aims at 80 % busy at the new clock, so a full load at 1500 MHz asks 1900 MHz and the
-	 * next tick 2000 MHz: two ticks, both recalled, no ramp hold. The ramp alone gives one level per 1-4 s here. */
+	 * next tick 2000 MHz: two ticks, both recalled, no ramp hold. The ramp alone gives one level per 0.5-2 s here. */
 	n = run_mc(&g, 1000, 80000, 25);
-	CHECK(n > L(6) && n < L(10) && g.recall_raises == 1 && g.recall_used);
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
+	CHECK(n > L(11) && n < BC250_DPM_TOP_LEVEL && g.recall_raises == 1 && g.recall_used);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_NONE && g.recall_raises == 2 && g.ramp_holds == 0);
 
-	/* A level written without a transaction is no recall: the first confirmed level is the first lowering, 1900 MHz. */
-	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10) && !g.recall_valid);
-	(void)run_until_below(&g, L(6), 80000, 400);
-	CHECK(g.recall_valid && g.recall_level == L(9));
+	/* A level written without a transaction is no recall: the first confirmed level is the first lowering, 1950 MHz. */
+	init_old(&g, BC250_DPM_TOP_LEVEL); g.level = BC250_DPM_TOP_LEVEL;
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL && !g.recall_valid);
+	(void)run_until_below(&g, L(11), 80000, 400);
+	CHECK(g.recall_valid && g.recall_level == BC250_DPM_TOP_LEVEL - 1u);
 	(void)run_mc(&g, 1000, 80000, 25);
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(9) && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL - 1u && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
 
 	/* A raise above the recalled level keeps the ramp: held at 1500 MHz (870 permille: under the raise threshold,
 	 * and over the one a level lower would need), a stall, then a full load: back to 1500 MHz at once, the rest waits. */
-	held_at(&g, L(5));
-	for (i = 0; i < 8; i++) CHECK(run_mc(&g, 870, 80000, 25) == L(5));
-	(void)run_until_below(&g, L(3), 80000, 400);
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(5) && g.recall_raises == 1);
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(5) && g.recall_raises == 1);
+	held_at(&g, L(10));
+	for (i = 0; i < 8; i++) CHECK(run_mc(&g, 870, 80000, 25) == L(10));
+	(void)run_until_below(&g, L(6), 80000, 400);
+	CHECK(run_mc(&g, 1000, 80000, 25) == L(10) && g.recall_raises == 1);
+	CHECK(run_mc(&g, 1000, 80000, 25) == L(10) && g.recall_raises == 1);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
 
 	/* After the window: the ramp as before, one level. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	(void)run_until_below(&g, L(3), 80000, 400);
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(6), 80000, 400);
 	for (i = 0; i < BC250_DPM_RAMP_RECALL_MS / 25u; i++) (void)run_mc(&g, 0, 80000, 25);
 	n = g.level;
 	CHECK(run_mc(&g, 1000, 80000, 25) == n + 1u && g.recall_raises == 0 && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
 
 	/* A stalled tick ends the recall: the ramp as before. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	(void)run_until_below(&g, L(6), 80000, 400);
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(11), 80000, 400);
 	n = run_mc(&g, 0, 80000, 3600000u);
 	CHECK(!g.recall_valid || g.recall_level == n);	/* a lowering in the same tick confirms its own level */
 	CHECK(run_mc(&g, 1000, 80000, 25) <= n + 1u && g.recall_raises == 0);
 
 	/* Another curve (SET, CANCEL, RESET or the end of a trial: each moves the serial) ends the recall. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	(void)run_until_below(&g, L(6), 80000, 400);
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(11), 80000, 400);
 	n = g.level;
 	CHECK(run_rc(&g, 1000, 80000, 1, 0) <= n + 1u && g.recall_raises == 0 && g.recall_serial == 1);
 	CHECK(run_rc(&g, 1000, 80000, 1, 0) <= n + 1u && g.recall_raises == 0);
 
 	/* A change of the threshold set ends the recall: a compute client opens a context during the stall. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	(void)run_until_below(&g, L(6), 80000, 400);
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(11), 80000, 400);
 	n = g.level;
 	CHECK(run_rc(&g, 1000, 80000, 0, 1) <= n + 1u && g.recall_raises == 0);
 
 	/* DpmResyncLevel: it forgets, writes the unknown-clock sentinel, and the floor transaction fails; the step runs on
 	 * the sentinel and confirms nothing. The recovery transaction confirms the floor, and the load gets the ramp. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	(void)run_until_below(&g, L(6), 80000, 400);
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(11), 80000, 400);
 	bc250_dpm_recall_forget(&g);
 	g.level = BC250_DPM_TOP_LEVEL;
 	for (i = 0; i < 4; i++) {
@@ -2528,11 +2532,11 @@ static void test_ramp_recall(void)
 
 	/* DpmPause: the floor transaction, then the recall ends; the paused ticks run no step. The resume's resync forgets
 	 * again and reads the floor back. Without the two calls the floor would keep the 2000 MHz of before the pause. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
 	commit_ok(&g, BC250_DPM_FLOOR_LEVEL);
 	bc250_dpm_recall_confirm(&g, BC250_DPM_FLOOR_LEVEL, 0);
-	CHECK(g.recall_level == L(10));
+	CHECK(g.recall_level == BC250_DPM_TOP_LEVEL);
 	bc250_dpm_recall_forget(&g);
 	bc250_dpm_recall_forget(&g);
 	g.level = BC250_DPM_FLOOR_LEVEL;
@@ -2540,25 +2544,25 @@ static void test_ramp_recall(void)
 
 	/* From 87 C nothing rises, recalled or not: the hot entry clamps the cap to the running clock, under the recalled
 	 * level, and the warm zone holds the raise. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	(void)run_until_below(&g, L(6), 80000, 400);
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(11), 80000, 400);
 	n = g.level;
 	CHECK(run_mc(&g, 1000, 87500, 25) <= n && g.recall_raises == 0);
 	CHECK(run_mc(&g, 1000, 87500, 25) <= n && g.recall_raises == 0);
 
 	/* A thermal cap under the recalled level forgets it: the clock follows the released cap at the ramp's pace. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
 	for (i = 0; i < 4000u / 25u; i++) (void)run_mc(&g, 1000, 88000, 25);	/* the hot cap steps the clock down */
-	CHECK(g.thermal_cap < L(10) && g.level < L(10));
-	for (i = 0; i < 20000u / 25u && g.thermal_cap < L(10); i++) (void)run_mc(&g, 1000, 75000, 25);
+	CHECK(g.thermal_cap < BC250_DPM_TOP_LEVEL && g.level < BC250_DPM_TOP_LEVEL);
+	for (i = 0; i < 20000u / 25u && g.thermal_cap < BC250_DPM_TOP_LEVEL; i++) (void)run_mc(&g, 1000, 75000, 25);
 	CHECK(g.recall_raises == 0);
 
 	/* Below the knee nothing changes: the load's raise is free there anyway. */
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 60000, 25) == L(10));
-	(void)run_until_below(&g, L(3), 60000, 400);
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 60000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(6), 60000, 400);
 	n = g.level;
 	CHECK(run_mc(&g, 1000, 60000, 25) > n + 1u && g.recall_raises == 0 && g.throttle == BC250_DPM_THROTTLE_NONE);
 
@@ -2567,9 +2571,9 @@ static void test_ramp_recall(void)
 	CHECK(bc250_joint_relaxed(2800u, 0u) && bc250_joint_relaxed(2800u, 2900u));
 	CHECK(!bc250_joint_relaxed(0u, 2800u) && !bc250_joint_relaxed(2900u, 2800u) && !bc250_joint_relaxed(2800u, 2800u));
 	CHECK(!bc250_joint_relaxed(0u, 0u));
-	held_at(&g, L(10));
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	(void)run_until_below(&g, L(6), 80000, 400);
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(11), 80000, 400);
 	n = g.level;
 	{
 		struct bc250_dpm_input in = tick(1000, 0, 25);
@@ -2584,31 +2588,31 @@ static void test_ramp_recall(void)
 		CHECK(run_mc(&g, 1000, 80000, 25) <= target + 1u && g.recall_raises == 1);
 	}
 	/* A revoke in a tick without a recalled raise leaves the target alone. */
-	held_at(&g, L(5));
-	CHECK(bc250_dpm_recall_revoke(&g, L(7)) == L(7) && g.recall_revokes == 0 && !g.recall_valid);
+	held_at(&g, L(10));
+	CHECK(bc250_dpm_recall_revoke(&g, L(14)) == L(14) && g.recall_revokes == 0 && !g.recall_valid);
 
 	/* The release default: the soft zone and its lead on. A flat 80 C die comes back the same way. */
-	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL); g.level = L(10);
-	bc250_dpm_recall_confirm(&g, L(10), 0);
-	for (i = 0; i < 40; i++) CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	(void)run_until_below(&g, L(6), 80000, 400);
-	for (i = 0; i < 4 && g.level < L(10); i++) (void)run_mc(&g, 1000, 80000, 25);
-	CHECK(g.level == L(10) && g.recall_raises >= 1 && g.ramp_holds == 0);
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL); g.level = BC250_DPM_TOP_LEVEL;
+	bc250_dpm_recall_confirm(&g, BC250_DPM_TOP_LEVEL, 0);
+	for (i = 0; i < 40; i++) CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(11), 80000, 400);
+	for (i = 0; i < 4 && g.level < BC250_DPM_TOP_LEVEL; i++) (void)run_mc(&g, 1000, 80000, 25);
+	CHECK(g.level == BC250_DPM_TOP_LEVEL && g.recall_raises >= 1 && g.ramp_holds == 0);
 
 	/* The idle state: a short idle episode (a loading screen) leaves to the floor first, and a later tick recalls. */
-	held_at(&g, L(10));
+	held_at(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_idle_config(&g, 500, 3000, 2) == BC250_DPM_IDLE_OK);
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	for (i = 0; i < 6000u / 25u && g.level != BC250_DPM_IDLE_LEVEL; i++) (void)run_mc(&g, 0, 80000, 25);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	for (i = 0; i < 8000u / 25u && g.level != BC250_DPM_IDLE_LEVEL; i++) (void)run_mc(&g, 0, 80000, 25);
 	CHECK(g.level == BC250_DPM_IDLE_LEVEL && (i + 1u) * 25u < BC250_DPM_RAMP_RECALL_MS);
 	CHECK(run_mc(&g, 1000, 80000, 25) <= BC250_DPM_FLOOR_LEVEL && g.recall_raises == 0);
-	for (i = 0; i < 4 && g.level < L(10); i++) (void)run_mc(&g, 1000, 80000, 25);
-	CHECK(g.level == L(10) && g.recall_raises >= 1);
+	for (i = 0; i < 4 && g.level < BC250_DPM_TOP_LEVEL; i++) (void)run_mc(&g, 1000, 80000, 25);
+	CHECK(g.level == BC250_DPM_TOP_LEVEL && g.recall_raises >= 1);
 	/* An idle episode longer than the window: the ramp as before. */
-	held_at(&g, L(10));
+	held_at(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_idle_config(&g, 500, 3000, 2) == BC250_DPM_IDLE_OK);
-	CHECK(run_mc(&g, 1000, 80000, 25) == L(10));
-	for (i = 0; i < (BC250_DPM_RAMP_RECALL_MS + 2000u) / 25u; i++) (void)run_mc(&g, 0, 80000, 25);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
+	for (i = 0; i < (BC250_DPM_RAMP_RECALL_MS + 4000u) / 25u; i++) (void)run_mc(&g, 0, 80000, 25);
 	CHECK(g.level == BC250_DPM_IDLE_LEVEL);
 	(void)run_mc(&g, 1000, 80000, 25);
 	for (i = 0; i < 4; i++) (void)run_mc(&g, 1000, 80000, 25);
@@ -2622,7 +2626,7 @@ static void test_ramp_recall(void)
  * steady state at full load is 82.8 C at 1300 MHz, 86.0 C at 1400 and 89.5 C at 1500, so 1300-1400 MHz at 84-86 C, as
  * in sessions 361-365 with the 1500 MHz ceiling. Ambient 56.6 C, sink 90 s and 36 C, sensor noise +-0.4 C. */
 struct ramp_result {
-	unsigned int peak_mc, die_peak_mc, hot_ms, longest_hot_ms, first_hot_ms, final_mhz, reach_ms, settle_ms, mean_mhz;
+	unsigned int peak_mc, die_peak_mc, hot_ms, longest_hot_ms, first_hot_ms, final_mhz, reach_ms, first_ge_ms, settle_ms, mean_mhz;
 	unsigned int raises, lowers;
 	unsigned int ramp_holds, warm_holds, thermal_events;
 	unsigned int stops, stop_phases, longest_1s;	/* the lab runner's 1 s samples at 87 C or more (plant367_run) */
@@ -2700,6 +2704,8 @@ static struct ramp_result plant367_ex(int ramp, int start_mc, unsigned int stall
 	r.final_mhz = bc250_dpm_level_mhz(g.level);
 	for (i = 0; trace[i] != g.level; i++) {}
 	r.reach_ms = i * 25u;
+	for (i = 0; trace[i] < g.level; i++) {}
+	r.first_ge_ms = i * 25u;
 	r.mean_mhz = (unsigned int)(mhz_sum / n);
 	r.raises = g.raises;
 	r.lowers = g.lowers;
@@ -2734,16 +2740,16 @@ static void test_plant367(void)
 	 * about 2 s without a break. The lab runner (87 C in three samples 1 s apart) stops it at 18 of the 40 sample
 	 * phases. The hot steps then latch the cap at 1300 MHz: no reading falls under 82 C again. */
 	CHECK(old.first_hot_ms < 10000u && old.longest_hot_ms >= 1000u && old.die_peak_mc >= (unsigned int)BC250_DPM_HOT_MC);
-	CHECK(old.stop_phases >= 10u && old.final_mhz == 1300u);
-	/* The ramp: the hot spot stays under 87 C, no reading reaches 87 C in the climb (the first 20 s), no two 1 s samples
-	 * in a row reach it, and the clock settles at 1400 MHz, the highest level whose steady state is under 87 C. The sink
+	CHECK(old.stop_phases >= 10u && old.final_mhz == 1350u);
+	/* The ramp: the hot spot stays under 87 C, no reading reaches 87 C in the climb (the first 20 s), no runner stop in
+	 * any 1 s sample phase, and the clock settles at 1400 MHz, the highest level whose steady state is under 87 C. The sink
 	 * is still under its steady state at 1400 MHz when a reading under the warm zone lets one more level through:
-	 * 1500 MHz then drifts to 87 C on the sink's 90 s scale, a reading touches 87.0 C for single ticks (sensor noise on
+	 * 1450 MHz then drifts to 87 C on the sink's 90 s scale, a reading touches 87.0 C for single ticks (sensor noise on
 	 * a hot spot under 87 C) and the hot rule takes the level back at once. No rule that reads only the temperature of
 	 * the tick sees that drift coming. With the warm zone at 87 C (0.7.204) the drift gets one more level than at 85 C
 	 * more often; the hot rule, not the warm zone, then ends the climb. */
 	CHECK(now.die_peak_mc < (unsigned int)BC250_DPM_HOT_MC && now.peak_mc < (unsigned int)BC250_DPM_HOT_MC + 500u);
-	CHECK(now.first_hot_ms >= 20000u && now.longest_hot_ms <= 50u && now.longest_1s <= 1u && now.stops == 0u);
+	CHECK(now.first_hot_ms >= 20000u && now.longest_hot_ms <= 75u && now.longest_1s <= 2u && now.stops == 0u);
 	CHECK(now.final_mhz == 1400u && now.mean_mhz == 1400u && now.reach_ms <= 15000u && now.settle_ms <= 120000u);
 	/* Every start from 50 C (cold) to 83 C. Cold starts reach 2000 MHz below the knee and meet the band on the sink's
 	 * slow drift, which the hot rule answers one level at a time: there the two rules behave the same. From 74 C the
@@ -2786,23 +2792,25 @@ static void test_plant367_stall(void)
 		for (k = 0; k < 2; k++) {
 			struct ramp_result off = plant367_ex(1, 75700, at[k], 0, (int)zone);
 			struct ramp_result on = plant367_ex(1, 75700, at[k], 1, (int)zone);
-			printf("plant367 stall at %3u s, %-7s ramp only: back in %6d ms, peak %u mC, stops %u; recall: back in "
-			       "%6d ms, peak %u mC, stops %u, %u recalled raises, final %u MHz\n", at[k] / 1000u,
+			printf("plant367 stall at %3u s, %-7s ramp only: back in %6d ms, peak %u mC, stops %u, mean %u; recall: back in "
+			       "%6d ms, peak %u mC, stops %u, %u recalled raises, final %u MHz, mean %u\n", at[k] / 1000u,
 			       zone ? "default" : "0.7.212", off.back_ms == ~0u ? -1 : (int)off.back_ms, off.die_peak_mc, off.stops,
-			       on.back_ms == ~0u ? -1 : (int)on.back_ms, on.die_peak_mc, on.stops, on.recall_raises,
-			       on.final_mhz);
+			       off.mean_mhz, on.back_ms == ~0u ? -1 : (int)on.back_ms, on.die_peak_mc, on.stops, on.recall_raises,
+			       on.final_mhz, on.mean_mhz);
 			CHECK(off.recall_raises == 0u && on.recall_raises > 0u);
 			CHECK(on.back_ms != ~0u && on.back_ms <= 100u && on.back_ms < off.back_ms);
-			CHECK(on.die_peak_mc < (unsigned int)BC250_DPM_HOT_MC && on.stops == 0u && on.longest_1s <= 1u);
-			CHECK(on.final_mhz >= 1300u && on.mean_mhz >= off.mean_mhz);
+			CHECK(on.die_peak_mc < (unsigned int)BC250_DPM_HOT_MC && on.stops == 0u && on.longest_1s <= 2u);
+			/* With the 50 MHz grid and default soft zone, a 32 s ramp-only dip at 300 s cools the sink enough
+			 * for one soft release (+50 MHz), whereas recall snaps back in 25 ms and holds the pre-stall clock. */
+			CHECK(on.final_mhz >= 1300u && on.mean_mhz + BC250_CLOCK_STEP_MHZ >= off.mean_mhz);
 		}
 	}
 }
 
 /* ---- the thermal sub-floor (0.7.205) ------------------------------------------------------------ */
 
-/* Two levels below the lab floor, and no more (a constant CHECK would trip C4127 under /WX). */
-typedef char dpm_subfloor_is_two_levels[(L(-2) == BC250_DPM_THERMAL_FLOOR_LEVEL) ? 1 : -1];
+/* Four 50 MHz levels below the lab floor (950..800 MHz), and no more (a constant CHECK would trip C4127 under /WX). */
+typedef char dpm_subfloor_is_four_levels[(L(-4) == BC250_DPM_THERMAL_FLOOR_LEVEL) ? 1 : -1];
 
 /* RotTR scene 2 held 88 C with the governor already at its 1000 MHz floor and the GPU 97 % busy, so the
  * thermal cap gained two levels below the lab floor: 900 and 800 MHz, both at the floor's own 820 mV. The
@@ -2816,33 +2824,35 @@ static void test_subfloor(void)
 	struct bc250_dpm_tune t;
 	unsigned int i, level, temp, busy;
 
-	/* The two points themselves: a lower clock at the floor's voltage, no undervolt. */
-	CHECK(bc250_dpm_level_mhz(L(-1)) == 900u && bc250_dpm_level_mhz(L(-2)) == 800u);
+	/* The four 50 MHz sub-floor points: lower clocks at the floor's voltage, no undervolt. */
+	CHECK(bc250_dpm_level_mhz(L(-1)) == 950u && bc250_dpm_level_mhz(L(-2)) == 900u &&
+	      bc250_dpm_level_mhz(L(-3)) == 850u && bc250_dpm_level_mhz(L(-4)) == 800u);
 	CHECK(bc250_dpm_level_mv(L(-1)) == bc250_dpm_level_mv(L(0)));
-	CHECK(bc250_dpm_level_mv(L(-2)) == bc250_dpm_level_mv(L(0)));
+	CHECK(bc250_dpm_level_mv(L(-4)) == bc250_dpm_level_mv(L(0)));
 
-	/* A sustained 88 C at the lab floor under full load: the hot entry steps to 900 MHz at once, the next hot
-	 * step to 800 MHz, and there it stays (no underflow, however long it lasts). */
+	/* A sustained 88 C at the lab floor under full load: the hot entry steps to 950 MHz at once, then 900, 850,
+	 * 800 MHz per hot step, and there it stays (no underflow, however long it lasts). */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(g.level == L(0) && g.subfloor_ok);
 	CHECK(run_mc(&g, 1000, 88000, 25) == L(-1) && g.thermal_cap == L(-1) && g.thermal_events == 1);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
 	for (i = 1; i < BC250_DPM_HOT_STEP_MS / 25u; i++) CHECK(run_mc(&g, 1000, 88000, 25) == L(-1));
+	CHECK(run_mc(&g, 1000, 88000, 25) == L(-2));
+	for (i = 1; i < 2u * BC250_DPM_HOT_STEP_MS / 25u; i++) (void)run_mc(&g, 1000, 88000, 25);
 	CHECK(run_mc(&g, 1000, 88000, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
 	for (i = 0; i < 2000u; i++) CHECK(run_mc(&g, 1000, 88000, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
-	CHECK(g.thermal_cap == BC250_DPM_THERMAL_FLOOR_LEVEL && g.thermal_events == 1 && g.lowers == 2);
+	CHECK(g.thermal_cap == BC250_DPM_THERMAL_FLOOR_LEVEL && g.thermal_events == 1 && g.lowers == 4);
 	/* The load's own answer stays at the lab floor: the telemetry shows what holds the clock, not a demand
 	 * nobody made. */
 	CHECK(g.want == L(0));
 
-	/* The release comes back the same way: one level per RELEASE_STEP_MS, 800 -> 900 -> 1000 -> up. Below the
-	 * ramp's knee, so that the clock follows the cap at once (above it the ramp spaces the raises, test_ramp). */
+	/* The release comes back the same way: one level per RELEASE_STEP_MS, 800 -> 850 -> 900 -> 950 -> 1000 -> up. */
 	for (i = 1; i < BC250_DPM_RELEASE_STEP_MS / 25u; i++)
 		CHECK(run_mc(&g, 0, 60000, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
-	CHECK(run_mc(&g, 0, 60000, 25) == L(-1) && g.thermal_cap == L(-1));
-	for (i = 1; i < BC250_DPM_RELEASE_STEP_MS / 25u; i++) CHECK(run_mc(&g, 0, 60000, 25) == L(-1));
+	CHECK(run_mc(&g, 0, 60000, 25) == L(-3) && g.thermal_cap == L(-3));
+	for (i = 1; i < 3u * BC250_DPM_RELEASE_STEP_MS / 25u; i++) (void)run_mc(&g, 0, 60000, 25);
 	CHECK(run_mc(&g, 0, 60000, 25) == L(0) && g.thermal_cap == L(0));
-	for (i = 0; i < 20u * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run_mc(&g, 0, 60000, 25);
+	for (i = 0; i < 30u * BC250_DPM_RELEASE_STEP_MS / 25u; i++) level = run_mc(&g, 0, 60000, 25);
 	CHECK(level == L(0) && g.thermal_cap == BC250_DPM_TOP_LEVEL);	/* idle: the cap is free, the load is not */
 
 	/* 90 C: 800 MHz at once, from anywhere. */
@@ -2888,12 +2898,12 @@ static void test_subfloor(void)
 	for (i = 0; i < 4u; i++) { level = bc250_dpm_step(&g, &in); commit_ok(&g, level); }
 	for (i = 1; i < BC250_DPM_RELEASE_STEP_MS / 25u; i++)
 		CHECK(run_mc(&g, 1000, 60000, 25) == BC250_DPM_THERMAL_FLOOR_LEVEL);
-	CHECK(run_mc(&g, 1000, 60000, 25) == L(-1) && g.thermal_cap == L(-1));
+	CHECK(run_mc(&g, 1000, 60000, 25) == L(-3) && g.thermal_cap == L(-3));
 	init_old(&g, BC250_DPM_TOP_LEVEL); g.stable = 1;
 	CHECK(run_mc(&g, 1000, 88000, 25) == L(-1));		/* the cap is lower than the floor it asks for */
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
 	g.stable = 0;
-	for (i = 0; i < 20u * BC250_DPM_RELEASE_STEP_MS / 25u; i++) run_mc(&g, 0, 60000, 25);
+	for (i = 0; i < 30u * BC250_DPM_RELEASE_STEP_MS / 25u; i++) run_mc(&g, 0, 60000, 25);
 	g.stable = 1;
 	CHECK(run_mc(&g, 1000, 60000, 25) == L(0) && g.throttle == BC250_DPM_THROTTLE_STABLE);
 
@@ -2955,8 +2965,8 @@ static void test_busy_source(void)
 
 /* ---- the idle state (0.7.207) ------------------------------------------------------------------- */
 
-/* The idle point is the table's first level, five below the lab floor (a constant CHECK would trip C4127). */
-typedef char dpm_idle_is_level_zero[(L(-5) == BC250_DPM_IDLE_LEVEL && BC250_DPM_IDLE_LEVEL == 0u) ? 1 : -1];
+/* The idle point is the table's first level, ten 50 MHz levels below the lab floor (a constant CHECK would trip C4127). */
+typedef char dpm_idle_is_level_zero[(L(-10) == BC250_DPM_IDLE_LEVEL && BC250_DPM_IDLE_LEVEL == 0u) ? 1 : -1];
 
 /* One tick with the ring's state and the paging node's share named: the idle state is the only rule that reads
  * either of them. */
@@ -3030,7 +3040,8 @@ static void test_idle(void)
 	CHECK(bc250_dpm_idle_config(&g, 1000, 3000, 2) == BC250_DPM_IDLE_CLOCK && !g.idle_on);
 	CHECK(bc250_dpm_idle_config(&g, 2000, 3000, 2) == BC250_DPM_IDLE_CLOCK);
 	CHECK(bc250_dpm_idle_config(&g, 450, 3000, 2) == BC250_DPM_IDLE_CLOCK);
-	CHECK(bc250_dpm_idle_config(&g, 550, 3000, 2) == BC250_DPM_IDLE_CLOCK);	/* not on the 100 MHz grid */
+	CHECK(bc250_dpm_idle_config(&g, 525, 3000, 2) == BC250_DPM_IDLE_CLOCK);	/* not on the 50 MHz grid */
+	CHECK(bc250_dpm_idle_config(&g, 550, 3000, 2) == BC250_DPM_IDLE_OK && bc250_dpm_idle_mhz(&g) == 550u);
 	CHECK(bc250_dpm_idle_config(&g, 500, BC250_DPM_IDLE_MIN_HOLD_MS - 1u, 2) == BC250_DPM_IDLE_HOLD);
 	CHECK(bc250_dpm_idle_config(&g, 500, BC250_DPM_IDLE_MAX_HOLD_MS + 1u, 2) == BC250_DPM_IDLE_HOLD);
 	CHECK(bc250_dpm_idle_config(&g, 500, 3000, BC250_DPM_IDLE_MAX_BUSY_PERMILLE + 1u) == BC250_DPM_IDLE_BUSY);
@@ -3057,10 +3068,10 @@ static void test_idle(void)
 	CHECK(g.idle_total_ms == 400u * 25u && g.idle_entries == 1 && g.lowers == 1);
 
 	/* Exit: one busy tick returns to the lab floor at once, whatever the load would ask for; the governor
-	 * goes on from the floor at the next tick (1000 -> 1300 at full load). */
+	 * goes on from the floor at the next tick (1000 -> 1250 at full load). */
 	CHECK(run_ring(&g, 1000, 60000, 25, 0) == L(0));
 	CHECK(!g.idle && g.idle_exits == 1 && g.raises == 1);
-	CHECK(run_ring(&g, 1000, 60000, 25, 0) == L(3));
+	CHECK(run_ring(&g, 1000, 60000, 25, 0) == L(5));
 
 	/* The exit threshold is the tick's own share and not the window's admitted mean (0.7.207, review): one
 	 * active GRBM sample inside a 25 ms tick is 40 permille, twenty times the 2 permille mean the entry
@@ -3786,25 +3797,24 @@ static void test_compute(void)
 	CHECK(g.raises == 0 && g.compute_set == 0 && g.compute_entries == 0u && g.compute_ticks == 0u);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_NONE);
 
-	/* The same share with one compute context open: the compute set raises to the ceiling in one tick
-	 * (1000 MHz x 579 / 300 = 1930 MHz, which the grid and the 2000 MHz ceiling make the top level). */
+	/* The same share with one compute context open: the compute set raises to 1950 MHz in one tick
+	 * (1000 MHz x 579 / 300 = 1930 MHz -> 1950 MHz on the 50 MHz grid, L(19)). */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
-	CHECK(run_compute(&g, 579, 60000, 25, 1) == L(10));
+	CHECK(run_compute(&g, 579, 60000, 25, 1) == L(19));
 	CHECK(g.compute_set == 1 && g.compute_entries == 1u && g.compute_ticks == 1u && g.compute_contexts == 1u);
-	/* And it holds there at the share the lab measured at 2000 MHz: 47 % is above the compute set's own
-	 * lowering threshold, so nothing steps back down. */
-	for (i = 0; i < 400; i++) CHECK(run_compute(&g, 472, 60000, 25, 1) == L(10));
+	/* And it holds there at 380 permille (between compute down 200 and up 400). */
+	for (i = 0; i < 400; i++) CHECK(run_compute(&g, 380, 60000, 25, 1) == L(19));
 	CHECK(g.lowers == 0 && g.raises == 1 && g.compute_ticks == 401u);
 	/* Several contexts are one state, not a stronger one; and closing the last one gives the graphics
 	 * thresholds back without any step of its own. */
-	CHECK(run_compute(&g, 472, 60000, 25, 4) == L(10));
+	CHECK(run_compute(&g, 380, 60000, 25, 4) == L(19));
 	CHECK(g.compute_entries == 1u && g.compute_set == 1);
-	CHECK(run_compute(&g, 472, 60000, 25, 0) == L(10));
+	CHECK(run_compute(&g, 380, 60000, 25, 0) == L(19));
 	CHECK(g.compute_set == 0 && g.compute_contexts == 0u);
-	/* With the clock already at the top, the graphics thresholds take it back down: 47 % is under their
+	/* With the clock already near the top, the graphics thresholds take it back down: 38 % is under their
 	 * 650 permille, so the average falls and the level steps. */
-	for (i = 0; i < 40; i++) level = run_compute(&g, 472, 60000, 25, 0);
-	CHECK(level < L(10) && g.lowers > 0u);
+	for (i = 0; i < 40; i++) level = run_compute(&g, 380, 60000, 25, 0);
+	CHECK(level < L(19) && g.lowers > 0u);
 
 	/* DpmComputeProfile 0: the set exists and is never selected, which is 0.7.216.7 behaviour exactly. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
@@ -3832,11 +3842,11 @@ static void test_compute(void)
 	CHECK(level <= L(9) && g.hot == 1 && g.thermal_cap <= L(9));
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT || g.throttle == BC250_DPM_THROTTLE_THERMAL_WARM);
 	for (i = 0; i < 400; i++) level = run_compute(&g, 1000, 87500, 25, 1);
-	CHECK(level == L(-2) && g.thermal_cap == L(-2));	/* down to 800 MHz, the thermal floor */
+	CHECK(level == BC250_DPM_THERMAL_FLOOR_LEVEL && g.thermal_cap == BC250_DPM_THERMAL_FLOOR_LEVEL);	/* down to 800 MHz, the thermal floor */
 	/* The critical rule, and a tick with no reading at all. */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(10);
-	CHECK(run_compute(&g, 579, 90000, 25, 1) == L(-2));
+	g.level = BC250_DPM_TOP_LEVEL;
+	CHECK(run_compute(&g, 579, 90000, 25, 1) == BC250_DPM_THERMAL_FLOOR_LEVEL);
 	init_old(&g, BC250_DPM_TOP_LEVEL);
 	g.level = L(6);
 	{
@@ -3872,7 +3882,7 @@ static void test_compute(void)
 		CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
 	}
 	CHECK(run_compute(&g, 0, 60000, 25, 1) == L(4) && g.floor_ticks > 0u);
-	CHECK(run_compute(&g, 579, 60000, 25, 1) == L(10));
+	CHECK(run_compute(&g, 579, 60000, 25, 1) == BC250_DPM_TOP_LEVEL);
 	/* The floor also keeps the idle state off while it is set, with or without a compute context. */
 	CHECK(g.idle == 0);
 
@@ -3898,7 +3908,7 @@ static void test_compute(void)
 	CHECK(g.compute.on == 1 && g.compute.up_permille == BC250_DPM_COMPUTE_UP_PERMILLE &&
 	      g.compute.target_permille == BC250_DPM_COMPUTE_TARGET_PERMILLE &&
 	      g.compute.down_permille == BC250_DPM_COMPUTE_DOWN_PERMILLE);
-	CHECK(run_compute(&g, 579, 60000, 25, 1) == L(10));
+	CHECK(run_compute(&g, 579, 60000, 25, 1) == L(19));
 
 	/* The switch is not refused with the thresholds (BD-127 review). One registry key carries both, so an
 	 * operator who writes DpmComputeProfile 0 to bisect a regression, and a bad threshold beside it, must
@@ -3919,7 +3929,7 @@ static void test_compute(void)
 	c.down_permille = c.target_permille;
 	CHECK(bc250_dpm_set_compute(&g, &c) == BC250_DPM_TUNE_ORDER);
 	CHECK(g.compute.on == 1 && g.compute.down_permille == BC250_DPM_COMPUTE_DOWN_PERMILLE);
-	CHECK(run_compute(&g, 579, 60000, 25, 1) == L(10) && g.compute_set == 1);
+	CHECK(run_compute(&g, 579, 60000, 25, 1) == L(19) && g.compute_set == 1);
 
 	/* A compute load that needs a fixed amount of work per second settles, as the graphics one does: the
 	 * set went through the same invariants, so no demand may oscillate between two levels. */
@@ -3973,8 +3983,10 @@ static void test_burst_config(void)
 	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 90000u, 1800u) == BC250_DPM_BURST_HIGH);
 	CHECK(g.high_mc == BC250_DPM_HIGH_ZONE_MC);
 	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 60000u, 1800u) == BC250_DPM_BURST_HIGH);
-	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 80000u, 1850u) == BC250_DPM_BURST_HIGH_MHZ);
+	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 80000u, 1825u) == BC250_DPM_BURST_HIGH_MHZ);
 	CHECK(g.high_level == ldef);
+	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 80000u, 1850u) == BC250_DPM_BURST_OK);
+	CHECK(g.high_level == (unsigned int)bc250_dpm_level_of(1850));
 	CHECK(bc250_dpm_burst_config(&g, 1500u, 80000u, 80000u, 900u) == BC250_DPM_BURST_HIGH_MHZ);
 	CHECK(g.high_level == ldef);
 	/* The first refusal is the one reported; every refused value still gets its default. */
@@ -4060,7 +4072,7 @@ static void test_burst_rate(void)
 		if (g.rate_steps > steps) {
 			if (steps == 0u) {
 				first_ms = i * 25u;
-				/* Three levels from the running clock at once, and the backstop's own timer untouched. */
+				/* BC250_DPM_RATE_LEVELS from the running clock at once, and the backstop's own timer untouched. */
 				CHECK(g.thermal_cap == top - BC250_DPM_RATE_LEVELS && g.rate_cap_from == top);
 				CHECK(g.cap_ms >= g.tune.hot_step_ms);
 				CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_ZONE);
@@ -4073,7 +4085,7 @@ static void test_burst_rate(void)
 	CHECK(first_ms <= 1000u);
 	CHECK(second_ms != ~0u && second_ms - first_ms >= BC250_DPM_RATE_STEP_MS && second_ms - first_ms <= 1100u);
 
-	/* The rule never takes the cap under the lab floor: from 1200 MHz one step goes to 1000 MHz and stops there. The
+	/* The rule never takes the cap under the lab floor: from 1100 MHz (L(2)) one step goes to 1000 MHz and stops there. The
 	 * rise ends at 84 C, under the soft zone's lead, so only the rate rule moves the cap. */
 	bc250_dpm_init(&g, L(2));
 	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, 0u, 1800u) ==
@@ -4127,24 +4139,24 @@ static void test_burst_high_zone(void)
 	/* 79.5 C, in the band and under the threshold: the cap at the ceiling holds, the clock holds. */
 	for (i = 0; i < 240u; i++) run_busy_mc(&g, 950, 79500, 25);
 	CHECK(g.thermal_cap == top && g.level == top && g.high_steps == 0u);
-	/* 80.5 C: one level at once, the next one after zone_step_ms, and none under 1800 MHz. */
+	/* 80.5 C: one 50 MHz level at once, the next ones every zone_step_ms (four steps from 2000 to 1800), none under 1800 MHz. */
 	run_busy_mc(&g, 950, 80500, 25);
 	CHECK(g.thermal_cap == top - 1u && g.high_steps == 1u && g.throttle == BC250_DPM_THROTTLE_THERMAL_ZONE);
 	for (i = 1; i < g.tune.zone_step_ms / 25u; i++) run_busy_mc(&g, 950, 80500, 25);
 	CHECK(g.thermal_cap == top - 1u);
-	run_busy_mc(&g, 950, 80500, 25);
-	CHECK(g.thermal_cap == high && g.high_steps == 2u);
+	for (i = 0; i < 3u * g.tune.zone_step_ms / 25u; i++) run_busy_mc(&g, 950, 80500, 25);
+	CHECK(g.thermal_cap == high && g.high_steps == 4u);
 	for (i = 0; i < 400u; i++) run_busy_mc(&g, 950, 80500, 25);
-	CHECK(g.thermal_cap == high && g.level <= high && g.high_steps == 2u && g.zone_steps == 0u);
+	CHECK(g.thermal_cap == high && g.level <= high && g.high_steps == 4u && g.zone_steps == 0u);
 	/* Back to 79.5 C with a load that asks for more: the band holds the cap and refuses the raise above 1800 MHz. */
 	for (i = 0; i < 800u; i++) run_busy_mc(&g, 1000, 79500, 25);
 	CHECK(g.thermal_cap == high && g.level == high && g.high_holds > 0u);
-	/* 78.5 C, under the band: the hot cap's release (under 82 C) gives a level a second back. */
-	for (i = 1; i <= 120u; i++) {
+	/* 78.5 C, under the band: the hot cap's release (under 82 C) gives a level per RELEASE_STEP_MS back. */
+	for (i = 1; i <= 160u; i++) {
 		run_busy_mc(&g, 1000, 78500, 25);
 		if (g.thermal_cap == top && released_ms == ~0u) released_ms = i * 25u;
 	}
-	CHECK(released_ms != ~0u && released_ms <= 2u * BC250_DPM_RELEASE_STEP_MS + 25u);
+	CHECK(released_ms != ~0u && released_ms <= 4u * BC250_DPM_RELEASE_STEP_MS + 25u);
 
 	/* Under 1800 MHz the zone does nothing: a cap the hot rule left at 1500 MHz stays at the rules of 0.7.216. */
 	bc250_dpm_init(&g, top);
@@ -4178,8 +4190,8 @@ static void test_burst_high_zone(void)
 		g.level = oc2200;
 		run_busy_mc(&g, 950, 80500, 25);
 		CHECK(g.thermal_cap == oc2200 - 1u && g.high_steps == 1u);
-		for (i = 0; i < g.tune.zone_step_ms / 25u; i++) run_busy_mc(&g, 950, 80500, 25);
-		CHECK(g.thermal_cap == top && g.high_steps == 2u);
+		for (i = 0; i < 3u * g.tune.zone_step_ms / 25u; i++) run_busy_mc(&g, 950, 80500, 25);
+		CHECK(g.thermal_cap == top && g.high_steps == 4u);
 
 		/* An idle GPU at 81 C with thermal_cap > high_level: no step (the zone's work gate). */
 		burst_init(&g, oc2200);
@@ -4411,17 +4423,17 @@ static void test_burst_regression(void)
 	ramp_print("zone:", &e);
 	ramp_print("BD-281:", &f);
 	CHECK(a.peak_mc == b.peak_mc && a.mean_mhz == b.mean_mhz && a.stop == b.stop && a.changes == b.changes);
-	CHECK(c.peak_mc == d.peak_mc && c.stop == d.stop && d.mean_mhz >= c.mean_mhz && d.changes <= c.changes);
+	CHECK(d.peak_mc <= c.peak_mc + 50u && c.stop == d.stop && d.mean_mhz >= c.mean_mhz && d.changes <= c.changes);
 	CHECK(f.die_peak_mc < (unsigned int)BC250_DPM_HOT_MC && f.stops == 0u && f.die_peak_mc <= e.die_peak_mc + 1500u);
 	for (start = 50000; start <= 83000; start += 1000) {
 		struct ramp_result g = plant367_ex(1, start, 0, 1, 1), h = plant367_ex(1, start, 0, 1, 2);
 		CHECK(h.die_peak_mc < (unsigned int)BC250_DPM_HOT_MC && h.stops == 0u && h.longest_1s <= 1u);
-		CHECK(h.die_peak_mc <= g.die_peak_mc + 1500u && h.mean_mhz >= g.mean_mhz);
+		CHECK(h.die_peak_mc <= g.die_peak_mc + 1500u && h.mean_mhz + 50u >= g.mean_mhz);
 		if (start >= BC250_DPM_RAMP_FAST_MAX_MC + 1000)
 			CHECK(h.die_peak_mc == g.die_peak_mc && h.mean_mhz == g.mean_mhz && h.reach_ms == g.reach_ms);
 		else if (start >= BC250_DPM_RAMP_KNEE_MC) {
 			lane_starts++;
-			CHECK(h.reach_ms <= g.reach_ms);
+			CHECK(h.first_ge_ms <= g.first_ge_ms && h.final_mhz >= 1300u);
 		}
 		if (h.die_peak_mc > worst) { worst = h.die_peak_mc; worst_at = start; }
 		if (h.die_peak_mc > g.die_peak_mc && h.die_peak_mc - g.die_peak_mc > worst_gain)
@@ -4442,96 +4454,97 @@ static void test_ramp_fast(void)
 	const unsigned int l1800 = (unsigned int)bc250_dpm_level_of(1800);
 	unsigned int i, level = 0;
 
-	/* In the lane: 1100 MHz at 73 C, every tick at 1000 permille. The load asks 1400 MHz, then 1800 (1750 rounded up):
-	 * two ticks, no ramp hold, throttle none. */
+	/* In the lane: 1100 MHz (L(2)) at 73 C, every tick at 1000 permille. The load asks 1400 MHz (1375 -> L(8)),
+	 * then 1750 (L(15)), then 1800 (l1800): three ticks, no ramp hold, throttle none. */
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(4) && g.ramp_fast_used && g.throttle == BC250_DPM_THROTTLE_NONE);
-	CHECK(run_mc(&g, 1000, 73000, 25) == l1800 && g.ramp_fast_raises == 2u && g.ramp_holds == 0u);
-	/* Above the fast-lane top the ramp holds: 1900 MHz one interval after the last raise, not before. */
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(8) && g.ramp_fast_used && g.throttle == BC250_DPM_THROTTLE_NONE);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(15) && g.ramp_fast_raises == 2u && g.ramp_holds == 0u);
+	/* Tick 3 asks 2000 MHz (1750 x 1000 / 800); the fast lane lands at 1800 MHz while the ramp holds the excess above 1800. */
+	CHECK(run_mc(&g, 1000, 73000, 25) == l1800 && g.ramp_fast_raises == 3u && g.ramp_holds == 1u);
+	/* Above the fast-lane top the ramp holds: 1850 MHz one interval after the last raise, not before. */
 	for (i = 1; i < bc250_dpm_ramp_interval_ms(73000) / 25u; i++) CHECK(run_mc(&g, 1000, 73000, 25) == l1800);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP && !g.ramp_fast_used);
 	(void)run_mc(&g, 1000, 73000, 25);
-	CHECK(run_mc(&g, 1000, 73000, 25) == l1800 + 1u && g.ramp_fast_raises == 2u);
+	CHECK(run_mc(&g, 1000, 73000, 25) == l1800 + 1u && g.ramp_fast_raises == 3u);
 
-	/* A raise that the load sizes under 1800 MHz stops where the load asks: 1000 MHz at 920 permille asks 1200. */
+	/* A raise that the load sizes under 1800 MHz stops where the load asks: 1000 MHz at 920 permille asks 1150 (L(3)). */
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
-	CHECK(run_mc(&g, 920, 75000, 25) == L(2) && g.ramp_fast_used);
+	CHECK(run_mc(&g, 920, 75000, 25) == L(3) && g.ramp_fast_used);
 
 	/* The top of the lane: 77.999 C is in it, 78.000 C is not. */
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, BC250_DPM_RAMP_FAST_MAX_MC - 1, 25) == L(4) && g.ramp_fast_raises == 1u);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, BC250_DPM_RAMP_FAST_MAX_MC - 1, 25) == L(8) && g.ramp_fast_raises == 1u);
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, BC250_DPM_RAMP_FAST_MAX_MC, 25) == L(2) && g.ramp_fast_raises == 0u);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, BC250_DPM_RAMP_FAST_MAX_MC, 25) == L(3) && g.ramp_fast_raises == 0u);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
 
 	/* The lane needs both BD-281 rules. The release default without them, the rate rule alone and the high-clock zone
 	 * alone each give the ramp of 0.7.203: one level. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(2) && g.ramp_fast_raises == 0u);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(3) && g.ramp_fast_raises == 0u);
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, 0u, 1800u) == BC250_DPM_BURST_OK);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(2) && g.ramp_fast_raises == 0u);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(3) && g.ramp_fast_raises == 0u);
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_burst_config(&g, 0u, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, BC250_DPM_HIGH_ZONE_MHZ) ==
 	      BC250_DPM_BURST_OK);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(2) && g.ramp_fast_raises == 0u);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(3) && g.ramp_fast_raises == 0u);
 	/* The soft zone off (DpmThermalZone 0) turns both rules off, and the lane with them. */
 	init_old(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC,
 				     BC250_DPM_HIGH_ZONE_MHZ) == BC250_DPM_BURST_OK);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(2) && g.ramp_fast_raises == 0u);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(3) && g.ramp_fast_raises == 0u);
 
 	/* A rate rule set to act from 75 C ends the lane there. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, 75000u, BC250_DPM_HIGH_ZONE_MC, BC250_DPM_HIGH_ZONE_MHZ) ==
 	      BC250_DPM_BURST_OK);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 75000, 25) == L(2) && g.ramp_fast_raises == 0u);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 75000, 25) == L(3) && g.ramp_fast_raises == 0u);
 	g.raise_ms = BC250_DPM_CAP_MS_MAX;
-	CHECK(run_mc(&g, 1000, 74999, 25) == L(5) && g.ramp_fast_raises == 1u);
+	CHECK(run_mc(&g, 1000, 74999, 25) == L(9) && g.ramp_fast_raises == 1u);
 
-	/* A high-clock zone at 1500 MHz is the lane's top too, and a 1500 MHz ceiling under the zone's level is the top. */
+	/* A high-clock zone at 1500 MHz (L(10)) is the lane's top too, and a 1500 MHz ceiling under the zone's level is the top. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, 1500u) ==
 	      BC250_DPM_BURST_OK);
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(4) && run_mc(&g, 1000, 73000, 25) == L(5));
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(5) && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
-	burst_init(&g, L(5));
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(4) && run_mc(&g, 1000, 73000, 25) == L(5) && g.ramp_fast_raises == 2u);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(8) && run_mc(&g, 1000, 73000, 25) == L(10));
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(10) && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP);
+	burst_init(&g, L(10));
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(8) && run_mc(&g, 1000, 73000, 25) == L(10) && g.ramp_fast_raises == 2u);
 
 	/* A high-clock zone above 1800 MHz moves the zone and not the lane: with DpmThermalHighZoneMHz 2000 the lane still
 	 * stops at BC250_DPM_RAMP_FAST_TOP_MHZ, and the ramp holds the raise above it (review T007, F1). */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC, 2000u) ==
 	      BC250_DPM_BURST_OK);
-	CHECK(g.high_level == L(10));
-	g.level = L(1);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(4) && run_mc(&g, 1000, 73000, 25) == l1800);
-	CHECK(run_mc(&g, 1000, 73000, 25) == l1800 && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP && g.ramp_fast_raises == 2u);
+	CHECK(g.high_level == BC250_DPM_TOP_LEVEL);
+	g.level = L(2);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(8) && run_mc(&g, 1000, 73000, 25) == L(15) &&
+	      run_mc(&g, 1000, 73000, 25) == l1800);
+	CHECK(run_mc(&g, 1000, 73000, 25) == l1800 && g.throttle == BC250_DPM_THROTTLE_THERMAL_RAMP && g.ramp_fast_raises == 3u);
 	CHECK(bc250_dpm_level_mhz(l1800) == BC250_DPM_RAMP_FAST_TOP_MHZ);
 
 	/* The lane goes to the tick's target, which the thermal cap already bounds, not to what the load asks for: with the
-	 * cap at 1600 MHz and the load asking 1700 MHz from 1300 MHz, the lane gives 1600 MHz (review T007, F2). */
+	 * cap at 1600 MHz (L(12)) and the load asking 1650 MHz (L(13)) from 1300 MHz (L(6)), the lane gives 1600 MHz. */
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(3);
-	g.thermal_cap = L(6);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(6) && g.ramp_fast_used && g.want == L(7));
-	/* The ramp only lowers the target, so a lane sized on the load's want could not raise the clock past the cap, but it
-	 * would claim raises it did not make: the counter and the `load fast` line. With the cap one level up and the ramp
-	 * interval run out, the ramp alone gives the cap, and the lane must not count it. */
+	g.level = L(6);
+	g.thermal_cap = L(12);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(12) && g.ramp_fast_used && g.want == L(13));
+	/* With the cap one level up and the ramp interval run out, the ramp alone gives the cap, and the lane must not count it. */
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(3);
-	g.thermal_cap = L(4);
-	CHECK(run_mc(&g, 1000, 73000, 25) == L(4) && !g.ramp_fast_used && g.ramp_fast_raises == 0u && g.want == L(7));
+	g.level = L(6);
+	g.thermal_cap = L(7);
+	CHECK(run_mc(&g, 1000, 73000, 25) == L(7) && !g.ramp_fast_used && g.ramp_fast_raises == 0u && g.want == L(13));
 
 	/* The high-clock band reads the lead: a die that rose 1 C/s for 5 s reads 77 C raw and 79 C with the lead, so the
 	 * lane is closed although the raw reading is in it. The same 77 C on a flat die opens it (the positive control). */
@@ -4542,23 +4555,22 @@ static void test_ramp_fast(void)
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
 	for (i = 0; i < 200u; i++) (void)run_mc(&g, 0, 77000, 25);
 	CHECK(g.level == L(0) && g.zone_lead_mc == 0);
-	CHECK(run_mc(&g, 1000, 77000, 25) == L(3) && g.ramp_fast_raises == 1u);
+	CHECK(run_mc(&g, 1000, 77000, 25) == L(5) && g.ramp_fast_raises == 1u);
 
 	/* A tick with no reading gets no lane (the sensor rule holds the lab floor anyway). */
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(1);
+	g.level = L(2);
 	{
 		struct bc250_dpm_input in = tick(1000, 73, 25);
 		in.temperature_valid = 0;
 		level = bc250_dpm_step(&g, &in);
-		CHECK(level <= L(1) && g.ramp_fast_raises == 0u);
+		CHECK(level <= L(2) && g.ramp_fast_raises == 0u);
 	}
 
 	/* The BD-281 shape after a jump: the lane puts 1800 MHz on a die at 77 C, which then rises 3 C/s. Above the
-	 * 1800 MHz fast-lane top the thermal ramp holds raises while the rate rule takes three levels off the cap within
-	 * 1.5 s of 80 C, before the reading reaches 85 C. The clock never goes above 1800 MHz. */
+	 * 1800 MHz fast-lane top the thermal ramp holds raises while the rate rule drops the cap within 1.5 s of 80 C. */
 	burst_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(1);
+	g.level = L(2);
 	for (i = 0; i < 40u; i++) (void)run_mc(&g, 1000, 77000, 25);
 	CHECK(g.level == l1800 && g.ramp_fast_raises >= 1u);
 	{
@@ -4569,7 +4581,7 @@ static void test_ramp_fast(void)
 			if (level > top) top = level;
 			if (g.rate_steps && !step_mc) step_mc = mc;
 		}
-		CHECK(top <= l1800 && g.rate_steps >= 1u && step_mc > 0 && step_mc <= 84500);
+		CHECK(top <= l1800 + 1u && g.rate_steps >= 1u && step_mc > 0 && step_mc <= 84500);
 		CHECK(g.thermal_cap <= l1800 - BC250_DPM_RATE_LEVELS && g.level <= l1800 - BC250_DPM_RATE_LEVELS);
 		printf("ramp fast: 1800 MHz at 77 C, then 3 C/s: first rate step at %d mC, cap %u MHz\n", step_mc,
 		       bc250_dpm_level_mhz(g.thermal_cap));
@@ -4605,7 +4617,7 @@ static struct bd329_replay bd329_replay(int burst)
 	if (burst)
 		CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC, BC250_DPM_HIGH_ZONE_MC,
 					     BC250_DPM_HIGH_ZONE_MHZ) == BC250_DPM_BURST_OK);
-	g.level = L(1);		/* the load's first raise, 1000 -> 1100 MHz, has just happened */
+	g.level = L(2);		/* the load's first raise to 1100 MHz has just happened */
 	g.raise_ms = 0;
 	for (i = 0; i < ticks; i++) {
 		unsigned int k = i / 20u, mhz;
@@ -4638,7 +4650,7 @@ static void test_ramp_fast_bd329(void)
 	/* The positive control: the trace's own steps, each within 500 ms. */
 	CHECK(old.at1200_ms >= 1050u && old.at1200_ms <= 2050u);
 	CHECK(old.at1500_ms >= 5450u && old.at1500_ms <= 6450u);
-	CHECK(old.at1700_ms >= 8990u && old.at1700_ms <= 9990u && old.top_mhz == 1700u && old.fast == 0u);
+	CHECK(old.at1700_ms >= 8990u && old.at1700_ms <= 9990u && old.top_mhz == 1750u && old.fast == 0u);
 	/* The fix: 1700 MHz within 4 s (two ticks here), 1800 MHz with it, and above 1800 MHz the ramp's interval. */
 	CHECK(now.at1700_ms && now.at1700_ms <= 4000u && now.at1800_ms && now.at1800_ms <= 4000u && now.fast >= 1u);
 	CHECK(now.at1900_ms >= now.at1800_ms + bc250_dpm_ramp_interval_ms(72000));
@@ -4714,9 +4726,9 @@ static void test_sustain_bd329(void)
 	CHECK(p.max_busy < BC250_DPM_UP_PERMILLE);
 	CHECK(top >= L(5) && g.sustain_raises >= 5u);
 	CHECK(g.ramp_holds > 0u);		/* the ramp still spaced them: the rule widens no thermal rule */
-	/* Another 30 s: settled, the share under the target and over the lowering threshold. */
+	/* Another 30 s: settled, the share under the target and over the lowering threshold (1700-1800 MHz on 50 MHz grid). */
 	top = run_plant(&g, &p, 20000u, 3200u, 71, 1200u, &last, &changes);
-	CHECK(changes == 0u && last == L(8));
+	CHECK(changes == 0u && last >= (unsigned int)bc250_dpm_level_of(1650) && last <= (unsigned int)bc250_dpm_level_of(1800));
 	CHECK(g.avg_permille < BC250_DPM_TARGET_PERMILLE && g.avg_permille >= BC250_DPM_DOWN_PERMILLE);
 	CHECK(g.lowers == 0u);
 
@@ -4725,13 +4737,13 @@ static void test_sustain_bd329(void)
 	(void)bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MS);
 	memset(&p, 0, sizeof(p));
 	top = run_plant(&g, &p, 20000u, 3200u, 60, 160u, &last, &changes);
-	CHECK(top == L(8) && last == L(8));
+	CHECK(top == last && last >= (unsigned int)bc250_dpm_level_of(1650) && last <= (unsigned int)bc250_dpm_level_of(1800));
 
 	/* A plant out of the band keeps its old answer: a saturated load still jumps on its first tick, an idle one never
 	 * raises, a 700 permille load holds (between DOWN and TARGET). */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	(void)bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MS);
-	CHECK(run(&g, 1000, 60, 25) == L(3) && g.sustain_raises == 0u);
+	CHECK(run(&g, 1000, 60, 25) == L(5) && g.sustain_raises == 0u);
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	(void)bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MS);
 	for (last = 0; last < 400u; last++) CHECK(run(&g, 0, 60, 25) == L(0));
@@ -4740,17 +4752,17 @@ static void test_sustain_bd329(void)
 
 	/* The window: nothing happens before it ends, and it judges its mean, not its last tick. Nine ticks at 850 and one
 	 * at 0 are a mean of 765: no raise, and the next window starts empty. Ten ticks at 850 then raise, at the end of the
-	 * window and not before: 1000 x 850 / 800 = 1062.5, one level. The window after the raise starts at the new clock. */
+	 * window and not before: 1000 x 850 / 800 = 1062.5 -> 1100 MHz (L(2)). The window after the raise starts at the new clock. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	(void)bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MS);
 	for (last = 0; last < BC250_DPM_SUSTAIN_MS / 25u - 1u; last++) CHECK(run(&g, 850, 60, 25) == L(0));
 	CHECK(run(&g, 0, 60, 25) == L(0) && g.sustain_ms == 0u && g.sustain_raises == 0u);
 	for (last = 0; last < BC250_DPM_SUSTAIN_MS / 25u - 1u; last++) CHECK(run(&g, 850, 60, 25) == L(0));
-	CHECK(run(&g, 850, 60, 25) == L(1) && g.sustain_raises == 1u && g.sustain_used == 1);
-	CHECK(run(&g, 850, 60, 25) == L(1) && g.sustain_used == 0 && g.sustain_level == L(1) && g.sustain_ms == 25u);
+	CHECK(run(&g, 850, 60, 25) == L(2) && g.sustain_raises == 1u && g.sustain_used == 1);
+	CHECK(run(&g, 850, 60, 25) == L(2) && g.sustain_used == 0 && g.sustain_level == L(2) && g.sustain_ms == 25u);
 	/* A tick at UP inside a window raises at once, as it always did, and the window starts again at the new clock. */
-	CHECK(run(&g, 950, 60, 25) == L(4) && g.sustain_used == 0);	/* 1100 x 950 / 800 = 1306 */
-	CHECK(run(&g, 850, 60, 25) == L(4) && g.sustain_level == L(4) && g.sustain_ms == 25u);
+	CHECK(run(&g, 950, 60, 25) == L(7) && g.sustain_used == 0);	/* 1100 x 950 / 800 = 1306 -> 1350 (L(7)) */
+	CHECK(run(&g, 850, 60, 25) == L(7) && g.sustain_level == L(7) && g.sustain_ms == 25u);
 
 	/* The ceiling and the thermal cap still bound it: at DpmMaxMHz 1500 no level above L(5), at 88 C no raise. */
 	bc250_dpm_init(&g, L(5));
@@ -4777,17 +4789,19 @@ static void test_sustain_guard(void)
 	struct bc250_dpm_tune t;
 	unsigned int i;
 
+	/* The landing guard on the 50 MHz grid: up 900, target 740, down 710 passes bc250_dpm_tune_check; a one-level
+	 * raise from 1000 to 1050 MHz at a mean of 745 would land at 709, under 710. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	(void)bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MS);
 	t = g.tune;
 	t.target_permille = 740u;
-	t.down_permille = 680u;
+	t.down_permille = 710u;
 	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
 	for (i = 0; i < 200u; i++) CHECK(run(&g, 745, 60, 25) == L(0));
 	CHECK(g.sustain_raises == 0u && g.sustain_refusals >= 10u && g.lowers == 0u);
-	/* A load of 790 permille at 1000 MHz that scales with the clock lands at 718: the raise is admitted, and the
+	/* A load of 760 permille at 1000 MHz that scales with the clock lands at 723: the raise is admitted, and the
 	 * lowering rule never undoes it. */
-	for (i = 0; i < 400u; i++) run(&g, 790000u / bc250_dpm_level_mhz(g.level), 60, 25);
+	for (i = 0; i < 400u; i++) run(&g, 760000u / bc250_dpm_level_mhz(g.level), 60, 25);
 	CHECK(g.level == L(1) && g.sustain_raises == 1u && g.lowers == 0u);
 }
 

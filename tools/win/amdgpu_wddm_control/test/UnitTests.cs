@@ -327,8 +327,8 @@ static partial class UnitTests
 
     static void Dpm()
     {
-        Check(DpmSettings.IsValidCeiling(1500) && DpmSettings.IsValidCeiling(2000) && DpmSettings.IsValidCeiling(1000), "ceilings in range");
-        Check(!DpmSettings.IsValidCeiling(2100) && !DpmSettings.IsValidCeiling(1550) && !DpmSettings.IsValidCeiling(900), "ceilings out of range");
+        Check(DpmSettings.IsValidCeiling(1500) && DpmSettings.IsValidCeiling(1550) && DpmSettings.IsValidCeiling(2000) && DpmSettings.IsValidCeiling(1000), "ceilings in range");
+        Check(!DpmSettings.IsValidCeiling(2100) && !DpmSettings.IsValidCeiling(1525) && !DpmSettings.IsValidCeiling(900), "ceilings out of range");
         Equal(2000u, DpmSettings.CeilingChoices.Max(), "hard ceiling");
         Check(DpmSettings.CeilingChoices.Contains(DpmSettings.DefaultMaxMHz), "default among the choices");
         Check(DpmSettings.IsValidMode(0) && DpmSettings.IsValidMode(1) && !DpmSettings.IsValidMode(2), "modes");
@@ -696,7 +696,7 @@ static partial class UnitTests
         Check(Writes(Recovery.Plan("enable-dpm", Closed()), "DpmMode=1"), "enable-dpm without a chosen ceiling keeps the stored one");
         var noCeiling = Closed(); noCeiling.Parameters.Remove("DpmMaxMHz");
         Check(Writes(Recovery.Plan("enable-dpm", noCeiling), "DpmMode=1"), "enable-dpm writes no implicit ceiling");
-        foreach (uint bad in new uint[] { 900, 1550, 2100, 0 })
+        foreach (uint bad in new uint[] { 900, 1525, 2100, 0 })
             Check(Recovery.Plan("enable-dpm", Closed(), null, bad).Refused, "ceiling " + bad + " refused");
         var dpmOn = Closed(); dpmOn.Parameters["DpmMode"] = 1;
         Check(Recovery.Plan("enable-dpm", dpmOn, null, 1500).Refusal.Contains("stored already"), "enable-dpm refused when stored");

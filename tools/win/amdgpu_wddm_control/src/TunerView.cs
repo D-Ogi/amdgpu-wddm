@@ -108,6 +108,7 @@ namespace AmdgpuWddmControl
         public uint[] Shown, Line, Floor, Active;
         public CurveError Error;
         public int ErrorLevel = -1, NowIndex = -1, CeilingIndex = -1;
+        public uint NowMHz, CeilingMHz;
         public string Preset;
         public readonly List<TuneRow> Rows = new List<TuneRow>();
     }
@@ -144,12 +145,30 @@ namespace AmdgpuWddmControl
             return v != null && v.Length == Tuner.Points && v[0] != 0 ? v : fallback;
         }
 
-        // The index of a clock on the curve's grid, or -1 when the clock is under the grid or not on it.
+        // The index of a clock on the 100 MHz curve anchor grid, or -1 when off-anchor or out of range.
         public static int IndexOf(uint mhz)
         {
             if (mhz < Tuner.FirstMHz || (mhz - Tuner.FirstMHz) % Tuner.StepMHz != 0) return -1;
             int i = (int)((mhz - Tuner.FirstMHz) / Tuner.StepMHz);
             return i < Tuner.Points ? i : -1;
+        }
+
+        // The clock when it lies within the curve's MHz span (including 50 MHz midpoints), or 0 when out of range.
+        public static uint ChartMHz(uint mhz)
+        {
+            return mhz >= Tuner.FirstMHz && mhz <= Tuner.MHzAt(Tuner.Points - 1) ? mhz : 0u;
+        }
+
+        // Diagnostic text for a driver curve error level, pairing the raw table index with MHz when known.
+        public static string FormatErrorLevel(uint level)
+        {
+            var caps = BoardCapabilities.Current;
+            uint step = caps.GpuFineStepMHz;
+            uint minMHz = caps[8];
+            uint count = caps[4] >= 4u ? caps[193] + caps[194] : caps[12] + 3u;
+            if (level > 0 && step > 0 && level < count)
+                return level + " (" + (minMHz + level * step) + " MHz)";
+            return level.ToString(CultureInfo.InvariantCulture);
         }
 
         // What the chart shows: the person's edit, else the curve on trial, else the one in force.
@@ -216,6 +235,8 @@ namespace AmdgpuWddmControl
                 v.Live = temp == null ? Strings.T("tuner.curve.live", c.LevelMHz, c.LevelMv) : Strings.T("tuner.curve.live.temp", c.LevelMHz, c.LevelMv, temp);
             v.NowIndex = IndexOf(c.LevelMHz);
             v.CeilingIndex = IndexOf(c.CeilingMHz);
+            v.NowMHz = ChartMHz(c.LevelMHz);
+            v.CeilingMHz = ChartMHz(c.CeilingMHz);
 
             // DpmCurveLastReason 2 and 3: a saved curve exists and this start runs the standard line instead.
             if (lastReason == 3) v.GuardNote = Strings.T("tuner.curve.guard.unfinished");

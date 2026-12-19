@@ -33,14 +33,14 @@
 
 /* The lab floor, 1000 MHz: the level a fixed start runs at, the lowest the load may ask for, and where every
  * rule that needs one clock this part is known to run puts it (a missing sensor, SetStablePowerState, the
- * fixed mode, stop, power down, giving up, an unknown readback). Index 5 since 0.7.207, where the table
- * reaches down to 500 MHz (index 2 in 0.7.205, with 900 and 800 MHz under it). */
-/* 800 MHz: the lowest level the thermal cap may reach (0.7.205, after RotTR scene
+ * fixed mode, stop, power down, giving up, an unknown readback). Index 10 on the 50 MHz grid (was index 5 on
+ * the 100 MHz grid in 0.7.207). */
+/* 800 MHz: the lowest level the thermal cap may reach (index 6 on the 50 MHz grid; 0.7.205, after RotTR scene
  * 2 held 88 C with the governor already at its 1000 MHz floor and the GPU 97 % busy). The tables publish no
  * level below 1000 MHz (facts M47) although unit A's firmware accepts 800 and 900 MHz (facts M785), so the
  * KMD may still withdraw it for a start: bc250_dpm_subfloor_refused(). */
 /* 500 MHz: the idle point (0.7.207). Only the idle state goes there, and only while the GPU has no work; the
- * levels between it and the thermal floor (700 and 600 MHz) exist to keep the 100 MHz grid whole and no rule
+ * levels between it and the thermal floor (550..750 MHz) exist to keep the 50 MHz grid whole and no rule
  * selects them. The KMD may withdraw the point for a start: bc250_dpm_idle_refused(). */
 
 /* A level of the whole table, the overclock rows included (a governor reaches them only when its start's tier and
@@ -165,9 +165,10 @@ enum bc250_dpm_throttle {
  * RAMP_MAX_MS at WARM_MC (bc250_dpm_ramp_interval_ms). In session 367 the load raised 1000 -> 2000 MHz within one
  * telemetry interval at 75.7 C; at 2000 MHz / 1000 mV the hot spot gained some 12 C in 5 s and read 87.1 C, and the
  * 85 C warm zone of that KMD could not act, because it looks only at the reading of the tick and the raise was already
- * done. One level (100 MHz, at most 20 mV) per interval lets each raise show in the reading before the next one: the
- * hot spot's fast time constant is about 3 s (session 367: some 12 C of a 15 C rise in 5 s), and from about 81 C up
- * the interval is longer than that (0.7.204: the interval runs to WARM_MC, now 87 C, so it is 3.5 s at 85 C). Below the knee the load raises as before: the knee plus the fast rise of a jump to 2000 MHz (about
+ * done. One 50 MHz level (at most 10 mV) per halved ramp interval (500..2000 ms, preserving the 100 MHz baseline's
+ * 1000..4000 ms slew rate in MHz/s) lets each raise show in the reading before the next one: the hot spot's fast time
+ * constant is about 3 s (session 367: some 12 C of a 15 C rise in 5 s). Below the knee the load raises as before: the
+ * knee plus the fast rise of a jump to 2000 MHz (about
  * 15 C) stays under 87 C. test_plant367 in dpm_test.c holds the evidence: on its plant the old rule puts the hot spot
  * past 87 C for every start from 74 C, the ramp for none up to 83 C, and both settle at the same clock from a cold
  * start. Fixed values, not in struct bc250_dpm_tune: the RUN_DPM_TUNE escape (ABI 2, 152 bytes) has no field for them,
@@ -370,8 +371,8 @@ int bc250_dpm_warm_mc(const struct bc250_dpm_tune *t);
  *    settles at most one permille under the tick's busy share, and that share is truncated to a whole
  *    permille) the load at L is below down + 1 permille, so at L - 1 the same work is below
  *    (down + 1) x mhz(L) / mhz(L - 1) <= up permille: no raise answers the step down. mhz(L) / mhz(L - 1) is
- *    largest at the bottom of this table (1100 / 1000), where the inequality reads 11 x (down + 1) <= 10 x up;
- *    the defaults: 11 x 651 = 7161 <= 9000.
+ *    largest at the bottom of this table (1050 / 1000), where the inequality reads 21 x (down + 1) <= 20 x up;
+ *    the defaults: 21 x 651 = 13671 <= 18000.
  * 2. A raise never lands below down. For every level L in 0..TOP-1 and every busy share b in up..1000, with
  *    N the level bc250_dpm_step raises to (the lowest whose clock covers mhz(L) x b / target, at least L + 1):
  *	down x mhz(N) <= b x mhz(L)
@@ -380,7 +381,7 @@ int bc250_dpm_warm_mc(const struct bc250_dpm_tune *t);
  *    load settles after at most one raise. Invariant 1 alone does not give that: the average lags a step
  *    down by several ticks, so a short hold can take a second step during that lag, and a raise landing
  *    below down then starts the cycle again (the host test sweeps both). The defaults: the lowest landing
- *    is 739.2 permille (961 at 1000 MHz raised to 1300 MHz), above 650.
+ *    on the 50 MHz grid stays well above 650 permille (e.g. 921 at 1000 MHz raised to 1200 MHz lands at 767.5).
  *
  * The hold's lower bound is about SMU traffic (each lowering is a transaction), not stability: with both
  * invariants the host test finds no oscillation down to a one-tick hold.

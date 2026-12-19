@@ -64,8 +64,10 @@ struct bc250_clock_report {
  * BC250_CURVE_UNDERVOLT_MV bounds how far under the table's own line a level may go; 820 mV remains the hard
  * floor and 1000 mV the hard ceiling, whatever the depth allows. Stage one of the lab plan uses 25 mV, which
  * already covers the community's interpolated 900 mV at 1500 MHz (the table's line is 919 mV there). */
-#define BC250_CURVE_FIRST_LEVEL 5u      /* 1000 MHz: the lowest level a curve may change (== BC250_DPM_FLOOR_LEVEL) */
-#define BC250_CURVE_POINTS 11u          /* levels 5..15, 1000..2000 MHz */
+#define BC250_CURVE_STEP_MHZ 100u       /* anchor spacing for the 11 stored V/F curve values (1000..2000 MHz) */
+#define BC250_CURVE_STRIDE (BC250_CURVE_STEP_MHZ / BC250_CLOCK_STEP_MHZ)
+#define BC250_CURVE_FIRST_LEVEL BC250_DPM_FLOOR_LEVEL /* 1000 MHz: the lowest level a curve may change */
+#define BC250_CURVE_POINTS 11u          /* 11 anchor points at 1000..2000 MHz (50 MHz midpoints linearly interpolated) */
 struct bc250_clock_point { unsigned int mhz, mv, vid; };
 /* The qualified table is the first BC250_CLOCK_LEVELS rows. The BC250_CLOCK_OC_LEVELS rows after them are the
  * overclock points, which only bc250_clock_point_allowed_tier() admits (include/bc250_oc.h). */

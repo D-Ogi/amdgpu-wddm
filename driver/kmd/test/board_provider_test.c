@@ -21,13 +21,20 @@ typedef struct {
 static unsigned checks,failures;
 #define CHECK(x) do{++checks;if(!(x)){++failures;printf("FAIL CHECK %u: %s\n",__LINE__,#x);}}while(0)
 /* ACTUAL_PROVIDER */
-static void query_abi(BC250_DEVICE* device,BC250_ESCAPE_BOARD_CAPS* caps,ULONG abi)
+static void query_abi_sized(BC250_DEVICE* device,BC250_ESCAPE_BOARD_CAPS* caps,ULONG bytes,ULONG abi)
 {
     D3DDDI_ESCAPEFLAGS flags={0};flags.NoAdapterSynchronization=1;
-    memset(caps,0,sizeof(*caps));caps->Magic=BC250_ESCAPE_MAGIC;
+    memset(caps,0,bytes<sizeof(*caps)?bytes:sizeof(*caps));
+    if(bytes<sizeof(*caps)) memset((unsigned char*)caps+bytes,0xA5,sizeof(*caps)-bytes);
+    caps->Magic=BC250_ESCAPE_MAGIC;
     caps->Command=BC250_ESCAPE_RUN_BOARD_CAPS;caps->AbiVersion=abi;
     caps->Status=BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;
-    BoardProviderCaps(device,caps,flags.Value);
+    BoardProviderCaps(device,caps,bytes,flags.Value);
+}
+static void query_abi(BC250_DEVICE* device,BC250_ESCAPE_BOARD_CAPS* caps,ULONG abi)
+{
+    ULONG bytes = (abi >= BC250_BOARD_CAPS_ABI) ? (ULONG)sizeof(*caps) : BC250_BOARD_CAPS_ABI3_SIZE;
+    query_abi_sized(device,caps,bytes,abi);
 }
 static void query(BC250_DEVICE* device,BC250_ESCAPE_BOARD_CAPS* caps){query_abi(device,caps,BC250_BOARD_CAPS_ABI);}
 int main(int argc,char** argv)
@@ -38,24 +45,38 @@ int main(int argc,char** argv)
         device.BoardMemoryProviderId=denied[i];device.Started=TRUE;
         BoardProviderBind(&device);CHECK(!device.Hwmon.BoardAllowed && !device.Smu.BoardAllowed);
         query(&device,&caps);CHECK(caps.Status==BC250_ESCAPE_STATUS_DONE);
-        CHECK(!caps.ProviderId && !caps.Flags && !caps.GpuPointCount && !caps.CpuMaxMHz && !caps.FanPointMax);
+        CHECK(!caps.ProviderId && !caps.Flags && !caps.GpuPointCount && !caps.FineGpuPointCount && !caps.CpuMaxMHz && !caps.FanPointMax);
     }
     device.BoardMemoryProviderId=1;BoardProviderBind(&device);
     CHECK(device.Hwmon.BoardAllowed && device.Smu.BoardAllowed);
     device.Hwmon.Online=device.Smu.Online=TRUE;
     query(&device,&caps);CHECK(caps.Flags==31 && caps.ProviderId==1);
-    CHECK(caps.GpuPointCount==16 && caps.GpuMinMHz==500 && caps.GpuMaxMHz==2000);
+    CHECK(caps.GpuPointCount==16 && caps.GpuStepMHz==100 && caps.GpuMinMHz==500 && caps.GpuMaxMHz==2000);
     CHECK(caps.GpuPoints[5].MHz==1000 && caps.GpuPoints[5].Mv==820 && caps.GpuPoints[5].Vid==116);
     CHECK(caps.GpuPoints[15].Mv==1000 && caps.GpuDefaultMaxMHz==2000);
+    /* ABI 4: full 50 MHz grid (31 qualified + 6 OC points) appended at offset 768. */
+    CHECK(caps.AbiVersion==4 && caps.FineGpuStepMHz==50 && caps.FineGpuPointCount==31 && caps.FineOcPointCount==6 && !caps.FineReserved0);
+    CHECK(caps.FineGpuPoints[0].MHz==500 && caps.FineGpuPoints[0].Mv==820 && caps.FineGpuPoints[0].Vid==116);
+    CHECK(caps.FineGpuPoints[10].MHz==1000 && caps.FineGpuPoints[10].Mv==820 && caps.FineGpuPoints[10].Vid==116);
+    CHECK(caps.FineGpuPoints[11].MHz==1050 && caps.FineGpuPoints[11].Mv==830 && caps.FineGpuPoints[11].Vid==115);
+    CHECK(caps.FineGpuPoints[27].MHz==1850 && caps.FineGpuPoints[27].Mv==976 && caps.FineGpuPoints[27].Vid==91);
+    CHECK(caps.FineGpuPoints[30].MHz==2000 && caps.FineGpuPoints[30].Mv==1000 && caps.FineGpuPoints[30].Vid==88);
+    CHECK(!caps.FineGpuPoints[31].MHz && !caps.FineGpuPoints[31].Mv && !caps.FineGpuPoints[31].Vid);
+    CHECK(caps.FineOcPoints[0].MHz==2050 && caps.FineOcPoints[0].Mv==1025 && caps.FineOcPoints[0].Vid==84);
+    CHECK(caps.FineOcPoints[3].MHz==2200 && caps.FineOcPoints[3].Mv==1050 && caps.FineOcPoints[3].Vid==80);
+    CHECK(caps.FineOcPoints[4].MHz==2250 && caps.FineOcPoints[4].Mv==1063 && caps.FineOcPoints[4].Vid==77);
+    CHECK(caps.FineOcPoints[5].MHz==2300 && caps.FineOcPoints[5].Mv==1075 && caps.FineOcPoints[5].Vid==76);
+    CHECK(!caps.FineOcPoints[6].MHz && !caps.FineOcPoints[7].MHz);
+    for(i=0;i<ARRAYSIZE(caps.ReservedV4);++i)CHECK(!caps.ReservedV4[i]);
     CHECK(caps.CpuStockCoreCount==6 && caps.CpuCoreCount==8 && caps.CpuRefuseMv==1300);
     CHECK(caps.FanPresetCounts[0]==5 && caps.FanPresetCounts[1]==5 && caps.FanPresetCounts[2]==4);
     CHECK(caps.FanPresets[0][3].TempC==76 && caps.FanPresets[0][3].DutyPct==95);
     CHECK(caps.FanPresets[1][4].TempC==85 && caps.FanPresets[2][3].DutyPct==100);
     for(i=0;i<ARRAYSIZE(caps.Reserved);++i)CHECK(!caps.Reserved[i]);
-    /* ABI 3: the default CPU temperature cap (2026-11-04), inside the band the same reply names. */
-    CHECK(caps.AbiVersion==3 && caps.CpuDefaultTempC==87 && caps.CpuDefaultTempC>=caps.CpuTempMinC &&
+    /* ABI 3+: the default CPU temperature cap (2026-11-04), inside the band the same reply names. */
+    CHECK(caps.CpuDefaultTempC==87 && caps.CpuDefaultTempC>=caps.CpuTempMinC &&
           caps.CpuDefaultTempC<=caps.CpuTempMaxC);
-    /* ABI 2: the overclock envelopes, and no tier on a start that decided none. */
+    /* ABI 2+: the overclock envelopes, and no tier on a start that decided none. */
     CHECK(caps.OcTierCount==3 && !caps.OcTier && !caps.OcStoredTier && !caps.OcReason && !caps.OcBoard);
     CHECK(caps.OcTiers[0].GpuMaxMHz==2000 && caps.OcTiers[0].GpuMaxMv==1000 && caps.OcTiers[0].CpuMaxMHz==3500 &&
           caps.OcTiers[0].CpuUvMaxSteps==16);
@@ -69,16 +90,23 @@ int main(int argc,char** argv)
     CHECK(caps.OcCpuMinUvSteps[0]==8 && caps.OcCpuMinUvSteps[1]==16 && caps.OcCpuMinUvSteps[4]==36 &&
           caps.OcCpuMinUvSteps[5]==40);
     if(argc==2){FILE* f=NULL;CHECK(fopen_s(&f,argv[1],"wb")==0);if(f){CHECK(fwrite(&caps,1,sizeof(caps),f)==sizeof(caps));CHECK(fclose(f)==0);}}
-    /* An older reader asks for ABI 1 and gets the ABI 1 reply: every overclock word stays zero. */
+    /* An older reader asks for ABI 1, 2 or 3 in 768 bytes and gets an untouched tail past 768 bytes (0xA5 sentinel). */
     device.OcTier=2;device.OcStoredTier=2;device.OcReason=1;device.OcBoard=0x1234;
     query_abi(&device,&caps,1);CHECK(caps.Status==BC250_ESCAPE_STATUS_DONE && caps.AbiVersion==1 && caps.Flags==31);
-    {const ULONG* w=(const ULONG*)&caps;for(i=139;i<192;++i)CHECK(!w[i]);}
-    query(&device,&caps);CHECK(caps.OcTier==2 && caps.OcStoredTier==2 && caps.OcReason==1 && caps.OcBoard==0x1234);
+    {const ULONG* w=(const ULONG*)&caps;for(i=139;i<192;++i)CHECK(!w[i]);for(i=192;i<320;++i)CHECK(w[i]==0xA5A5A5A5u);}
+    query(&device,&caps);CHECK(caps.OcTier==2 && caps.OcStoredTier==2 && caps.OcReason==1 && caps.OcBoard==0x1234 && caps.AbiVersion==4);
     /* An ABI 2 reader (the control application of tester.36) gets the overclock words and no default cap. */
     query_abi(&device,&caps,2);CHECK(caps.Status==BC250_ESCAPE_STATUS_DONE && caps.AbiVersion==2 && caps.Flags==31);
     CHECK(caps.OcTier==2 && caps.OcTierCount==3 && !caps.CpuDefaultTempC);
-    {const ULONG* w=(const ULONG*)&caps;for(i=171;i<192;++i)CHECK(!w[i]);}
-    query_abi(&device,&caps,4);CHECK(caps.Status==BC250_ESCAPE_STATUS_REFUSED);
+    {const ULONG* w=(const ULONG*)&caps;for(i=171;i<192;++i)CHECK(!w[i]);for(i=192;i<320;++i)CHECK(w[i]==0xA5A5A5A5u);}
+    /* An ABI 3 reader (768 bytes) gets the 100 MHz anchor table + CpuDefaultTempC and leaves bytes 768..1279 untouched. */
+    query_abi(&device,&caps,3);CHECK(caps.Status==BC250_ESCAPE_STATUS_DONE && caps.AbiVersion==3 && caps.Flags==31 && caps.CpuDefaultTempC==87);
+    {const ULONG* w=(const ULONG*)&caps;for(i=172;i<192;++i)CHECK(!w[i]);for(i=192;i<320;++i)CHECK(w[i]==0xA5A5A5A5u);}
+    /* Size/ABI mismatches and unknown ABIs are refused (and a 768-byte refusal never writes past byte 767). */
+    query_abi_sized(&device,&caps,BC250_BOARD_CAPS_ABI3_SIZE,4);CHECK(caps.Status==BC250_ESCAPE_STATUS_REFUSED);
+    {const ULONG* w=(const ULONG*)&caps;for(i=192;i<320;++i)CHECK(w[i]==0xA5A5A5A5u);}
+    query_abi_sized(&device,&caps,sizeof(caps),3);CHECK(caps.Status==BC250_ESCAPE_STATUS_REFUSED);
+    query_abi(&device,&caps,5);CHECK(caps.Status==BC250_ESCAPE_STATUS_REFUSED);
     device.Hwmon.Online=device.Smu.Online=FALSE;
     query(&device,&caps);CHECK(caps.Flags==31);
     device.RetainedPowerPhase=1;query(&device,&caps);CHECK(caps.Flags==1);
@@ -86,6 +114,6 @@ int main(int argc,char** argv)
     device.Smu.OcTier=2;
     BoardProviderUnbind(&device);CHECK(!device.Hwmon.BoardAllowed && !device.Smu.BoardAllowed);
     CHECK(!device.Smu.OcTier && !device.OcTier);
-    memset(&caps,0,sizeof(caps));BoardProviderCaps(&device,&caps,0);CHECK(caps.Status==BC250_ESCAPE_STATUS_REFUSED);
+    memset(&caps,0,sizeof(caps));BoardProviderCaps(&device,&caps,sizeof(caps),0);CHECK(caps.Status==BC250_ESCAPE_STATUS_REFUSED);
     printf("%u checks, %u failures\n",checks,failures);return failures?1:0;
 }

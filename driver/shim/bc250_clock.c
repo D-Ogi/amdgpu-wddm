@@ -51,9 +51,9 @@ static int smu_cmn_send_smc_msg(struct smu_context *smu,unsigned int msg,unsigne
 
 // The table of bc250_clock.h: from the lab floor up, mV = the anchors' line at that clock, rounded up;
 // vid = its encoding. driver/shim/test/dpm_test.c recomputes every row from the three anchors.
-// The five rows below the floor keep the floor's 820 mV / VID 116: a lower clock at the same voltage, no
-// undervolt and no extrapolation under the lowest anchor. 900 and 800 MHz are the thermal cap's (0.7.205),
-// 500 MHz is the idle point (0.7.207); 700 and 600 MHz only keep the 100 MHz grid whole.
+// The ten rows below the floor keep the floor's 820 mV / VID 116: a lower clock at the same voltage, no
+// undervolt and no extrapolation under the lowest anchor. 950..800 MHz are the thermal cap's (0.7.205+),
+// 500 MHz is the idle point (0.7.207); 550..750 MHz only keep the 50 MHz grid whole.
 #include "bc250_board_gpu_points.inc"
 
 unsigned int bc250_clock_min_mv(unsigned int mhz)
@@ -98,14 +98,26 @@ int bc250_clock_point_allowed_tier(unsigned int tier,unsigned int mhz,unsigned i
 void bc250_clock_curve_default(struct bc250_clock_curve *curve)
 {
     unsigned int i;
-    for(i=0;i<BC250_CURVE_POINTS;i++)curve->mv[i]=bc250_clock_points[BC250_CURVE_FIRST_LEVEL+i].mv;
+    for(i=0;i<BC250_CURVE_POINTS;i++)curve->mv[i]=bc250_clock_points[BC250_CURVE_FIRST_LEVEL+i*BC250_CURVE_STRIDE].mv;
 }
 
 unsigned int bc250_clock_curve_mv(const struct bc250_clock_curve *curve,unsigned int level)
 {
+    unsigned int offset,idx,rem;
     if(level>=BC250_CLOCK_ALL_LEVELS)level=BC250_CLOCK_LEVELS-1u;
     if(level<BC250_CURVE_FIRST_LEVEL || level>=BC250_CLOCK_LEVELS)return bc250_clock_points[level].mv;
-    return curve->mv[level-BC250_CURVE_FIRST_LEVEL];
+    offset=level-BC250_CURVE_FIRST_LEVEL;
+    idx=offset/BC250_CURVE_STRIDE;
+    rem=offset%BC250_CURVE_STRIDE;
+    if(!rem)return curve->mv[idx];
+    {
+        unsigned int lo=curve->mv[idx],hi=curve->mv[idx+1u];
+        unsigned int mv=(lo*(BC250_CURVE_STRIDE-rem)+hi*rem+BC250_CURVE_STRIDE-1u)/BC250_CURVE_STRIDE;
+        unsigned int floor=bc250_clock_floor_mv(bc250_clock_points[level].mhz);
+        if(mv<floor)mv=floor;
+        if(mv>hi)mv=hi;
+        return mv;
+    }
 }
 
 enum bc250_clock_curve_error bc250_clock_curve_check(const struct bc250_clock_curve *curve,unsigned int *level)
@@ -114,14 +126,15 @@ enum bc250_clock_curve_error bc250_clock_curve_check(const struct bc250_clock_cu
     if(level)*level=BC250_CURVE_FIRST_LEVEL;
     if(!curve)return BC250_CLOCK_CURVE_NULL;
     for(i=0;i<BC250_CURVE_POINTS;i++) {
+        unsigned int lvl=BC250_CURVE_FIRST_LEVEL+i*BC250_CURVE_STRIDE;
         unsigned int mv=curve->mv[i];
-        if(level)*level=BC250_CURVE_FIRST_LEVEL+i;
+        if(level)*level=lvl;
         if(mv<BC250_CLOCK_FLOOR_MV || mv>BC250_CLOCK_CEILING_MV)return BC250_CLOCK_CURVE_RANGE;
         // The lab point stays the lab point: 1000 MHz / 820 mV is the one operating point this part has run for
         // weeks, and it is the floor. It is in the vector so that a later change of the floor has a place to
         // live, not so that an operator can move it now.
         if(i==0 && mv!=BC250_CLOCK_FLOOR_MV)return BC250_CLOCK_CURVE_FLOOR;
-        if(mv<bc250_clock_floor_mv(bc250_clock_points[BC250_CURVE_FIRST_LEVEL+i].mhz))return BC250_CLOCK_CURVE_DEPTH;
+        if(mv<bc250_clock_floor_mv(bc250_clock_points[lvl].mhz))return BC250_CLOCK_CURVE_DEPTH;
         // A curve that dips is a curve with a hole in it: the governor steps one level at a time, and a dip
         // would make a raise lower the voltage. Two neighbours may round to the same VID, never invert.
         if(i && (mv<curve->mv[i-1] || bc250_clock_vid(mv)>bc250_clock_vid(curve->mv[i-1])))

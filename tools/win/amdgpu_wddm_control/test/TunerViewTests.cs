@@ -21,7 +21,7 @@ sealed class FakeTunerDriver
     public readonly RecoverySnapshot Snap;
     public ulong Generation = 5;
     public bool Governing = true, Busy, RevertOwed;
-    public uint LevelMHz = 1500;
+    public uint LevelMHz = 1500, CeilingMHz = 1500;
     public int TemperatureMc = 62000;
 
     // The curve: the stored one (null: none), the active one, the trial.
@@ -84,7 +84,7 @@ sealed class FakeTunerDriver
             FirstMHz = Tuner.FirstMHz, StepMHz = Tuner.StepMHz, Points = (uint)Tuner.Points,
             Candidate = _curveTrial ? (uint[])_candidate.Clone() : new uint[Tuner.Points], Active = (uint[])_active.Clone(),
             Stored = _stored != null ? (uint[])_stored.Clone() : new uint[Tuner.Points], Default = Tuner.Table(), Floor = Tuner.Floors(),
-            LevelMHz = LevelMHz, LevelMv = level >= 0 ? _active[level] : Tuner.FloorMv, CeilingMHz = 1500, Mode = Governing ? 1u : 0u,
+            LevelMHz = LevelMHz, LevelMv = level >= 0 ? _active[level] : Tuner.FloorMv, CeilingMHz = CeilingMHz, Mode = Governing ? 1u : 0u,
             TemperatureMc = TemperatureMc, Sets = _sets, Keeps = _keeps, Cancels = _cancels, Reverts = _reverts, Generation = Generation,
         };
     }
@@ -286,6 +286,8 @@ static partial class UnitTests
         Equal("Now: 1500 MHz at 919 mV, 62 °C", v.Live, "curve: the live row names clock, voltage and temperature");
         Equal(5, v.NowIndex, "curve: the ring sits at 1500 MHz");
         Equal(5, v.CeilingIndex, "curve: the dashed line sits at the ceiling");
+        Equal(1500u, v.NowMHz, "curve: live ring MHz at 1500 MHz");
+        Equal(1500u, v.CeilingMHz, "curve: ceiling line MHz at 1500 MHz");
         Check(v.Saved.Contains(Strings.T("tuner.curve.summary.line")), "curve: nothing saved reads as the standard voltage");
         Equal(Tuner.Points, v.Rows.Count, "curve: one row per speed");
         Check(v.Outcome == null && v.GuardNote == null && v.Waiting == null, "curve: no outcome, guard note or waiting line");
@@ -422,7 +424,17 @@ static partial class UnitTests
         Equal("Now: 1500 MHz at 919 mV", CurveOf(d, w).Live, "live: no temperature without a reading");
         d.LevelMHz = 500;
         v = CurveOf(d, w);
-        Check(v.NowIndex == -1, "live: an idle clock under the grid draws no ring");
+        Check(v.NowIndex == -1 && v.NowMHz == 0u, "live: an idle clock under the grid draws no ring");
+        // 50 MHz midpoints keep their continuous MHz marks on the chart even though they sit between 100 MHz anchors.
+        d.LevelMHz = 1550;
+        d.CeilingMHz = 1850;
+        v = CurveOf(d, w);
+        Equal(-1, v.NowIndex, "midpoint: 1550 MHz is between 100 MHz anchor indices");
+        Equal(1550u, v.NowMHz, "midpoint: live ring keeps 1550 MHz on the curve chart");
+        Equal(-1, v.CeilingIndex, "midpoint: 1850 MHz is between 100 MHz anchor indices");
+        Equal(1850u, v.CeilingMHz, "midpoint: ceiling line keeps 1850 MHz on the curve chart");
+        Equal("0", TunerView.FormatErrorLevel(0u), "diagnostic error level 0 stays bare no-error sentinel");
+        Equal("27 (1850 MHz)", TunerView.FormatErrorLevel(27u), "diagnostic error level formats 50 MHz index with MHz");
     }
 
     // Processor tuning off, turned on (a registry value and a restart), then the read-first order.
@@ -678,8 +690,8 @@ static partial class UnitTests
 
         // An ABI 2 driver (tester.36 and older) applies no default: its standard is the firmware's own cap.
         var saved = BoardCapabilities.Current;
-        var raw = new byte[BoardCapabilities.Bytes];
-        for (int i = 0; i < BoardCapabilities.Bytes / 4; i++) Array.Copy(BitConverter.GetBytes(saved[i]), 0, raw, i * 4, 4);
+        var raw = new byte[BoardCapabilities.Abi3Bytes];
+        for (int i = 0; i < BoardCapabilities.Abi3Bytes / 4; i++) Array.Copy(BitConverter.GetBytes(saved[i]), 0, raw, i * 4, 4);
         Array.Copy(BitConverter.GetBytes(2u), 0, raw, 16, 4);
         Array.Copy(BitConverter.GetBytes(0u), 0, raw, 171 * 4, 4);
         BoardCapabilities.Replace(BoardCapabilities.Parse(raw));

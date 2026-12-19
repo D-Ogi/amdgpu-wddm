@@ -136,7 +136,7 @@ namespace AmdgpuWddmControl
             // is enough to read every value).
             var chart = new CurveChart(card.Inner, Theme.S(170));
             chart.SetReference(v.Line, v.Floor);
-            chart.SetMarks(v.NowIndex, c.LevelMv, v.CeilingIndex);
+            chart.SetMarks(v.NowMHz, c.LevelMv, v.CeilingMHz);
             chart.Values = v.Shown;
             chart.Selected = _curveLevel;
             chart.Changed += (s, e) => { _curveEdit = chart.Values; _curveLevel = chart.Selected; _trials.Forget(true, false); ShowPage(_page, null, false); };
@@ -438,7 +438,7 @@ namespace AmdgpuWddmControl
                 v.Add("  stored " + (c.Has(CurveState.FlagStored) ? TunerPlan.CurveText(c.Stored) : "none") +
                     (c.Has(CurveState.FlagPending) ? ", pending" : "") + (c.Has(CurveState.FlagConfirmed) ? ", confirmed" : ""));
                 v.Add("  trial " + (c.Has(CurveState.FlagOnTrial) ? TunerPlan.CurveText(c.Candidate) + ", " + c.TrialRemainingMs + " ms left of " + c.TrialMs : "none") +
-                    ", last reason " + c.Error + " at level " + c.ErrorLevel +
+                    ", last reason " + c.Error + " at level " + TunerView.FormatErrorLevel(c.ErrorLevel) +
                     ", sets " + c.Sets + " keeps " + c.Keeps + " cancels " + c.Cancels + " reverts " + c.Reverts);
             }
             if (u == null) { v.Add("processor tuning: no reading"); return v; }

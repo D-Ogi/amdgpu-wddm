@@ -29,15 +29,28 @@ Three anchors, linear between them, each point rounded up to a whole mV, then en
 | mV | 820 | 820 | 820 | 820 | 820 | 820 | 840 | 860 | 880 | 899 | 919 | 935 | 952 | 968 | 984 | 1000 |
 | VID | 116 | 116 | 116 | 116 | 116 | 116 | 113 | 110 | 107 | 104 | 100 | 98 | 95 | 93 | 90 | 88 |
 
-The level index is the column number from the left: 0 is 500 MHz (`BC250_DPM_IDLE_LEVEL`), 3 is 800 MHz
-(`BC250_DPM_THERMAL_FLOOR_LEVEL`), 5 is the lab floor of 1000 MHz (`BC250_DPM_FLOOR_LEVEL`), 15 the ceiling. The
-table started at 1000 MHz up to 0.7.204 and at 800 MHz in 0.7.205.
+The table covers 500 to 2000 MHz on a uniform 50 MHz grid (`BC250_CLOCK_STEP_MHZ = 50`, 31 levels `0..30`). The
+100 MHz anchors are shown above, and each 50 MHz midpoint (`550..1950` MHz) interpolates linearly between its two
+adjacent anchors (rounded up to a whole mV): `550..950` MHz at `820 mV` (`VID 116`), `1050/830` (`115`), `1150/850`
+(`112`), `1250/870` (`108`), `1350/890` (`105`), `1450/909` (`102`), `1550/927` (`99`), `1650/944` (`96`),
+`1750/960` (`94`), `1850/976` (`91`), and `1950/992` (`89`). The operator's 11-point voltage curve keeps its 100 MHz
+anchor spacing (`BC250_CURVE_STEP_MHZ = 100`, `BC250_CURVE_STRIDE = 2`) and interpolates 50 MHz midpoints linearly
+(rounded up).
 
-- 800 and 900 MHz are thermal-only, added in 0.7.205 (see "Below the lab floor"). The load never asks for them.
+The level index is `(MHz - 500) / 50`: 0 is 500 MHz (`BC250_DPM_IDLE_LEVEL`), 6 is 800 MHz
+(`BC250_DPM_THERMAL_FLOOR_LEVEL`), 10 is the lab floor of 1000 MHz (`BC250_DPM_FLOOR_LEVEL`), and 30 is the 2000 MHz
+ceiling (`BC250_DPM_TOP_LEVEL`). Thermal step intervals (`HOT_STEP_MS = 250`, `RELEASE_STEP_MS = 500`,
+`SOFT_STEP_MS = 2000`, `ZONE_STEP_MS = 750`, `RAMP_MIN_MS = 500`, `RAMP_MAX_MS = 2000`) halve with the 50 MHz step so
+the thermal slew rate in MHz per second matches the 100 MHz table, and `BC250_DPM_RATE_LEVELS = 10` (500 MHz) keeps
+the burst thermal margin. The table started at 1000 MHz up to 0.7.204, at 800 MHz in 0.7.205, and moved from 100 MHz
+to 50 MHz steps across the full range (`500..2300` MHz) in Wave 3D.
+
+- 800, 850, 900, and 950 MHz are thermal-only, below the lab floor (see "Below the lab floor"). The load never asks
+  for them.
 - 500 MHz is the idle point, added in 0.7.207 (see "The idle state"). Only the idle state asks for it. It lies
   below the thermal cap's own bottom, so no thermal rule chooses it and the cap never holds a load there.
-- 600 and 700 MHz keep the 100 MHz grid whole, so that a level stays `(MHz - 500) / 100`. No rule of the governor
-  selects them. An administrator reaches them with `DpmIdleMHz` or with the clock escape.
+- 550, 600, 650, 700, and 750 MHz keep the 50 MHz grid whole, so that a level stays `(MHz - 500) / 50`. No rule of
+  the governor selects them. An administrator reaches them with `DpmIdleMHz` or with the clock escape.
 - 1000/820: the lab point, run for weeks. 1500/919: the firmware's own point (M22), one VID above its 918.75.
 - 2000/1000: the ceiling. The community's points interpolate to about 939 mV at 2000 MHz. 1000 mV gives 61 mV of
   margin over that and stays 129 mV under the overdrive maximum of 1129 mV. Nothing above 1000 mV is ever sent.
@@ -46,11 +59,11 @@ table started at 1000 MHz up to 0.7.204 and at 800 MHz in 0.7.205.
   with AC removal as the only exit ([M790](../facts/hardware.md#m790), third-party, no log). Our hard ceiling lies
   inside that band. The release upper limit is 2000 MHz since 2026-10-10. The report still supports
   having the smart plug ready for runs near that band. It does not qualify any point above the hard ceiling.
-- 2100, 2200 and 2300 MHz are the overclock points (levels 16 to 18). Only an overclock tier admits them. See
-  "Overclock tiers" below.
-- `bc250_clock_prepare` accepts only table points: a clock on the 100 MHz grid with a voltage between the table's
+- 2050, 2100, 2150, 2200, 2250, and 2300 MHz are the overclock points (levels 31 to 36). Only an overclock tier
+  admits them. See "Overclock tiers" below.
+- `bc250_clock_prepare` accepts only table points: a clock on the 50 MHz grid with a voltage between the table's
   value and 1000 mV. The escape SET and the governor go through the same gate, so the administrator's `clock set` can
-  also ask for a point from 500 to 900 MHz while the governor is not running.
+  also ask for a point from 500 to 950 MHz while the governor is not running.
 
 ## Overclock tiers
 
@@ -65,12 +78,12 @@ the highest value that the two settings can take.
 | air | 1 | 2200 MHz | 1050 mV | 3900 MHz | 40 steps |
 | liquid (AIO) | 2 | 2300 MHz | 1075 mV | 4100 MHz | 40 steps |
 
-The three overclock points of the V/F table:
+The six overclock points of the V/F table:
 
-| MHz | 2100 | 2200 | 2300 |
-|---|---|---|---|
-| mV | 1050 | 1050 | 1075 |
-| VID | 80 | 80 | 76 |
+| MHz | 2050 | 2100 | 2150 | 2200 | 2250 | 2300 |
+|---|---|---|---|---|---|---|
+| mV | 1025 | 1050 | 1050 | 1050 | 1063 | 1075 |
+| VID | 84 | 80 | 80 | 80 | 77 | 76 |
 
 The points come from community reports and are not measured on our unit (third-party: the governor table of
 `katzzero/bc250-unofficial-community-guide` `06-gpu-governor.md` gives 2100/1025, 2200/1030-1050 and 2300/1075. The
@@ -118,9 +131,11 @@ The rules:
 - The thermal rules do not change: the 87 C warm zone and thermal cap, the 90 C thermal floor, the fan guard and
   the CPU gates apply at every tier. The PSU limit of 300 W does not change.
 - The board capability query (ABI 2 and later) reports the tier of this start, the stored tier, the reason, the
-  board fingerprint, the three envelopes, the three points and the CPU undervolt table. A reader that asks for ABI 1
-  gets the ABI 1 reply, with the overclock words at zero. ABI 3 adds the default CPU temperature cap
-  (`CpuDefaultTempC`, [tuner.md](tuner.md)). An ABI 2 reply has that word at zero.
+  board fingerprint, the three envelopes, the 100 MHz anchor overclock points, and the CPU undervolt table. A reader
+  that asks for ABI 1 gets the ABI 1 reply, with the overclock words at zero. ABI 3 adds the default CPU temperature
+  cap (`CpuDefaultTempC`, [tuner.md](tuner.md)). An ABI 2 reply has that word at zero. ABI 4 (`1280` bytes) appends
+  the 50 MHz fine GPU grid (`FineGpuStepMHz = 50`, 31 standard points, and 6 overclock points) while leaving bytes
+  `0..767` unchanged so ABI 1 to 3 readers keep working unchanged.
 - The control app asks for the cooling type and then shows three warnings. Each warning needs an explicit "I
   understand". A "Stop" at any step writes nothing. The app then writes `OcTier` and `OcTierBoard` through the
   ordinary plan and confirmation. The reset to defaults deletes both values.

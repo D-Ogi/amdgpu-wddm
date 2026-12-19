@@ -310,11 +310,11 @@
                                             // (b) An idle GPU runs at
                                             // 500 MHz while the lab has no work. The clock table
                                             // reaches down to 500 MHz at the lab floor's 820 mV /
-                                            // VID 116: 16 levels, index 0 = 500 MHz (the idle point),
-                                            // index 3 = 800 MHz (BC250_DPM_THERMAL_FLOOR_LEVEL),
-                                            // index 5 = 1000 MHz (BC250_DPM_FLOOR_LEVEL). 700 and
-                                            // 600 MHz keep the 100 MHz grid whole and no rule selects
-                                            // them. The governor holds the idle point after
+                                            // VID 116: 31 standard 50 MHz levels (index 0 = 500 MHz,
+                                            // index 6 = 800 MHz BC250_DPM_THERMAL_FLOOR_LEVEL,
+                                            // index 10 = 1000 MHz BC250_DPM_FLOOR_LEVEL; originally
+                                            // 16 levels on a 100 MHz grid in 0.7.207). 550..750 MHz
+                                            // keep the 50 MHz grid whole and no rule selects them. The governor holds the idle point after
                                             // DpmIdleHoldMs (3000) with the mean busy share of the
                                             // graphics engine and the paging node under
                                             // DpmIdleBusyPermille (2) and no work on the GFX ring, and
@@ -2071,9 +2071,13 @@ typedef struct _BC250_ESCAPE_DESKTOP_COMPOSITOR {
     unsigned long Reserved[6];              // out: 0
 } BC250_ESCAPE_DESKTOP_COMPOSITOR; // 80 bytes, ABI 1
 typedef char BC250_DESKTOP_COMPOSITOR_SIZE_CHECK[(sizeof(BC250_ESCAPE_DESKTOP_COMPOSITOR) == 80) ? 1 : -1];
-#define BC250_BOARD_CAPS_ABI 3u
+#define BC250_BOARD_CAPS_ABI 4u      // appends the fine (50 MHz) GPU clock grid at offset 768 (1280 bytes total)
+#define BC250_BOARD_CAPS_ABI_V3 3u   // 768-byte struct with CpuDefaultTempC and the 100 MHz anchor points
 #define BC250_BOARD_CAPS_ABI_V2 2u   // the overclock words, without CpuDefaultTempC
 #define BC250_BOARD_CAPS_ABI_V1 1u
+#define BC250_BOARD_CAPS_ABI3_SIZE 768u
+#define BC250_BOARD_CAPS_FINE_GPU_MAX 32u
+#define BC250_BOARD_CAPS_FINE_OC_MAX 8u
 #define BC250_BOARD_CAPS_SUPPORTED 1u
 #define BC250_BOARD_CAPS_FAN 2u
 #define BC250_BOARD_CAPS_GPU 4u
@@ -2111,4 +2115,11 @@ typedef struct _BC250_ESCAPE_BOARD_CAPS {
     // reader of those ABIs sees the reply it always saw. A request names the ABI it reads, and the driver answers it.
     unsigned long CpuDefaultTempC;
     unsigned long Reserved[20];
+    // ABI 4 (2026-12-19): the full 50 MHz GPU clock grid (qualified and overclock rows), appended past the 768-byte
+    // ABI 3 prefix so ABI 1..3 readers keep the 100 MHz anchor points and exact 768-byte layout unchanged.
+    unsigned long FineGpuStepMHz, FineGpuPointCount, FineOcPointCount, FineReserved0;
+    BC250_BOARD_GPU_POINT FineGpuPoints[BC250_BOARD_CAPS_FINE_GPU_MAX];
+    BC250_BOARD_GPU_POINT FineOcPoints[BC250_BOARD_CAPS_FINE_OC_MAX];
+    unsigned long ReservedV4[4];
 } BC250_ESCAPE_BOARD_CAPS;
+typedef char BC250_BOARD_CAPS_SIZE_CHECK[(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1280) ? 1 : -1];

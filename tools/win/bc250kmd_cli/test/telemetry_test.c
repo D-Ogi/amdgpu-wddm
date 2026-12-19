@@ -172,26 +172,35 @@ static NTSTATUS TelemetryEscapeFlags(void *data, unsigned size, int hardware)
     if (head->Command == BC250_ESCAPE_RUN_BOARD_CAPS) {
         BC250_ESCAPE_BOARD_CAPS *c = data;
         boardCalls++;
-        if (size != sizeof(*c) || hardware) return (NTSTATUS)0xC000000D;
+        if ((size != sizeof(*c) && size != BC250_BOARD_CAPS_ABI3_SIZE) || hardware) return (NTSTATUS)0xC000000D;
         if (boardMode == 1) return 0; /* old driver: unchanged UNKNOWN */
-        if (boardMode == 7) { /* a driver older than ABI 2: refuses it, answers ABI 1 without the overclock words */
+        if (boardMode == 7) { /* a driver older than ABI 2: refuses 1280 B and ABI 3/2, answers ABI 1 */
             unsigned i; ULONG *w = (ULONG *)c;
+            if (size != BC250_BOARD_CAPS_ABI3_SIZE) return (NTSTATUS)0xC000000D;
             if (c->AbiVersion != 1) { c->Status = BC250_ESCAPE_STATUS_REFUSED; c->NtStatus = (ULONG)0xC000000D; return 0; }
-            *c = boardFixture; c->AbiVersion = 1;
-            for (i = 139; i < sizeof(*c) / sizeof(ULONG); ++i) w[i] = 0;
+            memcpy(c, &boardFixture, BC250_BOARD_CAPS_ABI3_SIZE); c->AbiVersion = 1;
+            for (i = 139; i < BC250_BOARD_CAPS_ABI3_SIZE / sizeof(ULONG); ++i) w[i] = 0;
             return 0;
         }
-        if (boardMode == 8) { *c = boardFixture; c->OcPoints[1].Mv = 1000; return 0; } /* a falling overclock point */
-        if (boardMode == 9) { *c = boardFixture; c->AbiVersion = 1; return 0; }        /* ABI 1 with overclock words */
-        if (boardMode == 10) { /* a driver of ABI 2 (tester.36): refuses ABI 3, answers ABI 2 without the default cap */
+        if (boardMode == 8) { memcpy(c, &boardFixture, size); c->OcPoints[1].Mv = 1000; return 0; } /* a falling overclock point */
+        if (boardMode == 9) { memcpy(c, &boardFixture, size); c->AbiVersion = 1; return 0; }        /* ABI 1 with overclock words */
+        if (boardMode == 10) { /* a driver of ABI 2 (tester.36): refuses 1280 B and ABI 3, answers ABI 2 */
+            if (size != BC250_BOARD_CAPS_ABI3_SIZE) return (NTSTATUS)0xC000000D;
             if (c->AbiVersion != 2) { c->Status = BC250_ESCAPE_STATUS_REFUSED; c->NtStatus = (ULONG)0xC000000D; return 0; }
-            *c = boardFixture; c->AbiVersion = 2; c->CpuDefaultTempC = 0;
+            memcpy(c, &boardFixture, BC250_BOARD_CAPS_ABI3_SIZE); c->AbiVersion = 2; c->CpuDefaultTempC = 0;
             return 0;
         }
-        if (boardMode == 11) { *c = boardFixture; c->CpuDefaultTempC = c->CpuTempMaxC + 1; return 0; } /* out of the band */
-        if (boardMode == 12) { *c = boardFixture; c->AbiVersion = 2; return 0; }       /* ABI 2 with a default cap */
-        *c = boardFixture;
-        if (boardMode == 2) { memset(c, 0, sizeof(*c)); c->Magic=BC250_ESCAPE_MAGIC; c->Command=33; c->AbiVersion=1; c->Reason=1; }
+        if (boardMode == 11) { memcpy(c, &boardFixture, size); c->CpuDefaultTempC = c->CpuTempMaxC + 1; return 0; } /* out of the band */
+        if (boardMode == 12) { memcpy(c, &boardFixture, size); c->AbiVersion = 2; return 0; }       /* ABI 2 with a default cap */
+        if (boardMode == 13) { /* a driver of ABI 3 (tester.39v8): refuses 1280 B, answers ABI 3 in 768 B */
+            if (size != BC250_BOARD_CAPS_ABI3_SIZE) return (NTSTATUS)0xC000000D;
+            memcpy(c, &boardFixture, BC250_BOARD_CAPS_ABI3_SIZE); c->AbiVersion = 3;
+            return 0;
+        }
+        if (boardMode == 14) { memcpy(c, &boardFixture, size); c->FineGpuPoints[1].Mv = 800; return 0; } /* fine point below min */
+        memcpy(c, &boardFixture, size);
+        if (size == BC250_BOARD_CAPS_ABI3_SIZE) c->AbiVersion = 3;
+        if (boardMode == 2) { memset(c, 0, size); c->Magic=BC250_ESCAPE_MAGIC; c->Command=33; c->AbiVersion=1; c->Reason=1; }
         if (boardMode == 3) c->GpuPointCount = 17;
         if (boardMode == 4) c->Reserved[0] = 1;
         if (boardMode == 5) { c->Reason=2; c->Flags=1; }
@@ -280,16 +289,23 @@ int main(int argc, char **argv)
     }
     boardMode = 7; boardCalls = 0;
     CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) == 0 && caps.AbiVersion == 1 && caps.Flags == 31 &&
-          boardCalls == 3 && !caps.OcTierCount && !caps.CpuDefaultTempC);
+          boardCalls == 4 && !caps.OcTierCount && !caps.CpuDefaultTempC && !caps.FineGpuPointCount);
     boardMode = 10; boardCalls = 0;
     CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) == 0 && caps.AbiVersion == 2 && caps.Flags == 31 &&
-          boardCalls == 2 && caps.OcTierCount == 3 && !caps.CpuDefaultTempC);
+          boardCalls == 3 && caps.OcTierCount == 3 && !caps.CpuDefaultTempC && !caps.FineGpuPointCount);
+    boardMode = 13; boardCalls = 0;
+    CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) == 0 && caps.AbiVersion == 3 && caps.Flags == 31 &&
+          boardCalls == 2 && caps.OcTierCount == 3 && caps.CpuDefaultTempC == 87 && !caps.FineGpuPointCount);
+    boardMode = 13; boardCalls = 0;
+    CHECK(Bc250BoardCapabilities(&caps, BC250_BOARD_CAPS_ABI3_SIZE) == 0 && caps.AbiVersion == 3 && boardCalls == 1);
     boardMode = 11; CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) < 0);
     boardMode = 12; CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) < 0);
+    boardMode = 14; CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) < 0);
     boardMode = 8; CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) < 0);
     boardMode = 9; CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) < 0);
-    boardMode = 0; CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) == 0 && caps.AbiVersion == 3 && caps.OcTierCount == 3 &&
-                         caps.CpuDefaultTempC == 87);
+    boardMode = 0; CHECK(Bc250BoardCapabilities(&caps, sizeof(caps)) == 0 && caps.AbiVersion == 4 && caps.OcTierCount == 3 &&
+                         caps.CpuDefaultTempC == 87 && caps.FineGpuStepMHz == 50 && caps.FineGpuPointCount == 31 &&
+                         caps.FineOcPointCount == 6);
     boardMode = 0; escapeCalls = 0;
 
 

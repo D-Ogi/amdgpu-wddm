@@ -1372,7 +1372,7 @@ namespace AmdgpuWddmControl
             return "flags " + c.Flags + ", mode " + c.Mode + ", trial " + c.TrialRemainingMs + " ms left of " + c.TrialMs +
                 ", active " + TunerPlan.CurveText(c.Active) + ", stored " + (c.Has(CurveState.FlagStored) ? TunerPlan.CurveText(c.Stored) : "none") +
                 ", level " + c.Level + " (" + c.LevelMHz + " MHz, " + c.LevelMv + " mV), observed " + c.ObservedMHz + " MHz vid " + c.ObservedVid +
-                ", last reason " + c.Error + " at level " + c.ErrorLevel + ", sets " + c.Sets + " keeps " + c.Keeps + " cancels " + c.Cancels + " reverts " + c.Reverts;
+                ", last reason " + c.Error + " at level " + TunerView.FormatErrorLevel(c.ErrorLevel) + ", sets " + c.Sets + " keeps " + c.Keeps + " cancels " + c.Cancels + " reverts " + c.Reverts;
         }
 
         static string CpuLine(CpuState u)

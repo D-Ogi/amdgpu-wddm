@@ -113,8 +113,9 @@ $providerOut = Join-Path $obj 'board-provider'
 & (Join-Path $repo 'driver\kmd\test\run_board_provider.ps1') -Root (Split-Path (Split-Path $Kits -Parent) -Parent) -Out $providerOut -VsInstall $vs
 $env:AMDGPU_WDDM_BOARD_FIXTURE = Join-Path $providerOut 'board-caps.bin'
 $unknownBoardFixture = Join-Path $providerOut 'board-unknown.bin'
-$unknownBoard = New-Object byte[] 768
-[Array]::Copy([IO.File]::ReadAllBytes($env:AMDGPU_WDDM_BOARD_FIXTURE), $unknownBoard, 20)
+$boardFixtureBytes = [IO.File]::ReadAllBytes($env:AMDGPU_WDDM_BOARD_FIXTURE)
+$unknownBoard = New-Object byte[] $boardFixtureBytes.Length
+[Array]::Copy($boardFixtureBytes, $unknownBoard, 20)
 [Array]::Copy([BitConverter]::GetBytes([uint32]1), 0, $unknownBoard, 28, 4)
 [IO.File]::WriteAllBytes($unknownBoardFixture, $unknownBoard)
 # The same board with the liquid-cooling tier in force (src/OcUnlock.cs): words 139 to 142 of ABI 2 are the tier of

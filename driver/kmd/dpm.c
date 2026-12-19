@@ -21,7 +21,7 @@
 //
 // Settings, all REG_DWORD under Services\bc250kmd\Parameters:
 //   DpmMode         0 fixed-lab (today's 1000/820, set once at start), 1 DPM. Absent = BC250_DPM_DEFAULT_MODE.
-//   DpmMaxMHz       optional ceiling with DPM, 1000..2300, rounded down to the 100 MHz grid. Absent =
+//   DpmMaxMHz       optional ceiling with DPM, 1000..2300, rounded down to the 50 MHz grid. Absent =
 //                   BC250_DPM_DEFAULT_MAX_MHZ (2000). The overclock tier of this start (oc_tier.c) sets the hard
 //                   ceiling: 2000 with no tier, 2200 for air cooling, 2300 for liquid cooling. A value above the
 //                   tier's ceiling runs at that ceiling and is kept as written.
@@ -47,8 +47,8 @@
 //                   regression against the rules the lab measured before it; the zone's own numbers are tunable at
 //                   run time through RUN_DPM_TUNE ABI 3, and a RESET there turns the zone back on.
 //   DpmThermalRate  the rate rule (BD-281), in mC/s: from DpmThermalRateFromMc up, a rise at this rate or faster for
-//                   500 ms takes three levels off the thermal cap at once. Absent = BC250_DPM_RATE_MC_PER_S (1500),
-//                   0 turns the rule off, 500..10000 otherwise.
+//                   500 ms takes BC250_DPM_RATE_LEVELS (10 levels = 500 MHz) off the thermal cap at once. Absent =
+//                   BC250_DPM_RATE_MC_PER_S (1500), 0 turns the rule off, 500..10000 otherwise.
 //   DpmThermalRateFromMc  the lowest raw reading at which the rate rule acts. Absent = 80000, 70000..86000.
 //   DpmThermalHighZoneMc  the high-clock zone (BD-281): while the cap is above DpmThermalHighZoneMHz, the cap steps
 //                   down from this lead reading, and goes above that clock again only 1 C under it. Absent = 80000,
@@ -159,7 +159,7 @@ C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPM_TUNE, Status) == FIELD_OFFSET(BC250_ESCAP
 C_ASSERT(sizeof(BC250_ESCAPE_DPM_CURVE) == 360);  // ABI 1 (0.7.210); one size, so the dispatch has one test
 C_ASSERT(BC250_DPM_CURVE_POINTS == BC250_CURVE_POINTS);
 C_ASSERT(BC250_CURVE_FIRST_LEVEL == BC250_DPM_FLOOR_LEVEL);
-C_ASSERT(BC250_CURVE_FIRST_LEVEL + BC250_CURVE_POINTS == BC250_CLOCK_LEVELS);
+C_ASSERT(BC250_CURVE_FIRST_LEVEL + (BC250_CURVE_POINTS - 1u) * BC250_CURVE_STRIDE == BC250_DPM_TOP_LEVEL);
 C_ASSERT(BC250_CLOCK_CURVE_ERROR_COUNT == 7);     // 0.7.211 added UNTRIED: a KEEP of a candidate nobody applied
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPM_CURVE, Status) == FIELD_OFFSET(BC250_ESCAPE, Status) &&
          FIELD_OFFSET(BC250_ESCAPE_DPM_CURVE, Version) == FIELD_OFFSET(BC250_ESCAPE, Version));
@@ -2570,10 +2570,10 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
         Data->ActiveMv[i] = active.mv[i];
         Data->StoredMv[i] = stored.mv[i];
         Data->DefaultMv[i] = defaults.mv[i];
-        Data->FloorMv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i));
+        Data->FloorMv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE));
     }
     Data->FirstMHz = bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL);
-    Data->StepMHz = BC250_CLOCK_STEP_MHZ;
+    Data->StepMHz = BC250_CURVE_STEP_MHZ;
     Data->Points = BC250_CURVE_POINTS;
     Data->TrialMs = trialMs;
     Data->TrialRemainingMs = remaining;

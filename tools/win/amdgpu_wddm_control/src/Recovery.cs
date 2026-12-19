@@ -1577,7 +1577,9 @@ namespace AmdgpuWddmControl
                     p.Title = automatic ? "Automatic clocks" : "Clock settings";
                     if (action == "set-clocks" && mode != null && mode != 1)
                         return Refuse(p, "Only DpmMode 1 is written; leave automatic clocks unchecked for the fixed clock (driver default).");
-                    if (ceiling != null && !DpmSettings.IsValidCeiling(ceiling.Value)) return Refuse(p, "The ceiling " + ceiling + " MHz is not one of 1000, 1100 ... 2000 MHz.");
+                    if (ceiling != null && !DpmSettings.IsValidCeiling(ceiling.Value))
+                        return Refuse(p, "The ceiling " + ceiling + " MHz is not one of " + DpmSettings.MinMHz + ", " +
+                            (DpmSettings.MinMHz + BoardCapabilities.Current.GpuFineStepMHz) + " ... " + DpmSettings.HardMaxMHz + " MHz.");
                     var stored = s.P("DpmMaxMHz");
                     var clock = DpmSettings.PlanWrites(s.P("DpmMode"), stored, automatic, action == "enable-dpm" ? ceiling ?? stored : ceiling, s.StateSchema == 2);
                     if (action == "enable-dpm" && ceiling == null) clock.RemoveAll(w => w.Name == "DpmMaxMHz");

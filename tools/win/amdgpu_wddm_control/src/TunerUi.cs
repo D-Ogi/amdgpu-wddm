@@ -18,7 +18,7 @@ namespace AmdgpuWddmControl
     {
         uint[] _mv = Tuner.Table(), _line = Tuner.Table(), _floor = Tuner.Floors();
         int _selected;
-        int _now = -1, _ceiling = -1;               // the governor's level now and the highest speed, -1: not on the grid
+        uint _nowMHz, _ceilingMHz;                  // the governor's clock now and the ceiling in MHz, 0: outside curve range
         uint _nowMv;
         bool _drag;
         Tuner.ChangeGate _gate;                     // holds the two events while a drag or a key press runs
@@ -58,12 +58,13 @@ namespace AmdgpuWddmControl
         }
 
         // Where the chip runs now (a ring on the curve in force) and the highest speed the clock may reach (a dashed
-        // line), both from the driver's reading. Either one off the grid is not drawn.
-        public void SetMarks(int nowIndex, uint nowMv, int ceilingIndex)
+        // line), both from the driver's reading in MHz (including 50 MHz midpoints). Out-of-range values are not drawn.
+        public void SetMarks(uint nowMHz, uint nowMv, uint ceilingMHz)
         {
-            _now = nowIndex >= 0 && nowIndex < Tuner.Points ? nowIndex : -1;
+            uint maxMHz = Tuner.MHzAt(Tuner.Points - 1);
+            _nowMHz = nowMHz >= Tuner.FirstMHz && nowMHz <= maxMHz ? nowMHz : 0u;
             _nowMv = nowMv;
-            _ceiling = ceilingIndex >= 0 && ceilingIndex < Tuner.Points ? ceilingIndex : -1;
+            _ceilingMHz = ceilingMHz >= Tuner.FirstMHz && ceilingMHz <= maxMHz ? ceilingMHz : 0u;
             Invalidate();
         }
 
@@ -103,6 +104,15 @@ namespace AmdgpuWddmControl
         Point At(Rectangle r, int i, uint mv)
         {
             int x = r.Left + (Tuner.Points == 1 ? 0 : r.Width * i / (Tuner.Points - 1));
+            int y = r.Bottom - (int)((long)(Math.Max(LowMv, Math.Min(HighMv, (int)mv)) - LowMv) * r.Height / (HighMv - LowMv));
+            return new Point(x, y);
+        }
+
+        Point AtMHz(Rectangle r, uint mhz, uint mv)
+        {
+            uint span = Math.Max(1u, Tuner.MHzAt(Tuner.Points - 1) - Tuner.FirstMHz);
+            uint clamped = Math.Max(Tuner.FirstMHz, Math.Min(Tuner.MHzAt(Tuner.Points - 1), mhz));
+            int x = r.Left + (int)((long)r.Width * (clamped - Tuner.FirstMHz) / span);
             int y = r.Bottom - (int)((long)(Math.Max(LowMv, Math.Min(HighMv, (int)mv)) - LowMv) * r.Height / (HighMv - LowMv));
             return new Point(x, y);
         }
@@ -151,19 +161,19 @@ namespace AmdgpuWddmControl
                 var w = g.MeasureString(last, Theme.MonoSmall);
                 g.DrawString(last, Theme.MonoSmall, text, r.Right - w.Width, r.Bottom + Theme.S(3));
             }
-            if (_ceiling >= 0)
+            if (_ceilingMHz != 0)
                 using (var cap = new Pen(Theme.Warn, Theme.S(1)) { DashStyle = DashStyle.Dash })
                 {
-                    int x = At(r, _ceiling, 0).X;
+                    int x = AtMHz(r, _ceilingMHz, 0).X;
                     g.DrawLine(cap, x, r.Top, x, r.Bottom);
                 }
             Line(g, r, _line, Theme.Dim, 1, false);
             Line(g, r, _floor, Color.FromArgb(120, Theme.Teal), 1, false);
             Line(g, r, _mv, Theme.Teal, 2, true);
-            if (_now >= 0 && _nowMv != 0)
+            if (_nowMHz != 0 && _nowMv != 0)
                 using (var ring = new Pen(Theme.Text, Theme.S(2)))
                 {
-                    var p = At(r, _now, _nowMv);
+                    var p = AtMHz(r, _nowMHz, _nowMv);
                     int s = Theme.S(8);
                     g.DrawEllipse(ring, p.X - s, p.Y - s, s * 2, s * 2);
                 }

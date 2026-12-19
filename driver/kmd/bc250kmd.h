@@ -1883,4 +1883,4 @@ void BoardProviderUnbind(BC250_DEVICE* Device);
 // oc_tier.c: the overclock tier of this start, after BoardProviderBind and before DpmStart. Never fails the start.
 void OcTierStart(BC250_DEVICE* Device);
 ULONG OcTierCurrentBoard(BC250_DEVICE* Device);
-void BoardProviderCaps(BC250_DEVICE* Device, BC250_ESCAPE_BOARD_CAPS* Data, ULONG Flags);
+void BoardProviderCaps(BC250_DEVICE* Device, void* Data, ULONG Bytes, ULONG Flags);

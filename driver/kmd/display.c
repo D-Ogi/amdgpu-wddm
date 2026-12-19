@@ -721,8 +721,10 @@ NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Esca
     }
 #endif
     if (command == BC250_ESCAPE_RUN_BOARD_CAPS) {
-        if (Escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_BOARD_CAPS)) return STATUS_INVALID_PARAMETER;
-        BoardProviderCaps(device, (BC250_ESCAPE_BOARD_CAPS*)data, Escape->Flags.Value);
+        if (Escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_BOARD_CAPS) &&
+            Escape->PrivateDriverDataSize != BC250_BOARD_CAPS_ABI3_SIZE)
+            return STATUS_INVALID_PARAMETER;
+        BoardProviderCaps(device, data, Escape->PrivateDriverDataSize, Escape->Flags.Value);
         return STATUS_SUCCESS;
     }
     if (command == BC250_ESCAPE_GET_WAVES) {

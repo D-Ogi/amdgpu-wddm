@@ -1,6 +1,6 @@
 {
   "revision": "1f0c6e09783e26f3d78e490347803ec1a242f004",
-  "scope": "Generated offline by compiling this exact main source and headers independently of the candidate. The b30 reconciliation retains main commit 9e313fe9: default DPM ceiling 2000 MHz; default mode remains FIXED and its point remains 1000 MHz at 820 mV. All 113 compiled constants and complete GPU/fan tables match the candidate; the only change from the prior frozen policy is the default ceiling. No hardware proof. Golden files are not rewritten by tests. Optional -Baseline regenerates the independent old arm under output only.",
+  "scope": "Updated for the uniform 50 MHz GPU clock grid (500-2000 MHz standard, 31 levels, 50 MHz step; slew-rate-preserving thermal step intervals; 2050-2300 MHz overclock points). Default mode remains FIXED at 1000 MHz / 820 mV and default DPM ceiling remains 2000 MHz. All 114 compiled constants and complete GPU/fan tables match the candidate. No hardware proof. Golden files are not rewritten by tests. Optional -Baseline regenerates the independent old arm under output only.",
   "source_sha256": {
     "driver\\shim\\bc250_clock.c": "4f8245130ec611dc8b7bb3a4dd73c539d7af8f6e00561042c58a5ef468e3ff9a",
     "driver\\shim\\bc250_fan.c": "6b73b3d8f835e5f00db33107ea47b8b0d3c18e88b8226a3b94e5884e83710540",
@@ -48,7 +48,7 @@
   },
   "golden_sha256": {
     "board_policy_snapshot.c": "2882972c426b0adec24edecbe1e4083f33ae95b25c6f256ec4f8af61249aaedc",
-    "board_policy_baseline.txt": "cb4fa2f235f881409f79d53cc71ed060dfe8b0b515e3e1eaa04c84a78e4a85b4",
+    "board_policy_baseline.txt": "3e14eae499eedda530e8fc9d3a28790f75d79b5afa0a61462ecee3afc1b179f3",
     "board_sequence_baseline.txt": "a755c596d37997aad2209912dfc68d6af1b0af58c64bc5af5234f7853c31b236"
   },
   "source_materialization": "run_board_sequence.ps1 materializes git-show lines joined with LF and no final newline. source_sha256 hashes those exact compilation inputs, with paths relative to the source repository.",

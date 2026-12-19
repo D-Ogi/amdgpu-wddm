@@ -104,10 +104,13 @@ static void refused(unsigned t,unsigned mhz,unsigned mv){
 static void test_oc_tiers(void){
  unsigned t,mhz;
  // The overclock rows: fixed voltages, VID by the SVI2 formula, above the plain ceiling and under the absolute cap.
- CHECK(bc250_clock_points[16].mhz==2100 && bc250_clock_points[16].mv==1050 && bc250_clock_points[16].vid==80);
- CHECK(bc250_clock_points[17].mhz==2200 && bc250_clock_points[17].mv==1050 && bc250_clock_points[17].vid==80);
- CHECK(bc250_clock_points[18].mhz==2300 && bc250_clock_points[18].mv==1075 && bc250_clock_points[18].vid==76);
- for(t=16;t<BC250_CLOCK_ALL_LEVELS;t++)
+ CHECK(bc250_clock_points[31].mhz==2050 && bc250_clock_points[31].mv==1025 && bc250_clock_points[31].vid==84);
+ CHECK(bc250_clock_points[32].mhz==2100 && bc250_clock_points[32].mv==1050 && bc250_clock_points[32].vid==80);
+ CHECK(bc250_clock_points[33].mhz==2150 && bc250_clock_points[33].mv==1050 && bc250_clock_points[33].vid==80);
+ CHECK(bc250_clock_points[34].mhz==2200 && bc250_clock_points[34].mv==1050 && bc250_clock_points[34].vid==80);
+ CHECK(bc250_clock_points[35].mhz==2250 && bc250_clock_points[35].mv==1063 && bc250_clock_points[35].vid==77);
+ CHECK(bc250_clock_points[36].mhz==2300 && bc250_clock_points[36].mv==1075 && bc250_clock_points[36].vid==76);
+ for(t=BC250_CLOCK_LEVELS;t<BC250_CLOCK_ALL_LEVELS;t++)
   CHECK(bc250_clock_points[t].vid==bc250_clock_vid(bc250_clock_points[t].mv) &&
         bc250_clock_points[t].mv<=BC250_CLOCK_OC_CEILING_MV && bc250_clock_points[t].mv>=bc250_clock_points[t-1].mv);
  // The tier none admits nothing above 2000 MHz, whatever the voltage; the plain table is the same under every tier.
@@ -118,13 +121,15 @@ static void test_oc_tiers(void){
    if(mhz<=2000)CHECK(ok==plain);
    else {
     unsigned top=t==1?2200u:t==2?2300u:2000u;
-    int want=mhz<=top && mhz%100==0 && mv==bc250_clock_points[(mhz-500)/100].mv;
+    int want=mhz<=top && mhz%BC250_CLOCK_STEP_MHZ==0 && mv==bc250_clock_points[(mhz-BC250_CLOCK_MIN_MHZ)/BC250_CLOCK_STEP_MHZ].mv;
     CHECK(ok==want);
    }
   }
  }
+ refused(0,2050,1025);
  refused(0,2100,1050);
  refused(7,2100,1050);  // an unknown tier is the tier none
+ refused(1,2250,1063);  // air stops at 2200
  refused(1,2300,1075);  // air stops at 2200
  refused(1,2200,1075);  // a point carries its own voltage, never another
  refused(2,2300,1100);
@@ -132,14 +137,18 @@ static void test_oc_tiers(void){
  // Under a tier the overclock points go through the same transaction, sent without the import (direct_commit):
  // the voltage first, then the clock, and back.
  tier=2;
+ positive(2000,88,2050,1025);
  positive(2000,88,2100,1050);
+ positive(2000,88,2250,1063);
  positive(2000,88,2300,1075);
  positive(1000,116,2300,1075);
  positive(2300,76,2000,1000);
  positive(2300,76,1000,820);
  positive(2300,76,800,820);   // the thermal cap from the top to the bottom
+ positive(1000,116,1550,927); // a plain 50 MHz point under a tier is a plain point
  positive(1000,116,1500,919); // a plain point under a tier is a plain point
  tier=1;
+ positive(2000,88,2150,1050);
  positive(2000,88,2200,1050);
  positive(2200,80,2100,1050);
  tier=0;
@@ -276,11 +285,11 @@ int main(void){
   CHECK(bc250_clock_prepare(&c,1000,820,&r)==-71);CHECK(!r.ready && !b.end_count && !b.count && !b.temp_count);
  }
  {struct backend b={0};struct bc250_clock_report r;struct bc250_clock_io c=io(&b);
-  CHECK(bc250_clock_prepare(&c,1501,820,&r)==BC250_CLOCK_INVALID);    // off the 100 MHz grid
+  CHECK(bc250_clock_prepare(&c,1501,820,&r)==BC250_CLOCK_INVALID);    // off the 50 MHz grid
   CHECK(bc250_clock_prepare(&c,2100,1000,&r)==BC250_CLOCK_INVALID);   // above the ceiling clock
   CHECK(bc250_clock_prepare(&c,400,820,&r)==BC250_CLOCK_INVALID);     // below the table's lowest clock
-  CHECK(bc250_clock_prepare(&c,450,820,&r)==BC250_CLOCK_INVALID);     // off the grid, below the table
-  CHECK(bc250_clock_prepare(&c,750,820,&r)==BC250_CLOCK_INVALID);     // off the grid, below the floor
+  CHECK(bc250_clock_prepare(&c,450,820,&r)==BC250_CLOCK_INVALID);     // below the table
+  CHECK(bc250_clock_prepare(&c,725,820,&r)==BC250_CLOCK_INVALID);     // off the 50 MHz grid, below the floor
   CHECK(bc250_clock_prepare(&c,500,819,&r)==BC250_CLOCK_INVALID);     // no undervolt under the lab floor
   CHECK(bc250_clock_prepare(&c,800,819,&r)==BC250_CLOCK_INVALID);
   CHECK(bc250_clock_prepare(&c,900,819,&r)==BC250_CLOCK_INVALID);

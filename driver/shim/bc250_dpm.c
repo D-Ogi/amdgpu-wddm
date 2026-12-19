@@ -7,9 +7,9 @@
  * busy x clock, and a raise picks the lowest level at which that demand would fill TARGET of the
  * time. Raises happen at once, lowerings one step at a time after DOWN_HOLD_MS below DOWN on the
  * average, so a step down never lands at or above UP (the invariant at bc250_dpm_tune_check; the
- * defaults: 651 x 1.1 = 716.1 <= 900) and the two cannot chase each other. The thermal cap sits on
- * top and wins over everything, the lab floor included: since 0.7.205 it alone may go under it, to 900 or
- * 800 MHz at the floor's own 820 mV. Since 0.7.207 the idle state goes lower
+ * defaults: 651 x 1.05 = 683.55 <= 900) and the two cannot chase each other. The thermal cap sits on
+ * top and wins over everything, the lab floor included: since 0.7.205 it alone may go under it, to 950..800 MHz
+ * at the floor's own 820 mV. Since 0.7.207 the idle state goes lower
  * still, to 500 MHz, entered after a quiet window and held, since 0.7.216.6, while its own work fits it (a desktop
  * frame no longer leaves it). Since 0.7.213 the cap starts stepping in the soft
  * zone, 86 C, with the reading extrapolated 15 s along its own slope, and the clock stops rising at 83 C
@@ -225,7 +225,7 @@ enum bc250_dpm_tune_error bc250_dpm_tune_check(const struct bc250_dpm_tune *t, u
 	for (level = BC250_DPM_FLOOR_LEVEL + 1u; level <= top; level++)
 		if ((t->down_permille + 1u) * bc250_dpm_level_mhz(level) > t->up_permille * bc250_dpm_level_mhz(level - 1u))
 			return BC250_DPM_TUNE_LOWERING;
-	/* Invariant 2, with bc250_dpm_step's own arithmetic. At most 13 x 901 cases; run only when a tune changes. */
+	/* Invariant 2, with bc250_dpm_step's own arithmetic. At most 26 x 901 cases; run only when a tune changes. */
 	for (level = BC250_DPM_FLOOR_LEVEL; level < top; level++) {
 		unsigned int busy, mhz = bc250_dpm_level_mhz(level);
 		for (busy = t->up_permille; busy <= 1000u; busy++) {
@@ -1248,8 +1248,8 @@ unsigned int bc250_dpm_step(struct bc250_dpm_governor *g, const struct bc250_dpm
 			}
 		}
 		if (want == cur && g->avg_permille < t->down_permille) {
-			/* Above the thermal-ramp knee (70 C), non-fast-lane raises are rate-limited to 1000..4000 ms per
-			 * step while down_hold_ms defaults to 200 ms. For an actively loaded GPU (at or above the
+			/* Above the thermal-ramp knee (70 C), non-fast-lane raises are rate-limited to RAMP_MIN_MS..RAMP_MAX_MS
+			 * (500..2000 ms per 50 MHz step) while down_hold_ms defaults to 200 ms. For an actively loaded GPU (at or above the
 			 * configured idle-leave threshold), scale the load-driven downshift hold to half the ramp
 			 * interval so brief CPU stalls do not ratchet the clock down faster than the ramp can recover
 			 * (and micro-dips in the 70..78 C fast-lane band do not churn SMU writes either). Dipping below
