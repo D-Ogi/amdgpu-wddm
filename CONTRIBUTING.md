@@ -23,7 +23,7 @@ That grant includes relicensing parts of the contribution for upstream projects 
 You keep the copyright in your contribution.
 
 Declare any code copied from another project in the pull request and add its license to `THIRD-PARTY.md`.
-Unlicensed code (for example `ZEROAESQUERDA/BC250-windowsDriverTest`) cannot be accepted, however good it is.
+Code without an open-source license cannot be accepted, however good it is.
 
 ## Derivative projects and attribution
 
