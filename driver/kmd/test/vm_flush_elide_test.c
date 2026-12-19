@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+// Host test of driver/kmd/vm_flush_elide.h (Perf Wave 2B: per-ring VMID TLB-flush elision).
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+
+typedef unsigned char BOOLEAN;
+typedef unsigned long ULONG;
+typedef unsigned short USHORT;
+typedef unsigned long long ULONGLONG;
+typedef long long LONG64;
+#ifndef TRUE
+#define TRUE 1
+#endif
+#ifndef FALSE
+#define FALSE 0
+#endif
+
+#include "../vm_flush_elide.h"
+
+static unsigned g_checks = 0;
+static unsigned g_failures = 0;
+
+static void check(int cond, const char* msg)
+{
+    ++g_checks;
+    if (!cond) {
+        ++g_failures;
+        fprintf(stderr, "FAIL: %s\n", msg);
+    }
+}
+
+int main(void)
+{
+    BC250_VM_FLUSH_RING_STATE gfx, compute;
+    const ULONGLONG rootA = 0x100000000ULL;
+    const ULONGLONG rootB = 0x200000000ULL;
+
+    Bc250VmFlushRingReset(&gfx);
+    Bc250VmFlushRingReset(&compute);
+
+    /* 1. Fresh state always requires flush. */
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 10) == TRUE, "fresh state requires flush");
+
+    /* 2. Record clean flush -> subsequent reuse with same (vmid, root, gen) elides. */
+    Bc250VmFlushRecord(&gfx, FALSE, FALSE, 3, rootA, 10, 10);
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 10) == FALSE, "same vmid/root/gen elides");
+
+    /* 3. Compute ring is tracked independently from GFX ring. */
+    check(Bc250VmFlushNeeded(&compute, TRUE, FALSE, FALSE, 3, rootA, 10) == TRUE, "compute ring still needs own flush");
+    Bc250VmFlushRecord(&compute, FALSE, FALSE, 3, rootA, 10, 10);
+    check(Bc250VmFlushNeeded(&compute, TRUE, FALSE, FALSE, 3, rootA, 10) == FALSE, "compute ring elides after own flush");
+
+    /* 4. Gate off (EnableVmFlushElide=0) forces unconditional flush. */
+    check(Bc250VmFlushNeeded(&gfx, FALSE, FALSE, FALSE, 3, rootA, 10) == TRUE, "gate off disables elision");
+
+    /* 5. VMID 0, out-of-range VMID, zero root, or non-positive gen always flush. */
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 0, rootA, 10) == TRUE, "VMID 0 never elides");
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, BC250_VMID_COUNT, rootA, 10) == TRUE, "OOB VMID never elides");
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, 0, 10) == TRUE, "zero root never elides");
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 0) == TRUE, "gen 0 never elides");
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, -1) == TRUE, "negative gen never elides");
+
+    /* 6. Claim always flushes; cross-ring claim clears both rings (prevents A->B->A ABA). */
+    check(Bc250VmFlushNeeded(&gfx, TRUE, TRUE, FALSE, 3, rootA, 10) == TRUE, "claim always forces flush");
+    Bc250VmFlushClearVmid(&gfx, 3);
+    Bc250VmFlushClearVmid(&compute, 3);
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 10) == TRUE, "cleared gfx VMID requires flush");
+    check(Bc250VmFlushNeeded(&compute, TRUE, FALSE, FALSE, 3, rootA, 10) == TRUE, "cleared compute VMID requires flush");
+
+    /* 7. Different root at same VMID requires flush. */
+    Bc250VmFlushRecord(&gfx, FALSE, FALSE, 3, rootA, 10, 10);
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootB, 10) == TRUE, "different root requires flush");
+
+    /* 8. Any PteGen bump forces flush. */
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 11) == TRUE, "PteGen bump requires flush");
+
+    /* 9. Paging in flight forces flush and refuses to latch clean state. */
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, TRUE, 3, rootA, 10) == TRUE, "paging in flight forces flush");
+    Bc250VmFlushRecord(&gfx, TRUE, FALSE, 3, rootA, 11, 11);
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 11) == TRUE, "record with pagingBefore does not latch");
+    Bc250VmFlushRecord(&gfx, FALSE, TRUE, 3, rootA, 11, 11);
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 11) == TRUE, "record with pagingAfter does not latch");
+
+    /* 10. Concurrent PteGen bump during submit refuses to latch clean state. */
+    Bc250VmFlushRecord(&gfx, FALSE, FALSE, 3, rootA, 11, 12);
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 11) == TRUE, "concurrent gen change does not latch old gen");
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 12) == TRUE, "concurrent gen change does not latch new gen");
+
+    /* 11. Ring reset clears all VMIDs. */
+    Bc250VmFlushRecord(&gfx, FALSE, FALSE, 3, rootA, 12, 12);
+    Bc250VmFlushRecord(&gfx, FALSE, FALSE, 4, rootB, 12, 12);
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 12) == FALSE, "vmid 3 elides before reset");
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 4, rootB, 12) == FALSE, "vmid 4 elides before reset");
+    Bc250VmFlushRingReset(&gfx);
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 12) == TRUE, "vmid 3 flushes after ring reset");
+    check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 4, rootB, 12) == TRUE, "vmid 4 flushes after ring reset");
+
+    printf("vm_flush_elide_test: %u checks, %u failures\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}

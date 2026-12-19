@@ -113,6 +113,19 @@ typedef struct _BC250_VIDMM {
 } BC250_VIDMM;
 
 static BC250_VIDMM g_VidMm;
+// Monotonic generation bumped on every CPU or SDMA page-table mutation and TLB flush event (vm_flush_elide.h).
+// Lock-free interlocked operations so DISPATCH_LEVEL paging submit/retire paths can bump safely.
+static volatile LONG64 g_VidMmPteGen = 1;
+
+LONG64 VidMmBumpPteGen(void)
+{
+    return InterlockedIncrement64(&g_VidMmPteGen);
+}
+
+LONG64 VidMmReadPteGen(void)
+{
+    return InterlockedCompareExchange64(&g_VidMmPteGen, 0, 0);
+}
 
 // dxgmms2 numbers the levels from the leaf: level 0 names pages, everything above names a lower table
 // (bc250_pte.h question 3; the GPU virtual address page of the WDK documentation), or with LargePage the memory
@@ -666,11 +679,15 @@ static NTSTATUS VidMmUpdatePageTableLocked(_In_ const DXGK_BUILDPAGINGBUFFER_UPD
 NTSTATUS VidMmUpdatePageTable(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update)
 {
     NTSTATUS status;
+    // Bump both before and after the CPU page-table write so no concurrent submit can latch a clean
+    // generation across an in-progress PTE mutation.
+    (void)VidMmBumpPteGen();
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&g_VidMm.CpuUpdateLock);
     status = VidMmUpdatePageTableLocked(Update);
     ExReleasePushLockExclusive(&g_VidMm.CpuUpdateLock);
     KeLeaveCriticalRegion();
+    (void)VidMmBumpPteGen();
     return status;
 }
 
@@ -750,6 +767,7 @@ NTSTATUS VidMmCommitPagingUpdate(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETAB
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
+    (void)VidMmBumpPteGen();
     return status;
 }
 
@@ -826,6 +844,7 @@ NTSTATUS VidMmCommitPagingCopy(ULONGLONG Source, ULONGLONG Destination, ULONG Co
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
+    (void)VidMmBumpPteGen();
     return status;
 }
 
@@ -853,6 +872,7 @@ NTSTATUS VidMmCommitPagingFill(ULONGLONG Physical, ULONGLONG Bytes, ULONG Patter
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
+    (void)VidMmBumpPteGen();
     return status;
 }
 

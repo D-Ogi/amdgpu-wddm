@@ -40,6 +40,7 @@
 #include "adapter_reset.h"   // TDR recovery S1: the ring witnesses of DxgkDdiResetFromTimeout
 #include "power_loss.h"      // BD-188 D-2: the witness ids
 #include "vmid_pool.h"
+#include "vm_flush_elide.h"
 #include "bc250_sdma_virtual_ptes.h"
 #include "paging_intervals.h"
 #include "paging_permutation.h"
@@ -201,8 +202,12 @@ typedef struct _BC250_GFX {
     // Read once at GfxStart; 0 = the MMIO flush of 0.7.216.24, byte for byte (the rollback). The admission decision
     // (Bc250VmidAdmit) does not change with the gate: only how the root reaches the register.
     BOOLEAN RingVmFlushGate;        // EnableRingVmFlush, read once at GfxStart; absent = on, 0 = off
+    BOOLEAN RingVmFlushElideGate;   // EnableVmFlushElide, read once at GfxStart; absent = on, 0 = off
     volatile LONG RingVmFlushes;    // jobs whose flush was emitted on the ring
     volatile LONG RingVmFlushSame;  // of those, the ones whose VMID already held the root
+    volatile LONG RingVmFlushesElided; // jobs whose ring VM flush was safely elided (unchanged VMID/root/PteGen)
+    BC250_VM_FLUSH_RING_STATE GfxFlushState;     // under GartLock: last flushed (root, PteGen) per VMID on GFX ring
+    BC250_VM_FLUSH_RING_STATE ComputeFlushState; // under GartLock: last flushed (root, PteGen) per VMID on compute ring
     BOOLEAN VmidProbed;             // the bring-up read ran; once per device start, a teardown does not clear it
     USHORT VmidMembers;             // the pool: VMIDs 1 and 3..15 less what the bring-up read found programmed
     USHORT VmidExcluded;            // the VMIDs that read found programmed by something else
@@ -471,6 +476,9 @@ static void TearDown(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
     InterlockedExchange(&Gfx->PagingSubmitInFlight, 0);
     // GfxAccessClose ran first and the caller holds GfxPagingLock exclusively: no reader of the table is left.
     Bc250VmidResetAll(&Gfx->Vmid, &Gfx->VmidHistory);
+    Bc250VmFlushRingReset(&Gfx->GfxFlushState);
+    Bc250VmFlushRingReset(&Gfx->ComputeFlushState);
+    (void)VidMmBumpPteGen();
     if (Gfx->Dispatch) { bc250_gfx_dispatch_teardown(Adev); Gfx->Dispatch = FALSE; }
     bc250_sdma_teardown(Adev);
     bc250_gfx_teardown(Adev);
@@ -1328,6 +1336,8 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
 
     // Do not reopen or signal here. ResetEngine still has to commit its WDDM queue
     // and scheduler boundary under the same lock as the private timeout latch.
+    Bc250VmFlushRingReset(Compute ? &gfx->ComputeFlushState : &gfx->GfxFlushState);
+    (void)VidMmBumpPteGen();
     ExReleaseFastMutex(&Device->GartLock);
 
     // A refusal says which register and why, because a refused kill and a kill the waves outlived look the same
@@ -1449,6 +1459,8 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
     adev->backend = previousBackend;
     // Section 7: a KIQ that did not answer is not trusted by the next stop either.
     if (r != 0 && Bc250QueueResetKiqStep(res.step)) Device->GpuStopUnconfirmed = TRUE;
+    Bc250VmFlushRingReset(Compute ? &gfx->ComputeFlushState : &gfx->GfxFlushState);
+    (void)VidMmBumpPteGen();
     ExReleaseFastMutex(&Device->GartLock);
     *Micros = (ULONG)((KeQueryInterruptTime() - start) / 10ull);
 
@@ -2191,6 +2203,8 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
             KeAcquireSpinLock(&Gfx->VmidLock, &irql);
             Bc250VmidClaim(&Gfx->Vmid, &Gfx->VmidHistory, Vmid, RootPhysical);
             KeReleaseSpinLock(&Gfx->VmidLock, irql);
+            Bc250VmFlushClearVmid(&Gfx->GfxFlushState, Vmid);
+            Bc250VmFlushClearVmid(&Gfx->ComputeFlushState, Vmid);
             if (decision.Pool) InterlockedIncrement(&Gfx->VmidClaims);
         }
         else if (decision.Pool) InterlockedIncrement(&Gfx->VmidReuses);
@@ -2250,17 +2264,38 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
         // CP fetches the IB, and the job makes every access, through this VMID's page tables.
         if (Gfx->RingVmFlushGate)
         {
-            // The root pair and the invalidation go in front of the frame, on the gfx ring's own invalidation
-            // engine (BC250_INV_ENG_GFX_RING: the CPU path owns engine 17 and the paging stream engine 0, so no
-            // two writers share a request and an acknowledge). The root write is emitted whether or not the VMID
-            // already holds this root: the invalidation is needed on every job anyway, and an unconditional write
-            // keeps the register and the table in step after an emitter that refused.
-            result = bc250_gfx_submit_job_vm_multi(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                   AMDGPU_FENCE_FLAG_INT, RootPhysical, BC250_INV_ENG_GFX_RING);
-            if (result == 0)
+            const LONG64 pteGenBefore = VidMmReadPteGen();
+            const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+            const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
+                                                         decision.Claim ? TRUE : FALSE, pagingBefore,
+                                                         Vmid, RootPhysical, pteGenBefore);
+            if (needFlush)
             {
-                InterlockedIncrement(&Gfx->RingVmFlushes);
-                if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
+                // The root pair and the invalidation go in front of the frame, on the gfx ring's own invalidation
+                // engine (BC250_INV_ENG_GFX_RING: the CPU path owns engine 17 and the paging stream engine 0, so no
+                // two writers share a request and an acknowledge).
+                result = bc250_gfx_submit_job_vm_multi(ring, shimIbs, NumIbs, Vmid, address, seq,
+                                                       AMDGPU_FENCE_FLAG_INT, RootPhysical, BC250_INV_ENG_GFX_RING);
+                if (result == 0 && NT_SUCCESS(Gfx->Sequence.Fault))
+                {
+                    const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+                    Bc250VmFlushRecord(&Gfx->GfxFlushState, pagingBefore, pagingAfter,
+                                       Vmid, RootPhysical, pteGenBefore, VidMmReadPteGen());
+                    InterlockedIncrement(&Gfx->RingVmFlushes);
+                    if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
+                }
+                else
+                {
+                    Bc250VmFlushClearVmid(&Gfx->GfxFlushState, Vmid);
+                }
+            }
+            else
+            {
+                result = bc250_gfx_submit_job_multi(ring, shimIbs, NumIbs, Vmid, address, seq, AMDGPU_FENCE_FLAG_INT);
+                if (result == 0 && NT_SUCCESS(Gfx->Sequence.Fault))
+                    InterlockedIncrement(&Gfx->RingVmFlushesElided);
+                else
+                    Bc250VmFlushClearVmid(&Gfx->GfxFlushState, Vmid);
             }
         }
         else
@@ -2601,6 +2636,8 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
         KeAcquireSpinLock(&Gfx->VmidLock, &irql);
         Bc250VmidClaim(&Gfx->Vmid, &Gfx->VmidHistory, vmid, RootPhysical);
         KeReleaseSpinLock(&Gfx->VmidLock, irql);
+        Bc250VmFlushClearVmid(&Gfx->GfxFlushState, vmid);
+        Bc250VmFlushClearVmid(&Gfx->ComputeFlushState, vmid);
         InterlockedIncrement(&Gfx->VmidClaims);
     }
     else InterlockedIncrement(&Gfx->VmidReuses);
@@ -2617,27 +2654,47 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
         GuardLog("gfx: compute job seq %lu vmid %lu fence %lu ib 0x%llX x%lu (%lu) ctx 0x%llX pid %lu", seq, vmid,
                  Identity->Fence, firstGpuAddress, firstSizeBytes / 4, NumIbs, Identity->Context, Identity->ProcessId);
     else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
-    // The root pair and the invalidation on engine 4, then the IB(s) with INDIRECT_BUFFER_VALID, then the fence with
-    // the interrupt: upstream's compute frame (gfx_v10_0_ring_emit_vm_flush, emit_ib_compute, emit_fence).
-    result = bc250_gfx_submit_job_compute_multi(ring, shimIbs, NumIbs, vmid, address, seq,
-                                                AMDGPU_FENCE_FLAG_INT, 1, RootPhysical, BC250_INV_ENG_COMPUTE_RING);
-    if (result != 0 || !NT_SUCCESS(Gfx->Sequence.Fault))
+    // The root pair and the invalidation on engine 4 (elided when this compute ring already flushed
+    // (vmid, RootPhysical) at the current VidMmPteGen with zero paging in flight), then the IB(s) with
+    // INDIRECT_BUFFER_VALID, then the fence with the interrupt.
     {
-        // Nothing was committed (the emitter undoes its allocation). A claim stands with no live job, and the next
-        // job of this VMID writes the root again, as on node 0.
-        (void)InterlockedCompareExchange(&Gfx->ComputeInFlight, previousPending, (LONG)seq);
-        Gfx->ComputeSeq = previousSeq;
-        GuardLog("gfx: compute IB 0x%llX x%lu dwords (%lu ibs) at VMID %lu refused, result %d",
-                 firstGpuAddress, firstSizeBytes / 4, NumIbs, vmid, result);
-        if (!NT_SUCCESS(Gfx->Sequence.Fault)) return Gfx->Sequence.Fault;
-        return result == BC250_EBUSY ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
+        const LONG64 pteGenBefore = VidMmReadPteGen();
+        const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+        const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->ComputeFlushState, Gfx->RingVmFlushElideGate,
+                                                     decision.Claim ? TRUE : FALSE, pagingBefore,
+                                                     vmid, RootPhysical, pteGenBefore);
+        result = bc250_gfx_submit_job_compute_multi(ring, shimIbs, NumIbs, vmid, address, seq,
+                                                    AMDGPU_FENCE_FLAG_INT, needFlush ? 1 : 0, RootPhysical,
+                                                    BC250_INV_ENG_COMPUTE_RING);
+        if (result != 0 || !NT_SUCCESS(Gfx->Sequence.Fault))
+        {
+            Bc250VmFlushClearVmid(&Gfx->ComputeFlushState, vmid);
+            // Nothing was committed (the emitter undoes its allocation). A claim stands with no live job, and the next
+            // job of this VMID writes the root again, as on node 0.
+            (void)InterlockedCompareExchange(&Gfx->ComputeInFlight, previousPending, (LONG)seq);
+            Gfx->ComputeSeq = previousSeq;
+            GuardLog("gfx: compute IB 0x%llX x%lu dwords (%lu ibs) at VMID %lu refused, result %d",
+                     firstGpuAddress, firstSizeBytes / 4, NumIbs, vmid, result);
+            if (!NT_SUCCESS(Gfx->Sequence.Fault)) return Gfx->Sequence.Fault;
+            return result == BC250_EBUSY ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
+        }
+        if (needFlush)
+        {
+            const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+            Bc250VmFlushRecord(&Gfx->ComputeFlushState, pagingBefore, pagingAfter,
+                               vmid, RootPhysical, pteGenBefore, VidMmReadPteGen());
+            InterlockedIncrement(&Gfx->RingVmFlushes);
+            if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
+        }
+        else
+        {
+            InterlockedIncrement(&Gfx->RingVmFlushesElided);
+        }
     }
 
     KeAcquireSpinLock(&Gfx->VmidLock, &irql);
     Bc250VmidSubmittedCompute(&Gfx->Vmid, vmid, seq, Identity != NULL ? Identity->ProcessId : 0);
     KeReleaseSpinLock(&Gfx->VmidLock, irql);
-    InterlockedIncrement(&Gfx->RingVmFlushes);
-    if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
     if (VmidUsed != NULL) *VmidUsed = vmid;
     if (Identity != NULL)
         PagingJournalGfxSubmit(seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context, Identity->Node,
@@ -3646,6 +3703,9 @@ static BOOLEAN GfxPagingFenceArrivedAccess(_Inout_ BC250_DEVICE* Device, ULONG S
     // comment states.
     if (gfx == NULL || gfx->PagingDevicePtr == NULL || Seq == 0) return FALSE;
     if ((ULONG)bc250_sdma_fence_read(gfx->PagingDevicePtr, BC250_PAGING_FENCE_SLOT) != Seq) return FALSE;
+    // Bump PTE generation BEFORE clearing PagingSubmitInFlight so any submit that observes
+    // PagingSubmitInFlight == 0 also observes the post-retirement generation and flushes TLB.
+    (void)VidMmBumpPteGen();
     if (gfx->PagingSubmitSeq == Seq) InterlockedExchange(&gfx->PagingSubmitInFlight, 0);
     return TRUE;
 }
@@ -4845,6 +4905,7 @@ NTSTATUS GfxPagingBuildUpdate(_Inout_ BC250_DEVICE* Device,
     result = bc250_sdma_paging_update_ptes(gfx->PagingDevicePtr,(u32*)DmaBuffer,budget,mc,
                                           entries,count*slots,scratch,1u+3u*(DmaBufferOffset/4u),&written);
     if (result == BC250_SDMA_PAGING_OK) {
+        (void)VidMmBumpPteGen();
         *DwordsWritten = written; *NextEntry = StartEntry + count;
         if (*NextEntry != Update->NumPageTableEntries) status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
     } else if (result == BC250_SDMA_PAGING_INSUFFICIENT) status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
@@ -4978,6 +5039,7 @@ NTSTATUS GfxPagingBuildFlush(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
         if (result == BC250_SDMA_PAGING_OK) { total += written; count++; }
     }
     if (result == BC250_SDMA_PAGING_OK) {
+        (void)VidMmBumpPteGen();
         *DwordsWritten = total;
         if (pool) {
             LONG n = InterlockedIncrement(&gfx->VmidFlushes);
@@ -5213,6 +5275,7 @@ static NTSTATUS GfxSubmitPagingAccess(_Inout_ BC250_DEVICE* Device, const void* 
     GfxSdmaPublishLocked(Device, ring);
     KeReleaseSpinLock(&gfx->Sdma0RingLock, irql);
 
+    (void)VidMmBumpPteGen();
     gfx->PagingSubmitSeq = seq;
     *Seq = seq;
     GfxLogBoundary(&boundary, seq);
@@ -5381,6 +5444,9 @@ static NTSTATUS GfxPowerRetainedLocked(BC250_DEVICE* Device, BC250_GFX* Gfx,
     // Force VMID reprogramming on the next job. The tenancies go to the history; access is closed and
     // GfxPagingLock is exclusive here, so no reader of the table is left (the VmidLock comment in BC250_GFX).
     Bc250VmidResetAll(&Gfx->Vmid,&Gfx->VmidHistory);
+    Bc250VmFlushRingReset(&Gfx->GfxFlushState);
+    Bc250VmFlushRingReset(&Gfx->ComputeFlushState);
+    (void)VidMmBumpPteGen();
     KeMemoryBarrier();
     // From the first hardware write onward the prior halt verdict is invalid.
     Gfx->PowerSuspended=FALSE;
@@ -5572,6 +5638,10 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     //                                 frame, byte for byte: the rollback. Independent of
     //                                 EnableVmidPool; both on is the recommended pair and the default.
     gfx->RingVmFlushGate = (GuardReadSetting(L"EnableRingVmFlush", 1) != 0);
+    gfx->RingVmFlushElideGate = (GuardReadSetting(L"EnableVmFlushElide", 1) != 0);
+    Bc250VmFlushRingReset(&gfx->GfxFlushState);
+    Bc250VmFlushRingReset(&gfx->ComputeFlushState);
+    (void)VidMmBumpPteGen();
     // Node 2, the compute ring (docs/design/compute-node.md). EnableComputeQueue is the person's switch, in both
     // flavours ("Compute queue" in the control app): absent or 1 = open, 0 = closed, read once for this start.
     // Node 2 also needs every gate it rests on: EnableGpuSubmit (the ring), the paging node (node 2 is ordinal 2),
@@ -5596,8 +5666,9 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     GuardLog("gfx: ready, GPU submission %s, paging node %s, hot submit log %s", gfx->SubmitGate ? "allowed" : "off",
              gfx->PagingGate ? "allowed" : "off", gfx->HotSubmitLog ? "on" : "off");
     GuardLog("gfx: VMID pool %s", gfx->VmidPoolGate ? "on (EnableVmidPool)" : "off (EnableVmidPool 0): every job at VMID 1");
-    GuardLog("gfx: VM flush %s", gfx->RingVmFlushGate ? "on the ring (EnableRingVmFlush), engine 1" :
-             "by MMIO before the frame (EnableRingVmFlush 0), engine 17");
+    GuardLog("gfx: VM flush %s (elide %s)", gfx->RingVmFlushGate ? "on the ring (EnableRingVmFlush), engine 1" :
+             "by MMIO before the frame (EnableRingVmFlush 0), engine 17",
+             gfx->RingVmFlushElideGate ? "on" : "off");
     GuardLog("gfx: compute node %s", gfx->ComputeGate ? "open: node 2 on compute ring 1, fence slot 11, engine 4" :
              gfx->ComputeOffBySetting ? "closed (EnableComputeQueue 0)" : "closed (a gate it rests on is closed)");
     return STATUS_SUCCESS;
