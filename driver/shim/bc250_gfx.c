@@ -55,14 +55,19 @@
 
 /* amdgpu_ring.c:114 ring->ring_size = roundup_pow_of_two(max_dw * 4 * sched_hw_submission).
  * Every ring here is created with max_dw = 1024 (amdgpu_gfx.c:331 for the KIQ, gfx_v10_0_sw_init
- * for the others). sched_hw_submission is amdgpu_sched_hw_submission, default 2, raised to 256 for
- * the KIQ. So the KIQ ring is 1 MB and the rest are 8 KB.
+ * for the others). Upstream Linux defaults sched_hw_submission to 2 (8 KB, 8 aligned 256-dw
+ * slots, max 7 in-flight jobs) and 256 for the KIQ (1 MB).
+ *
+ * Deviation from Linux: raise GFX and compute rings from 8 KB (sched_hw_submission=2) to 64 KB
+ * (sched_hw_submission=16, 16384 dwords = 64 aligned 256-dw slots, QUEUE_SIZE=13) so WDDM can
+ * keep BC250_GFX_PENDING_MAX=32 jobs in flight without stalling on STATUS_DEVICE_BUSY ring full
+ * during multi-pass D3D12/Vulkan frames, while leaving 2x ring margin for multi-IB submits.
  *
  * The KIQ size is not taken on trust: the traced CP_HQD_PQ_CONTROL is 0xD0308911, whose QUEUE_SIZE
  * field is 17, and order_base_2(queue_size / 4) - 1 = 17 gives exactly 1 MB. */
 #define BC250_RING_MAX_DW	1024u
 #define BC250_KIQ_RING_SIZE	(BC250_RING_MAX_DW * 4u * 256u)
-#define BC250_RING_SIZE		(BC250_RING_MAX_DW * 4u * 2u)
+#define BC250_RING_SIZE		(BC250_RING_MAX_DW * 4u * 16u)
 
 /* amdgpu_ring.h: the align mask and NOP of the GFX10 ring function tables (gfx_v10_0.c:9829,
  * :9887, :9927). All three CP ring types pad to 256 dwords (align mask 0xff) with

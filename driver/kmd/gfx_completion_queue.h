@@ -3,7 +3,7 @@
 #define BC250_GFX_COMPLETION_QUEUE_H
 /* Bounded independently of CP fetch progress: consumed ring words do not imply
  * completed shaders or permission to retire the scheduler fence. Caller locks. */
-#define BC250_GFX_PENDING_MAX 7u
+#define BC250_GFX_PENDING_MAX 32u
 typedef struct BC250_GFX_COMPLETION {
     unsigned int Seq, Fence, ReportFence, Node;
     unsigned long long Epoch;

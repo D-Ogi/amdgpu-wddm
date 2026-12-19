@@ -2187,8 +2187,8 @@ static void WddmRingGapVsync(_Inout_ BC250_WDDM* Wddm)
 // work must not extend a hung job's watchdog - and is now also what stops a queued job from being charged for
 // its wait. What a push behind a running head MAY move is the moment the watchdog next looks, because the look is
 // a fixed cadence and not a fresh budget: the deadline is absolute and the staleness window keeps accumulating
-// across a deferred check, so the cost of a deferral is one tick of detection latency, and the queue is seven
-// deep (BC250_GFX_PENDING_MAX), so it is bounded by six of them. In exchange this function keeps the property it
+// across a deferred check, so the cost of a deferral is one tick of detection latency, and the queue is
+// BC250_GFX_PENDING_MAX deep, so it is bounded. In exchange this function keeps the property it
 // had before BD-114 - it leaves the timer armed whenever a head exists - instead of making the watchdog depend on
 // an unbroken chain of DPC self-re-arms.
 static void WddmGfxHeadLocked(BC250_WDDM* Wddm)

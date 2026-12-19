@@ -22,7 +22,7 @@ static unsigned checks, bad;
 
 /* ---- the model --------------------------------------------------------------------------------------------- */
 
-#define MODEL_PENDING_MAX 7u                /* BC250_GFX_PENDING_MAX: WddmSubmitHardware's queue bound */
+#define MODEL_PENDING_MAX 32u               /* BC250_GFX_PENDING_MAX: WddmSubmitHardware's queue bound */
 #define MODEL_DEPTH_MAX 64u
 
 typedef struct {

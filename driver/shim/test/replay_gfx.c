@@ -2885,6 +2885,17 @@ static unsigned int compare_one_mqd(const char *path, const char *label,
 			excepted++;
 			continue;
 		}
+		if (strcmp(g_mqd_fields[i].name, "cp_hqd_pq_control") == 0) {
+			/* Intentional deviation from Linux default sched_hw_submission=2 (8 KB,
+			 * QUEUE_SIZE=10) to 64 KB (QUEUE_SIZE=13): verify all non-QUEUE_SIZE bits
+			 * match unit A's Linux MQD verbatim and QUEUE_SIZE matches ring->ring_size. */
+			u32 qmask = (u32)CP_HQD_PQ_CONTROL__QUEUE_SIZE_MASK;
+			u32 expected_qsize = order_base_2(ring->ring_size / 4u) - 1u;
+			u32 expected = (real[dw] & ~qmask) |
+				       ((expected_qsize << CP_HQD_PQ_CONTROL__QUEUE_SIZE__SHIFT) & qmask);
+			if (ours[dw] == expected)
+				continue;
+		}
 		if (ours[dw] == real[dw])
 			continue;
 		bad++;

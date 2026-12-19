@@ -25,7 +25,7 @@ static unsigned CheckCount;
 #define CHECK(x) do { CheckCount++; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 #define MS 10000ull                     /* KeQueryInterruptTime units in a millisecond */
-#define MODEL_PENDING_MAX 7u            /* BC250_GFX_PENDING_MAX of gfx_completion_queue.h */
+#define MODEL_PENDING_MAX 32u           /* BC250_GFX_PENDING_MAX of gfx_completion_queue.h */
 #define MODEL_START_MS 1000ull          /* interrupt time is never 0 when a driver submits */
 
 /* ---- the model ------------------------------------------------------------------------------------------------
@@ -319,16 +319,16 @@ int main(void)
 
     /* ---- 7.3: the deadline is stamped when the job becomes the HEAD ------------------------------------------
      *
-     * The q27 arm: a seven-deep queue, every packet 400 ms. The budget here is deliberately small (TdrDelay 1 s)
-     * so that the queue wait is a large fraction of it, which is the shape of that dump. What is held below is
-     * the identity of the deadline and of the two measured numbers, because the staleness window of 7.2 makes
-     * the firing decision the same either way (the window restarts at every head change). Under the ring-write
-     * rule of 0.7.216.26 the fourth packet's whole budget was gone before it began. */
+     * The q27 arm: a full queue (MODEL_PENDING_MAX deep), every packet 400 ms. The budget here is deliberately small
+     * (TdrDelay 1 s) so that the queue wait is a large fraction of it, which is the shape of that dump. What is held
+     * below is the identity of the deadline and of the two measured numbers, because the staleness window of 7.2
+     * makes the firing decision the same either way (the window restarts at every head change). Under the ring-write
+     * rule of 0.7.216.26 packets queued behind the head lost their budget before they began. */
     ModelStart(&m, 3000);               /* TdrDelay 1 s: budget 3000 ms, tick 250 ms */
     CHECK(m.BudgetMs == 3000ul);
     for (n = 1; n <= MODEL_PENDING_MAX; n++) CHECK(ModelSubmit(&m, (unsigned)n));
     CHECK(m.Count == MODEL_PENDING_MAX);
-    CHECK(!ModelSubmit(&m, 99));        /* the ring is full; the eighth packet waits in software */
+    CHECK(!ModelSubmit(&m, 99));        /* the ring is full; the next packet waits in software */
     /* Every job was written to the ring at the same moment, and only the head carries a deadline. */
     for (n = 1; n < MODEL_PENDING_MAX; n++)
         CHECK(m.Job[n].Submitted == MODEL_START_MS * MS && m.Job[n].Deadline == 0ull &&
@@ -346,8 +346,8 @@ int main(void)
         ModelRetire(&m);
     }
     CHECK(m.Count == 0 && !m.Fired);
-    /* The queue wait is now a measured number of its own: the last packet waited six packets for its turn. */
-    CHECK(m.QueueMaxMs == 6ul * 400ul);
+    /* The queue wait is now a measured number of its own: the last packet waited (MODEL_PENDING_MAX - 1) packets. */
+    CHECK(m.QueueMaxMs == (unsigned long)(MODEL_PENDING_MAX - 1u) * 400ul);
     CHECK(m.HeadMaxMs == 400ul);
 
     /* Appending work must never extend a running job's watchdog. The head's deadline is stamped once. */
@@ -441,8 +441,8 @@ int main(void)
     CHECK(Bc250SubmitElapsedMs(1000ull * MS, 999ull * MS) == 0ul);       /* and no negative durations */
     CHECK(Bc250SubmitElapsedMs(0ull, MS - 1ull) == 0ul);                 /* truncated, never rounded up */
 
-    /* A fire reports the three numbers it judged on, and they are MEASURED: the seventh packet of the q27 shape
-     * waited 2.4 s for its turn and then stopped making progress. Neither number is the budget. */
+    /* A fire reports the three numbers it judged on, and they are MEASURED: the last packet of a full queue
+     * waited (MODEL_PENDING_MAX - 1) * 400 ms for its turn and then stopped making progress. Neither number is the budget. */
     ModelStart(&m, 3000);
     for (n = 1; n <= MODEL_PENDING_MAX; n++) CHECK(ModelSubmit(&m, (unsigned)n));
     for (n = 1; n < MODEL_PENDING_MAX; n++)
@@ -454,7 +454,7 @@ int main(void)
     CHECK(m.Count == 1 && m.Job[0].Seq == MODEL_PENDING_MAX);
     ModelRun(&m, 2ul * m.BudgetMs, 0);                                  /* and now it stops */
     CHECK(m.Fired && m.FiredSeq == MODEL_PENDING_MAX);
-    CHECK(m.FiredQueuedMs == 6ul * 400ul);                              /* the term section 4.2 could not split */
+    CHECK(m.FiredQueuedMs == (unsigned long)(MODEL_PENDING_MAX - 1u) * 400ul); /* the term section 4.2 could not split */
     CHECK(m.FiredHeadMs > m.BudgetMs);                                  /* longer than the budget, not equal to it */
     CHECK(m.FiredStaleMs >= m.BudgetMs);
     CHECK(m.FiredHeadMs >= m.FiredStaleMs);                             /* the stall is inside the head's time */
