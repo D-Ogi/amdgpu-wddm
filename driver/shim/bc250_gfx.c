@@ -2750,6 +2750,8 @@ static int bc250_gfx_submit_job_frame_multi(struct amdgpu_ring *ring,
 	u32 i;
 	int r;
 
+	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL || ring->ring == NULL)
+		return BC250_EINVAL;
 	/* The ring test stays on bc250_gfx_submit_ib. A job without a VMID has no
 	 * page tables for the external context load to be about. */
 	if (vmid == 0 || vmid >= AMDGPU_NUM_VMID)

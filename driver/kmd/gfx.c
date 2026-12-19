@@ -2224,7 +2224,7 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
             // The node left the line to make room within the 159 characters of a log entry: an identity reaches
             // this function only from node 0 (wddm.c WddmSubmitHardware), and the journal record keeps it.
             if (Identity != NULL)
-                GuardLog("gfx: job seq %lu vmid %lu fence %lu ib 0x%llX x%lu (%lu) ctx 0x%llX pid %lu ctxflags 0x%lX",
+                GuardLog("gfx: seq %lu vm %lu f %lu ib 0x%llX x%lu n%lu ctx 0x%llX pid %lu fl 0x%lX",
                          seq, Vmid, Identity->Fence, firstGpuAddress, firstSizeBytes / 4, NumIbs, Identity->Context,
                          Identity->ProcessId, Identity->ContextFlags);
         }
@@ -2278,7 +2278,7 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
         GuardLog("gfx: IB 0x%llX x%lu dwords (%lu ibs) at VMID %lu refused, result %d",
                  firstGpuAddress, firstSizeBytes / 4, NumIbs, Vmid, result);
         if (!NT_SUCCESS(Gfx->Sequence.Fault)) return Gfx->Sequence.Fault;
-        return result == -16 ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
+        return result == BC250_EBUSY ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
     }
 
     Gfx->SubmitVmid = Vmid;
@@ -2630,7 +2630,7 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
         GuardLog("gfx: compute IB 0x%llX x%lu dwords (%lu ibs) at VMID %lu refused, result %d",
                  firstGpuAddress, firstSizeBytes / 4, NumIbs, vmid, result);
         if (!NT_SUCCESS(Gfx->Sequence.Fault)) return Gfx->Sequence.Fault;
-        return result == -16 ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
+        return result == BC250_EBUSY ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
     }
 
     KeAcquireSpinLock(&Gfx->VmidLock, &irql);
@@ -2943,11 +2943,13 @@ void GfxFenceEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FENCE* Da
             // the one thing a DDI must not do. The lock and the sequence are already ours, so the inner call is the
             // one that runs; GfxSubmitIb itself would deadlock on GartLock here.
             ULONG seq = 0;
+            BC250_GFX_IB_DESC ibDesc;
+            ibDesc.GpuAddress = Data->IbAddress;
+            ibDesc.SizeBytes = Data->Dwords * 4u;
 
             // No identity: the IB_AT escape has no WDDM context and no OS fence, so it writes no
             // BC250_PJ_GFX_SUBMIT record (KMD193).
-            status = SubmitIbLocked(Device, gfx, adev, Data->Vmid, Data->RootPhysical, Data->IbAddress,
-                                    Data->Dwords * 4u, NULL, &seq, NULL);
+            status = SubmitIbsLocked(Device, gfx, adev, Data->Vmid, Data->RootPhysical, &ibDesc, 1u, NULL, &seq, NULL);
             if (NT_SUCCESS(status))
             {
                 Data->LastSeq = seq;

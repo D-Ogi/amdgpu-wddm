@@ -1048,6 +1048,7 @@ static BOOLEAN VidMmTranslateViewSpanLocked(ULONGLONG RootPhysical, ULONGLONG Va
     for (level = BC250_VIDMM_LEVELS - 1; level >= 0; level--)
     {
         struct bc250_pte_fields fields;
+        const PAGING_PT_SHADOW_SLOT* shadowSlot = NULL;
         volatile ULONGLONG* page = NULL;
         ULONGLONG entry;
         UINT index = (UINT)((Va >> (PAGE_SHIFT + 9 * level)) & (BC250_VIDMM_PTES - 1));
@@ -1055,7 +1056,9 @@ static BOOLEAN VidMmTranslateViewSpanLocked(ULONGLONG RootPhysical, ULONGLONG Va
         if ((table & (PAGE_SIZE - 1)) != 0 || table < vm->SegmentPhysical || table > vm->SegmentPhysical + vm->SegmentLength - PAGE_SIZE)
             return FALSE;
         if (Logical) {
-            if (PagingPtShadowRead(&vm->Shadow,table,index,&entry)!=PAGING_PT_OK) return FALSE;
+            shadowSlot = PagingPtShadowFindTable(&vm->Shadow, table);
+            if (shadowSlot == NULL || PagingPtShadowReadSlot(shadowSlot, index, &entry) != PAGING_PT_OK)
+                return FALSE;
         } else {
             page = (volatile ULONGLONG*)(vm->SegmentMapping+(SIZE_T)(table-vm->SegmentPhysical));
             entry = page[index];
@@ -1108,7 +1111,7 @@ static BOOLEAN VidMmTranslateViewSpanLocked(ULONGLONG RootPhysical, ULONGLONG Va
                 if (expectedNextPa > MAXULONGLONG - PAGE_SIZE) break;
                 expectedNextPa += PAGE_SIZE;
                 if (Logical) {
-                    if (PagingPtShadowRead(&vm->Shadow, table, nextIdx, &nextEntry) != PAGING_PT_OK) break;
+                    if (PagingPtShadowReadSlot(shadowSlot, nextIdx, &nextEntry) != PAGING_PT_OK) break;
                 } else {
                     nextEntry = page[nextIdx];
                 }

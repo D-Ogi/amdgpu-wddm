@@ -2893,8 +2893,12 @@ static unsigned int compare_one_mqd(const char *path, const char *label,
 			u32 expected_qsize = order_base_2(ring->ring_size / 4u) - 1u;
 			u32 expected = (real[dw] & ~qmask) |
 				       ((expected_qsize << CP_HQD_PQ_CONTROL__QUEUE_SIZE__SHIFT) & qmask);
-			if (ours[dw] == expected)
-				continue;
+			if (ours[dw] != expected) {
+				bad++;
+				printf("    %-20s %-32s ours %08X   expected %08X (unit A %08X)\n",
+				       label, g_mqd_fields[i].name, ours[dw], expected, real[dw]);
+			}
+			continue;
 		}
 		if (ours[dw] == real[dw])
 			continue;

@@ -44,9 +44,10 @@ extern const unsigned char umd_caps_blob[UMD_CAPS_BYTES];
 // Set FlagBits in flags of a caps copy of Bytes bytes (little-endian, as the UMD reads it).
 static __inline void UmdCapsSetFlags(void* Caps, unsigned long Bytes, unsigned long FlagBits)
 {
-    unsigned char* p = (unsigned char*)Caps + UMD_CAPS_FLAGS_OFFSET;
+    unsigned char* p;
     unsigned long cur;
     if (Caps == 0 || Bytes < UMD_CAPS_FLAGS_OFFSET + 4u) return;
+    p = (unsigned char*)Caps + UMD_CAPS_FLAGS_OFFSET;
     cur = (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) |
           ((unsigned long)p[3] << 24);
     cur |= FlagBits;
@@ -59,8 +60,9 @@ static __inline void UmdCapsSetFlags(void* Caps, unsigned long Bytes, unsigned l
 // Set Node's bit in submittable_node_mask of a caps copy of Bytes bytes (little-endian, as the UMD reads it).
 static __inline void UmdCapsOpenNode(void* Caps, unsigned long Bytes, unsigned Node)
 {
-    unsigned char* p = (unsigned char*)Caps + UMD_CAPS_SUBMITTABLE_NODE_MASK_OFFSET;
+    unsigned char* p;
     if (Caps == 0 || Node >= 32u || Bytes < UMD_CAPS_SUBMITTABLE_NODE_MASK_OFFSET + 4u) return;
+    p = (unsigned char*)Caps + UMD_CAPS_SUBMITTABLE_NODE_MASK_OFFSET;
     p[Node / 8u] |= (unsigned char)(1u << (Node % 8u));
 }
 

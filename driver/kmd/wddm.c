@@ -2480,7 +2480,7 @@ static BOOLEAN WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250
     KeReleaseSpinLock(&Wddm->Lock, irql);
     ExReleaseFastMutex(&Wddm->GfxSubmitMutex);
     if (InterlockedIncrement(&Wddm->HwSubmitted) <= BC250_WDDM_LOG_CALLS)
-        GuardLog("wddm: fence %u on the gfx ring: sequence %u, vmid %u, root 0x%llX, va 0x%llX, %u bytes (%u ibs)",
+        GuardLog("wddm: fence %u on gfx ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
                  FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
     WddmGpuFence(Device);
     return TRUE;
@@ -2848,7 +2848,7 @@ static BOOLEAN WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout
     KeReleaseSpinLock(&Wddm->Lock, irql);
     ExReleaseFastMutex(&Wddm->ComputeSubmitMutex);
     if (InterlockedIncrement(&Wddm->ComputeHwSubmitted) <= BC250_WDDM_LOG_CALLS)
-        GuardLog("wddm: fence %u on the compute ring: sequence %u, vmid %u, root 0x%llX, va 0x%llX, %u bytes (%u ibs)",
+        GuardLog("wddm: fence %u on compute ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
                  FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
     WddmGpuFenceCompute(Device);
     return TRUE;
@@ -8914,6 +8914,69 @@ static NTSTATUS Bc250WddmSubmitCommand(_In_ const HANDLE hAdapter, _In_ const DX
     return status;
 }
 
+// Kept out-of-line so the BC250_IB_PROBE_DWORDS scratch array does not inflate WddmSubmitUmdImpl's stack frame
+// on the hot path when TraceUmdProbes is disabled.
+static __declspec(noinline) void WddmTraceUmdSubmitProbe(_Inout_ BC250_WDDM* Wddm, ULONGLONG RootPhysical,
+                                                         ULONGLONG IbVa, ULONG IbBytes)
+{
+    ULONGLONG ibPhys = 0, ibLeaf = 0;
+    BOOLEAN ibSystem = FALSE;
+    BOOLEAN ibMapped;
+    ULONG ibDw[BC250_IB_PROBE_DWORDS];
+    LARGE_INTEGER probeStart = KeQueryPerformanceCounter(NULL);
+
+    /* Before the ring packet. The winsys reads the BO through VidMm's CPU mapping. This
+     * reads the system page the PTE names, at the IB's own offset, which is what the CP
+     * fetches. The +32 and +56 lines are the M127 window. They are bytes in DRAM, not yet
+     * a claim about which packet the CP executed. PASSIVE_LEVEL. */
+    ibMapped = VidMmProbeIb(RootPhysical, IbVa, &ibLeaf, &ibPhys, &ibSystem, ibDw);
+    GuardLog("wddm: umd ib 0x%llX %lu bytes -> %s 0x%llX%s leaf 0x%llX dram %08lX %08lX %08lX %08lX",
+             IbVa, IbBytes, ibMapped ? "phys" : "UNMAPPED", ibPhys,
+             ibMapped ? (ibSystem ? " system" : " vram") : "", ibLeaf, ibDw[0], ibDw[1], ibDw[2], ibDw[3]);
+    if (ibMapped && ibSystem && (IbVa & (PAGE_SIZE - 1)) == 0)
+    {
+        ULONG slice;
+        static const ULONG slices[] = { 32u, 56u, 158u, 166u, 176u, 184u, 192u, 200u, 208u, 216u, 224u, 232u };
+        if (IbBytes > 32u * 4u)
+            GuardLog("wddm: umd ib +32 %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX",
+                     ibDw[32], ibDw[33], ibDw[34], ibDw[35], ibDw[36], ibDw[37], ibDw[38], ibDw[39]);
+        if (IbBytes > 56u * 4u)
+            GuardLog("wddm: umd ib +56 %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX",
+                     ibDw[56], ibDw[57], ibDw[58], ibDw[59], ibDw[60], ibDw[61], ibDw[62], ibDw[63]);
+        for (slice = 2; slice < sizeof(slices) / sizeof(slices[0]); slice++)
+        {
+            ULONG at = slices[slice];
+            if (IbBytes < (at + 8u) * 4u || at + 8u > BC250_IB_PROBE_DWORDS)
+                continue;
+            GuardLog("wddm: umd ib +%lu %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX",
+                     at, ibDw[at], ibDw[at + 1], ibDw[at + 2], ibDw[at + 3],
+                     ibDw[at + 4], ibDw[at + 5], ibDw[at + 6], ibDw[at + 7]);
+        }
+        {
+            u32 lo = 0, hi = 0, hiWritten = 0, ndw;
+            u64 shaderVa = 0;
+            ULONGLONG sLeaf = 0, sPhys = 0;
+            BOOLEAN sSystem = FALSE, sMapped;
+
+            ndw = IbBytes / 4u;
+            if (ndw > BC250_IB_PROBE_DWORDS) ndw = BC250_IB_PROBE_DWORDS;
+            if (bc250_pm4_shader_addr((const u32 *)ibDw, ndw, &shaderVa, &lo, &hi, &hiWritten))
+            {
+                /* Reuses ibDw. The slices above have already been logged. */
+                sMapped = VidMmProbeIb(RootPhysical, shaderVa, &sLeaf, &sPhys, &sSystem, ibDw);
+                GuardLog("wddm: shader 0x%llX lo %08X hi %08X%s -> %s 0x%llX%s leaf 0x%llX dram %08lX %08lX %08lX %08lX",
+                         shaderVa, lo, hi, hiWritten ? "" : " (hi not in packet)",
+                         sMapped ? "phys" : "UNMAPPED", sPhys,
+                         sMapped ? (sSystem ? " system" : " vram") : "", sLeaf,
+                         ibDw[0], ibDw[1], ibDw[2], ibDw[3]);
+            }
+        }
+    }
+
+    InterlockedAdd64(&Wddm->UmdProbeTicks, KeQueryPerformanceCounter(NULL).QuadPart - probeStart.QuadPart);
+    InterlockedIncrement(&Wddm->UmdProbeCalls);
+}
+
 // SubmitCommandVirtual permits STATUS_INVALID_PARAMETER for malformed private data.
 // The OS faults that calling device. Ordered bookkeeping below retires its rejected
 // fence only after previous work; no DMA_COMPLETED interrupt is invented for it.
@@ -8975,67 +9038,11 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
         Wddm != NULL && KeGetCurrentIrql() == PASSIVE_LEVEL)
     {
         BC250_WDDM_HOLD hold;
-        ULONGLONG ibPhys = 0, ibLeaf = 0;
-        BOOLEAN ibSystem = FALSE;
-        BOOLEAN ibMapped;
-        ULONG ibDw[BC250_IB_PROBE_DWORDS];
 
         // These CPU mappings and DRAM reads diagnose packet contents; they do not
         // validate or synchronize submission. Keep them optional for performance runs.
         if (Wddm->TraceUmdProbes)
-        {
-            LARGE_INTEGER probeStart = KeQueryPerformanceCounter(NULL);
-            /* Before the ring packet. The winsys reads the BO through VidMm's CPU mapping. This
-             * reads the system page the PTE names, at the IB's own offset, which is what the CP
-             * fetches. The +32 and +56 lines are the M127 window. They are bytes in DRAM, not yet
-             * a claim about which packet the CP executed. PASSIVE_LEVEL. */
-            ibMapped = VidMmProbeIb(Context->RootPhysical, ib.ib_va, &ibLeaf, &ibPhys, &ibSystem, ibDw);
-            GuardLog("wddm: umd ib 0x%llX %lu bytes -> %s 0x%llX%s leaf 0x%llX dram %08lX %08lX %08lX %08lX",
-                     ib.ib_va, ib.ib_bytes, ibMapped ? "phys" : "UNMAPPED", ibPhys,
-                     ibMapped ? (ibSystem ? " system" : " vram") : "", ibLeaf, ibDw[0], ibDw[1], ibDw[2], ibDw[3]);
-            if (ibMapped && ibSystem && (ib.ib_va & (PAGE_SIZE - 1)) == 0)
-            {
-                ULONG slice;
-                static const ULONG slices[] = { 32u, 56u, 158u, 166u, 176u, 184u, 192u, 200u, 208u, 216u, 224u, 232u };
-                if (ib.ib_bytes > 32u * 4u)
-                    GuardLog("wddm: umd ib +32 %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX",
-                             ibDw[32], ibDw[33], ibDw[34], ibDw[35], ibDw[36], ibDw[37], ibDw[38], ibDw[39]);
-                if (ib.ib_bytes > 56u * 4u)
-                    GuardLog("wddm: umd ib +56 %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX",
-                             ibDw[56], ibDw[57], ibDw[58], ibDw[59], ibDw[60], ibDw[61], ibDw[62], ibDw[63]);
-                for (slice = 2; slice < sizeof(slices) / sizeof(slices[0]); slice++)
-                {
-                    ULONG at = slices[slice];
-                    if (ib.ib_bytes < (at + 8u) * 4u || at + 8u > BC250_IB_PROBE_DWORDS)
-                        continue;
-                    GuardLog("wddm: umd ib +%lu %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX",
-                             at, ibDw[at], ibDw[at + 1], ibDw[at + 2], ibDw[at + 3],
-                             ibDw[at + 4], ibDw[at + 5], ibDw[at + 6], ibDw[at + 7]);
-                }
-                {
-                    u32 lo = 0, hi = 0, hiWritten = 0, ndw;
-                    u64 shaderVa = 0;
-                    ULONGLONG sLeaf = 0, sPhys = 0;
-                    BOOLEAN sSystem = FALSE, sMapped;
-
-                    ndw = ib.ib_bytes / 4u;
-                    if (ndw > BC250_IB_PROBE_DWORDS) ndw = BC250_IB_PROBE_DWORDS;
-                    if (bc250_pm4_shader_addr((const u32 *)ibDw, ndw, &shaderVa, &lo, &hi, &hiWritten))
-                    {
-                        /* Reuses ibDw. The slices above have already been logged. */
-                        sMapped = VidMmProbeIb(Context->RootPhysical, shaderVa, &sLeaf, &sPhys, &sSystem, ibDw);
-                        GuardLog("wddm: shader 0x%llX lo %08X hi %08X%s -> %s 0x%llX%s leaf 0x%llX dram %08lX %08lX %08lX %08lX",
-                                 shaderVa, lo, hi, hiWritten ? "" : " (hi not in packet)",
-                                 sMapped ? "phys" : "UNMAPPED", sPhys,
-                                 sMapped ? (sSystem ? " system" : " vram") : "", sLeaf,
-                                 ibDw[0], ibDw[1], ibDw[2], ibDw[3]);
-                    }
-                }
-            }
-
-            InterlockedAdd64(&Wddm->UmdProbeTicks, KeQueryPerformanceCounter(NULL).QuadPart - probeStart.QuadPart);
-            InterlockedIncrement(&Wddm->UmdProbeCalls);
-        }
+            WddmTraceUmdSubmitProbe(Wddm, Context->RootPhysical, ib.ib_va, ib.ib_bytes);
 
         WddmHoldBegin(Device, &hold);
         for (;;)

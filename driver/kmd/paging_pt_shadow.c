@@ -54,18 +54,35 @@ int PagingPtShadowApply(PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical,
     return PAGING_PT_OK;
 }
 
+const PAGING_PT_SHADOW_SLOT* PagingPtShadowFindTable(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical)
+{
+    PAGING_PT_SHADOW_SLOT* slot;
+    if (!State || !State->Slots || !State->Capacity || !ValidTable(Physical)) return 0;
+    slot=Find(State,Physical);
+    return (slot && slot->Occupied) ? slot : 0;
+}
+
+int PagingPtShadowReadSlot(const PAGING_PT_SHADOW_SLOT* Slot, unsigned Index, PAGING_PT_U64* Entry)
+{
+    if (!Entry) return PAGING_PT_INVALID;
+    *Entry=0;
+    if (!Slot || !Slot->Occupied || Index>=PAGING_PT_ENTRIES) return PAGING_PT_INVALID;
+    if (((Slot->Known[Index/8]>>((Index%8)*8))&255)!=255) return PAGING_PT_MISSING;
+    *Entry=Slot->Entries[Index];
+    return PAGING_PT_OK;
+}
+
 int PagingPtShadowRead(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical,
                       unsigned Index, PAGING_PT_U64* Entry)
 {
-    PAGING_PT_SHADOW_SLOT* slot;
+    const PAGING_PT_SHADOW_SLOT* slot;
     if (!Entry) return PAGING_PT_INVALID;
     *Entry=0;
     if (!State || !State->Slots || !State->Capacity || !ValidTable(Physical) || Index>=PAGING_PT_ENTRIES)
         return PAGING_PT_INVALID;
-    slot=Find(State,Physical);
-    if (!slot || !slot->Occupied || ((slot->Known[Index/8]>>((Index%8)*8))&255)!=255) return PAGING_PT_MISSING;
-    *Entry=slot->Entries[Index];
-    return PAGING_PT_OK;
+    slot=PagingPtShadowFindTable(State,Physical);
+    if (!slot) return PAGING_PT_MISSING;
+    return PagingPtShadowReadSlot(slot, Index, Entry);
 }
 
 unsigned PagingPtShadowTableCount(PAGING_PT_U64 VirtualBytes, unsigned Levels)

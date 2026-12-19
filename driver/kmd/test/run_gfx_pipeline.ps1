@@ -77,9 +77,9 @@ if(!$KmdOnly){
 # a Mesa tree (not -KmdOnly) and a failure of the gather test alone, with the ring and pipeline tests clean.
 . "$PSScriptRoot\host_native.ps1"
 $controls=[ordered]@{WithoutCapacity=@(3,0);WithoutBoundaryPad=@(15,0);WithoutPadCapacity=@(4,0);EqualityFence=@(2,128);IdleOnlyPresent=@(0,146);SerializeGather=@(0,0)}
-# The checks of the positive run (with BC250_GFX_PENDING_MAX=32 and node 2 cases): ring 10066, pipeline 3663. A control
+# The checks of the positive run (with BC250_GFX_PENDING_MAX=32 and node 2 cases): ring 10066, pipeline 3888. A control
 # may run more (a failing wait loops longer: EqualityFence 5443, IdleOnlyPresent 130998 pipeline checks), never fewer.
-$minChecks=@{Ring=10066;Pipeline=3663}
+$minChecks=@{Ring=10066;Pipeline=3888}
 $chosen=@($controls.Keys | Where-Object { $PSBoundParameters.ContainsKey($_) })
 if($chosen.Count -gt 1){throw "one negative control at a time: $($chosen -join ', ')"}
 $ring=Invoke-HostTest "$Out\ring_test.exe" "$Out\ring_test.log" '^GFX ring capacity/fence order: (?<checks>\d+) checks, (?<failures>\d+) failures$'

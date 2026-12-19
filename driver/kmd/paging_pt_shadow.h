@@ -27,6 +27,9 @@ int PagingPtShadowApply(PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical,
 // Missing/uninitialized entries are different from an explicitly initialized zero PTE.
 int PagingPtShadowRead(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical,
                       unsigned Index, PAGING_PT_U64* Entry);
+// Resolve a registered table slot once (caller holds the shadow lock) and read entries from it in O(1).
+const PAGING_PT_SHADOW_SLOT* PagingPtShadowFindTable(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical);
+int PagingPtShadowReadSlot(const PAGING_PT_SHADOW_SLOT* Slot, unsigned Index, PAGING_PT_U64* Entry);
 
 // Number of table pages needed for a fixed VA hierarchy (4KiB pages,9bits/level).
 unsigned PagingPtShadowTableCount(PAGING_PT_U64 VirtualBytes, unsigned Levels);
