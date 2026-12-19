@@ -1021,6 +1021,129 @@ BOOLEAN VidMmTranslatePagingAccess(ULONGLONG RootPhysical, ULONGLONG Va,
     return result;
 }
 
+// Span-returning variant of VidMmTranslateViewLocked: translates Va and returns the largest contiguous
+// physical span (up to MaxBytes) starting at Va with identical system/local placement and valid read/write
+// permissions, all under one shared CpuUpdateLock acquisition.
+//   - Level 1 (2 MiB) / Level 2 (1 GiB) PDE_PTE: returns up to the remaining bytes of that large page in O(1).
+//   - Level 0 leaf table: scans consecutive slots index..511 in that same 4 KiB table page (zero L3/L2/L1
+//     re-walks), coalescing physically contiguous pages that each satisfy valid, permissions, system match,
+//     and VidMmLocalPageAllowed. Never infers contiguity from fragment bits alone (guards mixed 64K/4K tables).
+static BOOLEAN VidMmTranslateViewSpanLocked(ULONGLONG RootPhysical, ULONGLONG Va, ULONGLONG MaxBytes,
+                                            _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System,
+                                            _Out_ ULONGLONG* SpanBytes, BOOLEAN Logical,
+                                            BOOLEAN RequireRead, BOOLEAN RequireWrite)
+{
+    const BC250_VIDMM* vm = &g_VidMm;
+    ULONGLONG table = RootPhysical;
+    int level;
+
+    *Physical = 0;
+    *System = FALSE;
+    *SpanBytes = 0;
+    if (!MaxBytes || Va > MAXULONGLONG - MaxBytes ||
+        !vm->Ready || !vm->Write || (Logical ? vm->Shadow.Slots==NULL : vm->SegmentMapping==NULL) ||
+        vm->SegmentLength < PAGE_SIZE || RootPhysical == 0 ||
+        (Va >> (PAGE_SHIFT + 9 * BC250_VIDMM_LEVELS)) != 0 || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return FALSE;
+    for (level = BC250_VIDMM_LEVELS - 1; level >= 0; level--)
+    {
+        struct bc250_pte_fields fields;
+        volatile ULONGLONG* page = NULL;
+        ULONGLONG entry;
+        UINT index = (UINT)((Va >> (PAGE_SHIFT + 9 * level)) & (BC250_VIDMM_PTES - 1));
+
+        if ((table & (PAGE_SIZE - 1)) != 0 || table < vm->SegmentPhysical || table > vm->SegmentPhysical + vm->SegmentLength - PAGE_SIZE)
+            return FALSE;
+        if (Logical) {
+            if (PagingPtShadowRead(&vm->Shadow,table,index,&entry)!=PAGING_PT_OK) return FALSE;
+        } else {
+            page = (volatile ULONGLONG*)(vm->SegmentMapping+(SIZE_T)(table-vm->SegmentPhysical));
+            entry = page[index];
+        }
+        bc250_pte_decode(entry, level == 0 ? BC250_PTE_LEAF : BC250_PTE_DIRECTORY, &fields);
+        if (!fields.valid) return FALSE;
+        if (level != 0 && fields.pde_pte) {
+            ULONGLONG largeBytes = bc250_pte_large_page_bytes(&vm->Pte, (UINT)level, &fields);
+            ULONGLONG offsetInPage, pa, avail, span;
+            if (largeBytes == 0 || (RequireRead && !fields.readable) || (RequireWrite && !fields.writeable))
+                return FALSE;
+            offsetInPage = Va & (largeBytes - 1);
+            pa = fields.address + offsetInPage;
+            avail = largeBytes - offsetInPage;
+            span = MaxBytes < avail ? MaxBytes : avail;
+            if (pa > MAXULONGLONG - span || !VidMmLocalPageAllowed(vm, pa & ~(ULONGLONG)(PAGE_SIZE - 1)))
+                return FALSE;
+            *Physical = pa;
+            *System = FALSE;
+            *SpanBytes = span;
+            return TRUE;
+        }
+        if (level > 0) {
+            table = fields.address;
+            continue;
+        }
+        if ((RequireRead && !fields.readable) || (RequireWrite && !fields.writeable))
+            return FALSE;
+        {
+            const BOOLEAN isSys = (fields.system != 0);
+            const ULONGLONG basePagePa = fields.address;
+            const ULONGLONG pageOff = Va & (PAGE_SIZE - 1);
+            ULONGLONG totalSpan = PAGE_SIZE - pageOff;
+            ULONGLONG expectedNextPa;
+            UINT nextIdx;
+
+            if (!isSys && !VidMmLocalPageAllowed(vm, basePagePa))
+                return FALSE;
+            if (totalSpan >= MaxBytes) {
+                if (basePagePa + pageOff > MAXULONGLONG - MaxBytes) return FALSE;
+                *Physical = basePagePa + pageOff;
+                *System = isSys;
+                *SpanBytes = MaxBytes;
+                return TRUE;
+            }
+            expectedNextPa = basePagePa;
+            for (nextIdx = index + 1u; nextIdx < BC250_VIDMM_PTES && totalSpan < MaxBytes; nextIdx++) {
+                struct bc250_pte_fields nf;
+                ULONGLONG nextEntry, rem, step;
+                if (expectedNextPa > MAXULONGLONG - PAGE_SIZE) break;
+                expectedNextPa += PAGE_SIZE;
+                if (Logical) {
+                    if (PagingPtShadowRead(&vm->Shadow, table, nextIdx, &nextEntry) != PAGING_PT_OK) break;
+                } else {
+                    nextEntry = page[nextIdx];
+                }
+                bc250_pte_decode(nextEntry, BC250_PTE_LEAF, &nf);
+                if (!nf.valid || (nf.system != 0) != isSys ||
+                    (RequireRead && !nf.readable) || (RequireWrite && !nf.writeable) ||
+                    nf.address != expectedNextPa || (!isSys && !VidMmLocalPageAllowed(vm, nf.address)))
+                    break;
+                rem = MaxBytes - totalSpan;
+                step = rem < PAGE_SIZE ? rem : PAGE_SIZE;
+                totalSpan += step;
+            }
+            if (basePagePa + pageOff > MAXULONGLONG - totalSpan) return FALSE;
+            *Physical = basePagePa + pageOff;
+            *System = isSys;
+            *SpanBytes = totalSpan;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+BOOLEAN VidMmTranslatePagingAccessSpan(ULONGLONG RootPhysical, ULONGLONG Va, ULONGLONG MaxBytes,
+    BOOLEAN Write, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System, _Out_ ULONGLONG* SpanBytes)
+{
+    BOOLEAN result;
+    if (KeGetCurrentIrql()!=PASSIVE_LEVEL) { *Physical=0; *System=FALSE; *SpanBytes=0; return FALSE; }
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
+    result=VidMmTranslateViewSpanLocked(RootPhysical,Va,MaxBytes,Physical,System,SpanBytes,TRUE,TRUE,Write);
+    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);
+    KeLeaveCriticalRegion();
+    return result;
+}
+
 BOOLEAN VidMmTranslate(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System)
 {
     BOOLEAN result;

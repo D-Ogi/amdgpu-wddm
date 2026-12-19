@@ -7949,15 +7949,14 @@ static BOOLEAN WddmNativeDataBounds(BC250_DEVICE* Device, ULONGLONG Root,
     if(base>MAXULONGLONG-Device->VramLength)return FALSE;
     end=base+Device->VramLength;
     while(done<Bytes) {
-        ULONGLONG pa,next;BOOLEAN system;
-        ULONG count=PAGE_SIZE-(ULONG)((Va+done)&(PAGE_SIZE-1));
-        if(count>Bytes-done)count=(ULONG)(Bytes-done);
-        if(!VidMmTranslatePagingAccess(Root,Va+done,Write,&pa,&system) || pa>MAXULONGLONG-count)return FALSE;
-        next=pa+count;
+        ULONGLONG pa,span,next;BOOLEAN system;
+        if(!VidMmTranslatePagingAccessSpan(Root,Va+done,Bytes-done,Write,&pa,&system,&span) ||
+           !span || span>Bytes-done || pa>MAXULONGLONG-span)return FALSE;
+        next=pa+span;
         if(system) {if(pa<end && base<next)return FALSE;}
-        else if(pa<base+app || pa-base-app>=length || count>length-(pa-base-app))return FALSE;
+        else if(pa<base+app || pa-base-app>=length || span>length-(pa-base-app))return FALSE;
         if(pa<*Low)*Low=pa;if(next>*High)*High=next;
-        done+=count;
+        done+=span;
     }
     return TRUE;
 }
@@ -7970,12 +7969,10 @@ static BOOLEAN WddmNativeRangeDisjoint(ULONGLONG Root, ULONGLONG Va,
 {
     ULONGLONG done=0;
     while(done<Bytes) {
-        ULONGLONG pa;BOOLEAN system;
-        ULONG count=PAGE_SIZE-(ULONG)((Va+done)&(PAGE_SIZE-1));
-        if(count>Bytes-done)count=(ULONG)(Bytes-done);
-        if(!VidMmTranslatePagingAccess(Root,Va+done,FALSE,&pa,&system) ||
-           pa>MAXULONGLONG-count || (pa<High && Low<pa+count))return FALSE;
-        done+=count;
+        ULONGLONG pa,span;BOOLEAN system;
+        if(!VidMmTranslatePagingAccessSpan(Root,Va+done,Bytes-done,FALSE,&pa,&system,&span) ||
+           !span || span>Bytes-done || pa>MAXULONGLONG-span || (pa<High && Low<pa+span))return FALSE;
+        done+=span;
     }
     return TRUE;
 }

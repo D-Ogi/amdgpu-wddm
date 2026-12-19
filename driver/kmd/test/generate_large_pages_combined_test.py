@@ -87,6 +87,8 @@ vidmm_functions = [
     'static BOOLEAN VidMmLargePage(',
     'BOOLEAN VidMmRootPhysical(',
     'static BOOLEAN VidMmTranslateViewLocked(',
+    'static BOOLEAN VidMmTranslateViewSpanLocked(',
+    'BOOLEAN VidMmTranslatePagingAccessSpan(',
     'void VidMmSummary(',
 ]
 parts = [constants, state]

@@ -358,6 +358,59 @@ static void BothOn(void)
     CHECK(Walk(VA(2, 0x10000 + 0xF000 + 0xFFF), &system) == 0x10f1fffffull && system);
     CHECK(Walk(VA(2, 0x20000 + 0xF000 + 0xABC), &system) == 0x46D28FABCull && !system);   // the last page of the segment
     CHECK(Walk(VA(2, 0x30000), &system) == 0);
+
+    // 2b. VidMmTranslatePagingAccessSpan: register the four paging tables in the logical shadow view, then
+    // verify O(1) 2 MiB huge-page spans, single-lock leaf coalescing across 128 KiB contiguous host pages,
+    // clean split at host->VRAM transition and invalid holes, mid-page clamping, RO permission enforcement,
+    // non-contiguous 4 KiB page splitting, and refusal on MaxBytes=0.
+    {
+        ULONGLONG pa = 0, span = 0;
+        BOOLEAN sys = FALSE;
+        CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_ROOT, 0, 512, (const PAGING_PT_U64*)(g_Tables + T_ROOT), 1) == PAGING_PT_OK);
+        CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_L2, 0, 512, (const PAGING_PT_U64*)(g_Tables + T_L2), 1) == PAGING_PT_OK);
+        CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_L1, 0, 512, (const PAGING_PT_U64*)(g_Tables + T_L1), 1) == PAGING_PT_OK);
+        CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_A, 0, 512, (const PAGING_PT_U64*)(g_Tables + T_A), 1) == PAGING_PT_OK);
+        // 2 MiB huge page: full 2 MiB, mid-page offset, and >2 MiB clamped to remaining bytes of the huge page.
+        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(1, 0), 4ull << 20, TRUE, &pa, &sys, &span) &&
+              pa == 0x453600000ull && !sys && span == MIB2);
+        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(1, 0x12345), 4ull << 20, TRUE, &pa, &sys, &span) &&
+              pa == 0x453612345ull && !sys && span == MIB2 - 0x12345ull);
+        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(1, 0x12345), 0x5000ull, FALSE, &pa, &sys, &span) &&
+              pa == 0x453612345ull && !sys && span == 0x5000ull);
+        // Contiguous 128 KiB host pages coalesce in one span, stopping exactly at the host->VRAM boundary (0x20000).
+        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x5123), 0x40000ull, TRUE, &pa, &sys, &span) &&
+              pa == 0x10f1e5123ull && sys && span == 0x20000ull - 0x5123ull);
+        // Next span starts at 0x20000 in VRAM and coalesces all 16 pages (64 KiB), stopping at invalid slot 48.
+        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x20000), 0x40000ull, TRUE, &pa, &sys, &span) &&
+              pa == 0x46D280000ull && !sys && span == 0x10000ull);
+        // Non-contiguous and RO leaf entries inside the same table split cleanly and enforce Write=TRUE.
+        {
+            const PAGING_PT_U64 orig1 = Entry(T_A, 1);
+            const PAGING_PT_U64 ro1 = orig1 & ~0x40ull;     // clear WRITEABLE bit on slot 1
+            const PAGING_PT_U64 discont = (0x10f900000ull) | (orig1 & 0xFFFull);
+            // Slot 1 RO: read-only walk still coalesces 128 KiB, write walk stops after slot 0 (4 KiB) and refuses slot 1.
+            CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_A, 1, 1, &ro1, 0) == PAGING_PT_OK);
+            CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, FALSE, &pa, &sys, &span) &&
+                  pa == 0x10f1e0000ull && sys && span == 0x20000ull);
+            CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, TRUE, &pa, &sys, &span) &&
+                  pa == 0x10f1e0000ull && sys && span == 0x1000ull);
+            CHECK(!VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x1000), 0x1000ull, TRUE, &pa, &sys, &span) &&
+                  pa == 0 && !sys && span == 0);
+            // Slot 1 discontinuous PA: span stops after slot 0 even for read-only walk, then slot 1 starts its own 4 KiB span.
+            CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_A, 1, 1, &discont, 0) == PAGING_PT_OK);
+            CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, FALSE, &pa, &sys, &span) &&
+                  pa == 0x10f1e0000ull && sys && span == 0x1000ull);
+            CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x1000), 0x20000ull, FALSE, &pa, &sys, &span) &&
+                  pa == 0x10f900000ull && sys && span == 0x1000ull);
+            // Restore slot 1 in shadow so subsequent BothOn() steps see clean state.
+            CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_A, 1, 1, &orig1, 0) == PAGING_PT_OK);
+        }
+        // Invalid slot at 0x30000 and MaxBytes=0 fail closed with zeroed outputs.
+        CHECK(!VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x30000), 0x1000ull, FALSE, &pa, &sys, &span) &&
+              pa == 0 && !sys && span == 0);
+        CHECK(!VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(1, 0), 0, FALSE, &pa, &sys, &span) &&
+              pa == 0 && !sys && span == 0);
+    }
     CHECK(VidMmTable64KMarked(vm, TABLE_BASE + T_A) && !VidMmTable64KMarked(vm, TABLE_BASE + T_L1));
     CHECK(vm->Updates64K == 3 && vm->Pages64KFragment == 2 && vm->Pages64KPlain == 1 && vm->Tables64K == 1);    // three passes
 
