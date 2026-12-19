@@ -765,6 +765,12 @@ QueueClose destroy_engine_queue(EngineQueue* queue) noexcept;
 // otherwise on another live DIRECT engine queue of the device, and this queue waits for it on the GPU
 // (INTEGRATION.md, "Committed render targets").
 HRESULT execute_command_lists(EngineQueue* queue, UINT count, const D3D12DDI_HCOMMANDLIST* lists) noexcept;
+// Concurrent-queue variant: when allow_borrow_direct is false and a non-DIRECT queue observes pending
+// render-target initializations with a live DIRECT queue available to borrow, sets *needs_exclusive = true
+// and returns E_PENDING before any submission or failure report so the caller can re-enter under Exclusive
+// QueueDomainScope. Any real failure leaves *needs_exclusive = false so the caller never double-submits.
+HRESULT execute_command_lists_mode(EngineQueue* queue, UINT count, const D3D12DDI_HCOMMANDLIST* lists,
+                                   bool allow_borrow_direct, bool* needs_exclusive) noexcept;
 // Tile mappings. pfnUpdateTileMappings and pfnCopyTileMappings (Q3, Q4) are slots of the shell's queue table, whose
 // first argument is the shell's D3D12DDI_HCOMMANDQUEUE: the shell resolves it to the queue's EngineQueue, as for
 // ExecuteCommandLists, and passes every other argument of the slot unchanged (INTEGRATION.md, "Tiled resources").

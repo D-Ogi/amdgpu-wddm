@@ -74,7 +74,8 @@ struct Device {
     // full entry. Fixed while the engine is open: set after it opened, cleared before it closes.
     const RecordingBinding* recording{};
     std::atomic<bool> lost{false};
-    // The queue domain: one queue operation of this device at a time (QueueDomainScope).
+    // The queue domain: Exclusive for queue creation/destruction/Present/tile mappings and cross-queue
+    // initialization borrows; Shared for independent concurrent ExecuteCommandLists (QueueDomainScope).
     SRWLOCK queue_domain=SRWLOCK_INIT;
     // The per-application FrameRateLimit of this device's presents (docs/design/per-app-graphics-settings.md),
     // taken before the queue domain.
@@ -142,27 +143,48 @@ inline void forget_offered(Device& device,D3DKMT_HANDLE allocation) noexcept {
     if(at!=list.end() && *at==allocation)list.erase(at);
     ReleaseSRWLockExclusive(&device.offer_lock);
 }
-// Serializes the queue operations of one device: queue creation and destruction, ExecuteCommandLists,
-// UpdateTileMappings, CopyTileMappings and Present. The runtime serializes each of them per queue
-// (DirectX-Specs CPUEfficiency.md, "Command Queue Operations"), but not across the queues of a device,
-// and the engine's queue work is not independent across queues: an ExecuteCommandLists on a compute or
-// copy queue submits the pending initializations on a direct queue (engine-ddi queue.cpp,
-// flush_initializations), and the shell's queue registry refuses that queue's binding while another
-// thread executes on it. Outermost: taken at a queue DDI's entry only, never inside a callback and never
-// under another lock of this module. The same thread may enter again (a nested entry holds nothing).
+// Serializes the queue domain of one device: queue creation and destruction, UpdateTileMappings,
+// CopyTileMappings, Present, and cross-queue initialization borrows take Exclusive mode.
+// Independent ExecuteCommandLists calls across different queues (Direct / Compute / Copy) take
+// Shared mode when no cross-queue initialization borrow or Present-copy ticket is needed, falling
+// back cleanly to Exclusive mode when needs_exclusive is signalled. Outermost: taken at a queue
+// DDI's entry only, never inside a callback and never under another lock of this module.
+// Same-thread nesting preserves or narrows the held mode (Exclusive->Exclusive, Exclusive->Shared,
+// Shared->Shared); an in-place upgrade (Shared->Exclusive) cannot safely acquire the SRWLock and
+// leaves ok() == false instead of silently pretending Exclusive is held.
+enum class QueueDomainMode { Exclusive, Shared };
 class QueueDomainScope final {
     inline static thread_local const Device* held_{};
+    inline static thread_local QueueDomainMode held_mode_{QueueDomainMode::Exclusive};
     Device* device_{};
     const Device* previous_{};
+    QueueDomainMode mode_{QueueDomainMode::Exclusive};
+    QueueDomainMode previous_mode_{QueueDomainMode::Exclusive};
+    bool ok_{true};
 public:
-    explicit QueueDomainScope(Device* device) noexcept {
-        if(!device || held_==device)return;
-        AcquireSRWLockExclusive(&device->queue_domain);
-        device_=device;previous_=held_;held_=device;
+    static bool held_any(const Device* device) noexcept {
+        return device && held_==device;
+    }
+    static bool held_exclusive(const Device* device) noexcept {
+        return device && held_==device && held_mode_==QueueDomainMode::Exclusive;
+    }
+    bool ok() const noexcept { return ok_; }
+    explicit QueueDomainScope(Device* device, QueueDomainMode mode = QueueDomainMode::Exclusive) noexcept {
+        if(!device)return;
+        if(held_==device){
+            if(mode==QueueDomainMode::Exclusive && held_mode_==QueueDomainMode::Shared)ok_=false;
+            return;
+        }
+        if(mode==QueueDomainMode::Shared)AcquireSRWLockShared(&device->queue_domain);
+        else AcquireSRWLockExclusive(&device->queue_domain);
+        device_=device;previous_=held_;previous_mode_=held_mode_;
+        held_=device;held_mode_=mode;mode_=mode;
     }
     ~QueueDomainScope() {
         if(!device_)return;
-        held_=previous_;ReleaseSRWLockExclusive(&device_->queue_domain);
+        held_=previous_;held_mode_=previous_mode_;
+        if(mode_==QueueDomainMode::Shared)ReleaseSRWLockShared(&device_->queue_domain);
+        else ReleaseSRWLockExclusive(&device_->queue_domain);
     }
     QueueDomainScope(const QueueDomainScope&)=delete;
     QueueDomainScope& operator=(const QueueDomainScope&)=delete;

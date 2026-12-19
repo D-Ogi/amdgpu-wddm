@@ -50,7 +50,7 @@ struct CommandListMarkers {
     std::vector<uint64_t> seq_numbers;
     bool pending_top = false;
     bool pending_bundle = false;
-    bool submitted = false;
+    std::atomic<bool> submitted{false};
     uint32_t pending_chunk = 0;
     uint32_t pending_slot = 0;
     uint32_t pending_bundle_markers = 0;
@@ -411,11 +411,11 @@ void markers_on_reset(CommandListRecord* l, uint32_t command_list_flags) noexcep
     m->bundle_marker_count = 0;
     m->bundle_committed_slots = 0;
     m->bundle_max_slots = 0;
-    if (m->submitted) {
+    if (m->submitted.load(std::memory_order_acquire)) {
         // Previously submitted chunks may still be read by GPU ResolveQueryData; release list's refs only.
         for (auto& ch : m->chunks) chunk_release(c, ch.chunk);
         m->chunks.clear();
-        m->submitted = false;
+        m->submitted.store(false, std::memory_order_relaxed);
     } else {
         // Never submitted: safe to reuse chunks in place without reallocating query heaps.
         for (auto& ch : m->chunks) {
@@ -760,7 +760,7 @@ HRESULT submit_with_markers_locked(EngineQueue* q, UINT count, const D3D12DDI_HC
                     return submit_locked(q, count, engine_lists);
                 }
             }
-            l->markers->submitted = true;
+            l->markers->submitted.store(true, std::memory_order_release);
         }
         hr = slot->epilogue_list->Close();
     }

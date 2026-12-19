@@ -546,15 +546,6 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         held.acquire();ctx->busy=false;
         if(hr==S_OK)ctx->reset();return hr;
     }
-    if(op==BC250_HOST_PUBLISH_PROGRESS){
-        auto& a=*static_cast<bc250_host_progress*>(argument);
-        Held held(lock_);
-        auto ctx=context(a.context);
-        if(!ctx){held.release();return delegate();}
-        if(!a.sync || !a.cpu_address || !a.value || a.value==UINT64_MAX ||
-           (ctx->progress.sync && (ctx->progress.sync!=a.sync || ctx->progress.value>=a.value)))return E_INVALIDARG;
-        ctx->progress=a;return S_OK;
-    }
     if(op==BC250_HOST_WaitForSynchronizationObjectFromGpu){
         auto& a=*static_cast<D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU*>(argument);
         Held held(lock_);
@@ -668,9 +659,17 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
             sync=find_sync(a.sync);
             if(!sync || sync->busy || sync->type!=D3DDDI_MONITORED_FENCE || !sync->cpu ||
                sync->cpu!=a.cpu_address || !a.value || a.value==UINT64_MAX)return E_INVALIDARG;
+            if(auto ctx=context(a.context)){
+                if(ctx->busy ||
+                   (ctx->progress.sync && (ctx->progress.sync!=a.sync || ctx->progress.value>=a.value)))
+                    return E_INVALIDARG;
+                ctx->progress=a;
+                if(a.value>sync->published)sync->published=a.value;
+                return S_OK;
+            }
             ++sync->borrowed;
         }
-        const HRESULT hr=internal_queue(op,argument);
+        const HRESULT hr=hooks_.queue?hooks_.queue(hooks_.userdata,op,argument):E_NOTIMPL;
         Held held(lock_);--sync->borrowed;
         // Device-wide progress (device-progress.h): the publication was accepted, so everything this
         // context submitted up to this value is on the GPU. Values of one fence only grow (the publication
@@ -736,7 +735,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         {Held held(lock_);for(UINT i=0;i<count;++i)if(const auto r=find(a.AllocationList[i]))--r->borrowed;}
         a.NumBytesToTrim=b.NumBytesToTrim;return hr;
     }
-    case BC250_HOST_PUBLISH_PROGRESS:case BC250_HOST_CREATE_QUEUE_CONTEXT:case BC250_HOST_DESTROY_QUEUE_CONTEXT:
+    case BC250_HOST_CREATE_QUEUE_CONTEXT:case BC250_HOST_DESTROY_QUEUE_CONTEXT:
     case BC250_HOST_CreateContextVirtual:case BC250_HOST_DestroyContext:
     case BC250_HOST_WaitForSynchronizationObjectFromGpu:case BC250_HOST_SignalSynchronizationObjectFromGpu:
     case BC250_HOST_SignalSynchronizationObjectFromGpu2:case BC250_HOST_SubmitCommand:

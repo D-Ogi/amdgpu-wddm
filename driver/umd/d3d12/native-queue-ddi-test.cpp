@@ -25,6 +25,7 @@ struct FakeQueue {
 HRESULT make_engine(engine_ddi::DeviceContext*, const BC250_VKD3D_COMMAND_QUEUE_DESC*, void*,
     engine_ddi::EngineQueue**) noexcept;
 HRESULT execute_engine(engine_ddi::EngineQueue*, UINT, const D3D12DDI_HCOMMANDLIST*) noexcept;
+HRESULT execute_engine_mode(engine_ddi::EngineQueue*, UINT, const D3D12DDI_HCOMMANDLIST*, bool, bool*) noexcept;
 HRESULT close_engine(engine_ddi::EngineQueue**) noexcept;
 HRESULT engine_health(void*) noexcept;
 HRESULT update_engine(engine_ddi::EngineQueue*, D3D12DDI_HRESOURCE, UINT, const D3D12DDI_TILED_RESOURCE_COORDINATE*,
@@ -46,14 +47,16 @@ struct Fixture {
     native12::Device device;
     native12::QueueEngineRegistry registry;
     RuntimeQueue runtime[2];
-    unsigned creates{}, closes{}, engine_creates{}, executes{}, engine_destroys{}, errors{};
+    unsigned creates{}, closes{}, engine_creates{}, executes{}, executes_mode{}, engine_destroys{}, errors{};
     bool fail_create{}, fail_engine{}, fail_close{}, lose_destroy{}, fail_execute{}, engine_lost{}, fail_proof{};
+    bool mode_defer{}, mode_fail_epending{};
     native12::QueueEngineSlot* reentrant_destroy{};
     TileArguments expected{};
     unsigned tile_updates{}, tile_copies{};
     void (*inside_tiles)(Fixture&, void* cookie){};
-    Fixture() : registry(device, reinterpret_cast<engine_ddi::DeviceContext*>(this),
-        {make_engine, execute_engine, close_engine, engine_health, this, update_engine, copy_engine}) {
+    explicit Fixture(bool with_mode = false) : registry(device, reinterpret_cast<engine_ddi::DeviceContext*>(this),
+        {make_engine, execute_engine, close_engine, engine_health, this, update_engine, copy_engine,
+         nullptr, with_mode ? execute_engine_mode : nullptr}) {
         register_fixture(this);
         runtime[0] = {this, reinterpret_cast<HANDLE>(UINT_PTR{0x10000011}), false};
         runtime[1] = {this, reinterpret_cast<HANDLE>(UINT_PTR{0x20000022}), false};
@@ -120,6 +123,19 @@ HRESULT execute_engine(engine_ddi::EngineQueue* engine, UINT count, const D3D12D
     if (f->reentrant_destroy) assert(f->registry.destroy(*f->reentrant_destroy) == E_PENDING);
     return f->fail_execute ? E_FAIL : S_OK;
 }
+HRESULT execute_engine_mode(engine_ddi::EngineQueue* engine, UINT count, const D3D12DDI_HCOMMANDLIST* lists,
+    bool allow_borrow_direct, bool* needs_exclusive) noexcept {
+    if (needs_exclusive) *needs_exclusive = false;
+    auto q = reinterpret_cast<FakeQueue*>(engine); auto f = q->fixture;
+    assert(!allow_borrow_direct);
+    assert(!count || lists); ++f->executes_mode;
+    if (f->mode_defer) { if (needs_exclusive) *needs_exclusive = true; return E_PENDING; }
+    if (f->mode_fail_epending) return E_PENDING;
+    BindingProbe probe{f, native12::QueueEngineState::Executing};
+    assert(f->registry.with_binding(q->cookie, f->device, check_binding, &probe) == S_OK);
+    if (f->reentrant_destroy) assert(f->registry.destroy(*f->reentrant_destroy) == E_PENDING);
+    return f->fail_execute ? E_FAIL : S_OK;
+}
 HRESULT update_engine(engine_ddi::EngineQueue* engine, D3D12DDI_HRESOURCE resource, UINT regions,
     const D3D12DDI_TILED_RESOURCE_COORDINATE* starts, const D3D12DDI_TILE_REGION_SIZE* sizes, D3D12DDI_HHEAP heap,
     UINT ranges, const D3D12DDI_TILE_RANGE_FLAGS* range_flags, const UINT* heap_starts, const UINT* counts,
@@ -157,6 +173,52 @@ D3D12DDIARG_CREATECOMMANDQUEUE_0050 descriptor() {
     D3D12DDIARG_CREATECOMMANDQUEUE_0050 d{};
     d.QueueFlags = D3D12DDI_COMMAND_QUEUE_FLAG_3D | D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE | D3D12DDI_COMMAND_QUEUE_FLAG_COPY;
     return d;
+}
+void test_native_execute_paths(const D3D12DDI_DEVICE_FUNCS_CORE_0088& core,
+    const D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001& queue, const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) {
+    // 1. Shared fast path -> needs_exclusive -> Exclusive fallback succeeds without removing device.
+    {
+        auto fp = std::make_unique<Fixture>(true);
+        Fixture& f = *fp;
+        native12::QueueEngineSlot slot{};
+        D3D12DDI_HDEVICE device{&f.device}; D3D12DDI_HCOMMANDQUEUE q{&slot};
+        assert(core.pfnCreateCommandQueue(device, &args, q, f.rt(0)) == S_OK);
+        f.mode_defer = true;
+        queue.pfnExecuteCommandLists(q, 0, nullptr);
+        assert(!f.device.lost && !f.errors && f.executes_mode == 1 && f.executes == 1);
+        f.mode_defer = false;
+        // 2. Nested inside Exclusive QueueDomainScope goes directly to execute without touching execute_mode.
+        {
+            native12::QueueDomainScope serial(&f.device);
+            queue.pfnExecuteCommandLists(q, 0, nullptr);
+            assert(!f.device.lost && f.executes_mode == 1 && f.executes == 2);
+        }
+        // 3. Nested inside Shared QueueDomainScope runs execute_concurrent only and refuses (removes device)
+        //    if needs_exclusive, without silently upgrading to Exclusive.
+        f.mode_defer = true;
+        {
+            native12::QueueDomainScope shared(&f.device, native12::QueueDomainMode::Shared);
+            queue.pfnExecuteCommandLists(q, 0, nullptr);
+            assert(f.device.lost && f.errors == 1 && f.executes_mode == 2 && f.executes == 2);
+        }
+        f.mode_defer = false;
+        core.pfnDestroyCommandQueue(device, q);
+        unsigned unresolved{}; assert(f.registry.discard_retired_metadata(unresolved) == S_FALSE && unresolved == 1);
+    }
+    // 4. Non-deferral E_PENDING from execute_mode removes device with zero Exclusive fallback (no double submit).
+    {
+        auto fp = std::make_unique<Fixture>(true);
+        Fixture& f = *fp;
+        native12::QueueEngineSlot slot{};
+        D3D12DDI_HDEVICE device{&f.device}; D3D12DDI_HCOMMANDQUEUE q{&slot};
+        assert(core.pfnCreateCommandQueue(device, &args, q, f.rt(0)) == S_OK);
+        f.mode_fail_epending = true;
+        queue.pfnExecuteCommandLists(q, 0, nullptr);
+        assert(f.device.lost && f.executes_mode == 1 && f.executes == 0);
+        f.mode_fail_epending = false;
+        core.pfnDestroyCommandQueue(device, q);
+        unsigned unresolved{}; assert(f.registry.discard_retired_metadata(unresolved) == S_FALSE && unresolved == 1);
+    }
 }
 } // namespace
 
@@ -342,5 +404,6 @@ int main() {
     }
     std::puts("PASSED: 0096 extended features: zero count at every upper bound, untouched output buffers, unknown-feature refusals and invalid/lost devices");
 #endif
+    test_native_execute_paths(core, queue, args);
     std::puts("PASSED: native typed queue create/execute/Signal and Wait mask/close, actual registry ownership, foreign fence refusal, tile mappings to the engine queue, and empty extended features; host-only");
 }

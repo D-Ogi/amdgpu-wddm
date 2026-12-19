@@ -39,7 +39,8 @@ void report_device_error(Device&,HRESULT) noexcept;
 // to the entering thread for exactly this scope. It is not a lock. D3D12 device methods are
 // free-threaded (DirectX-Specs CPUEfficiency.md, "Threading Model"), so entries of one device on several
 // threads run at once, each with its own binding; every component the scope reaches guards its own
-// state, and the queue operations of a device are serialized by QueueDomainScope (device-state.h).
+// state; Exclusive queue operations (create, destroy, Present, tile mappings, and cross-queue borrows)
+// are serialized while independent ExecuteCommandLists run concurrently under Shared QueueDomainScope (device-state.h).
 // Nested calls on the same device are allowed; a different owner cannot inherit its authority.
 class DeviceEngineScope final {
     friend class RecordingScope;

@@ -316,7 +316,15 @@ struct FakeQueue final : ID3D12CommandQueue {
     void STDMETHODCALLTYPE BeginEvent(UINT, const void*, UINT) override {}
     void STDMETHODCALLTYPE EndEvent() override {}
     HRESULT STDMETHODCALLTYPE Signal(ID3D12Fence* fence, UINT64 val) override { return fence->Signal(val); }
-    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence*, UINT64) override { return S_OK; }
+    unsigned wait_calls = 0;
+    ID3D12Fence* last_wait_fence = nullptr;
+    UINT64 last_wait_value = 0;
+    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence* fence, UINT64 val) override {
+        ++wait_calls;
+        last_wait_fence = fence;
+        last_wait_value = val;
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64* out) override {
         if (out) *out = 100000000ull;
         return S_OK;
@@ -1090,6 +1098,97 @@ void test_copy_compute_and_high_word_split() {
     check(engine_ddi::destroy_engine_queue(comp_q) == engine_ddi::QueueClose::Retired, "COMPUTE: queue retired");
 }
 
+void test_execute_command_lists_mode_init_paths() {
+    // 1. Non-DIRECT queue with pending committed RT init and NO DIRECT queue: does NOT defer (no thrashing).
+    {
+        TestRig rig;
+        auto* comp_q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_COMPUTE);
+        auto comp_l = rig.make_list(D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE,
+                                    D3D12DDI_COMMAND_LIST_FLAG_NONE, 0xE001u);
+        rig.reset_list(comp_l, D3D12DDI_COMMAND_LIST_FLAG_NONE);
+        rig.cmp.pfnCloseCommandList(comp_l.h);
+
+        FakeResource fake_rt;
+        engine_ddi::ResourceRecord rt{};
+        rt.h.tag = engine_ddi::Tag::Resource;
+        rt.h.device = rig.ctx;
+        rt.h.engine = &fake_rt;
+        rt.desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        engine_ddi::queue_initialization(rig.ctx, &rt);
+
+        bool needs_excl = true;
+        const HRESULT hr = engine_ddi::execute_command_lists_mode(comp_q, 1, &comp_l.h, false, &needs_excl);
+        check(hr == S_OK && !needs_excl && rig.eng.device_errors == 0 && rig.eng.submits.size() == 1 &&
+                  rig.ctx->init_pending.load() && rig.ctx->init_head == &rt,
+              "mode no-DIRECT: COMPUTE succeeds without deferring when no DIRECT queue exists");
+
+        // 2. Add a live DIRECT queue: COMPUTE with allow_borrow_direct=false now defers cleanly (E_PENDING,
+        //    needs_exclusive=true, 0 submits, 0 device_errors, init_pending intact); Exclusive execute borrows
+        //    DIRECT, flushes init batch, and succeeds.
+        auto* dir_q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        rig.eng.submits.clear();
+        needs_excl = false;
+        const HRESULT hr_defer = engine_ddi::execute_command_lists_mode(comp_q, 1, &comp_l.h, false, &needs_excl);
+        check(hr_defer == E_PENDING && needs_excl && rig.eng.submits.empty() && rig.eng.device_errors == 0 &&
+                  rig.ctx->init_pending.load() && rig.ctx->init_head == &rt,
+              "mode borrow-needed: COMPUTE defers cleanly without submitting or reporting error");
+
+        const HRESULT hr_excl = engine_ddi::execute_command_lists(comp_q, 1, &comp_l.h);
+        auto* comp_fq = static_cast<FakeQueue*>(comp_q->queue);
+        check(hr_excl == S_OK && rig.eng.device_errors == 0 && !rig.ctx->init_pending.load() &&
+                  rig.ctx->init_head == nullptr && rig.ctx->init_value.load() == 1 &&
+                  comp_fq->wait_calls == 1 && comp_fq->last_wait_fence == rig.ctx->init_fence &&
+                  comp_fq->last_wait_value == 1,
+              "mode borrow-fallback: Exclusive execute borrows DIRECT, flushes init batch, and waits on init_fence");
+
+        // 3. Another non-DIRECT (COPY) queue with init_pending==false and allow_borrow_direct=false succeeds
+        //    and issues q->queue->Wait(c->init_fence, 1) when init > q->init_waited.
+        auto* copy_q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_COPY);
+        auto copy_l = rig.make_list(D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_COPY,
+                                    D3D12DDI_COMMAND_LIST_FLAG_NONE, 0xE002u);
+        rig.reset_list(copy_l, D3D12DDI_COMMAND_LIST_FLAG_NONE);
+        rig.cmp.pfnCloseCommandList(copy_l.h);
+        needs_excl = true;
+        const HRESULT hr_copy = engine_ddi::execute_command_lists_mode(copy_q, 1, &copy_l.h, false, &needs_excl);
+        auto* copy_fq = static_cast<FakeQueue*>(copy_q->queue);
+        check(hr_copy == S_OK && !needs_excl && rig.eng.device_errors == 0 && copy_fq->wait_calls == 1 &&
+                  copy_fq->last_wait_fence == rig.ctx->init_fence && copy_fq->last_wait_value == 1,
+              "mode init_pending=false: COPY succeeds under allow_borrow_direct=false and waits on init_fence");
+
+        // 4. DIRECT queue with pending committed RT init and allow_borrow_direct=false flushes on itself.
+        auto dir_l = rig.make_list(D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_3D,
+                                   D3D12DDI_COMMAND_LIST_FLAG_NONE, 0xE003u);
+        rig.reset_list(dir_l, D3D12DDI_COMMAND_LIST_FLAG_NONE);
+        rig.gfx.pfnCloseCommandList(dir_l.h);
+        engine_ddi::ResourceRecord rt2{};
+        rt2.h.tag = engine_ddi::Tag::Resource;
+        rt2.h.device = rig.ctx;
+        rt2.h.engine = &fake_rt;
+        rt2.desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        engine_ddi::queue_initialization(rig.ctx, &rt2);
+        needs_excl = true;
+        const HRESULT hr_dir = engine_ddi::execute_command_lists_mode(dir_q, 1, &dir_l.h, false, &needs_excl);
+        check(hr_dir == S_OK && !needs_excl && rig.eng.device_errors == 0 && !rig.ctx->init_pending.load() &&
+                  rig.ctx->init_value.load() == 2,
+              "mode DIRECT self-flush: DIRECT flushes pending init under allow_borrow_direct=false");
+
+        // 5. Prior init_failure propagates and reports on non-DIRECT without setting needs_exclusive.
+        rig.ctx->init_failure.store(E_OUTOFMEMORY, std::memory_order_release);
+        rig.ctx->init_pending.store(false, std::memory_order_release);
+        needs_excl = true;
+        const HRESULT hr_fail = engine_ddi::execute_command_lists_mode(comp_q, 1, &comp_l.h, false, &needs_excl);
+        check(hr_fail == E_OUTOFMEMORY && !needs_excl && rig.eng.device_errors == 1,
+              "mode init_failure: propagates E_OUTOFMEMORY and reports error without deferring");
+
+        rig.core.pfnDestroyCommandList(rig.hdev, dir_l.h);
+        rig.core.pfnDestroyCommandList(rig.hdev, copy_l.h);
+        rig.core.pfnDestroyCommandList(rig.hdev, comp_l.h);
+        check(engine_ddi::destroy_engine_queue(dir_q) == engine_ddi::QueueClose::Retired, "mode: DIRECT retired");
+        check(engine_ddi::destroy_engine_queue(copy_q) == engine_ddi::QueueClose::Retired, "mode: COPY retired");
+        check(engine_ddi::destroy_engine_queue(comp_q) == engine_ddi::QueueClose::Retired, "mode: COMPUTE retired");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1097,6 +1196,7 @@ int main() {
     test_legacy_0x1_and_disabled_0x0();
     test_execute_bundle_enabled_repeated_and_disabled();
     test_copy_compute_and_high_word_split();
+    test_execute_command_lists_mode_init_paths();
     if (g_failures) {
         std::printf("FAIL markers-test: %d failures\n", g_failures);
         return 1;

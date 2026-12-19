@@ -730,7 +730,8 @@ inline constexpr uint32_t kInitRecorded = 2;    // named by a batch that may sti
 void queue_initialization(DeviceContext* context, ResourceRecord* resource,
                           D3D12DDI_BARRIER_LAYOUT initial_layout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED) noexcept;
 bool cancel_initialization(DeviceContext* context, ResourceRecord* resource) noexcept;
-HRESULT flush_initializations(DeviceContext* context, EngineQueue* queue, uint64_t* value) noexcept;
+HRESULT flush_initializations(DeviceContext* context, EngineQueue* queue, uint64_t* value,
+                              bool allow_borrow_direct = true, bool* needs_exclusive = nullptr) noexcept;
 void release_initialization(DeviceContext* context) noexcept;       // context destroy: the internal objects
 
 // Runs body(body_ctx), wrapped in the device context's optional internal allocation capture hook (BD-455).

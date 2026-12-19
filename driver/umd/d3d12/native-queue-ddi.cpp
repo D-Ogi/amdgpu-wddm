@@ -32,6 +32,7 @@ HRESULT APIENTRY native_queue_create(D3D12DDI_HDEVICE h, const D3D12DDIARG_CREAT
     HRESULT hr = device_status(h); if (hr != S_OK) return hr;
     auto& device = *static_cast<Device*>(h.pDrvPrivate);
     QueueDomainScope serial(&device);
+    if (!serial.ok()) return E_PENDING;
     auto registry = engine_queues(device);
     if (!engine_context(device) || !registry) return E_UNEXPECTED;
     { ContextRequest probe; hr = probe.prepare(*args); if (hr != S_OK) return hr; }
@@ -45,6 +46,7 @@ void APIENTRY native_queue_destroy(D3D12DDI_HDEVICE h, D3D12DDI_HCOMMANDQUEUE qu
     if (!h.pDrvPrivate || !slot) return;
     auto& device = *static_cast<Device*>(h.pDrvPrivate);
     QueueDomainScope serial(&device);
+    if (!serial.ok()) { device.remove(); return; }
     auto registry = engine_queues(device);
     if (slot->owner != &device || !registry || !registry->owns(*slot)) { device.remove(); return; }
     const HRESULT hr = registry->destroy(*slot);
@@ -56,8 +58,25 @@ void APIENTRY native_queue_destroy(D3D12DDI_HDEVICE h, D3D12DDI_HCOMMANDQUEUE qu
 void APIENTRY native_execute(D3D12DDI_HCOMMANDQUEUE h, UINT count, const D3D12DDI_HCOMMANDLIST* lists) {
     auto device = resolve_queue_device(h);
     if (!device) { queue_failure(h); return; }
-    QueueDomainScope serial(device);
-    const HRESULT hr = engine_queues(*device)->execute(*slot_of(h), count, lists);
+    HRESULT hr = E_PENDING;
+    if (QueueDomainScope::held_exclusive(device)) {
+        hr = engine_queues(*device)->execute(*slot_of(h), count, lists);
+    } else if (QueueDomainScope::held_any(device)) {
+        // Already nested inside Shared QueueDomainScope on this thread: an in-place upgrade to
+        // Exclusive is impossible, so only non-borrowing concurrent execute is permitted.
+        bool needs_exclusive = false;
+        hr = engine_queues(*device)->execute_concurrent(*slot_of(h), count, lists, &needs_exclusive);
+    } else {
+        bool needs_exclusive = false;
+        {
+            QueueDomainScope shared(device, QueueDomainMode::Shared);
+            hr = engine_queues(*device)->execute_concurrent(*slot_of(h), count, lists, &needs_exclusive);
+        }
+        if (needs_exclusive) {
+            QueueDomainScope serial(device);
+            hr = serial.ok() ? engine_queues(*device)->execute(*slot_of(h), count, lists) : E_PENDING;
+        }
+    }
     if (hr != S_OK) device->remove();
 }
 // The two fence slots are the only DDI entry points of this shell that no measurement has ever reached, so each
@@ -135,8 +154,10 @@ void APIENTRY native_update_tiles(D3D12DDI_HCOMMANDQUEUE h, D3D12DDI_HRESOURCE r
     auto device = resolve_queue_device(h);
     if (!device) { queue_failure(h); return; }
     QueueDomainScope serial(device);
-    const HRESULT hr = engine_queues(*device)->update_tiles(*slot_of(h), resource, region_count, region_starts,
-        region_sizes, heap, range_count, range_flags, heap_range_starts, range_tile_counts, flags);
+    const HRESULT hr = serial.ok()
+        ? engine_queues(*device)->update_tiles(*slot_of(h), resource, region_count, region_starts,
+            region_sizes, heap, range_count, range_flags, heap_range_starts, range_tile_counts, flags)
+        : E_PENDING;
     if (hr != S_OK) device->remove();
 }
 void APIENTRY native_copy_tiles(D3D12DDI_HCOMMANDQUEUE h, D3D12DDI_HRESOURCE dst,
@@ -146,7 +167,9 @@ void APIENTRY native_copy_tiles(D3D12DDI_HCOMMANDQUEUE h, D3D12DDI_HRESOURCE dst
     auto device = resolve_queue_device(h);
     if (!device) { queue_failure(h); return; }
     QueueDomainScope serial(device);
-    const HRESULT hr = engine_queues(*device)->copy_tiles(*slot_of(h), dst, dst_start, src, src_start, size, flags);
+    const HRESULT hr = serial.ok()
+        ? engine_queues(*device)->copy_tiles(*slot_of(h), dst, dst_start, src, src_start, size, flags)
+        : E_PENDING;
     if (hr != S_OK) device->remove();
 }
 } // namespace

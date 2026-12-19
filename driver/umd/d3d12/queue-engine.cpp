@@ -27,6 +27,7 @@ QueueEngineOps QueueEngineOps::native() noexcept {
     QueueEngineOps ops{engine_ddi::create_engine_queue, engine_ddi::execute_command_lists};
     ops.update_tiles = engine_ddi::update_tile_mappings; ops.copy_tiles = engine_ddi::copy_tile_mappings;
     ops.present_copy = engine_ddi::present_copy_list_mark;
+    ops.execute_mode = engine_ddi::execute_command_lists_mode;
     return ops;
 }
 QueueEngineRegistry::QueueEngineRegistry(Device& device, engine_ddi::DeviceContext* engine,
@@ -186,6 +187,42 @@ HRESULT QueueEngineRegistry::execute(const QueueEngineSlot& slot, UINT count,
     QueueEngineOwner* q; const HRESULT hr = admit(slot, q);
     if (hr != S_OK) return hr;
     return leave(q, execute_lists(q, count, lists));
+}
+HRESULT QueueEngineRegistry::execute_concurrent(const QueueEngineSlot& slot, UINT count,
+    const D3D12DDI_HCOMMANDLIST* lists, bool* needs_exclusive) noexcept {
+    if (needs_exclusive) *needs_exclusive = false;
+    if (count && !lists) return E_INVALIDARG;
+    if (!ops_.execute_mode) {
+        if (needs_exclusive) *needs_exclusive = true;
+        return E_PENDING;
+    }
+    QueueEngineOwner* q; const HRESULT admit_hr = admit(slot, q);
+    if (admit_hr != S_OK) {
+        if (admit_hr == E_PENDING && needs_exclusive) *needs_exclusive = true;
+        return admit_hr;
+    }
+    bool defer = false;
+    if (ops_.present_copy && count) {
+        for (UINT i = 0; i < count; ++i) {
+            PresentCopyListMark* mark = nullptr;
+            if (ops_.present_copy(engine_, lists[i], &mark) == S_OK && mark &&
+                mark->state() != PresentCopyListMark::Empty) {
+                defer = true;
+                break;
+            }
+        }
+    }
+    HRESULT hr = E_PENDING;
+    if (!defer) hr = ops_.execute_mode(q->engine, count, lists, false, &defer);
+    if (defer) {
+        AcquireSRWLockExclusive(&lock_);
+        q->state = QueueEngineState::Live;
+        q->operation_thread = 0;
+        ReleaseSRWLockExclusive(&lock_);
+        if (needs_exclusive) *needs_exclusive = true;
+        return E_PENDING;
+    }
+    return leave(q, hr);
 }
 // BD-133 (present-copy-sync.h): a list that a present recorded a copy on carries a ticket, its surface's completion
 // fence C_S and the value k the present context waits for before that present's kernel present. Its execute submits

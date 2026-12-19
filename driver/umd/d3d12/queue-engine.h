@@ -40,6 +40,9 @@ struct QueueEngineOps {
     // asks it for every list: a list that carries a Present copy is submitted and then its copy fence is signaled on
     // this queue's context (execute_lists). Absent in a substitute that records no copy.
     decltype(&engine_ddi::present_copy_list_mark) present_copy{};
+    // Optional concurrent-queue execute entry (allow_borrow_direct=false). When absent, execute_concurrent
+    // returns E_PENDING so the caller falls back to Exclusive QueueDomainScope and ops_.execute.
+    decltype(&engine_ddi::execute_command_lists_mode) execute_mode{};
     // Native create/execute/tile mappings and the ticket records. Caller must supply close and check_health/cookie.
     static QueueEngineOps native() noexcept;
 };
@@ -77,6 +80,12 @@ public:
         D3D12DDI_HRTCOMMANDQUEUE runtime, QueueEngineSlot& slot) noexcept;
     HRESULT execute(const QueueEngineSlot& slot, UINT count,
         const D3D12DDI_HCOMMANDLIST* lists) noexcept;
+    // Concurrent-queue execute path for Shared QueueDomainScope: sets *needs_exclusive = true (without removing
+    // the device) only when a pre-submission deferral (missing execute_mode, busy/pinned queue, Present-copy
+    // ticket, or cross-queue initialization borrow) requires Exclusive serialization. Any post-admission failure
+    // leaves *needs_exclusive = false and removes the device via leave() so the caller never double-submits.
+    HRESULT execute_concurrent(const QueueEngineSlot& slot, UINT count,
+        const D3D12DDI_HCOMMANDLIST* lists, bool* needs_exclusive = nullptr) noexcept;
     // Every argument after the slot is the DDI slot's, unchanged, null arrays included.
     HRESULT update_tiles(const QueueEngineSlot& slot, D3D12DDI_HRESOURCE resource, UINT region_count,
         const D3D12DDI_TILED_RESOURCE_COORDINATE* region_starts, const D3D12DDI_TILE_REGION_SIZE* region_sizes,

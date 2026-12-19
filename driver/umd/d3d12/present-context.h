@@ -36,9 +36,9 @@
 // retire (the destroy of a copied source) and close (DestroyDevice) prove retirement on the CPU, bounded, or keep
 // what they cannot prove (R3 of the review of 2026-10-12: a context that may still be blocked is never destroyed).
 //
-// One lock of its own, short, never held over the CPU wait. pfnPresent and ExecuteCommandLists also run under the
-// device's queue domain (device-state.h, QueueDomainScope); the lock is for the resource destroy and the list reset,
-// which are not queue operations. Pure apart from the callbacks it is given, so it is host-tested
+// One lock of its own, short, never held over the CPU wait. pfnPresent and ticket-bearing ExecuteCommandLists
+// also hold Exclusive QueueDomainScope (device-state.h), while ticket-free ExecuteCommandLists run under Shared
+// QueueDomainScope; the lock is for the resource destroy and the list reset, which are not queue operations. Pure apart from the callbacks it is given, so it is host-tested
 // (present-outputs-test.cpp, present-copy-order-test.cpp). Log lines go to the channel of every shell refusal
 // (ddi-trace.h, ddi_refusal): the AMDGPU_WDDM_LOG sink and the debugger channel, counts and status codes only, no
 // handle and no pointer.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "queue-engine.h"
+#include "present-copy-sync.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -21,6 +22,8 @@ struct FakeQueue {
 HRESULT make_engine(engine_ddi::DeviceContext*, const BC250_VKD3D_COMMAND_QUEUE_DESC*, void*,
     engine_ddi::EngineQueue**) noexcept;
 HRESULT execute_engine(engine_ddi::EngineQueue*, UINT, const D3D12DDI_HCOMMANDLIST*) noexcept;
+HRESULT execute_engine_mode(engine_ddi::EngineQueue*, UINT, const D3D12DDI_HCOMMANDLIST*, bool, bool*) noexcept;
+HRESULT present_copy_mark(engine_ddi::DeviceContext*, D3D12DDI_HCOMMANDLIST, native12::PresentCopyListMark**) noexcept;
 HRESULT close_engine(engine_ddi::EngineQueue**) noexcept;
 HRESULT engine_health(void*) noexcept;
 HRESULT update_engine(engine_ddi::EngineQueue*, D3D12DDI_HRESOURCE, UINT, const D3D12DDI_TILED_RESOURCE_COORDINATE*,
@@ -43,14 +46,21 @@ struct Fixture {
     native12::QueueEngineRegistry registry;
     RuntimeQueue runtime[2];
     unsigned creates{}, closes{}, engine_creates{}, executes{}, engine_destroys{}, errors{};
+    std::atomic<unsigned> executes_mode{0};
     bool fail_create{}, fail_engine{}, fail_close{}, lose_destroy{}, fail_execute{}, engine_lost{}, fail_proof{};
+    bool pending_mode{}, fail_epending{};
+    native12::PresentCopyListMark* marked_ticket{};
+    std::atomic<unsigned> concurrent_in_flight{0};
+    std::atomic<unsigned> concurrent_peak{0};
+    bool rendezvous_two{false};
     native12::QueueEngineSlot* reentrant_destroy{};
     TileArguments expected{};
     unsigned tile_updates{}, tile_copies{};
     void (*inside_tiles)(Fixture&, void* cookie){};
     native12::QueueEngineSlot* tile_slot{};
     Fixture() : registry(device, reinterpret_cast<engine_ddi::DeviceContext*>(this),
-        {make_engine, execute_engine, close_engine, engine_health, this, update_engine, copy_engine}) {
+        {make_engine, execute_engine, close_engine, engine_health, this, update_engine, copy_engine,
+         present_copy_mark, execute_engine_mode}) {
         runtime[0] = {this, reinterpret_cast<HANDLE>(UINT_PTR{0x10000011}), false};
         runtime[1] = {this, reinterpret_cast<HANDLE>(UINT_PTR{0x20000022}), false};
         device.runtime.handle = this;
@@ -111,6 +121,37 @@ HRESULT execute_engine(engine_ddi::EngineQueue* engine, UINT count, const D3D12D
     if (f->reentrant_destroy) assert(f->registry.destroy(*f->reentrant_destroy) == E_PENDING);
     return f->fail_execute ? E_FAIL : S_OK;
 }
+HRESULT present_copy_mark(engine_ddi::DeviceContext* ctx, D3D12DDI_HCOMMANDLIST,
+    native12::PresentCopyListMark** out) noexcept {
+    auto f = reinterpret_cast<Fixture*>(ctx);
+    *out = f->marked_ticket;
+    return f->marked_ticket ? S_OK : E_INVALIDARG;
+}
+HRESULT execute_engine_mode(engine_ddi::EngineQueue* engine, UINT count, const D3D12DDI_HCOMMANDLIST* lists,
+    bool allow_borrow_direct, bool* needs_exclusive) noexcept {
+    if (needs_exclusive) *needs_exclusive = false;
+    auto q = reinterpret_cast<FakeQueue*>(engine); auto f = q->fixture;
+    assert(!allow_borrow_direct);
+    assert(!count || lists);
+    f->executes_mode.fetch_add(1, std::memory_order_relaxed);
+    if (f->pending_mode) {
+        if (needs_exclusive) *needs_exclusive = true;
+        return E_PENDING;
+    }
+    if (f->fail_epending) return E_PENDING;
+    const unsigned now = f->concurrent_in_flight.fetch_add(1) + 1;
+    unsigned peak = f->concurrent_peak.load();
+    while (now > peak && !f->concurrent_peak.compare_exchange_weak(peak, now)) {}
+    if (f->rendezvous_two) {
+        const ULONGLONG deadline = GetTickCount64() + 5000ull;
+        while (f->concurrent_peak.load() < 2 && GetTickCount64() < deadline) std::this_thread::yield();
+        assert(f->concurrent_peak.load() == 2);
+    }
+    BindingProbe probe{f, native12::QueueEngineState::Executing};
+    assert(f->registry.with_binding(q->cookie, f->device, check_binding, &probe) == S_OK);
+    f->concurrent_in_flight.fetch_sub(1);
+    return f->fail_execute ? E_FAIL : S_OK;
+}
 HRESULT update_engine(engine_ddi::EngineQueue* engine, D3D12DDI_HRESOURCE resource, UINT regions,
     const D3D12DDI_TILED_RESOURCE_COORDINATE* starts, const D3D12DDI_TILE_REGION_SIZE* sizes, D3D12DDI_HHEAP heap,
     UINT ranges, const D3D12DDI_TILE_RANGE_FLAGS* range_flags, const UINT* heap_starts, const UINT* counts,
@@ -148,6 +189,98 @@ D3D12DDIARG_CREATECOMMANDQUEUE_0050 descriptor() {
     D3D12DDIARG_CREATECOMMANDQUEUE_0050 d{};
     d.QueueFlags = D3D12DDI_COMMAND_QUEUE_FLAG_3D | D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE | D3D12DDI_COMMAND_QUEUE_FLAG_COPY;
     return d;
+}
+void test_concurrent_execute(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) {
+    // Concurrent multi-queue execute under Shared QueueDomainScope + E_PENDING fallbacks.
+    {
+        auto fp = std::make_unique<Fixture>();
+        Fixture& f = *fp;
+        native12::QueueEngineSlot a{}, b{};
+        assert(f.registry.create(args, f.rt(0), a) == S_OK);
+        assert(f.registry.create(args, f.rt(1), b) == S_OK);
+        // 1. Two distinct queues genuinely run in parallel under Shared QueueDomainScope.
+        f.rendezvous_two = true;
+        std::atomic<HRESULT> hr_a{E_FAIL}, hr_b{E_FAIL};
+        std::thread ta([&] {
+            native12::QueueDomainScope shared(&f.device, native12::QueueDomainMode::Shared);
+            assert(shared.ok() && native12::QueueDomainScope::held_any(&f.device) &&
+                   !native12::QueueDomainScope::held_exclusive(&f.device));
+            // Same-thread Shared -> Exclusive upgrade is refused (ok() == false), never silently accepted.
+            native12::QueueDomainScope bad_upgrade(&f.device, native12::QueueDomainMode::Exclusive);
+            assert(!bad_upgrade.ok() && !native12::QueueDomainScope::held_exclusive(&f.device));
+            bool needs_excl = true;
+            hr_a.store(f.registry.execute_concurrent(a, 0, nullptr, &needs_excl));
+            assert(!needs_excl);
+        });
+        std::thread tb([&] {
+            native12::QueueDomainScope shared(&f.device, native12::QueueDomainMode::Shared);
+            bool needs_excl = true;
+            hr_b.store(f.registry.execute_concurrent(b, 0, nullptr, &needs_excl));
+            assert(!needs_excl);
+        });
+        ta.join(); tb.join();
+        assert(hr_a.load() == S_OK && hr_b.load() == S_OK);
+        assert(f.concurrent_peak.load() == 2 && f.executes_mode.load() == 2 && !f.device.lost);
+        f.rendezvous_two = false;
+
+        // 2. Non-DIRECT borrow request (execute_mode sets needs_exclusive): restores Live, no device removal,
+        //    Exclusive fallback succeeds cleanly.
+        f.pending_mode = true;
+        bool needs_excl = false;
+        {
+            native12::QueueDomainScope shared(&f.device, native12::QueueDomainMode::Shared);
+            assert(f.registry.execute_concurrent(a, 0, nullptr, &needs_excl) == E_PENDING && needs_excl);
+        }
+        assert(!f.device.lost && !f.errors && f.executes_mode.load() == 3);
+        {
+            native12::QueueDomainScope serial(&f.device);
+            assert(serial.ok() && native12::QueueDomainScope::held_exclusive(&f.device));
+            native12::QueueDomainScope nested_shared(&f.device, native12::QueueDomainMode::Shared);
+            assert(nested_shared.ok() && native12::QueueDomainScope::held_exclusive(&f.device));
+            assert(f.registry.execute(a, 0, nullptr) == S_OK && f.executes == 1 && !f.device.lost);
+        }
+        f.pending_mode = false;
+
+        // 3. Command list carrying a Present copy ticket (both Pending and Executed) sets needs_exclusive
+        //    without invoking execute_mode.
+        native12::PresentCopySlot slot_mark{};
+        native12::PresentCopyListMark list_mark{};
+        auto noop_cancel = [](void*, const native12::PresentCopyTicket&) noexcept {};
+        assert(list_mark.mark(native12::PresentCopyTicket{&slot_mark, 1}, noop_cancel, nullptr));
+        f.marked_ticket = &list_mark;
+        D3D12DDI_HCOMMANDLIST fake_list{&list_mark};
+        const unsigned before_mode = f.executes_mode.load();
+        needs_excl = false;
+        assert(f.registry.execute_concurrent(a, 1, &fake_list, &needs_excl) == E_PENDING && needs_excl);
+        assert(f.executes_mode.load() == before_mode && !f.device.lost && !f.errors);
+        native12::PresentCopyTicket taken{};
+        assert(list_mark.take(&taken) && list_mark.state() == native12::PresentCopyListMark::Executed);
+        needs_excl = false;
+        assert(f.registry.execute_concurrent(a, 1, &fake_list, &needs_excl) == E_PENDING && needs_excl);
+        assert(f.executes_mode.load() == before_mode && !f.device.lost && !f.errors);
+        f.marked_ticket = nullptr;
+        assert(f.registry.execute(a, 0, nullptr) == S_OK && f.executes == 2);
+
+        // 4. Non-deferral E_PENDING from execute_mode (needs_exclusive == false) removes device and
+        //    never requests a retry (prevents post-submit double submission).
+        f.fail_epending = true;
+        needs_excl = true;
+        assert(f.registry.execute_concurrent(a, 0, nullptr, &needs_excl) == E_PENDING && !needs_excl);
+        assert(f.device.lost && f.errors == 1);
+        f.fail_epending = false;
+        assert(f.registry.destroy(a) == D3DDDIERR_DEVICEREMOVED && f.registry.destroy(b) == D3DDDIERR_DEVICEREMOVED);
+        unsigned unresolved{};
+        assert(f.registry.discard_retired_metadata(unresolved) == S_FALSE && unresolved == 2);
+    }
+    // 5. Bare registry without execute_mode sets needs_exclusive = true without removing the device.
+    {
+        auto bare_dev = std::make_unique<native12::Device>();
+        native12::QueueEngineSlot bare_slot{bare_dev.get(), 1, bare_dev.get()};
+        native12::QueueEngineRegistry bare(*bare_dev, nullptr,
+            {make_engine, execute_engine, close_engine, engine_health, nullptr});
+        bool needs_excl = false;
+        assert(bare.execute_concurrent(bare_slot, 0, nullptr, &needs_excl) == E_PENDING && needs_excl && !bare_dev->lost);
+    }
 }
 } // namespace
 
@@ -332,5 +465,6 @@ int main() {
         leave.store(true); binder.join();
         assert(f.registry.destroy(slot) == S_OK && f.engine_destroys == 1 && f.closes == 1);
     }
+    test_concurrent_execute(args);
     std::puts("PASSED: two bound engine queues, execution, retirement before context close, retained loss, validated cookie pins; native fence transport unimplemented");
 }

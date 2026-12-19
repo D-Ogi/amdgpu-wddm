@@ -160,7 +160,9 @@ bool cancel_initialization(DeviceContext* c, ResourceRecord* r) noexcept {
     return recorded;
 }
 
-HRESULT flush_initializations(DeviceContext* c, EngineQueue* q, uint64_t* value) noexcept {
+HRESULT flush_initializations(DeviceContext* c, EngineQueue* q, uint64_t* value,
+                              bool allow_borrow_direct, bool* needs_exclusive) noexcept {
+    if (needs_exclusive) *needs_exclusive = false;
     if (!c->init_pending.load(std::memory_order_acquire)) {
         *value = c->init_value.load(std::memory_order_acquire);
         return c->init_failure.load(std::memory_order_acquire);
@@ -175,12 +177,20 @@ HRESULT flush_initializations(DeviceContext* c, EngineQueue* q, uint64_t* value)
             target = q;
             AcquireSRWLockExclusive(&target->submit_lock);
         } else {
-            // Borrow a DIRECT queue. Its submit_lock is taken while lock is held, so a destroy, which marks the
-            // queue closing under lock and then takes its submit_lock, cannot release it under us.
+            // Check for a live non-closing DIRECT queue to borrow. When allow_borrow_direct is false,
+            // only defer to Exclusive if a DIRECT queue actually exists to borrow (avoids Shared->Exclusive
+            // thrashing on compute/copy-only workloads with no DIRECT queue).
             AcquireSRWLockShared(&c->lock);
             for (uint32_t s = 0; s < kMaxEngineQueues && !target; ++s) {
                 EngineQueue* e = ((c->queue_mask >> s) & 1) ? c->queues[s] : nullptr;
                 if (e && e->type == D3D12_COMMAND_LIST_TYPE_DIRECT && !e->closing) target = e;
+            }
+            if (target && !allow_borrow_direct) {
+                ReleaseSRWLockShared(&c->lock);
+                ReleaseSRWLockExclusive(&c->init_lock);
+                *value = current_value;
+                if (needs_exclusive) *needs_exclusive = true;
+                return E_PENDING;
             }
             if (target) AcquireSRWLockExclusive(&target->submit_lock);
             ReleaseSRWLockShared(&c->lock);
@@ -339,7 +349,9 @@ QueueClose destroy_engine_queue(EngineQueue* q) noexcept {
     return clean ? QueueClose::Retired : QueueClose::NotRetired;
 }
 
-HRESULT execute_command_lists(EngineQueue* q, UINT count, const D3D12DDI_HCOMMANDLIST* lists) noexcept {
+HRESULT execute_command_lists_mode(EngineQueue* q, UINT count, const D3D12DDI_HCOMMANDLIST* lists,
+                                   bool allow_borrow_direct, bool* needs_exclusive) noexcept {
+    if (needs_exclusive) *needs_exclusive = false;
     if (!q || (count && !lists)) return E_INVALIDARG;
     DeviceContext* c = q->context;
     InlineArray<ID3D12CommandList*, 64> engine;
@@ -363,7 +375,12 @@ HRESULT execute_command_lists(EngineQueue* q, UINT count, const D3D12DDI_HCOMMAN
     }
     // Committed render targets created since the last call are initialized first; this queue then waits for them.
     uint64_t init = 0;
-    HRESULT hr = flush_initializations(c, q, &init);
+    bool defer_exclusive = false;
+    HRESULT hr = flush_initializations(c, q, &init, allow_borrow_direct, &defer_exclusive);
+    if (defer_exclusive) {
+        if (needs_exclusive) *needs_exclusive = true;
+        return E_PENDING;
+    }
     if (FAILED(hr)) {
         c->report(hr);
         return hr;
@@ -384,6 +401,10 @@ HRESULT execute_command_lists(EngineQueue* q, UINT count, const D3D12DDI_HCOMMAN
     }
     c->retire_after_submit();
     return S_OK;
+}
+
+HRESULT execute_command_lists(EngineQueue* q, UINT count, const D3D12DDI_HCOMMANDLIST* lists) noexcept {
+    return execute_command_lists_mode(q, count, lists, true, nullptr);
 }
 
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS

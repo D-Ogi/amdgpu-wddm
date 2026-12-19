@@ -422,11 +422,12 @@ void APIENTRY present(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMMANDQUEUE queue,
     HANDLE queue_context=nullptr;
     HRESULT hr;
     {
-        // A queue operation: its context must not be executing on another thread (QueueDomainScope).
+        // An Exclusive queue operation: excludes both other Exclusive operations and Shared ExecuteCommandLists.
         QueueDomainScope serial(device);
         // Every output given is zero before anything is validated, and again after a refusal.
         if(result)*result={};if(contexts)*contexts={};if(queues)*queues={};
-        hr=device?present_outputs(*device,list,queue,args,result,contexts,queues,stage,queue_context):E_INVALIDARG;
+        hr=!serial.ok()?E_PENDING:
+            (device?present_outputs(*device,list,queue,args,result,contexts,queues,stage,queue_context):E_INVALIDARG);
         if(hr!=S_OK){if(result)*result={};if(contexts)*contexts={};if(queues)*queues={};}
     }
     // The per-application MaxFrameLatency (frame-latency.h): the application may have at most N presents ahead

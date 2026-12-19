@@ -476,12 +476,12 @@ void summary(Replay* rp, const char* why) noexcept {
 
 // The list's entries, wherever they are, have replayed when this returns; its tail is cleared.
 void drain_list_impl(Replay* rp, CommandListRecord* l, Drain kind) noexcept {
-    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
+    const uint64_t tail = l->replay_tail.load(std::memory_order_acquire);
     bool waited = false;
     uint64_t ticks = 0;
     if (tail) {
         waited = wait_until(rp->rings[(tail >> 56) - 1], tail & kReplayPositionMask, kind, &ticks);
-        l->replay_tail.store(0, std::memory_order_relaxed);
+        l->replay_tail.store(0, std::memory_order_release);
     }
     count_drain(rp, kind, waited, ticks);
 }

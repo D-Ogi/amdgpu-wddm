@@ -51,7 +51,12 @@ static HRESULT APIENTRY resident(HANDLE device,D3DDDI_MAKERESIDENT* a){assert(de
 static HRESULT APIENTRY lock_memory(HANDLE device,D3DDDICB_LOCK2* a){assert(device==device_handle && a->hAllocation==77);a->pData=mapped;return S_OK;}
 static HRESULT APIENTRY unlock_memory(HANDLE device,const D3DDDICB_UNLOCK2* a){assert(device==device_handle && a->hAllocation==77);return S_OK;}
 static HRESULT APIENTRY create_context(HANDLE device,D3DDDICB_CREATECONTEXTVIRTUAL* a){assert(device==device_handle);++context_creates;a->hContext=context_handle;return S_OK;}
-static HRESULT APIENTRY destroy_context(HANDLE device,const D3DDDICB_DESTROYCONTEXT* a){assert(device==device_handle && a->hContext==context_handle);++context_destroys;return fail_destroy?E_FAIL:S_OK;}
+static std::function<void()> during_context_destroy;
+static HRESULT APIENTRY destroy_context(HANDLE device,const D3DDDICB_DESTROYCONTEXT* a){
+ assert(device==device_handle && a->hContext==context_handle);++context_destroys;
+ if(auto other=std::exchange(during_context_destroy,nullptr)){std::thread worker(other);worker.join();}
+ return fail_destroy?E_FAIL:S_OK;
+}
 static HRESULT APIENTRY wrong_native_queue(D3D12DDI_HRTCOMMANDQUEUE,D3DDDICB_CREATECONTEXTVIRTUAL*){++native_queue_calls;return E_FAIL;}
 static unsigned cpu_signals=0;
 static HRESULT APIENTRY signal_cpu(HANDLE device,const D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMCPU* a){
@@ -688,6 +693,28 @@ int main(){
  assert(caught.complete && !caught.count && bridge.progress_retired(&caught));
  sync_release.hSyncObject=45;
  assert(call(BC250_HOST_DestroySynchronizationObject,&sync_release)==0 && sync_destroys==3);
+ // ctx->busy guard on BC250_HOST_PUBLISH_PROGRESS: a concurrent publish while DestroyContext is in flight
+ // is refused without corrupting progress or published fence values.
+ {
+  D3DKMT_CREATESYNCHRONIZATIONOBJECT2 busy_sync{};busy_sync.Info.Type=D3DDDI_MONITORED_FENCE;
+  assert(call(BC250_HOST_CreateSynchronizationObject2,&busy_sync)==0 && busy_sync.hSyncObject==45);
+  bc250_host_progress busy_progress{context.hContext,45,10,&sync_fence};
+  sync_fence=0;
+  int32_t busy_publish_status=0;
+  during_context_destroy=[&] {
+   bc250::umd::RuntimeDomain::Scope worker_entered(domain);
+   busy_publish_status=HostedDispatch::dispatch(&bridge,BC250_HOST_PUBLISH_PROGRESS,&busy_progress);
+  };
+  D3DKMT_DESTROYCONTEXT destroy_ctx{};destroy_ctx.hContext=context.hContext;
+  bc250_host_queue_context end_ctx{nullptr,&destroy_ctx};
+  fail_destroy=true;
+  assert(call(BC250_HOST_DESTROY_QUEUE_CONTEXT,&end_ctx)<0 && busy_publish_status<0);
+  fail_destroy=false;
+  native12::ProgressSnapshot after_busy{};bridge.progress_snapshot(&after_busy);
+  assert(after_busy.complete && after_busy.count==0);
+  D3DKMT_DESTROYSYNCHRONIZATIONOBJECT busy_rel{};busy_rel.hSyncObject=45;
+  assert(call(BC250_HOST_DestroySynchronizationObject,&busy_rel)==0);
+ }
  sync_fence=0;
  D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU wait{};wait.hContext=context.hContext;wait.ObjectCount=1;wait.ObjectHandleArray=&paging.sync;wait.MonitoredFenceValueArray=&make.PagingFenceValue;
  assert(call(BC250_HOST_WaitForSynchronizationObjectFromGpu,&wait)==0);
