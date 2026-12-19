@@ -1,7 +1,8 @@
-# Adding a board or AMD GPU
+# Adding an AMD GPU, APU, or board
 
 Nagi (`amdgpu-wddm`) targets every AMD GPU generation through per-IP capability tables.
-Board-specific logic stays behind positive board identification.
+Standard desktop GPUs, APUs, and handhelds (such as Legion Go) use only those per-IP silicon tables and do not need a board provider.
+Board-specific logic stays behind positive board identification for custom-firmware boards such as BC-250 or PS5.
 Do not place board addresses, carveout assumptions, or clock tables inside shared WDDM, GFX, or DCN paths.
 Unknown PCI devices and unknown boards fail closed with zero per-IP or board capabilities.
 
@@ -15,11 +16,11 @@ Keep these two layers separate in every change:
    - `driver/kmd/dcn_caps.h`: per-DCN display plane, pipe, scaler, and surface limits (`BC250_DCN_CAPS`).
    - `driver/kmd/gpu_capabilities.h`: per-device feature capability table (`BC250_GPU_CAPABILITY`, including `Fsr4Claim`).
    - `driver/kmd/chip_table_gen.h`: generated from Linux `amdgpu` by `tools/hwinfo/gen_chip_table.py`.
-2. **Board provider (only for boards that need custom platform rules):**
+2. **Optional board provider (only for custom-firmware boards):**
    - `driver/common/board/board_identity.c` and `driver/kmd/board_memory_identity.c`: positive PCI and SMBIOS matching that sets `BoardMemoryProviderId`.
    - `driver/kmd/board_provider.c`: gates platform services (`Hwmon.BoardAllowed`, `Smu.BoardAllowed`, `BC250_ESCAPE_BOARD_CAPS`) on that provider ID.
    - `driver/shim/include/bc250_board_envelope.h` and `driver/shim/bc250_board_gpu_points.inc`: compiled safety limits and operating points for a positively identified board.
-   - Standard retail AMD GPUs on regular PCs do not use the BC-250 board provider.
+   - Standard retail AMD GPUs, laptops, and handhelds (such as Legion Go) skip this layer and use per-IP tables alone.
 
 ## Step-by-step checklist
 
@@ -64,7 +65,7 @@ pwsh driver\kmd\test\run_escape_admission.ps1 -Root $env:BC250_ROOT -Out $env:BC
 pwsh driver\shim\test\run_board_sequence.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-seq
 python tools\quality\kmd_nx.py --root . --out $env:BC250_ROOT\scratch\out-kmd-nx
 python tools\quality\escape_commands.py --root . --out $env:BC250_ROOT\scratch\out-escape-cmds
-python tools\quality\doclint.py --files docs/adding-a-board.md
+python tools\quality\doclint.py --files docs/adding-a-gpu.md
 ```
 
 Also run `pwsh driver/kmd/build.ps1 -Kits <kits> -Out <out> -Flavour release -CompileOnly` (and `-Flavour lab`) to check `stackbudget.py`, `flavour_gate.py`, and `kmd_pe.py`.

@@ -5,7 +5,7 @@ engineering rules, hardware constraints, evidence requirements and project direc
 whatever its name. Read [docs/01-evidence-rules.md](docs/01-evidence-rules.md) before the first change.
 
 Also follow [CONTRIBUTING.md](CONTRIBUTING.md) for pull request standards, license terms, and required
-`NOTICE` attribution on derivative work, and [docs/adding-a-board.md](docs/adding-a-board.md) for new
-AMD GPUs or boards.
+`NOTICE` attribution on derivative work, and [docs/adding-a-gpu.md](docs/adding-a-gpu.md) for new
+AMD GPUs, APUs, handhelds, or boards.
 
 Do not copy rules into this file: add or change them in CLAUDE.md, so the two never drift apart.

@@ -54,7 +54,7 @@ Details: [DDI coverage](docs/status/README.md), [HLK certification](docs/testing
 ## For developers
 
 - [Architecture](docs/architecture.md): the design, the driver layers and their measured limits.
-- [Adding a board or GPU](docs/adding-a-board.md): per-IP capability tables, board gating and required host tests.
+- [Adding an AMD GPU, APU, or board](docs/adding-a-gpu.md): per-IP capability tables, optional board gating and required host tests.
 - [Facts](docs/facts.md) and [evidence rules](docs/01-evidence-rules.md): every hardware claim has a status and a
   link to raw results.
 - Linux (`amdgpu` and RADV) on the same unit is the reference for every Windows measurement.

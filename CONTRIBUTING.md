@@ -2,7 +2,7 @@
 
 Read [CLAUDE.md](CLAUDE.md) (working rules) and [docs/01-evidence-rules.md](docs/01-evidence-rules.md) first.
 The short version: no hand-typed register offsets, no hardware claims without evidence, and measurements before theories.
-For new GPU or board support, read [docs/adding-a-board.md](docs/adding-a-board.md).
+For new AMD GPU, APU, handheld, or board support, read [docs/adding-a-gpu.md](docs/adding-a-gpu.md).
 
 ## Pull request standards
 
@@ -35,7 +35,7 @@ This repository is licensed under the PolyForm Noncommercial License 1.0.0 (`LIC
 
 ## What is especially welcome
 
-- Clean, tested per-IP capability work for additional AMD GPU generations ([docs/adding-a-board.md](docs/adding-a-board.md)).
+- Clean, tested per-IP capability work for additional AMD GPU generations ([docs/adding-a-gpu.md](docs/adding-a-gpu.md)).
 - Runs of the diagnostic USB on other BC-250 units (different BIOS versions), added under `evidence/` following the rules there.
 - Corrections to the facts (`docs/facts/data/`, see `docs/facts/README.md`) backed by evidence.
 - Focused bug fixes with reproducible host tests and clear root-cause analysis.
