@@ -218,15 +218,19 @@ int main() {
         assert(old && old->cls == native12::SwitchClass::Accepted);
         assert(admit("engine-layout-buffers", false).kept == "engine-layout-buffers");
     }
-    // private-tiled relies on a measured runtime probe rather than a DDI contract, so it starts in class Lab
-    // until measured on the supported OS builds: a release build drops it and a lab build honours it.
+    // private-tiled (64-bit default Probe, 32-bit opt-in) and private-tiled-off (rollback to Linear) are
+    // SwitchClass::Feature switches honoured in both release and lab builds.
     {
-        const native12::SwitchRow* row = native12::switch_row(native12::kD3D12Switches, "private-tiled");
-        assert(row && row->cls == native12::SwitchClass::Lab && !row->parameter);
-        assert(admit("private-tiled", false).kept.empty() && admit("private-tiled", false).dropped == "private-tiled");
+        const native12::SwitchRow* on = native12::switch_row(native12::kD3D12Switches, "private-tiled");
+        assert(on && on->cls == native12::SwitchClass::Feature && !on->parameter);
+        assert(admit("private-tiled", false).kept == "private-tiled" && admit("private-tiled", false).dropped.empty());
         assert(admit("private-tiled", true).kept == "private-tiled" && admit("private-tiled", true).dropped.empty());
-        v = detail::combine_experiment(1, "private-tiled", 0, "");
-        assert(v.source == DdiExperimentSource::Profile && native12::ddi_experiment_listed(v.text, "private-tiled"));
+        const native12::SwitchRow* off = native12::switch_row(native12::kD3D12Switches, "private-tiled-off");
+        assert(off && off->cls == native12::SwitchClass::Feature && !off->parameter);
+        assert(admit("private-tiled-off", false).kept == "private-tiled-off" && admit("private-tiled-off", false).dropped.empty());
+        assert(admit("private-tiled-off", true).kept == "private-tiled-off" && admit("private-tiled-off", true).dropped.empty());
+        v = detail::combine_experiment(1, "private-tiled-off", 0, "");
+        assert(v.source == DdiExperimentSource::Profile && native12::ddi_experiment_listed(v.text, "private-tiled-off"));
     }
     // A mixed list keeps its order. A name with no row is dropped in each flavour, and so is a name that only
     // starts as a row does.

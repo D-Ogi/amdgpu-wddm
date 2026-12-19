@@ -273,12 +273,29 @@ static void residency_handback_cases(){
     ordered_waits=0;ordered_value=0;
     assert(d.order_context(expected_context)==S_OK && ordered_waits==1 && ordered_value==11);
     assert(d.ordered_waits()==1);
-    completed=11;                               // caught up: nothing to wait for and no callback
-    assert(d.order_context(expected_context)==S_FALSE && ordered_waits==1 && d.ordered_waits()==1);
-    completed=0;assert(d.order_context(nullptr)==E_INVALIDARG && ordered_waits==1);
-    ordered_result=E_FAIL;assert(d.order_context(expected_context)==E_FAIL && ordered_waits==2);
+    // address(), mapped(), and order_context(context, &synced) deduplication and error handling.
+    UINT64 immediate_va=0;
+    assert(d.mapped(m) && !other.mapped(m) && !d.mapped(foreign));
+    assert(d.address(m,&immediate_va)==S_OK && immediate_va==0x200010000ull);
+    assert(d.address(m,nullptr)==E_INVALIDARG && other.address(m,&immediate_va)==E_INVALIDARG && !immediate_va);
+    completed=UINT64_MAX;assert(d.address(m,&immediate_va)==D3DDDIERR_DEVICEREMOVED && !immediate_va);
+    completed=0;
+    UINT64 synced=0;
+    ordered_result=E_FAIL;
+    assert(d.order_context(expected_context,&synced)==E_FAIL && synced==0 && ordered_waits==2);
     ordered_result=S_OK;
-    completed=UINT64_MAX;assert(d.order_context(expected_context)==D3DDDIERR_DEVICEREMOVED && ordered_waits==2);
+    assert(d.order_context(expected_context,&synced)==S_OK && synced==11 && ordered_waits==3);
+    // Already synced to 11: no second GPU wait callback even while completed < 11.
+    assert(d.order_context(expected_context,&synced)==S_FALSE && synced==11 && ordered_waits==3);
+    // Fresh synced=0 when completed has already caught up: returns S_FALSE and advances *synced to completed.
+    UINT64 fresh_synced=0;completed=15;
+    assert(d.order_context(expected_context,&fresh_synced)==S_FALSE && fresh_synced==15 && ordered_waits==3);
+    completed=11;                               // caught up: nothing to wait for and no callback
+    assert(d.order_context(expected_context)==S_FALSE && ordered_waits==3 && d.ordered_waits()==2);
+    completed=0;assert(d.order_context(nullptr)==E_INVALIDARG && ordered_waits==3);
+    ordered_result=E_FAIL;assert(d.order_context(expected_context)==E_FAIL && ordered_waits==4);
+    ordered_result=S_OK;
+    completed=UINT64_MAX;assert(d.order_context(expected_context)==D3DDDIERR_DEVICEREMOVED && ordered_waits==4);
     completed=11;assert(d.unmap_after_gpu_retirement(m)==S_OK && d.close()==S_OK);
     // A domain that has queued nothing has nothing to order against, and one without the callback refuses.
     native12::PagingDomain empty({owner},cb);assert(empty.open()==S_OK);
@@ -407,6 +424,28 @@ int main(){
     assert(nr.unmap_after_gpu_retirement(held)==S_OK && nr.close()==S_OK);
     alignment_cases();
     residency_handback_cases();
+    // WDDM2 maps FenceValueCPUVirtualAddress PAGE_READONLY in user mode: read_completed() must never write.
+    {
+        void* page=VirtualAlloc(nullptr,4096,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+        assert(page!=nullptr);
+        *static_cast<UINT64*>(page)=0x000000010000000Bull;
+        DWORD old_protect=0;
+        assert(VirtualProtect(page,4096,PAGE_READONLY,&old_protect)!=0);
+        static void* ro_page=nullptr;ro_page=page;
+        D3DDDI_DEVICECALLBACKS ro_cb=cb;
+        ro_cb.pfnCreatePagingQueueCb=[](HANDLE d,D3DDDICB_CREATEPAGINGQUEUE* a)->HRESULT {
+            assert(d==owner);a->hPagingQueue=5;a->hSyncObject=6;a->FenceValueCPUVirtualAddress=ro_page;return S_OK;
+        };
+        native12::PagingDomain ro({owner},ro_cb);
+        native12::GpuMapping rm;UINT64 va=0,synced=0;
+        asynchronous=true;
+        assert(ro.open()==S_OK && ro.map(9,65536,rm)==S_OK);
+        assert(ro.address(rm,&va)==S_OK && va==0x200010000ull);
+        assert(ro.ready(rm,&va)==S_OK && va==0x200010000ull);
+        assert(ro.order_context(expected_context,&synced)==S_FALSE && synced==0x000000010000000Bull);
+        assert(ro.unmap_after_gpu_retirement(rm)==S_OK && ro.close()==S_OK);
+        assert(VirtualFree(page,0,MEM_RELEASE)!=0);
+    }
     puts("paging ownership, context GPU waits, pending VA, loss and callback lifetime gates passed; "
          "own residency reference (CantTrimFurther) joins the fence, CPU wait for the largest value, evicted before "
          "the VA is freed, a failed eviction does not hold the VA; BD-101: 64 KiB maps as before, 4 MiB maps at an "

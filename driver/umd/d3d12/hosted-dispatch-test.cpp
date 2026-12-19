@@ -1006,10 +1006,16 @@ int main(){
  //    S_FALSE is "nothing was needed", and a failure fails the submission with no kernel submit at all.
  {
   static unsigned ordered=0;static HANDLE ordered_context=nullptr;static HRESULT order_status=S_FALSE;
+  static UINT64 ordered_synced_in=99;static UINT64 ordered_synced_out=0;
   native12::HostedDispatchHooks hooks{};
   hooks.userdata=&ordered;
-  hooks.order=[](void* user,HANDLE context) noexcept {
-   assert(user==&ordered);++ordered;ordered_context=context;return order_status;
+  hooks.order=[](void* user,HANDLE context,UINT64* synced) noexcept {
+   assert(user==&ordered);++ordered;ordered_context=context;
+   if(synced){
+    ordered_synced_in=*synced;
+    if(SUCCEEDED(order_status) && ordered_synced_out>*synced)*synced=ordered_synced_out;
+   }
+   return order_status;
   };
   HostedDispatch ordering(domain,{device_handle},um,kt,hooks);
   auto on=[&](uint32_t op,void* a){return HostedDispatch::dispatch(&ordering,op,a);};
@@ -1017,16 +1023,25 @@ int main(){
   assert(on(BC250_HOST_CREATE_QUEUE_CONTEXT,&queue)==0 && created.hContext);
   const unsigned submits=submitted;
   D3DKMT_SUBMITCOMMAND one{};one.BroadcastContextCount=1;one.BroadcastContext[0]=created.hContext;
-  assert(on(BC250_HOST_SubmitCommand,&one)==0 && submitted==submits+1 && ordered==1);
+  ordered_synced_out=17;
+  assert(on(BC250_HOST_SubmitCommand,&one)==0 && submitted==submits+1 && ordered==1 && ordered_synced_in==0);
   // The handle the hook sees is the kernel's, not the shell's token for it.
   assert(ordered_context==context_handle && ordered_context!=reinterpret_cast<HANDLE>(UINT_PTR(created.hContext)));
-  order_status=E_FAIL;
-  assert(on(BC250_HOST_SubmitCommand,&one)<0 && submitted==submits+1 && ordered==2);
-  order_status=S_OK;
-  assert(on(BC250_HOST_SubmitCommand,&one)==0 && submitted==submits+2 && ordered==3);
+  order_status=E_FAIL;ordered_synced_out=99;
+  assert(on(BC250_HOST_SubmitCommand,&one)<0 && submitted==submits+1 && ordered==2 && ordered_synced_in==17);
+  order_status=S_OK;ordered_synced_out=25;
+  assert(on(BC250_HOST_SubmitCommand,&one)==0 && submitted==submits+2 && ordered==3 && ordered_synced_in==17);
+  assert(on(BC250_HOST_SubmitCommand,&one)==0 && submitted==submits+3 && ordered==4 && ordered_synced_in==25);
   D3DKMT_DESTROYCONTEXT gone{};gone.hContext=created.hContext;bc250_host_queue_context end{nullptr,&gone};
   const unsigned destroyed=context_destroys;
   assert(on(BC250_HOST_DESTROY_QUEUE_CONTEXT,&end)==0 && context_destroys==destroyed+1);
+  // Recreated context slot starts with synced_paging_fence reset to 0.
+  D3DKMT_CREATECONTEXTVIRTUAL created2{};bc250_host_queue_context queue2{nullptr,&created2};
+  assert(on(BC250_HOST_CREATE_QUEUE_CONTEXT,&queue2)==0 && created2.hContext);
+  one.BroadcastContext[0]=created2.hContext;ordered_synced_out=0;
+  assert(on(BC250_HOST_SubmitCommand,&one)==0 && ordered==5 && ordered_synced_in==0);
+  D3DKMT_DESTROYCONTEXT gone2{};gone2.hContext=created2.hContext;bc250_host_queue_context end2{nullptr,&gone2};
+  assert(on(BC250_HOST_DESTROY_QUEUE_CONTEXT,&end2)==0 && context_destroys==destroyed+2);
   assert(ordering.discard_metadata()==0);
  }
  test_allocation_capture(domain);

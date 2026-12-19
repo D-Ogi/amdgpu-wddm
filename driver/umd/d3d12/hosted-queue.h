@@ -16,7 +16,9 @@ class HostedQueue final {
         D3D12DDI_HRTCOMMANDQUEUE runtime_queue{};
         uint32_t progress_sync{};
         UINT64 progress_value{};
+        UINT64 synced_paging_fence{};
     };
+    using OrderSubmission = HRESULT(*)(void*,HANDLE,UINT64*) noexcept;
     struct Call;
     bc250::umd::RuntimeDomain& domain_;
     QueueEngineRegistry& registry_;
@@ -26,6 +28,8 @@ class HostedQueue final {
     PFND3DDDI_WAITFORSYNCHRONIZATIONOBJECTFROMGPUCB wait_{};
     PFND3DDDI_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2CB signal_{};
     PFND3DDDI_UPDATEGPUVIRTUALADDRESSCB update_{};
+    OrderSubmission order_{};
+    void* order_user_{};
     SRWLOCK lock_=SRWLOCK_INIT;
     Alias aliases_[64]{};
     uint32_t next_token_{};
@@ -37,7 +41,8 @@ public:
     // Snapshot actual device KT callback pointers. KT submission/synchronization
     // takes hRTDevice.handle, never HRTCOMMANDQUEUE.handle. The full context is
     // resolved under a QueueEngineRegistry pin for every call.
-    HostedQueue(bc250::umd::RuntimeDomain& domain,QueueEngineRegistry& registry,Device& device) noexcept;
+    HostedQueue(bc250::umd::RuntimeDomain& domain,QueueEngineRegistry& registry,Device& device,
+                OrderSubmission order=nullptr,void* order_user=nullptr) noexcept;
     HostedQueue(const HostedQueue&)=delete;
     HostedQueue& operator=(const HostedQueue&)=delete;
     static HRESULT dispatch(void* user,uint32_t op,void* argument) noexcept;

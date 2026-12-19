@@ -233,11 +233,11 @@ with `D3D12_HEAP_FLAG_SHARED`, `ID3D12CompatibilityDevice::CreateSharedResource`
 (keyed mutex, whose mutex is the runtime's own object) and
 `ID3D12Device::OpenSharedHandle` of a resource all take that path.
 
-The opt-in lab experiment `private-tiled` (class Lab, ignored by release builds) lets a private texture in this envelope
-keep its tiled layout. The shell first asks for an ordinary allocation with a
-CPU view. If the runtime refuses it with `E_INVALIDARG`, the shell retries with
-a linear surface. See [D3D12 shared resources](../../../docs/d3d12-shared-resources.md)
-for the evidence and limits of this check.
+On 64-bit processes the `Probe` policy is the default (`private-tiled-off`, class Feature, restores `Linear`):
+the shell first asks for an ordinary allocation with a CPU view so private textures in the envelope keep their
+tiled layout. If the runtime refuses it with `E_INVALIDARG`, the shell retries with a linear surface. On 32-bit
+processes `Linear` stays the default to preserve virtual address space (BD-210), and `private-tiled` (class
+Feature) opts in. See [D3D12 shared resources](../../../docs/d3d12-shared-resources.md) for details and limits.
 
 The open also reads the ENGINE LAYOUT form (`driver/contract/bc250_shared_resource.h`,
 BD-373): a buffer or a 2D texture that the D3D11 shell created and shared opens as a

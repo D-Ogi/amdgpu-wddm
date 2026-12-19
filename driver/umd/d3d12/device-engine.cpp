@@ -176,10 +176,10 @@ class DeviceEngine final {
     // BD-052: orders an internal submission of the engine or the ICD after the imports' own paging work
     // (heap-import.h, order_internal_submission). A device whose imports are gone has no paging work of its
     // own to order against, so there is nothing to wait for.
-    static HRESULT order_submission(void* owner,HANDLE context) noexcept {
+    static HRESULT order_submission(void* owner,HANDLE context,UINT64* synced) noexcept {
         auto& self=*static_cast<DeviceEngine*>(owner);
         if(!self.active_.load(std::memory_order_acquire) || !self.imports_)return S_FALSE;
-        return self.imports_->order_internal_submission(context);
+        return self.imports_->order_internal_submission(context,synced);
     }
     static HRESULT queue_dispatch(void* owner,uint32_t op,void* arg) noexcept {
         auto& self=*static_cast<DeviceEngine*>(owner);
@@ -629,7 +629,7 @@ public:
         auto ops=QueueEngineOps::native();ops.close=checked_close;ops.check_health=health;ops.health_cookie=this;
         queues_.reset(new(std::nothrow) QueueEngineRegistry(device_,context_,ops));
         if(!queues_)return E_OUTOFMEMORY;
-        queue_bridge_.reset(new(std::nothrow) HostedQueue(domain_,*queues_,device_));
+        queue_bridge_.reset(new(std::nothrow) HostedQueue(domain_,*queues_,device_,order_submission,this));
         return queue_bridge_?S_OK:E_OUTOFMEMORY;
     }
     bool close() noexcept {

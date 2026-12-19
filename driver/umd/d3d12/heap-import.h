@@ -122,21 +122,20 @@ int import_failure_text(char* text,size_t size,const char* call,HRESULT hr,const
 // first request of every committed texture that engine-ddi's shared_surface_shape admits (2D, one mip, one
 // slice, one sample, a COMPOSED format, a GPU-only L1 heap). The DDI has no field that says whether the
 // application created the resource shared (engine-ddi.h, kMemoryShareable), so each answer is a policy:
-//   Linear    BD-217, the default. kShareRequired before anything is allocated, so engine-ddi makes the linear
-//             LB7A surface for every texture of the envelope. A shared texture is always one that another
-//             process can open. A private texture is linear too: no macro tiling, and RADV gives a linear
-//             image no DCC and no fast clear (radv_image.c, radv_use_dcc_for_image_early). The envelope holds
-//             the usual formats of full-resolution render targets (RGBA8, RGB10A2, RGBA16F).
-//   Probe     the switch private-tiled. The ordinary BC2A allocation first, in the form that keeps a CPU view
-//             (AllocationRequest::prepare, cpuView), and kShareRequired only when the allocate callback
-//             answers E_INVALIDARG. This is the discriminator of BD-075: the runtime refused that allocation
-//             for each shared create and for no other create (lab-20261005T172552Z, 5 of 691 callbacks). The
-//             refusal went away when BD-210 gave a GPU-only BC2A allocation no CPU view, which is why the
-//             probe asks for the view again. A private texture is then an ordinary tiled texture, and the
-//             engine sees a plain placed resource. The cost is the CPU view of each such texture in the
-//             process (address space, BD-210), which no code of this driver maps. The refusal is a measurement
-//             of the runtime and not a DDI contract. If a runtime accepts the probe for a shared create, that
-//             texture is tiled BC2A and its opener refuses it, as before BD-217.
+//   Linear    BD-217, the 32-bit default and the rollback switch private-tiled-off. kShareRequired before
+//             anything is allocated, so engine-ddi makes the linear LB7A surface for every texture of the
+//             envelope. A shared texture is always one that another process can open. A private texture is
+//             linear too: no macro tiling, and RADV gives a linear image no DCC and no fast clear
+//             (radv_image.c, radv_use_dcc_for_image_early). The envelope holds the usual formats of
+//             full-resolution render targets (RGBA8, RGB10A2, RGBA16F).
+//   Probe     the 64-bit default and the explicit switch private-tiled. The ordinary BC2A allocation first, in
+//             the form that keeps a CPU view (AllocationRequest::prepare, cpuView), and kShareRequired only when
+//             the allocate callback answers E_INVALIDARG. This is the discriminator of BD-075: the runtime
+//             refused that allocation for each shared create and for no other create (lab-20261005T172552Z,
+//             5 of 691 callbacks). The refusal went away when BD-210 gave a GPU-only BC2A allocation no CPU
+//             view, which is why the probe asks for the view again. A private texture is then an ordinary tiled
+//             texture in VRAM with DCC/CMASK and async two-phase deferred release, and the engine sees a plain
+//             placed resource. On 32-bit processes Linear remains the default to avoid BD-210 VA pressure.
 //   Ordinary  the lab switch shared-create-retry-off, which wins. The ordinary GPU-only allocation and never
 //             kShareRequired: no texture is linear, and no shared texture of the envelope can be opened.
 // A primary (D3D12DDI_HEAP_FLAG_PRIMARY), an opened resource and the driver's own Present copy surface never
@@ -146,8 +145,9 @@ enum class EnvelopeCreate : uint8_t {Linear,Probe,Ordinary};
 // list: the process's own list is read once.
 inline EnvelopeCreate envelope_create(const char* experiments) noexcept {
     if(ddi_experiment_listed(experiments,"shared-create-retry-off"))return EnvelopeCreate::Ordinary;
+    if(ddi_experiment_listed(experiments,"private-tiled-off"))return EnvelopeCreate::Linear;
     if(ddi_experiment_listed(experiments,"private-tiled"))return EnvelopeCreate::Probe;
-    return EnvelopeCreate::Linear;
+    return sizeof(void*)>=8?EnvelopeCreate::Probe:EnvelopeCreate::Linear;
 }
 class RuntimeHeapImports final {
     struct Record;
@@ -361,7 +361,7 @@ public:
     // nothing else: it is not a residency guarantee, and the residency of an application's heap after its
     // creation DDI is the runtime's (the notices above).
     // S_FALSE: the paging queue had caught up and no wait was needed, which is the steady state.
-    HRESULT order_internal_submission(HANDLE context) noexcept;
+    HRESULT order_internal_submission(HANDLE context,UINT64* synced=nullptr) noexcept;
     // What the above have done, for the tests, the trace and the lab arm.
     unsigned residency_releases() const noexcept {return paging_.residency_releases();}
     unsigned residency_orders() const noexcept {return paging_.ordered_waits();}

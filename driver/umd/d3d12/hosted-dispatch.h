@@ -20,10 +20,11 @@ using HostedOperation = HRESULT (*)(void*,uint32_t,void*) noexcept;
 using HostedBorrow = bool (*)(void*,D3DKMT_HANDLE) noexcept;
 using HostedReturn = void (*)(void*,D3DKMT_HANDLE) noexcept;
 // BD-052: orders one internal submission after the driver's own paging work, for a context the runtime
-// never sees and therefore never makes wait (trial 153). It receives the kernel context handle, is called
-// once per named context before the submission reaches the kernel, and answers S_FALSE when nothing was
-// needed. A failure fails the submission: the ICD must not submit work this driver could not order.
-using HostedOrder = HRESULT (*)(void*,HANDLE) noexcept;
+// never sees and therefore never makes wait (trial 153). It receives the kernel context handle and an optional
+// per-context synced paging fence value, is called once per named context before the submission reaches the
+// kernel, and answers S_FALSE when nothing was needed. A failure fails the submission: the ICD must not submit
+// work this driver could not order.
+using HostedOrder = HRESULT (*)(void*,HANDLE,UINT64*) noexcept;
 // BD-506: device-wide monotonic non-zero RenderCBSequence allocator (0x80000001u..0xFFFFFFFFu).
 using HostedNextSequence = UINT32 (*)(void*) noexcept;
 struct HostedDispatchHooks {
@@ -78,8 +79,15 @@ class HostedDispatch final {
     Sync* find_sync_id(uint64_t id) noexcept;
     // busy: its own create or destroy callback is in flight. borrowed: callbacks that name it, made by
     // user, the thread of the first one still in flight (for the HCONTEXT note in hosted-dispatch.cpp).
-    struct Context {HANDLE handle{};uint32_t token{};bool busy{};unsigned borrowed{};DWORD user{};
-                    bc250_host_progress progress{};};
+    struct Context {
+        HANDLE handle{};uint32_t token{};bool busy{};unsigned borrowed{};DWORD user{};
+        bc250_host_progress progress{};
+        std::atomic<UINT64> synced_paging_fence{0};
+        void reset() noexcept {
+            handle=nullptr;token=0;busy=false;borrowed=0;user=0;progress={};
+            synced_paging_fence.store(0,std::memory_order_relaxed);
+        }
+    };
     Context contexts_[16]{};
     uint32_t next_context_{};
     bc250_host_paging paging_{};

@@ -982,16 +982,19 @@ int main(){
   }
   target.Flags=static_cast<D3D12DDI_RESOURCE_FLAGS_0003>(unsigned(D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET)|
       unsigned(D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE));shared_bind=0x28;
-  // The three policies of the envelope and the lists that select them. shared-create-retry-off wins, and a name
-  // is matched whole.
-  assert(envelope_create(nullptr)==EnvelopeCreate::Linear && envelope_create("")==EnvelopeCreate::Linear);
-  assert(envelope_create("deferred-replay-off,scanout-flip-off")==EnvelopeCreate::Linear);
+  // The three policies of the envelope and the lists that select them. shared-create-retry-off wins,
+  // private-tiled-off overrides private-tiled and the 64-bit Probe default, and a name is matched whole.
+  constexpr EnvelopeCreate kDefaultEnvelope=sizeof(void*)>=8?EnvelopeCreate::Probe:EnvelopeCreate::Linear;
+  assert(envelope_create(nullptr)==kDefaultEnvelope && envelope_create("")==kDefaultEnvelope);
+  assert(envelope_create("deferred-replay-off,scanout-flip-off")==kDefaultEnvelope);
   assert(envelope_create("private-tiled")==EnvelopeCreate::Probe);
   assert(envelope_create("deferred-replay-off,private-tiled")==EnvelopeCreate::Probe);
   assert(envelope_create("private-tiled-off")==EnvelopeCreate::Linear &&
-         envelope_create("private-tile")==EnvelopeCreate::Linear);
+         envelope_create("private-tiled,private-tiled-off")==EnvelopeCreate::Linear &&
+         envelope_create("private-tile")==kDefaultEnvelope);
   assert(envelope_create("shared-create-retry-off")==EnvelopeCreate::Ordinary);
   assert(envelope_create("private-tiled,shared-create-retry-off")==EnvelopeCreate::Ordinary);
+  assert(envelope_create("private-tiled-off,shared-create-retry-off")==EnvelopeCreate::Ordinary);
   // private-tiled, EnvelopeCreate::Probe. The first request of a create inside the envelope is the ordinary
   // BC2A allocation with a CPU view, and the runtime's answer to it decides.
   {
@@ -1511,21 +1514,85 @@ int main(){
   }
   heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;heap.MemoryPool=D3D12DDI_MEMORY_POOL_L0;
  }
- // Pending paging: the VA reaches the engine only after one CPU wait for the largest value, the
- // residency's (30) when it is pending, else the mapping's (20); never before (trial 153).
+ // Pending paging: allocate() returns the GPU VA immediately without blocking the CPU before Import.
+ // On this owner (ImportReleasePolicy::off(), residency_hold=false), release_import_residency waits for
+ // the largest pending fence (20 for map, 30 for make_resident) before Evict ("AMZIWE").
  pending=true;completed=10;events.clear();auto before_waits=waits;
- assert(owner.allocate(&req,&memory)==S_OK && memory.memory && events=="AMZWIE" && waits==before_waits+1 && completed==20);
- assert(owner.free(&memory)==S_OK && events=="AMZWIEVUD");
+ assert(owner.allocate(&req,&memory)==S_OK && memory.memory && events=="AMZIWE" && waits==before_waits+1 && completed==20);
+ assert(owner.free(&memory)==S_OK && events=="AMZIWEVUD");
  resident_pending=true;completed=10;events.clear();
- assert(owner.allocate(&req,&memory)==S_OK && memory.memory && events=="AMZWIE" && completed==30);
- assert(owner.free(&memory)==S_OK && events=="AMZWIEVUD");
- // A wait that fails hands nothing to the engine. The record keeps its reference and mapping until
- // both have completed; the later cleanup releases them in order.
+ assert(owner.allocate(&req,&memory)==S_OK && memory.memory && events=="AMZIWE" && completed==30);
+ assert(owner.free(&memory)==S_OK && events=="AMZIWEVUD");
+ // A wait that fails inside release_import_residency releases the Vulkan import and hands nothing to the engine.
+ // The record keeps its reference and mapping until both have completed; the later cleanup releases them in order.
  completed=10;fail_wait=true;events.clear();mark_lines();
- assert(owner.allocate(&req,&memory)==E_FAIL && !memory.memory && events=="AMZW");fail_wait=false;
- one_line(ImportStage::MapReady);
+ assert(owner.allocate(&req,&memory)==E_FAIL && !memory.memory && events=="AMZIWVW");fail_wait=false;
+ one_line(ImportStage::Resident);
  completed=30;events.clear();assert(owner.close_after_engine_retirement()==S_OK && events=="EUDP");
  resident_pending=false;
+ // Async paging on the shipped residency_hold=true policy: allocate() performs ZERO CPU waits while
+ // pending, GPU submissions order behind the paging fence once per context via synced_paging_fence and
+ // re-order when queued_fence advances, Lock2 waits on CPU before Lock2Cb (and propagates failure),
+ // end_residency_hold(evicted=true) waits before Evict on retry, and immediate free() waits before Evict/Unmap.
+ {
+  const HANDLE saved_order_context=order_context;
+  native12::ImportReleasePolicy direct_hold=native12::ImportReleasePolicy::off();
+  direct_hold.residency_hold=true;
+  RuntimeHeapImports async_owner(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),
+                                 handle<VkInstance>(5),gipa,identity,direct_hold);
+  assert(async_owner.initialize()==S_OK);
+  // Before any mapping opens the paging queue, order_internal_submission returns S_FALSE.
+  UINT64 synced=0;
+  assert(async_owner.order_internal_submission(nullptr,&synced)==S_FALSE);
+  pending=true;completed=10;events.clear();const auto w0=waits;
+  engine_ddi::ImportedMemory am{};
+  assert(async_owner.allocate(&req,&am)==S_OK && am.memory && events=="AMZI" && waits==w0 && completed==10);
+  // Null context must be rejected even with a synced pointer once the paging queue is open.
+  assert(async_owner.order_internal_submission(nullptr,&synced)==E_INVALIDARG);
+  // Lock2 failure when wait_ready fails: no Lock2Cb, error propagated.
+  fail_wait=true;
+  D3DKMT_LOCK2 lk{};lk.hAllocation=am.allocation;
+  assert(async_owner.dispatch(BC250_HOST_Lock2,&lk)==E_FAIL && waits==w0+1 && !lk.pData);
+  fail_wait=false;
+  // Lock2 waits on CPU when the mapping's paging fence has not retired yet.
+  assert(async_owner.dispatch(BC250_HOST_Lock2,&lk)==S_OK && waits==w0+2 && completed==20 && lk.pData);
+  D3DKMT_UNLOCK2 ulk{};ulk.hAllocation=am.allocation;
+  assert(async_owner.dispatch(BC250_HOST_Unlock2,&ulk)==S_OK);
+  // Second pending allocation: verify per-context synced_paging_fence deduplication and fence-advance re-wait.
+  completed=10;events.clear();const auto w1=waits;
+  engine_ddi::ImportedMemory am2{};
+  assert(async_owner.allocate(&req,&am2)==S_OK && am2.memory && events=="AMZI" && waits==w1 && completed==10);
+  const unsigned ord0=async_owner.residency_orders();
+  order_context=handle<HANDLE>(0x9001);
+  assert(async_owner.order_internal_submission(order_context,&synced)==S_OK &&
+         synced==20 && async_owner.residency_orders()==ord0+1);
+  assert(async_owner.order_internal_submission(order_context,&synced)==S_FALSE &&
+         async_owner.residency_orders()==ord0+1);
+  // Third pending allocation with higher make_resident fence (30 > 20) triggers a new GPU order wait.
+  resident_pending=true;completed=10;events.clear();
+  engine_ddi::ImportedMemory am3{};
+  assert(async_owner.allocate(&req,&am3)==S_OK && am3.memory && events=="AMZI" && waits==w1 && completed==10);
+  assert(async_owner.order_internal_submission(order_context,&synced)==S_OK &&
+         synced==30 && async_owner.residency_orders()==ord0+2);
+  assert(async_owner.order_internal_submission(order_context,&synced)==S_FALSE &&
+         async_owner.residency_orders()==ord0+2);
+  // end_residency_hold(evicted=true) retry waits on CPU before Evict when a prior MakeResident hand-back failed.
+  fail_evict=true;events.clear();
+  async_owner.note_runtime_residency(&am3.allocation,1);
+  assert(events=="E" && completed==10); // MakeResident hand-back stays non-blocking (no W)
+  fail_evict=false;events.clear();const auto w2=waits;
+  async_owner.note_runtime_eviction(&am3.allocation,1);
+  assert(events=="WE" && waits==w2+1 && completed==30);
+  resident_pending=false;
+  // Immediate free() (quarantine off) while pending waits on CPU before Evict/Unmap.
+  completed=10;events.clear();const auto w3=waits;
+  assert(async_owner.free(&am2)==S_OK && events=="VWEUD" && waits==w3+1 && completed==20);
+  completed=30; // am3 already retired at 30 during note_runtime_eviction above
+  assert(async_owner.free(&am3)==S_OK);
+  assert(async_owner.free(&am)==S_OK);
+  assert(async_owner.close_after_engine_retirement()==S_OK && async_owner.discard_metadata()==0);
+  order_context=saved_order_context;
+ }
  // A refused reference (over budget) takes nothing: the mapping completes and is freed, no eviction.
  completed=10;resident_result=E_OUTOFMEMORY;events.clear();mark_lines();
  assert(owner.allocate(&req,&memory)==E_OUTOFMEMORY && !memory.memory && events=="AMZWUD");
@@ -2262,7 +2329,7 @@ int main(){
   // ordering of this driver's paging work and says nothing about residency.
   pending=true;resident_pending=true;completed=10;
   engine_ddi::ImportedMemory late{};events.clear();
-  assert(own.allocate(&req,&late)==S_OK && events=="AMZWIE" && completed==30);
+  assert(own.allocate(&req,&late)==S_OK && events=="AMZIWE" && completed==30);
   order_waits=0;order_value=0;
   assert(own.order_internal_submission(order_context)==S_FALSE && !order_waits);   // caught up
   completed=20;                                  // the paging queue is behind the largest queued value

@@ -113,7 +113,7 @@ unsigned HostedDispatch::discard_metadata() noexcept {
         if(record->owner.handle())++unresolved;
         record->owner.invalidate_runtime();delete record;}
     while(reservations_){auto range=reservations_;reservations_=range->next;++unresolved;delete range;}
-    for(auto& ctx:contexts_){if(ctx.handle)++unresolved;ctx={};}
+    for(auto& ctx:contexts_){if(ctx.handle)++unresolved;ctx.reset();}
     while(syncs_){auto sync=syncs_;syncs_=sync->next;if(sync->handle)++unresolved;delete sync;}
     if(paging_.queue)++unresolved;paging_={};paging_busy_=false;
     user_={};kernel_={};hooks_={};runtime_={};return unresolved;
@@ -487,7 +487,7 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         ctx->busy=true;held.release();
         HRESULT hr=KT_QUEUE(DestroyContext,&b);
         held.acquire();ctx->busy=false;
-        if(hr==S_OK)*ctx={};return hr;
+        if(hr==S_OK)ctx->reset();return hr;
     }
     if(op==BC250_HOST_PUBLISH_PROGRESS){
         auto& a=*static_cast<bc250_host_progress*>(argument);
@@ -559,8 +559,16 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         // the heap imports' lock and may make a runtime callback, and nothing is submitted if it fails.
         HRESULT hr=S_OK;
         if(hooks_.order)
-            for(UINT i=0;i<a.BroadcastContextCount && SUCCEEDED(hr);++i)
-                hr=hooks_.order(hooks_.userdata,b.BroadcastContext[i]);
+            for(UINT i=0;i<a.BroadcastContextCount && SUCCEEDED(hr);++i){
+                UINT64 synced=named[i]->synced_paging_fence.load(std::memory_order_acquire);
+                const UINT64 before=synced;
+                hr=hooks_.order(hooks_.userdata,b.BroadcastContext[i],&synced);
+                if(SUCCEEDED(hr) && synced>before){
+                    UINT64 seen=named[i]->synced_paging_fence.load(std::memory_order_relaxed);
+                    while(synced>seen && !named[i]->synced_paging_fence.compare_exchange_weak(
+                        seen,synced,std::memory_order_release,std::memory_order_relaxed)){}
+                }
+            }
         if(FAILED(hr)){
             held.acquire();for(UINT i=0;i<a.BroadcastContextCount;++i)give(*named[i]);
             return hr;

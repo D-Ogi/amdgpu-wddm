@@ -6,11 +6,13 @@
 
 namespace native12 {
 struct HostedQueue::Call {HostedQueue* self;Alias* alias;uint32_t op;void* argument;};
-HostedQueue::HostedQueue(bc250::umd::RuntimeDomain& domain,QueueEngineRegistry& registry,Device& device) noexcept
+HostedQueue::HostedQueue(bc250::umd::RuntimeDomain& domain,QueueEngineRegistry& registry,Device& device,
+                         OrderSubmission order,void* order_user) noexcept
     :domain_(domain),registry_(registry),device_(device),runtime_device_(device.runtime.handle),
     submit_(device.kernel_callbacks.pfnSubmitCommandCb),wait_(device.kernel_callbacks.pfnWaitForSynchronizationObjectFromGpuCb),
     signal_(device.kernel_callbacks.pfnSignalSynchronizationObjectFromGpu2Cb),
-    update_(device.kernel_callbacks.pfnUpdateGpuVirtualAddressCb) {}
+    update_(device.kernel_callbacks.pfnUpdateGpuVirtualAddressCb),
+    order_(order),order_user_(order_user) {}
 HostedQueue::Alias* HostedQueue::find(uint32_t token) noexcept {
     if(!token || (token&0x80000000u))return nullptr;
     for(auto& alias:aliases_)if(alias.cookie && alias.token==token)return &alias;
@@ -131,12 +133,17 @@ HRESULT APIENTRY HostedQueue::pinned(void* user,const QueueBindingView* view){
         if(a.NumPrimaries>D3DDDI_MAX_WRITTEN_PRIMARIES || a.Flags.NullRendering || a.Flags.PresentRedirected ||
            a.Flags.NoKmdAccess || a.Flags.Reserved || a.PresentHistoryToken || a.NumHistoryBuffers)return E_NOTIMPL;
         if((a.PrivateDriverDataSize&&!a.pPrivateDriverData) || !a.Commands || !a.CommandLength)return E_INVALIDARG;
+        if(!self.submit_)return E_NOTIMPL;
+        if(self.order_){
+            const HRESULT order_hr=self.order_(self.order_user_,view->context,&alias.synced_paging_fence);
+            if(FAILED(order_hr))return order_hr;
+        }
         D3DDDICB_SUBMITCOMMAND b{};b.Commands=a.Commands;b.CommandLength=a.CommandLength;
         b.pPrivateDriverData=a.pPrivateDriverData;b.PrivateDriverDataSize=a.PrivateDriverDataSize;
         b.BroadcastContextCount=1;b.BroadcastContext[0]=view->context;b.NumPrimaries=a.NumPrimaries;
         for(UINT i=0;i<a.NumPrimaries;++i)b.WrittenPrimaries[i]=a.WrittenPrimaries[i];
         b.RenderCBSequence=self.device_.next_render_cb_sequence();
-        return self.submit_?self.submit_(self.runtime_device_,&b):E_NOTIMPL;
+        return self.submit_(self.runtime_device_,&b);
     }
     if(call.op==BC250_HOST_SubmitCommandEx){
         const auto& ex=*static_cast<const bc250_host_submit_ex*>(call.argument);
@@ -182,6 +189,11 @@ HRESULT APIENTRY HostedQueue::pinned(void* user,const QueueBindingView* view){
                 marker_data[i].pCompletedAPISequenceNumberLow=src.completed_seq_low;
             }
         }
+        if(!self.submit_)return E_NOTIMPL;
+        if(self.order_){
+            const HRESULT order_hr=self.order_(self.order_user_,view->context,&alias.synced_paging_fence);
+            if(FAILED(order_hr))return order_hr;
+        }
         D3DDDICB_SUBMITCOMMAND b{};b.Commands=a.Commands;b.CommandLength=a.CommandLength;
         b.pPrivateDriverData=a.pPrivateDriverData;b.PrivateDriverDataSize=a.PrivateDriverDataSize;
         b.BroadcastContextCount=1;b.BroadcastContext[0]=view->context;b.NumPrimaries=a.NumPrimaries;
@@ -200,7 +212,7 @@ HRESULT APIENTRY HostedQueue::pinned(void* user,const QueueBindingView* view){
             InterlockedExchange(reinterpret_cast<volatile LONG*>(ex.history_header_seq),
                                 static_cast<LONG>(b.RenderCBSequence));
         }
-        return self.submit_?self.submit_(self.runtime_device_,&b):E_NOTIMPL;
+        return self.submit_(self.runtime_device_,&b);
     }
     if(call.op==BC250_HOST_UpdateGpuVirtualAddress){
         // HostedDispatch has admitted the extents, the backing and the fence, and holds them.

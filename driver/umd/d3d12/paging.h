@@ -66,7 +66,29 @@ class PagingDomain final {
     std::atomic<unsigned> residency_releases_{},ordered_waits_{};
     void note_queued(UINT64 value) noexcept {
         UINT64 seen=queued_.load(std::memory_order_relaxed);
-        while(value>seen && !queued_.compare_exchange_weak(seen,value,std::memory_order_relaxed)){}
+        while(value>seen && !queued_.compare_exchange_weak(seen,value,std::memory_order_release,std::memory_order_relaxed)){}
+    }
+    // Tear-free, strictly read-only acquire read of the OS monitored paging fence value.
+    // FenceValueCPUVirtualAddress is mapped PAGE_READONLY in user mode, so 32-bit x86 must not use
+    // LOCK CMPXCHG8B (which writes even on mismatch); hi-lo-hi reads stay read-only and tear-free.
+    UINT64 read_completed() const noexcept {
+#if defined(_M_IX86)
+        const auto* words=reinterpret_cast<const volatile UINT32*>(completed_);
+        UINT32 hi0,lo,hi1;
+        do {
+            hi0=words[1];
+            std::atomic_signal_fence(std::memory_order_acquire);
+            lo=words[0];
+            std::atomic_signal_fence(std::memory_order_acquire);
+            hi1=words[1];
+        } while(hi0!=hi1);
+        MemoryBarrier();
+        return (static_cast<UINT64>(hi1)<<32)|lo;
+#else
+        const UINT64 value=*static_cast<const volatile UINT64*>(completed_);
+        MemoryBarrier();
+        return value;
+#endif
     }
     // A creation hand-back retains the increment on failure and reports it, so
     // that the caller fails creation and cleans up. Ordinary teardown is still
@@ -127,7 +149,8 @@ public:
     // BD-052: the counters of the residency hand-back and of the ordering waits (see queued_).
     unsigned residency_releases() const noexcept {return residency_releases_.load();}
     unsigned ordered_waits() const noexcept {return ordered_waits_.load();}
-    UINT64 queued_fence() const noexcept {return queued_.load();}
+    UINT64 queued_fence() const noexcept {return queued_.load(std::memory_order_acquire);}
+    bool mapped(const GpuMapping& mapping) const noexcept {return mapping.owner_==this && mapping.valid_;}
     PagingDomain(D3D12DDI_HRTDEVICE device,const D3DDDI_DEVICECALLBACKS& cb) noexcept
         : device_(device.handle),create_(cb.pfnCreatePagingQueueCb),destroy_(cb.pfnDestroyPagingQueueCb),
           map_(cb.pfnMapGpuVirtualAddressCb),free_(cb.pfnFreeGpuVirtualAddressCb),
@@ -179,7 +202,7 @@ public:
         if(!queue_ || !sync_ || !completed_ || !map_ || !allocation || !bytes || (bytes&4095)) return E_INVALIDARG;
         if(alignment&(alignment-1)) return E_INVALIDARG;            // a power of two, or nothing asked
         if(placed<kPage || placed>kMapGranularity || (placed&(placed-1))) return E_INVALIDARG;
-        if(*completed_==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
+        if(read_completed()==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
         UINT64 base=0,reservation=0,reserved_bytes=0;
         if(alignment>placed){
             if(!reserve_ || !free_) return E_UNEXPECTED;
@@ -233,11 +256,22 @@ public:
         ++mappings_;
         return out.valid_?S_OK:E_UNEXPECTED;
     }
+    // Returns the mapped GPU virtual address immediately without blocking the CPU on a pending paging fence.
+    // D3DDDI_MAPGPUVIRTUALADDRESS writes VirtualAddress synchronously even when returning E_PENDING; GPU
+    // consumers are ordered behind the paging queue via order_context(), and CPU access waits via wait_ready().
+    HRESULT address(const GpuMapping& mapping,UINT64* out) const noexcept {
+        if(!out) return E_INVALIDARG;*out=0;
+        if(mapping.owner_!=this || !mapping.valid_) return E_INVALIDARG;
+        if(!completed_) return E_UNEXPECTED;
+        const UINT64 value=read_completed();
+        if(value==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
+        *out=mapping.address_;return S_OK;
+    }
     HRESULT ready(const GpuMapping& mapping,UINT64* address) const noexcept {
         if(!address) return E_INVALIDARG;*address=0;
         if(mapping.owner_!=this || !mapping.valid_) return E_INVALIDARG;
         if(!completed_) return E_UNEXPECTED;
-        UINT64 value=*completed_;MemoryBarrier();
+        const UINT64 value=read_completed();
         if(value==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
         if(value<mapping.fence_) return E_PENDING;
         *address=mapping.address_;return S_OK;
@@ -254,7 +288,7 @@ public:
         if(mapping.owner_!=this || !mapping.valid_ || !mapping.allocation_) return E_INVALIDARG;
         if(mapping.resident_) return E_UNEXPECTED;
         if(!queue_ || !completed_ || !make_resident_ || !evict_) return E_UNEXPECTED;
-        if(*completed_==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
+        if(read_completed()==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
         D3DDDI_MAKERESIDENT args{};args.hPagingQueue=queue_;args.NumAllocations=1;
         args.AllocationList=&mapping.allocation_;args.Flags.CantTrimFurther=1;
         HRESULT hr=make_resident_(device_,&args);
@@ -305,36 +339,35 @@ public:
         mapping.resident_=false;
         return S_OK;
     }
-    // BD-052, for the engine's and the ICD's internal contexts, which the runtime never sees and therefore
-    // never makes wait for a paging operation of ours (trial 153: a GPU job wrote a mapped range 2 ms after
-    // its map fence and bugchecked 0x116).
-    //   Orders everything the given context submits after this call behind every operation this domain has
-    // queued on its own paging queue: one GPU wait on the domain's monitored fence for queued_.
+    // Orders everything the given context (internal or application queue) submits after this call behind every
+    // operation this domain has queued on its own paging queue: one GPU wait on the domain's monitored fence for
+    // queued_. Because allocate_import() returns the mapped GPU VA without blocking the CPU on a pending paging
+    // fence, both internal contexts and application queues call order_context() before submitting GPU work.
     //   What it is not: a statement that anything is resident. It covers the paging operations of this
     // driver, which is all the driver has an object for - D3D12DDIARG_MAKERESIDENT_0001 gives a value and an
     // opaque D3D12DDI_HRTPAGINGQUEUE, and "the driver must not attempt to use these values"
     // (ResourceHeaps.md @ 5a4139b, line 1017), so the runtime's residency fence cannot be named here at all.
     // The residency of an application's heap after its creation DDI is the runtime's (heap-import.h).
-    //   S_FALSE: nothing to wait for, which is the steady state (the paging queue has caught up, and an
-    // import waits for its own map on the CPU before its VA leaves the module, so it normally is). No wait is
-    // inserted then, so the cost on a submission path is one atomic read and one comparison.
-    HRESULT order_context(HANDLE context) noexcept {
+    //   S_FALSE: nothing to wait for (the paging queue has already passed queued_, or synced already covers
+    // queued_). No wait is inserted then, so the steady-state cost is one atomic read and one comparison.
+    HRESULT order_context(HANDLE context,UINT64* synced=nullptr) noexcept {
         if(!context) return E_INVALIDARG;
         if(!queue_ || !sync_ || !completed_) return E_UNEXPECTED;
-        UINT64 wanted=queued_.load();
-        if(!wanted) return S_FALSE;
-        UINT64 value=*completed_;MemoryBarrier();
+        const UINT64 wanted=queued_.load(std::memory_order_acquire);
+        if(!wanted || (synced && *synced>=wanted)) return S_FALSE;
+        UINT64 value=read_completed();
         if(value==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
-        if(value>=wanted) return S_FALSE;
+        if(value>=wanted){if(synced)*synced=value;return S_FALSE;}
         if(!wait_gpu_) return E_UNEXPECTED;
         D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU args{};
         args.hContext=context;args.ObjectCount=1;args.ObjectHandleArray=&sync_;
         args.MonitoredFenceValueArray=&wanted;
         HRESULT hr=wait_gpu_(device_,&args);
         if(hr!=S_OK) return FAILED(hr)?hr:E_UNEXPECTED;
+        if(synced)*synced=wanted;
         ++ordered_waits_;
         // Loss may become visible while the runtime processes the wait request.
-        value=*completed_;MemoryBarrier();
+        value=read_completed();
         return value==UINT64_MAX?D3DDDIERR_DEVICEREMOVED:S_OK;
     }
     // Blocks this thread, with no time limit, until the mapping and any residency it took have
@@ -369,7 +402,7 @@ public:
         hr=wait_gpu_(device_,&args);
         if(hr!=S_OK) return FAILED(hr)?hr:E_UNEXPECTED;
         // Loss may become visible while the runtime processes the wait request.
-        UINT64 value=*completed_;MemoryBarrier();
+        const UINT64 value=read_completed();
         if(value==UINT64_MAX) return D3DDDIERR_DEVICEREMOVED;
         *address=mapping.address_;
         return S_OK;

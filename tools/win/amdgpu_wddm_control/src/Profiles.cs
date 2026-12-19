@@ -93,6 +93,8 @@ namespace AmdgpuWddmControl
             "feature-level-12-2-off", // DX12 Ultimate feature-level bisect switch, not a routine game toggle
             "vrs-tier-off", // DX12 Ultimate VRS bisect switch, not a routine game toggle
             "sampler-feedback-off", // DX12 Ultimate sampler feedback bisect switch, not a routine game toggle
+            "private-tiled", // 32-bit opt-in for tiled shareable-envelope probe; 64-bit enables it by default
+            "private-tiled-off", // 64-bit rollback to linear shareable-envelope surfaces (BD-217), not a routine toggle
         };
 
         static readonly Regex Syntax = new Regex("^[a-z0-9,-]*$", RegexOptions.CultureInvariant);

@@ -62,6 +62,9 @@ void scanout_note(const ScanoutDecision& decision,const bc250_scanout_caps& caps
 // creates textures without end; the last line of the budget says so.
 void envelope_note(bool shared,const D3D12DDIARG_CREATERESOURCE_0088& r,uint64_t bytes,unsigned returned_flags,
                    bool returned_resource) noexcept {
+#if !defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if(!ddi_trace_mode())return;
+#endif
     static std::atomic_int budget{64};
     const int left=budget.fetch_sub(1,std::memory_order_relaxed);
     if(left<=0)return;
@@ -363,15 +366,21 @@ void RuntimeHeapImports::drain(bool all) noexcept {
 // same mapping. Nothing else can reach the record yet: the engine learns of it from the return value of this
 // DDI. So no runtime callback is made under lock_ and the leaf rule of heap-import.h still holds.
 //   What covers the window the reference was taken for (trial 153, a GPU job on a mapped but uncommitted
-// range) is the CPU wait inside allocate() itself: the map and the residency operation have both completed
-// before the VA leaves this module. After the DDI the residency of an application's heap is the runtime's,
-// which is what the residency DDIs are for, and a heap the runtime never makes resident is a heap the
-// application asked not to have committed.
+// range) is wait_ready() below on the lab release arm (and GPU-side order_internal_submission() on the
+// shipped residency_hold=true path): the map and the residency operation have both completed before Evict
+// runs. After the DDI the residency of an application's heap is the runtime's, which is what the residency
+// DDIs are for, and a heap the runtime never makes resident is a heap the application asked not to have
+// committed.
 //   This hand-back is the arm import-residency-release-on (ddi-trace.h), in lab builds only (BD-361). The default
 // and the only release behaviour is the hold, which the first runtime MakeResident or Evict of the allocation ends
 // (BD-313, end_residency_hold).
 HRESULT RuntimeHeapImports::release_import_residency(Record& record) noexcept {
     if(policy_.residency_hold && !record.adopted)return S_OK;
+    // Wait for the mapping/residency paging fence before handing back our residency increment on the
+    // cold paths that actually evict inside creation/open (adopted opens and the lab residency-release arm).
+    UINT64 ignored=0;
+    const HRESULT ready_hr=paging_.wait_ready(record.mapping,&ignored);
+    if(FAILED(ready_hr))return ready_hr;
     // This runs inside allocate/adopt, before the creation/open DDI returns. Even
     // an adopted handle is live here, so return the increment this import took.
     // Never hold residency on record.adopted: teardown skips pfnEvictCb on borrowed
@@ -445,7 +454,16 @@ void RuntimeHeapImports::end_residency_hold(const D3DKMT_HANDLE* allocations,uns
         }
         for(unsigned k=0;k<taken;++k){
             Record& r=*take[k];
-            const HRESULT hr=paging_.release_residency(r.mapping);
+            // When evicted == false (hand-back right after runtime MakeResident), VidMm's residency refcount
+            // stays >= 1 so release_residency stays non-blocking (no CPU stall inside creation/residency).
+            // When evicted == true (retry after an earlier hand-back failure), dropping our reference can take
+            // the allocation to 0, so wait on any pending paging fence first.
+            HRESULT hr=S_OK;
+            if(evicted && paging_.mapped(r.mapping)){
+                UINT64 ignored=0;
+                hr=paging_.wait_ready(r.mapping,&ignored);
+            }
+            if(SUCCEEDED(hr))hr=paging_.release_residency(r.mapping);
             if(hr==S_OK)hold_handbacks_.fetch_add(1,std::memory_order_relaxed);
             else if(hr!=S_FALSE)hold_failures_.fetch_add(1,std::memory_order_relaxed);
             Exclusive held(lock_);r.residency_turn=false;--r.borrowed;
@@ -456,11 +474,13 @@ void RuntimeHeapImports::end_residency_hold(const D3DKMT_HANDLE* allocations,uns
 // The shared hold of paging_life_lock_ is what makes the read of the queue's fence page safe against the
 // close that unmaps it (heap-import.h): clearing paging_open_ rejects new readers, but only the lock waits
 // for a submission that already passed that flag before the kernel unmaps the page.
-HRESULT RuntimeHeapImports::order_internal_submission(HANDLE context) noexcept {
+HRESULT RuntimeHeapImports::order_internal_submission(HANDLE context,UINT64* synced) noexcept {
     if(!active_.load())return E_UNEXPECTED;
     if(!paging_open_.load(std::memory_order_acquire))return S_FALSE;   // no mapping of ours exists yet
+    if(!context)return E_INVALIDARG;
+    if(synced && *synced && *synced>=paging_.queued_fence())return S_FALSE;
     AcquireSRWLockShared(&paging_life_lock_);
-    const HRESULT hr=paging_open_.load(std::memory_order_relaxed)?paging_.order_context(context):S_FALSE;
+    const HRESULT hr=paging_open_.load(std::memory_order_relaxed)?paging_.order_context(context,synced):S_FALSE;
     ReleaseSRWLockShared(&paging_life_lock_);
     return hr;
 }
@@ -560,7 +580,14 @@ HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved,bool handle
     // the residency operation and, under the hold (the default), for non-adopted engine memory and for a heap
     // that no runtime residency operation named (BD-313). When handle_live is true (still inside the open DDI
     // that failed before release_import_residency), evict the live adopted handle rather than leaking residency.
-    HRESULT hr=paging_.unmap_after_gpu_retirement(record.mapping,record.adopted && !handle_live);
+    // Ensure any asynchronous map/residency paging fence for this record has completed before Evict/FreeVa.
+    // When already retired (steady state), wait_ready() is a single volatile read with no kernel call.
+    HRESULT hr=S_OK;
+    if(paging_.mapped(record.mapping)){
+        UINT64 ignored=0;
+        hr=paging_.wait_ready(record.mapping,&ignored);
+    }
+    if(SUCCEEDED(hr))hr=paging_.unmap_after_gpu_retirement(record.mapping,record.adopted && !handle_live);
     if(hr!=S_OK)return hr;
     free_report_.stage=FreeStage::Deallocate;
     if(record.adopted){
@@ -968,14 +995,10 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     } else if(!(heap.Flags&D3D12DDI_HEAP_FLAG_BUFFERS) &&
               !(cross_adapter_heap && !request->resource && (unsigned(heap.Flags)&textures)))
         return refuse("buffer heap",E_NOTIMPL,*request);
-    // BD-217: select the supported sharing representation before allocating.
-    // BD-210 made GPU-only BC2A allocations CPU-invisible; the runtime now accepts
-    // the ordinary allocation for shared textures too. Its E_INVALIDARG was a
-    // measurement, not a DDI promise that could identify sharing. The engine's
-    // positive permission is the narrow shared_surface_shape envelope. Private
-    // textures in that envelope also use LB7A; other allocations retain BC2A and
-    // its no-CPU-view intent. No allocation or Vulkan import occurs on this answer.
-    // That is EnvelopeCreate::Linear, the default of the three policies of heap-import.h.
+    // BD-217: select the supported sharing representation for the narrow shared_surface_shape envelope.
+    // On 64-bit processes EnvelopeCreate::Probe is the default (heap-import.h): private textures keep tiled
+    // BC2A placement and only a runtime E_INVALIDARG refusal falls back to LB7A linear. On 32-bit processes
+    // (or with private-tiled-off) EnvelopeCreate::Linear returns kShareRequired before any allocation.
     const bool envelope=shareable && !surface;
     if(envelope && envelope_==EnvelopeCreate::Linear){
         report_.stage=ImportStage::Surface;
@@ -1151,15 +1174,17 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     if(hr==S_OK){report_.stage=ImportStage::Map;hr=paging_.map(record->allocation.handle(),allocation.held,record->mapping,alignment,placed);}
     // The runtime makes a new heap resident only after this DDI returns, on its own paging queue,
     // and makes only its queues' contexts wait for that. The engine also submits on contexts the
-    // runtime never sees, so its VA must not leave here before the allocation is resident and its
-    // page table entries are written: trial 153 faulted on exactly that window (REPORT-153).
-    // BD-052: this reference is taken for that window only, and the wait below is what closes the window
-    // (the map and the residency operation have completed when wait_ready returns). It is given back before
-    // this DDI returns (release_import_residency below), so the application's Evict is the only reference
-    // that is left to drop and a heap created non-resident does not stay resident.
+    // runtime never sees, so trial 153 faulted when GPU work touched a mapped but uncommitted range.
+    // BD-052: this reference covers that window. On the shipped residency_hold=true path, GPU submissions
+    // order behind the paging fence asynchronously via order_internal_submission() rather than stalling
+    // the CPU here, and end_residency_hold() hands the reference back once the runtime names the heap.
+    // On the lab release arm (residency_hold=false), release_import_residency() waits on CPU before Evict.
     if(hr==S_OK){report_.stage=ImportStage::Resident;hr=paging_.make_resident(record->mapping);}
     UINT64 address=0;
-    if(hr==S_OK){report_.stage=ImportStage::MapReady;hr=paging_.wait_ready(record->mapping,&address);}
+    // Do not block the CPU on a pending paging fence during heap creation: VirtualAddress is valid
+    // immediately, GPU submissions order behind the paging fence via order_internal_submission(), and
+    // CPU Lock2 / teardown wait via wait_ready().
+    if(hr==S_OK){report_.stage=ImportStage::MapReady;hr=paging_.address(record->mapping,&address);}
     else if(report_.stage==ImportStage::Resident){
         // The mapping itself was accepted: let it complete so that the release below can free it.
         UINT64 ignored=0;(void)paging_.wait_ready(record->mapping,&ignored);
@@ -1466,8 +1491,16 @@ HRESULT RuntimeHeapImports::dispatch(uint32_t op,void* argument) noexcept {
                !kernel_.pfnLock2Cb)return E_INVALIDARG;
             record->busy=true;
         }
-        D3DDDICB_LOCK2 b{};b.hAllocation=a.hAllocation;b.Flags.Value=a.Flags.Value;
-        HRESULT hr=kernel_.pfnLock2Cb(runtime_.handle,&b);
+        HRESULT hr=S_OK;
+        if(paging_.mapped(record->mapping)){
+            UINT64 ignored=0;
+            hr=paging_.wait_ready(record->mapping,&ignored);
+        }
+        D3DDDICB_LOCK2 b{};
+        if(hr==S_OK){
+            b.hAllocation=a.hAllocation;b.Flags.Value=a.Flags.Value;
+            hr=kernel_.pfnLock2Cb(runtime_.handle,&b);
+        }
         {Exclusive held(lock_);record->busy=false;if(hr==S_OK)record->locked=true;}
         if(hr==S_OK){a.pData=b.pData;if(!b.pData)return E_UNEXPECTED;}return hr;
     }

@@ -235,7 +235,71 @@ void submit_command_ex_tests(){
  {auto bad_s=base;bad_s.NumHistoryBuffers=1;auto bad=ex;bad.submit=&bad_s;
   assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&bad)==E_NOTIMPL);}
  assert(f.submits==before);
- assert(f.registry.destroy(f.slots[0])==S_OK);
+ // 6. OrderSubmission hook runs before SubmitCommand and SubmitCommandEx, carries per-alias synced fence
+ //    (persisted across calls, isolated across aliases, reset on recreate), passes S_FALSE through, and
+ //    aborts submission without calling pfnSubmitCommandCb or stamping history_header_seq on failure.
+ {
+  struct OrderState {
+   unsigned calls{}; UINT64 target{42}; HRESULT status{S_OK};
+   HANDLE last_ctx{}; UINT64 last_synced_in{999};
+  } os{};
+  auto order_cb=[](void* user,HANDLE ctx,UINT64* synced) noexcept -> HRESULT {
+   auto& st=*static_cast<OrderState*>(user);
+   ++st.calls;st.last_ctx=ctx;
+   st.last_synced_in=synced?*synced:UINT64_MAX;
+   if(FAILED(st.status))return st.status;
+   if(synced && *synced<st.target)*synced=st.target;
+   return st.status;
+  };
+  assert(f.registry.destroy(f.slots[0])==S_OK);
+  f.bridge.reset(new native12::HostedQueue(f.domain,f.registry,f.device,order_cb,&os));
+  assert(f.registry.create(desc,{&f.runtime[0]},f.slots[0])==S_OK);
+  const UINT tok0=f.tokens[(f.creates-1)&1];
+  assert(f.registry.create(desc,{&f.runtime[1]},f.slots[1])==S_OK);
+  const UINT tok1=f.tokens[(f.creates-1)&1];
+  base.BroadcastContext[0]=tok0;
+  const unsigned sub0=f.submits;
+  // Submit 1 on alias 0: starts at synced=0 and stores target=42.
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommand,&base)==S_OK);
+  assert(os.calls==1 && f.submits==sub0+1 && os.last_ctx==f.runtime[0].context && os.last_synced_in==0);
+  // Submit 2 (SubmitCommandEx) on alias 0: sees persisted synced=42 and accepts S_FALSE passthrough.
+  os.status=S_FALSE;uint32_t hdr2=0;ex.history_header_seq=&hdr2;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==S_OK);
+  assert(os.calls==2 && f.submits==sub0+2 && os.last_ctx==f.runtime[0].context && os.last_synced_in==42 && hdr2!=0);
+  // Alias 1 has its own independent synced_paging_fence starting at 0.
+  D3DKMT_SUBMITCOMMAND base1=base;base1.BroadcastContext[0]=tok1;
+  os.status=S_OK;os.target=77;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommand,&base1)==S_OK);
+  assert(os.calls==3 && f.submits==sub0+3 && os.last_ctx==f.runtime[1].context && os.last_synced_in==0);
+  // Failure aborts before pfnSubmitCommandCb and without stamping history_header_seq or advancing synced.
+  os.status=D3DDDIERR_DEVICEREMOVED;hdr2=0;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommand,&base)==D3DDDIERR_DEVICEREMOVED);
+  assert(os.last_synced_in==42);
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==D3DDDIERR_DEVICEREMOVED);
+  assert(os.calls==5 && f.submits==sub0+3 && hdr2==0 && os.last_synced_in==42);
+  // Destroying and recreating alias 0 resets synced_paging_fence back to 0.
+  assert(f.registry.destroy(f.slots[0])==S_OK);
+  assert(f.registry.create(desc,{&f.runtime[0]},f.slots[0])==S_OK);
+  const UINT tok0_reborn=f.tokens[(f.creates-1)&1];
+  base.BroadcastContext[0]=tok0_reborn;os.status=S_OK;os.target=55;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommand,&base)==S_OK);
+  assert(os.calls==6 && f.submits==sub0+4 && os.last_ctx==f.runtime[0].context && os.last_synced_in==0);
+  assert(f.registry.destroy(f.slots[0])==S_OK);
+  assert(f.registry.destroy(f.slots[1])==S_OK);
+  assert(f.bridge->discard_metadata()==0);
+  // Null pfnSubmitCommandCb returns E_NOTIMPL before calling OrderSubmission or stamping history_header_seq.
+  auto saved_submit=f.device.kernel_callbacks.pfnSubmitCommandCb;
+  f.device.kernel_callbacks.pfnSubmitCommandCb=nullptr;
+  f.bridge.reset(new native12::HostedQueue(f.domain,f.registry,f.device,order_cb,&os));
+  assert(f.registry.create(desc,{&f.runtime[0]},f.slots[0])==S_OK);
+  base.BroadcastContext[0]=f.tokens[(f.creates-1)&1];const unsigned calls_before=os.calls;hdr2=0;
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommand,&base)==E_NOTIMPL);
+  assert(native12::HostedQueue::dispatch(f.bridge.get(),BC250_HOST_SubmitCommandEx,&ex)==E_NOTIMPL);
+  assert(os.calls==calls_before && hdr2==0);
+  assert(f.registry.destroy(f.slots[0])==S_OK);
+  assert(f.bridge->discard_metadata()==0);
+  f.device.kernel_callbacks.pfnSubmitCommandCb=saved_submit;
+ }
  unsigned unresolved=99;assert(f.registry.discard_retired_metadata(unresolved)==S_OK && !unresolved);
 }
 int main(){

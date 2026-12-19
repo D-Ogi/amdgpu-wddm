@@ -226,15 +226,15 @@ pass that statement to the driver. A resource that was not created shared cannot
 no private texture becomes shared after its create. The open question is only how the driver learns the
 statement.
 
-The experiment `private-tiled` (`ddi-trace.h`, class Lab, off by default) goes back to the measured signal.
-Release builds drop it until the runtime probe answer is measured on OS builds 22631, 26100, 26200 and 26300.
 `RuntimeHeapImports::allocate` has three policies for a request inside the envelope (`EnvelopeCreate`,
-`heap-import.h`):
+`heap-import.h`). On 64-bit processes `Probe` is the default, and `private-tiled-off` (`ddi-trace.h`, class
+Feature) reverts to `Linear`. On 32-bit processes `Linear` stays the default to preserve virtual address space
+(BD-210), and `private-tiled` (class Feature) opts in to `Probe`:
 
 | Policy | Selected by | First request of the create |
 |---|---|---|
-| `Linear` | default | `kShareRequired` before any allocation (BD-217) |
-| `Probe` | `private-tiled` | the ordinary BC2A allocation without `AMDGPU_GEM_CREATE_NO_CPU_ACCESS`, so the kernel driver keeps it `CpuVisible`. `E_INVALIDARG` from the callback gives `kShareRequired`. Each other status is the result of the create |
+| `Probe` | 64-bit default, or `private-tiled` on 32-bit | the ordinary BC2A allocation without `AMDGPU_GEM_CREATE_NO_CPU_ACCESS`, so the kernel driver keeps it `CpuVisible`. `E_INVALIDARG` from the callback gives `kShareRequired`. Each other status is the result of the create |
+| `Linear` | 32-bit default, or `private-tiled-off` on 64-bit | `kShareRequired` before any allocation (BD-217) |
 | `Ordinary` | `shared-create-retry-off` (class Lab), which wins | the ordinary GPU-only BC2A allocation, never `kShareRequired` |
 
 With `Probe`, a private texture is an ordinary tiled texture in the VRAM-first placement of each other texture,
@@ -245,21 +245,21 @@ surface do not reach this policy.
 What `Probe` costs and what it does not prove:
 
 - Each private texture of the envelope has a CPU view in the process, as each BC2A allocation had before BD-210.
-  No code maps it. In a 32-bit process the views use address space, which is the defect BD-210 removed.
-- The refusal is a measurement of 2026-10-05 and of the releases up to BD-210. It is not measured on the
-  current kernel driver. If a runtime accepts the probe for a shared create, that texture is tiled BC2A. Its
-  opener then refuses it: `OpenHeapAndResource: ... declined at record arguments` (or `record length`, because
-  such an allocation has no resource record) in a D3D12 process, and
-  `radv_wddm2_bo_from_handle` refuses the image of the DXGI present route of the system Vulkan ICD. That is the
-  failure BD-217 fixed, so `private-tiled` is for one application profile, not for the machine-wide value.
+  No code maps it. In a 32-bit process the views use address space, which is why `Linear` stays the 32-bit
+  default (BD-210).
+- If a runtime accepts the probe for a shared create, that texture is tiled BC2A. Its opener then refuses it:
+  `OpenHeapAndResource: ... declined at record arguments` (or `record length`, because such an allocation has
+  no resource record) in a D3D12 process, and `radv_wddm2_bo_from_handle` refuses the image of the DXGI present
+  route of the system Vulkan ICD. `private-tiled-off` rolls back to `Linear` per application or machine-wide
+  without a binary change.
 - A blt-model Present whose source is a private texture of the envelope (D3D9On12) no longer has a linear
   source. It takes the copy of BD-133 (`present_copy_allocation`), with `AddedGpuWork`.
 
-Each create under `Probe` writes one line to the debugger channel and the log sink, 64 lines for each process
-at most: `private-tiled: the runtime accepted the ordinary allocation, the texture stays tiled (...)` or
-`private-tiled: the runtime refused the ordinary allocation, shared linear surface (...)`. The line also
-prints the two fields of the last table row as the callback left them. `RuntimeHeapImports::envelope_tiled()`
-and `envelope_shared()` count the two results.
+In lab builds or when DDI tracing is active, each create under `Probe` writes one line to the debugger channel
+and the log sink, 64 lines for each process at most: `private-tiled: the runtime accepted the ordinary
+allocation, the texture stays tiled (...)` or `private-tiled: the runtime refused the ordinary allocation,
+shared linear surface (...)`. The line also prints the two fields of the last table row as the callback left
+them. `RuntimeHeapImports::envelope_tiled()` and `envelope_shared()` count the two results.
 
 ## One reader and one writer of the wire format
 
