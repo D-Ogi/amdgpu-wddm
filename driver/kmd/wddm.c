@@ -4017,8 +4017,9 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  vmid.FlushVmids);
         // The ring VM flush: the root write and the invalidation as packets in front of the frame. With the gate off
         // both numbers are 0 and the flush was MMIO ahead of every job, as before.
-        GuardLog("wddm summary: ring VM flush %s: %lu frames, %lu of them on a root the VMID held",
-                 vmid.RingFlushGate ? "on" : "off", vmid.RingFlushes, vmid.RingFlushSame);
+        GuardLog("wddm summary: ring VM flush %s elide %s: %lu frames, %lu same, %lu elided",
+                 vmid.RingFlushGate ? "on" : "off", vmid.RingFlushElideGate ? "on" : "off",
+                 vmid.RingFlushes, vmid.RingFlushSame, vmid.RingFlushesElided);
     }
     GuardLog("wddm summary: node 1 (paging, %s): %ld hardware submitted, %ld completed, %ld timeouts, %ld refused",
              Wddm->NodeCount > BC250_WDDM_NODE_COPY ? "open" : "closed", Wddm->PagingHwSubmitted,

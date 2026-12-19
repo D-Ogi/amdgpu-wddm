@@ -1504,6 +1504,8 @@ typedef struct _BC250_GFX_VMID_COUNTERS {
     BOOLEAN RingFlushGate;      // EnableRingVmFlush, absent = on, 0 = off (the ring VM flush, bc250_gfx.h)
     ULONG RingFlushes;          // jobs whose root write and invalidation were packets, not MMIO
     ULONG RingFlushSame;        // of those, the jobs whose VMID already held the root
+    BOOLEAN RingFlushElideGate; // EnableVmFlushElide, absent = on, 0 = off (per-ring VM flush elision)
+    ULONG RingFlushesElided;    // ring submits whose VM flush was elided (same VMID, root, VidMmPteGen, no paging)
 } BC250_GFX_VMID_COUNTERS;
 void GfxVmidReport(_In_ const BC250_DEVICE* Device, _In_z_ const char* Who, ULONG Vmid);
 void GfxVmidCounters(_In_ const BC250_DEVICE* Device, _Out_ BC250_GFX_VMID_COUNTERS* Counters);

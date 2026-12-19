@@ -8,6 +8,8 @@
 #define false 0
 typedef int BOOLEAN,NTSTATUS;
 typedef unsigned long ULONG;
+typedef long long LONG64;
+typedef unsigned long long ULONGLONG;
 #define TRUE 1
 #define FALSE 0
 #define PASSIVE_LEVEL 0
@@ -25,10 +27,13 @@ typedef unsigned long ULONG;
 #define GuardLog(...) ((void)0)
 typedef struct {NTSTATUS Fault;} BC250_SEQUENCE;
 #include "vmid_pool.h"   /* KMD214: the VMID table the power cycle empties, its tenancies into the history */
+#include "vm_flush_elide.h"
+static LONG64 pteGenBumps;
+static LONG64 VidMmBumpPteGen(void){return ++pteGenBumps;}
 struct mem {void*cpu;unsigned size;};
 struct amdgpu_ring {uint64_t wptr,wptr_old;int count_dw;unsigned contents[8];};
 struct amdgpu_device {void*backend;struct {struct mem wb_mem;struct {struct amdgpu_ring ring;}kiq[1];struct amdgpu_ring compute_ring[8],gfx_ring[1];unsigned num_compute_rings,num_gfx_rings;}gfx;struct {struct mem wb_mem;struct {struct amdgpu_ring ring;}instance[2];int num_instances;}sdma;};
-typedef struct {BC250_SEQUENCE Sequence;int SetUp,Failed,SubmitFailed,PagingSubmitFailed,PowerSuspended,PowerHaltFailed,PowerLostWork;unsigned StagesDone;int SubmitInFlight,PagingSubmitInFlight;unsigned RingOwes[4];int FencePage,SdmaFencePage,PagingReady;BC250_VMID_TABLE Vmid;BC250_VMID_HISTORY_RING VmidHistory;unsigned FenceSeq,SubmitSeq,PagingSubmitSeq;unsigned FenceData[8];} BC250_GFX;
+typedef struct {BC250_SEQUENCE Sequence;int SetUp,Failed,SubmitFailed,PagingSubmitFailed,PowerSuspended,PowerHaltFailed,PowerLostWork;unsigned StagesDone;int SubmitInFlight,PagingSubmitInFlight;unsigned RingOwes[4];int FencePage,SdmaFencePage,PagingReady;BC250_VMID_TABLE Vmid;BC250_VMID_HISTORY_RING VmidHistory;BC250_VM_FLUSH_RING_STATE GfxFlushState,ComputeFlushState;unsigned FenceSeq,SubmitSeq,PagingSubmitSeq;unsigned FenceData[8];} BC250_GFX;
 typedef struct {BC250_GFX*Gfx;int IhQuiet,GfxTlbBootstrap,GpuStopUnconfirmed,MmioGfxEnabled,GfxStopPrepared;int GfxPagingLock,GartLock;}BC250_DEVICE;
 typedef void (*bc250_gfx_checkpoint_fn)(const char*);
 static unsigned checks,failures,closed,opened,sdmaHalt,gfxHalt,resets,rlcStop,stages,bootstrap,clears;
@@ -68,6 +73,9 @@ static void setup(BC250_DEVICE*d,BC250_GFX*g,unsigned*wb){unsigned i;
  device=d;d->Gfx=g;d->IhQuiet=d->MmioGfxEnabled=1;g->SetUp=g->FencePage=g->SdmaFencePage=g->PagingReady=1;g->StagesDone=8;
  g->FenceSeq=42;g->SubmitSeq=43;g->PagingSubmitSeq=44;g->FenceData[0]=43;g->FenceData[1]=44;
  for(i=0;i<16;i++){g->Vmid.Root[i]=0xabc000+i;g->Vmid.Order[i]=i+1;if(i){g->Vmid.FirstSeq[i]=g->Vmid.LastSeq[i]=g->Vmid.LiveSeq[i]=30+i;}}
+ Bc250VmFlushRecord(&g->GfxFlushState,FALSE,FALSE,1,0xabc001,10,10);
+ Bc250VmFlushRecord(&g->ComputeFlushState,FALSE,FALSE,2,0xabc002,10,10);
+ pteGenBumps=0;
  modelAdev.backend=d;modelAdev.gfx.wb_mem.cpu=wb;modelAdev.gfx.wb_mem.size=16;modelAdev.sdma.wb_mem.cpu=wb+4;modelAdev.sdma.wb_mem.size=16;
  memset(wb,0xaa,32);modelAdev.gfx.num_compute_rings=8;modelAdev.gfx.num_gfx_rings=1;modelAdev.sdma.num_instances=2;
  closed=opened=sdmaHalt=gfxHalt=resets=rlcStop=stages=bootstrap=clears=0;
@@ -81,6 +89,7 @@ int main(void){BC250_DEVICE d;BC250_GFX g;unsigned wb[8];void*oldWb;
  CHECK(GfxSetPowerRetained(&d,TRUE)==STATUS_DEVICE_NOT_READY&&GfxPowerIsSuspended(&d)&&!stages);
  d.GfxTlbBootstrap=1;CHECK(GfxSetPowerRetained(&d,TRUE)==0&&!GfxPowerIsSuspended(&d)&&opened==1&&stages==8&&bootstrap==1);
  CHECK(g.SetUp&&g.FenceSeq==42&&g.SubmitSeq==43&&g.PagingSubmitSeq==44&&g.FenceData[0]==43&&g.FenceData[1]==44);
+ CHECK(Bc250VmFlushNeeded(&g.GfxFlushState,TRUE,FALSE,FALSE,1,0xabc001,10)&&Bc250VmFlushNeeded(&g.ComputeFlushState,TRUE,FALSE,FALSE,2,0xabc002,10)&&pteGenBumps>=1);
  CHECK(modelAdev.gfx.wb_mem.cpu==oldWb&&modelAdev.backend==&d&&!wb[0]&&!wb[7]);
  CHECK(GfxSetPowerRetained(&d,TRUE)==STATUS_INVALID_DEVICE_STATE);
  setup(&d,&g,wb);g.SubmitInFlight=1;CHECK(GfxSetPowerRetained(&d,FALSE)==STATUS_DEVICE_BUSY&&!closed&&!sdmaHalt);

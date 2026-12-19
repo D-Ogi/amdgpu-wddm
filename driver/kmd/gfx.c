@@ -13,6 +13,9 @@
 //     EnableRingVmFlush  REG_DWORD  Absent or 1 = a job's root write and invalidation are packets in front of its
 //                                 frame, on the gfx ring's own invalidation engine. 0 = the MMIO flush ahead of the
 //                                 frame, byte for byte as 0.7.216.24: the rollback. Default 1 from train b31.
+//     EnableVmFlushElide REG_DWORD  Absent or 1 = elide the per-submit ring VM flush when the ring already flushed
+//                                 (VMID, RootPhysical) at the current VidMmPteGen with no paging in flight. 0 = flush
+//                                 every ring submit (rollback). Default 1.
 //
 // One escape (BC250_ESCAPE_RUN_GFX), four operations:
 //   PLAN    set up (allocates memory and zeroes it, the GART table untouched; reads registers), run stages 1..LastStage against the real registers
@@ -1647,6 +1650,7 @@ ULONG GfxPagingQueueReset(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Step, _Out_
     else *Step = BC250_SDMA_QRESET_STEP_DONE;
     // Section 7: an engine that the reset touched and did not prove is not trusted by the next stop either.
     if (Bc250SdmaQueueResetUnconfirmed(*Step)) Device->GpuStopUnconfirmed = TRUE;
+    (void)VidMmBumpPteGen();
     ExReleaseFastMutex(&Device->GartLock);
     *Micros = (ULONG)((KeQueryInterruptTime() - start) / 10ull);
 
@@ -2264,8 +2268,8 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
         // CP fetches the IB, and the job makes every access, through this VMID's page tables.
         if (Gfx->RingVmFlushGate)
         {
-            const LONG64 pteGenBefore = VidMmReadPteGen();
             const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+            const LONG64 pteGenBefore = VidMmReadPteGen();
             const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
                                                          decision.Claim ? TRUE : FALSE, pagingBefore,
                                                          Vmid, RootPhysical, pteGenBefore);
@@ -2658,8 +2662,8 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
     // (vmid, RootPhysical) at the current VidMmPteGen with zero paging in flight), then the IB(s) with
     // INDIRECT_BUFFER_VALID, then the fence with the interrupt.
     {
-        const LONG64 pteGenBefore = VidMmReadPteGen();
         const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+        const LONG64 pteGenBefore = VidMmReadPteGen();
         const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->ComputeFlushState, Gfx->RingVmFlushElideGate,
                                                      decision.Claim ? TRUE : FALSE, pagingBefore,
                                                      vmid, RootPhysical, pteGenBefore);
@@ -2799,6 +2803,8 @@ void GfxVmidCounters(_In_ const BC250_DEVICE* Device, _Out_ BC250_GFX_VMID_COUNT
     Counters->RingFlushGate = gfx->RingVmFlushGate;
     Counters->RingFlushes = (ULONG)InterlockedCompareExchange(&gfx->RingVmFlushes, 0, 0);
     Counters->RingFlushSame = (ULONG)InterlockedCompareExchange(&gfx->RingVmFlushSame, 0, 0);
+    Counters->RingFlushElideGate = gfx->RingVmFlushElideGate;
+    Counters->RingFlushesElided = (ULONG)InterlockedCompareExchange(&gfx->RingVmFlushesElided, 0, 0);
     GfxAccessRelease(Device);
 }
 
@@ -3647,7 +3653,11 @@ BOOLEAN GfxPagingReopenAfterReset(_Inout_ BC250_DEVICE* Device)
     pending = InterlockedCompareExchange(&gfx->PagingSubmitInFlight, 0, 0);
     observed = gfx->PagingDevicePtr != NULL ? (ULONG)bc250_sdma_fence_read(gfx->PagingDevicePtr, BC250_PAGING_FENCE_SLOT) : 0;
     idle = pending == 0 || (gfx->PagingDevicePtr != NULL && bc250_fence_reached(observed, gfx->PagingSubmitSeq));
-    if (idle && pending != 0) InterlockedCompareExchange(&gfx->PagingSubmitInFlight, 0, pending);
+    if (idle && pending != 0)
+    {
+        (void)VidMmBumpPteGen();
+        (void)InterlockedCompareExchange(&gfx->PagingSubmitInFlight, 0, pending);
+    }
     if (idle)
     {
         InterlockedExchange(&gfx->PagingSubmitFailed, 0);
@@ -5272,10 +5282,10 @@ static NTSTATUS GfxSubmitPagingAccess(_Inout_ BC250_DEVICE* Device, const void* 
     count &= ring->funcs->align_mask;
     if (count != 0) amdgpu_ring_insert_nop(ring, count);
     wptrBytes = ring->wptr << 2;
+    (void)VidMmBumpPteGen();
     GfxSdmaPublishLocked(Device, ring);
     KeReleaseSpinLock(&gfx->Sdma0RingLock, irql);
 
-    (void)VidMmBumpPteGen();
     gfx->PagingSubmitSeq = seq;
     *Seq = seq;
     GfxLogBoundary(&boundary, seq);
@@ -5637,6 +5647,9 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     //                                 packets in front of its frame. 0 = the MMIO flush of 0.7.216.24 ahead of the
     //                                 frame, byte for byte: the rollback. Independent of
     //                                 EnableVmidPool; both on is the recommended pair and the default.
+    //   EnableVmFlushElide REG_DWORD  Absent or any value but 0 = elide the per-submit ring VM flush when the ring
+    //                                 already flushed (VMID, RootPhysical) at the current VidMmPteGen with zero
+    //                                 paging in flight. 0 = flush every ring submit (rollback). Default 1.
     gfx->RingVmFlushGate = (GuardReadSetting(L"EnableRingVmFlush", 1) != 0);
     gfx->RingVmFlushElideGate = (GuardReadSetting(L"EnableVmFlushElide", 1) != 0);
     Bc250VmFlushRingReset(&gfx->GfxFlushState);

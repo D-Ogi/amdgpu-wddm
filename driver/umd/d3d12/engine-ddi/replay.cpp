@@ -192,6 +192,7 @@ void APIENTRY worker_body(void* ring) {
         if (pos != end) {
             constexpr uint32_t kDonePublishBatch = 32;
             uint64_t ran = 0;
+            uint64_t ran_batch = 0;
             uint32_t unpublished = 0;
             while (pos != end) {
                 const auto* h = reinterpret_cast<const EntryHeader*>(r->bytes + (pos & r->mask));
@@ -204,17 +205,21 @@ void APIENTRY worker_body(void* ring) {
                     r->running.store(run, std::memory_order_relaxed);
                     run(h);
                     ++ran;
+                    ++ran_batch;
                 }
                 pos += size;
                 ++unpublished;
                 if (unpublished >= kDonePublishBatch || pos == end ||
                     pos >= r->next_wake.load(std::memory_order_relaxed)) {
+                    if (ran_batch) {
+                        bump(r->worker_entries, ran_batch);
+                        ran_batch = 0;
+                    }
                     r->done.store(pos, std::memory_order_seq_cst);
                     if (pos >= r->next_wake.load(std::memory_order_seq_cst)) notify(r);
                     unpublished = 0;
                 }
             }
-            if (ran) bump(r->worker_entries, ran);
             if (tag_set && active_tag != 0) {
                 active_tag = 0;
                 tag_set(tag_ctx, 0);

@@ -14,6 +14,31 @@ try {
     if ($LASTEXITCODE) { throw "compile failed ($LASTEXITCODE)" }
     & $exe
     if ($LASTEXITCODE) { throw "vm_flush_elide_test failed ($LASTEXITCODE)" }
+
+    # Source ordering checks on driver/kmd/gfx.c (guards against stale-TLB Dekker races):
+    # 1) SubmitIbsLocked and SubmitComputeIbsLocked load PagingSubmitInFlight before VidMmReadPteGen().
+    # 2) GfxSubmitPagingAccess bumps VidMmPteGen() before GfxSdmaPublishLocked() (doorbell).
+    # 3) GfxPagingFenceArrivedAccess and GfxPagingReopenAfterReset bump VidMmPteGen() before clearing PagingSubmitInFlight.
+    $gfxPath = Join-Path $repo 'driver\kmd\gfx.c'
+    $gfxText = Get-Content -Raw -Path $gfxPath
+    $checks = @(
+        @{ Name = 'SubmitIbsLocked reader order';
+           Pattern = '(?s)static NTSTATUS SubmitIbsLocked\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->GfxFlushState' },
+        @{ Name = 'SubmitComputeIbsLocked reader order';
+           Pattern = '(?s)static NTSTATUS SubmitComputeIbsLocked\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->ComputeFlushState' },
+        @{ Name = 'GfxSubmitPagingAccess pre-doorbell bump';
+           Pattern = '(?s)GfxSubmitPagingAccess\(.*?\(void\)VidMmBumpPteGen\(\);\s*GfxSdmaPublishLocked\(Device, ring\);' },
+        @{ Name = 'GfxPagingFenceArrivedAccess pre-clear bump';
+           Pattern = '(?s)GfxPagingFenceArrivedAccess\(.*?\(void\)VidMmBumpPteGen\(\);\s*if \(gfx->PagingSubmitSeq == Seq\) InterlockedExchange\(&gfx->PagingSubmitInFlight, 0\);' },
+        @{ Name = 'GfxPagingReopenAfterReset pre-clear bump';
+           Pattern = '(?s)GfxPagingReopenAfterReset\(.*?\(void\)VidMmBumpPteGen\(\);\s*\(void\)InterlockedCompareExchange\(&gfx->PagingSubmitInFlight, 0, pending\);' }
+    )
+    foreach ($c in $checks) {
+        if ($gfxText -notmatch $c.Pattern) {
+            throw "vm_flush_elide source ordering check failed: $($c.Name)"
+        }
+        Write-Host "vm_flush_elide ordering check PASS: $($c.Name)"
+    }
 } finally {
     Restore-ProcessEnvironment $saved
 }
