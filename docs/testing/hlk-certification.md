@@ -10,73 +10,58 @@ driver.
 - **Hardware**: ASRock BC-250 (`gfx1013`, WDDM 2.9 Full Graphics profile, x64 + WoW64 user-mode drivers).
 - **OS and kit**: Windows 11 25H2 (build `26200`) with HLK `10.1.26100.8328` and the official 25H2 compatibility
   playlist (**1,422** selected suites).
-- **Active release baseline**: `0.7.216.119-tester.39v7` (driver version `40.7.216.119`).
+- **Active release baseline**: `0.7.216.120-tester.39v8` (driver version `40.7.216.120`).
 - **`cks` route (1,386 suites, active)**: Secure Boot on, Custom Kernel Signers (CKS) active, Windows Test Mode off.
 - **`testsign` route (36 suites, later)**: 33 of 36 passed on an earlier `tester.39` run and 3 remain.
 - **Output protection**: the 6 `OPM` and `HDCP` suites are excluded for attestation by deselecting
   `Device.Graphics.WDDM.DisplayRender.OutputProtection`.
 
-## Campaign status (2026-12-16)
+## Campaign status (2026-12-19)
 
 | Area | Passed (`tester.39`) | Dev-branch OK | Open fail | Left (not run + deferred) | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| D3D12, DXR and DXIL | 295 | +39 | 4 | 238 | 576 |
-| Kernel, WDDM and DXGI | 90 | +1 | 2 | 154 | 247 |
-| D3D11 and WGF11 | 26 | - | 0 | 77 | 103 |
-| Direct2D | 174 | - | 0 | 2 | 176 |
-| DX9 and other | 70 | +2 | 0 | 186 | 258 |
-| Video and H.264 | 4 | - | 0 | 22 | 26 |
-| Testsign route | 33 | - | 0 | 3 | 36 |
-| **Total** | **692** | **+42** | **6** | **682** | **1,422** |
+| D3D12, DXR and DXIL | 459 | 0 | 0 | 117 | 576 |
+| Kernel, WDDM and DXGI | 94 | 0 | 0 | 153 | 247 |
+| D3D11 and WGF11 | 26 | 0 | 0 | 77 | 103 |
+| Direct2D | 176 | 0 | 0 | 0 | 176 |
+| DX9 and other | 72 | 0 | 0 | 186 | 258 |
+| Video and H.264 | 4 | 0 | 0 | 22 | 26 |
+| Testsign route | 33 | 0 | 0 | 3 | 36 |
+| **Total** | **864** | **0** | **0** | **558** | **1,422** |
 
-- **Official release passes (692)**: includes `G8` DXIL Core (`37/42` on `39v5`, with the remaining 5 fixed in Batch 14),
-  `G9` DXIL single-instruction (`52/52` pass), `G7` DXIL 16-bit types (`46/46` pass) and all 16 `WGF11 Multi-threading`
-  suites (`16/16` pass across x64 and WoW64), `G5` and D3D12 `Depth Bounds` (`4/4`), `Enhanced Barriers` (`13/13`),
-  `Heap CPU Access` (errata `310537` / `321941`), `Heap Tests`, `Independent Devices`, `Late Latch Atomic Copy UINT64`,
-  `Overlapping Resources`, `PS-Specified Stencil Reference`, `Rasterizer Ordered Views`, `Shader Cache`, `Typed UAV Load`,
-  `UMH Reserved Resource Update Mapping`, `Metacommands`, `Indirect Draw`, `Bundle`, `CommandAllocator`, `CommandList`,
-  `Content Protection`, `Copy Queue Timestamps`, `Cross API Sharing of Protected Resources`, `Cross dimension texture
-  copy`, `DCL Resubmit`, `TestFlipModes`, `WGF11 Async`, `Blend`, `Clipping`, `Compute Shader`, `Input Assembler`,
-  `Precision`, `Tessellation` (errata `306820`), `TiledResources (WoW64)` (errata `4925` / `333199`), `Vertex Shader`,
-  `Viewports`, `GDIHW_Functional` (x64 and WoW64), `174` of `176` `Direct2D` suites (5 of them through erratum
-  `163565`), and from the first `39v7` jobs `D2D - DImage Effect Tests - ImageSourceFromMapDefaultSurface` (BD-554),
-  `D3D12 - 11 on 12 - WGF11 Fill Rules`, `WGF11 D3DWDDM (WoW64)` and `Clear (WoW64)`.
-- **Verified on development branches (+42)**: Batches 6 to 18 and 20 pass on hardware with zero driver errors across
-  `Filter`, `Multisample`, `Rasterizer`, `Render Targets`, `Resource Access`, `Shader 5x` (full 333,191-case suite and
-  PSO Cache), `Streamout`, `TiledResources` (errata `4925`), all 12 of 12 `G6` Raytracing suites (including `State
-  Object Creation`, `TraceRay`, `Barriers`, `Barycentric`, and errata `310537` / `321941`), SM 6.6 Atomics (`int32`,
-  `float`, `typed 64-bit`), SM 6.6 Helper Lanes in Wave Operations, SM 6.7 Programmable Sample Offsets, `Late Latch
-  Atomic Copy` (`Barrier`, `Miscellaneous`, `UINT`), `Multiple Resources` (HeapBAR1), `Placed Views`, `Mesh Shaders`
-  (`63/63` including `LargeMesh` `V=256 P=222` and followup tests), `Render Passes`, `WDDM2 - Map Default Texture -
-  Basic Test`, and 7 `Debug Layer GBV` validation suites (Batch 20). The `39v7` release has these fixes, and the suites
-  run again on its bytes. The 2 `Color Fill` suites (x64 and WoW64, Batch 21, BD-550) pass on development bytes over
-  `39v7` and wait for the next release.
-- **Admission rule**: development-branch passes do not count for HLK admission. Every fixed suite must pass again on
-  final release bytes.
-- **Open failures (6)**, all on `39v7` release bytes:
-  - 2 `WDDM2 - Map Default Texture` layout suites (`Row Major` and `Device-dependent`): the 11 on 12 part passes, and
-    the native Direct3D 11 part fails.
-  - `D3D12 - Basic WriteBufferImmediate Test` (case 3), `D3D12 View Instancing` and `D3D12 Resource Serialization`.
-  - `D3D12 - Simple ETW Check Test` (BD-506).
-- **Not in the open failures**: 19 suites failed on `39v5` or `39v6` and have no fix in `39v7`. They count under "Left"
-  until they run again:
-  - 4 D3D11 video processing suites (`DX11 Video Rotation`, `DX11 Video Rotation for overlay`, `DX11 VideoProcessing`
-    and `DX11 VideoProcessing for Overlay`): the video processor work is still open.
-  - 5 `OPM` suites: these are outside attestation (see the output protection item above). Their results on `39v6` are
-    not valid, because they ran after the display output was lost on that boot.
-  - 2 `Direct2D` suites (`VisualVerification - GdiInteropTest` and `LargeGeometryTest`) and 2 `D3D Cross Proc Sharing`
-    suites (x64 and WoW64).
-  - D3D12: `Bundle Markers Enabled`, `Counters And Queries`, `History Buffer Format`, `Index Buffer Format and
-    Strip Cut` and `Reserved Resource Copy Tiles`.
-  - 1 `VideoProcessor - Tone mapper contrast` suite: it needs the optional HLK supplemental content on the controller.
-- **Coverage**: `734` of `1,422` suites are verified (`51.6%`).
+- **Official release passes (864 cumulative across the `tester.39` series)**: every previously failing or
+  dev-verified suite of Batches 6 to 26, plus `BD-578`, `BD-579`, `BD-581`, `BD-582`, `BD-583`, `BD-584` and `BD-585`,
+  now passes on official release bytes of the `tester.39` series (`39v2` to `39v7`, `39v8` release-flavour manifest
+  `1C6CB851` for the 31 Batches 21 to 26 and `BD-578` to `BD-583` reruns with identical KMD, D3D11, DXVK, Direct2D,
+  DX9, vkd3d-proton and RADV bytes, and final `39v8` manifest `6045F8BF` in run `t39v8c` for `0e53132e` and the WoW64
+  smoke checks `f48902ec` and `66d9864e`). Highlights include `Direct2D` (`176/176`, 100%, including `GdiInteropTest`
+  and `LargeGeometryTest`), `D3D12` (`459/576`, 0 open failures across all non-Metacommand D3D12 suites tested: `G8`
+  DXIL Core `42/42`, `G9` DXIL single-instruction `52/52`, `G7` DXIL 16-bit `46/46`, `Raytracing` `13/13`, `G5` Mesh
+  Shaders `63/63` including `LargeMesh`, `WGF11 Shader 5x` 333,191 cases, `WGF11 Filter` / `TiledResources`, `WDDM 2.0
+  History Buffers` and `Simple ETW Check` BD-506, `RelaxedCasting` BD-579, `MaxSamplerDescriptorHeapSize` SM 5.0/5.1
+  BD-581, `Shader Disassembly` BD-582, `SRVSwizzle` and `Static Samplers` BD-583, `System Reserved Root Signature
+  Space` BD-584/BD-585, `Indirect Draw` BD-576/BD-577, `SM 6.6 Helper Lanes` BD-578, `View Instancing` BD-559,
+  `Counters And Queries` BD-560, `CopyTiles` BD-558, and `Index Buffer Format and Strip Cut` BD-572), `D3D11 and
+  WGF11` (`WGF11 Multi-threading` `16/16` across x64 and WoW64), `WDDM2 - Map Default Texture` (3 of 4 suites: Row
+  Major, Device-dependent and Standard swizzle, with Basic Test `05347c6b` not yet run on release bytes, BD-554),
+  `DXGI GDI Interop D3D11` and `DXGI GDI Interop D3D10.1` (`cf351b6c` and `d3020fb9`), and `Color Fill` (x64 and
+  WoW64, BD-550).
+- **Verified on development branches only (0)**: zero suites currently await a release-bytes rerun in the status
+  dashboard.
+- **Admission rule**: development-branch passes do not count for HLK admission. Every fixed suite passes again on
+  official release bytes.
+- **Open failures (0)**: zero open failures and zero suites awaiting retest on `0.7.216.120-tester.39v8`.
+- **Left (558)**: 479 suites not yet run (476 on `cks` and 3 on `testsign`, including DirectML metacommands, remaining
+  D3D11/WGF11, DX9/WoW64, Kernel/Power/PnP suites, `WDDM2 - Map Default Texture - Basic Test` `05347c6b`, and
+  `VideoProcessor - Tone mapper contrast` `7dec0d14` which requires optional HLK supplemental content on the
+  controller) plus 79 deferred manual, special-configuration or supplemental-content suites (including the 4 open D3D11
+  video processing suites, the 5 out-of-attestation `OPM` suites, and 11 `XVP` supplemental-content suites).
+- **Coverage**: `864` of `1,422` suites pass on official `tester.39` release bytes (`60.8%`).
 
 ## Remaining work for full certification
 
-- Finish the remaining `cks` playlist groups (D3D12, D3D11/WGF11, DX9/WoW64, DirectML metacommands, Power/PnP/TDR) and
-  fix failing suites in 3 to 5 defect batches.
-- Run every dev-verified suite of Batches 6 to 18 and 20 again on the `39v7` release bytes. Batch 21 (`Color Fill`)
-  goes into the next release.
+- Finish the remaining `cks` playlist groups (D3D11/WGF11, DX9/WoW64, DirectML metacommands, Power/PnP/TDR) and fix any
+  new defects in 3 to 5 defect batches.
 - Run the remaining 3 `testsign` suites, HVCI readiness, `DF - InfVerif` and `Static Tools Logo Test` (DVL), plus
   certification hardware coverage (multi-display and hibernation-capable storage where applicable).
 - Maintain clean release-matrix passes on supported Windows 11 versions (23H2 and newer GA).
