@@ -230,7 +230,7 @@ static NTSTATUS CpuMessageGated(BC250_SMU_OWNER* owner,ULONG queue,ULONG message
     // governor's own share, so a combined CPU and GPU test applies its values first and loads second. The joint
     // arm's two messages are the one exception (0.7.216.7): the arm exists for a bound GPU, and a gate at 500
     // permille would refuse every message it has. The rule is REPORTED, not measured on this part; the exception is
-    // behind DpmJointGovernor, off by default, and its first lab trial is the positive control the rule never had.
+    // behind DpmJointGovernor (default on in governing starts; DpmJointGovernor 0 turns it off for bisect).
     if(!busyExempt && busyPermille>=BC250_CPU_GPU_BUSY_PERMILLE)return STATUS_DEVICE_BUSY;
     result=OwnerBegin(owner);
     if(result)return ResultStatus(result);

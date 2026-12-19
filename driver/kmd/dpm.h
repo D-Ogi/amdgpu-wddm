@@ -117,8 +117,8 @@ typedef struct _BC250_DPM_STATE {
     struct bc250_dpm_curve_state Curve;     // under SnapLock
     ULONG CurveTrialMs;                     // DpmCurveTrialMs of this start, the window a SET gets by default
     BOOLEAN CurvePending, CurveConfirmed;    // the guard's marks of this start's stored curve
-    // The joint power arm (0.7.216.7, C62): DpmJointGovernor 1 of this start, and the policy's state, the thread's
-    // alone like Gov. The cap it decides goes to the CPU surface through Device->Cpu.JointWantMHz.
+    // The joint power arm (0.7.216.7, C62): enabled in governing starts unless DpmJointGovernor is 0, and the policy's
+    // state, the thread's alone like Gov. The cap it decides goes to the CPU surface through Device->Cpu.JointWantMHz.
     BOOLEAN JointOn;
     struct bc250_joint Joint;
     // BD-281: the word of this start's start line for both rules, "on" or why they are off. A string literal, written

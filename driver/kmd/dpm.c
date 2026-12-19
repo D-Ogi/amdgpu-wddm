@@ -66,11 +66,10 @@
 //                   400 / 300 / 200 (BC250_DPM_COMPUTE_*_PERMILLE). They go through the same checks as the graphics
 //                   thresholds (bc250_dpm_compute_check: ranges, the order, both invariants over the clock table);
 //                   a refused set is logged and this start keeps the defaults.
-//   DpmJointGovernor  the joint power arm (0.7.216.7, C62): 1 runs it in a governing start, absent or any other value
-//                   leaves it off, which is the default. While the GPU is bound and its clock held by heat, the arm
-//                   lowers the CPU's maximum boost clock (cpu.c) one step at a time and gives it back when either
-//                   ends; it needs CpuTune 1 and a CPU read stage that answered. docs/design/dpm.md says what a lab
-//                   trial must show before the default changes.
+//   DpmJointGovernor  the joint power arm (0.7.216.7, C62): absent or non-zero runs it in a governing start (default
+//                   on since Perf Wave 3); 0 leaves it off for bisect. While the GPU is bound and its clock held by
+//                   heat, the arm lowers the CPU's maximum boost clock (cpu.c) one step at a time and gives it back
+//                   when either ends; it needs CpuTune 1 and a CPU read stage that answered.
 //   DpmLastMode, DpmLastReason   what the last start did, for the tools when the adapter is gone
 //   DpmClosedReason the reason the driver itself wrote DpmMode 0 (3 unconfirmed, 4 unclean, 8 SMU error).
 //                   PersistFallback writes it, the first start that reads a DpmMode other than 0 deletes it,
@@ -732,9 +731,10 @@ static void DpmLogComputeLine(const char* What, const BC250_DPM_SNAP* P)
              P->ComputeTargetPermille, P->ComputeDownPermille);
 }
 
-// The joint power arm (0.7.216.7) on two lines of its own, only in a start that runs it: a start with
-// DpmJointGovernor 0 logs exactly what 0.7.216.6 logged. The first line is the state, the second the counters: the
-// policy's (engages, steps, releases) and the CPU surface's (changes that went through, refused attempts).
+// The joint power arm (0.7.216.7, default on from Perf Wave 3) on two lines of its own, only in a start that runs
+// it: a start with DpmJointGovernor 0 logs exactly what 0.7.216.6 logged. The first line is the state, the second
+// the counters: the policy's (engages, steps, releases) and the CPU surface's (changes that went through, refused
+// attempts).
 static void DpmLogJointLine(const char* What, const BC250_DPM_SNAP* P)
 {
     if (!(P->Flags & BC250_DPM_FLAG_JOINT)) return;
@@ -1339,15 +1339,17 @@ static void DpmConfigureIdle(BC250_DPM_STATE* S, BOOLEAN Dpm)
              (ULONG)BC250_DPM_IDLE_EXIT_PERMILLE);
 }
 
-// The joint power arm's switch (0.7.216.7, C62): DpmJointGovernor 1 in a governing start, and nothing else, runs it.
-// A start that does not govern never reaches bc250_dpm_step, so the arm could not act there and stays off.
+// The joint power arm's switch (0.7.216.7, C62; default on from Perf Wave 3): absent or non-zero runs it in a
+// governing start, and 0 disables it for bisect. A start that does not govern never reaches bc250_dpm_step, so the
+// arm could not act there and stays off.
 // PASSIVE_LEVEL, under Lock, before the governor thread exists.
 static void DpmConfigureJoint(BC250_DPM_STATE* S, BOOLEAN Dpm)
 {
-    unsigned int value = 0;
+    unsigned int value = BC250_DPM_JOINT_GOVERNOR;
     BOOLEAN present = QueryPresent(DPM_SETTING_JOINT, &value);
+    if (!present) value = BC250_DPM_JOINT_GOVERNOR;
     bc250_joint_init(&S->Joint);
-    S->JointOn = (Dpm && present && value == 1u) ? TRUE : FALSE;
+    S->JointOn = (Dpm && value != 0u) ? TRUE : FALSE;
     GuardLog("dpm: joint power arm DpmJointGovernor %lu%s -> %s", (ULONG)value, present ? "" : " (absent)",
              S->JointOn ? "on: the CPU limit comes down while the GPU is bound and held by heat"
                         : (Dpm ? "off" : "off: this start does not govern the clock"));

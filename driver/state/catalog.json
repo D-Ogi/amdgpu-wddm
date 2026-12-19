@@ -1078,7 +1078,7 @@
       ],
       "max_bytes": 4,
       "factory": null,
-      "code": 0,
+      "code": 1,
       "legacy_absent": null,
       "group": "dpm",
       "access": "admin",
@@ -2364,6 +2364,30 @@
       "migration": "raw-once",
       "source": [
         "driver/kmd/mmio.c"
+      ]
+    },
+    {
+      "path": "",
+      "name": "EnableVmFlushElide",
+      "kind": "setting",
+      "type": "dword",
+      "min": 0,
+      "max": 4294967295,
+      "allowed": [
+        0,
+        1
+      ],
+      "max_bytes": 4,
+      "factory": null,
+      "code": 1,
+      "legacy_absent": null,
+      "group": "none",
+      "access": "admin",
+      "readable": "user",
+      "apply": "next-start",
+      "migration": "raw-once",
+      "source": [
+        "driver/kmd/gfx.c"
       ]
     },
     {

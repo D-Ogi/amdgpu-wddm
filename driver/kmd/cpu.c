@@ -15,7 +15,7 @@
 //   3. A SET is a trial. The kernel owns the deadline, so a killed tool, a hung tool, a lost remote session and a
 //      bugcheck all end at the settings that were in force before it. Only a KEEP writes the registry.
 //
-// One more caller since 0.7.216.7: the DPM governor's joint power arm (DpmJointGovernor, default off) asks for a
+// One more caller since 0.7.216.7: the DPM governor's joint power arm (DpmJointGovernor, default on) asks for a
 // lower clock limit while the GPU is bound and held by heat, and the worker sends it under the same rules, with the
 // busy gate lifted for that one setter and its voltage readback ("the joint power arm" below).
 //
@@ -878,7 +878,7 @@ static void CpuRevertRetry(BC250_DEVICE* Device)
 }
 
 // ---- the joint power arm (0.7.216.7) ----------------------------------------------------------------------------
-// The DPM governor's thread decides (bc250_joint_step, behind DpmJointGovernor, default off) and writes the cap it
+// The DPM governor's thread decides (bc250_joint_step, behind DpmJointGovernor, default on) and writes the cap it
 // wants into JointWantMHz; the worker alone sends it, under Lock, through CpuApplyEx with Joint set. The arm therefore
 // has every rule any other change has - the plan's order, the voltage readback with its refusal line, the hot gate,
 // the sequence flag, the allowlist and the argument range - and one rule lifted: the busy gate, for its two messages

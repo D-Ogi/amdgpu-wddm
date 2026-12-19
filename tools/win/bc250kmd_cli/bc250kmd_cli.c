@@ -3307,8 +3307,12 @@ static void DpmPrintIdle(const BC250_ESCAPE_DPM *d)
 #endif
 static void DpmPrintJoint(const BC250_ESCAPE_DPM *d)
 {
-    if (!(d->Flags & BC250_DPM_FLAG_JOINT)) return;
-    printf("joint: on (DpmJointGovernor 1), CPU clock limit %s\n",
+    if (!(d->Flags & BC250_DPM_FLAG_GOVERNING)) return;
+    if (!(d->Flags & BC250_DPM_FLAG_JOINT)) {
+        printf("joint: off (DpmJointGovernor 0)\n");
+        return;
+    }
+    printf("joint: on, CPU clock limit %s\n",
            (d->Flags & BC250_DPM_FLAG_JOINT_CAP) ? "lowered by the arm now" : "not touched now");
 }
 

@@ -657,7 +657,7 @@ typedef struct _BC250_ESCAPE_CU_MODE {
 #define BC250_DPM_FLAG_CURVE 2048u           // CurrentMv comes from an operator's V/F curve, not the table (0.7.210)
 #define BC250_DPM_FLAG_CURVE_TRIAL 4096u     // a curve trial runs; RUN_DPM_CURVE says for how much longer (0.7.210)
 // 16384 and 32768 (0.7.216.7), in every ABI: no field moves, so BC250_KMD_VERSION stays. 8192 is ABI 3's, below.
-#define BC250_DPM_FLAG_JOINT 16384u          // the joint power arm runs in this start (DpmJointGovernor 1)
+#define BC250_DPM_FLAG_JOINT 16384u          // the joint power arm runs in this start (default on unless DpmJointGovernor 0)
 #define BC250_DPM_FLAG_JOINT_CAP 32768u      // the arm's CPU clock limit is in the chip now (the driver log says which)
 // 65536 (BD-127), in every ABI: no field moves, so BC250_KMD_VERSION stays and no tool has to change its size.
 // The count of open compute contexts and the set's three thresholds are in the driver log's telemetry block, not in

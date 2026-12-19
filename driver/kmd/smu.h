@@ -106,7 +106,7 @@ NTSTATUS SmuCpuMessage(BC250_SMU_OWNER* Owner, ULONG Queue, ULONG Message, ULONG
 // its CPU voltage (a getter, the readback every change ends with). Any other message is refused with
 // STATUS_INVALID_PARAMETER before anything is read or written. Every other rule above stays as it is, the hot gate
 // included: a raise of the limit at or above BC250_CLOCK_HOT_MC waits unless AllowHot names it a restore.
-// driver/kmd/cpu.c calls it only for the arm's own changes, which DpmJointGovernor turns on (default off).
+// driver/kmd/cpu.c calls it only for the arm's own changes, which DpmJointGovernor controls (default on; 0 disables).
 NTSTATUS SmuCpuJointMessage(BC250_SMU_OWNER* Owner, ULONG Queue, ULONG Message, ULONG Parameter, BOOLEAN Write,
                             BOOLEAN AllowHot, ULONG BusyPermille, _Out_opt_ ULONG* Value,
                             _Out_opt_ LONG* TemperatureMc, _Out_opt_ ULONG* FirmwareStatus,

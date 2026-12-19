@@ -1248,8 +1248,22 @@ unsigned int bc250_dpm_step(struct bc250_dpm_governor *g, const struct bc250_dpm
 			}
 		}
 		if (want == cur && g->avg_permille < t->down_permille) {
+			/* Above the thermal-ramp knee (70 C), non-fast-lane raises are rate-limited to 1000..4000 ms per
+			 * step while down_hold_ms defaults to 200 ms. For an actively loaded GPU (at or above the
+			 * configured idle-leave threshold), scale the load-driven downshift hold to half the ramp
+			 * interval so brief CPU stalls do not ratchet the clock down faster than the ramp can recover
+			 * (and micro-dips in the 70..78 C fast-lane band do not churn SMU writes either). Dipping below
+			 * idle_leave_permille(g) restores t->down_hold_ms immediately on that tick so genuine idle
+			 * transitions remain fast and thermally conservative, and every thermal cap still acts with zero
+			 * added delay. */
+			unsigned int down_hold = t->down_hold_ms;
+			if (in->temperature_valid && in->temperature_mc >= BC250_DPM_RAMP_KNEE_MC &&
+			    g->avg_permille >= idle_leave_permille(g)) {
+				unsigned int ramp_hold = bc250_dpm_ramp_interval_ms(in->temperature_mc) / 2u;
+				if (ramp_hold > down_hold) down_hold = ramp_hold;
+			}
 			g->down_ms += dt;
-			if (g->down_ms >= t->down_hold_ms) {
+			if (g->down_ms >= down_hold) {
 				g->down_ms = 0;
 				if (cur > BC250_DPM_FLOOR_LEVEL) want = cur - 1u;
 			}

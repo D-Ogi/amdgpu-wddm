@@ -867,8 +867,9 @@ unsigned int bc250_dpm_system_down_target(unsigned int target, int system_down);
  *   any        the CPU surface not ready (CpuTune 0, queue 3 not proven, a trial, a search, an owed revert, a fault),
  *              or a base that leaves no room under it -> no cap, every timer cleared
  * The cap never goes above base, and a base that falls to the cap or below releases it. */
-#define BC250_JOINT_BOUND_PERMILLE	850u	/* the governor raises from 900: a bound GPU averages above this */
-#define BC250_JOINT_FREE_PERMILLE	600u	/* well under the governor's own 651 target: a menu or a loading screen */
+#define BC250_DPM_JOINT_GOVERNOR	1u	/* DpmJointGovernor absent: the joint arm is on in governing starts */
+#define BC250_JOINT_BOUND_PERMILLE	700u	/* active GPU load held by heat: above DOWN_PERMILLE (650), catches 800 MHz CPU-heat lock-in */
+#define BC250_JOINT_FREE_PERMILLE	450u	/* 250-permille hysteresis band under BOUND_PERMILLE: a menu or loading screen */
 #define BC250_JOINT_ENGAGE_MS		2000u	/* bound and hot this long before the first CPU message */
 #define BC250_JOINT_FREE_MS		2000u
 #define BC250_JOINT_STEP_MS		4000u	/* one CPU step per this, at most: the package's heat answers in seconds */

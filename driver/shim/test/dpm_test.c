@@ -3496,12 +3496,15 @@ static void test_joint(void)
 	CHECK(joint_until_change(&j, &in, 10u * step) == 10u * step && j.cap_mhz == 2800u);
 	CHECK(j.reason == BC250_JOINT_HOLD && j.steps_down == 2);
 
-	/* Not bound any more: the whole cap goes after FREE_MS, and a dip shorter than that changes nothing. */
-	in = jin(500, 0, 0, base);
+	/* Not bound any more: the whole cap goes after FREE_MS, and a dip shorter than that changes nothing.
+	 * Exact FREE_PERMILLE boundary: FREE_PERMILLE holds; FREE_PERMILLE - 1 releases after FREE_MS. */
+	in = jin(BC250_JOINT_FREE_PERMILLE, 0, 0, base);
+	CHECK(joint_until_change(&j, &in, 10u * freeTicks) == 10u * freeTicks && j.cap_mhz == 2800u && j.free_ms == 0);
+	in = jin(BC250_JOINT_FREE_PERMILLE - 1u, 0, 0, base);
 	for (i = 1; i < freeTicks; i++) CHECK(bc250_joint_step(&j, &in) == 2800u);
 	in = jin(900, 1, 0, base);
 	CHECK(bc250_joint_step(&j, &in) == 2800u && j.free_ms == 0);
-	in = jin(500, 0, 0, base);
+	in = jin(BC250_JOINT_FREE_PERMILLE - 1u, 0, 0, base);
 	CHECK(joint_until_change(&j, &in, 10u * freeTicks) == freeTicks && j.cap_mhz == 0);
 	CHECK(j.releases == 1 && j.reason == BC250_JOINT_FREE);
 
@@ -3517,7 +3520,7 @@ static void test_joint(void)
 	CHECK(j.cap_mhz == 0 && j.releases == 2);
 	in = jin(900, 1, 0, base);
 	for (i = 1; i < engage; i++) (void)bc250_joint_step(&j, &in);
-	in = jin(700, 1, 0, base);
+	in = jin(BC250_JOINT_BOUND_PERMILLE - 100u, 1, 0, base);
 	CHECK(bc250_joint_step(&j, &in) == 0 && j.bound_ms == 0);
 	in = jin(900, 1, 0, base);
 	CHECK(joint_until_change(&j, &in, 10u * engage) == engage);
@@ -3576,7 +3579,10 @@ static void test_joint(void)
 			unsigned int r, cap;
 			seed = seed * 1103515245u + 12345u;
 			r = seed >> 8;
-			in = jin((r % 4u == 0u) ? 400u : (r % 4u == 1u) ? 700u : 920u, (r >> 3) % 3u == 0u, 0, base);
+			in = jin((r % 4u == 0u) ? (BC250_JOINT_FREE_PERMILLE - 50u)
+					       : (r % 4u == 1u) ? ((BC250_JOINT_FREE_PERMILLE + BC250_JOINT_BOUND_PERMILLE) / 2u)
+								: 920u,
+				 (r >> 3) % 3u == 0u, 0, base);
 			in.cool = !in.heat && (r >> 5) % 2u == 0u;
 			/* Inputs stay put for a while, as a scene does: a fresh draw every 1..8 s. */
 			{
@@ -3586,9 +3592,9 @@ static void test_joint(void)
 					sinceChange += 25u;
 					CHECK(cap == 0 || (cap >= BC250_JOINT_MIN_MHZ && cap <= base - BC250_JOINT_STEP_MHZ));
 					if (cap != last) {
-						if (cap && (cap < last || !last)) CHECK(in.busy_permille >= 850u && in.heat);
+						if (cap && (cap < last || !last)) CHECK(in.busy_permille >= BC250_JOINT_BOUND_PERMILLE && in.heat);
 						if (cap > last && last) CHECK(in.cool);
-						if (!cap) CHECK(in.busy_permille < 600u || in.cool);
+						if (!cap) CHECK(in.busy_permille < BC250_JOINT_FREE_PERMILLE || in.cool);
 						if (sinceChange < minGap) minGap = sinceChange;
 						sinceChange = 0;
 						changes++;
@@ -4784,6 +4790,124 @@ static void test_sustain_no_oscillation(void)
 	}
 }
 
+/* Non-idle thermal-ramp downshift hysteresis (Perf Wave 3): above RAMP_KNEE_MC, brief CPU-stall dips in
+ * an actively loaded game (>= idle_leave_permille) must not ratchet the clock down faster than the ramp can
+ * recover, while genuine idle (< idle_leave_permille), cool dies (< RAMP_KNEE_MC), blind temperature readings,
+ * operator-configured longer down_hold_ms, and thermal caps retain their exact contracts. */
+static void test_ramp_down_hold(void)
+{
+	struct bc250_dpm_governor g;
+	struct bc250_dpm_input in;
+	struct bc250_dpm_tune tune;
+	unsigned int i;
+	const unsigned int ramp_ms = bc250_dpm_ramp_interval_ms(82000);
+	const unsigned int expected_hold = ramp_ms / 2u;	/* 1558 ms at 82 C */
+	const unsigned int hold_ticks = (expected_hold + 24u) / 25u;
+	const unsigned int knee_hold_ticks = ((bc250_dpm_ramp_interval_ms(70000) / 2u) + 24u) / 25u;	/* 500 ms */
+
+	/* 1. Active load (550 permille) at 82 C holds through 200 ms micro-dips and steps down only at ramp_ms / 2. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(5);		/* 1500 MHz (BC250_DPM_FLOOR_LEVEL + 5) */
+	g.avg_permille = 550;
+	for (i = 1; i < hold_ticks; i++) CHECK(run_mc(&g, 550, 82000, 25) == L(5));
+	CHECK(run_mc(&g, 550, 82000, 25) == L(4));
+
+	/* 2. Periodic 300 ms CPU dips (500 permille) alternating with 950 permille at 82 C climb from 1100 MHz
+	 * instead of sawtoothing 1100 <-> 1000 MHz. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(1);		/* 1100 MHz (BC250_DPM_FLOOR_LEVEL + 1) */
+	g.avg_permille = 800;
+	for (i = 0; i < 400; i++) {
+		unsigned int busy = (i % 40u) < 12u ? 500u : 950u;
+		(void)run_mc(&g, busy, 82000, 25);
+	}
+	CHECK(g.level >= L(3) && g.lowers == 0);
+
+	/* 3. Genuine idle (0 permille) and exact idle-leave boundary (149 vs 150 permille) at 82 C. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(5);
+	g.avg_permille = 0;
+	for (i = 1; i < BC250_DPM_DOWN_HOLD_MS / 25u; i++) CHECK(run_mc(&g, 0, 82000, 25) == L(5));
+	CHECK(run_mc(&g, 0, 82000, 25) == L(4));
+
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(5);
+	g.avg_permille = BC250_DPM_IDLE_LEAVE_PERMILLE - 1u;
+	for (i = 1; i < BC250_DPM_DOWN_HOLD_MS / 25u; i++)
+		CHECK(run_mc(&g, BC250_DPM_IDLE_LEAVE_PERMILLE - 1u, 82000, 25) == L(5));
+	CHECK(run_mc(&g, BC250_DPM_IDLE_LEAVE_PERMILLE - 1u, 82000, 25) == L(4));
+
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(5);
+	g.avg_permille = BC250_DPM_IDLE_LEAVE_PERMILLE;
+	for (i = 1; i < hold_ticks; i++) CHECK(run_mc(&g, BC250_DPM_IDLE_LEAVE_PERMILLE, 82000, 25) == L(5));
+	CHECK(run_mc(&g, BC250_DPM_IDLE_LEAVE_PERMILLE, 82000, 25) == L(4));
+
+	/* 4. Custom DpmIdleLeavePermille (300) is honoured: 299 drops in 200 ms, 300 holds to ramp_ms / 2. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(bc250_dpm_idle_set_leave(&g, 300u) == 0);
+	g.level = L(5);
+	g.avg_permille = 299;
+	for (i = 1; i < BC250_DPM_DOWN_HOLD_MS / 25u; i++) CHECK(run_mc(&g, 299, 82000, 25) == L(5));
+	CHECK(run_mc(&g, 299, 82000, 25) == L(4));
+
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(bc250_dpm_idle_set_leave(&g, 300u) == 0);
+	g.level = L(5);
+	g.avg_permille = 300;
+	for (i = 1; i < hold_ticks; i++) CHECK(run_mc(&g, 300, 82000, 25) == L(5));
+	CHECK(run_mc(&g, 300, 82000, 25) == L(4));
+
+	/* 5. Exact RAMP_KNEE_MC boundary: 69999 mC uses 200 ms; 70000 mC uses 500 ms. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(5);
+	g.avg_permille = 550;
+	for (i = 1; i < BC250_DPM_DOWN_HOLD_MS / 25u; i++) CHECK(run_mc(&g, 550, 69999, 25) == L(5));
+	CHECK(run_mc(&g, 550, 69999, 25) == L(4));
+
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(5);
+	g.avg_permille = 550;
+	for (i = 1; i < knee_hold_ticks; i++) CHECK(run_mc(&g, 550, 70000, 25) == L(5));
+	CHECK(run_mc(&g, 550, 70000, 25) == L(4));
+
+	/* 6. Operator-configured down_hold_ms > ramp_hold (3000 ms vs 1558 ms at 82 C) is never shortened. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_tune_default(&tune);
+	tune.down_hold_ms = 3000u;
+	CHECK(bc250_dpm_set_tune(&g, &tune) == 0);
+	g.level = L(5);
+	g.avg_permille = 550;
+	for (i = 1; i < 3000u / 25u; i++) CHECK(run_mc(&g, 550, 82000, 25) == L(5));
+	CHECK(run_mc(&g, 550, 82000, 25) == L(4));
+
+	/* 7. Invalid temperature (temperature_valid == 0 with stale 82 C) does not inflate down_hold and still
+	 * clamps to floor immediately via the blind-sensor rule. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(5);
+	g.avg_permille = 550;
+	memset(&in, 0, sizeof(in));
+	in.busy_permille = 550;
+	in.temperature_valid = 0;
+	in.temperature_mc = 82000;
+	in.dt_ms = 25;
+	CHECK(bc250_dpm_step(&g, &in) == BC250_DPM_FLOOR_LEVEL && g.want == L(5));
+	for (i = 2; i < BC250_DPM_DOWN_HOLD_MS / 25u; i++) {
+		g.level = L(5);
+		(void)bc250_dpm_step(&g, &in);
+		CHECK(g.want == L(5));
+	}
+	g.level = L(5);
+	(void)bc250_dpm_step(&g, &in);
+	CHECK(g.want == L(4));
+
+	/* 8. Thermal cap at 87 C still cuts clock immediately regardless of non-idle downshift hold. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = L(5);
+	g.avg_permille = 550;
+	CHECK(run_mc(&g, 550, 87000, 25) == L(4) && g.thermal_cap == L(4));
+}
+
 int main(void)
 {
 	test_table();
@@ -4839,6 +4963,7 @@ int main(void)
 	test_sustain_bd329();
 	test_sustain_guard();
 	test_sustain_no_oscillation();
+	test_ramp_down_hold();
 	printf("dpm policy: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

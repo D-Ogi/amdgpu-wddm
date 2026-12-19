@@ -586,7 +586,11 @@ From 0.7.203 a thermal ramp starts at 70 C (`BC250_DPM_RAMP_KNEE_MC`). The rules
 - Each raise starts the interval again. This includes a raise below 70 C and a raise whose SMU transaction failed.
 - The ramp applies to a raise from the load, to a raise from the runtime floor and to a clock that follows a released
   cap.
-- The ramp does not change a lowering, the thermal cap, the warm zone or the limits (87, 82 and 90 C).
+- The ramp does not change the thermal cap, the warm zone, genuine idle lowering (busy average below
+  `DpmIdleLeavePermille`) or the limits (87, 82 and 90 C). From Perf Wave 3, for an actively loaded GPU (busy
+  average at or above `DpmIdleLeavePermille`) at 70 C or more, the load-driven downshift hold is
+  `max(down_hold_ms, ramp_interval / 2)` (500 to 2000 ms). This prevents short CPU stalls from lowering the clock
+  faster than the ramp can recover while keeping genuine idle transitions and thermal caps immediate.
 - Below 70 C, the governor operates as before 0.7.203.
 
 The ramp values are constants. The `RUN_DPM_TUNE` escape (ABI 2) has no field for them, and a new field is an ABI
@@ -876,11 +880,13 @@ bit and a refused blob.
 Three loops control the package's heat, and each one runs alone: the GPU clock governor (`dpm.c`), the CPU surface
 (`cpu.c`) and the fan control (`fan.c`). In a GPU-bound game the CPU waits for the GPU, but its power still heats the
 same die. That heat then takes clock from the GPU through the soft zone and the thermal cap. The joint power arm
-connects the first two loops in one direction. It is off by default (`DpmJointGovernor` absent or 0).
+connects the first two loops in one direction. From Perf Wave 3, it is on by default in governing starts
+(`DpmJointGovernor` absent or non-zero). `DpmJointGovernor` 0 turns it off for bisect.
 
 **Trigger.** The GPU is the bottleneck and heat holds its clock, both for 2 s:
 
-- bound: the governor's busy average is at or above 850 permille (`BC250_JOINT_BOUND_PERMILLE`).
+- bound: the governor's busy average is at or above 700 permille (`BC250_JOINT_BOUND_PERMILLE`, lowered from 850
+  in Perf Wave 3 so an 800 MHz thermal lock-in with 75-82% GPU busy engages the arm).
   The governor raises from 900.
 - heat: an 87 C episode, the soft zone, a thermal throttle (soft, hard, warm or zone), or a lowered thermal cap with
   the reading at or above the soft-release threshold (83 C by default). A lowered cap under that threshold is the
@@ -894,7 +900,8 @@ base is the operator's own limit, or the baseline that this start's read stage r
 M817). On unit A the arm thus has two steps, 3000 and 2800 MHz. The arm does not change a GPU clock rule. The GPU gets
 the headroom back through the governor's own soft release, at its own timing.
 
-**Release.** The GPU is free (busy average under 600 permille) for 2 s: the whole cap goes. The die is cool (a valid
+**Release.** The GPU is free (busy average under 450 permille, `BC250_JOINT_FREE_PERMILLE`, preserving a 250-permille
+hysteresis band under `BC250_JOINT_BOUND_PERMILLE`) for 2 s: the whole cap goes. The die is cool (a valid
 reading under 81 C, the thermal cap released, no episode, no zone) for 8 s: the cap goes up one step, and the step
 that reaches the base is the release. A bound GPU that is neither hot nor cool holds the cap. A tick with no
 temperature reading holds everything, the cap and the timers. The arm takes no cap, and gives back a cap that it has,
@@ -947,14 +954,18 @@ The readings are replayed as recorded, so the test shows when the arm acts and n
 every other message is refused before the mailbox, the argument range and the hot gate stay, and the ordinary path
 keeps its busy gate for the same message.
 
-**Before the default goes on.** All of these, on the lab:
+**Lab gates before shipping default-on on `main`.** All of these, on the lab:
 
 1. A positive control: queue 3 `0x8F` under a bound GPU, sent and read back, with no SMU timeout, no WHEA event and
    no mailbox stall in the session, and the cap released at the end. Up to 0.7.216.6 no queue 3 setter was ever sent
-   on unit A (M817 counts 40 reads and 0 writes).
-2. An A/B of the arm off against on, at the same settings, in The Witcher 3 HIGH and in the Rise of the Tomb Raider
-   benchmark. With the arm on, the sustained GPU clock or the frame rate must be higher at the same 87 C rules, with
-   no runner stop that the arm-off run did not have.
+   on unit A (M817 counts 40 reads and 0 writes). On `t39/perf-wave1`, Cyberpunk 2077 A/B on unit A (`39v8`) showed
+   that lowering CPU boost to 2800 MHz unlocked the 800 MHz GPU thermal lock-in (`30.65 -> 40.61 FPS`, `+32.5%` avg,
+   `-4.2 C` Tctl). The integrated default-on KMD arm still completes this positive control on the lab before merging
+   to `main`.
+2. An A/B of the arm off (`DpmJointGovernor 0`) against on (`DpmJointGovernor` absent), at the same settings, in
+   Cyberpunk 2077, Rise of the Tomb Raider (including CPU-heavy Geothermal Valley to check for any `700/450` CPU-bound
+   latch regression), and The Witcher 3 HIGH. With the arm on, the sustained GPU clock or the frame rate must be
+   higher at the same 87 C rules, with no runner stop that the arm-off run did not have.
 3. The logs of those sessions show every release path that the session reached (free, cool, stop), and no cap is
    left in the chip after the session.
 
@@ -980,7 +991,7 @@ keeps its busy gate for the same message.
 | `DpmComputeUpPermille` | the compute set's raise threshold. Absent = 400 (`BC250_DPM_COMPUTE_UP_PERMILLE`) |
 | `DpmComputeTargetPermille` | the share a compute raise aims at. Absent = 300 (`BC250_DPM_COMPUTE_TARGET_PERMILLE`) |
 | `DpmComputeDownPermille` | the compute set's lowering threshold. Absent = 200 (`BC250_DPM_COMPUTE_DOWN_PERMILLE`). The three go through the same checks as the graphics thresholds. A refused set is logged and the start keeps the three defaults. `DpmComputeProfile` is not refused with them |
-| `DpmJointGovernor` | the joint power arm (0.7.216.7, C62). 1 runs it in a start that governs the clock. Absent or any other value leaves it off (the default). It also needs `CpuTune` 1 and a CPU read stage that answered. See "The joint power arm" above for what a lab trial must show before the default changes |
+| `DpmJointGovernor` | the joint power arm (0.7.216.7, C62). Absent or non-zero runs it in a start that governs the clock (default on from Perf Wave 3). 0 leaves it off for bisect. It also needs `CpuTune` 1 and a CPU read stage that answered. See "The joint power arm" above for the lab gates before shipping on `main` |
 | `DpmPending`, `DpmConfirmed` | guard marks, written by the driver |
 | `DpmSession` | written durably before the first raise above the floor. Deleted after 10 s at the floor, at a clean stop, or at the start of a system sleep or shutdown (BD-275) |
 | `DpmLastMode`, `DpmLastReason` | what the last start chose and why. Every start with the SMU online overwrites both |
@@ -1209,9 +1220,9 @@ that the machine does not survive costs the curve and not the machine, and the d
   `dpm: telemetry idle 500 MHz (now), hold 3000 ms under 2 permille, entries N exits N refusals N, N ms at the
   point`. It is a line of its own because the telemetry line is already near the log's limit of 160 bytes. A start
   with `DpmIdleMHz` 0 logs no such line.
-- From 0.7.216.7, in a start with `DpmJointGovernor` 1, two `dpm: <what> joint` lines follow the idle line, and
+- From 0.7.216.7 (default on from Perf Wave 3 unless `DpmJointGovernor` 0), two `dpm: <what> joint` lines follow the idle line, and
   every change of the arm's CPU cap writes a line of its own ("The joint power arm" above). `bc250kmd_cli dpm` prints
-  a `joint:` line from the two flag bits.
+  a `joint:` line in every governing start.
 - From 0.7.203 these lines also show `ramp N` after `warm N`. N is the number of governor ticks in which the thermal
   ramp made a raise smaller or stopped it. The `RUN_DPM` escape does not carry this counter. A CLI built before
   0.7.203 shows throttle 9 as `?`.
