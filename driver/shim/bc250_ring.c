@@ -155,10 +155,9 @@ void amdgpu_ring_clear_ring(struct amdgpu_ring *ring)
  * The write pointer reaches the hardware exactly as gfx_v10_0_ring_set_wptr_compute()
  * (gfx_v10_0.c:8598) does it: store it into the writeback slot the CP polls, then ring the
  * doorbell. Upstream BUG()s if a compute or KIQ ring has no doorbell; the shim refuses instead. */
-void amdgpu_ring_commit(struct amdgpu_ring *ring)
+static void bc250_ring_pad_to_fetch(struct amdgpu_ring *ring)
 {
 	uint32_t count;
-	u64 wptr;
 
 	if (ring->count_dw < 0)
 		dev_err(ring->adev->dev, "writing more dwords to the ring than expected\n");
@@ -169,13 +168,24 @@ void amdgpu_ring_commit(struct amdgpu_ring *ring)
 
 	if (count != 0)
 		amdgpu_ring_insert_nop(ring, count);
+}
+
+int bc250_ring_commit_prepare(struct amdgpu_ring *ring, u64 *wptr_out)
+{
+	u64 wptr;
+
+	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL || ring->ring == NULL ||
+	    wptr_out == NULL)
+		return -22;
 
 	if (!ring->use_doorbell) {
 		dev_err(ring->adev->dev,
 			"ring %u has no doorbell; gfx10 has no MMIO write-pointer path\n",
 			ring->doorbell_index);
-		return;
+		return -22;
 	}
+
+	bc250_ring_pad_to_fetch(ring);
 
 	/* The write pointer an SDMA engine is given counts BYTES, not dwords.
 	 * sdma_v5_0_ring_set_wptr() (sdma_v5_0.c:371-389) publishes ring->wptr << 2 into both the
@@ -193,6 +203,26 @@ void amdgpu_ring_commit(struct amdgpu_ring *ring)
 
 	if (ring->wptr_cpu_addr != NULL)
 		*(volatile u64 *)ring->wptr_cpu_addr = wptr;
+	*wptr_out = wptr;
+	return 0;
+}
+
+void amdgpu_ring_commit(struct amdgpu_ring *ring)
+{
+	u64 wptr = 0;
+
+	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL || ring->ring == NULL)
+		return;
+	if (!ring->use_doorbell) {
+		/* Preserve upstream amdgpu_ring_commit padding when a test ring omits doorbell. */
+		bc250_ring_pad_to_fetch(ring);
+		dev_err(ring->adev->dev,
+			"ring %u has no doorbell; gfx10 has no MMIO write-pointer path\n",
+			ring->doorbell_index);
+		return;
+	}
+	if (bc250_ring_commit_prepare(ring, &wptr) != 0)
+		return;
 	bc250_shim_wdoorbell64(ring->adev, ring->doorbell_index, wptr);
 }
 

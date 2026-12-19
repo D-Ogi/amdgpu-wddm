@@ -1939,7 +1939,8 @@ static void bc250_gfx_vm_reg_wait(struct amdgpu_ring *ring, u32 reg, u32 value, 
  * elsewhere, memory space, function equal, poll interval 4. Upstream polls the ring's own fence; here a lab arm
  * makes the CP wait for a value that nobody writes (the GFX hang of docs/design/queue-reset.md rows Q3 and Q6, the
  * Windows form of the M939 job). [shim] alloc, emit and commit together; no fence. */
-int bc250_gfx_submit_mem_wait(struct amdgpu_ring *ring, u64 addr, u32 ref, u32 mask)
+static int bc250_gfx_emit_mem_wait_common(struct amdgpu_ring *ring, u64 addr, u32 ref, u32 mask,
+					  u64 *wptr_out)
 {
 	int usepfp;
 	int r;
@@ -1959,8 +1960,28 @@ int bc250_gfx_submit_mem_wait(struct amdgpu_ring *ring, u64 addr, u32 ref, u32 m
 	amdgpu_ring_write(ring, ref);
 	amdgpu_ring_write(ring, mask);
 	amdgpu_ring_write(ring, 4); /* poll interval */
+	if (wptr_out != NULL) {
+		r = bc250_ring_commit_prepare(ring, wptr_out);
+		if (r) {
+			amdgpu_ring_undo(ring);
+			return r;
+		}
+		return 0;
+	}
 	amdgpu_ring_commit(ring);
 	return 0;
+}
+
+int bc250_gfx_submit_mem_wait(struct amdgpu_ring *ring, u64 addr, u32 ref, u32 mask)
+{
+	return bc250_gfx_emit_mem_wait_common(ring, addr, ref, mask, NULL);
+}
+
+int bc250_gfx_prepare_mem_wait(struct amdgpu_ring *ring, u64 addr, u32 ref, u32 mask, u64 *wptr_out)
+{
+	if (wptr_out == NULL)
+		return BC250_EINVAL;
+	return bc250_gfx_emit_mem_wait_common(ring, addr, ref, mask, wptr_out);
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -2663,9 +2684,11 @@ int bc250_gfx_emit_ib_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length
  * asked for), one or more IBs (1..BC250_GFX_MAX_SUBMIT_IBS), the fence. A compute ring has no PFP,
  * no CONTEXT_CONTROL, no FRAME_CONTROL and no SWITCH_BUFFER: gfx_v10_0_ring_funcs_compute names
  * none of those emitters. */
-int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				       unsigned int flags, int flush, u64 root_phys, u32 eng)
+static int bc250_gfx_submit_job_compute_common(struct amdgpu_ring *ring,
+					       const struct bc250_gfx_ib *ibs, u32 num_ibs,
+					       u32 vmid, u64 fence_addr, u64 seq,
+					       unsigned int flags, int flush, u64 root_phys,
+					       u32 eng, u64 *wptr_out)
 {
 	unsigned int ndw;
 	u32 i;
@@ -2714,8 +2737,35 @@ int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc
 		amdgpu_ring_undo(ring);
 		return r;
 	}
+	if (wptr_out != NULL) {
+		r = bc250_ring_commit_prepare(ring, wptr_out);
+		if (r) {
+			amdgpu_ring_undo(ring);
+			return r;
+		}
+		return 0;
+	}
 	amdgpu_ring_commit(ring);
 	return 0;
+}
+
+int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				       unsigned int flags, int flush, u64 root_phys, u32 eng)
+{
+	return bc250_gfx_submit_job_compute_common(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
+						   flush, root_phys, eng, NULL);
+}
+
+int bc250_gfx_prepare_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+					u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+					unsigned int flags, int flush, u64 root_phys, u32 eng,
+					u64 *wptr_out)
+{
+	if (wptr_out == NULL)
+		return BC250_EINVAL;
+	return bc250_gfx_submit_job_compute_common(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
+						   flush, root_phys, eng, wptr_out);
 }
 
 int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
@@ -2744,7 +2794,7 @@ struct bc250_gfx_job_vm {
 static int bc250_gfx_submit_job_frame_multi(struct amdgpu_ring *ring,
 					    const struct bc250_gfx_ib *ibs, u32 num_ibs, u32 vmid,
 					    u64 fence_addr, u64 seq, unsigned int flags,
-					    const struct bc250_gfx_job_vm *vm)
+					    const struct bc250_gfx_job_vm *vm, u64 *wptr_out)
 {
 	unsigned int ib_dw, ndw;
 	u32 i;
@@ -2821,6 +2871,14 @@ static int bc250_gfx_submit_job_frame_multi(struct amdgpu_ring *ring,
 	amdgpu_ring_write(ring, PACKET3(PACKET3_SWITCH_BUFFER, 0));
 	amdgpu_ring_write(ring, 0);
 
+	if (wptr_out != NULL) {
+		r = bc250_ring_commit_prepare(ring, wptr_out);
+		if (r) {
+			amdgpu_ring_undo(ring);
+			return r;
+		}
+		return 0;
+	}
 	amdgpu_ring_commit(ring);
 	return 0;
 }
@@ -2829,7 +2887,17 @@ int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_
 			       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags)
 {
 	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						NULL);
+						NULL, NULL);
+}
+
+int bc250_gfx_prepare_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags,
+				u64 *wptr_out)
+{
+	if (wptr_out == NULL)
+		return BC250_EINVAL;
+	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
+						NULL, wptr_out);
 }
 
 int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
@@ -2839,7 +2907,8 @@ int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, 
 
 	ib.gpu_addr = gpu_addr;
 	ib.length_dw = length_dw;
-	return bc250_gfx_submit_job_frame_multi(ring, &ib, 1u, vmid, fence_addr, seq, flags, NULL);
+	return bc250_gfx_submit_job_frame_multi(ring, &ib, 1u, vmid, fence_addr, seq, flags, NULL,
+						NULL);
 }
 
 int bc250_gfx_submit_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
@@ -2851,7 +2920,21 @@ int bc250_gfx_submit_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_g
 	vm.root_phys = root_phys;
 	vm.eng = eng;
 	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						&vm);
+						&vm, NULL);
+}
+
+int bc250_gfx_prepare_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				   u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				   unsigned int flags, u64 root_phys, u32 eng, u64 *wptr_out)
+{
+	struct bc250_gfx_job_vm vm;
+
+	if (wptr_out == NULL)
+		return BC250_EINVAL;
+	vm.root_phys = root_phys;
+	vm.eng = eng;
+	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
+						&vm, wptr_out);
 }
 
 int bc250_gfx_submit_job_vm(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,

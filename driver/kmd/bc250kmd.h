@@ -1374,7 +1374,8 @@ struct _BC250_ESCAPE_SDMACOPY;
 void SdmaCopyEscape(_Inout_ BC250_DEVICE* Device, _Inout_ struct _BC250_ESCAPE_SDMACOPY* Data);
 // ADR 0008 stage C: one indirect buffer on the gfx ring. The ring side of a submission lives here so that wddm.c
 // stays free of shim types, exactly as it is today.
-//   GfxSubmitIb      PASSIVE_LEVEL only; takes Device->GartLock. Vmid is BC250_VMID_AUTO (vmid_pool.h) from the
+//   GfxSubmitIb      PASSIVE_LEVEL only; fast path uses GfxAccessAcquire + GfxRingLock (off GartLock), fallback uses
+//                    Device->GartLock + GfxRingLock. Vmid is BC250_VMID_AUTO (vmid_pool.h) from the
 //                    WDDM path: gfx.c chooses the VMID, VMID 1 with EnableVmidPool 0, else one from the pool. An
 //                    explicit 0..15 is the IB_AT escape's. It programs the VMID's page directory root and invalidates
 //                    it (Vmid 0 has no root of its own and never programs one), then submits the IB with an

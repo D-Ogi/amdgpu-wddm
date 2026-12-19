@@ -550,6 +550,75 @@ static void TestHistory(void)
     CHECK(!haveLive && haveBefore && before.Root == 0xB000 && before.Process == 777);
 }
 
+static void TestPendingSubmitAndClaimGen(void)
+{
+    BC250_VMID_TABLE t;
+    BC250_VMID_HISTORY_RING h;
+    int claim = 0;
+    unsigned v;
+
+    memset(&t, 0, sizeof(t));
+    memset(&h, 0, sizeof(h));
+
+    /* A freshly claimed VMID pinned by BeginSubmit cannot be evicted by a concurrent submit on another ring
+     * even before Bc250VmidSubmitted sets LiveSeq / LiveSeqCompute. */
+    v = Bc250VmidChoose(&t, (1u << 1), 0xA000, 0, 0, &claim);
+    CHECK(v == 1 && claim == 1);
+    Bc250VmidBeginSubmit(&t, 1);
+    Bc250VmidClaim(&t, &h, 1, 0xA000);
+    CHECK(t.ClaimGen[1] == 1 && t.PendingSubmit[1] == 1);
+    CHECK(!Bc250VmidRetired(&t, 1, 100, 100));
+    CHECK(!Bc250VmidMayProgram(&t, 1, 0xB000, 100, 100));
+    CHECK(Bc250VmidChoose(&t, (1u << 1), 0xB000, 100, 100, &claim) == BC250_VMID_NONE);
+    /* Same root on the other ring can still reuse VMID 1 concurrently (PendingSubmit == 2). */
+    v = Bc250VmidChoose(&t, (1u << 1), 0xA000, 100, 100, &claim);
+    CHECK(v == 1 && claim == 0);
+    Bc250VmidBeginSubmit(&t, 1);
+    CHECK(t.PendingSubmit[1] == 2);
+    /* First submitter fails before doorbell and unwinds; second submitter still pins VMID 1. */
+    Bc250VmidEndSubmit(&t, 1);
+    CHECK(t.PendingSubmit[1] == 1 && !Bc250VmidRetired(&t, 1, 100, 100));
+    /* Second submitter commits seq 50 and releases its pin. */
+    Bc250VmidSubmittedCompute(&t, 1, 50, 1234);
+    Bc250VmidEndSubmit(&t, 1);
+    CHECK(t.PendingSubmit[1] == 0 && !Bc250VmidRetired(&t, 1, 100, 49));
+    CHECK(Bc250VmidRetired(&t, 1, 100, 50));
+
+    /* Subsequent eviction A -> B -> A bumps ClaimGen monotonically (1 -> 2 -> 3) and Forget bumps it to 4. */
+    Bc250VmidClaim(&t, &h, 1, 0xB000);
+    CHECK(t.ClaimGen[1] == 2);
+    Bc250VmidClaim(&t, &h, 1, 0xA000);
+    CHECK(t.ClaimGen[1] == 3);
+    Bc250VmidForget(&t, &h, 1);
+    CHECK(t.ClaimGen[1] == 4 && t.Root[1] == 0);
+
+    /* VMID 0 diagnostic submit pinned by BeginSubmit + Submitted blocks compute until retired. */
+    Bc250VmidBeginSubmit(&t, 0);
+    CHECK(!Bc250VmidRetired(&t, 0, 100, 100));
+    Bc250VmidSubmitted(&t, 0, 101, 0);
+    Bc250VmidEndSubmit(&t, 0);
+    CHECK(!Bc250VmidRetired(&t, 0, 100, 100));
+    CHECK(Bc250VmidRetired(&t, 0, 101, 100));
+
+    /* Per-ring forget during single-node queue reset: preserves Root and other ring's LiveSeq when the other
+     * ring still has a live job or pending submit, while bumping ClaimGen; forgets completely once idle. */
+    memset(&t, 0, sizeof(t));
+    memset(&h, 0, sizeof(h));
+    Bc250VmidClaim(&t, &h, 3, 0xC000);
+    Bc250VmidSubmitted(&t, 3, 200, 111);
+    Bc250VmidSubmittedCompute(&t, 3, 201, 111);
+    CHECK(Bc250VmidForgetRing(&t, &h, 3, 0, 200, 200) == 0);
+    CHECK(t.Root[3] == 0xC000 && t.LiveSeq[3] == 0 && t.LiveSeqCompute[3] == 201 && t.ClaimGen[3] == 2);
+    /* Active PendingSubmit also prevents forgetting Root. */
+    Bc250VmidBeginSubmit(&t, 3);
+    CHECK(Bc250VmidForgetRing(&t, &h, 3, 0, 200, 201) == 0);
+    CHECK(t.Root[3] == 0xC000 && t.LiveSeqCompute[3] == 0 && t.ClaimGen[3] == 3);
+    Bc250VmidEndSubmit(&t, 3);
+    /* Once both rings retired and PendingSubmit == 0, ForgetRing clears Root and bumps ClaimGen. */
+    CHECK(Bc250VmidForgetRing(&t, &h, 3, 0, 200, 201) == 1);
+    CHECK(t.Root[3] == 0 && t.LiveSeq[3] == 0 && t.LiveSeqCompute[3] == 0 && t.ClaimGen[3] == 4);
+}
+
 int main(void)
 {
     TestProbe();
@@ -559,6 +628,7 @@ int main(void)
     TestFlushMask();
     TestHistory();
     TestComputeOwes();
+    TestPendingSubmitAndClaimGen();
     TestExhaustive();
     TestExhaustiveTwoRings();
     TestRandom();

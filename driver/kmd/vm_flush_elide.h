@@ -20,6 +20,7 @@
 
 typedef struct _BC250_VM_FLUSH_RING_STATE {
     ULONGLONG Root[BC250_VMID_COUNT];
+    ULONGLONG ClaimGen[BC250_VMID_COUNT];
     LONG64 Gen[BC250_VMID_COUNT];
 } BC250_VM_FLUSH_RING_STATE;
 
@@ -28,6 +29,7 @@ static __inline void Bc250VmFlushRingReset(BC250_VM_FLUSH_RING_STATE* State)
     unsigned i;
     for (i = 0; i < BC250_VMID_COUNT; ++i) {
         State->Root[i] = 0;
+        State->ClaimGen[i] = 0;
         State->Gen[i] = 0;
     }
 }
@@ -36,33 +38,38 @@ static __inline void Bc250VmFlushClearVmid(BC250_VM_FLUSH_RING_STATE* State, uns
 {
     if (Vmid < BC250_VMID_COUNT) {
         State->Root[Vmid] = 0;
+        State->ClaimGen[Vmid] = 0;
         State->Gen[Vmid] = 0;
     }
 }
 
 static __inline BOOLEAN Bc250VmFlushNeeded(const BC250_VM_FLUSH_RING_STATE* State,
                                            BOOLEAN GateOn, BOOLEAN Claim, BOOLEAN PagingInFlight,
-                                           unsigned Vmid, ULONGLONG RootPhysical, LONG64 PteGen)
+                                           unsigned Vmid, ULONGLONG RootPhysical, ULONGLONG ClaimGen,
+                                           LONG64 PteGen)
 {
     if (!GateOn || Claim || PagingInFlight || Vmid == 0 || Vmid >= BC250_VMID_COUNT ||
-        RootPhysical == 0 || PteGen <= 0)
+        RootPhysical == 0 || ClaimGen == 0 || PteGen <= 0)
         return TRUE;
-    return (State->Root[Vmid] == RootPhysical && State->Gen[Vmid] == PteGen) ? FALSE : TRUE;
+    return (State->Root[Vmid] == RootPhysical && State->ClaimGen[Vmid] == ClaimGen &&
+            State->Gen[Vmid] == PteGen) ? FALSE : TRUE;
 }
 
 static __inline void Bc250VmFlushRecord(BC250_VM_FLUSH_RING_STATE* State,
                                         BOOLEAN PagingInFlightBefore, BOOLEAN PagingInFlightAfter,
-                                        unsigned Vmid, ULONGLONG RootPhysical,
+                                        unsigned Vmid, ULONGLONG RootPhysical, ULONGLONG ClaimGen,
                                         LONG64 PteGenBefore, LONG64 PteGenAfter)
 {
     if (Vmid == 0 || Vmid >= BC250_VMID_COUNT)
         return;
-    if (!PagingInFlightBefore && !PagingInFlightAfter && RootPhysical != 0 &&
+    if (!PagingInFlightBefore && !PagingInFlightAfter && RootPhysical != 0 && ClaimGen != 0 &&
         PteGenBefore > 0 && PteGenBefore == PteGenAfter) {
         State->Root[Vmid] = RootPhysical;
+        State->ClaimGen[Vmid] = ClaimGen;
         State->Gen[Vmid] = PteGenBefore;
     } else {
         State->Root[Vmid] = 0;
+        State->ClaimGen[Vmid] = 0;
         State->Gen[Vmid] = 0;
     }
 }

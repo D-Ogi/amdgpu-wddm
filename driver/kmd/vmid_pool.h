@@ -28,9 +28,9 @@
  * job, so a process that keeps submitting keeps its VMID, and a recycled VMID is one nobody has used for longest.
  * By claim order DWM's VMID, claimed at boot, would be the first one recycled once the pool had gone round once.
  *
- * Pure data and integer arithmetic, no kernel call and no lock: gfx.c holds GartLock for every change of
- * LiveSeq/Order and its VMID spin lock as well for every change of what a reader at DISPATCH_LEVEL looks at (Root,
- * the tenant fields, the history). The host test (driver/kmd/test/vmid_pool_test.c) drives it with a model fence.
+ * Pure data and integer arithmetic, no kernel call and no lock: gfx.c protects every read and change of
+ * BC250_VMID_TABLE and BC250_VMID_HISTORY_RING with VmidLock (except teardown/reset after GfxAccessClose +
+ * GfxPagingLock exclusive). The host test (driver/kmd/test/vmid_pool_test.c) drives it with a model fence.
  */
 #ifndef BC250_VMID_POOL_H
 #define BC250_VMID_POOL_H
@@ -51,6 +51,8 @@ typedef struct BC250_VMID_TABLE {
     unsigned long long Root[BC250_VMID_COUNT];   /* the page directory root the VMID was last given */
     unsigned long long Order[BC250_VMID_COUNT];  /* Clock at the VMID's last claim or job; 0 = never used */
     unsigned long long Clock;
+    unsigned long long ClaimGen[BC250_VMID_COUNT]; /* monotonic generation bumped on every claim (ABA-proof across rings) */
+    unsigned long PendingSubmit[BC250_VMID_COUNT]; /* in-flight CPU submitters holding this VMID before doorbell/submit */
     unsigned long LiveSeq[BC250_VMID_COUNT];     /* newest gfx-ring job at this VMID not yet seen retired; 0 = none */
     unsigned long LiveSeqCompute[BC250_VMID_COUNT]; /* the same for the compute ring, against its own fence slot */
     unsigned long FirstSeq[BC250_VMID_COUNT];    /* the current tenant's first job; 0 = none submitted yet */
@@ -95,12 +97,13 @@ static __inline unsigned Bc250VmidCount(unsigned Mask)
     return n;
 }
 
-/* Has the last job submitted at Vmid retired on both rings? Observed and ObservedCompute are the gfx and the compute
- * fence slot as read once by the caller. */
+/* Has the last job submitted at Vmid retired on both rings, with no CPU submitter currently holding it?
+ * Observed and ObservedCompute are the gfx and the compute fence slot as read once by the caller. */
 static __inline int Bc250VmidRetired(const BC250_VMID_TABLE* Table, unsigned Vmid, unsigned long Observed,
                                      unsigned long ObservedCompute)
 {
-    return (Table->LiveSeq[Vmid] == 0 || bc250_fence_reached((unsigned)Observed, (unsigned)Table->LiveSeq[Vmid])) &&
+    return Table->PendingSubmit[Vmid] == 0 &&
+           (Table->LiveSeq[Vmid] == 0 || bc250_fence_reached((unsigned)Observed, (unsigned)Table->LiveSeq[Vmid])) &&
            (Table->LiveSeqCompute[Vmid] == 0 ||
             bc250_fence_reached((unsigned)ObservedCompute, (unsigned)Table->LiveSeqCompute[Vmid]));
 }
@@ -231,6 +234,19 @@ static __inline void Bc250VmidClaim(BC250_VMID_TABLE* Table, BC250_VMID_HISTORY_
     Table->LastSeq[Vmid] = 0;
     Table->Process[Vmid] = 0;
     Table->Order[Vmid] = ++Table->Clock;
+    Table->ClaimGen[Vmid]++;
+}
+
+/* Pin Vmid while a CPU submitter builds packets and rings its doorbell outside VmidLock, preventing a concurrent
+ * submission on another ring from evicting the freshly claimed or reused VMID before Bc250VmidSubmitted runs. */
+static __inline void Bc250VmidBeginSubmit(BC250_VMID_TABLE* Table, unsigned Vmid)
+{
+    if (Vmid < BC250_VMID_COUNT) Table->PendingSubmit[Vmid]++;
+}
+
+static __inline void Bc250VmidEndSubmit(BC250_VMID_TABLE* Table, unsigned Vmid)
+{
+    if (Vmid < BC250_VMID_COUNT && Table->PendingSubmit[Vmid] != 0) Table->PendingSubmit[Vmid]--;
 }
 
 /* A job of the current tenant reached the gfx ring as Seq. */
@@ -281,6 +297,31 @@ static __inline void Bc250VmidForget(BC250_VMID_TABLE* Table, BC250_VMID_HISTORY
     Table->LiveSeq[Vmid] = 0;
     Table->LiveSeqCompute[Vmid] = 0;
     Table->Process[Vmid] = 0;
+    Table->ClaimGen[Vmid]++;
+}
+
+/* Per-ring forget for single-node queue reset while the other ring remains open (Perf Wave 3B): clear only the reset
+ * ring's live sequence, sweep the other ring against Observed/ObservedCompute, and forget Root[Vmid] only when no
+ * other-ring job or pending CPU submit still holds Vmid. Otherwise preserve Root[Vmid] and the other ring's live
+ * sequence, bumping ClaimGen[Vmid] so the reset ring forces a fresh VM flush on its next job. Returns 1 if Root[Vmid]
+ * was fully forgotten, 0 if preserved for the other ring. */
+static __inline int Bc250VmidForgetRing(BC250_VMID_TABLE* Table, BC250_VMID_HISTORY_RING* History, unsigned Vmid,
+                                        int Compute, unsigned long Observed, unsigned long ObservedCompute)
+{
+    if (Vmid >= BC250_VMID_COUNT) return 0;
+    if (Compute) Table->LiveSeqCompute[Vmid] = 0;
+    else Table->LiveSeq[Vmid] = 0;
+    if (Table->LiveSeq[Vmid] != 0 && bc250_fence_reached((unsigned)Observed, (unsigned)Table->LiveSeq[Vmid]))
+        Table->LiveSeq[Vmid] = 0;
+    if (Table->LiveSeqCompute[Vmid] != 0 &&
+        bc250_fence_reached((unsigned)ObservedCompute, (unsigned)Table->LiveSeqCompute[Vmid]))
+        Table->LiveSeqCompute[Vmid] = 0;
+    if (Table->PendingSubmit[Vmid] == 0 && Table->LiveSeq[Vmid] == 0 && Table->LiveSeqCompute[Vmid] == 0) {
+        Bc250VmidForget(Table, History, Vmid);
+        return 1;
+    }
+    Table->ClaimGen[Vmid]++;
+    return 0;
 }
 /* The VMIDs that hold Root (any candidate, not only pool members: the IB_AT escape may program another one). */
 static __inline unsigned Bc250VmidHolders(const BC250_VMID_TABLE* Table, unsigned long long Root)

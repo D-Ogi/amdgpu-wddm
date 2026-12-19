@@ -615,6 +615,79 @@ static void case_multi_ib(void)
 	g_ring.funcs = &g_gfx_funcs;
 }
 
+static void case_prepare_direct_doorbell(void)
+{
+	struct bc250_gfx_ib ib;
+	struct amdgpu_ring_funcs compute_funcs = g_gfx_funcs;
+	u64 wptr = 0, wb_slot = 0;
+
+	printf("\n== Direct-doorbell prepare helpers (Perf Wave 3B: zero backend doorbell calls) ==\n");
+	ib.gpu_addr = TEST_IB_ADDR;
+	ib.length_dw = TEST_IB_LENGTH_DW;
+
+	/* GFX VM flush prepare: emits frame, updates wptr_cpu_addr, returns wptr, calls 0 shim doorbells. */
+	ring_reset();
+	g_ring.use_doorbell = true;
+	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
+	check(bc250_gfx_prepare_job_vm_multi(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+					     AMDGPU_FENCE_FLAG_INT, TEST_ROOT, BC250_INV_ENG_GFX_RING,
+					     &wptr) == 0,
+	      "GFX prepare_job_vm_multi succeeds");
+	check(g_doorbells == 0, "GFX prepare_job_vm_multi makes zero shim doorbell calls");
+	check(wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS && g_ring.wptr == RESERVATION_DWORDS,
+	      "GFX prepare_job_vm_multi returns and writes aligned wptr");
+
+	/* GFX elided-flush prepare: zero shim doorbell calls. */
+	ring_reset();
+	wb_slot = 0;
+	g_ring.use_doorbell = true;
+	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
+	check(bc250_gfx_prepare_job_multi(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+					  AMDGPU_FENCE_FLAG_INT, &wptr) == 0,
+	      "GFX prepare_job_multi succeeds");
+	check(g_doorbells == 0 && wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS,
+	      "GFX prepare_job_multi updates wptr with zero shim doorbell calls");
+
+	/* Compute prepare: zero shim doorbell calls. */
+	compute_funcs.type = AMDGPU_RING_TYPE_COMPUTE;
+	ring_reset();
+	wb_slot = 0;
+	g_ring.use_doorbell = true;
+	g_ring.funcs = &compute_funcs;
+	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
+	check(bc250_gfx_prepare_job_compute_multi(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+						  AMDGPU_FENCE_FLAG_INT, 1, TEST_ROOT,
+						  BC250_INV_ENG_COMPUTE_RING, &wptr) == 0,
+	      "compute prepare_job_compute_multi succeeds");
+	check(g_doorbells == 0 && wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS,
+	      "compute prepare_job_compute_multi updates wptr with zero shim doorbell calls");
+
+	/* Lab mem-wait prepare: zero shim doorbell calls. */
+	ring_reset();
+	wb_slot = 0;
+	g_ring.use_doorbell = true;
+	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
+	check(bc250_gfx_prepare_mem_wait(&g_ring, TEST_FENCE_ADDR, 0x51u, 0xFFFFFFFFu, &wptr) == 0,
+	      "prepare_mem_wait succeeds");
+	check(g_doorbells == 0 && wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS,
+	      "prepare_mem_wait updates wptr with zero shim doorbell calls");
+
+	/* Refusals: NULL wptr_out and !use_doorbell undo ring and write zero doorbells. */
+	ring_reset();
+	check(bc250_gfx_prepare_job_multi(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0, NULL) == BC250_EINVAL &&
+	      bc250_gfx_prepare_job_vm_multi(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
+					     TEST_ROOT, BC250_INV_ENG_GFX_RING, NULL) == BC250_EINVAL &&
+	      bc250_gfx_prepare_mem_wait(&g_ring, TEST_FENCE_ADDR, 1u, 1u, NULL) == BC250_EINVAL,
+	      "prepare helpers refuse NULL wptr_out");
+	g_ring.use_doorbell = false;
+	check(bc250_gfx_prepare_job_multi(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0, &wptr) == BC250_EINVAL,
+	      "prepare_job_multi refuses ring without doorbell");
+	check(g_ring.wptr == 0 && g_doorbells == 0, "failed prepare undoes wptr with zero shim doorbell calls");
+	g_ring.use_doorbell = true;
+	g_ring.wptr_cpu_addr = NULL;
+	g_ring.funcs = &g_gfx_funcs;
+}
+
 int main(int argc, char **argv)
 {
 	int i;
@@ -634,6 +707,7 @@ int main(int argc, char **argv)
 	case_refusals();
 	case_compute_job();
 	case_multi_ib();
+	case_prepare_direct_doorbell();
 
 	printf("\n== verdict ==\n");
 	printf("  %u checks, %u failures\n", g_checks, g_failures);

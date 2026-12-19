@@ -180,6 +180,7 @@ int bc250_gfx_signal_fence(struct amdgpu_ring *ring, u64 addr, u64 seq, unsigned
  * commit, no fence. A gfx or compute ring; BC250_EINVAL for another ring or an address that is 0 or not 4-byte
  * aligned. Lab use only: queue-reset.md rows Q3 and Q6. */
 int bc250_gfx_submit_mem_wait(struct amdgpu_ring *ring, u64 addr, u32 ref, u32 mask);
+int bc250_gfx_prepare_mem_wait(struct amdgpu_ring *ring, u64 addr, u32 ref, u32 mask, u64 *wptr_out);
 
 /*
  * The GTT slots the fence value lands in, one page cut into 8-byte slots so that a 64-bit fence is
@@ -256,6 +257,9 @@ int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, 
 			 u64 fence_addr, u64 seq, unsigned int flags);
 int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 			       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags);
+int bc250_gfx_prepare_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags,
+				u64 *wptr_out);
 
 /* ---------------------------------------------------------------------------------------------
  * The VM flush on the ring
@@ -289,6 +293,9 @@ int bc250_gfx_submit_job_vm(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_d
 int bc250_gfx_submit_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
 				  unsigned int flags, u64 root_phys, u32 eng);
+int bc250_gfx_prepare_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				   u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				   unsigned int flags, u64 root_phys, u32 eng, u64 *wptr_out);
 
 /* ---------------------------------------------------------------------------------------------
  * A job on a compute (MEC) ring, at a VMID with page tables of its own (WDDM node 2)
@@ -316,6 +323,10 @@ int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 len
 int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 				       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
 				       unsigned int flags, int flush, u64 root_phys, u32 eng);
+int bc250_gfx_prepare_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+					u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+					unsigned int flags, int flush, u64 root_phys, u32 eng,
+					u64 *wptr_out);
 
 /* The first SET_SH_REG of COMPUTE_PGM_LO in a PM4 dword stream. *hi_written is 0 when the
  * packet stored only LO, which leaves COMPUTE_PGM_HI at whatever the preamble wrote.

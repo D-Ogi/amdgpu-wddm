@@ -875,6 +875,7 @@ int  bc250_ring_has_space(const struct amdgpu_ring *ring, unsigned int ndw);
 #define BC250_RING_BOUNDARY_DW	(1ull << 30)
 extern int bc250_ring_boundary_pad;
 unsigned int bc250_ring_boundary_pad_size(const struct amdgpu_ring *ring, unsigned int ndw);
+int  bc250_ring_commit_prepare(struct amdgpu_ring *ring, u64 *wptr_out);
 void amdgpu_ring_commit(struct amdgpu_ring *ring);
 void amdgpu_ring_undo(struct amdgpu_ring *ring);
 void amdgpu_ring_insert_nop(struct amdgpu_ring *ring, uint32_t count);
