@@ -1073,6 +1073,142 @@ int main(){
  }
  test_allocation_capture(domain);
  test_adapter_presence(domain,um,kt);
+ // Wave 4A: fast CHECK_STATUS, BC250_HOST_RETAG_ALLOCATION, and 256-allocation AVL VA interval tree stress.
+ {
+  static std::atomic<D3DKMT_HANDLE> w4_next_handle{9000};
+  struct W4Runtime {
+   static HRESULT APIENTRY alloc(D3D12DDI_HRTDEVICE device,D3D12DDICB_ALLOCATE_0022* a){
+    assert(device.handle==device_handle && a->NumAllocations==1);
+    a->pAllocationInfo->hAllocation=w4_next_handle.fetch_add(1);
+    return S_OK;
+   }
+   static HRESULT APIENTRY dealloc(D3D12DDI_HRTDEVICE device,const D3D12DDICB_DEALLOCATE_0022* a){
+    assert(device.handle==device_handle && a->NumAllocations==1 && a->HandleList && a->HandleList[0]);
+    return S_OK;
+   }
+   static HRESULT APIENTRY map(HANDLE device,D3DDDI_MAPGPUVIRTUALADDRESS* a){
+    assert(device==device_handle && a->hPagingQueue==9 && a->hAllocation && a->BaseAddress);
+    a->VirtualAddress=a->BaseAddress;
+    a->PagingFenceValue=0;
+    return S_OK;
+   }
+   static HRESULT APIENTRY unmap(HANDLE device,const D3DDDICB_FREEGPUVIRTUALADDRESS* a){
+    assert(device==device_handle && a->BaseAddress && a->Size);
+    return S_OK;
+   }
+  };
+  D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 w4_um=um;
+  w4_um.pfnAllocateCb=W4Runtime::alloc;
+  w4_um.pfnDeallocateCb=W4Runtime::dealloc;
+  D3DDDI_DEVICECALLBACKS w4_kt=kt;
+  w4_kt.pfnMapGpuVirtualAddressCb=W4Runtime::map;
+  w4_kt.pfnFreeGpuVirtualAddressCb=W4Runtime::unmap;
+  HostedDispatch w4(domain,{device_handle},w4_um,w4_kt);
+  const auto w4host=w4.descriptor(44,&w4);
+  auto on=[&](uint32_t op,void* a){return w4host.dispatch(w4host.userdata,op,a);};
+  assert(HostedDispatch::worker_admits(BC250_HOST_RETAG_ALLOCATION));
+  // Fast status check: healthy returns 0; malformed falls back to full check; after REPORT_LOST returns removed.
+  assert(bc250_host_check_status_fast(&w4host)==0);
+  bc250_host_status_query bad_q{BC250_HOST_STATUS_QUERY_STYPE,sizeof(bad_q),BC250_HOST_STATUS_FAST,1u};
+  assert(on(BC250_HOST_CHECK_STATUS,&bad_q)==0);
+  bc250_host_paging w4_pages{};
+  assert(on(BC250_HOST_CREATE_PAGING,&w4_pages)==0 && w4_pages.queue);
+  // Create, map, retag RELEASE -> ACQUIRE (owner_tag + AllocationCaptureScope + idempotency + validation).
+  D3DDDI_ALLOCATIONINFO2 w4_info{};D3DKMT_CREATEALLOCATION w4_create{};
+  w4_create.NumAllocations=1;w4_create.pAllocationInfo2=&w4_info;
+  {
+   HostedDispatch::AllocationTagScope tag1(w4,101u);
+   assert(on(BC250_HOST_CreateAllocation2,&w4_create)==0 && w4_info.hAllocation);
+  }
+  D3DDDI_MAPGPUVIRTUALADDRESS w4_map{};w4_map.hPagingQueue=w4_pages.queue;w4_map.hAllocation=w4_info.hAllocation;
+  w4_map.BaseAddress=0x20000000ull;w4_map.SizeInPages=16;w4_map.Protection.Write=1;
+  assert(on(BC250_HOST_MapGpuVirtualAddress,&w4_map)==0 && w4_map.VirtualAddress==0x20000000ull);
+  HostedDispatch::CapturedAllocation tagged[4]{};
+  assert(w4.query_tagged_allocations(101u,tagged,4)==1 && tagged[0].handle==w4_info.hAllocation && tagged[0].va==0x20000000ull);
+  // PROBE (handle == 0) succeeds; PROBE with non-zero handle is refused.
+  bc250_host_retag pr{BC250_HOST_RETAG_STYPE,sizeof(pr),0u,BC250_HOST_RETAG_PROBE};
+  assert(on(BC250_HOST_RETAG_ALLOCATION,&pr)==0);
+  pr.handle=w4_info.hAllocation;assert(on(BC250_HOST_RETAG_ALLOCATION,&pr)<0);
+  // Invalid retag arguments refused with E_INVALIDARG (NTSTATUS < 0).
+  bc250_host_retag rt{BC250_HOST_RETAG_STYPE,sizeof(rt),w4_info.hAllocation,BC250_HOST_RETAG_RELEASE};
+  bc250_host_retag bad=rt;bad.sType=0;assert(on(BC250_HOST_RETAG_ALLOCATION,&bad)<0);
+  bad=rt;bad.size=4;assert(on(BC250_HOST_RETAG_ALLOCATION,&bad)<0);
+  bad=rt;bad.handle=0;assert(on(BC250_HOST_RETAG_ALLOCATION,&bad)<0);
+  bad=rt;bad.handle=0x77777777u;assert(on(BC250_HOST_RETAG_ALLOCATION,&bad)<0);
+  bad=rt;bad.action=99u;assert(on(BC250_HOST_RETAG_ALLOCATION,&bad)<0);
+  // RELEASE clears tag 101; ACQUIRE under tag 202 + capture scope records handle/VA/bytes (and double ACQUIRE deduplicates).
+  assert(on(BC250_HOST_RETAG_ALLOCATION,&rt)==0);
+  assert(w4.query_tagged_allocations(101u,tagged,4)==0);
+  HostedDispatch::CapturedAllocation cap_buf[4]{};
+  {
+   HostedDispatch::AllocationTagScope tag2(w4,202u);
+   HostedDispatch::AllocationCaptureScope cap(w4,cap_buf,4);
+   rt.action=BC250_HOST_RETAG_ACQUIRE;
+   assert(on(BC250_HOST_RETAG_ALLOCATION,&rt)==0);
+   assert(on(BC250_HOST_RETAG_ALLOCATION,&rt)==0); // idempotent in capture
+   assert(cap.count()==1 && cap_buf[0].handle==w4_info.hAllocation && cap_buf[0].va==0x20000000ull && cap_buf[0].bytes==16ull*4096ull);
+   rt.action=BC250_HOST_RETAG_RELEASE;
+   assert(on(BC250_HOST_RETAG_ALLOCATION,&rt)==0);
+   assert(cap.count()==0);
+   rt.action=BC250_HOST_RETAG_ACQUIRE;
+   assert(on(BC250_HOST_RETAG_ALLOCATION,&rt)==0);
+   assert(cap.count()==1);
+  }
+  assert(w4.query_tagged_allocations(202u,tagged,4)==1 && tagged[0].handle==w4_info.hAllocation);
+  // Untag via ACQUIRE outside any AllocationTagScope sets owner_tag to 0.
+  rt.action=BC250_HOST_RETAG_ACQUIRE;
+  assert(on(BC250_HOST_RETAG_ALLOCATION,&rt)==0);
+  assert(w4.query_tagged_allocations(202u,tagged,4)==0);
+  D3DKMT_DESTROYALLOCATION2 w4_gone{};w4_gone.AllocationCount=1;w4_gone.phAllocationList=&w4_info.hAllocation;
+  assert(on(BC250_HOST_DestroyAllocation2,&w4_gone)==0);
+
+  // 256-allocation AVL VA interval tree stress (ascending, descending, interleaved, boundary touch, overlap refusal, free & remap).
+  constexpr uint32_t kN = 256;
+  D3DKMT_HANDLE handles[kN]{};
+  UINT64 bases[kN]{};
+  for(uint32_t idx=0;idx<kN;++idx){
+   const uint32_t perm=(idx*197u)%kN;
+   const UINT64 base=0x40000000ull+UINT64(perm)*0x20000ull; // 128 KiB stride, 64 KiB allocation
+   D3DDDI_ALLOCATIONINFO2 ai{};D3DKMT_CREATEALLOCATION ca{};ca.NumAllocations=1;ca.pAllocationInfo2=&ai;
+   assert(on(BC250_HOST_CreateAllocation2,&ca)==0 && ai.hAllocation);
+   D3DDDI_MAPGPUVIRTUALADDRESS ma{};ma.hPagingQueue=w4_pages.queue;ma.hAllocation=ai.hAllocation;
+   ma.BaseAddress=base;ma.SizeInPages=16;ma.Protection.Write=1;
+   assert(on(BC250_HOST_MapGpuVirtualAddress,&ma)==0 && ma.VirtualAddress==base);
+   handles[idx]=ai.hAllocation;bases[idx]=base;
+  }
+  // Exact overlap and partial overlap must be refused; adjacent non-overlapping gap at base+64 KiB must succeed.
+  {
+   D3DDDI_ALLOCATIONINFO2 probe{};D3DKMT_CREATEALLOCATION ca{};ca.NumAllocations=1;ca.pAllocationInfo2=&probe;
+   assert(on(BC250_HOST_CreateAllocation2,&ca)==0 && probe.hAllocation);
+   D3DDDI_MAPGPUVIRTUALADDRESS ma{};ma.hPagingQueue=w4_pages.queue;ma.hAllocation=probe.hAllocation;
+   ma.BaseAddress=bases[127]+4096ull;ma.SizeInPages=2;ma.Protection.Write=1;
+   assert(on(BC250_HOST_MapGpuVirtualAddress,&ma)<0); // interior overlap refused
+   ma.BaseAddress=bases[127]-4096ull;ma.SizeInPages=2;
+   assert(on(BC250_HOST_MapGpuVirtualAddress,&ma)<0); // boundary-crossing overlap refused
+   ma.BaseAddress=bases[127]+16ull*4096ull;ma.SizeInPages=16; // exact 64 KiB adjacent gap
+   assert(on(BC250_HOST_MapGpuVirtualAddress,&ma)==0 && ma.VirtualAddress==bases[127]+16ull*4096ull);
+   D3DKMT_FREEGPUVIRTUALADDRESS fr{};fr.BaseAddress=ma.VirtualAddress;fr.Size=16ull*4096ull;
+   assert(on(BC250_HOST_FreeGpuVirtualAddress,&fr)==0);
+   // Remap into the just-freed adjacent gap succeeds cleanly.
+   assert(on(BC250_HOST_MapGpuVirtualAddress,&ma)==0 && ma.VirtualAddress==bases[127]+16ull*4096ull);
+   D3DKMT_DESTROYALLOCATION2 d{};d.AllocationCount=1;d.phAllocationList=&probe.hAllocation;
+   assert(on(BC250_HOST_DestroyAllocation2,&d)==0);
+  }
+  // Free half via FreeGpuVirtualAddress + DestroyAllocation2, half directly via DestroyAllocation2 (triggers AVL rotations).
+  for(uint32_t idx=0;idx<kN;++idx){
+   if(idx&1){
+    D3DKMT_FREEGPUVIRTUALADDRESS fr{};fr.BaseAddress=bases[idx];fr.Size=16ull*4096ull;
+    assert(on(BC250_HOST_FreeGpuVirtualAddress,&fr)==0);
+   }
+   D3DKMT_DESTROYALLOCATION2 d{};d.AllocationCount=1;d.phAllocationList=&handles[idx];
+   assert(on(BC250_HOST_DestroyAllocation2,&d)==0);
+  }
+  assert(on(BC250_HOST_DESTROY_PAGING,&w4_pages)==0);
+  // Fast status reflects sticky device removal after REPORT_LOST.
+  assert(on(BC250_HOST_REPORT_LOST,nullptr)==static_cast<int32_t>(0xc00002b6u));
+  assert(bc250_host_check_status_fast(&w4host)==static_cast<int32_t>(0xc00002b6u));
+  assert(w4.discard_metadata()==0);
+ }
  std::puts("PASS hosted dispatch: BD-179 adapter check, native allocation/paging/VA/lock, pending residency, internal full-width context token, "
            "cleanup retries, destroy of a mapped allocation with its retry and the lost range of a refused one, scope, "
            "loss, a fence at UINT64_MAX that proves no retirement, address reuse inside a free and inside a destroy, "

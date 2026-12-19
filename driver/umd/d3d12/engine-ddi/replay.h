@@ -271,7 +271,10 @@ inline void drain_all(DeviceContext* context, Drain kind) noexcept {
 // Wakes the worker of the ring that holds an entry ending at tail (a list's replay_tail), if it sleeps.
 inline void wake_for(Replay* replay, uint64_t tail) noexcept {
     ReplayRing* r = replay->rings[(tail >> 56) - 1];
-    if (r->sleeping.load(std::memory_order_relaxed)) replay_wake(r);
+    // Establish C++11 Dekker ordering between a prior release publish and the sleeping load so a worker
+    // entering WaitOnAddress cannot miss a CloseCommandList burst that was below wake_bytes.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (r->sleeping.load(std::memory_order_seq_cst)) replay_wake(r);
 }
 
 namespace replay_detail {
@@ -526,24 +529,26 @@ inline uint8_t* reserve(ReplayRing* r, size_t size) noexcept {
 }
 
 inline void publish(ReplayRing* r, CommandListRecord* l, uint64_t end, size_t size) noexcept {
-    // seq_cst store and load (an xchg here): the load of sleeping below must not pass the store, or a worker that
-    // stores sleeping and then reads published (seq_cst both) between them misses this entry while this publish
-    // misses its sleep, and the entry waits for the next publish, a drain or the worker's 100 ms timeout.
-    r->published.store(end, std::memory_order_seq_cst);
+    // Fast path: cached_done is producer-owned and monotonically <= done, so end - cached_done < wake_bytes
+    // guarantees end - done < wake_bytes without an expensive locked RMW (seq_cst store) or cross-core read of
+    // done/sleeping. When end - cached_done reaches wake_bytes, refresh cached_done once; if the worker has kept up,
+    // stay on the plain release store. Only when at least wake_bytes are genuinely pending beyond done do we emit
+    // the full Dekker seq_cst store + sleeping load so a worker going to sleep cannot miss the burst.
+    const uint64_t wake_bytes = r->replay->wake_bytes;
+    bool check_wake = false;
+    if (end - r->cached_done >= wake_bytes) {
+        r->cached_done = r->done.load(std::memory_order_acquire);
+        check_wake = (end - r->cached_done >= wake_bytes);
+    }
+    if (check_wake) {
+        r->published.store(end, std::memory_order_seq_cst);
+    } else {
+        r->published.store(end, std::memory_order_release);
+    }
     l->replay_tail.store(r->tag | end, std::memory_order_relaxed);
     r->entries.store(r->entries.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     r->entry_bytes.store(r->entry_bytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
-    // A sleeping worker is woken once wake_bytes are pending, not by the first publish: a game records a few calls,
-    // runs its own code longer than the worker's spin, records a few more, and a wake per such burst cost the
-    // recording thread a system call each (304: 1.2 ms per frame of the main thread in WakeByAddressSingle).
-    // While it sleeps the worker writes nothing, so done is the position it caught up to. Entries below the bound
-    // wait at most until the next Close (it wakes the worker), the next drain, the next publish past the bound or the
-    // worker's own timeout: latency, never an entry.
-    // The load of sleeping is seq_cst against the seq_cst store above. A relaxed load may pass that store. A worker
-    // that stores sleeping and then reads the old published between the two misses this entry, while this publish
-    // misses the sleep.
-    if (r->sleeping.load(std::memory_order_seq_cst) &&
-        end - r->done.load(std::memory_order_relaxed) >= r->replay->wake_bytes)
+    if (check_wake && r->sleeping.load(std::memory_order_seq_cst))
         replay_wake(r);
 }
 

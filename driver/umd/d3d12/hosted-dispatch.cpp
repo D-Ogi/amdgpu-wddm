@@ -90,10 +90,16 @@ struct HostedDispatch::Allocation {
     Allocation* prev{};
     Allocation* next{};
     Allocation* hash_next{};
+    Allocation* va_parent{};
+    Allocation* va_left{};
+    Allocation* va_right{};
+    UINT64 va_max_end{};
     D3DKMT_HANDLE handle{};                     // owner's handle, published under the lock once created
     UINT64 va{},bytes{};
     uint32_t owner_tag{};                       // BD-455: nonzero when owned by a tagged D3D12 object (e.g. CommandPool)
     unsigned borrowed{};                        // runtime callbacks in flight that name it
+    int8_t va_height{};
+    bool va_indexed{};
     bool hash_indexed{};
     bool busy{},locked{};
     bool freeing{};                             // the free callback of va, or this record's own destroy callback,
@@ -135,6 +141,7 @@ unsigned HostedDispatch::discard_metadata() noexcept {
         if(record->owner.handle())++unresolved;
         record->owner.invalidate_runtime();delete record;}
     std::memset(alloc_buckets_,0,sizeof(alloc_buckets_));
+    va_root_=nullptr;lost_alloc_count_=0;
     while(reservations_){auto range=reservations_;reservations_=range->next;++unresolved;delete range;}
     for(auto& ctx:contexts_){if(ctx.handle)++unresolved;ctx.reset();}
     while(syncs_){auto sync=syncs_;syncs_=sync->next;if(sync->handle)++unresolved;delete sync;}
@@ -157,6 +164,8 @@ void HostedDispatch::index_sync(Sync* sync) noexcept {
     sync->hash_indexed=true;
 }
 void HostedDispatch::unlink(Allocation* record) noexcept {
+    va_remove(record);
+    if(record->lost && lost_alloc_count_)--lost_alloc_count_;
     if(record->hash_indexed){
         auto link=&alloc_buckets_[hash_handle(record->handle,kAllocBuckets-1u)];
         while(*link && *link!=record)link=&(*link)->hash_next;
@@ -165,6 +174,152 @@ void HostedDispatch::unlink(Allocation* record) noexcept {
         record->hash_indexed=false;
     }
     unlink_dlist(allocations_,record);
+}
+namespace {
+template<class Node> inline int8_t avl_height(const Node* n) noexcept {return n?n->va_height:0;}
+template<class Node> inline int avl_balance(const Node* n) noexcept {
+    return n?int(avl_height(n->va_left))-int(avl_height(n->va_right)):0;
+}
+template<class Node> inline void avl_update(Node* n) noexcept {
+    UINT64 max_end=n->va+n->bytes;
+    int8_t hl=0,hr=0;
+    if(n->va_left){hl=n->va_left->va_height;if(n->va_left->va_max_end>max_end)max_end=n->va_left->va_max_end;}
+    if(n->va_right){hr=n->va_right->va_height;if(n->va_right->va_max_end>max_end)max_end=n->va_right->va_max_end;}
+    n->va_max_end=max_end;
+    n->va_height=static_cast<int8_t>((hl>hr?hl:hr)+1);
+}
+template<class Node> inline void avl_replace_child(Node*& root,Node* old_node,Node* new_node) noexcept {
+    Node* parent=old_node->va_parent;
+    if(!parent)root=new_node;
+    else if(parent->va_left==old_node)parent->va_left=new_node;
+    else parent->va_right=new_node;
+    if(new_node)new_node->va_parent=parent;
+}
+template<class Node> inline Node* avl_rotate_left(Node*& root,Node* x) noexcept {
+    Node* y=x->va_right;
+    Node* b=y->va_left;
+    avl_replace_child(root,x,y);
+    y->va_left=x;x->va_parent=y;
+    x->va_right=b;if(b)b->va_parent=x;
+    avl_update(x);avl_update(y);
+    return y;
+}
+template<class Node> inline Node* avl_rotate_right(Node*& root,Node* y) noexcept {
+    Node* x=y->va_left;
+    Node* b=x->va_right;
+    avl_replace_child(root,y,x);
+    x->va_right=y;y->va_parent=x;
+    y->va_left=b;if(b)b->va_parent=y;
+    avl_update(y);avl_update(x);
+    return x;
+}
+template<class Node> inline void avl_rebalance_up(Node*& root,Node* n) noexcept {
+    while(n){
+        avl_update(n);
+        const int bf=avl_balance(n);
+        if(bf>1){
+            if(avl_balance(n->va_left)<0)avl_rotate_left(root,n->va_left);
+            n=avl_rotate_right(root,n);
+        }else if(bf<-1){
+            if(avl_balance(n->va_right)>0)avl_rotate_right(root,n->va_right);
+            n=avl_rotate_left(root,n);
+        }
+        n=n->va_parent;
+    }
+}
+template<class Node> inline bool avl_less(const Node* a,const Node* b) noexcept {
+    return a->va<b->va || (a->va==b->va && reinterpret_cast<uintptr_t>(a)<reinterpret_cast<uintptr_t>(b));
+}
+}
+void HostedDispatch::va_insert(Allocation* record) noexcept {
+    if(!record || record->va_indexed || !extent(record->va,record->bytes) || record->freeing || record->lost)return;
+    record->va_parent=record->va_left=record->va_right=nullptr;
+    record->va_max_end=record->va+record->bytes;
+    record->va_height=1;
+    record->va_indexed=true;
+    if(!va_root_){va_root_=record;return;}
+    Allocation* cur=va_root_;
+    Allocation* parent=nullptr;
+    while(cur){
+        parent=cur;
+        cur=avl_less(record,cur)?cur->va_left:cur->va_right;
+    }
+    record->va_parent=parent;
+    if(avl_less(record,parent))parent->va_left=record;
+    else parent->va_right=record;
+    avl_rebalance_up(va_root_,parent);
+}
+void HostedDispatch::va_remove(Allocation* record) noexcept {
+    if(!record || !record->va_indexed)return;
+    if(record->va_left && record->va_right){
+        Allocation* s=record->va_right;
+        while(s->va_left)s=s->va_left;
+        if(s->va_parent==record){
+            Allocation* rl=record->va_left;
+            Allocation* sr=s->va_right;
+            avl_replace_child(va_root_,record,s);
+            s->va_left=rl;rl->va_parent=s;
+            s->va_right=record;record->va_parent=s;
+            record->va_left=nullptr;
+            record->va_right=sr;if(sr)sr->va_parent=record;
+        }else{
+            Allocation* rl=record->va_left;
+            Allocation* rr=record->va_right;
+            Allocation* sp=s->va_parent;
+            Allocation* sr=s->va_right;
+            avl_replace_child(va_root_,record,s);
+            s->va_left=rl;rl->va_parent=s;
+            s->va_right=rr;rr->va_parent=s;
+            sp->va_left=record;record->va_parent=sp;
+            record->va_left=nullptr;
+            record->va_right=sr;if(sr)sr->va_parent=record;
+        }
+        s->va_height=record->va_height;
+        s->va_max_end=record->va_max_end;
+    }
+    Allocation* child=record->va_left?record->va_left:record->va_right;
+    Allocation* start=record->va_parent;
+    avl_replace_child(va_root_,record,child);
+    record->va_parent=record->va_left=record->va_right=nullptr;
+    record->va_max_end=0;
+    record->va_height=0;
+    record->va_indexed=false;
+    avl_rebalance_up(va_root_,start);
+}
+HostedDispatch::Allocation* HostedDispatch::va_find_exact(UINT64 base,UINT64 bytes) const noexcept {
+    if(!va_root_ || !base || !bytes)return nullptr;
+    // AVL height is strictly <= 92 for any count < 2^64 (Fibonacci bound F_94 > 2^64).
+    const Allocation* stack[96];
+    uint32_t sp=0;
+    stack[sp++]=va_root_;
+    while(sp){
+        const Allocation* cur=stack[--sp];
+        if(base<cur->va){
+            if(cur->va_left && sp<96)stack[sp++]=cur->va_left;
+        }else if(base>cur->va){
+            if(cur->va_right && sp<96)stack[sp++]=cur->va_right;
+        }else{
+            if(cur->bytes==bytes)return const_cast<Allocation*>(cur);
+            if(cur->va_right && sp<96)stack[sp++]=cur->va_right;
+            if(cur->va_left && sp<96)stack[sp++]=cur->va_left;
+        }
+    }
+    return nullptr;
+}
+bool HostedDispatch::va_overlaps(UINT64 base,UINT64 bytes,const void* except) const noexcept {
+    if(!va_root_ || !bytes)return false;
+    const UINT64 end=base<=UINT64_MAX-bytes?base+bytes:UINT64_MAX;
+    const Allocation* stack[96];
+    uint32_t sp=0;
+    stack[sp++]=va_root_;
+    while(sp){
+        const Allocation* n=stack[--sp];
+        if(n->va_max_end<=base)continue;
+        if(n!=except && overlap(base,bytes,n->va,n->bytes) && !lost_reservation(n->va,n->bytes))return true;
+        if(n->va_right && n->va<end && n->va_right->va_max_end>base && sp<96)stack[sp++]=n->va_right;
+        if(n->va_left && n->va_left->va_max_end>base && sp<96)stack[sp++]=n->va_left;
+    }
+    return false;
 }
 void HostedDispatch::unlink(Reservation* range) noexcept {unlink_from(reservations_,range);}
 void HostedDispatch::unlink(Sync* sync) noexcept {
@@ -270,16 +425,14 @@ bool HostedDispatch::owned(UINT64 base,UINT64 bytes,const void* except) const no
     for(auto range=reservations_;range;range=range->next)
         if(range!=except && range->base && !range->freeing && !range->lost &&
            overlap(base,bytes,range->base,range->bytes))return true;
-    for(auto record=allocations_;record;record=record->next)
-        if(record!=except && record->va && !record->freeing && !record->lost &&
-           overlap(base,bytes,record->va,record->bytes) && !lost_reservation(record->va,record->bytes))return true;
-    return false;
+    return va_overlaps(base,bytes,except);
 }
 // The bridge asks for nothing at a fixed address that a lost range covers: it does not own the range, so it
 // cannot know that the runtime is free to place anything there. Non-fixed requests are the runtime's choice
 // and are admitted (owned() ignores a lost range), which is how a lost range comes back into use.
 bool HostedDispatch::lost_range(UINT64 base,UINT64 bytes) const noexcept {
     if(lost_reservation(base,bytes))return true;
+    if(!lost_alloc_count_)return false;
     for(auto record=allocations_;record;record=record->next)
         if(record->lost && record->va && overlap(base,bytes,record->va,record->bytes))return true;
     return false;
@@ -450,6 +603,9 @@ bool HostedDispatch::worker_admits(uint32_t op) noexcept {
     switch(op){
     case BC250_HOST_CREATE_PAGING:case BC250_HOST_DESTROY_PAGING:case BC250_HOST_CHECK_STATUS:
     case BC250_HOST_REPORT_LOST:
+#ifdef BC250_HOST_RETAG_ALLOCATION
+    case BC250_HOST_RETAG_ALLOCATION:
+#endif
     case BC250_HOST_CreateAllocation2:case BC250_HOST_DestroyAllocation2:case BC250_HOST_ReserveGpuVirtualAddress:
     case BC250_HOST_MapGpuVirtualAddress:case BC250_HOST_FreeGpuVirtualAddress:case BC250_HOST_MakeResident:
     case BC250_HOST_Evict:case BC250_HOST_Lock2:case BC250_HOST_Unlock2:
@@ -631,7 +787,19 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
 }
 HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     if(op==BC250_HOST_CHECK_STATUS){
-        // The most frequent callback (every fence poll): a shared hold, no record changes.
+#ifdef BC250_HOST_STATUS_QUERY_STYPE
+        if(argument){
+            const auto& q=*static_cast<const bc250_host_status_query*>(argument);
+            if(q.sType==BC250_HOST_STATUS_QUERY_STYPE && q.size==sizeof(bc250_host_status_query) &&
+               q.flags==BC250_HOST_STATUS_FAST && q.reserved==0){
+                if(lost())return D3DDDIERR_DEVICEREMOVED;
+                if(adapter_left())return remove_device();
+                return S_OK;
+            }
+        }
+#endif
+        // Full status check (argument == nullptr or non-fast query): shared hold, sync/paging UINT64_MAX scan,
+        // and BD-179 adapter-presence check.
         bool removed=false;
         AcquireSRWLockShared(&lock_);
         // Not while the paging queue's destroy is in flight: the kernel may have unmapped its fence page.
@@ -835,7 +1003,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // What the destroy does not do: unmap a reservation's MAP_PROTECT views of this allocation. Those PTEs
         // live in a UMD reservation, which no allocation destroy frees; Vulkan requires the application to
         // unbind sparse memory before it frees the memory.
-        record->busy=record->freeing=true;held.release();
+        record->busy=record->freeing=true;va_remove(record);held.release();
         HRESULT hr=record->owner.close(native12::ReleaseForm::Handle,
                                        not_in_use?native12::Retirement::NotInUse:native12::Retirement::Unknown);
         held.acquire();record->busy=false;
@@ -847,7 +1015,8 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // before it failed, and handed it to a map on another thread while this thread was outside the lock,
         // so the bridge cannot claim it back. lost keeps it out of owned() and out of the free below for good,
         // and counts it. The device is never removed over this.
-        record->lost=true;record->freeing=false;
+        if(!record->lost){record->lost=true;++lost_alloc_count_;}
+        record->freeing=false;
         const UINT64 lost=record->bytes;held.release();
         // Caller disowned this allocation when invoking DestroyAllocation2; remove it from capture so a
         // VRAM->GTT retry does not report a disowned zero-size entry alongside the surviving fallback BO.
@@ -900,7 +1069,8 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
                 (a.MaximumAddress && (a.MaximumAddress<bytes || record->va>a.MaximumAddress-bytes)));
             malformed=!extent(record->va,bytes) || (a.BaseAddress && record->va!=a.BaseAddress) || outside ||
                owned(record->va,bytes,record) ||
-               (hr==E_PENDING && (!a.PagingFenceValue || a.PagingFenceValue==UINT64_MAX));}
+               (hr==E_PENDING && (!a.PagingFenceValue || a.PagingFenceValue==UINT64_MAX));
+            if(!malformed)va_insert(record);}
         held.release();
         if(malformed)return remove_device();
         if(hr==S_OK || hr==E_PENDING)capture_mapped(a.hAllocation,a.VirtualAddress,bytes);
@@ -948,14 +1118,13 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // failed free is that same free again. A range lost by a destroy is never freed here, because the
         // destroy takes the range with the allocation. The live record wins when both match, because after a
         // loss the live one is the extent's real owner.
-        for(auto r=allocations_;r;r=r->next)
-            if(r->va && !r->freeing && !r->lost && r->va==a.BaseAddress && r->bytes==a.Size){record=r;break;}
-        if(!record)
+        record=va_find_exact(a.BaseAddress,a.Size);
+        if(!record && lost_alloc_count_)
             for(auto r=allocations_;r;r=r->next)
                 if(r->va && !r->freeing && r->lost && r->lost_by_free &&
                    r->va==a.BaseAddress && r->bytes==a.Size){record=r;break;}
         if(!record || record->busy || record->borrowed || record->locked)return E_INVALIDARG;
-        record->busy=record->freeing=true;held.release();
+        record->busy=record->freeing=true;va_remove(record);held.release();
         HRESULT hr=KT_CALL(FreeGpuVirtualAddress,&b);
         held.acquire();record->busy=record->freeing=false;
         // A failed free loses the extent, exactly as a failed destroy does: the runtime may have freed the
@@ -965,9 +1134,12 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // not need, is this one way out: the match above accepts it for the retry of exactly its own extent,
         // which is the ICD's answer to a failed free. The retry clears the loss with the range.
         const D3DKMT_HANDLE handle=record->handle;
-        if(hr==S_OK){record->va=record->bytes=0;record->lost=record->lost_by_free=false;held.release();capture_unmapped(handle);return hr;}
+        if(hr==S_OK){
+            if(record->lost && lost_alloc_count_)--lost_alloc_count_;
+            record->va=record->bytes=0;record->lost=record->lost_by_free=false;held.release();capture_unmapped(handle);return hr;
+        }
         if(!record->lost){
-            record->lost=record->lost_by_free=true;const UINT64 lost=record->bytes;held.release();
+            record->lost=record->lost_by_free=true;++lost_alloc_count_;const UINT64 lost=record->bytes;held.release();
             capture_unmapped(handle);
             lost_ranges_.fetch_add(1,std::memory_order_relaxed);
             lost_bytes_.fetch_add(lost,std::memory_order_relaxed);
@@ -998,6 +1170,36 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         held.acquire();record->busy=false;
         if(hr==S_OK)record->locked=false;return hr;
     }
+#ifdef BC250_HOST_RETAG_ALLOCATION
+    case BC250_HOST_RETAG_ALLOCATION:{
+        const auto& a=*static_cast<const bc250_host_retag*>(argument);
+        if(a.sType!=BC250_HOST_RETAG_STYPE || a.size!=sizeof(bc250_host_retag))
+            return E_INVALIDARG;
+        if(a.action==BC250_HOST_RETAG_PROBE)return a.handle==0?S_OK:E_INVALIDARG;
+        if(!a.handle || (a.action!=BC250_HOST_RETAG_RELEASE && a.action!=BC250_HOST_RETAG_ACQUIRE))
+            return E_INVALIDARG;
+        UINT64 va=0,bytes=0;
+        {
+            Held held(lock_);
+            auto record=find(a.handle);
+            if(!record || record->busy || record->freeing || record->lost)return E_INVALIDARG;
+            if(a.action==BC250_HOST_RETAG_RELEASE){
+                record->owner_tag=0;
+            }else{
+                record->owner_tag=(tag_target_==this && tag_value_!=0)?tag_value_:0u;
+                va=record->va;bytes=record->bytes;
+            }
+        }
+        if(a.action==BC250_HOST_RETAG_RELEASE){
+            capture_destroyed(a.handle);
+        }else{
+            capture_destroyed(a.handle);
+            capture_created(a.handle);
+            if(va && bytes)capture_mapped(a.handle,va,bytes);
+        }
+        return S_OK;
+    }
+#endif
     case BC250_HOST_CreateSynchronizationObject2:{
         auto& a=*static_cast<D3DKMT_CREATESYNCHRONIZATIONOBJECT2*>(argument);
         if(a.Info.Flags.Shared || a.Info.Flags.NtSecuritySharing)return E_NOTIMPL;

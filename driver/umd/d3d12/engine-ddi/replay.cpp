@@ -555,6 +555,7 @@ bool adopt(ReplayRing* r) noexcept {
 } // namespace
 
 void replay_wake(ReplayRing* r) noexcept {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     if (!r->sleeping.exchange(0, std::memory_order_seq_cst)) return;
     WakeByAddressSingle(&r->sleeping);
     r->wakes.fetch_add(1, std::memory_order_relaxed);

@@ -386,6 +386,28 @@ auto ia_set_index_buffer_op() noexcept {
 auto ia_set_vertex_buffers_op(UINT start, UINT count) noexcept {
     return [=](List* e, const D3D12_VERTEX_BUFFER_VIEW* v) { e->IASetVertexBuffers(start, count, v); };
 }
+auto dispatch_op(UINT x, UINT y, UINT z) noexcept {
+    return [=](List* e) { e->Dispatch(x, y, z); };
+}
+auto set_compute_root_table_op(UINT index, D3D12DDI_GPU_DESCRIPTOR_HANDLE base) noexcept {
+    const D3D12_GPU_DESCRIPTOR_HANDLE handle{base.ptr};
+    return [=](List* e) { e->SetComputeRootDescriptorTable(index, handle); };
+}
+auto set_compute_root_constant_op(UINT index, UINT data, UINT offset) noexcept {
+    return [=](List* e) { e->SetComputeRoot32BitConstant(index, data, offset); };
+}
+auto set_compute_root_constants_op(UINT index, UINT count, UINT offset) noexcept {
+    return [=](List* e, const UINT* d) { e->SetComputeRoot32BitConstants(index, count, d, offset); };
+}
+auto set_compute_root_cbv_op(UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) noexcept {
+    return [=](List* e) { e->SetComputeRootConstantBufferView(index, va); };
+}
+auto set_compute_root_srv_op(UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) noexcept {
+    return [=](List* e) { e->SetComputeRootShaderResourceView(index, va); };
+}
+auto set_compute_root_uav_op(UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) noexcept {
+    return [=](List* e) { e->SetComputeRootUnorderedAccessView(index, va); };
+}
 // The arguments the slots refuse (reported as E_INVALIDARG); the direct entry leaves them to the slot.
 bool viewport_count_ok(UINT count, const void* data) noexcept {
     return count <= D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE && (!count || data);
@@ -523,149 +545,272 @@ void APIENTRY om_set_render_targets(D3D12DDI_HCOMMANDLIST hlist, UINT count, con
 }
 
 // ---- Direct entries (engine-ddi.h, "Entry path") ----------------------------------------------------------------------
-// Each is the graphics table's entry for its slot once installed (install_direct_list): it counts and times the call
+// Each is the table's typed entry for its slot once installed (install_direct_list): it counts and times the call
 // when the statistics are on (entry.h), and in an arm with the direct entry (the default) writes the slot's ring entry
-// itself
-// (record_direct); otherwise, or when record_direct declines, it calls the slot as the table held it before (the
-// shell's entry, or in the harness the slot itself), which then validates, reports and records as without it.
-D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_direct_fallback{};  // written once by install_direct_list, before any call
-SRWLOCK g_direct_lock = SRWLOCK_INIT;
-bool g_direct_filled = false;                               // under g_direct_lock
+// itself (record_direct); otherwise, or when record_direct declines, it calls the typed fallback slot as the table
+// held it before (the shell's entry, or in the harness the slot itself), which then validates, reports and records as
+// without it. Parameterised per <Table, TableIndex> so each DDI layout (0092..0114) and table index (graphics 0,
+// compute 1) keeps its own typed fallback without casting or reinterpreting API handles.
+template <class Fn> struct DirectFirstArg;
+template <class R, class H, class... A> struct DirectFirstArg<R(APIENTRY*)(H, A...)> {
+    using type = H;
+};
 
-void APIENTRY direct_draw_instanced(D3D12DDI_HCOMMANDLIST hlist, UINT vertices, UINT instances, UINT first_vertex,
-                                    UINT first_instance) {
-    EntryTimer timer(EntryClass::DrawInstanced);
-    if (entry_direct_arm() &&
-        record_direct(timer, hlist, draw_instanced_op(vertices, instances, first_vertex, first_instance)))
-        return;
-    g_direct_fallback.pfnDrawInstanced(hlist, vertices, instances, first_vertex, first_instance);
+inline D3D12DDI_HCOMMANDLIST to_driver_list(D3D12DDI_HCOMMANDLIST h) noexcept { return h; }
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+inline D3D12DDI_HCOMMANDLIST to_driver_list(D3D12DDI_API_HCOMMANDLIST h) noexcept {
+    return h.pDrvPrivate ? GetDriverCommandListHandle(h) : D3D12DDI_HCOMMANDLIST{};
 }
+#endif
 
-void APIENTRY direct_draw_indexed_instanced(D3D12DDI_HCOMMANDLIST hlist, UINT indices, UINT instances,
-                                            UINT first_index, INT base_vertex, UINT first_instance) {
-    EntryTimer timer(EntryClass::DrawIndexedInstanced);
-    if (entry_direct_arm() &&
-        record_direct(timer, hlist,
-                      draw_indexed_instanced_op(indices, instances, first_index, base_vertex, first_instance)))
-        return;
-    g_direct_fallback.pfnDrawIndexedInstanced(hlist, indices, instances, first_index, base_vertex, first_instance);
-}
+// Graphics-only direct slots (installed on kGraphicsListTable = 0 only), X(member, function).
+#define ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(X)                                                                            \
+    X(pfnDrawInstanced, draw_instanced)                                                                                \
+    X(pfnDrawIndexedInstanced, draw_indexed_instanced)                                                                 \
+    X(pfnIaSetTopology, ia_set_topology)                                                                               \
+    X(pfnRsSetViewports, rs_set_viewports)                                                                             \
+    X(pfnRsSetScissorRects, rs_set_scissor_rects)                                                                      \
+    X(pfnOmSetBlendFactor, om_set_blend_factor)                                                                        \
+    X(pfnOmSetStencilRef, om_set_stencil_ref)                                                                          \
+    X(pfnSetGraphicsRootDescriptorTable, set_graphics_root_table)                                                      \
+    X(pfnSetGraphicsRoot32BitConstant, set_graphics_root_constant)                                                     \
+    X(pfnSetGraphicsRoot32BitConstants, set_graphics_root_constants)                                                   \
+    X(pfnSetGraphicsRootConstantBufferView, set_graphics_root_cbv)                                                     \
+    X(pfnSetGraphicsRootShaderResourceView, set_graphics_root_srv)                                                     \
+    X(pfnSetGraphicsRootUnorderedAccessView, set_graphics_root_uav)                                                    \
+    X(pfnIASetIndexBuffer, ia_set_index_buffer)                                                                        \
+    X(pfnIASetVertexBuffers, ia_set_vertex_buffers)
 
-void APIENTRY direct_ia_set_topology(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_PRIMITIVE_TOPOLOGY topology) {
-    EntryTimer timer(EntryClass::IaSetTopology);
-    if (entry_direct_arm() && record_direct(timer, hlist, ia_set_topology_op(topology))) return;
-    g_direct_fallback.pfnIaSetTopology(hlist, topology);
-}
+// Compute direct slots (installed on both kGraphicsListTable = 0 and kComputeListTable = 1), X(member, function).
+#define ENGINE_DDI_DIRECT_COMPUTE_SLOTS(X)                                                                             \
+    X(pfnDispatch, dispatch)                                                                                           \
+    X(pfnSetComputeRootDescriptorTable, set_compute_root_table)                                                        \
+    X(pfnSetComputeRoot32BitConstant, set_compute_root_constant)                                                       \
+    X(pfnSetComputeRoot32BitConstants, set_compute_root_constants)                                                     \
+    X(pfnSetComputeRootConstantBufferView, set_compute_root_cbv)                                                       \
+    X(pfnSetComputeRootShaderResourceView, set_compute_root_srv)                                                       \
+    X(pfnSetComputeRootUnorderedAccessView, set_compute_root_uav)
 
-void APIENTRY direct_rs_set_viewports(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3D12DDI_VIEWPORT* viewports) {
-    EntryTimer timer(EntryClass::RsSetViewports);
-    if (entry_direct_arm() && viewport_count_ok(count, viewports) &&
-        record_direct(timer, hlist, rs_set_viewports_op(count),
-                      in(reinterpret_cast<const D3D12_VIEWPORT*>(viewports), count)))
-        return;
-    g_direct_fallback.pfnRsSetViewports(hlist, count, viewports);
-}
+template <class Table, uint32_t TableIndex> struct DirectTable {
+    using Handle = typename DirectFirstArg<decltype(Table{}.pfnDispatch)>::type;
+    inline static Table fallback{};             // written once by install(), before any call
+    inline static SRWLOCK lock = SRWLOCK_INIT;
+    inline static bool filled = false;          // under lock
 
-void APIENTRY direct_rs_set_scissor_rects(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3D12DDI_RECT* rects) {
-    EntryTimer timer(EntryClass::RsSetScissorRects);
-    if (entry_direct_arm() && viewport_count_ok(count, rects) &&
-        record_direct(timer, hlist, rs_set_scissor_rects_op(count), in(rects, count)))
-        return;
-    g_direct_fallback.pfnRsSetScissorRects(hlist, count, rects);
-}
+    static void APIENTRY draw_instanced(Handle hlist, UINT vertices, UINT instances, UINT first_vertex,
+                                        UINT first_instance) {
+        EntryTimer timer(EntryClass::DrawInstanced);
+        if (entry_direct_arm() &&
+            record_direct(timer, to_driver_list(hlist),
+                          draw_instanced_op(vertices, instances, first_vertex, first_instance)))
+            return;
+        fallback.pfnDrawInstanced(hlist, vertices, instances, first_vertex, first_instance);
+    }
 
-void APIENTRY direct_om_set_blend_factor(D3D12DDI_HCOMMANDLIST hlist, const FLOAT factor[4]) {
-    EntryTimer timer(EntryClass::OmSetBlendFactor);
-    if (entry_direct_arm() && record_direct(timer, hlist, om_set_blend_factor_op(), in(factor, factor ? 4 : 0)))
-        return;
-    g_direct_fallback.pfnOmSetBlendFactor(hlist, factor);
-}
+    static void APIENTRY draw_indexed_instanced(Handle hlist, UINT indices, UINT instances, UINT first_index,
+                                                INT base_vertex, UINT first_instance) {
+        EntryTimer timer(EntryClass::DrawIndexedInstanced);
+        if (entry_direct_arm() &&
+            record_direct(timer, to_driver_list(hlist),
+                          draw_indexed_instanced_op(indices, instances, first_index, base_vertex, first_instance)))
+            return;
+        fallback.pfnDrawIndexedInstanced(hlist, indices, instances, first_index, base_vertex, first_instance);
+    }
 
-void APIENTRY direct_om_set_stencil_ref(D3D12DDI_HCOMMANDLIST hlist, UINT ref) {
-    EntryTimer timer(EntryClass::OmSetStencilRef);
-    if (entry_direct_arm() && record_direct(timer, hlist, om_set_stencil_ref_op(ref))) return;
-    g_direct_fallback.pfnOmSetStencilRef(hlist, ref);
-}
+    static void APIENTRY ia_set_topology(Handle hlist, D3D12DDI_PRIMITIVE_TOPOLOGY topology) {
+        EntryTimer timer(EntryClass::IaSetTopology);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), ia_set_topology_op(topology))) return;
+        fallback.pfnIaSetTopology(hlist, topology);
+    }
 
-void APIENTRY direct_set_graphics_root_table(D3D12DDI_HCOMMANDLIST hlist, UINT index,
-                                             D3D12DDI_GPU_DESCRIPTOR_HANDLE base) {
-    EntryTimer timer(EntryClass::SetGraphicsRootDescriptorTable);
-    if (entry_direct_arm() && record_direct(timer, hlist, set_graphics_root_table_op(index, base))) return;
-    g_direct_fallback.pfnSetGraphicsRootDescriptorTable(hlist, index, base);
-}
+    static void APIENTRY rs_set_viewports(Handle hlist, UINT count, const D3D12DDI_VIEWPORT* viewports) {
+        EntryTimer timer(EntryClass::RsSetViewports);
+        if (entry_direct_arm() && viewport_count_ok(count, viewports) &&
+            record_direct(timer, to_driver_list(hlist), rs_set_viewports_op(count),
+                          in(reinterpret_cast<const D3D12_VIEWPORT*>(viewports), count)))
+            return;
+        fallback.pfnRsSetViewports(hlist, count, viewports);
+    }
 
-void APIENTRY direct_set_graphics_root_constant(D3D12DDI_HCOMMANDLIST hlist, UINT index, UINT data, UINT offset) {
-    EntryTimer timer(EntryClass::SetGraphicsRoot32BitConstant);
-    if (entry_direct_arm() && record_direct(timer, hlist, set_graphics_root_constant_op(index, data, offset))) return;
-    g_direct_fallback.pfnSetGraphicsRoot32BitConstant(hlist, index, data, offset);
-}
+    static void APIENTRY rs_set_scissor_rects(Handle hlist, UINT count, const D3D12DDI_RECT* rects) {
+        EntryTimer timer(EntryClass::RsSetScissorRects);
+        if (entry_direct_arm() && viewport_count_ok(count, rects) &&
+            record_direct(timer, to_driver_list(hlist), rs_set_scissor_rects_op(count), in(rects, count)))
+            return;
+        fallback.pfnRsSetScissorRects(hlist, count, rects);
+    }
 
-void APIENTRY direct_set_graphics_root_constants(D3D12DDI_HCOMMANDLIST hlist, UINT index, UINT count,
-                                                 const void* data, UINT offset) {
-    EntryTimer timer(EntryClass::SetGraphicsRoot32BitConstants);
-    if (entry_direct_arm() && (!count || data) &&
-        record_direct(timer, hlist, set_graphics_root_constants_op(index, count, offset),
-                      in(static_cast<const UINT*>(data), count)))
-        return;
-    g_direct_fallback.pfnSetGraphicsRoot32BitConstants(hlist, index, count, data, offset);
-}
+    static void APIENTRY om_set_blend_factor(Handle hlist, const FLOAT factor[4]) {
+        EntryTimer timer(EntryClass::OmSetBlendFactor);
+        if (entry_direct_arm() &&
+            record_direct(timer, to_driver_list(hlist), om_set_blend_factor_op(), in(factor, factor ? 4 : 0)))
+            return;
+        fallback.pfnOmSetBlendFactor(hlist, factor);
+    }
 
-void APIENTRY direct_set_graphics_root_cbv(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
-    EntryTimer timer(EntryClass::SetGraphicsRootConstantBufferView);
-    if (entry_direct_arm() && record_direct(timer, hlist, set_graphics_root_cbv_op(index, va))) return;
-    g_direct_fallback.pfnSetGraphicsRootConstantBufferView(hlist, index, va);
-}
+    static void APIENTRY om_set_stencil_ref(Handle hlist, UINT ref) {
+        EntryTimer timer(EntryClass::OmSetStencilRef);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), om_set_stencil_ref_op(ref))) return;
+        fallback.pfnOmSetStencilRef(hlist, ref);
+    }
 
-void APIENTRY direct_set_graphics_root_srv(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
-    EntryTimer timer(EntryClass::SetGraphicsRootShaderResourceView);
-    if (entry_direct_arm() && record_direct(timer, hlist, set_graphics_root_srv_op(index, va))) return;
-    g_direct_fallback.pfnSetGraphicsRootShaderResourceView(hlist, index, va);
-}
+    static void APIENTRY set_graphics_root_table(Handle hlist, UINT index, D3D12DDI_GPU_DESCRIPTOR_HANDLE base) {
+        EntryTimer timer(EntryClass::SetGraphicsRootDescriptorTable);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_graphics_root_table_op(index, base)))
+            return;
+        fallback.pfnSetGraphicsRootDescriptorTable(hlist, index, base);
+    }
 
-void APIENTRY direct_set_graphics_root_uav(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
-    EntryTimer timer(EntryClass::SetGraphicsRootUnorderedAccessView);
-    if (entry_direct_arm() && record_direct(timer, hlist, set_graphics_root_uav_op(index, va))) return;
-    g_direct_fallback.pfnSetGraphicsRootUnorderedAccessView(hlist, index, va);
-}
+    static void APIENTRY set_graphics_root_constant(Handle hlist, UINT index, UINT data, UINT offset) {
+        EntryTimer timer(EntryClass::SetGraphicsRoot32BitConstant);
+        if (entry_direct_arm() &&
+            record_direct(timer, to_driver_list(hlist), set_graphics_root_constant_op(index, data, offset)))
+            return;
+        fallback.pfnSetGraphicsRoot32BitConstant(hlist, index, data, offset);
+    }
 
-void APIENTRY direct_ia_set_index_buffer(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDI_INDEX_BUFFER_VIEW* view) {
-    EntryTimer timer(EntryClass::IASetIndexBuffer);
-    if (entry_direct_arm() &&
-        record_direct(timer, hlist, ia_set_index_buffer_op(),
-                      in(reinterpret_cast<const D3D12_INDEX_BUFFER_VIEW*>(view), view ? 1 : 0)))
-        return;
-    // C6387: a null view unbinds the index buffer; the slot takes it as the runtime passed it.
+    static void APIENTRY set_graphics_root_constants(Handle hlist, UINT index, UINT count, const void* data,
+                                                     UINT offset) {
+        EntryTimer timer(EntryClass::SetGraphicsRoot32BitConstants);
+        if (entry_direct_arm() && (!count || data) &&
+            record_direct(timer, to_driver_list(hlist), set_graphics_root_constants_op(index, count, offset),
+                          in(static_cast<const UINT*>(data), count)))
+            return;
+        fallback.pfnSetGraphicsRoot32BitConstants(hlist, index, count, data, offset);
+    }
+
+    static void APIENTRY set_graphics_root_cbv(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        EntryTimer timer(EntryClass::SetGraphicsRootConstantBufferView);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_graphics_root_cbv_op(index, va)))
+            return;
+        fallback.pfnSetGraphicsRootConstantBufferView(hlist, index, va);
+    }
+
+    static void APIENTRY set_graphics_root_srv(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        EntryTimer timer(EntryClass::SetGraphicsRootShaderResourceView);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_graphics_root_srv_op(index, va)))
+            return;
+        fallback.pfnSetGraphicsRootShaderResourceView(hlist, index, va);
+    }
+
+    static void APIENTRY set_graphics_root_uav(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        EntryTimer timer(EntryClass::SetGraphicsRootUnorderedAccessView);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_graphics_root_uav_op(index, va)))
+            return;
+        fallback.pfnSetGraphicsRootUnorderedAccessView(hlist, index, va);
+    }
+
+    static void APIENTRY ia_set_index_buffer(Handle hlist, const D3D12DDI_INDEX_BUFFER_VIEW* view) {
+        EntryTimer timer(EntryClass::IASetIndexBuffer);
+        if (entry_direct_arm() &&
+            record_direct(timer, to_driver_list(hlist), ia_set_index_buffer_op(),
+                          in(reinterpret_cast<const D3D12_INDEX_BUFFER_VIEW*>(view), view ? 1 : 0)))
+            return;
+        // C6387: a null view unbinds the index buffer; the slot takes it as the runtime passed it.
 #pragma warning(suppress : 6387)
-    g_direct_fallback.pfnIASetIndexBuffer(hlist, view);
-}
+        fallback.pfnIASetIndexBuffer(hlist, view);
+    }
 
-void APIENTRY direct_ia_set_vertex_buffers(D3D12DDI_HCOMMANDLIST hlist, UINT start, UINT count,
-                                           const D3D12DDI_VERTEX_BUFFER_VIEW* views) {
-    EntryTimer timer(EntryClass::IASetVertexBuffers);
-    if (entry_direct_arm() && vertex_slots_ok(start, count) &&
-        record_direct(timer, hlist, ia_set_vertex_buffers_op(start, count),
-                      in(reinterpret_cast<const D3D12_VERTEX_BUFFER_VIEW*>(views), views ? count : 0)))
-        return;
-    g_direct_fallback.pfnIASetVertexBuffers(hlist, start, count, views);
-}
+    static void APIENTRY ia_set_vertex_buffers(Handle hlist, UINT start, UINT count,
+                                               const D3D12DDI_VERTEX_BUFFER_VIEW* views) {
+        EntryTimer timer(EntryClass::IASetVertexBuffers);
+        if (entry_direct_arm() && vertex_slots_ok(start, count) &&
+            record_direct(timer, to_driver_list(hlist), ia_set_vertex_buffers_op(start, count),
+                          in(reinterpret_cast<const D3D12_VERTEX_BUFFER_VIEW*>(views), views ? count : 0)))
+            return;
+        fallback.pfnIASetVertexBuffers(hlist, start, count, views);
+    }
 
-// The direct entries over table's slots, X(member, function).
-#define ENGINE_DDI_DIRECT_SLOTS(X)                                                                                     \
-    X(pfnDrawInstanced, direct_draw_instanced)                                                                         \
-    X(pfnDrawIndexedInstanced, direct_draw_indexed_instanced)                                                          \
-    X(pfnIaSetTopology, direct_ia_set_topology)                                                                        \
-    X(pfnRsSetViewports, direct_rs_set_viewports)                                                                      \
-    X(pfnRsSetScissorRects, direct_rs_set_scissor_rects)                                                               \
-    X(pfnOmSetBlendFactor, direct_om_set_blend_factor)                                                                 \
-    X(pfnOmSetStencilRef, direct_om_set_stencil_ref)                                                                   \
-    X(pfnSetGraphicsRootDescriptorTable, direct_set_graphics_root_table)                                               \
-    X(pfnSetGraphicsRoot32BitConstant, direct_set_graphics_root_constant)                                              \
-    X(pfnSetGraphicsRoot32BitConstants, direct_set_graphics_root_constants)                                            \
-    X(pfnSetGraphicsRootConstantBufferView, direct_set_graphics_root_cbv)                                              \
-    X(pfnSetGraphicsRootShaderResourceView, direct_set_graphics_root_srv)                                              \
-    X(pfnSetGraphicsRootUnorderedAccessView, direct_set_graphics_root_uav)                                             \
-    X(pfnIASetIndexBuffer, direct_ia_set_index_buffer)                                                                 \
-    X(pfnIASetVertexBuffers, direct_ia_set_vertex_buffers)
+    static void APIENTRY dispatch(Handle hlist, UINT x, UINT y, UINT z) {
+        EntryTimer timer(EntryClass::Dispatch);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), dispatch_op(x, y, z))) return;
+        fallback.pfnDispatch(hlist, x, y, z);
+    }
+
+    static void APIENTRY set_compute_root_table(Handle hlist, UINT index, D3D12DDI_GPU_DESCRIPTOR_HANDLE base) {
+        EntryTimer timer(EntryClass::SetComputeRootDescriptorTable);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_compute_root_table_op(index, base)))
+            return;
+        fallback.pfnSetComputeRootDescriptorTable(hlist, index, base);
+    }
+
+    static void APIENTRY set_compute_root_constant(Handle hlist, UINT index, UINT data, UINT offset) {
+        EntryTimer timer(EntryClass::SetComputeRoot32BitConstant);
+        if (entry_direct_arm() &&
+            record_direct(timer, to_driver_list(hlist), set_compute_root_constant_op(index, data, offset)))
+            return;
+        fallback.pfnSetComputeRoot32BitConstant(hlist, index, data, offset);
+    }
+
+    static void APIENTRY set_compute_root_constants(Handle hlist, UINT index, UINT count, const void* data,
+                                                    UINT offset) {
+        EntryTimer timer(EntryClass::SetComputeRoot32BitConstants);
+        if (entry_direct_arm() && (!count || data) &&
+            record_direct(timer, to_driver_list(hlist), set_compute_root_constants_op(index, count, offset),
+                          in(static_cast<const UINT*>(data), count)))
+            return;
+        fallback.pfnSetComputeRoot32BitConstants(hlist, index, count, data, offset);
+    }
+
+    static void APIENTRY set_compute_root_cbv(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        EntryTimer timer(EntryClass::SetComputeRootConstantBufferView);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_compute_root_cbv_op(index, va)))
+            return;
+        fallback.pfnSetComputeRootConstantBufferView(hlist, index, va);
+    }
+
+    static void APIENTRY set_compute_root_srv(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        EntryTimer timer(EntryClass::SetComputeRootShaderResourceView);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_compute_root_srv_op(index, va)))
+            return;
+        fallback.pfnSetComputeRootShaderResourceView(hlist, index, va);
+    }
+
+    static void APIENTRY set_compute_root_uav(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        EntryTimer timer(EntryClass::SetComputeRootUnorderedAccessView);
+        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_compute_root_uav_op(index, va)))
+            return;
+        fallback.pfnSetComputeRootUnorderedAccessView(hlist, index, va);
+    }
+
+    static bool install(Table* t) noexcept {
+        if (!t) return false;
+        entry_knobs();                          // the arm before the first call: direct unless BC250_ENTRY_PATH
+        bool ok = true;
+        AcquireSRWLockExclusive(&lock);
+#define ENGINE_DDI_DIRECT_CHECK(member, function)                                                                      \
+    if (!t->member || t->member == &DirectTable::function || (filled && fallback.member != t->member)) ok = false;
+        if constexpr (TableIndex == kGraphicsListTable) {
+            ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(ENGINE_DDI_DIRECT_CHECK)
+        }
+        ENGINE_DDI_DIRECT_COMPUTE_SLOTS(ENGINE_DDI_DIRECT_CHECK)
+#undef ENGINE_DDI_DIRECT_CHECK
+        if (ok && !filled) {
+#define ENGINE_DDI_DIRECT_KEEP(member, function) fallback.member = t->member;
+            if constexpr (TableIndex == kGraphicsListTable) {
+                ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(ENGINE_DDI_DIRECT_KEEP)
+            }
+            ENGINE_DDI_DIRECT_COMPUTE_SLOTS(ENGINE_DDI_DIRECT_KEEP)
+#undef ENGINE_DDI_DIRECT_KEEP
+            filled = true;
+        }
+        ReleaseSRWLockExclusive(&lock);
+        if (!ok) {
+            log_line("entry path: a command-list table %u with other slots than the first one's keeps them (no direct entries)",
+                     TableIndex);
+            return false;
+        }
+#define ENGINE_DDI_DIRECT_SET(member, function) t->member = &DirectTable::function;
+        if constexpr (TableIndex == kGraphicsListTable) {
+            ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(ENGINE_DDI_DIRECT_SET)
+        }
+        ENGINE_DDI_DIRECT_COMPUTE_SLOTS(ENGINE_DDI_DIRECT_SET)
+#undef ENGINE_DDI_DIRECT_SET
+        return true;
+    }
+};
+#undef ENGINE_DDI_DIRECT_GRAPHICS_SLOTS
+#undef ENGINE_DDI_DIRECT_COMPUTE_SLOTS
 } // namespace
 
 void fill_core_graphics(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {
@@ -706,33 +851,10 @@ void fill_list_graphics(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_i
 }
 
 namespace {
-// The direct slots have the same types in the 0092 and the 0094 layout; L68, where the two differ, is not one of
-// them. A second layout's table holds other wrappers than the first one's and keeps them (no direct entries).
 template <class Table> bool install_direct(Table* t, uint32_t table_index) noexcept {
-    if (!t || table_index != kGraphicsListTable) return false;
-    entry_knobs();                              // the arm before the first call: direct unless BC250_ENTRY_PATH
-    bool ok = true;
-    AcquireSRWLockExclusive(&g_direct_lock);
-    // The first table names the fallback; a later one (another device) must hold the same slots, or keeps its own.
-#define ENGINE_DDI_DIRECT_CHECK(member, function)                                                                      \
-    if (!t->member || t->member == function || (g_direct_filled && g_direct_fallback.member != t->member)) ok = false;
-    ENGINE_DDI_DIRECT_SLOTS(ENGINE_DDI_DIRECT_CHECK)
-#undef ENGINE_DDI_DIRECT_CHECK
-    if (ok && !g_direct_filled) {
-#define ENGINE_DDI_DIRECT_KEEP(member, function) g_direct_fallback.member = t->member;
-        ENGINE_DDI_DIRECT_SLOTS(ENGINE_DDI_DIRECT_KEEP)
-#undef ENGINE_DDI_DIRECT_KEEP
-        g_direct_filled = true;
-    }
-    ReleaseSRWLockExclusive(&g_direct_lock);
-    if (!ok) {
-        log_line("entry path: a graphics table with other slots than the first one's keeps them (no direct entries)");
-        return false;
-    }
-#define ENGINE_DDI_DIRECT_SET(member, function) t->member = function;
-    ENGINE_DDI_DIRECT_SLOTS(ENGINE_DDI_DIRECT_SET)
-#undef ENGINE_DDI_DIRECT_SET
-    return true;
+    if (table_index == kGraphicsListTable) return DirectTable<Table, kGraphicsListTable>::install(t);
+    if (table_index == kComputeListTable) return DirectTable<Table, kComputeListTable>::install(t);
+    return false;
 }
 } // namespace
 
@@ -742,6 +864,20 @@ bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* t, uint32_t table_index) noexcept {
     return install_direct(t, table_index);
 }
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* t, uint32_t table_index) noexcept {
+    return install_direct(t, table_index);
+}
+bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* t, uint32_t table_index) noexcept {
+    return install_direct(t, table_index);
+}
+bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* t, uint32_t table_index) noexcept {
+    return install_direct(t, table_index);
+}
+bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* t, uint32_t table_index) noexcept {
+    return install_direct(t, table_index);
+}
+#endif
 
 void set_direct_entry(DeviceContext* context, bool on) noexcept {
     if (context) context->direct.store(on, std::memory_order_release);

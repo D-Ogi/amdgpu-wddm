@@ -571,13 +571,13 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
             if(engine_ddi::entry_stats_on()) {
                 if(number)time_list<2*Layout::version+1>(wrapped);else time_list<2*Layout::version>(wrapped);
             }
-            // Older direct entries carry driver handles. Newer layouts keep their typed wrappers until a
-            // matching direct-entry implementation has been measured; never reinterpret an API handle.
-            if constexpr(std::is_same_v<L,List> || std::is_same_v<L,List94>) {
-                if(number==engine_ddi::kGraphicsListTable && !ddi_experiment_off("direct-entry") && !ddi_experiment_off("recording-bind") &&
-                   !ddi_experiment_off("deferred-replay") && ddi_trace_mode()!=1)
-                    (void)engine_ddi::install_direct_list(&wrapped,engine_ddi::kGraphicsListTable);
-            }
+            // Typed direct entries for every supported command-list layout (0092..0114) on both graphics (0: all 22
+            // graphics+compute hot slots) and compute (1: 7 compute hot slots). 0114 translates D3D12DDI_API_HCOMMANDLIST
+            // through the WDK GetDriverCommandListHandle helper (never reinterpreting a handle).
+            if((number==engine_ddi::kGraphicsListTable || number==engine_ddi::kComputeListTable) &&
+               !ddi_experiment_off("direct-entry") && !ddi_experiment_off("recording-bind") &&
+               !ddi_experiment_off("deferred-replay") && ddi_trace_mode()!=1)
+                (void)engine_ddi::install_direct_list(&wrapped,number);
             HRESULT result=S_OK;
             AcquireSRWLockExclusive(&adapter.tables_lock);
             auto& prior=adapter.list_tables[number];

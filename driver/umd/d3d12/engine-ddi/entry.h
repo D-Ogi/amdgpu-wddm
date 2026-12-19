@@ -16,17 +16,18 @@
 
 namespace engine_ddi {
 
-// The timed entries: first the direct entry's slots (graphics table), then the slots the shell times around its own
-// entry (native-tables.cpp). The names are the DDI table members without "pfn".
+// The timed entries: first the direct entry's slots (graphics + compute), then the slots the shell times around its
+// own entry (native-tables.cpp). The names are the DDI table members without "pfn".
 #define ENGINE_DDI_ENTRY_DIRECT_CLASSES(X)                                                                             \
     X(DrawInstanced) X(DrawIndexedInstanced) X(IaSetTopology) X(RsSetViewports) X(RsSetScissorRects)                   \
     X(OmSetBlendFactor) X(OmSetStencilRef) X(SetGraphicsRootDescriptorTable) X(SetGraphicsRoot32BitConstant)          \
     X(SetGraphicsRoot32BitConstants) X(SetGraphicsRootConstantBufferView) X(SetGraphicsRootShaderResourceView)        \
-    X(SetGraphicsRootUnorderedAccessView) X(IASetIndexBuffer) X(IASetVertexBuffers)
+    X(SetGraphicsRootUnorderedAccessView) X(IASetIndexBuffer) X(IASetVertexBuffers)                                    \
+    X(Dispatch) X(SetComputeRootDescriptorTable) X(SetComputeRoot32BitConstant) X(SetComputeRoot32BitConstants)       \
+    X(SetComputeRootConstantBufferView) X(SetComputeRootShaderResourceView) X(SetComputeRootUnorderedAccessView)
 #define ENGINE_DDI_ENTRY_TIMED_LIST_CLASSES(X)                                                                         \
     X(ResourceBarrier) X(OMSetRenderTargets) X(SetPipelineState) X(SetDescriptorHeaps) X(SetGraphicsRootSignature)    \
-    X(SetComputeRootSignature) X(SetComputeRootDescriptorTable) X(SetComputeRootConstantBufferView)                    \
-    X(SetComputeRoot32BitConstants) X(Dispatch) X(CopyBufferRegion) X(CopyTextureRegion) X(ClearRenderTargetView)     \
+    X(SetComputeRootSignature) X(CopyBufferRegion) X(CopyTextureRegion) X(ClearRenderTargetView)                       \
     X(ClearDepthStencilView) X(BeginQuery) X(EndQuery) X(ResolveQueryData) X(SetPredication) X(SOSetTargets)           \
     X(CloseCommandList) X(ResetCommandList)
 #define ENGINE_DDI_ENTRY_TIMED_CORE_CLASSES(X)                                                                         \
@@ -44,7 +45,7 @@ enum class EntryClass : uint32_t {
     Count
 };
 inline constexpr uint32_t kEntryClasses = static_cast<uint32_t>(EntryClass::Count);
-inline constexpr uint32_t kEntryDirectClasses = static_cast<uint32_t>(EntryClass::IASetVertexBuffers) + 1;
+inline constexpr uint32_t kEntryDirectClasses = static_cast<uint32_t>(EntryClass::SetComputeRootUnorderedAccessView) + 1;
 
 // Why a direct entry took the slot instead (the arm wanted the direct entry).
 enum class DirectMiss : uint32_t {

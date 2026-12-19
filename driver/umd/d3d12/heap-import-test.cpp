@@ -2666,6 +2666,78 @@ int main(){
    xres.Format=DXGI_FORMAT_R32_FLOAT;
    events.clear();assert(xa.allocate(&xr,&xm)==S_OK && events=="AMZIE");
    events.clear();assert(xa.free(&xm)==S_OK && events=="VUD");
+   // Wave 4A: hash-indexed records_ (>1024 allocations -> guaranteed collisions across 1024 handle/cookie buckets)
+   // and authority_active_ O(1) owner-scope fast path.
+   {
+    constexpr uint32_t kCount = 1100;
+    std::vector<engine_ddi::ImportedMemory> bulk(kCount);
+    D3D12DDIARG_CREATEHEAP_0001 bh{};
+    bh.ByteSize=65536;bh.Alignment=65536;
+    bh.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    bh.MemoryPool=D3D12DDI_MEMORY_POOL_L1;
+    bh.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
+    engine_ddi::MemoryRequest br{};br.size=sizeof(br);br.rt_owner={handle<void*>(2)};
+    br.heap=&bh;br.byte_size=65536;br.alignment=65536;
+    expected_type=0;
+    for(uint32_t idx=0;idx<kCount;++idx){
+     events.clear();
+     assert(xa.allocate(&br,&bulk[idx])==S_OK && bulk[idx].allocation!=0 && bulk[idx].cookie!=0);
+     assert(xa.owns_allocation(bulk[idx].allocation));
+    }
+    // Borrow/return and interleaved free across colliding buckets (even indices first, then odd).
+    for(uint32_t idx=0;idx<kCount;idx+=17){
+     assert(xa.borrow_backing(bulk[idx].allocation));
+     assert(xa.free(&bulk[idx])==E_PENDING);
+     xa.return_backing(bulk[idx].allocation);
+    }
+    for(uint32_t idx=0;idx<kCount;idx+=2){
+     assert(xa.owns_allocation(bulk[idx].allocation));
+     assert(xa.free(&bulk[idx])==S_OK);
+     assert(!xa.owns_allocation(bulk[idx].allocation));
+    }
+    for(uint32_t idx=1;idx<kCount;idx+=2){
+     assert(xa.owns_allocation(bulk[idx].allocation));
+     assert(xa.free(&bulk[idx])==S_OK);
+     assert(!xa.owns_allocation(bulk[idx].allocation));
+    }
+    // Untouched owner-scope fast path (authority_active_ == 0 on plain buffer) and real surface authority
+    // 0 -> 1 -> 0 transitions (non-freeing OwnerScope walk + authorized OwnerScope ReleaseForm::Owner "VUR").
+    {OwnerScope empty_scope(&xa,0);}
+    assert(xa.allocate(&br,&bulk[0])==S_OK);
+    {OwnerScope plain_scope(&xa,bulk[0].allocation,bulk[0].cookie);}
+    assert(xa.free(&bulk[0])==S_OK);
+    D3D12DDIARG_CREATEHEAP_0001 ph{};
+    ph.ByteSize=65536;ph.Alignment=65536;
+    ph.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    ph.MemoryPool=D3D12DDI_MEMORY_POOL_L1;
+    ph.Flags=D3D12DDI_HEAP_FLAGS(D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_PRIMARY);
+    D3D12DDIARG_CREATERESOURCE_0088 pres{};
+    pres.ResourceType=D3D12DDI_RT_TEXTURE2D;pres.Width=256;pres.Height=64;pres.DepthOrArraySize=1;pres.MipLevels=1;
+    pres.Format=DXGI_FORMAT_B8G8R8A8_UNORM;pres.SampleDesc={1,0};
+    engine_ddi::MemoryRequest pr{};pr.size=sizeof(pr);pr.rt_owner={handle<void*>(2)};
+    pr.heap=&ph;pr.resource=&pres;
+    pr.flags=engine_ddi::kMemoryDedicated|engine_ddi::kMemoryPrimary|engine_ddi::kMemoryLinearSurface;
+    pr.byte_size=65536;pr.alignment=128;pr.memory_type_bits=1;
+    pr.surface_row_pitch=1024;pr.surface_layout_size=65536;
+    const auto saved_surface_format=surface_format;
+    surface_format=D3DDDIFMT_A8R8G8B8;
+    engine_ddi::ImportedMemory surf_m{};
+    events.clear();
+    // Allocate inside OwnerScope(0): allocate sets authority (authority_active_ 0 -> 1), and leaving create_scope
+    // without freeing exercises end_owner_scope's non-zero authority_active_ walk (1 -> 0) while preserving owner.
+    {
+     OwnerScope create_scope(&xa,0);
+     assert(xa.allocate(&pr,&surf_m)==S_OK && events=="AMZIE");
+    }
+    // Authorized OwnerScope destroy exercises begin_owner_scope (0 -> 1) and ReleaseForm::Owner ("VUR") (1 -> 0).
+    {
+     OwnerScope surface_scope(&xa,surf_m.allocation,surf_m.cookie);
+     events.clear();
+     assert(xa.free(&surf_m)==S_OK && events=="VUR");
+     assert(!xa.last_free_report().owner_expired && xa.last_free_report().surface);
+    }
+    surface_format=saved_surface_format;
+   }
    probe_size=saved_probe_size;probe_need=saved_probe_need;held_override=saved_held;expected_type=saved_expected;
    msaa_alignment=saved_msaa;
    assert(xa.close_after_engine_retirement()==S_OK && xa.discard_metadata()==0);

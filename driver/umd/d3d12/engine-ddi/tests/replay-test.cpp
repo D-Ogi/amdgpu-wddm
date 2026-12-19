@@ -8019,6 +8019,186 @@ int main() {
                   "(calls=%llu)",
                   static_cast<unsigned long long>(comp.engine.calls.load() - comp_calls_before));
         }
+
+        // Wave 4A: lockless producer publish() Dekker fast-path + typed DDI 0114 install_direct_list (22 graphics +
+        // 7 compute slots across kGraphicsListTable and kComputeListTable).
+        {
+            Fixture f;
+            check(f.on(2, 1u << 16), "Wave 4A Dekker fixture replay on");
+            ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+            l.engine.quiet = true;
+            // 200 cycles of sub-wake_bytes bursts followed by CloseCommandList (wake_for()) and Reset (drain).
+            bool all_ok = true;
+            for (uint32_t round = 0; round < 200; ++round) {
+                f.reset(l);
+                const uint64_t calls_before = l.engine.calls.load();
+                const uint32_t n = 1u + (round % 19u); // small bursts strictly below wake_bytes
+                for (uint32_t k = 0; k < n; ++k) {
+                    g_list.pfnDrawInstanced(l.h, 3, 1, k, 0);
+                }
+                g_list.pfnCloseCommandList(l.h);
+                // Drain via replay_drain_list (emulates ExecuteCommandLists / Reset waiting on worker).
+                replay_drain_list(f.replay(), &l.record, Drain::Reset);
+                if (l.engine.calls.load() != calls_before + n + 1) {
+                    all_ok = false;
+                    break;
+                }
+                if (round % 25 == 0) Sleep(1); // let worker enter sleeping WaitOnAddress between bursts
+            }
+            check(all_ok, "Wave 4A publish() fast-path Dekker stress: 200 sub-wake_bytes cycles drained with 0 lost wakes");
+            f.off();
+
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+            // Build typed 0114 graphics (table 0) and compute (table 1) tables with countable fallbacks and verify
+            // install_direct_list installs all 22 slots on table 0 and 7 compute slots on table 1 without touching
+            // table 1's graphics rejection slots.
+            static std::atomic<uint32_t> fb_gfx{0}, fb_comp{0};
+            fb_gfx = 0;
+            fb_comp = 0;
+            struct Fb0114 {
+                static void APIENTRY draw(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT, UINT) { ++fb_gfx; }
+                static void APIENTRY draw_idx(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT, INT, UINT) { ++fb_gfx; }
+                static void APIENTRY topo(D3D12DDI_API_HCOMMANDLIST, D3D12DDI_PRIMITIVE_TOPOLOGY) { ++fb_gfx; }
+                static void APIENTRY vp(D3D12DDI_API_HCOMMANDLIST, UINT, const D3D12DDI_VIEWPORT*) { ++fb_gfx; }
+                static void APIENTRY sc(D3D12DDI_API_HCOMMANDLIST, UINT, const D3D12DDI_RECT*) { ++fb_gfx; }
+                static void APIENTRY bf(D3D12DDI_API_HCOMMANDLIST, const FLOAT[4]) { ++fb_gfx; }
+                static void APIENTRY sr(D3D12DDI_API_HCOMMANDLIST, UINT) { ++fb_gfx; }
+                static void APIENTRY grt(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_DESCRIPTOR_HANDLE) { ++fb_gfx; }
+                static void APIENTRY grc(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT) { ++fb_gfx; }
+                static void APIENTRY grcs(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, const void*, UINT) { ++fb_gfx; }
+                static void APIENTRY grcbv(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_VIRTUAL_ADDRESS) { ++fb_gfx; }
+                static void APIENTRY grsrv(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_VIRTUAL_ADDRESS) { ++fb_gfx; }
+                static void APIENTRY gruav(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_VIRTUAL_ADDRESS) { ++fb_gfx; }
+                static void APIENTRY ib(D3D12DDI_API_HCOMMANDLIST, const D3D12DDI_INDEX_BUFFER_VIEW*) { ++fb_gfx; }
+                static void APIENTRY vb(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, const D3D12DDI_VERTEX_BUFFER_VIEW*) {
+                    ++fb_gfx;
+                }
+                static void APIENTRY disp(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT) { ++fb_comp; }
+                static void APIENTRY crt(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_DESCRIPTOR_HANDLE) { ++fb_comp; }
+                static void APIENTRY crc(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT) { ++fb_comp; }
+                static void APIENTRY crcs(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, const void*, UINT) { ++fb_comp; }
+                static void APIENTRY crcbv(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_VIRTUAL_ADDRESS) { ++fb_comp; }
+                static void APIENTRY crsrv(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_VIRTUAL_ADDRESS) { ++fb_comp; }
+                static void APIENTRY cruav(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_VIRTUAL_ADDRESS) { ++fb_comp; }
+                static void APIENTRY c_draw_reject(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT, UINT) { ++fb_comp; }
+            };
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0114 t0{}, t1{};
+            t0.pfnDrawInstanced = Fb0114::draw;
+            t0.pfnDrawIndexedInstanced = Fb0114::draw_idx;
+            t0.pfnIaSetTopology = Fb0114::topo;
+            t0.pfnRsSetViewports = Fb0114::vp;
+            t0.pfnRsSetScissorRects = Fb0114::sc;
+            t0.pfnOmSetBlendFactor = Fb0114::bf;
+            t0.pfnOmSetStencilRef = Fb0114::sr;
+            t0.pfnSetGraphicsRootDescriptorTable = Fb0114::grt;
+            t0.pfnSetGraphicsRoot32BitConstant = Fb0114::grc;
+            t0.pfnSetGraphicsRoot32BitConstants = Fb0114::grcs;
+            t0.pfnSetGraphicsRootConstantBufferView = Fb0114::grcbv;
+            t0.pfnSetGraphicsRootShaderResourceView = Fb0114::grsrv;
+            t0.pfnSetGraphicsRootUnorderedAccessView = Fb0114::gruav;
+            t0.pfnIASetIndexBuffer = Fb0114::ib;
+            t0.pfnIASetVertexBuffers = Fb0114::vb;
+            t0.pfnDispatch = Fb0114::disp;
+            t0.pfnSetComputeRootDescriptorTable = Fb0114::crt;
+            t0.pfnSetComputeRoot32BitConstant = Fb0114::crc;
+            t0.pfnSetComputeRoot32BitConstants = Fb0114::crcs;
+            t0.pfnSetComputeRootConstantBufferView = Fb0114::crcbv;
+            t0.pfnSetComputeRootShaderResourceView = Fb0114::crsrv;
+            t0.pfnSetComputeRootUnorderedAccessView = Fb0114::cruav;
+            t1.pfnDrawInstanced = Fb0114::c_draw_reject;
+            t1.pfnDispatch = Fb0114::disp;
+            t1.pfnSetComputeRootDescriptorTable = Fb0114::crt;
+            t1.pfnSetComputeRoot32BitConstant = Fb0114::crc;
+            t1.pfnSetComputeRoot32BitConstants = Fb0114::crcs;
+            t1.pfnSetComputeRootConstantBufferView = Fb0114::crcbv;
+            t1.pfnSetComputeRootShaderResourceView = Fb0114::crsrv;
+            t1.pfnSetComputeRootUnorderedAccessView = Fb0114::cruav;
+            check(install_direct_list(&t0, kGraphicsListTable) && install_direct_list(&t1, kComputeListTable) &&
+                      t1.pfnDrawInstanced == Fb0114::c_draw_reject && !install_direct_list(&t0, 2u),
+                  "Wave 4A install_direct_list(0114): table 0 (22 slots) and table 1 (7 compute slots, graphics untouched)");
+
+            Fixture df;
+            check(df.on(2, 1u << 16), "Wave 4A direct-0114 fixture replay on");
+            set_direct_entry(&df.context, true);
+            ListBox& dl = df.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+            df.reset(dl);
+            // Prime thread-local replay ring via one normal recorded call and drain so dl_calls_before is deterministic.
+            g_list.pfnOmSetStencilRef(dl.h, 1);
+            replay_drain_list(df.replay(), &dl.record, Drain::Reset);
+            D3D12DDI_RUNTIME_BYPASS_HEADER bypass_dl{nullptr, &dl.record};
+            const D3D12DDI_API_HCOMMANDLIST api_dl{&bypass_dl};
+            const uint64_t dl_calls_before = dl.engine.calls.load();
+            const D3D12DDI_VIEWPORT vp0{0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f};
+            const D3D12DDI_RECT sc0{0, 0, 16, 16};
+            const FLOAT blend0[4]{0.25f, 0.5f, 0.75f, 1.0f};
+            const UINT consts[2]{11u, 22u};
+            const D3D12DDI_INDEX_BUFFER_VIEW ibv{0x1000ull, 64, DXGI_FORMAT_R16_UINT};
+            const D3D12DDI_VERTEX_BUFFER_VIEW vbv{0x2000ull, 128, 16};
+            // Invoke all 22 direct slots on table 0 through D3D12DDI_API_HCOMMANDLIST.
+            t0.pfnDrawInstanced(api_dl, 3, 1, 0, 0);
+            t0.pfnDrawIndexedInstanced(api_dl, 6, 1, 0, 0, 0);
+            t0.pfnIaSetTopology(api_dl, D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            t0.pfnRsSetViewports(api_dl, 1, &vp0);
+            t0.pfnRsSetScissorRects(api_dl, 1, &sc0);
+            t0.pfnOmSetBlendFactor(api_dl, blend0);
+            t0.pfnOmSetStencilRef(api_dl, 7);
+            t0.pfnSetGraphicsRootDescriptorTable(api_dl, 0, {0x3000ull});
+            t0.pfnSetGraphicsRoot32BitConstant(api_dl, 1, 42u, 0);
+            t0.pfnSetGraphicsRoot32BitConstants(api_dl, 1, 2, consts, 0);
+            t0.pfnSetGraphicsRootConstantBufferView(api_dl, 2, 0x4000ull);
+            t0.pfnSetGraphicsRootShaderResourceView(api_dl, 3, 0x5000ull);
+            t0.pfnSetGraphicsRootUnorderedAccessView(api_dl, 4, 0x6000ull);
+            t0.pfnIASetIndexBuffer(api_dl, &ibv);
+            t0.pfnIASetVertexBuffers(api_dl, 0, 1, &vbv);
+            t0.pfnDispatch(api_dl, 2, 3, 4);
+            t0.pfnSetComputeRootDescriptorTable(api_dl, 0, {0x7000ull});
+            t0.pfnSetComputeRoot32BitConstant(api_dl, 1, 99u, 0);
+            t0.pfnSetComputeRoot32BitConstants(api_dl, 1, 2, consts, 0);
+            t0.pfnSetComputeRootConstantBufferView(api_dl, 2, 0x8000ull);
+            t0.pfnSetComputeRootShaderResourceView(api_dl, 3, 0x9000ull);
+            t0.pfnSetComputeRootUnorderedAccessView(api_dl, 4, 0xA000ull);
+            g_list.pfnCloseCommandList(dl.h);
+            replay_drain_list(df.replay(), &dl.record, Drain::Reset);
+            check(fb_gfx.load() == 0 && fb_comp.load() == 0 &&
+                      dl.engine.calls.load() == dl_calls_before + 23 &&
+                      dl.engine.log.find("Dispatch(2,3,4,)") != std::string::npos &&
+                      dl.engine.log.find("SetComputeRootUnorderedAccessView(4,a000,)") != std::string::npos,
+                  "Wave 4A direct-0114 table 0: all 22 slots ran direct with 0 fallbacks (fb=%u/%u calls=%llu)",
+                  fb_gfx.load(), fb_comp.load(),
+                  static_cast<unsigned long long>(dl.engine.calls.load() - dl_calls_before));
+
+            // Table 1 compute list: all 7 compute slots run direct; invalid null API handle and null-data constants
+            // fall back cleanly; marker_flags forces fallback on Dispatch.
+            ListBox& cl = df.list(D3D12_COMMAND_LIST_TYPE_COMPUTE);
+            cl.record.table = kComputeListTable;
+            df.reset(cl);
+            D3D12DDI_RUNTIME_BYPASS_HEADER bypass_cl{nullptr, &cl.record};
+            const D3D12DDI_API_HCOMMANDLIST api_cl{&bypass_cl};
+            const uint64_t cl_calls_before = cl.engine.calls.load();
+            t1.pfnDispatch(api_cl, 4, 5, 6);
+            t1.pfnSetComputeRootDescriptorTable(api_cl, 0, {0xB000ull});
+            t1.pfnSetComputeRoot32BitConstant(api_cl, 1, 77u, 0);
+            t1.pfnSetComputeRoot32BitConstants(api_cl, 1, 2, consts, 0);
+            t1.pfnSetComputeRootConstantBufferView(api_cl, 2, 0xC000ull);
+            t1.pfnSetComputeRootShaderResourceView(api_cl, 3, 0xD000ull);
+            t1.pfnSetComputeRootUnorderedAccessView(api_cl, 4, 0xE000ull);
+            // Fallbacks: null data with non-zero count, marker_flags active, null API handle.
+            t1.pfnSetComputeRoot32BitConstants(api_cl, 1, 2, nullptr, 0);
+            cl.record.marker_flags = 1u;
+            t1.pfnDispatch(api_cl, 1, 1, 1);
+            cl.record.marker_flags = 0u;
+            t1.pfnDispatch(D3D12DDI_API_HCOMMANDLIST{nullptr}, 1, 1, 1);
+            t1.pfnDrawInstanced(api_cl, 3, 1, 0, 0); // graphics slot untouched on table 1 -> hits c_draw_reject
+            g_compute_list.pfnCloseCommandList(cl.h);
+            replay_drain_list(df.replay(), &cl.record, Drain::Reset);
+            check(fb_comp.load() == 4 && cl.engine.calls.load() == cl_calls_before + 8 &&
+                      cl.engine.log.find("Dispatch(4,5,6,)") != std::string::npos,
+                  "Wave 4A direct-0114 table 1: 7 compute direct slots + 4 fallbacks (fb_comp=%u calls=%llu)",
+                  fb_comp.load(), static_cast<unsigned long long>(cl.engine.calls.load() - cl_calls_before));
+            set_direct_entry(&df.context, false);
+            df.off();
+#endif
+        }
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

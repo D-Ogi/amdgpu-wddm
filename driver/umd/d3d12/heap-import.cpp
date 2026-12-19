@@ -90,13 +90,19 @@ struct RuntimeHeapImports::Record {
     RuntimeAllocation allocation;
     GpuMapping mapping;
     engine_ddi::ImportedMemory imported{};
+    Record* prev{};
     Record* next{};
+    Record* handle_prev{};
+    Record* handle_next{};
+    Record* cookie_prev{};
+    Record* cookie_next{};
     // The quarantine's own fields, written once at the deposit (ImportReleasePolicy): the release's
     // position in the deposit order, the tick it was made at, what it holds, and the device-wide
     // progress it must outlive. Only drain() reads them.
     uint64_t deposit{},tick{},bytes{},gpu_va{};
     ProgressSnapshot progress{};
     D3DKMT_HANDLE handle{};                     // allocation.handle(), published once it exists
+    bool in_records{},handle_indexed{},cookie_indexed{};
     bool retired{true},locked{},busy{};
     unsigned borrowed{};                        // residency hand-back in flight (end_residency_hold)
     unsigned backing_borrowed{};                // runtime sparse-map callbacks in flight (borrow_backing)
@@ -134,6 +140,19 @@ public:
     Exclusive(const Exclusive&)=delete;
     Exclusive& operator=(const Exclusive&)=delete;
 };
+uint32_t hash_handle(D3DKMT_HANDLE handle,uint32_t mask) noexcept {
+    uint32_t x=static_cast<uint32_t>(handle);
+    x^=x>>16;x*=0x45d9f3bu;x^=x>>16;
+    return x&mask;
+}
+uint32_t hash_cookie(const void* cookie,uint32_t mask) noexcept {
+    uintptr_t x=reinterpret_cast<uintptr_t>(cookie)>>4;
+    x^=x>>16;
+#if INTPTR_MAX > INT32_MAX
+    x^=x>>32;
+#endif
+    return static_cast<uint32_t>(x)&mask;
+}
 }
 // The quarantine's defaults, with their reasons (M15.8):
 //   depth 3: trial 245 destroyed four 384 KiB imports inside 2.1 ms and the faulting job started 0.68 ms
@@ -209,14 +228,76 @@ HRESULT RuntimeHeapImports::initialize() noexcept {
     if(!properties_.memoryTypeCount || properties_.memoryTypeCount>VK_MAX_MEMORY_TYPES)return E_UNEXPECTED;
     initialized_=true;return S_OK;
 }
+void RuntimeHeapImports::set_authority(Record* record,DWORD tid) noexcept {
+    if(!tid){clear_authority(record);return;}
+    if(!record->authority)++authority_active_;
+    record->authority=tid;
+}
+void RuntimeHeapImports::clear_authority(Record* record) noexcept {
+    if(record->authority){
+        record->authority=0;
+        if(authority_active_)--authority_active_;
+    }
+}
+void RuntimeHeapImports::link_record(Record* record) noexcept {
+    if(record->in_records)return;
+    record->prev=nullptr;
+    record->next=records_;
+    if(records_)records_->prev=record;
+    records_=record;
+    record->in_records=true;
+    const uint32_t cb=hash_cookie(record,kRecordBuckets-1u);
+    record->cookie_prev=nullptr;
+    record->cookie_next=cookie_buckets_[cb];
+    if(cookie_buckets_[cb])cookie_buckets_[cb]->cookie_prev=record;
+    cookie_buckets_[cb]=record;
+    record->cookie_indexed=true;
+}
+void RuntimeHeapImports::index_handle(Record* record) noexcept {
+    if(!record->handle || record->handle_indexed || !record->in_records)return;
+    const uint32_t hb=hash_handle(record->handle,kRecordBuckets-1u);
+    record->handle_prev=nullptr;
+    record->handle_next=handle_buckets_[hb];
+    if(handle_buckets_[hb])handle_buckets_[hb]->handle_prev=record;
+    handle_buckets_[hb]=record;
+    record->handle_indexed=true;
+}
+bool RuntimeHeapImports::unlink_record(Record* record) noexcept {
+    if(!record->in_records)return false;
+    clear_authority(record);
+    if(record->handle_indexed){
+        const uint32_t hb=hash_handle(record->handle,kRecordBuckets-1u);
+        if(record->handle_prev)record->handle_prev->handle_next=record->handle_next;
+        else if(handle_buckets_[hb]==record)handle_buckets_[hb]=record->handle_next;
+        if(record->handle_next)record->handle_next->handle_prev=record->handle_prev;
+        record->handle_prev=record->handle_next=nullptr;
+        record->handle_indexed=false;
+    }
+    if(record->cookie_indexed){
+        const uint32_t cb=hash_cookie(record,kRecordBuckets-1u);
+        if(record->cookie_prev)record->cookie_prev->cookie_next=record->cookie_next;
+        else if(cookie_buckets_[cb]==record)cookie_buckets_[cb]=record->cookie_next;
+        if(record->cookie_next)record->cookie_next->cookie_prev=record->cookie_prev;
+        record->cookie_prev=record->cookie_next=nullptr;
+        record->cookie_indexed=false;
+    }
+    if(record->prev)record->prev->next=record->next;
+    else if(records_==record)records_=record->next;
+    if(record->next)record->next->prev=record->prev;
+    record->prev=record->next=nullptr;
+    record->in_records=false;
+    return true;
+}
 RuntimeHeapImports::Record* RuntimeHeapImports::find(D3DKMT_HANDLE handle) const noexcept {
     if(!handle)return nullptr;
-    for(auto r=records_;r;r=r->next)if(r->handle==handle)return r;
+    for(auto r=handle_buckets_[hash_handle(handle,kRecordBuckets-1u)];r;r=r->handle_next)
+        if(r->handle==handle)return r;
     return nullptr;
 }
 RuntimeHeapImports::Record* RuntimeHeapImports::find_import(const engine_ddi::ImportedMemory* memory) const noexcept {
     if(!memory || !memory->cookie)return nullptr;
-    for(auto r=records_;r;r=r->next)if(static_cast<const void*>(r)==memory->cookie)return r;
+    for(auto r=cookie_buckets_[hash_cookie(memory->cookie,kRecordBuckets-1u)];r;r=r->cookie_next)
+        if(static_cast<const void*>(r)==memory->cookie)return r;
     return nullptr;
 }
 // The one question this answers, and its only caller (device-engine.cpp, the BC250_HOST_Lock2/Unlock2 router):
@@ -241,7 +322,7 @@ bool RuntimeHeapImports::borrow_backing(D3DKMT_HANDLE handle) noexcept {
     // backing. Prefer an already-borrowed eligible record so overlapping borrows on one dual-open handle
     // coalesce on one record; otherwise pick the first live eligible record.
     Record* candidate=nullptr;
-    for(auto record=records_;record;record=record->next){
+    for(auto record=handle_buckets_[hash_handle(handle,kRecordBuckets-1u)];record;record=record->handle_next){
         if(record->handle!=handle || record->retired || record->busy || record->surface ||
            (record->adopted && !record->placeable) || !record->imported.memory)continue;
         if(record->backing_borrowed){++record->backing_borrowed;return true;}
@@ -253,7 +334,7 @@ bool RuntimeHeapImports::borrow_backing(D3DKMT_HANDLE handle) noexcept {
 void RuntimeHeapImports::return_backing(D3DKMT_HANDLE handle) noexcept {
     if(!handle)return;
     Exclusive held(lock_);
-    for(auto record=records_;record;record=record->next){
+    for(auto record=handle_buckets_[hash_handle(handle,kRecordBuckets-1u)];record;record=record->handle_next){
         if(record->handle==handle && record->backing_borrowed){--record->backing_borrowed;return;}
     }
 }
@@ -261,20 +342,17 @@ void RuntimeHeapImports::erase(Record* record) noexcept {
     bool found=false;
     {
         Exclusive held(lock_);
-        auto link=&records_;while(*link && *link!=record)link=&(*link)->next;
-        if(*link){*link=record->next;found=true;}
+        found=unlink_record(record);
     }
     if(found)delete record;
 }
 void RuntimeHeapImports::detach(Record* record) noexcept {
-    auto link=&records_;while(*link && *link!=record)link=&(*link)->next;
-    if(*link)*link=record->next;
-    record->next=nullptr;
+    (void)unlink_record(record);
 }
 // Into the quarantine, oldest first, under lock_. The record is already out of records_ and its Vulkan
 // import is gone; what it still holds is its GPU address and its runtime allocation.
 void RuntimeHeapImports::deposit(Record* record) noexcept {
-    record->next=nullptr;
+    record->prev=nullptr;record->next=nullptr;
     record->deposit=++deposits_;
     record->tick=GetTickCount64();
     record->bytes=record->imported.byte_size;
@@ -343,7 +421,9 @@ void RuntimeHeapImports::drain(bool all) noexcept {
             // retried for ever. A release without proof has set Record::unproved, so the later release of the
             // record by release() keeps the flags NONE.
             Exclusive held(lock_);
-            front->next=records_;records_=front;front->releasing=0;
+            link_record(front);
+            if(front->handle)index_handle(front);
+            front->releasing=0;
         } else delete front;
     }
     Exclusive held(lock_);
@@ -435,7 +515,7 @@ void RuntimeHeapImports::end_residency_hold(const D3DKMT_HANDLE* allocations,uns
                 if(taken==16){next=i;break;}
                 const D3DKMT_HANDLE handle=allocations[i];
                 if(!handle)continue;
-                for(Record* r=records_;r;r=r->next){
+                for(Record* r=handle_buckets_[hash_handle(handle,kRecordBuckets-1u)];r;r=r->handle_next){
                     if(r->handle!=handle || r->retired || r->releasing || r->residency_turn || r->hold_seen==epoch)continue;
                     const bool before=r->runtime_named;
                     r->runtime_named=true;
@@ -628,13 +708,14 @@ bool RuntimeHeapImports::begin_owner_scope(D3DKMT_HANDLE destroyed,const void* c
     // Another thread's authority over the same record is never taken over.
     Record* record=nullptr;
     if(cookie){
-        for(auto r=records_;r;r=r->next)if(static_cast<const void*>(r)==cookie && r->handle==destroyed){record=r;break;}
+        for(auto r=cookie_buckets_[hash_cookie(cookie,kRecordBuckets-1u)];r;r=r->cookie_next)
+            if(static_cast<const void*>(r)==cookie && r->handle==destroyed){record=r;break;}
     } else {
         record=find(destroyed);
     }
     if(record && record->surface && !record->adopted && record->allocation.owner_known() &&
        (!record->authority || record->authority==self)){
-        record->authority=self;record->destroyed=true;
+        set_authority(record,self);record->destroyed=true;
     }
     return true;
 }
@@ -645,12 +726,14 @@ void RuntimeHeapImports::end_owner_scope() noexcept {
     scope_destroyed_cookie_=nullptr;
     const DWORD self=GetCurrentThreadId();
     Exclusive held(lock_);
+    if(!authority_active_)return;
     for(auto record=records_;record;record=record->next){
         if(record->authority!=self)continue;
-        record->authority=0;
+        clear_authority(record);
         // A record still here after its resource's destruction, or after a creation that handed
         // nothing to the engine, has no runtime resource any more.
         if(record->destroyed || record->retired)record->allocation.revoke_owner();
+        if(!authority_active_)break;
     }
 }
 // One line per declined request, before anything was allocated. The caller reads the same facts out of
@@ -1155,8 +1238,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // BD-133: the driver's own surface (above) takes no authority from an owner scope it happens to run inside,
     // because its release never asks for one.
     record->driver_surface=driver_surface;
-    record->authority=surface && !record->driver_surface && scope_owner_==this?GetCurrentThreadId():0;
-    {Exclusive held(lock_);record->next=records_;records_=record;}
+    const DWORD authority=surface && !record->driver_surface && scope_owner_==this?GetCurrentThreadId():0;
+    {Exclusive held(lock_);link_record(record);if(authority)set_authority(record,authority);}
     report_.stage=ImportStage::AllocateCallback;
     hr=record->allocation.open(allocation.args);
     // The probe's answer (BD-075, lab-20261005T172552Z, ddi.log line 50860): the runtime answers E_INVALIDARG to
@@ -1164,7 +1247,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // for the first request of a create inside the shareable envelope, which has not yet asked the engine for
     // anything. Every other status and every other allocation keeps the runtime's answer unchanged.
     const bool share_required=share_probe && hr==E_INVALIDARG;
-    {Exclusive held(lock_);record->busy=false;if(hr==S_OK)record->handle=record->allocation.handle();}
+    {Exclusive held(lock_);record->busy=false;if(hr==S_OK){record->handle=record->allocation.handle();index_handle(record);}}
     // BD-101: the mapping carries the request's alignment, so a heap that asks for more than the address the
     // runtime picks by itself (the 4 MiB MSAA placement alignment, or a 64 KiB heap over a 4 KiB-aligned LB7A
     // cross-adapter surface allocation) is mapped inside a reservation at an aligned offset instead of being
@@ -1350,8 +1433,9 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
     bool ours=false;
     {
         Exclusive held(lock_);
-        if(const auto other=find(request->allocation);other && !other->adopted)ours=true;
-        else {record->next=records_;records_=record;}
+        for(auto other=handle_buckets_[hash_handle(request->allocation,kRecordBuckets-1u)];other;other=other->handle_next)
+            if(other->handle==request->allocation && !other->adopted){ours=true;break;}
+        if(!ours)link_record(record);
     }
     if(ours){
         delete record;
@@ -1359,7 +1443,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
         return E_INVALIDARG;
     }
     HRESULT hr=record->allocation.adopt(request->allocation,request->rt_owner.handle);
-    {Exclusive held(lock_);record->busy=false;if(hr==S_OK)record->handle=record->allocation.handle();}
+    {Exclusive held(lock_);record->busy=false;if(hr==S_OK){record->handle=record->allocation.handle();index_handle(record);}}
     // The creator chose the placement of the allocation (BD-373, lab 2026-11-13: a 100-byte D3D11 shared buffer, one
     // page, mapped at a 4 KiB address that the 64 KiB check refused). The opener needs the heap alignment, so it
     // asks for it through a reservation whenever that is above one page, whatever the creator's blob said.
@@ -1441,7 +1525,7 @@ HRESULT RuntimeHeapImports::free(const engine_ddi::ImportedMemory* memory,bool p
         // protected regardless of which record coalesced the borrow (BD-576).
         if(record->borrowed || record->backing_borrowed || record->busy)return E_PENDING;
         if(record->handle){
-            for(auto r=records_;r;r=r->next)
+            for(auto r=handle_buckets_[hash_handle(record->handle,kRecordBuckets-1u)];r;r=r->handle_next)
                 if(r->handle==record->handle && r->backing_borrowed)return E_PENDING;
         }
         // Retired and taken for the release in one hold: no other thread's call starts on it in between.
@@ -1560,6 +1644,9 @@ unsigned RuntimeHeapImports::discard_metadata() noexcept {
         // A quarantined record still holds its GPU address and its runtime allocation, which this terminal
         // path never releases: it is counted with the others below.
         Exclusive held(lock_);
+        std::memset(handle_buckets_,0,sizeof(handle_buckets_));
+        std::memset(cookie_buckets_,0,sizeof(cookie_buckets_));
+        authority_active_=0;
         if(held_tail_){held_tail_->next=records_;records_=held_;}
         held_=held_tail_=nullptr;held_count_=0;held_bytes_=0;
         records=records_;records_=nullptr;

@@ -611,10 +611,19 @@ uint32_t pso_detach_summary() noexcept;
 inline constexpr uint32_t kGraphicsListTable = 0u;
 inline constexpr uint32_t kComputeListTable = 1u;
 
-// install_direct_list: writes the direct entries over the graphics table's (kGraphicsListTable = 0) slots, keeping
-// those as the fallback. A later call for another device must find the same slots (else false: that table keeps them).
+// install_direct_list: writes the typed direct entries over a command-list table's hot slots (all 22 graphics +
+// compute slots on kGraphicsListTable = 0, and the 7 compute slots on kComputeListTable = 1), keeping each table
+// layout's previous entries as its typed fallback. On DDI 0114+, translates D3D12DDI_API_HCOMMANDLIST via the WDK
+// GetDriverCommandListHandle helper (never reinterpreting a handle). A later call for the same layout and table
+// index must find the same fallback slots (else false: that table keeps them).
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* table, uint32_t table_index) noexcept;
+bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* table, uint32_t table_index) noexcept;
+bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* table, uint32_t table_index) noexcept;
+bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* table, uint32_t table_index) noexcept;
+#endif
 // The direct entry records only for a context the shell admits as it admits its own fast entry (the recording
 // binding published): on after that is published, off before it is cleared.
 void set_direct_entry(DeviceContext* context, bool on) noexcept;

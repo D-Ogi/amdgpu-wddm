@@ -184,7 +184,11 @@ class RuntimeHeapImports final {
     // create and destroy. It is this module's one lock held across a runtime callback (the paging queue's
     // creation, its destruction and the GPU wait), all of them kernel thunks that do not enter this module.
     SRWLOCK paging_life_lock_=SRWLOCK_INIT;
+    static constexpr uint32_t kRecordBuckets=1024u;
     Record* records_{};
+    Record* handle_buckets_[kRecordBuckets]{};
+    Record* cookie_buckets_[kRecordBuckets]{};
+    uint32_t authority_active_{};
     // The quarantine (ImportReleasePolicy): records whose Vulkan import is gone and whose mapping and
     // runtime allocation are still held, oldest first. A quarantined record is out of records_, so no
     // other call can find it; only drain() touches it, one thread at a time (draining_).
@@ -265,6 +269,11 @@ class RuntimeHeapImports final {
     // teardown release whose device-wide progress proof failed: see the definition. handle_live true is for
     // an adopted allocation still inside the DDI that opened it, before that DDI returns.
     HRESULT release_owned(Record&,bool proved=true,bool handle_live=false) noexcept;
+    void link_record(Record*) noexcept;           // into records_ and cookie_buckets_, under lock_
+    void index_handle(Record*) noexcept;          // into handle_buckets_ once handle is set, under lock_
+    bool unlink_record(Record*) noexcept;         // out of records_, handle_buckets_ and cookie_buckets_, under lock_
+    void set_authority(Record*,DWORD) noexcept;   // under lock_
+    void clear_authority(Record*) noexcept;       // under lock_
     void detach(Record*) noexcept;                // out of records_, under lock_
     void deposit(Record*) noexcept;               // into the quarantine, under lock_
     void drain(bool all) noexcept;                // never under lock_
