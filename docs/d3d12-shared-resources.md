@@ -261,6 +261,12 @@ allocation, the texture stays tiled (...)` or `private-tiled: the runtime refuse
 shared linear surface (...)`. The line also prints the two fields of the last table row as the callback left
 them. `RuntimeHeapImports::envelope_tiled()` and `envelope_shared()` count the two results.
 
+On 2026-12-19, `tools/win/capture-share` verified the 64-bit `Probe` default on Windows 11 26200 against the
+`0.7.216.120-tester.39v8` kernel driver (`09D1676E`). All seven shared-resource and keyed-mutex cells
+(`s12to11`, `s12to11 --format bgra8-srgb`, `s12to12`, `s12to12 --sync fence`, `s11to12`, `km12to11`, and
+`km11to12`) passed with `diff=0/0`, `max_delta=0`, and `gate=held`, and the debugger channel showed the live
+`Probe` to shared-linear retry for the shared creates.
+
 ## One reader and one writer of the wire format
 
 `driver/contract/bc250_shared_surface.h` is the only code that writes or reads the pair of records. It holds
