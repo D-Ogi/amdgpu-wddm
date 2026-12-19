@@ -211,7 +211,7 @@ SIZE_T APIENTRY calc_root_signature(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATE_R
 HRESULT APIENTRY create_root_signature(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013* args,
                                        D3D12DDI_HROOTSIGNATURE h) {
     DeviceContext* c = resolve(device);
-    if (!c || !args || !h.pDrvPrivate || args->NodeMask > 1) return E_INVALIDARG;
+    if (!c || !args || !h.pDrvPrivate || !root_node_mask_valid(args->NodeMask)) return E_INVALIDARG;
     if (args->Version != D3D12DDI_ROOT_SIGNATURE_VERSION_1_1) return E_NOTIMPL;   // 1.2: sampler flags, later
     std::vector<uint8_t> blob;
     HRESULT hr = serialize_root_signature(args->pRootSignature_1_1, blob);
@@ -244,7 +244,7 @@ SIZE_T APIENTRY calc_root_modern(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATE_ROOT
 HRESULT APIENTRY create_root_modern(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_ROOT_SIGNATURE_0100* args,
                                     D3D12DDI_HROOTSIGNATURE h) {
     DeviceContext* c = resolve(device);
-    if (!c || !args || !h.pDrvPrivate || args->NodeMask > 1 ||
+    if (!c || !args || !h.pDrvPrivate || !root_node_mask_valid(args->NodeMask) ||
         args->Version != D3D12DDI_ROOT_SIGNATURE_VERSION_1_2 || !args->pRootSignature_1_2) return E_INVALIDARG;
     const auto& desc = *args->pRootSignature_1_2;
     std::vector<uint8_t> blob;

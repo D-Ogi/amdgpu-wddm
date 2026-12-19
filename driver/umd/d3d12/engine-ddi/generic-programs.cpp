@@ -139,6 +139,7 @@ HRESULT snapshot(DeviceContext* c, const D3D12DDI_STATE_SUBOBJECT_0054& in, std:
     }
     case D3D12DDI_STATE_SUBOBJECT_TYPE_GLOBAL_SERIALIZED_ROOT_SIGNATURE: {
         const auto& a = *static_cast<const D3D12DDI_GLOBAL_SERIALIZED_ROOT_SIGNATURE_0114*>(in.pDesc);
+        if (!root_node_mask_valid(a.RootSignature.NodeMask)) return E_INVALIDARG;
         std::vector<uint8_t> bytes;
         HRESULT hr = serialize_root_signature_modern(&a.RootSignature, bytes);
         if (SUCCEEDED(hr)) hr = c->device->CreateRootSignature(0, bytes.data(), bytes.size(),

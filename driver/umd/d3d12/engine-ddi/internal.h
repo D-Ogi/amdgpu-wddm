@@ -1018,6 +1018,10 @@ template <class I> I* list_as(CommandListRecord* l) noexcept {
 }
 
 // Root signature serialization (root-signature.cpp): a DXBC container with one RTS0 part, version 1.1.
+// Single-node adapter (node 0 = bit 0): accept 0 (single-GPU default), 1 (node 0), and multi-node or all-nodes
+// masks that include node 0 (for example 0xFFFFFFFF passed by the D3D12 runtime or HLK 0e53132e, BD-584). Still
+// reject non-zero masks that exclude node 0 (for example 2 or 0xFFFFFFFE).
+constexpr bool root_node_mask_valid(UINT mask) noexcept { return mask == 0 || (mask & 1u) != 0; }
 HRESULT serialize_root_signature(const D3D12DDI_ROOT_SIGNATURE_0013* desc, std::vector<uint8_t>& out) noexcept;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 HRESULT serialize_root_signature_modern(const D3D12DDIARG_CREATE_ROOT_SIGNATURE_0100* desc,

@@ -1041,8 +1041,24 @@ public:
     Thing root_signature;                                   // what CreateRootSignature hands out (BD-046)
     Thing* next_root_signature = nullptr;
     HRESULT root_signature_refusal = S_OK;                  // a failure here: the engine refuses the next one
-    HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID, void** out) override {
+    UINT root_signature_calls = 0;
+    UINT last_root_node_mask = 0xDEADBEEFu;
+    SIZE_T last_root_blob_bytes = 0;
+    uint32_t last_root_rts0_version = 0;
+    uint32_t last_root_param_count = 0;
+    HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT node_mask, const void* blob, SIZE_T blob_bytes, REFIID,
+                                                  void** out) override {
         if (!out) return E_INVALIDARG;
+        ++root_signature_calls;
+        last_root_node_mask = node_mask;
+        last_root_blob_bytes = blob_bytes;
+        last_root_rts0_version = 0;
+        last_root_param_count = 0;
+        if (blob && blob_bytes >= 52) {
+            const auto* bytes = static_cast<const uint8_t*>(blob);
+            std::memcpy(&last_root_rts0_version, bytes + 44, sizeof(uint32_t));
+            std::memcpy(&last_root_param_count, bytes + 48, sizeof(uint32_t));
+        }
         if (FAILED(root_signature_refusal)) {
             const HRESULT hr = root_signature_refusal;
             root_signature_refusal = S_OK;
@@ -3658,6 +3674,145 @@ int main() {
         const HRESULT hr = g_core.pfnCreateRootSignature(f.hdevice, &args, D3D12DDI_HROOTSIGNATURE{storage.data()});
         check(hr == E_INVALIDARG && f.device.root_signature_refusal == S_OK,
               "refused root signature: the engine's code %08lx comes back from the slot", static_cast<unsigned long>(hr));
+    }
+
+    // BD-584: single-node root signature NodeMask validation (0, 1, and all-nodes 0xFFFFFFFF / any bit-0 mask succeed;
+    // non-zero masks excluding node 0 such as 2 or 0xFFFFFFFE fail with E_INVALIDARG) on RS 1.1, direct RS 1.2, and
+    // bridged CORE 0119 (clamping E_INVALIDARG to E_OUTOFMEMORY), including the 64-root-descriptor 128-DWORD
+    // reserved-space (0xFFFFFFF0..0xFFFFFFFF) payload of HLK 0e53132e.
+    {
+        Fixture f;
+        const auto live0 = f.context.live.load();
+        const auto refs0 = f.device.root_signature.refs.load();
+        D3D12DDI_ROOT_PARAMETER_0013 params[64]{};
+        for (UINT i = 0; i < 64; ++i) {
+            params[i].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_UAV;
+            params[i].Descriptor.ShaderRegister = i < 32 ? i : (i - 32);
+            params[i].Descriptor.RegisterSpace = i < 32 ? 0u : (0xFFFFFFF0u + ((i - 32) / 2));
+            params[i].ShaderVisibility = D3D12DDI_SHADER_VISIBILITY_ALL;
+        }
+        // DXBC container (44 B) + RTS0 header (24 B) + 64 param headers (768 B) + 64 root descriptors (768 B) = 1604 B.
+        constexpr SIZE_T kExpectedBlobBytes = 1604;
+        D3D12DDI_ROOT_SIGNATURE_0013 desc11{64, params, 0, nullptr, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE};
+        const UINT valid_masks[] = {0u, 1u, 3u, 0xFFFFFFFFu};
+        const UINT invalid_masks[] = {2u, 4u, 0x80000000u, 0xFFFFFFFEu};
+        for (UINT mask : valid_masks) {
+            const UINT calls0 = f.device.root_signature_calls;
+            D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013 args{};
+            args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_1;
+            args.pRootSignature_1_1 = &desc11;
+            args.NodeMask = mask;
+            const SIZE_T size = g_core.pfnCalcPrivateRootSignatureSize(f.hdevice, &args);
+            std::vector<uint64_t> storage((size + 7) / 8);
+            const D3D12DDI_HROOTSIGNATURE rs{storage.data()};
+            const HRESULT hr = g_core.pfnCreateRootSignature(f.hdevice, &args, rs);
+            const bool ok = hr == S_OK && f.device.root_signature_calls == calls0 + 1 &&
+                            f.device.last_root_node_mask == 0u &&
+                            f.device.last_root_blob_bytes == kExpectedBlobBytes &&
+                            f.device.last_root_rts0_version == D3D_ROOT_SIGNATURE_VERSION_1_1 &&
+                            f.device.last_root_param_count == 64u && f.context.live.load() == live0 + 1;
+            if (SUCCEEDED(hr)) g_core.pfnDestroyRootSignature(f.hdevice, rs);
+            check(ok && f.context.live.load() == live0,
+                  "BD-584 RS 1.1 NodeMask=0x%08x accepted and normalized to nodeMask=0 (hr=%08lx, calls=%u)", mask,
+                  static_cast<unsigned long>(hr), f.device.root_signature_calls - calls0);
+        }
+        for (UINT mask : invalid_masks) {
+            const UINT calls0 = f.device.root_signature_calls;
+            D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013 args{};
+            args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_1;
+            args.pRootSignature_1_1 = &desc11;
+            args.NodeMask = mask;
+            const SIZE_T size = g_core.pfnCalcPrivateRootSignatureSize(f.hdevice, &args);
+            std::vector<uint64_t> storage((size + 7) / 8);
+            const HRESULT hr = g_core.pfnCreateRootSignature(f.hdevice, &args, D3D12DDI_HROOTSIGNATURE{storage.data()});
+            check(hr == E_INVALIDARG && f.device.root_signature_calls == calls0 && f.context.live.load() == live0,
+                  "BD-584 RS 1.1 NodeMask=0x%08x rejected before engine (hr=%08lx, calls=%u)", mask,
+                  static_cast<unsigned long>(hr), f.device.root_signature_calls - calls0);
+        }
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+        const native12::ModernCoreEntries modern_entries = modern_core_entries();
+        D3D12DDI_ROOT_SIGNATURE_0100 desc12{64, params, 0, nullptr, D3D12DDI_ROOT_SIGNATURE_FLAG_NONE};
+        for (UINT mask : valid_masks) {
+            const UINT calls0 = f.device.root_signature_calls;
+            D3D12DDIARG_CREATE_ROOT_SIGNATURE_0100 args{};
+            args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_2;
+            args.pRootSignature_1_2 = &desc12;
+            args.NodeMask = mask;
+            const SIZE_T size = modern_entries.root_size(f.hdevice, &args);
+            std::vector<uint64_t> storage((size + 7) / 8);
+            const D3D12DDI_HROOTSIGNATURE rs{storage.data()};
+            const HRESULT hr = modern_entries.root_create(f.hdevice, &args, rs);
+            const bool ok = hr == S_OK && f.device.root_signature_calls == calls0 + 1 &&
+                            f.device.last_root_node_mask == 0u &&
+                            f.device.last_root_blob_bytes == kExpectedBlobBytes &&
+                            f.device.last_root_rts0_version == D3D_ROOT_SIGNATURE_VERSION_1_2 &&
+                            f.device.last_root_param_count == 64u && f.context.live.load() == live0 + 1;
+            if (SUCCEEDED(hr)) g_core.pfnDestroyRootSignature(f.hdevice, rs);
+            check(ok && f.context.live.load() == live0,
+                  "BD-584 RS 1.2 direct NodeMask=0x%08x accepted and normalized to nodeMask=0 (hr=%08lx, calls=%u)",
+                  mask, static_cast<unsigned long>(hr), f.device.root_signature_calls - calls0);
+        }
+        for (UINT mask : invalid_masks) {
+            const UINT calls0 = f.device.root_signature_calls;
+            D3D12DDIARG_CREATE_ROOT_SIGNATURE_0100 args{};
+            args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_2;
+            args.pRootSignature_1_2 = &desc12;
+            args.NodeMask = mask;
+            const SIZE_T size = modern_entries.root_size(f.hdevice, &args);
+            std::vector<uint64_t> storage((size + 7) / 8);
+            const HRESULT hr = modern_entries.root_create(f.hdevice, &args, D3D12DDI_HROOTSIGNATURE{storage.data()});
+            check(hr == E_INVALIDARG && f.device.root_signature_calls == calls0 && f.context.live.load() == live0,
+                  "BD-584 RS 1.2 direct NodeMask=0x%08x rejected before engine (hr=%08lx, calls=%u)", mask,
+                  static_cast<unsigned long>(hr), f.device.root_signature_calls - calls0);
+        }
+        // Production CORE 0119 bridge path (Bridge<Core>::root_create + creation_status clamping).
+        {
+            static int bridge_errors = 0;
+            bridge_errors = 0;
+            struct BridgeErr {
+                static void APIENTRY on_err(D3D12DDI_HDEVICE, HRESULT) { ++bridge_errors; }
+            };
+            D3D12DDI_DEVICE_FUNCS_CORE_0119 core119{};
+            const bool upgraded = native12::upgrade_core(g_core, &core119, BridgeErr::on_err, modern_entries);
+            check(upgraded, "BD-584 CORE 0119 bridge upgraded with modern_core_entries()");
+            if (upgraded) {
+                const UINT calls0 = f.device.root_signature_calls;
+                D3D12DDIARG_CREATE_ROOT_SIGNATURE_0100 args{};
+                args.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_2;
+                args.pRootSignature_1_2 = &desc12;
+                args.NodeMask = 0xFFFFFFFFu;
+                const SIZE_T size = core119.pfnCalcPrivateRootSignatureSize(f.hdevice, &args);
+                std::vector<uint64_t> storage((size + 7) / 8);
+                const D3D12DDI_HROOTSIGNATURE rs{storage.data()};
+                const HRESULT hr_ok = core119.pfnCreateRootSignature(f.hdevice, &args, rs);
+                const bool ok = hr_ok == S_OK && f.device.root_signature_calls == calls0 + 1 &&
+                                f.device.last_root_node_mask == 0u &&
+                                f.device.last_root_rts0_version == D3D_ROOT_SIGNATURE_VERSION_1_2 &&
+                                f.device.last_root_param_count == 64u && f.context.live.load() == live0 + 1;
+                if (SUCCEEDED(hr_ok)) core119.pfnDestroyRootSignature(f.hdevice, rs);
+                check(ok && f.context.live.load() == live0 && bridge_errors == 0,
+                      "BD-584 CORE 0119 bridge NodeMask=0xFFFFFFFF accepted (hr=%08lx, bridge_errors=%d)",
+                      static_cast<unsigned long>(hr_ok), bridge_errors);
+
+                for (UINT bad_mask : {2u, 0xFFFFFFFEu}) {
+                    const UINT calls_bad = f.device.root_signature_calls;
+                    args.NodeMask = bad_mask;
+                    const HRESULT hr_bad =
+                        core119.pfnCreateRootSignature(f.hdevice, &args, D3D12DDI_HROOTSIGNATURE{storage.data()});
+                    check(hr_bad == E_OUTOFMEMORY && f.device.root_signature_calls == calls_bad &&
+                              f.context.live.load() == live0,
+                          "BD-584 CORE 0119 bridge NodeMask=0x%08x clamped to E_OUTOFMEMORY before engine (hr=%08lx)",
+                          bad_mask, static_cast<unsigned long>(hr_bad));
+                }
+            }
+        }
+#endif
+        check(!f.shell.device_errors.load() && !f.device.unexpected.load() &&
+                  f.device.root_signature.refs.load() == refs0 && f.context.live.load() == live0,
+              "BD-584 invariants clean (device_errors=%llu unexpected=%llu refs=%lu live=%u)",
+              static_cast<unsigned long long>(f.shell.device_errors.load()),
+              static_cast<unsigned long long>(f.device.unexpected.load()),
+              static_cast<unsigned long>(f.device.root_signature.refs.load()), f.context.live.load());
     }
 
     // 9. Diagnostics and priority. A recording thread at ABOVE_NORMAL; the drain after its Close waits while the
