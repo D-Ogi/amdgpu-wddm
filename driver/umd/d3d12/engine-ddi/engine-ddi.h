@@ -606,8 +606,13 @@ uint32_t pso_detach_summary() noexcept;
 // viewports and scissors, blend factor and stencil reference, graphics root arguments): with deferred replay on, it
 // writes the slot's own ring entry from the table entry itself, without the shell's entry thunk; anything else, and
 // every call of an arm without it, goes to the slot as filled before.
-// install_direct_list: writes the direct entries over the graphics table's (table_index 1) slots, keeping those as
-// the fallback. A later call for another device must find the same slots (else false: that table keeps them).
+// Command-list 3D table indices (D3D12DDI_TABLE_TYPE_COMMAND_LIST_3D): graphics (DIRECT/BUNDLE) is table 0,
+// matching the WDK single-table convention and HLK DDI hooks on TableNum 0; compute/copy is table 1 (BD-585).
+inline constexpr uint32_t kGraphicsListTable = 0u;
+inline constexpr uint32_t kComputeListTable = 1u;
+
+// install_direct_list: writes the direct entries over the graphics table's (kGraphicsListTable = 0) slots, keeping
+// those as the fallback. A later call for another device must find the same slots (else false: that table keeps them).
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
 // The direct entry records only for a context the shell admits as it admits its own fast entry (the recording
@@ -670,9 +675,10 @@ struct FillInfo {
 // CreateDevice"). It never touches RUNTIME slots or shell-owned MIXED slots. It fails with E_INVALIDARG if
 // table_size is not sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0088).
 HRESULT fill_device_core(D3D12DDI_DEVICE_FUNCS_CORE_0088* table, SIZE_T table_size, const FillInfo* info) noexcept;
-// Fills all 70 command-list slots for one uTableNum: 0 is the compute table, 1 the graphics table. Graphics-only
-// slots in the compute table report E_INVALIDARG through report_list_error. pfnPresent gets a fail-safe entry;
-// the shell overrides it with its own Present, which calls resource_allocation.
+// Fills all 70 command-list slots for one uTableNum: 0 (kGraphicsListTable) is the graphics table, 1
+// (kComputeListTable) the compute table. Graphics-only slots in the compute table report E_INVALIDARG through
+// report_list_error. pfnPresent gets a fail-safe entry; the shell overrides it with its own Present, which calls
+// resource_allocation.
 HRESULT fill_command_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, SIZE_T table_size, uint32_t table_index,
                           const FillInfo* info) noexcept;
 // Sets L68 pfnBarrier of a table fill_command_list filled to the 0088 entry, the one of DDI builds 92 and 93

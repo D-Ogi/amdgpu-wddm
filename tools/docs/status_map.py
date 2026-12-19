@@ -1057,7 +1057,7 @@ def umd_metric(kits: Path | None, prior: dict | None) -> dict:
         "title": "D3D12 user-mode DDI",
         "header": header_info,
         "build": build,
-        "table": "OpenAdapter12 and fill_native_tables in driver/umd/d3d12 (the command-list slots of table 1, "
+        "table": "OpenAdapter12 and fill_native_tables in driver/umd/d3d12 (the command-list slots of table 0, "
                  "the graphics table)",
         "groups": groups,
     }

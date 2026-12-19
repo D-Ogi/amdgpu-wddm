@@ -189,7 +189,7 @@ void test_generic_programs(Env& env, Device& device) {
     if (FAILED(hr)) { if (queue) engine_ddi::destroy_engine_queue(queue); return; }
     auto* list_record = static_cast<engine_ddi::CommandListRecord*>(recording.list);
     auto* engine_list = list_record->list();
-    auto& table = env.lists[1]; const auto list = recording.hlist();
+    auto& table = env.lists[engine_ddi::kGraphicsListTable]; const auto list = recording.hlist();
     const D3D12_VIEWPORT viewport{0, 0, 16, 16, 0, 1}; const D3D12_RECT scissor{0, 0, 16, 16};
     HANDLE setup_entered = nullptr, setup_release = nullptr;
     std::atomic<DWORD> setup_wait{WAIT_OBJECT_0};

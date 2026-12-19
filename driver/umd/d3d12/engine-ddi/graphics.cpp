@@ -684,7 +684,7 @@ void fill_core_graphics(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {
 }
 
 void fill_list_graphics(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_index) noexcept {
-    if (table_index != 1) return;                       // the compute table keeps its rejections
+    if (table_index != kGraphicsListTable) return;      // the compute table keeps its rejections
     t->pfnDrawInstanced = draw_instanced;
     t->pfnDrawIndexedInstanced = draw_indexed_instanced;
     t->pfnIaSetTopology = ia_set_topology;
@@ -709,7 +709,7 @@ namespace {
 // The direct slots have the same types in the 0092 and the 0094 layout; L68, where the two differ, is not one of
 // them. A second layout's table holds other wrappers than the first one's and keeps them (no direct entries).
 template <class Table> bool install_direct(Table* t, uint32_t table_index) noexcept {
-    if (!t || table_index != 1) return false;
+    if (!t || table_index != kGraphicsListTable) return false;
     entry_knobs();                              // the arm before the first call: direct unless BC250_ENTRY_PATH
     bool ok = true;
     AcquireSRWLockExclusive(&g_direct_lock);

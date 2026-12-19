@@ -148,7 +148,7 @@ void test_raytracing(Env& env) {
     checkf(hr == S_OK && device.context, "raytracing: device context in RuntimeBacked mode (hr %08lx)",
            static_cast<unsigned long>(hr));
     if (hr != S_OK) return;
-    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[0];
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kComputeListTable];
 
     // 1. Prebuild info. The instance and vertex addresses are not read for it.
     Buffer upload;
@@ -300,10 +300,10 @@ void test_raytracing(Env& env) {
     hr = engine_ddi::create_engine_queue(device.context, &qdesc, &queue, &queue);
     Recording rec;
     if (hr == S_OK) hr = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE, rec);
-    checkf(hr == S_OK && queue && rec.table == 0,
+    checkf(hr == S_OK && queue && rec.table == engine_ddi::kComputeListTable,
            "raytracing: COMPUTE engine queue and a COMPUTE list on the compute table (hr %08lx)",
            static_cast<unsigned long>(hr));
-    if (hr != S_OK || rec.table != 0) return;
+    if (hr != S_OK || rec.table != engine_ddi::kComputeListTable) return;
 
     // 2. The list.
     const D3D12DDIARG_RESOURCE_BARRIER_0022 begin[] = {
@@ -1199,7 +1199,7 @@ void test_raytracing_pipeline(Env& env) {
     checkf(hr == S_OK && device.context, "raytracing pipeline: device context in RuntimeBacked mode (hr %08lx)",
            static_cast<unsigned long>(hr));
     if (hr != S_OK) return;
-    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[0];
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kComputeListTable];
 
     // The scene of round trip 8: one triangle, one instance.
     Buffer upload;
@@ -2096,10 +2096,10 @@ void test_raytracing_pipeline(Env& env) {
     hr = engine_ddi::create_engine_queue(device.context, &qdesc, &queue, &queue);
     Recording rec;
     if (hr == S_OK) hr = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE, rec);
-    checkf(hr == S_OK && queue && rec.table == 0,
+    checkf(hr == S_OK && queue && rec.table == engine_ddi::kComputeListTable,
            "raytracing pipeline: COMPUTE engine queue and a COMPUTE list on the compute table (hr %08lx)",
            static_cast<unsigned long>(hr));
-    if (hr != S_OK || rec.table != 0) return;
+    if (hr != S_OK || rec.table != engine_ddi::kComputeListTable) return;
     const D3D12DDIARG_RESOURCE_BARRIER_0022 begin[] = {
         transition(scratch, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_UNORDERED_ACCESS),
         transition(out, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_UNORDERED_ACCESS),

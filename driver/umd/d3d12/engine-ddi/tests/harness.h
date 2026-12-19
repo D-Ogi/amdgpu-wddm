@@ -73,7 +73,7 @@ struct Env {
     PFN_vkGetInstanceProcAddr gipa = nullptr;   // the Vulkan entry the engine device was created with
     BC250_VKD3D_ENGINE_FUNCS funcs{};
     D3D12DDI_DEVICE_FUNCS_CORE_0088 core{};
-    D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 lists[2]{};     // [0] compute table, [1] graphics table
+    D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 lists[2]{};     // [0] graphics table, [1] compute table
     Storage storage;
 };
 

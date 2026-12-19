@@ -1183,9 +1183,20 @@ public:
                                                   ID3D12Fence*, UINT64) override {
         return odd(E_NOTIMPL);
     }
+    FakeList* created_lists = nullptr;
+    uint32_t created_list_count = 0;
+    uint32_t created_list_next = 0;
     // ID3D12Device4
-    HRESULT STDMETHODCALLTYPE CreateCommandList1(UINT, D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_FLAGS, REFIID,
+    HRESULT STDMETHODCALLTYPE CreateCommandList1(UINT, D3D12_COMMAND_LIST_TYPE type, D3D12_COMMAND_LIST_FLAGS, REFIID,
                                                  void** out) override {
+        if (created_lists && out) {
+            if (created_list_next >= created_list_count) return E_FAIL;
+            FakeList& fl = created_lists[created_list_next++];
+            fl.type = type;
+            fl.AddRef();
+            *out = static_cast<ID3D12GraphicsCommandList*>(&fl);
+            return S_OK;
+        }
         return none(out);
     }
     HRESULT STDMETHODCALLTYPE CreateProtectedResourceSession(const D3D12_PROTECTED_RESOURCE_SESSION_DESC*, REFIID,
@@ -1728,8 +1739,8 @@ void APIENTRY replay_log(void* shell, const char* line) {
 }
 
 D3D12DDI_DEVICE_FUNCS_CORE_0088 g_core{};
-D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_compute_list{};     // the compute/copy table (table_index == 0)
-D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_list{};             // the graphics table (table_index == 1)
+D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_compute_list{};     // the compute/copy table (kComputeListTable == 1)
+D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 g_list{};             // the graphics table (kGraphicsListTable == 0)
 PFND3D12DDI_BARRIER_0094 g_barrier94 = nullptr;            // L68 of the graphics table at 0094 (make_list_0094)
 D3D12DDI_RENDER_PASS_FUNCS_0053 g_pass{};                 // the render pass table (fill_render_pass)
 DeviceContext* APIENTRY resolve_device(D3D12DDI_HDEVICE device) {
@@ -1742,7 +1753,7 @@ struct ListBox {
     CommandListRecord record;
     D3D12DDI_HCOMMANDLIST h;
     ListBox(DeviceContext* c, D3D12_COMMAND_LIST_TYPE kind, uint32_t number)
-        : record{{Tag::CommandList, 0, &engine, c}, {&engine}, kind, 1, false}, h{&record} {
+        : record{{Tag::CommandList, 0, &engine, c}, {&engine}, kind, kGraphicsListTable, false}, h{&record} {
         engine.type = kind;
         engine.id = number;
     }
@@ -2634,8 +2645,8 @@ int main() {
 
     const FillInfo fill{sizeof(FillInfo), resolve_device};
     check(fill_device_core(&g_core, sizeof(g_core), &fill) == S_OK &&
-              fill_command_list(&g_compute_list, sizeof(g_compute_list), 0, &fill) == S_OK &&
-              fill_command_list(&g_list, sizeof(g_list), 1, &fill) == S_OK &&
+              fill_command_list(&g_compute_list, sizeof(g_compute_list), kComputeListTable, &fill) == S_OK &&
+              fill_command_list(&g_list, sizeof(g_list), kGraphicsListTable, &fill) == S_OK &&
               fill_render_pass(&g_pass, sizeof(g_pass), &fill) == S_OK && g_pass.pfnBeginRenderPass &&
               g_pass.pfnEndRenderPass,
           "tables filled, the render pass table among them");
@@ -2654,7 +2665,7 @@ int main() {
         D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 rest{};
         std::memcpy(&rest, &t94, sizeof(rest));
         rest.pfnBarrier = g_list.pfnBarrier;
-        const bool compute_made = fill_command_list(&compute, sizeof(compute), 0, &fill) == S_OK &&
+        const bool compute_made = fill_command_list(&compute, sizeof(compute), kComputeListTable, &fill) == S_OK &&
                                   make_list_0094(compute, &compute94) && compute94.pfnBarrier == t94.pfnBarrier;
         check(picked && refused && made && compute_made && t92.pfnBarrier == g_list.pfnBarrier &&
                   t93.pfnBarrier == g_list.pfnBarrier && t94.pfnBarrier &&
@@ -6834,7 +6845,7 @@ int main() {
             return p;
         };
 
-        // 26a. 4-byte and 8-byte AtomicCopyBufferRegion across Direct (table 1), Compute (table 0), and Copy (table 0),
+        // 26a. 4-byte and 8-byte AtomicCopyBufferRegion across Direct (table 0), Compute (table 1), and Copy (table 1),
         // verified both with deferred replay off and on.
         const struct QueueCase {
             const char* name;
@@ -6851,7 +6862,7 @@ int main() {
             for (int mode = 0; mode < 2; ++mode) {
                 if (mode == 1 && !f.on()) ok = false;
                 ListBox& l = f.list(qc.type);
-                l.record.table = qc.table == &g_list ? 1u : 0u;
+                l.record.table = qc.table == &g_list ? kGraphicsListTable : kComputeListTable;
                 f.reset(l);
                 qc.table->pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 12), make_placement(&o.buffer, 20), 4);
                 qc.table->pfnAtomicCopyBufferRegion(l.h, make_placement(&o.buffer2, 24), make_placement(&o.buffer, 40), 8);
@@ -6880,7 +6891,7 @@ int main() {
         // 26b. Negative controls for L51: invalid byte counts, misaligned offsets, missing resources, missing List1.
         {
             ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_COPY);
-            l.record.table = 0;
+            l.record.table = kComputeListTable;
             f.reset(l);
             const uint64_t quiet = l.engine.calls.load();
             const auto expect_err = [&](const char* what, HRESULT want_hr, auto call) {
@@ -6971,7 +6982,7 @@ int main() {
             bool standalone_ok = true;
             for (const UINT flags : ranged_flags) {
                 ListBox& l = f.list(D3D12_COMMAND_LIST_TYPE_COPY);
-                l.record.table = 0;
+                l.record.table = kComputeListTable;
                 f.reset(l);
                 const D3D12DDIARG_RESOURCE_BARRIER_0022 rb = make_ranged(&o.buffer, flags);
                 g_compute_list.pfnResourceBarrier(l.h, 1, &rb);
@@ -7890,6 +7901,123 @@ int main() {
                   "BD-558 CopyTiles still refuses UNKNOWN/ROW_MAJOR textures, xa_emulation and Opened (calls=%llu, errs=%u)",
                   static_cast<unsigned long long>(l.engine.calls.load() - bad_calls_before),
                   f.shell.list_errors.load() - bad_errs_before);
+        }
+
+        // BD-585: graphics (DIRECT/BUNDLE) command lists MUST bind to D3D12DDI_TABLE_TYPE_COMMAND_LIST_3D table 0
+        // (kGraphicsListTable == 0) so HLK GetDDITable(COMMAND_LIST_3D, 0) hooks intercept DIRECT lists, while
+        // COMPUTE/COPY bind to table 1 (kComputeListTable == 1) and reject graphics-only slots.
+        {
+            check(kGraphicsListTable == 0u && kComputeListTable == 1u,
+                  "BD-585 list table constants: graphics=0 compute=1 (got %u/%u)", kGraphicsListTable,
+                  kComputeListTable);
+            struct BindCapture {
+                Shell* shell;
+                uint32_t last_table{UINT32_MAX};
+                uint32_t bind_calls{0};
+                static void APIENTRY on_device_error(void* p, HRESULT hr) {
+                    device_error(static_cast<BindCapture*>(p)->shell, hr);
+                }
+                static void APIENTRY on_list_error(void* p, D3D12DDI_HRTCOMMANDLIST list, HRESULT hr) {
+                    list_error(static_cast<BindCapture*>(p)->shell, list, hr);
+                }
+                static BOOL APIENTRY on_device_lost(void* p) {
+                    return device_lost(static_cast<BindCapture*>(p)->shell);
+                }
+                static HRESULT APIENTRY bind(void* p, D3D12DDI_HRTCOMMANDLIST, uint32_t table_index) {
+                    auto* self = static_cast<BindCapture*>(p);
+                    self->last_table = table_index;
+                    ++self->bind_calls;
+                    return S_OK;
+                }
+            };
+            FakeList fake_lists[4];
+            Fixture f;
+            f.device.created_lists = fake_lists;
+            f.device.created_list_count = 4;
+            BindCapture cap{&f.shell};
+            const ShellHooks saved_hooks = f.context.hooks;
+            f.context.device4 = &f.device;
+            f.context.hooks.shell = &cap;
+            f.context.hooks.report_device_error = BindCapture::on_device_error;
+            f.context.hooks.report_list_error = BindCapture::on_list_error;
+            f.context.hooks.is_device_lost = BindCapture::on_device_lost;
+            f.context.hooks.bind_list_table = BindCapture::bind;
+            const struct {
+                const char* name;
+                D3D12DDI_COMMAND_LIST_TYPE type;
+                D3D12DDI_COMMAND_QUEUE_FLAGS flags;
+                uint32_t expected_table;
+            } list_cases[4] = {
+                {"DIRECT", D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_3D, kGraphicsListTable},
+                {"BUNDLE", D3D12DDI_COMMAND_LIST_TYPE_BUNDLE, D3D12DDI_COMMAND_QUEUE_FLAG_3D, kGraphicsListTable},
+                {"COMPUTE", D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE, kComputeListTable},
+                {"COPY", D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_COPY, kComputeListTable},
+            };
+            const uint32_t live_before = f.context.live.load();
+            bool refs_clean = true;
+            for (uint32_t i = 0; i < 4; ++i) {
+                CommandListRecord rec{};
+                D3D12DDIARG_CREATE_COMMAND_LIST_0040 args{};
+                args.Type = list_cases[i].type;
+                args.QueueFlags = list_cases[i].flags;
+                args.NodeMask = 0;
+                cap.last_table = UINT32_MAX;
+                const HRESULT hr = g_core.pfnCreateCommandList(f.hdevice, &args, {&rec}, {&rec});
+                check(hr == S_OK && cap.last_table == list_cases[i].expected_table &&
+                          rec.table == list_cases[i].expected_table,
+                      "BD-585 CreateCommandList(%s) binds TableNum=%u (hr=%08lx bound=%u rec=%u)", list_cases[i].name,
+                      list_cases[i].expected_table, static_cast<unsigned long>(hr), cap.last_table, rec.table);
+                if (hr == S_OK) g_core.pfnDestroyCommandList(f.hdevice, {&rec});
+                if (fake_lists[i].refs.load() != 1) refs_clean = false;
+            }
+            f.context.hooks = saved_hooks;
+            check(cap.bind_calls == 4 && f.context.live.load() == live_before && refs_clean,
+                  "BD-585 CreateCommandList/DestroyCommandList balanced with zero COM ref leaks (binds=%u live_delta=%u)",
+                  cap.bind_calls, f.context.live.load() - live_before);
+
+            // Verify TableNum 0 (g_list) forwards reserved root UAV indices 32..63 cleanly, while TableNum 1
+            // (g_compute_list) rejects graphics-only slots with E_INVALIDARG and zero backend calls.
+            Fixture f2;
+            ListBox& direct = f2.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+            f2.reset(direct);
+            const uint32_t errs_before = f2.shell.list_errors.load();
+            const uint64_t direct_calls_before = direct.engine.calls.load();
+            for (UINT idx = 32; idx < 64; ++idx) {
+                const D3D12_GPU_VIRTUAL_ADDRESS va = 0x10000000ULL + static_cast<uint64_t>(idx) * 256ULL;
+                g_list.pfnSetGraphicsRootUnorderedAccessView(direct.h, idx, va);
+                g_list.pfnSetComputeRootUnorderedAccessView(direct.h, idx, va);
+            }
+            check(f2.shell.list_errors.load() == errs_before &&
+                      direct.engine.calls.load() == direct_calls_before + 64 &&
+                      direct.engine.log.find("SetGraphicsRootUnorderedAccessView(32,") != std::string::npos &&
+                      direct.engine.log.find("SetComputeRootUnorderedAccessView(32,") != std::string::npos &&
+                      direct.engine.log.find("SetGraphicsRootUnorderedAccessView(63,") != std::string::npos &&
+                      direct.engine.log.find("SetComputeRootUnorderedAccessView(63,") != std::string::npos,
+                  "BD-585 TableNum 0 forwards all 64 reserved root UAV calls 32..63 (calls=%llu errs=%u)",
+                  static_cast<unsigned long long>(direct.engine.calls.load() - direct_calls_before),
+                  f2.shell.list_errors.load() - errs_before);
+
+            ListBox& comp = f2.list(D3D12_COMMAND_LIST_TYPE_COMPUTE);
+            comp.record.table = kComputeListTable;
+            f2.reset(comp);
+            const uint64_t comp_calls_before = comp.engine.calls.load();
+            const FLOAT rgba[4]{};
+            bool all_rejected = true;
+            const auto expect_compute_reject = [&](auto&& fn) {
+                const uint32_t before = f2.shell.list_errors.load();
+                f2.shell.list_error = S_OK;
+                fn();
+                if (f2.shell.list_errors.load() != before + 1 || f2.shell.list_error.load() != E_INVALIDARG)
+                    all_rejected = false;
+            };
+            expect_compute_reject([&] { g_compute_list.pfnDrawInstanced(comp.h, 3, 1, 0, 0); });
+            expect_compute_reject([&] { g_compute_list.pfnSetGraphicsRootUnorderedAccessView(comp.h, 32, 0x10000000ULL); });
+            expect_compute_reject(
+                [&] { g_compute_list.pfnClearRenderTargetView(comp.h, D3D12DDI_CPU_DESCRIPTOR_HANDLE{1}, rgba, 0, nullptr); });
+            check(all_rejected && comp.engine.calls.load() == comp_calls_before,
+                  "BD-585 TableNum 1 (compute) rejects each graphics-only slot with E_INVALIDARG and zero backend calls "
+                  "(calls=%llu)",
+                  static_cast<unsigned long long>(comp.engine.calls.load() - comp_calls_before));
         }
     }
 

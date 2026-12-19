@@ -55,7 +55,8 @@ void test_copy(Env& env, Device& device) {
 
     Recording rec;
     hr = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec);
-    checkf(hr == S_OK && rec.table == 1, "copy: pool, recorder and DIRECT list, bound to the graphics table (hr %08lx)",
+    checkf(hr == S_OK && rec.table == engine_ddi::kGraphicsListTable,
+           "copy: pool, recorder and DIRECT list, bound to the graphics table (hr %08lx)",
            static_cast<unsigned long>(hr));
     if (hr == S_OK)
         check(engine_ddi::command_list_shell(rec.hlist()) == &device.shell,

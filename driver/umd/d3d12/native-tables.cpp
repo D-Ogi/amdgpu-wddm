@@ -573,9 +573,9 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
             // Older direct entries carry driver handles. Newer layouts keep their typed wrappers until a
             // matching direct-entry implementation has been measured; never reinterpret an API handle.
             if constexpr(std::is_same_v<L,List> || std::is_same_v<L,List94>) {
-                if(number==1 && !ddi_experiment_off("direct-entry") && !ddi_experiment_off("recording-bind") &&
+                if(number==engine_ddi::kGraphicsListTable && !ddi_experiment_off("direct-entry") && !ddi_experiment_off("recording-bind") &&
                    !ddi_experiment_off("deferred-replay") && ddi_trace_mode()!=1)
-                    (void)engine_ddi::install_direct_list(&wrapped,1);
+                    (void)engine_ddi::install_direct_list(&wrapped,engine_ddi::kGraphicsListTable);
             }
             HRESULT result=S_OK;
             AcquireSRWLockExclusive(&adapter.tables_lock);

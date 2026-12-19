@@ -176,14 +176,16 @@ void APIENTRY modern_list_error(D3D12DDI_HCOMMANDLIST list, HRESULT hr) {
 
 void test_api_command_list_entries(const engine_ddi::FillInfo& info) {
     D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 legacy{};
-    expect(native12::compose_list_0092(&legacy, sizeof(legacy), 1, present, info) == S_OK,
+    expect(native12::compose_list_0092(&legacy, sizeof(legacy), engine_ddi::kGraphicsListTable, present, info) == S_OK,
            "compose source for API command-list test");
     D3D12DDI_COMMAND_LIST_FUNCS_3D_0094 base{};
     expect(engine_ddi::make_list_0094(legacy, &base), "make typed 0094 source");
     base.pfnDrawInstanced = scoped_draw;
     D3D12DDI_COMMAND_LIST_FUNCS_3D_0114 source{}, wrapped{};
-    expect(native12::upgrade_list(base, &source, 1, modern_list_error), "make typed 0114 source");
-    expect(native12::DdiEntryTables<StateObjectPolicy>::wrap_list(1, source, &wrapped) == S_OK,
+    expect(native12::upgrade_list(base, &source, engine_ddi::kGraphicsListTable, modern_list_error),
+           "make typed 0114 source");
+    expect(native12::DdiEntryTables<StateObjectPolicy>::wrap_list(engine_ddi::kGraphicsListTable, source, &wrapped) ==
+               S_OK,
            "wrap 0114 with production EntryOwner resolver");
     expect(wrapped.pfnDrawInstanced && wrapped.pfnSetProgram && wrapped.pfnDispatchGraph,
            "0114 wrapper supplies all tested entries");

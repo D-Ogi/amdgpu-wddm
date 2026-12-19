@@ -176,8 +176,9 @@ HRESULT APIENTRY create_list(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_C
                                                 D3D12_COMMAND_LIST_FLAG_NONE, __uuidof(ID3D12GraphicsCommandList),
                                                 reinterpret_cast<void**>(&list));
     if (FAILED(hr)) return hr;
-    const uint32_t table =
-        (type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_BUNDLE) ? 1u : 0u;
+    const uint32_t table = (type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_BUNDLE)
+                               ? kGraphicsListTable
+                               : kComputeListTable;
     auto* r = new (h.pDrvPrivate)
         CommandListRecord{{Tag::CommandList, 0, list, c}, rt, static_cast<D3D12_COMMAND_LIST_TYPE>(type), table,
                           false};
@@ -1434,7 +1435,7 @@ void fill_list_commands(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_i
     t->pfnSetProtectedResourceSession = set_protected_session;
     t->pfnClearRootArguments = clear_root_arguments;
     t->pfnSetMarker = set_marker;
-    if (table_index == 1) t->pfnExecuteBundle = execute_bundle;
+    if (table_index == kGraphicsListTable) t->pfnExecuteBundle = execute_bundle;
     t->pfnExecuteIndirect = execute_indirect;
     t->pfnBuildRaytracingAccelerationStructure = build_acceleration_structure;
     t->pfnEmitRaytracingAccelerationStructurePostbuildInfo = emit_postbuild_info;
@@ -1444,7 +1445,7 @@ void fill_list_commands(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_i
     // L56 is in both tables: the engine admits the immediate write on every queue type it creates, and 1006
     // WriteBufferImmediateQueueFlags reports exactly those queues.
     t->pfnWriteBufferImmediate = write_buffer_immediate;
-    if (table_index != 1) return;                      // the compute table keeps its rejections
+    if (table_index != kGraphicsListTable) return;     // the compute table keeps its rejections
     t->pfnResourceResolveSubresource = resolve_subresource;
     t->pfnResourceResolveSubresourceRegion = resolve_subresource_region;
     t->pfnOMSetDepthBounds = om_set_depth_bounds;

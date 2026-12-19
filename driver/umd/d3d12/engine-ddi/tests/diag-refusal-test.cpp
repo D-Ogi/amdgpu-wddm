@@ -212,9 +212,11 @@ int main() {
     D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 compute_table{};
     D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 graphics_table{};
     check(engine_ddi::fill_device_core(&core, sizeof(core), &fill) == S_OK, "fill_device_core");
-    check(engine_ddi::fill_command_list(&compute_table, sizeof(compute_table), 0, &fill) == S_OK,
+    check(engine_ddi::fill_command_list(&compute_table, sizeof(compute_table), engine_ddi::kComputeListTable, &fill) ==
+              S_OK,
           "fill_command_list(compute)");
-    check(engine_ddi::fill_command_list(&graphics_table, sizeof(graphics_table), 1, &fill) == S_OK,
+    check(engine_ddi::fill_command_list(&graphics_table, sizeof(graphics_table), engine_ddi::kGraphicsListTable,
+                                        &fill) == S_OK,
           "fill_command_list(graphics)");
 
     D3D12DDI_HDEVICE hdev{&context};
@@ -350,14 +352,14 @@ int main() {
     engine_ddi::CommandListRecord compute_list{};
     compute_list.h = {engine_ddi::Tag::CommandList, 0, &list_obj, &context};
     compute_list.type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
-    compute_list.table = 0;
+    compute_list.table = engine_ddi::kComputeListTable;
     compute_list.recording = true;
     D3D12DDI_HCOMMANDLIST hcompute{&compute_list};
 
     engine_ddi::CommandListRecord direct_list{};
     direct_list.h = {engine_ddi::Tag::CommandList, 0, &list_obj, &context};
     direct_list.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    direct_list.table = 1;
+    direct_list.table = engine_ddi::kGraphicsListTable;
     direct_list.recording = true;
     D3D12DDI_HCOMMANDLIST hdirect{&direct_list};
 
@@ -369,7 +371,7 @@ int main() {
         const std::string text = read_log();
         check(shell.list_errors == before + 1 && shell.last_list_hr == E_INVALIDARG &&
                   count_substr(text, "engine-ddi: graphics-only slot L+0x") >= 1 &&
-                  count_substr(text, "called on compute table (list type=2 table=0): hr=80070057") == 1,
+                  count_substr(text, "called on compute table (list type=2 table=1): hr=80070057") == 1,
               "FailSafe::graphics_only logs slot, table and hr before report_list");
     }
 
@@ -381,8 +383,8 @@ int main() {
         graphics_table.pfnResourceResolveSubresource(hcompute, {}, 0, {}, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
         const std::string text = read_log();
         check(shell.list_errors == before + 2 && shell.last_list_hr == E_INVALIDARG &&
-                  count_substr(text, "engine-ddi: ClearRenderTargetView: rejected on compute table (list type=2 table=0): hr=80070057") == 1 &&
-                  count_substr(text, "engine-ddi: ResourceResolveSubresource: rejected on compute table (list type=2 table=0): hr=80070057") == 1,
+                  count_substr(text, "engine-ddi: ClearRenderTargetView: rejected on compute table (list type=2 table=1): hr=80070057") == 1 &&
+                  count_substr(text, "engine-ddi: ResourceResolveSubresource: rejected on compute table (list type=2 table=1): hr=80070057") == 1,
               "reject_in_compute_table logs slot names and table");
     }
 

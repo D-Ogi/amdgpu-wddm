@@ -214,7 +214,7 @@ struct Vertex {
 void test_bundles(Env& env, Device& device, engine_ddi::EngineQueue* queue, D3D12DDI_HROOTSIGNATURE hrs,
                   D3D12DDI_HPIPELINESTATE hpso, D3D12DDI_GPU_VIRTUAL_ADDRESS vb_va, const Buffer& target,
                   const Buffer& readback, D3D12DDI_CPU_DESCRIPTOR_HANDLE rtv, const Recording& closed) {
-    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[1];
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kGraphicsListTable];
     constexpr UINT kSeeds[2] = {0xA11CE000u, 0x0B0B0000u};     // left half, right half; neither is kSeed
     const uint32_t device_before = device.shell.device_errors;
     const uint32_t list_before = device.shell.list_errors;
@@ -225,8 +225,10 @@ void test_bundles(Env& env, Device& device, engine_ddi::EngineQueue* queue, D3D1
     const HRESULT hr_n =
         open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, nested, D3D12DDI_COMMAND_LIST_TYPE_BUNDLE);
     const HRESULT hr_p = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, parent);
-    const bool opened = hr_b == S_OK && hr_n == S_OK && hr_p == S_OK && bundle.table == 1 && nested.table == 1 &&
-                        parent.table == 1 && device.shell.list_errors == list_before;
+    const bool opened = hr_b == S_OK && hr_n == S_OK && hr_p == S_OK &&
+                        bundle.table == engine_ddi::kGraphicsListTable &&
+                        nested.table == engine_ddi::kGraphicsListTable &&
+                        parent.table == engine_ddi::kGraphicsListTable && device.shell.list_errors == list_before;
     checkf(opened, "bundles: two BUNDLE lists and a DIRECT list reset on the graphics table (hr %08lx %08lx %08lx)",
            static_cast<unsigned long>(hr_b), static_cast<unsigned long>(hr_n), static_cast<unsigned long>(hr_p));
 
@@ -638,11 +640,12 @@ void test_graphics(Env& env, Device& device) {
     Recording rec;
     if (hr == S_OK) {
         hr = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec);
-        checkf(hr == S_OK && rec.table == 1, "graphics: DIRECT list bound to the graphics table (hr %08lx, table %u)",
+        checkf(hr == S_OK && rec.table == engine_ddi::kGraphicsListTable,
+               "graphics: DIRECT list bound to the graphics table (hr %08lx, table %u)",
                static_cast<unsigned long>(hr), rec.table);
     }
-    if (hr == S_OK && rec.table == 1) {
-        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[1];
+    if (hr == S_OK && rec.table == engine_ddi::kGraphicsListTable) {
+        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kGraphicsListTable];
         t.pfnSetGraphicsRootSignature(rec.hlist(), hrs);
         t.pfnSetPipelineState(rec.hlist(), hpso);
         t.pfnSetGraphicsRoot32BitConstant(rec.hlist(), 0, kSeed, 0);

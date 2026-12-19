@@ -443,7 +443,7 @@ HRESULT open_recording(Env& env, Device& device, D3D12DDI_COMMAND_QUEUE_FLAGS qu
 // the compute table gets the calls that are legal there. Any error they report fails the recording.
 void write_default_state(Env& env, Device& device, Recording& r) {
     const auto& t = env.lists[r.table];
-    const bool graphics = r.table == 1;
+    const bool graphics = r.table == engine_ddi::kGraphicsListTable;
     const uint32_t device_before = device.shell.device_errors;
     const uint32_t list_before = device.shell.list_errors;
     const FLOAT blend[4] = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -642,10 +642,13 @@ int wmain(int argc, wchar_t** argv) {
     // Table composition, as the shell's FillDDITable will do it: engine-ddi first, the shell's slots after.
     const engine_ddi::FillInfo fill{sizeof(engine_ddi::FillInfo), resolve_device};
     check(engine_ddi::fill_device_core(&env.core, sizeof(env.core), &fill) == S_OK &&
-              engine_ddi::fill_command_list(&env.lists[0], sizeof(env.lists[0]), 0, &fill) == S_OK &&
-              engine_ddi::fill_command_list(&env.lists[1], sizeof(env.lists[1]), 1, &fill) == S_OK,
+              engine_ddi::fill_command_list(&env.lists[engine_ddi::kGraphicsListTable], sizeof(env.lists[0]),
+                                            engine_ddi::kGraphicsListTable, &fill) == S_OK &&
+              engine_ddi::fill_command_list(&env.lists[engine_ddi::kComputeListTable], sizeof(env.lists[1]),
+                                            engine_ddi::kComputeListTable, &fill) == S_OK,
           "core table and both command-list tables filled");
-    const bool direct = engine_ddi::install_direct_list(&env.lists[1], 1);
+    const bool direct =
+        engine_ddi::install_direct_list(&env.lists[engine_ddi::kGraphicsListTable], engine_ddi::kGraphicsListTable);
     std::printf("info  entry path: direct entries %s\n", direct ? "installed over the graphics table's slots" : "off");
     // wait_queue_idle once took a removed device's UINT64_MAX for completion.
     check(fence_reached(1, 1) && fence_reached(7, 1) && !fence_reached(0, 1) && !fence_reached(UINT64_MAX, 1),
@@ -657,13 +660,15 @@ int wmain(int argc, wchar_t** argv) {
         int reused = 0, other = 0;
         const D3D12DDI_HRTCOMMANDLIST handle{&reused};
         check(shell.table_of(handle) == -1, "shell binding: a handle never bound has no table");
-        bind_list_table(&shell, handle, 0);
-        bind_list_table(&shell, D3D12DDI_HRTCOMMANDLIST{&other}, 0);
-        bind_list_table(&shell, handle, 1);
-        check(shell.table_of(handle) == 1 && shell.table_of(D3D12DDI_HRTCOMMANDLIST{&other}) == 0,
+        bind_list_table(&shell, handle, engine_ddi::kComputeListTable);
+        bind_list_table(&shell, D3D12DDI_HRTCOMMANDLIST{&other}, engine_ddi::kComputeListTable);
+        bind_list_table(&shell, handle, engine_ddi::kGraphicsListTable);
+        check(shell.table_of(handle) == static_cast<int>(engine_ddi::kGraphicsListTable) &&
+                  shell.table_of(D3D12DDI_HRTCOMMANDLIST{&other}) == static_cast<int>(engine_ddi::kComputeListTable),
               "shell binding: a reused handle uses its latest table without changing another handle");
-        bind_list_table(&shell, handle, 0);
-        check(shell.table_of(handle) == 0, "shell binding: a subsequent reset can switch back to compute");
+        bind_list_table(&shell, handle, engine_ddi::kComputeListTable);
+        check(shell.table_of(handle) == static_cast<int>(engine_ddi::kComputeListTable),
+              "shell binding: a subsequent reset can switch back to compute");
     }
 
     Device device;

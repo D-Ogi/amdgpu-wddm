@@ -655,7 +655,7 @@ void fill_list_descriptors(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t tabl
     t->pfnSetDescriptorHeaps = set_descriptor_heaps;
     t->pfnClearUnorderedAccessViewUint = clear_uav_uint;
     t->pfnClearUnorderedAccessViewFloat = clear_uav_float;
-    if (table_index == 1) {                                          // the compute table keeps its rejection
+    if (table_index == kGraphicsListTable) {                         // the compute table keeps its rejection
         t->pfnClearRenderTargetView = clear_rtv;
         t->pfnClearDepthStencilView = clear_dsv;
     }

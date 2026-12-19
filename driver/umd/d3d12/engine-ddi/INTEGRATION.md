@@ -653,7 +653,7 @@ shared-resource plan in `docs/d3d12-shared-resources.md` names the audit.
 
 ## Device
 
-- FillDDITable: `fill_device_core` and `fill_command_list` (table 0 compute, 1 graphics) first, then the shell's
+- FillDDITable: `fill_device_core` and `fill_command_list` (table 0 graphics, 1 compute) first, then the shell's
   own slots over the 18 core slots engine-ddi leaves NULL, and the shell's `pfnPresent`.
   `D3D12DDI_TABLE_TYPE_0043_RENDER_PASS` (H:2507) goes to `fill_render_pass`. The shell asks for it only while the
   adapter's own RenderPassTier is above NOT_SUPPORTED (`adapter_render_pass_supported`). Below that the table

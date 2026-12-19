@@ -797,7 +797,7 @@ void report_command_list_error(D3D12DDI_HCOMMANDLIST list,HRESULT hr) noexcept {
 }
 
 bool reject_in_compute_table(const CommandListRecord* list, const char* slot) noexcept {
-    if (list->table != 0) return false;
+    if (list->table != kComputeListTable) return false;
     static std::atomic<int> budget{32};
     if (budget.load(std::memory_order_relaxed) > 0 && budget.fetch_sub(1, std::memory_order_relaxed) > 0)
         log_refusal("%s: rejected on compute table (list type=%u table=%u): hr=%08lx",
@@ -1036,7 +1036,7 @@ void fill_core_failsafe(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {
 
 void fill_list_failsafe(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_index) noexcept {
     using T = D3D12DDI_COMMAND_LIST_FUNCS_3D_0092;
-    const bool compute = table_index == 0;
+    const bool compute = table_index == kComputeListTable;
 #define FS(m) (t)->m = FailSafe<decltype((t)->m), 'L', offsetof(T, m)>::slot
 #define GFX(m) (t)->m = compute ? FailSafe<decltype((t)->m), 'L', offsetof(T, m)>::graphics_only \
                                 : FailSafe<decltype((t)->m), 'L', offsetof(T, m)>::slot

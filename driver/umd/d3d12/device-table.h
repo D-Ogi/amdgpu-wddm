@@ -64,7 +64,7 @@ inline HRESULT compose_core_0092(D3D12DDI_DEVICE_FUNCS_CORE_0088* output,
     return S_OK;
 }
 
-// The two tables are compute (0) and graphics (1). Present belongs to the shell
+// The two tables are graphics (0) and compute (1). Present belongs to the shell
 // even though engine-ddi installs a rejecting placeholder. Require its explicit
 // implementation so a missing Present cannot accidentally pass composition.
 inline HRESULT compose_list_0092(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* output,

@@ -157,9 +157,9 @@ int main() {
     check(engine_ddi::fill_command_list(&lists[0], sizeof(lists[0]), 2, &fill) == E_INVALIDARG,
           "list table: index 2 refused");
     check(engine_ddi::fill_device_core(&core, sizeof(core), &fill) == S_OK, "core table filled");
-    check(engine_ddi::fill_command_list(&lists[0], sizeof(lists[0]), 0, &fill) == S_OK &&
-              engine_ddi::fill_command_list(&lists[1], sizeof(lists[1]), 1, &fill) == S_OK,
-          "compute and graphics list tables filled");
+    check(engine_ddi::fill_command_list(&lists[0], sizeof(lists[0]), engine_ddi::kGraphicsListTable, &fill) == S_OK &&
+              engine_ddi::fill_command_list(&lists[1], sizeof(lists[1]), engine_ddi::kComputeListTable, &fill) == S_OK,
+          "graphics and compute list tables filled");
     // The shell fills its own slots over these; engine-ddi leaves them null.
     D3D12DDI_DEVICE_FUNCS_CORE_0088 shell_view = core;
     shell_view.pfnCalcPrivateCommandQueueSize = reinterpret_cast<decltype(shell_view.pfnCalcPrivateCommandQueueSize)>(1);

@@ -300,11 +300,12 @@ void test_compute(Env& env, Device& device) {
     Recording rec;
     if (hr == S_OK) {
         hr = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE, rec);
-        checkf(hr == S_OK && rec.table == 0, "compute: COMPUTE list bound to the compute table (hr %08lx, table %u)",
+        checkf(hr == S_OK && rec.table == engine_ddi::kComputeListTable,
+               "compute: COMPUTE list bound to the compute table (hr %08lx, table %u)",
                static_cast<unsigned long>(hr), rec.table);
     }
-    if (hr == S_OK && rec.table == 0) {
-        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[0];
+    if (hr == S_OK && rec.table == engine_ddi::kComputeListTable) {
+        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kComputeListTable];
         D3D12DDI_HDESCRIPTORHEAP heaps[] = {hheap};
         t.pfnSetDescriptorHeaps(rec.hlist(), 1, heaps);
         t.pfnSetComputeRootSignature(rec.hlist(), hrs);

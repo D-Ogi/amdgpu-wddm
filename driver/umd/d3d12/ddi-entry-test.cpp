@@ -441,14 +441,14 @@ int main() {
     static_assert(Tables::core_slots==122 && Tables::list_slots==70);
     static_assert(std::is_convertible_v<decltype(&ResultThunk::call),decltype(&result)>);
     Core source=source_core(),untouched=source,output=source;
-    List list_source=source_list(),wrapped_compute{},wrapped_graphics{};
+    List list_source=source_list(),wrapped_graphics{},wrapped_compute{};
     Core incomplete=source;incomplete.pfnImplicitShaderCacheControl=nullptr;
     assert(Tables::wrap_core(incomplete,&output)==E_INVALIDARG && !std::memcmp(&output,&untouched,sizeof(output)));
     assert(Tables::wrap_core(source,&wrapped_core)==S_OK);
-    assert(Tables::wrap_list(0,list_source,&wrapped_compute)==S_OK);
-    assert(Tables::wrap_list(1,list_source,&wrapped_graphics)==S_OK);
-    assert(wrapped_compute.pfnDispatch!=wrapped_graphics.pfnDispatch);
-    assert(Tables::wrap_list(2,list_source,&wrapped_compute)==E_INVALIDARG);
+    assert(Tables::wrap_list(0,list_source,&wrapped_graphics)==S_OK);
+    assert(Tables::wrap_list(1,list_source,&wrapped_compute)==S_OK);
+    assert(wrapped_graphics.pfnDispatch!=wrapped_compute.pfnDispatch);
+    assert(Tables::wrap_list(2,list_source,&wrapped_graphics)==E_INVALIDARG);
     assert(Tables::wrap_core(wrapped_core,&output)==E_INVALIDARG); // no double wrapping
     Core changed=source;changed.pfnCheckFormatSupport=other_format;
     assert(Tables::wrap_core(changed,&output)==E_UNEXPECTED && !std::memcmp(&output,&untouched,sizeof(output)));
@@ -462,7 +462,7 @@ int main() {
     assert(value==17 && a.calls==1 && b.calls==1 && !current && a.entered==a.left && b.entered==b.left);
     nested=false;
     assert(wrapped_core.pfnCalcPrivateFenceSize(ha,nullptr)==4097 && !current);
-    wrapped_compute.pfnDispatch({&a},2,3,4);wrapped_graphics.pfnDispatch({&b},2,3,4);
+    wrapped_graphics.pfnDispatch({&a},2,3,4);wrapped_compute.pfnDispatch({&b},2,3,4);
     assert(ResultThunk::call(ha,0)==S_FALSE && !current);
     assert(ResultThunk::call(ha,1)==E_OUTOFMEMORY && a.last_error==E_OUTOFMEMORY && a.failure_in_scope);
     assert(ResultThunk::call(ha,2)==E_FAIL && a.last_error==E_FAIL && a.failure_in_scope);
@@ -663,9 +663,9 @@ int main() {
     // A null handle resolves to no owner: refused on the full path, as before.
     fast_list.pfnDispatch({},2,3,4);
     assert(!current);
-    // The same slots under a policy without FastScope never take it (wrapped_compute is Policy's).
+    // The same slots under a policy without FastScope never take it (wrapped_graphics is Policy's).
     const unsigned fast_before=f.fast_entered.load(),entered_before_full=f.entered.load();
-    wrapped_compute.pfnDispatch(hf,2,3,4);
+    wrapped_graphics.pfnDispatch(hf,2,3,4);
     assert(f.fast_entered==fast_before && f.entered==entered_before_full+1 && !current);
     // Several threads at once, fast on f and full on g.
     std::thread fast_a([&]{for(unsigned i=0;i<1000;++i){fast_list.pfnDispatch(hf,2,3,4);assert(!current);}});
@@ -746,8 +746,8 @@ int main() {
             assert(T::wrap_list(2,source94,&untouched94)==E_INVALIDARG);
             check_both(w92,w94,o);
             // The other table number is a store of its own in each layout.
-            List94 compute94{};assert(T::wrap_list(0,source94,&compute94)==S_OK && compute94.pfnBarrier!=w94.pfnBarrier);
-            compute94.pfnBarrier({&o},1,&arg94);assert(barrier94_seen==&arg94 && !current);
+            List94 graphics94{};assert(T::wrap_list(0,source94,&graphics94)==S_OK && graphics94.pfnBarrier!=w94.pfnBarrier);
+            graphics94.pfnBarrier({&o},1,&arg94);assert(barrier94_seen==&arg94 && !current);
         };
         order(native12::DdiEntryTables<Order92First>{},true);
         order(native12::DdiEntryTables<Order94First>{},false);
@@ -792,7 +792,7 @@ int main() {
         })==S_OK);
     }
     std::thread call_a([&]{for(unsigned i=0;i<1000;++i){UINT v{};wrapped_core.pfnCheckFormatSupport(ha,DXGI_FORMAT_UNKNOWN,&v);assert(v==17 && !current);}});
-    std::thread call_b([&]{for(unsigned i=0;i<1000;++i){wrapped_compute.pfnDispatch({&b},2,3,4);assert(!current);}});
+    std::thread call_b([&]{for(unsigned i=0;i<1000;++i){wrapped_graphics.pfnDispatch({&b},2,3,4);assert(!current);}});
     std::thread refill([&]{for(unsigned i=0;i<1000;++i){Core c{};List l{};assert(Tables::wrap_core(source,&c)==S_OK);assert(Tables::wrap_list(i%2,list_source,&l)==S_OK);assert(Tables::wrap_core(changed,&c)==E_UNEXPECTED);}});
     call_a.join();call_b.join();refill.join();
     assert(!current && a.entered==a.left && b.entered==b.left);

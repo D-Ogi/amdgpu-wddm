@@ -74,8 +74,10 @@ struct Fixture {
     bool init() {
         if (open_device(env, device) != S_OK || !modern_core_table(env, core)) return false;
         D3D12DDI_COMMAND_LIST_FUNCS_3D_0094 base{};
-        if (!engine_ddi::make_list_0094(env.lists[1], &base) ||
-            !native12::upgrade_list(base, &modern, 1, list_error, engine_ddi::modern_list_entries())) return false;
+        if (!engine_ddi::make_list_0094(env.lists[engine_ddi::kGraphicsListTable], &base) ||
+            !native12::upgrade_list(base, &modern, engine_ddi::kGraphicsListTable, list_error,
+                                    engine_ddi::modern_list_entries()))
+            return false;
         D3D12DDI_ROOT_PARAMETER_0013 parameter{};
         parameter.ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         parameter.Constants = {0, 0, 4}; parameter.ShaderVisibility = D3D12DDI_SHADER_VISIBILITY_ALL;
@@ -180,13 +182,13 @@ struct Fixture {
                                      0.0f, 0, 0, nullptr);
             e->OMSetRenderTargets(1, &render, TRUE, use_depth || use_stencil ? &ds : nullptr);
         });
-        env.lists[1].pfnSetGraphicsRootSignature(rec.hlist(), {root});
+        env.lists[engine_ddi::kGraphicsListTable].pfnSetGraphicsRootSignature(rec.hlist(), {root});
         return true;
     }
     void draw(Recording& rec, UINT column, UINT shape = 0, UINT value = 77, bool indexed = false, bool line = false) {
         const D3D12DDI_VIEWPORT viewport{FLOAT(column * cell), 0, FLOAT(cell), FLOAT(height), 0, 1};
         const D3D12DDI_RECT scissor{LONG(column * cell), 0, LONG((column + 1) * cell), LONG(height)};
-        const auto& t = env.lists[1]; const auto h = rec.hlist();
+        const auto& t = env.lists[engine_ddi::kGraphicsListTable]; const auto h = rec.hlist();
         t.pfnRsSetViewports(h, 1, &viewport); t.pfnRsSetScissorRects(h, 1, &scissor);
         const UINT constants[] = {0x3f000000u, shape, value, 0};
         t.pfnSetGraphicsRoot32BitConstants(h, 0, 4, constants, 0);
@@ -216,7 +218,7 @@ struct Fixture {
             copy(color, dst, D3D12_RESOURCE_STATE_RENDER_TARGET, cfoot);
             if (copy_depth) copy(source_depth, dst_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, dfoot);
         });
-        const auto h = rec.hlist(); env.lists[1].pfnCloseCommandList(h);
+        const auto h = rec.hlist(); env.lists[engine_ddi::kGraphicsListTable].pfnCloseCommandList(h);
         bool done = engine_ddi::execute_command_lists(queue, 1, &h) == S_OK && wait_queue_idle(env, queue, "mandatory states");
         void* data = nullptr;
         if (done && SUCCEEDED(readback->Map(0, nullptr, &data))) {
@@ -248,7 +250,7 @@ void test_bias(Fixture& f) {
     bool ok = pso && control && integer_control && f.begin(rec, false, true) &&
         open_recording(f.env, f.device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, bundle, D3D12DDI_COMMAND_LIST_TYPE_BUNDLE) == S_OK;
     if (!ok) { check(false, "mandatory bias: setup"); return; }
-    const auto h = rec.hlist(); const auto& t = f.env.lists[1];
+    const auto h = rec.hlist(); const auto& t = f.env.lists[engine_ddi::kGraphicsListTable];
     t.pfnSetPipelineState(h, {pso}); f.draw(rec, 0);
     f.modern.pfnRSSetDepthBias(h, -2.0f, 0, 0); f.draw(rec, 1);
     t.pfnSetPipelineState(h, {pso}); f.draw(rec, 2);
@@ -294,7 +296,7 @@ void test_stencil(Fixture& f) {
     bool ok = writer && reader && f.begin(rec, true) &&
         open_recording(f.env, f.device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, bundle, D3D12DDI_COMMAND_LIST_TYPE_BUNDLE) == S_OK;
     if (!ok) { check(false, "mandatory stencil: setup"); return; }
-    const auto h = rec.hlist(); const auto& t = f.env.lists[1];
+    const auto h = rec.hlist(); const auto& t = f.env.lists[engine_ddi::kGraphicsListTable];
     t.pfnSetPipelineState(h, {writer}); f.modern.pfnOmSetFrontAndBackStencilRef(h, 0xab, 0xcd);
     for (UINT i = 0; i < 4; ++i) f.draw(rec, i, i & 1, 11);
     t.pfnSetPipelineState(h, {reader}); f.modern.pfnOmSetFrontAndBackStencilRef(h, 0xdb, 0xc1);
@@ -322,7 +324,7 @@ void test_strip_and_line(Fixture& f) {
     bool ok = control && dynamic && disabled && narrow && f.begin(rec) &&
         open_recording(f.env, f.device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, bundle, D3D12DDI_COMMAND_LIST_TYPE_BUNDLE) == S_OK;
     if (!ok) { check(false, "mandatory strip/line: setup"); return; }
-    const auto h = rec.hlist(); const auto& t = f.env.lists[1];
+    const auto h = rec.hlist(); const auto& t = f.env.lists[engine_ddi::kGraphicsListTable];
     t.pfnSetPipelineState(h, {control}); f.draw(rec, 0, 2, 77, true);
     t.pfnSetPipelineState(h, {dynamic}); f.modern.pfnIASetIndexBufferStripCutValue(h, D3D12DDI_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF);
     f.draw(rec, 1, 2, 77, true);

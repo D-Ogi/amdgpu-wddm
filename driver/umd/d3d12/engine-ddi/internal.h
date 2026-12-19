@@ -912,7 +912,7 @@ struct CommandListRecord {
     RecordHeader h;                             // engine: ID3D12GraphicsCommandList
     D3D12DDI_HRTCOMMANDLIST rt;
     D3D12_COMMAND_LIST_TYPE type;
-    uint32_t table;                             // 0 compute table, 1 graphics table
+    uint32_t table;                             // kGraphicsListTable (0) graphics, kComputeListTable (1) compute
     bool recording;                             // between a Reset and a Close that both succeeded
     void* pool;                                 // while recording: the pool record it was reset into (counted there)
     uint32_t pool_tag = 0;                      // BD-455: alloc_tag of pool while recording (copied into replay entries)

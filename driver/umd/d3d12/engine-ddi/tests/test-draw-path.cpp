@@ -383,11 +383,12 @@ void test_descriptor_ranges(Env& env, Device& device) {
     Recording rec;
     if (made) {
         made = engine_ddi::create_engine_queue(device.context, &qdesc, &queue, &queue) == S_OK && queue &&
-               open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE, rec) == S_OK && rec.table == 0;
+               open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE, rec) == S_OK &&
+               rec.table == engine_ddi::kComputeListTable;
         checkf(made, "descriptor ranges: COMPUTE queue and list");
     }
     if (made) {
-        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[0];
+        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kComputeListTable];
         D3D12DDI_HDESCRIPTORHEAP heaps[] = {D3D12DDI_HDESCRIPTORHEAP{visible_heap}};
         t.pfnSetDescriptorHeaps(rec.hlist(), 1, heaps);
         t.pfnSetComputeRootSignature(rec.hlist(), hrs);
@@ -544,11 +545,12 @@ void test_root_tables(Env& env, Device& device) {
     Recording rec;
     if (made) {
         made = engine_ddi::create_engine_queue(device.context, &qdesc, &queue, &queue) == S_OK && queue &&
-               open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE, rec) == S_OK && rec.table == 0;
+               open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE, rec) == S_OK &&
+               rec.table == engine_ddi::kComputeListTable;
         checkf(made, "root tables: COMPUTE queue and list");
     }
     if (made) {
-        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[0];
+        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kComputeListTable];
         D3D12DDI_HDESCRIPTORHEAP heaps[] = {D3D12DDI_HDESCRIPTORHEAP{heap}};
         t.pfnSetDescriptorHeaps(rec.hlist(), 1, heaps);
         D3D12DDIARG_RESOURCE_BARRIER_0022 barrier =
@@ -645,10 +647,11 @@ void test_buffer_rebinds(Env& env, Device& device, const Pipeline& pipeline, Tar
     engine_ddi::EngineQueue* queue = nullptr;
     Recording rec;
     const bool made = engine_ddi::create_engine_queue(device.context, &qdesc, &queue, &queue) == S_OK && queue &&
-                      open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) == S_OK && rec.table == 1;
+                      open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) == S_OK &&
+                      rec.table == engine_ddi::kGraphicsListTable;
     checkf(made, "buffer rebinds: DIRECT queue and list");
     if (made) {
-        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[1];
+        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kGraphicsListTable];
         const D3D12DDI_HCOMMANDLIST l = rec.hlist();
         const D3D12DDI_VERTEX_BUFFER_VIEW va12{a, 15 * sizeof(Vertex), sizeof(Vertex)};
         const D3D12DDI_VERTEX_BUFFER_VIEW va12_36{a + 3 * sizeof(Vertex), 12 * sizeof(Vertex), sizeof(Vertex)};
@@ -800,12 +803,13 @@ void test_query_reuse(Env& env, Device& device, const Pipeline& pipeline, Target
             env.lists[rec.table].pfnResetCommandList(rec.hlist(), &reset);
         } else {
             destroy_recording(env, device, rec);
-            if (open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) != S_OK || rec.table != 1) {
+            if (open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) != S_OK ||
+                rec.table != engine_ddi::kGraphicsListTable) {
                 checkf(false, "query reuse: DIRECT list for round %u", r);
                 break;
             }
         }
-        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[1];
+        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kGraphicsListTable];
         const D3D12DDI_HCOMMANDLIST l = rec.hlist();
         const D3D12DDI_VERTEX_BUFFER_VIEW view{a, 3 * sizeof(Vertex), sizeof(Vertex)};
         const D3D12DDIARG_RESOURCE_BARRIER_0022 to_target =
@@ -898,7 +902,7 @@ void test_read_barriers(Env& env, Device& device, const Pipeline& pipeline, Targ
     checkf(made && device.shell.device_errors == errors_before,
            "read-only transitions: second 64x64 R32_UINT target, READBACK buffer of four images, DIRECT queue");
 
-    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[1];
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kGraphicsListTable];
     const D3D12DDI_VERTEX_BUFFER_VIEW va{a, 15 * sizeof(Vertex), sizeof(Vertex)};
     const D3D12DDI_VERTEX_BUFFER_VIEW vd{d, 3 * sizeof(Vertex), sizeof(Vertex)};
     const D3D12DDI_VIEWPORT viewport{0.0f, 0.0f, static_cast<FLOAT>(kSize), static_cast<FLOAT>(kSize), 0.0f, 1.0f};
@@ -950,7 +954,8 @@ void test_read_barriers(Env& env, Device& device, const Pipeline& pipeline, Targ
 
     Recording recs[3];
     for (Recording& rec : recs)
-        made = made && open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) == S_OK && rec.table == 1;
+        made = made && open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) == S_OK &&
+               rec.table == engine_ddi::kGraphicsListTable;
     checkf(made, "read-only transitions: three DIRECT lists");
     if (made) {
         const FLOAT zero[4] = {};
@@ -1042,7 +1047,8 @@ void test_read_barriers(Env& env, Device& device, const Pipeline& pipeline, Targ
     for (int run = 0; made && run < 4; ++run) {
         const int variant = run & 1;
         Recording rec;
-        if (open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) != S_OK || rec.table != 1) {
+        if (open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) != S_OK ||
+            rec.table != engine_ddi::kGraphicsListTable) {
             checkf(false, "read-only transitions: DIRECT list for the cost");
             destroy_recording(env, device, rec);
             break;
@@ -1186,12 +1192,13 @@ void measure_draw_path(Env& env, Device& device, Target& target, const Buffer& r
     for (int run = 0; made && run < 4; ++run) {
         const int variant = run & 1;
         Recording rec;
-        if (open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) != S_OK || rec.table != 1) {
+        if (open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) != S_OK ||
+            rec.table != engine_ddi::kGraphicsListTable) {
             checkf(false, "cost: DIRECT list for %s", names[variant]);
             destroy_recording(env, device, rec);
             break;
         }
-        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[1];
+        const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kGraphicsListTable];
         const D3D12DDI_HCOMMANDLIST l = rec.hlist();
         const D3D12DDI_VERTEX_BUFFER_VIEW views[2] = {{a, 15 * sizeof(Vertex), sizeof(Vertex)},
                                                       {a + 3 * sizeof(Vertex), 12 * sizeof(Vertex), sizeof(Vertex)}};
@@ -1244,9 +1251,10 @@ void measure_draw_path(Env& env, Device& device, Target& target, const Buffer& r
     // The last draw of the alternating list (odd) used offset 36: every texel shows tag B.
     if (made) {
         Recording rec;
-        bool copied = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) == S_OK && rec.table == 1;
+        bool copied = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) == S_OK &&
+                      rec.table == engine_ddi::kGraphicsListTable;
         if (copied) {
-            const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[1];
+            const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& t = env.lists[engine_ddi::kGraphicsListTable];
             const D3D12DDIARG_RESOURCE_BARRIER_0022 to_source =
                 transition(target.texture, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_COPY_SOURCE);
             t.pfnResourceBarrier(rec.hlist(), 1, &to_source);
@@ -1324,9 +1332,10 @@ void test_late_variant_lifetime(Env& env, Device& device, D3D12DDI_GPU_VIRTUAL_A
     bool completed[2]{};
     for (unsigned arm = 0; made && arm != 2; ++arm) {
         Recording rec;
-        const bool opened = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) == S_OK && rec.table == 1;
+        const bool opened = open_recording(env, device, D3D12DDI_COMMAND_QUEUE_FLAG_3D, rec) == S_OK &&
+                            rec.table == engine_ddi::kGraphicsListTable;
         if (opened) {
-            const auto& t = env.lists[1]; const auto list = rec.hlist(); auto& target = targets[arm];
+            const auto& t = env.lists[engine_ddi::kGraphicsListTable]; const auto list = rec.hlist(); auto& target = targets[arm];
             const auto to_target = transition(target.texture, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_RENDER_TARGET);
             t.pfnResourceBarrier(list, 1, &to_target);
             const FLOAT clear[4]{};

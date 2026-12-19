@@ -785,8 +785,10 @@ struct TestRig {
               "set_history_buffer_hooks succeeded");
         const engine_ddi::FillInfo fill{sizeof(engine_ddi::FillInfo), resolve_dev};
         check(engine_ddi::fill_device_core(&core, sizeof(core), &fill) == S_OK, "fill_device_core");
-        check(engine_ddi::fill_command_list(&gfx, sizeof(gfx), 1, &fill) == S_OK, "fill_command_list gfx");
-        check(engine_ddi::fill_command_list(&cmp, sizeof(cmp), 0, &fill) == S_OK, "fill_command_list cmp");
+        check(engine_ddi::fill_command_list(&gfx, sizeof(gfx), engine_ddi::kGraphicsListTable, &fill) == S_OK,
+              "fill_command_list gfx");
+        check(engine_ddi::fill_command_list(&cmp, sizeof(cmp), engine_ddi::kComputeListTable, &fill) == S_OK,
+              "fill_command_list cmp");
 
         D3D12DDIARG_CREATE_COMMAND_POOL_0040 pargs{};
         pool_mem.resize(core.pfnCalcPrivateCommandPoolSize(hdev, &pargs));
