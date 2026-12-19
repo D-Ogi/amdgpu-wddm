@@ -238,12 +238,24 @@ int bc250_gfx_emit_ib(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32
 int bc250_gfx_submit_ib(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
 			u64 fence_addr, u64 seq, unsigned int flags);
 
+/* Multi-IB submission descriptor (matches BC250_UMD_SUBMIT_MAX_IBS = 16).
+ * Even with 16 IBs plus a VM flush and fence, a GFX frame is <= 112 dwords and a compute frame
+ * is <= 101 dwords - both fit inside one 256-dword aligned ring slot. */
+#define BC250_GFX_MAX_SUBMIT_IBS	16u
+
+struct bc250_gfx_ib {
+	u64 gpu_addr;
+	u32 length_dw;
+};
+
 /* A real job, not the ring test. amdgpu_ib_schedule's order for a gfx job whose
  * ib_flags do not ask for a memory sync: PFP_SYNC_ME, CONTEXT_CONTROL with the
- * context-switch load bits, FRAME_CONTROL start (non-TMZ), the IB, FRAME_CONTROL
+ * context-switch load bits, FRAME_CONTROL start (non-TMZ), the IB(s), FRAME_CONTROL
  * end, the same RELEASE_MEM fence, SWITCH_BUFFER. VMID 0 stays on submit_ib. */
 int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
 			 u64 fence_addr, u64 seq, unsigned int flags);
+int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+			       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags);
 
 /* ---------------------------------------------------------------------------------------------
  * The VM flush on the ring
@@ -274,6 +286,9 @@ int bc250_gfx_emit_vm_flush(struct amdgpu_ring *ring, u32 vmid, u64 root_phys, u
  * PFP_SYNC_ME to SWITCH_BUFFER, is the same dwords as bc250_gfx_submit_job() writes. */
 int bc250_gfx_submit_job_vm(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
 			    u64 fence_addr, u64 seq, unsigned int flags, u64 root_phys, u32 eng);
+int bc250_gfx_submit_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				  unsigned int flags, u64 root_phys, u32 eng);
 
 /* ---------------------------------------------------------------------------------------------
  * A job on a compute (MEC) ring, at a VMID with page tables of its own (WDDM node 2)
@@ -293,11 +308,14 @@ int bc250_gfx_emit_vm_flush_compute(struct amdgpu_ring *ring, u32 vmid, u64 root
  * refusals of bc250_gfx_emit_ib(), with "not a compute ring" in place of "not a gfx ring". */
 int bc250_gfx_emit_ib_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid);
 
-/* alloc + [flush] + IB + fence + commit on a compute ring. `flush` 0 leaves the VMID's root and
+/* alloc + [flush] + IB(s) + fence + commit on a compute ring. `flush` 0 leaves the VMID's root and
  * TLB as they are (root_phys and eng are then not read). VMID 0 is refused. */
 int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
 				 u64 fence_addr, u64 seq, unsigned int flags, int flush,
 				 u64 root_phys, u32 eng);
+int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				       unsigned int flags, int flush, u64 root_phys, u32 eng);
 
 /* The first SET_SH_REG of COMPUTE_PGM_LO in a PM4 dword stream. *hi_written is 0 when the
  * packet stored only LO, which leaves COMPUTE_PGM_HI at whatever the preamble wrote.

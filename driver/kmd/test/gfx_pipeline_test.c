@@ -165,9 +165,14 @@ static void WddmRingGapEdgeLocked(BC250_WDDM* w,UINT node,BOOLEAN busy)
 static BC250_GFX_SUBMIT_IDENTITY last_identity;
 /* KMD214: wddm.c asks for BC250_VMID_AUTO and keeps the VMID gfx.c chose; the model chooses 3 + seq % 5. */
 static ULONG ModelVmid(ULONG seq) { return 3u + seq % 5u; }
-static NTSTATUS GfxSubmitIb(BC250_DEVICE* d,ULONG v,ULONGLONG root,ULONGLONG va,ULONG bytes,
-                            const BC250_GFX_SUBMIT_IDENTITY* id,ULONG* s,ULONG* used)
-{ (void)d; (void)root; (void)va; (void)bytes; CHECK(id!=0); CHECK(v==BC250_VMID_AUTO); if(id) last_identity=*id;
+#define BC250_GFX_SUBMIT_MAX_IBS 16u
+typedef struct _BC250_GFX_IB_DESC { ULONGLONG GpuAddress; ULONG SizeBytes; } BC250_GFX_IB_DESC;
+static ULONG last_num_ibs, clast_num_ibs;
+static NTSTATUS GfxSubmitIbs(BC250_DEVICE* d,ULONG v,ULONGLONG root,const BC250_GFX_IB_DESC* ibs,ULONG numIbs,
+                             const BC250_GFX_SUBMIT_IDENTITY* id,ULONG* s,ULONG* used)
+{ (void)d; (void)root; CHECK(id!=0); CHECK(v==BC250_VMID_AUTO); CHECK(ibs!=0 && numIbs>=1 && numIbs<=BC250_GFX_SUBMIT_MAX_IBS);
+  if(id) last_identity=*id;
+  last_num_ibs=numIbs;
   if(used) *used=0;
   if(refuse || (root_wait && completed != mock_seq))return STATUS_DEVICE_BUSY; *s=++mock_seq; ++dispatches;
   if(used) *used=ModelVmid(*s); return 0; }
@@ -202,9 +207,11 @@ static int GfxSubmitBusy(const BC250_DEVICE* d) { (void)d; return armed && compl
 static int GfxComputeFenceArrived(BC250_DEVICE* d,ULONG v) { (void)d; return (int)(ccompleted - v) >= 0; }
 static int GfxComputeReady(const BC250_DEVICE* d) { (void)d; return armed && ccompleted==cmock_seq; }
 static int GfxComputeBusy(const BC250_DEVICE* d) { (void)d; return armed && ccompleted!=cmock_seq; }
-static NTSTATUS GfxSubmitCompute(BC250_DEVICE* d,ULONGLONG root,ULONGLONG va,ULONG bytes,
-                                 const BC250_GFX_SUBMIT_IDENTITY* id,ULONG* s,ULONG* used)
-{ (void)d; (void)root; (void)va; (void)bytes; CHECK(id!=0); if(id) last_identity=*id;
+static NTSTATUS GfxSubmitComputeIbs(BC250_DEVICE* d,ULONGLONG root,const BC250_GFX_IB_DESC* ibs,ULONG numIbs,
+                                    const BC250_GFX_SUBMIT_IDENTITY* id,ULONG* s,ULONG* used)
+{ (void)d; (void)root; CHECK(id!=0); CHECK(ibs!=0 && numIbs>=1 && numIbs<=BC250_GFX_SUBMIT_MAX_IBS);
+  if(id) last_identity=*id;
+  clast_num_ibs=numIbs;
   if(used) *used=0;
   if(crefuse) return STATUS_DEVICE_BUSY; *s=++cmock_seq; ++cdispatches;
   if(used) *used=ModelVmid(*s); return 0; }
@@ -461,6 +468,20 @@ int main(void)
     w.NodeCount=2; w.ComputePending.Count=1; w.ComputePending.Items[w.ComputePending.Head].Seq=cmock_seq;
     WddmGpuFenceCompute(&d);
     CHECK(w.ComputePending.Count==1 && reported==BC250_GFX_PENDING_MAX+4u);
+    /* Multi-IB submission on both node 0 (GFX) and node 2 (compute): 1..16 IBs admitted as one ring job, 0/17 refused. */
+    { BC250_GFX_IB_DESC mibs[BC250_GFX_SUBMIT_MAX_IBS];
+      unsigned int k;
+      for(k=0;k<BC250_GFX_SUBMIT_MAX_IBS;k++){ mibs[k].GpuAddress=0x10000ull+k*0x1000ull; mibs[k].SizeBytes=128u+k*4u; }
+      memset(&w,0,sizeof(w)); w.NodeCount=3; w.SubmitTickMs=250; compute_timer=&w.ComputeTimer;
+      mock_seq=completed=reported=dispatches=cmock_seq=ccompleted=cdispatches=0; armed=1; refuse=crefuse=0;
+      CHECK(!WddmRingSubmitIbs(&d,&w,&c,mibs,0u,1,BC250_WDDM_NODE_3D,0));
+      CHECK(!WddmRingSubmitIbs(&d,&w,&c,mibs,BC250_GFX_SUBMIT_MAX_IBS+1u,1,BC250_WDDM_NODE_3D,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,mibs,BC250_GFX_SUBMIT_MAX_IBS,1,BC250_WDDM_NODE_3D,0));
+      CHECK(last_num_ibs==BC250_GFX_SUBMIT_MAX_IBS && dispatches==1 && w.GfxPending.Count==1);
+      CHECK(!WddmRingSubmitIbs(&d,&w,&c,mibs,0u,2,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,mibs,4u,2,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(clast_num_ibs==4u && cdispatches==1 && w.ComputePending.Count==1);
+    }
     printf("GFX WDDM actual submit/completion/watchdog: %u checks, %u failures\n",checks,bad);
     return bad ? 1:0;
 }

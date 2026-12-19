@@ -186,6 +186,8 @@ extern "C" {
                                                   * value read from this unit. The KMD sets this
                                                   * until the wishlist in README.md is closed; a
                                                   * release build of the UMD should refuse it. */
+#define BC250_UMD_F_MULTI_IB_SUBMIT 0x00000010u  /* KMD accepts 1..BC250_UMD_SUBMIT_MAX_IBS IBs
+                                                  * in one BC2S submission on GFX and COMPUTE. */
 
 /* The libdrm `struct amdgpu_gpu_info` subset that ac_fill_tiling_info() reads
  * (ac_gpu_info.c:454-476). Not a UAPI structure, so it is spelled out here. */

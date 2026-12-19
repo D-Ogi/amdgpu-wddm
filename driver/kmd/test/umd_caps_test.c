@@ -30,9 +30,11 @@ int main(void)
     CHECK(baked->version == BC250_UMD_PRIVATE_VERSION);
     CHECK(baked->size == UMD_CAPS_BYTES);
     CHECK(baked->submittable_node_mask == 0x1u);
+    CHECK(offsetof(struct bc250_umd_private, flags) == UMD_CAPS_FLAGS_OFFSET);
+    CHECK(BC250_UMD_F_MULTI_IB_SUBMIT == UMD_CAPS_F_MULTI_IB_SUBMIT);
     CHECK(offsetof(struct bc250_umd_private, submittable_node_mask) == BC250_UMD_PRIVATE_SIZE_V2);
     CHECK(offsetof(struct bc250_umd_private, submittable_node_mask) == UMD_CAPS_SUBMITTABLE_NODE_MASK_OFFSET);
-    // Node 2 opened on a copy: bit 2 joins bit 0, and nothing else in the blob moves.
+    // Node 2 opened and multi-IB flag set on a copy: only those fields move, and short buffers are untouched.
     {
         static unsigned char copy[UMD_CAPS_BYTES];
         const struct bc250_umd_private* view = (const struct bc250_umd_private*)copy;
@@ -44,6 +46,11 @@ int main(void)
         CHECK(changed == 1u);
         UmdCapsOpenNode(copy, UMD_CAPS_SUBMITTABLE_NODE_MASK_OFFSET + 3u, 3u);   // too short: no write
         CHECK(view->submittable_node_mask == 0x5u);
+        UmdCapsSetFlags(copy, UMD_CAPS_FLAGS_OFFSET + 3u, UMD_CAPS_F_MULTI_IB_SUBMIT);   // too short: no write
+        CHECK((view->flags & BC250_UMD_F_MULTI_IB_SUBMIT) == 0u);
+        UmdCapsSetFlags(copy, UMD_CAPS_BYTES, UMD_CAPS_F_MULTI_IB_SUBMIT);
+        CHECK((view->flags & BC250_UMD_F_MULTI_IB_SUBMIT) == BC250_UMD_F_MULTI_IB_SUBMIT);
+        CHECK(view->flags == (baked->flags | BC250_UMD_F_MULTI_IB_SUBMIT));
     }
 
     // The CU fields cumode.c patches at QueryAdapterInfo, and the stock the template holds there: what

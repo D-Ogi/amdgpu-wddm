@@ -506,6 +506,115 @@ static void case_compute_job(void)
 	      "the compute engine has no other owner and is not a firmware engine");
 }
 
+static void case_multi_ib(void)
+{
+	struct amdgpu_ring_funcs compute_funcs = g_gfx_funcs;
+	struct bc250_gfx_ib ibs[BC250_GFX_MAX_SUBMIT_IBS];
+	u32 i;
+
+	printf("\nmulti-IB job frames: GFX and compute (1..%u IBs in one ring slot)\n",
+	       (unsigned int)BC250_GFX_MAX_SUBMIT_IBS);
+
+	for (i = 0; i < BC250_GFX_MAX_SUBMIT_IBS; i++) {
+		ibs[i].gpu_addr = TEST_IB_ADDR + (u64)i * 0x1000ULL;
+		ibs[i].length_dw = TEST_IB_LENGTH_DW + i * 4u;
+	}
+
+	/* GFX 16-IB submission: VM flush, PFP_SYNC_ME, CONTEXT_CONTROL, FRAME_CONTROL(0),
+	 * 16 consecutive INDIRECT_BUFFER packets, FRAME_CONTROL(1), fence, SWITCH_BUFFER -
+	 * all inside a single 256-dword aligned slot. */
+	ring_reset();
+	check(bc250_gfx_submit_job_vm_multi(&g_ring, ibs, BC250_GFX_MAX_SUBMIT_IBS, TEST_VMID,
+					    TEST_FENCE_ADDR, TEST_SEQ, AMDGPU_FENCE_FLAG_INT,
+					    TEST_ROOT, BC250_INV_ENG_GFX_RING) == 0,
+	      "GFX 16-IB VM job is accepted");
+	check(g_ring.wptr == RESERVATION_DWORDS && tail_untouched(RESERVATION_DWORDS),
+	      "GFX 16-IB VM job fits inside one 256-dword aligned reservation");
+	{
+		unsigned int base = BC250_GFX_VM_FLUSH_DWORDS + 2u + 3u + 2u;
+		int all_ib_match = 1;
+		for (i = 0; i < BC250_GFX_MAX_SUBMIT_IBS; i++) {
+			unsigned int off = base + i * 4u;
+			u32 expect_ctrl = PACKET3_INDIRECT_BUFFER__IB_SIZE(ibs[i].length_dw) |
+					  PACKET3_INDIRECT_BUFFER__VMID(TEST_VMID);
+			if (g_ring_memory[off + 0] != PACKET3(PACKET3_INDIRECT_BUFFER, 2) ||
+			    g_ring_memory[off + 1] != lower_32_bits(ibs[i].gpu_addr) ||
+			    g_ring_memory[off + 2] != upper_32_bits(ibs[i].gpu_addr) ||
+			    g_ring_memory[off + 3] != expect_ctrl) {
+				all_ib_match = 0;
+				break;
+			}
+		}
+		check(all_ib_match, "all 16 GFX INDIRECT_BUFFER packets match in order");
+		check(g_ring_memory[base + BC250_GFX_MAX_SUBMIT_IBS * 4u] == PACKET3(PACKET3_FRAME_CONTROL, 0) &&
+		      g_ring_memory[base + BC250_GFX_MAX_SUBMIT_IBS * 4u + 1u] == FRAME_CMD(1),
+		      "FRAME_CONTROL(end) follows the 16th GFX IB");
+	}
+
+	/* Compute 16-IB submission: VM flush, 16 consecutive compute IBs with INDIRECT_BUFFER_VALID,
+	 * fence - all inside a single 256-dword aligned slot. */
+	compute_funcs.type = AMDGPU_RING_TYPE_COMPUTE;
+	ring_reset();
+	g_ring.funcs = &compute_funcs;
+	check(bc250_gfx_submit_job_compute_multi(&g_ring, ibs, BC250_GFX_MAX_SUBMIT_IBS, TEST_VMID,
+						 TEST_FENCE_ADDR, TEST_SEQ, AMDGPU_FENCE_FLAG_INT,
+						 1, TEST_ROOT, BC250_INV_ENG_COMPUTE_RING) == 0,
+	      "compute 16-IB VM job is accepted");
+	check(g_ring.wptr == RESERVATION_DWORDS && tail_untouched(RESERVATION_DWORDS),
+	      "compute 16-IB VM job fits inside one 256-dword aligned reservation");
+	{
+		unsigned int base = BC250_GFX_VM_FLUSH_DWORDS;
+		int all_ib_match = 1;
+		for (i = 0; i < BC250_GFX_MAX_SUBMIT_IBS; i++) {
+			unsigned int off = base + i * 4u;
+			u32 expect_ctrl = INDIRECT_BUFFER_VALID |
+					  PACKET3_INDIRECT_BUFFER__IB_SIZE(ibs[i].length_dw) |
+					  PACKET3_INDIRECT_BUFFER__VMID(TEST_VMID);
+			if (g_ring_memory[off + 0] != PACKET3(PACKET3_INDIRECT_BUFFER, 2) ||
+			    g_ring_memory[off + 1] != lower_32_bits(ibs[i].gpu_addr) ||
+			    g_ring_memory[off + 2] != upper_32_bits(ibs[i].gpu_addr) ||
+			    g_ring_memory[off + 3] != expect_ctrl) {
+				all_ib_match = 0;
+				break;
+			}
+		}
+		check(all_ib_match, "all 16 compute INDIRECT_BUFFER packets match in order");
+	}
+
+	/* Multi-IB refusals must touch nothing on either ring. */
+	ring_reset();
+	check(bc250_gfx_submit_job_vm_multi(&g_ring, NULL, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
+					    TEST_ROOT, BC250_INV_ENG_GFX_RING) == BC250_EINVAL &&
+	      bc250_gfx_submit_job_vm_multi(&g_ring, ibs, 0u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
+					    TEST_ROOT, BC250_INV_ENG_GFX_RING) == BC250_EINVAL &&
+	      bc250_gfx_submit_job_vm_multi(&g_ring, ibs, BC250_GFX_MAX_SUBMIT_IBS + 1u, TEST_VMID,
+					    TEST_FENCE_ADDR, TEST_SEQ, 0, TEST_ROOT,
+					    BC250_INV_ENG_GFX_RING) == BC250_EINVAL,
+	      "GFX multi-IB refuses NULL, 0, and >16 counts");
+	ibs[2].length_dw = 0u;
+	check(bc250_gfx_submit_job_vm_multi(&g_ring, ibs, 4u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
+					    TEST_ROOT, BC250_INV_ENG_GFX_RING) == BC250_EINVAL,
+	      "GFX multi-IB refuses a zero-length interior IB");
+	ibs[2].length_dw = TEST_IB_LENGTH_DW;
+	ibs[3].gpu_addr |= 2u;
+	check(bc250_gfx_submit_job_vm_multi(&g_ring, ibs, 4u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
+					    TEST_ROOT, BC250_INV_ENG_GFX_RING) == BC250_EINVAL,
+	      "GFX multi-IB refuses an unaligned interior IB");
+	check(tail_untouched(0) && g_ring.wptr == 0, "GFX multi-IB refusals wrote nothing");
+
+	g_ring.funcs = &compute_funcs;
+	check(bc250_gfx_submit_job_compute_multi(&g_ring, ibs, 4u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+						 0, 1, TEST_ROOT, BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL &&
+	      bc250_gfx_submit_job_compute_multi(&g_ring, ibs, 0u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+						 0, 1, TEST_ROOT, BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL &&
+	      bc250_gfx_submit_job_compute_multi(&g_ring, ibs, BC250_GFX_MAX_SUBMIT_IBS + 1u, TEST_VMID,
+						 TEST_FENCE_ADDR, TEST_SEQ, 0, 1, TEST_ROOT,
+						 BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL,
+	      "compute multi-IB refuses bad interior IB, 0, and >16 counts");
+	check(tail_untouched(0) && g_ring.wptr == 0, "compute multi-IB refusals wrote nothing");
+	g_ring.funcs = &g_gfx_funcs;
+}
+
 int main(int argc, char **argv)
 {
 	int i;
@@ -524,6 +633,7 @@ int main(int argc, char **argv)
 	case_engine_ownership();
 	case_refusals();
 	case_compute_job();
+	case_multi_ib();
 
 	printf("\n== verdict ==\n");
 	printf("  %u checks, %u failures\n", g_checks, g_failures);

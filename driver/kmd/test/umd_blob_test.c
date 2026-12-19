@@ -386,11 +386,22 @@ int main(void)
     FillSubmit(&submit, 2);
     CHECK(UmdBlobParseSubmit(&submit, sizeof(submit), &sv) == UMD_BLOB_OK);
     CHECK(sv.single_ib == 0 && sv.num_ibs == 2 && sv.ib_va == 0x8000ull);
+    CHECK(sv.ibs[0].va == 0x8000ull && sv.ibs[0].bytes == 256u);
+    CHECK(sv.ibs[1].va == submit.ib[1].va_start && sv.ibs[1].bytes == submit.ib[1].ib_bytes);
+    CHECK(sv.ibs[2].va == 0 && sv.ibs[2].bytes == 0);
+    FillSubmit(&submit, BC250_UMD_SUBMIT_MAX_IBS);
+    CHECK(UmdBlobParseSubmit(&submit, sizeof(submit), &sv) == UMD_BLOB_OK);
+    CHECK(sv.num_ibs == BC250_UMD_SUBMIT_MAX_IBS && sv.single_ib == 0);
+    {
+        unsigned k;
+        for (k = 0; k < BC250_UMD_SUBMIT_MAX_IBS; k++)
+            CHECK(sv.ibs[k].va == submit.ib[k].va_start && sv.ibs[k].bytes == submit.ib[k].ib_bytes);
+    }
     FillSubmit(&submit, 1);
     submit.num_ibs = 0;
     submit.size = SubmitWire(0);
     CHECK(UmdBlobParseSubmit(&submit, sizeof(submit), &sv) == UMD_BLOB_BAD_SIZE);
-    CHECK(sv.num_ibs == 0 && sv.ib_va == 0);
+    CHECK(sv.num_ibs == 0 && sv.ib_va == 0 && sv.ibs[0].va == 0 && sv.ibs[1].va == 0);
     CHECK(sv.fence_va == 0 && sv.fence_value == 0);
     FillSubmit(&submit, 1);
     submit.num_ibs = BC250_UMD_SUBMIT_MAX_IBS + 1;

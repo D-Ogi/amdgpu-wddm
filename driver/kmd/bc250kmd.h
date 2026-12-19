@@ -1400,9 +1400,18 @@ typedef struct _BC250_GFX_SUBMIT_IDENTITY {
     ULONG Fence;                // the OS SubmissionFenceId this IB carries
     ULONG Node;                 // the scheduler node it was submitted on
 } BC250_GFX_SUBMIT_IDENTITY;
+#define BC250_GFX_SUBMIT_MAX_IBS 16u
+typedef struct _BC250_GFX_IB_DESC {
+    ULONGLONG GpuAddress;
+    ULONG SizeBytes;
+} BC250_GFX_IB_DESC;
 NTSTATUS GfxSubmitIb(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPhysical, ULONGLONG GpuAddress,
                      ULONG SizeBytes, _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
                      _Out_opt_ ULONG* VmidUsed);
+NTSTATUS GfxSubmitIbs(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPhysical,
+                      _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
+                      _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
+                      _Out_opt_ ULONG* VmidUsed);
 BOOLEAN GfxFenceArrived(_Inout_ BC250_DEVICE* Device, ULONG Seq);
 BOOLEAN GfxSubmitReady(_In_ const BC250_DEVICE* Device);
 BOOLEAN GfxSubmitBusy(_In_ const BC250_DEVICE* Device);
@@ -1444,6 +1453,10 @@ BOOLEAN GfxReopenAfterAbort(_Inout_ BC250_DEVICE* Device);
 NTSTATUS GfxSubmitCompute(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG GpuAddress, ULONG SizeBytes,
                           _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
                           _Out_opt_ ULONG* VmidUsed);
+NTSTATUS GfxSubmitComputeIbs(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical,
+                             _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
+                             _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
+                             _Out_opt_ ULONG* VmidUsed);
 BOOLEAN GfxComputeFenceArrived(_Inout_ BC250_DEVICE* Device, ULONG Seq);
 BOOLEAN GfxComputeReady(_In_ const BC250_DEVICE* Device);
 BOOLEAN GfxComputeBusy(_In_ const BC250_DEVICE* Device);

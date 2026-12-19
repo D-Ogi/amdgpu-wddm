@@ -2660,13 +2660,15 @@ int bc250_gfx_emit_ib_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length
 }
 
 /* A job on a compute ring: amdgpu_ib_schedule's order for a compute ring. The VM flush (when
- * asked for), the IB, the fence. A compute ring has no PFP, no CONTEXT_CONTROL, no FRAME_CONTROL
- * and no SWITCH_BUFFER: gfx_v10_0_ring_funcs_compute names none of those emitters. */
-int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
-				 u64 fence_addr, u64 seq, unsigned int flags, int flush,
-				 u64 root_phys, u32 eng)
+ * asked for), one or more IBs (1..BC250_GFX_MAX_SUBMIT_IBS), the fence. A compute ring has no PFP,
+ * no CONTEXT_CONTROL, no FRAME_CONTROL and no SWITCH_BUFFER: gfx_v10_0_ring_funcs_compute names
+ * none of those emitters. */
+int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				       unsigned int flags, int flush, u64 root_phys, u32 eng)
 {
 	unsigned int ndw;
+	u32 i;
 	int r;
 
 	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL || ring->ring == NULL)
@@ -2675,10 +2677,17 @@ int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 len
 		return BC250_EINVAL;
 	/* A job without a VMID has no page tables of its own; the escapes that run the driver's
 	 * own buffers at VMID 0 do not come here. */
-	if (vmid == 0)
+	if (vmid == 0 || vmid >= AMDGPU_NUM_VMID)
 		return BC250_EINVAL;
+	if (ibs == NULL || num_ibs == 0 || num_ibs > BC250_GFX_MAX_SUBMIT_IBS)
+		return BC250_EINVAL;
+	for (i = 0; i < num_ibs; i++) {
+		if ((ibs[i].gpu_addr & 0x3u) != 0 || ibs[i].length_dw == 0 ||
+		    !bc250_ib_length_fits(ibs[i].length_dw))
+			return BC250_EINVAL;
+	}
 
-	ndw = BC250_GFX_COMPUTE_IB_DWORDS + bc250_gfx_fence_size(ring, flags);
+	ndw = num_ibs * BC250_GFX_COMPUTE_IB_DWORDS + bc250_gfx_fence_size(ring, flags);
 	if (flush)
 		ndw += BC250_GFX_VM_FLUSH_DWORDS;
 
@@ -2693,10 +2702,12 @@ int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 len
 			return r;
 		}
 	}
-	r = bc250_gfx_emit_ib_compute(ring, gpu_addr, length_dw, vmid);
-	if (r) {
-		amdgpu_ring_undo(ring);
-		return r;
+	for (i = 0; i < num_ibs; i++) {
+		r = bc250_gfx_emit_ib_compute(ring, ibs[i].gpu_addr, ibs[i].length_dw, vmid);
+		if (r) {
+			amdgpu_ring_undo(ring);
+			return r;
+		}
 	}
 	r = bc250_gfx_emit_fence(ring, fence_addr, seq, flags);
 	if (r) {
@@ -2707,32 +2718,55 @@ int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 len
 	return 0;
 }
 
+int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
+				 u64 fence_addr, u64 seq, unsigned int flags, int flush,
+				 u64 root_phys, u32 eng)
+{
+	struct bc250_gfx_ib ib;
+
+	ib.gpu_addr = gpu_addr;
+	ib.length_dw = length_dw;
+	return bc250_gfx_submit_job_compute_multi(ring, &ib, 1u, vmid, fence_addr, seq, flags,
+						  flush, root_phys, eng);
+}
+
 /* The job frame. `vm` NULL is the frame of 0.7.216.24 and earlier, dword for dword: the caller has
  * already pointed the VMID at its root and invalidated it by MMIO. `vm` non-NULL puts
  * bc250_gfx_emit_vm_flush() in front of the same frame, which is where upstream has it:
  * amdgpu_vm_flush() runs before amdgpu_ib_schedule(), and PFP_SYNC_ME below is the second half of
- * gfx_v10_0_ring_emit_vm_flush(). */
+ * gfx_v10_0_ring_emit_vm_flush(). Multiple IBs (1..BC250_GFX_MAX_SUBMIT_IBS) are emitted in order
+ * between FRAME_CONTROL(0) and FRAME_CONTROL(1), matching upstream amdgpu_ib_schedule(). */
 struct bc250_gfx_job_vm {
 	u64 root_phys;
 	u32 eng;
 };
 
-static int bc250_gfx_submit_job_frame(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw,
-				      u32 vmid, u64 fence_addr, u64 seq, unsigned int flags,
-				      const struct bc250_gfx_job_vm *vm)
+static int bc250_gfx_submit_job_frame_multi(struct amdgpu_ring *ring,
+					    const struct bc250_gfx_ib *ibs, u32 num_ibs, u32 vmid,
+					    u64 fence_addr, u64 seq, unsigned int flags,
+					    const struct bc250_gfx_job_vm *vm)
 {
-	unsigned int ndw;
+	unsigned int ib_dw, ndw;
+	u32 i;
 	int r;
 
 	/* The ring test stays on bc250_gfx_submit_ib. A job without a VMID has no
 	 * page tables for the external context load to be about. */
-	if (vmid == 0)
+	if (vmid == 0 || vmid >= AMDGPU_NUM_VMID)
 		return BC250_EINVAL;
+	if (ibs == NULL || num_ibs == 0 || num_ibs > BC250_GFX_MAX_SUBMIT_IBS)
+		return BC250_EINVAL;
+	for (i = 0; i < num_ibs; i++) {
+		if ((ibs[i].gpu_addr & 0x3u) != 0 || ibs[i].length_dw == 0 ||
+		    !bc250_ib_length_fits(ibs[i].length_dw))
+			return BC250_EINVAL;
+	}
 
-	ndw = bc250_gfx_ib_size(ring);
-	if (ndw == 0)
+	ib_dw = bc250_gfx_ib_size(ring);
+	if (ib_dw == 0)
 		return BC250_EINVAL;
-	ndw = BC250_JOB_FRAME_DWORDS + bc250_gfx_fence_size(ring, flags);
+	ndw = (BC250_JOB_FRAME_DWORDS - ib_dw) + num_ibs * ib_dw +
+	      bc250_gfx_fence_size(ring, flags);
 	if (vm != NULL)
 		ndw += BC250_GFX_VM_FLUSH_DWORDS;
 
@@ -2763,10 +2797,12 @@ static int bc250_gfx_submit_job_frame(struct amdgpu_ring *ring, u64 gpu_addr, u3
 	amdgpu_ring_write(ring, PACKET3(PACKET3_FRAME_CONTROL, 0));
 	amdgpu_ring_write(ring, FRAME_CMD(0));
 
-	r = bc250_gfx_emit_ib(ring, gpu_addr, length_dw, vmid);
-	if (r) {
-		amdgpu_ring_undo(ring);
-		return r;
+	for (i = 0; i < num_ibs; i++) {
+		r = bc250_gfx_emit_ib(ring, ibs[i].gpu_addr, ibs[i].length_dw, vmid);
+		if (r) {
+			amdgpu_ring_undo(ring);
+			return r;
+		}
 	}
 
 	amdgpu_ring_write(ring, PACKET3(PACKET3_FRAME_CONTROL, 0));
@@ -2787,22 +2823,44 @@ static int bc250_gfx_submit_job_frame(struct amdgpu_ring *ring, u64 gpu_addr, u3
 	return 0;
 }
 
+int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+			       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags)
+{
+	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
+						NULL);
+}
+
 int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
 			 u64 fence_addr, u64 seq, unsigned int flags)
 {
-	return bc250_gfx_submit_job_frame(ring, gpu_addr, length_dw, vmid, fence_addr, seq, flags,
-					  NULL);
+	struct bc250_gfx_ib ib;
+
+	ib.gpu_addr = gpu_addr;
+	ib.length_dw = length_dw;
+	return bc250_gfx_submit_job_frame_multi(ring, &ib, 1u, vmid, fence_addr, seq, flags, NULL);
 }
 
-int bc250_gfx_submit_job_vm(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
-			    u64 fence_addr, u64 seq, unsigned int flags, u64 root_phys, u32 eng)
+int bc250_gfx_submit_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				  unsigned int flags, u64 root_phys, u32 eng)
 {
 	struct bc250_gfx_job_vm vm;
 
 	vm.root_phys = root_phys;
 	vm.eng = eng;
-	return bc250_gfx_submit_job_frame(ring, gpu_addr, length_dw, vmid, fence_addr, seq, flags,
-					  &vm);
+	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
+						&vm);
+}
+
+int bc250_gfx_submit_job_vm(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
+			    u64 fence_addr, u64 seq, unsigned int flags, u64 root_phys, u32 eng)
+{
+	struct bc250_gfx_ib ib;
+
+	ib.gpu_addr = gpu_addr;
+	ib.length_dw = length_dw;
+	return bc250_gfx_submit_job_vm_multi(ring, &ib, 1u, vmid, fence_addr, seq, flags, root_phys,
+					     eng);
 }
 
 /* COMPUTE_PGM_LO is addr >> 8 and COMPUTE_PGM_HI is bits 47:40. A SET_SH_REG count is the

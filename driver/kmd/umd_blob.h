@@ -115,10 +115,15 @@ struct umd_context_view {
     int compute;
 };
 
-// ib_va / ib_bytes are ib[0]. single_ib is 1 only when num_ibs is 1: the one shape the ring submit
-// runs. Two IBs still return UMD_BLOB_OK with single_ib 0, so the caller can say "not run" instead of
-// "malformed". ip_type is the blob's IP, GFX or COMPUTE; every IB names the same IP. Which node may
-// run which IP is the caller's check (UmdBlobIpRunsOnNode), because the submit blob names no node.
+// ib_va / ib_bytes are ib[0] (kept for single-IB callers and logging). ibs[0..num_ibs-1] carry
+// every validated IB in submission order (1..UMD_BLOB_SUBMIT_MAX_IBS). single_ib is 1 only when
+// num_ibs is 1. ip_type is the blob's IP, GFX or COMPUTE; every IB names the same IP. Which node
+// may run which IP is the caller's check (UmdBlobIpRunsOnNode), because the submit blob names no node.
+struct umd_submit_ib {
+    unsigned long long va;
+    unsigned long bytes;
+};
+
 struct umd_submit_view {
     unsigned num_ibs;
     unsigned long ip_type;
@@ -126,6 +131,7 @@ struct umd_submit_view {
     unsigned long ib_bytes;
     int single_ib;
     unsigned long long fence_va, fence_value; /* existing BC2S prefix at 24/32, diagnostic join only */
+    struct umd_submit_ib ibs[UMD_BLOB_SUBMIT_MAX_IBS];
 };
 
 // Cached backing store is requested only for CPU-accessible GTT without USWC.

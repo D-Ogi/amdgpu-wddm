@@ -80,6 +80,7 @@ static void ClearContext(struct umd_context_view* out)
 
 static void ClearSubmit(struct umd_submit_view* out)
 {
+    unsigned i;
     if (out == 0) return;
     out->num_ibs = 0;
     out->ip_type = 0;
@@ -87,6 +88,11 @@ static void ClearSubmit(struct umd_submit_view* out)
     out->ib_bytes = 0;
     out->single_ib = 0;
     out->fence_va = out->fence_value = 0;
+    for (i = 0; i < UMD_BLOB_SUBMIT_MAX_IBS; i++)
+    {
+        out->ibs[i].va = 0;
+        out->ibs[i].bytes = 0;
+    }
 }
 
 // BD-373: the kernel driver never writes into the BC2A allocation private data of a shared resource in the ENGINE
@@ -295,6 +301,8 @@ int UmdBlobParseSubmit(const void* bytes, unsigned len, struct umd_submit_view* 
     unsigned long long firstVa = 0;
     unsigned long firstBytes = 0;
 
+    struct umd_submit_ib parsed[UMD_BLOB_SUBMIT_MAX_IBS];
+
     ClearSubmit(out);
     if (p == 0 || len < UMD_BLOB_SUBMIT_PREFIX) return UMD_BLOB_TOO_SMALL;
     magic = Rd32(p + 0);
@@ -322,6 +330,8 @@ int UmdBlobParseSubmit(const void* bytes, unsigned len, struct umd_submit_view* 
         if (va == 0 || (va & 3ull) != 0) return UMD_BLOB_BAD_IB;
         if (bytesIb == 0 || (bytesIb & 3ul) != 0 || bytesIb / 4ul > UMD_BLOB_IB_MAX_DWORDS) return UMD_BLOB_BAD_IB;
         if (ipIb != ip || instance != 0 || ring != 0) return UMD_BLOB_BAD_IB;
+        parsed[i].va = va;
+        parsed[i].bytes = bytesIb;
         if (i == 0) { firstVa = va; firstBytes = bytesIb; }
     }
     if (out != 0)
@@ -333,6 +343,7 @@ int UmdBlobParseSubmit(const void* bytes, unsigned len, struct umd_submit_view* 
         out->single_ib = (num == 1);
         out->fence_va = Rd64(p + 24);
         out->fence_value = Rd64(p + 32);
+        for (i = 0; i < num; i++) out->ibs[i] = parsed[i];
     }
     return UMD_BLOB_OK;
 }

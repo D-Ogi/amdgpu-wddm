@@ -30,11 +30,31 @@
 // instead of a second literal.
 #define UMD_CAPS_GPU_COUNTER_FREQ_OFFSET 44u
 
+// offsetof(bc250_umd_private, flags), checked by umd_caps_test.c. WDDM sets runtime capability bits
+// (such as multi-IB BC2S submission) at query time while keeping umd_caps_blob byte-identical to unit A.
+#define UMD_CAPS_FLAGS_OFFSET 12u
+#define UMD_CAPS_F_MULTI_IB_SUBMIT 0x00000010u
+
 // offsetof(bc250_umd_private, submittable_node_mask), checked by umd_caps_test.c. The template says node 0 only;
 // WDDM sets the bit of each further node a UMD may submit to at query time (wddm.c, node 2).
 #define UMD_CAPS_SUBMITTABLE_NODE_MASK_OFFSET 1408u
 
 extern const unsigned char umd_caps_blob[UMD_CAPS_BYTES];
+
+// Set FlagBits in flags of a caps copy of Bytes bytes (little-endian, as the UMD reads it).
+static __inline void UmdCapsSetFlags(void* Caps, unsigned long Bytes, unsigned long FlagBits)
+{
+    unsigned char* p = (unsigned char*)Caps + UMD_CAPS_FLAGS_OFFSET;
+    unsigned long cur;
+    if (Caps == 0 || Bytes < UMD_CAPS_FLAGS_OFFSET + 4u) return;
+    cur = (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) |
+          ((unsigned long)p[3] << 24);
+    cur |= FlagBits;
+    p[0] = (unsigned char)(cur & 0xFFu);
+    p[1] = (unsigned char)((cur >> 8) & 0xFFu);
+    p[2] = (unsigned char)((cur >> 16) & 0xFFu);
+    p[3] = (unsigned char)((cur >> 24) & 0xFFu);
+}
 
 // Set Node's bit in submittable_node_mask of a caps copy of Bytes bytes (little-endian, as the UMD reads it).
 static __inline void UmdCapsOpenNode(void* Caps, unsigned long Bytes, unsigned Node)
