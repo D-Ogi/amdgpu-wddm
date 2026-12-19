@@ -1051,6 +1051,39 @@ static void test_mask(void)
 	CHECK(bc250_cpu_mask_in_force(14u) == 0u && bc250_cpu_mask_in_force(32u) == 0u);
 }
 
+static void test_wide_uv(void)
+{
+	struct bc250_cpu_settings s, from, to;
+	struct bc250_cpu_plan p;
+
+	/* Narrow mode (wide_uv=0, tier=NONE): 16 steps ok, 17 refused. */
+	s = set(3500u, 16u, 87u);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
+	s = set(3500u, 17u, 87u);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_UV);
+
+	/* Opt-in wide UV (wide_uv=1, tier=NONE): admits 17..40 steps at stock <= 3500 MHz, refuses 41. */
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 1) == BC250_CPU_OK);
+	s = set(3500u, BC250_CPU_WIDE_UV_MAX_STEPS, 87u);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 1) == BC250_CPU_OK);
+	s = set(3500u, BC250_CPU_WIDE_UV_MAX_STEPS + 1u, 87u);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 1) == BC250_CPU_ERROR_UV);
+
+	/* Decoupling invariant: wide_uv=1 NEVER unlocks > 3500 MHz CPU boost without OC tier or lab. */
+	s = set(3600u, 40u, 87u);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 1) == BC250_CPU_ERROR_CLOCK);
+
+	/* Planning under wide_uv=1 produces valid allowlisted queue-3 0x50 argument and safe step ordering. */
+	memset(&from, 0, sizeof(from));
+	to = set(3500u, 40u, 87u);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_ERROR_UV);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 1, &p) == BC250_CPU_OK && p.count == 3u);
+	CHECK(p.step[0].kind == BC250_CPU_STEP_TEMP && p.step[1].kind == BC250_CPU_STEP_CLOCK &&
+	      p.step[2].kind == BC250_CPU_STEP_UV);
+	CHECK(bc250_cpu_argument_allowed(p.step[2].queue, p.step[2].message, p.step[2].parameter));
+	CHECK(p.step[2].parameter == bc250_cpu_scale_argument(40u));
+}
+
 int main(void)
 {
 	test_queue();
@@ -1058,6 +1091,7 @@ int main(void)
 	test_arguments();
 	test_settings();
 	test_settings_tier();
+	test_wide_uv();
 	test_plan();
 	test_restore();
 	test_default_cap();

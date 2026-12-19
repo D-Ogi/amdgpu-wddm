@@ -663,6 +663,7 @@ typedef struct _BC250_ESCAPE_CU_MODE {
 // The count of open compute contexts and the set's three thresholds are in the driver log's telemetry block, not in
 // the escape: BC250_ESCAPE_DPM has no reserved field and RUN_DPM's three sizes may not change.
 #define BC250_DPM_FLAG_COMPUTE 65536u        // the compute threshold set governs this tick (a compute context is open)
+#define BC250_DPM_FLAG_POWER_CAP 131072u     // opt-in software socket-power ceiling is actively clamping the GPU clock
 typedef struct _BC250_ESCAPE_DPM {
     unsigned long Magic, Command, Status, Version;
     unsigned long NtStatus, AbiVersion, Op, Flags;
@@ -723,6 +724,18 @@ typedef struct _BC250_ESCAPE_DPM_EX {
     BC250_DPM_METRICS Metrics;
 } BC250_ESCAPE_DPM_EX; // 248 bytes on Windows, ABI 3
 
+// RUN_DPM ABI 4 (Issue #48): appends the software socket-power ceiling telemetry past the 248-byte ABI 3 layout.
+// ABI 1 (160 B), ABI 2 (192 B), and ABI 3 (248 B) stay untouched.
+#define BC250_DPM_ABI_4 4u
+#define BC250_DPM_ABI4_SIZE 264u
+typedef struct _BC250_ESCAPE_DPM_V4 {
+    BC250_ESCAPE_DPM_EX Ex;                 // the ABI 3 layout; Ex.Dpm.AbiVersion is BC250_DPM_ABI_4
+    unsigned long PowerCapW;                // configured software power ceiling in W (0 = off)
+    unsigned long PowerCapMHz;              // current software power-cap clock limit in MHz
+    unsigned long PowerSteps;               // power-cap step-downs in this start
+    unsigned long PowerReleases;            // power-cap step-ups in this start
+} BC250_ESCAPE_DPM_V4; // 264 bytes on Windows, ABI 4
+
 // DPM runtime tuning (0.7.185.1; driver/kmd/dpm.c, docs/design/dpm.md "Runtime tuning"). The governor's four
 // thresholds (struct bc250_dpm_tune) and a runtime floor, for A/B experiments on a running DPM start. Software state
 // only: the escape stores the values under the DPM state's locks and the governor thread takes them at its next tick
@@ -754,7 +767,8 @@ typedef struct _BC250_ESCAPE_DPM_EX {
 // 184. An ABI 1 or ABI 2 THERMAL keeps the stored zone values, so an older tool cannot switch the zone off by writing
 // fields it does not know; a RESET resets everything, as it always did. A driver before 0.7.213 fails the 184-byte
 // escape itself with STATUS_INVALID_PARAMETER: a tool asks with ABI 3 and steps down to 2 and then to 1 on that answer.
-#define BC250_DPM_TUNE_ABI 3u
+#define BC250_DPM_TUNE_ABI 4u
+#define BC250_DPM_TUNE_ABI_3 3u
 #define BC250_DPM_TUNE_ABI_2 2u
 #define BC250_DPM_TUNE_ABI_1 1u
 // The reading the two deltas of this escape are counted down from: BC250_DPM_HOT_MC of
@@ -765,12 +779,14 @@ typedef struct _BC250_ESCAPE_DPM_EX {
 #define BC250_DPM_TUNE_HOT_MC 87000l
 #define BC250_DPM_TUNE_ABI1_SIZE 120u        // the ABI 1 prefix of BC250_ESCAPE_DPM_TUNE
 #define BC250_DPM_TUNE_ABI2_SIZE 152u        // the ABI 2 prefix
+#define BC250_DPM_TUNE_ABI3_SIZE 184u        // the ABI 3 prefix
 #define BC250_DPM_TUNE_OP_READ 0u
 #define BC250_DPM_TUNE_OP_THRESHOLDS 1u      // in: UpPermille, TargetPermille, DownPermille, DownHoldMs
 #define BC250_DPM_TUNE_OP_FLOOR 2u           // in: FloorMHz
-#define BC250_DPM_TUNE_OP_RESET 3u           // thresholds, floor and (every ABI alike) thermal timing and zone to defaults
+#define BC250_DPM_TUNE_OP_RESET 3u           // thresholds, floor, thermal timing, zone and power cap to defaults
 #define BC250_DPM_TUNE_OP_THERMAL 4u         // ABI 2: in HotStepMs, SoftReleaseDeltaMc, SoftReleaseStepMs; ABI 3 also in
                                              // ZoneDeltaMc, ZoneStepMs, ZoneLeadMs
+#define BC250_DPM_TUNE_OP_POWER_CAP 5u       // ABI 4: in PowerCapW (0 = off, or 60..150 W in 5 W steps)
 #define BC250_DPM_TUNE_FLAG_GOVERNING 1u     // a DPM start's governor thread runs and has not given up: writes are taken
 #define BC250_DPM_TUNE_FLAG_THRESHOLDS 2u    // the thresholds were set at run time (else the defaults)
 #define BC250_DPM_TUNE_FLAG_FLOOR 4u         // a runtime floor is set (else none)
@@ -778,6 +794,7 @@ typedef struct _BC250_ESCAPE_DPM_EX {
 #define BC250_DPM_TUNE_FLAG_THERMAL 16u      // ABI 2: the thermal timing was set at run time (else the defaults)
 #define BC250_DPM_TUNE_FLAG_ZONE 32u         // ABI 3: the soft zone's values are not the defaults
 #define BC250_DPM_TUNE_FLAG_ZONE_OFF 64u     // ABI 3: the soft zone is off for this start (ZoneDeltaMc 0)
+#define BC250_DPM_TUNE_FLAG_POWER_CAP 128u   // ABI 4: a non-zero software socket-power ceiling is configured
 typedef struct _BC250_ESCAPE_DPM_TUNE {
     unsigned long Magic, Command, Status, Version;
     unsigned long NtStatus, AbiVersion, Op, Flags;
@@ -801,7 +818,12 @@ typedef struct _BC250_ESCAPE_DPM_TUNE {
     unsigned long DefaultZoneDeltaMc, DefaultZoneStepMs, DefaultZoneLeadMs;          // out
     unsigned long ZoneSlopeMs;              // out: the window the lead's slope is measured over (fixed, not tunable)
     unsigned long Reserved3;                // zero in, zero out
-} BC250_ESCAPE_DPM_TUNE; // 184 bytes on Windows, ABI 3 (the first 152 are ABI 2, the first 120 ABI 1)
+    // ABI 4 from here (BC250_DPM_TUNE_ABI3_SIZE bytes above).
+    unsigned long PowerCapW;                // in: POWER_CAP; out: configured ceiling in W (0 = off)
+    unsigned long DefaultPowerCapW;         // out: default ceiling in W (0 = off)
+    unsigned long PowerCapMHz;              // out: live software power-cap clock limit in MHz
+    unsigned long Reserved4;                // zero in, zero out
+} BC250_ESCAPE_DPM_TUNE; // 200 bytes on Windows, ABI 4 (184 ABI 3, 152 ABI 2, 120 ABI 1)
 
 // The board's hardware monitor (driver/kmd/hwmon.c, driver/shim/bc250_hwmon.c, docs/archive/design/fan.md). The
 // ASRock BC-250 carries a Nuvoton NCT6686D Super I/O. Its embedded controller turns the case fan from the
@@ -917,6 +939,7 @@ typedef struct _BC250_ESCAPE_HWMON {
 #define BC250_DPM_CURVE_FLAG_DEFAULT 32u     // the active curve is the table's own line
 #define BC250_DPM_CURVE_FLAG_GOVERNING 64u   // a DPM start's governor runs and has not given up: writes are taken
 #define BC250_DPM_CURVE_FLAG_APPLIED 128u    // the governor has applied the active curve (Applied == Serial)
+#define BC250_DPM_CURVE_FLAG_WIDE_UV 256u    // DpmWideUv 1: opt-in wide undervolt (700..1000 mV) active this start
 typedef struct _BC250_ESCAPE_DPM_CURVE {
     unsigned long Magic, Command, Status, Version;
     unsigned long NtStatus, AbiVersion, Op, Flags;
@@ -1025,6 +1048,7 @@ typedef struct _BC250_ESCAPE_DPM_CURVE {
                                              // Without it the clock control is refused (BC250_CPU_ERROR_NO_CEILING,
                                              // 0.7.216.24): a limit could only be given back as the P-state top,
                                              // under the boost (BD-094). No field moves, so the ABI stays
+#define BC250_CPU_FLAG_WIDE_UV 16384u        // CpuWideUv 1: opt-in 0..40 Curve Optimizer steps active this start
 typedef struct _BC250_ESCAPE_CPU {
     unsigned long Magic, Command, Status, Version;
     unsigned long NtStatus, AbiVersion, Op, Flags;
@@ -2071,11 +2095,16 @@ typedef struct _BC250_ESCAPE_DESKTOP_COMPOSITOR {
     unsigned long Reserved[6];              // out: 0
 } BC250_ESCAPE_DESKTOP_COMPOSITOR; // 80 bytes, ABI 1
 typedef char BC250_DESKTOP_COMPOSITOR_SIZE_CHECK[(sizeof(BC250_ESCAPE_DESKTOP_COMPOSITOR) == 80) ? 1 : -1];
-#define BC250_BOARD_CAPS_ABI 4u      // appends the fine (50 MHz) GPU clock grid at offset 768 (1280 bytes total)
+#define BC250_BOARD_CAPS_ABI 5u      // appends wide-UV and software power-cap envelope bounds at offset 1280 (1312 B)
+#define BC250_BOARD_CAPS_ABI_V4 4u   // 1280-byte struct with the fine (50 MHz) GPU clock grid
 #define BC250_BOARD_CAPS_ABI_V3 3u   // 768-byte struct with CpuDefaultTempC and the 100 MHz anchor points
 #define BC250_BOARD_CAPS_ABI_V2 2u   // the overclock words, without CpuDefaultTempC
 #define BC250_BOARD_CAPS_ABI_V1 1u
 #define BC250_BOARD_CAPS_ABI3_SIZE 768u
+#define BC250_BOARD_CAPS_ABI4_SIZE 1280u
+#define BC250_BOARD_CAPS_WIDE_GPU 1u
+#define BC250_BOARD_CAPS_WIDE_CPU 2u
+#define BC250_BOARD_CAPS_WIDE_POWER_CAP 4u
 #define BC250_BOARD_CAPS_FINE_GPU_MAX 32u
 #define BC250_BOARD_CAPS_FINE_OC_MAX 8u
 #define BC250_BOARD_CAPS_SUPPORTED 1u
@@ -2121,5 +2150,9 @@ typedef struct _BC250_ESCAPE_BOARD_CAPS {
     BC250_BOARD_GPU_POINT FineGpuPoints[BC250_BOARD_CAPS_FINE_GPU_MAX];
     BC250_BOARD_GPU_POINT FineOcPoints[BC250_BOARD_CAPS_FINE_OC_MAX];
     unsigned long ReservedV4[4];
+    // ABI 5 (Issue #48): opt-in wide GPU/CPU undervolt and software socket-power ceiling bounds.
+    unsigned long GpuWideMinMv, GpuWideUndervoltMv, CpuWideUvMaxSteps;
+    unsigned long PowerCapMinW, PowerCapMaxW, PowerCapStepW;
+    unsigned long WideFlags, ReservedV5;
 } BC250_ESCAPE_BOARD_CAPS;
-typedef char BC250_BOARD_CAPS_SIZE_CHECK[(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1280) ? 1 : -1];
+typedef char BC250_BOARD_CAPS_SIZE_CHECK[(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1312) ? 1 : -1];

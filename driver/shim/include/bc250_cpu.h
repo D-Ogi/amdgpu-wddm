@@ -160,6 +160,10 @@ enum bc250_cpu_error bc250_cpu_settings_check(const struct bc250_cpu_settings *s
  * least bc250_oc_cpu_min_uv_steps steps. A clock the tier does not admit falls back to the rule above. The tier
  * none is bc250_cpu_settings_check exactly. */
 enum bc250_cpu_error bc250_cpu_settings_check_tier(const struct bc250_cpu_settings *s, int lab, unsigned int tier);
+/* Same check with optional opt-in wide CPU undervolt (wide_uv != 0 raises the Curve Optimizer bound from
+ * BC250_CPU_UV_MAX_STEPS to BC250_CPU_WIDE_UV_MAX_STEPS without unlocking CPU boost clocks above 3500 MHz). */
+enum bc250_cpu_error bc250_cpu_settings_check_ex(const struct bc250_cpu_settings *s, int lab, unsigned int tier,
+						 int wide_uv);
 
 /* ---- the order a change is sent in ------------------------------------------------------------- */
 
@@ -190,6 +194,9 @@ enum bc250_cpu_error bc250_cpu_plan(const struct bc250_cpu_settings *from, const
 /* The same, judged by bc250_cpu_settings_check_tier. */
 enum bc250_cpu_error bc250_cpu_plan_tier(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
 					 int lab, unsigned int tier, struct bc250_cpu_plan *plan);
+/* The same, judged by bc250_cpu_settings_check_ex. */
+enum bc250_cpu_error bc250_cpu_plan_ex(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
+				       int lab, unsigned int tier, int wide_uv, struct bc250_cpu_plan *plan);
 /* The signed curve scale as the mailbox argument: a step count of n is sent as -n, packed into the low 16 bits. */
 unsigned int bc250_cpu_scale_argument(unsigned int uv_steps);
 

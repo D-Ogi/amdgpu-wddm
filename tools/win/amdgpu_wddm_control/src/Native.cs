@@ -72,6 +72,11 @@ namespace AmdgpuWddmControl
             var result = Call(BoardCapabilities.Bytes, b => Bc250BoardCapabilities(b, (uint)b.Length), BoardCapabilities.Parse);
             bool refusedSize = result.Value == null && (uint)result.Status == 0xC000000D && result.Error == KmdReply.StatusText(result.Status);
             if (refusedSize)
+            {
+                result = Call(BoardCapabilities.Abi4Bytes, b => Bc250BoardCapabilities(b, (uint)b.Length), BoardCapabilities.Parse);
+                refusedSize = result.Value == null && (uint)result.Status == 0xC000000D && result.Error == KmdReply.StatusText(result.Status);
+            }
+            if (refusedSize)
                 result = Call(BoardCapabilities.Abi3Bytes, b => Bc250BoardCapabilities(b, (uint)b.Length), BoardCapabilities.Parse);
             BoardCapabilities.Replace(result.Value);
             return result;

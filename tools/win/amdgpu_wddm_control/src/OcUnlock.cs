@@ -109,7 +109,7 @@ namespace AmdgpuWddmControl
             }
             uint top = GpuMaxMHz(tier);
             if (storedCeiling != null && storedCeiling.Value > top) writes.Add(RegWrite.Dword(DpmSettings.RegistryPath, "DpmMaxMHz", top));
-            uint cpu = CpuMaxMHz(tier), uv = CpuUvMaxSteps(tier);
+            uint cpu = CpuMaxMHz(tier), uv = Math.Max(CpuUvMaxSteps(tier), C.WideCpuActive ? C.CpuWideUvMaxSteps : 0u);
             if (storedCpuMHz != null && storedCpuMHz.Value > cpu) writes.Add(RegWrite.Dword(DpmSettings.RegistryPath, CpuMaxName, cpu));
             if (storedCpuUv != null && storedCpuUv.Value > uv) writes.Add(RegWrite.Dword(DpmSettings.RegistryPath, CpuUvName, uv));
             return writes;

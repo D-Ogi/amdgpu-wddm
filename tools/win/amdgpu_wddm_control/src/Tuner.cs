@@ -20,9 +20,10 @@ namespace AmdgpuWddmControl
         public static int Points { get { return BoardCapabilities.Current.GpuVoltages.Length; } }
         public static uint FirstMHz { get { return BoardCapabilities.Current[9]; } }
         public static uint StepMHz { get { return BoardCapabilities.Current[11]; } }
-        public static uint FloorMv { get { return BoardCapabilities.Current[13]; } }
+        public static uint FloorMv { get { return BoardCapabilities.Current.WideGpuActive ? BoardCapabilities.Current.GpuWideMinMv : BoardCapabilities.Current[13]; } }
         public static uint CeilingMv { get { return BoardCapabilities.Current[14]; } }
-        public static uint BandMv { get { return BoardCapabilities.Current[15]; } }
+        public static uint BandMv { get { return BoardCapabilities.Current.WideGpuActive ? BoardCapabilities.Current.GpuWideUndervoltMv : BoardCapabilities.Current[15]; } }
+        public static bool WideUv { get { return BoardCapabilities.Current.WideGpuActive; } }
         public static uint[] TableMv { get { return BoardCapabilities.Current.GpuVoltages; } }
 
         public static uint MHzAt(int index) { return FirstMHz + (uint)index * StepMHz; }
@@ -57,7 +58,7 @@ namespace AmdgpuWddmControl
             {
                 level = i;
                 if (mv[i] < FloorMv || mv[i] > CeilingMv) return CurveError.Range;
-                if (i == 0 && mv[i] != FloorMv) return CurveError.Floor;
+                if (i == 0 && (WideUv ? mv[i] > TableMv[0] : mv[i] != FloorMv)) return CurveError.Floor;
                 if (mv[i] < floor[i]) return CurveError.Depth;
                 if (i > 0 && (mv[i] < mv[i - 1] || Vid(mv[i]) > Vid(mv[i - 1]))) return CurveError.Order;
             }
@@ -78,12 +79,12 @@ namespace AmdgpuWddmControl
         // person and an operator mean the same curve by "mild".
         public static uint PresetDepth(string name)
         {
-            return name == "mild" ? 10u : name == "medium" ? 20u : name == "deep" ? BandMv : 0u;
+            uint standardBand = BoardCapabilities.Current[15];
+            return name == "mild" ? 10u : name == "medium" ? 20u : name == "deep" ? standardBand : 0u;
         }
 
         // A preset applied to the line the driver sent: each value goes down by the preset's depth, never under
-        // that clock's own lowest voltage, and the first level stays at the floor. The result is a legal curve by
-        // construction, which is why the window can offer it without a check.
+        // that clock's own lowest voltage, and the first level stays at the floor unless wide UV is active.
         public static uint[] Preset(string name, uint[] table, uint[] floor)
         {
             table = table != null && table.Length == Points ? table : TableMv;
@@ -96,7 +97,7 @@ namespace AmdgpuWddmControl
                 mv[i] = table[i] > depth && table[i] - depth > low ? table[i] - depth : low;
                 if (i > 0 && mv[i] < mv[i - 1]) mv[i] = mv[i - 1];
             }
-            mv[0] = FloorMv;
+            if (!WideUv) mv[0] = FloorMv;
             return mv;
         }
 
@@ -155,7 +156,7 @@ namespace AmdgpuWddmControl
             long v = (long)mv + delta;
             uint low = Math.Max(FloorMv, floor[index]);
             uint high = Math.Min(CeilingMv, table[index]);
-            if (index == 0) return FloorMv;
+            if (index == 0 && !WideUv) return FloorMv;
             return (uint)Math.Max(low, Math.Min(high, v));
         }
 
@@ -199,7 +200,15 @@ namespace AmdgpuWddmControl
         public static uint MinMHz { get { return BoardCapabilities.Current[17]; } }
         // The overclock tier of this start (OcUnlock.cs) sets both: the release bound and 16 steps without one.
         public static uint MaxMHz { get { return OcUnlock.CpuMaxMHz(OcUnlock.Effective); } }
-        public static uint MaxSteps { get { return OcUnlock.CpuUvMaxSteps(OcUnlock.Effective); } }
+        public static uint MaxSteps
+        {
+            get
+            {
+                uint oc = OcUnlock.CpuUvMaxSteps(OcUnlock.Effective);
+                uint wide = BoardCapabilities.Current.WideCpuActive ? BoardCapabilities.Current.CpuWideUvMaxSteps : 0u;
+                return Math.Max(oc, wide);
+            }
+        }
         public static uint MinTempC { get { return BoardCapabilities.Current[22]; } }
         public static uint MaxTempC { get { return BoardCapabilities.Current[23]; } }
         // The cap that the driver applies when no CpuTempC is stored (BC250_CPU_TEMP_DEFAULT_C, board-caps ABI 3).

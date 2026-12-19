@@ -56,6 +56,7 @@
 
 #define CPU_SETTING_TUNE L"CpuTune"
 #define CPU_SETTING_LAB L"CpuLab"
+#define CPU_SETTING_WIDE_UV L"CpuWideUv"
 #define CPU_SETTING_MAX L"CpuMaxMHz"
 #define CPU_SETTING_UV L"CpuUvSteps"
 #define CPU_SETTING_TEMP L"CpuTempC"
@@ -691,7 +692,7 @@ static NTSTATUS CpuApplyEx(BC250_DEVICE* Device, const struct bc250_cpu_settings
 
     RtlZeroMemory(&plan, sizeof(plan));
     applied = s->Applied;
-    error = bc250_cpu_plan_tier(&applied, To, s->Lab ? 1 : 0, s->OcTier, &plan);
+    error = bc250_cpu_plan_ex(&applied, To, s->Lab ? 1 : 0, s->OcTier, s->WideUv ? 1 : 0, &plan);
     if (Error != NULL) *Error = error;
     if (error == BC250_CPU_ERROR_NOTHING) {
         // Nothing to send is not a failure, and it is never silent: a revert whose target is already in force
@@ -1279,17 +1280,29 @@ void CpuStart(BC250_DEVICE* Device)
     RtlZeroMemory(&s->JointBefore, sizeof(s->JointBefore));
     s->JointNextTry = 0;
     KeClearEvent(&s->StopEvent);
+    s->WideUv = FALSE;
+    InterlockedExchange(&s->WideUvActive, 0);
     (void)CpuQueryPresent(CPU_SETTING_TUNE, &tune);
     (void)CpuQueryPresent(CPU_SETTING_LAB, &lab);
     s->Enabled = (tune == 1) && Device->FullWddm && Device->Smu.Online && Device->Smu.CpuOnline;
     s->Lab = lab == 1;
     s->OcTier = Device->OcTier;     // OcTierStart ran before this start of the CPU surface
+    {
+        ULONG wideUv = 0;
+        (void)CpuQueryPresent(CPU_SETTING_WIDE_UV, &wideUv);
+        s->WideUv = (s->Enabled && wideUv == 1u) ? TRUE : FALSE;
+    }
+    InterlockedExchange(&s->WideUvActive, s->WideUv ? 1 : 0);
     if (CpuQueryPresent(CPU_SETTING_TRIAL, &value) && value) {
         if (value < BC250_CPU_TRIAL_MIN_MS) value = BC250_CPU_TRIAL_MIN_MS;
         if (value > BC250_CPU_TRIAL_MAX_MS) value = BC250_CPU_TRIAL_MAX_MS;
         s->TrialMs = value;
     } else s->TrialMs = BC250_CPU_TRIAL_MS;
-    if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_CPU)) s->Enabled = FALSE;
+    if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_CPU)) {
+        s->Enabled = FALSE;
+        s->WideUv = FALSE;
+        InterlockedExchange(&s->WideUvActive, 0);
+    }
     if (!s->Enabled) {
         GuardLog("cpu: the CPU surface is off (CpuTune %lu, WDDM %u, SMU %u, queue 3 %u): read-only, no thread, "
                  "no message", tune, Device->FullWddm ? 1u : 0u, Device->Smu.Online ? 1u : 0u,
@@ -1315,13 +1328,15 @@ void CpuStart(BC250_DEVICE* Device)
     // inputs are read before any fallback edits or CPU worker can run.
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_CPU)) {
         s->Enabled = FALSE;
+        s->WideUv = FALSE;
+        InterlockedExchange(&s->WideUvActive, 0);
         RtlZeroMemory(&s->Stored, sizeof(s->Stored));
         GuardLog("cpu: state read refused, no settings changed and no worker started");
         CpuUnlock(s);
         return;
     }
     if (s->Stored.max_given || s->Stored.uv_given || s->Stored.temp_given) {
-        enum bc250_cpu_error error = bc250_cpu_settings_check_tier(&s->Stored, s->Lab ? 1 : 0, s->OcTier);
+        enum bc250_cpu_error error = bc250_cpu_settings_check_ex(&s->Stored, s->Lab ? 1 : 0, s->OcTier, s->WideUv ? 1 : 0);
         if (pendingPresent) {
             GuardLog("cpu: the stored settings (mark 0x%08X) ran a start that never became healthy: they are "
                      "deleted and the shipped settings stand", pending);
@@ -1406,10 +1421,14 @@ void CpuStart(BC250_DEVICE* Device)
         ZwClose(handle);
     }
     if (NT_SUCCESS(status)) s->Created = TRUE;
-    else GuardLog("cpu: the worker thread did NOT start 0x%08X: the surface stays read-only", status);
+    else {
+        s->WideUv = FALSE;
+        InterlockedExchange(&s->WideUvActive, 0);
+        GuardLog("cpu: the worker thread did NOT start 0x%08X: the surface stays read-only", status);
+    }
     // A pair of lines: one is 171 characters at its widest, over the 159 a log line holds (guardlog-width).
-    GuardLog("cpu: the surface is on (CpuTune 1%s), trial window %lu ms",
-             s->Lab ? ", CpuLab 1" : "", s->TrialMs);
+    GuardLog("cpu: the surface is on (CpuTune 1%s%s), trial window %lu ms",
+             s->Lab ? ", CpuLab 1" : "", s->WideUv ? ", CpuWideUv 1" : "", s->TrialMs);
     GuardLog("cpu: the surface sees %lu processors (mask 0x%02X in force), stored core mask 0x%02X%s", s->Cores,
              s->CoreMaskInForce, s->CoreMask, s->Created ? "" : " - without a worker thread");
     CpuUnlock(s);
@@ -1429,7 +1448,13 @@ void CpuStop(BC250_DEVICE* Device)
     // Before the lock: the unregistration waits for a notification in progress, and that notification takes the lock.
     PowerNotifyUnregister(&s->Power);
     CpuLock(s);
-    if (!s->Created) { CpuUnlock(s); CpuLogSummary(Device); return; }
+    if (!s->Created) {
+        s->WideUv = FALSE;
+        InterlockedExchange(&s->WideUvActive, 0);
+        CpuUnlock(s);
+        CpuLogSummary(Device);
+        return;
+    }
     CpuUnlock(s);
     KeSetEvent(&s->StopEvent, IO_NO_INCREMENT, FALSE);
     (void)KeWaitForSingleObject(s->Thread, Executive, KernelMode, FALSE, NULL);
@@ -1477,6 +1502,8 @@ void CpuStop(BC250_DEVICE* Device)
     if (s->LeftoverOwed) what |= CPU_LEFTOVER_EARLIER;
     if (what) CpuLeftoverWrite(s, what);
     s->Start = BC250_CPU_START_NONE;
+    s->WideUv = FALSE;
+    InterlockedExchange(&s->WideUvActive, 0);
     CpuJointPublish(Device);
     CpuUnlock(s);
     CpuLogSummary(Device);
@@ -1798,7 +1825,7 @@ void CpuRequest(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Data, ULONG Size, BOOLEA
             ULONG window = Data->TrialMs ? Data->TrialMs : s->TrialMs;
             if (window < BC250_CPU_TRIAL_MIN_MS) window = BC250_CPU_TRIAL_MIN_MS;
             if (window > BC250_CPU_TRIAL_MAX_MS) window = BC250_CPU_TRIAL_MAX_MS;
-            error = bc250_cpu_settings_check_tier(&request, s->Lab ? 1 : 0, s->OcTier);
+            error = bc250_cpu_settings_check_ex(&request, s->Lab ? 1 : 0, s->OcTier, s->WideUv ? 1 : 0);
             if (error != BC250_CPU_OK) status = STATUS_INVALID_PARAMETER;
             else {
                 // A second SET inside a window keeps the first window's revert target: a chain of trials never
@@ -2062,7 +2089,8 @@ void CpuRequest(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Data, ULONG Size, BOOLEA
                   (status == STATUS_DEVICE_BUSY ? BC250_CPU_FLAG_BUSY : 0) |
                   (revertOwed ? BC250_CPU_FLAG_REVERT_OWED : 0) |
                   (snap.TemperatureValid ? BC250_CPU_FLAG_TEMP_VALID : 0) |
-                  (boostKnown ? BC250_CPU_FLAG_BOOST_KNOWN : 0);
+                  (boostKnown ? BC250_CPU_FLAG_BOOST_KNOWN : 0) |
+                  (InterlockedCompareExchange(&s->WideUvActive, 0, 0) ? BC250_CPU_FLAG_WIDE_UV : 0);
     Data->NtStatus = (ULONG)status;
     Data->Status = NT_SUCCESS(status) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
 }

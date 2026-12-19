@@ -3,7 +3,7 @@
 #include "bc250_board_envelope.h"
 #include "bc250_oc.h"
 
-C_ASSERT(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1280);
+C_ASSERT(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1312);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, GpuPoints) == 152);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FanPresetCounts) == 344);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FanPresets) == 356);
@@ -17,6 +17,8 @@ C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FineGpuStepMHz) == BC250_BOARD_CA
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FineGpuPoints) == 784);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, FineOcPoints) == 1168);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, ReservedV4) == 1264);
+C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, GpuWideMinMv) == BC250_BOARD_CAPS_ABI4_SIZE);
+C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_BOARD_CAPS, ReservedV5) == 1308);
 C_ASSERT(BC250_CPU_TEMP_DEFAULT_C >= BC250_CPU_TEMP_MIN_C && BC250_CPU_TEMP_DEFAULT_C <= BC250_CPU_TEMP_MAX_C);
 C_ASSERT(BC250_OC_TIER_COUNT == 3 && BC250_CLOCK_OC_LEVELS == 6);
 C_ASSERT(BC250_CLOCK_LEVELS <= BC250_BOARD_CAPS_FINE_GPU_MAX);
@@ -37,8 +39,9 @@ void BoardProviderUnbind(BC250_DEVICE* device)
     // Only after every fan hand-back and mailbox teardown has completed.
     device->Hwmon.BoardAllowed = FALSE;
     device->Smu.BoardAllowed = FALSE;
-    // A stopped device runs no overclock tier; the next start decides it again (oc_tier.c).
+    // A stopped device runs no overclock tier or wide-UV gate; the next start decides them again.
     InterlockedExchange(&device->Smu.OcTier, 0);
+    InterlockedExchange(&device->Smu.WideUv, 0);
     device->OcTier = 0;
 }
 void BoardProviderCaps(BC250_DEVICE* device, void* raw, ULONG bytes, ULONG flags)
@@ -49,16 +52,19 @@ void BoardProviderCaps(BC250_DEVICE* device, void* raw, ULONG bytes, ULONG flags
     ULONG reqMagic, reqCommand, reqStatus, reqNtStatus, reqAbi, expectedAbi, wordCount, i, j;
     BOOLEAN clean = TRUE;
 
-    if (bytes != sizeof(BC250_ESCAPE_BOARD_CAPS) && bytes != BC250_BOARD_CAPS_ABI3_SIZE) return;
+    if (bytes != sizeof(BC250_ESCAPE_BOARD_CAPS) && bytes != BC250_BOARD_CAPS_ABI4_SIZE &&
+        bytes != BC250_BOARD_CAPS_ABI3_SIZE) return;
     wordCount = bytes / sizeof(ULONG);
     reqMagic = words[0];
     reqCommand = words[1];
     reqStatus = words[2];
     reqNtStatus = words[3];
     reqAbi = words[4];
-    // An older reader sends 768 bytes and names ABI 1, 2 or 3; an ABI 4 reader sends 1280 bytes and names ABI 4.
+    // ABI 1..3 send 768 bytes, ABI 4 sends 1280 bytes, ABI 5 sends 1312 bytes.
     if (bytes == sizeof(BC250_ESCAPE_BOARD_CAPS)) {
         expectedAbi = BC250_BOARD_CAPS_ABI;
+    } else if (bytes == BC250_BOARD_CAPS_ABI4_SIZE) {
+        expectedAbi = BC250_BOARD_CAPS_ABI_V4;
     } else {
         expectedAbi = (reqAbi == BC250_BOARD_CAPS_ABI_V1 || reqAbi == BC250_BOARD_CAPS_ABI_V2 ||
                        reqAbi == BC250_BOARD_CAPS_ABI_V3) ? reqAbi : BC250_BOARD_CAPS_ABI_V3;
@@ -148,7 +154,7 @@ void BoardProviderCaps(BC250_DEVICE* device, void* raw, ULONG bytes, ULONG flags
             data->FanPresets[i][j].DutyPct=curve.p[j].pct;
         }
     }
-    if (expectedAbi == BC250_BOARD_CAPS_ABI) {
+    if (expectedAbi >= BC250_BOARD_CAPS_ABI_V4) {
         data->FineGpuStepMHz = BC250_CLOCK_STEP_MHZ;
         data->FineGpuPointCount = BC250_CLOCK_LEVELS;
         data->FineOcPointCount = BC250_CLOCK_OC_LEVELS;
@@ -162,5 +168,19 @@ void BoardProviderCaps(BC250_DEVICE* device, void* raw, ULONG bytes, ULONG flags
             data->FineOcPoints[i].Mv = bc250_clock_points[BC250_CLOCK_LEVELS + i].mv;
             data->FineOcPoints[i].Vid = bc250_clock_points[BC250_CLOCK_LEVELS + i].vid;
         }
+    }
+    if (expectedAbi == BC250_BOARD_CAPS_ABI) {
+        ULONG wideFlags = 0;
+        if (InterlockedCompareExchange(&device->Smu.WideUv, 0, 0)) wideFlags |= BC250_BOARD_CAPS_WIDE_GPU;
+        if (InterlockedCompareExchange(&device->Cpu.WideUvActive, 0, 0)) wideFlags |= BC250_BOARD_CAPS_WIDE_CPU;
+        if (InterlockedCompareExchange(&device->Dpm.PowerCapActiveW, 0, 0)) wideFlags |= BC250_BOARD_CAPS_WIDE_POWER_CAP;
+        data->GpuWideMinMv = BC250_CLOCK_WIDE_FLOOR_MV;
+        data->GpuWideUndervoltMv = BC250_CURVE_WIDE_UNDERVOLT_MV;
+        data->CpuWideUvMaxSteps = BC250_CPU_WIDE_UV_MAX_STEPS;
+        data->PowerCapMinW = BC250_DPM_POWER_CAP_MIN_W;
+        data->PowerCapMaxW = BC250_DPM_POWER_CAP_MAX_W;
+        data->PowerCapStepW = BC250_DPM_POWER_CAP_STEP_W;
+        data->WideFlags = wideFlags;
+        data->ReservedV5 = 0;
     }
 }

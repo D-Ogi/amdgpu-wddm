@@ -31,6 +31,9 @@ typedef struct _BC250_SMU_OWNER {
     // judged against its envelope (bc250_clock_prepare_tier). Latched before the governor starts and cleared by
     // BoardProviderUnbind, so a start that never decided a tier runs the tier none.
     volatile LONG OcTier;
+    // Opt-in wide GPU undervolt of this start (DpmWideUv 1): admits 700..1000 mV via bc250_clock_prepare_ex.
+    // Latched by DpmStart and cleared by DpmStop / BoardProviderUnbind.
+    volatile LONG WideUv;
     // The page the firmware was told to write the metrics table into (0.7.215, SmuReadMetrics), or 0 while this
     // owner start has told it nothing. Under the owner lock; SmuOwnerStart clears it, so the address goes out
     // again after every power transition.

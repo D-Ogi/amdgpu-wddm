@@ -62,25 +62,35 @@ unsigned int bc250_clock_min_mv(unsigned int mhz)
         return 0;
     return bc250_clock_points[(mhz-BC250_CLOCK_MIN_MHZ)/BC250_CLOCK_STEP_MHZ].mv;
 }
-unsigned int bc250_clock_floor_mv(unsigned int mhz)
+unsigned int bc250_clock_floor_mv_ex(unsigned int mhz,int wide_uv)
 {
     unsigned int line=bc250_clock_min_mv(mhz);
+    unsigned int floor_mv,depth_mv;
     if(!line)return 0;
-    // The bounded undervolt band of 0.7.210. Under the lab floor the line is
-    // already BC250_CLOCK_FLOOR_MV, so the band is empty and this returns the floor.
-    return line>BC250_CLOCK_FLOOR_MV+BC250_CURVE_UNDERVOLT_MV ? line-BC250_CURVE_UNDERVOLT_MV
-                                                              : BC250_CLOCK_FLOOR_MV;
+    // The bounded undervolt band of 0.7.210 (narrow: 25 mV under line, floor 820 mV) or opt-in wide
+    // undervolt (Issue #48: down to CYAN_SKILLFISH_VDDC_MIN = 700 mV across 500..2000 MHz).
+    floor_mv=wide_uv ? BC250_CLOCK_WIDE_FLOOR_MV : BC250_CLOCK_FLOOR_MV;
+    depth_mv=wide_uv ? BC250_CURVE_WIDE_UNDERVOLT_MV : BC250_CURVE_UNDERVOLT_MV;
+    return line>floor_mv+depth_mv ? line-depth_mv : floor_mv;
+}
+unsigned int bc250_clock_floor_mv(unsigned int mhz)
+{
+    return bc250_clock_floor_mv_ex(mhz,0);
+}
+int bc250_clock_point_allowed_ex(unsigned int mhz,unsigned int mv,int wide_uv)
+{
+    unsigned int least=bc250_clock_floor_mv_ex(mhz,wide_uv);
+    return least && mv>=least && mv<=BC250_CLOCK_CEILING_MV;
 }
 int bc250_clock_point_allowed(unsigned int mhz,unsigned int mv)
 {
-    unsigned int least=bc250_clock_floor_mv(mhz);
-    return least && mv>=least && mv<=BC250_CLOCK_CEILING_MV;
+    return bc250_clock_point_allowed_ex(mhz,mv,0);
 }
-int bc250_clock_point_allowed_tier(unsigned int tier,unsigned int mhz,unsigned int mv)
+int bc250_clock_point_allowed_tier_ex(unsigned int tier,unsigned int mhz,unsigned int mv,int wide_uv)
 {
     struct bc250_oc_envelope e;
     unsigned int level;
-    if(mhz<=BC250_CLOCK_CEILING_MHZ)return bc250_clock_point_allowed(mhz,mv);
+    if(mhz<=BC250_CLOCK_CEILING_MHZ)return bc250_clock_point_allowed_ex(mhz,mv,wide_uv);
     (void)bc250_oc_envelope_of(tier,&e);
     if(mhz>e.gpu_max_mhz || mhz>BC250_CLOCK_OC_CEILING_MHZ || (mhz-BC250_CLOCK_MIN_MHZ)%BC250_CLOCK_STEP_MHZ)return 0;
     level=(mhz-BC250_CLOCK_MIN_MHZ)/BC250_CLOCK_STEP_MHZ;
@@ -88,6 +98,10 @@ int bc250_clock_point_allowed_tier(unsigned int tier,unsigned int mhz,unsigned i
     // voltage is not a point anybody chose.
     return level<BC250_CLOCK_ALL_LEVELS && mv==bc250_clock_points[level].mv && mv<=e.gpu_max_mv &&
            mv<=BC250_CLOCK_OC_CEILING_MV;
+}
+int bc250_clock_point_allowed_tier(unsigned int tier,unsigned int mhz,unsigned int mv)
+{
+    return bc250_clock_point_allowed_tier_ex(tier,mhz,mv,0);
 }
 
 // ---- the operator's V/F curve (0.7.210, docs/design/tuner.md, ADR 0020) --------------------------------------
@@ -105,7 +119,15 @@ unsigned int bc250_clock_curve_mv(const struct bc250_clock_curve *curve,unsigned
 {
     unsigned int offset,idx,rem;
     if(level>=BC250_CLOCK_ALL_LEVELS)level=BC250_CLOCK_LEVELS-1u;
-    if(level<BC250_CURVE_FIRST_LEVEL || level>=BC250_CLOCK_LEVELS)return bc250_clock_points[level].mv;
+    if(level<BC250_CURVE_FIRST_LEVEL) {
+        // Below 1000 MHz (thermal floor 800..950 MHz and idle 500 MHz): keep stock 820 mV untouched when the
+        // 1000 MHz anchor is at 820 mV, and track curve->mv[0] under opt-in wide undervolt so a thermal
+        // downclock from 1000 MHz to 800 MHz at >= 87 C never tries to raise voltage (BC250_CLOCK_TOO_HOT).
+        unsigned int tbl=bc250_clock_points[level].mv;
+        if(curve && curve->mv[0]>=BC250_CLOCK_WIDE_FLOOR_MV && curve->mv[0]<tbl)return curve->mv[0];
+        return tbl;
+    }
+    if(level>=BC250_CLOCK_LEVELS)return bc250_clock_points[level].mv;
     offset=level-BC250_CURVE_FIRST_LEVEL;
     idx=offset/BC250_CURVE_STRIDE;
     rem=offset%BC250_CURVE_STRIDE;
@@ -113,28 +135,33 @@ unsigned int bc250_clock_curve_mv(const struct bc250_clock_curve *curve,unsigned
     {
         unsigned int lo=curve->mv[idx],hi=curve->mv[idx+1u];
         unsigned int mv=(lo*(BC250_CURVE_STRIDE-rem)+hi*rem+BC250_CURVE_STRIDE-1u)/BC250_CURVE_STRIDE;
-        unsigned int floor=bc250_clock_floor_mv(bc250_clock_points[level].mhz);
-        if(mv<floor)mv=floor;
-        if(mv>hi)mv=hi;
+        // Midpoint interpolation stays bounded inside [lo, hi], preserving monotonicity under both narrow
+        // and wide undervolt curves. For every valid narrow curve ceil((floor(lo)+floor(hi))/2) >= floor(mid)
+        // because max(820, line - 25) is convex across every adjacent 100 MHz anchor pair.
+        if(lo<=hi) {
+            if(mv<lo)mv=lo;
+            if(mv>hi)mv=hi;
+        }
         return mv;
     }
 }
 
-enum bc250_clock_curve_error bc250_clock_curve_check(const struct bc250_clock_curve *curve,unsigned int *level)
+enum bc250_clock_curve_error bc250_clock_curve_check_ex(const struct bc250_clock_curve *curve,int wide_uv,
+                                                        unsigned int *level)
 {
     unsigned int i;
+    unsigned int hard_floor=wide_uv ? BC250_CLOCK_WIDE_FLOOR_MV : BC250_CLOCK_FLOOR_MV;
     if(level)*level=BC250_CURVE_FIRST_LEVEL;
     if(!curve)return BC250_CLOCK_CURVE_NULL;
     for(i=0;i<BC250_CURVE_POINTS;i++) {
         unsigned int lvl=BC250_CURVE_FIRST_LEVEL+i*BC250_CURVE_STRIDE;
         unsigned int mv=curve->mv[i];
         if(level)*level=lvl;
-        if(mv<BC250_CLOCK_FLOOR_MV || mv>BC250_CLOCK_CEILING_MV)return BC250_CLOCK_CURVE_RANGE;
-        // The lab point stays the lab point: 1000 MHz / 820 mV is the one operating point this part has run for
-        // weeks, and it is the floor. It is in the vector so that a later change of the floor has a place to
-        // live, not so that an operator can move it now.
-        if(i==0 && mv!=BC250_CLOCK_FLOOR_MV)return BC250_CLOCK_CURVE_FLOOR;
-        if(mv<bc250_clock_floor_mv(bc250_clock_points[lvl].mhz))return BC250_CLOCK_CURVE_DEPTH;
+        if(mv<hard_floor || mv>BC250_CLOCK_CEILING_MV)return BC250_CLOCK_CURVE_RANGE;
+        // Narrow mode pins 1000 MHz to the stock 820 mV floor; wide undervolt admits 700..820 mV at 1000 MHz
+        // while still forbidding any overvolt above 820 mV at the floor.
+        if(i==0 && (wide_uv ? mv>BC250_CLOCK_FLOOR_MV : mv!=BC250_CLOCK_FLOOR_MV))return BC250_CLOCK_CURVE_FLOOR;
+        if(mv<bc250_clock_floor_mv_ex(bc250_clock_points[lvl].mhz,wide_uv))return BC250_CLOCK_CURVE_DEPTH;
         // A curve that dips is a curve with a hole in it: the governor steps one level at a time, and a dip
         // would make a raise lower the voltage. Two neighbours may round to the same VID, never invert.
         if(i && (mv<curve->mv[i-1] || bc250_clock_vid(mv)>bc250_clock_vid(curve->mv[i-1])))
@@ -142,6 +169,17 @@ enum bc250_clock_curve_error bc250_clock_curve_check(const struct bc250_clock_cu
     }
     if(level)*level=0;
     return BC250_CLOCK_CURVE_OK;
+}
+
+enum bc250_clock_curve_error bc250_clock_curve_check(const struct bc250_clock_curve *curve,unsigned int *level)
+{
+    return bc250_clock_curve_check_ex(curve,0,level);
+}
+
+int bc250_clock_curve_is_wide(const struct bc250_clock_curve *curve)
+{
+    return bc250_clock_curve_check_ex(curve,1,NULL)==BC250_CLOCK_CURVE_OK &&
+           bc250_clock_curve_check_ex(curve,0,NULL)!=BC250_CLOCK_CURVE_OK;
 }
 
 int bc250_clock_curve_is_default(const struct bc250_clock_curve *curve)
@@ -155,14 +193,15 @@ int bc250_clock_curve_is_default(const struct bc250_clock_curve *curve)
 
 unsigned int bc250_clock_curve_checksum(const struct bc250_clock_curve *curve)
 {
-    // Fletcher-16 over the 11 values, low byte then high byte of each. A well-formed curve has every value at
-    // or above 820, so the sums never both end at zero and the result is never 0 (checked by the host test).
-    unsigned int i,a=0xA5u,b=0x5Au;
+    // Fletcher-16 over the 11 values, low byte then high byte of each. Guarded against 0 so even an arbitrary
+    // wide-undervolt curve never collides with the "no mark" sentinel 0.
+    unsigned int i,a=0xA5u,b=0x5Au,sum;
     for(i=0;i<BC250_CURVE_POINTS;i++) {
         a=(a+(curve->mv[i]&0xFFu))%255u; b=(b+a)%255u;
         a=(a+((curve->mv[i]>>8)&0xFFu))%255u; b=(b+a)%255u;
     }
-    return ((b&0xFFu)<<8)|(a&0xFFu);
+    sum=((b&0xFFu)<<8)|(a&0xFFu);
+    return sum ? sum : 0xFFFFu;
 }
 int bc250_clock_message_allowed(unsigned int message)
 {
@@ -206,11 +245,17 @@ static int on_the_way(unsigned int observed,unsigned int from,unsigned int to)
 int bc250_clock_prepare(const struct bc250_clock_io *io,unsigned int mhz,
                         unsigned int mv,struct bc250_clock_report *report)
 {
-    return bc250_clock_prepare_tier(io,BC250_OC_TIER_NONE,mhz,mv,report);
+    return bc250_clock_prepare_ex(io,BC250_OC_TIER_NONE,mhz,mv,0,report);
 }
 
 int bc250_clock_prepare_tier(const struct bc250_clock_io *io,unsigned int tier,unsigned int mhz,
                              unsigned int mv,struct bc250_clock_report *report)
+{
+    return bc250_clock_prepare_ex(io,tier,mhz,mv,0,report);
+}
+
+int bc250_clock_prepare_ex(const struct bc250_clock_io *io,unsigned int tier,unsigned int mhz,
+                           unsigned int mv,int wide_uv,struct bc250_clock_report *report)
 {
     struct smu_context smu={0};long input[3];int status;int direct;
     if(!report)return BC250_CLOCK_INVALID;
@@ -222,7 +267,7 @@ int bc250_clock_prepare_tier(const struct bc250_clock_io *io,unsigned int tier,u
     if(!io || !io->begin || !io->end || !io->temperature || !io->message ||
        mhz<BC250_CLOCK_MIN_MHZ || mhz>BC250_CLOCK_OC_CEILING_MHZ ||
        mv<CYAN_SKILLFISH_VDDC_MIN || mv>CYAN_SKILLFISH_VDDC_MAX ||
-       !bc250_clock_point_allowed_tier(tier,mhz,mv))return report->status;
+       !bc250_clock_point_allowed_tier_ex(tier,mhz,mv,wide_uv))return report->status;
     direct=mhz<CYAN_SKILLFISH_SCLK_MIN || mhz>CYAN_SKILLFISH_SCLK_MAX;
     report->expected_vid=bc250_clock_vid(mv); // same encoded readback as AMD commit
     status=io->begin(io->context);

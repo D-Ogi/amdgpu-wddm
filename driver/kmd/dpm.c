@@ -131,6 +131,8 @@
 #define DPM_SETTING_CURVE_CONFIRMED L"DpmCurveConfirmed"
 #define DPM_SETTING_CURVE_TRIAL L"DpmCurveTrialMs"
 #define DPM_SETTING_CURVE_REASON L"DpmCurveLastReason"
+#define DPM_SETTING_WIDE_UV L"DpmWideUv"
+#define DPM_SETTING_POWER_CAP_W L"DpmPowerCapW"
 // What DpmCurveLastReason says about this start's curve (docs/design/tuner.md). The tools read it when the
 // adapter is gone, which is exactly the case this guard exists for.
 #define DPM_CURVE_REASON_NONE 0u            // no stored curve: the table's own line
@@ -147,13 +149,18 @@ C_ASSERT(sizeof(BC250_ESCAPE_DPM) == BC250_DPM_ABI2_SIZE);
 C_ASSERT(sizeof(BC250_DPM_METRICS) == 56);
 C_ASSERT(sizeof(BC250_ESCAPE_DPM_EX) == BC250_DPM_ABI3_SIZE);   // ABI 3 (0.7.215): ABI 2 and the metrics tail
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPM_EX, Metrics) == BC250_DPM_ABI2_SIZE);
-C_ASSERT(BC250_DPM_THROTTLE_COUNT == 12);         // 0.7.207 appended "idle", 0.7.213 "thermal-zone"
-C_ASSERT(sizeof(BC250_ESCAPE_DPM_TUNE) == 184);   // ABI 3 (0.7.213); ABI 2 is 152 bytes, ABI 1 120
+C_ASSERT(sizeof(BC250_ESCAPE_DPM_V4) == BC250_DPM_ABI4_SIZE);   // ABI 4 (Issue #48): ABI 3 and power-cap telemetry
+C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPM_V4, PowerCapW) == BC250_DPM_ABI3_SIZE);
+C_ASSERT(BC250_DPM_THROTTLE_COUNT == 13);         // 0.7.207 "idle", 0.7.213 "thermal-zone", Issue #48 "power-cap"
+C_ASSERT(sizeof(BC250_ESCAPE_DPM_TUNE) == 200);   // ABI 4 (Issue #48); ABI 3 is 184, ABI 2 is 152, ABI 1 is 120
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPM_TUNE, HotStepMs) == BC250_DPM_TUNE_ABI1_SIZE);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPM_TUNE, ZoneDeltaMc) == BC250_DPM_TUNE_ABI2_SIZE);
+C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPM_TUNE, PowerCapW) == BC250_DPM_TUNE_ABI3_SIZE);
 C_ASSERT(BC250_DPM_TUNE_ABI2_SIZE == 152);
+C_ASSERT(BC250_DPM_TUNE_ABI3_SIZE == 184);
+C_ASSERT(BC250_DPM_POWER_STALE_MS == BC250_SMU_METRICS_FRESH_MS);
 C_ASSERT(BC250_DPM_TUNE_HOT_MC == BC250_DPM_HOT_MC); // the deltas of the escape are counted down from this one value
-C_ASSERT(BC250_DPM_TUNE_COUNT == 9);
+C_ASSERT(BC250_DPM_TUNE_COUNT == 10);
 C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPM_TUNE, Status) == FIELD_OFFSET(BC250_ESCAPE, Status) &&
          FIELD_OFFSET(BC250_ESCAPE_DPM_TUNE, Version) == FIELD_OFFSET(BC250_ESCAPE, Version));
 C_ASSERT(sizeof(BC250_ESCAPE_DPM_CURVE) == 360);  // ABI 1 (0.7.210); one size, so the dispatch has one test
@@ -173,7 +180,7 @@ static const PCWSTR g_CurveSetting[BC250_CURVE_POINTS] = {
 
 static const char* const g_Throttle[BC250_DPM_THROTTLE_COUNT] = {
     "none", "thermal-soft", "thermal-hard", "sensor", "max-setting", "stable", "smu", "fixed", "thermal-warm",
-    "thermal-ramp", "idle", "thermal-zone"
+    "thermal-ramp", "idle", "thermal-zone", "power-cap"
 };
 
 static const char* const g_JointReason[BC250_JOINT_REASON_COUNT] = {
@@ -224,7 +231,7 @@ static BOOLEAN TuneEqual(const struct bc250_dpm_tune* A, const struct bc250_dpm_
 {
     return A->up_permille == B->up_permille && A->target_permille == B->target_permille &&
            A->down_permille == B->down_permille && A->down_hold_ms == B->down_hold_ms && A->floor_level == B->floor_level &&
-           ThermalEqual(A, B) && ZoneEqual(A, B);
+           ThermalEqual(A, B) && ZoneEqual(A, B) && A->power_cap_w == B->power_cap_w;
 }
 
 // The floor as the escape and the log give it: the clock, 0 for none (BC250_DPM_FLOOR_LEVEL is the lab floor,
@@ -256,6 +263,8 @@ static void DpmLogTuneChange(const char* What, const struct bc250_dpm_tune* Old,
                  Old->zone_step_ms, New->zone_step_ms, Old->zone_lead_ms, New->zone_lead_ms,
                  bc250_dpm_warm_mc(Old), bc250_dpm_warm_mc(New));
     }
+    if (Old->power_cap_w != New->power_cap_w)
+        GuardLog("dpm: tune (%s): power cap %lu->%lu W, serial %lu", What, Old->power_cap_w, New->power_cap_w, Serial);
 }
 
 // The governor's own values (Gov.tune) next to the telemetry, while they are not the defaults, and in the summary.
@@ -282,6 +291,9 @@ static void DpmLogTune(const char* What, const struct bc250_dpm_tune* T, ULONG S
     } else
         GuardLog("dpm: %s zone: off (DpmThermalZone 0): the hot cap at %d mC is the only thermal rule, no raise "
                  "from %d mC", What, (int)BC250_DPM_HOT_MC, bc250_dpm_warm_mc(T));
+    if (T->power_cap_w)
+        GuardLog("dpm: %s power cap: %lu W, limit %lu MHz, %lu steps, %lu releases", What, T->power_cap_w,
+                 Snap->PowerCapMHz, Snap->PowerSteps, Snap->PowerReleases);
 }
 
 // The thread, at the start of a governing tick: the escape's values, copied under SnapLock, at most once per change.
@@ -385,7 +397,6 @@ static void DpmReadCurve(BC250_DPM_STATE* S, struct bc250_clock_curve* Curve, BO
 {
     unsigned int i, level = 0;
     enum bc250_clock_curve_error error;
-    UNREFERENCED_PARAMETER(S);
     bc250_clock_curve_default(Curve);
     *Any = FALSE;
     *Refused = FALSE;
@@ -396,7 +407,7 @@ static void DpmReadCurve(BC250_DPM_STATE* S, struct bc250_clock_curve* Curve, BO
         Curve->mv[i] = mv;
     }
     if (!*Any) return;
-    error = bc250_clock_curve_check(Curve, &level);
+    error = bc250_clock_curve_check_ex(Curve, S->WideUv ? 1 : 0, &level);
     if (error == BC250_CLOCK_CURVE_OK) return;
     GuardLog("dpm: the stored curve is refused (error %d at %lu MHz): the table's own line runs this start",
              (int)error, bc250_dpm_level_mhz(level));
@@ -605,6 +616,12 @@ static void DpmPublish(BC250_DEVICE* Device, BC250_DPM_STATE* S, const DPM_TICK*
     snap.ComputeTicks = g->compute_ticks;
     snap.ComputeSet = (Running && governing && g->compute_set) ? TRUE : FALSE;
     if (snap.ComputeSet) snap.Flags |= BC250_DPM_FLAG_COMPUTE;
+    snap.PowerCapW = g->tune.power_cap_w;
+    snap.PowerCapMHz = bc250_dpm_level_mhz(g->power_cap_level);
+    snap.PowerSteps = g->power_steps;
+    snap.PowerReleases = g->power_releases;
+    InterlockedExchange(&S->PowerCapActiveW, (Running && governing) ? (LONG)snap.PowerCapW : 0);
+    if (Running && governing && g->power_active) snap.Flags |= BC250_DPM_FLAG_POWER_CAP;
     if (T != NULL) {
         snap.TargetMHz = bc250_dpm_level_mhz(T->Target);
         snap.BusyPermille = T->Permille;
@@ -897,6 +914,9 @@ static void DpmGiveUp(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
     if (curveCancelled) GuardLog("dpm: the curve trial ends with the give-up; the stored curve is back");
     (void)DpmApply(Device, S, T, BC250_DPM_FLOOR_LEVEL, "giving up");
     S->GaveUp = TRUE;
+    S->WideUv = FALSE;
+    InterlockedExchange(&Device->Smu.WideUv, 0);
+    InterlockedExchange(&S->PowerCapActiveW, 0);
     InterlockedExchange(&Device->Smu.GovernorActive, 0);
     PersistFallback(BC250_DPM_REASON_SMU_ERROR);
     GuardLog("dpm: GAVE UP after %lu failed transitions in a row; DpmMode = 0 written, clock left at %lu MHz",
@@ -978,11 +998,14 @@ static void DpmJointTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, const struct 
     want = bc250_joint_step(&S->Joint, &j);
     DpmJointPublishWant(Device, want, want != before ? TRUE : FALSE);
     // One line per change of the cap: at most one per ENGAGE_MS, FREE_MS or STEP_MS (the host test's fuzz bound).
-    if (want != before)
+    if (want != before) {
+        unsigned int gpuCap = S->Gov.thermal_cap < S->Gov.max_level ? S->Gov.thermal_cap : S->Gov.max_level;
+        if (S->Gov.power_cap_level < gpuCap) gpuCap = S->Gov.power_cap_level;
         GuardLog("dpm: joint CPU cap %lu -> %lu MHz (%s): busy avg %lu, %ld.%01ld C, GPU cap %lu MHz", before,
                  want, S->Joint.reason < BC250_JOINT_REASON_COUNT ? g_JointReason[S->Joint.reason] : "?",
                  j.busy_permille, t / 1000, (t < 0 ? -t : t) % 1000 / 100,
-                 bc250_dpm_level_mhz(S->Gov.thermal_cap < S->Gov.max_level ? S->Gov.thermal_cap : S->Gov.max_level));
+                 bc250_dpm_level_mhz(gpuCap));
+    }
 }
 
 // The cap is gone outside a governing tick: a governor that gave up, a power transition, a stop. Idempotent.
@@ -1032,11 +1055,16 @@ static void DpmTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
     T->FanBusyMs += dtMs;
     status = SmuReadTemperature(&Device->Smu, &T->TemperatureMc);
     T->TemperatureValid = NT_SUCCESS(status);
+    // The SMU metrics table (0.7.215, smu_metrics.c): at most one read a second, on its own clock, before
+    // bc250_dpm_step so the optional software socket-power ceiling (Issue #48) sees fresh readings with zero
+    // extra mailbox traffic. Fixed-lab starts read it too; a paused governor returned above.
+    SmuMetricsSample(Device);
     governing = Governing(S);
     if (governing && InterlockedExchange(&S->Resync, 0)) DpmResyncLevel(Device, S, T);
     governing = Governing(S);
     if (governing) {
         struct bc250_dpm_input in;
+        BC250_DPM_METRICS metrics;
         ULONG target;
         enum bc250_dpm_session_action action;
         // The curve's window and its forced re-apply (0.7.210). Both under SnapLock, because the escape writes
@@ -1077,6 +1105,10 @@ static void DpmTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
         // headroom. One interlocked read; wddm.c keeps the count.
         in.compute_contexts = (unsigned int)InterlockedCompareExchange(&S->ComputeContexts, 0, 0);
         in.curve_serial = curveSerial;     // BD-228: the recall counts only under the curve it was confirmed with
+        RtlZeroMemory(&metrics, sizeof(metrics));
+        in.power_valid = SmuMetricsFill(Device, &metrics) ? 1 : 0;
+        in.socket_power_mw = in.power_valid ? metrics.SocketPowerMw : 0u;
+        in.socket_power_avg_mw = in.power_valid ? metrics.SocketPowerAvgMw : 0u;
         S->Gov.stable = InterlockedCompareExchange(&S->Stable, 0, 0) != 0;
         DpmTakeTune(S);
         {
@@ -1184,10 +1216,7 @@ static void DpmTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
             }
         }
     }
-    // The SMU metrics table (0.7.215, smu_metrics.c): at most one read a second, on its own clock, after this tick's
-    // own SMU traffic. Fixed-lab starts read it too. A refusal ends it for the boot and costs this tick nothing more
-    // than the refused message; a paused governor never gets here.
-    SmuMetricsSample(Device);
+    // SmuMetricsSample(Device) already ran on its 1 Hz clock above before bc250_dpm_step.
     if (now >= T->NextHwmon) {
         // The board's own hardware monitor (hwmon.c): the fan speed, the duty read-back and the chip's own
         // temperature channels. Its own counter and not NextVerify, so a change to the SMU readback period
@@ -1434,6 +1463,36 @@ static void DpmConfigureZone(BC250_DPM_STATE* S, BOOLEAN Dpm)
              bc250_dpm_warm_mc(&S->Gov.tune), Dpm ? "" : " (this start does not govern the clock)");
 }
 
+// Opt-in software socket-power ceiling (Issue #48): DpmPowerCapW 0 (absent/default) disables it; 60..150 W in
+// 5 W steps caps GPU clocks via bc250_dpm_step using the existing 1 Hz SMU metrics table. Composes with
+// DpmConfigureZone; invalid values are logged and ignored (0 = off). PASSIVE_LEVEL, under Lock, before thread.
+static void DpmConfigurePowerCap(BC250_DPM_STATE* S, BOOLEAN Dpm)
+{
+    unsigned int capW = 0;
+    BOOLEAN present = QueryPresent(DPM_SETTING_POWER_CAP_W, &capW);
+    enum bc250_dpm_tune_error error = BC250_DPM_TUNE_OK;
+
+    if (Dpm && present && capW != 0u) {
+        struct bc250_dpm_tune tune = S->Gov.tune;
+        ULONG serial;
+        KIRQL irql;
+        tune.power_cap_w = capW;
+        error = bc250_dpm_set_tune(&S->Gov, &tune);
+        if (error == BC250_DPM_TUNE_OK) {
+            KeAcquireSpinLock(&S->SnapLock, &irql);
+            S->Tune = tune;
+            serial = ++S->TuneSerial;
+            KeReleaseSpinLock(&S->SnapLock, irql);
+            S->TuneTaken = S->TuneRefused = serial;
+        }
+    }
+    InterlockedExchange(&S->PowerCapActiveW, Dpm ? (LONG)S->Gov.tune.power_cap_w : 0);
+    if (present || S->Gov.tune.power_cap_w != 0u)
+        GuardLog("dpm: power cap DpmPowerCapW %lu%s -> %lu W, error %d%s", (ULONG)capW,
+                 present ? "" : " (absent)", (ULONG)S->Gov.tune.power_cap_w, (int)error,
+                 Dpm ? "" : " (this start does not govern)");
+}
+
 // BD-281: the rate rule and the high-clock zone, four values read once per start and handed to the policy. Absent values
 // are the defaults of bc250_board_envelope.h, which turn both rules on. 0 in DpmThermalRate or DpmThermalHighZoneMc turns
 // that rule off. A refused value keeps its rule on with the default and the log says so: these are safety rules, and a
@@ -1508,15 +1567,21 @@ static void DpmInstallCurve(BC250_DPM_STATE* S, const struct bc250_clock_curve* 
     KeReleaseSpinLock(&S->SnapLock, irql);
 }
 
-static void DpmConfigureCurve(BC250_DPM_STATE* S, BOOLEAN Dpm)
+static void DpmConfigureCurve(BC250_DEVICE* Device, BC250_DPM_STATE* S, BOOLEAN Dpm)
 {
     struct bc250_clock_curve curve;
-    unsigned int trial = 0, pending = 0, confirmed = 0, sum;
-    BOOLEAN any = FALSE, refused = FALSE, pendingPresent, trialPresent;
+    unsigned int trial = 0, pending = 0, confirmed = 0, wide = 0, sum;
+    BOOLEAN any = FALSE, refused = FALSE, pendingPresent, trialPresent, widePresent;
 
     bc250_clock_curve_default(&curve);
     DpmInstallCurve(S, NULL);
     S->CurvePending = S->CurveConfirmed = FALSE;
+    widePresent = QueryPresent(DPM_SETTING_WIDE_UV, &wide);
+    S->WideUv = (Dpm && widePresent && wide == 1u) ? TRUE : FALSE;
+    InterlockedExchange(&Device->Smu.WideUv, S->WideUv ? 1 : 0);
+    if (widePresent)
+        GuardLog("dpm: wide GPU undervolt DpmWideUv %lu -> %s (floor %lu mV)", (ULONG)wide,
+                 S->WideUv ? "on" : "off", (ULONG)(S->WideUv ? BC250_CLOCK_WIDE_FLOOR_MV : BC250_CLOCK_FLOOR_MV));
     trialPresent = QueryPresent(DPM_SETTING_CURVE_TRIAL, &trial);
     if (!trialPresent) trial = BC250_DPM_CURVE_TRIAL_MS;
     if (trial < BC250_DPM_CURVE_TRIAL_MIN_MS) trial = BC250_DPM_CURVE_TRIAL_MIN_MS;
@@ -1693,6 +1758,9 @@ void DpmStart(BC250_DEVICE* Device)
     KeClearEvent(&s->StopEvent);
     s->Generation = Device->StartHealth.Generation;
     s->JointOn = FALSE;                 // DpmConfigureJoint below, in a start that governs
+    s->WideUv = FALSE;
+    InterlockedExchange(&Device->Smu.WideUv, 0);
+    InterlockedExchange(&s->PowerCapActiveW, 0);
     bc250_joint_init(&s->Joint);
 
     if (!Device->FullWddm) {
@@ -1751,11 +1819,12 @@ void DpmStart(BC250_DEVICE* Device)
     }
     bc250_dpm_init(&s->Gov, d->max_level);
     DpmConfigureZone(s, d->mode == BC250_DPM_MODE_DPM);
+    DpmConfigurePowerCap(s, d->mode == BC250_DPM_MODE_DPM);
     DpmConfigureBurst(s, d->mode == BC250_DPM_MODE_DPM);     // BD-281, after the zone: it reads the zone's switch
     DpmConfigureCompute(s, d->mode == BC250_DPM_MODE_DPM);
     DpmConfigureSustain(s, d->mode == BC250_DPM_MODE_DPM);  // BD-329
     DpmConfigureIdle(s, d->mode == BC250_DPM_MODE_DPM);
-    DpmConfigureCurve(s, d->mode == BC250_DPM_MODE_DPM);
+    DpmConfigureCurve(Device, s, d->mode == BC250_DPM_MODE_DPM);
     DpmConfigureJoint(s, d->mode == BC250_DPM_MODE_DPM && r.smu_online);
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) goto StateRefused;
     GuardLog("dpm: DpmMode %lu%s DpmMaxMHz %lu%s -> %s, ceiling %lu MHz, reason %lu%s%s", r.mode,
@@ -1766,6 +1835,9 @@ void DpmStart(BC250_DEVICE* Device)
         GuardLog("dpm: DpmMaxMHz %lu is above the ceiling of overclock tier %lu: %lu MHz runs", r.max_mhz, r.tier,
                  d->max_mhz);
     if (!r.smu_online) {
+        s->WideUv = FALSE;
+        InterlockedExchange(&Device->Smu.WideUv, 0);
+        InterlockedExchange(&s->PowerCapActiveW, 0);
         DpmPublish(Device, s, NULL, FALSE);
         DpmUnlock(s);
         return;
@@ -1785,6 +1857,9 @@ void DpmStart(BC250_DEVICE* Device)
         ZwClose(handle);
     }
     if (!NT_SUCCESS(status)) {
+        s->WideUv = FALSE;
+        InterlockedExchange(&Device->Smu.WideUv, 0);
+        InterlockedExchange(&s->PowerCapActiveW, 0);
         InterlockedExchange(&Device->Smu.GovernorActive, 0);
         GuardLog("dpm: governor thread NOT started 0x%08X, the clock stays at the floor", status);
     } else {
@@ -1807,6 +1882,9 @@ StateRefused:
     d->mark_pending = d->confirmed = 0;
     s->Confirmed = FALSE;
     s->JointOn = FALSE;
+    s->WideUv = FALSE;
+    InterlockedExchange(&Device->Smu.WideUv, 0);
+    InterlockedExchange(&s->PowerCapActiveW, 0);
     bc250_dpm_init(&s->Gov, BC250_DPM_FLOOR_LEVEL);
     s->BurstState = "off: the start does not govern";
     s->SustainState = Bc250DpmSustainState(0, 0);
@@ -1825,7 +1903,13 @@ void DpmStop(BC250_DEVICE* Device)
     ULONG serial = 0;
 
     DpmLock(s);
-    if (!s->Created) { DpmUnlock(s); return; }
+    if (!s->Created) {
+        s->WideUv = FALSE;
+        InterlockedExchange(&Device->Smu.WideUv, 0);
+        InterlockedExchange(&s->PowerCapActiveW, 0);
+        DpmUnlock(s);
+        return;
+    }
     // BD-275: no system power notification may run DpmSystemPower beside the floor apply below.
     DpmPowerUnregister(s);
     // The sampler first: after this no callback runs or will run (Wait), before the mapping can go.
@@ -1865,12 +1949,15 @@ void DpmStop(BC250_DEVICE* Device)
     // above did not go through, and the next start then read it as an unclean end and wrote DpmMode = 0.
     DpmSessionEndClean(s, "stop");
     InterlockedExchange(&Device->Smu.GovernorActive, 0);
+    s->WideUv = FALSE;
+    InterlockedExchange(&Device->Smu.WideUv, 0);
+    InterlockedExchange(&s->PowerCapActiveW, 0);
     {
         BC250_DPM_SNAP snap;
         KIRQL irql;
         KeAcquireSpinLock(&s->SnapLock, &irql);
         s->Snap.Flags &= ~(BC250_DPM_FLAG_RUNNING | BC250_DPM_FLAG_GOVERNING | BC250_DPM_FLAG_SESSION |
-                           BC250_DPM_FLAG_IDLE);
+                           BC250_DPM_FLAG_IDLE | BC250_DPM_FLAG_POWER_CAP);
         if (s->Session.marked) s->Snap.Flags |= BC250_DPM_FLAG_SESSION;
         s->Snap.CurrentMHz = bc250_dpm_level_mhz(s->Gov.level);
         // The active curve's voltage, which the cancel above has already put back to the stored one. The lock is
@@ -2125,10 +2212,12 @@ void DpmRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM* Data, ULONG Size, BOOLEA
     ULONGLONG ready = 0;
     BOOLEAN confirm = Data->Op == BC250_DPM_OP_CONFIRM;
     const ULONG abi = Data->AbiVersion;
-    const BOOLEAN abi3 = abi == BC250_DPM_ABI_3 && Size == sizeof(BC250_ESCAPE_DPM_EX);
+    const BOOLEAN abi4 = abi == BC250_DPM_ABI_4 && Size == sizeof(BC250_ESCAPE_DPM_V4);
+    const BOOLEAN abi3 = (abi == BC250_DPM_ABI_3 && Size == sizeof(BC250_ESCAPE_DPM_EX)) || abi4;
     const BOOLEAN abi2 = (abi == BC250_DPM_ABI && Size == sizeof(BC250_ESCAPE_DPM)) || abi3;
     const BOOLEAN abi1 = abi == BC250_DPM_ABI_1 && Size == BC250_DPM_ABI1_SIZE;
     BC250_ESCAPE_DPM_EX* ex = (BC250_ESCAPE_DPM_EX*)Data;  // dereferenced under abi3 only
+    BC250_ESCAPE_DPM_V4* v4 = (BC250_ESCAPE_DPM_V4*)Data;  // dereferenced under abi4 only
     BC250_DPM_METRICS metrics;
     BOOLEAN power = FALSE;
     BC250_DPM_SNAP snap;
@@ -2152,6 +2241,9 @@ void DpmRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM* Data, ULONG Size, BOOLEA
         Data->IdleMs = 0;
     }
     if (abi3) RtlZeroMemory(&ex->Metrics, sizeof(ex->Metrics));
+    if (abi4) {
+        v4->PowerCapW = v4->PowerCapMHz = v4->PowerSteps = v4->PowerReleases = 0;
+    }
     if (!(abi1 || abi2) || Data->SubmitBusyPermille || Data->SdmaBusyPermille ||
         (Data->Op != BC250_DPM_OP_READ && !confirm) || EscapeFlags != expectedFlags.Value) return;
     if (confirm && !Admin) {
@@ -2221,6 +2313,12 @@ void DpmRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM* Data, ULONG Size, BOOLEA
         ex->Metrics = metrics;
         if (power) Data->Flags |= BC250_DPM_FLAG_POWER;
     }
+    if (abi4) {
+        v4->PowerCapW = snap.PowerCapW;
+        v4->PowerCapMHz = snap.PowerCapMHz;
+        v4->PowerSteps = snap.PowerSteps;
+        v4->PowerReleases = snap.PowerReleases;
+    }
     Data->NtStatus = (ULONG)status;
     Data->Status = NT_SUCCESS(status) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
 }
@@ -2251,7 +2349,8 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
     NTSTATUS status = STATUS_INVALID_PARAMETER;
     // The inputs, read once; the same fields carry the outputs.
     const ULONG abi = Data->AbiVersion;
-    const BOOLEAN abi3 = abi == BC250_DPM_TUNE_ABI && Size == sizeof(BC250_ESCAPE_DPM_TUNE);
+    const BOOLEAN abi4 = abi == BC250_DPM_TUNE_ABI && Size == sizeof(BC250_ESCAPE_DPM_TUNE);
+    const BOOLEAN abi3 = (abi == BC250_DPM_TUNE_ABI_3 && Size == BC250_DPM_TUNE_ABI3_SIZE) || abi4;
     const BOOLEAN abi2 = (abi == BC250_DPM_TUNE_ABI_2 && Size == BC250_DPM_TUNE_ABI2_SIZE) || abi3;
     const BOOLEAN abi1 = abi == BC250_DPM_TUNE_ABI_1 && Size == BC250_DPM_TUNE_ABI1_SIZE;
     const ULONG op = Data->Op;
@@ -2260,7 +2359,7 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
     const ULONGLONG expected = Data->ExpectedGeneration;
     struct bc250_dpm_tune request, old, defaults, input;
     enum bc250_dpm_tune_error error = BC250_DPM_TUNE_OK;
-    ULONG serial = 0, applied, flags;
+    ULONG serial = 0, applied, flags, powerCapMHz = 0;
     ULONGLONG floorTicks;
     KIRQL irql;
     int floorLevel = floorMHz == 0 ? (int)BC250_DPM_FLOOR_LEVEL : bc250_dpm_level_of(floorMHz);
@@ -2283,6 +2382,10 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
         input.zone_lead_ms = Data->ZoneLeadMs;
         inputClean = inputClean && !Data->Reserved3;
     }
+    if (abi4) {
+        input.power_cap_w = Data->PowerCapW;
+        inputClean = inputClean && !Data->Reserved4;
+    }
     expectedFlags.NoAdapterSynchronization = 1;
     Data->Version = BC250_KMD_VERSION;
     Data->Status = BC250_ESCAPE_STATUS_REFUSED;
@@ -2300,7 +2403,11 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
         Data->ZoneDeltaMc = Data->ZoneStepMs = Data->ZoneLeadMs = 0;
         Data->DefaultZoneDeltaMc = Data->DefaultZoneStepMs = Data->DefaultZoneLeadMs = Data->ZoneSlopeMs = 0;
     }
-    if (!(abi1 || abi2) || !inputClean || op > (abi2 ? BC250_DPM_TUNE_OP_THERMAL : BC250_DPM_TUNE_OP_RESET) ||
+    if (abi4) {
+        Data->PowerCapW = Data->DefaultPowerCapW = Data->PowerCapMHz = 0;
+    }
+    if (!(abi1 || abi2) || !inputClean ||
+        op > (abi4 ? BC250_DPM_TUNE_OP_POWER_CAP : (abi2 ? BC250_DPM_TUNE_OP_THERMAL : BC250_DPM_TUNE_OP_RESET)) ||
         EscapeFlags != expectedFlags.Value) return;
     if (write && !Admin) {
         Data->Status = BC250_ESCAPE_STATUS_NOT_ADMIN;
@@ -2344,6 +2451,8 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
                     request.zone_step_ms = input.zone_step_ms;
                     request.zone_lead_ms = input.zone_lead_ms;
                 }
+            } else if (op == BC250_DPM_TUNE_OP_POWER_CAP) {
+                request.power_cap_w = input.power_cap_w;
             } else request = defaults;
             if (error == BC250_DPM_TUNE_OK) error = bc250_dpm_tune_check(&request, s->Decision.max_level);
             if (error != BC250_DPM_TUNE_OK) status = STATUS_INVALID_PARAMETER;
@@ -2354,7 +2463,8 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
                 KeReleaseSpinLock(&s->SnapLock, irql);
                 DpmLogTuneChange(op == BC250_DPM_TUNE_OP_THRESHOLDS ? "thresholds" :
                                  op == BC250_DPM_TUNE_OP_FLOOR ? "floor" :
-                                 op == BC250_DPM_TUNE_OP_THERMAL ? "thermal" : "reset", &old, &request, serial);
+                                 op == BC250_DPM_TUNE_OP_THERMAL ? "thermal" :
+                                 op == BC250_DPM_TUNE_OP_POWER_CAP ? "power-cap" : "reset", &old, &request, serial);
             }
         }
         if (!NT_SUCCESS(status))
@@ -2371,6 +2481,7 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
     Data->Mode = s->Snap.Mode;
     Data->MaxMHz = s->Snap.MaxMHz;
     Data->Generation = s->Snap.Generation;
+    powerCapMHz = s->Snap.PowerCapMHz;
     KeReleaseSpinLock(&s->SnapLock, irql);
     ExReleaseRundownProtection(&Device->StartHealth.Readers);
     Data->Flags = ((flags & BC250_DPM_FLAG_GOVERNING) ? BC250_DPM_TUNE_FLAG_GOVERNING : 0) |
@@ -2381,7 +2492,8 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
                   (applied == serial ? BC250_DPM_TUNE_FLAG_APPLIED : 0) |
                   (abi2 && !ThermalEqual(&request, &defaults) ? BC250_DPM_TUNE_FLAG_THERMAL : 0) |
                   (abi3 && !ZoneEqual(&request, &defaults) ? BC250_DPM_TUNE_FLAG_ZONE : 0) |
-                  (abi3 && request.zone_delta_mc == 0u ? BC250_DPM_TUNE_FLAG_ZONE_OFF : 0);
+                  (abi3 && request.zone_delta_mc == 0u ? BC250_DPM_TUNE_FLAG_ZONE_OFF : 0) |
+                  (abi4 && request.power_cap_w != 0u ? BC250_DPM_TUNE_FLAG_POWER_CAP : 0);
     if (abi2) {
         Data->HotStepMs = request.hot_step_ms;
         Data->SoftReleaseDeltaMc = request.soft_delta_mc;
@@ -2398,6 +2510,11 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
         Data->DefaultZoneStepMs = defaults.zone_step_ms;
         Data->DefaultZoneLeadMs = defaults.zone_lead_ms;
         Data->ZoneSlopeMs = BC250_DPM_ZONE_SLOPE_MS;
+    }
+    if (abi4) {
+        Data->PowerCapW = request.power_cap_w;
+        Data->DefaultPowerCapW = defaults.power_cap_w;
+        Data->PowerCapMHz = powerCapMHz;
     }
     Data->UpPermille = request.up_permille;
     Data->TargetPermille = request.target_permille;
@@ -2482,7 +2599,7 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
         else if (op == BC250_DPM_CURVE_OP_SET) {
             ULONG asked = trialIn ? trialIn : s->CurveTrialMs;
             KeAcquireSpinLock(&s->SnapLock, &irql);
-            error = bc250_dpm_curve_set(&s->Curve, &candidate, asked, &errorLevel);
+            error = bc250_dpm_curve_set_ex(&s->Curve, &candidate, asked, s->WideUv ? 1 : 0, &errorLevel);
             asked = s->Curve.trial_ms;
             KeReleaseSpinLock(&s->SnapLock, irql);
             if (error != BC250_CLOCK_CURVE_OK) status = STATUS_INVALID_PARAMETER;
@@ -2565,43 +2682,48 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
     snap = s->Snap;
     KeReleaseSpinLock(&s->SnapLock, irql);
     ExReleaseRundownProtection(&Device->StartHealth.Readers);
-    for (i = 0; i < BC250_CURVE_POINTS; i++) {
-        Data->CandidateMv[i] = onTrial ? candidate.mv[i] : 0;
-        Data->ActiveMv[i] = active.mv[i];
-        Data->StoredMv[i] = stored.mv[i];
-        Data->DefaultMv[i] = defaults.mv[i];
-        Data->FloorMv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE));
+    {
+        const BOOLEAN wideUv = InterlockedCompareExchange(&Device->Smu.WideUv, 0, 0) != 0;
+        for (i = 0; i < BC250_CURVE_POINTS; i++) {
+            Data->CandidateMv[i] = onTrial ? candidate.mv[i] : 0;
+            Data->ActiveMv[i] = active.mv[i];
+            Data->StoredMv[i] = stored.mv[i];
+            Data->DefaultMv[i] = defaults.mv[i];
+            Data->FloorMv[i] = bc250_clock_floor_mv_ex(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE),
+                                                       wideUv ? 1 : 0);
+        }
+        Data->FirstMHz = bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL);
+        Data->StepMHz = BC250_CURVE_STEP_MHZ;
+        Data->Points = BC250_CURVE_POINTS;
+        Data->TrialMs = trialMs;
+        Data->TrialRemainingMs = remaining;
+        Data->Serial = serial;
+        Data->Applied = applied;
+        Data->Error = (ULONG)error;
+        Data->ErrorLevel = errorLevel;
+        Data->Level = level;
+        Data->LevelMHz = bc250_dpm_level_mhz(level);
+        Data->LevelMv = bc250_clock_curve_mv(&active, level);
+        Data->ObservedMHz = snap.ObservedMHz;
+        Data->ObservedVid = snap.ObservedVid;
+        Data->TemperatureMc = snap.TemperatureMc;
+        Data->CeilingMHz = snap.MaxMHz;
+        Data->Mode = snap.Mode;
+        Data->Sets = sets;
+        Data->Keeps = keeps;
+        Data->Cancels = cancels;
+        Data->Reverts = reverts;
+        Data->Generation = snap.Generation;
+        Data->Flags = (Device->FullWddm ? BC250_DPM_CURVE_FLAG_VALID : 0) |
+                      (onTrial ? BC250_DPM_CURVE_FLAG_ON_TRIAL : 0) |
+                      (bc250_clock_curve_is_default(&stored) ? 0 : BC250_DPM_CURVE_FLAG_STORED) |
+                      (s->CurvePending ? BC250_DPM_CURVE_FLAG_PENDING : 0) |
+                      (s->CurveConfirmed ? BC250_DPM_CURVE_FLAG_CONFIRMED : 0) |
+                      (bc250_clock_curve_is_default(&active) ? BC250_DPM_CURVE_FLAG_DEFAULT : 0) |
+                      ((snap.Flags & BC250_DPM_FLAG_GOVERNING) ? BC250_DPM_CURVE_FLAG_GOVERNING : 0) |
+                      (applied == serial ? BC250_DPM_CURVE_FLAG_APPLIED : 0) |
+                      (wideUv ? BC250_DPM_CURVE_FLAG_WIDE_UV : 0);
     }
-    Data->FirstMHz = bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL);
-    Data->StepMHz = BC250_CURVE_STEP_MHZ;
-    Data->Points = BC250_CURVE_POINTS;
-    Data->TrialMs = trialMs;
-    Data->TrialRemainingMs = remaining;
-    Data->Serial = serial;
-    Data->Applied = applied;
-    Data->Error = (ULONG)error;
-    Data->ErrorLevel = errorLevel;
-    Data->Level = level;
-    Data->LevelMHz = bc250_dpm_level_mhz(level);
-    Data->LevelMv = bc250_clock_curve_mv(&active, level);
-    Data->ObservedMHz = snap.ObservedMHz;
-    Data->ObservedVid = snap.ObservedVid;
-    Data->TemperatureMc = snap.TemperatureMc;
-    Data->CeilingMHz = snap.MaxMHz;
-    Data->Mode = snap.Mode;
-    Data->Sets = sets;
-    Data->Keeps = keeps;
-    Data->Cancels = cancels;
-    Data->Reverts = reverts;
-    Data->Generation = snap.Generation;
-    Data->Flags = (Device->FullWddm ? BC250_DPM_CURVE_FLAG_VALID : 0) |
-                  (onTrial ? BC250_DPM_CURVE_FLAG_ON_TRIAL : 0) |
-                  (bc250_clock_curve_is_default(&stored) ? 0 : BC250_DPM_CURVE_FLAG_STORED) |
-                  (s->CurvePending ? BC250_DPM_CURVE_FLAG_PENDING : 0) |
-                  (s->CurveConfirmed ? BC250_DPM_CURVE_FLAG_CONFIRMED : 0) |
-                  (bc250_clock_curve_is_default(&active) ? BC250_DPM_CURVE_FLAG_DEFAULT : 0) |
-                  ((snap.Flags & BC250_DPM_FLAG_GOVERNING) ? BC250_DPM_CURVE_FLAG_GOVERNING : 0) |
-                  (applied == serial ? BC250_DPM_CURVE_FLAG_APPLIED : 0);
     Data->NtStatus = (ULONG)status;
     Data->Status = NT_SUCCESS(status) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
 }

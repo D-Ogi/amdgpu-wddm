@@ -4957,6 +4957,157 @@ static void test_ramp_down_hold(void)
 	CHECK(run_mc(&g, 550, 87000, 25) == L(4) && g.thermal_cap == L(4));
 }
 
+static void test_power_cap_and_wide_curve(void)
+{
+	struct bc250_dpm_governor g;
+	struct bc250_dpm_tune t;
+	struct bc250_dpm_input in;
+	struct bc250_dpm_curve_state cs;
+	struct bc250_clock_curve wide;
+	struct bc250_joint j;
+	struct bc250_joint_input jin;
+	unsigned int i, err_lvl = 0, level;
+
+	/* 1. Wide V/F curve trial lifecycle via bc250_dpm_curve_set_ex. */
+	bc250_dpm_curve_init(&cs, NULL);
+	for (i = 0; i < BC250_CURVE_POINTS; i++) wide.mv[i] = 750u + i * 15u;
+	CHECK(bc250_dpm_curve_set_ex(&cs, &wide, 25000u, 0, &err_lvl) != BC250_CLOCK_CURVE_OK);
+	CHECK(bc250_dpm_curve_set_ex(&cs, &wide, 25000u, 1, &err_lvl) == BC250_CLOCK_CURVE_OK && cs.trial);
+	CHECK(bc250_dpm_curve_level_mv(&cs, BC250_DPM_THERMAL_FLOOR_LEVEL) == 750u);
+	CHECK(bc250_dpm_curve_level_mv(&cs, BC250_DPM_FLOOR_LEVEL) == 750u);
+	CHECK(bc250_dpm_curve_take(&cs) == 1);
+	bc250_dpm_curve_applied(&cs, cs.serial);
+	CHECK(bc250_dpm_curve_tick(&cs, 200u) == 0);
+	CHECK(bc250_dpm_curve_keep(&cs) == 1 && !cs.trial);
+	CHECK(bc250_dpm_curve_reset(&cs) == 1 && bc250_dpm_curve_level_mv(&cs, BC250_DPM_THERMAL_FLOOR_LEVEL) == 820u);
+
+	/* 2. power_cap_w tune validation: 0 or 60..150 W in 5 W steps. */
+	bc250_dpm_tune_default(&t);
+	CHECK(t.power_cap_w == 0u && bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_OK);
+	for (i = BC250_DPM_POWER_CAP_MIN_W; i <= BC250_DPM_POWER_CAP_MAX_W; i += BC250_DPM_POWER_CAP_STEP_W) {
+		t.power_cap_w = i;
+		CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_OK);
+	}
+	{
+		static const unsigned int bad[] = { 1u, 55u, 59u, 61u, 63u, 149u, 151u, 155u, 300u };
+		for (i = 0; i < (unsigned int)(sizeof(bad) / sizeof(bad[0])); i++) {
+			t.power_cap_w = bad[i];
+			CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_POWER_CAP);
+		}
+	}
+
+	/* 3. Default power_cap_w=0 does nothing even at 200 W. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	g.level = BC250_DPM_TOP_LEVEL;
+	in = tick(1000, 65, 25);
+	in.socket_power_mw = 200000u;
+	in.power_valid = 1;
+	for (i = 0; i < 80u; i++) {
+		level = bc250_dpm_step(&g, &in);
+		commit_ok(&g, level);
+	}
+	CHECK(g.level == BC250_DPM_TOP_LEVEL && !g.power_active && g.power_steps == 0u);
+
+	/* 4. Mild overshoot (> cap): -1 level per 1000 ms down to lab floor (1000 MHz), never below floor. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_tune_default(&t);
+	t.power_cap_w = 100u;
+	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
+	g.level = L(2); /* 1100 MHz */
+	in = tick(1000, 65, 25);
+	in.socket_power_mw = 105000u;
+	in.power_valid = 1;
+	for (i = 1; i < BC250_DPM_POWER_CAP_STEP_MS / 25u; i++) {
+		level = bc250_dpm_step(&g, &in);
+		CHECK(level == BC250_DPM_TOP_LEVEL || level >= L(2));
+	}
+	/* Anchor at cur=L(2) (1100 MHz): 1000 ms steps power_cap_level to L(1) (1050 MHz). */
+	g.level = L(2);
+	level = bc250_dpm_step(&g, &in);
+	CHECK(level == L(1) && g.power_cap_level == L(1) && g.power_steps == 1u);
+	CHECK(g.throttle == BC250_DPM_THROTTLE_POWER_CAP && g.power_active);
+	commit_ok(&g, level);
+	/* Another 1000 ms steps to L(0) (1000 MHz), then holds at L(0) on mild overshoot. */
+	for (i = 0; i < BC250_DPM_POWER_CAP_STEP_MS / 25u; i++) {
+		level = bc250_dpm_step(&g, &in);
+		commit_ok(&g, level);
+	}
+	CHECK(g.level == L(0) && g.power_cap_level == L(0) && g.power_steps == 2u);
+	for (i = 0; i < 80u; i++) {
+		level = bc250_dpm_step(&g, &in);
+		commit_ok(&g, level);
+	}
+	CHECK(g.level == L(0) && g.power_cap_level == L(0) && g.power_steps == 2u);
+
+	/* 5. Sharp overshoot (> cap + 15 W): -2 levels per 1000 ms (1 Hz metrics cadence) down to thermal_floor (800 MHz). */
+	in.socket_power_mw = 116000u;
+	for (i = 1; i < BC250_DPM_POWER_CAP_SHARP_STEP_MS / 25u; i++) {
+		level = bc250_dpm_step(&g, &in);
+		CHECK(level == L(0));
+	}
+	level = bc250_dpm_step(&g, &in);
+	CHECK(level == L(-2) && g.power_cap_level == L(-2) && g.throttle == BC250_DPM_THROTTLE_POWER_CAP);
+	commit_ok(&g, level);
+	for (i = 0; i < BC250_DPM_POWER_CAP_SHARP_STEP_MS / 25u; i++) {
+		level = bc250_dpm_step(&g, &in);
+		commit_ok(&g, level);
+	}
+	CHECK(g.level == BC250_DPM_THERMAL_FLOOR_LEVEL && g.power_cap_level == BC250_DPM_THERMAL_FLOOR_LEVEL);
+	/* Subfloor refusal clamps power_cap_level back up to lab floor. */
+	bc250_dpm_subfloor_refused(&g);
+	CHECK(g.power_cap_level == BC250_DPM_FLOOR_LEVEL);
+
+	/* 6. Deadband (96..100 W) holds cap; stale/invalid power holds cap; <= 95 W releases +1 level / 2000 ms. */
+	g.level = L(0);
+	in.socket_power_mw = 98000u;
+	for (i = 0; i < 120u; i++) { level = bc250_dpm_step(&g, &in); commit_ok(&g, level); }
+	CHECK(g.power_cap_level == L(0) && g.power_releases == 0u);
+	in.power_valid = 0; in.socket_power_mw = 50000u;
+	for (i = 0; i < 120u; i++) { level = bc250_dpm_step(&g, &in); commit_ok(&g, level); }
+	CHECK(g.power_cap_level == L(0) && g.power_releases == 0u);
+	in.power_valid = 1; in.socket_power_mw = 95000u;
+	for (i = 1; i < BC250_DPM_POWER_CAP_RELEASE_MS / 25u; i++) {
+		level = bc250_dpm_step(&g, &in); commit_ok(&g, level);
+		CHECK(g.power_cap_level == L(0));
+	}
+	level = bc250_dpm_step(&g, &in); commit_ok(&g, level);
+	CHECK(g.power_cap_level == L(1) && g.power_releases == 1u);
+
+	/* 7. Thermal precedence: at >= 87 C thermal wins attribution over power cap when thermal <= power. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
+	g.level = L(10);
+	g.power_cap_level = L(8);
+	g.power_active = 1;
+	in = tick(1000, 90, 25);
+	in.socket_power_mw = 98000u;
+	in.power_valid = 1;
+	level = bc250_dpm_step(&g, &in);
+	CHECK(level == BC250_DPM_THERMAL_FLOOR_LEVEL && g.throttle == BC250_DPM_THROTTLE_THERMAL_HARD);
+
+	/* 8. Joint Power Arm reacts to power_constrained on a cool die and waits until cap clears to release. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
+	bc250_joint_init(&j);
+	g.level = L(10);
+	g.avg_permille = 900u;
+	g.power_cap_level = L(6);
+	g.power_active = 1;
+	in = tick(950, 65, 25);
+	in.socket_power_mw = 98000u;
+	in.power_valid = 1;
+	for (i = 0; i < BC250_JOINT_ENGAGE_MS / 25u; i++) {
+		level = bc250_dpm_step(&g, &in);
+		commit_ok(&g, level);
+		bc250_joint_read(&g, &in, &jin);
+		CHECK(jin.power_constrained == 1 && jin.cool == 0);
+		jin.cpu_ready = 1;
+		jin.base_mhz = 3500u;
+		(void)bc250_joint_step(&j, &jin);
+	}
+	CHECK(j.cap_mhz == 3300u && j.engages == 1u);
+}
+
 int main(void)
 {
 	test_table();
@@ -5013,6 +5164,7 @@ int main(void)
 	test_sustain_guard();
 	test_sustain_no_oscillation();
 	test_ramp_down_hold();
+	test_power_cap_and_wide_curve();
 	printf("dpm policy: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

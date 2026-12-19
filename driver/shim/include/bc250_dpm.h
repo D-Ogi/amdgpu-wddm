@@ -144,6 +144,7 @@ enum bc250_dpm_throttle {
 	BC250_DPM_THROTTLE_THERMAL_RAMP = 9,	/* 70 C to WARM_MC (0.7.203): a raise cut to one level, or held */
 	BC250_DPM_THROTTLE_IDLE = 10,		/* the idle state holds the clock at the idle point, or is being left (0.7.207) */
 	BC250_DPM_THROTTLE_THERMAL_ZONE = 11,	/* the soft zone (0.7.213): the cap stepped down below HOT_MC */
+	BC250_DPM_THROTTLE_POWER_CAP = 12,	/* opt-in software socket-power ceiling (Issue #48) */
 	BC250_DPM_THROTTLE_COUNT
 };
 
@@ -329,6 +330,8 @@ struct bc250_dpm_tune {
 	unsigned int	zone_delta_mc;		/* the zone steps the cap down from HOT_MC - this; 0: no zone */
 	unsigned int	zone_step_ms;		/* at most one zone step down per this */
 	unsigned int	zone_lead_ms;		/* the lead the zone's thresholds are judged with; 0: raw readings */
+	/* Opt-in software socket-power ceiling (Issue #48). 0: off (default); 60..150 W in 5 W steps. */
+	unsigned int	power_cap_w;
 };
 /* The soft threshold lies strictly between RELEASE_MC and HOT_MC, at least half a degree from each. */
 /* The soft zone (0.7.213). Its threshold lies strictly between the soft-release threshold and HOT_MC, at least half a
@@ -348,6 +351,7 @@ enum bc250_dpm_tune_error {
 	BC250_DPM_TUNE_FLOOR = 6,		/* the floor is not a table level from the lab floor to the start's ceiling */
 	BC250_DPM_TUNE_THERMAL = 7,		/* hot step, soft delta or soft step outside its range */
 	BC250_DPM_TUNE_ZONE = 8,		/* the soft zone: a value out of range, or no deadband under HOT_MC (0.7.213) */
+	BC250_DPM_TUNE_POWER_CAP = 9,		/* power_cap_w not 0 or 60..150 W in 5 W steps */
 	BC250_DPM_TUNE_COUNT
 };
 void bc250_dpm_tune_default(struct bc250_dpm_tune *t);
@@ -455,6 +459,11 @@ struct bc250_dpm_input {
 	/* The serial of the active voltage curve at this tick (BD-228), read with the curve under its lock. A recalled
 	 * level counts only under the serial it was confirmed with. 0 for a caller that has no curve. */
 	unsigned int	curve_serial;
+	/* Fresh SMU socket-power telemetry for the optional software power ceiling (Issue #48). 0 / power_valid=0
+	 * when unavailable or stale; zero-initialized callers are unchanged. */
+	unsigned int	socket_power_mw;
+	unsigned int	socket_power_avg_mw;
+	int		power_valid;
 };
 
 struct bc250_dpm_governor {
@@ -568,6 +577,14 @@ struct bc250_dpm_governor {
 	/* BD-329, the ramp's fast lane (bc250_dpm_ramp_fast). No setting: it follows the BD-281 configuration. */
 	unsigned int	ramp_fast_raises;	/* steps in which the lane let a raise go past the ramp's one level */
 	int		ramp_fast_used;		/* the last step's target came from the lane */
+	/* Opt-in software socket-power ceiling state (Issue #48). Inactive (== max_level) when tune.power_cap_w == 0. */
+	unsigned int	power_cap_level;
+	unsigned int	power_over_ms;
+	unsigned int	power_sharp_ms;
+	unsigned int	power_release_ms;
+	unsigned int	power_steps;
+	unsigned int	power_releases;
+	int		power_active;
 };
 
 void bc250_dpm_init(struct bc250_dpm_governor *g, unsigned int max_level);
@@ -791,6 +808,9 @@ void bc250_dpm_curve_init(struct bc250_dpm_curve_state *s, const struct bc250_cl
  * and restarts the window; the revert target stays the stored curve, never the first candidate. */
 enum bc250_clock_curve_error bc250_dpm_curve_set(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
 						 unsigned int trial_ms, unsigned int *level);
+/* Same candidate trial with optional opt-in wide undervolt (wide_uv != 0 validates with bc250_clock_curve_check_ex). */
+enum bc250_clock_curve_error bc250_dpm_curve_set_ex(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
+						    unsigned int trial_ms, int wide_uv, unsigned int *level);
 /* 1 when a trial was kept: the candidate is now stored and the caller must persist it. 0 when none ran, and -1
  * when one runs but the governor has not carried it for BC250_DPM_CURVE_KEEP_MIN_MS yet, which is a different
  * answer for the caller to show (BC250_CLOCK_CURVE_UNTRIED). Nothing is stored in either refusal. */
@@ -900,6 +920,7 @@ struct bc250_joint_input {
 	int		cpu_ready;		/* the CPU surface can take a cap now (driver/kmd/cpu.c) */
 	unsigned int	base_mhz;		/* the CPU's limit without the arm: the operator's, or the recorded baseline */
 	unsigned int	dt_ms;
+	int		power_constrained;	/* 1 when the software socket-power ceiling is holding the GPU clock */
 };
 
 /* BD-228: the joint arm gave the CPU more room between these two caps (0 is no cap): a release, or a step up. */

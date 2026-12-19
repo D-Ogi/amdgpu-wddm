@@ -722,6 +722,7 @@ NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Esca
 #endif
     if (command == BC250_ESCAPE_RUN_BOARD_CAPS) {
         if (Escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_BOARD_CAPS) &&
+            Escape->PrivateDriverDataSize != BC250_BOARD_CAPS_ABI4_SIZE &&
             Escape->PrivateDriverDataSize != BC250_BOARD_CAPS_ABI3_SIZE)
             return STATUS_INVALID_PARAMETER;
         BoardProviderCaps(device, data, Escape->PrivateDriverDataSize, Escape->Flags.Value);
@@ -755,19 +756,19 @@ NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Esca
         CuModeRequest(device,(BC250_ESCAPE_CU_MODE*)data,CallerIsAdmin(),Escape->Flags.Value);
         return STATUS_SUCCESS;
     }
-    // DPM: the governor's published snapshot, software state as well (dpm.c); ABI 3 adds the SMU metrics copy.
+    // DPM: the governor's published snapshot, software state as well (dpm.c); ABI 3 adds SMU metrics, ABI 4 adds power cap.
     if (data->Command == BC250_ESCAPE_RUN_DPM) {
-        if (Escape->PrivateDriverDataSize != BC250_DPM_ABI3_SIZE &&
+        if (Escape->PrivateDriverDataSize != BC250_DPM_ABI4_SIZE &&
+            Escape->PrivateDriverDataSize != BC250_DPM_ABI3_SIZE &&
             Escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_DPM) &&
             Escape->PrivateDriverDataSize != BC250_DPM_ABI1_SIZE) return STATUS_INVALID_PARAMETER;
         DpmRequest(device,(BC250_ESCAPE_DPM*)data,Escape->PrivateDriverDataSize,CallerIsAdmin(),Escape->Flags.Value);
         return STATUS_SUCCESS;
     }
-    // DPM runtime tuning (0.7.185): thresholds and floor the governor thread takes at its next tick; software state,
-    // locking and lifetime argued at DpmTuneRequest (dpm.c). Two exact sizes: ABI 2 (0.7.197) and its ABI 1 prefix;
-    // DpmTuneRequest matches the size against AbiVersion and touches nothing past the size it was given.
+    // DPM runtime tuning (0.7.185): thresholds, floor, thermal timing, soft zone and power cap; software state.
     if (command == BC250_ESCAPE_RUN_DPM_TUNE) {
         if (Escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_DPM_TUNE) &&
+            Escape->PrivateDriverDataSize != BC250_DPM_TUNE_ABI3_SIZE &&
             Escape->PrivateDriverDataSize != BC250_DPM_TUNE_ABI2_SIZE &&
             Escape->PrivateDriverDataSize != BC250_DPM_TUNE_ABI1_SIZE) return STATUS_INVALID_PARAMETER;
         DpmTuneRequest(device,(BC250_ESCAPE_DPM_TUNE*)data,Escape->PrivateDriverDataSize,CallerIsAdmin(),Escape->Flags.Value);

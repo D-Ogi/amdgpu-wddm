@@ -6,15 +6,26 @@ namespace AmdgpuWddmControl
 {
     public sealed class BoardCapabilities
     {
-        public const int Bytes = 1280;
+        public const int Bytes = 1312;
+        public const int Abi4Bytes = 1280;
         public const int Abi3Bytes = 768;
         public const uint Fan = 2, Gpu = 4, Cpu = 8, Memory = 16;
+        public const uint WideGpu = 1, WideCpu = 2, WidePowerCap = 4;
         readonly uint[] words;
         BoardCapabilities(uint[] value) { words = value; }
-        public static BoardCapabilities Current { get; private set; } = new BoardCapabilities(new uint[320]);
-        public static void Replace(BoardCapabilities value) { Current = value ?? new BoardCapabilities(new uint[320]); }
+        public static BoardCapabilities Current { get; private set; } = new BoardCapabilities(new uint[328]);
+        public static void Replace(BoardCapabilities value) { Current = value ?? new BoardCapabilities(new uint[328]); }
         public uint this[int i] { get { return words[i]; } }
         public bool Allows(uint permission) { return words[5] == 1 && words[7] == 0 && (words[6] & (1 | permission)) == (1 | permission); }
+        public bool WideGpuActive { get { return words[4] >= 5 && (words[326] & WideGpu) != 0; } }
+        public bool WideCpuActive { get { return words[4] >= 5 && (words[326] & WideCpu) != 0; } }
+        public bool PowerCapActive { get { return words[4] >= 5 && (words[326] & WidePowerCap) != 0; } }
+        public uint GpuWideMinMv { get { return words[4] >= 5 && words[320] > 0 ? words[320] : words[13]; } }
+        public uint GpuWideUndervoltMv { get { return words[4] >= 5 && words[321] > 0 ? words[321] : words[15]; } }
+        public uint CpuWideUvMaxSteps { get { return words[4] >= 5 && words[322] > 0 ? words[322] : words[21]; } }
+        public uint PowerCapMinW { get { return words[4] >= 5 ? words[323] : 0; } }
+        public uint PowerCapMaxW { get { return words[4] >= 5 ? words[324] : 0; } }
+        public uint PowerCapStepW { get { return words[4] >= 5 ? words[325] : 0; } }
         // V/F curve anchor points (100 MHz grid from the lab floor up, matching BC250_ESCAPE_DPM_CURVE).
         public uint[] GpuVoltages { get { return Enumerable.Range(0, (int)words[12]).Where(i => words[38 + i * 3] >= words[9]).Select(i => words[39 + i * 3]).ToArray(); } }
         // Qualified GPU clocks from the lab floor up: ABI 4 fine grid (50 MHz) when advertised, else ABI 1..3 100 MHz grid.
@@ -51,19 +62,22 @@ namespace AmdgpuWddmControl
         static void Require(bool condition) { if (!condition) throw new FormatException("Invalid board capabilities"); }
         public static BoardCapabilities Parse(byte[] b)
         {
-            Require(b != null && (b.Length == Bytes || b.Length == Abi3Bytes));
+            Require(b != null && (b.Length == Bytes || b.Length == Abi4Bytes || b.Length == Abi3Bytes));
             int nWords = b.Length / 4;
-            var w = new uint[320];
+            var w = new uint[328];
             for (int i = 0; i < nWords; ++i) w[i] = BitConverter.ToUInt32(b, i * 4);
             // ABI 1 is a driver older than the overclock tiers: words 139 and up are zero. ABI 2 carries them
             // (driver/kmd/bc250kmd_escape.h, OcTier .. OcCpuMinUvSteps) and keeps 171 and up zero. ABI 3 adds the
             // default CPU temperature cap in word 171 (CpuDefaultTempC) and keeps 172 and up zero. ABI 4 appends the
-            // 50 MHz fine GPU clock grid at word 192 (bytes 768..1279) while keeping words 172..191 zero.
-            Require(w[0] == KmdReply.Magic && w[1] == 33 && w[2] == 0 && w[3] == 0 && w[4] >= 1 && w[4] <= 4);
-            Require(b.Length == Bytes || w[4] <= 3);
+            // 50 MHz fine GPU clock grid at word 192 (bytes 768..1279). ABI 5 appends wide-UV and software power-cap
+            // bounds at word 320 (bytes 1280..1311).
+            Require(w[0] == KmdReply.Magic && w[1] == 33 && w[2] == 0 && w[3] == 0 && w[4] >= 1 && w[4] <= 5);
+            Require(b.Length >= Abi4Bytes || w[4] <= 3);
+            Require(b.Length == Bytes || w[4] <= 4);
             Require((w[6] & ~31u) == 0 && w[7] <= 2);
             if (w[4] < 4) Require(w.Skip(w[4] == 1 ? 139 : w[4] == 2 ? 171 : 172).All(x => x == 0));
             else Require(w.Skip(172).Take(20).All(x => x == 0));
+            if (w[4] < 5) Require(w.Skip(320).All(x => x == 0));
             if (w[5] == 0) { Require(w[6] == 0 && w[7] == 1 && w.Skip(8).All(x => x == 0)); return new BoardCapabilities(w); }
             Require(w[5] == 1 && (w[6] & 1) != 0 && w[7] != 1 && (w[7] == 0 || w[6] == 1));
             Require(w[8] > 0 && w[8] <= w[9] && w[9] <= w[10] && w[11] > 0 && w[12] > 0 && w[12] <= 16);
@@ -85,7 +99,8 @@ namespace AmdgpuWddmControl
             if (w[4] >= 2) ParseOverclock(w);
             // The cap that the driver applies when no CpuTempC is stored: a value of the band above.
             if (w[4] >= 3) Require(w[171] >= w[22] && w[171] <= w[23]);
-            if (w[4] == 4) ParseFineGrid(w);
+            if (w[4] >= 4) ParseFineGrid(w);
+            if (w[4] == 5) ParseWideEnvelope(w);
             for (int p = 0; p < 3; p++) {
                 Require(w[86+p] >= w[33] && w[86+p] <= w[34]);
                 for (int i = 0; i < 8; i++) {
@@ -139,6 +154,16 @@ namespace AmdgpuWddmControl
                     Require(w[292 + ((int)((w[o] - w[10]) / w[192]) - 1) * 3 + 1] <= w[o+1]);
                 }
             }
+        }
+
+        // ABI 5 wide-UV and software socket-power ceiling bounds (words 320..327).
+        static void ParseWideEnvelope(uint[] w)
+        {
+            Require(w[320] > 0 && w[320] <= w[13]);
+            Require(w[321] >= w[15] && w[321] <= w[14]);
+            Require(w[322] >= w[21] && w[322] <= 255);
+            Require(w[323] > 0 && w[323] <= w[324] && w[325] > 0 && (w[324] - w[323]) % w[325] == 0);
+            Require((w[326] & ~(WideGpu | WideCpu | WidePowerCap)) == 0 && w[327] == 0);
         }
 
         // The overclock words of ABI 2 (OcUnlock.cs): the tier of this start, the three envelopes (tier 0 is the

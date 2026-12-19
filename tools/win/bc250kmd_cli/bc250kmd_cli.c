@@ -643,6 +643,19 @@ typedef struct _BC250_ESCAPE_DPM_EX {
 } BC250_ESCAPE_DPM_EX; // 248 bytes on Windows, ABI 3
 #endif
 
+#ifndef BC250_DPM_ABI_4
+#define BC250_DPM_ABI_4 4u
+#define BC250_DPM_ABI4_SIZE 264u
+#define BC250_DPM_FLAG_POWER_CAP 131072u
+typedef struct _BC250_ESCAPE_DPM_V4 {
+    BC250_ESCAPE_DPM_EX Ex;
+    unsigned long PowerCapW;
+    unsigned long PowerCapMHz;
+    unsigned long PowerSteps;
+    unsigned long PowerReleases;
+} BC250_ESCAPE_DPM_V4; // 264 bytes on Windows, ABI 4
+#endif
+
 // The monitor's digest of dxgkrnl's segment statistics, not a KMD structure. Memory segments are what Task
 // Manager calls dedicated memory; aperture segments (the GART) are summed apart. Segment ids are zero-based.
 // tools/win/bc250mon/src/Driver.cs mirrors it; test_telemetry.py keeps the two equal.
@@ -720,13 +733,15 @@ static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c, ULONG bytes)
 {
     ULONG i, j, wordCount;
     const ULONG *words = (const ULONG *)c;
-    if (bytes != sizeof(*c) && bytes != BC250_BOARD_CAPS_ABI3_SIZE) return 0;
+    if (bytes != sizeof(*c) && bytes != BC250_BOARD_CAPS_ABI4_SIZE && bytes != BC250_BOARD_CAPS_ABI3_SIZE) return 0;
     wordCount = bytes / sizeof(ULONG);
     if (c->Magic != BC250_ESCAPE_MAGIC || c->Command != BC250_ESCAPE_RUN_BOARD_CAPS ||
         c->Status != BC250_ESCAPE_STATUS_DONE || c->NtStatus ||
-        (c->AbiVersion != BC250_BOARD_CAPS_ABI && c->AbiVersion != BC250_BOARD_CAPS_ABI_V3 &&
-         c->AbiVersion != BC250_BOARD_CAPS_ABI_V2 && c->AbiVersion != BC250_BOARD_CAPS_ABI_V1) ||
-        (bytes == BC250_BOARD_CAPS_ABI3_SIZE && c->AbiVersion >= BC250_BOARD_CAPS_ABI) ||
+        (c->AbiVersion != BC250_BOARD_CAPS_ABI && c->AbiVersion != BC250_BOARD_CAPS_ABI_V4 &&
+         c->AbiVersion != BC250_BOARD_CAPS_ABI_V3 && c->AbiVersion != BC250_BOARD_CAPS_ABI_V2 &&
+         c->AbiVersion != BC250_BOARD_CAPS_ABI_V1) ||
+        (bytes == BC250_BOARD_CAPS_ABI3_SIZE && c->AbiVersion >= BC250_BOARD_CAPS_ABI_V4) ||
+        (bytes == BC250_BOARD_CAPS_ABI4_SIZE && c->AbiVersion >= BC250_BOARD_CAPS_ABI) ||
         (c->Flags & ~31u) || c->Reason > BC250_BOARD_CAPS_REASON_INACTIVE) return 0;
     for (i = 0; i < ARRAYSIZE(c->Reserved); ++i) if (c->Reserved[i]) return 0;
     // An ABI 1 reply (a driver older than the overclock tiers) has no overclock words at all.
@@ -736,8 +751,12 @@ static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c, ULONG bytes)
     // An ABI 2 reply (a driver older than the default CPU temperature cap) has no default cap.
     if (c->AbiVersion < BC250_BOARD_CAPS_ABI_V3 && c->CpuDefaultTempC) return 0;
     // Any reply before ABI 4 keeps the ABI 4 fine-grid tail zeroed.
-    if (c->AbiVersion < BC250_BOARD_CAPS_ABI && bytes == sizeof(*c))
+    if (c->AbiVersion < BC250_BOARD_CAPS_ABI_V4 && bytes > BC250_BOARD_CAPS_ABI3_SIZE)
         for (i = BC250_BOARD_CAPS_ABI3_SIZE / sizeof(ULONG); i < wordCount; ++i)
+            if (words[i]) return 0;
+    // Any reply before ABI 5 keeps the ABI 5 wide-UV / power-cap tail zeroed.
+    if (c->AbiVersion < BC250_BOARD_CAPS_ABI && bytes > BC250_BOARD_CAPS_ABI4_SIZE)
+        for (i = BC250_BOARD_CAPS_ABI4_SIZE / sizeof(ULONG); i < wordCount; ++i)
             if (words[i]) return 0;
     if (!c->ProviderId) {
         if (c->Flags || c->Reason != BC250_BOARD_CAPS_REASON_BOARD) return 0;
@@ -797,7 +816,7 @@ static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c, ULONG bytes)
         for (i = 1; i < ARRAYSIZE(c->OcCpuMinUvSteps); ++i)
             if (c->OcCpuMinUvSteps[i] < c->OcCpuMinUvSteps[i-1]) return 0;
     }
-    if (c->AbiVersion == BC250_BOARD_CAPS_ABI) {
+    if (c->AbiVersion >= BC250_BOARD_CAPS_ABI_V4) {
         ULONG stride;
         if (c->FineReserved0) return 0;
         for (i = 0; i < ARRAYSIZE(c->ReservedV4); ++i) if (c->ReservedV4[i]) return 0;
@@ -840,6 +859,15 @@ static int BoardCapabilitiesValid(const BC250_ESCAPE_BOARD_CAPS *c, ULONG bytes)
                  c->FineOcPoints[(t->GpuMaxMHz - c->GpuMaxMHz) / c->FineGpuStepMHz - 1].Mv > t->GpuMaxMv)) return 0;
         }
     }
+    if (c->AbiVersion == BC250_BOARD_CAPS_ABI) {
+        if (!c->GpuWideMinMv || c->GpuWideMinMv > c->GpuMinMv ||
+            c->GpuWideUndervoltMv < c->GpuUndervoltMv || c->GpuWideUndervoltMv > c->GpuMaxMv ||
+            c->CpuWideUvMaxSteps < c->CpuUvMaxSteps || c->CpuWideUvMaxSteps > 255 ||
+            !c->PowerCapMinW || c->PowerCapMinW > c->PowerCapMaxW || !c->PowerCapStepW ||
+            (c->PowerCapMaxW - c->PowerCapMinW) % c->PowerCapStepW ||
+            (c->WideFlags & ~(BC250_BOARD_CAPS_WIDE_GPU | BC250_BOARD_CAPS_WIDE_CPU |
+                              BC250_BOARD_CAPS_WIDE_POWER_CAP)) || c->ReservedV5) return 0;
+    }
     for (i = 0; i < 3; ++i) {
         if (c->FanPresetCounts[i] < c->FanPointMin || c->FanPresetCounts[i] > c->FanPointMax) return 0;
         for (j = 0; j < 8; ++j) {
@@ -864,12 +892,30 @@ static NTSTATUS BoardCapabilitiesAsk(BC250_ESCAPE_BOARD_CAPS *data, ULONG reqByt
 BC250_CONTROL_API LONG WINAPI Bc250BoardCapabilities(BC250_ESCAPE_BOARD_CAPS *data, ULONG bytes)
 {
     NTSTATUS status;
-    int needV3Fallback = 0;
-    typedef char BoardCapsAbiSizeCheck[(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1280) ? 1 : -1];
+    int needV4Fallback = 0, needV3Fallback = 0;
+    typedef char BoardCapsAbiSizeCheck[(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1312) ? 1 : -1];
     (void)sizeof(BoardCapsAbiSizeCheck);
-    if (!data || (bytes != sizeof(*data) && bytes != BC250_BOARD_CAPS_ABI3_SIZE)) return (LONG)0xC000000D;
+    if (!data || (bytes != sizeof(*data) && bytes != BC250_BOARD_CAPS_ABI4_SIZE && bytes != BC250_BOARD_CAPS_ABI3_SIZE))
+        return (LONG)0xC000000D;
     if (bytes == sizeof(*data)) {
         status = BoardCapabilitiesAsk(data, sizeof(*data), bytes, BC250_BOARD_CAPS_ABI);
+        if (status == (NTSTATUS)0xC000000D) {
+            needV4Fallback = 1;
+        } else if (!NT_SUCCESS(status)) {
+            return status;
+        } else if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) {
+            return (LONG)0xC00000BB;
+        } else if (data->Status == BC250_ESCAPE_STATUS_REFUSED) {
+            needV4Fallback = 1;
+        }
+    } else if (bytes == BC250_BOARD_CAPS_ABI4_SIZE) {
+        needV4Fallback = 1;
+    } else {
+        needV3Fallback = 1;
+    }
+    // A driver older than ABI 5 refuses 1312 bytes; try ABI 4 (1280 bytes) before stepping down to 768 bytes.
+    if (needV4Fallback) {
+        status = BoardCapabilitiesAsk(data, BC250_BOARD_CAPS_ABI4_SIZE, bytes, BC250_BOARD_CAPS_ABI_V4);
         if (status == (NTSTATUS)0xC000000D) {
             needV3Fallback = 1;
         } else if (!NT_SUCCESS(status)) {
@@ -879,11 +925,9 @@ BC250_CONTROL_API LONG WINAPI Bc250BoardCapabilities(BC250_ESCAPE_BOARD_CAPS *da
         } else if (data->Status == BC250_ESCAPE_STATUS_REFUSED) {
             needV3Fallback = 1;
         }
-    } else {
-        needV3Fallback = 1;
     }
     // A driver older than ABI 4 refuses 1280 bytes (STATUS_INVALID_PARAMETER or REFUSED); step down through the
-    // 768-byte ABI 3, ABI 2 and ABI 1 requests, leaving bytes 768..1279 zeroed when the caller passed 1280 bytes.
+    // 768-byte ABI 3, ABI 2 and ABI 1 requests, leaving the higher tail zeroed when the caller passed a larger buffer.
     if (needV3Fallback) {
         status = BoardCapabilitiesAsk(data, BC250_BOARD_CAPS_ABI3_SIZE, bytes, BC250_BOARD_CAPS_ABI_V3);
         if (!NT_SUCCESS(status)) return status;
@@ -1065,11 +1109,15 @@ BC250_CONTROL_API LONG WINAPI Bc250Dpm(BC250_ESCAPE_DPM *data, ULONG bytes)
     NTSTATUS status;
     unsigned long abi;
     typedef char DpmAbiSizeCheck[(BC250_DPM_ABI1_SIZE == 160 && sizeof(BC250_ESCAPE_DPM) >= 160 &&
-                                  sizeof(BC250_ESCAPE_DPM_EX) == BC250_DPM_ABI3_SIZE) ? 1 : -1];
+                                  sizeof(BC250_ESCAPE_DPM_EX) == BC250_DPM_ABI3_SIZE &&
+                                  sizeof(BC250_ESCAPE_DPM_V4) == BC250_DPM_ABI4_SIZE) ? 1 : -1];
     (void)sizeof(DpmAbiSizeCheck);
-    if (!data || (bytes != BC250_DPM_ABI1_SIZE && bytes != sizeof(*data) && bytes != BC250_DPM_ABI3_SIZE))
+    if (!data || (bytes != BC250_DPM_ABI1_SIZE && bytes != sizeof(*data) &&
+                  bytes != BC250_DPM_ABI3_SIZE && bytes != BC250_DPM_ABI4_SIZE))
         return (LONG)0xC000000D;
-    abi = bytes == BC250_DPM_ABI1_SIZE ? BC250_DPM_ABI_1 : bytes == BC250_DPM_ABI3_SIZE ? BC250_DPM_ABI_3 : BC250_DPM_ABI;
+    abi = bytes == BC250_DPM_ABI1_SIZE ? BC250_DPM_ABI_1 :
+          bytes == BC250_DPM_ABI4_SIZE ? BC250_DPM_ABI_4 :
+          bytes == BC250_DPM_ABI3_SIZE ? BC250_DPM_ABI_3 : BC250_DPM_ABI;
     memset(data, 0, bytes);
     data->Magic = BC250_ESCAPE_MAGIC;
     data->Command = BC250_ESCAPE_RUN_DPM;
@@ -3235,11 +3283,11 @@ static const char *const g_DpmReason[] = { "none", "not-requested", "invalid-set
                                            "registry", "no-smu", "not-run", "smu-error" };
 static const char *const g_DpmThrottle[] = { "none", "thermal-soft", "thermal-hard", "sensor", "max-setting",
                                              "stable", "smu", "fixed", "thermal-warm", "thermal-ramp", "idle",
-                                             "thermal-zone" };
+                                             "thermal-zone", "power-cap" };
 
-// ABI 3 first (0.7.215, the SMU metrics tail). BC250_DPM_ABI after a driver refused ABI 3, BC250_DPM_ABI_1 after
-// one refused ABI 2 (0.7.207).
-static unsigned long g_DpmAbi = BC250_DPM_ABI_3;
+// ABI 4 first (software socket-power ceiling tail), stepping down to ABI 3 (0.7.215, SMU metrics),
+// BC250_DPM_ABI (0.7.207, idle), then BC250_DPM_ABI_1.
+static unsigned long g_DpmAbi = BC250_DPM_ABI_4;
 
 // `dpm trace` (BD-329) holds one adapter for its whole run: while g_DpmHeld points at that handle, DpmQuery sends on
 // it, opens it when it is 0, closes it and sets it to 0 after a failed send (a PnP restart leaves it stale), and prints
@@ -3248,14 +3296,16 @@ static unsigned long g_DpmAbi = BC250_DPM_ABI_3;
 static D3DKMT_HANDLE *g_DpmHeld;
 static NTSTATUS g_DpmStatus;
 
-static int DpmQuery(BC250_ESCAPE_DPM_EX *x, unsigned long op, unsigned long long generation)
+static int DpmQuery(BC250_ESCAPE_DPM_V4 *v, unsigned long op, unsigned long long generation)
 {
+    BC250_ESCAPE_DPM_EX *x = &v->Ex;
     BC250_ESCAPE_DPM *d = &x->Dpm;
     NTSTATUS status;
     unsigned size;
     for (;;) {
-        memset(x, 0, sizeof(*x));
-        size = g_DpmAbi == BC250_DPM_ABI_3 ? (unsigned)sizeof(*x) :
+        memset(v, 0, sizeof(*v));
+        size = g_DpmAbi == BC250_DPM_ABI_4 ? (unsigned)sizeof(*v) :
+               g_DpmAbi == BC250_DPM_ABI_3 ? (unsigned)sizeof(*x) :
                g_DpmAbi == BC250_DPM_ABI ? (unsigned)sizeof(*d) : BC250_DPM_ABI1_SIZE;
         d->Magic = BC250_ESCAPE_MAGIC;
         d->Command = BC250_ESCAPE_RUN_DPM;
@@ -3271,9 +3321,9 @@ static int DpmQuery(BC250_ESCAPE_DPM_EX *x, unsigned long op, unsigned long long
             status = EscapeOn(*g_DpmHeld, d, size, 1);
         } else if (SendEscapeFlags(BC250_DEFAULT_HWID, d, size, 1, &status)) return 1;
         if (status != (NTSTATUS)0xC000000Dl || g_DpmAbi == BC250_DPM_ABI_1) break;
-        // STATUS_INVALID_PARAMETER for 248 bytes: a driver before 0.7.215, which takes ABI 2 and ABI 1. For 192
-        // bytes: a driver before 0.7.207, which takes ABI 1 alone.
-        g_DpmAbi = g_DpmAbi == BC250_DPM_ABI_3 ? BC250_DPM_ABI : BC250_DPM_ABI_1;
+        // STATUS_INVALID_PARAMETER for 264 bytes: driver before ABI 4. 248 bytes: before 0.7.215. 192 bytes: before 0.7.207.
+        g_DpmAbi = g_DpmAbi == BC250_DPM_ABI_4 ? BC250_DPM_ABI_3 :
+                   g_DpmAbi == BC250_DPM_ABI_3 ? BC250_DPM_ABI : BC250_DPM_ABI_1;
     }
     g_DpmStatus = status;
     if (!NT_SUCCESS(status)) {
@@ -3290,7 +3340,7 @@ static const char *const g_DpmMetricsState[] = { "off", "waiting", "ok", "refuse
 static void DpmPrintMetrics(const BC250_ESCAPE_DPM_EX *x)
 {
     const BC250_DPM_METRICS *m = &x->Metrics;
-    if (x->Dpm.AbiVersion != BC250_DPM_ABI_3) {
+    if (x->Dpm.AbiVersion < BC250_DPM_ABI_3) {
         printf("smu metrics: n/a (a driver before 0x000700D7 answers RUN_DPM ABI %lu)\n", x->Dpm.AbiVersion);
         return;
     }
@@ -3313,11 +3363,24 @@ static void DpmPrintMetrics(const BC250_ESCAPE_DPM_EX *x)
 static void DpmPrintPower(const BC250_ESCAPE_DPM_EX *x)
 {
     const BC250_DPM_METRICS *m = &x->Metrics;
-    if (x->Dpm.AbiVersion != BC250_DPM_ABI_3) printf("  power n/a\n");
+    if (x->Dpm.AbiVersion < BC250_DPM_ABI_3) printf("  power n/a\n");
     else if (!(x->Dpm.Flags & BC250_DPM_FLAG_POWER)) printf("  power ?\n");
     else
         printf("  power %5.1f W avg %5.1f W (gfx %4.1f W soc %4.1f W)\n", m->SocketPowerMw / 1000.0,
                m->SocketPowerAvgMw / 1000.0, m->GfxPowerMw / 1000.0, m->SocPowerMw / 1000.0);
+}
+
+static void DpmPrintPowerCap(const BC250_ESCAPE_DPM_V4 *v)
+{
+    const BC250_ESCAPE_DPM *d = &v->Ex.Dpm;
+    if (d->AbiVersion < BC250_DPM_ABI_4 || !(d->Flags & BC250_DPM_FLAG_GOVERNING)) return;
+    if (v->PowerCapW == 0) {
+        printf("power cap: off (DpmPowerCapW 0)\n");
+        return;
+    }
+    printf("power cap: %lu W%s, limit %lu MHz, steps %lu releases %lu\n", v->PowerCapW,
+           (d->Flags & BC250_DPM_FLAG_POWER_CAP) ? " (active)" : "",
+           v->PowerCapMHz, v->PowerSteps, v->PowerReleases);
 }
 
 // One sample line without its end; DpmPrintPower ends it.
@@ -3347,7 +3410,7 @@ static void DpmPrint(const BC250_ESCAPE_DPM *d)
 // (0.7.215) contains the ABI 2 fields.
 static void DpmPrintIdle(const BC250_ESCAPE_DPM *d)
 {
-    if (d->AbiVersion != BC250_DPM_ABI && d->AbiVersion != BC250_DPM_ABI_3) {
+    if (d->AbiVersion != BC250_DPM_ABI && d->AbiVersion != BC250_DPM_ABI_3 && d->AbiVersion != BC250_DPM_ABI_4) {
         printf("idle: n/a (a driver before 0x000700CF answers RUN_DPM ABI 1)\n");
         return;
     }
@@ -3417,16 +3480,17 @@ static void DpmPrintCompute(const BC250_ESCAPE_DPM *d)
 // with STATUS_INVALID_PARAMETER; everything the older ABI has then works as before.
 
 static const char *const g_TuneError[] = { "none", "range", "order", "lowering-invariant", "raise-invariant", "hold",
-                                           "floor", "thermal", "zone" };
+                                           "floor", "thermal", "zone", "power-cap" };
 #define TUNE_ERRORS (sizeof(g_TuneError) / sizeof(g_TuneError[0]))
 
-// The ABI the driver answered, stepped down 3 -> 2 -> 1 as it refuses a size. The numbers are consecutive by
+// The ABI the driver answered, stepped down 4 -> 3 -> 2 -> 1 as it refuses a size. The numbers are consecutive by
 // construction, so one decrement is the next-older layout.
 static unsigned long g_TuneAbi = BC250_DPM_TUNE_ABI;
 
 static unsigned TuneAbiSize(unsigned long abi)
 {
     if (abi == BC250_DPM_TUNE_ABI) return (unsigned)sizeof(BC250_ESCAPE_DPM_TUNE);
+    if (abi == BC250_DPM_TUNE_ABI_3) return BC250_DPM_TUNE_ABI3_SIZE;
     return abi == BC250_DPM_TUNE_ABI_2 ? BC250_DPM_TUNE_ABI2_SIZE : BC250_DPM_TUNE_ABI1_SIZE;
 }
 
@@ -3438,6 +3502,10 @@ static int TuneQuery(BC250_ESCAPE_DPM_TUNE *t, unsigned long op, unsigned long l
     for (;;) {
         if (g_TuneAbi == BC250_DPM_TUNE_ABI_1 && op == BC250_DPM_TUNE_OP_THERMAL) {
             if (!quiet) printf("# this driver predates 0.7.197.1 (RUN_DPM_TUNE ABI 1): no thermal timing to set\n");
+            return 1;
+        }
+        if (g_TuneAbi < BC250_DPM_TUNE_ABI && op == BC250_DPM_TUNE_OP_POWER_CAP) {
+            if (!quiet) printf("# this driver answers RUN_DPM_TUNE ABI %lu: no software power cap to set\n", g_TuneAbi);
             return 1;
         }
         size = TuneAbiSize(g_TuneAbi);
@@ -3526,10 +3594,14 @@ static void TunePrintState(const BC250_ESCAPE_DPM_TUNE *t)
         printf(", hot step %lu ms, soft release %s (%s)", t->HotStepMs, floor,
                (t->Flags & BC250_DPM_TUNE_FLAG_THERMAL) ? "runtime" : "default");
     }
-    if (t->AbiVersion >= BC250_DPM_TUNE_ABI) {
+    if (t->AbiVersion >= BC250_DPM_TUNE_ABI_3) {
         char zone[64];
         TuneZoneText(zone, sizeof(zone), t->ZoneDeltaMc, t->ZoneStepMs, t->ZoneLeadMs);
         printf(", soft zone %s (%s)", zone, (t->Flags & BC250_DPM_TUNE_FLAG_ZONE) ? "runtime" : "default");
+    }
+    if (t->AbiVersion >= BC250_DPM_TUNE_ABI) {
+        if (t->PowerCapW) printf(", power cap %lu W (limit %lu MHz)", t->PowerCapW, t->PowerCapMHz);
+        else printf(", power cap off");
     }
 }
 
@@ -3550,7 +3622,7 @@ static void TuneExplain(const BC250_ESCAPE_DPM_TUNE *t, unsigned long up)
         if (Bc250BoardCapabilities(&caps, sizeof(caps)) == 0 && caps.Status == BC250_ESCAPE_STATUS_DONE &&
             caps.GpuFloorMHz && caps.GpuStepMHz) {
             floor = caps.GpuFloorMHz;
-            step = (caps.AbiVersion >= BC250_BOARD_CAPS_ABI && caps.FineGpuStepMHz)
+            step = (caps.AbiVersion >= BC250_BOARD_CAPS_ABI_V4 && caps.FineGpuStepMHz)
                 ? caps.FineGpuStepMHz : caps.GpuStepMHz;
         }
         maxDown = (unsigned long)(((ULONGLONG)up * floor) / (floor + step));
@@ -3568,6 +3640,8 @@ static void TuneExplain(const BC250_ESCAPE_DPM_TUNE *t, unsigned long up)
     case 8: printf("  zone delta off or 500..4000 mC and at least 500 mC above the soft delta (so the zone steps the cap "
                    "down above where it raises it again), zone step 250..30000 ms, zone lead at most 60000 ms; a zone "
                    "needs a soft release above it\n");
+            break;
+    case 9: printf("  power cap must be off (0) or 60..150 W in 5 W steps\n");
             break;
     default: break;
     }
@@ -3601,8 +3675,12 @@ static int TuneWrite(unsigned long op, const BC250_ESCAPE_DPM_TUNE *in, const ch
         t.ZoneDeltaMc = before.ZoneDeltaMc;
         t.ZoneStepMs = before.ZoneStepMs;
         t.ZoneLeadMs = before.ZoneLeadMs;
-    } else if (op == BC250_DPM_TUNE_OP_THERMAL && before.AbiVersion < BC250_DPM_TUNE_ABI) {
+    } else if (op == BC250_DPM_TUNE_OP_THERMAL && before.AbiVersion < BC250_DPM_TUNE_ABI_3) {
         printf("# this driver predates 0.7.213 (RUN_DPM_TUNE ABI %lu): no soft zone to set\n", before.AbiVersion);
+        return 1;
+    }
+    if (op == BC250_DPM_TUNE_OP_POWER_CAP && before.AbiVersion < BC250_DPM_TUNE_ABI) {
+        printf("# this driver answers RUN_DPM_TUNE ABI %lu: no software power cap to set\n", before.AbiVersion);
         return 1;
     }
     if (TuneQuery(&t, op, before.Generation, 0)) return 1;
@@ -3625,11 +3703,14 @@ static int TuneWrite(unsigned long op, const BC250_ESCAPE_DPM_TUNE *in, const ch
         printf("%s: hot step %lu -> %lu ms, soft release %s -> %s\n", name, before.HotStepMs, t.HotStepMs, floorBefore,
                floorAfter);
     }
-    if (t.AbiVersion >= BC250_DPM_TUNE_ABI) {
+    if (t.AbiVersion >= BC250_DPM_TUNE_ABI_3) {
         char zoneBefore[64], zoneAfter[64];
         TuneZoneText(zoneBefore, sizeof(zoneBefore), before.ZoneDeltaMc, before.ZoneStepMs, before.ZoneLeadMs);
         TuneZoneText(zoneAfter, sizeof(zoneAfter), t.ZoneDeltaMc, t.ZoneStepMs, t.ZoneLeadMs);
         printf("%s: soft zone %s -> %s\n", name, zoneBefore, zoneAfter);
+    }
+    if (t.AbiVersion >= BC250_DPM_TUNE_ABI) {
+        printf("%s: power cap %lu W -> %lu W (limit %lu MHz)\n", name, before.PowerCapW, t.PowerCapW, t.PowerCapMHz);
     }
     printf("in force: ");
     TunePrintState(&t);
@@ -3664,16 +3745,28 @@ static int DpmTune(int argc, WCHAR **argv)
             printf("thermal defaults: hot step %lu ms, soft release %s (soft step %lu ms)\n", t.DefaultHotStepMs, soft,
                    t.DefaultSoftReleaseStepMs);
         } else printf("# RUN_DPM_TUNE ABI 1 (a driver before 0.7.197.1): no thermal timing\n");
-        if (t.AbiVersion >= BC250_DPM_TUNE_ABI) {
+        if (t.AbiVersion >= BC250_DPM_TUNE_ABI_3) {
             char zone[64];
             TuneZoneText(zone, sizeof(zone), t.DefaultZoneDeltaMc, t.DefaultZoneStepMs, t.DefaultZoneLeadMs);
             printf("soft zone defaults: %s, slope window %lu ms%s\n", zone, t.ZoneSlopeMs,
                    (t.Flags & BC250_DPM_TUNE_FLAG_ZONE_OFF) ? "; the zone is OFF for this start (DpmThermalZone 0)" : "");
         } else if (t.AbiVersion >= BC250_DPM_TUNE_ABI_2)
             printf("# RUN_DPM_TUNE ABI 2 (a driver before 0.7.213): no soft thermal zone\n");
+        if (t.AbiVersion >= BC250_DPM_TUNE_ABI) {
+            printf("power cap default: %lu W (in force: %lu W, limit %lu MHz)\n",
+                   t.DefaultPowerCapW, t.PowerCapW, t.PowerCapMHz);
+        }
         return 0;
     }
     if (argc == 4 && !_wcsicmp(argv[3], L"reset")) return TuneWrite(BC250_DPM_TUNE_OP_RESET, &t, "dpm tune reset");
+    if (argc >= 4 && !_wcsicmp(argv[3], L"power-cap")) {
+        if (argc != 5 || (_wcsicmp(argv[4], L"off") && ParseNumber(argv[4], &t.PowerCapW))) {
+            fprintf(stderr, "usage: bc250kmd_cli dpm tune power-cap <60..150 W (step 5)|off>\n");
+            return 2;
+        }
+        if (!_wcsicmp(argv[4], L"off")) t.PowerCapW = 0;
+        return TuneWrite(BC250_DPM_TUNE_OP_POWER_CAP, &t, "dpm tune power-cap");
+    }
     if (argc >= 4 && !_wcsicmp(argv[3], L"thermal")) {
         if ((argc != 7 && argc != 10) || ParseNumber(argv[4], &t.HotStepMs) ||
             (_wcsicmp(argv[5], L"off") && (ParseNumber(argv[5], &t.SoftReleaseDeltaMc) || !t.SoftReleaseDeltaMc)) ||
@@ -3698,7 +3791,7 @@ static int DpmTune(int argc, WCHAR **argv)
         return TuneWrite(BC250_DPM_TUNE_OP_THRESHOLDS, &t, "dpm tune");
     }
     fprintf(stderr, "usage: bc250kmd_cli dpm tune [<up> <target> <down> [hold ms] | thermal <hot ms> <soft mC|off> "
-                    "<soft ms> [<zone mC|off> <zone step ms> <zone lead ms>] | reset]\n");
+                    "<soft ms> [<zone mC|off> <zone step ms> <zone lead ms>] | power-cap <W|off> | reset]\n");
     return 2;
 }
 
@@ -3765,12 +3858,13 @@ static int CurveRead(BC250_ESCAPE_DPM_CURVE *c, int quiet)
 static void CurvePrint(const BC250_ESCAPE_DPM_CURVE *c)
 {
     unsigned long i;
-    printf("dpm curve: driver 0x%08lX, mode %s, ceiling %lu MHz, serial %lu applied %lu%s%s%s%s\n", c->Version,
+    printf("dpm curve: driver 0x%08lX, mode %s, ceiling %lu MHz, serial %lu applied %lu%s%s%s%s%s\n", c->Version,
            c->Mode == 1 ? "dpm" : "fixed", c->CeilingMHz, c->Serial, c->Applied,
            (c->Flags & BC250_DPM_CURVE_FLAG_GOVERNING) ? ", governing" : ", not governing",
            (c->Flags & BC250_DPM_CURVE_FLAG_STORED) ? ", a curve is stored" : "",
            (c->Flags & BC250_DPM_CURVE_FLAG_PENDING) ? ", PENDING (unconfirmed start)" : "",
-           (c->Flags & BC250_DPM_CURVE_FLAG_CONFIRMED) ? ", confirmed" : "");
+           (c->Flags & BC250_DPM_CURVE_FLAG_CONFIRMED) ? ", confirmed" : "",
+           (c->Flags & BC250_DPM_CURVE_FLAG_WIDE_UV) ? ", wide-uv" : "");
     if (c->Flags & BC250_DPM_CURVE_FLAG_ON_TRIAL)
         printf("dpm curve: ON TRIAL, %lu ms left (default window %lu ms); without a keep the stored curve comes back by itself\n",
                c->TrialRemainingMs, c->TrialMs);
@@ -3805,7 +3899,7 @@ static int CurveWrite(unsigned long op, const unsigned long *mv, unsigned long w
         if (c.Error) {
             BC250_ESCAPE_BOARD_CAPS caps;
             if (Bc250BoardCapabilities(&caps, sizeof(caps)) >= 0) {
-                if (caps.AbiVersion >= BC250_BOARD_CAPS_ABI && c.ErrorLevel < caps.FineGpuPointCount)
+                if (caps.AbiVersion >= BC250_BOARD_CAPS_ABI_V4 && c.ErrorLevel < caps.FineGpuPointCount)
                     printf(" at %lu MHz", caps.FineGpuPoints[c.ErrorLevel].MHz);
                 else if (c.ErrorLevel < caps.GpuPointCount)
                     printf(" at %lu MHz", caps.GpuPoints[c.ErrorLevel].MHz);
@@ -3971,13 +4065,14 @@ static int CpuRead(BC250_ESCAPE_CPU *c, int quiet)
 static void CpuPrint(const BC250_ESCAPE_CPU *c)
 {
     unsigned long i;
-    printf("cpu: driver 0x%08lX, %s%s%s%s%s%s\n", c->Version,
+    printf("cpu: driver 0x%08lX, %s%s%s%s%s%s%s\n", c->Version,
            (c->Flags & BC250_CPU_FLAG_TUNE_ON) ? "on (CpuTune 1)" : "OFF (CpuTune is not 1: read-only)",
            (c->Flags & BC250_CPU_FLAG_QUEUE3_PROVEN) ? ", queue 3 answered" : ", queue 3 has not answered yet",
            (c->Flags & BC250_CPU_FLAG_STORED) ? ", values stored" : "",
            (c->Flags & BC250_CPU_FLAG_PENDING) ? ", PENDING (unconfirmed start)" : "",
            (c->Flags & BC250_CPU_FLAG_CONFIRMED) ? ", confirmed" : "",
-           (c->Flags & BC250_CPU_FLAG_SEARCHING) ? ", a search runs" : "");
+           (c->Flags & BC250_CPU_FLAG_SEARCHING) ? ", a search runs" : "",
+           (c->Flags & BC250_CPU_FLAG_WIDE_UV) ? ", wide-uv" : "");
     if (c->Flags & BC250_CPU_FLAG_ON_TRIAL)
         printf("cpu: ON TRIAL, %lu ms left (default window %lu ms); without a keep the settings before it come back\n",
                c->TrialRemainingMs, c->TrialMs);
@@ -4168,8 +4263,9 @@ static int Cpu(int argc, WCHAR **argv)
 // CLI's `dpm` already sends, so it runs against any driver from 0.7.175 on and needs no lab flavour.
 static int DpmTrace(int argc, WCHAR **argv)
 {
-    BC250_ESCAPE_DPM_EX x;
-    const BC250_ESCAPE_DPM *d = &x.Dpm;
+    BC250_ESCAPE_DPM_V4 v;
+    const BC250_ESCAPE_DPM_EX *x = &v.Ex;
+    const BC250_ESCAPE_DPM *d = &x->Dpm;
     D3DKMT_HANDLE adapter = 0;
     LARGE_INTEGER freq, start, now;
     SYSTEMTIME utc;
@@ -4199,7 +4295,7 @@ static int DpmTrace(int argc, WCHAR **argv)
         dueMs += interval;
         if (dueMs <= elapsedMs) dueMs = elapsedMs + interval;
         g_DpmHeld = &adapter;
-        if (DpmQuery(&x, BC250_DPM_OP_READ, 0) || d->Status != BC250_ESCAPE_STATUS_DONE) {
+        if (DpmQuery(&v, BC250_DPM_OP_READ, 0) || d->Status != BC250_ESCAPE_STATUS_DONE) {
             status = g_DpmStatus;
             if (!failed++) printf("# t=%llu ms read failed, NTSTATUS 0x%08lX status %lu: retrying each row\n", elapsedMs,
                                   (unsigned long)status, d->Status);
@@ -4215,7 +4311,7 @@ static int DpmTrace(int argc, WCHAR **argv)
                (d->Flags & BC250_DPM_FLAG_IDLE) ? 1 : 0, (d->Flags & BC250_DPM_FLAG_COMPUTE) ? 1 : 0,
                (d->Flags & BC250_DPM_FLAG_STABLE) ? 1 : 0, (d->Flags & BC250_DPM_FLAG_PAUSED) ? 1 : 0,
                d->Raises, d->Lowers, d->ThermalEvents, d->Errors);
-        if (d->AbiVersion == BC250_DPM_ABI_3 && (d->Flags & BC250_DPM_FLAG_POWER)) printf("%lu\n", x.Metrics.SocketPowerMw);
+        if (d->AbiVersion >= BC250_DPM_ABI_3 && (d->Flags & BC250_DPM_FLAG_POWER)) printf("%lu\n", x->Metrics.SocketPowerMw);
         else printf("\n");
         fflush(stdout);         // a sampler killed at its bound keeps every row it printed
         rows++;
@@ -4228,8 +4324,9 @@ static int DpmTrace(int argc, WCHAR **argv)
 
 static int Dpm(int argc, WCHAR **argv)
 {
-    BC250_ESCAPE_DPM_EX x;
-    const BC250_ESCAPE_DPM *d = &x.Dpm;
+    BC250_ESCAPE_DPM_V4 v;
+    const BC250_ESCAPE_DPM_EX *x = &v.Ex;
+    const BC250_ESCAPE_DPM *d = &x->Dpm;
     BC250_ESCAPE_DPM_TUNE t;
     unsigned long count = 1, interval = 1000, i;
     if (argc >= 3 && !_wcsicmp(argv[2], L"trace")) return DpmTrace(argc, argv);
@@ -4239,8 +4336,8 @@ static int Dpm(int argc, WCHAR **argv)
     if (argc > 4) { fprintf(stderr, "usage: bc250kmd_cli dpm [count [interval ms]] | trace SECONDS [MS] | confirm | tune ... | floor ... "
                                     "| curve ...\n"); return 2; }
     if (argc >= 3 && !_wcsicmp(argv[2], L"confirm")) {
-        if (DpmQuery(&x, BC250_DPM_OP_READ, 0)) return 1;
-        if (DpmQuery(&x, BC250_DPM_OP_CONFIRM, d->Generation)) return 1;
+        if (DpmQuery(&v, BC250_DPM_OP_READ, 0)) return 1;
+        if (DpmQuery(&v, BC250_DPM_OP_CONFIRM, d->Generation)) return 1;
         printf("dpm confirm: status %lu NTSTATUS 0x%08lX, flags 0x%lX%s%s\n", d->Status, d->NtStatus, d->Flags,
                (d->Flags & BC250_DPM_FLAG_PENDING) ? " pending" : "", (d->Flags & BC250_DPM_FLAG_CONFIRMED) ? " confirmed" : "");
         return d->Status == BC250_ESCAPE_STATUS_DONE ? 0 : 1;
@@ -4250,7 +4347,7 @@ static int Dpm(int argc, WCHAR **argv)
     if (count == 0) count = 1;
     for (i = 0; i < count; i++) {
         if (i) Sleep(interval);
-        if (DpmQuery(&x, BC250_DPM_OP_READ, 0)) return 1;
+        if (DpmQuery(&v, BC250_DPM_OP_READ, 0)) return 1;
         if (d->Status != BC250_ESCAPE_STATUS_DONE) {
             printf("dpm: refused, status %lu NTSTATUS 0x%08lX (driver version 0x%08lX)\n", d->Status, d->NtStatus, d->Version);
             return 1;
@@ -4268,10 +4365,11 @@ static int Dpm(int argc, WCHAR **argv)
             DpmPrintIdle(d);
             DpmPrintCompute(d);
             DpmPrintJoint(d);
-            DpmPrintMetrics(&x);
+            DpmPrintPowerCap(&v);
+            DpmPrintMetrics(x);
         }
         DpmPrint(d);
-        DpmPrintPower(&x);
+        DpmPrintPower(x);
         // BD-159: stdout redirected to a file is fully buffered, so without this a sampler's file stayed empty until
         // the process ended and a thermal guard reading it saw each hot sample up to a buffer late.
         fflush(stdout);
@@ -4614,12 +4712,17 @@ static int BoardCapsCommand(void)
         c.GpuMinMv, c.GpuMaxMv, c.GpuHotMc, c.GpuUndervoltMv);
     for (ULONG i = 0; i < c.GpuPointCount; ++i)
         printf("gpu-point index=%lu mhz=%lu mv=%lu vid=%lu\n", i, c.GpuPoints[i].MHz, c.GpuPoints[i].Mv, c.GpuPoints[i].Vid);
-    if (c.AbiVersion >= BC250_BOARD_CAPS_ABI) {
+    if (c.AbiVersion >= BC250_BOARD_CAPS_ABI_V4) {
         printf("gpu-fine step_mhz=%lu points=%lu oc_points=%lu\n", c.FineGpuStepMHz, c.FineGpuPointCount, c.FineOcPointCount);
         for (ULONG i = 0; i < c.FineGpuPointCount; ++i)
             printf("gpu-fine-point index=%lu mhz=%lu mv=%lu vid=%lu\n", i, c.FineGpuPoints[i].MHz, c.FineGpuPoints[i].Mv, c.FineGpuPoints[i].Vid);
         for (ULONG i = 0; i < c.FineOcPointCount; ++i)
             printf("oc-fine-point index=%lu mhz=%lu mv=%lu vid=%lu\n", i, c.FineOcPoints[i].MHz, c.FineOcPoints[i].Mv, c.FineOcPoints[i].Vid);
+    }
+    if (c.AbiVersion >= BC250_BOARD_CAPS_ABI) {
+        printf("wide-uv gpu_min_mv=%lu gpu_undervolt_mv=%lu cpu_uv_max_steps=%lu power_cap_min_w=%lu power_cap_max_w=%lu power_cap_step_w=%lu wide_flags=0x%lX\n",
+               c.GpuWideMinMv, c.GpuWideUndervoltMv, c.CpuWideUvMaxSteps,
+               c.PowerCapMinW, c.PowerCapMaxW, c.PowerCapStepW, c.WideFlags);
     }
     printf("cpu min_mhz=%lu max_mhz=%lu lab_max_mhz=%lu step_mhz=%lu uv_max_steps=%lu temp_min_c=%lu temp_max_c=%lu refuse_mv=%lu stock_mask=0x%lX full_mask=0x%lX\n",
         c.CpuMinMHz, c.CpuMaxMHz, c.CpuLabMaxMHz, c.CpuStepMHz, c.CpuUvMaxSteps,
@@ -4679,7 +4782,7 @@ static int OcCommand(void)
                c.OcTiers[i].GpuMaxMHz, c.OcTiers[i].GpuMaxMv, c.OcTiers[i].CpuMaxMHz, c.OcTiers[i].CpuUvMaxSteps);
     for (ULONG i = 0; i < ARRAYSIZE(c.OcPoints); ++i)
         printf("oc-point mhz=%lu mv=%lu vid=%lu\n", c.OcPoints[i].MHz, c.OcPoints[i].Mv, c.OcPoints[i].Vid);
-    if (c.AbiVersion >= BC250_BOARD_CAPS_ABI) {
+    if (c.AbiVersion >= BC250_BOARD_CAPS_ABI_V4) {
         for (ULONG i = 0; i < c.FineOcPointCount && i < ARRAYSIZE(c.FineOcPoints); ++i)
             printf("oc-fine-point mhz=%lu mv=%lu vid=%lu\n",
                    c.FineOcPoints[i].MHz, c.FineOcPoints[i].Mv, c.FineOcPoints[i].Vid);

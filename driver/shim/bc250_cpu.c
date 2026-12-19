@@ -27,6 +27,7 @@ typedef char bc250_cpu_temp_default_in_band[(BC250_CPU_TEMP_DEFAULT_C >= BC250_C
 					     BC250_CPU_TEMP_DEFAULT_C <= BC250_CPU_TEMP_MAX_C) ? 1 : -1];
 typedef char bc250_cpu_queue3_offsets[(BC250_CPU_Q3_MSG == 0x58A20u && BC250_CPU_Q3_RESP == 0x58A80u &&
 				       BC250_CPU_Q3_PARAM == 0x58A88u) ? 1 : -1];
+typedef char bc250_cpu_wide_uv_in_allowlist[(BC250_CPU_WIDE_UV_MAX_STEPS <= BC250_CPU_OC_UV_MAX_STEPS) ? 1 : -1];
 
 void bc250_cpu_queue3(struct bc250_cpu_queue *queue)
 {
@@ -149,16 +150,25 @@ int bc250_cpu_argument_allowed(unsigned int queue, unsigned int message, unsigne
 
 enum bc250_cpu_error bc250_cpu_settings_check(const struct bc250_cpu_settings *s, int lab)
 {
-	return bc250_cpu_settings_check_tier(s, lab, BC250_OC_TIER_NONE);
+	return bc250_cpu_settings_check_ex(s, lab, BC250_OC_TIER_NONE, 0);
 }
 
 enum bc250_cpu_error bc250_cpu_settings_check_tier(const struct bc250_cpu_settings *s, int lab, unsigned int tier)
 {
+	return bc250_cpu_settings_check_ex(s, lab, tier, 0);
+}
+
+enum bc250_cpu_error bc250_cpu_settings_check_ex(const struct bc250_cpu_settings *s, int lab, unsigned int tier,
+						 int wide_uv)
+{
 	struct bc250_oc_envelope oc;
 	int tiered = bc250_oc_envelope_of(tier, &oc) && tier != BC250_OC_TIER_NONE;
 	unsigned int ceiling = lab ? BC250_CPU_MAX_MHZ_LAB : BC250_CPU_MAX_MHZ;
+	unsigned int uv_max = BC250_CPU_UV_MAX_STEPS;
 	if (tiered && oc.cpu_max_mhz > ceiling) ceiling = oc.cpu_max_mhz;
-	if (s->uv_given && s->uv_steps > (tiered ? oc.cpu_uv_max_steps : BC250_CPU_UV_MAX_STEPS))
+	if (tiered && oc.cpu_uv_max_steps > uv_max) uv_max = oc.cpu_uv_max_steps;
+	if (wide_uv && BC250_CPU_WIDE_UV_MAX_STEPS > uv_max) uv_max = BC250_CPU_WIDE_UV_MAX_STEPS;
+	if (s->uv_given && s->uv_steps > uv_max)
 		return BC250_CPU_ERROR_UV;
 	if (s->max_given) {
 		if (s->max_mhz < BC250_CPU_MIN_MHZ || s->max_mhz > ceiling) return BC250_CPU_ERROR_CLOCK;
@@ -206,11 +216,17 @@ static void add_clock(struct bc250_cpu_plan *p, unsigned int mhz, unsigned int c
 enum bc250_cpu_error bc250_cpu_plan(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
 				    int lab, struct bc250_cpu_plan *plan)
 {
-	return bc250_cpu_plan_tier(from, to, lab, BC250_OC_TIER_NONE, plan);
+	return bc250_cpu_plan_ex(from, to, lab, BC250_OC_TIER_NONE, 0, plan);
 }
 
 enum bc250_cpu_error bc250_cpu_plan_tier(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
 					 int lab, unsigned int tier, struct bc250_cpu_plan *plan)
+{
+	return bc250_cpu_plan_ex(from, to, lab, tier, 0, plan);
+}
+
+enum bc250_cpu_error bc250_cpu_plan_ex(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
+				       int lab, unsigned int tier, int wide_uv, struct bc250_cpu_plan *plan)
 {
 	struct bc250_cpu_settings want;
 	enum bc250_cpu_error error;
@@ -222,7 +238,7 @@ enum bc250_cpu_error bc250_cpu_plan_tier(const struct bc250_cpu_settings *from, 
 	if (!want.max_given) { want.max_given = from->max_given; want.max_mhz = from->max_mhz; }
 	if (!want.uv_given) { want.uv_given = from->uv_given; want.uv_steps = from->uv_steps; }
 	if (!want.temp_given) { want.temp_given = from->temp_given; want.temp_c = from->temp_c; }
-	error = bc250_cpu_settings_check_tier(&want, lab, tier);
+	error = bc250_cpu_settings_check_ex(&want, lab, tier, wide_uv);
 	if (error != BC250_CPU_OK) return error;
 
 	uvChange = want.uv_given && (!from->uv_given || from->uv_steps != want.uv_steps);

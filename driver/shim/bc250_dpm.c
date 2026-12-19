@@ -182,6 +182,7 @@ void bc250_dpm_tune_default(struct bc250_dpm_tune *t)
 	t->zone_delta_mc = BC250_DPM_ZONE_DELTA_MC;
 	t->zone_step_ms = BC250_DPM_ZONE_STEP_MS;
 	t->zone_lead_ms = BC250_DPM_ZONE_LEAD_MS;
+	t->power_cap_w = BC250_DPM_POWER_CAP_DEFAULT_W;
 }
 
 void bc250_dpm_tune_zone_off(struct bc250_dpm_tune *t)
@@ -256,6 +257,10 @@ enum bc250_dpm_tune_error bc250_dpm_tune_check(const struct bc250_dpm_tune *t, u
 	     (t->zone_delta_mc < BC250_DPM_TUNE_MIN_ZONE_DELTA_MC || t->zone_delta_mc > BC250_DPM_TUNE_MAX_ZONE_DELTA_MC ||
 	      t->zone_delta_mc + 500u > t->soft_delta_mc)))
 		return BC250_DPM_TUNE_ZONE;
+	if (t->power_cap_w != 0u &&
+	    (t->power_cap_w < BC250_DPM_POWER_CAP_MIN_W || t->power_cap_w > BC250_DPM_POWER_CAP_MAX_W ||
+	     (t->power_cap_w - BC250_DPM_POWER_CAP_MIN_W) % BC250_DPM_POWER_CAP_STEP_W != 0u))
+		return BC250_DPM_TUNE_POWER_CAP;
 	return BC250_DPM_TUNE_OK;
 }
 
@@ -306,6 +311,7 @@ void bc250_dpm_init(struct bc250_dpm_governor *g, unsigned int max_level)
 	memset(g, 0, sizeof(*g));
 	g->max_level = max_level > BC250_DPM_OC_TOP_LEVEL ? BC250_DPM_OC_TOP_LEVEL : max_level;
 	g->thermal_cap = g->max_level;
+	g->power_cap_level = g->max_level;
 	g->level = BC250_DPM_FLOOR_LEVEL;
 	g->cap_ms = BC250_DPM_CAP_MS_MAX;	/* no change yet: the first hot tick steps at once */
 	g->raise_ms = BC250_DPM_CAP_MS_MAX;	/* no raise yet: the first one is not held */
@@ -420,7 +426,13 @@ void bc250_dpm_curve_init(struct bc250_dpm_curve_state *s, const struct bc250_cl
 enum bc250_clock_curve_error bc250_dpm_curve_set(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
 						 unsigned int trial_ms, unsigned int *level)
 {
-	enum bc250_clock_curve_error error = bc250_clock_curve_check(c, level);
+	return bc250_dpm_curve_set_ex(s, c, trial_ms, 0, level);
+}
+
+enum bc250_clock_curve_error bc250_dpm_curve_set_ex(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
+						    unsigned int trial_ms, int wide_uv, unsigned int *level)
+{
+	enum bc250_clock_curve_error error = bc250_clock_curve_check_ex(c, wide_uv, level);
 	if (error != BC250_CLOCK_CURVE_OK) return error;
 	if (trial_ms < BC250_DPM_CURVE_TRIAL_MIN_MS) trial_ms = BC250_DPM_CURVE_TRIAL_MIN_MS;
 	if (trial_ms > BC250_DPM_CURVE_TRIAL_MAX_MS) trial_ms = BC250_DPM_CURVE_TRIAL_MAX_MS;
@@ -545,6 +557,7 @@ unsigned int bc250_dpm_oc_refused(struct bc250_dpm_governor *g, unsigned int lev
 		g->thermal_cap = g->max_level;
 		g->cap_ms = 0;
 	}
+	if (g->power_cap_level > g->max_level) g->power_cap_level = g->max_level;
 	return g->max_level;
 }
 
@@ -556,6 +569,7 @@ void bc250_dpm_subfloor_refused(struct bc250_dpm_governor *g)
 		g->thermal_cap = BC250_DPM_FLOOR_LEVEL;
 		g->cap_ms = 0;
 	}
+	if (g->power_cap_level < BC250_DPM_FLOOR_LEVEL) g->power_cap_level = BC250_DPM_FLOOR_LEVEL;
 	/* Nothing under the lab floor works on this part, so the idle state goes with the sub-floor (0.7.207);
 	 * bc250_dpm_idle_mhz then reads 0 and the step below never asks for the point again. */
 	g->idle = 0;
@@ -566,7 +580,22 @@ void bc250_dpm_subfloor_refused(struct bc250_dpm_governor *g)
 enum bc250_dpm_tune_error bc250_dpm_set_tune(struct bc250_dpm_governor *g, const struct bc250_dpm_tune *t)
 {
 	enum bc250_dpm_tune_error e = bc250_dpm_tune_check(t, g->max_level);
-	if (e == BC250_DPM_TUNE_OK) g->tune = *t;
+	if (e == BC250_DPM_TUNE_OK) {
+		unsigned int old_cap = g->tune.power_cap_w;
+		g->tune = *t;
+		if (t->power_cap_w == 0u) {
+			g->power_cap_level = g->max_level;
+			g->power_over_ms = 0;
+			g->power_sharp_ms = 0;
+			g->power_release_ms = 0;
+			g->power_active = 0;
+		} else if (t->power_cap_w != old_cap) {
+			g->power_over_ms = 0;
+			g->power_sharp_ms = 0;
+			g->power_release_ms = 0;
+			if (g->power_cap_level > g->max_level) g->power_cap_level = g->max_level;
+		}
+	}
 	return e;
 }
 
@@ -1209,6 +1238,87 @@ unsigned int bc250_dpm_step(struct bc250_dpm_governor *g, const struct bc250_dpm
 		}
 	} else g->rate_over_ms = 0;
 
+	/* Opt-in software socket-power ceiling (Issue #48): tracks the 1 Hz SMU metrics table when tune.power_cap_w
+	 * is non-zero (60..150 W). Thermal rules remain independent and always take precedence when equal or tighter.
+	 * Stale/0 mW readings and clamped resume ticks hold the current cap cleanly without releasing or ratcheting. */
+	if (t->power_cap_w == 0u) {
+		g->power_cap_level = g->max_level;
+		g->power_over_ms = 0;
+		g->power_sharp_ms = 0;
+		g->power_release_ms = 0;
+		g->power_active = 0;
+	} else {
+		if (g->power_cap_level > g->max_level) g->power_cap_level = g->max_level;
+		if (in->dt_ms > BC250_DPM_MAX_DT_MS || !in->power_valid ||
+		    (in->socket_power_mw == 0u && in->socket_power_avg_mw == 0u)) {
+			g->power_over_ms = 0;
+			g->power_sharp_ms = 0;
+			g->power_release_ms = 0;
+		} else {
+			unsigned int p_mw = in->socket_power_avg_mw > in->socket_power_mw ? in->socket_power_avg_mw
+											  : in->socket_power_mw;
+			unsigned int cap_mw = t->power_cap_w * 1000u;
+			unsigned int sharp_mw = cap_mw + BC250_DPM_POWER_CAP_SHARP_W * 1000u;
+			unsigned int rel_mw = cap_mw > BC250_DPM_POWER_CAP_HYST_W * 1000u
+						      ? cap_mw - BC250_DPM_POWER_CAP_HYST_W * 1000u
+						      : 0u;
+			if (p_mw > sharp_mw) {
+				g->power_release_ms = 0;
+				g->power_over_ms = 0;
+				if (!g->idle) {
+					g->power_sharp_ms = add_ms(g->power_sharp_ms, dt);
+					if (g->power_sharp_ms >= BC250_DPM_POWER_CAP_SHARP_STEP_MS) {
+						unsigned int bottom = thermal_floor(g);
+						unsigned int base = cur > bottom ? cur : bottom;
+						unsigned int from = g->power_cap_level < base ? g->power_cap_level : base;
+						unsigned int next = from > bottom + 2u ? from - 2u : bottom;
+						g->power_sharp_ms = 0;
+						if (next < g->power_cap_level) {
+							g->power_cap_level = next;
+							g->power_steps++;
+						}
+					}
+				} else g->power_sharp_ms = 0;
+			} else if (p_mw > cap_mw) {
+				g->power_release_ms = 0;
+				g->power_sharp_ms = 0;
+				if (!g->idle) {
+					g->power_over_ms = add_ms(g->power_over_ms, dt);
+					if (g->power_over_ms >= BC250_DPM_POWER_CAP_STEP_MS) {
+						unsigned int base = cur > BC250_DPM_FLOOR_LEVEL ? cur : BC250_DPM_FLOOR_LEVEL;
+						unsigned int from = g->power_cap_level < base ? g->power_cap_level : base;
+						g->power_over_ms = 0;
+						if (from > BC250_DPM_FLOOR_LEVEL) {
+							unsigned int next = from - 1u;
+							if (next < g->power_cap_level) {
+								g->power_cap_level = next;
+								g->power_steps++;
+							}
+						}
+					}
+				} else g->power_over_ms = 0;
+			} else if (p_mw <= rel_mw) {
+				g->power_over_ms = 0;
+				g->power_sharp_ms = 0;
+				if (g->power_cap_level < g->max_level) {
+					g->power_release_ms = add_ms(g->power_release_ms, dt);
+					if (g->power_release_ms >= BC250_DPM_POWER_CAP_RELEASE_MS) {
+						g->power_release_ms = 0;
+						g->power_cap_level++;
+						g->power_releases++;
+					}
+				} else g->power_release_ms = 0;
+			} else {
+				g->power_over_ms = 0;
+				g->power_sharp_ms = 0;
+				g->power_release_ms = 0;
+			}
+		}
+		g->power_active = g->power_cap_level < g->max_level ? 1 : 0;
+		if (g->recall_valid && g->power_active && g->power_cap_level < g->recall_level)
+			g->recall_level = cur;
+	}
+
 	/* The load. */
 	g->sustain_used = 0;
 	if (busy >= t->up_permille) {
@@ -1285,20 +1395,31 @@ unsigned int bc250_dpm_step(struct bc250_dpm_governor *g, const struct bc250_dpm
 
 	/* The limits, in the order that names the reason. SetStablePowerState asks for the lab floor, and since
 	 * 0.7.205 a thermal cap below it still wins (a profiler's request for one steady clock is no reason to
-	 * raise a hot part); up to 0.7.204 the cap could not be lower, so this changes nothing else. */
+	 * raise a hot part); up to 0.7.204 the cap could not be lower, so this changes nothing else.
+	 * When the opt-in software socket-power ceiling is active, eff_cap = min(thermal_limit, power_limit)
+	 * and thermal always wins attribution on ties or when hard/sensor clamps apply. */
 	g->throttle = BC250_DPM_THROTTLE_NONE;
-	limit = g->thermal_cap < g->max_level ? g->thermal_cap : g->max_level;
-	if (g->stable) {
-		target = BC250_DPM_FLOOR_LEVEL;
-		g->throttle = BC250_DPM_THROTTLE_STABLE;
-	}
-	if (target > limit) {
-		/* The cap only names the reason while it is below the setting (or the sensor is gone). */
-		if (g->thermal_cap < g->max_level || thermal == BC250_DPM_THROTTLE_THERMAL_HARD ||
-		    thermal == BC250_DPM_THROTTLE_SENSOR)
-			g->throttle = thermal != BC250_DPM_THROTTLE_NONE ? thermal : BC250_DPM_THROTTLE_THERMAL_SOFT;
-		else g->throttle = BC250_DPM_THROTTLE_MAX_SETTING;
-		target = limit;
+	{
+		unsigned int thermal_limit = g->thermal_cap < g->max_level ? g->thermal_cap : g->max_level;
+		unsigned int power_limit = g->power_active ? g->power_cap_level : g->max_level;
+		limit = thermal_limit <= power_limit ? thermal_limit : power_limit;
+		if (g->stable) {
+			target = BC250_DPM_FLOOR_LEVEL;
+			g->throttle = BC250_DPM_THROTTLE_STABLE;
+		}
+		if (target > limit) {
+			/* Thermal always wins attribution when tighter or tied, or when the sensor is gone / critical. */
+			if (thermal_limit <= power_limit || thermal == BC250_DPM_THROTTLE_THERMAL_HARD ||
+			    thermal == BC250_DPM_THROTTLE_SENSOR) {
+				if (g->thermal_cap < g->max_level || thermal == BC250_DPM_THROTTLE_THERMAL_HARD ||
+				    thermal == BC250_DPM_THROTTLE_SENSOR)
+					g->throttle = thermal != BC250_DPM_THROTTLE_NONE ? thermal : BC250_DPM_THROTTLE_THERMAL_SOFT;
+				else g->throttle = BC250_DPM_THROTTLE_MAX_SETTING;
+			} else {
+				g->throttle = BC250_DPM_THROTTLE_POWER_CAP;
+			}
+			target = limit;
+		}
 	}
 	/* The idle state (0.7.207: 500 MHz while the lab does not work). It is a
 	 * lowering below the lab floor, so it comes after the limits and replaces the warm zone and the ramp,
@@ -1491,12 +1612,15 @@ void bc250_joint_read(const struct bc250_dpm_governor *g, const struct bc250_dpm
 			       g->throttle == BC250_DPM_THROTTLE_THERMAL_HARD ||
 			       g->throttle == BC250_DPM_THROTTLE_THERMAL_WARM ||
 			       g->throttle == BC250_DPM_THROTTLE_THERMAL_ZONE;
+	int power_clamped = g->tune.power_cap_w != 0u && g->power_cap_level < g->max_level;
+	int power_throttle = g->throttle == BC250_DPM_THROTTLE_POWER_CAP;
 	memset(out, 0, sizeof(*out));
 	out->busy_permille = g->avg_permille;
 	out->blind = !valid;
+	out->power_constrained = (power_clamped || power_throttle) ? 1 : 0;
 	out->heat = valid && (g->hot || g->zone || thermal_throttle ||
 			      (clamped && in->temperature_mc >= release_mc));
-	out->cool = valid && !clamped && !g->hot && !g->zone &&
+	out->cool = valid && !clamped && !g->hot && !g->zone && !out->power_constrained &&
 		    in->temperature_mc < (int)BC250_DPM_HOT_MC - BC250_JOINT_COOL_DELTA_MC;
 	out->dt_ms = in->dt_ms > BC250_DPM_MAX_DT_MS ? BC250_DPM_MAX_DT_MS : in->dt_ms;
 }
@@ -1542,7 +1666,7 @@ unsigned int bc250_joint_step(struct bc250_joint *j, const struct bc250_joint_in
 		return j->cap_mhz;
 	}
 	if (!j->cap_mhz) {
-		if (bound && in->heat) {
+		if (bound && (in->heat || in->power_constrained)) {
 			j->bound_ms = add_ms(j->bound_ms, dt);
 			if (j->bound_ms < BC250_JOINT_ENGAGE_MS) {
 				j->reason = BC250_JOINT_WAIT;
@@ -1574,7 +1698,7 @@ unsigned int bc250_joint_step(struct bc250_joint *j, const struct bc250_joint_in
 		return j->cap_mhz;
 	}
 	j->free_ms = 0;
-	if (bound && in->heat) {
+	if (bound && (in->heat || in->power_constrained)) {
 		j->cool_ms = 0;
 		j->step_ms = add_ms(j->step_ms, dt);
 		if (j->step_ms >= BC250_JOINT_STEP_MS && j->cap_mhz > BC250_JOINT_MIN_MHZ) {

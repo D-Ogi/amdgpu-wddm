@@ -64,6 +64,8 @@ typedef struct _BC250_CPU_STATE {
     BOOLEAN Created;
     BOOLEAN Enabled;                        // CpuTune 1: without it every write is refused
     BOOLEAN Lab;                            // CpuLab 1: the lab's own bound (BC250_CPU_MAX_MHZ_LAB)
+    BOOLEAN WideUv;                         // CpuWideUv 1: opt-in 0..40 Curve Optimizer steps without >3500 MHz OC
+    volatile LONG WideUvActive;             // interlocked mirror of WideUv for BoardProviderCaps
     ULONG OcTier;                           // the overclock tier of this start (oc_tier.c), read at CpuStart
     BC250_CPU_MARK Mark, CoreMark;          // the pending mark of the stored settings, and the core mask's
     BOOLEAN Confirmed, CoreConfirmed;       // the confirmed mark of each, as the disk holds it

@@ -134,18 +134,19 @@ def dpm_tune_problems(display_source, dpm_source, cli_source):
     else:
         if refusal < 0 or dispatch.start() > refusal:
             found.append("display.c: RUN_DPM_TUNE is dispatched after the NoAdapterSynchronization refusal")
-        # 0.7.197.1, 0.7.213: three exact sizes, ABI 3 and the ABI 2 and ABI 1 prefixes, and the size handed on to
-        # DpmTuneRequest.
+        # Four exact sizes: ABI 4, ABI 3, ABI 2, and ABI 1 prefixes, and the size handed on to DpmTuneRequest.
         if not re.search(r"PrivateDriverDataSize\s*!=\s*sizeof\(BC250_ESCAPE_DPM_TUNE\)\s*&&\s*"
+                         r"Escape->PrivateDriverDataSize\s*!=\s*BC250_DPM_TUNE_ABI3_SIZE\s*&&\s*"
                          r"Escape->PrivateDriverDataSize\s*!=\s*BC250_DPM_TUNE_ABI2_SIZE\s*&&\s*"
                          r"Escape->PrivateDriverDataSize\s*!=\s*BC250_DPM_TUNE_ABI1_SIZE\)", dispatch.group(1)) or \
            "Escape->Flags.Value" not in dispatch.group(1) or \
            not re.search(r"DpmTuneRequest\(device,[^;]*Escape->PrivateDriverDataSize,", dispatch.group(1)):
             found.append("display.c: RUN_DPM_TUNE dispatch without the exact size check or the flag word")
     # A shorter size must never see a longer ABI's field: each one is read or written only inside the `if` block of its
-    # own ABI, and abi3 / abi2 / abi1 pair each AbiVersion with its own size. abi2 is true for an ABI 3 request too,
-    # because ABI 3 contains ABI 2's fields; abi3 is the one that is not.
-    if not re.search(r"abi3\s*=\s*abi\s*==\s*BC250_DPM_TUNE_ABI\s*&&\s*Size\s*==\s*sizeof\(BC250_ESCAPE_DPM_TUNE\)", body) or \
+    # own ABI, and abi4 / abi3 / abi2 / abi1 pair each AbiVersion with its own size.
+    if not re.search(r"abi4\s*=\s*abi\s*==\s*BC250_DPM_TUNE_ABI\s*&&\s*Size\s*==\s*sizeof\(BC250_ESCAPE_DPM_TUNE\)", body) or \
+       not re.search(r"abi3\s*=\s*\(abi\s*==\s*BC250_DPM_TUNE_ABI_3\s*&&\s*Size\s*==\s*BC250_DPM_TUNE_ABI3_SIZE\)"
+                     r"\s*\|\|\s*abi4", body) or \
        not re.search(r"abi2\s*=\s*\(abi\s*==\s*BC250_DPM_TUNE_ABI_2\s*&&\s*Size\s*==\s*BC250_DPM_TUNE_ABI2_SIZE\)"
                      r"\s*\|\|\s*abi3", body) or \
        not re.search(r"abi1\s*=\s*abi\s*==\s*BC250_DPM_TUNE_ABI_1\s*&&\s*Size\s*==\s*BC250_DPM_TUNE_ABI1_SIZE", body) or \
@@ -164,6 +165,13 @@ def dpm_tune_problems(display_source, dpm_source, cli_source):
                          r"DefaultZoneLeadMs|ZoneSlopeMs|Reserved3)", body):
         if not any(a <= m.start() < b for a, b in guarded3):
             found.append(f"dpm.c: DpmTuneRequest touches Data->{m.group(1)} outside an if (abi3) block")
+            break
+    guarded4 = [m.span() for m in re.finditer(r"if\s*\(abi4\)\s*\{[^{}]*\}", body)]
+    if not guarded4:
+        found.append("dpm.c: DpmTuneRequest has no if (abi4) block")
+    for m in re.finditer(r"Data->(PowerCapW|DefaultPowerCapW|PowerCapMHz|Reserved4)", body):
+        if not any(a <= m.start() < b for a, b in guarded4):
+            found.append(f"dpm.c: DpmTuneRequest touches Data->{m.group(1)} outside an if (abi4) block")
             break
     query = function_body(cli_source, "TuneQuery")
     if query is None:
@@ -196,7 +204,9 @@ def dpm_request_problems(display_source, dpm_source, cli_source):
     if not re.search(r"expectedFlags\.NoAdapterSynchronization\s*=\s*1\s*;", body) or \
        not re.search(r"EscapeFlags\s*!=\s*expectedFlags\.Value\)\s*return\s*;", body):
         found.append("dpm.c: DpmRequest does not refuse every flag word but {NoAdapterSynchronization}")
-    if not re.search(r"abi3\s*=\s*abi\s*==\s*BC250_DPM_ABI_3\s*&&\s*Size\s*==\s*sizeof\(BC250_ESCAPE_DPM_EX\)", body) or \
+    if not re.search(r"abi4\s*=\s*abi\s*==\s*BC250_DPM_ABI_4\s*&&\s*Size\s*==\s*sizeof\(BC250_ESCAPE_DPM_V4\)", body) or \
+       not re.search(r"abi3\s*=\s*\(abi\s*==\s*BC250_DPM_ABI_3\s*&&\s*Size\s*==\s*sizeof\(BC250_ESCAPE_DPM_EX\)\)\s*\|\|\s*abi4\s*;",
+                     body) or \
        not re.search(r"abi2\s*=\s*\(abi\s*==\s*BC250_DPM_ABI\s*&&\s*Size\s*==\s*sizeof\(BC250_ESCAPE_DPM\)\)\s*\|\|\s*abi3\s*;",
                      body) or \
        not re.search(r"abi1\s*=\s*abi\s*==\s*BC250_DPM_ABI_1\s*&&\s*Size\s*==\s*BC250_DPM_ABI1_SIZE", body) or \
@@ -223,11 +233,20 @@ def dpm_request_problems(display_source, dpm_source, cli_source):
         if not any(a <= m.start() < b for a, b in tail):
             found.append("dpm.c: DpmRequest touches ex->Metrics outside an if (abi3) block")
             break
+    # The ABI 4 tail, through v4, only inside `if (abi4)`.
+    tail4 = [m.span() for m in re.finditer(r"if\s*\(abi4\)\s*\{[^{}]*\}", body)]
+    if not tail4:
+        found.append("dpm.c: DpmRequest has no if (abi4) block")
+    for m in re.finditer(r"v4->(PowerCapW|PowerCapMHz|PowerSteps|PowerReleases)", body):
+        if not any(a <= m.start() < b for a, b in tail4):
+            found.append(f"dpm.c: DpmRequest touches v4->{m.group(1)} outside an if (abi4) block")
+            break
     dispatch = re.search(r"if\s*\(\s*data->Command\s*==\s*BC250_ESCAPE_RUN_DPM\s*\)\s*\{(.*?)\n    \}",
                          display_source, re.S)
     if not dispatch:
         found.append("display.c: no RUN_DPM dispatch")
-    elif not re.search(r"PrivateDriverDataSize\s*!=\s*BC250_DPM_ABI3_SIZE\s*&&\s*"
+    elif not re.search(r"PrivateDriverDataSize\s*!=\s*BC250_DPM_ABI4_SIZE\s*&&\s*"
+                       r"Escape->PrivateDriverDataSize\s*!=\s*BC250_DPM_ABI3_SIZE\s*&&\s*"
                        r"Escape->PrivateDriverDataSize\s*!=\s*sizeof\(BC250_ESCAPE_DPM\)\s*&&\s*"
                        r"Escape->PrivateDriverDataSize\s*!=\s*BC250_DPM_ABI1_SIZE\)", dispatch.group(1)) or \
             not re.search(r"DpmRequest\(device,[^;]*Escape->PrivateDriverDataSize,", dispatch.group(1)):
@@ -237,10 +256,12 @@ def dpm_request_problems(display_source, dpm_source, cli_source):
     if query is None:
         found.append("bc250kmd_cli.c: DpmQuery not found")
     else:
-        if not re.search(r"size\s*=\s*g_DpmAbi\s*==\s*BC250_DPM_ABI_3\s*\?\s*\(unsigned\)sizeof\(\*x\)\s*:\s*"
+        if not re.search(r"size\s*=\s*g_DpmAbi\s*==\s*BC250_DPM_ABI_4\s*\?\s*\(unsigned\)sizeof\(\*v\)\s*:\s*"
+                         r"g_DpmAbi\s*==\s*BC250_DPM_ABI_3\s*\?\s*\(unsigned\)sizeof\(\*x\)\s*:\s*"
                          r"g_DpmAbi\s*==\s*BC250_DPM_ABI\s*\?\s*\(unsigned\)sizeof\(\*d\)\s*:\s*"
                          r"BC250_DPM_ABI1_SIZE\s*;", query) or \
-           not re.search(r"g_DpmAbi\s*=\s*g_DpmAbi\s*==\s*BC250_DPM_ABI_3\s*\?\s*BC250_DPM_ABI\s*:\s*"
+           not re.search(r"g_DpmAbi\s*=\s*g_DpmAbi\s*==\s*BC250_DPM_ABI_4\s*\?\s*BC250_DPM_ABI_3\s*:\s*"
+                         r"g_DpmAbi\s*==\s*BC250_DPM_ABI_3\s*\?\s*BC250_DPM_ABI\s*:\s*"
                          r"BC250_DPM_ABI_1\s*;", query):
             found.append("bc250kmd_cli.c: DpmQuery does not send each ABI with its own size, or never falls back")
         if not re.search(r"SendEscapeFlags\(BC250_DEFAULT_HWID,\s*d,\s*size,\s*1,", query):
@@ -248,8 +269,8 @@ def dpm_request_problems(display_source, dpm_source, cli_source):
     idle = function_body(cli_source, "DpmPrintIdle")
     if idle is None:
         found.append("bc250kmd_cli.c: DpmPrintIdle not found")
-    elif not re.search(r"if\s*\(d->AbiVersion\s*!=\s*BC250_DPM_ABI\s*&&\s*d->AbiVersion\s*!=\s*BC250_DPM_ABI_3\)\s*\{",
-                       idle):
+    elif not re.search(r"if\s*\(d->AbiVersion\s*!=\s*BC250_DPM_ABI\s*&&\s*d->AbiVersion\s*!=\s*BC250_DPM_ABI_3\s*&&\s*"
+                       r"d->AbiVersion\s*!=\s*BC250_DPM_ABI_4\)\s*\{", idle):
         found.append("bc250kmd_cli.c: DpmPrintIdle reads the ABI 2 fields without checking the answer's AbiVersion")
     # Bc250Dpm, the export bc250mon and the control application call through bc250control.dll. Its callers were
     # built against the ABI 1 layout and pass 160 bytes, so the ABI it asks with is the one its caller's length
@@ -260,9 +281,10 @@ def dpm_request_problems(display_source, dpm_source, cli_source):
         found.append("bc250kmd_cli.c: Bc250Dpm not found")
     else:
         if not re.search(r"bytes\s*!=\s*BC250_DPM_ABI1_SIZE\s*&&\s*bytes\s*!=\s*sizeof\(\*data\)\s*&&\s*"
-                         r"bytes\s*!=\s*BC250_DPM_ABI3_SIZE\)+\s*return", export):
-            found.append("bc250kmd_cli.c: Bc250Dpm does not admit exactly the ABI 1 prefix, ABI 2 and ABI 3")
+                         r"bytes\s*!=\s*BC250_DPM_ABI3_SIZE\s*&&\s*bytes\s*!=\s*BC250_DPM_ABI4_SIZE\)+\s*return", export):
+            found.append("bc250kmd_cli.c: Bc250Dpm does not admit exactly ABI 1, ABI 2, ABI 3 and ABI 4")
         if not re.search(r"abi\s*=\s*bytes\s*==\s*BC250_DPM_ABI1_SIZE\s*\?\s*BC250_DPM_ABI_1\s*:\s*"
+                         r"bytes\s*==\s*BC250_DPM_ABI4_SIZE\s*\?\s*BC250_DPM_ABI_4\s*:\s*"
                          r"bytes\s*==\s*BC250_DPM_ABI3_SIZE\s*\?\s*BC250_DPM_ABI_3\s*:\s*BC250_DPM_ABI\s*;", export):
             found.append("bc250kmd_cli.c: Bc250Dpm does not pair the caller's length with its AbiVersion")
         if not re.search(r"memset\(data,\s*0,\s*bytes\)\s*;", export) or \
@@ -309,28 +331,39 @@ class DpmRequestAbiTest(unittest.TestCase):
             (display, dpm, cli.replace("g_DpmAbi == BC250_DPM_ABI ? (unsigned)sizeof(*d) : BC250_DPM_ABI1_SIZE;",
                                        "(unsigned)sizeof(*d);", 1)),
             # The CLI printing the ABI 2 fields whatever the driver answered.
-            (display, dpm, cli.replace("    if (d->AbiVersion != BC250_DPM_ABI && d->AbiVersion != BC250_DPM_ABI_3) {",
+            (display, dpm, cli.replace("    if (d->AbiVersion != BC250_DPM_ABI && d->AbiVersion != BC250_DPM_ABI_3 && d->AbiVersion != BC250_DPM_ABI_4) {",
                                        "    if (0) {", 1)),
             # The export asking with ABI 2 for a 160-byte caller, which reads 32 bytes of its stack.
-            (display, dpm, cli.replace("    abi = bytes == BC250_DPM_ABI1_SIZE ? BC250_DPM_ABI_1 : "
-                                       "bytes == BC250_DPM_ABI3_SIZE ? BC250_DPM_ABI_3 : BC250_DPM_ABI;",
+            (display, dpm, cli.replace("    abi = bytes == BC250_DPM_ABI1_SIZE ? BC250_DPM_ABI_1 :\n"
+                                       "          bytes == BC250_DPM_ABI4_SIZE ? BC250_DPM_ABI_4 :\n"
+                                       "          bytes == BC250_DPM_ABI3_SIZE ? BC250_DPM_ABI_3 : BC250_DPM_ABI;",
                                        "    abi = BC250_DPM_ABI;", 1)),
             # The ABI 3 tail written for every caller: 56 bytes past a 192-byte request.
             (display, dpm.replace("    if (abi3) RtlZeroMemory(&ex->Metrics, sizeof(ex->Metrics));\n",
                                   "    RtlZeroMemory(&ex->Metrics, sizeof(ex->Metrics));\n", 1), cli),
+            # The ABI 4 tail written for every caller: 16 bytes past a 248-byte request.
+            (display, dpm.replace("    if (abi4) {\n        v4->PowerCapW = v4->PowerCapMHz = v4->PowerSteps = v4->PowerReleases = 0;\n    }\n",
+                                  "    v4->PowerCapW = v4->PowerCapMHz = v4->PowerSteps = v4->PowerReleases = 0;\n", 1), cli),
             # ABI 3 admitted without its pairing to the 248-byte size.
             (display, dpm.replace("abi == BC250_DPM_ABI_3 && Size == sizeof(BC250_ESCAPE_DPM_EX)",
                                   "abi == BC250_DPM_ABI_3", 1), cli),
+            # ABI 4 admitted without its pairing to the 264-byte size.
+            (display, dpm.replace("abi == BC250_DPM_ABI_4 && Size == sizeof(BC250_ESCAPE_DPM_V4)",
+                                  "abi == BC250_DPM_ABI_4", 1), cli),
             # The dispatch without the ABI 3 size: every ABI 3 caller refused.
             (display.replace("Escape->PrivateDriverDataSize != BC250_DPM_ABI3_SIZE &&\n", "", 1), dpm, cli),
-            # The CLI never falling back from ABI 3, so a driver before 0.7.215 answers nothing.
-            (display, dpm, cli.replace("g_DpmAbi = g_DpmAbi == BC250_DPM_ABI_3 ? BC250_DPM_ABI : BC250_DPM_ABI_1;",
+            # The dispatch without the ABI 4 size: every ABI 4 caller refused.
+            (display.replace("Escape->PrivateDriverDataSize != BC250_DPM_ABI4_SIZE &&\n", "", 1), dpm, cli),
+            # The CLI never falling back from ABI 4/3.
+            (display, dpm, cli.replace("g_DpmAbi = g_DpmAbi == BC250_DPM_ABI_4 ? BC250_DPM_ABI_3 :\n"
+                                       "                   g_DpmAbi == BC250_DPM_ABI_3 ? BC250_DPM_ABI : BC250_DPM_ABI_1;",
                                        "g_DpmAbi = BC250_DPM_ABI_1;", 1)),
             # The export zeroing the whole structure in a 160-byte caller's buffer.
             (display, dpm, cli.replace("    memset(data, 0, bytes);", "    memset(data, 0, sizeof(*data));", 1)),
             # The export back to one size, which refuses every deployed caller.
-            (display, dpm, cli.replace("if (!data || (bytes != BC250_DPM_ABI1_SIZE && bytes != sizeof(*data) && "
-                                       "bytes != BC250_DPM_ABI3_SIZE))", "if (!data || bytes != sizeof(*data))", 1)),
+            (display, dpm, cli.replace("if (!data || (bytes != BC250_DPM_ABI1_SIZE && bytes != sizeof(*data) &&\n"
+                                       "                  bytes != BC250_DPM_ABI3_SIZE && bytes != BC250_DPM_ABI4_SIZE))",
+                                       "if (!data || bytes != sizeof(*data))", 1)),
             # A third request builder, outside both functions.
             (display, dpm, cli.replace("static void DpmPrint(const BC250_ESCAPE_DPM *d)",
                                        "static void DpmStray(BC250_ESCAPE_DPM *d)\n"
@@ -371,14 +404,22 @@ class DpmTuneFlagsTest(unittest.TestCase):
             # 0.7.213: an ABI 3 field written for every caller, which runs 32 bytes past a 152-byte request.
             (display, dpm.replace("    Data->FloorTicks = Data->Generation = 0;\n",
                                   "    Data->FloorTicks = Data->Generation = 0;\n    Data->ZoneDeltaMc = 0;\n", 1), cli),
+            # ABI 4: an ABI 4 field written for every caller, which runs 16 bytes past a 184-byte request.
+            (display, dpm.replace("    Data->FloorTicks = Data->Generation = 0;\n",
+                                  "    Data->FloorTicks = Data->Generation = 0;\n    Data->PowerCapW = 0;\n", 1), cli),
             # 0.7.213: the ABI 2 size admitted without its pairing to AbiVersion 2.
             (display, dpm.replace("abi == BC250_DPM_TUNE_ABI_2 && Size == BC250_DPM_TUNE_ABI2_SIZE",
                                   "abi == BC250_DPM_TUNE_ABI_2", 1), cli),
+            # ABI 4: the ABI 3 size admitted without its pairing to AbiVersion 3.
+            (display, dpm.replace("abi == BC250_DPM_TUNE_ABI_3 && Size == BC250_DPM_TUNE_ABI3_SIZE",
+                                  "abi == BC250_DPM_TUNE_ABI_3", 1), cli),
             # The dispatch admitting any size.
             (display.replace("Escape->PrivateDriverDataSize != BC250_DPM_TUNE_ABI1_SIZE)",
                              "Escape->PrivateDriverDataSize < BC250_DPM_TUNE_ABI1_SIZE)", 1), dpm, cli),
             # 0.7.213: the dispatch dropping the ABI 2 size, which refuses every tool built before this ABI.
             (display.replace("            Escape->PrivateDriverDataSize != BC250_DPM_TUNE_ABI2_SIZE &&\n", "", 1), dpm, cli),
+            # ABI 4: the dispatch dropping the ABI 3 size.
+            (display.replace("            Escape->PrivateDriverDataSize != BC250_DPM_TUNE_ABI3_SIZE &&\n", "", 1), dpm, cli),
         ]
         for i, (d, k, c) in enumerate(mutations):
             with self.subTest(mutation=i):

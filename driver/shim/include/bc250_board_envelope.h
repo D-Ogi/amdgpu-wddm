@@ -7,14 +7,17 @@
 #define BC250_CLOCK_STEP_MHZ 50u
 #define BC250_CLOCK_LEVELS 31u
 #define BC250_CLOCK_FLOOR_MV 820u
+#define BC250_CLOCK_WIDE_FLOOR_MV 700u   /* opt-in wide GPU undervolt floor (CYAN_SKILLFISH_VDDC_MIN, Issue #48) */
 #define BC250_CLOCK_CEILING_MV 1000u
 #define BC250_CLOCK_HOT_MC 87000     /* no raise of clock or voltage at or above this (since 2026-10-01; was 85000) */
 #define BC250_CURVE_UNDERVOLT_MV 25u    /* how far under the table's line one level may go */
+#define BC250_CURVE_WIDE_UNDERVOLT_MV 300u /* opt-in wide GPU undervolt depth (reaches 700 mV across 1000..2000 MHz) */
 #define BC250_CPU_MIN_MHZ		2800u
 #define BC250_CPU_MAX_MHZ		3500u
 #define BC250_CPU_MAX_MHZ_LAB		4000u
 #define BC250_CPU_LAB_MIN_UV_STEPS	4u	/* about 13 to 17 mV: what the lab bound needs first */
 #define BC250_CPU_UV_MAX_STEPS		16u	/* about 50 to 115 mV; the reference tool's own GUI stops at 40 */
+#define BC250_CPU_WIDE_UV_MAX_STEPS	40u	/* opt-in wide CPU undervolt steps without unlocking >3500 MHz OC */
 #define BC250_CPU_TEMP_MIN_C		85u
 #define BC250_CPU_TEMP_MAX_C		100u	/* the firmware's own cap: the highest value an operator may choose */
 /* The cap a start applies when no CpuTempC is stored, and the value a reset or a revert puts back when nothing else
@@ -196,5 +199,18 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_DPM_CURVE_TRIAL_MAX_MS	180000u	/* the three-minute lab bound */
 #define BC250_DPM_CURVE_KEEP_MIN_MS	100u
 #define BC250_DPM_SESSION_CLEAR_MS	10000u
+/* Opt-in software DPM socket-power ceiling (Issue #48): 0 (default) disables power capping; 60..150 W in 5 W
+ * steps tracks a single 8-pin PCIe + slot power budget (well under the 300 W PSU limit) using the existing
+ * 1 Hz SMU metrics table (smu_metrics.c) without extra mailbox traffic. */
+#define BC250_DPM_POWER_CAP_DEFAULT_W	0u
+#define BC250_DPM_POWER_CAP_MIN_W	60u
+#define BC250_DPM_POWER_CAP_MAX_W	150u
+#define BC250_DPM_POWER_CAP_STEP_W	5u
+#define BC250_DPM_POWER_CAP_HYST_W	5u
+#define BC250_DPM_POWER_CAP_SHARP_W	15u
+#define BC250_DPM_POWER_CAP_STEP_MS	1000u
+#define BC250_DPM_POWER_CAP_SHARP_STEP_MS 1000u
+#define BC250_DPM_POWER_CAP_RELEASE_MS	2000u
+#define BC250_DPM_POWER_STALE_MS	3000u
 
 #endif

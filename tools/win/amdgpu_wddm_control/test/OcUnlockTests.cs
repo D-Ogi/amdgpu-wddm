@@ -28,7 +28,7 @@ static partial class UnitTests
         Strings.Language = "en";
         var raw = File.ReadAllBytes(Environment.GetEnvironmentVariable("AMDGPU_WDDM_BOARD_FIXTURE"));
         var fixture = BoardCapabilities.Parse(raw);
-        Equal(4u, fixture[4], "the provider fixture is ABI 4, which keeps the overclock words of ABI 2/3 and adds the 50 MHz fine grid");
+        Equal(5u, fixture[4], "the provider fixture is ABI 5, which keeps the overclock words and fine grid and adds wide-UV/power-cap bounds");
         Equal(3u, fixture[143], "three tiers");
         // The envelopes as the driver compiles them (driver/shim/include/bc250_board_envelope.h).
         BoardCapabilities.Replace(fixture);

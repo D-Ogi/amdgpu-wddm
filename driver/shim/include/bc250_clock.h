@@ -97,17 +97,23 @@ unsigned int bc250_clock_min_mv(unsigned int mhz);
  * which is what forbade an undervolt; since 0.7.210 a bounded band under it is open. Under
  * the lab floor the table is already at BC250_CLOCK_FLOOR_MV, so the band is empty there. */
 unsigned int bc250_clock_floor_mv(unsigned int mhz);
+/* Same floor with optional opt-in wide undervolt (wide_uv != 0 admits down to BC250_CLOCK_WIDE_FLOOR_MV,
+ * 700 mV, across 500..2000 MHz). wide_uv == 0 is bc250_clock_floor_mv() verbatim. */
+unsigned int bc250_clock_floor_mv_ex(unsigned int mhz, int wide_uv);
 /* Clock on the grid within the table, voltage between bc250_clock_floor_mv() and the ceiling. */
 int bc250_clock_point_allowed(unsigned int mhz, unsigned int mv);
+int bc250_clock_point_allowed_ex(unsigned int mhz, unsigned int mv, int wide_uv);
 /* The same rule under an overclock tier (include/bc250_oc.h). Up to BC250_CLOCK_CEILING_MHZ it is
  * bc250_clock_point_allowed(). Above it, a point of the overclock rows at or under the tier's clock and voltage, at
  * exactly the table's voltage: no curve reaches those rows, so there is no band under them. The tier none admits
  * none of them, and an unknown tier is the tier none. */
 int bc250_clock_point_allowed_tier(unsigned int tier, unsigned int mhz, unsigned int mv);
+int bc250_clock_point_allowed_tier_ex(unsigned int tier, unsigned int mhz, unsigned int mv, int wide_uv);
 /* The table's own line as a curve: the default of every start, and what RESET puts back. */
 void bc250_clock_curve_default(struct bc250_clock_curve *curve);
-/* The voltage a curve asks for at a level of the whole table: the curve from BC250_CURVE_FIRST_LEVEL up, the
- * table's own value below it (where no curve may act) and on the overclock rows above it (where no curve reaches).
+/* The voltage a curve asks for at a level of the whole table: the curve from BC250_CURVE_FIRST_LEVEL up,
+ * min(table_mv, curve->mv[0]) below it (keeping stock 820 mV unchanged while preventing thermal downclocking
+ * under wide undervolt from attempting a voltage raise), and the table's own value on overclock rows above it.
  * A level past the overclock rows reads as the curve's top one. */
 unsigned int bc250_clock_curve_mv(const struct bc250_clock_curve *curve, unsigned int level);
 /* Every rule a candidate must keep (docs/design/tuner.md): each value whole and inside the hard bounds, none
@@ -115,6 +121,13 @@ unsigned int bc250_clock_curve_mv(const struct bc250_clock_curve *curve, unsigne
  * the encoded VID never inverting, and level BC250_CURVE_FIRST_LEVEL exactly at the floor's 820 mV. On a
  * refusal *level (optional) names the level that broke the rule, as a level of the whole table. */
 enum bc250_clock_curve_error bc250_clock_curve_check(const struct bc250_clock_curve *curve, unsigned int *level);
+/* Same curve validation with optional opt-in wide undervolt: when wide_uv != 0, admits 700..1000 mV (with
+ * level BC250_CURVE_FIRST_LEVEL bounded to 700..820 mV so 1000 MHz cannot overvolt) while preserving strict
+ * voltage and VID monotonicity. */
+enum bc250_clock_curve_error bc250_clock_curve_check_ex(const struct bc250_clock_curve *curve, int wide_uv,
+							unsigned int *level);
+/* 1 when a curve is valid under wide undervolt and lies outside the narrow 25 mV / 820 mV floor envelope. */
+int bc250_clock_curve_is_wide(const struct bc250_clock_curve *curve);
 /* 1 when a curve is the table's own line. */
 int bc250_clock_curve_is_default(const struct bc250_clock_curve *curve);
 /* A 16-bit checksum over the 11 values, for the boot guard's pending and confirmed marks. Never 0 for a
@@ -143,4 +156,8 @@ int bc250_clock_prepare(const struct bc250_clock_io *io, unsigned int mhz,
  * as a point under the lab floor, in the same order. bc250_clock_prepare() is this with the tier none. */
 int bc250_clock_prepare_tier(const struct bc250_clock_io *io, unsigned int tier, unsigned int mhz,
                              unsigned int mv, struct bc250_clock_report *report);
+/* Same transaction with optional opt-in wide undervolt (admits 700..1000 mV on 500..2000 MHz via
+ * bc250_clock_point_allowed_tier_ex while keeping AMD's CYAN_SKILLFISH_VDDC_MIN..MAX and hot-gate intact). */
+int bc250_clock_prepare_ex(const struct bc250_clock_io *io, unsigned int tier, unsigned int mhz,
+                           unsigned int mv, int wide_uv, struct bc250_clock_report *report);
 #endif

@@ -23,7 +23,7 @@ namespace AmdgpuWddmControl
         public const uint FlagRunning = 1, FlagGoverning = 2, FlagPending = 4, FlagConfirmed = 8, FlagPaused = 16,
             FlagStable = 32, FlagSession = 64, FlagTemperature = 128, FlagClock = 256, FlagHwBusy = 512;
         // ABI 3 only: the metrics values come from a table at most three seconds old.
-        public const uint FlagPower = 8192;
+        public const uint FlagPower = 8192, FlagPowerCap = 131072;
         public const uint MetricsOff = 0, MetricsWaiting = 1, MetricsOk = 2, MetricsRefused = 3, MetricsNoTable = 4, MetricsBadTable = 5;
         public bool Has(uint flag) { return (Flags & flag) != 0; }
     }
@@ -114,7 +114,7 @@ namespace AmdgpuWddmControl
         public uint Sets, Keeps, Cancels, Reverts;
         public ulong Generation;
         public const uint FlagValid = 1, FlagOnTrial = 2, FlagStored = 4, FlagPending = 8, FlagConfirmed = 16,
-            FlagDefault = 32, FlagGoverning = 64, FlagApplied = 128;
+            FlagDefault = 32, FlagGoverning = 64, FlagApplied = 128, FlagWideUv = 256;
         public bool Has(uint flag) { return (Flags & flag) != 0; }
     }
 
@@ -138,7 +138,7 @@ namespace AmdgpuWddmControl
         public ulong Generation;
         public const uint FlagValid = 1, FlagOnTrial = 2, FlagStored = 4, FlagPending = 8, FlagConfirmed = 16,
             FlagQueue3Proven = 32, FlagTuneOn = 64, FlagSearching = 128, FlagCorePending = 256,
-            FlagCoreConfirmed = 512, FlagBusy = 1024, FlagRevertOwed = 2048, FlagTempValid = 4096;
+            FlagCoreConfirmed = 512, FlagBusy = 1024, FlagRevertOwed = 2048, FlagTempValid = 4096, FlagWideUv = 16384;
         public const uint GivenMax = 1, GivenUv = 2, GivenTemp = 4;
         public bool Has(uint flag) { return (Flags & flag) != 0; }
     }

@@ -313,5 +313,66 @@ int main(void){
   CHECK(!b.begin_count && !b.count && !r.ready);
   c.end=NULL;CHECK(bc250_clock_prepare(&c,1000,820,&r)==BC250_CLOCK_INVALID);CHECK(!b.begin_count);
  }
+ // Issue #48: opt-in wide GPU undervolt (700..1000 mV), monotonic midpoint interpolation, and hot-gate sub-floor.
+ {
+  struct bc250_clock_curve narrow, wide;
+  unsigned int i, err_lvl = 0;
+  // All 10 narrow-floor 50 MHz midpoints still satisfy >= bc250_clock_floor_mv(mid_mhz) with [lo, hi] clamp.
+  for(i=0;i<BC250_CURVE_POINTS;i++)
+   narrow.mv[i]=bc250_clock_floor_mv(BC250_CLOCK_FLOOR_MHZ+i*BC250_CURVE_STEP_MHZ);
+  CHECK(bc250_clock_curve_check(&narrow,&err_lvl)==BC250_CLOCK_CURVE_OK);
+  CHECK(!bc250_clock_curve_is_wide(&narrow));
+  for(i=0;i<BC250_CLOCK_LEVELS;i++) {
+   unsigned int mv=bc250_clock_curve_mv(&narrow,i);
+   CHECK(mv>=bc250_clock_floor_mv(bc250_clock_points[i].mhz) && mv<=BC250_CLOCK_CEILING_MV);
+   if(i<BC250_CURVE_FIRST_LEVEL)CHECK(mv==BC250_CLOCK_FLOOR_MV);
+  }
+  // Wide curve: 740 mV at 1000 MHz up to 900 mV at 2000 MHz.
+  for(i=0;i<BC250_CURVE_POINTS;i++) wide.mv[i]=740u+i*16u;
+  CHECK(bc250_clock_curve_check(&wide,&err_lvl)!=BC250_CLOCK_CURVE_OK);
+  CHECK(bc250_clock_curve_check_ex(&wide,1,&err_lvl)==BC250_CLOCK_CURVE_OK && err_lvl==0);
+  CHECK(bc250_clock_curve_is_wide(&wide));
+  CHECK(bc250_clock_curve_checksum(&wide)!=0u);
+  // Sub-floor 500..950 MHz tracks curve->mv[0] (740 mV) and 50 MHz midpoints stay monotonic in [lo, hi].
+  for(i=0;i<BC250_CURVE_FIRST_LEVEL;i++) CHECK(bc250_clock_curve_mv(&wide,i)==740u);
+  for(i=BC250_CURVE_FIRST_LEVEL;i<BC250_CLOCK_LEVELS;i++) {
+   unsigned int mv=bc250_clock_curve_mv(&wide,i);
+   CHECK(mv>=740u && mv<=900u);
+   if(i>BC250_CURVE_FIRST_LEVEL) CHECK(mv>=bc250_clock_curve_mv(&wide,i-1u));
+  }
+  // Boundary refusals for wide_uv=1: <700 mV, >1000 mV, 1000 MHz > 820 mV, dip in voltage.
+  {
+   struct bc250_clock_curve bad=wide;
+   bad.mv[0]=699u; CHECK(bc250_clock_curve_check_ex(&bad,1,&err_lvl)==BC250_CLOCK_CURVE_RANGE);
+   bad=wide; bad.mv[0]=821u; bad.mv[1]=830u;
+   CHECK(bc250_clock_curve_check_ex(&bad,1,&err_lvl)==BC250_CLOCK_CURVE_FLOOR);
+   bad=wide; bad.mv[5]=bad.mv[4]-1u;
+   CHECK(bc250_clock_curve_check_ex(&bad,1,&err_lvl)==BC250_CLOCK_CURVE_ORDER);
+   bad=wide; bad.mv[10]=1001u;
+   CHECK(bc250_clock_curve_check_ex(&bad,1,&err_lvl)==BC250_CLOCK_CURVE_RANGE);
+   // Flat 700 mV curve: valid under wide_uv=1, non-zero checksum.
+   for(i=0;i<BC250_CURVE_POINTS;i++) bad.mv[i]=700u;
+   CHECK(bc250_clock_curve_check_ex(&bad,1,&err_lvl)==BC250_CLOCK_CURVE_OK);
+   CHECK(bc250_clock_curve_checksum(&bad)!=0u);
+  }
+  // Prepare with wide_uv=1: admits 700..1000 mV and allows thermal downclock at >=87 C without voltage raise.
+  {
+   struct backend b=setup(1000,bc250_clock_vid(740),800,740);
+   struct bc250_clock_report r; struct bc250_clock_io c=io(&b);
+   b.temp=88000;
+   CHECK(bc250_clock_prepare_ex(&c,BC250_OC_TIER_NONE,800,740,0,&r)==BC250_CLOCK_INVALID);
+   CHECK(bc250_clock_prepare_ex(&c,BC250_OC_TIER_NONE,800,740,1,&r)==0);
+   CHECK(r.ready && b.mhz==800 && b.vid==bc250_clock_vid(740) && !r.voltage_staged);
+   // Return to 1000 MHz at same 740 mV while hot is allowed (floor exception, no voltage raise).
+   b.count=0; b.temp_count=0; b.mhz=800; b.vid=bc250_clock_vid(740); b.target_mhz=1000; b.target_vid=bc250_clock_vid(740);
+   CHECK(bc250_clock_prepare_ex(&c,BC250_OC_TIER_NONE,1000,740,1,&r)==0 && r.ready);
+   // Raising voltage from 740 to 820 mV while hot is still refused (BC250_CLOCK_TOO_HOT).
+   b.count=0; b.temp_count=0; b.mhz=1000; b.vid=bc250_clock_vid(740); b.target_mhz=1000; b.target_vid=116;
+   CHECK(bc250_clock_prepare_ex(&c,BC250_OC_TIER_NONE,1000,820,1,&r)==BC250_CLOCK_TOO_HOT && !r.ready);
+   // Below 700 mV is always refused even with wide_uv=1.
+   b.temp=60000; b.count=0;
+   CHECK(bc250_clock_prepare_ex(&c,BC250_OC_TIER_NONE,1000,699,1,&r)==BC250_CLOCK_INVALID);
+  }
+ }
  printf("clock policy: %d checks, %d failures\n",checks,failures);return failures?1:0;
 }

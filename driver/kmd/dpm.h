@@ -65,6 +65,8 @@ typedef struct _BC250_DPM_SNAP {
     ULONG JointWantMHz, JointAppliedMHz, JointBaseMHz, JointReason;
     ULONG JointEngages, JointStepsDown, JointStepsUp, JointReleases, JointSends, JointRefusals;
     BOOLEAN JointReady;
+    // Issue #48: opt-in software socket-power ceiling snapshot (ABI 4).
+    ULONG PowerCapW, PowerCapMHz, PowerSteps, PowerReleases;
 } BC250_DPM_SNAP;
 
 typedef struct _BC250_DPM_STATE {
@@ -117,6 +119,8 @@ typedef struct _BC250_DPM_STATE {
     struct bc250_dpm_curve_state Curve;     // under SnapLock
     ULONG CurveTrialMs;                     // DpmCurveTrialMs of this start, the window a SET gets by default
     BOOLEAN CurvePending, CurveConfirmed;    // the guard's marks of this start's stored curve
+    BOOLEAN WideUv;                         // DpmWideUv 1: opt-in wide GPU undervolt (700..1000 mV) active this start
+    volatile LONG PowerCapActiveW;          // configured software power ceiling in W (interlocked for BoardProviderCaps)
     // The joint power arm (0.7.216.7, C62): enabled in governing starts unless DpmJointGovernor is 0, and the policy's
     // state, the thread's alone like Gov. The cap it decides goes to the CPU surface through Device->Cpu.JointWantMHz.
     BOOLEAN JointOn;
