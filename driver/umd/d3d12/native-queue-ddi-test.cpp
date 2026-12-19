@@ -180,7 +180,7 @@ void test_native_execute_paths(const D3D12DDI_DEVICE_FUNCS_CORE_0088& core,
     {
         auto fp = std::make_unique<Fixture>(true);
         Fixture& f = *fp;
-        native12::QueueEngineSlot slot{};
+        alignas(native12::QueueEngineSlot) native12::QueueEngineSlot slot{};
         D3D12DDI_HDEVICE device{&f.device}; D3D12DDI_HCOMMANDQUEUE q{&slot};
         assert(core.pfnCreateCommandQueue(device, &args, q, f.rt(0)) == S_OK);
         f.mode_defer = true;
@@ -209,7 +209,7 @@ void test_native_execute_paths(const D3D12DDI_DEVICE_FUNCS_CORE_0088& core,
     {
         auto fp = std::make_unique<Fixture>(true);
         Fixture& f = *fp;
-        native12::QueueEngineSlot slot{};
+        alignas(native12::QueueEngineSlot) native12::QueueEngineSlot slot{};
         D3D12DDI_HDEVICE device{&f.device}; D3D12DDI_HCOMMANDQUEUE q{&slot};
         assert(core.pfnCreateCommandQueue(device, &args, q, f.rt(0)) == S_OK);
         f.mode_fail_epending = true;
