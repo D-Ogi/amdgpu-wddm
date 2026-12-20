@@ -810,6 +810,7 @@ typedef struct _BC250_WDDM {
     FAST_MUTEX GfxSubmitMutex;
     BC250_GFX_COMPLETION_QUEUE GfxPending;
     BOOLEAN HwPending;
+    volatile LONG GfxHeadSeq;           // Wave 8C: 0 when GfxPending empty, else head->Seq (written under Lock)
     ULONG HwSeq;                        // gfx.c's sequence number of the submission in flight
     UINT HwFence;
     UINT HwNode;
@@ -841,6 +842,7 @@ typedef struct _BC250_WDDM {
     FAST_MUTEX ComputeSubmitMutex;
     BC250_GFX_COMPLETION_QUEUE ComputePending;
     BOOLEAN ComputeHwPending;
+    volatile LONG ComputeHeadSeq;       // Wave 8C: 0 when ComputePending empty, else head->Seq (written under Lock)
     BOOLEAN ComputeDeferredValid;
     UINT ComputeDeferredFence;
     BOOLEAN ComputeTimerArmed;          // Wave 7A: under Lock, avoids redundant KeSetTimer/KeCancelTimer spinlocks
@@ -2215,11 +2217,13 @@ static void WddmGfxHeadLocked(BC250_WDDM* Wddm)
     Wddm->HwPending = job != NULL;
     if (!job)
     {
+        WriteRelease(&Wddm->GfxHeadSeq, 0);
         Wddm->SubmitTimerArmed = FALSE;
         KeCancelTimer(&Wddm->SubmitTimer);
         Bc250SubmitWatchdogIdle(&Wddm->SubmitWatchdog);     // no head: no window to judge
         return;
     }
+    WriteRelease(&Wddm->GfxHeadSeq, (LONG)job->Seq);
     Wddm->HwSeq = job->Seq;
     Wddm->HwFence = job->Fence;
     Wddm->HwNode = job->Node;
@@ -2256,7 +2260,13 @@ static void WddmGpuFenceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueReport)
     UINT fence = 0, node = 0;
     KIRQL irql;
     BC250_GFX_COMPLETION* job;
+    ULONG headSeq;
     if (wddm == NULL) return;
+    // Wave 8C: skip wddm->Lock when the GFX queue is empty or the head fence has not arrived yet.
+    // GfxHeadSeq is written under Lock in WddmGfxHeadLocked (and cleared in WddmAdapterReset);
+    // valid in-flight sequences are always non-zero (gfx.c).
+    headSeq = (ULONG)ReadAcquire(&wddm->GfxHeadSeq);
+    if (headSeq == 0 || !GfxFenceArrived(Device, headSeq)) return;
     KeAcquireSpinLock(&wddm->Lock, &irql);
     while (!wddm->Recovery[BC250_WDDM_NODE_3D].ResetActive &&
            (job = Bc250GfxQueueHead(&wddm->GfxPending)) != NULL &&
@@ -2757,10 +2767,12 @@ static void WddmComputeHeadLocked(BC250_WDDM* Wddm)
     Wddm->ComputeHwPending = job != NULL;
     if (!job)
     {
+        WriteRelease(&Wddm->ComputeHeadSeq, 0);
         Wddm->ComputeTimerArmed = FALSE;
         KeCancelTimer(&Wddm->ComputeTimer);
         return;
     }
+    WriteRelease(&Wddm->ComputeHeadSeq, (LONG)job->Seq);
     if (job->HeadSince == 0ull) job->HeadSince = KeQueryInterruptTime();
     // Under the lock, for the reason WddmSubmitDpcCheck states for SubmitTimer: Stopping is read under it.
     if (!Wddm->ComputeTimerArmed && !Wddm->Stopping)
@@ -2780,8 +2792,12 @@ static void WddmGpuFenceComputeCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueR
     UINT fence = 0, node = BC250_WDDM_NODE_COMPUTE;
     KIRQL irql;
     BC250_GFX_COMPLETION* job;
+    ULONG headSeq;
 
     if (wddm == NULL || wddm->NodeCount <= BC250_WDDM_NODE_COMPUTE) return;
+    // Wave 8C: skip wddm->Lock when the compute queue is empty or its head fence has not arrived yet.
+    headSeq = (ULONG)ReadAcquire(&wddm->ComputeHeadSeq);
+    if (headSeq == 0 || !GfxComputeFenceArrived(Device, headSeq)) return;
     KeAcquireSpinLock(&wddm->Lock, &irql);
     while (!wddm->Recovery[BC250_WDDM_NODE_COMPUTE].ResetActive &&
            (job = Bc250GfxQueueHead(&wddm->ComputePending)) != NULL &&
@@ -2995,7 +3011,6 @@ static void WddmGpuFencePagingCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueRe
     BC250_WDDM* wddm=(BC250_WDDM*)Device->Wddm;
     unsigned retiredCount=0;
     ULONG iterations=0;
-    BOOLEAN anyCompleted=FALSE;
     PAGING_DRAIN_EXIT exitReason=PagingDrainExitIdle;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     static volatile LONG labRetiredOnce;     // BD-235: the receipt at the first retired paging fence, once per boot
@@ -3088,7 +3103,7 @@ static void WddmGpuFencePagingCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueRe
         }
 #endif
         if (failed) WddmFailSubmission(Device,fence,BC250_WDDM_NODE_COPY);
-        if (completed) anyCompleted=TRUE;
+        if (completed && QueueReport) WddmQueueReport(wddm);
         next=PagingDrainNext(&retiredCount,completed,PAGING_DRAIN_QUOTA);
         if (next==PagingDrainContinue) continue;
         if (next==PagingDrainYield) {
@@ -3097,7 +3112,6 @@ static void WddmGpuFencePagingCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueRe
         } else if (failed) exitReason=PagingDrainExitRefused;
         break;                  // no polling loop while the GPU is executing
     }
-    if (QueueReport && anyCompleted) WddmQueueReport(wddm); // every retirement is reported, coalesced once per drain
     ProgressDrainDone(iterations,retiredCount,(ULONG)exitReason);
     ProgressExit(ProgressSitePagingDrain,(LONG)exitReason);
 }
@@ -3314,7 +3328,7 @@ static void WddmReleasePreemptedPagingLocked(BC250_WDDM* Wddm)
 // is what makes DmaPreempted.LastCompletedFenceId the fence dxgkrnl has just been told about, and it means a
 // packet is never reported as completed after it has been declared preempted.
 static KDEFERRED_ROUTINE WddmReportDpcRoutine;
-static BOOLEAN WddmPublishReports(_Inout_ BC250_DEVICE* device, BOOLEAN NotifyInPass)
+static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN NotifyInPass)
 {
     BC250_WDDM* wddm;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
@@ -3324,7 +3338,9 @@ static BOOLEAN WddmPublishReports(_Inout_ BC250_DEVICE* device, BOOLEAN NotifyIn
     BOOLEAN reported = FALSE;       // C50: did this pass publish anything that now owes a DxgkCbNotifyDpc
     BOOLEAN pairInPass;             // C50: this pass pairs its own reports, so WddmReport need not queue the DPC
 
-    if (device == NULL || (wddm = (BC250_WDDM*)device->Wddm) == NULL) return FALSE;
+    if (device == NULL) return FALSE;
+    wddm = (BC250_WDDM*)device->Wddm;
+    if (wddm == NULL) return FALSE;
     if (WddmStopping(wddm)) return FALSE;
     // The same KDPC may be requeued from another processor while this invocation
     // reports to dxgkrnl. Keep publication and preemption ordered across invocations.
@@ -9137,6 +9153,18 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
         if (Wddm->TraceUmdProbes)
             WddmTraceUmdSubmitProbe(Wddm, Context->RootPhysical, ib.ib_va, ib.ib_bytes);
 
+        // Wave 8C: fast-path first submit attempt avoids WddmHoldBegin (QPC + InterruptTime +
+        // InterlockedCompareExchange) on the uncontended path. On refusal, WddmHoldBegin runs
+        // before the retry loop's condition test, preserving the lost-wakeup ordering of line 2612.
+        if (WddmRingAdmits(Device, Node) &&
+            WddmRingSubmitIbs(Device, Wddm, Context, submitIbs, ib.num_ibs, Submit->SubmissionFenceId, Node, hipId))
+        {
+            if (InterlockedIncrement(&Wddm->UmdSubmitHw) <= 128)
+                GuardLog("wddm: umd submit fence %u ib 0x%llX %lu bytes (%u ibs)", Submit->SubmissionFenceId,
+                         ib.ib_va, ib.ib_bytes, ib.num_ibs);
+            return STATUS_SUCCESS;
+        }
+
         WddmHoldBegin(Device, &hold);
         for (;;)
         {
@@ -9195,6 +9223,7 @@ static NTSTATUS WddmSubmitUmd(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_WDDM*
                           _In_ const BC250_WDDM_OBJECT* Context,
                           _In_ const DXGKARG_SUBMITCOMMANDVIRTUAL* Submit, UINT Node)
 {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     LARGE_INTEGER start = KeQueryPerformanceCounter(NULL);
     NTSTATUS status = WddmSubmitUmdImpl(Device, Wddm, Context, Submit, Node);
     if (Wddm != NULL)
@@ -9203,6 +9232,9 @@ static NTSTATUS WddmSubmitUmd(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_WDDM*
         InterlockedIncrement(&Wddm->UmdProfileCalls);
     }
     return status;
+#else
+    return WddmSubmitUmdImpl(Device, Wddm, Context, Submit, Node);
+#endif
 }
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -9813,10 +9845,12 @@ static BOOLEAN WddmAdapterReset(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM
         HipJournalReset(job->HipJournalId, FALSE);  // an adapter reset replays nothing
         Bc250GfxQueuePop(&Wddm->GfxPending);
     }
+    WriteRelease(&Wddm->GfxHeadSeq, 0);
     while ((job = Bc250GfxQueueHead(&Wddm->ComputePending)) != NULL) {
         HipJournalReset(job->HipJournalId, FALSE);
         Bc250GfxQueuePop(&Wddm->ComputePending);
     }
+    WriteRelease(&Wddm->ComputeHeadSeq, 0);
     // The queued paging jobs: our borrowed links only, as for a preemption (WddmReleasePreemptedPagingLocked). The
     // fence advance below covers them; no completion is reported for them on their own.
     for (pagingJob = Wddm->PagingHead; pagingJob != NULL; pagingJob = pagingJob->Next) pagingReleased++;

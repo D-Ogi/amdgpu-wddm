@@ -40,7 +40,7 @@ typedef struct TEST_ESCAPE {
 #define PASSIVE_LEVEL 0
 #define DISPATCH_LEVEL 2
 
-static LONG checks, failures, logCount;
+static LONG checks, failures, logCount, spinAcquires;
 static __declspec(thread) KIRQL mockIrql;
 static __declspec(thread) ULONG lockDepth;
 static __declspec(thread) PEPROCESS currentProcess;
@@ -50,7 +50,7 @@ static void (*copyInterleave)(void);
 #define CHECK(c) do { InterlockedIncrement(&checks); if (!(c)) { InterlockedIncrement(&failures); printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 static void KeInitializeSpinLock(KSPIN_LOCK* Lock) { InitializeSRWLock(Lock); }
 static void KeAcquireSpinLock(KSPIN_LOCK* Lock, KIRQL* Irql)
-{ *Irql = mockIrql; AcquireSRWLockExclusive(Lock); mockIrql = DISPATCH_LEVEL; ++lockDepth; }
+{ *Irql = mockIrql; AcquireSRWLockExclusive(Lock); mockIrql = DISPATCH_LEVEL; ++lockDepth; InterlockedIncrement(&spinAcquires); }
 static void KeReleaseSpinLock(KSPIN_LOCK* Lock, KIRQL Irql)
 { --lockDepth; mockIrql = Irql; ReleaseSRWLockExclusive(Lock); }
 static KIRQL KeGetCurrentIrql(void) { return mockIrql; }
@@ -365,11 +365,27 @@ static void TestConcurrentPublication(void)
         CHECK(HipPayloadValid(slot->Data, slot->DataBytes));
     }
 }
+static void TestNonHipFastPath(void)
+{
+    BC250_HIP_JOURNAL_OWNER gfxOwner;
+    ULONGLONG id = 99;
+    LONG before;
+    Reset();
+    RtlZeroMemory(&gfxOwner, sizeof(gfxOwner));
+    CHECK(HipJournalOwnerCreate(&gfxOwner, (PVOID)0x100, (PVOID)0x200, (PVOID)0x300) == STATUS_SUCCESS);
+    before = spinAcquires;
+    CHECK(HipJournalBind(&gfxOwner, 0x4000010000ull, 0x4000030000ull, 1, 1, 4096, &id) == STATUS_SUCCESS);
+    CHECK(id == 0 && spinAcquires == before);
+    HipJournalOwnerDestroy(&gfxOwner);
+    before = spinAcquires;
+    CHECK(HipJournalBind(&gfxOwner, 0x4000010000ull, 0x4000030000ull, 2, 2, 4096, &id) == STATUS_INVALID_DEVICE_STATE);
+    CHECK(id == 0 && spinAcquires == before + 1);
+}
 int main(void)
 {
     currentProcess = &processA;
     TestShape(); TestOwnershipAndState(); TestPinsAndWrap(); TestPublicationRace();
-    TestResetReplay(); TestConcurrentPublication();
+    TestResetReplay(); TestConcurrentPublication(); TestNonHipFastPath();
     HipJournalOwnerDestroy(&owner);
     CHECK(processA.References == 0 && processB.References == 0 && mockIrql == PASSIVE_LEVEL && lockDepth == 0);
     printf("HIP journal: %ld checks, %ld failures\n", checks, failures);

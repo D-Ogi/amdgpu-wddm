@@ -174,6 +174,7 @@ int main(int argc,char**argv)
     CHECK(QueryCaps(&d,&q)==STATUS_SUCCESS);
     memcpy(expected,umd_caps_blob,sizeof(expected));fw.smc_version=testSmuVersion;
     memcpy(expected+UMD_CAPS_FIRMWARE_OFFSET,&fw,sizeof(fw));
+    UmdCapsSetFlags(expected,sizeof(expected),UMD_CAPS_F_MULTI_IB_SUBMIT);
     CHECK(!memcmp(out,expected,sizeof(out)) && smuReads==1);
     testSmuVersion=0x00580701u;
     CHECK(QueryCaps(&d,&q)==STATUS_SUCCESS);

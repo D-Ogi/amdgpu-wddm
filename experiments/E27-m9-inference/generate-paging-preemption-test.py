@@ -89,7 +89,7 @@ submit=(extract('static void WddmNoteSubmittedLocked(')+'\n'+extract('static BOO
 # which the preemption and the report pass read for every node except node 1. The harness has two nodes, so node 2
 # is out of its range, but the answer is the actual one.
 ring='#define BC250_WDDM_NODE_COMPUTE 2u\n'+extract('static BOOLEAN WddmRingPendingLocked(')+'\n'
-code=sub(code,'static void legacy(void)',prefix+'\n'+ring+extract('static void WddmPreemptFence(')+'\n'+extract('static void WddmReportDpcPublish(')+'\n'+extract('static void WddmReportDpcRoutine(')+'\n'+submit+suffix+'\nstatic void legacy(void)')
+code=sub(code,'static void legacy(void)',prefix+'\n'+ring+extract('static void WddmPreemptFence(')+'\n'+extract('static BOOLEAN WddmHasPendingReportLocked(')+'\n'+extract('static BOOLEAN WddmPublishReports(')+'\n'+extract('static void WddmReportDpcRoutine(')+'\n'+submit+suffix+'\nstatic void legacy(void)')
 code=sub(code,' legacy();borrowed();retention();built_records();',' legacy();borrowed();retention();built_records();preemption();rejected_fence();')
 if len(sys.argv)>3:
     if sys.argv[3]=='--old-drain':

@@ -117,14 +117,14 @@ typedef struct { long long QuadPart; } LARGE_INTEGER;
 #define BC250_SUBMIT_FENCE_SLOT 0
 #define BC250_COMPUTE_FENCE_SLOT 11
 #define BC250_ADAPTER_RECOVERY_OFF 0u
-typedef struct { void *SubmitAdev; LONG SubmitFailed; ULONG SubmitSeq;
-                 void *ComputeAdev; LONG ComputeFailed; ULONG ComputeSeq; } BC250_GFX;
+typedef struct { void *SubmitAdev; LONG SubmitFailed; volatile LONG SubmitSeq;
+                 void *ComputeAdev; LONG ComputeFailed; volatile LONG ComputeSeq; } BC250_GFX;
 /* BD-120: HealthPendingReset says whether the witness close is the one a recovered ResetEngine owns, and
  * HealthReopens counts the reopen attempts, so the refusal tail can be checked for making none. */
 typedef struct { int GfxClosed; int Calls; void *Gfx; int HealthFault, HealthPendingReset, HealthRefused;
                  unsigned HealthReopens; unsigned Wakes, DrainWakes; } BC250_DEVICE;
 typedef struct {
-    int Stopping, Lock, SubmitTimer, ComputeTimer;
+    int Stopping, Lock, SubmitTimerArmed, SubmitTimer, ComputeTimerArmed, ComputeTimer;
     BC250_HANG_NODE_STATE Recovery[3];
     struct { int SnapshotTaken; } SubmitWatchdog;
     int WatchdogFaulted[3], DeferredValid, CompletionPending[3], ActiveSubmissions[3];
@@ -143,6 +143,7 @@ static void GfxAccessRelease(BC250_DEVICE *d) {
 }
 static ULONG bc250_gfx_fence_read(void *adev, int slot) { (void)adev; (void)slot; return 123; }
 static LONG InterlockedExchange(LONG *p, LONG value) { LONG old = *p; *p = value; return old; }
+static LONG InterlockedCompareExchange(volatile LONG *p, LONG value, LONG expected) { LONG old = *p; if (old == expected) *p = value; return old; }
 static void GuardLog(const char *format, ...) { (void)format; }
 static void StartHealthFault(BC250_DEVICE *d) {
     d->HealthFault = 1; d->HealthPendingReset = 0; d->HealthRefused = 0; d->Calls++;

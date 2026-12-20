@@ -302,6 +302,87 @@ void submit_command_ex_tests(){
  }
  unsigned unresolved=99;assert(f.registry.discard_retired_metadata(unresolved)==S_OK && !unresolved);
 }
+void wave8c_concurrent_aliases(){
+ // Wave 8C: concurrent multi-queue SubmitCommand + PUBLISH_PROGRESS on independent aliases under
+ // Shared lock_ + per-alias atomic busy, plus concurrent E_PENDING collision on the same alias.
+ struct W8SubmitCtx{
+  std::atomic<unsigned> submits{0};
+  std::atomic<bool> block_mode{false};
+  std::atomic<bool> in_cb{false};
+  std::atomic<bool> hold{true};
+ };
+ static W8SubmitCtx* g_w8ctx=nullptr;
+ W8SubmitCtx w8ctx;
+ g_w8ctx=&w8ctx;
+ Fixture cf;
+ cf.device.kernel_callbacks.pfnSubmitCommandCb=[](HANDLE,const D3DDDICB_SUBMITCOMMAND* a)->HRESULT{
+  assert(a->BroadcastContextCount==1);
+  if(g_w8ctx->block_mode.load(std::memory_order_acquire)){
+   g_w8ctx->in_cb.store(true,std::memory_order_release);
+   while(g_w8ctx->hold.load(std::memory_order_acquire))SwitchToThread();
+  }
+  g_w8ctx->submits.fetch_add(1,std::memory_order_relaxed);
+  return S_OK;
+ };
+ // Rebuild HostedQueue BEFORE creating queues so it snapshots the thread-safe callback.
+ cf.bridge=std::make_unique<native12::HostedQueue>(cf.domain,cf.registry,cf.device);
+ D3D12DDIARG_CREATECOMMANDQUEUE_0050 cdesc{};cdesc.QueueFlags=D3D12DDI_COMMAND_QUEUE_FLAG_3D;
+ for(unsigned i=0;i<2;++i){
+  bc250::umd::RuntimeDomain::Scope w8scope(cf.domain);
+  D3D12DDI_HRTCOMMANDQUEUE rt{&cf.runtime[i]};
+  assert(cf.registry.create(cdesc,rt,cf.slots[i])==S_OK);
+ }
+ std::atomic<unsigned> ready{0},go{0},total_ok{0},collision_pending{0};
+ constexpr unsigned kIters=2000u;
+ auto w8worker=[&](unsigned qi){
+  bc250::umd::RuntimeDomain::Scope w8scope(cf.domain);
+  ready.fetch_add(1,std::memory_order_acq_rel);
+  while(!go.load(std::memory_order_acquire)){}
+  UINT64 completed=0;
+  for(unsigned k=1;k<=kIters;++k){
+   D3DKMT_SUBMITCOMMAND sub{};sub.BroadcastContextCount=1;sub.BroadcastContext[0]=cf.tokens[qi];
+   sub.Commands=0x12340000;sub.CommandLength=16;
+   assert(native12::HostedQueue::dispatch(cf.bridge.get(),BC250_HOST_SubmitCommand,&sub)==S_OK);
+   bc250_host_progress prog{cf.tokens[qi],71u+qi,k,&completed};
+   assert(native12::HostedQueue::dispatch(cf.bridge.get(),BC250_HOST_PUBLISH_PROGRESS,&prog)==S_OK);
+   total_ok.fetch_add(1,std::memory_order_relaxed);
+  }
+ };
+ std::thread t0(w8worker,0),t1(w8worker,1);
+ while(ready.load(std::memory_order_acquire)<2){}
+ go.store(1,std::memory_order_release);
+ t0.join();t1.join();
+ assert(total_ok.load()==2u*kIters && w8ctx.submits.load()==2u*kIters);
+ // Also verify same-alias busy collision returns E_PENDING across threads while another thread is inside SubmitCommand.
+ w8ctx.block_mode.store(true,std::memory_order_release);
+ std::thread blocker([&]{
+  bc250::umd::RuntimeDomain::Scope w8scope(cf.domain);
+  D3DKMT_SUBMITCOMMAND sub{};sub.BroadcastContextCount=1;sub.BroadcastContext[0]=cf.tokens[0];
+  sub.Commands=0x12340000;sub.CommandLength=16;
+  assert(native12::HostedQueue::dispatch(cf.bridge.get(),BC250_HOST_SubmitCommand,&sub)==S_OK);
+ });
+ while(!w8ctx.in_cb.load(std::memory_order_acquire))SwitchToThread();
+ {
+  bc250::umd::RuntimeDomain::Scope w8scope(cf.domain);
+  D3DKMT_SUBMITCOMMAND sub{};sub.BroadcastContextCount=1;sub.BroadcastContext[0]=cf.tokens[0];
+  sub.Commands=0x12340000;sub.CommandLength=16;
+  if(native12::HostedQueue::dispatch(cf.bridge.get(),BC250_HOST_SubmitCommand,&sub)==E_PENDING)
+   collision_pending.fetch_add(1);
+  D3DKMT_DESTROYCONTEXT d{};d.hContext=cf.tokens[0];bc250_host_queue_context w{cf.slots[0].cookie,&d};
+  assert(native12::HostedQueue::dispatch(cf.bridge.get(),BC250_HOST_DESTROY_QUEUE_CONTEXT,&w)==E_PENDING);
+ }
+ w8ctx.hold.store(false,std::memory_order_release);
+ blocker.join();
+ w8ctx.block_mode.store(false,std::memory_order_release);
+ assert(collision_pending.load()==1u && w8ctx.submits.load()==2u*kIters+1u);
+ {
+  bc250::umd::RuntimeDomain::Scope w8scope(cf.domain);
+  assert(cf.registry.destroy(cf.slots[0])==S_OK && cf.registry.destroy(cf.slots[1])==S_OK);
+  unsigned u=99;assert(cf.registry.discard_retired_metadata(u)==S_OK && !u);
+  assert(cf.bridge->discard_metadata()==0);
+ }
+ g_w8ctx=nullptr;
+}
 int main(){
  Fixture f;int dummy=0;
  assert(native12::HostedQueue::dispatch(f.bridge.get(),99,&dummy)==E_INVALIDARG);
@@ -355,6 +436,7 @@ int main(){
  assert(f.bridge->discard_metadata()==0 && wrong.discard_metadata()==0);
  compute_queues();
  submit_command_ex_tests();
+ wave8c_concurrent_aliases();
  std::puts("PASS hosted application queues: two real registry owners, full-width KT context transport, alias-only close, reentrant pin safety, failed callback, wrong device/thread, stale token, no fabricated fence completion, address update by token, "
            "compute and copy queues opened at their bind on node 2 or node 0, a DIRECT queue refused on node 2, an engine queue that never binds, "
            "cross-node GPU wait and signal on one fence");

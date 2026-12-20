@@ -34,6 +34,7 @@ if 'static void WddmRingGapEdgeLocked(' in s:
  code+=edge.replace('KeQueryPerformanceCounter(NULL)','KeQueryPerformanceCounter(&Wddm->RingGapFrequency)')+'\n'
 # KMD172: the quota requeue is called by the drain and armed on the actual timer.
 code+=extract('static void WddmRequeuePagingDrain(')+'\n'
+code+=extract('static void WddmGpuFencePagingCore(')+'\n'
 code+=extract('void WddmGpuFencePaging(')+'\n'
 # Exact stop-drain block; mocks do not claim hardware retirement.
 a=s.index('    while (wddm->PagingHead) {',s.index('void WddmStop('))

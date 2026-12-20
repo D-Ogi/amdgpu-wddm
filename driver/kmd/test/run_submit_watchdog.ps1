@@ -56,7 +56,7 @@ if($RearmOutsideLock){
     # Move the re-arm's KeSetTimer out of the critical section, by swapping it with the release that follows it.
     $set='KeSetTimer(&wddm->SubmitTimer, due, &wddm->SubmitDpc);'
     $rel='KeReleaseSpinLock(&wddm->Lock, irql);'
-    $iSet=$dpc.IndexOf($set);$iRel=$dpc.IndexOf($rel,$iSet)
+    $iSet=$dpc.LastIndexOf($set);$iRel=$dpc.IndexOf($rel,$iSet)
     if($iSet -lt 0 -or $iRel -lt 0){throw 'negative control: the re-arm or the lock release moved'}
     $moved=$dpc.Remove($iSet,$set.Length).Insert($iSet,$rel)
     $iRel=$moved.IndexOf($rel,$iSet+$rel.Length)

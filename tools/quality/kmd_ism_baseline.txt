@@ -57,9 +57,7 @@ cluster CONNECTOR_LINK.Phase _vcs_dpi_display_pipe_dest_params_st.drr_display
 cluster CONNECTOR_LINK.Phase _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
 cluster CONNECTOR_LINK.Phase dc_crtc_timing.display_color_depth
 cluster CONNECTOR_LINK.Phase dc_crtc_timing.pixel_encoding
-cluster CONNECTOR_LINK.RecoveryModeActive LINK_MODE.Valid
 cluster CONNECTOR_LINK.RecoveryModeActive _BC250_DEVICE.ModeActive
-cluster CONNECTOR_LINK.RecoveryVisible LINK_MODE.Valid
 cluster CONNECTOR_LINK.RecoveryVisible _BC250_DEVICE.ModeActive
 cluster CONNECTOR_LINK.Suspended LINK_MODE.Valid
 cluster CONNECTOR_LINK.Suspended _BC250_DEVICE.ModeActive
@@ -122,6 +120,7 @@ cluster _BC250_DPM_SNAP.ComputeOn _BC250_DPM_SNAP.ComputeSet
 cluster _BC250_DPM_STATE.CurveConfirmed _BC250_DPM_STATE.CurvePending
 cluster _BC250_FAN_OWNER.PendingRenew _BC250_FAN_OWNER.PendingSet
 cluster _BC250_GART.Enabled _BC250_GART.PowerSuspended
+cluster _BC250_GFX.Failed _BC250_GFX.FencePage
 cluster _BC250_GFX.Failed _BC250_GFX.PagingReady
 cluster _BC250_GFX.Failed _BC250_GFX.PowerHaltFailed
 cluster _BC250_GFX.Failed _BC250_GFX.PowerLostWork
@@ -146,9 +145,11 @@ cluster _BC250_PSP.PowerSuspended _BC250_PSP.TmrUp
 cluster _BC250_PSP.RingUp _BC250_PSP.TmrUp
 cluster _BC250_SMU_METRICS.LoggedEnd bc250_smu_metrics_reader.state
 cluster _BC250_WDDM.ComputeDeferredValid _BC250_WDDM.DeferredValid
+cluster _BC250_WDDM.ComputeHwPending _BC250_WDDM.ComputeTimerArmed
 cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.PrimaryNeedsRestore
 cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.RetireOwed
 cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.WriterDeposit
+cluster _BC250_WDDM.HwPending _BC250_WDDM.SubmitTimerArmed
 cluster _BC250_WDDM.PagingDiagnosticTaken _BC250_WDDM.PagingHwPending
 cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterActive
 cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterDeposit

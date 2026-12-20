@@ -26,6 +26,8 @@
 #define STATUS_DEVICE_BUSY (-1)
 #define NT_SUCCESS(x) ((x)>=0)
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
+#define ReadAcquire(p) (*(const volatile LONG*)(p))
+#define WriteRelease(p,v) (*(volatile LONG*)(p) = (LONG)(v))
 typedef int BOOLEAN, NTSTATUS, KIRQL, KDPC, FAST_MUTEX;
 typedef unsigned int UINT, ULONG;
 typedef unsigned long long ULONG_PTR;       /* x64; the submit path takes a context pointer as a value */
@@ -41,6 +43,7 @@ typedef struct {
     BC250_GFX_COMPLETION_QUEUE GfxPending;
     int Lock, Stopping, SubmitTimerArmed, SubmitTimer, SubmitDpc;
     int HwPending, DeferredValid, WatchdogFaulted[3];
+    volatile LONG GfxHeadSeq;
     UINT HwSeq,HwFence,HwNode,DeferredFence;
     ULONGLONG HwEpoch;
     struct { ULONGLONG Epoch; } FenceLedger[2];
@@ -60,6 +63,7 @@ typedef struct {
     FAST_MUTEX ComputeSubmitMutex;
     BC250_GFX_COMPLETION_QUEUE ComputePending;
     int ComputeHwPending, ComputeDeferredValid, ComputeTimerArmed, ComputeTimer, ComputeDpc;
+    volatile LONG ComputeHeadSeq;
     UINT ComputeDeferredFence;
     volatile LONG ComputeHwSubmitted, ComputeHwCompleted, ComputeHwRefused, ComputePolls;
     volatile LONG SubmitActivityChanges, SubmitPrimes, SubmitGapResets;
@@ -83,7 +87,7 @@ static ULONGLONG mock_now;
 static unsigned int completed,mock_seq,reported,ledger,reports,failures,bad,checks,dispatches;
 /* Node 2's model: its own sequence and completion, so a gfx completion never retires a compute job. */
 static unsigned int ccompleted,cmock_seq,cdispatches,reported_node;
-static unsigned int timer_sets, ctimer_sets;
+static unsigned int timer_sets, ctimer_sets, spin_acquires;
 static int crefuse, ctimer;
 static int* compute_timer;
 static int refuse, timer,mutex, armed=1, root_wait;
@@ -94,7 +98,7 @@ static KIRQL irql_now;
 static BC250_DEVICE* the_device;
 static LONGLONG due_time;
 #define CHECK(x) do { ++checks; if (!(x)) { ++bad; printf("FAIL line %u: %s\n",__LINE__,#x); } } while(0)
-static void KeAcquireSpinLock(int* l,KIRQL* i) { (void)l; *i=0; }
+static void KeAcquireSpinLock(int* l,KIRQL* i) { (void)l; *i=0; ++spin_acquires; }
 static void KeReleaseSpinLock(int* l,KIRQL i) { (void)l; (void)i; }
 static void ExAcquireFastMutex(FAST_MUTEX* m) { (void)m; CHECK(!mutex); mutex=1; }
 static void ExReleaseFastMutex(FAST_MUTEX* m) { (void)m; CHECK(mutex); mutex=0; }
@@ -508,6 +512,18 @@ int main(void)
       CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==2u);
       ccompleted=cmock_seq; WddmGpuFenceCompute(&d);
       CHECK(w.ComputePending.Count==0 && !ctimer && !w.ComputeTimerArmed && ctimer_sets==2u);
+      /* Wave 8C: lockless head-fence peek skips wddm->Lock when queue is empty or head has not arrived. */
+      CHECK(w.GfxHeadSeq==4 && w.ComputeHeadSeq==0);
+      spin_acquires=0;
+      WddmGpuFenceCompute(&d);
+      CHECK(spin_acquires==0u);
+      WddmGpuFence(&d);
+      CHECK(spin_acquires==0u && w.GfxPending.Count==1);
+      completed=4; WddmGpuFence(&d);
+      CHECK(spin_acquires==1u && w.GfxPending.Count==0 && w.GfxHeadSeq==0);
+      spin_acquires=0;
+      WddmGpuFence(&d);
+      CHECK(spin_acquires==0u);
     }
     printf("GFX WDDM actual submit/completion/watchdog: %u checks, %u failures\n",checks,bad);
     return bad ? 1:0;

@@ -73,8 +73,8 @@ NTSTATUS HipJournalOwnerCreate(BC250_HIP_JOURNAL_OWNER* Owner, PVOID Adapter, PV
     Owner->Context = Context;
     Owner->RuntimeDevice = RuntimeDevice;
     Owner->Cookie = ++g_HipDispatchJournal.NextContext;
-    Owner->Enabled = FALSE;
-    Owner->Registered = TRUE;
+    WriteRelease8((volatile CHAR*)&Owner->Enabled, FALSE);
+    WriteRelease8((volatile CHAR*)&Owner->Registered, TRUE);
     InsertTailList(&g_HipOwners, &Owner->Link);
     KeReleaseSpinLock(&g_HipJournalLock, irql);
     return STATUS_SUCCESS;
@@ -89,7 +89,7 @@ void HipJournalOwnerDestroy(BC250_HIP_JOURNAL_OWNER* Owner)
     KeAcquireSpinLock(&g_HipJournalLock, &irql);
     if (Owner->Registered) {
         RemoveEntryList(&Owner->Link);
-        Owner->Registered = FALSE;
+        WriteRelease8((volatile CHAR*)&Owner->Registered, FALSE);
         process = Owner->Process;
         Owner->Process = NULL;
         for (i = 0; i < BC250_HIP_JOURNAL_SLOTS; ++i) {
@@ -232,7 +232,7 @@ NTSTATUS HipJournalEscape(PVOID Adapter, const DXGKARG_ESCAPE* Escape)
     owner = HipFindOwner(Adapter, Escape->hContext, Escape->hDevice, process);
     if (!owner || owner->Cookie != slot->ContextCookie || slot->CancelRequested) status = STATUS_PROCESS_IS_TERMINATING;
     if (NT_SUCCESS(status)) {
-        owner->Enabled = TRUE;
+        WriteRelease8((volatile CHAR*)&owner->Enabled, TRUE);
         slot->State = BC250_HIP_SLOT_UPLOADED;
         ++g_HipDispatchJournal.Uploads;
         id = slot->Id;
@@ -262,6 +262,12 @@ NTSTATUS HipJournalBind(const BC250_HIP_JOURNAL_OWNER* Owner, ULONGLONG IbVa, UL
     NTSTATUS status = STATUS_SUCCESS;
     *Id = 0;
     if (InterlockedCompareExchange(&g_HipInitialized, 2, 2) != 2) return STATUS_SUCCESS;
+    /* Wave 8C: non-HIP graphics contexts (Registered && !Enabled) bypass g_HipJournalLock completely.
+     * Destroyed contexts (Registered == FALSE, Cookie != 0) and HIP contexts (Enabled == TRUE) fall
+     * through to the locked path with unchanged validation and ordering. */
+    if (ReadAcquire8((const volatile CHAR*)&Owner->Registered) &&
+        !ReadAcquire8((const volatile CHAR*)&Owner->Enabled))
+        return STATUS_SUCCESS;
     KeAcquireSpinLock(&g_HipJournalLock, &irql);
     if (!Owner->Registered) {
         if (Owner->Cookie) status = STATUS_INVALID_DEVICE_STATE;

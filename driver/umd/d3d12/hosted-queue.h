@@ -3,6 +3,7 @@
 #include "queue-engine.h"
 #include "../dxvk/runtime-domain.h"
 #include <bc250_host_bootstrap.h>
+#include <atomic>
 
 namespace native12 {
 // Application-queue adapter for HostedDispatchHooks::queue. Internal null-cookie
@@ -11,12 +12,16 @@ class HostedQueue final {
     struct Alias {
         void* cookie{};
         uint32_t token{};
-        bool busy{};
+        std::atomic<bool> busy{false};
         HANDLE context{};
         D3D12DDI_HRTCOMMANDQUEUE runtime_queue{};
         uint32_t progress_sync{};
         UINT64 progress_value{};
         UINT64 synced_paging_fence{};
+        void reset() noexcept {
+            cookie=nullptr;token=0;busy.store(false,std::memory_order_relaxed);
+            context=nullptr;runtime_queue={};progress_sync=0;progress_value=0;synced_paging_fence=0;
+        }
     };
     using OrderSubmission = HRESULT(*)(void*,HANDLE,UINT64*) noexcept;
     struct Call;

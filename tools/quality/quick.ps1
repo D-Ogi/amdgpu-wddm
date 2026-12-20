@@ -1122,6 +1122,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='gfx-pipeline-equal-fence';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-EqualityFence')}
   @{n='gfx-pipeline-no-boundary-pad';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-WithoutBoundaryPad')}
   @{n='gfx-pipeline-no-pad-capacity';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-WithoutPadCapacity')}
+  @{n='dpc-report-coalesce';s='driver\kmd\test\run_dpc_report_coalesce.ps1';a=@('-Root',$Workspace)}
+  @{n='vm-flush-elide';s='driver\kmd\test\run_vm_flush_elide.ps1';a=@()}
   # -Root as well: this runner puts the compiler's TEMP under it, and a worktree's parent has no scratch\tmp.
   @{n='firmware-metadata-no-runtime';s='driver\kmd\test\run_firmware_metadata.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-Firmware',$firmware,'-OmitRuntimeFirmware');Fails=$true}
   @{n='firmware-io';s='driver\kmd\test\run_firmware_io.ps1';a=@('-Kits',$Kits)}

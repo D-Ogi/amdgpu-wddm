@@ -125,8 +125,8 @@ struct HostedDispatch::Sync {
     uint64_t id{};                              // identity inside the device: a KMT handle may be reissued
     D3DDDI_SYNCHRONIZATIONOBJECT_TYPE type{};
     const volatile UINT64* cpu{};
-    UINT64 published{};                         // the largest progress value published on it (any context)
-    unsigned borrowed{};                        // progress publications in flight that name it
+    std::atomic<UINT64> published{0};           // the largest progress value published on it (any context)
+    std::atomic<unsigned> borrowed{0};          // progress publications in flight that name it
     bool hash_indexed{};
     bool busy{};
 };
@@ -536,7 +536,8 @@ void HostedDispatch::progress_snapshot(ProgressSnapshot* out) noexcept {
     *out={};
     AcquireSRWLockShared(&lock_);
     for(auto sync=syncs_;sync;sync=sync->next){
-        if(sync->type!=D3DDDI_MONITORED_FENCE || !sync->published || !sync->id)continue;
+        const UINT64 published=sync->published.load(std::memory_order_acquire);
+        if(sync->type!=D3DDDI_MONITORED_FENCE || !published || !sync->id)continue;
         if(!sync->busy && sync->cpu){
             const UINT64 value=*sync->cpu;MemoryBarrier();
             // A fence that caught up needs no mark. A fence reading UINT64_MAX keeps one (BD-201 R4): this
@@ -545,10 +546,10 @@ void HostedDispatch::progress_snapshot(ProgressSnapshot* out) noexcept {
             // is a MonitoredValue with no waiters, native-gpu-fence-objects.md:46, another field), and a
             // device on its way to removal has not promised that the GPU stopped reading. The reading
             // removes the device through CHECK_STATUS; it never stands for retirement.
-            if(value!=UINT64_MAX && value>=sync->published)continue;
+            if(value!=UINT64_MAX && value>=published)continue;
         }
         if(out->count==kMaxProgressMarks){out->complete=false;break;}
-        out->marks[out->count++]={sync->id,sync->published};
+        out->marks[out->count++]={sync->id,published};
     }
     ReleaseSRWLockShared(&lock_);
 }
@@ -704,6 +705,9 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
     }
     if(op==BC250_HOST_WaitForSynchronizationObjectFromGpu){
         auto& a=*static_cast<D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU*>(argument);
+        // Internal context tokens always have bit 31 set; application queue tokens (HostedQueue) have bit 31 clear.
+        // Delegate application queues directly without acquiring HostedDispatch::lock_.
+        if(!(a.hContext&0x80000000u))return delegate();
         Held held(lock_);
         auto ctx=context(a.hContext);
         if(!ctx){held.release();return delegate();}
@@ -724,6 +728,8 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         if(!a.BroadcastContextCount || a.BroadcastContextCount>D3DDDI_MAX_BROADCAST_CONTEXT ||
            (a.Flags.Value&~rewind.Value) || !a.ObjectCount || !a.ObjectHandleArray || !a.MonitoredFenceValueArray)
             return E_INVALIDARG;
+        if(!a.BroadcastContextArray)return E_INVALIDARG;
+        if(!(a.BroadcastContextArray[0]&0x80000000u))return delegate();
         HANDLE handles[D3DDDI_MAX_BROADCAST_CONTEXT]{};Context* named[D3DDDI_MAX_BROADCAST_CONTEXT]{};
         Held held(lock_);
         for(UINT i=0;i<a.BroadcastContextCount;++i){
@@ -744,6 +750,7 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         auto& a=*static_cast<D3DKMT_SUBMITCOMMAND*>(argument);
         if(!a.BroadcastContextCount || a.BroadcastContextCount>D3DDDI_MAX_BROADCAST_CONTEXT || a.NumPrimaries>D3DDDI_MAX_WRITTEN_PRIMARIES ||
            a.Flags.NullRendering || a.Flags.PresentRedirected || a.Flags.NoKmdAccess || a.Flags.Reserved || a.PresentHistoryToken || a.NumHistoryBuffers)return E_NOTIMPL;
+        if(!(a.BroadcastContext[0]&0x80000000u))return delegate();
         D3DDDICB_SUBMITCOMMAND b{};b.Commands=a.Commands;b.CommandLength=a.CommandLength;
         b.pPrivateDriverData=a.pPrivateDriverData;b.PrivateDriverDataSize=a.PrivateDriverDataSize;b.BroadcastContextCount=a.BroadcastContextCount;
         Context* named[D3DDDI_MAX_BROADCAST_CONTEXT]{};
@@ -821,6 +828,31 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     // Queue hooks must not retain the borrowed CPU mapping after this call.
     if(op==BC250_HOST_PUBLISH_PROGRESS){
         const auto& a=*static_cast<const bc250_host_progress*>(argument);
+        auto publish_max=[](std::atomic<UINT64>& dst,UINT64 val) noexcept {
+            UINT64 cur=dst.load(std::memory_order_relaxed);
+            while(val>cur && !dst.compare_exchange_weak(
+                cur,val,std::memory_order_acq_rel,std::memory_order_relaxed)){}
+        };
+        if(!(a.context&0x80000000u)){
+            // Application queue hot path: shared lock_ + atomic Sync::borrowed/published removes both
+            // exclusive device-wide SRWLock acquisitions on every submit.
+            AcquireSRWLockShared(&lock_);
+            Sync* sync=find_sync(a.sync);
+            if(!sync || sync->busy || sync->type!=D3DDDI_MONITORED_FENCE || !sync->cpu ||
+               sync->cpu!=a.cpu_address || !a.value || a.value==UINT64_MAX){
+                ReleaseSRWLockShared(&lock_);
+                return E_INVALIDARG;
+            }
+            sync->borrowed.fetch_add(1u,std::memory_order_acq_rel);
+            ReleaseSRWLockShared(&lock_);
+            const HRESULT hr=hooks_.queue?hooks_.queue(hooks_.userdata,op,argument):E_NOTIMPL;
+            // Device-wide progress (device-progress.h): sync stays live while borrowed > 0. Update
+            // published before decrementing borrowed so DestroySynchronizationObject observes borrowed == 0
+            // strictly after our final touch of sync.
+            if(hr==S_OK)publish_max(sync->published,a.value);
+            sync->borrowed.fetch_sub(1u,std::memory_order_release);
+            return hr;
+        }
         Sync* sync=nullptr;
         {
             Held held(lock_);
@@ -832,17 +864,14 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
                    (ctx->progress.sync && (ctx->progress.sync!=a.sync || ctx->progress.value>=a.value)))
                     return E_INVALIDARG;
                 ctx->progress=a;
-                if(a.value>sync->published)sync->published=a.value;
+                publish_max(sync->published,a.value);
                 return S_OK;
             }
-            ++sync->borrowed;
+            sync->borrowed.fetch_add(1u,std::memory_order_acq_rel);
         }
         const HRESULT hr=hooks_.queue?hooks_.queue(hooks_.userdata,op,argument):E_NOTIMPL;
-        Held held(lock_);--sync->borrowed;
-        // Device-wide progress (device-progress.h): the publication was accepted, so everything this
-        // context submitted up to this value is on the GPU. Values of one fence only grow (the publication
-        // is refused otherwise), and the maximum is taken in case several contexts ever share a fence.
-        if(hr==S_OK && a.value>sync->published)sync->published=a.value;
+        if(hr==S_OK)publish_max(sync->published,a.value);
+        sync->borrowed.fetch_sub(1u,std::memory_order_release);
         return hr;
     }
 #define KT_CALL(name,args) (kernel_.pfn##name##Cb?kernel_.pfn##name##Cb(runtime_.handle,args):E_NOTIMPL)
@@ -1223,7 +1252,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT b{};
         b.hSyncObject=static_cast<D3DKMT_DESTROYSYNCHRONIZATIONOBJECT*>(argument)->hSyncObject;
         Held held(lock_);
-        auto sync=find_sync(b.hSyncObject);if(!sync || sync->busy || sync->borrowed)return E_INVALIDARG;
+        auto sync=find_sync(b.hSyncObject);if(!sync || sync->busy || sync->borrowed.load(std::memory_order_acquire))return E_INVALIDARG;
         sync->busy=true;held.release();
         HRESULT hr=KT_CALL(DestroySynchronizationObject,&b);
         held.acquire();sync->busy=false;

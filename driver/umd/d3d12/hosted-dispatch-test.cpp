@@ -1209,6 +1209,93 @@ int main(){
   assert(bc250_host_check_status_fast(&w4host)==static_cast<int32_t>(0xc00002b6u));
   assert(w4.discard_metadata()==0);
  }
+ // Wave 8C: concurrent application-queue (bit 31 clear) PUBLISH_PROGRESS under Shared lock_ + atomic
+ // Sync::borrowed/published, DestroySynchronizationObject refusal while borrowed, and bit-31-clear
+ // lockless delegation for Wait/Signal/SubmitCommand.
+ {
+  struct W8State {
+   std::atomic<unsigned> delegated_waits{0},delegated_signals{0},delegated_submits{0},delegated_progress{0};
+   std::atomic<bool> block_progress{false},in_progress{false};
+  } st;
+  UINT64 fence_cpu=0;
+  D3DDDI_DEVICECALLBACKS w8kt{};
+  w8kt.pfnCreateSynchronizationObject2Cb=[](HANDLE h,D3DDDICB_CREATESYNCHRONIZATIONOBJECT2* a)->HRESULT{
+   a->hSyncObject=0x881u;a->Info.MonitoredFence.FenceValueCPUVirtualAddress=h;return S_OK;
+  };
+  w8kt.pfnDestroySynchronizationObjectCb=[](HANDLE,const D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT*)->HRESULT{return S_OK;};
+  native12::HostedDispatchHooks hooks{};
+  hooks.userdata=&st;
+  hooks.queue=[](void* u,uint32_t op,void*) noexcept -> HRESULT {
+   auto* s=static_cast<W8State*>(u);
+   if(op==BC250_HOST_WaitForSynchronizationObjectFromGpu){s->delegated_waits.fetch_add(1,std::memory_order_relaxed);return S_OK;}
+   if(op==BC250_HOST_SignalSynchronizationObjectFromGpu2){s->delegated_signals.fetch_add(1,std::memory_order_relaxed);return S_OK;}
+   if(op==BC250_HOST_SubmitCommand){s->delegated_submits.fetch_add(1,std::memory_order_relaxed);return S_OK;}
+   if(op==BC250_HOST_PUBLISH_PROGRESS){
+    if(s->block_progress.load(std::memory_order_acquire)){
+     s->in_progress.store(true,std::memory_order_release);
+     while(s->block_progress.load(std::memory_order_acquire))SwitchToThread();
+    }
+    s->delegated_progress.fetch_add(1,std::memory_order_relaxed);
+    return S_OK;
+   }
+   return E_NOTIMPL;
+  };
+  D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 user{};
+  D3D12DDI_HRTDEVICE rt{&fence_cpu};
+  bc250::umd::RuntimeDomain dom;
+  native12::HostedDispatch hd(dom,rt,user,w8kt,hooks);
+  auto w8host=hd.descriptor(0x1234ull,&hd);
+  auto w8call=[&](uint32_t op,void* a){return w8host.dispatch(w8host.userdata,op,a);};
+  {
+   bc250::umd::RuntimeDomain::Scope w8scope(dom);
+   D3DKMT_CREATESYNCHRONIZATIONOBJECT2 cs{};cs.Info.Type=D3DDDI_MONITORED_FENCE;
+   assert(w8call(BC250_HOST_CreateSynchronizationObject2,&cs)==0 && cs.hSyncObject==0x881u);
+   // Fast-path bit-31-clear delegation for Wait, Signal, SubmitCommand.
+   D3DKMT_HANDLE sh=0x881u;UINT64 fv=1;
+   D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU wt{};wt.hContext=1u;wt.ObjectCount=1;wt.ObjectHandleArray=&sh;wt.MonitoredFenceValueArray=&fv;
+   assert(w8call(BC250_HOST_WaitForSynchronizationObjectFromGpu,&wt)==0);
+   D3DKMT_HANDLE bc=1u;
+   D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 sg{};sg.BroadcastContextCount=1;sg.BroadcastContextArray=&bc;sg.ObjectCount=1;sg.ObjectHandleArray=&sh;sg.MonitoredFenceValueArray=&fv;
+   assert(w8call(BC250_HOST_SignalSynchronizationObjectFromGpu2,&sg)==0);
+   D3DKMT_SUBMITCOMMAND sb{};sb.BroadcastContextCount=1;sb.BroadcastContext[0]=1u;
+   assert(w8call(BC250_HOST_SubmitCommand,&sb)==0);
+   assert(st.delegated_waits.load()==1u && st.delegated_signals.load()==1u && st.delegated_submits.load()==1u);
+   // Concurrent PUBLISH_PROGRESS from 4 threads + progress_snapshot reader.
+   constexpr unsigned kPerThread=1000u;
+   std::atomic<unsigned> ready{0},go{0};
+   auto pwork=[&](unsigned tid){
+    bc250::umd::RuntimeDomain::Scope ts(dom);
+    ready.fetch_add(1,std::memory_order_acq_rel);
+    while(!go.load(std::memory_order_acquire)){}
+    for(unsigned k=1;k<=kPerThread;++k){
+     bc250_host_progress p{tid+1u,0x881u,static_cast<UINT64>(tid)*kPerThread+k,&fence_cpu};
+     assert(w8call(BC250_HOST_PUBLISH_PROGRESS,&p)==0);
+    }
+   };
+   std::thread pt[4]={std::thread(pwork,0),std::thread(pwork,1),std::thread(pwork,2),std::thread(pwork,3)};
+   while(ready.load(std::memory_order_acquire)<4){}
+   go.store(1,std::memory_order_release);
+   for(unsigned r=0;r<100;++r){native12::ProgressSnapshot snap{};hd.progress_snapshot(&snap);}
+   for(auto& t:pt)t.join();
+   assert(st.delegated_progress.load()==4u*kPerThread);
+   native12::ProgressSnapshot snap{};hd.progress_snapshot(&snap);
+   assert(snap.complete && snap.count==1u && snap.marks[0].value==4u*kPerThread);
+   // Verify DestroySynchronizationObject refuses while an app-queue PUBLISH_PROGRESS holds borrowed.
+   st.block_progress.store(true,std::memory_order_release);
+   std::thread holder([&]{
+    bc250::umd::RuntimeDomain::Scope ts(dom);
+    bc250_host_progress p{1u,0x881u,4u*kPerThread+1u,&fence_cpu};
+    assert(w8call(BC250_HOST_PUBLISH_PROGRESS,&p)==0);
+   });
+   while(!st.in_progress.load(std::memory_order_acquire))SwitchToThread();
+   D3DKMT_DESTROYSYNCHRONIZATIONOBJECT ds{};ds.hSyncObject=0x881u;
+   assert(w8call(BC250_HOST_DestroySynchronizationObject,&ds)<0);
+   st.block_progress.store(false,std::memory_order_release);
+   holder.join();
+   assert(w8call(BC250_HOST_DestroySynchronizationObject,&ds)==0);
+   assert(hd.discard_metadata()==0);
+  }
+ }
  std::puts("PASS hosted dispatch: BD-179 adapter check, native allocation/paging/VA/lock, pending residency, internal full-width context token, "
            "cleanup retries, destroy of a mapped allocation with its retry and the lost range of a refused one, scope, "
            "loss, a fence at UINT64_MAX that proves no retirement, address reuse inside a free and inside a destroy, "
