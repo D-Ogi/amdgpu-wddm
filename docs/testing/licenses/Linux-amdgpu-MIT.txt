@@ -1,5 +1,6 @@
 Linux kernel amdgpu sources and register headers compiled into bc250kmd.sys (driver/amdgpu-import and
-third_party/linux-amdgpu of amdgpu-wddm; Linux tag v6.18, commit 7d0a66e4bb9081d75c82ec4957c50034cb0ea449).
+third_party/linux-amdgpu of amdgpu-wddm; Linux tag v7.3, commit c03c1a14507dfaf8b856c2608f9ac216021fc222,
+and DC reference extracts from Linux tag v6.18, commit 7d0a66e4bb9081d75c82ec4957c50034cb0ea449).
 Each file carries this notice with its own copyright years:
 
 SPDX-License-Identifier: MIT

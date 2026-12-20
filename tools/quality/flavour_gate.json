@@ -3449,20 +3449,6 @@
    }
   },
   {
-   "name": "RADV_BC250_NGGC_WIDE",
-   "where": "mesa-wddm src/amd/vulkan/radv_device.c (hosted ICD)",
-   "does": "BC-250 Mesh, task, queue or diagnostic switch: the release flavour has no lookup and takes the code default",
-   "lab": {
-    "every": [
-     "d3d11/amdgpu_wddm_radv.dll",
-     "d3d12/amdgpu_wddm_radv.dll",
-     "wow64/d3d11/amdgpu_wddm_radv.dll",
-     "wow64/d3d12/amdgpu_wddm_radv.dll"
-    ],
-    "note": "desktop/amdgpu_wddm_radv.dll, vulkan/vulkan_radeon.dll, wow64/vulkan/vulkan_radeon.dll do not hold RADV_BC250_NGGC_WIDE in either flavour: their build lines have no lookup of it. That is by build line, not by flavour"
-   }
-  },
-  {
    "name": "RADV_BC250_NO_BARYCENTRICS",
    "where": "mesa-wddm src/amd/vulkan/radv_physical_device.c (hosted ICD)",
    "does": "BC-250 Mesh, task, queue or diagnostic switch: the release flavour has no lookup and takes the code default",

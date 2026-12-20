@@ -110,6 +110,10 @@
     { "marker": "BD-577", "on": "hosted", "missing": "system", "kind": "open",
       "reason": "Per-IB compute DGC chaining and gather chain-boundary splitting (radv_winsys_cs.h, radv_wddm2_winsys.c, radv_wddm2_cs.c) landed on the hosted line first for HLK D3D12 Indirect Dispatch Compute Queue (8537e7cf); not yet ported to the system ICD line." },
     { "marker": "BD-578", "on": "hosted", "missing": "system", "kind": "open",
-      "reason": "BC-250 GFX10.1 SW-VRS Tier 1 helper-lane preservation at 1x1, fine-lane fragment shader exclusions and fallback-mode subgroup bailout (radv_nir_lower_sw_vrs.c, radv_shader_info.c, radv_shader_graphics.c) landed on the hosted line first for HLK SM 6.6 Helper Lanes in Wave Operations (b48c35c6); not yet ported to the system ICD line." }
+      "reason": "BC-250 GFX10.1 SW-VRS Tier 1 helper-lane preservation at 1x1, fine-lane fragment shader exclusions and fallback-mode subgroup bailout (radv_nir_lower_sw_vrs.c, radv_shader_info.c, radv_shader_graphics.c) landed on the hosted line first for HLK SM 6.6 Helper Lanes in Wave Operations (b48c35c6); not yet ported to the system ICD line." },
+    { "marker": "BD-586", "on": "hosted", "missing": "system", "kind": "open",
+      "reason": "1D depth/stencil and 2D sparse single-aspect depth support on GFX9+ (ac_surface.c, radv_formats.c, radv_image.c, radv_sdma.c, meson.build, tests/radv_depth_1d_and_sparse_test.c) landed on the hosted line first for D3D11/WGF11 Depth Stencil; not yet ported to the system ICD line." },
+    { "marker": "BD-588", "on": "hosted", "missing": "system", "kind": "open",
+      "reason": "Tracking non-L2 CP writes in radv_barrier_track (radv_cmd_buffer.c, radv_cmd_buffer.h, meta/radv_meta_buffer.c, radv_acceleration_structure.c, meson.build, tests/radv_barrier_track_cp_write_test.c) landed on the hosted line first for D3D11/WGF11 Draw CopyStructureCount; not yet ported to the system ICD line." }
   ]
 }
