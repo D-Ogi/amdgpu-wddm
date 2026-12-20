@@ -9845,6 +9845,38 @@
         }
       ],
       "workspace_from_kits": true
+    },
+    {
+      "recipe": "tools/build/build-umd-router.ps1",
+      "commit": "e1761f7db130904720287314348995f8a7c7f88c",
+      "bindings": {
+        "tools/build/build-umd-router.ps1": "cbc13765cfab794ddade5c3d0bf6e1cdde9612b3",
+        "tools/build": "a50ad0c53f17428acc9f4d96dd0542a190ca0b8d",
+        "tools/quality": "f102a2f319f7536ebe3a76b0d27db961032a6ecc",
+        "tools/release/installer": "093358aa7c118e632622b0de74db78ccafeaa2f7",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699",
+        "driver/state": "eea6ec5f0f420b7bccf6a1d04f8d5131eb6b3a4d",
+        "tools/state": "6f1792d297ecc5427804ab9fa26f1fe2ab4eee15"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        }
+      ],
+      "workspace_from_kits": false
     }
   ]
 }

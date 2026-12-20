@@ -2,7 +2,7 @@
   "schema": 1,
   "release": "tester.39v9",
   "version": "0.7.216.121-tester.39v9",
-  "note": "tester.39v9 release over tester.39v8 (0.7.216.120-tester.39v8): performance waves 1 through 8C across KMD, hosted D3D12 shell, vkd3d-proton, and hosted RADV (64-bit Probe shareable tiling default, GPU-side paging fence waits, span-based page-table walks, 64 KB rings with 32 pending slots and native multi-IB submissions, GFX10+ ring PFP_SYNC_ME and VM-flush elision, DPC completion coalescing, edge-only submit timers, lockless KMD/UMD hot paths, per-queue EngineRegistry locks, watermark-deferred engine object release, 64-bit RADV BO reuse cache with budgeted drains, 32B VRAM DCC and 12-param NGG culling, light wait-signaled preambles, uniform 50 MHz GPU clock grid, joint power governor, and bounded vkd3d inline retire), opt-in wide GPU/CPU undervolt and software DPM power cap (GitHub issue #48, Board Caps ABI 5, RUN_DPM ABI 4), Linux v7.3 amdgpu MIT imports and chip table update, 1D/2D sparse single-aspect depth support in RADV/ac_surface, DXVK SetResourceMinLOD via VK_EXT_image_view_min_lod, and RADV non-L2 CP write barrier tracking. 28 rows move: hosted RADV rows move to mesa-amdgpu-wddm 0c72fc51163d, engine12 rows to vkd3d-proton f76f3c20b92a, dxvk rows to dxvk 5f8b82f3bb92, kmd, d3d12, control, control-exe, and state-worker rows to amdgpu-wddm e1761f7db130, and d3d11 rows update their dxvk input to 5f8b82f3bb92 (rebuilding against the new dxvk and hosted RADV binaries). The remaining 38 rows keep their tester.39v8 commits, reused from set-39v8 with a new version stamp where the row takes {version}.",
+  "note": "tester.39v9 release over tester.39v8 (0.7.216.120-tester.39v8): performance waves 1 through 8C across KMD, hosted D3D12 shell, vkd3d-proton, and hosted RADV (64-bit Probe shareable tiling default, GPU-side paging fence waits, span-based page-table walks, 64 KB rings with 32 pending slots and native multi-IB submissions, GFX10+ ring PFP_SYNC_ME and VM-flush elision, DPC completion coalescing, edge-only submit timers, lockless KMD/UMD hot paths, per-queue EngineRegistry locks, watermark-deferred engine object release, 64-bit RADV BO reuse cache with budgeted drains, 32B VRAM DCC and 12-param NGG culling, light wait-signaled preambles, uniform 50 MHz GPU clock grid, joint power governor, and bounded vkd3d inline retire), opt-in wide GPU/CPU undervolt and software DPM power cap (GitHub issue #48, Board Caps ABI 5, RUN_DPM ABI 4), Linux v7.3 amdgpu MIT imports and chip table update, 1D/2D sparse single-aspect depth support in RADV/ac_surface, DXVK SetResourceMinLOD via VK_EXT_image_view_min_lod, and RADV non-L2 CP write barrier tracking. 32 rows move: hosted RADV rows move to mesa-amdgpu-wddm 0c72fc51163d, engine12 rows to vkd3d-proton f76f3c20b92a, dxvk rows to dxvk 5f8b82f3bb92, kmd, d3d12, router (rebuilt for the 208-entry state catalog), control, control-exe, and state-worker rows to amdgpu-wddm e1761f7db130, and d3d11 rows update their dxvk input to 5f8b82f3bb92 (rebuilding against the new dxvk and hosted RADV binaries). The remaining 34 rows keep their tester.39v8 commits, reused from set-39v8 with a new version stamp where the row takes {version}.",
   "recipe_repository": "amdgpu-wddm",
   "recipe_commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
   "repositories": {
@@ -5034,7 +5034,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "e1761f7db130904720287314348995f8a7c7f88c",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -5067,7 +5067,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "e1761f7db130904720287314348995f8a7c7f88c",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -5185,7 +5185,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "e1761f7db130904720287314348995f8a7c7f88c",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
@@ -5218,7 +5218,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "6882eff722452c4bc85e57f2c5eff0da5a1e3b60",
+      "commit": "e1761f7db130904720287314348995f8a7c7f88c",
       "tree": "shared",
       "recipe": "tools/build/build-umd-router.ps1",
       "args": [
