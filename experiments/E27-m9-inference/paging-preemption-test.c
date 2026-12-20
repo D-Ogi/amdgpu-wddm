@@ -32,6 +32,7 @@ static ULONG replayBytes;
 #define PREEMPT_ROOT_MISALIGNED (PREEMPT_ROOT|8ull)
 static BC250_PAGING_JOB *preemptedOne,*preemptedTwo;
 static BOOLEAN WddmStopping(BC250_WDDM* w) {return (BOOLEAN)w->Stopping;}
+static unsigned long long GuardLogMilliseconds(void) {return 0;}
 static LONG InterlockedExchange(LONG* p,LONG value) {LONG old=*p;*p=value;return old;}
 static int KeInsertQueueDpc(KDPC** d,void* a,void* b) {(void)d;(void)a;(void)b;return 1;}
 // 0.7.210.1: the report says whether it reached dxgkrnl, and the pass pairs its own DxgkCbNotifyDpc when the

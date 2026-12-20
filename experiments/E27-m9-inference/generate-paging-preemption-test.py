@@ -36,6 +36,7 @@ code=sub(code,' LONG PagingQueueBorrowed,', ''' LONG SubmittedNode[2],Preemption
  UINT RejectedFence[2]; KDPC* ReportDpc;
  BOOLEAN NotifyDpcInReport;
  LONG CompletionRetries[2],CompletionsDropped[2],PreemptionReportsLost;
+ BC250_LOG_RATE PreemptQueuedRate[BC250_WDDM_NODE_COUNT_MAX],PreemptReportRate[BC250_WDDM_NODE_COUNT_MAX];
  LONG AdapterResetWindow; ULONG WindowSubmits[2],WindowNonEmpty[2],WindowFence[2];
  LONG PagingQueueBorrowed,''')
 code=sub(code,' struct {BOOLEAN ResetActive;} Recovery[2];',
@@ -46,7 +47,7 @@ code=sub(code,' struct {BOOLEAN ResetActive;} Recovery[2];',
 # paging_private.h, paging_drain.h, progress.h and ring_gap.h, and runs the real gate rather than a stub of it.
 # Its own includes (vmid_pool.h, bc250_fence_order.h) are pure too; bc250_fence_order.h is under
 # driver/shim/include, which is why the runner adds that include path.
-code=sub(code,'#include "ring_gap.h"','#include "ring_gap.h"\n#include "hang_recovery.h"')
+code=sub(code,'#include "ring_gap.h"','#include "ring_gap.h"\n#include "hang_recovery.h"\n#include "log_rate.h"')
 # The queue harness's WddmRecordCompletionLocked stub stands in for wddm.c:1011, and keeps the queue harness's
 # own check that the caller holds the lock, which the real body does not make. The report pass reads what that
 # function records, so the stub records the same four things in the same order: the hang-recovery observation,
