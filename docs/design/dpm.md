@@ -904,7 +904,10 @@ connects the first two loops in one direction. From Perf Wave 3, it is on by def
 
 - bound: the governor's busy average is at or above 700 permille (`BC250_JOINT_BOUND_PERMILLE`, lowered from 850
   in Perf Wave 3 so an 800 MHz thermal lock-in with 75-82% GPU busy engages the arm).
-  The governor raises from 900.
+  The governor raises from 900. Brief dips into the hysteresis band (450 to 699 permille) while heat or a software
+  power cap still holds the GPU decay the engage and step-down timers by the tick duration instead of resetting them
+  to zero, so short preemption bubbles do not block engagement. A free GPU (under 450 permille) or cleared heat and
+  power constraints reset the timer immediately.
 - heat: an 87 C episode, the soft zone, a thermal throttle (soft, hard, warm or zone), or a lowered thermal cap with
   the reading at or above the soft-release threshold (83 C by default). A lowered cap under that threshold is the
   soft release at work, so the arm waits for it and does not cap the CPU further. The thermal ramp (70 C and up)

@@ -883,8 +883,10 @@ unsigned int bc250_dpm_system_down_target(unsigned int target, int system_down);
  *   blind      no temperature reading this tick: the arm holds whatever it has (the governor itself goes to the floor)
  *
  * The states, by enum bc250_joint_reason:
- *   no cap     bound and heat for ENGAGE_MS -> the first cap, base - STEP_MHZ (never under MIN_MHZ)
- *   capped     bound and heat for another STEP_MS -> one step lower, down to MIN_MHZ
+ *   no cap     bound and heat for ENGAGE_MS -> the first cap, base - STEP_MHZ (never under MIN_MHZ);
+ *              dips into the hysteresis band (FREE_PERMILLE..BOUND_PERMILLE - 1) while still hot or
+ *              power-constrained decay bound_ms by dt instead of resetting it, while free or cleared heat resets it
+ *   capped     bound and heat for another STEP_MS -> one step lower, down to MIN_MHZ (same hysteresis decay on step_ms)
  *              free for FREE_MS -> released at once, the whole cap
  *              cool for COOL_MS -> one step higher; reaching base is the release
  *   any        the CPU surface not ready (CpuTune 0, queue 3 not proven, a trial, a search, an owed revert, a fault),

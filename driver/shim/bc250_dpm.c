@@ -1681,6 +1681,14 @@ unsigned int bc250_joint_step(struct bc250_joint *j, const struct bc250_joint_in
 			j->reason = BC250_JOINT_CAPPING;
 			return j->cap_mhz;
 		}
+		/* Hysteresis band (FREE_PERMILLE..BOUND_PERMILLE - 1) while still thermally or power constrained:
+		 * decay bound_ms by dt instead of resetting to zero on a single 25 ms preemption or present dip.
+		 * A genuine free GPU (< FREE_PERMILLE) or cleared heat/power constraint resets bound_ms at once. */
+		if (!free_gpu && (in->heat || in->power_constrained) && j->bound_ms > 0u) {
+			j->bound_ms = j->bound_ms > dt ? j->bound_ms - dt : 0u;
+			j->reason = j->bound_ms ? BC250_JOINT_WAIT : BC250_JOINT_FREE;
+			return 0;
+		}
 		j->bound_ms = 0;
 		j->reason = BC250_JOINT_FREE;
 		return 0;
@@ -1709,6 +1717,14 @@ unsigned int bc250_joint_step(struct bc250_joint *j, const struct bc250_joint_in
 			j->reason = BC250_JOINT_CAPPING;
 			return j->cap_mhz;
 		}
+		j->reason = BC250_JOINT_HOLD;
+		return j->cap_mhz;
+	}
+	if (in->heat || in->power_constrained) {
+		/* Hysteresis band while still constrained (free_gpu already returned above): decay step_ms by dt
+		 * instead of resetting to zero, and do not count cool time while constrained. */
+		j->step_ms = j->step_ms > dt ? j->step_ms - dt : 0u;
+		j->cool_ms = 0;
 		j->reason = BC250_JOINT_HOLD;
 		return j->cap_mhz;
 	}

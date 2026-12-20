@@ -3526,19 +3526,78 @@ static void test_joint(void)
 	CHECK(joint_until_change(&j, &in, 100u * engage) == 100u * engage && j.cap_mhz == 0);
 	in = jin(BC250_JOINT_BOUND_PERMILLE, 1, 0, base);
 	CHECK(joint_until_change(&j, &in, 100u * engage) == engage && j.cap_mhz == 3000u);
-	/* An interrupted bound window starts again. */
+	/* A free-GPU or cleared-heat interruption resets the bound window immediately; a brief dip into the
+	 * hysteresis band (FREE_PERMILLE..BOUND_PERMILLE - 1) while still constrained decays bound_ms by dt
+	 * instead of wiping it out (so periodic 25 ms DWM preemption bubbles do not starve engagement). */
 	bc250_joint_reset(&j);
 	CHECK(j.cap_mhz == 0 && j.releases == 2);
 	in = jin(900, 1, 0, base);
 	for (i = 1; i < engage; i++) (void)bc250_joint_step(&j, &in);
-	in = jin(BC250_JOINT_BOUND_PERMILLE - 100u, 1, 0, base);
-	CHECK(bc250_joint_step(&j, &in) == 0 && j.bound_ms == 0);
+	CHECK(j.bound_ms == (engage - 1u) * 25u);
+	in = jin(BC250_JOINT_FREE_PERMILLE - 1u, 1, 0, base);
+	CHECK(bc250_joint_step(&j, &in) == 0 && j.bound_ms == 0 && j.reason == BC250_JOINT_FREE);
 	in = jin(900, 1, 0, base);
-	CHECK(joint_until_change(&j, &in, 10u * engage) == engage);
+	for (i = 1; i < engage; i++) (void)bc250_joint_step(&j, &in);
+	in = jin(900, 0, 0, base);
+	CHECK(bc250_joint_step(&j, &in) == 0 && j.bound_ms == 0 && j.reason == BC250_JOINT_FREE);
+	/* Hysteresis-band dip while hot: decays by one tick (25 ms) instead of zeroing. */
+	in = jin(900, 1, 0, base);
+	for (i = 1; i < engage; i++) (void)bc250_joint_step(&j, &in);
+	in = jin(BC250_JOINT_BOUND_PERMILLE - 100u, 1, 0, base);
+	CHECK(bc250_joint_step(&j, &in) == 0 && j.bound_ms == (engage - 2u) * 25u && j.reason == BC250_JOINT_WAIT);
+	/* Exact lower hysteresis boundary (FREE_PERMILLE) also decays instead of resetting to zero. */
+	in = jin(BC250_JOINT_FREE_PERMILLE, 1, 0, base);
+	CHECK(bc250_joint_step(&j, &in) == 0 && j.bound_ms == (engage - 3u) * 25u && j.reason == BC250_JOINT_WAIT);
+	/* Sustaining the hysteresis band drains bound_ms all the way to 0 without underflow or engagement. */
+	in = jin(BC250_JOINT_BOUND_PERMILLE - 100u, 1, 0, base);
+	for (i = 0; i < engage; i++) CHECK(bc250_joint_step(&j, &in) == 0);
+	CHECK(j.bound_ms == 0 && j.reason == BC250_JOINT_FREE);
+	/* Same hysteresis-band decay under power_constrained == 1 (heat == 0) on both uncapped and capped paths. */
+	{
+		struct bc250_joint jp;
+		bc250_joint_init(&jp);
+		in = jin(900, 0, 0, base);
+		in.power_constrained = 1;
+		for (i = 1; i < engage; i++) (void)bc250_joint_step(&jp, &in);
+		in = jin(BC250_JOINT_FREE_PERMILLE, 0, 0, base);
+		in.power_constrained = 1;
+		CHECK(bc250_joint_step(&jp, &in) == 0 && jp.bound_ms == (engage - 2u) * 25u && jp.reason == BC250_JOINT_WAIT);
+		in = jin(900, 0, 0, base);
+		in.power_constrained = 1;
+		CHECK(bc250_joint_step(&jp, &in) == 0 && jp.bound_ms == (engage - 1u) * 25u);
+		CHECK(bc250_joint_step(&jp, &in) == 3000u && jp.reason == BC250_JOINT_CAPPING);
+		for (i = 1; i < step; i++) CHECK(bc250_joint_step(&jp, &in) == 3000u);
+		in = jin(BC250_JOINT_FREE_PERMILLE, 0, 1, base);
+		in.power_constrained = 1;
+		CHECK(bc250_joint_step(&jp, &in) == 3000u && jp.step_ms == (step - 2u) * 25u && jp.cool_ms == 0 &&
+		      jp.reason == BC250_JOINT_HOLD);
+		/* Sustaining hysteresis band while capped drains step_ms cleanly to 0 without underflow or stepping down. */
+		in.dt_ms = 60000u;	/* clamps to BC250_DPM_MAX_DT_MS, testing step_ms <= dt clamp-to-0 */
+		for (i = 0; i < 10u; i++) CHECK(bc250_joint_step(&jp, &in) == 3000u && jp.reason == BC250_JOINT_HOLD);
+		CHECK(jp.step_ms == 0 && jp.cool_ms == 0);
+	}
+	/* Periodic preemption-style dips (3 bound ticks @ 85%, 1 hysteresis tick @ 60%) still engage cleanly. */
+	{
+		unsigned int ticks = 0;
+		while (j.cap_mhz == 0 && ticks < 4u * engage) {
+			in = jin((ticks % 4u) == 3u ? (BC250_JOINT_BOUND_PERMILLE - 100u) : 850u, 1, 0, base);
+			(void)bc250_joint_step(&j, &in);
+			ticks++;
+		}
+		CHECK(j.cap_mhz == 3000u && ticks > engage && ticks < 3u * engage);
+	}
+	/* Same hysteresis-band decay for step_ms while capped under heat: one 25 ms dip does not reset step_ms or advance cool. */
+	in = jin(900, 1, 0, base);
+	for (i = 1; i < step; i++) CHECK(bc250_joint_step(&j, &in) == 3000u);
+	in = jin(BC250_JOINT_BOUND_PERMILLE - 100u, 1, 1, base);
+	CHECK(bc250_joint_step(&j, &in) == 3000u && j.step_ms == (step - 2u) * 25u && j.cool_ms == 0 &&
+	      j.reason == BC250_JOINT_HOLD);
+	in = jin(900, 1, 0, base);
+	CHECK(bc250_joint_step(&j, &in) == 3000u && j.step_ms == (step - 1u) * 25u);
+	CHECK(bc250_joint_step(&j, &in) == 2800u && j.reason == BC250_JOINT_CAPPING);
 
 	/* Cool: one step back up per COOL_MS, and the step that reaches base is the release. Bound and neither hot nor
 	 * cool holds without a timer. */
-	CHECK(joint_until_change(&j, &in, 10u * step) == step && j.cap_mhz == 2800u);
 	in = jin(900, 0, 0, base);
 	CHECK(joint_until_change(&j, &in, 100u * cool) == 100u * cool && j.cap_mhz == 2800u);
 	CHECK(j.step_ms == 0 && j.cool_ms == 0 && j.reason == BC250_JOINT_HOLD);
