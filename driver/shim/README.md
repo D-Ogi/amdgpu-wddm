@@ -293,7 +293,7 @@ the build line** (never by editing an import):
 
 | Warning | Where | Why |
 |---|---|---|
-| C4244 | `gfxhub_v2_0.c`, `mmhub_v2_0.c` AGP and system-aperture writes | `soc15_common.h`'s register macros are a ternary whose SR-IOV arm takes a `u32`. The aperture values are 64-bit MC addresses. That arm is never taken here (`amdgpu_sriov_vf()` is false) |
+| C4244 | `gfxhub_v2_0.c`, `mmhub_v2_0.c` AGP and system-aperture writes | Linux v7.3 `soc15_common.h` register macros pass the value to `adev->gfx.rlc.reg_funcs->wreg32(..., u32 val, ...)` while AGP and system-aperture writes compute 64-bit MC expressions (`u64 -> u32`) |
 | C4701 | `mmhub_v2_0.c` `mmhub_v2_0_update_medium_grain_clock_gating()` | On the IP 2.1.x branch it reads `def`/`data` without assigning them. Upstream defect, unreachable on GC 10.1.3, not ours to fix |
 | C4245 | every use of `PACKET3()` in `bc250_gfx.c` (about thirteen sites) | AMD's macro in the imported `nvd.h` yields a signed `int` with bit 31 set, and every use assigns it to a `u32`. Adding `(u32)` casts inside the transcriptions would make our text differ from upstream for no behavioural reason, so the warning goes on the build line instead |
 

@@ -174,6 +174,7 @@ int main(void)
     u32 i, operations, stop_calls;
     struct amdgpu_device *adev = &device; /* SOC15_REG_OFFSET uses this name. */
     memset(&device, 0, sizeof(device));
+    amdgpu_early_init_rlc_reg_funcs(&device);
     cyan_skillfish_reg_base_init(&device);
     ix_grbm = SOC15_REG_OFFSET(GC, 0, mmGRBM_GFX_INDEX);
     ix_index = SOC15_REG_OFFSET(GC, 0, mmSQ_IND_INDEX);

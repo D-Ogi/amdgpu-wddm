@@ -530,6 +530,7 @@ static void device_init(struct amdgpu_device *adev)
 	/* The register bases, from the imported table over AMD's headers - the same call
 	 * bc250_gmc_setup() makes, which is not run here because no register this file touches needs
 	 * the memory controller. */
+	amdgpu_early_init_rlc_reg_funcs(adev);
 	cyan_skillfish_reg_base_init(adev);
 	adev->usec_timeout = 100000;    /* bc250_gmc.c:47, amdgpu's default */
 }

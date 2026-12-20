@@ -781,6 +781,7 @@ int main(void)
 	g_adev = (struct amdgpu_device *)calloc(1, sizeof(*g_adev));
 	if (!g_adev)
 		return 2;
+	amdgpu_early_init_rlc_reg_funcs(g_adev);
 	cyan_skillfish_reg_base_init(g_adev);
 	g_adev->gfx.config.max_shader_engines = 2;
 	g_adev->gfx.config.max_sh_per_se = 2;

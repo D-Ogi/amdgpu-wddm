@@ -48,8 +48,8 @@ $env:LIB = ''
 
 # /W4 /WX for our own code. The imported AMD files are compiled unmodified, so the two warnings
 # they raise are turned off from here and nowhere else:
-#   C4244  u64 -> u32 in the SR-IOV arm of soc15_common.h's register macros (AGP_BOT/TOP and the
-#          system aperture are programmed from 64-bit MC addresses; the arm is never taken).
+#   C4244  u64 -> u32 in Linux v7.3 soc15_common.h register macros (AGP_BOT/TOP and the
+#          system aperture are programmed from 64-bit MC expressions passed to reg_funcs->wreg32).
 #   C4701  mmhub_v2_0_update_medium_grain_clock_gating() reads `def`/`data` on the 2.1.x branch
 #          where it never assigned them. Upstream defect, unreachable on GC 10.1.3, not our call.
 $importWarn = @('/wd4244', '/wd4701')

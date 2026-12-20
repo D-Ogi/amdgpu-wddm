@@ -41,7 +41,7 @@ function Invoke-Tool([string]$exe, [string[]]$argv) {
 $env:INCLUDE = ''
 $env:LIB = ''
 
-# shim.c for the amdgpu_sriov_* stubs soc15_common.h's register macros name; the test declares its
+# shim.c for bare-metal SR-IOV predicates and amdgpu_early_init_rlc_reg_funcs; the test declares its
 # own register file and backend, no backend_mem.c.
 $plainSources = @('bc250_cu_mode.c', 'shim.c') | ForEach-Object { Join-Path $shim $_ }
 $testSources = @((Join-Path $shim 'test\cu_mode_test.c'))

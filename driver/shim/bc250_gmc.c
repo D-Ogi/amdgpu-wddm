@@ -37,6 +37,7 @@ int bc250_gmc_setup(struct amdgpu_device *adev, const struct bc250_gmc_inputs *i
 
 	/* Register bases: the imported cyan_skillfish_reg_base_init() over AMD's
 	 * cyan_skillfish_ip_offset.h. Nothing in this driver knows a register address. */
+	amdgpu_early_init_rlc_reg_funcs(adev);
 	cyan_skillfish_reg_base_init(adev);
 
 	/* IP versions, amdgpu_discovery.c, case CHIP_CYAN_SKILLFISH without
@@ -314,7 +315,7 @@ int bc250_gmc_gart_configure_observed(struct amdgpu_device *adev, bc250_tlb_obse
 {
 	int r;
 
-	if (adev == NULL || adev->gart.bo == NULL)
+	if (adev == NULL || adev->gart.bo == NULL || adev->gfx.rlc.reg_funcs == NULL)
 		return BC250_EINVAL;
 
 	r = adev->gfxhub.funcs->gart_enable(adev);
@@ -368,6 +369,8 @@ int bc250_gmc_gart_enable(struct amdgpu_device *adev)
 /* gmc_v10_0_gart_disable(), with adev->in_s0ix false. */
 void bc250_gmc_gart_disable(struct amdgpu_device *adev)
 {
+	if (adev == NULL || adev->gfx.rlc.reg_funcs == NULL)
+		return;
 	adev->gfxhub.funcs->gart_disable(adev);
 	adev->mmhub.funcs->gart_disable(adev);
 }
