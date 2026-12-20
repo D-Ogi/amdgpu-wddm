@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <stdarg.h>
 #include "../dcn_scale.h"
+#include "../regs.generated.h"
+#include "dcn_2_0_1_sh_mask.h"
 #include "../flip_state.h"
 #include "../plane_format.h"
 #include "../display_modes.h"    /* BD-407: the plan classes, and the pitch rule of a primary by pixel size */
@@ -129,7 +131,7 @@ static unsigned test_irql, acquire_fail, hdmi_stop_fail, save_fail, plan_fail, b
 static unsigned plan64_calls, plan64_refuse_khz, plan_last_pitch;   /* BD-407: the 64-bit plan class */
 /* BD-177: a display plan that returns no valid plan, and the term the OPTC gate answers with. */
 static unsigned plan_invalid, optc_reason;
-static unsigned apply_count, tx_enabled, plane_blank, otg_blank, crtc_enabled, output_black, aux_open;
+static unsigned apply_count, tx_enabled, plane_blank, otg_blank, crtc_enabled, output_black, aux_open, dp_stream_active, hw_dig_mode;
 static unsigned pipe_programs, pipe_plans;   /* BD-197: successful pipe steps, and their recorded plans */
 static unsigned persistent_aux_fail, firmware_frees, pool_frees, audio_debt;
 static unsigned observed_generation, fault_triggered;
@@ -282,7 +284,18 @@ static unsigned cold_allocations,cold_fail_allocation,cold_capture_fail,cold_ide
 static unsigned cold_atom_fail,cold_refclk_fail,cold_live_writes;
 static unsigned policy_mode,policy_address_refused,policy_read_refused;
 static ULONG policy_before,policy_written;
-static ULONG mock_read(ULONG* p) { (void)p;return policy_before; }
+static ULONG mock_read(ULONG* p)
+{
+    uintptr_t off=(uintptr_t)p-(uintptr_t)device.Mmio;
+    if(off==BC250_REG_DMU_DIG0_DIG_BE_EN_CNTL)
+        return tx_enabled?DIG0_DIG_BE_EN_CNTL__DIG_ENABLE_MASK:0u;
+    if(off==BC250_REG_DMU_DIG0_DIG_BE_CNTL)
+        return (hw_dig_mode<<DIG0_DIG_BE_CNTL__DIG_MODE__SHIFT)&DIG0_DIG_BE_CNTL__DIG_MODE_MASK;
+    if(off==BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL)
+        return dp_stream_active?(DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK|
+                                 DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK):0u;
+    return policy_before;
+}
 static void mock_write(ULONG* p,ULONG v) { (void)p;policy_written=v;++cold_live_writes; }
 #define READ_REGISTER_ULONG(p) mock_read(p)
 #define WRITE_REGISTER_ULONG(p,v) mock_write(p,v)
@@ -462,7 +475,7 @@ long Bc250Dcn201PlaneBlank(BC250_DISP_IO* io,int blank)
 { long s=io_step(io,"plane-blank");CHECK(blank==1 && primary_locks==1);if(!s)plane_blank=1;return s; }
 static NTSTATUS DcnSetVisibility(BC250_DEVICE* d,BOOLEAN visible)
 { long s=boundary_step(d->ConnectorLink,"visibility-off",0);CHECK(!visible && primary_locks);if(!s)otg_blank=1;return s; }
-long Bc250DpStreamBlank(BC250_DISP_IO* io) { return io_step(io,"dp-blank"); }
+long Bc250DpStreamBlank(BC250_DISP_IO* io) { long s=io_step(io,"dp-blank");if(!s)dp_stream_active=0;return s; }
 int Bc250HdmiLinkRestore(BC250_HDMI_LINK* h)
 {
     long s;
@@ -485,7 +498,7 @@ BC250_ATOM_STATUS Bc250LinkAtomTransmitter(BC250_LINK_ATOM* a,enum bc250_link_tx
     long s=step(a->Io.Context,action==BC250_LINK_TX_ON?"tx-on":action==BC250_LINK_TX_OFF?"tx-off":"tx-drive");
     CHECK(protocol==0 || protocol==2 || protocol==3);CHECK(khz && lanes && swing+pre<=3);
     if(action==BC250_LINK_TX_OFF) {tx_off_khz=khz;tx_off_lanes=lanes;}
-    if(!s) {if(action==BC250_LINK_TX_ON)tx_enabled=1;else if(action==BC250_LINK_TX_OFF)tx_enabled=0;}
+    if(!s) {if(action==BC250_LINK_TX_ON){tx_enabled=1;hw_dig_mode=protocol;}else if(action==BC250_LINK_TX_OFF)tx_enabled=0;}
     return s?BC250_ATOM_IO:BC250_ATOM_OK;
 }
 long Bc250OptcReadTiming(BC250_DISP_IO* io,unsigned long pixelKhz,BC250_TARGET_TIMING* timing)
@@ -531,7 +544,7 @@ long Bc250ScalerProgramStopped(BC250_DISP_IO* io,const BC250_SCALER_PLAN* p,BC25
 long Bc250Dcn201Route(BC250_DISP_IO* io,unsigned mode,int connect)
 { CHECK(connect==1 && (mode==0 || mode==2 || mode==3));return io_step(io,"route"); }
 long Bc250DpStreamProgram(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t)
-{ CHECK(t->PixelClockKhz && plane_blank);return io_step(io,"dp-program"); }
+{ CHECK(t->PixelClockKhz && plane_blank);if(dp_stream_active)return STATUS_DEVICE_BUSY;return io_step(io,"dp-program"); }
 long Bc250AuxOpenForDetection(BC250_AUX_SESSION* a,BC250_DISP_IO* io)
 { long s;CHECK(!aux_open);a->Io=io;a->Open=1;aux_open=1;s=io_step(io,"aux-open");return s; }
 long Bc250AuxClose(BC250_AUX_SESSION* a)
@@ -590,7 +603,7 @@ static NTSTATUS DcnRestorePostDisplay(BC250_DEVICE* d)
     return status;
 }
 long Bc250DpStreamUnblank(BC250_DISP_IO* io,unsigned khz,unsigned rate)
-{ CHECK(crtc_enabled && !plane_blank && khz && rate==link.Training.Rate && (rate==10 || rate==20 || rate==30));return io_step(io,"dp-unblank"); }
+{ long s;CHECK(crtc_enabled && !plane_blank && khz && rate==link.Training.Rate && (rate==10 || rate==20 || rate==30));s=io_step(io,"dp-unblank");if(!s)dp_stream_active=1;return s; }
 long Bc250Dcn201OutputBlank(BC250_DISP_IO* io,unsigned w,unsigned h,int blank)
 { long s=io_step(io,"output-video");CHECK(w && h && crtc_enabled && !plane_blank);if(!s)output_black=(unsigned)blank;return s; }
 int Bc250HdmiStreamMute(BC250_HDMI_LINK* h,int mute)
@@ -611,6 +624,7 @@ static void reset(unsigned kind)
     link.Device=&device;link.Io.Context=&link;link.Atom.Io.Context=&link;link.Atom.Io.Owned=LinkOwned;
     link.DmlWorkspace=workspace;link.AtomWorkspace=atom_workspace;link.CrystalKhz=27000;link.Inherited=1;link.Active=0;
     link.Protocol=kind==BC250_SINK_DP?0:kind==BC250_SINK_DVI?2:3;
+    hw_dig_mode=link.Protocol;
     link.PixelKhz=148500;link.Rate=10;link.Lanes=4;link.NeedsDisable=1;
     snapshot.Generation=7;snapshot.Sink.Kind=kind;snapshot.Sink.MaxPixelClockKhz=300000;
     snapshot.Sink.TargetCount=1;snapshot.Sink.Targets[0]=t;snapshot.Sink.Dpcd[DP_MAX_LANE_COUNT]=4;
@@ -636,7 +650,7 @@ static void reset(unsigned kind)
     plan_invalid=optc_reason=0;
     cursor_width=plan_fail_cursor=cursor_gone=cursor_ready=cursor_ready_ttu=cursor_gone_programs=0;
     memset(&cursor_pipe,0,sizeof(cursor_pipe));
-    apply_count=plane_blank=otg_blank=output_black=aux_open=event_count=fault_triggered=0;
+    apply_count=plane_blank=otg_blank=output_black=aux_open=dp_stream_active=event_count=fault_triggered=0;
     pipe_programs=pipe_plans=0;
     persistent_aux_fail=firmware_frees=pool_frees=audio_debt=0;
     scanned_surface=1;original_surface_restores=0;
@@ -2224,6 +2238,49 @@ static void blank_until_plane(void)
         CHECK(otg_blank && !output_black && device.SourceVisible && device.CommitBlankPending==1);balanced();
     }
 }
+static void s4_inactive_dp_stream_blank(void)
+{
+    /* S4 wake with an inactive link (Active == 0, NeedsDisable == 0) where
+     * firmware lit both DP0_DP_VID_STREAM_CNTL and DIG0_DIG_BE_EN_CNTL:
+     * DisableOwned must blank DP0 AND issue TX_OFF before Apply stops OTG0
+     * regardless of prior NeedsDisable or Protocol, for both DP and HDMI
+     * commits, empty-topology commits (Timing == NULL), and physical disable. */
+    unsigned prevProto[2]={BC250_LINK_DP,BC250_LINK_HDMI};
+    unsigned targetKind[2]={BC250_SINK_DP,BC250_SINK_HDMI};
+    unsigned i,j,enters;
+    BC250_PATH_RESULT r;
+    for(i=0;i<2;++i)for(j=0;j<2;++j) {
+        reset(targetKind[j]);
+        link.Active=0;link.NeedsDisable=0;link.Protocol=prevProto[i];
+        hw_dig_mode=prevProto[i];dp_stream_active=1;tx_enabled=1;event_count=0;
+        CHECK(commit()==STATUS_SUCCESS);balanced();
+        CHECK(link.Active && tx_enabled);
+        if(targetKind[j]==BC250_SINK_DP)CHECK(dp_stream_active);
+        else CHECK(!dp_stream_active);
+        before("dp-blank","otg-off");
+        before("tx-off","otg-off");
+        if(targetKind[j]==BC250_SINK_DP)before("otg-off","dp-program");
+    }
+    /* Empty-topology commit (Timing == NULL) after S4 wake with firmware-lit
+     * hardware must run DisableOwned to silence DP0 and DIG0, then a second
+     * Timing == NULL once hardware is off stays a zero-write UNCHANGED no-op. */
+    reset(BC250_SINK_DP);
+    link.Active=0;link.NeedsDisable=0;link.Protocol=BC250_LINK_HDMI;
+    hw_dig_mode=BC250_LINK_DP;dp_stream_active=1;tx_enabled=1;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+    balanced();
+    CHECK(r.Outcome==BC250_PATH_OFF && !link.Active && !dp_stream_active && !tx_enabled);
+    enters=primary_enters;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+    balanced();
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED && primary_enters==enters);
+    /* Physical disable on an inactive link also clears firmware-lit DP0 + DIG0. */
+    reset(BC250_SINK_DP);
+    link.Active=0;link.NeedsDisable=0;link.Protocol=BC250_LINK_HDMI;
+    hw_dig_mode=BC250_LINK_DP;dp_stream_active=1;tx_enabled=1;
+    CHECK(ConnectorLinkDisable(&device,7)==STATUS_SUCCESS);balanced();
+    CHECK(!link.Active && !dp_stream_active && !tx_enabled);
+}
 int main(void)
 {
     end_failure_propagation();
@@ -2262,6 +2319,7 @@ int main(void)
     commit_result_outcomes();
     preserve_inherited_compare();
     blank_until_plane();
+    s4_inactive_dp_stream_blank();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }

@@ -29,6 +29,8 @@ def main():
     p.add_argument("--class-index-uncompacted", action="store_true")
     p.add_argument("--class-pitch-scaled", action="store_true")
     p.add_argument("--inherited-class-in-current", action="store_true")
+    p.add_argument("--gate-dp-stream-blank", action="store_true")
+    p.add_argument("--gate-tx-disable", action="store_true")
     args = p.parse_args()
     source = Path(__file__).resolve().parents[1] / "connector_link.c"
     data = source.read_text(encoding="utf-8")
@@ -36,7 +38,7 @@ def main():
     names = (
         "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
         "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable "
-        "CursorPipe DisableOwned ConnectorLinkDisable TrainingResult MeasureDto Apply ConnectorLinkCommitResult ConnectorLinkCommit "
+        "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable TrainingResult MeasureDto Apply ConnectorLinkCommitResult ConnectorLinkCommit "
         "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkSuspend ConnectorLinkResume ConnectorLinkResumeChanged "
         "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease"
     ).split()
@@ -164,6 +166,16 @@ def main():
             if body.count(needle) != 1:
                 raise SystemExit("Cold recovery mutation anchor changed")
             body = body.replace(needle, "c->Previous.Valid=c->Active && c->Current.Valid && !c->Current.Inherited;")
+        if args.gate_dp_stream_blank and name == "DisableOwned":
+            needle = "LINK_CALL(c,BC250_LINK_STREAM_BLANK,Bc250DpStreamBlank(&c->Io));"
+            if body.count(needle) != 1:
+                raise SystemExit("DP stream blank mutation anchor changed")
+            body = body.replace(needle, "if(c->Protocol==BC250_LINK_DP && c->NeedsDisable) {" + needle + "}")
+        if args.gate_tx_disable and name == "DisableOwned":
+            needle = "if(c->NeedsDisable || hwTx)"
+            if body.count(needle) != 1:
+                raise SystemExit("TX disable mutation anchor changed")
+            body = body.replace(needle, "if(c->NeedsDisable)")
         if args.omit_first_failure and name == "ConnectorLinkCommitResult":
             needle = "RetainFailure(Device,&c->Failure);"
             if body.count(needle) != 2:

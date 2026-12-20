@@ -823,6 +823,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='connector-link-class-index';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-PlanClassMutation','IndexUncompacted','-ExpectFailure')}
   @{n='connector-link-class-pitch';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-PlanClassMutation','PitchScaled','-ExpectFailure')}
   @{n='connector-link-class-inherited';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-PlanClassMutation','InheritedInCurrent','-ExpectFailure')}
+  @{n='connector-link-dp-stream-blank';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-GateDpStreamBlank','-ExpectFailure')}
+  @{n='connector-link-tx-disable';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-GateTxDisable','-ExpectFailure')}
   @{n='dml201';s='driver\shim\test\run_dml201.ps1';a=@('-Kits',$Kits)}
   @{n='dcn201-pipe';s='driver\shim\test\run_dcn201_pipe.ps1';a=@('-Kits',$Kits)}
   @{n='dpaudio-start-debt';s='driver\kmd\test\run_dpaudio_debt.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}

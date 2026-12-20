@@ -113,8 +113,37 @@ long Bc250DpStreamProgram(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t)
 long Bc250DpStreamBlank(BC250_DISP_IO* io)
 {
     struct dcn10_stream_encoder e;
+    uint32_t cntl,otg;
     if(!init(&e,io))return BC250_DISP_STATUS_INVALID;
-    enc1_stream_encoder_dp_blank(&debugLink,&e.base);return e.status;
+    cntl=readReg(&e,REG(DP_VID_STREAM_CNTL));
+    if(e.status<0)return e.status;
+    if(!(cntl&(DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK|
+               DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK)))
+        return BC250_DISP_STATUS_SUCCESS;
+    otg=readReg(&e,BC250_REG_DMU_OTG0_OTG_CONTROL);
+    if(e.status<0)return e.status;
+    if((cntl&DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK) &&
+       (otg&OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK) &&
+       (otg&OTG0_OTG_CONTROL__OTG_CURRENT_MASTER_EN_STATE_MASK)) {
+        enc1_stream_encoder_dp_blank(&debugLink,&e.base);
+        if(e.status!=BC250_DISP_STATUS_TIMEOUT)return e.status;
+        // OTG0 reported master-enabled, but no VBLANK cleared STATUS within
+        // 100.2 ms (e.g., stopped pixel clock or detached OTG). Fall through
+        // to the immediate-disable path within this same call.
+        e.status=BC250_DISP_STATUS_SUCCESS;
+    }
+    // Deviation from Linux enc1_stream_encoder_dp_blank: when OTG0 is not
+    // actively producing VBLANK (master off, current state off, or deferred
+    // blank timed out) or DP_VID_STREAM_STATUS remained high with ENABLE=0,
+    // request immediate disable via DP_VID_STREAM_DIS_NO_DEFER (0) in two
+    // sequential writes (DIS_DEFER first, ENABLE=0 second, matching AMD's
+    // write order) with a 5 ms poll bound, then reset DP_STEER_FIFO only
+    // after STATUS reads 0. Requires hardware verification on unit A.
+    fields(&e,REG(DP_VID_STREAM_CNTL),0,1,PAIR(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER,0));
+    fields(&e,REG(DP_VID_STREAM_CNTL),0,1,PAIR(DP_VID_STREAM_CNTL,DP_VID_STREAM_ENABLE,0));
+    waitReg(&e,REG(DP_VID_STREAM_CNTL),MASK(DP_VID_STREAM_CNTL,DP_VID_STREAM_STATUS),0,10,500);
+    fields(&e,REG(DP_STEER_FIFO),0,1,PAIR(DP_STEER_FIFO,DP_STEER_FIFO_RESET,1));
+    return e.status;
 }
 long Bc250DpStreamUnblank(BC250_DISP_IO* io,unsigned khz,unsigned rate)
 {

@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][string]$Out,[Parameter(Mandatory)][string]$Kits,
       [switch]$OmitGeneration,[switch]$OmitOpenCleanup,[switch]$OmitColdRecovery,[switch]$OmitPrepareCleanup,
-      [switch]$OmitFirstFailure,[switch]$NestedHdmiStop,[switch]$OmitDiagnosticReplay,[switch]$WriteRequestedValue,[switch]$WrongRecoveryTarget,[switch]$OmitSurfaceAdopt,[switch]$OmitDetachedMode,[switch]$DropOptcTerm,[switch]$OmitRateLimit,[switch]$OmitDtoCheck,[switch]$OmitInheritedTarget,[switch]$KeepResumeSuspended,[switch]$KeepDisableGeneration,
+      [switch]$OmitFirstFailure,[switch]$NestedHdmiStop,[switch]$OmitDiagnosticReplay,[switch]$WriteRequestedValue,[switch]$WrongRecoveryTarget,[switch]$OmitSurfaceAdopt,[switch]$OmitDetachedMode,[switch]$DropOptcTerm,[switch]$OmitRateLimit,[switch]$OmitDtoCheck,[switch]$OmitInheritedTarget,[switch]$KeepResumeSuspended,[switch]$KeepDisableGeneration,[switch]$GateDpStreamBlank,[switch]$GateTxDisable,
       [ValidateSet('','IgnoresStart','IndexUncompacted','PitchScaled','InheritedInCurrent')][string]$PlanClassMutation='',
       [switch]$ExpectFailure)
 $ErrorActionPreference='Stop'
@@ -27,6 +27,8 @@ try {
     if($OmitDtoCheck){$extract+='--omit-dto-check'}
     if($OmitInheritedTarget){$extract+='--omit-inherited-target'}
     if($KeepDisableGeneration){$extract+='--keep-disable-generation'}
+    if($GateDpStreamBlank){$extract+='--gate-dp-stream-blank'}
+    if($GateTxDisable){$extract+='--gate-tx-disable'}
     # BD-407: one mutation of the plan classes of a target (extract_connector_link.py names each).
     $classFlags=@{IgnoresStart='--class-ignores-start';IndexUncompacted='--class-index-uncompacted'
         PitchScaled='--class-pitch-scaled';InheritedInCurrent='--inherited-class-in-current'}
@@ -38,7 +40,7 @@ try {
     $cl="$($msvc.FullName)/bin/Hostx64/x64/cl.exe"
     $sdk="$Kits/microsoft.windows.sdk.cpp/c/Include/10.0.26100.0"
     $lib="$Kits/microsoft.windows.sdk.cpp.x64/c"
-    & $cl /nologo /TC /W4 /WX /O2 /MT "/I$($msvc.FullName)/include" "/I$sdk/ucrt" "/I$Out" `
+    & $cl /nologo /TC /W4 /WX /O2 /MT "/I$($msvc.FullName)/include" "/I$sdk/ucrt" "/I$repo/third_party/linux-amdgpu" "/I$Out" `
         "/Fo$Out/" "/Fe$Out/connector_link_test.exe" "$PSScriptRoot/connector_link_test.c" /link `
         "/LIBPATH:$($msvc.FullName)/lib/x64" "/LIBPATH:$lib/ucrt/x64" "/LIBPATH:$lib/um/x64"
     if($LASTEXITCODE){throw 'Connector transaction host build failed'}
@@ -47,7 +49,7 @@ try {
     $result | Set-Content -Encoding UTF8 "$Out/result.log"
     $result | Write-Output
     if($ExpectFailure) {
-        if((!$OmitGeneration -and !$OmitOpenCleanup -and !$OmitColdRecovery -and !$OmitPrepareCleanup -and !$OmitFirstFailure -and !$NestedHdmiStop -and !$OmitDiagnosticReplay -and !$WriteRequestedValue -and !$WrongRecoveryTarget -and !$OmitSurfaceAdopt -and !$OmitDetachedMode -and !$DropOptcTerm -and !$OmitRateLimit -and !$OmitDtoCheck -and !$OmitInheritedTarget -and !$KeepResumeSuspended -and !$KeepDisableGeneration -and !$PlanClassMutation) -or $code -ne 1 -or !($result -match '^FAIL line ')){throw 'Negative control did not execute an assertion failure'}
+        if((!$OmitGeneration -and !$OmitOpenCleanup -and !$OmitColdRecovery -and !$OmitPrepareCleanup -and !$OmitFirstFailure -and !$NestedHdmiStop -and !$OmitDiagnosticReplay -and !$WriteRequestedValue -and !$WrongRecoveryTarget -and !$OmitSurfaceAdopt -and !$OmitDetachedMode -and !$DropOptcTerm -and !$OmitRateLimit -and !$OmitDtoCheck -and !$OmitInheritedTarget -and !$KeepResumeSuspended -and !$KeepDisableGeneration -and !$GateDpStreamBlank -and !$GateTxDisable -and !$PlanClassMutation) -or $code -ne 1 -or !($result -match '^FAIL line ')){throw 'Negative control did not execute an assertion failure'}
         Write-Output 'Connector transaction negative control: expected assertion failure'
     } elseif($code){throw 'Connector transaction assertions failed'}
 } finally {$env:TEMP=$oldTemp;$env:TMP=$oldTmp}

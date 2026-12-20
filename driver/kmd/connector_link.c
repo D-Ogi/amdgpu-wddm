@@ -2,6 +2,8 @@
 // immutable capabilities; only a pinned VidPN commit changes timing. No ATOM or
 // DML work runs while a spin lock or FAST_MUTEX raises IRQL.
 #include "bc250kmd.h"
+#include "regs.generated.h"
+#include "dcn_2_0_1_sh_mask.h"
 #include "atom_firmware.h"
 #include "hdmi_link.h"
 #include "dcn_translate.h"
@@ -889,9 +891,43 @@ static void CursorPipe(CONNECTOR_LINK* c,const LINK_MODE* m,BOOLEAN WriteTtu)
     DcnCursorPipeReady(c->Device,&pipe);
 }
 
+// Read live DIG0 transmitter enable and mode through the checked ATOM read gate.
+// When !c->NeedsDisable, firmware after an S4 wake can still have DIG0 enabled;
+// returning the live DIG_MODE lets DisableOwned run TX_OFF with valid arguments.
+static NTSTATUS HardwareTxActive(CONNECTOR_LINK* c,BOOLEAN* Active,ULONG* LiveProtocol)
+{
+    uint32_t en=0,be=0;ULONG mode;
+    *Active=FALSE;*LiveProtocol=c->Protocol;
+    if(AtomRead(c,BC250_REG_DMU_DIG0_DIG_BE_EN_CNTL/4u,&en))
+        return NT_SUCCESS(c->IoStatus)?STATUS_DEVICE_NOT_READY:c->IoStatus;
+    if(!(en&DIG0_DIG_BE_EN_CNTL__DIG_ENABLE_MASK))return STATUS_SUCCESS;
+    *Active=TRUE;
+    if(AtomRead(c,BC250_REG_DMU_DIG0_DIG_BE_CNTL/4u,&be))
+        return NT_SUCCESS(c->IoStatus)?STATUS_DEVICE_NOT_READY:c->IoStatus;
+    mode=(ULONG)((be&DIG0_DIG_BE_CNTL__DIG_MODE_MASK)>>DIG0_DIG_BE_CNTL__DIG_MODE__SHIFT);
+    if(mode==BC250_LINK_DP || mode==BC250_LINK_DVI || mode==BC250_LINK_HDMI)*LiveProtocol=mode;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS HardwareOutputActive(CONNECTOR_LINK* c,BOOLEAN* Active)
+{
+    uint32_t dp=0,en=0;
+    *Active=FALSE;
+    if(AtomRead(c,BC250_REG_DMU_DP0_DP_VID_STREAM_CNTL/4u,&dp))
+        return NT_SUCCESS(c->IoStatus)?STATUS_DEVICE_NOT_READY:c->IoStatus;
+    if(dp&(DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK|
+           DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK)) {*Active=TRUE;return STATUS_SUCCESS;}
+    if(AtomRead(c,BC250_REG_DMU_DIG0_DIG_BE_EN_CNTL/4u,&en))
+        return NT_SUCCESS(c->IoStatus)?STATUS_DEVICE_NOT_READY:c->IoStatus;
+    if(en&DIG0_DIG_BE_EN_CNTL__DIG_ENABLE_MASK)*Active=TRUE;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
 {
     NTSTATUS status;
+    BOOLEAN hwTx=FALSE;
+    ULONG txProto=c->Protocol;
     c->Phase=1;
     DcnCursorPipeGone(c->Device);
     // Fail at the first boundary. Recovery gets a separate attempt and cannot
@@ -899,16 +935,31 @@ static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
     if(c->Aux.Open) {LINK_CALL(c,BC250_LINK_AUX_CLOSE,CloseAux(c));}
     LINK_CALL(c,BC250_LINK_PLANE_BLANK,Bc250Dcn201PlaneBlank(&c->Io,1));
     LINK_CALL(c,BC250_LINK_VISIBILITY,DcnSetVisibility(c->Device,FALSE));
-    if(c->Protocol==BC250_LINK_DP && c->NeedsDisable) {
-        LINK_CALL(c,BC250_LINK_STREAM_BLANK,Bc250DpStreamBlank(&c->Io));
-    }
+    // Quiesce any hardware-active DP video stream before Apply stops OTG0.
+    // After an S4 wake while inactive, or a protocol switch, firmware can
+    // leave DP0_DP_VID_STREAM_CNTL active while c->NeedsDisable is FALSE;
+    // Bc250DpStreamBlank is a single-read no-op when the stream is off.
+    LINK_CALL(c,BC250_LINK_STREAM_BLANK,Bc250DpStreamBlank(&c->Io));
     if(c->Hdmi.Dirty) {
         LINK_CALL(c,BC250_LINK_HDMI_RESTORE,
             Bc250HdmiLinkRestore(&c->Hdmi)?STATUS_DEVICE_DATA_ERROR:STATUS_SUCCESS);
     }
-    if(c->NeedsDisable) {
-        LINK_ATOM(c,BC250_LINK_TX_DISABLE,Bc250LinkAtomTransmitter(&c->Atom,BC250_LINK_TX_OFF,c->Protocol,
-            c->Protocol==BC250_LINK_DP?c->Rate*27000u:c->PixelKhz,c->Lanes,0,0));
+    if(!c->NeedsDisable) {
+        LINK_CALL(c,BC250_LINK_TX_DISABLE,HardwareTxActive(c,&hwTx,&txProto));
+    }
+    if(c->NeedsDisable || hwTx) {
+        ULONG txLanes=c->NeedsDisable?c->Lanes:4u;
+        ULONG txKhz;
+        if(c->NeedsDisable) {
+            txProto=c->Protocol;
+            txKhz=txProto==BC250_LINK_DP?c->Rate*27000u:c->PixelKhz;
+        } else {
+            if(txProto!=BC250_LINK_DP && txProto!=BC250_LINK_DVI && txProto!=BC250_LINK_HDMI)
+                txProto=BC250_LINK_DP;
+            txKhz=txProto==BC250_LINK_DP?10u*27000u:148500u;
+        }
+        LINK_ATOM(c,BC250_LINK_TX_DISABLE,Bc250LinkAtomTransmitter(&c->Atom,BC250_LINK_TX_OFF,txProto,
+            txKhz,txLanes,0,0));
         c->NeedsDisable=FALSE;
     }
     c->Active=FALSE;return STATUS_SUCCESS;
@@ -1247,11 +1298,16 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
             if(!NT_SUCCESS(status)) {LogPlanRefusal(LINK_SITE_COMMIT,Timing,status,&refusal);goto done;}
         }
     } else if(!c->Active && !c->NeedsDisable) {
-        c->Current.Valid=FALSE;c->Previous.Valid=FALSE;
-        InterlockedExchange(&Device->CommitBlankPending,0);
-        Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
-        out->Outcome=BC250_PATH_UNCHANGED;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
-        status=STATUS_SUCCESS;goto done;
+        BOOLEAN hwActive=FALSE;
+        status=HardwareOutputActive(c,&hwActive);
+        if(!NT_SUCCESS(status))goto done;
+        if(!hwActive) {
+            c->Current.Valid=FALSE;c->Previous.Valid=FALSE;
+            InterlockedExchange(&Device->CommitBlankPending,0);
+            Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
+            out->Outcome=BC250_PATH_UNCHANGED;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
+            status=STATUS_SUCCESS;goto done;
+        }
     }
     // An active old link must have a complete recovery plan before mutating it.
     if(c->Active && !c->Current.Valid) {status=STATUS_NOT_SUPPORTED;goto done;}

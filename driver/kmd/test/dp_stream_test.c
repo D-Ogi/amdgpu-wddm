@@ -7,7 +7,7 @@
 static unsigned checks,failures;
 #define CHECK(x) do { ++checks;if(!(x)) {++failures;printf("FAIL %u: %s\n",(unsigned)__LINE__,#x);} } while(0)
 #define REG(n) BC250_REG_DMU_##n
-typedef struct MODEL { unsigned long reg[65536];unsigned access,failAt,after,writes,stuck; } MODEL;
+typedef struct MODEL { unsigned long reg[65536];unsigned access,failAt,after,writes,stuck,vblankStopped; } MODEL;
 static MODEL model;
 static long access(MODEL* m)
 { ++m->access;if(m->failAt && m->access>m->failAt)++m->after;return m->access==m->failAt?BC250_DISP_STATUS_DEVICE:0; }
@@ -19,9 +19,26 @@ static long Write(void* p,unsigned long r,unsigned long v)
     if(s>=0) {
         if(r==REG(DP0_DP_STEER_FIFO) && (v&DP0_DP_STEER_FIFO__DP_STEER_FIFO_RESET_MASK))
             CHECK(!(m->reg[REG(DP0_DP_VID_STREAM_CNTL)/4]&DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK));
-        if(r==REG(DP0_DP_VID_STREAM_CNTL) && !m->stuck) {
-            v&=~DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK;
-            if(v&DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK)v|=DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK;
+        if(r==REG(DP0_DP_VID_STREAM_CNTL)) {
+            unsigned long prev=m->reg[r/4];
+            unsigned long prevEnable=prev&DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK;
+            unsigned long prevDefer=Bc250DispGet(prev,DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_DIS_DEFER_MASK);
+            unsigned long newDefer=Bc250DispGet(v,DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_DIS_DEFER_MASK);
+            unsigned long newEnable=v&DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK;
+            // Two-write order invariant: DIS_DEFER must be written before ENABLE 1->0.
+            CHECK(!(prevEnable && !newEnable && prevDefer!=0 && newDefer==0));
+            if(!m->stuck) {
+                unsigned long prevStatus=prev&DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK;
+                unsigned long otg=m->reg[REG(OTG0_OTG_CONTROL)/4];
+                unsigned otgRunning=!m->vblankStopped &&
+                    (otg&OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK) &&
+                    (otg&OTG0_OTG_CONTROL__OTG_CURRENT_MASTER_EN_STATE_MASK);
+                v&=~DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK;
+                if(newEnable)
+                    v|=DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK;
+                else if(prevStatus && newDefer!=0 && !otgRunning)
+                    v|=DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK;
+            }
         }
         m->reg[r/4]=v;++m->writes;
     }
@@ -31,24 +48,39 @@ static void Stall(void* p,unsigned long us) {(void)p;(void)us;}
 static unsigned long field(unsigned long reg,unsigned long mask)
 { return Bc250DispGet(model.reg[reg/4],mask); }
 #define F(r,f) field(REG(DP0_##r),DP0_##r##__##f##_MASK)
+#define OTG_ACTIVE (OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK|OTG0_OTG_CONTROL__OTG_CURRENT_MASTER_EN_STATE_MASK)
 static const BC250_TARGET_TIMING hd={148500,1920,280,88,44,1080,45,4,5,0x1e};
 static const BC250_TARGET_TIMING svga={40000,800,256,40,128,600,28,1,4,0x1e};
 static long op(BC250_DISP_IO* io,unsigned n)
 {
     if(n==0)return Bc250DpStreamProgram(io,&hd);
-    if(n==1)return Bc250DpStreamBlank(io);
+    if(n==1 || n==3 || n==4)return Bc250DpStreamBlank(io);
     return Bc250DpStreamUnblank(io,148500,10);
 }
 static void setup(unsigned op)
 {
     memset(&model,0,sizeof(model));
-    if(op==1)model.reg[REG(DP0_DP_VID_STREAM_CNTL)/4]=
-        DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK|DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK;
+    if(op==1) {
+        model.reg[REG(OTG0_OTG_CONTROL)/4]=OTG_ACTIVE;
+        model.reg[REG(DP0_DP_VID_STREAM_CNTL)/4]=
+            DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK|DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK;
+    } else if(op==3) {
+        // Active DP stream with OTG0 already stopped (no VBLANK will arrive).
+        model.reg[REG(DP0_DP_VID_STREAM_CNTL)/4]=
+            DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK|DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK|
+            Bc250DispField(DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_DIS_DEFER_MASK,2);
+    } else if(op==4) {
+        // ENABLE already cleared but STATUS stuck high under deferred blank.
+        model.reg[REG(DP0_DP_VID_STREAM_CNTL)/4]=
+            DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK|
+            Bc250DispField(DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_DIS_DEFER_MASK,2);
+    }
 }
 int main(void)
 {
     BC250_DISP_IO io={0};unsigned n,i,total;BC250_TARGET_TIMING bad;
     io.Context=&model;io.Read=Read;io.Write=Write;io.Stall=Stall;io.BudgetUs=110000;
+    model.reg[REG(OTG0_OTG_CONTROL)/4]=OTG_ACTIVE;
     CHECK(Bc250DpStreamProgram(&io,&hd)==0);
     CHECK(F(DP_MSA_TIMING_PARAM1,DP_MSA_HTOTAL)==2200 && F(DP_MSA_TIMING_PARAM1,DP_MSA_VTOTAL)==1125);
     CHECK(F(DP_MSA_TIMING_PARAM2,DP_MSA_HSTART)==192 && F(DP_MSA_TIMING_PARAM2,DP_MSA_VSTART)==41);
@@ -63,7 +95,9 @@ int main(void)
     CHECK(io.StalledUs==100);
     total=model.writes;CHECK(Bc250DpStreamProgram(&io,&svga)==BC250_DISP_STATUS_BUSY && model.writes==total);
     CHECK(Bc250DpStreamBlank(&io)==0);
-    CHECK(F(DP_VID_STREAM_CNTL,DP_VID_STREAM_ENABLE)==0 && F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
+    CHECK(F(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER)==2);
+    CHECK(F(DP_VID_STREAM_CNTL,DP_VID_STREAM_ENABLE)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_STATUS)==0 &&
+          F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
     CHECK(Bc250DpStreamProgram(&io,&svga)==0);
     CHECK(F(DP_MSA_TIMING_PARAM1,DP_MSA_HTOTAL)==1056 && F(DP_MSA_TIMING_PARAM1,DP_MSA_VTOTAL)==628);
     CHECK(Bc250DpStreamUnblank(&io,40000,6)==0 && F(DP_VID_M,DP_VID_M)==8090);
@@ -71,7 +105,49 @@ int main(void)
     CHECK(Bc250DpStreamUnblank(&io,645100,20)==0 && F(DP_VID_M,DP_VID_M)==39145 && F(DP_VID_N,DP_VID_N)==32768);
     CHECK(Bc250DpStreamUnblank(&io,497750,20)==0 && F(DP_VID_M,DP_VID_M)==30204);
     CHECK(Bc250DpStreamUnblank(&io,1080000,30)==0 && F(DP_VID_M,DP_VID_M)==43690);
-    for(n=0;n<3;++n) {
+    // Already-blank stream: single read, zero writes, zero stalls.
+    setup(0);io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==0 && model.access==1 && model.writes==0 && io.StalledUs==0);
+    // Negative control for the model: with OTG0 stopped, deferred DIS_DEFER=2 + ENABLE=0 leaves STATUS stuck at 1.
+    setup(3);io.StalledUs=0;
+    CHECK(Bc250DispUpdate(&io,REG(DP0_DP_VID_STREAM_CNTL),DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK,0)==0);
+    CHECK(F(DP_VID_STREAM_CNTL,DP_VID_STREAM_ENABLE)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_STATUS)==1);
+    CHECK(Bc250DpStreamProgram(&io,&svga)==BC250_DISP_STATUS_BUSY);
+    // OTG0 stopped while DP stream is enabled: immediate disable (DIS_DEFER=0) clears STATUS and unblocks Program.
+    setup(3);io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==0);
+    CHECK(F(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_ENABLE)==0 &&
+          F(DP_VID_STREAM_CNTL,DP_VID_STREAM_STATUS)==0 && F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
+    CHECK(Bc250DpStreamProgram(&io,&svga)==0);
+    // OTG_MASTER_EN=1 with OTG_CURRENT_MASTER_EN_STATE=0 takes immediate disable directly.
+    setup(3);model.reg[REG(OTG0_OTG_CONTROL)/4]=OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK;io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER)==0 &&
+          F(DP_VID_STREAM_CNTL,DP_VID_STREAM_STATUS)==0 && F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
+    // OTG active bits set, but VBLANK is not ticking: enc1 times out after 100.2 ms and falls through to DIS_DEFER=0
+    // within the same call.
+    setup(1);model.vblankStopped=1;io.BudgetUs=200000;io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER)==0 &&
+          F(DP_VID_STREAM_CNTL,DP_VID_STREAM_STATUS)==0 && F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
+    CHECK(io.StalledUs==100200);
+    CHECK(Bc250DpStreamProgram(&io,&svga)==0);
+    // ENABLE=1 with STATUS=0 (enable transition before first VBLANK): both OTG-on and OTG-off blank cleanly.
+    setup(0);model.reg[REG(OTG0_OTG_CONTROL)/4]=OTG_ACTIVE;
+    model.reg[REG(DP0_DP_VID_STREAM_CNTL)/4]=DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK;io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER)==2 &&
+          F(DP_VID_STREAM_CNTL,DP_VID_STREAM_ENABLE)==0 && F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
+    setup(0);model.reg[REG(DP0_DP_VID_STREAM_CNTL)/4]=DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK;io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER)==0 &&
+          F(DP_VID_STREAM_CNTL,DP_VID_STREAM_ENABLE)==0 && F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
+    // ENABLE=0 with stuck STATUS=1 (both with OTG0 stopped and OTG0 running): immediate disable clears STATUS.
+    setup(4);io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER)==0 &&
+          F(DP_VID_STREAM_CNTL,DP_VID_STREAM_STATUS)==0 && F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
+    CHECK(Bc250DpStreamProgram(&io,&svga)==0);
+    setup(4);model.reg[REG(OTG0_OTG_CONTROL)/4]=OTG_ACTIVE;io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==0 && F(DP_VID_STREAM_CNTL,DP_VID_STREAM_DIS_DEFER)==0 &&
+          F(DP_VID_STREAM_CNTL,DP_VID_STREAM_STATUS)==0 && F(DP_STEER_FIFO,DP_STEER_FIFO_RESET)==1);
+    io.BudgetUs=110000;
+    for(n=0;n<5;++n) {
         setup(n);io.StalledUs=0;CHECK(op(&io,n)==0);total=model.access;
         for(i=1;i<=total;++i) {
             setup(n);io.StalledUs=0;model.failAt=i;
@@ -79,7 +155,14 @@ int main(void)
             CHECK(model.access==i && !model.after);
         }
     }
+    // Immediate-disable path timeout (5 ms bound) with ample budget returns TIMEOUT and leaves DP_STEER_FIFO clear.
+    setup(3);model.stuck=1;io.BudgetUs=100000;io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==BC250_DISP_STATUS_TIMEOUT && io.StalledUs==5000);
+    CHECK(!F(DP_STEER_FIFO,DP_STEER_FIFO_RESET));
     setup(1);model.stuck=1;io.BudgetUs=30;io.StalledUs=0;
+    CHECK(Bc250DpStreamBlank(&io)==BC250_DISP_STATUS_BUDGET && io.StalledUs==30);
+    CHECK(!F(DP_STEER_FIFO,DP_STEER_FIFO_RESET));
+    setup(3);model.stuck=1;io.BudgetUs=30;io.StalledUs=0;
     CHECK(Bc250DpStreamBlank(&io)==BC250_DISP_STATUS_BUDGET && io.StalledUs==30);
     CHECK(!F(DP_STEER_FIFO,DP_STEER_FIFO_RESET));
     setup(0);io.BudgetUs=99;io.StalledUs=0;
