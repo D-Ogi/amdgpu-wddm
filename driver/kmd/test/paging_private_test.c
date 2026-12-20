@@ -133,6 +133,78 @@ static void queuedRecords(void) {
         free(full);
     }
     puts("PASS: OS-private queued records,37 mixed slots and all16384DWORD split starts, command isolation and all131073capacity values");
+    /* Whole-record virtual direct records: 1 job slot per record instead of 1 per DWORD. */
+    {
+        unsigned wsize=0,wrec2=0;void *wslot0,*wslot1,*wslot2;
+        unsigned char zeroSlot[PAGING_PRIVATE_JOB_BYTES]={0};
+        __declspec(align(8)) unsigned scratch[64];
+        memset(data,0xCC,sizeof(data));
+        for(i=0;i<32;i++)data[6+i]=0x300+i;
+        CHECK(PagingPrivateQueuedWholeHeader(data,sizeof(data),0,base,128));
+        wsize=PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,128);
+        CHECK(wsize==PAGING_PRIVATE_HEADER_BYTES+128+PAGING_PRIVATE_JOB_BYTES);
+        CHECK(PagingPrivateQueuedNativeHeader(data+wsize/4,sizeof(data)-wsize,128,base,192,0x9000,64,8,0));
+        wsize+=PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_NATIVE,192);
+        wrec2=wsize;
+        for(i=0;i<3;i++)data[wsize/4+6+i]=0x400+i;
+        CHECK(PagingPrivateQueuedWholeHeader(data+wsize/4,sizeof(data)-wsize,320,base,12));
+        /* Verify 4-byte alignment pad after 12-byte payload and both job slots were zeroed. */
+        CHECK(data[wrec2/4+6+3]==0u);
+        wsize+=PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,12);
+        CHECK(PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,12)==((24u+12u+7u)&~7u)+64u);
+        wslot0=PagingPrivateQueueSlot(data,wsize,base,128,1);
+        wslot1=PagingPrivateQueueSlot(data,wsize,base+128,192,1);
+        wslot2=PagingPrivateQueueSlot(data,wsize,base+320,12,1);
+        CHECK(wslot0 && wslot1 && wslot2 && wslot0!=wslot1 && wslot1!=wslot2 && wslot0!=wslot2);
+        CHECK(!((PAGING_ADDRESS)wslot0&7u) && !((PAGING_ADDRESS)wslot2&7u));
+        CHECK(memcmp(wslot0,zeroSlot,sizeof(zeroSlot))==0 && memcmp(wslot2,zeroSlot,sizeof(zeroSlot))==0);
+        CHECK(PagingPrivateQueueSlot(data,wsize,base,332,1)==wslot0);
+        memset(wslot0,0x55,PAGING_PRIVATE_JOB_BYTES);
+        memset(wslot2,0x66,PAGING_PRIVATE_JOB_BYTES);
+        mixedCalls=0;CHECK(PagingPrivateVisitMixed(data,wsize,base,332,1,mixed,0));
+        CHECK(mixedCalls==3 && spans[0].Kind==PAGING_PRIVATE_DIRECT && spans[0].Dwords==32 &&
+              spans[0].Words[0]==0x300 && spans[0].Words[31]==0x31F &&
+              spans[1].Kind==PAGING_PRIVATE_NATIVE && spans[1].RootPhysical==0x9000 &&
+              spans[2].Kind==PAGING_PRIVATE_DIRECT && spans[2].Dwords==3 && spans[2].Words[2]==0x402);
+        /* Legacy PagingPrivateVisit accepts whole-direct span in virtual mode and refuses partial/physical. */
+        used=0;CHECK(PagingPrivateVisit(data,wsize,base,128,1,visit,0) && used==32 && out[0]==0x300 && out[31]==0x31F);
+        rejected(data,wsize,base+4,124,1);
+        rejected(data,wsize,0,128,0);
+        /* Partial subranges (start, middle, final record end) and physical delivery must be rejected. */
+        CHECK(!PagingPrivateQueueSlot(data,wsize,base+4,124,1));
+        CHECK(!PagingPrivateQueueSlot(data,wsize,base,124,1));
+        CHECK(!PagingPrivateQueueSlot(data,wsize,base,328,1));
+        CHECK(!PagingPrivateQueueSlot(data,wsize,0,128,0));
+        rejectMixed(data,wsize,base+4,124,1);
+        rejectMixed(data,wsize,base,124,1);
+        rejectMixed(data,wsize,base,328,1);
+        rejectMixed(data,wsize,0,128,0);
+        /* Refusal controls: zero base, undersized capacity, unaligned pointer, unknown kind, mutated zero base. */
+        memset(scratch,0xA5,sizeof(scratch));
+        CHECK(!PagingPrivateQueuedWholeHeader(scratch,sizeof(scratch),0,0,16));
+        CHECK(!PagingPrivateQueuedWholeHeader(scratch,95,0,base,4));
+        CHECK(!PagingPrivateQueuedWholeHeader(scratch+1,sizeof(scratch)-4,0,base,16));
+        for(i=0;i<64;i++)CHECK(scratch[i]==0xA5A5A5A5u);
+        CHECK(PagingPrivateQueuedSize(5u,16)==0);
+        CHECK(PagingPrivateQueuedWholeHeader(scratch,sizeof(scratch),0,base,16));
+        scratch[5]=5u;
+        rejectMixed(scratch,PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,16),base,16,1);
+        scratch[5]=PAGING_PRIVATE_QUEUED_DIRECT_WHOLE;scratch[3]=0;scratch[4]=0;
+        rejectMixed(scratch,PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,16),0,16,1);
+        CHECK(PagingPrivateBindRoot(data,wsize,base,332,0xA000));
+        mixedCalls=0;CHECK(PagingPrivateVisitMixed(data,wsize,base,332,1,mixed,0));
+        CHECK(mixedCalls==3 && spans[0].Words[0]==0x300 && spans[1].RootPhysical==0xA000 && spans[2].Words[0]==0x400);
+        for(cap=0;cap<=PAGING_PRIVATE_BUFFER_BYTES;cap++) {
+            bytes=PagingPrivateQueuedWholeDirectCapacity(cap);
+            CHECK(!(bytes&3u) && bytes<=PAGING_PRIVATE_DMA_BYTES);
+            if(bytes)CHECK(PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,bytes)<=cap);
+            if(bytes<PAGING_PRIVATE_DMA_BYTES)
+                CHECK(PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,bytes+4)>cap);
+        }
+        CHECK(PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,base)==PAGING_PRIVATE_DMA_BYTES);
+        CHECK(PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,0)==PagingPrivateQueuedDirectCapacity(PAGING_PRIVATE_BUFFER_BYTES));
+        puts("PASS: whole-record virtual direct queued records, boundary/physical refusal, root rebinding, and full 64 KiB capacity");
+    }
 }
 
 

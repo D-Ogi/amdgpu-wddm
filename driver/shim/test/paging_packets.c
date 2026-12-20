@@ -373,7 +373,51 @@ static void case_gart_invalidate(void)
     test_expected_vmid=0;test_request_calls=0;
     check(bc250_sdma_paging_invalidate_vmid(&g_adev,buf,32,16,&written)==BC250_SDMA_PAGING_EINVAL && !written,"out-of-range VMID refused");
     check(bc250_sdma_paging_invalidate_vmid(&g_adev,buf,32,~0u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"large VMID refused before shift");
-    check(test_request_calls==0 && all_pattern(buf,32,0xCCCCCCCCu),"invalid VMID never reaches encoder or output");
+    check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,0,&written)==BC250_SDMA_PAGING_EINVAL && !written,"empty VMID mask refused");
+    check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,0x10000u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"bit-16 VMID mask refused");
+    check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,~0u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"high-bit VMID mask refused");
+    check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,2u,NULL)==BC250_SDMA_PAGING_EINVAL,"NULL dwords_written refused");
+    check(bc250_sdma_paging_invalidate_vmid_mask(NULL,buf,32,2u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"NULL adev refused");
+    check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,NULL,32,2u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"NULL buffer refused");
+    check(test_request_calls==0 && all_pattern(buf,32,0xCCCCCCCCu),"invalid VMID/mask never reaches encoder or output");
+    /* Multi-VMID bitmask: 14 pool VMIDs (0xFFFA) and all 16 VMIDs (0xFFFF)
+     * each emit ONE 15-dword packet (single write + reset cycle + masked ACK). */
+    {
+        static const unsigned int masks[] = { 0xFFFAu, 0xFFFFu, 0x007Au };
+        unsigned int mi;
+        test_expected_vmid = TEST_ANY_VMID;
+        for (mi = 0; mi < 3u; mi++) {
+            unsigned int m = masks[mi];
+            unsigned int expected_bits = 0, b, idx = 0;
+            for (b = 0; b < 16u; b++) if (m & (1u << b)) expected_bits++;
+            memset(buf, 0xCC, sizeof(buf));
+            test_seen_count = 0;
+            test_request_calls = 0;
+            check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev, buf, 16, m, &written) == BC250_SDMA_PAGING_OK && written == 15,
+                  "multi-VMID mask emits single 15DW packet within 16DW reservation");
+            check(test_request_calls == expected_bits && test_seen_count == expected_bits,
+                  "multi-VMID mask composes request from per-VMID encoder");
+            for (b = 0; b < 16u; b++) {
+                if (m & (1u << b)) {
+                    check(idx < test_seen_count && test_seen_vmids[idx] == b,
+                          "multi-VMID mask calls encoder for each set VMID in ascending order");
+                    idx++;
+                }
+            }
+            check(buf[0] == write && buf[1] == TEST_REQ_ID && buf[2] == (0x13570000u | m),
+                  "multi-VMID request carries combined mask and invariant control bits");
+            check(buf[3] == poll && buf[4] == TEST_REQ_ID * 4 && buf[5] == 0 && buf[6] == 0 && buf[7] == 0 && buf[8] == retry,
+                  "multi-VMID packet keeps ACK reset cycle and zero mask/ref");
+            check(buf[9] == poll && buf[10] == TEST_ACK_ID * 4 && buf[11] == 0 && buf[12] == m && buf[13] == m && buf[14] == retry,
+                  "multi-VMID ACK poll waits for all bits in mask");
+            check(all_pattern(buf + 15, 17, 0xCCCCCCCCu), "multi-VMID mask preserves tail");
+            memset(buf, 0xCC, sizeof(buf));
+            check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev, buf, 15, m, &written) == BC250_SDMA_PAGING_INSUFFICIENT && written == 16,
+                  "multi-VMID mask requires aligned 16DW room");
+            check(all_pattern(buf, 32, 0xCCCCCCCCu), "multi-VMID insufficient writes nothing");
+        }
+        test_expected_vmid = 0;
+    }
 	hub->vmhub_funcs=NULL;
 	check(bc250_sdma_paging_invalidate_gart(&g_adev,buf,32,&written)==BC250_SDMA_PAGING_EINVAL && !written,"uninitialized hub refuses flush construction");
 	hub->vmhub_funcs=&funcs;hub->vm_inv_eng0_ack=~0u;

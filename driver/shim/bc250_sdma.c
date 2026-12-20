@@ -44,12 +44,13 @@
 #define SDMA0_HYP_DEC_REG_END		0x5893
 #define SDMA1_HYP_DEC_REG_OFFSET	0x20
 
-/* amdgpu_ring.c:114, as in bc250_gfx.c: ring_size = roundup_pow_of_two(max_dw * 4 * 2) with the
- * max_dw of 1024 that sdma_v5_0_sw_init() passes to amdgpu_ring_init(). 8 KB.
- *
- * Not taken on trust either: the traced SDMA0_GFX_RB_CNTL write is 0x80840016, whose RB_SIZE field
- * is 11, and order_base_2(ring_size / 4) = 11 gives exactly 8 KB. */
-#define BC250_SDMA_RING_MAX_DW	1024u
+/* Deviation from Linux sdma_v5_0_sw_init() max_dw=1024 (8 KB): WDDM paging
+ * builds pack multiple UPDATE_PAGE_TABLE and FLUSH_TLB records into a 64 KB
+ * DMA buffer, and PagingStreamCapacity clamps inline direct commands to
+ * ring->max_dw. Raising max_dw to 4096 (ring_size = 32 KB, RB_SIZE = 13)
+ * quadruples per-submission paging capacity while preserving the 2 * max_dw
+ * ring_size invariant required by bc250_ring_boundary_pad_size. */
+#define BC250_SDMA_RING_MAX_DW	4096u
 #define BC250_SDMA_RING_SIZE	(BC250_SDMA_RING_MAX_DW * 4u * 2u)
 
 /* sdma_v5_0.c:1941-1944 sdma_v5_0_ring_funcs: align_mask 0xf, and `.nop` is

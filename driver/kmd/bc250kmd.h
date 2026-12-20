@@ -1563,20 +1563,20 @@ NTSTATUS GfxPagingBuildCopyPage(BC250_DEVICE* Device, const BC250_PAGING_ENDPOIN
     PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, BC250_PAGING_COPY_SLICE* Slice);
 NTSTATUS GfxPagingBuildPageGraph(BC250_DEVICE* Device,const BC250_PAGING_ENDPOINT* Source,
     const BC250_PAGING_ENDPOINT* Destination,ULONGLONG Bytes,PVOID Buffer,
-    ULONG Offset,ULONG Free,unsigned Resume,ULONG* Written,unsigned* NextResume);
+    ULONG Offset,ULONG Free,ULONG FreshBytes,unsigned Resume,ULONG* Written,unsigned* NextResume);
 // STATUS_NOT_SUPPORTED classifies local/mixed endpoints before packet emission;
 // those need the table-shadow-aware virtual path. Other failures are not fallback.
 NTSTATUS GfxPagingBuildVirtualPageGraph(BC250_DEVICE* Device,ULONGLONG Root,
     ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,PVOID Buffer,
-    ULONG Offset,ULONG Free,unsigned Resume,ULONG* Written,unsigned* NextResume);
+    ULONG Offset,ULONG Free,ULONG FreshBytes,unsigned Resume,ULONG* Written,unsigned* NextResume);
 SIZE_T GfxPagingCaptureStorageSize(ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes);
 // Does not allocate/free. Storage remains caller-owned even after failure;
 // caller must not reuse it until the capture is detached and its builders drain.
 NTSTATUS GfxPagingCaptureVirtualGraphInPlace(BC250_DEVICE* Device,ULONGLONG Root,
-    ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,PVOID Storage,SIZE_T StorageBytes,
+    ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,ULONG FreshBytes,PVOID Storage,SIZE_T StorageBytes,
     PAGING_GRAPH_CAPTURE** Capture);
 NTSTATUS GfxPagingCaptureVirtualGraph(BC250_DEVICE* Device,ULONGLONG Root,
-    ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,PAGING_GRAPH_CAPTURE** Capture);
+    ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,ULONG FreshBytes,PAGING_GRAPH_CAPTURE** Capture);
 BOOLEAN GfxPagingCapturedLinearSlice(const PAGING_GRAPH_CAPTURE* Capture,ULONGLONG Progress,
     BC250_PAGING_COPY_SLICE* Slice,ULONGLONG* NextProgress);
 NTSTATUS GfxPagingEmitCapturedLinear(BC250_DEVICE* Device,const PAGING_GRAPH_CAPTURE* Capture,
@@ -1586,7 +1586,7 @@ NTSTATUS GfxPagingEmitCapturedLinear(BC250_DEVICE* Device,const PAGING_GRAPH_CAP
 int GfxPagingPlanCapturedGraph(PAGING_GRAPH_CAPTURE* Capture,unsigned Band,unsigned Action,
     unsigned MaxMoves,PAGING_GRAPH_BATCH* Batch,unsigned* NextBand,unsigned* NextAction);
 NTSTATUS GfxPagingEmitCapturedGraph(BC250_DEVICE* Device,PAGING_GRAPH_CAPTURE* Capture,
-    unsigned Band,unsigned Action,PVOID Buffer,ULONG Offset,ULONG Free,ULONG* Written,
+    unsigned Band,unsigned Action,PVOID Buffer,ULONG Offset,ULONG Free,ULONG FreshBytes,ULONG* Written,
     PAGING_GRAPH_BATCH* Batch,unsigned* NextBand,unsigned* NextAction);
 NTSTATUS GfxPagingCheckDisjoint(BC250_DEVICE* Device,const BC250_PAGING_ENDPOINT* Source,
     const BC250_PAGING_ENDPOINT* Destination,ULONGLONG Bytes,BOOLEAN* Disjoint);

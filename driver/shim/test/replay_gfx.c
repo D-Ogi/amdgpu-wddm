@@ -385,9 +385,43 @@ struct result {
 	int gfx_setup_rc, sdma_setup_rc, gfx_rc, sdma_rc, irq_rc;
 };
 
+static int is_sdma_rb_cntl(const char *name)
+{
+	return strcmp(name, "GC.SDMA0_GFX_RB_CNTL") == 0 ||
+	       strcmp(name, "GC.SDMA1_GFX_RB_CNTL") == 0;
+}
+
+/* Intentional deviation from Linux default sched_hw_submission=2 (8 KiB, RB_SIZE=11) to 32 KiB
+ * (RB_SIZE=13): verify every non-RB_SIZE bit matches unit A's Linux trace verbatim and RB_SIZE
+ * equals order_base_2(ring->ring_size / 4u). Matches exclusively so stale RB_SIZE=11 writes fail. */
+static int sdma_rb_cntl_matches(const struct amdgpu_device *adev, const char *name,
+				u32 actual, u32 traced)
+{
+	unsigned int idx;
+	u32 mask, expected_size, expected;
+
+	if (strcmp(name, "GC.SDMA0_GFX_RB_CNTL") == 0)
+		idx = 0;
+	else if (strcmp(name, "GC.SDMA1_GFX_RB_CNTL") == 0)
+		idx = 1;
+	else
+		return 0;
+
+	if (!adev || idx >= (unsigned int)adev->sdma.num_instances ||
+	    adev->sdma.instance[idx].ring.ring_size < 4u)
+		return 0;
+
+	mask = (u32)SDMA0_GFX_RB_CNTL__RB_SIZE_MASK;
+	expected_size = (u32)order_base_2(adev->sdma.instance[idx].ring.ring_size / 4u);
+	expected = (traced & ~mask) |
+		   ((expected_size << SDMA0_GFX_RB_CNTL__RB_SIZE__SHIFT) & mask);
+	return actual == expected;
+}
+
 /* Compare what the run just produced with one trace window, in order, offset for offset and value
  * for value, excepting the registers that carry an address this test chose. */
-static void compare_phase(const char *what, const struct trace_entry *tr, unsigned int tn,
+static void compare_phase(const struct amdgpu_device *adev, const char *what,
+			  const struct trace_entry *tr, unsigned int tn,
 			  struct phase *out)
 {
 	const struct bc250_reg_write *w = backend_writes();
@@ -405,6 +439,10 @@ static void compare_phase(const char *what, const struct trace_entry *tr, unsign
 		} else if (addr) {
 			out->address_exceptions++;
 			continue;
+		} else if (is_sdma_rb_cntl(tr[i].name)) {
+			if (sdma_rb_cntl_matches(adev, tr[i].name, w[i].value, tr[i].value))
+				continue;
+			out->mismatches++;
 		} else if (w[i].value == tr[i].value) {
 			continue;
 		} else {
@@ -693,8 +731,14 @@ static void check_windows_state(const char *sweep, struct amdgpu_device *adev, i
 			differing++;
 			break;
 		}
-		if (w[i].value == g_trace[i].value || is_address_register(g_trace[i].name))
+		if (is_address_register(g_trace[i].name))
 			continue;
+		if (is_sdma_rb_cntl(g_trace[i].name)) {
+			if (sdma_rb_cntl_matches(adev, g_trace[i].name, w[i].value, g_trace[i].value))
+				continue;
+		} else if (w[i].value == g_trace[i].value) {
+			continue;
+		}
 		if (is_grbm_windowed(g_trace[i].name)) {
 			windowed++;
 			continue;
@@ -2703,7 +2747,7 @@ static void run_one(const char *title, const struct run_opts *opt, struct amdgpu
 	printf("  gfx_setup %d, sdma_setup %d, gfx_hw_init %d, sdma_hw_init %d\n",
 	       res->gfx_setup_rc, res->sdma_setup_rc, res->gfx_rc, res->sdma_rc);
 
-	compare_phase("bring-up", g_trace, g_trace_count, &res->bringup);
+	compare_phase(adev, "bring-up", g_trace, g_trace_count, &res->bringup);
 
 	if (res->sdma_rc == 0)
 		res->address_failures = check_addresses(adev, verbose);
@@ -2727,7 +2771,7 @@ static void run_one(const char *title, const struct run_opts *opt, struct amdgpu
 
 		printf("  irq_init_mec_pipes + irq_hw_init + selfring aperture + irq_late_init: %d\n",
 		       res->irq_rc);
-		compare_phase("interrupts", g_trace_irq, g_trace_irq_count, &res->irq);
+		compare_phase(adev, "interrupts", g_trace_irq, g_trace_irq_count, &res->irq);
 	}
 
 	res->unknown_reads = backend_unknown_reads();

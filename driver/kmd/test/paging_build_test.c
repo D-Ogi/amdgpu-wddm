@@ -164,11 +164,25 @@ static NTSTATUS WddmBuildNativePagingCopies(BC250_DEVICE* d, ULONGLONG r, DXGKAR
 { (void)d; (void)r; (void)b; ++builder_calls; return mock.status; }
 static NTSTATUS WddmBuildPagingCopies(BC250_DEVICE* d, ULONGLONG r, DXGKARG_BUILDPAGINGBUFFER* b)
 { (void)d; (void)r; (void)b; ++builder_calls; return mock.status; }
-static ULONG PagingPrivateQueuedDirectCapacity(ULONG PrivateBytes) { return PrivateBytes - PAGING_PRIVATE_HEADER_BYTES; }
+static ULONGLONG last_cap_base;
+static ULONG last_builder_free;
+static ULONG PagingPrivateQueuedDirectCapacity(ULONG PrivateBytes)
+{
+    if (PrivateBytes < PAGING_PRIVATE_HEADER_BYTES + 68u) return 0;
+    return ((PrivateBytes - PAGING_PRIVATE_HEADER_BYTES) / 68u) * 4u;
+}
+static ULONG PagingPrivateQueuedDirectCapacityFor(ULONG PrivateBytes, ULONGLONG Base)
+{
+    last_cap_base = Base;
+    if (!Base) return PagingPrivateQueuedDirectCapacity(PrivateBytes);
+    if (PrivateBytes < PAGING_PRIVATE_HEADER_BYTES + 64u + 8u) return 0;
+    return ((PrivateBytes - PAGING_PRIVATE_HEADER_BYTES - 64u) & ~7u);
+}
 static NTSTATUS GfxPagingBuildUpdate(BC250_DEVICE* d, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u, PVOID Dma,
     ULONG Offset, ULONG Free, ULONG Start, ULONG* Written, ULONG* Next, BC250_WDDM_PAGING_UNSUPPORTED* Unsupported)
 {
-    (void)d; (void)u; (void)Dma; (void)Offset; (void)Free;
+    (void)d; (void)u; (void)Dma; (void)Offset;
+    last_builder_free = Free;
     ++builder_calls;
     *Written = mock.written; *Next = mock.next ? mock.next : Start; *Unsupported = mock.unsupported;
     return mock.status;
@@ -176,7 +190,8 @@ static NTSTATUS GfxPagingBuildUpdate(BC250_DEVICE* d, const DXGK_BUILDPAGINGBUFF
 static NTSTATUS GfxPagingBuildFlush(BC250_DEVICE* d, ULONGLONG Root, PVOID Dma, ULONG Offset, ULONG Free,
                                     ULONG* Written, BC250_WDDM_PAGING_UNSUPPORTED* Unsupported)
 {
-    (void)d; (void)Root; (void)Dma; (void)Offset; (void)Free;
+    (void)d; (void)Root; (void)Dma; (void)Offset;
+    last_builder_free = Free;
     ++builder_calls;
     *Written = mock.written; *Unsupported = mock.unsupported;
     return mock.status;
@@ -212,6 +227,8 @@ static void Fresh(DXGK_BUILDPAGINGBUFFER_OPERATION Operation, DXGK_PAGETABLEUPDA
     memset(&build, 0, sizeof(build));
     builder_calls = vidmm_calls = publishes = published_words = journal_updates = journal_notes = 0;
     native_calls = 0;
+    last_cap_base = ~0ull;
+    last_builder_free = ~0u;
     journal_start = journal_count = journal_kind = journal_failure = 0; journal_cpu = FALSE; journal_bytes = 0;
     logs = 0;
     build.Operation = Operation;
@@ -426,6 +443,23 @@ int main(void)
     Fresh(DXGK_OPERATION_COPY_PAGE_TABLE_ENTRIES, DXGK_PAGETABLEUPDATE_GPU_PHYSICAL, 0);
     mock.status = STATUS_DEVICE_NOT_READY;
     CHECK(Ddi() == STATUS_DEVICE_NOT_READY && wddm_state.PagingContractRefusals == 1);
+
+    /* Direct capacity selection forwards DmaBufferGpuVirtualAddress and clamps dmaFree (including 0 when 24 < privateFree < 96). */
+    Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);
+    build.DmaBufferGpuVirtualAddress = 0x200000ull;
+    build.DmaBufferPrivateDataSize = 256;
+    mock.status = STATUS_SUCCESS; mock.written = 15;
+    CHECK(Ddi() == STATUS_SUCCESS && last_cap_base == 0x200000ull && last_builder_free == 176u);
+    Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_PHYSICAL, 0);
+    build.DmaBufferGpuVirtualAddress = 0;
+    build.DmaBufferPrivateDataSize = 256;
+    mock.status = STATUS_SUCCESS; mock.written = 15;
+    CHECK(Ddi() == STATUS_SUCCESS && last_cap_base == 0 && last_builder_free == 12u);
+    Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);
+    build.DmaBufferGpuVirtualAddress = 0x200000ull;
+    build.DmaBufferPrivateDataSize = 64;
+    mock.status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; mock.written = 0;
+    CHECK(Ddi() == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && last_cap_base == 0x200000ull && last_builder_free == 0u);
 
     printf("BuildPagingBuffer DDI: %u checks, %u failures\n", checks, bad);
     return bad ? 1 : 0;

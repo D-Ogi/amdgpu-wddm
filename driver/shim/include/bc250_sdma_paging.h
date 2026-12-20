@@ -66,9 +66,15 @@ int bc250_sdma_paging_update_ptes(struct amdgpu_device *adev, u32 *buffer,
                                  u64 scratch_mc, u32 sequence,
                                  unsigned int *dwords_written);
 
-/* GFXHUB only, VMID0..15. Uses the same reserved SDMA0 invalidate engine.
+/* GFXHUB only, non-empty 16-bit VMID mask (bits 0..15). Uses one reserved
+ * SDMA0 engine0 write + reset-cycle poll + masked ACK poll across all bits in
+ * vmid_mask (15 dwords instead of 15 * popcount(vmid_mask)).
  * Does not choose a process/VMID, change a root, or synchronize other engines.
- * Caller must keep the target VMID binding valid through execution/completion. */
+ * Caller must keep the target VMID bindings valid through execution/completion. */
+int bc250_sdma_paging_invalidate_vmid_mask(struct amdgpu_device *adev, u32 *buffer,
+                                           unsigned int buffer_dwords, unsigned int vmid_mask,
+                                           unsigned int *dwords_written);
+/* GFXHUB only, VMID0..15. Convenience wrapper over invalidate_vmid_mask. */
 int bc250_sdma_paging_invalidate_vmid(struct amdgpu_device *adev, u32 *buffer,
                                      unsigned int buffer_dwords, unsigned int vmid,
                                      unsigned int *dwords_written);
