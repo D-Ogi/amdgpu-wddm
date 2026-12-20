@@ -43,7 +43,7 @@ When a change does not fit the design cleanly, stop and propose the refactor fir
 
 ## Flavours, builds, and verification
 
-- **Release flavour versus lab flavour (`BD-167`):** `AMDGPU_WDDM_LAB_FLAVOUR` marks diagnostic builds. Without it, the release flavour compiles out raw KMD escapes and forbidden environment overrides. Public releases ship only the release flavour, gated by `tools/quality/flavour_gate.py`.
+- **Release flavour versus lab flavour:** `AMDGPU_WDDM_LAB_FLAVOUR` marks diagnostic builds. Without it, the release flavour compiles out raw KMD escapes and forbidden environment overrides. Public releases ship only the release flavour, gated by `tools/quality/flavour_gate.py`.
 - **Compiler baseline:** compile user-mode C and C++ code with `clang-cl` targeting `x86-64-v3`, with no silent MSVC fallback. Check KMD builds with `driver/kmd/build.ps1` (`stackbudget`, `flavour_gate`, `kmd_pe`).
 - **Incremental release sets:** follow [docs/build-playbook.md](docs/build-playbook.md). Run `-Plan` first and keep the same output directory on retries. Reuse unchanged artifacts with `-KeepFrom`, and reserve `-Rebuild` for clean comparisons.
 - **Verification gates:** run host unit tests, quality gates, and `doclint.py` before hardware tests. Driver changes must pass the relevant Windows 11 25H2 HLK suites (Secure Boot on, Custom Kernel Signers) with zero dumps and zero TDRs. Release candidates must also pass game benchmarks (including Quake II RTX and Rise of the Tomb Raider).
@@ -85,7 +85,7 @@ Prove mapping attributes, command-stream cache operations, and synchronization f
 ## Style
 
 - **Writing standard:** follow [docs/style.md](docs/style.md) (ASD-STE100 Part 1 with [docs/glossary.yaml](docs/glossary.yaml)). Gate docs with `tools/quality/doclint.py` and `tools/quality/doclint_baseline.txt`. New docs start at zero findings. Editing a baselined doc brings that doc to zero findings in the same commit. Records under `docs/archive/` are outside the gate.
-- **Language and punctuation:** keep docs, code, identifiers, and commit messages in English. Use plain ASCII hyphens `-` in prose, never em dashes.
+- **Language and punctuation:** keep docs, code, identifiers, and commit messages in English. Use plain ASCII hyphens `-` in prose, never em dashes. Do not cite private backlog IDs in public docs. Explain rules and issues directly, or link to public GitHub issues.
 - **Polish proverb exception:** a fitting Polish saying or proverb is welcome now and then in READMEs and comments. Write it in Polish with its diacritics, followed by a short English gloss. Dry, slightly dark humour likewise. Let future readers pick up some Polish culture along the way. Never use them in facts (`docs/facts/data/`), evidence files, or safety rules, where precision comes first.
 - **Commits and licensing:** use small, single-topic commits. Commit experiment results together with their evidence and regenerated facts. Follow [CONTRIBUTING.md](CONTRIBUTING.md), [LICENSE.md](LICENSE.md), [NOTICE](NOTICE), and [THIRD-PARTY.md](THIRD-PARTY.md) for all imported or derivative code.
 
