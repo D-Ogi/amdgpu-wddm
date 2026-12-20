@@ -93,7 +93,7 @@
     "flags": 1
   },
   "sources": {
-    "kmd": "bc250-win e1761f7db130904720287314348995f8a7c7f88c (KMD 0.7.216.65): the tester.39v9 KMD, both flavours built by the release set at that commit; the rows of payload/kmd/bc250kmd.sys name the recipe and its arguments.",
+    "kmd": "bc250-win c084557e00490aadf1a3fe6455dc1ce58358868f (KMD 0.7.216.65): the tester.39v9 KMD, both flavours built by the release set at that commit; the rows of payload/kmd/bc250kmd.sys name the recipe and its arguments.",
     "d3d12_shell": "Current tester.39v9 payload sources. release payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm e1761f7db130904720287314348995f8a7c7f88c; lab payload/d3d12/amdgpu_wddm_d3d12.dll: amdgpu-wddm e1761f7db130904720287314348995f8a7c7f88c. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d12_engine": "Current tester.39v9 payload sources. release payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76f3c20b92a3adb6b8ff6f705b11a099e78da68; lab payload/d3d12/amdgpu_wddm_vkd3d.dll: vkd3d-proton f76f3c20b92a3adb6b8ff6f705b11a099e78da68. File rows retain exact recipes, hashes, dependencies and validation limits.",
     "d3d12_icd": "Current tester.39v9 payload sources. release payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 0c72fc51163dc336dd1dc4268a9c575362ca3bd9; lab payload/d3d12/amdgpu_wddm_radv.dll: mesa-amdgpu-wddm 0c72fc51163dc336dd1dc4268a9c575362ca3bd9. File rows retain exact recipes, hashes, dependencies and validation limits.",
@@ -120,7 +120,7 @@
       "sha256": "709157F8263D42ACAF9864BEB62E1EC62C4899DE5E38A7DE4900B27AA0195303",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "e1761f7db130904720287314348995f8a7c7f88c",
+        "commit": "c084557e00490aadf1a3fe6455dc1ce58358868f",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -145,10 +145,10 @@
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
       "source": "scratch/t39/release/set-39v9/artifacts/release/kmd-rel/bc250kmd.sys",
-      "sha256": "E174296A76785DE34C87A4DD8428E31C1263733008CA31931EF033ADD859019D",
+      "sha256": "A64205273EE1E33ED775A4F48212D10F3531B899C62A8D79E5F78373981C1220",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "e1761f7db130904720287314348995f8a7c7f88c",
+        "commit": "c084557e00490aadf1a3fe6455dc1ce58358868f",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -165,9 +165,9 @@
         "output": "package/bc250kmd.sys",
         "unsigned_output": "bc250kmd.unsigned.sys"
       },
-      "size": 1422736,
-      "unsigned_sha256": "0C0364A705FE2B07BE24FFDA363246D75743BFBDDA42B3D59F8375195EB95845",
-      "authenticode_sha256": "B6AB537A0BBF59FD976D47E20BE77D18F5DB1835B0D147826905A4E409A4F073",
+      "size": 1423760,
+      "unsigned_sha256": "2EE5E1948D81DF338D2A64FC6DEF358D2F0614762E7BE8DF92C965E839D308DF",
+      "authenticode_sha256": "B7D757B0E4E6DC8F139294F14AFFD5898B4DADC99ECE8A9EA21FAB523356403F",
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "release"
     },
@@ -175,10 +175,10 @@
       "component": "kmd",
       "path": "payload/kmd/bc250kmd.sys",
       "source": "scratch/t39/release/set-39v9/artifacts/lab/kmd-lab/bc250kmd.sys",
-      "sha256": "6FC67E0E5EA9B7F7AFD20260EB409470905877D774E9905B691021E7865BD4E3",
+      "sha256": "0D997478A2C8F9B6E99B75A5E884EDAE9DCDA02EE78BF513EE9DB2645890A057",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "e1761f7db130904720287314348995f8a7c7f88c",
+        "commit": "c084557e00490aadf1a3fe6455dc1ce58358868f",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
@@ -195,9 +195,9 @@
         "output": "package/bc250kmd.sys",
         "unsigned_output": "bc250kmd.unsigned.sys"
       },
-      "size": 1516944,
-      "unsigned_sha256": "16CF7AAAE028A3184CACD43C232A6DE7FEF4819712B4D33A0CCCAFDB0F3B5E30",
-      "authenticode_sha256": "0AE538FF95ADAB2CF58DA8DA96E1A6E80699EA2F62C208FA0455FA4BA697DE14",
+      "size": 1517968,
+      "unsigned_sha256": "6CE955DA79C49A347BFBFC1C72E6E548738F896CA8CBF1885F1DC752E7246005",
+      "authenticode_sha256": "0FF186A4B400D24EA584D7CDB5EF6442A2491EC6B4E2C35DE22F94B5B1A9EC7E",
       "unverified": "No second clean build of this commit has confirmed these bytes yet, so the row claims no bit-identical rebuild; a build-release-set rebuild that matches them is that confirmation.",
       "flavour": "lab"
     },
@@ -2894,7 +2894,7 @@
       "sha256": "6A3DDC0D835A52CC0C2B19AB045B19C8B982733A767B5F4373DE76B10901B100",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "e1761f7db130904720287314348995f8a7c7f88c",
+        "commit": "c084557e00490aadf1a3fe6455dc1ce58358868f",
         "recipe": "driver/kmd/build.ps1",
         "args": [
           "-Kits",
