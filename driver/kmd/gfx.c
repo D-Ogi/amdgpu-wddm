@@ -4236,7 +4236,7 @@ NTSTATUS GfxPagingCheckDisjoint(BC250_DEVICE* Device,const BC250_PAGING_ENDPOINT
 // job. Equal in-page offsets use independent byte bands for partial ranges.
 static NTSTATUS PagingBuildPageGraphCore(BC250_DEVICE* Device,ULONGLONG Root,const BC250_PAGING_ENDPOINT* Source,
     const BC250_PAGING_ENDPOINT* Destination,ULONGLONG Bytes,PVOID Buffer,
-    ULONG Offset,ULONG Free,unsigned Resume,ULONG* Written,unsigned* NextResume)
+    ULONG Offset,ULONG Free,ULONG FreshBytes,unsigned Resume,ULONG* Written,unsigned* NextResume)
 {
     BC250_PHYSICAL_STREAM stream;
     BC250_GFX* gfx;
@@ -4324,7 +4324,8 @@ static NTSTATUS PagingBuildPageGraphCore(BC250_DEVICE* Device,ULONGLONG Root,con
     result=PagingEmit(&stream,(unsigned*)Buffer,0,sources[0]|PAGING_SYSTEM_ADDRESS,
         gfx->PagingCopyStaging.mc,PAGE_SIZE,&required);
     if(result!=BC250_SDMA_PAGING_INSUFFICIENT || !required)goto Done;
-    maxBudget=PagingStreamCapacity(BC250_GFX_PAGING_BUFFER_BYTES,0,BC250_GFX_PAGING_BUFFER_BYTES,
+    if(FreshBytes>BC250_GFX_PAGING_BUFFER_BYTES)FreshBytes=BC250_GFX_PAGING_BUFFER_BYTES;
+    maxBudget=PagingStreamCapacity(FreshBytes,0,BC250_GFX_PAGING_BUFFER_BYTES,
         gfx->PagingRing->max_dw,gfx->PagingRing->funcs->align_mask,
         bc250_sdma_fence_size(gfx->PagingRing,AMDGPU_FENCE_FLAG_INT));
     if(maxBudget/required<3){status=Root?STATUS_INVALID_PARAMETER:STATUS_NOT_SUPPORTED;goto Done;}
@@ -4382,20 +4383,20 @@ Done:
 
 NTSTATUS GfxPagingBuildPageGraph(BC250_DEVICE* Device,const BC250_PAGING_ENDPOINT* Source,
     const BC250_PAGING_ENDPOINT* Destination,ULONGLONG Bytes,PVOID Buffer,
-    ULONG Offset,ULONG Free,unsigned Resume,ULONG* Written,unsigned* NextResume)
+    ULONG Offset,ULONG Free,ULONG FreshBytes,unsigned Resume,ULONG* Written,unsigned* NextResume)
 {
-    return PagingBuildPageGraphCore(Device,0,Source,Destination,Bytes,Buffer,Offset,Free,Resume,Written,NextResume);
+    return PagingBuildPageGraphCore(Device,0,Source,Destination,Bytes,Buffer,Offset,Free,FreshBytes,Resume,Written,NextResume);
 }
 
 NTSTATUS GfxPagingBuildVirtualPageGraph(BC250_DEVICE* Device,ULONGLONG Root,
     ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,PVOID Buffer,
-    ULONG Offset,ULONG Free,unsigned Resume,ULONG* Written,unsigned* NextResume)
+    ULONG Offset,ULONG Free,ULONG FreshBytes,unsigned Resume,ULONG* Written,unsigned* NextResume)
 {
     BC250_PAGING_ENDPOINT source={0},destination={0};
     *Written=0;*NextResume=Resume;
     if(!Root)return STATUS_INVALID_PARAMETER;
     source.Address=Source;destination.Address=Destination;source.Length=destination.Length=Bytes;
-    return PagingBuildPageGraphCore(Device,Root,&source,&destination,Bytes,Buffer,Offset,Free,Resume,Written,NextResume);
+    return PagingBuildPageGraphCore(Device,Root,&source,&destination,Bytes,Buffer,Offset,Free,FreshBytes,Resume,Written,NextResume);
 }
 
 // Exact caller-owned storage requirement, including unaligned endpoints. The
@@ -4417,7 +4418,7 @@ SIZE_T GfxPagingCaptureStorageSize(ULONGLONG Source,ULONGLONG Destination,ULONGL
 // Capture once, before any table-changing copy can be accepted. Later batches
 // use physical identities; neither the root nor an OS pointer is resolved again.
 NTSTATUS GfxPagingCaptureVirtualGraphInPlace(BC250_DEVICE* Device,ULONGLONG Root,
-    ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,PVOID Storage,SIZE_T StorageBytes,
+    ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,ULONG FreshBytes,PVOID Storage,SIZE_T StorageBytes,
     PAGING_GRAPH_CAPTURE** Capture)
 {
     PAGING_GRAPH_CAPTURE* c=NULL;BC250_PHYSICAL_STREAM stream;
@@ -4508,7 +4509,8 @@ NTSTATUS GfxPagingCaptureVirtualGraphInPlace(BC250_DEVICE* Device,ULONGLONG Root
     if(!probe)probe=sources[0]-(ULONGLONG)Device->VramPhysical.QuadPart+Device->VramMcBase;
     result=PagingEmit(&stream,&query,0,probe,gfx->PagingCopyStaging.mc,PAGE_SIZE,&required);
     if(result!=BC250_SDMA_PAGING_INSUFFICIENT || !required)goto Done;
-    capacity=PagingStreamCapacity(BC250_GFX_PAGING_BUFFER_BYTES,0,BC250_GFX_PAGING_BUFFER_BYTES,
+    if(FreshBytes>BC250_GFX_PAGING_BUFFER_BYTES)FreshBytes=BC250_GFX_PAGING_BUFFER_BYTES;
+    capacity=PagingStreamCapacity(FreshBytes,0,BC250_GFX_PAGING_BUFFER_BYTES,
         gfx->PagingRing->max_dw,gfx->PagingRing->funcs->align_mask,
         bc250_sdma_fence_size(gfx->PagingRing,AMDGPU_FENCE_FLAG_INT));
     c->RequiredDwords=required;c->MaxAtomicMoves=capacity/required;
@@ -4529,7 +4531,7 @@ Done:
 // Transitional allocating adapter. Context reservation will call the in-place
 // core directly; the current DDI route still owns this allocation/failure policy.
 NTSTATUS GfxPagingCaptureVirtualGraph(BC250_DEVICE* Device,ULONGLONG Root,
-    ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,PAGING_GRAPH_CAPTURE** Capture)
+    ULONGLONG Source,ULONGLONG Destination,ULONGLONG Bytes,ULONG FreshBytes,PAGING_GRAPH_CAPTURE** Capture)
 {
     SIZE_T bytes=GfxPagingCaptureStorageSize(Source,Destination,Bytes);
     PVOID storage;NTSTATUS status;
@@ -4537,7 +4539,7 @@ NTSTATUS GfxPagingCaptureVirtualGraph(BC250_DEVICE* Device,ULONGLONG Root,
     if(!Device || !Root || !bytes)return STATUS_INVALID_PARAMETER;
     storage=ExAllocatePool2(POOL_FLAG_PAGED,bytes,BC250_GFX_TAG);
     if(!storage)return STATUS_INSUFFICIENT_RESOURCES;
-    status=GfxPagingCaptureVirtualGraphInPlace(Device,Root,Source,Destination,Bytes,storage,bytes,Capture);
+    status=GfxPagingCaptureVirtualGraphInPlace(Device,Root,Source,Destination,Bytes,FreshBytes,storage,bytes,Capture);
     if(NT_SUCCESS(status))(*Capture)->Owner.PoolTag=BC250_GFX_TAG;
     else ExFreePoolWithTag(storage,BC250_GFX_TAG);
     return status;
@@ -4640,7 +4642,7 @@ int GfxPagingPlanCapturedGraph(PAGING_GRAPH_CAPTURE* Capture,unsigned Band,unsig
 // Emit only from retained identities. Batch and proposed cursor become usable
 // together on success; publication, not construction, advances the owner cursor.
 NTSTATUS GfxPagingEmitCapturedGraph(BC250_DEVICE* Device,PAGING_GRAPH_CAPTURE* Capture,
-    unsigned Band,unsigned Action,PVOID Buffer,ULONG Offset,ULONG Free,ULONG* Written,
+    unsigned Band,unsigned Action,PVOID Buffer,ULONG Offset,ULONG Free,ULONG FreshBytes,ULONG* Written,
     PAGING_GRAPH_BATCH* Batch,unsigned* NextBand,unsigned* NextAction)
 {
     BC250_PHYSICAL_STREAM stream;BC250_GFX* gfx;
@@ -4654,7 +4656,8 @@ NTSTATUS GfxPagingEmitCapturedGraph(BC250_DEVICE* Device,PAGING_GRAPH_CAPTURE* C
     if(!gfx || !gfx->PagingReady || !gfx->PagingRing || !gfx->PagingDevicePtr ||
        gfx->PagingCopyStaging.size<PAGE_SIZE || gfx->PagingCopyStaging.mc!=Capture->ScratchMc ||
        Device->VramMcBase!=Capture->VramMcBase || (ULONGLONG)Device->VramPhysical.QuadPart!=Capture->VramPhysical)goto Done;
-    fresh=PagingStreamCapacity(BC250_GFX_PAGING_BUFFER_BYTES,0,BC250_GFX_PAGING_BUFFER_BYTES,
+    if(FreshBytes>BC250_GFX_PAGING_BUFFER_BYTES)FreshBytes=BC250_GFX_PAGING_BUFFER_BYTES;
+    fresh=PagingStreamCapacity(FreshBytes,0,BC250_GFX_PAGING_BUFFER_BYTES,
         gfx->PagingRing->max_dw,gfx->PagingRing->funcs->align_mask,
         bc250_sdma_fence_size(gfx->PagingRing,AMDGPU_FENCE_FLAG_INT));
     if(Capture->MaxAtomicMoves>fresh/Capture->RequiredDwords)goto Done;
@@ -5237,8 +5240,8 @@ Done:
 // EnableVmidPool 0 the buffer invalidates VMID 1, the single WDDM VMID, exactly as 0.7.213.1. With the pool it
 // invalidates Bc250VmidFlushMask: every VMID that holds Root, every pool member and every other VMID holding a
 // root at all, because the VMID that holds Root when this buffer is built need not be the one that holds it when
-// SDMA executes it (vmid_pool.h). One invalidation per VMID, back to back in one record; all or nothing, so an
-// INSUFFICIENT answer leaves no partial set behind and the next buffer starts the whole set again.
+// SDMA executes it (vmid_pool.h). Emits a single 15-dword multi-VMID bitmask invalidation packet in one record;
+// all or nothing, so an INSUFFICIENT answer leaves no partial packet behind and the next buffer retries cleanly.
 NTSTATUS GfxPagingBuildFlush(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
                             _Inout_ PVOID DmaBuffer, ULONG DmaBufferOffset, ULONG DmaBufferFree,
                             _Out_ ULONG* DwordsWritten,
@@ -5271,12 +5274,12 @@ NTSTATUS GfxPagingBuildFlush(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
         mask = Bc250VmidFlushMask(&gfx->Vmid, gfx->VmidMembers, Root);
         KeReleaseSpinLock(&gfx->VmidLock, irql);
     } else mask = 1u << BC250_VMID_LEGACY;
-    for (v = 0; v < BC250_VMID_COUNT && result == BC250_SDMA_PAGING_OK; v++) {
-        if (!(mask & (1u << v))) continue;
-        written = 0;
-        result = bc250_sdma_paging_invalidate_vmid(gfx->PagingDevicePtr,(u32*)DmaBuffer + total,budget - total,v,
-                                                   &written);
-        if (result == BC250_SDMA_PAGING_OK) { total += written; count++; }
+    if (mask != 0) {
+        for (v = 0; v < BC250_VMID_COUNT; v++) {
+            if (mask & (1u << v)) count++;
+        }
+        result = bc250_sdma_paging_invalidate_vmid_mask(gfx->PagingDevicePtr, (u32*)DmaBuffer, budget, mask, &written);
+        if (result == BC250_SDMA_PAGING_OK) total = written;
     }
     if (result == BC250_SDMA_PAGING_OK) {
         (void)VidMmBumpPteGen();
@@ -5368,7 +5371,7 @@ static void GfxLogPagingSubmit(_Inout_ BC250_GFX* Gfx, ULONG Dwords, ULONGLONG S
 // graph names outside the functions it parses, not a C parser, so a writer that it cannot see still needs review):
 // - this path: one submission at a time. PagingSubmitInFlight is claimed before Sdma0RingLock and stays set until
 //   the fence of the last submission arrives (GfxPagingFenceArrivedAccess), so when this path pads, no paging work is
-//   unretired, and its pad and request (pad < aligned request <= max_dw 1024) fit the 2048-dword ring;
+//   unretired, and its pad and request (pad < aligned request <= max_dw 4096) fit the 8192-dword (32 KiB) ring;
 // - SdmaIbStartupControl, SdmaVaStartupControl and the stage 7 ring tests of GfxInitializeHardware: before WDDM
 //   publication (SdmaIbStartupControl refuses a published adapter), and each waits for its own fence;
 // - the stage 7 ring tests of a retained resume (GfxPowerRetainedLocked): PowerSuspended has kept this path from
@@ -5462,13 +5465,19 @@ static NTSTATUS GfxSubmitPagingAccess(_Inout_ BC250_DEVICE* Device, const void* 
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     // Lab row Q5: one paging job that SDMA0 cannot finish. The poll goes before the job's own fence, so the OS fence
-    // of this job never arrives and the OS timeout of node 1 starts the recovery.
+    // of this job never arrives and the OS timeout of node 1 starts the recovery. Check ring headroom before consuming
+    // the trigger so near-full paging DMA buffers are not refused by amdgpu_ring_alloc.
     labHangAddr = bc250_sdma_fence_addr(gfx->PagingDevicePtr, BC250_PAGING_LAB_HANG_SLOT);
-    if (labHangAddr != 0 && GuardLabTakeEngineHang(1))
+    if (labHangAddr != 0)
     {
-        labHang = TRUE;
-        *(volatile u32*)((char*)gfx->PagingDevicePtr->sdma.fence_mem.cpu + BC250_PAGING_LAB_HANG_SLOT*8u) = 0;
-        KeMemoryBarrier();
+        ULONG hangAligned = (dwords + bc250_sdma_fence_size(ring, AMDGPU_FENCE_FLAG_INT) +
+                             BC250_SDMA_MEM_WAIT_DW + ring->funcs->align_mask) & ~ring->funcs->align_mask;
+        if (hangAligned <= ring->max_dw && GuardLabTakeEngineHang(1))
+        {
+            labHang = TRUE;
+            *(volatile u32*)((char*)gfx->PagingDevicePtr->sdma.fence_mem.cpu + BC250_PAGING_LAB_HANG_SLOT*8u) = 0;
+            KeMemoryBarrier();
+        }
     }
 #endif
     KeAcquireSpinLock(&gfx->Sdma0RingLock, &irql);

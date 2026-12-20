@@ -49,10 +49,22 @@ typedef struct PAGING_NATIVE_RESULT {
 // reused only after its previous real completion/cancellation ownership ends.
 #define PAGING_PRIVATE_QUEUED_DIRECT 2u
 #define PAGING_PRIVATE_QUEUED_NATIVE 3u
+// Virtual-addressed direct record submitted only on whole-record boundaries
+// (same delivery contract as PAGING_PRIVATE_QUEUED_NATIVE): reserves one
+// 64-byte job slot per record instead of one per command DWORD.
+#define PAGING_PRIVATE_QUEUED_DIRECT_WHOLE 4u
 #define PAGING_PRIVATE_JOB_BYTES 64u
 unsigned PagingPrivateQueuedSize(unsigned kind, unsigned bytes);
 unsigned PagingPrivateQueuedDirectCapacity(unsigned privateBytes);
+unsigned PagingPrivateQueuedWholeDirectCapacity(unsigned privateBytes);
+static __inline unsigned PagingPrivateQueuedDirectCapacityFor(unsigned privateBytes, PAGING_ADDRESS base)
+{
+    return base ? PagingPrivateQueuedWholeDirectCapacity(privateBytes)
+                : PagingPrivateQueuedDirectCapacity(privateBytes);
+}
 int PagingPrivateQueuedHeader(unsigned* record, unsigned capacity, unsigned offset,
+    PAGING_ADDRESS base, unsigned bytes);
+int PagingPrivateQueuedWholeHeader(unsigned* record, unsigned capacity, unsigned offset,
     PAGING_ADDRESS base, unsigned bytes);
 int PagingPrivateQueuedNativeHeader(unsigned* record, unsigned capacity, unsigned offset,
     PAGING_ADDRESS base, unsigned bytes, PAGING_ADDRESS rootPhysical,

@@ -197,18 +197,20 @@ static void PagingWaitRegister(struct amdgpu_ring *ring, u32 reg, u32 value, u32
 	                         SDMA_PKT_POLL_REGMEM_DW5_INTERVAL(10));
 }
 
-int bc250_sdma_paging_invalidate_vmid(struct amdgpu_device *adev, u32 *buffer,
-                                     unsigned int buffer_dwords, unsigned int vmid, unsigned int *dwords_written)
+int bc250_sdma_paging_invalidate_vmid_mask(struct amdgpu_device *adev, u32 *buffer,
+                                           unsigned int buffer_dwords, unsigned int vmid_mask,
+                                           unsigned int *dwords_written)
 {
 	struct amdgpu_ring ring;
 	const struct amdgpu_vmhub *hub;
-	u32 req, ack, value;
+	u32 req, ack, value = 0;
+	unsigned int v;
 	const unsigned int ndw = 3u + 6u + 6u;
 
 	if (dwords_written == NULL)
 		return BC250_SDMA_PAGING_EINVAL;
 	*dwords_written = 0;
-	if (adev == NULL || buffer == NULL || vmid >= 16)
+	if (adev == NULL || buffer == NULL || vmid_mask == 0 || (vmid_mask & ~0xFFFFu) != 0)
 		return BC250_SDMA_PAGING_EINVAL;
 	hub = &adev->vmhub[AMDGPU_GFXHUB(0)];
 	if (hub->vmhub_funcs == NULL || hub->vmhub_funcs->get_invalidate_req == NULL)
@@ -219,7 +221,12 @@ int bc250_sdma_paging_invalidate_vmid(struct amdgpu_device *adev, u32 *buffer,
 	ack = hub->vm_inv_eng0_ack;
 	if (req > SDMA_PKT_SRBM_WRITE_ADDR_addr_mask || ack > (~0u >> 2))
 		return BC250_SDMA_PAGING_EINVAL;
-	value = hub->vmhub_funcs->get_invalidate_req(vmid, 0);
+	/* Compose the 16-bit PER_VMID_INVALIDATE_REQ mask and invariant flush
+	 * control bits directly from the per-IP vmhub encoder (GFX10..GFX12). */
+	for (v = 0; v < 16u; v++) {
+		if (vmid_mask & (1u << v))
+			value |= hub->vmhub_funcs->get_invalidate_req(v, 0);
+	}
 	PagingRingInit(&ring, adev, buffer, buffer_dwords);
 	if (PagingReserve(&ring, ndw) != 0) {
 		*dwords_written = PagingAligned(ndw);
@@ -228,9 +235,20 @@ int bc250_sdma_paging_invalidate_vmid(struct amdgpu_device *adev, u32 *buffer,
 	PagingWriteRegister(&ring, req, value);
 	/* Upstream: wait for a cycle to reset vm_inv_eng*_ack before polling ACK. */
 	PagingWaitRegister(&ring, req, 0, 0);
-	PagingWaitRegister(&ring, ack, 1u << vmid, 1u << vmid);
+	PagingWaitRegister(&ring, ack, vmid_mask, vmid_mask);
 	*dwords_written = (unsigned int)ring.wptr;
 	return BC250_SDMA_PAGING_OK;
+}
+
+int bc250_sdma_paging_invalidate_vmid(struct amdgpu_device *adev, u32 *buffer,
+                                     unsigned int buffer_dwords, unsigned int vmid, unsigned int *dwords_written)
+{
+	if (dwords_written == NULL)
+		return BC250_SDMA_PAGING_EINVAL;
+	*dwords_written = 0;
+	if (vmid >= 16u)
+		return BC250_SDMA_PAGING_EINVAL;
+	return bc250_sdma_paging_invalidate_vmid_mask(adev, buffer, buffer_dwords, 1u << vmid, dwords_written);
 }
 
 int bc250_sdma_paging_invalidate_gart(struct amdgpu_device *adev, u32 *buffer,

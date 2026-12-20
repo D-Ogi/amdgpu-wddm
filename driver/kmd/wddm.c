@@ -7871,6 +7871,7 @@ static NTSTATUS WddmPublishPagingRecordCore(_Inout_ DXGKARG_BUILDPAGINGBUFFER* B
                                         const BC250_PAGING_COPY_SLICE* Transfer, const PAGING_GRAPH_BATCH* Graph)
 {
     ULONG* record;
+    ULONG recordKind, recordSize;
     NTSTATUS status;
     if (Build==NULL || Build->pDmaBuffer==NULL || Build->pDmaBufferPrivateData==NULL ||
         Written==0 || Written>Build->DmaSize/sizeof(ULONG)) return STATUS_INVALID_PARAMETER;
@@ -7880,8 +7881,15 @@ static NTSTATUS WddmPublishPagingRecordCore(_Inout_ DXGKARG_BUILDPAGINGBUFFER* B
        Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT ||
        Build->Operation==DXGK_OPERATION_UNMAP_APERTURE_SEGMENT))return STATUS_INVALID_PARAMETER;
     record=(ULONG*)Build->pDmaBufferPrivateData;
-    if (!PagingPrivateQueuedHeader((unsigned*)record,Build->DmaBufferPrivateDataSize,
-            Build->DmaBufferWriteOffset,Build->DmaBufferGpuVirtualAddress,Written*4u)) return STATUS_INVALID_PARAMETER;
+    recordKind=Build->DmaBufferGpuVirtualAddress ? PAGING_PRIVATE_QUEUED_DIRECT_WHOLE : PAGING_PRIVATE_QUEUED_DIRECT;
+    if (recordKind==PAGING_PRIVATE_QUEUED_DIRECT_WHOLE) {
+        if (!PagingPrivateQueuedWholeHeader((unsigned*)record,Build->DmaBufferPrivateDataSize,
+                Build->DmaBufferWriteOffset,Build->DmaBufferGpuVirtualAddress,Written*4u)) return STATUS_INVALID_PARAMETER;
+    } else {
+        if (!PagingPrivateQueuedHeader((unsigned*)record,Build->DmaBufferPrivateDataSize,
+                Build->DmaBufferWriteOffset,Build->DmaBufferGpuVirtualAddress,Written*4u)) return STATUS_INVALID_PARAMETER;
+    }
+    recordSize=PagingPrivateQueuedSize(recordKind,Written*4u);
     if (Update) {
         if (Next<=Start) { record[0]=0; return STATUS_INVALID_PARAMETER; }
         status=VidMmCommitPagingUpdate(&Build->UpdatePageTable,Start,Next-Start);
@@ -7909,8 +7917,8 @@ static NTSTATUS WddmPublishPagingRecordCore(_Inout_ DXGKARG_BUILDPAGINGBUFFER* B
         if(!NT_SUCCESS(status)){record[0]=0;return status;}
     }
     RtlCopyMemory(Build->pDmaBuffer,(PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Written*4u);
-    Build->pDmaBufferPrivateData=(PUCHAR)record+PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT,Written*4u);
-    Build->DmaBufferPrivateDataSize-=PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT,Written*4u);
+    Build->pDmaBufferPrivateData=(PUCHAR)record+recordSize;
+    Build->DmaBufferPrivateDataSize-=recordSize;
     if (Build->DmaBufferPrivateDataSize>=sizeof(ULONG)) *(ULONG*)Build->pDmaBufferPrivateData=0;
     Build->pDmaBuffer=(PUCHAR)Build->pDmaBuffer+Written*4u;
     Build->DmaSize-=Written*4u;
@@ -8044,8 +8052,8 @@ static NTSTATUS WddmBuildPagingCopies(_Inout_ BC250_DEVICE* Device, ULONGLONG Ro
             status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;break;
         }
         record[0]=0;
-        if (freeBytes>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-            freeBytes=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+        if (freeBytes>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+            freeBytes=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
         status=GfxPagingBuildCopyRange(Device,Root,range,(PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,
             Build->DmaBufferWriteOffset,freeBytes,&written,&source,&destination,&unsupported);
         if (!NT_SUCCESS(status)) break;
@@ -8088,8 +8096,8 @@ static NTSTATUS WddmBuildPhysicalFill(BC250_DEVICE* Device, DXGKARG_BUILDPAGINGB
         return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
     record=(ULONG*)Build->pDmaBufferPrivateData;record[0]=0;
     capacity=Build->DmaSize;
-    if (capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-        capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+    if (capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+        capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
     status=GfxPagingBuildPhysical(Device,NULL,&destination,TRUE,bytes,Build->Fill.FillPattern,
         (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Build->DmaBufferWriteOffset,capacity,
         start,&written,&next);
@@ -8260,8 +8268,8 @@ static NTSTATUS WddmBuildVirtualFill(BC250_DEVICE* Device, ULONGLONG Root,
             status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;break;
         }
         record[0]=0;
-        if (capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-            capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+        if (capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+            capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
         status=GfxPagingBuildFillPage(Device,Root,address,count,Build->FillVirtual.FillPattern,
             (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Build->DmaBufferWriteOffset,capacity,
             &written,&physical,&system);
@@ -8310,10 +8318,11 @@ static NTSTATUS WddmBuildVirtualTransfer(BC250_DEVICE* Device, ULONGLONG Root,
         if(progress==bytes)return STATUS_SUCCESS;
         if(!record || Build->DmaBufferPrivateDataSize<=PAGING_PRIVATE_HEADER_BYTES)
             return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
-        if(capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-            capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+        if(capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+            capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
         status=GfxPagingBuildVirtualPageGraph(Device,Root,src,dst,bytes,
             (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,originalOffset,capacity,
+            PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,Build->DmaBufferGpuVirtualAddress),
             Build->MultipassOffset,&written,&next);
         if(status!=STATUS_NOT_SUPPORTED) {
             if(status!=STATUS_SUCCESS && status!=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)return status;
@@ -8345,8 +8354,8 @@ static NTSTATUS WddmBuildVirtualTransfer(BC250_DEVICE* Device, ULONGLONG Root,
             status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;break;
         }
         record[0]=0;
-        if (capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-            capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+        if (capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+            capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
         // Per-slice aliases stage. Arbitrary cross-page physical alias dependencies
         // are still unresolved; VA ordering alone cannot establish physical order.
         status=GfxPagingBuildVirtualCopyPage(Device,Root,src+progress,dst+progress,count,FALSE,
@@ -8389,17 +8398,20 @@ static NTSTATUS WddmBuildCapturedVirtualTransfer(BC250_DEVICE* Device,ULONGLONG 
         // No command can be accepted with zero output capacity. Ask for a fresh
         // OS buffer before retaining identities or acquiring capture storage.
         if(!Build->DmaSize || !Build->pDmaBufferPrivateData ||
-           !PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
+           !PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
             return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
         needed=GfxPagingCaptureStorageSize(src,dst,bytes);
         storage=PagingCaptureStorage(Owner,(ULONGLONG)needed);
         if(storage)
             status=GfxPagingCaptureVirtualGraphInPlace(Device,Root,src,dst,bytes,
+                PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,Build->DmaBufferGpuVirtualAddress),
                 storage,needed,&capture);
         else
             // Oversized/exhausted arena fallback remains explicit. Independent
             // multipass plans may share available reservation spans.
-            status=GfxPagingCaptureVirtualGraph(Device,Root,src,dst,bytes,&capture);
+            status=GfxPagingCaptureVirtualGraph(Device,Root,src,dst,bytes,
+                PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,Build->DmaBufferGpuVirtualAddress),
+                &capture);
         if(!NT_SUCCESS(status))return status;
         capture->Owner.ReservationBytes=storage?((ULONGLONG)needed+7)&~7ull:0;
         capture->Owner.Allocation=Build->TransferVirtual.hAllocation;
@@ -8449,7 +8461,7 @@ static NTSTATUS WddmBuildCapturedVirtualTransfer(BC250_DEVICE* Device,ULONGLONG 
             ULONG capacity=Build->DmaSize,written=0;ULONGLONG next;
             BC250_PAGING_COPY_SLICE slice;const BC250_PAGING_COPY_SLICE* commit=NULL;
             if(!record || Build->DmaBufferPrivateDataSize<=PAGING_PRIVATE_HEADER_BYTES){status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;break;}
-            if(capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+            if(capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
             record[0]=0;
             status=GfxPagingEmitCapturedLinear(Device,capture,(PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,
                 Build->DmaBufferWriteOffset,capacity,&written,&slice,&next);
@@ -8470,11 +8482,12 @@ static NTSTATUS WddmBuildCapturedVirtualTransfer(BC250_DEVICE* Device,ULONGLONG 
         if(!record || Build->DmaBufferPrivateDataSize<=PAGING_PRIVATE_HEADER_BYTES) {
             status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;break;
         }
-        if(capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-            capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+        if(capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+            capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
         record[0]=0;
         status=GfxPagingEmitCapturedGraph(Device,capture,capture->Owner.Band,capture->Owner.Action,
             (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Build->DmaBufferWriteOffset,capacity,
+            PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,Build->DmaBufferGpuVirtualAddress),
             &written,&batch,&nextBand,&nextAction);
         if(!NT_SUCCESS(status))break;
         if(written) {
@@ -8519,8 +8532,8 @@ static NTSTATUS WddmBuildAperture(BC250_DEVICE* Device, DXGKARG_BUILDPAGINGBUFFE
     if (!record || Build->DmaBufferPrivateDataSize<=PAGING_PRIVATE_HEADER_BYTES)
         return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
     record[0]=0;
-    if (capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-        capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+    if (capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+        capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
     status=GfxPagingBuildAperture(Device,&operation,Build->MultipassOffset,
         (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Build->DmaBufferWriteOffset,capacity,&written,&next);
     if (written) {
@@ -8566,11 +8579,13 @@ static NTSTATUS WddmBuildPhysicalTransfer(BC250_DEVICE* Device, DXGKARG_BUILDPAG
             if (progress==total) return STATUS_SUCCESS;
             if (!record || Build->DmaBufferPrivateDataSize<=PAGING_PRIVATE_HEADER_BYTES)
                 return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
-            if (capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-                capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+            if (capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+                capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
             record[0]=0;
             status=GfxPagingBuildPageGraph(Device,&source,&destination,total,
-                (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,originalOffset,capacity,Build->MultipassOffset,&written,&next);
+                (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,originalOffset,capacity,
+                PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,Build->DmaBufferGpuVirtualAddress),
+                Build->MultipassOffset,&written,&next);
             // Keep the existing refusal policy for unimplemented alias graphs;
             // the restricted DDI error contract remains tracked in the audit.
             if (status==STATUS_NOT_SUPPORTED) return STATUS_INVALID_PARAMETER;
@@ -8605,8 +8620,8 @@ static NTSTATUS WddmBuildPhysicalTransfer(BC250_DEVICE* Device, DXGKARG_BUILDPAG
             status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;break;
         }
         record[0]=0;
-        if (capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
-            capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+        if (capacity>PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress))
+            capacity=PagingPrivateQueuedDirectCapacityFor(Build->DmaBufferPrivateDataSize,Build->DmaBufferGpuVirtualAddress);
         status=GfxPagingBuildCopyPageEx(Device,&source,&destination,begin,(ULONG)(end-begin),overlap,
             (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Build->DmaBufferWriteOffset,capacity,&written,&slice);
         if (!NT_SUCCESS(status)) break;
@@ -8837,7 +8852,8 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         if (record == NULL || privateFree <= PAGING_PRIVATE_HEADER_BYTES)
             return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
         record[0]=0; // invalidate stale contents before emitting a new record
-        if (dmaFree > PagingPrivateQueuedDirectCapacity(privateFree)) dmaFree=PagingPrivateQueuedDirectCapacity(privateFree);
+        if (dmaFree > PagingPrivateQueuedDirectCapacityFor(privateFree, pBuildPagingBuffer->DmaBufferGpuVirtualAddress))
+            dmaFree=PagingPrivateQueuedDirectCapacityFor(privateFree, pBuildPagingBuffer->DmaBufferGpuVirtualAddress);
         // FLUSH_TLB: flush all addresses of every VMID that can hold the requested root, including when the root
         // is not bound now (gfx.c GfxPagingBuildFlush; VMID 1 alone with EnableVmidPool 0). No root rewrite.
         if (update)

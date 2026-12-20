@@ -46,6 +46,8 @@ unsigned PagingPrivateQueuedSize(unsigned kind,unsigned bytes)
     if(!bytes || (bytes&3u) || bytes>65536u)return 0;
     if(kind==PAGING_PRIVATE_QUEUED_DIRECT) {
         header=PAGING_PRIVATE_HEADER_BYTES+bytes;slots=bytes/4u;
+    } else if(kind==PAGING_PRIVATE_QUEUED_DIRECT_WHOLE) {
+        header=PAGING_PRIVATE_HEADER_BYTES+bytes;slots=1;
     } else if(kind==PAGING_PRIVATE_QUEUED_NATIVE) {
         header=PAGING_PRIVATE_NATIVE_BYTES;slots=1;
     } else return 0;
@@ -64,6 +66,19 @@ unsigned PagingPrivateQueuedDirectCapacity(unsigned capacity)
     return words*4u;
 }
 
+unsigned PagingPrivateQueuedWholeDirectCapacity(unsigned capacity)
+{
+    unsigned overhead=PAGING_PRIVATE_HEADER_BYTES+PAGING_PRIVATE_JOB_BYTES;
+    unsigned maxPayload,words;
+    if(capacity<overhead+4u)return 0;
+    maxPayload=capacity-overhead;
+    if(maxPayload>PAGING_PRIVATE_DMA_BYTES)maxPayload=PAGING_PRIVATE_DMA_BYTES;
+    words=maxPayload/4u;
+    while(words && PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,words*4u)>capacity)
+        --words;
+    return words*4u;
+}
+
 static void ClearQueuedStorage(unsigned* r,unsigned prefix,unsigned total)
 {
     unsigned i;
@@ -78,6 +93,17 @@ int PagingPrivateQueuedHeader(unsigned* r,unsigned capacity,unsigned offset,
        !PagingPrivateHeader(r,capacity,offset,base,bytes))return 0;
     ClearQueuedStorage(r,PAGING_PRIVATE_HEADER_BYTES+bytes,size);
     r[5]=PAGING_PRIVATE_QUEUED_DIRECT;
+    return 1;
+}
+
+int PagingPrivateQueuedWholeHeader(unsigned* r,unsigned capacity,unsigned offset,
+    PAGING_ADDRESS base,unsigned bytes)
+{
+    unsigned size=PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,bytes);
+    if(!r || ((PAGING_ADDRESS)r&7u) || !base || !size || capacity<size ||
+       !PagingPrivateHeader(r,capacity,offset,base,bytes))return 0;
+    ClearQueuedStorage(r,PAGING_PRIVATE_HEADER_BYTES+bytes,size);
+    r[5]=PAGING_PRIVATE_QUEUED_DIRECT_WHOLE;
     return 1;
 }
 
@@ -109,9 +135,10 @@ static int Walk(const unsigned* data,unsigned capacity,PAGING_ADDRESS start,unsi
         base=((PAGING_ADDRESS)r[4]<<32)|r[3];
         if(r[0]!=PRIVATE_MAGIC || !RangeValid(offset,base,count))return 0;
         address=(virtualAddress?base:0)+offset;end=address+count;
-        if(r[5]>PAGING_PRIVATE_QUEUED_NATIVE)return 0;
+        if(r[5]>PAGING_PRIVATE_QUEUED_DIRECT_WHOLE)return 0;
         queued=r[5]>=PAGING_PRIVATE_QUEUED_DIRECT;
         span.Kind=r[5]&1u;
+        if(r[5]==PAGING_PRIVATE_QUEUED_DIRECT_WHOLE && (!virtualAddress || !base))return 0;
         if(span.Kind==PAGING_PRIVATE_DIRECT) {
             if(count>capacity-cursor-PAGING_PRIVATE_HEADER_BYTES)return 0;
             privateBytes=PAGING_PRIVATE_HEADER_BYTES+count;
@@ -134,6 +161,7 @@ static int Walk(const unsigned* data,unsigned capacity,PAGING_ADDRESS start,unsi
         if(span.Kind==PAGING_PRIVATE_NATIVE) {
             if(skip || take!=count)return 0;
         } else {
+            if(r[5]==PAGING_PRIVATE_QUEUED_DIRECT_WHOLE && (skip || take!=count))return 0;
             span.Words=r+PAGING_PRIVATE_HEADER_BYTES/4+skip/4;span.Dwords=take/4;
         }
         if(visit && !visit(context,&span))return 0;
@@ -186,7 +214,7 @@ void* PagingPrivateQueueSlot(void* data,unsigned capacity,PAGING_ADDRESS start,
         if(start>=address && start<address+r[1]) {
             unsigned prefix,index;
             if(r[5]<PAGING_PRIVATE_QUEUED_DIRECT)return 0;
-            prefix=r[5]==PAGING_PRIVATE_QUEUED_DIRECT ? PAGING_PRIVATE_HEADER_BYTES+r[1] : PAGING_PRIVATE_NATIVE_BYTES;
+            prefix=r[5]==PAGING_PRIVATE_QUEUED_NATIVE ? PAGING_PRIVATE_NATIVE_BYTES : PAGING_PRIVATE_HEADER_BYTES+r[1];
             index=r[5]==PAGING_PRIVATE_QUEUED_DIRECT ? (unsigned)(start-address)/4u : 0;
             return (unsigned char*)r+((prefix+7u)&~7u)+index*PAGING_PRIVATE_JOB_BYTES;
         }
