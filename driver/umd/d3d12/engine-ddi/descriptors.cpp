@@ -86,11 +86,12 @@ void APIENTRY destroy_heap(D3D12DDI_HDEVICE device, D3D12DDI_HDESCRIPTORHEAP h) 
         c->report(E_INVALIDARG);
         return;
     }
-    drain_all(c, Drain::Destroy);
-    release_engine(r->h);
+    IUnknown* engine = r->h.engine;
+    r->h.engine = nullptr;
     r->alloc_count = 0;
     poison(r->h);
     c->live.fetch_sub(1);
+    defer_release(c, engine);
 }
 
 UINT APIENTRY descriptor_size(D3D12DDI_HDEVICE device, D3D12DDI_DESCRIPTOR_HEAP_TYPE type) {

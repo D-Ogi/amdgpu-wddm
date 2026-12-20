@@ -43,6 +43,7 @@
 //  14. The multiplane-overlay bit of CheckFormatSupport (set_overlay_format_hook, BD-223 R1): only from the shell's
 //      rule, only that bit, only on an answer with support bits.
 #include "internal.h"
+#include "pso-async.h"
 #include "replay.h"
 #include "fixture-raylib.h"
 #include "../../../contract/amdgpu_wddm_surface_format.h"
@@ -124,12 +125,19 @@ double ns_per(uint64_t ticks, uint64_t count) { return count ? 1e9 * static_cast
 struct Thing final : IUnknown {
     uint32_t id = 0;
     std::atomic<ULONG> refs{1};
+    void (*on_zero)(int, void*) = nullptr;
+    int order_code = 0;
+    void* order_ctx = nullptr;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** out) override {
         if (out) *out = nullptr;
         return E_NOINTERFACE;
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
-    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = --refs;
+        if (n == 0 && on_zero) on_zero(order_code, order_ctx);
+        return n;
+    }
 };
 
 template <class I> class Unknown : public I {
@@ -3287,8 +3295,9 @@ int main() {
     }
 
     // 6. Destroys while four threads record. Each recording thread hands an object to the destroyer once it has
-    //    recorded its last call naming it; the destroys drain every ring, so no pending call names a released object.
-    //    The workers are held at the lists' gate until the first drain waits, then spend 20 us in every call.
+    //    recorded its last call naming it; Wave 6B defers release of ordinary objects behind each active ring's
+    //    published watermark instead of stalling on Drain::Destroy, so no pending call names a released object.
+    //    The workers run live (gate signalled) spending 20 us per call; sub-tests below hold gate to test defer/reap.
     {
         Fixture f;
         check(f.on(), "destroys: policy on");
@@ -3303,7 +3312,7 @@ int main() {
             PipelineRecord pipelines[kObjects]{};
             QueryHeapRecord queries[kObjects]{};
         };
-        const HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        const HANDLE gate = CreateEventW(nullptr, TRUE, TRUE, nullptr);
         auto recorders = std::make_unique<Recorder[]>(kThreads);
         for (int t = 0; t < kThreads; ++t) {
             Recorder& r = recorders[t];
@@ -3328,7 +3337,6 @@ int main() {
         std::vector<std::pair<int, int>> handed;
         std::atomic<int> finished{0};
         uint64_t destroyed = 0;
-        bool parked = false;
         std::thread destroyer([&] {
             std::vector<std::pair<int, int>> batch;
             for (;;) {
@@ -3344,15 +3352,11 @@ int main() {
                 }
                 for (const auto& [t, k] : batch) {
                     Recorder& r = recorders[t];
-                    auto destroy = [&] {
-                        g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{&r.signatures[k]});
-                        g_core.pfnDestroyPipelineState(f.hdevice, D3D12DDI_HPIPELINESTATE{&r.pipelines[k]});
-                        g_core.pfnDestroyQueryHeap(f.hdevice, D3D12DDI_HQUERYHEAP{&r.queries[k]});
-                        g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{},
-                                                         D3D12DDI_HRESOURCE{&r.resources[k]});
-                    };
-                    if (destroyed) destroy();
-                    else parked = held(f.replay(), gate, destroy);
+                    g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{&r.signatures[k]});
+                    g_core.pfnDestroyPipelineState(f.hdevice, D3D12DDI_HPIPELINESTATE{&r.pipelines[k]});
+                    g_core.pfnDestroyQueryHeap(f.hdevice, D3D12DDI_HQUERYHEAP{&r.queries[k]});
+                    g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{},
+                                                     D3D12DDI_HRESOURCE{&r.resources[k]});
                     ++destroyed;
                 }
                 batch.clear();
@@ -3394,6 +3398,8 @@ int main() {
             });
         for (std::thread& t : threads) t.join();
         destroyer.join();
+        // Workers may still be finishing the final close bursts; drain + reap before checking final refcounts.
+        drain_all(&f.context, Drain::Teardown);
         uint64_t stale = 0, crossed = 0, odd = 0, calls = 0, timeouts = 0;
         bool released = true;
         for (int t = 0; t < kThreads; ++t) {
@@ -3410,9 +3416,534 @@ int main() {
               "destroys: %llu objects destroyed while %d threads recorded %llu engine calls; none named a released "
               "object (stale %llu, crossed %llu)",
               ull(destroyed * 4), kThreads, ull(calls), ull(stale), ull(crossed));
-        check(parked && f.waits(Drain::Destroy) > 0,
-              "destroys: %llu of %llu destroy drains waited for pending calls (the window the drain closes)",
-              ull(f.waits(Drain::Destroy)), ull(f.calls(Drain::Destroy)));
+        check(f.replay()->deferred_total.load() > 0 && f.waits(Drain::Destroy) <= f.replay()->deferred_fallbacks.load(),
+              "destroys: Wave 6B watermark-deferred %llu releases (fallbacks %llu, Drain::Destroy waits %llu)",
+              ull(f.replay()->deferred_total.load()), ull(f.replay()->deferred_fallbacks.load()),
+              ull(f.waits(Drain::Destroy)));
+
+        // Wave 6B (a): non-blocking watermark defer across all 6 deferred object kinds (all 6 genuinely referenced
+        // on wl) + independent present_frame() reaping check before any list drain runs.
+        {
+            ListBox& wl = f.list();
+            ResetEvent(gate);
+            wl.engine.caller = self;
+            wl.engine.gate = gate;
+            f.reset(wl);
+            Thing obj_rs, obj_pso, obj_qh, obj_dh, obj_cs, obj_res;
+            obj_rs.id = 8001; obj_pso.id = 8002; obj_qh.id = 8003;
+            obj_dh.id = 8004; obj_cs.id = 8005; obj_res.id = 8006;
+            RootSignatureRecord rec_rs{{Tag::RootSignature, 0, &obj_rs, &f.context}};
+            PipelineRecord rec_pso{{Tag::PipelineState, 0, &obj_pso, &f.context}};
+            QueryHeapRecord rec_qh{{Tag::QueryHeap, 0, &obj_qh, &f.context}, D3D12_QUERY_HEAP_TYPE_OCCLUSION, 1};
+            DescriptorHeapRecord rec_dh{{Tag::DescriptorHeap, 0, &obj_dh, &f.context}};
+            CommandSignatureRecord rec_cs{{Tag::CommandSignature, 0, &obj_cs, &f.context}};
+            ResourceRecord rec_res{{Tag::Resource, 0, &obj_res, &f.context}};
+            rec_res.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rec_res.kind = ResourceKind::Placed;
+            f.context.live.fetch_add(6);
+
+            D3D12DDI_HDESCRIPTORHEAP dh_arr[1] = {D3D12DDI_HDESCRIPTORHEAP{&rec_dh}};
+            D3D12DDIARG_BUFFER_PLACEMENT arg_buf{};
+            arg_buf.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&rec_res};
+            g_list.pfnSetGraphicsRootSignature(wl.h, D3D12DDI_HROOTSIGNATURE{&rec_rs});
+            g_list.pfnSetPipelineState(wl.h, D3D12DDI_HPIPELINESTATE{&rec_pso});
+            g_list.pfnBeginQuery(wl.h, D3D12DDI_HQUERYHEAP{&rec_qh}, D3D12DDI_QUERY_TYPE_OCCLUSION, 0);
+            g_list.pfnSetDescriptorHeaps(wl.h, 1, dh_arr);
+            g_list.pfnExecuteIndirect(wl.h, D3D12DDI_HCOMMANDSIGNATURE{&rec_cs}, 1, arg_buf,
+                                      D3D12DDIARG_BUFFER_PLACEMENT{});
+            g_list.pfnResourceCopy(wl.h, D3D12DDI_HRESOURCE{&rec_res}, D3D12DDI_HRESOURCE{&rec_res});
+            const uint64_t waits_before = f.waits(Drain::Destroy);
+
+            g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{&rec_rs});
+            g_core.pfnDestroyPipelineState(f.hdevice, D3D12DDI_HPIPELINESTATE{&rec_pso});
+            g_core.pfnDestroyQueryHeap(f.hdevice, D3D12DDI_HQUERYHEAP{&rec_qh});
+            g_core.pfnDestroyDescriptorHeap(f.hdevice, D3D12DDI_HDESCRIPTORHEAP{&rec_dh});
+            g_core.pfnDestroyCommandSignature(f.hdevice, D3D12DDI_HCOMMANDSIGNATURE{&rec_cs});
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&rec_res});
+
+            const bool all_still_alive = obj_rs.refs.load() == 1 && obj_pso.refs.load() == 1 &&
+                                         obj_qh.refs.load() == 1 && obj_dh.refs.load() == 1 &&
+                                         obj_cs.refs.load() == 1 && obj_res.refs.load() == 1;
+            check(f.waits(Drain::Destroy) == waits_before && all_still_alive &&
+                      f.replay()->deferred_count.load() == 6,
+                  "Wave 6B defer: 6 destroys returned non-blocking with refs alive (waits=%llu deferred=%u)",
+                  ull(f.waits(Drain::Destroy) - waits_before), f.replay()->deferred_count.load());
+
+            SetEvent(gate);
+            g_list.pfnCloseCommandList(wl.h);
+            // Wait for ring 0's worker to pass published WITHOUT calling replay_drain_list so present_frame() is
+            // independently verified as the reap site.
+            Replay* rp = f.replay();
+            const uint32_t rc = rp->count.load(std::memory_order_acquire);
+            for (uint32_t iter = 0; iter < 5000; ++iter) {
+                bool caught_up = true;
+                for (uint32_t i = 0; i < rc; ++i)
+                    if (rp->rings[i]->done.load(std::memory_order_acquire) <
+                        rp->rings[i]->published.load(std::memory_order_acquire))
+                        caught_up = false;
+                if (caught_up) break;
+                Sleep(1);
+            }
+            const bool alive_before_present = obj_rs.refs.load() == 1 && obj_pso.refs.load() == 1 &&
+                                              obj_qh.refs.load() == 1 && obj_dh.refs.load() == 1 &&
+                                              obj_cs.refs.load() == 1 && obj_res.refs.load() == 1;
+            present_frame(&f.context);
+            const bool all_released = obj_rs.refs.load() == 0 && obj_pso.refs.load() == 0 &&
+                                      obj_qh.refs.load() == 0 && obj_dh.refs.load() == 0 &&
+                                      obj_cs.refs.load() == 0 && obj_res.refs.load() == 0;
+            check(alive_before_present && all_released && wl.engine.stale == 0 &&
+                      f.replay()->deferred_count.load() == 0,
+                  "Wave 6B reap: worker replayed 6 referenced objects with 0 stale refs and present_frame reaped all "
+                  "(before=%d released=%d stale=%llu left=%u)",
+                  int(alive_before_present), int(all_released), ull(wl.engine.stale),
+                  f.replay()->deferred_count.load());
+        }
+
+        // Wave 6B (b): committed Resource+Heap shared Backing (refs==2) release order (res -> heap -> free_memory)
+        // and cancel_initialization b->retained defer ordering.
+        {
+            struct OrderLog {
+                std::vector<int> events; // 1=res, 2=heap, 3=bheap, 4=free_memory
+                std::atomic<uint32_t> freed{0};
+            } olog;
+            auto record_order = [](int code, void* ctx) {
+                static_cast<OrderLog*>(ctx)->events.push_back(code);
+            };
+            static OrderLog* s_olog = nullptr;
+            s_olog = &olog;
+            const auto saved_free = f.context.hooks.free_memory;
+            f.context.hooks.free_memory = [](void*, const ImportedMemory*) noexcept -> HRESULT {
+                if (s_olog) {
+                    s_olog->events.push_back(4);
+                    s_olog->freed.fetch_add(1);
+                }
+                return S_OK;
+            };
+
+            ListBox& bl = f.list();
+            ResetEvent(gate);
+            bl.engine.caller = self;
+            bl.engine.gate = gate;
+            f.reset(bl);
+            Thing o_res, o_heap, o_bheap;
+            o_res.id = 8021; o_res.on_zero = record_order; o_res.order_code = 1; o_res.order_ctx = &olog;
+            o_heap.id = 8022; o_heap.on_zero = record_order; o_heap.order_code = 2; o_heap.order_ctx = &olog;
+            o_bheap.id = 8023; o_bheap.on_zero = record_order; o_bheap.order_code = 3; o_bheap.order_ctx = &olog;
+            auto* b = new Backing{};
+            b->device = &f.context;
+            b->heap = reinterpret_cast<ID3D12Heap*>(&o_bheap);
+            b->imported = true;
+            b->memory.size = sizeof(ImportedMemory);
+            b->memory.memory = (VkDeviceMemory)(uintptr_t)1;
+            b->memory.byte_size = 65536;
+            b->memory.allocation = 1;
+            b->memory.gpu_va = 0x100000;
+            b->release_node = new PendingRelease{};
+            b->refs.store(2);
+            ResourceRecord rec_cr{{Tag::Resource, 0, &o_res, &f.context}};
+            rec_cr.backing = b;
+            rec_cr.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rec_cr.kind = ResourceKind::Committed;
+            HeapRecord rec_ch{{Tag::Heap, 0, &o_heap, &f.context}, b};
+            f.context.live.fetch_add(2);
+
+            g_list.pfnResourceCopy(bl.h, D3D12DDI_HRESOURCE{&rec_cr}, D3D12DDI_HRESOURCE{&rec_cr});
+            const uint64_t waits_before = f.waits(Drain::Destroy);
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&rec_ch}, D3D12DDI_HRESOURCE{&rec_cr});
+            const bool deferred_ok = f.waits(Drain::Destroy) == waits_before && o_res.refs.load() == 1 &&
+                                     o_heap.refs.load() == 1 && o_bheap.refs.load() == 1 && olog.freed.load() == 0;
+            SetEvent(gate);
+            f.close(bl);
+            replay_drain_list(f.replay(), &bl.record, Drain::Ecl);
+            const bool order_ok = olog.events.size() == 4 && olog.events[0] == 1 && olog.events[1] == 2 &&
+                                  olog.events[2] == 3 && olog.events[3] == 4;
+            check(deferred_ok && order_ok && olog.freed.load() == 1 && bl.engine.stale == 0,
+                  "Wave 6B backing order: committed Resource+Heap deferred cleanly and released res->heap->bheap->free "
+                  "(def=%d order=%d freed=%u stale=%llu)",
+                  int(deferred_ok), int(order_ok), olog.freed.load(), ull(bl.engine.stale));
+
+            // Sub-case: cancel_initialization retains r->h.engine in b->retained until backing retires.
+            olog.events.clear();
+            olog.freed.store(0);
+            ResetEvent(gate);
+            f.reset(bl);
+            Thing r_ret, r_bheap;
+            r_ret.id = 8024; r_ret.on_zero = record_order; r_ret.order_code = 1; r_ret.order_ctx = &olog;
+            r_bheap.id = 8025; r_bheap.on_zero = record_order; r_bheap.order_code = 3; r_bheap.order_ctx = &olog;
+            auto* b2 = new Backing{};
+            b2->device = &f.context;
+            b2->heap = reinterpret_cast<ID3D12Heap*>(&r_bheap);
+            b2->imported = true;
+            b2->memory.size = sizeof(ImportedMemory);
+            b2->memory.memory = (VkDeviceMemory)(uintptr_t)2;
+            b2->memory.byte_size = 65536;
+            b2->memory.allocation = 2;
+            b2->memory.gpu_va = 0x200000;
+            b2->release_node = new PendingRelease{};
+            b2->refs.store(2);
+            ResourceRecord rec_init{{Tag::Resource, 0, &r_ret, &f.context}};
+            rec_init.backing = b2;
+            rec_init.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rec_init.kind = ResourceKind::Committed;
+            rec_init.init_state = kInitRecorded;
+            HeapRecord rec_inith{{Tag::Heap, 0, nullptr, &f.context}, b2};
+            f.context.live.fetch_add(2);
+            g_list.pfnResourceCopy(bl.h, D3D12DDI_HRESOURCE{&rec_init}, D3D12DDI_HRESOURCE{&rec_init});
+            g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&rec_inith}, D3D12DDI_HRESOURCE{&rec_init});
+            const bool ret_alive = b2->retained == &r_ret && r_ret.refs.load() == 1 && olog.freed.load() == 0;
+            SetEvent(gate);
+            f.close(bl);
+            replay_drain_list(f.replay(), &bl.record, Drain::Ecl);
+            const bool ret_order = olog.events.size() == 3 && olog.events[0] == 1 && olog.events[1] == 3 &&
+                                   olog.events[2] == 4;
+            check(ret_alive && ret_order && olog.freed.load() == 1 && bl.engine.stale == 0,
+                  "Wave 6B cancel_initialization: b->retained kept alive behind watermark and released before b->heap/free "
+                  "(alive=%d order=%d freed=%u stale=%llu)",
+                  int(ret_alive), int(ret_order), olog.freed.load(), ull(bl.engine.stale));
+
+            f.context.hooks.free_memory = saved_free;
+            s_olog = nullptr;
+        }
+
+        // Wave 6B (c): synchronous Drain::Destroy preserved for linear, adopted (resource & heap-only), and present_copy.
+        {
+            ListBox& al = f.list();
+            al.engine.caller = self;
+            al.engine.gate = gate;
+            // 1. linear backing
+            {
+                ResetEvent(gate);
+                f.reset(al);
+                Thing obj_lin;
+                obj_lin.id = 8010;
+                auto* b = new Backing{};
+                b->device = &f.context;
+                b->release_node = new PendingRelease{};
+                b->linear = true;
+                b->refs.store(1);
+                ResourceRecord rec_lin{{Tag::Resource, 0, &obj_lin, &f.context}};
+                rec_lin.backing = b;
+                rec_lin.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rec_lin.kind = ResourceKind::Placed;
+                f.context.live.fetch_add(1);
+                g_list.pfnResourceCopy(al.h, D3D12DDI_HRESOURCE{&rec_lin}, D3D12DDI_HRESOURCE{&rec_lin});
+                const uint64_t waits_before = f.waits(Drain::Destroy);
+                const bool parked = held(f.replay(), gate, [&] {
+                    g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&rec_lin});
+                });
+                check(parked && f.waits(Drain::Destroy) > waits_before && obj_lin.refs.load() == 0 &&
+                          al.engine.stale == 0,
+                      "Wave 6B sync guard (linear): Drain::Destroy preserved (parked=%d waits=%llu refs=%u stale=%llu)",
+                      int(parked), ull(f.waits(Drain::Destroy) - waits_before), obj_lin.refs.load(),
+                      ull(al.engine.stale));
+                f.close(al);
+            }
+            // 2. adopted resource backing
+            {
+                ResetEvent(gate);
+                f.reset(al);
+                Thing obj_ad;
+                obj_ad.id = 8011;
+                auto* b = new Backing{};
+                b->device = &f.context;
+                b->release_node = new PendingRelease{};
+                b->adopted = true;
+                b->refs.store(1);
+                ResourceRecord rec_ad{{Tag::Resource, 0, &obj_ad, &f.context}};
+                rec_ad.backing = b;
+                rec_ad.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rec_ad.kind = ResourceKind::Placed;
+                f.context.live.fetch_add(1);
+                g_list.pfnResourceCopy(al.h, D3D12DDI_HRESOURCE{&rec_ad}, D3D12DDI_HRESOURCE{&rec_ad});
+                const uint64_t waits_before = f.waits(Drain::Destroy);
+                const bool parked = held(f.replay(), gate, [&] {
+                    g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&rec_ad});
+                });
+                check(parked && f.waits(Drain::Destroy) > waits_before && obj_ad.refs.load() == 0 &&
+                          al.engine.stale == 0,
+                      "Wave 6B sync guard (adopted res): Drain::Destroy preserved (parked=%d waits=%llu refs=%u stale=%llu)",
+                      int(parked), ull(f.waits(Drain::Destroy) - waits_before), obj_ad.refs.load(),
+                      ull(al.engine.stale));
+                f.close(al);
+            }
+            // 3. adopted heap-only backing
+            {
+                ResetEvent(gate);
+                f.reset(al);
+                Thing obj_ah;
+                obj_ah.id = 8012;
+                auto* b = new Backing{};
+                b->device = &f.context;
+                b->release_node = new PendingRelease{};
+                b->adopted = true;
+                b->refs.store(1);
+                HeapRecord rec_ah{{Tag::Heap, 0, &obj_ah, &f.context}, b};
+                f.context.live.fetch_add(1);
+                f.draws(al, 1, 1);
+                const uint64_t waits_before = f.waits(Drain::Destroy);
+                const bool parked = held(f.replay(), gate, [&] {
+                    g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{&rec_ah}, D3D12DDI_HRESOURCE{});
+                });
+                check(parked && f.waits(Drain::Destroy) > waits_before && obj_ah.refs.load() == 0 &&
+                          al.engine.stale == 0,
+                      "Wave 6B sync guard (adopted heap): Drain::Destroy preserved (parked=%d waits=%llu refs=%u stale=%llu)",
+                      int(parked), ull(f.waits(Drain::Destroy) - waits_before), obj_ah.refs.load(),
+                      ull(al.engine.stale));
+                f.close(al);
+            }
+            // 4. present_copy != nullptr
+            {
+                ResetEvent(gate);
+                f.reset(al);
+                Thing obj_pc, obj_pc_img;
+                obj_pc.id = 8013; obj_pc_img.id = 8014;
+                auto* pcs = new PresentCopySurface{};
+                pcs->engine = reinterpret_cast<ID3D12Resource*>(&obj_pc_img);
+                ResourceRecord rec_pc{{Tag::Resource, 0, &obj_pc, &f.context}};
+                rec_pc.present_copy = pcs;
+                rec_pc.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rec_pc.kind = ResourceKind::Placed;
+                f.context.live.fetch_add(1);
+                g_list.pfnResourceCopy(al.h, D3D12DDI_HRESOURCE{&rec_pc}, D3D12DDI_HRESOURCE{&rec_pc});
+                const uint64_t waits_before = f.waits(Drain::Destroy);
+                const bool parked = held(f.replay(), gate, [&] {
+                    g_core.pfnDestroyHeapAndResource(f.hdevice, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&rec_pc});
+                });
+                check(parked && f.waits(Drain::Destroy) > waits_before && obj_pc.refs.load() == 0 &&
+                          obj_pc_img.refs.load() == 0 && al.engine.stale == 0,
+                      "Wave 6B sync guard (present_copy): Drain::Destroy preserved (parked=%d waits=%llu refs=%u/%u stale=%llu)",
+                      int(parked), ull(f.waits(Drain::Destroy) - waits_before), obj_pc.refs.load(),
+                      obj_pc_img.refs.load(), ull(al.engine.stale));
+                f.close(al);
+            }
+        }
+
+        // Wave 6B (d): PsoJob deferred release (Done deferred vs Queued non-Done immediate cancel) + pso_off flush
+        // while replay is still active.
+        {
+            struct PsoHookState {
+                HANDLE entered = nullptr;
+                HANDLE gate = nullptr;
+            } pstate{CreateEventW(nullptr, TRUE, FALSE, nullptr), CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+            PsoPolicy pso_on_pol{};
+            pso_on_pol.size = sizeof(PsoPolicy);
+            pso_on_pol.enabled = 1;
+            pso_on_pol.workers = 1;
+            pso_on_pol.shell = &pstate;
+            pso_on_pol.run = [](void* s, PsoBody body, void* arg) {
+                auto* st = static_cast<PsoHookState*>(s);
+                SetEvent(st->entered);
+                WaitForSingleObject(st->gate, 5000);
+                body(arg);
+            };
+            pso_on_pol.drained = [](void*) {};
+            check(set_pso_policy(&f.context, &pso_on_pol) == S_OK, "Wave 6B pso: policy on");
+
+            // Hold the single PSO pool worker inside a blocker job so a second submitted job stays Queued (non-Done).
+            PsoPlan blk_plan{};
+            blk_plan.compute = true;
+            PsoJob* blk_job = pso_submit(&f.context, std::move(blk_plan));
+            const bool worker_held = blk_job && WaitForSingleObject(pstate.entered, 5000) == WAIT_OBJECT_0;
+
+            Thing obj_done_pso, obj_cancel_root;
+            obj_done_pso.id = 8031; obj_cancel_root.id = 8032;
+            PsoPlan cancel_plan{};
+            cancel_plan.compute = true;
+            cancel_plan.root = reinterpret_cast<ID3D12RootSignature*>(&obj_cancel_root);
+            PsoJob* cancel_job = pso_submit(&f.context, std::move(cancel_plan)); // AddRefs obj_cancel_root -> refs == 2
+            PipelineRecord rec_cancel{{Tag::PipelineState, 0, nullptr, &f.context}, {}, false, cancel_job};
+            PipelineRecord rec_blk{{Tag::PipelineState, 0, nullptr, &f.context}, {}, false, blk_job};
+
+            ListBox& pl = f.list();
+            ResetEvent(gate);
+            pl.engine.caller = self;
+            pl.engine.gate = gate;
+            f.reset(pl);
+
+            auto* done_job = new PsoJob{};
+            done_job->context = &f.context;
+            done_job->id = 9999;
+            done_job->state.store(static_cast<uint32_t>(PsoState::Done), std::memory_order_release);
+            done_job->pso = reinterpret_cast<ID3D12PipelineState*>(&obj_done_pso);
+            PipelineRecord rec_done{{Tag::PipelineState, 0, nullptr, &f.context}, {}, false, done_job};
+            f.context.live.fetch_add(3);
+
+            g_list.pfnSetPipelineState(pl.h, D3D12DDI_HPIPELINESTATE{&rec_done});
+            const uint64_t waits_before = f.waits(Drain::Destroy);
+
+            // 1. Non-Done (Queued) job cancels immediately via pso_destroy without deferring or stalling replay.
+            g_core.pfnDestroyPipelineState(f.hdevice, D3D12DDI_HPIPELINESTATE{&rec_cancel});
+            const bool non_done_cancelled = worker_held && cancel_job && f.waits(Drain::Destroy) == waits_before &&
+                                            obj_cancel_root.refs.load() == 1 &&
+                                            f.replay()->deferred_pso_count.load() == 0 &&
+                                            f.context.pso->aborted.load() == 1;
+
+            // 2. Done job defers behind replay watermark without stalling on Drain::Destroy.
+            g_core.pfnDestroyPipelineState(f.hdevice, D3D12DDI_HPIPELINESTATE{&rec_done});
+            const bool done_deferred = f.waits(Drain::Destroy) == waits_before && obj_done_pso.refs.load() == 1 &&
+                                       f.replay()->deferred_pso_count.load() == 1;
+
+            // Release the PSO worker so the blocker job completes, then destroy it too.
+            SetEvent(pstate.gate);
+            g_core.pfnDestroyPipelineState(f.hdevice, D3D12DDI_HPIPELINESTATE{&rec_blk});
+
+            // 3. Turn PSO policy off WHILE replay is still active: pso_off must flush deferred PSO jobs via
+            //    replay_flush_deferred_pso before tearing down PsoAsync.
+            PsoPolicy pso_off_pol{};
+            pso_off_pol.size = sizeof(PsoPolicy);
+            pso_off_pol.enabled = 0;
+            const bool off_parked = held(f.replay(), gate, [&] {
+                check(set_pso_policy(&f.context, &pso_off_pol) == S_OK, "Wave 6B pso: policy off while replay on");
+            });
+            check(non_done_cancelled && done_deferred && off_parked && obj_done_pso.refs.load() == 0 &&
+                      f.replay()->deferred_pso_count.load() == 0 && f.context.pso == nullptr && pl.engine.stale == 0,
+                  "Wave 6B pso cancel+defer+pso_off flush: cancel=%d defer=%d parked=%d done_refs=%u left=%u stale=%llu",
+                  int(non_done_cancelled), int(done_deferred), int(off_parked), obj_done_pso.refs.load(),
+                  f.replay()->deferred_pso_count.load(), ull(pl.engine.stale));
+            CloseHandle(pstate.entered);
+            CloseHandle(pstate.gate);
+            f.close(pl);
+        }
+
+        // Wave 6B (e): destroy_device_context flushes deferred replay backings before process_retired() and live
+        // count check (Blocker #1 regression: two_phase==1 retires cleanly -> S_OK; retirement_lost==true -> S_FALSE).
+        {
+            auto run_ddc_case = [&](bool two_phase, bool ret_lost) {
+                auto* dc = new DeviceContext{};
+                Shell sh{};
+                FakeDevice fdev{};
+                std::atomic<uint32_t> freed{0};
+                static std::atomic<uint32_t>* s_freed = nullptr;
+                s_freed = &freed;
+                dc->hooks = {sizeof(ShellHooks), &sh, device_error, list_error, device_lost, bind_table, nullptr,
+                             [](void*, const ImportedMemory*) noexcept -> HRESULT {
+                                 if (s_freed) s_freed->fetch_add(1);
+                                 return S_OK;
+                             }};
+                dc->device = &fdev;
+                for (UINT& n : dc->increments) n = kDescriptor;
+                dc->retirement_lost = ret_lost;
+                const D3D12DDI_HDEVICE hd{dc};
+                if (two_phase) {
+                    const ReleasePolicy rp_rel{sizeof(ReleasePolicy), 1};
+                    set_release_policy(dc, &rp_rel);
+                }
+                const ReplayPolicy rp_on{sizeof(ReplayPolicy), 1, 2, 256u << 10, &sh,
+                                         [](void*, ReplayBody b, void* r) { b(r); },
+                                         [](void*) {}, nullptr};
+                set_replay_policy(dc, &rp_on);
+
+                PoolBox pb{};
+                const D3D12DDIARG_CREATE_COMMAND_POOL_0040 pool_args{D3D12DDI_COMMAND_POOL_FLAG_NONE};
+                const D3D12DDIARG_CREATE_COMMAND_RECORDER_0040 rec_args{D3D12DDI_COMMAND_QUEUE_FLAG_3D,
+                                                                        D3D12DDI_COMMAND_RECORDER_FLAG_NONE};
+                g_core.pfnCreateCommandPool(hd, &pool_args, {&pb.pool});
+                g_core.pfnCreateCommandRecorder(hd, &rec_args, {&pb.recorder});
+                g_core.pfnCommandRecorderSetCommandPoolAsTarget(hd, {&pb.recorder}, {&pb.pool});
+                // Exclude test-harness pool from live count (CreateCommandPool adds 1; CreateCommandRecorder adds 0)
+                // so dc->live reaches 0 before destroy_device_context.
+                dc->live.fetch_sub(1);
+                ListBox lb(dc, D3D12_COMMAND_LIST_TYPE_DIRECT, 1);
+                lb.engine.caller = self;
+                const HANDLE dg = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                lb.engine.gate = dg;
+                D3D12DDIARG_RESETCOMMANDLIST_0040 rargs{};
+                rargs.hDrvCommandRecorder.pDrvPrivate = &pb.recorder;
+                g_list.pfnResetCommandList(lb.h, &rargs);
+
+                Thing o_r, o_bh;
+                o_r.id = 8041; o_bh.id = 8042;
+                auto* b = new Backing{};
+                b->device = dc;
+                b->heap = reinterpret_cast<ID3D12Heap*>(&o_bh);
+                b->imported = true;
+                b->memory.size = sizeof(ImportedMemory);
+                b->memory.memory = (VkDeviceMemory)(uintptr_t)10;
+                b->memory.byte_size = 65536;
+                b->memory.allocation = 10;
+                b->memory.gpu_va = 0x300000;
+                b->release_node = new PendingRelease{};
+                b->refs.store(1);
+                ResourceRecord rr{{Tag::Resource, 0, &o_r, dc}};
+                rr.backing = b;
+                rr.desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rr.kind = ResourceKind::Placed;
+                dc->live.fetch_add(1);
+                g_list.pfnResourceCopy(lb.h, D3D12DDI_HRESOURCE{&rr}, D3D12DDI_HRESOURCE{&rr});
+                g_core.pfnDestroyHeapAndResource(hd, D3D12DDI_HHEAP{}, D3D12DDI_HRESOURCE{&rr});
+                // Now dc->live == 0 && dc->pending == 0 while Backing sits in dc->replay->deferred_head!
+                const bool pre_cond = dc->live.load() == 0 && dc->pending.load() == 0 &&
+                                      dc->replay->deferred_count.load() == 1;
+                g_list.pfnCloseCommandList(lb.h);
+                HRESULT ddc_hr = E_FAIL;
+                uint32_t live_out = 99;
+                const bool parked = held(dc->replay, dg, [&] {
+                    ddc_hr = destroy_device_context(dc, &live_out);
+                });
+                if (!ret_lost) {
+                    check(pre_cond && parked && ddc_hr == S_OK && live_out == 0 && freed.load() == 1 &&
+                              o_r.refs.load() == 0 && o_bh.refs.load() == 0 && lb.engine.stale == 0,
+                          "Wave 6B destroy_device_context (two_phase): flushed & retired cleanly (pre=%d parked=%d "
+                          "hr=%08lx live=%u freed=%u stale=%llu)",
+                          int(pre_cond), int(parked), static_cast<unsigned long>(ddc_hr), live_out, freed.load(),
+                          ull(lb.engine.stale));
+                } else {
+                    check(pre_cond && parked && ddc_hr == S_FALSE && live_out == 1 && freed.load() == 0 &&
+                              o_r.refs.load() == 0 && o_bh.refs.load() == 1 && lb.engine.stale == 0,
+                          "Wave 6B destroy_device_context (retirement_lost): flushed & reported S_FALSE live=1 "
+                          "(pre=%d parked=%d hr=%08lx live=%u freed=%u stale=%llu)",
+                          int(pre_cond), int(parked), static_cast<unsigned long>(ddc_hr), live_out, freed.load(),
+                          ull(lb.engine.stale));
+                    // Clean up the intentionally retained context after verifying S_FALSE.
+                    const ReplayPolicy rp_off{sizeof(ReplayPolicy), 0};
+                    set_replay_policy(dc, &rp_off);
+                    // Release the stuck PendingRelease node cleanly for test hygiene.
+                    AcquireSRWLockExclusive(&dc->lock);
+                    PendingRelease* stuck_n = dc->releases.take_retired([](uint32_t) { return uint64_t{0}; });
+                    ReleaseSRWLockExclusive(&dc->lock);
+                    (void)stuck_n;
+                    delete dc;
+                }
+                for (ID3D12CommandAllocator* a : pb.pool.allocators)
+                    if (a) a->Release();
+                CloseHandle(dg);
+                s_freed = nullptr;
+            };
+            run_ddc_case(true, false);
+            run_ddc_case(false, true);
+        }
+
+        // Wave 6B (f): backlog cap (512) falls back cleanly to Drain::Destroy without leaking or UAF.
+        {
+            ListBox& cl = f.list();
+            ResetEvent(gate);
+            cl.engine.caller = self;
+            cl.engine.gate = gate;
+            f.reset(cl);
+            constexpr uint32_t kCapTest = 513;
+            std::vector<Thing> objs(kCapTest);
+            std::vector<RootSignatureRecord> recs(kCapTest);
+            for (uint32_t i = 0; i < kCapTest; ++i) {
+                objs[i].id = 9000 + i;
+                recs[i].h = RecordHeader{Tag::RootSignature, 0, &objs[i], &f.context};
+            }
+            f.context.live.fetch_add(kCapTest);
+            g_list.pfnSetGraphicsRootSignature(cl.h, D3D12DDI_HROOTSIGNATURE{&recs[0]});
+            for (uint32_t i = 0; i < kCapTest - 1; ++i)
+                g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{&recs[i]});
+            const uint64_t fb_before = f.replay()->deferred_fallbacks.load();
+            const bool cap_parked = held(f.replay(), gate, [&] {
+                g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{&recs[kCapTest - 1]});
+            });
+            bool cap_all_released = true;
+            for (uint32_t i = 0; i < kCapTest; ++i) cap_all_released = cap_all_released && objs[i].refs.load() == 0;
+            check(cap_parked && f.replay()->deferred_fallbacks.load() == fb_before + 1 && cap_all_released &&
+                      cl.engine.stale == 0 && f.replay()->deferred_count.load() == 0,
+                  "Wave 6B backlog cap: 513th destroy fell back cleanly to Drain::Destroy (parked=%d fb=%llu stale=%llu left=%u)",
+                  int(cap_parked), ull(f.replay()->deferred_fallbacks.load() - fb_before),
+                  ull(cl.engine.stale), f.replay()->deferred_count.load());
+            f.close(cl);
+        }
 
         // The same check sees a release that does not wait: the worker is held while the object goes away.
         ListBox& l = f.list();

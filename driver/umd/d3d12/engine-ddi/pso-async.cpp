@@ -4,6 +4,7 @@
 // "Co masz zrobic jutro, zrob dzisiaj - a najlepiej na wszystkich rdzeniach." What you can do tomorrow, do today,
 // and best of all on every core.
 #include "pso-async.h"
+#include "replay.h"
 #include <cstdarg>
 #include <cstdio>
 
@@ -587,6 +588,7 @@ HRESULT pso_on(DeviceContext* context, const PsoPolicy* policy) noexcept {
 }
 
 void pso_off(DeviceContext* context) noexcept {
+    replay_flush_deferred_pso(context);
     PsoAsync* a = context->pso;
     if (!a) return;
     // Every pipeline record of this device is destroyed before this point (destroy_device_context counts them), so

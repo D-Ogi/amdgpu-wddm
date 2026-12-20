@@ -707,23 +707,30 @@ void APIENTRY destroy_pipeline(D3D12DDI_HDEVICE device, D3D12DDI_HPIPELINESTATE 
         c->report(E_INVALIDARG);
         return;
     }
-    drain_all(c, Drain::Destroy);
     // A library this pipeline was stored into keeps what it was given, so the store that still waits for the
     // compile is made here, while the pipeline exists.
     flush_pending_of(r);
     // A library collector can already own this pipeline's detached store. Its compile/store must finish
     // before the runtime can reclaim the pipeline's private storage or we can destroy its job.
     while (r->pending_users.load(std::memory_order_acquire)) Sleep(1);
-    if (r->job) {
-        // Ends the job (a queued one without a create at all) and releases the pipeline it holds, inside this
-        // destroy, exactly where release_engine releases a synchronously created one.
-        pso_destroy(r->job);
-        r->job = nullptr;
-    } else {
-        release_engine(r->h);
-    }
+    PsoJob* job = r->job;
+    r->job = nullptr;
+    IUnknown* engine = r->h.engine;
+    r->h.engine = nullptr;
     poison(r->h);
     c->live.fetch_sub(1);
+    if (job) {
+        // A job not yet Done cannot have been resolved into any replay entry (pso_resolve waits for Done), so cancel
+        // it immediately; a completed job defers pso_destroy behind replay watermarks so pending SetPipelineState
+        // entries keep its engine pipeline alive without stalling on Drain::Destroy.
+        if (job->state.load(std::memory_order_acquire) != static_cast<uint32_t>(PsoState::Done)) {
+            pso_destroy(job);
+        } else {
+            replay_defer_release(c, nullptr, nullptr, nullptr, nullptr, job);
+        }
+    } else if (engine) {
+        defer_release(c, engine);
+    }
 }
 
 // ---- Pipeline libraries (D85-D90) ------------------------------------------------------------------------------
@@ -936,8 +943,8 @@ HRESULT APIENTRY create_pipeline_library(D3D12DDI_HDEVICE device,
 }
 
 // D87. A library holds engine references and nothing else: no command list can name one, and no memory of the
-// shell's sits behind it, so there is nothing to drain before the release. A pipeline state is different, which is
-// why destroy_pipeline above drains first.
+// shell's sits behind it, so there is nothing to drain or defer before the release. A pipeline state is different,
+// which is why destroy_pipeline above defers completed releases behind active replay watermarks.
 void APIENTRY destroy_pipeline_library(D3D12DDI_HDEVICE device, D3D12DDI_HPIPELINELIBRARY h) {
     DeviceContext* c = resolve(device);
     if (!c) return;

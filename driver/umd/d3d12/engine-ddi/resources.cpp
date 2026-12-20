@@ -2192,50 +2192,96 @@ HRESULT APIENTRY open_heap_and_resource(D3D12DDI_HDEVICE device, const D3D12DDIA
 void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP hheap, D3D12DDI_HRESOURCE hres) {
     DeviceContext* c = resolve(device);
     if (!c) return;
-    drain_all(c, Drain::Destroy);
+    ResourceRecord* r = nullptr;
+    bool bad_res = false;
     if (hres.pDrvPrivate) {
-        if (auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c)) {
-            Backing* b = r->backing;
-            const bool adopted = b && b->adopted;
-            const uint64_t bid = adopted ? b->id : 0;
-            // BD-133: the copy surfaces of a presented source go with the source, those the shell proved idle;
-            // the others are kept (release_present_copy). drain_all above has already made every pending entry of
-            // every ring replay, so no recorded copy still names the image of one that goes.
-            release_present_copy(c, r);
-            if (r->kind == ResourceKind::Committed && cancel_initialization(c, r) && b && !b->retained) {
-                b->retained = r->h.engine;              // an initialization batch names it: see Backing::retained
-                r->h.engine = nullptr;
+        r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
+        bad_res = !r;
+    }
+    HeapRecord* h = nullptr;
+    bool bad_heap = false;
+    if (hheap.pDrvPrivate) {
+        h = record_of<HeapRecord>(hheap.pDrvPrivate, Tag::Heap, c);
+        bad_heap = !h;
+    }
+    // Adopted/linear backings and presented sources must retire inside this DDI call (runtime destroys adopted
+    // allocations upon return; present copies are inspected immediately). Ordinary non-adopted resources and heaps
+    // defer COM + backing release behind active replay ring watermarks to avoid stalling on unrelated recording rings.
+    const bool sync_drain = (r && (r->present_copy != nullptr ||
+                                   (r->backing && (r->backing->adopted || r->backing->linear)))) ||
+                            (h && h->backing && (h->backing->adopted || h->backing->linear));
+    if (sync_drain) drain_all(c, Drain::Destroy);
+
+    IUnknown* res_engine = nullptr;
+    Backing* res_backing = nullptr;
+    if (r) {
+        Backing* b = r->backing;
+        const bool adopted = b && b->adopted;
+        const uint64_t bid = adopted ? b->id : 0;
+        // BD-133: the copy surfaces of a presented source go with the source, those the shell proved idle;
+        // the others are kept (release_present_copy). sync_drain above has already drained every ring when
+        // present_copy is non-null, so no recorded copy still names the image of one that goes.
+        if (sync_drain) release_present_copy(c, r);
+        if (r->kind == ResourceKind::Committed && cancel_initialization(c, r) && b && !b->retained) {
+            b->retained = r->h.engine;              // an initialization batch names it: see Backing::retained
+            r->h.engine = nullptr;
+        }
+        res_engine = r->h.engine;
+        r->h.engine = nullptr;
+        free_castable(r->castable);
+        r->castable = nullptr;
+        r->castable_count = 0;
+        r->reserved_alloc_count = 0;
+        poison(r->h);
+        c->live.fetch_sub(1);
+        if (sync_drain) {
+            if (res_engine) {
+                res_engine->Release();
+                res_engine = nullptr;
             }
-            release_engine(r->h);
-            free_castable(r->castable);
-            r->castable = nullptr;
-            r->castable_count = 0;
-            r->reserved_alloc_count = 0;
-            poison(r->h);
-            c->live.fetch_sub(1);
             if (b) {
                 const uint32_t post_refs = backing_release(b);
                 if (adopted) adopted_destroy_line("res", bid, hheap.pDrvPrivate != nullptr, true, post_refs);
             }
         } else {
-            c->report(E_INVALIDARG);
+            res_backing = b;
         }
+    } else if (bad_res) {
+        c->report(E_INVALIDARG);
     }
-    if (hheap.pDrvPrivate) {
-        if (auto* h = record_of<HeapRecord>(hheap.pDrvPrivate, Tag::Heap, c)) {
-            Backing* b = h->backing;
-            const bool adopted = b && b->adopted;
-            const uint64_t bid = adopted ? b->id : 0;
-            release_engine(h->h);
-            poison(h->h);
-            c->live.fetch_sub(1);
-            const uint32_t post_refs = backing_release(b);
-            if (adopted) adopted_destroy_line("heap", bid, true, hres.pDrvPrivate != nullptr, post_refs);
+
+    IUnknown* heap_engine = nullptr;
+    Backing* heap_backing = nullptr;
+    if (h) {
+        Backing* b = h->backing;
+        const bool adopted = b && b->adopted;
+        const uint64_t bid = adopted ? b->id : 0;
+        heap_engine = h->h.engine;
+        h->h.engine = nullptr;
+        poison(h->h);
+        c->live.fetch_sub(1);
+        if (sync_drain) {
+            if (heap_engine) {
+                heap_engine->Release();
+                heap_engine = nullptr;
+            }
+            if (b) {
+                const uint32_t post_refs = backing_release(b);
+                if (adopted) adopted_destroy_line("heap", bid, true, hres.pDrvPrivate != nullptr, post_refs);
+            }
         } else {
-            c->report(E_INVALIDARG);
+            heap_backing = b;
         }
+    } else if (bad_heap) {
+        c->report(E_INVALIDARG);
     }
-    c->retire_at_resource();
+
+    bool reaped_replay = sync_drain;
+    if (!sync_drain && (res_engine || heap_engine || res_backing || heap_backing)) {
+        replay_defer_release(c, res_engine, heap_engine, res_backing, heap_backing);
+        reaped_replay = true;
+    }
+    c->retire_at_resource(!reaped_replay);
 }
 
 HRESULT APIENTRY map_heap(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP hheap, void** data) {

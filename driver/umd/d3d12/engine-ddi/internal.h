@@ -524,9 +524,9 @@ public:
     // The retirement point of a submission call (execute_command_lists, update_tile_mappings, copy_tile_mappings):
     // process_retired, unless the retire policy hands it to the resource DDIs (retire_defers).
     void retire_after_submit() noexcept;
-    // The retirement point of pfnCreateHeapAndResource and pfnDestroyHeapAndResource: notes the time for the
-    // policy's age bound, then process_retired.
-    void retire_at_resource() noexcept;
+    // The retirement point of pfnCreateHeapAndResource and pfnDestroyHeapAndResource: optionally reaps matured
+    // replay-deferred releases, notes the time for the policy's age bound, then runs process_retired.
+    void retire_at_resource(bool reap_replay = true) noexcept;
     void notify(const ReleasePayload& payload, bool deferred, HRESULT free_result) const noexcept;
 };
 

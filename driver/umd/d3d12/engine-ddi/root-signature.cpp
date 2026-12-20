@@ -275,10 +275,11 @@ void APIENTRY destroy_root_signature(D3D12DDI_HDEVICE device, D3D12DDI_HROOTSIGN
         c->report(E_INVALIDARG);
         return;
     }
-    drain_all(c, Drain::Destroy);
-    release_engine(r->h);
+    IUnknown* engine = r->h.engine;
+    r->h.engine = nullptr;
     poison(r->h);
     c->live.fetch_sub(1);
+    defer_release(c, engine);
 }
 } // namespace
 

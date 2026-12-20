@@ -39,6 +39,25 @@ constexpr uint64_t kLongWaitLines = 4096;       // that many lines, then one at 
 constexpr uint32_t kFrameStallMilliseconds = 100;   // a frame this long since the device's previous Present gets a line
 constexpr uint64_t kFrameStallLines = 4096;     // that many lines, then one at every power of two
 constexpr uint32_t kSummarySeconds = 10;        // after the summary at ecl drain 64, one at the first drain this much later
+// Backlog cap on watermark-deferred object releases: bounds memory if an application destroys objects in a tight
+// loop without calling ExecuteCommandLists or Present; reaching it falls back to Drain::Destroy after reaping.
+constexpr uint32_t kMaxDeferredReplayReleases = 512;
+
+void run_deferred_items(IUnknown* obj0, IUnknown* obj1, Backing* b0, Backing* b1, PsoJob* pso_job) noexcept {
+    if (pso_job) pso_destroy(pso_job);
+    if (obj0) obj0->Release();
+    if (obj1) obj1->Release();
+    if (b0) backing_release(b0);
+    if (b1) backing_release(b1);
+}
+
+void run_deferred_list(ReplayDeferredRelease* list) noexcept {
+    while (ReplayDeferredRelease* n = list) {
+        list = n->next;
+        run_deferred_items(n->objects[0], n->objects[1], n->backings[0], n->backings[1], n->pso_job);
+        delete n;
+    }
+}
 
 std::atomic<uint64_t> g_serial{0};
 
@@ -435,14 +454,16 @@ void summary(Replay* rp, const char* why) noexcept {
     }
     const uint64_t now = qpc();
     replay_log(rp, "replay %s: %u rings, %llu entries (%llu KiB, %llu run), oversize %llu, fallbacks %llu, direct "
-               "lookups %llu, reclaimed %llu, ring failures %llu, stalls %llu, wakes %llu, sleeps %llu, notifies %llu "
-               "(qpc %llu, %.1f s on)",
+               "lookups %llu, reclaimed %llu, ring failures %llu, stalls %llu, wakes %llu, sleeps %llu, notifies %llu, "
+               "deferred %llu (fallbacks %llu) (qpc %llu, %.1f s on)",
                why, n, static_cast<unsigned long long>(entries), static_cast<unsigned long long>(bytes >> 10),
                static_cast<unsigned long long>(run), static_cast<unsigned long long>(rp->oversize.load()),
                static_cast<unsigned long long>(rp->fallbacks.load()), static_cast<unsigned long long>(rp->direct_lookups.load()),
                static_cast<unsigned long long>(rp->reclaimed.load()), static_cast<unsigned long long>(rp->ring_failures.load()),
                static_cast<unsigned long long>(rp->stalls.load()), static_cast<unsigned long long>(wakes),
                static_cast<unsigned long long>(sleeps), static_cast<unsigned long long>(notifies),
+               static_cast<unsigned long long>(rp->deferred_total.load(std::memory_order_relaxed)),
+               static_cast<unsigned long long>(rp->deferred_fallbacks.load(std::memory_order_relaxed)),
                static_cast<unsigned long long>(now), milliseconds(rp, now - rp->qpc0) / 1000.0);
     char text[400] = {};
     per_kind(rp, text, [&](char* out, size_t room, const char* name, const ReplayDrainCounter& c) {
@@ -684,6 +705,7 @@ void replay_snapshot(ReplayRing* r, const Snap& snap, D3D12_CPU_DESCRIPTOR_HANDL
 void replay_drain_list(Replay* rp, CommandListRecord* l, Drain kind) noexcept {
     drain_list_impl(rp, l, kind);
     if (ddi_drain(kind)) rp->policy.drained(rp->policy.shell);
+    replay_reap_deferred(rp);
     // Keep the failed Close for every consumer. The consumer reports on its current API target and refuses
     // submission/reset; destroying the list needs no callback because the runtime's list is going away.
     if (FAILED(l->close_hr.load(std::memory_order_relaxed))) {
@@ -747,6 +769,119 @@ void replay_drain_all(Replay* rp, Drain kind) noexcept {
     }
     count_drain(rp, kind, waited, ticks);
     if (ddi_drain(kind)) rp->policy.drained(rp->policy.shell);
+    replay_reap_deferred(rp);
+}
+
+void replay_reap_deferred(Replay* rp) noexcept {
+    if (!rp || rp->deferred_count.load(std::memory_order_acquire) == 0) return;
+    ReplayDeferredRelease* ready = nullptr;
+    AcquireSRWLockExclusive(&rp->deferred_lock);
+    const uint32_t n = rp->count.load(std::memory_order_acquire);
+    uint64_t done[kMaxReplayRings]{};
+    for (uint32_t i = 0; i < n; ++i) done[i] = rp->rings[i]->done.load(std::memory_order_acquire);
+    uint32_t reaped = 0;
+    uint32_t reaped_pso = 0;
+    ReplayDeferredRelease** link = &rp->deferred_head;
+    while (ReplayDeferredRelease* node = *link) {
+        uint32_t pending_mask = node->mask;
+        bool matured = true;
+        while (pending_mask) {
+            unsigned long bit = 0;
+            _BitScanForward(&bit, pending_mask);
+            pending_mask &= pending_mask - 1;
+            if (bit < n && done[bit] < node->marks[bit]) {
+                matured = false;
+                break;
+            }
+        }
+        if (matured) {
+            *link = node->next;
+            node->next = ready;
+            ready = node;
+            ++reaped;
+            if (node->pso_job) ++reaped_pso;
+        } else {
+            link = &node->next;
+        }
+    }
+    if (reaped) rp->deferred_count.fetch_sub(reaped, std::memory_order_release);
+    if (reaped_pso) rp->deferred_pso_count.fetch_sub(reaped_pso, std::memory_order_release);
+    ReleaseSRWLockExclusive(&rp->deferred_lock);
+    run_deferred_list(ready);
+}
+
+void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1,
+                          Backing* b0, Backing* b1, PsoJob* pso_job) noexcept {
+    if (!obj0 && !obj1 && !b0 && !b1 && !pso_job) return;
+    Replay* rp = context ? context->replay : nullptr;
+    if (!rp) {
+        run_deferred_items(obj0, obj1, b0, b1, pso_job);
+        return;
+    }
+    replay_reap_deferred(rp);
+    uint32_t mask = 0;
+    uint64_t marks[kMaxReplayRings]{};
+    const uint32_t n = rp->count.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < n; ++i) {
+        ReplayRing* r = rp->rings[i];
+        const uint64_t pub = r->published.load(std::memory_order_seq_cst);
+        if (r->done.load(std::memory_order_acquire) < pub) {
+            marks[i] = pub;
+            mask |= uint32_t{1} << i;
+        }
+    }
+    if (!mask) {
+        run_deferred_items(obj0, obj1, b0, b1, pso_job);
+        return;
+    }
+    if (rp->deferred_count.load(std::memory_order_acquire) >= kMaxDeferredReplayReleases) {
+        rp->deferred_fallbacks.fetch_add(1, std::memory_order_relaxed);
+        replay_drain_all(rp, Drain::Destroy);
+        run_deferred_items(obj0, obj1, b0, b1, pso_job);
+        return;
+    }
+    auto* node = make_new<ReplayDeferredRelease>();
+    if (!node) {
+        rp->deferred_fallbacks.fetch_add(1, std::memory_order_relaxed);
+        replay_drain_all(rp, Drain::Destroy);
+        run_deferred_items(obj0, obj1, b0, b1, pso_job);
+        return;
+    }
+    node->objects[0] = obj0;
+    node->objects[1] = obj1;
+    node->backings[0] = b0;
+    node->backings[1] = b1;
+    node->pso_job = pso_job;
+    node->mask = mask;
+    std::memcpy(node->marks, marks, sizeof(marks));
+    AcquireSRWLockExclusive(&rp->deferred_lock);
+    node->next = rp->deferred_head;
+    rp->deferred_head = node;
+    const uint32_t depth = rp->deferred_count.fetch_add(1, std::memory_order_release) + 1;
+    if (pso_job) rp->deferred_pso_count.fetch_add(1, std::memory_order_release);
+    ReleaseSRWLockExclusive(&rp->deferred_lock);
+    rp->deferred_total.fetch_add(1, std::memory_order_relaxed);
+    // Wake any sleeping marked workers periodically once deferred backlog reaches half the cap so sub-wake_bytes
+    // bursts retire promptly without hitting a Drain::Destroy fallback.
+    if (depth >= kMaxDeferredReplayReleases / 2 && (depth & 63u) == 0) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        uint32_t wake_mask = mask;
+        while (wake_mask) {
+            unsigned long bit = 0;
+            _BitScanForward(&bit, wake_mask);
+            wake_mask &= wake_mask - 1;
+            if (bit < n && rp->rings[bit]->sleeping.load(std::memory_order_seq_cst))
+                replay_wake(rp->rings[bit]);
+        }
+    }
+}
+
+void replay_flush_deferred_pso(DeviceContext* context) noexcept {
+    Replay* rp = context ? context->replay : nullptr;
+    if (!rp || rp->deferred_pso_count.load(std::memory_order_acquire) == 0) return;
+    replay_reap_deferred(rp);
+    if (rp->deferred_pso_count.load(std::memory_order_acquire) != 0)
+        replay_drain_all(rp, Drain::Teardown);
 }
 
 void replay_wait_pool_quiet(Replay* rp, const CommandPoolRecord* pool) noexcept {
@@ -778,6 +913,15 @@ void replay_off(DeviceContext* c) noexcept {
         for (uint32_t s = 1; WaitForSingleObject(r->thread, 1000) == WAIT_TIMEOUT; ++s)
             replay_log(rp, "replay: the worker of ring %u has not exited after %u s", i, s);
     }
+    // Every worker has drained and joined: flush all remaining deferred releases before tearing down Replay.
+    ReplayDeferredRelease* remaining = nullptr;
+    AcquireSRWLockExclusive(&rp->deferred_lock);
+    remaining = rp->deferred_head;
+    rp->deferred_head = nullptr;
+    rp->deferred_count.store(0, std::memory_order_release);
+    rp->deferred_pso_count.store(0, std::memory_order_release);
+    ReleaseSRWLockExclusive(&rp->deferred_lock);
+    run_deferred_list(remaining);
     summary(rp, "teardown");
     replay_log(rp, "replay policy: off");
     c->replay = nullptr;
@@ -841,6 +985,7 @@ void present_frame(DeviceContext* context) noexcept {
     if (!context) return;
     Replay* rp = context->replay;
     if (!rp) return;
+    replay_reap_deferred(rp);
     FrameMark& f = rp->frame;
     if (!TryAcquireSRWLockExclusive(&f.lock)) return;
     const uint64_t now = qpc(), before = f.qpc;

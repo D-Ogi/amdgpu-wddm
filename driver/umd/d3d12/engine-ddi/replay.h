@@ -14,10 +14,13 @@
 // Close is itself an entry, the list's last (close_list). Drains make published entries replay before the caller
 // continues: a list's entries (drain_list) before its Reset, ExecuteBundle, ExecuteCommandLists and destroy, a direct
 // call, or a move to another ring; a pool's last Close entry on each ring (drain_closes) before the pool's reset and a
-// Reset into it, since the engine Close reaches the allocator; every ring's (drain_all) before the destroy of any
-// object an entry can name, a command pool's destroy (or its reset while a list of it is open), and
-// SetPipelineStackSize, whose value the engine reads at record time. A drain waits as long as it takes (a line every
-// second names what it waits for), and gives up only when the worker thread no longer exists.
+// Reset into it, since the engine Close reaches the allocator; every ring's (drain_all) before the destroy of
+// adopted/linear backings, presented sources, state objects, a command pool's destroy (or its reset while a list of it
+// is open), and SetPipelineStackSize, whose value the engine reads at record time. Destroys of ordinary non-adopted
+// resources/heaps and pure COM objects (pipelines, root signatures, descriptor/query heaps, command signatures) defer
+// release behind each ring's published watermark (replay_defer_release) instead of blocking on Drain::Destroy. A drain
+// waits as long as it takes (a line every second names what it waits for), and gives up only when the worker thread no
+// longer exists.
 //
 // Priority: a worker runs at its owner thread's level. A drain that waits past its spin lifts the worker one level
 // above the waiting thread until the last such wait ends: the waiter is blocked on the worker's calls, which would
@@ -28,7 +31,9 @@
 //   R2 An engine list is touched by one thread at a time; the hand-overs are a publish (to the worker) and a drain
 //      (back to the caller). The one exception is QueryInterface for List1 and later at encode, which only
 //      increments the list's reference count atomically (vkd3d-proton, d3d12_command_list_QueryInterface).
-//   R3 An engine object named by a pending entry is alive: every destroy that can free one drains first.
+//   R3 An engine object named by a pending entry is alive: destroys either wait for every ring (drain_all, for
+//      adopted/linear backings, present copies, and state objects) or defer COM release and backing_release behind
+//      every ring's published watermark (replay_defer_release), reaped on DDI threads only (never on workers).
 //   R4 The worker makes no context (HCONTEXT) operation and no error, table or removal callback: the shell's worker
 //      hook runs it in a scope that admits only the runtime callbacks recording needs (hosted-dispatch.h).
 //   R5 A lambda calls engine methods only: no hook, no engine-ddi lock, no record write. The one exception is the
@@ -44,6 +49,9 @@
 //     next_wake: waiters under the ring's lock, the worker reads it lock-free. base_priority, applied_priority,
 //     boosters, stuck_longest, stuck_run: under the ring's lock (the owner at creation and take-over, waiters
 //     around and during a slow wait).
+//   Replay::deferred_head (under Replay::deferred_lock, a leaf lock): replay_defer_release pushes, DDI-thread reaps
+//     unlink; deferred_count / deferred_pso_count (release/acquire) gate the lock-free empty fast path and pso_off
+//     flush; deferred_total / deferred_fallbacks are diagnostic counters read by summary().
 //   CommandListRecord::replay_tail: the thread recording the list, or a drain of the list; other threads read it
 //     after the application's own ordering (a list is not free-threaded). CommandListRecord::close_hr: the worker
 //     (a failed Close), retained until list destruction and read after each drain. CommandPoolRecord::closing:
@@ -196,6 +204,16 @@ struct FrameMark {
     uint64_t wait_qpc[static_cast<size_t>(Drain::Count)]{};
 };
 
+struct ReplayDeferredRelease {
+    ReplayDeferredRelease* next = nullptr;
+    IUnknown* objects[2]{};
+    Backing* backings[2]{};
+    PsoJob* pso_job = nullptr;
+    uint32_t mask = 0;                          // bit i: ring i must reach marks[i]
+    uint64_t marks[kMaxReplayRings]{};
+};
+static_assert(kMaxReplayRings <= 32, "ReplayDeferredRelease::mask");
+
 struct Replay {
     DeviceContext* context = nullptr;
     ReplayPolicy policy{};
@@ -221,6 +239,13 @@ struct Replay {
     std::atomic<uint64_t> last_long_ticks{0};   // the latest long wait: its length and the entry the worker was in
     std::atomic<void (*)(const EntryHeader*) noexcept> last_long_run{nullptr};
     std::atomic<uint64_t> next_summary{UINT64_MAX};   // QPC of the next timed summary, after the one at close 64
+    // Watermark-deferred object releases: avoids stop-the-world Drain::Destroy stalls on unrelated recording rings.
+    SRWLOCK deferred_lock = SRWLOCK_INIT;
+    ReplayDeferredRelease* deferred_head = nullptr;
+    std::atomic<uint32_t> deferred_count{0};
+    std::atomic<uint32_t> deferred_pso_count{0};
+    std::atomic<uint64_t> deferred_total{0};
+    std::atomic<uint64_t> deferred_fallbacks{0};
     FrameMark frame{};                          // the shell's Present: the frame-stall line (present_frame)
 };
 
@@ -242,6 +267,15 @@ void replay_snapshot(ReplayRing* ring, const Snap& snap, D3D12_CPU_DESCRIPTOR_HA
 void replay_drain_list(Replay* replay, CommandListRecord* list, Drain kind) noexcept;
 void replay_drain_closes(Replay* replay, const std::atomic<uint64_t>* closing) noexcept;
 void replay_drain_all(Replay* replay, Drain kind) noexcept;
+// Watermark-deferred release of COM objects, backings, and completed PSO jobs: snapshots each active ring's
+// published watermark instead of stalling on Drain::Destroy, releasing synchronously when all rings are caught up
+// or falling back to Drain::Destroy on OOM or backlog cap.
+void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1,
+                          Backing* b0, Backing* b1, PsoJob* pso_job = nullptr) noexcept;
+// Reaps deferred releases whose ring watermarks have all been passed (always on a DDI thread, never on a worker).
+void replay_reap_deferred(Replay* replay) noexcept;
+// Drains rings if any deferred PSO jobs are pending, so pso_off never tears down PsoAsync under a live job.
+void replay_flush_deferred_pso(DeviceContext* context) noexcept;
 // BD-455: read-only wait for pending replay entries targeting a CommandPoolRecord without invoking policy.drained
 // (used by object_debug_allocation_info, which never reports device errors or removes the device).
 void replay_wait_pool_quiet(Replay* replay, const CommandPoolRecord* pool) noexcept;
@@ -267,6 +301,10 @@ inline void drain_closes(DeviceContext* context, const std::atomic<uint64_t>* cl
 // Every entry published so far, on every ring of the device.
 inline void drain_all(DeviceContext* context, Drain kind) noexcept {
     if (Replay* replay = context->replay) replay_drain_all(replay, kind);
+}
+// Defers a single engine COM object behind active replay ring watermarks (or releases immediately when caught up).
+inline void defer_release(DeviceContext* context, IUnknown* obj) noexcept {
+    replay_defer_release(context, obj, nullptr, nullptr, nullptr, nullptr);
 }
 // Wakes the worker of the ring that holds an entry ending at tail (a list's replay_tail), if it sleeps.
 inline void wake_for(Replay* replay, uint64_t tail) noexcept {

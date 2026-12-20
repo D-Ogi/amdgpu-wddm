@@ -489,7 +489,8 @@ void DeviceContext::retire_after_submit() noexcept {
     process_retired();
 }
 
-void DeviceContext::retire_at_resource() noexcept {
+void DeviceContext::retire_at_resource(bool reap_replay) noexcept {
+    if (reap_replay && replay) replay_reap_deferred(replay);
     if (retire_handoff) {
         const uint64_t now = GetTickCount64();
         if (retire_resource_tick.load(std::memory_order_relaxed) != now)
@@ -750,6 +751,13 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
 HRESULT destroy_device_context(DeviceContext* context, uint32_t* live_objects) noexcept {
     if (live_objects) *live_objects = 0;
     if (!context) return E_INVALIDARG;
+    // Flush any watermark-deferred engine object or backing releases before process_retired() and the live count
+    // check so two-phase PendingRelease nodes retire here and genuinely stuck backings properly report S_FALSE.
+    if (Replay* rp = context->replay) {
+        replay_reap_deferred(rp);
+        if (rp->deferred_count.load(std::memory_order_acquire) != 0)
+            replay_drain_all(rp, Drain::Teardown);
+    }
     context->process_retired();
     uint32_t live = context->live.load();
     AcquireSRWLockShared(&context->lock);

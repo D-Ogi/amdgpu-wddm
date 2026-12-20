@@ -92,11 +92,12 @@ void APIENTRY destroy_query_heap(D3D12DDI_HDEVICE device, D3D12DDI_HQUERYHEAP h)
         c->report(E_INVALIDARG);
         return;
     }
-    drain_all(c, Drain::Destroy);
-    release_engine(r->h);
+    IUnknown* engine = r->h.engine;
+    r->h.engine = nullptr;
     r->alloc_count = 0;
     poison(r->h);
     c->live.fetch_sub(1);
+    defer_release(c, engine);
 }
 
 // The heap of a query slot, checked against the index range.

@@ -95,8 +95,9 @@ tier (SLOTS.md, "The render pass table").
 
 Steps 2 to 4 run only on the thread of a DDI call into the owning device while its runtime device exists:
 - the call that makes the last destroy, if the work has already retired.
-- otherwise the first later call that observes retirement: `execute_command_lists`, `pfnCreateHeapAndResource`,
-  `pfnDestroyHeapAndResource`, `destroy_engine_queue` or `destroy_device_context`.
+- otherwise the first later DDI call that observes retirement or reaps a watermark-deferred replay release:
+  `execute_command_lists`, `pfnCreateHeapAndResource`, `pfnDestroyHeapAndResource`, `present_frame`, command-list
+  drains, object destroys, `destroy_engine_queue` or `destroy_device_context`.
 
 They never run from an engine thread or callback: INLINE mode has no engine threads, and the only threads
 engine-ddi starts, the replay workers below, make engine command-list calls and nothing else.
@@ -119,10 +120,12 @@ Nothing waits on the CPU: both phases read the queues' state words and fences at
 - One ring per (device, recording thread), each with one worker thread that makes the engine calls in order, up
   to the policy's cap (the shell: 8 rings of 4 MiB). A new recording thread first takes over a ring whose
   thread has exited. A thread beyond the cap records directly.
-- A list's pending calls replay before its Close (so the engine's Close result reaches the runtime from the Close
-  itself), Reset, ExecuteBundle, ExecuteCommandLists and destroy, and before it is recorded on another ring or
-  directly. Every ring's replay before the destroy of any object an entry can name, a command pool's reset or
-  destroy, and SetPipelineStackSize. Each drain kind is counted with its wait time in the `replay` summary lines.
+- A list's pending calls replay before its Reset, ExecuteBundle, ExecuteCommandLists and destroy, and before it is
+  recorded on another ring or directly. Close is the list's last entry and replays on the worker. Every ring replays
+  before the destroy of adopted or linear backings, presented sources, state objects, a command pool's reset or
+  destroy, and SetPipelineStackSize. Destroys of ordinary non-adopted resources, heaps, and pure COM objects defer
+  release behind each active ring's published watermark and are reaped on DDI threads. Each drain kind is counted with
+  its wait time in the `replay` summary lines.
 - A worker runs at its owner thread's priority. A drain that waits past its spin lifts it one level above the
   waiting thread until the last such wait ends (the waiter is blocked on the worker's calls).
 - Diagnostics: a summary at close 64 and then at the first Close 10 s after the last (calls, waits and time per

@@ -148,8 +148,9 @@ inline constexpr uint32_t kBoundaryRevision = 5;
 //   4. The runtime deallocation, by the shell, on the same thread, within free_memory or after it.
 //   Steps 2 and 3 run only on the thread of a DDI call into the device that owns the memory, while that runtime
 //   device exists: the DDI call that makes the last destroy if the work has already retired, otherwise the first
-//   later DDI call that observes retirement (execute_command_lists, update_tile_mappings, copy_tile_mappings,
-//   pfnCreateHeapAndResource, pfnDestroyHeapAndResource, destroy_engine_queue, destroy_device_context). Never from
+//   later DDI call that observes retirement or reaps a watermark-deferred replay release (execute_command_lists,
+//   update_tile_mappings, copy_tile_mappings, pfnCreateHeapAndResource, pfnDestroyHeapAndResource, present_frame,
+//   command-list drains, object destroys, destroy_engine_queue, destroy_device_context). Never from
 //   an engine thread or an engine callback: the engine has no threads in INLINE mode, and the only threads
 //   engine-ddi creates, the workers of set_replay_policy, make engine command-list calls and nothing else.
 //   With a retire policy (set_retire_policy) the three submission calls observe retirement only past its bounds,
@@ -480,8 +481,10 @@ HRESULT set_history_buffer_hooks(DeviceContext* context, AllocateHistoryMemoryHo
 // the engine calls in order (replay.h: topology, drains, ownership rules). Close is the list's last entry, made by
 // the worker; Reset, ExecuteBundle, ExecuteCommandLists and the destroy of a list wait for that list's pending calls,
 // and the first of them reports a failed engine Close to the runtime (the destroy drops it). A command pool's reset
-// and a Reset into the pool wait for the pool's pending Closes; the destroy of any object a pending call can name, a
-// command pool's destroy, and SetPipelineStackSize wait for every ring. Up to rings recording threads (1 to 16)
+// and a Reset into the pool wait for the pool's pending Closes; the destroy of adopted or linear backings, presented
+// sources, state objects, a command pool's destroy, and SetPipelineStackSize wait for every ring. Destroys of ordinary
+// non-adopted resources/heaps and pure COM objects defer release behind each ring's published watermark and are reaped
+// on DDI threads. Up to rings recording threads (1 to 16)
 // get a ring of ring_bytes each (a power of two, 64 KiB to 64 MiB); a thread beyond them records directly.
 //   worker(shell, body, ring): the start of each worker thread, called once on it; it must call body(ring), which
 //     returns at teardown. The worker makes engine command-list calls only, and the engine's recording may call
