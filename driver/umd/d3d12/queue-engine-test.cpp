@@ -45,7 +45,7 @@ struct Fixture {
     native12::Device device;
     native12::QueueEngineRegistry registry;
     RuntimeQueue runtime[2];
-    unsigned creates{}, closes{}, engine_creates{}, executes{}, engine_destroys{}, errors{};
+    std::atomic<unsigned> creates{0}, closes{0}, engine_creates{0}, executes{0}, engine_destroys{0}, errors{0};
     std::atomic<unsigned> executes_mode{0};
     bool fail_create{}, fail_engine{}, fail_close{}, lose_destroy{}, fail_execute{}, engine_lost{}, fail_proof{};
     bool pending_mode{}, fail_epending{};
@@ -53,6 +53,8 @@ struct Fixture {
     std::atomic<unsigned> concurrent_in_flight{0};
     std::atomic<unsigned> concurrent_peak{0};
     bool rendezvous_two{false};
+    std::atomic<bool>* pause_exec_entered{};
+    std::atomic<bool>* pause_exec_release{};
     native12::QueueEngineSlot* reentrant_destroy{};
     TileArguments expected{};
     unsigned tile_updates{}, tile_copies{};
@@ -146,6 +148,10 @@ HRESULT execute_engine_mode(engine_ddi::EngineQueue* engine, UINT count, const D
         const ULONGLONG deadline = GetTickCount64() + 5000ull;
         while (f->concurrent_peak.load() < 2 && GetTickCount64() < deadline) std::this_thread::yield();
         assert(f->concurrent_peak.load() == 2);
+    }
+    if (f->pause_exec_entered && f->pause_exec_release) {
+        f->pause_exec_entered->store(true, std::memory_order_release);
+        while (!f->pause_exec_release->load(std::memory_order_acquire)) std::this_thread::yield();
     }
     BindingProbe probe{f, native12::QueueEngineState::Executing};
     assert(f->registry.with_binding(q->cookie, f->device, check_binding, &probe) == S_OK);
@@ -280,6 +286,112 @@ void test_concurrent_execute(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) {
             {make_engine, execute_engine, close_engine, engine_health, nullptr});
         bool needs_excl = false;
         assert(bare.execute_concurrent(bare_slot, 0, nullptr, &needs_excl) == E_PENDING && needs_excl && !bare_dev->lost);
+    }
+    // 6. Per-queue state_lock stress: four threads synchronize at a start barrier and hammer distinct queues
+    //    (execute_concurrent + with_binding), same-queue contention + owns/present_context under Shared lock_,
+    //    and concurrent Exclusive lock_ list edits (create/destroy/erase on a third queue).
+    {
+        auto fp = std::make_unique<Fixture>();
+        Fixture& f = *fp;
+        native12::QueueEngineSlot a{}, b{};
+        assert(f.registry.create(args, f.rt(0), a) == S_OK);
+        assert(f.registry.create(args, f.rt(1), b) == S_OK);
+        std::atomic<unsigned> ready{0};
+        auto wait_start = [&] {
+            ready.fetch_add(1, std::memory_order_acq_rel);
+            while (ready.load(std::memory_order_acquire) < 4) std::this_thread::yield();
+        };
+        std::atomic<bool> stop{false};
+        std::atomic<unsigned> a_ok{0}, b_ok{0}, a_busy{0}, binds_ok{0}, queries_ok{0}, c_cycles{0};
+        auto bind_cb = [](void*, const native12::QueueBindingView* view) -> HRESULT {
+            return view && view->context ? S_OK : E_UNEXPECTED;
+        };
+        std::thread t1([&] {
+            wait_start();
+            for (unsigned i = 0; i < 400; ++i) {
+                bool needs_excl = false;
+                const HRESULT hr = f.registry.execute_concurrent(a, 0, nullptr, &needs_excl);
+                assert(hr == S_OK || (hr == E_PENDING && needs_excl));
+                if (hr == S_OK) ++a_ok; else ++a_busy;
+                const HRESULT bh = f.registry.with_binding(a.cookie, f.device, bind_cb, nullptr);
+                assert(bh == S_OK || bh == E_PENDING);
+                if (bh == S_OK) ++binds_ok;
+            }
+        });
+        std::thread t2([&] {
+            wait_start();
+            for (unsigned i = 0; i < 400; ++i) {
+                bool needs_excl = false;
+                const HRESULT hr = f.registry.execute_concurrent(b, 0, nullptr, &needs_excl);
+                assert(hr == S_OK && !needs_excl);
+                ++b_ok;
+                const HRESULT bh = f.registry.with_binding(b.cookie, f.device, bind_cb, nullptr);
+                assert(bh == S_OK);
+                ++binds_ok;
+            }
+        });
+        std::thread t3([&] {
+            wait_start();
+            do {
+                assert(f.registry.owns(a) && f.registry.owns(b));
+                HANDLE ctx = nullptr;
+                const HRESULT ph = f.registry.present_context(a, &ctx);
+                assert((ph == S_OK && ctx == f.runtime[0].context) || (ph == E_PENDING && !ctx));
+                bool needs_excl = false;
+                const HRESULT eh = f.registry.execute_concurrent(a, 0, nullptr, &needs_excl);
+                assert(eh == S_OK || (eh == E_PENDING && needs_excl));
+                if (eh == S_OK) ++a_ok; else ++a_busy;
+                ++queries_ok;
+            } while (!stop.load(std::memory_order_acquire));
+        });
+        RuntimeQueue rt_c{&f, reinterpret_cast<HANDLE>(UINT_PTR{0x30000033}), false};
+        std::thread t4([&] {
+            wait_start();
+            for (unsigned i = 0; i < 200; ++i) {
+                native12::QueueEngineSlot c{};
+                assert(f.registry.create(args, D3D12DDI_HRTCOMMANDQUEUE{&rt_c}, c) == S_OK);
+                bool needs_excl = true;
+                assert(f.registry.execute_concurrent(c, 0, nullptr, &needs_excl) == S_OK && !needs_excl);
+                assert(f.registry.destroy(c) == S_OK && !c.cookie);
+                ++c_cycles;
+            }
+        });
+        t1.join(); t2.join(); t4.join();
+        stop.store(true, std::memory_order_release);
+        t3.join();
+        assert(!f.device.lost && !f.errors && b_ok.load() == 400 && c_cycles.load() == 200 &&
+               (a_ok.load() + a_busy.load()) >= 400 && a_ok.load() >= 1 &&
+               binds_ok.load() >= 400 && queries_ok.load() >= 1 &&
+               f.creates.load() == 202 && f.closes.load() == 200);
+        assert(f.registry.destroy(a) == S_OK && f.registry.destroy(b) == S_OK);
+        unsigned unresolved{};
+        assert(f.registry.discard_retired_metadata(unresolved) == S_OK && !unresolved);
+    }
+    // 7. Concurrent destroy against live execute_concurrent returns E_PENDING without clearing slot or losing device.
+    {
+        auto fp = std::make_unique<Fixture>();
+        Fixture& f = *fp;
+        native12::QueueEngineSlot a{};
+        assert(f.registry.create(args, f.rt(0), a) == S_OK);
+        std::atomic<bool> entered{false}, release{false};
+        f.pause_exec_entered = &entered;
+        f.pause_exec_release = &release;
+        std::atomic<HRESULT> exec_hr{E_FAIL};
+        std::thread runner([&] {
+            bool needs_excl = true;
+            exec_hr.store(f.registry.execute_concurrent(a, 0, nullptr, &needs_excl), std::memory_order_release);
+            assert(!needs_excl);
+        });
+        while (!entered.load(std::memory_order_acquire)) std::this_thread::yield();
+        assert(f.registry.destroy(a) == E_PENDING && a.cookie && !f.engine_destroys.load() && !f.device.lost);
+        release.store(true, std::memory_order_release);
+        runner.join();
+        f.pause_exec_entered = nullptr;
+        f.pause_exec_release = nullptr;
+        assert(exec_hr.load(std::memory_order_acquire) == S_OK && !f.device.lost);
+        assert(f.registry.destroy(a) == S_OK && !a.cookie && f.engine_destroys.load() == 1 && f.closes.load() == 1);
+        unsigned unresolved{};
+        assert(f.registry.discard_retired_metadata(unresolved) == S_OK && !unresolved);
     }
 }
 } // namespace
