@@ -439,6 +439,52 @@ Check ($installText.Contains('Get-PostRestartDriverStartDecision -ProblemCode $p
 Check ($installText.Contains('Complete-OrAbandonDriverStateAfterRestart -State $state -Worker $stateWorker')) 'install.ps1 routes post-restart state transaction through Complete-OrAbandonDriverStateAfterRestart'
 Check ($installText.Contains("if (`$txOutcome.outcome -eq 'driver-not-started')")) 'install.ps1 handles driver-not-started outcome cleanly with Verify and verify-failed'
 
+# Missing installer state recovery (Reset this PC / deleted state.json):
+# 1. Resolve-RemovalProductQuad precedence: state.package_version -> ReleaseVersion -> DefaultsV2 -> INF ProductPackageVersion -> INF +40 DriverVer -> 0.0.0.0.
+$infWithProd = @"
+[Version]
+DriverVer = 10/22/2026,40.7.216.119
+[DefaultInstall]
+HKR,,ProductPackageVersion,0x00000000,%PackageProductVersion%
+[Strings]
+PackageProductVersion="0.7.216.119"
+"@
+$infLegacyOnly = @"
+[Version]
+DriverVer = 10/22/2026,40.7.216.118
+"@
+$infUnmapped = @"
+[Version]
+DriverVer = 10/22/2026,1.2.3.4
+"@
+Check ((Resolve-RemovalProductQuad -State ([pscustomobject]@{package_version='0.7.216.120-tester.39v8'}) -ReleaseVersion '0.7.216.119-tester.39v7' -DefaultsProductVersion '0.7.216.118' -BoundInfText $infWithProd) -ceq '0.7.216.120') 'removal identity prefers state.json package_version'
+Check ((Resolve-RemovalProductQuad -State $null -ReleaseVersion '0.7.216.119-tester.39v7' -DefaultsProductVersion '0.7.216.118' -BoundInfText $infWithProd) -ceq '0.7.216.119') 'removal identity falls back to Release Version when state.json is missing'
+Check ((Resolve-RemovalProductQuad -State $null -ReleaseVersion 'not-a-version' -DefaultsProductVersion '0.7.216.118' -BoundInfText $infWithProd) -ceq '0.7.216.118') 'removal identity falls back to DefaultsV2 PackageProductVersion when Release Version is corrupt'
+Check ((Resolve-RemovalProductQuad -State $null -ReleaseVersion $null -DefaultsProductVersion $null -BoundInfText $infWithProd) -ceq '0.7.216.119') 'removal identity reads ProductPackageVersion from bound INF when registry keys are gone'
+Check ((Resolve-RemovalProductQuad -State $null -ReleaseVersion $null -DefaultsProductVersion $null -BoundInfText $infLegacyOnly) -ceq '0.7.216.118') 'removal identity unmaps +40 DriverVer quad when ProductPackageVersion is absent'
+Check ((Resolve-RemovalProductQuad -State $null -ReleaseVersion $null -DefaultsProductVersion $null -BoundInfText $infUnmapped) -ceq '1.2.3.4') 'removal identity preserves non-+40 DriverVer quad as-is'
+Check ((Resolve-RemovalProductQuad -State $null -ReleaseVersion $null -DefaultsProductVersion $null -BoundInfText 'garbage') -ceq '0.0.0.0') 'removal identity returns 0.0.0.0 when every source is absent or unreadable'
+Refuses { Resolve-RemovalProductQuad -State ([pscustomobject]@{package_version='bad'}) } 'corrupt state.json package_version still refuses instead of silently inventing 0.0.0.0'
+Refuses { Resolve-RemovalProductQuad -State ([pscustomobject]@{package_version=''}) } 'empty state.json package_version still refuses instead of silently inventing 0.0.0.0'
+Refuses { Resolve-RemovalProductQuad -State ([pscustomobject]@{}) } 'missing package_version in present state.json still refuses instead of silently inventing 0.0.0.0'
+# 2. Save-DriverStateBeforeRemoval works cleanly over a recovered transient state object (driver_state = $null).
+$recState = [pscustomobject]@{ schema=1; phase='recovered-for-uninstall'; package_version='0.7.216.119'; install_root='C:\Program Files\amdgpu-wddm'; created_utc='2026-12-20T00:00:00Z'; driver_state=$null; driver_state_removal=$null }
+$recCalls = New-Object Collections.Generic.List[string]
+$recRun = { param($exe,$arguments) $recCalls.Add($arguments -join ' '); return @{code=0;text='{"abi":1,"error":0}'} }
+Save-DriverStateBeforeRemoval -State $recState -Worker fixture.exe -Product '0.7.216.119' -Device $device -Save $staleSave -Runner $recRun
+Check ($recState.driver_state_removal.phase -eq 'archived' -and $recCalls.Count -eq 1 -and $recCalls[0] -like "archive * 0.7.216.119 $device") 'Save-DriverStateBeforeRemoval archives cleanly from recovered state without prior state.json'
+# 3. Interrupted recovered-for-uninstall state.json never traps a subsequent install.ps1 by skipping Phase 1.
+$actAfterInt = Get-InstallAction -State $recState -PackageVersion '0.7.216.121-tester.39v9' -InstalledVersion '0.7.216.119' -Repair $false
+Check ($actAfterInt.action -eq 'install') 'Get-InstallAction treats leftover recovered-for-uninstall phase as fresh install (does not skip Phase 1)'
+# 4. install.ps1 and uninstall.ps1 wiring for missing-state adoption, interrupted-uninstall recovery, and non-deadlocking uninstall.
+Check ($installText -match "Add-Check 'existing installation' 'warn'[^\r\n]*'existing\.no-state'") 'install.ps1 adopts bc250kmd without state.json as warn (not fail)'
+Check ($installText.Contains("if (`$state.phase -in @('new', 'recovered-for-uninstall'))")) 'install.ps1 enters Phase 1 cleanly on leftover recovered-for-uninstall phase'
+Check ($installText.Contains("'new', 'recovered-for-uninstall', 'efi-cks-pending'")) 'install.ps1 verify and restart plan treat recovered-for-uninstall as unfinished/new'
+Check (-not $uninstallText.Contains('state archive requires the existing installer identity')) 'uninstall.ps1 no longer deadlocks when state.json is missing'
+Check ($uninstallText.Contains('Resolve-RemovalProductQuad -State $state')) 'uninstall.ps1 recovers product identity via Resolve-RemovalProductQuad'
+Check ($uninstallText.Contains('the GPU is not bound to bc250kmd and installer state is missing')) 'uninstall.ps1 skips state archive when GPU is unbound (BasicDisplay) without state.json'
+Check ($uninstallText.Contains('if($isRecovered -and -not (Test-Path -LiteralPath $worker -PathType Leaf))')) 'uninstall.ps1 missing-worker skip applies identically in real and -DryRun runs'
+
 "state lifecycle: $script:checks checks PASS"
 # Separate script scope so its memory-only native adapter cannot leak into these tests.
 & "$PSScriptRoot\test-continuation-settings.ps1"

@@ -108,7 +108,7 @@ check.firmware.no-list|mt|de36633a|Los archivos de instalación no indican qué 
 check.lab-install.present|mt|c4ebe135|Esta PC tiene una instalación de desarrollo del controlador. La instalación no la cambia.
 check.lab-install.forced|mt|711bb1d9|Esta PC tiene una instalación de desarrollo del controlador; la instalación continúa porque usted lo pidió.
 check.state.ok|mt|52525a38|Se encontró una instalación anterior de Nagi.
-check.existing.no-state|mt|a46215ab|El controlador está instalado sin los registros de la instalación. Desinstálelo primero y luego inicie la instalación de nuevo.
+check.existing.no-state|mt|e5d5a964|El controlador está instalado sin los registros de la instalación. El instalador lo adopta y reconstruye sus registros.
 check.driver-rank.ok|mt|e792821d|Windows puede cambiar el chip gráfico al controlador de este paquete.
 check.driver-rank.not-above|mt|39cb4710|Windows mantendría el controlador instalado ahora, porque este paquete no tiene una versión más nueva del controlador. Desinstale primero el controlador, reinicie la PC y luego inicie la instalación de nuevo.
 check.driver-rank.unreadable|mt|7961fbb0|La instalación no pudo leer qué controlador usa ahora el chip gráfico. Desinstale primero el controlador, reinicie la PC y luego inicie la instalación de nuevo.

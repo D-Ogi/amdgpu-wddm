@@ -252,6 +252,35 @@ function Complete-OrAbandonDriverStateAfterRestart {
     return [pscustomobject]@{ outcome = 'driver-not-started'; reason = $reason }
 }
 
+function Resolve-RemovalProductQuad {
+    param(
+        $State,
+        [AllowNull()][string]$ReleaseVersion,
+        [AllowNull()][string]$DefaultsProductVersion,
+        [AllowNull()][string]$BoundInfText
+    )
+    if ($null -ne $State) {
+        $ver = if ($State.PSObject.Properties['package_version']) { [string]$State.package_version } else { '' }
+        return (Get-ProductPackageQuad $ver)
+    }
+    if ($ReleaseVersion) {
+        try { return (Get-ProductPackageQuad $ReleaseVersion) } catch { }
+    }
+    if ($DefaultsProductVersion) {
+        try { return (ConvertTo-DriverQuad $DefaultsProductVersion).ToString() } catch { }
+    }
+    if ($BoundInfText) {
+        try { return (ConvertTo-DriverQuad (Get-InfProductPackageVersion $BoundInfText)).ToString() } catch { }
+        try {
+            $id = Get-InfDriverIdentity $BoundInfText
+            $v = ConvertTo-DriverQuad $id.quad
+            if ($v.Major -ge 40) { return ('{0}.{1}.{2}.{3}' -f ($v.Major - 40), $v.Minor, $v.Build, $v.Revision) }
+            return $v.ToString()
+        } catch { }
+    }
+    return '0.0.0.0'
+}
+
 function Save-DriverStateBeforeRemoval {
     param($State,[string]$Worker,[string]$Product,[string]$Device,[scriptblock]$Save,[scriptblock]$Runner,
         [string]$StateDirectory=(Get-DriverStateDirectory),[string]$AbandonWorker='')

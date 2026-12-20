@@ -123,7 +123,7 @@ Assert ($clock.Elapsed.TotalSeconds -lt 8) 'Child timeout or drain exceeded its 
 # first change. The fixture's Read-Confirmation throws, so a question that comes back is a finding here.
 $decline = Join-Path $outRoot ('decline-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory((Join-Path $decline 'installer'))
-foreach ($name in 'uninstall.ps1','system-tuning.ps1','components.ps1','state-lifecycle.ps1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot "installer\$name") -Destination (Join-Path $decline "installer\$name") }
+foreach ($name in 'uninstall.ps1','system-tuning.ps1','components.ps1','deferred-driver.ps1','state-lifecycle.ps1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot "installer\$name") -Destination (Join-Path $decline "installer\$name") }
 [IO.File]::WriteAllText((Join-Path $decline 'installer\mft-h264.ps1'), '# empty fixture')
 # No attached TheRock venv: the ROCm detach finds nothing, and no venv list of this PC is read (test-rocm-venvs.ps1
 # tests the real file).

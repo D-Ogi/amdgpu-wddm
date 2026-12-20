@@ -331,7 +331,7 @@ function Invoke-Preflight {
     $st = Read-InstallState
     $script:state = $st
     if ($st) { Add-Check 'installer state' 'ok' "phase $($st.phase) since $($st.updated_utc)" 'state.ok' }
-    elseif ($script:DeviceService -eq $script:ServiceName -and -not $Force) { Add-Check 'existing installation' 'fail' 'bc250kmd is already installed without installer state; run uninstall.cmd first' 'existing.no-state' }
+    elseif ($script:DeviceService -eq $script:ServiceName) { Add-Check 'existing installation' 'warn' 'bc250kmd is already installed without installer state; setup adopts it and rebuilds installer records' 'existing.no-state' }
 
     # BD-227: an install that stages a driver set needs Windows to move the GPU to it at the restart. -Force does not
     # pass this check: the state handoff would leave the GPU on a KMD that does not start.
@@ -453,7 +453,7 @@ if ($early -and ($action.action -eq 'resume' -or $continuesTestSigning -or ($act
     }
     # Verify checks a finished installation only: after the restart, an unfinished one continues with install, never
     # by a verification that would overwrite its phase.
-    if ($action.action -eq 'verify' -and $pendingPhase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active', 'files-copied', 'driver-pending-restart', 'driver-installed', 'install-incomplete')) {
+    if ($action.action -eq 'verify' -and $pendingPhase -in @('new', 'recovered-for-uninstall', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active', 'files-copied', 'driver-pending-restart', 'driver-installed', 'install-incomplete')) {
         Write-Host "The installation is not finished (phase $pendingPhase): run install.cmd to finish it, then verify." -ForegroundColor Yellow
         Exit-Engine -Code 2 -Outcome 'refused' -MessageId 'result.install-unfinished' -Detail "verify of an unfinished installation (phase $pendingPhase)"
     }
@@ -1320,8 +1320,8 @@ if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
         ($isEfiCksTakeoverPlan -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
     )
     $abandonEfiUnderSecureBoot = ($willAbandonEfiCks -and $script:SecureBoot -eq 'on')
-    $needsPhase1TrustRestart = ($state.phase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending') -and -not $script:TestSigningActive -and $script:KernelTrust.route -ne 'custom-kernel-signers')
-    $needsPhase1EfiCksRestart = ($state.phase -in @('new', 'efi-cks-pending') -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload -and $script:KernelTrust.route -ne 'custom-kernel-signers')
+    $needsPhase1TrustRestart = ($state.phase -in @('new', 'recovered-for-uninstall', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending') -and -not $script:TestSigningActive -and $script:KernelTrust.route -ne 'custom-kernel-signers')
+    $needsPhase1EfiCksRestart = ($state.phase -in @('new', 'recovered-for-uninstall', 'efi-cks-pending') -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload -and $script:KernelTrust.route -ne 'custom-kernel-signers')
     if ($abandonEfiUnderSecureBoot) { $restarts += 2 }
     elseif ($needsPhase1TrustRestart -or $needsPhase1EfiCksRestart -or ($willAbandonEfiCks -and -not $script:TestSigningActive)) { $restarts++ }
 }
@@ -1395,12 +1395,12 @@ $script:EngineConsents = @($consents)
 if ($Plan) {
     Write-Host ''
     Write-Host "Plan: $($action.action); restarts: $restarts; firmware: $firmwareSource. Nothing was changed." -ForegroundColor Green
-    if ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -eq 'new' -and $script:KernelTrust.route -eq 'custom-kernel-signers') {
+    if ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and $script:KernelTrust.route -eq 'custom-kernel-signers') {
         Write-Host '      Windows test mode stays off: the signed Code Integrity policy of this PC lets Windows load the driver.' -ForegroundColor White
-    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -eq 'new' -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
+    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
         Write-Host '      Nagi EFI starts before Windows to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores. Windows test mode stays off.' -ForegroundColor White
         Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
-    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -eq 'new' -and -not $script:TestSigningActive) {
+    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and -not $script:TestSigningActive) {
         # What the install changes about the way Windows starts, as information: the console says the same as the
         # setup window's plan screen, and neither asks for an answer.
         Write-Host '      Windows test mode is turned on, and "Test Mode" then shows on the desktop. Uninstall turns it off again.' -ForegroundColor White
@@ -1638,7 +1638,7 @@ if ($abandonPendingEfiCks) {
     Save-Phase 'new'
 }
 
-if ($state.phase -eq 'new') {
+if ($state.phase -in @('new', 'recovered-for-uninstall')) {
     Enter-Stage 'test-signing' 'Phase 1: save state, restore point, kernel trust'
     Set-StateValue $state 'previous_service' $script:DeviceService
     Set-StateValue $state 'previous_testsigning' $script:TestSigningConfigured

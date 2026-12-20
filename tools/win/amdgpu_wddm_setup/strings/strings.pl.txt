@@ -109,7 +109,7 @@ check.firmware.no-list|rev|de36633a|Pliki instalatora nie mówią, jaki firmware
 check.lab-install.present|rev|c4ebe135|Na tym komputerze jest deweloperska instalacja sterownika. Instalator jej nie zmienia.
 check.lab-install.forced|rev|711bb1d9|Na tym komputerze jest deweloperska instalacja sterownika; instalator kontynuuje na Twoje żądanie.
 check.state.ok|mt|52525a38|Znaleziono wcześniejszą instalację Nagi.
-check.existing.no-state|rev|a46215ab|Sterownik jest zainstalowany, ale instalator nie ma o tym żadnych zapisów. Najpierw go odinstaluj, potem uruchom instalator ponownie.
+check.existing.no-state|mt|e5d5a964|Sterownik jest zainstalowany bez zapisów instalatora. Instalator przejmuje go i odbudowuje swoje zapisy.
 check.driver-rank.ok|mt|e792821d|Windows może przełączyć układ graficzny na sterownik z tego pakietu.
 check.driver-rank.not-above|mt|39cb4710|Windows zostawiłby obecnie zainstalowany sterownik, bo ten pakiet nie ma nowszej wersji sterownika. Najpierw odinstaluj sterownik, uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
 check.driver-rank.unreadable|mt|7961fbb0|Instalator nie mógł odczytać, którego sterownika używa teraz układ graficzny. Najpierw odinstaluj sterownik, uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.

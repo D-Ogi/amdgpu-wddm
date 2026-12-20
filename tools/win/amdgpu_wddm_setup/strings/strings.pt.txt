@@ -108,7 +108,7 @@ check.firmware.no-list|mt|de36633a|Os arquivos do Setup não dizem qual firmware
 check.lab-install.present|mt|c4ebe135|Este PC tem uma instalação de desenvolvimento do driver. O Setup não a altera.
 check.lab-install.forced|mt|711bb1d9|Este PC tem uma instalação de desenvolvimento do driver; o Setup continua porque você pediu.
 check.state.ok|mt|52525a38|Foi encontrada uma instalação anterior da Nagi.
-check.existing.no-state|mt|a46215ab|O driver está instalado sem os registros do Setup. Desinstale-o primeiro e inicie o Setup de novo.
+check.existing.no-state|mt|e5d5a964|O driver está instalado sem os registros do Setup. O Setup o adota e reconstrói seus registros.
 check.driver-rank.ok|mt|e792821d|O Windows pode passar o chip gráfico para o driver deste pacote.
 check.driver-rank.not-above|mt|39cb4710|O Windows manteria o driver instalado agora, porque este pacote não tem uma versão de driver mais nova. Desinstale o driver primeiro, reinicie o PC e inicie o Setup de novo.
 check.driver-rank.unreadable|mt|7961fbb0|O Setup não conseguiu ler qual driver o chip gráfico usa agora. Desinstale o driver primeiro, reinicie o PC e inicie o Setup de novo.

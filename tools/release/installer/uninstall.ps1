@@ -21,6 +21,7 @@ $package = Split-Path -Parent $here
 . (Join-Path $here 'system-tuning.ps1')
 if ($RestoreSystemTuning -and $KeepSystemTuning) { throw 'Choose either -RestoreSystemTuning or -KeepSystemTuning.' }
 . (Join-Path $here 'components.ps1')
+. (Join-Path $here 'deferred-driver.ps1')
 . (Join-Path $here 'state-lifecycle.ps1')
 . (Join-Path $here 'rocm-venvs.ps1')
 . (Join-Path $here 'efi-stage.ps1')
@@ -85,19 +86,58 @@ $rocmRemoval = @(Invoke-RocmVenvDetach -Payload (Join-Path $root 'tools\hip\rocm
 Assert-RocmVenvRemovalComplete $rocmRemoval
 $removalDevice=$null
 if($pkgs.Count -or ($state -and $state.driver_state_removal)) {
+    $isRecovered=(-not $state) -or ([string]$state.phase -eq 'recovered-for-uninstall' -and
+        (-not $state.PSObject.Properties['driver_state_removal'] -or -not $state.driver_state_removal -or [string]$state.driver_state_removal.phase -ne 'archived'))
     $devices=@(Get-Bc250Device)
-    if($devices.Count -ne 1){throw 'state archive requires exactly one identified target device'}
-    $removalDevice=[string]$devices[0].DeviceID
-    if(-not $state){throw 'state archive requires the existing installer identity; no removal was started'}
-    $product=Get-ProductPackageQuad ([string]$state.package_version)
-    # BD-298: the abandon step of a stopped install uses the worker of this package when the uninstaller runs from a
-    # package folder: the installed worker can be of a release without that step.
-    $abandonWorker=Join-Path $package 'payload\tools\amdgpu-state-installer.exe'
-    if(-not (Test-Path -LiteralPath $abandonWorker -PathType Leaf)){$abandonWorker=Join-Path $root 'tools\amdgpu-state-installer.exe'}
-    Invoke-Change 'freeze settings, stop the device, and durably archive final state before removing any component' {
-        Save-DriverStateBeforeRemoval -State $state -Worker (Join-Path $root 'tools\amdgpu-state-installer.exe') `
-            -AbandonWorker $abandonWorker -Product $product -Device $removalDevice -Save {param($s) Save-InstallState $s}
-    } | Out-Null
+    if($devices.Count -ne 1) {
+        if($isRecovered -and $devices.Count -eq 0) {
+            Write-Warn2 'no BC-250 GPU found while removing orphaned driver packages without installer state; skipping state archive'
+        } else {
+            throw 'state archive requires exactly one identified target device'
+        }
+    } else {
+        $removalDevice=[string]$devices[0].DeviceID
+        $pkgWorker=Join-Path $package 'payload\tools\amdgpu-state-installer.exe'
+        $worker=Join-Path $root 'tools\amdgpu-state-installer.exe'
+        if(-not (Test-Path -LiteralPath $worker -PathType Leaf) -and (Test-Path -LiteralPath $pkgWorker -PathType Leaf)) {
+            $worker=$pkgWorker
+        }
+        # BD-298: the abandon step of a stopped install uses the worker of this package when the uninstaller runs from a
+        # package folder: the installed worker can be of a release without that step.
+        $abandonWorker=$(if(Test-Path -LiteralPath $pkgWorker -PathType Leaf){$pkgWorker}else{$worker})
+        $missingState=(-not $state)
+        $bound=$null; $releaseVer=$null; $defaultsVer=$null; $boundInfText=$null
+        if($isRecovered) {
+            try { $bound=Read-DriverSetBinding -InstanceId $removalDevice -ServiceName $script:ServiceName } catch { }
+            if($missingState) {
+                try { $releaseVer=[string](Get-ItemProperty -LiteralPath "$($script:SoftwareKey)\Release" -Name Version -ErrorAction SilentlyContinue).Version } catch { }
+                try { $defaultsVer=[string](Get-ItemProperty -LiteralPath "$($script:ParametersKey)\DefaultsV2" -Name PackageProductVersion -ErrorAction SilentlyContinue).PackageProductVersion } catch { }
+                if($bound -and $bound.ours -and $bound.inf_text) { $boundInfText=[string]$bound.inf_text }
+            }
+        }
+        if($isRecovered -and (-not $bound -or -not $bound.ours)) {
+            Write-Warn2 'the GPU is not bound to bc250kmd and installer state is missing; skipping state archive and removing orphaned driver packages'
+            $removalDevice=$null
+        } else {
+            $product=Resolve-RemovalProductQuad -State $state -ReleaseVersion $releaseVer -DefaultsProductVersion $defaultsVer -BoundInfText $boundInfText
+            if($isRecovered -and -not (Test-Path -LiteralPath $worker -PathType Leaf)) {
+                Write-Warn2 "installer state and state worker are missing; skipping state archive (recovered product $product) and removing orphaned driver packages"
+                $removalDevice=$null
+            } else {
+                if($missingState) {
+                    Write-Warn2 "installer state is missing; recovering product identity $product for state archive and removal"
+                    $state=[pscustomobject]@{
+                        schema=1; phase='recovered-for-uninstall'; package_version=$product; install_root=$root
+                        created_utc=[DateTime]::UtcNow.ToString('o'); driver_state=$null; driver_state_removal=$null
+                    }
+                }
+                Invoke-Change 'freeze settings, stop the device, and durably archive final state before removing any component' {
+                    Save-DriverStateBeforeRemoval -State $state -Worker $worker `
+                        -AbandonWorker $abandonWorker -Product $product -Device $removalDevice -Save {param($s) Save-InstallState $s}
+                } | Out-Null
+            }
+        }
+    }
 }
 # Running the uninstaller IS the answer: nothing
 # here asks the user to type YES for what they started. -Yes stays accepted, so every script written for the older

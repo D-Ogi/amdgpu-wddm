@@ -283,7 +283,7 @@ function Get-InstallAction {
     param($State, [string]$PackageVersion, [string]$InstalledVersion, [bool]$Repair)
     if (-not $State) { return [ordered]@{ action = 'install'; message = $null } }
     $phase = [string]$State.phase
-    if ($phase -in @('new', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active')) { return [ordered]@{ action = 'install'; message = $null } }
+    if ($phase -in @('new', 'recovered-for-uninstall', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending', 'testsigning-active')) { return [ordered]@{ action = 'install'; message = $null } }
     if (-not $InstalledVersion) { $InstalledVersion = '(unknown version)' }
     if ($InstalledVersion -ne $PackageVersion) {
         return [ordered]@{ action = 'upgrade'; message = "upgrading $InstalledVersion -> $PackageVersion (installed phase $phase)" }
