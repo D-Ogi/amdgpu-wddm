@@ -1,108 +1,119 @@
-# Working rules for this repo (humans and AI agents)
+# Working rules for this repository (humans and AI agents)
 
-The previous driver attempt did not fail because of the hardware. It failed because of method: hand-computed addresses, conclusions drawn without a positive control, and 160 KB of "agent memory" full of contradictory certainties. These rules exist so that we do not repeat it. Read `docs/01-evidence-rules.md` before your first change.
+Nagi (`amdgpu-wddm`) is an open Windows 11 WDDM driver for AMD GPUs.
+It is built first and hardware-verified on the ASRock BC-250 (AMD Cyan Skillfish, `gfx1013`).
+Its per-IP architecture extends to PlayStation 5 (Oberon) and newer AMD GPUs.
+Read [docs/01-evidence-rules.md](docs/01-evidence-rules.md), [docs/architecture.md](docs/architecture.md), and [CONTRIBUTING.md](CONTRIBUTING.md) before your first change.
+
+The earlier driver attempt did not fail because of the hardware.
+It failed because of method: hand-computed addresses, claims without a positive control, and contradictory notes.
+These rules keep that from happening again.
 
 ## Hard rules
 
-1. **No hand-typed register addresses**. A BAR5 offset comes only from `tools/regcalc` (or, in C code, from `SOC15_REG_OFFSET` over the original AMD headers). A literal such as `0x5C3C` in code or docs without an `mm*` name next to it is a bug.
-2. **No register names from memory**. If `regcalc.py lookup NAME` says NOT FOUND, the register does not exist. We do not guess.
-3. **Facts live only in `docs/facts/data/*.yaml`**, the facts graph (one file per area, format in `docs/facts/README.md`). Each fact has a status (`HYPOTHESIS`, `MEASURED`, `CONFIRMED`, `REFUTED`) and a link to a file in `evidence/`. `docs/facts.md` and the pages under `docs/facts/` are generated from the data files by `tools/facts/gen_facts.py --write` and never edited by hand. `--check` is the gate. Experiment write-ups are not sources of facts. A contradiction with an existing entry is resolved immediately, never by appending a second version. To resolve it, correct the entry, state why, and link the newer fact to it with a `supersedes` or `refutes` edge.
-4. **"The write is blocked / the hardware does not allow it" requires the checklist** in `docs/01-evidence-rules.md`. The checklist: address proven by reading a known value, block out of reset and clocked, GRBM bank selected, compared with Linux on the same unit. The words "impossible", "definitive", "locked" without an evidence ID are banned.
-5. **Positive control first**. Before a measurement means anything, show that the same method returns a known value where we know it from Linux.
-6. **`evidence/` is immutable**. Dumps are never edited. A new measurement is a new file.
-7. **Import AMD code, do not retype it**. Init sequences come from `amdgpu` (MIT) through `driver/shim`. Every deviation from Linux gets a comment stating the reason.
-8. **Other projects' notes are not sources of facts**. The agent notes and docs of earlier BC-250 driver attempts can give experiment ideas and verified code (SMU mailbox, PSP ring). They never give addresses or conclusions.
-9. **Missed Linux measurements go to `docs/linux-session-wishlist.md` at once**. The lab unit runs Windows, and a Linux boot of it is expensive. When you notice something that would have been easy to capture under Linux, add a row (what, why, date). Do not keep it in your head. Before any Linux session, plan it from that file. After it, move the finished rows to "Done" with their evidence directory.
-10. **No AI agent is named as author or co-author**. Commits and pull requests carry no `Co-Authored-By` trailer for a model. No document, evidence write-up or experiment note says that an agent wrote or recorded it. The author of this repository's content is the licensor named in `NOTICE`. Agents are tools.
+1. **No hand-typed register addresses.** A BAR5 offset comes only from `tools/regcalc` (or, in C code, from `SOC15_REG_OFFSET` over the imported AMD headers). A literal such as `0x5C3C` in code or docs without an `mm*` name next to it is a bug.
+2. **No register names from memory.** If `regcalc.py lookup NAME` returns `NOT FOUND`, the register does not exist. Do not guess.
+3. **Facts live only in `docs/facts/data/*.yaml`.** Each fact has a status (`HYPOTHESIS`, `MEASURED`, `CONFIRMED`, `REFUTED`) and a link to raw data in `evidence/` (format in [docs/facts/README.md](docs/facts/README.md)). Generate `docs/facts.md` and `docs/facts/` with `tools/facts/gen_facts.py --write`. Never edit generated pages by hand. Experiment write-ups are not sources of facts. Resolve a contradiction immediately by updating the existing entry in place, never by appending a duplicate. Link the newer fact to it with a `supersedes` or `refutes` edge.
+4. **Hardware-limit claims require the evidence checklist.** Claims that a write is blocked or hardware forbids it require the checklist in [docs/01-evidence-rules.md](docs/01-evidence-rules.md). Prove the address, clock and reset state, GRBM bank, and Linux result on the same unit. Do not write "impossible", "definitive", or "locked" without an evidence ID.
+5. **Positive control first.** Before a measurement counts, show that the same method returns a known value on a register or path known from Linux.
+6. **`evidence/` is immutable.** Never edit raw dumps or logs. Record a new measurement as a new file.
+7. **Import AMD code, do not retype it.** Hardware init sequences come from Linux `amdgpu` (MIT) through `driver/shim` and `driver/amdgpu-import/`. Comment every deviation from Linux with the reason.
+8. **Other projects' notes are not sources of facts.** Notes from earlier BC-250 efforts can suggest experiments. They can also supply MIT-licensed code (such as SMU mailbox or PSP ring sequences). They never establish register addresses or hardware conclusions.
+9. **Record missed Linux captures at once.** Add a row (what, why, date) to [docs/linux-session-wishlist.md](docs/linux-session-wishlist.md) whenever a check would be simpler under Linux. Plan Linux sessions from that file, then move finished rows to "Done" with their evidence directory.
+10. **No AI agent is named as author or co-author.** Commits and pull requests carry no `Co-Authored-By`, `Assisted-by`, or `Generated-by` trailer for a model. No document, evidence file, or note says that an agent wrote or recorded it. The licensor is named in [NOTICE](NOTICE). Human contributors receive credit as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Hardware safety
 
-- GPU voltage and clocks: only within the limits in `docs/hardware.md`. No SMU messages outside the allow-list.
-- BIOS flashing, SPI flash or CMOS writes: only with explicit consent for that write and a programmer-made backup.
-- Writing to a register of unknown meaning is forbidden. "Let me see if it accepts a write" is not a method of discovery.
-- The first contact with any new unit goes through `tools/diagusb`. Its only MMIO writes are the two standard probe writes that every driver performs (`GRBM_GFX_INDEX` bank select, `SCRATCH_REG0` pattern test). Both writes are restored, and both are skipped in its read-only mode.
-- Secrets (Wi-Fi config, SSH keys, keys of debug channels) and lab network addresses stay outside the repo. Never copy them in, never print them.
+- GPU voltage, clocks, and power caps: stay within the bounds in [docs/hardware.md](docs/hardware.md). Send only SMU messages on the explicit allow-list.
+- Firmware and flash writes: BIOS, SPI flash, CMOS, or UEFI variable writes require explicit consent for that run. Write a plan first. Keep a programmer-made backup for BIOS or SPI flash, and a tested recovery backup for CMOS or UEFI.
+- Unknown registers: never write to a register of unknown meaning. Probing by trial write is forbidden.
+- First contact on a new unit: start with `tools/diagusb` in read-only mode. Its active mode performs only two restored standard probes (`GRBM_GFX_INDEX` bank select and `SCRATCH_REG0` pattern test).
+- Secrets and private data: never copy credentials, private keys, debug-channel keys, or Wi-Fi configs into the repository. Keep lab addresses, MACs, serial numbers, and local machine paths out too, and never print secrets. Never commit AMD firmware blobs.
+
+## Architecture and multi-GPU scope
+
+Build clean, modular layers with clear ownership.
+Do not bolt workarounds onto shared paths.
+When a change does not fit the design cleanly, stop and propose the refactor first.
+
+- **Per-IP silicon tables (`GFX`, `DCN`, `SDMA`, `GMC`, `SMU`, `PSP`, `VCN`):** shared across AMD GPU generations (`driver/kmd/device_profile.h`, `asic_ip.h`, `dcn_caps.h`, `gpu_capabilities.h`, `chip_table_gen.h`). Standard desktop GPUs, APUs, and handhelds use these tables without a board provider. Unknown PCI devices fail closed.
+- **Optional board provider:** custom-firmware boards (such as BC-250 or PS5) gate board policy behind positive PCI and SMBIOS identification (`driver/common/board/board_identity.c`, `driver/kmd/board_provider.c`). Follow [docs/adding-a-gpu.md](docs/adding-a-gpu.md) for any new GPU or board.
+- **Companion repositories:** the driver stack spans this repository (`D-Ogi/amdgpu-wddm`) and its companion forks (`D-Ogi/mesa-amdgpu-wddm`, `D-Ogi/vkd3d-proton`, `D-Ogi/dxvk`, `D-Ogi/dxil-spirv`, `D-Ogi/dxbc-spirv`). Exact pinned branches and commits live in `tools/release/release-sources.json` and the release manifests under `tools/release/`.
+- **Single integration line:** land reviewed work on `main` through short topic branches. Do not keep long-lived side release lines.
+
+## Flavours, builds, and verification
+
+- **Release flavour versus lab flavour:** `AMDGPU_WDDM_LAB_FLAVOUR` marks diagnostic builds. Without it, the release flavour compiles out raw KMD escapes and forbidden environment overrides. Public releases ship only the release flavour, gated by `tools/quality/flavour_gate.py`.
+- **Compiler baseline:** compile user-mode C and C++ code with `clang-cl` targeting `x86-64-v3`, with no silent MSVC fallback. Check KMD builds with `driver/kmd/build.ps1` (`stackbudget`, `flavour_gate`, `kmd_pe`).
+- **Incremental release sets:** follow [docs/build-playbook.md](docs/build-playbook.md). Run `-Plan` first and keep the same output directory on retries. Reuse unchanged artifacts with `-KeepFrom`, and reserve `-Rebuild` for clean comparisons.
+- **Verification gates:** run host unit tests, quality gates, and `doclint.py` before hardware tests. Driver changes must pass the relevant Windows 11 25H2 HLK suites (Secure Boot on, Custom Kernel Signers) with zero dumps and zero TDRs. Release candidates must also pass game benchmarks (including Quake II RTX and Rise of the Tomb Raider).
+- **Independent review:** review non-trivial code, build, and doc changes independently against contracts and edge cases before pushing to `main`.
 
 ## Long-term direction
 
-The performance target is for Windows on the BC-250 to outperform Linux on the same hardware.
-Treat optimization and sound architecture as core engineering work. Use profiling to identify
-costs, then measure changes with equivalent workloads, clocks and relevant configuration.
-Preserve output correctness and report material differences in the comparison. A passing
-functional test is not evidence that the performance target has been reached.
+Target every modern AMD GPU on Windows 11 (`23H2` and newer GA).
+Support D3D12 Feature Level 12_1+, ray tracing, Shader Model 6.9/6.10, newest Agility SDK, D3D11, Vulkan, OpenGL, and open-source companion apps.
 
-Design for years of development: clear interfaces, maintainable code, useful diagnostics,
-and architecture that can support batching and concurrent work without weakening synchronization
-or memory ownership. The longer-term ambition includes open-source alternatives to AMD
-applications built around this work. Record measurements as facts (docs/facts/data/) with evidence.
-Keep aspirations distinct from demonstrated capabilities.
+The performance goal is for Windows on the same AMD hardware to outperform Linux (`amdgpu` + RADV) while keeping full HLK compliance.
+Use profiling to find real costs, then measure changes under equivalent workloads, clocks, and thermal states.
+Preserve rendering correctness and report material differences.
+A passing functional test does not prove performance.
+Record measured results as facts in `docs/facts/data/` and keep aspirations separate from demonstrated capabilities.
 
 ## Toolchain and Mesa freshness
 
-Prefer bleeding-edge dependencies where practical, including LLVM and Mesa.
-Use the newest upstream LLVM release and evaluate current Mesa development
-upstream instead of treating an old CI version pin as the long-term target.
-Record exact upstream commits, local patches, resolved build dependencies and
-runtime versions. Check rendering/content and comparable performance before
-promoting a new lab baseline. Keep previous working artifacts for rollback and
-comparison. A concrete compatibility failure may justify a temporary pin. Record
-the failing evidence and the work needed to remove it. Do not claim a newer
-version is faster or correct merely because it builds.
+Prefer current upstream toolchains and engines where practical, including LLVM, Mesa, `vkd3d-proton`, `DXVK`, `dxil-spirv`, and the newest WDK and Agility SDK.
+Evaluate upstream development instead of treating an old pin as permanent.
+Record exact upstream commits, local patches, build dependencies, and runtime versions in `tools/release/`.
+Check rendering output and comparable performance before promoting a new baseline, and keep the previous working artifacts for rollback.
+A concrete regression may justify a temporary pin when backed by failing evidence and a follow-up defect.
+Do not claim a newer version is faster or correct just because it compiles.
 
 ## References
 
-Use primary sources for contracts, and record the exact revision used:
+Use primary sources for every contract and record the exact revision used:
 
-- WDDM and kernel driver contracts: the Microsoft driver documentation
-  (https://github.com/MicrosoftDocs/windows-driver-docs), the DDI reference
-  (https://github.com/MicrosoftDocs/windows-driver-docs-ddi) and the headers of the WDK the
-  build uses. A header of that WDK wins over a page.
-- AMDGPU shader ABI, address spaces, synchronization scopes and the GFX10 memory model: LLVM
-  `llvm/docs/AMDGPUUsage.rst`, read together with `AMDGPUMemoryModel.rst`. Check every example
-  against gfx1013 before applying it.
-- Example code of another GPU generation, a driver without preemption, or conference slides does
-  not establish a contract for this hardware or this driver.
+- **WDDM and kernel driver contracts:** the Microsoft driver docs (`MicrosoftDocs/windows-driver-docs`), the DDI reference (`MicrosoftDocs/windows-driver-docs-ddi`), and the exact WDK headers used by the build. A WDK header wins over a web page.
+- **AMDGPU shader ABI and memory model:** LLVM `llvm/docs/AMDGPUUsage.rst` and `AMDGPUMemoryModel.rst`, checked against the target GFX IP (`gfx1013` and newer) before applying any rule.
+- **Upstream graphics stacks:** Linux `amdgpu`, Mesa `RADV`/ACO, `vkd3d-proton`, and `DXVK` source trees.
+- **Non-authoritative material:** code from another GPU generation, a driver without preemption, or slide decks never establish a contract for this driver.
 
-Distinguish shader/backend guarantees and AMDHSA runtime assumptions from our RADV/ACO and WDDM
-implementation. Shared physical memory alone does not establish CPU/GPU cache coherence. Establish
-the actual mapping attributes, command-stream cache operations and synchronization from the
-Microsoft contracts, the AMD and Mesa sources and lab evidence. The LLVM guide alone does not prove
-those properties.
+Keep shader-backend guarantees and AMDHSA assumptions separate from our WDDM and RADV/ACO implementation.
+Shared physical memory alone does not establish CPU/GPU cache coherence.
+Prove mapping attributes, command-stream cache operations, and synchronization from Microsoft contracts, AMD and Mesa sources, and lab evidence.
 
 ## Style
 
-- **[docs/style.md](docs/style.md) is the writing standard**: ASD-STE100 Part 1 with a project glossary
-  (`docs/glossary.yaml`) in place of its dictionary, per document type. `tools/quality/doclint.py` gates it
-  with a baseline (`tools/quality/doclint_baseline.txt`). No document may get worse. A new document starts
-  clean. A change to a document that has baseline findings brings that document to zero findings in the
-  same work. The baseline is a list of debt to pay (BD-375), not a permitted state. The records under
-  `docs/archive/` are outside the gate. `python tools/quality/doclint.py --files <path>` reads one document.
-- Everything in the repo is in English: docs, code, identifiers, commit messages.
-- Plain hyphens `-` in prose, no em dashes.
-- One exception to the English rule: a Polish saying or proverb that fits the situation
-  is welcome now and then in READMEs and comments, in Polish with its diacritics, followed by a
-  short English gloss. Dry, slightly dark humour likewise. Let future readers pick up some Polish culture
-  along the way. Never in facts (`docs/facts/data/`), evidence files or safety rules, where precision comes first.
-- Small single-topic commits. An experiment result is committed together with its evidence and the facts update (data and regenerated pages).
+- **Writing standard:** follow [docs/style.md](docs/style.md) (ASD-STE100 Part 1 with [docs/glossary.yaml](docs/glossary.yaml)). Gate docs with `tools/quality/doclint.py` and `tools/quality/doclint_baseline.txt`. New docs start at zero findings. Editing a baselined doc brings that doc to zero findings in the same commit. Records under `docs/archive/` are outside the gate.
+- **Language and punctuation:** keep docs, code, identifiers, and commit messages in English. Use plain ASCII hyphens `-` in prose, never em dashes. Do not cite private backlog IDs in public docs. Explain rules and issues directly, or link to public GitHub issues.
+- **Polish proverb exception:** a fitting Polish saying or proverb is welcome now and then in READMEs and comments. Write it in Polish with its diacritics, followed by a short English gloss. Dry, slightly dark humour likewise. Let future readers pick up some Polish culture along the way. Never use them in facts (`docs/facts/data/`), evidence files, or safety rules, where precision comes first.
+- **Commits and licensing:** use small, single-topic commits. Commit experiment results together with their evidence and regenerated facts. Follow [CONTRIBUTING.md](CONTRIBUTING.md), [LICENSE.md](LICENSE.md), [NOTICE](NOTICE), and [THIRD-PARTY.md](THIRD-PARTY.md) for all imported or derivative code.
 
 ## Commands
 
-For component sets, follow [the build playbook](docs/build-playbook.md). Use the default
-automatic selection and keep the same output directory when retrying. Inspect `-Plan`
-before compilation. Use `-KeepFrom` when an earlier set can supply unchanged results.
-Reserve `-Rebuild` for a deliberate clean comparison or a build diagnosis. Read the
-tool's guidance before choosing manual selection or a full rebuild.
+Run from the repository root in PowerShell 7 (`$env:BC250_ROOT` set to the workspace root for build scripts):
 
-```
+```powershell
+# Register lookup and generators
 python tools/regcalc/regcalc.py lookup <mmNAME...>
 python tools/regcalc/regcalc.py reverse <byte_offset...>
 python tools/regcalc/regcalc.py grep <regex>
 python -m unittest discover -s tools/regcalc
 python -m unittest discover -s tools/diagusb
-python -m unittest discover -s tools/win/bc250rd   # the register generators, with the UVD/VCN deny band
-                                                   # (all three are the 'register-generators' gate of quick.ps1)
-python tools/facts/gen_facts.py --write      # after editing docs/facts/data/*.yaml
-python tools/facts/gen_facts.py --check      # the facts gate (also in tools/quality/quick.ps1)
+python -m unittest discover -s tools/win/bc250rd
+
+# Facts graph and documentation gates
+python tools/facts/gen_facts.py --write
+python tools/facts/gen_facts.py --check
 python tools/facts/gen_facts.py next-id
 python -m unittest discover -s tools/facts
+python tools/quality/doclint.py --files <path...>
+python tools/docs/status_map.py --check
+
+# Driver builds and quality checks (quick.ps1 also requires BC250_UMD_SOURCE and BC250_UMD_BUILD)
+pwsh -NoProfile -File tools/quality/quick.ps1 -Workspace $env:BC250_ROOT -RepoRoot $PWD -Out <out>
+pwsh -NoProfile -File driver/kmd/build.ps1 -Kits <kits> -Out <out> -Flavour release -CompileOnly
+pwsh -NoProfile -File tools/build/build-umd-d3d12.ps1 -OutputDir <out> -Flavour release
+python tools/quality/flavour_gate.py --flavour release --kmd <bc250kmd.sys> --pe <dir>
+pwsh -NoProfile -File tools/release/build-release-set.ps1 -Manifest <manifest> -Root $env:BC250_ROOT -Out <out> -Sources tools/release/release-sources.json -Plan
 ```

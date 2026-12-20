@@ -67,8 +67,8 @@ if ($EarlyStopReturn) {
 }
 [IO.File]::WriteAllText($sdmaCopy, $sdmaText)
 $packetSources = @($sdmaCopy, (Join-Path $shim 'bc250_ring.c'))
-# shim.c is here for the three amdgpu_sriov_* stubs soc15_common.h's register macros name in the
-# branch this part never takes.
+# shim.c is here for the bare-metal SR-IOV predicates and amdgpu_early_init_rlc_reg_funcs
+# needed by soc15_common.h.
 $plainSources = @('bc250_nbio.c', 'shim.c') | ForEach-Object { Join-Path $shim $_ }
 $testSources = @((Join-Path $shim 'test\sdma_faults.c'))
 $importSources = @((Join-Path $imports 'cyan_skillfish_reg_init.c'))

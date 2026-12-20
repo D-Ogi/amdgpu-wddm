@@ -7,7 +7,7 @@ Our own code and documentation: PolyForm Noncommercial 1.0.0, licensor D-Ogi (`L
 | Path | Origin | License | Notes |
 |---|---|---|---|
 | `third_party/linux-amdgpu/*.h` | Linux kernel, `drivers/gpu/drm/amd/include/` (per-file commit in `PROVENANCE.md` there) | MIT (notice in each file), Copyright Advanced Micro Devices, Inc. | Unmodified register headers: offsets, field masks and shifts, reset defaults, the memory-type enum, hardware IP ids. Input of `tools/regcalc` and of the imports below |
-| `driver/amdgpu-import/*.c`, `*.h` | Linux kernel, `drivers/gpu/drm/amd/amdgpu/`, tag v6.18, commit `7d0a66e4bb90` (see `PROVENANCE.md` there) | MIT (notice checked in each file), Copyright Advanced Micro Devices, Inc. | Unmodified IP-block sources (ADR 0002): the GFXHUB and MMHUB GART setup, the Cyan Skillfish register base table, the SOC15 register macros, the PSP 11.0.8 ring code and the PSP interface header. Compiled against `driver/shim`, never edited |
+| `driver/amdgpu-import/*.c`, `*.h` | Linux kernel, `drivers/gpu/drm/amd/amdgpu/`, tag v7.3, commit `c03c1a14507d` (see `PROVENANCE.md` there) | MIT (notice checked in each file), Copyright Advanced Micro Devices, Inc. | Unmodified IP-block sources (ADR 0002): GFXHUB and MMHUB GART setup, Cyan Skillfish register base table, SOC15 register macros, and PSP 11.0.8 ring and interface code. Compiled against `driver/shim`, never edited |
 | `driver/amdgpu-import/reference/{dc_resource.c,fixed31_32.h,fixpt31_32.c}`, `driver/shim/generated/dc_scaler_geometry.inc` | Linux amdgpu DC, v6.18, commit `7d0a66e4bb90` | MIT, Copyright 2012-15 Advanced Micro Devices, Inc. | Verbatim scaler geometry and fixed-point functions. The separate checked Windows adapter uses the project license |
 | `driver/amdgpu-import/reference/{dcn20_dpp.c,dcn10_dpp_dscl.c,dc_spl_types.h}`, `driver/shim/generated/dc_scaler_buffer.inc` | Linux amdgpu DC, v6.18, commit `7d0a66e4bb90` | MIT, Copyright Advanced Micro Devices, Inc. | Verbatim line-buffer accounting and configuration enum. The separate checked Windows adapter uses the project license |
 
@@ -19,7 +19,7 @@ weight generation use the project license.
 `driver/amdgpu-import/reference/dcn201_dpp.c` and the extracted tap-selection
 block in `driver/shim/generated/dc_scaler_taps.inc` retain AMD MIT notices.
 The latter also contains the AMD MIT fixed-point ceiling function. Both are
-from Linux amdgpu DC v6.18 `7d0a66e4bb90`; the combined planner is project code.
+from Linux amdgpu DC v6.18 `7d0a66e4bb90`. The combined planner is project code.
 
 `driver/amdgpu-import/reference/{dcn201_mpc.c,dcn20_mpc.c,mpc.h}` and
 `driver/shim/generated/dc_mpc_blend.inc` retain the AMD MIT notices.
@@ -51,7 +51,7 @@ bank selection and power operations, and explicitly disables XRGB alpha.
 
 | What | Why not |
 |---|---|
-| AMD GPU firmware (`cyan_skillfish2_*.bin`) | AMD redistributable-binary license. The user obtains it from `linux-firmware` |
+| AMD GPU firmware (`cyan_skillfish2_*.bin`) | AMD redistributable-binary license. The user fetches it from `linux-firmware` |
 | `ZEROAESQUERDA/BC250-windowsDriverTest` | No license granted |
 | GPUOpen-LibrariesAndSDKs/display-library (ADL SDK) @ 84c881cb: `include/adl_sdk.h`, `adl_defines.h`, `adl_structures.h` | The headers are MIT, but the repository has no top-level license and its documents and samples are under an AMD license. `driver/umd/adl/adl-abi.h` declares again only the types and constants that the library uses, from the three MIT headers (PROVENANCE line there). No sample code is used |
 | `bc250-encoding-decoding-fix` (GPL-3.0-only): read for its per-stage profile of a compute H.264 encoder on this silicon, while writing `driver/umd/mft-h264` | GPL-3.0-only, which our license cannot take. No code, no shader and no table of it is here. The shared tables are the published values of ITU-T Rec. H.264 clauses 9.1.2, 9.2 and 8-16/8-17, entered from the standard. Recorded in `driver/umd/mft-h264/PROVENANCE.md` |
@@ -60,6 +60,6 @@ bank selection and power operations, and explicitly disables XRGB alpha.
 
 | What | License | Condition |
 |---|---|---|
-| `Keshas-dev/AMD-BC-250-Windows-Driver`: SMU mailbox, PSP GPCOM ring | Apache-2.0 | Attribute here, keep the notice, re-verify under `docs/01-evidence-rules.md` |
+| `Keshas-dev/AMD-BC-250-Windows-Driver`: SMU mailbox, PSP GPCOM ring | Apache-2.0 | Attribute here, keep the notice, check again under `docs/01-evidence-rules.md` |
 | `Keshas-dev/AMD-BC-250-PSP-Driver`: BIOS/PSP directory parsing scripts | MIT | same |
 | Further Linux `amdgpu` IP-block sources for the shim-based import, ADR 0002 (`gmc_v10_0.c`, `gfx_v10_0.c`, `psp_v11_0_8.c`, `smu_v11_0`, `navi10_ih.c`, `sdma_v5_0.c`, `nv.c`) | MIT per file, check each | Record the kernel commit next to each file, as `driver/amdgpu-import/PROVENANCE.md` does for the first batch |

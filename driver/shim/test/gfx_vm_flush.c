@@ -245,6 +245,7 @@ static void hub_init(void)
 {
 	memset(&g_adev, 0, sizeof(g_adev));
 	/* bc250_gmc_setup()'s first three steps, which is all the hub offsets need. */
+	amdgpu_early_init_rlc_reg_funcs(&g_adev);
 	cyan_skillfish_reg_base_init(&g_adev);
 	g_adev.ip_versions[GC_HWIP][0] = IP_VERSION(10, 1, 3);
 	g_adev.ip_versions[MMHUB_HWIP][0] = IP_VERSION(2, 0, 3);

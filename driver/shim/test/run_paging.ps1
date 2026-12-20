@@ -66,8 +66,7 @@ $env:LIB = ''
 #          bit 31 set.
 $packetWarn = @('/wd4245')
 $packetSources = @('bc250_sdma_paging.c', 'bc250_sdma_copy.c', 'bc250_sdma.c', 'bc250_ring.c') | ForEach-Object { Join-Path $shim $_ }
-# shim.c: the amdgpu_sriov_* stubs soc15_common.h's register macros name in the branch this part
-# never takes.
+# shim.c: bare-metal SR-IOV predicates and amdgpu_early_init_rlc_reg_funcs for soc15_common.h.
 $plainSources = @('bc250_nbio.c', 'shim.c') | ForEach-Object { Join-Path $shim $_ }
 $testSources = @((Join-Path $shim 'test\paging_packets.c'))
 

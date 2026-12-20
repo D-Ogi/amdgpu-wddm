@@ -7,7 +7,8 @@
  * Two kinds of content live here and are marked as such:
  *
  *   [amdgpu] copied from AMD's MIT-licensed kernel sources, with the file it came from named.
- *            Kernel tag v6.18, commit 7d0a66e4bb9081d75c82ec4957c50034cb0ea449.
+ *            Compiled imports: kernel tag v7.3, commit c03c1a14507dfaf8b856c2608f9ac216021fc222
+ *            (uncompiled reference transcriptions: v6.18, commit 7d0a66e4bb9081d75c82ec4957c50034cb0ea449).
  *            Copyright the respective AMD copyright holders, MIT (see driver/amdgpu-import/PROVENANCE.md).
  *   [shim]   ours. Where the behaviour deviates from Linux, the comment says why (ADR 0002 rule:
  *            every deviation from Linux gets a comment stating the reason).
@@ -343,9 +344,34 @@ struct amdgpu_mmhub_funcs {
 				bool enable);
 };
 
+/* [amdgpu] amdgpu_mmhub.h (v7.3): per-generation UTCL2 client ID lookup table. */
+struct amdgpu_mmhub_client_ids {
+	const char * const (*names)[2];
+	unsigned int size;
+};
+
 struct amdgpu_mmhub {
 	const struct amdgpu_mmhub_funcs *funcs;
+	struct amdgpu_mmhub_client_ids client_ids;
 };
+
+static __inline void
+amdgpu_mmhub_init_client_info(struct amdgpu_mmhub *mmhub,
+			      const char * const (*names)[2],
+			      unsigned int size)
+{
+	mmhub->client_ids.names = names;
+	mmhub->client_ids.size = size;
+}
+
+static __inline const char *
+amdgpu_mmhub_client_name(struct amdgpu_mmhub *mmhub,
+			 u32 cid, bool is_write)
+{
+	if (cid < mmhub->client_ids.size && mmhub->client_ids.names != NULL)
+		return mmhub->client_ids.names[cid][is_write ? 1 : 0];
+	return NULL;
+}
 
 /* ---------------------------------------------------------------------------------------------
  * [shim] struct amdgpu_device and its sub-structures, cut down to the fields the imports read.
@@ -639,10 +665,18 @@ struct amdgpu_vm_manager {
 	struct amdgpu_vmid_mgr id_mgr[AMDGPU_MAX_VMHUBS];
 };
 
-/* [shim] the two fields soc15_common.h's RLC macros test, plus the clear-state buffer that
+/* [amdgpu] amdgpu_rlc.h (v7.3): register access dispatch used by soc15_common.h's
+ * __RREG32_SOC15_RLC__ and __WREG32_SOC15_RLC__ macros. */
+struct amdgpu_rlc_reg_funcs {
+	u32 (*rreg32)(struct amdgpu_device *adev, u32 reg, u32 acc_flags, u32 hwip, u32 xcc_id);
+	void (*wreg32)(struct amdgpu_device *adev, u32 reg, u32 val, u32 acc_flags, u32 hwip, u32 xcc_id);
+};
+
+/* [shim] the RLC fields soc15_common.h's macros use, plus the clear-state buffer that
  * gfx_v10_0_init_csb() points the RLC at. `cs_data` is the imported gfx10_cs_data table. */
 struct amdgpu_rlc {
 	const void *funcs;
+	const struct amdgpu_rlc_reg_funcs *reg_funcs;
 	bool rlcg_reg_access_supported;
 
 	const struct cs_section_def *cs_data;
@@ -824,17 +858,14 @@ struct amdgpu_device {
 #define RREG32_NO_KIQ(reg)	RREG32(reg)
 #define WREG32_NO_KIQ(reg, v)	WREG32((reg), (v))
 
-/* [shim] SR-IOV is not a case this driver has: the BC-250 GPU is a bare-metal function. The three
- * accessors exist because soc15_common.h names them; amdgpu_sriov_vf is a real function and not a
- * constant so that `if (amdgpu_sriov_vf(adev))` in the imports does not become a constant
- * conditional (MSVC C4127) and so that no imported file has to be touched. */
+/* [shim] Bare-metal SR-IOV predicates and RLC register-access dispatch. amdgpu_sriov_* stay real
+ * functions rather than constants so that `if (amdgpu_sriov_vf(adev))` in the imports does not
+ * become a constant conditional (MSVC C4127). amdgpu_early_init_rlc_reg_funcs wires
+ * adev->gfx.rlc.reg_funcs for Linux v7.3 soc15_common.h register macros. */
 bool amdgpu_sriov_vf(struct amdgpu_device *adev);
 bool amdgpu_sriov_runtime(struct amdgpu_device *adev);
 bool amdgpu_sriov_fullaccess(struct amdgpu_device *adev);
-void amdgpu_sriov_wreg(struct amdgpu_device *adev, u32 offset, u32 value,
-		       u32 acc_flags, u32 hwip, u32 xcc_id);
-u32 amdgpu_sriov_rreg(struct amdgpu_device *adev, u32 offset, u32 acc_flags,
-		      u32 hwip, u32 xcc_id);
+void amdgpu_early_init_rlc_reg_funcs(struct amdgpu_device *adev);
 
 /* [amdgpu] amdgpu.h ("static inline" there; __inline is how MSVC spells it in C mode) */
 static __inline uint32_t amdgpu_ip_version(const struct amdgpu_device *adev,

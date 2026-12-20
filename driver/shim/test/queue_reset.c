@@ -322,6 +322,7 @@ static void ring_init(struct amdgpu_ring *r, const struct amdgpu_ring_funcs *f, 
 static void model_reset(void)
 {
 	memset(&g_adev, 0, sizeof(g_adev));
+	amdgpu_early_init_rlc_reg_funcs(&g_adev);
 	cyan_skillfish_reg_base_init(&g_adev);
 	g_adev.ip_versions[GC_HWIP][0] = IP_VERSION(10, 1, 3);
 	g_adev.usec_timeout = 100000;

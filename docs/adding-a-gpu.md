@@ -1,0 +1,76 @@
+# Adding an AMD GPU, APU, or board
+
+Nagi (`amdgpu-wddm`) targets every AMD GPU generation through per-IP capability tables.
+Standard desktop GPUs, APUs, and handhelds (such as Legion Go) use only those per-IP silicon tables and do not need a board provider.
+Board-specific logic stays behind positive board identification for custom-firmware boards such as BC-250 or PS5.
+Do not place board addresses, carveout assumptions, or clock tables inside shared WDDM, GFX, or DCN paths.
+Unknown PCI devices and unknown boards fail closed with zero per-IP or board capabilities.
+
+## Architecture boundaries
+
+Keep these two layers separate in every change:
+
+1. **Per-IP silicon tables (shared across AMD GPUs):**
+   - `driver/kmd/device_profile.h`: unified PCI `(VendorId, DeviceId)` table (`BC250_DEVICE_PROFILE`) naming IP versions, shader topology bounds, display route, memory budget policy, and CU unlock policy.
+   - `driver/kmd/asic_ip.h`: per-device `GC` and `SDMA` IP versions and measured queue-reset capability bits (`BC250_QRESET_CAP_*`).
+   - `driver/kmd/dcn_caps.h`: per-DCN display plane, pipe, scaler, and surface limits (`BC250_DCN_CAPS`).
+   - `driver/kmd/gpu_capabilities.h`: per-device feature capability table (`BC250_GPU_CAPABILITY`, including `Fsr4Claim`).
+   - `driver/kmd/chip_table_gen.h`: generated from Linux `amdgpu` by `tools/hwinfo/gen_chip_table.py`.
+2. **Optional board provider (only for custom-firmware boards):**
+   - `driver/common/board/board_identity.c` and `driver/kmd/board_memory_identity.c`: positive PCI and SMBIOS matching that sets `BoardMemoryProviderId`.
+   - `driver/kmd/board_provider.c`: gates platform services (`Hwmon.BoardAllowed`, `Smu.BoardAllowed`, `BC250_ESCAPE_BOARD_CAPS`) on that provider ID.
+   - `driver/shim/include/bc250_board_envelope.h` and `driver/shim/bc250_board_gpu_points.inc`: compiled safety limits and operating points for a positively identified board.
+   - Standard retail AMD GPUs, laptops, and handhelds (such as Legion Go) skip this layer and use per-IP tables alone.
+
+## Step-by-step checklist
+
+### 1. Capture hardware evidence first
+
+Read [docs/01-evidence-rules.md](01-evidence-rules.md) and [CLAUDE.md](../CLAUDE.md) before changing driver code.
+
+- Capture a Linux `amdgpu` baseline on the target unit and run `tools/diagusb` in read-only mode first.
+- Record measured hardware facts in `docs/facts/data/*.yaml` with links to raw dumps under `evidence/`.
+- Run `python tools/facts/gen_facts.py --write` and `python tools/facts/gen_facts.py --check`.
+- Never copy register offsets from notes or memory. Look up every `mm*` name with `tools/regcalc/regcalc.py`. Import upstream AMD MIT register headers into `third_party/linux-amdgpu/` and IP-block sources into `driver/amdgpu-import/`.
+
+### 2. Add the device and IP table rows
+
+- Add the PCI device row to `driver/kmd/device_profile.h` with `BC250_PLATFORM_GENERIC_AMD` (or the matching platform kind) and exact IP versions. Keep `BC250_CU_UNLOCK_NONE` unless the part requires a tested CU unlocker.
+- Add the matching row in `driver/kmd/asic_ip.h`. Keep `MeasuredCaps` and `QueueResetMeasuredCaps` (`device_profile.h`) in sync at `0u` until queue reset passes on that exact PCI ID.
+- Map the PCI `DeviceId` in `Bc250DcnCapsForPci` (`driver/kmd/dcn_caps.h`). If the part adds a new display IP version, add its `BC250_DCN_VERSION` value and `BC250_DCN_CAPS` row from upstream Linux `dc/resource/` sources.
+- Keep every unmeasured display capability (`Nv12`, `Primary32`, `Primary64`, `SetTimings`, `ScaledPlane0`) at `NONE` or `WITNESS` until real hardware tests pass.
+- Add the matching row in `driver/kmd/gpu_capabilities.h` with `Fsr4Claim = BC250_FSR4_CLAIM_NONE` until measured.
+- Refresh `driver/kmd/chip_table_gen.h` with `python tools/hwinfo/gen_chip_table.py --linux-src <linux-src> --out driver/kmd/chip_table_gen.h`. Run the same command with `--check` instead of `--out`.
+- Add the PCI hardware ID (`PCI\VEN_1002&DEV_*`) to `driver/kmd/bc250kmd.inf` when ready for Windows lab testing.
+
+### 3. Add a board provider only when required
+
+Only custom-firmware boards with special power, thermal, fan, or memory rules need a board provider.
+
+- Perform positive PCI and SMBIOS matching in `driver/common/board/board_identity.c` and `driver/kmd/board_memory_identity.c`. Gate board services in `driver/kmd/board_provider.c` on the resulting provider ID.
+- Return `BC250_BOARD_CAPS_REASON_BOARD` with zeroed capability fields when the board does not match.
+- Keep SMU message allow-lists explicit and bounded (`driver/kmd/smu.c`). Never send unmeasured SMU messages or write unknown registers.
+
+### 4. Run host tests and quality gates
+
+Set `$env:BC250_ROOT` to the workspace root holding `toolchain\nuget` and `scratch\` (see [docs/build.md](build.md)).
+Every pull request that adds or edits board or per-IP tables must pass the relevant host checks before hardware testing:
+
+```powershell
+pwsh driver\kmd\test\run_device_profile.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-device-profile
+pwsh driver\kmd\test\run_board_identity.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-identity
+pwsh driver\kmd\test\run_board_provider.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-provider
+pwsh driver\kmd\test\run_board_provider.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-provider-mut -Mutation admission
+pwsh driver\kmd\test\run_escape_admission.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-escape-admission
+pwsh driver\shim\test\run_board_sequence.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-seq
+python tools\quality\kmd_nx.py --root . --out $env:BC250_ROOT\scratch\out-kmd-nx
+python tools\quality\escape_commands.py --root . --out $env:BC250_ROOT\scratch\out-escape-cmds
+python tools\quality\doclint.py --files docs/adding-a-gpu.md
+```
+
+Also run `pwsh driver/kmd/build.ps1 -Kits <kits> -Out <out> -Flavour release -CompileOnly` (and `-Flavour lab`) to check `stackbudget.py`, `flavour_gate.py`, and `kmd_pe.py`.
+
+### 5. Promote capabilities only after hardware proof
+
+- Move a capability from `NONE` to `WITNESS` for lab runs. Promote it to `PROVEN` only after a passing run on that exact PCI ID with zero dumps, zero TDRs, and a recorded fact in `docs/facts/data/`.
+- Never enable an unmeasured workaround, clock point, or reset path by default for another GPU generation.

@@ -304,9 +304,10 @@ int bc250_psp_setup(struct amdgpu_device *adev, struct bc250_psp *ctx,
 		return -EINVAL;         /* psp_gfx_if.h: "must be 4 KB aligned" */
 	if (in->tmr_mc == 0 || (in->tmr_mc % PSP_TMR_SIZE(adev)) != 0)
 		return -EINVAL;         /* psp_tmr_init(): "naturally aligned" */
-	if (adev->reg_offset[MP0_HWIP][0] == NULL || adev->gmc.vram_start == 0 ||
+	if (adev->reg_offset[MP0_HWIP][0] == NULL || adev->gfx.rlc.reg_funcs == NULL ||
+	    adev->gmc.vram_start == 0 ||
 	    in->tmr_mc < adev->gmc.vram_start || in->tmr_mc + PSP_TMR_SIZE(adev) - 1 > adev->gmc.vram_end)
-		return -EINVAL;         /* register bases and the VRAM window come from bc250_gmc_setup */
+		return -EINVAL;         /* register bases, RLC reg_funcs and the VRAM window come from bc250_gmc_setup */
 	if (adev->usec_timeout == 0)
 		return -EINVAL;
 

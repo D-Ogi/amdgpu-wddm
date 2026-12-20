@@ -6,9 +6,9 @@
  */
 #include "amdgpu.h"
 
-/* SR-IOV. The BC-250's GPU is a bare-metal PCI function (1002:13FE, facts M01); there is no
- * virtual function and no RLC register-access path. These stay functions rather than constants so
- * that the `if (amdgpu_sriov_vf(adev))` early-outs inside the imported files keep their shape. */
+/* SR-IOV. Bare-metal PCI functions have no virtual function. These stay real functions rather than
+ * constants so that `if (amdgpu_sriov_vf(adev))` early-outs inside the imported files keep their
+ * shape without triggering MSVC C4127. */
 bool amdgpu_sriov_vf(struct amdgpu_device *adev)
 {
 	(void)adev;
@@ -27,21 +27,31 @@ bool amdgpu_sriov_fullaccess(struct amdgpu_device *adev)
 	return false;
 }
 
-/* Never reached while amdgpu_sriov_vf() is false. They exist because soc15_common.h names them in
- * the untaken branch of its register macros. */
-void amdgpu_sriov_wreg(struct amdgpu_device *adev, u32 offset, u32 value,
-		       u32 acc_flags, u32 hwip, u32 xcc_id)
+/* Bare-metal RLC register access table wired into adev->gfx.rlc.reg_funcs for Linux v7.3
+ * soc15_common.h register macros (non-paged, safe at all IRQLs). */
+static u32 bc250_rlc_rreg32(struct amdgpu_device *adev, u32 reg, u32 acc_flags,
+			    u32 hwip, u32 xcc_id)
 {
-	(void)adev; (void)offset; (void)value; (void)acc_flags; (void)hwip; (void)xcc_id;
-	bc250_shim_log(2, NULL, "shim: amdgpu_sriov_wreg called, but this is not an SR-IOV function\n");
+	(void)acc_flags; (void)hwip; (void)xcc_id;
+	return RREG32(reg);
 }
 
-u32 amdgpu_sriov_rreg(struct amdgpu_device *adev, u32 offset, u32 acc_flags,
-		      u32 hwip, u32 xcc_id)
+static void bc250_rlc_wreg32(struct amdgpu_device *adev, u32 reg, u32 val,
+			     u32 acc_flags, u32 hwip, u32 xcc_id)
 {
-	(void)adev; (void)offset; (void)acc_flags; (void)hwip; (void)xcc_id;
-	bc250_shim_log(2, NULL, "shim: amdgpu_sriov_rreg called, but this is not an SR-IOV function\n");
-	return 0;
+	(void)acc_flags; (void)hwip; (void)xcc_id;
+	WREG32(reg, val);
+}
+
+static const struct amdgpu_rlc_reg_funcs bc250_rlc_reg_funcs = {
+	.rreg32 = bc250_rlc_rreg32,
+	.wreg32 = bc250_rlc_wreg32,
+};
+
+void amdgpu_early_init_rlc_reg_funcs(struct amdgpu_device *adev)
+{
+	if (adev != NULL)
+		adev->gfx.rlc.reg_funcs = &bc250_rlc_reg_funcs;
 }
 
 /*

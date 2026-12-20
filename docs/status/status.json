@@ -3557,7 +3557,7 @@
       {
        "name": "pfnCheckFormatSupport",
        "function": "check_format_support",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2781",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2827",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -3569,7 +3569,7 @@
       {
        "name": "pfnCheckMultisampleQualityLevels",
        "function": "check_multisample_quality_levels",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2717",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2763",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4098,7 +4098,7 @@
       {
        "name": "pfnGetDescriptorSizeInBytes",
        "function": "descriptor_size",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:96",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:97",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4110,7 +4110,7 @@
       {
        "name": "pfnGetCPUDescriptorHandleForHeapStart",
        "function": "cpu_start",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:106",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:107",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4122,7 +4122,7 @@
       {
        "name": "pfnGetGPUDescriptorHandleForHeapStart",
        "function": "gpu_start",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:117",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:118",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4134,7 +4134,7 @@
       {
        "name": "pfnCreateShaderResourceView",
        "function": "create_srv",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:305",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:306",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4146,7 +4146,7 @@
       {
        "name": "pfnCreateConstantBufferView",
        "function": "create_cbv",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:446",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:447",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4158,7 +4158,7 @@
       {
        "name": "pfnCreateSampler",
        "function": "create_sampler",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:458",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:459",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4170,7 +4170,7 @@
       {
        "name": "pfnCreateUnorderedAccessView",
        "function": "create_uav",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:140",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:141",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4182,7 +4182,7 @@
       {
        "name": "pfnCreateRenderTargetView",
        "function": "create_rtv",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:244",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:245",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4194,7 +4194,7 @@
       {
        "name": "pfnCreateDepthStencilView",
        "function": "create_dsv",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:393",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:394",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4243,7 +4243,7 @@
       {
        "name": "pfnMapHeap",
        "function": "map_heap",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2241",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2287",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4255,7 +4255,7 @@
       {
        "name": "pfnUnmapHeap",
        "function": "unmap_heap",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2255",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2301",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4351,7 +4351,7 @@
       {
        "name": "pfnCopyDescriptors",
        "function": "copy_descriptors",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:508",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:509",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4363,7 +4363,7 @@
       {
        "name": "pfnCopyDescriptorsSimple",
        "function": "copy_descriptors_simple",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:522",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:523",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4448,7 +4448,7 @@
       {
        "name": "pfnCheckResourceVirtualAddress",
        "function": "check_resource_virtual_address",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2263",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2309",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4460,7 +4460,7 @@
       {
        "name": "pfnCheckResourceAllocationInfo",
        "function": "check_resource_allocation_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2390",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2436",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4472,7 +4472,7 @@
       {
        "name": "pfnCheckSubresourceInfo",
        "function": "check_subresource_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2473",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2519",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4484,7 +4484,7 @@
       {
        "name": "pfnCheckExistingResourceAllocationInfo",
        "function": "check_existing_resource_allocation_info",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2534",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2580",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4556,7 +4556,7 @@
       {
        "name": "pfnRetrieveShaderComment",
        "function": "retrieve_shader_comment",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1106",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1113",
        "done": false,
        "reason": "every return is a failure constant",
        "applicability": {
@@ -4568,7 +4568,7 @@
       {
        "name": "pfnCheckResourceAllocationHandle",
        "function": "check_resource_allocation_handle",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2738",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2784",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4580,7 +4580,7 @@
       {
        "name": "pfnCalcPrivatePipelineLibrarySize",
        "function": "calc_pipeline_library",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:751",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:758",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4592,7 +4592,7 @@
       {
        "name": "pfnCreatePipelineLibrary",
        "function": "create_pipeline_library",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:916",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:923",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -4605,7 +4605,7 @@
       {
        "name": "pfnDestroyPipelineLibrary",
        "function": "destroy_pipeline_library",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:941",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:948",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4617,7 +4617,7 @@
       {
        "name": "pfnAddPipelineStateToLibrary",
        "function": "add_pipeline_to_library",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1040",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1047",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4629,7 +4629,7 @@
       {
        "name": "pfnCalcSerializedLibrarySize",
        "function": "calc_serialized_library_size",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1061",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1068",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4641,7 +4641,7 @@
       {
        "name": "pfnSerializeLibrary",
        "function": "serialize_library",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1082",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1089",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4750,7 +4750,7 @@
       {
        "name": "pfnEnumerateMetaCommands",
        "function": "enumerate_no_meta_commands",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:938",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:946",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -4764,7 +4764,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:978",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:986",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4776,7 +4776,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:978",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:986",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4788,7 +4788,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:978",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:986",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4800,7 +4800,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:978",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:986",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4812,7 +4812,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:978",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:986",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4858,7 +4858,7 @@
       {
        "name": "pfnGetRaytracingAccelerationStructurePrebuildInfo",
        "function": "get_prebuild_info",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:974",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:975",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4966,7 +4966,7 @@
       {
        "name": "pfnCreateSamplerFeedbackUnorderedAccessView",
        "function": "create_sampler_feedback_uav",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:219",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:220",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -5015,7 +5015,7 @@
       {
        "name": "pfnImplicitShaderCacheControl",
        "function": "implicit_shader_cache_control",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:960",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:968",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5435,7 +5435,7 @@
       {
        "name": "pfnDispatch",
        "function": "dispatch",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1197",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1204",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5447,7 +5447,7 @@
       {
        "name": "pfnClearUnorderedAccessViewUint",
        "function": "clear_uav_uint",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:595",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:596",
        "done": true,
        "reason": "forwards to clear_uav: does work",
        "applicability": {
@@ -5459,7 +5459,7 @@
       {
        "name": "pfnClearUnorderedAccessViewFloat",
        "function": "clear_uav_float",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:602",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:603",
        "done": true,
        "reason": "forwards to clear_uav: does work",
        "applicability": {
@@ -5471,7 +5471,7 @@
       {
        "name": "pfnClearRenderTargetView",
        "function": "clear_rtv",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:557",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:558",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5483,7 +5483,7 @@
       {
        "name": "pfnClearDepthStencilView",
        "function": "clear_dsv",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:611",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:612",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5495,7 +5495,7 @@
       {
        "name": "pfnDiscardResource",
        "function": "discard_resource",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4015",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4061",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5507,7 +5507,7 @@
       {
        "name": "pfnCopyTextureRegion",
        "function": "copy_texture_region",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3884",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3930",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5519,7 +5519,7 @@
       {
        "name": "pfnResourceCopy",
        "function": "resource_copy",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:3977",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4023",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5543,7 +5543,7 @@
       {
        "name": "pfnCopyBufferRegion",
        "function": "copy_buffer_region",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2818",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2864",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5555,7 +5555,7 @@
       {
        "name": "pfnResourceResolveSubresource",
        "function": "resolve_subresource",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:668",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:669",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5579,7 +5579,7 @@
       {
        "name": "pfnExecuteIndirect",
        "function": "execute_indirect",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:646",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:647",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5591,7 +5591,7 @@
       {
        "name": "pfnResourceBarrier",
        "function": "resource_barrier",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4145",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4191",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5605,7 +5605,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1037",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1045",
        "applicability": {
         "class": "applicable",
         "reason": "The DXGI Blt was ported to D3D12 command lists.",
@@ -5627,7 +5627,7 @@
       {
        "name": "pfnBeginQuery",
        "function": "begin_query",
-       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:112",
+       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:113",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5639,7 +5639,7 @@
       {
        "name": "pfnEndQuery",
        "function": "end_query",
-       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:121",
+       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:122",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5651,7 +5651,7 @@
       {
        "name": "pfnResolveQueryData",
        "function": "resolve_query_data",
-       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:130",
+       "source": "driver/umd/d3d12/engine-ddi/queries.cpp:131",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5740,7 +5740,7 @@
       {
        "name": "pfnSetPipelineState",
        "function": "set_pipeline_state",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1118",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1125",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5752,7 +5752,7 @@
       {
        "name": "pfnSetDescriptorHeaps",
        "function": "set_descriptor_heaps",
-       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:535",
+       "source": "driver/umd/d3d12/engine-ddi/descriptors.cpp:536",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5764,7 +5764,7 @@
       {
        "name": "pfnSetComputeRootSignature",
        "function": "set_compute_root_signature",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1145",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1152",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5788,7 +5788,7 @@
       {
        "name": "pfnSetComputeRootDescriptorTable",
        "function": "set_compute_root_table",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1158",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1165",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5813,7 +5813,7 @@
       {
        "name": "pfnSetComputeRoot32BitConstant",
        "function": "set_compute_root_constant",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1165",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1172",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5838,7 +5838,7 @@
       {
        "name": "pfnSetComputeRoot32BitConstants",
        "function": "set_compute_root_constants",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1170",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1177",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5863,7 +5863,7 @@
       {
        "name": "pfnSetComputeRootConstantBufferView",
        "function": "set_compute_root_cbv",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1182",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1189",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5888,7 +5888,7 @@
       {
        "name": "pfnSetComputeRootShaderResourceView",
        "function": "set_compute_root_srv",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1187",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1194",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5913,7 +5913,7 @@
       {
        "name": "pfnSetComputeRootUnorderedAccessView",
        "function": "set_compute_root_uav",
-       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1192",
+       "source": "driver/umd/d3d12/engine-ddi/pipelines.cpp:1199",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6012,7 +6012,7 @@
       {
        "name": "pfnAtomicCopyBufferRegion",
        "function": "atomic_copy_buffer_region",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2836",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:2882",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6048,7 +6048,7 @@
       {
        "name": "pfnResourceResolveSubresourceRegion",
        "function": "resolve_subresource_region",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:684",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:685",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -6099,7 +6099,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1037",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1045",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -6111,7 +6111,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1037",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1045",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -6121,7 +6121,7 @@
       {
        "name": "pfnBuildRaytracingAccelerationStructure",
        "function": "build_acceleration_structure",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:987",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:988",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6133,7 +6133,7 @@
       {
        "name": "pfnEmitRaytracingAccelerationStructurePostbuildInfo",
        "function": "emit_postbuild_info",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1050",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1051",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6145,7 +6145,7 @@
       {
        "name": "pfnCopyRaytracingAccelerationStructure",
        "function": "copy_acceleration_structure",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1077",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1078",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -6158,7 +6158,7 @@
       {
        "name": "pfnSetPipelineState1",
        "function": "set_pipeline_state1",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1110",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1111",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6170,7 +6170,7 @@
       {
        "name": "pfnDispatchRays",
        "function": "dispatch_rays",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1128",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1129",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6206,7 +6206,7 @@
       {
        "name": "pfnDispatchMesh",
        "function": "dispatch_mesh",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1148",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1149",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6218,7 +6218,7 @@
       {
        "name": "pfnBarrier",
        "function": "barrier",
-       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4718",
+       "source": "driver/umd/d3d12/engine-ddi/resources.cpp:4764",
        "done": true,
        "reason": "forwards to barrier_of: does work",
        "applicability": {
@@ -6363,7 +6363,7 @@
       {
        "name": "pfnBeginRenderPass",
        "function": "begin_render_pass",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1318",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1319",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6375,7 +6375,7 @@
       {
        "name": "pfnEndRenderPass",
        "function": "end_render_pass",
-       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1400",
+       "source": "driver/umd/d3d12/engine-ddi/commands.cpp:1401",
        "done": true,
        "reason": "does work",
        "applicability": {

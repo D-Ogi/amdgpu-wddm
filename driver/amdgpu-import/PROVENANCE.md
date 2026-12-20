@@ -1,33 +1,35 @@
 # Provenance
 
-Unmodified copies from the Linux kernel, tag **v6.18**, commit
-`7d0a66e4bb9081d75c82ec4957c50034cb0ea449`, taken 2026-09-21 from a local checkout
-(`<BC250_ROOT>\ref\linux-src`, see `linux-src.PROVENANCE.txt` next to it).
+Unmodified copies from the Linux kernel. Compiled IP-block files (`driver/amdgpu-import/*.c`, `*.h`)
+are pinned to tag **v7.3**, commit `c03c1a14507dfaf8b856c2608f9ac216021fc222` (verified byte-for-byte
+with `git show v7.3:<path>`). Uncompiled reference files under `reference/` remain at tag **v6.18**,
+commit `7d0a66e4bb9081d75c82ec4957c50034cb0ea449` (`<BC250_ROOT>\ref\linux-src`).
 
 Taken with `git show`, so the bytes are the kernel's own, with LF line endings and no checkout
 normalization:
 
 ```
-git -C <linux checkout> show v6.18:drivers/gpu/drm/amd/amdgpu/<file> > driver/amdgpu-import/<file>
+git -C <linux checkout> show v7.3:drivers/gpu/drm/amd/amdgpu/<file> > driver/amdgpu-import/<file>
 ```
 
 | File | Path in the kernel tree | Tag | Commit | License notice in the file |
 |---|---|---|---|---|
-| `gfxhub_v2_0.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
-| `gfxhub_v2_0.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
-| `mmhub_v2_0.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
-| `mmhub_v2_0.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
-| `cyan_skillfish_reg_init.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | `SPDX-License-Identifier: MIT` plus MIT text, Copyright 2018 Advanced Micro Devices, Inc. |
-| `soc15_common.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2016 Advanced Micro Devices, Inc. |
-| `psp_v11_0_8.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2021 Advanced Micro Devices, Inc. |
-| `psp_v11_0_8.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2021 Advanced Micro Devices, Inc. |
-| `psp_gfx_if.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2017 Advanced Micro Devices, Inc. |
-| `v10_structs.h` | `drivers/gpu/drm/amd/include/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
-| `nvd.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
-| `clearstate_defs.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2012 Advanced Micro Devices, Inc. |
-| `clearstate_gfx10.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
-| `amdgpu_doorbell.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2018 Advanced Micro Devices, Inc. |
-| `sdma_common.h` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `gfxhub_v2_0.c` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `gfxhub_v2_0.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `mmhub_v2_0.c` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `mmhub_v2_0.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `cyan_skillfish_reg_init.c` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | `SPDX-License-Identifier: MIT` plus MIT text, Copyright 2018 Advanced Micro Devices, Inc. |
+| `soc15_common.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2016 Advanced Micro Devices, Inc. |
+| `psp_v11_0_8.c` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2021 Advanced Micro Devices, Inc. |
+| `psp_v11_0_8.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2021 Advanced Micro Devices, Inc. |
+| `psp_gfx_if.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2017 Advanced Micro Devices, Inc. |
+| `v10_structs.h` | `drivers/gpu/drm/amd/include/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `nvd.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `clearstate_defs.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2012 Advanced Micro Devices, Inc. |
+| `clearstate_gfx10.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `amdgpu_doorbell.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2018 Advanced Micro Devices, Inc. |
+| `sdma_common.h` | `drivers/gpu/drm/amd/amdgpu/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
+| `smu_v11_8_ppsmc.h` | `drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2021 Advanced Micro Devices, Inc. |
 | `reference/gfx_v10_0.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
 | `reference/sdma_v5_0.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2019 Advanced Micro Devices, Inc. |
 | `reference/navi10_ih.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2018 Advanced Micro Devices, Inc. |
@@ -37,15 +39,15 @@ git -C <linux checkout> show v6.18:drivers/gpu/drm/amd/amdgpu/<file> > driver/am
 Every one of the files carries the full MIT permission notice. Only `cyan_skillfish_reg_init.c` also
 carries the SPDX tag. Checked file by file, not assumed from the directory.
 
-The commit column is the same for every row because `<BC250_ROOT>\ref\linux-src` is a depth-1 clone of
-the tag, so the tag commit is the only one it has. It is the commit the bytes come from, which is
-what the column is for. It is not the last commit that touched each file, and `git log -- <path>`
-in that clone cannot tell us what that was.
+The commit column records the depth-1 tag commit from `<BC250_ROOT>\ref\linux-src` (`c03c1a14507d`
+for compiled `v7.3` imports and `7d0a66e4bb90` for uncompiled `v6.18` `reference/` copies). It is
+the commit the bytes come from, which is what the column is for. It is not the last commit that
+touched each file, and `git log -- <path>` in a depth-1 clone cannot tell us what that was.
 
-`soc15_common.h` compiles under the shim as it is, so it is imported rather than reimplemented: the
-shim supplies the names its macros reach for (`RREG32`/`WREG32`, `amdgpu_sriov_vf` and the two
-`amdgpu_sriov_*reg` accessors, `REG_FIELD_MASK`/`REG_FIELD_SHIFT`, `AMDGPU_REGS_RLC`,
-`AMDGPU_REGS_NO_KIQ`, and the `adev->gfx.rlc` fields its RLC test reads).
+`soc15_common.h` compiles under the shim as it is, so it is imported rather than reimplemented.
+The shim supplies `RREG32`/`WREG32`, `REG_FIELD_MASK`/`REG_FIELD_SHIFT`, `AMDGPU_REGS_RLC`,
+`AMDGPU_REGS_NO_KIQ`, `adev->gfx.rlc.reg_funcs` (via `amdgpu_early_init_rlc_reg_funcs()`), and
+`amdgpu_mmhub_init_client_info()`/`amdgpu_mmhub_client_name()` for `mmhub_v2_0.c`.
 
 The register headers these files include live in `third_party/linux-amdgpu/` with their own
 `PROVENANCE.md`. They are included as `"gc/gc_10_1_0_offset.h"` and friends. The shim answers that
@@ -415,9 +417,10 @@ packet emitters, specialized to GFXHUB/SDMA0 invalidate engine0.
 
 ## Startup clock preparation (M429)
 
-PROVENANCE: `reference/cyan_skillfish_ppt.c` and `smu_v11_8_ppsmc.h` are unchanged
-AMD MIT sources from Linux v6.18, commit7d0a66e4bb9081d75c82ec4957c50034cb0ea449,
-`drivers/gpu/drm/amd/pm/swsmu/{smu11,inc/pmfw_if}`. `cyan_skillfish_clock.inc` is
+PROVENANCE: `reference/cyan_skillfish_ppt.c` is an unchanged AMD MIT source from Linux v6.18,
+commit `7d0a66e4bb9081d75c82ec4957c50034cb0ea449` (`drivers/gpu/drm/amd/pm/swsmu/smu11/`).
+`smu_v11_8_ppsmc.h` is pinned to Linux v7.3, commit `c03c1a14507dfaf8b856c2608f9ac216021fc222`
+(`drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/`, byte-identical to v6.18). `cyan_skillfish_clock.inc` is
 mechanically extracted by `driver/shim/test/extract_clock.py`: original limits
 and complete `cyan_skillfish_od_edit_dpm_table`, including permission notice.
 Only the wrapper supplies per-device state and message callbacks. No MMIO access
