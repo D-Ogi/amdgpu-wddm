@@ -689,6 +689,58 @@ static void case_prepare_direct_doorbell(void)
 	g_ring.funcs = &g_gfx_funcs;
 }
 
+static void case_wave7_job_flags(void)
+{
+	struct bc250_gfx_ib ib;
+	u64 wptr = 0;
+	u64 wb_slot = 0;
+
+	printf("\nWave 7A: PFP_SYNC_ME omission and CONTEXT_CONTROL same-context elision\n");
+	ib.gpu_addr = TEST_IB_ADDR;
+	ib.length_dw = TEST_IB_LENGTH_DW;
+
+	/* 1. No VM flush, same context (job_flags == 0): omits 2-dword PFP_SYNC_ME, emits 0x80000000. */
+	ring_reset();
+	check(bc250_gfx_submit_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+					    AMDGPU_FENCE_FLAG_INT, 0u) == 0,
+	      "submit_job_multi_ex(flags=0) succeeds");
+	check(g_ring.ring[0] == PACKET3(PACKET3_CONTEXT_CONTROL, 1) &&
+	      g_ring.ring[1] == 0x80000000u && g_ring.ring[2] == 0u,
+	      "job_flags=0 starts with CONTEXT_CONTROL(0x80000000, 0) without PFP_SYNC_ME");
+	check(g_ring.ring[3] == PACKET3(PACKET3_FRAME_CONTROL, 0),
+	      "job_flags=0 places FRAME_CONTROL immediately after CONTEXT_CONTROL");
+
+	/* 2. No VM flush, context switch (BC250_GFX_JOB_CTX_SWITCH only): omits PFP_SYNC_ME, emits 0x81018003. */
+	ring_reset();
+	check(bc250_gfx_submit_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+					    AMDGPU_FENCE_FLAG_INT, BC250_GFX_JOB_CTX_SWITCH) == 0,
+	      "submit_job_multi_ex(CTX_SWITCH) succeeds");
+	check(g_ring.ring[0] == PACKET3(PACKET3_CONTEXT_CONTROL, 1) &&
+	      g_ring.ring[1] == 0x81018003u && g_ring.ring[2] == 0u,
+	      "CTX_SWITCH emits full reload 0x81018003 without PFP_SYNC_ME");
+
+	/* 3. VM flush with same context (job_flags == 0): vm != NULL forces PFP_SYNC_ME, keeps 0x80000000. */
+	ring_reset();
+	g_ring.use_doorbell = true;
+	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
+	check(bc250_gfx_prepare_job_vm_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+						AMDGPU_FENCE_FLAG_INT, TEST_ROOT, BC250_INV_ENG_GFX_RING,
+						0u, &wptr) == 0,
+	      "prepare_job_vm_multi_ex(flags=0) succeeds");
+	check(g_ring.ring[BC250_GFX_VM_FLUSH_DWORDS] == PACKET3(PACKET3_PFP_SYNC_ME, 0) &&
+	      g_ring.ring[BC250_GFX_VM_FLUSH_DWORDS + 2] == PACKET3(PACKET3_CONTEXT_CONTROL, 1) &&
+	      g_ring.ring[BC250_GFX_VM_FLUSH_DWORDS + 3] == 0x80000000u,
+	      "vm!=NULL forces PFP_SYNC_ME and preserves 0x80000000 when CTX_SWITCH is clear");
+	g_ring.wptr_cpu_addr = NULL;
+
+	/* 4. Unknown job_flags bits are refused cleanly. */
+	ring_reset();
+	check(bc250_gfx_submit_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
+					    AMDGPU_FENCE_FLAG_INT, 0x8000u) == BC250_EINVAL &&
+	      g_ring.wptr == 0,
+	      "unknown job_flags bit returns BC250_EINVAL with zero ring writes");
+}
+
 int main(int argc, char **argv)
 {
 	int i;
@@ -709,6 +761,7 @@ int main(int argc, char **argv)
 	case_compute_job();
 	case_multi_ib();
 	case_prepare_direct_doorbell();
+	case_wave7_job_flags();
 
 	printf("\n== verdict ==\n");
 	printf("  %u checks, %u failures\n", g_checks, g_failures);

@@ -22,7 +22,22 @@ typedef struct _BC250_VM_FLUSH_RING_STATE {
     ULONGLONG Root[BC250_VMID_COUNT];
     ULONGLONG ClaimGen[BC250_VMID_COUNT];
     LONG64 Gen[BC250_VMID_COUNT];
+    // Wave 7A: last GFX ring submission identity for CONTEXT_CONTROL reload elision (Linux gfx_v10_0_ring_emit_cntxcntl).
+    BOOLEAN LastCtxValid;
+    unsigned LastVmid;
+    ULONGLONG LastContext;
+    ULONGLONG LastRoot;
+    ULONGLONG LastClaimGen;
 } BC250_VM_FLUSH_RING_STATE;
+
+static __inline void Bc250RingCtxClear(BC250_VM_FLUSH_RING_STATE* State)
+{
+    State->LastCtxValid = FALSE;
+    State->LastVmid = 0;
+    State->LastContext = 0;
+    State->LastRoot = 0;
+    State->LastClaimGen = 0;
+}
 
 static __inline void Bc250VmFlushRingReset(BC250_VM_FLUSH_RING_STATE* State)
 {
@@ -32,6 +47,7 @@ static __inline void Bc250VmFlushRingReset(BC250_VM_FLUSH_RING_STATE* State)
         State->ClaimGen[i] = 0;
         State->Gen[i] = 0;
     }
+    Bc250RingCtxClear(State);
 }
 
 static __inline void Bc250VmFlushClearVmid(BC250_VM_FLUSH_RING_STATE* State, unsigned Vmid)
@@ -40,6 +56,35 @@ static __inline void Bc250VmFlushClearVmid(BC250_VM_FLUSH_RING_STATE* State, uns
         State->Root[Vmid] = 0;
         State->ClaimGen[Vmid] = 0;
         State->Gen[Vmid] = 0;
+    }
+    if (State->LastCtxValid && State->LastVmid == Vmid)
+        Bc250RingCtxClear(State);
+}
+
+static __inline BOOLEAN Bc250RingCtxSwitchNeeded(const BC250_VM_FLUSH_RING_STATE* State,
+                                                 BOOLEAN GateOn, BOOLEAN Claim,
+                                                 ULONGLONG Context, unsigned Vmid,
+                                                 ULONGLONG RootPhysical, ULONGLONG ClaimGen)
+{
+    if (!GateOn || Claim || !State->LastCtxValid || Context == 0 ||
+        Vmid == 0 || Vmid >= BC250_VMID_COUNT || RootPhysical == 0 || ClaimGen == 0)
+        return TRUE;
+    return (State->LastContext == Context && State->LastVmid == Vmid &&
+            State->LastRoot == RootPhysical && State->LastClaimGen == ClaimGen) ? FALSE : TRUE;
+}
+
+static __inline void Bc250RingCtxRecord(BC250_VM_FLUSH_RING_STATE* State,
+                                        ULONGLONG Context, unsigned Vmid,
+                                        ULONGLONG RootPhysical, ULONGLONG ClaimGen)
+{
+    if (Context != 0 && Vmid != 0 && Vmid < BC250_VMID_COUNT && RootPhysical != 0 && ClaimGen != 0) {
+        State->LastCtxValid = TRUE;
+        State->LastVmid = Vmid;
+        State->LastContext = Context;
+        State->LastRoot = RootPhysical;
+        State->LastClaimGen = ClaimGen;
+    } else {
+        Bc250RingCtxClear(State);
     }
 }
 

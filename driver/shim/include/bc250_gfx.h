@@ -249,10 +249,21 @@ struct bc250_gfx_ib {
 	u32 length_dw;
 };
 
+/* Optional per-job GFX ring frame flags (Linux gfx_v10_0_ring_emit_cntxcntl /
+ * gfx_v10_0_ring_emit_vm_flush). Legacy wrappers pass both flags for full backward compatibility. */
+#define BC250_GFX_JOB_PFP_SYNC    (1u << 0)
+#define BC250_GFX_JOB_CTX_SWITCH  (1u << 1)
+#define BC250_GFX_JOB_FLAGS_ALL   (BC250_GFX_JOB_PFP_SYNC | BC250_GFX_JOB_CTX_SWITCH)
+/* PACKET3_CONTEXT_CONTROL dw1 payloads (gfx_v10_0_ring_emit_cntxcntl): full reload on context switch,
+ * load_enable-only on consecutive same-context/VMID/root submissions. */
+#define BC250_JOB_CONTEXT_CONTROL      0x81018003u
+#define BC250_JOB_CONTEXT_CONTROL_SAME 0x80000000u
+
 /* A real job, not the ring test. amdgpu_ib_schedule's order for a gfx job whose
- * ib_flags do not ask for a memory sync: PFP_SYNC_ME, CONTEXT_CONTROL with the
- * context-switch load bits, FRAME_CONTROL start (non-TMZ), the IB(s), FRAME_CONTROL
- * end, the same RELEASE_MEM fence, SWITCH_BUFFER. VMID 0 stays on submit_ib. */
+ * ib_flags do not ask for a memory sync: optional PFP_SYNC_ME (when vm != NULL or
+ * BC250_GFX_JOB_PFP_SYNC is set), CONTEXT_CONTROL (full reload on BC250_GFX_JOB_CTX_SWITCH,
+ * 0x80000000 load_enable-only on consecutive same-context jobs), FRAME_CONTROL start (non-TMZ),
+ * the IB(s), FRAME_CONTROL end, the same RELEASE_MEM fence, SWITCH_BUFFER. VMID 0 stays on submit_ib. */
 int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
 			 u64 fence_addr, u64 seq, unsigned int flags);
 int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
@@ -260,6 +271,12 @@ int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_
 int bc250_gfx_prepare_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 				u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags,
 				u64 *wptr_out);
+int bc250_gfx_submit_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				  unsigned int flags, unsigned int job_flags);
+int bc250_gfx_prepare_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				   u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				   unsigned int flags, unsigned int job_flags, u64 *wptr_out);
 
 /* ---------------------------------------------------------------------------------------------
  * The VM flush on the ring
@@ -296,6 +313,14 @@ int bc250_gfx_submit_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_g
 int bc250_gfx_prepare_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 				   u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
 				   unsigned int flags, u64 root_phys, u32 eng, u64 *wptr_out);
+int bc250_gfx_submit_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				     u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				     unsigned int flags, u64 root_phys, u32 eng,
+				     unsigned int job_flags);
+int bc250_gfx_prepare_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
+				      u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
+				      unsigned int flags, u64 root_phys, u32 eng,
+				      unsigned int job_flags, u64 *wptr_out);
 
 /* ---------------------------------------------------------------------------------------------
  * A job on a compute (MEC) ring, at a VMID with page tables of its own (WDDM node 2)

@@ -1396,6 +1396,7 @@ void SdmaCopyEscape(_Inout_ BC250_DEVICE* Device, _Inout_ struct _BC250_ESCAPE_S
 // own job-frame log line, and dereferences nothing. NULL from a caller with no context (the IB_AT escape).
 typedef struct _BC250_GFX_SUBMIT_IDENTITY {
     ULONGLONG Context;          // the submitting KMD context object, as a value
+    ULONGLONG ContextSerial;    // adapter-unique monotonic context serial (ABA-free across pool reuse; 0 = anonymous)
     ULONG ProcessId;            // the process that created that context
     ULONG ContextFlags;         // BC250_PJ_CTX_* (bc250kmd_escape.h)
     ULONG Fence;                // the OS SubmissionFenceId this IB carries
@@ -1805,6 +1806,7 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device);
 // work, which only the adapter reset after D0 ends. PASSIVE_LEVEL.
 void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device);
 void WddmDpc(_Inout_ BC250_DEVICE* Device);
+void WddmGpuFencesFromDpc(_Inout_ BC250_DEVICE* Device); // Wave 7A: poll all 3 rings inside Bc250DpcRoutine without queueing ReportDpc
 // ADR 0011 point 3 step 3 (0.7.24): the hardware vsync's own DPC-side report - CRTC_VSYNC once per DPC run that
 // found at least one VUPDATE_NO_LOCK event acknowledged (Device->DcnVsyncAcked).
 // A pending flip reports the distinct scanned buffer when the generation is stable;

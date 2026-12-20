@@ -418,13 +418,20 @@ class DeviceEngine final {
         ddi_trace_end("shellFreeMemory",trace,hr);
         return hr;
     }
+    static bool host_kernel_progress() noexcept {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        return GetEnvironmentVariableA("BC250_PROGRESS_FENCE",nullptr,0)==0;
+#else
+        return true;
+#endif
+    }
 public:
     DeviceEngine(Device& device,const AdapterEngineAccess& access) noexcept
       :device_(device),adapter_(*device.adapter),access_(access),
        dispatch_(domain_,device.runtime,device.callbacks,device.kernel_callbacks,
                  {this,nullptr,queue_dispatch,borrow_backing,return_backing,order_submission,next_sequence}),
        bootstrap_(access.driver_entry,device.adapter->contract.luid,this,this,dispatch,
-                  device.adapter->instance_policy) {
+                  device.adapter->instance_policy,host_kernel_progress()) {
         services_={sizeof(services_),this,bind,unbind};
     }
     // L2: publishes this owner's recording binding in Device::recording when `on` and the device is not in

@@ -83,9 +83,21 @@ private:
 public:
     // policy_flags is the adapter's resolved instance policy, the one its capability query was given.
     HostedInstanceBootstrap(PFN_vkGetInstanceProcAddr real,uint64_t luid,void* identity,
-            void* userdata,Dispatch dispatch,uint32_t policy_flags) noexcept : real_(real) {
+            void* userdata,Dispatch dispatch,uint32_t policy_flags,
+            bool force_kernel_progress=true) noexcept : real_(real) {
         queues_.size=sizeof(queues_);
         policy_={BC250_HOST_POLICY_STYPE,nullptr,BC250_HOST_POLICY_VERSION,sizeof(policy_),policy_flags,0};
+#if BC250_HOST_POLICY_VERSION >= 2
+        // vkd3d-proton signals its submission timeline on every ExecuteCommandLists, so RADV merges
+        // queue->bc250_progress into the same SignalSynchronizationObjectFromGpu2 call with zero extra syscalls
+        // and eliminates the redundant per-submit IB1 RELEASE_MEM full-chip EOP cache flush + gather slot.
+        if(force_kernel_progress) {
+            policy_.specified=BC250_HOST_POLICY_HAS_PROGRESS_GPU;
+            policy_.progress_gpu=0;
+        }
+#else
+        (void)force_kernel_progress;
+#endif
         binding_={BC250_HOST_QUEUE_BINDING_STYPE,&policy_,BC250_HOST_QUEUE_BINDING_VERSION,sizeof(binding_),&queues_};
         host_={BC250_HOST_STYPE,&binding_,BC250_HOST_VERSION,sizeof(host_),luid,identity,userdata,dispatch};
     }

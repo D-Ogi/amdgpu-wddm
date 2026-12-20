@@ -272,8 +272,9 @@ void replay_drain_all(Replay* replay, Drain kind) noexcept;
 // or falling back to Drain::Destroy on OOM or backlog cap.
 void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1,
                           Backing* b0, Backing* b1, PsoJob* pso_job = nullptr) noexcept;
-// Reaps deferred releases whose ring watermarks have all been passed (always on a DDI thread, never on a worker).
-void replay_reap_deferred(Replay* replay) noexcept;
+// Reaps up to budget deferred releases whose ring watermarks have all been passed (0 = unbounded; always on a DDI
+// thread, never on a worker).
+void replay_reap_deferred(Replay* replay, uint32_t budget = 0) noexcept;
 // Drains rings if any deferred PSO jobs are pending, so pso_off never tears down PsoAsync under a live job.
 void replay_flush_deferred_pso(DeviceContext* context) noexcept;
 // BD-455: read-only wait for pending replay entries targeting a CommandPoolRecord without invoking policy.drained

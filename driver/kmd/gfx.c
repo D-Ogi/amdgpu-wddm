@@ -2337,19 +2337,12 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
     InterlockedExchange(&Gfx->SubmitInFlight, (LONG)seq);
 
     if (Vmid == 0)
+    {
         result = bc250_gfx_submit_ib(ring, firstGpuAddress, firstSizeBytes / 4, Vmid, address, seq, AMDGPU_FENCE_FLAG_INT);
+        Bc250RingCtxClear(&Gfx->GfxFlushState);
+    }
     else
     {
-        if (Gfx->HotSubmitLog)
-        {
-            GuardLog("gfx: job frame C0004200 00000000  C0012800 81018003 00000000  C0009000 00000000  IB*%lu  C0009000 10000000  fence  C0008B00 00000000",
-                     NumIbs);
-            if (Identity != NULL)
-                GuardLog("gfx: seq %lu vm %lu f %lu ib 0x%llX x%lu n%lu ctx 0x%llX pid %lu fl 0x%lX",
-                         seq, Vmid, Identity->Fence, firstGpuAddress, firstSizeBytes / 4, NumIbs, Identity->Context,
-                         Identity->ProcessId, Identity->ContextFlags);
-        }
-        else InterlockedExchangeAdd(&Gfx->HotSubmitLinesSkipped, (Identity != NULL) ? 2 : 1);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         if (Identity != NULL && GuardLabTakeEngineHang(0))
         {
@@ -2376,53 +2369,95 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
             const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
                                                          decision.Claim ? TRUE : FALSE, pagingBefore,
                                                          Vmid, RootPhysical, claimGen, pteGenBefore);
+            const ULONGLONG submitCtx = Identity != NULL ? Identity->ContextSerial : 0ull;
+            const BOOLEAN needCtxSwitch = Bc250RingCtxSwitchNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
+                                                                   decision.Claim ? TRUE : FALSE, submitCtx,
+                                                                   Vmid, RootPhysical, claimGen);
+            const BOOLEAN emitPfpSync = needFlush || needCtxSwitch;
+            const unsigned int jobFlags = (emitPfpSync ? BC250_GFX_JOB_PFP_SYNC : 0u) |
+                                          (needCtxSwitch ? BC250_GFX_JOB_CTX_SWITCH : 0u);
+            if (Gfx->HotSubmitLog)
+            {
+                GuardLog("gfx: job frame %sC0012800 %08X 00000000  C0009000 00000000  IB*%lu  C0009000 10000000  fence  C0008B00 00000000",
+                         emitPfpSync ? "C0004200 00000000  " : "",
+                         needCtxSwitch ? BC250_JOB_CONTEXT_CONTROL : BC250_JOB_CONTEXT_CONTROL_SAME,
+                         NumIbs);
+                if (Identity != NULL)
+                    GuardLog("gfx: seq %lu vm %lu f %lu ib 0x%llX x%lu n%lu ctx 0x%llX pid %lu fl 0x%lX",
+                             seq, Vmid, Identity->Fence, firstGpuAddress, firstSizeBytes / 4, NumIbs, Identity->Context,
+                             Identity->ProcessId, Identity->ContextFlags);
+            }
+            else InterlockedExchangeAdd(&Gfx->HotSubmitLinesSkipped, (Identity != NULL) ? 2 : 1);
             if (needFlush)
             {
                 if (DirectDoorbell)
                 {
-                    result = bc250_gfx_prepare_job_vm_multi(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                            AMDGPU_FENCE_FLAG_INT, RootPhysical,
-                                                            BC250_INV_ENG_GFX_RING, &wptr);
+                    result = bc250_gfx_prepare_job_vm_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
+                                                               AMDGPU_FENCE_FLAG_INT, RootPhysical,
+                                                               BC250_INV_ENG_GFX_RING, jobFlags, &wptr);
                     if (result == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
                 }
                 else
                 {
-                    result = bc250_gfx_submit_job_vm_multi(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                           AMDGPU_FENCE_FLAG_INT, RootPhysical, BC250_INV_ENG_GFX_RING);
+                    result = bc250_gfx_submit_job_vm_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
+                                                              AMDGPU_FENCE_FLAG_INT, RootPhysical,
+                                                              BC250_INV_ENG_GFX_RING, jobFlags);
                 }
                 if (result == 0 && (DirectDoorbell || NT_SUCCESS(Gfx->Sequence.Fault)))
                 {
                     const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
                     Bc250VmFlushRecord(&Gfx->GfxFlushState, pagingBefore, pagingAfter,
                                        Vmid, RootPhysical, claimGen, pteGenBefore, VidMmReadPteGen());
+                    Bc250RingCtxRecord(&Gfx->GfxFlushState, submitCtx, Vmid, RootPhysical, claimGen);
                     InterlockedIncrement(&Gfx->RingVmFlushes);
                     if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
                 }
                 else
                 {
                     Bc250VmFlushClearVmid(&Gfx->GfxFlushState, Vmid);
+                    Bc250RingCtxClear(&Gfx->GfxFlushState);
                 }
             }
             else
             {
                 if (DirectDoorbell)
                 {
-                    result = bc250_gfx_prepare_job_multi(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                         AMDGPU_FENCE_FLAG_INT, &wptr);
+                    result = bc250_gfx_prepare_job_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
+                                                            AMDGPU_FENCE_FLAG_INT, jobFlags, &wptr);
                     if (result == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
                 }
                 else
                 {
-                    result = bc250_gfx_submit_job_multi(ring, shimIbs, NumIbs, Vmid, address, seq, AMDGPU_FENCE_FLAG_INT);
+                    result = bc250_gfx_submit_job_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
+                                                           AMDGPU_FENCE_FLAG_INT, jobFlags);
                 }
                 if (result == 0 && (DirectDoorbell || NT_SUCCESS(Gfx->Sequence.Fault)))
+                {
+                    Bc250RingCtxRecord(&Gfx->GfxFlushState, submitCtx, Vmid, RootPhysical, claimGen);
                     InterlockedIncrement(&Gfx->RingVmFlushesElided);
+                }
                 else
+                {
                     Bc250VmFlushClearVmid(&Gfx->GfxFlushState, Vmid);
+                    Bc250RingCtxClear(&Gfx->GfxFlushState);
+                }
             }
         }
         else
+        {
+            if (Gfx->HotSubmitLog)
+            {
+                GuardLog("gfx: job frame C0004200 00000000  C0012800 81018003 00000000  C0009000 00000000  IB*%lu  C0009000 10000000  fence  C0008B00 00000000",
+                         NumIbs);
+                if (Identity != NULL)
+                    GuardLog("gfx: seq %lu vm %lu f %lu ib 0x%llX x%lu n%lu ctx 0x%llX pid %lu fl 0x%lX",
+                             seq, Vmid, Identity->Fence, firstGpuAddress, firstSizeBytes / 4, NumIbs, Identity->Context,
+                             Identity->ProcessId, Identity->ContextFlags);
+            }
+            else InterlockedExchangeAdd(&Gfx->HotSubmitLinesSkipped, (Identity != NULL) ? 2 : 1);
             result = bc250_gfx_submit_job_multi(ring, shimIbs, NumIbs, Vmid, address, seq, AMDGPU_FENCE_FLAG_INT);
+            Bc250RingCtxClear(&Gfx->GfxFlushState);
+        }
     }
     if (result != 0 || (!DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)))
     {
@@ -3162,8 +3197,11 @@ void GfxFenceEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FENCE* Da
             Data->RootPhysical = 0;
             if (result == 0 && (address == 0 || Data->IbAddress == 0)) result = -62;
             if (result == 0)
+            {
                 result = bc250_gfx_submit_ib(&adev->gfx.gfx_ring[0], Data->IbAddress, dwords, 0, address, seq,
                                              AMDGPU_FENCE_FLAG_INT);
+                Bc250RingCtxClear(&gfx->GfxFlushState);
+            }
             if (result == 0 && NT_SUCCESS(gfx->Sequence.Fault))
             {
                 Data->LastSeq = seq;

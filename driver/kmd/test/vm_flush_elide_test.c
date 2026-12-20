@@ -99,6 +99,30 @@ int main(void)
     check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 2, 12) == TRUE, "vmid 3 flushes after ring reset");
     check(Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 4, rootB, 2, 12) == TRUE, "vmid 4 flushes after ring reset");
 
+    // Wave 7A: GFX context-switch tracking for CONTEXT_CONTROL reload elision.
+    {
+        const ULONGLONG ctxA = 0xFFFFF80010001000ull;
+        const ULONGLONG ctxB = 0xFFFFF80020002000ull;
+        Bc250VmFlushRingReset(&gfx);
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1) == TRUE, "ctx: initial submit needs switch");
+        Bc250RingCtxRecord(&gfx, ctxA, 3, rootA, 1);
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1) == FALSE, "ctx: consecutive same ctx/vmid/root elides reload");
+        check(Bc250RingCtxSwitchNeeded(&gfx, FALSE, FALSE, ctxA, 3, rootA, 1) == TRUE, "ctx: gate off forces switch");
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, TRUE, ctxA, 3, rootA, 1) == TRUE, "ctx: VMID claim forces switch");
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxB, 3, rootA, 1) == TRUE, "ctx: different context forces switch");
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 4, rootA, 1) == TRUE, "ctx: different VMID forces switch");
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootB, 1) == TRUE, "ctx: different root forces switch");
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 2) == TRUE, "ctx: different claimGen forces switch");
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, 0, 3, rootA, 1) == TRUE, "ctx: zero context forces switch");
+        Bc250VmFlushClearVmid(&gfx, 4);
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1) == FALSE, "ctx: clearing unrelated VMID keeps ctxA");
+        Bc250VmFlushClearVmid(&gfx, 3);
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1) == TRUE, "ctx: clearing last VMID invalidates ctxA");
+        Bc250RingCtxRecord(&gfx, ctxA, 3, rootA, 1);
+        Bc250VmFlushRingReset(&gfx);
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1) == TRUE, "ctx: ring reset invalidates ctxA");
+    }
+
     printf("vm_flush_elide_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

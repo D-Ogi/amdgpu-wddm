@@ -39,7 +39,7 @@ typedef void KDEFERRED_ROUTINE(KDPC*,PVOID,PVOID,PVOID);
 typedef struct {
     FAST_MUTEX GfxSubmitMutex;
     BC250_GFX_COMPLETION_QUEUE GfxPending;
-    int Lock, Stopping, SubmitTimer, SubmitDpc;
+    int Lock, Stopping, SubmitTimerArmed, SubmitTimer, SubmitDpc;
     int HwPending, DeferredValid, WatchdogFaulted[3];
     UINT HwSeq,HwFence,HwNode,DeferredFence;
     ULONGLONG HwEpoch;
@@ -59,7 +59,7 @@ typedef struct {
     UINT NodeCount;
     FAST_MUTEX ComputeSubmitMutex;
     BC250_GFX_COMPLETION_QUEUE ComputePending;
-    int ComputeHwPending, ComputeDeferredValid, ComputeTimer, ComputeDpc;
+    int ComputeHwPending, ComputeDeferredValid, ComputeTimerArmed, ComputeTimer, ComputeDpc;
     UINT ComputeDeferredFence;
     volatile LONG ComputeHwSubmitted, ComputeHwCompleted, ComputeHwRefused, ComputePolls;
     volatile LONG SubmitActivityChanges, SubmitPrimes, SubmitGapResets;
@@ -70,8 +70,8 @@ typedef struct {
 } BC250_WDDM;
 typedef struct { void* Wddm; volatile LONG GfxRetireGeneration; KEVENT GfxRetireEvent; } BC250_DEVICE;
 /* KMD193: the identity WddmSubmitHardware copies into gfx.c's call and into the queue entry. */
-typedef struct { ULONGLONG RootPhysical; ULONG CreatorProcessId; BOOLEAN UmdContext, SystemContext; } BC250_WDDM_OBJECT;
-typedef struct { ULONGLONG Context; ULONG ProcessId, ContextFlags, Fence, Node; } BC250_GFX_SUBMIT_IDENTITY;
+typedef struct { ULONGLONG RootPhysical; ULONG CreatorProcessId; BOOLEAN UmdContext, SystemContext; ULONGLONG Serial; } BC250_WDDM_OBJECT;
+typedef struct { ULONGLONG Context, ContextSerial; ULONG ProcessId, ContextFlags, Fence, Node; } BC250_GFX_SUBMIT_IDENTITY;
 #define BC250_PJ_CTX_UMD 1u
 #define BC250_PJ_CTX_SYSTEM 2u
 static ULONGLONG mock_now;
@@ -83,6 +83,7 @@ static ULONGLONG mock_now;
 static unsigned int completed,mock_seq,reported,ledger,reports,failures,bad,checks,dispatches;
 /* Node 2's model: its own sequence and completion, so a gfx completion never retires a compute job. */
 static unsigned int ccompleted,cmock_seq,cdispatches,reported_node;
+static unsigned int timer_sets, ctimer_sets;
 static int crefuse, ctimer;
 static int* compute_timer;
 static int refuse, timer,mutex, armed=1, root_wait;
@@ -99,7 +100,7 @@ static void ExAcquireFastMutex(FAST_MUTEX* m) { (void)m; CHECK(!mutex); mutex=1;
 static void ExReleaseFastMutex(FAST_MUTEX* m) { (void)m; CHECK(mutex); mutex=0; }
 static ULONGLONG KeQueryInterruptTime(void) { return mock_now; }
 static void KeSetTimer(int* t,LARGE_INTEGER d,int* p)
-{ (void)p; if(t==compute_timer){ ctimer=1; return; } timer=1; due_time=d.QuadPart; }
+{ (void)p; if(t==compute_timer){ ctimer=1; ++ctimer_sets; return; } timer=1; ++timer_sets; due_time=d.QuadPart; }
 static void KeCancelTimer(int* t) { if(t==compute_timer){ ctimer=0; return; } timer=0; }
 static LONG InterlockedIncrement(volatile LONG* n) { return ++*n; }
 static LONG InterlockedCompareExchange(volatile LONG* p,LONG v,LONG c) { LONG x=*p; if(x==c) *p=v; return x; }
@@ -222,7 +223,7 @@ static LONG HistogramTotal(const BC250_WDDM* w)
 { LONG n=0; unsigned int i; for(i=0;i<BC250_WDDM_HOLD_BUCKETS;i++) n+=w->SubmitHeldHistogram[i]; return n; }
 int main(void)
 {
-    BC250_WDDM w={0}; BC250_DEVICE d={&w}; BC250_WDDM_OBJECT c={0x1000,4242,TRUE,FALSE};
+    BC250_WDDM w={0}; BC250_DEVICE d={&w}; BC250_WDDM_OBJECT c={0x1000,4242,TRUE,FALSE,77};
     unsigned int i; ULONGLONG t0;
     (void)GfxSubmitFail;    /* the stub of a call that this extraction of wddm.c need not hold */
     C_ASSERT(BC250_WDDM_HOLD_SPIN_US==25*BC250_WDDM_HOLD_SPIN_STEP_US);   /* the step counts below */
@@ -481,6 +482,32 @@ int main(void)
       CHECK(!WddmRingSubmitIbs(&d,&w,&c,mibs,0u,2,BC250_WDDM_NODE_COMPUTE,0));
       CHECK(WddmRingSubmitIbs(&d,&w,&c,mibs,4u,2,BC250_WDDM_NODE_COMPUTE,0));
       CHECK(clast_num_ibs==4u && cdispatches==1 && w.ComputePending.Count==1);
+    }
+    /* Wave 7A: head-change-only timer arming avoids redundant KeSetTimer calls while a head is already armed. */
+    {
+      memset(&w,0,sizeof(w)); w.NodeCount=3; w.SubmitTickMs=250; w.SubmitBudgetMs=4000; compute_timer=&w.ComputeTimer;
+      mock_seq=completed=reported=dispatches=cmock_seq=ccompleted=cdispatches=0; armed=1; refuse=crefuse=0;
+      timer=ctimer=0; timer_sets=ctimer_sets=0;
+      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,1,BC250_WDDM_NODE_3D,0));
+      CHECK(timer && w.SubmitTimerArmed && timer_sets==1u);
+      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,2,BC250_WDDM_NODE_3D,0));
+      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,3,BC250_WDDM_NODE_3D,0));
+      CHECK(timer && w.SubmitTimerArmed && timer_sets==1u);
+      completed=1; WddmGpuFence(&d);
+      CHECK(w.GfxPending.Count==2 && timer && w.SubmitTimerArmed && timer_sets==1u);
+      completed=3; WddmGpuFence(&d);
+      CHECK(w.GfxPending.Count==0 && !timer && !w.SubmitTimerArmed && timer_sets==1u);
+      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,4,BC250_WDDM_NODE_3D,0));
+      CHECK(timer && w.SubmitTimerArmed && timer_sets==2u);
+      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,10,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==1u);
+      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,11,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,12,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==1u);
+      WddmComputeDpcRoutine(NULL,&d,NULL,NULL);
+      CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==2u);
+      ccompleted=cmock_seq; WddmGpuFenceCompute(&d);
+      CHECK(w.ComputePending.Count==0 && !ctimer && !w.ComputeTimerArmed && ctimer_sets==2u);
     }
     printf("GFX WDDM actual submit/completion/watchdog: %u checks, %u failures\n",checks,bad);
     return bad ? 1:0;

@@ -705,7 +705,9 @@ void replay_snapshot(ReplayRing* r, const Snap& snap, D3D12_CPU_DESCRIPTOR_HANDL
 void replay_drain_list(Replay* rp, CommandListRecord* l, Drain kind) noexcept {
     drain_list_impl(rp, l, kind);
     if (ddi_drain(kind)) rp->policy.drained(rp->policy.shell);
-    replay_reap_deferred(rp);
+    // Wave 7A: cap per-list reaping during ECL so destroy bursts never stall a mid-frame ExecuteCommandLists
+    // (present_frame, drain_all, and teardown reap unbounded).
+    replay_reap_deferred(rp, kind == Drain::Ecl ? 8u : 0u);
     // Keep the failed Close for every consumer. The consumer reports on its current API target and refuses
     // submission/reset; destroying the list needs no callback because the runtime's list is going away.
     if (FAILED(l->close_hr.load(std::memory_order_relaxed))) {
@@ -769,10 +771,12 @@ void replay_drain_all(Replay* rp, Drain kind) noexcept {
     }
     count_drain(rp, kind, waited, ticks);
     if (ddi_drain(kind)) rp->policy.drained(rp->policy.shell);
-    replay_reap_deferred(rp);
+    // Wave 7A: cap per-list reaping during ECL so destroy bursts never stall a mid-frame ExecuteCommandLists
+    // (present_frame, drain_all, and teardown reap unbounded).
+    replay_reap_deferred(rp, kind == Drain::Ecl ? 8u : 0u);
 }
 
-void replay_reap_deferred(Replay* rp) noexcept {
+void replay_reap_deferred(Replay* rp, uint32_t budget) noexcept {
     if (!rp || rp->deferred_count.load(std::memory_order_acquire) == 0) return;
     ReplayDeferredRelease* ready = nullptr;
     AcquireSRWLockExclusive(&rp->deferred_lock);
@@ -783,6 +787,7 @@ void replay_reap_deferred(Replay* rp) noexcept {
     uint32_t reaped_pso = 0;
     ReplayDeferredRelease** link = &rp->deferred_head;
     while (ReplayDeferredRelease* node = *link) {
+        if (budget && reaped >= budget) break;
         uint32_t pending_mask = node->mask;
         bool matured = true;
         while (pending_mask) {
@@ -818,7 +823,7 @@ void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1
         run_deferred_items(obj0, obj1, b0, b1, pso_job);
         return;
     }
-    replay_reap_deferred(rp);
+    replay_reap_deferred(rp, 8u);
     uint32_t mask = 0;
     uint64_t marks[kMaxReplayRings]{};
     const uint32_t n = rp->count.load(std::memory_order_acquire);
@@ -833,6 +838,10 @@ void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1
     if (!mask) {
         run_deferred_items(obj0, obj1, b0, b1, pso_job);
         return;
+    }
+    if (rp->deferred_count.load(std::memory_order_acquire) >= kMaxDeferredReplayReleases) {
+        // Reap unbounded before falling back to Drain::Destroy so matured bursts above cap never stall unnecessarily.
+        replay_reap_deferred(rp, 0u);
     }
     if (rp->deferred_count.load(std::memory_order_acquire) >= kMaxDeferredReplayReleases) {
         rp->deferred_fallbacks.fetch_add(1, std::memory_order_relaxed);

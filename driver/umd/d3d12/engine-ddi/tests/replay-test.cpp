@@ -3945,6 +3945,131 @@ int main() {
             f.close(cl);
         }
 
+        // Wave 7A (g): bounded replay_reap_deferred(rp, 8u) caps per-call reaping, preserves exact
+        // deferred_count / deferred_pso_count, and replay_defer_release reaps unbounded when >= 512 matured
+        // items sit in the queue so it never triggers a stop-the-world Drain::Destroy fallback unnecessarily.
+        {
+            ListBox& bl = f.list();
+            ResetEvent(gate);
+            bl.engine.caller = self;
+            bl.engine.gate = gate;
+            f.reset(bl);
+            constexpr uint32_t kBurst = 20;
+            std::vector<Thing> bobjs(kBurst);
+            std::vector<RootSignatureRecord> brecs(kBurst);
+            for (uint32_t i = 0; i < kBurst; ++i) {
+                bobjs[i].id = 9600 + i;
+                brecs[i].h = RecordHeader{Tag::RootSignature, 0, &bobjs[i], &f.context};
+            }
+            f.context.live.fetch_add(kBurst);
+            g_list.pfnSetGraphicsRootSignature(bl.h, D3D12DDI_HROOTSIGNATURE{&brecs[0]});
+            for (uint32_t i = 0; i < kBurst; ++i) {
+                if (i < 4) {
+                    auto* pj = new PsoJob{};
+                    pj->context = &f.context;
+                    pj->id = 9600 + i;
+                    pj->state.store(static_cast<uint32_t>(PsoState::Done), std::memory_order_release);
+                    pj->pso = reinterpret_cast<ID3D12PipelineState*>(&bobjs[i]);
+                    replay_defer_release(&f.context, nullptr, nullptr, nullptr, nullptr, pj);
+                    f.context.live.fetch_sub(1);
+                } else {
+                    g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{&brecs[i]});
+                }
+            }
+            const bool pre_queued = (f.replay()->deferred_count.load() == kBurst &&
+                                     f.replay()->deferred_pso_count.load() == 4);
+            // Release gate and wait until all rings retire their published watermark without calling drain/reap.
+            SetEvent(gate);
+            for (int spin = 0; spin < 2000; ++spin) {
+                bool all_done = true;
+                const uint32_t rn = f.replay()->count.load(std::memory_order_acquire);
+                for (uint32_t ri = 0; ri < rn; ++ri) {
+                    ReplayRing* r = f.replay()->rings[ri];
+                    if (r->done.load(std::memory_order_acquire) < r->published.load(std::memory_order_acquire))
+                        all_done = false;
+                }
+                if (all_done) break;
+                Sleep(1);
+            }
+            replay_reap_deferred(f.replay(), 8u);
+            uint32_t released_after_8 = 0;
+            for (uint32_t i = 0; i < kBurst; ++i)
+                if (bobjs[i].refs.load() == 0) ++released_after_8;
+            const uint32_t left_after_8 = f.replay()->deferred_count.load();
+            const uint32_t pso_after_8 = f.replay()->deferred_pso_count.load();
+            // Deferred list is LIFO: items 19..12 (non-PSO) are reaped first; all 4 PSO jobs (items 0..3) remain.
+            const bool bounded_ok = pre_queued && released_after_8 == 8 && left_after_8 == kBurst - 8 &&
+                                    pso_after_8 == 4;
+            replay_reap_deferred(f.replay(), 0u);
+            uint32_t released_all = 0;
+            for (uint32_t i = 0; i < kBurst; ++i)
+                if (bobjs[i].refs.load() == 0) ++released_all;
+            const bool unbounded_ok = released_all == kBurst && f.replay()->deferred_count.load() == 0 &&
+                                      f.replay()->deferred_pso_count.load() == 0;
+            check(bounded_ok && unbounded_ok,
+                  "Wave 7A bounded reap: budget=8 reaped 8/%u (left=%u pso=%u) and budget=0 reaped all %u/%u (left=%u pso=%u)",
+                  kBurst, left_after_8, pso_after_8, released_all, kBurst,
+                  f.replay()->deferred_count.load(), f.replay()->deferred_pso_count.load());
+
+            // Over-cap matured backlog: when >= 512 matured items sit in the list and a new destroy arrives while
+            // another ring call is pending, replay_defer_release reaps unbounded before fallback (0 Drain::Destroy).
+            ResetEvent(gate);
+            constexpr uint32_t kMatured = 520;
+            std::vector<Thing> mobjs(kMatured + 1);
+            std::vector<RootSignatureRecord> mrecs(kMatured + 1);
+            for (uint32_t i = 0; i < kMatured + 1; ++i) {
+                mobjs[i].id = 9700 + i;
+                mrecs[i].h = RecordHeader{Tag::RootSignature, 0, &mobjs[i], &f.context};
+            }
+            f.context.live.fetch_add(kMatured + 1);
+            g_list.pfnSetGraphicsRootSignature(bl.h, D3D12DDI_HROOTSIGNATURE{&mrecs[0]});
+            // Defer 512 items behind the first watermark, then let that watermark retire while bumping deferred_count
+            // to kMatured directly (simulating concurrent DDI threads near cap) before holding a second call.
+            for (uint32_t i = 0; i < 512; ++i)
+                g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{&mrecs[i]});
+            SetEvent(gate);
+            for (int spin = 0; spin < 2000; ++spin) {
+                bool all_done = true;
+                const uint32_t rn = f.replay()->count.load(std::memory_order_acquire);
+                for (uint32_t ri = 0; ri < rn; ++ri) {
+                    ReplayRing* r = f.replay()->rings[ri];
+                    if (r->done.load(std::memory_order_acquire) < r->published.load(std::memory_order_acquire))
+                        all_done = false;
+                }
+                if (all_done) break;
+                Sleep(1);
+            }
+            // Manually append 8 more matured nodes (watermark 0 -> already matured) so count == 520 > 512 + 8.
+            for (uint32_t i = 512; i < kMatured; ++i) {
+                auto* extra = new ReplayDeferredRelease{};
+                extra->objects[0] = &mobjs[i];
+                AcquireSRWLockExclusive(&f.replay()->deferred_lock);
+                extra->next = f.replay()->deferred_head;
+                f.replay()->deferred_head = extra;
+                f.replay()->deferred_count.fetch_add(1, std::memory_order_release);
+                ReleaseSRWLockExclusive(&f.replay()->deferred_lock);
+                f.context.live.fetch_sub(1);
+            }
+            ResetEvent(gate);
+            g_list.pfnSetGraphicsRootSignature(bl.h, D3D12DDI_HROOTSIGNATURE{&mrecs[kMatured]});
+            const uint64_t fb_matured_before = f.replay()->deferred_fallbacks.load();
+            const uint64_t waits_matured_before = f.waits(Drain::Destroy);
+            g_core.pfnDestroyRootSignature(f.hdevice, D3D12DDI_HROOTSIGNATURE{&mrecs[kMatured]});
+            const bool no_fallback = f.replay()->deferred_fallbacks.load() == fb_matured_before &&
+                                     f.waits(Drain::Destroy) == waits_matured_before &&
+                                     f.replay()->deferred_count.load() == 1 &&
+                                     mobjs[kMatured].refs.load() == 1;
+            SetEvent(gate);
+            f.close(bl);
+            replay_drain_all(f.replay(), Drain::Reset);
+            bool matured_all_freed = true;
+            for (uint32_t i = 0; i < kMatured + 1; ++i)
+                matured_all_freed = matured_all_freed && mobjs[i].refs.load() == 0;
+            check(no_fallback && matured_all_freed && f.replay()->deferred_count.load() == 0,
+                  "Wave 7A over-cap matured reap: cleared 520 matured items with 0 Drain::Destroy fallbacks (no_fb=%d freed=%d left=%u)",
+                  int(no_fallback), int(matured_all_freed), f.replay()->deferred_count.load());
+        }
+
         // The same check sees a release that does not wait: the worker is held while the object goes away.
         ListBox& l = f.list();
         ResetEvent(gate);

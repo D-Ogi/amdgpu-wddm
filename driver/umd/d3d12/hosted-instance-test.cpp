@@ -16,6 +16,9 @@ const VkAllocationCallbacks* expected_allocator{};
 VkBaseInStructure original_chain{VK_STRUCTURE_TYPE_APPLICATION_INFO,nullptr};
 unsigned creates{},destroys{},devices{},binds{},unbinds{};
 bool fail_create{},omit_bind{},recursive_create{};
+#if BC250_HOST_POLICY_VERSION >= 2
+uint32_t expected_specified=BC250_HOST_POLICY_HAS_PROGRESS_GPU;
+#endif
 PFN_vkGetInstanceProcAddr scoped_get{};
 int32_t dispatch(void* data,uint32_t operation,void*) {
     assert(data==expected_identity && operation==BC250_HOST_CHECK_STATUS);return 0;
@@ -38,8 +41,8 @@ VKAPI_ATTR VkResult VKAPI_CALL create(const VkInstanceCreateInfo* info,const VkA
     assert(policy->sType==BC250_HOST_POLICY_STYPE && policy->version==BC250_HOST_POLICY_VERSION);
     assert(policy->size==sizeof(bc250_host_policy) && !policy->reserved);
 #if BC250_HOST_POLICY_VERSION >= 2
-    assert(!policy->specified && !policy->coalesce && !policy->gather_slots && !policy->progress_gpu &&
-           !policy->deferred_destroy && !policy->reserved2);
+    assert(policy->specified==expected_specified && !policy->coalesce && !policy->gather_slots &&
+           !policy->progress_gpu && !policy->deferred_destroy && !policy->reserved2);
 #endif
     assert(policy->flags==(expected_identity==&owner_a?BC250_HOST_POLICY_SPARSE:0u));
     assert(policy->pNext==&original_chain);
@@ -146,6 +149,20 @@ int main() {
     }
     assert(destroys==3);destroy(instance_a,&allocator); // fake ICD cleanup, outside the destroyed owner
     assert(destroys==4 && creates==5);
+#if BC250_HOST_POLICY_VERSION >= 2
+    // Lab opt-out (force_kernel_progress = false) leaves policy.specified unset so RADV env overrides apply.
+    expected_identity=&owner_b;expected_instance=instance_b;expected_specified=0;
+    {
+        Bootstrap env_override(raw,42,&owner_b,&owner_b,dispatch,0,false);
+        Bootstrap::Scope scope(env_override);
+        auto make=reinterpret_cast<PFN_vkCreateInstance>(scope.entry()(VK_NULL_HANDLE,"vkCreateInstance"));
+        VkInstance instance{};assert(make(&ci,&allocator,&instance)==VK_SUCCESS && instance==instance_b);
+        auto drop=reinterpret_cast<PFN_vkDestroyInstance>(scope.entry()(instance,"vkDestroyInstance"));
+        drop(instance,&allocator);
+        assert(env_override.closed() && destroys==5 && creates==6);
+    }
+    expected_specified=BC250_HOST_POLICY_HAS_PROGRESS_GPU;
+#endif
     Bootstrap invalid(raw,0,&owner_a,&owner_a,dispatch,0);Bootstrap::Scope denied(invalid);assert(!denied.entered());
     std::puts("hosted instance: chain, per-owner scopes, device forwarding, queue functions and explicit lifetime pass");
 }

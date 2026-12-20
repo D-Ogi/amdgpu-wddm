@@ -44,6 +44,7 @@ static BOOLEAN IhTakeVsync(BC250_DEVICE*d){int old=vector_pending;(void)d;vector
 static void WddmGpuFence(BC250_DEVICE*d){(void)d;}
 static void WddmGpuFencePaging(BC250_DEVICE*d){(void)d;}
 static void WddmGpuFenceCompute(BC250_DEVICE*d){(void)d;}
+static void WddmGpuFencesFromDpc(BC250_DEVICE*d){(void)d;}
 static void WddmDcnVsync(BC250_DEVICE*d){if(InterlockedExchange(&d->DcnVsyncAcked,0))reports++;}
 static unsigned cursor_dpcs;
 static void DcnCursorPlaneDpc(BC250_DEVICE*d){(void)d;cursor_dpcs++;}

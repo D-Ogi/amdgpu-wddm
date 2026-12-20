@@ -34,13 +34,13 @@ typedef struct {
  void *PagingHead,*PagingTail;
  int ReportActive,ReportAgain;
  /* Node 2's channel (compute-node.md): a job on the compute ring or a fence held for it is outstanding work. */
- int ComputeHwPending,ComputeDeferredValid,ComputeTimer,ComputeDpc;
+ int ComputeHwPending,ComputeDeferredValid,ComputeTimerArmed,ComputeTimer,ComputeDpc;
  int ActiveSubmissions[3],CompletionPending[3],PreemptionPending[3];
  int RefusalPending[3],RejectedPending[3],WatchdogFaulted[3];
  int PrimaryNeedsRestore;
  /* BD-188 D-2: the forced pause's record of lost work (before Objects: it may change, the fields after it may not). */
  ULONG PowerLostSeq[3],PowerLostWork;
- int VSyncArmed,VSyncTimer,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
+ int VSyncArmed,VSyncTimer,SubmitTimerArmed,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
  volatile long VSyncEnabled;
  BOOLEAN DesiredOwed,RetireOwed;
  struct { unsigned PendingValid; } Mpo3;

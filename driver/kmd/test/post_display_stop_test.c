@@ -20,11 +20,11 @@ typedef struct {unsigned Width,Height,Pitch,ColorFormat,TargetId;LARGE_INTEGER P
 typedef struct LIST_ENTRY {struct LIST_ENTRY *Flink,*Blink;} LIST_ENTRY;
 typedef struct BC250_PAGING_JOB {struct BC250_PAGING_JOB*Next;} BC250_PAGING_JOB;
 typedef struct {LIST_ENTRY Link;} BC250_WDDM_OBJECT;
-typedef struct {BOOLEAN BoardAllowed; volatile long OcTier;} BOARD_BLOCK;   /* OcTier: the board unbind resets it */
+typedef struct {BOOLEAN BoardAllowed; volatile long OcTier; volatile long WideUv;} BOARD_BLOCK;   /* OcTier/WideUv: the board unbind resets them */
 typedef struct {
-    int HwPending,PagingHwPending,Lock,Stopping,VSyncArmed,VSyncTimer,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
+    int HwPending,PagingHwPending,Lock,Stopping,VSyncArmed,VSyncTimer,SubmitTimerArmed,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
     int SubmitDpc,PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
-    int ComputeHwPending,ComputeTimer,ComputeDpc;       /* node 2's channel (compute-node.md) */
+    int ComputeHwPending,ComputeTimerArmed,ComputeTimer,ComputeDpc;       /* node 2's channel (compute-node.md) */
     long LastCompletedFence,VSyncTicks;
     BC250_PAGING_JOB *PagingHead,*PagingTail;
     LIST_ENTRY Objects;
@@ -112,6 +112,7 @@ static struct {unsigned joined,smu,restores,vidmm,objects,unmaps,dpm,hdmiStops;N
 static void WddmGpuFence(BC250_DEVICE*d){(void)d;}
 static void WddmGpuFencePaging(BC250_DEVICE*d){(void)d;}
 static void WddmGpuFenceCompute(BC250_DEVICE*d){(void)d;}
+static void WddmGpuFencesFromDpc(BC250_DEVICE*d){(void)d;}
 static void KeDelayExecutionThread(int k,int a,LARGE_INTEGER*t){(void)k;(void)a;(void)t;}
 static void KeAcquireSpinLock(int*l,KIRQL*i){(void)l;*i=0;}
 static void KeReleaseSpinLock(int*l,KIRQL i){(void)l;(void)i;}
