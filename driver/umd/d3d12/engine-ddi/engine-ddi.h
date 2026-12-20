@@ -556,12 +556,12 @@ HRESULT set_replay_policy(DeviceContext* context, const ReplayPolicy* policy) no
 // destroy_device_context does the same before it frees the context. Call it with enabled 1 like set_retire_policy:
 // after create_device_context, before the context is used on another thread. E_INVALIDARG, with the policy held
 // before kept, for a null argument, a size other than sizeof(PsoPolicy), enabled other than 0 or 1, enabled 1 while
-// on, workers out of range (0 asks for logical processors - 1; 1 to 64 sets the count), or a null hook.
+// on, workers out of range (0 asks for the default capped count, up to 4; 1 to 64 sets the count), or a null hook.
 using PsoBody = void (APIENTRY*)(void* job);
 struct PsoPolicy {
     uint32_t size;                              // sizeof(PsoPolicy)
     uint32_t enabled;                           // 0: the engine create on the calling thread; 1: on the pool
-    uint32_t workers;                           // enabled 1: pool threads, or 0 for logical processors - 1
+    uint32_t workers;                           // enabled 1: pool threads, or 0 for default (min(4, max(2, cpus/2)))
     uint32_t summary_period_ms;                 // the periodic counter line, 0 for none (the shell: 30000)
     void* shell;                                // passed back unchanged
     void (APIENTRY* run)(void* shell, PsoBody body, void* job);

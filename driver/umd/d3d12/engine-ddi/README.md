@@ -148,8 +148,9 @@ Nothing waits on the CPU: both phases read the queues' state words and fences at
   create reads into a `PsoPlan` (the subobject stream, each program's bytecode, the input layout with its
   semantic names, the stream-output entries and strides, the view-instance locations, and one reference on the
   root signature), queues it and returns `S_OK`. A plan that cannot be made leaves the create synchronous.
-- One process-wide pool, `workers` threads (the shell: logical processors - 1), joined by the last device that
-  leaves. Nothing is joined in `DllMain`.
+- One process-wide pool, `workers` threads (the shell passes `0` for the capped default of `min(4, max(2, cpus / 2))`
+  threads at `THREAD_PRIORITY_BELOW_NORMAL`, temporarily raised to `THREAD_PRIORITY_NORMAL` while an urgent consumer
+  waits), joined by the last device that leaves. Nothing is joined in `DllMain`.
 - Every consumer of the pipeline resolves its job first: `SetPipelineState`, a library store, a destroy and the
   device's own teardown. A job no worker has started is run on the consumer's thread. A running one is waited
   for on a pool-global word with a bounded `WaitOnAddress`, so a lost wake is a latency and never a hang. The

@@ -129,7 +129,8 @@ says how a tester writes it for one game. On, `pfnCreatePipelineState` keeps eve
 check and every refusal on the calling thread, copies all the description's bytes
 that the engine create reads, and returns `S_OK`. The engine's create, which holds
 the DXIL to SPIR-V conversion and the shader compile, runs on a process-wide pool
-of `logical processors - 1` threads (engine-ddi's `set_pso_policy`,
+of up to 4 threads by default (`min(4, max(2, cpus / 2))` at `BELOW_NORMAL` priority,
+boosted to `NORMAL` when an urgent consumer waits, via engine-ddi's `set_pso_policy` in
 [engine-ddi/README.md](engine-ddi/README.md)). A consumer of the pipeline waits for
 its compile, or makes it on its own thread when no worker has started it, so a
 pipeline created and used at once costs what it always did. A compile that fails

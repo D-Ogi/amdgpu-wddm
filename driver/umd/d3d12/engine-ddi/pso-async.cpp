@@ -122,9 +122,12 @@ void pso_tick(PsoAsync* a) noexcept {
 struct Pool {
     SRWLOCK lock;
     CONDITION_VARIABLE work;
+    CONDITION_VARIABLE stopped;                 // signaled when pool_leave finishes joining old threads
     PsoJob* head;                               // oldest
     PsoJob* tail;
     HANDLE threads[kMaxPsoWorkers];
+    DWORD thread_ids[kMaxPsoWorkers];           // OS thread id of threads[i], under lock
+    bool boosted[kMaxPsoWorkers];               // threads[i] temporarily raised to NORMAL for an urgent waiter
     uint32_t count;                             // threads started
     uint32_t devices;                           // contexts with the policy on
     // Those same contexts as a list, so that the detach summary can read every device's counters without a lock it
@@ -132,13 +135,14 @@ struct Pool {
     PsoAsync* devices_head;
     uint32_t device_seq;                        // numbers for the log lines, never reused
     bool stop;
+    bool stopping;                              // true while pool_leave is joining old threads outside the lock
     uint64_t queued;                            // jobs linked since the pool started (diagnostic)
     // On a line of its own: every consumer of every device waits on this word, and the pool's lock and queue are
     // written by the thread that wakes them.
     alignas(64) std::atomic<uint32_t> generation;
 };
 #pragma warning(pop)
-Pool g_pool{SRWLOCK_INIT, CONDITION_VARIABLE_INIT};
+Pool g_pool{SRWLOCK_INIT, CONDITION_VARIABLE_INIT, CONDITION_VARIABLE_INIT};
 
 // The wake of every consumer: one word of the pool, never freed. Bumped after a Done store.
 void pool_wake() noexcept {
@@ -238,8 +242,12 @@ void run_with_hook(PsoJob* job) noexcept {
 }
 
 // The oldest queued job, claimed, or null when the pool stops. Under the pool's lock, which the sleep releases.
-PsoJob* take_job() noexcept {
+PsoJob* take_job(uint32_t slot) noexcept {
     AcquireSRWLockExclusive(&g_pool.lock);
+    if (g_pool.boosted[slot]) {
+        g_pool.boosted[slot] = false;
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
     for (;;) {
         if (PsoJob* job = g_pool.head) {
             unlink_locked(job);
@@ -255,8 +263,9 @@ PsoJob* take_job() noexcept {
     return nullptr;
 }
 
-DWORD WINAPI pool_thread(void*) noexcept {
-    while (PsoJob* job = take_job()) run_with_hook(job);
+DWORD WINAPI pool_thread(void* arg) noexcept {
+    const uint32_t slot = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
+    while (PsoJob* job = take_job(slot)) run_with_hook(job);
     return 0;
 }
 
@@ -264,23 +273,41 @@ uint32_t default_workers() noexcept {
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
     const uint32_t processors = info.dwNumberOfProcessors ? info.dwNumberOfProcessors : 1;
-    const uint32_t workers = processors > 1 ? processors - 1 : 1;
+    // Cap background PSO workers so they saturate the engine's compile slots and cache probes
+    // without oversubscribing frame-critical render/Present threads on 6-core/12-thread CPUs.
+    uint32_t workers = processors / 2u;
+    if (workers < 2u) workers = processors > 1u ? 2u : 1u;
+    if (workers > 4u) workers = 4u;
     return workers > kMaxPsoWorkers ? kMaxPsoWorkers : workers;
 }
 
 // The pool's threads, started by the first device that joins. Under the pool's lock. A pool that could not start a
 // single thread is no pool: the caller then keeps the synchronous path.
 bool pool_join_locked(uint32_t workers) noexcept {
+    while (g_pool.stopping)
+        SleepConditionVariableSRW(&g_pool.stopped, &g_pool.lock, INFINITE, 0);
     if (g_pool.devices) {
         ++g_pool.devices;
         return g_pool.count != 0;
     }
+    if (workers > kMaxPsoWorkers) workers = kMaxPsoWorkers;
     g_pool.stop = false;
+    for (uint32_t i = 0; i < kMaxPsoWorkers; ++i) {
+        g_pool.threads[i] = nullptr;
+        g_pool.thread_ids[i] = 0;
+        g_pool.boosted[i] = false;
+    }
     for (uint32_t i = 0; i < workers; ++i) {
-        HANDLE thread = CreateThread(nullptr, 0, pool_thread, nullptr, 0, nullptr);
+        const uint32_t slot = g_pool.count;
+        DWORD tid = 0;
+        HANDLE thread = CreateThread(nullptr, 0, pool_thread,
+                                     reinterpret_cast<void*>(static_cast<uintptr_t>(slot)), 0, &tid);
         if (!thread) break;
+        SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
         SetThreadDescription(thread, L"amdgpu_wddm pso compile");
-        g_pool.threads[g_pool.count++] = thread;
+        g_pool.threads[slot] = thread;
+        g_pool.thread_ids[slot] = tid;
+        ++g_pool.count;
     }
     if (!g_pool.count) return false;
     ++g_pool.devices;
@@ -295,11 +322,18 @@ void pool_leave() noexcept {
     if (g_pool.devices && --g_pool.devices == 0) {
         g_pool.stop = true;
         count = g_pool.count;
-        for (uint32_t i = 0; i < count; ++i) threads[i] = g_pool.threads[i];
+        if (count) g_pool.stopping = true;
+        for (uint32_t i = 0; i < count; ++i) {
+            threads[i] = g_pool.threads[i];
+            g_pool.threads[i] = nullptr;
+            g_pool.thread_ids[i] = 0;
+            g_pool.boosted[i] = false;
+        }
         g_pool.count = 0;
         WakeAllConditionVariable(&g_pool.work);
     }
     ReleaseSRWLockExclusive(&g_pool.lock);
+    if (!count) return;
     for (uint32_t i = 0; i < count; ++i) {
         // A thread that does not come back in a second gets a line, then another second, as the replay teardown
         // does: a worker inside a compile may legitimately take that long.
@@ -307,6 +341,10 @@ void pool_leave() noexcept {
             log_line("pso: waiting for pool thread %u to stop (%u s)", i, s);
         CloseHandle(threads[i]);
     }
+    AcquireSRWLockExclusive(&g_pool.lock);
+    g_pool.stopping = false;
+    WakeAllConditionVariable(&g_pool.stopped);
+    ReleaseSRWLockExclusive(&g_pool.lock);
 }
 
 } // namespace
@@ -390,8 +428,24 @@ void wait_for_done(PsoJob* job, PsoAsync* a, bool urgent) noexcept {
     const uint64_t start = qpc();
     a->waits.fetch_add(1, std::memory_order_relaxed);
     bump(a);                                    // a wait moves the counters: the next line has something to say
-    if (urgent && job->state.load(std::memory_order_acquire) != static_cast<uint32_t>(PsoState::Done))
-        urge(job->context, a, job->runner.load(std::memory_order_relaxed), true);
+    if (urgent && job->state.load(std::memory_order_acquire) != static_cast<uint32_t>(PsoState::Done)) {
+        const uint32_t runner = job->runner.load(std::memory_order_relaxed);
+        urge(job->context, a, runner, true);
+        if (runner) {
+            AcquireSRWLockExclusive(&g_pool.lock);
+            if (job->state.load(std::memory_order_acquire) != static_cast<uint32_t>(PsoState::Done)) {
+                for (uint32_t i = 0; i < g_pool.count; ++i) {
+                    if (g_pool.thread_ids[i] == runner) {
+                        if (!g_pool.boosted[i] &&
+                            SetThreadPriority(g_pool.threads[i], THREAD_PRIORITY_NORMAL) != 0)
+                            g_pool.boosted[i] = true;
+                        break;
+                    }
+                }
+            }
+            ReleaseSRWLockExclusive(&g_pool.lock);
+        }
+    }
     uint32_t seen = g_pool.generation.load(std::memory_order_acquire);
     while (job->state.load(std::memory_order_acquire) != static_cast<uint32_t>(PsoState::Done)) {
         WaitOnAddress(&g_pool.generation, &seen, sizeof(seen), 20);

@@ -935,11 +935,15 @@ std::atomic<unsigned> g_runs{0};                // run hook entries: jobs handed
 std::atomic<unsigned> g_bodies{0};              // bodies completed, whether or not the hook has returned
 std::atomic<unsigned> g_drains{0};              // drained hook calls, every one of them on a DDI thread
 std::atomic<DWORD> g_run_thread{0};             // the pool thread of the latest run hook entry
+std::atomic<int> g_run_entry_priority{0};       // worker priority at run hook entry, before g_gate
+std::atomic<int> g_run_body_priority{0};        // worker priority right after g_gate, before body(job)
 
 void APIENTRY async_run(void*, PsoBody body, void* job) {
     g_run_thread = GetCurrentThreadId();
+    g_run_entry_priority = GetThreadPriority(GetCurrentThread());
     ++g_runs;
     g_gate.wait();
+    g_run_body_priority = GetThreadPriority(GetCurrentThread());
     body(job);
     ++g_bodies;
     g_hook_return.wait();
@@ -1795,7 +1799,7 @@ int main() {
         AsyncDevice device;
         Fixture f(&device);
         constexpr unsigned kCount = 64;
-        Async async(&f.context, 0);                              // the default: logical processors - 1
+        Async async(&f.context, 0);                              // the default: min(4, max(2, cpus / 2))
         std::vector<D3D12DDI_HPIPELINESTATE> pipelines;
         bool created = true;
         for (unsigned i = 0; i < kCount; ++i) {
@@ -2018,6 +2022,91 @@ int main() {
         check(dropped_hr == S_OK && dropped_parked && marks_after == 1,
               "async destroy of a running job: the destroy waits and names nobody urgent (hr %08lx, parked %d, "
               "marks %u)", static_cast<unsigned long>(dropped_hr), dropped_parked ? 1 : 0, marks_after);
+    }
+
+    // 7v. Default worker cap, BELOW_NORMAL baseline priority, urgent NORMAL boost, restore on next job,
+    //     and non-urgent destroy leaving priority at BELOW_NORMAL.
+    {
+        SYSTEM_INFO info{};
+        GetSystemInfo(&info);
+        const uint32_t cpus = info.dwNumberOfProcessors ? info.dwNumberOfProcessors : 1u;
+        uint32_t expected_workers = cpus / 2u;
+        if (expected_workers < 2u) expected_workers = cpus > 1u ? 2u : 1u;
+        if (expected_workers > 4u) expected_workers = 4u;
+        if (expected_workers > kMaxPsoWorkers) expected_workers = kMaxPsoWorkers;
+
+        AsyncDevice device;
+        Fixture f(&device);
+        {
+            Async default_async(&f.context, 0);
+            const uint32_t actual_workers = pso_pool_workers();
+            check(default_async.hr == S_OK && actual_workers == expected_workers,
+                  "async default worker cap: %u workers for %u logical processors (expected %u, hr %08lx)",
+                  actual_workers, cpus, expected_workers, static_cast<unsigned long>(default_async.hr));
+        }
+
+        // Single-worker pool to observe baseline priority, urgent boost, restore, and non-urgent destroy.
+        g_runs = 0;
+        g_run_thread = 0;
+        g_run_entry_priority = THREAD_PRIORITY_ERROR_RETURN;
+        g_run_body_priority = THREAD_PRIORITY_ERROR_RETURN;
+        Async async(&f.context, 1);
+        const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 args = graphics_args(f, FALSE);
+
+        // Job 1: starts at BELOW_NORMAL; urgent pso_resolve boosts the parked worker to NORMAL.
+        g_gate.shut();
+        D3D12DDI_HPIPELINESTATE first{};
+        const HRESULT first_hr = create(f, args, first);
+        const bool first_parked = until([] { return g_runs.load() == 1; });
+        const int first_entry_prio = g_run_entry_priority.load();
+        const DWORD runner = g_run_thread.load();
+        HANDLE runner_handle = runner ? OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, runner) : nullptr;
+        bool observed_boost = false;
+        std::thread releaser([&] {
+            observed_boost = until([&] {
+                return device.urge_count.load() >= 1 && runner_handle &&
+                       GetThreadPriority(runner_handle) == THREAD_PRIORITY_NORMAL;
+            });
+            g_gate.release();
+        });
+        HRESULT resolved_hr = E_FAIL;
+        auto* first_rec = static_cast<PipelineRecord*>(first.pDrvPrivate);
+        ID3D12PipelineState* resolved = first_hr == S_OK ? pso_resolve(first_rec->job, &resolved_hr) : nullptr;
+        releaser.join();
+        const int first_body_prio = g_run_body_priority.load();
+        check(first_hr == S_OK && first_parked && first_entry_prio == THREAD_PRIORITY_BELOW_NORMAL &&
+                  observed_boost && first_body_prio == THREAD_PRIORITY_NORMAL && resolved && resolved_hr == S_OK,
+              "async worker priority boost: entry=%d (BELOW_NORMAL=%d), observed_boost=%d, body=%d (NORMAL=%d)",
+              first_entry_prio, THREAD_PRIORITY_BELOW_NORMAL, observed_boost ? 1 : 0, first_body_prio,
+              THREAD_PRIORITY_NORMAL);
+        g_core.pfnDestroyPipelineState(f.h, first);
+
+        // Job 2: take_job restores BELOW_NORMAL; non-urgent destroy leaves worker at BELOW_NORMAL.
+        g_runs = 0;
+        g_run_entry_priority = THREAD_PRIORITY_ERROR_RETURN;
+        g_run_body_priority = THREAD_PRIORITY_ERROR_RETURN;
+        g_gate.shut();
+        D3D12DDI_HPIPELINESTATE second{};
+        const HRESULT second_hr = create(f, args, second);
+        const bool second_parked = until([] { return g_runs.load() == 1; });
+        const int second_entry_prio = g_run_entry_priority.load();
+        int during_destroy_prio = THREAD_PRIORITY_ERROR_RETURN;
+        std::thread destroy_releaser([&] {
+            (void)until([&] { return f.context.pso->waits.load() >= 2; });
+            Sleep(20);
+            if (runner_handle) during_destroy_prio = GetThreadPriority(runner_handle);
+            g_gate.release();
+        });
+        g_core.pfnDestroyPipelineState(f.h, second);
+        destroy_releaser.join();
+        const int second_body_prio = g_run_body_priority.load();
+        if (runner_handle) CloseHandle(runner_handle);
+        check(second_hr == S_OK && second_parked && second_entry_prio == THREAD_PRIORITY_BELOW_NORMAL &&
+                  during_destroy_prio == THREAD_PRIORITY_BELOW_NORMAL &&
+                  second_body_prio == THREAD_PRIORITY_BELOW_NORMAL,
+              "async worker priority restore and non-urgent destroy: entry=%d, during_destroy=%d, body=%d "
+              "(BELOW_NORMAL=%d)",
+              second_entry_prio, during_destroy_prio, second_body_prio, THREAD_PRIORITY_BELOW_NORMAL);
     }
 
     // 7g. A compile that fails after the create answered S_OK: every consumer gets a failure of its own, the

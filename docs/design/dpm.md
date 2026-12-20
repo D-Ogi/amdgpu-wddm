@@ -602,10 +602,10 @@ From 0.7.203 a thermal ramp starts at 70 C (`BC250_DPM_RAMP_KNEE_MC`). The rules
 - The ramp applies to a raise from the load, to a raise from the runtime floor and to a clock that follows a released
   cap.
 - The ramp does not change the thermal cap, the warm zone, genuine idle lowering (busy average below
-  `DpmIdleLeavePermille`) or the limits (87, 82 and 90 C). From Perf Wave 3, for an actively loaded GPU (busy
-  average at or above `DpmIdleLeavePermille`) at 70 C or more, the load-driven downshift hold is
-  `max(down_hold_ms, ramp_interval / 2)` (500 to 2000 ms). This prevents short CPU stalls from lowering the clock
-  faster than the ramp can recover while keeping genuine idle transitions and thermal caps immediate.
+  `DpmIdleLeavePermille`) or the limits (87, 82 and 90 C). For an actively loaded GPU (busy average at or above
+  `DpmIdleLeavePermille`) at 70 C or more, the load-driven downshift hold is `max(down_hold_ms, ramp_interval)`
+  (500 to 2000 ms on the 50 MHz clock grid). This stops short CPU stalls from lowering the clock faster than the
+  ramp can recover while keeping genuine idle transitions and thermal caps immediate.
 - Below 70 C, the governor operates as before 0.7.203.
 
 The ramp values are constants. The `RUN_DPM_TUNE` escape (ABI 2) has no field for them, and a new field is an ABI

@@ -37,8 +37,8 @@
 
 namespace engine_ddi {
 
-// Pool threads. The default (PsoPolicy::workers 0) is logical processors - 1, at least one: the thread that creates
-// the pipelines is busy creating them.
+// Pool threads. The default (PsoPolicy::workers 0) is min(4, max(2, logical processors / 2)) (1 on a single-processor
+// machine), running at THREAD_PRIORITY_BELOW_NORMAL with temporary boost to NORMAL when an urgent waiter blocks.
 inline constexpr uint32_t kMaxPsoWorkers = 64;
 
 // The programs a plan can carry, one slot each.

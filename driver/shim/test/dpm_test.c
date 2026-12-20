@@ -4850,21 +4850,21 @@ static void test_ramp_down_hold(void)
 	struct bc250_dpm_tune tune;
 	unsigned int i;
 	const unsigned int ramp_ms = bc250_dpm_ramp_interval_ms(82000);
-	const unsigned int expected_hold = ramp_ms / 2u;	/* 1558 ms at 82 C */
+	const unsigned int expected_hold = ramp_ms;		/* 1558 ms at 82 C */
 	const unsigned int hold_ticks = (expected_hold + 24u) / 25u;
-	const unsigned int knee_hold_ticks = ((bc250_dpm_ramp_interval_ms(70000) / 2u) + 24u) / 25u;	/* 500 ms */
+	const unsigned int knee_hold_ticks = (bc250_dpm_ramp_interval_ms(70000) + 24u) / 25u;	/* 500 ms */
 
-	/* 1. Active load (550 permille) at 82 C holds through 200 ms micro-dips and steps down only at ramp_ms / 2. */
+	/* 1. Active load (550 permille) at 82 C holds through 200 ms micro-dips and steps down only at ramp_ms. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(5);		/* 1500 MHz (BC250_DPM_FLOOR_LEVEL + 5) */
+	g.level = L(5);		/* 1250 MHz (BC250_DPM_FLOOR_LEVEL + 5) */
 	g.avg_permille = 550;
 	for (i = 1; i < hold_ticks; i++) CHECK(run_mc(&g, 550, 82000, 25) == L(5));
 	CHECK(run_mc(&g, 550, 82000, 25) == L(4));
 
-	/* 2. Periodic 300 ms CPU dips (500 permille) alternating with 950 permille at 82 C climb from 1100 MHz
-	 * instead of sawtoothing 1100 <-> 1000 MHz. */
+	/* 2. Periodic 300 ms CPU dips (500 permille) alternating with 950 permille at 82 C climb from 1050 MHz
+	 * instead of sawtoothing 1050 <-> 1000 MHz. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
-	g.level = L(1);		/* 1100 MHz (BC250_DPM_FLOOR_LEVEL + 1) */
+	g.level = L(1);		/* 1050 MHz (BC250_DPM_FLOOR_LEVEL + 1) */
 	g.avg_permille = 800;
 	for (i = 0; i < 400; i++) {
 		unsigned int busy = (i % 40u) < 12u ? 500u : 950u;
@@ -4892,7 +4892,7 @@ static void test_ramp_down_hold(void)
 	for (i = 1; i < hold_ticks; i++) CHECK(run_mc(&g, BC250_DPM_IDLE_LEAVE_PERMILLE, 82000, 25) == L(5));
 	CHECK(run_mc(&g, BC250_DPM_IDLE_LEAVE_PERMILLE, 82000, 25) == L(4));
 
-	/* 4. Custom DpmIdleLeavePermille (300) is honoured: 299 drops in 200 ms, 300 holds to ramp_ms / 2. */
+	/* 4. Custom DpmIdleLeavePermille (300) is honoured: 299 drops in 200 ms, 300 holds to ramp_ms. */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(bc250_dpm_idle_set_leave(&g, 300u) == 0);
 	g.level = L(5);
