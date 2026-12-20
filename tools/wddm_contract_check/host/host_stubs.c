@@ -73,6 +73,9 @@ void GuardLog(const char* Format, ...)
 unsigned long GuardLogSequence(void);
 unsigned long GuardLogSequence(void) { return g_LogSequence; }
 
+unsigned long long GuardLogMilliseconds(void);
+unsigned long long GuardLogMilliseconds(void) { return 0; }
+
 /* The gate wddm.c reads once in DriverEntry. The harness exists to exercise the open one. */
 unsigned long GuardReadSetting(const wchar_t* Name, unsigned long Default);
 unsigned long GuardReadSetting(const wchar_t* Name, unsigned long Default)

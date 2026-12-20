@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "hang_recovery.h"
+#include "log_rate.h"
 
 typedef long LONG, NTSTATUS;
 typedef long long LONG64;
@@ -68,6 +69,7 @@ typedef struct {
     volatile LONG CompletionRetries[BC250_WDDM_NODE_COUNT_MAX];
     volatile LONG CompletionsDropped[BC250_WDDM_NODE_COUNT_MAX];
     volatile LONG PreemptionReportsLost;
+    BC250_LOG_RATE PreemptReportRate[BC250_WDDM_NODE_COUNT_MAX];
     BOOLEAN PagingHwPending;
     void* PagingHead;
     BOOLEAN WatchdogFaulted[BC250_WDDM_NODE_COUNT_MAX];
@@ -99,6 +101,7 @@ static BOOLEAN WddmRingPendingLocked(const BC250_WDDM* w, UINT n) { (void)w; (vo
 static void WddmReleasePreemptedPagingLocked(BC250_WDDM* w) { (void)w; }
 static void WddmPairingReport(BC250_WDDM* w, BOOLEAN v) { (void)w; (void)v; }
 static void GuardLog(const char* fmt, ...) { (void)fmt; }
+static unsigned long long GuardLogMilliseconds(void) { return 0; }
 
 static void WddmGpuFenceCore(BC250_DEVICE* d, BOOLEAN q) { (void)d; gfx_polls++; if (q) gfx_queue_flags++; }
 static void WddmGpuFencePagingCore(BC250_DEVICE* d, BOOLEAN q) { (void)d; paging_polls++; if (q) paging_queue_flags++; }

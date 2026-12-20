@@ -42,6 +42,7 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "dcn_overlay_input.h"
 #include "dcn_cnvc_color.h"
 #include "ring_gap.h"            // C48/C49: the node's own idle-gap accounting, the same object the ETW analysis used
+#include "log_rate.h"            // BD-097: rate-limit normal per-frame preemption lines so the KMD log ring stays intact
 #include "notify_pairing.h"      // C50: which pass pairs a completion report with DxgkCbNotifyDpc
 #include "flip_state.h"          // BD-170 r6: the decisions of the flip state machine
 #include "mpo3_track.h"          // BD-307: plane 0 of the WDDM 2.1 MPO3 DDIs, its PresentId and its plane rule
@@ -706,6 +707,8 @@ typedef struct _BC250_WDDM {
     // and running that release twice is a worse failure than the lost ack, which the watchdog still sees. It is
     // counted and logged, so "the scheduler waits for a preemption that never came" has a line of its own.
     volatile LONG PreemptionReportsLost;
+    BC250_LOG_RATE PreemptQueuedRate[BC250_WDDM_NODE_COUNT_MAX]; // under Lock: per-node rate limit for queued lines
+    BC250_LOG_RATE PreemptReportRate[BC250_WDDM_NODE_COUNT_MAX]; // under Lock: per-node rate limit in WddmPublishReports
     volatile LONG LastCompletedFence;   // the fence of the newest completion report on EITHER node, for the two log
                                          // lines that print it (summary, stop; tools/runcompare reads the stop line).
                                          // Diagnostics only: fence ids are per node, so this is never a bound for
@@ -1922,6 +1925,8 @@ static void WddmPreemptFence(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT No
     KIRQL irql;
     BOOLEAN busy;
     LONG active;
+    BC250_LOG_RATE_NOTE logNote = { 0 };
+    ULONG logOutcome;
 
     if (wddm == NULL || NodeOrdinal >= BC250_WDDM_NODE_COUNT_MAX) return;
     KeAcquireSpinLock(&wddm->Lock, &irql);
@@ -1930,9 +1935,14 @@ static void WddmPreemptFence(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT No
     wddm->PreemptionPending[NodeOrdinal] = 1;
     busy = NodeOrdinal == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmRingPendingLocked(wddm, NodeOrdinal);
     active = wddm->ActiveSubmissions[NodeOrdinal];
+    logOutcome = Bc250LogRateDecide(&wddm->PreemptQueuedRate[NodeOrdinal], GuardLogMilliseconds(), &logNote);
     KeReleaseSpinLock(&wddm->Lock, irql);
-    GuardLog("wddm: preemption queued fence %u node %u hardware pending %u active submits %ld",
-             FenceId, NodeOrdinal, busy, active);
+    if (logOutcome == BC250_LOG_RATE_LINE)
+        GuardLog("wddm: preemption queued fence %u node %u hardware pending %u active submits %ld",
+                 FenceId, NodeOrdinal, busy, active);
+    else if (logOutcome == BC250_LOG_RATE_SUMMARY)
+        GuardLog("wddm: preemption queued fence %u node %u: %lu in %llu ms (%lu of %lu silent)",
+                 FenceId, NodeOrdinal, logNote.Pending, logNote.ElapsedMs, logNote.Skipped, logNote.Calls);
     WddmQueueReport(wddm);
 }
 
@@ -3368,6 +3378,8 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
         KIRQL irql;
         BOOLEAN complete, preempt;
         UINT preemptFence = 0, lastFence = 0;
+        BC250_LOG_RATE_NOTE preemptLogNote = { 0 };
+        ULONG preemptLogOutcome = BC250_LOG_RATE_DROP;
 
         KeAcquireSpinLock(&wddm->Lock, &irql);
         if (wddm->Recovery[node].ResetActive) {
@@ -3465,6 +3477,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
                                              lastFence, &lastFence);
             if (node==BC250_WDDM_NODE_COPY) WddmReleasePreemptedPagingLocked(wddm);
             wddm->PreemptionPending[node] = 0;
+            preemptLogOutcome = Bc250LogRateDecide(&wddm->PreemptReportRate[node], GuardLogMilliseconds(), &preemptLogNote);
         }
         KeReleaseSpinLock(&wddm->Lock, irql);
         if (preempt)
@@ -3475,8 +3488,13 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
             data.DmaPreempted.LastCompletedFenceId = lastFence;
             data.DmaPreempted.NodeOrdinal = node;
             data.DmaPreempted.EngineOrdinal = 0;
-            GuardLog("wddm: preemption report fence %u node %u last completed %u at DMA boundary",
-                     preemptFence, node, lastFence);
+            if (preemptLogOutcome == BC250_LOG_RATE_LINE)
+                GuardLog("wddm: preemption report fence %u node %u last completed %u at DMA boundary",
+                         preemptFence, node, lastFence);
+            else if (preemptLogOutcome == BC250_LOG_RATE_SUMMARY)
+                GuardLog("wddm: preemption report fence %u node %u last %u: %lu in %llu ms (%lu of %lu silent)",
+                         preemptFence, node, lastFence, preemptLogNote.Pending, preemptLogNote.ElapsedMs,
+                         preemptLogNote.Skipped, preemptLogNote.Calls);
             if (WddmReport(device, &data, pairInPass))
             {
                 WddmPairingReport(wddm, FALSE);
@@ -4102,6 +4120,30 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         GfxPagingLogCounts(Wddm->Device, &submits, &skipped, &summaries);
         GuardLog("wddm profile: paging submit lines: %lu submits, %lu with no line, %lu summary lines",
                  submits, skipped, summaries);
+    }
+    // Rate-limited preemption lines: report per-node totals so a quiet log never hides real preemption traffic.
+    {
+        ULONG qCalls[BC250_WDDM_NODE_COUNT_MAX], qSkipped[BC250_WDDM_NODE_COUNT_MAX], qSums[BC250_WDDM_NODE_COUNT_MAX];
+        ULONG rCalls[BC250_WDDM_NODE_COUNT_MAX], rSkipped[BC250_WDDM_NODE_COUNT_MAX], rSums[BC250_WDDM_NODE_COUNT_MAX];
+        UINT n;
+        KIRQL irql;
+        KeAcquireSpinLock(&Wddm->Lock, &irql);
+        for (n = 0; n < BC250_WDDM_NODE_COUNT_MAX; n++)
+        {
+            qCalls[n] = Wddm->PreemptQueuedRate[n].Calls;
+            qSkipped[n] = Wddm->PreemptQueuedRate[n].Skipped;
+            qSums[n] = Wddm->PreemptQueuedRate[n].Summaries;
+            rCalls[n] = Wddm->PreemptReportRate[n].Calls;
+            rSkipped[n] = Wddm->PreemptReportRate[n].Skipped;
+            rSums[n] = Wddm->PreemptReportRate[n].Summaries;
+        }
+        KeReleaseSpinLock(&Wddm->Lock, irql);
+        for (n = 0; n < BC250_WDDM_NODE_COUNT_MAX; n++)
+        {
+            if (qCalls[n] || rCalls[n])
+                GuardLog("wddm profile: preemption node %u: queued %lu (%lu silent, %lu sum), report %lu (%lu silent, %lu sum)",
+                         n, qCalls[n], qSkipped[n], qSums[n], rCalls[n], rSkipped[n], rSums[n]);
+        }
     }
     // KMD214: the VMID pool. RuleRefusals must be 0: a refusal is a root change of a VMID with a live job that
     // the rule check caught. Busy is the old wait, now only when no VMID of the pool is free.
@@ -5027,6 +5069,8 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         {
             wddm->CompletionRetries[ringNode] = 0;
             wddm->CompletionsDropped[ringNode] = 0;
+            Bc250LogRateReset(&wddm->PreemptQueuedRate[ringNode]);
+            Bc250LogRateReset(&wddm->PreemptReportRate[ringNode]);
         }
         wddm->PreemptionReportsLost = 0;
     }
@@ -9871,6 +9915,8 @@ static BOOLEAN WddmAdapterReset(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM
         Wddm->CompletionPending[n] = 0;
         Wddm->CompletionRetries[n] = 0;
         Wddm->PreemptionPending[n] = 0;
+        Bc250LogRateReset(&Wddm->PreemptQueuedRate[n]);
+        Bc250LogRateReset(&Wddm->PreemptReportRate[n]);
         Wddm->WindowSubmits[n] = 0;
         Wddm->WindowNonEmpty[n] = 0;
         Wddm->WindowFence[n] = 0;
