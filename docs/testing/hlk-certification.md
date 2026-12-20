@@ -16,20 +16,20 @@ driver.
 - **Output protection**: the 6 `OPM` and `HDCP` suites are excluded for attestation by deselecting
   `Device.Graphics.WDDM.DisplayRender.OutputProtection`.
 
-## Campaign status (2026-12-19)
+## Campaign status (2026-12-20)
 
 | Area | Passed (`tester.39`) | Dev-branch OK | Open fail | Left (not run + deferred) | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | D3D12, DXR and DXIL | 459 | 0 | 0 | 117 | 576 |
 | Kernel, WDDM and DXGI | 97 | 0 | 7 | 143 | 247 |
-| D3D11 and WGF11 | 37 | 0 | 0 | 66 | 103 |
+| D3D11 and WGF11 | 43 | 0 | 1 | 59 | 103 |
 | Direct2D | 176 | 0 | 0 | 0 | 176 |
 | DX9 and other | 72 | 0 | 0 | 186 | 258 |
 | Video and H.264 | 4 | 0 | 0 | 22 | 26 |
 | Testsign route | 33 | 0 | 0 | 3 | 36 |
-| **Total** | **878** | **0** | **7** | **537** | **1,422** |
+| **Total** | **884** | **0** | **8** | **530** | **1,422** |
 
-- **Official release passes (878 cumulative across the `tester.39` series)**: every previously failing or
+- **Official release passes (884 cumulative across the `tester.39` series)**: every previously failing or
   dev-verified suite of Batches 6 to 26, plus `BD-578`, `BD-579`, `BD-581`, `BD-582`, `BD-583`, `BD-584` and `BD-585`,
   passes on official release bytes of the `tester.39` series (`39v2` to `39v8`, final `39v8` manifest `6045F8BF` in run
   `t39v8c`). Highlights include `Direct2D` (`176/176`, 100%, including `GdiInteropTest` and `LargeGeometryTest`),
@@ -39,25 +39,30 @@ driver.
   `Simple ETW Check` BD-506, `RelaxedCasting` BD-579, `MaxSamplerDescriptorHeapSize` SM 5.0/5.1 BD-581, `Shader
   Disassembly` BD-582, `SRVSwizzle` and `Static Samplers` BD-583, `System Reserved Root Signature Space` BD-584/BD-585,
   `Indirect Draw` BD-576/BD-577, `SM 6.6 Helper Lanes` BD-578, `View Instancing` BD-559, `Counters And Queries` BD-560,
-  `CopyTiles` BD-558, and `Index Buffer Format and Strip Cut` BD-572), `D3D11 and WGF11` (`37/103`, 0 open failures:
-  `WGF11 Multi-threading` `16/16` across x64 and WoW64, `WGF11 Async` and `WGF11 Blend` suites in `v8cb`/`v8cc`),
-  `Kernel, WDDM and DXGI` (`97/247`, including `WDDM2 - Map Default Texture` `4/4`, 100% after `05347c6b` Basic Test,
-  `WDDM2 Page Fault` suites `a99b31db` and `9ca50ec5`, `DXGI GDI Interop D3D11` and `DXGI GDI Interop D3D10.1`
-  `cf351b6c` and `d3020fb9`, and `Color Fill` x64 and WoW64, BD-550).
+  `CopyTiles` BD-558, and `Index Buffer Format and Strip Cut` BD-572), `D3D11 and WGF11` (`43/103`: `WGF11
+  Multi-threading` `15/16` passed with 1 running across x64 and WoW64, `WGF11 Async`, `WGF11 Blend`, `WGF11 Clipping`
+  x64/subset/WoW64, `WGF11 Fill Rules` x64/WoW64, `WGF11 Depth Stencil` x64, and `D3D11` Conservative Rasterization,
+  Cross Adapter Resource Support, Decode Histogram, NegotiateCryptoSessionKeyExchangeMT, PS-Specified Stencil
+  Reference, Rasterizer Ordered Views and Typed UAV Load in `v8cb` to `v8co`), `Kernel, WDDM and DXGI` (`97/247`,
+  including `WDDM2 - Map Default Texture` `4/4`, 100% after `05347c6b` Basic Test, `WDDM2 Page Fault` suites `a99b31db`
+  and `9ca50ec5`, and `DXGI GDI Interop D3D11` and `DXGI GDI Interop D3D10.1` `cf351b6c` and `d3020fb9`), and `DX9 and
+  other` (`72/258`, including `Color Fill` x64 and WoW64, BD-550).
 - **Verified on development branches only (0)**: zero suites currently await a release-bytes rerun in the status
   dashboard.
 - **Admission rule**: development-branch passes do not count for HLK admission. Every fixed suite passes again on
   official release bytes.
-- **Open failures (7)**: all 7 are `Kernel, WDDM and DXGI` `WDDM2` test-escape suites that fail in the release flavour
-  because the test escape is refused (`BD-397`, zero rendering or driver faults): 3 `WDDM2 - Memory Budget Test` suites
+- **Open failures (8)**: 7 `Kernel, WDDM and DXGI` `WDDM2` test-escape suites fail in the release flavour because the
+  test escape is refused (`BD-397`, zero rendering or driver faults): 3 `WDDM2 - Memory Budget Test` suites
   (`5c1bf14b` Periodic Trim 11, `120c3b0a` Periodic Trim 9, `bebf5a21` Trim To Budget 9) and 4 `WDDM2.2 Periodic frame
-  notification` suites (`9a292326`, `90b5803c`, `d697c545`, `fb051089`).
-- **Left (537)**: 458 suites not yet finished (454 not run plus 1 running on `cks`, and 3 on `testsign`, including
+  notification` suites (`9a292326`, `90b5803c`, `d697c545`, `fb051089`). One `D3D11 and WGF11` suite (`fa6bef94`
+  `WGF11 Depth Stencil (WoW64)`) awaits errata-filter reconciliation between batches (its root cause is fixed in
+  `BD-586` for the next release).
+- **Left (530)**: 441 suites not yet finished (437 not run plus 1 running on `cks`, and 3 on `testsign`, including
   DirectML metacommands, remaining D3D11/WGF11, DX9/WoW64, Kernel/Power/PnP suites, and `VideoProcessor - Tone mapper
-  contrast` `7dec0d14` which requires optional HLK supplemental content on the controller) plus 79 deferred manual,
+  contrast` `7dec0d14` which requires optional HLK supplemental content on the controller) plus 89 deferred manual,
   special-configuration or supplemental-content suites (including the 4 open D3D11 video processing suites, the 5
   out-of-attestation `OPM` suites, and 11 `XVP` supplemental-content suites).
-- **Coverage**: `878` of `1,422` suites pass on official `tester.39` release bytes (`61.7%`).
+- **Coverage**: `884` of `1,422` suites pass on official `tester.39` release bytes (`62.2%`).
 
 ## Remaining work for full certification
 
