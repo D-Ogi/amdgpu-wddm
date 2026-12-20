@@ -653,6 +653,28 @@ void run(){
 namespace engine_ddi {HRESULT object_allocation(DeviceContext* c,D3D12DDI_HANDLE_AND_TYPE o,D3DKMT_HANDLE* a) noexcept{
  if(bd312::kernel && c==reinterpret_cast<DeviceContext*>(bd312::kernel))return bd312::resolve(c,o,a);
  return resolve(c,o,a);}
+HRESULT object_offer_allocation(DeviceContext* c,D3D12DDI_HANDLE_AND_TYPE o,D3DKMT_HANDLE* a) noexcept{
+ return object_allocation(c,o,a);}
+HRESULT prepare_residency_make(DeviceContext* c,UINT count,const D3D12DDI_HANDLE_AND_TYPE* objects,
+ D3D12DDI_HRTPAGINGQUEUE,D3DKMT_HANDLE* out_allocations,UINT out_capacity,ResidencyPlan* out_plan) noexcept{
+ if(!out_plan)return E_INVALIDARG;
+ *out_plan={};
+ if(count && (!objects || !out_allocations))return E_INVALIDARG;
+ uint32_t n=0;
+ for(UINT i=0;i<count;++i){
+  D3DKMT_HANDLE a=0;const HRESULT hr=object_allocation(c,objects[i],&a);
+  if(hr==S_FALSE){if(a)return E_UNEXPECTED;continue;}
+  if(hr!=S_OK)return FAILED(hr)?hr:E_UNEXPECTED;
+  if(!a)return E_UNEXPECTED;
+  bool dup=false;for(uint32_t j=0;j<n;++j)if(out_allocations[j]==a){dup=true;break;}
+  if(!dup){if(n>=out_capacity)return E_INVALIDARG;out_allocations[n++]=a;}
+ }
+ std::sort(out_allocations,out_allocations+n);out_plan->kernel_count=n;return S_OK;}
+void finish_residency_make(DeviceContext*,void*,HRESULT,D3D12DDI_HRTPAGINGQUEUE,uint64_t) noexcept{}
+HRESULT prepare_residency_evict(DeviceContext* c,UINT count,const D3D12DDI_HANDLE_AND_TYPE* objects,
+ D3DKMT_HANDLE* out_allocations,UINT out_capacity,ResidencyPlan* out_plan) noexcept{
+ return prepare_residency_make(c,count,objects,{},out_allocations,out_capacity,out_plan);}
+void finish_residency_evict(DeviceContext*,void*,HRESULT) noexcept{}
 HRESULT object_debug_allocation_info(DeviceContext* c,D3D12DDI_HANDLE_AND_TYPE o,ObjectDebugAllocationInfo* out) noexcept{
  if(d91::active && c==reinterpret_cast<DeviceContext*>(d91::active))return d91::resolve(c,o,out);
  if(out)*out={};

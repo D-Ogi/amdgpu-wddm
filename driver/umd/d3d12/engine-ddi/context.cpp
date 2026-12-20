@@ -4,6 +4,7 @@
 #include "markers.h"
 #include "pso-async.h"
 #include "replay.h"
+#include "slab-pool.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -133,13 +134,16 @@ uint64_t observed_value(EngineQueue* q) noexcept {
 HRESULT run_release(const ShellHooks& hooks, const ReleasePayload& payload, bool deferred) noexcept {
     for (IUnknown* object : payload.objects)
         if (object) object->Release();
-    if (!payload.has_memory) return S_OK;
-    // Exactly once, never retried: the shell keeps its record on failure.
-    HRESULT hr = hooks.free_memory ? hooks.free_memory(hooks.shell, &payload.memory) : E_UNEXPECTED;
-    // A deferred linear owner cannot be returned through a DDI that has already ended. The importer
-    // retains its record on this specific outcome (kOwnerExpired); it is not device loss (BD-221).
-    const bool expired = deferred && payload.in_ddi && hr == HRESULT_FROM_WIN32(ERROR_INVALID_OWNER);
-    if (FAILED(hr) && !expired && hooks.report_device_error) hooks.report_device_error(hooks.shell, hr);
+    HRESULT hr = S_OK;
+    if (payload.has_memory) {
+        // Exactly once, never retried: the shell keeps its record on failure.
+        hr = hooks.free_memory ? hooks.free_memory(hooks.shell, &payload.memory) : E_UNEXPECTED;
+        // A deferred linear owner cannot be returned through a DDI that has already ended. The importer
+        // retains its record on this specific outcome (kOwnerExpired); it is not device loss (BD-221).
+        const bool expired = deferred && payload.in_ddi && hr == HRESULT_FROM_WIN32(ERROR_INVALID_OWNER);
+        if (FAILED(hr) && !expired && hooks.report_device_error) hooks.report_device_error(hooks.shell, hr);
+    }
+    if (payload.on_retired) payload.on_retired(payload.on_retired_ctx);
     return hr;
 }
 
@@ -273,7 +277,8 @@ void DeviceContext::release(PendingRelease* node) noexcept {
     // The two-phase gate (set_release_policy) takes the destroy's snapshot as phase 1 and records the node
     // even with no mark, so that the second phase covers a submission that races this destroy. The memory
     // of a linear primary keeps its single bounded phase inside this DDI.
-    const bool two_phase = release_two_phase && node->payload.has_memory && !node->payload.in_ddi;
+    const bool two_phase =
+        release_two_phase && (node->payload.has_memory || node->payload.two_phase_retire) && !node->payload.in_ddi;
     // Pin the fences while the context lock is released. Queue destruction or slot reuse must not
     // turn an observation of a new queue into proof that the original work retired.
     struct WaitFences {
@@ -636,6 +641,7 @@ template <class T> void release_ref(T*& p) noexcept {
 void destroy(DeviceContext* c) noexcept {
     replay_off(c);                              // the workers first: their pending calls name the engine device
     pso_off(c);                                 // then the compile pool: every pipeline of this device is gone
+    slab_pool_destroy(c);                       // release pool bookkeeping after empty slabs have retired
     destroy_device_marker_pool(c);
     release_initialization(c);
     release_ref(c->xa_swizzle_pso);
@@ -758,6 +764,12 @@ HRESULT destroy_device_context(DeviceContext* context, uint32_t* live_objects) n
         if (rp->deferred_count.load(std::memory_order_acquire) != 0)
             replay_drain_all(rp, Drain::Teardown);
     }
+    // Two passes advance two-phase nodes from phase 1 -> phase 2 -> retired once all queues have closed,
+    // releasing retired slab children so slab_pool_drain_empty can reclaim empty slabs and the zero buffer.
+    context->process_retired();
+    context->process_retired();
+    slab_pool_drain_empty(context);
+    context->process_retired();
     context->process_retired();
     uint32_t live = context->live.load();
     AcquireSRWLockShared(&context->lock);

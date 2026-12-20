@@ -5,6 +5,7 @@
 #include "internal.h"
 #include "markers.h"
 #include "replay.h"
+#include "slab-pool.h"
 #include "format-list.h"
 #include "tight-alignment.h"
 #include "cross-adapter.h"
@@ -719,42 +720,6 @@ HRESULT reserve(DeviceContext* c, const D3D12_RESOURCE_DESC1& desc, D3D12DDI_BAR
                                                 reinterpret_cast<void**>(out));
 }
 
-// The backing and its release record, allocated together while the create can still fail (internal.h,
-// PendingRelease).
-Backing* new_backing(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_0001& desc, ID3D12Heap* heap) noexcept {
-    auto* node = make_new<PendingRelease>();
-    if (!node) return nullptr;
-    auto* b = make_new<Backing>();
-    if (!b) {
-        delete node;
-        return nullptr;
-    }
-    b->release_node = node;
-    b->refs.store(1);
-    b->device = c;
-    b->heap = heap;
-    b->desc = desc;
-    b->id = c->next_id.fetch_add(1);
-    return b;
-}
-
-// An engine heap over the shell's memory (engine ABI 1.2 V10). The memory stays the shell's: the engine never
-// frees, clears or maps it beyond the one mapping of a CPU-visible heap, and CreateHeapFromMemory refuses (with
-// E_INVALIDARG, creating nothing) a memory type the engine would not pick for this heap. allocate_memory allocates
-// with VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT always (engine-ddi.h, ImportedMemory), hence the flag.
-HRESULT engine_heap_from_memory(DeviceContext* c, const D3D12_HEAP_DESC& desc, const ImportedMemory& m,
-                                ID3D12Heap** heap) noexcept {
-    *heap = nullptr;
-    BC250_VKD3D_IMPORTED_MEMORY imported{};
-    imported.Size = sizeof(imported);
-    imported.Memory = m.memory;
-    imported.AllocationSize = m.byte_size;
-    imported.MemoryTypeIndex = m.memory_type_index;
-    imported.Flags = BC250_VKD3D_IMPORTED_MEMORY_FLAG_DEVICE_ADDRESS;
-    return c->funcs.CreateHeapFromMemory(c->device, &imported, &desc, __uuidof(ID3D12Heap),
-                                         reinterpret_cast<void**>(heap));
-}
-
 uint64_t clamp_placed_size(const Backing* b, uint64_t offset, uint64_t size) noexcept {
     if (!b) return 0;
     const uint64_t backing_bytes = b->imported ? b->memory.byte_size : b->desc.ByteSize;
@@ -766,8 +731,8 @@ uint64_t clamp_placed_size(const Backing* b, uint64_t offset, uint64_t size) noe
 void construct_resource(ResourceRecord* r, DeviceContext* c, ID3D12Resource* engine, Backing* b, uint64_t offset,
                         const D3D12_RESOURCE_DESC1& desc, D3D12DDI_HRTRESOURCE rt, ResourceKind kind,
                         DXGI_FORMAT stored_from, UINT castable_count = 0, DXGI_FORMAT* castable = nullptr,
-                        uint64_t alloc_size = 0) noexcept {
-    if (b) backing_acquire(b);                          // a reserved resource has none
+                        uint64_t alloc_size = 0, bool acquire_backing = true) noexcept {
+    if (b && acquire_backing) backing_acquire(b);       // a reserved resource has none; slab suballoc holds via Slab
     if (!stored_format(stored_from)) stored_from = DXGI_FORMAT_UNKNOWN;
     new (r) ResourceRecord{{Tag::Resource, 0, engine, c}, b, offset, desc, rt, kind, kInitNone, nullptr, nullptr,
                            0, 0, stored_from};
@@ -889,6 +854,10 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             return S_OK;
         }
         if (!base->backing) return E_INVALIDARG;        // a reserved resource names no heap memory
+        if (base->slab_alloc || base->backing->slab) {
+            log_line("placed: the base is a slab-suballocated committed resource");
+            return E_INVALIDARG;
+        }
         if (base->backing->linear || base->backing->engine_layout) {
             log_line("placed: the base is a linear surface, its memory holds that image alone");
             return E_INVALIDARG;
@@ -1124,6 +1093,47 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         // NON_RT_DS_TEXTURES; clear all three deny bits rather than leaving a single invalid deny bit.
         hd.Flags &= ~(D3D12_HEAP_FLAG_DENY_BUFFERS | D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES |
                       D3D12_HEAP_FLAG_DENY_NON_RT_DS_TEXTURES);
+    }
+
+    // Wave 9B: suballocate eligible private GPU-only committed resources <= 2 MiB inside 16 MiB 2 MiB-aligned slabs.
+    // On slab acquisition, placement fit, or init-pin failure (e.g. VRAM near exhaustion or concurrent slab eviction),
+    // fall through cleanly to the dedicated allocation path below so low-memory workloads and edge cases still succeed.
+    if (res_desc && slab_pool_eligible(c, sized, desc, linear, shareable, engine_layout, xa_emulated, need, align)) {
+        const uint64_t sub_need = std::max(need, sized.ByteSize);
+        const uint64_t sub_align = std::max<uint64_t>(kSlabGranularity, std::max<uint64_t>(align, sized.Alignment));
+        SlabSuballoc* sa = nullptr;
+        bool dirty = false;
+        if (SUCCEEDED(slab_pool_acquire(c, sub_need, sub_align, &sa, &dirty))) {
+            D3D12_RESOURCE_DESC1 slab_desc = desc;
+            ID3D12Resource* engine = nullptr;
+            uint64_t placed_size = 0;
+            const HRESULT place_hr =
+                place(c, sa->slab->backing, sa->offset, slab_desc, res_desc->InitialBarrierLayout, clear,
+                      res_desc->NumCastableFormats, res_desc->pCastableFormats, &engine, &placed_size);
+            const bool is_rt_ds =
+                slab_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
+                (slab_desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
+            const bool fits_suballoc = SUCCEEDED(place_hr) && engine && placed_size <= sa->size;
+            const bool pinned_ok = fits_suballoc && (!(is_rt_ds || dirty) || slab_suballoc_pin_init(sa));
+            if (!pinned_ok) {
+                if (engine) engine->Release();
+                slab_suballoc_abort(sa);
+                c->slab_pool->fallback_creates.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                desc = slab_desc;
+                sa->slab->backing->heap->AddRef();
+                new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, sa->slab->backing->heap, c}, sa->slab->backing, sa};
+                c->live.fetch_add(1);
+                auto* record = static_cast<ResourceRecord*>(hres.pDrvPrivate);
+                construct_resource(record, c, engine, sa->slab->backing, sa->offset, desc, rt, ResourceKind::Committed,
+                                   res_desc->Format, res_desc->NumCastableFormats, owned.take(), sa->size, false);
+                record->slab_alloc = sa;
+                record->slab_clear_buf = sa->slab->clear_buf;
+                if (is_rt_ds || dirty)
+                    queue_initialization(c, record, res_desc->InitialBarrierLayout, is_rt_ds, dirty);
+                return S_OK;
+            }
+        }
     }
 
     ID3D12Heap* heap = nullptr;
@@ -2214,37 +2224,59 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
 
     IUnknown* res_engine = nullptr;
     Backing* res_backing = nullptr;
+    SlabSuballoc* res_slab = nullptr;
+    IUnknown* res_slab_engine = nullptr;
     if (r) {
         Backing* b = r->backing;
+        SlabSuballoc* sa = r->slab_alloc;
         const bool adopted = b && b->adopted;
         const uint64_t bid = adopted ? b->id : 0;
         // BD-133: the copy surfaces of a presented source go with the source, those the shell proved idle;
         // the others are kept (release_present_copy). sync_drain above has already drained every ring when
         // present_copy is non-null, so no recorded copy still names the image of one that goes.
         if (sync_drain) release_present_copy(c, r);
-        if (r->kind == ResourceKind::Committed && cancel_initialization(c, r) && b && !b->retained) {
-            b->retained = r->h.engine;              // an initialization batch names it: see Backing::retained
+        if (sa) {
+            // Slab suballocations always retire r->h.engine through the suballocation's own two-phase PendingRelease
+            // (covering any recorded init_batch too) instead of overwriting the shared slab Backing::retained slot.
+            (void)cancel_initialization(c, r);
+            res_slab = sa;
+            res_slab_engine = r->h.engine;
             r->h.engine = nullptr;
-        }
-        res_engine = r->h.engine;
-        r->h.engine = nullptr;
-        free_castable(r->castable);
-        r->castable = nullptr;
-        r->castable_count = 0;
-        r->reserved_alloc_count = 0;
-        poison(r->h);
-        c->live.fetch_sub(1);
-        if (sync_drain) {
-            if (res_engine) {
-                res_engine->Release();
-                res_engine = nullptr;
-            }
-            if (b) {
-                const uint32_t post_refs = backing_release(b);
-                if (adopted) adopted_destroy_line("res", bid, hheap.pDrvPrivate != nullptr, true, post_refs);
-            }
+            r->slab_alloc = nullptr;
+            r->slab_clear_buf = nullptr;
+            r->slab_needs_zero = false;
+            r->init_needs_discard = false;
+            free_castable(r->castable);
+            r->castable = nullptr;
+            r->castable_count = 0;
+            r->reserved_alloc_count = 0;
+            poison(r->h);
+            c->live.fetch_sub(1);
         } else {
-            res_backing = b;
+            if (r->kind == ResourceKind::Committed && cancel_initialization(c, r) && b && !b->retained) {
+                b->retained = r->h.engine;              // an initialization batch names it: see Backing::retained
+                r->h.engine = nullptr;
+            }
+            res_engine = r->h.engine;
+            r->h.engine = nullptr;
+            free_castable(r->castable);
+            r->castable = nullptr;
+            r->castable_count = 0;
+            r->reserved_alloc_count = 0;
+            poison(r->h);
+            c->live.fetch_sub(1);
+            if (sync_drain) {
+                if (res_engine) {
+                    res_engine->Release();
+                    res_engine = nullptr;
+                }
+                if (b) {
+                    const uint32_t post_refs = backing_release(b);
+                    if (adopted) adopted_destroy_line("res", bid, hheap.pDrvPrivate != nullptr, true, post_refs);
+                }
+            } else {
+                res_backing = b;
+            }
         }
     } else if (bad_res) {
         c->report(E_INVALIDARG);
@@ -2252,31 +2284,47 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
 
     IUnknown* heap_engine = nullptr;
     Backing* heap_backing = nullptr;
+    SlabSuballoc* heap_slab = nullptr;
+    IUnknown* heap_slab_engine = nullptr;
     if (h) {
         Backing* b = h->backing;
+        SlabSuballoc* sa = h->slab_alloc;
         const bool adopted = b && b->adopted;
         const uint64_t bid = adopted ? b->id : 0;
-        heap_engine = h->h.engine;
-        h->h.engine = nullptr;
-        poison(h->h);
-        c->live.fetch_sub(1);
-        if (sync_drain) {
-            if (heap_engine) {
-                heap_engine->Release();
-                heap_engine = nullptr;
-            }
-            if (b) {
-                const uint32_t post_refs = backing_release(b);
-                if (adopted) adopted_destroy_line("heap", bid, true, hres.pDrvPrivate != nullptr, post_refs);
-            }
+        if (sa) {
+            heap_slab = sa;
+            heap_slab_engine = h->h.engine;
+            h->h.engine = nullptr;
+            h->slab_alloc = nullptr;
+            poison(h->h);
+            c->live.fetch_sub(1);
         } else {
-            heap_backing = b;
+            heap_engine = h->h.engine;
+            h->h.engine = nullptr;
+            poison(h->h);
+            c->live.fetch_sub(1);
+            if (sync_drain) {
+                if (heap_engine) {
+                    heap_engine->Release();
+                    heap_engine = nullptr;
+                }
+                if (b) {
+                    const uint32_t post_refs = backing_release(b);
+                    if (adopted) adopted_destroy_line("heap", bid, true, hres.pDrvPrivate != nullptr, post_refs);
+                }
+            } else {
+                heap_backing = b;
+            }
         }
     } else if (bad_heap) {
         c->report(E_INVALIDARG);
     }
 
     bool reaped_replay = sync_drain;
+    if (res_slab && slab_suballoc_release_owner(c, res_slab, res_slab_engine, nullptr, sync_drain))
+        reaped_replay = true;
+    if (heap_slab && slab_suballoc_release_owner(c, heap_slab, nullptr, heap_slab_engine, sync_drain))
+        reaped_replay = true;
     if (!sync_drain && (res_engine || heap_engine || res_backing || heap_backing)) {
         replay_defer_release(c, res_engine, heap_engine, res_backing, heap_backing);
         reaped_replay = true;
@@ -2289,7 +2337,7 @@ HRESULT APIENTRY map_heap(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP hheap, void** 
     if (!c || !data) return E_INVALIDARG;
     *data = nullptr;
     auto* h = record_of<HeapRecord>(hheap.pDrvPrivate, Tag::Heap, c);
-    if (!h) return E_INVALIDARG;
+    if (!h || h->slab_alloc) return E_INVALIDARG;
     // Engine ABI 1.2 V10: the CPU address of heap offset 0 of a CPU-visible heap that allows buffers, over imported
     // memory or the engine's own; calls are counted and the address stays valid until the heap is destroyed.
     void* cpu = nullptr;
@@ -2302,7 +2350,7 @@ void APIENTRY unmap_heap(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP hheap) {
     DeviceContext* c = resolve(device);
     if (!c) return;
     auto* h = record_of<HeapRecord>(hheap.pDrvPrivate, Tag::Heap, c);
-    const HRESULT hr = h ? c->funcs.UnmapHeap(h->backing->heap) : E_INVALIDARG;
+    const HRESULT hr = (h && !h->slab_alloc) ? c->funcs.UnmapHeap(h->backing->heap) : E_INVALIDARG;
     if (FAILED(hr)) c->report(hr);
 }
 
@@ -4770,6 +4818,42 @@ void APIENTRY barrier_0094(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, const D3D1
 } // namespace
 
 // ---- Backing lifetime -------------------------------------------------------------------------------------------
+// The backing and its release record, allocated together while the create can still fail (internal.h,
+// PendingRelease).
+Backing* new_backing(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_0001& desc, ID3D12Heap* heap) noexcept {
+    auto* node = make_new<PendingRelease>();
+    if (!node) return nullptr;
+    auto* b = make_new<Backing>();
+    if (!b) {
+        delete node;
+        return nullptr;
+    }
+    b->release_node = node;
+    b->refs.store(1);
+    b->device = c;
+    b->heap = heap;
+    b->desc = desc;
+    b->id = c->next_id.fetch_add(1);
+    return b;
+}
+
+// An engine heap over the shell's memory (engine ABI 1.2 V10). The memory stays the shell's: the engine never
+// frees, clears or maps it beyond the one mapping of a CPU-visible heap, and CreateHeapFromMemory refuses (with
+// E_INVALIDARG, creating nothing) a memory type the engine would not pick for this heap. allocate_memory allocates
+// with VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT always (engine-ddi.h, ImportedMemory), hence the flag.
+HRESULT engine_heap_from_memory(DeviceContext* c, const D3D12_HEAP_DESC& desc, const ImportedMemory& m,
+                                ID3D12Heap** heap) noexcept {
+    *heap = nullptr;
+    BC250_VKD3D_IMPORTED_MEMORY imported{};
+    imported.Size = sizeof(imported);
+    imported.Memory = m.memory;
+    imported.AllocationSize = m.byte_size;
+    imported.MemoryTypeIndex = m.memory_type_index;
+    imported.Flags = BC250_VKD3D_IMPORTED_MEMORY_FLAG_DEVICE_ADDRESS;
+    return c->funcs.CreateHeapFromMemory(c->device, &imported, &desc, __uuidof(ID3D12Heap),
+                                         reinterpret_cast<void**>(heap));
+}
+
 void backing_acquire(Backing* b) noexcept { b->refs.fetch_add(1); }
 
 uint32_t backing_release(Backing* b) noexcept {
@@ -4851,6 +4935,7 @@ HRESULT resource_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, D3DKMT_HA
         !r->backing->imported)
         return E_INVALIDARG;
     *allocation = r->backing->memory.allocation;
+    *offset = r->offset;
     return S_OK;
 }
 
@@ -5357,6 +5442,15 @@ HRESULT object_allocation(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE object, D3D
     return S_OK;
 }
 
+HRESULT object_offer_allocation(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE object,
+                                D3DKMT_HANDLE* allocation) noexcept {
+    if (!allocation) return E_INVALIDARG;
+    *allocation = 0;
+    if (!c) return E_INVALIDARG;
+    if (slab_suballoc_of(c, object)) return S_FALSE;    // never offer a shared slab under live siblings
+    return object_allocation(c, object, allocation);
+}
+
 HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE object,
                                      ObjectDebugAllocationInfo* out) noexcept {
     if (!out) return E_INVALIDARG;
@@ -5392,6 +5486,17 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
     case D3D12DDI_HT_HEAP: {
         auto* h = record_of<HeapRecord>(object.Handle, Tag::Heap, c);
         if (!h) return E_INVALIDARG;
+        if (h->slab_alloc) {
+            const Backing* b = h->backing;
+            if (!b) return E_INVALIDARG;
+            if (!b->imported || b->memory.allocation == 0) return S_FALSE;
+            const uint64_t off = h->slab_alloc->offset;
+            const uint64_t sz = h->slab_alloc->size;
+            add_kmt(b->memory.allocation, off, sz);
+            if (b->memory.gpu_va != 0 && off <= UINT64_MAX - b->memory.gpu_va)
+                add_va(b->memory.gpu_va + off, sz);
+            return S_OK;
+        }
         return fill_backing(h->backing);
     }
     case D3D12DDI_HT_0012_RESOURCE: {
@@ -5399,6 +5504,16 @@ HRESULT object_debug_allocation_info(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE 
         if (!r) return E_INVALIDARG;
         switch (r->kind) {
         case ResourceKind::Committed:
+            if (r->slab_alloc) {
+                const Backing* b = r->backing;
+                if (!b) return E_INVALIDARG;
+                if (!b->imported || b->memory.allocation == 0) return S_FALSE;
+                add_kmt(b->memory.allocation, r->offset, r->alloc_size);
+                if (b->memory.gpu_va != 0 && r->offset <= UINT64_MAX - b->memory.gpu_va)
+                    add_va(b->memory.gpu_va + r->offset, r->alloc_size);
+                return S_OK;
+            }
+            return fill_backing(r->backing);
         case ResourceKind::Opened:
             return fill_backing(r->backing);
         case ResourceKind::Placed: {

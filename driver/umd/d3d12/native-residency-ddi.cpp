@@ -66,9 +66,9 @@ public:
     OfferLock(const OfferLock&)=delete;
     OfferLock& operator=(const OfferLock&)=delete;
 };
-HRESULT resolve_engine(void* cookie,D3D12DDI_HANDLE_AND_TYPE object,D3DKMT_HANDLE* allocation) noexcept {
+HRESULT resolve_engine_offer(void* cookie,D3D12DDI_HANDLE_AND_TYPE object,D3DKMT_HANDLE* allocation) noexcept {
     if(!cookie){if(allocation)*allocation=0;return E_UNEXPECTED;}
-    return engine_ddi::object_allocation(static_cast<engine_ddi::DeviceContext*>(cookie),object,allocation);
+    return engine_ddi::object_offer_allocation(static_cast<engine_ddi::DeviceContext*>(cookie),object,allocation);
 }
 HRESULT resolve_engine_debug_allocation_info(void* cookie,D3D12DDI_HANDLE_AND_TYPE object,
     engine_ddi::ObjectDebugAllocationInfo* out) noexcept {
@@ -260,23 +260,83 @@ void native_debug_allocation_info(Device& device,D3D12DDI_HANDLE_AND_TYPE object
 }
 HRESULT APIENTRY native_make_resident(D3D12DDI_HDEVICE handle,D3D12DDIARG_MAKERESIDENT_0001* args){
     if(!handle.pDrvPrivate){if(args){args->WaitMask=0;if(args->NumAdapters==1 && args->pPagingFenceValue)args->pPagingFenceValue[0]=0;}return E_INVALIDARG;}
+    if(!args)return E_INVALIDARG;
+    args->WaitMask=0;
+    if(args->NumAdapters!=1)return E_NOTIMPL;
+    if(args->pPagingFenceValue)args->pPagingFenceValue[0]=0;
+    if(!args->pRTPagingQueue || !args->pRTPagingQueue[0].handle || !args->pPagingFenceValue || args->Flags.Reserved)return E_INVALIDARG;
+    if(args->NumObjects && !args->pObjects)return E_INVALIDARG;
     auto& device=*static_cast<Device*>(handle.pDrvPrivate);
-    return native_residency_make(device,args,resolve_engine,engine_context(device));
+    if(device.lost.load())return D3DDDIERR_DEVICEREMOVED;
+    auto* ctx=engine_context(device);
+    if(!ctx)return E_UNEXPECTED;
+    std::vector<D3DKMT_HANDLE> allocations;
+    if(args->NumObjects){
+        try{allocations.resize(args->NumObjects);}
+        catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
+        catch(...){return E_UNEXPECTED;}
+    }
+    engine_ddi::ResidencyPlan plan{};
+    HRESULT hr=engine_ddi::prepare_residency_make(ctx,args->NumObjects,args->pObjects,args->pRTPagingQueue[0],
+        allocations.data(),static_cast<UINT>(allocations.size()),&plan);
+    if(hr!=S_OK)return hr;
+    allocations.resize(plan.kernel_count);
+    if(allocations.empty()){
+        engine_ddi::finish_residency_make(ctx,plan.token,S_OK,args->pRTPagingQueue[0],0);
+        return S_OK;
+    }
+    RuntimeResidency runtime(device.runtime,device.callbacks);ResidencyResult result;
+    hr=runtime.make_resident(args->pRTPagingQueue[0],allocations,args->Flags,result);
+    const uint64_t kernel_fence=(hr==E_PENDING && result.state==ResidencyState::Pending)?result.paging_fence:0;
+    if(result.state!=ResidencyState::Unknown && (hr==S_OK || hr==E_PENDING))
+        engine_note_runtime_residency(device,allocations.data(),static_cast<unsigned>(allocations.size()));
+    engine_ddi::finish_residency_make(ctx,plan.token,hr,args->pRTPagingQueue[0],kernel_fence);
+    if(result.state==ResidencyState::Unknown){device.remove();return FAILED(hr)?hr:E_UNEXPECTED;}
+    if(hr==E_PENDING){
+        args->pPagingFenceValue[0]=kernel_fence;
+        args->WaitMask=1;
+    }
+    return hr;
 }
 HRESULT APIENTRY native_evict(D3D12DDI_HDEVICE handle,const D3D12DDIARG_EVICT* args){
-    if(!handle.pDrvPrivate)return E_INVALIDARG;
+    if(!handle.pDrvPrivate || !args || args->Flags.Reserved)return E_INVALIDARG;
+    if(args->NumObjects && !args->pObjects)return E_INVALIDARG;
     auto& device=*static_cast<Device*>(handle.pDrvPrivate);
-    return native_residency_evict(device,args,resolve_engine,engine_context(device));
+    if(device.lost.load())return D3DDDIERR_DEVICEREMOVED;
+    auto* ctx=engine_context(device);
+    if(!ctx)return E_UNEXPECTED;
+    std::vector<D3DKMT_HANDLE> allocations;
+    if(args->NumObjects){
+        try{allocations.resize(args->NumObjects);}
+        catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
+        catch(...){return E_UNEXPECTED;}
+    }
+    engine_ddi::ResidencyPlan plan{};
+    HRESULT hr=engine_ddi::prepare_residency_evict(ctx,args->NumObjects,args->pObjects,
+        allocations.data(),static_cast<UINT>(allocations.size()),&plan);
+    if(hr!=S_OK)return hr;
+    allocations.resize(plan.kernel_count);
+    if(allocations.empty()){
+        engine_ddi::finish_residency_evict(ctx,plan.token,S_OK);
+        return S_OK;
+    }
+    RuntimeResidency runtime(device.runtime,device.callbacks);
+    hr=runtime.evict_after_gpu_retirement(allocations,args->Flags);
+    if(hr==S_OK)
+        engine_note_runtime_eviction(device,allocations.data(),static_cast<unsigned>(allocations.size()));
+    engine_ddi::finish_residency_evict(ctx,plan.token,hr);
+    if(SUCCEEDED(hr) && hr!=S_OK){device.remove();return E_UNEXPECTED;}
+    return hr;
 }
 HRESULT APIENTRY native_offer_resources(D3D12DDI_HDEVICE handle,const D3D12DDIARG_OFFERRESOURCES* args){
     if(!handle.pDrvPrivate)return E_INVALIDARG;
     auto& device=*static_cast<Device*>(handle.pDrvPrivate);
-    return native_residency_offer(device,args,resolve_engine,engine_context(device));
+    return native_residency_offer(device,args,resolve_engine_offer,engine_context(device));
 }
 HRESULT APIENTRY native_reclaim_resources(D3D12DDI_HDEVICE handle,D3D12DDIARG_RECLAIMRESOURCES_0001* args){
     if(!handle.pDrvPrivate){if(args){args->WaitMask=0;if(args->NumAdapters==1 && args->pPagingFenceValue)args->pPagingFenceValue[0]=0;}return E_INVALIDARG;}
     auto& device=*static_cast<Device*>(handle.pDrvPrivate);
-    return native_residency_reclaim(device,args,resolve_engine,engine_context(device));
+    return native_residency_reclaim(device,args,resolve_engine_offer,engine_context(device));
 }
 void APIENTRY native_get_debug_allocation_info(D3D12DDI_HDEVICE handle,D3D12DDI_HANDLE_AND_TYPE object,
     UINT* va_count,D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012* va_infos,

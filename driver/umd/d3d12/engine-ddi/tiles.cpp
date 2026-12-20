@@ -216,8 +216,8 @@ HRESULT update_tile_mappings(EngineQueue* q, D3D12DDI_HRESOURCE hres, UINT regio
     // of them. An opened placeable heap (shared heap, ExistingHeap, or cross-adapter heap) admits sparse tile
     // mappings just as it admits placed resources (resources.cpp, BD-503 / BD-576).
     HRESULT hr = (!r || (hheap.pDrvPrivate && !h) ||
-                  (h && (h->backing->linear || h->backing->engine_layout ||
-                         (h->backing->adopted && !h->backing->placeable))) ||
+                  (h && (h->slab_alloc != nullptr || h->backing->slab || h->backing->linear ||
+                         h->backing->engine_layout || (h->backing->adopted && !h->backing->placeable))) ||
                   (region_count && !region_starts && region_count != 1) ||
                   (static_cast<UINT>(flags) & ~static_cast<UINT>(D3D12DDI_TILE_MAPPING_FLAG_NO_HAZARD)))
                      ? E_INVALIDARG

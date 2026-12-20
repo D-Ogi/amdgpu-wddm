@@ -232,6 +232,13 @@ int main() {
         v = detail::combine_experiment(1, "private-tiled-off", 0, "");
         assert(v.source == DdiExperimentSource::Profile && native12::ddi_experiment_listed(v.text, "private-tiled-off"));
     }
+    // private-slab-off (Wave 9B rollback for PrivateCommittedSlabPool) is a SwitchClass::Feature switch in both flavours.
+    {
+        const native12::SwitchRow* off = native12::switch_row(native12::kD3D12Switches, "private-slab-off");
+        assert(off && off->cls == native12::SwitchClass::Feature && !off->parameter);
+        assert(admit("private-slab-off", false).kept == "private-slab-off" && admit("private-slab-off", false).dropped.empty());
+        assert(admit("private-slab-off", true).kept == "private-slab-off" && admit("private-slab-off", true).dropped.empty());
+    }
     // A mixed list keeps its order. A name with no row is dropped in each flavour, and so is a name that only
     // starts as a row does.
     Admitted mixed = admit("present-cached,import-quarantine-off,x-future,deferred-replay-off,scanout-flip-1280x720", false);

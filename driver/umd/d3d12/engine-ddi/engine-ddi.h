@@ -388,6 +388,25 @@ struct ReleasePolicy {
 };
 HRESULT set_release_policy(DeviceContext* context, const ReleasePolicy* policy) noexcept;
 
+// Private committed slab suballocation policy (Wave 9B). Off in the library by default; the 64-bit shell turns it on
+// unless private-slab-off is set. Suballocates eligible private GPU-only (L1, NOT_AVAILABLE) committed non-shareable
+// textures and raytracing acceleration structure buffers <= max_item_bytes inside 2 MiB-aligned slabs so games avoid
+// per-resource kernel allocations, VidMm zero-fills, and 4 KiB PTE churn. Call after create_device_context and before
+// the context is used on another thread. E_INVALIDARG for null arguments, wrong size, or out-of-range bounds.
+struct SlabPoolPolicy {
+    uint32_t size;                              // sizeof(SlabPoolPolicy)
+    uint32_t enabled;                           // 0: off; 1: on
+    uint64_t slab_bytes;                        // 0: default 16 MiB (power of two, 64 KiB..64 MiB)
+    uint64_t max_item_bytes;                    // 0: default 2 MiB (4 KiB-aligned, <= slab_bytes)
+    uint32_t max_cached_empty;                  // empty slabs kept cached (0..4; 0 recommended so empty slabs return VRAM)
+    uint32_t reserved;                          // 0
+    void* evict_cookie;                         // passed unchanged to evict_slab (may be null)
+    // Optional shell callback to drop `count` VidMm residency references on `allocation` after GPU retirement
+    // (destroy-without-Evict or extra cross-queue E_PENDING residency refs). Called outside every engine-ddi lock.
+    HRESULT (APIENTRY* evict_slab)(void* cookie, D3DKMT_HANDLE allocation, uint32_t count);
+};
+HRESULT set_slab_pool_policy(DeviceContext* context, const SlabPoolPolicy* policy) noexcept;
+
 // BD-373: the identity of the engine's Vulkan device, as VkPhysicalDeviceIDProperties of the engine's physical device
 // gives it (GetVulkanHandles). The open of a shared resource in the ENGINE LAYOUT form (shared-resource.h) compares
 // device_uuid with the creator's record and refuses a record of another adapter; driver_uuid goes into the opener's
@@ -903,6 +922,28 @@ uint64_t shared_surface_retries() noexcept;
 // the objects of a MakeResident or Evict call. The handle stays valid while the object lives; the allocation
 // itself is freed only through free_memory, after the last user of the heap memory has gone and retired.
 HRESULT object_allocation(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE object, D3DKMT_HANDLE* allocation) noexcept;
+
+// OfferResources / ReclaimResources resolver: behaves like object_allocation except that suballocated slab children
+// return S_FALSE (allocation 0) so offering one child can never discard live siblings sharing the same slab.
+HRESULT object_offer_allocation(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE object,
+                                D3DKMT_HANDLE* allocation) noexcept;
+
+// Transactional residency resolution for MakeResident / Evict: resolves both regular objects (deduplicated KMT
+// handles) and slab-suballocated children (forwarding MakeResident when a slab is not yet synchronously resident,
+// eliding synchronously resident slabs, forwarding Evict on 1->0 transitions, and rolling back cleanly on failure).
+struct ResidencyPlan {
+    uint32_t kernel_count;                      // unique D3DKMT_HANDLE entries written to out_allocations
+    void* token;                                // opaque transaction token (null if no kernel call needed); pass to finish_*
+};
+HRESULT prepare_residency_make(DeviceContext* context, UINT count, const D3D12DDI_HANDLE_AND_TYPE* objects,
+                               D3D12DDI_HRTPAGINGQUEUE queue, D3DKMT_HANDLE* out_allocations,
+                               UINT out_capacity, ResidencyPlan* out_plan) noexcept;
+void finish_residency_make(DeviceContext* context, void* token, HRESULT hr,
+                           D3D12DDI_HRTPAGINGQUEUE queue, uint64_t paging_fence) noexcept;
+HRESULT prepare_residency_evict(DeviceContext* context, UINT count, const D3D12DDI_HANDLE_AND_TYPE* objects,
+                                D3DKMT_HANDLE* out_allocations, UINT out_capacity,
+                                ResidencyPlan* out_plan) noexcept;
+void finish_residency_evict(DeviceContext* context, void* token, HRESULT hr) noexcept;
 
 // Debug allocation info (D91, pfnGetDebugAllocationInfo, the slot is the shell's): the GPU VA ranges and kernel
 // allocations behind one object of D3D12DDI_HANDLE_AND_TYPE. Read-only, with the same lifetime contract as

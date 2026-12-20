@@ -8,6 +8,7 @@
 #include "hosted-instance.h"
 #include "hosted-queue.h"
 #include "heap-import.h"
+#include "residency.h"
 #include "frame-latency.h"
 #include "replay-log.h"
 #include "engine-ddi/engine-ddi.h"
@@ -418,6 +419,21 @@ class DeviceEngine final {
         ddi_trace_end("shellFreeMemory",trace,hr);
         return hr;
     }
+    static HRESULT APIENTRY evict_slab_allocation(void* shell,D3DKMT_HANDLE allocation,uint32_t count) {
+        auto* device=static_cast<Device*>(shell);
+        if(!device || !allocation || !count)return E_INVALIDARG;
+        if(device->lost.load())return D3DDDIERR_DEVICEREMOVED;
+        if(!device_engine_entered(*device))return E_UNEXPECTED;
+        RuntimeResidency runtime(device->runtime,device->callbacks);
+        D3DDDI_EVICT_FLAGS flags{};
+        for(uint32_t i=0;i<count;++i){
+            const D3DKMT_HANDLE handles[1]={allocation};
+            const HRESULT hr=runtime.evict_after_gpu_retirement(handles,flags);
+            if(hr!=S_OK)return FAILED(hr)?hr:E_UNEXPECTED;
+            engine_note_runtime_eviction(*device,handles,1);
+        }
+        return S_OK;
+    }
     static bool host_kernel_progress() noexcept {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         return GetEnvironmentVariableA("BC250_PROGRESS_FENCE",nullptr,0)==0;
@@ -632,6 +648,22 @@ public:
             if(result!=S_OK)return result;
             pso_=true;
             ddi_mode2_note("amdgpu_wddm_d3d12 async-pso on\n");
+        }
+        // Wave 9B: PrivateCommittedSlabPool suballocates eligible private GPU-only committed textures and RTAS
+        // buffers <= 2 MiB inside 16 MiB 2 MiB-aligned slabs on 64-bit processes (32-bit stays dedicated to preserve
+        // BD-210 VA headroom). private-slab-off (ddi-trace.h) disables it for bisect/rollback.
+        if constexpr (sizeof(void*)==8){
+            if(!ddi_experiment_off("private-slab")){
+                engine_ddi::SlabPoolPolicy policy{};
+                policy.size=sizeof(policy);policy.enabled=1;
+                policy.slab_bytes=uint64_t{16}<<20;policy.max_item_bytes=uint64_t{2}<<20;
+                policy.max_cached_empty=0;
+                policy.evict_cookie=&device_;
+                policy.evict_slab=evict_slab_allocation;
+                result=engine_ddi::set_slab_pool_policy(context_,&policy);stage("SlabPool",result);
+                if(result!=S_OK)return result;
+                ddi_mode2_note("amdgpu_wddm_d3d12 private-slab on\n");
+            }
         }
         auto ops=QueueEngineOps::native();ops.close=checked_close;ops.check_health=health;ops.health_cookie=this;
         queues_.reset(new(std::nothrow) QueueEngineRegistry(device_,context_,ops));

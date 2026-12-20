@@ -3,6 +3,7 @@
 // worker, waits and drains, descriptor snapshots, set_replay_policy and teardown.
 #include "replay.h"
 #include "pso-async.h"
+#include "slab-pool.h"
 #include <cstdarg>
 #include <cstdio>
 #include <intrin.h>
@@ -43,10 +44,15 @@ constexpr uint32_t kSummarySeconds = 10;        // after the summary at ecl drai
 // loop without calling ExecuteCommandLists or Present; reaching it falls back to Drain::Destroy after reaping.
 constexpr uint32_t kMaxDeferredReplayReleases = 512;
 
-void run_deferred_items(IUnknown* obj0, IUnknown* obj1, Backing* b0, Backing* b1, PsoJob* pso_job) noexcept {
+void run_deferred_items(IUnknown* obj0, IUnknown* obj1, Backing* b0, Backing* b1, PsoJob* pso_job,
+                        SlabSuballoc* slab_suballoc) noexcept {
     if (pso_job) pso_destroy(pso_job);
-    if (obj0) obj0->Release();
-    if (obj1) obj1->Release();
+    if (slab_suballoc) {
+        slab_suballoc_begin_gpu_retire(slab_suballoc, obj0, obj1);
+    } else {
+        if (obj0) obj0->Release();
+        if (obj1) obj1->Release();
+    }
     if (b0) backing_release(b0);
     if (b1) backing_release(b1);
 }
@@ -54,7 +60,8 @@ void run_deferred_items(IUnknown* obj0, IUnknown* obj1, Backing* b0, Backing* b1
 void run_deferred_list(ReplayDeferredRelease* list) noexcept {
     while (ReplayDeferredRelease* n = list) {
         list = n->next;
-        run_deferred_items(n->objects[0], n->objects[1], n->backings[0], n->backings[1], n->pso_job);
+        run_deferred_items(n->objects[0], n->objects[1], n->backings[0], n->backings[1], n->pso_job,
+                           n->slab_suballoc);
         delete n;
     }
 }
@@ -816,11 +823,12 @@ void replay_reap_deferred(Replay* rp, uint32_t budget) noexcept {
 }
 
 void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1,
-                          Backing* b0, Backing* b1, PsoJob* pso_job) noexcept {
-    if (!obj0 && !obj1 && !b0 && !b1 && !pso_job) return;
+                          Backing* b0, Backing* b1, PsoJob* pso_job,
+                          SlabSuballoc* slab_suballoc) noexcept {
+    if (!obj0 && !obj1 && !b0 && !b1 && !pso_job && !slab_suballoc) return;
     Replay* rp = context ? context->replay : nullptr;
     if (!rp) {
-        run_deferred_items(obj0, obj1, b0, b1, pso_job);
+        run_deferred_items(obj0, obj1, b0, b1, pso_job, slab_suballoc);
         return;
     }
     replay_reap_deferred(rp, 8u);
@@ -836,7 +844,7 @@ void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1
         }
     }
     if (!mask) {
-        run_deferred_items(obj0, obj1, b0, b1, pso_job);
+        run_deferred_items(obj0, obj1, b0, b1, pso_job, slab_suballoc);
         return;
     }
     if (rp->deferred_count.load(std::memory_order_acquire) >= kMaxDeferredReplayReleases) {
@@ -846,14 +854,14 @@ void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1
     if (rp->deferred_count.load(std::memory_order_acquire) >= kMaxDeferredReplayReleases) {
         rp->deferred_fallbacks.fetch_add(1, std::memory_order_relaxed);
         replay_drain_all(rp, Drain::Destroy);
-        run_deferred_items(obj0, obj1, b0, b1, pso_job);
+        run_deferred_items(obj0, obj1, b0, b1, pso_job, slab_suballoc);
         return;
     }
     auto* node = make_new<ReplayDeferredRelease>();
     if (!node) {
         rp->deferred_fallbacks.fetch_add(1, std::memory_order_relaxed);
         replay_drain_all(rp, Drain::Destroy);
-        run_deferred_items(obj0, obj1, b0, b1, pso_job);
+        run_deferred_items(obj0, obj1, b0, b1, pso_job, slab_suballoc);
         return;
     }
     node->objects[0] = obj0;
@@ -861,6 +869,7 @@ void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1
     node->backings[0] = b0;
     node->backings[1] = b1;
     node->pso_job = pso_job;
+    node->slab_suballoc = slab_suballoc;
     node->mask = mask;
     std::memcpy(node->marks, marks, sizeof(marks));
     AcquireSRWLockExclusive(&rp->deferred_lock);

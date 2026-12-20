@@ -121,6 +121,11 @@ struct ReleasePayload {
     // Borrowed memory (Backing::adopted, BD-075): an allocation that the runtime opened. Its release is in_ddi too,
     // and each one writes a log line (borrowed_release_line, context.cpp).
     bool borrowed = false;
+    // Slab suballocations require the same two-phase GPU retirement as Backing memory before their range is reused.
+    bool two_phase_retire = false;
+    // Optional post-retirement callback run after objects->Release() and free_memory (outside all context locks).
+    void (*on_retired)(void* ctx) noexcept = nullptr;
+    void* on_retired_ctx = nullptr;
 };
 
 // One pending release. It is allocated together with the heap it belongs to, while creation can still fail, so
@@ -236,6 +241,8 @@ struct ResourceRecord;
 struct Replay;                                  // replay.h: deferred command-list replay
 struct PsoAsync;                                // pso-async.h: the pipeline compile pool's per-device state
 struct PsoJob;
+struct SlabPool;                                // slab-pool.h: private committed slab suballocator
+struct SlabSuballoc;
 inline constexpr uint32_t kMaxReplayRings = 16;
 
 // The retire policy's decision at a submission's retirement point (set_retire_policy): true leaves the pending
@@ -423,9 +430,10 @@ public:
     SRWLOCK init_lock = SRWLOCK_INIT;
     ResourceRecord* init_head = nullptr;        // waiting for their discard; intrusive through ResourceRecord
     struct InitList {
-        ID3D12CommandAllocator* allocator;      // DIRECT
+        ID3D12CommandAllocator* allocator;
         ID3D12GraphicsCommandList* list;
         uint64_t value;                         // the init_fence value after its last batch: idle once reached
+        D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT; // DIRECT (default), or COMPUTE/COPY when no DIRECT queue exists
     };
     std::vector<InitList> init_lists;           // grows only while every list still has a batch in flight
     ID3D12Fence* init_fence = nullptr;          // signalled after each batch, on the queue that ran it
@@ -477,6 +485,8 @@ public:
     // Asynchronous pipeline compilation (set_pso_policy, pso-async.h), null when off: written by the policy call,
     // before the context is used on another thread, and at teardown; read by the pipeline slots and by the pool.
     PsoAsync* pso = nullptr;
+    // Private committed slab suballocator (set_slab_pool_policy, slab-pool.h), null when off.
+    SlabPool* slab_pool = nullptr;
     // The library stores that wait for their compile (BD-158, pipelines.cpp): every library's list of pipelines and
     // every pipeline's library pointer are under this one lock of the device, not under a lock of the library. A
     // pipeline's destroy reaches its library through that pointer, and a library's destroy clears the pointers of
@@ -567,12 +577,16 @@ struct Backing {
                                                 //   here. The release frees the import and the address mapping and
                                                 //   makes no deallocation callback (heap-import.h).
     bool placeable = false;                     // BD-454/BD-453/BD-503/BD-576: adopted heap admitting placed resources and sparse tile backing.
+    bool slab = false;                          // PrivateCommittedSlabPool backing: never admits external Placed/Tile calls
     ImportedMemory memory;
     uint64_t id;
     PendingRelease* release_node;               // allocated with the backing, handed to the release sequence
     IUnknown* retained;                         // a destroyed committed resource still named by an initialization
                                                 // batch: released with the heap, before it, after retirement
 };
+Backing* new_backing(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_0001& desc, ID3D12Heap* heap) noexcept;
+HRESULT engine_heap_from_memory(DeviceContext* c, const D3D12_HEAP_DESC& desc, const ImportedMemory& m,
+                                ID3D12Heap** heap) noexcept;
 void backing_acquire(Backing* backing) noexcept;
 // Drops one reference and returns the post-subtraction reference count (0 when release() was triggered).
 uint32_t backing_release(Backing* backing) noexcept;
@@ -590,6 +604,7 @@ HRESULT adopt_memory(DeviceContext* context, const AdoptRequest& request, Import
 struct HeapRecord {
     RecordHeader h;                             // engine: the ID3D12Heap, own reference
     Backing* backing;
+    SlabSuballoc* slab_alloc = nullptr;         // non-null for PrivateCommittedSlabPool suballocated implicit heaps
 };
 
 // BD-133: a destination of a Present copy, owned by the source resource it belongs to. The surface is a linear
@@ -666,6 +681,11 @@ struct ResourceRecord {
     // BD-455: GPU VA reservations captured synchronously during CreateReservedResource for D91 GetDebugAllocationInfo.
     uint32_t reserved_alloc_count = 0;
     InternalCapturedAllocation reserved_allocs[kMaxCapturedAllocations]{};
+    // Wave 9B: non-null when this committed resource is suballocated from DeviceContext::slab_pool.
+    SlabSuballoc* slab_alloc = nullptr;
+    ID3D12Resource* slab_clear_buf = nullptr;   // slab's placed 16 MiB BUFFER for GPU zero-clear on dirty block reuse
+    bool slab_needs_zero = false;               // dirty recycled block: queue CopyBufferRegion(0) before first GPU use
+    bool init_needs_discard = false;            // committed RT/DS: queue DiscardResource (+ layout transition)
 };
 
 // The record's copy of a create's castable formats: S_OK with *out null for none, E_INVALIDARG for a count without a
@@ -728,7 +748,8 @@ inline constexpr uint32_t kInitRecorded = 2;    // named by a batch that may sti
 // of execute_command_lists: it submits the pending discards and writes the init_fence value the executing queue
 // must wait for (0: none). A failed batch returns its first HRESULT on every later execute, before application work.
 void queue_initialization(DeviceContext* context, ResourceRecord* resource,
-                          D3D12DDI_BARRIER_LAYOUT initial_layout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED) noexcept;
+                          D3D12DDI_BARRIER_LAYOUT initial_layout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED,
+                          bool needs_discard = true, bool needs_zero = false) noexcept;
 bool cancel_initialization(DeviceContext* context, ResourceRecord* resource) noexcept;
 HRESULT flush_initializations(DeviceContext* context, EngineQueue* queue, uint64_t* value,
                               bool allow_borrow_direct = true, bool* needs_exclusive = nullptr) noexcept;

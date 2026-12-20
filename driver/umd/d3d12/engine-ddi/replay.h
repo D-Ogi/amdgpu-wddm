@@ -209,6 +209,7 @@ struct ReplayDeferredRelease {
     IUnknown* objects[2]{};
     Backing* backings[2]{};
     PsoJob* pso_job = nullptr;
+    SlabSuballoc* slab_suballoc = nullptr;
     uint32_t mask = 0;                          // bit i: ring i must reach marks[i]
     uint64_t marks[kMaxReplayRings]{};
 };
@@ -271,7 +272,8 @@ void replay_drain_all(Replay* replay, Drain kind) noexcept;
 // published watermark instead of stalling on Drain::Destroy, releasing synchronously when all rings are caught up
 // or falling back to Drain::Destroy on OOM or backlog cap.
 void replay_defer_release(DeviceContext* context, IUnknown* obj0, IUnknown* obj1,
-                          Backing* b0, Backing* b1, PsoJob* pso_job = nullptr) noexcept;
+                          Backing* b0, Backing* b1, PsoJob* pso_job = nullptr,
+                          SlabSuballoc* slab_suballoc = nullptr) noexcept;
 // Reaps up to budget deferred releases whose ring watermarks have all been passed (0 = unbounded; always on a DDI
 // thread, never on a worker).
 void replay_reap_deferred(Replay* replay, uint32_t budget = 0) noexcept;

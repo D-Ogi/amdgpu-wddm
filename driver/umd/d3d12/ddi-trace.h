@@ -128,6 +128,8 @@ inline void ddi_chain_failure(const char* site,HRESULT code,unsigned operation=0
 //   private-tiled-off: a committed texture inside the shareable envelope (engine-ddi shared_surface_shape: 2D,
 //     one mip, a COMPOSED format, a GPU-only heap) is forced to the linear LB7A surface before allocation
 //     (BD-217), disabling the 64-bit EnvelopeCreate::Probe default.
+//   private-slab-off: disables PrivateCommittedSlabPool in engine-ddi (Wave 9B), forcing every eligible private
+//     GPU-only committed resource <= 2 MiB back to a dedicated kernel allocation.
 //
 // Three names are still opt-in:
 //   present-cached: the swap-chain surface is placed in the Cached aperture (heap-import.cpp). dxgkrnl
@@ -189,6 +191,7 @@ inline constexpr SwitchRow kD3D12Switches[]={
     {"present-noprimary",SwitchClass::Feature},
     {"private-tiled",SwitchClass::Feature},
     {"private-tiled-off",SwitchClass::Feature},
+    {"private-slab-off",SwitchClass::Feature},
     {"replay-log",SwitchClass::Feature},
     {"release-two-phase-off",SwitchClass::Lab},
     {"import-progress-gate-off",SwitchClass::Lab},

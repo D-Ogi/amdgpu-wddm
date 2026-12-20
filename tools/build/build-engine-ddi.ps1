@@ -98,7 +98,7 @@ Write-Host "engine ABI $($pin.abi_version) $($pin.header_revision): $engineHeade
 # Object files are named after the source's leaf, so no two sources here may share one.
 $libSources = @('context.cpp', 'caps.cpp', 'queue.cpp', 'commands.cpp', 'markers.cpp', 'resources.cpp', 'descriptors.cpp',
                 'root-signature.cpp', 'pipelines.cpp', 'graphics.cpp', 'queries.cpp', 'tiles.cpp', 'state-objects.cpp', 'state-object-shell.cpp', 'generic-programs.cpp',
-                'work-graphs.cpp', 'replay.cpp', 'pso-async.cpp', 'entry.cpp', 'shader-container\shader-container.cpp', 'shader-container\dxil-metadata.cpp',
+                'work-graphs.cpp', 'replay.cpp', 'pso-async.cpp', 'slab-pool.cpp', 'entry.cpp', 'shader-container\shader-container.cpp', 'shader-container\dxil-metadata.cpp',
                 'shared-resource.cpp') | ForEach-Object { Join-Path $src $_ }
 $harnessSources = @(Get-ChildItem -LiteralPath (Join-Path $src 'tests') -Filter '*.cpp' |
     Where-Object { $_.Name -like 'harness*.cpp' -or $_.Name -like 'test-*.cpp' } | ForEach-Object FullName)
@@ -253,6 +253,8 @@ try {
         Invoke-Step 'generic debug break test' { & .\generic-debug-break-test.exe }
         Invoke-Step 'release gate test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:release-gate-test.exe (Join-Path $src 'tests\release-gate-test.cpp') engine-ddi.lib }
         Invoke-Step 'release gate test' { & .\release-gate-test.exe }
+        Invoke-Step 'slab pool test build' { & cl.exe @flags /analyze /analyze:external- /Fo:native\ /Fd:native\ /Fe:slab-pool-test.exe (Join-Path $src 'tests\slab-pool-test.cpp') engine-ddi.lib }
+        Invoke-Step 'slab pool test' { & .\slab-pool-test.exe }
         Invoke-Step 'borrowed release line test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:borrowed-release-test.exe (Join-Path $src 'tests\borrowed-release-test.cpp') engine-ddi.lib }
         Invoke-Step 'borrowed release line test' { & .\borrowed-release-test.exe }
         Invoke-Step 'diagnostic refusal line test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:diag-refusal-test.exe (Join-Path $src 'tests\diag-refusal-test.cpp') engine-ddi.lib }
