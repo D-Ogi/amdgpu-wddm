@@ -226,6 +226,86 @@ class FactsGate(unittest.TestCase):
         self.write(dup_meas)
         self.assertFails("duplicate measurement id 'bench-1'")
 
+    def test_adversarial_parser_hardening(self):
+        base_meas = GOOD + '''\
+  - id: M4
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "Adversarial baseline"
+    measurements:
+      - {"subject": "S", "metric": "fps", "value": {"den": 3, "num": 1}, "unit": "FPS", "uncertainty": {"den": 10, "num": 1}, "baseline": {"value": {"den": 2, "num": 1}, "subject": "B"}}
+'''
+        # Canonical {num, den} and baseline key ordering roundtrip.
+        self.write(base_meas)
+        self.assertEqual(self.run_gen('--write'), 0, self.output.getvalue())
+        self.assertEqual(self.run_gen('--check'), 0, self.output.getvalue())
+        dumped = (self.data / 'hw.yaml').read_text(encoding='utf-8')
+        self.assertIn('"value": {"num": 1, "den": 3}', dumped)
+        self.assertIn('"uncertainty": {"num": 1, "den": 10}', dumped)
+        self.assertIn('"baseline": {"subject": "B", "value": {"num": 1, "den": 2}}', dumped)
+
+        # Booleans, NaN, Infinity, duplicate JSON keys (top-level and nested).
+        self.write(base_meas.replace('{"den": 3, "num": 1}', 'true'))
+        self.assertFails('forbids float or bool')
+        self.write(base_meas.replace('{"den": 3, "num": 1}', 'NaN'))
+        self.assertFails('non-standard JSON constant')
+        self.write(base_meas.replace('{"den": 3, "num": 1}', 'Infinity'))
+        self.assertFails('non-standard JSON constant')
+        self.write(base_meas.replace('"unit": "FPS"', '"unit": "FPS", "unit": "ms"'))
+        self.assertFails("duplicate JSON key 'unit'")
+        self.write(base_meas.replace('{"den": 3, "num": 1}', '{"den": 3, "num": 1, "num": 2}'))
+        self.assertFails("duplicate JSON key 'num'")
+
+        # Stray item after empty measurements: [] fails closed.
+        self.write(GOOD + '''\
+  - id: M4
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "Empty list"
+    measurements: []
+      - {"subject": "S", "metric": "fps", "value": "1", "unit": "FPS"}
+''')
+        self.assertFails('outside an edges or measurements list')
+
+        # Oversized unreduced {num, den}, >4300-digit JSON integer, and oversized condition int.
+        big = str(10 ** 2000)
+        self.write(base_meas.replace('{"den": 3, "num": 1}', '{"num": ' + big + ', "den": ' + big + '}'))
+        self.assertFails('exceeds 4096-bit rational bound')
+        huge = '9' * 5000
+        self.write(base_meas.replace('{"den": 3, "num": 1}', huge))
+        self.assertFails('FAIL data')
+        self.write(base_meas.replace('"unit": "FPS"', '"unit": "FPS", "conditions": {"n": ' + big + '}'))
+        self.assertFails('exceeds 4096-bit bound')
+
+        # Lone UTF-16 surrogates, control chars, Unicode line separators, and Bidi controls.
+        for bad_str, needle in (
+            (r'a\uD800b', 'UTF-16 surrogate'),
+            (r'a\u001bb', 'control/separator'),
+            (r'a\rb', 'control/separator'),
+            (r'a\u2028b', 'control/separator'),
+            (r'a\u202eb', 'bidi/format'),
+        ):
+            self.write(base_meas.replace('"subject": "S"', f'"subject": "{bad_str}"'))
+            self.assertFails(needle)
+            self.write(GOOD.replace('"Corrects M2"', f'"{bad_str}"'))
+            self.assertFails(needle)
+
+        # Unicode digits and leading/trailing whitespace in rationals and strings.
+        self.write(base_meas.replace('{"den": 3, "num": 1}', '"\\u0667\\u0664.\\u0665\\u0662"'))
+        self.assertFails('not a valid exact decimal')
+        self.write(base_meas.replace('{"den": 3, "num": 1}', '" 74.52"'))
+        self.assertFails('leading or trailing whitespace')
+        self.write(base_meas.replace('"subject": "S"', '"subject": " S "'))
+        self.assertFails('non-empty trimmed')
+
+        # Malformed calendar dates and trailing newline in date/id.
+        self.write(GOOD.replace('"2026-09-21"', '"2026-02-31"'))
+        self.assertFails('not a valid calendar date')
+        self.write(GOOD.replace('"2026-09-21"', '"2026-99-99"'))
+        self.assertFails('not a valid calendar date')
+        self.write(GOOD.replace('"2026-09-21"', '"\\u0662\\u0660\\u0662\\u0666-\\u0661\\u0660-\\u0663\\u0661"'))
+        self.assertFails('date must be YYYY-MM-DD')
+
 
 if __name__ == '__main__':
     unittest.main()
