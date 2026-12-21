@@ -6,6 +6,7 @@
 #pragma once
 #include "../shim/bc250_ddc.h"
 #include "../shim/bc250_dp_train.h"
+#include "../shim/bc250_dp_dsc.h"
 #include "edid.h"
 #include "dcn_scale.h"
 
@@ -40,6 +41,11 @@ typedef struct _BC250_MODESET {
     BOOLEAN DownstreamRead;
     UCHAR ExtDpcd[16];                      // DP 1.3+ extended receiver capability field (DPCD 0x2200-0x220F)
     BC250_DP_EXT_CAPS ExtCaps;              // decoded DP 1.3/1.4 extended receiver & PCON capabilities
+    UCHAR DscDpcd[16];                      // DP 1.4a DSC capability field (DPCD 0x060-0x06F)
+    UCHAR DscBranchDpcd[3];                 // DP 1.4a DSC branch capability field (DPCD 0x0A0-0x0A2)
+    BOOLEAN DscDpcdRead;
+    BOOLEAN DscBranchRead;
+    BC250_DP_DSC_CAPS DscCaps;              // decoded DP 1.4a DSC capabilities
     BC250_EDID_INFO Info;
     BC250_MODE_LIST Modes;
     // The committed source size. Post's until a commit changes it. Written only while wddm.c's primary transaction

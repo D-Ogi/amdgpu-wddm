@@ -168,7 +168,12 @@ typedef struct _BC250_EDID_INFO {
     int HfVrrModeBound;                 // 1 when HF-SCDS carries VRRmin > 0 and VRRmax == 0 (active-mode ceiling)
     int HfDsc1p2;                       // HF-SCDS byte 11 bit 7
     int HfDscNative420;                 // HF-SCDS byte 11 bit 6
+    int HfDscAllBpp;                    // HF-SCDS byte 11 bit 4 (DSC_All_bpp)
     unsigned char HfDscMaxBpc;          // 0 if no DSC 1.2, else 8/10/12/16
+    unsigned char HfDscMaxFrlRate;      // HF-SCDS byte 12 bits 7:4 (0..6)
+    unsigned long HfDscMaxFrlGbps;      // decoded 0, 9, 18, 24, 32, 40 or 48 Gbps
+    unsigned char HfDscMaxSlices;       // HF-SCDS byte 12 bits 3:0 (HDMI 2.1a Table 10-7 code 1..7, 0 = none)
+    unsigned long HfDscTotalChunkBytes; // HF-SCDS byte 13 bits 5:0: (val + 1) * 1024 bytes (0 if absent)
     int HasFreeSync;                    // AMD FreeSync VSDB v1/v2 (OUI 00-00-1A)
     unsigned char FreeSyncVersion;
     unsigned long FreeSyncMinHz;

@@ -15,6 +15,7 @@
 #include "hdr10_policy.h"
 #include "vrr_policy.h"
 #include "pcon_policy.h"
+#include "dsc_policy.h"
 #include "../shim/bc250_link_atom.h"
 #include "../shim/bc250_link_regs.h"
 #include "../shim/bc250_hdmi_link.h"
@@ -56,7 +57,8 @@ enum link_plan_check {
     LINK_PLAN_DTO,              // BD-139: above the DP DTO reference, after a measured refresh there disagreed
     LINK_PLAN_DTO_WINDOW,       // GitHub #45 review: above the DP DTO reference at a refresh no measurement checks
     LINK_PLAN_WIRE_HDR10,       // Wave D1c: 10 bpc / HDR10 wire requested without IP/sink/link support
-    LINK_PLAN_PCON_FRL          // Wave D3: DP->HDMI 2.1 PCON cannot carry mode within TMDS/FRL/4:2:0 limits
+    LINK_PLAN_PCON_FRL,         // Wave D3: DP->HDMI 2.1 PCON cannot carry mode within TMDS/FRL/4:2:0 limits
+    LINK_PLAN_DSC               // Wave D4: DSC 1.2a required but refused (e.g. DscCount == 0 or sink cap)
 };
 // Which call of the plan refused. The log line spells it out, so the three sites are told apart in the ring.
 #define LINK_SITE_TARGET    0u      // a target of the monitor's own list
@@ -83,6 +85,7 @@ typedef struct LINK_MODE {
     BOOLEAN Valid, Inherited, Hdr10, VrrEligible;
     BC250_VRR_RANGE VrrRange;
     BC250_PCON_PLAN PconPlan;
+    BC250_DSC_PLAN DscPlan;
 } LINK_MODE;
 
 // BD-407: what one discovery planned in the 64-bit class, for its one log line.
@@ -105,6 +108,8 @@ typedef struct CONNECTOR_LINK {
     ULONG PconFrlLimitGbps, ActivePconFrlGbps, PconGeneration;
     BOOLEAN PconFrlBlocked, UsedPconFrl, UsedPconColorConv;
     BC250_DP_PCON_RESULT PconResult;
+    ULONG DscGeneration;
+    BOOLEAN UsedDsc;
     NTSTATUS IoStatus;
     BC250_SCALER_RESULT ScalerResult;
     BC250_CONNECTOR_TARGET_DIAG Target;
@@ -797,7 +802,7 @@ static void LogPlanRefusal(ULONG Site,const BC250_TARGET_TIMING* t,NTSTATUS Stat
 {
     static const char* const planChecks[]={"none","timing","clock-floor","clock-sink","clock-ceiling","extent",
         "pitch","clocks","xstate","dml-call","dml-invalid","optc","scaler","link-rate","dto-ref","dto-window",
-        "wire-hdr10","pcon-frl"};
+        "wire-hdr10","pcon-frl","dsc"};
     const char* check=r->Check==LINK_PLAN_OPTC?Bc250OptcReasonName((int)r->Optc):
         (r->Check<RTL_NUMBER_OF(planChecks)?planChecks[r->Check]:"invalid");
     switch(Site) {
@@ -1189,6 +1194,51 @@ static void ConnectorLinkDisarmPconLocked(CONNECTOR_LINK* c)
     }
     c->UsedPconFrl=FALSE;c->UsedPconColorConv=FALSE;c->ActivePconFrlGbps=0;c->PconGeneration=0;
 }
+static int DscRead(void* Context,uint32_t Address,uint8_t* Data,uint32_t Length)
+{
+    CONNECTOR_LINK* c=Context;NTSTATUS status;
+    LinkStep(c,BC250_LINK_DSC,FALSE);
+    status=Bc250AuxDpcdRead(&c->Aux,Address,Data,Length);
+    if(!NT_SUCCESS(status))SaveFailure(c,status);
+    return NT_SUCCESS(status)?0:-1;
+}
+static int DscWrite(void* Context,uint32_t Address,const uint8_t* Data,uint32_t Length)
+{
+    CONNECTOR_LINK* c=Context;ULONG got=0;NTSTATUS status;
+    LinkStep(c,BC250_LINK_DSC,FALSE);
+    status=Bc250AuxTransfer(&c->Aux,BC250_AUX_DP_WRITE,Address,(UCHAR*)Data,Length,&got);
+    if(!NT_SUCCESS(status))SaveFailure(c,status);
+    return NT_SUCCESS(status)?0:-1;
+}
+static void DscIoInit(CONNECTOR_LINK* c,BC250_DP_DSC_IO* Io)
+{
+    Io->Context=c;Io->Current=PconCurrent;Io->Read=DscRead;Io->Write=DscWrite;
+}
+static void ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
+{
+    if(!c || !c->UsedDsc) return;
+    // Guard on c->DscGeneration (the generation that armed DSC), never c->Generation, and
+    // preserve c->Failure / c->Step so best-effort disarm cannot mask a real Apply failure.
+    if(c->DscGeneration!=0u && LinkOwned(c) &&
+       ConnectorGenerationCurrent(c->Device,c->DscGeneration)) {
+        BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
+        ULONG savedStep=c->Step;
+        BOOLEAN wasOpen=c->Aux.Open?TRUE:FALSE;
+        NTSTATUS auxSt=STATUS_SUCCESS;
+        if(!wasOpen) {
+            auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+        }
+        if(NT_SUCCESS(auxSt)) {
+            BC250_DP_DSC_IO dscIo;
+            DscIoInit(c,&dscIo);
+            (void)Bc250DpDscSetRxEnable(&dscIo,BC250_DP_DSC_RX_DISABLE);
+        }
+        if(!wasOpen && c->Aux.Open) (void)CloseAux(c);
+        c->Failure=savedFailure;
+        c->Step=savedStep;
+    }
+    c->UsedDsc=FALSE;c->DscGeneration=0;
+}
 static int TrainEnable(void* Context,unsigned Rate,unsigned Lanes,int Enhanced)
 {
     CONNECTOR_LINK* c=Context;NTSTATUS status;
@@ -1302,6 +1352,10 @@ static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
     }
     if(c->UsedVrr) {
         ConnectorLinkDisarmVrrLocked(c,c->Device,TRUE);
+    }
+    // Disarm DPCD DSC (0x160 = 0) before tearing down PCON FRL (0x305A).
+    if(c->UsedDsc) {
+        ConnectorLinkDisarmDscLocked(c);
     }
     if(c->UsedPconFrl || c->UsedPconColorConv) {
         ConnectorLinkDisarmPconLocked(c);
@@ -1479,6 +1533,10 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     const ULONG wireBpc=m->WireBpc==10u?10u:8u;
     const BOOLEAN useHdrPath=(wireBpc==10u || m->Hdr10 || c->UsedHdr10)?TRUE:FALSE;
     if(c->Aux.Open)return STATUS_INVALID_DEVICE_STATE;
+    if(m->DscPlan.Mode!=BC250_DSC_PLAN_NONE) {
+        LinkStep(c,BC250_LINK_DSC,FALSE);SaveFailure(c,STATUS_NOT_SUPPORTED);
+        return STATUS_NOT_SUPPORTED;
+    }
     if(useHdrPath)c->UsedHdr10=TRUE;
     c->Phase=2;
     DcnCursorPipeGone(d);       // the pointer comes back at the end, on the new pipe
@@ -2147,9 +2205,10 @@ NTSTATUS ConnectorLinkSuspend(BC250_DEVICE* Device)
     // A detached link is off and its plane blank: nothing to take or restore (BD-195, I6).
     if(!c->Active) {c->Suspended=TRUE;return STATUS_SUCCESS;}
     if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_SUSPEND,&generation))return STATUS_DEVICE_BUSY;
-    if(c->UsedVrr || c->UsedPconFrl || c->UsedPconColorConv) {
+    if(c->UsedVrr || c->UsedPconFrl || c->UsedPconColorConv || c->UsedDsc) {
         Begin(c,c->Generation,TRUE);
         if(c->UsedVrr) ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
+        if(c->UsedDsc) ConnectorLinkDisarmDscLocked(c);
         if(c->UsedPconFrl || c->UsedPconColorConv) ConnectorLinkDisarmPconLocked(c);
         End(c);
     }
@@ -2248,7 +2307,7 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE* Device,BC250_LINK_HANDOFF* Handoff)
     ConnectorOperationAcquire(Device);c=Device->ConnectorLink;
     if(!c || c->Suspended) {Handoff->Action=BC250_LINK_HANDOFF_SUSPENDED;Handoff->Status=STATUS_DEVICE_NOT_READY;}
     else if(c->Active) {
-        if(c->Current.Valid && (c->Current.WireBpc==10u || c->Current.Hdr10 || c->UsedPconColorConv)) {
+        if(c->Current.Valid && (c->Current.WireBpc==10u || c->Current.Hdr10 || c->UsedPconColorConv || c->UsedDsc)) {
             const BC250_DCN_CAPS* dc=Bc250DcnCapsForPciId(Device->PciId);
             if(Bc250DcnCapsPcon(dc) && Bc250PconCapable(&snap->Sink)) {
                 BC250_PCON_PLAN hp;
@@ -2273,6 +2332,34 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE* Device,BC250_LINK_HANDOFF* Handoff)
                     }
                 }
                 if(foundRgb) {
+                    downgrade=TRUE;
+                } else {
+                    Handoff->Action=BC250_LINK_HANDOFF_NO_TARGET;
+                    Handoff->Status=STATUS_NOT_SUPPORTED;
+                }
+            } else if(c->UsedDsc && snap->Sink.Kind==BC250_SINK_DP) {
+                const unsigned char* effCaps=Bc250DpExtCapsValid(snap->Sink.Dpcd,snap->Sink.ExtDpcd)
+                    ?snap->Sink.ExtDpcd:snap->Sink.Dpcd;
+                ULONG max8Khz=Bc250DpMaxPixelClockBpc(effCaps,8u);
+                ULONG ti;
+                BOOLEAN foundUncomp=FALSE;
+                if(snap->Sink.MaxPixelClockKhz && snap->Sink.MaxPixelClockKhz<max8Khz)
+                    max8Khz=snap->Sink.MaxPixelClockKhz;
+                if(max8Khz && c->Current.Timing.PixelClockKhz<=max8Khz) {
+                    timing=c->Current.Timing;
+                    foundUncomp=TRUE;
+                } else if(max8Khz) {
+                    for(ti=0;ti<snap->Sink.TargetCount;++ti) {
+                        const BC250_TARGET_TIMING* cand=&snap->Sink.Targets[ti];
+                        if(cand->HActive<800 || cand->VActive<600) continue;
+                        if(cand->PixelClockKhz<=max8Khz) {
+                            timing=*cand;
+                            foundUncomp=TRUE;
+                            break;
+                        }
+                    }
+                }
+                if(foundUncomp) {
                     downgrade=TRUE;
                 } else {
                     Handoff->Action=BC250_LINK_HANDOFF_NO_TARGET;

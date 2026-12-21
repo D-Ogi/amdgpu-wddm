@@ -22,6 +22,11 @@ int main(void)
     CHECK(c->Version == BC250_DCN_2_01);
     CHECK(c->Pipes == 4u && c->TimingGenerators == 2u);
     CHECK(c->DscCount == 0u && c->HpoFrlCount == 0u && c->HpoDpLinkCount == 0u);
+    CHECK(c->DscMaxSliceWidth == 0u && c->DscLineBufBitDepth == 0u &&
+          c->DscMaxThroughputMps == 0u && c->DscSlicesPerEngineMask == 0u);
+#if BC250_DCN_DSC_ANY_PROVEN != 0 || BC250_DCN_DSC_ANY_WITNESS != 0
+#error "Wave D4a expects zero PROVEN/WITNESS DSC rows until a DscCount > 0 ASIC is added"
+#endif
     CHECK(c->ColorArch == BC250_DCN_COLOR_DCN2 && c->DrrArch == BC250_DCN_DRR_OPTC2);
     CHECK(c->MaxWireBpc == 10u && c->SupportsYCbCr420 == 1u && c->SupportsDpFec == 1u && c->SupportsPconFrl == 1u);
 

@@ -35,6 +35,7 @@ git -C <linux checkout> show v7.3:drivers/gpu/drm/amd/amdgpu/<file> > driver/amd
 | `reference/navi10_ih.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2018 Advanced Micro Devices, Inc. |
 | `reference/amdgpu_ih.c` | `drivers/gpu/drm/amd/amdgpu/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2014 Advanced Micro Devices, Inc. |
 | `reference/dce_scl_filters.c` | `drivers/gpu/drm/amd/display/dc/dce/` | v6.18 | `7d0a66e4bb90` | MIT text, Copyright 2012-16 Advanced Micro Devices, Inc. |
+| `reference/dsc/qp_tables.h` | `drivers/gpu/drm/amd/display/dc/dml/dsc/` | v7.3 | `c03c1a14507d` | MIT text, Copyright 2017 Advanced Micro Devices, Inc. |
 
 Every one of the files carries the full MIT permission notice. Only `cyan_skillfish_reg_init.c` also
 carries the SPDX tag. Checked file by file, not assumed from the directory.

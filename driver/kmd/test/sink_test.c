@@ -14,8 +14,8 @@ typedef struct MODEL {
     unsigned rev,present,portFail,portReads; // DPCD_REV (0 for 1.2), DPCD 0x005, a failed read of 0x080, reads of it
     unsigned char port[16]; // DPCD 0x080-0x08F
     unsigned extPresent,extFail,featCont1Fail,baseIgnoreMsa;
-    unsigned extReads,feat0Reads,featCont1Reads,dscReads,fecReads,pconStatusReads;
-    unsigned char extDpcd[16],feat0,featCont1,dscByte,fecByte,postFrl,txStatus;
+    unsigned extReads,feat0Reads,featCont1Reads,dscReads,dscBranchReads,fecReads,pconStatusReads;
+    unsigned char extDpcd[16],feat0,featCont1,dscByte,dscDpcd[16],dscBranch[3],fecByte,postFrl,txStatus;
     unsigned ddcOpen,auxClose,ddcClose,cleanupReads,backendReads;
 } MODEL;
 static MODEL m;
@@ -90,9 +90,16 @@ long Bc250AuxDpcdRead(BC250_AUX_SESSION* s,unsigned long addr,unsigned char* p,u
         *p=m.featCont1;return 0;
     }
     if(addr==BC250_DP_DSC_SUPPORT_DPCD) {
-        CHECK(n==1);++m.dscReads;
+        CHECK(n==16);++m.dscReads;
         if(m.extFail)return BC250_DISP_STATUS_DEVICE;
-        *p=m.dscByte;return 0;
+        memcpy(p,m.dscDpcd,n);
+        if(m.dscByte && !p[0]) p[0]=m.dscByte;
+        return 0;
+    }
+    if(addr==BC250_DP_DSC_BRANCH_DPCD) {
+        CHECK(n==3);++m.dscBranchReads;
+        if(m.extFail)return BC250_DISP_STATUS_DEVICE;
+        memcpy(p,m.dscBranch,n);return 0;
     }
     if(addr==BC250_DP_FEC_CAP_DPCD) {
         CHECK(n==1);++m.fecReads;
@@ -247,13 +254,35 @@ int main(void)
     m.extDpcd[0]=0x14;m.extDpcd[1]=0x1e;m.extDpcd[2]=0xc4;m.extDpcd[5]=0x15;m.extDpcd[7]=0x41; // IGNORE_MSA
     m.feat0=0x08;m.featCont1=0x01; // VSC SDP colorimetry + Adaptive-Sync SDP
     m.dscByte=0x03;m.fecByte=0x01;
+    // Wave D4a: full 16-byte DPCD 0x060..0x06F + 3-byte branch 0x0A0..0x0A2 DSC caps on branch PCON sink.
+    m.dscDpcd[0]=0x03u; // 0x060: DECOMPRESSION + PASSTHROUGH
+    m.dscDpcd[1]=0x21u; // 0x061: DSC 1.2 (minor=2, major=1)
+    m.dscDpcd[2]=0x02u; // 0x062: 16 KB RC buffer block size
+    m.dscDpcd[3]=0x00u; // 0x063: 1 block -> 16384 B
+    m.dscDpcd[4]=0x29u; // 0x064: 1, 4, 8 slices (bits 0, 3, 5)
+    m.dscDpcd[5]=0x04u; // 0x065: 13-bit linebuf (code 4 -> 9 + 4)
+    m.dscDpcd[6]=0x01u; // 0x066: block prediction supported
+    m.dscDpcd[9]=0x01u; // 0x069: RGB color format
+    m.dscDpcd[10]=0x06u; // 0x06A: 8 & 10 bpc
+    m.dscDpcd[11]=0x09u; // 0x06B: peak throughput mode0 code 9 -> 750 MP/s
+    m.dscDpcd[12]=0x08u; // 0x06C: max slice width = 8 * 320 = 2560 px
+    m.dscDpcd[15]=0x00u; // 0x06F: bpp increment = 1/16
+    m.dscBranch[0]=15u; // 0x0A0: 15 * 50 + 600 = 1350 MP/s
+    m.dscBranch[1]=15u; // 0x0A1: 1350 MP/s
+    m.dscBranch[2]=24u; // 0x0A2: max line width = 24 * 320 = 7680 px
     m.port[0]=0x03;m.port[1]=240;m.port[2]=(6u<<2)|0x20u;m.port[3]=0x1Cu; // HDMI (type 3) 600MHz + 48Gbps FRL + source ctl + 420/422
     m.postFrl=0x01u|(1u<<6);m.txStatus=0x03u; // FRL 48Gbps trained, TX active + FRL ready
     CHECK(discover()==0 && result.Kind==BC250_SINK_DP);
-    CHECK(m.extReads==1 && m.feat0Reads==1 && m.featCont1Reads==1 && m.dscReads==1 && m.fecReads==1 && m.pconStatusReads==2);
+    CHECK(m.extReads==1 && m.feat0Reads==1 && m.featCont1Reads==1 && m.dscReads==1 && m.dscBranchReads==1 && m.fecReads==1 && m.pconStatusReads==2);
     CHECK(result.ExtCaps.ExtCapsRead && result.ExtCaps.FeatureRead && result.ExtCaps.FeatureCont1Read && result.ExtCaps.IgnoreMsaTiming);
     CHECK(result.ExtCaps.VscSdpColorimetry && result.ExtCaps.AdaptiveSyncSdp);
     CHECK(result.ExtCaps.FecCapable && result.ExtCaps.DscDecompression && result.ExtCaps.DscPassthrough);
+    CHECK(result.DscCaps.Valid && result.DscCaps.VersionMajor==1u && result.DscCaps.VersionMinor==2u);
+    CHECK(result.DscCaps.LineBufBitDepth==13u && result.DscCaps.BlockPredSupported && result.DscCaps.ColorFormats==BC250_DSC_FMT_RGB);
+    CHECK(result.DscCaps.ColorDepths==(BC250_DSC_DEPTH_8BPC|BC250_DSC_DEPTH_10BPC) && result.DscCaps.MaxSliceWidth==2560u);
+    CHECK(result.DscCaps.SliceCountMask==(BC250_DSC_SLICE_BIT(1u)|BC250_DSC_SLICE_BIT(4u)|BC250_DSC_SLICE_BIT(8u)));
+    CHECK(result.DscCaps.ThroughputMode0Mps==750u);
+    CHECK(result.DscCaps.BranchOverallThroughput0Mps==1350u && result.DscCaps.BranchMaxLineWidth==7680u);
     CHECK(result.ExtCaps.PconMaxFrlGbps==48u && result.ExtCaps.PconSourceCtlMode);
     CHECK(result.ExtCaps.PconYCbCr420PassThrough && result.ExtCaps.PconYCbCr444To422Conv && result.ExtCaps.PconYCbCr444To420Conv);
     CHECK(result.ExtCaps.PconStatusRead && result.ExtCaps.PconLinkFrl && result.ExtCaps.PconTrainedFrlGbps==48u);

@@ -74,7 +74,18 @@ long Bc250SinkDiscover(BC250_DISP_IO* raw,const BC250_SINK_GUARD* guard,unsigned
                         feat1Read=Bc250AuxDpcdRead(&aux,BC250_DP_DPRX_FEATURE_CONT1_DPCD,&feat1,1)>=0;
                     }
                     if(Bc250DpRevAtLeast14(r->Dpcd,extRead?r->ExtDpcd:NULL)) {
-                        dscRead=Bc250AuxDpcdRead(&aux,BC250_DP_DSC_SUPPORT_DPCD,&dscByte,1)>=0;
+                        r->DscDpcdRead=Bc250AuxDpcdRead(&aux,BC250_DP_DSC_SUPPORT_DPCD,r->DscDpcd,sizeof(r->DscDpcd))>=0;
+                        if(r->DscDpcdRead) {
+                            dscRead=1u;
+                            dscByte=r->DscDpcd[0];
+                            if(r->DownstreamRead && (dscByte & 0x03u)) {
+                                r->DscBranchRead=Bc250AuxDpcdRead(&aux,BC250_DP_DSC_BRANCH_DPCD,r->DscBranchDpcd,sizeof(r->DscBranchDpcd))>=0;
+                                if(!r->DscBranchRead)memset(r->DscBranchDpcd,0,sizeof(r->DscBranchDpcd));
+                            }
+                            (void)Bc250DpDscParseDpcd(r->DscDpcd,r->DscBranchRead?r->DscBranchDpcd:NULL,&r->DscCaps);
+                        } else {
+                            memset(r->DscDpcd,0,sizeof(r->DscDpcd));
+                        }
                         fecRead=Bc250AuxDpcdRead(&aux,BC250_DP_FEC_CAP_DPCD,&fecByte,1)>=0;
                     }
                     if(r->DownstreamRead && Bc250DpPconMaxFrlGbps(effCaps,r->DownstreamPort,r->DownstreamType)>0u) {
