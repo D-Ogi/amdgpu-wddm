@@ -232,7 +232,10 @@ DCN_WRITE_REGISTERS = ["mmHUBPREQ0_DCSURF_SURFACE_PITCH", "mmOTG0_OTG_MASTER_UPD
                        # dpp201_cnv_setup (CNVC_SURFACE_PIXEL_FORMAT). The firmware's values with those fields
                        # replaced, inside the flip's OTG0 update lock, and only when the format changes.
                        "mmHUBP0_DCSURF_SURFACE_CONFIG", "mmHUBPRET0_HUBPRET_CONTROL",
-                       "mmCNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT"]
+                       "mmCNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT",
+                       # Wave D2b: OPTC2 DRR flip-path VTotal bounds and quiet bugcheck DRR disarm.
+                       "mmOTG0_OTG_V_TOTAL_MIN", "mmOTG0_OTG_V_TOTAL_MAX",
+                       "mmOTG0_OTG_V_TOTAL_CONTROL"]
 
 # The hardware pointer of pipe 0 (dcn_cursor.c). AMD DC programs the same registers for a cursor:
 # hubp2_cursor_set_attributes and hubp2_cursor_set_position (HUBP0 cursor block and CURSOR_SETTINGS),
@@ -279,7 +282,8 @@ DCN_PRIVATE_READ_REGISTERS = ["mmHUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE",
     "mmHUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH", "mmOTG0_OTG_V_BLANK_START_END"]
 # BD-018: reference-derived readback; no timing/modeset writes.
 DCN_TIMING_READ_REGISTERS = ["mmOTG0_OTG_H_BLANK_START_END", "mmDP_DTO0_PHASE", "mmDP_DTO0_MODULO",
-    "mmOTG0_PIXEL_RATE_CNTL", "mmOTG0_OTG_INTERLACE_CONTROL", "mmOTG0_OTG_V_TOTAL_CONTROL"]
+    "mmOTG0_PIXEL_RATE_CNTL", "mmOTG0_OTG_INTERLACE_CONTROL", "mmOTG0_OTG_V_TOTAL_CONTROL",
+    "mmOTG0_OTG_V_TOTAL_MIN", "mmOTG0_OTG_V_TOTAL_MAX"]
 # BD-124: read the OTG-to-stream-to-enabled-backend route; no new write permission.
 DCN_TIMING_READ_REGISTERS += [f"mmDIG{n}_{r}" for n in range(2)
     for r in ("DIG_FE_CNTL", "DIG_BE_CNTL", "DIG_BE_EN_CNTL")]
@@ -581,18 +585,28 @@ DISPLAY_HDR_PIPE_WRITES = [
 DISPLAY_HDR_PIPE_NEW = [n for n in DISPLAY_HDR_PIPE_WRITES if n not in
                         DISPLAY_AUX_WRITES + DISPLAY_AUX_READS + DISPLAY_PIPE_WRITES + DISPLAY_PIPE_READS +
                         DISPLAY_DDC_WRITES + DISPLAY_DDC_READS]
-for _name in DISPLAY_DCN201_PIPE + DISPLAY_HDR_PIPE_WRITES:
+# Wave D2b: OPTC2 DRR (VRR) timing control and telemetry registers (display owner only).
+DISPLAY_VRR_OPTC_WRITES = [
+    "mmOTG0_OTG_V_TOTAL_CONTROL",
+    "mmOTG0_OTG_TRIGA_CNTL",
+    "mmOTG0_OTG_STATIC_SCREEN_CONTROL",
+]
+DISPLAY_VRR_OPTC_READS = ["mmOTG0_OTG_DRR_CONTROL"]
+DISPLAY_VRR_OPTC_NEW = [n for n in DISPLAY_VRR_OPTC_WRITES + DISPLAY_VRR_OPTC_READS if n not in
+                        DISPLAY_AUX_WRITES + DISPLAY_AUX_READS + DISPLAY_PIPE_WRITES + DISPLAY_PIPE_READS +
+                        DISPLAY_DDC_WRITES + DISPLAY_DDC_READS]
+for _name in DISPLAY_DCN201_PIPE + DISPLAY_HDR_PIPE_WRITES + DISPLAY_VRR_OPTC_WRITES:
     if _name not in DISPLAY_PIPE_WRITES + DISPLAY_AUX_WRITES + DISPLAY_DDC_WRITES:
         if _name in DISPLAY_PIPE_READS:
             DISPLAY_PIPE_READS.remove(_name)
         DISPLAY_PIPE_WRITES.append(_name)
-for _name in DISPLAY_DCN201_PIPE_RO:
+for _name in DISPLAY_DCN201_PIPE_RO + DISPLAY_VRR_OPTC_READS:
     if _name not in DISPLAY_PIPE_READS + DISPLAY_PIPE_WRITES + DISPLAY_AUX_WRITES + DISPLAY_AUX_READS:
         DISPLAY_PIPE_READS.append(_name)
 DISPLAY_NAMED = (DISPLAY_AUX_WRITES + DISPLAY_AUX_READS + DISPLAY_PIPE_WRITES + DISPLAY_PIPE_READS +
                  DISPLAY_DDC_WRITES + DISPLAY_DDC_READS)
 EXTRA_READS += [("DMU", n) for n in DISPLAY_NAMED
-                if n not in DISPLAY_DATA_PORTS + DISPLAY_OPTC_NEW + DISPLAY_DP_STREAM_NEW + DISPLAY_DCN201_PIPE_NEW + DISPLAY_HDR_PIPE_NEW + DISPLAY_LATCH_PRIVATE_READS and ("DMU", n) not in EXTRA_READS and
+                if n not in DISPLAY_DATA_PORTS + DISPLAY_OPTC_NEW + DISPLAY_DP_STREAM_NEW + DISPLAY_DCN201_PIPE_NEW + DISPLAY_HDR_PIPE_NEW + DISPLAY_VRR_OPTC_NEW + DISPLAY_LATCH_PRIVATE_READS and ("DMU", n) not in EXTRA_READS and
                 n not in ("mmOTG0_OTG_MASTER_UPDATE_LOCK", "mmOTG0_OTG_TRIGA_MANUAL_TRIG")]
 
 LINE = re.compile(r"^([A-Z0-9]+)\.(\S+) (0x[0-9a-f]+)$")

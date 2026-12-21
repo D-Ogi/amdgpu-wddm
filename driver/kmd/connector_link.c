@@ -13,6 +13,7 @@
 #include "dpaux.h"
 #include "dcn_caps.h"
 #include "hdr10_policy.h"
+#include "vrr_policy.h"
 #include "../shim/bc250_link_atom.h"
 #include "../shim/bc250_link_regs.h"
 #include "../shim/bc250_hdmi_link.h"
@@ -76,7 +77,8 @@ typedef struct LINK_MODE {
     ULONG WireBpc;              // 0 or 8 = RGB 8 bpc; 10 = RGB 10 bpc (Wave D1c)
     ULONG CursorWidth;          // the cursor the DML plan budgeted (dcn_cursor.c): 256, or 0 for no hardware pointer
     ULONG Class;                // BD-407: the plan class of Dml, BC250_SOURCE_PLAN_32 or _64 (display_modes.h)
-    BOOLEAN Valid, Inherited, Hdr10;
+    BOOLEAN Valid, Inherited, Hdr10, VrrEligible;
+    BC250_VRR_RANGE VrrRange;
 } LINK_MODE;
 
 // BD-407: what one discovery planned in the 64-bit class, for its one log line.
@@ -108,6 +110,9 @@ typedef struct CONNECTOR_LINK {
     ULONG TrainBpc;             // active DP training wire depth (8 or 10)
     BOOLEAN UsedHdr10;          // sticky once 10 bpc or HDR10 programmed on this link (ensures clean 8-bit reset)
     BOOLEAN UsedDpHdrPackets;   // TRUE once DP GSP VSC/DRM packets were armed on this link
+    BOOLEAN UsedVrr;            // TRUE once OPTC DRR / VRR packets were armed on this link
+    BOOLEAN UsedDpVrrPackets;   // TRUE once DP GSP SPD / Adaptive-Sync SDP packets were armed
+    BOOLEAN UsedDpMsaIgnore;    // TRUE once DPCD 0x0107 bit 7 (IGNORE_MSA_TIMING_PARAM) was set
     BOOLEAN HdrMetaValid;       // TRUE when HdrMeta holds caller-supplied static metadata
     BC250_HDR10_METADATA HdrMeta;
     BOOLEAN Keep;   // BD-195: KeepLog breadcrumbs for this operation (GuardKeepActive at Begin)
@@ -139,6 +144,7 @@ typedef struct CONNECTOR_LINK {
 
 static ULONG Protocol(const BC250_SINK* Sink);
 static void CursorPipe(CONNECTOR_LINK* c,const LINK_MODE* m,BOOLEAN WriteTtu);
+static NTSTATUS CloseAux(CONNECTOR_LINK* c);
 static ULONGLONG LinkNow(void) { return KeQueryInterruptTime()/10ull; }
 static int LinkOwned(void* Context)
 {
@@ -478,6 +484,151 @@ static NTSTATUS DpInfoUpdateLocked(CONNECTOR_LINK* c,int EnableVsc,unsigned Bpc,
     KeReleaseSpinLock(&c->Device->DpAudio.Lock,irql);
     return (NTSTATUS)status;
 }
+static NTSTATUS DpVrrPacketUpdateLocked(CONNECTOR_LINK* c,int Enable,const BC250_VRR_RANGE* Range,
+    ULONG State,ULONG FixedHz)
+{
+    BC250_HDR_PACKET spd,asSdp;
+    BC250_DISP_IO io;
+    BOOLEAN sendSpd=FALSE,sendAs=FALSE;
+    long status=STATUS_SUCCESS;
+    KIRQL irql;
+    RtlZeroMemory(&spd,sizeof(spd));
+    RtlZeroMemory(&asSdp,sizeof(asSdp));
+    if(Enable && Range!=NULL) {
+        if(Range->FreeSyncVersion>0u) {
+            unsigned ver=Range->FreeSyncVersion>=2u?2u:1u;
+            unsigned minHz=(unsigned)(((uint64_t)Range->MinRefreshUhz+500000ULL)/1000000ULL);
+            unsigned maxHz=(unsigned)(((uint64_t)Range->MaxRefreshUhz+500000ULL)/1000000ULL);
+            if(!Bc250VrrBuildFreeSyncSpd(1,ver,(unsigned)State,minHz,maxHz,(unsigned)FixedHz,0,&spd))
+                return STATUS_INVALID_PARAMETER;
+            sendSpd=TRUE;
+        }
+        if(Range->AdaptiveSyncSdp &&
+           (State==BC250_VRR_STATE_ACTIVE_VARIABLE || State==BC250_VRR_STATE_ACTIVE_FIXED)) {
+            if(!Bc250VrrBuildDpAdaptiveSyncSdp(1u,0u,&asSdp))
+                return STATUS_INVALID_PARAMETER;
+            sendAs=TRUE;
+        }
+    }
+    RtlZeroMemory(&io,sizeof(io));
+    io.Context=c->Device;io.Read=DpInfoRead;io.Write=DpInfoWrite;io.Stall=DpInfoStall;io.BudgetUs=1000u;
+    KeAcquireSpinLock(&c->Device->DpAudio.Lock,&irql);
+    if(sendSpd)status=Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_SPD,&spd);
+    else status=Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_SPD);
+    if(status>=0) {
+        if(sendAs)status=Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_ADAPTIVE_SYNC,&asSdp);
+        else status=Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_ADAPTIVE_SYNC);
+    }
+    KeReleaseSpinLock(&c->Device->DpAudio.Lock,irql);
+    return (NTSTATUS)status;
+}
+static NTSTATUS HdmiVrrPacketUpdateLocked(CONNECTOR_LINK* c,int Enable,const BC250_VRR_RANGE* Range,
+    const BC250_TARGET_TIMING* Timing,ULONG State,ULONG FixedHz)
+{
+    BC250_HDR_PACKET pkt;
+    BC250_ATOM_CALLBACKS savedIo;
+    unsigned slot=BC250_HDMI_SLOT_FREESYNC_SPD;
+    const BC250_HDR_PACKET* pktPtr=NULL;
+    NTSTATUS status=STATUS_SUCCESS;
+    KIRQL irql;
+    RtlZeroMemory(&pkt,sizeof(pkt));
+    if(Range==NULL)return STATUS_INVALID_PARAMETER;
+    if(Range->Protocol==BC250_VRR_PROTO_HDMI_VTEM) {
+        slot=BC250_HDMI_SLOT_VTEM;
+        if(Enable) {
+            unsigned baseRefresh=(unsigned)(((uint64_t)Range->NominalRefreshUhz+500000ULL)/1000000ULL);
+            unsigned baseVf=Timing?(unsigned)Timing->VSyncOffset:1u;
+            int vrrEn=(State==BC250_VRR_STATE_ACTIVE_VARIABLE || State==BC250_VRR_STATE_ACTIVE_FIXED)?1:0;
+            if(!Bc250VrrBuildHdmiVtem(vrrEn,baseVf,baseRefresh,0,&pkt))
+                return STATUS_INVALID_PARAMETER;
+            pktPtr=&pkt;
+        }
+    } else if(Range->Protocol==BC250_VRR_PROTO_HDMI_FREESYNC) {
+        slot=BC250_HDMI_SLOT_FREESYNC_SPD;
+        if(Enable) {
+            unsigned ver=Range->FreeSyncVersion>=2u?2u:1u;
+            unsigned minHz=(unsigned)(((uint64_t)Range->MinRefreshUhz+500000ULL)/1000000ULL);
+            unsigned maxHz=(unsigned)(((uint64_t)Range->MaxRefreshUhz+500000ULL)/1000000ULL);
+            if(!Bc250VrrBuildFreeSyncSpd(0,ver,(unsigned)State,minHz,maxHz,(unsigned)FixedHz,0,&pkt))
+                return STATUS_INVALID_PARAMETER;
+            pktPtr=&pkt;
+        }
+    } else {
+        return STATUS_SUCCESS;
+    }
+    savedIo=c->Hdmi.Io;
+    c->Hdmi.Io.Owned=HdmiInfoOwned;
+    c->Hdmi.Io.Read=HdmiInfoRead;
+    c->Hdmi.Io.Write=HdmiInfoWrite;
+    c->Hdmi.Io.DelayUs=HdmiInfoDelay;
+    KeAcquireSpinLock(&c->Device->DpAudio.Lock,&irql);
+    status=Bc250HdmiStreamUpdateVrr(&c->Hdmi,slot,pktPtr)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS;
+    KeReleaseSpinLock(&c->Device->DpAudio.Lock,irql);
+    c->Hdmi.Io=savedIo;
+    return status;
+}
+static void HdmiVrrStopActiveSlotsLocked(CONNECTOR_LINK* c)
+{
+    BC250_ATOM_CALLBACKS savedIo;
+    KIRQL irql;
+    if(!c || !c->Hdmi.Active || (!c->Hdmi.Packet4Dirty && !c->Hdmi.Packet6Dirty))return;
+    savedIo=c->Hdmi.Io;
+    c->Hdmi.Io.Owned=HdmiInfoOwned;
+    c->Hdmi.Io.Read=HdmiInfoRead;
+    c->Hdmi.Io.Write=HdmiInfoWrite;
+    c->Hdmi.Io.DelayUs=HdmiInfoDelay;
+    KeAcquireSpinLock(&c->Device->DpAudio.Lock,&irql);
+    if(c->Hdmi.Packet4Dirty)(void)Bc250HdmiStreamUpdateVrr(&c->Hdmi,BC250_HDMI_SLOT_FREESYNC_SPD,NULL);
+    if(c->Hdmi.Packet6Dirty)(void)Bc250HdmiStreamUpdateVrr(&c->Hdmi,BC250_HDMI_SLOT_VTEM,NULL);
+    KeReleaseSpinLock(&c->Device->DpAudio.Lock,irql);
+    c->Hdmi.Io=savedIo;
+}
+static void ClearDeviceVrrState(BC250_DEVICE* Device)
+{
+    if(!Device)return;
+    InterlockedExchange(&Device->CommittedVrrActive,0);
+    InterlockedExchange(&Device->CommittedVrrMinVTotal,0);
+    InterlockedExchange(&Device->CommittedVrrMaxVTotal,0);
+    InterlockedExchange(&Device->LastProgrammedVTotalMin,0);
+    InterlockedExchange(&Device->LastProgrammedVTotalMax,0);
+    Device->PendingVrrVTotalMin=0u;
+    Device->PendingVrrVTotalMax=0u;
+    RtlZeroMemory(&Device->CommittedVrrRange,sizeof(Device->CommittedVrrRange));
+    RtlZeroMemory(&Device->CommittedVrrTiming,sizeof(Device->CommittedVrrTiming));
+    ConnectorResetVrrStateCache(Device);
+}
+static void ConnectorLinkDisarmVrrLocked(CONNECTOR_LINK* c,BC250_DEVICE* Device,BOOLEAN HardwareAccess)
+{
+    ULONG vt=0u;
+    if(Device && Device->CommittedVrrTiming.VActive && Device->CommittedVrrTiming.VBlank)
+        vt=Device->CommittedVrrTiming.VActive+Device->CommittedVrrTiming.VBlank;
+    else if(c && c->Current.Valid)
+        vt=c->Current.Timing.VActive+c->Current.Timing.VBlank;
+    ClearDeviceVrrState(Device);
+    if(!c || !c->UsedVrr)return;
+    if(HardwareAccess && Device->Mmio && Device->DcnWriteEnabled) {
+        if(c->UsedDpVrrPackets) {
+            (void)DpVrrPacketUpdateLocked(c,0,NULL,0u,0u);
+            c->UsedDpVrrPackets=FALSE;
+        }
+        if(c->UsedDpMsaIgnore) {
+            BOOLEAN opened=FALSE;
+            if(!c->Aux.Open && NT_SUCCESS(Bc250AuxOpenForDetection(&c->Aux,&c->Io)))
+                opened=TRUE;
+            if(c->Aux.Open)
+                (void)Bc250AuxDpcdSetIgnoreMsaTiming(&c->Aux,0);
+            if(opened)
+                (void)CloseAux(c);
+            c->UsedDpMsaIgnore=FALSE;
+        }
+        HdmiVrrStopActiveSlotsLocked(c);
+        (void)Bc250OptcDisableDrr(&c->Io,vt);
+    } else {
+        c->UsedDpVrrPackets=FALSE;
+        c->UsedDpMsaIgnore=FALSE;
+    }
+    c->UsedVrr=FALSE;
+}
 static ULONG Protocol(const BC250_SINK* Sink)
 { return Sink->Kind==BC250_SINK_DP?BC250_LINK_DP:Sink->Kind==BC250_SINK_HDMI?BC250_LINK_HDMI:BC250_LINK_DVI; }
 static void SignalFor(const BC250_TARGET_TIMING* t,D3DKMDT_VIDEO_SIGNAL_INFO* s)
@@ -609,7 +760,12 @@ static NTSTATUS PlanWire(CONNECTOR_LINK* c,const BC250_SINK* Sink,const BC250_TA
        BC250_REFRESH_MEASURE_MAX_HZ) {
         Refusal->Check=LINK_PLAN_DTO_WINDOW;return STATUS_NOT_SUPPORTED;
     }
-    return PlanDisplay(c,Class,m,Refusal);
+    status=PlanDisplay(c,Class,m,Refusal);
+    if(NT_SUCCESS(status) && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(c->Device->PciId))) {
+        if(Bc250VrrComputeRange(Sink,t,BC250_VRR_OPTC2_MAX_VTOTAL,&m->VrrRange))
+            m->VrrEligible=TRUE;
+    }
+    return status;
 }
 
 static NTSTATUS Plan(CONNECTOR_LINK* c,const BC250_SINK* Sink,const BC250_TARGET_TIMING* t,ULONG Class,LINK_MODE* m,
@@ -1062,6 +1218,9 @@ static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
         LINK_CALL(c,BC250_LINK_STREAM_BLANK,DpInfoUpdateLocked(c,0,8u,0,NULL));
         c->UsedDpHdrPackets=FALSE;
     }
+    if(c->UsedVrr) {
+        ConnectorLinkDisarmVrrLocked(c,c->Device,TRUE);
+    }
     LINK_CALL(c,BC250_LINK_STREAM_BLANK,Bc250DpStreamBlank(&c->Io));
     if(c->Hdmi.Dirty) {
         LINK_CALL(c,BC250_LINK_HDMI_RESTORE,
@@ -1128,6 +1287,7 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     // must never receive the previous monitor's timing as error recovery.
     c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;c->HdrMetaValid=FALSE;
     ConnectorResetHdrMetaCache(Device);
+    ClearDeviceVrrState(Device);
     InterlockedExchange(&Device->CommittedWireBpc,8);
     InterlockedExchange(&Device->CommittedHdr10,0);
     InterlockedExchange(&Device->RuntimeDisplayChanged,1);
@@ -1360,6 +1520,64 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     if(m->Protocol==BC250_LINK_HDMI) {
         LINK_CALL(c,BC250_LINK_HDMI_MUTE,Bc250HdmiStreamMute(&c->Hdmi,0)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
     }
+    ClearDeviceVrrState(d);
+    if(m->VrrEligible && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(d->PciId))) {
+        BOOLEAN vrrReady=TRUE;
+        BOOLEAN auxOpenedHere=FALSE;
+        if(m->Protocol==BC250_LINK_DP) {
+            NTSTATUS auxSt=STATUS_SUCCESS;
+            if(!c->Aux.Open) {
+                auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+                if(NT_SUCCESS(auxSt)) auxOpenedHere=TRUE;
+            }
+            if(NT_SUCCESS(auxSt)) {
+                auxSt=Bc250AuxDpcdSetIgnoreMsaTiming(&c->Aux,1);
+                if(NT_SUCCESS(auxSt)) c->UsedDpMsaIgnore=TRUE;
+            }
+            if(auxOpenedHere) {
+                NTSTATUS closeSt=CloseAux(c);
+                if(!NT_SUCCESS(closeSt)) vrrReady=FALSE;
+            }
+            if(!NT_SUCCESS(auxSt)) vrrReady=FALSE;
+        }
+        if(vrrReady && Bc250OptcSetDrr(&c->Io,m->VrrRange.VTotalNominal,m->VrrRange.VTotalNominal,
+                                       m->VrrRange.VTotalNominal)==0) {
+            BOOLEAN pktOk=TRUE;
+            c->UsedVrr=TRUE;
+            if(m->Protocol==BC250_LINK_DP) {
+                if(NT_SUCCESS(DpVrrPacketUpdateLocked(c,1,&m->VrrRange,BC250_VRR_STATE_INACTIVE,0u)))
+                    c->UsedDpVrrPackets=TRUE;
+            } else if(m->Protocol==BC250_LINK_HDMI) {
+                NTSTATUS hdmiVrrSt=HdmiVrrPacketUpdateLocked(c,1,&m->VrrRange,&m->Timing,BC250_VRR_STATE_INACTIVE,0u);
+                if(!NT_SUCCESS(hdmiVrrSt)) {
+                    GuardLog("connector-link: HDMI VRR packet init failed %08lX; disarming DRR",(ULONG)hdmiVrrSt);
+                    (void)Bc250OptcDisableDrr(&c->Io,m->VrrRange.VTotalNominal);
+                    c->UsedVrr=FALSE;
+                    pktOk=FALSE;
+                }
+            }
+            if(pktOk) {
+                d->CommittedVrrTiming=m->Timing;
+                d->CommittedVrrRange=m->VrrRange;
+                InterlockedExchange(&d->CommittedVrrMinVTotal,(LONG)m->VrrRange.VTotalMin);
+                InterlockedExchange(&d->CommittedVrrMaxVTotal,(LONG)m->VrrRange.VTotalMax);
+                InterlockedExchange(&d->LastProgrammedVTotalMin,(LONG)m->VrrRange.VTotalNominal);
+                InterlockedExchange(&d->LastProgrammedVTotalMax,(LONG)m->VrrRange.VTotalNominal);
+                InterlockedExchange(&d->CommittedVrrActive,1);
+                ConnectorPrimeVrrStateCache(d,BC250_VRR_STATE_INACTIVE,0u);
+            }
+        } else if(c->UsedDpMsaIgnore) {
+            BOOLEAN rbOpened=FALSE;
+            if(!c->Aux.Open && NT_SUCCESS(Bc250AuxOpenForDetection(&c->Aux,&c->Io)))
+                rbOpened=TRUE;
+            if(c->Aux.Open) {
+                (void)Bc250AuxDpcdSetIgnoreMsaTiming(&c->Aux,0);
+                if(rbOpened || auxOpenedHere)
+                    (void)CloseAux(c);
+            }
+            c->UsedDpMsaIgnore=FALSE;
+        }
+    }
     LINK_CALL(c,BC250_LINK_GENERATION,LinkOwned(c)?STATUS_SUCCESS:STATUS_RETRY);
     c->Phase=6;c->Active=TRUE;c->Inherited=m->Inherited;c->Current=*m;
     if(!m->Hdr10)c->HdrMetaValid=FALSE;
@@ -1561,6 +1779,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         if(c->Previous.Valid) {c->Detached=c->Previous;c->DetachedGeneration=Snapshot->Generation;}
         c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->HdrMetaValid=FALSE;
         ConnectorResetHdrMetaCache(Device);
+        ClearDeviceVrrState(Device);
         InterlockedExchange(&Device->CommittedWireBpc,8);
         InterlockedExchange(&Device->CommittedHdr10,0);
         InterlockedExchange(&Device->CommitBlankPending,0);
@@ -1603,6 +1822,7 @@ recover:
             InterlockedExchange(&Device->CommittedWireBpc,8);
             InterlockedExchange(&Device->CommittedHdr10,0);
             ConnectorResetHdrMetaCache(Device);
+            ClearDeviceVrrState(Device);
             c->HdrMetaValid=FALSE;
             Device->SourceVisible=FALSE;Device->ModeActive=FALSE;c->Active=FALSE;
             out->Outcome=BC250_PATH_DARK;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
@@ -1767,6 +1987,11 @@ NTSTATUS ConnectorLinkSuspend(BC250_DEVICE* Device)
     // A detached link is off and its plane blank: nothing to take or restore (BD-195, I6).
     if(!c->Active) {c->Suspended=TRUE;return STATUS_SUCCESS;}
     if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_SUSPEND,&generation))return STATUS_DEVICE_BUSY;
+    if(c->UsedVrr) {
+        Begin(c,c->Generation,TRUE);
+        ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
+        End(c);
+    }
     status=c->Inherited?DcnRestorePostDisplay(Device):DcnRuntimeSurface(Device,FALSE);
     if(NT_SUCCESS(status))status=DcnSetVisibility(Device,FALSE);
     if(NT_SUCCESS(status))Device->SourceVisible=FALSE;
@@ -1810,6 +2035,7 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
         InterlockedExchange(&Device->CommittedWireBpc,8);
         InterlockedExchange(&Device->CommittedHdr10,0);
         ConnectorResetHdrMetaCache(Device);
+        ClearDeviceVrrState(Device);
     }
     ClockSessionLeave(c);End(c);finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
     return NT_SUCCESS(finish)?status:finish;
@@ -1891,6 +2117,29 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE* Device,BC250_LINK_HANDOFF* Handoff)
         Handoff->Status=ConnectorLinkCommit(Device,snap,&timing,timing.HActive,timing.VActive,D3DKMDT_VPPS_IDENTITY);
         Handoff->Action=NT_SUCCESS(Handoff->Status)?BC250_LINK_HANDOFF_ENABLED:BC250_LINK_HANDOFF_FAILED;
     }
+    // BasicDisplay.sys expects fixed-refresh scanout; disarm VRR AFTER any HDR10 downgrade commit,
+    // excluding DIRQL flips with WddmPrimaryExclusiveBegin so CommittedVrrRange/PendingVrrVTotal* never race.
+    if(NT_SUCCESS(Handoff->Status)) {
+        ULONG primary=0u;
+        ConnectorOperationAcquire(Device);
+        c=Device->ConnectorLink;
+        if((c && c->UsedVrr) || InterlockedCompareExchange(&Device->CommittedVrrActive,0,0)!=0) {
+            if(WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary)) {
+                if(c && c->UsedVrr) {
+                    Begin(c,c->Generation,TRUE);
+                    ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
+                    End(c);
+                } else {
+                    ClearDeviceVrrState(Device);
+                }
+                (void)WddmPrimaryExclusiveEnd(Device,primary,TRUE);
+            } else {
+                Handoff->Status=STATUS_DEVICE_BUSY;
+                Handoff->Action=BC250_LINK_HANDOFF_FAILED;
+            }
+        }
+        ConnectorOperationRelease(Device);
+    }
     ConnectorSnapshotRelease(snap);
     return Handoff->Status;
 }
@@ -1907,6 +2156,7 @@ NTSTATUS ConnectorLinkRelease(BC250_DEVICE* Device)
     RtlZeroMemory(&Device->AdjustedColorimetry,sizeof(Device->AdjustedColorimetry));
     Device->TargetSdrWhiteLevel=0;
     ConnectorResetHdrMetaCache(Device);
+    ClearDeviceVrrState(Device);
     if(!c)return status;
     // PnP has drained operations. DcnStop adopts the reserved current-mode CPU
     // surface before BAR teardown. Do not restore an old stream over that mode.
@@ -1978,6 +2228,29 @@ NTSTATUS ConnectorLinkUpdateHdrMeta(BC250_DEVICE* Device,ULONG Generation,
         status=Bc250HdmiStreamUpdateHdr(&c->Hdmi,&drm)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS;
         KeReleaseSpinLock(&Device->DpAudio.Lock,irql);
         c->Hdmi.Io=savedIo;
+        End(c);
+    } else {
+        status=STATUS_NOT_SUPPORTED;
+    }
+    return status;
+}
+
+NTSTATUS ConnectorLinkUpdateVrrState(BC250_DEVICE* Device,ULONG Generation,ULONG State,ULONG FixedHz)
+{
+    CONNECTOR_LINK* c;
+    NTSTATUS status=STATUS_SUCCESS;
+    if(!Device || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
+    if(!Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId)))return STATUS_NOT_SUPPORTED;
+    c=Device->ConnectorLink;
+    if(!c || !c->Active || c->Suspended || !c->Current.Valid || !c->Current.VrrEligible || !c->UsedVrr ||
+       !ConnectorGenerationCurrent(Device,Generation) || c->Generation!=Generation)
+        return STATUS_DEVICE_NOT_READY;
+    if(c->Current.Protocol==BC250_LINK_DP) {
+        status=DpVrrPacketUpdateLocked(c,1,&c->Current.VrrRange,State,FixedHz);
+        if(NT_SUCCESS(status))c->UsedDpVrrPackets=TRUE;
+    } else if(c->Current.Protocol==BC250_LINK_HDMI) {
+        Begin(c,Generation,FALSE);
+        status=HdmiVrrPacketUpdateLocked(c,1,&c->Current.VrrRange,&c->Current.Timing,State,FixedHz);
         End(c);
     } else {
         status=STATUS_NOT_SUPPORTED;

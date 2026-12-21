@@ -79,6 +79,8 @@ uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t Caps[16], const uint8_t *Port
     unsigned *Type, uint32_t *ConverterKHz);
 
 // DP 1.3/1.4 extended receiver, VRR/HDR SDP, FEC, DSC, and autonomous DP->HDMI 2.1 PCON DPCD addresses.
+#define BC250_DP_DOWNSPREAD_CTRL_DPCD    0x0107u
+#define BC250_DP_MSA_TIMING_PAR_IGNORE_EN 0x80u
 #define BC250_DP_EXT_CAP_DPCD            0x2200u
 #define BC250_DP_DPRX_FEATURE_DPCD       0x2210u
 #define BC250_DP_DPRX_FEATURE_CONT1_DPCD 0x2214u

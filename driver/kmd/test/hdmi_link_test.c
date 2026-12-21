@@ -761,7 +761,57 @@ static void hdr10DeepColorTests(MOCK*m,BC250_HDMI_LINK*l)
     CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,12u,1,&drm1)!=0 && !m->writeOps);
     coldInit(m,l);
     CHECK(Bc250HdmiStreamUpdateHdr(l,&drm1)!=0 && !m->writeOps && l->StreamStage==8u);
-    printf("HDMI 10bpc/HDR10: deep color, BT.2020 AVI, slot 5 DRM lifecycle tested\n");
+
+    // 7. Wave D2b: HDMI VRR slots 4 (FreeSync SPD) and 6 (HDMI 2.1 VTEM) coexist with slot 0 (AVI)
+    //    and slot 5 (HDR10 DRM) with full independent live update, stop, retire, and restore isolation.
+    {
+        const uint32_t slot0Mask=DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_CONT_MASK|
+                                 DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_SEND_MASK;
+        const uint32_t slot4Mask=DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC4_CONT_MASK|
+                                 DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC4_SEND_MASK;
+        const uint32_t slot5Mask=DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_CONT_MASK|
+                                 DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_SEND_MASK;
+        const uint32_t slot6Mask=DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC6_CONT_MASK|
+                                 DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC6_SEND_MASK;
+        BC250_HDR_PACKET spd={{0x83,0x01,0x08,0x00},{0x55,0x1A,0x00,0x00,0,0,0x07,48,144}};
+        BC250_HDR_PACKET vtem={{0x7F,0xC0,0x00,0x00},{0x86,0x00,0x01,0x00,0x01,0x00,0x04,0x01,0x04,0x00,60}};
+
+        coldInit(m,l);
+        CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,10u,1,&drm1)==0);
+        // Enable slot 4 (FreeSync SPD) and slot 6 (VTEM) alongside active slot 0 (AVI) & slot 5 (HDR DRM).
+        CHECK(Bc250HdmiStreamUpdateVrr(l,BC250_HDMI_SLOT_FREESYNC_SPD,&spd)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot4Mask|slot5Mask))==(slot0Mask|slot4Mask|slot5Mask));
+        CHECK(Bc250HdmiStreamUpdateVrr(l,BC250_HDMI_SLOT_VTEM,&vtem)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot4Mask|slot5Mask|slot6Mask))==(slot0Mask|slot4Mask|slot5Mask|slot6Mask));
+        // Stopping slot 4 leaves slots 0, 5, 6 intact; stopping slot 6 leaves slots 0, 5 intact.
+        CHECK(Bc250HdmiStreamUpdateVrr(l,BC250_HDMI_SLOT_FREESYNC_SPD,NULL)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&slot4Mask)==0u);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot5Mask|slot6Mask))==(slot0Mask|slot5Mask|slot6Mask));
+        CHECK(Bc250HdmiStreamUpdateVrr(l,BC250_HDMI_SLOT_VTEM,NULL)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&slot6Mask)==0u);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot5Mask))==(slot0Mask|slot5Mask));
+        // Invalid VRR slot indices (0, 5, 7) are refused.
+        CHECK(Bc250HdmiStreamUpdateVrr(l,0u,&spd)!=0);
+        CHECK(Bc250HdmiStreamUpdateVrr(l,BC250_HDMI_SLOT_HDR_DRM,&spd)!=0);
+        CHECK(Bc250HdmiStreamUpdateVrr(l,7u,&spd)!=0);
+        // Re-enable slot 4 and verify Bc250HdmiLinkRestore cleans up slots 0, 4, 5, 6 cleanly.
+        l->Error=0; l->StreamFailure.Valid=0;
+        CHECK(Bc250HdmiStreamUpdateVrr(l,BC250_HDMI_SLOT_FREESYNC_SPD,&spd)==0);
+        CHECK(Bc250HdmiStreamUpdateVrr(l,BC250_HDMI_SLOT_VTEM,&vtem)==0);
+        CHECK(Bc250HdmiLinkRestore(l)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot4Mask|slot5Mask|slot6Mask))==0u);
+        CHECK(!l->Dirty && !l->Packet4Dirty && !l->Packet5Dirty && !l->Packet6Dirty);
+
+        // Stale active slots 4 and 6 at cold stream start are retired before programming.
+        coldInit(m,l);
+        m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]|=slot0Mask|slot4Mask|slot6Mask;
+        CHECK(Bc250HdmiStreamProgram(l,&io,148500u,1920u,1080u,2200u,1125u)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot4Mask|slot6Mask))==0u);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&slot0Mask)==slot0Mask);
+        CHECK(Bc250HdmiLinkRestore(l)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot4Mask|slot6Mask))==0u);
+    }
+    printf("HDMI 10bpc/HDR10 + VRR slots 4/6: deep color, BT.2020 AVI, DRM, FreeSync SPD, VTEM lifecycle tested\n");
 }
 int main(int argc,char**argv)
 {

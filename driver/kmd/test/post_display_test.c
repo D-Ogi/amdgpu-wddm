@@ -56,6 +56,8 @@ typedef struct _BC250_DEVICE {
     ULONG DcnPipeDetPlane1;
     ULONG Rotation;                 /* BD-247: the committed path rotation value */
     unsigned long DisplayStart;      /* BD-341: display_start.h */
+    volatile long CommittedVrrActive;
+    ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
 } BC250_DEVICE;
 #include "connector_surface.h"
 #define TRUE 1

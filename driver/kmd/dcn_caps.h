@@ -83,11 +83,13 @@ enum BC250_DCN_DRR_ARCH {
 };
 
 // Compile-time summary across the rows of this table for WddmBuildTable (which runs before any device starts).
-// Update these macros whenever any row's SetTimings or Hdr10 field moves between NONE, WITNESS and PROVEN.
+// Update these macros whenever any row's SetTimings, Hdr10, or Vrr field moves between NONE, WITNESS and PROVEN.
 #define BC250_DCN_SET_TIMINGS_ANY_PROVEN  1
 #define BC250_DCN_SET_TIMINGS_ANY_WITNESS 0
 #define BC250_DCN_HDR10_ANY_PROVEN        0
 #define BC250_DCN_HDR10_ANY_WITNESS       1
+#define BC250_DCN_VRR_ANY_PROVEN          0
+#define BC250_DCN_VRR_ANY_WITNESS         1
 
 typedef struct BC250_DCN_CAPS {
     unsigned Version;          // enum BC250_DCN_VERSION
@@ -149,7 +151,7 @@ static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_COLOR_DCN2, BC250_DCN_DRR_OPTC2,
     10u, 1u, 1u, 1u,
     BC250_DCN_FEAT_WITNESS, BC250_DCN_FEAT_NONE,
-    BC250_DCN_FEAT_NONE, BC250_DCN_FEAT_NONE,
+    BC250_DCN_FEAT_WITNESS, BC250_DCN_FEAT_NONE,
     BC250_DCN_FEAT_NONE,
 };
 

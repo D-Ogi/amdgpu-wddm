@@ -36,11 +36,11 @@ def main():
     data = source.read_text(encoding="utf-8")
     types = data[data.index("#define LINK_TAG"):data.index("static ULONGLONG LinkNow")]
     names = (
-        "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall DpInfoRead DpInfoWrite DpInfoStall HdmiInfoOwned HdmiInfoRead HdmiInfoWrite HdmiInfoDelay DpInfoUpdateLocked Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay PlanWire Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
+        "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall DpInfoRead DpInfoWrite DpInfoStall HdmiInfoOwned HdmiInfoRead HdmiInfoWrite HdmiInfoDelay DpInfoUpdateLocked DpVrrPacketUpdateLocked HdmiVrrPacketUpdateLocked HdmiVrrStopActiveSlotsLocked ClearDeviceVrrState ConnectorLinkDisarmVrrLocked Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay PlanWire Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
         "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable "
         "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable TrainingResult MeasureDto Apply ConnectorLinkCommitResult ConnectorLinkCommit "
         "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkSuspend ConnectorLinkResume ConnectorLinkResumeChanged "
-        "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease ConnectorLinkGetLimits ConnectorLinkUpdateHdrMeta"
+        "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease ConnectorLinkGetLimits ConnectorLinkUpdateHdrMeta ConnectorLinkUpdateVrrState"
     ).split()
     chunks = []
     for name in names:

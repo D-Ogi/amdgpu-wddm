@@ -28,6 +28,7 @@ typedef unsigned int D3DKMDT_VIDPN_PRESENT_PATH_SCALING;
 #define D3DKMDT_MP_PREFERRED 1u
 #define D3DKMDT_MP_NOTPREFERRED 2u
 #define D3DKMDT_BITS_PER_COMPONENT_08 0x02u
+#define D3DKMDT_BITS_PER_COMPONENT_10 0x04u
 #define RtlZeroMemory(p,n) memset((p),0,(n))
 #define D3DKMDT_VSS_OTHER 255u
 #define D3DDDI_VSSLO_PROGRESSIVE 1u
@@ -40,7 +41,6 @@ typedef unsigned int D3DKMDT_VIDPN_PRESENT_PATH_SCALING;
 #define D3DKMDT_VPPS_NOTSPECIFIED 255u
 #define D3DKMDT_RMT_GRAPHICS 1u
 #define BC250_CHILD_UID 0x250001u
-#define BC250_SINK_NONE 0u
 typedef struct { UINT cx,cy; } REGION;
 typedef struct { UINT Numerator,Denominator; } RATIONAL;
 typedef struct {
@@ -63,6 +63,7 @@ typedef struct {
 typedef struct {
     D3DKMDT_VIDEO_SIGNAL_INFO VideoSignalInfo;
     struct { UINT Value,Preference,Rgb; } WireFormatAndPreference;
+    RATIONAL MinimumVSyncFreq;
 } D3DKMDT_VIDPN_TARGET_MODE;
 /* The mode set interfaces of dxgkrnl: the entries that the offers and the pivot of the connector route call. */
 typedef struct {
@@ -90,16 +91,31 @@ typedef struct {
     NTSTATUS (*pfnReleaseTargetModeSet)(void*,void*);
 } DXGK_VIDPN_INTERFACE;
 /* DcnPlaneFormats and Modeset.InheritedFixed: the two start facts of the plane format rule (plane_format.h). */
-typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats;
+typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats; ULONG PciId;
     struct { int InheritedFixed; } Modeset; } BC250_DEVICE;
 #include "edid.h"
+#include "dcn_caps.h"
+#include "../shim/bc250_sink.h"
+#include "vrr_policy.h"
 #include "display_modes.h"
 #include "dcn_translate.h"
 #include "display_rotation.h"
+static void ConnectorLinkGetLimits(BC250_DEVICE* d, ULONG* pixelLimit, ULONG* rateLimit)
+{ (void)d; if (pixelLimit) *pixelLimit = 0; if (rateLimit) *rateLimit = 0; }
+static int Bc250SinkTargetSupports10Bit(const BC250_SINK* s, const BC250_TARGET_TIMING* t, unsigned long pl, unsigned long rl)
+{ (void)s; (void)t; (void)pl; (void)rl; return 0; }
+unsigned long Bc250TargetRefreshMilliHz(const BC250_TARGET_TIMING* t)
+{
+    ULONGLONG denom;
+    if (!t || !t->PixelClockKhz || !t->HActive || !t->VActive) return 0ul;
+    denom = (ULONGLONG)(t->HActive + t->HBlank) * (ULONGLONG)(t->VActive + t->VBlank);
+    return denom ? (unsigned long)(((ULONGLONG)t->PixelClockKhz * 1000000ULL) / denom) : 0ul;
+}
+int Bc250TargetTimingValid(const BC250_TARGET_TIMING* t)
+{ return t && t->PixelClockKhz && t->HActive && t->VActive && t->HSyncWidth && t->VSyncWidth; }
 /* TargetPlans: the plan classes of each target, as the discovery of the link leaves them (bc250_sink.h). */
 typedef struct {
-    struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
-        unsigned char TargetPlans[BC250_EDID_MAX_MODES]; } Sink;
+    BC250_SINK Sink;
 } BC250_CONNECTOR_SNAPSHOT;
 #include "connector_modes_actual.inc"
 static unsigned checks,failures;
@@ -289,24 +305,24 @@ static void target_classes(void)
     /* The offer of the target modes for a pinned source mode: the targets of its size that have the plan of
        its format. The first target of the sink is the preferred one. */
     tgtAssigned=0;
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,NULL,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,NULL,~0ull,0)==STATUS_SUCCESS && Balanced());
     CHECK(tgtAssigned==1 && tgtSetId==BC250_CHILD_UID && tgtCount==ROWS);
     CHECK(tgtSet[0].WireFormatAndPreference.Preference==D3DKMDT_MP_PREFERRED &&
           tgtSet[1].WireFormatAndPreference.Preference==D3DKMDT_MP_NOTPREFERRED &&
           tgtSet[0].WireFormatAndPreference.Rgb==D3DKMDT_BITS_PER_COMPONENT_08);
     SourceOf(&source,&t[0],32);
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull,0)==STATUS_SUCCESS && Balanced());
     CHECK(tgtCount==1 && OfferedTarget(&t[0]) && !OfferedTarget(&t[1]));
     SourceOf(&source,&t[0],21);
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull,0)==STATUS_SUCCESS && Balanced());
     CHECK(tgtCount==2 && OfferedTarget(&t[0]) && OfferedTarget(&t[1]));
     SourceOf(&source,&t[2],32);
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull,0)==STATUS_SUCCESS && Balanced());
     CHECK(tgtCount==1 && OfferedTarget(&t[3]) && !OfferedTarget(&t[2]) &&
           tgtSet[0].WireFormatAndPreference.Preference==D3DKMDT_MP_NOTPREFERRED);
     /* The one eligible target has no plan for the pinned source mode: no set for the VidPN. */
     tgtAssigned=0;
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,1ull<<2)==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE);
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,1ull<<2,0)==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE);
     CHECK(Balanced() && !tgtAssigned && !tgtCount);
 
     /* The pivot on the source: the eligible targets of the source modes of the set. */

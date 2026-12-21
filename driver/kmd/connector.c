@@ -393,6 +393,76 @@ void ConnectorResetHdrMetaCache(BC250_DEVICE* Device)
     KeLowerIrql(oldIrql);
 }
 
+void ConnectorResetVrrStateCache(BC250_DEVICE* Device)
+{
+    BC250_CONNECTOR* c;
+    LONG seq;
+    KIRQL oldIrql;
+    if (!Device) return;
+    c = &Device->Connector;
+    KeRaiseIrql(DISPATCH_LEVEL, &oldIrql);
+    for (;;) {
+        seq = InterlockedCompareExchange(&c->VrrStateSeq, 0, 0);
+        if ((seq & 1) != 0) continue;
+        if (InterlockedCompareExchange(&c->VrrStateSeq, (LONG)((ULONG)seq + 1u), seq) == seq) break;
+    }
+    c->VrrStatePrimed = FALSE;
+    c->VrrStateQueued = BC250_VRR_STATE_INACTIVE;
+    c->VrrFixedHzQueued = 0u;
+    InterlockedExchange(&c->VrrStatePending, 0);
+    KeMemoryBarrier();
+    InterlockedExchange(&c->VrrStateSeq, (LONG)((ULONG)seq + 2u));
+    KeLowerIrql(oldIrql);
+}
+
+void ConnectorPrimeVrrStateCache(BC250_DEVICE* Device, ULONG State, ULONG FixedHz)
+{
+    BC250_CONNECTOR* c;
+    LONG seq;
+    KIRQL oldIrql;
+    if (!Device) return;
+    c = &Device->Connector;
+    KeRaiseIrql(DISPATCH_LEVEL, &oldIrql);
+    for (;;) {
+        seq = InterlockedCompareExchange(&c->VrrStateSeq, 0, 0);
+        if ((seq & 1) != 0) continue;
+        if (InterlockedCompareExchange(&c->VrrStateSeq, (LONG)((ULONG)seq + 1u), seq) == seq) break;
+    }
+    c->VrrStatePrimed = TRUE;
+    c->VrrStateQueued = State;
+    c->VrrFixedHzQueued = FixedHz;
+    InterlockedExchange(&c->VrrStatePending, 0);
+    KeMemoryBarrier();
+    InterlockedExchange(&c->VrrStateSeq, (LONG)((ULONG)seq + 2u));
+    KeLowerIrql(oldIrql);
+}
+
+void ConnectorQueueVrrState(BC250_DEVICE* Device, ULONG State, ULONG FixedHz)
+{
+    BC250_CONNECTOR* c = &Device->Connector;
+    LONG seq;
+    BOOLEAN unchanged;
+    if (!ReadAtomic(&c->Running) || !ReadAtomic(&c->Enabled) || ReadAtomic(&c->Suspended) ||
+        Device->Dxgk.DxgkCbQueueDpc == NULL)
+        return;
+    // Lock-free seqlock: safe at DIRQL inside WddmFlipTransaction / MPO3 flips.
+    // Deduplicates identical consecutive VRR states so steady-state flips do not queue DPC/worker/MMIO writes.
+    seq = InterlockedCompareExchange(&c->VrrStateSeq, 0, 0);
+    if ((seq & 1) != 0) return;
+    if (InterlockedCompareExchange(&c->VrrStateSeq, (LONG)((ULONG)seq + 1u), seq) != seq) return;
+    unchanged = c->VrrStatePrimed && c->VrrStateQueued == State && c->VrrFixedHzQueued == FixedHz;
+    if (!unchanged) {
+        c->VrrStatePrimed = TRUE;
+        c->VrrStateQueued = State;
+        c->VrrFixedHzQueued = FixedHz;
+    }
+    KeMemoryBarrier();
+    InterlockedExchange(&c->VrrStateSeq, (LONG)((ULONG)seq + 2u));
+    if (unchanged) return;
+    InterlockedExchange(&c->VrrStatePending, 1);
+    (void)Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
+}
+
 void ConnectorQueueHdrMeta(BC250_DEVICE* Device, BOOLEAN HasData, const BC250_HDR10_METADATA* Meta)
 {
     BC250_CONNECTOR* c = &Device->Connector;
@@ -428,7 +498,8 @@ void ConnectorDpc(BC250_DEVICE* Device)
     KIRQL irql;
     KeAcquireSpinLock(&c->Lock, &irql);
     if (c->Running && c->Enabled && !c->Suspended && !c->Queued && c->WorkItem &&
-        (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) || ReadAtomic(&c->HdrMetaPending))) {
+        (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) ||
+         ReadAtomic(&c->HdrMetaPending) || ReadAtomic(&c->VrrStatePending))) {
         c->Queued = 1;
         KeClearEvent(&c->Idle);
         IoQueueWorkItem(c->WorkItem, ConnectorWorker, DelayedWorkQueue, Device);
@@ -549,35 +620,61 @@ static void ConnectorWorker(PDEVICE_OBJECT Object, PVOID Context)
     BOOLEAN notify = FALSE, connected = FALSE;
     int sense = 0;
     UNREFERENCED_PARAMETER(Object);
-    // Only consume HdrMetaPending when no HPD or short-pulse event preempts it; otherwise
-    // leave HdrMetaPending armed so done: re-schedules the worker after ConnectorLinkCheck.
-    if (!changed && !rx && InterlockedExchange(&c->HdrMetaPending, 0)) {
-        BC250_HDR10_METADATA meta;
-        BOOLEAN hasData = FALSE, copied = FALSE;
-        ULONG tries;
-        RtlZeroMemory(&meta, sizeof(meta));
-        for (tries = 0u; tries < 4u; ++tries) {
-            LONG s1 = InterlockedCompareExchange(&c->HdrMetaSeq, 0, 0);
-            LONG s2;
-            if ((s1 & 1) != 0) continue;
-            KeMemoryBarrier();
-            hasData = c->HdrMetaHasData;
-            meta = c->HdrMetaQueued;
-            KeMemoryBarrier();
-            s2 = InterlockedCompareExchange(&c->HdrMetaSeq, 0, 0);
-            if (s1 == s2) { copied = TRUE; break; }
+    // Only consume HdrMetaPending / VrrStatePending when no HPD or short-pulse event preempts them;
+    // otherwise leave them armed so done: re-schedules the worker after ConnectorLinkCheck.
+    if (!changed && !rx && (ReadAtomic(&c->HdrMetaPending) || ReadAtomic(&c->VrrStatePending))) {
+        if (InterlockedExchange(&c->HdrMetaPending, 0)) {
+            BC250_HDR10_METADATA meta;
+            BOOLEAN hasData = FALSE, copied = FALSE;
+            ULONG tries;
+            RtlZeroMemory(&meta, sizeof(meta));
+            for (tries = 0u; tries < 4u; ++tries) {
+                LONG s1 = InterlockedCompareExchange(&c->HdrMetaSeq, 0, 0);
+                LONG s2;
+                if ((s1 & 1) != 0) continue;
+                KeMemoryBarrier();
+                hasData = c->HdrMetaHasData;
+                meta = c->HdrMetaQueued;
+                KeMemoryBarrier();
+                s2 = InterlockedCompareExchange(&c->HdrMetaSeq, 0, 0);
+                if (s1 == s2) { copied = TRUE; break; }
+            }
+            if (copied) {
+                ConnectorOperationAcquire(device);
+                if (ConnectorGenerationCurrent(device, generation))
+                    (void)ConnectorLinkUpdateHdrMeta(device, generation, hasData, hasData ? &meta : NULL);
+                ConnectorOperationRelease(device);
+            } else if (ReadAtomic(&c->Running)) {
+                InterlockedExchange(&c->HdrMetaPending, 1);
+            }
         }
-        if (copied) {
-            ConnectorOperationAcquire(device);
-            if (ConnectorGenerationCurrent(device, generation))
-                (void)ConnectorLinkUpdateHdrMeta(device, generation, hasData, hasData ? &meta : NULL);
-            ConnectorOperationRelease(device);
-        } else if (ReadAtomic(&c->Running)) {
-            InterlockedExchange(&c->HdrMetaPending, 1);
+        if (InterlockedExchange(&c->VrrStatePending, 0)) {
+            ULONG vrrState = BC250_VRR_STATE_INACTIVE, fixedHz = 0u, tries;
+            BOOLEAN copied = FALSE;
+            for (tries = 0u; tries < 4u; ++tries) {
+                LONG s1 = InterlockedCompareExchange(&c->VrrStateSeq, 0, 0);
+                LONG s2;
+                if ((s1 & 1) != 0) continue;
+                KeMemoryBarrier();
+                vrrState = c->VrrStateQueued;
+                fixedHz = c->VrrFixedHzQueued;
+                KeMemoryBarrier();
+                s2 = InterlockedCompareExchange(&c->VrrStateSeq, 0, 0);
+                if (s1 == s2) { copied = TRUE; break; }
+            }
+            if (copied) {
+                ConnectorOperationAcquire(device);
+                if (ConnectorGenerationCurrent(device, generation))
+                    (void)ConnectorLinkUpdateVrrState(device, generation, vrrState, fixedHz);
+                ConnectorOperationRelease(device);
+            } else if (ReadAtomic(&c->Running)) {
+                InterlockedExchange(&c->VrrStatePending, 1);
+            }
         }
         KeAcquireSpinLock(&c->Lock, &irql);
         c->Queued = 0;
-        if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) || ReadAtomic(&c->HdrMetaPending))) {
+        if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) ||
+                           ReadAtomic(&c->HdrMetaPending) || ReadAtomic(&c->VrrStatePending))) {
             delay.QuadPart = CONNECTOR_DEBOUNCE_100NS;
             KeSetTimer(&c->Debounce, delay, &c->DebounceDpc);
             InterlockedIncrement(&c->Rearms);
@@ -704,7 +801,8 @@ done:
     // ensuring no worker touches the embedded state after its final release.
     KeAcquireSpinLock(&c->Lock, &irql);
     c->Queued = 0;
-    if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) || ReadAtomic(&c->HdrMetaPending))) {
+    if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) ||
+                       ReadAtomic(&c->HdrMetaPending) || ReadAtomic(&c->VrrStatePending))) {
         delay.QuadPart = CONNECTOR_DEBOUNCE_100NS;
         KeSetTimer(&c->Debounce, delay, &c->DebounceDpc);
         InterlockedIncrement(&c->Rearms);
@@ -971,8 +1069,10 @@ static NTSTATUS ConnectorDrain(BC250_DEVICE* Device, BOOLEAN Suspend)
     InterlockedExchange(&c->Pending, 0);
     InterlockedExchange(&c->RxPending, 0);
     InterlockedExchange(&c->HdrMetaPending, 0);
+    InterlockedExchange(&c->VrrStatePending, 0);
     KeReleaseSpinLock(&c->Lock, irql);
     ConnectorResetHdrMetaCache(Device);
+    ConnectorResetVrrStateCache(Device);
     ConnectorOperationAcquire(Device);
     // Keep the cold-start reason readable after the early ring has wrapped,
     // even when OpenContext failed and no link context survived.

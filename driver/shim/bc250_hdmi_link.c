@@ -368,14 +368,39 @@ static int stopPacket0(BC250_HDMI_LINK* l)
     return failed?-1:0;
 }
 
-static int stopPacket5(BC250_HDMI_LINK* l)
+static int auxSlotInfo(unsigned slot,uint32_t* controlMask,uint32_t* lineReg,uint32_t* lineMask)
 {
-    uint32_t after;int failed=0;
-    if(restoreFields(l,R(HDMI_GENERIC_PACKET_CONTROL0),
-        M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_CONT)|M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_SEND),
-        0,0,&after))failed=1;
-    if(restoreFields(l,R(HDMI_GENERIC_PACKET_CONTROL3),
-        M(HDMI_GENERIC_PACKET_CONTROL3,HDMI_GENERIC5_LINE),0,0,&after))failed=1;
+    if(slot==BC250_HDMI_SLOT_FREESYNC_SPD) {
+        *controlMask=M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC4_CONT)|
+                     M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC4_SEND);
+        *lineReg=R(HDMI_GENERIC_PACKET_CONTROL3);
+        *lineMask=M(HDMI_GENERIC_PACKET_CONTROL3,HDMI_GENERIC4_LINE);
+        return 0;
+    }
+    if(slot==BC250_HDMI_SLOT_HDR_DRM) {
+        *controlMask=M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_CONT)|
+                     M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_SEND);
+        *lineReg=R(HDMI_GENERIC_PACKET_CONTROL3);
+        *lineMask=M(HDMI_GENERIC_PACKET_CONTROL3,HDMI_GENERIC5_LINE);
+        return 0;
+    }
+    if(slot==BC250_HDMI_SLOT_VTEM) {
+        *controlMask=M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC6_CONT)|
+                     M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC6_SEND);
+        *lineReg=R(HDMI_GENERIC_PACKET_CONTROL4);
+        *lineMask=M(HDMI_GENERIC_PACKET_CONTROL4,HDMI_GENERIC6_LINE);
+        return 0;
+    }
+    return -1;
+}
+
+static int stopPacketSlot(BC250_HDMI_LINK* l,unsigned slot)
+{
+    uint32_t after,controlMask,lineReg,lineMask;
+    int failed=0;
+    if(auxSlotInfo(slot,&controlMask,&lineReg,&lineMask))return -1;
+    if(restoreFields(l,R(HDMI_GENERIC_PACKET_CONTROL0),controlMask,0,0,&after))failed=1;
+    if(restoreFields(l,lineReg,lineMask,0,0,&after))failed=1;
     return failed?-1:0;
 }
 
@@ -385,7 +410,9 @@ int Bc250HdmiLinkRestore(BC250_HDMI_LINK *l)
     if (!l || !l->Dirty) return 0;
     l->RestoreRegister=0;
     if(l->PacketDirty && stopPacket0(l))result=-1;
-    if(l->Packet5Dirty && stopPacket5(l))result=-1;
+    if(l->Packet4Dirty && stopPacketSlot(l,BC250_HDMI_SLOT_FREESYNC_SPD))result=-1;
+    if(l->Packet5Dirty && stopPacketSlot(l,BC250_HDMI_SLOT_HDR_DRM))result=-1;
+    if(l->Packet6Dirty && stopPacketSlot(l,BC250_HDMI_SLOT_VTEM))result=-1;
     // Restore configuration, including the original bank selector, clock and
     // power. Try all entries but retain debt after any failed stop operation.
     for (i=l->Count;i>0;--i) {
@@ -399,7 +426,13 @@ int Bc250HdmiLinkRestore(BC250_HDMI_LINK *l)
         }
     }
     l->Active=0;
-    if (!result) { l->Dirty=0; l->Count=0; l->PacketDirty=0; l->PacketAdmitted=0; l->Packet5Dirty=0; l->Packet5Admitted=0; }
+    if (!result) {
+        l->Dirty=0; l->Count=0;
+        l->PacketDirty=0; l->PacketAdmitted=0;
+        l->Packet4Dirty=0; l->Packet4Admitted=0;
+        l->Packet5Dirty=0; l->Packet5Admitted=0;
+        l->Packet6Dirty=0; l->Packet6Admitted=0;
+    }
     return result;
 }
 
@@ -464,12 +497,10 @@ static int clearSavedBits(BC250_HDMI_LINK* l,uint32_t reg,uint32_t current,uint3
     return saveConfiguration(l,reg,current&~clearMask);
 }
 
-static int retirePacket5(BC250_HDMI_LINK* l)
+static int retirePacketSlot(BC250_HDMI_LINK* l,unsigned slot)
 {
-    uint32_t control,line,enabled,otg;
-    const uint32_t controlMask=M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_CONT)|
-        M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_SEND);
-    const uint32_t lineMask=M(HDMI_GENERIC_PACKET_CONTROL3,HDMI_GENERIC5_LINE);
+    uint32_t control,line,enabled,otg,controlMask,lineReg,lineMask;
+    if(auxSlotInfo(slot,&controlMask,&lineReg,&lineMask))return -1;
     if(readReg(l,R(HDMI_GENERIC_PACKET_CONTROL0),&control))return -1;
     if(!(control&controlMask))return 0;
     if(readReg(l,R(DIG_BE_EN_CNTL),&enabled) ||
@@ -482,23 +513,26 @@ static int retirePacket5(BC250_HDMI_LINK* l)
         l->Error=-1;return streamFailure(l,4,BC250_REG_DMU_OTG0_OTG_CONTROL/4u,0,otg,
             OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK,1);
     }
-    if(readReg(l,R(HDMI_GENERIC_PACKET_CONTROL3),&line))return -1;
-    // Update the already-journaled CONTROL0 baseline (from retirePacket0/admitPacket0)
-    // so Bc250HdmiLinkRestore keeps slot 5 stopped while preserving slots 1..4 and 6..7.
+    if(readReg(l,lineReg,&line))return -1;
+    // Update the already-journaled CONTROL0/lineReg baseline so Bc250HdmiLinkRestore
+    // keeps this retired slot stopped without disturbing sibling slots.
     if(clearSavedBits(l,R(HDMI_GENERIC_PACKET_CONTROL0),control,controlMask) ||
-       clearSavedBits(l,R(HDMI_GENERIC_PACKET_CONTROL3),line,lineMask))return -1;
+       clearSavedBits(l,lineReg,line,lineMask))return -1;
     if(updateReg(l,R(HDMI_GENERIC_PACKET_CONTROL0),controlMask,0) ||
-       updateReg(l,R(HDMI_GENERIC_PACKET_CONTROL3),lineMask,0))return -1;
+       updateReg(l,lineReg,lineMask,0))return -1;
     return 0;
 }
 
-static int admitPacket5(BC250_HDMI_LINK* l)
+static int admitPacketSlot(BC250_HDMI_LINK* l,unsigned slot)
 {
-    uint32_t line;
-    if(l->Packet5Admitted)return 0;
-    if(readReg(l,R(HDMI_GENERIC_PACKET_CONTROL3),&line) ||
-       saveConfiguration(l,R(HDMI_GENERIC_PACKET_CONTROL3),line))return -1;
-    l->Packet5Admitted=1;
+    uint32_t line,controlMask,lineReg,lineMask;
+    unsigned* admitted;
+    if(auxSlotInfo(slot,&controlMask,&lineReg,&lineMask))return -1;
+    admitted=(slot==BC250_HDMI_SLOT_FREESYNC_SPD)?&l->Packet4Admitted:
+             (slot==BC250_HDMI_SLOT_HDR_DRM)?&l->Packet5Admitted:&l->Packet6Admitted;
+    if(*admitted)return 0;
+    if(readReg(l,lineReg,&line) || saveConfiguration(l,lineReg,line))return -1;
+    *admitted=1;
     return 0;
 }
 
@@ -533,8 +567,10 @@ int Bc250HdmiStreamProgramEx(BC250_HDMI_LINK *l,const BC250_ATOM_CALLBACKS *io,u
     }
     if(retirePacket0(l))return streamResult(l);
     if(admitPacket0(l,0))return streamResult(l);
-    if(retirePacket5(l))return streamResult(l);
-    if(hdrDrm && admitPacket5(l))return streamResult(l);
+    if(retirePacketSlot(l,BC250_HDMI_SLOT_FREESYNC_SPD))return streamResult(l);
+    if(retirePacketSlot(l,BC250_HDMI_SLOT_HDR_DRM))return streamResult(l);
+    if(retirePacketSlot(l,BC250_HDMI_SLOT_VTEM))return streamResult(l);
+    if(hdrDrm && admitPacketSlot(l,BC250_HDMI_SLOT_HDR_DRM))return streamResult(l);
     l->StreamStage=3;
     REG_UPDATE(HDMI_GC,HDMI_GC_AVMUTE,1);
     if(l->Error)return streamResult(l);
@@ -570,26 +606,47 @@ int Bc250HdmiStreamProgram(BC250_HDMI_LINK *l,const BC250_ATOM_CALLBACKS *io,uin
 {
     return Bc250HdmiStreamProgramEx(l,io,pixelKHz,width,height,htotal,vtotal,8u,0,NULL);
 }
-int Bc250HdmiStreamUpdateHdr(BC250_HDMI_LINK *l,const BC250_HDR_PACKET *hdrDrm)
+static int updateAuxPacket(BC250_HDMI_LINK *l,unsigned slot,const BC250_HDR_PACKET *pktIn)
 {
     struct dcn10_stream_encoder stream={l};struct dcn10_stream_encoder *enc1=&stream;
-    struct dc_info_packet drm={0};
+    struct dc_info_packet pkt={0};
+    unsigned* dirty;
     if(!l)return -1;
     if(!l->StreamFailure.Valid)l->StreamStage=8;
     if(!l->Active || !l->Dirty || l->Error || !l->PacketAdmitted)
         return streamFailure(l,7,0,0,0,0,0);
-    if(admitPacket5(l))return streamResult(l);
-    if(hdrDrm) {
+    if(slot!=BC250_HDMI_SLOT_FREESYNC_SPD && slot!=BC250_HDMI_SLOT_HDR_DRM &&
+       slot!=BC250_HDMI_SLOT_VTEM)
+        return streamFailure(l,7,0,0,0,0,0);
+    if(admitPacketSlot(l,slot))return streamResult(l);
+    dirty=(slot==BC250_HDMI_SLOT_FREESYNC_SPD)?&l->Packet4Dirty:
+          (slot==BC250_HDMI_SLOT_HDR_DRM)?&l->Packet5Dirty:&l->Packet6Dirty;
+    if(pktIn) {
         (void)updateReg(l,BC250_REG_DMU_DIO_MEM_PWR_CTRL/4u,DIO_MEM_PWR_CTRL__HDMI0_MEM_PWR_FORCE_MASK,0);
         if(l->Error)return streamResult(l);
-        drm.valid=true;
-        drm.hb0=hdrDrm->Header[0];drm.hb1=hdrDrm->Header[1];
-        drm.hb2=hdrDrm->Header[2];drm.hb3=hdrDrm->Header[3];
-        memcpy(drm.sb,hdrDrm->Payload,sizeof(drm.sb));
-        l->Packet5Dirty=1;
+        pkt.valid=true;
+        pkt.hb0=pktIn->Header[0];pkt.hb1=pktIn->Header[1];
+        pkt.hb2=pktIn->Header[2];pkt.hb3=pktIn->Header[3];
+        memcpy(pkt.sb,pktIn->Payload,sizeof(pkt.sb));
+        *dirty=1;
     }
-    enc2_update_hdmi_info_packet(enc1,5,&drm);
+    enc2_update_hdmi_info_packet(enc1,slot,&pkt);
     return streamResult(l);
+}
+
+int Bc250HdmiStreamUpdateHdr(BC250_HDMI_LINK *l,const BC250_HDR_PACKET *hdrDrm)
+{
+    return updateAuxPacket(l,BC250_HDMI_SLOT_HDR_DRM,hdrDrm);
+}
+
+int Bc250HdmiStreamUpdateVrr(BC250_HDMI_LINK *l,unsigned slot,const BC250_HDR_PACKET *packet)
+{
+    if(slot!=BC250_HDMI_SLOT_FREESYNC_SPD && slot!=BC250_HDMI_SLOT_VTEM) {
+        if(!l)return -1;
+        if(!l->StreamFailure.Valid)l->StreamStage=8;
+        return streamFailure(l,7,0,0,0,0,0);
+    }
+    return updateAuxPacket(l,slot,packet);
 }
 
 int Bc250HdmiStreamMute(BC250_HDMI_LINK *l,int muted)

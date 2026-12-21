@@ -20,8 +20,9 @@
 #include "boot_logo.h"              // the boot-screen mascot drawn into the firmware's framebuffer at start
 #include "display_rotation.h"       // BD-247: which path rotations this driver shows, and the rotated bugcheck screen
 #include "gdi_admission.h"          // BD-296 part (b): Bc250CompositorAccount, the caller check of the compositor report
-#include "dcn_caps.h"               // per-IP display promotion gates (Hdr10)
+#include "dcn_caps.h"               // per-IP display promotion gates (Hdr10, Vrr)
 #include "hdr10_policy.h"           // 10-bit RGB / HDR10 wire format admission
+#include "wddm_level.h"             // BC250_WDDM_LEVEL_2_9 for V2 VidPN VRR target modes
 
 // display_rotation.h names the path rotation values as plain numbers for its host test; these are the WDK's.
 C_ASSERT(BC250_VPPR_UNINITIALIZED == D3DKMDT_VPPR_UNINITIALIZED && BC250_VPPR_IDENTITY == D3DKMDT_VPPR_IDENTITY);
@@ -1516,9 +1517,25 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTO
     return status;
 }
 
+static NTSTATUS DisplayQueryVidPnInterface(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
+    const DXGK_VIDPN_INTERFACE** OutVidPn, BOOLEAN* OutIsV2)
+{
+    NTSTATUS status;
+    if (OutIsV2) *OutIsV2 = FALSE;
+    if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId)) &&
+        Device->WddmLevel >= BC250_WDDM_LEVEL_2_9) {
+        status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V2, OutVidPn);
+        if (NT_SUCCESS(status)) {
+            if (OutIsV2) *OutIsV2 = TRUE;
+            return status;
+        }
+    }
+    return Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, OutVidPn);
+}
+
 static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
     const DXGK_VIDPN_INTERFACE* VidPn, D3DKMDT_HVIDPN VidPnHandle,
-    const D3DKMDT_VIDPN_SOURCE_MODE* PinnedSource, ULONGLONG Eligible)
+    const D3DKMDT_VIDPN_SOURCE_MODE* PinnedSource, ULONGLONG Eligible, BOOLEAN VidPnIsV2)
 {
     D3DKMDT_HVIDPNTARGETMODESET handle = NULL;
     const DXGK_VIDPNTARGETMODESET_INTERFACE* set = NULL;
@@ -1539,6 +1556,16 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
         if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)) &&
             Bc250SinkTargetSupports10Bit(&Snapshot->Sink, &Snapshot->Sink.Targets[i], pixelLimit, rateLimit)) {
             mode->WireFormatAndPreference.Rgb |= D3DKMDT_BITS_PER_COMPONENT_10;
+        }
+        if (VidPnIsV2 && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId))) {
+            BC250_VRR_RANGE vrrRange;
+            if (Bc250VrrComputeRange(&Snapshot->Sink, &Snapshot->Sink.Targets[i], BC250_VRR_OPTC2_MAX_VTOTAL, &vrrRange)) {
+                mode->MinimumVSyncFreq.Numerator = vrrRange.MinRefreshUhz;
+                mode->MinimumVSyncFreq.Denominator = 1000000u;
+            } else {
+                mode->MinimumVSyncFreq.Numerator = 0u;
+                mode->MinimumVSyncFreq.Denominator = 0u;
+            }
         }
         status = set->pfnAddMode(handle, mode);
         // A second timing with the same signal is the same mode to dxgkrnl (BD-189). edid.c keeps only the first,
@@ -1613,7 +1640,7 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     D3DKMDT_VIDEO_SIGNAL_INFO target;
     const BC250_TARGET_TIMING* timing;
     SIZE_T count = 0;
-    BOOLEAN sourcePinned = FALSE, targetPinned = FALSE;
+    BOOLEAN sourcePinned = FALSE, targetPinned = FALSE, vidpnIsV2 = FALSE;
     ULONGLONG eligible = ~0ull;
     NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     *Supported = FALSE;
@@ -1625,7 +1652,7 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     }
     if (!snapshot || snapshot->Sink.TargetCount > BC250_EDID_MAX_MODES) goto done;
     if (Handle) {
-        status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+        status = DisplayQueryVidPnInterface(Device, Handle, &vidpn, &vidpnIsV2);
         if (!NT_SUCCESS(status)) goto done;
         status = vidpn->pfnGetTopology(Handle, &topologyHandle, &topology);
         if (!NT_SUCCESS(status)) goto done;
@@ -1660,8 +1687,11 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
         {
             const BOOLEAN active = (PathFlags & BC250_PATH_ACTIVE) != 0;
             ULONG linkFlags = PathFlags;
+            BC250_VRR_RANGE vrrRange;
             if (source.Format.Graphics.PixelFormat != D3DDDIFMT_A8R8G8B8 ||
-                (PathFlags & (BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10)) != 0)
+                (PathFlags & (BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10)) != 0 ||
+                (active && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId)) &&
+                 Bc250VrrComputeRange(&snapshot->Sink, timing, BC250_VRR_OPTC2_MAX_VTOTAL, &vrrRange)))
                 linkFlags &= ~BC250_PATH_PRESERVE_INHERITED;
             status = ConnectorLinkCommitResult(Device, snapshot, active ? timing : NULL,
                 active ? source.Format.Graphics.PrimSurfSize.cx : 0u,
@@ -1691,7 +1721,7 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
             status = ConnectorOfferSources(Device, snapshot, vidpn, Handle, targetPinned ? &target : NULL, eligible);
         if (NT_SUCCESS(status) && !targetPinned &&
             !(Enum->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET && Enum->EnumPivot.VidPnTargetId == BC250_CHILD_UID))
-            status = ConnectorOfferTargets(Device, snapshot, vidpn, Handle, sourcePinned ? &source : NULL, eligible);
+            status = ConnectorOfferTargets(Device, snapshot, vidpn, Handle, sourcePinned ? &source : NULL, eligible, vidpnIsV2);
         if (!NT_SUCCESS(status)) goto done;
         if (path->ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED && Enum->EnumPivotType != D3DKMDT_EPT_SCALING) {
             RtlZeroMemory(&update.ContentTransformation.ScalingSupport, sizeof(update.ContentTransformation.ScalingSupport));

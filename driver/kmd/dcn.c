@@ -610,6 +610,12 @@ static NTSTATUS DcnFlipWriteSequence(_Inout_ BC250_DEVICE* Device, ULONGLONG Tar
         (value&~HUBPREQ0_DCSURF_SURFACE_PITCH__PITCH_MASK)|(Pitch/BytesPerPixel-1),Quiet);
     if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, (ULONG)(Target >> 32), Quiet);
     if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, (ULONG)(Target & 0xFFFFFFFFull), Quiet);
+    // Wave D2c: atomic OPTC DRR VTotalMin/Max update inside the same OTG_MASTER_UPDATE_LOCK (0-based, max first).
+    if (NT_SUCCESS(status) && Device->PendingVrrVTotalMin > 0u && Device->PendingVrrVTotalMax >= Device->PendingVrrVTotalMin) {
+        status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MAX, Device->PendingVrrVTotalMax - 1u, Quiet);
+        if (NT_SUCCESS(status))
+            status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MIN, Device->PendingVrrVTotalMin - 1u, Quiet);
+    }
     if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 0, Quiet);
     if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_TRIGA_MANUAL_TRIG, 1, Quiet);
     if (!NT_SUCCESS(status))
@@ -618,6 +624,37 @@ static NTSTATUS DcnFlipWriteSequence(_Inout_ BC250_DEVICE* Device, ULONGLONG Tar
         // after a refused flip; no address or trigger write follows a timeout.
         (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 0, Quiet);
     }
+    return status;
+}
+
+NTSTATUS DcnUpdateVrrDrr(_Inout_ BC250_DEVICE* Device, ULONG VTotalMin, ULONG VTotalMax)
+{
+    NTSTATUS status;
+    ULONG value = 0, waited = 0;
+    if (Device == NULL || Device->Mmio == NULL || !Device->DcnWriteEnabled ||
+        VTotalMin < 4u || VTotalMax < VTotalMin || VTotalMax > BC250_VRR_OPTC2_MAX_VTOTAL)
+        return STATUS_INVALID_PARAMETER;
+    status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 1, TRUE);
+    if (NT_SUCCESS(status)) {
+        for (;;) {
+            status = MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, &value);
+            if (!NT_SUCCESS(status) ||
+                (value & OTG0_OTG_MASTER_UPDATE_LOCK__UPDATE_LOCK_STATUS_MASK) != 0) break;
+            if (waited == 10) {
+                InterlockedIncrement(&Device->DcnLockTimeouts);
+                status = STATUS_IO_TIMEOUT;
+                break;
+            }
+            KeStallExecutionProcessor(1);
+            waited++;
+        }
+    }
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MAX, VTotalMax - 1u, TRUE);
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MIN, VTotalMin - 1u, TRUE);
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 0, TRUE);
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_TRIGA_MANUAL_TRIG, 1, TRUE);
+    if (!NT_SUCCESS(status))
+        (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 0, TRUE);
     return status;
 }
 
@@ -1302,6 +1339,18 @@ NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device)
 // selects it, and high IRQL alone is not an authorization to bypass the writer protocol.
 NTSTATUS DcnRestorePostDisplaySerialized(_Inout_ BC250_DEVICE* Device)
 {
+    if (InterlockedExchange(&Device->CommittedVrrActive, 0) != 0 &&
+        Device->Mmio != NULL && Device->DcnWriteEnabled)
+    {
+        ULONG vt = 0;
+        if (NT_SUCCESS(MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL, &vt)))
+        {
+            vt &= OTG0_OTG_V_TOTAL__OTG_V_TOTAL_MASK;
+            (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MAX, vt, TRUE);
+            (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MIN, vt, TRUE);
+        }
+        (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_CONTROL, 0, TRUE);
+    }
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0))
         return DcnRuntimeSurfaceAuthorized(Device,TRUE,TRUE);
     return DcnFirmwareSurfaceCore(Device,TRUE,TRUE);
@@ -2095,6 +2144,8 @@ BOOLEAN DcnFlipIsAddressOnly(_In_ const BC250_DEVICE* Device, _In_opt_ const BC2
              ? Device->RuntimePost.Pitch
              : (Device->DcnFirmwareKnown ? Device->DcnFirmwarePitch : Device->Post.Pitch));
     const ULONG currentFormat = Device->DcnPlaneFormats ? Device->DcnPlaneFormat : BC250_PLANE_FORMAT_ARGB8888;
+    // Never run an immediate tearing flip while also reprogramming OPTC DRR VTotal bounds.
+    if (Device->PendingVrrVTotalMin != 0u) return FALSE;
     return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && PlaneFormat == currentFormat)
                ? TRUE
                : FALSE;
@@ -2466,7 +2517,18 @@ NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank
     end = (bounds & OTG0_OTG_V_BLANK_START_END__OTG_V_BLANK_END_MASK) >> OTG0_OTG_V_BLANK_START_END__OTG_V_BLANK_END__SHIFT;
     total = ((total & OTG0_OTG_V_TOTAL__OTG_V_TOTAL_MASK) >> OTG0_OTG_V_TOTAL__OTG_V_TOTAL__SHIFT) + 1;
     line = (position & OTG0_OTG_STATUS_POSITION__OTG_VERT_COUNT_MASK) >> OTG0_OTG_STATUS_POSITION__OTG_VERT_COUNT__SHIFT;
-    if (start >= total || end >= total || line >= total || start == end) return STATUS_DEVICE_NOT_READY;
+    {
+        ULONG vrrMax = InterlockedCompareExchange((volatile LONG*)&Device->CommittedVrrActive, 0, 0)
+            ? (ULONG)InterlockedCompareExchange((volatile LONG*)&Device->CommittedVrrMaxVTotal, 0, 0) : 0u;
+        ULONG maxTotal = (vrrMax > total) ? vrrMax : total;
+        if (start >= total || end >= total || line >= maxTotal || start == end) return STATUS_DEVICE_NOT_READY;
+        if (line >= total) {
+            // VRR extended front porch beyond nominal VTotal is in vertical blank.
+            *InBlank = TRUE;
+            *ScanLine = 0;
+            return STATUS_SUCCESS;
+        }
+    }
     *InBlank = start < end ? (line >= start && line < end) : (line >= start || line < end);
     // D3D raster status starts line zero at the first active line (blank end).
     *ScanLine = *InBlank ? 0 : (line + total - end) % total;

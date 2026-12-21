@@ -125,6 +125,8 @@ static void Execute(void)
     } else if (!isWrite) {
         for (i = 0; i < len; i++) g_m.rx[1 + i] = g_m.dpcd[(addr + i) % sizeof(g_m.dpcd)];
         g_m.rxLen += len;
+    } else {
+        for (i = 0; i < len; i++) g_m.dpcd[(addr + i) % sizeof(g_m.dpcd)] = g_m.tx[4 + i];
     }
     g_m.swStatus = Status(g_m.rxLen, 0);
 }
@@ -334,6 +336,25 @@ static void TestDpcd(void)
         CHECK(Bc250AuxTransfer(&s, BC250_AUX_DP_READ, 0, big, 17, &got) == BC250_DISP_STATUS_INVALID);
         CHECK(Bc250AuxTransfer(&s, BC250_AUX_DP_READ, 0x100000, big, 1, &got) == BC250_DISP_STATUS_INVALID);
         CHECK(Bc250AuxTransfer(&s, BC250_AUX_DP_READ, 0, 0, 1, &got) == BC250_DISP_STATUS_INVALID);
+    }
+    // Wave D2b: DPCD 0x0107 MSA_TIMING_PAR_IGNORE_EN RMW preserves low bits and skips redundant writes.
+    {
+        unsigned long txBefore;
+        g_m.dpcd[0x0107u % sizeof(g_m.dpcd)] = 0x15u;
+        txBefore = s.Transactions;
+        CHECK(Bc250AuxDpcdSetIgnoreMsaTiming(&s, 1) == 0);
+        CHECK(g_m.dpcd[0x0107u % sizeof(g_m.dpcd)] == 0x95u);
+        CHECK(s.Transactions == txBefore + 2ul); // 1 read + 1 write
+        txBefore = s.Transactions;
+        CHECK(Bc250AuxDpcdSetIgnoreMsaTiming(&s, 1) == 0);
+        CHECK(s.Transactions == txBefore + 1ul); // already set: read only, no write
+        txBefore = s.Transactions;
+        CHECK(Bc250AuxDpcdSetIgnoreMsaTiming(&s, 0) == 0);
+        CHECK(g_m.dpcd[0x0107u % sizeof(g_m.dpcd)] == 0x15u);
+        CHECK(s.Transactions == txBefore + 2ul); // 1 read + 1 write
+        CHECK(Bc250AuxClose(&s) == 0);
+        CHECK(Bc250AuxDpcdSetIgnoreMsaTiming(&s, 1) == BC250_DISP_STATUS_INVALID);
+        CHECK(Bc250AuxDpcdSetIgnoreMsaTiming(0, 1) == BC250_DISP_STATUS_INVALID);
     }
 }
 

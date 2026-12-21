@@ -321,6 +321,18 @@ long Bc250AuxDpcdRead(BC250_AUX_SESSION* Session, unsigned long Address, unsigne
     return BC250_DISP_STATUS_SUCCESS;
 }
 
+long Bc250AuxDpcdSetIgnoreMsaTiming(BC250_AUX_SESSION* Session, int Enable)
+{
+    unsigned char cur = 0, next;
+    unsigned long got = 0;
+    if (!Session || !Session->Open) return BC250_DISP_STATUS_INVALID;
+    TRY(Bc250AuxDpcdRead(Session, 0x0107ul, &cur, 1ul));
+    next = Enable ? (unsigned char)(cur | 0x80u) : (unsigned char)(cur & ~0x80u);
+    if (next == cur) return BC250_DISP_STATUS_SUCCESS;
+    TRY(Bc250AuxTransfer(Session, BC250_AUX_DP_WRITE, 0x0107ul, &next, 1ul, &got));
+    return BC250_DISP_STATUS_SUCCESS;
+}
+
 // One 128-byte block as amdgpu reads it on unit A (E03): the segment pointer when the block is past the first
 // segment (not in the trace: unit A's EDID has two blocks), address-only write, the offset write, the read
 // restart, 16-byte reads with MOT, and the address-only read without MOT, which is the stop.

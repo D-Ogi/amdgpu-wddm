@@ -211,6 +211,42 @@ int main(void)
     }
     CHECK(Bc250OptcProgram(&io,&bad,&sync,0)==BC250_DISP_STATUS_INVALID && !model.access);
     CHECK(Bc250OptcProgram(&io,&hd,&sync,2)==BC250_DISP_STATUS_INVALID && !model.access);
+
+    // Wave D2b: OPTC2 DRR (VRR) SetDrr, DisableDrr (explicit and OTG_V_TOTAL auto-read),
+    // ReadDrrLastVTotal, and invalid argument refusal.
+    memset(&model,0,sizeof(model));
+    CHECK(Bc250OptcProgram(&io,&hd,&sync,1)==0);
+    CHECK(Bc250OptcSetDrr(&io,1125ul,2250ul,1125ul)==0);
+    CHECK(F(OTG_V_TOTAL_MIN,OTG_V_TOTAL_MIN)==1124ul);
+    CHECK(F(OTG_V_TOTAL_MAX,OTG_V_TOTAL_MAX)==2249ul);
+    CHECK(field(REG(OTG0_OTG_V_TOTAL_CONTROL),OTG0_OTG_V_TOTAL_CONTROL__OTG_V_TOTAL_MIN_SEL_MASK)==1ul);
+    CHECK(field(REG(OTG0_OTG_V_TOTAL_CONTROL),OTG0_OTG_V_TOTAL_CONTROL__OTG_V_TOTAL_MAX_SEL_MASK)==1ul);
+    CHECK(field(REG(OTG0_OTG_V_TOTAL_CONTROL),OTG0_OTG_V_TOTAL_CONTROL__OTG_SET_V_TOTAL_MIN_MASK_MASK)==2ul);
+    CHECK(field(REG(OTG0_OTG_TRIGA_CNTL),OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_SOURCE_SELECT_MASK)==21ul);
+    CHECK(field(REG(OTG0_OTG_TRIGA_CNTL),OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_RISING_EDGE_DETECT_CNTL_MASK)==1ul);
+    CHECK(field(REG(OTG0_OTG_TRIGA_CNTL),OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_CLEAR_MASK)==1ul);
+    CHECK(field(REG(OTG0_OTG_STATIC_SCREEN_CONTROL),OTG0_OTG_STATIC_SCREEN_CONTROL__OTG_STATIC_SCREEN_EVENT_MASK_MASK)==0x0800ul);
+    CHECK(field(REG(OTG0_OTG_STATIC_SCREEN_CONTROL),OTG0_OTG_STATIC_SCREEN_CONTROL__OTG_STATIC_SCREEN_FRAME_COUNT_MASK)==2ul);
+    // ReadDrrLastVTotal decodes OTG_V_TOTAL_LAST_USED_BY_DRR (+1 when nonzero, 0 when raw 0).
+    {
+        unsigned long lastVt=99ul;
+        model.reg[REG(OTG0_OTG_DRR_CONTROL)/4]=0ul;
+        CHECK(Bc250OptcReadDrrLastVTotal(&io,&lastVt)==0 && lastVt==0ul);
+        model.reg[REG(OTG0_OTG_DRR_CONTROL)/4]=(1799ul<<OTG0_OTG_DRR_CONTROL__OTG_V_TOTAL_LAST_USED_BY_DRR__SHIFT);
+        CHECK(Bc250OptcReadDrrLastVTotal(&io,&lastVt)==0 && lastVt==1800ul);
+        CHECK(Bc250OptcReadDrrLastVTotal(&io,NULL)==BC250_DISP_STATUS_INVALID);
+    }
+    // DisableDrr with NominalVTotal == 0 reads OTG_V_TOTAL (1124 -> 1125) and zeroes V_TOTAL_CONTROL / STATIC_SCREEN_CONTROL.
+    CHECK(Bc250OptcDisableDrr(&io,0ul)==0);
+    CHECK(F(OTG_V_TOTAL_MIN,OTG_V_TOTAL_MIN)==1124ul && F(OTG_V_TOTAL_MAX,OTG_V_TOTAL_MAX)==1124ul);
+    CHECK(model.reg[REG(OTG0_OTG_V_TOTAL_CONTROL)/4]==0ul);
+    CHECK(model.reg[REG(OTG0_OTG_STATIC_SCREEN_CONTROL)/4]==0ul);
+    // Invalid DRR bounds must refuse before any MMIO.
+    total=model.access;
+    CHECK(Bc250OptcSetDrr(&io,1124ul,2250ul,1125ul)==BC250_DISP_STATUS_INVALID && model.access==total);
+    CHECK(Bc250OptcSetDrr(&io,2251ul,2250ul,1125ul)==BC250_DISP_STATUS_INVALID && model.access==total);
+    CHECK(Bc250OptcSetDrr(&io,1125ul,32769ul,1125ul)==BC250_DISP_STATUS_INVALID && model.access==total);
+    CHECK(Bc250OptcDisableDrr(&io,3ul)==BC250_DISP_STATUS_INVALID && model.access==total);
     printf("optc_test: %u checks, %u failures\n",checks,failures);
     return failures?1:0;
 }
