@@ -10141,6 +10141,46 @@
       "workspace_from_kits": false
     },
     {
+      "recipe": "tools/build/build-umd-d3d12.ps1",
+      "commit": "7ae509c86274de419c7894d58c025429cdd0eb2a",
+      "bindings": {
+        "tools/build/build-umd-d3d12.ps1": "da80306fe7a6a5071bbcdcb04056d47681e408fb",
+        "tools/build": "7ee0421159049ed4d5731a9cd73dd4ebd64cde69",
+        "tools/quality": "d6754dd7980bf31bc032590e997d431bb40a30c9",
+        "tools/release/installer": "f2e31328e3a2755204caf98c0bbaa14e8fc39872",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        },
+        {
+          "path": "{root}/toolchain/nuget/microsoft.windows.wdk.x64/c/Include/10.0.26100.0/um",
+          "required": true,
+          "parameter": "DdiInclude"
+        },
+        {
+          "path": "{root}/toolchain/nuget/microsoft.direct3d.d3d12.1.619.6/build/native/include",
+          "required": true,
+          "parameter": "ApiInclude"
+        }
+      ],
+      "workspace_from_kits": false
+    },
+    {
       "recipe": "tools/win/amdgpu_wddm_control/build.ps1",
       "commit": "43666db382f6742c4544b055a5ec837254c64f50",
       "bindings": {
