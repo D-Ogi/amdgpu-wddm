@@ -418,7 +418,7 @@ def plan_build(
     elif iso.boot_efi_path and os.path.isfile(iso.boot_efi_path) and payload.db_esl_path:
         trust = verify_bootloader_trusted_by_db(iso.boot_efi_path, Path(payload.db_esl_path).read_bytes())
         iso.bootloader_trust_checked = True
-        iso.bootloader_trusted_by_db = trust.trusted_by_db
+        iso.bootloader_trusted_by_db = True if trust.trusted_by_db else False
         iso.bootloader_signer_sha256 = trust.matched_cert_sha256
         iso.bootloader_trust_detail = trust.detail
         if not trust.trusted_by_db:

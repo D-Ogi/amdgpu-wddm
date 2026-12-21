@@ -1669,7 +1669,8 @@ EFI_STATUS stage_ui_present_rect(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const EFI_GR
 				 EFI_GRAPHICS_OUTPUT_BLT_PIXEL *strip, unsigned strip_logical_rows,
 				 unsigned rx, unsigned ry, unsigned rw, unsigned rh)
 {
-	unsigned screen_w, screen_h, scale, out_w, out_h, dst_x, dst_y, sub_out_w;
+	unsigned screen_w, screen_h, scale, out_w, out_h, dst_x, dst_y;
+	UINTN sub_out_w;
 	EFI_STATUS status;
 
 	if (gop == NULL || gop->Blt == NULL || gop->Mode == NULL || gop->Mode->Info == NULL || canvas == NULL)
@@ -1693,13 +1694,13 @@ EFI_STATUS stage_ui_present_rect(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const EFI_GR
 	if (scale == 1u) {
 		UINTN delta = (rx == 0u && rw == STAGE_UI_CANVAS_W)
 				      ? 0u
-				      : (UINTN)(STAGE_UI_CANVAS_W * sizeof(EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+				      : (UINTN)STAGE_UI_CANVAS_W * sizeof(EFI_GRAPHICS_OUTPUT_BLT_PIXEL);
 		return gop->Blt(gop, (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)canvas, EfiBltBufferToVideo,
-				rx, ry, dst_x + rx, dst_y + ry, rw, rh, delta);
+				rx, ry, (UINTN)dst_x + rx, (UINTN)dst_y + ry, rw, rh, delta);
 	}
 
 	if (strip == NULL || strip_logical_rows == 0u) return EFI_INVALID_PARAMETER;
-	sub_out_w = rw * scale;
+	sub_out_w = (UINTN)rw * (UINTN)scale;
 	{
 		unsigned y = 0u;
 		while (y < rh) {
@@ -1710,20 +1711,22 @@ EFI_STATUS stage_ui_present_rect(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const EFI_GR
 				const EFI_GRAPHICS_OUTPUT_BLT_PIXEL *src_row =
 					canvas + (size_t)(ry + y + ly) * STAGE_UI_CANVAS_W + rx;
 				EFI_GRAPHICS_OUTPUT_BLT_PIXEL *first_dst =
-					strip + (size_t)(ly * scale) * sub_out_w;
+					strip + (size_t)ly * (size_t)scale * (size_t)sub_out_w;
 				EFI_GRAPHICS_OUTPUT_BLT_PIXEL *p = first_dst;
 				for (lx = 0u; lx < rw; lx++) {
 					EFI_GRAPHICS_OUTPUT_BLT_PIXEL px = src_row[lx];
 					for (sx = 0u; sx < scale; sx++) *p++ = px;
 				}
 				for (sy = 1u; sy < scale; sy++) {
-					memcpy(first_dst + (size_t)sy * sub_out_w, first_dst,
+					memcpy(first_dst + (size_t)sy * (size_t)sub_out_w, first_dst,
 					       (size_t)sub_out_w * sizeof(*first_dst));
 				}
 			}
 			status = gop->Blt(gop, strip, EfiBltBufferToVideo,
-					  0, 0, dst_x + rx * scale, dst_y + (ry + y) * scale,
-					  sub_out_w, chunk * scale, 0);
+					  0, 0,
+					  (UINTN)dst_x + (UINTN)rx * (UINTN)scale,
+					  (UINTN)dst_y + (UINTN)(ry + y) * (UINTN)scale,
+					  sub_out_w, (UINTN)chunk * (UINTN)scale, 0);
 			if (EFI_ERROR(status)) return status;
 			y += chunk;
 		}
