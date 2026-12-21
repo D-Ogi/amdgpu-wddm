@@ -539,10 +539,22 @@ for _name in DISPLAY_OPTC_REGS:
             DISPLAY_PIPE_READS.remove(_name)
         DISPLAY_PIPE_WRITES.append(_name)
 DISPLAY_DP_STREAM = json.loads((ROOT / 'driver/shim/dp_stream_registers.json').read_text())
-DISPLAY_DP_STREAM_NEW = [n for n in DISPLAY_DP_STREAM if n not in
+# DP secondary data packet (GSP0 VSC SDP / GSP3 HDR10 DRM SDP) registers written by
+# Bc250DpInfoPacketWrite / Bc250DpInfoPacketsStop (mirrors AMD enc1_update_generic_info_packet
+# and enc1_stream_encoder_update_dp_info_packets, with audio-safe RMW on DP0_DP_SEC_CNTL).
+DISPLAY_DP_INFO_WRITES = [
+    "mmDIO_MEM_PWR_CTRL",
+    "mmDIG0_AFMT_CNTL",
+    "mmDIG0_AFMT_VBI_PACKET_CONTROL",
+    "mmDIG0_AFMT_VBI_PACKET_CONTROL1",
+    "mmDIG0_AFMT_GENERIC_HDR",
+    *[f"mmDIG0_AFMT_GENERIC_{n}" for n in range(8)],
+    "mmDP0_DP_SEC_CNTL",
+]
+DISPLAY_DP_STREAM_NEW = [n for n in DISPLAY_DP_STREAM + DISPLAY_DP_INFO_WRITES if n not in
                         DISPLAY_AUX_WRITES + DISPLAY_AUX_READS + DISPLAY_PIPE_WRITES + DISPLAY_PIPE_READS +
                         DISPLAY_DDC_WRITES + DISPLAY_DDC_READS]
-for _name in DISPLAY_DP_STREAM:
+for _name in DISPLAY_DP_STREAM + DISPLAY_DP_INFO_WRITES:
     if _name not in DISPLAY_PIPE_WRITES + DISPLAY_AUX_WRITES + DISPLAY_DDC_WRITES:
         if _name in DISPLAY_PIPE_READS:
             DISPLAY_PIPE_READS.remove(_name)

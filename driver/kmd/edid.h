@@ -129,6 +129,7 @@ typedef struct _BC250_EDID_INFO {
     int Hdmi;                          // HDMI Licensing VSDB (OUI 000C03), not merely a CTA block
     int BasicAudio;                    // CTA header bit 6: 2-channel LPCM 32/44.1/48 kHz, 16 bit
     unsigned long MaxTmdsClockKhz;      // HDMI VSDB byte 7, 5 MHz units; 0 means not specified
+    int HdmiDc30bit;                    // HDMI 1.4b VSDB payload byte 5 bit 4 (DC_30bit, 10 bpc deep color)
     unsigned long SadCount;
     BC250_EDID_SAD Sads[BC250_EDID_MAX_SADS];
     int HasSpeaker;

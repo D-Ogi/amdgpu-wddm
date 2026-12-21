@@ -326,8 +326,9 @@ static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
                 }
             } else if (tag == 3 && len >= 5 && p[0] == 0x03 && p[1] == 0x0C && p[2] == 0x00) {
                 // HDMI 1.4b 8.3.2: HDMI VSDB includes OUI and physical address.
-                // The optional Max_TMDS_Clock octet is payload byte 6, in 5 MHz.
+                // Optional byte 5 bit 4 is DC_30bit (10 bpc deep color); optional byte 6 is Max_TMDS_Clock in 5 MHz.
                 Info->Hdmi = 1;
+                if (len >= 6 && (p[5] & 0x10u)) Info->HdmiDc30bit = 1;
                 if (len >= 7 && p[6] && (!Info->MaxTmdsClockKhz || (unsigned long)p[6] * 5000ul < Info->MaxTmdsClockKhz))
                     Info->MaxTmdsClockKhz = (unsigned long)p[6] * 5000ul;
             } else if (tag == 3 && len >= 7 && p[0] == 0xD8 && p[1] == 0x5D && p[2] == 0xC4) {
