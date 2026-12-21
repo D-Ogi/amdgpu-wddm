@@ -12956,7 +12956,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     ULONG edge, pitch, planeFormat;
     const BC250_PLANE_ENCODING* plane;
     ULONGLONG bytes = 0;
-    BOOLEAN changed, scanout = FALSE, vrrValid = FALSE, vrrChanged = FALSE;
+    BOOLEAN changed, scanout = FALSE, vrrValid = FALSE;
     ULONG vrrState = BC250_VRR_STATE_INACTIVE, vrrFixedHz = 0u;
     uint32_t vrrMin = 0u, vrrMax = 0u;
     BC250_WDDM_OBJECT* scanoutObject = NULL;
@@ -13057,55 +13057,28 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     InterlockedIncrement(&wddm->FlipEdges[edge]);
     // The format is part of what the plane shows: the same address in another format is a change.
     // BD-223: so is the same address in another pipe shape.
-    // Wave D2c: a VRR Duration change that moves OTG_V_TOTAL_MIN/MAX is also a hardware change so
-    // same-address flips still program OPTC DRR and notify ConnectorWorker.
-    device->PendingVrrVTotalMin = 0u;
-    device->PendingVrrVTotalMax = 0u;
-    if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
-        InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0 &&
-        Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
-                                         args->Duration, &vrrMin, &vrrMax,
-                                         (unsigned*)&vrrState, (unsigned*)&vrrFixedHz))
-    {
-        vrrValid = TRUE;
-        if ((LONG)vrrMin != InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) ||
-            (LONG)vrrMax != InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
-        {
-            vrrChanged = TRUE;
-            device->PendingVrrVTotalMin = vrrMin;
-            device->PendingVrrVTotalMax = vrrMax;
-        }
-    }
     changed = wddm->PrimaryNeedsRestore || wddm->PrimaryAddress.QuadPart != address || pitch != wddm->PrimaryPitch ||
               planeFormat != wddm->PrimaryPlaneFormat ||
               InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 ||
-              !DcnPlaneShapeIs(device, shape) || vrrChanged;
+              !DcnPlaneShapeIs(device, shape);
 
     switch (edge)
     {
     case BC250_FLIP_EDGE_FAULTING:
         // F0: nothing is programmed. The OS keeps the previous primary referenced (facts M904) and recovers.
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
         flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
         return TRUE;
     case BC250_FLIP_EDGE_OVERLAP:
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
         WddmFlipFault(device, wddm, BC250_FLIP_FAULT_OVERLAP, WddmFlipNode(args));
         flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
         return TRUE;
     case BC250_FLIP_EDGE_REFUSED:
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
         if (exclusive && immediate) { InterlockedIncrement(&wddm->ExclusiveRefused); flip->Result = status; }
         else { if (exclusive) InterlockedIncrement(&wddm->ExclusiveFailed); flip->Result = status; }
         return TRUE;
     case BC250_FLIP_EDGE_DEPOSIT_VSYNC:
     case BC250_FLIP_EDGE_DEPOSIT_DRAINED:
     case BC250_FLIP_EDGE_DEPOSIT_UNPROVEN:
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
         // A safe bridge does not implement the requested flip. Do not promise
         // immediate or next-VSync presentation while a long writer owns the pipe.
         // Refusal preserves OS ownership and is ordinary contention, not E5.
@@ -13129,6 +13102,29 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         return TRUE;
     default:
         break;
+    }
+
+    // Wave D2c: evaluate VRR Duration only on edge E (WriterActive == 0 under interrupt lock L),
+    // strictly serialized against every WddmPrimaryExclusiveBegin/ClearDeviceVrrState writer.
+    // A VRR Duration change that moves OTG_V_TOTAL_MIN/MAX is also a hardware change so
+    // same-address flips still program OPTC DRR and notify ConnectorWorker.
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    if (device->VidPnFlipEnabled &&
+        Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
+        InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0 &&
+        Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
+                                         args->Duration, &vrrMin, &vrrMax,
+                                         (unsigned*)&vrrState, (unsigned*)&vrrFixedHz))
+    {
+        vrrValid = TRUE;
+        if ((LONG)vrrMin != InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) ||
+            (LONG)vrrMax != InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
+        {
+            device->PendingVrrVTotalMin = vrrMin;
+            device->PendingVrrVTotalMax = vrrMax;
+            changed = TRUE;
+        }
     }
 
     // BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: on edge E, an immediate flip is safe only when the hardware
