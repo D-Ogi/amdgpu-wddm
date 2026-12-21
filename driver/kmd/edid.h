@@ -129,6 +129,8 @@ typedef struct _BC250_EDID_INFO {
     BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
     unsigned long CtaBlocks;
     int Hdmi;                          // HDMI Licensing VSDB (OUI 000C03), not merely a CTA block
+    int HasCecPhysAddr;                // HDMI VSDB bytes 4-5 carry a valid CEC physical address (!= 0xFFFF)
+    unsigned short CecPhysAddr;        // packed A.B.C.D (nibbles [15:12].[11:8].[7:4].[3:0]), 0xFFFF when absent
     int BasicAudio;                    // CTA header bit 6: 2-channel LPCM 32/44.1/48 kHz, 16 bit
     unsigned long MaxTmdsClockKhz;      // HDMI VSDB byte 7, 5 MHz units; 0 means not specified
     int HdmiDc30bit;                    // HDMI 1.4b VSDB payload byte 5 bit 4 (DC_30bit, 10 bpc deep color)

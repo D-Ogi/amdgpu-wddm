@@ -320,6 +320,20 @@ static BC250_CONNECTOR_SNAPSHOT* AllocateSnapshot(ULONG Generation)
     return s;
 }
 
+static void ConnectorCecAttachLocked(BC250_DEVICE* Device, const BC250_SINK* Sink, ULONG Generation)
+{
+    BC250_CONNECTOR* c = &Device->Connector;
+    KIRQL irql;
+    KeAcquireSpinLock(&c->CecLock, &irql);
+    Bc250DpCecStateAttach(&c->Cec, Generation,
+        (Sink != NULL && Sink->Kind == BC250_SINK_DP) ? 1 : 0,
+        (Sink != NULL && Sink->CecCapsRead) ? 1 : 0,
+        (Sink != NULL) ? Sink->CecCaps : 0u,
+        (Sink != NULL && Sink->Info.HasCecPhysAddr) ? 1 : 0,
+        (Sink != NULL && Sink->Info.HasCecPhysAddr) ? Sink->Info.CecPhysAddr : (uint16_t)BC250_DP_CEC_PHYS_INVALID);
+    KeReleaseSpinLock(&c->CecLock, irql);
+}
+
 static BOOLEAN Publish(BC250_DEVICE* Device, BC250_CONNECTOR_SNAPSHOT* New)
 {
     BC250_CONNECTOR* c = &Device->Connector;
@@ -789,6 +803,7 @@ static void ConnectorWorker(PDEVICE_OBJECT Object, PVOID Context)
     }
     connected = next->Sink.Kind != BC250_SINK_NONE;
     if (!Publish(device, next)) goto stale;
+    ConnectorCecAttachLocked(device, &next->Sink, generation);
     next = NULL;
     notify = TRUE;
     goto done;
@@ -829,6 +844,8 @@ void ConnectorInitialize(BC250_DEVICE* Device)
     RtlZeroMemory(c, sizeof(*c));
     KeInitializeMutex(&c->Operation, 0);
     KeInitializeSpinLock(&c->Lock);
+    KeInitializeSpinLock(&c->CecLock);
+    Bc250DpCecStateInit(&c->Cec);
     KeInitializeEvent(&c->Idle, NotificationEvent, TRUE);
     KeInitializeTimer(&c->Debounce);
     KeInitializeDpc(&c->DebounceDpc, DebounceDpc, Device);
@@ -1005,6 +1022,8 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
     snapshot->Sink.DscDpcdRead = Device->Modeset.DscDpcdRead ? 1u : 0u;
     snapshot->Sink.DscBranchRead = Device->Modeset.DscBranchRead ? 1u : 0u;
     snapshot->Sink.DscCaps = Device->Modeset.DscCaps;
+    snapshot->Sink.CecCaps = Device->Modeset.CecCaps;
+    snapshot->Sink.CecCapsRead = Device->Modeset.CecCapsRead ? 1u : 0u;
     {
         // GitHub #45 review: a DP sink is its link's limit under the limit of an active converter behind it, the
         // same as in sink discovery (bc250_sink.c).
@@ -1039,6 +1058,7 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
     }
     if (NT_SUCCESS(status) && !Publish(Device, snapshot)) status = STATUS_RETRY;
     if (NT_SUCCESS(status)) {
+        ConnectorCecAttachLocked(Device, &snapshot->Sink, generation);
         snapshot = NULL;
         InterlockedExchange(&c->Enabled, 1);
     } else {
@@ -1160,6 +1180,8 @@ NTSTATUS ConnectorResumeDisplay(BC250_DEVICE* Device)
         old->Sink.DownstreamRead==next->Sink.DownstreamRead &&
         RtlCompareMemory(old->Sink.DownstreamPort,next->Sink.DownstreamPort,sizeof(old->Sink.DownstreamPort))==
             sizeof(old->Sink.DownstreamPort) &&
+        old->Sink.CecCapsRead==next->Sink.CecCapsRead &&
+        old->Sink.CecCaps==next->Sink.CecCaps &&
         old->Sink.EdidLength && old->Sink.EdidLength<=sizeof(old->Sink.Edid) &&
         RtlCompareMemory(old->Sink.Edid,next->Sink.Edid,old->Sink.EdidLength)==old->Sink.EdidLength;
     if (same) {

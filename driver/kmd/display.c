@@ -321,6 +321,7 @@ static BOOLEAN WddmDiagnosticAllowed(const BC250_ESCAPE* Data, ULONG Bytes)
     case BC250_ESCAPE_RUN_CLOCK:
     case BC250_ESCAPE_RUN_CPU:      // the operator's own surface, like RUN_CLOCK: one mailbox sequence, bounded
     case BC250_ESCAPE_RUN_DPAUDIO:  // reads, and the INDEX selects of indirect reads; the record (BC250_ESCAPE_DPAUDIO)
+    case BC250_ESCAPE_RUN_CEC:      // typed HDMI-CEC tunneling over DP AUX (DPCD 0x3000-0x302F)
     case BC250_ESCAPE_GET_INFO:
     case BC250_ESCAPE_GET_LOG:
     case BC250_ESCAPE_LOG_SUMMARY:
@@ -827,7 +828,8 @@ NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Esca
     // from 0.7.213, are adapter-owned software state and CpuRequest refuses that flag for every operation that
     // touches the mailbox. The power-phase half below still applies to it: a CPU message during a retained power
     // transition is exactly what must not run.
-    if ((data->Command!=BC250_ESCAPE_RUN_CLOCK && data->Command!=BC250_ESCAPE_RUN_CPU &&
+    if ((data->Command!=BC250_ESCAPE_RUN_CLOCK && data->Command!=BC250_ESCAPE_RUN_CEC &&
+         data->Command!=BC250_ESCAPE_RUN_CPU &&
          Escape->Flags.NoAdapterSynchronization) ||
         (data->Command!=BC250_ESCAPE_RUN_CLOCK &&
          InterlockedCompareExchange(&device->RetainedPowerPhase,0,0)!=0)) {
@@ -858,6 +860,11 @@ NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Esca
             Escape->PrivateDriverDataSize != BC250_DPAUDIO_ABI2_SIZE &&
             Escape->PrivateDriverDataSize != BC250_DPAUDIO_ABI1_SIZE) return STATUS_INVALID_PARAMETER;
         DpAudioRequest(device,(BC250_ESCAPE_DPAUDIO*)data,Escape->PrivateDriverDataSize,CallerIsAdmin(),Escape->Flags.Value);
+        return STATUS_SUCCESS; // typed operation status is in the reply
+    }
+    if (data->Command == BC250_ESCAPE_RUN_CEC) {
+        if (Escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_CEC)) return STATUS_INVALID_PARAMETER;
+        ConnectorCecRequest(device,(BC250_ESCAPE_CEC*)data,CallerIsAdmin(),Escape->Flags.Value);
         return STATUS_SUCCESS; // typed operation status is in the reply
     }
     // The CPU surface (0.7.210): its write operations send mailbox messages on the firmware's queue 3, so it sits

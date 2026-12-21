@@ -11,6 +11,8 @@
 #include "bc250kmd.h"
 #include "dpaux.h"
 #include "../shim/bc250_dp_train.h"
+#include "../shim/bc250_dp_cec.h"
+#include "../shim/dpcd_constants.inc"
 #include "dcn_2_0_1_sh_mask.h"
 #include "regs.generated.h"     // BD-341: the timing generator offsets of the cold pipe line
 #include <ntstrsafe.h>
@@ -282,14 +284,17 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
     m->DscDpcdRead = FALSE;
     m->DscBranchRead = FALSE;
     RtlZeroMemory(&m->DscCaps, sizeof(m->DscCaps));
+    m->CecCaps = 0;
+    m->CecCapsRead = FALSE;
     status = Bc250AuxReadEdid(&aux, m->Edid, sizeof(m->Edid), &length);
     // Read optional DP 1.3/1.4 extended capabilities AFTER EDID (so slow/deferring optional DPCD registers
     // can never starve EDID) and only when a DCN feature that uses them is enabled for this flavour.
     {
         const BC250_DCN_CAPS* dcnCaps = Bc250DcnCapsForPciId(Device->PciId);
+        unsigned extRead = 0u;
         if (m->DpcdValid && (Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps) ||
                              Bc250DcnCapsPcon(dcnCaps) || Bc250DcnCapsDsc(dcnCaps))) {
-        unsigned extRead = 0u, feat0Read = 0u, feat1Read = 0u, dscRead = 0u, fecRead = 0u, pconRead = 0u;
+        unsigned feat0Read = 0u, feat1Read = 0u, dscRead = 0u, fecRead = 0u, pconRead = 0u;
         unsigned char feat0 = 0u, feat1 = 0u, dscByte = 0u, fecByte = 0u, postFrl = 0u, txStat = 0u;
         unsigned dsType = BC250_DP_DOWNSTREAM_NONE;
         const unsigned char* effCaps = m->Dpcd;
@@ -328,6 +333,23 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
             feat0Read, feat0, feat1Read, feat1, dscRead, dscByte, fecRead, fecByte,
             m->DownstreamRead ? m->DownstreamPort : NULL, dsType, pconRead, postFrl, txStat, &m->ExtCaps);
         }
+        // Probe optional DPCD 0x3000 CEC tunneling capability AFTER EDID on eligible DP sinks/adapters.
+        if (status >= 0 && m->DpcdValid) {
+            if (!extRead && Bc250DpExtCapsPresent(m->Dpcd)) {
+                extRead = Bc250AuxDpcdRead(&aux, BC250_DP_EXT_CAP_DPCD, m->ExtDpcd, sizeof(m->ExtDpcd)) >= 0;
+                if (!extRead || !Bc250DpExtCapsValid(m->Dpcd, m->ExtDpcd)) {
+                    extRead = 0u;
+                    RtlZeroMemory(m->ExtDpcd, sizeof(m->ExtDpcd));
+                }
+            }
+            if (Bc250DpCecProbeEligible(m->Dpcd, extRead ? m->ExtDpcd : NULL)) {
+                UCHAR cecCaps = 0u;
+                if (Bc250AuxDpcdRead(&aux, DP_CEC_TUNNELING_CAPABILITY, &cecCaps, 1) >= 0) {
+                    m->CecCaps = cecCaps;
+                    m->CecCapsRead = TRUE;
+                }
+            }
+        }
     }
     close = Bc250AuxClose(&aux);
     m->AuxStatus = status < 0 ? status : close;
@@ -340,6 +362,8 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
     if (m->DpcdValid)
         GuardLog("display modes: DPCD rev 0x%02X max link rate 0x%02X max lanes %u (0x%02X) downspread 0x%02X",
                  m->Dpcd[0], m->Dpcd[1], (UINT)(m->Dpcd[2] & 0x1Fu), m->Dpcd[2], m->Dpcd[3]);
+    if (m->CecCapsRead)
+        GuardLog("display modes: DPCD 0x3000 CEC caps 0x%02X", (UINT)m->CecCaps);
 }
 
 // TMDS shares the DDC pins with AUX, not the AUX packet protocol. The session
@@ -405,6 +429,8 @@ void ModesetStart(_Inout_ BC250_DEVICE* Device)
     m->EdidReason = BC250_EDID_SHORT;
     m->EdidValid = m->DescriptorServed = m->DpcdValid = m->DownstreamRead = FALSE;
     m->DscDpcdRead = m->DscBranchRead = FALSE;
+    m->CecCaps = 0u;
+    m->CecCapsRead = FALSE;
     m->PipeChanged = m->Suspended = FALSE;
     m->EdidLength = 0;
     RtlZeroMemory(m->Edid, sizeof(m->Edid));

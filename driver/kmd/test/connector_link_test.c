@@ -30,6 +30,7 @@
 #include "../../shim/bc250_dp_train.h"
 #include "../../shim/bc250_dp_pcon.h"
 #include "../../shim/bc250_dp_dsc.h"
+#include "../../shim/bc250_dp_cec.h"
 #include "../../shim/bc250_dp_phy.h"
 #include "../../shim/bc250_dp_stream.h"
 #include "../../shim/dpcd_constants.inc"
@@ -54,6 +55,19 @@ typedef struct {
     ULONG Width, Height, Pitch, ColorFormat, TargetId;
     LARGE_INTEGER PhysicAddress;
 } TEST_POST;
+#pragma warning(push)
+#pragma warning(disable: 4201)
+typedef union {
+    struct {
+        ULONG HardwareAccess : 1;
+        ULONG DeviceStatusQuery : 1;
+        ULONG ChangeFrameLatency : 1;
+        ULONG NoAdapterSynchronization : 1;
+        ULONG Reserved : 28;
+    };
+    ULONG Value;
+} D3DDDI_ESCAPEFLAGS;
+#pragma warning(pop)
 #include "../connector_diag.h"
 #include "../dcn_cursor_shape.h"
 #include "../device_profile.h"
@@ -93,8 +107,10 @@ typedef struct _BC250_DEVICE {
     volatile LONG RuntimePostValid, RuntimeDisplayChanged;
     struct { volatile LONG SourceWidth, SourceHeight; ULONG Scaling,InheritedSupport;NTSTATUS InheritedPipeStatus;BC250_INHERITED_PIPE InheritedPipe; } Modeset;
     struct {unsigned Lock;BC250_CONNECTOR_OPEN_DIAG FirstOpen;BC250_CONNECTOR_TARGET_DIAG FirstAttempt;
-        BC250_CONNECTOR_FAILURE_DIAG FirstFailure;BC250_CONNECTOR_RECOVERY_DIAG FirstRecovery;} Connector;
+        BC250_CONNECTOR_FAILURE_DIAG FirstFailure;BC250_CONNECTOR_RECOVERY_DIAG FirstRecovery;
+        unsigned CecLock;BC250_DP_CEC_STATE Cec;} Connector;
     struct { unsigned Lock; ULONG PortId, OsManufacturer, OsProduct; } DpAudio;
+    struct { int Readers; } StartHealth;
 } BC250_DEVICE;
 #include "../connector_surface.h"
 #include "../connector_handoff.h"
@@ -144,6 +160,19 @@ static unsigned primary_end_fail;
 static char log_ring[64][512];
 static unsigned log_next,diag_locks;
 static unsigned char diag_snapshot[sizeof(((BC250_DEVICE*)0)->Connector)];
+static int rundown_fail;
+static unsigned rundown_refs;
+static const BC250_ESCAPE_CEC* cec_guarded_data;
+static BC250_ESCAPE_CEC cec_guarded_snap;
+static int cec_mock_enabled, cec_mock_fail_aux;
+static unsigned char cec_dpcd[0x30];
+static unsigned char cec_esi_irq;
+static unsigned cec_ctrl_writes, cec_la_writes, cec_tx_submits;
+static unsigned char cec_last_ctrl;
+static uint16_t cec_last_la;
+static unsigned cec_rx_queue_len, cec_rx_queue_head;
+static unsigned char cec_rx_queue_data[16][16];
+static unsigned char cec_rx_queue_sizes[16];
 static unsigned test_irql, acquire_fail, hdmi_stop_fail, save_fail, plan_fail, bad_clocks, clock_reads;
 static unsigned plan64_calls, plan64_refuse_khz, plan_last_pitch;   /* BD-407: the 64-bit plan class */
 /* BD-177: a display plan that returns no valid plan, and the term the OPTC gate answers with. */
@@ -206,18 +235,29 @@ static int dp_msa_ignore_last;
 static void ConnectorResetHdrMetaCache(BC250_DEVICE* d) { (void)d; ++hdr_meta_resets; }
 static void ConnectorResetVrrStateCache(BC250_DEVICE* d) { (void)d; ++vrr_state_resets; }
 static void ConnectorPrimeVrrStateCache(BC250_DEVICE* d, ULONG s, ULONG hz) { (void)d; (void)s; (void)hz; }
+static BOOLEAN ExAcquireRundownProtection(int* r)
+{ CHECK(r==&device.StartHealth.Readers);if(rundown_fail)return FALSE;++rundown_refs;return TRUE; }
+static void ExReleaseRundownProtection(int* r)
+{ CHECK(r==&device.StartHealth.Readers && rundown_refs>0u);--rundown_refs; }
 static void KeAcquireSpinLock(unsigned* p,KIRQL* old)
 {
-    CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock) && !spin_locks);
+    CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock || p==&device.Connector.CecLock) && !spin_locks);
     if(p==&device.Connector.Lock) {
         CHECK(!memcmp(diag_snapshot,&device.Connector,sizeof(diag_snapshot)));++diag_locks;
+    }
+    if(p==&device.Connector.CecLock && cec_guarded_data) {
+        CHECK(!memcmp(cec_guarded_data,&cec_guarded_snap,sizeof(cec_guarded_snap)));
     }
     *old=(KIRQL)test_irql;test_irql=2;++spin_locks;
 }
 static void KeReleaseSpinLock(unsigned* p,KIRQL old)
 {
-    CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock) && spin_locks==1);
-    if(p==&device.Connector.Lock)memcpy(diag_snapshot,&device.Connector,sizeof(diag_snapshot));
+    CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock || p==&device.Connector.CecLock) && spin_locks==1);
+    if(p==&device.Connector.CecLock && cec_guarded_data) {
+        /* Prove Data (potentially PagedPool) was NEVER written at DISPATCH_LEVEL under CecLock. */
+        CHECK(!memcmp(cec_guarded_data,&cec_guarded_snap,sizeof(cec_guarded_snap)));
+    }
+    if(p==&device.Connector.Lock || p==&device.Connector.CecLock)memcpy(diag_snapshot,&device.Connector,sizeof(diag_snapshot));
     --spin_locks;test_irql=old;
 }
 static void KeStallExecutionProcessor(ULONG us) { clock_us+=us; }
@@ -580,11 +620,66 @@ long Bc250AuxOpenForDetection(BC250_AUX_SESSION* a,BC250_DISP_IO* io)
 long Bc250AuxClose(BC250_AUX_SESSION* a)
 { long s;if(!a->Open)return 0;s=io_step(a->Io,"aux-close");if(persistent_aux_fail)s=STATUS_IO_DEVICE_ERROR;a->CleanupStatus=s;if(!s) {a->Open=0;aux_open=0;}return s; }
 long Bc250AuxDpcdRead(BC250_AUX_SESSION* a,unsigned long address,unsigned char* data,unsigned long length)
-{ CHECK(aux_open && address && length);memset(data,0,length);if(address==DP_LINK_BW_SET && length==2){data[0]=(unsigned char)inherited_rate;data[1]=(unsigned char)inherited_lanes;}else if(address==DP_LANE0_1_STATUS && length>=3){data[0]=0x77u;data[1]=0x77u;data[2]=DP_INTERLANE_ALIGN_DONE;}return io_step(a->Io,"aux-read"); }
+{
+    CHECK(aux_open && address && length);
+    memset(data,0,length);
+    if(cec_mock_enabled && ((address>=0x3000ul && address<0x3030ul) || address==(unsigned long)DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1)) {
+        if(cec_mock_fail_aux) return STATUS_IO_DEVICE_ERROR;
+        if(address==(unsigned long)DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1 && length==1ul) {
+            data[0]=cec_esi_irq;
+        } else if(address>=0x3000ul && address+length<=0x3030ul) {
+            memcpy(data,&cec_dpcd[address-0x3000ul],length);
+        }
+        return io_step(a->Io,"aux-read");
+    }
+    if(address==DP_LINK_BW_SET && length==2){data[0]=(unsigned char)inherited_rate;data[1]=(unsigned char)inherited_lanes;}
+    else if(address==DP_LANE0_1_STATUS && length>=3){data[0]=0x77u;data[1]=0x77u;data[2]=DP_INTERLANE_ALIGN_DONE;}
+    return io_step(a->Io,"aux-read");
+}
 long Bc250AuxDpcdSetIgnoreMsaTiming(BC250_AUX_SESSION* a,int enable)
 { CHECK(a && aux_open); ++dp_msa_ignore_writes; dp_msa_ignore_last=enable?1:0; return 0; }
 long Bc250AuxTransfer(BC250_AUX_SESSION* a,unsigned long action,unsigned long address,unsigned char* data,unsigned long length,unsigned long* got)
-{ CHECK(aux_open && action==BC250_AUX_DP_WRITE && address && data && length);*got=length;return io_step(a->Io,"aux-write"); }
+{
+    CHECK(aux_open && action==BC250_AUX_DP_WRITE && address && data && length);
+    *got=length;
+    if(cec_mock_enabled && ((address>=0x3000ul && address<0x3030ul) || address==(unsigned long)DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1)) {
+        if(cec_mock_fail_aux) return STATUS_IO_DEVICE_ERROR;
+        if(address==(unsigned long)DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1 && length==1ul) {
+            cec_esi_irq=(unsigned char)(cec_esi_irq & ~data[0]);
+        } else if(address==DP_CEC_TUNNELING_IRQ_FLAGS && length==1ul) {
+            cec_dpcd[0x04]=(unsigned char)(cec_dpcd[0x04] & ~data[0]);
+            /* If another RX frame is queued in mock HW, reload it once RX_MSG_INFO is cleared. */
+            if((data[0] & DP_CEC_RX_MESSAGE_INFO_VALID) && cec_rx_queue_head < cec_rx_queue_len) {
+                unsigned idx=cec_rx_queue_head++;
+                unsigned char sz=cec_rx_queue_sizes[idx];
+                memcpy(&cec_dpcd[0x10],cec_rx_queue_data[idx],sz);
+                cec_dpcd[0x02]=(unsigned char)(((sz-1u)&0x0Fu)|DP_CEC_RX_MESSAGE_ENDED);
+                cec_dpcd[0x04]|=DP_CEC_RX_MESSAGE_INFO_VALID;
+                cec_esi_irq|=DP_CEC_IRQ;
+            }
+        } else if(address==DP_CEC_TUNNELING_CONTROL && length==1ul) {
+            cec_dpcd[0x01]=data[0];
+            cec_last_ctrl=data[0];
+            ++cec_ctrl_writes;
+        } else if(address==DP_CEC_LOGICAL_ADDRESS_MASK && length==2ul) {
+            cec_dpcd[0x0E]=data[0];
+            cec_dpcd[0x0F]=data[1];
+            cec_last_la=(uint16_t)data[0] | ((uint16_t)data[1]<<8);
+            ++cec_la_writes;
+        } else if(address==DP_CEC_TX_MESSAGE_INFO && length==1ul) {
+            cec_dpcd[0x03]=data[0];
+            if(data[0] & DP_CEC_TX_MESSAGE_SEND) {
+                ++cec_tx_submits;
+                cec_dpcd[0x03]=(unsigned char)(data[0] & ~DP_CEC_TX_MESSAGE_SEND);
+                cec_dpcd[0x04]|=DP_CEC_TX_MESSAGE_SENT;
+            }
+        } else if(address>=0x3000ul && address+length<=0x3030ul) {
+            memcpy(&cec_dpcd[address-0x3000ul],data,length);
+        }
+        return io_step(a->Io,"aux-write");
+    }
+    return io_step(a->Io,"aux-write");
+}
 long Bc250DpPhyConfigure(BC250_DISP_IO* io,unsigned lanes,int enhanced)
 { CHECK(lanes==4 && enhanced==1);return io_step(io,"phy"); }
 long Bc250DpPhyPattern(BC250_DISP_IO* io,unsigned pattern,int enhanced)
@@ -658,6 +753,8 @@ uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t caps[16],const uint8_t* port,
 { (void)port;if(type)*type=0;if(conv)*conv=0;return (bpc==8u||bpc==10u)?(caps[1]*27000u*4u*8u/(bpc*3u)):0u; }
 int Bc250DpExtCapsValid(const uint8_t base[16],const uint8_t ext[16])
 { return base && ext && (base[14]&0x80u) && ext[0]>=0x13u && ext[1]!=0u && (ext[2]&0x1Fu)!=0u; }
+int Bc250DpRevAtLeast14(const uint8_t base[16],const uint8_t* ext)
+{ uint8_t rev; if(!base)return 0; rev=(ext && Bc250DpExtCapsValid(base,ext))?ext[0]:base[0]; return rev>=0x14u; }
 /* Wave D3 PCON protocol stubs (protocol state machine exercised in dp_pcon_test.c). */
 static unsigned pcon_neg_calls, pcon_cc_calls, pcon_reset_calls, pcon_check_calls;
 static unsigned pcon_cc_last;
@@ -696,6 +793,9 @@ enum BC250_DP_DSC_STATUS Bc250DpDscSetRxEnable(const BC250_DP_DSC_IO* io, unsign
     if(dsc_rx_fail_write && io->Write) { uint8_t z = 0u; (void)io->Write(io->Context, 0x160u, &z, 1u); return BC250_DP_DSC_IO_ERROR; }
     return BC250_DP_DSC_OK;
 }
+/* Real bc250_dp_cec.c is linked into connector_link_test.exe so ConnectorCecRequest,
+ * ConnectorLinkCheck, ConnectorLinkSuspend, ConnectorLinkResume, and ConnectorLinkRelease
+ * exercise the real DP-AUX HDMI-CEC state machine end to end. */
 unsigned Bc250DpFirstRateBpc(const uint8_t caps[16],uint32_t khz,unsigned bpc)
 { return (bpc==8u||bpc==10u)?Bc250DpFirstRate(caps,bpc==10u?(khz*5u+3u)/4u:khz):0u; }
 unsigned Bc250LinkAtomHdmiSymbolClock(unsigned khz,unsigned bpc)
@@ -762,6 +862,10 @@ static void reset(unsigned kind)
     device.Mmio=&fake_mmio;device.PciId=0x13FE1002ul;device.Profile=Bc250DeviceProfileFor(0x1002u,0x13FEu);
     hdr_meta_resets=vrr_state_resets=dp_info_writes=dp_info_stops=hdmi_hdr_updates=hdmi_vrr_updates=optc_drr_sets=optc_drr_disables=dp_msa_ignore_writes=last_tx_on_khz=0;
     dp_msa_ignore_last=-1;
+    rundown_fail=0;rundown_refs=0;cec_guarded_data=NULL;
+    cec_mock_enabled=0;cec_mock_fail_aux=0;memset(cec_dpcd,0,sizeof(cec_dpcd));cec_esi_irq=0;
+    cec_ctrl_writes=cec_la_writes=cec_tx_submits=0;cec_last_ctrl=0;cec_last_la=0;
+    cec_rx_queue_len=cec_rx_queue_head=0;
     device.DcnWriteEnabled=1;device.VidPnFlipEnabled=1;device.ConnectorLink=&link;
     device.RuntimeFramebuffer=framebuffer;device.RuntimeFramebufferLength=sizeof(framebuffer);
     device.RuntimeFramebufferPhysical.QuadPart=0x100000;device.Post.Width=1920;device.Post.Height=1080;device.Post.Pitch=7680;
@@ -2862,6 +2966,257 @@ static void dsc_lifecycle(void)
     }
 }
 
+static void cec_setup_connected(ULONG generation, uint8_t caps, uint16_t phys)
+{
+    KIRQL irql;
+    cec_mock_enabled = 1;
+    cec_mock_fail_aux = 0;
+    memset(cec_dpcd, 0, sizeof(cec_dpcd));
+    cec_dpcd[0x00] = caps;
+    cec_esi_irq = 0u;
+    cec_ctrl_writes = cec_la_writes = cec_tx_submits = 0u;
+    cec_last_ctrl = 0u;
+    cec_last_la = 0u;
+    cec_rx_queue_len = cec_rx_queue_head = 0u;
+    KeAcquireSpinLock(&device.Connector.CecLock, &irql);
+    Bc250DpCecStateInit(&device.Connector.Cec);
+    Bc250DpCecStateAttach(&device.Connector.Cec, generation, 1, 1, caps,
+        (phys != BC250_DP_CEC_PHYS_INVALID) ? 1 : 0, phys);
+    KeReleaseSpinLock(&device.Connector.CecLock, irql);
+}
+
+static void cec_queue_rx_frame(const unsigned char* bytes, unsigned char len)
+{
+    CHECK(len >= 1u && len <= 16u && cec_rx_queue_len < 16u);
+    if(!(cec_dpcd[0x04] & DP_CEC_RX_MESSAGE_INFO_VALID)) {
+        memcpy(&cec_dpcd[0x10], bytes, len);
+        cec_dpcd[0x02] = (unsigned char)(((len - 1u) & 0x0Fu) | DP_CEC_RX_MESSAGE_ENDED);
+        cec_dpcd[0x04] |= DP_CEC_RX_MESSAGE_INFO_VALID;
+        cec_esi_irq |= DP_CEC_IRQ;
+    } else {
+        memcpy(cec_rx_queue_data[cec_rx_queue_len], bytes, len);
+        cec_rx_queue_sizes[cec_rx_queue_len] = len;
+        ++cec_rx_queue_len;
+    }
+}
+
+static void cec_lifecycle(void)
+{
+    D3DDDI_ESCAPEFLAGS swFlags = {0}, hwFlags = {0};
+    BC250_ESCAPE_CEC req;
+    swFlags.NoAdapterSynchronization = 1;
+    hwFlags.HardwareAccess = 1;
+
+    /* 1. ConnectorCecRequest ABI, Reserved, EscapeFlags, Admin, Rundown, and no-Data-write-at-DISPATCH checks. */
+    reset(BC250_SINK_DP);
+    CHECK(commit() == STATUS_SUCCESS);
+    balanced();
+    cec_setup_connected(observed_generation,
+        BC250_DP_CEC_CAP_TUNNELING | BC250_DP_CEC_CAP_SNOOPING | BC250_DP_CEC_CAP_MULTI_LA, 0x1000u);
+
+    /* Bad ABI -> refused. */
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI + 1u; req.Op = BC250_CEC_OP_QUERY_INFO;
+    ConnectorCecRequest(&device, &req, FALSE, swFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_INVALID_PARAMETER);
+
+    /* Non-zero Reserved[0] or Reserved[1] -> refused. */
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_QUERY_INFO;
+    req.Reserved[0] = 1u;
+    ConnectorCecRequest(&device, &req, FALSE, swFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_INVALID_PARAMETER);
+
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_QUERY_INFO;
+    req.Reserved[1] = 2u;
+    ConnectorCecRequest(&device, &req, FALSE, swFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_INVALID_PARAMETER);
+
+    /* Wrong EscapeFlags for SW op vs HW op -> refused. */
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_QUERY_INFO;
+    ConnectorCecRequest(&device, &req, TRUE, hwFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_INVALID_PARAMETER);
+
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_SET_CONFIG;
+    ConnectorCecRequest(&device, &req, TRUE, swFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_INVALID_PARAMETER);
+
+    /* Non-admin rejected for POP_RX / SET_CONFIG / TRANSMIT, allowed for QUERY_INFO. */
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_POP_RX;
+    ConnectorCecRequest(&device, &req, FALSE, swFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_NOT_ADMIN && req.NtStatus == (ULONG)STATUS_ACCESS_DENIED);
+
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_SET_CONFIG;
+    ConnectorCecRequest(&device, &req, FALSE, hwFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_NOT_ADMIN && req.NtStatus == (ULONG)STATUS_ACCESS_DENIED);
+
+    /* Rundown failure on QUERY_INFO returns STATUS_DEVICE_NOT_READY. */
+    rundown_fail = 1;
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_QUERY_INFO;
+    ConnectorCecRequest(&device, &req, FALSE, swFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_DEVICE_NOT_READY);
+    rundown_fail = 0;
+
+    /* QUERY_INFO succeeds non-admin AND never touches Data at DISPATCH_LEVEL under CecLock. */
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_QUERY_INFO;
+    cec_guarded_data = &req;
+    cec_guarded_snap = req;
+    ConnectorCecRequest(&device, &req, FALSE, swFlags.Value);
+    cec_guarded_data = NULL;
+    CHECK(req.Status == BC250_ESCAPE_STATUS_DONE && req.NtStatus == (ULONG)STATUS_SUCCESS);
+    CHECK(req.Version == BC250_KMD_VERSION && req.PhysAddr == 0x1000u && req.Generation == observed_generation);
+    CHECK((req.Flags & (BC250_CEC_FLAG_SUPPORTED | BC250_CEC_FLAG_CONNECTED | BC250_CEC_FLAG_HAS_PHYS_ADDR |
+                        BC250_CEC_FLAG_SNOOPING_CAP | BC250_CEC_FLAG_MULTI_LA_CAP)) ==
+          (BC250_CEC_FLAG_SUPPORTED | BC250_CEC_FLAG_CONNECTED | BC250_CEC_FLAG_HAS_PHYS_ADDR |
+           BC250_CEC_FLAG_SNOOPING_CAP | BC250_CEC_FLAG_MULTI_LA_CAP));
+    CHECK(rundown_refs == 0u);
+
+    /* 2. SET_CONFIG + TRANSMIT (with CecLock guard on Data) + RX overflow propagation via ConnectorLinkCheck. */
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_SET_CONFIG;
+    req.ConfigFlags = BC250_CEC_CFG_ENABLE | BC250_CEC_CFG_SNOOPING;
+    req.LogicalAddrMask = 0x0010u;
+    cec_guarded_data = &req;
+    cec_guarded_snap = req;
+    ConnectorCecRequest(&device, &req, TRUE, hwFlags.Value);
+    cec_guarded_data = NULL;
+    CHECK(req.Status == BC250_ESCAPE_STATUS_DONE && req.NtStatus == (ULONG)STATUS_SUCCESS);
+    CHECK((req.Flags & (BC250_CEC_FLAG_ENABLED | BC250_CEC_FLAG_SNOOPING_ON)) ==
+          (BC250_CEC_FLAG_ENABLED | BC250_CEC_FLAG_SNOOPING_ON));
+    CHECK(req.LogicalAddrMask == 0x0010u && cec_last_la == 0x0010u);
+    CHECK(cec_dpcd[0x01] == (DP_CEC_TUNNELING_ENABLE | DP_CEC_SNOOPING_ENABLE));
+    balanced();
+
+    /* TRANSMIT 2-byte message. */
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_TRANSMIT;
+    req.MsgLen = 2u; req.Msg[0] = 0x40u; req.Msg[1] = 0x04u; req.TxRetries = 2u;
+    cec_guarded_data = &req;
+    cec_guarded_snap = req;
+    ConnectorCecRequest(&device, &req, TRUE, hwFlags.Value);
+    cec_guarded_data = NULL;
+    CHECK(req.Status == BC250_ESCAPE_STATUS_DONE && req.NtStatus == (ULONG)STATUS_SUCCESS);
+    CHECK(req.TxStatus == BC250_CEC_TX_OK && req.TxCount == 1u && cec_tx_submits == 1u);
+    balanced();
+
+    /* Queue 10 RX frames (> 8 ring depth) in mock DPCD, harvest via ConnectorLinkCheck (one frame per IRQ),
+     * and verify RxRingOverflows, RxCount, NextRxSeq propagate cleanly without clobbering link.Failure/Step. */
+    {
+        unsigned i;
+        link.Step = BC250_LINK_PIPE;
+        link.Failure.Status = STATUS_DEVICE_DATA_ERROR;
+        for(i = 0u; i < 10u; ++i) {
+            unsigned char frame[2];
+            frame[0] = 0x04u;
+            frame[1] = (unsigned char)(0xA0u + i);
+            cec_queue_rx_frame(frame, 2u);
+            event_count = 0u;
+            CHECK(ConnectorLinkCheck(&device, &snapshot.Sink, observed_generation) == STATUS_SUCCESS);
+        }
+        CHECK(link.Step == BC250_LINK_PIPE && link.Failure.Status == STATUS_DEVICE_DATA_ERROR);
+        CHECK(device.Connector.Cec.RxCount == 10u && device.Connector.Cec.RxRingOverflows == 2u);
+        CHECK(device.Connector.Cec.RxCountQueued == 8u && device.Connector.Cec.NextRxSeq == 11u);
+        /* Pop first queued frame -> must be frame index 2 (0xA2, Seq 3) after 2 ring overflows. */
+        memset(&req, 0, sizeof(req));
+        req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+        req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_POP_RX;
+        ConnectorCecRequest(&device, &req, TRUE, swFlags.Value);
+        CHECK(req.Status == BC250_ESCAPE_STATUS_DONE && req.MsgLen == 2u);
+        CHECK(req.Msg[0] == 0x04u && req.Msg[1] == 0xA2u && req.RxSeq == 3u);
+        CHECK(req.RxQueued == 7u && req.RxRingOverflows == 2u && req.RxCount == 10u);
+        /* Direct CecCommitDeltaLocked single-batch overflow propagation (>8 frames in CecWork). */
+        CecSnapshotBeginLocked(&link);
+        for(i = 0u; i < 10u; ++i) {
+            unsigned char frame[2];
+            frame[0] = 0x04u;
+            frame[1] = (unsigned char)(0xB0u + i);
+            Bc250DpCecPushRx(&link.CecWork, frame, 2u, 0x81u, 1000ull + i);
+        }
+        CHECK(link.CecWork.RxRingOverflows == 2u && link.CecWork.RxCountQueued == 8u);
+        CecCommitDeltaLocked(&link, observed_generation, FALSE, FALSE, FALSE);
+        /* Previous 7 queued + 8 pushed -> 7 more wraps on dst, plus 2 propagated from CecWork = 2 + 2 + 7 = 11 wraps,
+         * RxCount = 10 + 2 + 8 = 20, NextRxSeq = 11 + 2 + 8 = 21. */
+        CHECK(device.Connector.Cec.RxCount == 20u && device.Connector.Cec.RxRingOverflows == 11u);
+        CHECK(device.Connector.Cec.RxCountQueued == 8u && device.Connector.Cec.NextRxSeq == 21u);
+        /* CEC AUX error during ConnectorLinkCheck must NOT turn a healthy DP link check into STATUS_RETRY. */
+        cec_mock_fail_aux = 1;
+        event_count = 0u;
+        CHECK(ConnectorLinkCheck(&device, &snapshot.Sink, observed_generation) == STATUS_SUCCESS);
+        CHECK(link.Step == BC250_LINK_PIPE && link.Failure.Status == STATUS_DEVICE_DATA_ERROR);
+        cec_mock_fail_aux = 0;
+        balanced();
+    }
+
+    /* 3. ConnectorLinkSuspend after ConnectorDrain (ConnectorGenerationCurrent == FALSE!):
+     * MUST still write DP_CEC_TUNNELING_CONTROL (0x3001) = 0 on ACTIVE link, then Resume restores it. */
+    observed_generation = link.Generation + 1u; /* mimic ConnectorDrain advancing Generation */
+    cec_ctrl_writes = 0u;
+    event_count = 0u;
+    CHECK(ConnectorLinkSuspend(&device) == STATUS_SUCCESS);
+    balanced();
+    CHECK(cec_ctrl_writes >= 1u && cec_dpcd[0x01] == 0u);
+    CHECK(device.Connector.Cec.Suspended == 1u && device.Connector.Cec.Enabled == 0u);
+    CHECK(device.Connector.Cec.DesiredEnabled == 1u && device.Connector.Cec.DesiredSnooping == 1u);
+
+    /* Resume on same sink generation restores CEC enable, snooping, and LA mask. */
+    observed_generation = 9u;
+    cec_ctrl_writes = cec_la_writes = 0u;
+    event_count = 0u;
+    CHECK(ConnectorLinkResume(&device, 9u) == STATUS_SUCCESS);
+    balanced();
+    CHECK(cec_ctrl_writes >= 1u && cec_la_writes >= 1u);
+    CHECK(cec_dpcd[0x01] == (DP_CEC_TUNNELING_ENABLE | DP_CEC_SNOOPING_ENABLE));
+    CHECK(cec_last_la == 0x0010u && device.Connector.Cec.Enabled == 1u && device.Connector.Cec.Suspended == 0u);
+
+    /* 4. ConnectorLinkSuspend on an INACTIVE link (!link.Active) with CEC enabled and stale generation:
+     * MUST still write 0x3001 = 0 so sink CEC tunneling does not stay active across sleep. */
+    link.Active = FALSE;
+    observed_generation = link.Generation + 1u;
+    cec_ctrl_writes = 0u;
+    event_count = 0u;
+    CHECK(ConnectorLinkSuspend(&device) == STATUS_SUCCESS);
+    balanced();
+    CHECK(cec_ctrl_writes >= 1u && cec_dpcd[0x01] == 0u && device.Connector.Cec.Suspended == 1u);
+
+    /* 5. ConnectorLinkRelease MUST disable CEC hardware (0x3001 = 0, LA = 0) BEFORE detaching state. */
+    reset(BC250_SINK_DP);
+    CHECK(commit() == STATUS_SUCCESS);
+    balanced();
+    cec_setup_connected(observed_generation,
+        BC250_DP_CEC_CAP_TUNNELING | BC250_DP_CEC_CAP_MULTI_LA, 0x2000u);
+    memset(&req, 0, sizeof(req));
+    req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+    req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_SET_CONFIG;
+    req.ConfigFlags = BC250_CEC_CFG_ENABLE; req.LogicalAddrMask = 0x0040u;
+    ConnectorCecRequest(&device, &req, TRUE, hwFlags.Value);
+    CHECK(req.Status == BC250_ESCAPE_STATUS_DONE && cec_dpcd[0x01] == DP_CEC_TUNNELING_ENABLE && cec_last_la == 0x0040u);
+    cec_ctrl_writes = cec_la_writes = 0u;
+    event_count = 0u;
+    CHECK(ConnectorLinkRelease(&device) == STATUS_SUCCESS);
+    CHECK(cec_ctrl_writes >= 1u && cec_dpcd[0x01] == 0u && cec_last_la == 0u);
+    CHECK(device.Connector.Cec.Connected == 0u && device.Connector.Cec.Enabled == 0u &&
+          device.Connector.Cec.PhysAddr == BC250_DP_CEC_PHYS_INVALID);
+    cec_mock_enabled = 0;
+}
+
 int main(void)
 {
     end_failure_propagation();
@@ -2905,6 +3260,7 @@ int main(void)
     vrr_lifecycle();
     pcon_lifecycle();
     dsc_lifecycle();
+    cec_lifecycle();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }

@@ -383,9 +383,14 @@ static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
                     AddVic(Info, vic);
                 }
             } else if (tag == 3 && len >= 5 && p[0] == 0x03 && p[1] == 0x0C && p[2] == 0x00) {
-                // HDMI 1.4b 8.3.2: HDMI VSDB includes OUI and physical address.
+                // HDMI 1.4b 8.3.2: HDMI VSDB includes OUI and 2-byte CEC physical address (p[3..4]).
                 // Optional byte 5 bit 4 is DC_30bit (10 bpc deep color); optional byte 6 is Max_TMDS_Clock in 5 MHz.
+                unsigned short cecPhys = (unsigned short)(((unsigned short)p[3] << 8) | (unsigned short)p[4]);
                 Info->Hdmi = 1;
+                if (!Info->HasCecPhysAddr && cecPhys != 0xFFFFu) {
+                    Info->HasCecPhysAddr = 1;
+                    Info->CecPhysAddr = cecPhys;
+                }
                 if (len >= 6 && (p[5] & 0x10u)) Info->HdmiDc30bit = 1;
                 if (len >= 7 && p[6] && (!Info->MaxTmdsClockKhz || (unsigned long)p[6] * 5000ul < Info->MaxTmdsClockKhz))
                     Info->MaxTmdsClockKhz = (unsigned long)p[6] * 5000ul;
@@ -461,6 +466,7 @@ unsigned long Bc250EdidParse(const unsigned char* Bytes, unsigned long Length, B
     unsigned long i, ext, blocks;
 
     for (i = 0; i < sizeof(*Info); i++) clear[i] = 0;
+    Info->CecPhysAddr = 0xFFFFu;
     if (Bytes == 0 || Length < BC250_EDID_BLOCK) return Info->Reason = BC250_EDID_SHORT;
     if (!Bc250EdidHeaderValid(Bytes)) return Info->Reason = BC250_EDID_HEADER;
     if (!Bc250EdidChecksumValid(Bytes)) return Info->Reason = BC250_EDID_CHECKSUM;

@@ -22,7 +22,7 @@ typedef unsigned long long SIZE_T;
 #define BC250_DP_MAX_PIXEL_KHZ 1080000ul
 enum {BC250_SINK_NONE,BC250_SINK_DP,BC250_SINK_HDMI};
 typedef struct {ULONG type,max_tmds_khz;} BC250_ADAPTER;
-typedef struct {ULONG Kind,EdidLength,DownstreamRead;BC250_ADAPTER Adapter;UCHAR Dpcd[16],DownstreamPort[4],Edid[256];int Plans;} BC250_SINK;
+typedef struct {ULONG Kind,EdidLength,DownstreamRead,CecCapsRead;BC250_ADAPTER Adapter;UCHAR Dpcd[16],DownstreamPort[4],Edid[256],CecCaps;int Plans;} BC250_SINK;
 typedef struct {volatile LONG References;ULONG Generation;BC250_SINK Sink;} BC250_CONNECTOR_SNAPSHOT;
 typedef struct {ULONG StalledUs;} BC250_DISCOVERY_IO;
 typedef struct {volatile LONG Suspended,Running,Pending,Restoring,Generation,Enabled;ULONG OperationGeneration;int Lock;
@@ -88,6 +88,13 @@ int main(void)
     /* A changed sink (lab 2026-10-20, "same 0"): no replay, the link leaves its suspended state. */
     reset();found.Edid[1]=0xFE;CHECK(ConnectorResumeDisplay(&device)==STATUS_SUCCESS);foundAgain();common();
     CHECK(!linkResumes);
+    /* CEC capability mismatch across sleep (e.g. DP-HDMI adapter swapped) forces rediscovery. */
+    reset();oldSnap.Sink.CecCapsRead=1;oldSnap.Sink.CecCaps=0x07;found=oldSnap.Sink;found.Plans=0;
+    CHECK(ConnectorResumeDisplay(&device)==STATUS_SUCCESS);restored();common();
+    reset();oldSnap.Sink.CecCapsRead=1;oldSnap.Sink.CecCaps=0x07;found=oldSnap.Sink;found.Plans=0;found.CecCapsRead=0;
+    CHECK(ConnectorResumeDisplay(&device)==STATUS_SUCCESS);foundAgain();common();CHECK(!linkResumes);
+    reset();oldSnap.Sink.CecCapsRead=1;oldSnap.Sink.CecCaps=0x07;found=oldSnap.Sink;found.Plans=0;found.CecCaps=0x01;
+    CHECK(ConnectorResumeDisplay(&device)==STATUS_SUCCESS);foundAgain();common();CHECK(!linkResumes);
     /* An unreadable sink. */
     reset();discoverStatus=STATUS_IO_DEVICE_ERROR;CHECK(ConnectorResumeDisplay(&device)==STATUS_SUCCESS);foundAgain();common();
     /* BD-188: the same sink whose link resume is refused (a failed training, a busy primary) no longer fails the D0. */
