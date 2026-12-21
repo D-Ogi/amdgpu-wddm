@@ -380,6 +380,19 @@ static void TestIrqAndRing(void)
     Bc250DpCecStateInit(&st);
     Bc250DpCecStateAttach(&st, 1u, 1, 1, 0x07u, 1, 0x1000u);
 
+    // Disabled CEC must still W1C-clear stale 0x3004 then DP_CEC_IRQ in 0x2004 without buffering RX frames.
+    MockReset(&m);
+    m.Esi1 = (uint8_t)(DP_CEC_IRQ | 0x09u);
+    m.IrqFlags = (uint8_t)(DP_CEC_RX_MESSAGE_INFO_VALID | DP_CEC_RX_MESSAGE_OVERFLOW);
+    m.RxInfo = 0x03u;
+    CHECK(Bc250DpCecHandleIrq(&io, &st, &handled) == BC250_DP_CEC_OK);
+    CHECK(handled == 1 && st.RxCountQueued == 0u && st.RxHwOverflows == 0u && st.RxCount == 0u);
+    CHECK(m.Esi1 == 0x09u && m.IrqFlags == 0u);
+
+    // Enable CEC for normal IRQ RX harvest tests.
+    MockReset(&m);
+    CHECK(Bc250DpCecSetConfig(&io, &st, 1, 0, 0x8010u) == BC250_DP_CEC_OK);
+
     // Unrelated 0x2004 IRQ bits without DP_CEC_IRQ must not touch 0x3000..0x302F.
     MockReset(&m);
     m.Esi1 = 0x03u;

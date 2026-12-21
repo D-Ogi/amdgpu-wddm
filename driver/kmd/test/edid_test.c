@@ -545,6 +545,15 @@ static void TestExtendedCapabilities(void)
     FixChecksum(cta);
     CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
     CHECK(info.Hdmi == 1 && info.HasCecPhysAddr == 0 && info.CecPhysAddr == 0xFFFFu);
+    memset(cta, 0, 128);
+    cta[0] = 0x02; cta[1] = 0x03; cta[3] = 0x00;
+    pos = 4;
+    cta[pos++] = (3u << 5) | 3u;
+    cta[pos++] = 0x03u; cta[pos++] = 0x0Cu; cta[pos++] = 0x00u;
+    cta[2] = (unsigned char)pos;
+    FixChecksum(cta);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Hdmi == 0 && info.HasCecPhysAddr == 0 && info.CecPhysAddr == 0xFFFFu);
 }
 
 int main(void)

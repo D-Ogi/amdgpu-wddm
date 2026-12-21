@@ -73,8 +73,7 @@ typedef struct BC250_DP_CEC_STATE {
     uint8_t  Connected;
     uint8_t  RxHead;                  // 0..(BC250_DP_CEC_RX_RING_SLOTS - 1)
     uint8_t  RxCountQueued;           // 0..BC250_DP_CEC_RX_RING_SLOTS
-    uint8_t  LastTxIrqFlags;
-    uint8_t  Pad[2];
+    uint8_t  Pad[3];
     uint64_t NextRxSeq;               // monotonic across driver lifetime (starts at 1)
     uint32_t RxRingOverflows;
     uint32_t RxHwOverflows;

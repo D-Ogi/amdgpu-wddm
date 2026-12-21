@@ -176,7 +176,6 @@ void Bc250DpCecStateDetach(BC250_DP_CEC_STATE *State)
     State->Suspended = 0u;
     State->HasPhysAddr = 0u;
     State->PhysAddr = BC250_DP_CEC_PHYS_INVALID;
-    State->LastTxIrqFlags = 0u;
     ClearRxRing(State);
 }
 
@@ -299,7 +298,7 @@ enum BC250_DP_CEC_STATUS Bc250DpCecTransmit(const BC250_DP_CEC_IO *Io, BC250_DP_
                 BC250_DP_CEC_TX_ABORTED : BC250_DP_CEC_TX_IO_ERROR;
             return st;
         }
-        st = WriteIrqClear(Io, irqFlags, 0);
+        st = WriteIrqClear(Io, irqFlags, 1);
         if (st != BC250_DP_CEC_OK) {
             if (OutTxStatus) *OutTxStatus = (st == BC250_DP_CEC_CANCELLED) ?
                 BC250_DP_CEC_TX_ABORTED : BC250_DP_CEC_TX_IO_ERROR;
@@ -354,14 +353,12 @@ enum BC250_DP_CEC_STATUS Bc250DpCecTransmit(const BC250_DP_CEC_IO *Io, BC250_DP_
             }
             if (irqFlags & txMask) {
                 txSt = DecodeTxFlags(irqFlags);
-                State->LastTxIrqFlags = irqFlags;
                 State->TxCount++;
                 if (OutTxStatus) *OutTxStatus = txSt;
                 return BC250_DP_CEC_OK;
             }
         }
         if ((Io->NowUs(Io->Context) - startUs) >= BC250_DP_CEC_TX_TIMEOUT_US) {
-            State->LastTxIrqFlags = 0u;
             if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_TIMEOUT;
             return BC250_DP_CEC_OK;
         }
@@ -388,8 +385,10 @@ enum BC250_DP_CEC_STATUS Bc250DpCecHandleIrq(const BC250_DP_CEC_IO *Io, BC250_DP
     if (Io->Read(Io->Context, DP_CEC_TUNNELING_IRQ_FLAGS, &irqFlags, 1u) != 0)
         return BC250_DP_CEC_IO_ERROR;
 
-    st = HarvestRxLocked(Io, State, irqFlags);
-    if (st != BC250_DP_CEC_OK) return st;
+    if (State->Enabled) {
+        st = HarvestRxLocked(Io, State, irqFlags);
+        if (st != BC250_DP_CEC_OK) return st;
+    }
 
     // Mandatory W1C order: clear 0x3004 FIRST, then clear ONLY DP_CEC_IRQ in 0x2004 SECOND.
     return WriteIrqClear(Io, irqFlags, 1);
@@ -431,10 +430,8 @@ enum BC250_DP_CEC_STATUS Bc250DpCecResume(const BC250_DP_CEC_IO *Io, BC250_DP_CE
     if (!Io->Current(Io->Context)) return BC250_DP_CEC_CANCELLED;
 
     // Best-effort clear any stale IRQ flags from before sleep before re-arming.
-    if (Io->Read(Io->Context, DP_CEC_TUNNELING_IRQ_FLAGS, &irqFlags, 1u) == 0 && irqFlags != 0u) {
+    if (Io->Read(Io->Context, DP_CEC_TUNNELING_IRQ_FLAGS, &irqFlags, 1u) == 0) {
         (void)WriteIrqClear(Io, irqFlags, 1);
-    } else {
-        (void)WriteIrqClear(Io, 0u, 1);
     }
 
     st = Bc250DpCecSetConfig(Io, State, 1, State->DesiredSnooping ? 1 : 0,

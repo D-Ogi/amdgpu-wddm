@@ -334,11 +334,20 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
             m->DownstreamRead ? m->DownstreamPort : NULL, dsType, pconRead, postFrl, txStat, &m->ExtCaps);
         }
         // Probe optional DPCD 0x3000 CEC tunneling capability AFTER EDID on eligible DP sinks/adapters.
-        if (m->DpcdValid && Bc250DpCecProbeEligible(m->Dpcd, extRead ? m->ExtDpcd : NULL)) {
-            UCHAR cecCaps = 0u;
-            if (Bc250AuxDpcdRead(&aux, DP_CEC_TUNNELING_CAPABILITY, &cecCaps, 1) >= 0) {
-                m->CecCaps = cecCaps;
-                m->CecCapsRead = TRUE;
+        if (status >= 0 && m->DpcdValid) {
+            if (!extRead && Bc250DpExtCapsPresent(m->Dpcd)) {
+                extRead = Bc250AuxDpcdRead(&aux, BC250_DP_EXT_CAP_DPCD, m->ExtDpcd, sizeof(m->ExtDpcd)) >= 0;
+                if (!extRead || !Bc250DpExtCapsValid(m->Dpcd, m->ExtDpcd)) {
+                    extRead = 0u;
+                    RtlZeroMemory(m->ExtDpcd, sizeof(m->ExtDpcd));
+                }
+            }
+            if (Bc250DpCecProbeEligible(m->Dpcd, extRead ? m->ExtDpcd : NULL)) {
+                UCHAR cecCaps = 0u;
+                if (Bc250AuxDpcdRead(&aux, DP_CEC_TUNNELING_CAPABILITY, &cecCaps, 1) >= 0) {
+                    m->CecCaps = cecCaps;
+                    m->CecCapsRead = TRUE;
+                }
             }
         }
     }
@@ -420,6 +429,8 @@ void ModesetStart(_Inout_ BC250_DEVICE* Device)
     m->EdidReason = BC250_EDID_SHORT;
     m->EdidValid = m->DescriptorServed = m->DpcdValid = m->DownstreamRead = FALSE;
     m->DscDpcdRead = m->DscBranchRead = FALSE;
+    m->CecCaps = 0u;
+    m->CecCapsRead = FALSE;
     m->PipeChanged = m->Suspended = FALSE;
     m->EdidLength = 0;
     RtlZeroMemory(m->Edid, sizeof(m->Edid));
