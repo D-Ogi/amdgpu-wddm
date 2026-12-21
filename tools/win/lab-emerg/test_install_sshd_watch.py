@@ -72,13 +72,14 @@ class WatchCount(unittest.TestCase):
         self.addCleanup(lambda: p.poll() is None and p.kill())
         return p
 
-    def harness(self, token, wait=None):
+    def harness(self, token, wait=None, watch_dir=None):
         environment = dict(os.environ, BC250_WATCH_TOKEN=token)
         if wait is not None:
             environment['BC250_WATCH_WAIT'] = str(wait)
+        target_dir = self.tmp / 'sshd-watch' if watch_dir is None else watch_dir
         done = subprocess.run([POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                                str(self.tmp / 'harness.ps1'), '-Install', str(INSTALL),
-                               '-Dir', str(self.tmp / 'sshd-watch')],
+                               '-Dir', str(target_dir)],
                               capture_output=True, text=True, timeout=90,
                               env=environment,
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -97,6 +98,20 @@ class WatchCount(unittest.TestCase):
         self.assertTrue(r['stop_file'])  # the old Stop-Watch returned before this
         self.assertEqual(r['count_after'], 0)
         self.assertIsNotNone(p.wait(10))
+
+    def test_repeated_force_stop_leaves_zero_count(self):
+        # wait=0 skips the graceful stop-file wait and drives Stop-Process -Force directly,
+        # verifying that Stop-Watch waits for Win32_Process teardown before returning.
+        for cycle in range(3):
+            with self.subTest(cycle=cycle):
+                token = f'bc250-watch-force-{cycle}-' + uuid.uuid4().hex
+                p = self.stand_in(token)
+                time.sleep(1.5)
+                r = self.harness(token, wait=0, watch_dir=self.tmp / f'sshd-watch-force-{cycle}')
+                self.assertEqual(r['count_before'], 1)
+                self.assertTrue(r['stop_file'])
+                self.assertEqual(r['count_after'], 0)
+                self.assertIsNotNone(p.wait(10))
 
     def test_no_watch_returns_at_once(self):
         # The wait is 30 s here: a Stop-Watch that waits ends at 30 s or later. The process query alone takes 1.5 s to
