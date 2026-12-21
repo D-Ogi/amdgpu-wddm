@@ -24,11 +24,19 @@ inline bool is_power_of_two(uint64_t value) noexcept {
     return value != 0 && (value & (value - 1)) == 0;
 }
 
+// True when a slab is safe for new suballocations and queued internal GPU init. Caller MUST hold pool->residency_lock.
+// A never-evicted slab (!ever_evicted) stays ready even while its initial runtime MakeResident is E_PENDING:
+// import_memory's residency hold overlapped with the runtime's MakeResident (VidMm residency count stayed >= 1) and
+// order_internal_submission() orders all internal GPU init work behind the slab's import paging fence. Keeping
+// acquire_ready = 1 lets sibling committed resources pack into the same slab (preventing 1-resource-per-16-MiB-slab
+// OOM storms under async streaming) while pending_sync still forwards runtime MakeResident calls until S_OK clears it.
+inline bool slab_sync_resident_locked(const Slab* s) noexcept {
+    return s->virgin_hold || (s->kernel_residency_refs > 0 && (!s->pending_sync || !s->ever_evicted));
+}
+
 // Updates the lock-free acquire_ready hint. Caller MUST hold pool->residency_lock.
 inline void update_acquire_ready_locked(Slab* s) noexcept {
-    const uint32_t ready =
-        (s->virgin_hold || (s->kernel_residency_refs > 0 && !s->pending_sync)) ? 1u : 0u;
-    s->acquire_ready.store(ready, std::memory_order_release);
+    s->acquire_ready.store(slab_sync_resident_locked(s) ? 1u : 0u, std::memory_order_release);
 }
 
 // Waits until slab->residency_in_flight == 0 using the pool-level epoch (UAF-proof across Slab frees).
@@ -71,7 +79,10 @@ void maybe_evict_idle_slab_locked(SlabPool* pool, Slab* slab) noexcept {
             slab->kernel_residency_refs -= dropped;
         else
             slab->kernel_residency_refs = 0;
-        if (slab->kernel_residency_refs == 0) slab->pending_sync = false;
+        if (slab->kernel_residency_refs == 0) {
+            slab->pending_sync = false;
+            slab->ever_evicted = true;
+        }
     }
     update_acquire_ready_locked(slab);
     slab->residency_in_flight = 0;
@@ -514,7 +525,7 @@ HRESULT slab_pool_acquire(DeviceContext* c, uint64_t size, uint64_t align,
     uint64_t offset = 0;
     bool dirty = false;
 
-    // Pass 1: try existing synchronously resident slabs (acquire_ready != 0), skipping evicted or E_PENDING slabs
+    // Pass 1: try existing ready slabs (acquire_ready != 0), skipping evicted or post-eviction E_PENDING slabs
     // so new suballocations never queue GPU clears/discards onto non-resident memory.
     AcquireSRWLockExclusive(&pool->alloc_lock);
     for (int allow_empty = 0; allow_empty < 2 && !picked; ++allow_empty) {
@@ -628,7 +639,7 @@ bool slab_suballoc_pin_init(SlabSuballoc* sa) noexcept {
     bool ok = false;
     AcquireSRWLockExclusive(&pool->residency_lock);
     wait_slab_idle_locked(pool, slab);
-    const bool sync_resident = slab->virgin_hold || (slab->kernel_residency_refs > 0 && !slab->pending_sync);
+    const bool sync_resident = slab_sync_resident_locked(slab);
     if (sync_resident) {
         ++slab->pending_init_children;
         sa->in_init_queue = true;
@@ -1270,6 +1281,7 @@ void finish_residency_evict(DeviceContext* c, void* token, HRESULT hr) noexcept 
                 if (s->kernel_residency_refs > 0) --s->kernel_residency_refs;
                 if (s->kernel_residency_refs == 0) {
                     s->pending_sync = false;
+                    s->ever_evicted = true;
                     update_acquire_ready_locked(s);
                 } else if (pool->evict_slab && s->backing && s->backing->memory.allocation) {
                     tx->extra_evicts.push_back({s, s->backing->memory.allocation, s->kernel_residency_refs, 0});
@@ -1295,7 +1307,10 @@ void finish_residency_evict(DeviceContext* c, void* token, HRESULT hr) noexcept 
                         ex.slab->kernel_residency_refs -= ex.dropped;
                     else
                         ex.slab->kernel_residency_refs = 0;
-                    if (ex.slab->kernel_residency_refs == 0) ex.slab->pending_sync = false;
+                    if (ex.slab->kernel_residency_refs == 0) {
+                        ex.slab->pending_sync = false;
+                        ex.slab->ever_evicted = true;
+                    }
                     update_acquire_ready_locked(ex.slab);
                 }
             }

@@ -946,13 +946,14 @@ void test_end_to_end_and_residency() {
               r1.slab_alloc->residency_count == 0,
           "MakeResident E_OUTOFMEMORY rolled back cleanly");
 
-    // 0 -> 1 succeeds with E_PENDING (pending_sync = true, kernel_residency_refs = 1).
+    // 0 -> 1 succeeds with E_PENDING on a never-evicted slab: pending_sync = true (so later MakeResident calls still
+    // forward to kernel until S_OK), while acquire_ready stays 1 so sibling creates pack into the same slab.
     check(prepare_residency_make(env.ctx, 1, &obj1, pq1, out_kmt, 4, &plan) == S_OK && plan.kernel_count == 1,
           "MakeResident 0->1 retry forwards slab allocation");
     finish_residency_make(env.ctx, plan.token, E_PENDING, pq1, 42);
     check(r1.slab_alloc->slab->kernel_residency_refs == 1 && r1.slab_alloc->slab->pending_sync &&
-              r1.slab_alloc->slab->acquire_ready.load() == 0,
-          "MakeResident E_PENDING sets pending_sync=true and acquire_ready=0");
+              !r1.slab_alloc->slab->ever_evicted && r1.slab_alloc->slab->acquire_ready.load() == 1,
+          "MakeResident E_PENDING on never-evicted slab sets pending_sync=true while keeping acquire_ready=1");
 
     // B4: 1 -> 2 on a DIFFERENT paging queue pq2 while pending_sync==true MUST forward to kernel (never elide!)
     // so pq2 gets its own valid paging fence; S_OK clears pending_sync and bumps kernel_residency_refs to 2.
@@ -1345,6 +1346,146 @@ void test_audit_regressions() {
         uint32_t live = 99;
         check(destroy_device_context(env.ctx, &live) == S_OK && live == 0,
               "cancel_init: destroy before flush unpinned and retired slab cleanly");
+    }
+
+    // 5. Async streaming E_PENDING storm (CP2077 regression):
+    //    (a) Never-evicted slab returning E_PENDING on first MakeResident MUST keep acquire_ready=1 so subsequent
+    //        committed textures pack into the same slab (1 slab, NOT N slabs) and clear pending_sync on first S_OK.
+    //    (b) Once a slab has genuinely been evicted (ever_evicted=true), a subsequent E_PENDING re-MakeResident MUST
+    //        keep acquire_ready=0 until an S_OK confirms page-in, preventing GPU init on non-resident memory.
+    {
+        TestEnv env;
+        env.init(512 * 1024, 65536, 0, false);
+        D3D12DDI_HRTPAGINGQUEUE pq{reinterpret_cast<HANDLE>(uintptr_t{0x9005})};
+        D3DKMT_HANDLE out_kmt[4]{};
+        ResidencyPlan plan{};
+        HeapRecord h[8]{};
+        ResourceRecord r[8]{};
+        for (int i = 0; i < 8; ++i) {
+            // Make tex 1 a RenderTarget while slab 1 is never-evicted + E_PENDING so slab_suballoc_pin_init is exercised.
+            const uint32_t flags = (i == 1)
+                ? (D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE | D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET)
+                : D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE;
+            check(env.create_tex(&h[i], &r[i], DXGI_FORMAT_BC7_UNORM, 1, flags, 0, 65536, 65536) == S_OK &&
+                      r[i].slab_alloc != nullptr,
+                  "epending-storm: create tex %d", i);
+            if (i == 1) {
+                check(r[1].slab_alloc && r[1].slab_alloc->slab == r[0].slab_alloc->slab &&
+                          r[1].slab_alloc->in_init_queue && r[1].slab_alloc->slab->pending_init_children == 1,
+                      "epending-storm: RT tex on never-evicted E_PENDING slab pinned pending_init_children=1");
+            }
+            D3D12DDI_HANDLE_AND_TYPE obj{&h[i], D3D12DDI_HT_HEAP};
+            check(prepare_residency_make(env.ctx, 1, &obj, pq, out_kmt, 4, &plan) == S_OK,
+                  "epending-storm: prepare MakeResident %d", i);
+            if (i < 3) {
+                check(plan.kernel_count == 1, "epending-storm: tex %d forwards while pending_sync", i);
+                finish_residency_make(env.ctx, plan.token, (i < 2) ? E_PENDING : S_OK, pq, 100 + i);
+            } else {
+                check(plan.kernel_count == 0 && plan.token == nullptr,
+                      "epending-storm: tex %d elided after S_OK cleared pending_sync", i);
+            }
+        }
+        if (!env.ctx || !env.ctx->slab_pool) return;
+        check(env.ctx->slab_pool->slab_creates.load() == 1 && env.shell.alloc_calls.load() == 1,
+              "epending-storm: all 8 textures packed into 1 slab despite E_PENDING (slabs=%llu)",
+              static_cast<unsigned long long>(env.ctx->slab_pool->slab_creates.load()));
+        Slab* s1 = r[0].slab_alloc ? r[0].slab_alloc->slab : nullptr;
+        check(s1 && !s1->ever_evicted && s1->kernel_residency_refs == 3 && !s1->pending_sync,
+              "epending-storm: slab 1 state clean before eviction");
+
+        // Destroy RT tex 1 first to unpin pending_init_children (1 -> 0) and release its residency, then evict the
+        // remaining 7 children -> slab 1 drops to 0 refs (1 batch + 2 extra_evicts) and sets ever_evicted=true.
+        g_core.pfnDestroyHeapAndResource({env.ctx}, {&h[1]}, {&r[1]});
+        D3D12DDI_HANDLE_AND_TYPE all_objs[7]{};
+        int idx = 0;
+        for (int i = 0; i < 8; ++i) {
+            if (i == 1) continue;
+            all_objs[idx++] = {&h[i], D3D12DDI_HT_HEAP};
+        }
+        const uint32_t ev_before = env.shell.evict_slab_calls.load();
+        check(prepare_residency_evict(env.ctx, 7, all_objs, out_kmt, 4, &plan) == S_OK && plan.kernel_count == 1,
+              "epending-storm: evict remaining 7 forwards single slab");
+        finish_residency_evict(env.ctx, plan.token, S_OK);
+        check(s1 && s1->ever_evicted && s1->kernel_residency_refs == 0 && s1->acquire_ready.load() == 0 &&
+                  env.shell.evict_slab_calls.load() == ev_before + 2,
+              "epending-storm: slab 1 evicted to 0 refs with ever_evicted=true (extra=%u)",
+              env.shell.evict_slab_calls.load() - ev_before);
+
+        // Re-MakeResident h[2] returning E_PENDING:
+        // because ever_evicted==true, acquire_ready MUST remain 0 AND slab_suballoc_pin_init MUST return false!
+        D3D12DDI_HANDLE_AND_TYPE o2{&h[2], D3D12DDI_HT_HEAP};
+        check(prepare_residency_make(env.ctx, 1, &o2, pq, out_kmt, 4, &plan) == S_OK && plan.kernel_count == 1,
+              "epending-storm: re-MakeResident after eviction forwards");
+        finish_residency_make(env.ctx, plan.token, E_PENDING, pq, 200);
+        check(s1 && s1->ever_evicted && s1->pending_sync && s1->acquire_ready.load() == 0,
+              "epending-storm: post-eviction E_PENDING keeps acquire_ready=0");
+        check(r[2].slab_alloc && !slab_suballoc_pin_init(r[2].slab_alloc),
+              "epending-storm: slab_suballoc_pin_init refuses post-eviction E_PENDING slab");
+
+        // Creating a new texture while post-eviction E_PENDING is in flight MUST skip slab 1 (new slab 2).
+        HeapRecord h_extra{};
+        ResourceRecord r_extra{};
+        check(env.create_tex(&h_extra, &r_extra, DXGI_FORMAT_BC7_UNORM, 1,
+                             D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE, 0, 65536, 65536) == S_OK &&
+                  r_extra.slab_alloc && r_extra.slab_alloc->slab != s1,
+              "epending-storm: new create skips post-eviction E_PENDING slab 1");
+
+        // Now S_OK on h[3] confirms page-in and restores acquire_ready=1 on slab 1.
+        D3D12DDI_HANDLE_AND_TYPE o3{&h[3], D3D12DDI_HT_HEAP};
+        check(prepare_residency_make(env.ctx, 1, &o3, pq, out_kmt, 4, &plan) == S_OK && plan.kernel_count == 1,
+              "epending-storm: second re-MakeResident forwards while pending_sync");
+        finish_residency_make(env.ctx, plan.token, S_OK, pq, 0);
+        check(s1 && !s1->pending_sync && s1->acquire_ready.load() == 1,
+              "epending-storm: post-eviction S_OK clears pending_sync and restores acquire_ready=1");
+
+        // Also test maybe_evict_idle_slab_locked setting ever_evicted=true when the last resident child on slab 2
+        // is destroyed WITHOUT Evict while a non-resident sibling keeps slab 2 alive.
+        HeapRecord h_s2_nr{};
+        ResourceRecord r_s2_nr{};
+        check(env.create_tex(&h_s2_nr, &r_s2_nr, DXGI_FORMAT_BC7_UNORM, 1,
+                             D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE, 0, 65536, 65536) == S_OK &&
+                  r_s2_nr.slab_alloc != nullptr,
+              "epending-storm: create non-resident sibling");
+        Slab* s2 = r_extra.slab_alloc ? r_extra.slab_alloc->slab : nullptr;
+        // Ensure h_s2_nr landed on s2 or test directly on s2 by making h_extra resident then destroying it without Evict.
+        if (s2) {
+            HeapRecord h_s2_b{};
+            ResourceRecord r_s2_b{};
+            // Fill s1 so next alloc definitely goes to s2 if needed, or just use h_extra + h_s2_nr if on same slab.
+            if (r_s2_nr.slab_alloc->slab != s2) {
+                // Evict s1 temporarily so h_s2_b lands on s2.
+                D3D12DDI_HANDLE_AND_TYPE ev1[2]{{&h[2], D3D12DDI_HT_HEAP}, {&h[3], D3D12DDI_HT_HEAP}};
+                check(prepare_residency_evict(env.ctx, 2, ev1, out_kmt, 4, &plan) == S_OK, "epending-storm: evict s1");
+                finish_residency_evict(env.ctx, plan.token, S_OK);
+                check(env.create_tex(&h_s2_b, &r_s2_b, DXGI_FORMAT_BC7_UNORM, 1,
+                                     D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE, 0, 65536, 65536) == S_OK &&
+                          r_s2_b.slab_alloc && r_s2_b.slab_alloc->slab == s2,
+                      "epending-storm: create non-resident sibling on slab 2");
+            }
+            D3D12DDI_HANDLE_AND_TYPE o_ex{&h_extra, D3D12DDI_HT_HEAP};
+            check(prepare_residency_make(env.ctx, 1, &o_ex, pq, out_kmt, 4, &plan) == S_OK && plan.kernel_count == 1,
+                  "epending-storm: MakeResident h_extra on slab 2");
+            finish_residency_make(env.ctx, plan.token, S_OK, pq, 0);
+            const uint32_t ev2_before = env.shell.evict_slab_calls.load();
+            g_core.pfnDestroyHeapAndResource({env.ctx}, {&h_extra}, {&r_extra});
+            check(!s2->virgin_hold && s2->kernel_residency_refs == 0 && s2->ever_evicted &&
+                      s2->acquire_ready.load() == 0 && env.shell.evict_slab_calls.load() == ev2_before + 1,
+                  "epending-storm: destroy-without-Evict on slab 2 triggered maybe_evict_idle_slab_locked -> ever_evicted=true");
+            if (r_s2_b.slab_alloc) g_core.pfnDestroyHeapAndResource({env.ctx}, {&h_s2_b}, {&r_s2_b});
+        } else {
+            g_core.pfnDestroyHeapAndResource({env.ctx}, {&h_extra}, {&r_extra});
+        }
+        g_core.pfnDestroyHeapAndResource({env.ctx}, {&h_s2_nr}, {&r_s2_nr});
+        for (int i = 0; i < 8; ++i) {
+            if (i == 1) continue;
+            g_core.pfnDestroyHeapAndResource({env.ctx}, {&h[i]}, {&r[i]});
+        }
+        uint32_t live = 99;
+        check(destroy_device_context(env.ctx, &live) == S_OK && live == 0,
+              "epending-storm: teardown live==0");
+        check(env.shell.free_calls.load() == env.shell.alloc_calls.load(),
+              "epending-storm: all slabs freed (%u/%u)",
+              env.shell.free_calls.load(), env.shell.alloc_calls.load());
     }
 }
 

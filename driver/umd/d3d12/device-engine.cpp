@@ -651,9 +651,11 @@ public:
         }
         // Wave 9B: PrivateCommittedSlabPool suballocates eligible private GPU-only committed textures and RTAS
         // buffers <= 2 MiB inside 16 MiB 2 MiB-aligned slabs on 64-bit processes (32-bit stays dedicated to preserve
-        // BD-210 VA headroom). private-slab-off (ddi-trace.h) disables it for bisect/rollback.
+        // BD-210 VA headroom). Slab residency (virgin_hold and !ever_evicted) requires import_memory's residency hold,
+        // so gate on imports_->policy().residency_hold (true in all release builds; guards lab import-residency-release-on).
+        // private-slab-off (ddi-trace.h) disables it for bisect/rollback.
         if constexpr (sizeof(void*)==8){
-            if(!ddi_experiment_off("private-slab")){
+            if(!ddi_experiment_off("private-slab") && imports_->policy().residency_hold){
                 engine_ddi::SlabPoolPolicy policy{};
                 policy.size=sizeof(policy);policy.enabled=1;
                 policy.slab_bytes=uint64_t{16}<<20;policy.max_item_bytes=uint64_t{2}<<20;

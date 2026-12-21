@@ -32,11 +32,13 @@ struct Slab {
     bool freelist_damaged = false;                      // set if freelist_free OOM'd; forces retirement at live_children==0
 
     // Fast read-only hint for slab_pool_acquire (updated under pool->residency_lock; never nests alloc_lock/residency_lock).
-    // 1 while slab is guaranteed synchronously resident (virgin_hold || (kernel_residency_refs > 0 && !pending_sync)).
+    // 1 while slab backing has never been evicted (import_memory's paging fence orders internal GPU work via
+    // order_internal_submission) or has completed a synchronous S_OK MakeResident since its last eviction.
     std::atomic<uint32_t> acquire_ready{1};
 
     // Residency state guarded by pool->residency_lock (never nested with pool->alloc_lock).
     bool virgin_hold = true;                            // true from import_memory until first runtime MakeResident/Evict
+    bool ever_evicted = false;                          // true once kernel_residency_refs has ever dropped back to 0
     uint32_t resident_children = 0;                     // live children with residency_count > 0
     uint32_t pending_init_children = 0;                 // children with queued or in-flight GPU init on this slab
     uint32_t kernel_residency_refs = 0;                 // VidMm residency refs held via runtime MakeResidentCb
