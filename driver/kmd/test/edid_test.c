@@ -316,6 +316,128 @@ static void TestTargetTimings(void)
     CHECK(Bc250EdidTargetList(&info,300000,1920,1200,targets,48)==0);
 }
 
+static void TestExtendedCapabilities(void)
+{
+    static unsigned char edid[256];
+    static BC250_EDID_INFO info;
+    unsigned char* cta = edid + 128;
+    unsigned long pos = 4, minHz = 0, maxHz = 0;
+
+    // Start from the valid lab base block and build a synthetic CTA-861-G extension with HDR10,
+    // YCbCr 4:2:0 VDB/CMDB, HDMI Forum VSDB (48 Gbps FRL, VRR 48..120 Hz, DSC 1.2 10bpc), and FreeSync v2.
+    memcpy(edid, g_LabEdid, 128);
+    edid[126] = 1;
+    FixChecksum(edid);
+    memset(cta, 0, 128);
+    cta[0] = 0x02; cta[1] = 0x03;
+    cta[3] = 0x70; // BasicAudio (0x40) | YCbCr444 (0x20) | YCbCr422 (0x10)
+
+    // Video Data Block (tag 2, len 3): VIC 16 (1080p60), VIC 97 (4K60), VIC 118 (4K120)
+    cta[pos++] = (2u << 5) | 3u;
+    cta[pos++] = 16u; cta[pos++] = 97u; cta[pos++] = 118u;
+    // Colorimetry DB (tag 7, len 3): ext=0x05, BT2020_RGB|BT2020_YCC (0xC0), DCI_P3 (0x80)
+    cta[pos++] = (7u << 5) | 3u;
+    cta[pos++] = 0x05u; cta[pos++] = 0xC0u; cta[pos++] = 0x80u;
+    // Second Colorimetry DB (tag 7, len 3): ORs xvYCC709 (0x02) without wiping BT2020/DCI_P3
+    cta[pos++] = (7u << 5) | 3u;
+    cta[pos++] = 0x05u; cta[pos++] = 0x02u; cta[pos++] = 0x00u;
+    // HDR Static Metadata DB (tag 7, len 6): ext=0x06, SDR|PQ|HLG (0x0D), Type1 (0x01), max=120, fall=100, min=10
+    cta[pos++] = (7u << 5) | 6u;
+    cta[pos++] = 0x06u; cta[pos++] = 0x0Du; cta[pos++] = 0x01u; cta[pos++] = 120u; cta[pos++] = 100u; cta[pos++] = 10u;
+    // Shorter duplicate HDR DB (tag 7, len 3): first-wins keeps original HDR + luminance values intact
+    cta[pos++] = (7u << 5) | 3u;
+    cta[pos++] = 0x06u; cta[pos++] = 0x01u; cta[pos++] = 0x00u;
+    // YCbCr 4:2:0 VDB (tag 7, len 6): ext=0x0E, VIC 97, dup 97, reserved 0/128/220 skipped, VIC 118
+    cta[pos++] = (7u << 5) | 6u;
+    cta[pos++] = 0x0Eu; cta[pos++] = 97u; cta[pos++] = 97u; cta[pos++] = 128u; cta[pos++] = 220u; cta[pos++] = 118u;
+    // YCbCr 4:2:0 CMDB (tag 7, len 2): ext=0x0F, mask 0x06 (CTA VDB indices 1 and 2 -> VIC 97 and VIC 118)
+    cta[pos++] = (7u << 5) | 2u;
+    cta[pos++] = 0x0Fu; cta[pos++] = 0x06u;
+    // HDMI Forum VSDB (tag 3, len 11): OUI D8-5D-C4, ver=1, max_tmds=120 (600 MHz), SCDC+RR+LTE (0xC8),
+    // FRL=6 (48 Gbps) | DC420_10+12 (0x63), flags=0, VRRmin=48, VRRmax=120, DSC1.2+Native420+10bpc (0xC1)
+    cta[pos++] = (3u << 5) | 11u;
+    cta[pos++] = 0xD8u; cta[pos++] = 0x5Du; cta[pos++] = 0xC4u;
+    cta[pos++] = 1u; cta[pos++] = 120u; cta[pos++] = 0xC8u; cta[pos++] = 0x63u;
+    cta[pos++] = 0u; cta[pos++] = 48u; cta[pos++] = 120u; cta[pos++] = 0xC1u;
+    // AMD FreeSync VSDB v2 (tag 3, len 7): OUI 1A-00-00, ver=2, caps=0, min=40, max=144
+    cta[pos++] = (3u << 5) | 7u;
+    cta[pos++] = 0x1Au; cta[pos++] = 0x00u; cta[pos++] = 0x00u;
+    cta[pos++] = 2u; cta[pos++] = 0u; cta[pos++] = 40u; cta[pos++] = 144u;
+
+    cta[2] = (unsigned char)pos;
+    FixChecksum(cta);
+
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Hdmi == 1 && info.BasicAudio == 1);
+    CHECK(info.CtaSupportFlags == (BC250_EDID_CTA_YCBCR444 | BC250_EDID_CTA_YCBCR422));
+    CHECK(info.HasColorimetry && info.ColorimetryFlags == 0xC2u && info.ColorimetryExt == 0x80u);
+    CHECK(info.HasHdrStatic && info.HdrEotf == 0x0Du && info.HdrStaticDescriptors == 0x01u);
+    CHECK(info.HdrMaxLum == 120u && info.HdrMaxFall == 100u && info.HdrMinLum == 10u);
+    CHECK(Bc250EdidSupportsHdr10(&info));
+    CHECK(info.CtaVicCount == 3ul && info.CtaVics[0] == 16u && info.CtaVics[1] == 97u && info.CtaVics[2] == 118u);
+    CHECK(info.YCbCr420OnlyCount == 2ul && info.YCbCr420OnlyVics[0] == 97u && info.YCbCr420OnlyVics[1] == 118u);
+    CHECK(info.HasYCbCr420CapMap && !info.YCbCr420CapMapAll && info.YCbCr420CapMapMask == 0x06ull);
+    CHECK(info.HasHfVsdb && info.HfVersion == 1u && info.HfMaxTmdsClockKhz == 600000ul);
+    CHECK(info.HfScdcPresent && info.HfScdcReadRequest && info.HfLte340Scramble);
+    CHECK(info.HfMaxFrlRate == 6u && info.HfMaxFrlGbps == 48ul && info.HfYCbCr420Dc == 0x03u);
+    CHECK(info.HfVrrMinHz == 48ul && info.HfVrrMaxHz == 120ul);
+    CHECK(info.HfDsc1p2 && info.HfDscNative420 && info.HfDscMaxBpc == 10u);
+    CHECK(info.HasFreeSync && info.FreeSyncVersion == 2u && info.FreeSyncMinHz == 40ul && info.FreeSyncMaxHz == 144ul);
+    CHECK(Bc250EdidVrrRange(&info, &minHz, &maxHz) && minHz == 40ul && maxHz == 144ul);
+
+    // Negative controls:
+    // 1. AMD VSDB v3 must NOT be misread as FreeSync v1/v2 min/max Hz.
+    // 2. HF-SCDB (ext tag 0x79, HDMI 2.1 Table 10-7: ext + 2 reserved bytes + SCDS) parses the same SCDS payload,
+    //    short HF-SCDB (len < 7) is ignored, and duplicate HF-SCDB keeps first-wins.
+    // 3. YCbCr 4:2:0 CMDB with len=1 sets YCbCr420CapMapAll=1.
+    // 4. Truncated HDR/Colorimetry blocks (len < 3) are ignored; PQ+BT2020 without SM_TYPE1 is not HDR10.
+    // 5. LTE_340Mcsc_scramble without SCDC_Present is gated off; bad Info->Reason fails helpers closed.
+    memset(cta, 0, 128);
+    cta[0] = 0x02; cta[1] = 0x03; cta[3] = 0x00;
+    pos = 4;
+    cta[pos++] = (7u << 5) | 2u; cta[pos++] = 0x05u; cta[pos++] = 0xC0u; // truncated Colorimetry (len=2)
+    cta[pos++] = (7u << 5) | 2u; cta[pos++] = 0x06u; cta[pos++] = 0x04u; // truncated HDR (len=2)
+    cta[pos++] = (7u << 5) | 1u; cta[pos++] = 0x0Fu;                     // 420 CMDB all
+    // Short HF-SCDB (tag 7, len 6 < 7): ignored
+    cta[pos++] = (7u << 5) | 6u;
+    cta[pos++] = 0x79u; cta[pos++] = 0u; cta[pos++] = 0u; cta[pos++] = 1u; cta[pos++] = 120u; cta[pos++] = 0x80u;
+    // Valid HF-SCDB (tag 7, len 10): ext=0x79, rsvd=0,0, ver=1, tmds=0, flags=0x08 (LTE without SCDC!), FRL=4 (32 Gbps), f=0,
+    // VRRmin=48 | VRRmax[9:8]=1, VRRmax[7:0]=0x04 -> 260 Hz
+    cta[pos++] = (7u << 5) | 10u;
+    cta[pos++] = 0x79u; cta[pos++] = 0u; cta[pos++] = 0u;
+    cta[pos++] = 1u; cta[pos++] = 0u; cta[pos++] = 0x08u;
+    cta[pos++] = 0x41u; cta[pos++] = 0u; cta[pos++] = (unsigned char)(48u | (1u << 6)); cta[pos++] = 0x04u;
+    // Duplicate HF-SCDB (tag 7, len 7): first-wins must preserve 32 Gbps + VRR 48..260
+    cta[pos++] = (7u << 5) | 7u;
+    cta[pos++] = 0x79u; cta[pos++] = 0u; cta[pos++] = 0u;
+    cta[pos++] = 2u; cta[pos++] = 60u; cta[pos++] = 0x80u; cta[pos++] = 0x10u;
+    // AMD VSDB v3 (tag 3, len 15): ver=3, non-zero bytes 5..6 must NOT populate FreeSyncMin/MaxHz
+    cta[pos++] = (3u << 5) | 15u;
+    cta[pos++] = 0x1Au; cta[pos++] = 0x00u; cta[pos++] = 0x00u;
+    cta[pos++] = 3u; cta[pos++] = 0x40u; cta[pos++] = 48u; cta[pos++] = 144u;
+    pos += 8;
+    cta[2] = (unsigned char)pos;
+    FixChecksum(cta);
+
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(!info.HasColorimetry && !info.HasHdrStatic && !Bc250EdidSupportsHdr10(&info));
+    CHECK(info.HasYCbCr420CapMap && info.YCbCr420CapMapAll && info.YCbCr420CapMapMask == 0ull);
+    CHECK(!info.HasFreeSync);
+    CHECK(info.HasHfVsdb && info.HfVersion == 1u && !info.HfScdcPresent && !info.HfLte340Scramble);
+    CHECK(info.HfMaxFrlGbps == 32ul && info.HfVrrMinHz == 48ul && info.HfVrrMaxHz == 260ul);
+    CHECK(Bc250EdidVrrRange(&info, &minHz, &maxHz) && minHz == 48ul && maxHz == 260ul);
+    // HDR10 requires SM_TYPE1, and both helpers refuse unusable Info->Reason.
+    info.HasColorimetry = 1; info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB;
+    info.HasHdrStatic = 1; info.HdrEotf = BC250_EDID_HDR_EOTF_PQ; info.HdrStaticDescriptors = 0u;
+    CHECK(!Bc250EdidSupportsHdr10(&info));
+    info.HdrStaticDescriptors = BC250_EDID_HDR_SM_TYPE1;
+    CHECK(Bc250EdidSupportsHdr10(&info));
+    info.Reason = BC250_EDID_CHECKSUM;
+    CHECK(!Bc250EdidSupportsHdr10(&info));
+    CHECK(!Bc250EdidVrrRange(&info, &minHz, &maxHz) && minHz == 0 && maxHz == 0);
+    CHECK(!Bc250EdidSupportsHdr10(0) && !Bc250EdidVrrRange(0, &minHz, &maxHz) && minHz == 0 && maxHz == 0);
+}
+
 int main(void)
 {
     TestLabMonitor();
@@ -323,6 +445,7 @@ int main(void)
     TestNegative();
     TestListOverflow();
     TestTargetTimings();
+    TestExtendedCapabilities();
     printf("edid_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

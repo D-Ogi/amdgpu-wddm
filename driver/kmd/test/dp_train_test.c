@@ -196,5 +196,38 @@ int main(void)
     init(&m,caps);caps[1]=6;
     CHECK(Bc250DpFirstRate(caps,154000)==6 && train(&m,caps,154000,&r)==BC250_DP_TRAIN_OK && r.Rate==6);
     CHECK(Bc250DpTrain(NULL,caps,1,&r)==BC250_DP_TRAIN_ARGUMENT);
+    // Wave D0: extended receiver & PCON FRL capability decoder unit checks.
+    {
+        uint8_t base[16]={0}, ext[16]={0}, badExt[16]={0}, port[16]={0};
+        BC250_DP_EXT_CAPS ec;
+        base[0]=0x12;base[5]=0x15;base[7]=0x40;base[14]=0x80;
+        ext[0]=0x14;ext[5]=0x15;ext[7]=0x40;
+        badExt[0]=0x00; // pre-1.3 sink with bogus 0x2200 -> rejected
+        CHECK(Bc250DpExtCapsPresent(base) && Bc250DpExtCapsValid(base,ext) && !Bc250DpExtCapsValid(base,badExt));
+        CHECK(!Bc250DpRevAtLeast13(base,NULL) && Bc250DpRevAtLeast13(base,ext));
+        CHECK(!Bc250DpRevAtLeast14(base,NULL) && Bc250DpRevAtLeast14(base,ext));
+        port[0]=3u;port[2]=(4u<<2); // HDMI (type 3) + 32 Gbps FRL
+        CHECK(Bc250DpPconMaxFrlGbps(ext,port,BC250_DP_DOWNSTREAM_HDMI)==32u);
+        CHECK(Bc250DpPconMaxFrlGbps(base,port,BC250_DP_DOWNSTREAM_HDMI)==0u); // DP 1.2 rejected
+        CHECK(Bc250DpPconMaxFrlGbps(ext,port,BC250_DP_DOWNSTREAM_DP)==0u);
+        port[0]=5u; // DP++ (type 5) must NOT be treated as HDMI 2.1 FRL PCON
+        CHECK(Bc250DpPconMaxFrlGbps(ext,port,BC250_DP_DOWNSTREAM_HDMI)==0u);
+        port[0]=3u;
+        Bc250DpDecodeExtCaps(base,ext,1,0x08,1,0x01,1,0x01,1,0x01,port,BC250_DP_DOWNSTREAM_HDMI,1,0x01|(1u<<4),0x03,&ec);
+        CHECK(ec.ExtCapsRead && ec.FeatureRead && ec.FeatureCont1Read && ec.IgnoreMsaTiming);
+        CHECK(ec.VscSdpColorimetry && ec.AdaptiveSyncSdp);
+        CHECK(ec.DscDecompression && !ec.DscPassthrough && ec.FecCapable);
+        CHECK(ec.PconMaxFrlGbps==32u && ec.PconStatusRead && ec.PconLinkFrl && ec.PconTrainedFrlGbps==32u);
+        CHECK(ec.PconTxLinkActive && ec.PconFrlReady);
+        // Invalid ExtCaps (ExtCaps[0] < Caps[0]) falls back to base Caps and preserves base IgnoreMsaTiming.
+        Bc250DpDecodeExtCaps(base,badExt,1,0x08,0,0,0,0,0,0,port,BC250_DP_DOWNSTREAM_HDMI,0,0,0,&ec);
+        CHECK(!ec.ExtCapsRead && ec.IgnoreMsaTiming && ec.FeatureRead && !ec.FeatureCont1Read && ec.VscSdpColorimetry);
+        CHECK(ec.PconMaxFrlGbps==0u); // base rev is 1.2
+        // TMDS link mode clears PconTrainedFrlGbps even if upper bits are set.
+        Bc250DpDecodeExtCaps(base,ext,0,0,0,0,0,0,0,0,port,BC250_DP_DOWNSTREAM_HDMI,1,(1u<<4),0x01,&ec);
+        CHECK(ec.PconStatusRead && !ec.PconLinkFrl && ec.PconTrainedFrlGbps==0u && ec.PconTxLinkActive && !ec.PconFrlReady);
+        Bc250DpDecodeExtCaps(NULL,NULL,0,0,0,0,0,0,0,0,NULL,0,0,0,0,&ec);
+        CHECK(!ec.ExtCapsRead && !ec.PconMaxFrlGbps);
+    }
     printf("DP training: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -58,6 +58,30 @@ enum BC250_DCN_SCALED_PLANE0 {
     BC250_DCN_SCALED_PLANE0_PROVEN = 2,
 };
 
+// Unified promotion gate for per-IP display features beyond basic SDR scan-out.
+// NONE refuses the feature in all flavours; WITNESS admits it in lab flavour only while
+// hardware validation is pending; PROVEN enables it in both release and lab flavours.
+enum BC250_DCN_FEATURE_STATE {
+    BC250_DCN_FEAT_NONE = 0,
+    BC250_DCN_FEAT_WITNESS = 1,
+    BC250_DCN_FEAT_PROVEN = 2,
+};
+
+// Display color pipeline architecture per DCN generation (Linux dcn*_resource.c).
+enum BC250_DCN_COLOR_ARCH {
+    BC250_DCN_COLOR_NONE = 0,
+    BC250_DCN_COLOR_DCN2 = 1,  // dpp.dgam_ram=1, dpp.gamma_corr=0, mpc.ogam_ram=1, mpc.gamut_remap=0
+    BC250_DCN_COLOR_DCN3 = 2,  // dpp.dgam_ram=0, dpp.gamma_corr=1, dpp.dgam_rom.pq=1, mpc.gamut_remap=1
+};
+
+// Dynamic refresh rate (VRR) timing-generator architecture per DCN generation (Linux dcn*_optc.c).
+enum BC250_DCN_DRR_ARCH {
+    BC250_DCN_DRR_NONE = 0,
+    BC250_DCN_DRR_OPTC2 = 1,   // optc1_set_drr + optc2_setup/program_manual_trigger (DCN 2.x)
+    BC250_DCN_DRR_OPTC3 = 2,   // optc3_set_drr_trigger_window + optc31_set_drr (DCN 3.0/3.1x)
+    BC250_DCN_DRR_DMUB = 3,    // optc32/35/401 + DMUB manual trigger (DCN 3.2+)
+};
+
 // Compile-time summary across the rows of this table for WddmBuildTable (which runs before any device starts).
 // Update these two macros whenever any row's SetTimings field moves between NONE, WITNESS and PROVEN.
 #define BC250_DCN_SET_TIMINGS_ANY_PROVEN  1
@@ -79,6 +103,22 @@ typedef struct BC250_DCN_CAPS {
     unsigned Primary64;        // enum BC250_DCN_PRIMARY: a primary of 8 bytes a pixel
     unsigned SetTimings;       // enum BC250_DCN_SET_TIMINGS: WDDM 2.2 SetTimingsFromVidPn trio
     unsigned ScaledPlane0;     // enum BC250_DCN_SCALED_PLANE0: single-plane scaled MPO3
+    // Per-IP hardware resource facts (imported from Linux dcn*_resource.c, plus conservative driver ceilings).
+    unsigned DscCount;         // res_cap num_dsc (0 on DCN 2.01; 3..6 on DCN 2.0/2.1/3.x+)
+    unsigned HpoFrlCount;      // res_cap num_hpo_frl (0 on DCN 2.x/3.01; 1 on DCN 3.0/3.1+)
+    unsigned HpoDpLinkCount;   // res_cap num_hpo_dp_link_encoder (0 on DCN <=3.0; 2..4 on 3.1+)
+    unsigned ColorArch;        // enum BC250_DCN_COLOR_ARCH
+    unsigned DrrArch;          // enum BC250_DCN_DRR_ARCH
+    unsigned MaxWireBpc;       // conservative driver wire bpc cap (10 on DCN 2.01; HW max_hdmi_deep_color is 12)
+    unsigned SupportsYCbCr420; // OPP FMT420 + DP VSC / HDMI 4:2:0 path (dcn201_resource.c)
+    unsigned SupportsDpFec;    // DP 1.4 Forward Error Correction encoder (dcn201_resource.c)
+    unsigned SupportsPconFrl;  // DP 1.4 autonomous PCON FRL protocol capability (uncompressed when DscCount == 0; not set in Linux dcn201_resource.c)
+    // Per-IP promotion gates (enum BC250_DCN_FEATURE_STATE): start NONE until hardware-verified.
+    unsigned Hdr10;            // 10-bit wire + VSC/DRM SDP + ARGB10 HDR10 scan-out
+    unsigned HdrFp16;          // FP16 scRGB scan-out (also requires Primary64)
+    unsigned Vrr;              // OPTC DRR + Adaptive-Sync/FreeSync SDP + dynamic refresh rate
+    unsigned Pcon;             // autonomous DP->HDMI 2.1 PCON FRL + YCbCr 4:2:0
+    unsigned Dsc;              // DSC 1.2a (strictly refused whenever DscCount == 0)
 } BC250_DCN_CAPS;
 
 // dcn201_resource.c: res_cap_dnc201, plane_cap, debug_defaults_drv and
@@ -103,6 +143,12 @@ static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
     BC250_DCN_SET_TIMINGS_PROVEN,
     BC250_DCN_SCALED_PLANE0_PROVEN,
+    0u, 0u, 0u,
+    BC250_DCN_COLOR_DCN2, BC250_DCN_DRR_OPTC2,
+    10u, 1u, 1u, 1u,
+    BC250_DCN_FEAT_NONE, BC250_DCN_FEAT_NONE,
+    BC250_DCN_FEAT_NONE, BC250_DCN_FEAT_NONE,
+    BC250_DCN_FEAT_NONE,
 };
 
 // PCI vendor/device to the DC version, as resource_parse_asic_id does for
@@ -175,4 +221,57 @@ static inline int Bc250DcnCapsScaledPlane0(const BC250_DCN_CAPS* Caps)
 #else
     return Caps->ScaledPlane0 == BC250_DCN_SCALED_PLANE0_PROVEN;
 #endif
+}
+
+// Nonzero when a promotion gate state is admitted in the current build flavour.
+static inline int Bc250DcnCapsFeatureAdmitted(unsigned State)
+{
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    return State == BC250_DCN_FEAT_PROVEN || State == BC250_DCN_FEAT_WITNESS;
+#else
+    return State == BC250_DCN_FEAT_PROVEN;
+#endif
+}
+
+// Nonzero when the display IP row admits 10-bit HDR10 scan-out and metadata.
+static inline int Bc250DcnCapsHdr10(const BC250_DCN_CAPS* Caps)
+{
+    if (!Caps || Caps->MaxWireBpc < 10u || Caps->ColorArch == BC250_DCN_COLOR_NONE) return 0;
+    return Bc250DcnCapsFeatureAdmitted(Caps->Hdr10);
+}
+
+// Nonzero when the display IP row admits FP16 scRGB HDR scan-out (requires 64-bit primary too).
+static inline int Bc250DcnCapsHdrFp16(const BC250_DCN_CAPS* Caps, int Primary64Witness)
+{
+    if (!Caps || Caps->MaxWireBpc < 10u || Caps->ColorArch == BC250_DCN_COLOR_NONE) return 0;
+    if (!Bc250DcnCapsPrimaryPlanned(Caps, 8u, Primary64Witness)) return 0;
+    return Bc250DcnCapsFeatureAdmitted(Caps->HdrFp16);
+}
+
+// Nonzero when the display IP row admits variable refresh rate (OPTC DRR + SDP).
+static inline int Bc250DcnCapsVrr(const BC250_DCN_CAPS* Caps)
+{
+    if (!Caps || Caps->DrrArch == BC250_DCN_DRR_NONE) return 0;
+    return Bc250DcnCapsFeatureAdmitted(Caps->Vrr);
+}
+
+// Nonzero when the display IP row admits autonomous DP->HDMI 2.1 PCON negotiation.
+static inline int Bc250DcnCapsPcon(const BC250_DCN_CAPS* Caps)
+{
+    if (!Caps || !Caps->SupportsPconFrl) return 0;
+    return Bc250DcnCapsFeatureAdmitted(Caps->Pcon);
+}
+
+// Nonzero when the display IP row has hardware DSC engines AND admits DSC 1.2a.
+// Always returns 0 when DscCount == 0 (for example DCN 2.01), regardless of gate state.
+static inline int Bc250DcnCapsDsc(const BC250_DCN_CAPS* Caps)
+{
+    if (!Caps || Caps->DscCount == 0u) return 0;
+    return Bc250DcnCapsFeatureAdmitted(Caps->Dsc);
+}
+
+// Nonzero when both autonomous DP->HDMI 2.1 PCON and hardware DSC are admitted.
+static inline int Bc250DcnCapsPconDsc(const BC250_DCN_CAPS* Caps)
+{
+    return Bc250DcnCapsPcon(Caps) && Bc250DcnCapsDsc(Caps);
 }

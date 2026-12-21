@@ -13,7 +13,38 @@
 #define BC250_EDID_MAX_BYTES (BC250_EDID_BLOCK * BC250_EDID_MAX_BLOCKS)
 #define BC250_EDID_MAX_MODES 48ul
 #define BC250_EDID_MAX_SADS 16ul
+#define BC250_EDID_MAX_Y420_VICS 16ul
+#define BC250_EDID_MAX_CTA_VICS 64ul
 #define BC250_EDID_NAME_CHARS 13ul                      // a display descriptor holds 13 characters
+
+// CTA-861 Colorimetry Data Block (extended tag 0x05) byte 0 bits.
+#define BC250_EDID_COLOR_XVYCC601     0x01u
+#define BC250_EDID_COLOR_XVYCC709     0x02u
+#define BC250_EDID_COLOR_SYCC601      0x04u
+#define BC250_EDID_COLOR_OPYCC601     0x08u
+#define BC250_EDID_COLOR_OPRGB        0x10u
+#define BC250_EDID_COLOR_BT2020_CYCC  0x20u
+#define BC250_EDID_COLOR_BT2020_YCC   0x40u
+#define BC250_EDID_COLOR_BT2020_RGB   0x80u
+// CTA-861 Colorimetry Data Block byte 1 bits.
+#define BC250_EDID_COLOR_EXT_DCI_P3   0x80u
+
+// CTA-861.3 HDR Static Metadata Data Block (extended tag 0x06) EOTF bits (byte 0).
+#define BC250_EDID_HDR_EOTF_SDR       0x01u
+#define BC250_EDID_HDR_EOTF_HDR       0x02u
+#define BC250_EDID_HDR_EOTF_PQ        0x04u             // SMPTE ST 2084
+#define BC250_EDID_HDR_EOTF_HLG       0x08u
+// CTA-861.3 Static Metadata Descriptor IDs (byte 1).
+#define BC250_EDID_HDR_SM_TYPE1       0x01u
+
+// CTA-861 header byte 3 support flags.
+#define BC250_EDID_CTA_YCBCR444       0x20u
+#define BC250_EDID_CTA_YCBCR422       0x10u
+
+// HDMI Forum VSDB/SCDB byte 7 YCbCr 4:2:0 deep-color bits.
+#define BC250_EDID_HF_DC_420_10BPC    0x01u
+#define BC250_EDID_HF_DC_420_12BPC    0x02u
+#define BC250_EDID_HF_DC_420_16BPC    0x04u
 
 // Bc250EdidParse's verdict. OK and EXTENSION_DROPPED leave a usable base block; every other value means no EDID.
 enum bc250_edid_reason {
@@ -102,7 +133,51 @@ typedef struct _BC250_EDID_INFO {
     BC250_EDID_SAD Sads[BC250_EDID_MAX_SADS];
     int HasSpeaker;
     unsigned char Speaker;              // the first byte of the speaker allocation data block (bit 0 = FL/FR)
+    // Extended CTA-861 / HDMI Forum / FreeSync display capabilities (pure parsed sink facts).
+    unsigned char CtaSupportFlags;      // CTA header byte 3 YCbCr444/YCbCr422 bits
+    int HasColorimetry;
+    unsigned char ColorimetryFlags;     // CTA ext tag 0x05 byte 0 (BC250_EDID_COLOR_*)
+    unsigned char ColorimetryExt;       // CTA ext tag 0x05 byte 1 (BC250_EDID_COLOR_EXT_*)
+    int HasHdrStatic;
+    unsigned char HdrEotf;              // CTA ext tag 0x06 byte 0 (BC250_EDID_HDR_EOTF_*)
+    unsigned char HdrStaticDescriptors; // CTA ext tag 0x06 byte 1 (BC250_EDID_HDR_SM_*)
+    unsigned char HdrMaxLum;            // raw CTA-861.3 Desired Content Max Luminance (0 if absent)
+    unsigned char HdrMaxFall;           // raw CTA-861.3 Desired Content Max Frame-average Luminance
+    unsigned char HdrMinLum;            // raw CTA-861.3 Desired Content Min Luminance
+    unsigned long CtaVicCount;
+    unsigned char CtaVics[BC250_EDID_MAX_CTA_VICS]; // ordered CTA VDB VICs indexed by YCbCr420CapMapMask bits
+    unsigned long YCbCr420OnlyCount;
+    unsigned char YCbCr420OnlyVics[BC250_EDID_MAX_Y420_VICS]; // CTA ext tag 0x0E 4:2:0-only VICs
+    int HasYCbCr420CapMap;
+    int YCbCr420CapMapAll;              // CTA ext tag 0x0F with length 1: all CTA SVDs support 4:2:0
+    unsigned long long YCbCr420CapMapMask; // CTA ext tag 0x0F bitmask over first 64 CTA SVDs
+    int HasHfVsdb;                      // HDMI Forum VSDB (OUI C4-5D-D8) or HF-SCDB (ext tag 0x79)
+    unsigned char HfVersion;
+    unsigned long HfMaxTmdsClockKhz;    // HF-SCDS byte 5 * 5 MHz; 0 if unspecified
+    int HfScdcPresent;                  // HF-SCDS byte 6 bit 7
+    int HfScdcReadRequest;              // HF-SCDS byte 6 bit 6 (requires SCDC)
+    int HfLte340Scramble;               // HF-SCDS byte 6 bit 3 (requires SCDC)
+    unsigned char HfMaxFrlRate;         // HF-SCDS byte 7 bits 7:4 (0..6)
+    unsigned long HfMaxFrlGbps;         // decoded 0, 9, 18, 24, 32, 40 or 48 Gbps
+    unsigned char HfYCbCr420Dc;         // HF-SCDS byte 7 bits 2:0 (BC250_EDID_HF_DC_420_*)
+    unsigned long HfVrrMinHz;           // HF-SCDS byte 9 bits 5:0 (0 if absent)
+    unsigned long HfVrrMaxHz;           // HF-SCDS byte 9[7:6] + byte 10 (0 if absent; 0/mode-bound rejected in D0)
+    int HfDsc1p2;                       // HF-SCDS byte 11 bit 7
+    int HfDscNative420;                 // HF-SCDS byte 11 bit 6
+    unsigned char HfDscMaxBpc;          // 0 if no DSC 1.2, else 8/10/12/16
+    int HasFreeSync;                    // AMD FreeSync VSDB v1/v2 (OUI 00-00-1A)
+    unsigned char FreeSyncVersion;
+    unsigned long FreeSyncMinHz;
+    unsigned long FreeSyncMaxHz;
 } BC250_EDID_INFO;
+
+// Nonzero when the parsed EDID is valid and advertises HDR10 (SMPTE ST 2084 PQ EOTF, CTA-861.3 Static Metadata
+// Type 1, and BT.2020 colorimetry).
+int Bc250EdidSupportsHdr10(const BC250_EDID_INFO* Info);
+// Extracts the sink's explicit VRR refresh range (FreeSync VSDB or HDMI Forum VRR) from a valid parsed EDID.
+// Returns nonzero and writes MinHz/MaxHz when an explicit bounded range (MinHz > 0 && MaxHz > MinHz) exists.
+// HDMI 2.1 VRRmax == 0 (mode-dependent ceiling) is intentionally deferred to the VRR timing wave.
+int Bc250EdidVrrRange(const BC250_EDID_INFO* Info, unsigned long* MinHz, unsigned long* MaxHz);
 
 int Bc250EdidHeaderValid(const unsigned char* Block);
 int Bc250EdidChecksumValid(const unsigned char* Block);

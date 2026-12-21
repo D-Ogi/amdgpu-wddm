@@ -13,6 +13,9 @@ typedef struct MODEL {
     unsigned uhd;           // GitHub #45 review: a third DTD, 3840x2160 at 60 Hz (533.25 MHz)
     unsigned rev,present,portFail,portReads; // DPCD_REV (0 for 1.2), DPCD 0x005, a failed read of 0x080, reads of it
     unsigned char port[16]; // DPCD 0x080-0x08F
+    unsigned extPresent,extFail,featCont1Fail,baseIgnoreMsa;
+    unsigned extReads,feat0Reads,featCont1Reads,dscReads,fecReads,pconStatusReads;
+    unsigned char extDpcd[16],feat0,featCont1,dscByte,fecByte,postFrl,txStatus;
     unsigned ddcOpen,auxClose,ddcClose,cleanupReads,backendReads;
 } MODEL;
 static MODEL m;
@@ -55,17 +58,59 @@ long Bc250AuxOpenForDetection(BC250_AUX_SESSION* s,BC250_DISP_IO* io)
 {s->Io=io;if(step(io)<0)return BC250_DISP_STATUS_BUSY;return m.auxOpenFail?BC250_DISP_STATUS_DEVICE:0;}
 long Bc250AuxDpcdRead(BC250_AUX_SESSION* s,unsigned long addr,unsigned char* p,unsigned long n)
 {
-    CHECK(n==16 && (addr==0 || addr==BC250_DP_DOWNSTREAM_PORT_DPCD));
     if(step(s->Io)<0)return BC250_DISP_STATUS_BUSY;
     if(!m.dp)return BC250_DISP_STATUS_DEVICE;
-    if(addr) {
+    if(addr==0) {
+        CHECK(n==16);
+        memset(p,0,n);p[0]=(unsigned char)(m.rev?m.rev:0x12);p[1]=(unsigned char)(m.badCaps?0:m.rate?m.rate:10);p[2]=0x84;
+        p[5]=(unsigned char)m.present;p[7]=(unsigned char)((m.present&1)|(m.baseIgnoreMsa?0x40u:0u));
+        if(m.extPresent) p[14]|=0x80u;
+        return 0;
+    }
+    if(addr==BC250_DP_DOWNSTREAM_PORT_DPCD) {
+        CHECK(n==16);
         // Only a branch device on DPCD 1.1 or later is asked for its ports.
         CHECK((m.present&1) && (!m.rev || m.rev>=0x11));++m.portReads;
         if(m.portFail)return BC250_DISP_STATUS_DEVICE;
         memcpy(p,m.port,n);return 0;
     }
-    memset(p,0,n);p[0]=(unsigned char)(m.rev?m.rev:0x12);p[1]=(unsigned char)(m.badCaps?0:m.rate?m.rate:10);p[2]=0x84;
-    p[5]=(unsigned char)m.present;p[7]=(unsigned char)(m.present&1);return 0;
+    if(addr==BC250_DP_EXT_CAP_DPCD) {
+        CHECK(n==16 && m.extPresent);++m.extReads;
+        if(m.extFail)return BC250_DISP_STATUS_DEVICE;
+        memcpy(p,m.extDpcd,n);return 0;
+    }
+    if(addr==BC250_DP_DPRX_FEATURE_DPCD) {
+        CHECK(n==1);++m.feat0Reads;
+        if(m.extFail)return BC250_DISP_STATUS_DEVICE;
+        *p=m.feat0;return 0;
+    }
+    if(addr==BC250_DP_DPRX_FEATURE_CONT1_DPCD) {
+        CHECK(n==1);++m.featCont1Reads;
+        if(m.extFail || m.featCont1Fail)return BC250_DISP_STATUS_DEVICE;
+        *p=m.featCont1;return 0;
+    }
+    if(addr==BC250_DP_DSC_SUPPORT_DPCD) {
+        CHECK(n==1);++m.dscReads;
+        if(m.extFail)return BC250_DISP_STATUS_DEVICE;
+        *p=m.dscByte;return 0;
+    }
+    if(addr==BC250_DP_FEC_CAP_DPCD) {
+        CHECK(n==1);++m.fecReads;
+        if(m.extFail)return BC250_DISP_STATUS_DEVICE;
+        *p=m.fecByte;return 0;
+    }
+    if(addr==BC250_DP_PCON_POST_FRL_DPCD) {
+        CHECK(n==1);++m.pconStatusReads;
+        if(m.extFail)return BC250_DISP_STATUS_DEVICE;
+        *p=m.postFrl;return 0;
+    }
+    if(addr==BC250_DP_PCON_TX_STATUS_DPCD) {
+        CHECK(n==1);++m.pconStatusReads;
+        if(m.extFail)return BC250_DISP_STATUS_DEVICE;
+        *p=m.txStatus;return 0;
+    }
+    CHECK(0);
+    return BC250_DISP_STATUS_NOT_SUPPORTED;
 }
 long Bc250AuxReadEdid(BC250_AUX_SESSION* s,unsigned char* p,unsigned long cap,unsigned long* n)
 {CHECK(cap>=128);if(step(s->Io)<0)return BC250_DISP_STATUS_BUSY;edid(p,n);return 0;}
@@ -188,6 +233,46 @@ int main(void)
     memset(&m,0,sizeof(m));m.fast=1;
     CHECK(discoverWithin(BC250_DP_MAX_PIXEL_KHZ,165000)==0 && result.MaxPixelClockKhz==165000 && result.TargetCount==1);
     downstream();
+    // Wave D0: zero extra AUX reads on DP 1.2 native and DP 1.2 DP++ (type 5) branch sinks.
+    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x12;m.rate=0x14;
+    CHECK(discover()==0 && result.Kind==BC250_SINK_DP);
+    CHECK(m.extReads==0 && m.feat0Reads==0 && m.featCont1Reads==0 && m.dscReads==0 && m.fecReads==0 && m.pconStatusReads==0);
+    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x12;m.rate=0x14;m.present=0x15;
+    m.port[0]=0x05;m.port[1]=120;m.port[2]=(6u<<2); // DP++ (type 5) with non-zero reserved bits in port[2]
+    CHECK(discover()==0 && result.Kind==BC250_SINK_DP && result.DownstreamType==BC250_DP_DOWNSTREAM_HDMI);
+    CHECK(m.extReads==0 && m.feat0Reads==0 && m.featCont1Reads==0 && m.dscReads==0 && m.fecReads==0 && m.pconStatusReads==0);
+    CHECK(result.ExtCaps.PconMaxFrlGbps==0u && !result.ExtCaps.PconStatusRead);
+    // Wave D0: DP 1.4 extended receiver caps, VSC SDP colorimetry, Adaptive-Sync SDP, FEC, DSC, and PCON FRL discovery.
+    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x14;m.rate=0x1e;m.present=0x15;m.extPresent=1;
+    m.extDpcd[0]=0x14;m.extDpcd[1]=0x1e;m.extDpcd[2]=0xc4;m.extDpcd[5]=0x15;m.extDpcd[7]=0x41; // IGNORE_MSA
+    m.feat0=0x08;m.featCont1=0x01; // VSC SDP colorimetry + Adaptive-Sync SDP
+    m.dscByte=0x03;m.fecByte=0x01;
+    m.port[0]=0x03;m.port[1]=240;m.port[2]=(6u<<2)|0x20u;m.port[3]=0x1Cu; // HDMI (type 3) 600MHz + 48Gbps FRL + source ctl + 420/422
+    m.postFrl=0x01u|(1u<<6);m.txStatus=0x03u; // FRL 48Gbps trained, TX active + FRL ready
+    CHECK(discover()==0 && result.Kind==BC250_SINK_DP);
+    CHECK(m.extReads==1 && m.feat0Reads==1 && m.featCont1Reads==1 && m.dscReads==1 && m.fecReads==1 && m.pconStatusReads==2);
+    CHECK(result.ExtCaps.ExtCapsRead && result.ExtCaps.FeatureRead && result.ExtCaps.FeatureCont1Read && result.ExtCaps.IgnoreMsaTiming);
+    CHECK(result.ExtCaps.VscSdpColorimetry && result.ExtCaps.AdaptiveSyncSdp);
+    CHECK(result.ExtCaps.FecCapable && result.ExtCaps.DscDecompression && result.ExtCaps.DscPassthrough);
+    CHECK(result.ExtCaps.PconMaxFrlGbps==48u && result.ExtCaps.PconSourceCtlMode);
+    CHECK(result.ExtCaps.PconYCbCr420PassThrough && result.ExtCaps.PconYCbCr444To422Conv && result.ExtCaps.PconYCbCr444To420Conv);
+    CHECK(result.ExtCaps.PconStatusRead && result.ExtCaps.PconLinkFrl && result.ExtCaps.PconTrainedFrlGbps==48u);
+    CHECK(result.ExtCaps.PconTxLinkActive && result.ExtCaps.PconFrlReady);
+    // DP 1.4 without extPresent still reads 0x2210 and 0x2214 independently; NACK on 0x2214 preserves 0x2210 VscSdpColorimetry.
+    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x14;m.rate=0x1e;m.extPresent=0;m.feat0=0x08;m.featCont1Fail=1;
+    CHECK(discover()==0 && m.extReads==0 && m.feat0Reads==1 && m.featCont1Reads==1);
+    CHECK(result.ExtCaps.FeatureRead && !result.ExtCaps.FeatureCont1Read && result.ExtCaps.VscSdpColorimetry && !result.ExtCaps.AdaptiveSyncSdp);
+    // Pre-1.3 sink with bogus reserved bit 7 on 0x000E and zeroed 0x2200 is rejected; base IgnoreMsaTiming survives and 0x2210/0x2214 are not read.
+    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x12;m.rate=0x14;m.extPresent=1;m.baseIgnoreMsa=1;
+    CHECK(discover()==0 && m.extReads==1 && m.feat0Reads==0 && m.featCont1Reads==0 && m.dscReads==0 && m.fecReads==0);
+    CHECK(!result.ExtCaps.ExtCapsRead && result.ExtCaps.IgnoreMsaTiming);
+    // Bad base caps (MaxPixelClockKhz == 0) skips all optional extended DPCD AUX reads.
+    memset(&m,0,sizeof(m));m.dp=1;m.badCaps=1;m.rev=0x14;m.extPresent=1;
+    CHECK(discover()<0 && m.extReads==0 && m.feat0Reads==0 && m.featCont1Reads==0 && m.dscReads==0 && m.fecReads==0);
+    // Optional extended DPCD read failures never break base DP discovery.
+    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x14;m.rate=0x1e;m.extPresent=1;m.extFail=1;
+    CHECK(discover()==0 && result.Kind==BC250_SINK_DP && !result.ExtCaps.ExtCapsRead && !result.ExtCaps.FeatureRead && !result.ExtCaps.FeatureCont1Read);
+    CHECK(!result.ExtCaps.FecCapable && !result.ExtCaps.DscDecompression);
     memset(&m,0,sizeof(m));m.dp=1;
     CHECK(discoverWithin(0,300000)==BC250_DISP_STATUS_INVALID && discoverWithin(300000,0)==BC250_DISP_STATUS_INVALID);
     memset(&m,0,sizeof(m));
