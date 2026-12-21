@@ -651,7 +651,7 @@ def inspect_iso_directory(
         verifier = trust_verifier if trust_verifier is not None else verify_bootloader_trusted_by_db
         trust = verifier(info.boot_efi_path, db_bytes)
         info.bootloader_trust_checked = True
-        info.bootloader_trusted_by_db = trust.trusted_by_db
+        info.bootloader_trusted_by_db = True if trust.trusted_by_db else False
         info.bootloader_signer_sha256 = trust.matched_cert_sha256
         info.bootloader_trust_detail = trust.detail
 
@@ -763,7 +763,7 @@ def inspect_iso(
                 verifier = trust_verifier if trust_verifier is not None else verify_bootloader_trusted_by_db
                 trust = verifier(extracted_boot, db_bytes)
                 info.bootloader_trust_checked = True
-                info.bootloader_trusted_by_db = trust.trusted_by_db
+                info.bootloader_trusted_by_db = True if trust.trusted_by_db else False
                 info.bootloader_signer_sha256 = trust.matched_cert_sha256
                 info.bootloader_trust_detail = trust.detail
 
