@@ -30,6 +30,7 @@
 #include "../../shim/bc250_dp_train.h"
 #include "../../shim/bc250_dp_pcon.h"
 #include "../../shim/bc250_dp_dsc.h"
+#include "../../shim/bc250_dp_cec.h"
 #include "../../shim/bc250_dp_phy.h"
 #include "../../shim/bc250_dp_stream.h"
 #include "../../shim/dpcd_constants.inc"
@@ -93,7 +94,8 @@ typedef struct _BC250_DEVICE {
     volatile LONG RuntimePostValid, RuntimeDisplayChanged;
     struct { volatile LONG SourceWidth, SourceHeight; ULONG Scaling,InheritedSupport;NTSTATUS InheritedPipeStatus;BC250_INHERITED_PIPE InheritedPipe; } Modeset;
     struct {unsigned Lock;BC250_CONNECTOR_OPEN_DIAG FirstOpen;BC250_CONNECTOR_TARGET_DIAG FirstAttempt;
-        BC250_CONNECTOR_FAILURE_DIAG FirstFailure;BC250_CONNECTOR_RECOVERY_DIAG FirstRecovery;} Connector;
+        BC250_CONNECTOR_FAILURE_DIAG FirstFailure;BC250_CONNECTOR_RECOVERY_DIAG FirstRecovery;
+        unsigned CecLock;BC250_DP_CEC_STATE Cec;} Connector;
     struct { unsigned Lock; ULONG PortId, OsManufacturer, OsProduct; } DpAudio;
 } BC250_DEVICE;
 #include "../connector_surface.h"
@@ -208,7 +210,7 @@ static void ConnectorResetVrrStateCache(BC250_DEVICE* d) { (void)d; ++vrr_state_
 static void ConnectorPrimeVrrStateCache(BC250_DEVICE* d, ULONG s, ULONG hz) { (void)d; (void)s; (void)hz; }
 static void KeAcquireSpinLock(unsigned* p,KIRQL* old)
 {
-    CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock) && !spin_locks);
+    CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock || p==&device.Connector.CecLock) && !spin_locks);
     if(p==&device.Connector.Lock) {
         CHECK(!memcmp(diag_snapshot,&device.Connector,sizeof(diag_snapshot)));++diag_locks;
     }
@@ -216,8 +218,8 @@ static void KeAcquireSpinLock(unsigned* p,KIRQL* old)
 }
 static void KeReleaseSpinLock(unsigned* p,KIRQL old)
 {
-    CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock) && spin_locks==1);
-    if(p==&device.Connector.Lock)memcpy(diag_snapshot,&device.Connector,sizeof(diag_snapshot));
+    CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock || p==&device.Connector.CecLock) && spin_locks==1);
+    if(p==&device.Connector.Lock || p==&device.Connector.CecLock)memcpy(diag_snapshot,&device.Connector,sizeof(diag_snapshot));
     --spin_locks;test_irql=old;
 }
 static void KeStallExecutionProcessor(ULONG us) { clock_us+=us; }
@@ -696,6 +698,20 @@ enum BC250_DP_DSC_STATUS Bc250DpDscSetRxEnable(const BC250_DP_DSC_IO* io, unsign
     if(dsc_rx_fail_write && io->Write) { uint8_t z = 0u; (void)io->Write(io->Context, 0x160u, &z, 1u); return BC250_DP_DSC_IO_ERROR; }
     return BC250_DP_DSC_OK;
 }
+/* HDMI-CEC tunneling over DP AUX protocol stubs (full protocol exercised in dp_cec_test.c). */
+static unsigned cec_irq_calls, cec_suspend_calls, cec_resume_calls, cec_detach_calls, cec_resume_changed_calls;
+void Bc250DpCecStateDetach(BC250_DP_CEC_STATE* s) { if (s) { memset(s, 0, sizeof(*s)); s->PhysAddr = BC250_DP_CEC_PHYS_INVALID; } ++cec_detach_calls; }
+void Bc250DpCecPushRx(BC250_DP_CEC_STATE* s, const uint8_t* data, uint8_t len, uint8_t rxInfo, uint64_t ts)
+{ (void)s; (void)data; (void)len; (void)rxInfo; (void)ts; }
+int Bc250DpCecPopRx(BC250_DP_CEC_STATE* s, BC250_DP_CEC_RX_FRAME* out)
+{ (void)s; if (out) memset(out, 0, sizeof(*out)); return 0; }
+enum BC250_DP_CEC_STATUS Bc250DpCecHandleIrq(const BC250_DP_CEC_IO* io, BC250_DP_CEC_STATE* s, int* outHandled)
+{ (void)io; (void)s; if (outHandled) *outHandled = 0; ++cec_irq_calls; return BC250_DP_CEC_OK; }
+enum BC250_DP_CEC_STATUS Bc250DpCecSuspend(const BC250_DP_CEC_IO* io, BC250_DP_CEC_STATE* s)
+{ (void)io; if (s) { s->Enabled = 0u; s->Suspended = 1u; } ++cec_suspend_calls; return BC250_DP_CEC_OK; }
+enum BC250_DP_CEC_STATUS Bc250DpCecResume(const BC250_DP_CEC_IO* io, BC250_DP_CEC_STATE* s, uint32_t newGen)
+{ (void)io; if (s) { s->Generation = newGen; s->Suspended = 0u; } ++cec_resume_calls; return BC250_DP_CEC_OK; }
+void Bc250DpCecResumeChanged(BC250_DP_CEC_STATE* s) { Bc250DpCecStateDetach(s); ++cec_resume_changed_calls; }
 unsigned Bc250DpFirstRateBpc(const uint8_t caps[16],uint32_t khz,unsigned bpc)
 { return (bpc==8u||bpc==10u)?Bc250DpFirstRate(caps,bpc==10u?(khz*5u+3u)/4u:khz):0u; }
 unsigned Bc250LinkAtomHdmiSymbolClock(unsigned khz,unsigned bpc)

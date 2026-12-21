@@ -23,6 +23,7 @@
 #include "../shim/bc250_optc.h"
 #include "../shim/bc250_dp_train.h"
 #include "../shim/bc250_dp_pcon.h"
+#include "../shim/bc250_dp_cec.h"
 #include "../shim/bc250_dp_phy.h"
 #include "../shim/bc250_dp_stream.h"
 #include "../shim/dpcd_constants.inc"
@@ -136,6 +137,7 @@ typedef struct CONNECTOR_LINK {
     BC250_AUX_SESSION Aux;
     BC250_HDMI_LINK Hdmi;
     BC250_DP_TRAIN_RESULT Training;
+    BC250_DP_CEC_STATE CecWork;
     LINK_MODE Current, Next, Previous;
     // BD-090: the mode that an OS detach (a commit of an empty topology) took down, and the sink generation it
     // belonged to. The post-display release enables it again (ConnectorLinkHandoff); a physical detach forgets it.
@@ -1239,6 +1241,159 @@ static void ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
     }
     c->UsedDsc=FALSE;c->DscGeneration=0;
 }
+static int CecCurrent(void* Context)
+{
+    CONNECTOR_LINK* c=Context;
+    return LinkOwned(c) && ConnectorGenerationCurrent(c->Device,c->Generation);
+}
+static int CecRead(void* Context,uint32_t Address,uint8_t* Data,uint32_t Length)
+{
+    CONNECTOR_LINK* c=Context;NTSTATUS status;
+    LinkStep(c,BC250_LINK_CEC,FALSE);
+    status=Bc250AuxDpcdRead(&c->Aux,Address,Data,Length);
+    return NT_SUCCESS(status)?0:-1;
+}
+static int CecWrite(void* Context,uint32_t Address,const uint8_t* Data,uint32_t Length)
+{
+    CONNECTOR_LINK* c=Context;ULONG got=0;NTSTATUS status;
+    LinkStep(c,BC250_LINK_CEC,FALSE);
+    status=Bc250AuxTransfer(&c->Aux,BC250_AUX_DP_WRITE,Address,(UCHAR*)Data,Length,&got);
+    return NT_SUCCESS(status)?0:-1;
+}
+static void CecDelay(void* Context,uint32_t Us) { (void)LinkDelay(Context,Us); }
+static void CecIoInit(CONNECTOR_LINK* c,BC250_DP_CEC_IO* Io)
+{
+    Io->Context=c;Io->Current=CecCurrent;Io->Read=CecRead;Io->Write=CecWrite;
+    Io->NowUs=AtomNow;Io->DelayUs=CecDelay;
+}
+static void CecSnapshotBeginLocked(CONNECTOR_LINK* c)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&c->Device->Connector.CecLock,&irql);
+    c->CecWork=c->Device->Connector.Cec;
+    KeReleaseSpinLock(&c->Device->Connector.CecLock,irql);
+    c->CecWork.RxHead=0u;
+    c->CecWork.RxCountQueued=0u;
+    c->CecWork.RxRingOverflows=0u;
+    c->CecWork.RxHwOverflows=0u;
+    c->CecWork.TxCount=0u;
+    c->CecWork.RxCount=0u;
+    RtlZeroMemory(c->CecWork.RxRing,sizeof(c->CecWork.RxRing));
+}
+static void CecCommitDeltaLocked(CONNECTOR_LINK* c,ULONG ExpectedGeneration,
+    BOOLEAN UpdateConfig,BOOLEAN UpdateSuspend,BOOLEAN UpdateGeneration)
+{
+    BC250_DP_CEC_STATE* dst=&c->Device->Connector.Cec;
+    BC250_DP_CEC_RX_FRAME frame;
+    KIRQL irql;
+    KeAcquireSpinLock(&c->Device->Connector.CecLock,&irql);
+    if(dst->Generation==ExpectedGeneration) {
+        if(UpdateGeneration) dst->Generation=c->CecWork.Generation;
+        if(UpdateConfig) {
+            dst->Enabled=c->CecWork.Enabled;
+            dst->Snooping=c->CecWork.Snooping;
+            dst->LogicalAddrMask=c->CecWork.LogicalAddrMask;
+            dst->DesiredEnabled=c->CecWork.DesiredEnabled;
+            dst->DesiredSnooping=c->CecWork.DesiredSnooping;
+            dst->DesiredLogicalAddrMask=c->CecWork.DesiredLogicalAddrMask;
+            if(!dst->Enabled) {
+                dst->RxHead=0u;
+                dst->RxCountQueued=0u;
+                RtlZeroMemory(dst->RxRing,sizeof(dst->RxRing));
+            }
+        }
+        if(UpdateSuspend) {
+            dst->Suspended=c->CecWork.Suspended;
+            if(dst->Suspended) {
+                dst->RxHead=0u;
+                dst->RxCountQueued=0u;
+                RtlZeroMemory(dst->RxRing,sizeof(dst->RxRing));
+            }
+        }
+        if(c->CecWork.TxCount>0u) {
+            dst->TxCount+=c->CecWork.TxCount;
+            dst->LastTxIrqFlags=c->CecWork.LastTxIrqFlags;
+        }
+        dst->RxHwOverflows+=c->CecWork.RxHwOverflows;
+        while(Bc250DpCecPopRx(&c->CecWork,&frame)) {
+            Bc250DpCecPushRx(dst,frame.Data,frame.Length,frame.RxInfo,frame.TimestampUs);
+        }
+    }
+    KeReleaseSpinLock(&c->Device->Connector.CecLock,irql);
+}
+static void CecSuspendLocked(CONNECTOR_LINK* c,BOOLEAN HardwareAccess)
+{
+    ULONG expectedGen;
+    if(!c)return;
+    CecSnapshotBeginLocked(c);
+    expectedGen=c->CecWork.Generation;
+    if(HardwareAccess && c->CecWork.Connected && c->CecWork.Supported && c->CecWork.Enabled &&
+       c->Device->Mmio && c->Device->DcnWriteEnabled) {
+        BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
+        ULONG savedStep=c->Step;
+        BOOLEAN openedHere=FALSE;
+        NTSTATUS auxSt=STATUS_SUCCESS;
+        if(!c->Aux.Open) {
+            auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+            if(NT_SUCCESS(auxSt)) openedHere=TRUE;
+        }
+        if(NT_SUCCESS(auxSt)) {
+            BC250_DP_CEC_IO cecIo;
+            CecIoInit(c,&cecIo);
+            (void)Bc250DpCecSuspend(&cecIo,&c->CecWork);
+        } else {
+            (void)Bc250DpCecSuspend(NULL,&c->CecWork);
+        }
+        if(openedHere) (void)CloseAux(c);
+        c->Failure=savedFailure;
+        c->Step=savedStep;
+    } else {
+        (void)Bc250DpCecSuspend(NULL,&c->CecWork);
+    }
+    CecCommitDeltaLocked(c,expectedGen,TRUE,TRUE,FALSE);
+}
+static void CecResumeReapplyAuxLocked(CONNECTOR_LINK* c,ULONG Generation)
+{
+    ULONG expectedGen;
+    if(!c)return;
+    CecSnapshotBeginLocked(c);
+    expectedGen=c->CecWork.Generation;
+    if(c->CecWork.Connected && c->CecWork.Supported && c->CecWork.DesiredEnabled &&
+       c->Device->Mmio && c->Device->DcnWriteEnabled) {
+        BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
+        ULONG savedStep=c->Step;
+        BOOLEAN openedHere=FALSE;
+        NTSTATUS auxSt=STATUS_SUCCESS;
+        if(!c->Aux.Open) {
+            auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+            if(NT_SUCCESS(auxSt)) openedHere=TRUE;
+        }
+        if(NT_SUCCESS(auxSt)) {
+            BC250_DP_CEC_IO cecIo;
+            CecIoInit(c,&cecIo);
+            (void)Bc250DpCecResume(&cecIo,&c->CecWork,Generation);
+        } else {
+            c->CecWork.Generation=Generation;
+            c->CecWork.Suspended=0u;
+            c->CecWork.Enabled=0u;
+            c->CecWork.Snooping=0u;
+            c->CecWork.LogicalAddrMask=0u;
+        }
+        if(openedHere) (void)CloseAux(c);
+        c->Failure=savedFailure;
+        c->Step=savedStep;
+    } else {
+        (void)Bc250DpCecResume(NULL,&c->CecWork,Generation);
+    }
+    CecCommitDeltaLocked(c,expectedGen,TRUE,TRUE,TRUE);
+}
+static void CecResumeReapplyLocked(CONNECTOR_LINK* c,ULONG Generation)
+{
+    if(!c)return;
+    Begin(c,Generation,FALSE);
+    CecResumeReapplyAuxLocked(c,Generation);
+    End(c);
+}
 static int TrainEnable(void* Context,unsigned Rate,unsigned Lanes,int Enhanced)
 {
     CONNECTOR_LINK* c=Context;NTSTATUS status;
@@ -1428,6 +1583,9 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;c->HdrMetaValid=FALSE;
     ConnectorResetHdrMetaCache(Device);
     ClearDeviceVrrState(Device);
+    KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+    Bc250DpCecStateDetach(&Device->Connector.Cec);
+    KeReleaseSpinLock(&Device->Connector.CecLock,irql);
     InterlockedExchange(&Device->CommittedWireBpc,8);
     InterlockedExchange(&Device->CommittedHdr10,0);
     InterlockedExchange(&Device->RuntimeDisplayChanged,1);
@@ -1449,6 +1607,21 @@ NTSTATUS ConnectorLinkCheck(BC250_DEVICE* Device,const BC250_SINK* Sink,ULONG Ge
     if(c->Aux.Open) {status=CloseAux(c);if(!NT_SUCCESS(status)) {End(c);return status;}}
     status=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
     if(NT_SUCCESS(status))status=Bc250AuxDpcdRead(&c->Aux,DP_LANE0_1_STATUS,linkStatus,sizeof(linkStatus));
+    if(NT_SUCCESS(status)) {
+        CecSnapshotBeginLocked(c);
+        if(c->CecWork.Connected && c->CecWork.Supported && !c->CecWork.Suspended &&
+           c->CecWork.Generation==Generation) {
+            BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
+            ULONG savedStep=c->Step;
+            BC250_DP_CEC_IO cecIo;
+            int cecHandled=0;
+            CecIoInit(c,&cecIo);
+            (void)Bc250DpCecHandleIrq(&cecIo,&c->CecWork,&cecHandled);
+            CecCommitDeltaLocked(c,Generation,FALSE,FALSE,FALSE);
+            c->Failure=savedFailure;
+            c->Step=savedStep;
+        }
+    }
     if(NT_SUCCESS(status) && c->ActivePconFrlGbps>0u &&
        Bc250DcnCapsPcon(Bc250DcnCapsForPciId(Device->PciId))) {
         BC250_DP_PCON_IO pconIo;
@@ -2203,13 +2376,14 @@ NTSTATUS ConnectorLinkSuspend(BC250_DEVICE* Device)
     DpAudioStop(Device);
     if(!DpAudioQuiesced(Device))return STATUS_DEVICE_NOT_READY;
     // A detached link is off and its plane blank: nothing to take or restore (BD-195, I6).
-    if(!c->Active) {c->Suspended=TRUE;return STATUS_SUCCESS;}
+    if(!c->Active) {CecSuspendLocked(c,FALSE);c->Suspended=TRUE;return STATUS_SUCCESS;}
     if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_SUSPEND,&generation))return STATUS_DEVICE_BUSY;
-    if(c->UsedVrr || c->UsedPconFrl || c->UsedPconColorConv || c->UsedDsc) {
+    {
         Begin(c,c->Generation,TRUE);
         if(c->UsedVrr) ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
         if(c->UsedDsc) ConnectorLinkDisarmDscLocked(c);
         if(c->UsedPconFrl || c->UsedPconColorConv) ConnectorLinkDisarmPconLocked(c);
+        CecSuspendLocked(c,TRUE);
         End(c);
     }
     status=c->Inherited?DcnRestorePostDisplay(Device):DcnRuntimeSurface(Device,FALSE);
@@ -2228,10 +2402,11 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
         c->Suspended=FALSE;
         // The firmware's pipe again: its cursor TTU and the pointer back (D3 may have lost both).
         if(c->Active && c->Current.Valid)CursorPipe(c,&c->Current,TRUE);
+        CecResumeReapplyLocked(c,Generation);
         return STATUS_SUCCESS;
     }
     // An inactive link stays off; the next commit, full or power-on, applies a mode (BD-195, I6).
-    if(!c->Active) {c->Suspended=FALSE;return STATUS_SUCCESS;}
+    if(!c->Active) {c->Suspended=FALSE;CecResumeReapplyLocked(c,Generation);return STATUS_SUCCESS;}
     if(!c->Current.Valid)return STATUS_DEVICE_NOT_READY;
     if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_RESUME,&primary))return STATUS_DEVICE_BUSY;
     Begin(c,Generation,FALSE);c->Next=c->Current;
@@ -2247,8 +2422,11 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
         // visibility after the engines and callbacks become available again.
         status=DcnSetVisibility(Device,FALSE);Device->SourceVisible=FALSE;
     }
-    if(NT_SUCCESS(status))c->Suspended=FALSE;
-    else {
+    if(NT_SUCCESS(status)) {
+        c->Suspended=FALSE;
+        CecResumeReapplyAuxLocked(c,Generation);
+    } else {
+        KIRQL cecIrql;
         Begin(c,Generation,TRUE);(void)DisableOwned(c);
         c->Active=FALSE;c->HdrMetaValid=FALSE;Device->SourceVisible=FALSE;
         InterlockedExchange(&Device->RuntimePostValid,0);
@@ -2256,6 +2434,9 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
         InterlockedExchange(&Device->CommittedHdr10,0);
         ConnectorResetHdrMetaCache(Device);
         ClearDeviceVrrState(Device);
+        KeAcquireSpinLock(&Device->Connector.CecLock,&cecIrql);
+        Bc250DpCecResumeChanged(&Device->Connector.Cec);
+        KeReleaseSpinLock(&Device->Connector.CecLock,cecIrql);
     }
     ClockSessionLeave(c);End(c);finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
     return NT_SUCCESS(finish)?status:finish;
@@ -2269,7 +2450,11 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
 void ConnectorLinkResumeChanged(BC250_DEVICE* Device)
 {
     CONNECTOR_LINK* c=Device->ConnectorLink;
+    KIRQL irql;
     if(c)c->Suspended=FALSE;
+    KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+    Bc250DpCecResumeChanged(&Device->Connector.Cec);
+    KeReleaseSpinLock(&Device->Connector.CecLock,irql);
 }
 
 // BD-090. dispmprt.md, DxgkDdiStopDeviceAndReleasePostDisplayOwnership, required steps 2, 5 and 6: a target with no
@@ -2436,6 +2621,12 @@ NTSTATUS ConnectorLinkRelease(BC250_DEVICE* Device)
     Device->TargetSdrWhiteLevel=0;
     ConnectorResetHdrMetaCache(Device);
     ClearDeviceVrrState(Device);
+    {
+        KIRQL irql;
+        KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+        Bc250DpCecStateDetach(&Device->Connector.Cec);
+        KeReleaseSpinLock(&Device->Connector.CecLock,irql);
+    }
     if(!c)return status;
     // PnP has drained operations. DcnStop adopts the reserved current-mode CPU
     // surface before BAR teardown. Do not restore an old stream over that mode.
@@ -2550,4 +2741,257 @@ NTSTATUS ConnectorLinkUpdateVrrState(BC250_DEVICE* Device,ULONG Generation,ULONG
         status=STATUS_NOT_SUPPORTED;
     }
     return status;
+}
+
+static void CecFillReplyFromState(BC250_ESCAPE_CEC* Data,const BC250_DP_CEC_STATE* s)
+{
+    ULONG flags=0u;
+    if(s->Supported) flags|=BC250_CEC_FLAG_SUPPORTED;
+    if(s->Enabled) flags|=BC250_CEC_FLAG_ENABLED;
+    if(s->CecCaps & BC250_DP_CEC_CAP_SNOOPING) flags|=BC250_CEC_FLAG_SNOOPING_CAP;
+    if(s->Snooping) flags|=BC250_CEC_FLAG_SNOOPING_ON;
+    if(s->CecCaps & BC250_DP_CEC_CAP_MULTI_LA) flags|=BC250_CEC_FLAG_MULTI_LA_CAP;
+    if(s->HasPhysAddr) flags|=BC250_CEC_FLAG_HAS_PHYS_ADDR;
+    if(s->Connected) flags|=BC250_CEC_FLAG_CONNECTED;
+    if(s->RxCountQueued>0u) flags|=BC250_CEC_FLAG_RX_PENDING;
+    if(s->Suspended) flags|=BC250_CEC_FLAG_SUSPENDED;
+    Data->Flags=flags;
+    Data->Generation=s->Generation;
+    Data->CecCapRaw=s->CecCaps;
+    Data->PhysAddr=s->HasPhysAddr?(ULONG)s->PhysAddr:BC250_CEC_PHYS_INVALID;
+    Data->LogicalAddrMask=s->LogicalAddrMask;
+    Data->ConfigFlags=(s->Enabled?BC250_CEC_CFG_ENABLE:0u)|(s->Snooping?BC250_CEC_CFG_SNOOPING:0u);
+    Data->RxQueued=s->RxCountQueued;
+    Data->RxRingOverflows=s->RxRingOverflows;
+    Data->RxHwOverflows=s->RxHwOverflows;
+    Data->TxCount=s->TxCount;
+    Data->RxCount=s->RxCount;
+}
+
+void ConnectorCecRequest(BC250_DEVICE* Device,BC250_ESCAPE_CEC* Data,BOOLEAN Admin,ULONG EscapeFlags)
+{
+    D3DDDI_ESCAPEFLAGS swFlags={0},hwFlags={0};
+    const ULONG abi=Data->AbiVersion;
+    const ULONG op=Data->Op;
+    const ULONG inLa=Data->LogicalAddrMask;
+    const ULONG inCfg=Data->ConfigFlags;
+    const ULONG inRetries=Data->TxRetries;
+    const ULONG inLen=Data->MsgLen;
+    UCHAR inMsg[BC250_CEC_MAX_MSG_BYTES];
+    BOOLEAN isSwOp,isHwOp;
+    RtlCopyMemory(inMsg,Data->Msg,sizeof(inMsg));
+
+    Data->Status=BC250_ESCAPE_STATUS_REFUSED;
+    Data->Version=BC250_KMD_VERSION;
+    Data->NtStatus=(ULONG)STATUS_INVALID_PARAMETER;
+    Data->AbiVersion=BC250_CEC_ABI;
+    Data->Op=op;
+    Data->Flags=0u;
+    Data->Generation=0u;
+    Data->CecCapRaw=0u;
+    Data->PhysAddr=BC250_CEC_PHYS_INVALID;
+    Data->LogicalAddrMask=0u;
+    Data->ConfigFlags=0u;
+    Data->TxRetries=0u;
+    Data->TxStatus=BC250_CEC_TX_NONE;
+    Data->MsgLen=0u;
+    RtlZeroMemory(Data->Msg,sizeof(Data->Msg));
+    Data->RxInfo=0u;
+    Data->RxQueued=0u;
+    Data->RxSeq=0ull;
+    Data->RxTimestampUs=0ull;
+    Data->RxRingOverflows=0u;
+    Data->RxHwOverflows=0u;
+    Data->TxCount=0u;
+    Data->RxCount=0u;
+    Data->Reserved[0]=0u;
+    Data->Reserved[1]=0u;
+
+    if(abi!=BC250_CEC_ABI) return;
+    isSwOp=(op==BC250_CEC_OP_QUERY_INFO || op==BC250_CEC_OP_POP_RX)?TRUE:FALSE;
+    isHwOp=(op==BC250_CEC_OP_SET_CONFIG || op==BC250_CEC_OP_TRANSMIT)?TRUE:FALSE;
+    if(!isSwOp && !isHwOp) return;
+
+    swFlags.NoAdapterSynchronization=1;
+    hwFlags.HardwareAccess=1;
+    if(isSwOp && EscapeFlags!=swFlags.Value) return;
+    if(isHwOp && EscapeFlags!=hwFlags.Value) return;
+
+    if(op!=BC250_CEC_OP_QUERY_INFO && !Admin) {
+        Data->Status=BC250_ESCAPE_STATUS_NOT_ADMIN;
+        Data->NtStatus=(ULONG)STATUS_ACCESS_DENIED;
+        return;
+    }
+
+    if(isSwOp) {
+        BC250_DP_CEC_RX_FRAME frame;
+        int popped=0;
+        KIRQL irql;
+        RtlZeroMemory(&frame,sizeof(frame));
+        if(!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
+            Data->NtStatus=(ULONG)STATUS_DEVICE_NOT_READY;
+            return;
+        }
+        KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+        if(op==BC250_CEC_OP_POP_RX) {
+            popped=Bc250DpCecPopRx(&Device->Connector.Cec,&frame);
+        }
+        CecFillReplyFromState(Data,&Device->Connector.Cec);
+        KeReleaseSpinLock(&Device->Connector.CecLock,irql);
+        ExReleaseRundownProtection(&Device->StartHealth.Readers);
+        if(op==BC250_CEC_OP_POP_RX && popped) {
+            RtlCopyMemory(Data->Msg,frame.Data,frame.Length);
+            Data->MsgLen=frame.Length;
+            Data->RxInfo=frame.RxInfo;
+            Data->RxSeq=frame.Seq;
+            Data->RxTimestampUs=frame.TimestampUs;
+        }
+        Data->Status=BC250_ESCAPE_STATUS_DONE;
+        Data->NtStatus=(ULONG)STATUS_SUCCESS;
+        return;
+    }
+
+    if(KeGetCurrentIrql()!=PASSIVE_LEVEL) return;
+    if(op==BC250_CEC_OP_SET_CONFIG) {
+        if((inCfg & ~(BC250_CEC_CFG_ENABLE | BC250_CEC_CFG_SNOOPING))!=0u || inLa>0xFFFFu) return;
+        if(!(inCfg & BC250_CEC_CFG_ENABLE) && (inCfg & BC250_CEC_CFG_SNOOPING)) return;
+    } else {
+        if(inLen==0u || inLen>BC250_CEC_MAX_MSG_BYTES) return;
+    }
+
+    {
+        CONNECTOR_LINK* c;
+        ULONG expectedGen=0u;
+        enum BC250_DP_CEC_STATUS cecSt=BC250_DP_CEC_UNSUPPORTED;
+        enum BC250_DP_CEC_TX_STATUS txSt=BC250_DP_CEC_TX_NONE;
+        uint32_t outRetries=0u;
+        NTSTATUS auxSt=STATUS_SUCCESS,closeSt=STATUS_SUCCESS;
+        BOOLEAN openedHere=FALSE;
+        KIRQL irql;
+
+        ConnectorOperationAcquire(Device);
+        c=Device->ConnectorLink;
+        if(!c || !Device->Mmio || !Device->DcnWriteEnabled || c->Suspended) {
+            KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+            CecFillReplyFromState(Data,&Device->Connector.Cec);
+            KeReleaseSpinLock(&Device->Connector.CecLock,irql);
+            ConnectorOperationRelease(Device);
+            Data->NtStatus=(ULONG)STATUS_DEVICE_NOT_READY;
+            return;
+        }
+
+        CecSnapshotBeginLocked(c);
+        expectedGen=c->CecWork.Generation;
+        if(!c->CecWork.Connected || c->CecWork.Suspended ||
+           !ConnectorGenerationCurrent(Device,expectedGen)) {
+            KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+            CecFillReplyFromState(Data,&Device->Connector.Cec);
+            KeReleaseSpinLock(&Device->Connector.CecLock,irql);
+            ConnectorOperationRelease(Device);
+            Data->NtStatus=(ULONG)STATUS_DEVICE_NOT_READY;
+            return;
+        }
+        if(!c->CecWork.Supported) {
+            KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+            CecFillReplyFromState(Data,&Device->Connector.Cec);
+            KeReleaseSpinLock(&Device->Connector.CecLock,irql);
+            ConnectorOperationRelease(Device);
+            Data->NtStatus=(ULONG)STATUS_NOT_SUPPORTED;
+            return;
+        }
+        if(op==BC250_CEC_OP_TRANSMIT && !c->CecWork.Enabled) {
+            KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+            CecFillReplyFromState(Data,&Device->Connector.Cec);
+            KeReleaseSpinLock(&Device->Connector.CecLock,irql);
+            ConnectorOperationRelease(Device);
+            Data->NtStatus=(ULONG)STATUS_INVALID_DEVICE_STATE;
+            return;
+        }
+
+        Begin(c,expectedGen,FALSE);
+        {
+            BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
+            ULONG savedStep=c->Step;
+            if(c->Aux.Open) {
+                auxSt=CloseAux(c);
+            }
+            if(NT_SUCCESS(auxSt)) {
+                auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+                if(NT_SUCCESS(auxSt)) openedHere=TRUE;
+            }
+            if(NT_SUCCESS(auxSt)) {
+                BC250_DP_CEC_IO cecIo;
+                CecIoInit(c,&cecIo);
+                if(op==BC250_CEC_OP_SET_CONFIG) {
+                    cecSt=Bc250DpCecSetConfig(&cecIo,&c->CecWork,
+                        (inCfg & BC250_CEC_CFG_ENABLE)?1:0,
+                        (inCfg & BC250_CEC_CFG_SNOOPING)?1:0,
+                        (uint16_t)inLa);
+                } else {
+                    cecSt=Bc250DpCecTransmit(&cecIo,&c->CecWork,inMsg,inLen,inRetries,&outRetries,&txSt);
+                }
+            } else {
+                cecSt=BC250_DP_CEC_IO_ERROR;
+                txSt=BC250_DP_CEC_TX_IO_ERROR;
+            }
+            if(openedHere) closeSt=CloseAux(c);
+            c->Failure=savedFailure;
+            c->Step=savedStep;
+        }
+        End(c);
+
+        if(op==BC250_CEC_OP_SET_CONFIG) {
+            if(cecSt==BC250_DP_CEC_OK) {
+                CecCommitDeltaLocked(c,expectedGen,TRUE,FALSE,FALSE);
+            }
+        } else {
+            CecCommitDeltaLocked(c,expectedGen,FALSE,FALSE,FALSE);
+        }
+
+        KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
+        CecFillReplyFromState(Data,&Device->Connector.Cec);
+        KeReleaseSpinLock(&Device->Connector.CecLock,irql);
+        ConnectorOperationRelease(Device);
+
+        if(op==BC250_CEC_OP_TRANSMIT) {
+            Data->TxRetries=outRetries;
+            Data->TxStatus=(ULONG)txSt;
+        }
+
+        if(cecSt==BC250_DP_CEC_OK && !NT_SUCCESS(closeSt)) {
+            Data->Status=BC250_ESCAPE_STATUS_REFUSED;
+            Data->NtStatus=(ULONG)closeSt;
+            return;
+        }
+        switch(cecSt) {
+        case BC250_DP_CEC_OK:
+            Data->Status=BC250_ESCAPE_STATUS_DONE;
+            Data->NtStatus=(ULONG)STATUS_SUCCESS;
+            break;
+        case BC250_DP_CEC_ARGUMENT:
+            Data->Status=BC250_ESCAPE_STATUS_REFUSED;
+            Data->NtStatus=(ULONG)STATUS_INVALID_PARAMETER;
+            break;
+        case BC250_DP_CEC_UNSUPPORTED:
+            Data->Status=BC250_ESCAPE_STATUS_REFUSED;
+            Data->NtStatus=(ULONG)STATUS_NOT_SUPPORTED;
+            break;
+        case BC250_DP_CEC_NOT_ENABLED:
+            Data->Status=BC250_ESCAPE_STATUS_REFUSED;
+            Data->NtStatus=(ULONG)STATUS_INVALID_DEVICE_STATE;
+            break;
+        case BC250_DP_CEC_CANCELLED:
+            Data->Status=BC250_ESCAPE_STATUS_REFUSED;
+            Data->NtStatus=(ULONG)STATUS_RETRY;
+            break;
+        case BC250_DP_CEC_BUSY:
+            Data->Status=BC250_ESCAPE_STATUS_REFUSED;
+            Data->NtStatus=(ULONG)STATUS_DEVICE_BUSY;
+            break;
+        default:
+            Data->Status=BC250_ESCAPE_STATUS_REFUSED;
+            Data->NtStatus=(ULONG)STATUS_IO_DEVICE_ERROR;
+            break;
+        }
+    }
 }

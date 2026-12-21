@@ -41,6 +41,7 @@
 #define BC250_ESCAPE_RUN_FAN 30u                // case fan control: read, board, curve, fixed duty under a lease, renew
 #define BC250_ESCAPE_RUN_DPAUDIO 31u            // DP audio: step 0 observation, the state of steps 1, 2 and 4 (BC250_ESCAPE_DPAUDIO below)
 #define BC250_ESCAPE_RUN_BOARD_MEMORY 32u                // BC-250 board memory capability; writes require a qualified transport
+#define BC250_ESCAPE_RUN_CEC 40u                // HDMI-CEC tunneling over DP AUX (DPCD 0x3000-0x302F, BC250_ESCAPE_CEC)
 #define BC250_KMD_VERSION 0x000700D8u       // revision 216 (INF 0.7.216.1, on 215.1): DP audio step 2, the
                                             // stream half (dpaudio.c: wall DTO, AFMT, DP_SEC). One escape
                                             // grows, and that is why this word moves: RUN_DPAUDIO ABI 2,
@@ -2156,3 +2157,51 @@ typedef struct _BC250_ESCAPE_BOARD_CAPS {
     unsigned long WideFlags, ReservedV5;
 } BC250_ESCAPE_BOARD_CAPS;
 typedef char BC250_BOARD_CAPS_SIZE_CHECK[(sizeof(BC250_ESCAPE_BOARD_CAPS) == 1312) ? 1 : -1];
+
+// HDMI-CEC tunneling over DP AUX (VESA DP 1.4a DPCD 0x3000-0x302F, release-safe typed escape).
+#define BC250_CEC_ABI 1u
+#define BC250_CEC_MAX_MSG_BYTES 16u
+#define BC250_CEC_MAX_RETRIES 5u
+#define BC250_CEC_PHYS_INVALID 0xFFFFu
+
+#define BC250_CEC_OP_QUERY_INFO 1u
+#define BC250_CEC_OP_SET_CONFIG 2u
+#define BC250_CEC_OP_TRANSMIT 3u
+#define BC250_CEC_OP_POP_RX 4u
+
+#define BC250_CEC_FLAG_SUPPORTED (1u << 0)
+#define BC250_CEC_FLAG_ENABLED (1u << 1)
+#define BC250_CEC_FLAG_SNOOPING_CAP (1u << 2)
+#define BC250_CEC_FLAG_SNOOPING_ON (1u << 3)
+#define BC250_CEC_FLAG_MULTI_LA_CAP (1u << 4)
+#define BC250_CEC_FLAG_HAS_PHYS_ADDR (1u << 5)
+#define BC250_CEC_FLAG_CONNECTED (1u << 6)
+#define BC250_CEC_FLAG_RX_PENDING (1u << 7)
+#define BC250_CEC_FLAG_SUSPENDED (1u << 8)
+
+#define BC250_CEC_CFG_ENABLE (1u << 0)
+#define BC250_CEC_CFG_SNOOPING (1u << 1)
+
+#define BC250_CEC_TX_NONE 0u
+#define BC250_CEC_TX_OK 1u
+#define BC250_CEC_TX_ADDR_NACK 2u
+#define BC250_CEC_TX_DATA_NACK 3u
+#define BC250_CEC_TX_LINE_ERROR 4u
+#define BC250_CEC_TX_TIMEOUT 5u
+#define BC250_CEC_TX_BUSY 6u
+#define BC250_CEC_TX_ABORTED 7u
+#define BC250_CEC_TX_IO_ERROR 8u
+
+typedef struct _BC250_ESCAPE_CEC {
+    unsigned long Magic, Command, Status, Version;
+    unsigned long NtStatus, AbiVersion, Op, Flags;
+    unsigned long Generation, CecCapRaw, PhysAddr, LogicalAddrMask;
+    unsigned long ConfigFlags, TxRetries, TxStatus, MsgLen;
+    unsigned char Msg[BC250_CEC_MAX_MSG_BYTES];
+    unsigned long RxInfo, RxQueued;
+    unsigned long long RxSeq;
+    unsigned long long RxTimestampUs;
+    unsigned long RxRingOverflows, RxHwOverflows, TxCount, RxCount;
+    unsigned long Reserved[2];
+} BC250_ESCAPE_CEC; // 128 bytes, ABI 1
+typedef char BC250_ESCAPE_CEC_SIZE_CHECK[(sizeof(BC250_ESCAPE_CEC) == 128) ? 1 : -1];

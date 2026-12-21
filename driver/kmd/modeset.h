@@ -46,6 +46,8 @@ typedef struct _BC250_MODESET {
     BOOLEAN DscDpcdRead;
     BOOLEAN DscBranchRead;
     BC250_DP_DSC_CAPS DscCaps;              // decoded DP 1.4a DSC capabilities
+    UCHAR CecCaps;                          // DPCD 0x3000 CEC tunneling capability byte
+    BOOLEAN CecCapsRead;
     BC250_EDID_INFO Info;
     BC250_MODE_LIST Modes;
     // The committed source size. Post's until a commit changes it. Written only while wddm.c's primary transaction

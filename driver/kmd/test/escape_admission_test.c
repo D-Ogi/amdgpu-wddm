@@ -34,7 +34,8 @@ static int expected(ULONG Command, ULONG Op)
     (void)Op;   /* the release flavour admits no command by its op */
     switch (Command) {
     case BC250_ESCAPE_RUN_START_HEALTH: case BC250_ESCAPE_OBSERVE_DCN: case BC250_ESCAPE_RUN_CLOCK:
-    case BC250_ESCAPE_RUN_CPU: case BC250_ESCAPE_RUN_DPAUDIO: case BC250_ESCAPE_GET_INFO: case BC250_ESCAPE_GET_LOG:
+    case BC250_ESCAPE_RUN_CPU: case BC250_ESCAPE_RUN_DPAUDIO: case BC250_ESCAPE_RUN_CEC:
+    case BC250_ESCAPE_GET_INFO: case BC250_ESCAPE_GET_LOG:
     case BC250_ESCAPE_LOG_SUMMARY: case BC250_ESCAPE_GET_PAGING_JOURNAL:
         return 1;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)

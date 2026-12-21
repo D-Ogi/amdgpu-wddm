@@ -4,6 +4,7 @@
 #include "../dpaux.h"
 #include "../../shim/bc250_sink.h"
 #include "../../shim/bc250_dp_train.h"
+#include "../../shim/dpcd_constants.inc"
 
 static unsigned checks,failures;
 #define CHECK(x) do{++checks;if(!(x)){++failures;printf("FAIL %u: %s\n",(unsigned)__LINE__,#x);}}while(0)
@@ -14,8 +15,9 @@ typedef struct MODEL {
     unsigned rev,present,portFail,portReads; // DPCD_REV (0 for 1.2), DPCD 0x005, a failed read of 0x080, reads of it
     unsigned char port[16]; // DPCD 0x080-0x08F
     unsigned extPresent,extFail,featCont1Fail,baseIgnoreMsa;
-    unsigned extReads,feat0Reads,featCont1Reads,dscReads,dscBranchReads,fecReads,pconStatusReads;
-    unsigned char extDpcd[16],feat0,featCont1,dscByte,dscDpcd[16],dscBranch[3],fecByte,postFrl,txStatus;
+    unsigned extReads,feat0Reads,featCont1Reads,dscReads,dscBranchReads,fecReads,pconStatusReads,cecReads;
+    unsigned char extDpcd[16],feat0,featCont1,dscByte,dscDpcd[16],dscBranch[3],fecByte,postFrl,txStatus,cecCaps;
+    unsigned cecFail;
     unsigned ddcOpen,auxClose,ddcClose,cleanupReads,backendReads;
 } MODEL;
 static MODEL m;
@@ -115,6 +117,11 @@ long Bc250AuxDpcdRead(BC250_AUX_SESSION* s,unsigned long addr,unsigned char* p,u
         CHECK(n==1);++m.pconStatusReads;
         if(m.extFail)return BC250_DISP_STATUS_DEVICE;
         *p=m.txStatus;return 0;
+    }
+    if(addr==DP_CEC_TUNNELING_CAPABILITY) {
+        CHECK(n==1);++m.cecReads;
+        if(m.extFail || m.cecFail)return BC250_DISP_STATUS_DEVICE;
+        *p=m.cecCaps;return 0;
     }
     CHECK(0);
     return BC250_DISP_STATUS_NOT_SUPPORTED;
@@ -243,11 +250,17 @@ int main(void)
     // Wave D0: zero extra AUX reads on DP 1.2 native and DP 1.2 DP++ (type 5) branch sinks.
     memset(&m,0,sizeof(m));m.dp=1;m.rev=0x12;m.rate=0x14;
     CHECK(discover()==0 && result.Kind==BC250_SINK_DP);
-    CHECK(m.extReads==0 && m.feat0Reads==0 && m.featCont1Reads==0 && m.dscReads==0 && m.fecReads==0 && m.pconStatusReads==0);
-    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x12;m.rate=0x14;m.present=0x15;
+    CHECK(m.extReads==0 && m.feat0Reads==0 && m.featCont1Reads==0 && m.dscReads==0 && m.fecReads==0 && m.pconStatusReads==0 && m.cecReads==0);
+    CHECK(!result.CecCapsRead && result.CecCaps==0u);
+    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x12;m.rate=0x14;m.present=0x15;m.cecCaps=0x07u;
     m.port[0]=0x05;m.port[1]=120;m.port[2]=(6u<<2); // DP++ (type 5) with non-zero reserved bits in port[2]
     CHECK(discover()==0 && result.Kind==BC250_SINK_DP && result.DownstreamType==BC250_DP_DOWNSTREAM_HDMI);
     CHECK(m.extReads==0 && m.feat0Reads==0 && m.featCont1Reads==0 && m.dscReads==0 && m.fecReads==0 && m.pconStatusReads==0);
+    CHECK(m.cecReads==1 && result.CecCapsRead && result.CecCaps==0x07u);
+    // DP 1.4 or branch sink where DPCD 0x3000 NACKs must NOT fail discovery or lose EDID.
+    memset(&m,0,sizeof(m));m.dp=1;m.rev=0x14;m.rate=0x1e;m.cecFail=1;
+    CHECK(discover()==0 && result.Kind==BC250_SINK_DP && m.cecReads==1 && !result.CecCapsRead && result.CecCaps==0u);
+    CHECK(result.TargetCount==1);
     CHECK(result.ExtCaps.PconMaxFrlGbps==0u && !result.ExtCaps.PconStatusRead);
     // Wave D0: DP 1.4 extended receiver caps, VSC SDP colorimetry, Adaptive-Sync SDP, FEC, DSC, and PCON FRL discovery.
     memset(&m,0,sizeof(m));m.dp=1;m.rev=0x14;m.rate=0x1e;m.present=0x15;m.extPresent=1;

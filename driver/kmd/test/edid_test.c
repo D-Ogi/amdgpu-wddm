@@ -506,6 +506,45 @@ static void TestExtendedCapabilities(void)
     CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
     CHECK(info.ContinuousFrequency == 1 && info.RangeLimitsOnly == 1);
     CHECK(info.HasHfVsdb && info.HfVrrMinHz == 0ul && info.HfVrrMaxHz == 0ul && info.HfVrrModeBound == 0);
+
+    // HDMI 1.4b VSDB CEC physical address (OUI 00-0C-03, bytes 4..5 big-endian A.B.C.D):
+    // Case D: Valid physical address 1.0.0.0 (0x1000) and duplicate VSDB first-valid-wins.
+    cta = edid + 128;
+    memset(cta, 0, 128);
+    cta[0] = 0x02; cta[1] = 0x03; cta[3] = 0x00;
+    pos = 4;
+    cta[pos++] = (3u << 5) | 5u;
+    cta[pos++] = 0x03u; cta[pos++] = 0x0Cu; cta[pos++] = 0x00u; cta[pos++] = 0x10u; cta[pos++] = 0x00u;
+    cta[pos++] = (3u << 5) | 5u;
+    cta[pos++] = 0x03u; cta[pos++] = 0x0Cu; cta[pos++] = 0x00u; cta[pos++] = 0x23u; cta[pos++] = 0x45u;
+    cta[2] = (unsigned char)pos;
+    FixChecksum(cta);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Hdmi == 1 && info.HasCecPhysAddr == 1 && info.CecPhysAddr == 0x1000u);
+
+    // Case E: Invalid 0xFFFF in first VSDB ignored; second VSDB 2.3.4.5 (0x2345) accepted.
+    memset(cta, 0, 128);
+    cta[0] = 0x02; cta[1] = 0x03; cta[3] = 0x00;
+    pos = 4;
+    cta[pos++] = (3u << 5) | 5u;
+    cta[pos++] = 0x03u; cta[pos++] = 0x0Cu; cta[pos++] = 0x00u; cta[pos++] = 0xFFu; cta[pos++] = 0xFFu;
+    cta[pos++] = (3u << 5) | 5u;
+    cta[pos++] = 0x03u; cta[pos++] = 0x0Cu; cta[pos++] = 0x00u; cta[pos++] = 0x23u; cta[pos++] = 0x45u;
+    cta[2] = (unsigned char)pos;
+    FixChecksum(cta);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Hdmi == 1 && info.HasCecPhysAddr == 1 && info.CecPhysAddr == 0x2345u);
+
+    // Case F: Only 0xFFFF or short 3-byte VSDB -> HasCecPhysAddr == 0, CecPhysAddr == 0xFFFF.
+    memset(cta, 0, 128);
+    cta[0] = 0x02; cta[1] = 0x03; cta[3] = 0x00;
+    pos = 4;
+    cta[pos++] = (3u << 5) | 5u;
+    cta[pos++] = 0x03u; cta[pos++] = 0x0Cu; cta[pos++] = 0x00u; cta[pos++] = 0xFFu; cta[pos++] = 0xFFu;
+    cta[2] = (unsigned char)pos;
+    FixChecksum(cta);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Hdmi == 1 && info.HasCecPhysAddr == 0 && info.CecPhysAddr == 0xFFFFu);
 }
 
 int main(void)

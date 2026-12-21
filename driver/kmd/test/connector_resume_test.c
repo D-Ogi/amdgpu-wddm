@@ -22,7 +22,7 @@ typedef unsigned long long SIZE_T;
 #define BC250_DP_MAX_PIXEL_KHZ 1080000ul
 enum {BC250_SINK_NONE,BC250_SINK_DP,BC250_SINK_HDMI};
 typedef struct {ULONG type,max_tmds_khz;} BC250_ADAPTER;
-typedef struct {ULONG Kind,EdidLength,DownstreamRead;BC250_ADAPTER Adapter;UCHAR Dpcd[16],DownstreamPort[4],Edid[256];int Plans;} BC250_SINK;
+typedef struct {ULONG Kind,EdidLength,DownstreamRead,CecCapsRead;BC250_ADAPTER Adapter;UCHAR Dpcd[16],DownstreamPort[4],Edid[256],CecCaps;int Plans;} BC250_SINK;
 typedef struct {volatile LONG References;ULONG Generation;BC250_SINK Sink;} BC250_CONNECTOR_SNAPSHOT;
 typedef struct {ULONG StalledUs;} BC250_DISCOVERY_IO;
 typedef struct {volatile LONG Suspended,Running,Pending,Restoring,Generation,Enabled;ULONG OperationGeneration;int Lock;

@@ -1,5 +1,7 @@
 #include "bc250_sink.h"
 #include "bc250_dp_train.h"
+#include "bc250_dp_cec.h"
+#include "dpcd_constants.inc"
 #include "../kmd/dpaux.h"
 #include <string.h>
 
@@ -97,9 +99,18 @@ long Bc250SinkDiscover(BC250_DISP_IO* raw,const BC250_SINK_GUARD* guard,unsigned
                         feat0Read,feat0,feat1Read,feat1,
                         dscRead,dscByte,fecRead,fecByte,r->DownstreamRead?r->DownstreamPort:NULL,
                         r->DownstreamType,pconRead,postFrl,txStat,&r->ExtCaps);
+                    r->Phase=BC250_SINK_PHASE_AUX_EDID;
+                    status=Bc250AuxReadEdid(&aux,r->Edid,sizeof(r->Edid),&r->EdidLength);
+                    // Probe optional DPCD 0x3000 CEC tunneling capability AFTER EDID so a NACKing
+                    // or slow dongle can never starve EDID or fail sink discovery.
+                    if(status>=0 && Bc250DpCecProbeEligible(r->Dpcd,extRead?r->ExtDpcd:NULL)) {
+                        unsigned char cecCaps=0u;
+                        if(Bc250AuxDpcdRead(&aux,DP_CEC_TUNNELING_CAPABILITY,&cecCaps,1)>=0) {
+                            r->CecCaps=cecCaps;
+                            r->CecCapsRead=1u;
+                        }
+                    }
                 }
-                r->Phase=BC250_SINK_PHASE_AUX_EDID;
-                status=Bc250AuxReadEdid(&aux,r->Edid,sizeof(r->Edid),&r->EdidLength);
             }
         }
     }

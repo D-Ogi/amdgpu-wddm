@@ -4,6 +4,7 @@
 #include "../shim/bc250_hpd.h"
 #include "../shim/bc250_hdr_packet.h"
 #include "../shim/bc250_vrr_packet.h"
+#include "../shim/bc250_dp_cec.h"
 #include "vrr_policy.h"
 #include "connector_diag.h"
 #include "connector_handoff.h"
@@ -79,6 +80,8 @@ typedef struct _BC250_CONNECTOR {
     ULONGLONG ChildEpoch;
     BC250_CONNECTOR_CHILD_EVENT ChildEvents[BC250_CONNECTOR_CHILD_EVENTS], ChildLast;
     volatile LONG ChildEventCount, ChildStatusCalls, ChildStatusDisconnected;
+    KSPIN_LOCK CecLock;             // leaf lock for software CEC state and 8-slot RX ring
+    BC250_DP_CEC_STATE Cec;         // HDMI-CEC tunneling over DP AUX state (DPCD 0x3000-0x302F)
 } BC250_CONNECTOR;
 
 void ConnectorInitialize(struct _BC250_DEVICE* Device);
@@ -195,3 +198,7 @@ NTSTATUS ConnectorLinkResume(struct _BC250_DEVICE* Device, ULONG Generation);
 // The resume that replays no timing (BD-188): the sink changed, could not be read or could not be restored. No
 // hardware access; the connector worker's disable at phase 0 takes down what is lit.
 void ConnectorLinkResumeChanged(struct _BC250_DEVICE* Device);
+struct _BC250_ESCAPE_CEC;
+// Typed HDMI-CEC tunneling over DP AUX escape handler (BC250_ESCAPE_RUN_CEC).
+void ConnectorCecRequest(struct _BC250_DEVICE* Device, struct _BC250_ESCAPE_CEC* Data,
+    BOOLEAN Admin, ULONG EscapeFlags);

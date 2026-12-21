@@ -26,6 +26,8 @@ typedef struct BC250_SINK {
     unsigned char DscBranchDpcd[3];
     unsigned DscDpcdRead, DscBranchRead;
     BC250_DP_DSC_CAPS DscCaps;
+    unsigned char CecCaps;
+    unsigned CecCapsRead;
     BC250_DUAL_MODE_ADAPTER Adapter;
     BC250_EDID_INFO Info;
     BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
