@@ -11,6 +11,7 @@
  */
 #ifndef BC250_HOST_BOOTSTRAP_H
 #define BC250_HOST_BOOTSTRAP_H
+#include <stddef.h>
 #include <stdint.h>
 #define BC250_HOST_STYPE 0x42434831u
 #define BC250_HOST_VERSION 5u
@@ -53,22 +54,88 @@ _Static_assert(sizeof(struct bc250_host_import) == BC250_HOST_IMPORT_LAYOUT_BYTE
 #define BC250_HOST_IMPORT_KNOWN_FLAGS (BC250_HOST_IMPORT_CPU_MAP | BC250_HOST_IMPORT_PRIMARY)
 /* Policy of the host for this instance (hosted ICD patch 0006), chained next to struct bc250_host. With
  * the structure present the host alone decides on sparse binding: BC250_HOST_POLICY_SPARSE turns it on,
- * its absence turns it off. An ICD without the patch ignores it and follows its environment. */
+ * its absence turns it off. Version 2 adds per-knob `specified` overrides (coalesce, gather_slots,
+ * progress_gpu, deferred_destroy) and requires a v2-capable hosted ICD (an ICD predating
+ * BC250_HOST_POLICY_STYPE skips the unknown structure). */
 #define BC250_HOST_POLICY_STYPE 0x42434836u
-#define BC250_HOST_POLICY_VERSION 1u
+#define BC250_HOST_POLICY_VERSION 2u
 #define BC250_HOST_POLICY_SPARSE 1u
 #define BC250_HOST_POLICY_KNOWN_FLAGS BC250_HOST_POLICY_SPARSE
+#define BC250_HOST_POLICY_HAS_COALESCE 1u
+#define BC250_HOST_POLICY_HAS_GATHER_SLOTS 2u
+#define BC250_HOST_POLICY_HAS_PROGRESS_GPU 4u
+#define BC250_HOST_POLICY_HAS_DEFERRED_DESTROY 8u
+#define BC250_HOST_POLICY_KNOWN_SPECIFIED                                                                              \
+   (BC250_HOST_POLICY_HAS_COALESCE | BC250_HOST_POLICY_HAS_GATHER_SLOTS | BC250_HOST_POLICY_HAS_PROGRESS_GPU |          \
+    BC250_HOST_POLICY_HAS_DEFERRED_DESTROY)
+#define BC250_HOST_POLICY_COALESCE_SIGNALS 1u
+#define BC250_HOST_POLICY_COALESCE_WAITS 2u
+#define BC250_HOST_POLICY_COALESCE_KNOWN (BC250_HOST_POLICY_COALESCE_SIGNALS | BC250_HOST_POLICY_COALESCE_WAITS)
+#define BC250_HOST_POLICY_GATHER_SLOTS_MIN 4u
+#define BC250_HOST_POLICY_GATHER_SLOTS_MAX 32u
 struct bc250_host_policy {
    uint32_t sType;
    const void *pNext;
    uint32_t version, size;
    uint32_t flags, reserved;
+   /* version 2 and later */
+   uint32_t specified;
+   uint32_t coalesce;
+   uint32_t gather_slots;
+   uint32_t progress_gpu;
+   uint32_t deferred_destroy;
+   uint32_t reserved2;
 };
+#define BC250_HOST_POLICY_SIZE_V1 ((uint32_t)offsetof(struct bc250_host_policy, specified))
+#if defined(_M_X64) || defined(__x86_64__)
+#ifdef __cplusplus
+static_assert(BC250_HOST_POLICY_SIZE_V1 == 32, "bc250_host_policy version 1 layout");
+static_assert(sizeof(bc250_host_policy) == 56, "bc250_host_policy version 2 layout");
+#else
+_Static_assert(BC250_HOST_POLICY_SIZE_V1 == 32, "bc250_host_policy version 1 layout");
+_Static_assert(sizeof(struct bc250_host_policy) == 56, "bc250_host_policy version 2 layout");
+#endif
+#elif defined(_M_IX86)
+#ifdef __cplusplus
+static_assert(BC250_HOST_POLICY_SIZE_V1 == 24, "bc250_host_policy version 1 layout");
+static_assert(sizeof(bc250_host_policy) == 48, "bc250_host_policy version 2 layout");
+#else
+_Static_assert(BC250_HOST_POLICY_SIZE_V1 == 24, "bc250_host_policy version 1 layout");
+_Static_assert(sizeof(struct bc250_host_policy) == 48, "bc250_host_policy version 2 layout");
+#endif
+#endif
 #define BC250_HOST_CREATE_PAGING 1u
 #define BC250_HOST_DESTROY_PAGING 2u
 #define BC250_HOST_PUBLISH_PROGRESS 3u
 #define BC250_HOST_CHECK_STATUS 4u
 #define BC250_HOST_REPORT_LOST 5u
+#define BC250_HOST_RETAG_ALLOCATION 8u
+#define BC250_HOST_RETAG_STYPE 0x42434839u
+#define BC250_HOST_RETAG_RELEASE 1u
+#define BC250_HOST_RETAG_ACQUIRE 2u
+#define BC250_HOST_RETAG_PROBE 3u
+struct bc250_host_retag {
+   uint32_t sType, size;
+   uint32_t handle, action;
+};
+#ifdef __cplusplus
+static_assert(sizeof(bc250_host_retag) == 16, "bc250_host_retag ABI is 16 bytes");
+#else
+_Static_assert(sizeof(struct bc250_host_retag) == 16, "bc250_host_retag ABI is 16 bytes");
+#endif
+/* Optional argument of BC250_HOST_CHECK_STATUS: a fast non-blocking query (BC250_HOST_STATUS_FAST)
+ * checks latched device-lost state and adapter presence without scanning every monitored fence. */
+#define BC250_HOST_STATUS_QUERY_STYPE 0x42434838u
+#define BC250_HOST_STATUS_FAST 1u
+struct bc250_host_status_query {
+   uint32_t sType, size;
+   uint32_t flags, reserved;
+};
+#ifdef __cplusplus
+static_assert(sizeof(bc250_host_status_query) == 16, "bc250_host_status_query ABI is 16 bytes");
+#else
+_Static_assert(sizeof(struct bc250_host_status_query) == 16, "bc250_host_status_query ABI is 16 bytes");
+#endif
 /* The optional argument of BC250_HOST_REPORT_LOST: which read saw the lost-device value, so that the host's loss line
  * names the fence (BD-258). A host that does not know it ignores it, and an ICD without it passes 0. site is a fixed
  * name, handle the sync object (0 when the caller has none), value the value that was read. */

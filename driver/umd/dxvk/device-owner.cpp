@@ -80,7 +80,14 @@ HRESULT DeviceOwner::initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 lui
     auto host=host_descriptor(bridge_,luid);
     step_="modules";
     hr=retain_code_modules(reinterpret_cast<const void *>(funcs.CreateDevice),reinterpret_cast<const void *>(get));
-    if (SUCCEEDED(hr)) { step_="instance"; hr=instance_.open(get,host,policy_flags); }
+    bool kernel_progress=true;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    kernel_progress=GetEnvironmentVariableA("BC250_PROGRESS_FENCE",nullptr,0)==0;
+#endif
+    if (SUCCEEDED(hr)) {
+        step_="instance";
+        hr=instance_.open(get,host,policy_flags,VK_API_VERSION_1_3,0,nullptr,kernel_progress);
+    }
     // BD-327: the engine's services of this device. Shell is the runtime device, which the engine passes back to
     // Log and WorkerScope; the pipeline workers of an engine of ABI 1.7 or later bind to its gate.
     BC250_DXVK_SHELL_SERVICES own=services;

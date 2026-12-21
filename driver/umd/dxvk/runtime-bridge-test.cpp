@@ -623,6 +623,90 @@ int main() {
         require(bc250_host_fence_valid(&host,5,"sync value",3) && !reporting.device_lost);
         require(!bc250_host_fence_valid(&host,UINT64_MAX,"sync value",3) && reporting.device_lost);
     }
+    // Fast status query (BC250_HOST_STATUS_FAST) and BO cache retag contract (BC250_HOST_RETAG_ALLOCATION).
+    {
+        RuntimeDevice dev; dev.hDevice=&identity;
+        dev.UMCallbacks.pfnSetErrorCb=count_host_error;
+        HostBridge b{}; b.device=&dev;
+        volatile UINT64 pf=0; dev.pagingFence=&pf;
+        bc250_host_status_query fast{BC250_HOST_STATUS_QUERY_STYPE,sizeof(fast),BC250_HOST_STATUS_FAST,0u};
+        bc250_host_status_query bad_fast{BC250_HOST_STATUS_QUERY_STYPE,sizeof(bad_fast),BC250_HOST_STATUS_FAST,1u};
+        bc250_host_retag probe{BC250_HOST_RETAG_STYPE,sizeof(probe),0u,BC250_HOST_RETAG_PROBE};
+        bc250_host_retag rel{BC250_HOST_RETAG_STYPE,sizeof(rel),37u,BC250_HOST_RETAG_RELEASE};
+        bc250_host_retag acq{BC250_HOST_RETAG_STYPE,sizeof(acq),37u,BC250_HOST_RETAG_ACQUIRE};
+        {
+            RuntimeDomain::Scope scope(dev.domain);
+            ddi_entry_class=DdiErrorClass::removed_only;
+            hostReports=0;
+            require(host_dispatch(&b, BC250_HOST_CHECK_STATUS, &fast)==0);
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &probe)==0);
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &rel)==0);
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &acq)==0);
+            // Invalid retag payloads fail closed with STATUS_INVALID_PARAMETER (0xc000000d).
+            auto bad=probe; bad.handle=37u;
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &bad)==static_cast<int32_t>(0xc000000du));
+            bad=rel; bad.sType=0u;
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &bad)==static_cast<int32_t>(0xc000000du));
+            bad=rel; bad.size=4u;
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &bad)==static_cast<int32_t>(0xc000000du));
+            bad=rel; bad.handle=0u;
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &bad)==static_cast<int32_t>(0xc000000du));
+            bad=rel; bad.action=99u;
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &bad)==static_cast<int32_t>(0xc000000du));
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, nullptr)==static_cast<int32_t>(0xc000000du));
+            // Fast query skips fence scan when live; malformed fast query falls back to full scan.
+            pf=UINT64_MAX;
+            require(host_dispatch(&b, BC250_HOST_CHECK_STATUS, &fast)==0 && !b.device_lost);
+            require(host_dispatch(&b, BC250_HOST_CHECK_STATUS, &bad_fast)==static_cast<int32_t>(0xc00002b6u));
+            require(b.device_lost && hostReports==1);
+            // Once latched lost, both fast query and retag return STATUS_DEVICE_REMOVED.
+            require(host_dispatch(&b, BC250_HOST_CHECK_STATUS, &fast)==static_cast<int32_t>(0xc00002b6u));
+            require(host_dispatch(&b, BC250_HOST_RETAG_ALLOCATION, &rel)==static_cast<int32_t>(0xc00002b6u));
+        }
+        // Fast status query when adapter_state == kAdapterLeft on DDI path.
+        {
+            RuntimeDevice adev; adev.hDevice=&identity;
+            adev.UMCallbacks.pfnSetErrorCb=count_host_error;
+            HostBridge ab{}; ab.device=&adev; ab.adapter_luid=1; ab.adapter_state=kAdapterLeft;
+            RuntimeDomain::Scope ascope(adev.domain);
+            ddi_entry_class=DdiErrorClass::removed_only;
+            hostReports=0;
+            require(host_dispatch(&ab, BC250_HOST_CHECK_STATUS, &fast)==static_cast<int32_t>(0xc00002b6u));
+            require(ab.device_lost && hostReports==1);
+        }
+        // Worker-thread filter: RELEASE/ACQUIRE admitted, PROBE/invalid refused; lost device or departed adapter
+        // returns STATUS_DEVICE_REMOVED without touching pfnSetErrorCb; revoked gate refuses with wrong_domain.
+        require(worker_admits_call(BC250_HOST_RETAG_ALLOCATION, &rel));
+        require(worker_admits_call(BC250_HOST_RETAG_ALLOCATION, &acq));
+        require(!worker_admits_call(BC250_HOST_RETAG_ALLOCATION, &probe));
+        require(!worker_admits_call(BC250_HOST_RETAG_ALLOCATION, nullptr));
+        {
+            RuntimeDevice wdev; wdev.hDevice=&identity;
+            wdev.UMCallbacks.pfnSetErrorCb=count_host_error;
+            HostBridge wb{}; wb.device=&wdev;
+            bc250_host_retag bad_w=rel; bad_w.sType=0u;
+            hostReports=0;
+            std::thread([&] {
+                EngineWorkerGate::bind(&wdev.workers);
+                require(host_dispatch(&wb, BC250_HOST_CHECK_STATUS, &fast)==0);
+                require(host_dispatch(&wb, BC250_HOST_RETAG_ALLOCATION, &rel)==0);
+                require(host_dispatch(&wb, BC250_HOST_RETAG_ALLOCATION, &acq)==0);
+                require(host_dispatch(&wb, BC250_HOST_RETAG_ALLOCATION, &probe)==RuntimeDomain::wrong_domain);
+                require(host_dispatch(&wb, BC250_HOST_RETAG_ALLOCATION, &bad_w)==RuntimeDomain::wrong_domain);
+                std::atomic_ref<unsigned>(wb.adapter_state).store(kAdapterLeft, std::memory_order_release);
+                require(host_dispatch(&wb, BC250_HOST_CHECK_STATUS, &fast)==static_cast<int32_t>(0xc00002b6u));
+                require(host_dispatch(&wb, BC250_HOST_RETAG_ALLOCATION, &rel)==static_cast<int32_t>(0xc00002b6u));
+                std::atomic_ref<unsigned>(wb.adapter_state).store(kAdapterUnchecked, std::memory_order_release);
+                std::atomic_ref<bool>(wb.device_lost).store(true, std::memory_order_release);
+                require(host_dispatch(&wb, BC250_HOST_CHECK_STATUS, &fast)==static_cast<int32_t>(0xc00002b6u));
+                require(host_dispatch(&wb, BC250_HOST_RETAG_ALLOCATION, &rel)==static_cast<int32_t>(0xc00002b6u));
+                wdev.workers.revoke();
+                require(host_dispatch(&wb, BC250_HOST_RETAG_ALLOCATION, &rel)==RuntimeDomain::wrong_domain);
+                EngineWorkerGate::bind(nullptr);
+            }).join();
+            require(hostReports==0 && wb.worker_calls==4 && wb.worker_refused==3);
+        }
+    }
     test_adapter_presence();
     std::cout << "PASS runtime bridge: allocation outputs, context translation, submission, sparse update, mapped destroy to Deallocate, AssumeNotInUse to Deallocate2, worker denial, host-lost class, adapter check, teardown\n";
 }
