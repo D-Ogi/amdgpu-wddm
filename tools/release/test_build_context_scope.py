@@ -239,6 +239,65 @@ class ScopeTests(unittest.TestCase):
         self.assertTrue(derived['complete'])
         self.assertEqual(derived['fingerprint'], rc['fingerprint'])
 
+    def test_row_fingerprint_is_invariant_across_worktree_paths_but_tracks_helper_content(self):
+        other_repo = self.root / 'other-worktree'
+        for name in c.RUNTIME_HELPERS:
+            self.write(other_repo / name, b'helper')
+        first = self.capture()
+        second = c.capture_context(self.root, other_repo, environ={}, executables={}, discover_vs=False,
+                                   manifest=self.manifest, declarations=self.decl)
+        self.assertTrue(first['complete'])
+        self.assertTrue(second['complete'])
+        self.assertNotEqual(first['inputs']['helpers'][c.RUNTIME_HELPERS[0]]['path'],
+                            second['inputs']['helpers'][c.RUNTIME_HELPERS[0]]['path'])
+        self.assertEqual(first['rows']['a']['fingerprint'], second['rows']['a']['fingerprint'])
+        # Legacy manifest-wide receipt from the first worktree derives the same row fingerprint for the second.
+        legacy_first = {k: v for k, v in first.items() if k != 'rows'}
+        rc2 = second['rows']['a']
+        derived = c.derive_row_context_from_receipt(legacy_first, 'a', rc2['paths'], rc2['used_tools'], rc2['upstream_rows'])
+        self.assertIsNotNone(derived)
+        self.assertTrue(derived['complete'])
+        self.assertEqual(derived['fingerprint'], rc2['fingerprint'])
+        # Editing helper bytes in the second worktree invalidates the row fingerprint.
+        self.write(other_repo / c.RUNTIME_HELPERS[0], b'helper-changed')
+        third = c.capture_context(self.root, other_repo, environ={}, executables={}, discover_vs=False,
+                                  manifest=self.manifest, declarations=self.decl)
+        self.assertTrue(third['complete'])
+        self.assertNotEqual(third['rows']['a']['fingerprint'], first['rows']['a']['fingerprint'])
+        # Removing a required helper in the second worktree still fails closed.
+        target_helper = other_repo / c.RUNTIME_HELPERS[0]
+        # Unreadable helper in the second worktree fails closed for row_complete.
+        orig_open = Path.open
+        def deny_helper(path, *a, **k):
+            if path == target_helper:
+                raise PermissionError('helper denied')
+            return orig_open(path, *a, **k)
+        with patch.object(Path, 'open', deny_helper):
+            unreadable = c.capture_context(self.root, other_repo, environ={}, executables={}, discover_vs=False,
+                                           manifest=self.manifest, declarations=self.decl)
+        self.assertFalse(unreadable['complete'])
+        self.assertFalse(unreadable['rows']['a']['complete'])
+        # Symlinked/reparse helper in the second worktree fails closed for row_complete.
+        orig_lstat = Path.lstat
+        def link_helper(path, *a, **k):
+            if path == target_helper:
+                return SimpleNamespace(st_mode=stat.S_IFLNK, st_file_attributes=0x400)
+            return orig_lstat(path, *a, **k)
+        with patch.object(Path, 'lstat', link_helper):
+            linked = c.capture_context(self.root, other_repo, environ={}, executables={}, discover_vs=False,
+                                       manifest=self.manifest, declarations=self.decl)
+        self.assertFalse(linked['complete'])
+        self.assertFalse(linked['rows']['a']['complete'])
+        # Malformed non-dict helpers in a legacy receipt returns None instead of raising.
+        bad_legacy = json.loads(json.dumps(legacy_first))
+        bad_legacy['inputs']['helpers'] = ['not-a-dict']
+        self.assertIsNone(c.derive_row_context_from_receipt(bad_legacy, 'a', rc2['paths'], rc2['used_tools'], rc2['upstream_rows']))
+        target_helper.unlink()
+        fourth = c.capture_context(self.root, other_repo, environ={}, executables={}, discover_vs=False,
+                                   manifest=self.manifest, declarations=self.decl)
+        self.assertFalse(fourth['complete'])
+        self.assertFalse(fourth['rows']['a']['complete'])
+
     def test_tpm_engine_and_efi_stage_declarations_wire_internal_payload_scope(self):
         real_decl = json.loads((Path(__file__).resolve().parent / 'build-context-inputs.json').read_text(encoding='utf-8'))
         tpm_rules = [r for r in real_decl['recipes'] if r['recipe'] == 'tools/efi/tpm/engine/build.ps1']

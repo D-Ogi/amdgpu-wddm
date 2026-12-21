@@ -27,7 +27,7 @@ RUNTIME_HELPERS = (
     "tools/build/versionstamp.py",
 )
 EXECUTABLES = (
-    "python", "pwsh", "git", "clang-cl", "cl", "link", "lib", "dotnet",
+    "python", "pwsh", "git", "clang-cl", "cl", "link", "lib",
     "cmake", "ninja", "meson", "glslangValidator", "win_flex", "win_bison",
     "llvm-config", "lld-link", "llvm-lib", "rc", "mt", "csc",
 )
@@ -37,14 +37,14 @@ ENVIRONMENT = (
     "PYTHONPATH", "PYTHONHOME", "PYTHONNOUSERSITE", "LLVM_CONFIG", "LLVM_DIR", "CMAKE_PREFIX_PATH",
     "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "VSINSTALLDIR", "VCTOOLSINSTALLDIR", "VCTOOLSVERSION",
     "WINDOWSSDKDIR", "WINDOWSSDKVERSION", "WINDOWSSDKVERBINPATH", "UCRTVERSION", "UNIVERSALCRTSDKDIR",
-    "FRAMEWORKDIR", "FRAMEWORKDIR64", "FRAMEWORKVERSION", "FRAMEWORKVERSION64", "DOTNET_ROOT",
-    "DOTNET_ROOT(X86)", "MESON_PACKAGE_CACHE_DIR", "CMAKE_TOOLCHAIN_FILE",
+    "FRAMEWORKDIR", "FRAMEWORKDIR64", "FRAMEWORKVERSION", "FRAMEWORKVERSION64",
+    "MESON_PACKAGE_CACHE_DIR", "CMAKE_TOOLCHAIN_FILE",
 )
 PATH_ENVIRONMENT = (
     "INCLUDE", "LIB", "LIBPATH", "PYTHONPATH", "PYTHONHOME", "LLVM_CONFIG", "LLVM_DIR",
     "CMAKE_PREFIX_PATH", "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "VSINSTALLDIR", "VCTOOLSINSTALLDIR",
     "WINDOWSSDKDIR", "WINDOWSSDKVERBINPATH", "UNIVERSALCRTSDKDIR", "FRAMEWORKDIR", "FRAMEWORKDIR64",
-    "DOTNET_ROOT", "DOTNET_ROOT(X86)", "CMAKE_TOOLCHAIN_FILE",
+    "CMAKE_TOOLCHAIN_FILE",
 )
 LIMITS = [
     "Covers the named content roots, helper files, environment and resolved executables; not a hermetic dependency proof.",
@@ -422,6 +422,13 @@ def _sound_value(value):
     return not isinstance(value, list) or all(_sound_value(v) for v in value)
 
 
+def _helper_content_entry(item):
+    """Normalize one helper capture to content identity, omitting its checkout-specific absolute path."""
+    if isinstance(item, dict):
+        return {k: v for k, v in item.items() if k != "path"}
+    return item
+
+
 def build_row_context_entry(rid, row_paths, row_used_tools, upstream_ids, *, inputs, declaration_schema,
                             extra_incomplete=False):
     """Compute one row's deterministic scoped context fingerprint from already-captured inputs."""
@@ -429,7 +436,14 @@ def build_row_context_entry(rid, row_paths, row_used_tools, upstream_ids, *, inp
     all_defaults = inputs.get("defaults") or {}
     if any(p not in all_defaults for p in row_paths):
         return None
+    raw_helpers = inputs.get("helpers")
+    if raw_helpers is not None and not isinstance(raw_helpers, dict):
+        return None
     row_defaults = {p: all_defaults[p] for p in sorted(row_paths)}
+    row_helpers = {
+        k: _helper_content_entry(v)
+        for k, v in sorted((raw_helpers or {}).items())
+    }
     row_tools = {k: _filter_bundle_entry(v, allowed) for k, v in sorted((inputs.get("tools") or {}).items())
                  if k in row_used_tools}
     row_env = {k: v for k, v in sorted((inputs.get("environment") or {}).items())
@@ -450,7 +464,7 @@ def build_row_context_entry(rid, row_paths, row_used_tools, upstream_ids, *, inp
     row_inputs = {
         "host_os": inputs.get("host_os"),
         "defaults": row_defaults,
-        "helpers": inputs.get("helpers"),
+        "helpers": row_helpers,
         "tools": row_tools,
         "environment": row_env,
         "environment_inputs": row_env_inputs,
@@ -459,7 +473,7 @@ def build_row_context_entry(rid, row_paths, row_used_tools, upstream_ids, *, inp
         "scope": row_scope,
     }
     required_items = [row_defaults[p] for p, req in row_paths.items() if req]
-    required_items.extend((inputs.get("helpers") or {}).values())
+    required_items.extend((raw_helpers or {}).values())
     for v in row_tools.values():
         if isinstance(v, dict) and v.get("state") == "selected-bundle":
             required_items.extend(v.get("members", []))

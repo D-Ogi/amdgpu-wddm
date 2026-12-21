@@ -187,6 +187,22 @@ class ContextTests(unittest.TestCase):
         with patch.object(context.subprocess, "run", side_effect=subprocess.TimeoutExpired("fixture", 15)):
             self.assertFalse(self.capture(tools={"vswhere": str(probe)}, discover_vs=True)["complete"])
 
+    def test_unused_dotnet_is_excluded_from_default_capture(self):
+        self.assertNotIn("dotnet", context.EXECUTABLES)
+        self.assertNotIn("DOTNET_ROOT", context.ENVIRONMENT)
+        self.assertNotIn("DOTNET_ROOT(X86)", context.ENVIRONMENT)
+        self.assertNotIn("DOTNET_ROOT", context.PATH_ENVIRONMENT)
+        self.assertNotIn("DOTNET_ROOT(X86)", context.PATH_ENVIRONMENT)
+        first = self.capture(environ={})
+        dotnet_dir = self.root / "dotnet-sdk"
+        self.write(dotnet_dir / "dotnet.exe", b"unused-runtime")
+        second = self.capture(environ={"DOTNET_ROOT": str(dotnet_dir), "DOTNET_ROOT(X86)": str(dotnet_dir)})
+        self.assertEqual(first["fingerprint"], second["fingerprint"])
+        self.assertNotIn("DOTNET_ROOT", second["inputs"]["environment"])
+        self.assertNotIn("DOTNET_ROOT", second["inputs"]["environment_inputs"])
+        self.assertNotIn("DOTNET_ROOT(X86)", second["inputs"]["environment"])
+        self.assertNotIn("DOTNET_ROOT(X86)", second["inputs"]["environment_inputs"])
+
 
 if __name__ == "__main__":
     unittest.main()
