@@ -4362,7 +4362,7 @@ static int Dpm(int argc, WCHAR **argv)
         if (i == 0) {
             // The header keeps its old head (dpm-lib.ps1 parses it); the governor's thresholds and floor follow it.
             printf("driver 0x%08lX, requested %s, reason %s, generation %llu, ticks %llu, uptime %llu ms", d->Version,
-                   d->Requested == 1 ? "dpm" : (d->Requested == 0 ? "fixed" : "invalid"),
+                   d->Requested == 1 ? "dpm" : (d->Requested == 2 ? "passive" : (d->Requested == 0 ? "fixed" : "invalid")),
                    d->Reason < 9 ? g_DpmReason[d->Reason] : "?", d->Generation, d->Ticks, d->UptimeMs);
             if (TuneRead(&t, 1) == 0) {
                 printf("; ");
