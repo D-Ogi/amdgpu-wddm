@@ -57,6 +57,8 @@ static LONG InterlockedExchange(volatile LONG* p, LONG v) { LONG old = *p; *p = 
 #define D3DKMDT_EPT_ROTATION 4u
 #define D3DDDI_ID_ALL ((UINT)(~2))
 #define DXGK_VIDPN_INTERFACE_VERSION_V1 1
+#define DXGK_VIDPN_INTERFACE_VERSION_V2 2
+#define BC250_WDDM_LEVEL_2_9 0x2900u
 #define StageFirstCommitVidPn 1
 #define BC250_CHILD_UID 0x250001u
 #define BC250_SINK_NONE 0u
@@ -119,7 +121,7 @@ typedef struct _BC250_DEVICE {
     BOOLEAN CommitSeen,ModeActive,SourceVisible,CommitLastPowerTransition,CommitLastPoweredOff;
     volatile LONG CommitBlankPending;
     LONG CommitPowerOnly,CommitPowerCalls;
-    ULONG CommittedSourceFormat,CommittedSourceWidth,CommittedSourceHeight,Rotation,PciId;
+    ULONG CommittedSourceFormat,CommittedSourceWidth,CommittedSourceHeight,Rotation,PciId,WddmLevel;
 } BC250_DEVICE;
 #include "edid.h"
 #include "dcn_caps.h"
@@ -136,6 +138,10 @@ typedef struct {
     struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
         unsigned char TargetPlans[BC250_EDID_MAX_MODES]; } Sink;
 } BC250_CONNECTOR_SNAPSHOT;
+#define BC250_VRR_OPTC2_MAX_VTOTAL 32768u
+typedef struct { unsigned Protocol; } BC250_VRR_RANGE;
+static int Bc250VrrComputeRange(const void* s, const BC250_TARGET_TIMING* t, unsigned cap, BC250_VRR_RANGE* out)
+{ (void)s; (void)t; (void)cap; if (out) out->Protocol = 0u; return 0; }
 
 static unsigned checks,failures,unexpected;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL CHECK line %u: %s\n",__LINE__,#x); } } while (0)
@@ -282,8 +288,8 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* dv,const BC250_CONNECTOR_SNA
     D3DKMDT_HVIDPN h,const D3DKMDT_VIDEO_SIGNAL_INFO* target,ULONGLONG eligible)
 {(void)dv;(void)s;(void)v;(void)h;(void)target;(void)eligible;unexpected++;return STATUS_UNSUCCESSFUL;}
 static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const DXGK_VIDPN_INTERFACE* v,
-    D3DKMDT_HVIDPN h,const D3DKMDT_VIDPN_SOURCE_MODE* source,ULONGLONG eligible)
-{(void)dv;(void)s;(void)v;(void)h;(void)source;(void)eligible;unexpected++;return STATUS_UNSUCCESSFUL;}
+    D3DKMDT_HVIDPN h,const D3DKMDT_VIDPN_SOURCE_MODE* source,ULONGLONG eligible,BOOLEAN vidpnIsV2)
+{(void)dv;(void)s;(void)v;(void)h;(void)source;(void)eligible;(void)vidpnIsV2;unexpected++;return STATUS_UNSUCCESSFUL;}
 
 /* The functional VidPN: its paths, its pinned modes, one injected failure, and the count of each borrowed
  * object. vpFail: 1 the interface, 2 the topology, 3 the path count, 4 the path, 5 the source mode set,

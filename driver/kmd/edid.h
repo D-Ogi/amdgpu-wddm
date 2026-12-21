@@ -117,6 +117,8 @@ typedef struct _BC250_EDID_INFO {
     int HasName;
     char Name[BC250_EDID_NAME_CHARS + 1];       // the monitor name descriptor (0xFC), trailing LF and blanks cut
     int HasRange;
+    int ContinuousFrequency;            // EDID 1.4+ base byte 24 bit 0 (continuous-frequency display)
+    int RangeLimitsOnly;                // 0xFD descriptor byte 10 == 0x01 (VESA Range Limits Only)
     unsigned long MinVHz, MaxVHz, MinHKhz, MaxHKhz, MaxPixelClockMhz;
     int HasPreferred;
     BC250_EDID_TIMING Preferred;        // the first detailed timing of the base block

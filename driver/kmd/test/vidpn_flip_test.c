@@ -26,6 +26,8 @@
 #include "regs.generated.h"      /* BD-412/BD-439: SMUIO golden TSC offsets */
 #include "gpu_clock.h"           /* BD-412/BD-439: GpuClockRead / GpuClockScale */
 #include "dcn_caps.h"            /* BD-412/BD-439: per-IP display table lookup */
+#include "hdr10_policy.h"        /* Wave D1: BC250_HDR10_METADATA and Bc250Hdr10MetaFromFields */
+#include "vrr_policy.h"          /* Wave D2c: VRR duration mapping */
 #include "gdi_admission.h"       /* BD-223: Bc250DesktopDxvkAdmitted, Bc250DesktopKillSwitch, Bc250DesktopMpoAdmitted */
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define BC250_WDDM_REPORTED_LEVEL 0x2900
@@ -210,13 +212,32 @@ typedef struct {
     DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3 PlaneAttributes;
 } DXGK_MULTIPLANE_OVERLAY_PLANE3;
 typedef struct {
+    unsigned short RedPrimary[2];
+    unsigned short GreenPrimary[2];
+    unsigned short BluePrimary[2];
+    unsigned short WhitePoint[2];
+    unsigned int MaxMasteringLuminance;
+    unsigned int MinMasteringLuminance;
+    unsigned short MaxContentLightLevel;
+    unsigned short MaxFrameAverageLightLevel;
+} D3DDDI_HDR_METADATA_HDR10;
+typedef enum {
+    D3DDDI_HDR_METADATA_TYPE_NONE = 0,
+    D3DDDI_HDR_METADATA_TYPE_HDR10 = 1
+} D3DDDI_HDR_METADATA_TYPE;
+typedef struct {
+    D3DDDI_HDR_METADATA_TYPE Type;
+    UINT Size;
+    void *pMetaData;
+} DXGK_HDR_METADATA;
+typedef struct {
     unsigned VidPnSourceId;
     struct { UINT Value; } InputFlags, OutputFlags;
     UINT PlaneCount;
     DXGK_MULTIPLANE_OVERLAY_PLANE3 **ppPlanes;
     DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION *pPostComposition;
     UINT Duration;
-    void *pHDRMetaData;
+    DXGK_HDR_METADATA *pHDRMetaData;
     UINT64 TargetFlipTime;
 } DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3;
 typedef struct { unsigned VidPnTargetId; UINT PhysicalAdapterMask; DWORD LayerIndex; ULONGLONG PresentID; } DXGKARG_POSTMULTIPLANEOVERLAYPRESENT;
@@ -417,7 +438,20 @@ typedef struct {
         DcnVsyncSkipChangedGenerationTime, DcnVsyncNotifyTime;
     BC250_DCN_IMMEDIATE_RECORD DcnImmediateRecords[BC250_DCN_IMMEDIATE_RECORDS];
     LONGLONG DcnQpcFrequency;           /* 1 MHz here: one tick of the stub is 1 us */
+    volatile LONG CommittedHdr10, CommittedWireBpc;
+    volatile ULONG CommittedSourceFormat;
+    volatile LONG CommittedVrrActive, LastProgrammedVTotalMin, LastProgrammedVTotalMax;
+    ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
+    BC250_VRR_RANGE CommittedVrrRange;
+    BC250_TARGET_TIMING CommittedVrrTiming;
 } BC250_DEVICE;
+static ULONG ReadULongNoFence(const volatile ULONG* p) { return *p; }
+static void ConnectorQueueHdrMeta(BC250_DEVICE* d, BOOLEAN active, const BC250_HDR10_METADATA* meta)
+{ (void)d; (void)active; (void)meta; }
+static void ConnectorQueueVrrState(BC250_DEVICE* d, ULONG state, ULONG fixedHz)
+{ (void)d; (void)state; (void)fixedHz; }
+static NTSTATUS DcnUpdateVrrDrr(BC250_DEVICE* d, ULONG vMin, ULONG vMax)
+{ (void)d; (void)vMin; (void)vMax; return STATUS_SUCCESS; }
 /* Display modes (bc250kmd.h): the source size is the committed mode when one is set, else the inherited mode.
  * This fixture commits no mode, so the source size is always the inherited one. */
 static ULONG DisplaySourceWidth(const BC250_DEVICE *d){return d->Post.Width;}

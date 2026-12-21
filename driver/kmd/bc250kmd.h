@@ -1128,6 +1128,8 @@ BOOLEAN DcnPlaneShapeCurrent(_In_ const BC250_DEVICE* Device, _Out_ BC250_SCALER
 // DcnFlipSourceAddressShaped inside L.
 BOOLEAN DcnFlipIsAddressOnly(_In_ const BC250_DEVICE* Device, _In_opt_ const BC250_SCALER_PLAN* Shape,
                              ULONG Pitch, ULONG PlaneFormat);
+// DIRQL-safe OPTC DRR VTotalMin/Max update inside OTG_MASTER_UPDATE_LOCK for keep-surface MPO3 Duration changes.
+NTSTATUS DcnUpdateVrrDrr(_Inout_ BC250_DEVICE* Device, ULONG VTotalMin, ULONG VTotalMax);
 
 // dcn_cursor.c: the hardware pointer of pipe 0. Lock order: the connector's
 // transaction, then the cursor's shape mutex, then its spin lock.

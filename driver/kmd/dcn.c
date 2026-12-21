@@ -627,6 +627,37 @@ static NTSTATUS DcnFlipWriteSequence(_Inout_ BC250_DEVICE* Device, ULONGLONG Tar
     return status;
 }
 
+NTSTATUS DcnUpdateVrrDrr(_Inout_ BC250_DEVICE* Device, ULONG VTotalMin, ULONG VTotalMax)
+{
+    NTSTATUS status;
+    ULONG value = 0, waited = 0;
+    if (Device == NULL || Device->Mmio == NULL || !Device->DcnWriteEnabled ||
+        VTotalMin < 4u || VTotalMax < VTotalMin || VTotalMax > BC250_VRR_OPTC2_MAX_VTOTAL)
+        return STATUS_INVALID_PARAMETER;
+    status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 1, TRUE);
+    if (NT_SUCCESS(status)) {
+        for (;;) {
+            status = MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, &value);
+            if (!NT_SUCCESS(status) ||
+                (value & OTG0_OTG_MASTER_UPDATE_LOCK__UPDATE_LOCK_STATUS_MASK) != 0) break;
+            if (waited == 10) {
+                InterlockedIncrement(&Device->DcnLockTimeouts);
+                status = STATUS_IO_TIMEOUT;
+                break;
+            }
+            KeStallExecutionProcessor(1);
+            waited++;
+        }
+    }
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MAX, VTotalMax - 1u, TRUE);
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MIN, VTotalMin - 1u, TRUE);
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 0, TRUE);
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_TRIGA_MANUAL_TRIG, 1, TRUE);
+    if (!NT_SUCCESS(status))
+        (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 0, TRUE);
+    return status;
+}
+
 // BD-170: when an immediate flip has taken effect, and so when the surface it replaced may be used again.
 //
 // The contract. DXGK_FLIPCAPS.FlipImmediateMmIo is a flip that "takes effect immediately following a call to
@@ -2113,6 +2144,8 @@ BOOLEAN DcnFlipIsAddressOnly(_In_ const BC250_DEVICE* Device, _In_opt_ const BC2
              ? Device->RuntimePost.Pitch
              : (Device->DcnFirmwareKnown ? Device->DcnFirmwarePitch : Device->Post.Pitch));
     const ULONG currentFormat = Device->DcnPlaneFormats ? Device->DcnPlaneFormat : BC250_PLANE_FORMAT_ARGB8888;
+    // Never run an immediate tearing flip while also reprogramming OPTC DRR VTotal bounds.
+    if (Device->PendingVrrVTotalMin != 0u) return FALSE;
     return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && PlaneFormat == currentFormat)
                ? TRUE
                : FALSE;

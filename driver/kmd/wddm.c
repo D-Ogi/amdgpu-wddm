@@ -12956,7 +12956,9 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     ULONG edge, pitch, planeFormat;
     const BC250_PLANE_ENCODING* plane;
     ULONGLONG bytes = 0;
-    BOOLEAN changed, scanout = FALSE;
+    BOOLEAN changed, scanout = FALSE, vrrValid = FALSE, vrrChanged = FALSE;
+    ULONG vrrState = BC250_VRR_STATE_INACTIVE, vrrFixedHz = 0u;
+    uint32_t vrrMin = 0u, vrrMax = 0u;
     BC250_WDDM_OBJECT* scanoutObject = NULL;
     NTSTATUS status = STATUS_SUCCESS;
     // BD-223: the surface has the shape's source size. A full-size flip with no allocation keeps the properties of
@@ -13055,27 +13057,55 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     InterlockedIncrement(&wddm->FlipEdges[edge]);
     // The format is part of what the plane shows: the same address in another format is a change.
     // BD-223: so is the same address in another pipe shape.
+    // Wave D2c: a VRR Duration change that moves OTG_V_TOTAL_MIN/MAX is also a hardware change so
+    // same-address flips still program OPTC DRR and notify ConnectorWorker.
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
+        InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0 &&
+        Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
+                                         args->Duration, &vrrMin, &vrrMax,
+                                         (unsigned*)&vrrState, (unsigned*)&vrrFixedHz))
+    {
+        vrrValid = TRUE;
+        if ((LONG)vrrMin != InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) ||
+            (LONG)vrrMax != InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
+        {
+            vrrChanged = TRUE;
+            device->PendingVrrVTotalMin = vrrMin;
+            device->PendingVrrVTotalMax = vrrMax;
+        }
+    }
     changed = wddm->PrimaryNeedsRestore || wddm->PrimaryAddress.QuadPart != address || pitch != wddm->PrimaryPitch ||
               planeFormat != wddm->PrimaryPlaneFormat ||
-              InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 || !DcnPlaneShapeIs(device, shape);
+              InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 ||
+              !DcnPlaneShapeIs(device, shape) || vrrChanged;
 
     switch (edge)
     {
     case BC250_FLIP_EDGE_FAULTING:
         // F0: nothing is programmed. The OS keeps the previous primary referenced (facts M904) and recovers.
+        device->PendingVrrVTotalMin = 0u;
+        device->PendingVrrVTotalMax = 0u;
         flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
         return TRUE;
     case BC250_FLIP_EDGE_OVERLAP:
+        device->PendingVrrVTotalMin = 0u;
+        device->PendingVrrVTotalMax = 0u;
         WddmFlipFault(device, wddm, BC250_FLIP_FAULT_OVERLAP, WddmFlipNode(args));
         flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
         return TRUE;
     case BC250_FLIP_EDGE_REFUSED:
+        device->PendingVrrVTotalMin = 0u;
+        device->PendingVrrVTotalMax = 0u;
         if (exclusive && immediate) { InterlockedIncrement(&wddm->ExclusiveRefused); flip->Result = status; }
         else { if (exclusive) InterlockedIncrement(&wddm->ExclusiveFailed); flip->Result = status; }
         return TRUE;
     case BC250_FLIP_EDGE_DEPOSIT_VSYNC:
     case BC250_FLIP_EDGE_DEPOSIT_DRAINED:
     case BC250_FLIP_EDGE_DEPOSIT_UNPROVEN:
+        device->PendingVrrVTotalMin = 0u;
+        device->PendingVrrVTotalMax = 0u;
         // A safe bridge does not implement the requested flip. Do not promise
         // immediate or next-VSync presentation while a long writer owns the pipe.
         // Refusal preserves OS ownership and is ordinary contention, not E5.
@@ -13116,6 +13146,8 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     if (!device->VidPnFlipEnabled)
     {
         // The flip gate is closed (EnableVidPnFlip): publish only. The software timer reports Desired.
+        device->PendingVrrVTotalMin = 0u;
+        device->PendingVrrVTotalMax = 0u;
         WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
         wddm->PrimaryNeedsRestore = FALSE;
         wddm->DesiredOwed = immediate ? FALSE : TRUE;
@@ -13127,6 +13159,9 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     {
         // The address is published already. A next-VSync request waits for the report that carries it; an immediate
         // one is complete by the stricter vblank test (DcnFlipPending: the pending bit clear and EARLIEST_INUSE on it).
+        device->PendingVrrVTotalMin = 0u;
+        device->PendingVrrVTotalMax = 0u;
+        if (vrrValid) ConnectorQueueVrrState(device, vrrState, vrrFixedHz);
         wddm->DesiredOwed = immediate ? FALSE : TRUE;
         flip->Result = STATUS_SUCCESS;
     }
@@ -13151,25 +13186,6 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         DcnWitnessArm(device, immediate, &witnessArm);
 #endif
         {
-            BOOLEAN vrrQueue = FALSE;
-            ULONG vrrState = BC250_VRR_STATE_INACTIVE, vrrFixedHz = 0u;
-            uint32_t vrrMin = 0u, vrrMax = 0u;
-            device->PendingVrrVTotalMin = 0u;
-            device->PendingVrrVTotalMax = 0u;
-            if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
-                InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0 &&
-                Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
-                                                 args->Duration, &vrrMin, &vrrMax,
-                                                 (unsigned*)&vrrState, (unsigned*)&vrrFixedHz))
-            {
-                if ((LONG)vrrMin != InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) ||
-                    (LONG)vrrMax != InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
-                {
-                    device->PendingVrrVTotalMin = vrrMin;
-                    device->PendingVrrVTotalMax = vrrMax;
-                }
-                vrrQueue = TRUE;
-            }
             programStart = KeQueryPerformanceCounter(NULL).QuadPart;
             status = shape ? DcnFlipSourceAddressShaped(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
                                                         shape, &physical, &wrote)
@@ -13182,7 +13198,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
             }
             device->PendingVrrVTotalMin = 0u;
             device->PendingVrrVTotalMax = 0u;
-            if (NT_SUCCESS(status) && vrrQueue)
+            if (NT_SUCCESS(status) && vrrValid)
                 ConnectorQueueVrrState(device, vrrState, vrrFixedHz);
         }
         if (wrote && NT_SUCCESS(status) && immediate)
@@ -13387,15 +13403,18 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddress(_In_ const HANDLE hAdapter,
 #define BC250_WDDM_MPO3_LOG_CALLS 32
 
 typedef struct _BC250_WDDM_MPO3_KEEP {
+    BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
     BOOLEAN Plane;                      // FALSE: PlaneCount 0, no PresentId to report
     ULONGLONG PresentId;
+    UINT Duration;
     NTSTATUS Status;
 } BC250_WDDM_MPO3_KEEP;
 
 static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
 {
     BC250_WDDM_MPO3_KEEP* keep = (BC250_WDDM_MPO3_KEEP*)Context;
+    BC250_DEVICE* device = keep->Device;
     if (keep->Wddm->WriterActive) {
         InterlockedIncrement(&keep->Wddm->WriterBusy);
         keep->Status = STATUS_RETRY;
@@ -13403,6 +13422,30 @@ static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
     }
     if (keep->Plane) Bc250Mpo3Kept(&keep->Wddm->Mpo3, keep->PresentId);
     else Bc250Mpo3Enter(&keep->Wddm->Mpo3);
+    if (device != NULL && device->VidPnFlipEnabled &&
+        Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
+        InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0)
+    {
+        ULONG vrrState = BC250_VRR_STATE_INACTIVE, vrrFixedHz = 0u;
+        uint32_t vrrMin = 0u, vrrMax = 0u;
+        if (Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
+                                             keep->Duration, &vrrMin, &vrrMax,
+                                             (unsigned*)&vrrState, (unsigned*)&vrrFixedHz))
+        {
+            BOOLEAN ok = TRUE;
+            if ((LONG)vrrMin != InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) ||
+                (LONG)vrrMax != InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
+            {
+                if (NT_SUCCESS(DcnUpdateVrrDrr(device, vrrMin, vrrMax))) {
+                    InterlockedExchange(&device->LastProgrammedVTotalMin, (LONG)vrrMin);
+                    InterlockedExchange(&device->LastProgrammedVTotalMax, (LONG)vrrMax);
+                } else {
+                    ok = FALSE;
+                }
+            }
+            if (ok) ConnectorQueueVrrState(device, vrrState, vrrFixedHz);
+        }
+    }
     keep->Status = STATUS_SUCCESS;
     return TRUE;
 }
@@ -13410,14 +13453,17 @@ static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
 // A request with no new surface, inside L like every write of the tracker. Above DISPATCH_LEVEL the call is dxgmms2's
 // synchronized one (the ...MultiPlaneOverlayAtISR frame of the 0x139 stack, the same path as the high entry of the
 // flip, facts M904), so L is held and the routine runs directly; at or below it, inside one section.
-static NTSTATUS WddmMpo3Keep(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, BOOLEAN Plane, ULONGLONG PresentId)
+static NTSTATUS WddmMpo3Keep(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, BOOLEAN Plane, ULONGLONG PresentId,
+                             UINT Duration)
 {
     BC250_WDDM_MPO3_KEEP keep;
     NTSTATUS section;
 
+    keep.Device = Device;
     keep.Wddm = Wddm;
     keep.Plane = Plane;
     keep.PresentId = PresentId;
+    keep.Duration = Duration;
     keep.Status = STATUS_SUCCESS;
     if (KeGetCurrentIrql() > DISPATCH_LEVEL) {
         (void)WddmMpo3KeepLocked(&keep);
@@ -13961,7 +14007,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     if (plane == NULL) {
         // No plane 0 in the request: the plane keeps its surface, and there is no PresentId to report.
         InterlockedIncrement(&wddm->Mpo3Empty);
-        status = WddmMpo3Keep(device, wddm, FALSE, 0);
+        status = WddmMpo3Keep(device, wddm, FALSE, 0, pSet->Duration);
         if (NT_SUCCESS(status)) {
             for (i = 0; i < pSet->PlaneCount; i++) {
                 DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
@@ -13978,7 +14024,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         // shows, so the request is complete now; a next-VSync one is answered as converted to immediate
         // (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS), and the reports name its PresentId from now on.
         InterlockedIncrement(&wddm->Mpo3Kept);
-        status = WddmMpo3Keep(device, wddm, TRUE, plane->PresentId);
+        status = WddmMpo3Keep(device, wddm, TRUE, plane->PresentId, pSet->Duration);
         if (!NT_SUCCESS(status)) { InterlockedIncrement(&wddm->Mpo3Failed); return status; }
         if (!plane->InputFlags.FlipImmediate) { plane->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
         for (i = 0; i < pSet->PlaneCount; i++) {
@@ -14030,7 +14076,8 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     flip.ContextCount = plane->ContextCount < RTL_NUMBER_OF(flip.Context) ? plane->ContextCount : RTL_NUMBER_OF(flip.Context);
     for (i = 0; i < flip.ContextCount; i++)
         flip.Context[i] = plane->ppContextData[i] != NULL ? plane->ppContextData[i]->hContext : NULL;
-    // FlipImmediateNoTearing (2.6) asks for no tear, which only the next VSync gives here.
+    // FlipImmediateNoTearing (2.6+) asks for no tear: map to VSync-synchronized flip (which in VRR mode
+    // triggers OTG_TRIGA_MANUAL_TRIG inside DcnFlipWriteSequence to end an extended VBlank without tearing).
     flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate ? 1 : 0;
     flip.Flags.FlipOnNextVSync = plane->InputFlags.FlipImmediate ? 0 : 1;
     flip.Flags.SharedPrimaryTransition = plane->InputFlags.SharedPrimaryTransition ? 1 : 0;

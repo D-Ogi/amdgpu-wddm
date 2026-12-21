@@ -201,6 +201,7 @@ static unsigned hdr_meta_resets, vrr_state_resets, dp_info_writes, dp_info_stops
 static int dp_msa_ignore_last;
 static void ConnectorResetHdrMetaCache(BC250_DEVICE* d) { (void)d; ++hdr_meta_resets; }
 static void ConnectorResetVrrStateCache(BC250_DEVICE* d) { (void)d; ++vrr_state_resets; }
+static void ConnectorPrimeVrrStateCache(BC250_DEVICE* d, ULONG s, ULONG hz) { (void)d; (void)s; (void)hz; }
 static void KeAcquireSpinLock(unsigned* p,KIRQL* old)
 {
     CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock) && !spin_locks);
@@ -617,10 +618,10 @@ int Bc250HdmiStreamProgram(BC250_HDMI_LINK* h,const BC250_ATOM_CALLBACKS* io,uin
 { long s;h->Io=*io;h->Dirty=1;CHECK(khz && w<ht && height<vt && !tx_enabled && !crtc_enabled);s=step(io->Context,"hdmi-program");return s?1:0; }
 long Bc250OptcEnable(BC250_DISP_IO* io)
 { long s=io_step(io,"otg-on");CHECK(plane_blank && output_black && tx_enabled);if(!s)crtc_enabled=1;return s; }
-long Bc250OptcSetDrr(BC250_DISP_IO* io,unsigned long minVt,unsigned long maxVt,unsigned long cap)
-{ CHECK(io && minVt>=4ul && maxVt>=minVt && maxVt<=cap); ++optc_drr_sets; return 0; }
+long Bc250OptcSetDrr(BC250_DISP_IO* io,unsigned long minVt,unsigned long maxVt,unsigned long nomVt)
+{ CHECK(io && nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL && minVt>=nomVt && maxVt>=minVt && maxVt<=BC250_VRR_OPTC2_MAX_VTOTAL); ++optc_drr_sets; return 0; }
 long Bc250OptcDisableDrr(BC250_DISP_IO* io,unsigned long nomVt)
-{ CHECK(io && nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL); ++optc_drr_disables; return 0; }
+{ CHECK(io && (nomVt==0ul || (nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL))); ++optc_drr_disables; return 0; }
 static NTSTATUS DcnRuntimeSurface(BC250_DEVICE* d,BOOLEAN unblank)
 { long s=boundary_step(d->ConnectorLink,unblank?"surface":"suspend-surface",0);CHECK(primary_locks);if(unblank)CHECK(crtc_enabled && d->RuntimePostValid);
   CHECK(pipe_plans==pipe_programs);if(unblank)CHECK(pipe_programs);   /* BD-197: the plan before every surface write */
@@ -2488,15 +2489,15 @@ static void vrr_lifecycle(void)
     BC250_LINK_HANDOFF h;
 #endif
 
-    /* DP FreeSync + Adaptive-Sync SDP sink (48..60 Hz at 1080p60). */
+    /* DP FreeSync + Adaptive-Sync SDP sink (40..144 Hz sink driven at 1080p60: mode clamps max to 60 Hz). */
     reset(BC250_SINK_DP);
     snapshot.Sink.Info.Reason = BC250_EDID_OK;
     snapshot.Sink.ExtCaps.IgnoreMsaTiming = 1;
     snapshot.Sink.ExtCaps.AdaptiveSyncSdp = 1;
     snapshot.Sink.Info.HasFreeSync = 1;
     snapshot.Sink.Info.FreeSyncVersion = 2;
-    snapshot.Sink.Info.FreeSyncMinHz = 48ul;
-    snapshot.Sink.Info.FreeSyncMaxHz = 60ul;
+    snapshot.Sink.Info.FreeSyncMinHz = 40ul;
+    snapshot.Sink.Info.FreeSyncMaxHz = 144ul;
     CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
         D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE, &r) == STATUS_SUCCESS);
     balanced();
@@ -2507,10 +2508,12 @@ static void vrr_lifecycle(void)
 #else
     CHECK(device.CommittedVrrActive == 1 && optc_drr_sets == 1u && dp_msa_ignore_writes == 1u && dp_msa_ignore_last == 1);
     CHECK(device.CommittedVrrMinVTotal >= 1125 && device.CommittedVrrMaxVTotal > device.CommittedVrrMinVTotal);
-    CHECK(dp_info_writes >= 2u);
+    /* During INACTIVE, DP FreeSync SPD is sent (GSP2) while Adaptive-Sync SDP (GSP5) is stopped. */
+    CHECK(dp_info_writes >= 1u && dp_info_stops >= 1u);
     CHECK(ConnectorLinkUpdateVrrState(&device, 7u, BC250_VRR_STATE_ACTIVE_VARIABLE, 0u) == STATUS_SUCCESS);
+    CHECK(dp_info_writes >= 3u); /* SPD + Adaptive-Sync SDP both written when active */
     CHECK(ConnectorLinkUpdateVrrState(&device, 7u, BC250_VRR_STATE_ACTIVE_FIXED, 50u) == STATUS_SUCCESS);
-    /* Handoff must disarm VRR (DRR off, DPCD 0x0107 cleared, DP VRR packets stopped). */
+    /* Handoff must disarm VRR (DRR off, DPCD 0x0107 cleared, DP VRR packets stopped) under WddmPrimaryExclusiveBegin. */
     CHECK(ConnectorLinkHandoff(&device, &h) == STATUS_SUCCESS);
     balanced();
     CHECK(device.CommittedVrrActive == 0 && optc_drr_disables == 1u && dp_msa_ignore_last == 0);

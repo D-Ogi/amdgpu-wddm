@@ -84,7 +84,8 @@ static __inline int Bc250SinkSupportsVrr(const BC250_SINK* Sink,
             lo = Sink->Info.FreeSyncMinHz;
             hi = Sink->Info.FreeSyncMaxHz;
             proto = BC250_VRR_PROTO_DP;
-        } else if (Sink->Info.HasRange && Sink->Info.MinVHz > 0ul &&
+        } else if (Sink->Info.HasRange && Sink->Info.ContinuousFrequency && Sink->Info.RangeLimitsOnly &&
+                   Sink->Info.MinVHz > 0ul &&
                    Sink->Info.MaxVHz >= Sink->Info.MinVHz + BC250_VRR_MIN_RANGE_HZ) {
             lo = Sink->Info.MinVHz;
             hi = Sink->Info.MaxVHz;
@@ -171,8 +172,8 @@ static __inline int Bc250VrrComputeRange(const BC250_SINK* Sink,
 
     // Mirror Linux freesync.c calc_max_hardware_v_total FP2 margin: reserve VSyncOffset + 1 lines.
     hwCap = (uint64_t)MaxHwVTotal;
-    if ((uint64_t)Timing->VSyncOffset + 1ULL < hwCap)
-        hwCap -= ((uint64_t)Timing->VSyncOffset + 1ULL);
+    if ((uint64_t)Timing->VSyncOffset + 1ULL >= hwCap) return 0;
+    hwCap -= ((uint64_t)Timing->VSyncOffset + 1ULL);
     if (vTotal >= hwCap) return 0;
 
     // num = PixelClockHz * 1e6 = PixelClockKhz * 1e9 (max 1.08e15, fits easily in uint64_t).

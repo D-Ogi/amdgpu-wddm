@@ -131,6 +131,8 @@ void ConnectorResetHdrMetaCache(struct _BC250_DEVICE* Device);
 void ConnectorQueueVrrState(struct _BC250_DEVICE* Device, ULONG State, ULONG FixedHz);
 // Clear the VRR state deduplication cache on mode/link transitions (PASSIVE_LEVEL).
 void ConnectorResetVrrStateCache(struct _BC250_DEVICE* Device);
+// Prime the VRR state deduplication cache after Apply() writes initial VRR packets (PASSIVE_LEVEL).
+void ConnectorPrimeVrrStateCache(struct _BC250_DEVICE* Device, ULONG State, ULONG FixedHz);
 
 // Root hardware owner implements these. Prepare validates only, preserving an
 // inherited stream. Enable belongs to CommitVidPN after Windows selects timing.

@@ -485,6 +485,27 @@ static void TestExtendedCapabilities(void)
     FixChecksum(edid);
     CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
     CHECK(info.MinVHz == 45ul && info.MaxVHz == 105ul && info.MinHKhz == 30ul && info.MaxHKhz == 145ul);
+    CHECK(!info.ContinuousFrequency && !info.RangeLimitsOnly);
+
+    // Case C: EDID 1.4 ContinuousFrequency (byte 24 bit 0), RangeLimitsOnly (0xFD byte 10 == 0x01),
+    // and truncated 6-byte HF-SCDS with nonzero VRRmax[9:8] rejected for mode-bound VRR.
+    edid[19] = 4;
+    edid[24] |= 0x01u;
+    edid[90 + 10] = 0x01u;
+    FixChecksum(edid);
+    cta = edid + 128;
+    memset(cta, 0, 128);
+    cta[0] = 0x02; cta[1] = 0x03; cta[3] = 0x00;
+    pos = 4;
+    cta[pos++] = (3u << 5) | 9u; // OUI (3) + 6 bytes SCDS (truncated before VRRmax[7:0])
+    cta[pos++] = 0xD8u; cta[pos++] = 0x5Du; cta[pos++] = 0xC4u;
+    cta[pos++] = 1u; cta[pos++] = 120u; cta[pos++] = 0x80u; cta[pos++] = 0x60u;
+    cta[pos++] = 0u; cta[pos++] = 0x40u | 48u; // VRRmin=48, VRRmax[9:8]=1 (truncated)
+    cta[2] = (unsigned char)pos;
+    FixChecksum(cta);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.ContinuousFrequency == 1 && info.RangeLimitsOnly == 1);
+    CHECK(info.HasHfVsdb && info.HfVrrMinHz == 0ul && info.HfVrrMaxHz == 0ul && info.HfVrrModeBound == 0);
 }
 
 int main(void)

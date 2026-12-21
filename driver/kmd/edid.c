@@ -197,6 +197,7 @@ static void ParseDescriptor(BC250_EDID_INFO* Info, const unsigned char* d)
             else if (vOff == 3u) { Info->MinVHz += 255ul; Info->MaxVHz += 255ul; }
             if (hOff == 2u) Info->MaxHKhz += 255ul;
             else if (hOff == 3u) { Info->MinHKhz += 255ul; Info->MaxHKhz += 255ul; }
+            if (d[10] == 0x01u) Info->RangeLimitsOnly = 1;
         }
         Info->MaxPixelClockMhz = (unsigned long)d[9] * 10ul;
         break;
@@ -284,7 +285,7 @@ static void ParseHfScds(BC250_EDID_INFO* Info, const unsigned char* Scds, unsign
             Info->HfVrrMinHz = vmin;
             Info->HfVrrMaxHz = vmax;
             Info->HfVrrModeBound = 0;
-        } else if (vmin > 0ul && vmax == 0ul) {
+        } else if (vmin > 0ul && vmax == 0ul && (ScdsLen >= 7ul || (Scds[5] & 0xC0u) == 0u)) {
             Info->HfVrrMinHz = vmin;
             Info->HfVrrMaxHz = 0ul;
             Info->HfVrrModeBound = 1;
@@ -421,6 +422,7 @@ unsigned long Bc250EdidParse(const unsigned char* Bytes, unsigned long Length, B
     Info->Version = Bytes[18];
     Info->Revision = Bytes[19];
     if (Info->Version != 1) return Info->Reason = BC250_EDID_VERSION;
+    if (Info->Revision >= 4 && (Bytes[24] & 0x01u)) Info->ContinuousFrequency = 1;
     Info->Blocks = 1;
     Info->Reason = BC250_EDID_OK;
 

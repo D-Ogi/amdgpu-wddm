@@ -8,6 +8,7 @@
 #include "dcn_2_0_1_sh_mask.h"
 #include "plane_format.h"
 #include "dcn_caps.h"            /* BD-407: the display IP row that opens the plane formats of a start */
+#include "vrr_policy.h"          /* Wave D2c: BC250_VRR_OPTC2_MAX_VTOTAL */
 #include "dcn_translate.h"
 #include "dcn_scale.h"           /* BD-223: BC250_SCALER_PLAN */
 typedef unsigned long ULONG;

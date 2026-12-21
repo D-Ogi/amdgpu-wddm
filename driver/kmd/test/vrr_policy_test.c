@@ -41,15 +41,23 @@ static void TestSinkAdmission(void)
     // NULL / invalid EDID refused
     CHECK(!Bc250SinkSupportsVrr(0, &lo, &hi, &proto) && lo == 0 && hi == 0 && proto == BC250_VRR_PROTO_NONE);
 
-    // DP sink without IgnoreMsaTiming refused even with EDID range
+    // DP sink without IgnoreMsaTiming refused even with EDID 1.4 continuous range
     memset(&s, 0, sizeof(s));
     s.Kind = BC250_SINK_DP;
     s.Info.Reason = BC250_EDID_OK;
-    s.Info.HasRange = 1; s.Info.MinVHz = 48ul; s.Info.MaxVHz = 144ul;
+    s.Info.HasRange = 1; s.Info.ContinuousFrequency = 1; s.Info.RangeLimitsOnly = 1;
+    s.Info.MinVHz = 48ul; s.Info.MaxVHz = 144ul;
     CHECK(!Bc250SinkSupportsVrr(&s, &lo, &hi, &proto));
 
-    // DP sink with IgnoreMsaTiming + Range Limits -> admitted as DP
+    // DP sink with IgnoreMsaTiming + non-continuous or GTF/CVT Range Limits refused
     s.ExtCaps.IgnoreMsaTiming = 1;
+    s.Info.ContinuousFrequency = 0;
+    CHECK(!Bc250SinkSupportsVrr(&s, &lo, &hi, &proto));
+    s.Info.ContinuousFrequency = 1; s.Info.RangeLimitsOnly = 0;
+    CHECK(!Bc250SinkSupportsVrr(&s, &lo, &hi, &proto));
+
+    // DP sink with IgnoreMsaTiming + EDID 1.4 ContinuousFrequency + RangeLimitsOnly -> admitted as DP
+    s.Info.RangeLimitsOnly = 1;
     CHECK(Bc250SinkSupportsVrr(&s, &lo, &hi, &proto));
     CHECK(lo == 48ul && hi == 144ul && proto == BC250_VRR_PROTO_DP);
 
@@ -104,7 +112,8 @@ static void TestComputeRangeAndDuration(void)
     s.ExtCaps.IgnoreMsaTiming = 1;
     s.ExtCaps.AdaptiveSyncSdp = 1;
     s.Info.Reason = BC250_EDID_OK;
-    s.Info.HasRange = 1; s.Info.MinVHz = 48ul; s.Info.MaxVHz = 144ul;
+    s.Info.HasRange = 1; s.Info.ContinuousFrequency = 1; s.Info.RangeLimitsOnly = 1;
+    s.Info.MinVHz = 48ul; s.Info.MaxVHz = 144ul;
 
     // 1080p144 on 48..144 Hz DP sink: VTotalNominal=1111, VTotalMax = floor(332800e9 / (2080 * 48e6)) = 3333
     CHECK(Bc250VrrComputeRange(&s, &t144, BC250_VRR_OPTC2_MAX_VTOTAL, &r));
@@ -144,7 +153,8 @@ static void TestComputeRangeAndDuration(void)
     s.Info.MinVHz = 52ul;
     CHECK(!Bc250VrrComputeRange(&s, &t60, BC250_VRR_OPTC2_MAX_VTOTAL, &r));
 
-    // Hardware VTotal ceiling clamping (tiny MaxHwVTotal forces minHwUhz up)
+    // Hardware VTotal ceiling clamping (tiny MaxHwVTotal forces minHwUhz up; sub-FP2 cap refused cleanly)
+    CHECK(!Bc250VrrComputeRange(&s, &t60, 4u, &r));
     s.Info.MinVHz = 20ul;
     CHECK(Bc250VrrComputeRange(&s, &t60, 1500u, &r));
     CHECK(r.VTotalMax <= 1500u - (t60.VSyncOffset + 1u));

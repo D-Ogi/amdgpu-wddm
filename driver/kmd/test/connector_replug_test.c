@@ -43,7 +43,7 @@ typedef union {
 typedef char REPLUG_SIZE_CHECK[(sizeof(BC250_ESCAPE_CONNECTOR_REPLUG_DATA)==64 && sizeof(BC250_ESCAPE)==64)?1:-1];
 typedef struct {
     int Lock, Idle;
-    volatile LONG Running, Enabled, Generation, Pending, RxPending, Suspended;
+    volatile LONG Running, Enabled, Generation, Pending, RxPending, HdrMetaPending, VrrStatePending, Suspended;
     LONG Queued;
     void* WorkItem;
     ULONG DisableGeneration, DisableRearms;   /* BD-195: ConnectorDisableNext */

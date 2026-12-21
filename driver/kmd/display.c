@@ -1687,8 +1687,11 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
         {
             const BOOLEAN active = (PathFlags & BC250_PATH_ACTIVE) != 0;
             ULONG linkFlags = PathFlags;
+            BC250_VRR_RANGE vrrRange;
             if (source.Format.Graphics.PixelFormat != D3DDDIFMT_A8R8G8B8 ||
-                (PathFlags & (BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10)) != 0)
+                (PathFlags & (BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10)) != 0 ||
+                (active && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId)) &&
+                 Bc250VrrComputeRange(&snapshot->Sink, timing, BC250_VRR_OPTC2_MAX_VTOTAL, &vrrRange)))
                 linkFlags &= ~BC250_PATH_PRESERVE_INHERITED;
             status = ConnectorLinkCommitResult(Device, snapshot, active ? timing : NULL,
                 active ? source.Format.Graphics.PrimSurfSize.cx : 0u,

@@ -415,6 +415,28 @@ void ConnectorResetVrrStateCache(BC250_DEVICE* Device)
     KeLowerIrql(oldIrql);
 }
 
+void ConnectorPrimeVrrStateCache(BC250_DEVICE* Device, ULONG State, ULONG FixedHz)
+{
+    BC250_CONNECTOR* c;
+    LONG seq;
+    KIRQL oldIrql;
+    if (!Device) return;
+    c = &Device->Connector;
+    KeRaiseIrql(DISPATCH_LEVEL, &oldIrql);
+    for (;;) {
+        seq = InterlockedCompareExchange(&c->VrrStateSeq, 0, 0);
+        if ((seq & 1) != 0) continue;
+        if (InterlockedCompareExchange(&c->VrrStateSeq, (LONG)((ULONG)seq + 1u), seq) == seq) break;
+    }
+    c->VrrStatePrimed = TRUE;
+    c->VrrStateQueued = State;
+    c->VrrFixedHzQueued = FixedHz;
+    InterlockedExchange(&c->VrrStatePending, 0);
+    KeMemoryBarrier();
+    InterlockedExchange(&c->VrrStateSeq, (LONG)((ULONG)seq + 2u));
+    KeLowerIrql(oldIrql);
+}
+
 void ConnectorQueueVrrState(BC250_DEVICE* Device, ULONG State, ULONG FixedHz)
 {
     BC250_CONNECTOR* c = &Device->Connector;
@@ -779,7 +801,8 @@ done:
     // ensuring no worker touches the embedded state after its final release.
     KeAcquireSpinLock(&c->Lock, &irql);
     c->Queued = 0;
-    if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) || ReadAtomic(&c->HdrMetaPending))) {
+    if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) ||
+                       ReadAtomic(&c->HdrMetaPending) || ReadAtomic(&c->VrrStatePending))) {
         delay.QuadPart = CONNECTOR_DEBOUNCE_100NS;
         KeSetTimer(&c->Debounce, delay, &c->DebounceDpc);
         InterlockedIncrement(&c->Rearms);
