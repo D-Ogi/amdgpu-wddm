@@ -1,4 +1,4 @@
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\m9\vram-geometry",[string]$Source='', [ValidateSet('none','noop','frozen')][string]$CapsMutation='none',[ValidateSet('none','framebuffer-length')][string]$RangeMutation='none',[ValidateSet('none','huge-no-round','huge-both-levels')][string]$LayoutMutation='none')
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\m9\vram-geometry",[string]$Source='', [ValidateSet('none','noop','frozen')][string]$CapsMutation='none',[ValidateSet('none','framebuffer-length')][string]$RangeMutation='none',[ValidateSet('none','huge-no-round','huge-both-levels','gap-table-overlap')][string]$LayoutMutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 if(-not $Source){$Source="$repo\driver\kmd"}

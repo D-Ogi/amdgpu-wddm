@@ -9,10 +9,11 @@ parser.add_argument('--caps-mutation', choices=['none', 'noop', 'frozen'], defau
 # BD-341 negative control: the top-of-VRAM check as it was before, with FramebufferLength in place of the range of
 # VramFramebufferExtent. FramebufferLength is 0 on a start without a firmware display, so the cold cases must fail.
 parser.add_argument('--range-mutation', choices=['none', 'framebuffer-length'], default='none')
-# Negative controls of the 2 MiB layout (LargePagesSmallCarveout). huge-no-round: the base of that layout is rounded
-# to 64 KiB only, so it is not a 2 MiB address. huge-both-levels: the translation context of that layout keeps
-# level 2. Both must fail the test. A mutation whose source text is gone is an error, not a pass.
-parser.add_argument('--layout-mutation', choices=['none', 'huge-no-round', 'huge-both-levels'], default='none')
+# Negative controls of the large-page layouts. huge-no-round: the base of the 2 MiB layout is rounded to 64 KiB
+# only, so it is not a 2 MiB address. huge-both-levels: the translation context of that layout keeps level 2.
+# gap-table-overlap: gap-placed GIANT tables start at offset 0 and overlap the framebuffer/display reservation.
+# Every mutation must fail the test. A mutation whose source text is gone is an error, not a pass.
+parser.add_argument('--layout-mutation', choices=['none', 'huge-no-round', 'huge-both-levels', 'gap-table-overlap'], default='none')
 args = parser.parse_args()
 parts = []
 functions = [
@@ -62,6 +63,11 @@ for filename, name in functions:
         if body.count(original) != 1:
             raise SystemExit('layout mutation huge-no-round: the source line is not there exactly once')
         body = body.replace(original, 'align=65536ull;')
+    if name == 'static BOOLEAN WddmMemoryLayout(' and args.layout_mutation == 'gap-table-overlap':
+        original = 'const ULONGLONG gapStart=(rawEnd+65535ull)&~65535ull;'
+        if body.count(original) != 1:
+            raise SystemExit('layout mutation gap-table-overlap: the source line is not there exactly once')
+        body = body.replace(original, 'const ULONGLONG gapStart=0ull;')
     if name == 'static NTSTATUS VidMmLargePageContext(' and args.layout_mutation == 'huge-both-levels':
         original = '(Device->LargePageLayout == BC250_LARGE_PAGE_LAYOUT_HUGE) ? 1u : 0u'
         if body.count(original) != 1:

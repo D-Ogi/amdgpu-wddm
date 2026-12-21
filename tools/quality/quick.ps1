@@ -940,6 +940,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # translation context that keeps level 2 on that base, must each fail it.
   @{n='vram-geometry-huge-no-round';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace,'-LayoutMutation','huge-no-round');Fails=$true}
   @{n='vram-geometry-huge-both-levels';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace,'-LayoutMutation','huge-both-levels');Fails=$true}
+  @{n='vram-geometry-gap-table-overlap';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace,'-LayoutMutation','gap-table-overlap');Fails=$true}
   # 64 KiB page tables of vidmm.c: 32 entries of 16 slots. The control is the encoder with one slot for each entry.
   @{n='vidmm-64k';s='driver\kmd\test\run_vidmm_64k.ps1';a=@('-Root',$Workspace)}
   @{n='vidmm-64k-one-slot';s='driver\kmd\test\run_vidmm_64k.ps1';a=@('-Root',$Workspace,'-Mutation','one-slot');Fails=$true}
