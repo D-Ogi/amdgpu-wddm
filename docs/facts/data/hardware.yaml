@@ -707,6 +707,11 @@ facts:
       - {"type": "uses", "to": "M776"}
       - {"type": "uses", "to": "M805"}
       - {"type": "supports", "to": "M789"}
+    measurements:
+      - {"subject": "BC-250 GDDR6 (Linux RADV write peak)", "metric": "bandwidth", "value": "449.9", "unit": "GB/s", "conditions": {"clock_mhz": 1500, "os": "Linux"}, "baseline": {"subject": "BC-250 GDDR6 nominal peak", "value": "448"}}
+      - {"subject": "BC-250 GDDR6 (Linux RADV write median max)", "metric": "bandwidth", "value": "445.6", "unit": "GB/s", "conditions": {"clock_mhz": 1500, "os": "Linux"}, "baseline": {"subject": "BC-250 GDDR6 (Windows E48 write max)", "value": "375.1"}}
+      - {"subject": "BC-250 GDDR6 (Linux RADV copy median max)", "metric": "bandwidth", "value": "397.4", "unit": "GB/s", "conditions": {"clock_mhz": 1500, "os": "Linux"}, "baseline": {"subject": "BC-250 GDDR6 (Windows E48 copy max)", "value": "388.8"}}
+      - {"subject": "BC-250 GDDR6 (Linux RADV read median max)", "metric": "bandwidth", "value": "395.7", "unit": "GB/s", "conditions": {"clock_mhz": 1500, "os": "Linux"}, "baseline": {"subject": "BC-250 GDDR6 (Windows E48 read max)", "value": "385.5"}}
   - id: M812
     status: MEASURED
     date: "2026-10-06"
@@ -857,6 +862,12 @@ facts:
     evidence: "[BC-250 CPU throughput](../evidence/windows/2026-10-21-bc250-cpu-vector-throughput/README.md), [review and follow-up run](../evidence/windows/2026-10-21-bc250-cpu-vector-throughput-review/README.md), [BD-197 block E](../evidence/windows/2026-10-21-bd197-vk-dxgi-default/README.md), [E43](../evidence/windows/2026-09-27-E43-witcher3-dx12-present-log/RESULT.md)"
     edges:
       - {"type": "uses", "to": "M906"}
+    measurements:
+      - {"subject": "BC-250 CPU 1T memcpy (1920x1200 RGBA8)", "metric": "bandwidth", "value": "8.7", "unit": "GB/s", "conditions": {"frame_mb": "9.2", "threads": 1}, "baseline": {"subject": "Intel Core i7-13700KF 1T memcpy", "value": "30"}}
+      - {"subject": "BC-250 CPU 1T non-temporal copy", "metric": "bandwidth", "value": "14.9", "unit": "GB/s", "conditions": {"frame_mb": "9.2", "threads": 1}}
+      - {"subject": "BC-250 CPU 1T read-only", "metric": "bandwidth", "value": "17.0", "unit": "GB/s", "conditions": {"frame_mb": "9.2", "threads": 1}}
+      - {"subject": "BC-250 CPU 1T SSSE3 pshufb copy", "metric": "frame_copy_time", "value": "0.819", "unit": "ms", "conditions": {"resolution": "1920x1200", "threads": 1}, "baseline": {"subject": "BC-250 CPU 1T MSVC scalar RGBA->BGRA", "value": "2.750"}}
+      - {"subject": "vkpresent SSSE3 GDI copy (Mesa 9c3b6660)", "metric": "present_copy_time", "value": "828", "unit": "us", "conditions": {"resolution": "1920x1200"}, "baseline": {"subject": "vkpresent pre-fix median GDI copy", "value": "2898"}}
   - id: M910
     status: MEASURED
     date: "2026-10-21"

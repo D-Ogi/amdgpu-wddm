@@ -623,6 +623,9 @@ facts:
     status_text: "MEASURED (unit A, one timedemo run for each ICD and API, two photo runs for each ICD)"
     detail: "One boot, Windows 22631, 40 CU, kernel driver `CDE214D4`. Each timedemo run started at a Tctl of 55.2 C or less and took 631 frames in a window, with no dynamic resolution, no FSR and no VSync. The clock samples come every 10 s and do not show the clock during the 7 s timedemo. 12 s after the start, the pipeline run of the `055dbb9f` ICD was at 1000 MHz and the pipeline run of the installed ICD was at 2000 MHz. The photo accumulation was not complete at the screenshot, so path tracing noise stays in each image. Inside the box (0,0)-(520,700) the PSNR is 36.36 to 38.13 dB between the ICDs and 36.68 and 38.19 dB inside each ICD, and the mean luma is 47.03 to 47.29 in all four screenshots"
     evidence: "[System ICD with IB2 calls](../evidence/windows/2026-10-22-bd207-ib2-system-icd/README.md)"
+    measurements:
+      - {"subject": "Quake II RTX (IB2 system ICD 055dbb9f)", "metric": "fps", "value": "90.03", "unit": "FPS", "conditions": {"api": "VK_KHR_ray_tracing_pipeline", "cu": 40, "resolution": "1280x720"}, "baseline": {"subject": "Quake II RTX (installed ICD ec70ed15)", "value": "91.38"}}
+      - {"subject": "Quake II RTX (IB2 system ICD 055dbb9f)", "metric": "fps", "value": "96.16", "unit": "FPS", "conditions": {"api": "VK_KHR_ray_query", "cu": 40, "resolution": "1280x720"}, "baseline": {"subject": "Quake II RTX (installed ICD ec70ed15)", "value": "96.06"}}
   - id: M928
     status: MEASURED
     date: "2026-10-29"
@@ -650,6 +653,11 @@ facts:
     evidence: "[The spin of a HIP wait](../evidence/windows/2026-10-31-hip-wait-spin/README.md)"
     edges:
       - {"type": "uses", "to": "M873"}
+    measurements:
+      - {"subject": "qwen2.5-1.5B Q4_K_M (HIP spin 20000us)", "metric": "tg64", "value": "198.49", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 8, "clock_mhz": 1500, "cu": 40}, "baseline": {"subject": "qwen2.5-1.5B Q4_K_M (HIP no spin)", "value": "188.87"}}
+      - {"subject": "Qwen3-8B Q8_0 (HIP spin 20000us)", "metric": "tg64", "value": "39.63", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 8, "clock_mhz": 1500, "cu": 40}, "baseline": {"subject": "Qwen3-8B Q8_0 (HIP no spin)", "value": "39.18"}}
+      - {"subject": "qwen2.5-1.5B Q4_K_M (HIP release default)", "metric": "tg64", "value": "198.31", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 8, "clock_mhz": 1500, "cu": 40}}
+      - {"subject": "Qwen3-8B Q8_0 (HIP release default)", "metric": "tg64", "value": "39.64", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 8, "clock_mhz": 1500, "cu": 40}}
   - id: M932
     status: MEASURED
     date: "2026-10-31"
@@ -669,3 +677,18 @@ facts:
     edges:
       - {"type": "uses", "to": "M931"}
       - {"type": "uses", "to": "M934"}
+    measurements:
+      - {"subject": "qwen2.5-1.5B Q4_K_M", "metric": "pp512", "value": "2157.75", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 1}, "baseline": {"subject": "bc250-rocm Linux", "value": "1798.6"}}
+      - {"subject": "qwen2.5-1.5B Q4_K_M", "metric": "pp512", "value": "2159.37", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 2}, "baseline": {"subject": "bc250-rocm Linux", "value": "1798.6"}}
+      - {"subject": "qwen2.5-1.5B Q4_K_M", "metric": "tg64", "value": "197.92", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 1}, "baseline": {"subject": "bc250-rocm Linux", "value": "196.7"}}
+      - {"subject": "qwen2.5-1.5B Q4_K_M", "metric": "tg64", "value": "197.02", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 2}, "baseline": {"subject": "bc250-rocm Linux", "value": "196.7"}}
+      - {"subject": "Qwen3-8B Q8_0", "metric": "pp512", "value": "578.09", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 1}, "baseline": {"subject": "bc250-rocm Linux", "value": "409.4"}}
+      - {"subject": "Qwen3-8B Q8_0", "metric": "pp512", "value": "577.88", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 2}, "baseline": {"subject": "bc250-rocm Linux", "value": "409.4"}}
+      - {"subject": "Qwen3-8B Q8_0", "metric": "tg64", "value": "39.97", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 1}, "baseline": {"subject": "bc250-rocm Linux", "value": "38.5"}}
+      - {"subject": "Qwen3-8B Q8_0", "metric": "tg64", "value": "39.78", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 2}, "baseline": {"subject": "bc250-rocm Linux", "value": "38.5"}}
+      - {"subject": "Qwen3.6-35B-A3B UD-IQ2_M", "metric": "pp512", "value": "662.50", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 1}, "baseline": {"subject": "bc250-rocm Linux", "value": "588.8"}}
+      - {"subject": "Qwen3.6-35B-A3B UD-IQ2_M", "metric": "pp512", "value": "662.84", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 2}, "baseline": {"subject": "bc250-rocm Linux", "value": "588.8"}}
+      - {"subject": "Qwen3.6-35B-A3B UD-IQ2_M", "metric": "tg64", "value": "74.52", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 1}, "baseline": {"subject": "bc250-rocm Linux", "value": "71.2"}}
+      - {"subject": "Qwen3.6-35B-A3B UD-IQ2_M", "metric": "tg64", "value": "74.48", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40, "large_pages": 1, "run": 2}, "baseline": {"subject": "bc250-rocm Linux", "value": "71.2"}}
+      - {"subject": "llama.cpp HIP test-backend-ops", "metric": "tests_passed", "value": 4894, "unit": "tests", "conditions": {"backend": "HIP"}, "baseline": {"subject": "total_tests", "value": 4894}}
+      - {"subject": "Qwen3-8B Q8_0 (tester.35)", "metric": "perplexity_wikitext2", "value": "11.4426", "unit": "ppl", "conditions": {"backend": "HIP", "chunks": 16, "ctx": 512}, "uncertainty": "0.56", "baseline": {"subject": "Qwen3-8B Q8_0 (base build)", "value": "11.4414"}}

@@ -26,6 +26,7 @@ data file is not in the canonical form this script would write.
 
 import argparse
 import difflib
+from fractions import Fraction
 import glob
 import json
 import re
@@ -38,9 +39,15 @@ STATUSES = ('HYPOTHESIS', 'MEASURED', 'CONFIRMED', 'REFUTED')
 EDGE_TYPES = ('uses', 'supports', 'refutes', 'supersedes')
 # Text fields of a fact, in file order. claim is required, the rest optional.
 TEXT_FIELDS = ('claim', 'status_text', 'detail', 'evidence', 'source', 'why')
-FACT_KEYS = ('id', 'status', 'date', 'date_from') + TEXT_FIELDS + ('edges',)
+FACT_KEYS = ('id', 'status', 'date', 'date_from') + TEXT_FIELDS + ('edges', 'measurements')
 DATE_FROM = ('evidence-path', 'text', 'git')
 EDGE_KEYS = ('type', 'to', 'scope', 'auto', 'cue_in', 'cue')
+MEASUREMENT_KEYS = ('id', 'subject', 'metric', 'value', 'unit', 'relation', 'conditions', 'uncertainty', 'baseline')
+MEASUREMENT_RELATIONS = ('eq', 'ge', 'le', 'gt', 'lt', 'approx')
+DEC_RATIONAL_RE = re.compile(r'^([+-]?)(\d+)(?:\.(\d+))?\Z')
+FRAC_RATIONAL_RE = re.compile(r'^([+-]?\d+)/([1-9]\d*)\Z')
+COND_KEY_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_.:-]{0,63}\Z')
+MAX_RATIONAL_BITS = 4096
 ID_RE = re.compile(r'^([MSR])([1-9]\d*)$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 KIND_ORDER = {'M': 0, 'S': 1, 'R': 2}
@@ -80,11 +87,69 @@ def _scalar(text, where):
     raise DataError(f'{where}: value must be a bare word, an integer or a "quoted string": {text[:40]}')
 
 
+def _strict_json_object(text, where, kind_label):
+    def _no_const(c):
+        raise DataError(f'{where}: {kind_label} forbids non-standard JSON constant {c!r}')
+
+    def _no_dups(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise DataError(f'{where}: {kind_label} has duplicate JSON key {k!r}')
+            obj[k] = v
+        return obj
+
+    try:
+        val = json.loads(text, parse_constant=_no_const, object_pairs_hook=_no_dups)
+    except json.JSONDecodeError as e:
+        raise DataError(f'{where}: {kind_label} is not a JSON object ({e})')
+    if not isinstance(val, dict):
+        raise DataError(f'{where}: {kind_label} is not a JSON object')
+    return val
+
+
+def parse_exact_rational(raw, field_name):
+    """Parse an exact rational without IEEE-754 floats or booleans."""
+    if isinstance(raw, bool) or isinstance(raw, float):
+        raise DataError(f'{field_name} forbids float or bool (use int, exact decimal/fraction string, or {{num, den}})')
+    if isinstance(raw, int):
+        f = Fraction(raw, 1)
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s or len(s) > 128:
+            raise DataError(f'{field_name} string is empty or too long')
+        mf = FRAC_RATIONAL_RE.match(s)
+        if mf:
+            f = Fraction(int(mf.group(1)), int(mf.group(2)))
+        else:
+            md = DEC_RATIONAL_RE.match(s)
+            if not md:
+                raise DataError(f'{field_name} is not a valid exact decimal or fraction string: {s!r}')
+            sign = -1 if md.group(1) == '-' else 1
+            whole = md.group(2)
+            frac = md.group(3) or ''
+            f = Fraction(sign * int(whole + frac), 10 ** len(frac))
+    elif isinstance(raw, dict):
+        if set(raw.keys()) != {'num', 'den'}:
+            raise DataError(f'{field_name} object must have exact keys num and den')
+        num, den = raw['num'], raw['den']
+        if isinstance(num, bool) or not isinstance(num, int):
+            raise DataError(f'{field_name}.num must be an integer')
+        if isinstance(den, bool) or not isinstance(den, int) or den <= 0:
+            raise DataError(f'{field_name}.den must be a positive integer')
+        f = Fraction(num, den)
+    else:
+        raise DataError(f'{field_name} unsupported rational type: {type(raw).__name__}')
+    if f.numerator.bit_length() > MAX_RATIONAL_BITS or f.denominator.bit_length() > MAX_RATIONAL_BITS:
+        raise DataError(f'{field_name} exceeds {MAX_RATIONAL_BITS}-bit rational bound')
+    return f
+
+
 def parse_area_file(path):
     """Read one data file. Raises DataError on anything outside the subset."""
     area = {'facts': []}
     fact = None
-    in_edges = False
+    in_list = None
     for n, line in enumerate(Path(path).read_text(encoding='utf-8').split('\n'), 1):
         where = f'{path}:{n}'
         if not line.strip() or line.startswith('#'):
@@ -92,32 +157,27 @@ def parse_area_file(path):
         if line.startswith('  - id: '):
             fact = {'id': _scalar(line[8:], where)}
             area['facts'].append(fact)
-            in_edges = False
+            in_list = None
             continue
         if line.startswith('      - '):
-            if fact is None or not in_edges:
-                raise DataError(f'{where}: edge outside an edges list')
-            try:
-                edge = json.loads(line[8:])
-            except json.JSONDecodeError as e:
-                raise DataError(f'{where}: edge is not a JSON object ({e})')
-            if not isinstance(edge, dict):
-                raise DataError(f'{where}: edge is not a JSON object')
-            fact['edges'].append(edge)
+            if fact is None or in_list not in ('edges', 'measurements'):
+                raise DataError(f'{where}: list item outside an edges or measurements list')
+            obj = _strict_json_object(line[8:], where, in_list[:-1])
+            fact[in_list].append(obj)
             continue
         m = re.match(r'^    ([a-z_]+):(.*)$', line)
         if m and fact is not None:
             key, rest = m.group(1), m.group(2)
             if key in fact:
                 raise DataError(f'{where}: duplicate key {key}')
-            if key == 'edges':
+            if key in ('edges', 'measurements'):
                 if rest.strip() not in ('', '[]'):
-                    raise DataError(f'{where}: edges takes a list on the following lines')
-                fact['edges'] = []
-                in_edges = True
+                    raise DataError(f'{where}: {key} takes a list on the following lines')
+                fact[key] = []
+                in_list = key if rest.strip() == '' else None
             else:
                 fact[key] = _scalar(rest, where)
-                in_edges = False
+                in_list = None
             continue
         m = re.match(r'^([a-z_]+):(.*)$', line)
         if m and fact is None:
@@ -164,6 +224,21 @@ def dump_area(area):
             for e in sorted(f['edges'], key=edge_order):
                 ordered = {k: e[k] for k in EDGE_KEYS if k in e}
                 ordered.update({k: v for k, v in e.items() if k not in ordered})
+                out.append('      - ' + json.dumps(ordered, ensure_ascii=False))
+        if f.get('measurements'):
+            out.append('    measurements:')
+            for m in f['measurements']:
+                ordered = {}
+                for k in MEASUREMENT_KEYS:
+                    if k not in m:
+                        continue
+                    v = m[k]
+                    if k == 'conditions' and isinstance(v, dict):
+                        v = {ck: v[ck] for ck in sorted(v)}
+                    elif k == 'baseline' and isinstance(v, dict):
+                        v = {bk: v[bk] for bk in ('subject', 'value') if bk in v}
+                    ordered[k] = v
+                ordered.update({k: v for k, v in m.items() if k not in ordered})
                 out.append('      - ' + json.dumps(ordered, ensure_ascii=False))
     return '\n'.join(out) + '\n'
 
@@ -223,6 +298,7 @@ def path_exists(root, rel):
 def validate(root, areas):
     errors = []
     seen = {}
+    seen_mid = {}
     keys = set()
     for a in areas:
         p = a['_path']
@@ -264,6 +340,65 @@ def validate(root, areas):
             for rel, raw in cited_paths(f):
                 if not path_exists(root, rel):
                     errors.append(f'{where}: cited path does not exist: {raw}')
+            for idx, meas in enumerate(f.get('measurements', [])):
+                mwhere = f'{where} measurement[{idx}]'
+                if not isinstance(meas, dict):
+                    errors.append(f'{mwhere}: must be a JSON object')
+                    continue
+                for mk in meas:
+                    if mk not in MEASUREMENT_KEYS:
+                        errors.append(f'{mwhere}: unknown measurement key {mk}')
+                if 'id' in meas:
+                    mid = meas['id']
+                    if not isinstance(mid, str) or not mid.strip() or '\n' in mid:
+                        errors.append(f'{mwhere}: id must be a non-empty one-line string')
+                    elif mid in seen_mid:
+                        errors.append(f'{mwhere}: duplicate measurement id {mid!r} (also in {seen_mid[mid]})')
+                    else:
+                        seen_mid[mid] = f'{p.name}:{fid}'
+                for req_str in ('subject', 'metric', 'unit'):
+                    sv = meas.get(req_str)
+                    if not isinstance(sv, str) or not sv.strip() or '\n' in sv:
+                        errors.append(f'{mwhere}: {req_str} must be a non-empty one-line string')
+                if 'value' not in meas:
+                    errors.append(f'{mwhere}: missing value')
+                else:
+                    try:
+                        parse_exact_rational(meas['value'], 'value')
+                    except DataError as exc:
+                        errors.append(f'{mwhere}: {exc}')
+                if 'relation' in meas and meas['relation'] not in MEASUREMENT_RELATIONS:
+                    errors.append(f'{mwhere}: relation must be one of {", ".join(MEASUREMENT_RELATIONS)}')
+                if 'uncertainty' in meas:
+                    try:
+                        unc = parse_exact_rational(meas['uncertainty'], 'uncertainty')
+                        if unc < 0:
+                            errors.append(f'{mwhere}: uncertainty must be non-negative')
+                    except DataError as exc:
+                        errors.append(f'{mwhere}: {exc}')
+                if 'conditions' in meas:
+                    conds = meas['conditions']
+                    if not isinstance(conds, dict) or len(conds) > 32:
+                        errors.append(f'{mwhere}: conditions must be an object with at most 32 keys')
+                    else:
+                        for ck, cv in conds.items():
+                            if not isinstance(ck, str) or not COND_KEY_RE.match(ck):
+                                errors.append(f'{mwhere}: invalid condition key {ck!r}')
+                            elif isinstance(cv, float) or not isinstance(cv, (str, int, bool)):
+                                errors.append(f'{mwhere}: condition {ck!r} must be str, int, or bool (no float)')
+                            elif isinstance(cv, str) and (not cv.strip() or '\n' in cv):
+                                errors.append(f'{mwhere}: condition {ck!r} string must be non-empty and one-line')
+                if 'baseline' in meas:
+                    base = meas['baseline']
+                    if not isinstance(base, dict) or set(base.keys()) != {'subject', 'value'}:
+                        errors.append(f'{mwhere}: baseline must have exact keys subject and value')
+                    else:
+                        if not isinstance(base['subject'], str) or not base['subject'].strip() or '\n' in base['subject']:
+                            errors.append(f'{mwhere}: baseline.subject must be a non-empty one-line string')
+                        try:
+                            parse_exact_rational(base['value'], 'baseline.value')
+                        except DataError as exc:
+                            errors.append(f'{mwhere}: {exc}')
     for a in areas:
         for f in a['facts']:
             for e in f.get('edges', []):

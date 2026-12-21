@@ -157,6 +157,13 @@ facts:
     claim: "GPU memory bandwidth on unit A through Vulkan compute (`tools/win/vkmembw`, 256 MiB buffers, GPU timestamps, copy and read checked against CPU oracles; kernel driver 0.7.193.1, registered Vulkan ICD): copy 386-389 GB/s, read 373-386 GB/s, write 370-375 GB/s (GB = 10^9 bytes, copy counted as read plus write), the same with the shader clock at 1000 MHz (no warmup, 60 governor samples at 1000) and at 2000 MHz (after a 2 s copy warmup), and the same from the DEVICE_LOCAL type and the HOST_VISIBLE + HOST_COHERENT type of heap 0; a negative control one element short fails both checks; the same binary reads about 900 GB/s on an RTX 4090 (1008 nominal). DRAM is not in a low state under this driver, and its bandwidth does not follow the shader clock"
     status_text: "MEASURED (unit A)"
     evidence: "[E48](../evidence/windows/2026-10-01-E48-gpu-memory-bandwidth/README.md)"
+    measurements:
+      - {"subject": "BC-250 GDDR6 (Windows Vulkan copy)", "metric": "bandwidth_min", "value": "386", "unit": "GB/s", "conditions": {"buffer_mib": 256, "os": "Windows"}}
+      - {"subject": "BC-250 GDDR6 (Windows Vulkan copy)", "metric": "bandwidth_max", "value": "389", "unit": "GB/s", "conditions": {"buffer_mib": 256, "os": "Windows"}}
+      - {"subject": "BC-250 GDDR6 (Windows Vulkan read)", "metric": "bandwidth_min", "value": "373", "unit": "GB/s", "conditions": {"buffer_mib": 256, "os": "Windows"}}
+      - {"subject": "BC-250 GDDR6 (Windows Vulkan read)", "metric": "bandwidth_max", "value": "386", "unit": "GB/s", "conditions": {"buffer_mib": 256, "os": "Windows"}}
+      - {"subject": "BC-250 GDDR6 (Windows Vulkan write)", "metric": "bandwidth_min", "value": "370", "unit": "GB/s", "conditions": {"buffer_mib": 256, "os": "Windows"}}
+      - {"subject": "BC-250 GDDR6 (Windows Vulkan write)", "metric": "bandwidth_max", "value": "375", "unit": "GB/s", "conditions": {"buffer_mib": 256, "os": "Windows"}}
   - id: M777
     status: MEASURED
     date: "2026-10-01"
@@ -179,6 +186,15 @@ facts:
       - {"type": "supersedes", "to": "M255", "scope": "partial", "cue": "...the Windows generation deficit that M164, M166, M255, M274 and M321 recorded for their builds no longer holds for this stack"}
       - {"type": "supersedes", "to": "M274", "scope": "partial", "cue": "...the Windows generation deficit that M164, M166, M255, M274 and M321 recorded for their builds no longer holds for this stack"}
       - {"type": "supersedes", "to": "M321", "scope": "partial", "cue": "...the Windows generation deficit that M164, M166, M255, M274 and M321 recorded for their builds no longer holds for this stack"}
+    measurements:
+      - {"subject": "TinyLlama 1.1B Q4_0 (Windows Vulkan b19)", "metric": "pp512", "value": "1813.1", "unit": "tok/s", "conditions": {"backend": "Vulkan", "clock_mhz": 1000, "run": 1}, "baseline": {"subject": "TinyLlama 1.1B Q4_0 (Linux M52)", "value": "1119.59"}}
+      - {"subject": "TinyLlama 1.1B Q4_0 (Windows Vulkan b19)", "metric": "pp512", "value": "1812.6", "unit": "tok/s", "conditions": {"backend": "Vulkan", "clock_mhz": 1000, "run": 2}, "baseline": {"subject": "TinyLlama 1.1B Q4_0 (Linux M52)", "value": "1119.59"}}
+      - {"subject": "TinyLlama 1.1B Q4_0 (Windows Vulkan b19)", "metric": "tg128", "value": "203.0", "unit": "tok/s", "conditions": {"backend": "Vulkan", "clock_mhz": 1000, "run": 1}, "baseline": {"subject": "TinyLlama 1.1B Q4_0 (Linux M52)", "value": "154.92"}}
+      - {"subject": "TinyLlama 1.1B Q4_0 (Windows Vulkan b19)", "metric": "tg128", "value": "202.1", "unit": "tok/s", "conditions": {"backend": "Vulkan", "clock_mhz": 1000, "run": 2}, "baseline": {"subject": "TinyLlama 1.1B Q4_0 (Linux M52)", "value": "154.92"}}
+      - {"subject": "TinyLlama 1.1B Q4_0 (Windows Vulkan b19)", "metric": "pp512", "value": "2659.7", "unit": "tok/s", "conditions": {"backend": "Vulkan", "clock_mhz": 1500, "run": 1}, "baseline": {"subject": "TinyLlama 1.1B Q4_0 (Linux M52)", "value": "1657.11"}}
+      - {"subject": "TinyLlama 1.1B Q4_0 (Windows Vulkan b19)", "metric": "pp512", "value": "2651.3", "unit": "tok/s", "conditions": {"backend": "Vulkan", "clock_mhz": 1500, "run": 2}, "baseline": {"subject": "TinyLlama 1.1B Q4_0 (Linux M52)", "value": "1657.11"}}
+      - {"subject": "TinyLlama 1.1B Q4_0 (Windows Vulkan b19)", "metric": "tg128", "value": "260.0", "unit": "tok/s", "conditions": {"backend": "Vulkan", "clock_mhz": 1500, "run": 1}, "baseline": {"subject": "TinyLlama 1.1B Q4_0 (Linux M52)", "value": "219.38"}}
+      - {"subject": "TinyLlama 1.1B Q4_0 (Windows Vulkan b19)", "metric": "tg128", "value": "270.8", "unit": "tok/s", "conditions": {"backend": "Vulkan", "clock_mhz": 1500, "run": 2}, "baseline": {"subject": "TinyLlama 1.1B Q4_0 (Linux M52)", "value": "219.38"}}
   - id: M842
     status: MEASURED
     date: "2026-10-08"
@@ -217,6 +233,12 @@ facts:
     edges:
       - {"type": "uses", "to": "M875"}
       - {"type": "uses", "to": "M918"}
+    measurements:
+      - {"subject": "Cyberpunk 2077 (VM flush skip)", "metric": "fps", "value": "56.27", "unit": "FPS", "conditions": {"clock_cap_mhz": 2000, "cu": 40, "preset": "High", "resolution": "1920x1200", "run": 1}, "baseline": {"subject": "Cyberpunk 2077 (release KMD CDE214D4)", "value": "56.14"}}
+      - {"subject": "Cyberpunk 2077 (VM flush skip)", "metric": "fps", "value": "55.95", "unit": "FPS", "conditions": {"clock_cap_mhz": 2000, "cu": 40, "preset": "High", "resolution": "1920x1200", "run": 2}, "baseline": {"subject": "Cyberpunk 2077 (release KMD CDE214D4)", "value": "56.14"}}
+      - {"subject": "Cyberpunk 2077 (VM flush every job)", "metric": "fps", "value": "55.95", "unit": "FPS", "conditions": {"clock_cap_mhz": 2000, "cu": 40, "preset": "High", "resolution": "1920x1200", "run": 1}}
+      - {"subject": "Cyberpunk 2077 (VM flush every job)", "metric": "fps", "value": "55.37", "unit": "FPS", "conditions": {"clock_cap_mhz": 2000, "cu": 40, "preset": "High", "resolution": "1920x1200", "run": 2}}
+      - {"subject": "Cyberpunk 2077 (VM flush skip)", "metric": "gpu_busy_per_frame", "value": "16.90", "unit": "ms", "conditions": {"clock_cap_mhz": 2000, "cu": 40, "preset": "High", "resolution": "1920x1200"}, "baseline": {"subject": "Cyberpunk 2077 (VM flush every job)", "value": "16.96"}}
   - id: M980
     status: HYPOTHESIS
     date: "2026-11-26"

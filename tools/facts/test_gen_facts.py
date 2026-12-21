@@ -176,6 +176,56 @@ class FactsGate(unittest.TestCase):
         self.assertEqual(self.run_gen('next-id'), 0)
         self.assertEqual(self.output.getvalue().strip(), 'M4')
 
+    def test_structured_measurements_roundtrip_and_rejections(self):
+        with_meas = GOOD + '''\
+  - id: M4
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "Exact rational benchmark example"
+    measurements:
+      - {"subject": "Qwen3.6-35B-A3B UD-IQ2_M", "metric": "tg64", "value": "74.52", "unit": "tok/s", "conditions": {"gpu_layers": 99, "backend": "HIP"}, "baseline": {"subject": "bc250-rocm", "value": "71.2"}}
+'''
+        self.write(with_meas)
+        self.assertEqual(self.run_gen('--write'), 0, self.output.getvalue())
+        self.assertEqual(self.run_gen('--check'), 0, self.output.getvalue())
+        # Canonical dump must sort condition keys alphabetically.
+        dumped = (self.data / 'hw.yaml').read_text(encoding='utf-8')
+        self.assertIn('"conditions": {"backend": "HIP", "gpu_layers": 99}', dumped)
+
+        # Float value must be rejected fail-closed.
+        self.write(with_meas.replace('"value": "74.52"', '"value": 74.52'))
+        self.assertFails('forbids float or bool')
+
+        # Unknown measurement key must be rejected.
+        self.write(with_meas.replace('"unit": "tok/s"', '"unit": "tok/s", "bogus": 1'))
+        self.assertFails('unknown measurement key bogus')
+
+        # Float in conditions must be rejected.
+        self.write(with_meas.replace('"gpu_layers": 99', '"gpu_layers": 99.5'))
+        self.assertFails('no float')
+
+        # Negative uncertainty must be rejected.
+        self.write(with_meas.replace('"unit": "tok/s"', '"unit": "tok/s", "uncertainty": "-0.1"'))
+        self.assertFails('uncertainty must be non-negative')
+
+        # Duplicate measurement id across facts must be rejected.
+        dup_meas = GOOD + '''\
+  - id: M4
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "First"
+    measurements:
+      - {"id": "bench-1", "subject": "A", "metric": "fps", "value": "60", "unit": "FPS"}
+  - id: M5
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "Second"
+    measurements:
+      - {"id": "bench-1", "subject": "B", "metric": "fps", "value": "61", "unit": "FPS"}
+'''
+        self.write(dup_meas)
+        self.assertFails("duplicate measurement id 'bench-1'")
+
 
 if __name__ == '__main__':
     unittest.main()

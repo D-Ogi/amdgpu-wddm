@@ -2181,6 +2181,13 @@ facts:
     evidence: "[HIP llama.cpp parity, section LP](../evidence/windows/2026-10-31-hip-llama-parity/README.md)"
     edges:
       - {"type": "uses", "to": "M808"}
+    measurements:
+      - {"subject": "Qwen3-8B Q8_0 (LargePages 1, 2 MiB)", "metric": "pp512", "value": "572.12", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40}, "baseline": {"subject": "Qwen3-8B Q8_0 (LargePages 2, 4 KB)", "value": "252.37"}}
+      - {"subject": "Qwen3-8B Q8_0 (LargePages 1, 2 MiB)", "metric": "tg64", "value": "39.52", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40}, "baseline": {"subject": "Qwen3-8B Q8_0 (LargePages 2, 4 KB)", "value": "36.15"}}
+      - {"subject": "qwen2.5-1.5B Q4_K_M (LargePages 1, 2 MiB)", "metric": "pp512", "value": "2145.88", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40}, "baseline": {"subject": "qwen2.5-1.5B Q4_K_M (LargePages 2, 4 KB)", "value": "1865.51"}}
+      - {"subject": "qwen2.5-1.5B Q4_K_M (LargePages 1, 2 MiB)", "metric": "tg64", "value": "189.72", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40}, "baseline": {"subject": "qwen2.5-1.5B Q4_K_M (LargePages 2, 4 KB)", "value": "182.92"}}
+      - {"subject": "Qwen3.6-35B-A3B UD-IQ2_M (LargePages 1, 2 MiB)", "metric": "pp512", "value": "662.29", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40}, "baseline": {"subject": "Qwen3.6-35B-A3B UD-IQ2_M (LargePages 2, 4 KB)", "value": "652.79"}}
+      - {"subject": "Qwen3.6-35B-A3B UD-IQ2_M (LargePages 1, 2 MiB)", "metric": "tg64", "value": "73.14", "unit": "tok/s", "conditions": {"backend": "HIP", "carveout_gib": 12, "clock_mhz": 1500, "cu": 40}, "baseline": {"subject": "Qwen3.6-35B-A3B UD-IQ2_M (LargePages 2, 4 KB)", "value": "69.13"}}
   - id: M959
     status: MEASURED
     date: "2026-11-04"
