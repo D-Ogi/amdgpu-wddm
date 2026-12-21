@@ -182,9 +182,15 @@ long Bc250DpInfoPacketWrite(BC250_DISP_IO* io,unsigned slot,const BC250_HDR_PACK
     if(slot==BC250_DP_GSP_VSC) {
         immMask=(uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC0_IMMEDIATE_UPDATE_MASK;
         gspMask=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK;
+    } else if(slot==BC250_DP_GSP_SPD) {
+        immMask=(uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC2_IMMEDIATE_UPDATE_MASK;
+        gspMask=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP2_ENABLE_MASK;
     } else if(slot==BC250_DP_GSP_HDR_DRM) {
         immMask=(uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC3_IMMEDIATE_UPDATE_MASK;
         gspMask=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK;
+    } else if(slot==BC250_DP_GSP_ADAPTIVE_SYNC) {
+        immMask=(uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC5_IMMEDIATE_UPDATE_MASK;
+        gspMask=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP5_ENABLE_MASK;
     } else {
         return BC250_DISP_STATUS_INVALID;
     }
@@ -213,10 +219,12 @@ long Bc250DpInfoPacketsStop(BC250_DISP_IO* io,unsigned slotMask)
 {
     struct dcn10_stream_encoder e;
     uint32_t clearMask=0u,cntl,next;
-    if(!init(&e,io) || !slotMask || (slotMask&~(BC250_DP_GSP_MASK_VSC|BC250_DP_GSP_MASK_HDR_DRM)))
+    if(!init(&e,io) || !slotMask || (slotMask&~BC250_DP_GSP_MASK_ALL))
         return BC250_DISP_STATUS_INVALID;
     if(slotMask&BC250_DP_GSP_MASK_VSC) clearMask|=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK;
+    if(slotMask&BC250_DP_GSP_MASK_SPD) clearMask|=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP2_ENABLE_MASK;
     if(slotMask&BC250_DP_GSP_MASK_HDR_DRM) clearMask|=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK;
+    if(slotMask&BC250_DP_GSP_MASK_ADAPTIVE_SYNC) clearMask|=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP5_ENABLE_MASK;
     // Deviation from Linux enc1_stream_encoder_stop_dp_info_packets: never zero DP_SEC_CNTL
     // wholesale because DP audio (ASP/ATP/AIP/ACM) shares this register. Clear only the
     // requested GSP bits and drop DP_SEC_STREAM_ENABLE only when no other consumer remains.

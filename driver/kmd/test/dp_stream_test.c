@@ -256,7 +256,33 @@ int main(void)
         setup(0);CHECK(Bc250DpInfoPacketWrite(&io,1u,&vsc)==BC250_DISP_STATUS_INVALID && !model.access);
         CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_VSC,NULL)==BC250_DISP_STATUS_INVALID && !model.access);
         CHECK(Bc250DpInfoPacketsStop(&io,0u)==BC250_DISP_STATUS_INVALID && !model.access);
-        CHECK(Bc250DpInfoPacketsStop(&io,1u<<2)==BC250_DISP_STATUS_INVALID && !model.access);
+        CHECK(Bc250DpInfoPacketsStop(&io,1u<<1)==BC250_DISP_STATUS_INVALID && !model.access);
+        CHECK(Bc250DpInfoPacketsStop(&io,1u<<4)==BC250_DISP_STATUS_INVALID && !model.access);
+
+        // Wave D2b: GSP2 (FreeSync SPD) and GSP5 (Adaptive-Sync SDP) coexist with GSP0/GSP3 and DP audio.
+        setup(0);
+        model.reg[REG(DP0_DP_SEC_CNTL)/4]=audioBits|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK;
+        CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_SPD,&vsc)==0);
+        CHECK(field(REG(DIG0_AFMT_VBI_PACKET_CONTROL),DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_INDEX_MASK)==2ul);
+        CHECK(model.reg[REG(DIG0_AFMT_VBI_PACKET_CONTROL1)/4]==DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC2_IMMEDIATE_UPDATE_MASK);
+        CHECK((model.reg[REG(DP0_DP_SEC_CNTL)/4]&DP0_DP_SEC_CNTL__DP_SEC_GSP2_ENABLE_MASK)!=0ul);
+        CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_ADAPTIVE_SYNC,&drm)==0);
+        CHECK(field(REG(DIG0_AFMT_VBI_PACKET_CONTROL),DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_INDEX_MASK)==5ul);
+        CHECK(model.reg[REG(DIG0_AFMT_VBI_PACKET_CONTROL1)/4]==DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC5_IMMEDIATE_UPDATE_MASK);
+        CHECK((model.reg[REG(DP0_DP_SEC_CNTL)/4]&(audioBits|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK|
+              DP0_DP_SEC_CNTL__DP_SEC_GSP2_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK|
+              DP0_DP_SEC_CNTL__DP_SEC_GSP5_ENABLE_MASK))==
+              (audioBits|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP2_ENABLE_MASK|
+               DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP5_ENABLE_MASK));
+        // Stopping GSP2+GSP5 leaves audio + GSP0 + GSP3 untouched.
+        CHECK(Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_SPD|BC250_DP_GSP_MASK_ADAPTIVE_SYNC)==0);
+        CHECK(model.reg[REG(DP0_DP_SEC_CNTL)/4]==(audioBits|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK));
+        // Stopping all 4 GSP slots without audio clears DP_SEC_STREAM_ENABLE cleanly.
+        model.reg[REG(DP0_DP_SEC_CNTL)/4]=DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK|
+            DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP2_ENABLE_MASK|
+            DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP5_ENABLE_MASK;
+        CHECK(Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_ALL)==0);
+        CHECK(model.reg[REG(DP0_DP_SEC_CNTL)/4]==0ul);
     }
     printf("dp_stream_test: %u checks, %u failures\n",checks,failures);
     return failures?1:0;

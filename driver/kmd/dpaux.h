@@ -76,6 +76,9 @@ long Bc250AuxTransfer(BC250_AUX_SESSION* Session, unsigned long Action, unsigned
                       unsigned long Length, unsigned long* Got);
 // A native DPCD read of Length bytes from Address, in transactions of up to 16 bytes.
 long Bc250AuxDpcdRead(BC250_AUX_SESSION* Session, unsigned long Address, unsigned char* Data, unsigned long Length);
+// Wave D2b: read-modify-write DPCD 0x0107 (DP_DOWNSPREAD_CTRL) bit 7 (DP_MSA_TIMING_PAR_IGNORE_EN).
+// Skips the AUX write when the bit already matches Enable.
+long Bc250AuxDpcdSetIgnoreMsaTiming(BC250_AUX_SESSION* Session, int Enable);
 // The monitor's EDID: block 0, then as many extensions as block 0 announces and Capacity holds, each block read as
 // amdgpu reads it (segment pointer for blocks 2 and up, the offset write, 16-byte I2C reads, the stop). *Length is
 // the number of bytes read, also after a failure (the blocks before the one that failed are whole). The checksums

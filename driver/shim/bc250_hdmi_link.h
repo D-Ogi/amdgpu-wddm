@@ -7,6 +7,9 @@
 #include "bc250_hdr_packet.h"
 
 #define BC250_HDMI_LINK_REGS 48u
+#define BC250_HDMI_SLOT_FREESYNC_SPD 4u
+#define BC250_HDMI_SLOT_HDR_DRM      5u
+#define BC250_HDMI_SLOT_VTEM         6u
 struct BC250_HDMI_PREFLIGHT;
 typedef struct BC250_HDMI_RESTORE_DETAIL {
     uint32_t Valid, Operation, Register, Wanted, Readback, Mask, ReadbackValid;
@@ -15,7 +18,9 @@ typedef struct BC250_HDMI_LINK {
     BC250_ATOM_CALLBACKS Io;
     uint32_t Offset[BC250_HDMI_LINK_REGS], Before[BC250_HDMI_LINK_REGS];
     unsigned Count, Dirty, PacketDirty, Active, PacketAdmitted;
+    unsigned Packet4Dirty, Packet4Admitted;
     unsigned Packet5Dirty, Packet5Admitted;
+    unsigned Packet6Dirty, Packet6Admitted;
     uint32_t FailureRegister, RestoreRegister;
     uint32_t FailureOperation, FailureWanted, FailureReadback, FailureMask;
     int Error;
@@ -104,6 +109,10 @@ int Bc250HdmiStreamProgram(BC250_HDMI_LINK *link,const BC250_ATOM_CALLBACKS *io,
 /* Live update (or stop when hdrDrm is NULL) of CTA-861.3 DRM InfoFrame on HDMI
  * generic packet slot 5 of an active HDMI stream. */
 int Bc250HdmiStreamUpdateHdr(BC250_HDMI_LINK *link,const BC250_HDR_PACKET *hdrDrm);
+/* Live update (or stop when packet is NULL) of VRR packet on HDMI generic
+ * packet slot 4 (BC250_HDMI_SLOT_FREESYNC_SPD) or slot 6 (BC250_HDMI_SLOT_VTEM)
+ * of an active HDMI stream. Independent of slot 0 (AVI) and slot 5 (HDR DRM). */
+int Bc250HdmiStreamUpdateVrr(BC250_HDMI_LINK *link,unsigned slot,const BC250_HDR_PACKET *packet);
 /* Unmute only after outer-owner TX enable and plane unblank; hardware TX enable
  * and symclk are checked here. Mute remains valid before/after TX enable. */
 int Bc250HdmiStreamMute(BC250_HDMI_LINK *link,int muted);

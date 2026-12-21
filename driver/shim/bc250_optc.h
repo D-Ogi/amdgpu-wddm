@@ -48,3 +48,11 @@ long Bc250OptcGlobalSyncLocked(BC250_DISP_IO* Io,const BC250_OPTC_SYNC* Sync);
 // path. Caller supplies the measured clock and excludes concurrent modesets.
 // Two identical snapshots are required; every refusal clears the output.
 long Bc250OptcReadTiming(BC250_DISP_IO* Io,unsigned long PixelKhz,BC250_TARGET_TIMING* Timing);
+// Wave D2b: DCN 2.01 OPTC2 Dynamic Refresh Rate (VRR) arm, disable, and diagnostic readback.
+// SetDrr mirrors AMD optc1_set_vtotal_min_max + optc1_set_drr + optc2_setup_manual_trigger
+// + dcn10_set_drr static screen control. DisableDrr restores VTotalMin/Max to NominalVTotal
+// (reading OTG_V_TOTAL when NominalVTotal == 0) and clears OTG_V_TOTAL_CONTROL / STATIC_SCREEN_CONTROL.
+long Bc250OptcSetDrr(BC250_DISP_IO* Io,unsigned long VTotalMin,unsigned long VTotalMax,
+    unsigned long NominalVTotal);
+long Bc250OptcDisableDrr(BC250_DISP_IO* Io,unsigned long NominalVTotal);
+long Bc250OptcReadDrrLastVTotal(BC250_DISP_IO* Io,unsigned long* OutVTotal);

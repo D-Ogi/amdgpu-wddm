@@ -256,3 +256,76 @@ long Bc250OptcReadTiming(BC250_DISP_IO* io,unsigned long pixelKhz,BC250_TARGET_T
     if(!Bc250OptcTimingValid(&t,&validation))return BC250_DISP_STATUS_INVALID;
     *output=t;return BC250_DISP_STATUS_SUCCESS;
 }
+
+// Wave D2b: DCN 2.01 OPTC2 DRR (VRR) enable/update, mirroring AMD dcn10_optc.c
+// optc1_set_vtotal_min_max + dcn20_optc.c optc2_setup_manual_trigger + dcn10_hwseq.c
+// dcn10_set_drr static screen event mask (TRIGA bit 11, frame count 2).
+long Bc250OptcSetDrr(BC250_DISP_IO* io,unsigned long vTotalMin,unsigned long vTotalMax,
+    unsigned long nominalVTotal)
+{
+    struct optc o;
+    const unsigned long maxVt=OTG0_OTG_V_TOTAL_MAX__OTG_V_TOTAL_MAX_MASK+1ul;
+    if(!init(&o,io))return BC250_DISP_STATUS_INVALID;
+    if(nominalVTotal<4ul || nominalVTotal>maxVt ||
+       vTotalMin<nominalVTotal || vTotalMax<vTotalMin || vTotalMax>maxVt)
+        return BC250_DISP_STATUS_INVALID;
+    optc1_set_vtotal_min_max(&o.base,(int)(vTotalMin-1ul),(int)(vTotalMax-1ul));
+    if(o.status<0)return o.status;
+    fields(&o,BC250_REG_DMU_OTG0_OTG_V_TOTAL_CONTROL,1,8,
+        (uint32_t)OTG0_OTG_V_TOTAL_CONTROL__OTG_V_TOTAL_MIN_SEL_MASK,1u,
+        (uint32_t)OTG0_OTG_V_TOTAL_CONTROL__OTG_V_TOTAL_MAX_SEL_MASK,1u,
+        (uint32_t)OTG0_OTG_V_TOTAL_CONTROL__OTG_VTOTAL_MID_REPLACING_MAX_EN_MASK,0u,
+        (uint32_t)OTG0_OTG_V_TOTAL_CONTROL__OTG_VTOTAL_MID_REPLACING_MIN_EN_MASK,0u,
+        (uint32_t)OTG0_OTG_V_TOTAL_CONTROL__OTG_FORCE_LOCK_ON_EVENT_MASK,0u,
+        (uint32_t)OTG0_OTG_V_TOTAL_CONTROL__OTG_SET_V_TOTAL_MIN_MASK_EN_MASK,0u,
+        (uint32_t)OTG0_OTG_V_TOTAL_CONTROL__OTG_VTOTAL_MID_FRAME_NUM_MASK,0u,
+        (uint32_t)OTG0_OTG_V_TOTAL_CONTROL__OTG_SET_V_TOTAL_MIN_MASK_MASK,(1u<<1));
+    fields(&o,BC250_REG_DMU_OTG0_OTG_TRIGA_CNTL,1,8,
+        (uint32_t)OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_SOURCE_SELECT_MASK,21u,
+        (uint32_t)OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_SOURCE_PIPE_SELECT_MASK,0u,
+        (uint32_t)OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_POLARITY_SELECT_MASK,0u,
+        (uint32_t)OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_RISING_EDGE_DETECT_CNTL_MASK,1u,
+        (uint32_t)OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_FALLING_EDGE_DETECT_CNTL_MASK,0u,
+        (uint32_t)OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_FREQUENCY_SELECT_MASK,0u,
+        (uint32_t)OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_DELAY_MASK,0u,
+        (uint32_t)OTG0_OTG_TRIGA_CNTL__OTG_TRIGA_CLEAR_MASK,1u);
+    fields(&o,BC250_REG_DMU_OTG0_OTG_STATIC_SCREEN_CONTROL,1,2,
+        (uint32_t)OTG0_OTG_STATIC_SCREEN_CONTROL__OTG_STATIC_SCREEN_EVENT_MASK_MASK,0x0800u,
+        (uint32_t)OTG0_OTG_STATIC_SCREEN_CONTROL__OTG_STATIC_SCREEN_FRAME_COUNT_MASK,2u);
+    return o.status;
+}
+
+// Deviation from Linux optc1_set_drr (which lacks an explicit disable arm; mirrors optc301_set_drr):
+// restore VTotalMin/Max to NominalVTotal before clearing OTG_V_TOTAL_CONTROL and STATIC_SCREEN_CONTROL
+// so the pipe returns cleanly to fixed timing and Bc250OptcReadTiming sees OTG_V_TOTAL_CONTROL == 0.
+long Bc250OptcDisableDrr(BC250_DISP_IO* io,unsigned long nominalVTotal)
+{
+    struct optc o;
+    const unsigned long maxVt=OTG0_OTG_V_TOTAL_MAX__OTG_V_TOTAL_MAX_MASK+1ul;
+    unsigned long vt=nominalVTotal;
+    if(!init(&o,io))return BC250_DISP_STATUS_INVALID;
+    if(vt==0ul) {
+        uint32_t raw=readReg(&o,REG_OTG_V_TOTAL);
+        if(o.status<0)return o.status;
+        vt=(unsigned long)Bc250DispGet(raw,OTG0_OTG_V_TOTAL__OTG_V_TOTAL_MASK)+1ul;
+    }
+    if(vt<4ul || vt>maxVt)return BC250_DISP_STATUS_INVALID;
+    optc1_set_vtotal_min_max(&o.base,(int)(vt-1ul),(int)(vt-1ul));
+    if(o.status>=0)o.status=Bc250DispWrite(o.io,BC250_REG_DMU_OTG0_OTG_V_TOTAL_CONTROL,0ul);
+    if(o.status>=0)o.status=Bc250DispWrite(o.io,BC250_REG_DMU_OTG0_OTG_STATIC_SCREEN_CONTROL,0ul);
+    return o.status;
+}
+
+long Bc250OptcReadDrrLastVTotal(BC250_DISP_IO* io,unsigned long* outVTotal)
+{
+    struct optc o;
+    uint32_t raw,val;
+    if(!outVTotal)return BC250_DISP_STATUS_INVALID;
+    *outVTotal=0ul;
+    if(!init(&o,io))return BC250_DISP_STATUS_INVALID;
+    raw=readReg(&o,BC250_REG_DMU_OTG0_OTG_DRR_CONTROL);
+    if(o.status<0)return o.status;
+    val=(uint32_t)Bc250DispGet(raw,OTG0_OTG_DRR_CONTROL__OTG_V_TOTAL_LAST_USED_BY_DRR_MASK);
+    *outVTotal=val?((unsigned long)val+1ul):0ul;
+    return BC250_DISP_STATUS_SUCCESS;
+}
