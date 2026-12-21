@@ -67,6 +67,7 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_BOARD_CPU_STOCK_CORES 6u
 #define BC250_DPM_MODE_FIXED	0u	/* the lab point, BC250_DPM_FLOOR_LEVEL, set once at start: today's behaviour */
 #define BC250_DPM_MODE_DPM	1u
+#define BC250_DPM_MODE_PASSIVE	2u	/* telemetry-only: never write GPU clock or voltage (for firmware/SMU governors) */
 #define BC250_DPM_DEFAULT_MODE	BC250_DPM_MODE_FIXED
 #define BC250_DPM_TOP_LEVEL	(BC250_CLOCK_LEVELS - 1u)
 /* The opt-in overclock tiers by cooling type (docs/design/dpm.md, "Overclock tiers"; include/bc250_oc.h). A project

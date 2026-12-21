@@ -3383,6 +3383,13 @@ static void DpmPrintPowerCap(const BC250_ESCAPE_DPM_V4 *v)
            v->PowerCapMHz, v->PowerSteps, v->PowerReleases);
 }
 
+static const char *DpmModeName(unsigned long mode)
+{
+    if (mode == 1) return "dpm";
+    if (mode == 2) return "passive";
+    return "fixed";
+}
+
 // One sample line without its end; DpmPrintPower ends it.
 static void DpmPrint(const BC250_ESCAPE_DPM *d)
 {
@@ -3391,7 +3398,7 @@ static void DpmPrint(const BC250_ESCAPE_DPM *d)
     printf("%02u:%02u:%02u.%03u %s%s %4lu MHz %4lu mV (SMU %4lu MHz VID %3lu%s) %5.1f C%s busy %5.1f%% avg %5.1f%% "
            "want %4lu cap %4lu max %4lu throttle %s%s%s%s%s  up %lu down %lu thermal %lu err %lu  src %s submit %5.1f%% sdma %5.1f%%",
            now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
-           d->Mode == 1 ? "dpm" : "fixed", (d->Flags & BC250_DPM_FLAG_RUNNING) ? "" : "(stopped)",
+           DpmModeName(d->Mode), (d->Flags & BC250_DPM_FLAG_RUNNING) ? "" : "(stopped)",
            d->CurrentMHz, d->CurrentMv, d->ObservedMHz, d->ObservedVid,
            (d->Flags & BC250_DPM_FLAG_CLOCK) ? "" : " old",
            d->TemperatureMc / 1000.0, (d->Flags & BC250_DPM_FLAG_TEMPERATURE) ? "" : "?",
@@ -3610,7 +3617,7 @@ static void TuneExplain(const BC250_ESCAPE_DPM_TUNE *t, unsigned long up)
     if (t->Status == BC250_ESCAPE_STATUS_NOT_ADMIN) { printf("  needs an elevated prompt\n"); return; }
     if (t->NtStatus == 0xC000022Dul) { printf("  STATUS_RETRY: the device restarted between the read and the write; run it again\n"); return; }
     if (t->NtStatus == 0xC0000184ul) {      // STATUS_INVALID_DEVICE_STATE (ntstatus.h, not in windows.h)
-        printf("  no running DPM governor: a fixed-lab start (DpmMode 0), a stopped device or a governor that gave up\n");
+        printf("  no running DPM governor: a fixed-lab start (DpmMode 0), a passive start (DpmMode 2), a stopped device or a governor that gave up\n");
         return;
     }
     switch (t->Error) {
@@ -3733,7 +3740,7 @@ static int DpmTune(int argc, WCHAR **argv)
     memset(&t, 0, sizeof(t));
     if (argc == 3) {
         if (TuneRead(&t, 0)) return 1;
-        printf("driver 0x%08lX, mode %s, ceiling %lu MHz, generation %llu: ", t.Version, t.Mode == 1 ? "dpm" : "fixed",
+        printf("driver 0x%08lX, mode %s, ceiling %lu MHz, generation %llu: ", t.Version, DpmModeName(t.Mode),
                t.MaxMHz, t.Generation);
         TunePrintState(&t);
         printf("; defaults up %lu target %lu down %lu hold %lu ms; serial %lu, governor at %lu%s, floor ticks %llu\n",
@@ -3859,7 +3866,7 @@ static void CurvePrint(const BC250_ESCAPE_DPM_CURVE *c)
 {
     unsigned long i;
     printf("dpm curve: driver 0x%08lX, mode %s, ceiling %lu MHz, serial %lu applied %lu%s%s%s%s%s\n", c->Version,
-           c->Mode == 1 ? "dpm" : "fixed", c->CeilingMHz, c->Serial, c->Applied,
+           DpmModeName(c->Mode), c->CeilingMHz, c->Serial, c->Applied,
            (c->Flags & BC250_DPM_CURVE_FLAG_GOVERNING) ? ", governing" : ", not governing",
            (c->Flags & BC250_DPM_CURVE_FLAG_STORED) ? ", a curve is stored" : "",
            (c->Flags & BC250_DPM_CURVE_FLAG_PENDING) ? ", PENDING (unconfirmed start)" : "",
@@ -4303,7 +4310,7 @@ static int DpmTrace(int argc, WCHAR **argv)
         }
         if (failed) { printf("# t=%llu ms read back after %lu failed rows\n", elapsedMs, failed); failed = 0; }
         printf("%llu,%llu,%llu,%s,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%s,%lu,%lu,%ld,%d,%s,%d,%d,%d,%d,%lu,%lu,%lu,%lu,",
-               elapsedMs, d->Ticks, d->UptimeMs, d->Mode == 1 ? "dpm" : "fixed", d->CurrentMHz, d->TargetMHz, d->WantMHz,
+               elapsedMs, d->Ticks, d->UptimeMs, DpmModeName(d->Mode), d->CurrentMHz, d->TargetMHz, d->WantMHz,
                d->CapMHz, d->MaxMHz, d->ObservedMHz, d->ObservedVid, d->BusyPermille, d->BusyAvgPermille,
                (d->Flags & BC250_DPM_FLAG_HW_BUSY) ? "grbm" : "submit", d->SubmitBusyPermille, d->SdmaBusyPermille,
                d->TemperatureMc, (d->Flags & BC250_DPM_FLAG_TEMPERATURE) ? 1 : 0,
@@ -4355,7 +4362,7 @@ static int Dpm(int argc, WCHAR **argv)
         if (i == 0) {
             // The header keeps its old head (dpm-lib.ps1 parses it); the governor's thresholds and floor follow it.
             printf("driver 0x%08lX, requested %s, reason %s, generation %llu, ticks %llu, uptime %llu ms", d->Version,
-                   d->Requested == 1 ? "dpm" : (d->Requested == 0 ? "fixed" : "invalid"),
+                   d->Requested == 1 ? "dpm" : (d->Requested == 2 ? "passive" : (d->Requested == 0 ? "fixed" : "invalid")),
                    d->Reason < 9 ? g_DpmReason[d->Reason] : "?", d->Generation, d->Ticks, d->UptimeMs);
             if (TuneRead(&t, 1) == 0) {
                 printf("; ");

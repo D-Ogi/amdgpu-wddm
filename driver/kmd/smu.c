@@ -108,6 +108,9 @@ static int Message(void* context,unsigned message,unsigned parameter,unsigned* v
     // This is the GFX clock domain, so it consults the clock list alone: a clock transaction can never send a CPU
     // message, and CpuDomainMessage below can never send a clock message (0.7.210, ADR 0020).
     if(!bc250_clock_message_allowed(message))return -22;
+    if(InterlockedCompareExchange(&owner->PassiveClock,0,0) &&
+       (message==PPSMC_MSG_RequestGfxclk || message==PPSMC_MSG_ForceGfxVid))
+        return -16;
     result=bc250_smu_message_locked(&owner->Transport,message,parameter,&report);
     if(!result)*value=report.value;
     return result;
@@ -256,6 +259,7 @@ static NTSTATUS ResultStatus(int result)
 {
     switch(result) {
     case 0:return STATUS_SUCCESS;
+    case -16:return STATUS_DEVICE_BUSY;
     case -19:return STATUS_DEVICE_NOT_READY;
     case -22:return STATUS_INVALID_PARAMETER;
     case -62:return STATUS_IO_TIMEOUT;
@@ -337,11 +341,22 @@ NTSTATUS SmuReadFirmwareVersion(BC250_SMU_OWNER* owner,ULONG* version)
 NTSTATUS SmuPrepareClock(BC250_SMU_OWNER* owner,struct bc250_clock_report* report)
 {
     struct bc250_clock_io io={owner,OwnerBegin,OwnerEnd,Temperature,Message,ClockDelay};
+    InterlockedExchange(&owner->PassiveClock,0);
     return ResultStatus(bc250_clock_prepare(&io,BC250_CLOCK_FLOOR_MHZ,BC250_CLOCK_FLOOR_MV,report));
+}
+NTSTATUS SmuObserveClock(BC250_SMU_OWNER* owner,struct bc250_clock_report* report)
+{
+    struct bc250_clock_io io={owner,OwnerBegin,OwnerEnd,Temperature,Message,ClockDelay};
+    InterlockedExchange(&owner->PassiveClock,1);
+    return ResultStatus(bc250_clock_observe(&io,report));
 }
 NTSTATUS SmuSetPoint(BC250_SMU_OWNER* owner,ULONG mhz,ULONG mv,struct bc250_clock_report* report)
 {
     struct bc250_clock_io io={owner,OwnerBegin,OwnerEnd,Temperature,Message,ClockDelay};
+    if(InterlockedCompareExchange(&owner->PassiveClock,0,0)) {
+        if(report)RtlZeroMemory(report,sizeof(*report));
+        return STATUS_DEVICE_BUSY;
+    }
     return ResultStatus(bc250_clock_prepare_ex(&io,(unsigned)InterlockedCompareExchange(&owner->OcTier,0,0),
                                                mhz,mv,InterlockedCompareExchange(&owner->WideUv,0,0)?1:0,report));
 }
@@ -452,8 +467,9 @@ void SmuClockRequest(BC250_SMU_OWNER* owner, BC250_ESCAPE_CLOCK* data,
                             :SmuReadClockPublished(owner,&data->ObservedMHz,&data->ObservedVid,&data->TemperatureMc);
         data->Ready=NT_SUCCESS(status)?1u:0u;
     } else if(op==BC250_CLOCK_OP_SET) {
-        // The DPM governor owns the operating point while it runs (dpm.c); two writers would fight.
-        if(InterlockedCompareExchange(&owner->GovernorActive,0,0)) { status=STATUS_DEVICE_BUSY;goto Done; }
+        // The DPM governor or passive firmware-governor mode owns the operating point; two writers would fight.
+        if(InterlockedCompareExchange(&owner->GovernorActive,0,0) ||
+           InterlockedCompareExchange(&owner->PassiveClock,0,0)) { status=STATUS_DEVICE_BUSY;goto Done; }
         // The administrator's point is judged against the same tier and wide-UV gate as the governor's.
         status=ResultStatus(bc250_clock_prepare_ex(&io,(unsigned)InterlockedCompareExchange(&owner->OcTier,0,0),
                                                    data->RequestedMHz,data->RequestedMv,

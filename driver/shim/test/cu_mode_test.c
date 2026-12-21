@@ -774,6 +774,55 @@ static void test_apply_oberon_36_to_40_and_restore(void)
 	bc250_cu_info_from_wgps(hw.active_wgps, hw.se_count, hw.sh_per_se, hw.max_cu_per_sh, &info);
 	CHECK_EQ(info.active, 36);
 	check_broadcast_left();
+
+	/* Firmware/BIOS already unlocked >24 CUs on BC-250 (SPI_ZERO_HI): stock mode (CuMode 24) writes nothing
+	 * and publishes the full hardware-active CU count (32, 36, or 40 CUs) into cu_bitmap without clamping to 24. */
+	{
+		static const unsigned int bios_cases[3][5] = {
+			/* { cc_inactive_mask_per_sa, spi_wgp_mask, expected_active_cus, expected_cu_bitmap, expected_wrote_full } */
+			{ 0xFFF00000u, 0x0Fu, 32u, 0x0FFu, 1u }, /* 4 WGPs / SA = 32 CUs */
+			{ 0xFFF00000u, 0x0Fu, 36u, 0x0FFu, 1u }, /* asymmetric SA0-1=5 WGPs, SA2-3=4 WGPs = 36 CUs */
+			{ 0xFFE00000u, 0x1Fu, 40u, 0x3FFu, 0u }, /* all 5 WGPs / SA = 40 CUs pre-unlocked in BIOS */
+		};
+		unsigned int ci;
+		for (ci = 0; ci < 3u; ci++) {
+			model_reset(0, 0);
+			for (k = 0; k < SA; k++) {
+				if (ci == 1u && k < 2u) {
+					m.cc[k] = 0xFFE00000u; m.spi[k] = 0x1Fu;
+				} else {
+					m.cc[k] = bios_cases[ci][0]; m.spi[k] = bios_cases[ci][1];
+				}
+			}
+			memset(&hw, 0, sizeof(hw));
+			hw.mode = 24;
+			hw.spi_policy = BC250_CU_SPI_ZERO_HI;
+			hw.max_cu_per_sh = 10;
+			bc250_cu_mode_apply(g_adev, &hw, select_se_sh);
+			CHECK_EQ(hw.applied, 24); CHECK_EQ(hw.reason, BC250_CU_REASON_NONE);
+			CHECK(hw.consistent); CHECK(!hw.wrote); CHECK_EQ(m.banked_writes, 0);
+			bc250_cu_info_from_wgps(hw.active_wgps, hw.se_count, hw.sh_per_se, hw.max_cu_per_sh, &info);
+			CHECK_EQ(info.active, bios_cases[ci][2]);
+			CHECK_EQ(info.bitmap[0][0], ci == 0u ? 0xFFu : 0x3FFu);
+			CHECK_EQ(info.bitmap[1][1], bios_cases[ci][3]);
+			check_broadcast_left();
+
+			/* Requesting mode 40 on a BIOS pre-unlocked board either unlocks remaining WGPs or performs 0 writes if already 40. */
+			m.banked_writes = 0;
+			memset(&hw, 0, sizeof(hw));
+			hw.mode = 40;
+			hw.spi_policy = BC250_CU_SPI_ZERO_HI;
+			hw.max_cu_per_sh = 10;
+			bc250_cu_mode_apply(g_adev, &hw, select_se_sh);
+			CHECK_EQ(hw.applied, 40); CHECK_EQ(hw.reason, BC250_CU_REASON_NONE);
+			CHECK(hw.consistent); CHECK_EQ(hw.wrote ? 1u : 0u, bios_cases[ci][4]);
+			bc250_cu_info_from_wgps(hw.active_wgps, hw.se_count, hw.sh_per_se, hw.max_cu_per_sh, &info);
+			CHECK_EQ(info.active, 40);
+			CHECK_EQ(info.bitmap[0][0], 0x3FFu);
+			CHECK_EQ(info.bitmap[1][1], 0x3FFu);
+			check_broadcast_left();
+		}
+	}
 }
 
 int main(void)

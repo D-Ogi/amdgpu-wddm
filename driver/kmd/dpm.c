@@ -20,7 +20,8 @@
 //   this file                   the thread, the busy sampling, the registry around the guard, telemetry
 //
 // Settings, all REG_DWORD under Services\bc250kmd\Parameters:
-//   DpmMode         0 fixed-lab (today's 1000/820, set once at start), 1 DPM. Absent = BC250_DPM_DEFAULT_MODE.
+//   DpmMode         0 fixed-lab (today's 1000/820, set once at start), 1 DPM, 2 passive (telemetry-only, firmware
+//                   owns the clock). Absent = BC250_DPM_DEFAULT_MODE.
 //   DpmMaxMHz       optional ceiling with DPM, 1000..2300, rounded down to the 50 MHz grid. Absent =
 //                   BC250_DPM_DEFAULT_MAX_MHZ (2000). The overclock tier of this start (oc_tier.c) sets the hard
 //                   ceiling: 2000 with no tier, 2200 for air cooling, 2300 for liquid cooling. A value above the
@@ -476,6 +477,25 @@ static BOOLEAN Governing(const BC250_DPM_STATE* S)
     return S->Decision.mode == BC250_DPM_MODE_DPM && !S->GaveUp;
 }
 
+static const char* DpmModeName(ULONG Mode)
+{
+    if (Mode == BC250_DPM_MODE_DPM) return "dpm";
+    if (Mode == BC250_DPM_MODE_PASSIVE) return "passive";
+    return "fixed";
+}
+
+BOOLEAN DpmIsPassiveRequested(void)
+{
+    unsigned mode = 0;
+    if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) return FALSE;
+    return QueryPresent(DPM_SETTING_MODE, &mode) && mode == BC250_DPM_MODE_PASSIVE;
+}
+
+BOOLEAN DpmIsPassive(const BC250_DEVICE* Device)
+{
+    return Device != NULL && InterlockedCompareExchange((volatile LONG*)&Device->Smu.PassiveClock, 0, 0) != 0;
+}
+
 // Total GFX busy time up to Now, in KeQueryInterruptTime units. The submit path's two hooks can race a
 // completion against a new submission; the sampler repairs what they left against the ring's own state,
 // so an error lasts one tick at most.
@@ -672,7 +692,18 @@ static void DpmPublish(BC250_DEVICE* Device, BC250_DPM_STATE* S, const DPM_TICK*
     KeAcquireSpinLock(&S->SnapLock, &irql);
     // The curve's own three fields and the voltage it asks for at the level the governor committed (0.7.210).
     // CurrentMv was set from the table above; this is the value that actually reached the hardware.
-    snap.CurrentMv = bc250_dpm_curve_level_mv(&S->Curve, g->level);
+    // In passive telemetry-only mode the firmware owns the rail, so report live observed clock/voltage.
+    if (snap.Mode == BC250_DPM_MODE_PASSIVE) {
+        snap.CurrentMHz = snap.ObservedMHz;
+        snap.CurrentMv = (snap.ObservedMHz != 0u && snap.ObservedVid <= 248u)
+            ? (bc250_clock_vid_uv(snap.ObservedVid) / 1000u) : 0u;
+        snap.TargetMHz = snap.ObservedMHz;
+        snap.WantMHz = 0u;
+        snap.CapMHz = 0u;
+        snap.MaxMHz = 0u;
+    } else {
+        snap.CurrentMv = bc250_dpm_curve_level_mv(&S->Curve, g->level);
+    }
     snap.CurveSerial = S->Curve.serial;
     snap.CurveApplied = S->Curve.applied;
     snap.CurveTrialRemainingMs = bc250_dpm_curve_remaining_ms(&S->Curve);
@@ -688,7 +719,7 @@ static void DpmLogLine(const char* What, const BC250_DPM_SNAP* P)
     GuardLog("dpm: %s %s %lu MHz/%lu mV (SMU %lu MHz VID %lu) %ld.%01ld C busy %lu.%lu%% avg %lu.%lu%% "
              "want %lu cap %lu max %lu throttle %s, raises %lu lowers %lu thermal %lu warm %lu ramp %lu errors %lu resyncs %lu, busy from %s "
              "(%lu samples), submit %lu.%lu%%, sdma %lu.%lu%%",
-             What, P->Mode == BC250_DPM_MODE_DPM ? "dpm" : "fixed", P->CurrentMHz, P->CurrentMv,
+             What, DpmModeName(P->Mode), P->CurrentMHz, P->CurrentMv,
              P->ObservedMHz, P->ObservedVid, t / 1000, (t < 0 ? -t : t) % 1000 / 100,
              P->BusyPermille / 10, P->BusyPermille % 10, P->BusyAvgPermille / 10, P->BusyAvgPermille % 10,
              P->WantMHz, P->CapMHz, P->MaxMHz,
@@ -1905,6 +1936,16 @@ void DpmStart(BC250_DEVICE* Device)
     r.session_present = QueryPresent(DPM_SETTING_SESSION, &r.session);
     r.closed_present = QueryPresent(DPM_SETTING_CLOSED, &r.closed);
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) goto StateRefused;
+    // Honor the passive mode latched by startup.c (SmuObserveClock vs SmuPrepareClock) so mid-start registry edits
+    // cannot split clock preparation from governor policy ("apply": "next-start").
+    if (r.smu_online) {
+        if (DpmIsPassive(Device)) {
+            r.mode_present = 1;
+            r.mode = BC250_DPM_MODE_PASSIVE;
+        } else if (r.mode_present && r.mode == BC250_DPM_MODE_PASSIVE) {
+            r.mode = BC250_DPM_MODE_FIXED;
+        }
+    }
     bc250_dpm_decide(&r, d);
 
     if (d->force_fixed) {
@@ -1920,7 +1961,7 @@ void DpmStart(BC250_DEVICE* Device)
         if (d->clear_closed) {
             // DpmMode is not 0 any more: the tester or a repair wrote over the fallback, so its record goes.
             (void)DeleteLogged(DPM_SETTING_CLOSED);
-            GuardLog("dpm: DpmClosedReason %lu deleted: DpmMode %lu asks for the clock again", r.closed, r.mode);
+            GuardLog("dpm: DpmClosedReason %lu deleted: DpmMode %lu replaces the fallback", r.closed, r.mode);
         }
     }
     if (d->mark_pending) {
@@ -1963,7 +2004,8 @@ void DpmStart(BC250_DEVICE* Device)
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) goto StateRefused;
     GuardLog("dpm: DpmMode %lu%s DpmMaxMHz %lu%s -> %s, ceiling %lu MHz, reason %lu%s%s", r.mode,
              r.mode_present ? "" : " (absent)", r.max_mhz, r.max_present ? "" : " (absent)",
-             d->mode == BC250_DPM_MODE_DPM ? "DPM" : "fixed-lab", d->max_mhz, d->reason,
+             d->mode == BC250_DPM_MODE_DPM ? "DPM" : (d->mode == BC250_DPM_MODE_PASSIVE ? "passive" : "fixed-lab"),
+             d->max_mhz, d->reason,
              s->Pending ? ", pending" : "", s->Confirmed ? ", confirmed earlier" : "");
     if (d->clamped)
         GuardLog("dpm: DpmMaxMHz %lu is above the ceiling of overclock tier %lu: %lu MHz runs", r.max_mhz, r.tier,
@@ -1971,12 +2013,14 @@ void DpmStart(BC250_DEVICE* Device)
     if (!r.smu_online) {
         s->WideUv = FALSE;
         InterlockedExchange(&Device->Smu.WideUv, 0);
+        InterlockedExchange(&Device->Smu.PassiveClock, 0);
         InterlockedExchange(&s->PowerCapActiveW, 0);
         DpmPublish(Device, s, NULL, FALSE);
         DpmUnlock(s);
         return;
     }
     if (d->mode == BC250_DPM_MODE_DPM) InterlockedExchange(&Device->Smu.GovernorActive, 1);
+    InterlockedExchange(&Device->Smu.PassiveClock, d->mode == BC250_DPM_MODE_PASSIVE ? 1 : 0);
     DpmPublish(Device, s, NULL, FALSE);
     InitializeObjectAttributes(&attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     status = PsCreateSystemThread(&handle, THREAD_ALL_ACCESS, &attributes, NULL, NULL, DpmThread, Device);
@@ -1995,7 +2039,8 @@ void DpmStart(BC250_DEVICE* Device)
         InterlockedExchange(&Device->Smu.WideUv, 0);
         InterlockedExchange(&s->PowerCapActiveW, 0);
         InterlockedExchange(&Device->Smu.GovernorActive, 0);
-        GuardLog("dpm: governor thread NOT started 0x%08X, the clock stays at the floor", status);
+        GuardLog("dpm: governor thread NOT started 0x%08X, %s", status,
+                 d->mode == BC250_DPM_MODE_PASSIVE ? "firmware keeps the clock" : "the clock stays at the floor");
     } else {
         s->Created = TRUE;
         // Without the sampler every tick falls back to the submit accounting; the governor still runs.
@@ -2019,6 +2064,7 @@ StateRefused:
     s->SsOn = FALSE;
     s->WideUv = FALSE;
     InterlockedExchange(&Device->Smu.WideUv, 0);
+    InterlockedExchange(&Device->Smu.PassiveClock, 0);
     InterlockedExchange(&s->PowerCapActiveW, 0);
     bc250_dpm_init(&s->Gov, BC250_DPM_FLOOR_LEVEL);
     s->BurstState = "off: the start does not govern";
@@ -2041,6 +2087,7 @@ void DpmStop(BC250_DEVICE* Device)
     if (!s->Created) {
         s->WideUv = FALSE;
         InterlockedExchange(&Device->Smu.WideUv, 0);
+        InterlockedExchange(&Device->Smu.PassiveClock, 0);
         InterlockedExchange(&s->PowerCapActiveW, 0);
         DpmUnlock(s);
         return;
@@ -2090,6 +2137,7 @@ void DpmStop(BC250_DEVICE* Device)
     // above did not go through, and the next start then read it as an unclean end and wrote DpmMode = 0.
     DpmSessionEndClean(s, "stop");
     InterlockedExchange(&Device->Smu.GovernorActive, 0);
+    InterlockedExchange(&Device->Smu.PassiveClock, 0);
     s->WideUv = FALSE;
     InterlockedExchange(&Device->Smu.WideUv, 0);
     InterlockedExchange(&s->PowerCapActiveW, 0);
@@ -2100,10 +2148,16 @@ void DpmStop(BC250_DEVICE* Device)
         s->Snap.Flags &= ~(BC250_DPM_FLAG_RUNNING | BC250_DPM_FLAG_GOVERNING | BC250_DPM_FLAG_SESSION |
                            BC250_DPM_FLAG_IDLE | BC250_DPM_FLAG_POWER_CAP);
         if (s->Session.marked) s->Snap.Flags |= BC250_DPM_FLAG_SESSION;
-        s->Snap.CurrentMHz = bc250_dpm_level_mhz(s->Gov.level);
-        // The active curve's voltage, which the cancel above has already put back to the stored one. The lock is
-        // ours here, so this is the policy call and not DpmLevelMv.
-        s->Snap.CurrentMv = bc250_dpm_curve_level_mv(&s->Curve, s->Gov.level);
+        if (s->Decision.mode == BC250_DPM_MODE_PASSIVE) {
+            s->Snap.CurrentMHz = s->Snap.ObservedMHz;
+            s->Snap.CurrentMv = (s->Snap.ObservedMHz != 0u && s->Snap.ObservedVid <= 248u)
+                ? (bc250_clock_vid_uv(s->Snap.ObservedVid) / 1000u) : 0u;
+        } else {
+            s->Snap.CurrentMHz = bc250_dpm_level_mhz(s->Gov.level);
+            // The active curve's voltage, which the cancel above has already put back to the stored one. The lock is
+            // ours here, so this is the policy call and not DpmLevelMv.
+            s->Snap.CurrentMv = bc250_dpm_curve_level_mv(&s->Curve, s->Gov.level);
+        }
         s->Snap.Flags &= ~BC250_DPM_FLAG_CURVE_TRIAL;
         s->Snap.CurveSerial = s->Curve.serial;
         s->Snap.CurveApplied = s->Curve.applied;

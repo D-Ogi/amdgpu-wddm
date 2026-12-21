@@ -160,4 +160,8 @@ int bc250_clock_prepare_tier(const struct bc250_clock_io *io, unsigned int tier,
  * bc250_clock_point_allowed_tier_ex while keeping AMD's CYAN_SKILLFISH_VDDC_MIN..MAX and hot-gate intact). */
 int bc250_clock_prepare_ex(const struct bc250_clock_io *io, unsigned int tier, unsigned int mhz,
                            unsigned int mv, int wide_uv, struct bc250_clock_report *report);
+/* Pure read-only SMU clock/voltage/temperature observation for passive telemetry-only starts (BC250_DPM_MODE_PASSIVE).
+ * Never sends RequestGfxclk, ForceGfxVid, or UnforceGfxVid; validates that SMU answers with non-zero frequency and
+ * valid SVI2 VID (0..255) regardless of whether the clock sits on the driver grid or the die is warm. */
+int bc250_clock_observe(const struct bc250_clock_io *io, struct bc250_clock_report *report);
 #endif

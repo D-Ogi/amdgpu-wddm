@@ -199,7 +199,32 @@ int main(void) {
         r.Op=BC250_CLOCK_OP_READ;r.RequestedMHz=r.RequestedMv=0; // reading is still fine
         SmuClockRequest(&owner,&r,TRUE,FALSE,TRUE);
         CHECK(r.Status==BC250_ESCAPE_STATUS_DONE && r.ObservedMHz==2000 && r.ObservedVid==88);
-        owner.GovernorActive=0;r.Op=BC250_CLOCK_OP_SET;
+        owner.GovernorActive=0;
+        // Passive mode (DpmMode=2): SmuObserveClock observes live clock/VID without writing and latches PassiveClock,
+        // which refuses SET escapes, SmuSetPoint, and clock-write mailbox messages with STATUS_DEVICE_BUSY/-16
+        // while keeping READ and getters open.
+        { struct bc250_clock_report obs,p;
+          ULONG prevFreq=mhz,prevVid=vid;
+          unsigned ignored=0,readFreq=0,readVid=0;
+          CHECK(SmuObserveClock(&owner,&obs)==STATUS_SUCCESS && obs.ready && obs.observed_mhz==prevFreq && obs.observed_vid==prevVid);
+          CHECK(owner.PassiveClock==1 && mhz==prevFreq && vid==prevVid);
+          before=calls;r.Op=BC250_CLOCK_OP_SET;r.RequestedMHz=1000;r.RequestedMv=820;
+          SmuClockRequest(&owner,&r,TRUE,TRUE,FALSE);
+          CHECK(r.Status==BC250_ESCAPE_STATUS_REFUSED && r.NtStatus==(ULONG)STATUS_DEVICE_BUSY && !r.Ready && calls==before);
+          memset(&p,0xA5,sizeof(p));
+          CHECK(SmuSetPoint(&owner,1500,919,&p)==STATUS_DEVICE_BUSY && !p.ready && calls==before);
+          owner.Caller=PsGetCurrentThread();
+          CHECK(Message(&owner,PPSMC_MSG_RequestGfxclk,1000,&ignored)==-16);
+          CHECK(Message(&owner,PPSMC_MSG_ForceGfxVid,116,&ignored)==-16);
+          CHECK(calls==before);
+          CHECK(Message(&owner,PPSMC_MSG_GetGfxFrequency,0,&readFreq)==0 && readFreq==prevFreq);
+          CHECK(Message(&owner,PPSMC_MSG_GetGfxVid,0,&readVid)==0 && readVid==prevVid);
+          owner.Caller=NULL;
+          r.Op=BC250_CLOCK_OP_READ;r.RequestedMHz=r.RequestedMv=0;
+          SmuClockRequest(&owner,&r,TRUE,FALSE,TRUE);
+          CHECK(r.Status==BC250_ESCAPE_STATUS_DONE && r.ObservedMHz==prevFreq && r.ObservedVid==prevVid);
+          owner.PassiveClock=0; }
+        r.Op=BC250_CLOCK_OP_SET;
         // The governor's own path, and its temperature read without a message.
         { struct bc250_clock_report p;LONG mc=0;unsigned ignored=0;
           CHECK(SmuSetPoint(&owner,1700,952,&p)==STATUS_SUCCESS && p.ready && p.observed_mhz==1700 && p.observed_vid==95);

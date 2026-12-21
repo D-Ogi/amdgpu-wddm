@@ -42,6 +42,7 @@ void BoardProviderUnbind(BC250_DEVICE* device)
     // A stopped device runs no overclock tier or wide-UV gate; the next start decides them again.
     InterlockedExchange(&device->Smu.OcTier, 0);
     InterlockedExchange(&device->Smu.WideUv, 0);
+    InterlockedExchange(&device->Smu.PassiveClock, 0);
     device->OcTier = 0;
 }
 void BoardProviderCaps(BC250_DEVICE* device, void* raw, ULONG bytes, ULONG flags)

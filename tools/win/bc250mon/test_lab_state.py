@@ -167,6 +167,7 @@ class DpmAndHealthFlagTest(unittest.TestCase):
             self.assertEqual(cs_const(view, cs), define(ESCAPE_HEADER, 'BC250_DPM_FLAG_' + suffix), suffix)
         self.assertEqual(cs_const(view, 'ModeFixed'), define(DPM_HEADER, 'BC250_DPM_MODE_FIXED'))
         self.assertEqual(cs_const(view, 'ModeDpm'), define(DPM_HEADER, 'BC250_DPM_MODE_DPM'))
+        self.assertEqual(cs_const(view, 'ModePassive'), define(DPM_HEADER, 'BC250_DPM_MODE_PASSIVE'))
 
     def test_throttle_names(self):
         table = cs_name_table('DpmThrottle')

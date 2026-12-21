@@ -126,6 +126,16 @@ void bc250_dpm_decide(const struct bc250_dpm_request *r, struct bc250_dpm_decisi
 	 * interop_policy.c clears InteropClosedReason when a switch is open again. */
 	d->clear_closed = r->closed_present;
 	d->closed_reason = 0u;
+	if (d->requested == BC250_DPM_MODE_PASSIVE) {
+		/* Passive telemetry-only mode: never touch GPU clock/voltage; clear stale software-governor marks. */
+		d->mode = BC250_DPM_MODE_PASSIVE;
+		d->max_mhz = 0u;
+		d->max_level = BC250_DPM_FLOOR_LEVEL;
+		d->reason = BC250_DPM_REASON_NONE;
+		d->clear_pending = r->pending_present;
+		d->clear_session = r->session_present;
+		return;
+	}
 	if (d->requested != BC250_DPM_MODE_DPM) {
 		/* Kept as written: the typo is the user's to fix, the marks stay for the next try. */
 		d->reason = BC250_DPM_REASON_INVALID_SETTING;
