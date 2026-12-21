@@ -1,0 +1,98 @@
+// Host test of per-IP display capabilities and promotion gates in dcn_caps.h.
+// Compiled in both release and lab flavours (with/without AMDGPU_WDDM_LAB_FLAVOUR).
+#include <stdio.h>
+#include "../dcn_caps.h"
+
+static unsigned g_checks, g_failures;
+#define CHECK(x) do { ++g_checks; if (!(x)) { ++g_failures; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
+
+int main(void)
+{
+    const BC250_DCN_CAPS* c = Bc250DcnCapsForPci(0x1002u, 0x13FEu);
+    BC250_DCN_CAPS synth;
+
+    CHECK(c == &Bc250DcnCaps201);
+    CHECK(Bc250DcnCapsForPci(0x1002u, 0x9999u) == 0);
+    CHECK(Bc250DcnCapsForPci(0x10DEu, 0x13FEu) == 0);
+    CHECK(Bc250DcnCapsForPciId(0x13FE1002ul) == &Bc250DcnCaps201);
+    CHECK(Bc250DcnCapsForPciId(0ul) == 0);
+
+    // Verified DCN 2.01 hardware facts from Linux dcn201_resource.c:
+    // 4 pipes, 2 timing generators, 0 DSC engines, no HPO FRL/DP2.0, DCN2 color, OPTC2 DRR, 10bpc wire.
+    CHECK(c->Version == BC250_DCN_2_01);
+    CHECK(c->Pipes == 4u && c->TimingGenerators == 2u);
+    CHECK(c->DscCount == 0u && c->HpoFrlCount == 0u && c->HpoDpLinkCount == 0u);
+    CHECK(c->ColorArch == BC250_DCN_COLOR_DCN2 && c->DrrArch == BC250_DCN_DRR_OPTC2);
+    CHECK(c->MaxWireBpc == 10u && c->SupportsYCbCr420 == 1u && c->SupportsDpFec == 1u && c->SupportsPconFrl == 1u);
+
+    // All new display-wave gates start NONE on DCN 2.01 in Wave D0.
+    CHECK(!Bc250DcnCapsHdr10(c));
+    CHECK(!Bc250DcnCapsHdrFp16(c, 0) && !Bc250DcnCapsHdrFp16(c, 1));
+    CHECK(!Bc250DcnCapsVrr(c));
+    CHECK(!Bc250DcnCapsPcon(c));
+    CHECK(!Bc250DcnCapsDsc(c));
+    CHECK(!Bc250DcnCapsPconDsc(c));
+
+    // NULL row fails closed on every helper.
+    CHECK(!Bc250DcnCapsHdr10(0) && !Bc250DcnCapsHdrFp16(0, 1));
+    CHECK(!Bc250DcnCapsVrr(0) && !Bc250DcnCapsPcon(0));
+    CHECK(!Bc250DcnCapsDsc(0) && !Bc250DcnCapsPconDsc(0));
+
+    // Hard hardware-fact invariant: DscCount == 0 ALWAYS refuses DSC and PCON-DSC, even if Dsc == PROVEN.
+    synth = *c;
+    synth.DscCount = 0u;
+    synth.Dsc = BC250_DCN_FEAT_PROVEN;
+    synth.Pcon = BC250_DCN_FEAT_PROVEN;
+    CHECK(Bc250DcnCapsPcon(&synth));
+    CHECK(!Bc250DcnCapsDsc(&synth));
+    CHECK(!Bc250DcnCapsPconDsc(&synth));
+
+    // Synthetic DCN 3.x-like row with hardware DSC engines admits DSC and PCON-DSC only when gated.
+    synth.DscCount = 4u;
+    synth.Dsc = BC250_DCN_FEAT_NONE;
+    CHECK(!Bc250DcnCapsDsc(&synth) && !Bc250DcnCapsPconDsc(&synth));
+    synth.Dsc = BC250_DCN_FEAT_WITNESS;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    CHECK(Bc250DcnCapsDsc(&synth) && Bc250DcnCapsPconDsc(&synth));
+#else
+    CHECK(!Bc250DcnCapsDsc(&synth) && !Bc250DcnCapsPconDsc(&synth));
+#endif
+    synth.Dsc = BC250_DCN_FEAT_PROVEN;
+    CHECK(Bc250DcnCapsDsc(&synth) && Bc250DcnCapsPconDsc(&synth));
+
+    // HDR10 requires MaxWireBpc >= 10 and a valid ColorArch.
+    synth = *c;
+    synth.Hdr10 = BC250_DCN_FEAT_PROVEN;
+    CHECK(Bc250DcnCapsHdr10(&synth));
+    synth.MaxWireBpc = 8u;
+    CHECK(!Bc250DcnCapsHdr10(&synth));
+    synth.MaxWireBpc = 10u;
+    synth.ColorArch = BC250_DCN_COLOR_NONE;
+    CHECK(!Bc250DcnCapsHdr10(&synth));
+
+    // HdrFp16 requires both HdrFp16 gate AND Primary64 plane planning.
+    synth = *c;
+    synth.HdrFp16 = BC250_DCN_FEAT_PROVEN;
+    synth.Primary64 = BC250_DCN_PRIMARY_NONE;
+    CHECK(!Bc250DcnCapsHdrFp16(&synth, 0) && !Bc250DcnCapsHdrFp16(&synth, 1));
+    synth.Primary64 = BC250_DCN_PRIMARY_WITNESS;
+    CHECK(!Bc250DcnCapsHdrFp16(&synth, 0) && Bc250DcnCapsHdrFp16(&synth, 1));
+    synth.Primary64 = BC250_DCN_PRIMARY_PROVEN;
+    CHECK(Bc250DcnCapsHdrFp16(&synth, 0));
+
+    // VRR requires valid DrrArch and flavour-admitted Vrr state.
+    synth = *c;
+    synth.Vrr = BC250_DCN_FEAT_WITNESS;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    CHECK(Bc250DcnCapsVrr(&synth));
+#else
+    CHECK(!Bc250DcnCapsVrr(&synth));
+#endif
+    synth.Vrr = BC250_DCN_FEAT_PROVEN;
+    CHECK(Bc250DcnCapsVrr(&synth));
+    synth.DrrArch = BC250_DCN_DRR_NONE;
+    CHECK(!Bc250DcnCapsVrr(&synth));
+
+    printf("dcn_caps_test: %u checks, %u failures\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}

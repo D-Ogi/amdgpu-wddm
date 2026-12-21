@@ -133,3 +133,79 @@
 # define DP_DS_PORT_TYPE_HDMI		    3
 
 # define DP_DS_PORT_TYPE_DP_DUALMODE        5
+
+# define DP_MSA_TIMING_PAR_IGNORED	    (1 << 6) /* eDP */
+
+# define DP_EXTENDED_RECEIVER_CAP_FIELD_PRESENT	(1 << 7) /* DP 1.3 */
+
+#define DP_DSC_SUPPORT                      0x060   /* DP 1.4 */
+
+# define DP_DSC_DECOMPRESSION_IS_SUPPORTED  (1 << 0)
+
+# define DP_DSC_PASSTHROUGH_IS_SUPPORTED    (1 << 1)
+
+# define DP_PCON_MAX_FRL_BW                 (7 << 2)
+
+# define DP_PCON_MAX_0GBPS                  (0 << 2)
+
+# define DP_PCON_MAX_9GBPS                  (1 << 2)
+
+# define DP_PCON_MAX_18GBPS                 (2 << 2)
+
+# define DP_PCON_MAX_24GBPS                 (3 << 2)
+
+# define DP_PCON_MAX_32GBPS                 (4 << 2)
+
+# define DP_PCON_MAX_40GBPS                 (5 << 2)
+
+# define DP_PCON_MAX_48GBPS                 (6 << 2)
+
+# define DP_PCON_SOURCE_CTL_MODE            (1 << 5)
+
+# define DP_DS_HDMI_YCBCR420_PASS_THROUGH   (1 << 2)
+
+# define DP_DS_HDMI_YCBCR444_TO_422_CONV    (1 << 3)
+
+# define DP_DS_HDMI_YCBCR444_TO_420_CONV    (1 << 4)
+
+#define DP_FEC_CAPABILITY		    0x090    /* 1.4 */
+
+# define DP_FEC_CAPABLE			    (1 << 0)
+
+#define DP_DP13_DPCD_REV                    0x2200
+
+#define DP_DPRX_FEATURE_ENUMERATION_LIST    0x2210  /* DP 1.3 */
+
+# define DP_VSC_SDP_EXT_FOR_COLORIMETRY_SUPPORTED	(1 << 3)  /* DP 1.3 */
+
+#define DP_DPRX_FEATURE_ENUMERATION_LIST_CONT_1         0x2214 /* 2.0 E11 */
+
+# define DP_ADAPTIVE_SYNC_SDP_SUPPORTED    (1 << 0)
+
+#define DP_PCON_HDMI_POST_FRL_STATUS          0x3036
+
+# define DP_PCON_HDMI_LINK_MODE               (1 << 0)
+
+# define DP_PCON_HDMI_MODE_TMDS               0
+
+# define DP_PCON_HDMI_MODE_FRL                1
+
+# define DP_PCON_HDMI_FRL_TRAINED_BW          (0x3F << 1)
+
+# define DP_PCON_FRL_TRAINED_BW_9GBPS	      (1 << 1)
+
+# define DP_PCON_FRL_TRAINED_BW_18GBPS	      (1 << 2)
+
+# define DP_PCON_FRL_TRAINED_BW_24GBPS	      (1 << 3)
+
+# define DP_PCON_FRL_TRAINED_BW_32GBPS	      (1 << 4)
+
+# define DP_PCON_FRL_TRAINED_BW_40GBPS	      (1 << 5)
+
+# define DP_PCON_FRL_TRAINED_BW_48GBPS	      (1 << 6)
+
+#define DP_PCON_HDMI_TX_LINK_STATUS           0x303B
+
+# define DP_PCON_HDMI_TX_LINK_ACTIVE          (1 << 0)
+
+# define DP_PCON_FRL_READY		      (1 << 1)

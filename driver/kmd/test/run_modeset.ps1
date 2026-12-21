@@ -46,6 +46,7 @@ $env:TEMP = "$Root\scratch\tmp"; $env:TMP = $env:TEMP
 $env:INCLUDE = ''; $env:LIB = ''
 
 $tests = [ordered]@{
+    'dcn_caps_test'  = @()
     'edid_test'      = @('edid.c')
     'dpaux_test'     = @('dpaux.c', 'display_io.c', 'edid.c')
     'ddc_test'       = @('../shim/bc250_ddc.c', '../shim/bc250_dual_mode.c', 'display_io.c', 'edid.c')
@@ -116,6 +117,18 @@ foreach ($t in $tests.Keys) {
     & "$Out\$t.exe"
     if ($LASTEXITCODE -ne 0) { $failed += $t }
 }
+# Verify per-IP display promotion gates under AMDGPU_WDDM_LAB_FLAVOUR too.
+$labObj = Join-Path $obj 'dcn_caps_test_lab'
+New-Item -ItemType Directory -Force $labObj | Out-Null
+Remove-Item "$labObj\*.obj" -Force -ErrorAction SilentlyContinue
+& $cl /nologo /TC /W4 /WX /O2 /MT /DAMDGPU_WDDM_LAB_FLAVOUR `
+    "/I$kmd" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" `
+    "/I$sdk\Include\$KitVersion\ucrt" "/Fo$labObj\" "/Fe$Out\dcn_caps_test_lab.exe" `
+    (Join-Path $here 'dcn_caps_test.c') `
+    /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$sdklib\ucrt\x64" "/LIBPATH:$sdklib\um\x64"
+if ($LASTEXITCODE -ne 0) { throw 'Host build of dcn_caps_test (lab) failed' }
+& "$Out\dcn_caps_test_lab.exe"
+if ($LASTEXITCODE -ne 0) { $failed += 'dcn_caps_test_lab' }
 if ($failed.Count) { Write-Host "modeset host tests failed: $($failed -join ', ')"; exit 1 }
 Write-Host 'modeset host tests passed'
 exit 0

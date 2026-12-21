@@ -1,6 +1,7 @@
 // One serialized connector discovery. No allocation, Windows calls or PHY writes.
 #pragma once
 #include "bc250_ddc.h"
+#include "bc250_dp_train.h"
 #include "../kmd/edid.h"
 
 enum bc250_sink_kind { BC250_SINK_NONE, BC250_SINK_DP, BC250_SINK_HDMI, BC250_SINK_DVI };
@@ -18,6 +19,8 @@ typedef struct BC250_SINK {
     unsigned char DownstreamPort[16];
     unsigned DownstreamRead, DownstreamType;
     unsigned long DownstreamKhz;
+    unsigned char ExtDpcd[16];
+    BC250_DP_EXT_CAPS ExtCaps;
     BC250_DUAL_MODE_ADAPTER Adapter;
     BC250_EDID_INFO Info;
     BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];

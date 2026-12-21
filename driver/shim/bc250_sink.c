@@ -58,6 +58,29 @@ long Bc250SinkDiscover(BC250_DISP_IO* raw,const BC250_SINK_GUARD* guard,unsigned
                     &r->DownstreamType,&converter);
                 r->DownstreamKhz=converter;
             }
+            {
+                unsigned extRead=0,featRead=0,dscRead=0,fecRead=0,pconRead=0;
+                unsigned char feat[BC250_DP_DPRX_FEATURE_LEN]={0},dscByte=0,fecByte=0,postFrl=0,txStat=0;
+                const unsigned char *effCaps=r->Dpcd;
+                if(Bc250DpExtCapsPresent(r->Dpcd)) {
+                    extRead=Bc250AuxDpcdRead(&aux,BC250_DP_EXT_CAP_DPCD,r->ExtDpcd,sizeof(r->ExtDpcd))>=0;
+                    if(extRead) effCaps=r->ExtDpcd;
+                    else memset(r->ExtDpcd,0,sizeof(r->ExtDpcd));
+                    featRead=Bc250AuxDpcdRead(&aux,BC250_DP_DPRX_FEATURE_DPCD,feat,sizeof(feat))>=0;
+                }
+                if(Bc250DpRevAtLeast14(r->Dpcd,extRead?r->ExtDpcd:NULL)) {
+                    dscRead=Bc250AuxDpcdRead(&aux,BC250_DP_DSC_SUPPORT_DPCD,&dscByte,1)>=0;
+                    fecRead=Bc250AuxDpcdRead(&aux,BC250_DP_FEC_CAP_DPCD,&fecByte,1)>=0;
+                }
+                if(r->DownstreamRead && Bc250DpPconMaxFrlGbps(effCaps,r->DownstreamPort,r->DownstreamType)>0u) {
+                    if(Bc250AuxDpcdRead(&aux,BC250_DP_PCON_POST_FRL_DPCD,&postFrl,1)>=0 &&
+                       Bc250AuxDpcdRead(&aux,BC250_DP_PCON_TX_STATUS_DPCD,&txStat,1)>=0)
+                        pconRead=1u;
+                }
+                Bc250DpDecodeExtCaps(r->Dpcd,extRead?r->ExtDpcd:NULL,featRead?feat:NULL,
+                    dscRead,dscByte,fecRead,fecByte,r->DownstreamRead?r->DownstreamPort:NULL,
+                    r->DownstreamType,pconRead,postFrl,txStat,&r->ExtCaps);
+            }
             if(!r->MaxPixelClockKhz) status=BC250_DISP_STATUS_NOT_SUPPORTED;
             else {
                 r->Phase=BC250_SINK_PHASE_AUX_EDID;

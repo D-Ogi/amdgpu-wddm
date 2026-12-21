@@ -71,5 +71,48 @@ int Bc250DpDownstreamPortReadable(const uint8_t Caps[16]);
 uint32_t Bc250DpDownstreamLimit(const uint8_t Caps[16], const uint8_t *Port, unsigned *Type);
 // What a DP sink takes: Bc250DpMaxPixelClock under the converter limit. 0 when the caps are not valid.
 uint32_t Bc250DpSinkMaxPixelClock(const uint8_t Caps[16], const uint8_t *Port, unsigned *Type, uint32_t *ConverterKHz);
+
+// DP 1.3/1.4 extended receiver, VRR/HDR SDP, FEC, DSC, and autonomous DP->HDMI 2.1 PCON DPCD addresses.
+#define BC250_DP_EXT_CAP_DPCD         0x2200u
+#define BC250_DP_DPRX_FEATURE_DPCD    0x2210u
+#define BC250_DP_DPRX_FEATURE_LEN     5u       // 0x2210..0x2214
+#define BC250_DP_DSC_SUPPORT_DPCD     0x060u
+#define BC250_DP_FEC_CAP_DPCD         0x090u
+#define BC250_DP_PCON_POST_FRL_DPCD   0x3036u
+#define BC250_DP_PCON_TX_STATUS_DPCD  0x303Bu
+
+typedef struct BC250_DP_EXT_CAPS {
+    unsigned ExtCapsRead;
+    unsigned FeatureRead;
+    unsigned VscSdpColorimetry;        // DPCD 0x2210 bit 3
+    unsigned AdaptiveSyncSdp;          // DPCD 0x2214 bit 0
+    unsigned IgnoreMsaTiming;          // DPCD 0x0007 (or 0x2207) bit 6
+    unsigned FecCapable;               // DPCD 0x0090 bit 0
+    unsigned DscDecompression;         // DPCD 0x0060 bit 0
+    unsigned DscPassthrough;           // DPCD 0x0060 bit 1
+    unsigned PconMaxFrlGbps;           // 0, 9, 18, 24, 32, 40 or 48 Gbps from DPCD 0x082[4:2]
+    unsigned PconSourceCtlMode;        // DPCD 0x082 bit 5
+    unsigned PconYCbCr420PassThrough;  // DPCD 0x083 bit 2
+    unsigned PconYCbCr444To422Conv;    // DPCD 0x083 bit 3
+    unsigned PconYCbCr444To420Conv;    // DPCD 0x083 bit 4
+    unsigned PconStatusRead;
+    unsigned PconLinkFrl;              // DPCD 0x3036 bit 0 (1 = FRL, 0 = TMDS)
+    unsigned PconTrainedFrlGbps;       // 0, 9, 18, 24, 32, 40 or 48 Gbps from DPCD 0x3036[6:1]
+    unsigned PconTxLinkActive;         // DPCD 0x303B bit 0
+    unsigned PconFrlReady;             // DPCD 0x303B bit 1
+} BC250_DP_EXT_CAPS;
+
+// Nonzero when DPCD 0x00E advertises the DP 1.3+ extended receiver capability field at 0x2200.
+int Bc250DpExtCapsPresent(const uint8_t Caps[16]);
+// Nonzero when the effective DPCD revision (ExtCaps[0] if present, else Caps[0]) is at least 1.4.
+int Bc250DpRevAtLeast14(const uint8_t Caps[16], const uint8_t *ExtCaps);
+// Maximum HDMI 2.1 FRL bandwidth (Gbps) advertised by a DP->HDMI branch port, or 0 if not a FRL PCON.
+unsigned Bc250DpPconMaxFrlGbps(const uint8_t Caps[16], const uint8_t *Port, unsigned DownstreamType);
+// Decodes optional DP 1.3/1.4 extended receiver, FEC, DSC, and PCON capability bytes into Out (zeroed first).
+void Bc250DpDecodeExtCaps(const uint8_t Caps[16], const uint8_t *ExtCaps, const uint8_t *FeatureBytes,
+    unsigned HasDscByte, uint8_t DscByte, unsigned HasFecByte, uint8_t FecByte,
+    const uint8_t *Port, unsigned DownstreamType,
+    unsigned HasPconStatus, uint8_t PostFrlStatus, uint8_t TxLinkStatus, BC250_DP_EXT_CAPS *Out);
+
 enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *Io,
     const uint8_t Caps[16], uint32_t PixelKHz, BC250_DP_TRAIN_RESULT *Result);
