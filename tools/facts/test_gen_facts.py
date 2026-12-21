@@ -176,6 +176,136 @@ class FactsGate(unittest.TestCase):
         self.assertEqual(self.run_gen('next-id'), 0)
         self.assertEqual(self.output.getvalue().strip(), 'M4')
 
+    def test_structured_measurements_roundtrip_and_rejections(self):
+        with_meas = GOOD + '''\
+  - id: M4
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "Exact rational benchmark example"
+    measurements:
+      - {"subject": "Qwen3.6-35B-A3B UD-IQ2_M", "metric": "tg64", "value": "74.52", "unit": "tok/s", "conditions": {"gpu_layers": 99, "backend": "HIP"}, "baseline": {"subject": "bc250-rocm", "value": "71.2"}}
+'''
+        self.write(with_meas)
+        self.assertEqual(self.run_gen('--write'), 0, self.output.getvalue())
+        self.assertEqual(self.run_gen('--check'), 0, self.output.getvalue())
+        # Canonical dump must sort condition keys alphabetically.
+        dumped = (self.data / 'hw.yaml').read_text(encoding='utf-8')
+        self.assertIn('"conditions": {"backend": "HIP", "gpu_layers": 99}', dumped)
+
+        # Float value must be rejected fail-closed.
+        self.write(with_meas.replace('"value": "74.52"', '"value": 74.52'))
+        self.assertFails('forbids float or bool')
+
+        # Unknown measurement key must be rejected.
+        self.write(with_meas.replace('"unit": "tok/s"', '"unit": "tok/s", "bogus": 1'))
+        self.assertFails('unknown measurement key bogus')
+
+        # Float in conditions must be rejected.
+        self.write(with_meas.replace('"gpu_layers": 99', '"gpu_layers": 99.5'))
+        self.assertFails('no float')
+
+        # Negative uncertainty must be rejected.
+        self.write(with_meas.replace('"unit": "tok/s"', '"unit": "tok/s", "uncertainty": "-0.1"'))
+        self.assertFails('uncertainty must be non-negative')
+
+        # Duplicate measurement id across facts must be rejected.
+        dup_meas = GOOD + '''\
+  - id: M4
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "First"
+    measurements:
+      - {"id": "bench-1", "subject": "A", "metric": "fps", "value": "60", "unit": "FPS"}
+  - id: M5
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "Second"
+    measurements:
+      - {"id": "bench-1", "subject": "B", "metric": "fps", "value": "61", "unit": "FPS"}
+'''
+        self.write(dup_meas)
+        self.assertFails("duplicate measurement id 'bench-1'")
+
+    def test_adversarial_parser_hardening(self):
+        base_meas = GOOD + '''\
+  - id: M4
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "Adversarial baseline"
+    measurements:
+      - {"subject": "S", "metric": "fps", "value": {"den": 3, "num": 1}, "unit": "FPS", "uncertainty": {"den": 10, "num": 1}, "baseline": {"value": {"den": 2, "num": 1}, "subject": "B"}}
+'''
+        # Canonical {num, den} and baseline key ordering roundtrip.
+        self.write(base_meas)
+        self.assertEqual(self.run_gen('--write'), 0, self.output.getvalue())
+        self.assertEqual(self.run_gen('--check'), 0, self.output.getvalue())
+        dumped = (self.data / 'hw.yaml').read_text(encoding='utf-8')
+        self.assertIn('"value": {"num": 1, "den": 3}', dumped)
+        self.assertIn('"uncertainty": {"num": 1, "den": 10}', dumped)
+        self.assertIn('"baseline": {"subject": "B", "value": {"num": 1, "den": 2}}', dumped)
+
+        # Booleans, NaN, Infinity, duplicate JSON keys (top-level and nested).
+        self.write(base_meas.replace('{"den": 3, "num": 1}', 'true'))
+        self.assertFails('forbids float or bool')
+        self.write(base_meas.replace('{"den": 3, "num": 1}', 'NaN'))
+        self.assertFails('non-standard JSON constant')
+        self.write(base_meas.replace('{"den": 3, "num": 1}', 'Infinity'))
+        self.assertFails('non-standard JSON constant')
+        self.write(base_meas.replace('"unit": "FPS"', '"unit": "FPS", "unit": "ms"'))
+        self.assertFails("duplicate JSON key 'unit'")
+        self.write(base_meas.replace('{"den": 3, "num": 1}', '{"den": 3, "num": 1, "num": 2}'))
+        self.assertFails("duplicate JSON key 'num'")
+
+        # Stray item after empty measurements: [] fails closed.
+        self.write(GOOD + '''\
+  - id: M4
+    status: CONFIRMED
+    date: "2026-10-31"
+    claim: "Empty list"
+    measurements: []
+      - {"subject": "S", "metric": "fps", "value": "1", "unit": "FPS"}
+''')
+        self.assertFails('outside an edges or measurements list')
+
+        # Oversized unreduced {num, den}, >4300-digit JSON integer, and oversized condition int.
+        big = str(10 ** 2000)
+        self.write(base_meas.replace('{"den": 3, "num": 1}', '{"num": ' + big + ', "den": ' + big + '}'))
+        self.assertFails('exceeds 4096-bit rational bound')
+        huge = '9' * 5000
+        self.write(base_meas.replace('{"den": 3, "num": 1}', huge))
+        self.assertFails('FAIL data')
+        self.write(base_meas.replace('"unit": "FPS"', '"unit": "FPS", "conditions": {"n": ' + big + '}'))
+        self.assertFails('exceeds 4096-bit bound')
+
+        # Lone UTF-16 surrogates, control chars, Unicode line separators, and Bidi controls.
+        for bad_str, needle in (
+            (r'a\uD800b', 'UTF-16 surrogate'),
+            (r'a\u001bb', 'control/separator'),
+            (r'a\rb', 'control/separator'),
+            (r'a\u2028b', 'control/separator'),
+            (r'a\u202eb', 'bidi/format'),
+        ):
+            self.write(base_meas.replace('"subject": "S"', f'"subject": "{bad_str}"'))
+            self.assertFails(needle)
+            self.write(GOOD.replace('"Corrects M2"', f'"{bad_str}"'))
+            self.assertFails(needle)
+
+        # Unicode digits and leading/trailing whitespace in rationals and strings.
+        self.write(base_meas.replace('{"den": 3, "num": 1}', '"\\u0667\\u0664.\\u0665\\u0662"'))
+        self.assertFails('not a valid exact decimal')
+        self.write(base_meas.replace('{"den": 3, "num": 1}', '" 74.52"'))
+        self.assertFails('leading or trailing whitespace')
+        self.write(base_meas.replace('"subject": "S"', '"subject": " S "'))
+        self.assertFails('non-empty trimmed')
+
+        # Malformed calendar dates and trailing newline in date/id.
+        self.write(GOOD.replace('"2026-09-21"', '"2026-02-31"'))
+        self.assertFails('not a valid calendar date')
+        self.write(GOOD.replace('"2026-09-21"', '"2026-99-99"'))
+        self.assertFails('not a valid calendar date')
+        self.write(GOOD.replace('"2026-09-21"', '"\\u0662\\u0660\\u0662\\u0666-\\u0661\\u0660-\\u0663\\u0661"'))
+        self.assertFails('date must be YYYY-MM-DD')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -109,6 +109,7 @@ Keys of a fact, in this order (the generator writes them so):
 | `source` | optional | `S` facts: the source read |
 | `why` | optional | `R` facts: why the claim is refuted |
 | `edges` | optional | relations to other facts, one JSON object per line |
+| `measurements` | optional | exact-rational measurements, one JSON object per line (`subject`, `metric`, `value`, `unit`, optional `id`, `relation`, `conditions`, `uncertainty`, `baseline`). Write decimals as strings like `"74.52"`, never floats |
 
 Text values are double-quoted JSON strings on one line. Links inside them are relative to `docs/`, as in the
 old single-file table. The generator rewrites them for pages one directory down.
