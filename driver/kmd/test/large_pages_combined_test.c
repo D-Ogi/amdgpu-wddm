@@ -193,7 +193,7 @@ static const ULONGLONG g_k64[16] = {
 };
 
 static BC250_DEVICE g_Device;
-static ULONGLONG g_SegmentOffset, g_SegmentLength, g_TableOffset, g_TableLength;
+static ULONGLONG g_SegmentOffset, g_SegmentLength, g_TableOffset, g_TableLength, g_TableBase;
 
 // One start. The request is what WddmStart leaves for LargePages 0, 1 and 2 and for SystemPages64K and
 // SystemSizes64K; the choice, the layout and the translation context are the production text.
@@ -214,6 +214,7 @@ static NTSTATUS Start(ULONG LargePages, ULONG SmallCarveout, int Pages64K, int S
     LogReset();
     WddmSettleLargePageLayout(d, SmallCarveout);
     if (!WddmMemoryLayout(d, &g_SegmentOffset, &g_SegmentLength, &g_TableOffset, &g_TableLength)) return STATUS_UNSUCCESSFUL;
+    g_TableBase = (ULONGLONG)d->VramPhysical.QuadPart + g_TableOffset;
     return VidMmStartLayout(d, g_SegmentOffset, g_SegmentLength, BC250_WDDM_SEGMENT_VRAM,
                             g_TableOffset, g_TableLength, BC250_WDDM_SEGMENT_TABLES);
 }
@@ -246,8 +247,8 @@ static BOOLEAN Gpu(DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u, UINT Slice)
         if (count > Slice) count = Slice;
         if (!VidMmEncodePageTable(u, start, count, &physical, entries)) return FALSE;
         g_Encodes++;
-        if (physical < TABLE_BASE || physical - TABLE_BASE > g_TableBytes - (SIZE_T)count * slots * 8) return FALSE;
-        memcpy(g_Tables + (SIZE_T)(physical - TABLE_BASE), entries, (SIZE_T)count * slots * 8);
+        if (physical < g_TableBase || physical - g_TableBase > g_TableBytes - (SIZE_T)count * slots * 8) return FALSE;
+        memcpy(g_Tables + (SIZE_T)(physical - g_TableBase), entries, (SIZE_T)count * slots * 8);
         if (VidMmCommitPagingUpdate(u, start, count) != STATUS_SUCCESS) return FALSE;
         g_Encodes++;
         start += count;
@@ -275,7 +276,7 @@ static ULONGLONG Walk(ULONGLONG va, BOOLEAN* System)
 {
     ULONGLONG physical = 0;
     BOOLEAN system = FALSE;
-    const BOOLEAN ok = VidMmTranslateViewLocked(TABLE_BASE + T_ROOT, va, &physical, &system, FALSE, FALSE, FALSE);
+    const BOOLEAN ok = VidMmTranslateViewLocked(g_TableBase + T_ROOT, va, &physical, &system, FALSE, FALSE, FALSE);
     if (System) *System = system;
     return ok ? physical : 0;
 }
@@ -299,8 +300,8 @@ static void Hierarchy(void)
 {
     // Root entry 0 -> the level 2 table, its entry 0 -> the level 1 table. PageAddress is a page frame number of the
     // table segment (E18 run 001).
-    CHECK(GpuOne(3, T_ROOT, 0, TABLE_POINTER, T_L2 >> 12, 0) && Entry(T_ROOT, 0) == ((TABLE_BASE + T_L2) | 1));
-    CHECK(GpuOne(2, T_L2, 0, TABLE_POINTER, T_L1 >> 12, 0) && Entry(T_L2, 0) == ((TABLE_BASE + T_L1) | 1));
+    CHECK(GpuOne(3, T_ROOT, 0, TABLE_POINTER, T_L2 >> 12, 0) && Entry(T_ROOT, 0) == ((g_TableBase + T_L2) | 1));
+    CHECK(GpuOne(2, T_L2, 0, TABLE_POINTER, T_L1 >> 12, 0) && Entry(T_L2, 0) == ((g_TableBase + T_L1) | 1));
 }
 
 // ---- both features on --------------------------------------------------------------------------------------------
@@ -731,11 +732,64 @@ static void Sizes(void)
     CHECK(info.Size == 0x401000 && info.Alignment == 0x1000 && bound == 0x401000);
 }
 
+static void GiantGapTables(void)
+{
+    BC250_DEVICE* d = &g_Device;
+    BC250_VIDMM* vm = &g_VidMm;
+    BOOLEAN system;
+    NTSTATUS started;
+
+    VidMmStop();
+    memset(d, 0, sizeof(*d));
+    d->FullWddm = TRUE; d->VramEnabled = TRUE; d->VramWriteEnabled = TRUE;
+    d->VramPhysical.QuadPart = 0x270000000ll; d->VramLength = 8ull << 30; d->VramMcBase = UNIT_MC_BASE;
+    d->Post.Pitch = 2560 * 4; d->Post.Height = 1440; d->Post.PhysicAddress = d->VramPhysical;
+    d->DisplayStart = BC250_DISPLAY_START_INHERITED;
+    d->DisplayReservationEnd = UNIT_RESERVED_END;
+    d->LargePageLayout = BC250_LARGE_PAGE_LAYOUT_GIANT;
+    d->LargePages = TRUE;
+    d->SystemPages64K = TRUE;
+    d->SystemSizes64K = TRUE;
+    LogReset();
+    WddmSettleLargePageLayout(d, 1);
+    CHECK(WddmMemoryLayout(d, &g_SegmentOffset, &g_SegmentLength, &g_TableOffset, &g_TableLength));
+    g_TableBase = (ULONGLONG)d->VramPhysical.QuadPart + g_TableOffset;
+    started = VidMmStartLayout(d, g_SegmentOffset, g_SegmentLength, BC250_WDDM_SEGMENT_VRAM,
+                               g_TableOffset, g_TableLength, BC250_WDDM_SEGMENT_TABLES);
+    CHECK(started == STATUS_SUCCESS && g_Tables != NULL);
+    if (started != STATUS_SUCCESS || g_Tables == NULL) { VidMmStop(); return; }
+    CHECK(d->LargePageLayout == BC250_LARGE_PAGE_LAYOUT_GIANT && d->LargePages);
+    CHECK(g_SegmentOffset == 0x10000000ull && g_SegmentLength == 0x1EE000000ull);
+    CHECK(g_TableOffset == UNIT_RESERVED_END && g_TableLength == BC250_TABLE_BUDGET_CAP);
+    CHECK(g_TableOffset + g_TableLength < g_SegmentOffset);
+    CHECK(vm->Pte.vram_base == 0x280000000ull && vm->Pte.vram_size == 0x1EE000000ull);
+    CHECK(vm->Pte.table_base == 0x273050000ull && vm->Pte.table_size == BC250_TABLE_BUDGET_CAP);
+    CHECK(vm->Pte.large_pages == 1 && vm->Pte.huge_pages_only == 0 && vm->Pte.system_64k == 1);
+    CHECK(Logged("wddm: VRAM layout 1 GiB base: segment 0x280000000 + 0x1EE000000, 0x8FB0000 below the boundary not offered"));
+    Hierarchy();
+    // Level 2 1 GiB page at segment offset 1 GiB and level 1 2 MiB page at offset 4 MiB + 64 KiB host leaf.
+    CHECK(GpuOne(2, T_L2, 1, VRAM_LARGE, 0x40000000ull >> 12, 0));
+    CHECK(Walk(0x40000000ull + 0x12345ull, &system) == 0x2C0012345ull && !system);
+    CHECK(GpuOne(1, T_L1, 1, VRAM_LARGE, 0x400000ull >> 12, 0));
+    CHECK(Walk(VA(1, 0x5678), &system) == 0x280405678ull && !system);
+    // Recovered top 64 MiB of SegmentId=1 ([0x1EA000000, 0x1EE000000)): 2 MiB page at 0x1EC000000 succeeds;
+    // past-end 0x1EE000000 and LargePage on BC250_WDDM_SEGMENT_TABLES are refused.
+    CHECK(GpuOne(1, T_L1, 3, VRAM_LARGE, 0x1EC000000ull >> 12, 0));
+    CHECK(Walk(VA(3, 0x2000), &system) == 0x46C002000ull && !system);
+    REFUSED(GpuOne(1, T_L1, 4, VRAM_LARGE, 0x1EE000000ull >> 12, 0));
+    REFUSED(GpuOne(1, T_L1, 4, TABLE_POINTER | BC250_DXGK_PTE_LARGEPAGE, 0x200000ull >> 12, 0));
+    CHECK(GpuOne(1, T_L1, 2, TABLE_POINTER | PAGE_64K, T_A >> 12, 0) && Entry(T_L1, 2) == ((g_TableBase + T_A) | 1));
+    CHECK(GpuOne(0, T_A, 0, HOST_RW, 0x10f1e0, 1));
+    CHECK(Walk(VA(2, 0x2345), &system) == 0x10f1e2345ull && system);
+    VidMmStop();
+}
+
 int main(void)
 {
     BothOn();
     OtherArms();
     Sizes();
+    GiantGapTables();
     printf("large pages combined: %u checks, %u failures\n", g_Checks, g_Failures);
     return g_Failures ? 1 : 0;
 }

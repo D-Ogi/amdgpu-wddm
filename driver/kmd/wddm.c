@@ -5707,7 +5707,7 @@ void WddmDpc(_Inout_ BC250_DEVICE* Device)
 static BOOLEAN WddmMemoryLayout(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG* Offset, _Out_ ULONGLONG* Length,
                                 _Out_ ULONGLONG* TableOffset, _Out_ ULONGLONG* TableLength)
 {
-    ULONGLONG fbOffset,framebufferEnd=0,available,limit,tableBytes;
+    ULONGLONG fbOffset,framebufferEnd=0,rawEnd,available,limit,tableBytes;
     *Offset=*Length=*TableOffset=*TableLength=0;
     if (!Device->VramEnabled || Device->VramLength<=BC250_VRAM_TOP_RESERVED) return FALSE;
     limit=Device->VramLength-BC250_VRAM_TOP_RESERVED;
@@ -5729,11 +5729,12 @@ static BOOLEAN WddmMemoryLayout(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG
     // the top of the address space would otherwise underflow the overflow guard below and round to a plausible
     // layout.
     if (framebufferEnd>=limit) return FALSE;
+    rawEnd=framebufferEnd;
     // With large pages the segment starts on a 1 GiB physical boundary. Without AllowNonAlignedLargePageAddress,
     // VidMm sets LargePage only on an address aligned to the leaf table coverage (DXGK_GPUMMUCAPS), and that
     // address is a segment offset. The translation needs a 2 MiB page 2 MiB aligned and a 1 GiB page 1 GiB aligned,
     // in the physical address, which is the base plus the offset. With the base on 1 GiB, an aligned offset is an
-    // aligned address for both pages. The VRAM below the boundary is not offered.
+    // aligned address for both pages. The VRAM below the boundary is not offered to SegmentId=1.
     //   The HUGE layout puts the base on a 2 MiB boundary instead, for a carve-out that holds no 1 GiB boundary.
     // An aligned 2 MiB offset is then an aligned 2 MiB address, which is all a level 1 page needs, and less than
     // 2 MiB is not offered. A 1 GiB page has no such guarantee there, so vidmm.c refuses level 2 on
@@ -5767,6 +5768,17 @@ static BOOLEAN WddmMemoryLayout(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG
     // does not fit, and then the segment is below 1 GiB already (vram_geometry_test.c); this line makes it a rule.
     if (Device->LargePageLayout==BC250_LARGE_PAGE_LAYOUT_HUGE && available-tableBytes>=BC250_VIDMM_GIANT_PAGE_BYTES)
         return FALSE;
+    // Per-IP GIANT layout: SegmentId=3 holds only 4 KiB page tables (never LargePage). When the alignment gap between
+    // the display reservation and the 1 GiB physical boundary holds the full table budget, place SegmentId=3 in that
+    // gap so SegmentId=1 keeps the entire aligned region above the boundary (up to +64 MiB recovered on any GPU).
+    if (Device->LargePageLayout==BC250_LARGE_PAGE_LAYOUT_GIANT && rawEnd<=MAXULONGLONG-65535ull) {
+        const ULONGLONG gapStart=(rawEnd+65535ull)&~65535ull;
+        if (gapStart<=framebufferEnd && framebufferEnd-gapStart>=tableBytes) {
+            *Offset=framebufferEnd;*Length=available;
+            *TableOffset=gapStart;*TableLength=tableBytes;
+            return TRUE;
+        }
+    }
     *Offset=framebufferEnd;*Length=available-tableBytes;
     *TableOffset=*Offset+*Length;*TableLength=tableBytes;
     return TRUE;
@@ -5800,8 +5812,10 @@ static void WddmSettleLargePageLayout(_Inout_ BC250_DEVICE* Device, ULONG SmallC
     // The two differences are for the log only, and are 0 instead of a wrapped number if that ever does not hold.
     Device->LargePageLayout=BC250_LARGE_PAGE_LAYOUT_GIANT;
     if (WddmMemoryLayout(Device,&offset,&length,&tableOffset,&tableLength)) {
+        const ULONGLONG below=(plain && offset>=plainOffset) ? offset-plainOffset : 0;
+        const ULONGLONG unused=(tableOffset<offset && below>=tableLength) ? below-tableLength : below;
         GuardLog("wddm: VRAM layout 1 GiB base: segment 0x%llX + 0x%llX, 0x%llX below the boundary not offered",
-                 base+offset,length,(plain && offset>=plainOffset) ? offset-plainOffset : 0);
+                 base+offset,length,unused);
         return;
     }
     if (SmallCarveout==1) {

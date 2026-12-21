@@ -394,7 +394,13 @@ static void small_carveout_cases(void)
    CHECK(d.LargePages);
    if(!WddmMemoryLayout(&d,&off,&len,&table,&tablelen)){CHECK(0);continue;}
    start=bases[b]+off;boundary=(start+GIANT_MASK)&~GIANT_MASK;
-   if(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_GIANT){giant++;CHECK((start&GIANT_MASK)==0);continue;}
+   if(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_GIANT){
+    giant++;
+    CHECK((start&GIANT_MASK)==0);
+    CHECK(table>=d.DisplayReservationEnd && (table+tablelen<=off || table==off+len));
+    CHECK(table+tablelen<=d.VramLength-BC250_VRAM_TOP_RESERVED && off+len<=d.VramLength-BC250_VRAM_TOP_RESERVED);
+    continue;
+   }
    huge++;
    CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_HUGE && (start&HUGE_MASK)==0);
    CHECK(boundary+BC250_VIDMM_GIANT_PAGE_BYTES>start+len);
@@ -423,11 +429,53 @@ int main(void){
   CHECK(!off && !len && !table && !tablelen);
   // Large-page layout: the segment starts on the first 1 GiB physical boundary above the framebuffer and
   // the display reservation, and the offset stays a segment offset (base plus offset is the aligned address).
-  d.DisplayReservationEnd=64ull*1024*1024;d.LargePageLayout=TRUE;
-  CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
-  CHECK((((ULONGLONG)d.VramPhysical.QuadPart+off)&(BC250_VIDMM_GIANT_PAGE_BYTES-1))==0);
-  CHECK(off>=64ull*1024*1024 && off<64ull*1024*1024+BC250_VIDMM_GIANT_PAGE_BYTES && len>0 && table==off+len);
-  CHECK(table+tablelen<=d.VramLength-BC250_VRAM_TOP_RESERVED);
+  // When the pre-boundary gap holds the full table budget (here 192 MiB >= 64 MiB), SegmentId=3 sits in that
+  // gap so SegmentId=1 recovers the full 64 MiB above the 1 GiB boundary.
+  {
+   ULONGLONG plainOff,plainLen,plainTable,plainTableLen;
+   d.DisplayReservationEnd=64ull*1024*1024;d.LargePageLayout=BC250_LARGE_PAGE_LAYOUT_NONE;
+   CHECK(WddmMemoryLayout(&d,&plainOff,&plainLen,&plainTable,&plainTableLen));
+   d.LargePageLayout=BC250_LARGE_PAGE_LAYOUT_GIANT;
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+   CHECK((((ULONGLONG)d.VramPhysical.QuadPart+off)&(BC250_VIDMM_GIANT_PAGE_BYTES-1))==0);
+   CHECK(off==256ull*1024*1024 && table==64ull*1024*1024 && tablelen==BC250_TABLE_BUDGET_CAP);
+   CHECK(table+tablelen<=off && off+len==d.VramLength-BC250_VRAM_TOP_RESERVED);
+   CHECK(len==plainLen-(off-plainOff)+tablelen);
+   check_caps(&d,len);
+   // Exact fit: 192 MiB reservation leaves exactly 64 MiB below the 256 MiB boundary, zero unused gap.
+   d.DisplayReservationEnd=192ull*1024*1024;
+   settle(&d,1,0);
+   CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_GIANT && d.LargePages);
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+   CHECK(off==256ull*1024*1024 && table==192ull*1024*1024 && table+tablelen==off);
+   CHECK(off+len==d.VramLength-BC250_VRAM_TOP_RESERVED && logged("0x0 below the boundary not offered"));
+   // Unaligned reservation end: table start rounds up to 64 KiB and never overlaps the reservation.
+   d.DisplayReservationEnd=64ull*1024*1024+1;
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+   CHECK(table==64ull*1024*1024+65536ull && (table&65535ull)==0 && table>=d.DisplayReservationEnd && table+tablelen<=off);
+   // Unaligned fallback boundary: 192 MiB + 1 rounds gapStart up to 192 MiB + 64 KiB, leaving < 64 MiB below 256 MiB.
+   d.DisplayReservationEnd=192ull*1024*1024+1;
+   settle(&d,1,0);
+   CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_GIANT && d.LargePages);
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+   CHECK(off==256ull*1024*1024 && table==off+len && table+tablelen==d.VramLength-BC250_VRAM_TOP_RESERVED);
+   CHECK(logged("0x3FFFFFF below the boundary not offered"));
+   // Gap one 64 KiB unit short of tablelen: falls back cleanly to placing tables at the top of SegmentId=1.
+   d.DisplayReservationEnd=192ull*1024*1024+65536ull;
+   settle(&d,1,0);
+   CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_GIANT && d.LargePages);
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+   CHECK(off==256ull*1024*1024 && table==off+len && table+tablelen==d.VramLength-BC250_VRAM_TOP_RESERVED);
+   CHECK(logged("0x3FF0000 below the boundary not offered"));
+   // Zero-gap case: reservation ends exactly on the 1 GiB boundary (rawEnd == framebufferEnd).
+   d.DisplayReservationEnd=256ull*1024*1024;
+   settle(&d,1,0);
+   CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_GIANT && d.LargePages);
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+   CHECK(off==256ull*1024*1024 && table==off+len && table+tablelen==d.VramLength-BC250_VRAM_TOP_RESERVED);
+   CHECK(logged("0x0 below the boundary not offered"));
+   d.DisplayReservationEnd=64ull*1024*1024;
+  }
   d.LargePageLayout=FALSE;
   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
   CHECK(off==64ull*1024*1024);
