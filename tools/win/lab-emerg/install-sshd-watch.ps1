@@ -29,7 +29,14 @@ function Stop-Watch {
     $until = (Get-Date).AddSeconds($stopWaitSeconds)
     while ((Get-WatchCount) -gt 0 -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
     # Unregister-ScheduledTask does not stop a running process, so a watch that is still there (in a heal) is ended.
-    foreach ($w in @(Get-WatchProcess)) { Stop-Process -Id $w.ProcessId -Force }
+    $remaining = @(Get-WatchProcess)
+    if ($remaining.Count -gt 0) {
+        foreach ($w in $remaining) { Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue }
+        # A terminated process can remain visible in Win32_Process briefly under load.
+        # Wait for it to leave the table so a caller that counts immediately observes the post-stop state.
+        $killUntil = (Get-Date).AddSeconds([Math]::Max(5, $stopWaitSeconds))
+        while ((Get-WatchCount) -gt 0 -and (Get-Date) -lt $killUntil) { Start-Sleep -Milliseconds 100 }
+    }
 }
 if ($Uninstall) {
     Stop-Watch
