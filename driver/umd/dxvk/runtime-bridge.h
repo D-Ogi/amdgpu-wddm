@@ -113,7 +113,10 @@ inline bool adapter_left(const HostBridge &bridge) {
 }
 // Latch a loss whose status the caller already carries: the entry that got it reports it through its
 // own error class, so the bridge must not report it a second time.
-inline void latch_device_lost(HostBridge &bridge) { bridge.device_lost=true; bridge.lost_reported=true; }
+inline void latch_device_lost(HostBridge &bridge) {
+   std::atomic_ref<bool>(bridge.device_lost).store(true,std::memory_order_release);
+   bridge.lost_reported=true;
+}
 // BD-253: TRUE when the kernel has put this device in its error state: a monitored fence of the bridge (the present
 // fence or a progress fence of the hosted ICD) reads the lost-device value, which only the kernel writes, and only
 // when it ends the device's work. A latched loss alone is not this proof: a refused submission or a wait that

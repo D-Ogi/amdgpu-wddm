@@ -130,7 +130,7 @@ static HRESULT Bc250HostLost(HostBridge *s, const char *reason="unnamed", unsign
    const bc250_host_lost_report *report=nullptr)
 {
    if (!s->device_lost) Bc250HostLossNote(s,reason,op,hr,report);
-   s->device_lost=true;
+   std::atomic_ref<bool>(s->device_lost).store(true,std::memory_order_release);
    s->submission_failed=true;
    if (!s->lost_reported) {
       const HRESULT reported=ddi_class_status(ddi_entry_class,D3DDDIERR_DEVICEREMOVED);
@@ -198,11 +198,36 @@ static HANDLE Bc250HostContext(HostBridge *s, UINT token)
    return token && token <= 16 ? s->contexts[token - 1] : NULL;
 }
 
+static bool Bc250IsFastStatusQuery(const void *argument) noexcept
+{
+   if (!argument) return false;
+   const auto &q=*static_cast<const bc250_host_status_query *>(argument);
+   return q.sType==BC250_HOST_STATUS_QUERY_STYPE && q.size==sizeof(bc250_host_status_query) &&
+          q.flags==BC250_HOST_STATUS_FAST && q.reserved==0;
+}
+
+static bool Bc250ValidRetag(const void *argument, bool allow_probe) noexcept
+{
+   if (!argument) return false;
+   const auto &a=*static_cast<const bc250_host_retag *>(argument);
+   if (a.sType!=BC250_HOST_RETAG_STYPE || a.size!=sizeof(bc250_host_retag)) return false;
+   if (a.action==BC250_HOST_RETAG_PROBE) return allow_probe && a.handle==0;
+   return a.handle!=0 && (a.action==BC250_HOST_RETAG_RELEASE || a.action==BC250_HOST_RETAG_ACQUIRE);
+}
+
 static HRESULT Bc250HostOperation(HostBridge *s, uint32_t op, void *argument)
 {
    auto &cb = s->device->KTCallbacks;
    HANDLE rt = s->device->hDevice;
-   if (op==BC250_HOST_CHECK_STATUS) return Bc250HostStatus(s);
+   if (op==BC250_HOST_CHECK_STATUS) {
+      if (Bc250IsFastStatusQuery(argument)) {
+         if (s->device_lost)
+            return s->lost_reported ? D3DDDIERR_DEVICEREMOVED : Bc250HostLost(s,"an earlier loss of this device");
+         if (Bc250AdapterLeft(s)) return Bc250HostLost(s,"the adapter of this device left the system");
+         return S_OK;
+      }
+      return Bc250HostStatus(s);
+   }
    if (op==BC250_HOST_REPORT_LOST) {
       // The argument is optional: an ICD before BD-258 passes 0.
       const auto *report=static_cast<const bc250_host_lost_report *>(argument);
@@ -212,6 +237,14 @@ static HRESULT Bc250HostOperation(HostBridge *s, uint32_t op, void *argument)
    if (!argument) return E_INVALIDARG;
 #define HOST_CALL(name, arg) (cb.pfn##name##Cb ? cb.pfn##name##Cb(rt, arg) : E_NOTIMPL)
    switch (op) {
+   case BC250_HOST_RETAG_ALLOCATION: {
+      if (!Bc250ValidRetag(argument,true)) return E_INVALIDARG;
+      if (s->device_lost)
+         return s->lost_reported ? D3DDDIERR_DEVICEREMOVED : Bc250HostLost(s,"an earlier loss of this device");
+      // The DXVK host bridge keeps no per-allocation owner tags or capture hooks; accepting the
+      // validated contract enables RADV's userspace transient BO reuse cache for D3D11 workloads.
+      return S_OK;
+   }
    case BC250_HOST_PUBLISH_PROGRESS: {
       auto *a=(bc250_host_progress *)argument;
       if (!Bc250HostContext(s,a->context) || !a->sync || !a->value || !a->cpu_address || a->value==UINT64_MAX) return E_INVALIDARG;
@@ -447,6 +480,7 @@ bool worker_admits_call(uint32_t operation, const void *argument) noexcept
    if (!argument) return operation==BC250_HOST_CHECK_STATUS;
    switch (operation) {
    case BC250_HOST_CHECK_STATUS: return true;
+   case BC250_HOST_RETAG_ALLOCATION: return Bc250ValidRetag(argument,false);
    case BC250_HOST_CreateAllocation2: {
       const auto *a=static_cast<const D3DKMT_CREATEALLOCATION *>(argument);
       UINT flags=0; std::memcpy(&flags,&a->Flags,sizeof(flags));
@@ -545,8 +579,12 @@ static int32_t Bc250WorkerDispatch(HostBridge &s, uint32_t operation, void *argu
       return RuntimeDomain::wrong_domain;
    }
    if (operation==BC250_HOST_CHECK_STATUS) {
+      if (Bc250IsFastStatusQuery(argument)) {
+         const bool lost=std::atomic_ref<bool>(s.device_lost).load(std::memory_order_acquire) || adapter_left(s);
+         return lost ? (int32_t)0xc00002b6 : 0;
+      }
       // Read-only: a loss already latched, or the kernel's proof that the device's work ended.
-      const bool lost=std::atomic_ref<bool>(s.device_lost).load(std::memory_order_relaxed) ||
+      const bool lost=std::atomic_ref<bool>(s.device_lost).load(std::memory_order_acquire) ||
          kernel_ended_device_work(s);
       return lost ? (int32_t)0xc00002b6 : 0;
    }
@@ -554,6 +592,12 @@ static int32_t Bc250WorkerDispatch(HostBridge &s, uint32_t operation, void *argu
    if (!gate.enter()) {
       refused.fetch_add(1,std::memory_order_relaxed);
       return RuntimeDomain::wrong_domain;
+   }
+   if (operation==BC250_HOST_RETAG_ALLOCATION) {
+      const bool lost=std::atomic_ref<bool>(s.device_lost).load(std::memory_order_acquire) || adapter_left(s);
+      gate.leave();
+      std::atomic_ref<unsigned>(s.worker_calls).fetch_add(1,std::memory_order_relaxed);
+      return lost ? (int32_t)0xc00002b6 : 0;
    }
    const HRESULT hr=Bc250HostOperation(&s,operation,argument);
    gate.leave();
