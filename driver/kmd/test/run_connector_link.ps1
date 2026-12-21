@@ -52,4 +52,14 @@ try {
         if((!$OmitGeneration -and !$OmitOpenCleanup -and !$OmitColdRecovery -and !$OmitPrepareCleanup -and !$OmitFirstFailure -and !$NestedHdmiStop -and !$OmitDiagnosticReplay -and !$WriteRequestedValue -and !$WrongRecoveryTarget -and !$OmitSurfaceAdopt -and !$OmitDetachedMode -and !$DropOptcTerm -and !$OmitRateLimit -and !$OmitDtoCheck -and !$OmitInheritedTarget -and !$KeepResumeSuspended -and !$KeepDisableGeneration -and !$GateDpStreamBlank -and !$GateTxDisable -and !$PlanClassMutation) -or $code -ne 1 -or !($result -match '^FAIL line ')){throw 'Negative control did not execute an assertion failure'}
         Write-Output 'Connector transaction negative control: expected assertion failure'
     } elseif($code){throw 'Connector transaction assertions failed'}
+    if(!$ExpectFailure) {
+        & $cl /nologo /TC /W4 /WX /O2 /MT /DAMDGPU_WDDM_LAB_FLAVOUR "/I$($msvc.FullName)/include" "/I$sdk/ucrt" "/I$repo/third_party/linux-amdgpu" "/I$Out" `
+            "/Fo$Out/lab_" "/Fe$Out/connector_link_test_lab.exe" "$PSScriptRoot/connector_link_test.c" /link `
+            "/LIBPATH:$($msvc.FullName)/lib/x64" "/LIBPATH:$lib/ucrt/x64" "/LIBPATH:$lib/um/x64"
+        if($LASTEXITCODE){throw 'Connector transaction lab host build failed'}
+        $labResult=& "$Out/connector_link_test_lab.exe" 2>&1
+        $labCode=$LASTEXITCODE
+        $labResult | Write-Output
+        if($labCode){throw 'Connector transaction lab assertions failed'}
+    }
 } finally {$env:TEMP=$oldTemp;$env:TMP=$oldTmp}

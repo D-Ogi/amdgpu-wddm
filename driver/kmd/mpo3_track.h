@@ -134,14 +134,15 @@ enum {
     BC250_MPO3_VERDICTS
 };
 
-/* wddm.c asserts both against d3dukmdt.h. */
+/* wddm.c asserts these against d3dukmdt.h. */
 #define BC250_MPO3_ROTATION_IDENTITY 1u
 #define BC250_MPO3_COLOR_SRGB 0u
+#define BC250_MPO3_COLOR_HDR10 12u
 
 typedef struct _BC250_MPO3_RECT { long Left, Top, Right, Bottom; } BC250_MPO3_RECT;
 
 /* One plane of a Check or a flip, and the source mode it is held against. Post* describe the post-composition
- * (PostPresent 0: none). */
+ * (PostPresent 0: none). AllowHdr10 is nonzero only when the display IP admits HDR10 and the committed wire is HDR10. */
 typedef struct _BC250_MPO3_PLANE {
     unsigned PlaneCount, SourceId, LayerIndex;
     BC250_MPO3_RECT Src, Dst, Clip;
@@ -149,6 +150,7 @@ typedef struct _BC250_MPO3_PLANE {
     unsigned PostPresent, PostFlags, PostRotation;
     BC250_MPO3_RECT PostSrc, PostDst;
     unsigned long ModeWidth, ModeHeight;
+    unsigned AllowHdr10;
 } BC250_MPO3_PLANE;
 
 static __inline unsigned Bc250Mpo3WholeMode(const BC250_MPO3_RECT* R, unsigned long Width, unsigned long Height)
@@ -173,7 +175,9 @@ static __inline unsigned Bc250Mpo3PlaneRule(const BC250_MPO3_PLANE* P, unsigned 
     if (P->Rotation != BC250_MPO3_ROTATION_IDENTITY) return BC250_MPO3_ROTATION;
     if (P->Flags != 0u) return BC250_MPO3_FLAGS;
     if (P->AlphaBlend) return BC250_MPO3_BLEND;
-    if (P->ColorSpace != BC250_MPO3_COLOR_SRGB) return BC250_MPO3_COLOR;
+    if (P->ColorSpace != BC250_MPO3_COLOR_SRGB &&
+        !(P->AllowHdr10 && P->ColorSpace == BC250_MPO3_COLOR_HDR10))
+        return BC250_MPO3_COLOR;
     if (P->PostPresent &&
         (P->PostFlags != 0u || P->PostRotation != BC250_MPO3_ROTATION_IDENTITY ||
          !Bc250Mpo3WholeMode(&P->PostSrc, P->ModeWidth, P->ModeHeight) ||

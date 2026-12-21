@@ -369,13 +369,66 @@ static void Indicate(BC250_DEVICE* Device, BOOLEAN Connected, ULONG Generation)
 
 static void ConnectorWorker(PDEVICE_OBJECT Object, PVOID Context);
 
+void ConnectorResetHdrMetaCache(BC250_DEVICE* Device)
+{
+    BC250_CONNECTOR* c;
+    LONG seq;
+    KIRQL oldIrql;
+    if (!Device) return;
+    c = &Device->Connector;
+    // Raise to DISPATCH_LEVEL around the brief seqlock hold so preemption cannot extend the odd-sequence window
+    // for DIRQL ConnectorQueueHdrMeta writers, and clear HdrMetaPending inside the critical section.
+    KeRaiseIrql(DISPATCH_LEVEL, &oldIrql);
+    for (;;) {
+        seq = InterlockedCompareExchange(&c->HdrMetaSeq, 0, 0);
+        if ((seq & 1) != 0) continue;
+        if (InterlockedCompareExchange(&c->HdrMetaSeq, (LONG)((ULONG)seq + 1u), seq) == seq) break;
+    }
+    c->HdrMetaPrimed = FALSE;
+    c->HdrMetaHasData = FALSE;
+    RtlZeroMemory(&c->HdrMetaQueued, sizeof(c->HdrMetaQueued));
+    InterlockedExchange(&c->HdrMetaPending, 0);
+    KeMemoryBarrier();
+    InterlockedExchange(&c->HdrMetaSeq, (LONG)((ULONG)seq + 2u));
+    KeLowerIrql(oldIrql);
+}
+
+void ConnectorQueueHdrMeta(BC250_DEVICE* Device, BOOLEAN HasData, const BC250_HDR10_METADATA* Meta)
+{
+    BC250_CONNECTOR* c = &Device->Connector;
+    const BOOLEAN wantHasData = (HasData && Meta != NULL) ? TRUE : FALSE;
+    LONG seq;
+    BOOLEAN unchanged;
+    if (!ReadAtomic(&c->Running) || !ReadAtomic(&c->Enabled) || ReadAtomic(&c->Suspended) ||
+        Device->Dxgk.DxgkCbQueueDpc == NULL)
+        return;
+    // Lock-free seqlock: safe at DIRQL inside SetVidPnSourceAddressWithMultiPlaneOverlay3.
+    // Deduplicates identical consecutive metadata so steady-state flips do not queue DPC/worker/MMIO writes.
+    seq = InterlockedCompareExchange(&c->HdrMetaSeq, 0, 0);
+    if ((seq & 1) != 0) return;
+    if (InterlockedCompareExchange(&c->HdrMetaSeq, (LONG)((ULONG)seq + 1u), seq) != seq) return;
+    unchanged = c->HdrMetaPrimed && c->HdrMetaHasData == wantHasData &&
+        (!wantHasData || RtlEqualMemory(&c->HdrMetaQueued, Meta, sizeof(c->HdrMetaQueued)));
+    if (!unchanged) {
+        c->HdrMetaPrimed = TRUE;
+        c->HdrMetaHasData = wantHasData;
+        if (wantHasData) c->HdrMetaQueued = *Meta;
+        else RtlZeroMemory(&c->HdrMetaQueued, sizeof(c->HdrMetaQueued));
+    }
+    KeMemoryBarrier();
+    InterlockedExchange(&c->HdrMetaSeq, (LONG)((ULONG)seq + 2u));
+    if (unchanged) return;
+    InterlockedExchange(&c->HdrMetaPending, 1);
+    (void)Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
+}
+
 void ConnectorDpc(BC250_DEVICE* Device)
 {
     BC250_CONNECTOR* c = &Device->Connector;
     KIRQL irql;
     KeAcquireSpinLock(&c->Lock, &irql);
     if (c->Running && c->Enabled && !c->Suspended && !c->Queued && c->WorkItem &&
-        (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending))) {
+        (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) || ReadAtomic(&c->HdrMetaPending))) {
         c->Queued = 1;
         KeClearEvent(&c->Idle);
         IoQueueWorkItem(c->WorkItem, ConnectorWorker, DelayedWorkQueue, Device);
@@ -496,6 +549,43 @@ static void ConnectorWorker(PDEVICE_OBJECT Object, PVOID Context)
     BOOLEAN notify = FALSE, connected = FALSE;
     int sense = 0;
     UNREFERENCED_PARAMETER(Object);
+    // Only consume HdrMetaPending when no HPD or short-pulse event preempts it; otherwise
+    // leave HdrMetaPending armed so done: re-schedules the worker after ConnectorLinkCheck.
+    if (!changed && !rx && InterlockedExchange(&c->HdrMetaPending, 0)) {
+        BC250_HDR10_METADATA meta;
+        BOOLEAN hasData = FALSE, copied = FALSE;
+        ULONG tries;
+        RtlZeroMemory(&meta, sizeof(meta));
+        for (tries = 0u; tries < 4u; ++tries) {
+            LONG s1 = InterlockedCompareExchange(&c->HdrMetaSeq, 0, 0);
+            LONG s2;
+            if ((s1 & 1) != 0) continue;
+            KeMemoryBarrier();
+            hasData = c->HdrMetaHasData;
+            meta = c->HdrMetaQueued;
+            KeMemoryBarrier();
+            s2 = InterlockedCompareExchange(&c->HdrMetaSeq, 0, 0);
+            if (s1 == s2) { copied = TRUE; break; }
+        }
+        if (copied) {
+            ConnectorOperationAcquire(device);
+            if (ConnectorGenerationCurrent(device, generation))
+                (void)ConnectorLinkUpdateHdrMeta(device, generation, hasData, hasData ? &meta : NULL);
+            ConnectorOperationRelease(device);
+        } else if (ReadAtomic(&c->Running)) {
+            InterlockedExchange(&c->HdrMetaPending, 1);
+        }
+        KeAcquireSpinLock(&c->Lock, &irql);
+        c->Queued = 0;
+        if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) || ReadAtomic(&c->HdrMetaPending))) {
+            delay.QuadPart = CONNECTOR_DEBOUNCE_100NS;
+            KeSetTimer(&c->Debounce, delay, &c->DebounceDpc);
+            InterlockedIncrement(&c->Rearms);
+        }
+        KeSetEvent(&c->Idle, IO_NO_INCREMENT, FALSE);
+        KeReleaseSpinLock(&c->Lock, irql);
+        return;
+    }
     InterlockedIncrement(&c->Workers);
     if (changed) {
         delay.QuadPart = CONNECTOR_DEBOUNCE_100NS;
@@ -614,7 +704,7 @@ done:
     // ensuring no worker touches the embedded state after its final release.
     KeAcquireSpinLock(&c->Lock, &irql);
     c->Queued = 0;
-    if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending))) {
+    if (c->Running && (ReadAtomic(&c->Pending) || ReadAtomic(&c->RxPending) || ReadAtomic(&c->HdrMetaPending))) {
         delay.QuadPart = CONNECTOR_DEBOUNCE_100NS;
         KeSetTimer(&c->Debounce, delay, &c->DebounceDpc);
         InterlockedIncrement(&c->Rearms);
@@ -798,6 +888,8 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
     RtlCopyMemory(snapshot->Sink.Dpcd, Device->Modeset.Dpcd, sizeof(snapshot->Sink.Dpcd));
     RtlCopyMemory(snapshot->Sink.DownstreamPort, Device->Modeset.DownstreamPort, sizeof(snapshot->Sink.DownstreamPort));
     snapshot->Sink.DownstreamRead = Device->Modeset.DownstreamRead;
+    RtlCopyMemory(snapshot->Sink.ExtDpcd, Device->Modeset.ExtDpcd, sizeof(snapshot->Sink.ExtDpcd));
+    snapshot->Sink.ExtCaps = Device->Modeset.ExtCaps;
     {
         // GitHub #45 review: a DP sink is its link's limit under the limit of an active converter behind it, the
         // same as in sink discovery (bc250_sink.c).
@@ -878,7 +970,9 @@ static NTSTATUS ConnectorDrain(BC250_DEVICE* Device, BOOLEAN Suspend)
     KeAcquireSpinLock(&c->Lock, &irql);
     InterlockedExchange(&c->Pending, 0);
     InterlockedExchange(&c->RxPending, 0);
+    InterlockedExchange(&c->HdrMetaPending, 0);
     KeReleaseSpinLock(&c->Lock, irql);
+    ConnectorResetHdrMetaCache(Device);
     ConnectorOperationAcquire(Device);
     // Keep the cold-start reason readable after the early ring has wrapped,
     // even when OpenContext failed and no link context survived.

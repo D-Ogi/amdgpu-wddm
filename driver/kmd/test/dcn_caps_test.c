@@ -25,8 +25,12 @@ int main(void)
     CHECK(c->ColorArch == BC250_DCN_COLOR_DCN2 && c->DrrArch == BC250_DCN_DRR_OPTC2);
     CHECK(c->MaxWireBpc == 10u && c->SupportsYCbCr420 == 1u && c->SupportsDpFec == 1u && c->SupportsPconFrl == 1u);
 
-    // All new display-wave gates start NONE on DCN 2.01 in Wave D0.
+    // Wave D1c promotes Hdr10 to WITNESS on DCN 2.01 (lab only); all other new gates remain NONE.
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    CHECK(Bc250DcnCapsHdr10(c));
+#else
     CHECK(!Bc250DcnCapsHdr10(c));
+#endif
     CHECK(!Bc250DcnCapsHdrFp16(c, 0) && !Bc250DcnCapsHdrFp16(c, 1));
     CHECK(!Bc250DcnCapsVrr(c));
     CHECK(!Bc250DcnCapsPcon(c));

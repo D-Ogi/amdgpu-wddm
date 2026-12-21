@@ -74,16 +74,18 @@ C_ASSERT(BC250_WDDM_LEVEL == DXGKDDI_WDDMv2 || BC250_WDDM_LEVEL == DXGKDDI_WDDMv
 #endif
 C_ASSERT(DXGKDDI_WDDMv2_1 == 0x2100);
 C_ASSERT(DXGKDDI_WDDMv2_9 == 0x2900);
-// BD-307: the MPO3 plane rule (mpo3_track.h) holds the values of these two names.
+// BD-307: the MPO3 plane rule (mpo3_track.h) holds the values of these three names.
 C_ASSERT(D3DDDI_ROTATION_IDENTITY == BC250_MPO3_ROTATION_IDENTITY);
 C_ASSERT(D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 == BC250_MPO3_COLOR_SRGB);
+C_ASSERT(D3DDDI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 == BC250_MPO3_COLOR_HDR10);
 
 #include "bc250kmd_escape.h"     // BC250_PJ_* record kinds of the paging journal
 #include "regs.generated.h"      // the CP/GRBM/GCVM offsets of the timeout snapshot (tools/regcalc)
 #include "ih_fault.h"            // GCVM_L2_PROTECTION_FAULT_STATUS field decode and the gfxhub CID names
 #include <ntstrsafe.h>
 #include "wddm_level.h"          // ADR 0019 stage B4: the WDDMVersion of this start (WddmVersionCap)
-#include "dcn_caps.h"            // display IP row: SetTimings state caps WDDM level at 2.1 when NONE
+#include "dcn_caps.h"            // display IP row: SetTimings / Hdr10 promotion gates
+#include "hdr10_policy.h"        // HDR10 sink admission and metadata conversion (Wave D1c)
 #include "diag_collect.h"        // WDDM 2.6: DxgkDdiCollectDiagnosticInfo, the black box
 
 // wddm_level.h keeps the numbers without the WDK, for its host test. They must be the numbers of the WDK.
@@ -4816,6 +4818,10 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     Device->SystemSizes64K = FALSE;
     Device->ComposedSourceModes = FALSE;
     Device->CommittedSourceFormat = 0;
+    InterlockedExchange(&Device->CommittedWireBpc, 8);
+    InterlockedExchange(&Device->CommittedHdr10, 0);
+    RtlZeroMemory(&Device->AdjustedColorimetry, sizeof(Device->AdjustedColorimetry));
+    Device->TargetSdrWhiteLevel = 0;
     Device->LargePageLayout = FALSE;
     Device->LargePages = FALSE;
     if (!g_FullWddm) return STATUS_SUCCESS;                            // gate closed: this file does nothing at all
@@ -6438,14 +6444,17 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         status = STATUS_SUCCESS;
         break;
     case DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION:
-        // Every bit zero: no secure display, no virtual modes, no HDR scan-out, no HDR10 metadata, no virtual refresh
-        // rate. The answer is needed from WDDMVersion 2.2 on: when this type fails there, dxgkrnl sets
-        // VirtualModeSupport by itself (ADAPTER_DISPLAY::Initialize, static reading of 22621.6197 and 26100.9549),
-        // and our scan-out path does not scale virtual modes. At 2.0 the refusal read as zero (facts M65), so this
-        // answer keeps the display behaviour of 2.0. HDR (M15.4) sets its bits here when it exists.
+        // Zero by default (no secure display, no virtual modes, no FP16 HDR, no VRR).
+        // When the display IP Hdr10 gate is open (WITNESS in lab, PROVEN in release),
+        // advertise 10-bit ARGB10 HDR scan-out (WDDM 2.5+) and HDR10 metadata (WDDM 2.7+).
         if (QueryAdapterInfo->pOutputData == NULL ||
             QueryAdapterInfo->OutputDataSize < sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION)) { status = STATUS_BUFFER_TOO_SMALL; break; }
         RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+        if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId))) {
+            DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
+            if (device->WddmLevel >= BC250_WDDM_LEVEL_2_5) ext->HdrARGB10ScanoutSupport = 1;
+            if (device->WddmLevel >= BC250_WDDM_LEVEL_2_7) ext->Hdr10MetadataSupport = 1;
+        }
         status = STATUS_SUCCESS;
         break;
     case DXGKQAITYPE_NUMPOWERCOMPONENTS:
@@ -6558,6 +6567,11 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             // R10G10B10A2) only after the firmware's format was captured at WddmStart, which ran before this.
             // BD-197: and only while the flip path programs them, which is the rule of DcnPlaneFormatsOpen.
             if (DcnPlaneFormatsOpen(device)) scanout.flags |= BC250_SCANOUT_CAPS_PLANE_FORMATS;
+            if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)) &&
+                (scanout.flags & BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
+                InterlockedCompareExchange(&device->CommittedWireBpc, 0, 0) == 10 &&
+                ReadULongNoFence(&device->CommittedSourceFormat) == (ULONG)D3DDDIFMT_A2B10G10R10)
+                scanout.flags |= BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
             // BD-223 step R3: this parser admits the scan-out record of a displayable surface
             // (surface_resource_private.h). A version answer, so both flavours say it, and only with DIRECT_FLIP.
             if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) scanout.flags |= BC250_SCANOUT_CAPS_DISPLAYABLE;
@@ -13407,6 +13421,8 @@ static void WddmMpo3PlaneOf(_In_ BC250_DEVICE* Device, UINT PlaneCount, UINT Sou
     }
     P->ModeWidth = DisplaySourceWidth(Device);
     P->ModeHeight = DisplaySourceHeight(Device);
+    P->AllowHdr10 = (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)) &&
+                     InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) != 0) ? 1u : 0u;
 }
 
 // The description of an allocation that the transaction admits (WddmFlipTransaction), before it has an address: a
@@ -13585,34 +13601,41 @@ static void WddmPlaneRequestOf(_In_ BC250_DEVICE* Device, _In_ const BC250_WDDM*
     R->SurfacePitch = candidate.Pitch;
     R->RequiredPitch = DcnPlanePitch(Device);
     // A format other than the firmware's needs the plane formats of this start (dcn.c DcnPlaneFormatsOpen), which the
-    // flip asks again. This start publishes no 10-bit source mode (bc250_scanout_caps.h SOURCE_MODE_10BIT).
+    // flip asks again. TenBitSource is enabled only when Hdr10 is admitted and both wire depth and source mode are 10-bit.
     R->PlaneFormat = Bc250PlaneFormatOf(candidate.Format);
     if (R->PlaneFormat != BC250_PLANE_FORMAT_ARGB8888 && !DcnPlaneFormatsOpen(Device))
         R->PlaneFormat = BC250_PLANE_FORMAT_NONE;
-    R->TenBitSource = 0;
-    R->SourceModeWidth = DisplaySourceWidth(Device);
-    R->SourceModeHeight = DisplaySourceHeight(Device);
-    // The active area of the timing: the firmware's, or the one a runtime display change committed (the rule of
-    // DcnPlanePitch). dcn_plane.c refuses a source mode of another size, which stage A scales already.
-    if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0)) {
-        R->TargetWidth = Device->RuntimePost.Width;
-        R->TargetHeight = Device->RuntimePost.Height;
-    } else {
-        R->TargetWidth = Device->Post.Width;
-        R->TargetHeight = Device->Post.Height;
+    {
+        const BOOLEAN hdr10Cap = Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)) ? TRUE : FALSE;
+        const BOOLEAN hdr10Active = hdr10Cap && InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) != 0;
+        R->TenBitSource = (hdr10Cap &&
+            InterlockedCompareExchange(&Device->CommittedWireBpc, 0, 0) == 10 &&
+            ReadULongNoFence(&Device->CommittedSourceFormat) == (ULONG)D3DDDIFMT_A2B10G10R10) ? 1 : 0;
+        R->SourceModeWidth = DisplaySourceWidth(Device);
+        R->SourceModeHeight = DisplaySourceHeight(Device);
+        // The active area of the timing: the firmware's, or the one a runtime display change committed (the rule of
+        // DcnPlanePitch). dcn_plane.c refuses a source mode of another size, which stage A scales already.
+        if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0)) {
+            R->TargetWidth = Device->RuntimePost.Width;
+            R->TargetHeight = Device->RuntimePost.Height;
+        } else {
+            R->TargetWidth = Device->Post.Width;
+            R->TargetHeight = Device->Post.Height;
+        }
+        R->Src.Left = A->Src->left; R->Src.Top = A->Src->top;
+        R->Src.Right = A->Src->right; R->Src.Bottom = A->Src->bottom;
+        R->Dst.Left = A->Dst->left; R->Dst.Top = A->Dst->top;
+        R->Dst.Right = A->Dst->right; R->Dst.Bottom = A->Dst->bottom;
+        R->Clip.Left = A->Clip->left; R->Clip.Top = A->Clip->top;
+        R->Clip.Right = A->Clip->right; R->Clip.Bottom = A->Clip->bottom;
+        R->Mirror = A->Mirror ? 1 : 0;
+        R->Rotated = A->Rotation != BC250_MPO3_ROTATION_IDENTITY ? 1 : 0;
+        R->AlphaBlend = A->AlphaBlend ? 1 : 0;
+        R->Interlaced = A->Interlaced ? 1 : 0;
+        R->Stereo = A->Stereo ? 1 : 0;
+        R->NotSrgb = (A->ColorSpace != BC250_MPO3_COLOR_SRGB &&
+                      !(hdr10Active && A->ColorSpace == BC250_MPO3_COLOR_HDR10)) ? 1 : 0;
     }
-    R->Src.Left = A->Src->left; R->Src.Top = A->Src->top;
-    R->Src.Right = A->Src->right; R->Src.Bottom = A->Src->bottom;
-    R->Dst.Left = A->Dst->left; R->Dst.Top = A->Dst->top;
-    R->Dst.Right = A->Dst->right; R->Dst.Bottom = A->Dst->bottom;
-    R->Clip.Left = A->Clip->left; R->Clip.Top = A->Clip->top;
-    R->Clip.Right = A->Clip->right; R->Clip.Bottom = A->Clip->bottom;
-    R->Mirror = A->Mirror ? 1 : 0;
-    R->Rotated = A->Rotation != BC250_MPO3_ROTATION_IDENTITY ? 1 : 0;
-    R->AlphaBlend = A->AlphaBlend ? 1 : 0;
-    R->Interlaced = A->Interlaced ? 1 : 0;
-    R->Stereo = A->Stereo ? 1 : 0;
-    R->NotSrgb = A->ColorSpace != BC250_MPO3_COLOR_SRGB ? 1 : 0;
     // The 4-tap polyphase filter of the upscale table is better than bilinear, so both qualities are met.
     R->StretchQualityKnown = (A->StretchQuality == (UINT)DXGK_MULTIPLANE_OVERLAY_STRETCH_QUALITY_BILINEAR ||
                               A->StretchQuality == (UINT)DXGK_MULTIPLANE_OVERLAY_STRETCH_QUALITY_HIGH) ? 1 : 0;
@@ -13838,6 +13861,30 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
     return STATUS_SUCCESS;
 }
 
+// DIRQL-safe HDR10 static metadata handoff from MPO3 flips to ConnectorWorker (PASSIVE_LEVEL).
+static void WddmMpo3ProcessHdrMeta(_In_ BC250_DEVICE* Device, _In_opt_ const DXGK_HDR_METADATA* HdrMeta)
+{
+    if (HdrMeta == NULL) return;
+    if (!Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId))) return;
+    if (InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) == 0) return;
+    if (HdrMeta->Type == D3DDDI_HDR_METADATA_TYPE_HDR10 &&
+        HdrMeta->Size >= sizeof(D3DDDI_HDR_METADATA_HDR10) &&
+        HdrMeta->pMetaData != NULL) {
+        const D3DDDI_HDR_METADATA_HDR10* src = (const D3DDDI_HDR_METADATA_HDR10*)HdrMeta->pMetaData;
+        BC250_HDR10_METADATA dst;
+        Bc250Hdr10MetaFromFields(
+            src->RedPrimary[0], src->RedPrimary[1],
+            src->GreenPrimary[0], src->GreenPrimary[1],
+            src->BluePrimary[0], src->BluePrimary[1],
+            src->WhitePoint[0], src->WhitePoint[1],
+            src->MaxMasteringLuminance, src->MinMasteringLuminance,
+            src->MaxContentLightLevel, src->MaxFrameAverageLightLevel, &dst);
+        ConnectorQueueHdrMeta(Device, TRUE, &dst);
+    } else if (HdrMeta->Type == D3DDDI_HDR_METADATA_TYPE_NONE) {
+        ConnectorQueueHdrMeta(Device, FALSE, NULL);
+    }
+}
+
 static DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3;
 static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const HANDLE hAdapter,
     _Inout_ DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet)
@@ -13877,6 +13924,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
                 DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
                 if (!p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
             }
+            WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
         return status;
     }
@@ -13894,6 +13942,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
             DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
             if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
         }
+        WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
         return status;
     }
     // An approved scaled plane uses the shape that Check3 fitted to this mode. Otherwise retain the full-surface
@@ -13963,6 +14012,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
                 DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
                 if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
             }
+            WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
     }
     return status;
@@ -14367,6 +14417,11 @@ static void WddmCheckReserved(_In_ const DRIVER_INITIALIZATION_DATA* Data)
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiDisplayDetectControl) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiQueryConnectionChange) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiCollectDiagnosticInfo) &&
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2500 && \
+    (BC250_DCN_HDR10_ANY_PROVEN || (BC250_DCN_HDR10_ANY_WITNESS && defined(AMDGPU_WDDM_LAB_FLAVOUR)))
+            offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetTargetGamma) &&
+            offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetTargetAdjustedColorimetry2) &&
+#endif
             *(PVOID const*)((const UCHAR*)Data + offset) != NULL)
             GuardLog("wddm: table member at offset %u (after the WDDM 2.0 block) must be NULL and is not", (ULONG)offset);
 }
@@ -14385,6 +14440,7 @@ typedef enum _BC250_WDDM_TRACED {
     TracedUpdateActiveVidPnPresentPath, TracedRecommendMonitorModes, TracedQueryVidPnHWCapability,
     TracedUpdateMonitorLinkInfo,
     TracedSetTimingsFromVidPn, TracedDisplayDetectControl, TracedQueryConnectionChange,
+    TracedSetTargetGamma, TracedSetTargetAdjustedColorimetry2,
     TracedCount
 } BC250_WDDM_TRACED;
 
@@ -14465,12 +14521,45 @@ BC250_WDDM_TRACED_DDI(DXGKDDI_QUERYVIDPNHWCAPABILITY, QueryVidPnHWCapability, DX
 static DXGKDDI_UPDATEMONITORLINKINFO Bc250UpdateMonitorLinkInfo;
 static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_UPDATEMONITORLINKINFO* pArgs)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    if (pArgs == NULL) return STATUS_INVALID_PARAMETER;
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
     if (pArgs->VideoPresentTargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
     // UsageHints is the input; the two output members are written in full.
     pArgs->MonitorLinkInfo.Capabilities.Value = 0;
     RtlZeroMemory(&pArgs->MonitorLinkInfo.DitheringSupport, sizeof(pArgs->MonitorLinkInfo.DitheringSupport));
+    if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)) && ConnectorIsEnabled(device)) {
+        BC250_CONNECTOR_SNAPSHOT* snap = ConnectorSnapshotAcquire(device);
+        if (snap != NULL && Bc250SinkSupportsHdr10(&snap->Sink)) {
+            pArgs->MonitorLinkInfo.Capabilities.HighColorSpace = 1;
+            pArgs->MonitorLinkInfo.Capabilities.WideColorSpace = 1;
+        }
+        ConnectorSnapshotRelease(snap);
+    }
+    return STATUS_SUCCESS;
+}
+
+static DXGKDDI_SETTARGETGAMMA Bc250SetTargetGamma;
+static NTSTATUS Bc250SetTargetGamma(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SETTARGETGAMMA* pArgs)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
+    if (pArgs->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
+    // Wave D1c keeps CM/MPCC_OGAM in unity bypass; accept default/uninitialized ramps and refuse custom LUTs cleanly.
+    if (pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_DEFAULT ||
+        pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_UNINITIALIZED)
+        return STATUS_SUCCESS;
+    return STATUS_NOT_SUPPORTED;
+}
+
+static DXGKDDI_SETTARGETADJUSTEDCOLORIMETRY2 Bc250SetTargetAdjustedColorimetry2;
+static NTSTATUS Bc250SetTargetAdjustedColorimetry2(_In_ const HANDLE hAdapter,
+    _In_ PDXGKARG_SETTARGETADJUSTEDCOLORIMETRY2 pArgs)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
+    if (pArgs->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
+    device->AdjustedColorimetry = pArgs->AdjustedColorimetry;
+    device->TargetSdrWhiteLevel = pArgs->SdrWhiteLevel;
     return STATUS_SUCCESS;
 }
 
@@ -14478,6 +14567,8 @@ BC250_WDDM_TRACED_DDI(DXGKDDI_UPDATEMONITORLINKINFO, UpdateMonitorLinkInfo, DXGK
 BC250_WDDM_TRACED_DDI(DXGKDDI_SETTIMINGSFROMVIDPN, SetTimingsFromVidPn, DXGKARG_SETTIMINGSFROMVIDPN*)
 BC250_WDDM_TRACED_DDI(DXGKDDI_DISPLAYDETECTCONTROL, DisplayDetectControl, const DXGKARG_DISPLAYDETECTCONTROL*)
 BC250_WDDM_TRACED_DDI(DXGKDDI_QUERYCONNECTIONCHANGE, QueryConnectionChange, DXGKARG_QUERYCONNECTIONCHANGE*)
+BC250_WDDM_TRACED_DDI(DXGKDDI_SETTARGETGAMMA, SetTargetGamma, const DXGKARG_SETTARGETGAMMA*)
+BC250_WDDM_TRACED_DDI(DXGKDDI_SETTARGETADJUSTEDCOLORIMETRY2, SetTargetAdjustedColorimetry2, PDXGKARG_SETTARGETADJUSTEDCOLORIMETRY2)
 
 void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
 {
@@ -14626,6 +14717,16 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     (void)Bc250WddmTracedQueryConnectionChange;
 #endif
 
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2500 && \
+    (BC250_DCN_HDR10_ANY_PROVEN || (BC250_DCN_HDR10_ANY_WITNESS && defined(AMDGPU_WDDM_LAB_FLAVOUR)))
+    // Wave D1c: WDDM 2.2/2.5 HDR10 target gamma & adjusted colorimetry DDIs (lab flavour while Hdr10 is WITNESS).
+    Data->DxgkDdiSetTargetGamma = Bc250WddmTracedSetTargetGamma;
+    Data->DxgkDdiSetTargetAdjustedColorimetry2 = Bc250WddmTracedSetTargetAdjustedColorimetry2;
+#else
+    (void)Bc250WddmTracedSetTargetGamma;
+    (void)Bc250WddmTracedSetTargetAdjustedColorimetry2;
+#endif
+
 #if BC250_WDDM_REPORTED_LEVEL >= 0x2600
     // WDDM 2.6 makes the black box a requirement (HLK job 26c574db): dxgkrnl asks it after a failed AddDevice or
     // StartDevice and for a black screen. A level-zero DDI, valid before any start (diag_collect.c).
@@ -14639,8 +14740,9 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     // CancelCommand (CancelCommandAware = 0), MapCpuHostAperture and
     // UnmapCpuHostAperture (no host aperture), SetVideoProtectedRegion, and everything the 2.1-3.1 headers append
     // after SetStablePowerState: the hardware-queue and hardware-scheduling DDIs (no HWS), the native-fence and
-    // doorbell DDIs (no native fence, no user-mode submission), the flip-queue DDIs, SetTargetGamma and
-    // SetTargetAdjustedColorimetry (not before stage B4), and the diagnostic DDIs, which dxgkrnl requires in
+    // doorbell DDIs (no native fence, no user-mode submission), the flip-queue DDIs, SetTargetAdjustedColorimetry (v1;
+    // SetTargetGamma and SetTargetAdjustedColorimetry2 are wired above in lab flavour while Hdr10 is WITNESS), and the
+    // diagnostic DDIs, which dxgkrnl requires in
     // pairs (QueryDiagnosticTypesSupport with ControlDiagnosticReporting, from WDDMVersion 2.4). The interface
     // version alone obliges none of them. WDDMVersion 2.4 and higher obliges one tail member that the static load
     // reading did not find, because dxgkrnl tests it at monitor arrival and not at load: UpdateMonitorLinkInfo,

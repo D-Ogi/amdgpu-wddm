@@ -20,6 +20,8 @@
 #include "boot_logo.h"              // the boot-screen mascot drawn into the firmware's framebuffer at start
 #include "display_rotation.h"       // BD-247: which path rotations this driver shows, and the rotated bugcheck screen
 #include "gdi_admission.h"          // BD-296 part (b): Bc250CompositorAccount, the caller check of the compositor report
+#include "dcn_caps.h"               // per-IP display promotion gates (Hdr10)
+#include "hdr10_policy.h"           // 10-bit RGB / HDR10 wire format admission
 
 // display_rotation.h names the path rotation values as plain numbers for its host test; these are the WDK's.
 C_ASSERT(BC250_VPPR_UNINITIALIZED == D3DKMDT_VPPR_UNINITIALIZED && BC250_VPPR_IDENTITY == D3DKMDT_VPPR_IDENTITY);
@@ -1520,9 +1522,10 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
 {
     D3DKMDT_HVIDPNTARGETMODESET handle = NULL;
     const DXGK_VIDPNTARGETMODESET_INTERFACE* set = NULL;
-    ULONG i, offered = 0;
+    ULONG i, offered = 0, pixelLimit = 0, rateLimit = 0;
     NTSTATUS status = VidPn->pfnCreateNewTargetModeSet(VidPnHandle, BC250_CHILD_UID, &handle, &set);
     if (!NT_SUCCESS(status)) return status;
+    ConnectorLinkGetLimits(Device, &pixelLimit, &rateLimit);
     for (i = 0; i < Snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
         D3DKMDT_VIDPN_TARGET_MODE* mode = NULL;
         if (!(Eligible & (1ull << i))) continue;
@@ -1533,6 +1536,10 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
         mode->WireFormatAndPreference.Value = 0;
         mode->WireFormatAndPreference.Preference = i ? D3DKMDT_MP_NOTPREFERRED : D3DKMDT_MP_PREFERRED;
         mode->WireFormatAndPreference.Rgb = D3DKMDT_BITS_PER_COMPONENT_08;
+        if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)) &&
+            Bc250SinkTargetSupports10Bit(&Snapshot->Sink, &Snapshot->Sink.Targets[i], pixelLimit, rateLimit)) {
+            mode->WireFormatAndPreference.Rgb |= D3DKMDT_BITS_PER_COMPONENT_10;
+        }
         status = set->pfnAddMode(handle, mode);
         // A second timing with the same signal is the same mode to dxgkrnl (BD-189). edid.c keeps only the first,
         // and a duplicate that still arrives is skipped: failing the set would leave no VidPN at all.
@@ -1653,7 +1660,8 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
         {
             const BOOLEAN active = (PathFlags & BC250_PATH_ACTIVE) != 0;
             ULONG linkFlags = PathFlags;
-            if (source.Format.Graphics.PixelFormat != D3DDDIFMT_A8R8G8B8)
+            if (source.Format.Graphics.PixelFormat != D3DDDIFMT_A8R8G8B8 ||
+                (PathFlags & (BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10)) != 0)
                 linkFlags &= ~BC250_PATH_PRESERVE_INHERITED;
             status = ConnectorLinkCommitResult(Device, snapshot, active ? timing : NULL,
                 active ? source.Format.Graphics.PrimSurfSize.cx : 0u,
@@ -2093,11 +2101,18 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
 
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
+        unsigned wireBpc = 8u;
+        int hdr10 = 0;
+        ULONG commitFlags = Path->Flags;
+        (void)Bc250PathWireDecode(Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)),
+            Path->WireFormat, Path->OutputColorSpace, &wireBpc, &hdr10);
+        if (wireBpc == 10u) commitFlags |= BC250_PATH_WIRE_10BPC;
+        if (hdr10) commitFlags |= BC250_PATH_WIRE_HDR10;
         GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", Path->SourceId,
             powerOnly, poweredOff);
         // The connector owns the whole transaction and preserves the old mode
         // on admission or recovered mutation failure.
-        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported, Path->Flags, Result);
+        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported, commitFlags, Result);
         // A power-on whose kept path the new sink does not offer: the link stays off, and the transition succeeds.
         // Windows commits a full mode for the new sink after Indicate(TRUE).
         if (powerOnly && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED) {
@@ -2236,11 +2251,15 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
     NTSTATUS status = STATUS_SUCCESS;
     BOOLEAN first;
     ULONG i;
-    // The board has one source and one target, so one call has one path. The wire format and the output colour
-    // space have the default only. A call outside these bounds is refused before the start-health section, and
-    // it changes nothing. Each result has the status.
+    unsigned wireBpc = 8u;
+    int hdr10 = 0;
+    // The board has one source and one target, so one call has one path. Wire formats and color spaces beyond
+    // 8-bit SDR are admitted only when the display IP Hdr10 gate is open and the dynamic connector owns the link.
     if (Count != 1) status = STATUS_INVALID_PARAMETER;
-    else if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 || Paths->OutputColorSpace != 0)
+    else if (Paths->TargetId != BC250_CHILD_UID ||
+             !Bc250PathWireDecode(Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)),
+                 Paths->WireFormat, Paths->OutputColorSpace, &wireBpc, &hdr10) ||
+             ((wireBpc != 8u || hdr10) && !ConnectorIsEnabled(Device)))
         status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     for (i = 0; i < Count; ++i) {
         RtlZeroMemory(&Results[i], sizeof(Results[i]));

@@ -2,6 +2,7 @@
 #pragma once
 #include "../shim/bc250_sink.h"
 #include "../shim/bc250_hpd.h"
+#include "../shim/bc250_hdr_packet.h"
 #include "connector_diag.h"
 #include "connector_handoff.h"
 #include "dcn_overlay_input.h"    // BC250_OVERLAY_DESCRIPTION and BC250_LINK_OVERLAY_CHECK of the Check3 preflight
@@ -40,6 +41,11 @@ typedef struct _BC250_CONNECTOR {
     BC250_DISP_IO HpdIo, DiscoveryIo;
     BC250_HPD Hpd;
     volatile LONG Running, Enabled, Generation, Pending, RxPending;
+    volatile LONG HdrMetaPending;    // 1 when a live MPO3 HDR10 metadata update awaits ConnectorWorker
+    volatile LONG HdrMetaSeq;        // lock-free seqlock (even = stable, odd = DIRQL writer active)
+    BOOLEAN HdrMetaPrimed;           // TRUE once HdrMetaHasData/HdrMetaQueued holds a deduplicated value
+    BOOLEAN HdrMetaHasData;          // TRUE = valid HdrMetaQueued, FALSE = revert to PQ defaults
+    BC250_HDR10_METADATA HdrMetaQueued;
     volatile LONG Suspended, Restoring;
     LONG Queued;
     ULONG OperationGeneration;
@@ -110,10 +116,19 @@ BC250_CONNECTOR_SNAPSHOT* ConnectorSnapshotAcquire(struct _BC250_DEVICE* Device)
 void ConnectorSnapshotRelease(BC250_CONNECTOR_SNAPSHOT* Snapshot);
 void ConnectorOperationAcquire(struct _BC250_DEVICE* Device);
 void ConnectorOperationRelease(struct _BC250_DEVICE* Device);
+// DIRQL-safe enqueue of live HDR10 static metadata from MPO3 flips; applied at PASSIVE_LEVEL by ConnectorWorker.
+void ConnectorQueueHdrMeta(struct _BC250_DEVICE* Device, BOOLEAN HasData, const BC250_HDR10_METADATA* Meta);
+// Clear the HDR10 metadata deduplication cache on mode/link transitions (PASSIVE_LEVEL).
+void ConnectorResetHdrMetaCache(struct _BC250_DEVICE* Device);
 
 // Root hardware owner implements these. Prepare validates only, preserving an
 // inherited stream. Enable belongs to CommitVidPN after Windows selects timing.
 NTSTATUS ConnectorLinkPrepare(struct _BC250_DEVICE* Device, BC250_SINK* Sink, ULONG Generation);
+// Query active link pixel clock and DP rate ceilings (0 = no ceiling).
+void ConnectorLinkGetLimits(struct _BC250_DEVICE* Device, ULONG* PixelLimitKhz, ULONG* RateLimit);
+// Live HDR10 metadata packet update on an active HDR10 link. PASSIVE_LEVEL, Connector.Operation held.
+NTSTATUS ConnectorLinkUpdateHdrMeta(struct _BC250_DEVICE* Device, ULONG Generation,
+    BOOLEAN HasData, const BC250_HDR10_METADATA* Meta);
 void ConnectorLinkLogOpen(struct _BC250_DEVICE* Device);
 NTSTATUS ConnectorLinkDisable(struct _BC250_DEVICE* Device, ULONG Generation);
 NTSTATUS ConnectorLinkRelease(struct _BC250_DEVICE* Device);

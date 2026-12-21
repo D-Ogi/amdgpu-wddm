@@ -18,6 +18,8 @@
 #define BC250_PATH_POWER_ONLY          0x2u  // only the power of the path changes; the modes are the committed ones
 #define BC250_PATH_PRESERVE_INHERITED  0x4u  // keep the timing and the content of the firmware when the request matches it
 #define BC250_PATH_BLANK_UNTIL_PLANE   0x8u  // send black after the commit until the OS flips a plane (no pixel writes)
+#define BC250_PATH_WIRE_10BPC          0x10u // 10 bpc RGB wire depth (admitted only when Hdr10 gate is open)
+#define BC250_PATH_WIRE_HDR10          0x20u // BT.2020 + ST 2084 PQ HDR10 wire signaling (implies 10 bpc)
 
 // A VidPN that has no path for the source is a detach. The path commit finds that in the VidPN.
 typedef struct _BC250_PATH_INPUT {
