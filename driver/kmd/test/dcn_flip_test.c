@@ -74,6 +74,7 @@ typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     volatile LONG64 DcnImmediateDoneSumUs;
     volatile LONG DcnImmediateLastFrame, DcnImmediateRecordNext;
     LONGLONG DcnQpcFrequency;
+    ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
     BC250_DCN_IMMEDIATE_RECORD DcnImmediateRecords[BC250_DCN_IMMEDIATE_RECORDS]; } BC250_DEVICE;
 static void TestGuardLog(const char *format, ...);
 #define GuardLog TestGuardLog

@@ -520,6 +520,15 @@ typedef struct _BC250_DEVICE {
     ULONG CommittedSourceWidth, CommittedSourceHeight;  // its size, for the same log (modeset.c owns the scan-out size)
     volatile LONG CommittedWireBpc;     // 8 or 10: committed wire bit depth (0/8 = default 8 bpc)
     volatile LONG CommittedHdr10;       // 1 when committed wire carries BT.2020 + ST 2084 PQ HDR10
+    volatile LONG CommittedVrrActive;   // 1 when committed mode has OPTC DRR armed (VRR capable)
+    volatile LONG CommittedVrrMinVTotal; // OPTC DRR VTotalMin (lines, 1-based) when CommittedVrrActive == 1
+    volatile LONG CommittedVrrMaxVTotal; // OPTC DRR VTotalMax (lines, 1-based) when CommittedVrrActive == 1
+    volatile LONG LastProgrammedVTotalMin; // last VTotalMin (1-based) programmed inside DcnFlipWriteSequence
+    volatile LONG LastProgrammedVTotalMax; // last VTotalMax (1-based) programmed inside DcnFlipWriteSequence
+    ULONG PendingVrrVTotalMin;          // DIRQL-only inside interrupt lock: non-zero programs OTG_V_TOTAL_MIN
+    ULONG PendingVrrVTotalMax;          // DIRQL-only inside interrupt lock: non-zero programs OTG_V_TOTAL_MAX
+    BC250_VRR_RANGE CommittedVrrRange;  // immutable while CommittedVrrActive == 1 (written before Active=1)
+    BC250_TARGET_TIMING CommittedVrrTiming; // immutable while CommittedVrrActive == 1 (written before Active=1)
     DXGK_COLORIMETRY AdjustedColorimetry; // last DxgkDdiSetTargetAdjustedColorimetry2 payload
     UINT TargetSdrWhiteLevel;           // last SDR white level in integer nits (0 = unset)
     PAGING_APERTURE WddmAperture;        // immutable geometry for this device start; no owned pointer

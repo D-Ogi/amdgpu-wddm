@@ -3,6 +3,8 @@
 #include "../shim/bc250_sink.h"
 #include "../shim/bc250_hpd.h"
 #include "../shim/bc250_hdr_packet.h"
+#include "../shim/bc250_vrr_packet.h"
+#include "vrr_policy.h"
 #include "connector_diag.h"
 #include "connector_handoff.h"
 #include "dcn_overlay_input.h"    // BC250_OVERLAY_DESCRIPTION and BC250_LINK_OVERLAY_CHECK of the Check3 preflight
@@ -46,6 +48,11 @@ typedef struct _BC250_CONNECTOR {
     BOOLEAN HdrMetaPrimed;           // TRUE once HdrMetaHasData/HdrMetaQueued holds a deduplicated value
     BOOLEAN HdrMetaHasData;          // TRUE = valid HdrMetaQueued, FALSE = revert to PQ defaults
     BC250_HDR10_METADATA HdrMetaQueued;
+    volatile LONG VrrStatePending;   // 1 when a live MPO3 VRR state/packet update awaits ConnectorWorker
+    volatile LONG VrrStateSeq;       // lock-free seqlock (even = stable, odd = DIRQL writer active)
+    BOOLEAN VrrStatePrimed;          // TRUE once VrrStateQueued/VrrFixedHzQueued holds a deduplicated value
+    ULONG VrrStateQueued;            // enum BC250_VRR_STATE (INACTIVE / ACTIVE_VARIABLE / ACTIVE_FIXED)
+    ULONG VrrFixedHzQueued;          // rounded fixed refresh (Hz) when ACTIVE_FIXED, else 0
     volatile LONG Suspended, Restoring;
     LONG Queued;
     ULONG OperationGeneration;
@@ -120,6 +127,10 @@ void ConnectorOperationRelease(struct _BC250_DEVICE* Device);
 void ConnectorQueueHdrMeta(struct _BC250_DEVICE* Device, BOOLEAN HasData, const BC250_HDR10_METADATA* Meta);
 // Clear the HDR10 metadata deduplication cache on mode/link transitions (PASSIVE_LEVEL).
 void ConnectorResetHdrMetaCache(struct _BC250_DEVICE* Device);
+// DIRQL-safe enqueue of live VRR SDP/InfoFrame state transitions from MPO3 flips; applied at PASSIVE_LEVEL by ConnectorWorker.
+void ConnectorQueueVrrState(struct _BC250_DEVICE* Device, ULONG State, ULONG FixedHz);
+// Clear the VRR state deduplication cache on mode/link transitions (PASSIVE_LEVEL).
+void ConnectorResetVrrStateCache(struct _BC250_DEVICE* Device);
 
 // Root hardware owner implements these. Prepare validates only, preserving an
 // inherited stream. Enable belongs to CommitVidPN after Windows selects timing.
@@ -129,6 +140,9 @@ void ConnectorLinkGetLimits(struct _BC250_DEVICE* Device, ULONG* PixelLimitKhz, 
 // Live HDR10 metadata packet update on an active HDR10 link. PASSIVE_LEVEL, Connector.Operation held.
 NTSTATUS ConnectorLinkUpdateHdrMeta(struct _BC250_DEVICE* Device, ULONG Generation,
     BOOLEAN HasData, const BC250_HDR10_METADATA* Meta);
+// Live VRR SDP/InfoFrame packet update on an active VRR link. PASSIVE_LEVEL, Connector.Operation held.
+NTSTATUS ConnectorLinkUpdateVrrState(struct _BC250_DEVICE* Device, ULONG Generation,
+    ULONG State, ULONG FixedHz);
 void ConnectorLinkLogOpen(struct _BC250_DEVICE* Device);
 NTSTATUS ConnectorLinkDisable(struct _BC250_DEVICE* Device, ULONG Generation);
 NTSTATUS ConnectorLinkRelease(struct _BC250_DEVICE* Device);

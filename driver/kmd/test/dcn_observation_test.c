@@ -6,6 +6,7 @@
 #include "regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 typedef int32_t NTSTATUS;
+typedef long LONG;
 typedef unsigned long ULONG;
 typedef unsigned UINT;
 typedef uint64_t ULONGLONG;
@@ -22,8 +23,10 @@ typedef struct {
     ULONGLONG VramMcBase, VramLength;
     struct { UINT Height; } Post,RuntimePost;
     BOOLEAN RuntimePostValid;
+    volatile long CommittedVrrActive, CommittedVrrMaxVTotal;
     BC250_WDDM *Wddm;
 } BC250_DEVICE;
+static long InterlockedCompareExchange(volatile long* p,long v,long expected){long o=*p;if(o==expected)*p=v;return o;}
 typedef struct { UINT VidPnTargetId; BOOLEAN InVerticalBlank; UINT ScanLine; } DXGKARG_GETSCANLINE;
 #define TRUE 1
 #define FALSE 0
@@ -107,6 +110,20 @@ int main(void)
         CHECK(line.InVerticalBlank==(i>=100 && i<200));
         CHECK(line.ScanLine==((i>=100 && i<200)?0:(i+800)%1000));
     }
+    // Wave D2c: VRR extended front porch (nominal total <= line < CommittedVrrMaxVTotal) reports InBlank=TRUE, ScanLine=0.
+    model.total=1124;model.bounds=(41u<<OTG0_OTG_V_BLANK_START_END__OTG_V_BLANK_END__SHIFT)|1121u;
+    model.position=1200;
+    d.CommittedVrrActive=0;d.CommittedVrrMaxVTotal=0;
+    CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
+    d.CommittedVrrActive=1;d.CommittedVrrMaxVTotal=2250;
+    CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && line.InVerticalBlank && line.ScanLine==0);
+    model.position=2249;
+    CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && line.InVerticalBlank && line.ScanLine==0);
+    model.position=2250;
+    CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
+    model.position=41;
+    CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && !line.InVerticalBlank && line.ScanLine==0);
+    d.CommittedVrrActive=0;d.CommittedVrrMaxVTotal=0;
     CHECK(clock_queries==0); // Hardware path never derives phase from stale VSyncLast.
     // Runtime height controls the software fallback independently of GOP.
     d.VidPnFlipEnabled=0;d.RuntimePostValid=TRUE;d.RuntimePost.Height=2160;

@@ -4820,6 +4820,15 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     Device->CommittedSourceFormat = 0;
     InterlockedExchange(&Device->CommittedWireBpc, 8);
     InterlockedExchange(&Device->CommittedHdr10, 0);
+    InterlockedExchange(&Device->CommittedVrrActive, 0);
+    InterlockedExchange(&Device->CommittedVrrMinVTotal, 0);
+    InterlockedExchange(&Device->CommittedVrrMaxVTotal, 0);
+    InterlockedExchange(&Device->LastProgrammedVTotalMin, 0);
+    InterlockedExchange(&Device->LastProgrammedVTotalMax, 0);
+    Device->PendingVrrVTotalMin = 0u;
+    Device->PendingVrrVTotalMax = 0u;
+    RtlZeroMemory(&Device->CommittedVrrRange, sizeof(Device->CommittedVrrRange));
+    RtlZeroMemory(&Device->CommittedVrrTiming, sizeof(Device->CommittedVrrTiming));
     RtlZeroMemory(&Device->AdjustedColorimetry, sizeof(Device->AdjustedColorimetry));
     Device->TargetSdrWhiteLevel = 0;
     Device->LargePageLayout = FALSE;
@@ -6454,6 +6463,10 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
             if (device->WddmLevel >= BC250_WDDM_LEVEL_2_5) ext->HdrARGB10ScanoutSupport = 1;
             if (device->WddmLevel >= BC250_WDDM_LEVEL_2_7) ext->Hdr10MetadataSupport = 1;
+        }
+        if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId))) {
+            DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
+            if (device->WddmLevel >= BC250_WDDM_LEVEL_2_9) ext->VirtualRefreshRateSupport = 1;
         }
         status = STATUS_SUCCESS;
         break;
@@ -13137,11 +13150,41 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         BC250_DCN_WITNESS_ARM witnessArm;
         DcnWitnessArm(device, immediate, &witnessArm);
 #endif
-        programStart = KeQueryPerformanceCounter(NULL).QuadPart;
-        status = shape ? DcnFlipSourceAddressShaped(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
-                                                    shape, &physical, &wrote)
-                       : DcnFlipSourceAddress(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
-                                              &physical, &wrote);
+        {
+            BOOLEAN vrrQueue = FALSE;
+            ULONG vrrState = BC250_VRR_STATE_INACTIVE, vrrFixedHz = 0u;
+            uint32_t vrrMin = 0u, vrrMax = 0u;
+            device->PendingVrrVTotalMin = 0u;
+            device->PendingVrrVTotalMax = 0u;
+            if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
+                InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0 &&
+                Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
+                                                 args->Duration, &vrrMin, &vrrMax,
+                                                 (unsigned*)&vrrState, (unsigned*)&vrrFixedHz))
+            {
+                if ((LONG)vrrMin != InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) ||
+                    (LONG)vrrMax != InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
+                {
+                    device->PendingVrrVTotalMin = vrrMin;
+                    device->PendingVrrVTotalMax = vrrMax;
+                }
+                vrrQueue = TRUE;
+            }
+            programStart = KeQueryPerformanceCounter(NULL).QuadPart;
+            status = shape ? DcnFlipSourceAddressShaped(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
+                                                        shape, &physical, &wrote)
+                           : DcnFlipSourceAddress(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
+                                                  &physical, &wrote);
+            if (NT_SUCCESS(status) && device->PendingVrrVTotalMin != 0u)
+            {
+                InterlockedExchange(&device->LastProgrammedVTotalMin, (LONG)device->PendingVrrVTotalMin);
+                InterlockedExchange(&device->LastProgrammedVTotalMax, (LONG)device->PendingVrrVTotalMax);
+            }
+            device->PendingVrrVTotalMin = 0u;
+            device->PendingVrrVTotalMax = 0u;
+            if (NT_SUCCESS(status) && vrrQueue)
+                ConnectorQueueVrrState(device, vrrState, vrrFixedHz);
+        }
         if (wrote && NT_SUCCESS(status) && immediate)
         {
             const LONGLONG programEnd = KeQueryPerformanceCounter(NULL).QuadPart;
@@ -14527,11 +14570,19 @@ static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ D
     // UsageHints is the input; the two output members are written in full.
     pArgs->MonitorLinkInfo.Capabilities.Value = 0;
     RtlZeroMemory(&pArgs->MonitorLinkInfo.DitheringSupport, sizeof(pArgs->MonitorLinkInfo.DitheringSupport));
-    if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)) && ConnectorIsEnabled(device)) {
+    if ((Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)) ||
+         Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId))) && ConnectorIsEnabled(device)) {
         BC250_CONNECTOR_SNAPSHOT* snap = ConnectorSnapshotAcquire(device);
-        if (snap != NULL && Bc250SinkSupportsHdr10(&snap->Sink)) {
-            pArgs->MonitorLinkInfo.Capabilities.HighColorSpace = 1;
-            pArgs->MonitorLinkInfo.Capabilities.WideColorSpace = 1;
+        if (snap != NULL) {
+            if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)) && Bc250SinkSupportsHdr10(&snap->Sink)) {
+                pArgs->MonitorLinkInfo.Capabilities.HighColorSpace = 1;
+                pArgs->MonitorLinkInfo.Capabilities.WideColorSpace = 1;
+            }
+            if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
+                device->WddmLevel >= BC250_WDDM_LEVEL_2_9 &&
+                Bc250SinkSupportsVrr(&snap->Sink, NULL, NULL, NULL)) {
+                pArgs->MonitorLinkInfo.Capabilities.VariableRefresh = 1;
+            }
         }
         ConnectorSnapshotRelease(snap);
     }
