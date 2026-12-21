@@ -444,6 +444,47 @@ static void TestExtendedCapabilities(void)
     CHECK(!Bc250EdidSupportsHdr10(&info));
     CHECK(!Bc250EdidVrrRange(&info, &minHz, &maxHz) && minHz == 0 && maxHz == 0);
     CHECK(!Bc250EdidSupportsHdr10(0) && !Bc250EdidVrrRange(0, &minHz, &maxHz) && minHz == 0 && maxHz == 0);
+
+    // Wave D2a: EDID 1.4 range offset flags (VESA E-EDID 1.4 Table 3.24 byte 4) and HDMI 2.1 mode-bound VRRmax == 0.
+    // Case A: EDID 1.4 with vertical offset 10b (+255 max -> 48..360 Hz) and horizontal offset 10b (+255 max -> 30..400 kHz).
+    BuildTv(edid);
+    edid[18] = 1; edid[19] = 4; // EDID 1.4
+    edid[90 + 4] = 0x0Au;       // vOff=2 (+255 MaxV), hOff=2 (+255 MaxH)
+    edid[90 + 5] = 48u; edid[90 + 6] = 105u; // 48 .. 105+255=360 Hz
+    edid[90 + 7] = 30u; edid[90 + 8] = 145u; // 30 .. 145+255=400 kHz
+    FixChecksum(edid);
+    // CTA HF-VSDB with VRRmin=48, VRRmax=0 (mode-bound HDMI 2.1 VRR).
+    cta = edid + 128;
+    memset(cta, 0, 128);
+    cta[0] = 0x02; cta[1] = 0x03; cta[3] = 0x00;
+    pos = 4;
+    cta[pos++] = (3u << 5) | 10u;
+    cta[pos++] = 0xD8u; cta[pos++] = 0x5Du; cta[pos++] = 0xC4u;
+    cta[pos++] = 1u; cta[pos++] = 120u; cta[pos++] = 0x80u; cta[pos++] = 0x60u;
+    cta[pos++] = 0u; cta[pos++] = 48u; cta[pos++] = 0u; // VRRmin=48, VRRmax=0
+    cta[2] = (unsigned char)pos;
+    FixChecksum(cta);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.HasRange && info.MinVHz == 48ul && info.MaxVHz == 360ul &&
+          info.MinHKhz == 30ul && info.MaxHKhz == 400ul);
+    CHECK(info.HasHfVsdb && info.HfVrrMinHz == 48ul && info.HfVrrMaxHz == 0ul && info.HfVrrModeBound == 1);
+    // Bc250EdidVrrRange still returns only explicit bounded ranges (VRRmax > VRRmin).
+    CHECK(!Bc250EdidVrrRange(&info, &minHz, &maxHz) && minHz == 0 && maxHz == 0);
+
+    // Case B: EDID 1.4 both-offset (0x0F -> +255 min & max) vs reserved 0x05 (ignored) vs EDID 1.3 (ignored).
+    edid[90 + 4] = 0x0Fu;
+    edid[90 + 5] = 45u; edid[90 + 6] = 105u; // 300..360 Hz
+    FixChecksum(edid);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.MinVHz == 300ul && info.MaxVHz == 360ul && info.MinHKhz == 285ul && info.MaxHKhz == 400ul);
+    edid[90 + 4] = 0x05u; // reserved vOff=1, hOff=1 -> must be ignored
+    FixChecksum(edid);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.MinVHz == 45ul && info.MaxVHz == 105ul && info.MinHKhz == 30ul && info.MaxHKhz == 145ul);
+    edid[19] = 3; edid[90 + 4] = 0x0Au; // EDID 1.3 -> byte 4 offsets must NOT apply
+    FixChecksum(edid);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.MinVHz == 45ul && info.MaxVHz == 105ul && info.MinHKhz == 30ul && info.MaxHKhz == 145ul);
 }
 
 int main(void)

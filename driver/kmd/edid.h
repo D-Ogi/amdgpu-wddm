@@ -162,7 +162,8 @@ typedef struct _BC250_EDID_INFO {
     unsigned long HfMaxFrlGbps;         // decoded 0, 9, 18, 24, 32, 40 or 48 Gbps
     unsigned char HfYCbCr420Dc;         // HF-SCDS byte 7 bits 2:0 (BC250_EDID_HF_DC_420_*)
     unsigned long HfVrrMinHz;           // HF-SCDS byte 9 bits 5:0 (0 if absent)
-    unsigned long HfVrrMaxHz;           // HF-SCDS byte 9[7:6] + byte 10 (0 if absent; 0/mode-bound rejected in D0)
+    unsigned long HfVrrMaxHz;           // HF-SCDS byte 9[7:6] + byte 10 (0 if absent or mode-bound)
+    int HfVrrModeBound;                 // 1 when HF-SCDS carries VRRmin > 0 and VRRmax == 0 (active-mode ceiling)
     int HfDsc1p2;                       // HF-SCDS byte 11 bit 7
     int HfDscNative420;                 // HF-SCDS byte 11 bit 6
     unsigned char HfDscMaxBpc;          // 0 if no DSC 1.2, else 8/10/12/16

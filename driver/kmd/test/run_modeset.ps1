@@ -48,6 +48,8 @@ $env:INCLUDE = ''; $env:LIB = ''
 $tests = [ordered]@{
     'dcn_caps_test'   = @()
     'hdr_packet_test' = @('../shim/bc250_hdr_packet.c')
+    'vrr_packet_test' = @('../shim/bc250_vrr_packet.c')
+    'vrr_policy_test' = @('edid.c', '../shim/bc250_vrr_packet.c')
     'edid_test'       = @('edid.c')
     'dpaux_test'      = @('dpaux.c', 'display_io.c', 'edid.c')
     'ddc_test'        = @('../shim/bc250_ddc.c', '../shim/bc250_dual_mode.c', 'display_io.c', 'edid.c')

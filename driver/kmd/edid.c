@@ -187,9 +187,17 @@ static void ParseDescriptor(BC250_EDID_INFO* Info, const unsigned char* d)
     case 0xFC:                                  // monitor name
         if (!Info->HasName) { CopyText(d + 5, Info->Name); Info->HasName = Info->Name[0] != 0; }
         break;
-    case 0xFD:                                  // range limits (EDID 1.4 offset flags in byte 4 are not applied)
+    case 0xFD:                                  // range limits (VESA E-EDID 1.4 Table 3.24 byte 4 offset flags)
         Info->HasRange = 1;
         Info->MinVHz = d[5]; Info->MaxVHz = d[6]; Info->MinHKhz = d[7]; Info->MaxHKhz = d[8];
+        if (Info->Version == 1 && Info->Revision >= 4) {
+            unsigned char vOff = (unsigned char)(d[4] & 0x03u);
+            unsigned char hOff = (unsigned char)((d[4] >> 2) & 0x03u);
+            if (vOff == 2u) Info->MaxVHz += 255ul;
+            else if (vOff == 3u) { Info->MinVHz += 255ul; Info->MaxVHz += 255ul; }
+            if (hOff == 2u) Info->MaxHKhz += 255ul;
+            else if (hOff == 3u) { Info->MinHKhz += 255ul; Info->MaxHKhz += 255ul; }
+        }
         Info->MaxPixelClockMhz = (unsigned long)d[9] * 10ul;
         break;
     default:                                    // the serial string (0xFF) and the rest are not used
@@ -272,10 +280,14 @@ static void ParseHfScds(BC250_EDID_INFO* Info, const unsigned char* Scds, unsign
         unsigned long vmax = 0ul;
         if (ScdsLen >= 7ul)
             vmax = (((unsigned long)(Scds[5] >> 6) & 0x03ul) << 8) | (unsigned long)Scds[6];
-        // HDMI 2.1 VRRmax == 0 (up to active video format / range max) is deferred to the VRR wave.
         if (vmin > 0ul && vmax > vmin) {
             Info->HfVrrMinHz = vmin;
             Info->HfVrrMaxHz = vmax;
+            Info->HfVrrModeBound = 0;
+        } else if (vmin > 0ul && vmax == 0ul) {
+            Info->HfVrrMinHz = vmin;
+            Info->HfVrrMaxHz = 0ul;
+            Info->HfVrrModeBound = 1;
         }
     }
     if (ScdsLen >= 8ul && (Scds[7] & 0x80u)) {
