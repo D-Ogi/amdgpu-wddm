@@ -493,6 +493,15 @@ using FreeHistoryMemoryHook = void (APIENTRY*)(void* shell_ctx, VkDeviceMemory m
 HRESULT set_history_buffer_hooks(DeviceContext* context, AllocateHistoryMemoryHook alloc_hook,
                                  FreeHistoryMemoryHook free_hook, void* shell_ctx) noexcept;
 
+// Engine ABI 1.16: shell-supplied Vulkan timeline semaphore read/wait entry points for the engine's VkDevice,
+// allowing each inline EngineQueue to retire directly against the engine's submission timeline semaphore without
+// allocating a private ID3D12Fence or issuing a trailing queue->Signal() on every submission. All three Vulkan
+// handles/pointers must be non-null together (or all three cleared together to disable). Call after
+// create_device_context, before any queue is created.
+HRESULT set_submission_timeline_hooks(DeviceContext* context, VkDevice vk_device,
+                                      PFN_vkGetSemaphoreCounterValue get_counter_value,
+                                      PFN_vkWaitSemaphores wait_semaphores) noexcept;
+
 // Deferred command-list replay. Off (enabled 0, the default) every recording slot calls the engine list on the
 // calling thread, as before this policy existed: no ring, no thread. On, a recording slot still validates,
 // translates and reports on the calling thread, then writes the engine call, with a copy of every array and

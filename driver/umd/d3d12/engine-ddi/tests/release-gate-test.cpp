@@ -116,6 +116,24 @@ struct Fixture {
     }
     uint64_t ids = 0;
 };
+
+struct TimelineStub {
+    static inline uint64_t val = 0;
+    static inline VkResult res = VK_SUCCESS;
+    static inline unsigned reads = 0;
+    static inline engine_ddi::EngineQueue* q = nullptr;
+    static inline bool reuse_advance = false;
+    static VkResult VKAPI_CALL get_val(VkDevice, VkSemaphore, uint64_t* pValue) {
+        ++reads;
+        if (q && reads == 3) {
+            q->id = 99;
+            if (reuse_advance) val = 42;
+        }
+        if (pValue) *pValue = val;
+        return res;
+    }
+    static VkResult VKAPI_CALL wait_sem(VkDevice, const VkSemaphoreWaitInfo*, uint64_t) { return VK_SUCCESS; }
+};
 } // namespace
 
 int main() {
@@ -320,6 +338,155 @@ int main() {
         check(f.shell.freed == completed && f.context.releases.stuck() == (completed ? 0u : 1u) &&
                   f.fence.refs == 1 && !f.shell.errors,
               "BD-221: slot reuse arm %u requires original fence proof (freed %u)", completed, f.shell.freed);
+    }
+
+    // ABI 1.16 fused submission timeline semaphore retirement (q->fence == nullptr, q->vk_timeline != VK_NULL_HANDLE):
+    //   a) set_submission_timeline_hooks validation (null context, incomplete set, existing queues, valid clear/set);
+    //   b) non-zero initial timeline value (reused VkQueue), two-phase retirement, in_ddi wait racing slot reuse,
+    //      and VK_ERROR_DEVICE_LOST mapping to kFenceRemoved (stuck, never freed).
+    {
+        const PFN_vkGetSemaphoreCounterValue fake_get_val = &TimelineStub::get_val;
+        const PFN_vkWaitSemaphores fake_wait_sem = &TimelineStub::wait_sem;
+        const auto dummy_dev = reinterpret_cast<VkDevice>(uintptr_t(0x1234));
+        const VkSemaphore dummy_sem = (VkSemaphore)(uintptr_t(0x5678));
+
+        // Hook validation.
+        {
+            engine_ddi::DeviceContext c;
+            check(engine_ddi::set_submission_timeline_hooks(nullptr, dummy_dev, fake_get_val, fake_wait_sem) ==
+                      E_INVALIDARG,
+                  "ABI 1.16 timeline hooks: null context refused");
+            check(engine_ddi::set_submission_timeline_hooks(&c, dummy_dev, fake_get_val, nullptr) == E_INVALIDARG &&
+                      engine_ddi::set_submission_timeline_hooks(&c, VK_NULL_HANDLE, fake_get_val, fake_wait_sem) ==
+                          E_INVALIDARG,
+                  "ABI 1.16 timeline hooks: incomplete hook set refused");
+            check(engine_ddi::set_submission_timeline_hooks(&c, dummy_dev, fake_get_val, fake_wait_sem) == S_OK &&
+                      c.timeline_vk_device == dummy_dev && c.timeline_get_value == fake_get_val &&
+                      c.timeline_wait == fake_wait_sem,
+                  "ABI 1.16 timeline hooks: complete hook set accepted");
+            check(engine_ddi::set_submission_timeline_hooks(&c, VK_NULL_HANDLE, nullptr, nullptr) == S_OK &&
+                      c.timeline_vk_device == VK_NULL_HANDLE && c.timeline_get_value == nullptr &&
+                      c.timeline_wait == nullptr,
+                  "ABI 1.16 timeline hooks: all-null clear accepted");
+            c.queue_mask = 1;
+            check(engine_ddi::set_submission_timeline_hooks(&c, dummy_dev, fake_get_val, fake_wait_sem) == E_INVALIDARG,
+                  "ABI 1.16 timeline hooks: refused once queues exist");
+        }
+
+        // Non-zero initial timeline (reused VkQueue at initial_value=40) + two-phase retirement with q->fence == nullptr.
+        {
+            TimelineStub::val = 40;
+            TimelineStub::res = VK_SUCCESS;
+            TimelineStub::reads = 0;
+            TimelineStub::q = nullptr;
+            Shell shell{};
+            engine_ddi::DeviceContext ctx;
+            ctx.hooks = {sizeof(engine_ddi::ShellHooks), &shell, device_error, list_error, device_lost,
+                         bind_table, nullptr, free_memory};
+            check(engine_ddi::set_submission_timeline_hooks(&ctx, dummy_dev, fake_get_val, fake_wait_sem) == S_OK,
+                  "ABI 1.16 two-phase: timeline hooks set");
+            engine_ddi::ReleasePolicy rp{sizeof(rp), 1};
+            check(engine_ddi::set_release_policy(&ctx, &rp) == S_OK, "ABI 1.16 two-phase: policy set");
+            engine_ddi::EngineQueue q{};
+            q.context = &ctx;
+            q.fence = nullptr;
+            q.vk_timeline = dummy_sem;
+            q.id = 1;
+            q.slot = 0;
+            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            q.state.store(41ull << 1); // initial 40 + 1 submission (41) in flight
+            InitializeSRWLock(&q.submit_lock);
+            ctx.queues[0] = &q;
+            ctx.queue_mask = 1;
+
+            auto* n = new engine_ddi::PendingRelease{};
+            n->payload.has_memory = true;
+            n->payload.id = 101;
+            n->payload.memory.size = sizeof(engine_ddi::ImportedMemory);
+            ctx.release(n);
+            const bool recorded = ctx.pending.load() == 1 && !shell.freed;
+            q.state.store(42ull << 1); // second submission racing destroy
+            TimelineStub::val = 41;    // phase 1 retires
+            ctx.process_retired();
+            const bool held = ctx.pending.load() == 1 && !shell.freed;
+            TimelineStub::val = 42;    // phase 2 retires
+            ctx.process_retired();
+            check(recorded && held && !ctx.pending.load() && shell.freed == 1 && !shell.errors,
+                  "ABI 1.16 two-phase (fence=null, initial=40): held across phase 2 then freed (recorded %u, held %u, freed %u)",
+                  unsigned(recorded), unsigned(held), shell.freed);
+        }
+
+        // in_ddi wait racing slot reuse on ABI 1.16 timeline: completed=0 stays stuck, completed=1 retires cleanly.
+        for (unsigned completed = 0; completed < 2; ++completed) {
+            TimelineStub::val = 41;
+            TimelineStub::res = VK_SUCCESS;
+            TimelineStub::reads = 0;
+            TimelineStub::reuse_advance = (completed != 0);
+            Shell shell{};
+            engine_ddi::DeviceContext ctx;
+            ctx.hooks = {sizeof(engine_ddi::ShellHooks), &shell, device_error, list_error, device_lost,
+                         bind_table, nullptr, free_memory};
+            ctx.in_ddi_bound_ms = 5;
+            engine_ddi::set_submission_timeline_hooks(&ctx, dummy_dev, fake_get_val, fake_wait_sem);
+            engine_ddi::EngineQueue q{};
+            q.context = &ctx;
+            q.fence = nullptr;
+            q.vk_timeline = dummy_sem;
+            q.id = 1;
+            q.slot = 0;
+            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            q.state.store(42ull << 1);
+            InitializeSRWLock(&q.submit_lock);
+            ctx.queues[0] = &q;
+            ctx.queue_mask = 1;
+            TimelineStub::q = &q;
+
+            auto* n = new engine_ddi::PendingRelease{};
+            n->payload.has_memory = true;
+            n->payload.in_ddi = true;
+            n->payload.id = 200 + completed;
+            n->payload.memory.size = sizeof(engine_ddi::ImportedMemory);
+            ctx.release(n);
+            TimelineStub::q = nullptr;
+            TimelineStub::val = 1000; // replacement queue's later progress must not free unproven old work
+            ctx.process_retired();
+            check(shell.freed == completed && ctx.releases.stuck() == (completed ? 0u : 1u) && !shell.errors,
+                  "ABI 1.16 in_ddi slot reuse arm %u (fence=null): freed %u, stuck %zu",
+                  completed, shell.freed, ctx.releases.stuck());
+        }
+
+        // VK_ERROR_DEVICE_LOST on vkGetSemaphoreCounterValue maps to kFenceRemoved (node stuck, never freed).
+        {
+            TimelineStub::val = 999;
+            TimelineStub::res = VK_ERROR_DEVICE_LOST;
+            TimelineStub::reads = 0;
+            TimelineStub::q = nullptr;
+            Shell shell{};
+            engine_ddi::DeviceContext ctx;
+            ctx.hooks = {sizeof(engine_ddi::ShellHooks), &shell, device_error, list_error, device_lost,
+                         bind_table, nullptr, free_memory};
+            engine_ddi::set_submission_timeline_hooks(&ctx, dummy_dev, fake_get_val, fake_wait_sem);
+            engine_ddi::EngineQueue q{};
+            q.context = &ctx;
+            q.fence = nullptr;
+            q.vk_timeline = dummy_sem;
+            q.id = 1;
+            q.slot = 0;
+            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            q.state.store(10ull << 1);
+            InitializeSRWLock(&q.submit_lock);
+            ctx.queues[0] = &q;
+            ctx.queue_mask = 1;
+
+            auto* n = new engine_ddi::PendingRelease{};
+            n->payload.has_memory = true;
+            n->payload.id = 301;
+            n->payload.memory.size = sizeof(engine_ddi::ImportedMemory);
+            ctx.release(n);
+            ctx.process_retired();
+            check(ctx.pending.load() == 1 && ctx.releases.stuck() == 1 && !shell.freed,
+                  "ABI 1.16 device lost: VK_ERROR_DEVICE_LOST marks release stuck and keeps memory owned");
+        }
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

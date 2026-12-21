@@ -378,10 +378,23 @@ QueueHistorySlot* acquire_retired_slot(DeviceContext* c, EngineQueue* q) noexcep
             if (s.fence_value < min_fence) min_fence = s.fence_value;
         }
         if (min_fence == UINT64_MAX || min_fence == UINT64_MAX - 1) return nullptr;
-        if (!ring->wait_event) ring->wait_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!ring->wait_event) return nullptr;
-        if (FAILED(q->fence->SetEventOnCompletion(min_fence, ring->wait_event))) return nullptr;
-        WaitForSingleObject(ring->wait_event, kHistorySlotWaitMs);
+        if (q->vk_timeline != VK_NULL_HANDLE) {
+            if (!c->timeline_vk_device || !c->timeline_wait) return nullptr;
+            VkSemaphoreWaitInfo wait_info{};
+            wait_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+            wait_info.semaphoreCount = 1;
+            wait_info.pSemaphores = &q->vk_timeline;
+            wait_info.pValues = &min_fence;
+            const uint64_t timeout_ns = uint64_t{kHistorySlotWaitMs} * 1000000ull;
+            const VkResult vr = c->timeline_wait(c->timeline_vk_device, &wait_info, timeout_ns);
+            if (vr != VK_SUCCESS && vr != VK_TIMEOUT) return nullptr;
+        } else {
+            if (!q->fence) return nullptr;
+            if (!ring->wait_event) ring->wait_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!ring->wait_event) return nullptr;
+            if (FAILED(q->fence->SetEventOnCompletion(min_fence, ring->wait_event))) return nullptr;
+            WaitForSingleObject(ring->wait_event, kHistorySlotWaitMs);
+        }
         done = observed_value(q);
         if (done == kFenceRemoved) return nullptr;
     }
@@ -804,15 +817,9 @@ HRESULT submit_with_markers_locked(EngineQueue* q, UINT count, const D3D12DDI_HC
         return hr;
     }
 
-    const uint64_t value = signalled + 1;
-#ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
-    if (q->harness_fail_signal.exchange(false))
-        hr = E_FAIL;
-    else
-#endif
-        hr = q->queue->Signal(q->fence, value);
+    uint64_t value = 0;
+    hr = complete_submit_locked(q, signalled, &value);
     if (SUCCEEDED(hr)) {
-        q->state.store(value << 1);
         slot->fence_value = value;
     } else {
         slot->fence_value = UINT64_MAX - 1;

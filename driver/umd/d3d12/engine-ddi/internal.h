@@ -212,7 +212,8 @@ struct MarkerChunkPool;                         // markers.cpp: device-wide pool
 struct EngineQueue {
     DeviceContext* context;
     ID3D12CommandQueue* queue;
-    ID3D12Fence* fence;                         // retirement fence, internal memory
+    ID3D12Fence* fence;                         // legacy retirement fence (null when vk_timeline is active)
+    VkSemaphore vk_timeline = VK_NULL_HANDLE;   // ABI 1.16 borrowed engine submission timeline semaphore
     uint64_t id;
     uint32_t slot;                              // index in DeviceContext::queues
     D3D12_COMMAND_LIST_TYPE type;
@@ -233,8 +234,13 @@ struct EngineQueue {
 uint64_t completed_value(EngineQueue* queue) noexcept;
 // completed_value() plus a logged check that the value neither goes back nor passes the queue's last signal.
 uint64_t observed_value(EngineQueue* queue) noexcept;
-// Submits lists on the queue followed by the signal of its retirement fence (queue.cpp). With no list it signals
-// the fence after whatever the queue did last, such as a tile mapping (tiles.cpp). The caller holds submit_lock.
+// Completes retirement tracking after an engine queue submission (ExecuteCommandLists,
+// ExecuteCommandListsWithMarkers, UpdateTileMappings, or CopyTileMappings). On ABI 1.16 queues
+// (q->vk_timeline != VK_NULL_HANDLE), queries the fused submission timeline state without issuing
+// a second Vulkan submit; on legacy queues, signals q->fence with signalled + 1.
+// The caller holds submit_lock and has already set state bit 0 before invoking the engine submission.
+HRESULT complete_submit_locked(EngineQueue* queue, uint64_t signalled, uint64_t* out_value = nullptr) noexcept;
+// Submits lists on the queue followed by retirement tracking (queue.cpp). The caller holds submit_lock.
 HRESULT submit_locked(EngineQueue* queue, UINT count, ID3D12CommandList* const* lists) noexcept;
 
 struct ResourceRecord;
@@ -399,6 +405,10 @@ public:
     FreeHistoryMemoryHook history_free = nullptr;
     void* history_ctx = nullptr;
     MarkerChunkPool* marker_pool = nullptr;
+    // Engine ABI 1.16: Vulkan timeline semaphore read/wait entry points for fused queue submission retirement.
+    VkDevice timeline_vk_device = VK_NULL_HANDLE;
+    PFN_vkGetSemaphoreCounterValue timeline_get_value = nullptr;
+    PFN_vkWaitSemaphores timeline_wait = nullptr;
     std::atomic<uint32_t> next_pool_tag{1};
     uint32_t next_alloc_tag() noexcept {
         for (;;) {

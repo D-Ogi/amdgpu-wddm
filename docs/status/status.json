@@ -3581,7 +3581,7 @@
       {
        "name": "pfnGetMipPacking",
        "function": "get_mip_packing",
-       "source": "driver/umd/d3d12/engine-ddi/tiles.cpp:131",
+       "source": "driver/umd/d3d12/engine-ddi/tiles.cpp:132",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4751,7 +4751,7 @@
       {
        "name": "pfnEnumerateMetaCommands",
        "function": "enumerate_no_meta_commands",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:958",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1017",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -4765,7 +4765,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:998",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1057",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4777,7 +4777,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:998",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1057",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4789,7 +4789,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:998",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1057",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4801,7 +4801,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:998",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1057",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4813,7 +4813,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:998",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1057",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -5016,7 +5016,7 @@
       {
        "name": "pfnImplicitShaderCacheControl",
        "function": "implicit_shader_cache_control",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:980",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1039",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5532,7 +5532,7 @@
       {
        "name": "pfnCopyTiles",
        "function": "copy_tiles",
-       "source": "driver/umd/d3d12/engine-ddi/tiles.cpp:159",
+       "source": "driver/umd/d3d12/engine-ddi/tiles.cpp:160",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5606,7 +5606,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1057",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1116",
        "applicability": {
         "class": "applicable",
         "reason": "The DXGI Blt was ported to D3D12 command lists.",
@@ -6100,7 +6100,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1057",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1116",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -6112,7 +6112,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1057",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1116",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",

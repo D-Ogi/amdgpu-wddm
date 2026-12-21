@@ -610,6 +610,17 @@ struct FakeEngine {
     std::vector<CapturedSubmit> submits;
     unsigned device_errors = 0;
     unsigned list_errors = 0;
+    bool enable_abi16 = false;
+    uint32_t abi_override = BC250_VKD3D_ENGINE_ABI_VERSION;
+    VkSemaphore timeline_sem = (VkSemaphore)(uintptr_t(0x7001));
+    uint64_t timeline_submitted = 0;
+    uint64_t timeline_completed = 0;
+    HRESULT timeline_query_hr = S_OK;
+    bool timeline_auto_complete = true;
+    unsigned timeline_wait_calls = 0;
+    uint64_t timeline_last_wait_value = 0;
+    bool timeline_wait_completes = false;
+    unsigned create_fence_calls = 0;
 
     FakeEngine() { device.eng = this; }
     HistoryAlloc* find_alloc(VkDeviceMemory mem) {
@@ -649,6 +660,10 @@ void FakeQueue::ExecuteCommandLists(UINT n, ID3D12CommandList* const*) {
     s.with_markers = false;
     s.list_count = n;
     eng->submits.push_back(std::move(s));
+    if (eng->enable_abi16 && n > 0) {
+        ++eng->timeline_submitted;
+        if (eng->timeline_auto_complete) eng->timeline_completed = eng->timeline_submitted;
+    }
 }
 
 engine_ddi::DeviceContext* APIENTRY resolve_dev(D3D12DDI_HDEVICE h) {
@@ -745,7 +760,36 @@ HRESULT APIENTRY fake_exec_lists_markers(void*, UINT32 count, void* const*, cons
         }
     }
     g_eng->submits.push_back(std::move(s));
+    if (g_eng->enable_abi16 && count > 0) {
+        ++g_eng->timeline_submitted;
+        if (g_eng->timeline_auto_complete) g_eng->timeline_completed = g_eng->timeline_submitted;
+    }
     return S_OK;
+}
+HRESULT APIENTRY fake_get_queue_timeline(void*, VkSemaphore* out_sem, UINT64* out_val) {
+    if (!g_eng || !g_eng->enable_abi16 || !out_sem || !out_val) return E_INVALIDARG;
+    *out_sem = g_eng->timeline_sem;
+    *out_val = g_eng->timeline_submitted;
+    return S_OK;
+}
+HRESULT APIENTRY fake_query_queue_state(void*, UINT64* out_val) {
+    if (!g_eng || !g_eng->enable_abi16 || !out_val) return E_INVALIDARG;
+    *out_val = g_eng->timeline_submitted;
+    return g_eng->timeline_query_hr;
+}
+VkResult VKAPI_CALL fake_vk_get_sem_val(VkDevice, VkSemaphore sem, uint64_t* pValue) {
+    if (!g_eng || sem != g_eng->timeline_sem || !pValue) return VK_ERROR_DEVICE_LOST;
+    *pValue = g_eng->timeline_completed;
+    return VK_SUCCESS;
+}
+VkResult VKAPI_CALL fake_vk_wait_sems(VkDevice, const VkSemaphoreWaitInfo* info, uint64_t) {
+    if (!g_eng || !info || info->semaphoreCount != 1 || info->pSemaphores[0] != g_eng->timeline_sem)
+        return VK_ERROR_DEVICE_LOST;
+    ++g_eng->timeline_wait_calls;
+    g_eng->timeline_last_wait_value = info->pValues[0];
+    if (g_eng->timeline_wait_completes && g_eng->timeline_completed < info->pValues[0])
+        g_eng->timeline_completed = info->pValues[0];
+    return VK_SUCCESS;
 }
 
 struct TestRig {
@@ -759,11 +803,16 @@ struct TestRig {
     D3D12DDI_HCOMMANDPOOL_0040 hpool{};
     D3D12DDI_HCOMMANDRECORDER_0040 hrec{};
 
-    TestRig() {
+    explicit TestRig(bool with_abi16 = false, uint64_t initial_timeline = 0,
+                     uint32_t abi_version = BC250_VKD3D_ENGINE_ABI_VERSION) {
         g_eng = &eng;
+        eng.enable_abi16 = with_abi16;
+        eng.abi_override = abi_version;
+        eng.timeline_submitted = initial_timeline;
+        eng.timeline_completed = initial_timeline;
         BC250_VKD3D_ENGINE_FUNCS funcs{};
-        funcs.Size = sizeof(funcs);
-        funcs.AbiVersion = BC250_VKD3D_ENGINE_ABI_VERSION;
+        funcs.Size = abi_version >= ((1u << 16) | 16u) ? sizeof(funcs) : BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
+        funcs.AbiVersion = abi_version;
         funcs.CreateCommandQueue = fake_create_queue;
         funcs.CreateHeapFromMemory = fake_create_heap_from_mem;
         funcs.MapHeap = fake_map_heap;
@@ -774,6 +823,10 @@ struct TestRig {
         funcs.WriteTimestamp = fake_write_ts;
         funcs.ExecuteBundleWithTimestamps = fake_exec_bundle_ts;
         funcs.ExecuteCommandListsWithMarkers = fake_exec_lists_markers;
+        if (abi_version >= ((1u << 16) | 16u)) {
+            funcs.GetQueueSubmissionTimeline = fake_get_queue_timeline;
+            funcs.QueryQueueSubmissionState = fake_query_queue_state;
+        }
 
         engine_ddi::ContextCreateInfo info{};
         info.size = sizeof(info);
@@ -786,9 +839,15 @@ struct TestRig {
         info.hooks = {sizeof(info.hooks), &eng, on_dev_err, on_list_err, on_dev_lost, on_bind_list, on_alloc_mem,
                       on_free_mem, nullptr};
         const HRESULT hr = engine_ddi::create_device_context(&info, &ctx);
-        check(hr == S_OK && ctx != nullptr, "create_device_context ABI 1.15 succeeded");
+        check(hr == S_OK && ctx != nullptr, "create_device_context succeeded");
         g_ctx = ctx;
         hdev.pDrvPrivate = ctx;
+        if (with_abi16) {
+            check(engine_ddi::set_submission_timeline_hooks(
+                      ctx, reinterpret_cast<VkDevice>(uintptr_t(0x2001)), fake_vk_get_sem_val, fake_vk_wait_sems) ==
+                      S_OK,
+                  "set_submission_timeline_hooks succeeded");
+        }
         check(engine_ddi::set_history_buffer_hooks(ctx, on_alloc_hist, on_free_hist, &eng) == S_OK,
               "set_history_buffer_hooks succeeded");
         const engine_ddi::FillInfo fill{sizeof(engine_ddi::FillInfo), resolve_dev};
@@ -1189,6 +1248,72 @@ void test_execute_command_lists_mode_init_paths() {
     }
 }
 
+void test_abi16_timeline_fusion_and_history_wait() {
+    const auto full = D3D12DDI_COMMAND_LIST_FLAG_0010_ENABLE_FULLPIPELINE_MARKERS;
+
+    // 1. ABI 1.16 fused queue: non-zero initial timeline (50), q->fence == nullptr, count==0 ECL, failed submit
+    //    leaving bit 0 set, and 16-slot history ring full waiting via vkWaitSemaphores (never dereferencing q->fence).
+    {
+        TestRig rig(true, 50);
+        auto* q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        check(q->fence == nullptr && q->vk_timeline == rig.eng.timeline_sem && q->state.load() == (50ull << 1),
+              "ABI 1.16 queue: no private ID3D12Fence allocated, initialized at reused initial_value=50");
+
+        // count == 0 ECL must succeed cleanly without advancing timeline or leaving bit 0 set.
+        check(engine_ddi::execute_command_lists(q, 0, nullptr) == S_OK && q->state.load() == (50ull << 1) &&
+                  rig.eng.timeline_submitted == 50,
+              "ABI 1.16 count==0 ECL: S_OK, state stays 50<<1, zero submits");
+
+        // Fill all 16 history ring slots without completing GPU work; 17th marked submit must call vkWaitSemaphores
+        // on the oldest slot (value 51) instead of dereferencing null q->fence.
+        rig.eng.timeline_auto_complete = false;
+        rig.eng.timeline_wait_completes = true;
+        auto l = rig.make_list(D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_3D, full, 0xF001u);
+        for (unsigned i = 0; i < 17; ++i) {
+            rig.reset_list(l, full);
+            rig.gfx.pfnDrawInstanced(l.h, 3, 1, 0, 0);
+            rig.gfx.pfnSetMarker(l.h, 1000u + i);
+            rig.gfx.pfnCloseCommandList(l.h);
+            check(engine_ddi::execute_command_lists(q, 1, &l.h) == S_OK,
+                  "ABI 1.16 marked submit #%u succeeded", i + 1);
+        }
+        check(rig.eng.timeline_wait_calls == 1 && rig.eng.timeline_last_wait_value == 51 &&
+                  rig.eng.timeline_submitted == 67 && q->state.load() == (67ull << 1),
+              "ABI 1.16 history ring 17th submit: vkWaitSemaphores waited on oldest slot 51 (calls=%u, last=%llu)",
+              rig.eng.timeline_wait_calls, static_cast<unsigned long long>(rig.eng.timeline_last_wait_value));
+
+        // Failed QueryQueueSubmissionState keeps state bit 0 set and reports error; next healthy submit clears bit 0.
+        rig.eng.timeline_query_hr = DXGI_ERROR_DEVICE_REMOVED;
+        auto plain = rig.make_list(D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_3D,
+                                   D3D12DDI_COMMAND_LIST_FLAG_NONE, 0xF002u);
+        rig.reset_list(plain, D3D12DDI_COMMAND_LIST_FLAG_NONE);
+        rig.gfx.pfnCloseCommandList(plain.h);
+        const HRESULT fail_hr = engine_ddi::execute_command_lists(q, 1, &plain.h);
+        check(fail_hr == DXGI_ERROR_DEVICE_REMOVED && (q->state.load() & 1u) != 0 && rig.eng.device_errors == 1,
+              "ABI 1.16 failed submit: returns DXGI_ERROR_DEVICE_REMOVED and leaves state bit 0 set");
+        rig.eng.timeline_query_hr = S_OK;
+        rig.eng.timeline_auto_complete = true;
+        check(engine_ddi::execute_command_lists(q, 1, &plain.h) == S_OK && (q->state.load() & 1u) == 0 &&
+                  (q->state.load() >> 1) == rig.eng.timeline_submitted,
+              "ABI 1.16 recovery submit: clears bit 0 and advances covered value");
+
+        rig.core.pfnDestroyCommandList(rig.hdev, l.h);
+        rig.core.pfnDestroyCommandList(rig.hdev, plain.h);
+        check(engine_ddi::destroy_engine_queue(q) == engine_ddi::QueueClose::Retired,
+              "ABI 1.16 queue: destroys cleanly with q->fence == nullptr");
+    }
+
+    // 2. ABI 1.15 legacy fallback: even if timeline hooks were not wired (or ABI < 1.16), queue allocates ID3D12Fence.
+    {
+        TestRig rig(false, 0, (1u << 16) | 15u);
+        auto* q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        check(q->fence != nullptr && q->vk_timeline == VK_NULL_HANDLE,
+              "ABI 1.15 legacy fallback: allocates private ID3D12Fence and leaves vk_timeline null");
+        check(engine_ddi::destroy_engine_queue(q) == engine_ddi::QueueClose::Retired,
+              "ABI 1.15 legacy fallback: queue retired cleanly");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1197,6 +1322,7 @@ int main() {
     test_execute_bundle_enabled_repeated_and_disabled();
     test_copy_compute_and_high_word_split();
     test_execute_command_lists_mode_init_paths();
+    test_abi16_timeline_fusion_and_history_wait();
     if (g_failures) {
         std::printf("FAIL markers-test: %d failures\n", g_failures);
         return 1;

@@ -556,10 +556,10 @@ public:
         result=engine_ddi::set_allocation_tag_hooks(context_,set_allocation_tag,query_tagged_allocations,this);
         stage("AllocTagHooks",result);
         if(result!=S_OK)return result;
-        // BD-506: wire WDDM2 history-buffer memory hooks when engine ABI 1.15 and hosted RADV both report support.
+        // Wire WDDM2 history-buffer memory hooks (ABI 1.15+) and fused submission-timeline retirement hooks (ABI 1.16+).
         {
             const bool abi115=access_.functions.AbiVersion>=((1u<<16)|15u) &&
-                access_.functions.Size>=sizeof(BC250_VKD3D_ENGINE_FUNCS) &&
+                access_.functions.Size>=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15 &&
                 access_.functions.WriteTimestamp && access_.functions.ExecuteBundleWithTimestamps &&
                 access_.functions.ExecuteCommandListsWithMarkers;
             const auto get_dev_proc=reinterpret_cast<PFN_vkGetDeviceProcAddr>(
@@ -588,6 +588,23 @@ public:
                     history_mem_type_=mem_type;
                     result=engine_ddi::set_history_buffer_hooks(context_,allocate_history_memory,free_history_memory,this);
                     stage("HistoryBufferHooks",result);
+                    if(result!=S_OK)return result;
+                }
+            }
+            const bool abi116=access_.functions.AbiVersion>=((1u<<16)|16u) &&
+                access_.functions.Size>=sizeof(BC250_VKD3D_ENGINE_FUNCS) &&
+                access_.functions.GetQueueSubmissionTimeline &&
+                access_.functions.QueryQueueSubmissionState;
+            if(abi116){
+                const auto get_val=get_dev_proc
+                    ? reinterpret_cast<PFN_vkGetSemaphoreCounterValue>(get_dev_proc(device,"vkGetSemaphoreCounterValue"))
+                    : reinterpret_cast<PFN_vkGetSemaphoreCounterValue>(hosted.entry()(instance,"vkGetSemaphoreCounterValue"));
+                const auto wait_sem=get_dev_proc
+                    ? reinterpret_cast<PFN_vkWaitSemaphores>(get_dev_proc(device,"vkWaitSemaphores"))
+                    : reinterpret_cast<PFN_vkWaitSemaphores>(hosted.entry()(instance,"vkWaitSemaphores"));
+                if(get_val && wait_sem){
+                    result=engine_ddi::set_submission_timeline_hooks(context_,device,get_val,wait_sem);
+                    stage("SubmissionTimelineHooks",result);
                     if(result!=S_OK)return result;
                 }
             }

@@ -16,11 +16,30 @@ bool valid_queue_type(UINT32 type) noexcept {
 }
 } // namespace
 
-// Submits lists on q followed by the signal of its retirement fence. The caller holds q->submit_lock.
-HRESULT submit_locked(EngineQueue* q, UINT count, ID3D12CommandList* const* lists) noexcept {
-    // From here until a signal succeeds, the queue has work that no signal covers (state bit 0).
-    const uint64_t signalled = q->state.fetch_or(1) >> 1;
-    if (count) q->queue->ExecuteCommandLists(count, lists);
+// Completes retirement tracking after an engine submission on q. On ABI 1.16 fused submission timelines
+// (q->vk_timeline != VK_NULL_HANDLE), queries the engine's last submitted timeline value without issuing a trailing
+// queue->Signal(). On legacy queues, signals q->fence with signalled + 1. The caller holds q->submit_lock and has
+// already set state bit 0 before invoking the engine submission.
+HRESULT complete_submit_locked(EngineQueue* q, uint64_t signalled, uint64_t* out_value) noexcept {
+    if (out_value) *out_value = 0;
+    if (q->vk_timeline != VK_NULL_HANDLE) {
+        DeviceContext* c = q->context;
+        UINT64 last_submitted = signalled;
+        HRESULT hr;
+#ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
+        if (q->harness_fail_signal.exchange(false))
+            hr = E_FAIL;
+        else
+#endif
+            hr = c->funcs.QueryQueueSubmissionState(q->queue, &last_submitted);
+        if (SUCCEEDED(hr)) {
+            const uint64_t covered = last_submitted >= signalled ? last_submitted : signalled;
+            q->state.store(covered << 1);
+            if (out_value) *out_value = covered;
+        }
+        // On failure bit 0 stays set: releases wait for the queue's next healthy submission, never an older one.
+        return hr;
+    }
     const uint64_t value = signalled + 1;
     HRESULT hr;
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
@@ -29,9 +48,20 @@ HRESULT submit_locked(EngineQueue* q, UINT count, ID3D12CommandList* const* list
     else
 #endif
         hr = q->queue->Signal(q->fence, value);
-    if (SUCCEEDED(hr)) q->state.store(value << 1);          // the signal covers everything submitted before it
+    if (SUCCEEDED(hr)) {
+        q->state.store(value << 1);          // the signal covers everything submitted before it
+        if (out_value) *out_value = value;
+    }
     // On failure bit 0 stays set: releases wait for the queue's next successful signal, never for an older one.
     return hr;
+}
+
+// Submits lists on q followed by retirement tracking. The caller holds q->submit_lock.
+HRESULT submit_locked(EngineQueue* q, UINT count, ID3D12CommandList* const* lists) noexcept {
+    // From here until retirement tracking succeeds, the queue has work that no signal covers (state bit 0).
+    const uint64_t signalled = q->state.fetch_or(1) >> 1;
+    if (count) q->queue->ExecuteCommandLists(count, lists);
+    return complete_submit_locked(q, signalled);
 }
 
 // ---- Initialization of committed render targets and depth-stencil resources ------------------------------------
@@ -385,19 +415,34 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
         return hr;
     }
     ID3D12Fence* fence = nullptr;
-    hr = c->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), reinterpret_cast<void**>(&fence));
-    if (FAILED(hr)) {
-        queue->Release();
-        unreserve();
-        return hr;
+    VkSemaphore vk_timeline = VK_NULL_HANDLE;
+    UINT64 initial_value = 0;
+    const bool try_timeline = c->funcs.AbiVersion >= ((1u << 16) | 16u) && c->funcs.GetQueueSubmissionTimeline &&
+                              c->funcs.QueryQueueSubmissionState && c->timeline_vk_device != VK_NULL_HANDLE &&
+                              c->timeline_get_value && c->timeline_wait;
+    if (try_timeline) {
+        if (FAILED(c->funcs.GetQueueSubmissionTimeline(queue, &vk_timeline, &initial_value)) ||
+            vk_timeline == VK_NULL_HANDLE) {
+            vk_timeline = VK_NULL_HANDLE;
+            initial_value = 0;
+        }
+    }
+    if (vk_timeline == VK_NULL_HANDLE) {
+        hr = c->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), reinterpret_cast<void**>(&fence));
+        if (FAILED(hr)) {
+            queue->Release();
+            unreserve();
+            return hr;
+        }
     }
     q->context = c;
     q->queue = queue;
     q->fence = fence;
+    q->vk_timeline = vk_timeline;
     q->id = c->next_id.fetch_add(1);
     q->slot = slot;
     q->type = static_cast<D3D12_COMMAND_LIST_TYPE>(desc->Type);
-    q->state.store(0);
+    q->state.store(initial_value << 1);
     q->last_done.store(0);
     InitializeSRWLock(&q->submit_lock);
     q->init_waited = 0;
@@ -438,7 +483,7 @@ QueueClose destroy_engine_queue(EngineQueue* q) noexcept {
                  static_cast<unsigned long long>(q->id), static_cast<unsigned long long>(done),
                  static_cast<unsigned long long>(state >> 1), static_cast<int>(state & 1));
     destroy_queue_history(q, clean);
-    q->fence->Release();
+    if (q->fence) q->fence->Release();
     delete q;
     c->process_retired();
     return clean ? QueueClose::Retired : QueueClose::NotRetired;
