@@ -36,8 +36,10 @@ Nagi is structured for every AMD GPU generation rather than a single board:
 - **Per-IP capability tables:** hardware blocks (`GFX`, `DCN`, `SDMA`, `GMC`, `SMU`, `PSP`, `VCN`) dispatch through
   per-IP tables backed by upstream AMD `amdgpu` code imported through `driver/shim`.
 - **Strict board isolation (temporary BC-250 layer):** BC-250 hardware specifics (shared 16 GB GDDR6 memory carveout,
-  4-CU harvest and single display route) live strictly behind positive board identification. Standard AMD GPUs on
-  regular PCs (`GFX10.3`, `GFX11` and `GFX12`) do not use this BC-250 layer.
+  4-CU harvest and single display route) live strictly behind positive board identification. Related Oberon-family
+  silicon variants without display outputs (such as the AMD 4700S desktop kit, unverified on our hardware) stay
+  separate from verified BC-250 board rules, and standard AMD GPUs on regular PCs (`GFX10.3`, `GFX11` and `GFX12`) do
+  not use this BC-250 layer.
 - **Upstream compounding:** fixes in Mesa `RADV`/ACO, `DXVK`, `vkd3d-proton` and `dxil-spirv` improve both Windows 11
   compliance and the Linux graphics stack together.
 

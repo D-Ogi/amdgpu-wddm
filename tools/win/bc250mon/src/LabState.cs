@@ -169,7 +169,7 @@ namespace Bc250Mon
 
         public const uint FlagRunning = 1, FlagGoverning = 2, FlagPending = 4, FlagConfirmed = 8,
                           FlagPaused = 16, FlagStable = 32, FlagSession = 64;
-        public const uint ModeFixed = 0, ModeDpm = 1;
+        public const uint ModeFixed = 0, ModeDpm = 1, ModePassive = 2;
         public const int StaleSeconds = 30;         // the feed samples 4 times a second: older than this is stale
     }
 

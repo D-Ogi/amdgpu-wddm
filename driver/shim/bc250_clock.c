@@ -336,3 +336,29 @@ int bc250_clock_prepare_ex(const struct bc250_clock_io *io,unsigned int tier,uns
 done:
     io->end(io->context);report->status=status;return status;
 }
+
+int bc250_clock_observe(const struct bc250_clock_io *io,struct bc250_clock_report *report)
+{
+    struct smu_context smu={0};int status;
+    if(!report)return BC250_CLOCK_INVALID;
+    memset(report,0,sizeof(*report));report->status=BC250_CLOCK_INVALID;
+    if(!io || !io->begin || !io->end || !io->temperature || !io->message)return report->status;
+    status=io->begin(io->context);
+    if(status){report->status=status;return status;}
+    smu.io=io;smu.report=report;
+    status=io->temperature(io->context,&report->temperature_mc);
+    if(status)goto done;
+    status=smu_cmn_send_smc_msg(&smu,PPSMC_MSG_GetGfxFrequency,&report->initial_mhz);
+    if(status)goto done;
+    status=smu_cmn_send_smc_msg(&smu,PPSMC_MSG_GetGfxVid,&report->initial_vid);
+    if(status)goto done;
+    if(!report->initial_mhz || report->initial_vid>255u) {
+        status=BC250_CLOCK_STATE_INVALID;goto done;
+    }
+    report->observed_mhz=report->initial_mhz;
+    report->observed_vid=report->initial_vid;
+    report->expected_vid=report->initial_vid;
+    report->ready=1;
+done:
+    io->end(io->context);report->status=status;return status;
+}

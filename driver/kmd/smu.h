@@ -27,6 +27,8 @@ typedef struct _BC250_SMU_OWNER {
     struct bc250_smu CpuTransport;      // the firmware's queue 3; the registers are in include/bc250_cpu.h
     // Set by the DPM governor while it runs (dpm.c): the administrator's SET escape is refused then.
     volatile LONG GovernorActive;
+    // Set when DpmMode == BC250_DPM_MODE_PASSIVE (telemetry-only): refuses SET escapes so KMD never fights a firmware governor.
+    volatile LONG PassiveClock;
     // The overclock tier of this start (oc_tier.c, include/bc250_oc.h): every clock transaction of this owner is
     // judged against its envelope (bc250_clock_prepare_tier). Latched before the governor starts and cleared by
     // BoardProviderUnbind, so a start that never decided a tier runs the tier none.
@@ -61,6 +63,8 @@ NTSTATUS SmuOwnerStart(BC250_SMU_OWNER* Owner, volatile ULONG* Registers);
 // Close/join under the same lock, BEFORE MMIO unmap. Waiters see offline.
 void SmuOwnerStop(BC250_SMU_OWNER* Owner);
 NTSTATUS SmuPrepareClock(BC250_SMU_OWNER* Owner, struct bc250_clock_report* Report);
+// Pure read-only SMU clock/VID/temperature observation (BC250_DPM_MODE_PASSIVE): never writes clock or voltage.
+NTSTATUS SmuObserveClock(BC250_SMU_OWNER* Owner, struct bc250_clock_report* Report);
 // Any point of the bc250_clock.h table, through the same transaction (the DPM governor, dpm.c).
 NTSTATUS SmuSetPoint(BC250_SMU_OWNER* Owner, ULONG MHz, ULONG Mv, struct bc250_clock_report* Report);
 // THM_TCON_CUR_TMP only, under the owner lock, no mailbox message: cheap enough for every governor tick.

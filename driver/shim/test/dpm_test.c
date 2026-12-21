@@ -323,8 +323,21 @@ static void test_decide(void)
 	CHECK(d.mode == BC250_DPM_MODE_DPM && d.max_mhz == 2000u && d.clamped);
 	r.tier = BC250_OC_TIER_NONE; r.max_mhz = 1500; r.max_present = 1;
 
+	/* Passive telemetry-only mode: never governs, clears stale software-governor marks and closed record. */
+	r = req(); r.mode_present = 1; r.mode = BC250_DPM_MODE_PASSIVE;
+	r.pending_present = 1; r.session_present = 1; r.closed_present = 1; r.closed = BC250_DPM_REASON_UNCONFIRMED;
+	bc250_dpm_decide(&r, &d);
+	CHECK(d.requested == BC250_DPM_MODE_PASSIVE && d.mode == BC250_DPM_MODE_PASSIVE);
+	CHECK(d.reason == BC250_DPM_REASON_NONE && d.max_mhz == 0u);
+	CHECK(!d.force_fixed && !d.mark_pending && d.clear_pending && d.clear_session && d.clear_closed);
+	/* Passive mode with no SMU owner still falls back to fixed with NO_SMU and clears nothing. */
+	r.smu_online = 0;
+	bc250_dpm_decide(&r, &d);
+	CHECK(d.mode == BC250_DPM_MODE_FIXED && d.reason == BC250_DPM_REASON_NO_SMU);
+	CHECK(!d.clear_pending && !d.clear_session && !d.clear_closed);
+
 	/* An unknown mode is kept as written and runs fixed. */
-	r = req(); r.mode_present = 1; r.mode = 2; r.pending_present = 1;
+	r = req(); r.mode_present = 1; r.mode = 3; r.pending_present = 1;
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.mode == BC250_DPM_MODE_FIXED && d.reason == BC250_DPM_REASON_INVALID_SETTING);
 	CHECK(!d.force_fixed && !d.clear_pending && !d.mark_pending);
@@ -392,7 +405,7 @@ static void test_decide_closed_record(void)
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.mode == BC250_DPM_MODE_DPM && !d.clear_closed && d.closed_reason == 0u);
 	/* An unknown mode is not the fixed mode either: the record describes a 0 that is gone. */
-	r = req(); r.mode_present = 1; r.mode = 2; r.closed_present = 1; r.closed = BC250_DPM_REASON_UNCLEAN;
+	r = req(); r.mode_present = 1; r.mode = 3; r.closed_present = 1; r.closed = BC250_DPM_REASON_UNCLEAN;
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.reason == BC250_DPM_REASON_INVALID_SETTING && d.clear_closed && d.closed_reason == 0u);
 	/* So is a DPM request with a ceiling out of range. */

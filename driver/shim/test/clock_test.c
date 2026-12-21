@@ -373,6 +373,27 @@ int main(void){
    b.temp=60000; b.count=0;
    CHECK(bc250_clock_prepare_ex(&c,BC250_OC_TIER_NONE,1000,699,1,&r)==BC250_CLOCK_INVALID);
   }
+  // Passive telemetry-only observation (BC250_DPM_MODE_PASSIVE): zero SMU clock/voltage writes,
+  // accepts arbitrary firmware-governed frequencies and hot die temperatures, fails closed on bad state.
+  {
+   struct backend b=setup(1735,94,1735,950);
+   struct bc250_clock_report r; struct bc250_clock_io c=io(&b);
+   b.temp=91000;
+   CHECK(bc250_clock_observe(&c,&r)==0 && r.ready);
+   CHECK(r.initial_mhz==1735 && r.observed_mhz==1735 && r.initial_vid==94 && r.observed_vid==94);
+   CHECK(r.requested_mhz==0 && r.requested_mv==0 && !r.voltage_staged && r.temperature_mc==91000);
+   CHECK(b.count==2 && b.msg[0]==PPSMC_MSG_GetGfxFrequency && b.msg[1]==PPSMC_MSG_GetGfxVid);
+   CHECK(b.begin_count==1 && b.end_count==1 && !b.held);
+   // Zero MHz or VID > 255 fails closed (BC250_CLOCK_STATE_INVALID).
+   b.count=0; b.temp_count=0; b.mhz=0; b.vid=94;
+   CHECK(bc250_clock_observe(&c,&r)==BC250_CLOCK_STATE_INVALID && !r.ready);
+   b.count=0; b.temp_count=0; b.mhz=1500; b.vid=256;
+   CHECK(bc250_clock_observe(&c,&r)==BC250_CLOCK_STATE_INVALID && !r.ready);
+   // NULL io or fail_begin fails closed without leaking lock.
+   CHECK(bc250_clock_observe(NULL,&r)==BC250_CLOCK_INVALID && !r.ready);
+   b.count=0; b.temp_count=0; b.fail_begin=1;
+   CHECK(bc250_clock_observe(&c,&r)==-71 && !r.ready && !b.held);
+  }
  }
  printf("clock policy: %d checks, %d failures\n",checks,failures);return failures?1:0;
 }

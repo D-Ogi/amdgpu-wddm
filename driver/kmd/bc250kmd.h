@@ -657,6 +657,7 @@ struct _BC250_ESCAPE_DPM;
 struct _BC250_ESCAPE_DPM_TUNE;
 struct _BC250_ESCAPE_DPM_CURVE;
 void DpmInitialize(BC250_DEVICE* Device);
+BOOLEAN DpmIsPassiveRequested(void);
 void DpmStart(BC250_DEVICE* Device);
 void DpmStop(BC250_DEVICE* Device);
 void DpmPause(BC250_DEVICE* Device, POWER_ACTION Action);

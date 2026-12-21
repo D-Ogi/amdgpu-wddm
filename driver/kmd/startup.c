@@ -77,9 +77,13 @@ NTSTATUS GpuStartupInitialize(BC250_DEVICE* Device, BC250_START_REPORT* Report)
     // The single native owner serializes this complete transaction with clients.
     Report->Attempted |= BC250_START_CLOCK;
     GuardStartSubStep(L"clock-prepare");
-    GuardLog("startup: entering native clock preparation");
-    GuardLogKeep();
-    status=SmuPrepareClock(&Device->Smu,&Report->Clock);
+    {
+        BOOLEAN passive = DpmIsPassiveRequested();
+        GuardLog("startup: entering native clock %s", passive ? "observation (DpmMode passive)" : "preparation");
+        GuardLogKeep();
+        status = passive ? SmuObserveClock(&Device->Smu, &Report->Clock)
+                         : SmuPrepareClock(&Device->Smu, &Report->Clock);
+    }
     GuardLog("startup: clock status 0x%08X ready %u request %uMHz/%umV initial %uMHz/VID%u observed %uMHz/VID%u temp %dmc staged %u",
         status,Report->Clock.ready,Report->Clock.requested_mhz,Report->Clock.requested_mv,
         Report->Clock.initial_mhz,Report->Clock.initial_vid,Report->Clock.observed_mhz,

@@ -528,6 +528,11 @@ static class LabStateTest
         Check(Value(rows, "DPM").StartsWith("fixed-lab") && Value(rows, "DPM cap").Contains("throttle fixed"),
               "a fixed-lab start is named as such: " + Value(rows, "DPM"));
 
+        DpmView passive = Dpm(DpmView.ModePassive, DpmView.FlagRunning, 1735, 0, 7, 0, Now);
+        rows = DpmRows(passive);
+        Check(LevelOf(rows, "DPM") == Level.Good && Value(rows, "DPM").StartsWith("passive"),
+              "a passive telemetry-only start is named passive and healthy: " + Value(rows, "DPM"));
+
         foreach (uint throttle in new uint[] { 1, 2, 8, 9 })
             Check(LevelOf(DpmRows(Dpm(DpmView.ModeDpm, DpmView.FlagRunning | DpmView.FlagGoverning | DpmView.FlagConfirmed,
                                       1500, 1500, throttle, 0, Now)), "DPM cap") == Level.Warn,

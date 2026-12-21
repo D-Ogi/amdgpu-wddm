@@ -412,7 +412,7 @@ namespace Bc250Mon
             DpmSnapshot s = v.Snapshot;
             double age = (nowUtc - v.Utc).TotalSeconds;
             var state = new List<string>();
-            state.Add(s.Mode == DpmView.ModeDpm ? "dpm" : "fixed-lab");
+            state.Add(s.Mode == DpmView.ModeDpm ? "dpm" : (s.Mode == DpmView.ModePassive ? "passive" : "fixed-lab"));
             if ((s.Flags & DpmView.FlagGoverning) != 0) state.Add("governing");
             else if ((s.Flags & DpmView.FlagRunning) != 0) state.Add("NOT governing");
             else state.Add("governor stopped");

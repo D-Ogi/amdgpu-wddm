@@ -15,7 +15,7 @@ typedef struct {
     LONG BoardMemoryProviderId,RetainedPowerPhase;
     BOOLEAN Started;
     struct {BOOLEAN BoardAllowed,Online;} Hwmon;
-    struct {BOOLEAN BoardAllowed,Online;volatile LONG OcTier;volatile LONG WideUv;} Smu;
+    struct {BOOLEAN BoardAllowed,Online;volatile LONG OcTier;volatile LONG WideUv;volatile LONG PassiveClock;} Smu;
     struct {volatile LONG WideUvActive;} Cpu;
     struct {volatile LONG PowerCapActiveW;} Dpm;
     ULONG OcTier,OcStoredTier,OcReason,OcBoard;

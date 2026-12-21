@@ -337,7 +337,14 @@ NTSTATUS SmuReadFirmwareVersion(BC250_SMU_OWNER* owner,ULONG* version)
 NTSTATUS SmuPrepareClock(BC250_SMU_OWNER* owner,struct bc250_clock_report* report)
 {
     struct bc250_clock_io io={owner,OwnerBegin,OwnerEnd,Temperature,Message,ClockDelay};
+    InterlockedExchange(&owner->PassiveClock,0);
     return ResultStatus(bc250_clock_prepare(&io,BC250_CLOCK_FLOOR_MHZ,BC250_CLOCK_FLOOR_MV,report));
+}
+NTSTATUS SmuObserveClock(BC250_SMU_OWNER* owner,struct bc250_clock_report* report)
+{
+    struct bc250_clock_io io={owner,OwnerBegin,OwnerEnd,Temperature,Message,ClockDelay};
+    InterlockedExchange(&owner->PassiveClock,1);
+    return ResultStatus(bc250_clock_observe(&io,report));
 }
 NTSTATUS SmuSetPoint(BC250_SMU_OWNER* owner,ULONG mhz,ULONG mv,struct bc250_clock_report* report)
 {
@@ -452,8 +459,9 @@ void SmuClockRequest(BC250_SMU_OWNER* owner, BC250_ESCAPE_CLOCK* data,
                             :SmuReadClockPublished(owner,&data->ObservedMHz,&data->ObservedVid,&data->TemperatureMc);
         data->Ready=NT_SUCCESS(status)?1u:0u;
     } else if(op==BC250_CLOCK_OP_SET) {
-        // The DPM governor owns the operating point while it runs (dpm.c); two writers would fight.
-        if(InterlockedCompareExchange(&owner->GovernorActive,0,0)) { status=STATUS_DEVICE_BUSY;goto Done; }
+        // The DPM governor or passive firmware-governor mode owns the operating point; two writers would fight.
+        if(InterlockedCompareExchange(&owner->GovernorActive,0,0) ||
+           InterlockedCompareExchange(&owner->PassiveClock,0,0)) { status=STATUS_DEVICE_BUSY;goto Done; }
         // The administrator's point is judged against the same tier and wide-UV gate as the governor's.
         status=ResultStatus(bc250_clock_prepare_ex(&io,(unsigned)InterlockedCompareExchange(&owner->OcTier,0,0),
                                                    data->RequestedMHz,data->RequestedMv,
