@@ -106,6 +106,16 @@ Blank lines add about 66,000 more, and the documentation about 90,000. <sub>Krop
 
 The branch and the commit of each file of a release are in `tools/release/release-sources.json`.
 
+### Community ports and benchmarks
+
+These independent community projects use or measure Nagi (`amdgpu-wddm`). They are not affiliated with or released by D-Ogi.
+
+| Project | What it does |
+|---|---|
+| [NarYuki/PS4-EDK2](https://github.com/NarYuki/PS4-EDK2) | UEFI (EDK II) firmware for PlayStation 4 with a Liverpool GPU driver port (`windows/ps4gpu`) based on `amdgpu-wddm` |
+| [mr-Native/PSWloader](https://github.com/mr-Native/PSWloader) | Native Windows 11 loader for PlayStation 5 with a kernel and D3D11 driver port (`gpu/`) based on `amdgpu-wddm` |
+| [robertotorino/bc250-windows-suite](https://robertotorino.github.io/bc250-windows-suite/results/benchmark-2026-12.html) | Independent Bazzite Linux versus Windows (Nagi) BC-250 game benchmarks |
+
 ## License
 
 Copyright (c) 2026 D-Ogi. Source-available under the **PolyForm Noncommercial License 1.0.0** (`LICENSE.md`): free for noncommercial use, modification and sharing, provided the `Required Notice` lines in `NOTICE` stay attached. No commercial use, including bundling with hardware or OS images for sale. Reasons: `docs/adr/0004-polyform-noncommercial.md`.
