@@ -92,10 +92,12 @@ static void waitReg(struct dcn10_stream_encoder* e,uint32_t r,uint32_t m,unsigne
 #pragma warning(pop)
 static int init(struct dcn10_stream_encoder* e,BC250_DISP_IO* io)
 { memset(e,0,sizeof(*e));e->io=io;return io && io->Read && io->Write && io->Stall; }
-long Bc250DpStreamProgram(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t)
+long Bc250DpStreamProgramEx(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t,
+    unsigned bpc,int bt2020Rgb,int useVscSdp)
 {
     const BC250_OPTC_SYNC check={0,1,0,0};struct dcn10_stream_encoder e;struct dc_crtc_timing timing;
-    if(!init(&e,io) || !Bc250OptcTimingValid(t,&check))return BC250_DISP_STATUS_INVALID;
+    if(!init(&e,io) || !Bc250OptcTimingValid(t,&check) || (bpc!=8u && bpc!=10u) || (bt2020Rgb && !useVscSdp))
+        return BC250_DISP_STATUS_INVALID;
     if(readReg(&e,REG(DP_VID_STREAM_CNTL))&(DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK|
         DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK))return BC250_DISP_STATUS_BUSY;
     if(e.status<0)return e.status;
@@ -104,11 +106,17 @@ long Bc250DpStreamProgram(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t)
     timing.h_front_porch=t->HSyncOffset;timing.h_sync_width=t->HSyncWidth;
     timing.v_total=t->VActive+t->VBlank;timing.v_addressable=t->VActive;
     timing.v_front_porch=t->VSyncOffset;timing.v_sync_width=t->VSyncWidth;
-    timing.pixel_encoding=PIXEL_ENCODING_RGB;timing.display_color_depth=COLOR_DEPTH_888;
+    timing.pixel_encoding=PIXEL_ENCODING_RGB;
+    timing.display_color_depth=(bpc==10u)?COLOR_DEPTH_101010:COLOR_DEPTH_888;
     timing.flags.HSYNC_POSITIVE_POLARITY=(t->Flags&2)!=0;
     timing.flags.VSYNC_POSITIVE_POLARITY=(t->Flags&4)!=0;
-    enc1_stream_encoder_dp_set_stream_attribute(&e.base,&timing,COLOR_SPACE_SRGB,false,0);
+    enc1_stream_encoder_dp_set_stream_attribute(&e.base,&timing,
+        bt2020Rgb?COLOR_SPACE_2020_RGB_FULLRANGE:COLOR_SPACE_SRGB,useVscSdp!=0,0);
     return e.status;
+}
+long Bc250DpStreamProgram(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t)
+{
+    return Bc250DpStreamProgramEx(io,t,8u,0,0);
 }
 long Bc250DpStreamBlank(BC250_DISP_IO* io)
 {
@@ -154,4 +162,69 @@ long Bc250DpStreamUnblank(BC250_DISP_IO* io,unsigned khz,unsigned rate)
     memset(&p,0,sizeof(p));p.link_settings.link_rate=rate;p.timing.pix_clk_100hz=khz*10;
     p.timing.pixel_encoding=PIXEL_ENCODING_RGB;
     enc1_stream_encoder_dp_unblank(&debugLink,&e.base,&p);return e.status;
+}
+static uint32_t packLe32(const uint8_t b[4])
+{
+    return (uint32_t)b[0] | ((uint32_t)b[1]<<8) | ((uint32_t)b[2]<<16) | ((uint32_t)b[3]<<24);
+}
+long Bc250DpInfoPacketWrite(BC250_DISP_IO* io,unsigned slot,const BC250_HDR_PACKET* packet)
+{
+    static const uint32_t payloadRegs[8]={
+        BC250_REG_DMU_DIG0_AFMT_GENERIC_0, BC250_REG_DMU_DIG0_AFMT_GENERIC_1,
+        BC250_REG_DMU_DIG0_AFMT_GENERIC_2, BC250_REG_DMU_DIG0_AFMT_GENERIC_3,
+        BC250_REG_DMU_DIG0_AFMT_GENERIC_4, BC250_REG_DMU_DIG0_AFMT_GENERIC_5,
+        BC250_REG_DMU_DIG0_AFMT_GENERIC_6, BC250_REG_DMU_DIG0_AFMT_GENERIC_7
+    };
+    struct dcn10_stream_encoder e;
+    uint32_t immMask,gspMask;
+    unsigned i;
+    if(!init(&e,io) || !packet)return BC250_DISP_STATUS_INVALID;
+    if(slot==BC250_DP_GSP_VSC) {
+        immMask=(uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC0_IMMEDIATE_UPDATE_MASK;
+        gspMask=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK;
+    } else if(slot==BC250_DP_GSP_HDR_DRM) {
+        immMask=(uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC3_IMMEDIATE_UPDATE_MASK;
+        gspMask=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK;
+    } else {
+        return BC250_DISP_STATUS_INVALID;
+    }
+    // Power AFMT packet RAM and enable AFMT clock (AMD enc1_update_generic_info_packet).
+    fields(&e,BC250_REG_DMU_DIO_MEM_PWR_CTRL,0,1,(uint32_t)DIO_MEM_PWR_CTRL__HDMI0_MEM_PWR_FORCE_MASK,0u);
+    fields(&e,BC250_REG_DMU_DIG0_AFMT_CNTL,0,1,(uint32_t)DIG0_AFMT_CNTL__AFMT_AUDIO_CLOCK_EN_MASK,1u);
+    waitReg(&e,BC250_REG_DMU_DIG0_AFMT_VBI_PACKET_CONTROL,
+        (uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_CONFLICT_MASK,0u,10u,50u);
+    fields(&e,BC250_REG_DMU_DIG0_AFMT_VBI_PACKET_CONTROL,0,1,
+        (uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_CONFLICT_CLR_MASK,1u);
+    fields(&e,BC250_REG_DMU_DIG0_AFMT_VBI_PACKET_CONTROL,0,2,
+        (uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_CONFLICT_CLR_MASK,0u,
+        (uint32_t)DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_INDEX_MASK,slot);
+    writeReg(&e,BC250_REG_DMU_DIG0_AFMT_GENERIC_HDR,packLe32(packet->Header));
+    for(i=0;i<8u;++i) writeReg(&e,payloadRegs[i],packLe32(packet->Payload+i*4u));
+    // AFMT_VBI_PACKET_CONTROL1 holds only write-1 command strobes and RO pending status bits.
+    writeReg(&e,BC250_REG_DMU_DIG0_AFMT_VBI_PACKET_CONTROL1,immMask);
+    // Audio-preserving RMW on DP0_DP_SEC_CNTL: enable this GSP slot first, then the master
+    // stream bit last (matching AMD enc1_stream_encoder_update_dp_info_packets and dpaudio_seq.c).
+    fields(&e,BC250_REG_DMU_DP0_DP_SEC_CNTL,0,1,gspMask,1u);
+    fields(&e,BC250_REG_DMU_DP0_DP_SEC_CNTL,0,1,
+        (uint32_t)DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK,1u);
+    return e.status;
+}
+long Bc250DpInfoPacketsStop(BC250_DISP_IO* io,unsigned slotMask)
+{
+    struct dcn10_stream_encoder e;
+    uint32_t clearMask=0u,cntl,next;
+    if(!init(&e,io) || !slotMask || (slotMask&~(BC250_DP_GSP_MASK_VSC|BC250_DP_GSP_MASK_HDR_DRM)))
+        return BC250_DISP_STATUS_INVALID;
+    if(slotMask&BC250_DP_GSP_MASK_VSC) clearMask|=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK;
+    if(slotMask&BC250_DP_GSP_MASK_HDR_DRM) clearMask|=(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK;
+    // Deviation from Linux enc1_stream_encoder_stop_dp_info_packets: never zero DP_SEC_CNTL
+    // wholesale because DP audio (ASP/ATP/AIP/ACM) shares this register. Clear only the
+    // requested GSP bits and drop DP_SEC_STREAM_ENABLE only when no other consumer remains.
+    cntl=readReg(&e,BC250_REG_DMU_DP0_DP_SEC_CNTL);
+    if(e.status<0)return e.status;
+    next=cntl&~clearMask;
+    if((next&~(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK)==0u)
+        next&=~(uint32_t)DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK;
+    if(next!=cntl) writeReg(&e,BC250_REG_DMU_DP0_DP_SEC_CNTL,next);
+    return e.status;
 }

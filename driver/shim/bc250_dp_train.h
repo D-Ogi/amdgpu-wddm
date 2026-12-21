@@ -44,8 +44,11 @@ typedef struct BC250_DP_TRAIN_RESULT {
 
 // Capabilities are the first 16 DPCD bytes. No inferred EDID bandwidth or rate.
 uint32_t Bc250DpMaxPixelClock(const uint8_t Caps[16]);
+// Exact RGB 8b/10b pixel-clock capacity (kHz) for Bpc in {8, 10}; returns 0 for unsupported Bpc or caps.
+uint32_t Bc250DpMaxPixelClockBpc(const uint8_t Caps[16], unsigned Bpc);
 // The rate Bc250DpTrain tries first for this pixel clock, 0 when no rate of these caps carries it.
 unsigned Bc250DpFirstRate(const uint8_t Caps[16], uint32_t PixelKHz);
+unsigned Bc250DpFirstRateBpc(const uint8_t Caps[16], uint32_t PixelKHz, unsigned Bpc);
 
 // GitHub #45 review: the first downstream port of a DP branch device, as Linux get_active_converter_info reads it
 // (DPCD 0x005, then the detailed capabilities at 0x080 on DPCD 1.1 and later).
@@ -71,6 +74,9 @@ int Bc250DpDownstreamPortReadable(const uint8_t Caps[16]);
 uint32_t Bc250DpDownstreamLimit(const uint8_t Caps[16], const uint8_t *Port, unsigned *Type);
 // What a DP sink takes: Bc250DpMaxPixelClock under the converter limit. 0 when the caps are not valid.
 uint32_t Bc250DpSinkMaxPixelClock(const uint8_t Caps[16], const uint8_t *Port, unsigned *Type, uint32_t *ConverterKHz);
+// RGB 8-bit or 10-bit sink pixel-clock limit (scales active TMDS converter limits by 4/5 at 10 bpc).
+uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t Caps[16], const uint8_t *Port, unsigned Bpc,
+    unsigned *Type, uint32_t *ConverterKHz);
 
 // DP 1.3/1.4 extended receiver, VRR/HDR SDP, FEC, DSC, and autonomous DP->HDMI 2.1 PCON DPCD addresses.
 #define BC250_DP_EXT_CAP_DPCD            0x2200u
@@ -121,3 +127,5 @@ void Bc250DpDecodeExtCaps(const uint8_t Caps[16], const uint8_t *ExtCaps,
 
 enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *Io,
     const uint8_t Caps[16], uint32_t PixelKHz, BC250_DP_TRAIN_RESULT *Result);
+enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO *Io,
+    const uint8_t Caps[16], uint32_t PixelKHz, unsigned Bpc, BC250_DP_TRAIN_RESULT *Result);

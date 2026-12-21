@@ -35,6 +35,7 @@ if ($PrivateRom) {
 & python -B "$repo\tools\import\extract_hdmi_link.py" --check
 if ($LASTEXITCODE -ne 0) { throw 'HDMI stream extracts are stale' }
 $linkSources = @("$PSScriptRoot\hdmi_link_test.c", "$repo\driver\shim\bc250_hdmi_link.c",
+    "$repo\driver\shim\bc250_hdr_packet.c",
     "$repo\driver\shim\bc250_link_atom.c", "$repo\driver\shim\bc250_link_regs.c",
     "$repo\driver\shim\bc250_atom_image.c", "$repo\driver\shim\bc250_atom_preflight.c", "$repo\driver\shim\bc250_atom.c")
 $linkArgs = @('/nologo','/TC','/W4','/WX','/O2','/MT',

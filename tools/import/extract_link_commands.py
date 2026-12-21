@@ -21,7 +21,8 @@ def main():
         parts.append(declaration(atom,'struct',name))
     parts+=['#pragma pack(pop)']
     for name in ['atom_dig_encoder_control_action','atom_dig_transmitter_control_action','atom_encode_mode_def',
-                 'atom_ppll_def','atom_set_pixel_clock_v1_7_misc_info','atom_panel_bit_per_color']:
+                 'atom_ppll_def','atom_set_pixel_clock_v1_7_misc_info','atom_set_pixel_clock_v1_7_deepcolor_ratio',
+                 'atom_panel_bit_per_color']:
         parts.append(declaration(atom,'enum',name))
     parts+=re.findall(r'^#define PANEL_8BIT_PER_COLOR\s+[^\n]+',atom,re.M)
     parts.append(declaration(objects.read_text(),'enum','connector_id'))

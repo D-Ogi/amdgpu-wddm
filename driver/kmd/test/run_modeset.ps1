@@ -46,16 +46,19 @@ $env:TEMP = "$Root\scratch\tmp"; $env:TMP = $env:TEMP
 $env:INCLUDE = ''; $env:LIB = ''
 
 $tests = [ordered]@{
-    'dcn_caps_test'  = @()
-    'edid_test'      = @('edid.c')
-    'dpaux_test'     = @('dpaux.c', 'display_io.c', 'edid.c')
-    'ddc_test'       = @('../shim/bc250_ddc.c', '../shim/bc250_dual_mode.c', 'display_io.c', 'edid.c')
-    'hpd_test'       = @('../shim/bc250_hpd.c', 'display_io.c')
-    'dp_train_test'  = @('../shim/bc250_dp_train.c')
-    'dp_phy_test'    = @('../shim/bc250_dp_phy.c', 'display_io.c')
-    'sink_test'      = @('../shim/bc250_sink.c', '../shim/bc250_dp_train.c', 'edid.c')
-    'optc_test'      = @('../shim/bc250_optc.c', 'display_io.c')
-    'dp_stream_test' = @('../shim/bc250_dp_stream.c', '../shim/bc250_optc.c', 'display_io.c')
+    'dcn_caps_test'   = @()
+    'hdr_packet_test' = @('../shim/bc250_hdr_packet.c')
+    'edid_test'       = @('edid.c')
+    'dpaux_test'      = @('dpaux.c', 'display_io.c', 'edid.c')
+    'ddc_test'        = @('../shim/bc250_ddc.c', '../shim/bc250_dual_mode.c', 'display_io.c', 'edid.c')
+    'hpd_test'        = @('../shim/bc250_hpd.c', 'display_io.c')
+    'dp_train_test'   = @('../shim/bc250_dp_train.c')
+    'dp_phy_test'     = @('../shim/bc250_dp_phy.c', 'display_io.c')
+    'sink_test'       = @('../shim/bc250_sink.c', '../shim/bc250_dp_train.c', 'edid.c')
+    'optc_test'       = @('../shim/bc250_optc.c', 'display_io.c')
+    'dp_stream_test'       = @('../shim/bc250_dp_stream.c', '../shim/bc250_hdr_packet.c', '../shim/bc250_optc.c', 'display_io.c')
+    'dcn201_pipe_hdr_test' = @('../shim/bc250_dcn201_pipe.c', 'display_io.c')
+    'hdr10_policy_test' = @('edid.c', '../shim/bc250_dp_train.c', '../shim/bc250_link_atom.c', '../shim/bc250_atom.c', '../shim/bc250_atom_image.c', '../shim/bc250_atom_preflight.c', '../shim/bc250_hdr_packet.c')
     'dcn_scale_test' = @('dcn_scale.c', '../shim/bc250_scaler_buffer.c', '../shim/bc250_scaler_filter.c', 'display_io.c', 'edid.c')
     'dcn_plane_test' = @('dcn_plane.c', 'dcn_scale.c', '../shim/bc250_scaler_buffer.c', '../shim/bc250_scaler_filter.c', 'display_io.c', 'edid.c', '../shim/bc250_dml201.c')
     'mode_admit_test' = @('../shim/bc250_dml201.c', '../shim/bc250_optc.c', '../shim/bc250_dp_train.c', 'display_io.c', 'edid.c')
@@ -63,6 +66,7 @@ $tests = [ordered]@{
 # BD-139: the display plan builds as run_dml201.ps1 builds it, with its imported headers and strict floating point.
 # BD-223: dcn_plane_test runs the scaled plane through the same plan.
 $extra = @{
+    'dcn201_pipe_hdr_test' = @("/I$repo\driver\shim\dml201")
     'mode_admit_test' = @('/fp:precise', "/I$repo\driver\shim\dml201")
     'dcn_plane_test'  = @('/fp:precise', "/I$repo\driver\shim\dml201")
     'modeset_stop_test' = @("/I$Out")
@@ -129,6 +133,18 @@ Remove-Item "$labObj\*.obj" -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0) { throw 'Host build of dcn_caps_test (lab) failed' }
 & "$Out\dcn_caps_test_lab.exe"
 if ($LASTEXITCODE -ne 0) { $failed += 'dcn_caps_test_lab' }
+$hdrLabObj = Join-Path $obj 'hdr10_policy_test_lab'
+New-Item -ItemType Directory -Force $hdrLabObj | Out-Null
+Remove-Item "$hdrLabObj\*.obj" -Force -ErrorAction SilentlyContinue
+$hdrSources = @((Join-Path $here 'hdr10_policy_test.c')) + @($tests['hdr10_policy_test'] | ForEach-Object { Join-Path $kmd $_ })
+& $cl /nologo /TC /W4 /WX /O2 /MT /DAMDGPU_WDDM_LAB_FLAVOUR `
+    "/I$kmd" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" `
+    "/I$sdk\Include\$KitVersion\ucrt" "/Fo$hdrLabObj\" "/Fe$Out\hdr10_policy_test_lab.exe" `
+    @hdrSources `
+    /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$sdklib\ucrt\x64" "/LIBPATH:$sdklib\um\x64"
+if ($LASTEXITCODE -ne 0) { throw 'Host build of hdr10_policy_test (lab) failed' }
+& "$Out\hdr10_policy_test_lab.exe"
+if ($LASTEXITCODE -ne 0) { $failed += 'hdr10_policy_test_lab' }
 if ($failed.Count) { Write-Host "modeset host tests failed: $($failed -join ', ')"; exit 1 }
 Write-Host 'modeset host tests passed'
 exit 0

@@ -615,6 +615,154 @@ static void shadowTests(MOCK* m,BC250_HDMI_LINK* l,const BC250_ATOM_IMAGE* actua
     CHECK(!m->delays && !m->writeOps && m->ops==ops && out->Atom.Status!=0 && out->ElapsedUs<100000);
     free(rom);free(shadow);free(out);free(snap);
 }
+static void hdr10DeepColorTests(MOCK*m,BC250_HDMI_LINK*l)
+{
+    BC250_ATOM_CALLBACKS io={m,Owned,Allowed,Read,Write,Now,Delay};
+    BC250_HDR_PACKET drm1, drm2;
+    BC250_HDR10_METADATA meta;
+    uint8_t aviHdr[4], aviPay[32];
+    unsigned sum, i;
+    // 1. BT.2020 10-bit AVI InfoFrame: C0_C1=3 (extended), EC0_EC2=6 (BT2020RGB), checksum valid.
+    Bc250HdmiLinkAviEx(1920u,1080u,2200u,1125u,10u,1,aviHdr,aviPay);
+    CHECK(aviHdr[0]==0x82u && aviHdr[1]==2u && aviHdr[2]==13u && aviHdr[3]==0u);
+    CHECK(((aviPay[2]>>6)&0x3u)==3u);  // C1:C0 = 3 (extended colorimetry)
+    CHECK(((aviPay[3]>>4)&0x7u)==6u);  // EC2:EC0 = 6 (BT.2020 RGB)
+    sum=aviHdr[0]+aviHdr[1]+aviHdr[2];
+    for(i=0;i<=13u;++i) sum+=aviPay[i];
+    CHECK((sum&0xFFu)==0u);
+
+    // 2. Cold HDMI 10 bpc + BT.2020 + CTA-861.3 DRM InfoFrame on slot 5.
+    CHECK(Bc250HdrBuildHdmiDrmInfoFrame(BC250_HDR_EOTF_PQ,NULL,&drm1)==1);
+    coldInit(m,l);
+    CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,10u,1,&drm1)==0);
+    CHECK(l->Active && l->Dirty && l->PacketDirty && l->Packet5Dirty && l->Packet5Admitted);
+    // HDMI_CONTROL: DEEP_COLOR_ENABLE=1, DEEP_COLOR_DEPTH=1 (30 bpp).
+    CHECK((m->reg[R(HDMI_CONTROL)]&DIG0_HDMI_CONTROL__HDMI_DEEP_COLOR_ENABLE_MASK)!=0u);
+    CHECK(((m->reg[R(HDMI_CONTROL)]&DIG0_HDMI_CONTROL__HDMI_DEEP_COLOR_DEPTH_MASK)>>DIG0_HDMI_CONTROL__HDMI_DEEP_COLOR_DEPTH__SHIFT)==1u);
+    // Slot 0 (AVI) AND Slot 5 (DRM InfoFrame) enabled with line=2.
+    CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_CONT_MASK|DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_SEND_MASK))==
+          (DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_CONT_MASK|DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_SEND_MASK));
+    CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_CONT_MASK|DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_SEND_MASK))==
+          (DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_CONT_MASK|DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_SEND_MASK));
+    CHECK(((m->reg[R(HDMI_GENERIC_PACKET_CONTROL3)]&DIG0_HDMI_GENERIC_PACKET_CONTROL3__HDMI_GENERIC5_LINE_MASK)>>DIG0_HDMI_GENERIC_PACKET_CONTROL3__HDMI_GENERIC5_LINE__SHIFT)==2u);
+    CHECK(m->packet[5][0]==0x001A0187u);
+
+    // 3. Live HDR metadata update via Bc250HdmiStreamUpdateHdr + live disable (NULL).
+    Bc250Hdr10DefaultMetadata(&meta,4000u,1000u,50u);
+    CHECK(Bc250HdrBuildHdmiDrmInfoFrame(BC250_HDR_EOTF_PQ,&meta,&drm2)==1);
+    CHECK(Bc250HdmiStreamUpdateHdr(l,&drm2)==0);
+    CHECK(m->packet[5][0]==0x001A0187u && m->packet[5][7]!=0u);
+    CHECK(Bc250HdmiStreamUpdateHdr(l,NULL)==0);
+    CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_CONT_MASK|DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_SEND_MASK))==0u);
+    CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL3)]&DIG0_HDMI_GENERIC_PACKET_CONTROL3__HDMI_GENERIC5_LINE_MASK)==0u);
+    // Slot 0 AVI remains active while slot 5 is stopped.
+    CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_SEND_MASK)!=0u);
+
+    // 4. Re-enable slot 5 and verify Bc250HdmiLinkRestore cleanly stops both slot 0 & slot 5,
+    //    restores all registers to baseline, and never touches packet banks 1..4 or 6..7.
+    CHECK(Bc250HdmiStreamUpdateHdr(l,&drm1)==0);
+    CHECK(Bc250HdmiLinkRestore(l)==0);
+    {
+        unsigned r; int same=1;
+        for(r=0;r<sizeof(m->reg)/sizeof(m->reg[0]);++r) {
+            const BC250_HDMI_FIELD_POLICY *p=Bc250HdmiLinkPolicy(r);
+            uint32_t mask=p?~(p->Command|p->Status):UINT32_MAX;
+            if((m->reg[r]^m->original[r])&mask) same=0;
+        }
+        CHECK(same);
+    }
+    CHECK(memcmp(&m->packet[1],&m->oldPacket[1],4*sizeof(m->packet[0]))==0);
+    CHECK(memcmp(&m->packet[6],&m->oldPacket[6],2*sizeof(m->packet[0]))==0);
+    CHECK(!l->Dirty && !l->Active && !l->PacketDirty && !l->PacketAdmitted && !l->Packet5Dirty && !l->Packet5Admitted);
+
+    // 5. Cold modeset transitioning from leftover active slot 5 (e.g., after PnP stop) back to 8 bpc SDR
+    //    retires slot 5 AND Bc250HdmiLinkRestore keeps slot 5 stopped (B1 regression check).
+    {
+        const uint32_t slot0Mask=DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_CONT_MASK|DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_SEND_MASK;
+        const uint32_t slot1Mask=DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC1_CONT_MASK|DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC1_SEND_MASK;
+        const uint32_t slot5Mask=DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_CONT_MASK|DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC5_SEND_MASK;
+        const uint32_t line5Mask=DIG0_HDMI_GENERIC_PACKET_CONTROL3__HDMI_GENERIC5_LINE_MASK;
+        unsigned ops5, fi;
+        coldInit(m,l);
+        m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]|=slot5Mask;
+        m->reg[R(HDMI_GENERIC_PACKET_CONTROL3)]|=(2u<<DIG0_HDMI_GENERIC_PACKET_CONTROL3__HDMI_GENERIC5_LINE__SHIFT);
+        CHECK(Bc250HdmiStreamProgram(l,&io,148500u,1920u,1080u,2200u,1125u)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&slot5Mask)==0u);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL3)]&line5Mask)==0u);
+        CHECK((m->reg[R(HDMI_CONTROL)]&DIG0_HDMI_CONTROL__HDMI_DEEP_COLOR_ENABLE_MASK)==0u);
+        CHECK(Bc250HdmiLinkRestore(l)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot5Mask))==0u);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL3)]&line5Mask)==0u);
+
+        // 5b. Leftover active slot 0 + slot 5 + unrelated slot 1 -> HDR -> Restore:
+        //     slots 0 and 5 must stay stopped after restore, while slot 1 stays untouched.
+        coldInit(m,l);
+        m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]|=slot0Mask|slot1Mask|slot5Mask;
+        m->reg[R(HDMI_GENERIC_PACKET_CONTROL1)]|=(2u<<DIG0_HDMI_GENERIC_PACKET_CONTROL1__HDMI_GENERIC0_LINE__SHIFT)|(3u<<DIG0_HDMI_GENERIC_PACKET_CONTROL1__HDMI_GENERIC1_LINE__SHIFT);
+        m->reg[R(HDMI_GENERIC_PACKET_CONTROL3)]|=(2u<<DIG0_HDMI_GENERIC_PACKET_CONTROL3__HDMI_GENERIC5_LINE__SHIFT);
+        CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,10u,1,&drm1)==0);
+        ops5=m->ops;
+        CHECK(Bc250HdmiLinkRestore(l)==0);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot5Mask))==0u);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&slot1Mask)==slot1Mask);
+        CHECK(((m->reg[R(HDMI_GENERIC_PACKET_CONTROL1)]&DIG0_HDMI_GENERIC_PACKET_CONTROL1__HDMI_GENERIC1_LINE_MASK)>>DIG0_HDMI_GENERIC_PACKET_CONTROL1__HDMI_GENERIC1_LINE__SHIFT)==3u);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL3)]&line5Mask)==0u);
+
+        // 5c. retirePacket5 refuses when DIG_ENABLE=1 or OTG_MASTER_EN=1 with 0 writes and !l->Dirty.
+        coldInit(m,l);
+        m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]|=slot5Mask;
+        m->reg[R(DIG_BE_EN_CNTL)]=DIG0_DIG_BE_EN_CNTL__DIG_ENABLE_MASK;
+        CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,10u,1,&drm1)!=0 && !m->writeOps && !l->Dirty);
+        coldInit(m,l);
+        m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]|=slot5Mask;
+        m->reg[BC250_REG_DMU_OTG0_OTG_CONTROL/4u]=OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK;
+        CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,10u,1,&drm1)!=0 && !m->writeOps && !l->Dirty);
+
+        // 5d. Fault injection across retirePacket5 + slot 5 program + restore keeps slots 0 & 5 stopped.
+        for(fi=1u;fi<=ops5;++fi) {
+            coldInit(m,l);
+            m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]|=slot0Mask|slot1Mask|slot5Mask;
+            m->reg[R(HDMI_GENERIC_PACKET_CONTROL3)]|=(2u<<DIG0_HDMI_GENERIC_PACKET_CONTROL3__HDMI_GENERIC5_LINE__SHIFT);
+            m->failOp=fi;
+            CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,10u,1,&drm1)!=0);
+            m->failOp=0;
+            if(l->Dirty) {
+                CHECK(Bc250HdmiLinkRestore(l)==0);
+                CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&slot1Mask)==slot1Mask);
+            }
+        }
+
+        // 5e. Bc250HdmiStreamUpdateHdr sets StreamStage=8, handles SDR-to-NULL cleanly, and recovers on conflict timeout & write failure.
+        coldInit(m,l);
+        CHECK(Bc250HdmiStreamProgram(l,&io,148500u,1920u,1080u,2200u,1125u)==0);
+        CHECK(Bc250HdmiStreamUpdateHdr(l,NULL)==0 && l->StreamStage==8u);
+        CHECK((m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&slot5Mask)==0u);
+        CHECK(Bc250HdmiLinkRestore(l)==0);
+
+        coldInit(m,l);
+        CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,10u,1,&drm1)==0);
+        m->packetProtocol=1;m->conflictForever=1;
+        CHECK(Bc250HdmiStreamUpdateHdr(l,&drm2)!=0 && l->StreamStage==8u && l->StreamFailure.Valid && l->StreamFailure.Operation==5u);
+        m->packetProtocol=0;m->conflictForever=0;
+        CHECK(Bc250HdmiLinkRestore(l)==0 && (m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot5Mask))==0u);
+
+        coldInit(m,l);
+        CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,10u,1,&drm1)==0);
+        m->failWrite=m->writeOps+1u;
+        CHECK(Bc250HdmiStreamUpdateHdr(l,&drm2)!=0 && l->StreamStage==8u && l->StreamFailure.Valid && l->StreamFailure.Operation==3u);
+        m->failWrite=0;
+        CHECK(Bc250HdmiLinkRestore(l)==0 && (m->reg[R(HDMI_GENERIC_PACKET_CONTROL0)]&(slot0Mask|slot5Mask))==0u);
+    }
+
+    // 6. Refusals: 10 bpc > 240 MHz (TMDS > 300 MHz), invalid bpc=12, UpdateHdr on inactive link.
+    coldInit(m,l);
+    CHECK(Bc250HdmiStreamProgramEx(l,&io,240001u,1920u,1080u,2200u,1125u,10u,1,&drm1)!=0 && !m->writeOps);
+    coldInit(m,l);
+    CHECK(Bc250HdmiStreamProgramEx(l,&io,148500u,1920u,1080u,2200u,1125u,12u,1,&drm1)!=0 && !m->writeOps);
+    coldInit(m,l);
+    CHECK(Bc250HdmiStreamUpdateHdr(l,&drm1)!=0 && !m->writeOps && l->StreamStage==8u);
+    printf("HDMI 10bpc/HDR10: deep color, BT.2020 AVI, slot 5 DRM lifecycle tested\n");
+}
 int main(int argc,char**argv)
 {
     MOCK*m=malloc(sizeof(*m));BC250_HDMI_LINK*l=calloc(1,sizeof(*l));
@@ -709,6 +857,7 @@ int main(int argc,char**argv)
     i=m->starts;restored(m,l);CHECK(m->starts==i && !m->unknownChanges && !m->commandReplays);
     shadowTests(m,l,&im,plan,w,argc>=2);
     policyModel(m);
+    hdr10DeepColorTests(m,l);
     printf("HDMI link: %u checks, %u failures\n",checks,failures);
     free(rom);free(w);free(plan);free(l);free(m);return failures?1:0;
 }

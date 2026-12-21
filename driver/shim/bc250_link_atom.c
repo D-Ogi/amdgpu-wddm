@@ -16,6 +16,19 @@ static int protocol(unsigned p) {return p==BC250_LINK_DP || p==BC250_LINK_DVI ||
 // HDMI 1.4 and DVI routes this driver drives.
 static int pixel(unsigned p,unsigned khz)
 {return khz>=25000 && khz<=(p==BC250_LINK_DP?BC250_DP_MAX_PIXEL_KHZ:300000u);}
+static int pixelBpc(unsigned p,unsigned khz,unsigned bpc)
+{
+    if(bpc==8u) return pixel(p,khz);
+    if(bpc!=10u) return 0;
+    if(p==BC250_LINK_DP) return khz>=25000u && khz<=864000u; // HBR3 x4 10 bpc ceiling
+    if(p==BC250_LINK_HDMI) return khz>=25000u && khz<=240000u; // 300 MHz TMDS * 4 / 5
+    return 0; // DVI single-link is 8 bpc only
+}
+unsigned Bc250LinkAtomHdmiSymbolClock(unsigned khz,unsigned bpc)
+{
+    if(!pixelBpc(BC250_LINK_HDMI,khz,bpc)) return 0u;
+    return bpc==10u?(unsigned)(((uint64_t)khz*5ull)/4ull):khz;
+}
 int Bc250LinkAtomDpSymbolClock(unsigned khz)
 {
     // RBR, HBR, HBR2 and HBR3 (DPCD LINK_BW_SET 0x06, 0x0A, 0x14, 0x1E times 27 MHz). dcn201_resource.c
@@ -81,11 +94,20 @@ static BC250_ATOM_STATUS execute(BC250_LINK_ATOM* l,unsigned root,int Scoped,uin
     l->ClockScope=0;
     return s;
 }
-BC250_ATOM_STATUS Bc250LinkAtomClock(BC250_LINK_ATOM* l,unsigned p,unsigned khz)
+BC250_ATOM_STATUS Bc250LinkAtomClockBpc(BC250_LINK_ATOM* l,unsigned p,unsigned khz,unsigned bpc)
 {
     struct set_pixel_clock_parameter_v1_7 c={0};
-    if(!protocol(p) || !pixel(p,khz))return BC250_ATOM_ARGUMENT;
-    c.pixclk_100hz=khz*10u;c.crtc_id=0;
+    if(!protocol(p) || !pixelBpc(p,khz,bpc))return BC250_ATOM_ARGUMENT;
+    // Linux dce112_program_pix_clk (dce_clock_source.c:914-958, used by DCN201):
+    // HDMI 10 bpc scales pixclk_100hz by 5:4 and leaves deep_color_ratio = 0; the caller
+    // programs PHYPLLA_PIXCLK_RESYNC_CNTL directly via Bc250Dcn201PhyPllDeepColor.
+    if(p==BC250_LINK_HDMI && bpc==10u) {
+        c.pixclk_100hz=(uint32_t)(((uint64_t)khz*25ull)/2ull);
+    } else {
+        c.pixclk_100hz=khz*10u;
+    }
+    c.deep_color_ratio=(uint8_t)PIXEL_CLOCK_V7_DEEPCOLOR_RATIO_DIS;
+    c.crtc_id=0;
     c.pll_id=(uint8_t)(p==BC250_LINK_DP?ATOM_DP_DTO:ATOM_COMBOPHY_PLL0);
     // command_table_helper: ENCODER_ID_INTERNAL_UNIPHY (object 0x1e).
     // This is an ATOM object identifier, not a register or a PHY ordinal.
@@ -94,6 +116,10 @@ BC250_ATOM_STATUS Bc250LinkAtomClock(BC250_LINK_ATOM* l,unsigned p,unsigned khz)
     // DP_DTO uses zero misc flags (dce_clock_source.c, Linux 7d0a66e4).
     c.miscinfo=(uint8_t)(p==BC250_LINK_DP?0:PIXEL_CLOCK_V7_MISC_REF_DIV_SRC_XTALIN);
     return execute(l,CLOCK_ROOT,1,0,&c,sizeof(c));
+}
+BC250_ATOM_STATUS Bc250LinkAtomClock(BC250_LINK_ATOM* l,unsigned p,unsigned khz)
+{
+    return Bc250LinkAtomClockBpc(l,p,khz,8u);
 }
 BC250_ATOM_STATUS Bc250LinkAtomTransmitter(BC250_LINK_ATOM* l,enum bc250_link_tx_action action,
     unsigned p,unsigned khz,unsigned lanes,unsigned swing,unsigned pre)
@@ -120,14 +146,23 @@ BC250_ATOM_STATUS Bc250LinkAtomTransmitter(BC250_LINK_ATOM* l,enum bc250_link_tx
     // and SETUP_VSEMPH stay inside the global register list.
     return execute(l,TX_ROOT,action==BC250_LINK_TX_ON,t.param.symclk_10khz,&t,sizeof(t));
 }
-BC250_ATOM_STATUS Bc250LinkAtomStream(BC250_LINK_ATOM* l,unsigned p,unsigned khz,unsigned lanes,unsigned rate)
+BC250_ATOM_STATUS Bc250LinkAtomStreamBpc(BC250_LINK_ATOM* l,unsigned p,unsigned khz,unsigned lanes,unsigned rate,unsigned bpc)
 {
     struct dig_encoder_stream_setup_parameters_v1_5 e={0};
-    if(!protocol(p) || !pixel(p,khz) || (lanes!=1 && lanes!=2 && lanes!=4) ||
+    uint32_t pclk10;
+    if(!protocol(p) || !pixelBpc(p,khz,bpc) || (lanes!=1 && lanes!=2 && lanes!=4) ||
        (p==BC250_LINK_DP?(rate>30u || !Bc250LinkAtomDpSymbolClock(rate*27000u)):(rate!=0 || lanes!=4)))
         return BC250_ATOM_ARGUMENT;
+    pclk10=khz/10u;
+    // Linux command_table2.c dig_encoder_control_v1_5: HDMI 10 bpc scales pclk_10khz by 30/24.
+    if(p==BC250_LINK_HDMI && bpc==10u) pclk10=(uint32_t)(((uint64_t)pclk10*30ull)/24ull);
     e.digid=0;e.action=ATOM_ENCODER_CMD_STREAM_SETUP;e.digmode=(uint8_t)p;
-    e.pclk_10khz=khz/10;e.lanenum=(uint8_t)lanes;e.bitpercolor=PANEL_8BIT_PER_COLOR;
+    e.pclk_10khz=pclk10;e.lanenum=(uint8_t)lanes;
+    e.bitpercolor=(uint8_t)(bpc==10u?PANEL_10BIT_PER_COLOR:PANEL_8BIT_PER_COLOR);
     e.dplinkrate_270mhz=(uint8_t)rate;
     return execute(l,STREAM_ROOT,0,0,&e,sizeof(e));
+}
+BC250_ATOM_STATUS Bc250LinkAtomStream(BC250_LINK_ATOM* l,unsigned p,unsigned khz,unsigned lanes,unsigned rate)
+{
+    return Bc250LinkAtomStreamBpc(l,p,khz,lanes,rate,8u);
 }

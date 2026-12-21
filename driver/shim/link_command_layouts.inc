@@ -226,6 +226,14 @@ enum atom_set_pixel_clock_v1_7_misc_info
   PIXEL_CLOCK_V7_MISC_FORCE_SS_DIS            = 0x80,
 };
 
+enum atom_set_pixel_clock_v1_7_deepcolor_ratio
+{
+  PIXEL_CLOCK_V7_DEEPCOLOR_RATIO_DIS          = 0x00,      //00 - DCCG_DEEP_COLOR_DTO_DISABLE: Disable Deep Color DTO 
+  PIXEL_CLOCK_V7_DEEPCOLOR_RATIO_5_4          = 0x01,      //01 - DCCG_DEEP_COLOR_DTO_5_4_RATIO: Set Deep Color DTO to 5:4 
+  PIXEL_CLOCK_V7_DEEPCOLOR_RATIO_3_2          = 0x02,      //02 - DCCG_DEEP_COLOR_DTO_3_2_RATIO: Set Deep Color DTO to 3:2 
+  PIXEL_CLOCK_V7_DEEPCOLOR_RATIO_2_1          = 0x03,      //03 - DCCG_DEEP_COLOR_DTO_2_1_RATIO: Set Deep Color DTO to 2:1 
+};
+
 enum atom_panel_bit_per_color{
   PANEL_BPC_UNDEFINE     =0x00,
   PANEL_6BIT_PER_COLOR   =0x01,

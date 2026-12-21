@@ -4,6 +4,7 @@
 #ifndef BC250_HDMI_LINK_H
 #define BC250_HDMI_LINK_H
 #include "bc250_atom.h"
+#include "bc250_hdr_packet.h"
 
 #define BC250_HDMI_LINK_REGS 48u
 struct BC250_HDMI_PREFLIGHT;
@@ -14,6 +15,7 @@ typedef struct BC250_HDMI_LINK {
     BC250_ATOM_CALLBACKS Io;
     uint32_t Offset[BC250_HDMI_LINK_REGS], Before[BC250_HDMI_LINK_REGS];
     unsigned Count, Dirty, PacketDirty, Active, PacketAdmitted;
+    unsigned Packet5Dirty, Packet5Admitted;
     uint32_t FailureRegister, RestoreRegister;
     uint32_t FailureOperation, FailureWanted, FailureReadback, FailureMask;
     int Error;
@@ -27,7 +29,7 @@ typedef struct BC250_HDMI_LINK {
      * the register failures. Operation 7 is invalid arguments (no readback);
      * operation 8 reports software Dirty, with Register=0. */
     BC250_HDMI_RESTORE_DETAIL StreamFailure;
-    /* 1 admission, 2 route, 3 mute, 4 attributes, 5 RAM power, 6 AVI, 7 unmute. */
+    /* 1 admission, 2 route, 3 mute, 4 attributes, 5 RAM power, 6 AVI/DRM, 7 unmute, 8 live HDR update. */
     uint32_t StreamStage;
 } BC250_HDMI_LINK;
 
@@ -85,19 +87,29 @@ int Bc250HdmiLinkStart(BC250_HDMI_LINK *link, const BC250_ATOM_CALLBACKS *io,
     unsigned htotal, unsigned vtotal);
 int Bc250HdmiLinkRestore(BC250_HDMI_LINK *link);
 /* Runtime cold modeset: outer owner selects DIG0 HDMI/FE0 with peer disabled.
- * TX may still be disabled; this programs RGB8 attributes/AVI and leaves AVMUTE.
- * Active packet 0 can be retired only with TX and OTG stopped. Its stopped
- * controls form the restore baseline; its former RAM is not sampled or replayed.
- * All other packet slots remain untouched. Only controls are restored on exit;
- * a previous HDMI mode must rebuild its AVI from that mode's known timing.
+ * TX may still be disabled; Bc250HdmiStreamProgramEx programs RGB 8/10 bpc
+ * attributes, sRGB/BT.2020 AVI (slot 0), optional CTA-861.3 DRM InfoFrame
+ * (slot 5), and leaves AVMUTE asserted. Active packet 0 or 5 can be retired
+ * only with TX and OTG stopped. Their stopped controls form the restore
+ * baseline; former RAM is not sampled or replayed. Slots 1..4 and 6..7 remain
+ * untouched. Only controls are restored on exit; a previous HDMI mode must
+ * rebuild its AVI/DRM from that mode's known timing.
  * Packet data write completion needs hardware validation, not an MMIO echo.
  * No ATOM, PHY, PLL or timing operation is performed by this entry point. */
+int Bc250HdmiStreamProgramEx(BC250_HDMI_LINK *link,const BC250_ATOM_CALLBACKS *io,
+    uint32_t pixelKHz,unsigned width,unsigned height,unsigned htotal,unsigned vtotal,
+    unsigned bpc,int bt2020Rgb,const BC250_HDR_PACKET *hdrDrm);
 int Bc250HdmiStreamProgram(BC250_HDMI_LINK *link,const BC250_ATOM_CALLBACKS *io,
     uint32_t pixelKHz,unsigned width,unsigned height,unsigned htotal,unsigned vtotal);
+/* Live update (or stop when hdrDrm is NULL) of CTA-861.3 DRM InfoFrame on HDMI
+ * generic packet slot 5 of an active HDMI stream. */
+int Bc250HdmiStreamUpdateHdr(BC250_HDMI_LINK *link,const BC250_HDR_PACKET *hdrDrm);
 /* Unmute only after outer-owner TX enable and plane unblank; hardware TX enable
  * and symclk are checked here. Mute remains valid before/after TX enable. */
 int Bc250HdmiStreamMute(BC250_HDMI_LINK *link,int muted);
-/* Pure packer, used by the stream and by the known-vector host gate. */
+/* Pure packers, used by the stream and by the known-vector host gate. */
+void Bc250HdmiLinkAviEx(unsigned width, unsigned height, unsigned htotal,
+    unsigned vtotal, unsigned bpc, int bt2020Rgb, uint8_t header[4], uint8_t payload[32]);
 void Bc250HdmiLinkAvi(unsigned width, unsigned height, unsigned htotal,
     unsigned vtotal, uint8_t header[4], uint8_t payload[32]);
 #endif

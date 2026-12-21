@@ -5,6 +5,12 @@
 #include "bc250kmd.h"
 #include "display_path.h"
 #include "set_timings.h"
+#include "wire_format.h"
+
+C_ASSERT(D3DDDI_OUTPUT_WIRE_COLOR_SPACE_G22_P709 == BC250_WIRE_CS_SDR);
+C_ASSERT(D3DDDI_OUTPUT_WIRE_COLOR_SPACE_G2084_P2020 == BC250_WIRE_CS_HDR10);
+C_ASSERT(D3DKMDT_BITS_PER_COMPONENT_08 == BC250_WDDM_BPC_08);
+C_ASSERT(D3DKMDT_BITS_PER_COMPONENT_10 == BC250_WDDM_BPC_10);
 
 static void SetTimingsCopyState(_In_ const WDDM_CONNECTION_CHANGE* From, _Out_ DXGK_CONNECTION_CHANGE* To)
 {
@@ -87,14 +93,11 @@ static void SetTimingsMapResult(ULONG Request, BOOLEAN Active, _In_ const BC250_
 }
 
 // Convert D3DKMDT_WIRE_FORMAT_AND_PREFERENCE to BC250_PATH_INPUT.WireFormat.
-// 0 means the route's default (RGB 8 bpc, bit 1 of Rgb == 0x2, or unspecified 0); any other selection is non-zero.
+// 0 means RGB 8 bpc (route default), 1 means RGB 10 bpc, BC250_WIRE_FMT_UNSUPPORTED for all other selections.
 static ULONG SetTimingsWireFormat(D3DKMDT_WIRE_FORMAT_AND_PREFERENCE Wire)
 {
-    if ((Wire.YCbCr444 | Wire.YCbCr422 | Wire.YCbCr420 | Wire.Intensity) == 0 &&
-        (Wire.Rgb == 0 || Wire.Rgb == 0x2u)) {
-        return 0u;
-    }
-    return Wire.Value ? Wire.Value : 1u;
+    return (ULONG)Bc250WireFormatNormalize((unsigned)Wire.Rgb, (unsigned)Wire.YCbCr444,
+        (unsigned)Wire.YCbCr422, (unsigned)Wire.YCbCr420, (unsigned)Wire.Intensity);
 }
 
 NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,

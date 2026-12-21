@@ -353,6 +353,10 @@ static void TestExtendedCapabilities(void)
     // YCbCr 4:2:0 CMDB (tag 7, len 2): ext=0x0F, mask 0x06 (CTA VDB indices 1 and 2 -> VIC 97 and VIC 118)
     cta[pos++] = (7u << 5) | 2u;
     cta[pos++] = 0x0Fu; cta[pos++] = 0x06u;
+    // HDMI 1.4b VSDB (tag 3, len 7): OUI 03-0C-00, phys 10-00, byte 5 = DC_30bit (0x10), byte 6 = 60 (300 MHz)
+    cta[pos++] = (3u << 5) | 7u;
+    cta[pos++] = 0x03u; cta[pos++] = 0x0Cu; cta[pos++] = 0x00u;
+    cta[pos++] = 0x10u; cta[pos++] = 0x00u; cta[pos++] = 0x10u; cta[pos++] = 60u;
     // HDMI Forum VSDB (tag 3, len 11): OUI D8-5D-C4, ver=1, max_tmds=120 (600 MHz), SCDC+RR+LTE (0xC8),
     // FRL=6 (48 Gbps) | DC420_10+12 (0x63), flags=0, VRRmin=48, VRRmax=120, DSC1.2+Native420+10bpc (0xC1)
     cta[pos++] = (3u << 5) | 11u;
@@ -368,7 +372,7 @@ static void TestExtendedCapabilities(void)
     FixChecksum(cta);
 
     CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
-    CHECK(info.Hdmi == 1 && info.BasicAudio == 1);
+    CHECK(info.Hdmi == 1 && info.BasicAudio == 1 && info.HdmiDc30bit == 1 && info.MaxTmdsClockKhz == 300000ul);
     CHECK(info.CtaSupportFlags == (BC250_EDID_CTA_YCBCR444 | BC250_EDID_CTA_YCBCR422));
     CHECK(info.HasColorimetry && info.ColorimetryFlags == 0xC2u && info.ColorimetryExt == 0x80u);
     CHECK(info.HasHdrStatic && info.HdrEotf == 0x0Du && info.HdrStaticDescriptors == 0x01u);
@@ -411,16 +415,20 @@ static void TestExtendedCapabilities(void)
     cta[pos++] = (7u << 5) | 7u;
     cta[pos++] = 0x79u; cta[pos++] = 0u; cta[pos++] = 0u;
     cta[pos++] = 2u; cta[pos++] = 60u; cta[pos++] = 0x80u; cta[pos++] = 0x10u;
-    // AMD VSDB v3 (tag 3, len 15): ver=3, non-zero bytes 5..6 must NOT populate FreeSyncMin/MaxHz
-    cta[pos++] = (3u << 5) | 15u;
+    // 5-byte HDMI 1.4b VSDB (len == 5 < 6) immediately followed by a CTA block header
+    // whose byte has bit 4 (0x10) set: must NOT read past the block into p[5] for HdmiDc30bit.
+    cta[pos++] = (3u << 5) | 5u;
+    cta[pos++] = 0x03u; cta[pos++] = 0x0Cu; cta[pos++] = 0x00u; cta[pos++] = 0x10u; cta[pos++] = 0x00u;
+    cta[pos++] = (3u << 5) | 16u; // tag 3, len 16 (byte value 0x70 has bit 4 = 0x10 set!)
     cta[pos++] = 0x1Au; cta[pos++] = 0x00u; cta[pos++] = 0x00u;
     cta[pos++] = 3u; cta[pos++] = 0x40u; cta[pos++] = 48u; cta[pos++] = 144u;
-    pos += 8;
+    pos += 9;
     cta[2] = (unsigned char)pos;
     FixChecksum(cta);
 
     CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
     CHECK(!info.HasColorimetry && !info.HasHdrStatic && !Bc250EdidSupportsHdr10(&info));
+    CHECK(!info.HdmiDc30bit);
     CHECK(info.HasYCbCr420CapMap && info.YCbCr420CapMapAll && info.YCbCr420CapMapMask == 0ull);
     CHECK(!info.HasFreeSync);
     CHECK(info.HasHfVsdb && info.HfVersion == 1u && !info.HfScdcPresent && !info.HfLte340Scramble);

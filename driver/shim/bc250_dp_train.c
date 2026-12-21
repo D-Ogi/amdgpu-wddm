@@ -168,15 +168,21 @@ static unsigned maxRate(const uint8_t caps[16])
     // TPS3 and TPS4 capable (Linux 7d0a66e4), and DIG1TransmitterControl takes the four symbol clocks.
     return rate;
 }
-// 27 MHz reference * rate * lanes * 8 payload bits / RGB8's 24 bits.
-static uint32_t capacity(unsigned rate,unsigned lanes) { return rate*27000u*lanes/3u; }
+// 27 MHz reference * rate * lanes * 8 payload bits / (bpc * 3 bits).
+// RGB8 (24 bpp): rate * 9000 * lanes kHz. RGB10 (30 bpp): rate * 7200 * lanes kHz.
+static uint32_t capacityBpc(unsigned rate,unsigned lanes,unsigned bpc)
+{
+    if(bpc==8u) return rate*9000u*lanes;
+    if(bpc==10u) return rate*7200u*lanes;
+    return 0u;
+}
 static const unsigned g_Rates[4]={LINK_RATE_LOW,LINK_RATE_HIGH,LINK_RATE_HIGH2,LINK_RATE_HIGH3};
 // BD-139: every mode HBR carries starts at HBR as before (RBR when the sink has nothing faster), so the links that
 // trained before keep their rate. A mode HBR cannot carry starts at the lowest faster rate that carries it.
-static unsigned firstRate(unsigned max,unsigned lanes,uint32_t pixel)
+static unsigned firstRate(unsigned max,unsigned lanes,uint32_t pixel,unsigned bpc)
 {
     unsigned i=max>=LINK_RATE_HIGH?1u:0u;
-    while(i<3u && g_Rates[i]<max && pixel>capacity(g_Rates[i],lanes)) ++i;
+    while(i<3u && g_Rates[i]<max && pixel>capacityBpc(g_Rates[i],lanes,bpc)) ++i;
     return g_Rates[i];
 }
 static unsigned lowerRate(unsigned rate)
@@ -195,18 +201,28 @@ static enum dc_dp_training_pattern eqPattern(const uint8_t caps[16],unsigned rat
     if(caps[DP_MAX_LANE_COUNT]&DP_TPS3_SUPPORTED) return DP_TRAINING_PATTERN_SEQUENCE_3;
     return DP_TRAINING_PATTERN_SEQUENCE_2;
 }
-uint32_t Bc250DpMaxPixelClock(const uint8_t caps[16])
+uint32_t Bc250DpMaxPixelClockBpc(const uint8_t caps[16],unsigned bpc)
 {
     unsigned rate=maxRate(caps);
-    if(!rate) return 0;
-    return capacity(rate,caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK);
+    if(!rate) return 0u;
+    return capacityBpc(rate,caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK,bpc);
+}
+uint32_t Bc250DpMaxPixelClock(const uint8_t caps[16])
+{
+    return Bc250DpMaxPixelClockBpc(caps,8u);
+}
+unsigned Bc250DpFirstRateBpc(const uint8_t caps[16],uint32_t pixel,unsigned bpc)
+{
+    unsigned rate=maxRate(caps),lanes;
+    uint32_t cap;
+    if(!rate || !pixel) return 0u;
+    lanes=caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK;
+    cap=capacityBpc(rate,lanes,bpc);
+    return (!cap || pixel>cap)?0u:firstRate(rate,lanes,pixel,bpc);
 }
 unsigned Bc250DpFirstRate(const uint8_t caps[16],uint32_t pixel)
 {
-    unsigned rate=maxRate(caps),lanes;
-    if(!rate || !pixel) return 0;
-    lanes=caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK;
-    return pixel>capacity(rate,lanes)?0u:firstRate(rate,lanes,pixel);
+    return Bc250DpFirstRateBpc(caps,pixel,8u);
 }
 typedef char downstreamPortAddress[BC250_DP_DOWNSTREAM_PORT_DPCD==DP_DOWNSTREAM_PORT_0?1:-1];
 int Bc250DpDownstreamPortReadable(const uint8_t caps[16])
@@ -247,11 +263,35 @@ uint32_t Bc250DpDownstreamLimit(const uint8_t caps[16],const uint8_t *port,unsig
     if(type) *type=kind;
     return khz;
 }
-uint32_t Bc250DpSinkMaxPixelClock(const uint8_t caps[16],const uint8_t *port,unsigned *type,uint32_t *converter)
+uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t caps[16],const uint8_t *port,unsigned bpc,
+    unsigned *type,uint32_t *converter)
 {
-    uint32_t link=Bc250DpMaxPixelClock(caps),khz=Bc250DpDownstreamLimit(caps,port,type);
+    unsigned kind=BC250_DP_DOWNSTREAM_NONE;
+    uint32_t link=Bc250DpMaxPixelClockBpc(caps,bpc);
+    uint32_t khz=Bc250DpDownstreamLimit(caps,port,&kind);
+    if(type) *type=kind;
+    if(!link) {
+        if(converter) *converter=0u;
+        return 0u;
+    }
+    if(bpc==10u && khz) {
+        // Single-link DVI is 8 bpc only; DP-to-HDMI bridges require detailed DPCD 0x082[1:0]
+        // DP_DS_MAX_BPC >= 1 (10/12/16 bpc) before scaling TMDS clock by 4/5.
+        if(kind==BC250_DP_DOWNSTREAM_HDMI && port && Bc250DpDownstreamPortReadable(caps) &&
+           (caps[DP_DOWNSTREAMPORT_PRESENT]&DP_DETAILED_CAP_INFO_AVAILABLE) &&
+           ((port[2]&0x03u)>=1u)) {
+            khz=(uint32_t)(((uint64_t)khz*4ull)/5ull);
+        } else {
+            if(converter) *converter=0u;
+            return 0u;
+        }
+    }
     if(converter) *converter=khz;
     return khz && khz<link?khz:link;
+}
+uint32_t Bc250DpSinkMaxPixelClock(const uint8_t caps[16],const uint8_t *port,unsigned *type,uint32_t *converter)
+{
+    return Bc250DpSinkMaxPixelClockBpc(caps,port,8u,type,converter);
 }
 typedef char extCapAddress[BC250_DP_EXT_CAP_DPCD==DP_DP13_DPCD_REV?1:-1];
 typedef char dprxFeatAddress[BC250_DP_DPRX_FEATURE_DPCD==DP_DPRX_FEATURE_ENUMERATION_LIST?1:-1];
@@ -372,8 +412,8 @@ static int cleanup(struct dc_link *l)
     if(l->io->Disable(l->io->Context)) rc=1;
     l->r->CleanupFailed|=(unsigned)rc;return rc;
 }
-enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
-    uint32_t pixel,BC250_DP_TRAIN_RESULT *r)
+enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
+    uint32_t pixel,unsigned bpc,BC250_DP_TRAIN_RESULT *r)
 {
     struct shim_dc dc={0};struct shim_ctx ctx={&dc};struct dc_link l={&ctx,io,r,0};
     struct link_resource resource={0};struct link_training_settings s;
@@ -382,15 +422,16 @@ enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *io,const uint8_
     uint8_t b[2];int touched=0;
     if(!r) return BC250_DP_TRAIN_ARGUMENT;
     memset(r,0,sizeof(*r));
-    if(!io || !caps || !pixel || !io->Current || !io->Read || !io->Write || !io->Enable ||
+    if(!io || !caps || !pixel || (bpc!=8u && bpc!=10u) ||
+        !io->Current || !io->Read || !io->Write || !io->Enable ||
         !io->Pattern || !io->Drive || !io->Disable || !io->NowUs || !io->DelayUs) return r->Status=BC250_DP_TRAIN_ARGUMENT;
     rate=maxRate(caps);
-    if(!rate || pixel>Bc250DpMaxPixelClock(caps)) return r->Status=BC250_DP_TRAIN_UNSUPPORTED;
+    if(!rate || pixel>Bc250DpMaxPixelClockBpc(caps,bpc)) return r->Status=BC250_DP_TRAIN_UNSUPPORTED;
     lanes=caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK;
     interval=caps[DP_TRAINING_AUX_RD_INTERVAL]&DP_TRAINING_AUX_RD_MASK;
     l.began=io->NowUs(io->Context);
     r->Lanes=lanes;r->Enhanced=(caps[DP_MAX_LANE_COUNT]&DP_ENHANCED_FRAME_CAP)!=0;
-    rate=firstRate(rate,lanes,pixel);r->FirstRate=rate;
+    rate=firstRate(rate,lanes,pixel,bpc);r->FirstRate=rate;
     // Rates only go down, so there are at most four attempts and each has its own record.
     for(;;) {
         r->Rate=rate;tried=&r->Tried[r->Attempts++&3u];
@@ -427,9 +468,14 @@ enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *io,const uint8_
         // above HBR was chosen because HBR does not carry the mode, so its failure ends here; the connector then
         // keeps this sink below it (connector_link.c).
         next=lowerRate(rate);
-        if(next && pixel<=capacity(next,lanes)) { rate=next;continue; }
+        if(next && pixel<=capacityBpc(next,lanes,bpc)) { rate=next;continue; }
         r->Status=r->Phase==1?BC250_DP_TRAIN_CR_FAILED:BC250_DP_TRAIN_EQ_FAILED;break;
     }
     if(touched) (void)cleanup(&l);
     r->ElapsedUs=io->NowUs(io->Context)-l.began;return r->Status;
+}
+enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
+    uint32_t pixel,BC250_DP_TRAIN_RESULT *r)
+{
+    return Bc250DpTrainBpc(io,caps,pixel,8u,r);
 }

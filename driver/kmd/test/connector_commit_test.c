@@ -119,9 +119,11 @@ typedef struct _BC250_DEVICE {
     BOOLEAN CommitSeen,ModeActive,SourceVisible,CommitLastPowerTransition,CommitLastPoweredOff;
     volatile LONG CommitBlankPending;
     LONG CommitPowerOnly,CommitPowerCalls;
-    ULONG CommittedSourceFormat,CommittedSourceWidth,CommittedSourceHeight,Rotation;
+    ULONG CommittedSourceFormat,CommittedSourceWidth,CommittedSourceHeight,Rotation,PciId;
 } BC250_DEVICE;
 #include "edid.h"
+#include "dcn_caps.h"
+#include "wire_format.h"
 #include "dcn_scale.h"
 #include "display_modes.h"
 #include "dcn_translate.h"

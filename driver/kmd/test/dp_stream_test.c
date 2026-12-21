@@ -172,6 +172,92 @@ int main(void)
     CHECK(Bc250DpStreamUnblank(&io,148500,21)==BC250_DISP_STATUS_INVALID && !model.access);
     CHECK(Bc250DpStreamUnblank(&io,1080001,30)==BC250_DISP_STATUS_INVALID && !model.access);
     CHECK(Bc250DpStreamUnblank(&io,24999,6)==BC250_DISP_STATUS_INVALID && !model.access);
+    // Wave D1a: 10 bpc BT.2020 RGB + VSC SDP stream attributes and audio-preserving GSP0/GSP3 packets.
+    {
+        BC250_HDR_PACKET vsc,drm;
+        unsigned long audioBits=DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK|
+            DP0_DP_SEC_CNTL__DP_SEC_ASP_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_ATP_ENABLE_MASK|
+            DP0_DP_SEC_CNTL__DP_SEC_AIP_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_ACM_ENABLE_MASK;
+        const uint32_t pwrSibling=0x6DB6C000ul|DIO_MEM_PWR_CTRL__I2C_LIGHT_SLEEP_FORCE_MASK;
+        unsigned failAt,totalOps;
+        setup(0);io.BudgetUs=110000;io.StalledUs=0;
+        CHECK(Bc250DpStreamProgramEx(&io,&hd,10u,1,1)==0);
+        CHECK(F(DP_PIXEL_FORMAT,DP_COMPONENT_DEPTH)==2 && F(DP_PIXEL_FORMAT,DP_PIXEL_ENCODING)==0);
+        CHECK(F(DP_MSA_COLORIMETRY,DP_MSA_MISC0)==0x40ul);
+        CHECK((model.reg[REG(DP0_DP_MSA_MISC)/4]&0x40ul)!=0ul);
+        // Reprogramming with useVscSdp=0 clears DP_MSA_MISC bit 6 (MISC1 VSC SDP indicator).
+        CHECK(Bc250DpStreamProgramEx(&io,&hd,8u,0,0)==0);
+        CHECK(F(DP_PIXEL_FORMAT,DP_COMPONENT_DEPTH)==1 && F(DP_MSA_COLORIMETRY,DP_MSA_MISC0)==0x20ul);
+        CHECK((model.reg[REG(DP0_DP_MSA_MISC)/4]&0x40ul)==0ul);
+        // Invalid bpc or BT.2020 without VSC SDP refused before MMIO.
+        setup(0);CHECK(Bc250DpStreamProgramEx(&io,&hd,12u,0,0)==BC250_DISP_STATUS_INVALID && !model.access);
+        setup(0);CHECK(Bc250DpStreamProgramEx(&io,&hd,10u,1,0)==BC250_DISP_STATUS_INVALID && !model.access);
+        // GSP0 (VSC) and GSP3 (DRM) write AFMT RAM, preserve sibling DIO_MEM_PWR_CTRL bits and DP audio bits.
+        CHECK(Bc250HdrBuildDpVscSdp(10u,BC250_WIRE_COLOR_BT2020_RGB,0,&vsc)==1);
+        CHECK(Bc250HdrBuildDpDrmSdp(BC250_HDR_EOTF_PQ,NULL,&drm)==1);
+        setup(0);model.reg[REG(DIO_MEM_PWR_CTRL)/4]=pwrSibling|DIO_MEM_PWR_CTRL__HDMI0_MEM_PWR_FORCE_MASK;
+        model.reg[REG(DP0_DP_SEC_CNTL)/4]=audioBits;
+        CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_VSC,&vsc)==0);
+        CHECK(model.reg[REG(DIO_MEM_PWR_CTRL)/4]==pwrSibling);
+        CHECK((model.reg[REG(DIG0_AFMT_CNTL)/4]&DIG0_AFMT_CNTL__AFMT_AUDIO_CLOCK_EN_MASK)!=0ul);
+        CHECK(field(REG(DIG0_AFMT_VBI_PACKET_CONTROL),DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_INDEX_MASK)==0ul);
+        CHECK((model.reg[REG(DIG0_AFMT_VBI_PACKET_CONTROL)/4]&DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_CONFLICT_CLR_MASK)==0ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_HDR)/4]==0x13050700ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_4)/4]==0x00000206ul);
+        CHECK(model.reg[REG(DIG0_AFMT_VBI_PACKET_CONTROL1)/4]==DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC0_IMMEDIATE_UPDATE_MASK);
+        CHECK((model.reg[REG(DP0_DP_SEC_CNTL)/4]&(audioBits|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK))==
+              (audioBits|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK));
+        CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_HDR_DRM,&drm)==0);
+        CHECK(field(REG(DIG0_AFMT_VBI_PACKET_CONTROL),DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_INDEX_MASK)==3ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_HDR)/4]==0x4C1D8700ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_0)/4]==0x00021A01ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_1)/4]==0x39088A48ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_2)/4]==0x9BAA2134ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_3)/4]==0x08FC1996ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_4)/4]==0x40423D13ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_5)/4]==0x000003E8ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_6)/4]==0x01F403E8ul);
+        CHECK(model.reg[REG(DIG0_AFMT_GENERIC_7)/4]==0x00000000ul);
+        CHECK(model.reg[REG(DIG0_AFMT_VBI_PACKET_CONTROL1)/4]==DIG0_AFMT_VBI_PACKET_CONTROL1__AFMT_GENERIC3_IMMEDIATE_UPDATE_MASK);
+        CHECK((model.reg[REG(DP0_DP_SEC_CNTL)/4]&(audioBits|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK))==
+              (audioBits|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK));
+        // Stopping GSP0+GSP3 while audio is active preserves ALL audio bits AND DP_SEC_STREAM_ENABLE.
+        CHECK(Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_VSC|BC250_DP_GSP_MASK_HDR_DRM)==0);
+        CHECK(model.reg[REG(DP0_DP_SEC_CNTL)/4]==audioBits);
+        // Stopping GSP0+GSP3 with no audio clears DP_SEC_STREAM_ENABLE cleanly.
+        model.reg[REG(DP0_DP_SEC_CNTL)/4]=DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK|
+            DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK;
+        CHECK(Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_VSC)==0);
+        CHECK(model.reg[REG(DP0_DP_SEC_CNTL)/4]==(DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK));
+        CHECK(Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_HDR_DRM)==0);
+        CHECK(model.reg[REG(DP0_DP_SEC_CNTL)/4]==0ul);
+        // Fault injection across every MMIO access of ProgramEx, InfoPacketWrite, and InfoPacketsStop.
+        setup(0);CHECK(Bc250DpStreamProgramEx(&io,&hd,10u,1,1)==0);totalOps=model.access;
+        for(failAt=1;failAt<=totalOps;++failAt) {
+            setup(0);model.failAt=failAt;
+            CHECK(Bc250DpStreamProgramEx(&io,&hd,10u,1,1)==BC250_DISP_STATUS_DEVICE && !model.after);
+        }
+        setup(0);CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_VSC,&vsc)==0);totalOps=model.access;
+        for(failAt=1;failAt<=totalOps;++failAt) {
+            setup(0);model.failAt=failAt;
+            CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_VSC,&vsc)==BC250_DISP_STATUS_DEVICE && !model.after);
+        }
+        setup(0);model.reg[REG(DP0_DP_SEC_CNTL)/4]=DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK;
+        CHECK(Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_VSC)==0);totalOps=model.access;
+        for(failAt=1;failAt<=totalOps;++failAt) {
+            setup(0);model.reg[REG(DP0_DP_SEC_CNTL)/4]=DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK|DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK;
+            model.failAt=failAt;
+            CHECK(Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_VSC)==BC250_DISP_STATUS_DEVICE && !model.after);
+        }
+        // Conflict timeout and invalid slot/mask refusal.
+        setup(0);model.reg[REG(DIG0_AFMT_VBI_PACKET_CONTROL)/4]=DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_CONFLICT_MASK;
+        CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_VSC,&vsc)==BC250_DISP_STATUS_TIMEOUT && io.StalledUs==500);
+        CHECK(model.reg[REG(DP0_DP_SEC_CNTL)/4]==0ul);
+        setup(0);CHECK(Bc250DpInfoPacketWrite(&io,1u,&vsc)==BC250_DISP_STATUS_INVALID && !model.access);
+        CHECK(Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_VSC,NULL)==BC250_DISP_STATUS_INVALID && !model.access);
+        CHECK(Bc250DpInfoPacketsStop(&io,0u)==BC250_DISP_STATUS_INVALID && !model.access);
+        CHECK(Bc250DpInfoPacketsStop(&io,1u<<2)==BC250_DISP_STATUS_INVALID && !model.access);
+    }
     printf("dp_stream_test: %u checks, %u failures\n",checks,failures);
     return failures?1:0;
 }

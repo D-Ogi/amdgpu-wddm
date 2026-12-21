@@ -59,12 +59,24 @@ long Bc250Dcn201RequestorLocked(BC250_DISP_IO* Io, const BC250_DML201_PLAN* Plan
 // Writes the fields of Save back in their order, under the same lock. A field of a register that the setter wrote
 // whole is written whole; any other field is read, modified and written. The watermarks stay.
 long Bc250Dcn201RequestorRestoreLocked(BC250_DISP_IO* Io, const BC250_DCN201_REQUESTOR_SAVE* Save);
-// Set MPC0's timing-dependent flow count, OPP0 clock/edge and black DPG.
+// Set MPC0's timing-dependent flow count, OPP0 clock/edge, FMT0 bit depth (8/10 bpc),
+// and black DPG. LinkMode is 0=DP SST, 2=DVI single-link (8 bpc only), 3=HDMI.
 // Call while HUBP is blank/drained, after timing programming and before CRTC enable.
+long Bc250Dcn201OutputProgramEx(BC250_DISP_IO* Io, const BC250_DML201_PLAN* Plan,
+    unsigned int WireBpc, unsigned int LinkMode);
 long Bc250Dcn201OutputProgram(BC250_DISP_IO* Io, const BC250_DML201_PLAN* Plan);
 // Change OPP0 black/video output on a running CRTC; waits for the DPG latch.
+long Bc250Dcn201OutputBlankEx(BC250_DISP_IO* Io, unsigned int Width,
+    unsigned int Height, int Blank, unsigned int WireBpc);
 long Bc250Dcn201OutputBlank(BC250_DISP_IO* Io, unsigned int Width,
     unsigned int Height, int Blank);
+// Force DPP CM{Pipe} and MPC MPCC_OGAM{Pipe} into unity bypass so pre-encoded
+// PQ/SDR pixels pass through unmodified. Pipe must be 0 or 1.
+long Bc250Dcn201ColorBypass(BC250_DISP_IO* Io, unsigned int Pipe);
+// Set PHYPLLA_PIXCLK_RESYNC_CNTL deep-color divider (1 for HDMI 10 bpc, 0 otherwise)
+// and keep double-rate disabled. Mirrors Linux dce112_program_pixel_clk_resync.
+long Bc250Dcn201PhyPllDeepColor(BC250_DISP_IO* Io, unsigned int LinkMode,
+    unsigned int WireBpc);
 // Bind OTG0 -> DIG FE0 -> BE0. Mode is 0=DP SST, 2=DVI single-link, 3=HDMI.
 // The caller keeps the old stream disabled and repeats mode setup after ATOM TX.
 long Bc250Dcn201Route(BC250_DISP_IO* Io, unsigned int Mode, int Connect);

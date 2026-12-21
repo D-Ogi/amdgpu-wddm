@@ -292,22 +292,27 @@ static void waitField(struct dcn10_stream_encoder *e,uint32_t reg,uint32_t mask,
 #pragma warning(pop)
 #endif
 
-void Bc250HdmiLinkAvi(unsigned width,unsigned height,unsigned htotal,unsigned vtotal,uint8_t header[4],uint8_t payload[32])
+void Bc250HdmiLinkAviEx(unsigned width,unsigned height,unsigned htotal,unsigned vtotal,
+    unsigned bpc,int bt2020Rgb,uint8_t header[4],uint8_t payload[32])
 {
     struct dc_stream_state stream={0}; struct pipe_ctx pipe={&stream}; struct dc_info_packet packet={0};
     stream.timing.pixel_encoding=PIXEL_ENCODING_RGB;
-    stream.timing.display_color_depth=COLOR_DEPTH_888;
+    stream.timing.display_color_depth=(bpc==10u)?COLOR_DEPTH_101010:COLOR_DEPTH_888;
     stream.timing.h_total=htotal; stream.timing.v_total=vtotal;
     stream.timing.aspect_ratio=width*9u==height*16u?ASPECT_RATIO_16_9:
         (width*3u==height*4u?ASPECT_RATIO_4_3:ASPECT_RATIO_NO_DATA);
     stream.timing.timing_3d_format=TIMING_3D_FORMAT_NONE;
-    stream.output_color_space=COLOR_SPACE_SRGB;
+    stream.output_color_space=bt2020Rgb?COLOR_SPACE_2020_RGB_FULLRANGE:COLOR_SPACE_SRGB;
     stream.content_type=DISPLAY_CONTENT_TYPE_GRAPHICS;
     // No VIC is inferred from resolution: 1080p75 is not CTA VIC16 (60 Hz).
-    // RGB default quantization at VIC0 is full range. No new color transform.
+    // RGB default quantization at VIC0 is full range.
     set_avi_info_frame(&packet,&pipe);
     header[0]=packet.hb0; header[1]=packet.hb1; header[2]=packet.hb2; header[3]=0;
     memcpy(payload,packet.sb,32);
+}
+void Bc250HdmiLinkAvi(unsigned width,unsigned height,unsigned htotal,unsigned vtotal,uint8_t header[4],uint8_t payload[32])
+{
+    Bc250HdmiLinkAviEx(width,height,htotal,vtotal,8u,0,header,payload);
 }
 
 static int restoreFailure(BC250_HDMI_LINK* l,uint32_t op,uint32_t reg,uint32_t wanted,
@@ -363,12 +368,24 @@ static int stopPacket0(BC250_HDMI_LINK* l)
     return failed?-1:0;
 }
 
+static int stopPacket5(BC250_HDMI_LINK* l)
+{
+    uint32_t after;int failed=0;
+    if(restoreFields(l,R(HDMI_GENERIC_PACKET_CONTROL0),
+        M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_CONT)|M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_SEND),
+        0,0,&after))failed=1;
+    if(restoreFields(l,R(HDMI_GENERIC_PACKET_CONTROL3),
+        M(HDMI_GENERIC_PACKET_CONTROL3,HDMI_GENERIC5_LINE),0,0,&after))failed=1;
+    return failed?-1:0;
+}
+
 int Bc250HdmiLinkRestore(BC250_HDMI_LINK *l)
 {
     unsigned i; int result=0; uint32_t after;
     if (!l || !l->Dirty) return 0;
     l->RestoreRegister=0;
     if(l->PacketDirty && stopPacket0(l))result=-1;
+    if(l->Packet5Dirty && stopPacket5(l))result=-1;
     // Restore configuration, including the original bank selector, clock and
     // power. Try all entries but retain debt after any failed stop operation.
     for (i=l->Count;i>0;--i) {
@@ -382,7 +399,7 @@ int Bc250HdmiLinkRestore(BC250_HDMI_LINK *l)
         }
     }
     l->Active=0;
-    if (!result) { l->Dirty=0; l->Count=0; l->PacketDirty=0; l->PacketAdmitted=0; }
+    if (!result) { l->Dirty=0; l->Count=0; l->PacketDirty=0; l->PacketAdmitted=0; l->Packet5Dirty=0; l->Packet5Admitted=0; }
     return result;
 }
 
@@ -435,19 +452,72 @@ static int retirePacket0(BC250_HDMI_LINK* l)
     return 0;
 }
 
-int Bc250HdmiStreamProgram(BC250_HDMI_LINK *l,const BC250_ATOM_CALLBACKS *io,uint32_t pixelKHz,
-    unsigned width,unsigned height,unsigned htotal,unsigned vtotal)
+static int clearSavedBits(BC250_HDMI_LINK* l,uint32_t reg,uint32_t current,uint32_t clearMask)
+{
+    unsigned i;
+    for(i=0;i<l->Count;++i) {
+        if(l->Offset[i]==reg) {
+            l->Before[i]&=~clearMask;
+            return 0;
+        }
+    }
+    return saveConfiguration(l,reg,current&~clearMask);
+}
+
+static int retirePacket5(BC250_HDMI_LINK* l)
+{
+    uint32_t control,line,enabled,otg;
+    const uint32_t controlMask=M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_CONT)|
+        M(HDMI_GENERIC_PACKET_CONTROL0,HDMI_GENERIC5_SEND);
+    const uint32_t lineMask=M(HDMI_GENERIC_PACKET_CONTROL3,HDMI_GENERIC5_LINE);
+    if(readReg(l,R(HDMI_GENERIC_PACKET_CONTROL0),&control))return -1;
+    if(!(control&controlMask))return 0;
+    if(readReg(l,R(DIG_BE_EN_CNTL),&enabled) ||
+       readReg(l,BC250_REG_DMU_OTG0_OTG_CONTROL/4u,&otg))return -1;
+    if(enabled&M(DIG_BE_EN_CNTL,DIG_ENABLE)) {
+        l->Error=-1;return streamFailure(l,4,R(DIG_BE_EN_CNTL),0,enabled,
+            M(DIG_BE_EN_CNTL,DIG_ENABLE),1);
+    }
+    if(otg&OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK) {
+        l->Error=-1;return streamFailure(l,4,BC250_REG_DMU_OTG0_OTG_CONTROL/4u,0,otg,
+            OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK,1);
+    }
+    if(readReg(l,R(HDMI_GENERIC_PACKET_CONTROL3),&line))return -1;
+    // Update the already-journaled CONTROL0 baseline (from retirePacket0/admitPacket0)
+    // so Bc250HdmiLinkRestore keeps slot 5 stopped while preserving slots 1..4 and 6..7.
+    if(clearSavedBits(l,R(HDMI_GENERIC_PACKET_CONTROL0),control,controlMask) ||
+       clearSavedBits(l,R(HDMI_GENERIC_PACKET_CONTROL3),line,lineMask))return -1;
+    if(updateReg(l,R(HDMI_GENERIC_PACKET_CONTROL0),controlMask,0) ||
+       updateReg(l,R(HDMI_GENERIC_PACKET_CONTROL3),lineMask,0))return -1;
+    return 0;
+}
+
+static int admitPacket5(BC250_HDMI_LINK* l)
+{
+    uint32_t line;
+    if(l->Packet5Admitted)return 0;
+    if(readReg(l,R(HDMI_GENERIC_PACKET_CONTROL3),&line) ||
+       saveConfiguration(l,R(HDMI_GENERIC_PACKET_CONTROL3),line))return -1;
+    l->Packet5Admitted=1;
+    return 0;
+}
+
+int Bc250HdmiStreamProgramEx(BC250_HDMI_LINK *l,const BC250_ATOM_CALLBACKS *io,uint32_t pixelKHz,
+    unsigned width,unsigned height,unsigned htotal,unsigned vtotal,
+    unsigned bpc,int bt2020Rgb,const BC250_HDR_PACKET *hdrDrm)
 {
     struct dcn10_stream_encoder stream={l};struct dcn10_stream_encoder *enc1=&stream;
     struct dc_crtc_timing timing={0};struct dc_info_packet packet={0};
-    uint8_t hdr[4];uint32_t be,peer,mask,wanted;
+    uint8_t hdr[4];uint32_t be,peer,mask,wanted,tmdsKHz;
     if(!l)return -1;
     if(!l->StreamFailure.Valid)l->StreamStage=1;
     if(l->Dirty)return streamFailure(l,8,0,0,l->Dirty,UINT32_MAX,1);
     if(!io || !io->Owned || !io->Read || !io->Write || !io->NowUs || !io->DelayUs ||
-       pixelKHz<25000 || pixelKHz>300000 || !width || !height ||
+       (bpc!=8u && bpc!=10u) || pixelKHz<25000 ||
+       pixelKHz>(bpc==10u?240000u:300000u) || !width || !height ||
        width>=htotal || height>=vtotal || htotal>65534 || vtotal>65534)
         return streamFailure(l,7,0,0,0,0,0);
+    tmdsKHz=(bpc==10u)?(uint32_t)(((uint64_t)pixelKHz*5ull)/4ull):pixelKHz;
     memset(l,0,sizeof(*l));l->Io=*io;
     // Only the route admitted by the outer link owner. This function cannot
     // convert DVI/DP or enable a transmitter on its own.
@@ -463,24 +533,62 @@ int Bc250HdmiStreamProgram(BC250_HDMI_LINK *l,const BC250_ATOM_CALLBACKS *io,uin
     }
     if(retirePacket0(l))return streamResult(l);
     if(admitPacket0(l,0))return streamResult(l);
+    if(retirePacket5(l))return streamResult(l);
+    if(hdrDrm && admitPacket5(l))return streamResult(l);
     l->StreamStage=3;
     REG_UPDATE(HDMI_GC,HDMI_GC_AVMUTE,1);
     if(l->Error)return streamResult(l);
     l->StreamStage=4;
-    timing.pixel_encoding=PIXEL_ENCODING_RGB;timing.display_color_depth=COLOR_DEPTH_888;
-    hdmi_stream_registers(enc1,&timing,(int)pixelKHz);
+    timing.pixel_encoding=PIXEL_ENCODING_RGB;
+    timing.display_color_depth=(bpc==10u)?COLOR_DEPTH_101010:COLOR_DEPTH_888;
+    hdmi_stream_registers(enc1,&timing,(int)tmdsKHz);
     if(l->Error)return streamResult(l);
     l->StreamStage=5;
     (void)updateReg(l,BC250_REG_DMU_DIO_MEM_PWR_CTRL/4u,DIO_MEM_PWR_CTRL__HDMI0_MEM_PWR_FORCE_MASK,0);
     if(l->Error)return streamResult(l);
     l->StreamStage=6;
-    Bc250HdmiLinkAvi(width,height,htotal,vtotal,hdr,packet.sb);
+    Bc250HdmiLinkAviEx(width,height,htotal,vtotal,bpc,bt2020Rgb,hdr,packet.sb);
     packet.valid=true;packet.hb0=hdr[0];packet.hb1=hdr[1];packet.hb2=hdr[2];
     REG_UPDATE(HDMI_DB_CONTROL,HDMI_DB_DISABLE,1);
     enc2_update_hdmi_info_packet(enc1,0,&packet);
+    if(!l->Error && hdrDrm) {
+        struct dc_info_packet drm={0};
+        drm.valid=true;
+        drm.hb0=hdrDrm->Header[0];drm.hb1=hdrDrm->Header[1];
+        drm.hb2=hdrDrm->Header[2];drm.hb3=hdrDrm->Header[3];
+        memcpy(drm.sb,hdrDrm->Payload,sizeof(drm.sb));
+        l->Packet5Dirty=1;
+        enc2_update_hdmi_info_packet(enc1,5,&drm);
+    }
     // link_dpms programs stream attributes before transmitter enable. Keep
     // AVMUTE asserted until the outer owner has enabled TX and unblanked.
     if(!l->Error)l->Active=1;
+    return streamResult(l);
+}
+int Bc250HdmiStreamProgram(BC250_HDMI_LINK *l,const BC250_ATOM_CALLBACKS *io,uint32_t pixelKHz,
+    unsigned width,unsigned height,unsigned htotal,unsigned vtotal)
+{
+    return Bc250HdmiStreamProgramEx(l,io,pixelKHz,width,height,htotal,vtotal,8u,0,NULL);
+}
+int Bc250HdmiStreamUpdateHdr(BC250_HDMI_LINK *l,const BC250_HDR_PACKET *hdrDrm)
+{
+    struct dcn10_stream_encoder stream={l};struct dcn10_stream_encoder *enc1=&stream;
+    struct dc_info_packet drm={0};
+    if(!l)return -1;
+    if(!l->StreamFailure.Valid)l->StreamStage=8;
+    if(!l->Active || !l->Dirty || l->Error || !l->PacketAdmitted)
+        return streamFailure(l,7,0,0,0,0,0);
+    if(admitPacket5(l))return streamResult(l);
+    if(hdrDrm) {
+        (void)updateReg(l,BC250_REG_DMU_DIO_MEM_PWR_CTRL/4u,DIO_MEM_PWR_CTRL__HDMI0_MEM_PWR_FORCE_MASK,0);
+        if(l->Error)return streamResult(l);
+        drm.valid=true;
+        drm.hb0=hdrDrm->Header[0];drm.hb1=hdrDrm->Header[1];
+        drm.hb2=hdrDrm->Header[2];drm.hb3=hdrDrm->Header[3];
+        memcpy(drm.sb,hdrDrm->Payload,sizeof(drm.sb));
+        l->Packet5Dirty=1;
+    }
+    enc2_update_hdmi_info_packet(enc1,5,&drm);
     return streamResult(l);
 }
 

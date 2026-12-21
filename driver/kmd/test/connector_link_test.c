@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <stdarg.h>
 #include "../dcn_scale.h"
+#include "../dcn_caps.h"
+#include "../hdr10_policy.h"
 #include "../regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "../flip_state.h"
@@ -56,6 +58,10 @@ typedef void* PVOID;
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 typedef struct _BC250_DEVICE {
     ULONG* Mmio;
+    ULONG PciId;
+    volatile LONG CommittedWireBpc, CommittedHdr10;
+    ULONG AdjustedColorimetry[12];
+    ULONG TargetSdrWhiteLevel;
     const BC250_DEVICE_PROFILE* Profile;
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
     PVOID DisplayBridgeContext;
@@ -87,6 +93,7 @@ typedef struct { volatile LONG References; ULONG Generation; BC250_SINK Sink; } 
 #define TRUE 1
 #define FALSE 0
 #define PASSIVE_LEVEL 0
+#define DISPATCH_LEVEL 2
 #define KernelMode 0
 #define Executive 0
 #define STATUS_TIMEOUT ((long)0x102)
@@ -184,6 +191,8 @@ static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG g,BOOLEAN changed)
 }
 static LONG InterlockedExchange(volatile LONG* p,LONG v) { LONG old=*p;*p=v;return old; }
 static LONG InterlockedCompareExchange(volatile LONG* p,LONG v,LONG expected) { LONG old=*p;if(old==expected)*p=v;return old; }
+static unsigned hdr_meta_resets, dp_info_writes, dp_info_stops, hdmi_hdr_updates, last_tx_on_khz;
+static void ConnectorResetHdrMetaCache(BC250_DEVICE* d) { (void)d; ++hdr_meta_resets; }
 static void KeAcquireSpinLock(unsigned* p,KIRQL* old)
 {
     CHECK((p==&device.DpAudio.Lock || p==&device.Connector.Lock) && !spin_locks);
@@ -497,6 +506,7 @@ BC250_ATOM_STATUS Bc250LinkAtomTransmitter(BC250_LINK_ATOM* a,enum bc250_link_tx
 {
     long s=step(a->Io.Context,action==BC250_LINK_TX_ON?"tx-on":action==BC250_LINK_TX_OFF?"tx-off":"tx-drive");
     CHECK(protocol==0 || protocol==2 || protocol==3);CHECK(khz && lanes && swing+pre<=3);
+    if(action==BC250_LINK_TX_ON)last_tx_on_khz=khz;
     if(action==BC250_LINK_TX_OFF) {tx_off_khz=khz;tx_off_lanes=lanes;}
     if(!s) {if(action==BC250_LINK_TX_ON){tx_enabled=1;hw_dig_mode=protocol;}else if(action==BC250_LINK_TX_OFF)tx_enabled=0;}
     return s?BC250_ATOM_IO:BC250_ATOM_OK;
@@ -608,6 +618,51 @@ long Bc250Dcn201OutputBlank(BC250_DISP_IO* io,unsigned w,unsigned h,int blank)
 { long s=io_step(io,"output-video");CHECK(w && h && crtc_enabled && !plane_blank);if(!s)output_black=(unsigned)blank;return s; }
 int Bc250HdmiStreamMute(BC250_HDMI_LINK* h,int mute)
 { CHECK(!mute && tx_enabled && !plane_blank && (!output_black || !link.RecoveryVisible));return step(h->Io.Context,"hdmi-unmute")?1:0; }
+/* Wave D1c stubs for 10 bpc / HDR10 paths (exercised by dedicated hdr10_policy_test & dcn201_pipe_hdr_test). */
+int Bc250EdidSupportsHdr10(const BC250_EDID_INFO* info)
+{ return info && info->HasHdrStatic && (info->HdrEotf & BC250_EDID_HDR_EOTF_PQ) && (info->HdrStaticDescriptors & BC250_EDID_HDR_SM_TYPE1) && info->HasColorimetry && (info->ColorimetryFlags & BC250_EDID_COLOR_BT2020_RGB); }
+uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t caps[16],const uint8_t* port,unsigned bpc,unsigned* type,uint32_t* conv)
+{ (void)port;if(type)*type=0;if(conv)*conv=0;return (bpc==8u||bpc==10u)?(caps[1]*27000u*4u*8u/(bpc*3u)):0u; }
+unsigned Bc250DpFirstRateBpc(const uint8_t caps[16],uint32_t khz,unsigned bpc)
+{ return (bpc==8u||bpc==10u)?Bc250DpFirstRate(caps,bpc==10u?(khz*5u+3u)/4u:khz):0u; }
+unsigned Bc250LinkAtomHdmiSymbolClock(unsigned khz,unsigned bpc)
+{ if(khz<25000u)return 0u;if(bpc==8u)return khz<=300000u?khz:0u;if(bpc==10u)return khz<=240000u?(khz*5u)/4u:0u;return 0u; }
+BC250_ATOM_STATUS Bc250LinkAtomClockBpc(BC250_LINK_ATOM* a,unsigned p,unsigned khz,unsigned bpc)
+{ (void)bpc;return Bc250LinkAtomClock(a,p,khz); }
+BC250_ATOM_STATUS Bc250LinkAtomStreamBpc(BC250_LINK_ATOM* a,unsigned p,unsigned khz,unsigned lanes,unsigned rate,unsigned bpc)
+{ (void)bpc;return Bc250LinkAtomStream(a,p,khz,lanes,rate); }
+long Bc250Dcn201PhyPllDeepColor(BC250_DISP_IO* io,unsigned mode,unsigned bpc)
+{ (void)mode;(void)bpc;return io_step(io,"phypll-dc"); }
+long Bc250Dcn201OutputProgramEx(BC250_DISP_IO* io,const BC250_DML201_PLAN* p,unsigned bpc,unsigned mode)
+{ (void)bpc;(void)mode;return Bc250Dcn201OutputProgram(io,p); }
+long Bc250Dcn201ColorBypass(BC250_DISP_IO* io,unsigned pipe)
+{ (void)pipe;return io_step(io,"color-bypass"); }
+long Bc250Dcn201OutputBlankEx(BC250_DISP_IO* io,unsigned w,unsigned h,int blank,unsigned bpc)
+{ (void)bpc;return Bc250Dcn201OutputBlank(io,w,h,blank); }
+long Bc250DpStreamProgramEx(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t,unsigned bpc,int bt2020,int vsc)
+{ (void)bpc;(void)bt2020;(void)vsc;return Bc250DpStreamProgram(io,t); }
+enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO* io,const uint8_t caps[16],uint32_t khz,unsigned bpc,BC250_DP_TRAIN_RESULT* r)
+{ (void)bpc;return Bc250DpTrain(io,caps,khz,r); }
+int Bc250HdmiStreamProgramEx(BC250_HDMI_LINK* h,const BC250_ATOM_CALLBACKS* io,uint32_t khz,unsigned w,unsigned height,unsigned ht,unsigned vt,unsigned bpc,int bt2020,const BC250_HDR_PACKET* drm)
+{ (void)bpc;(void)bt2020;(void)drm;return Bc250HdmiStreamProgram(h,io,khz,w,height,ht,vt); }
+int Bc250HdrBuildDpVscSdp(unsigned bpc,unsigned col,int lim,BC250_HDR_PACKET* out)
+{ (void)bpc;(void)col;(void)lim;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
+int Bc250HdrBuildDpDrmSdp(unsigned eotf,const BC250_HDR10_METADATA* m,BC250_HDR_PACKET* out)
+{ (void)eotf;(void)m;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
+int Bc250HdrBuildHdmiDrmInfoFrame(unsigned eotf,const BC250_HDR10_METADATA* m,BC250_HDR_PACKET* out)
+{ (void)eotf;(void)m;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
+int Bc250HdmiStreamUpdateHdr(BC250_HDMI_LINK* h,const BC250_HDR_PACKET* drm)
+{
+    CHECK(h && drm && spin_locks==1 && test_irql==2);
+    CHECK(h->Io.Owned && h->Io.Owned(h->Io.Context));
+    CHECK(h->Io.Read && h->Io.Write && h->Io.DelayUs && h->Io.DelayUs(h->Io.Context, 10u) == 0);
+    ++hdmi_hdr_updates;
+    return 0;
+}
+long Bc250DpInfoPacketWrite(BC250_DISP_IO* io,unsigned slot,const BC250_HDR_PACKET* pkt)
+{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && pkt && spin_locks==1); (void)slot; ++dp_info_writes; return 0; }
+long Bc250DpInfoPacketsStop(BC250_DISP_IO* io,unsigned mask)
+{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && spin_locks==1); (void)mask; ++dp_info_stops; return 0; }
 
 static void reset(unsigned kind)
 {
@@ -616,7 +671,8 @@ static void reset(unsigned kind)
     memset(diag_snapshot,0,sizeof(diag_snapshot));memset(log_ring,0,sizeof(log_ring));log_next=diag_locks=0;
     memset(&inherited_hdmi,0,sizeof(inherited_hdmi));
     inherited_restores=inherited_frees=nested_primary=hdmi_fail_once=0;
-    device.Mmio=&fake_mmio;device.Profile=Bc250DeviceProfileFor(0x1002u,0x13FEu);
+    device.Mmio=&fake_mmio;device.PciId=0x13FE1002ul;device.Profile=Bc250DeviceProfileFor(0x1002u,0x13FEu);
+    hdr_meta_resets=dp_info_writes=dp_info_stops=hdmi_hdr_updates=last_tx_on_khz=0;
     device.DcnWriteEnabled=1;device.VidPnFlipEnabled=1;device.ConnectorLink=&link;
     device.RuntimeFramebuffer=framebuffer;device.RuntimeFramebufferLength=sizeof(framebuffer);
     device.RuntimeFramebufferPhysical.QuadPart=0x100000;device.Post.Width=1920;device.Post.Height=1080;device.Post.Pitch=7680;
@@ -2281,6 +2337,113 @@ static void s4_inactive_dp_stream_blank(void)
     CHECK(ConnectorLinkDisable(&device,7)==STATUS_SUCCESS);balanced();
     CHECK(!link.Active && !dp_stream_active && !tx_enabled);
 }
+static void hdr10_lifecycle(void)
+{
+    BC250_PATH_RESULT r;
+    BC250_HDR10_METADATA meta;
+    ULONG pLim = 99u, rLim = 99u;
+    memset(&meta, 0, sizeof(meta));
+    meta.RedPrimaryX = 35400u; meta.MaxMasteringLuminance = 1000u; meta.MaxContentLightLevel = 400u;
+
+    /* 1. Release flavour refuses 10-bit/HDR10 wire requests & live metadata; lab flavour admits full lifecycle. */
+    reset(BC250_SINK_DP);
+    snapshot.Sink.Dpcd[0] = 0x14u; snapshot.Sink.Dpcd[1] = 20u; snapshot.Sink.Dpcd[2] = 4u;
+    snapshot.Sink.Info.HasColorimetry = 1; snapshot.Sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB;
+    snapshot.Sink.Info.HasHdrStatic = 1; snapshot.Sink.Info.HdrEotf = BC250_EDID_HDR_EOTF_PQ;
+    snapshot.Sink.Info.HdrStaticDescriptors = BC250_EDID_HDR_SM_TYPE1;
+    snapshot.Sink.ExtCaps.VscSdpColorimetry = 1u;
+    snapshot.Sink.Targets[0].Flags = 0x1Eu;
+    link.PixelLimitKhz = 500000u; link.RateLimit = 20u;
+    ConnectorLinkGetLimits(&device, &pLim, &rLim);
+    CHECK(pLim == 500000u && rLim == 20u);
+    link.PixelLimitKhz = 0u; link.RateLimit = 0u;
+
+#if !defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_NOT_SUPPORTED);
+    CHECK(ConnectorLinkUpdateHdrMeta(&device, 7u, TRUE, &meta) == STATUS_NOT_SUPPORTED);
+    CHECK(dp_info_writes == 0u && dp_info_stops == 0u && hdmi_hdr_updates == 0u);
+#else
+    /* DP 10-bit HDR10 commit -> verifies DpInfoUpdateLocked sets io.Stall & io.BudgetUs >= 1000 and holds DpAudio.Lock. */
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_SUCCESS);
+    balanced();
+    CHECK(device.CommittedWireBpc == 10 && device.CommittedHdr10 == 1);
+    CHECK(link.UsedHdr10 && link.UsedDpHdrPackets && dp_info_writes == 2u && dp_info_stops == 0u);
+    /* Live metadata update (HDR10 data, then revert to NONE) on active DP HDR10 link. */
+    CHECK(ConnectorLinkUpdateHdrMeta(&device, 7u, TRUE, &meta) == STATUS_SUCCESS);
+    CHECK(link.HdrMetaValid && link.HdrMeta.MaxMasteringLuminance == 1000u && dp_info_writes == 4u);
+    CHECK(ConnectorLinkUpdateHdrMeta(&device, 7u, FALSE, NULL) == STATUS_SUCCESS);
+    CHECK(!link.HdrMetaValid && dp_info_writes == 6u);
+    /* Handoff from active HDR10 must downgrade to 8-bit SDR for BasicDisplay.sys (M5). */
+    {
+        BC250_LINK_HANDOFF handoff;
+        CHECK(ConnectorLinkHandoff(&device, &handoff) == STATUS_SUCCESS);
+        balanced();
+        CHECK(handoff.Action == BC250_LINK_HANDOFF_ACTIVE);
+    }
+    CHECK(device.CommittedWireBpc == 8 && device.CommittedHdr10 == 0 && !link.UsedDpHdrPackets);
+    CHECK(dp_info_stops >= 2u);
+
+    /* HDMI 10-bit HDR10 commit -> never touches DP GSP packets (S2), holds DpAudio.Lock on live DRM update,
+     * and rolls back with active 10-bit symbol clock (185625 kHz) on post-TX_ENABLE failure (M3). */
+    reset(BC250_SINK_HDMI);
+    snapshot.Sink.MaxPixelClockKhz = 300000ul;
+    snapshot.Sink.Info.Hdmi = 1; snapshot.Sink.Info.HdmiDc30bit = 1;
+    snapshot.Sink.Info.HasColorimetry = 1; snapshot.Sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB;
+    snapshot.Sink.Info.HasHdrStatic = 1; snapshot.Sink.Info.HdrEotf = BC250_EDID_HDR_EOTF_PQ;
+    snapshot.Sink.Info.HdrStaticDescriptors = BC250_EDID_HDR_SM_TYPE1;
+    snapshot.Sink.Targets[0].Flags = 0x1Eu;
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+        D3DKMDT_VPPS_IDENTITY, 0u, &r) == STATUS_SUCCESS);
+    balanced();
+    CHECK(last_tx_on_khz == 148500u && device.CommittedWireBpc == 8 && device.CommittedHdr10 == 0);
+    /* Sweep failure steps during 8-bit -> 10-bit HDMI transition: whenever TX_ENABLE fired at 185625 kHz
+     * and a later step failed, rollback TX_OFF must use 185625 kHz (the active 10-bit TX clock, M3). */
+    {
+        unsigned stepIdx, sawRollback10 = 0u;
+        for (stepIdx = 1u; stepIdx <= 35u; ++stepIdx) {
+            reset(BC250_SINK_HDMI);
+            snapshot.Sink.MaxPixelClockKhz = 300000ul;
+            snapshot.Sink.Info.Hdmi = 1; snapshot.Sink.Info.HdmiDc30bit = 1;
+            snapshot.Sink.Info.HasColorimetry = 1; snapshot.Sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB;
+            snapshot.Sink.Info.HasHdrStatic = 1; snapshot.Sink.Info.HdrEotf = BC250_EDID_HDR_EOTF_PQ;
+            snapshot.Sink.Info.HdrStaticDescriptors = BC250_EDID_HDR_SM_TYPE1;
+            snapshot.Sink.Targets[0].Flags = 0x1Eu;
+            CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+                D3DKMDT_VPPS_IDENTITY, 0u, &r) == STATUS_SUCCESS);
+            boundary_steps = 0u; event_count = 0u; tx_off_khz = 0u; last_tx_on_khz = 0u;
+            fail_step = stepIdx; fault_triggered = 0;
+            if (!NT_SUCCESS(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+                D3DKMDT_VPPS_IDENTITY, BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r))) {
+                balanced();
+                if (tx_off_khz == 185625u) sawRollback10 = 1u;
+                CHECK(dp_info_writes == 0u && dp_info_stops == 0u);
+            }
+            fail_step = 0u;
+        }
+        CHECK(sawRollback10 == 1u);
+    }
+    /* Succeeding HDMI 10-bit HDR10 commit + live HDMI DRM metadata update + disable. */
+    reset(BC250_SINK_HDMI);
+    snapshot.Sink.MaxPixelClockKhz = 300000ul;
+    snapshot.Sink.Info.Hdmi = 1; snapshot.Sink.Info.HdmiDc30bit = 1;
+    snapshot.Sink.Info.HasColorimetry = 1; snapshot.Sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB;
+    snapshot.Sink.Info.HasHdrStatic = 1; snapshot.Sink.Info.HdrEotf = BC250_EDID_HDR_EOTF_PQ;
+    snapshot.Sink.Info.HdrStaticDescriptors = BC250_EDID_HDR_SM_TYPE1;
+    snapshot.Sink.Targets[0].Flags = 0x1Eu;
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_SUCCESS);
+    balanced();
+    CHECK(last_tx_on_khz == 185625u && device.CommittedWireBpc == 10 && device.CommittedHdr10 == 1);
+    CHECK(ConnectorLinkUpdateHdrMeta(&device, 7u, TRUE, &meta) == STATUS_SUCCESS);
+    CHECK(hdmi_hdr_updates == 1u && dp_info_writes == 0u && dp_info_stops == 0u);
+    CHECK(ConnectorLinkDisable(&device, 7u) == STATUS_SUCCESS);
+    balanced();
+    CHECK(tx_off_khz == 185625u && dp_info_stops == 0u && device.CommittedWireBpc == 8 && device.CommittedHdr10 == 0);
+#endif
+}
+
 int main(void)
 {
     end_failure_propagation();
@@ -2320,6 +2483,7 @@ int main(void)
     preserve_inherited_compare();
     blank_until_plane();
     s4_inactive_dp_stream_blank();
+    hdr10_lifecycle();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }

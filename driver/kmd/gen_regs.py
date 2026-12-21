@@ -539,10 +539,22 @@ for _name in DISPLAY_OPTC_REGS:
             DISPLAY_PIPE_READS.remove(_name)
         DISPLAY_PIPE_WRITES.append(_name)
 DISPLAY_DP_STREAM = json.loads((ROOT / 'driver/shim/dp_stream_registers.json').read_text())
-DISPLAY_DP_STREAM_NEW = [n for n in DISPLAY_DP_STREAM if n not in
+# DP secondary data packet (GSP0 VSC SDP / GSP3 HDR10 DRM SDP) registers written by
+# Bc250DpInfoPacketWrite / Bc250DpInfoPacketsStop (mirrors AMD enc1_update_generic_info_packet
+# and enc1_stream_encoder_update_dp_info_packets, with audio-safe RMW on DP0_DP_SEC_CNTL).
+DISPLAY_DP_INFO_WRITES = [
+    "mmDIO_MEM_PWR_CTRL",
+    "mmDIG0_AFMT_CNTL",
+    "mmDIG0_AFMT_VBI_PACKET_CONTROL",
+    "mmDIG0_AFMT_VBI_PACKET_CONTROL1",
+    "mmDIG0_AFMT_GENERIC_HDR",
+    *[f"mmDIG0_AFMT_GENERIC_{n}" for n in range(8)],
+    "mmDP0_DP_SEC_CNTL",
+]
+DISPLAY_DP_STREAM_NEW = [n for n in DISPLAY_DP_STREAM + DISPLAY_DP_INFO_WRITES if n not in
                         DISPLAY_AUX_WRITES + DISPLAY_AUX_READS + DISPLAY_PIPE_WRITES + DISPLAY_PIPE_READS +
                         DISPLAY_DDC_WRITES + DISPLAY_DDC_READS]
-for _name in DISPLAY_DP_STREAM:
+for _name in DISPLAY_DP_STREAM + DISPLAY_DP_INFO_WRITES:
     if _name not in DISPLAY_PIPE_WRITES + DISPLAY_AUX_WRITES + DISPLAY_DDC_WRITES:
         if _name in DISPLAY_PIPE_READS:
             DISPLAY_PIPE_READS.remove(_name)
@@ -556,7 +568,20 @@ assert all(ip == 'DMU' or set(names) <= set(_pipe_ro.get(ip, [])) for ip, names 
 DISPLAY_DCN201_PIPE_NEW = [n for n in DISPLAY_DCN201_PIPE + DISPLAY_DCN201_PIPE_RO if n not in
                          DISPLAY_AUX_WRITES + DISPLAY_AUX_READS + DISPLAY_PIPE_WRITES + DISPLAY_PIPE_READS +
                          DISPLAY_DDC_WRITES + DISPLAY_DDC_READS]
-for _name in DISPLAY_DCN201_PIPE:
+# HDR10 / 10-bit pipe bypass (CM0/CM1, MPCC_OGAM0/1) and HDMI deep-color clock resync
+# (PHYPLLA_PIXCLK_RESYNC_CNTL): display owner only, excluded from diagnostic escape reads.
+DISPLAY_HDR_PIPE_WRITES = [
+    "mmPHYPLLA_PIXCLK_RESYNC_CNTL",
+    *[f"mmCM{p}_{r}" for p in (0, 1) for r in (
+        "CM_CONTROL", "CM_ICSC_CONTROL", "CM_DGAM_CONTROL", "CM_GAMUT_REMAP_CONTROL",
+        "CM_SHAPER_CONTROL", "CM_3DLUT_MODE", "CM_BLNDGAM_CONTROL")],
+    "mmMPCC_OGAM0_MPCC_OGAM_MODE",
+    "mmMPCC_OGAM1_MPCC_OGAM_MODE",
+]
+DISPLAY_HDR_PIPE_NEW = [n for n in DISPLAY_HDR_PIPE_WRITES if n not in
+                        DISPLAY_AUX_WRITES + DISPLAY_AUX_READS + DISPLAY_PIPE_WRITES + DISPLAY_PIPE_READS +
+                        DISPLAY_DDC_WRITES + DISPLAY_DDC_READS]
+for _name in DISPLAY_DCN201_PIPE + DISPLAY_HDR_PIPE_WRITES:
     if _name not in DISPLAY_PIPE_WRITES + DISPLAY_AUX_WRITES + DISPLAY_DDC_WRITES:
         if _name in DISPLAY_PIPE_READS:
             DISPLAY_PIPE_READS.remove(_name)
@@ -567,7 +592,7 @@ for _name in DISPLAY_DCN201_PIPE_RO:
 DISPLAY_NAMED = (DISPLAY_AUX_WRITES + DISPLAY_AUX_READS + DISPLAY_PIPE_WRITES + DISPLAY_PIPE_READS +
                  DISPLAY_DDC_WRITES + DISPLAY_DDC_READS)
 EXTRA_READS += [("DMU", n) for n in DISPLAY_NAMED
-                if n not in DISPLAY_DATA_PORTS + DISPLAY_OPTC_NEW + DISPLAY_DP_STREAM_NEW + DISPLAY_DCN201_PIPE_NEW + DISPLAY_LATCH_PRIVATE_READS and ("DMU", n) not in EXTRA_READS and
+                if n not in DISPLAY_DATA_PORTS + DISPLAY_OPTC_NEW + DISPLAY_DP_STREAM_NEW + DISPLAY_DCN201_PIPE_NEW + DISPLAY_HDR_PIPE_NEW + DISPLAY_LATCH_PRIVATE_READS and ("DMU", n) not in EXTRA_READS and
                 n not in ("mmOTG0_OTG_MASTER_UPDATE_LOCK", "mmOTG0_OTG_TRIGA_MANUAL_TRIG")]
 
 LINE = re.compile(r"^([A-Z0-9]+)\.(\S+) (0x[0-9a-f]+)$")

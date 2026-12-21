@@ -87,6 +87,11 @@ static enum BC250_DP_TRAIN_STATUS train(MOCK *m,uint8_t caps[16],uint32_t pixel,
     BC250_DP_TRAIN_IO io={m,Current,Read,Write,Enable,Pattern,Drive,Disable,Now,Delay};
     return Bc250DpTrain(&io,caps,pixel,r);
 }
+static enum BC250_DP_TRAIN_STATUS trainBpc(MOCK *m,uint8_t caps[16],uint32_t pixel,unsigned bpc,BC250_DP_TRAIN_RESULT *r)
+{
+    BC250_DP_TRAIN_IO io={m,Current,Read,Write,Enable,Pattern,Drive,Disable,Now,Delay};
+    return Bc250DpTrainBpc(&io,caps,pixel,bpc,r);
+}
 int main(void)
 {
     MOCK m;uint8_t caps[16];BC250_DP_TRAIN_RESULT r;unsigned i,ops;
@@ -228,6 +233,50 @@ int main(void)
         CHECK(ec.PconStatusRead && !ec.PconLinkFrl && ec.PconTrainedFrlGbps==0u && ec.PconTxLinkActive && !ec.PconFrlReady);
         Bc250DpDecodeExtCaps(NULL,NULL,0,0,0,0,0,0,0,0,NULL,0,0,0,0,&ec);
         CHECK(!ec.ExtCapsRead && !ec.PconMaxFrlGbps);
+    }
+    // Wave D1a: exact RGB 10-bit DP bandwidth, converter 4/5 TMDS scaling, and 10-bit training rate selection.
+    {
+        uint8_t c[16]={0}, port[16]={0};
+        unsigned type=0; uint32_t conv=0;
+        c[0]=0x14;c[1]=0x06;c[2]=0x84; // RBR x4
+        CHECK(Bc250DpMaxPixelClockBpc(c,8u)==216000u && Bc250DpMaxPixelClockBpc(c,10u)==172800u);
+        CHECK(Bc250DpMaxPixelClockBpc(c,12u)==0u && Bc250DpFirstRateBpc(c,148500u,12u)==0u);
+        c[1]=0x0a; // HBR x4
+        CHECK(Bc250DpMaxPixelClockBpc(c,10u)==288000u && Bc250DpFirstRateBpc(c,241500u,10u)==10u);
+        CHECK(Bc250DpFirstRateBpc(c,288001u,10u)==0u);
+        c[1]=0x14;c[2]=0xc4; // HBR2 x4: 576 MHz at 10bpc (4K60 CVT-RB 533.25 fits, CTA 594 does not)
+        CHECK(Bc250DpMaxPixelClockBpc(c,10u)==576000u);
+        CHECK(Bc250DpFirstRateBpc(c,533250u,10u)==20u && Bc250DpFirstRateBpc(c,594000u,10u)==0u);
+        c[1]=0x1e;c[3]=0x80; // HBR3 x4: 864 MHz at 10bpc (CTA 594 fits at HBR3)
+        CHECK(Bc250DpMaxPixelClockBpc(c,10u)==864000u && Bc250DpFirstRateBpc(c,594000u,10u)==30u);
+        // Active HDMI converter with DPCD 0x082[1:0] >= 1 (10+ bpc): 300 MHz TMDS -> 240 MHz at 10 bpc.
+        c[5]=0x15;port[0]=3u;port[1]=120u;port[2]=1u; // 300 MHz HDMI, 10 bpc
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,port,8u,&type,&conv)==300000u && conv==300000u);
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,port,10u,&type,&conv)==240000u && conv==240000u && type==BC250_DP_DOWNSTREAM_HDMI);
+        // Invalid bpc zeroes *converter instead of leaving stale 8 bpc clock.
+        conv=999999u;
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,port,12u,&type,&conv)==0u && conv==0u);
+        // 8-bpc-only HDMI bridge (port[2]==0), missing detailed caps, NULL port, DVI, VGA, OTHER all refused at 10 bpc.
+        port[2]=0u;conv=999999u;
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,port,10u,&type,&conv)==0u && conv==0u && type==BC250_DP_DOWNSTREAM_HDMI);
+        port[2]=1u;c[5]=0x05;conv=999999u; // detailed caps absent
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,port,10u,&type,&conv)==0u && conv==0u && type==BC250_DP_DOWNSTREAM_HDMI);
+        c[5]=0x15;conv=999999u;
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,NULL,10u,&type,&conv)==0u && conv==0u && type==BC250_DP_DOWNSTREAM_DVI);
+        port[0]=2u;port[1]=120u;port[2]=1u;conv=999999u; // DVI
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,port,10u,&type,&conv)==0u && conv==0u && type==BC250_DP_DOWNSTREAM_DVI);
+        port[0]=1u;port[1]=30u;conv=999999u; // 240 MHz VGA
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,port,10u,&type,&conv)==0u && conv==0u && type==BC250_DP_DOWNSTREAM_VGA);
+        port[0]=4u;port[1]=120u;port[2]=1u;conv=999999u; // OTHER
+        CHECK(Bc250DpSinkMaxPixelClockBpc(c,port,10u,&type,&conv)==0u && conv==0u && type==BC250_DP_DOWNSTREAM_OTHER);
+        // Training at 10 bpc selects HBR3 for 594 MHz (whereas 8 bpc uses HBR2) and rejects unsupported bpc/clocks.
+        init(&m,caps);caps[0]=0x14;caps[1]=0x1e;caps[2]=0xc4;caps[3]=0x80;
+        CHECK(trainBpc(&m,caps,594000u,8u,&r)==BC250_DP_TRAIN_OK && r.Rate==20u);
+        init(&m,caps);caps[0]=0x14;caps[1]=0x1e;caps[2]=0xc4;caps[3]=0x80;
+        CHECK(trainBpc(&m,caps,594000u,10u,&r)==BC250_DP_TRAIN_OK && r.Rate==30u && r.EqPattern==4u);
+        init(&m,caps);caps[0]=0x14;caps[1]=0x1e;caps[2]=0xc4;caps[3]=0x80;
+        CHECK(trainBpc(&m,caps,864001u,10u,&r)==BC250_DP_TRAIN_UNSUPPORTED && !m.calls);
+        CHECK(trainBpc(&m,caps,148500u,12u,&r)==BC250_DP_TRAIN_ARGUMENT && !m.calls);
     }
     printf("DP training: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }
