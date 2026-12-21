@@ -113,8 +113,9 @@ HRESULT check_ranges(const Backing* heap, uint64_t tiles_in_regions, UINT range_
 template <class Call> HRESULT map_on_queue(EngineQueue* q, Call call) noexcept {
     DeviceContext* c = q->context;
     AcquireSRWLockExclusive(&q->submit_lock);
+    const uint64_t signalled = q->state.fetch_or(1) >> 1;
     call(q->queue);
-    const HRESULT hr = submit_locked(q, 0, nullptr);
+    const HRESULT hr = complete_submit_locked(q, signalled);
     ReleaseSRWLockExclusive(&q->submit_lock);
     if (FAILED(hr)) {
         c->report(hr);

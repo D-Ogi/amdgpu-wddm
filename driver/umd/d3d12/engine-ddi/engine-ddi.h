@@ -79,6 +79,26 @@ inline native12::ModernCoreEntries modern_core_entries() noexcept {
 
 inline constexpr uint32_t kBoundaryRevision = 5;
 
+// Minimum BC250_VKD3D_ENGINE_FUNCS::Size required for an engine ABI 1.x version.
+inline size_t min_engine_funcs_size(uint32_t abi_version) noexcept {
+    if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u)) return sizeof(BC250_VKD3D_ENGINE_FUNCS);
+    if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 15u)) return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
+    if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 14u)) return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14;
+    return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
+}
+
+// Validates major version, minimum minor, structure size, and mandatory ABI 1.16 timeline hooks (fail closed).
+inline bool engine_funcs_abi_valid(const BC250_VKD3D_ENGINE_FUNCS* funcs, uint32_t min_abi) noexcept {
+    if (!funcs) return false;
+    if ((funcs->AbiVersion >> 16) != BC250_VKD3D_ENGINE_ABI_MAJOR) return false;
+    if (funcs->AbiVersion < min_abi) return false;
+    if (funcs->Size < min_engine_funcs_size(funcs->AbiVersion)) return false;
+    if (funcs->AbiVersion >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u) &&
+        (!funcs->GetQueueSubmissionTimeline || !funcs->QueryQueueSubmissionState))
+        return false;
+    return true;
+}
+
 // ---- Memory policy -----------------------------------------------------------------------------------------
 // RuntimeBacked is the only mode of the native driver. The memory of every heap, and of every committed
 // resource, comes from ShellHooks::allocate_memory: a runtime allocation (pfnAllocateCb_0022) that hosted RADV
@@ -492,6 +512,15 @@ using AllocateHistoryMemoryHook = HRESULT (APIENTRY*)(void* shell_ctx, uint64_t 
 using FreeHistoryMemoryHook = void (APIENTRY*)(void* shell_ctx, VkDeviceMemory memory);
 HRESULT set_history_buffer_hooks(DeviceContext* context, AllocateHistoryMemoryHook alloc_hook,
                                  FreeHistoryMemoryHook free_hook, void* shell_ctx) noexcept;
+
+// Engine ABI 1.16: shell-supplied Vulkan timeline semaphore read/wait entry points for the engine's VkDevice,
+// allowing each inline EngineQueue to retire directly against the engine's submission timeline semaphore without
+// allocating a private ID3D12Fence or issuing a trailing queue->Signal() on every submission. All three Vulkan
+// handles/pointers must be non-null together (or all three cleared together to disable). Call after
+// create_device_context, before any queue is created.
+HRESULT set_submission_timeline_hooks(DeviceContext* context, VkDevice vk_device,
+                                      PFN_vkGetSemaphoreCounterValue get_counter_value,
+                                      PFN_vkWaitSemaphores wait_semaphores) noexcept;
 
 // Deferred command-list replay. Off (enabled 0, the default) every recording slot calls the engine list on the
 // calling thread, as before this policy existed: no ring, no thread. On, a recording slot still validates,

@@ -84,6 +84,13 @@ void ReleaseQueue::add(PendingRelease* node) noexcept {
     ++count_;
 }
 
+void ReleaseQueue::resolve_unsettled(uint32_t slot, uint64_t mark) noexcept {
+    const uint64_t bit = uint64_t{1} << slot;
+    for (PendingRelease* n = head_; n; n = n->next) {
+        if ((n->mask & bit) && n->marks[slot] == kMarkUnsettled) n->marks[slot] = mark;
+    }
+}
+
 void ReleaseQueue::queue_destroyed(uint32_t slot, uint64_t final_completed) noexcept {
     const uint64_t bit = uint64_t{1} << slot;
     for (PendingRelease* n = head_; n; n = n->next) {
@@ -104,14 +111,22 @@ uint64_t completed_value(EngineQueue* q) noexcept {
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
     if (const uint64_t forced = q->harness_completed.load()) return forced;
 #endif
-    return q->fence->GetCompletedValue();
+    if (q->vk_timeline != VK_NULL_HANDLE) {
+        DeviceContext* c = q->context;
+        if (!c || !c->timeline_vk_device || !c->timeline_get_value) return kFenceRemoved;
+        uint64_t value = 0;
+        const VkResult vr = c->timeline_get_value(c->timeline_vk_device, q->vk_timeline, &value);
+        return vr == VK_SUCCESS ? value : kFenceRemoved;
+    }
+    return q->fence ? q->fence->GetCompletedValue() : kFenceRemoved;
 }
 
 // completed_value() with the two invariants every release decision rests on checked on the way (fence-lifetime
 // review): a retirement fence never goes back, and it never passes what its queue signalled. submit_locked sets bit 0
 // of state before the Signal of value v+1 is issued, so a state word read after the fence covers any value the fence
-// can hold: (state >> 1) + (state & 1). A violation is logged (and reaches the debugger in trace mode 2), never acted
-// on: the release logic stays as it is, so the check changes no decision and no timing apart from its loads.
+// can hold: (state >> 1) + (state & 1). On ABI 1.16 fused submission timelines, a multi-chunk inline submit while bit 0
+// is set or a teardown waiter flush during q->queue->Release() (!q->queue) can legitimately advance the timeline beyond
+// (state >> 1) + 1. A violation is logged (and reaches the debugger in trace mode 2), never acted on.
 uint64_t observed_value(EngineQueue* q) noexcept {
     const uint64_t done = completed_value(q);
     if (done == kFenceRemoved) return done;
@@ -124,7 +139,9 @@ uint64_t observed_value(EngineQueue* q) noexcept {
                  static_cast<unsigned long long>(done));
     while (done > seen && !q->last_done.compare_exchange_weak(seen, done, std::memory_order_relaxed)) {
     }
-    if (done > signalled)
+    const bool allow_timeline_ahead =
+        q->vk_timeline != VK_NULL_HANDLE && ((state & 1) || q->closing.load(std::memory_order_acquire));
+    if (done > signalled && !allow_timeline_ahead)
         log_line("invariant: retirement fence of queue %llu reads %llu beyond its last signal %llu (state %llx)",
                  static_cast<unsigned long long>(q->id), static_cast<unsigned long long>(done),
                  static_cast<unsigned long long>(signalled), static_cast<unsigned long long>(state));
@@ -169,14 +186,15 @@ uint32_t DeviceContext::snapshot_marks(PendingRelease* node) noexcept {
         if (!((queue_mask >> s) & 1)) continue;
         EngineQueue* q = queues[s];
         const uint64_t state = q->state.load();
-        const uint64_t mark = (state >> 1) + (state & 1);   // unsignalled work: the next signal must retire it
+        const bool unsettled_timeline = q->vk_timeline != VK_NULL_HANDLE && (state & 1u) != 0;
+        const uint64_t mark = unsettled_timeline ? kMarkUnsettled : ((state >> 1) + (state & 1));
         if (!mark) continue;                                // nothing was ever submitted
         const uint64_t done = observed_value(q);
         if (done == kFenceRemoved) {
             node->stuck = true;                             // a removed device proves nothing
             continue;
         }
-        if (done >= mark) continue;
+        if (!unsettled_timeline && done >= mark) continue;
         node->marks[s] = mark;
         node->mask |= uint64_t{1} << s;
         ++marked;
@@ -279,10 +297,11 @@ void DeviceContext::release(PendingRelease* node) noexcept {
     // of a linear primary keeps its single bounded phase inside this DDI.
     const bool two_phase =
         release_two_phase && (node->payload.has_memory || node->payload.two_phase_retire) && !node->payload.in_ddi;
-    // Pin the fences while the context lock is released. Queue destruction or slot reuse must not
-    // turn an observation of a new queue into proof that the original work retired.
+    // Pin the fences (or device-lifetime ABI 1.16 timeline semaphores) while the context lock is released.
+    // Queue destruction or slot reuse must not turn an observation of a new queue into proof that the original work retired.
     struct WaitFences {
         ID3D12Fence* fences[kMaxEngineQueues]{};
+        VkSemaphore timelines[kMaxEngineQueues]{};
         uint64_t ids[kMaxEngineQueues]{}, states[kMaxEngineQueues]{}, done[kMaxEngineQueues]{};
         ~WaitFences() { for (auto* fence : fences) if (fence) fence->Release(); }
     } wait;
@@ -294,15 +313,20 @@ void DeviceContext::release(PendingRelease* node) noexcept {
         for (uint32_t s = 0; s < kMaxEngineQueues; ++s) {
             if (!(node->mask & (uint64_t{1} << s))) continue;
             auto* q = queues[s];
-            wait.fences[s] = q->fence;
-            wait.fences[s]->AddRef();
+            if (q->vk_timeline != VK_NULL_HANDLE) {
+                wait.timelines[s] = q->vk_timeline;
+            } else {
+                wait.fences[s] = q->fence;
+                if (wait.fences[s]) wait.fences[s]->AddRef();
+            }
             wait.ids[s] = q->id;
             wait.states[s] = q->state.load();
             wait.done[s] = observed_value(q);
-            // Every successful submit already signals our private fence. An uncovered mark means
-            // an in-flight or failed engine Signal, not a future application Signal. Do not spend
+            // Every successful submit already signals our private fence (or fused submission timeline). An uncovered mark
+            // means an in-flight or failed engine Signal/submit, not a future application Signal. Do not spend
             // the whole DDI bound waiting for a signal that may never be issued successfully.
-            unsignalled |= (wait.states[s] & 1) && (wait.states[s] >> 1) < node->marks[s];
+            unsignalled |= (wait.states[s] & 1) &&
+                           (node->marks[s] == kMarkUnsettled || (wait.states[s] >> 1) < node->marks[s]);
         }
         // Freeze the destroy's targets. Resnapshotting here chases unrelated new submissions and
         // can exhaust the bound even though all work preceding this destroy has finished.
@@ -320,19 +344,31 @@ void DeviceContext::release(PendingRelease* node) noexcept {
             for (uint32_t s = 0; s < kMaxEngineQueues; ++s) {
                 const uint64_t bit = uint64_t{1} << s;
                 if (!(node->mask & bit)) continue;
-                const uint64_t done = wait.fences[s]->GetCompletedValue();
+                if ((queue_mask & bit) && queues[s]->id == wait.ids[s]) {
+                    wait.states[s] = queues[s]->state.load();
+                    if (node->marks[s] == kMarkUnsettled && !(wait.states[s] & 1u))
+                        node->marks[s] = wait.states[s] >> 1;
+                }
+                uint64_t done = kFenceRemoved;
+                if (wait.timelines[s] != VK_NULL_HANDLE) {
+                    if (timeline_vk_device && timeline_get_value) {
+                        uint64_t val = 0;
+                        if (timeline_get_value(timeline_vk_device, wait.timelines[s], &val) == VK_SUCCESS) done = val;
+                    }
+                } else if (wait.fences[s]) {
+                    done = wait.fences[s]->GetCompletedValue();
+                }
                 wait.done[s] = done;
                 if (done == kFenceRemoved) {
                     node->stuck = true;
                     continue;
                 }
-                if (done >= node->marks[s]) {
+                if (node->marks[s] != kMarkUnsettled && done >= node->marks[s]) {
                     node->mask &= ~bit;
                     continue;
                 }
-                if ((queue_mask & bit) && queues[s]->id == wait.ids[s])
-                    wait.states[s] = queues[s]->state.load();
-                unsignalled |= (wait.states[s] & 1) && (wait.states[s] >> 1) < node->marks[s];
+                unsignalled |= (wait.states[s] & 1) &&
+                               (node->marks[s] == kMarkUnsettled || (wait.states[s] >> 1) < node->marks[s]);
             }
         }
         late = node->mask != 0;
@@ -406,6 +442,11 @@ void DeviceContext::release(PendingRelease* node) noexcept {
 void DeviceContext::process_retired() noexcept {
     if (!pending.load()) return;
     AcquireSRWLockExclusive(&lock);
+    for (uint32_t s = 0; s < kMaxEngineQueues; ++s) {
+        if (!((queue_mask >> s) & 1)) continue;
+        const uint64_t state = queues[s]->state.load();
+        if (!(state & 1u)) releases.resolve_unsettled(s, state >> 1);
+    }
     PendingRelease* ready = releases.take_retired([this](uint32_t slot) {
         return ((queue_mask >> slot) & 1) ? observed_value(queues[slot]) : kFenceRemoved;
     });
@@ -619,6 +660,37 @@ HRESULT set_allocation_tag_hooks(DeviceContext* context, AllocationTagSetHook se
     return S_OK;
 }
 
+HRESULT set_submission_timeline_hooks(DeviceContext* context, VkDevice vk_device,
+                                      PFN_vkGetSemaphoreCounterValue get_counter_value,
+                                      PFN_vkWaitSemaphores wait_semaphores) noexcept {
+    if (!context) {
+        log_refusal("set_submission_timeline_hooks: refused (no context)");
+        return E_INVALIDARG;
+    }
+    const bool any = (vk_device != VK_NULL_HANDLE) || (get_counter_value != nullptr) || (wait_semaphores != nullptr);
+    const bool all = (vk_device != VK_NULL_HANDLE) && (get_counter_value != nullptr) && (wait_semaphores != nullptr);
+    if (any && !all) {
+        log_refusal("set_submission_timeline_hooks: refused (incomplete hook set)");
+        return E_INVALIDARG;
+    }
+    AcquireSRWLockExclusive(&context->lock);
+    bool has_queues = context->queue_mask != 0;
+    for (uint32_t s = 0; !has_queues && s < kMaxEngineQueues; ++s)
+        if (context->queues[s] != nullptr) has_queues = true;
+    if (!has_queues) {
+        context->timeline_vk_device = vk_device;
+        context->timeline_get_value = get_counter_value;
+        context->timeline_wait = wait_semaphores;
+    }
+    ReleaseSRWLockExclusive(&context->lock);
+    if (has_queues) {
+        log_refusal("set_submission_timeline_hooks: refused (queues already exist)");
+        return E_INVALIDARG;
+    }
+    log_line("submission timeline hooks %s", all ? "set" : "cleared");
+    return S_OK;
+}
+
 HRESULT set_surface_layouts(DeviceContext* context, const AdapterCaps* caps) noexcept {
     const SurfaceLayoutTable* table = adapter_surface_layouts(caps);
     if (!context || !table) {
@@ -670,15 +742,10 @@ bool hooks_valid(const ShellHooks& h, MemoryMode mode) noexcept {
 HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out) noexcept {
     if (!out) return E_INVALIDARG;
     *out = nullptr;
-    const size_t min_funcs_size =
-        (info && info->engine_funcs && info->engine_funcs->AbiVersion >= BC250_VKD3D_ENGINE_ABI_VERSION)
-            ? sizeof(BC250_VKD3D_ENGINE_FUNCS)
-            : (info && info->engine_funcs && info->engine_funcs->AbiVersion >= ((1u << 16) | 14u))
-                  ? BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14
-                  : BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
+    constexpr uint32_t kAbiMin = (1u << 16) | 12u;
     if (!info || info->size != sizeof(ContextCreateInfo) || info->boundary_revision != kBoundaryRevision ||
-        !info->engine_device || !info->engine_funcs || info->engine_funcs->Size < min_funcs_size ||
-        info->engine_funcs->AbiVersion < 0x00010001u || !info->engine_funcs->CreateCommandQueue)
+        !info->engine_device || !engine_funcs_abi_valid(info->engine_funcs, kAbiMin) ||
+        !info->engine_funcs->CreateCommandQueue)
         return E_INVALIDARG;
     if (info->memory_mode != MemoryMode::RuntimeBacked && info->memory_mode != MemoryMode::EnginePrivateTest)
         return E_INVALIDARG;
@@ -691,9 +758,8 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
     // 1.13 V17 adds optional QueryAdapterCaps VRS provenance only (unchanged function table), so 1.12 stays valid.
     // 1.14 V16 planar adds optional QueryImagePlanes; when absent (ABI 1.12/1.13), resources.cpp falls back to
     // QueryImageSurface.
-    constexpr uint32_t kAbiMin = (1u << 16) | 12u;
     const BC250_VKD3D_ENGINE_FUNCS& f = *info->engine_funcs;
-    if (f.AbiVersion < kAbiMin || !f.MapHeap || !f.UnmapHeap ||
+    if (!f.MapHeap || !f.UnmapHeap ||
         (info->memory_mode == MemoryMode::RuntimeBacked &&
          (!f.CreateHeapFromMemory || !f.QueryLinearImage || !f.CreateLinearPlacedResource ||
           !f.QueryImageSurface)))
@@ -729,6 +795,10 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
         c->funcs.WriteTimestamp = nullptr;
         c->funcs.ExecuteBundleWithTimestamps = nullptr;
         c->funcs.ExecuteCommandListsWithMarkers = nullptr;
+    }
+    if (c->funcs.AbiVersion < ((1u << 16) | 16u)) {
+        c->funcs.GetQueueSubmissionTimeline = nullptr;
+        c->funcs.QueryQueueSubmissionState = nullptr;
     }
     c->ddi_interface = info->ddi_interface;
     c->ddi_version = info->ddi_version;

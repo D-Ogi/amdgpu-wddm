@@ -163,11 +163,16 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         return contract_hr;
     }
     BC250_VKD3D_ENGINE_FUNCS funcs{};funcs.Size=sizeof(funcs);
-    // Prefer ABI 1.15 (BD-506 batched markers & history buffers); fall back to 1.14 (planar QueryImagePlanes)
-    // and then 1.12 when an older engine DLL is paired.
+    // Prefer ABI 1.16 (inline submission timeline retirement fusion); fall back to 1.15 (batched markers),
+    // 1.14 (planar QueryImagePlanes), and 1.12 when an older engine DLL is paired.
+    constexpr UINT32 abi_1_15=(1u<<16)|15u;
     constexpr UINT32 abi_1_14=(1u<<16)|14u;
     constexpr UINT32 abi_min=(1u<<16)|12u;
     HRESULT hr=getter(BC250_VKD3D_ENGINE_ABI_VERSION,&funcs);
+    if(hr==E_NOINTERFACE){
+        funcs={};funcs.Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
+        hr=getter(abi_1_15,&funcs);
+    }
     if(hr==E_NOINTERFACE){
         funcs={};funcs.Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14;
         hr=getter(abi_1_14,&funcs);
@@ -177,10 +182,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         hr=getter(abi_min,&funcs);
     }
     if(FAILED(hr))return hr;
-    const size_t min_funcs_size=
-        (funcs.AbiVersion>=BC250_VKD3D_ENGINE_ABI_VERSION)?sizeof(funcs):
-        (funcs.AbiVersion>=abi_1_14)?BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14:BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
-    if(funcs.Size<min_funcs_size || (funcs.AbiVersion>>16)!=1 || funcs.AbiVersion<abi_min || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
+    if(!engine_ddi::engine_funcs_abi_valid(&funcs,abi_min) || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
     hr=resolve_instance_policy(adapter,owner);if(FAILED(hr))return hr;
     AdapterQueryScope scope(get,adapter.contract.luid,adapter.instance_policy,true);if(!scope.entered())return E_UNEXPECTED;
     // These are admission-only placeholders. QueryAdapterCaps cannot call them;
@@ -196,7 +198,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
     // BD-506: GetCaps 1071 (SUPPORT_BATCHED_MARKERS) requires engine ABI 1.15 and calibrated history-buffer
     // support reported by hosted RADV for this adapter's IP.
     if(SUCCEEDED(hr)){
-        const bool abi115_ok=funcs.AbiVersion>=((1u<<16)|15u) && funcs.Size>=sizeof(BC250_VKD3D_ENGINE_FUNCS) &&
+        const bool abi115_ok=funcs.AbiVersion>=abi_1_15 && funcs.Size>=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15 &&
             funcs.WriteTimestamp && funcs.ExecuteBundleWithTimestamps && funcs.ExecuteCommandListsWithMarkers;
         hr=engine_ddi::set_batched_markers_supported(owner.caps,abi115_ok && scope.history_buffer_supported());
     }

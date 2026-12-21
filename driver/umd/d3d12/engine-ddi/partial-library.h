@@ -19,7 +19,7 @@ public:
         // Check Size before reading any appended entry. A reused owner must not
         // replace a library which another imported collection still references.
         if (handle_) return E_UNEXPECTED;
-        if (!funcs || funcs->Size < sizeof(*funcs) ||
+        if (!funcs || funcs->Size < BC250_VKD3D_ENGINE_FUNCS_SIZE_1_10 ||
             (funcs->AbiVersion >> 16) != BC250_VKD3D_ENGINE_ABI_MAJOR ||
             (funcs->AbiVersion & 0xffffu) < 4 ||
             !funcs->CreatePartialGraphicsLibrary || !funcs->ReleasePartialGraphicsLibrary)

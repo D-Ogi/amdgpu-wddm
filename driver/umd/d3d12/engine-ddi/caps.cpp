@@ -689,11 +689,7 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
                            AdapterCaps** out) noexcept {
     if (!out) return E_INVALIDARG;
     *out = nullptr;
-    const size_t min_funcs_size =
-        (funcs && funcs->AbiVersion >= BC250_VKD3D_ENGINE_ABI_VERSION) ? sizeof(BC250_VKD3D_ENGINE_FUNCS)
-                                                                       : BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
-    if (!funcs || !info || funcs->Size < min_funcs_size || funcs->AbiVersion < kAbi12 ||
-        !funcs->QueryAdapterCaps)
+    if (!engine_funcs_abi_valid(funcs, kAbi12) || !info || !funcs->QueryAdapterCaps)
         return E_INVALIDARG;
     auto* c = make_new<AdapterCaps>();
     if (!c) return E_OUTOFMEMORY;

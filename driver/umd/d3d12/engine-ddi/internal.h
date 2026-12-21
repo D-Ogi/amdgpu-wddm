@@ -107,6 +107,12 @@ public:
 inline constexpr uint32_t kMaxEngineQueues = 64;
 // GetCompletedValue of a fence whose device is removed. It never proves that work has retired.
 inline constexpr uint64_t kFenceRemoved = UINT64_MAX;
+// Sentinel mark for an ABI 1.16 fused submission timeline whose submit has bit 0 set (in-flight multi-chunk
+// submit or failed query): the final timeline value is unknown until bit 0 clears, so no partial chunk completion
+// may retire the release prematurely.
+inline constexpr uint64_t kMarkUnsettled = UINT64_MAX - 1;
+// Maximum timeline counter value representable in EngineQueue::state bits 63..1 without losing bit 63.
+inline constexpr uint64_t kMaxTimelineValue = (uint64_t{1} << 63) - 1;
 
 // What one heap's final release hands back: engine objects in release order (step 2), then the shell's memory
 // (step 3). id is diagnostic.
@@ -164,7 +170,7 @@ public:
                 if (value == kFenceRemoved) {
                     n->stuck = true;
                     done = false;
-                } else if (value < n->marks[s]) {
+                } else if (n->marks[s] == kMarkUnsettled || value < n->marks[s]) {
                     done = false;
                 }
             }
@@ -179,6 +185,8 @@ public:
         }
         return ready;
     }
+    // Replaces kMarkUnsettled marks on slot once the queue's state bit 0 has cleared and its settled mark is known.
+    void resolve_unsettled(uint32_t slot, uint64_t mark) noexcept;
     // A queue is gone after its final Release. Marks on its slot are satisfied if final_completed reaches them;
     // otherwise, or if final_completed is kFenceRemoved, their entries are stuck for good. The slot is then free.
     void queue_destroyed(uint32_t slot, uint64_t final_completed) noexcept;
@@ -212,7 +220,8 @@ struct MarkerChunkPool;                         // markers.cpp: device-wide pool
 struct EngineQueue {
     DeviceContext* context;
     ID3D12CommandQueue* queue;
-    ID3D12Fence* fence;                         // retirement fence, internal memory
+    ID3D12Fence* fence;                         // legacy retirement fence (null when vk_timeline is active)
+    VkSemaphore vk_timeline = VK_NULL_HANDLE;   // ABI 1.16 borrowed engine submission timeline semaphore
     uint64_t id;
     uint32_t slot;                              // index in DeviceContext::queues
     D3D12_COMMAND_LIST_TYPE type;
@@ -222,7 +231,7 @@ struct EngineQueue {
     std::atomic<uint64_t> last_done;            // the largest retirement fence value read so far (observed_value)
     SRWLOCK submit_lock;                        // keeps ExecuteCommandLists and its Signal together
     uint64_t init_waited;                       // the init_fence value this queue last waited for; submit_lock
-    bool closing;                               // destroy has begun: never borrowed again; DeviceContext::lock
+    std::atomic<bool> closing{false};           // destroy has begun: never borrowed again; release/acquire
     QueueHistoryRing* history = nullptr;        // BD-506: lazily created on first marked submission; submit_lock
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
     std::atomic<uint64_t> harness_completed;    // nonzero: returned instead of the fence value
@@ -233,8 +242,13 @@ struct EngineQueue {
 uint64_t completed_value(EngineQueue* queue) noexcept;
 // completed_value() plus a logged check that the value neither goes back nor passes the queue's last signal.
 uint64_t observed_value(EngineQueue* queue) noexcept;
-// Submits lists on the queue followed by the signal of its retirement fence (queue.cpp). With no list it signals
-// the fence after whatever the queue did last, such as a tile mapping (tiles.cpp). The caller holds submit_lock.
+// Completes retirement tracking after an engine queue submission (ExecuteCommandLists,
+// ExecuteCommandListsWithMarkers, UpdateTileMappings, or CopyTileMappings). On ABI 1.16 queues
+// (q->vk_timeline != VK_NULL_HANDLE), queries the fused submission timeline state without issuing
+// a second Vulkan submit; on legacy queues, signals q->fence with signalled + 1.
+// The caller holds submit_lock and has already set state bit 0 before invoking the engine submission.
+HRESULT complete_submit_locked(EngineQueue* queue, uint64_t signalled, uint64_t* out_value = nullptr) noexcept;
+// Submits lists on the queue followed by retirement tracking (queue.cpp). The caller holds submit_lock.
 HRESULT submit_locked(EngineQueue* queue, UINT count, ID3D12CommandList* const* lists) noexcept;
 
 struct ResourceRecord;
@@ -399,6 +413,10 @@ public:
     FreeHistoryMemoryHook history_free = nullptr;
     void* history_ctx = nullptr;
     MarkerChunkPool* marker_pool = nullptr;
+    // Engine ABI 1.16: Vulkan timeline semaphore read/wait entry points for fused queue submission retirement.
+    VkDevice timeline_vk_device = VK_NULL_HANDLE;
+    PFN_vkGetSemaphoreCounterValue timeline_get_value = nullptr;
+    PFN_vkWaitSemaphores timeline_wait = nullptr;
     std::atomic<uint32_t> next_pool_tag{1};
     uint32_t next_alloc_tag() noexcept {
         for (;;) {
