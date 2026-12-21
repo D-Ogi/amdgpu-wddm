@@ -33,6 +33,12 @@ These rules keep that from happening again.
 ## Architecture and multi-GPU scope
 
 Build clean, modular layers with clear ownership.
+Start from the concrete problem.
+Prefer the simplest design that solves it clearly and that another engineer can read quickly.
+Before coding a non-trivial change, compare at least two designs, include a simpler alternative, and record the trade-offs and constraints.
+Add an abstraction or pattern only when real code pays for it.
+
+Use plain language and simple diagrams instead of formal notation or architecture jargon.
 Do not bolt workarounds onto shared paths.
 When a change does not fit the design cleanly, stop and propose the refactor first.
 
@@ -47,7 +53,7 @@ When a change does not fit the design cleanly, stop and propose the refactor fir
 - **Compiler baseline:** compile user-mode C and C++ code with `clang-cl` targeting `x86-64-v3`, with no silent MSVC fallback. Check KMD builds with `driver/kmd/build.ps1` (`stackbudget`, `flavour_gate`, `kmd_pe`).
 - **Incremental release sets:** follow [docs/build-playbook.md](docs/build-playbook.md). Run `-Plan` first and keep the same output directory on retries. Reuse unchanged artifacts with `-KeepFrom`, and reserve `-Rebuild` for clean comparisons.
 - **Verification gates:** run host unit tests, quality gates, and `doclint.py` before hardware tests. Driver changes must pass the relevant Windows 11 25H2 HLK suites (Secure Boot on, Custom Kernel Signers) with zero dumps and zero TDRs. Release candidates must also pass game benchmarks (including Quake II RTX and Rise of the Tomb Raider).
-- **Independent review:** review non-trivial code, build, and doc changes independently against contracts and edge cases before pushing to `main`.
+- **Independent review:** review non-trivial code, build, and doc changes independently against contracts and edge cases before pushing to `main`. Play devil's advocate: challenge unnecessary complexity and ask whether a simpler alternative works.
 
 ## Long-term direction
 

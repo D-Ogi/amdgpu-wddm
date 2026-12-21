@@ -4,6 +4,8 @@ Read and follow [CLAUDE.md](CLAUDE.md) before working in this repository. It is 
 engineering rules, hardware constraints, evidence requirements and project direction for every agent,
 whatever its name. Read [docs/01-evidence-rules.md](docs/01-evidence-rules.md) before the first change.
 
+Follow the simple-design and devil's advocate review principles in [CLAUDE.md](CLAUDE.md).
+
 Also follow [CONTRIBUTING.md](CONTRIBUTING.md) for pull request standards, license terms, and required
 `NOTICE` attribution on derivative work, and [docs/adding-a-gpu.md](docs/adding-a-gpu.md) for new
 AMD GPUs, APUs, handhelds, or boards.
