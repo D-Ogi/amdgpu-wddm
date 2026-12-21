@@ -3383,6 +3383,13 @@ static void DpmPrintPowerCap(const BC250_ESCAPE_DPM_V4 *v)
            v->PowerCapMHz, v->PowerSteps, v->PowerReleases);
 }
 
+static const char *DpmModeName(unsigned long mode)
+{
+    if (mode == 1) return "dpm";
+    if (mode == 2) return "passive";
+    return "fixed";
+}
+
 // One sample line without its end; DpmPrintPower ends it.
 static void DpmPrint(const BC250_ESCAPE_DPM *d)
 {
@@ -3391,7 +3398,7 @@ static void DpmPrint(const BC250_ESCAPE_DPM *d)
     printf("%02u:%02u:%02u.%03u %s%s %4lu MHz %4lu mV (SMU %4lu MHz VID %3lu%s) %5.1f C%s busy %5.1f%% avg %5.1f%% "
            "want %4lu cap %4lu max %4lu throttle %s%s%s%s%s  up %lu down %lu thermal %lu err %lu  src %s submit %5.1f%% sdma %5.1f%%",
            now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
-           d->Mode == 1 ? "dpm" : (d->Mode == 2 ? "passive" : "fixed"), (d->Flags & BC250_DPM_FLAG_RUNNING) ? "" : "(stopped)",
+           DpmModeName(d->Mode), (d->Flags & BC250_DPM_FLAG_RUNNING) ? "" : "(stopped)",
            d->CurrentMHz, d->CurrentMv, d->ObservedMHz, d->ObservedVid,
            (d->Flags & BC250_DPM_FLAG_CLOCK) ? "" : " old",
            d->TemperatureMc / 1000.0, (d->Flags & BC250_DPM_FLAG_TEMPERATURE) ? "" : "?",
@@ -3733,7 +3740,7 @@ static int DpmTune(int argc, WCHAR **argv)
     memset(&t, 0, sizeof(t));
     if (argc == 3) {
         if (TuneRead(&t, 0)) return 1;
-        printf("driver 0x%08lX, mode %s, ceiling %lu MHz, generation %llu: ", t.Version, t.Mode == 1 ? "dpm" : "fixed",
+        printf("driver 0x%08lX, mode %s, ceiling %lu MHz, generation %llu: ", t.Version, DpmModeName(t.Mode),
                t.MaxMHz, t.Generation);
         TunePrintState(&t);
         printf("; defaults up %lu target %lu down %lu hold %lu ms; serial %lu, governor at %lu%s, floor ticks %llu\n",
@@ -3859,7 +3866,7 @@ static void CurvePrint(const BC250_ESCAPE_DPM_CURVE *c)
 {
     unsigned long i;
     printf("dpm curve: driver 0x%08lX, mode %s, ceiling %lu MHz, serial %lu applied %lu%s%s%s%s%s\n", c->Version,
-           c->Mode == 1 ? "dpm" : "fixed", c->CeilingMHz, c->Serial, c->Applied,
+           DpmModeName(c->Mode), c->CeilingMHz, c->Serial, c->Applied,
            (c->Flags & BC250_DPM_CURVE_FLAG_GOVERNING) ? ", governing" : ", not governing",
            (c->Flags & BC250_DPM_CURVE_FLAG_STORED) ? ", a curve is stored" : "",
            (c->Flags & BC250_DPM_CURVE_FLAG_PENDING) ? ", PENDING (unconfirmed start)" : "",
@@ -4303,7 +4310,7 @@ static int DpmTrace(int argc, WCHAR **argv)
         }
         if (failed) { printf("# t=%llu ms read back after %lu failed rows\n", elapsedMs, failed); failed = 0; }
         printf("%llu,%llu,%llu,%s,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%s,%lu,%lu,%ld,%d,%s,%d,%d,%d,%d,%lu,%lu,%lu,%lu,",
-               elapsedMs, d->Ticks, d->UptimeMs, d->Mode == 1 ? "dpm" : "fixed", d->CurrentMHz, d->TargetMHz, d->WantMHz,
+               elapsedMs, d->Ticks, d->UptimeMs, DpmModeName(d->Mode), d->CurrentMHz, d->TargetMHz, d->WantMHz,
                d->CapMHz, d->MaxMHz, d->ObservedMHz, d->ObservedVid, d->BusyPermille, d->BusyAvgPermille,
                (d->Flags & BC250_DPM_FLAG_HW_BUSY) ? "grbm" : "submit", d->SubmitBusyPermille, d->SdmaBusyPermille,
                d->TemperatureMc, (d->Flags & BC250_DPM_FLAG_TEMPERATURE) ? 1 : 0,

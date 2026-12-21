@@ -803,6 +803,7 @@ static void test_apply_oberon_36_to_40_and_restore(void)
 			CHECK(hw.consistent); CHECK(!hw.wrote); CHECK_EQ(m.banked_writes, 0);
 			bc250_cu_info_from_wgps(hw.active_wgps, hw.se_count, hw.sh_per_se, hw.max_cu_per_sh, &info);
 			CHECK_EQ(info.active, bios_cases[ci][2]);
+			CHECK_EQ(info.bitmap[0][0], ci == 0u ? 0xFFu : 0x3FFu);
 			CHECK_EQ(info.bitmap[1][1], bios_cases[ci][3]);
 			check_broadcast_left();
 

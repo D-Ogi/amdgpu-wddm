@@ -36,7 +36,7 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
     NTSTATUS (*Suspend)(struct _BC250_DEVICE* Device, void* Context);
     NTSTATUS (*Resume)(struct _BC250_DEVICE* Device, void* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
-typedef struct _BC250_DEVICE {int Started,FullWddm;const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;void* DisplayBridgeContext;volatile LONG RetainedPowerPhase,RuntimeDisplayChanged;struct {int Enabled;volatile LONG Pending;} Connector;DEVICE_POWER_STATE RetainedDownState;POWER_ACTION RetainedDownAction;ULONG RetainedDownFailed,PowerWitness;BOOLEAN PowerWitnessArmed;int Smu;void*Mmio;int GfxTlbBootstrap,ModeActive,SourceVisible;DXGK_DISPLAY_INFORMATION Post;unsigned long DisplayStart;volatile LONG FirmwarePipesHeld;struct {void*DeviceHandle;NTSTATUS(*DxgkCbAcquirePostDisplayOwnership)(void*,DXGK_DISPLAY_INFORMATION*);}Dxgk;} BC250_DEVICE;
+typedef struct _BC250_DEVICE {int Started,FullWddm;const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;void* DisplayBridgeContext;volatile LONG RetainedPowerPhase,RuntimeDisplayChanged;struct {int Enabled;volatile LONG Pending;} Connector;DEVICE_POWER_STATE RetainedDownState;POWER_ACTION RetainedDownAction;ULONG RetainedDownFailed,PowerWitness;BOOLEAN PowerWitnessArmed;int Smu;int PassiveClock;void*Mmio;int GfxTlbBootstrap,ModeActive,SourceVisible;DXGK_DISPLAY_INFORMATION Post;unsigned long DisplayStart;volatile LONG FirmwarePipesHeld;struct {void*DeviceHandle;NTSTATUS(*DxgkCbAcquirePostDisplayOwnership)(void*,DXGK_DISPLAY_INFORMATION*);}Dxgk;} BC250_DEVICE;
 static unsigned checks,failures;static char trace[128];static unsigned pos;static char failAt;static int postMismatch,allocFail;static int d0PostSet;static DXGK_DISPLAY_INFORMATION d0Post;
 #define CHECK(x) do{checks++;if(!(x)){failures++;printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static NTSTATUS note(char c){trace[pos++]=c;trace[pos]=0;return c==failAt?-9:0;}
@@ -66,8 +66,7 @@ static NTSTATUS IhSetPowerRetained(BC250_DEVICE*d,int resume){(void)d;return not
 static NTSTATUS GfxSetPowerRetained(BC250_DEVICE*d,int resume){if(resume)d->GfxTlbBootstrap=0;return note(resume?'g':'G');}
 static NTSTATUS PspSetPowerRetained(BC250_DEVICE*d,int resume,BC250_ESCAPE_PSP*r){(void)d;CHECK(r!=NULL);return note(resume?'p':'P');}
 static NTSTATUS GartSetPowerRetained(BC250_DEVICE*d,int resume){if(resume)d->GfxTlbBootstrap=1;return note(resume?'t':'T');}
-static int passiveClock;
-static BOOLEAN DpmIsPassiveRequested(void){return passiveClock?TRUE:FALSE;}
+static BOOLEAN DpmIsPassive(const BC250_DEVICE* d){return d && d->PassiveClock?TRUE:FALSE;}
 static NTSTATUS SmuOwnerStart(int*s,void*m){(void)s;(void)m;return note('s');}
 static NTSTATUS SmuPrepareClock(int*s,struct bc250_clock_report*r){(void)s;r->ready=1;return note('c');}
 static NTSTATUS SmuObserveClock(int*s,struct bc250_clock_report*r){(void)s;r->ready=1;return note('o');}
@@ -258,11 +257,16 @@ int main(void){BC250_DEVICE d;
  // D1 without a sleep action: today's rule, FAILED at the first failed step, no later step, no forced pause.
  setup(&d);d.PowerWitness=BC250_POWER_WITNESS_GC_SCRATCH_REG1;failAt='W';
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD1,0)==-9&&d.RetainedPowerPhase==4&&!strcmp(trace,"HSWHS"));
- // Passive telemetry-only mode (DpmMode=2): D3->D0 resume observes SMU clock ('o') and never calls SmuPrepareClock ('c').
- setup(&d);passiveClock=1;
+ // Passive telemetry-only mode (DpmMode=2, start-latched on Device): D3->D0 resume observes SMU clock ('o')
+ // and never calls SmuPrepareClock ('c').
+ setup(&d);d.PassiveClock=1;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,3)==0&&d.RetainedPowerPhase==2);resetTrace();
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
  CHECK(!strcmp(trace,"sodvbtpigwh")&&strchr(trace,'c')==NULL);
- passiveClock=0;
+ // Non-passive start (PassiveClock=0): D3->D0 resume uses SmuPrepareClock ('c') and never SmuObserveClock ('o').
+ setup(&d);d.PassiveClock=0;
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,3)==0&&d.RetainedPowerPhase==2);resetTrace();
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
+ CHECK(!strcmp(trace,"scdvbtpigwh")&&strchr(trace,'o')==NULL);
  printf("Power coordinator: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

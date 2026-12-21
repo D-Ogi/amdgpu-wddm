@@ -20,7 +20,8 @@
 //   this file                   the thread, the busy sampling, the registry around the guard, telemetry
 //
 // Settings, all REG_DWORD under Services\bc250kmd\Parameters:
-//   DpmMode         0 fixed-lab (today's 1000/820, set once at start), 1 DPM. Absent = BC250_DPM_DEFAULT_MODE.
+//   DpmMode         0 fixed-lab (today's 1000/820, set once at start), 1 DPM, 2 passive (telemetry-only, firmware
+//                   owns the clock). Absent = BC250_DPM_DEFAULT_MODE.
 //   DpmMaxMHz       optional ceiling with DPM, 1000..2300, rounded down to the 50 MHz grid. Absent =
 //                   BC250_DPM_DEFAULT_MAX_MHZ (2000). The overclock tier of this start (oc_tier.c) sets the hard
 //                   ceiling: 2000 with no tier, 2200 for air cooling, 2300 for liquid cooling. A value above the
@@ -488,6 +489,11 @@ BOOLEAN DpmIsPassiveRequested(void)
     unsigned mode = 0;
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) return FALSE;
     return QueryPresent(DPM_SETTING_MODE, &mode) && mode == BC250_DPM_MODE_PASSIVE;
+}
+
+BOOLEAN DpmIsPassive(const BC250_DEVICE* Device)
+{
+    return Device != NULL && InterlockedCompareExchange((volatile LONG*)&Device->Smu.PassiveClock, 0, 0) != 0;
 }
 
 // Total GFX busy time up to Now, in KeQueryInterruptTime units. The submit path's two hooks can race a
@@ -1930,6 +1936,16 @@ void DpmStart(BC250_DEVICE* Device)
     r.session_present = QueryPresent(DPM_SETTING_SESSION, &r.session);
     r.closed_present = QueryPresent(DPM_SETTING_CLOSED, &r.closed);
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) goto StateRefused;
+    // Honor the passive mode latched by startup.c (SmuObserveClock vs SmuPrepareClock) so mid-start registry edits
+    // cannot split clock preparation from governor policy ("apply": "next-start").
+    if (r.smu_online) {
+        if (DpmIsPassive(Device)) {
+            r.mode_present = 1;
+            r.mode = BC250_DPM_MODE_PASSIVE;
+        } else if (r.mode_present && r.mode == BC250_DPM_MODE_PASSIVE) {
+            r.mode = BC250_DPM_MODE_FIXED;
+        }
+    }
     bc250_dpm_decide(&r, d);
 
     if (d->force_fixed) {
@@ -1945,7 +1961,7 @@ void DpmStart(BC250_DEVICE* Device)
         if (d->clear_closed) {
             // DpmMode is not 0 any more: the tester or a repair wrote over the fallback, so its record goes.
             (void)DeleteLogged(DPM_SETTING_CLOSED);
-            GuardLog("dpm: DpmClosedReason %lu deleted: DpmMode %lu asks for the clock again", r.closed, r.mode);
+            GuardLog("dpm: DpmClosedReason %lu deleted: DpmMode %lu replaces the fallback", r.closed, r.mode);
         }
     }
     if (d->mark_pending) {
@@ -2023,7 +2039,8 @@ void DpmStart(BC250_DEVICE* Device)
         InterlockedExchange(&Device->Smu.WideUv, 0);
         InterlockedExchange(&s->PowerCapActiveW, 0);
         InterlockedExchange(&Device->Smu.GovernorActive, 0);
-        GuardLog("dpm: governor thread NOT started 0x%08X, the clock stays at the floor", status);
+        GuardLog("dpm: governor thread NOT started 0x%08X, %s", status,
+                 d->mode == BC250_DPM_MODE_PASSIVE ? "firmware keeps the clock" : "the clock stays at the floor");
     } else {
         s->Created = TRUE;
         // Without the sampler every tick falls back to the submit accounting; the governor still runs.

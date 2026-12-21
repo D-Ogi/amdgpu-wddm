@@ -242,7 +242,7 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
     }
     status=SmuOwnerStart(&Device->Smu,Device->Mmio);
     if (!NT_SUCCESS(status)) goto Failed;
-    status=DpmIsPassiveRequested()?SmuObserveClock(&Device->Smu,&clock):SmuPrepareClock(&Device->Smu,&clock);
+    status=DpmIsPassive(Device)?SmuObserveClock(&Device->Smu,&clock):SmuPrepareClock(&Device->Smu,&clock);
     if (!NT_SUCCESS(status)) goto Failed;
     if (!clock.ready) {status=STATUS_DEVICE_NOT_READY;goto Failed;}
     status=PowerRestoreDisplay(Device);

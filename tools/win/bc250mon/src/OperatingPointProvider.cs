@@ -412,10 +412,18 @@ namespace Bc250Mon
             DpmSnapshot s = v.Snapshot;
             double age = (nowUtc - v.Utc).TotalSeconds;
             var state = new List<string>();
-            state.Add(s.Mode == DpmView.ModeDpm ? "dpm" : (s.Mode == DpmView.ModePassive ? "passive" : "fixed-lab"));
-            if ((s.Flags & DpmView.FlagGoverning) != 0) state.Add("governing");
-            else if ((s.Flags & DpmView.FlagRunning) != 0) state.Add("NOT governing");
-            else state.Add("governor stopped");
+            if (s.Mode == DpmView.ModePassive)
+            {
+                state.Add("passive");
+                state.Add((s.Flags & DpmView.FlagRunning) != 0 ? "telemetry-only" : "telemetry stopped");
+            }
+            else
+            {
+                state.Add(s.Mode == DpmView.ModeDpm ? "dpm" : "fixed-lab");
+                if ((s.Flags & DpmView.FlagGoverning) != 0) state.Add("governing");
+                else if ((s.Flags & DpmView.FlagRunning) != 0) state.Add("NOT governing");
+                else state.Add("governor stopped");
+            }
             if ((s.Flags & DpmView.FlagPending) != 0 && (s.Flags & DpmView.FlagConfirmed) == 0)
                 state.Add("PENDING: a restart falls back to fixed-lab");
             else if ((s.Flags & DpmView.FlagConfirmed) != 0) state.Add("confirmed");
@@ -441,8 +449,11 @@ namespace Bc250Mon
             panel.Rows.Add(new Row("DPM", string.Join(", ", state.ToArray()), level));
 
             var cap = new StringBuilder();
-            cap.Append("cap ").Append(s.CapMHz.ToString(CultureInfo.InvariantCulture))
-               .Append(" of ").Append(s.MaxMHz.ToString(CultureInfo.InvariantCulture)).Append(" MHz");
+            if (s.Mode == DpmView.ModePassive && s.CapMHz == 0 && s.MaxMHz == 0)
+                cap.Append("firmware-owned");
+            else
+                cap.Append("cap ").Append(s.CapMHz.ToString(CultureInfo.InvariantCulture))
+                   .Append(" of ").Append(s.MaxMHz.ToString(CultureInfo.InvariantCulture)).Append(" MHz");
             cap.Append(", throttle ").Append(LabNames.DpmThrottleName(s.Throttle));
             // The idle state (ABI 2, KMD 0.7.207): the point in force, and "(now)" while the clock sits there, as
             // the driver's own log line reads. IdleMHz 0 is no idle state for this start, and an ABI 1 snapshot
