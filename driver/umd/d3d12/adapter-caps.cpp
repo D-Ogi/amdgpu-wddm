@@ -182,11 +182,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         hr=getter(abi_min,&funcs);
     }
     if(FAILED(hr))return hr;
-    const size_t min_funcs_size=
-        (funcs.AbiVersion>=BC250_VKD3D_ENGINE_ABI_VERSION)?sizeof(funcs):
-        (funcs.AbiVersion>=abi_1_15)?BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15:
-        (funcs.AbiVersion>=abi_1_14)?BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14:BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
-    if(funcs.Size<min_funcs_size || (funcs.AbiVersion>>16)!=1 || funcs.AbiVersion<abi_min || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
+    if(!engine_ddi::engine_funcs_abi_valid(&funcs,abi_min) || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
     hr=resolve_instance_policy(adapter,owner);if(FAILED(hr))return hr;
     AdapterQueryScope scope(get,adapter.contract.luid,adapter.instance_policy,true);if(!scope.entered())return E_UNEXPECTED;
     // These are admission-only placeholders. QueryAdapterCaps cannot call them;

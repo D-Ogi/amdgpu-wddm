@@ -33,9 +33,15 @@ HRESULT complete_submit_locked(EngineQueue* q, uint64_t signalled, uint64_t* out
 #endif
             hr = c->funcs.QueryQueueSubmissionState(q->queue, &last_submitted);
         if (SUCCEEDED(hr)) {
-            const uint64_t covered = last_submitted >= signalled ? last_submitted : signalled;
-            q->state.store(covered << 1);
-            if (out_value) *out_value = covered;
+            if (last_submitted < signalled || last_submitted > kMaxTimelineValue) {
+                // Counter regression or bit-63 overflow: fail closed and keep bit 0 set.
+                return E_UNEXPECTED;
+            }
+            q->state.store(last_submitted << 1);
+            if (out_value) *out_value = last_submitted;
+        } else if (last_submitted > signalled && last_submitted <= kMaxTimelineValue) {
+            // Partial multi-chunk failure: record the highest known submitted value while keeping bit 0 set.
+            q->state.store((last_submitted << 1) | 1u);
         }
         // On failure bit 0 stays set: releases wait for the queue's next healthy submission, never an older one.
         return hr;
@@ -267,7 +273,8 @@ HRESULT flush_initializations(DeviceContext* c, EngineQueue* q, uint64_t* value,
             AcquireSRWLockShared(&c->lock);
             for (uint32_t s = 0; s < kMaxEngineQueues && !target; ++s) {
                 EngineQueue* e = ((c->queue_mask >> s) & 1) ? c->queues[s] : nullptr;
-                if (e && e->type == D3D12_COMMAND_LIST_TYPE_DIRECT && !e->closing) target = e;
+                if (e && e->type == D3D12_COMMAND_LIST_TYPE_DIRECT && !e->closing.load(std::memory_order_acquire))
+                    target = e;
             }
             if (target && !allow_borrow_direct) {
                 ReleaseSRWLockShared(&c->lock);
@@ -386,12 +393,20 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
     auto* q = make_new<EngineQueue>();
     if (!q) return E_OUTOFMEMORY;
     // Reserve a slot first, so that a device at kMaxEngineQueues creates nothing in the engine.
+    // Snapshot the device's submission timeline hooks under c->lock in the same critical section so
+    // set_submission_timeline_hooks() (which rejects calls while any slot is reserved) cannot race.
     uint32_t slot = kMaxEngineQueues;
+    VkDevice timeline_vk_device = VK_NULL_HANDLE;
+    PFN_vkGetSemaphoreCounterValue timeline_get_value = nullptr;
+    PFN_vkWaitSemaphores timeline_wait = nullptr;
     AcquireSRWLockExclusive(&c->lock);
     for (uint32_t s = 0; s < kMaxEngineQueues; ++s) {
         if (!((c->queue_mask >> s) & 1) && !c->queues[s]) {
             slot = s;
             c->queues[s] = q;                           // reserved: not in queue_mask until the queue exists
+            timeline_vk_device = c->timeline_vk_device;
+            timeline_get_value = c->timeline_get_value;
+            timeline_wait = c->timeline_wait;
             break;
         }
     }
@@ -418,13 +433,17 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
     VkSemaphore vk_timeline = VK_NULL_HANDLE;
     UINT64 initial_value = 0;
     const bool try_timeline = c->funcs.AbiVersion >= ((1u << 16) | 16u) && c->funcs.GetQueueSubmissionTimeline &&
-                              c->funcs.QueryQueueSubmissionState && c->timeline_vk_device != VK_NULL_HANDLE &&
-                              c->timeline_get_value && c->timeline_wait;
+                              c->funcs.QueryQueueSubmissionState && timeline_vk_device != VK_NULL_HANDLE &&
+                              timeline_get_value && timeline_wait;
     if (try_timeline) {
         if (FAILED(c->funcs.GetQueueSubmissionTimeline(queue, &vk_timeline, &initial_value)) ||
             vk_timeline == VK_NULL_HANDLE) {
             vk_timeline = VK_NULL_HANDLE;
             initial_value = 0;
+        } else if (initial_value > kMaxTimelineValue) {
+            queue->Release();
+            unreserve();
+            return E_UNEXPECTED;
         }
     }
     if (vk_timeline == VK_NULL_HANDLE) {
@@ -446,7 +465,7 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
     q->last_done.store(0);
     InitializeSRWLock(&q->submit_lock);
     q->init_waited = 0;
-    q->closing = false;
+    q->closing.store(false, std::memory_order_relaxed);
     AcquireSRWLockExclusive(&c->lock);
     c->queue_mask |= uint64_t{1} << slot;
     ReleaseSRWLockExclusive(&c->lock);
@@ -460,18 +479,19 @@ QueueClose destroy_engine_queue(EngineQueue* q) noexcept {
     // No initialization batch may borrow the queue from here on, and one that has borrowed it has finished once
     // its submit_lock is free (flush_initializations).
     AcquireSRWLockExclusive(&c->lock);
-    q->closing = true;
+    q->closing.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&c->lock);
     AcquireSRWLockExclusive(&q->submit_lock);
     ReleaseSRWLockExclusive(&q->submit_lock);
     // The final Release waits for the queue's last submission, the retirement signal included (engine V7).
     q->queue->Release();
-    q->queue = nullptr;
     AcquireSRWLockExclusive(&c->lock);
+    q->queue = nullptr;
     const uint64_t state = q->state.load();
     const uint64_t done = observed_value(q);
     // Clean: the device is not removed, no submission lacks its signal, and the fence reached the last signal.
     const bool clean = done != kFenceRemoved && !(state & 1) && done >= (state >> 1);
+    if (!(state & 1u)) c->releases.resolve_unsettled(q->slot, state >> 1);
     c->releases.queue_destroyed(q->slot, done);
     if (!clean) c->retirement_lost = true;
     c->queue_mask &= ~(uint64_t{1} << q->slot);

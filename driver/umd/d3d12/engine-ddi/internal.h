@@ -107,6 +107,12 @@ public:
 inline constexpr uint32_t kMaxEngineQueues = 64;
 // GetCompletedValue of a fence whose device is removed. It never proves that work has retired.
 inline constexpr uint64_t kFenceRemoved = UINT64_MAX;
+// Sentinel mark for an ABI 1.16 fused submission timeline whose submit has bit 0 set (in-flight multi-chunk
+// submit or failed query): the final timeline value is unknown until bit 0 clears, so no partial chunk completion
+// may retire the release prematurely.
+inline constexpr uint64_t kMarkUnsettled = UINT64_MAX - 1;
+// Maximum timeline counter value representable in EngineQueue::state bits 63..1 without losing bit 63.
+inline constexpr uint64_t kMaxTimelineValue = (uint64_t{1} << 63) - 1;
 
 // What one heap's final release hands back: engine objects in release order (step 2), then the shell's memory
 // (step 3). id is diagnostic.
@@ -164,7 +170,7 @@ public:
                 if (value == kFenceRemoved) {
                     n->stuck = true;
                     done = false;
-                } else if (value < n->marks[s]) {
+                } else if (n->marks[s] == kMarkUnsettled || value < n->marks[s]) {
                     done = false;
                 }
             }
@@ -179,6 +185,8 @@ public:
         }
         return ready;
     }
+    // Replaces kMarkUnsettled marks on slot once the queue's state bit 0 has cleared and its settled mark is known.
+    void resolve_unsettled(uint32_t slot, uint64_t mark) noexcept;
     // A queue is gone after its final Release. Marks on its slot are satisfied if final_completed reaches them;
     // otherwise, or if final_completed is kFenceRemoved, their entries are stuck for good. The slot is then free.
     void queue_destroyed(uint32_t slot, uint64_t final_completed) noexcept;
@@ -223,7 +231,7 @@ struct EngineQueue {
     std::atomic<uint64_t> last_done;            // the largest retirement fence value read so far (observed_value)
     SRWLOCK submit_lock;                        // keeps ExecuteCommandLists and its Signal together
     uint64_t init_waited;                       // the init_fence value this queue last waited for; submit_lock
-    bool closing;                               // destroy has begun: never borrowed again; DeviceContext::lock
+    std::atomic<bool> closing{false};           // destroy has begun: never borrowed again; release/acquire
     QueueHistoryRing* history = nullptr;        // BD-506: lazily created on first marked submission; submit_lock
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
     std::atomic<uint64_t> harness_completed;    // nonzero: returned instead of the fence value

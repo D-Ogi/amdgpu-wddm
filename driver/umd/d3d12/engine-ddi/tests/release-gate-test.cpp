@@ -371,6 +371,12 @@ int main() {
             c.queue_mask = 1;
             check(engine_ddi::set_submission_timeline_hooks(&c, dummy_dev, fake_get_val, fake_wait_sem) == E_INVALIDARG,
                   "ABI 1.16 timeline hooks: refused once queues exist");
+            c.queue_mask = 0;
+            engine_ddi::EngineQueue reserved{};
+            c.queues[3] = &reserved;
+            check(engine_ddi::set_submission_timeline_hooks(&c, dummy_dev, fake_get_val, fake_wait_sem) == E_INVALIDARG,
+                  "ABI 1.16 timeline hooks: refused while any queue slot is reserved");
+            c.queues[3] = nullptr;
         }
 
         // Non-zero initial timeline (reused VkQueue at initial_value=40) + two-phase retirement with q->fence == nullptr.
@@ -486,6 +492,128 @@ int main() {
             ctx.process_retired();
             check(ctx.pending.load() == 1 && ctx.releases.stuck() == 1 && !shell.freed,
                   "ABI 1.16 device lost: VK_ERROR_DEVICE_LOST marks release stuck and keeps memory owned");
+        }
+
+        // Multi-chunk race (BLOCKER #1): snapshot while state bit 0 is set records kMarkUnsettled; chunk 1
+        // completing (done = 51) MUST NOT retire the release while chunk 2 (52) is still running. Once bit 0
+        // clears with final value 52, process_retired resolves kMarkUnsettled -> 52 and frees only when done >= 52.
+        {
+            TimelineStub::val = 50;
+            TimelineStub::res = VK_SUCCESS;
+            TimelineStub::reads = 0;
+            TimelineStub::q = nullptr;
+            Shell shell{};
+            engine_ddi::DeviceContext ctx;
+            ctx.hooks = {sizeof(engine_ddi::ShellHooks), &shell, device_error, list_error, device_lost,
+                         bind_table, nullptr, free_memory};
+            engine_ddi::set_submission_timeline_hooks(&ctx, dummy_dev, fake_get_val, fake_wait_sem);
+            engine_ddi::EngineQueue q{};
+            q.context = &ctx;
+            q.fence = nullptr;
+            q.vk_timeline = dummy_sem;
+            q.id = 1;
+            q.slot = 0;
+            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            q.state.store((50ull << 1) | 1u); // multi-chunk submit (51, 52) in flight
+            InitializeSRWLock(&q.submit_lock);
+            ctx.queues[0] = &q;
+            ctx.queue_mask = 1;
+
+            auto* n = new engine_ddi::PendingRelease{};
+            n->payload.has_memory = true;
+            n->payload.id = 401;
+            n->payload.memory.size = sizeof(engine_ddi::ImportedMemory);
+            ctx.release(n);
+            const bool marked_unsettled = ctx.pending.load() == 1 && n->marks[0] == engine_ddi::kMarkUnsettled;
+            // Chunk 1 finishes (51), but bit 0 is still set because chunk 2 (52) is still in flight.
+            TimelineStub::val = 51;
+            ctx.process_retired();
+            const bool held_on_chunk1 = ctx.pending.load() == 1 && !shell.freed;
+            // Multi-chunk submit completes and records final timeline value 52 (bit 0 cleared).
+            q.state.store(52ull << 1);
+            ctx.process_retired();
+            const bool resolved_still_held =
+                ctx.pending.load() == 1 && !shell.freed && n->marks[0] == 52ull;
+            // Chunk 2 finishes (52) -> now safe to free.
+            TimelineStub::val = 52;
+            ctx.process_retired();
+            check(marked_unsettled && held_on_chunk1 && resolved_still_held && !ctx.pending.load() &&
+                      shell.freed == 1 && !shell.errors,
+                  "ABI 1.16 multi-chunk race: kMarkUnsettled prevents premature retirement on chunk 1 (%u/%u/%u/%u)",
+                  unsigned(marked_unsettled), unsigned(held_on_chunk1), unsigned(resolved_still_held), shell.freed);
+        }
+
+        // in_ddi wait with kMarkUnsettled: settles when bit 0 clears to 52, does NOT retire early at chunk 1 (51).
+        {
+            struct StepHelper {
+                static uint32_t& step() {
+                    static uint32_t v = 0;
+                    return v;
+                }
+                static engine_ddi::EngineQueue*& sq() {
+                    static engine_ddi::EngineQueue* q = nullptr;
+                    return q;
+                }
+                static VkResult VKAPI_CALL get_step(VkDevice, VkSemaphore, uint64_t* out) {
+                    const uint32_t n = ++step();
+                    if (n == 2) TimelineStub::val = 51; // chunk 1 done while bit 0 still set
+                    else if (n == 3 && sq()) sq()->state.store(52ull << 1); // submit settles at 52
+                    else if (n >= 4) TimelineStub::val = 52; // chunk 2 done
+                    *out = TimelineStub::val;
+                    return VK_SUCCESS;
+                }
+            };
+            StepHelper::step() = 0;
+            StepHelper::sq() = nullptr;
+            TimelineStub::val = 50;
+            TimelineStub::res = VK_SUCCESS;
+            Shell shell{};
+            engine_ddi::DeviceContext ctx;
+            ctx.hooks = {sizeof(engine_ddi::ShellHooks), &shell, device_error, list_error, device_lost,
+                         bind_table, nullptr, free_memory};
+            ctx.in_ddi_bound_ms = 50;
+            engine_ddi::set_submission_timeline_hooks(&ctx, dummy_dev, &StepHelper::get_step, fake_wait_sem);
+            engine_ddi::EngineQueue q{};
+            q.context = &ctx;
+            q.fence = nullptr;
+            q.vk_timeline = dummy_sem;
+            q.id = 1;
+            q.slot = 0;
+            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            q.state.store((50ull << 1) | 1u);
+            InitializeSRWLock(&q.submit_lock);
+            ctx.queues[0] = &q;
+            ctx.queue_mask = 1;
+            StepHelper::sq() = &q;
+
+            auto* n = new engine_ddi::PendingRelease{};
+            n->payload.has_memory = true;
+            n->payload.in_ddi = true;
+            n->payload.id = 402;
+            n->payload.memory.size = sizeof(engine_ddi::ImportedMemory);
+            ctx.release(n);
+            StepHelper::sq() = nullptr;
+            check(StepHelper::step() >= 4 && !ctx.pending.load() && shell.freed == 1 && !shell.errors,
+                  "ABI 1.16 in_ddi kMarkUnsettled: waited past chunk 1 until settled mark 52 retired (step=%u, freed=%u)",
+                  StepHelper::step(), shell.freed);
+        }
+
+        // ReleaseQueue::resolve_unsettled + queue_destroyed: settled queue retires cleanly; unsettled stays stuck.
+        {
+            engine_ddi::ReleaseQueue rq;
+            engine_ddi::PendingRelease a{}, b{};
+            a.mask = 1;
+            a.marks[0] = engine_ddi::kMarkUnsettled;
+            rq.add(&a);
+            rq.resolve_unsettled(0, 52);
+            rq.queue_destroyed(0, 52);
+            check(!a.stuck && a.mask == 0, "ABI 1.16 queue_destroyed after resolve_unsettled(52): clean");
+
+            b.mask = 1;
+            b.marks[0] = engine_ddi::kMarkUnsettled;
+            rq.add(&b);
+            rq.queue_destroyed(0, 100); // bit 0 was still set -> resolve_unsettled not called -> must be stuck
+            check(b.stuck && b.mask == 0, "ABI 1.16 queue_destroyed while still unsettled: marked stuck");
         }
     }
 

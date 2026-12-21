@@ -487,7 +487,8 @@ HRESULT compile(GenericStateObject& object, const D3D12DDI_GENERIC_PROGRAM_DESC_
         HRESULT hr;
         if (linked) {
             const auto& funcs = object.device->funcs;
-            if (funcs.Size < sizeof(funcs) || (funcs.AbiVersion >> 16) != BC250_VKD3D_ENGINE_ABI_MAJOR ||
+            if (funcs.Size < BC250_VKD3D_ENGINE_FUNCS_SIZE_1_10 ||
+                    (funcs.AbiVersion >> 16) != BC250_VKD3D_ENGINE_ABI_MAJOR ||
                     (funcs.AbiVersion & 0xffffu) < 4 || !funcs.CreateLinkedGraphicsPipeline) return E_NOINTERFACE;
             void* libraries[4]{};
             for (size_t i = 0; i < linked->size(); ++i) {
