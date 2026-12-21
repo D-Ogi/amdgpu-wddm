@@ -778,11 +778,10 @@ static void ConnectorWorker(PDEVICE_OBJECT Object, PVOID Context)
             next->Sink.Phase = BC250_SINK_PHASE_READY;
             next->Sink.Status = STATUS_SUCCESS;
             status = STATUS_SUCCESS;
-        }
-        if (!NT_SUCCESS(status)) goto done;
-        if (Bc250DcnCapsPcon(Bc250DcnCapsForPciId(device->PciId))) {
+        } else if (NT_SUCCESS(status) && Bc250DcnCapsPcon(Bc250DcnCapsForPciId(device->PciId))) {
             (void)Bc250SinkApplyPconLimit(&next->Sink, BC250_DP_MAX_PIXEL_KHZ, 4096ul, 2160ul);
         }
+        if (!NT_SUCCESS(status)) goto done;
         WorkerKeep("prepare", generation, sense);
         status = ConnectorLinkPrepare(device, &next->Sink, generation);
         if (!NT_SUCCESS(status)) goto done;

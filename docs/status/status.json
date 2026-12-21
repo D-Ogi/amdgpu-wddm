@@ -814,7 +814,7 @@
        "since": "WDDM2_1",
        "targeted": true,
        "function": "Bc250WddmTracedUpdateMonitorLinkInfo",
-       "source": "driver/kmd/wddm.c:14660",
+       "source": "driver/kmd/wddm.c:14663",
        "done": true,
        "reason": "forwards to Bc250UpdateMonitorLinkInfo: does work",
        "applicability": {
@@ -828,7 +828,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedSetTimingsFromVidPn",
-       "source": "driver/kmd/wddm.c:14661",
+       "source": "driver/kmd/wddm.c:14664",
        "done": true,
        "reason": "forwards to Bc250SetTimingsFromVidPn: does work",
        "applicability": {
@@ -842,7 +842,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedSetTargetGamma",
-       "source": "driver/kmd/wddm.c:14664",
+       "source": "driver/kmd/wddm.c:14667",
        "done": false,
        "reason": "forwards to Bc250SetTargetGamma: only logs, counts, reads or writes zeros",
        "applicability": {
@@ -884,7 +884,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedDisplayDetectControl",
-       "source": "driver/kmd/wddm.c:14662",
+       "source": "driver/kmd/wddm.c:14665",
        "done": true,
        "reason": "forwards to Bc250DisplayDetectControl: does work",
        "applicability": {
@@ -898,7 +898,7 @@
        "since": "WDDM2_2",
        "targeted": true,
        "function": "Bc250WddmTracedQueryConnectionChange",
-       "source": "driver/kmd/wddm.c:14663",
+       "source": "driver/kmd/wddm.c:14666",
        "done": true,
        "reason": "forwards to Bc250QueryConnectionChange: does work",
        "applicability": {
@@ -926,7 +926,7 @@
        "since": "WDDM2_5",
        "targeted": true,
        "function": "Bc250WddmTracedSetTargetAdjustedColorimetry2",
-       "source": "driver/kmd/wddm.c:14665",
+       "source": "driver/kmd/wddm.c:14668",
        "done": true,
        "reason": "forwards to Bc250SetTargetAdjustedColorimetry2: does work",
        "applicability": {

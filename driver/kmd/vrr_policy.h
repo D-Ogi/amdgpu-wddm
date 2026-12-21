@@ -213,8 +213,14 @@ static __inline int Bc250VrrComputeRange(const BC250_SINK* Sink,
     minHwUhz = (num + denom - 1ULL) / denom;
 
     effMaxUhz = (uint64_t)sinkMaxHz * 1000000ULL;
-    if (Sink->Kind == BC250_SINK_HDMI && proto == BC250_VRR_PROTO_HDMI_VTEM && Sink->Info.HfVrrModeBound) {
-        // HDMI 2.1 VRRmax == 0: ceiling is the active video timing's nominal refresh (or EDID MaxVHz if lower).
+    if (Sink->Info.HfVrrModeBound &&
+        ((Sink->Kind == BC250_SINK_HDMI && proto == BC250_VRR_PROTO_HDMI_VTEM) ||
+         (Sink->Kind == BC250_SINK_DP && proto == BC250_VRR_PROTO_DP &&
+          !Sink->Info.HasFreeSync &&
+          !(Sink->Info.HasRange && Sink->Info.ContinuousFrequency && Sink->Info.RangeLimitsOnly &&
+            Sink->Info.MinVHz > 0ul && Sink->Info.MaxVHz >= Sink->Info.MinVHz + BC250_VRR_MIN_RANGE_HZ)))) {
+        // HDMI 2.1 VRRmax == 0 (native HDMI or DP->HDMI 2.1 PCON): ceiling is active timing nominal refresh
+        // (or EDID MaxVHz if lower), preserving fractional rates like 59.94/119.88 Hz without truncation.
         effMaxUhz = nomUhz;
         if (Sink->Info.HasRange && Sink->Info.MaxVHz > 0ul &&
             (uint64_t)Sink->Info.MaxVHz * 1000000ULL < effMaxUhz)

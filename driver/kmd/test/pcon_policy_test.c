@@ -210,6 +210,38 @@ int main(void)
     sink.ExtCaps.AdaptiveSyncSdp = 1u;
     sink.ExtCaps.IgnoreMsaTiming = 0u;
     CHECK(!Bc250SinkSupportsVrr(&sink, &vmin, &vmax, &proto));
+    sink.ExtCaps.IgnoreMsaTiming = 1u;
+
+    // 8. Round 1 audit regression tests:
+    // (a) Mode-bound HDMI 2.1 VRR (HfVrrModeBound=1) over PCON at fractional 59.94 Hz keeps VTotalMin == VTotalNominal.
+    {
+        BC250_VRR_RANGE vr;
+        BC250_TARGET_TIMING t5994 = makeTiming(593406ul, 3840ul, 2160ul, 560ul, 90ul); // 59.94 Hz
+        sink.Info.HfVrrMaxHz = 0ul;
+        sink.Info.HfVrrModeBound = 1;
+        sink.Info.HasRange = 0;
+        CHECK(Bc250VrrComputeRange(&sink, &t5994, BC250_VRR_OPTC2_MAX_VTOTAL, &vr));
+        CHECK(vr.VTotalMin == vr.VTotalNominal && vr.MaxRefreshUhz == vr.NominalRefreshUhz);
+        sink.Info.HfVrrModeBound = 0;
+        sink.Info.HfVrrMaxHz = 120ul;
+    }
+    // (b) 8-bit-only HDMI 2.1 sink (HdmiDc30bit == 0, HfYCbCr420Dc == 0) refuses 10-bit RGB over FRL.
+    sink.Info.HdmiDc30bit = 0;
+    sink.Info.HfYCbCr420Dc = 0u;
+    CHECK(!Bc250SinkSupports10BitEx(&sink, 1));
+    CHECK(Bc250PconEffectiveMaxPixelClockKhz(&sink, 10u, 0u, 0) == 0ul);
+    CHECK(!Bc250PconPlanMode(&sink, &t4k60, 10u, 1, 0u, 0, &plan));
+    CHECK(plan.ColorConv == BC250_PCON_COLOR_CONV_NONE); // refused plan leaves ColorConv == NONE
+    sink.Info.HdmiDc30bit = 1;
+    sink.Info.HfYCbCr420Dc = BC250_EDID_HF_DC_420_10BPC;
+
+    // (c) BT.2020-YCC-only TV (BT2020_RGB == 0) skips RGB Steps 1-2 and chooses BT2020_420 (refuses non-4:2:0 timing).
+    sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_YCC;
+    CHECK(Bc250SinkSupportsHdr10Ex(&sink, 1));
+    CHECK(!Bc250SinkSupportsHdr10Ex(&sink, 0));
+    CHECK(Bc250PconPlanMode(&sink, &t4k60, 10u, 1, 0u, 0, &plan));
+    CHECK(plan.ColorConv == BC250_PCON_COLOR_CONV_BT2020_420);
+    CHECK(!Bc250PconPlanMode(&sink, &t4k100, 10u, 1, 0u, 0, &plan)); // t4k100 is not in 4:2:0 CapMap -> refused
 
     printf("pcon_policy_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

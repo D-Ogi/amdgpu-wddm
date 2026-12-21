@@ -102,7 +102,7 @@ typedef struct CONNECTOR_LINK {
     // RateLimit (DPCD LINK_BW_SET), a disagreeing refresh measurement above the DTO reference sets PixelLimitKhz.
     // Each discovery (ConnectorLinkPrepare) starts without either.
     ULONG RateLimit, PixelLimitKhz;
-    ULONG PconFrlLimitGbps, ActivePconFrlGbps;
+    ULONG PconFrlLimitGbps, ActivePconFrlGbps, PconGeneration;
     BOOLEAN PconFrlBlocked, UsedPconFrl, UsedPconColorConv;
     BC250_DP_PCON_RESULT PconResult;
     NTSTATUS IoStatus;
@@ -993,7 +993,8 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
     if(!c) {status=OpenContext(Device,Generation,&c);if(!NT_SUCCESS(status))return status;Device->ConnectorLink=c;}
     Begin(c,Generation,FALSE);
     // BD-139: a new discovery is a new attachment; what a failed training or measurement left does not carry over.
-    c->RateLimit=0;c->PixelLimitKhz=0;c->PconFrlLimitGbps=0;c->PconFrlBlocked=FALSE;c->ActivePconFrlGbps=0;
+    c->RateLimit=0;c->PixelLimitKhz=0;c->PconFrlLimitGbps=0;c->PconFrlBlocked=FALSE;
+    c->ActivePconFrlGbps=0;c->PconGeneration=0;
     RtlZeroMemory(&c->AdoptedTiming,sizeof(c->AdoptedTiming));
     if(c->Aux.Open) {status=CloseAux(c);if(!NT_SUCCESS(status))goto done;}
     for(i=0;i<Sink->TargetCount;++i) {
@@ -1150,10 +1151,27 @@ static void PconIoInit(CONNECTOR_LINK* c,BC250_DP_PCON_IO* Io)
     Io->Context=c;Io->Current=PconCurrent;Io->Read=PconRead;Io->Write=PconWrite;
     Io->NowUs=AtomNow;Io->DelayUs=PconDelay;
 }
+static void PconLowerCeilingLocked(CONNECTOR_LINK* c,ULONG MinFrlGbps,ULONG TrainedFrlGbps)
+{
+    ULONG ceiling=(TrainedFrlGbps>0u && TrainedFrlGbps<MinFrlGbps) ?
+        TrainedFrlGbps : Bc250PconFrlLowerGbps(MinFrlGbps);
+    if(ceiling==0u) {
+        c->PconFrlBlocked=TRUE;
+        c->PconFrlLimitGbps=0u;
+    } else if(!c->PconFrlBlocked && (!c->PconFrlLimitGbps || ceiling<c->PconFrlLimitGbps)) {
+        c->PconFrlLimitGbps=ceiling;
+    }
+}
 static void ConnectorLinkDisarmPconLocked(CONNECTOR_LINK* c)
 {
     if(!c || (!c->UsedPconFrl && !c->UsedPconColorConv)) return;
-    if(PconCurrent(c)) {
+    // Guard on c->PconGeneration (the generation that armed PCON), never c->Generation (which
+    // ConnectorLinkDisable overwrites with the new generation on hotplug/unplug), and preserve
+    // c->Failure / c->Step so best-effort disarm cannot mask a real subsequent Apply failure.
+    if(c->PconGeneration!=0u && LinkOwned(c) &&
+       ConnectorGenerationCurrent(c->Device,c->PconGeneration)) {
+        BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
+        ULONG savedStep=c->Step;
         BOOLEAN openedHere=FALSE;
         NTSTATUS auxSt=STATUS_SUCCESS;
         if(!c->Aux.Open) {
@@ -1166,8 +1184,10 @@ static void ConnectorLinkDisarmPconLocked(CONNECTOR_LINK* c)
             (void)Bc250DpPconReset(&pconIo,c->UsedPconFrl?1:0,c->UsedPconColorConv?1:0);
         }
         if(openedHere) (void)CloseAux(c);
+        c->Failure=savedFailure;
+        c->Step=savedStep;
     }
-    c->UsedPconFrl=FALSE;c->UsedPconColorConv=FALSE;c->ActivePconFrlGbps=0;
+    c->UsedPconFrl=FALSE;c->UsedPconColorConv=FALSE;c->ActivePconFrlGbps=0;c->PconGeneration=0;
 }
 static int TrainEnable(void* Context,unsigned Rate,unsigned Lanes,int Enhanced)
 {
@@ -1286,6 +1306,7 @@ static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
     if(c->UsedPconFrl || c->UsedPconColorConv) {
         ConnectorLinkDisarmPconLocked(c);
     }
+    c->ActivePconFrlGbps=0;
     LINK_CALL(c,BC250_LINK_STREAM_BLANK,Bc250DpStreamBlank(&c->Io));
     if(c->Hdmi.Dirty) {
         LINK_CALL(c,BC250_LINK_HDMI_RESTORE,
@@ -1508,18 +1529,17 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
             PconIoInit(c,&pconIo);
             if(pconEn && m->PconPlan.Mode==BC250_PCON_MODE_FRL && m->PconPlan.SourceCtl) {
                 enum BC250_DP_PCON_STATUS pconSt=Bc250DpPconNegotiate(&pconIo,&m->PconPlan,&c->PconResult);
-                if(c->PconResult.TouchedConfig) c->UsedPconFrl=TRUE;
+                if(c->PconResult.TouchedConfig) { c->UsedPconFrl=TRUE; c->PconGeneration=c->Generation; }
                 if(pconSt==BC250_DP_PCON_OK) {
                     c->ActivePconFrlGbps=c->PconResult.TrainedFrlGbps;
                 } else if(pconSt==BC250_DP_PCON_TMDS_FALLBACK) {
                     c->ActivePconFrlGbps=0;
                 } else {
                     if(pconSt!=BC250_DP_PCON_CANCELLED) {
-                        ULONG lower=Bc250PconFrlLowerGbps(m->PconPlan.MinFrlGbps);
-                        if(lower>0u) c->PconFrlLimitGbps=lower;
-                        else c->PconFrlBlocked=TRUE;
+                        PconLowerCeilingLocked(c,m->PconPlan.MinFrlGbps,c->PconResult.TrainedFrlGbps);
                     }
                     c->UsedPconFrl=FALSE;c->ActivePconFrlGbps=0;
+                    if(!c->UsedPconColorConv) c->PconGeneration=0;
                     status=STATUS_IO_DEVICE_ERROR;
                     LinkStep(c,BC250_LINK_PCON,FALSE);SaveFailure(c,status);
                 }
@@ -1544,9 +1564,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
                     c->ActivePconFrlGbps=c->PconResult.TrainedFrlGbps;
                 } else {
                     if(pconSt!=BC250_DP_PCON_CANCELLED) {
-                        if(c->PconResult.TrainedFrlGbps>0u && c->PconResult.TrainedFrlGbps<m->PconPlan.MinFrlGbps)
-                            c->PconFrlLimitGbps=c->PconResult.TrainedFrlGbps;
-                        else c->PconFrlBlocked=TRUE;
+                        PconLowerCeilingLocked(c,m->PconPlan.MinFrlGbps,c->PconResult.TrainedFrlGbps);
                     }
                     c->ActivePconFrlGbps=0;
                     status=STATUS_IO_DEVICE_ERROR;
@@ -1555,9 +1573,16 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
             }
             if(NT_SUCCESS(status) && pconEn &&
                (m->PconPlan.ColorConv!=BC250_PCON_COLOR_CONV_NONE || c->UsedPconColorConv)) {
-                enum BC250_DP_PCON_STATUS ccSt=Bc250DpPconSetColorConv(&pconIo,m->PconPlan.ColorConv);
+                enum BC250_DP_PCON_STATUS ccSt;
+                if(m->PconPlan.ColorConv!=BC250_PCON_COLOR_CONV_NONE) {
+                    // Latch before writing 0x3052/0x3051 so a partial failure still disarms cleanly on rollback.
+                    c->UsedPconColorConv=TRUE;
+                    c->PconGeneration=c->Generation;
+                }
+                ccSt=Bc250DpPconSetColorConv(&pconIo,m->PconPlan.ColorConv);
                 if(ccSt==BC250_DP_PCON_OK) {
                     c->UsedPconColorConv=(m->PconPlan.ColorConv!=BC250_PCON_COLOR_CONV_NONE)?TRUE:FALSE;
+                    if(!c->UsedPconFrl && !c->UsedPconColorConv) c->PconGeneration=0;
                 } else {
                     status=STATUS_IO_DEVICE_ERROR;
                     LinkStep(c,BC250_LINK_PCON,FALSE);SaveFailure(c,status);
@@ -1789,7 +1814,20 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         const ULONG reqBpc=(PathFlags & BC250_PATH_WIRE_10BPC)?10u:8u;
         const BOOLEAN reqHdr10=(PathFlags & BC250_PATH_WIRE_HDR10)?TRUE:FALSE;
         const ULONG curBpc=c->Current.WireBpc==10u?10u:8u;
-        const BOOLEAN sameWire=(curBpc==reqBpc && c->Current.Hdr10==reqHdr10)?TRUE:FALSE;
+        BOOLEAN sameColorConv=TRUE;
+        BOOLEAN sameWire;
+        if(c->Active && c->Current.Valid && c->UsedPconColorConv) {
+            BC250_PCON_PLAN chkPlan;
+            const BC250_DCN_CAPS* dc=Bc250DcnCapsForPciId(Device->PciId);
+            if(Bc250DcnCapsPcon(dc) && Bc250PconCapable(&Snapshot->Sink) &&
+               Bc250PconPlanMode(&Snapshot->Sink,Timing,reqBpc,reqHdr10?1:0,
+                                 c->PconFrlLimitGbps,c->PconFrlBlocked?1:0,&chkPlan)) {
+                sameColorConv=(chkPlan.ColorConv==c->Current.PconPlan.ColorConv)?TRUE:FALSE;
+            } else {
+                sameColorConv=FALSE;
+            }
+        }
+        sameWire=(curBpc==reqBpc && c->Current.Hdr10==reqHdr10 && sameColorConv)?TRUE:FALSE;
         if(SourceWidth!=Timing->HActive || SourceHeight!=Timing->VActive || Scaling!=D3DKMDT_VPPS_IDENTITY ||
            (reqHdr10 && reqBpc!=10u)) {
             status=STATUS_GRAPHICS_INVALID_VIDPN;goto done;
@@ -2211,8 +2249,39 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE* Device,BC250_LINK_HANDOFF* Handoff)
     if(!c || c->Suspended) {Handoff->Action=BC250_LINK_HANDOFF_SUSPENDED;Handoff->Status=STATUS_DEVICE_NOT_READY;}
     else if(c->Active) {
         if(c->Current.Valid && (c->Current.WireBpc==10u || c->Current.Hdr10 || c->UsedPconColorConv)) {
-            timing=c->Current.Timing;
-            downgrade=TRUE;
+            const BC250_DCN_CAPS* dc=Bc250DcnCapsForPciId(Device->PciId);
+            if(Bc250DcnCapsPcon(dc) && Bc250PconCapable(&snap->Sink)) {
+                BC250_PCON_PLAN hp;
+                ULONG ti;
+                BOOLEAN foundRgb=FALSE;
+                if(Bc250PconPlanMode(&snap->Sink,&c->Current.Timing,8u,0,
+                                     c->PconFrlLimitGbps,c->PconFrlBlocked?1:0,&hp) &&
+                   hp.ColorConv==BC250_PCON_COLOR_CONV_NONE) {
+                    timing=c->Current.Timing;
+                    foundRgb=TRUE;
+                } else {
+                    for(ti=0;ti<snap->Sink.TargetCount;++ti) {
+                        const BC250_TARGET_TIMING* cand=&snap->Sink.Targets[ti];
+                        if(cand->HActive<800 || cand->VActive<600) continue;
+                        if(Bc250PconPlanMode(&snap->Sink,cand,8u,0,
+                                             c->PconFrlLimitGbps,c->PconFrlBlocked?1:0,&hp) &&
+                           hp.ColorConv==BC250_PCON_COLOR_CONV_NONE) {
+                            timing=*cand;
+                            foundRgb=TRUE;
+                            break;
+                        }
+                    }
+                }
+                if(foundRgb) {
+                    downgrade=TRUE;
+                } else {
+                    Handoff->Action=BC250_LINK_HANDOFF_NO_TARGET;
+                    Handoff->Status=STATUS_NOT_SUPPORTED;
+                }
+            } else {
+                timing=c->Current.Timing;
+                downgrade=TRUE;
+            }
         } else {
             Handoff->Action=BC250_LINK_HANDOFF_ACTIVE;Handoff->Status=STATUS_SUCCESS;
         }

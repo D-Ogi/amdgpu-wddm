@@ -21,7 +21,11 @@ static __inline int Bc250SinkSupports10BitEx(const BC250_SINK* Sink, int PconAdm
     if (!Sink) return 0;
     if (Sink->Kind == BC250_SINK_DP) {
         if (PconAdmitted && Bc250PconCapable(Sink)) {
-            return Bc250PconSupports10Bpc(Sink) && Bc250DpMaxPixelClockBpc(Sink->Dpcd, 10u) > 0u;
+            int sink10 = Sink->Info.HdmiDc30bit ||
+                ((Sink->Info.HfYCbCr420Dc & BC250_EDID_HF_DC_420_10BPC) &&
+                 Sink->ExtCaps.PconYCbCr444To420Conv);
+            return sink10 && Bc250PconSupports10Bpc(Sink) &&
+                Bc250DpMaxPixelClockBpc(Sink->Dpcd, 10u) > 0u;
         }
         return Bc250DpSinkMaxPixelClockBpc(Sink->Dpcd,
             Sink->DownstreamRead ? Sink->DownstreamPort : 0, 10u, 0, 0) > 0u;

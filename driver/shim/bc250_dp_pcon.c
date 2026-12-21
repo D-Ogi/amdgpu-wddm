@@ -13,7 +13,8 @@ static int pconReadByte(const BC250_DP_PCON_IO *io, BC250_DP_PCON_RESULT *r, uin
 {
     if (!io->Current(io->Context)) return -2;
     if (r) r->Reads++;
-    if (io->Read(io->Context, addr, val, 1u) != 0) return -1;
+    if (io->Read(io->Context, addr, val, 1u) != 0)
+        return io->Current(io->Context) ? -1 : -2;
     return 0;
 }
 
@@ -21,7 +22,8 @@ static int pconWriteByte(const BC250_DP_PCON_IO *io, BC250_DP_PCON_RESULT *r, ui
 {
     if (!io->Current(io->Context)) return -2;
     if (r) r->Writes++;
-    if (io->Write(io->Context, addr, &val, 1u) != 0) return -1;
+    if (io->Write(io->Context, addr, &val, 1u) != 0)
+        return io->Current(io->Context) ? -1 : -2;
     return 0;
 }
 
@@ -79,7 +81,7 @@ static enum BC250_DP_PCON_STATUS tryTmdsFallback(const BC250_DP_PCON_IO *io, BC2
         return BC250_DP_PCON_TMDS_FALLBACK;
     }
     (void)pconWriteByte(io, r, DP_PCON_HDMI_LINK_CONFIG_1, 0u);
-    return BC250_DP_PCON_IO_ERROR;
+    return io->Current(io->Context) ? BC250_DP_PCON_IO_ERROR : BC250_DP_PCON_CANCELLED;
 }
 
 static enum BC250_DP_PCON_STATUS negotiateSourceControlled(const BC250_DP_PCON_IO *io,
@@ -259,19 +261,24 @@ static enum BC250_DP_PCON_STATUS verifyAutonomous(const BC250_DP_PCON_IO *io,
                 ready = 0;
         }
         trained = decodeTrainedFrlGbps(post);
-        // AMD DC autonomous quirk: some autonomous PCONs report trained BW bits in 0x3036[6:1]
-        // while clearing 0x3036[0] (FRL_MODE). Accept when HDMI_TX_LINK_ACTIVE and trained >= Min.
-        if (ready && (tx & DP_PCON_HDMI_TX_LINK_ACTIVE) &&
-            ((post & DP_PCON_HDMI_LINK_MODE) == DP_PCON_HDMI_MODE_FRL || trained > 0u))
-        {
-            r->LinkMode = 1u;
-            r->TrainedFrlGbps = trained;
-            if (trained >= plan->MinFrlGbps) {
-                r->AlreadyTrained = 1u;
-                return BC250_DP_PCON_OK;
+        if (ready && (tx & DP_PCON_HDMI_TX_LINK_ACTIVE)) {
+            // AMD DC autonomous quirk: some autonomous PCONs report trained BW bits in 0x3036[6:1]
+            // while clearing 0x3036[0] (FRL_MODE). Accept when HDMI_TX_LINK_ACTIVE and trained >= Min.
+            if ((post & DP_PCON_HDMI_LINK_MODE) == DP_PCON_HDMI_MODE_FRL || trained > 0u) {
+                r->LinkMode = 1u;
+                r->TrainedFrlGbps = trained;
+                if (trained >= plan->MinFrlGbps) {
+                    r->AlreadyTrained = 1u;
+                    return BC250_DP_PCON_OK;
+                }
+                readLaneErrorsBestEffort(io, r);
+                return BC250_DP_PCON_FRL_INSUFFICIENT;
             }
-            readLaneErrorsBestEffort(io, r);
-            return BC250_DP_PCON_FRL_INSUFFICIENT;
+            // Regulated autonomous PCON finished FRL LT and fell back to TMDS (trained == 0): fail immediately.
+            if (r->RegulatedAutonomous) {
+                readLaneErrorsBestEffort(io, r);
+                return BC250_DP_PCON_FRL_INSUFFICIENT;
+            }
         }
         if (io->NowUs(io->Context) - pollStart >= BC250_PCON_AUTO_TIMEOUT_US) {
             readLaneErrorsBestEffort(io, r);
@@ -340,12 +347,23 @@ enum BC250_DP_PCON_STATUS Bc250DpPconSetColorConv(const BC250_DP_PCON_IO *io, un
         ctrl1 = (uint8_t)(ctrl1 | DP_CONVERSION_TO_YCBCR420_ENABLE);
         ctrl2 = (uint8_t)(ctrl2 | DP_CONVERSION_BT2020_RGB_YCBCR_ENABLE);
     }
-    rc = pconWriteByte(io, NULL, DP_PROTOCOL_CONVERTER_CONTROL_2, ctrl2);
-    if (rc == -2) return BC250_DP_PCON_CANCELLED;
-    if (rc < 0) return BC250_DP_PCON_IO_ERROR;
-    rc = pconWriteByte(io, NULL, DP_PROTOCOL_CONVERTER_CONTROL_1, ctrl1);
-    if (rc == -2) return BC250_DP_PCON_CANCELLED;
-    if (rc < 0) return BC250_DP_PCON_IO_ERROR;
+    if (colorConv == BC250_PCON_COLOR_CONV_NONE) {
+        // When disabling conversion, clear enable bit (0x3051[0]) before clearing matrix bits (0x3052[6:4]).
+        rc = pconWriteByte(io, NULL, DP_PROTOCOL_CONVERTER_CONTROL_1, ctrl1);
+        if (rc == -2) return BC250_DP_PCON_CANCELLED;
+        if (rc < 0) return BC250_DP_PCON_IO_ERROR;
+        rc = pconWriteByte(io, NULL, DP_PROTOCOL_CONVERTER_CONTROL_2, ctrl2);
+        if (rc == -2) return BC250_DP_PCON_CANCELLED;
+        if (rc < 0) return BC250_DP_PCON_IO_ERROR;
+    } else {
+        // When enabling conversion, program matrix bits (0x3052[6:4]) before setting enable bit (0x3051[0]).
+        rc = pconWriteByte(io, NULL, DP_PROTOCOL_CONVERTER_CONTROL_2, ctrl2);
+        if (rc == -2) return BC250_DP_PCON_CANCELLED;
+        if (rc < 0) return BC250_DP_PCON_IO_ERROR;
+        rc = pconWriteByte(io, NULL, DP_PROTOCOL_CONVERTER_CONTROL_1, ctrl1);
+        if (rc == -2) return BC250_DP_PCON_CANCELLED;
+        if (rc < 0) return BC250_DP_PCON_IO_ERROR;
+    }
     return BC250_DP_PCON_OK;
 }
 

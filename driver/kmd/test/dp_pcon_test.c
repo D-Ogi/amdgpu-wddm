@@ -14,6 +14,7 @@ typedef struct MOCK_PCON {
     int Alive;
     int FailReadAddr;
     int FailWriteAddr;
+    int CancelOnReadFail;
     unsigned ReadyAfterPolls;
     unsigned ActiveAfterPolls;
     unsigned ReadyPolls;
@@ -34,7 +35,10 @@ static int mockRead(void *ctx, uint32_t addr, uint8_t *data, uint32_t len)
 {
     MOCK_PCON *m = (MOCK_PCON*)ctx;
     uint32_t i;
-    if ((int)addr == m->FailReadAddr) return -1;
+    if ((int)addr == m->FailReadAddr) {
+        if (m->CancelOnReadFail) m->Alive = 0;
+        return -1;
+    }
     if (addr + len > sizeof(m->Dpcd)) return -1;
     if (addr == DP_PCON_HDMI_TX_LINK_STATUS && len == 1u) {
         if ((m->Dpcd[DP_PCON_HDMI_LINK_CONFIG_1] & DP_PCON_ENABLE_LINK_FRL_MODE) &&
@@ -207,10 +211,15 @@ int main(void)
     CHECK((m.Dpcd[DP_PROTOCOL_CONVERTER_CONTROL_2] & 0x0Eu) == 0x04u); // DSC bits untouched
 
     m.Dpcd[DP_PCON_HDMI_LINK_CONFIG_1] = 0xACu;
+    m.WriteLogCount = 0u;
     CHECK(Bc250DpPconReset(&io, 1, 1) == BC250_DP_PCON_OK);
     CHECK(m.Dpcd[DP_PCON_HDMI_LINK_CONFIG_1] == 0x00u);
     CHECK(m.Dpcd[DP_PROTOCOL_CONVERTER_CONTROL_1] == 0x0Au);
     CHECK(m.Dpcd[DP_PROTOCOL_CONVERTER_CONTROL_2] == 0x05u);
+    // Disabling conversion must clear 0x3051[0] BEFORE clearing matrix bits in 0x3052.
+    CHECK(m.WriteLogCount == 3u && m.WriteLogAddr[0] == DP_PROTOCOL_CONVERTER_CONTROL_1 &&
+          m.WriteLogAddr[1] == DP_PROTOCOL_CONVERTER_CONTROL_2 &&
+          m.WriteLogAddr[2] == DP_PCON_HDMI_LINK_CONFIG_1);
 
     // 10. Short-HPD active check
     initMock(&m, &io);
@@ -220,6 +229,21 @@ int main(void)
     CHECK(Bc250DpPconCheckActive(&io, 32u, &trained) == BC250_DP_PCON_FRL_INSUFFICIENT && trained == 24u);
     m.Dpcd[DP_PCON_HDMI_TX_LINK_STATUS] = 0u;
     CHECK(Bc250DpPconCheckActive(&io, 24u, &trained) == BC250_DP_PCON_ACTIVE_TIMEOUT);
+
+    // 11. Mid-transfer cancellation (Alive drops during failing read) returns CANCELLED, not IO_ERROR.
+    initMock(&m, &io);
+    plan.SourceCtl = 1u;
+    m.FailReadAddr = DP_PCON_HDMI_TX_LINK_STATUS;
+    m.CancelOnReadFail = 1;
+    CHECK(Bc250DpPconNegotiate(&io, &plan, &res) == BC250_DP_PCON_CANCELLED);
+
+    // 12. Regulated autonomous PCON finished LT in TMDS (trained == 0) returns FRL_INSUFFICIENT immediately (WaitUs == 0).
+    initMock(&m, &io);
+    plan.SourceCtl = 0u;
+    m.Dpcd[BC250_DP_PCON_REGULATED_AUTO_DPCD] = BC250_DP_PCON_REGULATED_AUTO_SUPPORTED;
+    m.Dpcd[DP_PCON_HDMI_TX_LINK_STATUS] = (uint8_t)(DP_PCON_FRL_READY | DP_PCON_HDMI_TX_LINK_ACTIVE);
+    m.Dpcd[DP_PCON_HDMI_POST_FRL_STATUS] = BC250_DP_PCON_FRL_LT_FINISHED; // mode=TMDS, trained=0
+    CHECK(Bc250DpPconNegotiate(&io, &plan, &res) == BC250_DP_PCON_FRL_INSUFFICIENT && res.WaitUs == 0ull);
 
     printf("dp_pcon_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

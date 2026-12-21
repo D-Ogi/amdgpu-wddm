@@ -155,10 +155,10 @@ static inline unsigned long Bc250PconEffectiveMaxPixelClockKhz(const BC250_SINK*
     tmdsPixelKhz = Bc250PconMaxTmdsKhz(Sink);
     if (Bpc == 10u) {
         if (!Sink->Info.HdmiDc30bit) tmdsPixelKhz = 0ul;
-        else tmdsPixelKhz = (tmdsPixelKhz * 4ul) / 5ul;
+        else tmdsPixelKhz = (unsigned long)(((uint64_t)tmdsPixelKhz * 4ull) / 5ull);
     }
     maxFrl = Bc250PconMaxFrlGbps(Sink, FrlCeilingGbps, FrlBlocked);
-    if (maxFrl > 0u) {
+    if (maxFrl > 0u && (Bpc == 8u || Sink->Info.HdmiDc30bit)) {
         uint64_t effKbps = Bc250PconFrlEffectiveKbps(maxFrl);
         uint64_t maxPix = effKbps / ((uint64_t)Bpc * 3ull);
         if (maxPix > 0xFFFFFFFFull) maxPix = 0xFFFFFFFFull;
@@ -204,23 +204,30 @@ static inline int Bc250PconPlanMode(const BC250_SINK* Sink, const BC250_TARGET_T
     Out->RequiredKbps = reqRgbKbps;
     Out->SourceCtl = Sink->ExtCaps.PconSourceCtlMode ? 1u : 0u;
 
-    // Step 1: RGB 4:4:4 fits within HDMI TMDS ceiling -> stay in TMDS, no FRL needed.
-    if (tmdsRgb <= maxTmds && (WireBpc == 8u || Sink->Info.HdmiDc30bit)) {
-        Out->Mode = BC250_PCON_MODE_TMDS;
-        Out->TmdsFallbackAllowed = 1u;
-        return 1;
-    }
+    // RGB 4:4:4 requires sink DC_30bit at 10 bpc and BT2020_RGB for HDR10.
+    // A BT2020_YCC-only or 4:2:0-only 10-bit sink must skip Steps 1-2 and try Step 3 (PCON 4:2:0).
+    {
+        const int rgbOk = (WireBpc == 8u || Sink->Info.HdmiDc30bit) &&
+            (!Hdr10 || (Sink->Info.ColorimetryFlags & BC250_EDID_COLOR_BT2020_RGB) != 0);
 
-    // Step 2: Try uncompressed RGB 4:4:4 over HDMI 2.1 FRL.
-    maxFrl = Bc250PconMaxFrlGbps(Sink, FrlCeilingGbps, FrlBlocked);
-    if (maxFrl > 0u) {
-        minFrl = Bc250PconMinFrlForKbps(reqRgbKbps);
-        if (minFrl > 0u && minFrl <= maxFrl) {
-            Out->Mode = BC250_PCON_MODE_FRL;
-            Out->MinFrlGbps = minFrl;
-            Out->MaxFrlGbps = maxFrl;
-            Out->TmdsFallbackAllowed = 0u;
+        // Step 1: RGB 4:4:4 fits within HDMI TMDS ceiling -> stay in TMDS, no FRL needed.
+        if (rgbOk && tmdsRgb <= maxTmds) {
+            Out->Mode = BC250_PCON_MODE_TMDS;
+            Out->TmdsFallbackAllowed = 1u;
             return 1;
+        }
+
+        // Step 2: Try uncompressed RGB 4:4:4 over HDMI 2.1 FRL.
+        maxFrl = Bc250PconMaxFrlGbps(Sink, FrlCeilingGbps, FrlBlocked);
+        if (rgbOk && maxFrl > 0u) {
+            minFrl = Bc250PconMinFrlForKbps(reqRgbKbps);
+            if (minFrl > 0u && minFrl <= maxFrl) {
+                Out->Mode = BC250_PCON_MODE_FRL;
+                Out->MinFrlGbps = minFrl;
+                Out->MaxFrlGbps = maxFrl;
+                Out->TmdsFallbackAllowed = 0u;
+                return 1;
+            }
         }
     }
 
@@ -244,10 +251,10 @@ static inline int Bc250PconPlanMode(const BC250_SINK* Sink, const BC250_TARGET_T
         {
             unsigned long tmds420 = (tmdsRgb + 1ul) / 2ul;
             uint64_t req420Kbps = (reqRgbKbps + 1ull) / 2ull;
-            Out->TmdsClockKhz = tmds420;
-            Out->RequiredKbps = req420Kbps;
-            Out->ColorConv = conv;
             if (tmds420 <= maxTmds) {
+                Out->TmdsClockKhz = tmds420;
+                Out->RequiredKbps = req420Kbps;
+                Out->ColorConv = conv;
                 Out->Mode = BC250_PCON_MODE_TMDS;
                 Out->TmdsFallbackAllowed = 1u;
                 return 1;
@@ -255,6 +262,9 @@ static inline int Bc250PconPlanMode(const BC250_SINK* Sink, const BC250_TARGET_T
             if (maxFrl > 0u) {
                 minFrl = Bc250PconMinFrlForKbps(req420Kbps);
                 if (minFrl > 0u && minFrl <= maxFrl) {
+                    Out->TmdsClockKhz = tmds420;
+                    Out->RequiredKbps = req420Kbps;
+                    Out->ColorConv = conv;
                     Out->Mode = BC250_PCON_MODE_FRL;
                     Out->MinFrlGbps = minFrl;
                     Out->MaxFrlGbps = maxFrl;
