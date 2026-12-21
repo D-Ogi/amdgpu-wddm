@@ -52,19 +52,19 @@ static unsigned int u32_at(const unsigned char *raw, unsigned int offset)
 
 /* The offsets one decode needs. Index: enum bc250_smu_metrics_layout. */
 struct layout {
-	unsigned int bytes, half, gfxclk, gfx_temp, voltage, power, socket, soc_temp, throttler, spare;
+	unsigned int bytes, half, c0, c0_count, gfxclk, gfx_temp, voltage, power, socket, soc_temp, throttler, spare;
 };
 
 static const struct layout layouts[BC250_SMU_METRICS_LAYOUT_COUNT] = {
 	{ 0 },
-	{ BC250_SMU_METRICS_BYTES, BC250_SMU_METRICS_HALF, BC250_SMU_METRICS_OFF_GFXCLK,
+	{ BC250_SMU_METRICS_BYTES, BC250_SMU_METRICS_HALF, BC250_SMU_METRICS_OFF_C0, 6u, BC250_SMU_METRICS_OFF_GFXCLK,
 	  BC250_SMU_METRICS_OFF_GFX_TEMP, BC250_SMU_METRICS_OFF_VOLTAGE, BC250_SMU_METRICS_OFF_POWER,
 	  BC250_SMU_METRICS_OFF_SOCKET, BC250_SMU_METRICS_OFF_SOC_TEMP, BC250_SMU_METRICS_OFF_THROTTLER,
 	  BC250_SMU_METRICS_OFF_SPARE },
-	{ BC250_SMU_METRICS_8C_BYTES, BC250_SMU_METRICS_8C_HALF, BC250_SMU_METRICS_8C_OFF_GFXCLK,
-	  BC250_SMU_METRICS_8C_OFF_GFX_TEMP, BC250_SMU_METRICS_8C_OFF_VOLTAGE, BC250_SMU_METRICS_8C_OFF_POWER,
-	  BC250_SMU_METRICS_8C_OFF_SOCKET, BC250_SMU_METRICS_8C_OFF_SOC_TEMP, BC250_SMU_METRICS_8C_OFF_THROTTLER,
-	  BC250_SMU_METRICS_8C_OFF_SPARE },
+	{ BC250_SMU_METRICS_8C_BYTES, BC250_SMU_METRICS_8C_HALF, BC250_SMU_METRICS_8C_OFF_C0, 8u,
+	  BC250_SMU_METRICS_8C_OFF_GFXCLK, BC250_SMU_METRICS_8C_OFF_GFX_TEMP, BC250_SMU_METRICS_8C_OFF_VOLTAGE,
+	  BC250_SMU_METRICS_8C_OFF_POWER, BC250_SMU_METRICS_8C_OFF_SOCKET, BC250_SMU_METRICS_8C_OFF_SOC_TEMP,
+	  BC250_SMU_METRICS_8C_OFF_THROTTLER, BC250_SMU_METRICS_8C_OFF_SPARE },
 };
 
 static const struct layout *layout_of(unsigned int layout)
@@ -156,6 +156,24 @@ enum bc250_smu_metrics_parse bc250_smu_metrics_parse(const unsigned char *raw, u
 	 * reader skips it and keeps the previous reading, which then ages out by the freshness rule. */
 	if (m.socket_mw == 0u || m.socket_avg_mw == 0u)
 		return BC250_SMU_METRICS_PARSE_ZERO_POWER;
+	{
+		unsigned int i, sum = 0u, valid_cores = 0u;
+		for (i = 0u; i < l->c0_count; i++) {
+			unsigned int c0 = u16_at(raw, l->c0 + i * 2u);
+			if (c0 <= BC250_SMU_METRICS_MAX_RESIDENCY) {
+				sum += c0;
+				valid_cores++;
+			}
+		}
+		if (valid_cores > 0u) {
+			unsigned int pm = (sum * 10u + valid_cores / 2u) / valid_cores;
+			m.cpu_c0_permille = pm > 1000u ? 1000u : pm;
+			m.cpu_c0_valid = 1u;
+		} else {
+			m.cpu_c0_permille = 0u;
+			m.cpu_c0_valid = 0u;
+		}
+	}
 	*out = m;
 	return BC250_SMU_METRICS_PARSE_OK;
 }

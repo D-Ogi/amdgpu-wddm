@@ -758,6 +758,9 @@ void SmuMetricsStop(BC250_DEVICE* Device);
 void SmuMetricsSample(BC250_DEVICE* Device);            // the governor thread, at most once a period
 // The ABI 3 tail of RUN_DPM from the published snapshot; TRUE when the reading is fresh (BC250_DPM_FLAG_POWER).
 BOOLEAN SmuMetricsFill(BC250_DEVICE* Device, BC250_DPM_METRICS* Out);
+// Same single-lock snapshot plus decoded mean core C0 residency (permille) for coupled DPM/CPU governing.
+BOOLEAN SmuMetricsFillEx(BC250_DEVICE* Device, BC250_DPM_METRICS* Out,
+                         _Out_opt_ ULONG* CpuC0Permille, _Out_opt_ BOOLEAN* CpuC0Valid);
 void SmuMetricsLogLine(BC250_DEVICE* Device, _In_z_ const char* What);
 
 // interop.c
@@ -835,6 +838,10 @@ ULONG GuardLargePagesSmallCarveout(void);
 void GuardReadSystemPages64K(_In_ PDRIVER_OBJECT DriverObject);
 ULONG GuardSystemPages64K(void);
 ULONG GuardSystemSizes64K(void);
+// DpmGovernorMode (REG_DWORD under Parameters, read only in DriverEntry, both flavours, absent = 0):
+// 1 enables the coupled pure-integer Q10 state-space DPM/CPU governor on positively identified BC-250 boards.
+void GuardReadDpmGovernorMode(_In_ PDRIVER_OBJECT DriverObject);
+ULONG GuardDpmGovernorMode(void);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 // BD-235 lab experiment, lab flavour only: PagingRingStartBytes and PagingRingStartNonce (REG_QWORDs under the
 // driver's Parameters key) and PagingBoundaryMode (REG_DWORD), read only in DriverEntry (PASSIVE_LEVEL); the seed is

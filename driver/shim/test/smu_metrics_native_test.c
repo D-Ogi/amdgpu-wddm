@@ -367,6 +367,45 @@ static void forced_layout(void)
     SmuMetricsStop(&device);
 }
 
+/* SmuMetricsFillEx: atomic C0 residency alongside BC250_DPM_METRICS across fresh, stale, poisoned, and NULL outputs. */
+static void fill_ex_c0(void)
+{
+    BC250_DPM_METRICS x;
+    ULONG c0 = 999u;
+    BOOLEAN c0_valid = TRUE;
+    unsigned i;
+
+    /* Stock 6-core table with valid C0 residency (mean 35% = 350 permille). */
+    unit_a();
+    good_table();
+    for (i = 0; i < 6; i++) put16(BC250_SMU_METRICS_OFF_C0 + i * 2u, 35u);
+    SmuMetricsStart(&device);
+    ticks(3000);
+    CHECK(SmuMetricsFillEx(&device, &x, &c0, &c0_valid) && c0_valid && c0 == 350u && x.GfxMHz == 1500);
+    /* NULL optional outputs are safely ignored. */
+    CHECK(SmuMetricsFillEx(&device, &x, NULL, NULL) && x.GfxMHz == 1500);
+    /* Stale snapshot zeroes C0 outputs. */
+    native_advance_ms(3500);
+    c0 = 777u; c0_valid = TRUE;
+    CHECK(!SmuMetricsFillEx(&device, &x, &c0, &c0_valid) && !c0_valid && c0 == 0u);
+    /* Poisoned C0 entries (all > 100) still publish valid power/temp metrics with c0_valid = FALSE. */
+    good_table();
+    for (i = 0; i < 6; i++) put16(BC250_SMU_METRICS_OFF_C0 + i * 2u, 0xA5A5u);
+    ticks(1000);
+    c0 = 555u; c0_valid = TRUE;
+    CHECK(SmuMetricsFillEx(&device, &x, &c0, &c0_valid) && !c0_valid && c0 == 0u && x.SocketPowerMw == 78000);
+    SmuMetricsStop(&device);
+
+    /* 8-core table C0 residency (mean 50% = 500 permille). */
+    unit_a();
+    eight_table();
+    for (i = 0; i < 8; i++) put16(BC250_SMU_METRICS_8C_OFF_C0 + i * 2u, 50u);
+    SmuMetricsStart(&device);
+    ticks(3000);
+    CHECK(SmuMetricsFillEx(&device, &x, &c0, &c0_valid) && c0_valid && c0 == 500u && x.GfxMHz == 1750);
+    SmuMetricsStop(&device);
+}
+
 /* Last: the latch is the image's (a static in smu_metrics.c), as on the lab. */
 static void refusal(void)
 {
@@ -411,6 +450,7 @@ int main(void)
     eight_core_board();
     tail_change();
     forced_layout();
+    fill_ex_c0();
     refusal();
     printf("SMU metrics binding: %ld checks, %ld failures\n", native_checks, native_failures);
     return native_failures ? 1 : 0;

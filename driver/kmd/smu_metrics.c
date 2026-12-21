@@ -215,6 +215,16 @@ BOOLEAN SmuMetricsFill(BC250_DEVICE* Device, BC250_DPM_METRICS* Out)
     return FillSnapshot(Snapshot(Device), Out);
 }
 
+BOOLEAN SmuMetricsFillEx(BC250_DEVICE* Device, BC250_DPM_METRICS* Out,
+                         _Out_opt_ ULONG* CpuC0Permille, _Out_opt_ BOOLEAN* CpuC0Valid)
+{
+    BC250_SMU_METRICS_SNAP snap = Snapshot(Device);
+    BOOLEAN fresh = FillSnapshot(snap, Out);
+    if (CpuC0Permille != NULL) *CpuC0Permille = (fresh && snap.Table.cpu_c0_valid) ? snap.Table.cpu_c0_permille : 0u;
+    if (CpuC0Valid != NULL) *CpuC0Valid = (fresh && snap.Table.cpu_c0_valid) ? TRUE : FALSE;
+    return fresh;
+}
+
 void SmuMetricsLogLine(BC250_DEVICE* Device, _In_z_ const char* What)
 {
     BC250_DPM_METRICS x;

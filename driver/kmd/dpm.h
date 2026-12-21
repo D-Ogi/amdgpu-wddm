@@ -3,6 +3,7 @@
 // guard's persistence and the telemetry snapshot.
 #pragma once
 #include "bc250_dpm.h"
+#include "bc250_dpm_ss.h"
 // The periodic telemetry block's cadence and its decision (BD-097): BC250_DPM_LOG_MS, BC250_DPM_IDLE_LOG_MS,
 // BC250_DPM_IDLE_LOG_MAX_MS and Bc250DpmTelemetryDue live there, so the host test can drive the whole rule.
 #include "dpm_log_cadence.h"
@@ -67,6 +68,10 @@ typedef struct _BC250_DPM_SNAP {
     BOOLEAN JointReady;
     // Issue #48: opt-in software socket-power ceiling snapshot (ABI 4).
     ULONG PowerCapW, PowerCapMHz, PowerSteps, PowerReleases;
+    // Opt-in coupled Q10 state-space governor diagnostics (driver log only, not in RUN_DPM escape ABI).
+    BOOLEAN SsOn;
+    LONG SsAlphaQ10;
+    LONG SsTeffGpuMc;
 } BC250_DPM_SNAP;
 
 typedef struct _BC250_DPM_STATE {
@@ -102,6 +107,8 @@ typedef struct _BC250_DPM_STATE {
     struct bc250_dpm_decision Decision;
     // The thread's alone while it runs.
     struct bc250_dpm_governor Gov;
+    BOOLEAN SsOn;                           // TRUE when DpmGovernorMode == 1 on positively identified BC-250
+    struct bc250_dpm_ss Ss;                 // coupled pure-integer Q10 state-space governor (thread's alone)
     struct bc250_dpm_session Session;
     ULONG ErrorsInRow;
     BOOLEAN GaveUp;
